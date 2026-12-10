@@ -167,8 +167,18 @@ LTO = [False]
 # '--allmethods' given to build, run or test: every compile makes and checks every
 # method of every generic type's instance, referred to or not (conec --allmethods)
 ALL_METHODS = [False]
+
+# '--sanitize=<kind>' (address, thread or leak) given to build, run or test: every
+# package's compile passes it to conec (which marks each function it defines), and
+# the link takes -fsanitize=<kind>. Linux only for now. Part of every compile's
+# key (it is on conec's command line) and of the shared build folder's name
+SANITIZE: list[str | None] = [None]
+SANITIZE_KINDS = ("address", "thread", "leak")
 # '--no-run' given to test: tests are built as a run builds them, and never run
 NO_RUN = [False]
+# '--clean-passed' given to test: a test or example that passed has its build
+# folder deleted at once, so that a run over every package holds few of them
+CLEAN_PASSED = [False]
 
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -1945,7 +1955,11 @@ class Linker:
         which no debug link passes). On
         Windows a link that is not stripped, debug or release, also writes the debug info
         of the objects (CodeView) into a PDB beside the .exe, which a profiler
-        reads for function names and lines; on Linux the info stays in the ELF."""
+        reads for function names and lines; on Linux the info stays in the ELF.
+        No Windows link is incremental (/INCREMENTAL:NO): Congo deletes the
+        program before each link, so there is nothing to reuse, and the .ilk, the
+        padding in the .exe and the larger PDB would only cost disk. link.exe
+        reads _LINK_ after the line, so /INCREMENTAL there wins."""
         if IS_WINDOWS:
             # The C runtime's own libraries are the toolchain's and stay here;
             # the Windows SDK's import libraries a package calls (sync's
@@ -1954,7 +1968,7 @@ class Linker:
             return [self.tool, "/NOLOGO", *map(str, objs), str(self.conestd),
                     *(f"/LIBPATH:{p}" for p in paths), *(f"{lib}.lib" for lib in libraries),
                     f"/OUT:{exe}", "/SUBSYSTEM:CONSOLE", "msvcrt.lib",
-                    "legacy_stdio_definitions.lib",
+                    "legacy_stdio_definitions.lib", "/INCREMENTAL:NO",
                     *(["/OPT:REF,ICF"] if release else []),
                     *(["/DEBUG"] if not strip else [])]
         # Linux only (cnmalloc, row 550): CONGO_LINK_EXTRA names files (objects, archives; split like a shell line) that go on
@@ -1972,6 +1986,7 @@ class Linker:
         strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else ["-Wl,--gc-sections"]) if release else []
         return [self.tool, *map(str, objs), *extra, str(self.conestd),
                 *(f"-L{p}" for p in paths), *(f"-l{lib}" for lib in libraries),
+                *([f"-fsanitize={SANITIZE[0]}"] if SANITIZE[0] else []),
                 f"-Wl,--dynamic-list={dynamic}", *strip_unreached,
                 "-o", str(exe), "-lm", "-lpthread", "-ldl"]   # -ldl: dlsym, in libc itself since glibc 2.34 (heapregion.c, actors)
 
@@ -2125,7 +2140,8 @@ def conec_command(command: list[str], lto: bool = False) -> list[str]:
     strip = ["--strip"] if STRIP_DEBUG[0] else []
     layout = ["--layout"] if LAYOUT[0] else []
     every = ["--allmethods"] if ALL_METHODS[0] else []
-    return [command[0], *defines, *every, *strip, *layout, *(["--lto"] if lto and LTO[0] else []), *command[1:]]
+    sanitize = [f"--sanitize={SANITIZE[0]}"] if SANITIZE[0] else []
+    return [command[0], *defines, *every, *sanitize, *strip, *layout, *(["--lto"] if lto and LTO[0] else []), *command[1:]]
 
 
 def key_inputs(command: list[str], env: dict[str, str],
@@ -2766,8 +2782,11 @@ class Session:
         if announce:
             say("Linking", shown(exe))
         exe.unlink(missing_ok=True)
-        # The PDB of an earlier link is no part of this one's
+        # The PDB of an earlier link is no part of this one's, nor is an
+        # incremental link's .ilk
         exe.with_suffix(".pdb").unlink(missing_ok=True)
+        if IS_WINDOWS:
+            exe.with_suffix(".ilk").unlink(missing_ok=True)
 
         def run_link() -> tuple[list[str], int | None, str]:
             command = linker.command(linked, exe, libraries, paths, release=self.mode == "release",
@@ -4553,6 +4572,13 @@ def run_test(session: Session, file: Path, bless: bool, pkg: Package | None = No
     return not problems, "\n".join(problems)
 
 
+def clean_passed(folder: Path) -> None:
+    """With --clean-passed, delete the build folder of a test or example that
+    passed. What cannot be deleted is left: it never changes a result."""
+    if CLEAN_PASSED[0]:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: bool,
                  tally: Tally) -> None:
     """Run one test and print and count its result."""
@@ -4576,6 +4602,7 @@ def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: b
         if detail:
             print(indent(detail), flush=True)
         if passed:
+            clean_passed(session.out / TESTS / file.stem)
             tally.tests_built += 1
         else:
             tally.failed += 1
@@ -4593,6 +4620,7 @@ def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: b
     if detail:
         print(indent(detail), flush=True)
     if passed:
+        clean_passed(session.out / TESTS / file.stem)
         tally.passed += 1
     else:
         tally.failed += 1
@@ -4716,6 +4744,7 @@ def run_package(pkg: Package, session: Session, mode: str, name_filter: str | No
         if detail:
             print(indent(detail), flush=True)
         if passed:
+            clean_passed(session.out / EXAMPLES / file.stem)
             tally.built += 1
         else:
             tally.unbuilt += 1
@@ -4739,7 +4768,8 @@ def shared_folder(folder: Path, mode: str) -> Path:
     the name keeps one configuration's files from being rebuilt for another's.)
     What it holds is what a package's build/<mode>/ holds today, with the same
     keys, and is kept the same way."""
-    settings = json.dumps([DEFINES, STRIP_DEBUG[0], *(["allmethods"] if ALL_METHODS[0] else [])])
+    settings = json.dumps([DEFINES, STRIP_DEBUG[0], *(["allmethods"] if ALL_METHODS[0] else []),
+                           *([f"sanitize={SANITIZE[0]}"] if SANITIZE[0] else [])])
     tag = hashlib.sha256(settings.encode("utf-8")).hexdigest()[:8]
     return folder / SHARED_FOLDER / f"{mode_folder(mode)}-{tag}"
 
@@ -4961,6 +4991,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         add_strip_argument(p)
         add_lto_argument(p)
         add_allmethods_argument(p)
+        add_sanitize_argument(p)
         add_cache_argument(p)
         if name == "run":
             p.add_argument("file", nargs="?", help="a lone .cone file, run with no manifest")
@@ -4984,6 +5015,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     add_strip_argument(test)
     add_lto_argument(test)
     add_allmethods_argument(test)
+    add_sanitize_argument(test)
     add_cache_argument(test)
     test.add_argument("-j", "--jobs", type=int, default=None, metavar="N",
                       help="over a folder of packages, run N packages' tests at once"
@@ -4996,6 +5028,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     test.add_argument("--no-run", action="store_true",
                       help="build the tests and examples as a test does, and run none:"
                            " the result counts what built and what failed to build")
+    test.add_argument("--clean-passed", action="store_true",
+                      help="delete each test's and example's build folder once it has"
+                           " passed (or, with --no-run, built); a failure's is kept")
     test.add_argument("--bless", action="store_true",
                       help="write the expected output of a test that has none, from a"
                            " run; check it by hand against the source")
@@ -5037,6 +5072,20 @@ def utf8_streams() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
+def add_sanitize_argument(parser: argparse.ArgumentParser) -> None:
+    """'--sanitize=<kind>': a sanitizer build (Linux only for now)."""
+    parser.add_argument("--sanitize", choices=SANITIZE_KINDS, default=None, metavar="KIND",
+                        help="build under a sanitizer: address, thread or leak (Linux only for now);"
+                             " every compile marks its functions, the link takes -fsanitize=KIND")
+
+
+def sanitize_refusal(kind: str | None, host: str) -> str | None:
+    """The message refusing --sanitize where it cannot link, or None."""
+    if kind and host != "linux":
+        return "--sanitize is Linux only for now"
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     if sys.version_info < (3, 11):
         print("congo: needs Python 3.11 or later", file=sys.stderr)
@@ -5050,6 +5099,12 @@ def main(argv: list[str] | None = None) -> int:
     LTO[0] = getattr(args, "lto", False)
     ALL_METHODS[0] = getattr(args, "allmethods", False)
     NO_RUN[0] = getattr(args, "no_run", False)
+    CLEAN_PASSED[0] = getattr(args, "clean_passed", False)
+    SANITIZE[0] = getattr(args, "sanitize", None)
+    refusal = sanitize_refusal(SANITIZE[0], HOST_OS)
+    if refusal:
+        print(f"congo: error: {refusal}", file=sys.stderr)
+        return 1
     if LTO[0] and not args.release:
         print("congo: error: --lto optimises a release build: add --release", file=sys.stderr)
         return 1

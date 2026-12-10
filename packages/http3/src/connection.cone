@@ -113,6 +113,7 @@ struct H3Stream {
   wremaining: u64;          // ...with these bytes still to send
   out: Chain;               // whole buffers ready to send, in order
   tail: IoBuf;              // small writes gathering after them
+  outHeld: usize;           // the capacity of the blocks 'out' holds (held)
   fin: bool;                // the end of the stream goes with them
   writeDone: bool;          // the end was sent, or the stream reset
 }
@@ -129,7 +130,7 @@ fn newStream(id: u64, kind: StreamKind, buffer: usize) H3Stream {
     noBody: false, outstanding: 0usize, blocked: false, section: None, accepted: true,
     reported: false, isHead: false, requestSeen: false,
     ws: WriteState.Idle, wSized: false, wremaining: 0u64, out: Chain.make(noBound),
-    tail: IoBuf(), fin: false, writeDone: false)
+    tail: IoBuf(), outHeld: 0usize, fin: false, writeDone: false)
 }
 
 // Append bytes to what a stream is to send, gathering small writes in its
@@ -188,6 +189,7 @@ fn putBuf(s: &mut H3Stream, buf: IoBuf) {
     return;
   }
   flushTail(s);
+  s.outHeld = s.outHeld + buf.capacity();
   let refused = s.out.push(buf);
 }
 
@@ -196,6 +198,7 @@ fn flushTail(s: &mut H3Stream) {
   if s.tail.len() == 0usize {return;}
   var t = IoBuf();
   t <-> s.tail;
+  s.outHeld = s.outHeld + t.capacity();
   let refused = s.out.push(t);
 }
 
@@ -399,8 +402,13 @@ pub struct Connection is Move {
       s.peerEnded = true;
       if s.rs != ReadState.Done && s.rs != ReadState.Stopped {
         let kind = if code == h3RequestRejected {ErrorKind.Refused} else {ErrorKind.Reset};
-        let e = HttpError(kind, 0u16, clientRole && s.rs == ReadState.Head,
-          String.from("the peer reset the stream"), Some[u64](code), ErrorScope.Stream);
+        var d = String.from("the peer reset the stream");
+        let name = errorName(code);
+        if name.len() > 0usize {
+          d.append(": ");
+          d.append(name);
+        }
+        let e = HttpError(kind, 0u16, clientRole && s.rs == ReadState.Head, d, Some[u64](code), ErrorScope.Stream);
         self.endStream(s, e, h3RequestCancelled);
       }
     } else if s.kind == StreamKind.Control {
@@ -555,6 +563,7 @@ pub struct Connection is Move {
       // The queue is taken whole: empty is what it is next
       var data = Chain.make(noBound);
       data <-> s.out;
+      s.outHeld = 0usize;
       let fin = s.fin;
       if fin {
         s.fin = false;
@@ -654,10 +663,7 @@ pub struct Connection is Move {
     requestFields(&head, &body, &mut fields, file, line);
     var s = newStream(id, StreamKind.Request, cfg.streamBuffer);
     s.isHead = head.method == Method.Head;
-    // (the stream has no record yet, and no peer has heard of it: a refusal here ends the connection)
-    if !self.putSection(&mut s, &fields) {
-      self.starve("the buffer pool is full (iobuf maxBytes): no buffer for a stream's output");
-    }
+    let sent = self.putSection(&mut s, &fields);
     if body.isUnsized() || (body.isSized() && body.length > 0u64) {
       s.ws = WriteState.Body;
       s.wSized = body.isSized();
@@ -670,6 +676,7 @@ pub struct Connection is Move {
     let previous = ids.insert(id, slot);
     requestRecords = requestRecords + 1usize;
     activeRequests = activeRequests + 1usize;
+    if !sent {self.refuseStream(streams.borrowMutAt(slot.index).unwrap());}
     id
   }
 
@@ -706,8 +713,10 @@ pub struct Connection is Move {
   }
 
   // Body bytes on a stream, moved in: None once they are queued (or dropped,
-  // when the stream was reset or the connection closed), or Some(buf) back
-  // when the stream holds writeWatermark bytes to send. Sending with no
+  // when the stream was reset or the connection closed, or when the pool
+  // refused the frame head's buffer: the exchange then fails Overloaded, its
+  // stream reset), or Some(buf) back when the stream holds writeWatermark bytes
+  // to send. Sending with no
   // body under way, or past a Content-Length, is a program error
   pub fn sendData(self: &mut, stream: u64, buf: IoBuf,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
@@ -845,6 +854,41 @@ pub struct Connection is Move {
     Transmit.Nothing
   }
 
+  // The bytes a stream holds to send that pollTransmit has not yet given out,
+  // frame heads included
+  pub fn queued(self: &, stream: u64) usize {
+    match ids.getCopy(&stream) {
+      case let Some(sl) {return queuedOf(streams.borrowAt(sl.index).unwrap());}
+      case is None[H3StreamId] {return 0usize;}
+    }
+  }
+
+  // ...and every request stream's together
+  pub fn queuedAll(self: &) usize {
+    var n = 0usize;
+    var i = 0usize;
+    while i < streams.bound() {
+      if streams.isLive(u32.from(i)) {n = n + queuedOf(streams.borrowAt(u32.from(i)).unwrap());}
+      i = i + 1usize;
+    }
+    n
+  }
+
+  // The pool's bytes those hold, by their blocks' capacity: what the program
+  // counts against a connection's share
+  pub fn held(self: &) usize {
+    var n = 0usize;
+    var i = 0usize;
+    while i < streams.bound() {
+      if streams.isLive(u32.from(i)) {
+        let s = streams.borrowAt(u32.from(i)).unwrap();
+        n = n + s.outHeld + s.tail.capacity();
+      }
+      i = i + 1usize;
+    }
+    n
+  }
+
   // How many more bytes sendData takes on a stream before it hands one back
   pub fn writeRoom(self: &, stream: u64) usize {
     match ids.getCopy(&stream) {
@@ -886,6 +930,7 @@ pub struct Connection is Move {
         let s = streams.borrowMutAt(u32.from(i)).unwrap();
         s.input.advance(s.input.len());
         s.out.advance(s.out.len());
+        s.outHeld = 0usize;
       }
       i = i + 1usize;
     }
@@ -1055,6 +1100,7 @@ pub struct Connection is Move {
 
   fn dropOutput(self: &mut, s: &mut H3Stream) {
     s.out = Chain.make(noBound);
+    s.outHeld = 0usize;
     s.tail = IoBuf();
     s.fin = false;
   }
@@ -1220,8 +1266,8 @@ pub struct Connection is Move {
   // The next piece of a DATA frame's payload that has arrived: a whole
   // segment of the input moved out where it lies wholly within the frame,
   // or the bytes copied into a buffer of their own where it does not
-  // (None when the buffer pool refused the copy's buffer: the connection ends
-  // Overloaded)
+  // (None when the buffer pool refused the copy's buffer: the exchange fails
+  // Overloaded, its stream given up)
   fn deliver(self: &mut, s: &mut H3Stream) Option[Event] {
     let avail = if s.frameLeft < u64.from(s.input.len()) {usize.from(s.frameLeft)} else {s.input.len()};
     var buf = IoBuf();
@@ -1235,7 +1281,7 @@ pub struct Connection is Move {
       match IoBuf.tryMake(want) {
         case var Some(b) {buf = b;}
         else {
-          self.starve("the buffer pool is full (iobuf maxBytes): no buffer for a body piece");
+          self.refuseStream(s);
           return None;
         }
       }

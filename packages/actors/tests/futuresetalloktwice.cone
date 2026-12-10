@@ -1,0 +1,61 @@
+// An allOk on a FutureSet while a nextOk is parked (allOkRun) (row 851). Behaviour 'first' parks on the set; 'second', sent
+// after it, runs while it is parked (reentrancy) and waits on the same set,
+// which is the misuse and panics. The member is held back by a flag that
+// 'second' sets before it waits, so the order is driven by messages, not time.
+// Its .exit is a panic's. Its stderr, unchecked here (a line number would pin
+// futureset.cone), says: panic at futureset.cone:<line>: actors: a FutureSet is
+// waited on twice at once: reentrancy lets a second behaviour run while the
+// first is parked on it, so wait on a set from one behaviour at a time. What
+// was printed before is kept: a panic flushes stdout first.
+
+mod futuresetalloktwice;
+
+import stdio use *;
+import thread;
+import time use Duration;
+import actors;
+
+let gate: Atomic[u64];
+
+fn @initpure init() {
+  gate = Atomic[u64].of(0u64);
+}
+
+actor Worker {
+  pub async fn held(self) Result[u64, u64] {
+    while gate.load() == 0u64 {
+      thread.yieldNow();
+    }
+    Ok[u64, u64](5u64)
+  }
+}
+
+actor Asker {
+  w: Worker;
+  set: actors.FutureSet[Result[u64, u64]];
+
+  pub async fn first(self) {
+    set <- w.held();
+    printStr("first\n");
+    let r = await actors.nextOk(&uni set);
+    printStr("first answered\n");
+  }
+
+  pub async fn second(self) {
+    printStr("second\n");
+    gate.store(1u64);
+    var mine = actors.FutureSet[Result[u64, u64]].make();
+    mine <-> set;
+    let r = await actors.allOk(mine);
+    printStr("second answered\n");
+  }
+}
+
+fn main() {
+  initAll();
+  let a = Asker(Worker(), actors.FutureSet[Result[u64, u64]].make());
+  a.first();
+  a.second();
+  thread.sleep(Duration.fromSeconds(30i64));
+  printStr("not stopped\n");
+}
