@@ -21,6 +21,7 @@ congo run --example        list this package's examples
 congo run -- a b           arguments after '--' go to the program
 congo test                 build the package, run its tests, build its examples
 congo test vec             only the tests and examples with 'vec' in their name
+congo test --clean-passed  delete each passed test's and example's build folder
 congo test --bless         write a new test's expected output from a run
 congo update               bring an installed Cone to the newest release ("Updating an installed Cone")
 congo update --check       say what is installed and what is newest, and change nothing
@@ -96,8 +97,12 @@ to every `conec` compile, which marks each function it defines with `sanitize_ad
 `-fsanitize=<kind>` to the link line. The kind is on `conec`'s command line, so it is part of
 every compile's build-cache key, and of the name of the shared build folder: a sanitized build
 never stands in for a plain one. Linux only for now: on Windows Congo stops with "--sanitize is
-Linux only for now". `conestd` is linked as built (not recompiled by Congo), so its C files are
-not instrumented.
+Linux only for now". `conestd` is instrumented too: Congo builds a second copy beside the plain
+one, in `conestd-sanitize-<kind>/libconestd.a` (its Cone module through `conec --sanitize=<kind>`,
+its C files with `-fsanitize=<kind>`), rebuilds it when conec or a conestd, core or libc source
+changes, and links it instead of the plain `libconestd.a`, which a plain build still links. The
+C files, and the link, use `clang-23` or `clang` (`CONGO_SANITIZE_CC` names another), so the
+sanitizer runtime is the compiler's own.
 
 Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`, or
 as `python tools/congo/congo.py`. Put `tools/congo/` on `PATH` to type `congo`.

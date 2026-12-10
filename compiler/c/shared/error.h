@@ -840,11 +840,12 @@ enum ErrorCode {
     ErrorMetaFieldsType = 1590,// A '#fields(T)' that cannot be answered for the type the generic was cloned for: T is no struct (a primitive, reference, enum or trait), or a field has no written permission or region for '#f.perm' or '#f.region' to describe. Pointed at the loop, inside the generic's instance
     ErrorUnioncDecl = 1650,    // A 'unionc', a C-style union, declared as something it cannot be: generic, a trait, opaque, extending or an enriched base, with 'is', 'use', 'init', 'final', field defaults or no members
     ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
+    ErrorImmIndexLends = 1654, // '&imm x[i]' calls '[]' and gives 'imm' only where the element is in the receiver's own block (a pointer field's storage): this type's '[]' may lend what the container does not own. Pointed at the index
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
     ErrorBorrowOverload = 1653, // Two candidates of an overload name differ only in taking a value or a borrow of it
 
     // A range in parentheses used as a value (ir/exp/pareach.c)
-    ErrorRangeValue = 1654,    // '(a ..< b)' or '(a ..= b)' anywhere but under 'parallel()': a number range is no value
+    ErrorRangeValue = 1655,    // '(a ..< b)' or '(a ..= b)' anywhere but under 'parallel()': a number range is no value
 
     // Warnings
     WarnCode = 3000,
