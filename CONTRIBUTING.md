@@ -31,3 +31,11 @@ The best way to get started is:
 If you find bugs or have suggestions for improvement, 
 we encourage you to create new Github issues followed later by Pull Requests (PRs).
 The Discord server is the best place for questions, discussions, and building relationships and synergy.
+
+## Sanitizer build
+
+`cmake -DCONE_SANITIZE=address ...` builds `conec` with `-fsanitize=address -fno-omit-frame-pointer`. It works on Linux with clang only; any other combination fails at configure time. Without the option nothing changes. Use it to memory-check parser changes:
+
+	CC=clang CXX=clang++ cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCONE_SANITIZE=address
+	cmake --build build/asan
+	ASAN_OPTIONS=detect_leaks=0 python test/run.py meta lexical
