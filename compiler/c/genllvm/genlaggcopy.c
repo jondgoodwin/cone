@@ -791,10 +791,41 @@ static int genlAggParmInPlace(GenState *gen, LLVMValueRef oldparm, LLVMValueRef 
     if (!LLVMIsAStoreInst(store) || !genlAggMarked(gen, store, GenlParmHomeMark))
         return 0;
     genlAggUnmark(gen, store, GenlParmHomeMark);
+    int keep = genlAggMarked(gen, store, GenlParmSlotMark);
+    genlAggUnmark(gen, store, GenlParmSlotMark);
     LLVMValueRef slot = LLVMGetOperand(store, 1);
     if (LLVMGetNextUse(use) || LLVMGetOperand(store, 0) != oldparm || LLVMGetVolatile(store)
             || !LLVMIsAAllocaInst(slot) || LLVMGetAllocatedType(slot) != LLVMTypeOf(oldparm))
         return 0;
+    if (keep) {
+        // A debug build keeps a slot, a pointer's size, holding the incoming pointer: the
+        // debug declare, which names the slot, reads through it. The body reads 'newparm'.
+        LLVMMetadataRef loc = LLVMGetCurrentDebugLocation2(gen->builder);
+        LLVMSetCurrentDebugLocation2(gen->builder, LLVMInstructionGetDebugLoc(store));
+        LLVMTypeRef ptrtype = LLVMTypeOf(newparm);
+        LLVMPositionBuilderBefore(gen->builder, slot);
+        LLVMValueRef home = LLVMBuildAlloca(gen->builder, ptrtype, "");
+        LLVMSetAlignment(home, LLVMABIAlignmentOfType(gen->datalayout, ptrtype));
+        size_t len;
+        const char *name = LLVMGetValueName2(slot, &len);
+        LLVMSetValueName2(home, name, len);
+        LLVMValueRef after = LLVMGetNextInstruction(store);
+        LLVMInstructionEraseFromParent(store);
+        // the declare moves to 'home'; every instruction using the slot moves on to 'newparm'
+        LLVMReplaceAllUsesWith(slot, home);
+        LLVMUseRef u;
+        while ((u = LLVMGetFirstUse(home))) {
+            LLVMValueRef user = LLVMGetUser(u);
+            for (int i = 0; i < LLVMGetNumOperands(user); ++i)
+                if (LLVMGetOperand(user, i) == home)
+                    LLVMSetOperand(user, i, newparm);
+        }
+        LLVMInstructionEraseFromParent(slot);
+        LLVMPositionBuilderBefore(gen->builder, after);
+        LLVMBuildStore(gen->builder, newparm, home);
+        LLVMSetCurrentDebugLocation2(gen->builder, loc);
+        return 1;
+    }
     LLVMInstructionEraseFromParent(store);
     LLVMReplaceAllUsesWith(slot, newparm);
     LLVMInstructionEraseFromParent(slot);
