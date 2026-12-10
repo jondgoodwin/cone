@@ -7,6 +7,7 @@
 
 #include "../ir.h"
 
+#include <ctype.h>
 #include <string.h>
 #include <assert.h>
 
@@ -300,8 +301,8 @@ int nameUseLifecycleNamed(NameUseNode *name) {
 
 // A bare name inside an enum's braces that bound to one of its variants while
 // the module declares something else of the same name: the rules mean the
-// variant, and the errors of an author who meant the other do not say so. The
-// first such use of each variant is kept for nameUseShadowNotes.
+// variant, and the errors of an author who meant the other do not say so. Each
+// such use is kept for nameUseShadowNotes.
 typedef struct VariantShadow {
     struct VariantShadow *next;
     NameUseNode *use;
@@ -322,9 +323,6 @@ static void nameUseShadowRecord(NameResState *pstate, NameUseNode *name) {
     INode *outer = namespaceFind(&pstate->mod->namespace, name->namesym);
     if (outer == NULL || outer == dcl)
         return;
-    for (VariantShadow *seen = variantShadows; seen; seen = seen->next)
-        if (seen->variant == (StructNode*)dcl)
-            return;
     VariantShadow *shadow = (VariantShadow*)memAllocBlk(sizeof(VariantShadow));
     shadow->next = NULL;
     shadow->use = name;
@@ -334,15 +332,64 @@ static void nameUseShadowRecord(NameResState *pstate, NameUseNode *name) {
     variantShadowsEnd = &shadow->next;
 }
 
+static int nameUseWordChar(char c) {
+    return c == '_' || (c & 0x80) || isalnum((unsigned char)c);
+}
+
+// Does the source line write the variant by its path, 'Shape.Circle' or
+// 'Shape[T].Circle'?
+static int nameUseLinePaths(char *line, char *enumname, char *variant) {
+    size_t elen = strlen(enumname);
+    size_t vlen = strlen(variant);
+    for (char *p = line; *p && *p != '\n'; ++p) {
+        if (strncmp(p, enumname, elen) != 0 || (p > line && nameUseWordChar(p[-1])))
+            continue;
+        char *q = p + elen;
+        if (*q == '[') {
+            int depth = 0;
+            do {
+                depth += *q == '[' ? 1 : *q == ']' ? -1 : 0;
+                ++q;
+            } while (depth > 0 && *q && *q != '\n');
+        }
+        if (*q == '.' && strncmp(q + 1, variant, vlen) == 0 && !nameUseWordChar(q[1 + vlen]))
+            return 1;
+    }
+    return 0;
+}
+
+// Does the note at this use explain an error? Yes when one was reported on the
+// use's own line, or on a line that writes the variant by its path, where values
+// meet the type the use gave it
+static int nameUseShadowExplains(VariantShadow *shadow) {
+    char *enumname = &((StructNode*)inodeGetOwner((INode*)shadow->variant))->namesym->namestr;
+    char *line;
+    for (size_t n = 0; (line = errorLine(n)) != NULL; ++n)
+        if (line == shadow->use->linep
+            || nameUseLinePaths(line, enumname, &shadow->use->namesym->namestr))
+            return 1;
+    return 0;
+}
+
+// One note for each variant, at its first use that explains an error
 void nameUseShadowNotes(void) {
     if (errorsOwn() == 0)
         return;
+    // The notes are not errors, so printing one adds nothing to explain
     for (VariantShadow *shadow = variantShadows; shadow; shadow = shadow->next) {
         INode *outer = shadow->outer;
         if (outer->tag == AliasDclTag)
             outer = aliasDclResolve(outer);
-        if (outer == NULL || outer->tag != StructTag || outer == (INode*)shadow->variant)
+        if (outer == NULL || outer->tag != StructTag || outer == (INode*)shadow->variant
+            || !nameUseShadowExplains(shadow))
             continue;
+        // Drop the variant's later uses: one note says it
+        for (VariantShadow *later = shadow; later->next;) {
+            if (later->next->variant == shadow->variant)
+                later->next = later->next->next;
+            else
+                later = later->next;
+        }
         char *name = &shadow->use->namesym->namestr;
         errorMsgNode((INode*)shadow->use, Uncounted,
             "... %s here is the variant of %s, not the %s %s: inside an enum's braces, its variants' names come first.",

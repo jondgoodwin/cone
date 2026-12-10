@@ -446,10 +446,18 @@ pub struct ServerConn is Move, ServerProto {
     self.sendInterim(stream, ResponseHead.make(100u16), file, line);
   }
 
-  // Body bytes: None once queued; Some(buf) back, refused, at the write watermark
+  // Body bytes: None once queued; Some(buf) back, refused, at the write watermark. HTTP/2 hands it back too, for a
+  // stream that holds bytes already, while the peer's window is used up or the connection's bytes on their way hold
+  // cfg.h2SendBudget of the pool
   pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     var back: Option[IoBuf] = None;
     if isH2 {
+      if self.overBudget() {
+        match &h2 {
+          case let &Some(h) {if h.queued(stream) > 0usize {return Some[IoBuf](buf);}}
+          else {}
+        }
+      }
       match &mut h2 {
         case var &mut Some(h) {back = h.sendData(stream, buf, file, line);}
         else {}
@@ -486,6 +494,7 @@ pub struct ServerConn is Move, ServerProto {
   // How many more bytes sendData takes before it refuses
   pub fn writeRoom(self: &, stream: u32) usize {
     if isH2 {
+      if self.overBudget() {return 0usize;}
       match &h2 {
         case let &Some(h) {return h.writeRoom(stream);}
         else {}
@@ -493,6 +502,32 @@ pub struct ServerConn is Move, ServerProto {
     }
     core.writeRoom()
   }
+
+  // How many body bytes the peer's flow control takes now on an HTTP/2 stream (http2's sendCredit), 0 also while
+  // the connection holds cfg.h2SendBudget; HTTP/1.1 has no windows, so no bound
+  pub fn sendCredit(self: &, stream: u32) usize {
+    if isH2 {
+      if self.overBudget() {return 0usize;}
+      match &h2 {
+        case let &Some(h) {return h.sendCredit(stream);}
+        else {}
+      }
+    }
+    0xFFFFFFFFFFFFFFFFusize
+  }
+
+  // The pool's bytes an HTTP/2 connection's response bytes hold on their way out: the streams' queues (by block
+  // capacity), and the frames on their way to the socket, a head's block counted for every second buffer
+  pub fn heldToSend(self: &) usize {
+    var n = self.queued() + (wire.segments() + 1usize) / 2usize * page + tx.segments() / 2usize * page;
+    match &h2 {
+      case let &Some(h) {n = n + h.held();}
+      else {}
+    }
+    n
+  }
+
+  fn overBudget(self: &) bool {isH2 && self.heldToSend() >= cfg.h2SendBudget}
 
   // The body is whole
   pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {

@@ -474,9 +474,9 @@ static int contentsTextList = 0;
 static void contentsLowerEntries(TypeCheckState *pstate, FnCallNode **nodep) {
     FnCallNode *node = *nodep;
     // The list sent to a text sink (a String) is written one piece at a time:
-    // each piece's writer, a temporary, dies at its own statement's end
-    // (textSendLower), not the block's. Taken before anything is checked, so
-    // that no send inside the receiver sees it
+    // each piece's writer, a temporary, dies before the next piece's is made
+    // (textSendLower). Taken before anything is checked, so that no send inside
+    // the receiver sees it
     int eachTemps = contentsTextList;
     contentsTextList = 0;
 
@@ -505,8 +505,8 @@ static void contentsLowerEntries(TypeCheckState *pstate, FnCallNode **nodep) {
 
     BlockNode *blk = newBlockNode();
     inodeLexCopy((INode*)blk, (INode*)node);
-    if (!eachTemps)
-        blk->flags |= FlagKeepTemps;
+    // What the receiver borrows from lasts as long as the borrow of it does
+    blk->flags |= FlagKeepTemps;
     // An operator's temporary holds no borrow past the statement (flowpath.c), and
     // that is all the other entries need. A loop appends across its passes while
     // it reads its source, and the receiver's borrow must be held through them for
@@ -562,10 +562,8 @@ static void contentsLowerEntries(TypeCheckState *pstate, FnCallNode **nodep) {
     VarDclNode *recv = contentsVar(haseach ? contentsRecvName() : tempName, unknownType, immPerm, lval,
         (uint16_t)(pstate->scope + 1), (INode*)node);
     // The receiver was checked above, which its type was needed for: checking it
-    // again would lower an index or a method call in it twice. Not so for a text
-    // sink's list: this block's statements end their temporaries one by one, and
-    // the second check is what makes one the receiver borrows from a hidden local
-    recv->valuechecked = !eachTemps;
+    // again would lower an index or a method call in it twice
+    recv->valuechecked = 1;
     // Its borrow of the receiver is held while every entry is made, so the flow
     // gate asks it as it asks a method's receiver ('l <- 1, take(l)')
     recv->keepsborrow = !haseach;
@@ -587,10 +585,20 @@ static void contentsLowerEntries(TypeCheckState *pstate, FnCallNode **nodep) {
         default:
             stmt = (INode*)contentsAppend(recv, entry); break;
         }
-        if (stmt)
-            nodesAdd(&blk->stmts, stmt);
-        else
+        if (stmt == NULL) {
             bad = 1;
+            continue;
+        }
+        // A text sink's application is a block of its own, which ends its
+        // writer where this block keeps temporaries. A repeated, filled or
+        // looped entry is a block already
+        if (eachTemps && stmt->tag == FnCallTag) {
+            BlockNode *one = newBlockNode();
+            inodeLexCopy((INode*)one, stmt);
+            nodesAdd(&one->stmts, stmt);
+            stmt = (INode*)one;
+        }
+        nodesAdd(&blk->stmts, stmt);
     }
     *((INode**)nodep) = (INode*)blk;
     inodeTypeCheckAny(pstate, (INode**)nodep);
@@ -1681,9 +1689,11 @@ static int textSendPiece(TypeCheckState *pstate, FnCallNode *callnode, INode *re
         // the statement, borrowed '&uni' for the piece's write
         const char *method = kind == TextRecord ? "record" : "textOut";
         writer = (INode*)textAsk((INode*)callnode, recv, method);
+        // The receiver is checked already, and a second check would lower an
+        // index or a method call in it twice: only the method on it is selected
         // (A debug piece is checked once, with the generated call: debugfn.c)
         if (debug != 2)
-            inodeTypeCheckAny(pstate, &writer);
+            fnCallLowerMethod(pstate, (FnCallNode*)writer);
         if (debug != 2 && (!isExpNode(writer) || iexpGetTypeDcl(writer) == errorType)) {
             callnode->vtype = errorType;
             return 1;

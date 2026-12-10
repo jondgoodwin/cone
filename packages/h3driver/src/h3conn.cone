@@ -50,6 +50,18 @@
 // The time, to the value, is what its host gives it: nothing here reads a clock
 
 const defaultSendWatermark = 262144u64;   // 256 KiB, quic's stream window at its defaults
+const frameRoom = 16u64;                  // credit kept back for a DATA frame's head (two 8-byte integers)
+const noBytesBound = 0xFFFFFFFFFFFFFFFFu64;    // no credit bounds a stream QUIC has not opened (sendWatermark does)
+
+// The shares of a connection's block budget (the pool's share for peers over the connections): what its
+// streams' unread bytes may come to (quic's creditBudget, half of it) and what its written and
+// unacknowledged bytes may before sendData holds the sender (three eighths), the rest a margin for the
+// slabs the pool counts by (THE BLOCK BUDGET)
+fn receiveShare(budget: usize) u64 {u64.from(budget / 2usize)}
+fn sendShareOf(budget: usize) usize {
+  let n = budget / 8usize * 3usize;
+  if n == 0usize {1usize} else {n}
+}
 const goAwayMargin = 4usize;     // 'maxStreamsBidi' windows before the stream id limit, a server's GOAWAY goes (and more)
 
 // A stream: one record in its connection's table (the package's header, THE
@@ -74,6 +86,7 @@ struct Strm {
   bodyOpen: bool;           // a client's: the program is still sending the request's body
   readDone: bool;           // the message read on it is whole (End)
   wantWritable: bool;       // sendData refused a buffer: Writable when there is room
+  bodyGiven: bool;          // a body buffer was taken: the next may wait for credit (the first never does)
   timing: Timing;
 }
 
@@ -81,7 +94,7 @@ fn newStrm(id: u64, ours: bool, opened: bool) Strm {
   Strm(id: id, ours: ours, opened: opened, inbound: Chain.make(noBound), inFin: false,
     inDone: false, pendingOut: Chain.make(noBound), pendingFin: false, pendingReset: false,
     resetCode: 0u64, pendingStop: false, stopCode: 0u64, finWritten: false, req: false, token: 0u64,
-    wrote: false, bodyOpen: false, readDone: false, wantWritable: false, timing: Timing.zero())
+    wrote: false, bodyOpen: false, readDone: false, wantWritable: false, bodyGiven: false, timing: Timing.zero())
 }
 
 // What a connection's turns counted, for its host's DriverStats; 'takeCounts' moves them out
@@ -137,6 +150,8 @@ pub struct H3Conn is Move {
   h3Error: Option[HttpError];   // HTTP/3's failure, when it closed with one
   ended: bool;               // its Closed has gone
   budget: usize;             // the bytes of blocks its streams may hold beyond their bytes (THE BLOCK BUDGET)
+  sendShare: usize;          // the pool's bytes its written, unacknowledged data may hold before sendData holds the sender
+  quicRefusals: u64;         // q.refusals() as last counted
   shed: bool;                // the budget ended it: its buffers went home, what arrives is dropped
   callWanted: bool;          // the OS's verifier is to run (wantsCall)
   goAwayIn: Option[u64];     // HTTP/3's GOAWAY, for 'next'
@@ -162,7 +177,10 @@ pub struct H3Conn is Move {
   fn made(server: bool, q: quic.Connection, h: http3.Connection, token: u64, budget: usize, wakeStep: Duration,
       idLimit: u64, nextUni: u64, maxStreams: usize, now: Instant) H3Conn {
     let window = 4u64 * (u64.from(maxStreams) + 1u64) * u64.from(goAwayMargin);
-    H3Conn(server: server, token: token, q: q, h: h, streams: Streams(16usize), byId: Dict[u64, RecId](),
+    var qc = q;
+    qc.setRefusalCode(http3.h3InternalError);
+    H3Conn(server: server, token: token, q: qc, sendShare: sendShareOf(budget), quicRefusals: 0u64, h: h,
+      streams: Streams(16usize), byId: Dict[u64, RecId](),
       waitBidi: Deque[RecId](), waitUni: Deque[RecId](), nextUni: nextUni, nextReq: 0u64, idLimit: idLimit,
       goAwayAt: if idLimit > window {idLimit - window} else {0u64}, ready: Deque[Event](), spare: None,
       work: true, more: false, rounds: 0usize, sentTurn: 0usize, byWake: false, wake: forever(), wakeStep: wakeStep,
@@ -325,16 +343,34 @@ pub struct H3Conn is Move {
   }
 
   // How many more bytes a stream's sendData takes before it refuses (none while QUIC holds
-  // sendWatermark bytes of it)
+  // sendWatermark bytes of it, while the peer's credit for it or for the connection is used up, or
+  // while the connection's written bytes hold its share of the pool)
   pub fn writeRoomOf(self: &, slot: RecId) usize {
     match streams.borrow(slot) {
       case let Some(s) {
-        if heldInQuic(self, s) >= sendWatermark {0usize} else {h.writeRoom(s.id)}
+        if self.sendCreditOf(slot) == 0usize {0usize} else {h.writeRoom(s.id)}
       }
       else {0usize}
     }
   }
 
+  // How many body bytes the peer's flow-control credit takes now on a stream, 0 also while
+  // sendWatermark or the connection's share holds the sender: a program that cuts its body into pieces
+  // no longer than this queues nothing the peer has not asked for
+  pub fn sendCreditOf(self: &, slot: RecId) usize {
+    match streams.borrow(slot) {
+      case let Some(s) {
+        if heldInQuic(self, s) >= sendWatermark || heldByConn(self) >= sendShare {return 0usize;}
+        let c = creditOf(self, s);
+        usize.from(c)
+      }
+      else {0usize}
+    }
+  }
+
+  // The pool's bytes its written and unacknowledged data holds, by block capacity: QUIC's, HTTP/3's
+  // and what waits for a stream to open
+  pub fn heldToSend(self: &) usize {heldByConn(self)}
   // ---------------------------------------------------------------------------
   // The connection's state, as the host asks it
   // ---------------------------------------------------------------------------
@@ -432,10 +468,21 @@ pub struct H3Conn is Move {
 
   // Body bytes of a request (a client's) or a response (a server's), moved in: None once taken (or
   // dropped, the request having gone), or Some(buf) back when the stream holds sendWatermark bytes in
-  // QUIC or writeWatermark in HTTP/3 (Writable follows when there is room)
+  // QUIC or writeWatermark in HTTP/3, or when it was given body bytes already and either the peer's credit is
+  // used up or the connection holds its share of the pool (Writable follows when there is room). A
+  // stream given no body yet takes one buffer whatever the credit (a handler that ignores the return, as a
+  // short answer's does, loses nothing)
   pub fn sendBody(self: &mut, slot: RecId, buf: IoBuf, file: &Array[u8], line: u32) Option[IoBuf] {
     if !self.live(slot) {return None;}
-    if heldInQuic(self, streams.borrow(slot).unwrap()) >= sendWatermark {
+    var hold = false;
+    match streams.borrow(slot) {
+      case let Some(s) {
+        let inQuic = heldInQuic(self, s);
+        hold = inQuic >= sendWatermark || (s.bodyGiven && (heldByConn(self) >= sendShare || creditOf(self, s) == 0u64));
+      }
+      else {}
+    }
+    if hold {
       streams.borrowMut(slot).unwrap().wantWritable = true;
       return Some[IoBuf](buf);
     }
@@ -447,7 +494,7 @@ pub struct H3Conn is Move {
         streams.borrowMut(slot).unwrap().wantWritable = true;
         return Some[IoBuf](b);
       }
-      case is None[IoBuf] {}
+      case is None[IoBuf] {streams.borrowMut(slot).unwrap().bodyGiven = true;}
     }
     None
   }

@@ -1878,7 +1878,11 @@ is refused at `x`. So is a value used where the block stands and handed to no
 holder: dereferenced (`&*{ let x = ..; &x }`, `*{ .. }`), reached into
 (`{ .. }.n`, a tuple holding it) or taken as an operand. A block whose value
 is not used ends in `;` (`ErrorTailOpen`, `FlagTailSemi`) and has none, so
-`{ let x = ..; f(&x); }` is a statement like any other.
+`{ let x = ..; f(&x); }` is a statement like any other. A `try` block's success
+has no `;`, so where it stands says it is not used: as a statement, or the last
+line of a block ending in `;`, it hands nothing on, by its end or by a `?`
+(`pwDiscards`, `PathFrame.dropped`), so `try { var a = r()?; &a };` is accepted.
+Not one whose value needs finalizing: that runs after the block's variables end.
 
 **Temporaries.** A temporary at the root of a place — read through (`*mkso()`,
 `mk().n`), lent as an owner to a call or a method (`id(mkso())`,
