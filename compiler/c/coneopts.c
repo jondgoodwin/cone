@@ -60,6 +60,7 @@ enum
     OPT_META_STEPS,
     OPT_EXTFUN,
     OPT_SIMPLEBUILTIN,
+    OPT_SANITIZE,
     OPT_LINT_LLVM,
     OPT_INTRINSIC_FALLBACK,
     OPT_AWAIT_DIRECT,
@@ -120,6 +121,7 @@ static opt_arg_t args[] =
     { "meta-steps", '\0', OPT_ARG_REQUIRED, OPT_META_STEPS },
     { "extfun", '\0', OPT_ARG_NONE, OPT_EXTFUN },
     { "simplebuiltin", '\0', OPT_ARG_NONE, OPT_SIMPLEBUILTIN },
+    { "sanitize", '\0', OPT_ARG_REQUIRED, OPT_SANITIZE },
     { "lint-llvm", '\0', OPT_ARG_NONE, OPT_LINT_LLVM },
     { "intrinsic-fallback", '\0', OPT_ARG_NONE, OPT_INTRINSIC_FALLBACK },
     { "await-direct", '\0', OPT_ARG_NONE, OPT_AWAIT_DIRECT },
@@ -199,6 +201,8 @@ static void usage()
         "  --ir            Output an IR tree for the whole program.\n"
         "  --asm           Output an assembly file.\n"
         "  --llvmir        Output an LLVM IR file.\n"
+        "  --sanitize      Mark every function this compile defines for a sanitizer.\n"
+        "    =address|thread|leak   The link needs the matching -fsanitize (congo adds it).\n"
         "  --trace, -t     Enable parse trace.\n"
         "  --width, -w     Width to target when printing the IR.\n"
         "    =columns      Defaults to the terminal width.\n"
@@ -481,6 +485,14 @@ int coneOptSet(ConeOptions *opt, int *argc, char **argv) {
         case OPT_VERIFY: opt->verify = 1; break;
         case OPT_EXTFUN: opt->extfun = 1; break;
         case OPT_SIMPLEBUILTIN: opt->simple_builtin = 1; break;
+        case OPT_SANITIZE:
+            if (strcmp(s.arg_val, "address") == 0 || strcmp(s.arg_val, "thread") == 0 || strcmp(s.arg_val, "leak") == 0)
+                opt->sanitize = s.arg_val;
+            else {
+                printf("--sanitize takes address, thread or leak: %s\n", s.arg_val);
+                ok = 0;
+            }
+            break;
         case OPT_FILENAMES: opt->print_filenames = 1; break;
         case OPT_CHECKTREE: opt->check_tree = 1; break;
         case OPT_REPORT_TRUST: opt->report_trust = 1; break;

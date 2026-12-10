@@ -1,0 +1,58 @@
+// A 'let' global made by 'Atomic[T].of(c)', with c a constant, is static data
+// in memory that stays writable: its initializer holds c, and no setup stores
+// it at start-up (cases.toml pins both in the IR). Its value is there before
+// anything runs, so 'init' changes it with no setup having come first, two
+// threads add to it at once, and main reads the total, which is exact:
+// hits 3 + 10 (init) + 2 * 1000 = 2013; total 5 + 2 * 1000 * 2 = 4005.
+// A flag, an Atomic[bool], starts true and is cleared; a second starts false and
+// is set by 'init'. An argument that is not a constant, 'Atomic[u32].of(base())',
+// stays a setup, which runs before 'init'.
+
+mod concurrency_atomic_static;
+
+import stdio use *;
+import thread;
+
+let hits = Atomic[u32].of(3u32);
+let total = Atomic[u64].of(5u64);
+let on = Atomic[bool].of(true);
+let ready = Atomic[bool].of(false);
+
+fn base() u32 {7u32}
+let computed = Atomic[u32].of(base());
+
+fn @initpure init() {
+  hits.add(10u32);
+  ready.store(true);
+}
+
+fn work(n: u64) u64 {
+  var i = 0u64;
+  while i < n {
+    hits.add(1u32);
+    total.add(2u64);
+    i = i + 1u64;
+  }
+  i
+}
+
+fn show(label: &str, n: u64) {
+  printStr(label);
+  printStr(" ");
+  printUInt(n);
+  printStr("\n");
+}
+
+fn main() {
+  initAll();
+  show("at start", u64.from(hits.load()));
+  show("ready", if ready.load() {1u64} else {0u64});
+  let t1 = thread.start(1000u64, &work);
+  let t2 = thread.start(1000u64, &work);
+  show("joined", t1.join() + t2.join());
+  show("hits", u64.from(hits.load()));
+  show("total", total.load());
+  on.store(false);
+  show("on", if on.load() {1u64} else {0u64});
+  show("computed", u64.from(computed.load()));
+}

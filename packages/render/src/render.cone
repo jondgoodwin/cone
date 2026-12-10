@@ -241,13 +241,12 @@
 //   gpumesh.cone   GpuMesh, mesh slots and handles, LodChain
 //   material.cone  Material, material and texture slots and handles; lit.slang's and lines.slang's SPIR-V
 //   custom.cone    CustomPipeline, pipeline slots and handles: the contract a custom pipeline keeps
-//   skin.cone      Skin, the bones' layout, the CPU's twin of skinning.slang
+//   (renderdata)   Skin, Camera, Light, Image, MorphTargets: the plain data types, in the renderdata package, passed on
+//                  by 'import renderdata pub use'
 //   lighting.cone  Sky, PbrMaterial, Environment; pbr.slang's and ibl.slang's SPIR-V
 //   post.cone      Post: the HDR frame, bloom, tone mapping; post.slang's SPIR-V
-//   camera.cone    Camera, Light
 //   views.cone     RenderView, ViewMaterials, ReflectionProbe; viewmat.slang's and probe.slang's SPIR-V
-//   image.cone     Image
-//   morph.cone     MorphTargets, Morpher, MorphMixer; morph.slang's SPIR-V
+//   morph.cone     Morpher, MorphMixer; morph.slang's SPIR-V
 //   shadow.cone    ShadowSettings, the cascades' maths, the shadow map and its casters' pipelines and passes;
 //                  shadowcast.slang's, shadowcutlit.slang's and shadowcutpbr.slang's SPIR-V
 //   fx.cone        ImageFx and FxSettings (the passes' order and tiers); taa.cone, fxaa.cone, exposure.cone,
@@ -276,6 +275,8 @@ mod render;
 
 import libc;
 import imagedecode;
+import renderdata pub use Perspective, Orthogonal, Camera, exposureFromEv100, Light, NO_BONES, BONE_BYTES, BONE_FLOATS,
+  FIRST_BONES, Skin, boneRows, skinningMatrix, Image, MorphTargets;
 import gpu use *;
 import vulkan;
 import time use Instant;
@@ -294,27 +295,6 @@ fn logLine(msg: &str) {
   let v: &Array[u8] = m.view();
   libc.fflush(libc.stdout());
   libc.fwrite(v as *u8, 1usize, v.len, libc.stderr());
-}
-
-// The whole of a file, or ok false when it cannot be opened
-fn readFile(path: &Path, ok: &mut bool) String {
-  var text = String();
-  var cpath = String.from(path.view());
-  let f = libc.fopen(cpath.cstr(), "rb");
-  if !f {
-    *ok = false;
-    return text;
-  }
-  var buf = Array[u8, 4096]() <- fill 0u8;
-  var going = true;
-  while going {
-    let n = libc.fread(&mut buf[0], 1usize, 4096usize, f);
-    if n > 0usize { text.appendBytes(&buf[..<n]); }
-    going = n == 4096usize;
-  }
-  libc.fclose(f);
-  *ok = true;
-  text
 }
 
 // The bytes of the frame uniforms (renderframe.slang's Frame) and of the
