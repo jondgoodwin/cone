@@ -244,8 +244,7 @@ fn defaultIsEight() {
   expect(c.rms != a.rms, "the default is not 0.2");
 }
 
-// The fit it makes (30 rounds, tuned) is handed to 'mutants', which compares against its first 8 rounds
-fn sphereFit() CageFit {
+fn sphereFit() {
   let target = sphere(1., 4u32);
   let start = skew(&icosahedron(1.3), 1., 1.4, 0.6);
   var problems = List[String]();
@@ -259,7 +258,7 @@ fn sphereFit() CageFit {
   var lo = 1.30;
   var hi = 1.38;
   var k = 0;
-  while k < 24 {
+  while k < 14 {
     let a = lo + (hi - lo) / 3.;
     let b = hi - (hi - lo) / 3.;
     if regularRms(&target, a) < regularRms(&target, b) { hi = b; } else { lo = a; }
@@ -282,7 +281,6 @@ fn sphereFit() CageFit {
   expect(fit.max < 0.01, "sphere: no distance above 0.01");
   expect(fit.targetRms > 0. && fit.surfaceRms > 0., "sphere: both directions measured");
   expect(fit.max >= fit.targetMax && fit.max >= fit.surfaceMax, "sphere: max is the greater of the two");
-  fit
 }
 
 fn exactCages() {
@@ -448,28 +446,24 @@ fn southTravel(smoothness: f32) f64 {
   worst
 }
 
-// 'plane30' is the 30-round plane fit of the sphere (from 'sphereFit'). The fits are deterministic and a round
-// does not look ahead, so its first 8 rounds are the 8-round fit: its measure after round 8 is that fit's rms
-// (the rms falls every round, so the best round is the last), and likewise for the point fit below. Running
-// each of them again took 46 of this test's 83 seconds.
-fn mutants(plane30: &CageFit) {
+fn mutants() {
   let target = sphere(1., 4u32);
   let start = skew(&icosahedron(1.3), 1., 1.4, 0.6);
   var p = List[String]();
-  let planeRms = *plane30.history[8usize];
-  let planeRound1 = *plane30.history[1usize];
+  let plane = fitTuned(&target, &start, 3u32, 8u32, &uni p);
+  let point = fitCageWith(&target, &start, 3u32, 8u32, tuned, false, false, &uni p);
+  expect(plane.rms > 0.003 && plane.rms < 0.004, "mutant point-to-point: the plane's rms after 8 rounds is 0.00351");
+  expect(point.rms > 0.012 && point.rms < 0.022, "mutant point-to-point: 0.0164 after the same 8 rounds");
+  expect(point.rms > plane.rms * 4., "mutant point-to-point: over 4 times the plane's (4.7)");
+  expect(*point.history[8usize] < *point.history[7usize], "mutant point-to-point: still falling");
+  let plane30 = fitTuned(&target, &start, 3u32, 30u32, &uni p);
   let point30 = fitCageWith(&target, &start, 3u32, 30u32, tuned, false, false, &uni p);
-  let pointRms = *point30.history[8usize];
-  expect(planeRms > 0.003 && planeRms < 0.004, "mutant point-to-point: the plane's rms after 8 rounds is 0.00351");
-  expect(pointRms > 0.012 && pointRms < 0.022, "mutant point-to-point: 0.0164 after the same 8 rounds");
-  expect(pointRms > planeRms * 4., "mutant point-to-point: over 4 times the plane's (4.7)");
-  expect(*point30.history[8usize] < *point30.history[7usize], "mutant point-to-point: still falling");
   expect(point30.rms > plane30.rms * 2., "mutant point-to-point: still over 2 times the plane's after 30 rounds (0.00796, 0.00297)");
   // no smoothness: the first step is larger (0.0723 against 0.0576), and the fit stops at round 6, at the floor
   let flat = fitCageWith(&target, &start, 3u32, 8u32, 0., true, false, &uni p);
-  expect(flat.rms < planeRms * 0.9, "mutant no smoothness: after 8 rounds 15% below the smoothed fit's (0.002966, 0.00351)");
+  expect(flat.rms < plane.rms * 0.9, "mutant no smoothness: after 8 rounds 15% below the smoothed fit's (0.002966, 0.00351)");
   expect(flat.rounds < 8u32, "mutant no smoothness: it stops before 8 rounds, a round gaining under 0.05% (6)");
-  expect(*flat.history[1usize] > planeRound1 * 1.1, "mutant no smoothness: round 1 goes further (0.0723 against 0.0576)");
+  expect(*flat.history[1usize] > *plane.history[1usize] * 1.1, "mutant no smoothness: round 1 goes further (0.0723 against 0.0576)");
   expect(plane30.rms < flat.rms * 1.01, "no smoothness: the smoothed fit catches up, within 1% after 30 rounds");
   // far controls: the southern 3 travel 1.626 with the default, 2.025 without
   let kept = southTravel(tuned);
@@ -541,11 +535,11 @@ fn alongNormals() {
 fn main() i32 {
   alongNormals();
   defaultIsEight();
-  let plane30 = sphereFit();
+  sphereFit();
   exactCages();
   heightsOfSphere();
   fin();
   determinism();
-  mutants(&plane30);
+  mutants();
   done()
 }
