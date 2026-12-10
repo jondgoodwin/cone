@@ -96,6 +96,8 @@
 //   reply.answer(response)                      an HttpReply, once
 //                                               (A HANDLER THAT RETURNS ITS RESPONSE)
 //   liveConnActors()  liveServerActors()     the actors of a routed server that exist now
+//   deadlinesArmed()                          the request deadlines armed so far (a route without requestWithin arms none)
+//   server.lateAnswers()                      the handler answers that came after their request was gone (a deadline, a reset)
 //
 // Each of the first four and the two of a connection makes an OPERATION, an
 // actors.Awaitable[R], which does nothing until an 'await' in a behaviour
@@ -516,7 +518,9 @@
 // A REQUEST'S TIME LIMIT: 'cfg.requestWithin(d)', or 'routes.respond(..).requestWithin(d)' for one route (in place
 // of the server's); none by default, and then a handler that never answers holds its request until the client, the
 // connection or shutdown ends it. It runs from the request's head to the last byte of the response written. Passed
-// with no response head gone: 408, after which HTTP/1.1 closes. With one gone: HTTP/1.1 closes the connection,
+// with no response head gone: 503 (HTTP/1.1 closes after it only if the request body was not read to its end; HTTP/2
+// and 3 end the stream only; a handler's answer after it is dropped and counted, 'server.lateAnswers()'; a handler
+// that ignores cancellation, computing instead of awaiting, runs on until it returns, as in Go). With one gone: HTTP/1.1 closes the connection,
 // HTTP/2 and 3 reset the stream. Either way 'req.group' is cancelled (tests/requestlimit.cone).
 // CUTTING A REQUEST OFF: 'handle' returns 'HttpResponse.abort()' (or gives it to 'reply.answer'): nothing is sent,
 // HTTP/1.1 closes, HTTP/2 and 3 reset the stream.
@@ -620,6 +624,7 @@ import diag;
 import stages use PieceGen, PieceGenWithEnd, PieceItem, cutError;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
+let armedDeadlines: Atomic[u64]; // serverexchanges.cone: request deadlines armed (requestWithin), for deadlinesArmed()
 let liveServers: Atomic[u64];    // ...and ServerActors
 let liveClients: Atomic[u64];    // clientactor.cone: ClientActors alive
 let liveClientConns: Atomic[u64];    // ...and ClientConnActors
@@ -635,6 +640,7 @@ let programOver: Atomic[bool];
 fn @initpure init() {
   nextId = Atomic[u64].of(0u64);
   liveConns = Atomic[u64].of(0u64);
+  armedDeadlines = Atomic[u64].of(0u64);
   liveServers = Atomic[u64].of(0u64);
   liveClients = Atomic[u64].of(0u64);
   liveClientConns = Atomic[u64].of(0u64);

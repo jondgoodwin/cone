@@ -377,7 +377,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     match within {
-      case let Some(d) {rec.dueAt = Some[Instant](now + d); timed = true;}
+      case let Some(d) {rec.dueAt = Some[Instant](now + d); timed = true; armedDeadlines.add(1u64);}
       else {}
     }
     if !h2 {h1By = rec.dueAt;}
@@ -624,13 +624,20 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // running (h2Live) until its response is sent here, or, for a streamed body, until the walk of it ends
   fn xAnswer(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, resp: HttpResponse) {
     var ok = false;
+    // MUTANT: the answer found by its slot, not by its tag too
+    var bySlot = false;
+    #if #defined("MUT_ANSWER_BY_SLOT") {bySlot = true;} #else {}
     match streams.get(&stream) {
-      case let Some(r) {ok = r.rid == rid && r.state == stHanded;}
+      case let Some(r) {ok = (r.rid == rid || bySlot) && r.state == stHanded;}
       else {}
     }
-    if !ok {
-      self.served(rid);
-      return;
+    // MUTANT: a late answer kept, so it goes out as a second status
+    #if #defined("MUT_LATE_ANSWER_KEPT") {} #else {
+      if !ok {
+        self.served(rid);
+        srv.answerLate();
+        return;
+      }
     }
     var res = resp;
     var aborted = false;
@@ -1213,8 +1220,8 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     if h1By is Some && streams.len() == 0usize {h1By = None[Instant];}
   }
 
-  // The deadlines that have passed: a request with no response begun is answered 408 (HTTP/1.1: and the connection
-  // closes after it), a response begun is cut off
+  // The deadlines that have passed: a request with no response begun is answered 503 (HTTP/1.1: and the connection
+  // closes after it unless its body was read to the end), a response begun is cut off
   fn expire(self: &mut, sc: &mut C, host: ExchangeHost, now: Instant) {
     // MUTANT: no request deadline
     #if #defined("MUT_NO_REQUEST_DEADLINE") {} #else {
@@ -1242,20 +1249,23 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         let stream = due[i];
         var state = stStreaming;
         var rid = 0u64;
+        var whole = true;
         match streams.get(&stream) {
           case let Some(r) {
             state = r.state;
             rid = r.rid;
+            whole = !r.streamed || r.bodyEnd;
           }
           else {}
         }
         if state < stStreaming {
           if state == stQueued {srv.drop1(id, rid);}
+          // HTTP/1.1 keeps the connection when the request's body was read to its end, else it closes after the 503
           if !sc.isHttp2() {
-            sc.shutdown();
+            if !whole {sc.shutdown();}
             h1By = None[Instant];
           }
-          self.answerText(sc, host, stream, 408u16, "the request took too long", state != stFresh);
+          self.answerText(sc, host, stream, 503u16, "the request took too long", state != stFresh);
         } else {
           self.cutOffStream(sc, host, stream);
         }
@@ -1752,9 +1762,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   fn failWaiters(self: &mut, sc: &mut C, host: ExchangeHost, rec: Strm, stream: u32) {
     var r = rec;
-    match &r.group {
-      case let &Some(g) {g.cancel();}
-      else {}
+    // MUTANT: the request's group not cancelled
+    #if #defined("MUT_NO_DEADLINE_CANCEL") {} #else {
+      match &r.group {
+        case let &Some(g) {g.cancel();}
+        else {}
+      }
     }
     match r.waitPiece.take() {
       case var Some(rp) {rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));}
