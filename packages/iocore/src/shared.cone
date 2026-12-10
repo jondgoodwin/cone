@@ -84,8 +84,9 @@
 // TCP ON THE WORKER PORT. A stream socket is worker-side (the entry's 'worker' is 1) when it came from a
 // worker-side listener (accepted) or from 'connect' (ACCEPT AND CONNECT): it is joined to the worker port
 // as it is registered, before anything is issued on it.
-// Recv, RecvReady (a zero-byte receive on Windows, a MSG_PEEK on Linux) and Send (one buffer or a gather)
-// on it are issued like a datagram's: 'issue' tries under the entry's lock, 'issueWaiting' lists what is
+// Recv, RecvReady (a zero-byte receive on Windows; on Linux the socket's read edge, answered with no call
+// at all, and a MSG_PEEK only when the READ HINT, 'bits', says bytes may already be there) and Send (one
+// buffer or a gather) on it are issued like a datagram's: 'issue' tries under the entry's lock, 'issueWaiting' lists what is
 // left, the port's 'udpReady' / 'udpCompleted' answers it, and all of these (and the end of a record, an
 // unpublish, a close, a cancel) hold the entry EXCLUSIVE, since a stream's partial send and its order are one
 // socket's. ORDERS. Linux: a new receive or send does not try while others wait on the socket (rwait,
@@ -258,6 +259,18 @@ pub const watchCovered = 0u32;   // nothing to register: the group's watch of th
 pub const watchSide = 1u32;      // the caller registers a watch of the handle's side, with the number answered
 pub const watchRecord = 2u32;    // the caller registers a watch of this record alone
 
+// An entry's 'bits'. THE READ HINT (Linux, a worker-side stream): readiness is edge-triggered, so an edge that
+// finds no read waiting would be lost, and a read that did not look would never come. 'bitData' says bytes may be
+// there: set by every read edge (udpReady) and by a receive that filled its buffer, cleared by a receive that
+// would block or took less than its room (nothing is left, and the next bytes bring an edge). 'bitEnd' says the
+// peer closed or the socket failed (RDHUP, HUP or ERR came): it never clears, since a read then answers at once
+// and no further edge will say so. A read with no hint lists itself without looking (no receive call); one with a
+// hint looks. Every change is under the entry's lock, and an edge is taken under its exclusive lock, so an edge
+// is either before a read's look (the hint is set) or after its listing (it finds the read)
+const bitHold = 1u8;
+const bitData = 2u8;
+const bitEnd = 4u8;
+
 // One handle's entry: 88 bytes, so two handles' locks are not one cache line
 struct SEntry {
   gen: u32;                // the Handle's generation while published; 0 while not (atomic)
@@ -276,7 +289,8 @@ struct SEntry {
   closing: u8;             // its close has been asked: nothing is issued on it (under the lock)
   skip: u8;                // Windows: its completions skip the port on success
   worker: u8;              // a socket whose waits are the worker port's, not the Loop's (UDP ON THE WORKER PORT)
-  hold: u8;                // tests: datagram sends are answered as if the socket would block (holdSends)
+  bits: u8;                // bitHold (tests: datagram sends are answered as if the socket would block, holdSends) and,
+                           // Linux, a worker-side stream's READ HINT: bitData, bitEnd (below). Under the entry's lock
   owner: u8;               // ownCaller, ownLoop or ownMade (WHOSE A HANDLE IS)
   waited: u8;              // Windows: a child some wait has answered for; a second wait fails errorNoChildren
   rwatched: u64;           // the id of the cancel group watching the reads' list, 0: none (CANCEL WATCHES) (atomic)
@@ -458,7 +472,7 @@ pub struct Shared is Move, Sendable {
     (*e).family = family;
     (*e).skip = if skip {1u8} else {0u8};
     (*e).worker = if worker {1u8} else {0u8};
-    (*e).hold = 0u8;
+    (*e).bits = bitData;     // a new socket may already hold bytes: its first read looks
     (*e).closing = 0u8;
     (*e).owner = owner;
     (*e).waited = 0u8;
@@ -1119,6 +1133,20 @@ pub struct Shared is Move, Sendable {
     true
   }
 
+  // THE READ HINT (bits): whether a receive on h's worker-side stream should look at the socket now. False
+  // (Linux only) when the last receive would block or took all there was, and no edge has come since: the read
+  // then lists itself and waits for the edge, with no receive call and no buffer taken. True on Windows and for
+  // a handle that names nothing here (its start answers the failure). The caller holds no lock
+  pub fn readHint(self: &, h: Handle) bool {
+    #if #os == .windows {return true;} #else {
+    if !self.lock(h) {return true;}
+    let e = self.entry(h.index);
+    let hint = (*e).worker == 0u8 || ((*e).bits & (bitData | bitEnd)) != 0u8;
+    self.unlock(h);
+    hint
+    }
+  }
+
   // h's entry let go: h was locked by this thread (whether or not it has
   // unpublished or retired h since)
   pub fn unlock(self: &, h: Handle) {
@@ -1405,7 +1433,7 @@ pub struct Shared is Move, Sendable {
     // started under the shared lock, STARTED UNDER THE SHARED LOCK)
     #if #os != .windows {
       if udp && (*e).worker != 0u8 && k == diag.kindSendTo {
-        if (*e).hold != 0u8 {return issueNot;}
+        if ((*e).bits & bitHold) != 0u8 {return issueNot;}
         if mode != tryRetry && (*e).swait as usize != 0usize {return issueNot;}
       }
     }
@@ -1423,7 +1451,35 @@ pub struct Shared is Move, Sendable {
     } #else {
       if acc {return self.lxAccept(e, p, now);}
       if conn {return lxConnected(p, (*e).raw, now);}
+      // THE READ HINT (bits, above): a worker-side stream's receive that has no hint does not look
+      let rd = tcpWorker && (k == diag.kindRecv || k == diag.kindRecvReady);
+      var room = 0usize;
+      if rd {
+        room = r.bufRoom();
+        if k == diag.kindRecvReady {
+          // The edge's retry of a zero-byte receive: the edge is its answer, with no peek (the receive that
+          // follows tells bytes from the end, and finds none if another read took them)
+          if mode == tryRetry {
+            stampIssued(p, now);
+            return answeredHere(p, diag.outcomeDone, 0usize, 0u32);
+          }
+          if ((*e).bits & (bitData | bitEnd)) == 0u8 {return issueNot;}
+        }
+      }
       let got = lxIssue(p, (*e).raw, now, (*e).worker != 0u8);
+      if rd {
+        if got == issueNot {
+          // would block: nothing is left until the next edge
+          (*e).bits = (*e).bits & (0xFFu8 - bitData);
+        } else if got == issueDone && r.status == diag.outcomeDone {
+          // bytes, or the end: a full buffer leaves more behind, no edge to say so
+          if k == diag.kindRecv && r.n > 0usize && r.n < room {
+            (*e).bits = (*e).bits & (0xFFu8 - bitData);
+          } else {
+            (*e).bits = (*e).bits | bitData;
+          }
+        }
+      }
       // A send that moved part of its bytes on a worker-side stream stays here: it goes on from 'done'
       // under issueWaiting, which lists it, never again from the start and never on the Loop
       if got == issuePending && (tcpWorker || pipe) && mode == tryPublic {return issueNot;}
@@ -1564,7 +1620,8 @@ pub struct Shared is Move, Sendable {
   pub fn holdSends(self: &, h: Handle, on: bool) {
     #if #os == .windows {return;} #else {
     if !self.lock(h) {return;}
-    (*self.entry(h.index)).hold = if on {1u8} else {0u8};
+    let e = self.entry(h.index);
+    (*e).bits = if on {(*e).bits | bitHold} else {(*e).bits & (0xFFu8 - bitHold)};
     self.unlock(h);
     }
   }
@@ -1582,6 +1639,10 @@ pub struct Shared is Move, Sendable {
     if !self.lock(h) {return;}
     let e = self.entry(index);
     if (*e).worker != 0u8 && (*e).closing == 0u8 {
+      // THE READ HINT (bits): every read edge says bytes may be there, and a close or failure says so for good,
+      // whether a read waits or not
+      if (events & (epollIn | epollErr | epollHup | epollRdHup)) != 0u32 {(*e).bits = (*e).bits | bitData;}
+      if (events & (epollErr | epollHup | epollRdHup)) != 0u32 {(*e).bits = (*e).bits | bitEnd;}
       if (events & (epollIn | epollErr | epollHup | epollRdHup)) != 0u32 {self.drainWaits(e, true, out);}
       if (events & (epollOut | epollErr | epollHup)) != 0u32 {self.drainWaits(e, false, out);}
     }

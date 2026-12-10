@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -273,6 +274,57 @@ class InheritedLinker(unittest.TestCase):
         entries = [e for e in lib.split(";") if e]
         self.assertEqual(entries[-1], mine)
         self.assertTrue(entries[0].lower().endswith("x64"), entries[0])
+
+
+class Sanitize(unittest.TestCase):
+    """--sanitize=<kind>: on conec's command line (so in every compile's key),
+    in the shared build folder's name, and refused where it cannot link."""
+
+    def command_under(self, kind):
+        saved = congo.SANITIZE[0]
+        congo.SANITIZE[0] = kind
+        try:
+            command = congo.conec_command(["conec", "-o", "out", "pkg.cone"])
+            folder = congo.shared_folder(congo.Path("root"), "debug")
+        finally:
+            congo.SANITIZE[0] = saved
+        return command, folder
+
+    def test_the_kind_is_on_conecs_command_line(self):
+        command, _ = self.command_under("address")
+        self.assertIn("--sanitize=address", command)
+        self.assertNotIn("--sanitize=address", self.command_under(None)[0])
+
+    def test_the_cache_key_differs_by_kind(self):
+        keys = set()
+        for kind in (None, *congo.SANITIZE_KINDS):
+            command, _ = self.command_under(kind)
+            keys.add(congo.key_of(["command " + congo.json.dumps(command)]))
+        self.assertEqual(len(keys), 4)
+
+    def test_the_shared_build_folder_differs_by_kind(self):
+        folders = {self.command_under(kind)[1] for kind in (None, *congo.SANITIZE_KINDS)}
+        self.assertEqual(len(folders), 4)
+
+    def test_windows_refuses_with_linux_only_for_now(self):
+        self.assertEqual(congo.sanitize_refusal("address", "windows"), "--sanitize is Linux only for now")
+        self.assertIsNone(congo.sanitize_refusal("address", "linux"))
+        self.assertIsNone(congo.sanitize_refusal(None, "windows"))
+
+    def test_the_command_line_refuses_on_windows(self):
+        if congo.HOST_OS == "linux":
+            self.skipTest("Linux takes --sanitize")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status = congo.main(["build", "--sanitize=address"])
+        self.assertEqual(status, 1)
+        self.assertIn("Linux only for now", err.getvalue())
+
+    def test_an_unknown_kind_is_refused(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            congo.parse_args(["build", "--sanitize=bogus"])
+        self.assertIn("address", err.getvalue())
 
 
 class Scenarios(unittest.TestCase):
@@ -1992,6 +2044,21 @@ class Testing(unittest.TestCase):
     tearDown = Scenarios.tearDown
     congo = Scenarios.congo
 
+    @unittest.skipUnless(sys.platform == "win32", "link.exe writes the .ilk files")
+    def test_a_test_build_leaves_no_ilk(self):
+        pkg = self.counter(self.root)
+        self.env.pop("LINK", None)
+        build = pkg / "build"
+        # _LINK_ comes after Congo's options on the link line, so it wins
+        self.env["_LINK_"] = "/INCREMENTAL"
+        self.congo("test", "doubles", "--no-run", cwd=pkg)
+        self.assertTrue(list(build.rglob("*.ilk")), "_LINK_=/INCREMENTAL wins")
+        del self.env["_LINK_"]
+        # and the next link removes the .ilk that one left
+        self.congo("test", "doubles", "--no-run", cwd=pkg)
+        self.assertTrue(list(build.rglob("doubles.exe")))
+        self.assertEqual(list(build.rglob("*.ilk")), [])
+
     def counter(self, root: Path) -> Path:
         """A library in no registry, with one function; a test of it that
         passes, one whose expected output is wrong, and one that ends with the
@@ -2099,6 +2166,30 @@ class Testing(unittest.TestCase):
         # the test program was linked, and no run left its mark
         build = pkg / "build" / "debug" / "tests"
         self.assertTrue((build / "doubles" / f"doubles{congo.EXE_EXT}").is_file())
+
+    def test_clean_passed_deletes_what_passed_and_keeps_what_failed(self):
+        pkg = self.counter(self.root)
+        tests = pkg / "build" / "debug" / "tests"
+        examples = pkg / "build" / "debug" / "examples"
+        # Without the switch, every folder stays
+        plain = self.congo("test", cwd=pkg, ok=False)
+        for folder in (tests / "doubles", tests / "wrong", tests / "status", examples / "show"):
+            self.assertTrue(folder.is_dir(), folder)
+        run = self.congo("test", "--clean-passed", cwd=pkg, ok=False)
+        # The result is the same with it as without
+        self.assertEqual((run.returncode, plain.returncode), (1, 1), run.stdout + run.stderr)
+        self.assertIn("test doubles ... ok", run.stdout)
+        self.assertIn("test wrong ... FAILED", run.stdout)
+        self.assertFalse((tests / "doubles").exists())
+        self.assertFalse((tests / "status").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((tests / "wrong" / f"wrong{congo.EXE_EXT}").is_file())
+        self.assertTrue((examples / "broken").is_dir())
+        # With --no-run, what built is deleted ('wrong' builds)
+        self.congo("test", "--no-run", "--clean-passed", cwd=pkg, ok=False)
+        self.assertFalse((tests / "wrong").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((examples / "broken").is_dir())
 
     def test_a_test_has_expected_files_of_its_own_for_a_host(self):
         # tests/<name>.<host>.out (and .err) is compared in place of
@@ -4786,6 +4877,9 @@ class ConeCongoParity(unittest.TestCase):
     test_a_test_program_is_compiled_only_when_it_changes = (
         BuildCache.test_a_test_program_is_compiled_only_when_it_changes)
     test_a_test_that_skips_itself = Testing.test_a_test_that_skips_itself
+    counter = Testing.counter
+    test_clean_passed_deletes_what_passed_and_keeps_what_failed = (
+        Testing.test_clean_passed_deletes_what_passed_and_keeps_what_failed)
 
 
 @unittest.skipUnless(IS_WINDOWS, "vcvars64.bat is Visual Studio's, on Windows")
@@ -4925,6 +5019,38 @@ class IndexRegistries(unittest.TestCase):
         self.assertEqual(self.program_output(run), "11\n22\n33\n")
         self.assertNotIn("Downloading", run.stdout)
         self.assertNotIn("Updating registry", run.stdout)
+
+    def test_a_fetch_clears_what_an_earlier_one_left_read_only(self):
+        # A stale '<commit>.partial' and a stale clone, each holding a read-only file in a
+        # read-only subfolder (as git's pack files are on Windows): the fetch removes both,
+        # with package fs only. Nothing stale at all is success too (the other fetch tests).
+        src, src_url = self.repo("src")
+        self.library(src, "alpha", self.answer(11))
+        first = self.commit(src, "first")
+        index, index_url = self.index()
+        self.entry(index, "alpha", src_url, first)
+        self.commit(index, "entry")
+        self.config(indexes=[index_url])
+        self.app("alpha")
+        repo_dir = self.root / "home" / "src" / congo.url_slug(src_url)
+        stale = [repo_dir / f"{first}.partial", repo_dir / first]
+        for folder in stale:
+            deep = folder / "objects" / "pack"
+            deep.mkdir(parents=True)
+            (deep / "pack-1.idx").write_text("stale")
+            os.chmod(deep / "pack-1.idx", 0o444)
+            os.chmod(deep, 0o555)
+            os.chmod(folder / "objects", 0o555)
+        try:
+            run = self.congo("run", "app.cone", cwd=self.root)
+            self.assertEqual(self.program_output(run), "11\n")
+            self.assertFalse((repo_dir / first / "objects").exists())
+            self.assertFalse((repo_dir / f"{first}.partial").exists())
+        finally:
+            for folder in stale:
+                for path in [folder / "objects", folder / "objects" / "pack"]:
+                    if path.exists():
+                        os.chmod(path, 0o700)
 
     def test_a_push_to_the_source_changes_nothing_until_publish_moves_the_pin(self):
         src, src_url = self.repo("src")
@@ -5480,6 +5606,23 @@ def parallel_tasks() -> list[list[str]]:
     if together:
         tasks.insert(0, together)    # the long ones first
     return tasks
+
+
+class WindowsLinkLine(unittest.TestCase):
+    """The link line on Windows, read with the host faked so it runs anywhere:
+    no link is incremental, debug or release, stripped or not."""
+
+    def test_no_link_is_incremental(self):
+        from unittest import mock
+        linker = congo.Linker.__new__(congo.Linker)
+        linker.tool = "link.exe"
+        linker.conestd = Path("conestd.lib")
+        for release in (False, True):
+            for strip in (False, True):
+                with mock.patch.object(congo, "IS_WINDOWS", True):
+                    line = linker.command([Path("a.obj")], Path("prog.exe"), [], [],
+                                          release=release, strip=strip)
+                self.assertIn("/INCREMENTAL:NO", line)
 
 
 class UnixLinkLine(unittest.TestCase):

@@ -1182,7 +1182,7 @@ pub struct ListIter['a, T] is Iterator[&T] {
   end: usize;
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a T] {
+  pub fn next(self: &'s mut) Option[&'a T] {
     if pos >= end { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -1857,7 +1857,7 @@ pub struct DequeItems['a, T] is Iterator[&T] {
   deque: &'a Deque[T];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a T] {
+  pub fn next(self: &'s mut) Option[&'a T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -1872,7 +1872,7 @@ pub struct DequeMutItems['a, T] is Iterator[&mut T] {
   deque: &'a mut Deque[T];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a mut T] {
+  pub fn next(self: &'s mut) Option[&'a mut T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -1886,7 +1886,7 @@ pub struct DequeUniItems['a, T] {
   deque: &'a uni Deque[T];
   pos: usize;
 
-  pub fn next(self: &uni) Option[&'a uni T] {
+  pub fn next(self: &'s uni) Option[&'a uni T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -1925,7 +1925,7 @@ pub struct DequeGcTraceItems['a, T] is Iterator[&mut T] {
   deque: &'a mut Deque[T];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a mut T] {
+  pub fn next(self: &'s mut) Option[&'a mut T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -2490,8 +2490,14 @@ const noBucket = 0xFFFFFFFFFFFFFFFFusize;
 
 // The 8 control bytes from pos on, as one word (the first byte is the lowest),
 // read however pos is aligned. The last 8 control bytes copy the first 8, so a
-// group that begins near the end wraps around
-fn ctrlGroup(ctrl: *u8, pos: usize) u64 inline { mem.readRaw[u64]((ctrl + pos) as *u64) }
+// group that begins near the end wraps around. Moved as bytes, because
+// 'mem.readRaw[u64]' takes its pointer to be aligned for a u64; the optimiser
+// makes the move one unaligned load
+fn ctrlGroup(ctrl: *u8, pos: usize) u64 inline {
+  var g = 0u64;
+  mem.moveRaw[u8]((&uni g) as *u8, ctrl + pos, 8usize);
+  g
+}
 
 // Set bucket i's control byte, and its copy past the end if it is among the first 8
 fn ctrlSet(ctrl: *u8, mask: usize, i: usize, v: u8) inline {
@@ -3009,7 +3015,7 @@ pub struct DictKeys['a, K: Hash, V] is Iterator[&K] {
   dict: &'a Dict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a K] {
+  pub fn next(self: &'s mut) Option[&'a K] {
     let i = nextFull(dict.ctrl, dict.mask, pos);
     if i == noBucket { pos = dict.mask + 1usize; return None; }
     pos = i + 1usize;
@@ -3022,7 +3028,7 @@ pub struct DictValues['a, K: Hash, V] is Iterator[&V] {
   dict: &'a Dict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a V] {
+  pub fn next(self: &'s mut) Option[&'a V] {
     let i = nextFull(dict.ctrl, dict.mask, pos);
     if i == noBucket { pos = dict.mask + 1usize; return None; }
     pos = i + 1usize;
@@ -3038,7 +3044,7 @@ pub struct DictGcTraceItems['a, K: Hash, V] is Iterator[&mut V] {
   dict: &'a mut Dict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a mut V] {
+  pub fn next(self: &'s mut) Option[&'a mut V] {
     let i = nextFull(dict.ctrl, dict.mask, pos);
     if i == noBucket { pos = dict.mask + 1usize; return None; }
     pos = i + 1usize;
@@ -3051,7 +3057,7 @@ pub struct DictEntries['a, K: Hash, V] is Iterator[&DictEntry[K, V]] {
   dict: &'a Dict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a DictEntry[K, V]] {
+  pub fn next(self: &'s mut) Option[&'a DictEntry[K, V]] {
     let i = nextFull(dict.ctrl, dict.mask, pos);
     if i == noBucket { pos = dict.mask + 1usize; return None; }
     pos = i + 1usize;
@@ -3065,7 +3071,7 @@ pub struct DictPairs['a, K: Hash, V] is Iterator[(&K, &V)] {
   dict: &'a Dict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[(&'a K, &'a V)] {
+  pub fn next(self: &'s mut) Option[(&'a K, &'a V)] {
     let i = nextFull(dict.ctrl, dict.mask, pos);
     if i == noBucket { pos = dict.mask + 1usize; return None; }
     pos = i + 1usize;
@@ -3098,7 +3104,7 @@ pub struct DictMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
   dict: &'a mut Dict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[(&'a K, &'a mut V)] {
+  pub fn next(self: &'s mut) Option[(&'a K, &'a mut V)] {
     let i = nextFull(dict.ctrl, dict.mask, pos);
     if i == noBucket { pos = dict.mask + 1usize; return None; }
     pos = i + 1usize;
@@ -3112,7 +3118,7 @@ pub struct DictUniPairs['a, K: Hash, V] {
   dict: &'a uni Dict[K, V];
   pos: usize;
 
-  pub fn next(self: &uni) Option[(&'a K, &'a uni V)] {
+  pub fn next(self: &'s uni) Option[(&'a K, &'a uni V)] {
     let i = nextFull(dict.ctrl, dict.mask, pos);
     if i == noBucket { pos = dict.mask + 1usize; return None; }
     pos = i + 1usize;
@@ -3625,7 +3631,7 @@ pub struct OrderedKeys['a, K: Hash, V] is Iterator[&K] {
   dict: &'a OrderedDict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a K] {
+  pub fn next(self: &'s mut) Option[&'a K] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -3638,7 +3644,7 @@ pub struct OrderedValues['a, K: Hash, V] is Iterator[&V] {
   dict: &'a OrderedDict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a V] {
+  pub fn next(self: &'s mut) Option[&'a V] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -3652,7 +3658,7 @@ pub struct OrderedDictGcTraceItems['a, K: Hash, V] is Iterator[&mut V] {
   dict: &'a mut OrderedDict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a mut V] {
+  pub fn next(self: &'s mut) Option[&'a mut V] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -3666,7 +3672,7 @@ pub struct OrderedEntries['a, K: Hash, V] is Iterator[&OrderedEntry[K, V]] {
   dict: &'a OrderedDict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[&'a OrderedEntry[K, V]] {
+  pub fn next(self: &'s mut) Option[&'a OrderedEntry[K, V]] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -3680,7 +3686,7 @@ pub struct OrderedPairs['a, K: Hash, V] is Iterator[(&K, &V)] {
   dict: &'a OrderedDict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[(&'a K, &'a V)] {
+  pub fn next(self: &'s mut) Option[(&'a K, &'a V)] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -3720,7 +3726,7 @@ pub struct OrderedMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
   dict: &'a mut OrderedDict[K, V];
   pos: usize;
 
-  pub fn next(self: &mut) Option[(&'a K, &'a mut V)] {
+  pub fn next(self: &'s mut) Option[(&'a K, &'a mut V)] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -3733,7 +3739,7 @@ pub struct OrderedUniPairs['a, K: Hash, V] {
   dict: &'a uni OrderedDict[K, V];
   pos: usize;
 
-  pub fn next(self: &uni) Option[(&'a K, &'a uni V)] {
+  pub fn next(self: &'s uni) Option[(&'a K, &'a uni V)] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
@@ -3833,7 +3839,7 @@ pub struct Set[T: Hash] is Default, ShapeChanging, Sendable, CarriesRegion {
 pub struct SetItems['a, T: Hash] is Iterator[&T] {
   inner: DictKeys['a, T, Member];
 
-  pub fn next(self: &mut) Option[&'a T] { inner.next() }
+  pub fn next(self: &'s mut) Option[&'a T] { inner.next() }
 }
 
 // A cursor over the elements a set gave up: 'next' moves each out
