@@ -1,0 +1,148 @@
+// The work queue on a channel. Main sends 1000 jobs down a channel; four
+// worker threads loop on 'recv', which sleeps until a job arrives and answers
+// None once the sender has died and the channel is empty. Four workers share
+// a table of squares, which the first worker to need it builds, through a
+// Once, and a scale, which they read under an Rwlock's read lock; each result
+// goes on a List under a Mutex. Main prints the totals, which are the same on
+// every run, and the same as 'workqueue.cone' (the actor version) prints:
+//
+//   congo run packages/sync/examples/workqueuechannel.cone
+//
+//   jobs     1000
+//   results  1000
+//   sum      231060
+//   table built 1 time
+//
+// (Job j's result is (j % 16)^2 times the scale, 3: the squares of 0 to 15
+// sum to 1240, and 1000 jobs are 62 rounds of 16 and the first 8 again, so
+// 3 * (62 * 1240 + 140) = 231060.)
+//
+// A Receiver has no clone, so one thread takes from it: each worker has a
+// channel of its own, and main deals the jobs out in turn. (A worker that
+// draws a slow job holds up the jobs dealt to it behind that one; the actor
+// version's distributor does not, since it hands a job only to a worker
+// that has asked.) Nothing here waits on a lock by hand.
+
+mod workqueuechannel;
+
+import stdio use *;
+import collections use *;
+import thread;
+import sync use *;
+
+// The table of squares, built once, under the Once; read under a read lock
+struct Table {pub sq: Array[u64, 16];}
+alias Squares = Arc[Rwlock, Table];
+let tableOnce: Once;
+let builds: Atomic[u32];
+
+// The scale, read by the workers under a read lock
+struct Scale {pub v: u64;}
+alias Scaling = Arc[Rwlock, Scale];
+
+// The results
+struct Results {pub list: List[u64];}
+alias Collected = Arc[Mutex, Results];
+
+// What a worker is given
+struct Work {
+  pub jobs: Receiver[u64];
+  pub table: Squares;
+  pub scale: Scaling;
+  pub results: Collected;
+}
+
+fn @initpure init() {
+  tableOnce = Once.make();
+  builds = Atomic[u32].of(0u32);
+}
+
+fn buildTable(table: Squares) {
+  builds.add(1u32);
+  let t = &uni *table;
+  var i = 0u64;
+  while i < 16u64 {
+    t.sq[i] = i * i;
+    i = i + 1u64;
+  }
+}
+
+// Take jobs until the channel is closed and empty: how many this worker did
+fn worker(w: Work) u32 {
+  var done = 0u32;
+  var work = w;
+  var open = true;
+  while open {
+    match work.jobs.recv() {
+      case let Some(j) {
+        tableOnce.callOnceWith(work.table, &buildTable);
+        let r = (&*work.table).sq[j % 16u64] * (&*work.scale).v;
+        (&uni *work.results).list.push(r);
+        done = done + 1u32;
+      }
+      case is None[u64] {open = false;}
+    }
+  }
+  done
+}
+
+// Deal 1000 jobs out in turn. The senders are this function's, so they die
+// when it returns, which closes each channel
+fn deal(a: Sender[u64], b: Sender[u64], c: Sender[u64], d: Sender[u64]) {
+  let ta = &a;
+  let tb = &b;
+  let tc = &c;
+  let td = &d;
+  var j = 0u64;
+  while j < 1000u64 {
+    let w = j % 4u64;
+    if w == 0u64 {ta <- j;}
+    else if w == 1u64 {tb <- j;}
+    else if w == 2u64 {tc <- j;}
+    else {td <- j;}
+    j = j + 1u64;
+  }
+}
+
+fn main() {  initAll();
+  let table = Squares(Table(Array[u64, 16]() <- fill 0u64));
+  let scale = Scaling(Scale(1u64));
+  let results = Collected(Results(List[u64]()));
+  (&uni *scale).v = 3u64;
+
+  var t0: Sender[u64];
+  var r0: Receiver[u64];
+  t0, r0 = Channel[u64].make();
+  var t1: Sender[u64];
+  var r1: Receiver[u64];
+  t1, r1 = Channel[u64].make();
+  var t2: Sender[u64];
+  var r2: Receiver[u64];
+  t2, r2 = Channel[u64].make();
+  var t3: Sender[u64];
+  var r3: Receiver[u64];
+  t3, r3 = Channel[u64].make();
+  let a = thread.start(Work(r0, table, scale, results), &worker);
+  let b = thread.start(Work(r1, table, scale, results), &worker);
+  let c = thread.start(Work(r2, table, scale, results), &worker);
+  let d = thread.start(Work(r3, table, scale, results), &worker);
+
+  deal(t0, t1, t2, t3);
+  let did = a.join() + b.join() + c.join() + d.join();
+  var sum = 0u64;
+  var i = 0usize;
+  let all = &*results;
+  while i < all.list.len() {
+    sum = sum + *all.list[i];
+    i = i + 1usize;
+  }
+  printStr("jobs     ");
+  printInt(i64.from(did));
+  printStr("\nresults  ");
+  printInt(i64.from(all.list.len()));
+  printStr("\nsum      ");
+  printInt(i64.from(sum));
+  printStr("\ntable built ");
+  printInt(i64.from(builds.load()));
+  printStr(" time\n");
+}
