@@ -355,16 +355,41 @@ fn indexEntry(idx: &mut IndexRegistry, name: &str, entry: &mut IndexEntry) Resul
   Ok[bool, String](true)
 }
 
-// Delete a folder git made, whose files are read-only (fs.removeAll stops at
-// the first of them)
-fn removeGitTree(folder: &Path) {
-  if !fs.exists(folder) { return; }
-  let place = native(folder);
-  var args = argList("cmd", "/c", "rmdir", "/s", "/q");
-  args.push(place.clone());
-  match process.run(args.view()) {
+// Make everything in a folder git made writable, links skipped (chmod would
+// follow one). Best effort: removeAll reports what then will not go.
+fn unlockTree(folder: &Path) {
+  match fs.chmod(folder, 0x1C0u32) {
     case is Ok {}
-    case let Err(e) { fail(processMessage(&e)); }
+    case is Err {}
+  }
+  var entries = List[fs.DirEntry]();
+  match fs.readDir(folder) {
+    case var Ok(ok) { entries <-> ok; }
+    case is Err { return; }
+  }
+  var i = 0usize;
+  while i < entries.len() {
+    let entry = &entries[i];
+    if entry.isDir {
+      unlockTree(&entry.path);
+    } else if !entry.isLink {
+      match fs.chmod(&entry.path, 0x180u32) {
+        case is Ok {}
+        case is Err {}
+      }
+    }
+    i = i + 1usize;
+  }
+}
+
+// Delete a folder git made, whose files are read-only (fs.removeAll stops at
+// the first of them): clear the read-only bit down the tree, then remove it.
+// Package fs only, so it works on every OS. A missing folder is success.
+fn removeGitTree(folder: &Path) {
+  if fs.isDir(folder) { unlockTree(folder); }
+  match fs.removeAll(folder) {
+    case is Ok {}
+    case let Err(e) { fail(fsMessage(&e)); }
   }
 }
 
