@@ -732,6 +732,35 @@ void globalShareCheckAll() {
     }
 }
 
+// A 'let' global made by 'Atomic[T].of(c)', with c a constant, is the Atomic of
+// that constant: the call is replaced by the type literal it builds, 'Atomic[T](c)',
+// so the global's initializer holds c, in memory that stays writable, and no
+// setup stores it at start-up. Core's 'of' is the one function this is done for;
+// the field is private outside core, which only the compiler bypasses here. Any
+// other argument leaves the call a setup.
+static int vardclAtomicOfLit(VarDclNode *name) {
+    if (name->scope != 0 || (name->flags & FlagStatic) || name->value == NULL
+        || name->value->tag != FnCallTag)
+        return 0;
+    FnCallNode *call = (FnCallNode*)name->value;
+    INode *callee = call->objfn;
+    if (callee && isNameUseNode(callee))
+        callee = nameUseGetDcl((NameUseNode*)callee);
+    if (callee == NULL || callee->tag != FnDclTag || ((FnDclNode*)callee)->namesym != ofName
+        || call->args == NULL || call->args->used != 1 || call->vtype == NULL || !isTypeNode(call->vtype))
+        return 0;
+    INode *owner = ((FnDclNode*)callee)->dclinfo.owner;
+    INode *atype = itypeGetTypeDcl(call->vtype);
+    if (owner != atype || atype->tag != StructTag || !structDeclaresTrait((StructNode*)atype, atomicValueTrait))
+        return 0;
+    if (!litFoldConst(&nodesGet(call->args, 0)))
+        return 0;
+    call->tag = TypeLitTag;
+    call->objfn = call->vtype;
+    call->methfld = NULL;
+    return 1;
+}
+
 // Type check variable against its initial value
 void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
     // What a global's or a static's value refers to is made (fnbody.h)
@@ -900,6 +929,7 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
         // is a setup, which its module runs before its 'init' (modAddSetup).
         if ((name->scope <= 1 || (name->flags & FlagStatic)) && !litFoldConst(&name->value)
             && !(name->scope == 1 && !(name->flags & FlagStatic) && intrinsicIsSrcDefault(name->value))
+            && !vardclAtomicOfLit(name)
             && !modAddSetup(name)) {
             // A local of the block that gives a global its value (scope 1 reached with no
             // function around, where a parameter's scope is 0 here) is no global: it is a
