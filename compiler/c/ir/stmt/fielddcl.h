@@ -71,4 +71,8 @@ void fieldDclNameRes(NameResState *pstate, FieldDclNode *node);
 // Type check field declaration
 void fieldDclTypeCheck(TypeCheckState *pstate, FieldDclNode *node);
 
+// While a field's default is type checked: write "<Holder>'s default for <field>" into buf, return 1.
+// Otherwise return 0. Names who asks a layout question that is refused (sizeofLayoutRefused)
+int fieldDclDefaultAsking(char *buf, size_t size);
+
 #endif

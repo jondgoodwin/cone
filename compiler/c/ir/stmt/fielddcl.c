@@ -195,6 +195,19 @@ void fieldDclNameRes(NameResState *pstate, FieldDclNode *name) {
         genericHashCondNameRes(pstate, name->hashcond);
 }
 
+// The field whose default is being type checked, and the type holding it, so a layout
+// question the default asks can name it (fieldDclDefaultAsking)
+static FieldDclNode *fieldDefaultField = NULL;
+static INode *fieldDefaultHolder = NULL;
+
+int fieldDclDefaultAsking(char *buf, size_t size) {
+    if (fieldDefaultField == NULL)
+        return 0;
+    snprintf(buf, size, "%s's default for %s", fieldDefaultHolder ? itypeName(fieldDefaultHolder) : "a type",
+        &fieldDefaultField->namesym->namestr);
+    return 1;
+}
+
 // Type check field declaration against its initial value
 void fieldDclTypeCheck(TypeCheckState *pstate, FieldDclNode *name) {
     if (name->value)
@@ -212,6 +225,10 @@ void fieldDclTypeCheck(TypeCheckState *pstate, FieldDclNode *name) {
     }
     // Type check the initialization value
     else {
+        FieldDclNode *savedfield = fieldDefaultField;
+        INode *savedholder = fieldDefaultHolder;
+        fieldDefaultField = name;
+        fieldDefaultHolder = pstate->typenode;
         // Fields require constant default values (litIsLiteral). A sibling
         // field's name is never one, and is refused as such before type check,
         // which with no self around a default could only say there is nothing
@@ -234,6 +251,8 @@ void fieldDclTypeCheck(TypeCheckState *pstate, FieldDclNode *name) {
             if (enumtype)
                 name->vtype = enumtype;
         }
+        fieldDefaultField = savedfield;
+        fieldDefaultHolder = savedholder;
     }
 
     // A field holds its type by value, so that type has to be able to say how
