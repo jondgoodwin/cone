@@ -348,7 +348,6 @@ fn main() i32 {
   let t0 = Instant.now();
   let never = exchange(port, get("/never").view(), 0usize, get("/own").view(), "own");
   let took = Instant.now() - t0;
-  printStr("took ms "); printUInt(u64.from(took.millis())); printStr(" late "); printUInt(lateCount(acceptor)); printStr(" cancels "); printUInt(cancels.load()); printStr("\n");
   say("never: 503",starts(never.view(), "HTTP/1.1 503"));
   say("never: the short text", has(never.view(), "the request took too long"));
   say("never: connection kept, the next answered its own", has(never.view(), "HTTP/1.1 200") && has(never.view(), "own") && !has(never.view(), "late"));
@@ -421,12 +420,17 @@ fn main() i32 {
       let s = rrx.recv() || String();
       if starts(s.view(), "503 ") {five = five + 1u32;}
       else if starts(s.view(), "200 own/o/") {good = good + 1u32;}
-      else {wrong = wrong + 1u32; if wrong < 3u32 {printStr("  wrong: "); printStr(s.view()); printStr("\n");}}
+      else {wrong = wrong + 1u32;}
       i = i + 1u32;
     }
     wave = wave + 1u32;
+    // the first wave's late answers are in before the second goes (they hold their handlers until then)
+    var waited = 0u32;
+    while lateCount(second) < 50u64 * u64.from(wave) && waited < 100u32 {
+      thread.sleep(Duration.fromMillis(50i64));
+      waited = waited + 1u32;
+    }
   }
-  printStr("  five "); printUInt(u64.from(five)); printStr(" good "); printUInt(u64.from(good)); printStr("\n");
   say("h2: 100 streams, half timed out",five == 100u32 && good == 100u32 && wrong == 0u32);
   var tries = 0u32;
   var lates = lateCount(second);

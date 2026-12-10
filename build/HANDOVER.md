@@ -1,33 +1,37 @@
-# Lane 3011 (row 1211) handover
+# HANDOVER, lane 3714 (successor of 3699), row 1091. Worktree C:\src\cone-wt-3699, branch lane-3699-row1091.
 
-Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
-Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
+DONE and committed (see git log): src changes in packages/actorhttp: 503 (not 408) at the deadline; HTTP/1.1 keeps the connection
+when the body was read (`whole = !r.streamed || r.bodyEnd` in expire); Server.lateAnswers() (ServerActor.lateAnswerCount, answerLate/askLate,
+counted in xAnswer's !ok branch: counts EVERY answer that finds its request gone: deadline, reset, 413); actorhttp.deadlinesArmed()
+(armedDeadlines atomic, bumped where rec.dueAt is set); three mutants in serverexchanges.cone: MUT_NO_DEADLINE_CANCEL (failWaiters skips
+g.cancel()), MUT_LATE_ANSWER_KEPT (xAnswer !ok doesn't drop), MUT_ANSWER_BY_SLOT (xAnswer ok ignores rid); docs in actorhttp.cone header/server.cone.
+tests/requestlimit.cone/.out updated 408->503 (slow case now `until "took too long"`, "connection closed" line dropped; NOT RE-RUN since).
+tests/requestdeadline.cone + .out (new): passed (all "yes") before the last small edits (debug prints removed, settle loop between h2 waves
+added, the "five/good" line removed from .out) -> RE-RUN once:
+`pwsh -NoProfile -File C:\src\zz-cone-module-tools\loaded-run.ps1 -LrBuild -LrLane <N> pwsh -NoProfile -File build\t.ps1 requestdeadline`
+(build\t.ps1 <test> [MUT_X] runs congo test with the env set; build\tb.ps1 blesses). Check the .out lines are all ": yes".
 
-## Done
-- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
-  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
-  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
-  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
-  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
-  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
-  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
-- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
-- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
-  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
-  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
-- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
-  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
-  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
+FINDINGS
+- MUT_NO_DEADLINE_CANCEL and MUT_LATE_ANSWER_KEPT make requestdeadline FAIL (good).
+- MUT_ANSWER_BY_SLOT did NOT fail it: h1's stream id is always 0, and B (pipelined after A's 503) is handed at ~1.0 s while A's handler answers
+  at ~1.4 s (took 1802 ms confirms B handed during A's handler), lateCount==1 after; yet with the mutant B still got "own". Not understood.
+  A rerun of the mutant (A late 400 ms, B /own 800 ms) did not finish in 10 min: it was waiting on a timing window of lane 3295 (timing.flag,
+  expires ~10:43), so unknown whether it hangs. Next: run it again; if B still gets "own", find why (state of streams[0] when A's answer comes),
+  or hit the slot differently (h2/h3 stream ids never reuse, so only h1 can). The brief's third mutant cannot be caught by an h2 100-stream test
+  alone: say so in the report if you cannot make h1 do it.
+- h2 100-stream part was flaky once under load (109 five / 91 good): a cap on live handlers while the first wave's late handlers still run; fixed
+  by waiting for lateCount>=50*wave between waves; late /n handlers answer at once (only /never waits 400 ms, for the h1 slot case).
+- aio.sleep(d) has IoLimits.none(): it does NOT wake on the request's group; a handler must use aio.sleepIn(d, IoLimits.within(req.group)).
+  That is the brief's "not verified: whether every handler-side await wakes on the cancel group": say so (test /back).
+- Back end stand-in: a 30 s sleepIn with the request's group (row 803's HttpClient not used). Say so.
+- A timing window of lane 3295 made every loaded-run -LrBuild wait.
 
-## Left
-1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
-2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
-   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
-3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
-4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
-
-## Judgement calls so far
-- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
-- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
-- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
-- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.
+LEFT: re-run requestdeadline + requestlimit + whole actorhttp congo test (Windows); mutant BY_SLOT; h3driver case (pattern tests/answerfirsth3.cone:
+add a 503-at-deadline + late-answer-dropped case, one is enough as the exchange code is shared) and run h3driver, httpconn packages; merge
+origin/master; Linux through linuxq (commit+push first) for actorhttp, h3driver, httpconn; timed row: latbench uses h3driver's own server so has no
+route deadline; use packages/h3driver/examples/latreq.cone if it serves through actorhttp, else a tiny example with/without requestWithin,
+alternated, via timed-request.json (quiet window, maxRunMin<=60). Then PR, report with judgement calls: 503 over merged 408 (row 1340 semantics
+change), kept 1340's cut of a response begun at the deadline (brief says leave it; 1340 is ruled) and the test is "streamed ends before the
+deadline untouched", lateAnswers counts every answer finding its request gone, no Retry-After; public names for Jon: requestWithin (1340),
+Server.lateAnswers(), actorhttp.deadlinesArmed().
+Edit files only with Edit/Write (a hook blocks in-place scripted writes). Result file: C:\src\zz-lanes\<N>\result.json.
