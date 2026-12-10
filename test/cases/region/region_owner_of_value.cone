@@ -1,6 +1,7 @@
 // A region struct's name called with one unnamed argument makes an owner of
-// that value in that region, of the value's own type: 'Uni(v)' is 'Uni[T](v)'
-// for a 'v' of type T, with the permission that form defaults to. It reaches a
+// that value in that region: 'Uni(v)' is 'Uni[T](v)', with the permission that
+// form defaults to. Where an owner of E is wanted and 'v' converts to E, T is
+// E; otherwise T is the type of 'v'. It reaches a
 // value whose type cannot be written, a generator's or a closure's, which the
 // owner is then viewed through by the ordinary coercions: 'Uni(count(n))' as a
 // 'Uni[Iterator[i64]]'.
@@ -124,6 +125,78 @@ fn others() {
   line();
 }
 
+// Where an owner of E is wanted and the value converts to E, the owner is of E
+
+enum Shape {
+  struct Square { pub side: i64; }
+  struct Rect { pub w: i64; pub h: i64; }
+}
+
+struct Boxed {
+  pub o: Uni[Option[i64]];
+}
+
+fn area(s: &Shape) i64 {
+  match *s {
+    case let Square(q) { q.side * q.side }
+    case let Rect(r) { r.w * r.h }
+  }
+}
+
+fn show(o: &Option[i64]) {
+  match *o {
+    case let Some(v) { printInt(v); }
+    case is None { printStr("none"); }
+  }
+  printStr(" ");
+}
+
+fn take(o: Uni[Option[i64]]) { show(&*o); }
+
+fn give() Rc[Option[i64]] { Rc(Some(4i64)) }
+
+fn expected() {
+  // A declared variable, for each owner: the variant becomes its enum
+  let u: Uni[Option[i64]] = Uni(Some(1i64));
+  show(&*u);
+  let r: Rc[Option[i64]] = Rc(Some(2i64));
+  show(&*r);
+  let a: Arc[Option[i64]] = Arc(Some(3i64));
+  show(&*a);
+  // A return, an argument, a field, an assignment
+  show(&*give());
+  take(Uni(Some(5i64)));
+  let b = Boxed(Uni(Some(6i64)));
+  show(&*b.o);
+  var again: Rc[Option[i64]] = Rc(Some(0i64));
+  again = Rc(Some(7i64));
+  show(&*again);
+  // 'None' and an untyped number take their types from E, and a plain value
+  // is wrapped into an Option
+  let n: Uni[Option[i64]] = Uni(None);
+  show(&*n);
+  let w: Uni[Option[i64]] = Uni(8i64);
+  show(&*w);
+  let wide: Uni[i64] = Uni(9);
+  printInt(*wide);
+  line();
+
+  // A struct into the enum it is a variant of
+  let s: Uni[Shape] = Uni(Shape.Square(3i64));
+  printInt(area(&*s));
+  printStr(" ");
+  let t: Rc[Shape] = Rc(Shape.Rect(2i64, 5i64));
+  printInt(area(&*t));
+  printStr(" ");
+  // Fallible, wanted as an Option of the owner
+  let f: Option[Uni[Option[i64]]] = trynew Uni(Some(10i64));
+  match f {
+    case let Some(o) { show(&*o); }
+    case is None {}
+  }
+  line();
+}
+
 fn main() {
   generators();
   line();
@@ -132,4 +205,5 @@ fn main() {
   closures();
   others();
   line();
+  expected();
 }

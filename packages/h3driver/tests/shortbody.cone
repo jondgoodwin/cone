@@ -2,7 +2,8 @@
 // bytes and its generator gives 10,000. Over HTTP/2 and HTTP/3 that one stream is reset with INTERNAL_ERROR: the client's fetch fails with it,
 // within a second of asking and never whole, and the connection lives (a request in hand on it meanwhile is answered,
 // and so is the next, with no second connection made). Over HTTP/1.1 the connection closes with the body short.
-// The client's words name the code over HTTP/2 only; over HTTP/3 'reset' says it is not H3_REQUEST_REJECTED (Refused).
+// The client's words name the code, and its failure carries it with the stream's scope (row 964): INTERNAL_ERROR is 2,
+// H3_INTERNAL_ERROR 258 (0x102). HTTP/1.1 has no code, and the failure is the connection's.
 
 mod shortbody;
 
@@ -130,6 +131,23 @@ fn show(what: &str, r: &Result[Response, FetchError]) {
   print.flush();
 }
 
+// The protocol's error code and what the failure ended, as the client holds them
+fn showCode(r: &Result[Response, FetchError]) {
+  match r {
+    case let &Ok(ok) {}
+    case let &Err(e) {
+      printStr("  code: ");
+      match &e.failure.error.code {
+        case let Some(c) {printUInt(*c);}
+        case is None[u64] {printStr("none");}
+      }
+      printStr(", scope: ");
+      printStr(if e.failure.error.scope == ErrorScope.Stream {"stream"} else {"connection"});
+      printStr("\n");
+    }
+  }
+}
+
 actor Fetch {
   client: HttpClient;
 
@@ -146,6 +164,7 @@ actor Fetch {
     let r = await client.getIn(u.view(), lim);
     let took = Instant.now() - began;
     show("the short one", &r);
+    showCode(&r);
     printStr("  within a second: ");
     printStr(if took < Duration.fromMillis(1000i64) {"yes"} else {"NO"});
     printStr("\n");
