@@ -659,6 +659,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var declared = false;
     var length = 0u64;
     var cell = None[Arc[Mutex, TrailerCell]];
+    var beat = None[Duration];
     match &mut res.body {
       case var &mut Trailed(s) {
         var inner = None[PieceGenWithEnd[HttpHeaders]];
@@ -673,7 +674,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         }
       }
       case var &mut Bytes(b) {data <-> b.data;}
-      case var &mut Streamed(s) {pieces <-> s.pieces;}
+      case var &mut Streamed(s) {
+        pieces <-> s.pieces;
+        beat = s.beat;
+      }
       case var &mut Sized(s) {
         pieces <-> s.pieces;
         declared = true;
@@ -682,7 +686,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     match pieces {
-      case var Some(g) {self.startWalk(sc, host, stream, rid, head, g, declared, length, cell);}
+      case var Some(g) {self.startWalk(sc, host, stream, rid, head, g, declared, length, cell, beat);}
       else {
         self.served(rid);
         self.xRespond(sc, host, stream, rid, head, data);
@@ -708,7 +712,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // the generator is dropped unwalked. A request that asked for '100 Continue' and has not had it gets it before the
   // head, unless its body was given up: after the head no interim may go, and the walk may read the request's body
   fn startWalk(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, head: ResponseHead,
-      pieces: PieceGen, declared: bool, length: u64, cell: Option[Arc[Mutex, TrailerCell]]) {
+      pieces: PieceGen, declared: bool, length: u64, cell: Option[Arc[Mutex, TrailerCell]], beat: Option[Duration]) {
     let st = head.status;
     var bare = st == 204u16 || st == 304u16;
     var isHead = false;
@@ -745,10 +749,13 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         r.length = length;
         r.written = 0u64;
         r.trailers = cell;
+        r.beat = beat;
+        r.beatAt = None[Instant];
         r.walk = Some[PieceGen](pieces);
       }
       else {}
     }
+    if beat is Some {beats = true;}
     // MUTANT: the request's body given up as the head goes, not when the exchange ends
     #if #defined("MUT_BODY_GIVEN_UP_AT_HEAD") {self.xBodyDrop(sc, host, stream, rid);}
     actors.withGroup(&group, fn() [host, stream, rid] {host.xWalk(stream, rid);});
@@ -792,6 +799,77 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     sc.sendData(stream, piece)
   }
 
+  // The walk is about to wait on its generator: an event stream's heartbeat is due that long from now if nothing comes.
+  // True when a heartbeat is armed (the owner then sets its timer)
+  fn parked(self: &mut, stream: u32, rid: u64) bool {
+    if !beats {return false;}
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        if r.rid == rid {
+          match r.beat {
+            case let Some(d) {
+              r.beatAt = Some[Instant](Instant.now() + d);
+              return true;
+            }
+            else {}
+          }
+        }
+      }
+      else {}
+    }
+    false
+  }
+
+  // The heartbeats that are due: an SSE comment line, a whole piece between the generator's pieces (the walk is parked
+  // on its generator, with no piece of its own held), and the next one armed
+  fn beat(self: &mut, sc: &mut C, now: Instant) {
+    if !beats {return;}
+    var due = List[u32]();
+    var it = streams.keys();
+    while true {
+      match it.next() {
+        case let Some(k) {
+          match streams.get(k) {
+            case let Some(r) {
+              match r.beatAt {
+                case let Some(t) {if t <= now && r.walking && r.held is None {due.push(*k);}}
+                else {}
+              }
+            }
+            else {}
+          }
+        }
+        else {break;}
+      }
+    }
+    var i = 0usize;
+    while i < due.len() {
+      let stream = due[i];
+      i = i + 1usize;
+      var again = None[Instant];
+      match streams.getMut(&stream) {
+        case let Some(r) {
+          match r.beat {
+            case let Some(d) {again = Some[Instant](now + d);}
+            else {}
+          }
+          r.beatAt = again;
+        }
+        else {}
+      }
+      if protoClosed {continue;}
+      let line = sse.comment("ping");
+      match IoBuf.tryMake(line.len()) {
+        case var Some(b) {
+          _ = b.append(line.view());
+          // (refused by the allowance: this beat is dropped, the next one tries again)
+          _ = self.offerPiece(sc, stream, b);
+        }
+        else {}
+      }
+    }
+  }
+
   // One step's answer: the stream looked up again, the piece handed to the protocol, or the body finished or broken.
   // 'cut': the group the walk runs in was cut when the step answered, so whatever it gave is not a whole body's
   fn walkStep(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, step: Option[PieceItem], cut: bool) u32 {
@@ -808,6 +886,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           self.dropStream(sc, host, stream);
           return walkOver;
         }
+      }
+    }
+    if beats {
+      match streams.getMut(&stream) {
+        case let Some(r) {r.beatAt = None[Instant];}
+        else {}
       }
     }
     match step {
@@ -1184,15 +1268,26 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // The soonest deadline of a request here, for the owner's timer
   fn nextDeadline(self: &) Option[Instant] {
     var best = None[Instant];
-    if !timed {return best;}
-    best = h1By;
+    if !timed && !beats {return best;}
+    if timed {best = h1By;}
     var it = streams.keys();
     while true {
       match it.next() {
         case let Some(k) {
           match streams.get(k) {
             case let Some(r) {
-              match r.dueAt {
+              var at = None[Instant];
+              if timed {at = r.dueAt;}
+              match r.beatAt {
+                case let Some(t) {
+                  match at {
+                    case let Some(a) {if t < a {at = Some[Instant](t);}}
+                    else {at = Some[Instant](t);}
+                  }
+                }
+                else {}
+              }
+              match at {
                 case let Some(t) {
                   match best {
                     case let Some(b) {if t < b {best = Some[Instant](t);}}
@@ -1219,6 +1314,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // The deadlines that have passed: a request with no response begun is answered 408 (HTTP/1.1: and the connection
   // closes after it), a response begun is cut off
   fn expire(self: &mut, sc: &mut C, host: ExchangeHost, now: Instant) {
+    self.beat(sc, now);
     // MUTANT: no request deadline
     #if #defined("MUT_NO_REQUEST_DEADLINE") {} #else {
       if !timed {return;}
