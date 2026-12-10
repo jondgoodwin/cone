@@ -165,6 +165,11 @@ void borrowMutRef(INode **nodep, INode* type, INode *perm) {
         // A '&uni' that cannot be lent says what the written '&uni' says
         if (itypeGetTypeDcl(perm) == (INode *)uniPerm)
             errorMsgNode((INode *)node, ErrorBadPerm, "Borrowed reference cannot obtain this permission");
+        // A '&' method of a type declaring Immutable is lent 'imm' (fnCallBorrowReceiver),
+        // which only a place nothing can change lends: not a 'var', nor a place reached
+        // through 'mut'. Say so, rather than asking for a mutable borrow nothing asked for.
+        else if (itypeGetTypeDcl(perm) == (INode *)immPerm && itypeIsImmutable(type))
+            errorMsgNode((INode *)node, ErrorBadPerm, "Cannot borrow `imm` from this place: a method declaring `self: &` of a type that declares Immutable is lent `imm`, and a `var` or a place held as `mut` can change, so it cannot lend that. Hold the value in a `let`, or read it through a `&imm` reference");
         else if (lvalvar && lvalvar->tag == VarDclTag && (lvalvar->flags & FlagEachVar))
             errorMsgNode((INode *)node, ErrorBadPerm, "Cannot borrow a mutable reference to `%s`, which is not mutable: the variable of an 'each' is a new one every pass that nothing can change. To change the items in place, walk src.mutItems()",
                 &((VarDclNode *)lvalvar)->namesym->namestr);
