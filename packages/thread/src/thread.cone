@@ -174,7 +174,12 @@
 // corrupts it. The thread check refuses one handed to 'start' or returned from a
 // thread, but not every way of smuggling one across; a concurrent collector is
 // a later design. (An actors worker is not a thread of this package: the
-// collector panics at the first 'Gc' made on it.)
+// collector panics at the first 'Gc' made on it.) When the thread's function
+// has returned, the thread still fully alive, a thread that made a 'Gc' has
+// its heap collected once more: every object still alive is finalized, newest
+// first, and the heap is freed (conestd's cone_runThreadEnd, which the
+// collector registered at the thread's first 'Gc', so a program that does not
+// import collector pays one load).
 //
 // Thread-local globals ('mut @threadlocal x T = literal;') give each thread its
 // own copy, which starts as the literal. Nothing finalizes a thread's copies
@@ -209,6 +214,10 @@ import time;
 // code. POSIX's 'pthread_create' takes the same function, returning a pointer
 // whose value nothing reads (the thread is joined for its end alone)
 alias Entry = &fn @c (arg: *u8) u32;
+
+// conestd's end-of-entry step (roots.cone): runs what a package registered on this thread, the
+// collector's finalize-and-free of the thread's 'Gc' heap, and nothing if none
+extern fn @c cone_runThreadEnd();
 
 #if #os == .windows {
   extern fn @c _beginthreadex(security: *u8, stack: u32, entry: Entry, arg: *u8, flags: u32, id: *u32) usize;
@@ -435,6 +444,7 @@ fn entry[A, R](p: *u8) u32 {
   let f = (*pk).f;
   let r = f(mem.readRaw[A](&(*pk).arg as *A));
   mem.writeRaw[R](&(*pk).result as *R, r);
+  cone_runThreadEnd();
   leave();
   if (*pk).refs.subOrdered(1u32, MemOrder.AcqRel) == 1u32 {
     mem.finalize[R](&(*pk).result as *R);

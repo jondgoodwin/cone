@@ -40,7 +40,11 @@
 // thread makes, when the thread is an actors worker (a worker is shared by every
 // actor that runs on it, so a 'Gc' made during one actor's turn would be
 // collected and finalized during others'): a helper an actor calls may not make
-// one. The main thread and threads from the thread package collect as usual;
+// one. The main thread and threads from the thread package collect as usual, and a
+// thread from the thread package that made a 'Gc' has its heap finalized (newest
+// first) and freed when its function returns, the thread still fully alive
+// (Gc.endThread, run through conestd's cone_runThreadEnd). The main thread's end,
+// the program's, stays under the 27 Nov rule: nothing is run;
 // nothing yet guards a 'Gc' handed from one plain thread to another.
 //
 // THE NAME. The package is 'collector' and its region ref is 'Gc'. The 'mod'
@@ -267,6 +271,8 @@ const stepMul = 2usize;
 // conestd's flag, set by the actors package on each worker thread it starts: 1 on a worker
 // (readEnv, below, refuses to make a 'Gc' there)
 extern fn @c cone_isActorWorker() u32;
+// conestd's end-of-entry hook (roots.cone): the thread package runs it when a thread's entry returns
+extern fn @c cone_setThreadEnd(f: usize);
 
 // All of the collector's state below is @threadlocal: each thread has its own
 // lists, phase, counters and settings, all starting from the values written
@@ -407,6 +413,7 @@ pub struct Gc is RegionRef, Traced {
       if cone_isActorWorker() != 0u32 {
         panic("Gc: a Gc is made on an actors worker thread, which every actor that runs on it shares, so a collection there would free or finalize what other actors hold. Inside an actor or a parallel each, allocate with 'new self[T](...)' and hold an ActorGc (the actors package's); use Gc only on a plain thread.");
       }
+      cone_setThreadEnd(&threadEnded as usize);
       let val = libc.getenv("CONE_GC_STRESS");
       if val as usize != 0usize {
         stressOn = true;
@@ -824,6 +831,53 @@ pub struct Gc is RegionRef, Traced {
     work
   }
 
+  // A thread's end (row 1407), run by the thread package after the thread's function has
+  // returned, so no root is on the stack: collect once more, then finalize every object still
+  // alive, newest first (what ActorGc does at an actor's death), and free the heap whole. A final
+  // that panics panics as everywhere else (ActorGc's death has no other way either); a final
+  // that makes a new object has it finalized and freed too.
+  pub fn endThread() {
+    if stepping {
+      return;
+    }
+    fullCollect(false);
+    stepping = true;
+    while finobj != 0usize {
+      let at = finobj;
+      let h = header(at);
+      finobj = h.next;
+      h.marked = h.marked | finalizedBit;
+      h.next = allgc;
+      allgc = at;
+      nfinalized = nfinalized + 1usize;
+      let fin = (h.ty as &TypeRecord).finalize;
+      fin(valueOf(at));
+    }
+    var at = allgc;
+    while at != 0usize {
+      let h = header(at);
+      let next = h.next;
+      let bytes = heldBytes(h);
+      totalBytes = totalBytes - bytes;
+      nobjects = nobjects - 1usize;
+      nfreed = nfreed + 1usize;
+      gcFree.emit(u64.from(bytes), u64.from(totalBytes), 0u64, u64.from(nobjects));
+      libc.free(at as *u8);
+      at = next;
+    }
+    allgc = 0usize;
+    tobefnz = 0usize;
+    grays = 0usize;
+    estimate = 0usize;
+    oldGenBytes = 0usize;
+    gcPhase = pausePhase;
+    sweepList = 0u32;
+    sweepAt = 0usize;
+    barrierOn = false;
+    oldGen = false;
+    stepping = false;
+  }
+
   // A whole collection, stop-the-world. One in progress is finished first --
   // or, if it is still marking, given up, since what it has marked black may
   // have died since -- and then a whole one runs, its marking full: after a
@@ -915,4 +969,9 @@ pub struct Gc is RegionRef, Traced {
   pub fn promotedBytes() usize { npromoted }
   // Bytes of the old generation now
   pub fn oldBytes() usize { oldGenBytes }
+}
+
+// What the thread package runs at the end of a thread's entry (registered at the thread's first 'Gc')
+fn @c threadEnded() {
+  Gc.endThread();
 }

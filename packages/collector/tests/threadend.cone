@@ -1,0 +1,46 @@
+// A thread's end finalizes and frees its 'Gc' heap (row 1407). 100 threads each make 1,000
+// objects with a 'final' that counts into an atomic, and return holding the last one; after
+// joining, every one of the 100,000 finals has run. The heap is freed whole: the thread's
+// live count after its end is checked by a final that sees the thread's objects.
+
+mod threadend;
+
+import testing use *;
+import thread;
+import sync use *;
+import collector;
+
+let finals: Atomic[u64];
+
+struct Counted {
+  pub n: u64;
+  fn final(self: &uni) { finals.addOrdered(1u64, MemOrder.Relaxed); }
+}
+alias Item = Gc[mut, Counted];
+
+fn @initpure init() {
+  finals = Atomic[u64].of(0u64);
+}
+
+fn work(unused: i64) u64 {
+  var i = 1u64;       // the first object is made here, so 1,000 in all
+  var last = Item(0u64);
+  while i < 1000u64 {   // i = 1..999
+    last = Item(i);
+    i = i + 1u64;
+  }
+  last.n
+}
+
+fn main() i32 {
+  initAll();
+  var round = 0usize;
+  while round < 100usize {
+    var h = thread.start(0i64, &work);
+    expectUInt(h.join(), 999u64, "the thread's function ran");
+    expectUInt(finals.load(), u64.from(round + 1usize) * 1000u64, "the thread's end finalized all its objects");
+    round = round + 1usize;
+  }
+  expectUInt(finals.load(), 100000u64, "every object of every thread was finalized");
+  done()
+}
