@@ -782,7 +782,7 @@ class Scenarios(unittest.TestCase):
         self.assertIn("--lto optimises a release build", refused.stderr)
 
     @unittest.skipIf(CONGO_EXE, "the Cone Congo has no --sanitize")
-    @unittest.skipUnless(congo.HOST_OS == "linux" and shutil.which("clang"), "--sanitize links with clang on Linux")
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang"),"--sanitize links with clang on Linux")
     def test_sanitize_address_instruments_conestd(self):
         """A heap use-after-free inside a conestd C function (cone_consoleWriteParts
         reads its parts array, here freed) is reported with the conestd frame under
