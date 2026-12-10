@@ -177,7 +177,7 @@ struct TimerStore {
   heldIn: Atomic[u64];        // held cells' entries put in this wheel, and taken out (expired or cancelled): the owner's
   heldOut: Atomic[u64];
   movesInPlace: Atomic[u64];  // earlier moves made in this wheel by cancel and insert, the owner's
-  movesAcross: Atomic[u64];   // earlier moves that left a dead entry in another worker's wheel (or asked its filer)
+  movesAcross: Atomic[u64];   // earlier moves whose old entry was in another worker's wheel (cancelled there, or its filer asked)
   refiles: Atomic[u64];       // held entries come up early (a later move) and filed again here
   deadEntries: Atomic[u64];   // held entries come up dead, discarded here
 }
@@ -1011,9 +1011,13 @@ pub fn timerStats() TimerStats {
 //     turn of the actor;
 //   - an EARLIER move on the filer cancels the entry and inserts it again in
 //     place (the wheel's free list reuses the entry just freed); on another
-//     worker it takes the word (one compare-and-swap) and files a new entry in
-//     its own wheel, the old one left DEAD for its wheel to discard when it
-//     comes up (it names an old move generation, or an old filer);
+//     worker it takes the word (one compare-and-swap), cancels the old entry in
+//     that filer's wheel (heldCancelAt: that wheel's word taken for the one
+//     cancel) and files a new entry in its own wheel, so a wheel holds about
+//     one entry per live timer. A clear, a stop and the Timer's end cancel the
+//     same way. An entry dead anyway (the deputy had it out, or a filer was
+//     busy) is discarded when it comes up (it names an old move generation or
+//     filer);
 //   - THE FIRE, at the filer's step (heldFire, the one per-entry step, which
 //     the deputy, timersDeputy, also calls for a stuck filer): due with a
 //     next() parked, the word goes from hWaiter to hInflight and an ARRIVE
@@ -1201,6 +1205,19 @@ fn heldCancelIn(ts: *TimerStore, idw: u64) {
   }
 }
 
+// The entry a held cell's word 'w' names, cancelled in its filer's wheel,
+// whichever worker that is (the caller holds the entry: it has taken it by a
+// CAS of the word, and hBusy was clear in 'w', so 'hentry' is written). A
+// wheel of another worker is taken under its word as the deputy takes it: for
+// the one cancel. An entry already come up there, or the filer's store gone,
+// is a cancel that finds nothing (a TimerId names its entry's generation)
+fn heldCancelAt(w: u64, idw: u64) {
+  let s = timerStoreOf(u32.from(filerOf(w)));
+  if s as usize != 0usize {
+    heldCancelIn(s, idw);
+  }
+}
+
 // One more on a held count that the owner and the deputy both add to (an
 // atomic add, so neither's is lost; tally is the owner's alone)
 fn heldCount(n: &Atomic[u64]) {
@@ -1309,6 +1326,8 @@ fn heldSet(xs: *TimerStore, c: *TimerCell, at: i64) {
     let seen, ok = (*c).hword.compareSwap(w, withFiler(genBumped(w), (*xs).index) | hBusy);
     if ok {
       tally(&(*xs).movesAcross, 1u64);
+      // the old entry is cancelled in its filer's wheel, not left to come up dead
+      heldCancelAt(w, (*c).hentry.load());
       heldInstall(xs, c, at, true);
       return;
     }
@@ -1319,15 +1338,14 @@ fn heldSet(xs: *TimerStore, c: *TimerCell, at: i64) {
 // place, one elsewhere is left to come up and find none
 fn heldClear(xs: *TimerStore, c: *TimerCell) {
   (*c).want.store(noDue);
-  let mine = hereIndex(xs);
   while true {
     let w = (*c).hword.load();
-    if (w & hFiled) == 0u64 || (w & hBusy) != 0u64 || filerOf(w) != mine {
+    if (w & hFiled) == 0u64 || (w & hBusy) != 0u64 {
       return;
     }
     let seen, ok = (*c).hword.compareSwap(w, w & ~hFiled);
     if ok {
-      heldCancelIn(xs, (*c).hentry.load());
+      heldCancelAt(w, (*c).hentry.load());
       return;
     }
   }
@@ -1337,7 +1355,6 @@ fn heldClear(xs: *TimerStore, c: *TimerCell) {
 // actor, which is running, so nothing is woken)
 fn heldStop(xs: *TimerStore, c: *TimerCell) {
   (*c).want.store(noDue);
-  let mine = hereIndex(xs);
   while true {
     let w = (*c).hword.load();
     if (w & hEnded) != 0u64 {
@@ -1346,12 +1363,12 @@ fn heldStop(xs: *TimerStore, c: *TimerCell) {
     var nw = w | hEnded;
     let take = (w & hWaiter) != 0u64 && (w & hInflight) == 0u64;
     if take {nw = nw & ~hWaiter;}
-    let here = (w & hFiled) != 0u64 && (w & hBusy) == 0u64 && filerOf(w) == mine;
+    let here = (w & hFiled) != 0u64 && (w & hBusy) == 0u64;
     if here {nw = nw & ~hFiled;}
     let seen, ok = (*c).hword.compareSwap(w, nw);
     if ok {
       if here {
-        heldCancelIn(xs, (*c).hentry.load());
+        heldCancelAt(w, (*c).hentry.load());
       }
       if take {
         (*(*c).store).waiters.sub(1u64);
@@ -1830,18 +1847,17 @@ fn heldStart(ctx: *u8, rp: Reply) {
     // entry here is cancelled, one elsewhere left dead (hFiled cleared, a new
     // move generation), once any filer writing it (hBusy) is done
     heldKeep(c, r);
-    let mine = hereIndex(xs);
     while true {
       let w = (*c).hword.load();
       if (w & hBusy) != 0u64 {
         yieldProcessor();
         continue;
       }
-      let here = (w & hFiled) != 0u64 && filerOf(w) == mine;
+      let here = (w & hFiled) != 0u64;
       let seen, ok = (*c).hword.compareSwap(w, (genBumped(w) & ~hFiled) | hInflight);
       if ok {
         if here {
-          heldCancelIn(xs, (*c).hentry.load());
+          heldCancelAt(w, (*c).hentry.load());
         }
         break;
       }
@@ -1876,9 +1892,8 @@ fn heldNoDrop(ctx: *u8) {}
 // loop waited), and the cell freed, or, with an arrive in flight, left for
 // timerArrive to free, or, with its Reply being taken, for the taker
 fn heldFinal(c: *TimerCell) {
-  let ts = myTimers as *TimerStore;
-  let mine = hereIndex(ts);
   var here = false;
+  var fw = 0u64;
   var take = false;
   var flying = false;
   var taking = false;
@@ -1891,7 +1906,8 @@ fn heldFinal(c: *TimerCell) {
       continue;
     }
     take = (w & hWaiter) != 0u64 && (w & hInflight) == 0u64;
-    here = (w & hFiled) != 0u64 && filerOf(w) == mine;
+    here = (w & hFiled) != 0u64;
+    fw = w;
     flying = (w & hInflight) != 0u64;
     taking = (w & hTaking) != 0u64;
     var nw = genBumped(w | hEnded) & ~hWaiter;
@@ -1903,7 +1919,7 @@ fn heldFinal(c: *TimerCell) {
     }
   }
   if here {
-    heldCancelIn(ts, (*c).hentry.load());
+    heldCancelAt(fw, (*c).hentry.load());
   }
   if take {
     (*(*c).store).waiters.sub(1u64);

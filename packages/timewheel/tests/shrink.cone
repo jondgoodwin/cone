@@ -1,0 +1,65 @@
+// A wheel that has held a great many entries and emptied gives its blocks back
+// (row 1352), by cancel or by expiry, and goes on working: an id from before
+// the shrink names nothing after it, even when a new timer takes the same
+// entry (index) as the old one had.
+
+mod shrink;
+
+import testing use *;
+import time use Duration, Instant, Clock;
+import collections use List;
+import timewheel use *;
+
+const many = 5000usize;
+
+fn main() i32 {
+  var clock = Clock.synth();
+  var w = Wheel.make(clock.now());
+  var out = List[Expiry]();
+
+  // Emptied by cancel
+  var ids = List[TimerId]();
+  var i = 0usize;
+  while i < many {
+    ids.push(w.insert(clock.now() + Duration.fromSeconds(30) + Duration.fromMillis(i32.from(i)), u64.from(i)));
+    i = i + 1usize;
+  }
+  expectInt(i64.from(w.len()), 5000, "all armed");
+  i = 0usize;
+  while i < many {
+    expect(w.cancel(ids.get(i)), "each cancelled once");
+    i = i + 1usize;
+  }
+  expect(w.isEmpty(), "emptied");
+  let old = ids.get(0usize);
+  expect(!w.cancel(old), "an id from before cancels nothing");
+  expect(!w.isPending(old), "and is not pending");
+
+  // A new timer takes the first entry again: the old id must not name it
+  let fresh = w.insert(clock.now() + Duration.fromSeconds(1), 99u64);
+  expect(w.isPending(fresh), "the new timer is pending");
+  expect(!w.isPending(old), "the old id still names nothing");
+  expect(!w.cancel(old), "the old id cancels nothing of the new timer");
+  expect(w.isPending(fresh), "the new timer is still pending");
+  expectInt(i64.from(w.len()), 1, "one live");
+
+  // Emptied by expiry
+  i = 0usize;
+  while i < many {
+    w.insert(clock.now() + Duration.fromSeconds(2), u64.from(i));
+    i = i + 1usize;
+  }
+  clock.advance(Duration.fromSeconds(3));
+  let n = w.expired(clock.now(), &mut out);
+  expectInt(i64.from(n), 5001, "all fired once");
+  expect(w.isEmpty(), "emptied by expiry");
+  expect(!w.cancel(fresh), "a fired one cancels nothing");
+
+  // And again, in the precise set too
+  let p = w.insertPrecise(clock.now() + Duration.fromSeconds(5), 7u64);
+  let q = w.insert(clock.now() + Duration.fromSeconds(5), 8u64);
+  expect(w.isPending(p) && w.isPending(q), "both pending after the shrink");
+  expect(w.cancel(p) && w.cancel(q), "both cancelled");
+  expect(w.isEmpty(), "empty again");
+  done()
+}
