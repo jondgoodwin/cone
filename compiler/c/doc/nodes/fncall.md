@@ -1000,7 +1000,10 @@ or an index given a `bool` where a candidate declares a number, `n + b` or
 reports a `char` where a candidate declares a number, a number where it declares
 a `char`, and a character literal of 128 or more where it declares a `u8`, as
 `ErrorCharNotNbr` (`iexpCharNumberMismatch`). Neither probe changes anything;
-the refusal is the same. Before any candidate is tried, a character literal that
+the refusal is the same. A method or function call that no candidate takes, where
+an argument is a value of the type a candidate's `&T` parameter borrows (a number
+for a number `T`), keeps `ErrorNoCandidate`'s first sentence and adds that the
+parameter, by name, takes a borrow and to pass `&x` (`iNsTypeBorrowParm`). Before any candidate is tried, a character literal that
 is a binary operator's receiver, beside a `u8` argument, is retyped `u8`
 (`litAdoptCharBesideByte`), so `'0' + digit` selects the byte's `+`. So is an untyped
 number literal beside an argument of a number type (`litAdoptBesideOperand`), so `0.5 - s`

@@ -8,6 +8,7 @@
 #ifndef error_h
 #define error_h
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct INode INode;    // ../ast/ast.h
