@@ -63,6 +63,7 @@ actor trait ExchangeHost {
   // HttpHandler's side: the connection's behaviour for one request, an interim response, and the queue route's
   // hand-out
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler);
+  pub async fn xServeInline(self, stream: u32, rid: u64, make: &fn(req: HttpRequest) InlineGen);   // EXPERIMENT (row 1384)
   pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead);
   pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor);
   // The walk of a streamed response body, sent in the request's cancel group
@@ -340,7 +341,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         if rt.responders {
           match pickRoute(&rt.routes, head.authority.view(), pathOf(head.target.view())) {
             case let Some(ix) {
-              returns = rt.routes.get(ix).unwrap().respond is Some;
+              returns = rt.routes.get(ix).unwrap().respond is Some || rt.routes.get(ix).unwrap().stepped is Some;
               if returns {limit = rt.bodyLimitAt(ix, args.cfg.maxBody);}
             }
             else {}
@@ -514,11 +515,13 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case let Some(ix) {
         var isQueue = false;
         var respond: Option[&fn() HttpHandler] = None;
+        var inl: Option[&fn(req: HttpRequest) InlineGen] = None;
         match &args.cfg.httpRoutes {
           case let &Some(rt) {
             let route = rt.routes.get(ix).unwrap();
             isQueue = route.isQueue;
             respond = route.respond;
+            inl = route.stepped;
           }
           else {}
         }
@@ -527,9 +530,14 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           srv.enqueue(host, id, stream, rid);
         } else {
           self.setState(stream, stHanded);
-          match respond {
-            case let Some(f) {self.runResponder(sc, host, stream, rid, ix, f);}
-            else {self.answerText(sc, host, stream, 404u16, "not found", false);}
+          match inl {
+            case let Some(f) {host.xServeInline(stream, rid, f);}
+            else {
+              match respond {
+                case let Some(f) {self.runResponder(sc, host, stream, rid, ix, f);}
+                else {self.answerText(sc, host, stream, 404u16, "not found", false);}
+              }
+            }
           }
         }
       }

@@ -1,0 +1,367 @@
+// b1server (Cone): the job of C:\src\zz-bets-B1\job.md, written as a Cone programmer would with the actorhttp package.
+//   b1server <port> <workers> [atomic]
+// Answers GET /, GET /json, GET /hit/kNN (NN 00..63), else 404, on 127.0.0.1:<port> (0 picks one; "LISTENING <port>").
+// <workers> 0 = one per logical processor. The shared counters live in an actor (Hits) that every connection's handler
+// asks, the way Cone holds state shared across connections; the optional third argument "atomic" uses a global array
+// of atomics instead (a labelled secondary row).
+// GET /blob/<n> (row 1213) streams n MiB of a repeating 251-byte pattern, gzip level 1 when the client accepts it.
+
+mod b1inl;
+// Row 1384 EXPERIMENT: b1cnt plus an inline route kind: 'b1inl <port> <workers> inline' answers / /stats /hit/kNN with a
+// one-shot async generator the connection steps in its own turn; without 'inline' the actor handler, as before
+
+import stdio use *;
+import process;
+import thread;
+import collections use List, String, AnyError;
+import time use Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf;
+import deflate;
+import stages;
+import http use *;
+import actors;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, InlineGen;
+import sync use Arc, Mutex;
+
+// the shared counters: state of one actor, so no lock; a handler's request is a message to it
+actor Hits {
+  counts: List[u64];
+
+  fn init(self: &new) {
+    var c = List[u64].withCapacity(64usize);
+    var i = 0usize;
+    while i < 64usize { c.push(0u64); i = i + 1usize; }
+    *self = Self(counts: c);
+  }
+
+  pub async fn hit(self, k: usize) u64 {
+    counts[k] = counts[k] + 1u64;
+    counts[k]
+  }
+}
+
+let hits: Hits;
+let atomics: Array[Atomic[u64], 64];
+let useAtomics: Atomic[u64];
+let quit: Atomic[u64];
+
+fn @initpure init() {
+  atomics = Array[Atomic[u64], 64]() <- fill Atomic[u64].of(0u64);
+  useAtomics = Atomic[u64].of(0u64);
+  quit = Atomic[u64].of(0u64);
+  useInline = Atomic[u64].of(0u64);
+  // a global actor handle can only be made here, and this starts the workers: so the worker count is read and
+  // configured here (a Cone friction point, noted in the report), not in main
+  let args = process.args();
+  var workers = 0u32;
+  if args.len() >= 3usize {
+    match u64.parse(args[2usize].view()) {
+      case let Ok(p) {workers = u32.from(p);}
+      case is Err {}
+    }
+  }
+  var opts = actors.Options(workers: workers);
+  // further arguments, four letters, '=', a number: spin= poll= wake= mont=
+  var i = 3usize;
+  while i < args.len() {
+    let a = args[i].view() as &Array[u8];
+    if a.len > 5usize && a[4usize] == 61u8 {
+      var n = 0u32;
+      var j = 5usize;
+      while j < a.len { n = n * 10u32 + u32.from(a[j] - 48u8); j = j + 1usize; }
+      if a[0usize] == 115u8 { opts.spinMicros = n; }
+      if a[0usize] == 112u8 { opts.pollBatch = n; }
+      if a[0usize] == 119u8 { opts.wakeOnPush = n == 1u32; }
+      if a[0usize] == 109u8 { opts.monitorMicros = n; }
+    }
+    i = i + 1usize;
+  }
+  actors.configure(opts);
+  hits = Hits();
+}
+
+fn jsonBody() String {
+  var s = String.from("{\"data\":\"");
+  var i = 0usize;
+  while i < 1013usize { s.append("x"); i = i + 1usize; }
+  s.append("\"}");
+  s
+}
+
+fn reply(status: u16, kind: &str, body: String) HttpResponse {
+  var head = ResponseHead.make(status);
+  head.headers.add("Content-Type", kind);
+  HttpResponse.of(head, body)
+}
+
+// the key's index when the path is /hit/kNN with NN in 00..63, else 64
+fn hitKey(b: &Array[u8]) usize {
+  if b.len != 8usize { return 64usize; }
+  if b[0usize] != 47u8 || b[1usize] != 104u8 || b[2usize] != 105u8 || b[3usize] != 116u8 || b[4usize] != 47u8 || b[5usize] != 107u8 {
+    return 64usize;
+  }
+  let d1 = b[6usize];
+  let d2 = b[7usize];
+  if d1 < 48u8 || d1 > 57u8 || d2 < 48u8 || d2 > 57u8 { return 64usize; }
+  usize.from(d1 - 48u8) * 10usize + usize.from(d2 - 48u8)
+}
+
+let pieceSize = 65536usize;
+
+// n of /blob/n when the path is that with n in 1..16, else 0
+fn blobSize(b: &Array[u8]) u64 {
+  if b.len < 7usize || b.len > 8usize { return 0u64; }
+  let want = "/blob/" as &Array[u8];
+  var i = 0usize;
+  while i < 6usize {
+    if b[i] != want[i] { return 0u64; }
+    i = i + 1usize;
+  }
+  var n = 0u64;
+  while i < b.len {
+    if b[i] < 48u8 || b[i] > 57u8 { return 0u64; }
+    n = n * 10u64 + u64.from(b[i] - 48u8);
+    i = i + 1usize;
+  }
+  if n > 16u64 { 0u64 } else { n }
+}
+
+// the pattern, byte i being i % 251, a piece at a time: each piece is made when the connection asks for it
+async fn pattern(total: usize) yields fn(back: Option[IoBuf]) stages.PieceItem {
+  var tile = Array[u8, 251]() <- fill 0u8;
+  var i = 0usize;
+  while i < 251usize { tile[i] = u8.from(i); i = i + 1usize; }
+  var sent = 0usize;
+  while sent < total {
+    var left = total - sent;
+    if left > pieceSize { left = pieceSize; }
+    var b = IoBuf(left);
+    while b.len() < left {
+      let at = (sent + b.len()) % 251usize;
+      var take = 251usize - at;
+      if take > left - b.len() { take = left - b.len(); }
+      _ = b.append(&tile[at..<at + take]);
+    }
+    sent = sent + left;
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+fn blob(n: u64, gzip: bool) HttpResponse {
+  let total = usize.from(n) * 1048576usize;
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "application/octet-stream");
+  if gzip {
+    head.headers.add("Content-Encoding", "gzip");
+    head.headers.add("Vary", "Accept-Encoding");
+    // the compressor runs where the connection walks it (n = 0): the choice stages gives for many streams
+    HttpResponse.stream(head, stages.transformed(Uni(pattern(total)), deflate.Deflater.make(deflate.Format.Gzip, 1i32), 0usize))
+  } else {
+    HttpResponse.sized(head, u64.from(total), Uni(pattern(total)))
+  }
+}
+
+// does Accept-Encoding name gzip
+fn wantsGzip(v: &Array[u8]) bool {
+  let want = "gzip" as &Array[u8];
+  var i = 0usize;
+  while i + 4usize <= v.len {
+    if v[i] == want[0usize] && v[i + 1usize] == want[1usize] && v[i + 2usize] == want[2usize] && v[i + 3usize] == want[3usize] {
+      return true;
+    }
+    i = i + 1usize;
+  }
+  false
+}
+
+fn line(s: &uni String, name: &str, v: u64) {
+  s.append(name);
+  s.append(" ");
+  s.appendUInt(v);
+  s.append("\n");
+}
+
+fn statsText() String {
+  var s = String();
+  let a = actors.stats();
+  line(&uni s, "messages", a.messages);
+  line(&uni s, "activations", a.activations);
+  line(&uni s, "steals", a.steals);
+  line(&uni s, "spins", a.spins);
+  line(&uni s, "spinsFound", a.spinsFound);
+  line(&uni s, "spinsOut", a.spinsOut);
+  line(&uni s, "parks", a.parks);
+  line(&uni s, "reparks", a.reparks);
+  line(&uni s, "marksSpent", a.marksSpent);
+  line(&uni s, "monitorFinds", a.monitorFinds);
+  line(&uni s, "monitorMoved", a.monitorMoved);
+  line(&uni s, "awaitsPending", a.awaitsPending);
+  let p = actors.pollerStats();
+  line(&uni s, "poll.waits", p.waits);
+  line(&uni s, "poll.entries", p.entries);
+  line(&uni s, "poll.fullBatches", p.fullBatches);
+  line(&uni s, "poll.breaks", p.breaks);
+  line(&uni s, "poll.busyPolls", p.busyPolls);
+  line(&uni s, "poll.gapWakes", p.gapWakes);
+  line(&uni s, "poll.timerEntries", p.timerEntries);
+  let io = iobuf.stats();
+  line(&uni s, "iobuf.heldBytes", u64.from(io.heldBytes));
+  line(&uni s, "iobuf.idleBytes", u64.from(io.idleBytes));
+  line(&uni s, "iobuf.lent", u64.from(io.lent));
+  line(&uni s, "iobuf.takes", u64.from(io.takes));
+  line(&uni s, "iobuf.reuses", u64.from(io.reuses));
+  line(&uni s, "iobuf.osAllocs", u64.from(io.osAllocs));
+  line(&uni s, "iobuf.osFrees", u64.from(io.osFrees));
+  line(&uni s, "iobuf.cachedBytes", u64.from(io.cachedBytes));
+  line(&uni s, "iobuf.stockBytes", u64.from(io.stockBytes));
+  line(&uni s, "iobuf.slabs", u64.from(io.slabs));
+  line(&uni s, "iobuf.lentBytes", u64.from(io.lentBytes));
+  s
+}
+
+actor Handler is HttpHandler {
+  json: String;
+
+  fn init(self: &new) { *self = Self(json: jsonBody()); }
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = req.path();
+    let b = path as &Array[u8];
+    if b.len == 1usize && b[0usize] == 47u8 {
+      reply(200u16, "text/plain", String.from("Hello, World!"))
+    } else if path == "/stats" {
+      reply(200u16, "text/plain", statsText())
+    } else if path == "/trim" {
+      iobuf.trim();
+      reply(200u16, "text/plain", String.from("ok"))
+    } else if path == "/json" {
+      reply(200u16, "application/json", json.clone())
+    } else {
+      let k = hitKey(b);
+      if k < 64usize {
+        var n = 0u64;
+        if useAtomics.load() == 1u64 {
+          n = atomics[k].add(1u64) + 1u64;
+        } else {
+          n = await hits.hit(k);
+        }
+        var text = String();
+        text.appendUInt(n);
+        reply(200u16, "text/plain", text)
+      } else {
+        let n = blobSize(b);
+        if n > 0u64 {
+          blob(n, wantsGzip(req.header("accept-encoding")))
+        } else {
+          reply(404u16, "text/plain", String.from("not found"))
+        }
+      }
+    }
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+let useInline: Atomic[u64];
+
+// The same answers as Handler.handle, as a one-shot async generator. The request's cancel group is entered around the
+// send to Hits (what askHandler does for 'handle'), the reply is awaited as a Future, and the group is looked at after
+async fn inlineHandle(var req: HttpRequest) yields HttpResponse {
+  var k = 64usize;
+  var kind = 0u32;     // 1 "/", 2 "/stats", 3 "/json", 4 other
+  {
+    let path = req.path();
+    let b = path as &Array[u8];
+    if b.len == 1usize && b[0usize] == 47u8 { kind = 1u32; }
+    else if path == "/stats" { kind = 2u32; }
+    else if path == "/json" { kind = 3u32; }
+    else { k = hitKey(b); kind = 4u32; }
+  }
+  if kind == 1u32 {
+    yield reply(200u16, "text/plain", String.from("Hello, World!"));
+  } else if kind == 2u32 {
+    yield reply(200u16, "text/plain", statsText());
+  } else if kind == 3u32 {
+    yield reply(200u16, "application/json", jsonBody());
+  } else if k < 64usize {
+    let grp = req.group;
+    let box = Arc[Mutex, Option[actors.Future[u64]]](None[actors.Future[u64]]);
+    actors.withGroup(&grp, fn() [box, k] {
+      let slot = &mut *box;
+      let f: actors.Future[u64] = hits.hit(k);
+      *slot = Some[actors.Future[u64]](f);
+    });
+    let fut = {
+      let slot = &mut *box;
+      slot.take().unwrap()
+    };
+    let n = await fut;
+    if req.group.isCancelled() {
+      yield HttpResponse.abort();
+    } else {
+      var text = String();
+      text.appendUInt(n);
+      yield reply(200u16, "text/plain", text);
+    }
+  } else {
+    yield reply(404u16, "text/plain", String.from("not found"));
+  }
+}
+
+fn makeInline(req: HttpRequest) InlineGen {
+  Uni(inlineHandle(req))
+}
+
+actor Front {
+  server: Server;
+
+  pub async fn run(self, port: u16) {
+    var routes = HttpRoutes.make();
+    if useInline.load() == 1u64 { routes = routes.respondInline("", "/", &makeInline); }
+    else { routes = routes.respond("", "/", &makeHandler); }
+    let cfg = ServerConfig.make().routes(routes);
+    let r = await actorhttp.listen(SocketAddr.localhost(port), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {
+        print <- e;
+        printStr("\n");
+        quit.store(2u64);
+        return;
+      }
+    }
+    printStr("LISTENING ");
+    printUInt(u64.from(server.port()));
+    printStr("\n");
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let args = process.args();
+  if args.len() >= 2usize && args[1usize].view() == "x" {
+    printStr("usage: b1server <port> <workers> [atomic]\n");
+    return 2i32;
+  }
+  var port = 0u16;
+  var workers = 0u32;
+  if args.len() >= 2usize {
+    match u64.parse(args[1usize].view()) {
+      case let Ok(p) {port = u16.from(p);}
+      case is Err {}
+    }
+  }
+  if args.len() >= 4usize && args[3usize].view() == "atomic" { useAtomics.store(1u64); }
+  if args.len() >= 4usize && args[3usize].view() == "inline" { useInline.store(1u64); }
+  let front = Front(Server.none());
+  front.run(port);
+  while quit.load() == 0u64 { thread.sleep(Duration.fromMillis(50i64)); }
+  finalAll();
+  0i32
+}

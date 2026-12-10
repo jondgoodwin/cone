@@ -921,6 +921,29 @@ pub actor ConnActor is ExchangeHost {
     }
   }
 
+  // EXPERIMENT (row 1384): the handler is a one-shot async generator the connection steps in this turn: no 'handle'
+  // message, no handler actor, no answer message. A step that waits parks this behaviour as any await does
+  pub async fn xServeInline(self, stream: u32, rid: u64, make: &fn(req: HttpRequest) InlineGen) {
+    match hx.takeHttp(selfactor, stream, rid, !sc.isHttp2()) {
+      case var Some(req) {
+        var g = make(req);
+        let step = await g.next();
+        match step {
+          case var Some(resp) {
+            if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
+            hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
+            self.turn();
+          }
+          case is None {
+            hx.xAnswer(&mut sc, selfactor, stream, rid, HttpResponse.abort());
+            self.turn();
+          }
+        }
+      }
+      else {hx.served(rid);}
+    }
+  }
+
   pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead) {
     hx.xInterim(&mut sc, selfactor, stream, rid, head);
     self.turn();

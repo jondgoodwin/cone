@@ -9,6 +9,7 @@ struct RouteEntry {
   prefix: String;                     // the path begins with it; "/" matches every path
   isQueue: bool;                      // the queue route: 'server.next()' takes the request
   respond: Option[&fn() HttpHandler];     // otherwise: the factory of a handler that returns its response
+  stepped: Option[&fn(req: HttpRequest) InlineGen];   // EXPERIMENT (row 1384): a one-shot async generator the connection steps itself
   options: RouteOptions;
 }
 
@@ -38,7 +39,15 @@ pub struct HttpRoutes is Move {
   // The request body has a limit, the server's maxBody unless 'bodyLimit' or 'unlimitedBody' follows
   pub fn respond(self, host: &str, prefix: &str, make: &fn() HttpHandler) HttpRoutes {
     var r = self;
-    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, Some[&fn() HttpHandler](make), RouteOptions.make()));
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, Some[&fn() HttpHandler](make), None, RouteOptions.make()));
+    r.responders = true;
+    r
+  }
+
+  // EXPERIMENT (row 1384): a route whose handler is a one-shot async generator, stepped in the connection's own turn
+  pub fn respondInline(self, host: &str, prefix: &str, make: &fn(req: HttpRequest) InlineGen) HttpRoutes {
+    var r = self;
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, None, Some[&fn(req: HttpRequest) InlineGen](make), RouteOptions.make()));
     r.responders = true;
     r
   }
@@ -46,7 +55,7 @@ pub struct HttpRoutes is Move {
   // A route to the queue: the requests wait for 'server.next()'
   pub fn queue(self, host: &str, prefix: &str) HttpRoutes {
     var r = self;
-    r.routes.push(RouteEntry(String.from(host), String.from(prefix), true, None, RouteOptions.make()));
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), true, None, None, RouteOptions.make()));
     r
   }
 
