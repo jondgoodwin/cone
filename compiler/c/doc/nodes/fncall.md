@@ -956,7 +956,13 @@ declares returns a borrowed reference (`fnCallIndexLends`; a generic `[]`, whose
 signature is unresolved until an instance is made, by a written `&` return). A
 `[]` returning a value, a `String`'s byte or a user type's `i32`, names no
 place, and `&x[i]` of it keeps `` `&[]` ``, refused as a missing method or as
-below. `&mut x[i]`, `&uni x[i]` and `&imm x[i]` call `` `&[]` `` as before, as
+below. `&imm x[i]` calls `` `[]` `` (`fnCallImmIndex`; row 821) where the collection is
+reached as `imm`: the receiver borrow `&imm x` refuses otherwise (`borrowImmIndexRecv`,
+`ErrorBadPerm` naming `[]`), the result is retyped `&imm T` (`fnCallImmIndexRetype`), and the
+function is walked (`FlowGateStore`, `fnCallFlow`) so that `pwImmIndexCheck` in `flowpath.c`
+refuses, `ErrorImmIndexLends` (1654), a `[]` not proved to lend the container's own element
+(pointer fields only, no reference field, arguments carrying nothing). `&mut x[i]` and
+`&uni x[i]` call `` `&[]` `` as before, as
 does an index in set position. A type declaring a `&[]` that takes an index and
 no `[]` is refused where it is declared, `ErrorRefIndexAlone`
 (`structCheckMembers`), as Rust requires `Index` for `IndexMut`; a `&[]` taking
@@ -994,7 +1000,10 @@ or an index given a `bool` where a candidate declares a number, `n + b` or
 reports a `char` where a candidate declares a number, a number where it declares
 a `char`, and a character literal of 128 or more where it declares a `u8`, as
 `ErrorCharNotNbr` (`iexpCharNumberMismatch`). Neither probe changes anything;
-the refusal is the same. Before any candidate is tried, a character literal that
+the refusal is the same. A method or function call that no candidate takes, where
+an argument is a value of the type a candidate's `&T` parameter borrows (a number
+for a number `T`), keeps `ErrorNoCandidate`'s first sentence and adds that the
+parameter, by name, takes a borrow and to pass `&x` (`iNsTypeBorrowParm`). Before any candidate is tried, a character literal that
 is a binary operator's receiver, beside a `u8` argument, is retyped `u8`
 (`litAdoptCharBesideByte`), so `'0' + digit` selects the byte's `+`. So is an untyped
 number literal beside an argument of a number type (`litAdoptBesideOperand`), so `0.5 - s`

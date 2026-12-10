@@ -501,6 +501,10 @@ variant in flight for an enum, and the types its field walk passed through to
 Error 1069: Field p cannot be held by value: P contains Q contains R contains P by value: infinite size. Break the cycle by holding one of them through a reference.
 ```
 
+A `#size` or `#align` asked from a field's default is no by-value containment, though
+it finds the layout in flight: `sizeofLayoutRefused` then names the default instead
+(`fieldDclDefaultAsking`): "Mid's default for n asks #size(Top) while Top's layout is in flight".
+
 An array or a tuple on the stack is part of the type holding it and is not
 named. A tuple holds each element by value as a struct holds a field, so the
 walk crosses a tuple to its first element with no size (`itypeNoSizeElem`) as it
