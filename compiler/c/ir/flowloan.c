@@ -1777,12 +1777,48 @@ static char *loanLentThrough(uint32_t loan, char *buf, size_t size) {
     return buf;
 }
 
+// One fault is told once. A closure's body is walked again as a function of
+// its own, a walk generation later, with fresh loan numbers and fresh nodes,
+// so the node key below no longer holds: the fault is keyed on its source
+// position, how it escaped, and the borrow and variable it names. (An error
+// ends the compile, so the list stays short.)
+typedef struct ApartTold {
+    char *srcp;
+    int how;
+    uint64_t named;
+} ApartTold;
+static ApartTold *apartTold;
+static size_t apartToldN, apartToldCap;
+
+static int loanApartToldBefore(INode *node, const char *lent, VarDclNode *through, int how) {
+    uint64_t named = 14695981039346656037ULL;
+    const char *t = through ? &through->namesym->namestr : "";
+    for (const char *c = lent; *c; ++c)
+        named = (named ^ (uint8_t)*c) * 1099511628211ULL;
+    for (const char *c = t; *c; ++c)
+        named = (named ^ (uint8_t)*c) * 1099511628211ULL;
+    for (size_t i = 0; i < apartToldN; ++i)
+        if (apartTold[i].srcp == node->srcp && apartTold[i].how == how && apartTold[i].named == named)
+            return 1;
+    if (apartToldN == apartToldCap) {
+        apartToldCap = apartToldCap ? apartToldCap * 2 : 16;
+        ApartTold *grown = (ApartTold *)memAllocBlk(apartToldCap * sizeof(ApartTold));
+        if (apartToldN)
+            memcpy(grown, apartTold, apartToldN * sizeof(ApartTold));
+        apartTold = grown;
+    }
+    apartTold[apartToldN++] = (ApartTold){node->srcp, how, named};
+    return 0;
+}
+
 void loanApart(INode *node, uint32_t loan, VarDclNode *through, int how) {
     if (mapGet(node, 0, 1))
         return;
     mapPut(node, 0, 1, 1);
     char lent[160];
     loanLentThrough(loan, lent, sizeof(lent));
+    if (loanApartToldBefore(node, lent, through, how))
+        return;
     switch (how) {
     case LoanEscapeReturn:
         errorMsgNode(node, ErrorEscape,
