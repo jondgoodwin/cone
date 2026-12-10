@@ -43,9 +43,9 @@ pub struct Faces {
     f
   }
 
-  pub fn setBold(self: &uni, font: Font) { fonts.push(font); slot1 = u32.from(fonts.len() - 1usize); hasBold = true; }
-  pub fn setItalic(self: &uni, font: Font) { fonts.push(font); slot2 = u32.from(fonts.len() - 1usize); hasItalic = true; }
-  pub fn setBoldItalic(self: &uni, font: Font) {
+  pub fn setBold(self: &mut, font: Font) { fonts.push(font); slot1 = u32.from(fonts.len() - 1usize); hasBold = true; }
+  pub fn setItalic(self: &mut, font: Font) { fonts.push(font); slot2 = u32.from(fonts.len() - 1usize); hasItalic = true; }
+  pub fn setBoldItalic(self: &mut, font: Font) {
     fonts.push(font);
     slot3 = u32.from(fonts.len() - 1usize);
   }
@@ -193,7 +193,7 @@ pub struct FloatBox {
   pub y1: f32;
 }
 
-fn decodeAt(t: &str, off: usize, len: &uni usize) u32 {
+fn decodeAt(t: &str, off: usize, len: &mut usize) u32 {
   let b = u32.from(t[off]);
   if b < 0x80u32 { *len = 1usize; return b; }
   if b >= 0xC2u32 && b < 0xE0u32 && off + 1usize < t.len() {
@@ -232,7 +232,7 @@ struct Builder {
   }
 
   // The free span of the band y..y+h between left and right
-  fn span(self: &, y: f32, h: f32, left: f32, right: f32, outL: &uni f32, outR: &uni f32) {
+  fn span(self: &, y: f32, h: f32, left: f32, right: f32, outL: &mut f32, outR: &mut f32) {
     var xl = left;
     var xr = right;
     var i = 0usize;
@@ -302,7 +302,7 @@ fn headingScale(kind: u32) f32 {
 }
 
 // The numbering state after a block, and the number a numbered block takes
-fn stepCounters(b: &uni Builder, blk: &Block) u32 {
+fn stepCounters(b: &mut Builder, blk: &Block) u32 {
   var number = 0u32;
   if blk.kind == BK_NUMBER {
     while b.counters.len() <= usize.from(blk.depth) { b.counters.push(0u32); }
@@ -325,7 +325,7 @@ fn at(l: &List[u32], i: usize, total: usize) usize { if i < l.len() { usize.from
 fn shiftU(x: u32, d: i64) u32 { u32.from(i64.from(x) + d) }
 
 // The blocks before 'n' are as in 'p': take their lines, glyphs and the rest, and the state the layout was in
-fn copyPrefix(b: &uni Builder, p: &RichLayout, n: usize) {
+fn copyPrefix(b: &mut Builder, p: &RichLayout, n: usize) {
   let nl = at(&p.blockLine, n, p.lines.len());
   let ng = at(&p.blockGlyph, n, p.glyphs.len());
   let nb = at(&p.blockBox, n, p.boxes.len());
@@ -377,7 +377,7 @@ fn canSplice(b: &Builder, p: &RichLayout, oldIdx: usize) bool {
 }
 
 // Take blocks oldIdx.. of 'p' as blocks bi.. of the layout being built, moved by the difference in y
-fn spliceTail(b: &uni Builder, p: &RichLayout, oldIdx: usize, bi: usize) {
+fn spliceTail(b: &mut Builder, p: &RichLayout, oldIdx: usize, bi: usize) {
   let dy = b.y - *p.blockY[oldIdx];
   let dBlock = i64.from(bi) - i64.from(oldIdx);
   let l0 = at(&p.blockLine, oldIdx, p.lines.len());
@@ -476,9 +476,9 @@ pub fn layoutRichFrom(blocks: &List[Block], images: &List[ImageInfo], faces: &Fa
   var bi = 0usize;
   let prevBlocks = prev.blockLine.len();
   if usePrev && lo > 0usize && lo <= prevBlocks && lo <= blocks.len() {
-    copyPrefix(&uni b, prev, lo);
+    copyPrefix(&mut b, prev, lo);
     var k = 0usize;
-    while k < lo { stepCounters(&uni b, &blocks[k]); k = k + 1usize; }
+    while k < lo { stepCounters(&mut b, &blocks[k]); k = k + 1usize; }
     bi = lo;
     b.out.reused = u32.from(lo);
   }
@@ -503,7 +503,7 @@ pub fn layoutRichFrom(blocks: &List[Block], images: &List[ImageInfo], faces: &Fa
     if usePrev && bi >= hi {
       let oldIdx = bi - hi + oldHi;
       if oldIdx < prevBlocks && !blk.isList() && canSplice(&b, prev, oldIdx) {
-        spliceTail(&uni b, prev, oldIdx, bi);
+        spliceTail(&mut b, prev, oldIdx, bi);
         spliced = true;
         break;
       }
@@ -515,8 +515,8 @@ pub fn layoutRichFrom(blocks: &List[Block], images: &List[ImageInfo], faces: &Fa
     b.out.blockMarker.push(u32.from(b.out.markers.len()));
     b.out.blockFloat.push(u32.from(b.floats.len()));
     b.out.blockY.push(b.y);
-    let number = stepCounters(&uni b, blk);
-    layoutBlock(&uni b, bi, blk, number, images, faces, cfg, left, right);
+    let number = stepCounters(&mut b, blk);
+    layoutBlock(&mut b, bi, blk, number, images, faces, cfg, left, right);
     bi = bi + 1usize;
   }
   b.out.endY = b.y;
@@ -534,7 +534,7 @@ pub fn layoutRichFrom(blocks: &List[Block], images: &List[ImageInfo], faces: &Fa
   result
 }
 
-fn layoutBlock(bd: &uni Builder, bi: usize, blk: &Block, number: u32, images: &List[ImageInfo], faces: &Faces, cfg: &LayoutConfig,
+fn layoutBlock(bd: &mut Builder, bi: usize, blk: &Block, number: u32, images: &List[ImageInfo], faces: &Faces, cfg: &LayoutConfig,
     pageLeft: f32, pageRight: f32) {
   let heading = blk.isHeading();
   let scale = headingScale(blk.kind);
@@ -576,7 +576,7 @@ fn layoutBlock(bd: &uni Builder, bi: usize, blk: &Block, number: u32, images: &L
     var o = at;
     while o < end {
       var clen = 1usize;
-      let cp = decodeAt(text, o, &uni clen);
+      let cp = decodeAt(text, o, &mut clen);
       if st.image != 0u32 {
         let info = &images[usize.from(st.image - 1u32)];
         let floating = info.place != PL_INLINE;
@@ -649,14 +649,14 @@ fn layoutBlock(bd: &uni Builder, bi: usize, blk: &Block, number: u32, images: &L
     // the band
     var xl = left;
     var xr = right;
-    bd.span(bd.y, lineH, left, right, &uni xl, &uni xr);
+    bd.span(bd.y, lineH, left, right, &mut xl, &mut xr);
     // too narrow for a word: go down past the float
     var tries = 0u32;
     while xr - xl < cfg.baseSize * 3.0 && tries < 32u32 {
       let nb = bd.floatBottom(bd.y, lineH);
       if nb <= bd.y { break; }
       bd.y = nb;
-      bd.span(bd.y, lineH, left, right, &uni xl, &uni xr);
+      bd.span(bd.y, lineH, left, right, &mut xl, &mut xr);
       tries = tries + 1u32;
     }
     let avail = xr - xl;
@@ -720,7 +720,7 @@ fn layoutBlock(bd: &uni Builder, bi: usize, blk: &Block, number: u32, images: &L
       var mstart = List[GlyphP]();
       while mo < mtext.len() {
         var clen = 1usize;
-        let cp = decodeAt(mtext.view(), mo, &uni clen);
+        let cp = decodeAt(mtext.view(), mo, &mut clen);
         let g = font.glyphOf(cp);
         let adv = f32.from(font.advance(g)) * kk;
         mstart.push(GlyphP(mw, baseline, adv, size, faces.pick(false, false), g, cfg.textColor, 0u32, u32.from(bi), 0u32, u32.from(clen)));

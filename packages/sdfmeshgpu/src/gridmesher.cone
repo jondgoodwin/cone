@@ -60,21 +60,21 @@ struct NetPlan is Default {
   starts: List[List[u32]];        // a SlotWords slot's words
   passes: List[NetPass];
 
-  fn add(self: &uni, kind: u32, size: u64, words: List[u32]) u32 {
+  fn add(self: &mut, kind: u32, size: u64, words: List[u32]) u32 {
     kinds.push(kind);
     sizes.push(size);
     starts.push(words);
     u32.from(kinds.len() - 1usize)
   }
-  fn words(self: &uni, words: List[u32]) u32 {
+  fn words(self: &mut, words: List[u32]) u32 {
     let n = u64.from(words.len());
     self.add(SlotWords, n, words)
   }
-  fn zeros(self: &uni, n: u64) u32 { self.add(SlotZero, n, List[u32]()) }
-  fn scratch(self: &uni, n: u64) u32 { self.add(SlotScratch, n, List[u32]()) }
-  fn drawable(self: &uni, n: u64) u32 { self.add(SlotDrawable, n, List[u32]()) }
+  fn zeros(self: &mut, n: u64) u32 { self.add(SlotZero, n, List[u32]()) }
+  fn scratch(self: &mut, n: u64) u32 { self.add(SlotScratch, n, List[u32]()) }
+  fn drawable(self: &mut, n: u64) u32 { self.add(SlotDrawable, n, List[u32]()) }
 
-  fn pass(self: &uni, kernel: u32, slots: &Array[u32], invocations: u32) {
+  fn pass(self: &mut, kernel: u32, slots: &Array[u32], invocations: u32) {
     var s = List[u32].withCapacity(slots.len);
     var i = 0usize;
     while i < slots.len {
@@ -113,7 +113,7 @@ fn valueWords[T](value: &T) List[u32] {
 // place: each block of 256 summed, the sums scanned the same way (level
 // upon level, until one block is left, which one invocation scans), and each
 // block then scanned from its sum's start
-fn planScan(plan: &uni NetPlan, items: u32, count: u32) {
+fn planScan(plan: &mut NetPlan, items: u32, count: u32) {
   let step = plan.words(valueWords(&gridnet.ScanStep(count)));
   if count <= gridnet.ScanBlock {
     let base = plan.zeros(1u64);
@@ -156,8 +156,8 @@ fn planCounts(grid: SampleGrid, tables: &List[u32]) NetPlan {
   plan.scratch(u64.from(samples) + 1u64);
   plan.pass(KClassify, &[SGrid, STables, SSamples, SConfigs, SCellStarts], cells);
   plan.pass(KCountQuads, &[SGrid, STables, SConfigs, SQuadStarts], samples);
-  planScan(&uni plan, SCellStarts, cells + 1u32);
-  planScan(&uni plan, SQuadStarts, samples + 1u32);
+  planScan(&mut plan, SCellStarts, cells + 1u32);
+  planScan(&mut plan, SQuadStarts, samples + 1u32);
   let totals = plan.words(valueWords(&gridnet.NetTotals(cells, samples)));
   let out = plan.scratch(2u64);
   plan.pass(KGather, &[totals, SCellStarts, SQuadStarts, out], 1u32);
@@ -167,7 +167,7 @@ fn planCounts(grid: SampleGrid, tables: &List[u32]) NetPlan {
 // The second part, after the first: the vertices and the triangles, into
 // four new slots (positions, normals, vertex cells, indices), whose numbers
 // it answers in 'out'
-fn planMesh(plan: &uni NetPlan, grid: SampleGrid, vertices: u32, quads: u32, out: &uni List[u32]) {
+fn planMesh(plan: &mut NetPlan, grid: SampleGrid, vertices: u32, quads: u32, out: &mut List[u32]) {
   let positions = plan.drawable(3u64 * u64.from(vertices));
   let normals = plan.drawable(3u64 * u64.from(vertices));
   let cells = plan.scratch(u64.from(vertices));
@@ -220,11 +220,11 @@ pub struct GridNet {
   // The net read back to the CPU as a SurfaceNet: its quads made again from
   // the triangle pairs, so that 'toMesh' gives these triangles back. It
   // waits for the GPU. The buffers stay on the GPU, in the GridNet
-  pub fn readBack(self: &uni, device: &uni Device) SurfaceNet {
+  pub fn readBack(self: &mut, device: &mut Device) SurfaceNet {
     var p = List[u32]();
     var n = List[u32]();
     var ix = List[u32]();
-    if !self.readWords(device, &uni p, &uni n, &uni ix) {
+    if !self.readWords(device, &mut p, &mut n, &mut ix) {
       return netOfWords(grid, &List[u32](), &List[u32](), &List[u32](), 0u32, 0u32);
     }
     netOfWords(grid, &p, &n, &ix, vertexCount, triangleCount)
@@ -233,12 +233,12 @@ pub struct GridNet {
   // The net read back as a mesh.Mesh: the positions, the normals and the
   // GPU's own triangles, its index buffer's words as they are. It waits for
   // the GPU; the buffers stay on the GPU
-  pub fn readBackMesh(self: &uni, device: &uni Device) mesh.Mesh {
+  pub fn readBackMesh(self: &mut, device: &mut Device) mesh.Mesh {
     var p = List[u32]();
     var n = List[u32]();
     var ix = List[u32]();
     var m = mesh.Mesh();
-    if !self.readWords(device, &uni p, &uni n, &uni ix) { return m; }
+    if !self.readWords(device, &mut p, &mut n, &mut ix) { return m; }
     var v = 0usize;
     while v < usize.from(vertexCount) && 3usize * v + 2usize < p.len() && 3usize * v + 2usize < n.len() {
       m.positions.push(Vec3(f32.fromBits(*p[3usize * v]), f32.fromBits(*p[3usize * v + 1usize]), f32.fromBits(*p[3usize * v + 2usize])));
@@ -254,7 +254,7 @@ pub struct GridNet {
   }
 
   // The positions', normals' and indices' words, read back
-  fn readWords(self: &uni, device: &uni Device, pw: &uni List[u32], nw: &uni List[u32], iw: &uni List[u32]) bool {
+  fn readWords(self: &mut, device: &mut Device, pw: &mut List[u32], nw: &mut List[u32], iw: &mut List[u32]) bool {
     if !ok { return false; }
     var works = Works.make();
     var job = Job.make(device);
@@ -284,7 +284,7 @@ pub struct GridNet {
     let bi = job.readback(device, si);
     let ticket = works.submit(device, job, Target.Here(0u64));
     var done = List[Completion]();
-    works.waitFor(device, ticket, &uni done);
+    works.waitFor(device, ticket, &mut done);
     if done.len() != 1usize { return false; }
     let read = done[0usize].ok;
     if read {
@@ -292,7 +292,7 @@ pub struct GridNet {
       *nw = done[0usize].words(bn);
       *iw = done[0usize].words(bi);
     }
-    var back = takeApart(&uni done, &[sp, sn, si]);
+    var back = takeApart(&mut done, &[sp, sn, si]);
     indices = back.pop();
     normals = back.pop();
     positions = back.pop();
@@ -384,7 +384,7 @@ pub struct GridMesher {
 
   // Record the plan's passes from 'first' into a job whose slots are the
   // plan's
-  fn record(self: &, device: &uni Device, job: &uni Job, plan: &NetPlan, first: usize) bool {
+  fn record(self: &, device: &mut Device, job: &mut Job, plan: &NetPlan, first: usize) bool {
     var ok = true;
     var i = first;
     while i < plan.passes.len() {
@@ -408,7 +408,7 @@ pub struct GridMesher {
   // fastest, in a buffer gpuwork can bind: one a kernel wrote, or 'upload's),
   // made on the GPU and left there. It waits for the GPU. The samples are
   // handed back in the GridNet
-  pub fn mesh(self: &, device: &uni Device, grid: SampleGrid, samples: Buffer) GridNet {
+  pub fn mesh(self: &, device: &mut Device, grid: SampleGrid, samples: Buffer) GridNet {
     // The counts
     var plan = planCounts(grid, &tables);
     if plan.largest() > MaxBufferWords || 6u64 * u64.from(grid.sampleCount()) > 0xffffffffu64 {
@@ -422,11 +422,11 @@ pub struct GridMesher {
       job.give(makeBuffer(device, &plan, s));
       s = s + 1usize;
     }
-    self.record(device, &uni job, &plan, 0usize);
+    self.record(device, &mut job, &plan, 0usize);
     let answer = job.readback(device, u32.from(plan.kinds.len() - 1usize));
     let ticket = works.submit(device, job, Target.Here(0u64));
     var done = List[Completion]();
-    works.waitFor(device, ticket, &uni done);
+    works.waitFor(device, ticket, &mut done);
     if done.len() != 1usize { return GridNet.failed(grid, Buffer.none()); }
     let ran = done[0usize].ok;
     let totals = if ran { done[0usize].words(answer) } else { List[u32]() };
@@ -436,7 +436,7 @@ pub struct GridMesher {
       kept.push(u32.from(s));
       s = s + 1usize;
     }
-    var buffers = takeApart(&uni done, kept.view());
+    var buffers = takeApart(&mut done, kept.view());
     if !ran {
       return GridNet.failed(grid, firstBuffer(buffers));
     }
@@ -446,7 +446,7 @@ pub struct GridMesher {
     // The vertices and the triangles
     let before = plan.passes.len();
     var outs = List[u32]();
-    planMesh(&uni plan, grid, vertices, quads, &uni outs);
+    planMesh(&mut plan, grid, vertices, quads, &mut outs);
     if plan.largest() > MaxBufferWords {
       return GridNet.failed(grid, firstBuffer(buffers));
     }
@@ -459,13 +459,13 @@ pub struct GridMesher {
       job2.give(makeBuffer(device, &plan, s));
       s = s + 1usize;
     }
-    self.record(device, &uni job2, &plan, before);
+    self.record(device, &mut job2, &plan, before);
     let ticket2 = works.submit(device, job2, Target.Here(0u64));
     var done2 = List[Completion]();
-    works.waitFor(device, ticket2, &uni done2);
+    works.waitFor(device, ticket2, &mut done2);
     if done2.len() != 1usize { return GridNet.failed(grid, Buffer.none()); }
     let ok = done2[0usize].ok;
-    var got = takeApart(&uni done2, &[SSamples, *outs[0usize], *outs[1usize], *outs[2usize], *outs[3usize]]);
+    var got = takeApart(&mut done2, &[SSamples, *outs[0usize], *outs[1usize], *outs[2usize], *outs[3usize]]);
     let indices = got.pop();
     let cells = got.pop();
     let normals = got.pop();
@@ -474,10 +474,10 @@ pub struct GridMesher {
   }
 
   // The same of samples on the CPU: uploaded, then meshed on the GPU
-  pub fn meshSamples(self: &, device: &uni Device, grid: SampleGrid, samples: &Array[f32]) GridNet {
+  pub fn meshSamples(self: &, device: &mut Device, grid: SampleGrid, samples: &Array[f32]) GridNet {
     let words = mem.sliceFromParts[u32](if samples.len > 0usize { &samples[0usize] as *u32 } else { null as *u32 },
       samples.len);
-    let h480 = upload(device, words); self.mesh(device, grid, h480)
+    self.mesh(device, grid, upload(device, words))
   }
 
   // The same mesh made by the kernels' CPU twins, one invocation at a time
@@ -491,24 +491,24 @@ pub struct GridMesher {
       store.push(twinWords(&plan, s, samples));
       s = s + 1usize;
     }
-    self.runTwins(&plan, &uni store, 0usize);
+    self.runTwins(&plan, &mut store, 0usize);
     let last = store.len() - 1usize;
     let vertices = *store[last][0usize];
     let quads = *store[last][1usize];
     let before = plan.passes.len();
     var outs = List[u32]();
-    planMesh(&uni plan, grid, vertices, quads, &uni outs);
+    planMesh(&mut plan, grid, vertices, quads, &mut outs);
     while s < plan.kinds.len() {
       store.push(twinWords(&plan, s, samples));
       s = s + 1usize;
     }
-    self.runTwins(&plan, &uni store, before);
+    self.runTwins(&plan, &mut store, before);
     netOfWords(grid, &store[usize.from(*outs[0usize])], &store[usize.from(*outs[1usize])],
       &store[usize.from(*outs[3usize])], vertices, 2u32 * quads)
   }
 
   // Run the plan's passes from 'first' on their twins over the slots' words
-  fn runTwins(self: &, plan: &NetPlan, store: &uni List[List[u32]], first: usize) {
+  fn runTwins(self: &, plan: &NetPlan, store: &mut List[List[u32]], first: usize) {
     var i = first;
     while i < plan.passes.len() {
       let pass = &plan.passes[i];
@@ -535,7 +535,7 @@ fn firstBuffer(list: List[Buffer]) Buffer {
 
 // The one Completion in 'done' taken apart: the buffers in 'slots', in that
 // order (none if there is no Completion)
-fn takeApart(done: &uni List[Completion], slots: &Array[u32]) List[Buffer] {
+fn takeApart(done: &mut List[Completion], slots: &Array[u32]) List[Buffer] {
   match done.pop() {
     case var Some(c) { c.buffersIn(slots) }
     case is None { List[Buffer]() }
@@ -543,7 +543,7 @@ fn takeApart(done: &uni List[Completion], slots: &Array[u32]) List[Buffer] {
 }
 
 // Slot s's buffer on the GPU, as the plan starts it
-fn makeBuffer(device: &uni Device, plan: &NetPlan, s: usize) Buffer {
+fn makeBuffer(device: &mut Device, plan: &NetPlan, s: usize) Buffer {
   let kind = *plan.kinds[s];
   if kind == SlotWords { return upload(device, plan.starts[s].view()); }
   if kind == SlotZero { return zeroed(device, usize.from(*plan.sizes[s])); }
