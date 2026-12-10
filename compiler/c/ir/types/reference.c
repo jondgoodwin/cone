@@ -923,16 +923,20 @@ INode *refFindSuper(INode *type1, INode *type2) {
     if (itypeMatches(vtexp, typ1->vtexp, Regref) == NoMatch || itypeMatches(vtexp, typ2->vtexp, Regref) == NoMatch)
         return NULL;
 
-    INode *join = (INode*)newRefNodeFull(RefTag, (INode*)typ1, typ1->region, typ1->perm, vtexp);
+    RefNode *join = newRefNodeFull(RefTag, (INode*)typ1, typ1->region, typ1->perm, vtexp);
+    // As refPermJoin: the higher band is the shorter-lived, and a name the two
+    // do not share is not carried
+    join->scope = typ1->scope > typ2->scope ? typ1->scope : typ2->scope;
+    join->lifename = typ1->lifename == typ2->lifename ? typ1->lifename : NULL;
     // A write through the join stores into whichever arm was taken, so writing
     // borrows meet only where each arm coerces to the join as to a written type.
     // refMatches' exceptions to invariance are then the only ones here too: a
     // variant as its '@unsized' enum, and an enrichment and its base
     if ((permGetFlags(typ1->perm) & MayWrite)
-        && (itypeMatches(join, (INode*)typ1, Coercion) == NoMatch
-            || itypeMatches(join, (INode*)typ2, Coercion) == NoMatch))
+        && (itypeMatches((INode*)join, (INode*)typ1, Coercion) == NoMatch
+            || itypeMatches((INode*)join, (INode*)typ2, Coercion) == NoMatch))
         return NULL;
-    return join;
+    return (INode*)join;
 }
 
 // What to add to the refusal of two types with no type in common, where they are

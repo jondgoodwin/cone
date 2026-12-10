@@ -895,6 +895,24 @@ static void pwNarrowCopy(INode *node) {
         loanUse(pathVars[index].narrow, node);
 }
 
+static PathSet *pwGlobalOnly(PathSet *set);
+static int pwReachesPtr(INode *type, int depth);
+
+// What a value of 'type' read from a place carries of 'holds': where the type
+// holds borrows but only ''static' ones, only the loans rooted at a global, the
+// only ones pwStaticOnly lets such a place be given.
+static PathSet *pwStaticRead(INode *type, PathSet *holds) {
+    if (holds == NULL || !itypeCarriesBorrow(type) || itypeCarriesEndingBorrow(type) || pwReachesPtr(type, 0))
+        return holds;
+    // A reference itself ('&'static T', as a coercion to it makes) is checked
+    // where it is returned or put, not where it is read: a shorter borrow
+    // coerced to it must still reach that check
+    INode *dcl = itypeGetTypeDcl(type);
+    if (dcl->tag == RefTag || dcl->tag == VirtRefTag || dcl->tag == ArrayRefTag)
+        return holds;
+    return pwGlobalOnly(holds);
+}
+
 // The loans a value read from this place carries, if its type carries any:
 // everything its root variable holds (holders are whole variables), but for
 // a field of a struct declaring lifetimes, what its slots hold (pwPlaceSlots).
@@ -906,7 +924,8 @@ static PathSet *pwPlaceHolds(Place *pl, INode *node) {
     PathVar *pv = &pathVars[pl->var];
     if (!pv->holder || !pwCarries(((IExpNode *)node)->vtype))
         return NULL;
-    return pwPlaceSlots(pl, pl->deref ? pathSetThrough(pv->holds) : pv->holds);
+    PathSet *holds = pwPlaceSlots(pl, pl->deref ? pathSetThrough(pv->holds) : pv->holds);
+    return pwStaticRead(((IExpNode *)node)->vtype, holds);
 }
 
 // A temporary as the root of a place ('*make()', 'make().x', an owner made
@@ -1735,7 +1754,8 @@ static PathSet *pwPlaceValue(INode **nodep, int move) {
     if (!found) {
         if (base && (*nodep)->tag == DerefTag)
             base = pwSlotRead((StarNode *)*nodep, base);
-        return base && pwCarries(((IExpNode *)*nodep)->vtype) ? base : NULL;
+        return base && pwCarries(((IExpNode *)*nodep)->vtype)
+            ? pwStaticRead(((IExpNode *)*nodep)->vtype, base) : NULL;
     }
     if (!moved)
         pwDropUse(&pl, *nodep, 0);
@@ -8971,7 +8991,10 @@ static PathSet *pwValue(INode **nodep, int move) {
         // A borrow made a raw pointer holds no loan of what it pointed at (pwPointerOf)
         if (iexpGetTypeDcl(node)->tag == PtrTag && pwIsBorrowed(iexpGetTypeDcl(((CastNode *)node)->exp)))
             holds = pwPointerOf(holds);
-        return pwCarries(((IExpNode *)node)->vtype) ? pathSetUntagged(holds) : NULL;
+        // A payload narrowed out ('case let Err(e)') of a type holding only
+        // ''static' borrows carries no loan that ends (pwStaticRead)
+        return pwCarries(((IExpNode *)node)->vtype)
+            ? pwStaticRead(((IExpNode *)node)->vtype, pathSetUntagged(holds)) : NULL;
     }
     case IsTag:
         pwValue(&((CastNode *)node)->exp, 0);
