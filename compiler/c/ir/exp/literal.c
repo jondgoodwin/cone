@@ -781,6 +781,7 @@ SLitNode *newSLitNode(char *str, uint32_t strlen) {
     newNode(lit, SLitNode, StringLitTag);
     lit->strlit = str;
     lit->strlen = strlen;
+    lit->embedded = 0;
     lit->vtype = unknownType;
     return lit;
 }
@@ -798,12 +799,40 @@ void slitPrint(SLitNode *lit) {
     inodeFprint("\"%s\"", lit->strlit);
 }
 
+// The byte offset of the first byte of an embedded file that is not well-formed
+// UTF-8 (no overlong form, no surrogate, nothing past U+10FFFF), else UINT32_MAX
+static uint32_t slitBadUtf8(SLitNode *node) {
+    const unsigned char *s = (const unsigned char*)node->strlit;
+    uint32_t n = node->strlen, i = 0;
+    while (i < n) {
+        unsigned char c = s[i];
+        uint32_t len = c < 0x80 ? 1 : (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+        if (len == 0 || i + len > n)
+            return i;
+        for (uint32_t k = 1; k < len; k++)
+            if ((s[i + k] & 0xC0) != 0x80)
+                return i;
+        if (c == 0xE0 && s[i + 1] < 0xA0) return i;
+        if (c == 0xED && s[i + 1] > 0x9F) return i;
+        if (c == 0xF0 && s[i + 1] < 0x90) return i;
+        if (c == 0xF4 && s[i + 1] > 0x8F) return i;
+        i += len;
+    }
+    return UINT32_MAX;
+}
+
 // Type check string literal node. A literal is a borrow of its text that lasts
 // for the whole program, '&imm str' (global scope, the default of newRefNodeFull).
 // One already taken as the bytes it holds, an array (slitAsArray), stays so.
 void slitTypeCheck(TypeCheckState *pstate, SLitNode *node) {
     if (node->vtype != unknownType && node->vtype != NULL && itypeGetTypeDcl(node->vtype)->tag == ArrayTag)
         return;
+    if (node->embedded) {
+        uint32_t bad = slitBadUtf8(node);
+        if (bad != UINT32_MAX)
+            errorMsgNode((INode*)node, ErrorEmbedUtf8,
+                "The '#embed' file is not valid UTF-8 (byte offset %u), so it cannot be read as text. Read it as bytes with '&#embed(...)', an '&Array[u8]'.", bad);
+    }
     // 'str' is named, as a written '&str' names it, so that a generic given
     // this type as an argument (inferred from a literal) copies a name, not
     // the struct
