@@ -593,8 +593,9 @@ not happen today):
   writes the global by name, called by a callee that is handed the borrow alone, is accepted
   (`collection_global_handed_nocallable`). Closed by row 1160 (per-argument summaries of
   global writes).
-- Lifetimes are dropped from types when types are compared (`refIsSame`,
-  `refFindSuper`), so a generic `T`'s lifetime can be neither named nor checked,
+- Lifetimes are dropped from types when types are compared (`refIsSame`;
+  `refFindSuper` keeps the join's band and a shared name, as `refPermJoin`
+  does), so a generic `T`'s lifetime can be neither named nor checked,
   and `'b + T` cannot yet be written.
 
 ## The kinds of reference, and what each is for
