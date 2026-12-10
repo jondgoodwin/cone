@@ -1,0 +1,84 @@
+// The program's end with one fetch pending, to a server that accepts the connection and never answers (a listener nobody
+// accepts from). aio's program-end line counts the awaits the program's own actors were paused on: this fetch is one,
+// although actorhttp's finalizer abandons it before aio counts (the runtime counts an await abandoned after main's
+// return and the first quiet). So the line says 1. exitorfetch is the same under 'actors.orCancelledOp', where one
+// await counts once; exitdropped is the program that returns at once with replies dropped in ordinary running, where the
+// line says nothing.
+mod exitfetch;
+
+import stdio use *;
+import thread;
+import time use Duration;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import collections use String;
+import iocore use SocketAddr, IoError;
+import actors;
+import aio use Socket;
+import actorhttp use HttpClient;
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    else {panic("socketOf: failed");}
+  }
+  s
+}
+
+// Listens, and never accepts: the connection is made, and nothing answers it
+actor Lister {
+  sock: Socket;
+
+  pub async fn listen(self, port: OneshotSender[u16]) {
+    sock = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    var p = 0u16;
+    match await sock.localAddr() {
+      case let Ok(a) {p = a.port();}
+      else {}
+    }
+    var tx = port;
+    tx.send(p);
+  }
+}
+
+actor Fetcher {
+  client: HttpClient;
+
+  pub async fn run(self, port: u16, ready: OneshotSender[u64]) {
+    var u = String.from("http://127.0.0.1:");
+    u.appendUInt(u64.from(port));
+    u.append("/");
+    var r = ready;
+    r.send(1u64);
+    // Abandoned by the program's end: nothing is printed of the answer
+    let answer = await client.get(u.view());
+    printStr("answered\n");
+  }
+}
+
+fn silentPort(lister: &Lister) u16 {
+  var tx: OneshotSender[u16];
+  var rx: OneshotReceiver[u16];
+  tx, rx = Oneshot[u16].make();
+  lister.listen(tx);
+  var port = 0u16;
+  match rx.recv() {
+    case let Some(p) {port = p;}
+    case is None[u16] {}
+  }
+  port
+}
+
+fn main() {
+  initAll();
+  let lister = Lister(Socket.none());
+  let port = silentPort(&lister);
+  var atx: OneshotSender[u64];
+  var arx: OneshotReceiver[u64];
+  atx, arx = Oneshot[u64].make();
+  {let f = Fetcher(HttpClient.standard()); f.run(port, atx);}
+  arx.recv();
+  thread.sleep(Duration.fromMillis(100i64));
+  printStr("end of main\n");
+}
