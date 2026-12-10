@@ -1790,6 +1790,7 @@ typedef struct ApartTold {
 static ApartTold *apartTold;
 static size_t apartToldN, apartToldCap;
 
+// Was it told: and if not, now it is
 static int loanApartToldBefore(INode *node, const char *lent, VarDclNode *through, int how) {
     uint64_t named = 14695981039346656037ULL;
     const char *t = through ? &through->namesym->namestr : "";
@@ -1817,7 +1818,8 @@ void loanApart(INode *node, uint32_t loan, VarDclNode *through, int how) {
     mapPut(node, 0, 1, 1);
     char lent[160];
     loanLentThrough(loan, lent, sizeof(lent));
-    if (loanApartToldBefore(node, lent, through, how))
+    // A trial's report is counted, not printed, and does not stand for the real one
+    if (!errorSilent && loanApartToldBefore(node, lent, through, how))
         return;
     switch (how) {
     case LoanEscapeReturn:
