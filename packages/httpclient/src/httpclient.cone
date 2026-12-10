@@ -50,7 +50,7 @@
 //     maxStreamsPerConnection
 //     http3 http3Origins http3Timeout                                    (HTTP/3)
 //   trait Http3  NoHttp3  H3Event H3Kind H3Req  http3From(maker, t)       (THE PLUG-IN)
-//   Http3.acceptor(cfg)  Http3.connector()                                (THE PLUG-IN, FOR ACTORS)
+//   Http3.acceptor(cfg, maxConnections)  Http3.connector()                                (THE PLUG-IN, FOR ACTORS)
 //   trait H3ServerConn H3ClientConn H3Acceptor H3Connector  H3Cid          (h3.cone, THE ACTORS' SIDE)
 //   readAltSvc(value, host): AltSvc.H3(port, maxAge) Clear Nothing
 //   Request.get(url)  Request.make(method, url)  Request.to(method, Url)  (REQUESTS)
@@ -572,7 +572,7 @@ pub enum Stage {
 pub struct Failure is Error {
   pub stage: Stage;
   pub code: u32;           // the system's own number (Windows' error, the errno on Linux), or 0
-  pub error: HttpError;    // its kind, detail, and noResponse
+  pub error: HttpError;    // its kind, detail, code, scope and noResponse
   pub unsent: bool;        // no byte of the last attempt reached the socket
   pub attempts: u32;       // attempts made, retries and redirects among them
 
@@ -584,8 +584,7 @@ pub struct Failure is Error {
   pub fn none() Failure {Failure(Stage.Closed, 0u32, HttpError(), false, 0u32)}
 
   pub fn clone(self: &) Failure {
-    var e = HttpError.make(error.kind, error.status, error.detail.view());
-    e.noResponse = error.noResponse;
+    let e = HttpError(error.kind, error.status, error.noResponse, error.detail.clone(), error.code, error.scope);
     Failure(stage, code, e, unsent, attempts)
   }
 
@@ -600,8 +599,8 @@ pub struct Failure is Error {
     else if s == httpconn.Stage.Http {st = Stage.Http;}
     else if s == httpconn.Stage.Tls {st = Stage.Tls;}
     else if s == httpconn.Stage.Limit {st = Stage.Limit;}
-    var e = HttpError.make(f.error.kind, f.error.status, f.error.detail.view());
-    e.noResponse = f.error.noResponse;
+    let e = HttpError(f.error.kind, f.error.status, f.error.noResponse, f.error.detail.clone(), f.error.code,
+      f.error.scope);
     Failure(st, f.code, e, f.unsent, 0u32)
   }
 

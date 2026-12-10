@@ -179,11 +179,14 @@ let leaf = Node(1);                             // a Gc[mut, NodeValue]
 let shape: Rc[mut, Shape] = Rc[mut, Circle](5);  // Shape a trait, Circle a struct that is one
 </pre>
 
-	<h3 id="ofvalue">An owner of the value's own type: Uni(v), Rc(v), Arc(v)</h3>
+	<h3 id="ofvalue">An owner made of a value: Uni(v), Rc(v), Arc(v)</h3>
 	<p>A region's name written without brackets, with one unnamed value in the parentheses, allocates that value in the
-		region, and the owner's value type is the value's own: <span class="pre">Uni(v)</span> means exactly
-		<span class="pre">Uni[T](v)</span> for a <span class="pre">v</span> of type <span class="pre">T</span>, with the
-		permission that form has when none is written. It holds for every region ref that is not generic,
+		region: <span class="pre">Uni(v)</span> means <span class="pre">Uni[T](v)</span>, with the permission that form
+		has when none is written. Where an owner of <span class="pre">E</span> in that region is wanted (a declared
+		variable, a parameter, a return, an assignment, a field) and <span class="pre">v</span> converts to
+		<span class="pre">E</span> by value, <span class="pre">T</span> is <span class="pre">E</span>, as in
+		<span class="pre">let o: Uni[Option[i32]] = Uni(Some(5));</span>, and otherwise <span class="pre">T</span> is the
+		value's own type. It holds for every region ref that is not generic,
 		<span class="pre">Uni</span>, <span class="pre">Rc</span>, <span class="pre">Arc</span> and your own, and
 		<span class="pre">trynew Uni(v)</span> gives an <span class="pre">Option</span> of the owner. It is the way to own
 		a value whose type no source can write, a <a href="rec-generators.html">generator</a>'s or a closure's:</p>
@@ -192,11 +195,11 @@ let held = Rc(Point(1, 2));                       // an Rc[Point]
 fn made() Uni[Iterator[i64]] { Uni(count(3i64)) }  // count is a generator
 let add: Rc[fn(i64) i64] = Rc(fn (x: i64) [k] i64 { x + k });
 </pre>
-	<p>The type is never read from where the owner goes: an owner of a trait or of a signature is made from this one by
-		the coercion that makes any such owner. So an untyped number literal takes its default type
-		(<span class="pre">Uni(5)</span> is a <span class="pre">Uni[i32]</span>), a variant stays the variant
-		(<span class="pre">Uni(Some(5))</span> is a <span class="pre">Uni[Some[i32]]</span>, where
-		<span class="pre">Uni[Option[i32]](Some(5))</span> owns the enum), and a borrow gives an owner of the borrow:
+	<p>A trait or a signature gives no <span class="pre">T</span>: an owner of one is made from the owner of the value's
+		own type by the coercion that makes any such owner. With no type to read, an untyped number literal takes its
+		default type (<span class="pre">Uni(5)</span> is a <span class="pre">Uni[i32]</span>) and a variant stays the
+		variant (<span class="pre">Uni(Some(5))</span> is a <span class="pre">Uni[Some[i32]]</span>). A borrow gives an
+		owner of the borrow:
 		<span class="pre">Uni(view)</span> of a <span class="pre">&amp;str</span> is a
 		<span class="pre">Uni[&amp;str]</span>, not the copy of the text that
 		<span class="pre">Uni[str](view)</span> allocates. A value of no size is refused, as in the bracketed form.
@@ -352,6 +355,28 @@ let kept = list.freeze();                       // a Uni[Array[i32]] holding the
 		<span class="pre">free</span>. A collector's region marks it through its pointer. Each owner carries its own count,
 		which is right because the body never grows.</p>
 
+	<h3 id="bodylimits">What a dynamically sized body cannot do yet</h3>
+	<table border="1" cellpadding="4" cellspacing="0">
+	<tr><th>Not supported</th><th>What the compiler says</th><th>Use instead</th></tr>
+	<tr><td>A weak reference to <span class="pre">str</span> or <span class="pre">Array[T]</span>,
+		<span class="pre">Weak[str]</span> of the <span class="pre">rcweak</span> package</td>
+		<td>Errors inside <span class="pre">rcweak</span>: <i>1297</i> for <span class="pre">str</span>; for
+		<span class="pre">Array[T]</span>, those that follow from a type with no size</td>
+		<td>A struct holding the owner (<span class="pre">pub text: Uni[str]</span>), allocated in
+		<span class="pre">Rcw</span>, and a weak reference to the struct</td></tr>
+	<tr><td>A <a href="mem-arenas.html#dynarena">dynamic arena</a>'s key to <span class="pre">str</span> or
+		<span class="pre">Array[T]</span>: <span class="pre">new a[str](...)</span> (a scratch arena's
+		<span class="pre">new</span> likewise)</td>
+		<td><i>Error 1013</i>, no value of such a body can be constructed</td>
+		<td>Keep an owner in the arena: <span class="pre">a.alloc(Uni[str]("hello"))</span> is a key to a
+		<span class="pre">Uni[str]</span></td></tr>
+	<tr><td><span class="pre">Gc[Array[T]]</span> where the elements hold <span class="pre">Gc</span> references, or have
+		something to do when they die, such as an <span class="pre">Rc</span> or <span class="pre">Arc</span> owner</td>
+		<td><i>Error 1226</i></td>
+		<td><span class="pre">Rc[Array[T]]</span> or <span class="pre">Uni[Array[T]]</span>, or a
+		<span class="pre">List</span> inside the <span class="pre">Gc</span> object (<a href="#owned">above</a>)</td></tr>
+	</table>
+
 	<h2 id="type">Owning reference types</h2>
 	<p>Wherever a type is written, a variable, a field, a parameter, a return type, an
 		<a href="mod-namespaces.html">alias</a>, a generic's argument, an allocation, an owning reference type is written the
@@ -450,6 +475,10 @@ let node2 = node;            // node2 and node point at the same value
 		one.</p>
 
 	<h3 id="failure">When memory runs out: trynew</h3>
+	<p>Who set the limit decides how a refusal arrives. A limit the program set is refused as a value, from an explicit
+		<span class="pre">try</span> call on what owns the limit (<span class="pre">IoBuf.tryMake</span>, on the I/O
+		buffer pool). The machine running out of memory panics. <span class="pre">trynew</span> is the fallible form of a
+		plain allocation.</p>
 	<p>An allocation can fail, rarely, when the region cannot get enough memory. How a program finds out depends on how the
 		allocation is written:</p>
 	<ul>
@@ -464,7 +493,7 @@ let node2 = node;            // node2 and node point at the same value
 			values is evaluated. <b>Not built yet:</b> contents after a <span class="pre">trynew</span> of anything else, such
 			as a list (<i>Error 1228</i>); allocate it with <span class="pre">trynew</span> alone, then append on
 			<span class="pre">Some</span>. A <span class="pre">trynew</span> in a region value, such as an arena, is refused
-			too: whether an allocation in such a region can fail is not settled.</li>
+			too: an <a href="mem-arenas.html#arenaalloc">arena</a> has no limit today.</li>
 	</ul>
 <pre>
 let maybe = trynew Rc[mut, Node](1);    // an Option[Rc[mut, Node]]

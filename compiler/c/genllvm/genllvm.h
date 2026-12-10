@@ -369,6 +369,7 @@ LLVMMetadataRef genlDiFile(GenState *gen, INode *node);
 // parameter ('argno' its 1-based place) or local held in 'slot'; genlDiSubroutine
 // is a function's type
 void genlDiVar(GenState *gen, VarDclNode *var, LLVMValueRef slot, unsigned argno);
+int genlDiVarIn(GenState *gen, VarDclNode *var, LLVMValueRef slot, unsigned argno, int deref);
 LLVMMetadataRef genlDiSubroutine(GenState *gen, LLVMMetadataRef difile, FnDclNode *fn);
 // What an object does with a vtable it builds: shared in a described build
 GenlDefinition genlVtableDefinition(GenState *gen);
@@ -675,6 +676,8 @@ int genlAggPassesByPtr(GenState *gen, LLVMTypeRef type);
 // convention, as a C-named function's declaration does, even through a reference
 #define GenlLendMark "cone.lend"
 #define GenlParmHomeMark "cone.parmhome"
+// ...and one whose debug declare names the slot with a DW_OP_deref: the slot is kept, holding the pointer
+#define GenlParmSlotMark "cone.parmslot"
 #define GenlCAbiCallMark "cone.cabicall"
 // Mark an instruction so
 void genlMark(GenState *gen, LLVMValueRef inst, const char *mark);

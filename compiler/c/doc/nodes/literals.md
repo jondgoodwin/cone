@@ -90,6 +90,11 @@ becomes `dimens` and a fresh list is gathered into `elems` — only so that name
 resolution can refuse `[n; x]` in both its meanings (below). `[]` gathers nothing:
 the empty literal, both lists empty.
 
+One more is made after type check: a `let` global's `Atomic[T].of(c)`, `c` a
+constant, is turned into the `TypeLitTag` node `Atomic[T](c)` (`vardclAtomicOfLit`,
+vardcl.md), `objfn` and `vtype` both the instance, so the global is static data
+holding `c` and no setup stores it.
+
 A type literal is not built as one. A construction, `Point(1, 2)`, is the
 `FnCallNode` of a call, its `objfn` the type -- a name, a path, type arguments
 in brackets -- and its `args` what is in the parentheses; name resolution marks it
@@ -470,10 +475,13 @@ reference type makes it an allocation, an `AllocateTag` node holding the
 construction of its value type or a finished value of it
 ([references](references.md), "Allocation"). So does a non-generic struct
 declaring `is RegionRef` written with one unnamed argument, `Uni(v)`
-(`typeLitNewIsOwnerOf`, `typeLitNewOwner`): the argument is checked with no
-expected type, the reference type is built from the region and the argument's
-type with its permission unsaid, and the checked value is allocated as it is,
-so the node is exactly what `Uni[T](v)` makes of a finished `v`. A construction
+(`typeLitNewIsOwnerOf`, `typeLitNewOwner`). Where the expected type is an owner
+of a sized `E` in that region (`typeLitOwnerExpected`; for `trynew`, an `Option`
+of one), the argument is checked with `E` expected, and if it converts to `E`
+other than by a borrow, `T` is `E` and it is converted. Otherwise `T` is the
+argument's type. The reference type is built from the region and `T` with its
+permission unsaid, so the node is what `Uni[T](v)` makes of a finished value. A
+construction
 whose arguments the compiler has already checked is not one. Which struct it is
 goes by the declaration, not the name, and holds inside the region's own
 braces, where a one-field header is written named. `trynew` on any other type is

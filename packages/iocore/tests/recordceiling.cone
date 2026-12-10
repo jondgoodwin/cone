@@ -1,0 +1,66 @@
+// A pool at its ceiling (the package's header, RECORDS): the record taken past
+// it is marked, 'lp.start' answers it Failed with recordsFullCode() without
+// starting it, and the pool admits again once one is dissolved.
+
+mod recordceiling;
+
+import testing use *;
+import collections use List;
+import time use Instant, Duration;
+import iocore use *;
+import diag;
+
+fn timerIn(r: *OpRec[u64], ms: i64) *OpCore {
+  let p = r as *OpCore;
+  let c = &mut (*r).core;
+  c.kind = diag.kindTimer;
+  c.deadline = Instant.now() + Duration.fromMillis(ms);
+  p
+}
+
+fn waitFor(lp: &uni Loop, got: &uni List[*OpCore], n: usize) {
+  let limit = Instant.now() + Duration.fromSeconds(5i64);
+  var out = List[Completion]();
+  while got.len() < n && Instant.now() < limit {
+    lp.poll(limit, &uni out);
+    lp.takeDone(got);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  {
+    let pool = OpPool[u64].make();
+    var lp = Loop.mustMake();
+    expectUInt(u64.from(pool.ceiling()), 262144u64, "a pool's ceiling until it is set");
+    pool.setCeiling(1000000u32);
+    expectUInt(u64.from(pool.ceiling()), 262144u64, "no more than that");
+    pool.setCeiling(2u32);
+    let a = pool.take(1u64);
+    let b = pool.take(2u64);
+    let c = pool.take(3u64);
+    expect(!(&(*a).core).isRefused() && !(&(*b).core).isRefused(), "two within the ceiling");
+    expect((&(*c).core).isRefused(), "the third is refused");
+    expectUInt(pool.refused(), 1u64, "and counted");
+    lp.start(timerIn(c, 60000i64));
+    var got = List[*OpCore]();
+    waitFor(&uni lp, &uni got, 1usize);
+    expectUInt(u64.from(got.len()), 1u64, "the refused one is answered at once");
+    expectUInt(u64.from((*c).core.status), u64.from(diag.outcomeFailed), "Failed");
+    expectUInt(u64.from((*c).core.code), u64.from(recordsFullCode()), "with the records-full code");
+    _ = pool.dissolve(c);
+    got.clear();
+    // The loop still serves what was let in
+    lp.start(timerIn(a, 1i64));
+    waitFor(&uni lp, &uni got, 1usize);
+    expectUInt(u64.from((*a).core.status), u64.from(diag.outcomeDone), "a record within the ceiling is Done");
+    _ = pool.dissolve(a);
+    let d = pool.take(4u64);
+    expect(!(&(*d).core).isRefused(), "one dissolved, one admitted");
+    _ = pool.dissolve(b);
+    _ = pool.dissolve(d);
+    expectUInt(u64.from(pool.inUse()), 0u64, "every record is home");
+  }
+  finalAll();
+  done()
+}

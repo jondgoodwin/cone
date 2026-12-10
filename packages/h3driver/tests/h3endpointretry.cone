@@ -108,7 +108,7 @@ fn startEndpoint(cfg: H3EndpointConfig, hsMs: i64) H3BoundEndpoint {
   let key = certs("server.key");
   let scfg = tls.ServerConfig.make(&cert, &key);
   let plug = serverPlugin(hsMs);
-  let acc = match plug.acceptor(&scfg) {
+  let acc = match plug.acceptor(&scfg, cfg.maxConnections) {
     case var Ok(a) {a}
     case let Err(f) {panic("no acceptor")}
   };
@@ -208,6 +208,8 @@ actor Flooder {
   pub async fn flood(self, con: Arc[imm, Uni[H3Connector]], to: SocketAddr, count: u32, distinct: bool, var done: OneshotSender[u32]) {
     var sent = 0u32;
     var i = 0u32;
+    var initials = List[IoBuf]();
+    var owner = List[u32]();
     // at most 500 sockets, each sending its share: Linux gives a process 1024 descriptors
     var sockets = count;
     if sockets > 500u32 {sockets = 500u32;}
@@ -234,8 +236,8 @@ actor Flooder {
             };
             match client.takeDatagram(Instant.now()) {
               case var Some(b) {
-                let r = await s.sendTo(to, b);
-                sent = sent + 1u32;
+                initials.push(b);
+                owner.push(u32.from(socks.len()));
               }
               case is None[IoBuf] {}
             }
@@ -243,6 +245,23 @@ actor Flooder {
           socks.push(s);
         }
         case let Err(e) {}
+      }
+    }
+    // Every Initial is made before the first is sent: making one is a key exchange and takes seconds under load
+    // (2,000 took 47 s), and the endpoint's connections sit silent, so a flood sent as it was made outlasted their
+    // 30 s idle timeout, their places freed and the flood admitted more than the 32 the test expects (row 1380)
+    while initials.len() > 0usize {
+      match initials.pop() {
+        case var Some(b) {
+          match owner.pop() {
+            case let Some(o) {
+              let r = await socks[usize.from(o)].sendTo(to, b);
+              sent = sent + 1u32;
+            }
+            case is None[u32] {}
+          }
+        }
+        case is None[IoBuf] {}
       }
     }
     done.send(sent);

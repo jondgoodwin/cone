@@ -174,7 +174,7 @@ fn layerName(l: usize, suffix: &str) String {
   m
 }
 
-fn pushSpec(specs: &mut List[Spec], r: Result[Spec, LlmError]) Option[String] {
+fn pushSpec(specs: &uni List[Spec], r: Result[Spec, LlmError]) Option[String] {
   match r {
     case let Ok(s) { specs.push(Spec(s.tensor, s.rows, s.cols, s.qtype, s.bytes, s.buf, s.off)); None }
     case let Err(e) { Some[String](e.reason.clone()) }
@@ -187,7 +187,7 @@ fn collectSpecs(model: &gguf.Model, s: &ModelShape) Result[List[Spec], LlmError]
   var specs = List[Spec]();
   var name = String.from("output.weight");
   if s.tied { name = String.from("token_embd.weight"); }
-  match pushSpec(&mut specs, findMatrix(model, name.view(), s.vocab, s.dim)) {
+  match pushSpec(&uni specs, findMatrix(model, name.view(), s.vocab, s.dim)) {
     case var Some(e) { return Err[List[Spec], LlmError](LlmError(e)); }
     case is None {}
   }
@@ -195,7 +195,7 @@ fn collectSpecs(model: &gguf.Model, s: &ModelShape) Result[List[Spec], LlmError]
   while l < s.layers {
     var which = 0usize;
     while which < 7usize {
-      match layerMatrix(&mut specs, model, s, l, which) {
+      match layerMatrix(&uni specs, model, s, l, which) {
         case var Some(e) { return Err[List[Spec], LlmError](LlmError(e)); }
         case is None {}
       }
@@ -207,7 +207,7 @@ fn collectSpecs(model: &gguf.Model, s: &ModelShape) Result[List[Spec], LlmError]
 }
 
 // Matrix number 'which' (q, k, v, o, gate, up, down) of layer l, added to the specs, or why not
-fn layerMatrix(specs: &mut List[Spec], model: &gguf.Model, s: &ModelShape, l: usize, which: usize) Option[String] {
+fn layerMatrix(specs: &uni List[Spec], model: &gguf.Model, s: &ModelShape, l: usize, which: usize) Option[String] {
   if which == 0usize { return pushSpec(specs, findMatrix(model, layerName(l, "attn_q.weight").view(), s.qDim(), s.dim)); }
   if which == 1usize { return pushSpec(specs, findMatrix(model, layerName(l, "attn_k.weight").view(), s.kvDim(), s.dim)); }
   if which == 2usize { return pushSpec(specs, findMatrix(model, layerName(l, "attn_v.weight").view(), s.kvDim(), s.dim)); }
@@ -219,13 +219,13 @@ fn layerMatrix(specs: &mut List[Spec], model: &gguf.Model, s: &ModelShape, l: us
 
 // Put the matrices in buffers of at most 'limit' bytes, in order, each matrix at an offset that is a multiple of
 // 256 and never across two buffers; answers the size of each buffer
-fn planBuffers(specs: &mut List[Spec], limit: u64) List[u64] {
+fn planBuffers(specs: &uni List[Spec], limit: u64) List[u64] {
   var sizes = List[u64]();
   var cur = 0u64;
   var idx = 0u32;
   var i = 0usize;
   while i < specs.len() {
-    let sp = &mut specs[i];
+    let sp = &uni specs[i];
     var off = alignUp(cur, 256u64);
     if off + sp.bytes > limit && cur > 0u64 {
       sizes.push(cur);
@@ -278,7 +278,7 @@ fn makePlan(model: &gguf.Model, info: &ModelInfo, options: &LoadOptions, binding
     }
     s = s + 1usize;
   }
-  let sizes = planBuffers(&mut specs, limit);
+  let sizes = planBuffers(&uni specs, limit);
   var weightBytes = 0u64;
   var b = 0usize;
   while b < sizes.len() { weightBytes = weightBytes + alignUp(*sizes[b], 4u64); b = b + 1usize; }
@@ -468,7 +468,7 @@ pub struct Engine {
 
     // the scratch
     let c = options.chunk;
-    let r0 = addZeroed(device, &mut resident, c * shape.dim);
+    let r0 = addZeroed(device, &uni resident, c * shape.dim);
     let r1 = addZeroed(device, &mut resident, c * shape.dim);
     let r2 = addZeroed(device, &mut resident, c * shape.dim);
     let xn = addZeroed(device, &mut resident, c * shape.dim);
@@ -486,7 +486,7 @@ pub struct Engine {
     let down = addZeroed(device, &mut resident, c * shape.dim);
     let logits = addZeroed(device, &mut resident, shape.vocab);
     let scores = addZeroed(device, &mut resident, c * shape.nHeads * options.ctx);
-    let freqs = addUploaded(device, &mut resident, floatWords(ropeFrequencies(shape.ropeDim, shape.ropeBase).view()));
+    let freqs = addUploaded(device, &uni resident, floatWords(ropeFrequencies(shape.ropeDim, shape.ropeBase).view()));
     let sc = Scratch(r0, r1, r2, xn, q, qn, kk, kn, vv, att, oo, gate, up, act, prod, down, logits, scores, freqs);
     var k = 0usize;
     while k < resident.len() {
@@ -516,7 +516,7 @@ pub struct Engine {
   pub fn reset(self: &mut) { pos = 0usize; }
 
   // Go back to an earlier position (the keys and values after it are overwritten by later tokens)
-  pub fn rewind(self: &mut, to: usize) { if to < pos { pos = to; } }
+  pub fn rewind(self: &uni, to: usize) { if to < pos { pos = to; } }
 
   // The parsed file (for the tokenizer)
   pub fn ggufModel(self: &) &gguf.Model { &model }
@@ -562,7 +562,7 @@ pub struct Engine {
         m <- " is outside the vocabulary";
         return Err[List[f32], LlmError](LlmError(m));
       }
-      match gguf.rowToF32(&model, file.view(), table, u64.from(tokens[t]), &mut emb) {
+      match gguf.rowToF32(&model, file.view(), table, u64.from(tokens[t]), &uni emb) {
         case is Ok {}
         case let Err(e) {
           var m = String.from("llmrun: ");
@@ -582,13 +582,13 @@ pub struct Engine {
     }
 
     var job = self.startJob(device);
-    var ok = recordForward(self, &mut job, device, n, pos0, wantLogits);
+    var ok = recordForward(self, &uni job, device, n, pos0, wantLogits);
     var back = 0u32;
     if wantLogits { back = job.readback(device, sc.logits); }
     let t1 = Instant.now();
     let ticket = works.submit(device, job, Target.Here(1u64));
     var done = List[Completion]();
-    works.waitFor(device, ticket, &mut done);
+    works.waitFor(device, ticket, &uni done);
     let t2 = Instant.now();
     recordNanos = recordNanos + t1.since(t0).nanos();
     gpuNanos = gpuNanos + t2.since(t1).nanos();

@@ -189,10 +189,11 @@ pub actor ServerActor {
       case let &Some(given) {
         let ht = tls.ServerConfig.make(&given.certFile, &given.keyFile);
         let plug = httpclient.http3From(args.cfg.http3, &tls.ClientConfig.make());
-        match plug.acceptor(&ht) {
+        // one count: the endpoint admits by it, and the connections' budgets are its shares
+        var ecfg = H3EndpointConfig.make();
+        ecfg.shutdownTimeout = args.cfg.shutdownTimeout;
+        match plug.acceptor(&ht, ecfg.maxConnections) {
           case let Ok(acc) {
-            var ecfg = H3EndpointConfig.make();
-            ecfg.shutdownTimeout = args.cfg.shutdownTimeout;
             let ep = H3Endpoint(Arc[imm, Uni[httpclient.H3Acceptor]](acc), ecfg,
               Some[H3Serving](H3Serving(selfactor, args)));
             match await ep.openAt(bound) {
@@ -739,6 +740,8 @@ pub actor ConnActor is ExchangeHost {
       case var Some(body) {
         var going = true;
         while going {
+          // an event stream's heartbeat, due if this wait is long
+          if hx.parked(stream, rid) {self.setTimer();}
           let step = await body.next(None[IoBuf]);
           let next = hx.walkStep(&mut sc, selfactor, stream, rid, step, cutError() is Some);
           // HTTP/1.1, a body that broke: what is queued goes, then the close, with no last chunk
