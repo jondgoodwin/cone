@@ -73,6 +73,9 @@ void borrowUniReborrowAcross(INode **from, INode *totypedcl);
 // '&mut' or '&' of it, as the path allows
 void borrowUniHeldLook(INode **from);
 
+// The receiver borrow of an '&imm x[i]' being checked, which says the collection must be 'imm' if refused
+extern RefNode *borrowImmIndexRecv;
+
 // Is 'from' a '&uni' held where others reach it, so 'perm' cannot be had from it?
 int borrowUniSharedPlace(INode *from, INode *perm);
 
