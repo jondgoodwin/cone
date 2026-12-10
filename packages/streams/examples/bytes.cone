@@ -1,0 +1,182 @@
+// The samples of the manual page lib-streams-bytes.html: building a record with
+// a Writer and reading it back with a ByteCursor. Each function is one sample
+// of the page, and 'congo run --example bytes' prints what the page shows.
+
+mod bytes;
+
+import stdio use *;
+import collections use *;
+import iobuf use *;
+import streams use *;
+
+// ---- printing helpers (not part of the samples) ----
+
+fn text(b: &Array[u8]) {
+  var i = 0usize;
+  while i < b.len {
+    printChar(u64.from(b[i]));
+    i = i + 1usize;
+  }
+}
+
+fn hex(b: &Array[u8]) {
+  let h = "0123456789abcdef";
+  var i = 0usize;
+  while i < b.len {
+    if i > 0usize {printChar(32u64);}
+    printChar(u64.from(h[usize.from(b[i] >> 4u8)]));
+    printChar(u64.from(h[usize.from(b[i] & 15u8)]));
+    i = i + 1usize;
+  }
+  printChar(10u64);
+}
+
+fn flat(c: &Chain) List[u8] {
+  var l = List[u8]();
+  l.resize(c.len(), 0u8);
+  _ = c.copyOut(0usize, l.viewMut());
+  l
+}
+
+// ---- 1. build a record ----
+
+fn build() List[u8] {
+  var w = Writer.make(256usize);
+  w.putBE[u32](0x434F4E45u32);              // a magic number, most significant byte first
+  let count = w.slot[u16]();                // room for a count we do not know yet
+  var n = 0u16;
+  while n < 3u16 {
+    w.putByte(u8.from(n) + 1u8);            // an id
+    w.putLE[u16]((n + 1u16) * 1000u16);     // a score, least significant byte first
+    n = n + 1u16;
+  }
+  w.fillLE(count, n);                       // back-patch the count
+  w.lengthPrefixedBE[u32](&body);           // a body behind its own length
+  flat(&w.finish())
+}
+
+fn body(w: &mut Writer) {
+  w.put("hello");
+  w.putByte('!');
+}
+
+// ---- 2. read it back ----
+
+struct Record {
+  magic: u32;
+  count: u16;
+  body: &Array[u8];
+}
+
+fn parse(c: &mut ByteCursor) Option[Record] {
+  let magic = c.getBE[u32]()?;
+  let count = c.getLE[u16]()?;
+  var i = 0u16;
+  while i < count {
+    let id = c.getByte()?;
+    let score = c.getLE[u16]()?;
+    print <- "  item ", u64.from(id), " score ", u64.from(score), "\n";
+    i = i + 1u16;
+  }
+  let len = c.getBE[u32]()?;
+  let body = c.getBytes(usize.from(len))?;
+  Some[Record](Record(magic, count, body))
+}
+
+// ---- 3. a short message ----
+
+fn short() {
+  let bytes = &[1u8, 2u8, 3u8];
+  var c = ByteCursor.over(bytes);
+  match c.getBE[u32]() {
+    case let Some(v) {print <- "read a u32?\n";}
+    case is None[u32] {print <- "getBE[u32] on 3 bytes: None, pos ", u64.from(c.pos()), "\n";}
+  }
+  match c.getByte() {
+    case let Some(b) {print <- "then getByte: ", u64.from(b), ", pos ", u64.from(c.pos()), "\n";}
+    case is None[u8] {}
+  }
+  let moved = c.skip(5usize);
+  print <- "skip(5): ", if moved {"true"} else {"false"}, ", remaining ", u64.from(c.remaining()), "\n";
+}
+
+// ---- 4. undo a partial record ----
+
+fn undo() {
+  var w = Writer.make(256usize);
+  w.putByte(1u8);
+  let m = w.mark();
+  w.putBE[u32](0xDEADBEEFu32);
+  w.put("half a record");
+  print <- "before truncate, total ", u64.from(w.total()), "\n";
+  w.truncateTo(m);
+  print <- "after truncate, total ", u64.from(w.total()), "\n";
+  w.putByte(2u8);
+  w.release(m);
+  hex(flat(&w.finish()).view());
+}
+
+// ---- 5. the fallible path ----
+
+fn tryit() {
+  match Writer.tryMake(4096usize) {
+    case var Some(w) {
+      w.putBE[u32](7u32);
+      print <- "starved: ", if w.starved() {"yes"} else {"no"}, "\n";
+      match w.tryFinish() {
+        case let Some(c) {print <- "tryFinish: Some, ", u64.from(c.len()), " bytes\n";}
+        case is None[Chain] {print <- "tryFinish: None\n";}
+      }
+    }
+    case is None[Writer] {print <- "no first block\n";}
+  }
+}
+
+// The pool is bounded to 8 MiB, and the writer asks for more
+fn starve() {
+  setLimits(8388608usize, 0usize);
+  var w = match Writer.tryMake(4096usize) {
+    case var Some(x) {x}
+    else {return;}
+  };
+  w.repeat(1u8, 100000usize);
+  print <- "after 100000 bytes, starved: ", if w.starved() {"yes"} else {"no"}, "\n";
+  w.repeat(2u8, 40000000usize);                // no panic: the put is dropped
+  w.putBE[u32](9u32);                          // dropped too
+  print <- "after 40000000 more, starved: ", if w.starved() {"yes"} else {"no"}, "\n";
+  match w.tryFinish() {
+    case let Some(c) {print <- "tryFinish: Some, ", u64.from(c.len()), " bytes\n";}
+    case is None[Chain] {print <- "tryFinish: None\n";}
+  }
+}
+
+fn main() {
+  print <- "-- build\n";
+  let rec = build();
+  hex(rec.view());
+  print <- "-- parse\n";
+  var c = ByteCursor.over(rec.view());
+  match parse(&mut c) {
+    case let Some(r) {
+      print <- "  magic ", u64.from(r.magic), ", count ", u64.from(r.count), ", body ";
+      text(r.body);
+      print <- ", left ", u64.from(c.remaining()), "\n";
+    }
+    case is None[Record] {print <- "  short message\n";}
+  }
+  print <- "-- the same record cut short\n";
+  let cut = &rec.view()[0usize ..< 9usize];
+  var c2 = ByteCursor.over(cut);
+  match parse(&mut c2) {
+    case let Some(r) {print <- "  parsed?\n";}
+    case is None[Record] {print <- "  None, pos ", u64.from(c2.pos()), "\n";}
+  }
+  print <- "-- short\n";
+  short();
+  print <- "-- undo\n";
+  undo();
+  print <- "-- tryMake\n";
+  tryit();
+  print <- "-- starved\n";
+  starve();
+}
