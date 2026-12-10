@@ -4993,6 +4993,38 @@ class IndexRegistries(unittest.TestCase):
         self.assertNotIn("Downloading", run.stdout)
         self.assertNotIn("Updating registry", run.stdout)
 
+    def test_a_fetch_clears_what_an_earlier_one_left_read_only(self):
+        # A stale '<commit>.partial' and a stale clone, each holding a read-only file in a
+        # read-only subfolder (as git's pack files are on Windows): the fetch removes both,
+        # with package fs only. Nothing stale at all is success too (the other fetch tests).
+        src, src_url = self.repo("src")
+        self.library(src, "alpha", self.answer(11))
+        first = self.commit(src, "first")
+        index, index_url = self.index()
+        self.entry(index, "alpha", src_url, first)
+        self.commit(index, "entry")
+        self.config(indexes=[index_url])
+        self.app("alpha")
+        repo_dir = self.root / "home" / "src" / congo.url_slug(src_url)
+        stale = [repo_dir / f"{first}.partial", repo_dir / first]
+        for folder in stale:
+            deep = folder / "objects" / "pack"
+            deep.mkdir(parents=True)
+            (deep / "pack-1.idx").write_text("stale")
+            os.chmod(deep / "pack-1.idx", 0o444)
+            os.chmod(deep, 0o555)
+            os.chmod(folder / "objects", 0o555)
+        try:
+            run = self.congo("run", "app.cone", cwd=self.root)
+            self.assertEqual(self.program_output(run), "11\n")
+            self.assertFalse((repo_dir / first / "objects").exists())
+            self.assertFalse((repo_dir / f"{first}.partial").exists())
+        finally:
+            for folder in stale:
+                for path in [folder / "objects", folder / "objects" / "pack"]:
+                    if path.exists():
+                        os.chmod(path, 0o700)
+
     def test_a_push_to_the_source_changes_nothing_until_publish_moves_the_pin(self):
         src, src_url = self.repo("src")
         self.library(src, "alpha", self.answer(11))
