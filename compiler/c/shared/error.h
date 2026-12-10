@@ -113,7 +113,7 @@ enum ErrorCode {
     ErrorMacroArgType = 1548,   // A macro's argument whose type does not fit its parameter's (`m("x")` for `macro m[a: lazy i64]`): a `lazy` one checked when the macro is expanded, before it is substituted, and a plain one as its binding. Pointed at the argument, naming the parameter
     ErrorMacroLazyInfer = 1549, // A macro use leaving off a type parameter that only a `lazy` argument whose type is a closure's (or an instance made with one) could fix (`callIt(fn (y: i64) i64 {y})` for `macro callIt[F][f: lazy F]`): a lazy argument is checked as a copy, and a copy's closure is its own. Pointed at the use; the remedy is to write the type arguments, `m[T](...)`, or make the parameter plain
     ErrorAssocUnsaid = 1546,    // A trait with an associated type named where no type says what it is: a virtual reference to it (`&<Iterable[i64]`, `Uni[Iterable[i64]]`), which is not built yet, or any other place but a bound or an 'is' entry, where the type meeting it says it. Pointed at the trait's instance
-    ErrorAssocEquality = 1547,  // An associated type fixed in a constraint, an equality constraint (`C: Iterable[i64, Cursor = u8]`, Rust's `Item = u8`), which is not built yet: the type meeting the trait says what it is. Pointed at the '='
+    ErrorAssocEquality = 1547,  // An associated type's equality (`Iterable[i64, Cursor = u8]`) written where it is not a constraint's trait: a type, an alias, an 'is' entry or a virtual reference, none of which takes one yet. Pointed at the equality
 
     // Iteration
     ErrorNotIterable = 1062,    // Value cannot be iterated over by 'each'
@@ -843,9 +843,11 @@ enum ErrorCode {
     ErrorImmIndexLends = 1654, // '&imm x[i]' calls '[]' and gives 'imm' only where the element is in the receiver's own block (a pointer field's storage): this type's '[]' may lend what the container does not own. Pointed at the index
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
     ErrorBorrowOverload = 1653, // Two candidates of an overload name differ only in taking a value or a borrow of it
+    ErrorAssocName = 1655,     // A constraint's 'Name = Type' where Name is no associated type of the trait (or the trait declares none), or one named twice. Pointed at the equality, naming the trait
+    ErrorAssocOrder = 1656,    // A positional argument written after an associated type's 'Name = Type' in a trait's brackets: positionals come first. Pointed at the argument
 
     // A range in parentheses used as a value (ir/exp/pareach.c)
-    ErrorRangeValue = 1655,    // '(a ..< b)' or '(a ..= b)' anywhere but under 'parallel()': a number range is no value
+    ErrorRangeValue = 1657,    // '(a ..< b)' or '(a ..= b)' anywhere but under 'parallel()': a number range is no value
 
     // Warnings
     WarnCode = 3000,
