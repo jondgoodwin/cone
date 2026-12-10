@@ -622,13 +622,17 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The handler's response. A request that is gone, or answered already (a 413), drops it. The handler counts as
   // running (h2Live) until its response is sent here, or, for a streamed body, until the walk of it ends
-  fn xAnswer(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, resp: HttpResponse) {
+  fn xAnswer(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, ridIn: u64, resp: HttpResponse) {
     var ok = false;
-    // MUTANT: the answer found by its slot, not by its tag too
+    var rid = ridIn;
+    // MUTANT: the answer found by its slot, not by its tag too: it is taken for the slot's current request
     var bySlot = false;
     #if #defined("MUT_ANSWER_BY_SLOT") {bySlot = true;} #else {}
     match streams.get(&stream) {
-      case let Some(r) {ok = (r.rid == rid || bySlot) && r.state == stHanded;}
+      case let Some(r) {
+        ok = (r.rid == rid || bySlot) && r.state == stHanded;
+        if bySlot {rid = r.rid;}
+      }
       else {}
     }
     // MUTANT: a late answer kept, so it goes out as a second status
