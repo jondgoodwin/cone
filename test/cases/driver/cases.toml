@@ -113,3 +113,65 @@ description = "--check with --emit-include still refuses an include file that wo
 tags        = ["genllvm"]
 argv        = ["--check", "--emit-include", "-o", "test/cases/array", "test/cases/array/array_success.cone"]
 exit        = 1
+
+# '--sanitize=<kind>' marks every function the compile defines, so clang
+# instruments it: 'main', a plain function and a generic's instance alike (the
+# instance is where a mutant that marks only written functions would show). The
+# marking is the function's attribute group, which these two lines name for
+# 'main' and for the instance 'twice[u32]'. 'leak' marks nothing but needs the
+# link flag, so it takes the address attribute. Only the IR is read.
+[scenario.driver_sanitize_ir]
+category    = "compile"
+description = "--sanitize=address puts sanitize_address on main and on a generic function's instance"
+tags        = ["genllvm"]
+
+[[scenario.driver_sanitize_ir.run]]
+name    = "address"
+options = ["--sanitize=address"]
+
+[[scenario.driver_sanitize_ir.check]]
+name     = "main-and-the-instance-carry-the-attribute"
+target   = "preir"
+contains = [
+  "define i32 @main(i32 %0, ptr %1) #0",
+  "define internal i32 @_CINv5twicemE(i32 %0) #0",
+  "attributes #0 = { sanitize_address }",
+]
+excludes = ["sanitize_thread"]
+
+[scenario.driver_sanitize_thread]
+category    = "compile"
+description = "--sanitize=thread puts sanitize_thread on main and on a generic function's instance"
+tags        = ["genllvm"]
+
+[[scenario.driver_sanitize_thread.run]]
+name    = "thread"
+options = ["--sanitize=thread"]
+
+[[scenario.driver_sanitize_thread.check]]
+name     = "main-and-the-instance-carry-the-attribute"
+target   = "preir"
+contains = [
+  "define i32 @main(i32 %0, ptr %1) #0",
+  "define internal i32 @_CINv5twicemE(i32 %0) #0",
+  "attributes #0 = { sanitize_thread }",
+]
+excludes = ["sanitize_address"]
+
+[scenario.driver_sanitize_none]
+category    = "compile"
+description = "Without --sanitize no function is marked for a sanitizer"
+tags        = ["genllvm"]
+
+[[scenario.driver_sanitize_none.check]]
+name     = "no-attribute"
+target   = "preir"
+contains = ["define i32 @main(i32 %0, ptr %1)"]
+excludes = ["sanitize_address", "sanitize_thread"]
+
+[scenario.driver_sanitize_bogus]
+category    = "driver"
+description = "--sanitize with a kind other than address, thread or leak is refused with ExitOpts"
+tags        = []
+argv        = ["--sanitize=bogus", "test/cases/driver/driver_sanitize_none.cone"]
+exit        = 4

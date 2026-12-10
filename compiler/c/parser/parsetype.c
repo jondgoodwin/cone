@@ -1373,7 +1373,7 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 parseStruct(parse, 0);
             }
             else {
-                errorMsgLex(ErrorNoIdent, "structs in structs not yet supported");
+                errorMsgLex(ErrorNoIdent, "A type may not be declared inside a struct: declare it beside the struct, and alias it inside the struct if you want the path.");
                 parseStruct(parse, 0);
             }
         }

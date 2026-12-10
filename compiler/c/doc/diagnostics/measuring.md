@@ -76,6 +76,7 @@ rather than a leftover.
 | Flag | Writes | Use it for |
 | --- | --- | --- |
 | `--ir` | a Cone IR/AST dump, written to `<srcname>.ast` — `inodePrint` names it after the source compiled, not after the empty `init` pseudo-source the program node's own lexer points at | what a phase built or lowered a construct into |
+| `--sanitize=address\|thread\|leak` | no file; adds `sanitize_address` (`thread`: `sanitize_thread`) to every function the module defines, before `.preir` is written; `leak` takes the address attribute | the compile half of a sanitizer build. The link needs the matching `-fsanitize` (`congo --sanitize=` adds it). Anything but the three kinds is refused (ExitOpts) |
 | `--llvmir` | **two** files, `<name>.preir` before optimization and `<name>.ir` after | what generation emitted. Read `.preir` — `.ir` has been through the optimizer (in a release build, LLVM's whole `default<O2>` pipeline) and no longer resembles the emission |
 | `--checktree` | nothing, unless it finds a hole | an expression node with no `vtype`, a block with no statements, or (in a program with no errors) a module function with no body that is not `extern`, or a literal and the like left with the unknown type. `test/run.py` passes it on every compile |
 | `--verify` | LLVM's own module verification | malformed IR — a phi with the wrong predecessors, a truncation of a pointer |
