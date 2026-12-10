@@ -107,6 +107,8 @@ struct Strm is Move {
   trailers: Option[Arc[Mutex, TrailerCell]];   // a body that ends with trailers: where its walker leaves them
   dueAt: Option[Instant];   // when the request's time is up (requestWithin)
   waitDrain: Option[actors.ReplyOf[bool]];    // a 'drain' waiting for the body's end
+  beat: Option[Duration];    // an event stream's heartbeat: how long its walk may be parked with nothing sent
+  beatAt: Option[Instant];   // while the walk is parked on its generator: when the heartbeat is due
 }
 
 // Where the trailer fields a streamed body ended with wait for the connection to send them
@@ -187,13 +189,14 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   h1r: Option[HttpHandler];  // HTTP/1.1: the connection's handler that returns its response
   nextRid: u64;
   timed: bool;              // some request here has had a deadline
+  beats: bool;              // some response here has had a heartbeat
   h1By: Option[Instant];    // HTTP/1.1: the deadline of the request whose response is not yet all written
 
   fn make(id: u64, srv: ServerActor, args: Arc[imm, ListenArgs], peer: SocketAddr, secure: bool, quic: bool,
       altSvc: String) ServerExchanges[C] {
     ServerExchanges[C](id: id, srv: srv, args: args, peer: peer, secure: secure, quic: quic, altSvc: altSvc,
       h2Rids: Dict[u64, bool](), h2Live: 0u32, protoClosed: false, cut: false, streams: Dict[u32, Strm](), orphans: Dict[u32, Orph](), pends: Deque[Pend](),
-      full: Deque[HeldAt](), h1ix: 0usize, h1r: None[HttpHandler], nextRid: 1u64, timed: false, h1By: None[Instant])
+      full: Deque[HeldAt](), h1ix: 0usize, h1r: None[HttpHandler], nextRid: 1u64, timed: false, beats: false, h1By: None[Instant])
   }
 
   // Act on every event the protocol has and answer what can be answered (the owner then starts its wire's next read
@@ -358,7 +361,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), noBody, old10,
       None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
       None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize, None[Arc[Mutex, TrailerCell]],
-      None[Instant], None[actors.ReplyOf[bool]]);
+      None[Instant], None[actors.ReplyOf[bool]], None[Duration], None[Instant]);
     var within = args.cfg.requestTimeout;
     match &args.cfg.httpRoutes {
       case let &Some(rt) {
