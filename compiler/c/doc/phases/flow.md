@@ -1586,8 +1586,13 @@ gives the spelling for a struct holding a borrow that ends,
 it carries, so no enclosing literal or later store reports them again. A
 type reaching a raw pointer by value or through an owning reference is not
 asked whole (`pwReachesPtr`): a pointer's loans are its own, of what it was
-made from; its `'static` fields are asked where each is given a value. A
-function whose only such literal hands its value straight to a call holds
+made from; its `'static` fields are asked where each is given a value.
+Reading such a place carries the same: a field, a payload narrowed out of an
+enum (`case let Err(e)`), whose type is not itself a reference, takes of what
+its root holds only the loans rooted at a global (`pwStaticRead`, from
+`pwPlaceHolds`, the narrowing cast and a place's value that is no variable's),
+so a `Result[T, DataError]` whose `Ok` arm borrowed a local may still return
+`Err(e)`. A function whose only such literal hands its value straight to a call holds
 nothing else that gates it, so the literal is a trigger
 (`FlowGateStatic`). Whether a value a body makes holds loans is still
 `itypeCarriesBorrow`. Unnamed signatures too: the result of a call whose
