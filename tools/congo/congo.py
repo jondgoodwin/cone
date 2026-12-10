@@ -176,6 +176,9 @@ SANITIZE: list[str | None] = [None]
 SANITIZE_KINDS = ("address", "thread", "leak")
 # '--no-run' given to test: tests are built as a run builds them, and never run
 NO_RUN = [False]
+# '--clean-passed' given to test: a test or example that passed has its build
+# folder deleted at once, so that a run over every package holds few of them
+CLEAN_PASSED = [False]
 
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -4569,6 +4572,13 @@ def run_test(session: Session, file: Path, bless: bool, pkg: Package | None = No
     return not problems, "\n".join(problems)
 
 
+def clean_passed(folder: Path) -> None:
+    """With --clean-passed, delete the build folder of a test or example that
+    passed. What cannot be deleted is left: it never changes a result."""
+    if CLEAN_PASSED[0]:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: bool,
                  tally: Tally) -> None:
     """Run one test and print and count its result."""
@@ -4592,6 +4602,7 @@ def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: b
         if detail:
             print(indent(detail), flush=True)
         if passed:
+            clean_passed(session.out / TESTS / file.stem)
             tally.tests_built += 1
         else:
             tally.failed += 1
@@ -4609,6 +4620,7 @@ def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: b
     if detail:
         print(indent(detail), flush=True)
     if passed:
+        clean_passed(session.out / TESTS / file.stem)
         tally.passed += 1
     else:
         tally.failed += 1
@@ -4732,6 +4744,7 @@ def run_package(pkg: Package, session: Session, mode: str, name_filter: str | No
         if detail:
             print(indent(detail), flush=True)
         if passed:
+            clean_passed(session.out / EXAMPLES / file.stem)
             tally.built += 1
         else:
             tally.unbuilt += 1
@@ -5015,6 +5028,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     test.add_argument("--no-run", action="store_true",
                       help="build the tests and examples as a test does, and run none:"
                            " the result counts what built and what failed to build")
+    test.add_argument("--clean-passed", action="store_true",
+                      help="delete each test's and example's build folder once it has"
+                           " passed (or, with --no-run, built); a failure's is kept")
     test.add_argument("--bless", action="store_true",
                       help="write the expected output of a test that has none, from a"
                            " run; check it by hand against the source")
@@ -5083,6 +5099,7 @@ def main(argv: list[str] | None = None) -> int:
     LTO[0] = getattr(args, "lto", False)
     ALL_METHODS[0] = getattr(args, "allmethods", False)
     NO_RUN[0] = getattr(args, "no_run", False)
+    CLEAN_PASSED[0] = getattr(args, "clean_passed", False)
     SANITIZE[0] = getattr(args, "sanitize", None)
     refusal = sanitize_refusal(SANITIZE[0], HOST_OS)
     if refusal:

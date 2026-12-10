@@ -589,7 +589,16 @@ fn report(line: &str, detail: &str) {
 // phase 0 runs everything, the package's quiet tests (its manifest's [package]
 // quiet) last; 1 leaves the quiet tests out, and 2 runs only them, for cmdTest
 // to run alone after every package's other tests
-fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: bool, bless: bool, noRun: bool,
+fn removePassed(cleanPassed: bool, out: &Path, kind: &str, stem: &str) {
+  // With --clean-passed, delete the build folder of a test or example that
+  // passed. What cannot be deleted is left: it never changes a result
+  if !cleanPassed { return; }
+  let folder = out.join(kind);
+  let dest = folder.join(stem);
+  _ = fs.removeAll(&dest);
+}
+
+fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: bool, bless: bool, noRun: bool, cleanPassed: bool,
     defines: &List[String], useCache: bool, strip: bool, lto: bool, phase: i32) Tally {
   var tally = emptyTally(noRun);
   if !claimsHost(&pkg) {
@@ -744,7 +753,10 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
       if !builtOk { builtOutcome = "FAILED to build"; }
       let builtLine = cat("        test ", stem, " ... ", builtOutcome);
       report(builtLine.view(), builtDetail.view());
-      if builtOk { tally.testsBuilt = tally.testsBuilt + 1u64; }
+      if builtOk {
+        removePassed(cleanPassed, &s.out, "tests", stem);
+        tally.testsBuilt = tally.testsBuilt + 1u64;
+      }
       else {
         tally.failed = tally.failed + 1u64;
         tally.failures.push(cat(name.view(), ": test ", stem));
@@ -764,7 +776,10 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
     if !verdict.passed { outcome = "FAILED"; }
     let line = cat("        test ", stem, " ... ", outcome);
     report(line.view(), verdict.detail.view());
-    if verdict.passed { tally.passed = tally.passed + 1u64; }
+    if verdict.passed {
+      removePassed(cleanPassed, &s.out, "tests", stem);
+      tally.passed = tally.passed + 1u64;
+    }
     else {
       tally.failed = tally.failed + 1u64;
       tally.failures.push(cat(name.view(), ": test ", stem));
@@ -798,7 +813,10 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
     if !passed { outcome = "FAILED to build"; }
     let line = cat("     example ", stem, " ... ", outcome);
     report(line.view(), detail.view());
-    if passed { tally.built = tally.built + 1u64; }
+    if passed {
+      removePassed(cleanPassed, &s.out, "examples", stem);
+      tally.built = tally.built + 1u64;
+    }
     else {
       tally.unbuilt = tally.unbuilt + 1u64;
       tally.failures.push(cat(name.view(), ": example ", stem));
@@ -831,7 +849,7 @@ fn packageManifests(folder: &Path) List[Path] {
 
 // Test the current package; or, in a folder of packages that is not a
 // package itself (a registry folder such as packages/), each package in it
-fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool) i32 {
+fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: bool, cleanPassed: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool) i32 {
   var mode: &str = "debug";
   if release { mode = "release"; }
   let repo = findRepo();
@@ -859,7 +877,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
       case let Err(e) { fail(e.clone()); }
     }
     if several && pkg.quiet.len() > 0usize && claimsHost(&pkg) { withQuiet.push(i); }
-    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, defines, !noCache, strip, lto, phase);
+    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, phase);
     total.add(&tally);
     i = i + 1usize;
   }
@@ -872,7 +890,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
         case var Ok(ok) { pkg <-> ok; }
         case let Err(e) { fail(e.clone()); }
       }
-      let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, defines, !noCache, strip, lto, 2i32);
+      let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 2i32);
       total.add(&tally);
       j = j + 1usize;
     }
