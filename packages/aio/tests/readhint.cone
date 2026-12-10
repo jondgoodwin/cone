@@ -1,0 +1,196 @@
+// A read with no buffer sees every byte, end and reset of a stream, whichever way it comes (row 1376). On Linux
+// the read waits on the socket's epoll edge and does not look when its last receive would block (iocore's READ
+// HINT, shared.cone), so each way the next bytes can arrive must still wake it, or be found at once:
+//   1. idle: the read is waiting when the client's bytes come;
+//   2. bytes come while no read waits (the next request, while the response is being sent): the edge finds
+//      nobody, and the read that follows takes them with no further edge;
+//   3. more bytes than one receive takes (a pipelined burst): reads that fill their buffers go on, though the
+//      single edge was spent;
+//   4. two writes close together (pipelined requests), taken whole;
+//   5. bytes and then the end of the stream together: the bytes are read before the end is seen;
+//   6. a reset while the read waits, and a reset that came before the read.
+// Every read is bounded (3 s), so a lost wake-up is a timeout (9999), not a hang. Each step is paced by one-byte
+// acks, and by naps that let an edge pass with no read waiting.
+
+mod readhint;
+
+import testing use *;
+import time use Duration, Instant;
+import sync use Channel, Sender, Receiver;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError;
+import ioerror use IoErrorKind;
+import actors;
+import aio use Socket, IoLimits;
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {panic("socketOf: the operation failed");}
+  }
+  s
+}
+
+fn take(rx: &uni Receiver[u64]) u64 { rx.recv() || 0u64 }
+
+fn limit() IoLimits {IoLimits.until(Instant.now() + Duration.fromMillis(3000i64))}
+
+// What a read answered: the bytes it brought; 0 the end of the stream; 9999 it timed out; 9998 another error
+fn lenOf(r: Result[IoBuf, IoError]) u64 {
+  var n = 9998u64;
+  match r {
+    case let Ok(b) {n = u64.from(b.len());}
+    case let Err(e) {if e.kind() == IoErrorKind.TimedOut {n = 9999u64;}}
+  }
+  n
+}
+
+fn bytes(n: usize) IoBuf {
+  var b = IoBuf(n);
+  b.setLen(n);
+  b
+}
+
+actor Server {
+
+  // Sends what it saw, in the order the main function expects
+  pub async fn serve(self, ports: Sender[u64], res: Sender[u64]) {
+    let l = await aio.listen(SocketAddr.localhost(0u16));
+    let ls = socketOf(l);
+    let a = await ls.localAddr();
+    match a {
+      case let Ok(addr) {ports.send(u64.from(addr.port()));}
+      else {ports.send(0u64);}
+    }
+    let ac = await ls.accept();
+    let s = socketOf(ac);
+    // 1. idle: the client sends 11 bytes after a nap
+    res.send(lenOf(await s.readIn(limit())));
+    let ack1 = await s.write(bytes(1usize));
+    // 2. bytes come while no read waits: this side naps, the client sends 22
+    let nap2 = await aio.sleep(Duration.fromMillis(300i64));
+    res.send(lenOf(await s.readIn(limit())));
+    let ack2 = await s.write(bytes(1usize));
+    // 3. a burst of 10,000 bytes, taken by reads that each fill a buffer; the single edge is long spent
+    let nap3 = await aio.sleep(Duration.fromMillis(300i64));
+    var total = 0u64;
+    var reads = 0u64;
+    var odd = 0u64;
+    while total < 10000u64 && odd == 0u64 {
+      let n = lenOf(await s.readIn(1000usize, limit()));
+      if n == 0u64 || n >= 9998u64 {odd = n + 1u64;} else {total = total + n; reads = reads + 1u64;}
+    }
+    res.send(total);
+    res.send(odd);
+    res.send(if reads >= 3u64 {1u64} else {0u64});
+    let ack3 = await s.write(bytes(1usize));
+    // 4. two writes close together (5 and 6 bytes), taken whole whichever way they split
+    let nap4 = await aio.sleep(Duration.fromMillis(300i64));
+    var got4 = 0u64;
+    var odd4 = 0u64;
+    while got4 < 11u64 && odd4 == 0u64 {
+      let n = lenOf(await s.readIn(limit()));
+      if n == 0u64 || n >= 9998u64 {odd4 = n + 1u64;} else {got4 = got4 + n;}
+    }
+    res.send(got4);
+    res.send(odd4);
+    let ack4 = await s.write(bytes(1usize));
+    // 5. 7 bytes and the end of the stream arrive together: the read that waits gets the bytes, the next the end
+    res.send(lenOf(await s.readIn(limit())));
+    let nap5 = await aio.sleep(Duration.fromMillis(200i64));
+    res.send(lenOf(await s.readIn(limit())));
+    // 6. a reset while the read waits
+    let ac2 = await ls.accept();
+    let s2 = socketOf(ac2);
+    res.send(if lenOf(await s2.readIn(limit())) == 9999u64 {1u64} else {0u64});
+    // 7. a reset that came before the read: 9 bytes sent, then the reset, and the read comes after a nap
+    let ac3 = await ls.accept();
+    let s3 = socketOf(ac3);
+    let nap7 = await aio.sleep(Duration.fromMillis(300i64));
+    var guard = 0u64;
+    var r7 = lenOf(await s3.readIn(limit()));
+    while r7 != 0u64 && r7 < 9998u64 && guard < 4u64 {
+      r7 = lenOf(await s3.readIn(limit()));
+      guard = guard + 1u64;
+    }
+    res.send(if r7 == 9999u64 {1u64} else {0u64});
+  }
+}
+
+actor Client {
+
+  pub async fn run(self, port: u16) {
+    let c = await aio.connect(SocketAddr.localhost(port));
+    let s = socketOf(c);
+    // 1
+    let nap1 = await aio.sleep(Duration.fromMillis(200i64));
+    let w1 = await s.write(bytes(11usize));
+    let ack1 = await s.readIn(limit());
+    // 2: straight after the ack, while the server naps
+    let w2 = await s.write(bytes(22usize));
+    let ack2 = await s.readIn(limit());
+    // 3
+    let w3 = await s.write(bytes(10000usize));
+    let ack3 = await s.readIn(limit());
+    // 4: two writes, no wait between
+    let w4a = await s.write(bytes(5usize));
+    let w4b = await s.write(bytes(6usize));
+    let ack4 = await s.readIn(limit());
+    // 5: 7 bytes, then the socket is dropped (closed): its end follows the bytes at once
+    let nap5 = await aio.sleep(Duration.fromMillis(200i64));
+    let w5 = await s.write(bytes(7usize));
+  }
+}
+
+actor ClientB {
+
+  // Connects, waits (the server's read is waiting), and resets
+  pub async fn idle(self, port: u16) {
+    let c = await aio.connect(SocketAddr.localhost(port));
+    let s = socketOf(c);
+    let nap = await aio.sleep(Duration.fromMillis(300i64));
+    s.reset();
+  }
+
+  // Connects, sends 9 bytes, and resets at once
+  pub async fn early(self, port: u16) {
+    let c = await aio.connect(SocketAddr.localhost(port));
+    let s = socketOf(c);
+    let w = await s.write(bytes(9usize));
+    s.reset();
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u64];
+  var prx: Receiver[u64];
+  ptx, prx = Channel[u64].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let sv = Server();
+  sv.serve(ptx, dtx);
+  let port = u16.from(take(&uni prx));
+  let cl = Client();
+  cl.run(port);
+  expectUInt(take(&uni drx), 11u64, "1 an idle read is woken by the bytes");
+  expectUInt(take(&uni drx), 22u64, "2 bytes that came while no read waited are found");
+  expectUInt(take(&uni drx), 10000u64, "3 a burst is taken whole by reads that fill their buffers");
+  expectUInt(take(&uni drx), 0u64, "3 and none timed out or ended");
+  expectUInt(take(&uni drx), 1u64, "3 and it took several reads");
+  expectUInt(take(&uni drx), 11u64, "4 two writes close together are taken whole");
+  expectUInt(take(&uni drx), 0u64, "4 and none timed out or ended");
+  expectUInt(take(&uni drx), 7u64, "5 the bytes come before the end of the stream");
+  expectUInt(take(&uni drx), 0u64, "5 then the end is seen");
+  let b1 = ClientB();
+  b1.idle(port);
+  expectUInt(take(&uni drx), 0u64, "6 a reset while a read waits ends it (no timeout)");
+  let b2 = ClientB();
+  b2.early(port);
+  expectUInt(take(&uni drx), 0u64, "7 a reset that came before the read is seen (no timeout)");
+  finalAll();
+  done()
+}

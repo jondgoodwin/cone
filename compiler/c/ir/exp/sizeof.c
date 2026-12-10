@@ -64,6 +64,15 @@ int sizeofLayoutRefused(INode *errnode, INode *type, const char *what) {
     char name[128];
     name[0] = '\0';
     itypeSpellCat(name, sizeof(name), type, 0);
+    // A field's default asking is not a by-value cycle: nothing holds the type it asks about
+    // by value because of the question. Name the default instead
+    char asker[192];
+    if (cause != NULL && fieldDclDefaultAsking(asker, sizeof(asker))) {
+        errorMsgNode(errnode, ErrorMetaLayout,
+            "'%s' asks about the layout of '%s' while that layout is still being settled, which would answer by the order the declarations happen to be laid out in: %s asks %s while %s's layout is in flight. Give the field a value that doesn't ask, or hold the type through a reference.",
+            what, name, asker, what, name);
+        return 1;
+    }
     errorMsgNode(errnode, ErrorMetaLayout,
         "'%s' asks about the layout of '%s' while that layout is still being settled, which would answer by the order the declarations happen to be laid out in%s%s%s%s.",
         what, name, cause ? ": " : "", cause ? name : "", cause ? " " : "", cause ? cause : "");
