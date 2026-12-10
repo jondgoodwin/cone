@@ -1001,7 +1001,10 @@ or an index given a `bool` where a candidate declares a number, `n + b` or
 reports a `char` where a candidate declares a number, a number where it declares
 a `char`, and a character literal of 128 or more where it declares a `u8`, as
 `ErrorCharNotNbr` (`iexpCharNumberMismatch`). Neither probe changes anything;
-the refusal is the same. Before any candidate is tried, a character literal that
+the refusal is the same. A method or function call that no candidate takes, where
+an argument is a value of the type a candidate's `&T` parameter borrows (a number
+for a number `T`), keeps `ErrorNoCandidate`'s first sentence and adds that the
+parameter, by name, takes a borrow and to pass `&x` (`iNsTypeBorrowParm`). Before any candidate is tried, a character literal that
 is a binary operator's receiver, beside a `u8` argument, is retyped `u8`
 (`litAdoptCharBesideByte`), so `'0' + digit` selects the byte's `+`. So is an untyped
 number literal beside an argument of a number type (`litAdoptBesideOperand`), so `0.5 - s`
@@ -1035,11 +1038,11 @@ value. Its `first` is an expression resolved like any other, which a
   `self: &mut`, `ro` (`imm` for an `Immutable` type) when none does, and when
   they differ `mut` if the receiver may be written, else `ro`). The temporary is
   declared `valuechecked`, so the receiver is not checked again with the block:
-  an index or a method call in it is already lowered. A text sink's list is the
-  exception (its block ends each statement's temporaries, and the second check
-  makes a temporary the receiver borrows from a hidden local), so such a
-  receiver may not hold an index or a method call. Each entry becomes
-  statements of that block against that borrow: a value, one application
+  an index or a method call in it is already lowered. The block keeps its
+  temporaries (`FlagKeepTemps`), so one the receiver borrows from lives to the
+  statement's end; in a text sink's list each application is a block of its own,
+  so that a piece's writer is finished before the next one's is made. Each entry
+  becomes statements of that block against that borrow: a value, one application
   `*recv <- value`; `n of x`, a block counting `n` (checked here as a `usize`,
   a constant one 0 through 4294967295, `ErrorRepeatCount`) with `x`'s
   application inside the loop, so it is evaluated once per value; `fill x`, a
@@ -1153,14 +1156,15 @@ stays one and a text goes in as it did. Then, by the shape of the right side:
   lends it `&uni` to a variable, sends the whole list to that (the general list
   lowering, piece by piece into the one writer) and finishes it
   (`module_text_listrecord`).
-- **A list sent to a sink** is the general list lowering with its temporaries
-  dying per statement (`contentsTextList`), so each piece's writer is finished
+- **A list sent to a sink** is the general list lowering with each application
+  a block of its own (`contentsTextList`), so each piece's writer is finished
   before the next piece's begins.
 - **A single piece no `<-` took** is rewritten where the choice failed
   (`fnCallLowerMethodOn`, no candidate; `textSendFallback`), the call node
   changed in place to `piece.toText(&uni W)`: `W` is the writer itself, or a
-  temporary `recv.textOut()` or `recv.record()` borrowed `&uni`, finalized at
-  the statement's end (for a single piece the record is delivered when that
+  temporary `recv.textOut()` or `recv.record()` borrowed `&uni` (`recv` is
+  checked already, so only the method on it is selected, `fnCallLowerMethod`),
+  finalized at the statement's end (for a single piece the record is delivered when that
   temporary dies, after the temporaries the piece made if it is a number, since a
   number's `toText` is rewritten to a call on the writer). A piece with no
   `toText` is `ErrorNoText`. A number's, bool's or char's `toText` is no function

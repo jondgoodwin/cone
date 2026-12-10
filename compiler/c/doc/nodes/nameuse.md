@@ -108,9 +108,13 @@ says which name it is reached by instead.
 bare name comes before the module's, so `enum Shape { Circle(&Circle); }` holds a
 reference to the variant, not to a `struct Circle`. That is no error, but the
 errors that follow from meaning the struct do not say it. `nameUseShadowRecord`
-keeps the first such use of each variant, and a compile that fails with errors of
-its own ends with a note at each (`nameUseShadowNotes`, called by `conec.c`),
-where the module's declaration of the name is a struct, enum or trait.
+keeps each such use, and a compile that fails with errors of its own ends with a
+note (`nameUseShadowNotes`, called by `conec.c`) where the module's declaration of
+the name is a struct, enum or trait. The note prints, once for each variant, only
+when an error was reported on the use's own line or on a line that writes the
+variant by its path (`Shape.Circle`). It therefore misses an error that follows
+from the shadow on a line with neither, such as a missing field after
+`case Circle(c)`: silence is preferred to a note beside code that compiles.
 
 ## What a use answers
 
