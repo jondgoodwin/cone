@@ -844,6 +844,9 @@ enum ErrorCode {
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
     ErrorBorrowOverload = 1653, // Two candidates of an overload name differ only in taking a value or a borrow of it
 
+    // A range in parentheses used as a value (ir/exp/pareach.c)
+    ErrorRangeValue = 1655,    // '(a ..< b)' or '(a ..= b)' anywhere but under 'parallel()': a number range is no value
+
     // Warnings
     WarnCode = 3000,
     WarnName = 3001,        // Unnecessary name

@@ -1,0 +1,83 @@
+// Parallel reductions over a number range: '(a ..< b).parallel()' and
+// '(a ..= b).parallel()', with 'sum', 'fold' and 'findFirst', on four workers.
+// The sizes go past a block (128 items) so the workers take part. Sums are checked
+// against a serial loop and, for the printed ones, by hand: 0 .. n-1 is n(n-1)/2.
+
+mod concurrency_parallel_reduce_numbers;
+
+import stdio use *;
+import actors;
+
+fn report(name: &str, ok: bool) {
+  printStr(name);
+  printStr(if ok {": ok\n"} else {": FAILED\n"});
+}
+
+fn say(name: &str, n: i64) {
+  printStr(name);
+  printStr(" ");
+  printInt(n);
+  printStr("\n");
+}
+
+fn serial(lo: usize, hi: usize) usize {
+  var total = 0usize;
+  each i in lo ..< hi { total += i; }
+  total
+}
+
+fn sizes() bool {
+  var ok = true;
+  let ns = [0usize, 1, 2, 127, 128, 129, 255, 256, 257, 1000, 32768, 32769, 100000];
+  each n in &ns {
+    let m = *n;
+    if (0 ..< m).parallel().sum() != serial(0, m) { ok = false; }
+    if (0usize ..= m).parallel().sum() != serial(0, m + 1) { ok = false; }
+    if (m ..< m + 500).parallel().sum() != serial(m, m + 500) { ok = false; }
+  }
+  ok
+}
+
+fn main() {
+  actors.configure(actors.Options(workers: 4u32));
+
+  report("sums of ranges of 13 sizes", sizes());
+  say("0 ..< 1000", (0i64 ..< 1000i64).parallel().sum());           // 499500
+  say("0 ..= 1000", (0i64 ..= 1000i64).parallel().sum());           // 500500
+  say("0 ..< 0", (0i64 ..< 0i64).parallel().sum());                 // 0
+  say("0 ..= 0", (0i64 ..= 0i64).parallel().sum());                 // 0
+  say("5 ..= 5", (5i64 ..= 5i64).parallel().sum());                 // 5
+  say("0 ..< 1", (0i64 ..< 1i64).parallel().sum());                 // 0
+  say("end below start", (10i64 ..< 3i64).parallel().sum());        // 0
+  say("end below start, ..=", (10i64 ..= 3i64).parallel().sum());   // 0
+  say("negative bounds", (-1000i64 ..< 999i64).parallel().sum());   // -1000 + -999 = -1999
+  say("bare literals", i64.from((1 ..= 100).parallel().sum()));     // 5050
+
+  say("-128 ..= -120 count", (-128i8 ..= -120i8).parallel().fold(0i64, (s, i) => s + 1i64, (a, b) => a + b)); // 9
+  say("-5 ..< 5 sum", (-5i8 ..< 5i8).parallel().fold(0i64, (s, i) => s + i64.from(i), (a, b) => a + b));      // -5
+  // Every i8, whose count (256) is no i8: the least and the number of items
+  let all = (-128i8 ..= 127i8).parallel().fold(0i64, (s, i) => s + i64.from(i), (a, b) => a + b);
+  say("every i8", all);                                              // -128
+  let howmany = (-128i8 ..= 127i8).parallel().fold(0i64, (s, i) => s + 1i64, (a, b) => a + b);
+  say("every i8, count", howmany);                                   // 256
+  let u8s = (0u8 ..= 255u8).parallel().fold(0i64, (s, i) => s + i64.from(i), (a, b) => a + b);
+  say("every u8", u8s);                                              // 32640
+
+  let n = 100000usize;
+  let squares = (0 ..< n).parallel().fold(0usize, (s, i) => s + i * i, (a, b) => a + b);
+  say("sum of squares", i64.from(squares));                          // 333328333350000
+
+  // The earliest by position, though many match
+  match (0 ..< n).parallel().findFirst(i => *i % 777 == 776) {
+    case let Some(hit) { say("findFirst", i64.from(hit)); }            // 776
+    case is None { report("findFirst", false); }
+  }
+  match (500 ..= n).parallel().findFirst(i => *i >= 90000) {
+    case let Some(hit) { say("findFirst, late", i64.from(hit)); }      // 90000
+    case is None { report("findFirst, late", false); }
+  }
+  match (0 ..< n).parallel().findFirst(i => *i > n) {
+    case let Some(hit) { report("findFirst, none", false); }
+    case is None { report("findFirst, none", true); }
+  }
+}

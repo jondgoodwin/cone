@@ -541,6 +541,24 @@ INode *parseTerm(ParseState *parse) {
             int svinlist = parse->inlist;
             parse->inlist = 1;
             node = entryparen ? parseEntries(parse) : parseAnyExpr(parse);
+            // '(a ..< b)' and '(a ..= b)': a number range in parentheses, which
+            // 'parallel()' is asked of. A range is no value otherwise, which name
+            // resolution says of one that nothing asks (pareach.c)
+            if (!entryparen && !parse->intype && node && lexIsRangeOp()) {
+                if (lexIsToken(EllipsisToken))
+                    parseRangeEllipsis();
+                else if (lexIsToken(DotDotToken))
+                    parseRangeBare();
+                FnCallNode *range = newFnCallOp(node, lexIsToken(DotDotLessToken) ? "..<" : "..=", 1);
+                inodeLexCopy((INode*)range, node);
+                inodeLexCopy(range->methfld, node);
+                lexNextToken();
+                INode *rangeend = parseSimpleExpr(parse);
+                if (rangeend != NULL) {
+                    nodesAdd(&range->args, rangeend);
+                    node = (INode*)range;
+                }
+            }
             parse->inlist = svinlist;
             parseCloseTok(RParenToken);
             // '(a, b) => a < b': a closure of these parameters

@@ -2198,8 +2198,9 @@ static ModuleNode *parFindImport(Nodes *imports, char *name) {
 // here, in name resolution, where the call is only what the reader wrote, by its
 // shape: a method named sum, fold or findFirst called directly on a '.parallel()'
 // with no arguments. Everything after is an ordinary call of a generic function.
-// A number range is no value yet, so '(lo < hi).parallel()' is refused
-// (parallelRangeNameRes); ranges get a view with the new range syntax.
+// A number range is no value, so '(a ..< b).parallel()' is not a method call: it
+// is written as a call of an actors function that makes the view of the numbers
+// (parallelRangeNameRes), and any other range in parentheses is refused.
 
 static Name *parReduceName(FnCallNode *call, Name *a, Name *b, Name *c) {
     if (call->methfld == NULL || !isNameUseNode(call->methfld))
@@ -2234,6 +2235,11 @@ int parallelReduceIs(FnCallNode *node) {
 // with the view first, 'actors.parSum(view)'
 void parallelReduceNameRes(NameResState *pstate, FnCallNode **nodep) {
     FnCallNode *node = *nodep;
+    // A view already refused (a range's, below) is not reported again
+    if (inodeIsError(node->objfn)) {
+        *((INode**)nodep) = newErrorNode((INode*)node);
+        return;
+    }
     Name *method = ((NameUseNode*)node->methfld)->namesym;
     char *fnname = method == nametblFind("sum", 3) ? "parSum"
         : method == nametblFind("fold", 4) ? "parFold" : "parFindFirst";
@@ -2288,23 +2294,80 @@ int parallelViewNotFound(FnCallNode *callnode, INode *objdereftype, Name *methsy
     return 0;
 }
 
-// '(lo < hi).parallel()' and '(lo <= hi).parallel()': a number range, which has no view yet
-int parallelRangeIs(FnCallNode *node) {
-    if (!parIsParallelCall((INode*)node) || node->objfn->tag != FnCallTag)
+// A range in parentheses, '(a ..< b)' or '(a ..= b)', as the parser leaves it
+static int parIsRangeNode(INode *node) {
+    if (node == NULL || node->tag != FnCallTag || !(node->flags & FlagOperator))
         return 0;
-    FnCallNode *range = (FnCallNode*)node->objfn;
-    if (!(range->flags & FlagOperator) || range->args == NULL || range->args->used != 1)
-        return 0;
-    return parReduceName(range, nametblFind("<", 1), nametblFind("<=", 2), NULL) != NULL;
+    FnCallNode *range = (FnCallNode*)node;
+    return range->args != NULL && range->args->used == 1
+        && parReduceName(range, nametblFind("..<", 3), nametblFind("..=", 3), NULL) != NULL;
 }
 
-// A comparison is no range value, and the comparison spelling of a range is being
-// replaced, so a view of one is refused until the new range syntax gives it
+// '(a ..< b).parallel()', a number range's view; and '(a < b).parallel()', the
+// comparison a range was once written as
+int parallelRangeIs(FnCallNode *node) {
+    if (!parIsParallelCall((INode*)node))
+        return 0;
+    if (parIsRangeNode(node->objfn))
+        return 1;
+    if (node->objfn->tag != FnCallTag)
+        return 0;
+    FnCallNode *cmp = (FnCallNode*)node->objfn;
+    if (!(cmp->flags & FlagOperator) || cmp->args == NULL || cmp->args->used != 1)
+        return 0;
+    return parReduceName(cmp, nametblFind("<", 1), nametblFind("<=", 2), NULL) != NULL;
+}
+
+// The view of a number range is made by the actors package (reduce.cone), as its
+// reductions are run by it: '(a ..< b).parallel()' is 'actors.rangeBefore(a, b)'
+// and '(a ..= b).parallel()' is 'actors.rangeThrough(a, b)', whose answer has the
+// 'len', 'at' and 'numberAt' the three reductions cut a view by
 void parallelRangeNameRes(NameResState *pstate, FnCallNode **nodep) {
     FnCallNode *node = *nodep;
-    errorMsgNode((INode*)node, ErrorParReduce,
-        "parallel() over a number range comes with the new range syntax: it is not built for a comparison written '(a < b)'. Reduce over a list or an array, or write a `parallel each` over the range.");
+    if (!parIsRangeNode(node->objfn)) {
+        errorMsgNode((INode*)node, ErrorParReduce,
+            "A range is written with '..<' or '..=', not as a comparison: write '(a ..< b).parallel()', or '(a ..= b).parallel()' to include b.");
+        *((INode**)nodep) = newErrorNode((INode*)node);
+        return;
+    }
+    FnCallNode *range = (FnCallNode*)node->objfn;
+    Name *fnname = ((NameUseNode*)range->methfld)->namesym == nametblFind("..<", 3)
+        ? nametblFind("rangeBefore", 11) : nametblFind("rangeThrough", 12);
+    inodeNameRes(pstate, &range->objfn);
+    inodeNameRes(pstate, &nodesGet(range->args, 0));
+    ModuleNode *actorsmod = pstate->mod ? parFindImport(pstate->mod->imports, "actors") : NULL;
+    INode *maker = actorsmod ? namespaceFind(&actorsmod->namespace, fnname) : NULL;
+    if (maker == NULL || maker->tag != FnDclTag) {
+        errorMsgNode((INode*)node, ErrorParReduce,
+            "'parallel()' of a number range makes a view the actors package's workers walk, and module %s does not import it: write 'import actors;' after the 'mod' line.",
+            pstate->mod ? &pstate->mod->namesym->namestr : "this");
+        *((INode**)nodep) = newErrorNode((INode*)node);
+        return;
+    }
+    NameUseNode *member = newNameUseNode(fnname);
+    inodeLexCopy((INode*)member, node->methfld);
+    member->dclnode = maker;
+    member->flags |= FlagQualified;
+    nameUseMarkExpandReached(pstate, member);
+
+    Nodes *args = newNodes(2);
+    nodesAdd(&args, range->objfn);
+    nodesAdd(&args, nodesGet(range->args, 0));
+    node->objfn = (INode*)member;
+    node->methfld = NULL;
+    node->args = args;
+}
+
+// A range in parentheses that no 'parallel()' asks for is refused: there is no
+// range value
+int parallelRangeValue(FnCallNode **nodep) {
+    FnCallNode *node = *nodep;
+    if (!parIsRangeNode((INode*)node))
+        return 0;
+    errorMsgNode((INode*)node, ErrorRangeValue,
+        "A number range is not a value: it is written in an 'each' ('each i in a ..< b'), a slice's brackets, a case, or under 'parallel()' ('(a ..< b).parallel().sum()').");
     *((INode**)nodep) = newErrorNode((INode*)node);
+    return 1;
 }
 
 // ---- A loop in an actor's behaviour: the seam ----------------------------------
