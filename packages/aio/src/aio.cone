@@ -105,9 +105,10 @@
 //                           the same nine, limited by lim, a IoLimits    (CANCEL AND DEADLINES)
 //   s.readIn(lim)  s.readIn(room, lim)
 //                           the two reads with no buffer, limited by lim
-//   aio.setReadQuiet(d)     does nothing now (READS WITH NO BUFFER)
 //   s.cancelRead()  s.cancelWrite()   end every read (accept, receive) or every write (send) in
 //                           flight on the handle (ONE DIRECTION OF A HANDLE); also on a UdpSocket and a File
+//   aio.setRecordCeiling(n) the operations past n records in use are refused (THE RECORD CEILING);
+//                           opStats' 'ceiling' and 'refused' say n and how many have been
 //   aio.opStats()           the records in use and made, the operations cancelRead and cancelWrite
 //                           asked to end, the answers taken on the awaiting actor's worker, the
 //                           records awaits started, those answered on their threads and those handed
@@ -175,13 +176,14 @@
 // either way; only when the buffer is taken differs, and so does the cost.
 //
 // HOW IT WAITS. Linux first tries a receive into a buffer of the room asked, and
-// gives the buffer back if the receive would block. Waiting is iocore's
+// gives the buffer back if the receive would block, unless iocore's READ HINT says the socket has nothing
+// (its last receive would block, no edge since): then it waits at once, with no call, and the epoll edge
+// answers the wait with no peek (row 1376). Waiting is iocore's
 // Op.RecvReady, a zero-byte receive, on Windows from the start: it ends when
 // bytes are there (or the stream has ended), then a receive with a buffer takes
 // them, on the worker that took the report, with the same record (readAnyNext).
-// No read keeps a buffer while it waits, so 'setReadQuiet' does nothing now (it
-// chose how long a read could hold one). 'read(buf)' is neither: the caller's
-// buffer is in flight from the start. A pool that refuses the buffer parks the
+// No read with no buffer keeps one while it waits. 'read(buf)' differs: the
+// caller's buffer is in flight from the start. A pool that refuses the buffer parks the
 // read until there is room (ROOM). A read ended by a cancel, a deadline (the
 // caller's, or its group's) or its socket's closing is answered as every
 // operation is, exactly once; one still waiting when the program ends is
@@ -584,7 +586,7 @@ import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
 import ioerror use IoErrorKind;
-import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
+import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
 import path use Path;
 import process;
 import actors;
@@ -782,6 +784,11 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
   bump(&mut (*c).here as *u64);
   let w = a.what;
   let rec = ctx as *OpRec[Ask];
+  // Taken past the ceiling (THE RECORD CEILING): nothing is issued or queued
+  if (ctx as *OpCore as &OpCore).isRefused() {
+    failNow(rec, recordsFullCode());
+    return;
+  }
   // A sleep made off a worker (a worker's is a timer cell)
   if w == opSleep {
     sleepHere(rec);
@@ -854,7 +861,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // UNDER THE SHARED LOCK): one shared take for an update, one exclusive take for each that goes pending.
 // It is then ended, once, by whichever
 // comes first: the port's event or completion (portEvents, on the worker that took it: the same hook
-// the park's poller calls), a cancel of its group or the group's deadline (UdpWake, told by
+// the park's poller calls), a cancel of its group or the group's deadline (SideWake, told by
 // cancelgroups, on the cancelling thread), a cancelRead or cancelWrite of its handle (iocore's cancelSide,
 // on the calling thread) or a close (the closing thread's, by iocore's closeSocket). Every answer is made by
 // answerRec: the same typed answer, its buffer and its batch in it, on every path, so RecvFailed.batch is
@@ -880,7 +887,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // caller's worker, and if it cannot finish, listed in the socket's entry (waitHere) and answered at the port; a
 // connect is made on the caller's worker too (connectHere: iocore's sh.connect), listed in its new socket's
 // entry while it connects. A cancel or a group's deadline ends a waiting accept or connect as it ends a read
-// (UdpWake, endWaiting).
+// (SideWake: iocore's CANCEL WATCHES, endCancelled).
 // CLOSE AND RESET are the dropping thread's (closeHere: iocore's sh.closeSocket), done when the drop or
 // 'reset' returns, so a connect or accept made after it finds the descriptor free.
 // FILES. Windows: a file is opened by a pool thread and registered in the table, and its readAt and writeAt go
@@ -890,7 +897,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // aio lists them so a cancel can mark one. A child (adoptChild) is worker-side on both systems: its waits are
 // the worker threads' and it closes on the caller's thread (iocore, CHILDREN ON THE WORKER PORT).
 // A read with no buffer (readAnyHere) holds none while it waits: on Linux it first tries a receive into a
-// pool buffer and gives it back if it would block, then waits as a zero-byte read (RecvReady) whose
+// pool buffer (when the socket's READ HINT says bytes may be there) and gives it back if it would block, then waits as a zero-byte read (RecvReady) whose
 // answer (readAnyNext) takes the bytes into a buffer with the same record. A close between its two stages ends
 // the read Cancelled (readAnyClosed).
 
@@ -950,7 +957,7 @@ fn connectHere(rp: *OpRec[Ask]) bool {
     return true;
   }
   if got == issuePending {
-    udpWatch(reg, core, id, h);
+    udpWatch(reg, core, id, h, true);
     return true;
   }
   udpEnded(rp);
@@ -967,6 +974,7 @@ fn waitHere(rp: *OpRec[Ask]) bool {
   let reg = udpGroupOf(r);
   let id = r.id();
   let h = r.handle;
+  let write = onWriteSide(r.kind);     // read now: nothing of the record is touched once it is listed
   (*rp).ask.udp = true;
   udpWaiting.add(1u64);
   actors.workerPortWaits(true);
@@ -979,7 +987,7 @@ fn waitHere(rp: *OpRec[Ask]) bool {
     return true;
   }
   if got == issuePending {
-    udpWatch(reg, core, id, h);
+    udpWatch(reg, core, id, h, write);
     return true;
   }
   udpEnded(rp);
@@ -997,6 +1005,7 @@ fn startedHere(rp: *OpRec[Ask]) {
   let reg = udpGroupOf(r);
   let id = r.id();
   let h = r.handle;
+  let write = onWriteSide(r.kind);
   (*rp).ask.udp = true;
   udpWaiting.add(1u64);
   actors.workerPortWaits(true);
@@ -1011,7 +1020,7 @@ fn startedHere(rp: *OpRec[Ask]) {
     }
     return;
   }
-  udpWatch(reg, core, id, h);
+  udpWatch(reg, core, id, h, write);
 }
 
 // A read with no buffer (opRecvAny) on a socket of the worker port (TCP ON THE WORKER PORT below), started on
@@ -1033,7 +1042,9 @@ fn readAnyHere(rp: *OpRec[Ask]) bool {
     }
   }
   #if #os != .windows {
-    let b = IoBuf.tryMake(usize.from((*rp).ask.arg));
+    // THE READ HINT (iocore): a socket that would block at its last receive and has had no edge since has
+    // nothing to take, so the read goes to its wait with no receive call (and no buffer made to give back)
+    let b = if sharedNow().readHint(r.handle) {IoBuf.tryMake(usize.from((*rp).ask.arg))} else {None};
     if b is Some {
       let sh = sharedNow();
       let h = r.handle;
@@ -1452,25 +1463,65 @@ fn udpGroupOf(r: &mut OpCore) Option[CancelGroup] {
   r.group
 }
 
-// The record's group told when it is cancelled or ends by its deadline (cancelgroups' watch, in the group
-// and every ancestor): a cancel that came before the registration is seen here
-fn udpWatch(reg: Option[CancelGroup], core: *OpCore, id: OpId, h: Handle) {
+// The record's group told when it is cancelled or ends by its deadline (the group and every ancestor): a cancel
+// that came before the registration is seen here. A socket's wait is not registered by itself (iocore, CANCEL
+// WATCHES): its handle's side is, once for the group that waits on it, so a connection's reads after its first
+// take no lock of the group's and add no entry, however many connections the group has. A record is watched by
+// itself only when others wait on its side under another group
+fn udpWatch(reg: Option[CancelGroup], core: *OpCore, id: OpId, h: Handle, write: bool) {
   match reg {
     case let Some(g) {
-      let w = UdpWake(core as usize, id, h);
-      g.watch(watchKey(watchKindUdp, id), &w);
+      #if #defined("MUT_NO_WATCH") {} #else {
+        let how, number = sharedNow().claimWatch(h, write, g.id(), core, id);
+        if how == watchSide {
+          let w = SideWake(h, write, number);
+          g.watchHereUp(&w);
+        } else if how == watchRecord {
+          let w = UdpWake(core as usize, id, h);
+          g.watchHereUp(&w);
+        }
+      }
       if g.isCancelled() {
-        w.signal();
+        endCancelledSide(h, write);
       }
     }
     else {}
   }
 }
 
-// A waiting record's Wakeup in its group: on the cancelling thread, under the group's lock, the record
-// is ended (iocore's endWaiting: Linux, answered here; Windows, the kernel asked to abort it, and the
-// completion answers it at the port), unless it was answered already. Sendable on trust: it names the
-// record, whose memory is the pool's for the life of the process, and the id it had.
+// What waits on one side of h under a cancelled group, ended and answered
+fn endCancelledSide(h: Handle, write: bool) {
+  var out = List[*OpCore]();
+  sharedNow().endCancelled(h, write, &mut out);
+  udpAnswered(&mut out);
+}
+
+// The watch of a handle's side in a group that waits on it: on the cancelling thread, under the group's lock,
+// whatever waits there under a cancelled group is ended (iocore's endCancelled: Linux, answered here; Windows,
+// the kernel asked to abort it, and the completion answers it at the port). Sendable on trust: it names a
+// handle, and every question goes by the handle's generation.
+//
+// THE WATCH OUTLIVES THE OPERATIONS, by design: it is the handle's, for as long as the handle is open and no
+// later registration of the side is made. Then 'isGone' says true, and the group drops it in a sweep
+struct SideWake is Sendable {
+  h: Handle;
+  write: bool;
+  number: u32;
+
+  pub fn signal(self: &) bool {
+    endCancelledSide(h, write);
+    true
+  }
+
+  pub fn isGone(self: &) bool {
+    !sharedNow().watchedBy(h, write, number)
+  }
+}
+
+// A waiting record's Wakeup of its own in its group (udpWatch: others wait on its side under another group's
+// watch): on the cancelling thread, under the group's lock, the record is ended (iocore's endWaiting), unless
+// it was answered already. Sendable on trust: it names the record, whose memory is the pool's for the life of
+// the process, and the id it had.
 //
 // THE WATCH OUTLIVES THE RECORD, by design: a group keeps it after the operation ends, until a later watch of
 // the group asks 'isGone' and drops it. The record may by then be free, or be being filled for another
@@ -1982,7 +2033,6 @@ pub fn testHoldAnswer(ms: i64) {
 const watchGenMask = 0x0FFFFFFFu64;
 const watchKindPool = 0u32;
 const watchKindRoom = 1u32;
-const watchKindUdp = 2u32;
 
 fn kindBits(kind: u32) u64 {
   if kind == watchKindPool {return 0x9000000000000000u64;}
@@ -2006,7 +2056,8 @@ fn watchKeyOf(kind: u32, number: u64) u64 {
 fn watchKey(kind: u32, id: OpId) u64 {watchKeyOf(kind, id.number())}
 
 // A test's way to the key a record's watch is registered under: kind 0 a pool job's, 1 a parked read's,
-// 2 a waiting datagram's; 'number' as OpId.number gives it
+// 2 a third kind that nothing registers now (a socket's wait is watched by its handle); 'number' as
+// OpId.number gives it
 pub fn testWatchKey(kind: u32, number: u64) u64 {watchKeyOf(kind, number)}
 
 fn nullCore() *OpCore {null}
@@ -2131,12 +2182,6 @@ pub fn isTruncated(e: IoError) bool {e.isTruncated()}
 // The room a read with no buffer of its own is given when it names none: the
 // pool's smallest block
 fn defaultRoom() usize {4096usize}
-
-// How long a read with no buffer might hold one before giving it up: kept for the
-// programs that set it. A read with no buffer now holds none while it waits (READS
-// WITH NO BUFFER), so it changes nothing
-pub fn setReadQuiet(d: Duration) {
-}
 
 // Where a read with no buffer is: a zero-byte receive is outstanding; the receive
 // with a buffer that takes what the zero-byte one said had come is
@@ -2549,6 +2594,8 @@ pub struct OpStats {
   pub contended: u64;      // handle entry locks that had to be waited for (iocore's Shared.contended)
   pub recordBytes: u64;    // the size of one record (iocore's OpCore and aio's part)
   pub handles: u64;        // places taken in the table of handles: a socket or file each, until its close is done
+  pub ceiling: u64;        // records in use past which an operation is refused (setRecordCeiling)
+  pub refused: u64;        // operations refused for it
 }
 
 // The pool's counts, and the two above: zero before the first record is taken
@@ -2570,11 +2617,23 @@ pub fn opStats() OpStats {
   let at = poolAt.load();
   if at == 0usize {
     return OpStats(0u64, 0u64, cancelsAsked.load(), takenAway.load(), started, here, over, contended,
-      u64.from(mem.sizeof[OpRec[Ask]]()), handles);
+      u64.from(mem.sizeof[OpRec[Ask]]()), handles, u64.from(maxCeiling), 0u64);
   }
   let pl = at as *OpPool[Ask] as &OpPool[Ask];
   OpStats(u64.from(pl.inUse()), u64.from(pl.size()), cancelsAsked.load(), takenAway.load(),
-    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), handles)
+    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), handles, u64.from(pl.ceiling()), pl.refused())
+}
+
+// THE RECORD CEILING. Each operation holds a record from the call that makes it
+// until its answer is taken, and a waiting connection holds them while it is
+// idle. With n records in use, the next operation is refused: its answer is
+// Failed with iocore's recordsFullCode() (WSAENOBUFS, ENOBUFS), at once, and
+// nothing is started -- a refused accept leaves the connection in the listener's
+// backlog, so an accept loop waits a moment before asking again. n is 262,144
+// until set, and a greater n is read as that. A sleep on a worker takes no
+// record, so is never refused; closing a socket takes none either
+pub fn setRecordCeiling(n: u32) {
+  thePool().setCeiling(n);
 }
 
 // ---------------------------------------------------------------------------

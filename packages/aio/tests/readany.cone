@@ -5,16 +5,12 @@
 // A loopback pair, both ends actors. Client says its sends in order and
 // Server reads them with no buffer of its own:
 //
-//   a greeting of five bytes: one read, 4 KiB of room (the first read of a
-//     socket is a zero-byte one);
+//   a greeting of five bytes: one read, 4 KiB of room;
 //   10,000 bytes at once: three reads, none longer than the room;
-//   thirty small messages in a row, each read as it comes (the connection is
-//     calm: its reads take a buffer at once), then a silence: the next read
-//     began with a buffer, under a deadline of 80 ms; Client looks at the pool
-//     40 ms into it, long past the quiet time, and no byte is lent (the read
-//     gave its buffer up); it ends TimedOut at its deadline;
-//   a second read under a deadline, now on a quiet connection (it began
-//     without a buffer): TimedOut after its time;
+//   thirty small messages in a row, each read as it comes, then a silence: the
+//     next read is under a deadline of 80 ms; Client looks at the pool 40 ms into
+//     the silence and no byte is lent; the read ends TimedOut at its deadline;
+//   a second read under a deadline: TimedOut after its time;
 //   a read in a cancel group, cancelled while it waits: Cancelled;
 //   a read that waits through the rest of the silence and gets what Client
 //     sends after it;
@@ -122,9 +118,8 @@ actor Client {
     // The socket is kept for the sends Server asks for (below), well before it
     // can have read the thirty messages and run its deadlines
     keep = s;
-    // Silence. Server's next read began calm, with a buffer; it gives it up
-    // when the quiet passes, long before this look at the pool, which finds
-    // no byte lent (nothing else here holds one)
+    // Silence. Server's next read waits with no buffer, so this look at the
+    // pool finds no byte lent (nothing else here holds one)
     let pause3 = await aio.sleep(Duration.fromMillis(40i64));
     got.lentDuring.store(u64.from(iobuf.stats().lentBytes));
     // Server reads under two deadlines and in a group meanwhile, then asks for
@@ -207,8 +202,7 @@ actor Server {
     got.calmReads.store(calmReads);
     got.calmBytes.store(calm);
 
-    // A deadline, on a connection that has just heard (calm): the read began
-    // with a buffer, gave it up at 2 ms, and ends TimedOut at the deadline
+    // A deadline, on a connection that has just heard: ends TimedOut at it
     var t0 = Instant.now();
     let rt = await conn.readIn(IoLimits.until(t0 + Duration.fromMillis(80i64)));
     match rt {
@@ -217,8 +211,7 @@ actor Server {
     }
     got.timedOutCalmMs.store(ms(t0));
 
-    // A deadline, on a connection that has been waiting for more than the
-    // quiet time (not calm): the read waits without a buffer from the start
+    // A deadline again, on a connection that has been silent
     t0 = Instant.now();
     let rt2 = await conn.readIn(IoLimits.until(t0 + Duration.fromMillis(80i64)));
     match rt2 {

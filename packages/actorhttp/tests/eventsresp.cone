@@ -1,0 +1,386 @@
+// 'HttpResponse.events' and 'eventsWith' (row 1137), HTTP/1.1 on loopback: a queue-route handler answers with a
+// generator of sse events, one event to a piece, and the client reads them back. Checked:
+// every field of an event (a name, an id, a retry, data over lines) arriving through the client's EventStream, and the
+// head ('Content-Type: text/event-stream' added); the heartbeat: a quiet stream with a 40 ms heartbeat sends comment
+// lines (read raw), a stream that is busy sends none; heartbeats beside large events (100 KB each, a 1 ms heartbeat):
+// the client's parse stays whole; a relay, 'HttpResponse.events(backend.events)' with the handler out of the path; a
+// reader that leaves (the source is dropped and told).
+
+mod eventsresp;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import sse;
+import actors;
+import aio;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponse, HttpQueuedRequest, FetchError, EventStream, BodyStream;
+import iobuf use IoBuf;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+actor Gate {
+  opened: bool;
+  waiting: Option[actors.ReplyOf[u64]];
+
+  pub async fn open(self) {
+    opened = true;
+    match waiting.take() {
+      case var Some(rp) {rp.answer(1u64);}
+      else {}
+    }
+  }
+
+  pub async fn park(self, rp: actors.ReplyOf[u64]) {
+    if opened {rp.answer(1u64);} else {waiting = Some[actors.ReplyOf[u64]](rp);}
+  }
+
+  pub async fn wait(self) u64 {
+    let me = selfactor;
+    await actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [me] {me.park(rp);})
+  }
+}
+
+fn newGate() Gate {Gate(false, None[actors.ReplyOf[u64]])}
+
+struct Leaving is Move {
+  left: Sender[u64];
+  n: u64;
+
+  fn final(self: &uni) {self.left.send(self.n);}
+}
+
+// Three events, the second after the gate is opened
+async fn feed(gate: Gate) yields Result[sse.Event, AnyError] {
+  yield Ok[sse.Event, AnyError](sse.Event.named("hello", "first").withId("1"));
+  let w = await gate.wait();
+  yield Ok[sse.Event, AnyError](sse.Event.message("two\nlines").withId("2"));
+  yield Ok[sse.Event, AnyError](sse.Event.named("done", "last").withId("3").withRetry(1000i64));
+}
+
+// Quiet until the gate is opened, then one event
+async fn quiet(gate: Gate) yields Result[sse.Event, AnyError] {
+  let w = await gate.wait();
+  yield Ok[sse.Event, AnyError](sse.Event.message("after the quiet"));
+}
+
+// Twenty events at once, no pause
+async fn busy() yields Result[sse.Event, AnyError] {
+  var i = 0u64;
+  while i < 20u64 {
+    var line = String.from("busy ");
+    line.appendUInt(i);
+    yield Ok[sse.Event, AnyError](sse.Event.message(line.view()));
+    i = i + 1u64;
+  }
+}
+
+// Ten large events a few ms apart: the connection's heartbeat falls between them
+async fn large() yields Result[sse.Event, AnyError] {
+  var i = 0u64;
+  while i < 10u64 {
+    var data = String();
+    var k = 0usize;
+    while k < 100000usize {
+      data.append("x");
+      k = k + 1usize;
+    }
+    yield Ok[sse.Event, AnyError](sse.Event.named("big", data.view()).withId("n"));
+    let z = await aio.sleep(Duration.fromMillis(3i64));
+    i = i + 1u64;
+  }
+}
+
+async fn endless(var gone: Leaving) yields Result[sse.Event, AnyError] {
+  while true {
+    var line = String.from("event ");
+    line.appendUInt(gone.n);
+    yield Ok[sse.Event, AnyError](sse.Event.message(line.view()));
+    gone.n = gone.n + 1u64;
+    let z = await aio.sleep(Duration.fromMillis(5i64));
+  }
+}
+
+actor Acceptor {
+  server: Server;
+  client: HttpClient;
+  quiets: List[Gate];
+  feeds: List[Gate];
+  left: Sender[u64];
+
+  pub async fn open(self, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn release(self) {if feeds.len() > 0usize {feeds[feeds.len() - 1usize].open();}}
+  pub async fn releaseQuiet(self) {if quiets.len() > 0usize {quiets[0usize].open();}}
+
+  pub async fn serve(self) {
+    while true {
+      let n = await server.next();
+      match n {
+        case var Ok(ok) {self.route(ok);}
+        case let Err(e) {break;}
+      }
+    }
+  }
+
+  pub async fn stop(self) {server.close();}
+
+  // A relay: the back end's events go out as they are
+  pub async fn relay(self, reply: actorhttp.HttpReply, port: u16) {
+    let r = await client.events(Request.get(url(port, "/feed").view()));
+    match r {
+      case var Ok(es) {
+        let status, events = es.(status, events);
+        reply.answer(HttpResponse.events(events));
+      }
+      case let Err(e) {reply.answer(HttpResponse.empty(502u16));}
+    }
+  }
+
+  fn route(self, qr: HttpQueuedRequest) {
+    let request, reply = qr.(request, reply);
+    let path = String.from(request.path());
+    let p = path.view();
+    if p == "/feed" {
+      let g = newGate();
+      feeds.push(g);
+      reply.answer(HttpResponse.events(Uni(feed(g))));
+    } else if p == "/quiet" {
+      let g = newGate();
+      quiets.push(g);
+      reply.answer(HttpResponse.eventsWith(ResponseHead.make(200u16), Uni(quiet(g)), Some[Duration](Duration.fromMillis(40i64))));
+    } else if p == "/busy" {
+      reply.answer(HttpResponse.eventsWith(ResponseHead.make(200u16), Uni(busy()), Some[Duration](Duration.fromSeconds(30i64))));
+    } else if p == "/large" {
+      reply.answer(HttpResponse.eventsWith(ResponseHead.make(200u16), Uni(large()), Some[Duration](Duration.fromMillis(1i64))));
+    } else if p == "/endless" {
+      reply.answer(HttpResponse.events(Uni(endless(Leaving(left.clone(), 0u64)))));
+    } else if p == "/relay" {
+      self.relay(reply, server.port());
+    } else {
+      reply.answer(HttpResponse.bytes(404u16, String.from("not here")));
+    }
+  }
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+fn show(ev: &sse.Event) {
+  printStr("  ");
+  printStr(ev.name.view());
+  printStr("|");
+  let d = ev.data.view() as &Array[u8];
+  if d.len > 100usize {
+    printStr("<");
+    printUInt(u64.from(d.len));
+    printStr(" bytes>");
+  } else {
+    var k = 0usize;
+    while k < d.len {
+      if d[k] == '\n' {printStr("/");} else {printChar(u64.from(d[k]));}
+      k = k + 1usize;
+    }
+  }
+  printStr("|");
+  printStr(ev.id.view());
+  printStr("|");
+  printInt(ev.retry);
+  printStr("\n");
+}
+
+// How many times 'needle' is in 'hay'
+fn countIn(hay: &str, needle: &str) u64 {
+  let h = hay as &Array[u8];
+  let n = needle as &Array[u8];
+  var count = 0u64;
+  var i = 0usize;
+  while i + n.len <= h.len {
+    var same = true;
+    var j = 0usize;
+    while j < n.len {
+      if h[i + j] != n[j] {same = false; break;}
+      j = j + 1usize;
+    }
+    if same {count = count + 1u64;}
+    i = i + 1usize;
+  }
+  count
+}
+
+actor Reader {
+  client: HttpClient;
+
+  // Events of a path, shown; 'release' opens the feed's gate after the first
+  pub async fn events(self, port: u16, path: String, acceptor: Acceptor, gate: bool, done: OneshotSender[u64]) {
+    let r = await client.events(Request.get(url(port, path.view()).view()));
+    match r {
+      case var Ok(es) {
+        printStr(path.view());
+        printStr(": status ");
+        printUInt(u64.from(es.status));
+        printStr(", event stream: ");
+        printStr(yes(es.isEventStream()));
+        printStr("\n");
+        var count = 0u64;
+        var going = true;
+        while going {
+          let step = await es.events.next();
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(ev) {
+                  show(&ev);
+                  count = count + 1u64;
+                  if gate && count == 1u64 {acceptor.release();}
+                }
+                case let Err(e) {printStr("  error\n"); going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+        printStr("  events read: ");
+        printUInt(count);
+        printStr("\n");
+      }
+      case let Err(e) {printStr(path.view()); printStr(" failed\n");}
+    }
+    var d = done;
+    d.send(1u64);
+  }
+
+  // Raw chunks of a path: the heartbeats' comment lines counted, the events too
+  pub async fn raw(self, port: u16, path: String, acceptor: Acceptor, gate: bool, done: OneshotSender[u64]) {
+    let r = await client.stream(Request.get(url(port, path.view()).view()));
+    match r {
+      case var Ok(bs) {
+        var all = String();
+        var going = true;
+        var released = false;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  all.append(String.fromBytes(b.view()).view());
+                  if gate && !released && countIn(all.view(), ": ping") >= 2u64 {
+                    released = true;
+                    acceptor.releaseQuiet();
+                  }
+                }
+                case let Err(e) {printStr("  error\n"); going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+        printStr(path.view());
+        printStr(": heartbeats before the end: at least two: ");
+        printStr(yes(countIn(all.view(), ": ping") >= 2u64));
+        printStr(", any: ");
+        printStr(yes(countIn(all.view(), ": ping") > 0u64));
+        printStr(", the event arrived whole: ");
+        printStr(yes(countIn(all.view(), "data: after the quiet\n\n") == 1u64 || countIn(all.view(), "data: busy 19\n\n") == 1u64));
+        printStr("\n");
+      }
+      case let Err(e) {printStr(path.view()); printStr(" failed\n");}
+    }
+    var d = done;
+    d.send(1u64);
+  }
+
+  pub async fn leave(self, port: u16, done: OneshotSender[u64]) {
+    {
+      let r = await client.events(Request.get(url(port, "/endless").view()));
+      match r {
+        case var Ok(es) {
+          var got = 0u64;
+          while got < 2u64 {
+            let step = await es.events.next();
+            match step {
+              case var Some(item) {got = got + 1u64;}
+              case is None {got = 100u64;}
+            }
+          }
+          printStr("endless: two events read, leaving\n");
+        }
+        case let Err(e) {printStr("endless failed\n");}
+      }
+    }
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn take[T](rx: &uni Receiver[T], dflt: T) T { rx.recv() || dflt }
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var ltx: Sender[u64];
+  var lrx: Receiver[u64];
+  ltx, lrx = Channel[u64].make();
+  {
+    let acceptor = Acceptor(Server.none(), HttpClient.standard(), List[Gate](), List[Gate](), ltx.clone());
+    acceptor.open(ptx.clone());
+    let port = take[u16](&uni prx, 0u16);
+    acceptor.serve();
+    let reader = Reader(HttpClient.standard());
+    var tx: OneshotSender[u64];
+    var rx: OneshotReceiver[u64];
+
+    tx, rx = Oneshot[u64].make();
+    reader.events(port, String.from("/feed"), acceptor, true, tx);
+    rx.recv();
+
+    tx, rx = Oneshot[u64].make();
+    reader.raw(port, String.from("/quiet"), acceptor, true, tx);
+    rx.recv();
+
+    tx, rx = Oneshot[u64].make();
+    reader.raw(port, String.from("/busy"), acceptor, false, tx);
+    rx.recv();
+
+    tx, rx = Oneshot[u64].make();
+    reader.events(port, String.from("/large"), acceptor, false, tx);
+    rx.recv();
+
+    tx, rx = Oneshot[u64].make();
+    reader.events(port, String.from("/relay"), acceptor, true, tx);
+    rx.recv();
+
+    tx, rx = Oneshot[u64].make();
+    reader.leave(port, tx);
+    rx.recv();
+    match lrx.recvTimeout(Duration.fromSeconds(10i64)) {
+      case let Some(n) {printStr("endless: the producer was told its reader left: "); printStr(yes(n >= 2u64)); printStr("\n");}
+      case is None[u64] {printStr("endless: the producer was never told\n");}
+    }
+    acceptor.stop();
+  }
+  finalAll();
+  printStr("end\n");
+  0i32
+}

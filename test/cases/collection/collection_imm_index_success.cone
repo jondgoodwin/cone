@@ -1,0 +1,57 @@
+// '&imm x[i]' calls '[]' (not '&[]'), and is accepted only where the collection itself is
+// reached as 'imm' and the '[]' lends the container's own element (the loan walk's proof,
+// as for a view of a list element): a 'let', an 'imm' parameter, a '&imm' parameter, of a
+// List, an Array, and a user type whose '[]' returns its own pointed-to element. The
+// refusals are collection_imm_index_reject and collection_imm_index_lends.
+
+mod collection_imm_index_success;
+
+import stdio use *;
+import collections use *;
+import libc;
+
+struct Item { pub a: i64; }
+
+fn show(label: &str, n: i64) {
+  printStr(label);
+  printStr(" = ");
+  printInt(n);
+  printStr("\n");
+}
+
+fn read(e: &imm Item) i64 { e.a }
+
+// Owns its elements through a pointer
+struct Cur { pub ptr: *Item; pub used: usize;
+  pub fn `[]`(self: &, i: usize) &Item { (ptr + i) as &Item }
+  pub fn `&[]`(self: &mut, i: usize) &mut Item { (ptr + i) as &mut Item } }
+
+fn mkCur() Cur {
+  let c = Cur(libc.malloc(2usize * mem.sizeof[Item]()) as *Item, 2usize);
+  *c.ptr = Item(11);
+  *(c.ptr + 1usize) = Item(12);
+  c
+}
+
+fn listImm(x: &imm List[Item]) i64 { read(&imm x[1usize]) }
+fn listOwn(x: List[Item]) i64 { read(&imm x[0usize]) }
+fn curImm(x: &imm Cur) i64 { read(&imm x[1usize]) }
+fn arrImm(x: &imm Array[Item, 2]) i64 { read(&imm x[1usize]) }
+
+fn main() {
+  var l0 = List[Item]();
+  l0.push(Item(5));
+  l0.push(Item(6));
+  let l = l0;
+  show("list-let", read(&imm l[0usize]));
+  show("list-imm-param", listImm(&imm l));
+  var l1 = List[Item]();
+  l1.push(Item(7));
+  show("list-own", listOwn(l1));
+  let c = mkCur();
+  show("cur-let", read(&imm c[0usize]));
+  show("cur-imm-param", curImm(&imm c));
+  let a = [Item(21), Item(22)];
+  show("array-let", read(&imm a[0usize]));
+  show("array-imm-param", arrImm(&imm a));
+}

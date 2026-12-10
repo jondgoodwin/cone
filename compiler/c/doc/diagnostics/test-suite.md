@@ -397,6 +397,11 @@ scenario checks a C-named function against the calling convention C really
 uses, in both directions (`module_c_byvalue`). With no C compiler the scenario
 is skipped, as a `run` scenario with no linker is.
 
+A run with a skip for want of a linker exits non-zero, naming the reason and the
+count on its last line. On a machine with no linker on purpose, `--allow-no-link`
+exits 0. On Windows the probe (`link.exe /?`) has 120 s and is tried again after a
+timeout. `test/run.py --selftest` checks the retry and the exit status.
+
 A scenario whose `options` name a `--triple` is skipped where this `conec`'s LLVM
 was built without that triple's back end: `conec` reports error 1002, "No
 available targets are compatible with triple", and the run is noted as such

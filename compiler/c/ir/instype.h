@@ -75,6 +75,7 @@ extern FnDclNode *iNsTypeAmbiguous[2];
 // The number type, other than bool, that some method candidate declares for the
 // parameter after 'self' numbered 'argi', or NULL when none does
 INode *iNsTypeNumberParm(INode *binding, uint32_t argi);
+INode *iNsTypeBorrowParm(INode *binding, uint32_t parmi, INode *argtype);
 
 // Find the one pointer/reference method candidate that accepts the passed arguments.
 // Every candidate is tested without altering the call, and pointer/reference
