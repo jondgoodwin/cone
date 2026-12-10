@@ -98,6 +98,11 @@ only on one that is live, so two calls in a row (the entry's and a program's own
 run the modules once. Init runs once per process: an init on a finished program
 panics (`PanicInitAgain`, conestd's `cone_panicInitAgain`). A final with no init in the
 object runs always.
+Where the program has a module named `actors` that declares a `programReturned`, `cone.finalAll` calls it first of
+all, after the compare-exchange and before the first module's final (`genlStitch`, its own lookup in
+`pgm->initorder`, not `actorRuntimeNames`: those seams are bound only where a module declares an actor or awaits). It is
+a seam only the compiler calls: the runtime counts an await that dies unanswered from its first quiet after it
+(`Stats.awaitsPending`, so aio's program-end line counts what actorhttp's final abandons).
 **The entry** is the C `main`, `define i32 @main(i32 %argc, ptr %argv)`: it calls
 `cone.initAll`, the program's own `main`, then `cone.finalAll`, and returns the
 `main`'s result (an integer cast to i32; anything else is 0). The program's own
