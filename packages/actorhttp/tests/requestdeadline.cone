@@ -1,0 +1,441 @@
+// A route's request deadline ('requestWithin', row 1091): 503 when the response head has not gone in time, the
+// request's group cancelled, a late answer dropped and counted, never a second status. Server deadline 1 s.
+//   /never   waits for its group to be cancelled, then answers "late" 300 ms later (its answer is dropped)
+//   /own     answers "own" after 600 ms: a later request on the same HTTP/1.1 connection, whose own answer must be
+//            the one it gets (the late answer of /never finds the stream slot reused: MUT_ANSWER_BY_SLOT)
+//   /fast    answers "fast"; /ontime answers after 500 ms; /after answers after 1.5 s without looking at its group
+//   /back    a stand-in for a back end: parks in a 30 s sleep, which must wake Cancelled
+//   /put     a body that never arrives in full (Content-Length 1000000, 10 bytes sent): 503, the connection closes
+//   /q       the queue route: its request is taken by an actor that answers after 1.5 s (a 503 went first)
+//   /stream  a streamed response that ends before the deadline
+// Then HTTP/2: 100 streams, half of them /n (never answers: 503, late answer dropped), half /o (answers "own<i>").
+// A server whose routes have no deadline arms no timer. Every wait of the client's is far past the limits.
+mod requestdeadline;
+
+import stdio use *;
+import libc;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf;
+import http use *;
+import httpclient use Response;
+import tls;
+import actors;
+import thread;
+import aio use IoLimits;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use PieceItem;
+
+let cancels: Atomic[u64];      // handlers that saw their request's group cancelled
+let backWoken: Atomic[u64];    // the stand-in back end's parked await woken with an error
+
+fn @initpure init() {
+  cancels = Atomic[u64].of(0u64);
+  backWoken = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn say(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+fn starts(s: &str, part: &str) bool {
+  let a = s as &Array[u8];
+  let b = part as &Array[u8];
+  if b.len > a.len {return false;}
+  (&a[0usize ..< b.len] as &str) == part
+}
+
+fn count(s: &str, part: &str) usize {
+  let a = s as &Array[u8];
+  let b = part as &Array[u8];
+  var n = 0usize;
+  if b.len > a.len {return n;}
+  var i = 0usize;
+  while i + b.len <= a.len {
+    if (&a[i ..< i + b.len] as &str) == part {n = n + 1usize;}
+    i = i + 1usize;
+  }
+  n
+}
+
+fn has(s: &str, part: &str) bool {count(s, part) > 0usize}
+
+async fn twoPieces() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("first"));
+  let s = await aio.sleep(Duration.fromMillis(300i64));
+  yield Ok[IoBuf, AnyError](piece("second"));
+}
+
+actor Handler is HttpHandler {
+  n: u64;
+
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if starts(path.view(), "/never") || starts(path.view(), "/n") {
+      var k = 0u32;
+      while k < 1000u32 && !req.group.isCancelled() {
+        let s = await aio.sleep(Duration.fromMillis(20i64));
+        k = k + 1u32;
+      }
+      if req.group.isCancelled() {cancels.add(1u64);}
+      // the answer of a request that is gone: at once for HTTP/2 (the stream is over), 300 ms on for HTTP/1.1
+      if starts(path.view(), "/never") {let w = await aio.sleep(Duration.fromMillis(300i64));}
+      return HttpResponse.bytes(200u16, String.from("late"));
+    }
+    if starts(path.view(), "/own") {
+      let s = await aio.sleep(Duration.fromMillis(600i64));
+      return HttpResponse.bytes(200u16, String.from("own"));
+    }
+    if starts(path.view(), "/o/") {
+      let s = await aio.sleep(Duration.fromMillis(100i64));
+      var t = String.from("own");
+      t.append(path.view());
+      return HttpResponse.bytes(200u16, t);
+    }
+    if starts(path.view(), "/ontime") {
+      let s = await aio.sleep(Duration.fromMillis(500i64));
+      return HttpResponse.bytes(200u16, String.from("ontime"));
+    }
+    if starts(path.view(), "/after") {
+      let s = await aio.sleep(Duration.fromMillis(1500i64));
+      return HttpResponse.bytes(200u16, String.from("after"));
+    }
+    if starts(path.view(), "/back") {
+      let t0 = Instant.now();
+      let s = await aio.sleepIn(Duration.fromSeconds(30i64), IoLimits.within(req.group));
+      match s {
+        case let Err(e) {if Instant.now() - t0 < Duration.fromSeconds(15i64) {backWoken.add(1u64);}}
+        else {}
+      }
+      return HttpResponse.bytes(200u16, String.from("back"));
+    }
+    if starts(path.view(), "/put") {
+      let all = await req.body.all(100000000usize);
+      return HttpResponse.bytes(200u16, String.from("put"));
+    }
+    if starts(path.view(), "/stream") {return HttpResponse.stream(ResponseHead.make(200u16), Uni(twoPieces()));}
+    HttpResponse.bytes(200u16, String.from("fast"))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Taker {
+  server: Server;
+
+  pub fn init(self: &new, s: Server) {*self = Self(server: s);}
+
+  // Takes one request from the queue and answers it after 1.5 s: the deadline has passed by then
+  pub async fn take(self, var done: OneshotSender[u64]) {
+    let r = await server.next();
+    match r {
+      case var Ok(q) {
+        let s = await aio.sleep(Duration.fromMillis(1500i64));
+        let request, reply = q.(request, reply);
+        reply.answer(HttpResponse.bytes(200u16, String.from("queued")));
+        done.send(1u64);
+      }
+      case let Err(e) {done.send(0u64);}
+    }
+  }
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn late(self, var out: Sender[u64]) {
+    let n = await server.lateAnswers();
+    out.send(n);
+  }
+
+  pub async fn takeOne(self, var done: OneshotSender[u64]) {
+    let t = Taker(server.clone());
+    t.take(done);
+  }
+
+  pub async fn stop(self) {server.close();}
+
+  pub async fn waitClosed(self, var done: OneshotSender[u64]) {
+    let closed = await server.closed();
+    done.send(if closed {1u64} else {0u64});
+  }
+}
+
+fn lateCount(a: Acceptor) u64 {
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  a.late(tx.clone());
+  rx.recv() || 999u64
+}
+
+// Sends 'text' (and 'extra' body bytes after it, then 'next'), and reads until the connection ends, or until what it
+// has read holds 'until'. 'out' gets what it read, with "[closed]" added if the connection ended
+actor Raw {
+  pub async fn run(self, port: u16, text: String, extra: usize, next: String, until: String, var out: Sender[String]) {
+    var got = String();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {
+        var b = IoBuf(text.len());
+        b.append(text.view() as &Array[u8]);
+        let w = await s.write(b);
+        var left = extra;
+        var sending = true;
+        while left > 0usize && sending {
+          let k = if left > 16384usize {16384usize} else {left};
+          var chunk = IoBuf(k);
+          var j = 0usize;
+          while j < k {chunk.append("a"); j = j + 1usize;}
+          match await s.write(chunk) {
+            case let Ok(x) {}
+            case let Err(e) {sending = false;}
+          }
+          left = left - k;
+        }
+        if next.len() > 0usize {
+          var c = IoBuf(next.len());
+          c.append(next.view() as &Array[u8]);
+          let w2 = await s.write(c);
+        }
+        let deadline = Instant.now() + Duration.fromSeconds(20i64);
+        var going = true;
+        while going {
+          match await s.readIn(IoBuf(4096usize), IoLimits.until(deadline)) {
+            case let Ok(x) {
+              if x.len() == 0usize {going = false; got.append("[closed]");}
+              else {
+                got.appendBytes(x.view());
+                if until.len() > 0usize && has(got.view(), until.view()) {going = false;}
+              }
+            }
+            case let Err(e) {
+              going = false;
+              got.append(if Instant.now() < deadline {"[closed]"} else {"[timed out]"});
+            }
+          }
+        }
+      }
+      case let Err(e) {got.append("[no connect]");}
+    }
+    out.send(got);
+  }
+}
+
+fn exchange(port: u16, text: &str, extra: usize, next: &str, until: &str) String {
+  var tx: Sender[String];
+  var rx: Receiver[String];
+  tx, rx = Channel[String].make();
+  let raw = Raw();
+  raw.run(port, String.from(text), extra, String.from(next), String.from(until), tx.clone());
+  rx.recv() || String()
+}
+
+fn get(path: &str) String {
+  var s = String.from("GET ");
+  s.append(path);
+  s.append(" HTTP/1.1\r\nHost: h\r\n\r\n");
+  s
+}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn trusting() HttpClient {
+  var cfg = httpclient.Config.make();
+  var ca = String();
+  let file = certs("ca.pem");
+  match fs.readFile(&file) {
+    case var Ok(r) {ca <-> r;}
+    case let Err(e) {}
+  }
+  cfg.tlsConfig.verify = tls.Verifier.roots(ca.view());
+  cfg.tlsConfig.offline = true;
+  HttpClient.make(cfg, actorhttp.defaultMaxBody)
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("https://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+// One HTTP/2 request; sends "<status> <body>" (or "failed")
+actor Fetcher {
+  pub async fn one(self, client: HttpClient, u: String, var out: Sender[String]) {
+    let r = await client.get(u.view());
+    var s = String();
+    match &r {
+      case let &Ok(ok) {s.appendUInt(u64.from(ok.status)); s.append(" "); s.append(ok.body.view());}
+      case let &Err(e) {s.append("failed");}
+    }
+    out.send(s);
+  }
+}
+
+fn config(within: bool) ServerConfig {
+  let router = HttpRoutes.make().queue("", "/q").respond("", "/", &makeHandler).unlimitedBody();
+  let c = ServerConfig.make().routes(router);
+  if within {c.requestWithin(Duration.fromSeconds(1i64))} else {c}
+}
+
+fn stop(a: Acceptor) {
+  a.stop();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  a.waitClosed(tx);
+  _ = rx.recv();
+}
+
+fn open(a: Acceptor, cfg: ServerConfig) u16 {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  a.open(cfg, ptx.clone());
+  prx.recv() || 0u16
+}
+
+fn main() i32 {
+  initAll();
+
+  // a route without a deadline: no timer armed
+  {
+    let a = Acceptor(Server.none());
+    let port = open(a, config(false));
+    let armed0 = actorhttp.deadlinesArmed();
+    let r = exchange(port, get("/fast").view(), 0usize, "", "fast");
+    say("no deadline: answered", has(r.view(), "HTTP/1.1 200"));
+    say("no deadline: no timer armed", actorhttp.deadlinesArmed() == armed0);
+    stop(a);
+  }
+
+  let acceptor = Acceptor(Server.none());
+  let port = open(acceptor, config(true));
+  let armed1 = actorhttp.deadlinesArmed();
+
+  // never answers: 503, the connection kept (no body to read); the next request on it gets its own answer, and the
+  // late answer of the first, which comes while the second is handed, goes nowhere
+  let t0 = Instant.now();
+  let never = exchange(port, get("/never").view(), 0usize, get("/own").view(), "own");
+  let took = Instant.now() - t0;
+  say("never: 503", starts(never.view(), "HTTP/1.1 503"));
+  say("never: the short text", has(never.view(), "the request took too long"));
+  say("never: connection kept, the next answered its own", has(never.view(), "HTTP/1.1 200") && has(never.view(), "own") && !has(never.view(), "late"));
+  say("never: two statuses only", count(never.view(), "HTTP/1.1 ") == 2usize);
+  say("never: at the deadline", took > Duration.fromMillis(900i64));
+  say("deadlines armed", actorhttp.deadlinesArmed() > armed1);
+
+  let ontime = exchange(port, get("/ontime").view(), 0usize, "", "ontime");
+  say("answers before the deadline: its own answer", has(ontime.view(), "HTTP/1.1 200") && has(ontime.view(), "ontime"));
+
+  // answers after the deadline without looking at its group: 503, then nothing more on the connection
+  let after = exchange(port, get("/after").view(), 0usize, get("/fast").view(), "fast");
+  say("answers after: 503 then the next request", starts(after.view(), "HTTP/1.1 503") && has(after.view(), "fast") && !has(after.view(), "after"));
+  say("answers after: no second status", count(after.view(), "HTTP/1.1 ") == 2usize);
+
+  let back = exchange(port, get("/back").view(), 0usize, "", "took too long");
+  say("back end: 503", starts(back.view(), "HTTP/1.1 503"));
+
+  // a body that has not arrived: 503, and the connection closes
+  let put = exchange(port, "POST /put HTTP/1.1\r\nHost: h\r\nContent-Length: 1000000\r\n\r\n", 10usize, "", "");
+  say("mid-upload: 503 and closed", starts(put.view(), "HTTP/1.1 503") && has(put.view(), "[closed]"));
+
+  // a streamed response that ends before the deadline is not touched
+  let st = exchange(port, get("/stream").view(), 0usize, "", "\r\n0\r\n");
+  say("streamed: whole", has(st.view(), "first") && has(st.view(), "second") && has(st.view(), "\r\n0\r\n"));
+
+  // the queue route: no actor takes the request before the deadline
+  let q1 = exchange(port, get("/q").view(), 0usize, "", "took too long");
+  say("queue: waits past the deadline, 503", starts(q1.view(), "HTTP/1.1 503"));
+  // ...and one taken, answered after the deadline: 503, and its reply sends nothing
+  var dtx: OneshotSender[u64];
+  var drx: OneshotReceiver[u64];
+  dtx, drx = Oneshot[u64].make();
+  acceptor.takeOne(dtx);
+  let q2 = exchange(port, get("/q").view(), 0usize, get("/fast").view(), "fast");
+  say("queue: taken, answered late: 503 then the next", starts(q2.view(), "HTTP/1.1 503") && has(q2.view(), "fast") && !has(q2.view(), "queued"));
+  say("queue: the reply was sent", (drx.recv() || 0u64) == 1u64);
+
+  // settle: every late answer has come
+  let hold = exchange(port, get("/own").view(), 0usize, "", "own");
+  say("late answers counted", lateCount(acceptor) >= 4u64);
+  say("handlers saw their group cancelled", cancels.load() >= 1u64);
+  say("the back end's await woke with an error", backWoken.load() == 1u64);
+  stop(acceptor);
+
+  // HTTP/2: 100 streams on one connection, half of them never answer
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let second = Acceptor(Server.none());
+  let port2 = open(second, config(true).secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2());
+  let client = trusting();
+  var rtx: Sender[String];
+  var rrx: Receiver[String];
+  rtx, rrx = Channel[String].make();
+  var wave = 0u32;
+  var good = 0u32;
+  var five = 0u32;
+  var wrong = 0u32;
+  while wave < 2u32 {
+    var i = 0u32;
+    while i < 100u32 {
+      var p = String.from(if i % 2u32 == 0u32 {"/n/"} else {"/o/"});
+      p.appendUInt(u64.from(wave * 100u32 + i));
+      let f = Fetcher();
+      f.one(client.clone(), url(port2, p.view()), rtx.clone());
+      i = i + 1u32;
+    }
+    i = 0u32;
+    while i < 100u32 {
+      let s = rrx.recv() || String();
+      if starts(s.view(), "503 ") {five = five + 1u32;}
+      else if starts(s.view(), "200 own/o/") {good = good + 1u32;}
+      else {wrong = wrong + 1u32; if wrong < 3u32 {printStr("  wrong: "); printStr(s.view()); printStr("\n");}}
+      i = i + 1u32;
+    }
+    wave = wave + 1u32;
+  }
+  printStr("  five "); printUInt(u64.from(five)); printStr(" good "); printUInt(u64.from(good)); printStr("\n");
+  say("h2: 100 streams, half timed out",five == 100u32 && good == 100u32 && wrong == 0u32);
+  var tries = 0u32;
+  var lates = lateCount(second);
+  while lates < 100u64 && tries < 100u32 {
+    thread.sleep(Duration.fromMillis(50i64));
+    lates = lateCount(second);
+    tries = tries + 1u32;
+  }
+  say("h2: late answers dropped and counted", lates >= 100u64);
+  stop(second);
+  finalAll();
+  0
+}
