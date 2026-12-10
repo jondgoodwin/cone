@@ -653,6 +653,34 @@ pub struct CancelGroup {
     st.lock.unlock();
   }
 
+  // THE RUNTIME'S, not for programs (as 'watchHere'; for aio's socket waits).
+  // 'watchHere' in this group and in each ancestor up to a shield: every call
+  // adds an entry at each level, with no walk of what is there and no look for
+  // the same 'w', so it costs the same however many entries a group has. The
+  // caller registers as seldom as it can and gives 'w' an 'isGone' that says
+  // true once it is not needed, which the sweep drops. The caller reads
+  // 'isCancelled' after this, as after 'watch'
+  pub fn watchHereUp[W: Wakeup + Sendable](self: &, w: &W) {
+    self.watchHere(w);
+    if !s.shield {
+      match s.parent {
+        case let Some(p) {p.watchHereUp(w);}
+        else {}
+      }
+    }
+  }
+
+  // TEST-ONLY, not for programs: how many entries this group's registry holds,
+  // its ancestors' not counted
+  pub fn testEntries(self: &) usize {
+    let st = s.lists();
+    st.lock.lock();
+    var n = 0usize;
+    if st.reg as usize != 0usize {n = s.registry().loops.len();}
+    st.lock.unlock();
+    n
+  }
+
   // THE RUNTIME'S, not for programs (as 'watchHere'). Tell worker 'worker'
   // (its index; 'w' is the Wakeup that stands for that worker) when this group
   // or an ancestor up to a shield is cancelled: the 'watch' of a worker, with

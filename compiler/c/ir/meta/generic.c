@@ -15,6 +15,9 @@ static int genericAdoptMode();
 
 // Hook every parameter, then resolve what follows each: a bound may name a
 // parameter declared after it, '[S Stack[T], T]'
+static void genericAssocBoundAdd(INode *subject, INode *typ);
+static uint32_t genericPositionalCount(FnCallNode *call);
+
 void genericParmsNameRes(NameResState *pstate, Nodes *parms) {
     INode **nodesp;
     uint32_t cnt;
@@ -28,8 +31,12 @@ void genericParmsNameRes(NameResState *pstate, Nodes *parms) {
             continue;
         INode **annotp;
         uint32_t annotcnt;
-        for (nodesFor(parm->annot, annotcnt, annotp))
+        for (nodesFor(parm->annot, annotcnt, annotp)) {
             inodeNameRes(pstate, annotp);
+            // Noted at once, so a later bound may name it, 'A.Item'
+            genericAssocBareUse(annotp);
+            genericAssocBoundAdd((INode*)parm, *annotp);
+        }
     }
 }
 
@@ -886,18 +893,81 @@ static StructNode *genericNamedBareGenericTrait(INode *node) {
     return (StructNode*)dcl;
 }
 
+static GenVarDclNode *genericAssocNamed(StructNode *trait, Name *name);
+int genericIsAssocParm(INode *parm);
+
+// How many of a trait use's arguments are positional: its associated types'
+// equalities come after them
+static uint32_t genericPositionalCount(FnCallNode *call) {
+    uint32_t n = 0;
+    while (call->args && n < call->args->used && !namedValIsAssocEq(nodesGet(call->args, n)))
+        ++n;
+    return n;
+}
+
+// Report a constraint's equality on a trait that has no associated types.
+// Answers whether it was one.
+static int genericRefusePlainEq(INode *node) {
+    if (node->tag != FnCallTag)
+        return 0;
+    FnCallNode *call = (FnCallNode*)node;
+    uint32_t first = genericPositionalCount(call);
+    if (call->args == NULL || first == call->args->used || !isNameUseNode(call->objfn))
+        return 0;
+    INode *dcl = nameUseGetDcl((NameUseNode*)call->objfn);
+    if (dcl == NULL || dcl->tag != StructTag || !(dcl->flags & TraitType) || ((StructNode*)dcl)->genericinfo)
+        return 0;
+    NamedValNode *eq = (NamedValNode*)nodesGet(call->args, first);
+    errorMsgNode((INode*)eq, ErrorAssocName, "%s has no associated type %s: it declares none.",
+        &((StructNode*)dcl)->namesym->namestr, &((NameUseNode*)eq->name)->namesym->namestr);
+    return 1;
+}
+
+// Vet the equalities of a generic trait's use: each names a different one of the
+// trait's associated types. Reported, 0, if not.
+static int genericAssocEqVet(StructNode *trait, FnCallNode *call) {
+    uint32_t used = call->args ? call->args->used : 0;
+    for (uint32_t i = genericPositionalCount(call); i < used; ++i) {
+        NamedValNode *eq = (NamedValNode*)nodesGet(call->args, i);
+        Name *name = ((NameUseNode*)eq->name)->namesym;
+        if (genericAssocNamed(trait, name) == NULL) {
+            char declared[300] = "";
+            INode **nodesp;
+            uint32_t cnt;
+            for (nodesFor(trait->genericinfo->parms, cnt, nodesp)) {
+                if (!genericIsAssocParm(*nodesp))
+                    continue;
+                size_t len = strlen(declared);
+                snprintf(declared + len, sizeof(declared) - len, "%s%s", len ? ", " : "",
+                    &((GenVarDclNode*)*nodesp)->namesym->namestr);
+            }
+            errorMsgNode((INode*)eq, ErrorAssocName, "%s has no associated type %s: it declares %s.",
+                &trait->namesym->namestr, &name->namestr, declared[0] ? declared : "none");
+            return 0;
+        }
+        for (uint32_t j = genericPositionalCount(call); j < i; ++j) {
+            if (((NameUseNode*)((NamedValNode*)nodesGet(call->args, j))->name)->namesym == name) {
+                errorMsgNode((INode*)eq, ErrorAssocName, "%s's associated type %s is fixed twice in this constraint.",
+                    &trait->namesym->namestr, &name->namestr);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 // Vet the instance of a generic trait a constraint names, 'Stack[T]': it is
-// given as many arguments as the trait has parameters. Reported, 0, if not.
+// given as many positional arguments as the trait has parameters, then any
+// equalities on its associated types. Reported, 0, if not.
 static int genericTraitInstanceVet(INode *node) {
     StructNode *trait = genericNamedGenericTrait(node);
     FnCallNode *call = (FnCallNode*)node;
-    uint32_t given = call->args ? call->args->used : 0;
+    uint32_t given = genericPositionalCount(call);
     uint32_t wanted = genericWrittenCount(trait->genericinfo);
-    // An associated type given as an argument would fix it in the constraint,
-    // which only the type meeting the trait says
+    // An associated type given by position is not taken: it is fixed by name
     if (given != wanted && genericHasAssoc(trait->genericinfo) && given == trait->genericinfo->parms->used) {
         errorMsgNode(node, ErrorArgCount,
-            "%s takes %u type argument%s, and this constraint gives %u: its associated types are said by the type that meets it, not by a constraint. (Fixing one in a constraint, as Rust's 'Item = u8', is not built.)",
+            "%s takes %u type argument%s, and this constraint gives %u: an associated type is not given by position. (To require one, write 'Name = Type' after the others.)",
             &trait->namesym->namestr, wanted, wanted == 1 ? "" : "s", given);
         return 0;
     }
@@ -907,7 +977,7 @@ static int genericTraitInstanceVet(INode *node) {
             &trait->namesym->namestr, wanted, wanted == 1 ? "" : "s", given);
         return 0;
     }
-    return 1;
+    return genericAssocEqVet(trait, call);
 }
 
 // The one candidate of this name, in the type that has it, taking as many
@@ -1028,7 +1098,7 @@ static void genericInferFromBoundsDepth(Nodes *genparms, Nodes *where, FnCallNod
         FnCallNode *boundcall = (FnCallNode*)clause->typ;
         Nodes *tparms = trait->genericinfo->parms;
         uint32_t nwritten = genericWrittenCount(trait->genericinfo);
-        uint32_t given = boundcall->args ? boundcall->args->used : 0;
+        uint32_t given = genericPositionalCount(boundcall);
         if (sdcl->tag != StructTag || tparms == NULL || given != nwritten)
             continue;
         // What each of the trait's own parameters is, as the argument's methods say:
@@ -1049,6 +1119,21 @@ static void genericInferFromBoundsDepth(Nodes *genparms, Nodes *where, FnCallNod
                 if (isTypeNode(found))
                     found = lifeBrandsToUse(found, sarg);
                 genericInferType(inferredgencall, genparms, nodesGet(boundcall->args, j), found);
+            }
+        }
+        // 'Piece = T' says T is what the argument's associated type is
+        for (uint32_t i = given; boundcall->args && i < boundcall->args->used; ++i) {
+            NamedValNode *eq = (NamedValNode*)nodesGet(boundcall->args, i);
+            GenVarDclNode *assoc = genericAssocNamed(trait, ((NameUseNode*)eq->name)->namesym);
+            if (assoc == NULL || genericAssocPathIs(eq->val))
+                continue;
+            for (uint32_t j = 0; j < tparms->used; ++j) {
+                INode *found = nodesGet(traitcall->args, j);
+                if (nodesGet(tparms, j) != (INode*)assoc || found == NULL)
+                    continue;
+                if (isTypeNode(found))
+                    found = lifeBrandsToUse(found, sarg);
+                genericInferType(inferredgencall, genparms, eq->val, found);
             }
         }
     }
@@ -1292,13 +1377,13 @@ static INode **genericAssocBoundTrait = NULL;
 static uint32_t genericAssocBoundCnt = 0;
 static uint32_t genericAssocBoundCap = 0;
 
-static void genericAssocBoundNote(INode *cond) {
-    if (cond->tag != IsTag)
+static void genericAssocBoundAdd(INode *subject, INode *typ) {
+    if (genericAssocTraitOf(typ) == NULL)
         return;
-    CastNode *clause = (CastNode*)cond;
-    if (!isNameUseNode(clause->exp) || ((NameUseNode*)clause->exp)->dclnode == NULL
-        || ((NameUseNode*)clause->exp)->dclnode->tag != GenVarDclTag || genericAssocTraitOf(clause->typ) == NULL)
-        return;
+    for (uint32_t i = 0; i < genericAssocBoundCnt; ++i) {
+        if (genericAssocBoundSubj[i] == subject && genericAssocBoundTrait[i] == typ)
+            return;
+    }
     if (genericAssocBoundCnt == genericAssocBoundCap) {
         uint32_t cap = genericAssocBoundCap ? genericAssocBoundCap * 2 : 16;
         INode **subj = memAllocBlk(cap * sizeof(INode*));
@@ -1311,8 +1396,23 @@ static void genericAssocBoundNote(INode *cond) {
         genericAssocBoundTrait = trait;
         genericAssocBoundCap = cap;
     }
-    genericAssocBoundSubj[genericAssocBoundCnt] = ((NameUseNode*)clause->exp)->dclnode;
-    genericAssocBoundTrait[genericAssocBoundCnt++] = clause->typ;
+    genericAssocBoundSubj[genericAssocBoundCnt] = subject;
+    genericAssocBoundTrait[genericAssocBoundCnt++] = typ;
+}
+
+static void genericAssocBoundNote(INode *cond) {
+    if (cond->tag == AndLogicTag) {
+        genericAssocBoundNote(((LogicNode*)cond)->lexp);
+        genericAssocBoundNote(((LogicNode*)cond)->rexp);
+        return;
+    }
+    if (cond->tag != IsTag)
+        return;
+    CastNode *clause = (CastNode*)cond;
+    if (!isNameUseNode(clause->exp) || ((NameUseNode*)clause->exp)->dclnode == NULL
+        || ((NameUseNode*)clause->exp)->dclnode->tag != GenVarDclTag)
+        return;
+    genericAssocBoundAdd(((NameUseNode*)clause->exp)->dclnode, clause->typ);
 }
 
 // The associated type of this name a trait declares, or NULL
@@ -1386,6 +1486,14 @@ int genericAssocPathNameRes(NameResState *pstate, FnCallNode **nodep) {
     INode *traitcopy = cloneNode(&cstate, bound);
     clonePopState();
     cloneDclPop(dclpos);
+    // The path's trait is its positional arguments only
+    if (traitcopy->tag == FnCallTag && ((FnCallNode*)traitcopy)->args) {
+        FnCallNode *traituse = (FnCallNode*)traitcopy;
+        Nodes *positional = newNodes(traituse->args->used + 1);
+        for (uint32_t i = 0; i < genericPositionalCount(traituse); ++i)
+            nodesAdd(&positional, nodesGet(traituse->args, i));
+        traituse->args = positional;
+    }
     FnCallNode *path = newFnCallNode(traitcopy, 1);
     inodeLexCopy((INode*)path, (INode*)node);
     path->methfld = node->methfld;
@@ -1485,8 +1593,8 @@ int genericAssocCompleteIs(TypeCheckState *pstate, INode *entry, StructNode *typ
         return 1;
     FnCallNode *call = (FnCallNode*)entry;
     uint32_t given = call->args ? call->args->used : 0;
-    if (given != genericWrittenCount(trait->genericinfo))
-        return 1;   // the arity is refused where the instance is asked for
+    if (given != genericWrittenCount(trait->genericinfo) || genericPositionalCount(call) != given)
+        return 1;   // the arity, or an equality, is refused where the instance is asked for
     if (!genericAssocCheckArgs(pstate, call))
         return 1;   // reported
     if (genericAssocComplete(call, (INode*)type))
@@ -1607,6 +1715,9 @@ static int genericConditionNameRes(NameResState *pstate, INode *cond, Nodes *own
         return genericConditionNameRes(pstate, ((LogicNode*)cond)->lexp, ownparms);
     if (cond->tag == OrLogicTag || cond->tag == AndLogicTag) {
         int lok = genericConditionNameRes(pstate, ((LogicNode*)cond)->lexp, ownparms);
+        // What the left of a '&&' bounds, the right may name through it
+        if (lok && cond->tag == AndLogicTag && ownparms == NULL && !genericInHashCond)
+            genericAssocBoundNote(((LogicNode*)cond)->lexp);
         int rok = genericConditionNameRes(pstate, ((LogicNode*)cond)->rexp, ownparms);
         return lok && rok;
     }
@@ -1651,6 +1762,8 @@ static int genericConditionNameRes(NameResState *pstate, INode *cond, Nodes *own
             ok = 0;
         }
     }
+    else if (genericRefusePlainEq(clause->typ))
+        ok = 0;
     // A generic trait's instance, 'Stack[T]': made at each instance's arguments,
     // in a 'where' clause and in a condition on an 'is' entry alike
     else if (genericNamedGenericTrait(clause->typ)) {
@@ -1728,6 +1841,9 @@ void genericConstraintsNameRes(NameResState *pstate, Nodes *parms, Nodes **where
                 if ((*annotp)->tag == FnSigTag) {
                     // A signature bound, decided by evaluation (genericSigMeets)
                 }
+                else if (genericRefusePlainEq(*annotp)) {
+                    continue;
+                }
                 else if (genericNamedGenericTrait(*annotp)) {
                     if (!genericTraitInstanceVet(*annotp))
                         continue;
@@ -1760,8 +1876,11 @@ void genericConstraintsNameRes(NameResState *pstate, Nodes *parms, Nodes **where
     // refused, dropped whole: a '||' missing one side would say something else
     if (*wherep) {
         for (nodesFor(*wherep, cnt, nodesp)) {
-            if (genericConditionNameRes(pstate, *nodesp, NULL))
+            if (genericConditionNameRes(pstate, *nodesp, NULL)) {
                 genericAddCondition(&clauses, *nodesp);
+                // Noted at once, so a later clause may name it, 'A.Item'
+                genericAssocBoundNote(*nodesp);
+            }
         }
     }
     *wherep = clauses;
@@ -2179,18 +2298,83 @@ static INode *genericClauseCloneFor(CastNode *clause, Nodes *parms, Nodes *args,
     int svunasked = genericLayoutUnasked;
     genericLayoutUnasked = 0;
     StructNode *assoctrait = genericAssocTraitOf(copy);
+    // The equalities on associated types come off the trait's use, to be
+    // compared with what the subject says they are
+    Nodes *eqs = NULL;
+    Nodes *written = NULL;
+    if (assoctrait && ((FnCallNode*)copy)->args
+            && genericPositionalCount((FnCallNode*)copy) < ((FnCallNode*)copy)->args->used) {
+        FnCallNode *call = (FnCallNode*)copy;
+        uint32_t npos = genericPositionalCount(call);
+        written = newNodes(call->args->used);
+        eqs = newNodes(call->args->used - npos);
+        for (uint32_t i = 0; i < call->args->used; ++i)
+            nodesAdd(i < npos ? &written : &eqs, nodesGet(call->args, i));
+        call->args = written;
+        // Only a subject says what an associated type is
+        if (subject == NULL) {
+            genericLayoutUnasked = svunasked;
+            return NULL;
+        }
+    }
     if (assoctrait && subject && (((FnCallNode*)copy)->args ? ((FnCallNode*)copy)->args->used : 0)
             == genericWrittenCount(assoctrait->genericinfo)) {
         if (!genericAssocCheckArgs(tstate, (FnCallNode*)copy)) {
             genericLayoutUnasked = svunasked;
             return NULL;
         }
+        // What each equality requires, checked first: a path, 'A.Item', is
+        // resolved to a type by it
+        INode **eqp;
+        uint32_t eqcnt;
+        if (eqs) {
+            for (nodesFor(eqs, eqcnt, eqp)) {
+                if (itypeTypeCheck(tstate, &((NamedValNode*)*eqp)->val) == 0) {
+                    genericLayoutUnasked = svunasked;
+                    return NULL;
+                }
+            }
+        }
+        written = ((FnCallNode*)copy)->args;
         if (!genericAssocComplete((FnCallNode*)copy, subject)) {
             genericLayoutUnasked = svunasked;
             genericAssocUnfitUse = copy;
             if (unfit)
                 *unfit = 1;
             return NULL;
+        }
+        if (eqs) {
+            for (nodesFor(eqs, eqcnt, eqp)) {
+                NamedValNode *eq = (NamedValNode*)*eqp;
+                GenVarDclNode *assoc = genericAssocNamed(assoctrait, ((NameUseNode*)eq->name)->namesym);
+                uint32_t idx = 0;
+                while (nodesGet(assoctrait->genericinfo->parms, idx) != (INode*)assoc)
+                    ++idx;
+                INode *said = nodesGet(((FnCallNode*)copy)->args, idx);
+                if (itypeIsSame(said, eq->val))
+                    continue;
+                char subjname[256] = "";
+                genericTypeNameCat(subjname, sizeof(subjname), subject, 0);
+                char saidname[200] = "";
+                genericTypeNameCat(saidname, sizeof(saidname), said, 0);
+                char wantname[200] = "";
+                genericTypeNameCat(wantname, sizeof(wantname), eq->val, 0);
+                snprintf(genericAssocWhy, sizeof(genericAssocWhy), " %s's %s is %s, and the constraint requires %s = %s.",
+                    subjname, &assoc->namesym->namestr, saidname, &assoc->namesym->namestr, wantname);
+                // The use as written, for the refusal to name
+                FnCallNode *shown = newFnCallNode(((FnCallNode*)copy)->objfn, written->used + eqs->used);
+                inodeLexCopy((INode*)shown, copy);
+                for (uint32_t i = 0; i < written->used; ++i)
+                    nodesAdd(&shown->args, nodesGet(written, i));
+                for (uint32_t i = 0; i < eqs->used; ++i)
+                    nodesAdd(&shown->args, nodesGet(eqs, i));
+                genericAssocUnfitUse = (INode*)shown;
+                genericAssocCompleted = NULL;
+                genericLayoutUnasked = svunasked;
+                if (unfit)
+                    *unfit = 1;
+                return NULL;
+            }
         }
     }
     inodeTypeCheckAny(tstate, &copy);
@@ -2674,6 +2858,20 @@ static void genericTemplateNameCat(char *buf, size_t size, INode *node, int dept
     if (isNameUseNode(node) && ((NameUseNode*)node)->dclnode
         && ((NameUseNode*)node)->dclnode->tag == GenVarDclTag) {
         snprintf(buf + used, size - used, "%s", &((NameUseNode*)node)->namesym->namestr);
+        return;
+    }
+    if (namedValIsAssocEq(node)) {
+        NamedValNode *eq = (NamedValNode*)node;
+        snprintf(buf + used, size - used, "%s = ", &((NameUseNode*)eq->name)->namesym->namestr);
+        genericTemplateNameCat(buf, size, eq->val, depth);
+        return;
+    }
+    // A parameter's associated type, 'C.Cursor'
+    if (genericAssocPathIs(node)) {
+        FnCallNode *path = (FnCallNode*)node;
+        genericTemplateNameCat(buf, size, nodesGet(path->args, 0), depth + 1);
+        used = strlen(buf);
+        snprintf(buf + used, size - used, ".%s", &((NameUseNode*)path->methfld)->namesym->namestr);
         return;
     }
     if (node->tag == FnCallTag && isNameUseNode(((FnCallNode*)node)->objfn) && depth < 4) {
@@ -3554,11 +3752,15 @@ static void genericAbsentMsg(INode *errnode, char *what, Name *name, char *typen
     char argname[256] = "";
     genericTypeNameCat(argname, sizeof(argname), arg, 0);
     char isname[256] = "";
+    // 'unfit' is a trait with associated types the argument does not say as
+    // asked, and genericAssocWhy then holds what it says instead
+    int unfit = 0;
     genericClauseNameCat(isname, sizeof(isname), (CastNode*)cond,
-        genericClauseTrait((CastNode*)cond, parms, args));
+        genericClauseTraitFor((CastNode*)cond, parms, args, arg, &unfit));
     errorMsgNode(errnode, ErrorWhereAbsent,
-        "No %s %s for %s: it exists only where %s is %s, and %s is not %s.",
-        what, &name->namestr, typename, &parm->namesym->namestr, isname, argname, isname);
+        "No %s %s for %s: it exists only where %s is %s, and %s is not %s.%s",
+        what, &name->namestr, typename, &parm->namesym->namestr, isname, argname, isname,
+        unfit ? genericAssocWhy : "");
 }
 
 int genericReportAbsent(INode *errnode, INode *typedcl, Name *name) {
@@ -4603,6 +4805,13 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
     if (nodetoclone->tag == FnDclTag)
         fnSigDemand((FnDclNode*)nodetoclone);
     Name *name = inodeGetName(nodetoclone);
+
+    // An associated type's equality is a constraint's: here it is refused
+    if (srcgencall->args && genericPositionalCount(srcgencall) < srcgencall->args->used) {
+        namedValRefuseArgs(srcgencall->args, "type arguments");
+        *((INode**)srcgencallp) = newErrorNode((INode*)srcgencall);
+        return 1;
+    }
 
     // Decide whether generic requires inference of type parameters
     // For now, we decide based on whether any parameter is a type
