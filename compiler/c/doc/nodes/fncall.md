@@ -365,7 +365,10 @@ reject an overload name everywhere else. Bail if `objfn` is already marked
   marked (`fnCallMarkConstruction`) and handed to `typeLitNewCheck` with its
   arguments checked. Name resolution marks the calls whose callee is a type
   then, and stage 0 the ones only a generic's substitution made one; this one
-  is a callee that is a type only once checked (an alias).
+  is a callee that is a type only once checked (an alias). The construction
+  stands at the type's name, except in a generic's instance where that name is
+  a type argument written elsewhere: it keeps its own place in the generic's
+  body, and the "as instantiated by" note names the instance.
 - **A bare method or field name** (`FlagMethFld`, not `FlagQualified`) →
   rewrite to `self.method`, synthesizing a resolved `self` from parameter 0.
   Outside a method there is no `self`, so it is `ErrorUnkName`, "there is no

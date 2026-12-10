@@ -1461,7 +1461,10 @@ one only where the place the reference's caller loan stands for holds one its
 part flows to -- for a field of a struct declaring lifetimes, one of that
 field's, and for a part of the same parameter moved within it to a field not
 known, every one (`loanStoredApart`, from `pwStoreEscapes` and
-`pwCallStores`): `ErrorEscape` or `ErrorCallEscape` (`loanApart`). Both sides
+`pwCallStores`): `ErrorEscape` or `ErrorCallEscape` (`loanApart`, which tells one
+fault once: a closure's body is walked again as a function of its own, a
+generation later, with fresh nodes and loan numbers, so it also keys a fault on
+its source position, how it escaped and the borrow and variable it names). Both sides
 read the parts the same way, so what a callee is held to is exactly what its
 callers assume. Two names flow only where they are one, or the signature's
 `where` clause orders them (`'a >= 'b`, `'a == 'b`, transitively;
