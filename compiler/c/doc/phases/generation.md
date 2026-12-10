@@ -1667,7 +1667,12 @@ read (`genlParmInPlace`: its binding is not `var`, flow saw no borrow of it
 at all, nothing finalizes its type, it holds no traced reference, and the
 function is neither split nor C-named); the pass then makes the pointer the
 variable's slot (`genlAggParmInPlace`), and every read, and every lend of it
-on, is through the pointer. Any other parameter is copied into its slot as
+on, is through the pointer. In a `--debug` build the variable's slot is kept
+as a pointer slot holding that incoming pointer (marked `cone.parmslot`; the
+pass stores the pointer into it), and the debug declare names the slot with
+`DW_OP_deref`, so a debugger reads the value anywhere in the function, past a
+call, where the incoming register is gone (row 867; CodeView's
+`S_DEFRANGE_REGISTER_REL_INDIR`). Release builds keep no slot. Any other parameter is copied into its slot as
 the body begins: a large one by `llvm.memcpy` from its home, a smaller one
 loaded whole (`genlAggParmLoad`) and stored. A borrow of a parameter takes
 the address of that copy, so the pointer is never kept.

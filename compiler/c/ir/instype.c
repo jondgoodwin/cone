@@ -187,6 +187,33 @@ INode *iNsTypeNumberParm(INode *binding, uint32_t argi) {
     return NULL;
 }
 
+// The parameter some candidate declares as a borrow '&T' at position 'parmi' of its
+// signature (self counts as 0), where 'argtype' is a value of the type T (a number
+// where T is a number: a literal is typed apart from the key it stands for), or NULL
+// when none does. It names why a value was refused where a borrow is wanted.
+INode *iNsTypeBorrowParm(INode *binding, uint32_t parmi, INode *argtype) {
+    INode **candidatep;
+    uint32_t cnt = iNsTypeCandidates(&binding, &candidatep);
+    if (argtype->tag == RefTag || argtype->tag == PtrTag || argtype->tag == ArrayRefTag)
+        return NULL;
+    while (cnt--) {
+        FnDclNode *cand = (FnDclNode *)*candidatep++;
+        if (cand->tag != FnDclTag || cand->vtype == NULL || cand->vtype->tag != FnSigTag)
+            continue;
+        Nodes *parms = ((FnSigNode *)cand->vtype)->parms;
+        if (parmi >= parms->used)
+            continue;
+        INode *parm = nodesGet(parms, parmi);
+        INode *parmtype = iexpGetTypeDcl(parm);
+        if (parmtype->tag != RefTag)
+            continue;
+        INode *held = itypeGetTypeDcl(((RefNode*)parmtype)->vtexp);
+        if (itypeIsSame(held, argtype) || (isNbr(held) && isNbr(argtype)))
+            return parm;
+    }
+    return NULL;
+}
+
 // The first two candidates the last ambiguous selection found viable
 FnDclNode *iNsTypeAmbiguous[2];
 
