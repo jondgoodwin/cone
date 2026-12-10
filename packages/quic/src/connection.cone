@@ -168,11 +168,16 @@ struct Stream {
   gone: bool;               // ngtcp2 has closed it; the record waits for its bytes' release
   window: u64;              // the credit the stream holds: the peer may have this many bytes sent and not released (CREDIT)
   readShut: bool;           // the peer's half is over or stopped: no more bytes come, so no more credit is drawn
+  refused: bool;            // the pool refused a copy of its bytes: the stream is given up, what still comes dropped
 
   fn make(id: i64, floor: u64) Stream {
     Stream(id: id, out: Deque[Piece](), offered: 0u64, queued: 0u64, acked: 0u64, fin: false,
-      finSent: false, writeShut: false, unreleased: 0u64, gone: false, window: floor, readShut: false)
+      finSent: false, writeShut: false, unreleased: 0u64, gone: false, window: floor, readShut: false,
+      refused: false)
   }
+
+  // The bytes written that ngtcp2 has not yet taken into a packet
+  fn unsent(self: &) u64 {if writeShut {0u64} else {queued - offered}}
 
   fn hasUnsent(self: &) bool {!writeShut && (offered < queued || (fin && !finSent))}
 
@@ -192,18 +197,35 @@ struct Stream {
     NgVec(null, 0usize)
   }
 
-  // The peer has acknowledged the stream's bytes up to 'upTo'
-  fn ackedTo(self: &mut, upTo: u64) {
+  // The capacity of the blocks the stream's unacknowledged bytes are in
+  fn heldCap(self: &) u64 {
+    var n = 0u64;
+    var i = 0usize;
+    while i < out.len() {
+      n = n + u64.from(out[i].buf.capacity());
+      i = i + 1usize;
+    }
+    n
+  }
+
+  // The peer has acknowledged the stream's bytes up to 'upTo': the capacity
+  // of the blocks let go
+  fn ackedTo(self: &mut, upTo: u64) u64 {
     if upTo > acked {acked = upTo;}
+    var freed = 0u64;
     while true {
       var drop = false;
       match out.peekFront() {
-        case let Some(p) {drop = p.end <= acked;}
+        case let Some(p) {
+          drop = p.end <= acked;
+          if drop {freed = freed + u64.from(p.buf.capacity());}
+        }
         case is None[&Piece] {}
       }
       if !drop {break;}
       out.popFront();
     }
+    freed
   }
 }
 
@@ -224,6 +246,9 @@ const stageIdle = 0u32;        // not asked
 const stageWanted = 1u32;      // the handshake waits: VerifyNeeded given, the job not yet taken
 const stageRunning = 2u32;     // the job is out (verifyOp)
 const stageDone = 3u32;        // the verdict is in
+
+// How long after the pool refused a datagram's buffer the connection asks to be woken to try again
+const retryMillis = 5i64;
 
 // The largest IoBuf writeBytes makes: a longer write is several
 const writePiece = 65536usize;
@@ -258,6 +283,11 @@ pub struct Connection is Move {
   err: Option[QuicError];
   bidiCredit: u64;         // peer-opened bidirectional streams allowed so far (the credit granted)
   bidiCap: u64;            // ...and the most it may come to: Config.streamIdLimit / 4
+  heldBytes: u64;          // the capacity of the blocks every stream's unacknowledged bytes are in (held)
+  unsentBytes: u64;        // ...and the bytes of them ngtcp2 has not taken (connectionCredit)
+  refusedCount: u64;       // times the pool refused a buffer the connection went on without (refusals)
+  refusalCode: u64;        // the code a stream is given up with when the pool refused its bytes (setRefusalCode)
+  retryAt: Option[Instant];    // a datagram's buffer was refused: when to try again
 
   // A client's connection to 'host' (its certificate must be for that name),
   // its first packet ready to transmit
@@ -438,7 +468,7 @@ pub struct Connection is Move {
   // maxUdpPayload bytes of capacity (else one is made, as pollTransmit does). A datagram that goes out
   // takes the buffer (spare is None after); nothing to send puts it back, so a loop that polls until
   // empty allocates once per datagram sent and none for the poll that finds none. A pool that refuses
-  // the buffer (iobuf's tryMake) ends the connection, as for every buffer it makes
+  // the buffer (iobuf's tryMake) sends nothing now: wakeAt asks to be called again shortly
   pub fn pollTransmitWith(self: &mut, spare: &mut Option[IoBuf], now: Instant) IoBuf {
     // OpenSSL's error queue is the thread's: another connection's leftovers are not this one's
     ERR_clear_error();
@@ -453,11 +483,13 @@ pub struct Connection is Move {
       match IoBuf.tryMake(maxUdp) {
         case var Some(got) {buf = got;}
         else {
-          self.starve();
+          refusedCount = refusedCount + 1u64;
+          retryAt = Some(now + Duration.fromMillis(retryMillis));
           return IoBuf();
         }
       }
     }
+    retryAt = None;
     let n = self.transmitInto(buf.base(), maxUdp, now);
     if n == 0usize {
       let none = spare.replace(buf);
@@ -474,6 +506,10 @@ pub struct Connection is Move {
   pub fn wakeAt(self: &) Option[Instant] {
     if closed {return None;}
     let t = ngtcp2_conn_get_expiry(conn);
+    match retryAt {
+      case let Some(r) {if t == noExpiry || r < Instant.fromNanos(i64.from(t)) {return Some(r);}}
+      case is None[Instant] {}
+    }
     if t == noExpiry {return None;}
     Some(Instant.fromNanos(i64.from(t)))
   }
@@ -507,9 +543,13 @@ pub struct Connection is Move {
     let p = self.writable(stream);
     if p == noStream {return false;}
     let s = self.st(p);
-    if buf.len() > 0usize {
-      s.queued = s.queued + u64.from(buf.len());
+    let n = u64.from(buf.len());
+    if n > 0u64 {
+      let cap = u64.from(buf.capacity());
+      s.queued = s.queued + n;
       s.out.push(Piece(buf, s.queued));
+      heldBytes = heldBytes + cap;
+      unsentBytes = unsentBytes + n;
     }
     true
   }
@@ -548,7 +588,7 @@ pub struct Connection is Move {
     let p = self.cellOf(stream);
     if closed || p == noStream || self.st(p).gone || self.st(p).writeShut || !self.canSend(stream) {return false;}
     ngtcp2_conn_shutdown_stream_write(conn, 0u32, stream, code);
-    self.st(p).writeShut = true;
+    self.shutWrite(p);
     true
   }
 
@@ -614,6 +654,38 @@ pub struct Connection is Move {
     let p = self.cellOf(stream);
     if p == noStream {0u64} else {self.stRef(p).queued - self.stRef(p).acked}
   }
+
+  // The bytes the peer's flow-control credit for a stream lets this end add
+  // to it: its limit (MAX_STREAM_DATA), less what has gone and what is written
+  // and not yet gone. 0 for no such stream, and once closed. Bytes written
+  // past it are kept (and their blocks held) until the peer raises the limit
+  pub fn streamCredit(self: &, stream: i64) u64 {
+    let p = self.cellOf(stream);
+    if closed || p == noStream {return 0u64;}
+    let left = ngtcp2_conn_get_max_stream_data_left(conn, stream);
+    let un = self.stRef(p).unsent();
+    if left > un {left - un} else {0u64}
+  }
+
+  // The same for every stream together (MAX_DATA)
+  pub fn connectionCredit(self: &) u64 {
+    if closed {return 0u64;}
+    let left = ngtcp2_conn_get_max_data_left(conn);
+    if left > unsentBytes {left - unsentBytes} else {0u64}
+  }
+
+  // The pool's bytes the connection's written and unacknowledged data holds,
+  // by its blocks' capacity
+  pub fn held(self: &) usize {usize.from(heldBytes)}
+
+  // How many times the pool refused a buffer the connection went on without:
+  // a datagram's (sent later) or a stream's received bytes (that stream given up)
+  pub fn refusals(self: &) u64 {refusedCount}
+
+  // The application's code for a bidirectional stream given up because the
+  // pool refused a copy of its bytes (0 until set): RESET_STREAM and
+  // STOP_SENDING carry it, and the owner has Reset and WriteStopped events
+  pub fn setRefusalCode(self: &mut, code: u64) {refusalCode = code;}
 
   // How many streams the connection holds: those not yet closed both ways,
   // or whose bytes are not all released
@@ -897,6 +969,7 @@ pub struct Connection is Move {
         var progress = false;
         if accepted >= 0isize {
           s.offered = s.offered + u64.from(usize.from(accepted));
+          unsentBytes = unsentBytes - u64.from(usize.from(accepted));
           if finNow && s.offered == s.queued && !s.finSent {
             s.finSent = true;
             progress = true;
@@ -913,6 +986,7 @@ pub struct Connection is Move {
           // Not this end's reset: the peer's STOP_SENDING, which ngtcp2
           // answered with a RESET_STREAM of its own (ngtcp2 calls back for
           // neither)
+          unsentBytes = unsentBytes - s.unsent();
           s.writeShut = true;
           events.push(Event.WriteStopped(s.id));
           break;
@@ -1079,7 +1153,12 @@ pub struct Connection is Move {
   // (ngtcp2 raises the peer's limit only when told)
   fn retire(self: &mut, stream: i64) {
     let sp = self.cellOf(stream);
-    if sp != noStream {self.shrink(sp);}
+    if sp != noStream {
+      self.shrink(sp);
+      // what it still held goes with its record
+      self.shutWrite(sp);
+      heldBytes = heldBytes - self.stRef(sp).heldCap();
+    }
     match byId.getCopy(&stream) {
       case let Some(cell) {
         streams.removeAt(cell);
@@ -1098,6 +1177,26 @@ pub struct Connection is Move {
     } else {
       ngtcp2_conn_extend_max_streams_uni(conn, 1usize);
     }
+  }
+
+  // A stream's sending half is over: its unsent bytes no longer wait for credit
+  fn shutWrite(self: &mut, p: u32) {
+    let un = self.stRef(p).unsent();
+    unsentBytes = unsentBytes - un;
+    self.st(p).writeShut = true;
+  }
+
+  // The pool refused the copy of a bidirectional stream's bytes: the stream is
+  // given up both ways with the refusal code, the connection going on
+  fn refuseStream(self: &mut, p: u32, stream: i64) {
+    refusedCount = refusedCount + 1u64;
+    self.st(p).refused = true;
+    self.st(p).readShut = true;
+    self.shutWrite(p);
+    if !closed {ngtcp2_conn_shutdown_stream(conn, 0u32, stream, refusalCode);}
+    self.shrink(p);
+    events.push(Event.Reset(stream, refusalCode));
+    events.push(Event.WriteStopped(stream));
   }
 
   // A stream this end may send on: bidirectional, or its own unidirectional
@@ -1189,6 +1288,11 @@ pub struct Connection is Move {
         let fin = (r.flags & streamDataFlagFin) != 0u32;
         delivered = delivered + u64.from(n);
         let p = self.cellOf(r.stream);
+        // a stream given up for a refusal takes nothing more (its connection credit still comes back)
+        if p != noStream && self.stRef(p).refused {
+          at = at + mem.sizeof[Rec]() + padded(n);
+          continue;
+        }
         if p != noStream {
           self.st(p).unreleased = self.st(p).unreleased + u64.from(n);
           if fin {
@@ -1207,10 +1311,18 @@ pub struct Connection is Move {
             match IoBuf.tryMake(n) {
               case var Some(got) {cur = got;}
               else {
-                // The pool refuses the copy's buffer: the connection ends, the
-                // records after this one unread
                 cur = IoBuf();
                 curOn = false;
+                // The pool refuses the copy's buffer. A bidirectional stream is
+                // given up alone; a unidirectional one carries what the protocol
+                // cannot lose, so the connection ends, the records after this
+                // one unread
+                if p != noStream && (r.stream & 2i64) == 0i64 {
+                  self.st(p).unreleased = self.st(p).unreleased - u64.from(n);
+                  self.refuseStream(p, r.stream);
+                  at = at + mem.sizeof[Rec]() + padded(n);
+                  continue;
+                }
                 self.starve();
                 break;
               }
@@ -1251,7 +1363,10 @@ pub struct Connection is Move {
           events.push(Event.Reset(r.stream, r.b));
         } else if r.kind == recAcked {
           let p = self.cellOf(r.stream);
-          if p != noStream {self.st(p).ackedTo(r.a + r.b);}
+          if p != noStream {
+            let freed = self.st(p).ackedTo(r.a + r.b);
+            heldBytes = heldBytes - freed;
+          }
         } else if r.kind == recHandshake {
           self.handshakeEnded();
         } else if r.kind == recMoreBidi {
@@ -1333,7 +1448,8 @@ fn made(conn: *u8, ossl: *u8, ssl: *u8, b: *u8, ps: *u8, server: bool, host: &st
     lane: cfg.verifyLane, maxUdp: cfg.maxUdpPayload, floor: streamFloor(cfg),
     maxWindow: cfg.streamWindow, spare: creditSpare(cfg), reserve: creditSpare(cfg) / 2u64, streams: Streams(16usize),
     byId: Dict[i64, u32](), cursor: 0usize, events: Deque[Event](), verifyStage: stageIdle,
-    lastNow: now, closed: false, closing: None, err: None, bidiCredit: bidiStart(cfg), bidiCap: cfg.streamIdLimit / 4u64)
+    lastNow: now, closed: false, closing: None, err: None, bidiCredit: bidiStart(cfg), bidiCap: cfg.streamIdLimit / 4u64,
+    heldBytes: 0u64, unsentBytes: 0u64, refusedCount: 0u64, refusalCode: 0u64, retryAt: None[Instant])
 }
 
 // The bidirectional streams the peer may open at the start: the Config's, never past the stream id limit

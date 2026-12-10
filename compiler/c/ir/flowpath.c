@@ -353,6 +353,7 @@ typedef struct {
     uint32_t mark;          // the log's position at its start (a loop: at its head)
     PathDelta *exits;       // each 'break' leaving it
     PathDelta *loops;       // each 'continue' to it, and its body's end (a loop)
+    int dropped;            // a 'try' block whose value a statement discards
 } PathFrame;
 
 PathVar *pathVars = NULL;
@@ -431,6 +432,7 @@ static uint32_t lockptcap = 0;
 static int pwSawGuard = 0;      // a lock's guard has been declared in this function
 static int pwQuiet = 0;         // inside a block whose statements give no lock back early
 static int pwArm = 0;           // the block about to be walked is an arm of an 'if'
+static BlockNode *pwDroppedTry = NULL; // the 'try' block about to be walked, its value discarded
 
 // -V 2 tallies
 static uint32_t statFns = 0;
@@ -7905,6 +7907,8 @@ static void pwJump(BlockNode *target, PathSet *value, int iscontinue, INode *exi
     }
     PathFrame *frame = &frames[f - 1];
     pwExit(exit, frame->declstart);
+    if (frame->dropped)
+        value = NULL;
     pwScopeEndHanding(frame->declstart, value);
     PathDelta *delta = pathDelta(frame->mark, value);
     if (iscontinue)
@@ -7912,6 +7916,15 @@ static void pwJump(BlockNode *target, PathSet *value, int iscontinue, INode *exi
     else
         frame->exits = pathDeltaPush(frame->exits, delta);
     dead = 1;
+}
+
+// 'node' is a statement's whole value, which is discarded. A 'try' block's last
+// line is its success and has no ';' to say so, so where the block stands says it:
+// then it hands nothing on, by its end or by a '?'. Not where dropping the value
+// runs a finalizer, which runs after the block's locals have ended
+static void pwDiscards(INode *node) {
+    if (node->tag == BlockTag && (node->flags & FlagTry) && !itypeNeedsFinal(((IExpNode *)node)->vtype))
+        pwDroppedTry = (BlockNode *)node;
 }
 
 // Walk a block's statements, stopping where the path jumps away. Returns the
@@ -7994,9 +8007,11 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
             BreakRetNode *ret = (BreakRetNode *)*nodesp;
             if (ret->exp->tag != NilLitTag) {
                 int loop = blk->flags & FlagLoop;
+                if (blk->flags & FlagTailSemi)
+                    pwDiscards(ret->exp);
                 value = pwValue(&ret->exp, move && !loop);
                 // A last line ending in ';' is dropped, whatever it carries
-                if (loop || (blk->flags & FlagTailSemi))
+                if (loop || (blk->flags & FlagTailSemi) || frames[nframes - 1].dropped)
                     value = NULL;
             }
             if (!dead) {
@@ -8006,8 +8021,10 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
             break;
         }
         default:
-            if (isExpNode(*nodesp))
+            if (isExpNode(*nodesp)) {
+                pwDiscards(*nodesp);
                 pwValue(nodesp, 0);
+            }
             break;
         }
         if (dead)
@@ -8031,6 +8048,7 @@ static PathFrame *pwFramePush(BlockNode *blk) {
     frame->mark = nlog;
     frame->exits = NULL;
     frame->loops = NULL;
+    frame->dropped = blk == pwDroppedTry;
     return frame;
 }
 

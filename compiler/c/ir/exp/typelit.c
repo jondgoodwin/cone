@@ -369,7 +369,12 @@ void typeLitTypeCheck(TypeCheckState *pstate, FnCallNode *arrlit) {
 
     INode *littype = itypeGetTypeDcl(arrlit->vtype);
     structMembersUse(pstate, littype, 1);
-    if (!itypeIsConcrete(arrlit->vtype))
+    // 'str' and 'Array[T]' reach here from a construction that makes the value
+    // before placing it, as an arena's 'new a[T](...)' does
+    if (!itypeIsConcrete(arrlit->vtype) && itypeLenBodyElem(arrlit->vtype) != NULL)
+        errorMsgNode((INode*)arrlit, ErrorInvType,
+            "No value of a dynamically sized body ('str', 'Array[T]') can be constructed, so none is made in an arena by 'new a[T](...)'. Own one with 'Uni[str]' or 'Rc[str]' ('Uni[Array[T]]', 'Rc[Array[T]]'), made from a borrow; an arena can hold that owner.");
+    else if (!itypeIsConcrete(arrlit->vtype))
         errorMsgNode((INode*)arrlit, ErrorInvType, "Type must be concrete and instantiable.");
     else if (littype->tag == StructTag) {
         // A struct's value is constructed by its name with parentheses,
@@ -758,20 +763,55 @@ static void typeLitNewCallable(TypeCheckState *pstate, FnCallNode **nodep, RefNo
     }
 }
 
+// The E that the type an owner is wanted as gives to 'Uni(v)': 'expectType' is
+// an owner of E in this region ('trynew' is wanted as an Option of one), and E
+// is a type a value can be of. NULL when it gives none: nothing is expected, or
+// an owner in another region, of a trait or callable, or of a type of no size.
+static INode *typeLitOwnerExpected(INode *region, INode *expectType, int istry) {
+    if (expectType == NULL || expectType == unknownType || expectType == noCareType)
+        return NULL;
+    INode *dcl = itypeGetTypeDcl(expectType);
+    if (istry) {
+        StructNode *some = propagateOptionSome(dcl);
+        INode *held = some ? propagateSuccessHeld(some) : NULL;
+        if (held == NULL)
+            return NULL;
+        dcl = itypeGetTypeDcl(held);
+    }
+    if (dcl->tag != RefTag || itypeGetTypeDcl(((RefNode*)dcl)->region) != region)
+        return NULL;
+    INode *vtype = ((RefNode*)dcl)->vtexp;
+    INode *nosizeroot;
+    if (itypeGetTypeDcl(vtype)->tag == FnSigTag || itypeLenBodyElem(vtype)
+        || itypeNoSizeCause(vtype, &nosizeroot) != NULL)
+        return NULL;
+    return vtype;
+}
+
 // 'Uni(v)', 'Rc(v)', 'Arc(v)': a non-generic region struct called with one
-// unnamed argument makes an owner of that value, in that region, of the value's
-// own type: exactly 'Uni[T](v)' for a 'v' of type T, with the permission that
-// form defaults to. The expected type says nothing of T; an owner of a trait is
-// made of this one by coercion, where one is wanted. The same text means this
-// wherever it is written, the region struct's own methods included, so a
-// one-field header is written with its field named, 'Arc(cnt: 1usize)'.
-static void typeLitNewOwner(TypeCheckState *pstate, FnCallNode **nodep, INode *option) {
+// unnamed argument makes an owner of that value, in that region, with the
+// permission 'Uni[T](v)' defaults to. Where an owner of E is wanted and 'v'
+// converts to E by value, T is E and 'v' is converted, as in
+// 'let o: Uni[Option[i32]] = Uni(Some(5));'. Otherwise T is the value's own
+// type; an owner of a trait is made of this one by coercion, where one is
+// wanted. The same text means this wherever it is written, the region struct's
+// own methods included, so a one-field header is written with its field named,
+// 'Arc(cnt: 1usize)'.
+static void typeLitNewOwner(TypeCheckState *pstate, FnCallNode **nodep, INode *option, INode *expectType) {
     FnCallNode *node = *nodep;
     INode **argp = &nodesGet(node->args, 0);
-    if (!iexpTypeCheckCoerce(pstate, unknownType, argp) || inodeIsError(*argp))
+    INode *wanted = typeLitOwnerExpected(itypeGetTypeDcl(node->objfn), expectType, option != NULL);
+    inodeTypeCheck(pstate, argp, wanted ? wanted : unknownType);
+    if (wanted && isExpNode(*argp) && !inodeIsError(*argp)) {
+        // A borrow the value would only reach E by is no conversion by value
+        TypeCompare match = iexpMatches(argp, wanted, Coercion);
+        if (match == NoMatch || match == ConvBorrow)
+            wanted = NULL;
+    }
+    if (!iexpCheckedCoerceIn(pstate, wanted ? wanted : unknownType, argp) || inodeIsError(*argp))
         return;
     INode *owner = (INode*)newRefNodeFull(RefTag, (INode*)node, node->objfn, unknownType,
-        ((IExpNode*)*argp)->vtype);
+        wanted && isExpNode(*argp) ? wanted : ((IExpNode*)*argp)->vtype);
     refNewTypeWritten = 1;
     int ownerok = itypeTypeCheck(pstate, &owner);
     refNewTypeWritten = 0;
@@ -1181,7 +1221,7 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
     // Arguments already checked are a construction the compiler or an
     // allocation made, never the written call
     if (!argschecked && typeLitNewIsOwnerOf(node, typedcl)) {
-        typeLitNewOwner(pstate, nodep, option);
+        typeLitNewOwner(pstate, nodep, option, expectType);
         return;
     }
     if (option) {
