@@ -33,6 +33,7 @@ congo build --no-cache     compile everything, whatever an earlier build left
 congo build --release --strip   no debug info, and no .pdb beside the .exe
 congo build --release --lto     optimise across the packages at link time (ThinLTO)
 congo test --allmethods         check every method of every instance, used or not
+congo test --sanitize=address   build under a sanitizer (address, thread or leak; Linux only for now)
 congo layout               build the package and print each struct's size, alignment, field offsets and
                            padding bytes (a struct padded by a quarter of its size or more is marked
                            PADDED); it changes nothing, and `congo.py` has it, not yet the Cone port
@@ -58,7 +59,15 @@ as a `.pdb` beside the `.exe` (`build\release\hello.pdb`), which the program
 does not read and a profiler (WPA, `llvm-pdbutil`) does; on Linux it stays in
 the ELF. `--strip`, given to `build`, `run` or `test`, passes `--strip` to every
 `conec` compile, so the objects carry none, and writes no `.pdb` (and removes
-the one an earlier link left). A
+the one an earlier link left).
+
+On Windows no link is incremental: Congo passes `/INCREMENTAL:NO`, debug and
+release. It deletes the program before every link, so there is nothing to reuse,
+and without incremental linking no `.ilk` is written and the `.exe` and `.pdb`
+are smaller. `congo.toml` has no key for link options; to link incrementally all
+the same, set the environment variable `_LINK_=/INCREMENTAL`, which `link.exe`
+reads after Congo's own options, so it wins (the `LINK` variable is read before
+them, and does not). A
 WebAssembly or SPIR-V release build carries none either way. A debug build also
 describes parameters and locals, and keeps each in its stack slot (conec's debug
 passes promote none), so a debugger reads it anywhere in its function.
@@ -81,6 +90,15 @@ compile. `conec` compiles a generic type instance's method, and a type's copy of
 default, only if something refers to it (`compiler/c/doc/nodes/generic.md`, "Method bodies
 on demand"), so a mistake in a method a program does not use goes unreported; with the
 option every one is made and checked.
+
+`--sanitize=address|thread|leak`, given to `build`, `run` or `test`, passes `--sanitize=<kind>`
+to every `conec` compile, which marks each function it defines with `sanitize_address` or
+`sanitize_thread` (`leak` takes the address mark, and checks only at exit), and adds
+`-fsanitize=<kind>` to the link line. The kind is on `conec`'s command line, so it is part of
+every compile's build-cache key, and of the name of the shared build folder: a sanitized build
+never stands in for a plain one. Linux only for now: on Windows Congo stops with "--sanitize is
+Linux only for now". `conestd` is linked as built (not recompiled by Congo), so its C files are
+not instrumented.
 
 Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`, or
 as `python tools/congo/congo.py`. Put `tools/congo/` on `PATH` to type `congo`.

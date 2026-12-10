@@ -30,7 +30,8 @@ folder, and run `stage --out` over both. `--source-tar` takes the tarball
 
 Windows needs LLVM 23 (default C:\\LLVM\\23), CMake, Ninja and the Visual
 Studio 2022 C++ tools, SDL3's development kit (--sdl3), the fetched OpenSSL
-(--openssl), and Python's embeddable zip (--python-zip; see `fetch-python`).
+(--openssl), ngtcp2 as tools/deps/build_ngtcp2.py built it (--ngtcp2; the quic
+package's DLLs), and Python's embeddable zip (--python-zip; see `fetch-python`).
 Linux needs apt's llvm-23-dev, cmake, ninja-build and build-essential.
 
 Python 3.11 or later, standard library only.
@@ -321,6 +322,19 @@ def edit_manifest(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8", newline="")
 
 
+def ngtcp2_version(ngtcp2: Path) -> str:
+    """The first line of BUILD.txt, which build_ngtcp2.py writes as
+    'ngtcp2 1.22.1, ngtcp2-1.22.1.tar.gz SHA-256 ...': the version and its source's hash."""
+    build = ngtcp2 / "BUILD.txt"
+    if not build.is_file():
+        raise ReleaseError(f"missing {build}: run tools/deps/build_ngtcp2.py")
+    first = build.read_text(encoding="utf-8").splitlines()[0]
+    if not first.startswith("ngtcp2 "):
+        raise ReleaseError(f"{build} does not begin 'ngtcp2 <version>': build it again with"
+                           f" tools/deps/build_ngtcp2.py")
+    return first[len("ngtcp2 "):]
+
+
 def build_windows(args: argparse.Namespace) -> None:
     if not IS_WINDOWS:
         raise ReleaseError("the windows archive is built on Windows")
@@ -377,6 +391,19 @@ def build_windows(args: argparse.Namespace) -> None:
                   'paths = ["../../deps/openssl"]', 'paths = ["clib"]')
     shutil.copy2(openssl / "LICENSE.txt", root / "licenses" / "LICENSE-OpenSSL-Apache-2.0.txt")
 
+    # quic: ngtcp2 and its OpenSSL helper, built by tools/deps/build_ngtcp2.py, and
+    # the same OpenSSL files they run over, in the package's own clib as tls has
+    # them, so a program importing quic finds all four DLLs beside it
+    ngtcp2 = Path(args.ngtcp2)
+    add_clib(root / "packages" / "quic",
+             [ngtcp2 / n for n in ("ngtcp2.lib", "ngtcp2.dll", "ngtcp2_crypto_ossl.lib",
+                                   "ngtcp2_crypto_ossl.dll")]
+             + [openssl / n for n in ("libssl.lib", "libcrypto.lib", "libssl-3.dll", "libcrypto-3.dll")],
+             ngtcp2 / "COPYING", "LICENSE-ngtcp2-MIT.txt")
+    edit_manifest(root / "packages" / "quic" / "congo.toml",
+                  'paths = ["../../deps/ngtcp2", "../../deps/openssl"]', 'paths = ["clib"]')
+    shutil.copy2(ngtcp2 / "COPYING", root / "licenses" / "LICENSE-ngtcp2-MIT.txt")
+
     shutil.copy2(llvm_license(args.llvm_license), root / "licenses" / "LICENSE-LLVM-Apache-2.0-with-LLVM-exception.txt")
 
     (root / "BUILD-INFO.txt").write_text(
@@ -385,6 +412,9 @@ def build_windows(args: argparse.Namespace) -> None:
         f"SDL3.dll sha256 {sha256_of(sdl3_lib / 'SDL3.dll')}\n"
         f"libssl-3.dll sha256 {sha256_of(openssl / 'libssl-3.dll')}\n"
         f"libcrypto-3.dll sha256 {sha256_of(openssl / 'libcrypto-3.dll')}\n"
+        f"ngtcp2 {ngtcp2_version(ngtcp2)}\n"
+        f"ngtcp2.dll sha256 {sha256_of(ngtcp2 / 'ngtcp2.dll')}\n"
+        f"ngtcp2_crypto_ossl.dll sha256 {sha256_of(ngtcp2 / 'ngtcp2_crypto_ossl.dll')}\n"
         f"conec.exe sha256 {sha256_of(bin_ / 'conec.exe')}\n", encoding="utf-8", newline="\n")
 
     dest = out / f"cone-{source.short}-windows-x64.zip"
@@ -593,6 +623,11 @@ def default_openssl() -> str:
     return str(Path(deps) / "openssl") if deps else str(REPO / "deps" / "openssl")
 
 
+def default_ngtcp2() -> str:
+    deps = os.environ.get("CONE_DEPS")
+    return str(Path(deps) / "ngtcp2") if deps else str(REPO / "deps" / "ngtcp2")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -611,6 +646,7 @@ def main() -> int:
     p.add_argument("--llvm", default=r"C:\LLVM\23")
     p.add_argument("--sdl3", default=default_sdl3())
     p.add_argument("--openssl", default=default_openssl())
+    p.add_argument("--ngtcp2", default=default_ngtcp2())
     p.add_argument("--python-zip", help="python-3.x.y-embed-amd64.zip")
     p.add_argument("--python-sha256", help="its SHA-256, when pins.toml does not pin it yet")
     p = sub.add_parser("linux", help="the Linux x86-64 tarball")

@@ -17,17 +17,17 @@
 // a streams.ByteCursor, which each 'decode...' moves past what it read. Each
 // returns None if the bytes run out or a number is out of range.
 
-fn put8(out: &mut streams.Writer, v: u32) { out.putByte(u8.from(v & 0xFFu32)); }
+fn put8(out: &uni streams.Writer, v: u32) { out.putByte(u8.from(v & 0xFFu32)); }
 
-fn put16(out: &mut streams.Writer, v: u32) { out.putLE[u16](u16.from(v & 0xFFFFu32)); }
+fn put16(out: &uni streams.Writer, v: u32) { out.putLE[u16](u16.from(v & 0xFFFFu32)); }
 
-fn put32(out: &mut streams.Writer, v: u32) { out.putLE[u32](v); }
+fn put32(out: &uni streams.Writer, v: u32) { out.putLE[u32](v); }
 
-fn putF(out: &mut streams.Writer, v: f32) { out.putLE[f32](v); }
+fn putF(out: &uni streams.Writer, v: f32) { out.putLE[f32](v); }
 
-fn get8(c: &mut streams.ByteCursor) Option[u32] { Some[u32](u32.from(c.getByte()?)) }
+fn get8(c: &uni streams.ByteCursor) Option[u32] { Some[u32](u32.from(c.getByte()?)) }
 
-fn get16(c: &mut streams.ByteCursor) Option[u32] { Some[u32](u32.from(c.getLE[u16]()?)) }
+fn get16(c: &uni streams.ByteCursor) Option[u32] { Some[u32](u32.from(c.getLE[u16]()?)) }
 
 fn anyNonZero(l: &List[f32], from: usize, n: usize) bool {
   var i = 0usize;
@@ -36,7 +36,7 @@ fn anyNonZero(l: &List[f32], from: usize, n: usize) bool {
 }
 
 // Append a track's bytes to 'out'
-pub fn encodeTrack(t: &Track, out: &mut streams.Writer) {
+pub fn encodeTrack(t: &Track, out: &uni streams.Writer) {
   put8(out, t.kind);
   put8(out, t.space);
   put16(out, u32.from(t.comps));
@@ -66,7 +66,7 @@ pub fn encodeTrack(t: &Track, out: &mut streams.Writer) {
 }
 
 // Read a track at the cursor, which moves past it
-pub fn decodeTrack(cur: &mut streams.ByteCursor) Option[Track] {
+pub fn decodeTrack(cur: &uni streams.ByteCursor) Option[Track] {
   let kind = get8(cur)?;
   let space = get8(cur)?;
   let comps = usize.from(get16(cur)?);
@@ -103,24 +103,24 @@ pub fn decodeTrack(cur: &mut streams.ByteCursor) Option[Track] {
 pub fn encodeClip(c: &Clip) Chain {
   var out = streams.Writer.make(4096usize);
   out.put("KFC1");
-  put16(&mut out, u32.from(c.name.len()));
+  put16(&uni out, u32.from(c.name.len()));
   out.put(c.name.view());
-  putF(&mut out, c.length);
-  put8(&mut out, c.mode);
-  put32(&mut out, u32.from(c.bindings.len()));
+  putF(&uni out, c.length);
+  put8(&uni out, c.mode);
+  put32(&uni out, u32.from(c.bindings.len()));
   var i = 0usize;
   while i < c.bindings.len() {
-    put32(&mut out, (*c.bindings[i]).target);
-    put32(&mut out, (*c.bindings[i]).prop);
-    encodeTrack(&c.bindings[i].track, &mut out);
+    put32(&uni out, (*c.bindings[i]).target);
+    put32(&uni out, (*c.bindings[i]).prop);
+    encodeTrack(&c.bindings[i].track, &uni out);
     i = i + 1usize;
   }
-  put32(&mut out, u32.from(c.markers.len()));
+  put32(&uni out, u32.from(c.markers.len()));
   i = 0usize;
   while i < c.markers.len() {
-    putF(&mut out, (*c.markers[i]).time);
-    put32(&mut out, (*c.markers[i]).id);
-    putF(&mut out, (*c.markers[i]).arg);
+    putF(&uni out, (*c.markers[i]).time);
+    put32(&uni out, (*c.markers[i]).id);
+    putF(&uni out, (*c.markers[i]).arg);
     i = i + 1usize;
   }
   out.finish()
@@ -132,18 +132,18 @@ pub fn decodeClip(d: &Array[u8]) Option[Clip] {
   if d[0usize] != 'K' || d[1usize] != 'F' || d[2usize] != 'C' || d[3usize] != '1' { return None; }
   var cur = streams.ByteCursor.over(d);
   _ = cur.skip(4usize);
-  let nameLen = usize.from(get16(&mut cur)?);
+  let nameLen = usize.from(get16(&uni cur)?);
   let name = String.fromBytes(cur.getBytes(nameLen)?);
   var clip = Clip.make(name.view(), LOOP_ONCE);
   clip.length = cur.getLE[f32]()?;
-  clip.mode = get8(&mut cur)?;
+  clip.mode = get8(&uni cur)?;
   let nb = usize.from(cur.getLE[u32]()?);
   if nb > 1048576usize || clip.mode > LOOP_PINGPONG { return None; }
   var i = 0usize;
   while i < nb {
     let target = cur.getLE[u32]()?;
     let prop = cur.getLE[u32]()?;
-    let tr = decodeTrack(&mut cur)?;
+    let tr = decodeTrack(&uni cur)?;
     clip.bindings.push(Binding(target, prop, tr));
     i = i + 1usize;
   }
