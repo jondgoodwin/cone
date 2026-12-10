@@ -1458,7 +1458,7 @@ fn largeAlloc(h: *Heap, n: usize, align: usize, fresh: *u32) usize {
       }
       ent.size = n;
       ent.stamp = 0u64;
-      if ok && largeInsert(l, &mut ent) {
+      if ok && largeInsert(l, &uni ent) {
         l.live = l.live + 1u64;
         l.bytes = l.bytes + u64.from(ent.committed);
         l.cacheHits = l.cacheHits + 1u64;
@@ -1488,7 +1488,7 @@ fn largeAlloc(h: *Heap, n: usize, align: usize, fresh: *u32) usize {
   }
   cCommit(l, 1u64);
   var ent = LEntry(addr, r, reserved, commitBytes, n, 0u64);
-  if !largeInsert(l, &mut ent) {
+  if !largeInsert(l, &uni ent) {
     osplat.release(r, reserved);
     osplat.unlock(l as usize);
     return 0usize;
@@ -1923,12 +1923,12 @@ pub fn cnm_create(s: *Settings) usize {
 // extra left at 64 MiB. Programs set these through CNMALLOC=largereserve=<n>,largereservecap=<n> instead.
 pub fn cnm_make_lr(reserve: usize, mode: usize, delayMs: u64, largeCap: usize, largeReserve: usize) usize {
   var s = Settings(reserve, mode, delayMs, largeCap, 0usize, 0usize, 1024usize, largeReserve, 67108864usize, 1usize, 8usize, 64usize, 262144usize, 8usize, 4usize);
-  cnm_create(&mut s)
+  cnm_create(&uni s)
 }
 
 pub fn cnm_make(reserve: usize, mode: usize, delayMs: u64, largeCap: usize) usize {
   var s = Settings(reserve, mode, delayMs, largeCap, 0usize, 0usize, 1024usize, 2usize, 67108864usize, 1usize, 8usize, 64usize, 262144usize, 8usize, 4usize);
-  cnm_create(&mut s)
+  cnm_create(&uni s)
 }
 
 // A heap from the CNMALLOC environment variable. shim says whether the shim's common paths of design 2 will serve this
@@ -1936,16 +1936,16 @@ pub fn cnm_make(reserve: usize, mode: usize, delayMs: u64, largeCap: usize) usiz
 // Behind the shim on Windows the design is 2 when CNMALLOC names none (row 533); everywhere else it is 1.
 pub fn cnm_boot(shim: bool) usize {
   var s = Settings(0usize, 0usize, 0u64, 0usize, 0usize, 0usize, 1024usize, 2usize, 67108864usize, 1usize, 8usize, 64usize, 262144usize, 8usize, 4usize);
-  cnm_defaults(&mut s);
+  cnm_defaults(&uni s);
   #if #os == .windows { if shim { s.design = 2usize; } }
   // the settings text is read into a scratch area, so the heap's own region is not made yet: a small
   // reservation holds it for the moment
   let tmp = osplat.reserve(65536usize);
   if tmp == 0usize { return 0usize; }
   if !osplat.commit(tmp, 4096usize) { osplat.release(tmp, 65536usize); return 0usize; }
-  cnm_readEnv(&mut s, tmp);
+  cnm_readEnv(&uni s, tmp);
   osplat.release(tmp, 65536usize);
-  cnm_create(&mut s)
+  cnm_create(&uni s)
 }
 
 // FORK SAFETY (row 550). The shim registers these with pthread_atfork (Linux): the C library's own allocator is fork-safe,
@@ -2021,12 +2021,12 @@ fn doMalloc(h: *Heap, n: usize, zero: bool) usize {
   if n <= maxSmall {
     var fresh = 0u32;
     let cl = classOf(h, n);
-    let a = smallAlloc(h, cl, &mut fresh);
+    let a = smallAlloc(h, cl, &uni fresh);
     if a != 0usize && zero && fresh == 0u32 { memset(a as *u8, 0i32, classAt(h, cl).size); }
     return a;
   }
   var fresh = 0u32;
-  let a = largeAlloc(h, n, 0usize, &mut fresh);
+  let a = largeAlloc(h, n, 0usize, &uni fresh);
   if a != 0usize && zero && fresh == 0u32 { memset(a as *u8, 0i32, n); }
   a
 }
@@ -2148,11 +2148,11 @@ pub fn cnm_aligned(hh: usize, align: usize, n: usize) *u8 {
     while cl < nClasses && (classAt(h, cl).size & (align - 1usize)) != 0usize { cl = cl + 1usize; }
     if cl < nClasses {
       var fresh = 0u32;
-      return smallAlloc(h, cl, &mut fresh) as *u8;
+      return smallAlloc(h, cl, &uni fresh) as *u8;
     }
   }
   var fresh = 0u32;
-  largeAlloc(h, n, align, &mut fresh) as *u8
+  largeAlloc(h, n, align, &uni fresh) as *u8
 }
 
 pub fn cnm_aligned_realloc(hh: usize, p: *u8, n: usize, align: usize) *u8 {
@@ -2236,7 +2236,7 @@ pub fn cnm_batch_alloc(hh: usize, cl: usize, n: usize, got: *usize) usize {
   var fresh = 0u32;
   lockClass(h, c);
   while k < n {
-    let a = takeCell(h, c, cl, &mut fresh);
+    let a = takeCell(h, c, cl, &uni fresh);
     if a == 0usize { break; }
     wr(a, u64.from(head));
     head = a;

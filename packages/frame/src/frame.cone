@@ -123,61 +123,61 @@ pub struct World[S] {
   // Once, before the first frame: make the state, and what the world draws with
   // (the window is host.window(), unless the run is headless). None ends the
   // run, with exit code 1 and no 'quit'.
-  pub start: &fn(host: &mut Host) Option[S];
+  pub start: &fn(host: &uni Host) Option[S];
 
   // Each event waiting at the top of a frame, in order, before any step. The
   // runner has already handled what every window handles (quit, Escape
   // unless Config.escapeQuits is false, F11, a resize, which sets
   // host.window().resized). With escapeQuits false the Escape key arrives
   // here like any key, and the world stops the run, or not, with host.stop().
-  pub event: &fn(host: &mut Host, st: &uni S, e: &imm sdl.Event);
+  pub event: &fn(host: &uni Host, st: &uni S, e: &imm sdl.Event);
 
   // One fixed step of 'step.dt' seconds: the world moves from its state at
   // 'step.index' to the next. Called 0..Config.maxCatchUp times a frame.
-  pub simulate: &fn(host: &mut Host, st: &uni S, step: &imm Step, scratch: &mut Arena);
+  pub simulate: &fn(host: &uni Host, st: &uni S, step: &imm Step, scratch: &uni Arena);
 
   // The render phase: record the frame, the picture 'alpha' of the way from
   // the state before the last step to the state after it (0 <= alpha < 1).
-  pub draw: &fn(host: &mut Host, st: &uni S, alpha: f32, scratch: &mut Arena);
+  pub draw: &fn(host: &uni Host, st: &uni S, alpha: f32, scratch: &uni Arena);
 
   // Once, after the last frame: the run's exit code, which 'run' returns. The
   // state is finalized after it returns.
-  pub quit: &fn(host: &mut Host, st: &uni S) i32;
+  pub quit: &fn(host: &uni Host, st: &uni S) i32;
 
   // The server-communication slot, each frame after the steps: read
   // 'net.inbound', add to 'net.outbound', never wait. Default: nothing.
-  pub network: &fn(host: &mut Host, st: &uni S, net: &mut NetQueues);
+  pub network: &fn(host: &uni Host, st: &uni S, net: &uni NetQueues);
 
   // Each frame after network: copy what render reads out of what simulate
   // wrote, so render never reads the simulation's own state. Default: nothing.
-  pub publish: &fn(host: &mut Host, st: &uni S);
+  pub publish: &fn(host: &uni Host, st: &uni S);
 
   // Each frame after render: show the frame, and wait until the next can be
   // drawn. A world whose render presents leaves it out. Default: nothing.
-  pub present: &fn(host: &mut Host, st: &uni S);
+  pub present: &fn(host: &uni Host, st: &uni S);
 
 }
 
 // A World with the five callbacks every world needs, and nothing in the other
 // three slots. S comes from what 'start' returns.
-pub fn worldOf[S](start: &fn(host: &mut Host) Option[S],
-    event: &fn(host: &mut Host, st: &uni S, e: &imm sdl.Event),
-    simulate: &fn(host: &mut Host, st: &uni S, step: &imm Step, scratch: &mut Arena),
-    draw: &fn(host: &mut Host, st: &uni S, alpha: f32, scratch: &mut Arena),
-    quit: &fn(host: &mut Host, st: &uni S) i32) World[S] {
+pub fn worldOf[S](start: &fn(host: &uni Host) Option[S],
+    event: &fn(host: &uni Host, st: &uni S, e: &imm sdl.Event),
+    simulate: &fn(host: &uni Host, st: &uni S, step: &imm Step, scratch: &uni Arena),
+    draw: &fn(host: &uni Host, st: &uni S, alpha: f32, scratch: &uni Arena),
+    quit: &fn(host: &uni Host, st: &uni S) i32) World[S] {
   World[S](start, event, simulate, draw, quit, &noNetwork[S], &noPublish[S], &noPresent[S])
 }
 
-fn noNetwork[S](host: &mut Host, st: &uni S, net: &mut NetQueues) {}
-fn noPublish[S](host: &mut Host, st: &uni S) {}
-fn noPresent[S](host: &mut Host, st: &uni S) {}
+fn noNetwork[S](host: &uni Host, st: &uni S, net: &uni NetQueues) {}
+fn noPublish[S](host: &uni Host, st: &uni S) {}
+fn noPresent[S](host: &uni Host, st: &uni S) {}
 
 // The loop, run by the program's 'main'. Its answer is quit's, or 1 if the
 // host could not open or 'start' failed.
 pub fn run[S](config: Config, world: &World[S]) i32 {
   var host = Host.open(config);
   if !host.isOpen() { return 1i32; }
-  var started = world.start(&mut host);
+  var started = world.start(&uni host);
   match &uni started {
     case var &uni Some(state) {
       var net = NetQueues();   // the network slot's queues, the loop's own
@@ -187,7 +187,7 @@ pub fn run[S](config: Config, world: &World[S]) i32 {
         host.beginPhase(PHASE_INPUT);
         while true {
           match host.nextEvent() {
-            case let Some(e) { world.event(&mut host, &uni *state, &imm e); }
+            case let Some(e) { world.event(&uni host, &uni *state, &imm e); }
             else { break; }
           }
         }
@@ -196,32 +196,32 @@ pub fn run[S](config: Config, world: &World[S]) i32 {
         host.beginPhase(PHASE_SIMULATE);
         while host.nextStep() {
           let step = host.step();
-          world.simulate(&mut host, &uni *state, &imm step, &mut scratch);
+          world.simulate(&uni host, &uni *state, &imm step, &uni scratch);
         }
         host.endPhase(PHASE_SIMULATE);
 
         host.beginPhase(PHASE_NETWORK);
         net.ticks = host.netTicks();
-        world.network(&mut host, &uni *state, &mut net);
-        host.endNet(&mut net);
+        world.network(&uni host, &uni *state, &uni net);
+        host.endNet(&uni net);
         host.endPhase(PHASE_NETWORK);
 
         host.beginPhase(PHASE_PUBLISH);
-        world.publish(&mut host, &uni *state);
+        world.publish(&uni host, &uni *state);
         host.endPhase(PHASE_PUBLISH);
 
         host.beginPhase(PHASE_RENDER);
         let alpha = host.alpha();
-        world.draw(&mut host, &uni *state, alpha, &mut scratch);
+        world.draw(&uni host, &uni *state, alpha, &uni scratch);
         host.endPhase(PHASE_RENDER);
 
         host.beginPhase(PHASE_PRESENT);
-        world.present(&mut host, &uni *state);
+        world.present(&uni host, &uni *state);
         host.endPhase(PHASE_PRESENT);
 
         host.endFrame();
       }
-      let code = world.quit(&mut host, &uni *state);
+      let code = world.quit(&uni host, &uni *state);
       host.finish();
       return code;
     }
@@ -278,12 +278,12 @@ pub struct Config {
   }
 
   // Steps of 1/hz seconds (to the nanosecond below)
-  pub fn setStepHz(self: &mut, hz: u32) {
+  pub fn setStepHz(self: &uni, hz: u32) {
     stepNs = 1000000000u64 / u64.from(hz);
   }
 
   // The window's title
-  pub fn setTitle(self: &mut, text: &str) {
+  pub fn setTitle(self: &uni, text: &str) {
     title.clear();
     title.append(text);
   }
