@@ -81,14 +81,19 @@ fn @target("avx2") adlerGroupsWide(data: &Array[u8], at: usize, groups: usize, x
   let ones = Vector[i32, 16]() <- fill 1i32;
   var acc = Vector[i32, 8]() <- fill 0i32;
   var wsum = Vector[i32, 8]() <- fill 0i32;
+  let dp = data as *u8;
   var g = 0usize;
   var p = at;
   while g < groups {
     let stop = if g + 32usize < groups {g + 32usize} else {groups};
     var a16 = Vector[i16, 16]() <- fill 0i16;
     while g < stop {
-      let v = Vector[u8, 16].load(data, p);
-      let u = Vector[u8, 16].load(data, p + 16usize);
+      var v = Vector[u8, 16]() <- fill 0u8;
+      var u = Vector[u8, 16]() <- fill 0u8;
+      // Raw access: the caller runs this only when data[at, at + 32 * groups) is inside 'data' (checked there),
+      // and p + 32 <= at + 32 * groups for every group; the copies are 16 bytes each into locals of 16 bytes
+      mem.moveRaw[u8]((&uni v) as *u8, dp + p, 16usize);
+      mem.moveRaw[u8]((&uni u) as *u8, dp + (p + 16usize), 16usize);
       let a = Vector[i16, 16].from(v);
       let b = Vector[i16, 16].from(u);
       let ma = Vector[i32, 16].from(a) * Vector[i32, 16].from(wa);
@@ -153,7 +158,7 @@ pub struct Adler32 {
         if vec && stop - i >= 64usize {
           // whole 32-byte groups; the bytes after them go through the loop below
           let groups = (stop - i) / 32usize;
-          if wide {
+          if wide && stop <= data.len {
             adlerGroupsWide(data, i, groups, &uni x, &uni y);
           } else {
             adlerGroups(data, i, groups, &uni x, &uni y);
