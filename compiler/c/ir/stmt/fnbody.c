@@ -451,10 +451,19 @@ void fnBodyDemandReach(FnDclNode *fn) {
                 complete = 0;
             continue;
         }
-        siVisit(next->value, reachNode, &set);
-        FnSigNode *sig = (FnSigNode *)next->vtype;
-        for (uint32_t p = 0; p < sig->parms->used; ++p)
-            shapeDeathFns(nodesGet(sig->parms, p), reachDying, &set);
+        // What a typed body names is read once; the next traversal that reaches it takes the list
+        if (!next->reachread) {
+            ReachSet found = {NULL, 0, 0, ++reachMark};
+            siVisit(next->value, reachNode, &found);
+            FnSigNode *sig = (FnSigNode *)next->vtype;
+            for (uint32_t p = 0; p < sig->parms->used; ++p)
+                shapeDeathFns(nodesGet(sig->parms, p), reachDying, &found);
+            next->reachedges = found.fns;
+            next->nreachedges = found.used;
+            next->reachread = 1;
+        }
+        for (uint32_t e = 0; e < next->nreachedges; ++e)
+            reachAdd(&set, next->reachedges[e]);
     }
     // Everything reachable was read: nothing beyond these needs looking at again
     if (complete) {
