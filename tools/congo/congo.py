@@ -5015,6 +5015,121 @@ def cmd_test(args: argparse.Namespace) -> int:
     return 0
 
 
+BENCH = "bench"
+BENCH_ENV = "CONE_BENCH_LINES"
+BENCH_PREFIX = "@bench\t"
+
+
+def read_bench_file(path: Path) -> dict[str, tuple[float, float, int]]:
+    """A results file: name, medianNs, madNs, rounds on each tab-separated line."""
+    if not path.is_file():
+        raise CongoError(f"no results file {path}")
+    found: dict[str, tuple[float, float, int]] = {}
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        try:
+            if len(parts) < 4:
+                raise ValueError
+            found[parts[0]] = (float(parts[1]), float(parts[2]), int(parts[3]))
+        except ValueError:
+            raise CongoError(f"{path}:{n}: not a results line (name, medianNs, madNs, rounds,"
+                             f" tab-separated)") from None
+    return found
+
+
+def bench_compare(old: dict[str, tuple[float, float, int]],
+                  new: dict[str, tuple[float, float, int]]) -> list[str]:
+    """One line for each bench: name, old and new median ns, and new / old."""
+    lines = []
+    width = max([len(n) for n in [*old, *new]] + [4])
+    lines.append(f"{'name'.ljust(width)}  {'old ns':>12}  {'new ns':>12}  {'new/old':>8}")
+    for name in sorted({*old, *new}):
+        if name not in old:
+            lines.append(f"{name.ljust(width)}  {'-':>12}  {new[name][0]:>12.3f}  {'new':>8}")
+        elif name not in new:
+            lines.append(f"{name.ljust(width)}  {old[name][0]:>12.3f}  {'-':>12}  {'gone':>8}")
+        else:
+            o, n = old[name][0], new[name][0]
+            ratio = f"{n / o:.2f}" if o > 0 else "-"
+            lines.append(f"{name.ljust(width)}  {o:>12.3f}  {n:>12.3f}  {ratio:>8}")
+    return lines
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    """'congo bench': build each program of the package's bench folder in release,
+    run it alone, show its benches and save them in bench/results/<tag>.txt."""
+    pkg = current_package()
+    folder = pkg.root / BENCH
+    if not folder.is_dir():
+        raise CongoError(f"{pkg.name} has no {BENCH} folder: put .cone programs that call"
+                         f" testing.bench in {shown(folder)}")
+    old = read_bench_file(Path(args.compare)) if args.compare else None
+    files = programs(folder, args.name)
+    if not files:
+        raise CongoError(f"{shown(folder)} holds no .cone program"
+                         + (f" with '{args.name}' in its name" if args.name else ""))
+    if pkg.output != "library":
+        raise CongoError(f"{pkg.name} is an executable package, and a bench imports the"
+                         f" package it times; only a library can be imported")
+    tag = args.tag or time.strftime("%Y%m%d-%H%M%S")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
+        raise CongoError(f"--tag '{tag}': use letters, digits, '.', '_' and '-' only")
+    tally = Tally()
+    session = prepare_package(pkg, "release", None, tally)
+    if session is None:
+        return 1
+    results: dict[str, tuple[float, float, int]] = {}
+    failed: list[str] = []
+    os.environ[BENCH_ENV] = "1"
+    try:
+        for file in files:
+            say("Benching", file.stem)
+            into = session.out / BENCH / file.stem
+            try:
+                exe = build_program(session, file, into)
+            except CongoError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                failed.append(f"{file.stem}: does not build")
+                continue
+            ran = run_program(exe, into, args.timeout, f"{pkg.name}-{file.stem}", pkg.root, 0)
+            out = ran.stdout.decode("utf-8", errors="replace")
+            for line in out.splitlines():
+                if not line.startswith(BENCH_PREFIX):
+                    print(line, flush=True)
+                    continue
+                parts = line[len(BENCH_PREFIX):].split("\t")
+                try:
+                    name = " ".join(parts[:-3])
+                    med, mad, rounds = float(parts[-3]), float(parts[-2]), int(parts[-1])
+                except (ValueError, IndexError):
+                    print(line, flush=True)
+                    continue
+                results[name] = (med, mad, rounds)
+                print(f"     {name}: {med:.3f} ns/call (median of {rounds}, MAD {mad:.3f})",
+                      flush=True)
+            if ran.returncode is None:
+                failed.append(f"{file.stem}: timed out after {args.timeout} seconds")
+            elif ran.returncode != 0:
+                err = ran.stderr.decode("utf-8", errors="replace")
+                print(indent(last_lines(err)), file=sys.stderr, flush=True)
+                failed.append(f"{file.stem}: exit status {ran.returncode}")
+    finally:
+        del os.environ[BENCH_ENV]
+    out_file = folder / "results" / f"{tag}.txt"
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"{name}\t{m:.3f}\t{d:.3f}\t{r}\n" for name, (m, d, r) in results.items())
+    out_file.write_text(body, encoding="utf-8", newline="\n")
+    say("Wrote", f"{len(results)} bench(es) to {shown(out_file)}")
+    if old is not None:
+        print("\n".join(bench_compare(old, results)))
+    if failed:
+        print("failed:\n" + indent("\n".join(failed), "    "), file=sys.stderr)
+        return 1
+    return 0
+
+
 def add_define_argument(parser: argparse.ArgumentParser) -> None:
     """TEMPORARY, a provisional mechanism whose final design is open: '-D',
     handed to conec as it is given, which checks it."""
@@ -5122,6 +5237,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                       help="write the expected output of a test that has none, from a"
                            " run; check it by hand against the source")
     test.set_defaults(func=cmd_test)
+    bench = sub.add_parser("bench", help="build and run this package's bench programs in"
+                                         " release, and save their timings")
+    bench.add_argument("name", nargs="?",
+                       help="only the programs whose file name contains this")
+    bench.add_argument("--tag", default=None,
+                       help="the results file is bench/results/<tag>.txt (default: the date and time)")
+    bench.add_argument("--compare", metavar="FILE", default=None,
+                       help="a results file of an earlier run: print old, new and new/old")
+    bench.add_argument("--timeout", type=float, default=600, metavar="SECONDS",
+                       help="stop a program that runs longer than this (default 600)")
+    bench.set_defaults(func=cmd_bench, release=True)
     clean = sub.add_parser("clean", help="delete what a build wrote")
     clean.add_argument("file", nargs="?", help="a lone .cone file whose build to delete")
     clean.set_defaults(func=cmd_clean)
