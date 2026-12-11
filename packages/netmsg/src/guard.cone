@@ -1,0 +1,48 @@
+// The seam for an application's own cryptography. netmsg has no cipher: an
+// application that wants its packets sealed gives each connection a
+// PacketGuard, installed when the connection's handshake ends (ConnectionCore.setGuard,
+// or the 'accept' of a HandshakeApp). With none installed the wire is exactly
+// what it always was.
+//
+// A guarded packet is its header in the clear, then what 'seal' made of the
+// rest. The header is every byte before the packet's counts (21 bytes for a
+// payload packet: protocol id, kind, session, sequence, ack, ack bits; all 13
+// for a Disconnect), and the guard must authenticate it, so a flipped bit
+// anywhere in the datagram is refused. A packet 'open' refuses is dropped and
+// counted (ConnectionCore.guardRefusals) and never answered: it is the
+// ordinary thing a forged or damaged packet is, not a fault.
+
+pub trait PacketGuard {
+  // Bytes 'seal' adds to a packet (a tag, say). maxPacket holds for the whole
+  // sealed datagram: the connection builds each packet this much smaller
+  pub fn overhead(self: &) usize;
+
+  // The sealed form of 'payload', authenticating 'header' beside it. The
+  // result is at most payload.len + overhead() bytes
+  pub fn seal(self: &mut, header: &Array[u8], payload: &Array[u8]) List[u8];
+
+  // The payload 'sealed' holds, or None when it does not authenticate with
+  // 'header'
+  pub fn open(self: &mut, header: &Array[u8], sealed: &Array[u8]) Option[List[u8]];
+}
+
+// An owner of a guard, the one a connection holds ('+ ShapeKeeping': a call
+// through it keeps the borrows its caller holds)
+pub alias Guard = Uni[PacketGuard + ShapeKeeping];
+
+// What the application decides at the handshake. The server's endpoint asks it,
+// in the one turn that also checks the admission limits, once a client's
+// cookie is proved (the cookie step is netmsg's and comes first, so no
+// application work, a key agreement say, runs for a client that has not shown it
+// receives at its address)
+pub struct HandshakeReply {
+  pub reply: List[u8];          // the application's bytes for the Accept
+  pub guard: Guard;             // the seal for this connection's packets
+}
+
+pub trait HandshakeApp {
+  // The client's handshake bytes arrived from 'from' (the address as text). Some
+  // to accept, with the reply and the guard; None to refuse (the client is
+  // told it is denied)
+  pub fn accept(self: &mut, from: &str, hello: &Array[u8]) Option[HandshakeReply];
+}
