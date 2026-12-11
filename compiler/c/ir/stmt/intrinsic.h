@@ -395,8 +395,9 @@ void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl);
 void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl);
 
 // The CPU features '@target("...")' and 'mem.cpuHas("...")' know, all x86
-// ones that 'cpuid' answers without a look at the operating system's state
-#define TargetFeatureWords "sse4.1, ssse3, sse4.2, aes, pclmul and sha"
+// ones that 'cpuid' answers, 'fma' also needing the operating system to save
+// the AVX registers ('xgetbv')
+#define TargetFeatureWords "sse4.1, ssse3, sse4.2, aes, pclmul, sha and fma"
 
 // Is the text (not null ended, len bytes) one of those feature names?
 int targetFeatureKnown(char *name, size_t len);

@@ -30,6 +30,9 @@ typedef struct {
     INode *site;        // the borrow that made it
     Name *by;           // the method whose returned borrow carries it, for the message, or NULL
     FnDclNode *tiedfn;  // the function naming no lifetime whose result carries it, for the message, or NULL
+    ClosureInfo *storeclo;  // a call could store it only through a capture of this closure, else NULL,
+    ClosureCap *storecap;   // the capture
+    Name *storefn;          // and the function or method called, for the note (loanStoreNote)
     Place place;        // what it borrows
     uint32_t next;      // the next loan with the same root variable
     uint32_t mayhold;   // where in 'maypool' every holder that may hold it on some path is
@@ -321,6 +324,7 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->site = site;
     loan->by = NULL;
     loan->tiedfn = NULL;
+    loan->storeclo = NULL;
     loan->place = *pl;
     loan->mayhold = 0;
     loan->nmay = 0;
@@ -416,7 +420,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     *loan = loans[base];
     loan->site = site;
     loan->by = NULL;
-    loan->tiedfn = NULL;
+    loan->tiedfn = NULL;    // 'storeclo' stays the base's: a clone is what a shape refusal names
     loan->mayhold = 0;
     loan->nmay = 0;
     loan->maycap = 0;
@@ -522,6 +526,7 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->site = (INode *)parm;
     loan->by = NULL;
     loan->tiedfn = NULL;
+    loan->storeclo = NULL;
     memset(&loan->place, 0, sizeof(Place));
     loan->place.var = var;
     loan->place.deref = 1;
@@ -2010,9 +2015,37 @@ static char *loanTieNote(Loan *loan, VarDclNode *holder, char *buf, size_t size)
     return buf;
 }
 
+// Where a call could store the borrow only through a closure's capture, a note
+// at the literal naming it and saying how to take it out of the question
+static void loanStoreNote(uint32_t id) {
+    Loan *loan = &loans[id];
+    ClosureCap *cap = loan->storecap;
+    if (loan->storeclo == NULL || cap == NULL)
+        return;
+    char srcname[128];
+    loanSourceName(&loan->place, srcname, sizeof(srcname));
+    char *name = &cap->dcl->namesym->namestr;
+    char *fnname = loan->storefn ? &loan->storefn->namestr : "the function called";
+    if (cap->state)
+        errorMsgNode((INode *)loan->storeclo->lit, Uncounted,
+            "... the closure written here keeps a borrow in its state entry '%s', and by their types '%s' could leave a borrow of '%s' there. Keep a copy of the value in the closure, not a borrow of it ('[scale]', not '[s = &scale]').",
+            name, fnname, srcname);
+    else
+        errorMsgNode((INode *)loan->storeclo->lit, Uncounted,
+            "... the closure written here holds a borrow of '%s', which itself holds borrows, and by their types '%s' could leave a borrow of '%s' in it. Give the closure its own copy of what it reads, as a state entry ('[v = *%s]'): listing '%s' alone copies its borrows too.",
+            name, fnname, srcname, name, name);
+}
+
 // A use of a holder is a node naming it, or, where its value dies with a
 // finalizer that may read what it holds, its declaration (pwHolderDies)
+static void loanReportMsg(Pending *pend, INode *usenode);
+
 static void loanReport(Pending *pend, INode *usenode) {
+    loanReportMsg(pend, usenode);
+    loanStoreNote(pend->loan);
+}
+
+static void loanReportMsg(Pending *pend, INode *usenode) {
     Loan *loan = &loans[pend->loan];
     char srcname[128];
     char where[160];
@@ -2227,6 +2260,12 @@ static void loanUsedText(Pending *pend, INode *usenode, char *used, size_t size)
 void loanReturnedBy(uint32_t loan, Name *method) {
     if (loans[loan].by == NULL)
         loans[loan].by = method;
+}
+
+void loanStoreBy(uint32_t loan, ClosureInfo *clo, ClosureCap *cap, Name *fn) {
+    loans[loan].storeclo = clo;
+    loans[loan].storecap = cap;
+    loans[loan].storefn = fn;
 }
 
 void loanTiedBy(uint32_t loan, FnDclNode *fn) {
@@ -3992,6 +4031,7 @@ int loanShapeMayMark(uint32_t loan) {
 static void loanShapeEmit(INode *node, uint32_t loan, int why, char *msg) {
     int code = loanShapeIsSum(loan) ? ErrorVariantReshape : why == ReshapeStore ? ErrorShapeStore : ErrorShapeReshape;
     errorMsgNode(node, code, "%s", msg);
+    loanStoreNote(loan);
 }
 
 // What to do about a borrow held across a change, less the 'before this store' that

@@ -387,6 +387,9 @@ typedef struct InsideSet {
     INode *whole;   // the one type asked of as a whole, or NULL (itypeMayHoldBorrowOfWhole)
     INode *asking[HoldsBorrowMaxDepth];
     int askcnt;
+    // The closure capture through which 'insideHolds' answered yes, else NULL
+    ClosureInfo *byclo;
+    ClosureCap *bycap;
 } InsideSet;
 
 static void insideCollect(InsideSet *set, INode *type) {
@@ -560,6 +563,24 @@ static int insideMayView(INode *x, StructNode *trait) {
     return 1;
 }
 
+static int insideHolds(InsideSet *set, INode *type);
+
+// Can what a closure's capture borrows be stored into? 'type' is the capture
+// field's, a borrow: the borrow itself is never replaced, so only a referent
+// that carries borrows, or hides what it holds, is a way in
+static int insideHoldsCapture(InsideSet *set, INode *type) {
+    INode *ref = itypeGetTypeDcl(type);
+    if (ref == NULL || (ref->tag != RefTag && ref->tag != ArrayRefTag))
+        return insideHolds(set, type);
+    INode *referent = ((RefNode *)ref)->vtexp;
+    if (!isTypeNode(referent))
+        return 1;
+    INode *refdcl = itypeGetTypeDcl(referent);
+    if (refdcl != NULL && !itypeIsArena(refdcl) && !itypeCarriesBorrow(refdcl))
+        return 0;
+    return insideHolds(set, referent);
+}
+
 static int insideHolds(InsideSet *set, INode *type) {
     if (type == NULL)
         return 1;
@@ -655,9 +676,24 @@ static int insideHolds(InsideSet *set, INode *type) {
         int holds = 0;
         INode **nodesp;
         uint32_t cnt;
+        // Asked of owned storage, a closure's capture slot is no way in: only
+        // the compiler fills it, with a borrow of the variable the literal
+        // names (typeLitNewClosure), and the body cannot assign it, so what is
+        // asked is the referent. A state entry is a field as any other is
+        ClosureInfo *clo = set->owned ? closureOfStruct(type) : NULL;
         for (nodelistFor(&st->fields, cnt, nodesp)) {
-            if (insideHolds(set, ((IExpNode *)*nodesp)->vtype)) {
+            ClosureCap *cap = NULL;
+            for (uint32_t i = 0; clo && i < clo->ncaps; ++i) {
+                if (clo->caps[i].field == (FieldDclNode *)*nodesp)
+                    cap = &clo->caps[i];
+            }
+            INode *vtype = ((IExpNode *)*nodesp)->vtype;
+            if (cap && !cap->state ? insideHoldsCapture(set, vtype) : insideHolds(set, vtype)) {
                 holds = 1;
+                if (cap) {
+                    set->byclo = clo;
+                    set->bycap = cap;
+                }
                 break;
             }
         }
@@ -680,10 +716,16 @@ static int insideHolds(InsideSet *set, INode *type) {
     }
 }
 
-static int insideAsk(INode *holder, INode *x, int readonly, int owned) {
+static int insideAsk(INode *holder, INode *x, int readonly, int owned, ClosureInfo **byclo, ClosureCap **bycap) {
+    if (byclo) {
+        *byclo = NULL;
+        *bycap = NULL;
+    }
     if (itypeHoldsNoBorrow(holder))
         return 0;
     InsideSet set;
+    set.byclo = NULL;
+    set.bycap = NULL;
     set.readonly = readonly;
     set.owned = owned;
     set.whole = NULL;
@@ -693,11 +735,16 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned) {
     insideCollect(&set, x);
     if (set.unseen)
         return 1;
-    return insideHolds(&set, holder);
+    int holds = insideHolds(&set, holder);
+    if (holds && byclo) {
+        *byclo = set.byclo;
+        *bycap = set.bycap;
+    }
+    return holds;
 }
 
 int itypeMayHoldBorrowInside(INode *holder, INode *x, int readonly) {
-    return insideAsk(holder, x, readonly, 0);
+    return insideAsk(holder, x, readonly, 0, NULL, NULL);
 }
 
 // Can 'holder' hold a borrow of an 'x' itself, not of a part of one? Asked of
@@ -708,6 +755,8 @@ static int itypeMayHoldBorrowOfWhole(INode *holder, INode *x) {
     if (itypeHoldsNoBorrow(holder))
         return 0;
     InsideSet set;
+    set.byclo = NULL;
+    set.bycap = NULL;
     set.readonly = 0;
     set.owned = 0;
     set.cnt = 1;
@@ -717,8 +766,8 @@ static int itypeMayHoldBorrowOfWhole(INode *holder, INode *x) {
     return set.whole == NULL || insideHolds(&set, holder);
 }
 
-int itypeMayHoldBorrowOwned(INode *holder, INode *x, int readonly) {
-    return insideAsk(holder, x, readonly, 1);
+int itypeMayHoldBorrowOwned(INode *holder, INode *x, int readonly, struct ClosureInfo **byclo, struct ClosureCap **bycap) {
+    return insideAsk(holder, x, readonly, 1, byclo, bycap);
 }
 
 // How many writable borrows deep a store into a value of this type can reach,

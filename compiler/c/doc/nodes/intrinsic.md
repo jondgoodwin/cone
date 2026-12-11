@@ -359,9 +359,12 @@ package, and `sliceEqDclNameRes` holds the declaration to that one signature
 
 Declared in `mem` beside the others, with no fallback body, lowered in `genlDeclaredIntrinsic`
 (`genllvm/genlexpr.c`). `@target("...")` on a function (`parseTargetAttr`, `FnDclNode.target`) gives it
-LLVM's `target-features` string (`genlFn`); the names are `targetFeatureKnown`'s.
+LLVM's `target-features` string (`genlFn`); the names are `targetFeatureKnown`'s: `sse4.1`, `ssse3`,
+`sse4.2`, `aes`, `pclmul`, `sha` and `fma`. LLVM's `+fma` implies `avx`, so a function with `@target("fma")`
+is VEX encoded and is called only after `cpuHas("fma")`. conestd's `cone_powf` is such a pair of
+functions (`math32pow.cone`).
 
 | Intrinsic | Phase | Lowering |
 |---|---|---|
 | `sha256rnds2[T]`, `sha256msg1[T]`, `sha256msg2[T]` | operation | a call of `llvm.x86.sha256rnds2` / `msg1` / `msg2` on `<4 x i32>`; T is `Vector[u32, 4]` only (`ClassVecU32x4`). A call outside a function whose `@target` names `sha` is `ErrorTargetNeeded` (`intrinsicTargetCheck`, from `fnCallFinalizeArgs`); on a target that is not x86, generation reports `ErrorTargetNeeded` too |
-| `cpuHas(feature: &str)` | operation | the argument must be a string literal naming a known feature (`ErrorTargetFeature`). On x86 a call of the internal function `cone.cpufeatures`, which asks `cpuid` (leaf 1 ecx, leaf 7 ebx, inline asm one register at a time, since the C ABI pass rewrites a struct-returning asm call) once and caches a mask in an internal global; constant false on any other target, a GPU or WebAssembly |
+| `cpuHas(feature: &str)` | operation | the argument must be a string literal naming a known feature (`ErrorTargetFeature`). On x86 a call of the internal function `cone.cpufeatures`, which asks `cpuid` (leaf 1 ecx, leaf 7 ebx, inline asm one register at a time, since the C ABI pass rewrites a struct-returning asm call) once and caches a mask in an internal global (`fma` also needs OSXSAVE, AVX and XCR0's XMM and YMM bits, read with `xgetbv`); constant false on any other target, a GPU or WebAssembly |
