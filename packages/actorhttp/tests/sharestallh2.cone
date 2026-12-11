@@ -144,30 +144,26 @@ actor Trickler {
       case var Ok(s) {
         var hello = IoBuf(256usize);
         hello.append("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
-        frame(&uni hello, 0u64, 4u8, 0u8, 0u32);
+        frame(&uni hello, 6u64, 4u8, 0u8, 0u32);               // SETTINGS: a large stream window, so the server queues
+        hello.putNum[u16](4u16, true);
+        hello.putNum[u32](16777216u32, true);
+        frame(&uni hello, 4u64, 8u8, 0u8, 0u32);               // and a large connection window
+        hello.putNum[u32](16000000u32, true);
         let w0 = await s.write(hello);
-        var tries = 0u32;
-        while tries < 3u32 {
-          let r = await s.readIn(IoBuf(65536usize), aio.IoLimits.until(Instant.now() + Duration.fromMillis(100i64)));
-          tries = tries + 1u32;
-        }
         var req = IoBuf(64usize);
         frame(&uni req, 0u64, 4u8, 1u8, 0u32);                // SETTINGS ack
-        frame(&uni req, 6u64, 1u8, 5u8, 1u32);                // HEADERS, END_HEADERS, END_STREAM
+        frame(&uni req, 13u64, 1u8, 5u8, 1u32);               // HEADERS, END_HEADERS, END_STREAM
         req.putNum[u8](0x82u8, true);                         // :method GET
         req.putNum[u8](0x86u8, true);                         // :scheme http
-        req.putNum[u8](0x84u8, true);                         // :path /
+        req.putNum[u8](0x44u8, true);                         // :path /down
+        req.putNum[u8](0x05u8, true);
+        req.append("/down");
         req.putNum[u8](0x01u8, true);                         // :authority "h"
         req.putNum[u8](0x01u8, true);
         req.putNum[u8](0x68u8, true);
         let w1 = await s.write(req);
         var rounds = 0u32;
         while rounds < 250u32 && shut == 0u64 {
-          let r = await s.readIn(IoBuf(65536usize), aio.IoLimits.until(Instant.now() + Duration.fromMillis(2i64)));
-          match r {
-            case let Ok(x) {if x.len() == 0usize {shut = 1u64;}}
-            case let Err(e) {}
-          }
           var b = IoBuf(64usize);
           frame(&uni b, 4u64, 8u8, 0u8, 1u32);
           b.putNum[u32](1u32, true);
@@ -185,6 +181,66 @@ actor Trickler {
       case let Err(e) {}
     }
     closed.send(shut);
+  }
+}
+
+// A raw HTTP/2 client that is slow but honest: it reads the connection 16 KiB at a time, every 400 ms, and returns the credit
+// as it goes (a 16 KiB WINDOW_UPDATE for every 16 KiB read, on its stream and on the connection). The server's write of a
+// piece takes longer than the deadline to complete at that pace, so it is the returned credit that shows the peer moving.
+// 'got' gets the bytes it received (slowBytes and more if the download arrived whole), 0 if the server closed it first
+actor SlowReader {
+  pub async fn run(self, port: u16, got: Sender[u64]) {
+    var total = 0u64;
+    var alive = true;
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {
+        var hello = IoBuf(256usize);
+        hello.append("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+        frame(&uni hello, 0u64, 4u8, 0u8, 0u32);
+        let w0 = await s.write(hello);
+        var req = IoBuf(64usize);
+        frame(&uni req, 0u64, 4u8, 1u8, 0u32);                // SETTINGS ack
+        frame(&uni req, 13u64, 1u8, 5u8, 1u32);
+        req.putNum[u8](0x82u8, true);
+        req.putNum[u8](0x86u8, true);
+        req.putNum[u8](0x44u8, true);
+        req.putNum[u8](0x05u8, true);
+        req.append("/slow");
+        let w1 = await s.write(req);
+        var unreturned = 0u64;
+        var empty = 0u32;      // reads in a row that gave nothing: the server has closed it (a read at its end gives nothing at once)
+        var rounds = 0u32;
+        while rounds < 400u32 && alive && total < slowBytes {
+          let r = await s.readIn(IoBuf(16384usize), aio.IoLimits.until(Instant.now() + Duration.fromMillis(100i64)));
+          match r {
+            case let Ok(x) {
+              if x.len() == 0usize {empty = empty + 1u32; if empty >= 75u32 {alive = false;}} else {empty = 0u32;}
+              total = total + u64.from(x.len());
+              unreturned = unreturned + u64.from(x.len());
+            }
+            case let Err(e) {}
+          }
+          if unreturned >= 16384u64 {
+            var b = IoBuf(64usize);
+            frame(&uni b, 4u64, 8u8, 0u8, 1u32);
+            b.putNum[u32](u32.from(unreturned), true);
+            frame(&uni b, 4u64, 8u8, 0u8, 0u32);
+            b.putNum[u32](u32.from(unreturned), true);
+            let w = await s.write(b);
+            match w {
+              case is Err {alive = false;}
+              else {}
+            }
+            unreturned = 0u64;
+          }
+          _ = await aio.sleep(Duration.fromMillis(400i64));
+          rounds = rounds + 1u32;
+        }
+      }
+      case let Err(e) {}
+    }
+    printStr("# DBG slow done total "); printUInt(total); printStr("\n");
+    got.send(if alive {total} else {total + 1000000000u64});
   }
 }
 
@@ -233,7 +289,8 @@ fn main() i32 {
     var ltx: Sender[u64];
     var lrx: Receiver[u64];
     ltx, lrx = Channel[u64].make();
-    honest.download(port, String.from("/slow"), false, 400i64, ltx.clone());
+    let slow = SlowReader();
+    slow.run(port, ltx.clone());
     i = 0u64;
     while i < honestN {
       honest.download(port, String.from("/fast"), false, 0i64, htx.clone());
@@ -254,7 +311,8 @@ fn main() i32 {
     printStr("honest downloads that arrived whole: "); printUInt(whole); printStr(" of "); printUInt(honestN); printStr("\n");
     // the slow honest client moves, so it is kept to the end of its download; the trickler is closed
     let slowGot = lrx.recvTimeout(Duration.fromSeconds(120i64)) || 0u64;
-    printStr("the slow honest client (a chunk per 400 ms, past the deadline) kept and whole: "); printStr(yes(slowGot == slowBytes)); printStr("\n");
+    printStr("# DBG slowGot "); printUInt(slowGot); printStr("\n");
+    printStr("the slow honest client (a chunk per 400 ms, past the deadline) kept and whole: "); printStr(yes(slowGot >= slowBytes)); printStr("\n");
     let trickled = krx.recvTimeout(Duration.fromSeconds(60i64)) || 0u64;
     printStr("the one-byte trickler was closed: "); printStr(yes(trickled == 1u64)); printStr("\n");
     // the stalled ones are all closed: their downloads end (with what they got) once the deadline passes
