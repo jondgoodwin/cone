@@ -423,8 +423,7 @@ void nametblHookNamespace(Namespace *ns) {
 // Hide, in the current hooktable, every name the hooktables beneath it hooked:
 // each is given back the node it had before the first of them hooked it, so
 // that none of what those tables hold is in reach until this table is popped.
-// Each name is hooked once, however many tables beneath hooked it, because
-// nametblHookPop restores a table's entries in the order they were made. The
+// Each name is hooked once, however many tables beneath hooked it. The
 // first walk saves each name's current node, marking it so a name met again is
 // not saved twice; the second writes back the oldest saved node, which, since
 // both walk newest first, is the last one written.
@@ -450,14 +449,15 @@ void nametblHookHideBelow() {
     }
 }
 
-// Unhook all names in current hooktable, then revert to the prior hooktable
+// Unhook all names in current hooktable, then revert to the prior hooktable.
+// Last entry first: a name hooked twice in one table is left with what it had
+// before the first of them.
 void nametblHookPop() {
     HookTable *tablemeta = &gHookTables[gHookTablePos];
-    HookTableEntry *entry = tablemeta->hooktbl;
-    int cnt = tablemeta->size;
+    uint32_t cnt = tablemeta->size;
     while (cnt--) {
+        HookTableEntry *entry = &tablemeta->hooktbl[cnt];
         entry->name->node = entry->node;
-        ++entry;
     }
     --gHookTablePos;
 }

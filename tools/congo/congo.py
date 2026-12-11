@@ -1551,6 +1551,61 @@ def find_conestd(conec: Path) -> Path:
     return path
 
 
+def sanitize_cc(default: str) -> str:
+    """The C compiler and linker driver of a sanitized build: CONGO_SANITIZE_CC,
+    else clang-23 or clang (the sanitizer runtime has to be the one of the
+    compiler that made the instrumented IR, as conec's is LLVM's), else 'default'."""
+    return (os.environ.get("CONGO_SANITIZE_CC") or shutil.which("clang-23")
+            or shutil.which("clang") or default)
+
+
+_SANITIZED_CONESTD: dict[str, Path] = {}
+_SANITIZED_CONESTD_LOCK = threading.Lock()
+
+
+def sanitized_conestd(conec: Path, kind: str, cc: str) -> Path:
+    """The instrumented conestd of a --sanitize=<kind> build, kept in its own
+    folder beside the plain one (conestd-sanitize-<kind>/libconestd.a) so a plain
+    build never links it. Its Cone module is compiled with conec --sanitize=<kind>,
+    its C files with -fsanitize=<kind>; both are rebuilt when conec, the compiler
+    driver or any conestd, core or libc source changed."""
+    source = REPO / "packages" / "conestd"
+    if not (source / "conestd.cone").is_file():
+        raise CongoError(f"--sanitize needs conestd's sources at {source}")
+    folder = conestd_path(conec).parent / f"conestd-sanitize-{kind}"
+    lib = folder / "libconestd.a"
+    with _SANITIZED_CONESTD_LOCK:
+        if str(lib) in _SANITIZED_CONESTD:
+            return lib
+        inputs = sorted([*source.glob("*.cone"), *source.glob("*.c"), *source.glob("*.h"),
+                         REPO / "packages" / "core" / "src" / "core.cone",
+                         REPO / "packages" / "libc" / "src" / "libc.cone"])
+        key = key_of([f"conec {tool_hash(conec)}", f"cc {cc}", f"kind {kind}",
+                      *(f"{path.name} {content_hash(path)}" for path in inputs if path.is_file())])
+        stamp = folder / "key.txt"
+        if not (lib.is_file() and stamp.is_file() and stamp.read_text() == key):
+            print(f"   Compiling conestd (sanitize={kind})")
+            objs_dir = folder / "obj"
+            shutil.rmtree(folder, ignore_errors=True)
+            objs_dir.mkdir(parents=True)
+            steps = [conec_command([str(conec), f"--output={objs_dir}", str(source / "conestd.cone")])]
+            objs = [objs_dir / "conestd.o"]
+            for c_file in sorted(source.glob("*.c")):
+                obj = objs_dir / (c_file.stem + ".c.o")
+                steps.append([cc, f"-fsanitize={kind}", "-g", "-O1", "-fPIC", "-fno-omit-frame-pointer",
+                              "-c", str(c_file), "-o", str(obj)])
+                objs.append(obj)
+            steps.append(["ar", "rcs", str(lib), *map(str, objs)])
+            for step in steps:
+                result = subprocess.run(step, capture_output=True)
+                if result.returncode != 0:
+                    raise CongoError(f"building the sanitized conestd failed ({step[0]}):\n"
+                                     + utf8_text(result.stdout + result.stderr))
+            stamp.write_text(key)
+        _SANITIZED_CONESTD[str(lib)] = lib
+        return lib
+
+
 def newlines(text: str) -> str:
     """Every line end made '\\n', as text=True's universal newlines make '\\r\\n'
     and a lone '\\r'."""
@@ -1984,7 +2039,8 @@ class Linker:
         # A release link drops the sections no live code reaches, as Windows' /OPT:REF does: the compiler gives every
         # symbol a section of its own for this. The symbols the dynamic list exports stay roots. Debug links are left alone.
         strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else ["-Wl,--gc-sections"]) if release else []
-        return [self.tool, *map(str, objs), *extra, str(self.conestd),
+        driver = sanitize_cc(self.tool) if SANITIZE[0] else self.tool
+        return [driver, *map(str, objs), *extra, str(self.conestd),
                 *(f"-L{p}" for p in paths), *(f"-l{lib}" for lib in libraries),
                 *([f"-fsanitize={SANITIZE[0]}"] if SANITIZE[0] else []),
                 f"-Wl,--dynamic-list={dynamic}", *strip_unreached,
@@ -2773,7 +2829,11 @@ class Session:
         if self._linker is None:
             # Captures Visual Studio's environment, cached in a file: once at a time
             with LINKER_LOCK:
-                self._linker = Linker(find_conestd(self.conec))
+                conestd = find_conestd(self.conec)
+                if SANITIZE[0]:
+                    conestd = sanitized_conestd(self.conec, SANITIZE[0],
+                                                sanitize_cc(shutil.which("cc") or "cc"))
+                self._linker = Linker(conestd)
         linker = self._linker
         # The program's object first, then the packages it imports, last built first;
         # and the C libraries every one of them names, in the same order, each once.
