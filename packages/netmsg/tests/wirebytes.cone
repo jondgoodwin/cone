@@ -1,0 +1,127 @@
+// An unguarded connection's wire is as it always was: one packet of every
+// unguarded kind (Request, Challenge, Response, Accept with and without the
+// application's reply, Payload, Disconnect, Denied), built from fixed inputs,
+// is compared to the bytes the master before the guarded-connection work made.
+// The 1200-byte handshake datagrams are compared by their first 48 bytes, their
+// length and an FNV-1a hash of every byte. It uses only what master has.
+
+mod wirebytes;
+
+import testing use *;
+import collections use *;
+import time use Instant;
+import netmsg use *;
+import iobuf use IoBuf, Bytes;
+import streams;
+
+fn fz(b: &Array[u8]) Bytes {copyPacket(b).freeze()}
+
+fn at(ms: i64) Instant {Instant.fromNanos(ms * 1000000i64)}
+
+fn hexOf(b: &Array[u8], n: usize) List[u8] {
+  let digits = "0123456789abcdef";
+  var out = List[u8]();
+  var i = 0usize;
+  while i < b.len && i < n {
+    out.push(digits[usize.from(b[i] >> 4u8)]);
+    out.push(digits[usize.from(b[i] & 15u8)]);
+    i = i + 1usize;
+  }
+  out
+}
+
+fn fnv(b: &Array[u8]) u64 {
+  var h = 0xcbf29ce484222325u64;
+  var i = 0usize;
+  while i < b.len {
+    h = (h ^ u64.from(b[i])) * 0x100000001b3u64;
+    i = i + 1usize;
+  }
+  h
+}
+
+fn num(v: u64) List[u8] {
+  let digits = "0123456789abcdef";
+  var out = List[u8]();
+  var i = 0u64;
+  while i < 16u64 {
+    out.push(digits[usize.from((v >> (60u64 - 4u64 * i)) & 15u64)]);
+    i = i + 1u64;
+  }
+  out
+}
+
+// What a packet reads as: its length, its first 48 bytes, a hash of all of them
+fn show(b: &Array[u8]) List[u8] {
+  var s = num(u64.from(b.len));
+  s.push(32u8);
+  s.appendSlice(hexOf(b, 48usize).view());
+  s.push(32u8);
+  s.appendSlice(num(fnv(b)).view());
+  s
+}
+
+fn check(b: &Array[u8], want: &Array[u8], label: &Array[u8]) {
+  expectStr(show(b).view(), want, label);
+}
+
+fn main() i32 {
+  let cfg = NetConfig.defaults();
+  var gate = ChallengeGate.make(12345u64);
+  var d = ClientHandshake.make(cfg, 0x1111222233334444u64, at(0i64));
+  d.setHello("hello");
+  var out = Packets();
+  d.poll(at(0i64), &uni out);
+  let request = copyBytes(out[0usize].view());
+  check(request.view(), "00000000000004b0 4e4d5331001111222233334444000568656c6c6f00000000000000000000000000000000000000000000000000000000 6572c6af786cf189", "Request");
+
+  var w1 = streams.Writer.make(32usize);
+  _ = gate.handle("127.0.0.1:5000", request.view(), at(1i64), &uni w1);
+  let challenge = copyBytes(w1.intoBuf().view());
+  check(challenge.view(), "0000000000000015 4e4d53310111112222333344441fe18001a4085abd 4b3b7ab7c580427d", "Challenge");
+  d.receive(challenge.view());
+  var out2 = Packets();
+  d.poll(at(2i64), &uni out2);
+  let response = copyBytes(out2[0usize].view());
+  check(response.view(), "00000000000004b0 4e4d53310211112222333344441fe18001a4085abd000568656c6c6f0000000000000000000000000000000000000000 4ba3351d153c9e31", "Response");
+
+  var w2 = streams.Writer.make(32usize);
+  var session = 0u64;
+  match gate.handle("127.0.0.1:5000", response.view(), at(3i64), &uni w2) {
+    case let Accept(a) { session = a.session; }
+    else {}
+  }
+  let accept = copyBytes(w2.intoBuf().view());
+  check(accept.view(), "000000000000000d 4e4d5331030ef0a223973b1ef9 6c3be36c10d77587", "Accept");
+  let acceptR = ChallengeGate.acceptWith(session, "reply!");
+  check(acceptR.view(), "0000000000000015 4e4d5331030ef0a223973b1ef900067265706c7921 bc910fb28a37c736", "Accept with the application's reply");
+  let denied = ChallengeGate.denied(0x0102030405060708u64);
+  check(denied.view(), "000000000000000d 4e4d5331060102030405060708 c45258796c30dd8e", "Denied");
+
+  // Payload: a reliable message, a value, and an ack of a packet received
+  var a = ConnectionCore.make(cfg, session, at(0i64));
+  a.sendReliable(fz("first"));
+  a.sendReliable(fz("second message"));
+  a.sendLatest(7u16, fz("xy"));
+  a.sendLatest(9u16, fz("a longer value"));
+  var pk = Packets();
+  var evs = List[CoreEvent]();
+  a.poll(at(5i64), &uni pk, &uni evs);
+  let payload = copyBytes(pk[0usize].view());
+  check(payload.view(), "000000000000004e 4e4d5331040ef0a223973b1ef90000ffff0000000002020000000566697273740001000e7365636f6e64206d65737361 74c83f145e9280cd", "Payload");
+  var b = ConnectionCore.make(cfg, session, at(0i64));
+  b.receive(&fz(payload.view()), at(6i64), &uni evs);
+  b.sendReliable(fz("back"));
+  var pk2 = Packets();
+  b.poll(at(7i64), &uni pk2, &uni evs);
+  let payload2 = copyBytes(pk2[0usize].view());
+  check(payload2.view(), "000000000000001f 4e4d5331040ef0a223973b1ef900000000000000000100000000046261636b 4f473774b3cdf7f4", "Payload carrying an ack");
+
+  var c = ConnectionCore.make(cfg, session, at(0i64));
+  c.close();
+  var dk = Packets();
+  c.poll(at(1i64), &uni dk, &uni evs);
+  let disc = copyBytes(dk[0usize].view());
+  check(disc.view(), "000000000000000d 4e4d5331050ef0a223973b1ef9 18ea96ad4a62eef5", "Disconnect");
+  done()
+}
