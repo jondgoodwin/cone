@@ -4458,7 +4458,7 @@ static INode *genericInstanceArg(INode *generic, GenericInfo *info, uint32_t i, 
         // erased: its requirements are read unnamed beside an implementation's
         // own lifetimes (lifeSigMeets)
         if (lifeParmBounded(generic, tparm)
-            || !(generic->tag == StructTag && (generic->flags & TraitType)))
+            || generic->tag != StructTag)
             return lifeRenamed(arg, lifeBoundName(tparm));
     }
     return lifeErased(arg);
