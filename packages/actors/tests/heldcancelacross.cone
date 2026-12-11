@@ -1,10 +1,11 @@
 // A held timer's entry moved or cleared from another worker is cancelled in its
-// filer's wheel, not left dead there until its deadline (row 1352). A mover
+// filer's wheel (a message to the filer, which cancels it at its step), not left
+// dead there until its deadline (row 1352). A mover
 // files a deadline 5 s on, on one worker; a driver on that worker then sends
 // it a move earlier (or a clear) and keeps the worker busy until another worker
 // has run it. The wheels hold one entry for the one live timer after the move,
-// and none after the clear, counted inside the behaviour itself, long before
-// the old deadline. Tried again with a fresh mover when the move ran on the
+// and none after the clear, counted once the filer has taken the message, long
+// before the old deadline. Tried again with a fresh mover when the move ran on the
 // filer after all. Then, the mover gone, no entry is left anywhere.
 
 mod heldcancelacross;
@@ -45,7 +46,6 @@ actor Mover {
     } else {
       timer.set(Instant.fromNanos(nowNs() + 3000000000i64));
     }
-    seenEntries.store(actors.timerStats().heldEntries);
     result.send(if w != filedOn {1u64} else {0u64});
   }
 }
@@ -58,7 +58,19 @@ actor Driver {
   }
 }
 
-// True if a change ran across workers
+// The entries in the wheels once the owners have taken their cancel messages: the count
+// as it stands when it is 'want', or after 2 s (before either deadline, 3 s and 5 s)
+fn settled(want: u64) u64 {
+  var waited = 0u64;
+  while actors.timerStats().heldEntries != want && waited < 200u64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u64;
+  }
+  actors.timerStats().heldEntries
+}
+
+// True if a change ran across workers; then seenEntries is what the wheels held
+// once settled, with the mover still alive (its end would cancel its entry)
 fn across(clear: bool) bool {
   var tx: Sender[u64];
   var rx: Receiver[u64];
@@ -71,6 +83,9 @@ fn across(clear: bool) bool {
     let m = Mover(Timer.make(), 0u32, tx.clone());
     m.arm(d, m, clear);
     crossed = (rx.recv() || 0u64) == 1u64;
+    if crossed {
+      seenEntries.store(settled(if clear {0u64} else {1u64}));
+    }
     if !crossed {
       // the mover is gone before the next try: nothing of it left
       expect(actors.waitUntilIdleFor(Duration.fromSeconds(10i64)), "idle between tries");
