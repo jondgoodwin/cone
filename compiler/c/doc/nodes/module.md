@@ -2262,7 +2262,8 @@ needs finalizing (`ErrorWorkgroupData`, asked by type check).
 **The stitched pair** (`genlStitch`, `genllvm/genllvm.c`) is two functions of the
 object being generated: `cone.initAll`, calling `initfn` of each module in
 `pgm->initorder` that has one (a C-named module's is the C runtime's, below), and
-`cone.finalAll`, calling `finalfn` of each in the reverse. A module with neither
+`cone.finalAll`, calling `finalfn` of each in the reverse, after one call to the actors package's
+`programReturned` where the program has that package (it tells the runtime `main` has returned). A module with neither
 gets no call. Each is internal, made only
 when something asks for it (`genlStitchFn`), and built last, after every module's
 bodies. **The entry runs them** [Jon 23 Sep]: for an executable the compiler

@@ -322,6 +322,7 @@ void fnDclNameRes(NameResState *nstate, FnDclNode *fndclnode) {
     else {
         sliceEqDclNameRes(fndclnode);
         tupleEqDclNameRes(fndclnode);
+        arrayHashDclNameRes(fndclnode);
         heapRegionDclNameRes(fndclnode);
     }
 
