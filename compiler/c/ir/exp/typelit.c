@@ -16,6 +16,12 @@
 
 INode *typeLitSelfFill = NULL;
 
+// The construction the compiler itself is making of a closure's hidden struct
+// (typeLitNewClosure): the only one there may be
+static INode *typeLitClosureOwn = NULL;
+
+#define closureMadeMsg "A closure's value is made only where its literal is written, so its type is not called to construct one. Pass or copy the closure value itself."
+
 // Is this a number type, the target of a conversion rather than a struct literal?
 static int typeLitIsNbrType(INode *littype) {
     return littype->tag == IntNbrTag || littype->tag == UintNbrTag || littype->tag == FloatNbrTag;
@@ -381,7 +387,9 @@ void typeLitTypeCheck(TypeCheckState *pstate, FnCallNode *arrlit) {
         // Refused here, at type check, so that a struct reached through an
         // alias or a type parameter is refused as one named directly. The
         // literal is still built, so nothing after it reports again.
-        if (typeLitIsVariant((StructNode*)littype)) {
+        if (closureOfStruct(littype) && !(arrlit->flags & (FlagNew | FlagAllocValue)))
+            errorMsgNode((INode*)arrlit, ErrorClosureMade, closureMadeMsg);
+        else if (typeLitIsVariant((StructNode*)littype)) {
             if (!(arrlit->flags & FlagCtorParen)) {
                 Name *vname = ((StructNode*)littype)->namesym;
                 if (arrlit->args == NULL || arrlit->args->used == 0)
@@ -717,7 +725,7 @@ static void typeLitNewCallable(TypeCheckState *pstate, FnCallNode **nodep, RefNo
         make->flags |= FlagNew;
         nodesAdd(&make->args, *argp);
         INode *made = (INode*)make;
-        typeLitNewArgsChecked(pstate, (FnCallNode**)&made);
+        typeLitNewClosure(pstate, (FnCallNode**)&made);
         *argp = made;
         if (!isExpNode(*argp) || inodeIsError(*argp))
             return;
@@ -917,6 +925,17 @@ void typeLitNewCheck(TypeCheckState *pstate, FnCallNode **nodep, INode *expectTy
 // variables it names, closure.c)
 void typeLitNewArgsChecked(TypeCheckState *pstate, FnCallNode **nodep) {
     typeLitNewChecked(pstate, nodep, 1, unknownType);
+}
+
+// The compiler's own construction of a closure's hidden struct, from the values
+// its literal names (closure.c). A construction the program writes, reaching the
+// struct through a type parameter or 'Self', is refused: its capture slots would
+// take borrows no literal lists (typeLitNewChecked)
+void typeLitNewClosure(TypeCheckState *pstate, FnCallNode **nodep) {
+    INode *outer = typeLitClosureOwn;
+    typeLitClosureOwn = (INode*)*nodep;
+    typeLitNewArgsChecked(pstate, nodep);
+    typeLitClosureOwn = outer;
 }
 
 // 'Rc[mut, Array[i32, 4]]() <- fill 0': the allocation, of the reference
@@ -1267,6 +1286,13 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
         errorMsgNode((INode*)node, ErrorActorStateInit,
             "Actor %s's state exists only inside its actor, so it is constructed only as the actor is made ('%s(...)'), where its init fills it, '*self = Self(field: value)'. Constructed here, it would be a state in no actor, and a send it made to its actor would reach none. For a value of this shape, declare a plain struct.",
             &actor->handle->namesym->namestr, &actor->handle->namesym->namestr);
+        return;
+    }
+
+    // A closure's struct is made only by the compiler, where the literal is
+    // written (typeLitNewClosure)
+    if (closureOfStruct((INode*)strnode) && (INode*)node != typeLitClosureOwn) {
+        errorMsgNode((INode*)node, ErrorClosureMade, closureMadeMsg);
         return;
     }
 

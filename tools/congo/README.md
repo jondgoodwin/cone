@@ -1148,7 +1148,11 @@ compile has a **key**, a SHA-256 over:
   that leaves its include file byte for byte the same compiles the import
   alone, and the program links its new object. Where `conec` loads the
   prelude from its packages folder rather than from `core`'s include file
-  (`core`'s own compile, and `libc`'s), `core`'s source is read too;
+  (`core`'s own compile, and `libc`'s), `core`'s source is read too. Also
+  every file a source names with `#embed("path")` (provisional), by content
+  (`embed <hash> <path>` lines in the key): `conec` has no dependency list, so
+  Congo reads the sources for the call, and a changed embedded file compiles
+  that package again;
 - the content of `conec` and of `conestd`, never their times: a rebuilt
   compiler compiles everything again;
 - `conec`'s whole command line, which holds the mode, every `-D` define and

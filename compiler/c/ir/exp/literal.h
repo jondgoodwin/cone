@@ -30,6 +30,7 @@ typedef struct {
     IExpNodeHdr;
     char *strlit;
     uint32_t strlen;
+    uint8_t embedded;   // The bytes of a '#embed' file: UTF-8 is checked only where they are read as text
 } SLitNode;
 
 NilLitNode *newNilLitNode();
