@@ -204,6 +204,15 @@ SCENARIO_KEYS = {
     "release_only", "on_demand_only", "cpus", "linux_link",
 }
 
+def congo_linker(conestd):
+    """Congo's own Linker (tools/congo/congo.py), imported by path: the link line a user's build has."""
+    spec = _importutil.spec_from_file_location("congo_for_run", REPO / "tools" / "congo" / "congo.py")
+    mod = _importutil.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod.Linker(Path(conestd))
+
+
 # Row 1324: 'linux_link' names a link behaviour the Linux build leans on, which
 # the scenario pins by how its own link ends (run on Linux only)
 LINUX_LINKS = ("duplicate", "gc")
@@ -871,7 +880,7 @@ class Scenario:
     link_options: tuple[str, ...] | None = None
     # 'run' only, Linux only (skipped elsewhere): "duplicate" passes when the
     # link fails with "multiple definition"; "gc" passes when a release link
-    # (--gc-sections) drops cone_dead_probe and a debug link keeps it
+    # (--gc-sections) drops deadProbe and a debug link keeps it
     linux_link: str | None = None
     # 'run' only: the include file each package 'link' builds must generate,
     # byte for byte, pinned beside the program, which compiles against it.
@@ -1965,8 +1974,7 @@ class Linker:
         if IS_WINDOWS:
             cl = which("cl.exe", path=self.env.get("PATH", "")) or "cl.exe"
             return [cl, "/nologo", "/c", "/O2", "/MD", f"/Fo{obj}", str(source)]
-        # a section per function, as the compiler gives every Cone symbol
-        return [self.tool, "-c", "-O2", "-ffunction-sections", "-o", str(obj), str(source)]
+        return [self.tool, "-c", "-O2", "-o", str(obj), str(source)]
 
     def command(self, objs: list[Path], exe: Path) -> list[str]:
         """The program's object first, then any a scenario 'link's with it."""
@@ -3642,9 +3650,11 @@ class Runner:
             objs = [o for o in objs if not o.with_suffix(".bc").exists()] \
                 + [lto_dir / f"{i}.{ext}" for i in range(len(bitcode))]
         link_cmd = self.linker.command(objs, exe)
-        if scenario.linux_link == "gc" and "--debug" not in spec.options:
-            # Congo's release link line (tools/congo/congo.py, Linker.command)
-            link_cmd.append("-Wl,--gc-sections")
+        if scenario.linux_link == "gc":
+            # Congo's own link line, so the pin follows what users get (the release
+            # one passes --gc-sections), not a flag this harness adds
+            link_cmd = congo_linker(self.linker.conestd).command(
+                objs, exe, release="--debug" not in spec.options)
         result.commands.append(quote(link_cmd))
         linked = execute(link_cmd, REPO, out_dir, "link",
                          self.timeout_for(scenario), self.args.max_output, env=self.linker.env)
@@ -3665,12 +3675,12 @@ class Runner:
 
         if scenario.linux_link == "gc":
             listed = subprocess.run(["nm", str(exe)], capture_output=True, text=True, errors="replace").stdout
-            kept = "cone_dead_probe" in listed
+            kept = "deadProbe" in listed
             wanted = "--debug" in spec.options
             if kept != wanted:
                 result.status = FAIL
                 result.problems.append(
-                    "cone_dead_probe, which nothing calls, "
+                    "deadProbe, which nothing calls, "
                     + ("was removed by a debug link, which must keep it" if wanted
                        else "is still in the program after a release link (--gc-sections), which must drop it"))
 
