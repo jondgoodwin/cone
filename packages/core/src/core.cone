@@ -24,7 +24,7 @@ import libc pub use malloc;
 
 // A variant declared as a type, 'Some(T);', holds that type itself: it has no
 // field name, and a pattern that binds it ('case imm n Some') gets the T
-pub enum Option[T] is Serialize if T is Serialize, Deserialize[Option[T]] if T is Deserialize[T] {
+pub enum Option[T] is Hash if T is Eq && T is Hash, Serialize if T is Serialize, Deserialize[Option[T]] if T is Deserialize[T] {
   None;
   Some(T);
 
@@ -97,6 +97,15 @@ pub enum Option[T] is Serialize if T is Serialize, Deserialize[Option[T]] if T i
           case is None { true }
         }
       }
+    }
+  }
+
+  // What identifies it to a Hasher: 0 for None, or 1 then the value for Some, so None and
+  // Some of anything differ. Exists only where T is Eq and Hash (Hash requires '==')
+  pub fn hash(self: &Option[T], h: &mut Hasher) inline where T is Eq && T is Hash {
+    match self {
+      case let Some(a) { h.writeU64(1u64); a.hash(h); }
+      case is None { h.writeU64(0u64); }
     }
   }
 
@@ -199,7 +208,7 @@ pub enum Option[T] is Serialize if T is Serialize, Deserialize[Option[T]] if T i
 }
 
 // '@mustUse': a statement that drops a Result unread is warned (WarnDiscard)
-pub enum @mustUse Result[T,E] {
+pub enum @mustUse Result[T,E] is Hash if T is Eq && T is Hash && E is Eq && E is Hash {
   Ok(T);
   Err(E);
 
@@ -255,6 +264,15 @@ pub enum @mustUse Result[T,E] {
           case let Err(b) { a == b }
         }
       }
+    }
+  }
+
+  // What identifies it to a Hasher: 0 then the value for Ok, 1 then the error for Err.
+  // Exists only where T and E are Eq and Hash
+  pub fn hash(self: &Result[T, E], h: &mut Hasher) inline where T is Eq && T is Hash && E is Eq && E is Hash {
+    match self {
+      case let Ok(a) { h.writeU64(0u64); a.hash(h); }
+      case let Err(a) { h.writeU64(1u64); a.hash(h); }
     }
   }
 
@@ -4686,7 +4704,8 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
 // writes no 'hash' is given one that feeds its fields, in order (never its
 // bytes: padding is undefined), and the compiler refuses it where a field is a
 // float or not Hash. Every integer type and bool is Hash, feeding its bits, and so is a
-// `List` whose element is Eq and Hash (its length, then each element in order).
+// `List` whose element is Eq and Hash (its length, then each element in order). So are
+// `Option` and `Result` where their elements are (a tag word, then the value).
 //
 // The compiler knows this trait and the Hasher by their names and this package
 // (compiler/c/ir/types/struct.c, structHashCheck), as it knows TypeRecord.
