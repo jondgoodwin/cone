@@ -1,0 +1,215 @@
+// Row 638 (Q6): a load client for an HTTP/3 server endpoint on 127.0.0.1:<port>, one polled h3driver client Driver
+// on this thread. A measuring program, not a test. Arguments: <port> <conns> <mode> <secs>
+//   idle  <conns> connections made (64 handshakes at a time), held <secs> with nothing asked, then closed
+//   busy  as idle, but each connection keeps one GET in flight for <secs>
+//   hs    handshakes for <secs>, <conns> outstanding: each connection is closed as soon as it is up
+// Prints "CLI ..." lines; times are this process's. Run from its build folder (the tls package's test certificates).
+
+mod h3loadc;
+
+import stdio use *;
+import process;
+import fs;
+import path use Path;
+import collections use List, String;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use Loop, SocketAddr, Completion;
+import http use *;
+import tls;
+import quic;
+import h3driver use *;
+
+fn certs(name: &str) Path {
+  var p = String.from("C:/src/cone-wt-3983/packages/tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn parseArg(args: &List[String], at: usize, dflt: u64) u64 {
+  if args.len() > at {
+    match u64.parse(args[at].view()) {
+      case let Ok(p) {return p;}
+      case is Err {}
+    }
+  }
+  dflt
+}
+
+struct Slot {
+  id: ConnId;
+  up: bool;
+  started: Instant;
+}
+
+struct Load {
+  drv: Driver;
+  lp: Loop;
+  addr: SocketAddr;
+  slots: List[Slot];
+  connected: u64;
+  failed: u64;
+  closed: u64;
+  asked: u64;
+  answered: u64;      // terminal events of requests
+  responded: u64;     // responses (any status)
+  hsNanos: u64;
+  inHandshake: u32;
+}
+
+fn dial(l: &uni Load, k: usize) {
+  l.slots[k].up = false;
+  l.slots[k].started = Instant.now();
+  match l.drv.connect(&mut l.lp, l.addr, "localhost", u64.from(k)) {
+    case let Ok(id) {l.slots[k].id = id; l.inHandshake = l.inHandshake + 1u32;}
+    case let Err(f) {l.failed = l.failed + 1u64;}
+  }
+}
+
+fn ask(l: &uni Load, k: usize) {
+  let r = l.drv.request(&mut l.lp, l.slots[k].id, RequestHead.get("/", "localhost"), BodyLength(), u64.from(k));
+  l.asked = l.asked + 1u64;
+}
+
+// One turn: events acted on, then a wait. mode 1: ask again when a request ends; 2: close once up, dial again once
+// closed
+fn turn(l: &uni Load, mode: u32, limit: Instant) {
+  var cev = List[Event]();
+  l.drv.pump(&uni l.lp, &uni cev);
+  var i = 0usize;
+  while i < cev.len() {
+    let kind = cev[i].kind;
+    let k = usize.from(cev[i].token);
+    if kind == EventKind.Connected {
+      l.connected = l.connected + 1u64;
+      l.inHandshake = l.inHandshake - 1u32;
+      l.slots[k].up = true;
+      l.hsNanos = l.hsNanos + u64.from((Instant.now() - l.slots[k].started).nanos());
+      if mode == 2u32 {l.drv.close(&mut l.lp, l.slots[k].id);}
+    } else if kind == EventKind.Closed {
+      l.closed = l.closed + 1u64;
+      if !l.slots[k].up {l.failed = l.failed + 1u64; l.inHandshake = l.inHandshake - 1u32;}
+      l.slots[k].up = false;
+      if mode == 2u32 && Instant.now() < limit {dial(l, k);}
+    } else if kind == EventKind.Response {
+      l.responded = l.responded + 1u64;
+    } else if kind == EventKind.Data {
+      let n = cev[i].buf.len();
+      l.drv.release(cev[i].req, n);
+    } else if kind == EventKind.Done || kind == EventKind.Failed || kind == EventKind.Cancelled || kind == EventKind.TimedOut {
+      l.answered = l.answered + 1u64;
+      if mode == 1u32 && Instant.now() < limit && l.slots[k].up {ask(l, k);}
+    }
+    i = i + 1usize;
+  }
+  var until = Instant.now() + Duration.fromMillis(20i64);
+  let a = l.drv.wakeAt();
+  if a < until {until = a;}
+  if cev.len() > 0usize {until = Instant.now();}
+  var comps = List[Completion]();
+  l.lp.poll(until, &mut comps);
+  var c = 0usize;
+  while c < comps.len() {
+    let taken = l.drv.complete(&mut l.lp, &mut comps[c]);
+    c = c + 1usize;
+  }
+}
+
+fn num(what: &str, v: u64) {
+  printStr(what);
+  printStr(" ");
+  printUInt(v);
+  printStr(" ");
+}
+
+fn report(l: &uni Load, what: &str, ns: i64) {
+  printStr("CLI "); printStr(what); printStr(" ");
+  num("ms", u64.from(ns) / 1000000u64);
+  num("connected", l.connected);
+  num("failed", l.failed);
+  num("closed", l.closed);
+  num("asked", l.asked);
+  num("responded", l.responded);
+  num("ended", l.answered);
+  num("hsAvgUs", if l.connected == 0u64 {0u64} else {l.hsNanos / l.connected / 1000u64});
+  printStr("\n");
+  print.flush();
+}
+
+fn main() i32 {
+  setLimits(1073741824usize, 268435456usize);
+  let args = process.args();
+  let port = u16.from(parseArg(&args, 1usize, 4443u64));
+  let n = usize.from(parseArg(&args, 2usize, 100u64));
+  var mode = String.from("idle");
+  if args.len() > 3usize {mode = args[3usize].clone();}
+  let secs = i64.from(parseArg(&args, 4usize, 10u64));
+  var cfg = Config.make();
+  cfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.maxConnections = 10000u32;
+  var l = Load(Driver.make(cfg), Loop.mustMake(), SocketAddr.localhost(port), List[Slot](),
+    0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u32);
+  var k = 0usize;
+  while k < n {
+    l.slots.push(Slot(ConnId.none(), false, Instant.now()));
+    k = k + 1usize;
+  }
+  let t0 = Instant.now();
+  if mode.view() == "hs" {
+    let end = Instant.now() + Duration.fromSeconds(secs);
+    k = 0usize;
+    while k < n {dial(&uni l, k); k = k + 1usize;}
+    while Instant.now() < end {turn(&uni l, 2u32, end);}
+    report(&uni l, "hs", (Instant.now() - t0).nanos());
+  } else {
+    var next = 0usize;
+    let setupEnd = Instant.now() + Duration.fromSeconds(60i64);
+    while l.connected + l.failed < u64.from(n) && Instant.now() < setupEnd {
+      while next < n && l.inHandshake < 64u32 {dial(&uni l, next); next = next + 1usize;}
+      turn(&uni l, 0u32, setupEnd);
+    }
+    report(&uni l, "up", (Instant.now() - t0).nanos());
+    let start = Instant.now();
+    let end = start + Duration.fromSeconds(secs);
+    let before = l.answered;
+    let resp = l.responded;
+    if mode.view() == "busy" {
+      k = 0usize;
+      while k < n {
+        if l.slots[k].up {ask(&uni l, k);}
+        k = k + 1usize;
+      }
+      while Instant.now() < end {turn(&uni l, 1u32, end);}
+      let ns = (Instant.now() - start).nanos();
+      printStr("CLI rate ");
+      num("requests", l.responded - resp);
+      num("perSec", (l.responded - resp) * 1000000000u64 / u64.from(ns));
+      printStr("\n");
+    } else {
+      while Instant.now() < end {turn(&uni l, 0u32, end);}
+    }
+    report(&uni l, "held", (Instant.now() - start).nanos());
+  }
+  // close what is up, and give the closes time to go out
+  k = 0usize;
+  while k < n {
+    if l.slots[k].up {l.drv.close(&mut l.lp, l.slots[k].id);}
+    k = k + 1usize;
+  }
+  let closeEnd = Instant.now() + Duration.fromSeconds(5i64);
+  while l.closed < l.connected && Instant.now() < closeEnd {turn(&uni l, 0u32, closeEnd);}
+  report(&uni l, "closed", (Instant.now() - t0).nanos());
+  l.drv.abortAll(&uni l.lp);
+  turn(&uni l, 0u32, Instant.now());
+  0i32
+}
