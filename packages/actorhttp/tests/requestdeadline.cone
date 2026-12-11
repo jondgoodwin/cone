@@ -8,7 +8,9 @@
 //   /put     a body that never arrives in full (Content-Length 1000000, 10 bytes sent): 503, the connection closes
 //   /q       the queue route: its request is taken by an actor that answers after 1.5 s (a 503 went first)
 //   /stream  a streamed response that ends before the deadline
-// Then HTTP/2: 100 streams, half of them /n (never answers: 503, late answer dropped), half /o (answers "own<i>").
+// Then HTTP/2: a wave of 100 streams and at once a wave of 50 (the cap on running handlers is 100): half /n (never answers: 503, its late
+// answer, 150 ms on, lands while the second wave's streams are in flight, and is dropped), half /o (answers "own<i>").
+// MUT_ANSWER_BY_SLOT hands such a late answer to a stream that still holds its handler: the /o answered "late".
 // A server whose routes have no deadline arms no timer. Every wait of the client's is far past the limits.
 mod requestdeadline;
 
@@ -92,6 +94,8 @@ actor Handler is HttpHandler {
       if req.group.isCancelled() {cancels.add(1u64);}
       // the answer of a request that is gone: at once for HTTP/2 (the stream is over), 300 ms on for HTTP/1.1
       if starts(path.view(), "/never") {let w = await aio.sleep(Duration.fromMillis(400i64));}
+      // HTTP/2 /n/: 150 ms on, while the next wave's /o/ streams are in flight (a mutant finds them by "slot")
+      if starts(path.view(), "/n/") {let w = await aio.sleep(Duration.fromMillis(150i64));}
       return HttpResponse.bytes(200u16, String.from("late"));
     }
     if starts(path.view(), "/own") {
@@ -99,7 +103,7 @@ actor Handler is HttpHandler {
       return HttpResponse.bytes(200u16, String.from("own"));
     }
     if starts(path.view(), "/o/") {
-      let s = await aio.sleep(Duration.fromMillis(100i64));
+      let s = await aio.sleep(Duration.fromMillis(300i64));
       var t = String.from("own");
       t.append(path.view());
       return HttpResponse.bytes(200u16, t);
@@ -408,7 +412,8 @@ fn main() i32 {
   var wrong = 0u32;
   while wave < 2u32 {
     var i = 0u32;
-    while i < 100u32 {
+    let size = if wave == 0u32 {100u32} else {50u32};
+    while i < size {
       var p = String.from(if i % 2u32 == 0u32 {"/n/"} else {"/o/"});
       p.appendUInt(u64.from(wave * 100u32 + i));
       let f = Fetcher();
@@ -416,7 +421,7 @@ fn main() i32 {
       i = i + 1u32;
     }
     i = 0u32;
-    while i < 100u32 {
+    while i < size {
       let s = rrx.recv() || String();
       if starts(s.view(), "503 ") {five = five + 1u32;}
       else if starts(s.view(), "200 own/o/") {good = good + 1u32;}
@@ -424,22 +429,22 @@ fn main() i32 {
       i = i + 1u32;
     }
     wave = wave + 1u32;
-    // the first wave's late answers are in before the second goes (they hold their handlers until then)
+    // the second wave goes at once: the first wave's late answers land while its /o/ streams are in flight
     var waited = 0u32;
-    while lateCount(second) < 50u64 * u64.from(wave) && waited < 100u32 {
+    while wave == 2u32 && lateCount(second) < 75u64 && waited < 100u32 {
       thread.sleep(Duration.fromMillis(50i64));
       waited = waited + 1u32;
     }
   }
-  say("h2: 100 streams, half timed out",five == 100u32 && good == 100u32 && wrong == 0u32);
+  say("h2: 100 streams, half timed out",five == 75u32 && good == 75u32 && wrong == 0u32);
   var tries = 0u32;
   var lates = lateCount(second);
-  while lates < 100u64 && tries < 100u32 {
+  while lates < 75u64 && tries < 100u32 {
     thread.sleep(Duration.fromMillis(50i64));
     lates = lateCount(second);
     tries = tries + 1u32;
   }
-  say("h2: late answers dropped and counted", lates >= 100u64);
+  say("h2: late answers dropped and counted", lates >= 75u64);
   stop(second);
   finalAll();
   0
