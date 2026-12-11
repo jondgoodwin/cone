@@ -99,8 +99,18 @@ fn bytesOf(s: &str) List[u8] {
 fn fz(b: &Array[u8]) Bytes {copyPacket(b).freeze()}
 
 struct ServerSide is HandshakeApp {
+  tag: u32;
+
   pub fn accept(self: &mut, from: &str, hello: &Array[u8]) Option[(List[u8], Guard)] {
     Some[(List[u8], Guard)]((bytesOf("server reply"), Uni[Toy](Toy(0x0123456789ABCDEFu64, true))))
+  }
+}
+
+// Reads an endpoint's stats from an actor, with 'await'
+actor Prober {
+  pub async fn ask(self, e: Endpoint, out: Sender[EndpointStats]) {
+    let s = await e.stats();
+    out.send(s);
   }
 }
 
@@ -148,7 +158,14 @@ actor Hand {
     while !hs.isConnected() && tries < 40u32 {
       var out = Packets();
       hs.poll(Instant.now(), &uni out);
-      each p in out.drain() { let s = await sock[0usize].sendTo(server, p); }
+      var ps = List[IoBuf]();
+      each p in out.drain() { ps.push(p); }
+      while ps.len() > 0usize {
+        match ps.pop() {
+          case let Some(p) { let s = await sock[0usize].sendTo(server, p); }
+          case is None[IoBuf] {}
+        }
+      }
       let r = await sock[0usize].recvFromIn(IoBuf(2048usize), IoLimits.until(Instant.now() + Duration.fromMillis(100i64)));
       match r {
         case let Ok(dg) {
@@ -181,10 +198,17 @@ actor Hand {
       } else {
         takePackets(&mut core, text, tries == 0u32, &mut out);
       }
-      each p in out.drain() {
-        last = copyBytes(p.view());
-        let s = await sock[usize.from(which)].sendTo(server, p);
-        sent = sent + 1u32;
+      var ps = List[IoBuf]();
+      each p in out.drain() { ps.push(p); }
+      while ps.len() > 0usize {
+        match ps.pop() {
+          case let Some(p) {
+            last = copyBytes(p.view());
+            let s = await sock[usize.from(which)].sendTo(server, p);
+            sent = sent + 1u32;
+          }
+          case is None[IoBuf] {}
+        }
       }
       if sent == 0u32 { let z = await aio.sleep(Duration.fromMillis(20i64)); }
       tries = tries + 1u32;
@@ -260,7 +284,7 @@ fn main() i32 {
   var rxP: Receiver[u32];
   txP, rxP = Channel[u32].make();
 
-  let server, serverEv = match listenGuarded(SocketAddr.localhost(0u16), cfg, Uni[ServerSide](ServerSide())) {
+  let server, serverEv = match listenGuarded(SocketAddr.localhost(0u16), cfg, Uni[ServerSide](ServerSide(0u32))) {
     case let Ok(p) { p }
     case let Err(e) { panic("listen failed") }
   };
@@ -287,7 +311,16 @@ fn main() i32 {
   pause(&uni rxP, 300i64);
   expectUInt(opens.load(), opened, "an unknown connection id is dropped before 'open'");
   expectStr(nextText(&uni rxS, 100i64, &uni sconns).view(), "N", "and delivers nothing");
-  expect(server.endpoint.stats().unknownId >= 1u64, "and is counted");
+  var txQ: Sender[EndpointStats];
+  var rxQ: Receiver[EndpointStats];
+  txQ, rxQ = Channel[EndpointStats].make();
+  Prober().ask(server.endpoint, txQ);
+  var unknown = 0u64;
+  match rxQ.recvTimeout(Duration.fromMillis(3000i64)) {
+    case let Some(st) { unknown = st.unknownId; }
+    else {}
+  }
+  expect(unknown >= 1u64, "and is counted");
 
   // The key-phase bit reaches the guard
   let before = phased.load();
