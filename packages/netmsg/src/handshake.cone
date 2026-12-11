@@ -135,6 +135,40 @@ pub struct ChallengeGate {
     p.intoBuf()
   }
 
+  // The application's bytes a Request or a Response carries: after the salt
+  // (and the cookie, in a Response) a length of 2 bytes and that many bytes. A
+  // handshake with none has zeros there (the padding), which read as a length
+  // of 0, so the wire of a connection with no application is as it was. None
+  // when the length runs past the datagram, or it is neither kind
+  pub fn helloOf(data: &Array[u8]) Option[List[u8]] {
+    var c = streams.ByteCursor.over(data);
+    let kind = ChallengeGate.kindOf(&mut c)?;
+    if kind != kindRequest && kind != kindResponse {return None[List[u8]];}
+    let salt = c.getBE[u64]()?;
+    if kind == kindResponse {
+      let ck = c.getBE[u64]()?;
+    }
+    let n = c.getBE[u16]()?;
+    let body = c.getBytes(usize.from(n))?;
+    var out = List[u8].withCapacity(body.len);
+    out.appendSlice(body);
+    Some[List[u8]](out)
+  }
+
+  // The datagram that tells a client its handshake is accepted: the session, and
+  // the application's reply bytes if it has any (the same 13 bytes as ever with none)
+  pub fn acceptWith(session: u64, reply: &Array[u8]) IoBuf {
+    var p = streams.Writer.make(15usize + reply.len);
+    p.putBE[u32](protocolId);
+    p.putByte(kindAccept);
+    p.putBE[u64](session);
+    if reply.len > 0usize {
+      p.putBE[u16](u16.from(reply.len));
+      p.put(reply);
+    }
+    p.intoBuf()
+  }
+
   // The client salt in a Response datagram, or 0 if it is not one
   pub fn saltOf(data: &Array[u8]) u64 {
     var c = streams.ByteCursor.over(data);
@@ -169,11 +203,27 @@ pub struct ClientHandshake {
   startedAt: i64;
   lastSent: i64;
   refused: bool;
+  hello: List[u8];            // the application's bytes, repeated in every Request and Response; empty: none
+  reply: List[u8];            // the application's bytes of the Accept
 
   // A connection attempt that begins now, under 'salt' (freshSeed())
   pub fn make(cfg: NetConfig, salt: u64, now: Instant) ClientHandshake {
-    ClientHandshake(cfg, salt, 0u64, 0u64, HandshakeState.Requesting, now.nanos(), now.nanos() - cfg.connectRetryMs * msNs2, false)
+    ClientHandshake(cfg, salt, 0u64, 0u64, HandshakeState.Requesting, now.nanos(), now.nanos() - cfg.connectRetryMs * msNs2, false,
+      List[u8](), List[u8]())
   }
+
+  // The application's bytes that every Request and Response carries (a key
+  // agreement's first message). False when they do not fit in the 1200 bytes a
+  // Request is padded to; nothing is changed then
+  pub fn setHello(self: &mut, bytes: &Array[u8]) bool {
+    if bytes.len > handshakeSize - 23usize {return false;}
+    hello.clear();
+    hello.appendSlice(bytes);
+    true
+  }
+
+  // The application's bytes the Accept carried (empty before it, or if it had none)
+  pub fn acceptReply(self: &) &Array[u8] {reply.view()}
 
   pub fn handshakeState(self: &) HandshakeState {state}
   pub fn isConnected(self: &) bool {state == HandshakeState.Connected}
@@ -214,6 +264,10 @@ pub struct ClientHandshake {
       p.putBE[u64](salt);
       p.putBE[u64](cookie);
     }
+    if hello.len() > 0usize {
+      p.putBE[u16](u16.from(hello.len()));
+      p.put(hello.view());
+    }
     p.repeat(0u8, handshakeSize - p.len());
     out.push(p.intoBuf());
   }
@@ -238,9 +292,18 @@ pub struct ClientHandshake {
       return HandshakeEvent.Nothing;
     }
     if state != HandshakeState.Responding {return HandshakeEvent.Nothing;}
-    if kind == kindAccept || kind == kindPayload {
+    // With application bytes in the handshake the Accept is what carries the
+    // server's: a payload packet cannot stand in for a lost one
+    if kind == kindAccept || (kind == kindPayload && hello.len() == 0usize) {
       let Some(s) = c.getBE[u64]() else {return HandshakeEvent.Nothing;};
       if s == session {
+        if kind == kindAccept && c.remaining() >= 2usize {
+          let n = c.getBE[u16]() || 0u16;
+          match c.getBytes(usize.from(n)) {
+            case let Some(b) { reply.clear(); reply.appendSlice(b); }
+            else {}
+          }
+        }
         state = HandshakeState.Connected;
         return HandshakeEvent.Connected;
       }
