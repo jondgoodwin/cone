@@ -282,7 +282,7 @@ struct BevelBuild {
   pub cW: List[f32];
   pub fSrc: List[u32];
 
-  fn addPoint(self: &mut, p: Vec3) u32 {
+  fn addPoint(self: &uni, p: Vec3) u32 {
     pos.push(p);
     off.push(Vec3(0., 0., 0.));
     kind.push(0u32);
@@ -294,19 +294,19 @@ struct BevelBuild {
   }
 
   // Begin point p's recipe here: its terms must follow, all together
-  fn beginRecipe(self: &mut, p: u32) {
+  fn beginRecipe(self: &uni, p: u32) {
     rStart.set(usize.from(p), u32.from(rSrc.len()));
     rCount.set(usize.from(p), 0u32);
   }
 
-  fn addTerm(self: &mut, p: u32, src: u32, w: f32) {
+  fn addTerm(self: &uni, p: u32, src: u32, w: f32) {
     rSrc.push(src);
     rW.push(w);
     rCount.set(usize.from(p), *rCount[usize.from(p)] + 1u32);
   }
 
   // Point q's recipe, scaled, added to p's
-  fn addScaled(self: &mut, p: u32, q: u32, s: f32) {
+  fn addScaled(self: &uni, p: u32, q: u32, s: f32) {
     let st = usize.from(*rStart[usize.from(q)]);
     let n = usize.from(*rCount[usize.from(q)]);
     var i = 0usize;
@@ -320,14 +320,14 @@ struct BevelBuild {
 
   // A corner of the face being given, at point p, its incoming side keeping
   // edge e (NoIndex for none); its recipe's terms must follow
-  fn beginCorner(self: &mut, p: u32, e: u32) {
+  fn beginCorner(self: &uni, p: u32, e: u32) {
     idx.push(p);
     eSrc.push(e);
     cStart.push(u32.from(cSrc.len()));
     cCount.push(0u32);
   }
 
-  fn cornerTerm(self: &mut, src: u32, w: f32) {
+  fn cornerTerm(self: &uni, src: u32, w: f32) {
     cSrc.push(src);
     cW.push(w);
     let last = cCount.len() - 1usize;
@@ -337,7 +337,7 @@ struct BevelBuild {
   // The values that m's corner c (of a face) carries to point p within its
   // face, scaled: the corner's, its predecessor's and its successor's, by the
   // affine weights of p's move from c's vertex in the corner's two sides
-  fn cornerRule(self: &mut, m: &PolyMesh, c: u32, p: Vec3, scale: f32) {
+  fn cornerRule(self: &uni, m: &PolyMesh, c: u32, p: Vec3, scale: f32) {
     let w = cornerWeights(m, c, p - *m.positions[usize.from(m.toVertex(c))]);
     self.cornerTerm(c, (1. - w.x - w.y) * scale);
     if w.x != 0. { self.cornerTerm(m.prev(c), w.x * scale); }
@@ -915,7 +915,7 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
             let prevId = ids[(q + 3usize) % 4usize];
             if ids[q] != prevId {
               b.beginCorner(ids[q], NoIndex);
-              bevelStripCorner(&mut b, m, &lk, hsel[q], tsel[q], n);
+              bevelStripCorner(&uni b, m, &lk, hsel[q], tsel[q], n);
             }
             q = q + 1usize;
           }
@@ -925,7 +925,7 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
             b.fSrc.push(src);
             stripFaces.push(u32.from(b.counts.len() - 1usize));
           } else {
-            bevelDropCorners(&mut b, before);
+            bevelDropCorners(&uni b, before);
           }
           t = t + 1u32;
         }
@@ -957,7 +957,7 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
         if edgeMode && *we[usize.from(m.edge(hj))] > 0. {
           var t = 0u32;
           while t <= n {
-            bevelCapPush(&mut capIds, &mut capKind, &mut capA, &mut capB, lk.prof(hj, t), 1u32, hj, t);
+            bevelCapPush(&uni capIds, &uni capKind, &uni capA, &uni capB, lk.prof(hj, t), 1u32, hj, t);
             t = t + 1u32;
           }
         }
@@ -969,13 +969,13 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
             let st = *lk.chStart[usize.from(c)];
             var t = *lk.chLen[usize.from(c)];
             while t > 0u32 {
-              bevelCapPush(&mut capIds, &mut capKind, &mut capA, &mut capB, *lk.chIds[usize.from(st + t - 1u32)], 0u32, c, 0u32);
+              bevelCapPush(&uni capIds, &uni capKind, &uni capA, &uni capB, *lk.chIds[usize.from(st + t - 1u32)], 0u32, c, 0u32);
               t = t - 1u32;
             }
           } else {
             var t = n + 1u32;
             while t > 0u32 {
-              bevelCapPush(&mut capIds, &mut capKind, &mut capA, &mut capB, lk.prof(c, t - 1u32), 0u32, c, 0u32);
+              bevelCapPush(&uni capIds, &uni capKind, &uni capA, &uni capB, lk.prof(c, t - 1u32), 0u32, c, 0u32);
               t = t - 1u32;
             }
           }
@@ -991,7 +991,7 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
       }
       var patched = false;
       if *vType[v] == BevelPatch && n >= 2u32 && capIds.len() == 3usize * usize.from(n) {
-        patched = bevelPatch(&mut b, m, &lk, &mut cornerFaces, vu, &ring, *centre[v], &capIds, &capKind, &capA, &capB,
+        patched = bevelPatch(&uni b, m, &lk, &uni cornerFaces, vu, &ring, *centre[v], &capIds, &capKind, &capA, &capB,
           n, rInf, r, src);
       }
       if !patched && capIds.len() >= 3usize {
@@ -1019,7 +1019,7 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
             while q < to {
               let qq = q % total;
               b.beginCorner(*capIds[qq], NoIndex);
-              bevelCapCorner(&mut b, m, &lk, *capKind[qq], *capA[qq], *capB[qq], *capIds[qq], n);
+              bevelCapCorner(&uni b, m, &lk, *capKind[qq], *capA[qq], *capB[qq], *capIds[qq], n);
               q = q + 1usize;
             }
             b.counts.push(u32.from(to - from));
@@ -1035,7 +1035,7 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
 
   // Made, and the channels carried
   var made = List[String]();
-  var out = PolyMesh.fromPolygons(b.pos.view(), b.counts.view(), b.idx.view(), &mut made);
+  var out = PolyMesh.fromPolygons(b.pos.view(), b.counts.view(), b.idx.view(), &uni made);
   if out.faceCount() != b.counts.len() {
     var s = String.from("the bevel made a face that could not be added");
     if made.len() > 0usize {
@@ -1047,7 +1047,7 @@ fn bevelRun(m: &PolyMesh, edgeMode: bool, weights: &Array[f32], width: f32, widt
     problems.push(s);
     return bevelUnchanged(m);
   }
-  bevelChannels(m, &mut out, &b);
+  bevelChannels(m, &uni out, &b);
   Bevelled(out, stripFaces, cornerFaces, scale)
 }
 
@@ -1169,7 +1169,7 @@ fn bevelPatchCentre(m: &PolyMesh, lk: &BevelLinks, pos: &List[Vec3], v: u32, rin
 }
 
 // One point of a corner face's loop, unless it is the one before it
-fn bevelCapPush(ids: &mut List[u32], kinds: &mut List[u32], aa: &mut List[u32], bs: &mut List[u32], id: u32, kd: u32, a: u32,
+fn bevelCapPush(ids: &uni List[u32], kinds: &uni List[u32], aa: &uni List[u32], bs: &uni List[u32], id: u32, kd: u32, a: u32,
     bb: u32) {
   if ids.len() > 0usize && *ids[ids.len() - 1usize] == id { return; }
   ids.push(id);
@@ -1180,7 +1180,7 @@ fn bevelCapPush(ids: &mut List[u32], kinds: &mut List[u32], aa: &mut List[u32], 
 
 // A strip's corner at point t of the profile of half-edge h: the corner values
 // of the faces at its two ends, blended along the profile
-fn bevelStripCorner(b: &mut BevelBuild, m: &PolyMesh, lk: &BevelLinks, h: u32, t: u32, n: u32) {
+fn bevelStripCorner(b: &uni BevelBuild, m: &PolyMesh, lk: &BevelLinks, h: u32, t: u32, n: u32) {
   let wb = f32.from(t) / f32.from(n);
   let idA = lk.prof(h, 0u32);
   let idB = lk.prof(h, n);
@@ -1190,7 +1190,7 @@ fn bevelStripCorner(b: &mut BevelBuild, m: &PolyMesh, lk: &BevelLinks, h: u32, t
 
 // A corner face's corner: from the face corner it was cut from, or as the
 // strip's at a profile's point
-fn bevelCapCorner(b: &mut BevelBuild, m: &PolyMesh, lk: &BevelLinks, kd: u32, a: u32, bb: u32, id: u32, n: u32) {
+fn bevelCapCorner(b: &uni BevelBuild, m: &PolyMesh, lk: &BevelLinks, kd: u32, a: u32, bb: u32, id: u32, n: u32) {
   if kd == 1u32 {
     bevelStripCorner(b, m, lk, a, bb, n);
   } else {
@@ -1199,7 +1199,7 @@ fn bevelCapCorner(b: &mut BevelBuild, m: &PolyMesh, lk: &BevelLinks, kd: u32, a:
 }
 
 // Take back the corners given from 'from' on (a face not made)
-fn bevelDropCorners(b: &mut BevelBuild, from: usize) {
+fn bevelDropCorners(b: &uni BevelBuild, from: usize) {
   while b.idx.len() > from {
     b.idx.pop();
     b.eSrc.pop();
@@ -1221,7 +1221,7 @@ fn bevelDropCorners(b: &mut BevelBuild, from: usize) {
 // mean of its neighbours) and then put on the superellipsoid: P = O + sum c_i
 // (M_i - O), c the coefficients over their r-norm. False, and nothing made,
 // when the loop does not start at the mitre points as it should.
-fn bevelPatch(b: &mut BevelBuild, m: &PolyMesh, lk: &BevelLinks, cornerFaces: &mut List[u32], v: u32, ring: &List[u32],
+fn bevelPatch(b: &uni BevelBuild, m: &PolyMesh, lk: &BevelLinks, cornerFaces: &uni List[u32], v: u32, ring: &List[u32],
     o: Vec3, capIds: &List[u32], capKind: &List[u32], capA: &List[u32], capB: &List[u32], n: u32, rInf: bool, r: f64,
     src: u32) bool {
   let nn = usize.from(n);
@@ -1323,8 +1323,8 @@ fn bevelPatch(b: &mut BevelBuild, m: &PolyMesh, lk: &BevelLinks, cornerFaces: &m
         if usize.from(*fi[s + c]) == q {
           let a = *fi[s + (c + d - 1usize) % d];
           let z = *fi[s + (c + 1usize) % d];
-          bevelAddOnce(&mut nbs, a);
-          bevelAddOnce(&mut nbs, z);
+          bevelAddOnce(&uni nbs, a);
+          bevelAddOnce(&uni nbs, z);
         }
         c = c + 1usize;
       }
@@ -1457,7 +1457,7 @@ fn bevelGridAt(base: &List[usize], n: usize, rm: usize, j: usize, t: usize) u32 
   u32.from(*base[rm] + jj * l + tt)
 }
 
-fn bevelAddOnce(l: &mut List[u32], x: u32) {
+fn bevelAddOnce(l: &uni List[u32], x: u32) {
   var i = 0usize;
   while i < l.len() {
     if *l[i] == x { return; }
@@ -1467,7 +1467,7 @@ fn bevelAddOnce(l: &mut List[u32], x: u32) {
 }
 
 // The output's channels from m's, by the recipes (see the top)
-fn bevelChannels(m: &PolyMesh, out: &mut PolyMesh, b: &BevelBuild) {
+fn bevelChannels(m: &PolyMesh, out: &uni PolyMesh, b: &BevelBuild) {
   // Per output corner (half-edge) its corner given, and per output edge the
   // edge it keeps
   let onh = out.hVertex.len();

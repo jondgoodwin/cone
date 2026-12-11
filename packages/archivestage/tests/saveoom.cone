@@ -1,0 +1,76 @@
+// saveTo where iobuf will give no buffer: the save ends Err, saying so, and the program goes on. Nothing is
+// opened, so no file is made. With the buffers home again, the same save is whole.
+
+mod saveoomtest;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf;
+import fs;
+import path use Path;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import archivestage use *;
+import zipfile;
+
+fn writer() zipfile.ZipWriter {
+  var data = List[u8].withCapacity(1048576usize);
+  while data.len() < 1048576usize { data.push(97u8); }
+  var w = zipfile.ZipWriter.make();
+  match w.add("a.txt", data.view(), &zipfile.EntryOptions.stored()) {
+    case is Ok {}
+    case is Err { expect(false, "an entry is added"); }
+  }
+  w
+}
+
+// saveTo, its answer: 1 Ok, 2 an Err saying out of memory, 0 anything else
+fn saved(name: &str) u32 {
+  var tx: OneshotSender[Result[u64, AnyError]];
+  var rx: OneshotReceiver[Result[u64, AnyError]];
+  tx, rx = Oneshot[Result[u64, AnyError]].make();
+  saveTo(writer(), String.from(name), tx);
+  match rx.recv() {
+    case let Some(r) {
+      match r {
+        case is Ok { 1u32 }
+        case let Err(e) {
+          var text = String();
+          {
+            var w = text.textOut();
+            e.report(&uni w);
+          }
+          if text.view().contains("out of memory") { 2u32 } else { 0u32 }
+        }
+      }
+    }
+    case is None { 0u32 }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  iobuf.setLimits(33554432usize, 0usize);
+  actors.configure(actors.Options(workers: 4u32));
+  let name = "ztest_oom.zip";
+  _ = fs.removeFile(&Path.from(name));
+  {
+    // every buffer of the size saveTo asks for that iobuf will give
+    var held = List[IoBuf]();
+    var more = true;
+    while more {
+      match IoBuf.tryMake(262144usize) {
+        case var Some(b) { held.push(b); }
+        case is None { more = false; }
+      }
+    }
+    expect(held.len() > 0usize, "the pool is taken up");
+    expectUInt(u64.from(saved(name)), 2u64, "done says Err, out of memory");
+    expect(!fs.exists(&Path.from(name)), "and no file is made");
+  }
+  expectUInt(u64.from(saved(name)), 1u64, "with the buffers home the save is whole");
+  _ = fs.removeFile(&Path.from(name));
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  done()
+}
