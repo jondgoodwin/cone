@@ -1,0 +1,78 @@
+// Small helpers the generators share: a one-at-a-time turn, a buffer's real capacity, an error copied as text
+
+// A stage that takes its input one piece at a time: a behaviour that finds the stage busy waits
+// its turn, in the order it came, and the turn is handed on to it
+pub struct Turns is Move {
+  busy: bool;
+  queued: usize;                          // behaviours waiting for the turn
+  granted: usize;                         // turns handed on to waiters whose envelope has not arrived
+  waiting: Deque[actors.ReplyOf[bool]];
+
+  fn make() Turns {
+    Turns(false, 0usize, 0usize, Deque[actors.ReplyOf[bool]]())
+  }
+
+  // Whether to wait: if not, the turn is taken
+  fn mustWait(self: &mut) bool {
+    #if #defined("MUT_NO_TURNS") {
+      false
+    } #else {
+      if busy {
+        queued = queued + 1usize;
+        true
+      } else {
+        busy = true;
+        false
+      }
+    }
+  }
+
+  // The envelope of a waiter has arrived
+  fn arrive(self: &mut, rp: actors.ReplyOf[bool]) {
+    if granted > 0usize {
+      granted = granted - 1usize;
+      rp.answer(true);
+    } else {
+      waiting.push(rp);
+    }
+  }
+
+  // The turn is over: handed on to the next waiter, or free
+  fn leave(self: &mut) {
+    #if #defined("MUT_NO_TURNS") {} #else {
+      if queued > 0usize {
+        queued = queued - 1usize;
+        match waiting.popFront() {
+          case let Some(rp) { rp.answer(true); }
+          case is None { granted = granted + 1usize; }
+        }
+      } else {
+        busy = false;
+      }
+    }
+  }
+}
+
+
+
+// The capacity an IoBuf asked for 'want' bytes has: the smallest size class that holds them,
+// or whole pages past the largest class
+pub fn capacityFor(want: usize) usize {
+  var c = 0u32;
+  while c < iobuf.classCount {
+    let size = iobuf.classSize(c);
+    if want <= size { return size; }
+    c = c + 1u32;
+  }
+  (want + iobuf.page - 1usize) / iobuf.page * iobuf.page
+}
+
+// An error's message and causes as an error of its own, in text
+pub fn textCopy(e: &AnyError) AnyError {
+  var text = String();
+  {
+    var w = text.textOut();
+    e.report(&uni w);
+  }
+  AnyError.msg(text.view())
+}
