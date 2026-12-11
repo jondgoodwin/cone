@@ -1,0 +1,63 @@
+// A call inside a variant given to a generic ('pair(State.HasW(reset(s)), c.radius)') is checked
+// in the order the source is written, as any argument is, so narrowing sees the reshaping call
+// before the narrowed reference used after it: still refused, as a call always was [row 778].
+
+mod enum_flow_narrow_ctor_call;
+
+enum Shape {
+  kind: i32;
+
+  struct Circle {
+    pub radius: i32;
+  }
+
+  struct Rect {
+    pub w: i32;
+    h: i32;
+  }
+}
+use Shape;
+
+enum State {
+  Idle;
+  HasW(i32);
+}
+
+fn reset(s: &mut Shape) i32 {
+  *s = Shape.Rect(0, 0, 0);
+  1
+}
+
+fn pair[T](st: T, n: i32) Option[T] { Some(st) }
+fn pair2[T](n: i32, st: T) Option[T] { Some(st) }
+
+// the call is first in the source, the narrowed read after it
+fn first(s: &mut Shape) Option[State] {
+  match s {
+    case let Circle(c) {
+      pair(State.HasW(reset(s)), c.radius)   //~ ErrorVariantReshape "'reset' is handed something that reaches a 'Shape' value"
+    }
+    else {None}
+  }
+}
+
+// the narrowed read first, the call after it: accepted
+fn second(s: &mut Shape) Option[State] {
+  match s {
+    case let Circle(c) {
+      pair2(c.radius, State.HasW(1))
+    }
+    else {None}
+  }
+}
+
+// a narrowed reference used after the call, in a later statement
+fn later(s: &mut Shape) i32 {
+  match s {
+    case let Circle(c) {
+      let r: Option[State] = pair(State.HasW(reset(s)), 1);
+      c.radius                                 //~ ErrorVariantReshape "'reset' is handed something that reaches a 'Shape' value"
+    }
+    else {0}
+  }
+}

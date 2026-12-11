@@ -1,0 +1,84 @@
+// IoLimits.both(group, deadline): a read with both ends TimedOut at the deadline when the group is not cancelled,
+// and Cancelled when the group is cancelled first. As grouptimedread.cone: a socket whose peer sends nothing.
+
+mod both;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration, Instant;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, CancelGroup;
+import thread;
+import actors;
+import aio use Socket, IoLimits;
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
+      printStr("socketOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+    }
+  }
+  s
+}
+
+actor Reader {
+  pub async fn go(self, group: CancelGroup, ms: i64, done: OneshotSender[u64]) {
+    let l = await aio.listen(SocketAddr.localhost(0u16));
+    let ls = socketOf(l);
+    let a = await ls.localAddr();
+    var port = 0u16;
+    match a {
+      case let Ok(addr) {port = addr.port();}
+      else {}
+    }
+    let c = await aio.connect(SocketAddr.localhost(port));
+    let ac = await ls.accept();
+    let peer = socketOf(c);
+    let s = socketOf(ac);
+    // Nothing is sent: the read can only end by its deadline or its group
+    let r = await s.readIn(IoBuf(4096usize), IoLimits.both(group, Instant.now() + Duration.fromMillis(ms)));
+    var how = 4u64;
+    match r {
+      case let Ok(b) {how = 4u64;}
+      case let Err(e) {
+        if e.isTimedOut() {how = 1u64;} else if e.isCancelled() {how = 2u64;} else {how = 3u64;}
+      }
+    }
+    var d = done;
+    d.send(how);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  // The deadline comes first
+  let g1 = CancelGroup.make();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let r = Reader();
+    r.go(g1, 300i64, tx);
+  }
+  expectUInt(rx.recvTimeout(Duration.fromMillis(10000i64)) || 0u64, 1u64, "both: the deadline passes first: TimedOut");
+  // The cancel comes first
+  let g2 = CancelGroup.make();
+  var tx2: OneshotSender[u64];
+  var rx2: OneshotReceiver[u64];
+  tx2, rx2 = Oneshot[u64].make();
+  {
+    let r = Reader();
+    r.go(g2, 30000i64, tx2);
+  }
+  thread.sleep(Duration.fromMillis(150i64));
+  g2.cancel();
+  expectUInt(rx2.recvTimeout(Duration.fromMillis(10000i64)) || 0u64, 2u64, "both: the group is cancelled first: Cancelled");
+  finalAll();
+  done()
+}

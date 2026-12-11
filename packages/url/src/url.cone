@@ -167,6 +167,41 @@ pub fn decode(text: &str) Option[String] {
   Some[String](out)
 }
 
+// A query's text as form fields: 'a=1&b=x%20y' gives ("a","1"), ("b","x y"). '+' is a space
+// and each part is percent-decoded (a bad escape stays as written); a field with no '=' has an
+// empty value; empty fields are skipped
+pub fn queryPairs(query: &str) List[(String, String)] {
+  let q: &Array[u8] = query;
+  var out = List[(String, String)]();
+  var start = 0usize;
+  while start <= q.len {
+    var end = start;
+    while end < q.len && q[end] != '&' {end = end + 1usize;}
+    if end > start {
+      var eq = start;
+      while eq < end && q[eq] != '=' {eq = eq + 1usize;}
+      let k = formText(&q[start ..< eq]);
+      let v = if eq < end {formText(&q[eq + 1usize ..< end])} else {String()};
+      out.push((k, v));
+    }
+    start = end + 1usize;
+  }
+  out
+}
+
+fn formText(raw: &Array[u8]) String {
+  var plus = String.withCapacity(raw.len);
+  var i = 0usize;
+  while i < raw.len {
+    plus.appendByte(if raw[i] == '+' {' '} else {raw[i]});
+    i = i + 1usize;
+  }
+  match decode(plus.view()) {
+    case let Some(d) {d}
+    else {plus}
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -278,6 +313,17 @@ pub struct Url is Default {
   }
 
   // Whether o has the same scheme, host and port
+  // The first query field named 'name' (percent-decoded, '+' a space), None when there is none
+  pub fn queryValue(self: &, name: &str) Option[String] {
+    let pairs = queryPairs(query.view());
+    var i = 0usize;
+    while i < pairs.len() {
+      if pairs[i].0.view() == name {return Some[String](pairs[i].1.clone());}
+      i = i + 1usize;
+    }
+    None
+  }
+
   pub fn sameOrigin(self: &, o: &Url) bool {
     scheme.view() == o.scheme.view() && host.view() == o.host.view() &&
       self.effectivePort() == o.effectivePort()
