@@ -127,11 +127,24 @@ fn lent() u64 {
   u64.from(iobuf.stats().lentBytes)
 }
 
-// Every buffer back in the pool, within a few seconds
+// Every buffer back in the pool, within a few seconds. The pool must read empty for 10 samples in a row (50 ms), and a
+// non-empty read is judged as it was read. Why: the client's connection closes after its request returns, and its TLS
+// close_notify (24 bytes, a 4 KiB block) is taken from the pool a few ms later and lent until that write ends (row 1363).
+// A loop that tested 'lent() != 0', then re-read 'lent() == 0' for its answer, saw the pool empty at the first read and
+// that block at the second: about 1 run in 3 here, and no buffer was ever held longer than a few ms
 fn allHome() bool {
   let limit = Instant.now() + Duration.fromMillis(10000i64);
-  while lent() != 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
-  lent() == 0u64
+  var calm = 0u32;
+  while Instant.now() < limit {
+    if lent() == 0u64 {
+      calm = calm + 1u32;
+      if calm >= 10u32 {return true;}
+    } else {
+      calm = 0u32;
+    }
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  false
 }
 
 // How many bytes of a piece that starts at body offset pos are not the pattern
