@@ -2719,9 +2719,10 @@ C, so they are its correctly rounded results). `powi` is square and multiply
 (compiler-rt's loop; a negative exponent is 1 over the power), exact to the
 multiplies' rounding and the same on every IEEE target. Not covered: `fma`
 (`llvm.fma`, a call to the platform's `fmaf`/`fma` on a generic x86-64, correctly
-rounded wherever that is; the one place the port itself uses it is f32 `pow`'s
-`m32pFma`, whose bits are then the platform's exact fma's, equal on every
-conforming platform). On `--wasm`, `hypot` and `cbrt` still call the C
+rounded wherever that is; the port itself uses fma only in f32 `pow`, which calls
+no libm: `cone_powf` picks, by `mem.cpuHas("fma")`, a `@target("fma")` body whose
+fmas are the instruction or one calling conestd's integer `cone_fmaSoft`,
+`mathfma.cone`, with the same bits; `intrinsic_fma_paths`). On `--wasm`, `hypot` and `cbrt` still call the C
 library by name (`genlCallLibm`), `powi` stays `llvm.powi`.
 
 Speed (row 1210, lane 1773, 5 Dec 2026; ms per 20M calls, median of 5 rounds, min
@@ -2744,8 +2745,8 @@ f32 `pow`, `m32pFma` was a software emulation of fma (Dekker product, TwoSum,
 round to odd; called on the fast path); it is now the `fma` method, which on a generic x86-64 is
 a call to the platform's `fma` (hardware fma needs `--cpu` with FMA: compiled
 for the native CPU the same source ran 300, equal to C, but conestd is built for
-a generic x86-64; a function-level `@target("fma")` would give it the
-instruction and is a compiler change, not made here). Every other function was
+a generic x86-64; row 1230 then gave `pow` the instruction through
+`@target("fma")` and a software fma for CPUs without it). Every other function was
 already within 10% of C (tan, atan2, exp, ln, f64 pow, the f32 ones).
 
 **A signed integer remainder is never `OpSRem`** (`genlGpuSignedRem`, after
