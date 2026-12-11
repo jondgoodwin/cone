@@ -834,7 +834,7 @@ pub struct HttpClient is Move {
   pub fn streamIn(self: &, req: httpclient.Request, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[BodyStream, FetchError]] {
     var r = limitedRequest(req, lim, file, line);
-    let group = streamGroup(&mut r);
+    let group = streamGroup(&uni r);
     match &ca {
       case let &Some(a) {return clientStream(a, r, group);}
       else {}
@@ -861,7 +861,7 @@ pub struct HttpClient is Move {
     var r = limitedRequest(req, lim, file, line);
     if !r.headers.has("Accept") {r.headers.add("Accept", "text/event-stream");}
     if !r.headers.has("Cache-Control") {r.headers.add("Cache-Control", "no-cache");}
-    let group = streamGroup(&mut r);
+    let group = streamGroup(&uni r);
     match &ca {
       case let &Some(a) {return clientEvents(a, r, group);}
       else {}
@@ -887,7 +887,7 @@ pub struct HttpClient is Move {
     if req.body.len() > 0usize {die("actorhttp: an upload's request body must be empty: its body is the generator given to upload", file, line);}
     if framing.isEmpty() {die("actorhttp: an upload's framing must be sized or unsized", file, line);}
     var r = limitedRequest(req, lim, file, line);
-    let group = streamGroup(&mut r);
+    let group = streamGroup(&uni r);
     var to = None[ClientActor];
     match &ca {
       case let &Some(a) {to = Some[ClientActor](*a);}
@@ -914,7 +914,7 @@ pub struct HttpClient is Move {
 // The group a stream's fetch runs in, put on its request: a child of the request's own
 // group if it has one (so that group still ends it), else a new one. Dropping the
 // stream's handle cancels it
-fn streamGroup(r: &mut httpclient.Request) CancelGroup {
+fn streamGroup(r: &uni httpclient.Request) CancelGroup {
   var g = CancelGroup.make();
   match &r.group {
     case let &Some(p) {g = p.child();}
@@ -1004,7 +1004,7 @@ pub struct Conn is Move {
     };
     actors.Awaitable[Result[httpclient.Response, FetchError]].make(
       fn(rp: actors.ReplyOf[Result[httpclient.Response, FetchError]]) [who, call] {
-        let slot = &mut *call;
+        let slot = &uni *call;
         let c = slot.take().unwrap();
         let h, b, g, d = c.(head, body, group, deadline);
         if who is None {
@@ -1048,7 +1048,7 @@ fn connectWith(host: &str, port: u16, secure: bool, cfg: tls.ClientConfig) actor
   let cell = Arc[Mutex, Option[ConnSpec]](Some[ConnSpec](ConnSpec(String.from(host), cfg)));
   actors.Awaitable[Result[Conn, FetchError]].make(
     fn(rp: ConnReply) [cell, port, secure] {
-      let slot = &mut *cell;
+      let slot = &uni *cell;
       let sp = slot.take().unwrap();
       let h, c = sp.(host, cfg);
       let m = ManualConn();
