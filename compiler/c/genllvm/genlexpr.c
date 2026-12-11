@@ -722,7 +722,7 @@ static LLVMValueRef genlNumberIntrinsic(GenState *gen, int16_t kind, INode *type
 // The processor's features, asked of 'cpuid' once and kept in an internal
 // global of the module: a function that answers a mask, a bit for each name
 // '@target' knows. Bit 63 is set once answered, so 0 means "not yet asked".
-static const char *cpuFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma"};
+static const char *cpuFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma", "avx2"};
 
 static LLVMValueRef genlCpuid(GenState *gen, LLVMBuilderRef b, unsigned leaf, unsigned reg) {
     LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
@@ -782,10 +782,10 @@ static LLVMValueRef genlCpuFeatures(GenState *gen) {
     ebx7 = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntUGE, maxleaf, LLVMConstInt(i32, 7, 0), "has7"),
         ebx7, LLVMConstInt(i32, 0, 0), "ebx7ok");
     // Each name's bit: leaf 1 ecx has pclmul 1, ssse3 9, sse4.1 19, sse4.2 20, aes 25; leaf 7 ebx has sha 29
-    // 'fma' is a VEX instruction: besides its own bit (12) it needs OSXSAVE (27), AVX (28)
-    // and an OS that saves the XMM and YMM registers (XCR0 bits 1 and 2)
-    LLVMValueRef need = LLVMConstInt(i32, (1u << 12) | (1u << 27) | (1u << 28), 0);
-    LLVMValueRef hasbits = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, ecx1, need, "fmabits"), need, "hasbits");
+    // 'fma' and 'avx2' are VEX instructions: besides their own bits (leaf 1 ecx 12; leaf 7 ebx 5) they need
+    // OSXSAVE (ecx 27), AVX (ecx 28) and an OS that saves the XMM and YMM registers (XCR0 bits 1 and 2)
+    LLVMValueRef need = LLVMConstInt(i32, (1u << 27) | (1u << 28), 0);
+    LLVMValueRef hasbits = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, ecx1, need, "vexbits"), need, "hasbits");
     LLVMBasicBlockRef askos = LLVMAppendBasicBlockInContext(gen->context, fn, "askos");
     LLVMBasicBlockRef answer = LLVMAppendBasicBlockInContext(gen->context, fn, "answer");
     LLVMBuildCondBr(b, hasbits, askos, answer);
@@ -795,14 +795,17 @@ static LLVMValueRef genlCpuFeatures(GenState *gen) {
     LLVMValueRef savedbit = LLVMBuildZExt(b, saved, i32, "savedbit");
     LLVMBuildBr(b, answer);
     LLVMPositionBuilderAtEnd(b, answer);
-    LLVMValueRef fmaword = LLVMBuildPhi(b, i32, "fma");
+    LLVMValueRef osword = LLVMBuildPhi(b, i32, "osymm");
     LLVMValueRef incoming[2] = { savedbit, LLVMConstInt(i32, 0, 0) };
     LLVMBasicBlockRef blocks[2] = { askos, ask };
-    LLVMAddIncoming(fmaword, incoming, blocks, 2);
-    struct { LLVMValueRef src; unsigned bit; unsigned idx; } feats[7] = {
-        {ecx1, 19, 0}, {ecx1, 9, 1}, {ecx1, 20, 2}, {ecx1, 25, 3}, {ecx1, 1, 4}, {ebx7, 29, 5}, {fmaword, 0, 6}};
+    LLVMAddIncoming(osword, incoming, blocks, 2);
+    // bit 0 of each word: the feature's own bit and the OS's answer together
+    LLVMValueRef fmaword = LLVMBuildAnd(b, LLVMBuildLShr(b, ecx1, LLVMConstInt(i32, 12, 0), "fmash"), osword, "fma");
+    LLVMValueRef avx2word = LLVMBuildAnd(b, LLVMBuildLShr(b, ebx7, LLVMConstInt(i32, 5, 0), "avx2sh"), osword, "avx2");
+    struct { LLVMValueRef src; unsigned bit; unsigned idx; } feats[8] = {
+        {ecx1, 19, 0}, {ecx1, 9, 1}, {ecx1, 20, 2}, {ecx1, 25, 3}, {ecx1, 1, 4}, {ebx7, 29, 5}, {fmaword, 0, 6}, {avx2word, 0, 7}};
     LLVMValueRef mask = LLVMConstInt(i64, 1ULL << 63, 0);
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         LLVMValueRef bit = LLVMBuildAnd(b, LLVMBuildLShr(b, feats[i].src, LLVMConstInt(i32, feats[i].bit, 0), "sh"),
             LLVMConstInt(i32, 1, 0), "bit");
         bit = LLVMBuildShl(b, LLVMBuildZExt(b, bit, i64, "wide"), LLVMConstInt(i64, feats[i].idx, 0), "place");

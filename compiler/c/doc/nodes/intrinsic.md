@@ -360,8 +360,9 @@ package, and `sliceEqDclNameRes` holds the declaration to that one signature
 Declared in `mem` beside the others, with no fallback body, lowered in `genlDeclaredIntrinsic`
 (`genllvm/genlexpr.c`). `@target("...")` on a function (`parseTargetAttr`, `FnDclNode.target`) gives it
 LLVM's `target-features` string (`genlFn`); the names are `targetFeatureKnown`'s: `sse4.1`, `ssse3`,
-`sse4.2`, `aes`, `pclmul`, `sha` and `fma`. LLVM's `+fma` implies `avx`, so a function with `@target("fma")`
-is VEX encoded and is called only after `cpuHas("fma")`. conestd's `cone_powf` is such a pair of
+`sse4.2`, `aes`, `pclmul`, `sha`, `fma` and `avx2`. LLVM's `+fma` and `+avx2` imply `avx`, so a function with `@target("fma")`
+or `@target("avx2")` is VEX encoded and is called only after the same `cpuHas` (which also asks the OS for
+the YMM state; `avx2` is leaf 7 ebx bit 5). conestd's `cone_powf` is such a pair of
 functions (`math32pow.cone`).
 
 | Intrinsic | Phase | Lowering |
