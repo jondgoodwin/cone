@@ -5063,28 +5063,6 @@ static INode *fnCallOperandNumber(INode *operand) {
     return NULL;
 }
 
-// A value that is no call to narrowing (narrowCallMade): not a call at all, or an
-// operator whose operands are such values, '(a + b) * 2'. The operator may turn out to
-// be a user type's, which is a call; narrowing is asked at the check of the operator
-// itself, which this only moves after the other arguments of the call it is in.
-static int fnCallArgPlain(INode *arg) {
-    if (arg->tag == NamedValTag)
-        arg = ((NamedValNode*)arg)->val;
-    if (arg->tag != FnCallTag)
-        return 1;
-    FnCallNode *call = (FnCallNode*)arg;
-    if (!(call->flags & FlagOperator) || (call->flags & FlagIndex) || call->objfn == NULL
-        || !fnCallArgPlain(call->objfn))
-        return 0;
-    INode **argp;
-    uint32_t cnt;
-    if (call->args)
-        for (nodesFor(call->args, cnt, argp))
-            if (!fnCallArgPlain(*argp))
-                return 0;
-    return 1;
-}
-
 // A variant of a generic enum constructed with its type arguments left to be
 // inferred ('Some(5)', 'None', 'Some(None)'): what the generic it is given to
 // wants of it may fix them ('Some(5)' wanted as an 'Option[i64]' holds an i64).
@@ -5092,10 +5070,6 @@ static int fnCallArgPlain(INode *arg) {
 // has by then (genericFnArgExpect). Only a construction, never a function call:
 // the order a call's arguments are checked in is what narrowing sees
 // (narrowCallMade).
-// A variant of a non-generic enum, 'Fault.SoldOut' or 'Fault.Short(3)', is one
-// too when no call is among its values: given to a generic ('Err(Fault.SoldOut)')
-// it names no type parameter of its own, so where it goes may say it is the enum,
-// 'Fault', which it is then coerced to as a variant passed to an enum parameter is.
 static int fnCallArgIsCtor(INode *arg) {
     if (arg->tag == NamedValTag)
         arg = ((NamedValNode*)arg)->val;
@@ -5105,17 +5079,25 @@ static int fnCallArgIsCtor(INode *arg) {
     if (call->methfld != NULL || (call->flags & FlagOperator))
         return 0;
     StructNode *variant = fnCallVariantNamed(call->objfn);
-    if (variant == NULL)
+    return variant != NULL && variant->genericinfo != NULL;
+}
+
+// A variant of a non-generic enum constructed, 'Fault.SoldOut' or 'Fault.Short(g(a))',
+// given to a generic ('Err(Fault.SoldOut)'). It types the same wherever it is checked,
+// so it is checked in its place in the order whatever calls are among its values
+// (narrowing sees check order, narrowCallMade). It names no type parameter of its own,
+// so where it goes may say it is the enum, 'Fault': once the other arguments are
+// checked it is coerced to that, as a variant passed to an enum parameter is.
+static int fnCallArgIsPlainVariant(INode *arg) {
+    if (arg->tag == NamedValTag)
+        arg = ((NamedValNode*)arg)->val;
+    if (arg->tag != FnCallTag)
         return 0;
-    if (variant->genericinfo != NULL)
-        return 1;
-    INode **argp;
-    uint32_t cnt;
-    if (call->args)
-        for (nodesFor(call->args, cnt, argp))
-            if ((*argp)->tag == FnCallTag && !fnCallArgPlain(*argp) && !fnCallArgIsCtor(*argp))
-                return 0;
-    return 1;
+    FnCallNode *call = (FnCallNode*)arg;
+    if (call->methfld != NULL || (call->flags & FlagOperator))
+        return 0;
+    StructNode *variant = fnCallVariantNamed(call->objfn);
+    return variant != NULL && variant->genericinfo == NULL;
 }
 
 // Is this a construction only where it goes can type: a variant of a generic enum
@@ -6355,6 +6337,17 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
         || (nameUseGetDcl((NameUseNode*)node->objfn)->flags & (HasTagField | SameSize)));
     if (node->args) {
         uint32_t argi = 0;
+        // The variants of non-generic enums among the arguments, found before they are
+        // checked (a check replaces the call): a sibling's type parameter is not read
+        // off one, as the place may say it is their enum
+        uint32_t variants = 0;
+        if (gengeneric || genlit)
+            for (nodesFor(node->args, cnt, argsp)) {
+                if (argi < 32 && fnCallArgIsPlainVariant(*argsp))
+                    variants |= 1u << argi;
+                ++argi;
+            }
+        argi = 0;
         uint32_t ovfirst = firstparm;
         if (overloadset && overloadset->tag == FnOverloadDclTag && node->methfld == NULL
             && (nodesGet(((FnOverloadDclNode*)overloadset)->overloads, 0)->flags & FlagMethFld)
@@ -6407,14 +6400,16 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
             argi = 0;
             for (nodesFor(node->args, cnt, argsp)) {
                 int ctor = fnCallArgIsCtor(*argsp);
-                if (ctor || (gengeneric && fnCallArgBranches(*argsp))) {
+                int plain = argi < 32 && (variants & (1u << argi)) != 0;
+                if (ctor || plain || (gengeneric && fnCallArgBranches(*argsp))) {
                     INode *wanted = gengeneric
-                        ? genericFnArgExpect(pstate, gengeneric, node->args, argi, firstparm, expectType)
-                        : genericStructArgExpect(pstate, genlit, node->args, argi, expectType);
-                    inodeTypeCheck(pstate, argsp, wanted ? wanted : unknownType);
+                        ? genericFnArgExpect(pstate, gengeneric, node->args, argi, firstparm, expectType, variants)
+                        : genericStructArgExpect(pstate, genlit, node->args, argi, expectType, variants);
+                    if (!plain)
+                        inodeTypeCheck(pstate, argsp, wanted ? wanted : unknownType);
                     // Its type is the enum its parameter takes, not the variant it
                     // is: the call reads its type parameters off the arguments
-                    if (ctor && wanted && isExpNode(*argsp) && !inodeIsError(*argsp))
+                    if ((ctor || plain) && wanted && isExpNode(*argsp) && !inodeIsError(*argsp))
                         iexpCoerceIn(pstate, argsp, wanted);
                 }
                 ++argi;

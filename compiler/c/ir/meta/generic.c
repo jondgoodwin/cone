@@ -5529,7 +5529,7 @@ FnSigNode *genericClosureSig(TypeCheckState *pstate, FnDclNode *generic, Nodes *
 // 'None' the type its place needs: the parameter's type with those parameters
 // replaced. NULL when some parameter is still unsaid, or the copy is refused.
 static INode *genericArgExpect(TypeCheckState *pstate, GenericInfo *info, Nodes *where, INode *result,
-        INode **ptypes, Nodes *args, uint32_t argi, INode *expectType) {
+        INode **ptypes, Nodes *args, uint32_t argi, INode *expectType, uint32_t variants) {
     if (ptypes[argi] == NULL)
         return NULL;
     FnCallNode *known = newFnCallNode((INode*)newNameUseNode(anonName), info->parms->used);
@@ -5541,6 +5541,10 @@ static INode *genericArgExpect(TypeCheckState *pstate, GenericInfo *info, Nodes 
         INode *arg = nodesGet(args, j);
         INode *val = arg->tag == NamedValTag ? ((NamedValNode*)arg)->val : arg;
         if (j == argi || ptypes[j] == NULL || val->tag == ClosureTag || !isExpNode(val) || inodeIsError(val))
+            continue;
+        // a variant of a non-generic enum, given for a bare type parameter, says nothing
+        // of it: where the call goes may want its enum ('variants' bit j, set by the caller)
+        if (j < 32 && (variants & (1u << j)) && nameUseNames(ptypes[j], GenVarDclTag))
             continue;
         INode *argtype = ((IExpNode*)val)->vtype;
         if (argtype == NULL || argtype == unknownType || litIsUntypedNull(val) || genericArgIsAdaptable(val, ptypes[j]))
@@ -5576,7 +5580,7 @@ static INode *genericArgExpect(TypeCheckState *pstate, GenericInfo *info, Nodes 
 // wanted as, from the other arguments (checked) and 'expectType', the type
 // wanted of the call's value; 'firstparm' is 1 for a method called on a receiver.
 INode *genericFnArgExpect(TypeCheckState *pstate, FnDclNode *generic, Nodes *args, uint32_t argi,
-        uint32_t firstparm, INode *expectType) {
+        uint32_t firstparm, INode *expectType, uint32_t variants) {
     fnSigDemand(generic);
     FnSigNode *gsig = (FnSigNode*)itypeGetTypeDcl(generic->vtype);
     if (gsig == NULL || gsig->tag != FnSigTag || firstparm + args->used > gsig->parms->used)
@@ -5586,13 +5590,13 @@ INode *genericFnArgExpect(TypeCheckState *pstate, FnDclNode *generic, Nodes *arg
         return NULL;
     for (uint32_t j = 0; j < args->used; ++j)
         ptypes[j] = ((VarDclNode*)nodesGet(gsig->parms, firstparm + j))->vtype;
-    return genericArgExpect(pstate, generic->genericinfo, generic->where, gsig->rettype, ptypes, args, argi, expectType);
+    return genericArgExpect(pstate, generic->genericinfo, generic->where, gsig->rettype, ptypes, args, argi, expectType, variants);
 }
 
 // The same for argument 'argi' of a generic variant's (or struct's) literal,
 // 'Some(None)': the field it fills is the parameter, the enum it makes the result.
 INode *genericStructArgExpect(TypeCheckState *pstate, StructNode *generic, Nodes *args, uint32_t argi,
-        INode *expectType) {
+        INode *expectType, uint32_t variants) {
     GenericInfo *info = generic->genericinfo;
     INode *result = info ? genericResultTemplate(generic, info) : NULL;
     INode *ptypes[16];
@@ -5602,7 +5606,7 @@ INode *genericStructArgExpect(TypeCheckState *pstate, StructNode *generic, Nodes
         FieldDclNode *field = fnCallTypeLitField(generic, args, j);
         ptypes[j] = field ? field->vtype : NULL;
     }
-    return genericArgExpect(pstate, info, info->where, result, ptypes, args, argi, expectType);
+    return genericArgExpect(pstate, info, info->where, result, ptypes, args, argi, expectType, variants);
 }
 
 // Does a generic variant have a type parameter that none of its fields names:
