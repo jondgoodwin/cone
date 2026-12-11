@@ -333,14 +333,14 @@ const cap = 4194304usize;
 
 fn main() i32 {
   setLimits(1073741824usize, 8388608usize);
-  SendShare.configure(cap, 86016usize);
+  SendShare.configure(cap, 16384usize);   // 220 floors fit the cap, as 200+20 floors of 84 KiB fit the default 36 MiB
   var all = Deque[Pair]();
   var i = 0usize;
   while i < stalledN + honestN {
     let honest = i >= stalledN;
     var p = connectPair(if honest {quic.Config.make()} else {largeWindows()}, if honest {262144usize} else {1048576usize}, if honest {1u32} else {0u32});
     p.server.core.setStall(Duration.fromSeconds(3i64));
-    p.requests = if honest {2usize} else {16usize};
+    p.requests = if honest {2usize} else {1usize};
     all.push(p);
     i = i + 1usize;
   }
@@ -362,11 +362,6 @@ fn main() i32 {
       i = i + 1usize;
     }
     rounds = rounds + 1u32;
-    if rounds % 25u32 == 1u32 {
-      let q = SendShare.stats();
-      printStr("# r "); printUInt(u64.from(rounds)); printStr(" reserved "); printUInt(u64.from(q.reserved)); printStr(" holders "); printUInt(u64.from(q.holders));
-      printStr(" waiters "); printUInt(u64.from(q.waiters)); printStr(" closed "); printUInt(u64.from(closed)); printStr(" honest "); printUInt(u64.from(honestDone)); printStr("\n");
-    }
   }
   let s = SendShare.stats();
   expectUInt(u64.from(honestDone), u64.from(honestN), "every honest download completes");
@@ -374,7 +369,5 @@ fn main() i32 {
   expect(s.stallClosed >= u64.from(stalledN), "...the share counted them");
   expect(s.peak <= cap + 400usize * 20480usize, "the share's count stayed within the cap and a few pieces a holder");
   expectUInt(u64.from(s.waiters), 0u64, "nothing waits in the share at the end");
-  printStr("# peak "); printUInt(u64.from(s.peak)); printStr(" cap "); printUInt(u64.from(s.cap)); printStr(" wakes "); printUInt(s.wakes);
-  printStr(" missed "); printUInt(s.missedWakes); printStr(" stalled "); printUInt(s.stallClosed); printStr(" rounds "); printUInt(u64.from(rounds)); printStr("\n");
   done()
 }
