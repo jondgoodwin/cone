@@ -40,9 +40,27 @@ pub struct HandshakeReply {
   pub guard: Guard;             // the seal for this connection's packets
 }
 
+//
+// Why a call and not an event the endpoint waits on (Coding in Cone, "Actors
+// and waiting"): the decision is CPU work (a key agreement) with nothing to
+// wait for, and it must run in the same turn as the admission checks it
+// follows (check and act in one turn): an await between would let the limits
+// it was checked against go stale. An application that must wait for
+// something (a ticket service) answers from a table its own actor keeps
 pub trait HandshakeApp {
   // The client's handshake bytes arrived from 'from' (the address as text). Some
   // to accept, with the reply and the guard; None to refuse (the client is
   // told it is denied)
   pub fn accept(self: &mut, from: &str, hello: &Array[u8]) Option[HandshakeReply];
 }
+
+// A client's side: the bytes its Requests and Responses carry, and, when the
+// Accept comes back with the server's bytes, the guard for the connection (None
+// when they do not check out: the connection then fails as refused)
+pub trait HandshakeClient {
+  pub fn hello(self: &mut) List[u8];
+  pub fn finish(self: &mut, reply: &Array[u8]) Option[Guard];
+}
+
+pub alias ServerApp = Uni[HandshakeApp + ShapeKeeping];
+pub alias ClientApp = Uni[HandshakeClient + ShapeKeeping];
