@@ -1,0 +1,197 @@
+// Row 1089, step 0's case over HTTP/2: 200 connections that ask for a large download and never read (the first piece, then
+// nothing), beside 20 honest downloads, against one send share that the stalled ones alone would overrun (cap 4 MiB, floor
+// 84 KiB: 200 floors are 16.4 MiB). Checked:
+//   - the share's count never passed the cap by more than the pieces connections took past it (the share's own peak);
+//   - every honest download arrives whole (slower than alone: it waits its turn behind the stalled ones' floors);
+//   - every stalled connection is closed at the deadline (3 s here; 30 s by default), counted by the share;
+//   - nothing waits in the share at the end.
+// Mutants (the code under test, not this test): no wake (MUT_SHARE_NO_WAKE in routedserver.cone) leaves an honest download
+// stalled; a deadline that reads nothing as progress is the same as no deadline.
+
+mod sharestallh2;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import time use Duration, Instant;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request, Config;
+import actors;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use PieceItem;
+import iobuf use IoBuf;
+import sendshare use SendShare;
+
+const pieceBytes = 135168usize;
+const stalledBytes = 8380416u64;
+const honestBytes = 2162688u64;       // 16 pieces
+const stalledN = 200u64;
+const honestN = 20u64;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+fn piece() IoBuf {
+  var b = IoBuf(pieceBytes + 1usize);
+  _ = b.putRepeat(120u8, pieceBytes);
+  b
+}
+
+async fn down(total: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < total {
+    yield Ok[IoBuf, AnyError](piece());
+    at = at + u64.from(pieceBytes);
+  }
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/down" {
+      HttpResponse.sized(ResponseHead.make(200u16), stalledBytes, Uni(down(stalledBytes)))
+    } else {
+      HttpResponse.sized(ResponseHead.make(200u16), honestBytes, Uni(down(honestBytes)))
+    }
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Front {
+  server: Server;
+
+  pub async fn open(self, ports: Sender[u16]) {
+    var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler).unlimitedBody());
+    cfg.conn.h2PriorKnowledge = true;
+    cfg.conn.sendStall = Duration.fromSeconds(3i64);
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {server.close();}
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+actor Reader {
+  client: HttpClient;
+
+  // 'stall': the first piece, then never another (the connection is held until the server closes it). 'totals' gets the
+  // bytes that arrived
+  pub async fn download(self, port: u16, path: String, stall: bool, totals: Sender[u64]) {
+    let r = await client.stream(Request.get(url(port, path.view()).view()));
+    var got = 0u64;
+    match r {
+      case let Ok(bs) {
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  got = got + u64.from(b.len());
+                  if stall {let z = await actors.sleep(Duration.fromSeconds(600i64));}
+                }
+                case is Err {going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+      }
+      case is Err {}
+    }
+    totals.send(got);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  SendShare.configure(4194304usize, 86016usize);
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var htx: Sender[u64];
+  var hrx: Receiver[u64];
+  htx, hrx = Channel[u64].make();
+  var stx: Sender[u64];
+  var srx: Receiver[u64];
+  stx, srx = Channel[u64].make();
+  {
+    let front = Front(Server.none());
+    front.open(ptx.clone());
+    let port = prx.recv() || 0u16;
+    var scfg = Config.make();
+    scfg.maxPerOrigin = 400u32;
+    scfg.conn.h2PriorKnowledge = true;
+    scfg.conn.maxStreams = 1u32;
+    let stalled = Reader(HttpClient.make(scfg, 16777216usize));
+    var hcfg = Config.make();
+    hcfg.maxPerOrigin = 400u32;
+    hcfg.conn.h2PriorKnowledge = true;
+    let honest = Reader(HttpClient.make(hcfg, 16777216usize));
+    var i = 0u64;
+    while i < stalledN {
+      stalled.download(port, String.from("/down"), true, stx.clone());
+      i = i + 1u64;
+    }
+    thread.sleep(Duration.fromMillis(1500i64));
+    let t0 = Instant.now();
+    i = 0u64;
+    while i < honestN {
+      honest.download(port, String.from("/fast"), false, htx.clone());
+      i = i + 1u64;
+    }
+    var whole = 0u64;
+    var done = 0u64;
+    while done < honestN {
+      match hrx.recvTimeout(Duration.fromSeconds(120i64)) {
+        case let Some(n) {
+          done = done + 1u64;
+          if n == honestBytes {whole = whole + 1u64;}
+        }
+        case is None[u64] {break;}
+      }
+    }
+    let took = Instant.now() - t0;
+    printStr("honest downloads that arrived whole: "); printUInt(whole); printStr(" of "); printUInt(honestN); printStr("\n");
+    // the stalled ones are all closed: their downloads end (with what they got) once the deadline passes
+    var ended = 0u64;
+    while ended < stalledN {
+      match srx.recvTimeout(Duration.fromSeconds(60i64)) {
+        case let Some(n) {ended = ended + 1u64;}
+        case is None[u64] {break;}
+      }
+    }
+    thread.sleep(Duration.fromMillis(500i64));
+    let s = SendShare.stats();
+    printStr("every stalled connection was closed: "); printStr(yes(ended == stalledN)); printStr("\n");
+    printStr("the stall deadline closed at least 200: "); printStr(yes(s.stallClosed >= stalledN)); printStr("\n");
+    printStr("the share's count stayed within the cap and a piece a holder: "); printStr(yes(s.peak <= s.cap + 400usize * 135168usize)); printStr("\n");
+    printStr("nothing waits at the end: "); printStr(yes(s.waiters == 0usize)); printStr("\n");
+    printStr("# peak "); printUInt(u64.from(s.peak)); printStr(" cap "); printUInt(u64.from(s.cap)); printStr(" wakes "); printUInt(s.wakes);
+    printStr(" missed "); printUInt(s.missedWakes); printStr(" stalled "); printUInt(s.stallClosed);
+    printStr(" honestMs "); printUInt(u64.from(took.millis())); printStr("\n");
+    front.stop();
+  }
+  finalAll();
+  printStr("end\n");
+  0i32
+}
