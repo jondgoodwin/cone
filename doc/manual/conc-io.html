@@ -119,7 +119,7 @@ The egg is ready after 400 ms
 	<p>The <span class="pre">aio</span> package makes each operation; awaited, the behaviour pauses, the actor goes on with
 		its other messages, and when the operation has finished, the rest of the behaviour runs with its answer. A server and
 		a client, each an actor, the client sending five bytes to the server over a TCP connection on this machine:</p>
-<pre>
+<pre class="frag">
 // The Socket an answer holds, swapped out of it. A failure is reported and the
 // program stops, not carried on as an empty socket that nothing will answer
 fn socketOf(r: Result[Socket, IoError]) Socket {
@@ -210,7 +210,7 @@ end of stream 5
 		which does not keep the program open, so the program ends at once with status 0, prints nothing, and the sockets
 		are closed mid-flight. Nothing reports it. <span class="pre">main</span> waits on a channel until the work says it
 		is done, here a <a href="conc-threads.html#channel">oneshot</a> that a small actor sends the server's answer on:</p>
-<pre>
+<pre class="frag">
 actor Starter {
   pub async fn start(self, done: OneshotSender[u64]) {
     let server = Server(Client());
@@ -313,7 +313,7 @@ match r {
 	<p>An operation's answer should be used. An <span class="pre">await</span> on one that is a statement of its own drops
 		the failure unread, so it is warned. The program still compiles, and the answer is dropped as any unused value
 		is:</p>
-<pre>
+<pre class="frag">
   pub async fn careless(self, conn: Socket) {
     await conn.write(IoBuf(64usize));   // warned: the answer is thrown away
   }
@@ -354,7 +354,7 @@ or write '_ = ...;' to discard it on purpose.
 		of its own, and a child's is never later than its parent's). A group is a value: it goes in a message to another
 		actor, or to a thread, and its one <span class="pre">cancel()</span> ends every operation in it, in whichever actors
 		they are.</p>
-<pre>
+<pre class="frag">
 actor Reader {
   pub async fn fetch(self, conn: Socket, group: CancelGroup) u64 {
     let until = Instant.now() + Duration.fromSeconds(5i64);
@@ -433,7 +433,7 @@ match await aio.pump(client, server, Duration.fromSeconds(30i64)) {
 		(a layer reading TLS records asks for 16 KiB; aio itself knows nothing of TLS). The answer is the same as
 		<span class="pre">read(buf)</span>'s, the buffer with what arrived in it, and empty at the end of the stream; its
 		limited form is <span class="pre">conn.readIn(lim)</span> (and <span class="pre">readIn(room, lim)</span>).</p>
-<pre>
+<pre class="frag">
   pub async fn serve(self, conn: Socket) {
     var more = true;
     while more {
@@ -503,7 +503,7 @@ match await aio.pump(client, server, Duration.fromSeconds(30i64)) {
 		moves and closes when dropped, as a <span class="pre">Socket</span> does. One receive at a time per socket is the
 		supported use; datagrams that arrive while none is outstanding wait in the socket's buffer, which the operating
 		system bounds.</p>
-<pre>
+<pre class="frag">
 actor Echo {
   pub async fn once(self, u: UdpSocket) {                   // u: bound earlier, by bindUdp
     let r = await u.recvFrom(IoBuf(1500usize));
@@ -539,7 +539,7 @@ actor Echo {
 		blocking pool, and a cancel of one already begun answers when it returns. A child process handed over with
 		<span class="pre">aio.adoptChild</span> has its exit taken on a worker (Windows: a wait completion packet of its own;
 		Linux: its pidfd on the worker port's epoll).</p>
-<pre>
+<pre class="frag">
 actor Patcher {
   pub async fn patch(self, name: Path) u64 {
     let f = fileOf(await aio.openFile(&amp;name, Access.Update));   // fileOf: as socketOf
@@ -575,7 +575,7 @@ actor Patcher {
 		<span class="pre">TimedOut</span> at the deadline instead; one due at or before it is <span class="pre">Ok</span> at its
 		time, as <span class="pre">iocore</span>'s timer in a cancel group is (<a href="lib-time.html">the time chapter</a>
 		shows the same on a loop).</p>
-<pre>
+<pre class="frag">
   pub async fn pause(self, group: CancelGroup) {
     // Half a second, unless the group is cancelled first
     let r = await aio.sleepIn(Duration.fromMillis(500i64), IoLimits.within(group));
@@ -619,7 +619,7 @@ actor Patcher {
 		the run at once, stopping the child and everything it started. That holds for
 		<span class="pre">crashReport: false</span> runs too; on Windows each of those holds one OS thread of its own
 		for the child's life.</p>
-<pre>
+<pre class="frag">
 actor Builder {
   pub async fn build(self) u64 {
     var args = List[String]();
@@ -645,7 +645,7 @@ actor Builder {
 		<span class="pre">httpclient</span>'s (its pools of connections per server, its retries and redirects, TLS under
 		<span class="pre">https://</span>), run on a thread of <span class="pre">actorhttp</span>'s own, and the answer comes
 		back as a message, as an <span class="pre">aio</span> operation's does:</p>
-<pre>
+<pre class="frag">
 actor Weather {
   client: HttpClient;
 
@@ -710,8 +710,7 @@ actor Weather {
 		<span class="pre">FetchError</span>, or a <span class="pre">cancelgroups.Cancelled</span> where the walker's own group was
 		cancelled. <span class="pre">response.bodyWithTrailers()</span> is the same body as a generator that ends with the received
 		trailers (<span class="pre">HttpHeaders</span>, empty when there are none); a body that failed or was cut ends in its error,
-		never in trailers. The generator may be walked by the caller, moved into a stage or to another actor, sent to a
-		<span class="pre">ChunkSink</span> with <span class="pre">response.to(sink)</span>, or read as server-sent events with
+		never in trailers. The generator may be walked by the caller, moved into a stage or to another actor, or read as server-sent events with
 		<span class="pre">response.events()</span> (each takes the stream). A struct cannot step a generator it holds in its own
 		<span class="pre">self</span>: it moves it out for the step.
 		<span class="pre">client.events(request)</span> is the same for server-sent events (the <span class="pre">sse</span>
@@ -732,8 +731,7 @@ actor Weather {
 		drops the body, as for a string body). A response that comes before the body is all sent (an early 413, say) is the
 		answer, and the body is dropped. Because a kept HTTP/1.1 connection that proves stale cannot be retried under a
 		streamed body, such an upload takes a new connection, never a kept one (HTTP/2 multiplexes it on the shared
-		connection as usual). A pipeline of stages that ends in a sink becomes a body through
-		<span class="pre">stages.sinkStream</span>.</p>
+		connection as usual).</p>
 	<p>A body that arrives compressed (<span class="pre">Content-Encoding</span> gzip, deflate, zstd or br) goes through package
 		<span class="pre">httpdecode</span>: <span class="pre">httpdecode.request(req)</span> adds the
 		<span class="pre">Accept-Encoding</span> it can decode, and <span class="pre">httpdecode.decoded(response, limit)</span> takes the
@@ -759,7 +757,7 @@ actor Weather {
 		its length is unknown), or <span class="pre">HttpResponse.sized(head, length, pieces)</span> when the length is known. The
 		generator is a <span class="pre">stages.PieceGen</span> yielding <span class="pre">Result[IoBuf, AnyError]</span>, which is what a
 		program's own generator (wrapped in <span class="pre">Uni</span>), every stage of <span class="pre">stages</span> (a
-		<span class="pre">stages.GenSource</span> walking <span class="pre">stageio.fileSource</span>, a gzip stage) and
+		<span class="pre">stageio.fileSource</span>, a gzip stage) and
 		<span class="pre">request.body.pieces()</span> are, so a large or generated body never sits whole in memory. The connection
 		takes a piece, and steps the generator again only when the protocol has taken it, so a slow client holds the producer back; a
 		client that has left drops the generator. A reply let go without an answer is answered 500.
