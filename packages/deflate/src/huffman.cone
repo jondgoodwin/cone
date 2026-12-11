@@ -125,18 +125,21 @@ pub struct Huffman is Default {
         let rev = r >> (16u32 - u32.from(len));
         let tv = sym * 16u16 + u16.from(len);
         let pv = if packing { Huffman.packed(kind, sym, len) } else { 0u32 };
-        let step = 1usize << len;
-        var e = usize.from(rev);
-        while e < FastSize {
-          table[e] = tv;
-          if packing { out[e] = pv; }
-          e = e + step;
-        }
+        // Only the first 2^len slots are in play so far: the code goes in the one slot it names
+        table[usize.from(rev)] = tv;
+        if packing { out[usize.from(rev)] = pv; }
         code = code + 1u32;
         k = k + 1usize;
         c = c + 1u16;
       }
       code = code << 1u32;
+      // The next length is read with one bit more, which no code so far cares about: the first 2^len slots
+      // are repeated to fill the next 2^len (zlib's way), instead of a strided write of every code's slots
+      if len < usize.from(FastBits) {
+        let w = 1usize << len;
+        table.copyWithin(0usize, w, w);
+        if packing { out.copyWithin(0usize, w, w); }
+      }
       len = len + 1usize;
     }
     true
