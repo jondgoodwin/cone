@@ -22,6 +22,9 @@ INode *cloneNamedValNode(CloneState *cstate, NamedValNode *node);
 
 void namedValPrint(NamedValNode *node);
 
+// Is this argument an associated type's equality, 'Name = Type'?
+int namedValIsAssocEq(INode *arg);
+
 // Name resolution of named value node
 void namedValNameRes(NameResState *pstate, NamedValNode *node);
 

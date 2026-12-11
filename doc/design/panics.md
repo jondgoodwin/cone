@@ -21,9 +21,10 @@ follows panics through the language, core, the compiler and the C runtime.
   free of landing pads and unwind tables, which is the speed half of Cone's
   aims, and it is what the compiler assumes elsewhere — a function's frame of
   traced roots is never popped by a panic (`genlRootFrame`), and the locks in
-  `sync` need no poisoning. Isolating one failure from the rest of a program
-  belongs to actors, where a failed actor's memory can be discarded whole,
-  not to unwinding inside a thread.
+  `sync` need no poisoning. The leading proposal
+  for isolating one failure from the rest of a program, not yet decided, gives
+  that to actors, where a failed actor's memory can be discarded whole, not to
+  unwinding inside a thread.
 - **A panic says what failed and where.** The where is the source line that
   asked for the thing that failed, so a helper that panics on its caller's
   behalf reports its caller: `list[9]` names the line of the index, not a line
@@ -150,8 +151,8 @@ bytes`. On WebAssembly, which links no conestd, each is a trap.
 Everything above is built. Not built:
 
 - **Recovering from a panic** — Rust's `catch_unwind`, Go's `recover` — and
-  therefore unwinding; and **per-actor failure isolation**, which waits on
-  actors.
+  therefore unwinding; and **per-actor failure isolation**, which is the
+  leading proposal and not yet decided.
 - The column in the location. Of backtraces: one on demand (`core.backtrace()`),
   frames in the hook's arguments, names in-process (no symbolizer needed),
   other threads' stacks, stack overflow (no stack is left to run this), and
