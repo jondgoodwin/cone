@@ -722,7 +722,7 @@ static LLVMValueRef genlNumberIntrinsic(GenState *gen, int16_t kind, INode *type
 // The processor's features, asked of 'cpuid' once and kept in an internal
 // global of the module: a function that answers a mask, a bit for each name
 // '@target' knows. Bit 63 is set once answered, so 0 means "not yet asked".
-static const char *cpuFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha"};
+static const char *cpuFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma"};
 
 static LLVMValueRef genlCpuid(GenState *gen, LLVMBuilderRef b, unsigned leaf, unsigned reg) {
     LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
@@ -739,6 +739,19 @@ static LLVMValueRef genlCpuid(GenState *gen, LLVMBuilderRef b, unsigned leaf, un
         constraints, sizeof(constraints) - 1, 1, 0, LLVMInlineAsmDialectATT, 0);
     LLVMValueRef arg = LLVMConstInt(i32, leaf, 0);
     return LLVMBuildCall2(b, asmtype, asmfn, &arg, 1, "cpuid");
+}
+
+// XCR0's low half: the register state the OS saves. 'xgetbv' faults unless
+// leaf 1's OSXSAVE bit is set, so it is asked only where that is.
+static LLVMValueRef genlXgetbv(GenState *gen, LLVMBuilderRef b) {
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
+    LLVMTypeRef asmtype = LLVMFunctionType(i32, &i32, 1, 0);
+    static const char templat[] = "xgetbv";
+    static const char constraints[] = "={ax},{cx},~{dx},~{dirflag},~{fpsr},~{flags}";
+    LLVMValueRef asmfn = LLVMGetInlineAsm(asmtype, (char *)templat, strlen(templat),
+        constraints, sizeof(constraints) - 1, 1, 0, LLVMInlineAsmDialectATT, 0);
+    LLVMValueRef arg = LLVMConstInt(i32, 0, 0);
+    return LLVMBuildCall2(b, asmtype, asmfn, &arg, 1, "xcr0");
 }
 
 static LLVMValueRef genlCpuFeatures(GenState *gen) {
@@ -769,10 +782,27 @@ static LLVMValueRef genlCpuFeatures(GenState *gen) {
     ebx7 = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntUGE, maxleaf, LLVMConstInt(i32, 7, 0), "has7"),
         ebx7, LLVMConstInt(i32, 0, 0), "ebx7ok");
     // Each name's bit: leaf 1 ecx has pclmul 1, ssse3 9, sse4.1 19, sse4.2 20, aes 25; leaf 7 ebx has sha 29
-    struct { LLVMValueRef src; unsigned bit; unsigned idx; } feats[6] = {
-        {ecx1, 19, 0}, {ecx1, 9, 1}, {ecx1, 20, 2}, {ecx1, 25, 3}, {ecx1, 1, 4}, {ebx7, 29, 5}};
+    // 'fma' is a VEX instruction: besides its own bit (12) it needs OSXSAVE (27), AVX (28)
+    // and an OS that saves the XMM and YMM registers (XCR0 bits 1 and 2)
+    LLVMValueRef need = LLVMConstInt(i32, (1u << 12) | (1u << 27) | (1u << 28), 0);
+    LLVMValueRef hasbits = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, ecx1, need, "fmabits"), need, "hasbits");
+    LLVMBasicBlockRef askos = LLVMAppendBasicBlockInContext(gen->context, fn, "askos");
+    LLVMBasicBlockRef answer = LLVMAppendBasicBlockInContext(gen->context, fn, "answer");
+    LLVMBuildCondBr(b, hasbits, askos, answer);
+    LLVMPositionBuilderAtEnd(b, askos);
+    LLVMValueRef six = LLVMConstInt(i32, 6, 0);
+    LLVMValueRef saved = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, genlXgetbv(gen, b), six, "ymm"), six, "saved");
+    LLVMValueRef savedbit = LLVMBuildZExt(b, saved, i32, "savedbit");
+    LLVMBuildBr(b, answer);
+    LLVMPositionBuilderAtEnd(b, answer);
+    LLVMValueRef fmaword = LLVMBuildPhi(b, i32, "fma");
+    LLVMValueRef incoming[2] = { savedbit, LLVMConstInt(i32, 0, 0) };
+    LLVMBasicBlockRef blocks[2] = { askos, ask };
+    LLVMAddIncoming(fmaword, incoming, blocks, 2);
+    struct { LLVMValueRef src; unsigned bit; unsigned idx; } feats[7] = {
+        {ecx1, 19, 0}, {ecx1, 9, 1}, {ecx1, 20, 2}, {ecx1, 25, 3}, {ecx1, 1, 4}, {ebx7, 29, 5}, {fmaword, 0, 6}};
     LLVMValueRef mask = LLVMConstInt(i64, 1ULL << 63, 0);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         LLVMValueRef bit = LLVMBuildAnd(b, LLVMBuildLShr(b, feats[i].src, LLVMConstInt(i32, feats[i].bit, 0), "sh"),
             LLVMConstInt(i32, 1, 0), "bit");
         bit = LLVMBuildShl(b, LLVMBuildZExt(b, bit, i64, "wide"), LLVMConstInt(i64, feats[i].idx, 0), "place");
@@ -802,7 +832,7 @@ static int genlCpuFeatureIndex(LLVMValueRef str) {
     size_t n = (size_t)LLVMConstIntGetZExtValue(len);
     if (text == NULL || n > size)
         return -1;
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < (int)(sizeof(cpuFeatureNames) / sizeof(cpuFeatureNames[0])); ++i)
         if (strlen(cpuFeatureNames[i]) == n && memcmp(cpuFeatureNames[i], text, n) == 0)
             return i;
     return -1;

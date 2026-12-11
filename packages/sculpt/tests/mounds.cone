@@ -1,0 +1,268 @@
+// The sculpt package's mounds, checked with the testing package; only a failure
+// prints, so mounds.out holds the summary alone.
+//
+// 1. Against the Python the model was proven in (the procgen experiments of 6 Dec
+// 2026): tests/data/mounds holds a woman's chest with the breasts filled (the
+// MakeHuman base mesh, CC0, cut to the faces round the test region; the vertices
+// cut away are ones the Python did not move) and the Python's vertex positions
+// for four stages of a pair of mounds. Every vertex must be within 0.5 mm.
+//
+// 2. On a flat grid facing +z, where the frame is x, y themselves and the
+// heights are worked out by hand. With height 0.02, radius c0 = 0.1 and cos
+// term 0.04, power 2: at (0.07, 0) the radius is 0.14, u = 0.5 and
+// h = 0.02 (0.75)^2 = 0.01125; at (-0.03, 0) the radius is 0.06, the same; at
+// (0, 0.05) the radius is 0.1, the same. Power 2.5: 0.02 (0.75)^2.5 =
+// 0.02 x 0.4871393 = 0.0097428. A tip of 0.004 adds to 0.024 at the origin.
+// Two mounds, one 0.01125 and one 0 at a place, softness 0.004:
+// (0.01125 + sqrt(0.01125^2 + 0.004^2)) / 2 - 0.002 = 0.0095950.
+
+mod mounds;
+
+import testing use *;
+import libc;
+import collections use *;
+import geomath use *;
+import mesh use *;
+import path use Path;
+import sculpt use * but Path;
+
+// -------- against the Python --------
+
+fn numbers(p: &Array[f32], centreX: f32, mirror: bool) Mound {
+  let radius: Array[f32, 5] = [p[1usize], p[2usize], p[3usize], p[4usize], p[5usize]];
+  let profile: Array[f32, 5] = [p[6usize], p[7usize], p[8usize], p[9usize], p[10usize]];
+  Mound(Vec3(centreX, 1.158995, -0.157089), Vec3(0., 1., 0.), mirror, p[0usize], radius, profile,
+    Vec2(p[11usize], p[12usize]), p[13usize], p[14usize], p[15usize])
+}
+
+fn data(name: &str, problems: &mut List[String]) PolyMesh {
+  // a test runs in its own build folder, under the package's
+  var file = String.from("../../../../tests/data/mounds/");
+  file.append(name);
+  file.append(".obj");
+  let path = Path.from(file.view());
+  readPolyObj(&path, problems)
+}
+
+fn chestRegion(host: &PolyMesh) List[u32] {
+  var region = List[u32]();
+  var v = 0usize;
+  while v < host.vertexCount() {
+    let p = *host.positions[v];
+    if p.z < 0. && p.y > 0.9 && p.y < 1.45 && p.x.abs() < 0.22 { region.push(u32.from(v)); }
+    v = v + 1usize;
+  }
+  region
+}
+
+fn stage(host: &PolyMesh, region: &List[u32], p: &Array[f32], sag: f32, expected: &str, label: &Array[u8]) {
+  var problems = List[String]();
+  var pair = Mounds();
+  pair.push(numbers(p, 0.103804, false));
+  pair.push(numbers(p, -0.103804, true));
+  let out = layMounds(host, region.view(), &pair, 0.004, Vec3(0., -1., 0.), 0.45 * sag, &mut problems);
+  let want = data(expected, &mut problems);
+  expectBool(problems.len() == 0usize && want.vertexCount() == out.vertexCount(), true, label);
+  var worst: f32 = 0.;
+  var v = 0usize;
+  while v < out.vertexCount() && v < want.vertexCount() {
+    let d = (*out.positions[v] - *want.positions[v]).length();
+    if !(d <= worst) { worst = d; }
+    v = v + 1usize;
+  }
+  expectBool(worst < 0.0005, true, label);
+}
+
+fn python() {
+  var problems = List[String]();
+  let host = data("host", &mut problems);
+  let region = chestRegion(&host);
+  expectBool(problems.len() == 0usize, true, "the host reads");
+  expectBool(region.len() == 2058usize, true, "the region's vertices");
+
+  let fitted: Array[f32, 16] = [0.02643639, 0.0749207013, -0.00125338022, 0.04, -0.00999790805, -0.00404179142,
+    3.39204458, -1.40540333, 3.0, -1.30496783, -0.742988182, -0.00710940024, 0.00104164618, 0.00744910376,
+    0.0162482957, 8.0];
+  stage(&host, &region, &fitted, 0., "expected-asFitted", "asFitted within 0.5 mm");
+  let cc400: Array[f32, 16] = [0.0550906121, 0.0956959703, -0.00160093851, 0.0510918711, -0.0127702957,
+    -0.00516256715, 3.39204458, -1.40540333, 3.0, -1.30496783, -0.742988182, -0.00908081401, 0.00133049131,
+    0.00744910376, 0.0162482957, 8.0];
+  stage(&host, &region, &cc400, 0., "expected-cc400", "cc400 within 0.5 mm");
+  let sag2: Array[f32, 16] = [0.0616655414, 0.0993608505, -0.00166224985, 0.0530485427, -0.0132593613,
+    -0.00536027862, 4.19204458, -1.40540333, 3.8, -1.30496783, -0.742988182, -0.00942858305, -0.0198379718,
+    0.00744910376, 0.0162482957, 8.0];
+  stage(&host, &region, &sag2, 2., "expected-sag2", "sag2 within 0.5 mm");
+  let pushUp: Array[f32, 16] = [0.0942283775, 0.0872091749, -0.0202655915, 0.0564363964, -0.0141061475,
+    -0.00570260356, 2.97204458, -2.20540333, 2.58, -1.30496783, -0.742988182, 0.00131788708, 0.0264016183,
+    0.00744910376, 0.0162482957, 8.0];
+  stage(&host, &region, &pushUp, 0., "expected-worn3pushUp", "push-up within 0.5 mm");
+}
+
+// -------- on a flat grid --------
+
+// 41 x 41 vertices, 0.01 apart, from -0.2 to 0.2, facing +z
+fn grid() PolyMesh {
+  var pts = List[Vec3]();
+  var counts = List[u32]();
+  var idx = List[u32]();
+  var j = 0i32;
+  while j < 41i32 {
+    var i = 0i32;
+    while i < 41i32 {
+      pts.push(Vec3(f32.from(i - 20i32) * 0.01, f32.from(j - 20i32) * 0.01, 0.));
+      i = i + 1i32;
+    }
+    j = j + 1i32;
+  }
+  var y = 0u32;
+  while y < 40u32 {
+    var x = 0u32;
+    while x < 40u32 {
+      let a = y * 41u32 + x;
+      counts.push(4u32);
+      idx.push(a);
+      idx.push(a + 1u32);
+      idx.push(a + 42u32);
+      idx.push(a + 41u32);
+      x = x + 1u32;
+    }
+    y = y + 1u32;
+  }
+  var problems = List[String]();
+  PolyMesh.fromPolygons(pts.view(), counts.view(), idx.view(), &mut problems)
+}
+
+// The grid's vertex at (i, j) hundredths
+fn at(i: i32, j: i32) usize { usize.from((j + 20i32) * 41i32 + i + 20i32) }
+
+fn all(m: &PolyMesh) List[u32] {
+  var region = List[u32]();
+  var v = 0usize;
+  while v < m.vertexCount() {
+    region.push(u32.from(v));
+    v = v + 1usize;
+  }
+  region
+}
+
+fn plain(x: f32, mirror: bool, power: f32, tip: f32) Mound {
+  let radius: Array[f32, 5] = [0.1, 0.04, 0., 0., 0.];
+  let profile: Array[f32, 5] = [power, 0., 0., 0., 0.];
+  Mound(Vec3(x, 0., 0.01), Vec3(0., 1., 0.), mirror, 0.02, radius, profile, Vec2(0., 0.), tip, 0.02, 3.)
+}
+
+fn one(m: Mound) Mounds {
+  var out = Mounds();
+  out.push(m);
+  out
+}
+
+fn height(hs: &List[f32], i: i32, j: i32, want: f64, label: &Array[u8]) {
+  expectFloat(f64.from(*hs[at(i, j)]), want, 0.0000002, label);
+}
+
+fn same(a: &PolyMesh, b: &PolyMesh) bool {
+  if a.vertexCount() != b.vertexCount() || a.faceCount() != b.faceCount() { return false; }
+  var v = 0usize;
+  while v < a.vertexCount() {
+    let p = *a.positions[v];
+    let q = *b.positions[v];
+    if !(p.x == q.x && p.y == q.y && p.z == q.z) { return false; }
+    v = v + 1usize;
+  }
+  true
+}
+
+fn byHand() {
+  let m = grid();
+  let region = all(&m);
+  var problems = List[String]();
+  let hs = moundHeights(&m, region.view(), &one(plain(0., false, 2., 0.)), 0.004, &mut problems);
+  height(&hs, 7i32, 0i32, 0.01125, "half way out along +x");
+  height(&hs, -3i32, 0i32, 0.01125, "half way out along -x");
+  height(&hs, 0i32, 5i32, 0.01125, "half way up");
+  height(&hs, 0i32, 0i32, 0.02, "at the centre");
+  height(&hs, 15i32, 0i32, 0., "past the edge");
+  let mirrored = moundHeights(&m, region.view(), &one(plain(0., true, 2., 0.)), 0.004, &mut problems);
+  height(&mirrored, -7i32, 0i32, 0.01125, "mirrored: x runs the other way");
+  height(&mirrored, 0i32, 5i32, 0.01125, "mirrored: y still runs up");
+  let frac = moundHeights(&m, region.view(), &one(plain(0., false, 2.5, 0.)), 0.004, &mut problems);
+  height(&frac, 7i32, 0i32, 0.0097428, "a power of 2.5");
+  let tipped = moundHeights(&m, region.view(), &one(plain(0., false, 2., 0.004)), 0.004, &mut problems);
+  height(&tipped, 0i32, 0i32, 0.024, "the tip adds");
+
+  // two mounds, the second far off to the side
+  var two = one(plain(0., false, 2., 0.));
+  two.push(plain(0.15, false, 2., 0.));
+  let soft = moundHeights(&m, region.view(), &two, 0.004, &mut problems);
+  height(&soft, 0i32, 5i32, 0.0095950, "the soft maximum with 0");
+  let hard = moundHeights(&m, region.view(), &two, 0., &mut problems);
+  let far = moundHeights(&m, region.view(), &one(plain(0.15, false, 2., 0.)), 0., &mut problems);
+  var exact = true;
+  var overlap = 0u32;
+  var v = 0usize;
+  while v < m.vertexCount() {
+    let a = *hs[v];
+    let b = *far[v];
+    let larger = if a > b { a } else { b };
+    if *hard[v] != larger { exact = false; }
+    if a > 0. && b > 0. { overlap = overlap + 1u32; }
+    v = v + 1usize;
+  }
+  expectBool(exact && overlap > 0u32, true, "softness 0 is exactly the maximum where two overlap");
+
+  // moving: along the normal, and down by a share of the height
+  let laid = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., Vec3(0., -1., 0.), 0.5, &mut problems);
+  let moved = *laid.positions[at(7i32, 0i32)];
+  expectFloat(f64.from(moved.z), 0.01125, 0.0000002, "out by the height");
+  expectFloat(f64.from(moved.y), -0.005625, 0.0000002, "down by the share of it");
+  let across = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., Vec3(0., 0., -3.), 0.5, &mut problems);
+  let pure = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., Vec3(0., -1., 0.), 0., &mut problems);
+  expectBool(same(&across, &pure), true, "dropDir along the normal: no drop, no NaN");
+  expectBool(problems.len() == 0usize, true, "no problems so far");
+}
+
+fn edges() {
+  let m = grid();
+  let region = all(&m);
+  let down = Vec3(0., -1., 0.);
+  var problems = List[String]();
+  expectBool(same(&layMounds(&m, region.view(), &Mounds(), 0.004, down, 0.5, &mut problems), &m), true,
+    "no mounds: the host");
+  let none = List[u32]();
+  expectBool(same(&layMounds(&m, none.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0.5, &mut problems), &m),
+    true, "an empty region: the host");
+  var corner = List[u32]();
+  corner.push(u32.from(at(20i32, 20i32)));
+  corner.push(u32.from(at(-20i32, -20i32)));
+  expectBool(same(&layMounds(&m, corner.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0.5, &mut problems), &m),
+    true, "a footprint that misses the region: the host");
+  var single = List[u32]();
+  single.push(u32.from(at(7i32, 0i32)));
+  single.push(u32.from(at(7i32, 0i32)));
+  let laid = layMounds(&m, single.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0., &mut problems);
+  expectFloat(f64.from(laid.positions[at(7i32, 0i32)].z), 0.01125, 0.0000002, "a vertex listed twice moves once");
+  expectFloat(f64.from(laid.positions[at(6i32, 0i32)].z), 0., 0., "its neighbour is outside the region");
+  expectBool(problems.len() == 0usize, true, "none of those is a problem");
+
+  var outside = List[u32]();
+  outside.push(100000u32);
+  expectBool(same(&layMounds(&m, outside.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0.5, &mut problems), &m),
+    true, "a region vertex the host lacks: refused");
+  expectBool(problems.len() == 1usize, true, "and said");
+  expectBool(same(&layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), -1., down, 0.5, &mut problems), &m),
+    true, "softness below 0: refused");
+  expectBool(problems.len() == 2usize, true, "and said");
+  var flat = plain(0., false, 2., 0.);
+  flat.up = Vec3(0., 0., 1.);
+  expectBool(same(&layMounds(&m, region.view(), &one(flat), 0.004, down, 0.5, &mut problems), &m), true,
+    "up along the normal: refused");
+  expectBool(problems.len() == 3usize, true, "and said");
+}
+
+fn main() i32 {
+  python();
+  byHand();
+  edges();
+  done()
+}

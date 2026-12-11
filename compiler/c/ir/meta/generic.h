@@ -38,9 +38,9 @@ GenVarDclNode *genericValueParmOf(INode *node);
 int genericMentionsValueParm(INode *node);
 // Does this generic take a value parameter?
 int genericHasValueParm(GenericInfo *info);
-// A generic type is refused a value parameter (ErrorGenValueParm), after its
-// parameters' annotations are resolved; 'typename' is its name
-void genericRefuseValueParms(Nodes *parms, Name *typename);
+// A generic type alias is refused a value parameter (ErrorGenValueParm), after
+// its parameters' annotations are resolved; 'aliasname' is its name
+void genericRefuseValueParms(Nodes *parms, Name *aliasname);
 // Note a generic function's name, for fnCallMethodTypeArgs, when it takes a
 // value parameter; and ask whether a name was noted
 void genericValueFnNote(Nodes *parms, Name *name);
@@ -272,6 +272,9 @@ void genericSendableCheckAll();
 // permission, which a diagnostic says is not a local's own 'var'. 'how' is how
 // the check was made: whether a borrow of the whole program may cross there
 int genericNotSendableWhy(INode *arg, char *what, char *reason, StaticBorrow how);
+// Is a type, or what it points at, an instance made with a number?
+int genericHasNumberArg(INode *type);
+
 // A type named with its arguments ('Wrap[Option[i64]]') in a fresh buffer
 void genericTypeSpell(char *buf, size_t size, INode *type);
 

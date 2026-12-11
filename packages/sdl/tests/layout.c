@@ -16,6 +16,9 @@
 #include <stddef.h>
 #include <SDL3/SDL.h>
 
+/* The package's RawEvent is SDL's union, SDL_Event */
+typedef SDL_Event SDL_RawEvent;
+
 #define S(t) printf("%s size %zu align %zu\n", #t, sizeof(SDL_##t), _Alignof(SDL_##t))
 #define O(t, f, name) printf("%s.%s %zu\n", #t, name, offsetof(SDL_##t, f))
 

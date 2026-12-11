@@ -353,6 +353,7 @@ typedef struct {
     uint32_t mark;          // the log's position at its start (a loop: at its head)
     PathDelta *exits;       // each 'break' leaving it
     PathDelta *loops;       // each 'continue' to it, and its body's end (a loop)
+    int dropped;            // a 'try' block whose value a statement discards
 } PathFrame;
 
 PathVar *pathVars = NULL;
@@ -431,6 +432,7 @@ static uint32_t lockptcap = 0;
 static int pwSawGuard = 0;      // a lock's guard has been declared in this function
 static int pwQuiet = 0;         // inside a block whose statements give no lock back early
 static int pwArm = 0;           // the block about to be walked is an arm of an 'if'
+static BlockNode *pwDroppedTry = NULL; // the 'try' block about to be walked, its value discarded
 
 // -V 2 tallies
 static uint32_t statFns = 0;
@@ -6622,7 +6624,15 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
 // into what that storage owns (itypeMayHoldBorrowOwned), or a writable borrow of
 // an arena. What the call does store, by its signature, is for pwCallStores to
 // say
+// The closure capture that is the only way the last flowCallMayStore found to
+// store, for the note at its literal (loanStoreByClosure); else NULL
+static ClosureInfo *flowStoreClo = NULL;
+static ClosureCap *flowStoreCap = NULL;
+
 int flowCallMayStore(FnCallNode *call, FnSigNode *sig, uint32_t i) {
+    flowStoreClo = NULL;
+    flowStoreCap = NULL;
+    int holds = 0;
     if (call->args == NULL || i >= call->args->used)
         return 0;
     INode *lent = iexpGetTypeDcl(nodesGet(call->args, i));
@@ -6639,16 +6649,31 @@ int flowCallMayStore(FnCallNode *call, FnSigNode *sig, uint32_t i) {
         INode *argtype = iexpGetTypeDcl(arg);
         int isref = pwIsBorrowed(argtype);
         INode *storedin = isref ? ((RefNode *)argtype)->vtexp : argtype;
+        int byclosure = 0;
+        ClosureInfo *clo = NULL;
+        ClosureCap *cap = NULL;
         if (isref && argtype->tag == RefTag && (permGetFlags(((RefNode *)argtype)->perm) & MayWrite)
                 && pwIsNoLoanMut(storedin))
+            holds = 1;
+        else {
+            INode *parmtype = sig && at < sig->parms->used ? ((IExpNode *)nodesGet(sig->parms, at))->vtype : NULL;
+            int depth = pwStoreDepth(arg, parmtype);
+            if (!((depth > 1 || (depth == 1 && (!isref || itypeCarriesEndingBorrow(storedin))))
+                    && itypeMayHoldBorrowOwned(storedin, from, readonly, &clo, &cap)))
+                continue;
+            holds = 1;
+            byclosure = clo != NULL;
+        }
+        // A way in that is no closure's: no advice about a closure is given
+        if (!byclosure) {
+            flowStoreClo = NULL;
+            flowStoreCap = NULL;
             return 1;
-        INode *parmtype = sig && at < sig->parms->used ? ((IExpNode *)nodesGet(sig->parms, at))->vtype : NULL;
-        int depth = pwStoreDepth(arg, parmtype);
-        if ((depth > 1 || (depth == 1 && (!isref || itypeCarriesEndingBorrow(storedin))))
-                && itypeMayHoldBorrowOwned(storedin, from, readonly))
-            return 1;
+        }
+        flowStoreClo = clo;
+        flowStoreCap = cap;
     }
-    return 0;
+    return holds;
 }
 
 // A method's receiver was lent to what the call handed out, returned or stored:
@@ -6946,8 +6971,66 @@ static int pwClosureArgs(FnCallNode *call, FnDclNode *meth, PathSet **argsets, u
     return 0;
 }
 
+// An '&imm x[i]' that type check lowered to a call of '[]' gave its result 'imm' where the
+// signature's says only 'ro' (fnCallImmIndexRetype). That holds only where the element is in
+// the receiver's own block: the same proof as pwElemView (a struct the container holds only in
+// the block its pointer field points at, the call handed no other borrow the element could
+// come from, no 'var' global reaching the element's type), and stricter in one place: the
+// field is a pointer ('*T', storage the container owns), not a reference, which points at
+// storage some other holder owns and may write ('Holder's '&mut' field). Where a '[]' may lend
+// anything else, 'imm' would be promised of what changes under the caller: refused. The
+// receiver being 'imm' is what type check accepted.
+static void pwImmIndexCheck(FnCallNode *call) {
+    if (!(call->flags & FlagIndex) || call->args == NULL || call->args->used == 0
+            || !isNameUseNode(call->objfn) || call->vtype == NULL)
+        return;
+    INode *rt = iexpGetTypeDcl((INode *)call);
+    if (rt->tag != RefTag || itypeGetTypeDcl(((RefNode *)rt)->perm) != (INode *)immPerm)
+        return;
+    INode *fn = ((NameUseNode *)call->objfn)->dclnode;
+    if (fn == NULL || fn->tag != FnDclTag || ((FnDclNode *)fn)->vtype == NULL || ((FnDclNode *)fn)->vtype->tag != FnSigTag)
+        return;
+    INode *sigret = itypeGetTypeDcl(((FnSigNode *)((FnDclNode *)fn)->vtype)->rettype);
+    // A '[]' that says 'imm' itself is its own promise
+    if (sigret->tag != RefTag || itypeGetTypeDcl(((RefNode *)sigret)->perm) == (INode *)immPerm)
+        return;
+    int own = !(call->flags & (FlagVDisp | FlagLvalOp));
+    INode *selft = iexpGetTypeDcl(nodesGet(call->args, 0));
+    INode *container = selft->tag == RefTag ? itypeGetTypeDcl(((RefNode *)selft)->vtexp) : NULL;
+    INode *elem = itypeGetTypeDcl(((RefNode *)rt)->vtexp);
+    if (container == NULL || container->tag != StructTag || (container->flags & TraitType) || elem == NULL
+            || (elem->tag != StructTag && elem->tag != IntNbrTag && elem->tag != UintNbrTag && elem->tag != FloatNbrTag)
+            || (elem->flags & TraitType))
+        own = 0;
+    if (own && !pwHoldsElements(container, elem))
+        own = 0;
+    if (own) {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)container)->fields, cnt, nodesp)) {
+            INode *ft = itypeGetTypeDcl(((IExpNode *)*nodesp)->vtype);
+            // (a reference field points where another holder may write, whether or not
+            // reshapeReach follows it)
+            if (ft != NULL && ft->tag != PtrTag
+                    && (ft->tag == RefTag || ft->tag == ArrayRefTag || ft->tag == VirtRefTag || reshapeReach(ft, elem, 0) != 0))
+                own = 0;
+        }
+    }
+    for (uint32_t k = 1; own && k < call->args->used; ++k) {
+        INode *arg = nodesGet(call->args, k);
+        if (arg->tag != StringLitTag && !intrinsicIsSrcDefault(arg) && pwCarries(iexpGetTypeDcl(arg)))
+            own = 0;
+    }
+    if (own && reshapeMutGlobalsReach(elem))
+        own = 0;
+    if (!own)
+        errorMsgNode((INode *)call, ErrorImmIndexLends,
+            "`[]` on this type may lend storage the container doesn't own, so `&imm` can't be given; use `&x[i]`");
+}
+
 static PathSet *pwCall(FnCallNode *call) {
     int errorsAtCall = errors;
+    pwImmIndexCheck(call);
     INode *objfn = call->objfn;
     // What a function value called holds, a closure's borrows, is reached by the call too
     PathSet *fnholds = NULL;
@@ -7021,6 +7104,12 @@ static PathSet *pwCall(FnCallNode *call) {
         // result, or stored through another argument?
         int maystore = pathLoans && flowCallMayStore(call, sig, argi);
         int handsout = carries || maystore;
+        // The note is given only where storing is the one way out: a result that
+        // carries borrows could hold it with no closure in sight
+        ClosureInfo *storeclo = maystore && !carries ? flowStoreClo : NULL;
+        ClosureCap *storecap = flowStoreCap;
+        Name *storefn = meth ? meth->namesym
+            : isNameUseNode(call->objfn) ? ((NameUseNode *)call->objfn)->namesym : NULL;
         if (maystore) {
             storingv[argi] = 1;
             anystoring = 1;
@@ -7032,6 +7121,8 @@ static PathSet *pwCall(FnCallNode *call) {
                 if (tiedfn)
                     loanTiedBy(recvloan, tiedfn);
             }
+            if (storeclo && recvloan)
+                loanStoreBy(recvloan, storeclo, storecap, storefn);
             twophase = recvloan && pwTwoPhase(recvaccess);
             flight[argi] = loanFlightPushOf(carried, twophase ? recvloan : 0, *argsp);
             recvholds = carried;
@@ -7063,6 +7154,12 @@ static PathSet *pwCall(FnCallNode *call) {
                 pwArenaValue = *argsp;
             carried = pwValue(argsp, 1);
             pwArenaValue = savedvalue;
+        }
+        if (storeclo && lentloan[argi])
+            loanStoreBy(lentloan[argi], storeclo, storecap, storefn);
+        else if (storeclo) {
+            for (uint32_t n = 0; carried && n < carried->cnt; ++n)
+                loanStoreBy(loanOf(carried->ids[n]), storeclo, storecap, storefn);
         }
         flight[argi] = loanFlightPushOf(carried, 0, *argsp);
         if (carries && pathLoans && !sig) {
@@ -7868,6 +7965,8 @@ static void pwJump(BlockNode *target, PathSet *value, int iscontinue, INode *exi
     }
     PathFrame *frame = &frames[f - 1];
     pwExit(exit, frame->declstart);
+    if (frame->dropped)
+        value = NULL;
     pwScopeEndHanding(frame->declstart, value);
     PathDelta *delta = pathDelta(frame->mark, value);
     if (iscontinue)
@@ -7875,6 +7974,15 @@ static void pwJump(BlockNode *target, PathSet *value, int iscontinue, INode *exi
     else
         frame->exits = pathDeltaPush(frame->exits, delta);
     dead = 1;
+}
+
+// 'node' is a statement's whole value, which is discarded. A 'try' block's last
+// line is its success and has no ';' to say so, so where the block stands says it:
+// then it hands nothing on, by its end or by a '?'. Not where dropping the value
+// runs a finalizer, which runs after the block's locals have ended
+static void pwDiscards(INode *node) {
+    if (node->tag == BlockTag && (node->flags & FlagTry) && !itypeNeedsFinal(((IExpNode *)node)->vtype))
+        pwDroppedTry = (BlockNode *)node;
 }
 
 // Walk a block's statements, stopping where the path jumps away. Returns the
@@ -7957,9 +8065,11 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
             BreakRetNode *ret = (BreakRetNode *)*nodesp;
             if (ret->exp->tag != NilLitTag) {
                 int loop = blk->flags & FlagLoop;
+                if (blk->flags & FlagTailSemi)
+                    pwDiscards(ret->exp);
                 value = pwValue(&ret->exp, move && !loop);
                 // A last line ending in ';' is dropped, whatever it carries
-                if (loop || (blk->flags & FlagTailSemi))
+                if (loop || (blk->flags & FlagTailSemi) || frames[nframes - 1].dropped)
                     value = NULL;
             }
             if (!dead) {
@@ -7969,8 +8079,10 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
             break;
         }
         default:
-            if (isExpNode(*nodesp))
+            if (isExpNode(*nodesp)) {
+                pwDiscards(*nodesp);
                 pwValue(nodesp, 0);
+            }
             break;
         }
         if (dead)
@@ -7994,6 +8106,7 @@ static PathFrame *pwFramePush(BlockNode *blk) {
     frame->mark = nlog;
     frame->exits = NULL;
     frame->loops = NULL;
+    frame->dropped = blk == pwDroppedTry;
     return frame;
 }
 

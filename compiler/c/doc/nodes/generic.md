@@ -856,8 +856,19 @@ use of the parameter with a copy of the literal like any argument, and
 **An instance is told apart by its number in its symbol**, `L`, the number type's
 letter, the value, `_`, among the type arguments (`nameType`; `dot[3]` reads
 `_CINv3dotLj3_E`); `itypeInstanceTypeArgs` accepts a number among a generic
-*function's* arguments (a macro's call of numbers has the same shape and is not
-an instance).
+*function's* or *struct's* arguments (a macro's call of numbers has the same shape
+and is not an instance). An include file spells it (`incTypeText`).
+
+**A generic type takes one too** (struct, enum, trait; not a type alias or a
+module, `genericRefuseValueParms`). `genericSubstitute` reads `Name[..]` as
+arguments, a construction's parenthesized list (`FlagCtorParen`) excepted; inside
+the type's own braces `cloneFnCallNode` points `Name[N]` back at the generic;
+`genericInferType` takes the number from an instance's arguments; and a variant's
+parameters, which are its own nodes, take the enum's `valtype` (`structNameRes`,
+and the copy an extension makes). Arithmetic in a type's argument is refused at
+name resolution (`ErrorGenValueArith`). A construction infers a type parameter only
+from a field that is that parameter alone, so it never infers a number from its
+arguments.
 
 **A method's brackets, `s.asArrays[3]()`, are an index until the name says
 otherwise.** `fnCallMethodTypeArgs` takes them as arguments only when the name
@@ -909,10 +920,20 @@ trait's full argument list only from a completed use** (`genericAssocCompleted`,
 the node being checked): one written with the other arguments alone has no type
 to say the rest, which is a virtual reference's case, `&<Iterable[i64]`, refused
 as not built (`ErrorAssocUnsaid`; `itypeRefuseBareGeneric` for a bare `&<Holder`),
-and one written with them all would fix them, an equality constraint, refused by
-count (`ErrorArgCount`, as `genericTraitInstanceVet` refuses it in a bound). The
-named form, `Iterable[i64, Cursor = u8]`, is refused by the parser
-(`parseIndexArg`, `ErrorAssocEquality`).
+and one written with them all by position is refused by count (`ErrorArgCount`,
+as `genericTraitInstanceVet` refuses it in a bound).
+
+**A constraint's equality, `Iterable[i64, Cursor = u8]`.** The parser makes each
+`Name = Type` a `NamedValNode` flagged `FlagAssocEq`, after the positional
+arguments (`parseAssocEq`, `parseAddTypeArg`). `genericTraitInstanceVet` counts
+the positionals and checks the names. `genericClauseCloneFor` takes the
+equalities off the cloned use, completes the associated types from the subject,
+and compares each with `itypeIsSame`; a difference answers `unfit`, so a call, a
+conditional member and a `#if` report it as any unmet clause. Anywhere else a use
+reaches `genericSubstitute` with one, it is refused (`ErrorAssocEquality`).
+`genericInferFromBounds` also reads a type parameter named by an equality off the
+argument. A later bound may name an earlier one's associated type,
+`B: Holder[Item = A.Item]`, because each bound is noted as it resolves.
 
 **Generic code names it through the parameter, `C.Cursor`.** Each kept clause
 whose subject is a type parameter and whose trait declares associated types is
@@ -1263,6 +1284,17 @@ copy is made (`FnDclNode.later`), so every test of `value != NULL` (a default ag
 requirement, a method an object defines) answers as before. Nothing may read an unmade
 body; whatever walks `value` of an instance's method asks `later` first, and generation
 stops with a compiler defect on a reference to one (`genlUnmadeDefect`).
+
+**An imported actor's methods wait too** (row 1112; `fnBodyDeferImported`). An include file
+holds an actor whole, state and bodies, but a program that imports the package never generates
+those bodies: the package's own compile checked them and defines them. So in a module this
+compile does not generate (`FlagGenMod` unset), each method of an actor's state, and of the
+types `actor` generated, is given a `later` marked `imported` once its signature and receiver
+are checked. It is no copy: `value` is its own body, and nothing queues it (a reference needs
+only its symbol, so `genlUnmadeDefect` passes it). Only an analysis that reads the body checks
+it: `fnBodyDemand`, from `fnBodyDemandReach` (shape inference, the `parallel each` helper's
+global writes, a module `init`'s reads) or from `siBodyReady`. `--allmethods`, a trust report
+and the optional warnings (`fnBodyImportedEager`) check them all, as before.
 
 **What a later copy needs** (`FnBodyContext`, one per instance or per trait taken into a
 type, and `FnBodyLater`, one per method): what made it, `Self`, the block scope, the

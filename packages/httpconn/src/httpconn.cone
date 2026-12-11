@@ -269,6 +269,12 @@
 //   request() takeRequest()            the request's head: kept in the connection, or moved out
 //   response() respond(stream, body)   the answer: its head written into the kept one, and sent
 //   sendData finish release stopBody sendInterim sendContinue writeRoom   (as the Driver's, by stream)
+//   sendCredit(stream) heldToSend()    HTTP/2: the bytes the peer's windows take now, and the pool's bytes the
+//                                      response bytes on their way out hold. A program that cuts its body into pieces
+//                                      no longer than sendCredit queues nothing the peer has not asked for; sendData
+//                                      hands a buffer back, for a stream that holds bytes already, while a window is
+//                                      used up or those bytes reach cfg.h2SendBudget (384 KiB), whatever the peer's
+//                                      windows. HTTP/1.1: no bound from sendCredit
 //   reset(stream, processed)           a response that cannot be sent: HTTP/2 resets the stream (REFUSED_STREAM, or
 //                                      INTERNAL_ERROR when 'processed': the program has had the request), HTTP/1.1 aborts
 //   fill(now) takeWire(chain) wireSent(n)   the output to the socket: gathered into a Chain the
@@ -527,6 +533,7 @@ pub struct Config {
   pub recvSize: usize;            // each receive's buffer
   pub sendDepth: u32;             // sends in flight per connection
   pub maxConnections: u32;        // connections the driver holds at once
+  pub h2SendBudget: usize;        // an HTTP/2 server connection's pool bytes on their way out before its sendData holds the sender
   pub maxWaiting: u32;            // requests waiting on a busy or connecting connection
   pub lingerTimeout: Duration;    // after its FIN, how long a closing connection waits for the peer's
   pub acceptDepth: u32;           // accepts outstanding per listener
@@ -570,7 +577,7 @@ pub struct Config {
       connectTimeout: Duration.fromSeconds(10i64),
       handshakeTimeout: Duration.fromSeconds(10i64),
       keepAlive: KeepAlive(Duration.fromSeconds(15i64), Duration.fromSeconds(15i64), 3u32, Duration.fromSeconds(30i64)),
-      recvSize: 16384usize, sendDepth: 4u32, maxConnections: 10000u32, maxWaiting: 1u32,
+      recvSize: 16384usize, sendDepth: 4u32, maxConnections: 10000u32, h2SendBudget: 393216usize, maxWaiting: 1u32,
       lingerTimeout: Duration.fromSeconds(2i64), acceptDepth: 4u32, idleRecvReady: true)
   }
 }
@@ -608,7 +615,7 @@ pub enum Stage {
 pub struct Failure is Error {
   pub stage: Stage;
   pub code: u32;           // the system's own number (Windows' error, the errno on Linux), or 0
-  pub error: HttpError;    // its kind, detail, and noResponse
+  pub error: HttpError;    // its kind, detail, code, scope and noResponse
   pub unsent: bool;        // no byte of the request reached the socket
 
   pub fn make(stage: Stage, code: u32, kind: ErrorKind, detail: &str) Failure {
@@ -619,8 +626,7 @@ pub struct Failure is Error {
   pub fn none() Failure {Failure(Stage.Closed, 0u32, HttpError(), false)}
 
   pub fn clone(self: &) Failure {
-    var e = HttpError.make(error.kind, error.status, error.detail.view());
-    e.noResponse = error.noResponse;
+    let e = HttpError(error.kind, error.status, error.noResponse, error.detail.clone(), error.code, error.scope);
     Failure(stage, code, e, unsent)
   }
 
@@ -752,15 +758,15 @@ pub struct DriverStats {
 // no I/O and reads no clock
 pub trait Layer {
   // Bytes that came off the socket; an empty buffer is the peer's FIN
-  pub fn wireIn(self: &mut, buf: IoBuf, now: Instant);
+  pub fn wireIn(self: &uni, buf: IoBuf, now: Instant);
   // The next bytes for the socket, moved out; empty when there are none
-  pub fn wireOut(self: &mut, now: Instant) IoBuf;
+  pub fn wireOut(self: &uni, now: Instant) IoBuf;
   // How many more wire bytes it will take now
   pub fn wireRoom(self: &) usize;
   // The protocol's bytes to send
-  pub fn plainIn(self: &mut, buf: IoBuf);
+  pub fn plainIn(self: &uni, buf: IoBuf);
   // The next of the protocol's bytes that came, moved out; empty when none
-  pub fn plainOut(self: &mut) IoBuf;
+  pub fn plainOut(self: &uni) IoBuf;
   // Bytes it holds that are still to go out on the wire
   pub fn pending(self: &) usize;
   // Whether the protocol's bytes flow: true once a handshake (if any) is done
@@ -769,7 +775,7 @@ pub trait Layer {
   pub fn peerEnded(self: &) bool;
   // No more of the protocol's bytes will be sent: tell the peer (a TLS
   // close_notify; nothing for Plain)
-  pub fn closeSend(self: &mut);
+  pub fn closeSend(self: &uni);
   // Whether it has failed (a TLS handshake refused, a record broken): the
   // connection then closes, Failed at Stage.Tls
   pub fn failed(self: &) bool;
@@ -792,7 +798,7 @@ pub trait Layer {
   // session's certificate check by the OS, which may fetch over the network)
   pub fn wantsCall(self: &) bool;
   // That work, as a pool operation (Op.Call), moved out
-  pub fn takeCall(self: &mut) Op;
+  pub fn takeCall(self: &uni) Op;
   // Its answer
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant);
   // Its answer as values, for a host that ran the work itself (aio.onPool): the buffer the work filled, and
@@ -817,7 +823,7 @@ pub struct Plain {
 
   pub fn make() Plain {Plain(Chain.make(noBound), Chain.make(noBound), false)}
 
-  pub fn wireIn(self: &mut, buf: IoBuf, now: Instant) {
+  pub fn wireIn(self: &uni, buf: IoBuf, now: Instant) {
     if buf.len() == 0usize {
       ended = true;
       return;
@@ -825,27 +831,27 @@ pub struct Plain {
     inq.push(buf);
   }
 
-  pub fn wireOut(self: &mut, now: Instant) IoBuf {Plain.front(&mut outq)}
+  pub fn wireOut(self: &uni, now: Instant) IoBuf {Plain.front(&uni outq)}
   pub fn wireRoom(self: &) usize {noBound}
-  pub fn plainIn(self: &mut, buf: IoBuf) {outq.push(buf);}
-  pub fn plainOut(self: &mut) IoBuf {Plain.front(&mut inq)}
+  pub fn plainIn(self: &uni, buf: IoBuf) {outq.push(buf);}
+  pub fn plainOut(self: &uni) IoBuf {Plain.front(&uni inq)}
   pub fn pending(self: &) usize {outq.len()}
   pub fn isOpen(self: &) bool {true}
   pub fn peerEnded(self: &) bool {ended && inq.len() == 0usize}
-  pub fn closeSend(self: &mut) {}
+  pub fn closeSend(self: &uni) {}
   pub fn failed(self: &) bool {false}
   pub fn failureCode(self: &) u32 {0u32}
   pub fn failureText(self: &) String {String()}
   pub fn overloaded(self: &) bool {false}
   pub fn givesRecords(self: &) bool {false}
   pub fn wantsCall(self: &) bool {false}
-  pub fn takeCall(self: &mut) Op {Op.Call(Lane.general(), &noCall, 0u64, IoBuf())}
+  pub fn takeCall(self: &uni) Op {Op.Call(Lane.general(), &noCall, 0u64, IoBuf())}
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {}
   pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {}
   pub fn describe(self: &) String {String.from("plain")}
   pub fn alpn(self: &) String {String()}
 
-  fn front(q: &mut Chain) IoBuf {
+  fn front(q: &uni Chain) IoBuf {
     q.popFront() || IoBuf()
   }
 }
