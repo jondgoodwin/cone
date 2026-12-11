@@ -1,4 +1,4 @@
-// ======== Extracting an archive from an actor: Extractor, and extract over it ========
+// ======== Extracting an archive from an actor: extract ========
 //
 // extract writes the entries of a zip archive (its bytes in memory) under a folder, the files' data through
 // stageio's fileSink, so that no worker waits for the disk:
@@ -16,14 +16,17 @@
 // zipfile.planExtract looks at every name, kind, method and limit and refuses it all before a byte is
 // written, and the plan's 'begin' looks at the way to each entry again as it is reached (a link made
 // meanwhile), makes the folders and clears the way. zipfile's sync extractAll runs the same plan. This
-// file does only the I/O: for each file the plan names, an EntryReader inflates the entry a piece at a
-// time, each piece is copied once into a buffer of this actor's window and sent to a fileSink made with
-// removeOnFailure (the file is made when the first piece arrives, and removed, before 'done' is told, if
-// the entry comes out wrong: a bad CRC, data that does not inflate, a failed write, a cancel), and the
-// entry's time and mode are set (the plan's 'written') once fileSink has told its answer. The short
-// metadata calls of the plan (makeDirAll, isLink, exists, utime, chmod) stay sync, as fileSink's removal
-// does; they are what a worker waits for, the data is not. The plan is made by 'extract', on the caller's
-// thread: a refusal comes through 'done' all the same, with nothing made.
+// file does only the I/O: for each file the plan names, a generator (a stages.PieceGen) over the entry's
+// EntryReader inflates a piece at a time, straight into the buffer that goes to the file, and is walked by
+// a fileSink made with removeOnFailure (the file is made when the first piece arrives, and removed, before
+// 'done' is told, if the entry comes out wrong: a bad CRC, data that does not inflate, no buffer, a failed
+// write, a cancel), and the entry's time and mode are set (the plan's 'written') once fileSink has told its
+// answer. The archive's bytes are shared, read only, with that generator, which runs in an actor of its own
+// up to eight pieces ahead of fileSink (stages.ahead): the next piece inflates while the last is written. The
+// short metadata calls of the
+// plan (makeDirAll, isLink, exists, utime, chmod) stay sync, as fileSink's removal does; they are what a
+// worker waits for, the data is not. The plan is made by 'extract', on the caller's thread: a refusal comes
+// through 'done' all the same, with nothing made.
 //
 // SMALL ENTRIES. An entry declaring under 64 KiB (smallEntry) is not given a fileSink: it costs an actor,
 // a oneshot and a poll each, which made 2,000 entries of 1 KiB run 1.49 times the sync extract. The extractor
@@ -31,22 +34,23 @@
 // open succeeded removes the file, by fileSink's rule, and one before it touches nothing.
 //
 // ONE FILE AT A TIME, in the archive's order: a file's fileSink has answered (closed) before the next entry
-// begins. The extractor waits for that answer by looking, between other messages, at the oneshot fileSink
-// answers on (it cannot park on it: that would hold a worker). A failure ends the extraction at that entry:
-// the files before it stay, and so do the folders as made, as the sync extract leaves them.
+// begins. The extractor hears that fileSink is done with the entry's generator (it drops it), then waits for
+// the answer by looking, between other messages, at the oneshot fileSink answers on (it cannot park on it:
+// that would hold a worker). A failure ends the extraction at that entry: the files before it stay, and so do
+// the folders as made, as the sync extract leaves them.
 //
 // 'done' is told once: Ok(what was extracted) or Err(why). It is told after the last file is closed.
-// extract works in the cancel group of the caller; cancel that group and the open entry ends Failed
-// ("streams: cancelled"), its file is removed, and 'done' says Err.
+// extract works in the cancel group of the caller; cancel that group and the open entry ends with the cut's
+// Err (holding cancelgroups.Cancelled), its file is removed, and 'done' says Err.
 
 
 // Where the extractor is
 enum Phase {
   // Between entries
   Idle;
-  // An entry's pieces are being pulled and sent
+  // An entry's generator is walked by a fileSink
   Streaming;
-  // The entry's end is sent; its fileSink's answer is awaited
+  // The generator is dropped; its fileSink's answer is awaited
   Closing;
   // 'done' has been told
   Over;
@@ -57,32 +61,89 @@ enum Phase {
 // An entry declaring less than this is written by the extractor's own aio calls, one buffer, no fileSink
 const smallEntry = 65536usize;
 
-// An error as an error of its own
-fn errOf(e: &zipfile.ZipError) AnyError { AnyError.from(e.clone()) }
+// Held by the stream a fileSink walks: dropped with it, it tells the extractor that fileSink asks for no more
+struct Drained is Move {
+  to: Extractor;
 
-pub actor Extractor is ChunkSource {
+  fn final(self: &uni) { to.drained(); }
+}
+
+// The data of one entry as a stream, a piece of at most zipChunk bytes at a time
+async fn entryStream(data: Arc[imm, List[u8]], var reader: zipfile.EntryReader)
+    yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  var want = zipChunk;
+  if reader.size() < u64.from(zipChunk) { want = usize.from(reader.size()); }
+  while true {
+    var cut = cutError();
+    match cut {
+      case var Some(e) { yield Err[IoBuf, AnyError](e); return; }
+      case is None {}
+    }
+    var b = None[IoBuf];
+    b <-> give;
+    match emptyPiece(b, want) {
+      case is None { yield Err[IoBuf, AnyError](noRoom()); return; }
+      case var Some(buf) {
+        let bytes: &imm List[u8] = &imm *data;
+        let room = buf.room();
+        let s = reader.pull(bytes.view(), &uni buf, room);
+        if s == zipfile.Status.Failed {
+          var why = AnyError.msg("archivestage: the entry failed");
+          match reader.error() {
+            case let Some(e) { why = AnyError.from(e); }
+            case is None {}
+          }
+          yield Err[IoBuf, AnyError](why);
+          return;
+        }
+        if !buf.isEmpty() {
+          yield Ok[IoBuf, AnyError](buf);
+          give <-> back;
+        } else {
+          give = Some[IoBuf](buf);
+        }
+        if s == zipfile.Status.Done { return; }
+      }
+    }
+  }
+}
+
+// 'g' as it is, holding 'drained': what a fileSink walks, so the extractor hears when fileSink lets go, not
+// when the entry's generator, which runs ahead in its own actor, has made its last piece
+async fn heldStream(var g: PieceGen, drained: Drained) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await g.next(b);
+    match step {
+      case var Some(item) {
+        yield item;
+        give <-> back;
+      }
+      case is None { return; }
+    }
+  }
+}
+
+actor Extractor {
   ar: zipfile.Archive;
-  data: List[u8];
+  data: Arc[imm, List[u8]];
   plan: zipfile.ExtractPlan;
-  k: usize;                       // the plan's item being done
-  link: ChunkWindow;
-  reader: Option[zipfile.EntryReader];
-  sink: Option[ChunkSink];
+  k: usize;                             // the plan's item being done
+  reader: Option[zipfile.EntryReader];  // a small entry's
   reply: Option[OneshotReceiver[Result[u64, AnyError]]];
   file: Option[Path];
-  sent: u64;                      // bytes sent of the open entry
-  want: usize;                    // the room a piece asks for: the entry's size if it is small
   phase: Phase;
-  fault: Option[AnyError];        // why this actor ended the entry, when it did (else the sink's answer is the why)
-  halt: Option[Ending];           // a stop, kept for the entry it stops
   done: OneshotSender[Result[zipfile.Extracted, AnyError]];
 
   pub fn init(self: &new, ar: zipfile.Archive, data: List[u8], plan: zipfile.ExtractPlan,
       done: OneshotSender[Result[zipfile.Extracted, AnyError]]) {
-    *self = Self(ar: ar, data: data, plan: plan, k: 0usize, link: ChunkWindow.make(4usize * zipChunk, defaultPool()),
-      reader: None[zipfile.EntryReader], sink: None[ChunkSink], reply: None[OneshotReceiver[Result[u64, AnyError]]],
-      file: None[Path], sent: 0u64, want: zipChunk, phase: Phase.Idle, fault: None[AnyError],
-      halt: None[Ending], done: done);
+    *self = Self(ar: ar, data: Arc[imm, List[u8]](data), plan: plan, k: 0usize, reader: None[zipfile.EntryReader],
+      reply: None[OneshotReceiver[Result[u64, AnyError]]], file: None[Path], phase: Phase.Idle, done: done);
   }
 
   pub async fn start(self) {
@@ -90,23 +151,11 @@ pub actor Extractor is ChunkSource {
     self.advance();
   }
 
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    if phase == Phase.Streaming { self.pump(); }
-  }
-
-  // The open entry's sink failed or wants no more: the entry ends Failed with that reason. (A sink that
-  // has failed has told its own why on 'done', which is the answer.)
-  pub async fn stop(self, why: Ending) {
-    if phase != Phase.Streaming {
-      return;
-    }
-    var reason = AnyError.msg("archivestage: the file sink stopped the extraction");
-    match why {
-      case let Failed(e) { reason = e; }
-      case is Finished {}
-    }
-    self.endEntry(reason, false);
+  // The open entry's fileSink has dropped its generator: its answer is on the way
+  pub async fn drained(self) {
+    if phase != Phase.Streaming { return; }
+    phase = Phase.Closing;
+    selfactor.poll();
   }
 
   // A small entry, whole: inflated into one buffer, then the aio open, write and close are awaited here. A
@@ -249,7 +298,6 @@ pub actor Extractor is ChunkSource {
         if r.size() < u64.from(smallEntry) {
           reader = Some[zipfile.EntryReader](r);
           file = Some[Path](p);
-          sent = 0u64;
           phase = Phase.Small;
           selfactor.small();
           return;
@@ -257,126 +305,32 @@ pub actor Extractor is ChunkSource {
         var tx: OneshotSender[Result[u64, AnyError]];
         var rx: OneshotReceiver[Result[u64, AnyError]];
         tx, rx = Oneshot[Result[u64, AnyError]].make();
-        let s, g = sinkStream();     // the writing overlaps this actor already: no 'ahead' (stages' genedge.cone)
-        fileSink(g, String.from(p.view()), tx, true);
-        s.attach(selfactor);
-        want = zipChunk;
-        if r.size() < u64.from(zipChunk) { want = usize.from(r.size()); }
-        if want == 0usize { want = 1usize; }
-        reader = Some[zipfile.EntryReader](r);
-        sink = Some[ChunkSink](s);
         reply = Some[OneshotReceiver[Result[u64, AnyError]]](rx);
-        file = Some[Path](p);
-        sent = 0u64;
         phase = Phase.Streaming;
-        self.pump();
+        let name = String.from(p.view());
+        file = Some[Path](p);
+        let g = ahead(Uni(entryStream(data, r)), 8usize);
+        fileSink(Uni(heldStream(g, Drained(selfactor.clone()))), name, tx, true);
       }
     }
-  }
-
-  // Pulls and sends while there is room in the window
-  fn pump(self) {
-    var more = phase == Phase.Streaming;
-    while more {
-      if actors.isCancelled() {
-        self.endEntry(AnyError.msg("streams: cancelled"), true);
-        more = false;
-      } else {
-        match link.take(want) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            let before = buf.len();
-            var s = zipfile.Status.Failed;
-            var why = None[AnyError];
-            match &uni reader {
-              case let &uni Some(r) {
-                let room = buf.room(); s = r.pull(data.view(), &uni buf, room);
-                if s == zipfile.Status.Failed {
-                  match r.error() {
-                    case let Some(e) { why = Some[AnyError](AnyError.from(e)); }
-                    case is None {}
-                  }
-                }
-              }
-              case is None {}
-            }
-            if s == zipfile.Status.Failed {
-              link.give(buf);
-              var reason = AnyError.msg("archivestage: the entry failed");
-              match why {
-                case let Some(e) { reason = e; }
-                case is None {}
-              }
-              self.endEntry(reason, true);
-              more = false;
-            } else {
-              sent += u64.from(buf.len() - before);
-              if buf.isEmpty() {
-                link.give(buf);
-              } else {
-                match &sink {
-                  case let &Some(d) { d <- buf; }
-                  case is None {}
-                }
-              }
-              if s == zipfile.Status.Done {
-                self.sendEnd(Ending.Finished);
-                more = false;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // The open entry's stream ends: Finished if 'reason' is nothing to tell (a Done pull), else Failed. 'own':
-  // this actor ended it, and it is the answer's why.
-  fn endEntry(self, reason: AnyError, own: bool) {
-    if own { fault = Some[AnyError](textOf(&reason)); }
-    self.sendEnd(Ending.Failed(reason));
-  }
-
-  fn sendEnd(self, how: Ending) {
-    phase = Phase.Closing;
-    match &sink {
-      case let &Some(d) { d.end(how); }
-      case is None {}
-    }
-    selfactor.poll();
   }
 
   // The entry's fileSink has answered
   fn settle(self, r: Result[u64, AnyError]) {
-    var f = None[AnyError];
-    f <-> fault;
-    sink = None[ChunkSink];
     reply = None[OneshotReceiver[Result[u64, AnyError]]];
-    reader = None[zipfile.EntryReader];
     var p = None[Path];
     p <-> file;
     match r {
       case let Ok(n) {
-        match f {
-          case let Some(e) { self.answer(Err[zipfile.Extracted, AnyError](e)); }
-          case is None {
-            match p {
-              case let Some(path) { plan.written(&ar, k, &path, sent); }
-              case is None {}
-            }
-            k += 1usize;
-            phase = Phase.Idle;
-            self.advance();
-          }
+        match p {
+          case let Some(path) { plan.written(&ar, k, &path, n); }
+          case is None {}
         }
+        k += 1usize;
+        phase = Phase.Idle;
+        self.advance();
       }
-      case let Err(e) {
-        match f {
-          case let Some(mine) { self.answer(Err[zipfile.Extracted, AnyError](mine)); }
-          case is None { self.answer(Err[zipfile.Extracted, AnyError](e)); }
-        }
-      }
+      case let Err(e) { self.answer(Err[zipfile.Extracted, AnyError](e)); }
     }
   }
 
