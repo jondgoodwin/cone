@@ -23,12 +23,13 @@ import actors;
 import aio;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import stages use PieceItem;
-import iobuf use IoBuf, setLimits;
+import iobuf use IoBuf, setLimits, tryLoadUint;
 import sendshare use SendShare;
 
 const pieceBytes = 135168usize;
 const stalledBytes = 8380416u64;
 const honestBytes = 2162688u64;       // 16 pieces
+const slowBytes = 540672u64;          // 4 pieces: 33 chunks of 16 KiB, 13 s at 400 ms a chunk (the deadline here is 3 s)
 const stalledN = 200u64;
 const honestN = 20u64;
 
@@ -52,6 +53,8 @@ actor Handler is HttpHandler {
     let path = String.from(req.path());
     if path.view() == "/down" {
       HttpResponse.sized(ResponseHead.make(200u16), stalledBytes, Uni(down(stalledBytes)))
+    } else if path.view() == "/slow" {
+      HttpResponse.sized(ResponseHead.make(200u16), slowBytes, Uni(down(slowBytes)))
     } else {
       HttpResponse.sized(ResponseHead.make(200u16), honestBytes, Uni(down(honestBytes)))
     }
@@ -95,7 +98,7 @@ actor Reader {
 
   // 'stall': the first piece, then never another (the connection is held until the server closes it). 'totals' gets the
   // bytes that arrived
-  pub async fn download(self, port: u16, path: String, stall: bool, totals: Sender[u64]) {
+  pub async fn download(self, port: u16, path: String, stall: bool, pauseMs: i64, totals: Sender[u64]) {
     let r = await client.stream(Request.get(url(port, path.view()).view()));
     var got = 0u64;
     match r {
@@ -109,6 +112,7 @@ actor Reader {
                 case var Ok(b) {
                   got = got + u64.from(b.len());
                   if stall {let z = await aio.sleep(Duration.fromSeconds(600i64));}
+                  else if pauseMs > 0i64 {let z = await aio.sleep(Duration.fromMillis(pauseMs));}
                 }
                 case is Err {going = false;}
               }
@@ -120,6 +124,67 @@ actor Reader {
       case is Err {}
     }
     totals.send(got);
+  }
+}
+
+fn frame(b: &uni IoBuf, len: u64, kind: u8, flags: u8, sid: u32) {
+  b.putUint(len, 3usize, true);
+  b.putNum[u8](kind, true);
+  b.putNum[u8](flags, true);
+  b.putNum[u32](sid, true);
+}
+
+// A raw HTTP/2 client that asks for a download and then reads nothing, sending only a ONE-byte WINDOW_UPDATE every 100 ms
+// (on its stream and on the connection): credit trickling in, never a block of it. 'closed' gets 1 once the server has closed
+// the connection, 0 if it still stands after 25 s
+actor Trickler {
+  pub async fn run(self, port: u16, closed: Sender[u64]) {
+    var shut = 0u64;
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {
+        var hello = IoBuf(256usize);
+        hello.append("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+        frame(&uni hello, 0u64, 4u8, 0u8, 0u32);
+        let w0 = await s.write(hello);
+        var tries = 0u32;
+        while tries < 3u32 {
+          let r = await s.readIn(IoBuf(65536usize), aio.IoLimits.until(Instant.now() + Duration.fromMillis(100i64)));
+          tries = tries + 1u32;
+        }
+        var req = IoBuf(64usize);
+        frame(&uni req, 0u64, 4u8, 1u8, 0u32);                // SETTINGS ack
+        frame(&uni req, 6u64, 1u8, 5u8, 1u32);                // HEADERS, END_HEADERS, END_STREAM
+        req.putNum[u8](0x82u8, true);                         // :method GET
+        req.putNum[u8](0x86u8, true);                         // :scheme http
+        req.putNum[u8](0x84u8, true);                         // :path /
+        req.putNum[u8](0x01u8, true);                         // :authority "h"
+        req.putNum[u8](0x01u8, true);
+        req.putNum[u8](0x68u8, true);
+        let w1 = await s.write(req);
+        var rounds = 0u32;
+        while rounds < 250u32 && shut == 0u64 {
+          let r = await s.readIn(IoBuf(65536usize), aio.IoLimits.until(Instant.now() + Duration.fromMillis(2i64)));
+          match r {
+            case let Ok(x) {if x.len() == 0usize {shut = 1u64;}}
+            case let Err(e) {}
+          }
+          var b = IoBuf(64usize);
+          frame(&uni b, 4u64, 8u8, 0u8, 1u32);
+          b.putNum[u32](1u32, true);
+          frame(&uni b, 4u64, 8u8, 0u8, 0u32);
+          b.putNum[u32](1u32, true);
+          let w = await s.write(b);
+          match w {
+            case is Err {shut = 1u64;}
+            else {}
+          }
+          _ = await aio.sleep(Duration.fromMillis(100i64));
+          rounds = rounds + 1u32;
+        }
+      }
+      case let Err(e) {}
+    }
+    closed.send(shut);
   }
 }
 
@@ -153,14 +218,25 @@ fn main() i32 {
     let honest = Reader(HttpClient.make(hcfg, 16777216usize));
     var i = 0u64;
     while i < stalledN {
-      stalled.download(port, String.from("/down"), true, stx.clone());
+      stalled.download(port, String.from("/down"), true, 0i64, stx.clone());
       i = i + 1u64;
     }
     thread.sleep(Duration.fromMillis(1500i64));
     let t0 = Instant.now();
+    // beside them: one honest client that is SLOW (a 16 KiB chunk every 400 ms: longer than the deadline in all, and credit
+    // returns a block at a time), and one trickler (a one-byte WINDOW_UPDATE at a time)
+    var ktx: Sender[u64];
+    var krx: Receiver[u64];
+    ktx, krx = Channel[u64].make();
+    let trickler = Trickler();
+    trickler.run(port, ktx.clone());
+    var ltx: Sender[u64];
+    var lrx: Receiver[u64];
+    ltx, lrx = Channel[u64].make();
+    honest.download(port, String.from("/slow"), false, 400i64, ltx.clone());
     i = 0u64;
     while i < honestN {
-      honest.download(port, String.from("/fast"), false, htx.clone());
+      honest.download(port, String.from("/fast"), false, 0i64, htx.clone());
       i = i + 1u64;
     }
     var whole = 0u64;
@@ -176,6 +252,11 @@ fn main() i32 {
     }
     let took = Instant.now() - t0;
     printStr("honest downloads that arrived whole: "); printUInt(whole); printStr(" of "); printUInt(honestN); printStr("\n");
+    // the slow honest client moves, so it is kept to the end of its download; the trickler is closed
+    let slowGot = lrx.recvTimeout(Duration.fromSeconds(120i64)) || 0u64;
+    printStr("the slow honest client (a chunk per 400 ms, past the deadline) kept and whole: "); printStr(yes(slowGot == slowBytes)); printStr("\n");
+    let trickled = krx.recvTimeout(Duration.fromSeconds(60i64)) || 0u64;
+    printStr("the one-byte trickler was closed: "); printStr(yes(trickled == 1u64)); printStr("\n");
     // the stalled ones are all closed: their downloads end (with what they got) once the deadline passes
     // (a stalled reader's own download ends only when its 600 s sleep does, so the share's own count is the witness:
     // nothing is held, reserved or waiting once every stalled connection is gone)

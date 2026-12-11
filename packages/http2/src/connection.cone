@@ -8,7 +8,8 @@
 
 const noBound = 0xFFFFFFFFFFFFFFFFusize;     // the output chain is bounded by the windows and watermarks instead
 const prefaceLen = 24usize;
-const protocolWindow = 65535u32;             // every window's size until SETTINGS or WINDOW_UPDATE say otherwise
+const windowBlock = 16384u32;                // a block of credit: one TLS record's plaintext
+const protocolWindow = 65535u32;            // every window's size until SETTINGS or WINDOW_UPDATE say otherwise
 const shutdownPing = 0x73687574646f776eu64;  // "shutdown": the PING that times a graceful GOAWAY
 const firstWindow = 16384u64;                // a new stream is raised to this window at once, as the spare allows (the window before budgets)
 pub const defaultCreditBudget = 1048576u64;  // 1 MiB: a connection's receive credit, which its streams' windows share
@@ -260,6 +261,7 @@ pub struct Connection is Move {
 
   // The connection's windows
   connSend: i64;
+  windowOpened: u64;       // WINDOW_UPDATEs that opened at least one block (16 KiB) of credit for queued data (row 1089's progress)
   connRecv: i64;
   connUnacked: usize;
 
@@ -341,7 +343,7 @@ pub struct Connection is Move {
       block: List[u8](), prefaceOut: !client,
       settingsOut: 0u32, settingsAt: now, peerMaxStreams: cfg.assumedPeerStreams,
       peerWindow: i64.from(protocolWindow), peerMaxHeaderList: 0xFFFFFFFFu32,
-      connSend: i64.from(protocolWindow), connRecv: i64.from(protocolWindow), connUnacked: 0usize,
+      connSend: i64.from(protocolWindow), windowOpened: 0u64, connRecv: i64.from(protocolWindow), connUnacked: 0usize,
       floor: fl, spare: sp, reserve: sp / 2u64,
       streams: Streams(slots), byId: Dict[u32, StreamId].withCapacity(slots),
       ready: Deque[u32].withCapacity(slots),
@@ -1367,6 +1369,7 @@ pub struct Connection is Move {
   fn onWindowUpdate(self: &mut, id: u32, inc: u32) {
     if id == 0u32 {
       connSend = connSend + i64.from(inc);
+      if inc >= block && self.queuedAll() > 0usize {windowOpened = windowOpened + 1u64;}
       if connSend > i64.from(maxWindowSize) {
         self.connError(ErrorCode.FlowControlError, "a WINDOW_UPDATE past 2^31-1 for the connection");
       }
@@ -1388,8 +1391,13 @@ pub struct Connection is Move {
       self.streamError(id, ErrorCode.FlowControlError, "a WINDOW_UPDATE past 2^31-1");
       return;
     }
+    if inc >= block && s.outBytes > 0usize {windowOpened = windowOpened + 1u64;}
     if s.outBytes > 0usize || s.finishing {self.makeReady(s);}
   }
+
+  // How many WINDOW_UPDATEs have opened a block or more of credit for bytes queued: a peer that is reading, though slowly,
+  // sends these; a one-byte trickle never does (row 1089: the sender's progress signal beside the socket taking bytes)
+  pub fn creditOpened(self: &) u64 {windowOpened}
 
   fn onSettings(self: &mut, ack: bool, values: &Array[Setting]) {
     if ack {

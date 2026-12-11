@@ -34,6 +34,7 @@ pub struct ServerConn is Move, ServerProto {
   tx: Chain;                   // the protocol's bytes on their way into the layer, kept
   inflight: usize;             // bytes taken by takeWire, not yet confirmed by wireSent
   share: Holder;               // HTTP/2: this connection's draw on the server-wide send share (row 1089)
+  creditSeen: u64;             // the peer's credit-opening WINDOW_UPDATEs already counted as send progress
   inflightCapacity: usize;     // the capacity of the blocks those bytes lie in (the pool bytes they hold)
   paused: bool;                // reading paused: the output is over the write watermark
   eofSeen: bool;               // the socket's receiving side ended
@@ -62,7 +63,7 @@ pub struct ServerConn is Move, ServerProto {
     };
     var c = ServerConn(cfg: cfg, layer: layer, core: http1.Connection.server(cfg.protocol, now),
       h2: None, isH2: false, decided: false, cleartext: cleartext,
-      wire: Chain.make(noBound), tx: Chain.make(noBound), inflight: 0usize, share: Holder.make(), inflightCapacity: 0usize, paused: false,
+      wire: Chain.make(noBound), tx: Chain.make(noBound), inflight: 0usize, share: Holder.make(), creditSeen: 0u64, inflightCapacity: 0usize, paused: false,
       eofSeen: false, eofFed: false, feedHeld: false, closeSent: false, closeAsked: false, h2Shut: false,
       closedGiven: false, failure: None, openBy: now + cfg.handshakeTimeout, lastActive: now,
       head: RequestHead(), headOut: false, reqIsHead: false, resp: ResponseHead(), inFlight: false, readDone: false,
@@ -100,7 +101,23 @@ pub struct ServerConn is Move, ServerProto {
       if !self.pClosed() {self.pInput(buf, now);}
     }
     self.feed(now);
+    self.creditProgress(now);
     self.updatePause();
+  }
+
+  // A WINDOW_UPDATE that opened a block of credit for queued data (design chat, 11 Dec): the peer is reading, so the send side
+  // moved, though the socket took nothing yet. A one-byte trickle of updates does not count
+  fn creditProgress(self: &mut, now: Instant) {
+    match &h2 {
+      case let &Some(h) {
+        let c = h.creditOpened();
+        if c != creditSeen {
+          creditSeen = c;
+          #if #defined("MUT_SHARE_NO_CREDIT") {} #else {share.progress(now);}   // mutant: a WINDOW_UPDATE is never progress
+        }
+      }
+      else {}
+    }
   }
 
   // The bytes the layer has for the protocol, and the end of the stream. A
@@ -453,12 +470,7 @@ pub struct ServerConn is Move, ServerProto {
   pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     var back: Option[IoBuf] = None;
     if isH2 {
-      if self.overBudget(buf.capacity()) {
-        match &h2 {
-          case let &Some(h) {if h.queued(stream) > 0usize {return Some[IoBuf](buf);}}
-          else {}
-        }
-      }
+      if self.overBudget(buf.capacity()) {return Some[IoBuf](buf);}
       match &mut h2 {
         case var &mut Some(h) {back = h.sendData(stream, buf, file, line);}
         else {}
@@ -534,7 +546,9 @@ pub struct ServerConn is Move, ServerProto {
   }
 
   // The share cannot take a piece of n bytes more now (HTTP/2; a connection holding nothing always can: its floor)
-  fn overBudget(self: &, n: usize) bool {isH2 && !share.canRaise(n)}
+  // (design chat, 11 Dec: the free first buffer is per connection. A connection holding nothing is given one buffer past the
+  // cap so that it can always progress; its other streams wait for the share like any holder)
+  fn overBudget(self: &, n: usize) bool {isH2 && !share.canRaise(n) && self.heldToSend() > 0usize}
 
   // Wait for the server-wide send share to take n more bytes: 'wake' is called once when it can. True if it can now
   pub fn waitShare(self: &mut, n: usize, host: u64, token: u64) bool {

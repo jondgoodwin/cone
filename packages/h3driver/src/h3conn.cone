@@ -389,7 +389,8 @@ pub struct H3Conn is Move {
   pub fn sendCreditOf(self: &, slot: RecId) usize {
     match streams.borrow(slot) {
       case let Some(s) {
-        if heldInQuic(self, s) >= sendWatermark || (server && !share.canRaiseFrom(heldByConn(self), 4096usize)) {return 0usize;}
+        let heldNow = heldByConn(self);
+        if heldInQuic(self, s) >= sendWatermark || (server && heldNow > 0usize && !share.canRaiseFrom(heldNow, 4096usize)) {return 0usize;}
         let c = creditOf(self, s);
         usize.from(c)
       }
@@ -513,7 +514,9 @@ pub struct H3Conn is Move {
       }
       else {}
     }
-    if server && !hold && given && !share.canRaiseFrom(heldByConn(self), buf.capacity()) {
+    // (a connection holding nothing is given one buffer past the cap, so it can always progress; its other streams wait)
+    let heldNow = heldByConn(self);
+    if server && !hold && heldNow > 0usize && !share.canRaiseFrom(heldNow, buf.capacity()) {
       // the share cannot take it: the end of the turn queues the connection for it (FIFO)
       hold = true;
       shareWait = true;
