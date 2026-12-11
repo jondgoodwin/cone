@@ -269,6 +269,7 @@ set(CONESTD_CONE
 	${CMAKE_SOURCE_DIR}/packages/conestd/math64hyp.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/math64inv.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/math64tables.cone
+	${CMAKE_SOURCE_DIR}/packages/conestd/mathfma.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/panic.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/rawblocks.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/roots.cone

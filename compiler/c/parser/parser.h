@@ -454,6 +454,8 @@ void parseMetaFactStray(void);
 // a meta constant. 'let #n = 3;' and 'var #i = 0;' declare numbers (or lists) that '#i += 1;' changes
 // as the passes are read, in order; a '#name' used as a value is what it holds then
 void parseHashEach(ParseState *parse, BlockNode *blk);
+// '#embed("path")': a string literal holding a file's bytes, read as the file is named relative to the declaring file
+INode *parseMetaEmbed(ParseState *parse);
 // Is the lexer on the 'let' or 'var' of a meta variable, 'let #n'?
 int parseMetaIsDecl(void);
 void parseMetaDecl(ParseState *parse);
