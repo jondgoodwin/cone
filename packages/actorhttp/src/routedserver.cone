@@ -557,6 +557,7 @@ pub actor ConnActor is ExchangeHost {
       // a send side that holds bytes and has not moved for the deadline (the socket took none, or the peer's acks did not advance):
       // closed, which frees what it holds for the others (row 1089)
       if !stalledOut && sc.sendStalled(now) {
+
         stalledOut = true;
         SendShare.countStall();
         sc.abort();
@@ -676,7 +677,7 @@ pub actor ConnActor is ExchangeHost {
       }
     }
     var woken = List[u64]();
-    SendShare.takeWakes(1u64, &mut woken);
+    #if #defined("MUT_SHARE_NO_WAKE") {} #else {SendShare.takeWakes(1u64, &mut woken);}   // mutant: a granted wait is never passed on
     while woken.len() > 0usize {srv.shareWake(woken.pop().unwrap());}
   }
 
@@ -774,7 +775,9 @@ pub actor ConnActor is ExchangeHost {
       }
     }
     // a refused piece waits for the share: looked at again soon even if no wake reaches it (the backstop)
-    if shareWaiting {
+    var backstop = true;
+    #if #defined("MUT_SHARE_NO_WAKE") {backstop = false;}   // mutant: no wake and no backstop
+    if shareWaiting && backstop {
       let t = Instant.now() + Duration.fromMillis(250i64);
       match at {
         case let Some(u) {if t < u {at = Some[Instant](t);}}
