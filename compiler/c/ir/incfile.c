@@ -542,6 +542,13 @@ static int incTypeText(IncGen *g, IncBuf *buf, INode *type, ModuleNode *inmod) {
     case FloatNbrTag:
         incBufPuts(buf, &((NbrNode*)type)->namesym->namestr);
         return 1;
+    // The number an instance has for a number parameter, 'Ring[f32, 16]'
+    case ULitTag: {
+        char numtext[32];
+        snprintf(numtext, sizeof(numtext), "%llu", (unsigned long long)((ULitNode*)type)->uintlit);
+        incBufPuts(buf, numtext);
+        return 1;
+    }
     case StructTag: {
         StructNode *strnode = (StructNode*)type;
         ModuleNode *mod = dclInfoGetModule(type);

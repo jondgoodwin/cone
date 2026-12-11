@@ -10,6 +10,7 @@
 #include <string.h>
 int fnBodyAll = 0;
 int fnBodyFlowing = 0;
+int fnBodyImportedEager = 0;
 ModuleNode *fnBodyExportRoot = NULL;
 
 // A declaration's type check is under way (its TypeChecking mark stays once done)
@@ -36,6 +37,8 @@ struct FnBodyLater {
     uint8_t checkable;     // Type check reached where the body would be checked
     uint8_t queued;         // Already waiting in the queue
     uint8_t sigfailed;      // Its signature was refused: its body gets no flow analysis
+    uint8_t imported;       // Not a copy: an imported actor's method, 'value' its own body,
+                            // checked only if an analysis reads it (fnBodyDeferImported)
     uint32_t globals;       // The globals noted when type check passed its body by
 };
 
@@ -92,6 +95,37 @@ int fnBodyMayWait(StructNode *template, FnDclNode *oldfn) {
     if (yieldAny() && (yieldGenOfStruct((INode *)template) || yieldGenOf(oldfn) || yieldGenOfCtor(oldfn)))
         return 0;
     return 1;
+}
+
+int fnBodyDeferImported(FnDclNode *fn, int sigfailed) {
+    if (fnBodyAll || fnBodyImportedEager || fn->value == NULL || fn->value->tag != BlockTag
+        || fn->genericinfo != NULL || fn->closure != NULL || (fn->flags & (FlagExtern | FlagInline))
+        || (fn->dclinfo.facts & DclIntrinsic) || fnDclIsCompute(fn) || dclIsInstance((INode *)fn))
+        return 0;
+    INode *owner = inodeGetOwner((INode *)fn);
+    // The state's methods as written, and those 'actor' generated: the latter call the
+    // former, so checking them would read every state body (shapeDemandCallees)
+    if (owner == NULL || owner->tag != StructTag
+        || !(actorIsState(owner) || (inodeGetDclInfo(owner)->facts & DclActorGen)))
+        return 0;
+    // A module this compile does not generate is another package's, reached through its
+    // include file: that package's own compile checked this body and generates it
+    ModuleNode *mod = dclInfoGetModule((INode *)fn);
+    if (mod == NULL || (mod->flags & FlagGenMod))
+        return 0;
+    // A generator's method is lowered together with its type
+    if (yieldAny() && (yieldGenOf(fn) || yieldGenOfCtor(fn)))
+        return 0;
+    FnBodyLater *later = (FnBodyLater *)memAllocBlk(sizeof(FnBodyLater));
+    memset(later, 0, sizeof(FnBodyLater));
+    later->imported = 1;
+    fn->later = later;
+    fnBodyNoteCheckable(fn, sigfailed);
+    return 1;
+}
+
+int fnBodyImportedUnchecked(FnDclNode *fn) {
+    return fn->later != NULL && fn->later->imported;
 }
 
 static CloneDclMap *fnBodyMapCopy(uint32_t from, uint32_t *count) {
@@ -293,11 +327,13 @@ void fnBodyMake(FnDclNode *fn) {
         return;
     fnSigDemand(fn);
     fn->later = NULL;
-    fn->value = fnBodyClone(fn, later);
+    if (!later->imported)
+        fn->value = fnBodyClone(fn, later);
 }
 
 INode *fnBodySource(FnDclNode *fn) {
-    if (fn->later == NULL)
+    // (An imported actor's method holds its own body)
+    if (fn->later == NULL || fn->later->imported)
         return fn->value;
     // A method still to be checked keeps waiting: made here, it never would be, so
     // what copies from it is given a copy of its own
@@ -351,7 +387,8 @@ void fnBodyQueue(INode *binding) {
     if (binding->tag != FnDclTag)
         return;
     FnDclNode *fn = (FnDclNode *)binding;
-    if (fn->later == NULL || (fn->later->queued && !fnBodyChecking(fn)))
+    // An imported actor's method is never generated here, so a reference asks nothing of it
+    if (fn->later == NULL || fn->later->imported || (fn->later->queued && !fnBodyChecking(fn)))
         return;
     fn->later->queued = 1;
     bodyListAdd(&bodyQueue, binding);

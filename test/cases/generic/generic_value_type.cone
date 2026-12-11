@@ -1,0 +1,173 @@
+// A generic TYPE takes a number parameter, used only as itself: an array's size,
+// a number in the type's methods, and an argument to another such type. Each
+// number is a type of its own. A method infers N from its receiver, and a
+// function from an argument whose type is an instance.
+//
+// Printed values, worked out by hand:
+//
+//   line 1: a ring of 2 takes 1 and 2 and refuses 3 (1 1 0), gives back 1,
+//     takes 3 where 1 was (1), then gives 2 and 3
+//   line 2: a ring of 3 takes 1, 2, 3 and refuses 4 (1 1 1 0), then gives 1 2 3
+//   line 3: capacity of each ring (2 3), and 'cap' inferred from each (2 3)
+//   line 4: [[1 2 3] [4 5 6]] times [[7 8] [9 10] [11 12]], 2 by 3 times 3 by 2,
+//     is [[58 64] [139 154]]; its rows and columns are 2 and 2
+//   line 5: a static method returns Buf[N] (4); a type annotation gives N to a
+//     method called on the bare name (5); a method's own M beside the type's N,
+//     4 * 100 + 5 = 405; a type holding another's N, twice 5 = 10
+//   line 6: an enum's variant holds Array[T, N], 20 + 22 = 42; Free is 0; a
+//     number given to a trait in 'is' is the N of its default method (3)
+
+mod generic_value_type;
+
+import stdio use *;
+
+struct Ring[T, N: usize] {
+  items: Array[T, N];
+  head: usize;
+  count: usize;
+
+  fn push(self: &uni, v: T) bool {
+    if self.count == N {
+      return false;
+    }
+    self.items[(self.head + self.count) % N] = v;
+    self.count = self.count + 1usize;
+    true
+  }
+
+  fn pop(self: &uni) T {
+    var v = self.items[self.head];
+    self.head = (self.head + 1usize) % N;
+    self.count = self.count - 1usize;
+    v
+  }
+
+  fn capacity(self: &) usize { N }
+}
+
+fn cap[N: usize](r: &Ring[i32, N]) usize { N }
+
+struct Matrix[R: usize, C: usize] {
+  e: Array[f32, R, C];
+
+  fn rows(self: &) usize { R }
+  fn cols(self: &) usize { C }
+}
+
+fn mul[R: usize, K: usize, C: usize](a: &Matrix[R, K], b: &Matrix[K, C]) Matrix[R, C] {
+  var out = Matrix[R, C](Array[f32, R, C]() <- fill 0.0f);
+  each r in 0usize ..< R {
+    each c in 0usize ..< C {
+      var sum = 0.0f;
+      each k in 0usize ..< K {
+        sum = sum + a.e[r][k] * b.e[k][c];
+      }
+      out.e[r][c] = sum;
+    }
+  }
+  out
+}
+
+struct Buf[N: usize] {
+  data: Array[u8, N];
+
+  fn size(self: &) usize { N }
+  fn zero() Buf[N] { Buf[N](Array[u8, N]() <- fill 0u8) }
+  fn both(self: &) Doubled[u8, N] { Doubled[u8, N](data, data) }
+  fn first[M: usize](self: &, other: &Buf[M]) usize { N * 100usize + M }
+}
+
+struct Doubled[T, N: usize] {
+  a: Array[T, N];
+  b: Array[T, N];
+}
+
+fn width[N: usize](d: &Doubled[u8, N]) usize { N + N }
+
+enum Slot[T, N: usize] {
+  Free;
+  Full(Array[T, N]);
+}
+
+use Slot;
+
+fn total(s: &Slot[i32, 2]) i32 {
+  match *s {
+    case let Full(items) { items[0] + items[1] }
+    case is Free { 0 }
+  }
+}
+
+trait Lanes[N: usize] {
+  fn len(self: &) usize { N }
+}
+
+struct Three is Lanes[3] {
+  x: i32;
+}
+
+fn show(n: i64) {
+  printInt(n);
+  printStr(" ");
+}
+
+fn flag(b: bool) {
+  show(if b {1i64} else {0i64});
+}
+
+fn main() i32 {
+  var a = Ring[i32, 2]([0, 0], 0usize, 0usize);
+  flag(a.push(1));
+  flag(a.push(2));
+  flag(a.push(3));
+  show(i64.from(a.pop()));
+  flag(a.push(3));
+  show(i64.from(a.pop()));
+  show(i64.from(a.pop()));
+  printStr("\n");
+
+  var b = Ring[i32, 3]([0, 0, 0], 0usize, 0usize);
+  flag(b.push(1));
+  flag(b.push(2));
+  flag(b.push(3));
+  flag(b.push(4));
+  show(i64.from(b.pop()));
+  show(i64.from(b.pop()));
+  show(i64.from(b.pop()));
+  printStr("\n");
+
+  show(i64.from(a.capacity()));
+  show(i64.from(b.capacity()));
+  show(i64.from(cap(&a)));
+  show(i64.from(cap(&b)));
+  printStr("\n");
+
+  var l = Matrix[2, 3]([[1.0f, 2.0f, 3.0f], [4.0f, 5.0f, 6.0f]]);
+  var r = Matrix[3, 2]([[7.0f, 8.0f], [9.0f, 10.0f], [11.0f, 12.0f]]);
+  var p = mul(&l, &r);
+  show(i64.from(p.e[0][0]));
+  show(i64.from(p.e[0][1]));
+  show(i64.from(p.e[1][0]));
+  show(i64.from(p.e[1][1]));
+  show(i64.from(p.rows()));
+  show(i64.from(p.cols()));
+  printStr("\n");
+
+  var z = Buf[4].zero();
+  var m: Buf[5] = Buf.zero();
+  var d = m.both();
+  show(i64.from(z.size()));
+  show(i64.from(m.size()));
+  show(i64.from(z.first(&m)));
+  show(i64.from(width(&d)));
+  printStr("\n");
+
+  var s: Slot[i32, 2] = Full([20, 22]);
+  var f: Slot[i32, 2] = Free;
+  var t = Three(1);
+  show(i64.from(total(&s)));
+  show(i64.from(total(&f)));
+  show(i64.from(t.len()));
+  printStr("\n");
+  0
+}
