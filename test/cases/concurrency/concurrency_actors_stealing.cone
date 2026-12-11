@@ -36,7 +36,7 @@ struct Results {
   pub spreaderOn: Atomic[u64];  // the spreader's worker, as a bit
   pub done: Atomic[u64];
   pub check: Atomic[u64];
-  pub gaveUp: Atomic[u64];      // 1 once a target's 60 s wait ran out: later targets do not wait again
+  pub gaveUp: Atomic[u64];      // 1 once a target's 15 s wait ran out: later targets do not wait again
 }
 
 let results: Results;
@@ -59,13 +59,13 @@ actor Target {
     }
     runs = runs + 1u64;
     let me = 1u64 << u64.from(actors.workerIndex());
-    // A target on the spreader's own worker holds that worker until a target has run on another one (up to 60 s):
+    // A target on the spreader's own worker holds that worker until a target has run on another one (up to 15 s, under the run's 20 s limit):
     // the rest of the queue can then run elsewhere only by being stolen, however late a loaded machine wakes a
     // thief. The wait is on that event, not on the scheduler's timing
-    // If no thief ever comes, only the first target waits the 60 s; the test then fails on its output, which says
+    // If no thief ever comes, only the first target waits the 15 s; the test then fails on its output, which says
     // "run on a worker other than the spreader's false"
     if (me & results.spreaderOn.load()) != 0u64 && results.gaveUp.load() == 0u64 {
-      let limit = time.Instant.now() + time.Duration.fromMillis(60000);
+      let limit = time.Instant.now() + time.Duration.fromMillis(15000);
       while (results.ranOn.load() & ~results.spreaderOn.load()) == 0u64 && time.Instant.now() < limit {
         thread.sleep(time.Duration.fromMillis(1));
       }
