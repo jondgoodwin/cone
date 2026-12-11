@@ -781,6 +781,40 @@ class Scenarios(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("--lto optimises a release build", refused.stderr)
 
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no --sanitize")
+    @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
+    def test_sanitize_address_instruments_conestd(self):
+        """A heap use-after-free inside a conestd C function (cone_consoleWriteParts
+        reads its parts array, here freed) is reported with the conestd frame under
+        --sanitize=address; the same program built plain is not instrumented, and
+        links the plain conestd."""
+        write(self.root / "uaf.cone", """
+            mod uaf;
+
+            import libc;
+
+            extern fn cone_consoleWriteParts(fd: i32, parts: *usize, count: usize);
+
+            fn main() i32 {
+              let parts = libc.malloc(16usize) as *usize;
+              *parts = 0usize;
+              libc.free(parts as *u8);
+              cone_consoleWriteParts(1i32, parts, 1usize);
+              0i32
+            }
+            """)
+        plain = self.congo("run", "uaf.cone", cwd=self.root, ok=False)
+        self.assertNotIn("AddressSanitizer", plain.stdout + plain.stderr)
+        san = self.congo("run", "--sanitize=address", "uaf.cone", cwd=self.root, ok=False)
+        report = san.stdout + san.stderr
+        self.assertNotEqual(san.returncode, 0)
+        self.assertIn("ERROR: AddressSanitizer: heap-use-after-free", report)
+        self.assertIn("cone_consoleWriteParts", report)
+        self.assertIn("console.c", report)
+        # The instrumented conestd is a library of its own, beside the plain one
+        self.assertTrue((congo.conestd_path(congo.find_conec()).parent
+                         / "conestd-sanitize-address" / "libconestd.a").is_file())
+
     def test_a_lone_file(self):
         write(self.root / "lone.cone", """
             mod lone;
@@ -2166,6 +2200,30 @@ class Testing(unittest.TestCase):
         # the test program was linked, and no run left its mark
         build = pkg / "build" / "debug" / "tests"
         self.assertTrue((build / "doubles" / f"doubles{congo.EXE_EXT}").is_file())
+
+    def test_clean_passed_deletes_what_passed_and_keeps_what_failed(self):
+        pkg = self.counter(self.root)
+        tests = pkg / "build" / "debug" / "tests"
+        examples = pkg / "build" / "debug" / "examples"
+        # Without the switch, every folder stays
+        plain = self.congo("test", cwd=pkg, ok=False)
+        for folder in (tests / "doubles", tests / "wrong", tests / "status", examples / "show"):
+            self.assertTrue(folder.is_dir(), folder)
+        run = self.congo("test", "--clean-passed", cwd=pkg, ok=False)
+        # The result is the same with it as without
+        self.assertEqual((run.returncode, plain.returncode), (1, 1), run.stdout + run.stderr)
+        self.assertIn("test doubles ... ok", run.stdout)
+        self.assertIn("test wrong ... FAILED", run.stdout)
+        self.assertFalse((tests / "doubles").exists())
+        self.assertFalse((tests / "status").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((tests / "wrong" / f"wrong{congo.EXE_EXT}").is_file())
+        self.assertTrue((examples / "broken").is_dir())
+        # With --no-run, what built is deleted ('wrong' builds)
+        self.congo("test", "--no-run", "--clean-passed", cwd=pkg, ok=False)
+        self.assertFalse((tests / "wrong").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((examples / "broken").is_dir())
 
     def test_a_test_has_expected_files_of_its_own_for_a_host(self):
         # tests/<name>.<host>.out (and .err) is compared in place of
@@ -4853,6 +4911,9 @@ class ConeCongoParity(unittest.TestCase):
     test_a_test_program_is_compiled_only_when_it_changes = (
         BuildCache.test_a_test_program_is_compiled_only_when_it_changes)
     test_a_test_that_skips_itself = Testing.test_a_test_that_skips_itself
+    counter = Testing.counter
+    test_clean_passed_deletes_what_passed_and_keeps_what_failed = (
+        Testing.test_clean_passed_deletes_what_passed_and_keeps_what_failed)
 
 
 @unittest.skipUnless(IS_WINDOWS, "vcvars64.bat is Visual Studio's, on Windows")

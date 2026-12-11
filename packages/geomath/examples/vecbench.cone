@@ -20,6 +20,7 @@ mod vecbench;
 
 import stdio use *;
 import libc;
+import collections use List;
 import time use Duration, Instant;
 import geomath use *;
 
@@ -31,6 +32,26 @@ fn mix3(h: u32, v: Vec3) u32 {mix(mix(mix(h, v.x.bits()), v.y.bits()), v.z.bits(
 // A slice of n values of T, from the C allocator, never given back
 fn block[T](n: usize) &uni Array[T] {
   mem.sliceFromPartsUni(libc.malloc(n * mem.sizeof[T]()) as *T, n)
+}
+
+// (ii) of the heap-slot section: the product stored through a reference
+fn storeProduct(slot: &mut Mat4, a: Mat4, b: Mat4) {
+  *slot = a * b;
+}
+
+// (iii) of the heap-slot section: c = a * b, o applied first, the 16 sums
+// written straight into c. Same arithmetic order as Mat4's '*'
+fn mulInto(a: &Mat4, b: &Mat4, c: &mut Mat4) {
+  let x = Vector[f32, 4].load(&a.m, 0usize);
+  let y = Vector[f32, 4].load(&a.m, 4usize);
+  let z = Vector[f32, 4].load(&a.m, 8usize);
+  let w = Vector[f32, 4].load(&a.m, 12usize);
+  var j = 0usize;
+  while j < 4usize {
+    let k = 4usize * j;
+    (x * b.m[k] + y * b.m[k + 1usize] + z * b.m[k + 2usize] + w * b.m[k + 3usize]).store(&mut c.m, k);
+    j = j + 1usize;
+  };
 }
 
 fn report(what: &str, took: Duration, n: u64) {
@@ -289,6 +310,105 @@ fn main() i32 {
       }
       i = i + 1usize;
     }
+  }
+
+  // Mat4 * Mat4 into a heap slot, in cache: the same 4,096 products stored
+  // (i) 'c[i] = a[i] * b[i]' into a list, (ii) '*slot = a[i] * b[i]' through a
+  // reference, (iii) by mulInto, which writes the 16 sums straight into the
+  // destination. Each variant's own hash is folded in; the three must match
+  {
+    let n = 4096usize;
+    let passes = 500u64;
+    let a = block[Mat4](n);
+    let b = block[Mat4](n);
+    var c = List[Mat4]();
+    var i = 0usize;
+    while i < n {
+      let t = f32.from(i % 977usize) * 0.01;
+      let q = Quat.angleAxis(t, Vec3(1., 2., 3.).normalize());
+      a[i] = Mat4.fromTrs(Vec3(t, 1., 2.), q, Vec3(1., 1. + 0.01 * t, 1.));
+      b[i] = Mat4.fromTrs(Vec3(1., t, 0.5), q, Vec3(1. + 0.01 * t, 1., 1.));
+      c.push(Mat4.identity());
+      i = i + 1usize;
+    }
+
+    // (i) into a list element
+    var t0 = Instant.now();
+    var pass = 0u64;
+    while pass < passes {
+      i = 0usize;
+      while i < n {
+        c[i] = a[i] * b[i];
+        i = i + 1usize;
+      }
+      pass = pass + 1u64;
+    }
+    report("Mat4*Mat4 c[i] = a*b:  ", t0.elapsed(), passes * u64.from(n));
+    var h1 = 2166136261u32;
+    i = 0usize;
+    while i < n {
+      var k = 0usize;
+      while k < 16usize {
+        h1 = mix(h1, c[i].m[k].bits());
+        k = k + 1usize;
+      }
+      i = i + 1usize;
+    }
+
+    // (ii) through a reference to the slot
+    t0 = Instant.now();
+    pass = 0u64;
+    while pass < passes {
+      i = 0usize;
+      while i < n {
+        storeProduct(&mut c[i], a[i], b[i]);
+        i = i + 1usize;
+      }
+      pass = pass + 1u64;
+    }
+    report("Mat4*Mat4 *slot = a*b: ", t0.elapsed(), passes * u64.from(n));
+    var h2 = 2166136261u32;
+    i = 0usize;
+    while i < n {
+      var k = 0usize;
+      while k < 16usize {
+        h2 = mix(h2, c[i].m[k].bits());
+        k = k + 1usize;
+      }
+      i = i + 1usize;
+    }
+
+    // (iii) mulInto, the destination written directly
+    t0 = Instant.now();
+    pass = 0u64;
+    while pass < passes {
+      i = 0usize;
+      while i < n {
+        mulInto(&a[i], &b[i], &mut c[i]);
+        i = i + 1usize;
+      }
+      pass = pass + 1u64;
+    }
+    report("Mat4*Mat4 mulInto:     ", t0.elapsed(), passes * u64.from(n));
+    var h3 = 2166136261u32;
+    i = 0usize;
+    while i < n {
+      var k = 0usize;
+      while k < 16usize {
+        h3 = mix(h3, c[i].m[k].bits());
+        k = k + 1usize;
+      }
+      i = i + 1usize;
+    }
+
+    if h1 == h2 && h2 == h3 {
+      printStr("heap-slot variants agree\n");
+    } else {
+      printStr("heap-slot variants DIFFER\n");
+    }
+    printStr("heap-slot hash: ");
+    printInt(i64.from(h1));
+    printStr("\n");
   }
 
   printStr("hash of every result: ");

@@ -1275,8 +1275,15 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
     INode *inits = typeLitDeclaredInits(strnode);
 
     // Each argument is checked against the field it fills when the implicit
-    // init is the only one, as a literal's values are; otherwise with no
-    // expectation, as an overload set's arguments are
+    // init is the only one, as a literal's values are, and against the
+    // parameter it fills when one init is declared and the struct is not
+    // generic, as a call's are; otherwise with no expectation, as an overload
+    // set's arguments are
+    FnSigNode *onesig = NULL;
+    if (inits && inits->tag == FnDclTag && fnDclIsInit((FnDclNode*)inits)
+        && genericGetInfo((INode*)strnode) == NULL && ((FnDclNode*)inits)->vtype
+        && ((FnDclNode*)inits)->vtype->tag == FnSigTag)
+        onesig = (FnSigNode*)((FnDclNode*)inits)->vtype;
     uint32_t argi = 0;
     int named = 0;
     for (nodesFor(node->args, cnt, argsp)) {
@@ -1286,6 +1293,15 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
             if (field)
                 expect = field->vtype;
         }
+        else if (onesig && node->args->used + 1 > onesig->parms->used) {
+            // more values than the init has parameters: the implicit init's,
+            // which fill the fields
+            FieldDclNode *field = fnCallTypeLitField(strnode, node->args, argi);
+            if (field)
+                expect = field->vtype;
+        }
+        else if (onesig && (*argsp)->tag != NamedValTag)
+            expect = ((IExpNode*)nodesGet(onesig->parms, argi + 1))->vtype;
         if (!argschecked)
             inodeTypeCheck(pstate, argsp, expect);
         if ((*argsp)->tag == NamedValTag)
