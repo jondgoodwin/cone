@@ -84,14 +84,14 @@
 //   alias Counter = Arc[Mutex, Count];
 //   imm c = Counter(0u64);   // allocated with its Mutex, unlocked
 //   {
-//     imm n = &mut *c;           // takes the lock, waiting while another holds it
+//     imm n = &uni *c;           // takes the lock, waiting while another holds it
 //     n.total += 1u64;           // n's last use: the lock is given back after it
 //   }
-//   (&mut *c).total += 1u64;     // taken and given back within the statement
+//   (&uni *c).total += 1u64;     // taken and given back within the statement
 //
 // The 'Arc' itself gives no access to its value: no field is read or written,
 // and no method called, except through a borrow. A borrow that may write
-// ('&mut') takes the lock alone; a read-only one ('&') takes a Mutex's one
+// ('&uni') takes the lock alone; a read-only one ('&') takes a Mutex's one
 // lock, or a read lock of an Rwlock, which other readers share. The lock is
 // given back at the borrow's last use: at the end of the statement, or, for a
 // local's initializer's borrow, after the statement holding the last use of
@@ -197,7 +197,7 @@
 // then sees all it did. What is run is any callable taking nothing, or one
 // value: a plain function (&f), a closure (a literal is lent for the call,
 // `o.callOnce(fn() { ... })`, and may change what it borrows), or a struct with
-// a '()' of that signature (&mut s). The parameter is a '&<mut fn(..)': compiled
+// a '()' of that signature (&uni s). The parameter is a '&<mut fn(..)': compiled
 // once and called through the reference, since a Once is for the cold path of a
 // start-up and nothing here is worth inlining:
 //
@@ -282,8 +282,8 @@
 // - The ends are move types. A Sender's 'clone' is the only way to another
 //   (a clone method does not make a type copyable); a Receiver has no clone,
 //   so there is exactly one, and one thread takes from it: the methods that
-//   take values, and close, take it as '&mut'. A SoloSender has no clone
-//   either, so there is exactly one, and its sends take it as '&mut' too: a
+//   take values, and close, take it as '&uni'. A SoloSender has no clone
+//   either, so there is exactly one, and its sends take it as '&uni' too: a
 //   producer holds it in a 'var' variable ('mut t = tx;' of a parameter).
 //   That the channel has one sender is known from the type, not trusted.
 // - The channel ends with its ends, and nothing panics. The last Sender's
@@ -327,7 +327,7 @@
 //   Oneshot[T].make()        the two ends, a tuple as Channel's are
 //   tx.send(v)               put v in: None once it is there; Some(v) back
 //                            when a value was sent already or the receiver
-//                            has gone. Never waits. It takes tx as '&mut',
+//                            has gone. Never waits. It takes tx as '&uni',
 //                            so a sender held in a field sends in place
 //   tx.isClosed()            whether a send would hand its value back
 //   rx.recv()                the value, waiting while there is none; None
@@ -556,7 +556,7 @@ fn rawWait(word: *u32, expected: u32, timeoutNs: u64) bool {
 fn windowsWait(word: *u32, expected: u32, timeoutNs: u64) bool {
   let ms = if timeoutNs == forever {infinite} else {msCeil(timeoutNs)};
   var compare = expected;
-  if WaitOnAddress(word, &mut compare as *u32, 4usize, ms) != 0i32 {
+  if WaitOnAddress(word, &uni compare as *u32, 4usize, ms) != 0i32 {
     return true;
   }
   GetLastError() != errorTimeout
@@ -1601,7 +1601,7 @@ fn ringFinal[T](c: *Chan[T], head: u64) {
 // each side keeping a copy of the other's, which it rereads only when its
 // copy says the ring is full (the sender) or empty (the receiver). There is
 // one sender, which the type system guarantees -- its end has no clone, and
-// sends take it as '&mut' -- so neither side needs a read-modify-write: the
+// sends take it as '&uni' -- so neither side needs a read-modify-write: the
 // sender stores its index, 'tail', releasing, after writing the value; the
 // receiver acquires it, moves the value out, and stores its count, 'taken',
 // releasing, which the sender acquires before it writes that slot again.
@@ -1931,7 +1931,7 @@ pub struct Sender[T: Sendable] is Sendable {
 }
 
 // The sending end of a single-sender channel: there is one, a move type with
-// no clone, and its sends take it as '&mut', so only one thread sends at a
+// no clone, and its sends take it as '&uni', so only one thread sends at a
 // time. Its index and its count of the room it knows of are its own, read
 // and written by nobody else; what the receiver needs of them it publishes
 // in the channel's 'tail'.
@@ -1948,31 +1948,31 @@ pub struct SoloSender[T: Sendable] is Sendable {
 
   // Put v on the channel, waiting while it is full: None once it is there,
   // or Some(v), handed back, when the receiver has gone or closed it
-  pub fn send(self: &mut, v: T) Option[T] {
+  pub fn send(self: &uni, v: T) Option[T] {
     self.put(v, true, forever)
   }
 
   // Put v on the channel if there is room now, never waiting: Some(v) back
   // when it is full, or closed
-  pub fn trySend(self: &mut, v: T) Option[T] {
+  pub fn trySend(self: &uni, v: T) Option[T] {
     self.put(v, false, 0u64)
   }
 
   // send, waiting at most d for room: Some(v) back when there was none in
   // that time, or the channel is closed
-  pub fn sendTimeout(self: &mut, v: T, d: time.Duration) Option[T] {
+  pub fn sendTimeout(self: &uni, v: T, d: time.Duration) Option[T] {
     self.put(v, true, durationNs(d))
   }
 
   // 'tx <- v' is send: what it answers is send's
-  pub fn `<-`(self: &mut, v: T) Option[T] {
+  pub fn `<-`(self: &uni, v: T) Option[T] {
     self.send(v)
   }
 
   // The send itself. Room first, from what the sender last saw of the
   // receiver's count, reading the count itself only when that says full.
   // Then the busy mark, the check for a close, the value, and the new index.
-  fn put(self: &mut, v: T, mayWait: bool, timeoutNs: u64) Option[T] {
+  fn put(self: &uni, v: T, mayWait: bool, timeoutNs: u64) Option[T] {
     if tail == room {
       if !self.findRoom(mayWait, timeoutNs) {
         return Some[T](v);
@@ -2011,7 +2011,7 @@ pub struct SoloSender[T: Sendable] is Sendable {
   // while it stays full, spin, then sleep until the receiver takes a value
   // or goes. Whether there is room now: false when there is none and this
   // may not wait longer, or the channel is closed.
-  fn findRoom(self: &mut, mayWait: bool, timeoutNs: u64) bool {
+  fn findRoom(self: &uni, mayWait: bool, timeoutNs: u64) bool {
     let c = chan;
     let takenp = &(*c).taken as *u64;
     var spins = 0u32;
@@ -2084,7 +2084,7 @@ pub struct Receiver[T: Sendable] is Sendable {
 
   // The next value, waiting while there is none; None once the channel is
   // closed (every sender gone, or 'close') and everything sent is taken
-  pub fn recv(self: &mut) Option[T] {
+  pub fn recv(self: &uni) Option[T] {
     if ring as usize != 0usize {
       if solo {
         return self.soloRecv(forever);
@@ -2106,7 +2106,7 @@ pub struct Receiver[T: Sendable] is Sendable {
 
   // The next value if one is there now, never waiting; None when there is
   // none, whether or not more may come ('isClosed' says which)
-  pub fn tryRecv(self: &mut) Option[T] {
+  pub fn tryRecv(self: &uni) Option[T] {
     if ring as usize != 0usize {
       if solo {
         if self.soloPoll() == pollReady {
@@ -2126,7 +2126,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   }
 
   // A bounded channel's recv and recvTimeout: timeoutNs is forever for recv
-  fn ringRecv(self: &mut, timeoutNs: u64) Option[T] {
+  fn ringRecv(self: &uni, timeoutNs: u64) Option[T] {
     let start = if timeoutNs == forever {0u64} else {nowNs()};
     while true {
       let found = self.ringPoll();
@@ -2152,7 +2152,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   // The next value, waiting at most d for one; None when none came in that
   // time, or the channel is closed and empty. The sleep is the futex's, so
   // it may run over by up to the system's timer tick.
-  pub fn recvTimeout(self: &mut, d: time.Duration) Option[T] {
+  pub fn recvTimeout(self: &uni, d: time.Duration) Option[T] {
     let ns = durationNs(d);
     if ring as usize != 0usize {
       if solo {
@@ -2184,7 +2184,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   // refuses. Bounded, SeqCst, and the senders asleep while it is full are
   // woken, to find it closed: ringPark's pairing. Single-sender, soloRefuse,
   // which also waits out a send already under way.
-  pub fn close(self: &mut) {
+  pub fn close(self: &uni) {
     if ring as usize == 0usize {
       mem.atomicOr[u64](&(*chan).tail as *u64, chanClosed, MemOrder.Relaxed);
     } else if solo {
@@ -2209,7 +2209,7 @@ pub struct Receiver[T: Sendable] is Sendable {
 
   // A single-sender channel's recv and recvTimeout: timeoutNs is forever
   // for recv
-  fn soloRecv(self: &mut, timeoutNs: u64) Option[T] {
+  fn soloRecv(self: &uni, timeoutNs: u64) Option[T] {
     let start = if timeoutNs == forever {0u64} else {nowNs()};
     while true {
       let found = self.soloPoll();
@@ -2238,7 +2238,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   // of it brings the values below it. Closed once it is empty and the
   // sender has gone, or this receiver closed it (its close waited out any
   // send under way, so 'tail' is final then).
-  fn soloPoll(self: &mut) u32 {
+  fn soloPoll(self: &uni) u32 {
     if head != limit {
       return pollReady;
     }
@@ -2259,7 +2259,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   // sleep flag (ringFreed, a SeqCst load), the light half of soloWaitRoom's
   // pairing: the compiler keeps the load after the store, and the sleeping
   // sender's flush does the rest.
-  fn soloTake(self: &mut) T {
+  fn soloTake(self: &uni) T {
     let v = mem.readRaw[T]((ring as *T) + usize.from(head & mask));
     head = head + 1u64;
     mem.atomicStore[u64](&(*chan).taken as *u64, head, MemOrder.Release);
@@ -2271,7 +2271,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   // finds, or until timeoutNs passes, spinning first. Set 'sleeping', flush,
   // then reread 'tail': the heavy half of the pairing with a send's store
   // of 'tail' and its load of 'sleeping' (chanWake).
-  fn soloPark(self: &mut, timeoutNs: u64) {
+  fn soloPark(self: &uni, timeoutNs: u64) {
     var n = 0u32;
     while n < spinLimit {
       if self.soloPoll() != pollEmpty {
@@ -2294,7 +2294,7 @@ pub struct Receiver[T: Sendable] is Sendable {
 
   // What is at the receiver's index, waiting out a send that has claimed
   // it and not yet written it
-  fn poll(self: &mut) u32 {
+  fn poll(self: &uni) u32 {
     let slot = slotAt[T](block, chanOffset(head));
     let statep = &(*slot).state as *u32;
     // Acquire: the sender's release store of the state brings its value
@@ -2316,7 +2316,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   }
 
   // A bounded channel's poll: the same three answers, from its cell's stamp
-  fn ringPoll(self: &mut) u32 {
+  fn ringPoll(self: &uni) u32 {
     let pos = chanPos(head);
     let stampp = &(*cellAt[T](ring, pos & mask)).stamp as *u64;
     // Acquire: the sender's release store of the stamp brings its value
@@ -2345,7 +2345,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   // since without it the load after could be answered before the store is
   // seen, and a sender go to sleep that nobody wakes. It is to the
   // receiver's own line, which senders seldom read.)
-  fn ringTake(self: &mut) T {
+  fn ringTake(self: &uni) T {
     let pos = chanPos(head);
     let v = mem.readRaw[T](&(*cellAt[T](ring, pos & mask)).value as *T);
     head = head + chanOne;
@@ -2355,7 +2355,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   }
 
   // Move the written value at the index out, and step past it
-  fn take(self: &mut) T {
+  fn take(self: &uni) T {
     let offset = chanOffset(head);
     let v = mem.readRaw[T](&(*slotAt[T](block, offset)).value as *T);
     self.advance(offset);
@@ -2367,7 +2367,7 @@ pub struct Receiver[T: Sendable] is Sendable {
   // marked its slot written, which is the last it does to the block, and a
   // sender holding it as the senders' block from before it was replaced
   // finds the index moved on and never touches it.
-  fn advance(self: &mut, offset: u64) {
+  fn advance(self: &uni, offset: u64) {
     if offset + 1u64 == blockCap {
       block = chanPassBlock[T](block);
     }
@@ -2376,7 +2376,7 @@ pub struct Receiver[T: Sendable] is Sendable {
 
   // Sleep until a send or a close may have changed what poll finds, or until
   // timeoutNs passes. Spin first, since a send often comes within it.
-  fn park(self: &mut, timeoutNs: u64) {
+  fn park(self: &uni, timeoutNs: u64) {
     var n = 0u32;
     if ring as usize != 0usize {
       while n < spinLimit {
@@ -2508,7 +2508,7 @@ pub struct OneshotSender[T: Sendable] is Sendable {
 
   // Send v: None once it is there for the receiver; Some(v), handed back,
   // when a value was sent already or the receiver has gone. Never waits.
-  pub fn send(self: &mut, v: T) Option[T] {
+  pub fn send(self: &uni, v: T) Option[T] {
     if sent || mem.atomicLoad[u32](&(*slot).gone as *u32, MemOrder.Acquire) != 0u32 {
       return Some[T](v);
     }
@@ -2546,18 +2546,18 @@ pub struct OneshotReceiver[T: Sendable] is Sendable {
 
   // The value, waiting while there is none; None when the sender went
   // without sending, or the value was taken already
-  pub fn recv(self: &mut) Option[T] {
+  pub fn recv(self: &uni) Option[T] {
     self.recvFor(forever)
   }
 
   // recv, waiting at most d (the futex's resolution: it may run over by a
   // tick); None, too, when nothing came in that time
-  pub fn recvTimeout(self: &mut, d: time.Duration) Option[T] {
+  pub fn recvTimeout(self: &uni, d: time.Duration) Option[T] {
     self.recvFor(durationNs(d))
   }
 
   // The value if it is there now, never waiting
-  pub fn tryRecv(self: &mut) Option[T] {
+  pub fn tryRecv(self: &uni) Option[T] {
     if mem.atomicLoad[u32](&(*slot).state as *u32, MemOrder.Acquire) == oneFull {
       return Some[T](self.take());
     }
@@ -2576,13 +2576,13 @@ pub struct OneshotReceiver[T: Sendable] is Sendable {
     s == oneClosed || s == oneTaken
   }
 
-  fn take(self: &mut) T {
+  fn take(self: &uni) T {
     let v = mem.readRaw[T](&(*slot).value as *T);
     mem.atomicStore[u32](&(*slot).state as *u32, oneTaken, MemOrder.Relaxed);
     v
   }
 
-  fn recvFor(self: &mut, timeoutNs: u64) Option[T] {
+  fn recvFor(self: &uni, timeoutNs: u64) Option[T] {
     let st = &(*slot).state as *u32;
     let start = if timeoutNs == forever {0u64} else {nowNs()};
     while true {
@@ -2631,7 +2631,7 @@ pub struct OneshotReceiver[T: Sendable] is Sendable {
 //   w, r = latestCell(1024usize);      // values of at most 1024 bytes
 //   w.put(bytes);                      // false, and nothing stored, if longer
 //   var out = Array[u8, 1024]() <- fill 0u8;
-//   match r.readNewer(seen, &mut out) { // newer than 'seen', copied into 'out'
+//   match r.readNewer(seen, &uni out) { // newer than 'seen', copied into 'out'
 //     case let Some(got) { seen = got.version; /* out[0 .. got.len] */ }
 //     case is None[CellRead] {}
 //   }
@@ -2734,7 +2734,7 @@ pub struct LatestWriter is Move, Sendable {
 
   // Store a new value, which readers can have from now on: false, and nothing
   // stored, when it is longer than the capacity. Never waits, never allocates.
-  pub fn put(self: &mut, data: &Array[u8]) bool {
+  pub fn put(self: &uni, data: &Array[u8]) bool {
     let n = data.len();
     if n > store.cap {
       return false;
@@ -2803,7 +2803,7 @@ pub struct LatestReader is Sendable {
   // None when nothing is newer; when 'out' is shorter than the value; or when
   // the writer put twice during each of three tries at the copy (call again).
   // 'out' holds scratch after a None, and its first 'len' bytes after a Some.
-  pub fn readNewer(self: &, seen: u64, out: &mut Array[u8]) Option[CellRead] {
+  pub fn readNewer(self: &, seen: u64, out: &uni Array[u8]) Option[CellRead] {
     var tries = 0u32;
     var res = None[CellRead];
     while tries < 3u32 {

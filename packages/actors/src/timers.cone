@@ -141,7 +141,7 @@ struct TimerCell {
   flags: u32;
   reply: Reply;               // the await's, while Armed
   group: Option[CancelGroup]; // the IoLimits' group, from Ready until freed
-  answer: &fn(rp: &mut Reply, outcome: u32);
+  answer: &fn(rp: &uni Reply, outcome: u32);
   hword: Atomic[u64];         // a held cell's word (THE HELD TIMER)
   want: Atomic[i64];          // a held cell's deadline, noDue for none: written by its holder only
   hentry: Atomic[u64];        // a held cell's live wheel entry (a TimerId's word), written by whoever holds hBusy
@@ -197,7 +197,7 @@ let timersStopped: Atomic[u32];
 // This worker's store, or 0
 var @threadlocal myTimers: usize = 0usize;
 
-fn noAnswer(rp: &mut Reply, outcome: u32) {}
+fn noAnswer(rp: &uni Reply, outcome: u32) {}
 
 // The table for n workers, at startWorkers
 fn timerTableMake(n: u32) {
@@ -438,7 +438,7 @@ struct CellWake is Sendable {
     var r = cellReply(c);
     let f = (*c).answer;
     if o == timerTimedOut {cellLapse(c);}
-    f(&mut r, o);
+    f(&uni r, o);
     cellRetire(c);
     true
   }
@@ -512,7 +512,7 @@ fn wakeNamed(s: *Sched, w: *Worker) {
 // one worker always holds the poller's role when it parks, and keeps its own
 // time in the port
 pub fn timerAwaitable[R](when: i64, relative: bool, group: &Option[CancelGroup], limit: time.Instant,
-    answer: &fn(rp: &mut Reply, outcome: u32)) Option[Awaitable[R]] {
+    answer: &fn(rp: &uni Reply, outcome: u32)) Option[Awaitable[R]] {
   let w = me as *Worker;
   if w as usize == 0usize || timersStopped.load() != 0u32 {
     return None;
@@ -598,13 +598,13 @@ fn timerStart(ctx: *u8, rp: Reply) {
   if cellCancelled(c) {
     let o = cancelOutcome(&(*c).group);
     cellFree(ts, c);
-    f(&mut r, o);
+    f(&uni r, o);
     return;
   }
   if due <= now {
     if lapses {cellLapse(c);}
     cellFree(ts, c);
-    f(&mut r, if lapses {timerTimedOut} else {timerDone});
+    f(&uni r, if lapses {timerTimedOut} else {timerDone});
     return;
   }
   (*c).flags = if lapses {(*c).flags | cellLapses} else {(*c).flags & ~cellLapses};
@@ -655,7 +655,7 @@ fn cellCancelHere(ts: *TimerStore, c: *TimerCell) {
   var r = cellReply(c);
   let f = (*c).answer;
   cellFree(ts, c);
-  f(&mut r, o);
+  f(&uni r, o);
 }
 
 // Whether the owner's step has anything to do (workerMain asks between turns)
@@ -747,7 +747,7 @@ fn timersFire(ts: *TimerStore, now: time.Instant) bool {
     let f = (*c).answer;
     if o == timerTimedOut {cellLapse(c);}
     cellRecycle(ts, c);
-    f(&mut r, o);
+    f(&uni r, o);
     any = true;
   }
   (*ts).expiries.clear();
@@ -822,7 +822,7 @@ fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &mut DeputyScratch, park
     var r = cellReply(c);
     let f = (*c).answer;
     if o == timerTimedOut {cellLapse(c);}
-    f(&mut r, o);
+    f(&uni r, o);
     cellRetire(c);
   }
   // The held entries, by the same per-entry step as the owner's (THE HELD TIMER)
@@ -1133,12 +1133,12 @@ fn idWord(id: TimerId) u64 {
     die("actors: a TimerId is not one word");
   }
   var x = id;
-  mem.readRaw[u64](&mut x as *u64)
+  mem.readRaw[u64](&uni x as *u64)
 }
 
 fn idOfWord(w: u64) TimerId {
   var x = w;
-  mem.readRaw[TimerId](&mut x as *TimerId)
+  mem.readRaw[TimerId](&uni x as *TimerId)
 }
 
 // This worker's index for comparing with a filer, or none
@@ -1434,7 +1434,7 @@ fn heldStop(xs: *TimerStore, c: *TimerCell) {
         (*(*c).store).waiters.sub(1u64);
         heldDisown(c);
         var r = cellReply(c);
-        answerNowIn[bool](&mut r, false);
+        answerNowIn[bool](&uni r, false);
       }
       return;
     }
@@ -1466,7 +1466,7 @@ fn heldEnd(c: *TimerCell, sw: u64, life: u64, byGroup: bool) bool {
         // while hTaking still keeps the cell
         heldDisown(c);
         var r = heldTaken(c);
-        answerNowIn[bool](&mut r, false);
+        answerNowIn[bool](&uni r, false);
       }
       return true;
     }
@@ -1659,7 +1659,7 @@ fn heldPublish(c: *TimerCell) {
   mem.atomicStore[u64](ccause(cl.slot), cause, MemOrder.Relaxed);
   let p = payloadOf(cl.slot);
   var rf = &timerArrive;
-  *(p as **u8) = mem.readRaw[*u8](&mut rf as *(*u8));
+  *(p as **u8) = mem.readRaw[*u8](&uni rf as *(*u8));
   *((p + 8usize) as *u64) = 0u64;
   *((p + replyHead) as *usize) = c as usize;
   let waited = publish(cl, kindReply);
@@ -1741,7 +1741,7 @@ struct HeldRun {
 fn heldSpend(c: *TimerCell) HeldRun {
   var r = cellReply(c);
   let hr = HeldRun(r.at, r.id, (r.meta & replyHasId) != 0u64);
-  spend(&mut r);
+  spend(&uni r);
   hr
 }
 
@@ -1753,12 +1753,12 @@ fn heldResume(st: *u8, c: *TimerCell, v: bool) {
     // A future's (orCancelledOp): answered the ordinary way, and whoever waits on the future resumes. The count of
     // the actor went with the arrive slot, as a Reply's does
     var r = cellReply(c);
-    answerNowIn[bool](&mut r, v);
+    answerNowIn[bool](&uni r, v);
     return;
   }
   let hr = heldSpend(c);
   var val = v;
-  let data = &mut val as *bool as *u8;
+  let data = &uni val as *bool as *u8;
   if (hr.id & groupBit) == 0u64 {
     // THE LATE-ANSWER GUARD (actors.cone): this reaches the second half without resumeSlotIn, so it asks the
     // same question; the answer, a bool, is dropped with nothing to give back
@@ -1786,10 +1786,10 @@ fn heldResume(st: *u8, c: *TimerCell, v: bool) {
 fn heldCall(run: *u8, st: *u8, hasId: bool, id: u64, data: *u8) {
   var f = run;
   if hasId {
-    let fp = mem.readRaw[&fn(s: *u8, id: u64, data: *u8)](&mut f as *(&fn(s: *u8, id: u64, data: *u8)));
+    let fp = mem.readRaw[&fn(s: *u8, id: u64, data: *u8)](&uni f as *(&fn(s: *u8, id: u64, data: *u8)));
     fp(st, plainId(id), data);
   } else {
-    let fp = mem.readRaw[&fn(s: *u8, data: *u8)](&mut f as *(&fn(s: *u8, data: *u8)));
+    let fp = mem.readRaw[&fn(s: *u8, data: *u8)](&uni f as *(&fn(s: *u8, data: *u8)));
     fp(st, data);
   }
 }
@@ -1849,7 +1849,7 @@ fn heldReplace(c: *TimerCell, r: Reply) {
   }
   mem.writeRaw[Reply](&(*c).own as *Reply, own);
   mem.writeRaw[Reply](&(*c).reply as *Reply, r);
-  answerNowIn[bool](&mut old, false);
+  answerNowIn[bool](&uni old, false);
 }
 
 // next()'s start, at the seam (on the actor's worker): ended, false at once;
@@ -1890,7 +1890,7 @@ fn heldStart(ctx: *u8, rp: Reply) {
       heldLeftBehind(c);
       heldDisown(c);
       var old = cellReply(c);
-      answerNowIn[bool](&mut old, false);
+      answerNowIn[bool](&uni old, false);
       // and r goes on as a first next() does
       w0 = (*c).hword.load();
     } else {
@@ -1898,7 +1898,7 @@ fn heldStart(ctx: *u8, rp: Reply) {
     }
   }
   if (w0 & hEnded) != 0u64 {
-    answerNowIn[bool](&mut r, false);
+    answerNowIn[bool](&uni r, false);
     return;
   }
   let want = (*c).want.load();
@@ -1933,7 +1933,7 @@ fn heldStart(ctx: *u8, rp: Reply) {
       (*(*c).store).waiters.sub(1u64);
       heldDisown(c);
       var back = cellReply(c);
-      answerNowIn[bool](&mut back, false);
+      answerNowIn[bool](&uni back, false);
       return;
     }
     let seen, ok = (*c).hword.compareSwap(w, w | hWaiter);
@@ -1985,7 +1985,7 @@ fn heldFinal(c: *TimerCell) {
     (*(*c).store).waiters.sub(1u64);
     heldDisown(c);
     var r = cellReply(c);
-    answerNowIn[bool](&mut r, false);
+    answerNowIn[bool](&uni r, false);
   }
   if !flying && !taking {
     heldRelease(c);
@@ -2018,7 +2018,7 @@ pub struct Timer is Move {
 
   // The one deadline, replacing any: later, a store; earlier, a move of its
   // wheel entry. One already past fires at this worker's next step
-  pub fn set(self: &mut, at: time.Instant) {
+  pub fn set(self: &uni, at: time.Instant) {
     let xs = timersHere();
     if self.cell as usize == 0usize {
       self.pend = at.nanos();
@@ -2033,7 +2033,7 @@ pub struct Timer is Move {
   }
 
   // No deadline. A parked next() stays parked
-  pub fn clear(self: &mut) {
+  pub fn clear(self: &uni) {
     self.pend = noDue;
     if self.cell as usize == 0usize {
       return;
@@ -2042,7 +2042,7 @@ pub struct Timer is Move {
   }
 
   // Ended: a parked next() answers false, and so does every later one
-  pub fn stop(self: &mut) {
+  pub fn stop(self: &uni) {
     self.stopped = true;
     self.pend = noDue;
     if self.cell as usize == 0usize {
@@ -2064,7 +2064,7 @@ pub struct Timer is Move {
   // next() stays parked until it is answered (its deadline, stop(), the Timer
   // dropped), and one awaited before then takes its place, waiting for the
   // same tick
-  pub fn next(self: &mut) Awaitable[bool] {
+  pub fn next(self: &uni) Awaitable[bool] {
     if self.cell as usize == 0usize {
       let xs = timersHere();
       if xs as usize == 0usize {

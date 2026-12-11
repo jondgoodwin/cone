@@ -14,7 +14,7 @@
 //   }   // 'a' dies here: leaf's death, then root's, then the blocks
 //
 // Allocation is a method call on the arena, 'a.alloc(value)', which moves the
-// value into the arena and returns a '&mut' to it there. A reference into an
+// value into the arena and returns a '&uni' to it there. A reference into an
 // arena costs nothing to copy and nothing to drop: no count, no move. The same
 // is written 'new a[Node](0, null)', the arena value in the head and the type in
 // brackets (a 'mut' before it may be written), which the compiler reads as that
@@ -25,7 +25,7 @@
 // it ends), and each reference to one is a borrow with that local's lifetime,
 // so it may be passed down to any function called while the scratch lives, or
 // stored in another value of the same scratch, and needs no count, no key and
-// no lock. A function called with the scratch ('&mut Arena') can allocate into
+// no lock. A function called with the scratch ('&uni Arena') can allocate into
 // it for its caller. The compiler checks these references as it checks any
 // borrow: returning one, or a value holding one, from the function holding
 // the scratch, or keeping one past the scratch in a variable and using it, is
@@ -35,8 +35,8 @@
 //
 //   fn mostFrequent(text &Array[u8]) Answer {
 //     mut s = Arena();                 // the scratch
-//     imm seen = s.alloc(List[&mut Tally]());
-//     ...count(&mut s, seen, word)...        // lent to the functions that work
+//     imm seen = s.alloc(List[&uni Tally]());
+//     ...count(&uni s, seen, word)...        // lent to the functions that work
 //     Answer(best.word.clone(), seen.len());  // only values of its own leave
 //   }   // every value in 's' dies here, then its blocks are freed
 //
@@ -44,7 +44,7 @@
 // provisional name), its promise that it never moves what it lent. So any
 // number of allocations may be live at once, and the arena may be allocated
 // from, read and borrowed while they are; a value allocated in it may even
-// hold a '&mut' of it. What an allocation held in a local keeps is the
+// hold a '&uni' of it. What an allocation held in a local keeps is the
 // arena's life: while one is still used, 'consume(a)', '{ imm b = a; }',
 // 'a <-> other' and 'a = Arena()' are refused
 // (test/cases/region/region_flow_arena_freeze.cone).
@@ -86,8 +86,8 @@
 //   fn sum(c &Chain['=a]) i32 { ... c.ar[key].val ... c.ar[key].next ... }
 //
 // 'ar[key]' reads (a '&T' of the value, '[]'), and in set position --
-// 'ar[key] = v', 'ar[key].f = v', 'ar[key].f += 1', a method taking 'self: &mut'
-// -- writes, through '&[]', the value's '&mut'. A key is copied freely, and a
+// 'ar[key] = v', 'ar[key].f = v', 'ar[key].f += 1', a method taking 'self: &uni'
+// -- writes, through '&[]', the value's '&uni'. A key is copied freely, and a
 // value it names may hold keys, of its own arena or another. What a key names
 // lives as long as its arena, past every scope, so it holds no borrow: a key
 // to a value that does is refused (ErrorKeyBorrow). examples/chain.cone
@@ -236,7 +236,7 @@ struct ArenaCore is GcTraceElements {
 
   // Room for a value of 'size' bytes aligned to 'align' that needs no
   // finalizing: its address. The caller writes the value there.
-  fn place(self: &mut, size: usize, align: usize) *u8 inline {
+  fn place(self: &uni, size: usize, align: usize) *u8 inline {
     self.bump(0usize, align, size) as *u8
   }
 
@@ -246,7 +246,7 @@ struct ArenaCore is GcTraceElements {
   // place first. Whatever that construction allocates in the arena lies after
   // the value in memory and goes onto the list before it, so it is finalized
   // after the value, as a value it was built from is.
-  fn reserveFinal(self: &mut, size: usize, align: usize) *u8 inline {
+  fn reserveFinal(self: &uni, size: usize, align: usize) *u8 inline {
     let hdr = mem.sizeof[FinalNode]();
     var al = align;
     if al < mem.alignof[FinalNode]() { al = mem.alignof[FinalNode](); }
@@ -256,7 +256,7 @@ struct ArenaCore is GcTraceElements {
   // The value at 'at', which reserveFinal made room for and which is built
   // now, is put on the list of values the arena finalizes, first: its death is
   // 'run', called with its address when the arena dies.
-  fn linkFinal(self: &mut, at: *u8, run: &fn(p: *u8)) {
+  fn linkFinal(self: &uni, at: *u8, run: &fn(p: *u8)) {
     let node = (at as usize - mem.sizeof[FinalNode]()) as *FinalNode;
     mem.writeRaw(node, FinalNode(finals, run));
     finals = node;
@@ -264,7 +264,7 @@ struct ArenaCore is GcTraceElements {
   }
 
   // The values it holds that need tracing, for a collector (see Arena.gcTraceElements)
-  pub fn gcTraceElements(self: &mut) ArenaGcTraceItems { ArenaGcTraceItems(traced) }
+  pub fn gcTraceElements(self: &uni) ArenaGcTraceItems { ArenaGcTraceItems(traced) }
 
   // A new arena state: no block yet, the three region functions set
   fn make() *MemRegion {
@@ -277,7 +277,7 @@ struct ArenaCore is GcTraceElements {
 
   // The value at 'p', whose type's record is 'rec', needs tracing: its node is
   // allocated here, and put first on the list
-  fn noteTraced(self: &mut, p: *u8, rec: *TypeRecord) {
+  fn noteTraced(self: &uni, p: *u8, rec: *TypeRecord) {
     let node = self.place(mem.sizeof[GcTraceNode](), mem.alignof[GcTraceNode]()) as *GcTraceNode;
     mem.writeRaw(node, GcTraceNode(traced, p, rec));
     traced = node;
@@ -293,7 +293,7 @@ struct ArenaCore is GcTraceElements {
   // This is the fast path, inline in each allocation: round up, compare with
   // 'limit', store 'top'. With no block yet 'top' is 1 and 'limit' 0, so nothing
   // fits, a zero-sized value included, and the first allocation goes to bumpSlow.
-  fn bump(self: &mut, hdr: usize, align: usize, size: usize) usize inline {
+  fn bump(self: &uni, hdr: usize, align: usize, size: usize) usize inline {
     let at = roundUp(top + hdr, align);
     let end = at + size;
     // 'end >= at' is false when the sum wrapped round a usize, which 'end <= limit' alone would let by
@@ -308,7 +308,7 @@ struct ArenaCore is GcTraceElements {
 
   // The same when the current block has no room (or there is none): a new
   // block, and the value at its start
-  fn bumpSlow(self: &mut, hdr: usize, align: usize, size: usize) usize {
+  fn bumpSlow(self: &uni, hdr: usize, align: usize, size: usize) usize {
     self.grow(needBytes(hdr, size, align));
     let at = roundUp(top + hdr, align);
     top = at + size;
@@ -317,7 +317,7 @@ struct ArenaCore is GcTraceElements {
 
   // A new block with room for at least 'need' bytes, made the one allocation
   // bumps through. What was left of the one before is not used again.
-  fn grow(self: &mut, need: usize) {
+  fn grow(self: &uni, need: usize) {
     let room = blockRoom(need);
     let blk = newBlock(blocks, room);
     blocks = blk;
@@ -334,7 +334,7 @@ struct ArenaCore is GcTraceElements {
   // twice the request, so a block that keeps growing finds the room for its next
   // doubling where it is, and is copied once for every block it fills, not at
   // every growth.
-  fn resize(self: &mut, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
+  fn resize(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
     if block as usize == 0usize { return self.place(newBytes, align); }
     let at = block as usize;
     // 'at <= top <= limit' when the first holds, so 'limit - at' does not wrap
@@ -357,7 +357,7 @@ struct ArenaCore is GcTraceElements {
   // taken off the list before its value's thunk runs, so a value allocated by
   // a 'final' during teardown is finalized too, and none twice; then every
   // block freed. The blocks all stay until the last finalizer has run.
-  fn teardown(self: &mut) {
+  fn teardown(self: &uni) {
     while finals as usize != 0usize {
       let node = finals;
       let hdr = node as &FinalNode;
@@ -376,8 +376,8 @@ struct ArenaCore is GcTraceElements {
 
 // The arena's region, as MemRegion's functions: each is handed the region,
 // which is the ArenaCore it begins
-fn coreOf(r: *MemRegion) &mut ArenaCore {
-  (r as *ArenaCore) as &mut ArenaCore
+fn coreOf(r: *MemRegion) &uni ArenaCore {
+  (r as *ArenaCore) as &uni ArenaCore
 }
 
 fn regionAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
@@ -427,7 +427,7 @@ pub struct Arena is Default, NoLoanMut, GcTraceElements {
   // the construction waits for that statement. compiler/c/doc/phases/generation.md,
   // "A construction built where an inline function puts it".) The value is put on
   // the finalizer list after it is built, so the list's order is what it was.
-  pub fn alloc[T](self: &mut, value: T) &mut T inline {
+  pub fn alloc[T](self: &uni, value: T) &uni T inline {
     let core = coreOf(region);
     let at = if mem.needsFinal[T]() {
       core.reserveFinal(mem.sizeof[T](), mem.alignof[T]())
@@ -443,13 +443,13 @@ pub struct Arena is Default, NoLoanMut, GcTraceElements {
     if mem.holdsTraced[T]() {
       core.noteTraced(at, mem.typeRecord[T]());
     }
-    at as &mut T
+    at as &uni T
   }
 
   // How a collector reaches what the arena holds, whatever the types: the values
   // whose type holds a traced reference, each as an Erased value, which is traced
   // by its type's own trace. An arena holding none gives none.
-  pub fn gcTraceElements(self: &mut) ArenaGcTraceItems { coreOf(region).gcTraceElements() }
+  pub fn gcTraceElements(self: &uni) ArenaGcTraceItems { coreOf(region).gcTraceElements() }
 
   // How many values have been given a finalizer header, and how many blocks
   // it holds: for tests and for tuning, not for correctness
@@ -494,8 +494,8 @@ pub struct DynArena['=a] is NoLoanMut {
   // checker does not see the store of 'value' into it. The promise: a value
   // holding a borrow never reaches here, because every route into 'alloc' meets
   // the key rule (ErrorKeyBorrow, lifetime_inv_key_holds_borrow) at the call.
-  pub fn alloc[T](self: &mut, value: T) &'=a mut T inline {
-    let inner = (&mut ar as *Arena) as &mut Arena;
+  pub fn alloc[T](self: &uni, value: T) &'=a mut T inline {
+    let inner = (&uni ar as *Arena) as &uni Arena;
     (inner.alloc(value) as *T) as &'=a mut T
   }
 
@@ -504,10 +504,10 @@ pub struct DynArena['=a] is NoLoanMut {
     (key as *T) as &T
   }
 
-  // 'ar[key] = v', '&mut ar[key]', and a method taking 'self: &mut' through it:
+  // 'ar[key] = v', '&uni ar[key]', and a method taking 'self: &uni' through it:
   // the value a key of this arena names, to change
-  pub fn `&[]`[T](self: &mut, key: &'=a T) &mut T {
-    (key as *T) as &mut T
+  pub fn `&[]`[T](self: &uni, key: &'=a T) &uni T {
+    (key as *T) as &uni T
   }
 
   // How many values have been given a finalizer header, and how many blocks

@@ -24,7 +24,7 @@
 //     w.cancel(id);                           // true: it will never fire
 //     mut out = List[Expiry]();
 //     // the loop: wait until w.nextExpiry(), then
-//     w.expired(clock.now(), &mut out);       // what fired, each once, in order
+//     w.expired(clock.now(), &uni out);       // what fired, each once, in order
 //   }
 //
 //   Wheel.make(now)            an empty wheel, its time starting at now
@@ -415,7 +415,7 @@ pub struct Wheel is Sendable {
 
   // A lane's slop: a timer in it may fire this much late, so that timers
   // close together fire in one wake. Whole ticks; less than two is none
-  pub fn setSlop(self: &mut, lane: u32, d: Duration) {
+  pub fn setSlop(self: &uni, lane: u32, d: Duration) {
     assert(lane < lanes, "a lane is below timewheel.lanes");
     let t = d.nanos() / tickNanos;
     slop[usize.from(lane)] = if t < 0i64 {0u64} else {u64.from(t)};
@@ -446,7 +446,7 @@ pub struct Wheel is Sendable {
     let g = slop[usize.from(lane)];
     if g > 1u64 { fire = ((fire + g - 1u64) / g) * g; }
     let i = self.alloc(ns, token);
-    ((ents + usize.from(i)) as &mut Entry).fire = fire;
+    ((ents + usize.from(i)) as &uni Entry).fire = fire;
     self.place(i);
     armed = armed + 1u64;
     self.idOf(i)
@@ -467,7 +467,7 @@ pub struct Wheel is Sendable {
   pub fn cancel(self: &mut, id: TimerId) bool {
     if !self.isPending(id) { return false; }
     let i = id.index;
-    let p = (ents + usize.from(i)) as &mut Entry;
+    let p = (ents + usize.from(i)) as &uni Entry;
     if p.state == stWheel { self.unlink(i); } else { self.heapRemove(p.pos); }
     self.release(i);
     cancelled = cancelled + 1u64;
@@ -590,7 +590,7 @@ pub struct Wheel is Sendable {
       high = high + 1u32;
       mem.writeRaw(ents + usize.from(i), Entry(0i64, 0u64, 0u64, 0u64, noEntry, noEntry, epoch, stFree, 0u32));
     }
-    let p = (ents + usize.from(i)) as &mut Entry;
+    let p = (ents + usize.from(i)) as &uni Entry;
     p.at = at;
     p.token = token;
     p.seq = seq;
@@ -604,7 +604,7 @@ pub struct Wheel is Sendable {
   // An entry back on the free list, its generation moved on so that no id
   // of the timer it held names it again
   fn release(self: &mut, i: u32) {
-    let p = (ents + usize.from(i)) as &mut Entry;
+    let p = (ents + usize.from(i)) as &uni Entry;
     p.gen = if p.gen == 4294967295u32 {1u32} else {p.gen + 1u32};
     if p.gen > maxGen { maxGen = p.gen; }
     p.state = stFree;
@@ -646,7 +646,7 @@ pub struct Wheel is Sendable {
 
   // Put entry i, whose fire tick is after elapsed, in its slot
   fn place(self: &mut, i: u32) {
-    let p = (ents + usize.from(i)) as &mut Entry;
+    let p = (ents + usize.from(i)) as &uni Entry;
     let lvl = levelFor(elapsed, p.fire);
     let slot = (p.fire >> (slotBits * lvl)) & slotMask;
     let k = usize.from(lvl * 64u64 + slot);
@@ -655,7 +655,7 @@ pub struct Wheel is Sendable {
     p.pos = u32.from(k);
     p.prev = noEntry;
     p.next = h;
-    if h != noEntry { ((ents + usize.from(h)) as &mut Entry).prev = i; }
+    if h != noEntry { ((ents + usize.from(h)) as &uni Entry).prev = i; }
     heads[k] = i;
     occ[usize.from(lvl)] = occ[usize.from(lvl)] | (1u64 << slot);
   }
@@ -665,7 +665,7 @@ pub struct Wheel is Sendable {
     let p = (ents + usize.from(i)) as &Entry;
     let k = usize.from(p.pos);
     if p.prev != noEntry {
-      ((ents + usize.from(p.prev)) as &mut Entry).next = p.next;
+      ((ents + usize.from(p.prev)) as &uni Entry).next = p.next;
     }
     else {
       heads[k] = p.next;
@@ -675,7 +675,7 @@ pub struct Wheel is Sendable {
       }
     }
     if p.next != noEntry {
-      ((ents + usize.from(p.next)) as &mut Entry).prev = p.prev;
+      ((ents + usize.from(p.next)) as &uni Entry).prev = p.prev;
     }
   }
 
@@ -763,7 +763,7 @@ pub struct Wheel is Sendable {
 
   fn heapSet(self: &mut, pos: u32, i: u32) {
     *(heap + usize.from(pos)) = i;
-    let p = (ents + usize.from(i)) as &mut Entry;
+    let p = (ents + usize.from(i)) as &uni Entry;
     p.pos = pos;
   }
 
@@ -775,7 +775,7 @@ pub struct Wheel is Sendable {
       heap = fresh as *u32;
       heapCap = want;
     }
-    ((ents + usize.from(i)) as &mut Entry).state = stPrecise;
+    ((ents + usize.from(i)) as &uni Entry).state = stPrecise;
     heapLen = heapLen + 1u32;
     self.heapSet(heapLen - 1u32, i);
     self.siftUp(heapLen - 1u32);

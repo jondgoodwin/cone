@@ -81,13 +81,13 @@ pub enum StreamSplitStep {
 // is fed and pulled until it asks for more
 pub trait StreamSplitter[H] {
   // Takes more input, split anywhere. The slice is the caller's again on return
-  pub fn feed(self: &mut, input: &Array[u8]);
+  pub fn feed(self: &uni, input: &Array[u8]);
 
   // Says that no more input will come
-  pub fn finish(self: &mut);
+  pub fn finish(self: &uni);
 
   // Appends data of the open part to 'out', into its spare room and no further, or says what is next
-  pub fn pull(self: &mut, out: &mut IoBuf) StreamSplitStep;
+  pub fn pull(self: &uni, out: &uni IoBuf) StreamSplitStep;
 
   // A copy of the head of the part that began, asked after Begin
   pub fn head(self: &) H;
@@ -175,7 +175,7 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
   }
 
   // The one answer, once
-  fn tell(self: &mut, r: Result[u64, AnyError]) {
+  fn tell(self: &uni, r: Result[u64, AnyError]) {
     if told { return; }
     told = true;
     var w = None[actors.ReplyOf[Result[u64, AnyError]]];
@@ -214,8 +214,8 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
   }
 
   // Frees part 'k's buffer and makes it a discarded one
-  fn discard(self: &mut, k: usize, silent: bool) {
-    let sl = &mut slots[k];
+  fn discard(self: &uni, k: usize, silent: bool) {
+    let sl = &uni slots[k];
     if sl.state == 0u8 || sl.state == 1u8 || sl.state == 2u8 {
       while sl.pieces.popFront() is Some {}
       sl.pool.release(sl.held);
@@ -228,11 +228,11 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
   }
 
   // The stream failed with 'e'
-  fn fail(self: &mut, e: AnyError) {
+  fn fail(self: &uni, e: AnyError) {
     over = true;
     bad = Some[AnyError](textCopy(&e));
     if slots.len() > 0usize {
-      let sl = &mut slots[slots.len() - 1usize];
+      let sl = &uni slots[slots.len() - 1usize];
       if sl.state == 0u8 { sl.state = 2u8; }
     }
     self.tell(Err[u64, AnyError](e));
@@ -247,8 +247,8 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
   }
 
   // Part 'id's buffered state: what a walker of it is to be given now, or None to read on
-  fn serve(self: &mut, id: usize) Option[Got[H]] {
-    let sl = &mut slots[id];
+  fn serve(self: &uni, id: usize) Option[Got[H]] {
+    let sl = &uni slots[id];
     var g = noGot[H]();
     if sl.state == 3u8 {
       if !sl.said {
@@ -281,10 +281,10 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
   }
 
   // The newest part is not being read: what is read of it is kept, or the part is discarded
-  fn keep(self: &mut, b: &IoBuf) {
+  fn keep(self: &uni, b: &IoBuf) {
     let k = slots.len() - 1usize;
     let n = b.len();
-    let sl = &mut slots[k];
+    let sl = &uni slots[k];
     if sl.state != 0u8 { return; }
     if sl.bytes + n > cap || total + n > substreamTotalCap {
       self.discard(k, false);
@@ -365,7 +365,7 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
             }
           }
         }
-        let st = s.pull(&mut buf);
+        let st = s.pull(&uni buf);
         if st == StreamSplitStep.Begin {
           slots.push(PartBuf(pool.clone(), Deque[IoBuf](), 0usize, 0usize, 0u8, false));
           out.head = Some[H](s.head());

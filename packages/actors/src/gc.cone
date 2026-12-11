@@ -193,7 +193,7 @@ pub struct ActorGc is RegionRef, Traced, ActorLocal {
     if sp == null {
       panic("ActorGc: a value is made in an actor's region by 'new self[T](...)', never by 'ActorGc[...]()' on its own");
     }
-    (sp as &mut ActorRegion).allocate(size, ty)
+    (sp as &uni ActorRegion).allocate(size, ty)
   }
 
   // A reference was found, by the state, a parked record or an object being
@@ -302,7 +302,7 @@ pub struct ActorRegion {
 
   // A value made in the actor's region: 'new self[T](v)'. The next ActorGc
   // value made on this thread is in this region
-  pub fn alloc[T](self: &mut, v: T) ActorGc[mut, T] {
+  pub fn alloc[T](self: &uni, v: T) ActorGc[mut, T] {
     target = self as *ActorRegion;
     ActorGc[mut, T](v)
   }
@@ -311,7 +311,7 @@ pub struct ActorRegion {
   // read-only ('imm'), so a 'parallel each' written in a behaviour may read it
   // in its passes (it is Shareable, as a 'mut' one is not). This is what
   // 'new self[imm, T](v)' calls, as 'new self[T](v)' calls 'alloc'
-  pub fn allocImm[T](self: &mut, v: T) ActorGc[imm, T] {
+  pub fn allocImm[T](self: &uni, v: T) ActorGc[imm, T] {
     target = self as *ActorRegion;
     ActorGc[imm, T](v)
   }
@@ -327,7 +327,7 @@ pub struct ActorRegion {
   // A block of 'bytes' bytes for a collection made in the region. Not in the
   // chunks, and never moved (A COLLECTION'S BLOCK, above): the raw blocks layer's, counted
   // against the bytes allocated since the last collection
-  fn blockNew(self: &mut, bytes: usize, align: usize) *u8 {
+  fn blockNew(self: &uni, bytes: usize, align: usize) *u8 {
     if align > 16usize {
       panic("ActorGc: a collection's block aligned past 16 bytes is not supported");
     }
@@ -348,7 +348,7 @@ pub struct ActorRegion {
 
   // The block, 'old' bytes long, made 'new': in place or not. A
   // growth is counted as allocated, as much as it grew
-  fn blockGrow(self: &mut, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
+  fn blockGrow(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
     if block == null {
       return self.blockNew(newBytes, align);
     }
@@ -372,7 +372,7 @@ pub struct ActorRegion {
   }
 
   // The block given back: by the collection's own 'final'
-  fn blockGive(self: &mut, block: *u8, bytes: usize) {
+  fn blockGive(self: &uni, block: *u8, bytes: usize) {
     if block == null {
       return;
     }
@@ -441,7 +441,7 @@ pub struct ActorRegion {
     if self.last == null {
       self.first = c;
     } else {
-      (self.last as &mut Chunk).next = c;
+      (self.last as &uni Chunk).next = c;
     }
     self.last = c;
     self.nchunks = self.nchunks + 1usize;
@@ -472,7 +472,7 @@ pub struct ActorRegion {
     if bestPrev == null {
       self.spare = next;
     } else {
-      (bestPrev as &mut Chunk).next = next;
+      (bestPrev as &uni Chunk).next = next;
     }
     self.nspare = self.nspare - (best as &Chunk).bytes;
     best
@@ -485,7 +485,7 @@ pub struct ActorRegion {
     var c = oldChunks;
     while c != null {
       let next = (c as &Chunk).next;
-      (c as &mut Chunk).next = self.spare;
+      (c as &uni Chunk).next = self.spare;
       self.spare = c;
       self.nspare = self.nspare + (c as &Chunk).bytes;
       c = next;
@@ -503,7 +503,7 @@ pub struct ActorRegion {
         if tail == null {
           self.spare = next;
         } else {
-          (tail as &mut Chunk).next = next;
+          (tail as &uni Chunk).next = next;
         }
         RawBlocks.release(c as *u8);
       }
@@ -514,7 +514,7 @@ pub struct ActorRegion {
 
   // A new object: 'size' is the compiler's, the header and the value. Null if
   // memory is out, or the value wants an alignment past 16
-  fn allocate(self: &mut, size: usize, ty: *TypeRecord) *u8 {
+  fn allocate(self: &uni, size: usize, ty: *TypeRecord) *u8 {
     let rec = ty as &TypeRecord;
     if rec.align > 16usize {
       return null;
@@ -552,7 +552,7 @@ pub struct ActorRegion {
   }
 
   // The object with a final at 'header', put last on the final list
-  fn pushFinal(self: &mut, header: usize) {
+  fn pushFinal(self: &uni, header: usize) {
     if self.nfinals == self.capfinals {
       var cap = 16usize;
       if self.capfinals != 0usize {
@@ -784,7 +784,7 @@ pub struct ActorRegion {
     // while this ring is live, so a collection reached from inside one on this
     // worker must leave the outer collection's ring as it found it
     let prevRing = curGcRing;
-    curGcRing = &mut ring[0usize] as *usize;
+    curGcRing = &uni ring[0usize] as *usize;
     let oldChunks = self.first;
     self.first = null;
     self.last = null;
@@ -815,7 +815,7 @@ pub struct ActorRegion {
         if prev == 0usize {
           self.large = next;
         } else {
-          (prev as &mut ActorGc).link = next;
+          (prev as &uni ActorGc).link = next;
         }
         RawBlocks.release(at as *u8);
         self.nfreed = self.nfreed + 1usize;
@@ -882,8 +882,8 @@ pub struct ActorRegion {
 // The region functions a collection made in the region calls, each handed the
 // MemRegion it holds, which is the 'vt' field of the actor's ActorRegion: one
 // pointer past its start
-fn blockRegion(r: *MemRegion) &mut ActorRegion {
-  ((r as usize - mem.sizeof[usize]()) as *ActorRegion) as &mut ActorRegion
+fn blockRegion(r: *MemRegion) &uni ActorRegion {
+  ((r as usize - mem.sizeof[usize]()) as *ActorRegion) as &uni ActorRegion
 }
 
 fn blockAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
@@ -920,7 +920,7 @@ fn collectIfDue(g: &mut ActorRegion, st: *u8, rec: *TypeRecord) {
 
 // The actor's region, for the state's generated 'allocRegion': made now, the
 // first time it is asked for, and kept by the actor's Header until its death
-pub fn regionOf[S, M: Sendable](st: &mut S) &'static mut ActorRegion {
+pub fn regionOf[S, M: Sendable](st: &uni S) &'static mut ActorRegion {
   let h = headerOf[S, M](st);
   if (*h).gc as usize == 0usize {
     (*h).gc = ActorRegion.create();
