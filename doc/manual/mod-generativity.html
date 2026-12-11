@@ -64,7 +64,7 @@ fn main() {
 			is the same one. Functions, types and <a href="#generic">modules</a> may be generic.</li>
 		<li><b><a href="#macros">Macros</a></b> make a new version in place at every use, even where the arguments
 			are the same.</li>
-		<li><b><a href="#meta">Metaprogramming</a></b>, which is planned and not built, would decide what logic is
+		<li><b><a href="#meta">Metaprogramming</a></b> decides what logic is
 			compiled at all.</li>
 	</ul>
 	<p>The gain is reuse of one pattern of logic for many types. Because the versions are made when the program
@@ -880,12 +880,10 @@ struct Labelled[T] is Show if T is Show {
 		is Move</span> is Move for every instance and refuses <span class="pre">Future[i32]</span>.</p>
 
 	<h3 id="notbuilt">Constraints not built yet</h3>
-	<p><i>Not built yet:</i> a <span class="pre">where</span> clause is meant to be able to say more than
-		<span class="pre">T is Name</span>: a relationship between two type parameters, and a constraint on a type
-		expression rather than a parameter. <span class="pre">struct Xyz[T, Y] where T &lt; Y &amp;&amp; Option[T] is
-		Node;</span> would say that <span class="pre">T</span> is a supertype of <span class="pre">Y</span> and that an
-		optional <span class="pre">T</span> is a valid <span class="pre">Node</span>. Neither form is built, nor
-		<span class="pre">!</span>, nor a constraint on a generic module's or a macro's parameters, nor a condition on
+	<p>A <span class="pre">where</span> clause says <span class="pre">T is Name</span>. It cannot state a relationship between two type
+		parameters (that one is a supertype of the other), nor constrain a type expression such as
+		<span class="pre">Option[T]</span> rather than a parameter.</p>
+	<p><i>Not built yet:</i> <span class="pre">!</span>, nor a constraint on a generic module's or a macro's parameters, nor a condition on
 		an <span class="pre">is</span> entry of a trait or of an enum's variant, nor a lifetime bound on a generic
 		type's parameter. A generic's body is checked only in each instance, method by method
 		(<a href="#ondemand">those something refers to</a>), not against its
@@ -1135,8 +1133,8 @@ struct Cells {
 		statements of a function's body, with meta variables that are numbers and lists, and, over
 		<span class="pre">#fields(T)</span>, in the braces of a generic struct, where it makes fields and methods. Not
 		built: a meta variable the compiler sets, one holding a value of another kind, <span class="pre">#each</span>
-		over anything but a constant list, and <span class="pre">#each</span> at a module's level or in an expression
-		(other than as the named arguments of a call, over <span class="pre">#fields(T)</span>).
+		over anything but a constant list. There is no <span class="pre">#each</span> at a module's level, and none in an expression
+		other than as the named arguments of a call, over <span class="pre">#fields(T)</span>.
 		The compiler reports any
 		other word beginning with <span class="pre">#</span> and ignores the rest of its line.</i></p>
 	<p>Metaprogramming gives fine-grained control over what program logic gets compiled: including or leaving
@@ -1202,6 +1200,8 @@ struct Cells {
 			<td>a bool: whether the compiler was given <span class="pre">-D NAME</span> (or <span class="pre">-D NAME=value</span>)</td></tr>
 		<tr><td><span class="pre">#define("NAME")</span></td>
 			<td>a number: the value <span class="pre">-D NAME=value</span> gave, 1 for a bare <span class="pre">-D NAME</span>, 0 for a name never defined</td></tr>
+		<tr><td><span class="pre">#embed("path")</span></td>
+			<td>a file's bytes, as a <span class="pre">&amp;str</span> (UTF-8 checked) or, written <span class="pre">&amp;#embed("path")</span>, an <span class="pre">&amp;Array[u8]</span> (<a href="#metaembed">below</a>)</td></tr>
 	</table>
 	<p>A <span class="pre">.name</span> is a member of the fact it is compared with, and is checked against that
 		fact's members. <span class="pre">#defined</span> and <span class="pre">#define</span> take a string literal,
@@ -1261,6 +1261,15 @@ struct Tagged[T] {
 		its own build. Because that could give a package's object and its importer different fields, a chain, in a
 		generic struct's braces or a function body, may ask about the build or about a type but not both: put the
 		build's <span class="pre">#if</span> around the chain, or inside a branch of it, and the package decides it.</p>
+	<p id="metaembed"><b><span class="pre">#embed("path")</span></b> (provisional, like the rest of <span class="pre">#</span>)
+		is the bytes of a file, read when the program is compiled. Alone it is a <span class="pre">&amp;str</span>, and the
+		file must be valid UTF-8: the error names the byte offset of the first bad byte. With a borrow,
+		<span class="pre">&amp;#embed("path")</span>, it is the file's bytes, an <span class="pre">&amp;Array[u8]</span>, whatever
+		they hold, as <span class="pre">&amp;"text"</span> is a literal's bytes. Either stands where a constant does, for
+		instance <span class="pre">let shader: &amp;Array[u8] = &amp;#embed("shader.spv");</span>. The path is a string literal,
+		relative to the folder of the file that holds it; an absolute path, a drive, a <span class="pre">..</span> or a
+		missing or unreadable file is an error. The compiler does no conversion of the bytes. Congo lists the file as an
+		input of the package: change it and the package is compiled again.</p>
 	<p id="metaeach"><b><span class="pre">#each</span></b> writes the same logic once for each entry of a constant list.
 		Among a function's statements, <span class="pre">#each #x in list { ... }</span> repeats its block once for each
 		item, with <span class="pre">#x</span> standing for the item: a value where a value is written and a type where
@@ -1344,9 +1353,10 @@ fn main() {
 		giving a value to the field in a construction.</p>
 	<p>A package's include file holds a generic's body as written, so an importer reads the loop again and makes
 		the same passes: nothing a pass depends on is outside the body. A <span class="pre">#if</span> on the build
-		inside the body is cut to the branch the package took, once, however many passes read it. Not built: an
+		inside the body is cut to the branch the package took, once, however many passes read it. There is no
 		<span class="pre">#each</span> at a module's level, in an <span class="pre">extern</span>
-		block or in an expression, and in a type's braces other than a generic struct's; and a
+		block or in an expression (but for a call's named arguments, below), or in a type's braces other than a generic
+		struct's. Not built: a
 		<span class="pre">#if</span> that asks about a meta variable (<span class="pre">#if #T is Float</span>).</p>
 	<p id="metagen"><b>Members made from a type's fields.</b> In the braces of a generic struct,
 		<span class="pre">#each #f in #fields(T) { ... }</span> holds fields and methods written once, and each instance

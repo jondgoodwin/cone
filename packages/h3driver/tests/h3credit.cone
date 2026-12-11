@@ -1,0 +1,461 @@
+// What a server queues to send, and what happens when the buffer pool refuses: a client and a server connection value
+// over QUIC datagrams carried in memory (no socket, loop or clock). The server cuts its bodies as actorhttp's handler
+// half does, into pieces no longer than sendCredit.
+//
+// - A client whose streams' windows start at 1 KiB downloads 64 KiB: it completes, waiting on credit again and again.
+// - A client that does not release leaves the server holding a smallest block a stream once its windows are used up.
+// - A client that asks for 20 responses of 256 KiB and reads them strictly one after another gets them all.
+// - A client with large windows that acknowledges and never releases: what the server holds stays within its share.
+// - A client that stops acknowledging: the same, and the connection is kept.
+// - The pool full when a frame head needs a buffer: that stream is reset, the connection and its next request go on.
+
+mod h3credit;
+
+import stdio use *;
+import fs;
+import path use Path;
+import process;
+import collections use List, String;
+import time use Instant, Duration;
+import iobuf use IoBuf, Chain, setLimits, stats;
+import iocore use SocketAddr;
+import http use *;
+import httpconn;
+import http3;
+import quic;
+import tls;
+import h3driver use *;
+import testing use *;
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+const piece = 16384usize;
+
+// A connection's block budget at the defaults (51 connections of a 64 MiB pool), and the send share of it
+const poolShare = 50331648usize;
+const budget = poolShare / 51usize;
+const sendShare = budget / 8usize * 3usize;
+
+fn byteAt(stream: u32, i: usize) u8 {u8.from((usize.from(stream) * 7usize + i) % 251usize)}
+
+// One response being sent
+struct Out {
+  stream: u32;
+  at: usize;
+  size: usize;
+  open: bool;
+}
+
+// One response being received
+struct In {
+  stream: u32;
+  got: usize;
+  held: usize;             // bytes handed out and not released
+  ended: bool;
+  failed: bool;
+  right: bool;
+}
+
+struct Pair {
+  client: H3Client;
+  server: H3Server;
+  now: Instant;
+  outs: List[Out];
+  ins: List[In];
+  size: usize;             // every response's size
+  release: u32;            // 0: never; 1: as it comes; 2: strictly in order, one response after another
+  deliverUp: bool;         // the client's datagrams reach the server
+  most: usize;             // the most the server has held
+  serverClosed: bool;
+  requests: usize;
+  newestFirst: bool;       // the server fills the newest response first
+}
+
+fn cAddr() SocketAddr {SocketAddr.localhost(50000u16)}
+fn sAddr() SocketAddr {SocketAddr.localhost(4433u16)}
+
+fn quicAddr(port: u16) quic.Addr {quic.Addr.v4(127u8, 0u8, 0u8, 1u8, port)}
+
+// A pair whose client takes ccfg's windows
+fn connectPair(ccfg: quic.Config, size: usize, release: u32) Pair {
+  let now = Instant.now();
+  var scfg = quic.Config.make();
+  scfg.creditBudget = u64.from(budget / 2usize);
+  let cert = certs("server.pem");
+  let key = certs("server.key");
+  let sctx = match quic.Context.server(scfg, &cert, &key) {
+    case var Ok(c) {c}
+    case let Err(e) {panic("no server context")}
+  };
+  var cc = ccfg;
+  cc.verify = tls.Verifier.insecureDevelopmentOnly();
+  let cctx = match quic.Context.client(cc) {
+    case var Ok(c) {c}
+    case let Err(e) {panic("no client context")}
+  };
+  let ca = quicAddr(50000u16);
+  let sa = quicAddr(4433u16);
+  var cq = match quic.Connection.client(&cctx, "localhost", &ca, &sa, now) {
+    case var Ok(q) {q}
+    case let Err(e) {panic("no client")}
+  };
+  var client = H3Client.make(H3Conn.forClient(cq, http3.Config.make(), 0u64, budget, Duration.fromMillis(1i64),
+    4294967296u64, now));
+  let first = match client.takeDatagram(now) {
+    case var Some(b) {b}
+    case is None[IoBuf] {panic("no first datagram")}
+  };
+  var sq = match quic.Connection.accept(&sctx, first.view(), &sa, &ca, now) {
+    case var Ok(q) {q}
+    case let Err(e) {panic("accept failed")}
+  };
+  var server = H3Server.make(H3Conn.forServer(sq, http3.Config.make(), 0u64, budget, Duration.fromMillis(1i64),
+    4294967296u64, now));
+  Pair(client: client, server: server, now: now, outs: List[Out](), ins: List[In](), size: size, release: release,
+    deliverUp: true, most: 0usize, serverClosed: false, requests: 0usize, newestFirst: false)
+}
+
+// The server's responses, as far as the connection takes them
+fn feedServer(p: &uni Pair) bool {
+  var moved = false;
+  var n = 0usize;
+  while n < p.outs.len() {
+    let i = if p.newestFirst {p.outs.len() - 1usize - n} else {n};
+    let stream = p.outs[i].stream;
+    while p.outs[i].open && p.outs[i].at < p.outs[i].size {
+      let left = p.outs[i].size - p.outs[i].at;
+      var m = if left > piece {piece} else {left};
+      let credit = p.server.sendCredit(stream);
+      if credit == 0usize {break;}
+      if credit < m {m = credit;}
+      var b = IoBuf(m);
+      var k = 0usize;
+      while k < m {
+        let wrote = b.putNum[u8](byteAt(stream, p.outs[i].at + k), true);
+        k = k + 1usize;
+      }
+      if p.server.sendData(stream, b) is Some {break;}
+      p.outs[i].at = p.outs[i].at + m;
+      moved = true;
+      let held = p.server.core.heldToSend();
+      if held > p.most {p.most = held;}
+    }
+    if p.outs[i].open && p.outs[i].at == p.outs[i].size {
+      p.server.finish(stream);
+      p.outs[i].open = false;
+      moved = true;
+    }
+    n = n + 1usize;
+  }
+  moved
+}
+
+fn serverEvents(p: &uni Pair) bool {
+  var moved = false;
+  while true {
+    match p.server.next(p.now) {
+      case is Nothing {break;}
+      case let Request(r) {
+        moved = true;
+        let stream = r.stream;
+        let head = p.server.response();
+        head.status = 200u16;
+        p.server.respond(stream, BodyLength.sized(u64.from(p.size)));
+        p.outs.push(Out(stream, 0usize, p.size, true));
+      }
+      case let Data(d) {moved = true; p.server.release(d.stream, d.buf.len());}
+      case let End(e) {moved = true;}
+      case let Reset(x) {
+        moved = true;
+        var i = 0usize;
+        while i < p.outs.len() {
+          if p.outs[i].stream == x.stream {p.outs[i].open = false;}
+          i = i + 1usize;
+        }
+      }
+      case let Closed(x) {moved = true; p.serverClosed = true;}
+    }
+  }
+  moved
+}
+
+fn inOf(p: &uni Pair, stream: u32) usize {
+  var i = 0usize;
+  while i < p.ins.len() {
+    if p.ins[i].stream == stream {return i;}
+    i = i + 1usize;
+  }
+  0usize
+}
+
+fn clientEvents(p: &uni Pair) bool {
+  var moved = false;
+  while p.ins.len() < p.requests && p.client.room() > 0usize {
+    let stream = p.client.request(RequestHead.get("/", "localhost"), BodyLength(), p.now);
+    p.client.finish(stream);
+    p.ins.push(In(stream, 0usize, 0usize, false, false, true));
+    moved = true;
+  }
+  while true {
+    match p.client.next(p.now) {
+      case is Nothing {break;}
+      case let Response(r) {moved = true;}
+      case let Interim(r) {moved = true;}
+      case let Data(d) {
+        moved = true;
+        let i = inOf(p, d.stream);
+        let bytes = d.buf.view();
+        var k = 0usize;
+        while k < bytes.len {
+          if bytes[k] != byteAt(d.stream, p.ins[i].got + k) {p.ins[i].right = false;}
+          k = k + 1usize;
+        }
+        p.ins[i].got = p.ins[i].got + bytes.len;
+        p.ins[i].held = p.ins[i].held + bytes.len;
+      }
+      case let End(e) {moved = true; let i = inOf(p, e.stream); p.ins[i].ended = true;}
+      case let Reset(x) {moved = true; let i = inOf(p, x.stream); p.ins[i].failed = true;}
+      case let GoAway(g) {moved = true;}
+      case let Closed(x) {moved = true;}
+    }
+  }
+  // what the program is done with: all of it, or only the first response not yet whole
+  var i = 0usize;
+  while i < p.ins.len() && p.release != 0u32 {
+    if p.ins[i].held > 0usize {
+      p.client.release(p.ins[i].stream, p.ins[i].held);
+      p.ins[i].held = 0usize;
+      moved = true;
+    }
+    if p.release == 2u32 && !p.ins[i].ended && !p.ins[i].failed {break;}
+    i = i + 1usize;
+  }
+  moved
+}
+
+fn upward(p: &uni Pair) bool {
+  var moved = false;
+  while true {
+    match p.client.takeDatagram(p.now) {
+      case var Some(b) {
+        moved = true;
+        if p.deliverUp {p.server.datagramIn(b.view(), p.now);}
+      }
+      case is None[IoBuf] {break;}
+    }
+  }
+  moved
+}
+
+fn downward(p: &uni Pair) bool {
+  var moved = false;
+  while true {
+    match p.server.takeDatagram(p.now) {
+      case var Some(b) {moved = true; p.client.datagramIn(b.view(), p.now);}
+      case is None[IoBuf] {break;}
+    }
+  }
+  moved
+}
+
+// One round: false when nothing moved (the time then goes on to the next wake)
+fn step(p: &uni Pair) bool {
+  var moved = upward(p);
+  if serverEvents(p) {moved = true;}
+  if feedServer(p) {moved = true;}
+  if downward(p) {moved = true;}
+  if clientEvents(p) {moved = true;}
+  if !moved {
+    var wake = p.now + Duration.fromMillis(10i64);
+    match p.client.pollTimeout() {
+      case let Some(w) {if w > p.now && w < wake {wake = w;}}
+      case is None[Instant] {}
+    }
+    match p.server.pollTimeout() {
+      case let Some(w) {if w > p.now && w < wake {wake = w;}}
+      case is None[Instant] {}
+    }
+    p.now = wake;
+    p.client.handleTimeout(p.now);
+    p.server.handleTimeout(p.now);
+  }
+  moved
+}
+
+// Rounds until nothing has moved for 'quiet' of them, at most 'most'
+fn run(p: &uni Pair, most: u32, quiet: u32) {
+  var still = 0u32;
+  var n = 0u32;
+  while n < most && still < quiet {
+    if step(p) {still = 0u32;} else {still = still + 1u32;}
+    n = n + 1u32;
+  }
+}
+
+fn whole(p: &Pair) usize {
+  var n = 0usize;
+  var i = 0usize;
+  while i < p.ins.len() {
+    if p.ins[i].ended && p.ins[i].got == p.size && p.ins[i].right {n = n + 1usize;}
+    i = i + 1usize;
+  }
+  n
+}
+
+fn received(p: &Pair) usize {
+  var n = 0usize;
+  var i = 0usize;
+  while i < p.ins.len() {
+    n = n + p.ins[i].got;
+    i = i + 1usize;
+  }
+  n
+}
+
+fn smallWindows() quic.Config {
+  var cfg = quic.Config.make();
+  cfg.streamWindow = 1024u64;
+  cfg
+}
+
+fn largeWindows() quic.Config {
+  var cfg = quic.Config.make();
+  cfg.creditBudget = 134217728u64;
+  cfg.streamWindow = 16777216u64;
+  cfg.connectionWindow = 67108864u64;
+  cfg
+}
+
+fn smallCredit() {
+  var p = connectPair(smallWindows(), 65536usize, 1u32);
+  p.requests = 1usize;
+  run(&uni p,20000u32, 200u32);
+  expectUInt(u64.from(whole(&p)), 1u64, "1 KiB windows: the 64 KiB download completes");
+  expect(p.most < 65536usize, "...the server queuing no more than the window asks for");
+}
+
+fn unread() {
+  var p = connectPair(quic.Config.make(), 262144usize, 0u32);
+  p.requests = 4usize;
+  run(&uni p,4000u32, 100u32);
+  expect(received(&p) > 0usize && received(&p) < 4usize * 262144usize, "an unread download stops at its windows");
+  expect(p.server.core.heldToSend() <= 4usize * 4096usize, "...the server then holding a smallest block a stream at the most");
+  p.release = 1u32;
+  run(&uni p,20000u32, 200u32);
+  expectUInt(u64.from(whole(&p)), 4u64, "...and all four complete once read");
+}
+
+fn inOrder(requests: usize) {
+  var p = connectPair(quic.Config.make(), 262144usize, 2u32);
+  p.requests = requests;
+  // the later responses take what they can before the one being read
+  p.newestFirst = true;
+  run(&uni p,100000u32, 200u32);
+  expectUInt(u64.from(whole(&p)), u64.from(requests), "responses read strictly one after another all complete");
+  expect(p.most <= sendShare + 2usize * 20480usize, "...within the server's share");
+}
+
+fn neverReads() {
+  var p = connectPair(largeWindows(), 262144usize, 0u32);
+  p.requests = 100usize;
+  run(&uni p,100000u32, 200u32);
+  // each stream stops at HTTP/3's 64 KiB body window
+  expectUInt(u64.from(received(&p)), 100u64 * 65536u64, "large windows, never released: 64 KiB of each of 100 downloads");
+  expect(p.most <= sendShare + 2usize * 20480usize, "...the server never holding more than its share and a piece");
+  expect(p.most > sendShare / 2usize, "...the share being what bound it");
+  expect(!p.serverClosed, "...and the connection kept");
+}
+
+fn noAcks() {
+  var p = connectPair(largeWindows(), 262144usize, 0u32);
+  p.requests = 100usize;
+  var n = 0u32;
+  while n < 200u32 && p.outs.len() < 100usize {
+    let moved = step(&uni p);
+    n = n + 1u32;
+  }
+  expectUInt(u64.from(p.outs.len()), 100u64, "100 requests read");
+  p.deliverUp = false;
+  n = 0u32;
+  while n < 200u32 {
+    let moved = step(&uni p);
+    n = n + 1u32;
+  }
+  expect(p.most <= sendShare + 2usize * 20480usize, "no acknowledgements: within the share and a piece");
+  expect(p.server.core.heldToSend() <= sendShare + 2usize * 20480usize, "...still");
+  expect(!p.serverClosed, "...the connection kept");
+  p.deliverUp = true;
+  p.release = 1u32;
+  run(&uni p,100000u32, 400u32);
+  expectUInt(u64.from(whole(&p)), 100u64, "...and every response complete once they come");
+}
+
+// Every buffer of 4 KiB and up that tryMake gives, until it refuses
+fn fillTry() Chain {
+  var held = Chain.make(0xFFFFFFFFFFFFFFFFusize);
+  var size = 65536usize;
+  while size >= 1024usize {
+    match IoBuf.tryMake(size) {
+      case var Some(b) {
+        b.append("x");
+        held.push(b);
+      }
+      else {size = size / 2usize;}
+    }
+  }
+  held
+}
+
+fn refused() {
+  var p = connectPair(quic.Config.make(), 1000usize, 1u32);
+  // both requests read and their heads gone, no body yet
+  p.requests = 2usize;
+  var n = 0u32;
+  while n < 200u32 && p.outs.len() < 2usize {
+    var moved = upward(&uni p);
+    if serverEvents(&uni p) {moved = true;}
+    if downward(&uni p) {moved = true;}
+    if clientEvents(&uni p) {moved = true;}
+    n = n + 1u32;
+  }
+  expectUInt(u64.from(p.outs.len()), 2u64, "two requests read");
+  let moved = downward(&uni p);
+  let counted = p.server.core.takeCounts();
+  let first = p.outs[0usize].stream;
+  var body = IoBuf(1000usize);
+  var k = 0usize;
+  while k < 1000usize {
+    let wrote = body.putNum[u8](byteAt(first, k), true);
+    k = k + 1usize;
+  }
+  var held = fillTry();
+  let back = p.server.sendData(first, body);
+  expect(back is None, "the pool full: the frame head's buffer refused, the body dropped");
+  p.outs[0usize].open = false;
+  held = Chain.make(0xFFFFFFFFFFFFFFFFusize);
+  run(&uni p,4000u32, 100u32);
+  let counts = p.server.core.takeCounts();
+  expect(counts.bufferRefused >= 1u64, "the refusal is counted");
+  expect(p.ins[0usize].failed, "that response's stream is reset");
+  expect(!p.serverClosed, "...the connection kept");
+  expectUInt(u64.from(whole(&p)), 1u64, "...the other response complete");
+  p.requests = 3usize;
+  run(&uni p,4000u32, 100u32);
+  expectUInt(u64.from(whole(&p)), 2u64, "...and a request after it answered");
+}
+
+fn main() i32 {
+  setLimits(268435456usize, 8388608usize);
+  smallCredit();
+  unread();
+  inOrder(2usize);
+  inOrder(20usize);
+  neverReads();
+  noAcks();
+  refused();
+  done()
+}

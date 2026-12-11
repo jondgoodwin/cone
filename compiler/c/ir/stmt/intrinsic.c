@@ -939,7 +939,7 @@ void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl)
         &fndcl->namesym->namestr, need, need);
 }
 
-static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha"};
+static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma"};
 
 int targetFeatureKnown(char *name, size_t len) {
     for (size_t i = 0; i < sizeof(targetFeatureNames) / sizeof(targetFeatureNames[0]); ++i)

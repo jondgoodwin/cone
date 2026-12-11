@@ -127,7 +127,15 @@ function. (`selfmethod` stays reserved.)
    body the literal's block. It is checked as any struct is, the method from the
    members queue.
 5. **The literal becomes `Hidden(state values, &variables)`**, with its
-   arguments already checked (`typeLitNewArgsChecked`).
+   arguments already checked (`typeLitNewClosure`).
+
+**The literal is the only construction** (row 990). `typeLitNewChecked` refuses
+any other construction of a hidden struct (`ErrorClosureMade`): `F(...)` or
+`Uni[F](...)` through a type parameter, `Self(...)` in a trait's default, and the
+`F[...]` form. So a capture slot only ever holds a borrow of the variable the
+literal names, which `insideHolds` relies on ([flow](../phases/flow.md)). The one
+other compiler construction, a `closureFnHolder` value (`typeLitNewCallable`),
+goes through `typeLitNewClosure` too.
 
 **A name in the body is a field.** `nameUseTypeCheck` asks `closureUse` first: a
 name use bound to a state entry or a captured variable, in a function that has

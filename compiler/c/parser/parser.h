@@ -166,7 +166,9 @@ typedef struct ParseState {
 void parseDclText(ParseState *parse, INode *dcl, char *type, char *typeend, char *value, char *valueend);
 
 // actor: 'actor Name { ... }', with the lexer on 'actor' (parseactor.c)
-void parseActor(ParseState *parse, uint16_t pubflag);
+// Returns the handle struct, or NULL where the declaration was refused before
+// one was made, and gives 'spans' the spans of the braces as written
+INode *parseActor(ParseState *parse, uint16_t pubflag, DclSpans **spans);
 
 // With the lexer on 'async': read 'async fn' up to the 'fn', which parseFn
 // then reads. Where 'async' stands without 'fn', or 'where' is not an actor's
@@ -378,6 +380,13 @@ int parseIsTypeStart();
 INode *parseTypeReq(ParseState *parse, char *after);
 // A type's name: a name, a path through namespaces, or a generic's instance
 INode *parseTypeName(ParseState *parse);
+// A trait's brackets take 'Name = Type', an associated type's equality, after
+// the positional arguments
+int parseIsAssocEq();
+INode *parseAssocEq(ParseState *parse);
+// Add an argument of a bracketed list, refusing a positional one after an
+// equality. 'named' is set once an equality has been added
+void parseAddTypeArg(Nodes **args, INode *arg, int *named);
 // 'alias Name = target;'
 AliasDclNode *parseAlias(ParseState *parse);
 
@@ -445,6 +454,8 @@ void parseMetaFactStray(void);
 // a meta constant. 'let #n = 3;' and 'var #i = 0;' declare numbers (or lists) that '#i += 1;' changes
 // as the passes are read, in order; a '#name' used as a value is what it holds then
 void parseHashEach(ParseState *parse, BlockNode *blk);
+// '#embed("path")': a string literal holding a file's bytes, read as the file is named relative to the declaring file
+INode *parseMetaEmbed(ParseState *parse);
 // Is the lexer on the 'let' or 'var' of a meta variable, 'let #n'?
 int parseMetaIsDecl(void);
 void parseMetaDecl(ParseState *parse);

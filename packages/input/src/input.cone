@@ -28,8 +28,12 @@
 //   ctx.bind(turn, Binding.pointerDelta(1.).whileHeld(sdl.BUTTON_MASK_LEFT));   // a left drag
 //   ...
 //   input.beginFrame();
-//   mut event = sdl.Event();
-//   while win.pollEvent(&mut event) { input.handle(&event); }
+//   while true {
+//     match win.pollEvent() {
+//       case let Some(event) { input.handle(&event); }
+//       else { break; }
+//     }
+//   }
 //   ctx.update(&input);
 //   imm m = ctx.axis2(move);        // (strafe, forward), from -1 to 1
 //
@@ -110,43 +114,46 @@ pub struct InputEvent {
   // (MOUSEWHEEL_FLIPPED) is turned back, so 'y' + is always away from the
   // user.
   pub fn fromSdl(e: &sdl.Event) InputEvent {
-    var ev = InputEvent.none(e.timestamp);
-    if e.type == sdl.EVENT_KEY_DOWN || e.type == sdl.EVENT_KEY_UP {
-      let k = e as &sdl.KeyboardEvent;
-      ev.kind = EVENT_KEY;
-      ev.device = k.which;
-      ev.code = k.scancode;
-      ev.key = k.key;
-      ev.down = k.down;
-      ev.repeat = k.repeat;
-    } else if e.type == sdl.EVENT_MOUSE_MOTION {
-      let m = e as &sdl.MouseMotionEvent;
-      ev.kind = EVENT_POINTER_MOVE;
-      ev.device = m.which;
-      ev.x = m.x;
-      ev.y = m.y;
-      ev.dx = m.xrel;
-      ev.dy = m.yrel;
-    } else if e.type == sdl.EVENT_MOUSE_BUTTON_DOWN || e.type == sdl.EVENT_MOUSE_BUTTON_UP {
-      let b = e as &sdl.MouseButtonEvent;
-      ev.kind = EVENT_POINTER_BUTTON;
-      ev.device = b.which;
-      ev.code = u32.from(b.button);
-      ev.down = b.down;
-      ev.x = b.x;
-      ev.y = b.y;
-    } else if e.type == sdl.EVENT_MOUSE_WHEEL {
-      let w = e as &sdl.MouseWheelEvent;
-      ev.kind = EVENT_WHEEL;
-      ev.device = w.which;
-      ev.x = w.x;
-      ev.y = w.y;
-      if w.direction == sdl.MOUSEWHEEL_FLIPPED {
-        ev.x = -w.x;
-        ev.y = -w.y;
+    var ev = InputEvent.none(e.timestamp());
+    match e {
+      case let Key(k) {
+        ev.kind = EVENT_KEY;
+        ev.device = k.which;
+        ev.code = k.scancode;
+        ev.key = k.key;
+        ev.down = k.down;
+        ev.repeat = k.repeat;
       }
-    } else if e.type == sdl.EVENT_WINDOW_FOCUS_LOST {
-      ev.kind = EVENT_FOCUS_LOST;
+      case let MouseMotion(m) {
+        ev.kind = EVENT_POINTER_MOVE;
+        ev.device = m.which;
+        ev.x = m.x;
+        ev.y = m.y;
+        ev.dx = m.xrel;
+        ev.dy = m.yrel;
+      }
+      case let MouseButton(b) {
+        ev.kind = EVENT_POINTER_BUTTON;
+        ev.device = b.which;
+        ev.code = u32.from(b.button);
+        ev.down = b.down;
+        ev.x = b.x;
+        ev.y = b.y;
+      }
+      case let MouseWheel(w) {
+        ev.kind = EVENT_WHEEL;
+        ev.device = w.which;
+        ev.x = w.x;
+        ev.y = w.y;
+        if w.direction == sdl.MOUSEWHEEL_FLIPPED {
+          ev.x = -w.x;
+          ev.y = -w.y;
+        }
+      }
+      case let Window(w) {
+        if w.type == sdl.EVENT_WINDOW_FOCUS_LOST { ev.kind = EVENT_FOCUS_LOST; }
+      }
+      else {}
     }
     ev
   }
@@ -186,7 +193,7 @@ pub struct Input is Default {
 
   // Start a frame: forget the last frame's events, movement and changes,
   // keeping what is held
-  pub fn beginFrame(self: &mut) {
+  pub fn beginFrame(self: &uni) {
     var i = 0usize;
     while i < usize.from(SCANCODES) {
       keys[i] = keys[i] & HELD;
@@ -202,7 +209,7 @@ pub struct Input is Default {
 
   // Take SDL's event, if it is the keyboard's or the mouse's. Answers
   // whether it was.
-  pub fn handle(self: &mut, e: &sdl.Event) bool {
+  pub fn handle(self: &uni, e: &sdl.Event) bool {
     let ev = InputEvent.fromSdl(e);
     if ev.kind == EVENT_NONE { return false; }
     self.apply(ev);
@@ -211,7 +218,7 @@ pub struct Input is Default {
 
   // Take an event: what it changes, and it kept among this frame's. A key's
   // repeat changes nothing held, and is kept.
-  pub fn apply(self: &mut, ev: InputEvent) {
+  pub fn apply(self: &uni, ev: InputEvent) {
     if ev.kind == EVENT_KEY {
       if ev.code < SCANCODES && !ev.repeat {
         let i = usize.from(ev.code);
@@ -244,7 +251,7 @@ pub struct Input is Default {
 
   // Let go of every key and button (the window lost focus, and will not
   // see them released)
-  pub fn releaseAll(self: &mut) {
+  pub fn releaseAll(self: &uni) {
     var i = 0usize;
     while i < usize.from(SCANCODES) {
       if (keys[i] & HELD) != 0u8 { keys[i] = (keys[i] ^ HELD) | RELEASED; }
