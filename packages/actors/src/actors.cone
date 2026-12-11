@@ -421,6 +421,8 @@
 // starts, sets n workers (0, the default, is one per logical processor,
 // thread.parallelism()) and a batch limit b (actors.defaultBatch, 100, by
 // default; 0 is taken as 1); called once they have started, it is a panic.
+// The environment variable CONE_ACTOR_TURN (a count of 1 or more), read when the
+// workers start, overrides b for the run: a knob for measuring the turn budget.
 // Options also holds the scheduler's own constants, for trying them per
 // workload: spinMicros (8), spinCap (0: half the workers, at most 4),
 // injectEvery (61) and wakeOnPush (false: Go's wake rule, which cost a
@@ -6463,6 +6465,20 @@ fn startWorkers() {
   (*s).nworkers = n;
   let chosenB = chosenBatch.load();
   (*s).batch = if chosenB == 0u32 {1u32} else {chosenB};
+  // CONE_ACTOR_TURN, a number of messages of at least 1, overrides the batch
+  // for the run (a knob for measuring the turn budget; unset, nothing changes)
+  let turnEnv = libc.getenv("CONE_ACTOR_TURN");
+  if turnEnv as usize != 0usize {
+    var t = 0u64;
+    var p = turnEnv;
+    while *p >= 48u8 && *p <= 57u8 && t < 1000000000u64 {
+      t = t * 10u64 + u64.from(*p - 48u8);
+      p = p + 1;
+    }
+    if t > 0u64 {
+      (*s).batch = if t > 4000000000u64 {4000000000u32} else {u32.from(t)};
+    }
+  }
   let half = n / 2u32;
   let chosenCap = chosenSpinCap.load();
   (*s).spinCap = if chosenCap != 0u32 {chosenCap}
