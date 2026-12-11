@@ -1092,7 +1092,7 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
             // type's namespace, reached as Type.name from outside and by its
             // bare name from the type's own functions and methods. It is not
             // a field, so it has no slot in the value and no receiver.
-            VarDclNode *var = parseVarDcl(parse, immPerm, ParseMayImpl | ParseMaySig);
+            VarDclNode *var = parseVarDcl(parse, immPerm, ParseMayImpl | ParseMaySig | ParseMayThreadLocal);
             var->flags |= FlagStatic | pubflag;
             iNsTypeAddStatic((INsTypeNode*)strnode, var);
             parseEndOfMember();
