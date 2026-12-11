@@ -457,6 +457,7 @@ extern {
   fn @c(system) MultiByteToWideChar(page: u32, flags: u32, from: *u8, fromLen: i32, to: *u16, toLen: i32) i32;
   fn @c(system) CreateFileW(name: *u16, access: u32, share: u32, sa: *u8, disposition: u32,
     flags: u32, template: usize) usize;
+  fn @c(system) MoveFileExW(from: *u16, to: *u16, flags: u32) i32;
   fn @c(system) SetFileTime(h: usize, created: *i64, accessed: &i64, written: &i64) i32;
   // Linux: the C library's
   fn @c("chmod") posixChmod(path: cstr, mode: u32) i32;
@@ -707,19 +708,48 @@ fn mapLinux(path: &Path, f: *libc.FILE) Result[MappedFile, FsError] {
 // -------- names --------
 
 // Give a file or folder another name, which may be in another folder on the
-// same volume. Where 'to' is already there, POSIX replaces it; Windows
-// refuses, EEXIST for a file and EACCES for a folder, and nothing changes.
+// same volume. Where 'to' is already a file, it is replaced, on every system (POSIX's 'rename', and on Windows
+// kernel32's MoveFileExW with MOVEFILE_REPLACE_EXISTING; the C runtime's 'rename' would refuse there): a
+// reader sees the old file or the new one, never none, on POSIX; on Windows the replacement is made by the
+// system in one call, and fails (EACCES) if another process holds 'to' open without share-delete. Where 'to' is
+// a folder, it is refused on both (EISDIR or ENOTEMPTY on POSIX, EACCES on Windows), and nothing changes.
 pub fn rename(from: &Path, to: &Path) Result[void, FsError] {
   if hasNul(from) || hasNul(to) {
     return Err[void, FsError](FsError(String.from("rename"), from.clone(), to.clone(), posix.EINVAL));
   }
   useUtf8();
-  var a = cText(from);
-  var b = cText(to);
-  if libc.rename(a.cstr(), b.cstr()) != 0i32 {
-    return Err[void, FsError](FsError(String.from("rename"), from.clone(), to.clone(), lastErrno()));
+  #if #os == .windows {
+    let code = renameWindows(from, to);
+    if code != 0i32 {
+      return Err[void, FsError](FsError(String.from("rename"), from.clone(), to.clone(), code));
+    }
+  } #else {
+    var a = cText(from);
+    var b = cText(to);
+    if libc.rename(a.cstr(), b.cstr()) != 0i32 {
+      return Err[void, FsError](FsError(String.from("rename"), from.clone(), to.clone(), lastErrno()));
+    }
   }
   succeeded()
+}
+
+// Windows: MoveFileExW with MOVEFILE_REPLACE_EXISTING on the two names in UTF-16 (from UTF-8, as the rest of the
+// package reads them); 0 or the error number
+fn renameWindows(from: &Path, to: &Path) i32 {
+  var a = cText(from);
+  var b = cText(to);
+  let na = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, a.cstr().ptr(), -1i32, null, 0i32);
+  let nb = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, b.cstr().ptr(), -1i32, null, 0i32);
+  if na <= 0i32 || nb <= 0i32 { return posix.EINVAL; }
+  let wa = libc.malloc(usize.from(na) * 2usize) as *u16;
+  let wb = libc.malloc(usize.from(nb) * 2usize) as *u16;
+  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, a.cstr().ptr(), -1i32, wa, na);
+  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, b.cstr().ptr(), -1i32, wb, nb);
+  let moved = MoveFileExW(wa, wb, 1u32);
+  let err = GetLastError();
+  libc.free(wa as *u8);
+  libc.free(wb as *u8);
+  if moved == 0i32 { errnoOfWindows(err) } else { 0i32 }
 }
 
 // Remove a file. A folder is refused (EISDIR): 'removeDir' or 'removeAll'

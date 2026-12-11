@@ -209,22 +209,18 @@ fn renaming(root: &Path) {
   // Windows refuses to rename onto a file that is there; POSIX replaces it
   // (and it is put back, so the rest reads the same)
   ok(fs.writeFile(&c, "C"), "write c");
-  #if #os == .windows {
-    failsWith(root, fs.rename(&b, &c),
-      "rename <root>/b.txt to <root>/c.txt: File exists", "Windows: rename onto a file refused");
-    match fs.rename(&b, &c) {
-      case let Err(e) {
-        expect(e.alreadyExists(), "rename onto a file is alreadyExists");
-        expect(e.path.view() == b.view() && e.other.view() == c.view(), "the error holds both paths");
-      }
-      case is Ok { expect(false, "rename onto a file fails"); }
-    }
-  } #else {
-    ok(fs.rename(&b, &c), "POSIX: rename onto a file replaces it");
-    let replaced = contents(&c);
-    expectStr(replaced.view(), "A", "the replaced file holds what b did");
-    ok(fs.rename(&c, &b), "and back again");
-  }
+  // Row 1343: rename replaces a file on Windows too (MoveFileExW), so it means the same everywhere
+  ok(fs.rename(&b, &c), "rename onto a file replaces it");
+  let replaced = contents(&c);
+  expectStr(replaced.view(), "A", "the replaced file holds what b did");
+  expect(!fs.exists(&b), "and b is gone");
+  ok(fs.rename(&c, &b), "and back again");
+  // A folder as the target is refused on both (POSIX: EISDIR; Windows: EACCES), and nothing changes
+  let folder = root.join("targetdir");
+  ok(fs.makeDir(&folder), "make a folder to rename onto");
+  expect(fs.rename(&b, &folder) is Err, "rename a file onto a folder is refused");
+  expect(fs.exists(&b) && fs.isDir(&folder), "...and nothing changed");
+  ok(fs.removeDir(&folder), "remove that folder");
   let missing = root.join("missing.txt");
   let d = root.join("d.txt");
   failsWith(root, fs.rename(&missing, &d),
