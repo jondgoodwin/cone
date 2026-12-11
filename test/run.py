@@ -1940,7 +1940,7 @@ class Linker:
                 and any(part.lower() == "microsoft visual studio" for part in Path(tool).parts)
                 and Path(tool).is_file()):
             return True
-        argv =[tool] if isinstance(tool, str) else list(tool)
+        argv = [tool] if isinstance(tool, str) else list(tool)
         for _ in range(2):
             try:
                 banner = subprocess.run(
