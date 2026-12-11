@@ -1,0 +1,162 @@
+// Row 638 (Q6): an HTTP/3 endpoint on actors (actorhttp.startH3Endpoint: every request answered 503 by its
+// connection actor) in a process of its own, its caps raised and the buffer pool raised to 1 GiB. A measuring
+// program, not a test. Arguments: <secs> [mode]
+//   load     (default) the caps opened: 10000 connections, no admission rate, no per-address limit
+//   default  H3EndpointConfig.make()'s own caps at the 64 MiB pool (the hostile rows)
+// Prints "SRV port N", then every second one "SRV" line, and at the end the I/O counters. Run from its build
+// folder (the tls package's test certificates).
+
+mod h3loadsrv;
+
+import stdio use *;
+import process;
+import fs;
+import path use Path;
+import collections use List, String;
+import time use Instant, Duration;
+import iobuf use stats, setLimits;
+import iocore use SocketAddr;
+import sync use Channel, Sender, Receiver;
+import tls;
+import actors;
+import aio;
+import thread;
+import actorhttp use H3Endpoint, H3EndpointConfig, H3EndpointStats, H3BoundEndpoint, startH3Endpoint, liveH3ConnActors;
+import h3driver use *;
+
+fn certs(name: &str) Path {
+  var p = String.from("C:/src/cone-wt-3983/packages/tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+struct Snap {
+  stats: H3EndpointStats;
+  conns: u32;
+  hs: u32;
+  table: u64;
+}
+
+actor Prober {
+  pub async fn ask(self, e: H3Endpoint, out: Sender[Snap]) {
+    let s = await e.stats();
+    let c = await e.connections();
+    let h = await e.handshakingNow();
+    let t = await e.tableSize();
+    out.send(Snap(s, c, h, t));
+  }
+}
+
+fn num(what: &str, v: u64) {
+  printStr(what);
+  printStr(" ");
+  printUInt(v);
+  printStr(" ");
+}
+
+fn parseArg(args: &List[String], at: usize, dflt: u64) u64 {
+  if args.len() > at {
+    match u64.parse(args[at].view()) {
+      case let Ok(p) {return p;}
+      case is Err {}
+    }
+  }
+  dflt
+}
+
+fn main() i32 {
+  initAll();
+  let args = process.args();
+  let secs = i64.from(parseArg(&args, 1usize, 30u64));
+  var raised = true;
+  if args.len() > 2usize {raised = args[2usize].view() != "default";}
+  let before = H3EndpointConfig.make();
+  num("SRV defaultPoolMaxConnections", u64.from(before.maxConnections));
+  if raised {setLimits(1073741824usize, 268435456usize);}
+  var cfg = H3EndpointConfig.make();
+  num("raisedPoolMaxConnections", u64.from(cfg.maxConnections));
+  printStr("\n");
+  if raised {
+    cfg.maxConnections = 10000usize;
+    cfg.maxHandshaking = 10000usize;
+    cfg.maxPerAddress = 10000usize;
+    cfg.admitRate = 0u32;
+  }
+  cfg.shutdownTimeout = Duration.fromMillis(3000i64);
+  let cert = certs("server.pem");
+  let key = certs("server.key");
+  let scfg = tls.ServerConfig.make(&cert, &key);
+  let plug = Plugin.make(Config.make());
+  let acc = match plug.acceptor(&scfg, cfg.maxConnections) {
+    case var Ok(a) {a}
+    case let Err(f) {panic("no acceptor")}
+  };
+  let ep = match startH3Endpoint(SocketAddr.localhost(0u16), acc, cfg) {
+    case var Ok(b) {b}
+    case let Err(e) {panic("the endpoint could not bind")}
+  };
+  num("SRV port", u64.from(ep.port));
+  printStr("\n");
+  print.flush();
+  var tx: Sender[Snap];
+  var rx: Receiver[Snap];
+  tx, rx = Channel[Snap].make();
+  let prober = Prober();
+  let start = Instant.now();
+  let end = start + Duration.fromSeconds(secs);
+  while Instant.now() < end {
+    thread.sleep(Duration.fromMillis(1000i64));
+    prober.ask(ep.endpoint, tx.clone());
+    match rx.recvTimeout(Duration.fromMillis(4000i64)) {
+      case let Some(s) {
+        let a = actors.stats();
+        let o = aio.opStats();
+        let p = stats();
+        printStr("SRV ");
+        num("ms", u64.from((Instant.now() - start).nanos()) / 1000000u64);
+        num("conns", u64.from(s.conns));
+        num("hs", u64.from(s.hs));
+        num("table", s.table);
+        num("actors", liveH3ConnActors());
+        num("admitted", s.stats.admitted);
+        num("refFull", s.stats.refusedFull);
+        num("refHs", s.stats.refusedHandshaking);
+        num("refAddr", s.stats.refusedPerAddress);
+        num("refRate", s.stats.refusedRate);
+        num("unknownId", s.stats.unknownId);
+        num("backlogDrop", s.stats.backlogDropped);
+        num("idRefused", s.stats.idRefused);
+        num("recvRefused", s.stats.recvRefused);
+        num("acceptFailed", s.stats.acceptFailed);
+        num("tooLong", s.stats.tooLong);
+        num("poolHeld", u64.from(p.heldBytes));
+        num("poolLent", u64.from(p.lentBytes));
+        num("poolRefused", p.refused);
+        num("messages", a.messages);
+        num("parks", a.parks);
+        num("activations", a.activations);
+        num("started", o.started);
+        num("handedOver", o.handedOver);
+        num("answeredHere", o.answeredHere);
+        printStr("\n");
+        print.flush();
+      }
+      case is None[Snap] {printStr("SRV the endpoint did not answer\n"); print.flush();}
+    }
+  }
+  ep.endpoint.shutdown();
+  var waited = 0u32;
+  while liveH3ConnActors() > 0u64 && waited < 600u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u32;
+  }
+  num("SRV endLive", liveH3ConnActors());
+  printStr("\n");
+  finalAll();
+  let c = aio.opStats();
+  printStr("SRV end ");
+  num("started", c.started);
+  num("handedOver", c.handedOver);
+  printStr("\n");
+  0i32
+}

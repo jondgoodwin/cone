@@ -1,0 +1,369 @@
+// Row 638 (Q6): HTTP/3 and HTTP/2 through actorhttp.HttpClient (the user's path), against actorhttp.Server in one
+// process. One phase and one protocol per run, from env: ACT_PROTO (3 or 2), ACT_PHASE (lat | burst | bulk |
+// wakes), ACT_N (count). ACT_CLIENT=polled: the same exchange by httpclient's polled Client on the main thread,
+// against the same server. Prints a timing line, the counters moved during the run, and the aio/actors totals at
+// the end. A measuring program, not a test; run from its build folder (first written by lane 945).
+mod h3actbench;
+
+import stdio use *;
+import libc;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver;
+import collections use List, String;
+import iocore use Loop, SocketAddr, Completion;
+import iobuf use *;
+import time use Instant, Duration;
+import http use *;
+import httpclient use Response, Request;
+import tls;
+import actors;
+import aio;
+import env;
+import actorhttp use HttpClient, Server, ServerConfig, HttpQueuedRequest, HttpResponse, FetchError, HttpRoutes;
+import h3driver;
+
+fn certs(name: &str) Path {
+  var p = String.from("C:/src/cone-wt-3983/packages/tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("https://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+fn trusting(prior: u16, h3: bool) HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  if h3 {
+    cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+    if prior != 0u16 {cfg.http3Origins.push(url(prior, ""));}
+  }
+  HttpClient.make(cfg, actorhttp.defaultMaxBody)
+}
+
+fn envNum(name: &str, dflt: u64) u64 {
+  var n = 0u64;
+  match env.get(name) {
+    case let Some(s) {
+      let v = s.view();
+      var i = 0usize;
+      while i < v.len {
+        n = n * 10u64 + u64.from(v[i] - 48u8);
+        i = i + 1usize;
+      }
+    }
+    else {n = dflt;}
+  }
+  n
+}
+
+// The size is the path's number: /s/NNN
+fn sizeOf(p: &str) usize {
+  var n = 0usize;
+  var i = 3usize;
+  while i < p.len {
+    n = n * 10usize + usize.from(p[i] - 48u8);
+    i = i + 1usize;
+  }
+  n
+}
+
+actor Handler {
+
+
+  pub async fn run(self, ex: HttpQueuedRequest) {
+    let request, reply = ex.(request, reply);
+    let n = sizeOf(request.path());
+    var body = String();
+    var k = 0usize;
+    while k + 64usize <= n {
+      body.append("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+      k = k + 64usize;
+    }
+    while k < n {
+      body.append("x");
+      k = k + 1usize;
+    }
+    reply.answer(HttpResponse.bytes(200u16, body));
+  }
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {
+        printStr("listen failed: ");
+        print <- e;
+        printStr("\n");
+      }
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn serve(self) {
+    while true {
+      let n = await server.next();
+      match n {
+        case var Ok(ok) {
+          let h = Handler();
+          h.run(ok);
+        }
+        case let Err(e) {break;}
+      }
+    }
+  }
+
+  pub async fn stop(self) {
+    server.close();
+  }
+}
+
+actor Many {
+  client: HttpClient;
+
+  pub async fn run(self, u: String, n: u32, want: Version, done: Sender[u64]) {
+    var good = 0u64;
+    var k = 0u32;
+    while k < n {
+      let r = await client.get(u.view());
+      match &r {
+        case let &Ok(ok) {
+          if ok.status == 200u16 && ok.version == want {good = good + 1u64;}
+        }
+        else {}
+      }
+      k = k + 1u32;
+    }
+    done.send(good);
+  }
+}
+
+fn take[T](rx: &mut Receiver[T], dflt: T) T { rx.recv() || dflt }
+
+fn sizePath(n: u64) String {
+  var p = String.from("/s/");
+  p.appendUInt(n);
+  p
+}
+
+// width actors each doing n/width sequential GETs of size bytes: good count, nanoseconds
+fn burst(client: &HttpClient, port: u16, size: u64, n: u32, width: u32, want: Version) (u64, i64) {
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let per = n / width;
+  let t0 = Instant.now();
+  var w = 0u32;
+  while w < width {
+    let m = Many(client.clone());
+    m.run(url(port, sizePath(size).view()), per, want, dtx.clone());
+    w = w + 1u32;
+  }
+  var good = 0u64;
+  w = 0u32;
+  while w < width {
+    good = good + take[u64](&mut drx, 0u64);
+    w = w + 1u32;
+  }
+  (good, (Instant.now() - t0).nanos())
+}
+
+// The polled client: n GETs of size bytes, at most width in flight, on this thread: good count, nanoseconds
+fn polledBurst(cl: &uni httpclient.Client, lp: &uni Loop, port: u16, size: u64, n: u32, width: u32, want: Version) (u64, i64) {
+  let u = url(port, sizePath(size).view());
+  var asked = 0u32;
+  var inFlight = 0u32;
+  var answered = 0u32;
+  var good = 0u64;
+  var out = List[httpclient.Event]();
+  let t0 = Instant.now();
+  while answered < n {
+    while asked < n && inFlight < width {
+      cl.get(lp, u.view(), httpclient.Sink.Here(1u64));
+      asked = asked + 1u32;
+      inFlight = inFlight + 1u32;
+    }
+    cl.pump(lp, &uni out);
+    if out.len() == 0usize {
+      var limit = Instant.now() + Duration.fromMillis(100i64);
+      let a = cl.wakeAt();
+      if a < limit {limit = a;}
+      var comps = List[Completion]();
+      lp.poll(limit, &mut comps);
+      var c = 0usize;
+      while c < comps.len() {
+        let taken = cl.complete(lp, &mut comps[c]);
+        c = c + 1usize;
+      }
+      cl.pump(lp, &uni out);
+    }
+    var k = 0usize;
+    while k < out.len() {
+      let e = &mut out[k];
+      if e.kind == httpclient.EventKind.Data {cl.release(e.id, e.buf.len());}
+      else if e.kind == httpclient.EventKind.Response {if e.response.version == want && e.response.status == 200u16 {good = good + 1u64;}}
+      else if e.isTerminal() {
+        answered = answered + 1u32;
+        inFlight = inFlight - 1u32;
+      }
+      k = k + 1usize;
+    }
+    out.clear();
+  }
+  (good, (Instant.now() - t0).nanos())
+}
+
+fn line(what: &str, size: u64, n: u32, good: u64, ns: i64) {
+  printStr(what); printStr(" size "); printUInt(size); printStr(" n "); printUInt(u64.from(n));
+  printStr(" good "); printUInt(good); printStr(" ms "); printUInt(u64.from(ns) / 1000000u64);
+  printStr(" us/req "); printUInt(u64.from(ns) / 1000u64 / (if n == 0u32 {1u64} else {u64.from(n)})); printStr("\n");
+}
+
+fn bulkLine(good: u64, ns: i64) {
+  printStr("bulk 12MiB good "); printUInt(good); printStr(" ms "); printUInt(u64.from(ns) / 1000000u64);
+  printStr(" MB/s "); printUInt(12582912u64 * 1000u64 / u64.from(ns)); printStr("\n");
+}
+
+struct Marks {
+  messages: u64;
+  parks: u64;
+  activations: u64;
+  started: u64;
+  handedOver: u64;
+}
+
+fn marks() Marks {
+  let a = actors.stats();
+  let o = aio.opStats();
+  Marks(a.messages, a.parks, a.activations, o.started, o.handedOver)
+}
+
+// Thousandths per request of what moved during the run (server and client together: one process)
+fn moved(from: &Marks, n: u64) {
+  let m = marks();
+  printStr("per1000req messages "); printUInt((m.messages - from.messages) * 1000u64 / n);
+  printStr(" parks "); printUInt((m.parks - from.parks) * 1000u64 / n);
+  printStr(" activations "); printUInt((m.activations - from.activations) * 1000u64 / n);
+  printStr(" aioStarted "); printUInt((m.started - from.started) * 1000u64 / n);
+  printStr(" handedOver "); printUInt((m.handedOver - from.handedOver) * 1000u64 / n);
+  printStr("\n");
+}
+
+fn main() i32 {
+  initAll();
+  let h3 = envNum("ACT_PROTO", 3u64) == 3u64;
+  let want = if h3 {Version.Http3} else {Version.Http2};
+  let n = u32.from(envNum("ACT_N", 100u64));
+  var phase = String.from("lat");
+  match env.get("ACT_PHASE") {
+    case let Some(s) {phase = s.clone();}
+    else {}
+  }
+  var polled = false;
+  match env.get("ACT_CLIENT") {
+    case let Some(s) {polled = s.view() == "polled";}
+    else {}
+  }
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  {
+    let certFile = certs("server.pem");
+    let keyFile = certs("server.key");
+    var scfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile));
+    // ACT_ROUTED=1: a routed server with one queue route, whose HTTP/3 is served by the endpoint and connection
+    // actors (row 637); without it, HTTP/3 is served by the Service
+    if envNum("ACT_ROUTED", 0u64) == 1u64 {scfg = scfg.routes(HttpRoutes.make().queue("", "/"));}
+    if h3 {scfg = scfg.offerHttp3(&h3driver.plugin);} else {scfg = scfg.offerHttp2();}
+    let acceptor = Acceptor(Server.none());
+    acceptor.open(scfg, ptx.clone());
+    let port = take[u16](&mut prx, 0u16);
+    acceptor.serve();
+    if port == 0u16 {printStr("listen failed\n"); libc.exit(1i32);}
+    var size = 2u64;
+    var width = 1u32;
+    if phase.view() == "burst" {size = 64u64; width = 16u32;}
+    if polled {
+      var lp = Loop.mustMake();
+      var cfg = httpclient.Config.make();
+      cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+      cfg.tlsConfig.offline = true;
+      if h3 {
+        cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+        cfg.http3Origins.push(url(port, ""));
+      }
+      var cl = httpclient.Client.make(cfg);
+      let wg, wns = polledBurst(&uni cl, &uni lp, port, 2u64, 10u32, 1u32, want);
+      let before = marks();
+      if phase.view() == "lat" {
+        let g1, t1 = polledBurst(&uni cl, &uni lp, port, 65536u64, n, 1u32, want);
+        line("lat", 65536u64, n, g1, t1);
+        let g2, t2 = polledBurst(&uni cl, &uni lp, port, 4096u64, n, 1u32, want);
+        line("lat", 4096u64, n, g2, t2);
+      } else if phase.view() == "bulk" {
+        var r = 0u32;
+        while r < 4u32 {
+          let g, t = polledBurst(&uni cl, &uni lp, port, 12582912u64, 1u32, 1u32, want);
+          bulkLine(g, t);
+          r = r + 1u32;
+        }
+      } else {
+        let g, t = polledBurst(&uni cl, &uni lp, port, size, n, width, want);
+        line("polled", size, n, g, t);
+        moved(&before, u64.from(n));
+      }
+      cl.abortAll(&uni lp);
+    } else {
+      let client = trusting(port, h3);
+      // warm the connection
+      let wg, wns = burst(&client, port, 2u64, 10u32, 1u32, want);
+      let before = marks();
+      if phase.view() == "lat" {
+        let g1, t1 = burst(&client, port, 65536u64, n, 1u32, want);
+        line("lat", 65536u64, n, g1, t1);
+        let g2, t2 = burst(&client, port, 4096u64, n, 1u32, want);
+        line("lat", 4096u64, n, g2, t2);
+      } else if phase.view() == "bulk" {
+        var r = 0u32;
+        while r < 4u32 {
+          let g, t = burst(&client, port, 12582912u64, 1u32, 1u32, want);
+          bulkLine(g, t);
+          r = r + 1u32;
+        }
+      } else {
+        let g, t = burst(&client, port, size, n, width, want);
+        line("actor", size, n, g, t);
+        moved(&before, u64.from(n));
+      }
+    }
+    acceptor.stop();
+  }
+  finalAll();
+  let c = aio.opStats();
+  printStr("started "); printUInt(c.started); printStr(" handedOver "); printUInt(c.handedOver); printStr("\n");
+  
+  let s = actors.stats();
+  printStr("messages "); printUInt(s.messages); printStr(" activations "); printUInt(s.activations); printStr(" parks "); printUInt(s.parks); printStr("\n");
+  0i32
+}
