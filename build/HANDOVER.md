@@ -1,32 +1,20 @@
-# HANDOVER, lane 3696, row 1137 (item 2 of brief Briefs/row-1132.md: HttpResponse.events / eventsWith, heartbeat, relay)
-Worktree C:\src\cone-wt-3696, branch lane-3696-row1137, base master 3979fdd5a. Worktree is clean/complete (the machine is
-very slow: git ops took many minutes, run long git ops detached with Start-Process, never in a 10-min background task).
-Compiler copied into build\x64-release (master == base, packages-only change, no rebuild). Helpers: build\env.ps1 (env vars),
-`pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3696 pwsh -NoProfile -File build/t.ps1 <testname>`
-runs one actorhttp test via congo (baseline: bodyevents ok). Files must be edited with Edit/Write (a hook blocks python write-open).
+# Lane 3910 handover (row 1343)
+Worktree C:\src\cone-wt-3910, branch lane3910-small-items, base d72b57910. Runner: `pwsh -NoProfile -File build/pt.ps1 <pkg> [test]` (runs congo test through loaded-run, log in build\).
+Edit files with the Edit/Write tools (a hook blocks in-place shell edits and python writes).
 
-## Done (committed WIP, may not compile yet)
-serverexchanges.cone: Strm got `beat: Option[Duration]`, `beatAt: Option[Instant]` (constructor at ~line 356 updated);
-host struct got `beats: bool` (make() updated). NOTHING ELSE yet.
+DONE and committed (each tested; package tests pass):
+1. stdinput.nextLine, in stdinput (actors imports no stdinput, so no cycle). Test stdinput/tests/nextline.cone. Not tested: a read pending at shutdown. waitQuiet does not wait for the pending read (the test waits on flags). The "ticker runs while the read waits" case is weak (reads from a file answer at once).
+2. httpclient Request.reuse + noReuse(); core connDone(pc,f,keep) retires politely when !keep (HTTP/1 only; h2 ignores it). Test: a section in httpclient/tests/retry.cone (68 -> 78 checks).
+3. aio IoLimits.both(group, deadline). Test aio/tests/both.cone.
+5. deflate Deflater.makeWindow(format, level, windowBits 9..15) (head List[u32] and prev List[u16] of 1<<wbits, mask wm threaded through the matcher; zlib header CINFO; slide uses the window) and Inflater.setUnlimited(). Test deflate/tests/window.cone (38 checks); all 21 deflate tests pass (byte-identity ones included). Table memory per Deflater: wbits 15 = 192 KiB (4+2 B x 32768), wbits 9 = 3 KiB (computed from the code, not measured with a tool).
+6. fs.rename via MoveFileExW(REPLACE_EXISTING) on Windows (renameWindows). fs/tests/files.cone changed (76 -> 81 checks); fs 12/12 and logsink 5/5 pass. No in-repo caller relied on the Windows refusal (logsink rotate removes then renames; its held-file test still passes).
 
-## To do (design already settled by reading code; items 1,3,4 are already on master: sized, walkStep, MUT_NO_WRITE_TURN)
-1. responder.cone: `HttpBody.Streamed {pieces; beat: Option[Duration];}`; fix `stream()` ctor (add None[Duration]) and the match
-   `case var &mut Streamed(s)` in serverexchanges.cone ~line 673 (take s.beat too; pass to startWalk).
-   Add `HttpResponse.events(events: EventGen)` -> eventsWith(ResponseHead.make(200u16), events, None[Duration]) and
-   `eventsWith(head, events: EventGen, heartbeat: Option[Duration])`: checkResponseHead, add Content-Type text/event-stream and
-   Cache-Control no-cache unless head.headers.has(..), body Streamed(Some(Uni(eventPieces(events))), heartbeat) (non-positive -> None).
-   EventGen is `alias EventGen = Uni[actors.AsyncIterator[Result[sse.Event, AnyError]] + Sendable]` in stream.cone (the client's EventStream.events type, so a relay is `HttpResponse.events(es.events)`).
-   Adapter: `async fn eventPieces(var events: EventGen) yields fn(back: Option[IoBuf]) PieceItem` loop: `await events.next()`;
-   Ok(ev) -> `var text = String(); ev.encodeInto(&mut text);` IoBuf.tryMake(text.len()) (None -> yield Err(AnyError.from(BodyError.failed(httpclient.Failure.make(httpclient.Stage.Limit, 0u32, ErrorKind.TooLarge, "..."))))  as stream.cone limitError does) then b.append(text.view()); yield Ok; Err(e) -> yield Err, return; None -> return. One event = one piece (heartbeat can never land inside).
-2. serverexchanges.cone: startWalk(.., beat: Option[Duration]) sets r.beat, and host `beats = true` when beat is Some.
-   `fn parked(self:&mut, stream, rid) bool`: if !beats return false; record with r.rid==rid && r.beat Some(d) -> r.beatAt = Some(now+d); true.
-   walkStep: at entry `if beats { clear r.beatAt }` (after the live check). nextDeadline(): currently `if !timed {return best}`; make it `if !timed && !beats`, only use h1By when timed, and also consider each stream's beatAt. expire(): call `self.beat(sc, host, now)` BEFORE the `#if MUT_NO_REQUEST_DEADLINE ... if !timed {return;}` block. `fn beat`: if !beats return; collect streams with beatAt<=now and walking and held none; unless protoClosed: build IoBuf from sse.comment("ping") via IoBuf.tryMake (None: skip), `offerPiece(sc, stream, piece)`; refused (Some) -> drop it; re-arm beatAt = now + d. (Walk is parked in `await body.next`, so a whole comment piece between pieces is safe on H1 chunked, H2, H3.)
-   Mutant idea: MUT_BEAT_SPLIT = heartbeat written INSIDE an event (design says impossible by construction; the test interleaves heartbeats with large events and checks the client's parse). A realistic mutant: heartbeat sent while a piece is held (`held` Some) or without `beatAt` clear -> or "no heartbeat" (test: quiet stream gets comment, busy stream none).
-3. xWalk in routedserver.cone (~738) and h3endpoint.cone (~1187): before `await body.next(..)`: `if hx.parked(stream, rid) {self.setTimer();}` (ConnActor: hx is a field, plain call; H3: hx is Option, use `match &mut hx`, and H3 needs a small timer-arm fn like the wake computation in `settle()` ~line 990-1022: takeConn, a.pollTimeout(), putConn, h.nextDeadline(), tm.set/clear). The timer loops (routedserver timerLoop ~530, h3endpoint ~830) already call hx.expire(...) and then turn()/drive(), which write the queued heartbeat.
-4. Tests (new files in packages/actorhttp/tests, model on tests/events.cone: queue route, HttpClient.standard(), client.events / client.stream, Gate actor; and tests/routedh2.cone for HTTP/2 over TLS certs ../../../../../tls/tests/certs; h3driver/tests/routedh3.cone for H3): (a) feed with named event+id+retry, via HttpResponse.events, checked through client events (show()); (b) heartbeat: quiet stream read raw with client.stream sees ": ping" chunks, a busy stream none; (c) heartbeats interleaved with large events (e.g. 200 KB data), client Reader parse intact; (d) relay: handler fetches /events with client.events and answers HttpResponse.events(es.events), read through client events on H1 and H2 (H3 in h3driver if reachable); (e) client leaving: the source generator dropped (Leaving final counter as events.cone); (f) messages per event: see how tests count messages (grep "messages" in tests/eventstage.cone / bodypieces) else say not done. Bless .out after checking by hand. Add test name to congo.toml `quiet` only if timing-sensitive.
-5. Docs: actorhttp.cone header comments (A STREAMED RESPONSE BODY section mentions sized/stream; add events+heartbeat), responder.cone comments; update tests/bodyevents.cone + events.cone to use HttpResponse.events instead of test-local eventPiece (row 1136's note: "until item 2 is built"), check `.out` unchanged.
-6. Finish per protocol: merge origin/master, run actorhttp package tests (congo test in packages/actorhttp, through loaded-run -LrBuild) and h3driver, push, `gh pr create --base master`, body ends with the Claude Code line; commit messages end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Reach: actorhttp, h3driver (and anything importing actorhttp's HttpBody - none). Write C:\src\zz-lanes\3696\result.json last.
-
-## Judgement calls so far
-- heartbeat comment text ": ping" (the sse test's own); heartbeat <=0 treated as none; Streamed gets a `beat` field instead of a new HttpBody variant.
-- Heartbeat timer rides the existing nextDeadline()/expire() hooks, independent of `timed`.
+LEFT:
+- Item 7: http.acceptsEncoding (packages/http/src/fields.cone, near listHas line 83), format.hexBytes / parseHexBytes (packages/format/src/format.cone near hex ~452), Url.queryValue + url.queryPairs (packages/url/src/url.cone). Tests as in the brief.
+- Docs: a one-line manual entry with example per new public name in doc/manual/library.html (stdinput.nextLine, Request.noReuse, IoLimits.both, Deflater.makeWindow, Inflater.setUnlimited, the fs.rename change, item 7 names): none written yet. The header comment of fs/tests/files.cone (line ~13) still says Windows refuses rename onto a file: update.
+- Before/after line counts per item (brief asks): estimate only.
+- Linux runs (linuxq) of the new tests: not done (needs a push first).
+- Finishing: merge origin/master, rerun touched packages (stdinput, httpclient, aio, deflate, fs, logsink, http, format, url), `git status --ignored packages/`, push, PR (one PR is fine; brief allows one per item), report.
+- Judgement calls so far: nextLine placed in stdinput; h2 ignores noReuse; makeWindow clamps a window outside 9..15; a small setLimit stops at a match boundary (999751 of 1000000 seen) while the 1 GiB cap gave exactly 1 GiB.
+- Prove-first: the tests fail on master by construction (the new names do not exist; fs test's old Windows branch expected refusal). No master log saved.
+- Items 4 (moved to row 1384), 19-21 are out of scope per the brief.
