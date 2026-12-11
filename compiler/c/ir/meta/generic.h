@@ -167,9 +167,11 @@ FnSigNode *genericClosureSig(TypeCheckState *pstate, FnDclNode *generic, Nodes *
 // with the type parameters the other (checked) arguments and the type expected of
 // the call's value say; NULL where some are still unsaid. See generic.c.
 INode *genericFnArgExpect(TypeCheckState *pstate, FnDclNode *generic, Nodes *args, uint32_t argi,
-        uint32_t firstparm, INode *expectType);
+        uint32_t firstparm, INode *expectType, uint32_t variants);
 INode *genericStructArgExpect(TypeCheckState *pstate, StructNode *generic, Nodes *args, uint32_t argi,
-        INode *expectType);
+        INode *expectType, uint32_t variants);
+// ('variants': bit j set when argument j is a variant of a non-generic enum, which
+// says nothing of the bare type parameter it fills.)
 
 // Does a generic variant have a type parameter none of its fields names ('None')?
 int genericVariantParmUnnamed(StructNode *variant);

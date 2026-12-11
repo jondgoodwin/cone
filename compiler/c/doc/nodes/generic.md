@@ -657,19 +657,18 @@ false diagnostic. The cost is silent acceptance — see Hazards.
    types the `None` as `x == None` does.
 
    **A variant of a non-generic enum given to a generic** (`Err(Fault.SoldOut)`,
-   `Ok(Drink.Tea)`, `Some(Fault.Short(3))`) is held back the same way:
-   `fnCallArgIsCtor` is true for it too, so long as no function call is among its
-   values (a call would change the order narrowing sees). An operator applied to
-   operands that are themselves no calls, `m + c`, is no call here (`fnCallArgPlain`),
-   so `Ok(State.HasMoney(m + c))` is held back too; a function call, or a field read
-   written `p.m`, among the values still keeps it from being held back (row 771).
-   It names no type parameter of
-   its own, so where the call goes may say its place is the enum: `genericFnArgExpect`
-   / `genericStructArgExpect` answer `Fault`, and `iexpCoerceIn` widens the variant
-   to it before the call's inference reads the argument's type, so `E` is `Fault`
-   and not `Fault.SoldOut`, as when a variant is passed to a parameter of its enum.
-   With no expected type the answer is none, the argument is checked as it always
-   was, and the type argument is the variant's own type.
+   `Ok(Drink.Tea)`, `Some(Fault.Short(3))`) is not held back but checked in its place in the order (`fnCallArgIsPlainVariant`),
+   whatever calls or field reads are among its values, since a non-generic variant
+   types the same wherever it is checked and narrowing must see source order
+   (`narrowCallMade`; row 778). It names no type parameter of
+   its own, so where the call goes may say its place is the enum: after the first
+   argument loop `genericFnArgExpect` / `genericStructArgExpect` answer `Fault`, and
+   `iexpCoerceIn` widens the variant to it before the call's inference reads the
+   argument's type, so `E` is `Fault` and not `Fault.SoldOut`, as when a variant is
+   passed to a parameter of its enum. Such a sibling says nothing of its bare type
+   parameter in `genericArgExpect` (the `variants` mask), so `pair(State.A, State.B)`
+   is a `State` when the place says so. With no expected type the answer is none, the
+   argument is left as it was checked, and the type argument is the variant's own type.
 
 **A generic method called on a receiver** — `h.pick(6)`, `h.pick[i32](6)` — is
 instantiated by `fnCallLowerMethod` rather than here, since the method is known
