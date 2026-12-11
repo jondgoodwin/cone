@@ -2970,6 +2970,10 @@ pub struct Reply is Sendable {
   fn final(self: &uni) {
     letGoReply(to, id, cell);
     if (meta & replyOp) != 0u64 {
+      // dying unanswered (an answered reply is spent): the program's end counts it (AWAITS ABANDONED AT THE END)
+      if (meta & (replySpent | replyUnder)) == 0u64 {
+        abandonedAtEnd();
+      }
       opSpent();
     }
   }
@@ -2994,6 +2998,10 @@ const replyHasId = 1u64;
 const replyBoxed = 2u64;
 const replyOp = 4u64;
 const replySpent = 8u64;
+// An operation's reply that is not counted as an abandoned await when it dies unanswered: the one an
+// orCancelledOp starts under its envelope (orcancelled.cone). The envelope is the await, and counts once. The
+// top bit, which a size (times 16) never reaches
+const replyUnder = 0x8000000000000000u64;
 
 // A reply's meta, from the value's size and its flags
 fn metaOf(size: usize, flags: u64) u64 {
@@ -6234,7 +6242,7 @@ pub struct Stats {
   pub monitorFinds: u64 = 0u64; // the monitor's finds: times it found a worker holding one turn for a whole tick with actors waiting in its queue, and moved the queue to the inject queue (THE MONITOR)
   pub monitorMoved: u64 = 0u64; // the actors those moves took off the queues
   pub refused: u64 = 0u64;      // sends from threads other than the workers refused because the stop had begun (THE STOP'S GATE); their messages were dropped by the senders
-  pub awaitsPending: u64 = 0u64;  // awaited operations (I/O, timers, FutureSet, orCancelled) started and not yet answered, read now; an actor awaiting another actor's behaviour is not counted
+  pub awaitsPending: u64 = 0u64;  // awaited operations (I/O, timers, FutureSet, orCancelled) started and not yet answered, read now; an actor awaiting another actor's behaviour is not counted. Once the program is ending (main has returned and the runtime has since been quiet), an abandoned await stays counted
 }
 
 // What configure set, read when the workers start: atomics, since 'configure'
@@ -6300,6 +6308,9 @@ fn @initpure init() {
   opsStarted = Atomic[u64].of(0u64);
   opsEnded = Atomic[u64].of(0u64);
   opsDoubled = Atomic[u64].of(0u64);
+  endMarked = Atomic[u32].of(0u32);
+  endLatched = Atomic[u32].of(0u32);
+  endAbandoned = Atomic[u64].of(0u64);
   shutPhase = Atomic[u32].of(0u32);
   shutLock = sync.Mutex.make();
   shutWaits = Atomic[usize].of(0usize);
@@ -6558,6 +6569,10 @@ pub fn waitQuiet() {
     sync.futexWait(&(*s).quiet, q);
   }
   (*s).done.sub(1u32);
+  // the first quiet after main's return: the program is ending from here (AWAITS ABANDONED AT THE END)
+  if endMarked.loadOrdered(MemOrder.SeqCst) != 0u32 && !gateShut() {
+    endLatched.storeOrdered(1u32, MemOrder.SeqCst);
+  }
   gateLeave();
 }
 
@@ -6579,7 +6594,34 @@ fn awaitsPendingNow() u64 {
   let spent = opsEnded.loadOrdered(MemOrder.SeqCst);
   let started = opsStarted.loadOrdered(MemOrder.SeqCst);
   let less = spent + opsDoubled.loadOrdered(MemOrder.SeqCst);
-  if started > less {started - less} else {0u64}
+  let open = if started > less {started - less} else {0u64};
+  open + endAbandoned.loadOrdered(MemOrder.SeqCst)
+}
+
+// AWAITS ABANDONED AT THE END. A program that ends while an actor still awaits an operation (a package's
+// final ends the I/O it holds: actorhttp's fetch, a server's next) drops that operation's reply unanswered,
+// and by the time anyone counts it is spent. So that the program's own count stays true, an await whose reply
+// dies unanswered stays in Stats.awaitsPending once the program is ending: 'programReturned' (called by the
+// compiler's cone.finalAll as main returns, before any module's final), and then the first waitQuiet that
+// returns with the runtime running and quiet. Replies dropped in ordinary running before that (a program
+// whose main returns at once and whose actors drop replies as they work) are not counted. Only
+// awaitsPendingNow adds the count, so waitUntilIdle (idleNow) is unaffected. An await counts once: an
+// orCancelledOp's inner operation carries replyUnder, and its envelope counts
+let endMarked: Atomic[u32];
+let endLatched: Atomic[u32];
+let endAbandoned: Atomic[u64];
+
+// The program's main has returned. Only the compiler calls this, as it calls startAwait and the other seams:
+// the stitched cone.finalAll, after it has claimed the final and before the first module's final runs, in a
+// program that has this package. A program author has nothing to call
+pub fn programReturned() {
+  endMarked.storeOrdered(1u32, MemOrder.SeqCst);
+}
+
+fn abandonedAtEnd() {
+  if endLatched.loadOrdered(MemOrder.SeqCst) != 0u32 {
+    endAbandoned.addOrdered(1u64, MemOrder.SeqCst);
+  }
 }
 
 // An awaited operation's reply is spent, by its answer (after the answer's
