@@ -3138,6 +3138,45 @@ static void fnCallLowerTupleCompare(TypeCheckState *pstate, FnCallNode *node) {
     fnCallFinalizeArgs(pstate, node);
 }
 
+// '.hash(h)' on a fixed array whose elements are Hash, through any depth of arrays:
+// core's 'mem.arrayHash' (arrayHashFn), instantiated at the array type and that
+// element. Answers 0, changing nothing, where this is not such a call.
+static int fnCallLowerArrayHash(TypeCheckState *pstate, FnCallNode *node) {
+    if (node->methfld == NULL || !isNameUseNode(node->methfld)
+        || ((NameUseNode*)node->methfld)->namesym != hashName
+        || node->args == NULL || node->args->used != 1 || arrayHashTrait() == NULL)
+        return 0;
+    INode *arraytype = iexpGetTypeDcl(node->objfn);
+    if (arraytype->tag == RefTag) {
+        // Nothing is reached through a key: the dispatch refuses it
+        if (lifeIsKey(arraytype))
+            return 0;
+        arraytype = itypeGetTypeDcl(((RefNode*)arraytype)->vtexp);
+    }
+    if (arraytype->tag != ArrayTag)
+        return 0;
+    INode *elemtype = arrayElemType(arraytype);
+    while (itypeGetTypeDcl(elemtype)->tag == ArrayTag)
+        elemtype = arrayElemType(itypeGetTypeDcl(elemtype));
+    if (!genericTypeIs(elemtype, arrayHashTrait()))
+        return 0;
+    Nodes *typeargs = newNodes(2);
+    nodesAdd(&typeargs, arraytype);
+    nodesAdd(&typeargs, elemtype);
+    FnDclNode *instance = genericMethodInstance(pstate, node, arrayHashFn(), typeargs, unknownType);
+    if (instance == NULL) {
+        node->vtype = errorType;
+        return 1;
+    }
+    fnCallLendEnumOperand(pstate, &node->objfn);
+    nodesInsert(&node->args, node->objfn, 0);
+    node->objfn = (INode*)newNameUseFromDclNode((INode*)instance, (INode*)node);
+    node->methfld = NULL;
+    node->vtype = ((FnSigNode*)instance->vtype)->rettype;
+    fnCallFinalizeArgs(pstate, node);
+    return 1;
+}
+
 // An array literal compared with an array of another type takes that array's
 // element type, as it does where that type is declared ('let b: Array[i64, 2] =
 // [1, 2]'), when it holds only literals with no type of their own and the other
@@ -6711,6 +6750,8 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
     // Dispatch for correct handling based on the type of the object
     int ownerread = 0;
 dispatch:
+    if (fnCallLowerArrayHash(pstate, node))
+        return;
     switch (objtype->tag) {
     // Pure function call
     case FnSigTag:
