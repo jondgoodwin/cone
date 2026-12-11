@@ -53,7 +53,7 @@ pub struct ZipWriter {
   }
 
   // The archive comment (at most 65535 bytes); say it before 'finish'. False if it is too long.
-  pub fn setComment(self: &uni, text: &str) bool {
+  pub fn setComment(self: &mut, text: &str) bool {
     if text.len() > 65535usize || finished { return false; }
     comment = String.from(text);
     true
@@ -62,7 +62,7 @@ pub struct ZipWriter {
   // With 'true', every entry and the end are written with zip64 records, whatever their sizes (this is
   // how the zip64 readers are tested). With 'false', the default, zip64 is used where a size, an offset
   // or the entry count needs it, and for an entry whose options ask for it.
-  pub fn setZip64(self: &uni, always: bool) { always64 = always; }
+  pub fn setZip64(self: &mut, always: bool) { always64 = always; }
 
   // How many entries so far
   pub fn count(self: &) u64 { added }
@@ -74,19 +74,19 @@ pub struct ZipWriter {
   // refuse is written all the same), its data, and how to write it. A name already added is refused
   // (BadArgument), as are one that is empty or over 65535 bytes. Non-ASCII names are written as
   // UTF-8 with flag bit 11 set.
-  pub fn add(self: &uni, name: &str, data: &Array[u8], opts: &EntryOptions) Result[void, ZipError] {
+  pub fn add(self: &mut, name: &str, data: &Array[u8], opts: &EntryOptions) Result[void, ZipError] {
     self.addEntry(name, data, opts, false)
   }
 
   // Adds a folder entry (the name gets its '/' if it lacks one)
-  pub fn addDir(self: &uni, name: &str, opts: &EntryOptions) Result[void, ZipError] {
+  pub fn addDir(self: &mut, name: &str, opts: &EntryOptions) Result[void, ZipError] {
     var n = String.from(name);
     if !n.endsWith("/") { n.append("/"); }
     self.addEntry(n.view(), "", opts, true)
   }
 
   // Adds the file at 'path' under 'name'. Its modification time is not read; set 'opts.modified'.
-  pub fn addFile(self: &uni, name: &str, path: &Path, opts: &EntryOptions) Result[void, ZipError] {
+  pub fn addFile(self: &mut, name: &str, path: &Path, opts: &EntryOptions) Result[void, ZipError] {
     let m = fs.mapFile(path)?;
     self.addEntry(name, m.view(), opts, false)
   }
@@ -95,7 +95,7 @@ pub struct ZipWriter {
   // file, in name order, each named 'prefix' then its path below 'root' ('prefix' "" or ending in '/').
   // The files' modification times are the files' own. Links are skipped. The folder 'root' itself gets
   // no entry.
-  pub fn addTree(self: &uni, root: &Path, prefix: &str, opts: &EntryOptions) Result[void, ZipError] {
+  pub fn addTree(self: &mut, root: &Path, prefix: &str, opts: &EntryOptions) Result[void, ZipError] {
     let listed = fs.readDir(root)?;
     var k = 0usize;
     while k < listed.len() {
@@ -120,7 +120,7 @@ pub struct ZipWriter {
     Ok[void, ZipError](nil)
   }
 
-  fn addEntry(self: &uni, name: &str, data: &Array[u8], opts: &EntryOptions, folder: bool) Result[void, ZipError] {
+  fn addEntry(self: &mut, name: &str, data: &Array[u8], opts: &EntryOptions, folder: bool) Result[void, ZipError] {
     if finished {
       return refusal[void](ErrorKind.BadArgument, 0u64, "the archive is finished; nothing can be added");
     }
@@ -163,67 +163,67 @@ pub struct ZipWriter {
     }
     let needed = if wide || wideOff { 45u32 } else if folder { 20u32 } else { versionNeeded(method) };
     // Local header
-    put32(&uni out, 0x04034B50u32);
-    put16(&uni out, needed);
-    put16(&uni out, flags);
-    put16(&uni out, u32.from(method));
-    put16(&uni out, u32.from(time));
-    put16(&uni out, u32.from(date));
-    put32(&uni out, sum);
-    put32(&uni out, if wide { 0xFFFFFFFFu32 } else { u32.from(csize) });
-    put32(&uni out, if wide { 0xFFFFFFFFu32 } else { u32.from(n) });
-    put16(&uni out, u32.from(name.len()));
-    put16(&uni out, (if wide { 20u32 } else { 0u32 }) + (if stamped { 9u32 } else { 0u32 }));
-    putBytes(&uni out, name);
+    put32(&mut out, 0x04034B50u32);
+    put16(&mut out, needed);
+    put16(&mut out, flags);
+    put16(&mut out, u32.from(method));
+    put16(&mut out, u32.from(time));
+    put16(&mut out, u32.from(date));
+    put32(&mut out, sum);
+    put32(&mut out, if wide { 0xFFFFFFFFu32 } else { u32.from(csize) });
+    put32(&mut out, if wide { 0xFFFFFFFFu32 } else { u32.from(n) });
+    put16(&mut out, u32.from(name.len()));
+    put16(&mut out, (if wide { 20u32 } else { 0u32 }) + (if stamped { 9u32 } else { 0u32 }));
+    putBytes(&mut out, name);
     if wide {
-      put16(&uni out, 1u32);
-      put16(&uni out, 16u32);
-      put64(&uni out, n);
-      put64(&uni out, csize);
+      put16(&mut out, 1u32);
+      put16(&mut out, 16u32);
+      put64(&mut out, n);
+      put64(&mut out, csize);
     }
     if stamped {
-      put16(&uni out, u32.from(unixTimeTag));
-      put16(&uni out, 5u32);
+      put16(&mut out, u32.from(unixTimeTag));
+      put16(&mut out, 5u32);
       out.push(1u8);
-      put32(&uni out, u32.from(opts.modified));
+      put32(&mut out, u32.from(opts.modified));
     }
-    if method != methodStored() { putBytes(&uni out, body.view()); } else { putBytes(&uni out, data); }
+    if method != methodStored() { putBytes(&mut out, body.view()); } else { putBytes(&mut out, data); }
     // Central directory record
     let mode = if opts.mode != 0u32 { opts.mode } else if folder { 493u32 } else { 420u32 };
     let kind = if folder { 0x4000u32 } else { 0x8000u32 };
     let attrs = ((kind | mode) << 16u32) | (if folder { 0x10u32 } else { 0u32 });
     let zextra = (if wide { 16u32 } else { 0u32 }) + (if wideOff { 8u32 } else { 0u32 });
-    put32(&uni central, 0x02014B50u32);
-    put16(&uni central, 0x0300u32 | needed);
-    put16(&uni central, needed);
-    put16(&uni central, flags);
-    put16(&uni central, u32.from(method));
-    put16(&uni central, u32.from(time));
-    put16(&uni central, u32.from(date));
-    put32(&uni central, sum);
-    put32(&uni central, if wide { 0xFFFFFFFFu32 } else { u32.from(csize) });
-    put32(&uni central, if wide { 0xFFFFFFFFu32 } else { u32.from(n) });
-    put16(&uni central, u32.from(name.len()));
-    put16(&uni central, (if zextra > 0u32 { zextra + 4u32 } else { 0u32 }) + (if stamped { 9u32 } else { 0u32 }));
-    put16(&uni central, u32.from(opts.comment.len()));
-    put16(&uni central, 0u32);
-    put16(&uni central, 0u32);
-    put32(&uni central, attrs);
-    put32(&uni central, if wideOff { 0xFFFFFFFFu32 } else { u32.from(offset) });
-    putBytes(&uni central, name);
+    put32(&mut central, 0x02014B50u32);
+    put16(&mut central, 0x0300u32 | needed);
+    put16(&mut central, needed);
+    put16(&mut central, flags);
+    put16(&mut central, u32.from(method));
+    put16(&mut central, u32.from(time));
+    put16(&mut central, u32.from(date));
+    put32(&mut central, sum);
+    put32(&mut central, if wide { 0xFFFFFFFFu32 } else { u32.from(csize) });
+    put32(&mut central, if wide { 0xFFFFFFFFu32 } else { u32.from(n) });
+    put16(&mut central, u32.from(name.len()));
+    put16(&mut central, (if zextra > 0u32 { zextra + 4u32 } else { 0u32 }) + (if stamped { 9u32 } else { 0u32 }));
+    put16(&mut central, u32.from(opts.comment.len()));
+    put16(&mut central, 0u32);
+    put16(&mut central, 0u32);
+    put32(&mut central, attrs);
+    put32(&mut central, if wideOff { 0xFFFFFFFFu32 } else { u32.from(offset) });
+    putBytes(&mut central, name);
     if zextra > 0u32 {
-      put16(&uni central, 1u32);
-      put16(&uni central, zextra);
-      if wide { put64(&uni central, n); put64(&uni central, csize); }
-      if wideOff { put64(&uni central, offset); }
+      put16(&mut central, 1u32);
+      put16(&mut central, zextra);
+      if wide { put64(&mut central, n); put64(&mut central, csize); }
+      if wideOff { put64(&mut central, offset); }
     }
     if stamped {
-      put16(&uni central, u32.from(unixTimeTag));
-      put16(&uni central, 5u32);
+      put16(&mut central, u32.from(unixTimeTag));
+      put16(&mut central, 5u32);
       central.push(1u8);
-      put32(&uni central, u32.from(opts.modified));
+      put32(&mut central, u32.from(opts.modified));
     }
-    putBytes(&uni central, opts.comment.view());
+    putBytes(&mut central, opts.comment.view());
     names.insert(String.from(name));
     added += 1u64;
     Ok[void, ZipError](nil)
@@ -231,7 +231,7 @@ pub struct ZipWriter {
 
   // Ends the archive: the central directory and the end records (zip64 ones when the count, a size or
   // an offset needs them, or always if 'setZip64(true)'). Nothing can be added after. Pull the rest.
-  pub fn finish(self: &uni) Result[void, ZipError] {
+  pub fn finish(self: &mut) Result[void, ZipError] {
     if finished {
       return refusal[void](ErrorKind.BadArgument, 0u64, "the archive is already finished");
     }
@@ -243,32 +243,32 @@ pub struct ZipWriter {
     let wide = always64 || total >= 0xFFFFu64 || cdOffset >= 0xFFFFFFFFu64 || cdSize >= 0xFFFFFFFFu64;
     if wide {
       let at = gone + u64.from(out.len());
-      put32(&uni out, 0x06064B50u32);
-      put64(&uni out, 44u64);
-      put16(&uni out, 45u32);
-      put16(&uni out, 45u32);
-      put32(&uni out, 0u32);
-      put32(&uni out, 0u32);
-      put64(&uni out, total);
-      put64(&uni out, total);
-      put64(&uni out, cdSize);
-      put64(&uni out, cdOffset);
-      put32(&uni out, 0x07064B50u32);
-      put32(&uni out, 0u32);
-      put64(&uni out, at);
-      put32(&uni out, 1u32);
+      put32(&mut out, 0x06064B50u32);
+      put64(&mut out, 44u64);
+      put16(&mut out, 45u32);
+      put16(&mut out, 45u32);
+      put32(&mut out, 0u32);
+      put32(&mut out, 0u32);
+      put64(&mut out, total);
+      put64(&mut out, total);
+      put64(&mut out, cdSize);
+      put64(&mut out, cdOffset);
+      put32(&mut out, 0x07064B50u32);
+      put32(&mut out, 0u32);
+      put64(&mut out, at);
+      put32(&mut out, 1u32);
     }
     let all = always64;
-    put32(&uni out, 0x06054B50u32);
-    put16(&uni out, 0u32);
-    put16(&uni out, 0u32);
+    put32(&mut out, 0x06054B50u32);
+    put16(&mut out, 0u32);
+    put16(&mut out, 0u32);
     let c16 = if all || total >= 0xFFFFu64 { 0xFFFFu32 } else { u32.from(total) };
-    put16(&uni out, c16);
-    put16(&uni out, c16);
-    put32(&uni out, if all || cdSize >= 0xFFFFFFFFu64 { 0xFFFFFFFFu32 } else { u32.from(cdSize) });
-    put32(&uni out, if all || cdOffset >= 0xFFFFFFFFu64 { 0xFFFFFFFFu32 } else { u32.from(cdOffset) });
-    put16(&uni out, u32.from(comment.len()));
-    putBytes(&uni out, comment.view());
+    put16(&mut out, c16);
+    put16(&mut out, c16);
+    put32(&mut out, if all || cdSize >= 0xFFFFFFFFu64 { 0xFFFFFFFFu32 } else { u32.from(cdSize) });
+    put32(&mut out, if all || cdOffset >= 0xFFFFFFFFu64 { 0xFFFFFFFFu32 } else { u32.from(cdOffset) });
+    put16(&mut out, u32.from(comment.len()));
+    putBytes(&mut out, comment.view());
     finished = true;
     Ok[void, ZipError](nil)
   }
@@ -307,7 +307,7 @@ pub struct ZipWriter {
   }
 
   // Finishes the archive and answers all of its bytes
-  pub fn bytes(self: &uni) Result[List[u8], ZipError] {
+  pub fn bytes(self: &mut) Result[List[u8], ZipError] {
     if !finished {
       self.finish()?;
     }
@@ -320,7 +320,7 @@ pub struct ZipWriter {
   }
 
   // Finishes the archive and writes it to the file 'path' (made, or replaced), a megabyte at a time
-  pub fn saveTo(self: &uni, path: &Path) Result[void, ZipError] {
+  pub fn saveTo(self: &mut, path: &Path) Result[void, ZipError] {
     if !finished {
       self.finish()?;
     }
@@ -329,7 +329,7 @@ pub struct ZipWriter {
     var s = Status.MoreOutput;
     while s == Status.MoreOutput || first {
       piece.clear();
-      s = self.pull(&uni piece, 1048576usize);
+      s = self.pull(&mut piece, 1048576usize);
       let wrote = if first { fs.writeFile(path, piece.view()) } else { fs.appendFile(path, piece.view()) };
       wrote?;
       first = false;
