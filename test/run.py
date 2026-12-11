@@ -201,8 +201,21 @@ SCENARIO_KEYS = {
     "category", "description", "tags", "diagnostics", "exit", "xfail",
     "run", "unlocated", "check", "argv", "link", "include", "program_exit",
     "stderr_mask", "timeout", "compile_timeout", "link_options", "notes", "no_notes",
-    "release_only", "on_demand_only", "cpus",
+    "release_only", "on_demand_only", "cpus", "linux_link",
 }
+
+def congo_linker(conestd):
+    """Congo's own Linker (tools/congo/congo.py), imported by path: the link line a user's build has."""
+    spec = _importutil.spec_from_file_location("congo_for_run", REPO / "tools" / "congo" / "congo.py")
+    mod = _importutil.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod.Linker(Path(conestd))
+
+
+# Row 1324: 'linux_link' names a link behaviour the Linux build leans on, which
+# the scenario pins by how its own link ends (run on Linux only)
+LINUX_LINKS = ("duplicate", "gc")
 
 # Wall-clock seconds per process (R1.3) where neither the command line nor the
 # scenario says otherwise.
@@ -865,6 +878,10 @@ class Scenario:
     # they are not the run's own: a package built with one set of facts and a
     # program importing it with another
     link_options: tuple[str, ...] | None = None
+    # 'run' only, Linux only (skipped elsewhere): "duplicate" passes when the
+    # link fails with "multiple definition"; "gc" passes when a release link
+    # (--gc-sections) drops printFloat (a conestd function the program never calls) and a debug link keeps it
+    linux_link: str | None = None
     # 'run' only: the include file each package 'link' builds must generate,
     # byte for byte, pinned beside the program, which compiles against it.
     # Named for its package, so 'include/q.cone' is what 'q/q.conebuild' writes
@@ -1016,6 +1033,10 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
                         f"{where}: 'link' names {path.name}, whose object would"
                         f" overwrite the scenario's own")
 
+        linux_link = table.get("linux_link")
+        if linux_link is not None and (linux_link not in LINUX_LINKS or category != "run"):
+            raise SuiteError(f"{where}: 'linux_link' is one of {', '.join(LINUX_LINKS)}, on a 'run' scenario")
+
         link_options: tuple[str, ...] | None = None
         if "link_options" in table:
             if not link:
@@ -1159,6 +1180,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             argv=argv,
             link=link,
             link_options=link_options,
+            linux_link=linux_link,
             release_only=_release_only(where, table),
             cpus=_cpus(where, table),
             on_demand_only=table.get("on_demand_only", False) is True,
@@ -3159,6 +3181,11 @@ class Runner:
             return self.run_driver(scenario, spec, out_dir, started)
 
         result = Result(scenario, spec, PASS, 0.0)
+        if scenario.linux_link and HOST_OS != "linux":
+            result.status = SKIP
+            result.note = "linux_link: pins the Linux linker's behaviour"
+            result.seconds = time.monotonic() - started
+            return result
         if self.args.debug and (scenario.release_only or spec.release_only):
             result.status = SKIP
             result.note = "release_only: its expectation is a release build's"
@@ -3665,15 +3692,39 @@ class Runner:
             objs = [o for o in objs if not o.with_suffix(".bc").exists()] \
                 + [lto_dir / f"{i}.{ext}" for i in range(len(bitcode))]
         link_cmd = self.linker.command(objs, exe)
+        if scenario.linux_link == "gc":
+            # Congo's own link line, so the pin follows what users get (the release
+            # one passes --gc-sections), not a flag this harness adds
+            link_cmd = congo_linker(self.linker.conestd).command(
+                objs, exe, release="--debug" not in spec.options)
         result.commands.append(quote(link_cmd))
         linked = execute(link_cmd, REPO, out_dir, "link",
                          self.timeout_for(scenario), self.args.max_output, env=self.linker.env)
+        if scenario.linux_link == "duplicate":
+            text = linked.stdout + linked.stderr
+            if linked.code == 0 or "multiple definition" not in text:
+                result.status = FAIL
+                result.problems.append(
+                    f"the link of two objects defining one symbol should fail with 'multiple definition'; it exited {linked.code}\n"
+                    + indent(text))
+            return
         if linked.code != 0:
             result.status = FAIL
             result.problems.append(
                 f"link failed with status {linked.code}\n"
                 + indent(linked.stdout + linked.stderr))
             return
+
+        if scenario.linux_link == "gc":
+            listed = subprocess.run(["nm", str(exe)], capture_output=True, text=True, errors="replace").stdout
+            kept = re.search(r"\sprintFloat$", listed, re.M) is not None
+            wanted = "--debug" in spec.options
+            if kept != wanted:
+                result.status = FAIL
+                result.problems.append(
+                    "printFloat, which the program never calls, "
+                    + ("was removed by a debug link, which must keep it" if wanted
+                       else "is still in the program after a release link (--gc-sections), which must drop it"))
 
         result.commands.append(quote([str(exe)]))
         ran = execute([str(exe)], REPO, out_dir, "program",
