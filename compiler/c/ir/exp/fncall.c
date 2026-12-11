@@ -398,7 +398,12 @@ void fnCallMarkConstruction(FnCallNode *node) {
     INode *start = node->objfn;
     while (start->tag == FnCallTag && ((FnCallNode*)start)->objfn != NULL)
         start = ((FnCallNode*)start)->objfn;
-    inodeLexCopy((INode*)node, start);
+    // In a generic's instance the type may be a type argument ('T(x)' with T
+    // given as 'Two'), whose copy stands where the instance was written, not
+    // where the generic's body builds the value: that construction keeps its
+    // own place, and the instance is named by the "as instantiated by" note
+    if (!(isNameUseNode(start) && (start->flags & FlagInstArg)))
+        inodeLexCopy((INode*)node, start);
     node->flags |= FlagNew;
 }
 
