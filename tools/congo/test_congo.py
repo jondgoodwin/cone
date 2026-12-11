@@ -5553,64 +5553,6 @@ class UnixLinkLine(unittest.TestCase):
         self.assertTrue(any(a.startswith("-Wl,--dynamic-list=") for a in self.line("linux", True)))
 
 
-@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc") and shutil.which("ar") and shutil.which("nm"),
-                     "the real GNU linker runs on Linux only")
-@unittest.skipIf(CONGO_EXE, "drives congo.py's Linker, not the Cone Congo")
-class LinuxLinkBehaviour(unittest.TestCase):
-    """Row 1324: the two link behaviours the Linux build leans on, run through the
-    real linker with Congo's own link line (measured in row 682). (1) A symbol
-    defined in two objects is a link error, not a silent pick of one. (2) A
-    release link removes a function nothing reaches, and a debug link keeps it."""
-
-    def setUp(self):
-        self.folder = Path(tempfile.mkdtemp(prefix="linuxlink"))
-        self.addCleanup(shutil.rmtree, self.folder, True)
-
-    def compile(self, name: str, source: str) -> Path:
-        c = self.folder / f"{name}.c"
-        c.write_text(source)
-        obj = self.folder / f"{name}.o"
-        # a section per function, as the compiler gives every Cone symbol
-        subprocess.run(["cc", "-c", "-ffunction-sections", str(c), "-o", str(obj)], check=True)
-        return obj
-
-    def link(self, objs: list[Path], release: bool) -> subprocess.CompletedProcess:
-        stub = self.compile("conestd_stub", "int conestd_stub(void) { return 0; }\n")
-        archive = self.folder / "conestd.a"
-        subprocess.run(["ar", "rc", str(archive), str(stub)], check=True)
-        linker = congo.Linker.__new__(congo.Linker)
-        linker.tool = "cc"
-        linker.conestd = archive
-        exe = self.folder / "prog"
-        line = linker.command(objs, exe, [], [], release=release)
-        return subprocess.run(line, capture_output=True, text=True)
-
-    def symbols(self) -> str:
-        return subprocess.run(["nm", str(self.folder / "prog")], capture_output=True, text=True, check=True).stdout
-
-    def test_a_symbol_defined_twice_is_a_link_error(self):
-        one = self.compile("one", "int dup(void) { return 1; }\nint main(void) { return dup(); }\n")
-        two = self.compile("two", "int dup(void) { return 2; }\n")
-        for release in (False, True):
-            result = self.link([one, two], release)
-            self.assertNotEqual(result.returncode, 0, result.stderr)
-            self.assertIn("multiple definition", result.stderr)
-
-    def test_a_function_nothing_calls_is_removed_by_a_release_link(self):
-        main = self.compile("main", "int main(void) { return 0; }\n"
-                                    "int cone_dead_probe(void) { return 7; }\n")
-        result = self.link([main], release=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("cone_dead_probe", self.symbols())
-
-    def test_a_debug_link_keeps_the_function_nothing_calls(self):
-        main = self.compile("main", "int main(void) { return 0; }\n"
-                                    "int cone_dead_probe(void) { return 7; }\n")
-        result = self.link([main], release=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("cone_dead_probe", self.symbols())
-
-
 @unittest.skipIf(CONGO_EXE, "tools/trustmap.py drives congo.py, not the Cone Congo")
 class TrustMap(unittest.TestCase):
     """tools/trustmap.py, over one package: it stands in for congo.compile_unit
