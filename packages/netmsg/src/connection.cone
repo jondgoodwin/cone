@@ -120,14 +120,19 @@ pub actor Connection {
   sim: LinkSim;                 // simulated: the link to the partner
 
   fn init(self: &new, kind: u32, id: u32, hub: EventHub, ownHub: bool, cfg: NetConfig, session: u64, addr: SocketAddr,
-      ep: Option[Endpoint], tx: UdpSender, parent: CancelGroup, link: LinkConfig, seed: u64) {
+      ep: Option[Endpoint], tx: UdpSender, parent: CancelGroup, link: LinkConfig, seed: u64, guard: Option[Guard]) {
+    var core = ConnectionCore.make(cfg, session, Instant.now());
+    match guard {
+      case let Some(g) { core.setGuard(g); }
+      else {}
+    }
     *self = Self(kind: kind, id: id, hub: hub, ownHub: ownHub, reported: false,
       outbox: Deque[NetEvent](), waiting: 0usize,
       pend: Array[PendingUpdate, 64]() <- fill PendingUpdate(0u16, None[Bytes], false),
       ring: Array[usize, 64]() <- fill 0usize, ringHead: 0usize, ringLen: 0usize,
       directIds: Array[u16, 64]() <- fill 0u16, nDirect: 0usize,
       binds: Array[CellBind, 64]() <- fill CellBind(0u16, None[LatestReader], 0u64), nBinds: 0usize, inBinds: List[InBind](), cellRefusedIn: 0u64, cellSkippedOut: 0u64,
-      staleOut: 0u64, sendErrors: 0u64, slotsRefused: 0u64, peer: ConnectionCore.make(cfg, session, Instant.now()),
+      staleOut: 0u64, sendErrors: 0u64, slotsRefused: 0u64, peer: core,
       open: true, forced: false, forcedReason: CloseReason.Local,
       addr: addr, ep: ep, tx: tx, outq: Deque[IoBuf](), parent: parent,
       timer: actors.Timer.within(&parent),
@@ -821,8 +826,8 @@ pub fn pairInProcess(idA: u32, idB: u32) (ConnectionPair, NetEventGen, NetEventG
   let hubB = EventHub();
   let eventsA = eventsOf(&hubA);
   let eventsB = eventsOf(&hubB);
-  let a = Connection(connDirect, idA, hubA, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64);
-  let b = Connection(connDirect, idB, hubB, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64);
+  let a = Connection(connDirect, idA, hubA, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64, None[Guard]);
+  let b = Connection(connDirect, idB, hubB, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64, None[Guard]);
   a.link(b);
   b.link(a);
   (ConnectionPair(a, b), eventsA, eventsB)
@@ -877,8 +882,8 @@ pub fn pairSimulated(cfg: NetConfig, toB: LinkConfig, toA: LinkConfig, seed: u64
   let hubB = EventHub();
   let eventsA = eventsOf(&hubA);
   let eventsB = eventsOf(&hubB);
-  let a = Connection(connSim, idA, hubA, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toB, seed);
-  let b = Connection(connSim, idB, hubB, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toA, seed ^ 0xA5A5A5A5A5A5A5A5u64);
+  let a = Connection(connSim, idA, hubA, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toB, seed, None[Guard]);
+  let b = Connection(connSim, idB, hubB, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toA, seed ^ 0xA5A5A5A5A5A5A5A5u64, None[Guard]);
   a.link(b);
   b.link(a);
   var stopTx: Sender[u32];
