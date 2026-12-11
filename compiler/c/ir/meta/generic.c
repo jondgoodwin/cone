@@ -253,9 +253,17 @@ static int genericCaptureValue(FnCallNode *gencall, Nodes *genparms, GenVarDclNo
             }
         }
         else if (((ULitNode*)*genargp)->uintlit != value) {
-            // An expected type's number is passed over, as its types are
-            if (genericExpectMode)
+            // A number the expected type gives, against one an argument gave:
+            // the call cannot make both, so it is refused naming both. (Not
+            // passed over silently: the earlier number would stand, and the
+            // value made would be refused later, far from the cause.)
+            if (genericExpectMode) {
+                errorMsgNode((INode*)gencall, ErrorGenValueClash,
+                    "The value parameter %s is %" PRIu64 " by the arguments and %" PRIu64 " by the expected type: they must agree on it.",
+                    &parm->namesym->namestr, ((ULitNode*)*genargp)->uintlit, value);
+                genericReported = 1;
                 return 0;
+            }
             errorMsgNode((INode*)gencall, ErrorGenValueClash,
                 "The value parameter %s is %" PRIu64 " by an earlier argument and %" PRIu64 " by another: the arguments must agree on it.",
                 &parm->namesym->namestr, ((ULitNode*)*genargp)->uintlit, value);
