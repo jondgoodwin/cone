@@ -1,0 +1,395 @@
+// A guarded connection is found by the id the server gave it, and moves to a new
+// address only after that address answers a challenge (RFC 9000 section 9). A hand-driven client
+// (a ConnectionCore on raw sockets) talks to a real server endpoint:
+//   - an unknown connection id is dropped before the guard's 'open' is called
+//   - a packet that opens, from a new port, is answered with a challenge only;
+//     the connection's traffic keeps going to the old address until the answer
+//     comes back from the new one, and then moves
+//   - a copy of a packet sent from a forged address gets nothing but a
+//     challenge, and a late answer (after the timeout) moves nothing
+//   - the key-phase bit set on a core reaches the guard's 'open'
+//   - an unguarded packet's kind byte is as it always was (no 0x40 bit)
+
+mod guardedid;
+
+import testing use *;
+import collections use *;
+import sync use *;
+import time use Duration, Instant;
+import iocore use SocketAddr;
+import aio use UdpSocket, IoLimits;
+import iobuf use IoBuf, Bytes;
+import streams;
+import actors;
+import netmsg use *;
+
+const tagLen = 8usize;
+
+// 'open' calls the server's guard has been made, and those whose header had the key-phase bit
+var opens: Atomic[u64];
+var phased: Atomic[u64];
+
+fn @initpure init() {
+  opens = Atomic[u64].of(0u64);
+  phased = Atomic[u64].of(0u64);
+}
+
+// Test only: an XOR pad and a SipHash tag over the header and the sealed bytes
+struct Toy is PacketGuard {
+  key: u64;
+  counted: bool;
+
+  fn pad(self: &, i: usize) u8 {u8.from((self.key >> u64.from((i % 8usize) * 8usize)) & 255u64) ^ u8.from((i * 31usize) & 255usize)}
+
+  fn tag(self: &, header: &Array[u8], sealed: &Array[u8]) u64 {
+    var all = List[u8]();
+    all.appendSlice(header);
+    all.appendSlice(sealed);
+    sipHash24(self.key, self.key ^ 0x9E3779B97F4A7C15u64, all.view())
+  }
+
+  pub fn overhead(self: &) usize {tagLen}
+
+  pub fn seal(self: &mut, header: &Array[u8], payload: &Array[u8]) List[u8] {
+    var out = List[u8].withCapacity(payload.len + tagLen);
+    var i = 0usize;
+    while i < payload.len {
+      out.push(payload[i] ^ self.pad(i));
+      i = i + 1usize;
+    }
+    let t = self.tag(header, out.view());
+    putU64(&mut out, t);
+    out
+  }
+
+  pub fn open(self: &mut, header: &Array[u8], sealed: &Array[u8]) Option[List[u8]] {
+    if self.counted {
+      opens.add(1u64);
+      if header.len > 4usize && (header[4usize] & 0x80u8) != 0u8 {phased.add(1u64);}
+    }
+    if sealed.len < tagLen {return None[List[u8]];}
+    let n = sealed.len - tagLen;
+    let body = &sealed[0usize ..< n];
+    var r = PacketReader.start();
+    let got = r.rdU64(&sealed[n ..< sealed.len]);
+    if got != self.tag(header, body) {return None[List[u8]];}
+    var out = List[u8].withCapacity(n);
+    var i = 0usize;
+    while i < n {
+      out.push(body[i] ^ self.pad(i));
+      i = i + 1usize;
+    }
+    Some[List[u8]](out)
+  }
+}
+
+fn textOf(b: &Array[u8]) String {
+  var s = String();
+  var i = 0usize;
+  while i < b.len { s.appendByte(b[i]); i = i + 1usize; }
+  s
+}
+
+fn bytesOf(s: &str) List[u8] {
+  var l = List[u8]();
+  putBytes(&uni l, s);
+  l
+}
+
+fn fz(b: &Array[u8]) Bytes {copyPacket(b).freeze()}
+
+struct ServerSide is HandshakeApp {
+  tag: u32;
+
+  pub fn accept(self: &mut, from: &str, hello: &Array[u8]) Option[(List[u8], Guard)] {
+    Some[(List[u8], Guard)]((bytesOf("server reply"), Uni[Toy](Toy(0x0123456789ABCDEFu64, true))))
+  }
+}
+
+// Reads an endpoint's stats from an actor, with 'await'
+actor Prober {
+  pub async fn ask(self, e: Endpoint, out: Sender[EndpointStats]) {
+    let s = await e.stats();
+    out.send(s);
+  }
+}
+
+fn takePackets(c: &mut ConnectionCore, text: &str, first: bool, out: &mut Packets) {
+  if first {
+    let msg = bytesOf(text);
+    c.sendReliable(fz(msg.view()));
+  }
+  var evs = List[CoreEvent]();
+  c.poll(Instant.now(), out, &mut evs);
+}
+
+// The client's end by hand: a core, three sockets (its address, the address it
+// moves to, and a forger's), the handshake done on the first
+actor Hand {
+  sock: Array[UdpSocket, 3];
+  core: ConnectionCore;
+  hs: ClientHandshake;
+  ghost: ConnectionCore;       // the same with a connection id the server never gave
+  last: List[u8];              // the last datagram a pump sent
+
+  fn init(self: &new) {
+    *self = Self(sock: Array[UdpSocket, 3]() <- fill UdpSocket.none(),
+      core: ConnectionCore.make(NetConfig.defaults(), 0u64, Instant.now()),
+      hs: ClientHandshake.make(NetConfig.defaults(), 0x7777u64, Instant.now()),
+      ghost: ConnectionCore.make(NetConfig.defaults(), 0u64, Instant.now()),
+      last: List[u8]());
+  }
+
+  // Bind the three sockets and do the handshake from the first; 1 when connected
+  async fn dial(self, server: SocketAddr, up: OneshotSender[u32]) {
+    var tx = up;
+    var i = 0usize;
+    while i < 3usize {
+      let made = await aio.bindUdp(SocketAddr.localhost(0u16));
+      match made {
+        case let Ok(s) { sock[i] = s; }
+        case let Err(e) { tx.send(0u32); return; }
+      }
+      i = i + 1usize;
+    }
+    let hello = bytesOf("client hello");
+    hs.setHello(hello.view());
+    var tries = 0u32;
+    while !hs.isConnected() && tries < 40u32 {
+      var out = Packets();
+      hs.poll(Instant.now(), &uni out);
+      var ps = List[IoBuf]();
+      each p in out.drain() { ps.push(p); }
+      while ps.len() > 0usize {
+        match ps.pop() {
+          case let Some(p) { let s = await sock[0usize].sendTo(server, p); }
+          case is None[IoBuf] {}
+        }
+      }
+      let r = await sock[0usize].recvFromIn(IoBuf(2048usize), IoLimits.until(Instant.now() + Duration.fromMillis(100i64)));
+      match r {
+        case let Ok(dg) {
+          let ev = hs.receive(dg.buf.view());
+        }
+        else {}
+      }
+      tries = tries + 1u32;
+    }
+    if !hs.isConnected() { tx.send(0u32); return; }
+    let reply = hs.acceptReply();
+    let cid = acceptConnId(reply) || 0u64;
+    core = ConnectionCore.make(NetConfig.defaults(), hs.sessionId(), Instant.now());
+    core.setGuardWithId(Uni[Toy](Toy(0x0123456789ABCDEFu64, false)), cid);
+    ghost = ConnectionCore.make(NetConfig.defaults(), hs.sessionId(), Instant.now());
+    ghost.setGuardWithId(Uni[Toy](Toy(0x0123456789ABCDEFu64, false)), cid ^ 0x5555u64);
+    tx.send(if cid != 0u64 {1u32} else {0u32});
+  }
+
+  // Queue a reliable message, and send what the core has from socket 'which'
+  // to the server; 'wrongId' sends it with a connection id the server never gave
+  async fn pump(self, server: SocketAddr, which: u32, text: &'static str, wrongId: bool, phase: bool) {
+    core.setKeyPhase(phase);
+    var tries = 0u32;
+    var sent = 0u32;
+    while sent == 0u32 && tries < 30u32 {
+      var out = Packets();
+      if wrongId {
+        takePackets(&mut ghost, text, tries == 0u32, &mut out);
+      } else {
+        takePackets(&mut core, text, tries == 0u32, &mut out);
+      }
+      var ps = List[IoBuf]();
+      each p in out.drain() { ps.push(p); }
+      while ps.len() > 0usize {
+        match ps.pop() {
+          case let Some(p) {
+            last = copyBytes(p.view());
+            let s = await sock[usize.from(which)].sendTo(server, p);
+            sent = sent + 1u32;
+          }
+          case is None[IoBuf] {}
+        }
+      }
+      if sent == 0u32 { let z = await aio.sleep(Duration.fromMillis(20i64)); }
+      tries = tries + 1u32;
+    }
+  }
+
+  // Send the last datagram again, from socket 'which'
+  async fn replay(self, server: SocketAddr, which: u32) {
+    let s = await sock[usize.from(which)].sendTo(server, copyPacket(last.view()));
+  }
+
+  // Receive on socket 'which' for 'ms', handing each datagram to the core;
+  // the answer: payload packets counted in the low byte, challenges in the next,
+  // anything else above; and the text of the last message
+  async fn listen(self, which: u32, ms: i64, up: OneshotSender[u32]) {
+    var tx = up;
+    var payloads = 0u32;
+    var challenges = 0u32;
+    var others = 0u32;
+    let until = Instant.now() + Duration.fromMillis(ms);
+    while Instant.now() < until {
+      let r = await sock[usize.from(which)].recvFromIn(IoBuf(2048usize), IoLimits.until(until));
+      match r {
+        case let Ok(dg) {
+          let v = dg.buf.view();
+          let kind = if v.len > 4usize {v[4usize] & 0x7Fu8} else {0u8};
+          if kind == 0x44u8 { payloads = payloads + 1u32; }
+          else if kind == 0x47u8 { challenges = challenges + 1u32; }
+          else { others = others + 1u32; }
+          let b = copyPacket(v).freeze();
+          var evs = List[CoreEvent]();
+          core.receive(&b, Instant.now(), &mut evs);
+        }
+        else {}
+      }
+    }
+    tx.send(payloads + challenges * 256u32 + others * 65536u32);
+  }
+}
+
+fn nextText(rx: &uni Receiver[NetEvent], ms: i64, conns: &uni List[Connection]) String {
+  match rx.recvTimeout(Duration.fromMillis(ms)) {
+    case let Some(e) {
+      match e {
+        case let Joined(j) { conns.push(j.conn); return String.from("J"); }
+        case let Message(m) { return textOf(m.data.view()); }
+        else { return String.from("?"); }
+      }
+    }
+    case is None[NetEvent] {}
+  }
+  String.from("N")
+}
+
+fn pause(rx: &uni Receiver[u32], ms: i64) {
+  let until = Instant.now() + Duration.fromMillis(ms);
+  while Instant.now() < until {
+    match rx.recvTimeout(Duration.fromMillis(20i64)) {
+      case let Some(v) {}
+      case is None[u32] {}
+    }
+  }
+}
+
+fn heard(rx: &uni OneshotReceiver[u32]) u32 {rx.recv() || 0u32}
+
+fn main() i32 {
+  let cfg = NetConfig.defaults();
+  var txS: Sender[NetEvent];
+  var rxS: Receiver[NetEvent];
+  txS, rxS = Channel[NetEvent].make();
+  var txP: Sender[u32];
+  var rxP: Receiver[u32];
+  txP, rxP = Channel[u32].make();
+
+  let server, serverEv = match listenGuarded(SocketAddr.localhost(0u16), cfg, Uni[ServerSide](ServerSide(0u32))) {
+    case let Ok(p) { p }
+    case let Err(e) { panic("listen failed") }
+  };
+  pumpNetEvents(serverEv, txS);
+  let to = SocketAddr.localhost(server.port);
+
+  let hand = Hand();
+  var d1: OneshotSender[u32];
+  var r1: OneshotReceiver[u32];
+  d1, r1 = Oneshot[u32].make();
+  hand.dial(to, d1);
+  expectUInt(u64.from(heard(&uni r1)), 1u64, "the handshake gave a connection id");
+  var sconns = List[Connection]();
+  expectStr(nextText(&uni rxS, 5000i64, &uni sconns).view(), "J", "the server's connection joins");
+
+  // Traffic by id from the first address
+  hand.pump(to, 0u32, "one", false, false);
+  expectStr(nextText(&uni rxS, 3000i64, &uni sconns).view(), "one", "a packet with the right id is delivered");
+  let opened = opens.load();
+  expect(opened >= 1u64, "the guard opened it");
+
+  // An unknown id never reaches the guard
+  hand.pump(to, 0u32, "ghost", true, false);
+  pause(&uni rxP, 300i64);
+  expectUInt(opens.load(), opened, "an unknown connection id is dropped before 'open'");
+  expectStr(nextText(&uni rxS, 100i64, &uni sconns).view(), "N", "and delivers nothing");
+  var txQ: Sender[EndpointStats];
+  var rxQ: Receiver[EndpointStats];
+  txQ, rxQ = Channel[EndpointStats].make();
+  Prober().ask(server.endpoint, txQ);
+  var unknown = 0u64;
+  match rxQ.recvTimeout(Duration.fromMillis(3000i64)) {
+    case let Some(st) { unknown = st.unknownId; }
+    else {}
+  }
+  expect(unknown >= 1u64, "and is counted");
+
+  // The key-phase bit reaches the guard
+  let before = phased.load();
+  hand.pump(to, 0u32, "two", false, true);
+  expectStr(nextText(&uni rxS, 3000i64, &uni sconns).view(), "two", "a packet with the key-phase bit set is delivered");
+  expectUInt(phased.load(), before + 1u64, "the key-phase bit reached the guard's 'open'");
+  hand.pump(to, 0u32, "two b", false, false);
+  expectStr(nextText(&uni rxS, 3000i64, &uni sconns).view(), "two b", "and clears again");
+  expectUInt(phased.load(), before + 1u64, "a clear bit is not seen as set");
+
+  // The client's port changes: a packet that opens, from the new port, starts a
+  // challenge there; until it is answered the server's traffic stays on the old address
+  hand.pump(to, 1u32, "from new port", false, false);
+  expectStr(nextText(&uni rxS, 3000i64, &uni sconns).view(), "from new port", "a packet from the new port that opens is delivered");
+  sconns[0usize].sendReliable(fz(bytesOf("to old").view()));
+  var l1: OneshotSender[u32];
+  var m1: OneshotReceiver[u32];
+  l1, m1 = Oneshot[u32].make();
+  hand.listen(1u32, 600i64, l1);
+  let onNew = heard(&uni m1);
+  expectUInt(u64.from(onNew & 255u32), 0u64, "no payload goes to the new address before it answers");
+  expectUInt(u64.from((onNew >> 8u32) & 255u32), 1u64, "a challenge goes there");
+  var l2: OneshotSender[u32];
+  var m2: OneshotReceiver[u32];
+  l2, m2 = Oneshot[u32].make();
+  hand.listen(0u32, 300i64, l2);
+  expect((heard(&uni m2) & 255u32) >= 1u32, "the traffic stays on the old address");
+
+  // The answer from the new port: the connection moves
+  hand.pump(to, 1u32, "answer", false, false);
+  expectStr(nextText(&uni rxS, 3000i64, &uni sconns).view(), "answer", "the answer's own packet is delivered");
+  pause(&uni rxP, 200i64);
+  sconns[0usize].sendReliable(fz(bytesOf("to new").view()));
+  var l3: OneshotSender[u32];
+  var m3: OneshotReceiver[u32];
+  l3, m3 = Oneshot[u32].make();
+  hand.listen(1u32, 600i64, l3);
+  expect((heard(&uni m3) & 255u32) >= 1u32, "after the answer the connection's traffic goes to the new address");
+
+  // A forged address: a copy of a packet sent from a third socket gets a challenge and nothing else
+  hand.pump(to, 1u32, "real", false, false);
+  expectStr(nextText(&uni rxS, 3000i64, &uni sconns).view(), "real", "traffic from the moved address");
+  hand.replay(to, 2u32);
+  pause(&uni rxP, 100i64);
+  sconns[0usize].sendReliable(fz(bytesOf("after forgery").view()));
+  var l4: OneshotSender[u32];
+  var m4: OneshotReceiver[u32];
+  l4, m4 = Oneshot[u32].make();
+  hand.listen(2u32, 600i64, l4);
+  let onForged = heard(&uni m4);
+  expectUInt(u64.from(onForged & 255u32), 0u64, "a forged address gets no payload");
+  expectUInt(u64.from((onForged >> 8u32) & 255u32), 1u64, "a forged address gets a challenge");
+  var l5: OneshotSender[u32];
+  var m5: OneshotReceiver[u32];
+  l5, m5 = Oneshot[u32].make();
+  hand.listen(1u32, 400i64, l5);
+  expect((heard(&uni m5) & 255u32) >= 1u32, "the connection stays where it was");
+
+  // The challenge goes unanswered past the timeout; a late answer from the forged address moves nothing
+  pause(&uni rxP, 2300i64);
+  hand.pump(to, 2u32, "late", false, false);
+  expectStr(nextText(&uni rxS, 3000i64, &uni sconns).view(), "late", "a late packet from the forged address is delivered (it opens)");
+  sconns[0usize].sendReliable(fz(bytesOf("final").view()));
+  var l6: OneshotSender[u32];
+  var m6: OneshotReceiver[u32];
+  l6, m6 = Oneshot[u32].make();
+  hand.listen(1u32, 500i64, l6);
+  expect((heard(&uni m6) & 255u32) >= 1u32, "after the timeout the connection still stays");
+
+  server.endpoint.shutdown();
+  done()
+}

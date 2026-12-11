@@ -59,6 +59,16 @@ fn bufferFull(e: IoError) bool {
 
 // An in-process stream bound to a cell (bindLatest): the in-process kind has no
 // core to hold it, so the Connection does. 'seen' is the cell version last delivered
+// A challenge sent to an address a guarded connection's packet came from, until its answer comes back
+struct PathProbe {
+  addr: SocketAddr;
+  token: u64;
+  deadline: i64;           // nanoseconds: after it the answer no longer moves the connection
+}
+
+// An answer to a path challenge moves the connection only this long after the challenge (RFC 9000 9.4: a few round trips)
+const pathTimeoutNs = 2000000000i64;
+
 struct CellBind {
   stream: u16;
   cell: Option[LatestReader];
@@ -109,6 +119,8 @@ pub actor Connection {
 
   // over UDP
   addr: SocketAddr;
+  cid: u64;                     // the connection id of a guarded connection (0: not one)
+  probes: List[PathProbe];      // the path challenges outstanding (a guarded connection), at most 4
   ep: Option[Endpoint];         // told when the connection has ended
   tx: UdpSender;                // the endpoint's socket's sending side (none for the other kinds)
   outq: Deque[IoBuf];           // packets polled and not yet handed to the socket
@@ -120,10 +132,10 @@ pub actor Connection {
   sim: LinkSim;                 // simulated: the link to the partner
 
   fn init(self: &new, kind: u32, id: u32, hub: EventHub, ownHub: bool, cfg: NetConfig, session: u64, addr: SocketAddr,
-      ep: Option[Endpoint], tx: UdpSender, parent: CancelGroup, link: LinkConfig, seed: u64, guard: Option[Guard]) {
+      ep: Option[Endpoint], tx: UdpSender, parent: CancelGroup, link: LinkConfig, seed: u64, guard: Option[Guard], cid: u64) {
     var core = ConnectionCore.make(cfg, session, Instant.now());
     match guard {
-      case let Some(g) { core.setGuard(g); }
+      case let Some(g) { if cid == 0u64 {core.setGuard(g);} else {core.setGuardWithId(g, cid);} }
       else {}
     }
     *self = Self(kind: kind, id: id, hub: hub, ownHub: ownHub, reported: false,
@@ -134,7 +146,7 @@ pub actor Connection {
       binds: Array[CellBind, 64]() <- fill CellBind(0u16, None[LatestReader], 0u64), nBinds: 0usize, inBinds: List[InBind](), cellRefusedIn: 0u64, cellSkippedOut: 0u64,
       staleOut: 0u64, sendErrors: 0u64, slotsRefused: 0u64, peer: core,
       open: true, forced: false, forcedReason: CloseReason.Local,
-      addr: addr, ep: ep, tx: tx, outq: Deque[IoBuf](), parent: parent,
+      addr: addr, cid: cid, probes: List[PathProbe](), ep: ep, tx: tx, outq: Deque[IoBuf](), parent: parent,
       timer: actors.Timer.within(&parent),
       partner: None[Connection], sim: LinkSim.make(link, seed));
     if kind == connUdp {
@@ -411,19 +423,83 @@ pub actor Connection {
   }
 
   // A datagram for this connection arrived
-  async fn packet(self, data: IoBuf) {
+  async fn packet(self, data: IoBuf, from: SocketAddr) {
     if !open {return;}
     var evs = List[CoreEvent]();
     let dg = data.freeze();
-    peer.receive(&dg, Instant.now(), &mut evs);
+    let ok = peer.receive(&dg, Instant.now(), &mut evs);
+    var challenge: Option[IoBuf] = None[IoBuf];
+    if ok && peer.isGuarded() && kind == connUdp {
+      challenge = self.checkPath(from);
+    }
     self.dispatch(evs);
     self.run();
+    match challenge {
+      case let Some(c) { self.sendDone(await tx.sendTo(from, c)); }
+      else {}
+    }
     while true {
       match outq.popFront() {
         case let Some(p) { self.sendDone(await tx.sendTo(addr, p)); }
         else { break; }
       }
     }
+  }
+
+  // Path validation (RFC 9000 9.3, 9.4) for a guarded connection, after a
+  // packet from 'from' opened: an answer that came back for a challenge sent
+  // to an address, in time, moves the connection there; a packet that opened
+  // from an address the connection is not at, with no answer in hand, starts a
+  // challenge to it (returned, to send there). Until the answer comes,
+  // everything else still goes to the old address
+  fn checkPath(self, from: SocketAddr) Option[IoBuf] {
+    let now = Instant.now().nanos();
+    var i = 0usize;
+    while i < probes.len() {
+      if probes[i].deadline < now {
+        probes.swap(i, probes.len() - 1usize);
+        probes.pop();
+      } else {
+        i = i + 1usize;
+      }
+    }
+    var moved = false;
+    var answers = peer.takePathAnswers();
+    each t in answers.drain() {
+      var k = 0usize;
+      while k < probes.len() {
+        if probes[k].token == t {
+          let target = probes[k].addr;
+          probes.swap(k, probes.len() - 1usize);
+          probes.pop();
+          if target != addr {
+            let old = addr;
+            addr = target;
+            moved = true;
+            match &ep {
+              case let &Some[Endpoint](e) { e.moved(id, cid, old, target); }
+              else {}
+            }
+          }
+          break;
+        }
+        k = k + 1usize;
+      }
+    }
+    if moved || from == addr {return None[IoBuf];}
+    // One challenge to an address at a time: its packets keep coming, and each would start another
+    var i2 = 0usize;
+    while i2 < probes.len() {
+      if probes[i2].addr == from {return None[IoBuf];}
+      i2 = i2 + 1usize;
+    }
+    if probes.len() >= 4usize {
+      probes.swap(0usize, probes.len() - 1usize);
+      probes.pop();
+    }
+    let token, pkt = peer.pathChallenge();
+    probes.push(PathProbe(from, token, now + pathTimeoutNs));
+    Some[IoBuf](pkt)
   }
 
   // Time to look at the connection: the simulation's clock
@@ -713,7 +789,7 @@ pub actor Connection {
       sim.deliver(now, &mut arrived);
       match &partner {
         case let &Some[Connection](q) {
-          each d in arrived.drain() { q.packet(d); }
+          each d in arrived.drain() { q.packet(d, addr); }
         }
         else {}
       }
@@ -826,8 +902,8 @@ pub fn pairInProcess(idA: u32, idB: u32) (ConnectionPair, NetEventGen, NetEventG
   let hubB = EventHub();
   let eventsA = eventsOf(&hubA);
   let eventsB = eventsOf(&hubB);
-  let a = Connection(connDirect, idA, hubA, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64, None[Guard]);
-  let b = Connection(connDirect, idB, hubB, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64, None[Guard]);
+  let a = Connection(connDirect, idA, hubA, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64, None[Guard], 0u64);
+  let b = Connection(connDirect, idB, hubB, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64, None[Guard], 0u64);
   a.link(b);
   b.link(a);
   (ConnectionPair(a, b), eventsA, eventsB)
@@ -882,8 +958,8 @@ pub fn pairSimulated(cfg: NetConfig, toB: LinkConfig, toA: LinkConfig, seed: u64
   let hubB = EventHub();
   let eventsA = eventsOf(&hubA);
   let eventsB = eventsOf(&hubB);
-  let a = Connection(connSim, idA, hubA, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toB, seed, None[Guard]);
-  let b = Connection(connSim, idB, hubB, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toA, seed ^ 0xA5A5A5A5A5A5A5A5u64, None[Guard]);
+  let a = Connection(connSim, idA, hubA, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toB, seed, None[Guard], 0u64);
+  let b = Connection(connSim, idB, hubB, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toA, seed ^ 0xA5A5A5A5A5A5A5A5u64, None[Guard], 0u64);
   a.link(b);
   b.link(a);
   var stopTx: Sender[u32];
