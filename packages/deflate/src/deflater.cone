@@ -327,7 +327,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], p
 // The gzip header of RFC 1952 section 2.3 for 'h': flags for the text mark,
 // the extra field, the name and the comment (a name or comment is cut at a
 // zero byte, which cannot be written); no header CRC-16
-fn writeGzipHeader(out: &mut List[u8], h: &GzipHeader) {
+fn writeGzipHeader(out: &uni List[u8], h: &GzipHeader) {
   out.push(0x1Fu8);
   out.push(0x8Bu8);
   out.push(8u8);
@@ -370,14 +370,14 @@ fn writeGzipHeader(out: &mut List[u8], h: &GzipHeader) {
 // RFC 1950 section 2.2: CMF 78 (deflate, 32 KiB window), FLG with the
 // check bits; FLEVEL as zlib sets it: 0 for stored and level 1, 1 for levels 2
 // to 5, 2 for level 6 (the default), 3 for levels 7 to 9
-fn writeZlibHeader(out: &mut List[u8], level: i32) {
+fn writeZlibHeader(out: &uni List[u8], level: i32) {
   let lv = levelOf(level);
   out.push(0x78u8);
   out.push(if lv <= 1 {0x01u8} else if lv <= 5 {0x5Eu8} else if lv == 6 {0x9Cu8} else {0xDAu8});
 }
 
 // The Adler-32, most significant byte first
-fn writeZlibTrailer(out: &mut List[u8], adler: u32) {
+fn writeZlibTrailer(out: &uni List[u8], adler: u32) {
   out.push(u8.from(adler >> 24u32));
   out.push(u8.from((adler >> 16u32) & 255u32));
   out.push(u8.from((adler >> 8u32) & 255u32));
@@ -385,7 +385,7 @@ fn writeZlibTrailer(out: &mut List[u8], adler: u32) {
 }
 
 // The CRC-32 and the size modulo 2^32, least significant byte first
-fn writeGzipTrailer(out: &mut List[u8], crc: u32, size: u64) {
+fn writeGzipTrailer(out: &uni List[u8], crc: u32, size: u64) {
   out.push(u8.from(crc & 255u32));
   out.push(u8.from((crc >> 8u32) & 255u32));
   out.push(u8.from((crc >> 16u32) & 255u32));
@@ -484,7 +484,7 @@ pub struct Deflater {
 
   // The gzip header to write (ignored for the other formats); call it
   // before the first 'feed' or 'pull'
-  pub fn setGzipHeader(self: &mut, h: &GzipHeader) {
+  pub fn setGzipHeader(self: &uni, h: &GzipHeader) {
     if !started { gz = h.clone(); }
   }
 
@@ -572,8 +572,8 @@ pub struct Deflater {
     if started { return; }
     started = true;
     var head = List[u8]();
-    if format == Format.Zlib { writeZlibHeader(&mut head, level); }
-    else if format == Format.Gzip { writeGzipHeader(&mut head, &gz); }
+    if format == Format.Zlib { writeZlibHeader(&uni head, level); }
+    else if format == Format.Gzip { writeGzipHeader(&uni head, &gz); }
     bw.out.put(head.view());
   }
 
@@ -626,19 +626,19 @@ pub struct Deflater {
   // The one-shot path of levels 1 to 9 in the Raw format: 'data' is the whole input, matched where it lies
   // (not copied into 'buf'), and the stream is appended to 'out' a block at a time as the writer fills,
   // so the output never sits in the buffer pool. The bytes are the ones feed, finish and pull make.
-  fn wholeInto(self: &mut, data: &Array[u8], out: &mut List[u8]) {
+  fn wholeInto(self: &uni, data: &Array[u8], out: &uni List[u8]) {
     finishing = true;
     inTotal = u64.from(data.len);
     self.begin();
     while !done && !failed {
       var full = false;
-      match &mut prev {
+      match &uni prev {
         case var &mut Some(pv) {
           full = if level >= 4 {
-            lzScanLazy(data, base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), &mut savedLen, &mut savedDist,
+            lzScanLazy(data, base, &uni cur, &uni head, &mut **pv, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
               blockTokens(), true)
           } else {
-            lzScan(data, base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), level > 1,
+            lzScan(data, base, &uni cur, &uni head, &mut **pv, &uni tokens, &uni ntok, chainLimitOf(level), level > 1,
               if level == 1 {fixedFlushTokens()} else {blockTokens()}, true)
           };
         }
@@ -747,8 +747,8 @@ pub struct Deflater {
   fn finishTrailer(self: &mut) {
     bw.align();
     var tail = List[u8]();
-    if format == Format.Zlib { writeZlibTrailer(&mut tail, adler.value()); }
-    else if format == Format.Gzip { writeGzipTrailer(&mut tail, crcv, inTotal); }
+    if format == Format.Zlib { writeZlibTrailer(&uni tail, adler.value()); }
+    else if format == Format.Gzip { writeGzipTrailer(&uni tail, crcv, inTotal); }
     bw.out.put(tail.view());
     done = true;
   }

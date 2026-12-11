@@ -47,7 +47,7 @@ var ConeHighlightRules = function() {
             regex: /\b(?:true|false|nil|null|void|undef)\b/
         }, {
             token: "constant.numeric.cone",
-            regex: /\b(?:0b[0-1_]*|0x[0-9a-fA-F_]*|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:(?:e|E)(?:\+|-)?[0-9_]+)?)\b/
+            regex: /\b(?:0[bB][0-1_]+|0[oO][0-7_]+|0[xX][0-9a-fA-F_]+|[0-9][0-9_]*(?:\.(?:(?=f(?:32|64)?\b)|(?![.A-Za-z_]))[0-9_]*)?(?:[eE][+-]?[0-9_]+)?)(?:i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|u|f32|f64|f)?\b/
         }],
         "#methoddeclarations": [{
             token: [
@@ -98,11 +98,20 @@ var ConeHighlightRules = function() {
             regex: /\b_*[a-z][_a-zA-Z0-9']*/
         }],
         "#keywords": [{
+            token: "keyword.other.attribute.cone",
+            regex: /@(?:opaque|unsized|mustUse|c|initpure|heldwrites|reshapes|arenaheld|noalias|needstrust|intrinsic|threadlocal|workgroup|compute|target|reflect)\b/
+        }, {
+            token: "keyword.other.directive.cone",
+            regex: /#(?:if|elif|else|os|arch|debug|defined|define|each|fields|size|align|name)\b/
+        }, {
             token: "keyword.other.import.cone",
-            regex: /\b(?:mod|import|use|but|pub|extern)\b/
+            regex: /\b(?:mod|import|include|use|but|pub|extern|trust)\b/
         }, {
             token: "keyword.other.declaration.cone",
-            regex: /\b(?:fn|struct|trait|enum|alias|macro|const|static|overload|extends|actor|async|do)\b/
+            regex: /\b(?:fn|struct|trait|enum|alias|typedef|mixin|unionc|macro|const|static|overload|extends|actor|async)\b/
+        }, {
+            token: "keyword.declaration.cone",
+            regex: /\b(?:let|var)\b/
         }, {
             token: "keyword.other.new.cone",
             regex: /\b(?:new|trynew)\b/
@@ -114,13 +123,13 @@ var ConeHighlightRules = function() {
             regex: /\b(?:break|continue|return)\b/
         }, {
             token: "keyword.control.cone",
-            regex: /\b(?:if|elif|else|match|case|where|with|using|as|inline|try)\b/
+            regex: /\b(?:if|else|match|case|where|with|using|as|into|inline|try|await)\b/
         }, {
             token: "keyword.control.loop.cone",
             regex: /\b(?:while|each|in|by)\b/
         }, {
             token: "keyword.other.reserved.cone",
-            regex: /\b(?:baseurl|context|selfmethod|yield|throw|catch|spawn)\b/
+            regex: /\b(?:baseurl|context|selfmethod|selfactor|yield|throw|catch|spawn)\b/
         }, {
             token: "text",
             regex: /\-|\+|\*|\/(?![\/*])|%|<<|>>/
@@ -128,8 +137,8 @@ var ConeHighlightRules = function() {
             token: "text",
             regex: /==|!=|<=|>=|<|>/
         }, {
-            token: "text",
-            regex: /\b(?:is|isnt|not|and|or|xor)\b/
+            token: "keyword.operator.cone",
+            regex: /\bis\b/
         }, {
             token: "text",
             regex: /=/

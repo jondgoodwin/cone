@@ -909,6 +909,14 @@ void fnOverloadDclTypeCheck(TypeCheckState *pstate, FnOverloadDclNode *node) {
                     &candidate->namesym->namestr, &earlier->namesym->namestr, &node->namesym->namestr);
                 break;
             }
+            // Which of such a pair a call ran would turn on whether it happened
+            // to hold the value or a borrow of it
+            if (fnSigParmsDifferByBorrow((FnSigNode *)earlier->vtype, (FnSigNode *)candidate->vtype)) {
+                errorMsgNode((INode*)candidate, ErrorBorrowOverload,
+                    "%s differs from %s only in taking a value or a borrow of it, so they may not share the overload name %s; give each its own name.",
+                    &candidate->namesym->namestr, &earlier->namesym->namestr, &node->namesym->namestr);
+                break;
+            }
         }
         ++index;
     }

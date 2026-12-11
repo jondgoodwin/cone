@@ -2583,7 +2583,7 @@ static int siStoresOut(FnSigNode *sig, uint32_t k) {
             continue;
         INode *into = pt->tag == RefTag && itypeGetTypeDcl(((RefNode *)pt)->region) == borrowRef
             ? ((RefNode *)pt)->vtexp : pt;
-        if (itypeCarriesEndingBorrow(into) && itypeMayHoldBorrowOwned(into, from->vtexp, readonly))
+        if (itypeCarriesEndingBorrow(into) && itypeMayHoldBorrowOwned(into, from->vtexp, readonly, NULL, NULL))
             return 1;
     }
     return 0;

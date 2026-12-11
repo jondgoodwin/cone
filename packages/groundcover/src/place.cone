@@ -162,7 +162,7 @@ pub fn ringCell(t: &CoverType, ring: u32) f32 {
 }
 
 // Where a cluster centre of cell (cx, cz) of type 'index' in 'ring' stands, and its hash
-fn centreOf(t: &CoverType, index: usize, ring: u32, cx: i32, cz: i32, cell: f32, h: &mut UVec4) Vec2 {
+fn centreOf(t: &CoverType, index: usize, ring: u32, cx: i32, cz: i32, cell: f32, h: &uni UVec4) Vec2 {
   *h = cellHash(cx, cz, typeSeed(t, index), 256u32 + latticeRing(t, ring));
   Vec2((f32.from(cx) + toUnit(h.x)) * cell, (f32.from(cz) + toUnit(h.y)) * cell)
 }
@@ -182,7 +182,7 @@ pub fn nearOccupancy(types: &List[CoverType], other: usize, maps: &GroundMaps, x
     var dx = 0i32 - reach;
     while dx <= reach {
       var h = UVec4(0u32, 0u32, 0u32, 0u32);
-      let c = centreOf(src, other, 0u32, cx + dx, cz + dz, cell, &mut h);
+      let c = centreOf(src, other, 0u32, cx + dx, cz + dz, cell, &uni h);
       let ex = c.x - x;
       let ez = c.y - z;
       let d = (ex * ex + ez * ez).sqrt();
@@ -205,7 +205,7 @@ pub fn nearOccupancy(types: &List[CoverType], other: usize, maps: &GroundMaps, x
 // base score times the way it gives to the types it names. 'scores' holds the
 // full scores of the earlier types it needs (needMask), filled in as it goes.
 pub fn fullScore(types: &List[CoverType], index: usize, maps: &GroundMaps, signals: &Array[f32, 8], x: f32, z: f32,
-    scores: &mut Array[f32, 12]) f32 {
+    scores: &uni Array[f32, 12]) f32 {
   let mask = needMask(types, index);
   var i = 0usize;
   while i <= index {
@@ -260,7 +260,7 @@ pub fn ringKeep(t: &CoverType, k: u32, d: f32) f32 {
 }
 
 // The nearest and farthest distances at which ring k can keep anything
-pub fn ringSpan(t: &CoverType, k: u32, near: &mut f32, far: &mut f32) {
+pub fn ringSpan(t: &CoverType, k: u32, near: &uni f32, far: &uni f32) {
   *near = 0.;
   if k > 0u32 { *near = edgeCentre(t, k - 1u32) - edgeHalf(t, k - 1u32); }
   *far = edgeCentre(t, k) + edgeHalf(t, k);
@@ -271,14 +271,14 @@ pub fn ringSpan(t: &CoverType, k: u32, near: &mut f32, far: &mut f32) {
 // Place the instances of cell (cx, cz) of type 'index' in 'ring' for a camera
 // at (camX, camZ) onto 'out'. 'scores' is scratch.
 pub fn placeCell(types: &List[CoverType], index: usize, ring: u32, maps: &GroundMaps, cx: i32, cz: i32, camX: f32, camZ: f32,
-    out: &mut List[Placed]) {
+    out: &uni List[Placed]) {
   let t = &types[index];
   let cell = ringCell(t, ring);
   var h0 = UVec4(0u32, 0u32, 0u32, 0u32);
-  let centre = centreOf(t, index, ring, cx, cz, cell, &mut h0);
+  let centre = centreOf(t, index, ring, cx, cz, cell, &uni h0);
   var scores = Array[f32, 12]() <- fill 0f;
   let sigC = maps.signalsAt(centre.x, centre.y);
-  let scoreC = fullScore(types, index, maps, &sigC, centre.x, centre.y, &mut scores);
+  let scoreC = fullScore(types, index, maps, &sigC, centre.x, centre.y, &uni scores);
   if scoreC <= 0. { return; }
   if toUnit(h0.z) >= (scoreC * t.cellFactor * t.cellFactor).min(1.) { return; }
   let seedT = typeSeed(t, index);
@@ -299,7 +299,7 @@ pub fn placeCell(types: &List[CoverType], index: usize, ring: u32, maps: &Ground
     var keepRule = true;
     if t.clusterRadius > 0. && t.perCluster > 1u32 {
       sigP = maps.signalsAt(px, pz);
-      let sP = fullScore(types, index, maps, &sigP, px, pz, &mut scores);
+      let sP = fullScore(types, index, maps, &sigP, px, pz, &uni scores);
       if toUnit(hj.z) >= (sP / scoreC).min(1.) { keepRule = false; }
     }
     if keepRule {
@@ -341,7 +341,7 @@ pub fn ringHalf(t: &CoverType, ring: u32) f32 {
   let cell = ringCell(t, ring);
   var near = 0f32;
   var far = 0f32;
-  ringSpan(t, ring, &mut near, &mut far);
+  ringSpan(t, ring, &uni near, &uni far);
   far + t.clusterRadius + cell * 1.5
 }
 
@@ -359,7 +359,7 @@ pub fn ringSquare(t: &CoverType, ring: u32, camX: f32, camZ: f32) CellSquare {
 
 // All the instances of type 'index' in 'ring' for a camera at (camX, camZ), in row order
 pub fn placeRing(types: &List[CoverType], index: usize, ring: u32, maps: &GroundMaps, camX: f32, camZ: f32,
-    out: &mut List[Placed]) {
+    out: &uni List[Placed]) {
   let sq = ringSquare(&types[index], ring, camX, camZ);
   var dz = 0u32;
   while dz < sq.across {
@@ -379,7 +379,7 @@ pub fn placeRing(types: &List[CoverType], index: usize, ring: u32, maps: &Ground
 // at the footpath (the transition over 'pathSoft' metres from the path's
 // edge), then each type in order laying its colour over it by its coverage,
 // its score times its 'farWeight'.
-pub fn bakeFarField(types: &List[CoverType], maps: &mut GroundMaps, ground: Color, pathColor: Color, pathSoft: f32) {
+pub fn bakeFarField(types: &List[CoverType], maps: &uni GroundMaps, ground: Color, pathColor: Color, pathSoft: f32) {
   let n = usize.from(maps.res) * usize.from(maps.res) * 4usize;
   maps.farField.clear();
   maps.farField.reserve(n);
@@ -401,7 +401,7 @@ pub fn bakeFarField(types: &List[CoverType], maps: &mut GroundMaps, ground: Colo
       while k < types.len() {
         let t = &types[k];
         if t.farWeight > 0. {
-          let score = fullScore(types, k, maps, &sig, x, z, &mut scores);
+          let score = fullScore(types, k, maps, &sig, x, z, &uni scores);
           let cover = fclamp(score * t.farWeight, 0., 1.);
           if cover > 0. {
             let tint = fbm2(x * 0.07, z * 0.07, typeSeed(t, k) + 999u32);
