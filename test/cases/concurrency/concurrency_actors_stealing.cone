@@ -57,7 +57,17 @@ actor Target {
       i = i + 1u64;
     }
     runs = runs + 1u64;
-    results.ranOn.bitOr(1u64 << u64.from(actors.workerIndex()));
+    let me = 1u64 << u64.from(actors.workerIndex());
+    // A target on the spreader's own worker holds that worker until a target has run on another one (up to 60 s):
+    // the rest of the queue can then run elsewhere only by being stolen, however late a loaded machine wakes a
+    // thief. The wait is on that event, not on the scheduler's timing
+    if (me & results.spreaderOn.load()) != 0u64 {
+      let limit = time.Instant.now() + time.Duration.fromMillis(60000);
+      while (results.ranOn.load() & ~results.spreaderOn.load()) == 0u64 && time.Instant.now() < limit {
+        thread.sleep(time.Duration.fromMillis(1));
+      }
+    }
+    results.ranOn.bitOr(me);
     results.check.add(x & 1u64);
     results.done.add(1u64);
   }
