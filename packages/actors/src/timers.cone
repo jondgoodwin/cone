@@ -148,6 +148,12 @@ struct TimerCell {
   own: Reply;                 // beside a held cell's 'reply' that is a future's: the actor, counted (heldKeep)
 }
 
+// A message to a wheel's owner: cancel this held entry (a node of the store's cancel stack)
+struct CancelNote {
+  next: *CancelNote;
+  idw: u64;
+}
+
 struct TimerChunk {
   next: *TimerChunk;
   cells: *TimerCell;
@@ -157,6 +163,7 @@ struct TimerStore {
   before: Array[u8, 64];
   retire: Atomic[usize];      // the retire stack's head: pushed by any thread, taken whole by the owner
   sweep: Atomic[u32];         // an ancestor's cancel reached this worker
+  cancelIn: Atomic[usize];    // the cancel stack's head (THE HELD TIMER's cancel messages): pushed by any thread, taken whole by the owner
   index: u32;
   armed: Atomic[u64];         // cells Armed now
   due: Atomic[i64];           // the owner's earliest instant, published while it parks; 0 none
@@ -227,6 +234,7 @@ fn timersHere() *TimerStore {
   }
   (*ts).retire = Atomic[usize].of(0usize);
   (*ts).sweep = Atomic[u32].of(0u32);
+  (*ts).cancelIn = Atomic[usize].of(0usize);
   (*ts).index = (*w).index;
   (*ts).armed = Atomic[u64].of(0u64);
   (*ts).due = Atomic[i64].of(0i64);
@@ -653,6 +661,7 @@ fn cellCancelHere(ts: *TimerStore, c: *TimerCell) {
 // Whether the owner's step has anything to do (workerMain asks between turns)
 fn timersPending(ts: *TimerStore) bool {
   nextOf(ts) != noDue || (*ts).retire.loadOrdered(MemOrder.Relaxed) != 0usize
+    || (*ts).cancelIn.loadOrdered(MemOrder.Relaxed) != 0usize
     || (*ts).sweep.loadOrdered(MemOrder.Relaxed) != 0u32
     || (timersStopped.loadOrdered(MemOrder.Relaxed) != 0u32 && (*ts).waiters.load() != 0u64)
 }
@@ -661,6 +670,9 @@ fn timersPending(ts: *TimerStore) bool {
 // freed; once the stop has begun, every armed cell dropped; a sweep if an
 // ancestor's cancel asked; the due cells fired. True if it answered anything
 fn timersStep(ts: *TimerStore) bool {
+  if (*ts).cancelIn.loadOrdered(MemOrder.Relaxed) != 0usize {
+    heldCancelsTake(ts);
+  }
   if (*ts).retire.loadOrdered(MemOrder.Relaxed) != 0usize {
     timersDrain(ts);
   }
@@ -1012,8 +1024,8 @@ pub fn timerStats() TimerStats {
 //   - an EARLIER move on the filer cancels the entry and inserts it again in
 //     place (the wheel's free list reuses the entry just freed); on another
 //     worker it takes the word (one compare-and-swap), cancels the old entry in
-//     that filer's wheel (heldCancelAt: that wheel's word taken for the one
-//     cancel) and files a new entry in its own wheel, so a wheel holds about
+//     that filer's wheel (heldCancelAt: a message to the filer, which cancels
+//     it at its next step; no wheel but its own is touched) and files a new entry in its own wheel, so a wheel holds about
 //     one entry per live timer. A clear, a stop and the Timer's end cancel the
 //     same way. An entry dead anyway (the deputy had it out, or a filer was
 //     busy) is discarded when it comes up (it names an old move generation or
@@ -1205,17 +1217,60 @@ fn heldCancelIn(ts: *TimerStore, idw: u64) {
   }
 }
 
-// The entry a held cell's word 'w' names, cancelled in its filer's wheel,
-// whichever worker that is (the caller holds the entry: it has taken it by a
-// CAS of the word, and hBusy was clear in 'w', so 'hentry' is written). A
-// wheel of another worker is taken under its word as the deputy takes it: for
-// the one cancel. An entry already come up there, or the filer's store gone,
-// is a cancel that finds nothing (a TimerId names its entry's generation)
-fn heldCancelAt(w: u64, idw: u64) {
-  let s = timerStoreOf(u32.from(filerOf(w)));
-  if s as usize != 0usize {
-    heldCancelIn(s, idw);
+// The entry a held cell's word 'w' names, cancelled in its filer's wheel (the
+// caller holds the entry: it has taken it by a CAS of the word, and hBusy was
+// clear in 'w', so 'hentry' is written). Each wheel is touched by its own
+// worker alone (and the deputy, as ever): on this worker's own wheel the entry
+// is cancelled at once; for a wheel of another worker, a message (a CancelNote
+// pushed on that store's cancel stack) is sent for its owner to cancel at its
+// next step (heldCancelsTake). Until then the entry may come up in its wheel
+// and find the cell's word moved: it is discarded as dead (a TimerId names its
+// entry's generation, so a note that arrives after finds nothing). A filer's
+// store gone, or no memory for the note, leaves the entry to come up dead
+fn heldCancelAt(xs: *TimerStore, w: u64, idw: u64) {
+  let fi = u32.from(filerOf(w));
+  if xs as usize != 0usize && fi == (*xs).index {
+    heldCancelIn(xs, idw);
+    return;
   }
+  let s = timerStoreOf(fi);
+  if s as usize == 0usize {
+    return;
+  }
+  let n = libc.malloc(mem.sizeof[CancelNote]()) as *CancelNote;
+  if n as usize == 0usize {
+    return;
+  }
+  (*n).idw = idw;
+  while true {
+    let h = (*s).cancelIn.load();
+    (*n).next = h as *CancelNote;
+    let seen, ok = (*s).cancelIn.compareSwap(h, n as usize);
+    if ok {
+      return;
+    }
+  }
+}
+
+// The owner's: the cancel stack taken whole, each entry cancelled in this wheel
+fn heldCancelsTake(ts: *TimerStore) {
+  var n = (*ts).cancelIn.swap(0usize) as *CancelNote;
+  if n as usize == 0usize {
+    return;
+  }
+  wheelLock(ts);
+  var gone = 0u64;
+  let wh = &mut (*ts).wheel;
+  while n as usize != 0usize {
+    let nx = (*n).next;
+    if wh.cancel(idOfWord((*n).idw)) {
+      gone = gone + 1u64;
+    }
+    libc.free(n as *u8);
+    n = nx;
+  }
+  wheelUnlock(ts);
+  (*ts).heldOut.addOrdered(gone, MemOrder.Relaxed);
 }
 
 // One more on a held count that the owner and the deputy both add to (an
@@ -1327,7 +1382,7 @@ fn heldSet(xs: *TimerStore, c: *TimerCell, at: i64) {
     if ok {
       tally(&(*xs).movesAcross, 1u64);
       // the old entry is cancelled in its filer's wheel, not left to come up dead
-      heldCancelAt(w, (*c).hentry.load());
+      heldCancelAt(xs, w, (*c).hentry.load());
       heldInstall(xs, c, at, true);
       return;
     }
@@ -1345,7 +1400,7 @@ fn heldClear(xs: *TimerStore, c: *TimerCell) {
     }
     let seen, ok = (*c).hword.compareSwap(w, w & ~hFiled);
     if ok {
-      heldCancelAt(w, (*c).hentry.load());
+      heldCancelAt(xs, w, (*c).hentry.load());
       return;
     }
   }
@@ -1368,7 +1423,7 @@ fn heldStop(xs: *TimerStore, c: *TimerCell) {
     let seen, ok = (*c).hword.compareSwap(w, nw);
     if ok {
       if here {
-        heldCancelAt(w, (*c).hentry.load());
+        heldCancelAt(xs, w, (*c).hentry.load());
       }
       if take {
         (*(*c).store).waiters.sub(1u64);
@@ -1857,7 +1912,7 @@ fn heldStart(ctx: *u8, rp: Reply) {
       let seen, ok = (*c).hword.compareSwap(w, (genBumped(w) & ~hFiled) | hInflight);
       if ok {
         if here {
-          heldCancelAt(w, (*c).hentry.load());
+          heldCancelAt(xs, w, (*c).hentry.load());
         }
         break;
       }
@@ -1919,7 +1974,7 @@ fn heldFinal(c: *TimerCell) {
     }
   }
   if here {
-    heldCancelAt(fw, (*c).hentry.load());
+    heldCancelAt(myTimers as *TimerStore, fw, (*c).hentry.load());
   }
   if take {
     (*(*c).store).waiters.sub(1u64);
