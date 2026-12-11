@@ -1877,7 +1877,8 @@ static int genlMemberUnchecked(INode *type, INode *member) {
 // A reference to a method whose body was never made is the compiler's own fault:
 // it has nothing right to generate (ir/stmt/fnbody.h)
 void genlUnmadeDefect(FnDclNode *fn) {
-    if (fn->later)
+    // (An imported actor's method is its package's to define: only its symbol is used here)
+    if (fn->later && !fnBodyImportedUnchecked(fn))
         errorExit(ExitError, "Compiler defect: method '%s' is referred to, but its body was never made (--allmethods makes every body).",
             fn->namesym ? &fn->namesym->namestr : "");
 }
@@ -2301,6 +2302,29 @@ static void genlStitch(GenState *gen, int which) {
     Nodes *order = gen->pgm->initorder;
     uint32_t count = order->used;
     uint32_t pos;
+    // The final tells the actors package, where the program has it, that 'main'
+    // has returned (its 'programReturned', a seam only this call reaches, as
+    // 'startAwait' is only the generated code's): after the final has been claimed,
+    // before any module's final runs. The runtime counts the awaits a final
+    // abandons from its first quiet after this. Its own lookup, not
+    // actorRuntimeNames: the seams are bound only where a module declares an
+    // actor or awaits, and a program whose 'main' only waits on a package that does
+    // has no module with one
+    if (which == 1) {
+        for (pos = 0; pos < count; ++pos) {
+            ModuleNode *mod = (ModuleNode*)nodesGet(order, pos);
+            if (mod->tag != ModuleTag || mod->namesym == NULL || strcmp(&mod->namesym->namestr, "actors") != 0)
+                continue;
+            INode *seam = namespaceFind(&mod->namespace, nametblFind("programReturned", 15));
+            if (seam == NULL || seam->tag != FnDclTag || ((FnDclNode*)seam)->dclinfo.owner != (INode*)mod)
+                continue;
+            FnDclNode *returned = (FnDclNode*)seam;
+            if (returned->llvmvar == NULL)
+                genlGloFnName(gen, returned);
+            LLVMBuildCall2(builder, genlType(gen, returned->vtype), returned->llvmvar, NULL, 0, "");
+            break;
+        }
+    }
     for (pos = 0; pos < count; ++pos) {
         ModuleNode *mod = (ModuleNode*)nodesGet(order, which == 0 ? pos : count - 1 - pos);
         FnDclNode *lifefn = which == 0 ? mod->initfn : mod->finalfn;

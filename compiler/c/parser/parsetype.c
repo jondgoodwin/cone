@@ -313,6 +313,14 @@ void parseAddTypeArg(Nodes **args, INode *arg, int *named) {
     nodesAdd(args, arg);
 }
 
+// One bracketed argument of a type's name: a type, 'Name = Type', or the integer
+// literal a number parameter takes ('is Lanes[3]')
+static INode *parseTypeNameArg(ParseState *parse, char *after) {
+    if (lexIsToken(IntLitToken))
+        return parseAnyExpr(parse);
+    return parseIsAssocEq() ? parseAssocEq(parse) : parseTypeReq(parse, after);
+}
+
 INode *parseTypeName(ParseState *parse) {
     INode *node = parseNameUse(parse);
     // A path through namespaces parses as a chain of member accesses, which
@@ -327,10 +335,10 @@ INode *parseTypeName(ParseState *parse) {
         parse->inlist = 1;
         if (!lexIsToken(RBracketToken)) {
             int named = 0;
-            parseAddTypeArg(&fncall->args, parseIsAssocEq() ? parseAssocEq(parse) : parseTypeReq(parse, "'['"), &named);
+            parseAddTypeArg(&fncall->args, parseTypeNameArg(parse, "'['"), &named);
             while (lexIsToken(CommaToken)) {
                 lexNextToken();
-                parseAddTypeArg(&fncall->args, parseIsAssocEq() ? parseAssocEq(parse) : parseTypeReq(parse, "','"), &named);
+                parseAddTypeArg(&fncall->args, parseTypeNameArg(parse, "','"), &named);
             }
         }
         parse->inlist = svinlist;

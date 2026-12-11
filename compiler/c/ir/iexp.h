@@ -141,6 +141,10 @@ const char *iexpImmBorrowHint(INode *node, INode *totype);
 // " (found X, wanted Y)" for a refused value, written into buf; "" when there is nothing to name
 const char *iexpMismatchTypes(char *buf, size_t size, INode *node, INode *totype);
 
+// The same, only where one of the two is an instance made with a number: two
+// sizes of one generic, which a refusal must tell apart
+const char *iexpSizeTypes(char *buf, size_t size, INode *node, INode *totype);
+
 // Return true if an lval, and 0 if not.
 int iexpIsLval(INode *lval);
 
