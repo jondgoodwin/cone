@@ -4453,7 +4453,12 @@ static INode *genericInstanceArg(INode *generic, GenericInfo *info, uint32_t i, 
         return arg;
     if (info->parms && i < info->parms->used && isTypeNode(arg)) {
         Name *tparm = ((GenVarDclNode*)nodesGet(info->parms, i))->namesym;
-        if (lifeParmBounded(generic, tparm))
+        // Every type parameter, bounded or not, names its borrows its own
+        // ''+T' (row 1409): one never the elided lifetime. A trait's stays
+        // erased: its requirements are read unnamed beside an implementation's
+        // own lifetimes (lifeSigMeets)
+        if (lifeParmBounded(generic, tparm)
+            || !(generic->tag == StructTag && (generic->flags & TraitType)))
             return lifeRenamed(arg, lifeBoundName(tparm));
     }
     return lifeErased(arg);

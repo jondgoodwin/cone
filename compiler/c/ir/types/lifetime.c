@@ -186,6 +186,12 @@ INode *lifeErased(INode *type) {
 // unnamed lifetime (NULL) is one more name, ordered only where a pair says so
 // (an implied bound, lifeImplied); ''static' outlasts every one, and is
 // outlasted only where a type parameter's bound says so (lifeBoundName).
+// ''+*': the order's pair ('+I, '+*) says ''+I' outlasts every type parameter's
+// borrows
+Name *lifeWildName(void) {
+    return nametblFind("'+*", 3);
+}
+
 static int lifeOrdered(LifeOrder *order, Name *longer, Name *shorter) {
     if (longer == shorter || longer == staticLifeName)
         return 1;
@@ -203,6 +209,11 @@ static int lifeOrdered(LifeOrder *order, Name *longer, Name *shorter) {
                 continue;
             Name *to = order->pairs[2 * i + 1];
             if (to == shorter)
+                return 1;
+            // A parameter bounded by a generic trait over other parameters
+            // ('I is Iterator[T]') hands what it holds to each of their
+            // borrows (lifeBoundsNameRes)
+            if (to == lifeWildName() && lifeBoundParm(shorter))
                 return 1;
             uint32_t k;
             for (k = 0; k < nseen && seen[k] != to; ++k)
@@ -969,7 +980,7 @@ void lifeSigCheck(FnSigNode *sig) {
             Name *tparm = lifeBoundParm(written->pairs[2 * i]);
             for (int side = 0; side < 2; ++side) {
                 Name *name = written->pairs[2 * i + side];
-                if (tparm && (side == 0 || name == staticLifeName))
+                if (tparm && (side == 0 || name == staticLifeName || name == lifeWildName()))
                     continue;
                 if (!lifeSetHas(&named, name) && !lifeSigNamesBrand(sig, name)) {
                     if (tparm)
@@ -1228,9 +1239,44 @@ static int lifeIsTypeParm(GenericInfo *info, Name *tparm) {
     return 0;
 }
 
+// A type parameter bounded by an instance of a generic trait, 'I: Iterator[T]'
+// or 'where I is Iterator[T]', hands out values of the trait's arguments: what
+// a value of I holds may be held by a T the function or its type names (a list
+// built from an iterator holds what the iterator lent). The order says so,
+// ''+I' outlasting every type parameter's borrows (lifeWildName), which read
+// each side's parts as one signature does. The bound alone makes it so; the
+// rest of the signature need not say how.
+static void lifeBoundsTraitRelate(FnDclNode *fndcl, FnSigNode *sig) {
+    if (fndcl->where == NULL || fndcl->genericinfo == NULL)
+        return;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(fndcl->where, cnt, nodesp)) {
+        if ((*nodesp)->tag != IsTag)
+            continue;
+        CastNode *is = (CastNode *)*nodesp;
+        if (is->typ == NULL || is->typ->tag != FnCallTag || !nameUseNames(is->exp, GenVarDclTag))
+            continue;
+        INode *objfn = ((FnCallNode *)is->typ)->objfn;
+        INode *tdcl = objfn && isNameUseNode(objfn) ? nameUseGetDcl((NameUseNode *)objfn) : NULL;
+        if (tdcl == NULL || tdcl->tag != StructTag || !(tdcl->flags & TraitType)
+            || ((StructNode *)tdcl)->genericinfo == NULL)
+            continue;
+        Name *tparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)is->exp))->namesym;
+        if (!lifeIsTypeParm(fndcl->genericinfo, tparm))
+            continue;
+        if (sig->lifeorder == NULL)
+            sig->lifeorder = newLifeOrder();
+        lifeOrderAdd(sig->lifeorder, lifeBoundName(tparm), lifeWildName(), is->exp);
+    }
+}
+
 void lifeBoundsNameRes(FnDclNode *fndcl, INode *owner) {
     FnSigNode *sig = (FnSigNode *)fndcl->vtype;
-    if (sig == NULL || sig->tag != FnSigTag || sig->lifeorder == NULL)
+    if (sig == NULL || sig->tag != FnSigTag)
+        return;
+    lifeBoundsTraitRelate(fndcl, sig);
+    if (sig->lifeorder == NULL)
         return;
     LifeOrder *order = sig->lifeorder;
     uint32_t keep = 0;

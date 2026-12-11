@@ -294,6 +294,10 @@ extern int lifeVirtBoundSeen;
 // The name a bounded type parameter's borrows take in an instance: ''+T'
 Name *lifeBoundName(Name *tparm);
 
+// ''+*', the second name of an order pair ('+I, '+*): ''+I' outlasts every type
+// parameter's borrows (a parameter bounded by a generic trait over others)
+Name *lifeWildName(void);
+
 // Is this such a name? The type parameter it is for, or NULL
 Name *lifeBoundParm(Name *name);
 
