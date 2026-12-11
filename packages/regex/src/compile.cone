@@ -52,20 +52,20 @@ struct Compiler {
     Compiler(List[Inst](), List[Trans](), Dict[String, u32](), false, List[u8]())
   }
 
-  fn push(self: &mut, i: Inst) u32 {
+  fn push(self: &uni, i: Inst) u32 {
     if insts.len() >= stateLimit { failed = true; return 0; }
     insts.push(i);
     u32.from(insts.len() - 1)
   }
 
-  pub fn plain(self: &mut, op: u8, next: u32, x: u32) u32 {
+  pub fn plain(self: &uni, op: u8, next: u32, x: u32) u32 {
     push(Inst(op, 0u8, 0u8, next, x, 0u32))
   }
 
-  fn split(self: &mut, first: u32, second: u32) u32 { plain(opSplit, first, second) }
+  fn split(self: &uni, first: u32, second: u32) u32 { plain(opSplit, first, second) }
 
   // A state with these edges, the same one again for the same edges
-  fn sparse(self: &mut, tr: &List[Trans]) u32 {
+  fn sparse(self: &uni, tr: &List[Trans]) u32 {
     if tr.len() == 0 { return plain(opFail, 0u32, 0u32); }
     var key = String();
     var i = 0usize;
@@ -102,7 +102,7 @@ struct Compiler {
   // as one state that takes a byte to the state after it (noState when they do not).
   // At most one alternative can read a given byte, so the order of the alternatives,
   // which leftmost-first matching depends on, cannot matter.
-  fn byFirstByte(self: &mut, entries: &List[u32]) u32 {
+  fn byFirstByte(self: &uni, entries: &List[u32]) u32 {
     var tr = List[Trans]();
     var k = 0usize;
     while k < entries.len() {
@@ -136,7 +136,7 @@ struct Compiler {
   // -------- classes --------
 
   // A class of bytes: one edge for each range
-  fn byteClass(self: &mut, p: &Parser, node: &Node, next: u32) u32 {
+  fn byteClass(self: &uni, p: &Parser, node: &Node, next: u32) u32 {
     var tr = List[Trans]();
     var i = 0usize;
     while i < usize.from(node.count) {
@@ -148,12 +148,12 @@ struct Compiler {
   }
 
   // A class of code points: the UTF-8 sequences of its ranges, then a graph of them
-  fn charClass(self: &mut, p: &Parser, node: &Node, next: u32) u32 {
+  fn charClass(self: &uni, p: &Parser, node: &Node, next: u32) u32 {
     seqs.clear();
     var i = 0usize;
     while i < usize.from(node.count) {
       let r = p.ranges[usize.from(node.first) + i];
-      sequencesOf(r.lo, r.hi, &mut seqs);
+      sequencesOf(r.lo, r.hi, &uni seqs);
       i = i + 1;
     }
     let n = seqs.len() / 9;
@@ -162,7 +162,7 @@ struct Compiler {
   }
 
   // The graph state for the sequences from..<to, which agree on all before 'depth'
-  fn level(self: &mut, from: usize, to: usize, depth: usize, next: u32) u32 {
+  fn level(self: &uni, from: usize, to: usize, depth: usize, next: u32) u32 {
     var tr = List[Trans]();
     var i = from;
     while i < to && !failed {
@@ -180,7 +180,7 @@ struct Compiler {
 
   // -------- nodes --------
 
-  pub fn node(self: &mut, p: &Parser, id: u32, next: u32) u32 {
+  pub fn node(self: &uni, p: &Parser, id: u32, next: u32) u32 {
     if failed { return 0; }
     let n = p.nodes[usize.from(id)];
     let kind = n.kind;
@@ -228,7 +228,7 @@ struct Compiler {
   }
 
   // x{min,max}: the copies that must match, then the ones that may
-  fn repeat(self: &mut, p: &Parser, n: &Node, next: u32) u32 {
+  fn repeat(self: &uni, p: &Parser, n: &Node, next: u32) u32 {
     let child = n.first;
     let greedy = n.flag;
     var min = n.a;
@@ -270,8 +270,8 @@ struct Compiler {
     tail
   }
 
-  fn patchSplit(self: &mut, at: u32, body: u32, exit: u32, greedy: bool) {
-    let i = &mut insts[usize.from(at)];
+  fn patchSplit(self: &uni, at: u32, body: u32, exit: u32, greedy: bool) {
+    let i = &uni insts[usize.from(at)];
     if greedy { i.next = body; i.x = exit; }
     else { i.next = exit; i.x = body; }
   }
@@ -300,7 +300,7 @@ fn maxOfLen(n: usize) u32 {
 
 // The UTF-8 byte-range sequences that together spell the code points lo..=hi, in
 // order: each is a count and four (lo, hi) pairs, nine bytes in all
-fn sequencesOf(lo: u32, hi: u32, out: &mut List[u8]) {
+fn sequencesOf(lo: u32, hi: u32, out: &uni List[u8]) {
   var stack = List[Range]();
   stack.push(Range(lo, hi));
   while stack.len() > 0 {
@@ -373,7 +373,7 @@ fn sequencesOf(lo: u32, hi: u32, out: &mut List[u8]) {
 
 // Append the bytes of the literal text the node must begin with; true while
 // the whole node was literal, so the next sibling continues the prefix
-fn collectPrefix(p: &Parser, id: u32, out: &mut List[u8]) bool {
+fn collectPrefix(p: &Parser, id: u32, out: &uni List[u8]) bool {
   let n = p.nodes[usize.from(id)];
   if n.kind == nEmpty || n.kind == nLook { return true; }
   if n.kind == nGroup { return collectPrefix(p, n.first, out); }
@@ -423,7 +423,7 @@ fn nullable(p: &Parser, id: u32) bool {
 // byte, in the order a search tries them: a search that wants only the whole match
 // starts each thread from these, without walking the Split states again. Empty when
 // an assertion is on the way (the walk is then done afresh at each position).
-fn startStates(insts: &List[Inst], trans: &List[Trans], start: u32, lo: &mut List[u8], hi: &mut List[u8]) List[u32] {
+fn startStates(insts: &List[Inst], trans: &List[Trans], start: u32, lo: &uni List[u8], hi: &uni List[u8]) List[u32] {
   var seed = List[u32]();
   var seen = List[bool](insts.len()) <- fill false;
   var stack = List[u32]();

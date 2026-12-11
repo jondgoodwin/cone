@@ -51,7 +51,7 @@ pub struct Writer {
     *self = Writer(opts, String(), 0u32, false, 0u32, String(), List[String](), List[String](), List[String](), String());
   }
 
-  fn fail(self: &mut, reason: &str) {
+  fn fail(self: &uni, reason: &str) {
     if self.failed { return; }
     self.failed = true;
     self.errLine = self.lines + 1u32;
@@ -59,13 +59,13 @@ pub struct Writer {
   }
 
   // A failure whose reason is 'what', then the text in quotes, then 'why'
-  fn failNaming(self: &mut, what: &str, name: &str, why: &str) {
+  fn failNaming(self: &uni, what: &str, name: &str, why: &str) {
     if self.failed { return; }
     var m = String.from(what);
     m.append(" ");
     // Written in quotes for the reader's eye; a name that is not UTF-8 shows as it can
     var q = String();
-    appendQuoted(&mut q, name);
+    appendQuoted(&uni q, name);
     m.append(q.view());
     m.append(why);
     self.fail(m.view());
@@ -84,7 +84,7 @@ pub struct Writer {
 
   // A table's header: '[a]' or '[a.b]', each part bare. A name opened before
   // fails. Keys written after it belong to it.
-  pub fn table(self: &mut, name: &str) {
+  pub fn table(self: &uni, name: &str) {
     if self.failed { return; }
     // A blank line comes before the header (not at the start of the text),
     // so the header is a line later
@@ -157,14 +157,14 @@ pub struct Writer {
     self.keys = List[String]();
   }
 
-  fn endLine(self: &mut) {
+  fn endLine(self: &uni) {
     self.out.appendByte('\n');
     self.lines = self.lines + 1u32;
   }
 
   // 'key = ' for a key to be written in the open table; false, having failed,
   // when it cannot be
-  fn beginKey(self: &mut, key: &str) bool {
+  fn beginKey(self: &uni, key: &str) bool {
     if self.failed { return false; }
     if !Writer.bare(key as &Array[u8]) {
       self.failNaming("the key", key, " cannot be written: it must be a bare key (letters, digits, '_' and '-'); quoted keys are not written yet");
@@ -204,8 +204,8 @@ pub struct Writer {
   }
 
   // s in double quotes; false, having failed, when it is not UTF-8
-  fn quotedValue(self: &mut, s: &str) bool {
-    match appendQuoted(&mut self.out, s as &Array[u8]) {
+  fn quotedValue(self: &uni, s: &str) bool {
+    match appendQuoted(&uni self.out, s as &Array[u8]) {
       case let Some(at) {
         var m = String.from("a string is not valid UTF-8 at its byte ");
         m.appendUInt(u64.from(at));
@@ -216,12 +216,12 @@ pub struct Writer {
     }
   }
 
-  pub fn string(self: &mut, key: &str, value: &str) {
+  pub fn string(self: &uni, key: &str, value: &str) {
     if !self.beginKey(key) { return; }
     if self.quotedValue(value) { self.endLine(); }
   }
 
-  pub fn int(self: &mut, key: &str, n: i64) {
+  pub fn int(self: &uni, key: &str, n: i64) {
     if !self.beginKey(key) { return; }
     self.out.appendInt(n);
     self.endLine();
@@ -229,20 +229,20 @@ pub struct Writer {
 
   // A float, in core's FloatText layout (shortest round trip): '0.1', '100.0',
   // '1e+16', '-0.0', 'inf', '-inf', 'nan'; all of them TOML floats
-  pub fn float(self: &mut, key: &str, x: f64) {
+  pub fn float(self: &uni, key: &str, x: f64) {
     if !self.beginKey(key) { return; }
     self.out.append(FloatText(x).text());
     self.endLine();
   }
 
-  pub fn boolean(self: &mut, key: &str, b: bool) {
+  pub fn boolean(self: &uni, key: &str, b: bool) {
     if !self.beginKey(key) { return; }
     if b { self.out.append("true"); } else { self.out.append("false"); }
     self.endLine();
   }
 
   // A list of strings on one line: '["a", "b"]', or '[]'
-  pub fn strings(self: &mut, key: &str, items: &List[String]) {
+  pub fn strings(self: &uni, key: &str, items: &List[String]) {
     if !self.beginKey(key) { return; }
     self.out.appendByte('[');
     var i = 0usize;
@@ -271,18 +271,18 @@ pub struct Writer {
 // A document as text: its root's keys, then each table in order
 pub fn write(doc: &Document) Result[String, TomlError] {
   var w = Writer(WriteOptions.standard());
-  writeTable(&mut w, &doc.root);
+  writeTable(&uni w, &doc.root);
   var i = 0usize;
   while i < doc.tables.len() {
     let name = doc.tables[i].name.clone();
     w.table(name.view());
-    writeTable(&mut w, &doc.tables[i]);
+    writeTable(&uni w, &doc.tables[i]);
     i = i + 1usize;
   }
   w.finish()
 }
 
-fn writeTable(w: &mut Writer, t: &Table) {
+fn writeTable(w: &uni Writer, t: &Table) {
   var i = 0usize;
   while i < t.entries.len() {
     let e = &t.entries[i];
@@ -311,7 +311,7 @@ fn writeTable(w: &mut Writer, t: &Table) {
 // s in double quotes, escaped, appended to out. None when it is written;
 // Some(offset) of the first byte that is not well-formed UTF-8, with out
 // holding whatever was written before it.
-fn appendQuoted(out: &mut String, s: &Array[u8]) Option[usize] {
+fn appendQuoted(out: &uni String, s: &Array[u8]) Option[usize] {
   out.appendByte('"');
   var i = 0usize;
   while i < s.len {

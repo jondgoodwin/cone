@@ -94,7 +94,7 @@ pub struct Multires {
   pub fn apply(self: &) PolyMesh {copyPolyMesh(&levels[levels.len() - 1usize])}
 
   // One more level, by Catmull-Clark of the top, its detail zero
-  pub fn addLevel(self: &mut) {
+  pub fn addLevel(self: &uni) {
     let child = subdivideOnce(&levels[levels.len() - 1usize], boundary, fvar);
     var zero = List[Vec3].withCapacity(child.positions.len());
     var i = 0usize;
@@ -111,24 +111,24 @@ pub struct Multires {
   // the detail at this level becomes what the positions leave, and each
   // level above is rebuilt from its own detail, so an edit at the base moves
   // the whole figure and an edit at the top is detail only.
-  pub fn editLevel(self: &mut, level: u32, positions: &List[Vec3]) {
+  pub fn editLevel(self: &uni, level: u32, positions: &List[Vec3]) {
     let k = usize.from(level);
     if k >= levels.len() || positions.len() != levels[k].positions.len() { return; }
     if k > 0usize {
       let ref = refPositions(&levels[k - 1usize], boundary);
-      setPositions(&mut levels[k], &ref);
+      setPositions(&uni levels.viewUni()[k], &ref);
       let fr = smoothFrames(&levels[k]);
       detail.set(k - 1usize, detailOf(&fr, &ref, positions));
     }
-    setPositions(&mut levels[k], positions);
+    setPositions(&uni levels.viewUni()[k], positions);
     self.reevaluate(k);
   }
 
   // The base given new positions (Blender's moving the cage in edit mode)
-  pub fn setBase(self: &mut, positions: &List[Vec3]) {self.editLevel(0u32, positions);}
+  pub fn setBase(self: &uni, positions: &List[Vec3]) {self.editLevel(0u32, positions);}
 
   // Levels above 'level' dropped (Blender's Delete Higher)
-  pub fn deleteHigher(self: &mut, level: u32) {
+  pub fn deleteHigher(self: &uni, level: u32) {
     let k = usize.from(level);
     if k + 1usize >= levels.len() { return; }
     levels.truncate(k + 1usize);
@@ -138,7 +138,7 @@ pub struct Multires {
   // Levels below 'level' dropped, that level the new base; the levels above
   // are exactly as they were, since each is made from the level below's
   // positions and its own detail (ZBrush's Del Lower)
-  pub fn deleteLower(self: &mut, level: u32) {
+  pub fn deleteLower(self: &uni, level: u32) {
     let k = usize.from(level);
     if k == 0usize || k >= levels.len() { return; }
     var nl = List[PolyMesh].withCapacity(levels.len() - k);
@@ -158,7 +158,7 @@ pub struct Multires {
   // the top's first V_k, and the detail is rewritten so that no level above
   // changes. Afterwards each level is a coarser view of the top's own
   // vertices, and its detail is what its subdivision lacks.
-  pub fn bakeDown(self: &mut) {
+  pub fn bakeDown(self: &uni) {
     let top = levels.len() - 1usize;
     if top == 0usize { return; }
     let target = copyList[Vec3](&levels[top].positions);
@@ -182,22 +182,22 @@ pub struct Multires {
         p = p + 1usize;
       }
       let ref = refPositions(&levels[k - 1usize], boundary);
-      setPositions(&mut levels[k], &ref);
+      setPositions(&uni levels.viewUni()[k], &ref);
       let fr = smoothFrames(&levels[k]);
       detail.set(k - 1usize, detailOf(&fr, &ref, &want));
-      setPositions(&mut levels[k], &want);
+      setPositions(&uni levels.viewUni()[k], &want);
       k = k + 1usize;
     }
   }
 
   // Every level above 'from' rebuilt from the one below it and its detail
-  pub fn reevaluate(self: &mut, from: usize) {
+  pub fn reevaluate(self: &uni, from: usize) {
     var k = from + 1usize;
     while k < levels.len() {
       let ref = refPositions(&levels[k - 1usize], boundary);
-      setPositions(&mut levels[k], &ref);
+      setPositions(&uni levels.viewUni()[k], &ref);
       let fr = smoothFrames(&levels[k]);
-      addDetail(&mut levels[k], &fr, &detail[k - 1usize]);
+      addDetail(&uni levels.viewUni()[k], &fr, &detail[k - 1usize]);
       k = k + 1usize;
     }
   }
@@ -221,15 +221,15 @@ pub struct Multires {
     var fr = smoothFrames(&levels[h]);
     while k <= h {
       var tmp = copyPolyMesh(&levels[k - 1usize]);
-      setPositions(&mut tmp, &cur);
+      setPositions(&uni tmp, &cur);
       cur = refPositions(&tmp, boundary);
       k = k + 1usize;
     }
     var out = copyPolyMesh(&levels[h]);
     if h > l {
-      setPositions(&mut out, &cur);
+      setPositions(&uni out, &cur);
       fr = smoothFrames(&out);
-      setPositions(&mut out, &levels[h].positions);
+      setPositions(&uni out, &levels[h].positions);
     }
     let n = levels[h].positions.len();
     let world = out.addVec3Channel(VertexDomain, "displacement", Vec3(0., 0., 0.));
@@ -258,7 +258,7 @@ fn refPositions(m: &PolyMesh, boundary: u32) List[Vec3] {
 }
 
 // A mesh's vertices put at the given positions
-fn setPositions(m: &mut PolyMesh, p: &List[Vec3]) {
+fn setPositions(m: &uni PolyMesh, p: &List[Vec3]) {
   var i = 0usize;
   while i < p.len() {
     m.positions.set(i, *p[i]);
@@ -334,7 +334,7 @@ fn detailOf(fr: &Frames, ref: &List[Vec3], p: &List[Vec3]) List[Vec3] {
 }
 
 // A mesh at its reference positions moved by detail c in the frames fr
-fn addDetail(m: &mut PolyMesh, fr: &Frames, c: &List[Vec3]) {
+fn addDetail(m: &uni PolyMesh, fr: &Frames, c: &List[Vec3]) {
   var v = 0usize;
   while v < c.len() {
     let n = *fr.n[v];
