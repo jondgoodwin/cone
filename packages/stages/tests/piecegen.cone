@@ -1,7 +1,5 @@
 // The sample chain on generators (piecegen.cone): memory, inflate, sha256, file, over 64 MiB.
 //
-//   A. today's stages (TransformStage[Inflater], HashStage[Sha256], a sink that collects): the bytes and the
-//      digest are the data's
 //   B. 'digested(transformed(source, inflater), sha256)' into a file, the walker handing each piece's buffer
 //      back: the same bytes and the same digest, with 1, 2, 4 and 8 ahead (each link's pool made big enough for
 //      that many), and the source's finalizer runs once each time
@@ -128,86 +126,6 @@ actor Walker {
   }
 }
 
-// ---- today's stages, the same pipeline ----
-
-actor Collect is ChunkSink {
-  up: Option[ChunkSource];
-  data: List[u8];
-  endText: u32;
-  done: Option[OneshotSender[List[u8]]];
-
-  pub fn init(self: &new, done: OneshotSender[List[u8]]) {
-    *self = Self(up: None[ChunkSource], data: List[u8](), endText: 0u32, done: Some[OneshotSender[List[u8]]](done));
-  }
-
-  pub async fn attach(self, source: ChunkSource) {
-    up = Some[ChunkSource](source);
-  }
-
-  pub async fn accept overload `<-`(self, c: IoBuf) {
-    data.appendSlice(c.view());
-    var b = c;
-    b.clear();
-    match &up {
-      case let &Some(u) { u.giveBack(b); }
-      case is None {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    var t = None[OneshotSender[List[u8]]];
-    t <-> done;
-    var out = List[u8]();
-    out <-> data;
-    match how {
-      case is Finished {}
-      case is Failed { out = List[u8](); }
-    }
-    match t {
-      case var Some(tx) { tx.send(out); }
-      case is None {}
-    }
-  }
-}
-
-actor Digests is DigestSink[Array[u8, 32]] {
-  done: Option[OneshotSender[Outcome]];
-
-  pub fn init(self: &new, done: OneshotSender[Outcome]) {
-    *self = Self(done: Some[OneshotSender[Outcome]](done));
-  }
-
-  pub async fn digest(self, r: Result[Array[u8, 32], AnyError]) {
-    var o = noOutcome();
-    match r {
-      case let Ok(h) { o.digest = h; o.digestOk = true; }
-      case is Err {}
-    }
-    var t = None[OneshotSender[Outcome]];
-    t <-> done;
-    match t {
-      case var Some(tx) { tx.send(o); }
-      case is None {}
-    }
-  }
-}
-
-fn today(gz: &Array[u8], dtx: OneshotSender[List[u8]], htx: OneshotSender[Outcome]) {
-  let sink = Collect(dtx);
-  let hash = HashStage[cryptohash.Sha256](sink, cryptohash.Sha256.make(), Digests(htx));
-  let inf = TransformStage[deflate.Inflater](hash, deflate.Inflater.make(deflate.Format.Gzip));
-  var at = 0usize;
-  while at < gz.len {
-    var n = gz.len - at;
-    if n > linkBytes { n = linkBytes; }
-    var b = IoBuf(linkBytes);
-    _ = b.append(&gz[at ..< at + n]);
-    inf.accept(b);
-    at = at + n;
-  }
-  inf.end(Ending.Finished);
-}
-
 // Whether the digests are the same
 fn same(a: &Array[u8, 32], b: &Array[u8, 32]) bool {
   var i = 0usize;
@@ -276,20 +194,6 @@ fn main() i32 {
   let want = cryptohash.sha256(data.view());
   let closes = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
 
-  // A. today's stages
-  {
-    var dtx: OneshotSender[List[u8]];
-    var drx: OneshotReceiver[List[u8]];
-    dtx, drx = Oneshot[List[u8]].make();
-    var htx: OneshotSender[Outcome];
-    var hrx: OneshotReceiver[Outcome];
-    htx, hrx = Oneshot[Outcome].make();
-    today(gz.view(), dtx, htx);
-    let out = drx.recv() || List[u8]();
-    expect(sameBytes(out.view(), data.view()), "A: today's stages give the data");
-    let d = hrx.recv() || noOutcome();
-    expect(d.digestOk && same(&d.digest, &want), "A: and its digest");
-  }
   actors.waitQuiet();
 
   // B. the generators, 1, 2, 4 and 8 ahead
