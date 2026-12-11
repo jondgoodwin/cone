@@ -40,11 +40,12 @@
 // thread makes, when the thread is an actors worker (a worker is shared by every
 // actor that runs on it, so a 'Gc' made during one actor's turn would be
 // collected and finalized during others'): a helper an actor calls may not make
-// one. The main thread and threads from the thread package collect as usual; a
-// thread's own function may end with Gc.endThread(), which finalizes every object
-// still alive (newest first) and frees the heap. Nothing calls it for the thread
-// yet: row 1407 awaits an end-of-entry step in the thread package. The main
-// thread's end, the program's, stays under the 27 Nov rule: nothing is run;
+// one. The main thread and threads from the thread package collect as usual, and
+// a thread's end (Question 57 (a), row 1407) finalizes every object still alive,
+// newest first, and frees the heap, with no call in the thread's code: a thread's
+// first Gc arms conestd's thread-exit slot (threadexit.c, as bufpool does), which
+// runs the end on that thread once its function has returned. The main thread's
+// end, the program's, stays under the 27 Nov rule: nothing is run;
 // nothing yet guards a 'Gc' handed from one plain thread to another.
 //
 // THE NAME. The package is 'collector' and its region ref is 'Gc'. The 'mod'
@@ -243,6 +244,7 @@ let gcFree: Kind4[u64, u64, u64, u64];
 fn @initpure init() {
   gcMake = Kind4[u64, u64, u64, u64].make("gc.make", "memory", Level.Trace, "elem", "n", "inst", "aux");
   gcFree = Kind4[u64, u64, u64, u64].make("gc.free", "memory", Level.Trace, "elem", "n", "inst", "aux");
+  exitId = cone_threadExitAdd(&collectorThreadEnded);
 }
 
 // The colour bits: two whites, whose meanings swap at each flip, black, and
@@ -271,6 +273,18 @@ const stepMul = 2usize;
 // conestd's flag, set by the actors package on each worker thread it starts: 1 on a worker
 // (readEnv, below, refuses to make a 'Gc' there)
 extern fn @c cone_isActorWorker() u32;
+// conestd's threadexit.c: the process's thread-exit slot (bufpool uses it the same way)
+extern fn @c cone_threadExitAdd(callback: &fn @c ()) u32;
+extern fn @c cone_threadExitArm(id: u32);
+
+// The collector's number in the thread-exit slot, set once by init (not thread-local); 0 when none was to be had
+var exitId = 0u32;
+
+// A thread ends: the slot calls this on it while its thread-locals are still there. A thread that
+// never made a Gc never armed the slot, and a program's own end runs nothing (threadexit.c)
+fn @c collectorThreadEnded() {
+  Gc.endThread();
+}
 
 // All of the collector's state below is @threadlocal: each thread has its own
 // lists, phase, counters and settings, all starting from the values written
@@ -404,6 +418,7 @@ pub struct Gc is RegionRef, Traced {
   fn readEnv() {
     if !envRead {
       envRead = true;
+      cone_threadExitArm(exitId);    // so collectorThreadEnded runs when this thread ends (0: no slot, nothing is armed)
       // Once a thread, on its first allocation: an actors worker is shared by every actor
       // that runs on it, so a 'Gc' made there is collected and finalized during other actors'
       // turns, on whatever worker (row 993). The compiler's ErrorGcStopgap refuses a 'Gc' written
@@ -828,12 +843,12 @@ pub struct Gc is RegionRef, Traced {
     work
   }
 
-  // A thread's end (row 1407), to run once the thread's function has no root on the stack
-  // (today the function calls it as its last act; the thread package does not yet): collect once more, then finalize every object still
+  // A thread's end (row 1407), run by conestd's thread-exit slot (collectorThreadEnded) once the
+  // thread's function has returned and holds no root: collect once more, then finalize every object
   // alive, newest first (what ActorGc does at an actor's death), and free the heap whole. A final
   // that panics panics as everywhere else (ActorGc's death has no other way either); a final
   // that makes a new object has it finalized and freed too.
-  pub fn endThread() {
+  fn endThread() {
     if stepping {
       return;
     }
