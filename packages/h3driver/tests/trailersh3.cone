@@ -100,8 +100,13 @@ actor Acceptor {
     ports.send(server.port());
   }
 
-  pub async fn stop(self) {
+  // Close the server and answer when it is closed: its connections drain by timers on the endpoint (stopAll's polls, the
+  // routed server's deadline), and a program that ends before they run out ends with those awaits pending (row 1424: 2 or 3,
+  // after a broken exchange, whose connection takes longer to drain)
+  pub async fn stop(self, done: Sender[bool]) {
     server.close();
+    let closed = await server.closed();
+    done.send(closed);
   }
 }
 
@@ -220,10 +225,14 @@ fn show(what: &str, line: &String) {
   printStr("\n");
 }
 
+// A line for the person reading the run, on stderr (it is not the check). 'congo test -D SHOW_WHICH' puts it on stdout, where a
+// passing run's output differs and the diff shows it: how a loop of runs counts which way the broken case failed
 fn note(s: &str) {
-  let text = s as &Array[u8];
-  libc.fwrite(text as *u8, 1usize, text.len, libc.stderr());
-  libc.fflush(libc.stderr());
+  #if #defined("SHOW_WHICH") {printStr(s);} #else {
+    let text = s as &Array[u8];
+    libc.fwrite(text as *u8, 1usize, text.len, libc.stderr());
+    libc.fflush(libc.stderr());
+  }
 }
 
 fn main() i32 {
@@ -255,7 +264,13 @@ fn main() i32 {
     printStr(yes(inBody || inHead));
     printStr("\n");
     note(if inBody {"broken: the exchange failed in its body\n"} else if inHead {"broken: the exchange failed in its head\n"} else {"broken: NEITHER\n"});
-    acceptor.stop();
+    var dtx: Sender[bool];
+    var drx: Receiver[bool];
+    dtx, drx = Channel[bool].make();
+    acceptor.stop(dtx);
+    printStr("the server closed: ");
+    printStr(yes(drx.recv() || false));
+    printStr("\n");
   }
   actors.waitQuiet();
   finalAll();
