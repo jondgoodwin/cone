@@ -2598,7 +2598,19 @@ fn runBatch[S, M: Sendable](h: *Header, limit: u32) u32 {
   // nothing more until the loop has finished: runActor begins it
   noteDepth(h);
   reclaim(h);
-  while n < limit && (*h).par as usize == 0usize {
+  var cap = limit;
+  while (*h).par as usize == 0usize {
+    // The budget is spent: another turn follows at once, in this one, unless
+    // something waits behind this actor (a small budget, CONE_ACTOR_TURN=1, then
+    // costs a lone busy actor no more than this check; else a sender outrunning
+    // its one-message turns kept the mailbox from ever emptying: stopduring)
+    if n >= cap {
+      if nothingWaits() && cap < 4000000000u32 - limit {
+        cap = cap + limit;
+      } else {
+        break;
+      }
+    }
     let slot = ringPeek(h);
     if slot as usize == 0usize {
       curActor = 0usize;
@@ -4695,6 +4707,7 @@ struct Sched {
   pub gap2: Array[u8, 32];
   pub nworkers: u32;
   pub batch: u32;
+  pub turnKnob: u32;            // 1 when CONE_ACTOR_TURN set the batch (nothingWaits)
   pub spinCap: u32;             // how many workers may spin at once (Options.spinCap)
   pub injectEvery: u32;         // every this many turns a worker looks in the inject queue first (Options.injectEvery)
   pub monitorMicros: u32;       // THE MONITOR's tick in microseconds (Options.monitorMicros); 0: no monitor thread
@@ -5320,6 +5333,19 @@ fn anyWork(s: *Sched) bool {
     i = i + 1u32;
   }
   false
+}
+
+// Whether the turn that has spent its budget may go on: only under the
+// CONE_ACTOR_TURN knob, and only when nothing waits for the worker (no actor or
+// loop piece on any queue, no hook, timer or pause asked for between turns)
+fn nothingWaits() bool {
+  if me == 0usize || (*(*(me as *Worker)).sched).turnKnob == 0u32 || turnAsked || hookWatch.load() != 0u32 {
+    return false;
+  }
+  if myTimers != 0usize && timersPending(myTimers as *TimerStore) {
+    return false;
+  }
+  !anyWork((*(me as *Worker)).sched)
 }
 
 // Run actor h's batch, then queue it again, or mark it idle and let go of
@@ -6467,6 +6493,7 @@ fn startWorkers() {
   (*s).batch = if chosenB == 0u32 {1u32} else {chosenB};
   // CONE_ACTOR_TURN, a number of messages of at least 1, overrides the batch
   // for the run (a knob for measuring the turn budget; unset, nothing changes)
+  (*s).turnKnob = 0u32;
   let turnEnv = libc.getenv("CONE_ACTOR_TURN");
   if turnEnv as usize != 0usize {
     var t = 0u64;
@@ -6476,6 +6503,7 @@ fn startWorkers() {
       p = p + 1;
     }
     if t > 0u64 {
+      (*s).turnKnob = 1u32;
       (*s).batch = if t > 4000000000u64 {4000000000u32} else {u32.from(t)};
     }
   }
