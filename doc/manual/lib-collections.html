@@ -15,11 +15,10 @@
 
 	<p style="margin-left: 40px;"><i>Note: Not built yet: a <span class="pre">Set</span>'s union and intersection, and a
 		trait that covers a set's <span class="pre">insert</span> and <span class="pre">remove</span>;
-		<span class="pre">each</span> over a closure, and a source that runs its own loop around the body of an
-		<span class="pre">each</span>; for an array, the <span class="pre">$-</span>
-		operator, copying and filling a range of elements and pattern matching; for a slice, the count form
-		of a subslice, <span class="pre">$-</span>, a slice made from a reference or a pointer, copying and filling a
-		range. The send operator's list of entries (values,
+		for an array, the <span class="pre">$-</span>
+		operator, assigning to a range of elements and pattern matching; for a slice, the count form
+		of a subslice, <span class="pre">$-</span>, a slice made from a reference or a pointer, assigning to a
+		range (the methods <span class="pre">copyFrom</span> and <span class="pre">fill</span> copy and fill one). The send operator's list of entries (values,
 		<span class="pre">n of x</span>, <span class="pre">fill x</span>, pairs and <span class="pre">each</span>) is
 		built, after a value and after a construction. Each section below says what else is not built.</i></p>
 
@@ -799,7 +798,9 @@ fn main() i32 {
 		<span class="pre">chars()</span> and <span class="pre">charIndices()</span>
 		(<a href="guide-text.html">The Methods of str</a>).</p>
 
-	<p style="margin-left: 40px;"><i>Note: Not built yet: closure iterators, and a source that runs its own loop around the body of an <span class="pre">each</span>.</i></p>
+	<p><span class="pre">each</span> does not take a closure, and a source does not run its own loop around the body of an
+		<span class="pre">each</span>: write such a source as a cursor or a
+		<a href="guide-functions.html#generators-tour">generator</a>.</p>
 
 	<h3 id="sources">What each walks</h3>
 	<p><span class="pre">each</span> supports several ways to iterate over a sequence of values:</p>
@@ -808,7 +809,6 @@ fn main() i32 {
 		<li><b>Array, slice or list</b>, to work with individual elements.</li>
 		<li><b>Cursor</b>, something with a <span class="pre">next</span> method, and anything that gives one.
 			A <a href="guide-functions.html#generators-tour">generator</a> is a cursor.</li>
-		<li><b>Closure</b>, to deal with algorithmically-generated values (not built yet).</li>
 	</ul>
 
 	<h3 id="eachitems">Arrays, slices and lists</h3>
@@ -1080,11 +1080,9 @@ struct Countdown is Iterator[i64] {         // declared: it has map, filter, sum
 		(<span class="pre">xs.sort(); quantileSorted(xs.view(), 0.95)</span>); <span class="pre">quantile(xs, q)</span> and
 		<span class="pre">median(xs)</span> take them in any order and reorder the array, in O(n) expected time;
 		<span class="pre">mean(xs)</span> is the sum over the count. Each answers NaN for an empty array.</p>
-	<p><i>Not built yet:</i> a source that runs its own loop around the body of an <span class="pre">each</span>, taking the body
-		as a closure, for a source that cannot hand out its items one by one (a line reader that lends each line from its own
-		buffer, say). <span class="pre">each</span> would use it when the source has it, and otherwise use <span class="pre">next</span>;
-		<span class="pre">break</span>, <span class="pre">continue</span> and <span class="pre">return</span> in the body would reach the source as
-		signals, and an <span class="pre">await</span> in such a body may be refused. The parallel reductions are <a href="conc-parallel.html#parallelreduce">on their own page</a>.
+	<p>A source never runs the loop itself, taking the body as a closure. One whose items cannot all be had at once,
+		such as a line reader that lends each line from its own buffer, is a cursor whose <span class="pre">next</span> lends
+		from the cursor, or a <a href="rec-generators.html">generator</a>. The parallel reductions are <a href="conc-parallel.html#parallelreduce">on their own page</a>.
 		A chain feeding the entries of <a href="#builderchain">a collection being built</a> (<span class="pre">&lt;- each</span>) is built.</p>
 
 	<h2 id="array">Array</h2>
@@ -1092,7 +1090,7 @@ struct Countdown is Iterator[i64] {         // declared: it has map, filter, sum
         array literals, nested arrays, elements given by expressions, a string as an array of u8,
         construction with contents (<span class="pre">Array[T, n]() &lt;- fill x</span>), copying, getting and
         setting one element by index, <span class="pre">each</span> over an array, and a run-time bounds check on every index. Not implemented:
-        the len method (a slice's is), the $- operator, multi-element segments and fills,
+        the $- operator, multi-element segments and fills,
         and pattern matching. An index out of range is caught only at run time, even
         when it is a constant.</i></p>
 
@@ -1271,6 +1269,12 @@ c_array[2] = c_array[1];    // the 3rd element is now the same as the second
         size and the line: <span class="pre">index 4 is out of bounds for a count of 4</span>.</p>
     <p><b>Note:</b> It is also possible to use the ampersand operator to <a href="mem-borrowing.html#internal">borrow a reference</a>
         to a specific indexed element in an array.</p>
+    <p>For a list, dict or other type indexed through its <span class="pre">[]</span> method,
+        <span class="pre">&amp;imm x[i]</span> calls <span class="pre">[]</span> and is accepted only where the
+        collection itself is <span class="pre">imm</span> (a <span class="pre">let</span>, an <span class="pre">imm</span> or
+        <span class="pre">&amp;imm</span> parameter), and where the loan walk can show the element is the collection's own;
+        otherwise use <span class="pre">&amp;x[i]</span>. See
+        <a href="rec-methods.html#immindex">the <span class="pre">[]</span> method</a>.</p>
 
     <h4 id="fromend">Indexing from the end</h4>
     <p>Sometimes it is more convenient to index an element based on
@@ -1398,9 +1402,8 @@ if a == b {   // true: the same three elements
 	<h2 id="slices">Slices</h2>
 <p style="margin-left: 40px;"><i>Note: Not implemented: a subslice's count form (<span class="pre">,</span>),
         an index relative to the end (<span class="pre">$-</span>), a slice made from a reference or a pointer,
-        and copying and filling a range of elements. A borrowed array or string literal
-        (<span class="pre">&amp;[1, 2, 3]</span>, <span class="pre">&amp;"Padma"</span>) is not yet a slice: it is a
-        reference to the array, with no <span class="pre">.len</span> of its own.
+        and assigning to a range of elements (the methods <span class="pre">copyFrom</span> and <span class="pre">fill</span> copy and
+        fill one).
         Making text from bytes, <span class="pre">bytes as &amp;str</span>, does not yet check that the bytes are
         UTF-8, nor that nothing still writes them while the text is used.</i></p>
     <p>An array reference, or slice, is a borrowed view of some number of elements of the same type,

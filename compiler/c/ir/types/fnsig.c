@@ -600,6 +600,40 @@ int fnSigParmsEqual(FnSigNode *node1, FnSigNode *node2) {
     return 1;
 }
 
+// The value type a borrowed reference parameter lends, or NULL for any other type
+static INode *fnSigBorrowed(INode *type) {
+    if (type->tag != RefTag && type->tag != VirtRefTag)
+        return NULL;
+    RefNode *ref = (RefNode*)type;
+    if (itypeGetTypeDcl(ref->region) != (INode*)borrowRef)
+        return NULL;
+    return itypeGetTypeDcl(ref->vtexp);
+}
+
+// Are two signatures' parameter types the same at every position, but for one
+// taking a value where the other takes a borrow of it (of any permission)?
+// Two borrows of one value with different permissions are not such a pair.
+int fnSigParmsDifferByBorrow(FnSigNode *node1, FnSigNode *node2) {
+    if (node1->parms->used != node2->parms->used)
+        return 0;
+
+    INode **nodes1p, **nodes2p;
+    uint32_t cnt;
+    nodes2p = &nodesGet(node2->parms, 0);
+    for (nodesFor(node1->parms, cnt, nodes1p)) {
+        INode *type1 = iexpGetTypeDcl(*nodes1p);
+        INode *type2 = iexpGetTypeDcl(*nodes2p);
+        nodes2p++;
+        if (itypeIsSame(type1, type2))
+            continue;
+        INode *lent1 = fnSigBorrowed(type1);
+        INode *lent2 = fnSigBorrowed(type2);
+        if (!(lent1 && itypeIsSame(lent1, type2)) && !(lent2 && itypeIsSame(type1, lent2)))
+            return 0;
+    }
+    return 1;
+}
+
 // Return TypeCompare indicating whether from type matches the function signature
 // 'to': 'from' meets it (fnSigMeetKind, the one rule), EqMatch where it is the
 // same and CastSubtype where it differs by a recast. A conversion never matches.

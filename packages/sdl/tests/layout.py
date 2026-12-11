@@ -16,17 +16,17 @@ with open(os.path.join(here, '..', 'src', 'sdl.cone'), encoding='utf-8') as f:
     src = f.read()
 
 # A Cone field whose C name differs, as C reaches it from the struct; None
-# where C has no such field (the Event union's buffer, whose size is checked
-# by the union's)
+# where C has no such field (the RawEvent union's buffer, whose size is
+# checked by the union's)
 renamed = {
-    ('Event', 'reserved'): 'common.reserved',
-    ('Event', 'timestamp'): 'common.timestamp',
-    ('Event', 'buffer'): None,
+    ('RawEvent', 'reserved'): 'common.reserved',
+    ('RawEvent', 'timestamp'): 'common.timestamp',
+    ('RawEvent', 'buffer'): None,
     ('KeyboardEvent', 'keymod'): 'mod',
 }
 
 structs = []
-for m in re.finditer(r'^pub struct (@opaque )?(\w+)\s*\{(?:\}|(.*?)^\})', src, re.S | re.M):
+for m in re.finditer(r'^pub struct (@opaque )?(\w+)(?:\s+is\s+[\w, ]+?)?\s*\{(?:\}|(.*?)^\})', src, re.S | re.M):
     if not m.group(1) and m.group(3):
         fields = [f for f in re.findall(r'^\s*pub (\w+):', m.group(3), re.M) if f != 'fn']
         structs.append((m.group(2), fields))
@@ -62,13 +62,13 @@ for name, fields in structs:
     cone.append('  {')
     cone.append(f'    let raw = libc.calloc(1usize, mem.sizeof[{t}]()) as *{t};')
     cone.append(f'    var v = mem.readRaw[{t}](raw);')
-    cone.append('    let b = &mut v as *u8 as usize;')
+    cone.append('    let b = &uni v as *u8 as usize;')
     for fld in fields:
         cfld = renamed.get((name, fld), fld)
         if cfld is None:
             continue
         nfields += 1
-        cone.append(f'    o("{name}.{fld}", b, &mut v.{fld} as *u8);')
+        cone.append(f'    o("{name}.{fld}", b, &uni v.{fld} as *u8);')
         c.append(f'  O({name}, {cfld}, "{fld}");')
     cone.append('    libc.free(raw as *u8);')
     cone.append('  }')

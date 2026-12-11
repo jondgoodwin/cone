@@ -278,12 +278,47 @@ ConstDclNode *parseConstDcl(ParseState *parse, int member) {
     return constnode;
 }
 
-// One bracketed argument of a type's name: a type, or the integer literal a
-// number parameter takes ('is Lanes[3]')
+// Is the lexer on an associated type's equality: a name followed by a lone '='?
+int parseIsAssocEq() {
+    if (!lexIsToken(IdentToken))
+        return 0;
+    char *p = lex->srcp;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    return *p == '=' && p[1] != '=';
+}
+
+// Parse 'Name = Type', with the lexer on the name
+INode *parseAssocEq(ParseState *parse) {
+    NamedValNode *node = newNamedValNode(NULL);
+    node->flags |= FlagAssocEq;
+    node->name = parseNameUse(parse);
+    inodeLexCopy((INode*)node, node->name);
+    lexNextToken();
+    node->val = parseTypeReq(parse, "'='");
+    return (INode*)node;
+}
+
+// Add an argument of a bracketed list. A positional argument after a named one
+// is refused and left out; a lifetime is not positional.
+void parseAddTypeArg(Nodes **args, INode *arg, int *named) {
+    if (namedValIsAssocEq(arg))
+        *named = 1;
+    else if (*named && arg != NULL
+        && !(arg->tag == NameUseTag && ((NameUseNode*)arg)->namesym->namestr == '\'')) {
+        errorMsgNode(arg, ErrorAssocOrder,
+            "A positional argument cannot follow 'Name = Type'. Write the positional arguments first.");
+        return;
+    }
+    nodesAdd(args, arg);
+}
+
+// One bracketed argument of a type's name: a type, 'Name = Type', or the integer
+// literal a number parameter takes ('is Lanes[3]')
 static INode *parseTypeNameArg(ParseState *parse, char *after) {
     if (lexIsToken(IntLitToken))
         return parseAnyExpr(parse);
-    return parseTypeReq(parse, after);
+    return parseIsAssocEq() ? parseAssocEq(parse) : parseTypeReq(parse, after);
 }
 
 INode *parseTypeName(ParseState *parse) {
@@ -299,10 +334,11 @@ INode *parseTypeName(ParseState *parse) {
         int svinlist = parse->inlist;
         parse->inlist = 1;
         if (!lexIsToken(RBracketToken)) {
-            nodesAdd(&fncall->args, parseTypeNameArg(parse, "'['"));
+            int named = 0;
+            parseAddTypeArg(&fncall->args, parseTypeNameArg(parse, "'['"), &named);
             while (lexIsToken(CommaToken)) {
                 lexNextToken();
-                nodesAdd(&fncall->args, parseTypeNameArg(parse, "','"));
+                parseAddTypeArg(&fncall->args, parseTypeNameArg(parse, "','"), &named);
             }
         }
         parse->inlist = svinlist;
@@ -1381,7 +1417,7 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 parseStruct(parse, 0);
             }
             else {
-                errorMsgLex(ErrorNoIdent, "structs in structs not yet supported");
+                errorMsgLex(ErrorNoIdent, "A type may not be declared inside a struct: declare it beside the struct, and alias it inside the struct if you want the path.");
                 parseStruct(parse, 0);
             }
         }

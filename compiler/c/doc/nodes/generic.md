@@ -920,10 +920,20 @@ trait's full argument list only from a completed use** (`genericAssocCompleted`,
 the node being checked): one written with the other arguments alone has no type
 to say the rest, which is a virtual reference's case, `&<Iterable[i64]`, refused
 as not built (`ErrorAssocUnsaid`; `itypeRefuseBareGeneric` for a bare `&<Holder`),
-and one written with them all would fix them, an equality constraint, refused by
-count (`ErrorArgCount`, as `genericTraitInstanceVet` refuses it in a bound). The
-named form, `Iterable[i64, Cursor = u8]`, is refused by the parser
-(`parseIndexArg`, `ErrorAssocEquality`).
+and one written with them all by position is refused by count (`ErrorArgCount`,
+as `genericTraitInstanceVet` refuses it in a bound).
+
+**A constraint's equality, `Iterable[i64, Cursor = u8]`.** The parser makes each
+`Name = Type` a `NamedValNode` flagged `FlagAssocEq`, after the positional
+arguments (`parseAssocEq`, `parseAddTypeArg`). `genericTraitInstanceVet` counts
+the positionals and checks the names. `genericClauseCloneFor` takes the
+equalities off the cloned use, completes the associated types from the subject,
+and compares each with `itypeIsSame`; a difference answers `unfit`, so a call, a
+conditional member and a `#if` report it as any unmet clause. Anywhere else a use
+reaches `genericSubstitute` with one, it is refused (`ErrorAssocEquality`).
+`genericInferFromBounds` also reads a type parameter named by an equality off the
+argument. A later bound may name an earlier one's associated type,
+`B: Holder[Item = A.Item]`, because each bound is noted as it resolves.
 
 **Generic code names it through the parameter, `C.Cursor`.** Each kept clause
 whose subject is a type parameter and whose trait declares associated types is
