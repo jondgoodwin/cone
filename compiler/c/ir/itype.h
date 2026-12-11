@@ -81,8 +81,11 @@ int itypeHoldsBorrowOf(INode *type, INode *want);
 int itypeMayHoldBorrowInside(INode *holder, INode *x, int readonly);
 
 // The same for a borrow into 'x''s own storage: what a borrowed reference in
-// 'x' points at is not part of it
-int itypeMayHoldBorrowOwned(INode *holder, INode *x, int readonly);
+// 'x' points at is not part of it. 'byclo' and 'bycap', where asked for, are the
+// closure capture through which the answer is yes, else NULL
+struct ClosureInfo;
+struct ClosureCap;
+int itypeMayHoldBorrowOwned(INode *holder, INode *x, int readonly, struct ClosureInfo **byclo, struct ClosureCap **bycap);
 
 // Is it certain no value of this type holds a borrowed reference anywhere?
 // Unlike !itypeCarriesBorrow, a type not fully seen (open trait, opaque,

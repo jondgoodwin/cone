@@ -4880,7 +4880,7 @@ static void fnCallReadThroughRefs(FnCallNode *node) {
 // generic, or when none could. 'firstparm' is how many parameters the call's
 // receiver fills, 1 for a method called on one. A single declaration is the
 // easiest agreement.
-static INode *fnCallArgAgreed(INode *set, uint32_t firstparm, uint32_t argi, uint32_t nargs) {
+INode *fnCallArgAgreed(INode *set, uint32_t firstparm, uint32_t argi, uint32_t nargs) {
     INode **candp;
     uint32_t ncand;
     if (set->tag != FnDclTag && set->tag != FnOverloadDclTag)
