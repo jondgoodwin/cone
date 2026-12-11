@@ -107,6 +107,11 @@
 //   actors.isShutdownRequested()    whether it has been made, one relaxed load
 //   actors.waitForShutdown(grace)   for main or a plain thread: block until the
 //                                   request, then waitUntilIdleFor(grace)
+//   actors.InFlight                 a count of the work a shutdown waits for:
+//                                   InFlight.make(), begin() (a Ticket, one job
+//                                   until dropped), count(), group(),
+//                                   waitForShutdown(), waitForShutdownFor(grace)
+//                                   (IN FLIGHT, inflight.cone)
 //   actors.parallelRange(lo, hi, grain, body)
 //                                   run body, a callable taking (lo, hi), over
 //                                   [lo, hi) in pieces spread over the workers,
@@ -2965,6 +2970,10 @@ pub struct Reply is Sendable {
   fn final(self: &uni) {
     letGoReply(to, id, cell);
     if (meta & replyOp) != 0u64 {
+      // dying unanswered (an answered reply is spent): the program's end counts it (AWAITS ABANDONED AT THE END)
+      if (meta & (replySpent | replyUnder)) == 0u64 {
+        abandonedAtEnd();
+      }
       opSpent();
     }
   }
@@ -2989,6 +2998,10 @@ const replyHasId = 1u64;
 const replyBoxed = 2u64;
 const replyOp = 4u64;
 const replySpent = 8u64;
+// An operation's reply that is not counted as an abandoned await when it dies unanswered: the one an
+// orCancelledOp starts under its envelope (orcancelled.cone). The envelope is the await, and counts once. The
+// top bit, which a size (times 16) never reaches
+const replyUnder = 0x8000000000000000u64;
 
 // A reply's meta, from the value's size and its flags
 fn metaOf(size: usize, flags: u64) u64 {
@@ -6229,7 +6242,7 @@ pub struct Stats {
   pub monitorFinds: u64 = 0u64; // the monitor's finds: times it found a worker holding one turn for a whole tick with actors waiting in its queue, and moved the queue to the inject queue (THE MONITOR)
   pub monitorMoved: u64 = 0u64; // the actors those moves took off the queues
   pub refused: u64 = 0u64;      // sends from threads other than the workers refused because the stop had begun (THE STOP'S GATE); their messages were dropped by the senders
-  pub awaitsPending: u64 = 0u64;  // awaited operations (I/O, timers, FutureSet, orCancelled) started and not yet answered, read now; an actor awaiting another actor's behaviour is not counted
+  pub awaitsPending: u64 = 0u64;  // awaited operations (I/O, timers, FutureSet, orCancelled) started and not yet answered, read now; an actor awaiting another actor's behaviour is not counted. Once the program is ending (main has returned and the runtime has since been quiet), an abandoned await stays counted
 }
 
 // What configure set, read when the workers start: atomics, since 'configure'
@@ -6295,6 +6308,9 @@ fn @initpure init() {
   opsStarted = Atomic[u64].of(0u64);
   opsEnded = Atomic[u64].of(0u64);
   opsDoubled = Atomic[u64].of(0u64);
+  endMarked = Atomic[u32].of(0u32);
+  endLatched = Atomic[u32].of(0u32);
+  endAbandoned = Atomic[u64].of(0u64);
   shutPhase = Atomic[u32].of(0u32);
   shutLock = sync.Mutex.make();
   shutWaits = Atomic[usize].of(0usize);
@@ -6553,6 +6569,10 @@ pub fn waitQuiet() {
     sync.futexWait(&(*s).quiet, q);
   }
   (*s).done.sub(1u32);
+  // the first quiet after main's return: the program is ending from here (AWAITS ABANDONED AT THE END)
+  if endMarked.loadOrdered(MemOrder.SeqCst) != 0u32 && !gateShut() {
+    endLatched.storeOrdered(1u32, MemOrder.SeqCst);
+  }
   gateLeave();
 }
 
@@ -6574,7 +6594,34 @@ fn awaitsPendingNow() u64 {
   let spent = opsEnded.loadOrdered(MemOrder.SeqCst);
   let started = opsStarted.loadOrdered(MemOrder.SeqCst);
   let less = spent + opsDoubled.loadOrdered(MemOrder.SeqCst);
-  if started > less {started - less} else {0u64}
+  let open = if started > less {started - less} else {0u64};
+  open + endAbandoned.loadOrdered(MemOrder.SeqCst)
+}
+
+// AWAITS ABANDONED AT THE END. A program that ends while an actor still awaits an operation (a package's
+// final ends the I/O it holds: actorhttp's fetch, a server's next) drops that operation's reply unanswered,
+// and by the time anyone counts it is spent. So that the program's own count stays true, an await whose reply
+// dies unanswered stays in Stats.awaitsPending once the program is ending: 'programReturned' (called by the
+// compiler's cone.finalAll as main returns, before any module's final), and then the first waitQuiet that
+// returns with the runtime running and quiet. Replies dropped in ordinary running before that (a program
+// whose main returns at once and whose actors drop replies as they work) are not counted. Only
+// awaitsPendingNow adds the count, so waitUntilIdle (idleNow) is unaffected. An await counts once: an
+// orCancelledOp's inner operation carries replyUnder, and its envelope counts
+let endMarked: Atomic[u32];
+let endLatched: Atomic[u32];
+let endAbandoned: Atomic[u64];
+
+// The program's main has returned. Only the compiler calls this, as it calls startAwait and the other seams:
+// the stitched cone.finalAll, after it has claimed the final and before the first module's final runs, in a
+// program that has this package. A program author has nothing to call
+pub fn programReturned() {
+  endMarked.storeOrdered(1u32, MemOrder.SeqCst);
+}
+
+fn abandonedAtEnd() {
+  if endLatched.loadOrdered(MemOrder.SeqCst) != 0u32 {
+    endAbandoned.addOrdered(1u64, MemOrder.SeqCst);
+  }
 }
 
 // An awaited operation's reply is spent, by its answer (after the answer's
@@ -6691,7 +6738,8 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
 // is when waitForShutdown goes on (a wait woken before the answers were pushed
 // could find the runtime idle before any actor had heard); shutStopping, set as
 // the stop's gate closes, so that a thread asleep for a request that never came
-// returns.
+// returns; shutEnding, set as the stop begins, before it drops anything, so that
+// an InFlight's job dropped from then on does not count as finished.
 //
 // A wait is a reply parked in a list of the runtime's own. It is no
 // outstanding operation (Awaitable's 'uncounted'), so a program whose actors
@@ -6718,6 +6766,7 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
 const shutRequested = 1u32;
 const shutAnswered = 2u32;
 const shutStopping = 4u32;
+const shutEnding = 8u32;
 
 // OrCell's shut: 0 for a wrapper of no shutdown wait; shutOut for one whose
 // wait is not in the list (not yet parked, or taken out); else its *ShutWait
@@ -6795,6 +6844,13 @@ pub fn isShutdownRequested() bool {
 // and say whether it did. It sleeps until the request, however long that is.
 // It returns, too, when the stop begins. A panic on one of the workers
 pub fn waitForShutdown(grace: time.Duration) bool {
+  awaitShutdownRequest();
+  waitUntilIdleFor(grace)
+}
+
+// Block until the program is asked to end and every wait has been told, or the
+// stop begins: what waitForShutdown and an InFlight's waits begin with
+fn awaitShutdownRequest() {
   if me != 0usize {
     die("actors: waitForShutdown called on one of the runtime's own workers, which would wait for itself");
   }
@@ -6805,7 +6861,6 @@ pub fn waitForShutdown(grace: time.Duration) bool {
     }
     sync.futexWait(&shutPhase, phase);
   }
-  waitUntilIdleFor(grace)
 }
 
 // TEST-ONLY seam (row 863), not for programs (public only because Cone has no test-only visibility): the next
@@ -6991,6 +7046,8 @@ fn stopWorkers() {
     die("actors: the runtime stopped from one of its own workers, which would wait for itself");
   }
   let s = running.load() as *Sched;
+  // Before anything is dropped: an InFlight's job not ended by now did not finish
+  shutMark(shutEnding);
   // THE WORKERS' TIMERS' STOP (timers.cone), first: no cell fires or is
   // answered from here, and every armed one is dropped by its worker, its
   // awaiting behaviour abandoned as aio's end abandons what is still awaited;

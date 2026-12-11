@@ -98,6 +98,11 @@ only on one that is live, so two calls in a row (the entry's and a program's own
 run the modules once. Init runs once per process: an init on a finished program
 panics (`PanicInitAgain`, conestd's `cone_panicInitAgain`). A final with no init in the
 object runs always.
+Where the program has a module named `actors` that declares a `programReturned`, `cone.finalAll` calls it first of
+all, after the compare-exchange and before the first module's final (`genlStitch`, its own lookup in
+`pgm->initorder`, not `actorRuntimeNames`: those seams are bound only where a module declares an actor or awaits). It is
+a seam only the compiler calls: the runtime counts an await that dies unanswered from its first quiet after it
+(`Stats.awaitsPending`, so aio's program-end line counts what actorhttp's final abandons).
 **The entry** is the C `main`, `define i32 @main(i32 %argc, ptr %argv)`: it calls
 `cone.initAll`, the program's own `main`, then `cone.finalAll`, and returns the
 `main`'s result (an integer cast to i32; anything else is 0). The program's own
@@ -1665,7 +1670,12 @@ read (`genlParmInPlace`: its binding is not `var`, flow saw no borrow of it
 at all, nothing finalizes its type, it holds no traced reference, and the
 function is neither split nor C-named); the pass then makes the pointer the
 variable's slot (`genlAggParmInPlace`), and every read, and every lend of it
-on, is through the pointer. Any other parameter is copied into its slot as
+on, is through the pointer. In a `--debug` build the variable's slot is kept
+as a pointer slot holding that incoming pointer (marked `cone.parmslot`; the
+pass stores the pointer into it), and the debug declare names the slot with
+`DW_OP_deref`, so a debugger reads the value anywhere in the function, past a
+call, where the incoming register is gone (row 867; CodeView's
+`S_DEFRANGE_REGISTER_REL_INDIR`). Release builds keep no slot. Any other parameter is copied into its slot as
 the body begins: a large one by `llvm.memcpy` from its home, a smaller one
 loaded whole (`genlAggParmLoad`) and stored. A borrow of a parameter takes
 the address of that copy, so the pointer is never kept.
@@ -2712,9 +2722,10 @@ C, so they are its correctly rounded results). `powi` is square and multiply
 (compiler-rt's loop; a negative exponent is 1 over the power), exact to the
 multiplies' rounding and the same on every IEEE target. Not covered: `fma`
 (`llvm.fma`, a call to the platform's `fmaf`/`fma` on a generic x86-64, correctly
-rounded wherever that is; the one place the port itself uses it is f32 `pow`'s
-`m32pFma`, whose bits are then the platform's exact fma's, equal on every
-conforming platform). On `--wasm`, `hypot` and `cbrt` still call the C
+rounded wherever that is; the port itself uses fma only in f32 `pow`, which calls
+no libm: `cone_powf` picks, by `mem.cpuHas("fma")`, a `@target("fma")` body whose
+fmas are the instruction or one calling conestd's integer `cone_fmaSoft`,
+`mathfma.cone`, with the same bits; `intrinsic_fma_paths`). On `--wasm`, `hypot` and `cbrt` still call the C
 library by name (`genlCallLibm`), `powi` stays `llvm.powi`.
 
 Speed (row 1210, lane 1773, 5 Dec 2026; ms per 20M calls, median of 5 rounds, min
@@ -2737,8 +2748,8 @@ f32 `pow`, `m32pFma` was a software emulation of fma (Dekker product, TwoSum,
 round to odd; called on the fast path); it is now the `fma` method, which on a generic x86-64 is
 a call to the platform's `fma` (hardware fma needs `--cpu` with FMA: compiled
 for the native CPU the same source ran 300, equal to C, but conestd is built for
-a generic x86-64; a function-level `@target("fma")` would give it the
-instruction and is a compiler change, not made here). Every other function was
+a generic x86-64; row 1230 then gave `pow` the instruction through
+`@target("fma")` and a software fma for CPUs without it). Every other function was
 already within 10% of C (tan, atan2, exp, ln, f64 pow, the f32 ones).
 
 **A signed integer remainder is never `OpSRem`** (`genlGpuSignedRem`, after

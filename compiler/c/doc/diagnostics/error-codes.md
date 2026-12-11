@@ -559,9 +559,13 @@ A trait's associated type, `type Cursor: Iterator[T];`, takes two codes of its
 own, each a form not built: `ErrorAssocUnsaid`, the trait named where no type
 satisfying it says what its associated types are — a virtual reference to it,
 borrowed or owning (`&<Iterable[i64]`, `Uni[Iterable[i64]]`) — reported at the
-trait's instance; and `ErrorAssocEquality`, one fixed by name in a constraint
-(`C: Iterable[i64, Cursor = u8]`, Rust's equality constraint), reported by the
-parser at the `=`. The rest reuse a code of the same meaning: the associated type
+trait's instance; and `ErrorAssocEquality`, an equality (`Cursor = u8`) written
+where it is not a constraint's trait: a type, an alias, a virtual reference or an
+`is` entry. A constraint's equality, `C: Iterable[i64, Cursor = u8]`, has two
+codes of its own: `ErrorAssocName`, a name the trait does not declare as an
+associated type, or one written twice, and `ErrorAssocOrder`, a positional
+argument after it (reported by the parser). An equality not met fails the bound as
+`ErrorWhereUnmet`. The rest reuse a code of the same meaning: the associated type
 given as one of the trait's arguments, `Iterable[i64, u8]`, is `ErrorArgCount`;
 `C.Nope`, a name no bound of `C` declares, and `C.Cursor` where two bounds each
 declare one, are `ErrorUnkName`, as `Bag.Nope` is; a type that does not say it,
@@ -1261,7 +1265,7 @@ target's storage (`(b = Box(Uni(2))).refill()`). Read-only borrows of it stay. R
 (`ir/exp/borrow.c`), where a borrow's place is an assignment (`flowGivesStored`).
 
 `ErrorTargetAttr` is `@target` on a function it cannot be on (generic, `inline`, intrinsic, anonymous).
-`ErrorTargetFeature` is a CPU feature name outside the known list (sse4.1, ssse3, sse4.2, aes, pclmul, sha)
+`ErrorTargetFeature` is a CPU feature name outside the known list (sse4.1, ssse3, sse4.2, aes, pclmul, sha, fma)
 in `@target("...")`, or a `mem.cpuHas` argument that is no string literal naming one. `ErrorTargetNeeded` is a call of
 `mem.sha256rnds2`, `sha256msg1` or `sha256msg2` in a function whose `@target` lacks `sha` (`intrinsicTargetCheck`), or
 one compiled for a target that is not x86.

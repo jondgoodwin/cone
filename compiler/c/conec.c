@@ -232,6 +232,7 @@ int main(int argc, char **argv) {
     intrinsicForceFallback = coneopt.intrinsic_fallback;
     awaitDirect = coneopt.await_direct;
     fnBodyAll = coneopt.allmethods;
+    fnBodyImportedEager = coneopt.report_trust || coneopt.warn_index_star || coneopt.warn_unused_var;
     derefWarnIndexStar = coneopt.warn_index_star;
     blockWarnUnusedVar = coneopt.warn_unused_var;
     timerFine = coneopt.verbosity > 0;

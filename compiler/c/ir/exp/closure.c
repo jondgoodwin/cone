@@ -1092,7 +1092,7 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
         nodesAdd(&call->args, (INode*)start);
     }
     INode *callnode = (INode*)call;
-    typeLitNewArgsChecked(pstate, (FnCallNode**)&callnode);
+    typeLitNewClosure(pstate, (FnCallNode**)&callnode);
     *((INode**)nodep) = callnode;
 }
 

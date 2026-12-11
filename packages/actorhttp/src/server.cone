@@ -80,8 +80,8 @@ pub struct ServerConfig {
   }
 
   // The same with a time limit on each request, counted from its head to the last byte of its response (none by
-  // default). With no response head gone when it passes, the answer is 408, and an HTTP/1.1 connection closes after
-  // it; with one gone, the response is cut off (HTTP/1.1: the connection closes, HTTP/2 and 3: the stream is reset).
+  // default). With no response head gone when it passes, the answer is 503, and an HTTP/1.1 connection closes after
+  // it unless its body was read to the end; with one gone, the response is cut off (HTTP/1.1: the connection closes, HTTP/2 and 3: the stream is reset).
   // Either way the request's cancel group is cancelled. A route may set its own ('HttpRoutes.requestWithin'). A head
   // slow to arrive is the head timeout's, not this one's
   pub fn requestWithin(self, d: Duration) ServerConfig {
@@ -245,6 +245,19 @@ pub struct Server is Move {
       case let &Some(a) {
         let aa = *a;
         return actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [aa] {aa.askWaiting(rp);});
+      }
+      else {}
+    }
+    actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) {rp.answer(0u64);})
+  }
+
+  // The handler answers that came after their request's deadline passed: each was dropped and sent nothing
+  // (not a reset stream's, not a 413's). 0 for a closed server or one without routes
+  pub fn lateAnswers(self: &) actors.Awaitable[u64] {
+    match &act {
+      case let &Some(a) {
+        let aa = *a;
+        return actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [aa] {aa.askLate(rp);});
       }
       else {}
     }

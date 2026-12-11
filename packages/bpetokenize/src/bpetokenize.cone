@@ -263,7 +263,7 @@ pub struct Tokenizer {
   // -------- building --------
 
   // The vocabulary, special tokens and byte tokens
-  fn loadVocabulary(self: &mut, tokens: &Array[String], special: &Array[String]) Option[BuildError] {
+  fn loadVocabulary(self: &uni, tokens: &Array[String], special: &Array[String]) Option[BuildError] {
     if tokens.len >= 0xFFFFFFFFusize {
       return Some[BuildError](BuildError(BuildErrorKind.TooManyTokens, tokens.len,
         String.from("there are more tokens than ids of 32 bits can number")));
@@ -300,11 +300,11 @@ pub struct Tokenizer {
     while i < tokens.len {
       let text: &Array[u8] = tokens[i].view();
       if self.special(i) {
-        pushAll(&mut pool, text);
+        pushAll(&uni pool, text);
       }
       else {
         let raw = fromByteLevel(text);
-        pushAll(&mut pool, raw.view());
+        pushAll(&uni pool, raw.view());
       }
       starts.push(pool.len());
       i = i + 1usize;
@@ -341,7 +341,7 @@ pub struct Tokenizer {
 
   // Put special token id among the specials, the longest text first (and, among
   // equals, the earlier id first)
-  fn addSpecial(self: &mut, id: u32) {
+  fn addSpecial(self: &uni, id: u32) {
     let len = self.lengthOf(usize.from(id));
     var at = specialIds.len();
     while at > 0usize {
@@ -369,7 +369,7 @@ pub struct Tokenizer {
   }
 
   // One merge rule, the index'th in the list
-  fn addMerge(self: &mut, index: usize, left: &str, right: &str) Option[BuildError] {
+  fn addMerge(self: &uni, index: usize, left: &str, right: &str) Option[BuildError] {
     var l = 0u32;
     var r = 0u32;
     match vocab.getCopy(left) {
@@ -497,14 +497,14 @@ pub struct Tokenizer {
   // The ids of a text, special tokens recognised
   pub fn encode(self: &, text: &Array[u8]) List[u32] {
     var out = List[u32]();
-    self.encodeWith(text, true, &mut out);
+    self.encodeWith(text, true, &uni out);
     out
   }
 
   // The ids of a text, with a special token's text encoded like any other text
   pub fn encodePlain(self: &, text: &Array[u8]) List[u32] {
     var out = List[u32]();
-    self.encodeWith(text, false, &mut out);
+    self.encodeWith(text, false, &uni out);
     out
   }
 
@@ -550,7 +550,7 @@ pub struct Tokenizer {
   // Text with no special token in it: cut into words, each merged alone
   fn encodeSegment(self: &, text: &Array[u8], work: &uni Work, out: &mut List[u32]) {
     work.ends.clear();
-    pieceEndsWith(&pre, text, &mut work.ends, &mut work.scan);
+    pieceEndsWith(&pre, text, &uni work.ends, &uni work.scan);
     var start = 0usize;
     var i = 0usize;
     while i < work.ends.len() {
@@ -591,16 +591,16 @@ pub struct Tokenizer {
       work.next.push(if i + 1usize < n { i + 1usize } else { noLink });
       i = i + 1usize;
     }
-    let sym = work.sym.viewMut();
-    let prev = work.prev.viewMut();
-    let next = work.next.viewMut();
+    let sym = work.sym.viewUni();
+    let prev = work.prev.viewUni();
+    let next = work.next.viewUni();
     i = 0usize;
     while i + 1usize < n {
-      self.queuePair(sym, next, &mut work.heap, i);
+      self.queuePair(sym, next, &uni work.heap, i);
       i = i + 1usize;
     }
     while work.heap.len() > 0usize {
-      let top = heapPop(&mut work.heap);
+      let top = heapPop(&uni work.heap);
       let left = top.left;
       if sym[left] == deadSymbol { continue; }
       let right = next[left];
@@ -617,8 +617,8 @@ pub struct Tokenizer {
           next[left] = after;
           if after != noLink { prev[after] = left; }
           let before = prev[left];
-          if before != noLink { self.queuePair(sym, next, &mut work.heap, before); }
-          self.queuePair(sym, next, &mut work.heap, left);
+          if before != noLink { self.queuePair(sym, next, &uni work.heap, before); }
+          self.queuePair(sym, next, &uni work.heap, left);
         }
       }
     }
@@ -634,7 +634,7 @@ pub struct Tokenizer {
   // Append the bytes of the ids to out and answer how many bytes that is; with
   // 'skipSpecial', the special tokens add nothing. An id outside the vocabulary
   // is an error and leaves out as it was.
-  pub fn decodeInto(self: &, ids: &Array[u32], skipSpecial: bool, out: &mut List[u8]) Result[usize, DecodeError] {
+  pub fn decodeInto(self: &, ids: &Array[u32], skipSpecial: bool, out: &uni List[u8]) Result[usize, DecodeError] {
     let size = isSpecial.len();
     var i = 0usize;
     while i < ids.len {
@@ -660,13 +660,13 @@ pub struct Tokenizer {
   // The bytes of the ids
   pub fn decode(self: &, ids: &Array[u32]) Result[List[u8], DecodeError] {
     var out = List[u8]();
-    self.decodeInto(ids, false, &mut out)?;
+    self.decodeInto(ids, false, &uni out)?;
     Ok[List[u8], DecodeError](out)
   }
 }
 
 // Every byte of b, appended
-fn pushAll(out: &mut List[u8], b: &Array[u8]) {
+fn pushAll(out: &uni List[u8], b: &Array[u8]) {
   out.appendSlice(b);
 }
 
@@ -674,11 +674,11 @@ fn pushAll(out: &mut List[u8], b: &Array[u8]) {
 
 // A pair waiting to merge: the rank of its rule, then the position of its left
 // symbol. The least goes first: the earliest rule, leftmost among equals.
-struct Candidate {
+pub struct Candidate is Ordered {
   pub rank: u32;
   pub left: usize;
 
-  pub fn `<=>`(self, o: Candidate) i32 {
+  pub fn cmp overload `<=>`(self: &, o: &Candidate) i32 {
     if rank < o.rank { -1i32 } else if rank > o.rank { 1i32 } else { left <=> o.left }
   }
 }

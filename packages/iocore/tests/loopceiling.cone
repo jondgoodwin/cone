@@ -1,0 +1,67 @@
+// The Loop's own records at their ceiling ('lp.setCeiling'): a 'submit' and an
+// 'external' past it are answered Failed with recordsFullCode() without being
+// started, counted by 'lp.refused()', and the Loop serves what comes after.
+
+mod loopceiling;
+
+import testing use *;
+import collections use List;
+import time use Instant, Duration;
+import iobuf use IoBuf;
+import iocore use *;
+import diag;
+
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
+  let limit = Instant.now() + Duration.fromSeconds(5i64);
+  while out.len() < n && Instant.now() < limit {
+    lp.poll(limit, out);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  {
+    var lp = Loop.mustMake();
+    var out = List[Completion]();
+    lp.setCeiling(1u32);
+    // One external operation takes the only place
+    var held = lp.external(Target.Here(1u64), IoBuf());
+    expectUInt(lp.refused(), 0u64, "one within the ceiling");
+
+    // Unrefused, an Accept of no handle would fail with another code
+    lp.submit(Op.Accept(Handle.none()), Target.Here(2u64));
+    expectUInt(lp.refused(), 1u64, "a submit past it is counted");
+    waitFor(&uni lp, &uni out, 1usize);
+    expect(out.len() == 1usize && out[0usize].token == 2u64, "and answered at once");
+    expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "Failed");
+    expectUInt(u64.from(out[0usize].code), u64.from(recordsFullCode()), "with the records-full code");
+    out.clear();
+
+    var late = lp.external(Target.Here(3u64), IoBuf(32usize));
+    expectUInt(lp.refused(), 2u64, "an external past it is counted");
+    expect(!late.done(1usize), "its Completer has nothing to end");
+    waitFor(&uni lp, &uni out, 1usize);
+    expect(out.len() == 1usize && out[0usize].token == 3u64, "and answered at once");
+    expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "Failed");
+    expectUInt(u64.from(out[0usize].code), u64.from(recordsFullCode()), "with the records-full code");
+    out.clear();
+
+    // The Loop still serves: what was let in ends, and its place is free again
+    expect(held.done(7usize), "the one within the ceiling ends");
+    waitFor(&uni lp, &uni out, 1usize);
+    expect(out.len() == 1usize && out[0usize].token == 1u64 && out[0usize].count() == 7usize, "Done");
+    out.clear();
+    lp.after(Instant.now() + Duration.fromMillis(1i64), Target.Here(4u64));
+    waitFor(&uni lp, &uni out, 1usize);
+    expect(out.len() == 1usize && out[0usize].token == 4u64 && out[0usize].isDone(), "a timer after: Done");
+    out.clear();
+    var again = lp.external(Target.Here(5u64), IoBuf());
+    expect(again.done(2usize), "an external after: let in");
+    waitFor(&uni lp, &uni out, 1usize);
+    expect(out.len() == 1usize && out[0usize].count() == 2usize, "Done");
+    expectUInt(lp.refused(), 2u64, "no more refused");
+    expectUInt(u64.from(lp.records()), 0u64, "every record is home");
+  }
+  finalAll();
+  done()
+}

@@ -41,7 +41,7 @@ fn chainMatchLen(bp: *u8, ci: usize, ib: usize, n: usize) usize inline {
   var l = 2usize;
   // Bounds: ci < ib and ib + l + 8 <= n, so both 8-byte reads end at or before 'n'
   while l + 8usize <= 258usize && ib + l + 8usize <= n {
-    let x = mem.readRaw[u64]((bp + (ci + l)) as *u64) ^ mem.readRaw[u64]((bp + (ib + l)) as *u64);
+    let x = loadU64(bp + (ci + l)) ^ loadU64(bp + (ib + l));
     if x != 0u64 { return l + usize.from(x.trailingZeros() >> 3u32); }
     l += 8usize;
   }
@@ -51,37 +51,39 @@ fn chainMatchLen(bp: *u8, ci: usize, ib: usize, n: usize) usize inline {
 }
 
 // The hash of the three bytes at 'ib' (the caller has seen ib + 3 <= n), as 'hash3' of compress.cone
-fn hash3p(bp: *u8, ib: usize) usize inline {
+// 'wm' is the window's mask, its size less one (32767 for the 15-bit window of zlib; 'makeWindow' allows 511 to
+// 32767): the hash is under wm + 1, so a small window has a small 'head' table too.
+fn hash3p(bp: *u8, ib: usize, wm: usize) usize inline {
   // Bounds: ib + 3 <= n at every call
   usize.from(((u32.from(mem.readRaw[u8](bp + ib)) << 10u32) ^ (u32.from(mem.readRaw[u8](bp + (ib + 1usize))) << 5u32)
-    ^ u32.from(mem.readRaw[u8](bp + (ib + 2usize)))) & 32767u32)
+    ^ u32.from(mem.readRaw[u8](bp + (ib + 2usize))))) & wm
 }
 
 // Enter position 'p' (the byte at 'pb', pb + 3 <= n) in the chains: 'prev' links back to the slot's old head
-// entry, and the head entry becomes 'p'. 'hp' is the 'head' block, which 'make' fills with 32768 entries
-// and nothing ever resizes; the hash is under 32768.
-fn enterPos(bp: *u8, hp: *u32, prev: &mut Array[u16, 32768], p: i64, pb: usize) inline {
-  let h = hash3p(bp, pb);
-  prev[usize.from(p & 32767i64)] = linkOf(mem.readRaw[u32](hp + h), p);
+// entry, and the head entry becomes 'p'. 'hp' is the 'head' block and 'prev' the 'prev' block, each of wm + 1
+// entries, which 'make' fills and nothing ever resizes; the hash is at most wm.
+fn enterPos(bp: *u8, hp: *u32, prev: *u16, wm: usize, p: i64, pb: usize) inline {
+  let h = hash3p(bp, pb, wm);
+  mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
   mem.writeRaw(hp + h, headOf(p));
 }
 
 // Enter the positions 'p0' up to (not including) 'end' that have three bytes to hash, the byte at
 // 'pb0' being p0's. The hash of the next position is the last one shifted by 5 with the new byte
 // xored in (the first byte's part leaves under the mask), so a position costs one byte read.
-fn enterRun(bp: *u8, hp: *u32, prev: &mut Array[u16, 32768], n: usize, p0: i64, pb0: usize, end: i64) inline {
+fn enterRun(bp: *u8, hp: *u32, prev: *u16, wm: usize, n: usize, p0: i64, pb0: usize, end: i64) inline {
   var p = p0;
   var pb = pb0;
   if p < end && pb + 3usize <= n {
-    var h = hash3p(bp, pb);
+    var h = hash3p(bp, pb, wm);
     while true {
-      prev[usize.from(p & 32767i64)] = linkOf(mem.readRaw[u32](hp + h), p);
+      mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
       mem.writeRaw(hp + h, headOf(p));
       p += 1i64;
       pb += 1usize;
       if p >= end || pb + 3usize > n { break; }
       // Bounds: pb + 3 <= n
-      h = ((h << 5usize) ^ usize.from(mem.readRaw[u8](bp + (pb + 2usize)))) & 32767usize;
+      h = ((h << 5usize) ^ usize.from(mem.readRaw[u8](bp + (pb + 2usize)))) & wm;
     }
   }
 }
@@ -114,18 +116,18 @@ fn tokenRoom(tokens: &mut List[u32], nt: usize, maxTokens: usize) {
 fn headOf(p: i64) u32 { u32.from((p + 1i64) & 0xFFFFFFFFi64) }
 
 // How far back from 'i' the head entry 'hv' lies; 0 for none or beyond the window
-fn distOf(hv: u32, i: i64) i64 {
+fn distOf(hv: u32, i: i64, wm: usize) i64 {
   if hv == 0u32 { return 0i64; }
   let d = (i + 1i64 - i64.from(hv)) & 0xFFFFFFFFi64;
-  if d > 32768i64 { 0i64 } else { d }
+  if d > i64.from(wm) + 1i64 { 0i64 } else { d }
 }
 
 // The 'prev' entry for position p when the slot's head entry is 'old'
-fn linkOf(old: u32, p: i64) u16 {
-  u16.from(distOf(old, p))
+fn linkOf(old: u32, p: i64, wm: usize) u16 {
+  u16.from(distOf(old, p, wm))
 }
 
-fn lzScan(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev: &mut Array[u16, 32768], tokens: &mut List[u32],
+fn lzScan(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev: *u16, wm: usize, tokens: &mut List[u32],
   ntok: &mut usize, chainLimit: usize, insertAll: bool, maxTokens: usize, final: bool) bool {
   let n = buf.len;
   let bp = buf as *u8;
@@ -149,11 +151,11 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev:
     var bestLen = 0usize;
     var bestDist = 0usize;
     if ib + 3usize <= n {
-      let h = hash3p(bp, ib);
-      let dist0 = distOf(mem.readRaw[u32](hp + h), i);
+      let h = hash3p(bp, ib, wm);
+      let dist0 = distOf(mem.readRaw[u32](hp + h), i, wm);
       // The candidates left to try (ib + 3 <= n here, so the data does not end at bestLen 0)
       if dist0 > 0i64 && chainLimit > 0usize {
-        let r = chainWalk(bp, prev, ib - usize.from(dist0), usize.from((i - dist0) & 32767i64), ib, n, chainLimit, 0usize);
+        let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, chainLimit, 0usize);
         bestLen = usize.from(r >> 32u64);
         bestDist = usize.from(r & 0xFFFFFFFFu64);
       }
@@ -164,13 +166,13 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev:
       nt += 1usize;
       // Insert the positions the match covers: all of them, or just its first
       let covered = if insertAll {bestLen} else {1usize};
-      enterRun(bp, hp, prev, n, i, ib, i + i64.from(covered));
+      enterRun(bp, hp, prev, wm, n, i, ib, i + i64.from(covered));
       c = i + i64.from(bestLen);
     } else {
       // ib < n: the loop runs while c < endPos
       mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + ib)));
       nt += 1usize;
-      if ib + 3usize <= n { enterPos(bp, hp, prev, i, ib); }
+      if ib + 3usize <= n { enterPos(bp, hp, prev, wm, i, ib); }
       c = i + 1i64;
     }
   }
@@ -185,36 +187,36 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev:
 // its distance (distance 0 when none beat 'bestLen', the length then 'bestLen'). The chain is
 // walked by position, not by distance, so a step is one 'prev' load and two subtractions; the
 // first two bytes here and the pair ending at bestLen are constants until bestLen grows.
-fn chainWalk(bp: *u8, prev: &Array[u16, 32768], ci0: usize, slot0: usize, ib: usize, n: usize, left0: usize, best0: usize) u64 {
+fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize, n: usize, left0: usize, best0: usize) u64 {
   var ci = ci0;
   var slot = slot0;
   var left = left0;
   var bestLen = best0;
   var bestDist = 0usize;
   var off = if bestLen > 0usize {bestLen - 1usize} else {0usize};
-  let first = mem.readRaw[u16]((bp + ib) as *u16);
-  var tail = mem.readRaw[u16]((bp + (ib + off)) as *u16);
+  let first = loadU16(bp + ib);
+  var tail = loadU16(bp + (ib + off));
   while true {
     // Only a candidate that agrees at bestLen can beat bestLen
     // Bounds of the raw reads: as in 'lzScan'; with bestLen 0 the two bytes tested are the first two
-    if mem.readRaw[u16]((bp + (ci + off)) as *u16) == tail && mem.readRaw[u16]((bp + ci) as *u16) == first {
+    if loadU16(bp + (ci + off)) == tail && loadU16(bp + ci) == first {
       let l = chainMatchLen(bp, ci, ib, n);
       if l > bestLen {
         bestLen = l;
         bestDist = ib - ci;
         if l >= 128usize || ib + bestLen >= n { break; }
         off = bestLen - 1usize;
-        tail = mem.readRaw[u16]((bp + (ib + off)) as *u16);
+        tail = loadU16(bp + (ib + off));
       }
     }
     left -= 1usize;
     if left == 0usize { break; }
-    let dl = usize.from(prev[slot]);
+    let dl = usize.from(mem.readRaw[u16](prev + slot));
     if dl == 0usize { break; }
-    // dist > 32768: the window's edge
-    if ib + dl > ci + 32768usize { break; }
+    // dist > the window's size: its edge
+    if ib + dl > ci + wm + 1usize { break; }
     ci -= dl;
-    slot = (slot + 65536usize - dl) & 32767usize;
+    slot = (slot + 65536usize - dl) & wm;
   }
   (u64.from(bestLen) << 32u64) | u64.from(bestDist)
 }
@@ -231,7 +233,7 @@ fn chainWalk(bp: *u8, prev: &Array[u16, 32768], ci0: usize, slot0: usize, ib: us
 // '*savedLen' and '*savedDist' are the held match (0 for none), found at
 // position cur - 1; they live in the Deflater between calls, so a call may stop
 // for want of look-ahead with a match held. Otherwise as 'lzScan'.
-fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev: &mut Array[u16, 32768], tokens: &mut List[u32],
+fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev: *u16, wm: usize, tokens: &mut List[u32],
   ntok: &mut usize, chainLimit: usize, savedLen: &mut usize, savedDist: &mut usize, maxTokens: usize, final: bool) bool {
   let n = buf.len;
   let bp = buf as *u8;
@@ -259,22 +261,22 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], p
     var bestLen = sl;
     var bestDist = 0usize;
     if ib + 3usize <= n {
-      let h = hash3p(bp, ib);
+      let h = hash3p(bp, ib, wm);
       let hv = mem.readRaw[u32](hp + h);
       var limit = chainLimit;
       if bestLen >= 8usize {
         limit = chainLimit >> 2usize;
         if limit == 0usize { limit = 1usize; }
       }
-      let dist0 = distOf(hv, i);
+      let dist0 = distOf(hv, i, wm);
       // The candidates left to try; none when the data already ends at the held match's length
       var left = if ib + bestLen < n {limit} else {0usize};
       if dist0 > 0i64 && left > 0usize {
-        let r = chainWalk(bp, prev, ib - usize.from(dist0), usize.from((i - dist0) & 32767i64), ib, n, left, bestLen);
+        let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, left, bestLen);
         bestLen = usize.from(r >> 32u64);
         bestDist = usize.from(r & 0xFFFFFFFFu64);
       }
-      prev[usize.from(i & 32767i64)] = linkOf(hv, i);
+      mem.writeRaw(prev + usize.from(i & i64.from(wm)), linkOf(hv, i, wm));
       mem.writeRaw(hp + h, headOf(i));
     }
     // The match found here, if it is a usable one (and, when one is held, longer)
@@ -286,7 +288,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], p
       mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(sl) << 16u32) | u32.from(sd));
       nt += 1usize;
       let end = i - 1i64 + i64.from(sl);
-      enterRun(bp, hp, prev, n, i + 1i64, ib + 1usize, end);
+      enterRun(bp, hp, prev, wm, n, i + 1i64, ib + 1usize, end);
       c = end;
       sl = 0usize;
       sd = 0usize;
@@ -306,7 +308,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], p
         mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(newLen) << 16u32) | u32.from(bestDist));
         nt += 1usize;
         let end = i + i64.from(newLen);
-        enterRun(bp, hp, prev, n, i + 1i64, ib + 1usize, end);
+        enterRun(bp, hp, prev, wm, n, i + 1i64, ib + 1usize, end);
         c = end;
         sl = 0usize;
         sd = 0usize;
@@ -327,7 +329,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], p
 // The gzip header of RFC 1952 section 2.3 for 'h': flags for the text mark,
 // the extra field, the name and the comment (a name or comment is cut at a
 // zero byte, which cannot be written); no header CRC-16
-fn writeGzipHeader(out: &mut List[u8], h: &GzipHeader) {
+fn writeGzipHeader(out: &uni List[u8], h: &GzipHeader) {
   out.push(0x1Fu8);
   out.push(0x8Bu8);
   out.push(8u8);
@@ -370,14 +372,24 @@ fn writeGzipHeader(out: &mut List[u8], h: &GzipHeader) {
 // RFC 1950 section 2.2: CMF 78 (deflate, 32 KiB window), FLG with the
 // check bits; FLEVEL as zlib sets it: 0 for stored and level 1, 1 for levels 2
 // to 5, 2 for level 6 (the default), 3 for levels 7 to 9
-fn writeZlibHeader(out: &mut List[u8], level: i32) {
+fn writeZlibHeader(out: &uni List[u8], level: i32) {
+  writeZlibHeaderWindow(out, level, 15u32);
+}
+
+// The header of a window of 1 << windowBits: CINFO windowBits - 8 in the high half of CMF; FLG's check bits
+// make the pair a multiple of 31 (for 15 they are 0x01, 0x5E, 0x9C, 0xDA by level, as ever)
+fn writeZlibHeaderWindow(out: &uni List[u8], level: i32, windowBits: u32) {
   let lv = levelOf(level);
-  out.push(0x78u8);
-  out.push(if lv <= 1 {0x01u8} else if lv <= 5 {0x5Eu8} else if lv == 6 {0x9Cu8} else {0xDAu8});
+  let cmf = ((windowBits - 8u32) << 4u32) | 8u32;
+  let flevel = if lv <= 1 {0u32} else if lv <= 5 {1u32} else if lv == 6 {2u32} else {3u32};
+  let base = cmf * 256u32 + (flevel << 6u32);
+  let flg = (flevel << 6u32) + (31u32 - base % 31u32) % 31u32;
+  out.push(u8.from(cmf));
+  out.push(u8.from(flg));
 }
 
 // The Adler-32, most significant byte first
-fn writeZlibTrailer(out: &mut List[u8], adler: u32) {
+fn writeZlibTrailer(out: &uni List[u8], adler: u32) {
   out.push(u8.from(adler >> 24u32));
   out.push(u8.from((adler >> 16u32) & 255u32));
   out.push(u8.from((adler >> 8u32) & 255u32));
@@ -385,7 +397,7 @@ fn writeZlibTrailer(out: &mut List[u8], adler: u32) {
 }
 
 // The CRC-32 and the size modulo 2^32, least significant byte first
-fn writeGzipTrailer(out: &mut List[u8], crc: u32, size: u64) {
+fn writeGzipTrailer(out: &uni List[u8], crc: u32, size: u64) {
   out.push(u8.from(crc & 255u32));
   out.push(u8.from((crc >> 8u32) & 255u32));
   out.push(u8.from((crc >> 16u32) & 255u32));
@@ -427,7 +439,10 @@ pub struct Deflater {
   base: i64;
   cur: i64;
   head: List[u32];
-  prev: Option[Uni[Array[u16, 32768]]];
+  prev: List[u16];
+  // The window's size less one, and its log2 (the zlib header's CINFO + 8): 32767 and 15 unless 'makeWindow'
+  wm: usize;
+  wbits: u32;
   // The matcher's tokens: a sized buffer, of which the first 'ntok' are in use
   tokens: List[u32];
   ntok: usize;
@@ -463,20 +478,32 @@ pub struct Deflater {
   // a plain header (no time, no name, system 255) unless 'setGzipHeader' is
   // called before the first 'feed'.
   pub fn make(format: Format, level: i32) Deflater {
+    Deflater.makeWindow(format, level, 15u32)
+  }
+
+  // The same with a window of 1 << windowBits bytes: 9 to 15 (a number outside is brought into that range). The
+  // match finder looks back no farther than the window, and its two tables (4 and 2 bytes per entry) take its
+  // size, so 9 bits costs 3 KiB of tables where 15 costs 192 KiB; the input buffer kept for matching shrinks too.
+  // A zlib header says the window in its CINFO field. The output of a smaller window is larger, and any inflater
+  // reads it (a window under 32 KiB is within every inflater's). 'make' is 'makeWindow(format, level, 15)', its
+  // bytes unchanged.
+  pub fn makeWindow(format: Format, level: i32, windowBits: u32) Deflater {
     let lv = levelOf(level);
+    let wb = if windowBits < 9u32 {9u32} else if windowBits > 15u32 {15u32} else {windowBits};
+    let wsize = 1usize << usize.from(wb);
     var head = List[u32]();
     // Level 0 never reads the chains, so it holds neither
-    var prev: Option[Uni[Array[u16, 32768]]] = None;
+    var prev = List[u16]();
     if lv > 0 {
-      head.reserve(32768usize);
+      head.reserve(wsize);
+      prev.reserve(wsize);
       var i = 0usize;
-      while i < 32768usize { head.push(0u32); i += 1usize; }
-      prev = Some[Uni[Array[u16, 32768]]](Uni[Array[u16, 32768]](Array[u16, 32768]() <- fill 0u16));
+      while i < wsize { head.push(0u32); prev.push(0u16); i += 1usize; }
     }
     let table = if format == Format.Gzip {Crc32.make()} else {Crc32(List[u32]())};
     var gz = GzipHeader.plain();
     gz.xfl = xflOf(lv);
-    Deflater(format, lv, List[u8](), 0i64, 0i64, head, prev, List[u32](), 0usize, 0usize, 0usize,
+    Deflater(format, lv, List[u8](), 0i64, 0i64, head, prev, wsize - 1usize, wb, List[u32](), 0usize, 0usize, 0usize,
       BitWriter(streams.Writer.tryEmpty(65536usize), 0u64, 0u32), false, false, DeflateError.make(ErrorKind.TooLarge, 0u64, ""), false, false, false,
       Code(List[u8](), List[u32]()), Code(List[u8](), List[u32]()), false,
       Adler32.start(), table, 0u32, 0u64, gz, 0u64)
@@ -484,7 +511,7 @@ pub struct Deflater {
 
   // The gzip header to write (ignored for the other formats); call it
   // before the first 'feed' or 'pull'
-  pub fn setGzipHeader(self: &mut, h: &GzipHeader) {
+  pub fn setGzipHeader(self: &uni, h: &GzipHeader) {
     if !started { gz = h.clone(); }
   }
 
@@ -572,8 +599,8 @@ pub struct Deflater {
     if started { return; }
     started = true;
     var head = List[u8]();
-    if format == Format.Zlib { writeZlibHeader(&mut head, level); }
-    else if format == Format.Gzip { writeGzipHeader(&mut head, &gz); }
+    if format == Format.Zlib { writeZlibHeaderWindow(&uni head, level, wbits); }
+    else if format == Format.Gzip { writeGzipHeader(&uni head, &gz); }
     bw.out.put(head.view());
   }
 
@@ -599,18 +626,14 @@ pub struct Deflater {
     self.slide();
     if level == 0 { return self.stepStored(); }
     var full = false;
-    match &mut prev {
-      case var &mut Some(pv) {
-        full = if level >= 4 {
-          lzScanLazy(buf.view(), base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), &mut savedLen, &mut savedDist,
-            blockTokens(), finishing)
-        } else {
-          lzScan(buf.view(), base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), level > 1,
-            if level == 1 {fixedFlushTokens()} else {blockTokens()}, finishing)
-        };
-      }
-      else {}
-    }
+    let pp = prev.view() as *u16;
+    full = if level >= 4 {
+      lzScanLazy(buf.view(), base, &mut cur, &mut head, pp, wm, &mut tokens, &mut ntok, chainLimitOf(level), &mut savedLen, &mut savedDist,
+        blockTokens(), finishing)
+    } else {
+      lzScan(buf.view(), base, &mut cur, &mut head, pp, wm, &mut tokens, &mut ntok, chainLimitOf(level), level > 1,
+        if level == 1 {fixedFlushTokens()} else {blockTokens()}, finishing)
+    };
     if full {
       self.flushTokens();
       return true;
@@ -626,24 +649,20 @@ pub struct Deflater {
   // The one-shot path of levels 1 to 9 in the Raw format: 'data' is the whole input, matched where it lies
   // (not copied into 'buf'), and the stream is appended to 'out' a block at a time as the writer fills,
   // so the output never sits in the buffer pool. The bytes are the ones feed, finish and pull make.
-  fn wholeInto(self: &mut, data: &Array[u8], out: &mut List[u8]) {
+  fn wholeInto(self: &uni, data: &Array[u8], out: &uni List[u8]) {
     finishing = true;
     inTotal = u64.from(data.len);
     self.begin();
     while !done && !failed {
       var full = false;
-      match &mut prev {
-        case var &mut Some(pv) {
-          full = if level >= 4 {
-            lzScanLazy(data, base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), &mut savedLen, &mut savedDist,
-              blockTokens(), true)
-          } else {
-            lzScan(data, base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), level > 1,
-              if level == 1 {fixedFlushTokens()} else {blockTokens()}, true)
-          };
-        }
-        else {}
-      }
+      let pp = prev.view() as *u16;
+      full = if level >= 4 {
+        lzScanLazy(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
+          blockTokens(), true)
+      } else {
+        lzScan(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), level > 1,
+          if level == 1 {fixedFlushTokens()} else {blockTokens()}, true)
+      };
       if full { self.flushTokens(); } else { self.endStream(); }
       if bw.out.starved() { failed = true; break; }
       var more = true;
@@ -665,12 +684,12 @@ pub struct Deflater {
   fn slide(self: &mut) {
     if finishing { return; }
     let used = usize.from(cur - base);
-    if used < 98304usize { return; }
+    if used < 3usize * (wm + 1usize) { return; }
     // Slide only when the used part is at least half of buf, so each slide's
     // copy of the unread input is paid for by the input it drops: the total
     // copied stays linear in the input, even when all of it was fed at once
     if used * 2usize < buf.len() { return; }
-    let drop = if level == 0 {used} else {used - 32768usize};
+    let drop = if level == 0 {used} else {used - (wm + 1usize)};
     let keep = buf.len() - drop;
     var kept = List[u8].withCapacity(keep + 65536usize);
     kept.appendSlice(&buf.view()[drop ..< drop + keep]);
@@ -747,8 +766,8 @@ pub struct Deflater {
   fn finishTrailer(self: &mut) {
     bw.align();
     var tail = List[u8]();
-    if format == Format.Zlib { writeZlibTrailer(&mut tail, adler.value()); }
-    else if format == Format.Gzip { writeGzipTrailer(&mut tail, crcv, inTotal); }
+    if format == Format.Zlib { writeZlibTrailer(&uni tail, adler.value()); }
+    else if format == Format.Gzip { writeGzipTrailer(&uni tail, crcv, inTotal); }
     bw.out.put(tail.view());
     done = true;
   }

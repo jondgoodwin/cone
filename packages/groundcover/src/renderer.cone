@@ -87,7 +87,7 @@ pub struct CoverRenderer {
 
   // A renderer of cover into targets of 'colorFormat' tested against a depth
   // texture of 'depthFormat'. Check 'isValid'.
-  pub fn create(device: &mut Device, colorFormat: u32, depthFormat: u32) CoverRenderer {
+  pub fn create(device: &uni Device, colorFormat: u32, depthFormat: u32) CoverRenderer {
     var generateShader = device.createShaderModule(&GENERATE_SPIRV);
     var drawShader = device.createShaderModule(&DRAW_SPIRV);
     let allStages = SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT | SHADER_STAGE_COMPUTE;
@@ -161,7 +161,7 @@ pub struct CoverRenderer {
   // type's 'meshes'. Flat shaded or smooth as the mesh's normals are; its
   // uvs are carried (the shader does not use them yet). The mesh must stand on
   // y = 0 about the origin, at unit scale: an instance scales it by the type's size.
-  pub fn addMesh(self: &mut, m: &mesh.Mesh) i32 {
+  pub fn addMesh(self: &uni, m: &mesh.Mesh) i32 {
     let first = u32.from(meshData.len() / 8usize);
     var radius = 0f32;
     let nt = m.indices.len() / 3usize;
@@ -206,7 +206,7 @@ pub struct CoverRenderer {
   // validate them, pack them, upload the maps and the far field, and make the
   // buffers. False (and nothing drawn) if the types are not valid. Call it
   // again to replace the types or the maps.
-  pub fn build(self: &mut, device: &mut Device, types: &List[CoverType], maps: &GroundMaps) bool {
+  pub fn build(self: &uni, device: &uni Device, types: &List[CoverType], maps: &GroundMaps) bool {
     built = false;
     if !self.isValid() { return false; }
     let faults = problems(types);
@@ -215,10 +215,10 @@ pub struct CoverRenderer {
       return false;
     }
     // What was there goes once the GPU has finished with it
-    device.queue.releaseBindGroup(&mut computeGroup);
-    device.queue.releaseBindGroup(&mut drawGroup);
-    device.queue.releaseTexture(&mut mapsTexture);
-    device.queue.releaseTexture(&mut farTexture);
+    device.queue.releaseBindGroup(&uni computeGroup);
+    device.queue.releaseBindGroup(&uni drawGroup);
+    device.queue.releaseTexture(&uni mapsTexture);
+    device.queue.releaseTexture(&uni farTexture);
     // The maps: eight channels side by side in one r32float texture
     let res = maps.res;
     let texDesc = TextureDescriptor(res * u32.from(SIGNALS), res, TEXTURE_FORMAT_R32_FLOAT,
@@ -262,7 +262,7 @@ pub struct CoverRenderer {
     var words = Array[u32, 1344]() <- fill 0u32;
     var i = 0usize;
     while i < types.len() {
-      self.packType(&mut words, i, types, i);
+      self.packType(&uni words, i, types, i);
       i = i + 1usize;
     }
     device.queue.writeBuffer(&typesBuffer, 0u64, &words as *u8, u64.from(TYPE_WORDS * 12usize) * 4u64);
@@ -277,7 +277,7 @@ pub struct CoverRenderer {
         let cell = ringCell(t, r);
         var near = 0f32;
         var far = 0f32;
-        ringSpan(t, r, &mut near, &mut far);
+        ringSpan(t, r, &uni near, &uni far);
         var ws = 1f32;
         var q = 0u32;
         while q < latticeRing(t, r) { ws = ws * t.ringStep; q = q + 1u32; }
@@ -292,12 +292,12 @@ pub struct CoverRenderer {
       return false;
     }
     batchCount = u32.from(batches.len());
-    device.queue.releaseBuffer(&mut instances);
+    device.queue.releaseBuffer(&uni instances);
     instances = device.createBuffer(u64.from(total) * 48u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
-    device.queue.releaseBuffer(&mut counters);
+    device.queue.releaseBuffer(&uni counters);
     counters = device.createBuffer(u64.from(batchCount) * 4u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
     device.queue.clearBuffer(&counters, 0u64, u64.from(batchCount) * 4u64);
-    device.queue.releaseBuffer(&mut args);
+    device.queue.releaseBuffer(&uni args);
     args = device.createBuffer(u64.from(batchCount) * u64.from(ARGS_WORDS) * 4u64,
       BUFFER_USAGE_STORAGE | BUFFER_USAGE_INDIRECT | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
     var argWords = List[u32].withCapacity(usize.from(batchCount) * 8usize);
@@ -310,10 +310,10 @@ pub struct CoverRenderer {
     }
     let aw = argWords.view();
     device.queue.writeBuffer(&args, 0u64, &aw[0] as *u8, u64.from(batchCount) * u64.from(ARGS_WORDS) * 4u64);
-    device.queue.releaseBuffer(&mut readback);
+    device.queue.releaseBuffer(&uni readback);
     readback = device.createBuffer(u64.from(batchCount) * u64.from(ARGS_WORDS) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
     // The meshes (at least one vertex, so the binding is valid)
-    device.queue.releaseBuffer(&mut meshBuffer);
+    device.queue.releaseBuffer(&uni meshBuffer);
     if meshData.len() == 0usize { meshData.resize(8usize, 0.); }
     meshBuffer = device.createBuffer(u64.from(meshData.len()) * 4u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
     let mv = meshData.view();
@@ -328,7 +328,7 @@ pub struct CoverRenderer {
   }
 
   // Type 'index' of 'types' into slot 'slot' of the packed words (cover.slang's CoverGpu)
-  fn packType(self: &, w: &mut Array[u32, 1344], slot: usize, types: &List[CoverType], index: usize) {
+  fn packType(self: &, w: &uni Array[u32, 1344], slot: usize, types: &List[CoverType], index: usize) {
     let t = &types[index];
     let at = slot * TYPE_WORDS;
     var k = 0usize;
@@ -524,14 +524,14 @@ pub struct CoverRenderer {
   }
 }
 
-fn computeGroupOf(device: &mut Device, layout: &BindGroupLayout, frame: &Buffer, types: &Buffer, maps: &TextureView,
+fn computeGroupOf(device: &uni Device, layout: &BindGroupLayout, frame: &Buffer, types: &Buffer, maps: &TextureView,
     instances: &Buffer, counters: &Buffer, args: &Buffer) BindGroup {
   let entries = [BindGroupEntry.buffer(0u32, frame), BindGroupEntry.buffer(1u32, types), BindGroupEntry.texture(2u32, maps),
     BindGroupEntry.buffer(3u32, instances), BindGroupEntry.buffer(4u32, counters), BindGroupEntry.buffer(5u32, args)];
   device.createBindGroup(layout, &entries)
 }
 
-fn drawGroupOf(device: &mut Device, layout: &BindGroupLayout, frame: &Buffer, types: &Buffer, maps: &TextureView,
+fn drawGroupOf(device: &uni Device, layout: &BindGroupLayout, frame: &Buffer, types: &Buffer, maps: &TextureView,
     instances: &Buffer, meshes: &Buffer, far: &TextureView, sampler: &Sampler) BindGroup {
   let entries = [BindGroupEntry.buffer(0u32, frame), BindGroupEntry.buffer(1u32, types), BindGroupEntry.texture(2u32, maps),
     BindGroupEntry.buffer(3u32, instances), BindGroupEntry.buffer(4u32, meshes), BindGroupEntry.texture(5u32, far),
@@ -539,7 +539,7 @@ fn drawGroupOf(device: &mut Device, layout: &BindGroupLayout, frame: &Buffer, ty
   device.createBindGroup(layout, &entries)
 }
 
-fn putVec4(w: &mut Array[u32, 1344], at: usize, a: f32, b: f32, c: f32, d: f32) {
+fn putVec4(w: &uni Array[u32, 1344], at: usize, a: f32, b: f32, c: f32, d: f32) {
   w[at] = a.bits();
   w[at + 1usize] = b.bits();
   w[at + 2usize] = c.bits();

@@ -103,8 +103,8 @@ fn overlapMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize)
     return;
   }
   while k < n {
-    mem.writeRaw[u64]((b + (a + k)) as *u64, mem.readRaw[u64]((b + (f + k)) as *u64));
-    mem.writeRaw[u64]((b + (a + (k + 8usize))) as *u64, mem.readRaw[u64]((b + (f + (k + 8usize))) as *u64));
+    storeU64(b + (a + k), loadU64(b + (f + k)));
+    storeU64(b + (a + (k + 8usize)), loadU64(b + (f + (k + 8usize))));
     k = k + 16usize;
   }
 }
@@ -326,7 +326,7 @@ pub struct Inflater {
 
   // (pub for tests/fastdiff.cone, not an API) Turns the fast inner loop 'fastRun' on or off; off, every
   // symbol takes the slow path. The output and the Status must not depend on it.
-  pub fn setFastLoop(self: &mut, on: bool) { fast = on; }
+  pub fn setFastLoop(self: &uni, on: bool) { fast = on; }
 
   // Appends input. It is copied, so the caller's bytes are its own again at
   // once. Feed in pieces of any size; pull until NeedInput before feeding the
@@ -362,6 +362,10 @@ pub struct Inflater {
   // stream that would pass it fails with TooLarge, which bounds the memory a
   // hostile stream can ask for: DEFLATE expands at most 1032 to 1.
   pub fn setLimit(self: &mut, bytes: u64) { limit = bytes; }
+
+  // No cap on the output ('setLimit' of the largest number): for a stream whose size is known to be safe or is
+  // bounded another way. 'make' caps the output at 1 GiB, which a long stream (a large download) passes.
+  pub fn setUnlimited(self: &mut) { limit = 0xFFFFFFFFFFFFFFFFu64; }
 
   // Gzip: whether members after the first are read (yes at first, as
   // 'gzip -d' does). With 'false' the stream ends after the first member and
@@ -405,7 +409,7 @@ pub struct Inflater {
       bi.rd.consume(bi.pos);
       bi.pos = 0usize;
       rest.resize(bi.rd.len(), 0u8);
-      _ = bi.rd.take(rest.viewMut());
+      _ = bi.rd.take(rest.viewUni());
     }
     rest
   }
@@ -453,7 +457,7 @@ pub struct Inflater {
         self.startMember();
         stage = Stage.Body;
       } else if stage == Stage.Body {
-        let s = self.body(&mut room);
+        let s = self.body(&uni room);
         if s != Status.Done { result = s; break; }
         stage = if format == Format.Raw {Stage.End} else {Stage.Trail};
       } else if stage == Stage.Trail {
@@ -496,7 +500,7 @@ pub struct Inflater {
   }
 
   // Append the output not yet delivered to 'out'; trim the history
-  fn deliver(self: &mut, out: &mut List[u8]) {
+  fn deliver(self: &uni, out: &uni List[u8]) {
     if retain { return; }
     out.reserve(hist.len() - mark);
     var i = mark;
@@ -570,7 +574,7 @@ pub struct Inflater {
     var p = -1i64;
     let held = bi.rd.len();
     match bi.rd.peek(held) {
-      case let Some(v) { p = parseGzipHeader(v, bi.pos, &crc, &mut h); }
+      case let Some(v) { p = parseGzipHeader(v, bi.pos, &crc, &uni h); }
       case is None[&Array[u8]] {}
     }
     if p == -1i64 { return self.starved("gzip: the header is cut off"); }
@@ -889,7 +893,7 @@ pub struct Inflater {
     let held = bi.rd.len();
     match bi.rd.peek(held) {
       case let Some(src) {
-        produced = Inflater.fastLoop(src, lit.fast32.view(), dist.fast32.view(), &mut hist, base, maxOut, &mut bits, &mut nbits, &mut pos);
+        produced = Inflater.fastLoop(src, lit.fast32.view(), dist.fast32.view(), &mut hist, base, maxOut, &uni bits, &uni nbits, &uni pos);
       }
       case is None[&Array[u8]] {}
     }
@@ -902,7 +906,7 @@ pub struct Inflater {
   // The loop of 'fastRun' over the input bytes 'src' (all that is held), the
   // bit buffer and the input position passed in and out
   fn fastLoop(src: &Array[u8], lf: &Array[u32], df: &Array[u32], hist: &mut List[u8], start: usize, maxOut: usize,
-      bitsIn: &mut u64, nbitsIn: &mut u32, posIn: &mut usize) usize {
+      bitsIn: &uni u64, nbitsIn: &uni u32, posIn: &uni usize) usize {
     var bits = *bitsIn;
     var nbits = *nbitsIn;
     var pos = *posIn;
@@ -943,7 +947,7 @@ pub struct Inflater {
       // and 'nbits' becomes 56 to 63. The bits above 'nbits' are then the start of the bytes from 'pos' on, which
       // the next refill ORs into the same places again; they are cleared after the loop. 'nbits' is at most 63
       // here, so the shift is in range.
-      bits = bits | (mem.readRaw[u64]((sp + pos) as *u64) << u64.from(nbits));
+      bits = bits | (loadU64(sp + pos) << u64.from(nbits));
       pos = pos + usize.from((63u32 ^ nbits) >> 3u32);
       nbits = nbits | 56u32;
       // Packed entries (see Huffman.packLit): 0 stops the loop, bit 8 a literal, bit 9 a length
@@ -1149,7 +1153,7 @@ fn le32(b: &Array[u8], p: usize) u32 {
 // -1 if the input ends inside it, -2 not a gzip magic, -3 a method that is
 // not deflate, -4 reserved flags set, -5 a name or comment over 1 MiB,
 // -6 the header's own CRC-16 wrong
-fn parseGzipHeader(b: &Array[u8], p0: usize, crc: &Crc32, h: &mut GzipHeader) i64 {
+fn parseGzipHeader(b: &Array[u8], p0: usize, crc: &Crc32, h: &uni GzipHeader) i64 {
   let n = b.len;
   if n - p0 < 10usize { return -1i64; }
   if b[p0] != 0x1Fu8 || b[p0 + 1usize] != 0x8Bu8 { return -2i64; }

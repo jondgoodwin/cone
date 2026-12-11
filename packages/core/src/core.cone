@@ -24,7 +24,7 @@ import libc pub use malloc;
 
 // A variant declared as a type, 'Some(T);', holds that type itself: it has no
 // field name, and a pattern that binds it ('case imm n Some') gets the T
-pub enum Option[T] is Serialize if T is Serialize, Deserialize[Option[T]] if T is Deserialize[T] {
+pub enum Option[T] is Hash if T is Eq && T is Hash, Serialize if T is Serialize, Deserialize[Option[T]] if T is Deserialize[T] {
   None;
   Some(T);
 
@@ -97,6 +97,15 @@ pub enum Option[T] is Serialize if T is Serialize, Deserialize[Option[T]] if T i
           case is None { true }
         }
       }
+    }
+  }
+
+  // What identifies it to a Hasher: 0 for None, or 1 then the value for Some, so None and
+  // Some of anything differ. Exists only where T is Eq and Hash (Hash requires '==')
+  pub fn hash(self: &Option[T], h: &mut Hasher) inline where T is Eq && T is Hash {
+    match self {
+      case let Some(a) { h.writeU64(1u64); a.hash(h); }
+      case is None { h.writeU64(0u64); }
     }
   }
 
@@ -199,7 +208,7 @@ pub enum Option[T] is Serialize if T is Serialize, Deserialize[Option[T]] if T i
 }
 
 // '@mustUse': a statement that drops a Result unread is warned (WarnDiscard)
-pub enum @mustUse Result[T,E] {
+pub enum @mustUse Result[T,E] is Hash if T is Eq && T is Hash && E is Eq && E is Hash {
   Ok(T);
   Err(E);
 
@@ -255,6 +264,15 @@ pub enum @mustUse Result[T,E] {
           case let Err(b) { a == b }
         }
       }
+    }
+  }
+
+  // What identifies it to a Hasher: 0 then the value for Ok, 1 then the error for Err.
+  // Exists only where T and E are Eq and Hash
+  pub fn hash(self: &Result[T, E], h: &mut Hasher) inline where T is Eq && T is Hash && E is Eq && E is Hash {
+    match self {
+      case let Ok(a) { h.writeU64(0u64); a.hash(h); }
+      case let Err(a) { h.writeU64(1u64); a.hash(h); }
     }
   }
 
@@ -2749,8 +2767,7 @@ pub struct Zip[A, B, I: Iterator[A], J: Iterator[B]] is Iterator[(A, B)] {
   // is cut at the same place in both, and the pair at k is what each gives at k. A
   // source that cannot (a generator, a Deque's cursor) leaves these out. 'split'
   // makes a Zip of the sources' pieces, so it asks of each that its Piece be its
-  // own type, as every cursor's 'split' gives; the bound cannot say so yet (an
-  // equality constraint on an associated type is not built), so the body does
+  // own type, as every cursor's 'split' gives ('Piece = I', 'Piece = J')
   pub fn len(self: &) usize where I is RandomAccess[A] && J is RandomAccess[B] {
     let a = first.len();
     let b = second.len();
@@ -2765,7 +2782,7 @@ pub struct Zip[A, B, I: Iterator[A], J: Iterator[B]] is Iterator[(A, B)] {
   pub fn parallel(self) Zip[A, B, I, J] where I is RandomAccess[A] && J is RandomAccess[B] { self }
 
   pub fn split(self: &, at: usize) (Zip[A, B, I, J], Zip[A, B, I, J])
-      where I is ParallelIterable[A] && J is ParallelIterable[B] {
+      where I is ParallelIterable[A, Piece = I] && J is ParallelIterable[B, Piece = J] {
     let f = first.split(at);
     let s = second.split(at);
     (Zip[A, B, I, J](f.0, s.0), Zip[A, B, I, J](f.1, s.1))
@@ -2851,7 +2868,8 @@ pub struct Zip3[A, B, C, I: Iterator[A], J: Iterator[B], K: Iterator[C]] is Iter
       where I is RandomAccess[A] && J is RandomAccess[B] && K is RandomAccess[C] { self }
 
   pub fn split(self: &, at: usize) (Zip3[A, B, C, I, J, K], Zip3[A, B, C, I, J, K])
-      where I is ParallelIterable[A] && J is ParallelIterable[B] && K is ParallelIterable[C] {
+      where I is ParallelIterable[A, Piece = I] && J is ParallelIterable[B, Piece = J]
+        && K is ParallelIterable[C, Piece = K] {
     let f = first.split(at);
     let s = second.split(at);
     let t = third.split(at);
@@ -4172,6 +4190,19 @@ pub struct @opaque mem {
   pub fn tupleEq4[A, B, C, D](a: &(A, B, C, D), b: &(A, B, C, D)) bool {
     &a.0 == &b.0 && &a.1 == &b.1 && &a.2 == &b.2 && &a.3 == &b.3
   }
+  // What '.hash(h)' on a fixed array calls: each element fed
+  // in order, where A is the array and T what it holds through any depth of
+  // arrays. Found here by its name, as 'sliceEq' is
+  pub fn arrayHash[A, T](a: &A, h: &mut Hasher) {
+    if sizeof[T]() == 0usize {return;}
+    let n = sizeof[A]() / sizeof[T]();
+    let items = sliceFromParts[T](a as *A as *T, n);
+    var i = 0usize;
+    while i < n {
+      items[i].hash(h);
+      i = i + 1usize;
+    }
+  }
   // Move the T at p out, leaving the slot dead; nothing there is finalized
   pub fn @intrinsic readRaw[T](p: *T) T {*p}
   // Move value into the slot at p, which holds nothing live: nothing is finalized
@@ -4673,7 +4704,8 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
 // writes no 'hash' is given one that feeds its fields, in order (never its
 // bytes: padding is undefined), and the compiler refuses it where a field is a
 // float or not Hash. Every integer type and bool is Hash, feeding its bits, and so is a
-// `List` whose element is Eq and Hash (its length, then each element in order).
+// `List` whose element is Eq and Hash (its length, then each element in order). So are
+// `Option` and `Result` where their elements are (a tag word, then the value).
 //
 // The compiler knows this trait and the Hasher by their names and this package
 // (compiler/c/ir/types/struct.c, structHashCheck), as it knows TypeRecord.

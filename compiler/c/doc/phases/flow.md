@@ -1586,7 +1586,11 @@ gives the spelling for a struct holding a borrow that ends,
 it carries, so no enclosing literal or later store reports them again. A
 type reaching a raw pointer by value or through an owning reference is not
 asked whole (`pwReachesPtr`): a pointer's loans are its own, of what it was
-made from; its `'static` fields are asked where each is given a value. A
+made from; its `'static` fields are asked where each is given a value. By the
+same invariant a name read whose type holds only `'static` borrows carries only
+the loans rooted at a global (`pwGlobalRead`, in `pwValue`'s read): a
+`Result[&Array[u8], DataError]` whose `Ok` arm borrowed a local still hands on
+its narrowed `Err(e)` payload. A
 function whose only such literal hands its value straight to a call holds
 nothing else that gates it, so the literal is a trigger
 (`FlowGateStatic`). Whether a value a body makes holds loans is still
@@ -1878,7 +1882,11 @@ is refused at `x`. So is a value used where the block stands and handed to no
 holder: dereferenced (`&*{ let x = ..; &x }`, `*{ .. }`), reached into
 (`{ .. }.n`, a tuple holding it) or taken as an operand. A block whose value
 is not used ends in `;` (`ErrorTailOpen`, `FlagTailSemi`) and has none, so
-`{ let x = ..; f(&x); }` is a statement like any other.
+`{ let x = ..; f(&x); }` is a statement like any other. A `try` block's success
+has no `;`, so where it stands says it is not used: as a statement, or the last
+line of a block ending in `;`, it hands nothing on, by its end or by a `?`
+(`pwDiscards`, `PathFrame.dropped`), so `try { var a = r()?; &a };` is accepted.
+Not one whose value needs finalizing: that runs after the block's variables end.
 
 **Temporaries.** A temporary at the root of a place — read through (`*mkso()`,
 `mk().n`), lent as an owner to a call or a method (`id(mkso())`,
@@ -3031,7 +3039,19 @@ followed as one among the result is (`pwRecvShapeLent`, `pwShapeLent`), after `p
 so the call itself is not asked of what it hands out. `siNeedNode` settles the type of each such
 argument as it does where the result carries borrows. A method's argument that is not its
 receiver, and an argument of a call through a function reference or a closure, are not lent as
-`pwLentArg` lends, only by place (above). Tests:
+`pwLentArg` lends, only by place (above).
+
+**A closure's capture slot is no way in** (row 990). In `insideHolds`, only when asked of owned
+storage, a closure struct's capture field is asked about what it refers to (`insideHoldsCapture`),
+not the slot: the compiler alone builds the struct, where the literal is written
+([closure](../nodes/closure.md)), and the body cannot assign the slot. So a callback capturing an
+`i32` by reference beside a structure holding `i32`s is accepted. A state entry is a field like any
+other, and so is a captured variable whose type holds borrows. Where a capture is the only way a
+call could store, and the result carries no borrow, the loan records it (`loanStoreBy`) and a
+refusal of it gains a note at the literal naming the capture (`loanStoreNote`). Tests:
+`closure_construct_reject`, `closure_capture_store_note`.
+
+Tests:
 `collection_flow_reshape_stored`, `collection_reshape_stored_success`.
 
 **A result viewing through a reference variable lent to the call** (`pwViewLoans`, `loanMakeView`;

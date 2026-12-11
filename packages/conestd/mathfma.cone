@@ -1,0 +1,164 @@
+// mathfma: the fused multiply-add conestd's math uses, a*b+c rounded once.
+//
+// Two forms with the same bits. 'cone_fmaHard' is the CPU's instruction, run only where mem.cpuHas("fma") says it
+// has one. 'cone_fmaSoft' is for the CPUs without it, in integer arithmetic, so that nothing here calls libm's
+// fma (conestd is compiled for generic x86-64, where llvm.fma is that call).
+//
+// Source of cone_fmaSoft: musl libc, commit 7813e91, src/math/fma.c, with two changes: the underflow flag is not
+// raised (Cone has no floating-point flags), and a zero c returns a*b itself, because musl's a*b + c gives +0
+// where a nonzero negative product underflows to -0 and c is +0.
+// musl as a whole (COPYRIGHT): Copyright (c) 2005-2020 Rich Felker, et al.; the MIT licence in full is kept in
+// math64.cone.
+//
+// Round-to-nearest-even only. A NaN's sign and payload are not promised.
+
+// A finite nonzero value as m * 2^e, m with the top ten bits and the last one zero. A zero, infinity or NaN
+// has e at least M_FMA_ZEROINFNAN (a zero above it).
+struct mfmaNum {
+  pub m: u64;
+  pub e: i64;
+  pub neg: bool;
+}
+
+const M_FMA_ZEROINFNAN = 971i64;   // 0x7ff - 0x3ff - 52 - 1
+
+fn mfmaNormalize(x: f64) mfmaNum {
+  var ix = x.bits();
+  let neg = (ix >> 63u64) != 0u64;
+  var e = i64.from((ix >> 52u64) & 0x7FFu64);
+  if e == 0i64 {
+    ix = (x * f64.fromBits(0x43E0000000000000u64)).bits();   // 2^63
+    e = i64.from((ix >> 52u64) & 0x7FFu64);
+    e = if e != 0i64 {e - 63i64} else {0x800i64};
+  }
+  ix = ix & ((1u64 << 52u64) - 1u64);
+  ix = ix | (1u64 << 52u64);
+  mfmaNum(ix << 1u64, e - (0x3ffi64 + 52i64 + 1i64), neg)
+}
+
+pub fn cone_fmaSoft(x: f64, y: f64, z: f64) f64 {
+  let nx = mfmaNormalize(x);
+  let ny = mfmaNormalize(y);
+  let nz = mfmaNormalize(z);
+
+  if nx.e >= M_FMA_ZEROINFNAN || ny.e >= M_FMA_ZEROINFNAN { return x * y + z; }
+  if nz.e >= M_FMA_ZEROINFNAN {
+    if nz.e > M_FMA_ZEROINFNAN { return x * y; }              // z is zero
+    return z;
+  }
+
+  // r = x*y as 128 bits, from 32-bit halves
+  let xlo = nx.m & 0xFFFFFFFFu64;
+  let xhi = nx.m >> 32u64;
+  let ylo = ny.m & 0xFFFFFFFFu64;
+  let yhi = ny.m >> 32u64;
+  let t1 = xlo * ylo;
+  let t2 = xlo * yhi + xhi * ylo;
+  var rlo = t1 + (t2 << 32u64);
+  var rhi = xhi * yhi + (t2 >> 32u64) + (if t1 > rlo {1u64} else {0u64});
+
+  // align the exponents: shift z up or r down, the bits lost kept as a sticky one
+  var e = nx.e + ny.e;
+  var d = nz.e - e;
+  var zlo = 0u64;
+  var zhi = 0u64;
+  if d > 0i64 {
+    if d < 64i64 {
+      zlo = nz.m << u64.from(d);
+      zhi = nz.m >> u64.from(64i64 - d);
+    } else {
+      zhi = nz.m;
+      e = nz.e - 64i64;
+      d = d - 64i64;
+      if d == 0i64 {
+      } else if d < 64i64 {
+        let lost = if (rlo << u64.from(64i64 - d)) != 0u64 {1u64} else {0u64};
+        rlo = (rhi << u64.from(64i64 - d)) | (rlo >> u64.from(d)) | lost;
+        rhi = rhi >> u64.from(d);
+      } else {
+        rlo = 1u64;
+        rhi = 0u64;
+      }
+    }
+  } else {
+    d = -d;
+    if d == 0i64 {
+      zlo = nz.m;
+    } else if d < 64i64 {
+      let lost = if (nz.m << u64.from(64i64 - d)) != 0u64 {1u64} else {0u64};
+      zlo = (nz.m >> u64.from(d)) | lost;
+    } else {
+      zlo = 1u64;
+    }
+  }
+
+  // add
+  var neg = nx.neg ^ ny.neg;
+  var nonzero = true;
+  if neg == nz.neg {
+    rlo = rlo + zlo;
+    rhi = rhi + zhi + (if rlo < zlo {1u64} else {0u64});
+  } else {
+    let t = rlo;
+    rlo = rlo - zlo;
+    rhi = rhi - zhi - (if t < rlo {1u64} else {0u64});
+    if (rhi >> 63u64) != 0u64 {
+      rlo = 0u64 - rlo;
+      rhi = 0u64 - rhi - (if rlo != 0u64 {1u64} else {0u64});
+      neg = !neg;
+    }
+    nonzero = rhi != 0u64;
+  }
+
+  // the top 63 bits of the result in rhi, its last bit sticky
+  if nonzero {
+    e = e + 64i64;
+    d = i64.from(rhi.leadingZeros()) - 1i64;
+    let lost = if (rlo << u64.from(d)) != 0u64 {1u64} else {0u64};
+    rhi = (rhi << u64.from(d)) | (rlo >> u64.from(64i64 - d)) | lost;
+  } else if rlo != 0u64 {
+    d = i64.from(rlo.leadingZeros()) - 1i64;
+    if d < 0i64 {
+      rhi = (rlo >> 1u64) | (rlo & 1u64);
+    } else {
+      rhi = rlo << u64.from(d);
+    }
+  } else {
+    return x * y + z;                                          // exactly zero, and x*y is exact
+  }
+  e = e - d;
+
+  // to double, rounding once
+  var i = i64.from(rhi);                                       // in [2^62, 2^63)
+  if neg { i = -i; }
+  var r = f64.from(i);                                         // |r| in [2^62, 2^63]
+
+  if e < -1022i64 - 62i64 {                                    // subnormal before rounding
+    if e == -1022i64 - 63i64 {
+      var c = f64.fromBits(0x43E0000000000000u64);             // 2^63
+      if neg { c = -c; }
+      if r == c {                                              // the least normal, after rounding
+        return f64.fromBits(if neg {0x8010000000000000u64} else {0x0010000000000000u64});
+      }
+      // one bit would be lost in scaling: add a top bit, so that the conversion rounds only once
+      if (rhi << 53u64) != 0u64 {
+        i = i64.from((rhi >> 1u64) | (rhi & 1u64) | (1u64 << 62u64));
+        if neg { i = -i; }
+        r = f64.from(i);
+        r = 2.0 * r - c;                                       // remove the top bit
+      }
+    } else {
+      // round only once, when scaled
+      let lost = if (rhi << 54u64) != 0u64 {1u64} else {0u64};
+      i = i64.from(((rhi >> 10u64) | lost) << 10u64);
+      if neg { i = -i; }
+      r = f64.from(i);
+    }
+  }
+  m64_scalbn(r, e)
+}
+
+// The instruction itself: call it only where mem.cpuHas("fma") answers true
+pub fn @target("fma") cone_fmaHard(a: f64, b: f64, c: f64) f64 {
+  a.fma(b, c)
+}

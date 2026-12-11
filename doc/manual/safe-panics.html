@@ -69,9 +69,11 @@ panic at shelf.cone:7: there is no such shelf
 	<p>Nothing unwinds. No finalizer runs, no caller sees the panic, and the program's other threads end with
 		it. That is a deliberate choice: since no function ever has to be ready to be unwound through, none carries
 		the hidden code and tables that would take, and a lock held when a panic strikes needs no special state,
-		because nothing will run that could wait for it (<a href="conc-locks.html">Locks</a>). In Cone's design,
-		keeping one failure from bringing down a whole program is the job of
-		<a href="guide-actors.html">actors</a>, whose memory can be discarded whole; that is not built yet.</p>
+		because nothing will run that could wait for it (<a href="conc-locks.html">Locks</a>). Cone does not yet isolate
+		one failure from the rest of the program: an error a program can recover from is a
+		<a href="guide-functions.html#result-tour">Result</a> value, not a panic. The leading proposal, not yet
+		decided, is that containing one failure is the job of <a href="guide-actors.html">actors</a>, whose memory can
+		be discarded whole; no such containment is built.</p>
 
 	<h3 id="checks">The checks the compiler adds</h3>
 	<p>Some checks you never write. The compiler checks every index into an array, list or slice, and every
@@ -227,6 +229,35 @@ stack backtrace:
 		<span class="pre">llvm-symbolizer</span> (or <span class="pre">addr2line</span> on Linux); without one,
 		Congo leaves the raw frames and says so. A program that is sent to someone without them can still be
 		looked up later, since the offsets are the same on every run. A panic inside the hook writes no backtrace.</p>
+
+	<h2 id="otherstops">Other ways a program stops</h2>
+	<p>Not every way a safe program can go wrong is a panic. Measured on Windows, in a release and a debug build
+		(the status is the one the system gives the program):</p>
+	<table border="1" cellpadding="4" cellspacing="0">
+		<tr><td>Integer overflow, <span class="pre">i32.MAX + 1</span></td>
+			<td>Wraps, silently, in both builds. So does a narrowing <span class="pre">u8.from(300i64)</span> (44).
+				<span class="pre">tryFrom</span> reports it instead.</td></tr>
+		<tr><td>A float too big for an integer, <span class="pre">i32.from(1.0e20)</span></td>
+			<td>Gives the integer's largest value; no panic.</td></tr>
+		<tr><td>A narrowing integer <span class="pre">as</span>, a float <span class="pre">as</span> an integer,
+			a number <span class="pre">as</span> an enum or a <span class="pre">char</span></td>
+			<td>Refused when written (errors 1013 and 1594), so no program meets a failed one.</td></tr>
+		<tr><td><span class="pre">bytes as &amp;str</span> of bytes that are not UTF-8</td>
+			<td>Checks nothing: the text has the bytes' count and the program carries on. The promise that they are
+				text is the programmer's.</td></tr>
+		<tr><td>A read through a null raw pointer</td>
+			<td>Compiles, with or without <span class="pre">trust</span>. It is the machine's fault, not Cone's:
+				an access violation (0xC0000005) in a debug build, a trap in a release build that cannot see the
+				pointer is null. No Cone message. If the compiler can see the pointer is null, a release build may
+				drop the read and carry on with some value.</td></tr>
+		<tr><td>Recursion with no end (stack overflow), in the main thread, a thread the program started, or an
+			actor's behaviour</td>
+			<td>The system ends the program with a stack overflow (0xC00000FD). <b>Cone writes no message</b>, and
+				what the program had printed but not yet flushed is lost, which a panic does not do. Nothing catches it.</td></tr>
+	</table>
+	<p>The last two are the system's faults, not checks Cone makes, and Cone installs no handler for them. Reporting a
+		stack overflow would take a guard page and an alternate stack for the handler on Linux, and an exception
+		filter on Windows; that is not built.</p>
 
 	<h2 id="contracts">Contract conditions</h2>
 	<p style="margin-left: 40px;"><i>Not built yet. This is the design these pages first described, kept as it

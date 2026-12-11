@@ -48,10 +48,22 @@ fn poolShare() usize {(stats().maxBytes / 4usize) * 3usize}
 
 // The bytes of blocks beyond their bytes that a connection's streams may
 // hold: its share of the pool
+// A host's count of connections as the budget's divisor
+fn countOf(n: usize) u32 {if n > 0xFFFFFFFFusize {0xFFFFFFFFu32} else {u32.from(n)}}
+
 fn blockBudget(share: usize, maxConnections: u32) usize {
   var conns = usize.from(maxConnections);
   if conns == 0usize {conns = 1usize;}
   share / conns
+}
+
+// The request streams a connection of 'budget' covers: each may hold a
+// smallest block in each layer, as the extra streams may (THE BLOCK BUDGET).
+// At most 'most', at least one (a connection with none is no use)
+fn streamsCovered(budget: usize, most: u64) u64 {
+  let covered = budget / (streamLayers * page);
+  let fit = if covered > streamExtras {u64.from(covered - streamExtras)} else {0u64};
+  if fit >= most {most} else if fit == 0u64 {1u64} else {fit}
 }
 
 const maxRounds = 16usize;                 // rounds of one connection's turn before it waits for the next
@@ -140,7 +152,7 @@ pub struct Driver {
 
   // Drop perMille of every thousand datagrams this driver would send, by a
   // fixed pseudo-random sequence from seed (see the package's header, LOSS)
-  pub fn injectLoss(self: &mut, perMille: u32, seed: u64) {
+  pub fn injectLoss(self: &uni, perMille: u32, seed: u64) {
     lossPerMille = perMille;
     lossState = if seed == 0u64 {0x9E3779B97F4A7C15u64} else {seed};
   }
@@ -155,7 +167,7 @@ pub struct Driver {
 
   // Its turn: every connection a completion or a call touched, or whose wake
   // time has come, moved as far as it can go
-  pub fn turn(self: &mut, lp: &mut Loop) {
+  pub fn turn(self: &uni, lp: &uni Loop) {
     let now = Instant.now();
     var d = 0usize;
     while d < dirty.len() {
@@ -312,7 +324,7 @@ pub struct Driver {
 
   // Its end, the Loop still alive: every connection closed now (its requests
   // Failed, its Closed told), every socket closed
-  pub fn end(self: &mut, lp: &mut Loop) {
+  pub fn end(self: &uni, lp: &uni Loop) {
     self.abortAll(lp);
     var k = 0usize;
     while k < conns.bound() {
@@ -332,7 +344,7 @@ pub struct Driver {
   }
 
   // The events made so far, moved to out, in order: how many
-  pub fn takeEvents(self: &mut, out: &mut List[Event]) usize {
+  pub fn takeEvents(self: &uni, out: &uni List[Event]) usize {
     var n = 0usize;
     while true {
       match ready.popFront() {
@@ -345,7 +357,7 @@ pub struct Driver {
   }
 
   // A turn, then the events: how many
-  pub fn pump(self: &mut, lp: &mut Loop, out: &mut List[Event]) usize {
+  pub fn pump(self: &uni, lp: &uni Loop, out: &uni List[Event]) usize {
     self.turn(lp);
     self.takeEvents(out)
   }
@@ -353,17 +365,17 @@ pub struct Driver {
   // For a thread that drives nothing else: pump, poll the loop until the
   // earlier of 'until' and wakeAt (not at all while events are ready), hand
   // the driver each answer (one not its own is dropped, counted), pump
-  pub fn poll(self: &mut, lp: &mut Loop, until: Instant, out: &mut List[Event]) usize {
+  pub fn poll(self: &uni, lp: &uni Loop, until: Instant, out: &uni List[Event]) usize {
     var n = self.pump(lp, out);
     var limit = until;
     let w = self.wakeAt();
     if w < limit {limit = w;}
     if n > 0usize {limit = Instant();}
     var cs = List[Completion]();
-    lp.poll(limit, &mut cs);
+    lp.poll(limit, &uni cs);
     var k = 0usize;
     while k < cs.len() {
-      if !self.complete(lp, &mut cs[k]) {st.unclaimed = st.unclaimed + 1u64;}
+      if !self.complete(lp, &uni cs[k]) {st.unclaimed = st.unclaimed + 1u64;}
       k = k + 1usize;
     }
     n + self.pump(lp, out)
@@ -456,7 +468,7 @@ pub struct Driver {
   // A server's UDP socket at addr, its connections made with ctx (a server's
   // Context: its certificate and key, and QUIC's bounds; HTTP/3's
   // maxRequestStreams is taken from its maxStreamsBidi): its id, or why not
-  pub fn listen(self: &mut, lp: &mut Loop, addr: SocketAddr, ctx: quic.Context, token: u64) Result[ListenerId, Failure] {
+  pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, ctx: quic.Context, token: u64) Result[ListenerId, Failure] {
     if !ctx.isServer() {
       return Err[ListenerId, Failure](Failure.make(Stage.Tls, 0u32, ErrorKind.Unsupported, "listen takes a server's Context"));
     }
@@ -503,7 +515,7 @@ pub struct Driver {
 
   // Take no more connections on a listener; its socket closes once the
   // connections on it have ended. False for a listener that has gone
-  pub fn stopListening(self: &mut, lp: &mut Loop, l: ListenerId) bool {
+  pub fn stopListening(self: &uni, lp: &uni Loop, l: ListenerId) bool {
     var there = false;
     match listeners.borrow(RecId(l.index, l.gen)) {
       case let Some(q) {there = true;}
@@ -541,7 +553,7 @@ pub struct Driver {
   }
 
   // Every connection aborted and driven to its end now
-  pub fn abortAll(self: &mut, lp: &mut Loop) {
+  pub fn abortAll(self: &uni, lp: &uni Loop) {
     let now = Instant.now();
     var k = 0usize;
     while k < conns.bound() {
@@ -750,7 +762,7 @@ pub struct Driver {
   // writes, the datagrams QUIC makes, round after round until nothing moves); this takes its datagrams
   // to the kernel, at most sendDepth in flight (past that the connection's QUIC holds what it has until
   // one is answered: its own retransmission covers a send the kernel drops)
-  fn drive(self: &mut, lp: &mut Loop, i: u32, now: Instant, byWake: bool) {
+  fn drive(self: &uni, lp: &uni Loop, i: u32, now: Instant, byWake: bool) {
     let c0 = conns.borrowMutAt(i).unwrap();
     c0.dirty = false;
     if c0.core.ended {
@@ -800,7 +812,7 @@ pub struct Driver {
 
   // What a turn leaves for the driver: the value's events and counters, the verifier's work for the
   // blocking pool, a server's routing keys, and the end of the connection
-  fn afterTurn(self: &mut, lp: &mut Loop, i: u32) {
+  fn afterTurn(self: &uni, lp: &uni Loop, i: u32) {
     self.pull(i);
     let c = conns.borrowMutAt(i).unwrap();
     if c.core.wantsCall() {
@@ -874,7 +886,7 @@ pub struct Driver {
       }
     }
     var bytes = List[u8]();
-    let n = c.core.ids(&mut bytes);
+    let n = c.core.ids(&uni bytes);
     let slot = conns.slotAt(i);
     var k = 0usize;
     while k < n {
@@ -1023,7 +1035,7 @@ pub struct Driver {
 
   // Its record goes: a client's socket closes (its receives answer
   // Cancelled, and are dropped), a server's listener loses one connection
-  fn free(self: &mut, lp: &mut Loop, i: u32) {
+  fn free(self: &uni, lp: &uni Loop, i: u32) {
     self.leaveHandshake(i);
     let c = conns.borrowMutAt(i).unwrap();
     if c.core.server {

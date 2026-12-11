@@ -114,7 +114,7 @@
 
 mod format;
 
-import collections use String;
+import collections use List, String;
 import unicode;
 import locale;
 
@@ -132,7 +132,7 @@ struct Wide {
     w
   }
 
-  fn mulSmall(self: &mut, k: u32) {
+  fn mulSmall(self: &uni, k: u32) {
     var carry = 0u64;
     var i = 0usize;
     while i < n {
@@ -148,7 +148,7 @@ struct Wide {
   }
 
   // Divide by k in place, answering the remainder
-  fn divSmall(self: &mut, k: u32) u32 {
+  fn divSmall(self: &uni, k: u32) u32 {
     var rem = 0u64;
     var i = n;
     while i > 0usize {
@@ -243,7 +243,7 @@ struct Dec {
 
   // Keep the digits before index 'cut' and round the rest away, half to even
   // on what is exactly there. Digits from 'cut' on are then to be read as zeros.
-  fn roundAt(self: &mut, cut: i64) {
+  fn roundAt(self: &uni, cut: i64) {
     if cut >= i64.from(len) {return;}
     if cut < 0i64 {
       // Everything is dropped, and it is less than half of the last place kept
@@ -450,6 +450,45 @@ fn bitsOf[T: Integer](x: T) u64 {
 }
 
 pub fn hex[T: Integer](x: T) RadixText {RadixText(bitsOf(x), 4u32)}
+
+// The bytes of b as lower-case hex, two digits each: [0, 15, 255] is "000fff"
+pub fn hexBytes(b: &Array[u8]) String {
+  var out = String.withCapacity(b.len * 2usize);
+  var i = 0usize;
+  while i < b.len {
+    out.appendByte(hexChar(b[i] >> 4u8));
+    out.appendByte(hexChar(b[i] & 15u8));
+    i = i + 1usize;
+  }
+  out
+}
+
+fn hexChar(n: u8) u8 {if n < 10u8 {'0' + n} else {'a' + n - 10u8}}
+
+// One hex digit's value, or 255 when c is none
+fn hexNibble(c: u8) u8 {
+  if c >= '0' && c <= '9' {c - '0'}
+  else if c >= 'a' && c <= 'f' {c - 'a' + 10u8}
+  else if c >= 'A' && c <= 'F' {c - 'A' + 10u8}
+  else {255u8}
+}
+
+// The bytes a hex text spells, upper or lower case; None when its length is odd or a
+// character is not a hex digit
+pub fn parseHexBytes(s: &str) Option[List[u8]] {
+  let t: &Array[u8] = s;
+  if t.len % 2usize != 0usize {return None;}
+  var out = List[u8]();
+  var i = 0usize;
+  while i < t.len {
+    let hi = hexNibble(t[i]);
+    let lo = hexNibble(t[i + 1usize]);
+    if hi == 255u8 || lo == 255u8 {return None;}
+    out.push(hi * 16u8 + lo);
+    i = i + 2usize;
+  }
+  Some[List[u8]](out)
+}
 pub fn oct[T: Integer](x: T) RadixText {RadixText(bitsOf(x), 3u32)}
 pub fn bin[T: Integer](x: T) RadixText {RadixText(bitsOf(x), 1u32)}
 
@@ -484,7 +523,7 @@ pub enum Align {left, right, center}
 // width of each char summed (unicode.width: 2 for wide East Asian chars, 0 for
 // combining marks and the like). The pieces of a send into that scratch are the
 // item's own, so what 'pad' measures is exactly what the item writes.
-fn measure[T](x: &T, scratch: &mut String, id: u8) usize {
+fn measure[T](x: &T, scratch: &uni String, id: u8) usize {
   textInto(x, scratch, id);
   var cols = 0usize;
   each c in scratch.view().chars() {
@@ -495,7 +534,7 @@ fn measure[T](x: &T, scratch: &mut String, id: u8) usize {
 
 // x's text written into the scratch String, in the locale the real writer has (its id), so a
 // locale-aware item inside pad, truncate, quoted or grouped writes the same text it would to out
-fn textInto[T](x: &T, scratch: &mut String, id: u8) {
+fn textInto[T](x: &T, scratch: &uni String, id: u8) {
   var w = scratch.textOut();
   w.setLocaleId(id);
   x.toText(&uni w);
@@ -526,7 +565,7 @@ pub struct Padded[T] {
 
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
-    let have = measure(&x, &mut scratch, out.localeId());
+    let have = measure(&x, &uni scratch, out.localeId());
     let gap = if have >= cols {0usize} else {cols - have};
     let before = if align == Align.left {0usize} else if align == Align.right {gap} else {gap / 2usize};
     putFill(out, fill, before);
@@ -551,7 +590,7 @@ pub struct Truncated[T] {
 
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
-    textInto(&x, &mut scratch, out.localeId());
+    textInto(&x, &uni scratch, out.localeId());
     var used = 0usize;
     each c in scratch.view().chars() {
       let w = usize.from(unicode.width(c));
@@ -575,7 +614,7 @@ pub struct Quoted[T] {
 
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
-    textInto(&x, &mut scratch, out.localeId());
+    textInto(&x, &uni scratch, out.localeId());
     out.putDebugStr(scratch.view());
   }
   pub fn toDebug(self: &, out: &uni TextOut) {debugText(self, out);}
@@ -627,7 +666,7 @@ pub struct Grouped[T] {
 
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
-    textInto(&x, &mut scratch, out.localeId());
+    textInto(&x, &uni scratch, out.localeId());
     let b = scratch.view() as &Array[u8];
     // '\u0000' and noSize are grouped's own defaults: the locale's mark and size
     let mark = if sep == '\u0000' {locale.Locale.of(out).data().group} else {sep};

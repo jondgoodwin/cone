@@ -190,7 +190,7 @@ fn main() {
 	<table border="1" cellpadding="4" cellspacing="0">
 	<tr><th>Package</th><th>What it is for</th></tr>
 	<tr><td><span class="pre">fs</span><br><span class="pre">import fs;</span></td>
-		<td>Files and folders: read and write whole files, list, walk, rename, remove, stat, the current folder.</td></tr>
+		<td>Files and folders: read and write whole files, list, walk, rename (an existing file at the new name is replaced on every system, through <span class="pre">MoveFileExW</span> on Windows), remove, stat, the current folder.</td></tr>
 	<tr><td><span class="pre">path</span><br><span class="pre">import path;</span></td>
 		<td>File paths taken apart and put together as text; never asks the file system anything.</td></tr>
 	<tr><td><span class="pre">env</span><br><span class="pre">import env;</span></td>
@@ -203,7 +203,7 @@ fn main() {
 		until input arrives, so an actor's behaviour does not call them. They read the handle as it is (no text mode drops a
 		<span class="pre">\r</span> or ends the input at a 0x1A byte), a Windows console's text arrives as UTF-8 whatever its code page, and they take no
 		console lock, so a read that waits stops no printing. Not to be mixed with C's own <span class="pre">stdin</span>
-		(<span class="pre">libc.fread</span>) in one program.</td></tr>
+		(<span class="pre">libc.fread</span>) in one program. <span class="pre">stdinput.nextLine()</span> is the awaitable read for an actor: <span class="pre">let r = await stdinput.nextLine();</span> answers <span class="pre">Ok(Some(line))</span>, or <span class="pre">Ok(None)</span> at the end, the read waiting on a helper thread.</td></tr>
 	<tr><td><span class="pre">args</span><br><span class="pre">import args use *;</span></td>
 		<td>The command line, declared once: a <span class="pre">Spec</span> of options (flags, numbers, text, a choice from a list of words,
 		defaults, required, repeated) and positionals, parsed to typed values, with usage and help generated and errors that name the
@@ -255,7 +255,8 @@ fn main() {
 			cross an edge; <span class="pre">consume(n)</span> uses them up, and the checker refuses a
 			<span class="pre">consume</span> while a view lives), and <span class="pre">Writer</span> over a buffer being
 			filled (<span class="pre">spare()</span>, <span class="pre">advance(n)</span>, <span class="pre">take()</span> to
-			hand the full buffer on).</td></tr>
+			hand the full buffer on). For records, <span class="pre">Writer</span>'s puts, slots and marks build one and
+			<span class="pre">ByteCursor</span> reads it back: <a href="lib-streams-bytes.html">Building and Reading Bytes</a>.</td></tr>
 	<tr><td><span class="pre">ioerror</span><br><span class="pre">import ioerror use *;</span></td>
 		<td>What went wrong with I/O, the same on every system: <span class="pre">IoErrorKind</span>
 		(<span class="pre">NotFound</span>, <span class="pre">ConnectionRefused</span>, ..., Rust's
@@ -269,7 +270,7 @@ fn main() {
 		exactly one answer. Jobs may carry a deadline and join a cancel group.</td></tr>
 	<tr><td><span class="pre">aio</span><br><span class="pre">import aio;</span></td>
 		<td>I/O an actor awaits: a behaviour <span class="pre">await</span>s a socket's (TCP or UDP) or a file's operation, a timer, a name lookup, a file's metadata or a child process, and pauses
-		until the answer comes. An operation may join a cancel group and carry a deadline.</td></tr>
+		until the answer comes. An operation may join a cancel group and carry a deadline: <span class="pre">IoLimits.both(group, deadline)</span> sets both.</td></tr>
 	<tr><td><span class="pre">actorhttp</span><br><span class="pre">import actorhttp;</span></td>
 		<td>HTTP and HTTPS an actor awaits: a behaviour <span class="pre">await</span>s
 		<span class="pre">client.get(url)</span>, or a request on a connection, and pauses until the whole response
@@ -287,15 +288,15 @@ fn main() {
 	<table border="1" cellpadding="4" cellspacing="0">
 	<tr><th>Package</th><th>What it is for</th></tr>
 	<tr><td><span class="pre">url</span><br><span class="pre">import url;</span></td>
-		<td>URLs read, resolved and written as text.</td></tr>
+		<td>URLs read, resolved and written as text. <span class="pre">url.queryPairs("a=1&amp;b=x%20y")</span> lists the query fields percent-decoded (<span class="pre">+</span> a space); <span class="pre">u.queryValue("b")</span> is the first one named, an <span class="pre">Option</span>.</td></tr>
 	<tr><td><span class="pre">http</span><br><span class="pre">import http;</span></td>
-		<td>HTTP's message types, shared by every version.</td></tr>
+		<td>HTTP's message types, shared by every version. <span class="pre">http.acceptsEncoding(list, "gzip")</span> says whether an Accept-Encoding list accepts a coding (q-values and <span class="pre">*</span> read: <span class="pre">gzip;q=0, *</span> refuses gzip).</td></tr>
 	<tr><td><span class="pre">http1</span><br><span class="pre">import http1;</span></td>
 		<td>HTTP/1.1's connection core, with no I/O of its own.</td></tr>
 	<tr><td><span class="pre">httpconn</span><br><span class="pre">import httpconn;</span></td>
 		<td>HTTP over sockets on an I/O loop, client and server.</td></tr>
 	<tr><td><span class="pre">httpclient</span><br><span class="pre">import httpclient;</span></td>
-		<td>Fetching an <span class="pre">http://</span> or <span class="pre">https://</span> URL in one call.</td></tr>
+		<td>Fetching an <span class="pre">http://</span> or <span class="pre">https://</span> URL in one call. <span class="pre">Request.get(url).noReuse()</span> closes the HTTP/1.1 connection after the exchange instead of returning it to the pool.</td></tr>
 	<tr><td><span class="pre">tls</span><br><span class="pre">import tls;</span></td>
 		<td>TLS 1.2 and 1.3 over OpenSSL, with no I/O of its own.</td></tr>
 	<tr><td><span class="pre">sse</span><br><span class="pre">import sse;</span></td>
@@ -403,7 +404,8 @@ fn main() i32 {
 		<td>The differences between two texts, line by line, and the unified diff that shows them, as
 		<span class="pre">diff -u</span> prints it.</td></tr>
 	<tr><td><span class="pre">format</span><br><span class="pre">import format;</span></td>
-		<td>Options for one number in a send: <span class="pre">hex</span>, <span class="pre">oct</span>,
+		<td><span class="pre">hexBytes(b)</span> and <span class="pre">parseHexBytes(s)</span> turn a byte array into hex text and back (<span class="pre">[0, 15, 255]</span> is <span class="pre">000fff</span>).
+		Options for one number in a send: <span class="pre">hex</span>, <span class="pre">oct</span>,
 		<span class="pre">bin</span> and <span class="pre">signed</span> of any integer, and
 		<span class="pre">fixed</span>, <span class="pre">digits</span> and <span class="pre">sci</span> of a float,
 		rounded half to even on the float's exact decimal value.
@@ -1001,7 +1003,7 @@ fn main() i32 {
 		<span class="pre">IoBuf</span> writes into the buffer's spare room instead, which makes both satisfy
 		<span class="pre">streams</span>'s <span class="pre">Transform</span>, as do <span class="pre">zstd</span>'s two; the
 		<span class="pre">Status</span> is that package's. The state is all in the value, so there is no global; an
-		inflater caps its output at 1 GiB unless <span class="pre">setLimit</span> says otherwise, since a small
+		inflater caps its output at 1 GiB unless <span class="pre">setLimit</span> (or <span class="pre">setUnlimited()</span>) says otherwise; <span class="pre">Deflater.makeWindow(format, level, 9..15)</span> keeps a smaller match window and so less memory (<span class="pre">make</span> is 15), since a small
 		stream can expand a thousandfold. A gzip file with several members is inflated member after member and the
 		data joined, and the header fields of the member (time, name, comment, extra field) are kept in a
 		<span class="pre">GzipHeader</span>. The package's header lists each method chosen and what was left out, and

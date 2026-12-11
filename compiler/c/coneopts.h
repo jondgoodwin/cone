@@ -69,6 +69,7 @@ typedef struct ConeOptions {
     int print_ir;        // Print out IR
     int print_asm;        // Print out assembly file
     int print_llvmir;    // Print out LLVM IR
+    char* sanitize;      // --sanitize=address|thread|leak: the sanitizer every defined function is marked for, or NULL
     int check_tree;        // Verify IR well-formedness
     int check;             // Report a compile's errors and write nothing (--check)
     int report_trust;      // List the unconstrained operations after type checking, generating nothing

@@ -1,0 +1,123 @@
+// A held timer's entry moved or cleared from another worker is cancelled in its
+// filer's wheel (a message to the filer, which cancels it at its step), not left
+// dead there until its deadline (row 1352). A mover
+// files a deadline 5 s on, on one worker; a driver on that worker then sends
+// it a move earlier (or a clear) and keeps the worker busy until another worker
+// has run it. The wheels hold one entry for the one live timer after the move,
+// and none after the clear, counted once the filer has taken the message, long
+// before the old deadline. Tried again with a fresh mover when the move ran on the
+// filer after all. Then, the mover gone, no entry is left anywhere.
+
+mod heldcancelacross;
+
+import testing use *;
+import thread;
+import time use Duration, Instant;
+import sync use Channel, Sender, Receiver;
+import actors use Timer;
+
+let moverRan: Atomic[u64];
+let seenEntries: Atomic[u64];
+
+fn @initpure init() {
+  moverRan = Atomic[u64].of(0u64);
+  seenEntries = Atomic[u64].of(0u64);
+}
+
+fn nowNs() i64 {Instant.now().nanos()}
+
+actor Mover {
+  timer: Timer;
+  filedOn: u32;
+  result: Sender[u64];
+
+  pub async fn arm(self, d: Driver, me: Mover, clear: bool) {
+    timer.set(Instant.fromNanos(nowNs() + 5000000000i64));
+    filedOn = actors.workerIndex();
+    d.go(me, clear);
+  }
+
+  // Sends 1 if this ran on another worker than the filer's
+  pub async fn change(self, clear: bool) {
+    moverRan.store(1u64);
+    let w = actors.workerIndex();
+    if clear {
+      timer.clear();
+    } else {
+      timer.set(Instant.fromNanos(nowNs() + 3000000000i64));
+    }
+    result.send(if w != filedOn {1u64} else {0u64});
+  }
+}
+
+actor Driver {
+  pub async fn go(self, m: Mover, clear: bool) {
+    m.change(clear);
+    let t0 = nowNs();
+    while moverRan.load() == 0u64 && nowNs() - t0 < 1000000000i64 {}
+  }
+}
+
+// The entries in the wheels once the owners have taken their cancel messages: the count
+// as it stands when it is 'want', or after 2 s (before either deadline, 3 s and 5 s)
+fn settled(want: u64) u64 {
+  var waited = 0u64;
+  while actors.timerStats().heldEntries != want && waited < 200u64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u64;
+  }
+  actors.timerStats().heldEntries
+}
+
+// True if a change ran across workers; then seenEntries is what the wheels held
+// once settled, with the mover still alive (its end would cancel its entry)
+fn across(clear: bool) bool {
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  let d = Driver();
+  var tries = 0u64;
+  var crossed = false;
+  while !crossed && tries < 200u64 {
+    moverRan.store(0u64);
+    let m = Mover(Timer.make(), 0u32, tx.clone());
+    m.arm(d, m, clear);
+    crossed = (rx.recv() || 0u64) == 1u64;
+    if crossed {
+      seenEntries.store(settled(if clear {0u64} else {1u64}));
+    }
+    if !crossed {
+      // the mover is gone before the next try: nothing of it left
+      expect(actors.waitUntilIdleFor(Duration.fromSeconds(10i64)), "idle between tries");
+    }
+    tries = tries + 1u64;
+  }
+  crossed
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 4u32));
+  if across(false) {
+    expect(seenEntries.load() == 1u64, "an earlier move across workers leaves one entry, not two");
+    expect(actors.timerStats().movesAcross > 0u64, "the move was across workers");
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(10i64)), "idle");
+  var waited = 0u64;
+  while actors.timerStats().heldEntries != 0u64 && waited < 500u64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u64;
+  }
+  expect(actors.timerStats().heldEntries == 0u64, "no entry left once the mover has gone");
+  if across(true) {
+    expect(seenEntries.load() == 0u64, "a clear across workers leaves no entry");
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(10i64)), "idle again");
+  waited = 0u64;
+  while actors.timerStats().heldEntries != 0u64 && waited < 500u64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u64;
+  }
+  expect(actors.timerStats().heldEntries == 0u64, "no entry left at the end");
+  done()
+}

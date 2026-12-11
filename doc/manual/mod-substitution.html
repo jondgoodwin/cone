@@ -193,7 +193,11 @@ struct Node is Id {
 			<span class="pre">Zip</span>); only a type without its own gets the shared one. Behind a virtual reference
 			(<span class="pre">&amp;&lt;mut Iterator[T]</span>) neither is reachable, since a generic default has no
 			slot. A trait's method named through the trait, <span class="pre">Id.describe</span>, is an error, since
-			the trait keeps no copy of it; only a trait's static functions are reached that way.</li>
+			the trait keeps no copy of it; only a trait's static functions are reached that way. A trait's
+			<a href="mod-globals.html#static">static variable</a> is likewise the trait's own,
+			<span class="pre">Meter.limit</span>: <span class="pre">is</span> passes nothing of it on, so a
+			<span class="pre">Gauge</span> that <span class="pre">is Meter</span> has no
+			<span class="pre">Gauge.limit</span>.</li>
 		<li><b>A trait may itself declare <span class="pre">is</span> against another trait</b>, layering a deeper
 			abstraction over a shallower one. It complies with the field requirement the way any type does, by
 			declaring the fields.</li>
@@ -251,10 +255,9 @@ struct Pt is Same {
 	</ul>
 
 	<h3 id="assoc">Associated types</h3>
-	<p style="margin-left: 40px;"><i>Note: All of this is implemented, except an associated type fixed in a
-		constraint (an equality constraint, Rust's <span class="pre">Item = u8</span>:
-		<span class="pre">C: Iterable[i64, Cursor = u8]</span>) and a virtual reference to a trait with an associated
-		type (<span class="pre">&amp;&lt;Iterable[i64]</span>), each refused as not built.</i></p>
+	<p style="margin-left: 40px;"><i>Note: All of this is implemented, except a virtual reference to a trait with an
+		associated type (<span class="pre">&amp;&lt;Iterable[i64]</span>, with or without
+		<span class="pre">Cursor = ...</span>), refused as not built.</i></p>
 	<p>Some traits need a type that each type satisfying them chooses for itself: a collection walks itself with a
 		cursor of its own kind. The trait declares it with <span class="pre">type</span>, bounded as a type parameter
 		is, and names it in its methods:</p>
@@ -303,6 +306,28 @@ fn count[T, C: Iterable[T]](c: &amp;C) usize {
 		<li><b>A trait whose only parameter is associated is written bare</b>:
 			<span class="pre">trait Holder { type Item; pub fn get(self: &amp;) Item; }</span> is satisfied as
 			<span class="pre">[H: Holder]</span> and declared as <span class="pre">struct Word is Holder</span>.</li>
+	</ul>
+	<p><b>A constraint may require an associated type to be a particular type.</b> Inside the trait's brackets,
+		after its positional arguments, <span class="pre">Name = Type</span> says that the associated type
+		<span class="pre">Name</span> is exactly <span class="pre">Type</span>. Core's <span class="pre">Zip</span> cuts
+		itself only when each source's pieces are of the source's own type, so that two pieces make a
+		<span class="pre">Zip</span> again:</p>
+<pre>
+pub fn split(self: &amp;, at: usize) (Zip[A, B, I, J], Zip[A, B, I, J])
+    where I is ParallelIterable[A, Piece = I] &amp;&amp; J is ParallelIterable[B, Piece = J] { ... }
+</pre>
+	<p>A type whose pieces are another type does not satisfy the constraint, and the call is refused, saying what
+		its <span class="pre">Piece</span> is.</p>
+	<ul>
+		<li>The type written may use the generic's own parameters, which are then found from the argument, and it may
+			be another parameter's associated type, which relates the two:
+			<span class="pre">[A: Holder, B: Holder[Item = A.Item]]</span>. The parameter it names must be
+			constrained first.</li>
+		<li>A name the trait does not declare is an error, as is one written twice, or a positional argument after
+			a named one.</li>
+		<li>It is written only in a constraint: a bound, a <span class="pre">where</span> clause or a
+			<span class="pre">#if</span>. An <span class="pre">is</span> entry says its associated types by its
+			methods or an alias, and a type or virtual reference takes none.</li>
 	</ul>
 
 	<h2 id="virtref">Virtual references: choosing the part while the program runs</h2>
@@ -1150,8 +1175,8 @@ fn when(e: &amp;&lt;Event) i64 { e.time }
 		instruction to the compiler about representation or linkage that no code asks about. A generic asks with a
 		constraint, <span class="pre">where T is Copy</span> (<a href="mod-generativity.html#constraints">Generic
 		constraints</a>), which a marker answers only by the compiler's grant or a declaration, and any other trait
-		also by a type that fits it. (The other asking side, a test while the program is compiled, is not built
-		yet.)</p>
+		also by a type that fits it. Inside a generic,
+		<a href="mod-generativity.html#meta"><span class="pre">#if T is Move</span></a> asks the same while the program is compiled.</p>
 
 	<h2 id="hash">Traits the library is built on</h2>
 	<p>A few of core's traits name the shapes that the collections and much else are written against. A type that
@@ -1240,6 +1265,13 @@ struct Pt is Eq { x: i32; y: i32; w: f64 }
 
 Pt(1, 2, 0.5) == Pt(1, 2, 0.5)     // true
 </pre>
+	<p>A field that holds something else's address is compared by what it points at: a
+		<span class="pre">&amp;str</span> or <span class="pre">&amp;List[i32]</span> field is equal when the pointees
+		are, whether or not they sit at the same address, and so is an <span class="pre">Rc[imm, S]</span> (its
+		<span class="pre">S</span> is compared) or a <span class="pre">Uni[S]</span> (two separate owners holding equal
+		values are equal). A raw <span class="pre">*T</span> is the exception: it carries no pointee the compiler may
+		read, so it is compared by address, and two raw pointers to equal values at different addresses are not equal.
+		An <span class="pre">Option[&amp;str]</span> field is refused for now (Error 1095).</p>
 	<p>It is refused, at the field, where a field has no <span class="pre">==</span> against its own type (an
 		array, a tuple, a function, a struct that declares none): write the <span class="pre">==</span> instead, or
 		give the field's type one. The supplied (and every <span class="pre">&amp;Self</span>) <span class="pre">==</span>
@@ -1287,6 +1319,23 @@ pub trait Clone {
 		either copies it (a type that owns nothing) or moves it (one that owns something), and a duplicate that owns
 		something is always visible as <span class="pre">.clone()</span>. A <span class="pre">clone</span> method of a
 		type's own is an ordinary method; no copy calls it.</p>
+
+	<h3 id="builtintraits">Which built-in types have clone, == and hash</h3>
+	<p>Each cell was tried on the compiler (debug and release alike) and the working ones are pinned by
+		<span class="pre">test/cases/trait/trait_default_traits.cone</span>. "no" means the method is not there
+		(error 1024, or 1025 where the type takes no method call): not yet built, except for a float's hash, which is
+		left out on purpose, because its <span class="pre">==</span> is IEEE's (NaN is not equal to itself, -0 equals 0).</p>
+	<table border="1" cellpadding="4" cellspacing="0">
+	<tr><th>Type</th><th>clone</th><th>==</th><th>hash</th></tr>
+	<tr><td><span class="pre">u8 u16 u32 u64 i8 i16 i32 i64 usize</span>, <span class="pre">bool</span>, <span class="pre">char</span></td><td>yes</td><td>yes</td><td>yes</td></tr>
+	<tr><td><span class="pre">&amp;str</span>, <span class="pre">String</span></td><td>yes</td><td>yes</td><td>yes (alike for the same bytes)</td></tr>
+	<tr><td><span class="pre">f32</span>, <span class="pre">f64</span></td><td>yes</td><td>yes (IEEE)</td><td>no, on purpose</td></tr>
+	<tr><td><span class="pre">Option[i32]</span>, <span class="pre">Result[i32, i32]</span></td><td>yes</td><td>yes</td><td>yes, where the elements are Hash (alike for equal values; <span class="pre">None</span> and <span class="pre">Some</span>, <span class="pre">Ok</span> and <span class="pre">Err</span> differ)</td></tr>
+	<tr><td>a tuple <span class="pre">(i32, i64)</span>, <span class="pre">Array[i32, 3]</span></td><td>yes</td><td>yes</td><td>no</td></tr>
+	<tr><td>a raw pointer <span class="pre">*i32</span></td><td>yes</td><td>yes</td><td>not defined: <span class="pre">p.hash(h)</span> compiles but acts on what <span class="pre">p</span> points to</td></tr>
+	<tr><td>a function value (<span class="pre">fn(x: i32) i32</span>)</td><td>yes</td><td>no</td><td>no</td></tr>
+	<tr><td><span class="pre">void</span></td><td>yes</td><td>no</td><td>no</td></tr>
+	</table>
 
 	<h3 id="defaulttrait">Default, and T() for any T</h3>
 	<p>Core's <span class="pre">Default</span> is "made by <span class="pre">T()</span>, with no arguments", and it

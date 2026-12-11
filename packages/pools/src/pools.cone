@@ -114,13 +114,13 @@ const retiredMark = 0xFFFFFFFDu32;   // retired, waiting for free
 const deadMark = 0xFFFFFFFCu32;      // retired for good: its generation was used up
 
 // A cell's number and which occupant of it: plain data
-pub struct Handle is Hash {
+pub struct Handle is Eq, Hash {
   pub index: u32;
   pub gen: u32;
 
   pub fn none() Handle {Handle(noCell, 0u32)}
   pub fn isNone(self) bool {gen == 0u32}
-  pub fn `==`(self, o: Handle) bool {index == o.index && gen == o.gen}
+  pub fn `==`(self: &, o: &Handle) bool {index == o.index && gen == o.gen}
   pub fn `!=`(self, o: Handle) bool {index != o.index || gen != o.gen}
 }
 
@@ -601,6 +601,14 @@ struct RowBlock[T] is Move, GcTraceElements {
     n = n + 1usize;
   }
 
+  // v put in place of row r's value, finalizing the old one. The write is here,
+  // not in DensePool, because this type is the one that says how a collector
+  // reaches the rows
+  fn put(self: &uni, r: usize, v: T) {
+    mem.finalize[T](vals + r);
+    mem.writeRaw[T](vals + r, v);
+  }
+
   // Row r leaves (finalized if 'fin') and the last row moves into its place
   fn dropRow(self: &mut, r: usize, fin: bool) {
     if fin {mem.finalize[T](vals + r);}
@@ -732,18 +740,15 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   pub fn set(self: &uni, h: Handle, v: T) bool {
-    let p = self.get(h);
-    if p as usize == 0usize {return false;}
-    mem.finalize[T](p);
-    mem.writeRaw[T](p, v);
+    let r = self.rowIndex(h);
+    if r == noCell {return false;}
+    block.put(usize.from(r), v);
     true
   }
 
   pub fn setAt(self: &uni, r: u32, v: T) bool {
     if usize.from(r) >= block.n {return false;}
-    let p = block.vals + usize.from(r);
-    mem.finalize[T](p);
-    mem.writeRaw[T](p, v);
+    block.put(usize.from(r), v);
     true
   }
 
