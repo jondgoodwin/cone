@@ -13,70 +13,75 @@ import sdl;
 import window use *;
 
 fn pushKey(key: u32) {
-  var e = sdl.Event();
-  e.type = sdl.EVENT_KEY_DOWN;
-  let k = e.keyboardMut();
-  k.key = key;
-  k.down = true;
-  k.repeat = false;
-  require(sdl.PushEvent(&uni e), "a key pushed");
+  let e = sdl.Event.Key(sdl.KeyboardEvent(sdl.EVENT_KEY_DOWN, 0u, 0u64, 0u, 0u, 0u, key,
+    0u16, 0u16, true, false));
+  require(sdl.pushEvent(&e), "a key pushed");
 }
 
 fn pushQuit() {
-  var e = sdl.Event();
-  e.type = sdl.EVENT_QUIT;
-  require(sdl.PushEvent(&uni e), "a quit pushed");
+  let e = sdl.Event.Quit(sdl.CommonEvent(sdl.EVENT_QUIT, 0u, 0u64));
+  require(sdl.pushEvent(&e), "a quit pushed");
 }
 
 // The next event a frame later than the last was taken. (SDL ends each round
 // of polling with a marker in its queue: an event pushed after the round's
 // last poll is not seen until the poll that meets the marker has answered
-// false. A frame's loop is that round; a test pushing between polls needs
+// None. A frame's loop is that round; a test pushing between polls needs
 // the extra poll.)
-fn take(w: &uni Window, e: &uni sdl.Event, label: &Array[u8]) {
-  if !w.pollEvent(e) {
-    require(w.pollEvent(e), label);
+fn take(w: &uni Window, label: &Array[u8]) sdl.Event {
+  match w.pollEvent() {
+    case let Some(e) { return e; }
+    else {}
+  }
+  match w.pollEvent() {
+    case let Some(e) {
+      require(true, label);
+      e
+    }
+    else {
+      require(false, label);
+      sdl.Event.Quit(sdl.CommonEvent(0u, 0u, 0u64))
+    }
   }
 }
 
 fn main() i32 {
   require(sdl.Init(sdl.INIT_EVENTS), "SDL's events start");
   sdl.FlushEvents(0u, 0xFFFFu);
-  var e = sdl.Event();
 
   // The default: Escape stops the run, and is handed on all the same
   var w = Window.unopened();
   w.running = true;
   expectBool(w.escapeQuits, true, "Escape quits by default");
   pushKey(sdl.K_a);
-  take(&uni w, &uni e, "a key");
+  take(&uni w, "a key");
   expectBool(w.running, true, "another key does not stop the run");
   pushKey(sdl.K_ESCAPE);
-  take(&uni w, &uni e, "Escape");
-  expectUInt(u64.from(keyDown(&e)), u64.from(sdl.K_ESCAPE), "Escape is handed on");
+  let first = take(&uni w, "Escape");
+  expectUInt(u64.from(keyDown(&first)), u64.from(sdl.K_ESCAPE), "Escape is handed on");
   expectBool(w.running, false, "Escape stopped the run");
 
   // The caller takes Escape: the run goes on, the key arrives
   w.running = true;
   w.escapeQuits = false;
   pushKey(sdl.K_ESCAPE);
-  take(&uni w, &uni e, "Escape again");
-  expectUInt(u64.from(keyDown(&e)), u64.from(sdl.K_ESCAPE), "Escape is still handed on");
+  let again = take(&uni w, "Escape again");
+  expectUInt(u64.from(keyDown(&again)), u64.from(sdl.K_ESCAPE), "Escape is still handed on");
   expectBool(w.running, true, "Escape no longer stops the run");
   pushKey(sdl.K_F11);
-  take(&uni w, &uni e, "F11");
+  take(&uni w, "F11");
   expectBool(w.running, true, "F11 does not stop the run");
 
   // The caller decides: it clears 'running' itself on the key it was handed
   pushKey(sdl.K_ESCAPE);
-  take(&uni w, &uni e, "Escape a third time");
-  if keyDown(&e) == sdl.K_ESCAPE { w.running = false; }
+  let third = take(&uni w, "Escape a third time");
+  if keyDown(&third) == sdl.K_ESCAPE { w.running = false; }
   expectBool(w.running, false, "the caller stopped the run on Escape");
 
   // A quit still stops the run, whatever Escape does
   w.running = true;
   pushQuit();
-  take(&uni w, &uni e, "a quit");
+  take(&uni w, "a quit");
   expectBool(w.running, false, "a quit stops the run");
   done()
 }

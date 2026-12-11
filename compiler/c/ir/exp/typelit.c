@@ -16,6 +16,12 @@
 
 INode *typeLitSelfFill = NULL;
 
+// The construction the compiler itself is making of a closure's hidden struct
+// (typeLitNewClosure): the only one there may be
+static INode *typeLitClosureOwn = NULL;
+
+#define closureMadeMsg "A closure's value is made only where its literal is written, so its type is not called to construct one. Pass or copy the closure value itself."
+
 // Is this a number type, the target of a conversion rather than a struct literal?
 static int typeLitIsNbrType(INode *littype) {
     return littype->tag == IntNbrTag || littype->tag == UintNbrTag || littype->tag == FloatNbrTag;
@@ -363,7 +369,12 @@ void typeLitTypeCheck(TypeCheckState *pstate, FnCallNode *arrlit) {
 
     INode *littype = itypeGetTypeDcl(arrlit->vtype);
     structMembersUse(pstate, littype, 1);
-    if (!itypeIsConcrete(arrlit->vtype))
+    // 'str' and 'Array[T]' reach here from a construction that makes the value
+    // before placing it, as an arena's 'new a[T](...)' does
+    if (!itypeIsConcrete(arrlit->vtype) && itypeLenBodyElem(arrlit->vtype) != NULL)
+        errorMsgNode((INode*)arrlit, ErrorInvType,
+            "No value of a dynamically sized body ('str', 'Array[T]') can be constructed, so none is made in an arena by 'new a[T](...)'. Own one with 'Uni[str]' or 'Rc[str]' ('Uni[Array[T]]', 'Rc[Array[T]]'), made from a borrow; an arena can hold that owner.");
+    else if (!itypeIsConcrete(arrlit->vtype))
         errorMsgNode((INode*)arrlit, ErrorInvType, "Type must be concrete and instantiable.");
     else if (littype->tag == StructTag) {
         // A struct's value is constructed by its name with parentheses,
@@ -376,7 +387,9 @@ void typeLitTypeCheck(TypeCheckState *pstate, FnCallNode *arrlit) {
         // Refused here, at type check, so that a struct reached through an
         // alias or a type parameter is refused as one named directly. The
         // literal is still built, so nothing after it reports again.
-        if (typeLitIsVariant((StructNode*)littype)) {
+        if (closureOfStruct(littype) && !(arrlit->flags & (FlagNew | FlagAllocValue)))
+            errorMsgNode((INode*)arrlit, ErrorClosureMade, closureMadeMsg);
+        else if (typeLitIsVariant((StructNode*)littype)) {
             if (!(arrlit->flags & FlagCtorParen)) {
                 Name *vname = ((StructNode*)littype)->namesym;
                 if (arrlit->args == NULL || arrlit->args->used == 0)
@@ -712,7 +725,7 @@ static void typeLitNewCallable(TypeCheckState *pstate, FnCallNode **nodep, RefNo
         make->flags |= FlagNew;
         nodesAdd(&make->args, *argp);
         INode *made = (INode*)make;
-        typeLitNewArgsChecked(pstate, (FnCallNode**)&made);
+        typeLitNewClosure(pstate, (FnCallNode**)&made);
         *argp = made;
         if (!isExpNode(*argp) || inodeIsError(*argp))
             return;
@@ -750,20 +763,55 @@ static void typeLitNewCallable(TypeCheckState *pstate, FnCallNode **nodep, RefNo
     }
 }
 
+// The E that the type an owner is wanted as gives to 'Uni(v)': 'expectType' is
+// an owner of E in this region ('trynew' is wanted as an Option of one), and E
+// is a type a value can be of. NULL when it gives none: nothing is expected, or
+// an owner in another region, of a trait or callable, or of a type of no size.
+static INode *typeLitOwnerExpected(INode *region, INode *expectType, int istry) {
+    if (expectType == NULL || expectType == unknownType || expectType == noCareType)
+        return NULL;
+    INode *dcl = itypeGetTypeDcl(expectType);
+    if (istry) {
+        StructNode *some = propagateOptionSome(dcl);
+        INode *held = some ? propagateSuccessHeld(some) : NULL;
+        if (held == NULL)
+            return NULL;
+        dcl = itypeGetTypeDcl(held);
+    }
+    if (dcl->tag != RefTag || itypeGetTypeDcl(((RefNode*)dcl)->region) != region)
+        return NULL;
+    INode *vtype = ((RefNode*)dcl)->vtexp;
+    INode *nosizeroot;
+    if (itypeGetTypeDcl(vtype)->tag == FnSigTag || itypeLenBodyElem(vtype)
+        || itypeNoSizeCause(vtype, &nosizeroot) != NULL)
+        return NULL;
+    return vtype;
+}
+
 // 'Uni(v)', 'Rc(v)', 'Arc(v)': a non-generic region struct called with one
-// unnamed argument makes an owner of that value, in that region, of the value's
-// own type: exactly 'Uni[T](v)' for a 'v' of type T, with the permission that
-// form defaults to. The expected type says nothing of T; an owner of a trait is
-// made of this one by coercion, where one is wanted. The same text means this
-// wherever it is written, the region struct's own methods included, so a
-// one-field header is written with its field named, 'Arc(cnt: 1usize)'.
-static void typeLitNewOwner(TypeCheckState *pstate, FnCallNode **nodep, INode *option) {
+// unnamed argument makes an owner of that value, in that region, with the
+// permission 'Uni[T](v)' defaults to. Where an owner of E is wanted and 'v'
+// converts to E by value, T is E and 'v' is converted, as in
+// 'let o: Uni[Option[i32]] = Uni(Some(5));'. Otherwise T is the value's own
+// type; an owner of a trait is made of this one by coercion, where one is
+// wanted. The same text means this wherever it is written, the region struct's
+// own methods included, so a one-field header is written with its field named,
+// 'Arc(cnt: 1usize)'.
+static void typeLitNewOwner(TypeCheckState *pstate, FnCallNode **nodep, INode *option, INode *expectType) {
     FnCallNode *node = *nodep;
     INode **argp = &nodesGet(node->args, 0);
-    if (!iexpTypeCheckCoerce(pstate, unknownType, argp) || inodeIsError(*argp))
+    INode *wanted = typeLitOwnerExpected(itypeGetTypeDcl(node->objfn), expectType, option != NULL);
+    inodeTypeCheck(pstate, argp, wanted ? wanted : unknownType);
+    if (wanted && isExpNode(*argp) && !inodeIsError(*argp)) {
+        // A borrow the value would only reach E by is no conversion by value
+        TypeCompare match = iexpMatches(argp, wanted, Coercion);
+        if (match == NoMatch || match == ConvBorrow)
+            wanted = NULL;
+    }
+    if (!iexpCheckedCoerceIn(pstate, wanted ? wanted : unknownType, argp) || inodeIsError(*argp))
         return;
     INode *owner = (INode*)newRefNodeFull(RefTag, (INode*)node, node->objfn, unknownType,
-        ((IExpNode*)*argp)->vtype);
+        wanted && isExpNode(*argp) ? wanted : ((IExpNode*)*argp)->vtype);
     refNewTypeWritten = 1;
     int ownerok = itypeTypeCheck(pstate, &owner);
     refNewTypeWritten = 0;
@@ -877,6 +925,17 @@ void typeLitNewCheck(TypeCheckState *pstate, FnCallNode **nodep, INode *expectTy
 // variables it names, closure.c)
 void typeLitNewArgsChecked(TypeCheckState *pstate, FnCallNode **nodep) {
     typeLitNewChecked(pstate, nodep, 1, unknownType);
+}
+
+// The compiler's own construction of a closure's hidden struct, from the values
+// its literal names (closure.c). A construction the program writes, reaching the
+// struct through a type parameter or 'Self', is refused: its capture slots would
+// take borrows no literal lists (typeLitNewChecked)
+void typeLitNewClosure(TypeCheckState *pstate, FnCallNode **nodep) {
+    INode *outer = typeLitClosureOwn;
+    typeLitClosureOwn = (INode*)*nodep;
+    typeLitNewArgsChecked(pstate, nodep);
+    typeLitClosureOwn = outer;
 }
 
 // 'Rc[mut, Array[i32, 4]]() <- fill 0': the allocation, of the reference
@@ -1162,7 +1221,7 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
     // Arguments already checked are a construction the compiler or an
     // allocation made, never the written call
     if (!argschecked && typeLitNewIsOwnerOf(node, typedcl)) {
-        typeLitNewOwner(pstate, nodep, option);
+        typeLitNewOwner(pstate, nodep, option, expectType);
         return;
     }
     if (option) {
@@ -1230,13 +1289,28 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
         return;
     }
 
+    // A closure's struct is made only by the compiler, where the literal is
+    // written (typeLitNewClosure)
+    if (closureOfStruct((INode*)strnode) && (INode*)node != typeLitClosureOwn) {
+        errorMsgNode((INode*)node, ErrorClosureMade, closureMadeMsg);
+        return;
+    }
+
     // The inits it declares, whose signatures are wanted before the arguments
     // are matched to them
     INode *inits = typeLitDeclaredInits(strnode);
 
     // Each argument is checked against the field it fills when the implicit
-    // init is the only one, as a literal's values are; otherwise with no
-    // expectation, as an overload set's arguments are
+    // init is the only one, as a literal's values are, and against the
+    // parameter it fills when one init is declared and the struct is not
+    // generic, as a call's are; against the type every init of an overload set
+    // that takes this many arguments declares for it, when they agree; otherwise
+    // with no expectation
+    FnSigNode *onesig = NULL;
+    if (inits && inits->tag == FnDclTag && fnDclIsInit((FnDclNode*)inits)
+        && genericGetInfo((INode*)strnode) == NULL && ((FnDclNode*)inits)->vtype
+        && ((FnDclNode*)inits)->vtype->tag == FnSigTag)
+        onesig = (FnSigNode*)((FnDclNode*)inits)->vtype;
     uint32_t argi = 0;
     int named = 0;
     for (nodesFor(node->args, cnt, argsp)) {
@@ -1245,6 +1319,22 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
             FieldDclNode *field = fnCallTypeLitField(strnode, node->args, argi);
             if (field)
                 expect = field->vtype;
+        }
+        else if (onesig && node->args->used + 1 > onesig->parms->used) {
+            // more values than the init has parameters: the implicit init's,
+            // which fill the fields
+            FieldDclNode *field = fnCallTypeLitField(strnode, node->args, argi);
+            if (field)
+                expect = field->vtype;
+        }
+        else if (onesig && (*argsp)->tag != NamedValTag)
+            expect = ((IExpNode*)nodesGet(onesig->parms, argi + 1))->vtype;
+        else if (inits->tag == FnOverloadDclTag && (*argsp)->tag != NamedValTag) {
+            // several inits: the type every one that takes this many arguments
+            // declares for it, as a call's overload set gives (fnCallArgAgreed)
+            INode *agreed = fnCallArgAgreed(inits, 1, argi, node->args->used);
+            if (agreed)
+                expect = agreed;
         }
         if (!argschecked)
             inodeTypeCheck(pstate, argsp, expect);

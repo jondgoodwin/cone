@@ -23,10 +23,10 @@
 
 extern {
   fn @c(system) GetStdHandle(which: u32) usize;
-  fn @c(system) GetConsoleMode(h: usize, mode: &mut u32) i32;
+  fn @c(system) GetConsoleMode(h: usize, mode: &uni u32) i32;
   fn @c(system) SetConsoleMode(h: usize, mode: u32) i32;
-  fn @c(system) GetNumberOfConsoleInputEvents(h: usize, count: &mut u32) i32;
-  fn @c(system) ReadConsoleInputW(h: usize, buffer: *u8, length: u32, read: &mut u32) i32;
+  fn @c(system) GetNumberOfConsoleInputEvents(h: usize, count: &uni u32) i32;
+  fn @c(system) ReadConsoleInputW(h: usize, buffer: *u8, length: u32, read: &uni u32) i32;
 }
 
 const STD_INPUT_HANDLE = 0xFFFFFFF6u32;
@@ -50,7 +50,7 @@ pub struct Interrupt {
       let h = GetStdHandle(STD_INPUT_HANDLE);
       if h != 0usize && h != 0xFFFFFFFFFFFFFFFFusize {
         var mode = 0u32;
-        if GetConsoleMode(h, &mut mode) != 0i32 {
+        if GetConsoleMode(h, &uni mode) != 0i32 {
           it.handle = h;
           it.savedMode = mode;
           if (mode & ENABLE_PROCESSED_INPUT) != 0u32 {
@@ -63,7 +63,7 @@ pub struct Interrupt {
   }
 
   // Put the console back as it was found
-  pub fn stop(self: &mut) {
+  pub fn stop(self: &uni) {
     if raw {
       #if #os == .windows { SetConsoleMode(handle, savedMode); }
       raw = false;
@@ -71,27 +71,31 @@ pub struct Interrupt {
   }
 
   // Has Ctrl-C (or a quit) arrived? Cheap enough to ask every few milliseconds; once true it stays true.
-  pub fn requested(self: &mut) bool {
+  pub fn requested(self: &uni) bool {
     if quit { return true; }
-    var e = sdl.Event();
-    while sdl.PollEvent(&mut e) {
-      if e.type == sdl.EVENT_QUIT { quit = true; }
+    while true {
+      match sdl.pollEvent() {
+        case let Some(e) {
+          if e.type() == sdl.EVENT_QUIT { quit = true; }
+        }
+        else { break; }
+      }
     }
     if raw && !quit { self.readKeys(); }
     quit
   }
 
   // Read the console's waiting key events and drop them; Ctrl-C among them is a request to quit
-  fn readKeys(self: &mut) {
+  fn readKeys(self: &uni) {
    #if #os == .windows {
     var waiting = 0u32;
-    if GetNumberOfConsoleInputEvents(handle, &mut waiting) == 0i32 || waiting == 0u32 { return; }
+    if GetNumberOfConsoleInputEvents(handle, &uni waiting) == 0i32 || waiting == 0u32 { return; }
     var n = usize.from(waiting);
     if n > READ_AT_A_TIME { n = READ_AT_A_TIME; }
     var got = 0u32;
     {
-      let b = buffer.viewMut();
-      if ReadConsoleInputW(handle, (&mut b[0usize] as *u8), u32.from(n), &mut got) == 0i32 { return; }
+      let b = buffer.viewUni();
+      if ReadConsoleInputW(handle, (&uni b[0usize] as *u8), u32.from(n), &uni got) == 0i32 { return; }
     }
     let b = buffer.view();
     var i = 0usize;

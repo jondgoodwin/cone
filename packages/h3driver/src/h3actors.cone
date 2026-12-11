@@ -13,11 +13,13 @@ pub struct Acceptor is httpclient.H3Acceptor {
   wakeStep: Duration;
   sendWatermark: u64;
 
-  // An acceptor for ctx (a server's Context), its connections taking the bounds drv's own do
-  pub fn make(ctx: quic.Context, drv: &Driver) Acceptor {
+  // An acceptor for ctx (a server's Context), its connections taking the bounds drv's own do, their budgets
+  // the shares of 'maxConnections' connections: the count its host admits by (THE BLOCK BUDGET). The request
+  // streams granted are ctx's: Plugin.acceptor makes one granting no more than a budget covers
+  pub fn make(ctx: quic.Context, drv: &Driver, maxConnections: usize) Acceptor {
     var hc = drv.h3cfg;
     hc.maxRequestStreams = usize.from(ctx.config().maxStreamsBidi);
-    Acceptor(ctx, hc, blockBudget(drv.share, drv.maxConnections), drv.wakeStep, drv.sendWatermark)
+    Acceptor(ctx, hc, blockBudget(drv.share, countOf(maxConnections)), drv.wakeStep, drv.sendWatermark)
   }
 
   pub fn connectionId(self: &, d: &Array[u8]) Option[httpclient.H3Cid] {destId(d)}
