@@ -64,6 +64,7 @@ struct ConnectionSlot {
   ip: String;              // the address its peer counts under (ipGroup)
   replacedAt: i64;         // when this connection replaced one of the same socket address; -1 it did not
   accept: List[u8];        // the Accept sent when the application's bytes are in it (resent when the client asks again); empty otherwise
+  cid: u64;                // the connection id its packets carry (guarded connections); 0 for an unguarded one
 }
 
 // The connections an endpoint holds, in the order admitted (removal moves the last into the gap)
@@ -75,6 +76,10 @@ const slotsReserved = 4096usize;
 
 // Where each connection's slot is in 'slots', by the other end's address
 alias SlotsByAddr = Dict[SocketAddr, usize];
+
+// The same, by connection id, for the guarded connections: a guarded packet is
+// found by the id in its header and never by the address it came from
+alias SlotsById = Dict[u64, usize];
 
 // What a server holds of one IP address (ipGroup): its connections
 struct AddrState {
@@ -186,6 +191,7 @@ pub struct EndpointStats {
   pub refusedPerAddress: u64;     // refused at NetConfig.maxPerAddress for their IP address
   pub refusedRate: u64;           // refused by the admission rate (NetConfig.admitRate), or a replacement within a second of the last for its socket address
   pub recvRefused: u64;           // receive buffers the buffer pool refused (IoBuf.tryMake): the batch slot stays owed and is filled again before the next receive
+  pub unknownId: u64;             // guarded datagrams whose connection id no connection has (dropped before any 'open')
 }
 
 pub actor Endpoint {
@@ -199,6 +205,8 @@ pub actor Endpoint {
   gate: ChallengeGate;
   slots: ConnSlots;             // room kept at make for maxClients up to slotsReserved (a client's for one), so the common sizes never regrow; past that it grows by doubling, since a very high limit often means "no limit"
   byAddr: SlotsByAddr;          // the slot's index in 'slots', for each slot's address
+  byId: SlotsById;              // the slot's index in 'slots', for each guarded connection's id
+  idRng: Rng;                   // the connection ids a server gives
   byIp: AddrStates;             // each IP address's connection count
   tokens: i64;                  // the admission bucket, in thousandths of a connection
   refilled: i64;                // the instant 'tokens' was last brought up to date
@@ -225,9 +233,9 @@ pub actor Endpoint {
     let now = Instant.now().nanos();
     *self = Self(server: server, cfg: cfg, hub: hub, sock: UdpSocket.none(),
       group: g, timer: actors.Timer.within(&g), inflight: 0usize,
-      gate: ChallengeGate.fromOs(), slots: ConnSlots.withCapacity(if !server {1usize} else if cfg.maxClients < slotsReserved {cfg.maxClients} else {slotsReserved}), byAddr: SlotsByAddr(), byIp: AddrStates(), nextId: 1u32,
+      gate: ChallengeGate.fromOs(), slots: ConnSlots.withCapacity(if !server {1usize} else if cfg.maxClients < slotsReserved {cfg.maxClients} else {slotsReserved}), byAddr: SlotsByAddr(), byId: SlotsById(), idRng: Rng.make(freshSeed()), byIp: AddrStates(), nextId: 1u32,
       tokens: burstSeconds * 1000i64 * i64.from(cfg.admitRate), refilled: now,
-      stopped: false, refused: EndpointStats(0u64, 0u64, 0u64, 0u64),
+      stopped: false, refused: EndpointStats(0u64, 0u64, 0u64, 0u64, 0u64),
       dialer: hs, dialing: !server,
       remote: remote, app: app, capp: capp);
   }
@@ -419,6 +427,29 @@ pub actor Endpoint {
     if stopped {return;}
     if !server && from != remote {return;}
     let kind = if data.len() > 4usize {data.view()[4usize]} else {255u8};
+    if kind != 255u8 && (kind & kindGuardBit) != 0u8 {
+      // A guarded connection's packet: found by the connection id in its header,
+      // whatever address it came from. An id nobody has is dropped here, before
+      // any guard's 'open' (a packet from a new address is the connection's to
+      // validate: Connection.packet)
+      if dialing {return;}
+      let v = data.view();
+      var found = notFound;
+      if v.len >= 13usize {
+        var r = PacketReader.start();
+        let cid = r.rdU64(&v[5usize ..< 13usize]);
+        match byId.getCopy(&cid) {
+          case let Some(k) { found = k; }
+          else {}
+        }
+      }
+      if found == notFound {
+        refused.unknownId = refused.unknownId + 1u64;
+        return;
+      }
+      slots[found].conn.packet(data, from);
+      return;
+    }
     if kind == kindPayload || kind == kindDisconnect {
       let k = self.find(&from);
       if dialing {
