@@ -1,0 +1,51 @@
+// A static variable the globals rule allows is written and read by path: an
+// 'Atomic' built from a constant, and a '@threadlocal', as a trait's static
+// ('Meter.limit'), a struct's static ('Tally.made') and a module global.
+// The plain 'static var' stays refused (trait_static_var_plain_refused).
+//
+// Each printed value was checked by hand against the source.
+
+mod trait_static_var_write;
+
+import stdio use *;
+
+trait Meter {
+  pub static var limit = Atomic[u32].of(100u32);
+  pub static var @threadlocal depth: i32 = 5;
+}
+
+struct Tally {
+  pub n: i32;
+  pub static var made = Atomic[i32].of(0);
+  pub static var @threadlocal mine: i32 = 10;
+
+  pub fn make(n: i32) Tally {
+    made.add(1);
+    Tally(n)
+  }
+}
+
+struct Gauge is Meter {}
+
+var total = Atomic[i32].of(7);
+
+fn show(n: i64) {
+  printInt(n);
+  printStr("\n");
+}
+
+fn main() {
+  let g = Gauge();
+  show(i64.from(Meter.limit.load()));   // 100
+  Meter.limit.store(250u32);
+  show(i64.from(Meter.limit.load()));   // 250
+  Meter.depth = Meter.depth + 1;
+  show(i64.from(Meter.depth));          // 6
+  Tally.make(1);
+  Tally.make(2);
+  show(i64.from(Tally.made.load()));    // 2
+  Tally.mine = 11;
+  show(i64.from(Tally.mine));           // 11
+  total.add(1);
+  show(i64.from(total.load()));         // 8
+}

@@ -1,0 +1,103 @@
+// saveTo and extract of a 20-piece file with a window of one: iobuf's limit is set so low that the default pool
+// holds one piece, so the generator that runs ahead is lent one buffer at a time. Both finish, and the bytes are whole.
+
+mod window1test;
+
+import testing use *;
+import collections use *;
+import iobuf;
+import fs;
+import path use Path;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import archivestage use *;
+import zipfile;
+
+const size = 5242880usize;       // 20 pieces of 256 KiB
+
+fn body() List[u8] {
+  var data = List[u8].withCapacity(size);
+  var i = 0usize;
+  while i < size {
+    data.push(u8.from(i % 251usize));
+    i += 1usize;
+  }
+  data
+}
+
+fn save(data: &List[u8], name: &str) bool {
+  var w = zipfile.ZipWriter.make();
+  match w.add("a.bin", data.view(), &zipfile.EntryOptions.stored()) {
+    case is Ok {}
+    case is Err { return false; }
+  }
+  var tx: OneshotSender[Result[u64, AnyError]];
+  var rx: OneshotReceiver[Result[u64, AnyError]];
+  tx, rx = Oneshot[Result[u64, AnyError]].make();
+  saveTo(w, String.from(name), tx);
+  var ok = false;
+  match rx.recv() {
+    case let Some(r) { ok = r is Ok; }
+    case is None {}
+  }
+  ok
+}
+
+fn out(name: &str, dir: &str) bool {
+  var ok = false;
+  match fs.mapFile(&Path.from(name)) {
+    case let Ok(bytes) {
+      match zipfile.Archive.open(bytes.view()) {
+        case let Ok(ar) {
+          var tx: OneshotSender[Result[zipfile.Extracted, AnyError]];
+          var rx: OneshotReceiver[Result[zipfile.Extracted, AnyError]];
+          tx, rx = Oneshot[Result[zipfile.Extracted, AnyError]].make();
+          var copy = List[u8].withCapacity(bytes.view().len);
+          copy.appendSlice(bytes.view());
+          extract(ar, copy, String.from(dir), zipfile.ExtractOptions.safe(), tx);
+          match rx.recv() {
+            case let Some(r) { ok = r is Ok; }
+            case is None {}
+          }
+        }
+        case is Err {}
+      }
+    }
+    case is Err {}
+  }
+  ok
+}
+
+fn main() i32 {
+  initAll();
+  iobuf.setLimits(2097152usize, 0usize);       // the default pool is an eighth: one piece
+  actors.configure(actors.Options(workers: 4u32));
+  let name = "ztest_window1.zip";
+  let dir = "ztest_window1";
+  _ = fs.removeFile(&Path.from(name));
+  _ = fs.removeAll(&Path.from(dir));
+  let data = body();
+  expect(save(&data, name), "the save is whole");
+  // the default pool kept its one-piece cap (it was made during the save); iobuf's own bound is lifted, since the
+  // save's idle cached buffers count as held against tryMake's reserve and which thread holds them is a race
+  iobuf.setLimits(8388608usize, 0usize);
+  expect(out(name, dir),"the extraction is whole");
+  match fs.mapFile(&Path.from("ztest_window1/a.bin")) {
+    case let Ok(f) {
+      let got = f.view();
+      expectUInt(u64.from(got.len), u64.from(size), "every byte is there");
+      var same = got.len == size;
+      var i = 0usize;
+      while same && i < size {
+        same = got[i] == data[i];
+        i += 1usize;
+      }
+      expect(same, "and is the byte written");
+    }
+    case is Err { expect(false, "the file reads"); }
+  }
+  _ = fs.removeFile(&Path.from(name));
+  _ = fs.removeAll(&Path.from(dir));
+  finalAll();
+  done()
+}

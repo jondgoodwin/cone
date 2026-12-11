@@ -315,7 +315,11 @@ fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
     handles.push(bindFlooder(r, from, &uni bound));
     bounds.push(bound);
   }
-  // a datagram from each socket in turn, 'share' times round
+  // Every Initial is made before the first is sent: making one is a key exchange and takes seconds under load,
+  // and the server's connections sit silent, so a flood sent as it was made outlasted their handshake deadline,
+  // their places freed and the flood admitted more than half (row 1400, as row 1380 for h3endpointretry)
+  var initials = List[IoBuf]();
+  var owner = List[usize]();
   var n = 0u32;
   while n < sockets * share {
     let at = usize.from(n % sockets);
@@ -326,8 +330,26 @@ fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
     };
     match client.takeDatagram(Instant.now()) {
       case var Some(b) {
-        r.flp.submit(Op.SendTo(*handles[at], to, b), Target.Here(sendTok));
-        sent = sent + 1u64;
+        initials.push(b);
+        owner.push(at);
+      }
+      case is None[IoBuf] {}
+    }
+  }
+  // a datagram from each socket in turn, 'share' times round (last made, first sent: the order does not matter,
+  // each Initial goes from the socket it was made for)
+  n = 0u32;
+  while n < sockets * share {
+    n = n + 1u32;
+    match initials.pop() {
+      case var Some(b) {
+        match owner.pop() {
+          case let Some(at) {
+            r.flp.submit(Op.SendTo(*handles[at], to, b), Target.Here(sendTok));
+            sent = sent + 1u64;
+          }
+          case is None[usize] {}
+        }
       }
       case is None[IoBuf] {}
     }

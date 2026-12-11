@@ -48,6 +48,12 @@ INode *cloneNode(CloneState *cstate, INode *nodep) {
             if (cstate->srcsite == NULL) {
                 INode *argcopy = arrayTypeUnshaped(cstate, cloneNode(cstate, hooked));
                 cstate->selftype = svself;
+                // Mark the copy's head name, so a construction of it is told from one of a type written in the body
+                INode *head = argcopy;
+                while (head && head->tag == FnCallTag && ((FnCallNode*)head)->objfn)
+                    head = ((FnCallNode*)head)->objfn;
+                if (head && isNameUseNode(head))
+                    head->flags |= FlagInstArg;
                 return argcopy;
             }
             // A macro's argument is the use's own source, not the macro's: it
