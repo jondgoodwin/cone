@@ -460,7 +460,7 @@ pub struct IoBuf is Default, Move, Sendable {
   // buffer already homed leaves its old home first, WITHOUT that home's 'give': the old lender is never
   // paid this buffer's credit. Right for a plain chunk; a chunk one lender owns must be cleared (and given
   // back by hand) before another lender homes it
-  pub fn setHome(self: &uni, h: &IoHome) {
+  pub fn setHome(self: &mut, h: &IoHome) {
     self.clearHome();
     let r = h.rec;
     (*r).count.add(1usize);
@@ -468,7 +468,7 @@ pub struct IoBuf is Default, Move, Sendable {
   }
 
   // Back to a plain buffer: its death releases the block to the pool and calls nobody
-  pub fn clearHome(self: &uni) {
+  pub fn clearHome(self: &mut) {
     if home != 0usize {
       let r = home as *HomeRec;
       home = 0usize;
@@ -509,9 +509,9 @@ pub struct IoBuf is Default, Move, Sendable {
   // The bytes it holds
   pub fn view(self: &) &Array[u8] {mem.sliceFromParts(data, used)}
   // The room after them, to fill
-  pub fn spare(self: &uni) &uni Array[u8] {mem.sliceFromPartsUni(data + used, cap - used)}
+  pub fn spare(self: &mut) &mut Array[u8] {mem.sliceFromPartsMut(data + used, cap - used)}
   // The whole block
-  pub fn whole(self: &uni) &uni Array[u8] {mem.sliceFromPartsUni(data, cap)}
+  pub fn whole(self: &mut) &mut Array[u8] {mem.sliceFromPartsMut(data, cap)}
   // Its address, for the OS
   pub fn base(self: &) *u8 {data}
 
@@ -538,7 +538,7 @@ pub struct IoBuf is Default, Move, Sendable {
   // 'big' says (most significant first when true, else least): false, and
   // nothing written, when the room is too small. This is the trusted store
   // under streams' ByteWriter: one check and one store
-  pub fn putNum[T](self: &uni, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
+  pub fn putNum[T](self: &mut, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     let n = mem.sizeof[T]();
     if cap - used < n {return false;}
     storeNum[T](data + used, v, big);
@@ -549,7 +549,7 @@ pub struct IoBuf is Default, Move, Sendable {
   // The low nbytes (1 to 8) of v after the held bytes, in the order 'big'
   // says: false, and nothing written, when the room is too small. A panic, at
   // the caller's line, for an nbytes outside 1 to 8
-  pub fn putUint(self: &uni, v: u64, nbytes: usize, big: bool, file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool inline {
+  pub fn putUint(self: &mut, v: u64, nbytes: usize, big: bool, file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool inline {
     if nbytes == 0usize || nbytes > 8usize {panic("iobuf: putUint takes 1 to 8 bytes", file, line);}
     if cap - used < nbytes {return false;}
     storeUint(data + used, v, nbytes, big);
@@ -559,7 +559,7 @@ pub struct IoBuf is Default, Move, Sendable {
 
   // Overwrite held bytes at offset 'at' with v: false, and nothing written,
   // when they are not all held
-  pub fn setNum[T](self: &uni, at: usize, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
+  pub fn setNum[T](self: &mut, at: usize, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     let n = mem.sizeof[T]();
     if at > used || used - at < n {return false;}
     storeNum[T](data + at, v, big);
@@ -567,7 +567,7 @@ pub struct IoBuf is Default, Move, Sendable {
   }
 
   // n bytes of value b after the held bytes, as many as fit: how many
-  pub fn putRepeat(self: &uni, b: u8, n: usize) usize {
+  pub fn putRepeat(self: &mut, b: u8, n: usize) usize {
     let k = if n < cap - used {n} else {cap - used};
     if k > 0usize {libc.memset(data + used, i32.from(b), k);}
     used = used + k;
@@ -768,7 +768,7 @@ pub struct Chain is Move, Sendable {
   // once it is in, or Some(buf) back, refused, past the bound. No size
   // threshold. Not for a chain that is popped and pushed back to keep its
   // segments (iocore's gather), nor for a buffer whose address is tracked
-  pub fn pushJoin(self: &uni, buf: IoBuf) Option[IoBuf] {
+  pub fn pushJoin(self: &mut, buf: IoBuf) Option[IoBuf] {
     let n = buf.len();
     if count > 0usize && n > 0usize && n <= self.lastRoom() {
       let k = self.appendLast(buf.view());
@@ -789,7 +789,7 @@ pub struct Chain is Move, Sendable {
   // Copy bytes into the last segment, after its own, as many as its room
   // (and the chain's bound) takes: how many. A writer gathering small writes
   // keeps them in the last buffer queued this way, nothing taken out
-  pub fn appendLast(self: &uni, bytes: &Array[u8]) usize {
+  pub fn appendLast(self: &mut, bytes: &Array[u8]) usize {
     let room = self.lastRoom();
     if room == 0usize {return 0usize;}
     let n = if bytes.len < room {bytes.len} else {room};
@@ -914,7 +914,7 @@ pub struct Chain is Move, Sendable {
 
   // Copy unconsumed bytes from offset 'from' into dest, as many as fit and
   // are there: how many
-  pub fn copyOut(self: &, from: usize, dest: &uni Array[u8]) usize {
+  pub fn copyOut(self: &, from: usize, dest: &mut Array[u8]) usize {
     var at = from;
     var done = 0usize;
     var k = 0usize;
@@ -926,7 +926,7 @@ pub struct Chain is Move, Sendable {
         let here = s.len - at;
         let want = dest.len - done;
         let n = if here < want {here} else {want};
-        libc.memcpy(&uni dest[done] as *u8, &s[at] as *u8, n);
+        libc.memcpy(&mut dest[done] as *u8, &s[at] as *u8, n);
         done = done + n;
         at = 0usize;
       }
@@ -956,7 +956,7 @@ pub struct Chain is Move, Sendable {
 
   // Consume the first n bytes: every segment wholly consumed dies, its block
   // back to its pool. A panic if fewer than n are held
-  pub fn advance(self: &uni, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn advance(self: &mut, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if n > total {panic("iobuf: Chain.advance past the end", file, line);}
     total = total - n;
     var left = skip + n;
@@ -977,7 +977,7 @@ pub struct Chain is Move, Sendable {
 
   // Copy the first dest.len unconsumed bytes, or as many as there are, into
   // dest, and consume them: how many
-  pub fn take(self: &uni, dest: &uni Array[u8]) usize {
+  pub fn take(self: &mut, dest: &mut Array[u8]) usize {
     let n = self.copyOut(0usize, dest);
     self.advance(n);
     n
@@ -1005,7 +1005,7 @@ pub struct Chain is Move, Sendable {
   // with v: false, and nothing written, when k is past the segments or the
   // bytes are not all held. For a patch of a number written earlier (a slot of
   // streams' ByteWriter); the chain's length does not change
-  pub fn setNum[T](self: &uni, k: usize, at: usize, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
+  pub fn setNum[T](self: &mut, k: usize, at: usize, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     if k >= count {return false;}
     let b = self.at(k) as &IoBuf;
     let n = mem.sizeof[T]();
