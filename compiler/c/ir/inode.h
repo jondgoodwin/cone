@@ -255,6 +255,9 @@ enum NodeTags {
 // trait that no use writes, whose argument the type meeting it says, by an
 // alias it declares or by the shape of its methods (generic.c)
 #define FlagAssocType 0x0002        // GenVarDcl: a trait's associated type
+// 'Name = Type' among a trait's bracketed arguments: a constraint's equality
+// on an associated type, after the positional arguments
+#define FlagAssocEq   0x0002        // NamedVal: an associated type's equality
 
 #define FlagGenMod    0x0001        // Module: Generate code for the module, if true
 #define FlagModDcl    0x0002        // Module: a 'mod' declaration named it, rather than its filename

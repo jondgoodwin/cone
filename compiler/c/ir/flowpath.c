@@ -6971,8 +6971,66 @@ static int pwClosureArgs(FnCallNode *call, FnDclNode *meth, PathSet **argsets, u
     return 0;
 }
 
+// An '&imm x[i]' that type check lowered to a call of '[]' gave its result 'imm' where the
+// signature's says only 'ro' (fnCallImmIndexRetype). That holds only where the element is in
+// the receiver's own block: the same proof as pwElemView (a struct the container holds only in
+// the block its pointer field points at, the call handed no other borrow the element could
+// come from, no 'var' global reaching the element's type), and stricter in one place: the
+// field is a pointer ('*T', storage the container owns), not a reference, which points at
+// storage some other holder owns and may write ('Holder's '&mut' field). Where a '[]' may lend
+// anything else, 'imm' would be promised of what changes under the caller: refused. The
+// receiver being 'imm' is what type check accepted.
+static void pwImmIndexCheck(FnCallNode *call) {
+    if (!(call->flags & FlagIndex) || call->args == NULL || call->args->used == 0
+            || !isNameUseNode(call->objfn) || call->vtype == NULL)
+        return;
+    INode *rt = iexpGetTypeDcl((INode *)call);
+    if (rt->tag != RefTag || itypeGetTypeDcl(((RefNode *)rt)->perm) != (INode *)immPerm)
+        return;
+    INode *fn = ((NameUseNode *)call->objfn)->dclnode;
+    if (fn == NULL || fn->tag != FnDclTag || ((FnDclNode *)fn)->vtype == NULL || ((FnDclNode *)fn)->vtype->tag != FnSigTag)
+        return;
+    INode *sigret = itypeGetTypeDcl(((FnSigNode *)((FnDclNode *)fn)->vtype)->rettype);
+    // A '[]' that says 'imm' itself is its own promise
+    if (sigret->tag != RefTag || itypeGetTypeDcl(((RefNode *)sigret)->perm) == (INode *)immPerm)
+        return;
+    int own = !(call->flags & (FlagVDisp | FlagLvalOp));
+    INode *selft = iexpGetTypeDcl(nodesGet(call->args, 0));
+    INode *container = selft->tag == RefTag ? itypeGetTypeDcl(((RefNode *)selft)->vtexp) : NULL;
+    INode *elem = itypeGetTypeDcl(((RefNode *)rt)->vtexp);
+    if (container == NULL || container->tag != StructTag || (container->flags & TraitType) || elem == NULL
+            || (elem->tag != StructTag && elem->tag != IntNbrTag && elem->tag != UintNbrTag && elem->tag != FloatNbrTag)
+            || (elem->flags & TraitType))
+        own = 0;
+    if (own && !pwHoldsElements(container, elem))
+        own = 0;
+    if (own) {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)container)->fields, cnt, nodesp)) {
+            INode *ft = itypeGetTypeDcl(((IExpNode *)*nodesp)->vtype);
+            // (a reference field points where another holder may write, whether or not
+            // reshapeReach follows it)
+            if (ft != NULL && ft->tag != PtrTag
+                    && (ft->tag == RefTag || ft->tag == ArrayRefTag || ft->tag == VirtRefTag || reshapeReach(ft, elem, 0) != 0))
+                own = 0;
+        }
+    }
+    for (uint32_t k = 1; own && k < call->args->used; ++k) {
+        INode *arg = nodesGet(call->args, k);
+        if (arg->tag != StringLitTag && !intrinsicIsSrcDefault(arg) && pwCarries(iexpGetTypeDcl(arg)))
+            own = 0;
+    }
+    if (own && reshapeMutGlobalsReach(elem))
+        own = 0;
+    if (!own)
+        errorMsgNode((INode *)call, ErrorImmIndexLends,
+            "`[]` on this type may lend storage the container doesn't own, so `&imm` can't be given; use `&x[i]`");
+}
+
 static PathSet *pwCall(FnCallNode *call) {
     int errorsAtCall = errors;
+    pwImmIndexCheck(call);
     INode *objfn = call->objfn;
     // What a function value called holds, a closure's borrows, is reached by the call too
     PathSet *fnholds = NULL;

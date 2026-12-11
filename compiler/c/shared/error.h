@@ -8,6 +8,7 @@
 #ifndef error_h
 #define error_h
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct INode INode;    // ../ast/ast.h
@@ -112,7 +113,7 @@ enum ErrorCode {
     ErrorMacroArgType = 1548,   // A macro's argument whose type does not fit its parameter's (`m("x")` for `macro m[a: lazy i64]`): a `lazy` one checked when the macro is expanded, before it is substituted, and a plain one as its binding. Pointed at the argument, naming the parameter
     ErrorMacroLazyInfer = 1549, // A macro use leaving off a type parameter that only a `lazy` argument whose type is a closure's (or an instance made with one) could fix (`callIt(fn (y: i64) i64 {y})` for `macro callIt[F][f: lazy F]`): a lazy argument is checked as a copy, and a copy's closure is its own. Pointed at the use; the remedy is to write the type arguments, `m[T](...)`, or make the parameter plain
     ErrorAssocUnsaid = 1546,    // A trait with an associated type named where no type says what it is: a virtual reference to it (`&<Iterable[i64]`, `Uni[Iterable[i64]]`), which is not built yet, or any other place but a bound or an 'is' entry, where the type meeting it says it. Pointed at the trait's instance
-    ErrorAssocEquality = 1547,  // An associated type fixed in a constraint, an equality constraint (`C: Iterable[i64, Cursor = u8]`, Rust's `Item = u8`), which is not built yet: the type meeting the trait says what it is. Pointed at the '='
+    ErrorAssocEquality = 1547,  // An associated type's equality (`Iterable[i64, Cursor = u8]`) written where it is not a constraint's trait: a type, an alias, an 'is' entry or a virtual reference, none of which takes one yet. Pointed at the equality
 
     // Iteration
     ErrorNotIterable = 1062,    // Value cannot be iterated over by 'each'
@@ -839,9 +840,12 @@ enum ErrorCode {
     ErrorMetaFieldsType = 1590,// A '#fields(T)' that cannot be answered for the type the generic was cloned for: T is no struct (a primitive, reference, enum or trait), or a field has no written permission or region for '#f.perm' or '#f.region' to describe. Pointed at the loop, inside the generic's instance
     ErrorUnioncDecl = 1650,    // A 'unionc', a C-style union, declared as something it cannot be: generic, a trait, opaque, extending or an enriched base, with 'is', 'use', 'init', 'final', field defaults or no members
     ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
+    ErrorImmIndexLends = 1654, // '&imm x[i]' calls '[]' and gives 'imm' only where the element is in the receiver's own block (a pointer field's storage): this type's '[]' may lend what the container does not own. Pointed at the index
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
     ErrorBorrowOverload = 1653, // Two candidates of an overload name differ only in taking a value or a borrow of it
-    ErrorClosureMade = 1656,   // A closure's type called to construct one ('F(...)', 'Self(...)', 'Rc[F](...)'): its value is made only where its literal is written
+    ErrorAssocName = 1655,     // A constraint's 'Name = Type' where Name is no associated type of the trait (or the trait declares none), or one named twice. Pointed at the equality, naming the trait
+    ErrorAssocOrder = 1656,    // A positional argument written after an associated type's 'Name = Type' in a trait's brackets: positionals come first. Pointed at the argument
+    ErrorClosureMade = 1670,   // A closure's type called to construct one ('F(...)', 'Self(...)', 'Rc[F](...)'): its value is made only where its literal is written
 
     // Warnings
     WarnCode = 3000,

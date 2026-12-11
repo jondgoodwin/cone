@@ -165,6 +165,12 @@ void borrowMutRef(INode **nodep, INode* type, INode *perm) {
         // A '&uni' that cannot be lent says what the written '&uni' says
         if (itypeGetTypeDcl(perm) == (INode *)uniPerm)
             errorMsgNode((INode *)node, ErrorBadPerm, "Borrowed reference cannot obtain this permission");
+        // A '&' method of a type declaring Immutable is lent 'imm' (fnCallBorrowReceiver),
+        // which only a place nothing can change lends: not a 'var', nor a place reached
+        // through 'mut'. Say so, rather than asking for a mutable borrow nothing asked for.
+        else if (itypeGetTypeDcl(perm) == (INode *)immPerm && itypeIsImmutable(type))
+            errorMsgNode((INode *)node, ErrorBadPerm, "Cannot borrow `imm` from this place: `%s` declares Immutable, so its `self: &` method is lent `imm`, and a `var` or a place held as `mut` can change, so it cannot lend that. Call it through a `let`, or give the method `self` by value",
+                &inodeGetName(itypeGetTypeDcl(type))->namestr);
         else if (lvalvar && lvalvar->tag == VarDclTag && (lvalvar->flags & FlagEachVar))
             errorMsgNode((INode *)node, ErrorBadPerm, "Cannot borrow a mutable reference to `%s`, which is not mutable: the variable of an 'each' is a new one every pass that nothing can change. To change the items in place, walk src.mutItems()",
                 &((VarDclNode *)lvalvar)->namesym->namestr);
@@ -699,6 +705,9 @@ static int borrowLocalLendsUni(INode *lval, INode *lvalperm, uint16_t scope, INo
     return 1;
 }
 
+// The receiver borrow of an '&imm x[i]' that calls '[]' (fnCallTypeCheck sets it): refused with the reason
+RefNode *borrowImmIndexRecv = NULL;
+
 // Analyze borrow node
 void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
     RefNode *node = *nodep;
@@ -922,6 +931,10 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
     if (!refused && !permMatches(refperm, lvalperm) && !borrowLocalLendsUni(lval, lvalperm, scope, refperm)) {
         if (lvalvar && lvalvar->tag == VarDclTag && (lvalvar->flags & FlagMacroBind))
             macroParmAssignRefused((INode *)node, (VarDclNode *)lvalvar);
+        else if (node == borrowImmIndexRecv)
+            errorMsgNode((INode *)node, ErrorBadPerm,
+                "`&imm x[i]` calls `[]`, which is accepted only where the collection itself is reached as `imm`, and this one is not. "
+                "Make it a `let`, take it as `&imm`, or write `&x[i]` for a read-only borrow of the element");
         else
             errorMsgNode((INode *)node, ErrorBadPerm, "Borrowed reference cannot obtain this permission");
     }
