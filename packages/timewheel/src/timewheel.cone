@@ -195,6 +195,8 @@ const noEntry = 4294967295u32;
 const noTick = 18446744073709551615u64;
 
 // Where an entry is
+// A wheel whose entry block is above this many entries gives its blocks back when it empties
+const shrinkAbove = 1024u32;
 const stFree = 0u32;
 const stWheel = 1u32;
 const stPrecise = 2u32;
@@ -226,7 +228,7 @@ fn levelFor(elapsed: u64, when: u64) u64 {
 // ---------------------------------------------------------------------------
 
 // A timer, as the one occupant of an entry it was when it was armed
-pub struct TimerId {
+pub struct TimerId is Eq {
   index: u32;
   gen: u32;
 
@@ -234,7 +236,7 @@ pub struct TimerId {
   pub fn none() TimerId { TimerId(noEntry, 0u32) }
   pub fn isNone(self) bool { gen == 0u32 }
 
-  pub fn `==`(self, o: TimerId) bool { index == o.index && gen == o.gen }
+  pub fn `==`(self: &, o: &TimerId) bool { index == o.index && gen == o.gen }
   pub fn `!=`(self, o: TimerId) bool { index != o.index || gen != o.gen }
 }
 
@@ -382,6 +384,9 @@ pub struct Wheel is Sendable {
   cascaded: u64;
   wakes: u64;
 
+  maxGen: u32;                  // the highest generation any entry has had
+  epoch: u32;                   // the generation a new entry starts at: above every one before a shrink
+
   // An empty wheel whose time starts at now
   pub fn make(now: Instant) Wheel {
     Wheel(now.nanos(), now.nanos(), 0u64,
@@ -392,7 +397,8 @@ pub struct Wheel is Sendable {
       Array[u64, 8]() <- fill 0u64,
       0u64,
       null, null, 0u32, 0u32,
-      0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+      0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+      1u32, 1u32)
   }
 
   // The latest instant expired was given, or the one it was made at
@@ -465,6 +471,7 @@ pub struct Wheel is Sendable {
     if p.state == stWheel { self.unlink(i); } else { self.heapRemove(p.pos); }
     self.release(i);
     cancelled = cancelled + 1u64;
+    self.shrinkIfEmpty();
     true
   }
 
@@ -546,7 +553,7 @@ pub struct Wheel is Sendable {
     }
     if nowTick > elapsed { elapsed = nowTick; }
     let n = usize.from(batchLen);
-    if n == 0usize { return 0usize; }
+    if n == 0usize { self.shrinkIfEmpty(); return 0usize; }
     sortExpiries(batch, spare, n);
     out.reserve(n);
     var k = 0usize;
@@ -557,6 +564,7 @@ pub struct Wheel is Sendable {
     batchLen = 0u32;
     fired = fired + u64.from(n);
     wakes = wakes + 1u64;
+    self.shrinkIfEmpty();
     n
   }
 
@@ -580,7 +588,7 @@ pub struct Wheel is Sendable {
       if high == cap { self.grow(); }
       i = high;
       high = high + 1u32;
-      mem.writeRaw(ents + usize.from(i), Entry(0i64, 0u64, 0u64, 0u64, noEntry, noEntry, 1u32, stFree, 0u32));
+      mem.writeRaw(ents + usize.from(i), Entry(0i64, 0u64, 0u64, 0u64, noEntry, noEntry, epoch, stFree, 0u32));
     }
     let p = (ents + usize.from(i)) as &mut Entry;
     p.at = at;
@@ -598,10 +606,34 @@ pub struct Wheel is Sendable {
   fn release(self: &mut, i: u32) {
     let p = (ents + usize.from(i)) as &mut Entry;
     p.gen = if p.gen == 4294967295u32 {1u32} else {p.gen + 1u32};
+    if p.gen > maxGen { maxGen = p.gen; }
     p.state = stFree;
     p.next = free;
     free = i;
     live = live - 1u32;
+  }
+
+  // A wheel that has emptied gives its blocks back (a big one: a small one
+  // is not worth the allocation again). The entries' generations go on from
+  // above every one given, so an id from before names nothing after it
+  fn shrinkIfEmpty(self: &mut) {
+    if live != 0u32 || cap <= shrinkAbove { return; }
+    libc.free(ents as *u8);
+    libc.free(heap as *u8);
+    libc.free(batch as *u8);
+    libc.free(spare as *u8);
+    ents = null;
+    heap = null;
+    batch = null;
+    spare = null;
+    cap = 0u32;
+    high = 0u32;
+    free = noEntry;
+    heapLen = 0u32;
+    heapCap = 0u32;
+    batchLen = 0u32;
+    batchCap = 0u32;
+    epoch = if maxGen == 4294967295u32 {1u32} else {maxGen + 1u32};
   }
 
   fn grow(self: &mut) {

@@ -33,7 +33,11 @@
 // page.
 //
 // THESE CALLS BLOCK THE THREAD until input arrives or ends. An actor's behaviour must not call them: it would
-// hold a worker while it waits (a read that reaches an actor program is another job, which is not built yet).
+// hold a worker while it waits. An actor reads with 'nextLine', which awaits:
+//
+//   let line = await stdinput.nextLine();   // Ok(Some(text)), Ok(None) at the end of the input, or Err
+//
+// 'nextLine' reads on a helper thread (one per call, detached), so the worker is free while the read waits.
 // They take no console lock, so a read that waits stops no printing. One buffer, in conestd, sits over the
 // read, so what follows a line waits for the next call; do not mix these with C's own 'stdin' (libc.fread) in
 // one program. Two threads that read take turns, and which line each gets is the order they came.
@@ -45,6 +49,8 @@ mod stdinput;
 
 import collections use String;
 import ioerror use IoErrorKind, osKind;
+import actors;
+import thread;
 
 // Up to n bytes of standard input into p, or an error number made negative; 'line' not 0 stops at the first
 // '\n' (conestd's stdio.cone)
@@ -100,4 +106,27 @@ pub fn readBytes(buf: &uni Array[u8]) Result[usize, IoErrorKind] {
   let got = cone_stdinChunk(buf as *u8, buf.len, 0i32);
   if got < 0i64 { return Err[usize, IoErrorKind](osKind(u32.from(0i64 - got))); }
   Ok[usize, IoErrorKind](usize.from(got))
+}
+
+// What the helper thread of 'nextLine' does: one readLine, answered into the envelope
+fn nextLineWork(rp: actors.ReplyOf[Result[Option[String], IoErrorKind]]) u32 {
+  var line = String();
+  match readLine(&mut line) {
+    case let Ok(more) {
+      if more {rp.answer(Ok[Option[String], IoErrorKind](Some[String](line)));}
+      else {rp.answer(Ok[Option[String], IoErrorKind](None));}
+    }
+    case let Err(e) {rp.answer(Err[Option[String], IoErrorKind](e));}
+  }
+  0u32
+}
+
+// The next line of standard input, as an operation an actor's behaviour awaits: Ok(Some(line)) without its line
+// end, Ok(None) at the end of the input, Err(kind) on a failure. The read is made on a helper thread, so the
+// behaviour's worker is not held while it waits.
+pub fn nextLine() actors.Awaitable[Result[Option[String], IoErrorKind]] {
+  actors.Awaitable[Result[Option[String], IoErrorKind]].make(
+    fn(rp: actors.ReplyOf[Result[Option[String], IoErrorKind]]) {
+      thread.start[actors.ReplyOf[Result[Option[String], IoErrorKind]], u32](rp, &nextLineWork).detach();
+    })
 }

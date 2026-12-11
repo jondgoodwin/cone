@@ -1,0 +1,183 @@
+// Deflater.makeWindow(format, level, windowBits) and Inflater.setUnlimited.
+//
+// Window: 1 MiB made of a random 3000-byte block repeated, so every match is 3000 bytes back: a 15-bit window
+// finds them and a 9-bit one (512) cannot. Each way round trips through the Inflater; the 9-bit zlib header says a
+// 512-byte window (CMF 0x18, a multiple of 31 with FLG), the 15-bit one 0x78; the 9-bit output is larger; and
+// makeWindow(..., 15) gives the very bytes make does. Levels 1, 4 and 9 round trip at 9 bits too (the three
+// matchers), as do a window past 15 or under 9 (brought into range).
+//
+// Limit: a raw stream built by hand, one literal then 4,200,000 fixed-code matches of 258 bytes at distance 1
+// (1,083,600,001 bytes of zeros, a little over the Inflater's 1 GiB default cap, in a 7 MB stream). The default
+// stops at the cap with TooLarge, with exactly 1 GiB delivered; after setUnlimited the whole stream comes out;
+// setLimit of a smaller number still stops there.
+
+mod window;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+import iobuf use IoBuf;
+
+fn blocky(n: usize) List[u8] {
+  var block = List[u8]();
+  var s = 12345u64;
+  var i = 0usize;
+  while i < 3000usize {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    block.push(u8.from((s >> 40u64) & 255u64));
+    i += 1usize;
+  }
+  var d = List[u8].withCapacity(n);
+  i = 0usize;
+  while i < n { d.push(block[i % 3000usize]); i += 1usize; }
+  d
+}
+
+fn deflateWith(data: &Array[u8], level: i32, wbits: u32) List[u8] {
+  var d = Deflater.makeWindow(Format.Zlib, level, wbits);
+  d.feed(data);
+  d.finish();
+  var out = List[u8]();
+  var s = Status.MoreOutput;
+  while s == Status.MoreOutput {
+    var buf = IoBuf(65536usize);
+    let pre = buf.capacity() - 65536usize;
+    buf.setLen(pre);
+    s = d.pull(&uni buf);
+    out.appendSlice(&buf.view()[pre ..< buf.len()]);
+  }
+  expect(s == Status.Done, "the deflater finishes");
+  out
+}
+
+fn deflatePlain(data: &Array[u8], level: i32) List[u8] {
+  var d = Deflater.make(Format.Zlib, level);
+  d.feed(data);
+  d.finish();
+  var out = List[u8]();
+  var s = Status.MoreOutput;
+  while s == Status.MoreOutput {
+    var buf = IoBuf(65536usize);
+    let pre = buf.capacity() - 65536usize;
+    buf.setLen(pre);
+    s = d.pull(&uni buf);
+    out.appendSlice(&buf.view()[pre ..< buf.len()]);
+  }
+  out
+}
+
+fn inflateBack(z: &Array[u8]) List[u8] {
+  var x = Inflater.make(Format.Zlib);
+  x.feed(z);
+  x.finish();
+  var out = List[u8]();
+  var s = Status.MoreOutput;
+  while s == Status.MoreOutput {
+    var buf = IoBuf(1048576usize);
+    let pre = buf.capacity() - 1048576usize;
+    buf.setLen(pre);
+    s = x.pull(&uni buf);
+    out.appendSlice(&buf.view()[pre ..< buf.len()]);
+  }
+  expect(s == Status.Done, "the inflater finishes");
+  out
+}
+
+// Pulls to the end, throwing the output away; the status that ended it
+fn pullDiscard(x: &uni Inflater) Status {
+  var s = Status.MoreOutput;
+  while s == Status.MoreOutput {
+    var buf = IoBuf(1048576usize);
+    let pre = buf.capacity() - 1048576usize;
+    buf.setLen(pre);
+    s = x.pull(&uni buf);
+  }
+  s
+}
+
+// The hand-made raw stream: one literal 0, then 'matches' matches of length 258 at distance 1, then the end of
+// the block. Fixed Huffman codes are sent most significant bit first: literal 0 is 00110000, symbol 285 (length
+// 258, no extra bits) 11000101, distance code 0 is 00000, the end of block 0000000.
+struct Bits {
+  pub out: List[u8];
+  pub acc: u32;
+  pub n: u32;
+
+  pub fn bit(self: &uni, b: u32) {
+    acc = acc | (b << n);
+    n += 1u32;
+    if n == 8u32 { out.push(u8.from(acc)); acc = 0u32; n = 0u32; }
+  }
+
+  // 'width' bits of 'v', the top one first
+  pub fn code(self: &uni, v: u32, width: u32) {
+    var k = width;
+    while k > 0u32 { k -= 1u32; self.bit((v >> k) & 1u32); }
+  }
+}
+
+fn zerosStream(matches: usize) List[u8] {
+  var b = Bits(List[u8].withCapacity(matches * 13usize / 8usize + 16usize), 0u32, 0u32);
+  b.bit(1u32);          // BFINAL
+  b.bit(1u32);          // BTYPE 01, low bit first: 1, 0
+  b.bit(0u32);
+  b.code(0x30u32, 8u32);
+  var i = 0usize;
+  while i < matches {
+    b.code(0xC5u32, 8u32);
+    b.code(0u32, 5u32);
+    i += 1usize;
+  }
+  b.code(0u32, 7u32);
+  while b.n != 0u32 { b.bit(0u32); }
+  var res = List[u8]();
+  res <-> b.out;
+  res
+}
+
+fn main() i32 {
+  let data = blocky(1048576usize);
+  let z9 = deflateWith(data.view(), 6, 9u32);
+  let z15 = deflateWith(data.view(), 6, 15u32);
+  expect(inflateBack(z9.view()) == data, "window 9 round trips");
+  expect(inflateBack(z15.view()) == data, "window 15 round trips");
+  expectUInt(u64.from(z9[0usize]), 0x18u64, "window 9: CMF says a 512-byte window");
+  expectUInt(u64.from(z15[0usize]), 0x78u64, "window 15: CMF says 32 KiB");
+  expectUInt((u64.from(z9[0usize]) * 256u64 + u64.from(z9[1usize])) % 31u64, 0u64, "window 9: the header is a multiple of 31");
+  expect(z9.len() > z15.len(), "window 9 output is larger than window 15");
+  expect(deflatePlain(data.view(), 6) == z15, "makeWindow 15 is make: the same bytes");
+  expect(deflatePlain(data.view(), 1) == deflateWith(data.view(), 1, 15u32), "level 1: makeWindow 15 is make");
+  expect(deflatePlain(data.view(), 9) == deflateWith(data.view(), 9, 15u32), "level 9: makeWindow 15 is make");
+  expect(inflateBack(deflateWith(data.view(), 1, 9u32).view()) == data, "level 1, window 9 round trips");
+  expect(inflateBack(deflateWith(data.view(), 4, 9u32).view()) == data, "level 4, window 9 round trips");
+  expect(inflateBack(deflateWith(data.view(), 9, 9u32).view()) == data, "level 9, window 9 round trips");
+  expect(inflateBack(deflateWith(data.view(), 6, 12u32).view()) == data, "window 12 round trips");
+  expect(deflateWith(data.view(), 6, 3u32) == z9, "a window under 9 is 9");
+  expect(deflateWith(data.view(), 6, 20u32) == z15, "a window over 15 is 15");
+
+  // The limit
+  let matches = 4200000usize;
+  let zeros = zerosStream(matches);
+  let total = 1u64 + 258u64 * u64.from(matches);
+  var capped = Inflater.make(Format.Raw);
+  capped.feed(zeros.view());
+  capped.finish();
+  expect(pullDiscard(&uni capped) == Status.Failed, "the default cap: the stream fails");
+  expect(capped.error().kind == ErrorKind.TooLarge, "...with TooLarge");
+  expectUInt(capped.totalOut(), 1073741824u64, "...after exactly 1 GiB");
+
+  var open = Inflater.make(Format.Raw);
+  open.setUnlimited();
+  open.feed(zeros.view());
+  open.finish();
+  expect(pullDiscard(&uni open) == Status.Done, "setUnlimited: the stream is inflated to its end");
+  expectUInt(open.totalOut(), total, "...all of it");
+
+  var small = Inflater.make(Format.Raw);
+  small.setLimit(1000000u64);
+  small.feed(zeros.view());
+  small.finish();
+  expect(pullDiscard(&uni small) == Status.Failed, "setLimit(1000000): fails");
+  expect(small.totalOut() <= 1000000u64 && small.totalOut() > 900000u64, "...at about that, never past it");
+  done()
+}
