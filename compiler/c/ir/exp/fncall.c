@@ -106,7 +106,11 @@ INode *cloneFnCallNode(CloneState *cstate, FnCallNode *node) {
         if (generic && generic != ((NameUseNode*)newnode->objfn)->dclnode
             && ((generic->tag == StructTag && ((StructNode*)generic)->genericinfo && !cstate->modinst)
                 || (generic->tag == ModuleTag && ((ModuleNode*)generic)->genericinfo))
-            && fnCallHasTypeArgs(newnode))
+            // A number parameter's brackets, 'Buf[N]', hold no type: they are
+            // its arguments all the same
+            && (fnCallHasTypeArgs(newnode)
+                || (generic->tag == StructTag && (newnode->flags & FlagIndex) && !(newnode->flags & FlagCtorParen)
+                    && genericHasValueParm(((StructNode*)generic)->genericinfo))))
             ((NameUseNode*)newnode->objfn)->dclnode = generic;
     }
     return (INode *)newnode;
@@ -560,6 +564,24 @@ void fnCallNameRes(NameResState *pstate, FnCallNode **nodep) {
     if (node->args) {
         for (nodesFor(node->args, cnt, argsp))
             inodeNameRes(pstate, argsp);
+    }
+    // A generic type's argument is a number or a value parameter alone,
+    // 'Ring[T, N]': 'Ring[T, N + 1]' is refused, as 'Array[T, N + 1]' is
+    if (node->args && (node->flags & FlagIndex) && !(node->flags & FlagCtorParen) && node->methfld == NULL
+        && isNameUseNode(node->objfn)) {
+        INode *typedcl = nameUseGetDcl((NameUseNode*)node->objfn);
+        if (typedcl && typedcl->tag == StructTag && typedcl != (INode*)arrayTypeDcl
+            && typedcl != (INode*)vectorTypeDcl && ((StructNode*)typedcl)->genericinfo) {
+            for (nodesFor(node->args, cnt, argsp)) {
+                if (((*argsp)->tag == FnCallTag && ((*argsp)->flags & FlagIndex))
+                    || isNameUseNode(*argsp) || !genericMentionsValueParm(*argsp))
+                    continue;
+                errorMsgNode(*argsp, ErrorGenValueArith,
+                    "A type's number argument is a number or a value parameter alone, 'Ring[T, N]'. Arithmetic over a value parameter in a type, like this one, is not supported.");
+                node->vtype = errorType;
+                return;
+            }
+        }
     }
     // In a macro's body, '+=' or '<-' on a plain parameter is refused here
     if (node->flags & FlagOpAssgn)
@@ -1116,9 +1138,12 @@ void fnCallFinalizeArgs(TypeCheckState *pstate, FnCallNode *node) {
                     errorMsgNode(*argsp, ErrorPrivateMatch, "Expression's type does not match declared parameter.%s", privwhy);
                 else if (structDefaultRefWhy(privwhy, sizeof(privwhy), argtype, parmtype))
                     errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter.%s", privwhy);
-                else
-                    errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter%s",
-                        iexpImmBorrowHint(*argsp, ((IExpNode*)*parmp)->vtype));
+                else {
+                    char types[460];
+                    errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter%s%s",
+                        iexpImmBorrowHint(*argsp, ((IExpNode*)*parmp)->vtype),
+                        iexpSizeTypes(types, sizeof(types), *argsp, ((IExpNode*)*parmp)->vtype));
+                }
             }
         }
         parmp++;
@@ -4880,7 +4905,7 @@ static void fnCallReadThroughRefs(FnCallNode *node) {
 // generic, or when none could. 'firstparm' is how many parameters the call's
 // receiver fills, 1 for a method called on one. A single declaration is the
 // easiest agreement.
-static INode *fnCallArgAgreed(INode *set, uint32_t firstparm, uint32_t argi, uint32_t nargs) {
+INode *fnCallArgAgreed(INode *set, uint32_t firstparm, uint32_t argi, uint32_t nargs) {
     INode **candp;
     uint32_t ncand;
     if (set->tag != FnDclTag && set->tag != FnOverloadDclTag)

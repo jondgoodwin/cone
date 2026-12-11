@@ -860,20 +860,19 @@ static StructNode *structNameResTrait(INode *typeexp) {
 // own members in place before they are read. Returns 0 when the type is
 // already being resolved, which means the two depend on each other.
 //
-// Demand is confined to type declarations reached from type declarations, so
-// what is hooked at the jump is known: module names, and the demanding type's
-// generic parameters. A type declared in another module resolves in that
-// module's own scope, with its namespace hooked in place of the current one
-// (modHook), so nothing of the demanding module is in reach -- and that
-// namespace already holds everything the module folded in, because every
-// module's folds run before any module's own resolution does.
+// A type demanded from inside a type, or from another module, resolves in its
+// own module's scope: that namespace is hooked in place of whatever is hooked
+// (modHook), so neither the demanding type's names nor its generic parameters,
+// nor anything of another module, is in reach. The namespace already holds
+// everything the module folded in, because every module's folds run before any
+// module's own resolution does.
 int structNameResDemand(NameResState *pstate, StructNode *type) {
     if (type->flags & NameResolved)
         return 1;
     if (type->flags & NameResolving)
         return 0;
     ModuleNode *mod = dclInfoGetModule((INode*)type);
-    if (mod == NULL || mod == pstate->mod) {
+    if (mod == NULL || (mod == pstate->mod && pstate->typenode == NULL)) {
         structNameRes(pstate, type);
         return 1;
     }
@@ -884,7 +883,11 @@ int structNameResDemand(NameResState *pstate, StructNode *type) {
     ModuleNode *svmod = pstate->mod;
     pstate->mod = mod;
     modHook(NULL, mod);
+    // A generic module's parameters are names of its scope too (modNameRes)
+    int hookedparms = modHookTemplateParms(mod, 1);
     structNameRes(pstate, type);
+    if (hookedparms)
+        nametblHookPop();
     modHook(mod, NULL);
     pstate->mod = svmod;
     return 1;
@@ -1705,6 +1708,7 @@ static StructNode *structEnumCopyVariant(StructNode *node, StructNode *base, Str
         for (nodesFor(node->genericinfo->parms, cnt, nodesp)) {
             GenVarDclNode *parm = newGVarDclNode(((GenVarDclNode*)*nodesp)->namesym);
             inodeLexCopy((INode*)parm, *nodesp);
+            parm->valtype = ((GenVarDclNode*)*nodesp)->valtype;
             nodesAdd(&copy->genericinfo->parms, (INode*)parm);
             NameUseNode *parmuse = newNameUseFromLex(parm->namesym, (INode*)variant);
             parmuse->dclnode = (INode*)parm;
@@ -2873,7 +2877,18 @@ void structNameRes(NameResState *pstate, StructNode *node) {
         genericParmsNameRes(pstate, node->genericinfo->parms);
         // The type's requirements on its arguments
         genericConstraintsNameRes(pstate, node->genericinfo->parms, &node->genericinfo->where);
-        genericRefuseValueParms(node->genericinfo->parms, node->namesym);
+        // A variant's parameters stand for its enum's: a number one is a number here too
+        if (enclosing && enclosing->genericinfo) {
+            INode **parmp, **encp;
+            uint32_t parmcnt, enccnt;
+            for (nodesFor(node->genericinfo->parms, parmcnt, parmp)) {
+                GenVarDclNode *parm = (GenVarDclNode*)*parmp;
+                for (nodesFor(enclosing->genericinfo->parms, enccnt, encp)) {
+                    if (((GenVarDclNode*)*encp)->namesym == parm->namesym)
+                        parm->valtype = ((GenVarDclNode*)*encp)->valtype;
+                }
+            }
+        }
     }
 
     // 'Self' first: a field's type may name it, and a type resolved by demand

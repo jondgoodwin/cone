@@ -144,9 +144,9 @@ fn firstMatch(names: &List[String], wants: &List[String]) usize {
 }
 
 // The recording devices' ids and names, in SDL's order, with the audio already started
-fn captureDevices(ids: &mut List[u32], names: &mut List[String]) {
+fn captureDevices(ids: &uni List[u32], names: &uni List[String]) {
   var count = 0i32;
-  let arr = sdl.GetAudioRecordingDevices(&mut count);
+  let arr = sdl.GetAudioRecordingDevices(&uni count);
   if arr as usize != 0usize {
     var k = 0i32;
     while k < count {
@@ -166,7 +166,7 @@ pub fn captureNames(driver: &Driver) Result[List[String], AudioError] {
   driver.acquire()?;
   var ids = List[u32]();
   var names = List[String]();
-  captureDevices(&mut ids, &mut names);
+  captureDevices(&uni ids, &uni names);
   driver.release();
   Ok[List[String], AudioError](names)
 }
@@ -194,7 +194,7 @@ pub struct Microphone {
     // each time it starts, so an id listed under one run is invalid under the next.
     var ids = List[u32]();
     var names = List[String]();
-    captureDevices(&mut ids, &mut names);
+    captureDevices(&uni ids, &uni names);
     let k = firstMatch(&names, wants);
     if k < names.len() {
       let named = Microphone.begin(driver, ids[k], Some(names[k].clone()), rate);
@@ -231,15 +231,15 @@ pub struct Microphone {
 
   // Take up to one chunk of the waiting samples into the scratch buffer (at most 'max'); answers how many.
   // Allocates and zero-fills nothing: the scratch was sized when the microphone opened.
-  fn take(self: &mut, max: usize) usize {
+  fn take(self: &uni, max: usize) usize {
     var n = self.available();
     if n > max { n = max; }
     if n > MIC_CHUNK { n = MIC_CHUNK; }
     if n == 0usize { return 0usize; }
     var got = 0i32;
     {
-      let m = scratch.viewMut();
-      got = sdl.GetAudioStreamData(stream, (&mut m[0usize] as *u8), i32.from(n * 4usize));
+      let m = scratch.viewUni();
+      got = sdl.GetAudioStreamData(stream, (&uni m[0usize] as *u8), i32.from(n * 4usize));
     }
     if got <= 0i32 { return 0usize; }
     let g = usize.from(got) / 4usize;
@@ -255,7 +255,7 @@ pub struct Microphone {
   }
 
   // Append up to 'max' of the waiting samples to 'out'; answers how many were appended
-  pub fn read(self: &mut, out: &mut List[f32], max: usize) usize {
+  pub fn read(self: &uni, out: &uni List[f32], max: usize) usize {
     var total = 0usize;
     var more = true;
     while more && total < max {
@@ -271,12 +271,12 @@ pub struct Microphone {
 
   // Take up to 'n' of the waiting samples into the start of 'out' (no allocation, no zero fill): how many.
   // For a thread that moves samples into fixed blocks (MicSource)
-  pub fn readInto(self: &mut, out: &mut Array[f32], n: usize) usize {
+  pub fn readInto(self: &uni, out: &uni Array[f32], n: usize) usize {
     var want = self.available();
     if want > n { want = n; }
     if want > out.len { want = out.len; }
     if want == 0usize { return 0usize; }
-    let got = sdl.GetAudioStreamData(stream, (&mut out[0usize] as *u8), i32.from(want * 4usize));
+    let got = sdl.GetAudioStreamData(stream, (&uni out[0usize] as *u8), i32.from(want * 4usize));
     var g = 0usize;
     if got > 0i32 { g = usize.from(got) / 4usize; }
     taken = taken + g;
@@ -287,7 +287,7 @@ pub struct Microphone {
   pub fn samplesTaken(self: &) usize { taken }
 
   // Read everything waiting into the detector; the utterances that ended go to 'out'. Answers samples read.
-  pub fn pump(self: &mut, vad: &mut Vad, out: &mut List[Utterance]) usize {
+  pub fn pump(self: &uni, vad: &uni Vad, out: &uni List[Utterance]) usize {
     // chunk by chunk through the scratch buffer: the detector gives the same utterances however the
     // samples arrive (tests/vadpush), and no list is made per call
     var total = 0usize;
@@ -303,7 +303,7 @@ pub struct Microphone {
     total
   }
 
-  pub fn close(self: &mut) {
+  pub fn close(self: &uni) {
     sdl.DestroyAudioStream(stream);
     sdl.QuitSubSystem(sdl.INIT_AUDIO);
   }
@@ -334,7 +334,7 @@ pub struct Speaker {
   // Append samples to the queue; false if SDL refused them. A `queue` that finds the stream empty after sound
   // was queued before is a gap in the sound: counted in `underruns` when no `flush` or `cutOff` came between
   // (the speech ran dry mid-sentence), else in `boundaryGaps` (the silence after a sentence, expected).
-  pub fn queue(self: &mut, x: &Array[f32]) bool {
+  pub fn queue(self: &uni, x: &Array[f32]) bool {
     if x.len == 0usize { return true; }
     // "empty" is under a millisecond waiting: SDL's converter holds a few samples back until a flush
     if queued > 0usize && self.waiting() * 1000usize / usize.from(rate) == 0usize {
@@ -348,7 +348,7 @@ pub struct Speaker {
 
   // What was queued is all there is for now (the end of a sentence): SDL's converter, when the stream and the
   // device differ in rate, holds a few samples back until told, so call this after the last `queue` of a sentence
-  pub fn flush(self: &mut) { sdl.FlushAudioStream(stream); flushed = true; }
+  pub fn flush(self: &uni) { sdl.FlushAudioStream(stream); flushed = true; }
 
   // Times `queue` found the stream empty in the middle of speech (no `flush` or `cutOff` since the last queue):
   // the producer was too slow. Counted only when `queue` is called; a stream that runs dry and is not queued to
@@ -370,17 +370,17 @@ pub struct Speaker {
 
   // Everything waiting is thrown away; the device keeps what it already took, which is its buffer
   // (`Driver.system(frames)` sets how big that is)
-  pub fn cutOff(self: &mut) { sdl.ClearAudioStream(stream); flushed = true; }
+  pub fn cutOff(self: &uni) { sdl.ClearAudioStream(stream); flushed = true; }
 
   // Samples handed to `queue` so far
   pub fn samplesQueued(self: &) usize { queued }
 
-  pub fn pause(self: &mut) { sdl.PauseAudioStreamDevice(stream); }
-  pub fn resume(self: &mut) { sdl.ResumeAudioStreamDevice(stream); }
+  pub fn pause(self: &uni) { sdl.PauseAudioStreamDevice(stream); }
+  pub fn resume(self: &uni) { sdl.ResumeAudioStreamDevice(stream); }
 
   // Wait (polling every 2 ms) until nothing is waiting in the stream or 'timeoutMs' passes; true if it emptied.
   // What the device already took may still be playing.
-  pub fn drain(self: &mut, timeoutMs: u32) bool {
+  pub fn drain(self: &uni, timeoutMs: u32) bool {
     var waited = 0u32;
     while self.waiting() > 0usize {
       if waited >= timeoutMs { return false; }
@@ -390,7 +390,7 @@ pub struct Speaker {
     true
   }
 
-  pub fn close(self: &mut) {
+  pub fn close(self: &uni) {
     sdl.DestroyAudioStream(stream);
     sdl.QuitSubSystem(sdl.INIT_AUDIO);
   }
