@@ -14,3 +14,11 @@ is the entry point for both kinds, and maps each compiler phase to its note).
   `shared/`) and the rules for adding to it; `compiler/performance.md` holds the baseline for
   `tools/flowbench/` ("Measuring it").
 - `diagnostics/`: measuring, error codes, and the test-suite authoring guide (`test-suite.md`).
+
+## Sanitizer build
+
+`cmake -DCONE_SANITIZE=address ...` builds `conec` with `-fsanitize=address -fno-omit-frame-pointer`. It works on Linux with clang only; any other combination fails at configure time. Without the option nothing changes. Use it to memory-check parser changes:
+
+	CC=clang CXX=clang++ cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCONE_SANITIZE=address
+	cmake --build build/asan
+	ASAN_OPTIONS=detect_leaks=0 python test/run.py meta lexical

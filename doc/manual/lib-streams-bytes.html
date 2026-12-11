@@ -1,0 +1,234 @@
+<html>
+  <head>
+	  <title>Building and Reading Bytes - Cone Reference</title>
+		<meta content="text/html; charset=UTF-8" http-equiv="content-type">
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+	  <link rel="stylesheet" type="text/css" href="standard.css" />
+	</head>
+  <body>
+		<div id="header">
+			<a href="/"><div id="title">Cone</div></a>
+			<div id="sub">Building and Reading Bytes</div>
+		</div>
+
+    <div class="text">
+
+	<p>A file header, a datagram, an HTTP/2 frame: a record is a run of numbers of fixed width, in a fixed order,
+		with counts and lengths that are known only after what they count has been written. The
+		<span class="pre">streams</span> package has a tool for each side. A <span class="pre">Writer</span> builds the
+		bytes in buffers from the pool, and a <span class="pre">ByteCursor</span> reads them back from a slice. Neither does
+		I/O, takes a lock or waits, so both are for use inside one stage or actor. (The other uses of
+		<span class="pre">Writer</span>, to fill a buffer's spare room for a <span class="pre">Transform</span>, are in
+		<a href="conc-streams.html#reader">Streaming</a>.) The code on this page is
+		<span class="pre">packages/streams/examples/bytes.cone</span>: <span class="pre">congo run --example bytes</span>
+		in the package's folder compiles it and prints the output shown here.</p>
+
+	<h2 id="build">Building a record</h2>
+	<p><span class="pre">Writer.make(size)</span> starts a writer on a buffer with room for at least
+		<span class="pre">size</span> bytes (the pool's buffers come in fixed sizes, so you may get more). The puts put
+		everything they are given. <span class="pre">putBE[T](v)</span> and <span class="pre">putLE[T](v)</span> write a
+		number of a fixed width (<span class="pre">u8</span> to <span class="pre">u64</span>,
+		<span class="pre">i8</span> to <span class="pre">i64</span>, <span class="pre">f32</span>, <span class="pre">f64</span>),
+		most or least significant byte first: the order is in the name, and there is no default.
+		<span class="pre">putByte</span>, <span class="pre">put(bytes)</span> (a slice, all of it),
+		<span class="pre">repeat(b, n)</span> and <span class="pre">pad(align)</span> (zeros up to a multiple of
+		<span class="pre">align</span> of <span class="pre">total()</span>) do the rest, and
+		<span class="pre">putUintBE(v, n)</span> and <span class="pre">putUintLE(v, n)</span> write the low
+		<span class="pre">n</span> bytes (1 to 8) of a <span class="pre">u64</span>, for an odd width such as HTTP/2's 24-bit length
+		(a panic, at the caller's line, if <span class="pre">v</span> needs more than <span class="pre">n</span>).
+		When the buffer in use is full, a put goes on in a fresh one, and the full one joins the buffers the writer holds;
+		a number that does not fit the room left starts the new buffer whole, so a number is never split between two.
+		<span class="pre">finish()</span> then gives every byte, in order, as a <span class="pre">Chain</span>.</p>
+	<p>A count or a length comes before what it counts, so the writer reserves its room and fills it later.
+		<span class="pre">slot[T]()</span> reserves the bytes of a <span class="pre">T</span> (never split) and gives a
+		<span class="pre">Slot[T]</span>; <span class="pre">fillBE(slot, v)</span> or <span class="pre">fillLE(slot, v)</span>
+		writes it. (<span class="pre">slotUint(n)</span> with <span class="pre">fillUintBE</span> and
+		<span class="pre">fillUintLE</span> do the same for an odd width.) For a length the work is done for you:
+		<span class="pre">lengthPrefixedBE[T](f)</span> (or <span class="pre">LE</span>) reserves a slot, calls
+		<span class="pre">f(w)</span> to write the body, and fills the slot with the number of bytes
+		<span class="pre">f</span> wrote, a panic if that does not fit a <span class="pre">T</span>.</p>
+<pre>
+fn build() List[u8] {
+  var w = Writer.make(256usize);
+  w.putBE[u32](0x434F4E45u32);              // a magic number, most significant byte first
+  let count = w.slot[u16]();                // room for a count we do not know yet
+  var n = 0u16;
+  while n &lt; 3u16 {
+    w.putByte(u8.from(n) + 1u8);            // an id
+    w.putLE[u16]((n + 1u16) * 1000u16);     // a score, least significant byte first
+    n = n + 1u16;
+  }
+  w.fillLE(count, n);                       // back-patch the count
+  w.lengthPrefixedBE[u32](&amp;body);           // a body behind its own length
+  flat(&amp;w.finish())
+}
+
+fn body(w: &amp;mut Writer) {
+  w.put("hello");
+  w.putByte('!');
+}
+</pre>
+	<p>(<span class="pre">flat</span> copies a <span class="pre">Chain</span> into a list, with
+		<span class="pre">Chain.copyOut</span>; a program sending the bytes would hand on the chain's buffers, or
+		<span class="pre">take()</span> them, instead.) The bytes it makes, in hex, are:</p>
+<pre>
+43 4f 4e 45 03 00 01 e8 03 02 d0 07 03 b8 0b 00 00 00 06 68 65 6c 6c 6f 21
+</pre>
+	<p>The magic, the count <span class="pre">03 00</span> back-patched into the slot (least significant byte first), three
+		items, the length <span class="pre">00 00 00 06</span> and the six bytes of the body. A slot left unfilled at
+		<span class="pre">finish</span>, filled twice, or filled through another writer is a panic: the bytes are never a guess.
+		(A <span class="pre">Slot[u16]</span> takes a <span class="pre">u16</span>; another type is refused when the
+		program is compiled.)
+		While a slot is unfilled, <span class="pre">take</span> and <span class="pre">popFull</span> give no buffer from its
+		buffer on, so the bytes stay where the fill can reach them and nothing is copied.</p>
+
+	<h2 id="read">Reading it back</h2>
+	<p><span class="pre">ByteCursor.over(bytes)</span> is a cursor over a message already in memory, a slice. It reads
+		forward only. <span class="pre">getBE[T]()</span> and <span class="pre">getLE[T]()</span> read a number of the
+		same fixed widths the puts write; <span class="pre">getUintBE(n)</span> and <span class="pre">getUintLE(n)</span> read
+		<span class="pre">n</span> bytes (1 to 8) as a <span class="pre">u64</span>; <span class="pre">getByte()</span>;
+		<span class="pre">getBytes(n)</span>, the next <span class="pre">n</span> bytes as a slice of the message, not a
+		copy; and <span class="pre">skip(n)</span>, which answers whether it could. <span class="pre">pos()</span>,
+		<span class="pre">remaining()</span> and <span class="pre">isEmpty()</span> say where it is. Every read answers an
+		<span class="pre">Option</span>, so with <span class="pre">?</span> a parser reads straight through, and
+		a short message is a <span class="pre">None</span> to answer, never a number made of whatever came next.</p>
+<pre>
+struct Record {
+  magic: u32;
+  count: u16;
+  body: &amp;Array[u8];
+}
+
+fn parse(c: &amp;mut ByteCursor) Option[Record] {
+  let magic = c.getBE[u32]()?;
+  let count = c.getLE[u16]()?;
+  var i = 0u16;
+  while i &lt; count {
+    let id = c.getByte()?;
+    let score = c.getLE[u16]()?;
+    print &lt;- "  item ", u64.from(id), " score ", u64.from(score), "\n";
+    i = i + 1u16;
+  }
+  let len = c.getBE[u32]()?;
+  let body = c.getBytes(usize.from(len))?;
+  Some[Record](Record(magic, count, body))
+}
+</pre>
+	<p>On the record built above it prints:</p>
+<pre>
+  item 1 score 1000
+  item 2 score 2000
+  item 3 score 3000
+  magic 1129270853, count 3, body hello!, left 0
+</pre>
+	<p>A read that fails leaves the cursor <b>where it was</b>: it does not move, and nothing about it is recorded, so
+		the same cursor can try something else (a shorter read, or <span class="pre">skip</span>). Nothing sticks:
+		whether a failure ends the parse is for your code to decide, and with <span class="pre">?</span> it does. Cut the
+		same record to its first nine bytes and <span class="pre">parse</span> reads one item, fails on the second
+		(<span class="pre">None</span>) and leaves the cursor at 9. On three bytes:</p>
+<pre>
+getBE[u32] on 3 bytes: None, pos 0
+then getByte: 1, pos 1
+skip(5): false, remaining 2
+</pre>
+	<p>A message in a <span class="pre">Reader</span> is read in place: <span class="pre">peek(n)</span> lends it as a
+		slice, a cursor reads it, and <span class="pre">consume(n)</span> uses it up once the cursor is dead. The checker
+		refuses <span class="pre">consume</span> while the cursor, or a slice it handed out, is still used, so bytes
+		a cursor reads cannot go back to the pool under it.</p>
+
+	<h2 id="undo">Undoing a partial record</h2>
+	<p>A record that cannot be finished (an item turns out not to fit, a check fails half way) is cut back with a mark.
+		<span class="pre">mark()</span> notes where the output has reached; <span class="pre">truncateTo(m)</span> drops
+		everything written since, slots and marks made after it included; the mark stays live, so it can be cut back to again.
+		<span class="pre">release(m)</span> ends it. A mark holds its buffers as an unfilled slot does:
+		<span class="pre">take</span> and <span class="pre">popFull</span> give none from its buffer on, so a cut never
+		reaches bytes already handed on (and <span class="pre">take</span> with a live mark is a panic). A mark of
+		another writer, or one already released, is a panic too.</p>
+<pre>
+var w = Writer.make(256usize);
+w.putByte(1u8);
+let m = w.mark();
+w.putBE[u32](0xDEADBEEFu32);
+w.put("half a record");
+print &lt;- "before truncate, total ", u64.from(w.total()), "\n";
+w.truncateTo(m);
+print &lt;- "after truncate, total ", u64.from(w.total()), "\n";
+w.putByte(2u8);
+w.release(m);
+hex(flat(&amp;w.finish()).view());
+</pre>
+<pre>
+before truncate, total 18
+after truncate, total 1
+01 02
+</pre>
+
+	<h2 id="fallible">When the pool can run out</h2>
+	<p><span class="pre">Writer.make</span> panics, at the caller's line, when the buffer pool has no buffer to give.
+		That is right for a program building its own output. It is wrong for a server building a response
+		while a flood of requests may have used the pool up: what a peer's bytes cause should not be able to bring the
+		server down. <span class="pre">Writer.tryMake(size)</span> answers an <span class="pre">Option</span>
+		(<span class="pre">None</span> if even the first buffer is refused) and gives a writer that never panics for a
+		refusal. At the first refusal, which can only come where a put rolls over to a fresh buffer, the writer is
+		<b>starved</b>: <span class="pre">starved()</span> says so, and every later put, slot, fill and
+		<span class="pre">lengthPrefixed</span> is dropped (a slot made after the refusal is a dummy; filling it, or leaving
+		it open, is no panic). What it holds may end in the middle of a put or a frame, so a starved writer gives no buffer
+		from <span class="pre">take</span> or <span class="pre">popFull</span> either: send only what you popped before it
+		starved. <span class="pre">tryFinish()</span> is <span class="pre">finish</span> for it: <span class="pre">Some(chain)</span>,
+		or <span class="pre">None</span> when starved, with every byte held back in the pool (<span class="pre">finish</span>
+		on a starved writer is a panic). A put that fits costs what it always did, as the check is made only where a buffer
+		is asked for. <span class="pre">Writer.tryEmpty(size)</span> is the same with no first buffer, asked for at the first
+		put, for a writer made where nothing can fail, as a struct's field (http2's <span class="pre">FrameWriter</span> is
+		one).</p>
+<pre>
+setLimits(8388608usize, 0usize);              // the pool is bounded to 8 MiB
+var w = match Writer.tryMake(4096usize) {
+  case var Some(x) {x}
+  else {return;}
+};
+w.repeat(1u8, 100000usize);
+print &lt;- "after 100000 bytes, starved: ", if w.starved() {"yes"} else {"no"}, "\n";
+w.repeat(2u8, 40000000usize);                // no panic: the put is dropped
+w.putBE[u32](9u32);                          // dropped too
+print &lt;- "after 40000000 more, starved: ", if w.starved() {"yes"} else {"no"}, "\n";
+match w.tryFinish() {
+  case let Some(c) {print &lt;- "tryFinish: Some, ", u64.from(c.len()), " bytes\n";}
+  case is None[Chain] {print &lt;- "tryFinish: None\n";}
+}
+</pre>
+<pre>
+after 100000 bytes, starved: no
+after 40000000 more, starved: yes
+tryFinish: None
+</pre>
+	<p>Use it for a buffer a peer can make you build, and <span class="pre">make</span> for the rest.
+		<span class="pre">putBuf(buf)</span> moves a filled <span class="pre">IoBuf</span> in whole, with no copy.</p>
+
+	<h2 id="decisions">What it does not do, and why</h2>
+	<ul>
+	<li><b>Forward only.</b> A <span class="pre">ByteCursor</span> has no way back, and no seek. A parser that needs to
+		look again takes the slice it was given and starts a new cursor. A <span class="pre">Writer</span> only appends;
+		the ways to change what is already written are the slot, filled once, and <span class="pre">truncateTo</span>.</li>
+	<li><b>No reading back of what was written.</b> A <span class="pre">Writer</span> has no <span class="pre">get</span>.
+		By design: keep the value, or read the finished bytes with a cursor.</li>
+	<li><b>No <span class="pre">usize</span> or <span class="pre">isize</span> in the endian puts and gets.</b>
+		Their width is the machine's, so a format written with them is not portable; spell the width
+		(<span class="pre">u32</span> or <span class="pre">u64</span>, with <span class="pre">T.from</span> or
+		<span class="pre">tryFrom</span>). The call is refused at compile time.</li>
+	<li><b>Machines are little-endian</b>; the order is chosen by the name, <span class="pre">LE</span> or
+		<span class="pre">BE</span>, and never by the machine.</li>
+	</ul>
+	<p>The worked examples are the tests in <span class="pre">packages/streams/tests</span> and the packages built on these
+		tools: <span class="pre">netmsg</span>'s <span class="pre">wire.cone</span> (the packets of
+		<a href="lib-netmsg.html">Game Networking</a>), <span class="pre">gguf</span>'s <span class="pre">write.cone</span> and
+		<span class="pre">http2</span>'s <span class="pre">frames.cone</span>.</p>
+
+	<h2>Comes back in</h2>
+	<ul>
+		<li><a href="library.html">The Standard Library</a> &mdash; the catalogue of packages.</li>
+		<li><a href="conc-streams.html">Streaming</a> &mdash; Readers, Writers and stages.</li>
+		<li><a href="lib-netmsg.html">Game Networking</a> &mdash; a user of these tools.</li>
+	</ul>
+    </div>
+  </body>
+</html>

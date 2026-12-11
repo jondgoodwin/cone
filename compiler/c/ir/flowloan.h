@@ -362,6 +362,10 @@ uint32_t loanMakeOwned(INode *site, uint32_t n, uint32_t base);
 // rule: name the signature where a holder's use is refused
 void loanTiedBy(uint32_t loan, FnDclNode *fn);
 
+// A call 'fn' could store this loan's borrow only through the capture 'cap' of
+// the closure 'clo': a refusal of it gets a note at the literal
+void loanStoreBy(uint32_t loan, ClosureInfo *clo, ClosureCap *cap, Name *fn);
+
 // The same for each loan in 'set' that the borrow expression 'site' made
 void loanTiedAt(PathSet *set, INode *site, FnDclNode *fn);
 

@@ -1356,6 +1356,94 @@ void parseMetaAssign(ParseState *parse) {
     parseEndOfStatement();
 }
 
+// Is this '#embed' path one that stays at or below the declaring file's folder: not absolute (a leading
+// slash or a drive) and with no '..' component? The package's own files are then the only ones reachable
+static int embedPathStays(const char *p, size_t len) {
+    if (len == 0 || p[0] == '/' || p[0] == '\\' || (len >= 2 && p[1] == ':'))
+        return 0;
+    size_t i = 0;
+    while (i < len) {
+        size_t j = i;
+        while (j < len && p[j] != '/' && p[j] != '\\')
+            j++;
+        if (j - i == 2 && p[i] == '.' && p[i + 1] == '.')
+            return 0;
+        i = j + 1;
+    }
+    return 1;
+}
+
+// After a refused '#embed', read on past its ')' so that the statement is not reported a second time
+static INode *embedRefused(void) {
+    while (!lexIsToken(RParenToken) && !lexIsToken(SemiToken) && !lexIsToken(EofToken))
+        lexNextToken();
+    if (lexIsToken(RParenToken))
+        lexNextToken();
+    return NULL;
+}
+
+// '#embed("path")', the lexer on the word: a string literal holding the file's bytes, read now. The path
+// is a string literal, relative to the declaring file's folder, and may not be absolute or climb out
+// with '..'. Used as '&str' the bytes must be UTF-8 (slitTypeCheck); '&#embed("path")' is the file as an
+// '&Array[u8]' with no check, as '&"text"' is a literal's bytes. Congo finds the file by reading
+// the '#embed("...")' in each source it lists (tools/congo/congo.py, embedded_files)
+INode *parseMetaEmbed(ParseState *parse) {
+    (void)parse;
+    lexNextToken();
+    if (!lexIsToken(LParenToken)) {
+        errorMsgLex(ErrorEmbed, "'#embed' takes the file's path in parentheses: '#embed(\"path\")'.");
+        return NULL;
+    }
+    lexNextToken();
+    if (!lexIsToken(StringLitToken)) {
+        errorMsgLex(ErrorEmbed, "'#embed' takes a string literal naming the file, as '#embed(\"path\")': the file is read at compile time, so the path cannot be a variable.");
+        return embedRefused();
+    }
+    const char *rel = lex->val.strlit;
+    size_t rellen = lex->strlen;
+    if (memchr(rel, 0, rellen) != NULL || !embedPathStays(rel, rellen)) {
+        errorMsgLex(ErrorEmbed, "'#embed(\"%s\")' names a file that is not below the declaring file's folder: the path is relative, with no '..' and no drive. Put the file inside the package, beside or below the source.", rel);
+        return embedRefused();
+    }
+    // The declaring file's folder, then the path
+    const char *from = lex->path ? lex->path : "";
+    size_t dirlen = strlen(from);
+    while (dirlen > 0 && from[dirlen - 1] != '/' && from[dirlen - 1] != '\\')
+        dirlen--;
+    char *full = memAllocStr(NULL, dirlen + rellen);
+    memcpy(full, from, dirlen);
+    memcpy(full + dirlen, rel, rellen);
+    full[dirlen + rellen] = '\0';
+    FILE *f = fopen(full, "rb");
+    char *data = NULL;
+    size_t size = 0;
+    int ok = f != NULL;
+    if (ok) {
+        ok = fseek(f, 0, SEEK_END) == 0;
+        long end = ok ? ftell(f) : -1;
+        ok = ok && end >= 0 && (unsigned long)end < 0xFFFFFFF0UL && fseek(f, 0, SEEK_SET) == 0;
+        if (ok) {
+            size = (size_t)end;
+            data = memAllocStr(NULL, size);
+            ok = fread(data, 1, size, f) == size && !ferror(f);
+            data[size] = '\0';
+        }
+        fclose(f);
+    }
+    if (!ok) {
+        errorMsgLex(ErrorEmbed, "'#embed(\"%s\")': cannot read the file '%s'. The path is relative to the file that says '#embed'.", rel, full);
+        return embedRefused();
+    }
+    SLitNode *lit = newSLitNode(data, (uint32_t)size);
+    lit->embedded = 1;
+    lexNextToken();
+    if (lexIsToken(RParenToken))
+        lexNextToken();
+    else
+        errorMsgLex(ErrorEmbed, "'#embed(\"path\")' is closed by a ')' after the path.");
+    return (INode*)lit;
+}
+
 // '#size(T)' or '#align(T)', the lexer on the word: the byte size or alignment of a type, a usize that
 // the code generator reads from the layout it generated. T may be a type parameter, cloned for its
 // argument, or any type. Asked while T's layout is in flight, it is refused (sizeofLayoutRefused)
