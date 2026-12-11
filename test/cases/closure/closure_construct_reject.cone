@@ -1,0 +1,44 @@
+// A closure's value is made only where its literal is written. Its type, reached through a type
+// parameter or 'Self', is not called to construct one: the capture slots of a closure built that
+// way would take borrows no literal lists, and a call handed it is trusted not to store into them.
+// When 'poke' was accepted, 'm' held a borrow of an element of 'pads' after the list was replaced.
+// ('F(x)' in a generic body is reported at what gave 'F' its type, as other construction errors
+// there are.)
+
+mod closure_construct_reject;
+
+import collections use *;
+
+fn poke[F: fn(t: &str) f32](m: &mut F, x: &f32) {
+  *m = F(x);
+}
+
+fn boxed[F: fn(t: &str) f32](x: &f32) {
+  let b = Uni[F](x);                  //~ ErrorClosureMade
+}
+
+trait Measure {
+  fn measure(self: &mut, p: &f32) f32;
+  fn reset(self: &mut, p: &f32) { *self = Self(p); }     //~ ErrorClosureMade
+}
+
+fn feed[M: Measure](m: M, p: &f32) { var mm = m; mm.reset(p); }
+
+fn run(pads: &mut List[f32]) {
+  let scale = 2f32;
+  var m = fn(t: &str) f32 { scale };  //~ ErrorClosureMade
+  poke(&mut m, &(*pads)[0usize]);
+}
+
+fn runBoxed(pads: &mut List[f32]) {
+  let scale = 2f32;
+  var m = fn(t: &str) f32 { scale };
+  boxedBy(&m, &(*pads)[0usize]);
+}
+
+fn boxedBy[F: fn(t: &str) f32](m: &F, x: &f32) { boxed[F](x); }
+
+fn runDefault(pads: &mut List[f32]) {
+  let z = 0f32;
+  feed(p => z, &(*pads)[0usize]);
+}

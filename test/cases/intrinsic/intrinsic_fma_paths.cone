@@ -1,0 +1,176 @@
+// conestd's two fused multiply-adds, forced each in turn: cone_fmaHard (the CPU's
+// instruction, only where mem.cpuHas("fma")) and cone_fmaSoft (the integer one for
+// CPUs without it), and f32 pow built on each. The same bits from both; the printed
+// ones are the exactly rounded a*b + c (checked against exact rational arithmetic).
+// A NaN prints as 'nan', its sign and payload not being promised.
+
+mod intrinsic_fma_paths;
+
+import stdio use *;
+
+extern {
+  fn cone_fmaSoft(a: f64, b: f64, c: f64) f64;
+  fn cone_fmaHard(a: f64, b: f64, c: f64) f64;
+  fn cone_powf(x: f32, y: f32) f32;
+  fn cone_powfSoft(x: f32, y: f32) f32;
+  fn cone_powfHard(x: f32, y: f32) f32;
+}
+
+fn canon(x: f64) u64 {
+  if x != x { 0x7FF8000000000000u64 } else { x.bits() }
+}
+
+fn canon32(x: f32) u64 {
+  if x != x { 0x7FC00000u64 } else { u64.from(x.bits()) }
+}
+
+fn printBits(b: u64) {
+  if b == 0x7FF8000000000000u64 {
+    printStr("nan");
+  } else {
+    printUInt(b);
+  }
+}
+
+// One case: the software result, and a note where the hardware one differs
+fn one(hw: bool, a: u64, b: u64, c: u64) {
+  let x = f64.fromBits(a);
+  let y = f64.fromBits(b);
+  let z = f64.fromBits(c);
+  let s = canon(cone_fmaSoft(x, y, z));
+  printBits(s);
+  if hw && canon(cone_fmaHard(x, y, z)) != s { printStr(" HARDWARE DIFFERS"); }
+  printStr("\n");
+}
+
+struct Rng {
+  pub s: u64;
+}
+
+fn next(r: &uni Rng) u64 {
+  var s = r.s;
+  s = s ^ (s << 13u64);
+  s = s ^ (s >> 7u64);
+  s = s ^ (s << 17u64);
+  r.s = s;
+  s
+}
+
+// A finite value with a random fraction and sign, its biased exponent in [lo, lo + span)
+fn value(r: &uni Rng, lo: u64, span: u64) f64 {
+  let v = next(r);
+  let e = lo + next(r) % span;
+  f64.fromBits((v & 0x800FFFFFFFFFFFFFu64) | (e << 52u64))
+}
+
+// 'kind' picks where the cases fall: 0 anywhere; 1 c cancels the rounded product,
+// give or take a few ulps; 2 subnormal results; 3 near overflow; 4 short fractions,
+// where halfway cases happen
+fn sweep(hw: bool, kind: u32, seed: u64) {
+  var r = Rng(seed);
+  var hash = 0u64;
+  var differ = 0u64;
+  var i = 0u32;
+  while i < 20000u32 {
+    var a = 0.0;
+    var b = 0.0;
+    var c = 0.0;
+    if kind == 0u32 {
+      a = value(&uni r, 0u64, 2047u64);
+      b = value(&uni r, 0u64, 2047u64);
+      c = value(&uni r, 0u64, 2047u64);
+    } else if kind == 1u32 {
+      a = value(&uni r, 900u64, 250u64);
+      b = value(&uni r, 900u64, 250u64);
+      let p = a * b;
+      c = -f64.fromBits(p.bits() + next(&uni r) % 5u64 - 2u64);
+    } else if kind == 2u32 {
+      a = value(&uni r, 400u64, 120u64);
+      b = value(&uni r, 450u64, 120u64);
+      c = value(&uni r, 0u64, 3u64);
+    } else if kind == 3u32 {
+      a = value(&uni r, 1500u64, 80u64);
+      b = value(&uni r, 1500u64, 80u64);
+      c = value(&uni r, 2040u64, 7u64);
+    } else {
+      a = f64.fromBits(value(&uni r, 1000u64, 40u64).bits() & 0xFFFFFFFFFC000000u64);
+      b = f64.fromBits(value(&uni r, 1000u64, 40u64).bits() & 0xFFFFFFFFFC000000u64);
+      c = f64.fromBits(value(&uni r, 940u64, 130u64).bits() & 0xFFF0000000000001u64);
+    }
+    let s = canon(cone_fmaSoft(a, b, c));
+    hash = (hash ^ s) * 0x100000001B3u64;
+    if hw && canon(cone_fmaHard(a, b, c)) != s { differ = differ + 1u64; }
+    i = i + 1u32;
+  }
+  printStr("sweep ");
+  printUInt(u64.from(kind));
+  printStr(": hash ");
+  printUInt(hash);
+  printStr(" differ ");
+  printUInt(differ);
+  printStr("\n");
+}
+
+fn powSweep(hw: bool) {
+  var r = Rng(0x9E3779B97F4A7C15u64);
+  var differ = 0u64;
+  var i = 0u32;
+  while i < 400000u32 {
+    var x = f32.fromBits(u32.from(next(&uni r) >> 32u64));
+    var y = f32.fromBits(u32.from(next(&uni r) >> 32u64));
+    if (i & 1u32) == 0u32 {                    // mostly ordinary results
+      x = f32.from(u32.from(next(&uni r) % 100000u64)) / 977.0f32;
+      y = f32.from(u32.from(next(&uni r) % 100000u64)) / 4001.0f32 - 12.0f32;
+    }
+    let s = canon32(cone_powfSoft(x, y));
+    if canon32(cone_powf(x, y)) != s { differ = differ + 1u64; }
+    if hw && canon32(cone_powfHard(x, y)) != s { differ = differ + 1u64; }
+    i = i + 1u32;
+  }
+  printStr("powf differ ");
+  printUInt(differ);
+  printStr("\n");
+}
+
+fn main() i32 {
+  let hw = mem.cpuHas("fma");
+  // (1+2^-27)(1-2^-27) - 1 is -2^-54, which rounding the product first loses
+  one(hw, 0x3FF0000002000000u64, 0x3FEFFFFFFC000000u64, 0xBFF0000000000000u64);
+  // the product cancels the addend: the product's rounding error
+  one(hw, 0x3FB999999999999Au64, 0x4024000000000000u64, 0xBFF0000000000000u64);
+  one(hw, 0x3FD5555555555555u64, 0x4008000000000000u64, 0xBFF0000000000000u64);
+  // exact cancellation is +0
+  one(hw, 0x4008000000000000u64, 0x4000000000000000u64, 0xC018000000000000u64);
+  // subnormal results, a tie among them, and the step up to the least normal
+  one(hw, 0x0010000000000000u64, 0x3FE0000000000000u64, 0x0000000000000001u64);
+  one(hw, 0x0000000000000001u64, 0x3FE0000000000000u64, 0x0000000000000000u64);
+  one(hw, 0x0000000000000003u64, 0x3FE0000000000000u64, 0x0000000000000000u64);
+  one(hw, 0x000FFFFFFFFFFFFFu64, 0x3FF0000000000001u64, 0x0000000000000000u64);
+  one(hw, 0x3CA0000000000000u64, 0x0010000000000000u64, 0x000FFFFFFFFFFFFFu64);
+  one(hw, 0x1E60000000000001u64, 0x1E60000000000001u64, 0x8000000000000000u64);
+  // a negative product too small for any double keeps its sign beside +0
+  one(hw, 0x8000000000000001u64, 0x0000000000000001u64, 0x0000000000000000u64);
+  // overflow to infinity; a product past the range brought back by c
+  one(hw, 0x7FEFFFFFFFFFFFFFu64, 0x4000000000000000u64, 0x0000000000000000u64);
+  one(hw, 0x7FEFFFFFFFFFFFFFu64, 0x4000000000000000u64, 0xFFEFFFFFFFFFFFFFu64);
+  one(hw, 0x7FEFFFFFFFFFFFFFu64, 0x3FF0000000000000u64, 0x7C90000000000000u64);
+  // infinities and NaN
+  one(hw, 0x7FF0000000000000u64, 0x0000000000000000u64, 0x3FF0000000000000u64);
+  one(hw, 0x7FF0000000000000u64, 0x3FF0000000000000u64, 0xFFF0000000000000u64);
+  one(hw, 0x7FEFFFFFFFFFFFFFu64, 0x7FEFFFFFFFFFFFFFu64, 0xFFF0000000000000u64);
+  one(hw, 0x7FF8000000000000u64, 0x3FF0000000000000u64, 0x3FF0000000000000u64);
+  one(hw, 0x3FF0000000000000u64, 0x3FF0000000000000u64, 0x7FF8000000000000u64);
+  // signed zeros
+  one(hw, 0x8000000000000000u64, 0x3FF0000000000000u64, 0x0000000000000000u64);
+  one(hw, 0x8000000000000000u64, 0x3FF0000000000000u64, 0x8000000000000000u64);
+  one(hw, 0x0000000000000000u64, 0x3FF0000000000000u64, 0x8000000000000000u64);
+  one(hw, 0x3FF0000000000000u64, 0xBFF0000000000000u64, 0x3FF0000000000000u64);
+
+  sweep(hw, 0u32, 0x0123456789ABCDEFu64);
+  sweep(hw, 1u32, 0x2545F4914F6CDD1Du64);
+  sweep(hw, 2u32, 0x9E3779B97F4A7C15u64);
+  sweep(hw, 3u32, 0xD1B54A32D192ED03u64);
+  sweep(hw, 4u32, 0x8CB92BA72F3D8DD7u64);
+  powSweep(hw);
+  0
+}

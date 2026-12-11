@@ -2490,8 +2490,14 @@ const noBucket = 0xFFFFFFFFFFFFFFFFusize;
 
 // The 8 control bytes from pos on, as one word (the first byte is the lowest),
 // read however pos is aligned. The last 8 control bytes copy the first 8, so a
-// group that begins near the end wraps around
-fn ctrlGroup(ctrl: *u8, pos: usize) u64 inline { mem.readRaw[u64]((ctrl + pos) as *u64) }
+// group that begins near the end wraps around. Moved as bytes, because
+// 'mem.readRaw[u64]' takes its pointer to be aligned for a u64; the optimiser
+// makes the move one unaligned load
+fn ctrlGroup(ctrl: *u8, pos: usize) u64 inline {
+  var g = 0u64;
+  mem.moveRaw[u8]((&uni g) as *u8, ctrl + pos, 8usize);
+  g
+}
 
 // Set bucket i's control byte, and its copy past the end if it is among the first 8
 fn ctrlSet(ctrl: *u8, mask: usize, i: usize, v: u8) inline {
@@ -2837,7 +2843,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // The hash of a key: the key fed to this dictionary's hasher. '(*key)' and
   // not 'key': a Uni[str] or Rc[str] key is a reference itself, and a method
   // call reads through one reference only, so it is read through to its text
-  fn hashOf[B](self: &, key: &B) u64 {
+  fn hashOf[B](self: &'s, key: &'k B) u64 {
     var h = hasher;
     (*key).hash(&mut h);
     h.finish()
@@ -2870,7 +2876,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // One search for an insert: the bucket holding key, if there is one, else the
   // first empty or removed bucket in the probe sequence. The block is made
   // when there is none yet. Whether it found key is 'isFull'
-  fn freeOrFound(self: &mut, hash: u64, key: &K) usize {
+  fn freeOrFound(self: &'s mut, hash: u64, key: &'k K) usize {
     if ctrl == null { self.resize(8usize); }
     let t = hashTag(hash);
     var pos = usize.from(hash) & mask;

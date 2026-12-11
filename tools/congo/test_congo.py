@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -273,6 +274,57 @@ class InheritedLinker(unittest.TestCase):
         entries = [e for e in lib.split(";") if e]
         self.assertEqual(entries[-1], mine)
         self.assertTrue(entries[0].lower().endswith("x64"), entries[0])
+
+
+class Sanitize(unittest.TestCase):
+    """--sanitize=<kind>: on conec's command line (so in every compile's key),
+    in the shared build folder's name, and refused where it cannot link."""
+
+    def command_under(self, kind):
+        saved = congo.SANITIZE[0]
+        congo.SANITIZE[0] = kind
+        try:
+            command = congo.conec_command(["conec", "-o", "out", "pkg.cone"])
+            folder = congo.shared_folder(congo.Path("root"), "debug")
+        finally:
+            congo.SANITIZE[0] = saved
+        return command, folder
+
+    def test_the_kind_is_on_conecs_command_line(self):
+        command, _ = self.command_under("address")
+        self.assertIn("--sanitize=address", command)
+        self.assertNotIn("--sanitize=address", self.command_under(None)[0])
+
+    def test_the_cache_key_differs_by_kind(self):
+        keys = set()
+        for kind in (None, *congo.SANITIZE_KINDS):
+            command, _ = self.command_under(kind)
+            keys.add(congo.key_of(["command " + congo.json.dumps(command)]))
+        self.assertEqual(len(keys), 4)
+
+    def test_the_shared_build_folder_differs_by_kind(self):
+        folders = {self.command_under(kind)[1] for kind in (None, *congo.SANITIZE_KINDS)}
+        self.assertEqual(len(folders), 4)
+
+    def test_windows_refuses_with_linux_only_for_now(self):
+        self.assertEqual(congo.sanitize_refusal("address", "windows"), "--sanitize is Linux only for now")
+        self.assertIsNone(congo.sanitize_refusal("address", "linux"))
+        self.assertIsNone(congo.sanitize_refusal(None, "windows"))
+
+    def test_the_command_line_refuses_on_windows(self):
+        if congo.HOST_OS == "linux":
+            self.skipTest("Linux takes --sanitize")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status = congo.main(["build", "--sanitize=address"])
+        self.assertEqual(status, 1)
+        self.assertIn("Linux only for now", err.getvalue())
+
+    def test_an_unknown_kind_is_refused(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            congo.parse_args(["build", "--sanitize=bogus"])
+        self.assertIn("address", err.getvalue())
 
 
 class Scenarios(unittest.TestCase):
@@ -728,6 +780,40 @@ class Scenarios(unittest.TestCase):
         refused = self.congo("build", "--lto", cwd=pkg, ok=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("--lto optimises a release build", refused.stderr)
+
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no --sanitize")
+    @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
+    def test_sanitize_address_instruments_conestd(self):
+        """A heap use-after-free inside a conestd C function (cone_consoleWriteParts
+        reads its parts array, here freed) is reported with the conestd frame under
+        --sanitize=address; the same program built plain is not instrumented, and
+        links the plain conestd."""
+        write(self.root / "uaf.cone", """
+            mod uaf;
+
+            import libc;
+
+            extern fn cone_consoleWriteParts(fd: i32, parts: *usize, count: usize);
+
+            fn main() i32 {
+              let parts = libc.malloc(16usize) as *usize;
+              *parts = 0usize;
+              libc.free(parts as *u8);
+              cone_consoleWriteParts(1i32, parts, 1usize);
+              0i32
+            }
+            """)
+        plain = self.congo("run", "uaf.cone", cwd=self.root, ok=False)
+        self.assertNotIn("AddressSanitizer", plain.stdout + plain.stderr)
+        san = self.congo("run", "--sanitize=address", "uaf.cone", cwd=self.root, ok=False)
+        report = san.stdout + san.stderr
+        self.assertNotEqual(san.returncode, 0)
+        self.assertIn("ERROR: AddressSanitizer: heap-use-after-free", report)
+        self.assertIn("cone_consoleWriteParts", report)
+        self.assertIn("console.c", report)
+        # The instrumented conestd is a library of its own, beside the plain one
+        self.assertTrue((congo.conestd_path(congo.find_conec()).parent
+                         / "conestd-sanitize-address" / "libconestd.a").is_file())
 
     def test_a_lone_file(self):
         write(self.root / "lone.cone", """
@@ -2114,6 +2200,30 @@ class Testing(unittest.TestCase):
         # the test program was linked, and no run left its mark
         build = pkg / "build" / "debug" / "tests"
         self.assertTrue((build / "doubles" / f"doubles{congo.EXE_EXT}").is_file())
+
+    def test_clean_passed_deletes_what_passed_and_keeps_what_failed(self):
+        pkg = self.counter(self.root)
+        tests = pkg / "build" / "debug" / "tests"
+        examples = pkg / "build" / "debug" / "examples"
+        # Without the switch, every folder stays
+        plain = self.congo("test", cwd=pkg, ok=False)
+        for folder in (tests / "doubles", tests / "wrong", tests / "status", examples / "show"):
+            self.assertTrue(folder.is_dir(), folder)
+        run = self.congo("test", "--clean-passed", cwd=pkg, ok=False)
+        # The result is the same with it as without
+        self.assertEqual((run.returncode, plain.returncode), (1, 1), run.stdout + run.stderr)
+        self.assertIn("test doubles ... ok", run.stdout)
+        self.assertIn("test wrong ... FAILED", run.stdout)
+        self.assertFalse((tests / "doubles").exists())
+        self.assertFalse((tests / "status").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((tests / "wrong" / f"wrong{congo.EXE_EXT}").is_file())
+        self.assertTrue((examples / "broken").is_dir())
+        # With --no-run, what built is deleted ('wrong' builds)
+        self.congo("test", "--no-run", "--clean-passed", cwd=pkg, ok=False)
+        self.assertFalse((tests / "wrong").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((examples / "broken").is_dir())
 
     def test_a_test_has_expected_files_of_its_own_for_a_host(self):
         # tests/<name>.<host>.out (and .err) is compared in place of
@@ -4077,6 +4187,50 @@ class BuildCache(unittest.TestCase):
         self.assertEqual(self.run_app(app), (self.ALL, "20\n"))
         self.assertEqual(self.run_app(app, "--release"), ([], "20\n"))
 
+    def test_a_changed_embedded_file_recompiles(self):
+        # '#embed("path")' reads a file at compile time, so the file is an
+        # input of the compile that names it: changed, that package is compiled
+        # again and the program shows the new bytes; an untouched file is not
+        app = self.chain()
+        pkgs = self.root / "pkgs"
+        write(pkgs / "leaf" / "src" / "data.txt", "abcde")
+        write(pkgs / "leaf" / "src" / "leaf.cone", """
+            mod leaf;
+
+            pub fn value() i64 {
+              let t: &str = #embed("data.txt");
+              i64.from(t.len)
+            }
+            """)
+        self.assertEqual(self.run_app(app), (self.ALL, "10\n"))
+        self.assertEqual(self.run_app(app), ([], "10\n"))
+        write(pkgs / "leaf" / "src" / "data.txt", "abcdefgh")
+        self.assertEqual(self.run_app(app), (["leaf"], "16\n"))
+        self.assertEqual(self.run_app(app), ([], "16\n"))
+
+    def test_the_embed_scan_passes_non_ascii_text(self):
+        # The scan for '#embed' reads the source by bytes: non-ASCII text
+        # (two, three and four byte characters) before and after the word does
+        # not split a character, and the embedded file is still found
+        app = self.chain()
+        pkgs = self.root / "pkgs"
+        write(pkgs / "leaf" / "src" / "data.txt", "abcde")
+        write(pkgs / "leaf" / "src" / "leaf.cone", """
+            mod leaf;
+
+            // café — ✓ \U0001F600
+            pub fn value() i64 {
+              let t: &str = #embed("data.txt");
+              // naïve — ✓ \U0001F600 café
+              i64.from(t.len)
+            }
+            // ééé
+            """)
+        self.assertEqual(self.run_app(app), (self.ALL, "10\n"))
+        self.assertEqual(self.run_app(app), ([], "10\n"))
+        write(pkgs / "leaf" / "src" / "data.txt", "abcdefgh")
+        self.assertEqual(self.run_app(app), (["leaf"], "16\n"))
+
     def test_an_environment_variable_conec_reads_recompiles(self):
         # CONE_NO_NOALIAS changes the code conec makes without changing any
         # file or command line, so it is in every key
@@ -4801,6 +4955,9 @@ class ConeCongoParity(unittest.TestCase):
     test_a_test_program_is_compiled_only_when_it_changes = (
         BuildCache.test_a_test_program_is_compiled_only_when_it_changes)
     test_a_test_that_skips_itself = Testing.test_a_test_that_skips_itself
+    counter = Testing.counter
+    test_clean_passed_deletes_what_passed_and_keeps_what_failed = (
+        Testing.test_clean_passed_deletes_what_passed_and_keeps_what_failed)
 
 
 @unittest.skipUnless(IS_WINDOWS, "vcvars64.bat is Visual Studio's, on Windows")
@@ -4940,6 +5097,38 @@ class IndexRegistries(unittest.TestCase):
         self.assertEqual(self.program_output(run), "11\n22\n33\n")
         self.assertNotIn("Downloading", run.stdout)
         self.assertNotIn("Updating registry", run.stdout)
+
+    def test_a_fetch_clears_what_an_earlier_one_left_read_only(self):
+        # A stale '<commit>.partial' and a stale clone, each holding a read-only file in a
+        # read-only subfolder (as git's pack files are on Windows): the fetch removes both,
+        # with package fs only. Nothing stale at all is success too (the other fetch tests).
+        src, src_url = self.repo("src")
+        self.library(src, "alpha", self.answer(11))
+        first = self.commit(src, "first")
+        index, index_url = self.index()
+        self.entry(index, "alpha", src_url, first)
+        self.commit(index, "entry")
+        self.config(indexes=[index_url])
+        self.app("alpha")
+        repo_dir = self.root / "home" / "src" / congo.url_slug(src_url)
+        stale = [repo_dir / f"{first}.partial", repo_dir / first]
+        for folder in stale:
+            deep = folder / "objects" / "pack"
+            deep.mkdir(parents=True)
+            (deep / "pack-1.idx").write_text("stale")
+            os.chmod(deep / "pack-1.idx", 0o444)
+            os.chmod(deep, 0o555)
+            os.chmod(folder / "objects", 0o555)
+        try:
+            run = self.congo("run", "app.cone", cwd=self.root)
+            self.assertEqual(self.program_output(run), "11\n")
+            self.assertFalse((repo_dir / first / "objects").exists())
+            self.assertFalse((repo_dir / f"{first}.partial").exists())
+        finally:
+            for folder in stale:
+                for path in [folder / "objects", folder / "objects" / "pack"]:
+                    if path.exists():
+                        os.chmod(path, 0o700)
 
     def test_a_push_to_the_source_changes_nothing_until_publish_moves_the_pin(self):
         src, src_url = self.repo("src")
