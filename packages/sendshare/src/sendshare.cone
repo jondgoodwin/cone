@@ -47,7 +47,8 @@ pub const defaultStall = 30;              // seconds: D, the send side's deadlin
 let reserved: Atomic[usize];       // the sum of the holders' reserves, and the grants not yet taken in
 let capBytes: Atomic[usize];
 let floorBytes: Atomic[usize];
-let waiting: Atomic[usize];        // entries in the queue (the dead ones not yet popped too)
+let readyCount: Atomic[usize];     // woken waiters whose wake is not yet called (runWakes)
+let waiting: Atomic[usize];       // entries in the queue (the dead ones not yet popped too)
 let holders: Atomic[usize];        // Holders that hold something
 let wakeCount: Atomic[u64];
 let missedCount: Atomic[u64];
@@ -61,13 +62,14 @@ fn @initpure init() {
   capBytes = Atomic[usize].of(defaultCap);
   floorBytes = Atomic[usize].of(defaultFloor);
   waiting = Atomic[usize].of(0usize);
+  readyCount = Atomic[usize].of(0usize);
   holders = Atomic[usize].of(0usize);
   wakeCount = Atomic[u64].of(0u64);
   missedCount = Atomic[u64].of(0u64);
   stallCount = Atomic[u64].of(0u64);
   peakReserved = Atomic[usize].of(0usize);
   nextId = Atomic[u64].of(1u64);
-  queue = Arc[Mutex, Waiters](Waiters(Deque[Waiter]()));
+  queue = Arc[Mutex, Waiters](Waiters(Deque[Waiter](), List[Waiter]()));
 }
 
 // What the share counts, at this moment
@@ -93,10 +95,11 @@ struct Slot {
 struct Waiter is Move {
   pub slot: Arc[imm, Slot];
   pub delta: usize;             // the reserve it needs added
-  pub wake: Uni[fn() + Sendable];
+  pub host: u64;                // which host takes its wake (takeWakes)
+  pub token: u64;               // what the host knows the waiter by
 }
 
-struct Waiters {pub list: Deque[Waiter];}
+struct Waiters {pub list: Deque[Waiter]; pub ready: List[Waiter];}
 
 pub struct SendShare {
   // Set the cap and the floor, and zero the counts. For a program's start (or a test's): holders alive keep what they hold
@@ -128,8 +131,23 @@ pub struct SendShare {
   pub fn kick() {
     pump(true);
   }
-}
 
+  // The wakes the share has made for `host` and not yet taken, as the tokens their waiters gave: appended to out, once per
+  // waiter. Freeing bytes only queues them (a wake is a token, not a call, so nothing runs inside a connection that may be
+  // borrowed from a pool); each host takes its own between turns, where nothing is borrowed, and acts on them. One atomic
+  // load when nothing is queued
+  pub fn takeWakes(host: u64, out: &mut List[u64]) {
+    if readyCount.load() == 0usize {return;}
+    let q = &uni *queue;
+    var keep = List[Waiter]();
+    while q.ready.len() > 0usize {
+      let w = q.ready.pop().unwrap();
+      if w.host == host {out.push(w.token);} else {keep.push(w);}
+    }
+    readyCount.store(keep.len());
+    while keep.len() > 0usize {q.ready.push(keep.pop().unwrap());}
+  }
+}
 fn bump(now: usize) {
   let p = peakReserved.load();
   if now > p {peakReserved.max(now);}
@@ -186,13 +204,14 @@ fn pump(backstop: bool) {
       }
     }
   }
-  var i = 0usize;
-  while i < wakes.len() {
-    wakeCount.add(1u64);
-    if backstop {missedCount.add(1u64);}
-    let f = &mut wakes[i];
-    (f.wake)();
-    i = i + 1usize;
+  // the wakes are queued, not called: a wake may do anything (see runWakes)
+  let n = wakes.len();
+  if n > 0usize {
+    wakeCount.add(u64.from(n));
+    if backstop {missedCount.add(u64.from(n));}
+    let q = &uni *queue;
+    while wakes.len() > 0usize {q.ready.push(wakes.pop().unwrap());}
+    readyCount.add(n);
   }
 }
 
@@ -239,9 +258,12 @@ pub struct Holder is Move {
   }
 
   // Whether n more bytes could be held now without waiting: the reserve already covers them, or the extra fits and nobody waits ahead
-  pub fn canRaise(self: &, n: usize) bool {
+  pub fn canRaise(self: &, n: usize) bool {self.canRaiseFrom(level, n)}
+
+  // The same, the holder being at lv bytes now (its level as last recorded may be behind)
+  pub fn canRaiseFrom(self: &, lv: usize, n: usize) bool {
     let have = res + slot.granted.load();
-    let need = Holder.reserveOf(level + n);
+    let need = Holder.reserveOf(lv + n);
     if need <= have {return true;}
     if waiting.load() > 0usize {return false;}
     reserved.load() + (need - have) <= capBytes.load()
@@ -270,7 +292,7 @@ pub struct Holder is Move {
 
   // Can't hold n more now: register to be woken ('wake' is called, once, when the reserve for them was granted), then try once
   // more. True if that retry succeeded: no wake will come (the reserve is this holder's, take n with setLevel)
-  pub fn waitFor[W: fn() + Sendable](self: &mut, n: usize, wake: W) bool {
+  pub fn waitFor(self: &mut, n: usize, host: u64, token: u64) bool {
     self.absorb();
     let need = Holder.reserveOf(level + n);
     if need <= res {return true;}
@@ -281,7 +303,7 @@ pub struct Holder is Move {
       if !slot.queued.load() {
         slot.queued.store(true);
         waiting.add(1usize);
-        q.list.push(Waiter(slot, delta, Uni[fn() + Sendable](wake)));
+        q.list.push(Waiter(slot, delta, host, token));
       }
       // the retry, under the lock: this entry is at the head and the reserve fits
       var atHead = false;

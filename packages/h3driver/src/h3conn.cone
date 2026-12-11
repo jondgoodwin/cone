@@ -150,7 +150,11 @@ pub struct H3Conn is Move {
   h3Error: Option[HttpError];   // HTTP/3's failure, when it closed with one
   ended: bool;               // its Closed has gone
   budget: usize;             // the bytes of blocks its streams may hold beyond their bytes (THE BLOCK BUDGET)
-  sendShare: usize;          // the pool's bytes its written, unacknowledged data may hold before sendData holds the sender
+  share: Holder;             // its draw on the server-wide send share: its written, unacknowledged bytes (row 1089)
+  ackSeen: u64;              // q.ackedMoves() as last seen: the send side's progress
+  shareNeed: usize;          // the bytes the refused body needed
+  shareWait: bool;           // a body was refused for the share: the turn after a wake step looks again
+  stall: Duration;           // a connection holding bytes to send with no acknowledged progress this long is closed
   quicRefusals: u64;         // q.refusals() as last counted
   shed: bool;                // the budget ended it: its buffers went home, what arrives is dropped
   callWanted: bool;          // the OS's verifier is to run (wantsCall)
@@ -179,7 +183,7 @@ pub struct H3Conn is Move {
     let window = 4u64 * (u64.from(maxStreams) + 1u64) * u64.from(goAwayMargin);
     var qc = q;
     qc.setRefusalCode(http3.h3InternalError);
-    H3Conn(server: server, token: token, q: qc, sendShare: sendShareOf(budget), quicRefusals: 0u64, h: h,
+    H3Conn(server: server, token: token, q: qc, share: Holder.make(), ackSeen: 0u64, shareWait: false, shareNeed: 0usize, stall: Duration.fromSeconds(30i64), quicRefusals: 0u64, h: h,
       streams: Streams(16usize), byId: Dict[u64, RecId](),
       waitBidi: Deque[RecId](), waitUni: Deque[RecId](), nextUni: nextUni, nextReq: 0u64, idLimit: idLimit,
       goAwayAt: if idLimit > window {idLimit - window} else {0u64}, ready: Deque[Event](), spare: None,
@@ -236,6 +240,12 @@ pub struct H3Conn is Move {
   // The turn's end: what is left to move is moved, the final events are made (a request answered, a
   // stream's record retired, the connection's end), and the wake time is set
   pub fn finishTurn(self: &mut, now: Instant) {
+    if !ended && share.stalled(now, stall) {
+      // bytes to send and no acknowledged progress for the deadline (an ACK that acknowledges nothing is none)
+      SendShare.countStall();
+      share.progress(now);
+      self.abortNow();
+    }
     if work && rounds < maxRounds {
       work = false;
       settle(self, now);
@@ -251,6 +261,19 @@ pub struct H3Conn is Move {
     match q.wakeAt() {
       case let Some(t) {w = t;}
       case is None[Instant] {}
+    }
+    share.setLevel(heldByConn(self));
+    let acks = q.ackedMoves();
+    if acks != ackSeen {ackSeen = acks; share.progress(now);}
+    match share.stalledAt(stall) {
+      case let Some(t) {if t < w {w = t;}}
+      else {}
+    }
+    if shareWait {
+      shareWait = false;
+      share.waitFor(shareNeed, 2u64, token);
+      let again = now + wakeStep;
+      if again < w {w = again;}
     }
     let idleTurn = byWake && sentTurn == 0usize;
     if idleTurn {counts.idleWakes = counts.idleWakes + 1u64;}
@@ -360,7 +383,7 @@ pub struct H3Conn is Move {
   pub fn sendCreditOf(self: &, slot: RecId) usize {
     match streams.borrow(slot) {
       case let Some(s) {
-        if heldInQuic(self, s) >= sendWatermark || heldByConn(self) >= sendShare {return 0usize;}
+        if heldInQuic(self, s) >= sendWatermark || !share.canRaiseFrom(heldByConn(self), 4096usize) {return 0usize;}
         let c = creditOf(self, s);
         usize.from(c)
       }
@@ -475,12 +498,20 @@ pub struct H3Conn is Move {
   pub fn sendBody(self: &mut, slot: RecId, buf: IoBuf, file: &Array[u8], line: u32) Option[IoBuf] {
     if !self.live(slot) {return None;}
     var hold = false;
+    var given = false;
     match streams.borrow(slot) {
       case let Some(s) {
         let inQuic = heldInQuic(self, s);
-        hold = inQuic >= sendWatermark || (s.bodyGiven && (heldByConn(self) >= sendShare || creditOf(self, s) == 0u64));
+        given = s.bodyGiven;
+        hold = inQuic >= sendWatermark || (s.bodyGiven && creditOf(self, s) == 0u64);
       }
       else {}
+    }
+    if !hold && given && !share.canRaiseFrom(heldByConn(self), buf.capacity()) {
+      // the share cannot take it: the end of the turn queues the connection for it (FIFO)
+      hold = true;
+      shareWait = true;
+      shareNeed = buf.capacity();
     }
     if hold {
       streams.borrowMut(slot).unwrap().wantWritable = true;

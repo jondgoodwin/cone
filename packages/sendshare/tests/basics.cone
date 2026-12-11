@@ -11,13 +11,23 @@ import time use Instant, Duration;
 let woke: Atomic[u32];
 let wokeB: Atomic[u32];
 
+fn drain() {
+  var o = List[u64]();
+  SendShare.takeWakes(1u64, &mut o);
+  var i = 0usize;
+  while i < o.len() {
+    if o[i] == 1u64 {wokeB.add(1u32);} else {woke.add(1u32);}
+    i = i + 1usize;
+  }
+}
+
 fn @initpure init() {
   woke = Atomic[u32].of(0u32);
   wokeB = Atomic[u32].of(0u32);
 }
 
-fn wakeA() {woke.add(1u32);}
-fn wakeB() {wokeB.add(1u32);}
+
+
 
 fn main() i32 {
   initAll();
@@ -42,15 +52,16 @@ fn main() i32 {
   expect(!late.canRaise(1usize), "a new holder cannot get its floor when the share is full");
   var bs = List[Holder]();
   bs.push(Holder.make());
-  let retried = late.waitFor(1usize, fn() {wakeA();});
+  let retried = late.waitFor(1usize, 1u64, 0u64);
   expect(!retried, "the retry after registering fails while the share is full");
   expectUInt(u64.from(SendShare.stats().waiters), 1u64, "one waiter");
-  let retriedB = bs[0].waitFor(1usize, fn() {wakeB();});
+  let retriedB = bs[0].waitFor(1usize, 1u64, 1u64);
   expect(!retriedB, "a second waiter queues behind");
   // while someone waits, nobody barges
   expect(!hs[1].canRaise(100usize), "while a waiter waits, a draw past the floor waits too");
   // free one floor: the head of the queue is woken, once, and the second is not
   hs[0].setLevel(0usize);
+  drain();
   expectUInt(u64.from(woke.load()), 1u64, "the first waiter is woken");
   expectUInt(u64.from(wokeB.load()), 0u64, "the second waiter is not woken (FIFO, one floor freed)");
   expect(late.canRaise(1usize), "the woken holder has its reserve");
@@ -58,6 +69,7 @@ fn main() i32 {
   expectUInt(u64.from(SendShare.stats().reserved), 1000u64, "the freed floor went to the head");
   // the next freed floor wakes the second
   hs[1].setLevel(0usize);
+  drain();
   expectUInt(u64.from(wokeB.load()), 1u64, "the second waiter is woken when the next floor is freed");
   // a waiter that dies with a grant gives it back
   let before = SendShare.stats().reserved;

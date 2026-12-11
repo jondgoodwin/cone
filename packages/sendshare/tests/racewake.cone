@@ -4,6 +4,7 @@
 
 mod racewake;
 
+import collections use List;
 import testing use *;
 import thread;
 import sendshare use *;
@@ -14,6 +15,16 @@ let ready: Atomic[u32];
 let go: Atomic[u32];
 let freed: Atomic[u32];
 
+fn drain() {
+  var o = List[u64]();
+  SendShare.takeWakes(1u64, &mut o);
+  var i = 0usize;
+  while i < o.len() {
+    woke.add(1u32);
+    i = i + 1usize;
+  }
+}
+
 fn @initpure init() {
   woke = Atomic[u32].of(0u32);
   ready = Atomic[u32].of(0u32);
@@ -21,7 +32,7 @@ fn @initpure init() {
   freed = Atomic[u32].of(0u32);
 }
 
-fn wake() {woke.add(1u32);}
+
 
 // The other thread: takes the whole share (one floor), says so, waits for the gate, and gives it back
 fn releaser(round: u64) u64 {
@@ -51,10 +62,11 @@ fn main() i32 {
     var w = Holder.make();
     go.store(1u32);
     var ok = w.canRaise(1usize);
-    if !ok {ok = w.waitFor(1usize, fn() {wake();});}
+    if !ok {ok = w.waitFor(1usize, 1u64, 0u64);}
     t.join();
     // the releaser has given back; the waiter was either granted by its retry, or is woken (the wake is made in the
     // releaser's thread, before 'join' returns)
+    drain();
     if ok {
       viaRetry = viaRetry + 1u64;
     } else if woke.load() == 1u32 {

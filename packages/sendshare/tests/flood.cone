@@ -17,9 +17,19 @@ const total = 64usize;       // pieces an honest connection has to send
 
 let woke: Atomic[u32];
 
+fn drain() {
+  var o = List[u64]();
+  SendShare.takeWakes(1u64, &mut o);
+  var i = 0usize;
+  while i < o.len() {
+    woke.add(1u32);
+    i = i + 1usize;
+  }
+}
+
 fn @initpure init() {woke = Atomic[u32].of(0u32);}
 
-fn wake() {woke.add(1u32);}
+
 
 // One honest connection: sends pieces, each confirmed (taken by the socket) the round after it was queued
 struct Honest is Move {
@@ -39,7 +49,7 @@ fn step(x: &mut Honest, now: Instant) {
   }
   if x.sent + x.queued >= total {return;}
   var ok = x.h.canRaise(piece);
-  if !ok {ok = x.h.waitFor(piece, fn() {wake();});}
+  if !ok {ok = x.h.waitFor(piece, 1u64, 0u64);}
   if ok {
     x.waiting = false;
     x.queued = 1usize;
@@ -130,7 +140,8 @@ fn main() i32 {
   expect(st.peak <= cap, "the count never passed the cap");
   expectUInt(st.stallClosed, 200u64, "stalled closed");
   expectUInt(st.missedWakes, 0u64, "no wake was missed");
-  expect(woke.load() >= u32.from(honestN), "each waiter was woken");
+  drain();
+  expect(woke.load() >=u32.from(honestN), "each waiter was woken");
 
   // 4: honest first, then the stalled: the honest keep their floors and finish with no wait
   SendShare.configure(37748736usize, 86016usize);
