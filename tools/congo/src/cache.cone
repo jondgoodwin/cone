@@ -151,8 +151,81 @@ fn keyInputs(command: &List[String], files: &List[KeyFile]) List[String] {
     lines.push(cat(f.kind.view(), " ", hash.view(), " ", place.view()));
     i = i + 1usize;
   }
+  let embedded = embeddedFiles(files);
+  i = 0usize;
+  while i < embedded.len() {
+    var hash = String.from("absent");
+    if fs.isFile(&embedded[i]) { hash = contentHash(&embedded[i]); }
+    let place = native(&embedded[i]);
+    lines.push(cat("embed ", hash.view(), " ", place.view()));
+    i = i + 1usize;
+  }
   lines
 }
+
+// The files the sources name with '#embed("path")' (congo.py's embedded_files),
+// each relative to the source that names it, once each, in a fixed order. A
+// '#embed' in a comment counts too: more than conec reads, never less
+fn embeddedFiles(files: &List[KeyFile]) List[Path] {
+  var found = List[Path]();
+  var names = List[String]();
+  var f = 0usize;
+  while f < files.len() {
+    let source = &files[f].path;
+    f = f + 1usize;
+    if source.extension() != ".cone" || !fs.isFile(source) { continue; }
+    var text = String();
+    match fs.readFile(source) {
+      case var Ok(ok) { text <-> ok; }
+      case is Err { continue; }
+    }
+    let t = text.view();
+    let word = "#embed";
+    var i = 0usize;
+    while i + word.len() <= t.len() {
+      if !bytesAt(t, i, word) { i = i + 1usize; continue; }
+      var j = i + word.len();
+      i = j;
+      while j < t.len() && isSpaceByte(t[j]) { j = j + 1usize; }
+      if j >= t.len() || t[j] != '(' { continue; }
+      j = j + 1usize;
+      while j < t.len() && isSpaceByte(t[j]) { j = j + 1usize; }
+      if j >= t.len() || t[j] != '"' { continue; }
+      j = j + 1usize;
+      let start = j;
+      while j < t.len() && t[j] != '"' && t[j] != '\\' && t[j] != '\n' && t[j] != '\r' { j = j + 1usize; }
+      if j >= t.len() || t[j] != '"' { continue; }
+      let target = source.parent().join(&t[start..<j]).normalize();
+      let name = native(&target);
+      var seen = false;
+      var k = 0usize;
+      while k < names.len() {
+        if names[k].equals(name.view()) { seen = true; }
+        k = k + 1usize;
+      }
+      if !seen {
+        names.push(name);
+        found.push(target);
+      }
+      i = j;
+    }
+  }
+  found.sortBy(&bySpelling);
+  found
+}
+
+// Whether the bytes of word are the bytes of t from i on; no slice, so no
+// character is split (a multi-byte character in t is only ever skipped)
+fn bytesAt(t: &str, i: usize, word: &str) bool {
+  var k = 0usize;
+  while k < word.len() {
+    if t[i + k] != word[k] { return false; }
+    k = k + 1usize;
+  }
+  true
+}
+
+fn isSpaceByte(b: u8) bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 
 fn keyOf(inputs: &List[String]) String {
   var text = String.from(keyFormat);
