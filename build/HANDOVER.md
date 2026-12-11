@@ -1,33 +1,32 @@
-# Lane 3011 (row 1211) handover
+# HANDOVER, lane 3696, row 1137 (item 2 of brief Briefs/row-1132.md: HttpResponse.events / eventsWith, heartbeat, relay)
+Worktree C:\src\cone-wt-3696, branch lane-3696-row1137, base master 3979fdd5a. Worktree is clean/complete (the machine is
+very slow: git ops took many minutes, run long git ops detached with Start-Process, never in a 10-min background task).
+Compiler copied into build\x64-release (master == base, packages-only change, no rebuild). Helpers: build\env.ps1 (env vars),
+`pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3696 pwsh -NoProfile -File build/t.ps1 <testname>`
+runs one actorhttp test via congo (baseline: bodyevents ok). Files must be edited with Edit/Write (a hook blocks python write-open).
 
-Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
-Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
+## Done (committed WIP, may not compile yet)
+serverexchanges.cone: Strm got `beat: Option[Duration]`, `beatAt: Option[Instant]` (constructor at ~line 356 updated);
+host struct got `beats: bool` (make() updated). NOTHING ELSE yet.
 
-## Done
-- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
-  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
-  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
-  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
-  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
-  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
-  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
-- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
-- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
-  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
-  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
-- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
-  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
-  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
-
-## Left
-1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
-2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
-   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
-3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
-4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
+## To do (design already settled by reading code; items 1,3,4 are already on master: sized, walkStep, MUT_NO_WRITE_TURN)
+1. responder.cone: `HttpBody.Streamed {pieces; beat: Option[Duration];}`; fix `stream()` ctor (add None[Duration]) and the match
+   `case var &mut Streamed(s)` in serverexchanges.cone ~line 673 (take s.beat too; pass to startWalk).
+   Add `HttpResponse.events(events: EventGen)` -> eventsWith(ResponseHead.make(200u16), events, None[Duration]) and
+   `eventsWith(head, events: EventGen, heartbeat: Option[Duration])`: checkResponseHead, add Content-Type text/event-stream and
+   Cache-Control no-cache unless head.headers.has(..), body Streamed(Some(Uni(eventPieces(events))), heartbeat) (non-positive -> None).
+   EventGen is `alias EventGen = Uni[actors.AsyncIterator[Result[sse.Event, AnyError]] + Sendable]` in stream.cone (the client's EventStream.events type, so a relay is `HttpResponse.events(es.events)`).
+   Adapter: `async fn eventPieces(var events: EventGen) yields fn(back: Option[IoBuf]) PieceItem` loop: `await events.next()`;
+   Ok(ev) -> `var text = String(); ev.encodeInto(&mut text);` IoBuf.tryMake(text.len()) (None -> yield Err(AnyError.from(BodyError.failed(httpclient.Failure.make(httpclient.Stage.Limit, 0u32, ErrorKind.TooLarge, "..."))))  as stream.cone limitError does) then b.append(text.view()); yield Ok; Err(e) -> yield Err, return; None -> return. One event = one piece (heartbeat can never land inside).
+2. serverexchanges.cone: startWalk(.., beat: Option[Duration]) sets r.beat, and host `beats = true` when beat is Some.
+   `fn parked(self:&mut, stream, rid) bool`: if !beats return false; record with r.rid==rid && r.beat Some(d) -> r.beatAt = Some(now+d); true.
+   walkStep: at entry `if beats { clear r.beatAt }` (after the live check). nextDeadline(): currently `if !timed {return best}`; make it `if !timed && !beats`, only use h1By when timed, and also consider each stream's beatAt. expire(): call `self.beat(sc, host, now)` BEFORE the `#if MUT_NO_REQUEST_DEADLINE ... if !timed {return;}` block. `fn beat`: if !beats return; collect streams with beatAt<=now and walking and held none; unless protoClosed: build IoBuf from sse.comment("ping") via IoBuf.tryMake (None: skip), `offerPiece(sc, stream, piece)`; refused (Some) -> drop it; re-arm beatAt = now + d. (Walk is parked in `await body.next`, so a whole comment piece between pieces is safe on H1 chunked, H2, H3.)
+   Mutant idea: MUT_BEAT_SPLIT = heartbeat written INSIDE an event (design says impossible by construction; the test interleaves heartbeats with large events and checks the client's parse). A realistic mutant: heartbeat sent while a piece is held (`held` Some) or without `beatAt` clear -> or "no heartbeat" (test: quiet stream gets comment, busy stream none).
+3. xWalk in routedserver.cone (~738) and h3endpoint.cone (~1187): before `await body.next(..)`: `if hx.parked(stream, rid) {self.setTimer();}` (ConnActor: hx is a field, plain call; H3: hx is Option, use `match &mut hx`, and H3 needs a small timer-arm fn like the wake computation in `settle()` ~line 990-1022: takeConn, a.pollTimeout(), putConn, h.nextDeadline(), tm.set/clear). The timer loops (routedserver timerLoop ~530, h3endpoint ~830) already call hx.expire(...) and then turn()/drive(), which write the queued heartbeat.
+4. Tests (new files in packages/actorhttp/tests, model on tests/events.cone: queue route, HttpClient.standard(), client.events / client.stream, Gate actor; and tests/routedh2.cone for HTTP/2 over TLS certs ../../../../../tls/tests/certs; h3driver/tests/routedh3.cone for H3): (a) feed with named event+id+retry, via HttpResponse.events, checked through client events (show()); (b) heartbeat: quiet stream read raw with client.stream sees ": ping" chunks, a busy stream none; (c) heartbeats interleaved with large events (e.g. 200 KB data), client Reader parse intact; (d) relay: handler fetches /events with client.events and answers HttpResponse.events(es.events), read through client events on H1 and H2 (H3 in h3driver if reachable); (e) client leaving: the source generator dropped (Leaving final counter as events.cone); (f) messages per event: see how tests count messages (grep "messages" in tests/eventstage.cone / bodypieces) else say not done. Bless .out after checking by hand. Add test name to congo.toml `quiet` only if timing-sensitive.
+5. Docs: actorhttp.cone header comments (A STREAMED RESPONSE BODY section mentions sized/stream; add events+heartbeat), responder.cone comments; update tests/bodyevents.cone + events.cone to use HttpResponse.events instead of test-local eventPiece (row 1136's note: "until item 2 is built"), check `.out` unchanged.
+6. Finish per protocol: merge origin/master, run actorhttp package tests (congo test in packages/actorhttp, through loaded-run -LrBuild) and h3driver, push, `gh pr create --base master`, body ends with the Claude Code line; commit messages end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Reach: actorhttp, h3driver (and anything importing actorhttp's HttpBody - none). Write C:\src\zz-lanes\3696\result.json last.
 
 ## Judgement calls so far
-- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
-- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
-- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
-- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.
+- heartbeat comment text ": ping" (the sse test's own); heartbeat <=0 treated as none; Streamed gets a `beat` field instead of a new HttpBody variant.
+- Heartbeat timer rides the existing nextDeadline()/expire() hooks, independent of `timed`.

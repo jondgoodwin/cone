@@ -781,6 +781,40 @@ class Scenarios(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("--lto optimises a release build", refused.stderr)
 
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no --sanitize")
+    @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
+    def test_sanitize_address_instruments_conestd(self):
+        """A heap use-after-free inside a conestd C function (cone_consoleWriteParts
+        reads its parts array, here freed) is reported with the conestd frame under
+        --sanitize=address; the same program built plain is not instrumented, and
+        links the plain conestd."""
+        write(self.root / "uaf.cone", """
+            mod uaf;
+
+            import libc;
+
+            extern fn cone_consoleWriteParts(fd: i32, parts: *usize, count: usize);
+
+            fn main() i32 {
+              let parts = libc.malloc(16usize) as *usize;
+              *parts = 0usize;
+              libc.free(parts as *u8);
+              cone_consoleWriteParts(1i32, parts, 1usize);
+              0i32
+            }
+            """)
+        plain = self.congo("run", "uaf.cone", cwd=self.root, ok=False)
+        self.assertNotIn("AddressSanitizer", plain.stdout + plain.stderr)
+        san = self.congo("run", "--sanitize=address", "uaf.cone", cwd=self.root, ok=False)
+        report = san.stdout + san.stderr
+        self.assertNotEqual(san.returncode, 0)
+        self.assertIn("ERROR: AddressSanitizer: heap-use-after-free", report)
+        self.assertIn("cone_consoleWriteParts", report)
+        self.assertIn("console.c", report)
+        # The instrumented conestd is a library of its own, beside the plain one
+        self.assertTrue((congo.conestd_path(congo.find_conec()).parent
+                         / "conestd-sanitize-address" / "libconestd.a").is_file())
+
     def test_a_lone_file(self):
         write(self.root / "lone.cone", """
             mod lone;

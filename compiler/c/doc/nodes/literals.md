@@ -525,8 +525,12 @@ struct named bare, `Box(5i64)`, has its type arguments inferred from the
 values, as its literal's were (`genericSubstitute`). Its inits are the implicit
 field-wise one and those it declares under the name `init`, one or an overload
 set, each `fn init(self: &new, ...)`. With none declared, the arguments are
-checked against the fields they fill, as a literal's are; otherwise with no
-expectation, as an overload set's are. Viability is counted as
+checked against the fields they fill, as a literal's are. With one declared on a
+struct that is not generic, they are checked against its parameters after `self`,
+as a call's are (so `None` or a plain value is made the option a parameter
+takes), or against the fields when there are more arguments than parameters
+(the implicit init's); with an overload set, with no expectation, as an overload
+set's are. Viability is counted as
 `fnSigViableCall` counts it -- the count, the defaults, each argument passable
 -- for a declared one its parameters after `self`, for the implicit one the
 fields in order. **A viable declared init is preferred to the implicit one**,

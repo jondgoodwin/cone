@@ -254,6 +254,11 @@ const ownCaller = 0u8;       // its registrant's
 const ownLoop = 1u8;         // the Loop's: unpublish and retire refuse it
 const ownMade = 2u8;         // no Loop's (accept's, connect's, or one it let go): closeSocket or closeMade closes it
 
+// What 'claimWatch' answers (CANCEL WATCHES)
+pub const watchCovered = 0u32;   // nothing to register: the group's watch of the side is there, or nothing waits
+pub const watchSide = 1u32;      // the caller registers a watch of the handle's side, with the number answered
+pub const watchRecord = 2u32;    // the caller registers a watch of this record alone
+
 // An entry's 'bits'. THE READ HINT (Linux, a worker-side stream): readiness is edge-triggered, so an edge that
 // finds no read waiting would be lost, and a read that did not look would never come. 'bitData' says bytes may be
 // there: set by every read edge (udpReady) and by a receive that filled its buffer, cleared by a receive that
@@ -266,7 +271,7 @@ const bitHold = 1u8;
 const bitData = 2u8;
 const bitEnd = 4u8;
 
-// One handle's entry: 64 bytes, so two handles' locks are not one cache line
+// One handle's entry: 88 bytes, so two handles' locks are not one cache line
 struct SEntry {
   gen: u32;                // the Handle's generation while published; 0 while not (atomic)
   lock: u32;               // the lock word: exclusive bit, shared holders (atomic)
@@ -288,6 +293,10 @@ struct SEntry {
                            // Linux, a worker-side stream's READ HINT: bitData, bitEnd (below). Under the entry's lock
   owner: u8;               // ownCaller, ownLoop or ownMade (WHOSE A HANDLE IS)
   waited: u8;              // Windows: a child some wait has answered for; a second wait fails errorNoChildren
+  rwatched: u64;           // the id of the cancel group watching the reads' list, 0: none (CANCEL WATCHES) (atomic)
+  wwatched: u64;           // likewise the writes' (atomic)
+  rwatchNo: u32;           // which registration of the reads' watch is the current one; never goes back (atomic)
+  wwatchNo: u32;           // likewise the writes' (atomic)
 }
 
 // The table: the chunk directory, the contended count, and how many hold it
@@ -469,6 +478,9 @@ pub struct Shared is Move, Sendable {
     (*e).waited = 0u8;
     (*e).rwait = null;
     (*e).swait = null;
+    // No group watches a new handle (CANCEL WATCHES). The registrations' numbers go on from where they were
+    mem.atomicStore[u64](&(*e).rwatched as *u64, 0u64, MemOrder.Relaxed);
+    mem.atomicStore[u64](&(*e).wwatched as *u64, 0u64, MemOrder.Relaxed);
     mem.atomicStore[u32](&(*e).held as *u32, 0u32, MemOrder.Relaxed);
     mem.atomicStore[u32](&(*e).gen as *u32, gen, MemOrder.Release);
     Handle(i, gen)
@@ -1866,10 +1878,86 @@ pub struct Shared is Move, Sendable {
     let e = self.entry(h.index);
     let r = p as &mut OpCore;
     let waiting = inFlightAt(p, id.gen) && r.side != onNone && r.handle == h;
-    if !waiting {
-      self.unlock(h);
-      return false;
+    if waiting {_ = self.endListed(e, h, p, why, out);}
+    self.unlock(h);
+    waiting
+  }
+
+  // End every record waiting on one side of h (its writes, or its reads) whose group is cancelled, as
+  // 'endWaiting' ends one: by its group's own cancel or deadline, or an ancestor's up to a shield. A record
+  // with no group, or a live one, is left. Any thread; takes the entry exclusive; nothing for a handle gone
+  pub fn endCancelled(self: &, h: Handle, write: bool, out: &mut List[*OpCore]) {
+    if !self.lock(h) {return;}
+    let e = self.entry(h.index);
+    var p = if write {(*e).swait} else {(*e).rwait};
+    while p as usize != 0usize {
+      let next = (*p).hnext;
+      let r = p as &mut OpCore;
+      var ended = false;
+      match r.group {
+        case let Some(g) {ended = g.isCancelled();}
+        else {}
+      }
+      // A connect that ended took its socket with it, and nothing else waited on it
+      if ended && self.endListed(e, h, p, diag.outcomeCancelled, out) {break;}
+      p = next;
     }
+    self.unlock(h);
+  }
+
+  // CANCEL WATCHES (aio's udpWatch). A record that waits in its entry is ended by its cancel group, which has
+  // to be told of it. Not once for each record, which would take the group's lock for every read of every
+  // socket in it: once for each handle and side. The entry keeps the id of the group that watches each side's
+  // list, and a later wait under that group registers nothing: when the group (or one above it) is cancelled,
+  // the watch walks the list ('endCancelled'). Called by the thread that listed p, after it listed it and with
+  // no lock held; 'gid' is p's group's id, 'write' p's side ('onWriteSide'). The answers:
+  //   watchCovered: nothing to register;
+  //   watchSide: the entry now names gid. The caller registers a watch of the side, in the group and above,
+  //     carrying the number answered, then reads whether the group is cancelled and, if it is, calls
+  //     'endCancelled' (which also ends a record that found itself covered before the registration was made).
+  //     'watchedBy' says whether a registration is still the current one, so that groups drop those that are not;
+  //   watchRecord: others wait on this side under what may be another group's watch, which has to stay: p is
+  //     watched by itself.
+  // A SIDE'S WATCH MOVES TO ANOTHER GROUP ONLY WHILE p WAITS ALONE ON THE SIDE, so no waiting record loses
+  // the watch it was told it had: one listed before the move is on the list and stops it, and one listed after
+  // reads the entry after it. A record listed again (a read with no buffer taking its bytes) asks again
+  pub fn claimWatch(self: &, h: Handle, write: bool, gid: u64, p: *OpCore, id: OpId) (u32, u32) {
+    let seen = self.entry(h.index);
+    if h.isNone() || seen as usize == 0usize {return watchCovered, 0u32;}
+    if mem.atomicLoad[u64](watchedAt(seen, write), MemOrder.Acquire) == gid {return watchCovered, 0u32;}
+    // A handle gone: its close ends what waited on it
+    if !self.lock(h) {return watchCovered, 0u32;}
+    let e = self.entry(h.index);
+    let first = if write {(*e).swait} else {(*e).rwait};
+    var how = watchCovered;
+    var number = 0u32;
+    if first as usize != 0usize && mem.atomicLoad[u64](watchedAt(e, write), MemOrder.Relaxed) != gid {
+      if first as usize == p as usize && inFlightAt(p, id.gen) && (*first).hnext as usize == 0usize {
+        number = mem.atomicLoad[u32](watchNoAt(e, write), MemOrder.Relaxed) + 1u32;
+        mem.atomicStore[u32](watchNoAt(e, write), number, MemOrder.Release);
+        mem.atomicStore[u64](watchedAt(e, write), gid, MemOrder.Release);
+        how = watchSide;
+      } else {
+        how = watchRecord;
+      }
+    }
+    self.unlock(h);
+    return how, number;
+  }
+
+  // Whether registration 'number' of the watch of h's side is the current one (CANCEL WATCHES): false once the
+  // handle has gone or a later registration was made. Two atomic loads, no lock: a group asks it under its own
+  pub fn watchedBy(self: &, h: Handle, write: bool, number: u32) bool {
+    let e = self.entry(h.index);
+    if h.isNone() || e as usize == 0usize {return false;}
+    mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Acquire) == h.gen
+        && mem.atomicLoad[u32](watchNoAt(e, write), MemOrder.Acquire) == number
+  }
+
+  // The end of record p, listed in h's entry e, which is held exclusive: what 'endWaiting' does on each
+  // system. True when the handle went with it (Linux: a connect's, whose socket was only for it)
+  fn endListed(self: &, e: *SEntry, h: Handle, p: *OpCore, why: u32, out: &mut List[*OpCore]) bool {
+    let r = p as &mut OpCore;
     // A group that ended by its deadline ends its operations TimedOut, as the Loop's own timers do
     var byDeadline = why == diag.outcomeTimedOut;
     match r.group {
@@ -1887,15 +1975,32 @@ pub struct Shared is Move, Sendable {
       } else {
         CancelIoEx((*e).raw, p as *u8);
       }
+      return false;
     } #else {
       unlistWait(e, p);
       answeredHere(p, outcome, 0usize, 0u32);
       out.push(p);
-      if r.kind == diag.kindConnect {self.dropMade(e, h);}
+      let connect = r.kind == diag.kindConnect;
+      if connect {self.dropMade(e, h);}
+      return connect;
     }
-    self.unlock(h);
-    true
   }
+}
+
+// Whether an operation of kind 'kind' waits with its handle's writes: an accept waits with the reads, a
+// connect, a file's write and a pipe's write with the writes
+pub fn onWriteSide(kind: u32) bool {
+  kind == diag.kindSendTo || kind == diag.kindSend || kind == diag.kindConnect
+      || kind == diag.kindWriteAt || kind == diag.kindPipeWrite
+}
+
+// Entry e's watching group of one side, and that side's registration number (CANCEL WATCHES)
+fn watchedAt(e: *SEntry, write: bool) *u64 {
+  if write {&(*e).wwatched as *u64} else {&(*e).rwatched as *u64}
+}
+
+fn watchNoAt(e: *SEntry, write: bool) *u32 {
+  if write {&(*e).wwatchNo as *u32} else {&(*e).rwatchNo as *u32}
 }
 
 // What a record's group and deadline say at 'now': diag.outcomeCancelled for a
@@ -1924,12 +2029,9 @@ fn noteCancels(e: *SEntry, r: &mut OpCore) {
   r.cepoch = cancelsOf(e, r);
 }
 
-// Entry e's count of cancels of the direction record r waits in (listWait's: an accept waits with the reads, a
-// connect, a file's write and a pipe's write with the writes)
+// Entry e's count of cancels of the direction record r waits in ('onWriteSide')
 fn cancelsOf(e: *SEntry, r: &mut OpCore) u32 {
-  let write = r.kind == diag.kindSendTo || r.kind == diag.kindSend || r.kind == diag.kindConnect
-      || r.kind == diag.kindWriteAt || r.kind == diag.kindPipeWrite;
-  if write {(*e).wcancels} else {(*e).rcancels}
+  if onWriteSide(r.kind) {(*e).wcancels} else {(*e).rcancels}
 }
 
 // Record r's 'ustate' compare-and-swapped from one value to another: true if this call made the change
@@ -1947,9 +2049,7 @@ fn swapState(r: &mut OpCore, from: u32, to: u32) bool {
 // every other record's 'hprev' is the record before it
 fn listWait(e: *SEntry, p: *OpCore) {
   let r = p as &mut OpCore;
-  // An accept waits with the reads, a connect with the writes
-  let reads = r.kind != diag.kindSendTo && r.kind != diag.kindSend && r.kind != diag.kindConnect
-      && r.kind != diag.kindWriteAt && r.kind != diag.kindPipeWrite;
+  let reads = !onWriteSide(r.kind);
   r.side = if reads {onReads} else {onWrites};
   r.hnext = null;
   let first = if reads {(*e).rwait} else {(*e).swait};
