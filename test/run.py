@@ -3644,7 +3644,7 @@ class Runner:
         link_cmd = self.linker.command(objs, exe)
         if scenario.linux_link == "gc" and "--debug" not in spec.options:
             # Congo's release link line (tools/congo/congo.py, Linker.command)
-            link_cmd.append("-Wl,--gc-sections")
+            pass  # MUTANT
         result.commands.append(quote(link_cmd))
         linked = execute(link_cmd, REPO, out_dir, "link",
                          self.timeout_for(scenario), self.args.max_output, env=self.linker.env)
