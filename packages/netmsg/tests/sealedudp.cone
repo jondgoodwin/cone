@@ -1,0 +1,261 @@
+// The packet guard on a real endpoint pair (loopback UDP). The server's
+// application (HandshakeApp) is asked once per client, only after the client's
+// cookie is proved: a bare Request (which a forger can send from any address)
+// reaches no application code. A client and server whose applications agree
+// exchange messages through the toy guard; a server application that refuses
+// leaves the client's dial refused; a client application that does not accept
+// the server's bytes fails as refused too.
+
+mod sealedudp;
+
+import testing use *;
+import collections use *;
+import sync use *;
+import time use Duration, Instant;
+import iocore use SocketAddr;
+import aio use UdpSocket, IoLimits;
+import iobuf use IoBuf, Bytes;
+import streams;
+import actors;
+import netmsg use *;
+
+const tagLen = 8usize;
+
+// Test only: an XOR pad and a SipHash tag over the header and the sealed bytes
+struct Toy is PacketGuard {
+  key: u64;
+
+  fn pad(self: &, i: usize) u8 {u8.from((self.key >> u64.from((i % 8usize) * 8usize)) & 255u64) ^ u8.from((i * 31usize) & 255usize)}
+
+  fn tag(self: &, header: &Array[u8], sealed: &Array[u8]) u64 {
+    var all = List[u8]();
+    all.appendSlice(header);
+    all.appendSlice(sealed);
+    sipHash24(self.key, self.key ^ 0x9E3779B97F4A7C15u64, all.view())
+  }
+
+  pub fn overhead(self: &) usize {tagLen}
+
+  pub fn seal(self: &mut, header: &Array[u8], payload: &Array[u8]) List[u8] {
+    var out = List[u8].withCapacity(payload.len + tagLen);
+    var i = 0usize;
+    while i < payload.len {
+      out.push(payload[i] ^ self.pad(i));
+      i = i + 1usize;
+    }
+    let t = self.tag(header, out.view());
+    putU64(&mut out, t);
+    out
+  }
+
+  pub fn open(self: &mut, header: &Array[u8], sealed: &Array[u8]) Option[List[u8]] {
+    if sealed.len < tagLen {return None[List[u8]];}
+    let n = sealed.len - tagLen;
+    let body = &sealed[0usize ..< n];
+    var r = PacketReader.start();
+    let got = r.rdU64(&sealed[n ..< sealed.len]);
+    if got != self.tag(header, body) {return None[List[u8]];}
+    var out = List[u8].withCapacity(n);
+    var i = 0usize;
+    while i < n {
+      out.push(body[i] ^ self.pad(i));
+      i = i + 1usize;
+    }
+    Some[List[u8]](out)
+  }
+}
+
+fn toyGuard() Guard {Uni[Toy](Toy(0x0123456789ABCDEFu64))}
+
+fn textOf(b: &Array[u8]) String {
+  var s = String();
+  var i = 0usize;
+  while i < b.len { s.appendByte(b[i]); i = i + 1usize; }
+  s
+}
+
+fn bytesOf(s: &str) List[u8] {
+  var l = List[u8]();
+  putBytes(&uni l, s);
+  l
+}
+
+// The server's application: counts its calls (each one sent on 'calls'), takes a
+// client whose bytes are "client hello", and answers "server reply"; with
+// 'refuse' it takes nobody
+struct ServerSide is HandshakeApp {
+  calls: Sender[u32];
+  refuse: bool;
+
+  pub fn accept(self: &mut, from: &str, hello: &Array[u8]) Option[(List[u8], Guard)] {
+    self.calls.send(1u32);
+    if self.refuse || textOf(hello).view() != "client hello" {return None[(List[u8], Guard)];}
+    Some[(List[u8], Guard)]((bytesOf("server reply"), toyGuard()))
+  }
+}
+
+// The client's: sends "client hello", takes a reply that is "server reply"
+struct ClientSide is HandshakeClient {
+  tag: u32;
+
+  pub fn hello(self: &mut) List[u8] {bytesOf("client hello")}
+  pub fn finish(self: &mut, reply: &Array[u8]) Option[Guard] {
+    if textOf(reply).view() != "server reply" {return None[Guard];}
+    Some[Guard](toyGuard())
+  }
+}
+
+// A raw socket that sends one Request carrying application bytes and goes no
+// further (it never answers the Challenge)
+actor Raw {
+  sock: UdpSocket;
+
+  fn init(self: &new) {
+    *self = Self(sock: UdpSocket.none());
+  }
+
+  // Send the Request; say how many bytes the answer was (0 if none)
+  async fn requestOnly(self, server: SocketAddr, up: OneshotSender[u32]) {
+    var tx = up;
+    let made = await aio.bindUdp(SocketAddr.localhost(0u16));
+    match made {
+      case let Ok(s) { sock = s; }
+      case let Err(e) { tx.send(0u32); return; }
+    }
+    var hs = ClientHandshake.make(NetConfig.defaults(), 0x7777u64, Instant.now());
+    let hello = bytesOf("client hello");
+    hs.setHello(hello.view());
+    var out = Packets();
+    hs.poll(Instant.now(), &uni out);
+    var ps = List[IoBuf]();
+    each p in out.drain() { ps.push(p); }
+    var sentLen = 0u32;
+    while ps.len() > 0usize {
+      match ps.pop() {
+        case let Some(p) { sentLen = u32.from(p.len()); let s = await sock.sendTo(server, p); }
+        case is None[IoBuf] {}
+      }
+    }
+    var got = 0u32;
+    let r = await sock.recvFromIn(IoBuf(2048usize), IoLimits.until(Instant.now() + Duration.fromMillis(400i64)));
+    match r {
+      case let Ok(dg) { got = u32.from(dg.buf.len()); }
+      else {}
+    }
+    // the Request was padded to maxPacket, and the answer is smaller than it
+    tx.send(if got > 0u32 && got < sentLen && sentLen == u32.from(NetConfig.defaults().maxPacket) {got} else {0u32});
+  }
+}
+
+fn callsSeen(rx: &uni Receiver[u32], ms: i64) u32 {
+  var n = 0u32;
+  let until = Instant.now() + Duration.fromMillis(ms);
+  while Instant.now() < until {
+    match rx.recvTimeout(Duration.fromMillis(20i64)) {
+      case let Some(v) { n = n + v; }
+      case is None[u32] {}
+    }
+  }
+  n
+}
+
+// The next event's letter: J joined, M message, L left (with the reason R if refused), N none in 'ms'
+fn next(rx: &uni Receiver[NetEvent], ms: i64, conns: &uni List[Connection], text: &uni String) String {
+  match rx.recvTimeout(Duration.fromMillis(ms)) {
+    case let Some(e) {
+      match e {
+        case let Joined(j) { conns.push(j.conn); return String.from("J"); }
+        case let Message(m) { text.append(textOf(m.data.view()).view()); return String.from("M"); }
+        case let Left(l) {
+          match l.reason {
+            case is Refused { return String.from("LR"); }
+            else { return String.from("L"); }
+          }
+        }
+        else { return String.from("?"); }
+      }
+    }
+    case is None[NetEvent] {}
+  }
+  String.from("N")
+}
+
+fn main() i32 {
+  let cfg = NetConfig.defaults();
+  var txCalls: Sender[u32];
+  var rxCalls: Receiver[u32];
+  txCalls, rxCalls = Channel[u32].make();
+  var txS: Sender[NetEvent];
+  var rxS: Receiver[NetEvent];
+  txS, rxS = Channel[NetEvent].make();
+  var txC: Sender[NetEvent];
+  var rxC: Receiver[NetEvent];
+  txC, rxC = Channel[NetEvent].make();
+
+  let server, serverEv = match listenGuarded(SocketAddr.localhost(0u16), cfg, Uni[ServerSide](ServerSide(txCalls, false))) {
+    case let Ok(p) { p }
+    case let Err(e) { panic("listen failed") }
+  };
+  pumpNetEvents(serverEv, txS);
+  let to = SocketAddr.localhost(server.port);
+
+  // A bare Request (no cookie proved) reaches no application code, and its answer is smaller than it
+  let raw = Raw();
+  var txR: OneshotSender[u32];
+  var rxR: OneshotReceiver[u32];
+  txR, rxR = Oneshot[u32].make();
+  raw.requestOnly(to, txR);
+  let answered = rxR.recv() || 0u32;
+  expect(answered > 0u32, "a Request padded to maxPacket is answered with something smaller");
+  expectUInt(u64.from(callsSeen(&uni rxCalls, 300i64)), 0u64, "no application work before the cookie");
+
+  // A real handshake: the application is asked once, and messages go both ways, sealed
+  let client, clientEv = match connectGuarded(to, cfg, Uni[ClientSide](ClientSide(1u32))) {
+    case let Ok(p) { p }
+    case let Err(e) { panic("connect failed") }
+  };
+  pumpNetEvents(clientEv, txC);
+  var sconns = List[Connection]();
+  var cconns = List[Connection]();
+  var sText = String();
+  var cText = String();
+  expectStr(next(&uni rxS, 5000i64, &uni sconns, &uni sText).view(), "J", "the server's connection joins");
+  expectStr(next(&uni rxC, 5000i64, &uni cconns, &uni cText).view(), "J", "the client's connection joins");
+  expectUInt(u64.from(callsSeen(&uni rxCalls, 100i64)), 1u64, "the application was asked once");
+  sconns[0usize].sendReliable(copyPacket(bytesOf("from server").view()).freeze());
+  cconns[0usize].sendReliable(copyPacket(bytesOf("from client").view()).freeze());
+  expectStr(next(&uni rxC, 5000i64, &uni cconns, &uni cText).view(), "M", "the client hears the server");
+  expectStr(cText.view(), "from server", "what the server sent");
+  expectStr(next(&uni rxS, 5000i64, &uni sconns, &uni sText).view(), "M", "the server hears the client");
+  expectStr(sText.view(), "from client", "what the client sent");
+  client.endpoint.shutdown();
+  server.endpoint.shutdown();
+
+  // A server application that refuses: the dial is refused
+  var txCalls2: Sender[u32];
+  var rxCalls2: Receiver[u32];
+  txCalls2, rxCalls2 = Channel[u32].make();
+  var txS2: Sender[NetEvent];
+  var rxS2: Receiver[NetEvent];
+  txS2, rxS2 = Channel[NetEvent].make();
+  var txC2: Sender[NetEvent];
+  var rxC2: Receiver[NetEvent];
+  txC2, rxC2 = Channel[NetEvent].make();
+  let server2, serverEv2 = match listenGuarded(SocketAddr.localhost(0u16), cfg, Uni[ServerSide](ServerSide(txCalls2, true))) {
+    case let Ok(p) { p }
+    case let Err(e) { panic("listen failed") }
+  };
+  pumpNetEvents(serverEv2, txS2);
+  let client2, clientEv2 = match connectGuarded(SocketAddr.localhost(server2.port), cfg, Uni[ClientSide](ClientSide(1u32))) {
+    case let Ok(p) { p }
+    case let Err(e) { panic("connect failed") }
+  };
+  pumpNetEvents(clientEv2, txC2);
+  var none = List[Connection]();
+  var t = String();
+  expectStr(next(&uni rxC2, 8000i64, &uni none, &uni t).view(), "LR", "a refusing application leaves the dial refused");
+  expect(callsSeen(&uni rxCalls2, 100i64) >= 1u32, "the refusing application was asked");
+  client2.endpoint.shutdown();
+  server2.endpoint.shutdown();
+  done()
+}
