@@ -1277,8 +1277,9 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
     // Each argument is checked against the field it fills when the implicit
     // init is the only one, as a literal's values are, and against the
     // parameter it fills when one init is declared and the struct is not
-    // generic, as a call's are; otherwise with no expectation, as an overload
-    // set's arguments are
+    // generic, as a call's are; against the type every init of an overload set
+    // that takes this many arguments declares for it, when they agree; otherwise
+    // with no expectation
     FnSigNode *onesig = NULL;
     if (inits && inits->tag == FnDclTag && fnDclIsInit((FnDclNode*)inits)
         && genericGetInfo((INode*)strnode) == NULL && ((FnDclNode*)inits)->vtype
@@ -1302,6 +1303,13 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
         }
         else if (onesig && (*argsp)->tag != NamedValTag)
             expect = ((IExpNode*)nodesGet(onesig->parms, argi + 1))->vtype;
+        else if (inits->tag == FnOverloadDclTag && (*argsp)->tag != NamedValTag) {
+            // several inits: the type every one that takes this many arguments
+            // declares for it, as a call's overload set gives (fnCallArgAgreed)
+            INode *agreed = fnCallArgAgreed(inits, 1, argi, node->args->used);
+            if (agreed)
+                expect = agreed;
+        }
         if (!argschecked)
             inodeTypeCheck(pstate, argsp, expect);
         if ((*argsp)->tag == NamedValTag)
