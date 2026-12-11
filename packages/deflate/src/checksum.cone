@@ -65,6 +65,49 @@ fn @target("ssse3,sse4.1") adlerGroups(data: &Array[u8], at: usize, groups: usiz
   *y = *y + n * a0 + u32.from(wsum.sum());
   *x = a0 + u32.from(acc.sum());
 }
+
+// The same, in 256-bit vectors (AVX2): the 32 bytes of a group are two 16-byte loads widened to sixteen 16-bit
+// lanes each, so each 'pmaddwd' takes sixteen bytes. The weights, the 32-group limit of the 16-bit byte sums and
+// the bounds are those of adlerGroups.
+fn @target("avx2") adlerGroupsWide(data: &Array[u8], at: usize, groups: usize, x: &uni u32, y: &uni u32) {
+  let n = 32u32 * u32.from(groups);
+  let n16 = i16.from(n);
+  let w0 = Vector[i16, 16]() <- 0i16, 1i16, 2i16, 3i16, 4i16, 5i16, 6i16, 7i16, 8i16, 9i16, 10i16, 11i16, 12i16, 13i16, 14i16, 15i16;
+  let w1 = Vector[i16, 16]() <- 16i16, 17i16, 18i16, 19i16, 20i16, 21i16, 22i16, 23i16, 24i16, 25i16, 26i16, 27i16, 28i16, 29i16, 30i16, 31i16;
+  var wa = Vector[i16, 16]() <- fill n16;
+  var wb = wa - w1;
+  wa = wa - w0;
+  let step = Vector[i16, 16]() <- fill 32i16;
+  let ones = Vector[i32, 16]() <- fill 1i32;
+  var acc = Vector[i32, 8]() <- fill 0i32;
+  var wsum = Vector[i32, 8]() <- fill 0i32;
+  var g = 0usize;
+  var p = at;
+  while g < groups {
+    let stop = if g + 32usize < groups {g + 32usize} else {groups};
+    var a16 = Vector[i16, 16]() <- fill 0i16;
+    while g < stop {
+      let v = Vector[u8, 16].load(data, p);
+      let u = Vector[u8, 16].load(data, p + 16usize);
+      let a = Vector[i16, 16].from(v);
+      let b = Vector[i16, 16].from(u);
+      let ma = Vector[i32, 16].from(a) * Vector[i32, 16].from(wa);
+      let mb = Vector[i32, 16].from(b) * Vector[i32, 16].from(wb);
+      wsum = wsum + ((ma.(0, 2, 4, 6, 8, 10, 12, 14) + ma.(1, 3, 5, 7, 9, 11, 13, 15))
+                   + (mb.(0, 2, 4, 6, 8, 10, 12, 14) + mb.(1, 3, 5, 7, 9, 11, 13, 15)));
+      a16 = a16 + (a + b);
+      wa = wa - step;
+      wb = wb - step;
+      p = p + 32usize;
+      g = g + 1usize;
+    }
+    let t = Vector[i32, 16].from(a16) * ones;
+    acc = acc + (t.(0, 2, 4, 6, 8, 10, 12, 14) + t.(1, 3, 5, 7, 9, 11, 13, 15));
+  }
+  let a0 = *x;
+  *y = *y + n * a0 + u32.from(wsum.sum());
+  *x = a0 + u32.from(acc.sum());
+}
 }
 
 // An Adler-32 in progress: feed it pieces, ask 'value' at any point. The
@@ -78,21 +121,30 @@ pub struct Adler32 {
   // Takes in data[from, to): by 16-byte vectors where the processor has the instructions for a good
   // vector loop (x86-64 with SSSE3 and SSE4.1), else a byte at a time
   pub fn update(self: &mut, data: &Array[u8], from: usize, to: usize) {
-    self.run(data, from, to, false);
+    self.run(data, from, to, 0);
   }
 
   // The same, always the portable byte-at-a-time loop (for tests that compare it with the vector path)
   pub fn updateScalar(self: &uni, data: &Array[u8], from: usize, to: usize) {
-    self.run(data, from, to, true);
+    self.run(data, from, to, 1);
   }
 
-  fn run(self: &mut, data: &Array[u8], from: usize, to: usize, scalar: bool) {
+  // The same, as if the processor had no AVX2: the 16-byte path where there is SSSE3 and SSE4.1 (for tests
+  // that run that path on a machine that would take the 32-byte one)
+  pub fn updateNoAvx2(self: &uni, data: &Array[u8], from: usize, to: usize) {
+    self.run(data, from, to, 2);
+  }
+
+  // mode 0: the best path the processor has; 1: the byte loop; 2: the 16-byte path, never the AVX2 one
+  fn run(self: &mut, data: &Array[u8], from: usize, to: usize, mode: i32) {
     var x = a;
     var y = b;
     var i = from;
     var vec = false;
+    var wide = false;
     #if #arch == .x64 {
-      vec = !scalar && mem.cpuHas("ssse3") && mem.cpuHas("sse4.1");
+      vec = mode != 1 && mem.cpuHas("ssse3") && mem.cpuHas("sse4.1");
+      wide = mode == 0 && mem.cpuHas("avx2");
     }
     while i < to {
       // 5552 bytes cannot overflow 32 bits before the modulo
@@ -101,7 +153,11 @@ pub struct Adler32 {
         if vec && stop - i >= 64usize {
           // whole 32-byte groups; the bytes after them go through the loop below
           let groups = (stop - i) / 32usize;
-          adlerGroups(data, i, groups, &uni x, &uni y);
+          if wide {
+            adlerGroupsWide(data, i, groups, &uni x, &uni y);
+          } else {
+            adlerGroups(data, i, groups, &uni x, &uni y);
+          }
           i = i + groups * 32usize;
         }
       }
