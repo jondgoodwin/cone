@@ -1930,7 +1930,16 @@ class Linker:
         A timeout says something about the machine, not the linker, so it is
         tried once more. A banner is an answer and is not asked for again.
         A list is a command that stands in for link.exe (linker_selftest).
+
+        A link.exe under a ``Microsoft Visual Studio`` folder is taken as
+        Microsoft's without being run: inside a gate's process tree
+        ``link.exe /?`` stalled at process start (row 1383). Any other
+        link.exe (Git for Windows' coreutils one) still has to say so.
         """
+        if (isinstance(tool, str)
+                and any(part.lower() == "microsoft visual studio" for part in Path(tool).parts)
+                and Path(tool).is_file()):
+            return True
         argv = [tool] if isinstance(tool, str) else list(tool)
         for _ in range(2):
             try:
@@ -2772,6 +2781,39 @@ TIMEOUT_EFFECTIVE = [
     ((60.0, None), 60.0), ((5.0, None), 5.0),
     ((60.0, 30.0), 60.0), ((60.0, 60.0), 60.0), ((60.0, 90.0), 90.0),
 ]
+
+
+def msvc_path_selftest() -> int:
+    """Row 1383: a link.exe under 'Microsoft Visual Studio' is accepted without
+    running it; any other still goes through the banner check. Returns the checks run."""
+    import tempfile
+    import types
+    from unittest import mock
+
+    wrong = []
+    checks = 0
+    with tempfile.TemporaryDirectory(prefix="cone-linker-selftest-") as tmp:
+        vs = Path(tmp) / "Microsoft Visual Studio" / "VC" / "bin"
+        git = Path(tmp) / "Git" / "usr" / "bin"
+        for d in (vs, git):
+            d.mkdir(parents=True)
+            (d / "link.exe").write_bytes(b"")
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return types.SimpleNamespace(stdout="", stderr="")
+
+        with mock.patch.object(subprocess, "run", fake_run):
+            checks += 1
+            if not Linker._is_msvc_linker(str(vs / "link.exe")) or calls:
+                wrong.append("  a link.exe under 'Microsoft Visual Studio' was not accepted unrun")
+            checks += 1
+            if Linker._is_msvc_linker(str(git / "link.exe")) or len(calls) != 1:
+                wrong.append("  a Git-style link.exe skipped the banner check")
+    if wrong:
+        raise SuiteError("linker selftest failed:\n" + "\n".join(wrong))
+    return checks
 
 
 def timeout_selftest() -> int:
@@ -4718,6 +4760,7 @@ def main(argv: list[str]) -> int:
         # is reported here as one fault rather than as many failed checks.
         demangle_selftest()
         timeout_checks = timeout_selftest()
+        linker_checks = msvc_path_selftest()
         forbid_checks = forbidden_selftest()
         matches_checks = matches_selftest()
         if args.selftest:
@@ -4725,6 +4768,7 @@ def main(argv: list[str]) -> int:
             print(f"//~! forbidden text: {forbid_checks} checks hold")
             print(f"demangler: {len(DEMANGLE_EXAMPLES)} worked examples read as the scheme says")
             print(f"check 'matches': {matches_checks} checks of the count and its refusals hold")
+            print(f"linker recognition: {linker_checks} checks hold")
             print(f"scenario timeout: {timeout_checks} checks of the key and the limit it chooses hold")
             print(f"linker probe: {linker_selftest()} checks of its retry and exit status hold")
             return 0
