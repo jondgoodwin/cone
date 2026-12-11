@@ -564,6 +564,10 @@ pub actor ConnActor is ExchangeHost {
       }
       if shareWaiting && hx.hasHeld() {hx.drainHeld(&uni sc);}
       if writing && now >= writeBy {
+        if !stalledOut {
+          stalledOut = true;
+          SendShare.countStall();
+        }
         sc.abort();
         sock.cancelWrite();
       }
@@ -667,7 +671,7 @@ pub actor ConnActor is ExchangeHost {
   fn shareWatch(self) {
     if sc.shareBound() {
       if hx.hasHeld() && !shareWaiting {
-        if sc.waitShare(page, 1u64, id) {hx.drainHeld(&uni sc);}
+        if sc.waitShare(hx.heldNeed(page), 1u64, id) {hx.drainHeld(&uni sc);}
         else {shareWaiting = true;}
       }
     }
@@ -937,6 +941,7 @@ pub actor ConnActor is ExchangeHost {
     var dead = aio.Socket.none();
     dead <-> sock;
     hx.clear(&mut sc, selfactor);
+    sc.leaveShare();
     srv.connEnded(id);
   }
 

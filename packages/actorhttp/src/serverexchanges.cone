@@ -1043,6 +1043,25 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // Some walk holds a refused piece
   fn hasHeld(self: &) bool {full.len() > 0usize}
 
+  // The pool bytes the first refused piece needs (what the share is waited on for), or 'least' when none is found
+  fn heldNeed(self: &mut, least: usize) usize {
+    var need = least;
+    if full.len() == 0usize {return need;}
+    let at = full.peekFront().unwrap();
+    match streams.getMut(&at.stream) {
+      case let Some(r) {
+        if r.rid == at.rid {
+          match &r.held {
+            case let &Some(b) {if b.capacity() > need {need = b.capacity();}}
+            else {}
+          }
+        }
+      }
+      else {}
+    }
+    need
+  }
+
   // The refused pieces, offered to the protocol again: a walk whose piece it takes goes on
   fn drainHeld(self: &mut, sc: &mut C) {
     var n = full.len();
