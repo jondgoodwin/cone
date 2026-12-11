@@ -40,7 +40,12 @@
 // thread makes, when the thread is an actors worker (a worker is shared by every
 // actor that runs on it, so a 'Gc' made during one actor's turn would be
 // collected and finalized during others'): a helper an actor calls may not make
-// one. The main thread and threads from the thread package collect as usual;
+// one. The main thread and threads from the thread package collect as usual, and
+// a thread's end (Question 57 (a), row 1407) finalizes every object still alive,
+// newest first, and frees the heap, with no call in the thread's code: a thread's
+// first Gc arms conestd's thread-exit slot (threadexit.c, as bufpool does), which
+// runs the end on that thread once its function has returned. The main thread's
+// end, the program's, stays under the 27 Nov rule: nothing is run;
 // nothing yet guards a 'Gc' handed from one plain thread to another.
 //
 // THE NAME. The package is 'collector' and its region ref is 'Gc'. The 'mod'
@@ -239,6 +244,7 @@ let gcFree: Kind4[u64, u64, u64, u64];
 fn @initpure init() {
   gcMake = Kind4[u64, u64, u64, u64].make("gc.make", "memory", Level.Trace, "elem", "n", "inst", "aux");
   gcFree = Kind4[u64, u64, u64, u64].make("gc.free", "memory", Level.Trace, "elem", "n", "inst", "aux");
+  exitId = cone_threadExitAdd(&collectorThreadEnded);
 }
 
 // The colour bits: two whites, whose meanings swap at each flip, black, and
@@ -267,6 +273,18 @@ const stepMul = 2usize;
 // conestd's flag, set by the actors package on each worker thread it starts: 1 on a worker
 // (readEnv, below, refuses to make a 'Gc' there)
 extern fn @c cone_isActorWorker() u32;
+// conestd's threadexit.c: the process's thread-exit slot (bufpool uses it the same way)
+extern fn @c cone_threadExitAdd(callback: &fn @c ()) u32;
+extern fn @c cone_threadExitArm(id: u32);
+
+// The collector's number in the thread-exit slot, set once by init (not thread-local); 0 when none was to be had
+let exitId: u32;
+
+// A thread ends: the slot calls this on it while its thread-locals are still there. A thread that
+// never made a Gc never armed the slot, and a program's own end runs nothing (threadexit.c)
+fn @c collectorThreadEnded() {
+  Gc.endThread();
+}
 
 // All of the collector's state below is @threadlocal: each thread has its own
 // lists, phase, counters and settings, all starting from the values written
@@ -400,6 +418,7 @@ pub struct Gc is RegionRef, Traced {
   fn readEnv() {
     if !envRead {
       envRead = true;
+      cone_threadExitArm(exitId);    // so collectorThreadEnded runs when this thread ends (0: no slot, nothing is armed)
       // Once a thread, on its first allocation: an actors worker is shared by every actor
       // that runs on it, so a 'Gc' made there is collected and finalized during other actors'
       // turns, on whatever worker (row 993). The compiler's ErrorGcStopgap refuses a 'Gc' written
@@ -822,6 +841,53 @@ pub struct Gc is RegionRef, Traced {
       else { while gcPhase == finalizePhase { work = work + finalizeOne(); } }
     }
     work
+  }
+
+  // A thread's end (row 1407), run by conestd's thread-exit slot (collectorThreadEnded) once the
+  // thread's function has returned and holds no root: collect once more, then finalize every object
+  // alive, newest first (what ActorGc does at an actor's death), and free the heap whole. A final
+  // that panics panics as everywhere else (ActorGc's death has no other way either); a final
+  // that makes a new object has it finalized and freed too.
+  fn endThread() {
+    if stepping {
+      return;
+    }
+    fullCollect(false);
+    stepping = true;
+    while finobj != 0usize {
+      let at = finobj;
+      let h = header(at);
+      finobj = h.next;
+      h.marked = h.marked | finalizedBit;
+      h.next = allgc;
+      allgc = at;
+      nfinalized = nfinalized + 1usize;
+      let fin = (h.ty as &TypeRecord).finalize;
+      fin(valueOf(at));
+    }
+    var at = allgc;
+    while at != 0usize {
+      let h = header(at);
+      let next = h.next;
+      let bytes = heldBytes(h);
+      totalBytes = totalBytes - bytes;
+      nobjects = nobjects - 1usize;
+      nfreed = nfreed + 1usize;
+      gcFree.emit(u64.from(bytes), u64.from(totalBytes), 0u64, u64.from(nobjects));
+      libc.free(at as *u8);
+      at = next;
+    }
+    allgc = 0usize;
+    tobefnz = 0usize;
+    grays = 0usize;
+    estimate = 0usize;
+    oldGenBytes = 0usize;
+    gcPhase = pausePhase;
+    sweepList = 0u32;
+    sweepAt = 0usize;
+    barrierOn = false;
+    oldGen = false;
+    stepping = false;
   }
 
   // A whole collection, stop-the-world. One in progress is finished first --

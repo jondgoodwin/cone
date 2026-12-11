@@ -21,6 +21,7 @@ congo run --example        list this package's examples
 congo run -- a b           arguments after '--' go to the program
 congo test                 build the package, run its tests, build its examples
 congo test vec             only the tests and examples with 'vec' in their name
+congo test --clean-passed  delete each passed test's and example's build folder
 congo test --bless         write a new test's expected output from a run
 congo update               bring an installed Cone to the newest release ("Updating an installed Cone")
 congo update --check       say what is installed and what is newest, and change nothing
@@ -32,6 +33,7 @@ congo build --no-cache     compile everything, whatever an earlier build left
 congo build --release --strip   no debug info, and no .pdb beside the .exe
 congo build --release --lto     optimise across the packages at link time (ThinLTO)
 congo test --allmethods         check every method of every instance, used or not
+congo test --sanitize=address   build under a sanitizer (address, thread or leak; Linux only for now)
 congo layout               build the package and print each struct's size, alignment, field offsets and
                            padding bytes (a struct padded by a quarter of its size or more is marked
                            PADDED); it changes nothing, and `congo.py` has it, not yet the Cone port
@@ -88,6 +90,19 @@ compile. `conec` compiles a generic type instance's method, and a type's copy of
 default, only if something refers to it (`compiler/c/doc/nodes/generic.md`, "Method bodies
 on demand"), so a mistake in a method a program does not use goes unreported; with the
 option every one is made and checked.
+
+`--sanitize=address|thread|leak`, given to `build`, `run` or `test`, passes `--sanitize=<kind>`
+to every `conec` compile, which marks each function it defines with `sanitize_address` or
+`sanitize_thread` (`leak` takes the address mark, and checks only at exit), and adds
+`-fsanitize=<kind>` to the link line. The kind is on `conec`'s command line, so it is part of
+every compile's build-cache key, and of the name of the shared build folder: a sanitized build
+never stands in for a plain one. Linux only for now: on Windows Congo stops with "--sanitize is
+Linux only for now". `conestd` is instrumented too: Congo builds a second copy beside the plain
+one, in `conestd-sanitize-<kind>/libconestd.a` (its Cone module through `conec --sanitize=<kind>`,
+its C files with `-fsanitize=<kind>`), rebuilds it when conec or a conestd, core or libc source
+changes, and links it instead of the plain `libconestd.a`, which a plain build still links. The
+C files, and the link, use `clang-23` or `clang` (`CONGO_SANITIZE_CC` names another), so the
+sanitizer runtime is the compiler's own.
 
 Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`, or
 as `python tools/congo/congo.py`. Put `tools/congo/` on `PATH` to type `congo`.
@@ -1133,7 +1148,11 @@ compile has a **key**, a SHA-256 over:
   that leaves its include file byte for byte the same compiles the import
   alone, and the program links its new object. Where `conec` loads the
   prelude from its packages folder rather than from `core`'s include file
-  (`core`'s own compile, and `libc`'s), `core`'s source is read too;
+  (`core`'s own compile, and `libc`'s), `core`'s source is read too. Also
+  every file a source names with `#embed("path")` (provisional), by content
+  (`embed <hash> <path>` lines in the key): `conec` has no dependency list, so
+  Congo reads the sources for the call, and a changed embedded file compiles
+  that package again;
 - the content of `conec` and of `conestd`, never their times: a rebuilt
   compiler compiles everything again;
 - `conec`'s whole command line, which holds the mode, every `-D` define and

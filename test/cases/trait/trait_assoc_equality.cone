@@ -1,0 +1,79 @@
+// An associated type's equality in a constraint, 'Seq[T, Cursor = Up]': the
+// type meeting the trait must say that associated type is exactly the one
+// written. It is a bound's, a 'where' clause's or a '#if''s, may name a type
+// parameter, which is then read off the argument, and may name another
+// parameter's associated type, 'Holder[Item = A.Item]'.
+//
+// Verdict: run. Basis: doc/manual/mod-substitution.html, "Associated types".
+
+mod trait_assoc_equality;
+
+import stdio use *;
+
+trait Seq[T] {
+  type Cursor: Iterator[T];
+  pub fn iter(self: &) Cursor;
+}
+
+struct Up is Iterator[i64] {
+  pub n: i64;
+  pub top: i64;
+  pub fn next(self: &mut) Option[i64] {
+    if n >= top { None } else { n = n + 1; Some(n) }
+  }
+}
+
+struct Climb {
+  pub n: i64;
+  pub fn iter(self: &) Up { Up(0, n) }
+}
+
+trait Holder {
+  type Item;
+  pub fn get(self: &) Item;
+}
+
+struct Num {
+  pub n: i64;
+  pub fn get(self: &) i64 { n }
+}
+
+struct Other {
+  pub n: i64;
+  pub fn get(self: &) i64 { n * 10 }
+}
+
+// A bound requires the cursor
+fn total[C: Seq[i64, Cursor = Up]](c: &C) i64 {
+  var sum = 0i64;
+  var cur: Up = c.iter();
+  each v in cur {
+    sum = sum + v;
+  }
+  sum
+}
+
+// The equality's own parameter, K, is read off the argument
+fn cursorOf[C, K](c: &C) K where C is Seq[i64, Cursor = K] {
+  c.iter()
+}
+
+// Two associated types related, in a parameter list and in a 'where' clause
+fn both[A: Holder, B: Holder[Item = A.Item]](a: &A, b: &B) i64 {
+  a.get() + b.get()
+}
+
+fn bothWhere[A, B](a: &A, b: &B) i64 where A is Holder && B is Holder[Item = A.Item] {
+  a.get() + b.get()
+}
+
+fn main() {
+  let c = Climb(4);
+  print <- total(&c), "\n";              // 1 + 2 + 3 + 4 = 10
+  var k = cursorOf(&c);
+  print <- k.top, "\n";                  // 4
+  let a = Num(2);
+  let b = Other(3);
+  print <- both(&a, &b), "\n";           // 2 + 30 = 32
+  print <- bothWhere(&b, &a), "\n";      // 30 + 2 = 32
+}

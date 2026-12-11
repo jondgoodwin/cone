@@ -57,12 +57,12 @@ with the author is the claim that these rule rather than describe.**
 | `nametblHookNode` | save `name->node`, then overwrite it |
 | `nametblHookNamespace` | hook every occupied slot of a `Namespace` |
 | `nametblHookHideBelow` | hook every name the tables beneath hooked back to what it had before any of them, once per name |
-| `nametblHookPop` | restore every saved pair in the order saved, drop the table |
+| `nametblHookPop` | restore every saved pair, last saved first, so a name hooked twice in one table gets back what it had before the first; drop the table |
 
 Push and pop sites: `modFoldNames` and `modNameRes` (via `modHook`, the whole module namespace),
 `structNameRes` (generic parms, then the whole type namespace, then each
-inherited member as it lands), `structNameResDemand` (another module's
-namespace, via `modHook`), `fnDclNameRes`
+inherited member as it lands), `structNameResDemand` (the demanded type's
+module namespace, via `modHook`), `fnDclNameRes`
 (generic parms, then value parms), `macroNameRes` (type parms, then each value
 parm after its type is resolved), `blockNameRes`
 (locals, accumulated one at a time as they are reached), and
@@ -114,8 +114,8 @@ pushes two tables: one that hides every name the tables beneath it hooked
 (`nametblHookHideBelow`), and over it the module's namespace, which is the table
 a fold's binding joins (`modFoldBind`). So wherever a module is entered while
 something else is hooked — a module's folds run dependency-first from inside
-another's (`modFoldNames`), a type resolved by demand from another module
-(`structNameResDemand`), an extending enum demanded from a function body
+another's (`modFoldNames`), a type resolved by demand from another type or
+from another module (`structNameResDemand`), an extending enum demanded from a function body
 (`structEnumDemandSet`) — only that module's own names and the permanently bound
 ones are in reach. Layering would let the outer scope's names answer whatever
 the inner module's namespace does not hold: a sister's `use Dir;` would find the
@@ -151,13 +151,13 @@ type's own — and those members are *copies*, or aliases bound to members, of a
 trait or a field type whose own members must therefore be complete first. So
 `structNameRes` demands the trait, and the type of each field carrying a `use`
 clause (`structNameResDemand`): resolves it now if the walk has not reached
-it, in its own module's scope when it lives elsewhere.
+it, in its own module's scope.
 Two marks on the type make that safe, `NameResolving` and `NameResolved`, and a
-trait found still under way is a cycle, `ErrorCircular`. The demand is confined
-to a type reached from a type, so what is hooked at the jump is always module
-names and the demanding type's generic parameters. Where the target lives in
-another module, that module's namespace is hooked in place of them (`modHook`,
-section 2) — a namespace that already holds everything that
+trait found still under way is a cycle, `ErrorCircular`. A demand from inside a
+type, or from another module, hooks the target's module namespace in place of
+everything hooked (`modHook`, section 2), with a generic module's parameters
+over it, so the demanding type's names and generic parameters are out of reach
+(`module_demand_scope`). That namespace already holds everything that
 module folded in, since every module's folds run before any module's body. The
 demand asks for `modFoldNames` on that module first, which does something only
 where the fold pass itself is what reached the type — and where that module's

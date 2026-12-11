@@ -106,7 +106,11 @@ INode *cloneFnCallNode(CloneState *cstate, FnCallNode *node) {
         if (generic && generic != ((NameUseNode*)newnode->objfn)->dclnode
             && ((generic->tag == StructTag && ((StructNode*)generic)->genericinfo && !cstate->modinst)
                 || (generic->tag == ModuleTag && ((ModuleNode*)generic)->genericinfo))
-            && fnCallHasTypeArgs(newnode))
+            // A number parameter's brackets, 'Buf[N]', hold no type: they are
+            // its arguments all the same
+            && (fnCallHasTypeArgs(newnode)
+                || (generic->tag == StructTag && (newnode->flags & FlagIndex) && !(newnode->flags & FlagCtorParen)
+                    && genericHasValueParm(((StructNode*)generic)->genericinfo))))
             ((NameUseNode*)newnode->objfn)->dclnode = generic;
     }
     return (INode *)newnode;
@@ -560,6 +564,24 @@ void fnCallNameRes(NameResState *pstate, FnCallNode **nodep) {
     if (node->args) {
         for (nodesFor(node->args, cnt, argsp))
             inodeNameRes(pstate, argsp);
+    }
+    // A generic type's argument is a number or a value parameter alone,
+    // 'Ring[T, N]': 'Ring[T, N + 1]' is refused, as 'Array[T, N + 1]' is
+    if (node->args && (node->flags & FlagIndex) && !(node->flags & FlagCtorParen) && node->methfld == NULL
+        && isNameUseNode(node->objfn)) {
+        INode *typedcl = nameUseGetDcl((NameUseNode*)node->objfn);
+        if (typedcl && typedcl->tag == StructTag && typedcl != (INode*)arrayTypeDcl
+            && typedcl != (INode*)vectorTypeDcl && ((StructNode*)typedcl)->genericinfo) {
+            for (nodesFor(node->args, cnt, argsp)) {
+                if (((*argsp)->tag == FnCallTag && ((*argsp)->flags & FlagIndex))
+                    || isNameUseNode(*argsp) || !genericMentionsValueParm(*argsp))
+                    continue;
+                errorMsgNode(*argsp, ErrorGenValueArith,
+                    "A type's number argument is a number or a value parameter alone, 'Ring[T, N]'. Arithmetic over a value parameter in a type, like this one, is not supported.");
+                node->vtype = errorType;
+                return;
+            }
+        }
     }
     // In a macro's body, '+=' or '<-' on a plain parameter is refused here
     if (node->flags & FlagOpAssgn)
@@ -1116,9 +1138,12 @@ void fnCallFinalizeArgs(TypeCheckState *pstate, FnCallNode *node) {
                     errorMsgNode(*argsp, ErrorPrivateMatch, "Expression's type does not match declared parameter.%s", privwhy);
                 else if (structDefaultRefWhy(privwhy, sizeof(privwhy), argtype, parmtype))
                     errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter.%s", privwhy);
-                else
-                    errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter%s",
-                        iexpImmBorrowHint(*argsp, ((IExpNode*)*parmp)->vtype));
+                else {
+                    char types[460];
+                    errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter%s%s",
+                        iexpImmBorrowHint(*argsp, ((IExpNode*)*parmp)->vtype),
+                        iexpSizeTypes(types, sizeof(types), *argsp, ((IExpNode*)*parmp)->vtype));
+                }
             }
         }
         parmp++;
@@ -1390,6 +1415,14 @@ static int fnCallIndexLends(INode *held) {
     return 1;
 }
 
+// Is this '&imm x[i]': an index of a borrow written '&imm' (borrowReassocIndex made the
+// borrow of 'x' the receiver, as '(&imm x)[i]')?
+static int fnCallImmIndex(FnCallNode *node) {
+    return (node->flags & FlagIndex) && (node->flags & FlagBorrow) && node->objfn->tag == BorrowTag
+        && ((RefNode*)node->objfn)->perm != unknownType && isTypeNode(((RefNode*)node->objfn)->perm)
+        && itypeGetTypeDcl(((RefNode*)node->objfn)->perm) == (INode*)immPerm;
+}
+
 // The method an index or a call that names none calls: '()' for a call; for an
 // index '[]', or '&[]' where the element is wanted as a place that may be
 // written. '&x[i]' with no permission written is the read-only borrow of the
@@ -1401,6 +1434,10 @@ static Name *fnCallImplicitName(FnCallNode *node, INode *objtype) {
     if (!(node->flags & FlagIndex))
         return parensName;
     if (!(node->flags & FlagBorrow))
+        return indexName;
+    // '&imm x[i]' calls '[]' too, where every '[]' lends (fnCallIndexLends); the borrow of
+    // 'x' is its receiver, which must be 'imm' (fnCallImmIndex)
+    if (fnCallImmIndex(node) && fnCallIndexLends(objtype))
         return indexName;
     if (node->objfn->tag == BorrowTag && ((RefNode*)node->objfn)->perm == unknownType
         && fnCallIndexLends(objtype))
@@ -3099,6 +3136,45 @@ static void fnCallLowerTupleCompare(TypeCheckState *pstate, FnCallNode *node) {
     node->methfld = NULL;
     node->vtype = ((FnSigNode*)instance->vtype)->rettype;
     fnCallFinalizeArgs(pstate, node);
+}
+
+// '.hash(h)' on a fixed array whose elements are Hash, through any depth of arrays:
+// core's 'mem.arrayHash' (arrayHashFn), instantiated at the array type and that
+// element. Answers 0, changing nothing, where this is not such a call.
+static int fnCallLowerArrayHash(TypeCheckState *pstate, FnCallNode *node) {
+    if (node->methfld == NULL || !isNameUseNode(node->methfld)
+        || ((NameUseNode*)node->methfld)->namesym != hashName
+        || node->args == NULL || node->args->used != 1 || arrayHashTrait() == NULL)
+        return 0;
+    INode *arraytype = iexpGetTypeDcl(node->objfn);
+    if (arraytype->tag == RefTag) {
+        // Nothing is reached through a key: the dispatch refuses it
+        if (lifeIsKey(arraytype))
+            return 0;
+        arraytype = itypeGetTypeDcl(((RefNode*)arraytype)->vtexp);
+    }
+    if (arraytype->tag != ArrayTag)
+        return 0;
+    INode *elemtype = arrayElemType(arraytype);
+    while (itypeGetTypeDcl(elemtype)->tag == ArrayTag)
+        elemtype = arrayElemType(itypeGetTypeDcl(elemtype));
+    if (!genericTypeIs(elemtype, arrayHashTrait()))
+        return 0;
+    Nodes *typeargs = newNodes(2);
+    nodesAdd(&typeargs, arraytype);
+    nodesAdd(&typeargs, elemtype);
+    FnDclNode *instance = genericMethodInstance(pstate, node, arrayHashFn(), typeargs, unknownType);
+    if (instance == NULL) {
+        node->vtype = errorType;
+        return 1;
+    }
+    fnCallLendEnumOperand(pstate, &node->objfn);
+    nodesInsert(&node->args, node->objfn, 0);
+    node->objfn = (INode*)newNameUseFromDclNode((INode*)instance, (INode*)node);
+    node->methfld = NULL;
+    node->vtype = ((FnSigNode*)instance->vtype)->rettype;
+    fnCallFinalizeArgs(pstate, node);
+    return 1;
 }
 
 // An array literal compared with an array of another type takes that array's
@@ -4868,7 +4944,7 @@ static void fnCallReadThroughRefs(FnCallNode *node) {
 // generic, or when none could. 'firstparm' is how many parameters the call's
 // receiver fills, 1 for a method called on one. A single declaration is the
 // easiest agreement.
-static INode *fnCallArgAgreed(INode *set, uint32_t firstparm, uint32_t argi, uint32_t nargs) {
+INode *fnCallArgAgreed(INode *set, uint32_t firstparm, uint32_t argi, uint32_t nargs) {
     INode **candp;
     uint32_t ncand;
     if (set->tag != FnDclTag && set->tag != FnOverloadDclTag)
@@ -5225,6 +5301,32 @@ static void fnCallIndexPlace(INode **nodep) {
         (*nodep)->flags |= FlagIndexPlace;
 }
 
+// An '&imm x[i]' lowered to a call of the type's '[]', whose borrow is read-only ('&Item'): the
+// borrow is of an element of an 'imm' collection (its receiver '&imm x' was accepted), so it is
+// given '&imm Item'. Whether the element is the collection's own, which only a '[]' that lends
+// its own block's storage is, is for flow to answer (flowImmIndexCheck: the call's result is
+// 'imm' where its signature says only 'ro')
+static void fnCallImmIndexRetype(FnCallNode *call) {
+    if (call->tag != FnCallTag || !(call->flags & FlagIndex) || call->vtype == NULL || call->vtype == errorType
+            || !isNameUseNode(call->objfn))
+        return;
+    INode *fn = ((NameUseNode*)call->objfn)->dclnode;
+    if (fn == NULL || fn->tag != FnDclTag)
+        return;
+    INode *rettype = iexpGetTypeDcl((INode*)call);
+    if (rettype->tag != RefTag || itypeGetTypeDcl(((RefNode*)rettype)->region) != (INode*)borrowRef
+            || (permGetFlags(((RefNode*)rettype)->perm) & MayWrite)
+            || itypeGetTypeDcl(((RefNode*)rettype)->perm) == (INode*)immPerm)
+        return;
+    RefNode *old = (RefNode*)rettype;
+    RefNode *imm = newRefNodeFull(RefTag, (INode*)call, old->region, newPermUseNode(immPerm), old->vtexp);
+    imm->scope = old->scope;
+    imm->lifename = old->lifename;
+    imm->bound = old->bound;
+    imm->marks = old->marks;
+    call->vtype = (INode*)imm;
+}
+
 void fnCallTypeCheck(TypeCheckState *pstate, FnCallNode **nodep, INode *expectType) {
     FnCallNode *savednode = fnCallExpectNode;
     INode *savedtype = fnCallExpectType;
@@ -5234,12 +5336,19 @@ void fnCallTypeCheck(TypeCheckState *pstate, FnCallNode **nodep, INode *expectTy
     genericExpectStated = expectType != NULL && expectType == genericStatedType;
     int plainindex = ((*nodep)->flags & FlagIndex) && (*nodep)->methfld == NULL
         && !((*nodep)->flags & (FlagBorrow | FlagRange));
+    int immindex = fnCallImmIndex(*nodep);
+    RefNode *savedimmrecv = borrowImmIndexRecv;
+    if (immindex)
+        borrowImmIndexRecv = (RefNode*)(*nodep)->objfn;
     fnCallTypeCheckNode(pstate, nodep, expectType);
+    borrowImmIndexRecv = savedimmrecv;
     fnCallExpectNode = savednode;
     fnCallExpectType = savedtype;
     genericExpectStated = savedstated;
     if (plainindex)
         fnCallIndexPlace((INode**)nodep);
+    if (immindex)
+        fnCallImmIndexRetype((FnCallNode*)*nodep);
     // A call may store another variant over an enum reached through a reference others
     // may share (narrow.h). A field, an element and a number's operator cannot.
     INode *done = *(INode**)nodep;
@@ -6641,6 +6750,8 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
     // Dispatch for correct handling based on the type of the object
     int ownerread = 0;
 dispatch:
+    if (fnCallLowerArrayHash(pstate, node))
+        return;
     switch (objtype->tag) {
     // Pure function call
     case FnSigTag:
@@ -6904,6 +7015,18 @@ void fnCallFlow(FlowState *fstate, FnCallNode **nodep) {
     flowGateShape(fstate, node);
     flowGateLent(fstate, node);
     flowGateHeld(fstate, node->args, 1);
+    // An '&imm x[i]' made from a '[]' that does not say 'imm' is proved by the loan walk
+    // (pwImmIndexCheck), so the function is walked
+    if ((node->flags & FlagIndex) && node->vtype && node->vtype != errorType && isNameUseNode(node->objfn)) {
+        INode *rt = iexpGetTypeDcl((INode*)node);
+        INode *ifn = ((NameUseNode*)node->objfn)->dclnode;
+        if (rt->tag == RefTag && itypeGetTypeDcl(((RefNode*)rt)->perm) == (INode*)immPerm
+                && ifn && ifn->tag == FnDclTag && ((FnDclNode*)ifn)->vtype && ((FnDclNode*)ifn)->vtype->tag == FnSigTag) {
+            INode *sigret = itypeGetTypeDcl(((FnSigNode*)((FnDclNode*)ifn)->vtype)->rettype);
+            if (sigret->tag == RefTag && itypeGetTypeDcl(((RefNode*)sigret)->perm) != (INode*)immPerm)
+                fstate->gate |= FlowGateStore;
+        }
+    }
     // Where this walk is a module's 'init', what a function of the module it
     // calls reads counts as read here
     modInitCall(fstate, node);

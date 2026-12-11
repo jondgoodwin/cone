@@ -361,6 +361,12 @@ FnDclNode *tupleEqFn(uint32_t arity);
 // name resolved, or in a compile whose core declares none
 FnDclNode *sliceEqFn(void);
 
+// Likewise core's generic 'mem.arrayHash[A, T](a: &A, h: &mut Hasher)', which a
+// '.hash(h)' on a fixed array calls (fnCallLowerArrayHash), and core's Hash trait
+void arrayHashDclNameRes(FnDclNode *fndcl);
+FnDclNode *arrayHashFn(void);
+StructNode *arrayHashTrait(void);
+
 // Core's MemRegion struct, known by its name and its package: a CarriesRegion
 // type holds a '*MemRegion'
 int coreIsRegion(INode *dcl);
@@ -395,8 +401,9 @@ void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl);
 void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl);
 
 // The CPU features '@target("...")' and 'mem.cpuHas("...")' know, all x86
-// ones that 'cpuid' answers without a look at the operating system's state
-#define TargetFeatureWords "sse4.1, ssse3, sse4.2, aes, pclmul and sha"
+// ones that 'cpuid' answers, 'fma' also needing the operating system to save
+// the AVX registers ('xgetbv')
+#define TargetFeatureWords "sse4.1, ssse3, sse4.2, aes, pclmul, sha and fma"
 
 // Is the text (not null ended, len bytes) one of those feature names?
 int targetFeatureKnown(char *name, size_t len);

@@ -103,7 +103,8 @@ moved or counted (`flowHandleMoveOrCopy`) and nothing about a variable changes
 as a bare expression statement's do. Generation drops the value at the statement's
 end: `genlStore` hands it to `genlDiscard`, which keeps it in a temporary's slot
 (`genlTempKeep`) so it is finalized with the statement's other temporaries, newest
-first. `_ = f();` is one target taking the whole value, a tuple included. `let _ =
+first: the value is the newest, so it dies before the temporaries it borrowed
+(pinned by `test/cases/move/move_discard_order.cone`). `_ = f();` is one target taking the whole value, a tuple included. `let _ =
 f();` is the same statement (`parseExprBlock` builds an assignment, no
 declaration).
 
