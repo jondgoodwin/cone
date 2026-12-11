@@ -296,19 +296,19 @@ pub fn parse(text: &Array[u8]) Result[Document, TomlError] {
   var doc = Document();
   let bad = badUtf8Line(text);
   if bad != 0u32 {
-    failAt(&mut r, bad, "the text is not UTF-8");
+    failAt(&uni r, bad, "the text is not UTF-8");
   }
   var current = rootTable;
   while !r.failed && r.pos < text.len {
-    skipSpace(text, &mut r);
+    skipSpace(text, &uni r);
     if r.pos < text.len && text[r.pos] == '[' {
-      header(text, &mut r, &mut doc, &mut current);
+      header(text, &uni r, &uni doc, &uni current);
     }
     else if r.pos < text.len && text[r.pos] != '#' && text[r.pos] != '\n' && text[r.pos] != '\r' {
-      keyValue(text, &mut r, &mut doc, current);
+      keyValue(text, &uni r, &uni doc, current);
     }
     else {
-      endLine(text, &mut r, "");
+      endLine(text, &uni r, "");
     }
   }
   if r.failed {
@@ -319,14 +319,14 @@ pub fn parse(text: &Array[u8]) Result[Document, TomlError] {
 }
 
 // The first failure is the one kept
-fn failAt(r: &mut Reader, line: u32, reason: &str) {
+fn failAt(r: &uni Reader, line: u32, reason: &str) {
   if r.failed { return; }
   r.failed = true;
   r.errLine = line;
   r.reason = String.from(reason);
 }
 
-fn fail(r: &mut Reader, reason: &str) { failAt(r, r.line, reason); }
+fn fail(r: &uni Reader, reason: &str) { let line = r.line; failAt(r, line, reason); }
 
 fn isDigit(c: u8) bool { c >= '0' && c <= '9' }
 
@@ -344,14 +344,14 @@ fn startsAt(text: &Array[u8], pos: usize, want: &Array[u8]) bool {
   pos + want.len <= text.len && &text[pos..<pos + want.len] == want
 }
 
-fn skipSpace(text: &Array[u8], r: &mut Reader) {
+fn skipSpace(text: &Array[u8], r: &uni Reader) {
   while r.pos < text.len && (text[r.pos] == ' ' || text[r.pos] == '\t') {
     r.pos = r.pos + 1usize;
   }
 }
 
 // At '#': past the comment, up to the line's end
-fn skipComment(text: &Array[u8], r: &mut Reader) {
+fn skipComment(text: &Array[u8], r: &uni Reader) {
   r.pos = r.pos + 1usize;
   while r.pos < text.len && text[r.pos] != '\n' && text[r.pos] != '\r' {
     if isControl(text[r.pos]) {
@@ -364,7 +364,7 @@ fn skipComment(text: &Array[u8], r: &mut Reader) {
 
 // At a line's end, '\n' or '\r\n': past it. False, having failed, at a '\r'
 // with no '\n' after it, and at anything else.
-fn newline(text: &Array[u8], r: &mut Reader) bool {
+fn newline(text: &Array[u8], r: &uni Reader) bool {
   if text[r.pos] == '\n' {
     r.pos = r.pos + 1usize;
     r.line = r.line + 1u32;
@@ -383,7 +383,7 @@ fn newline(text: &Array[u8], r: &mut Reader) bool {
 
 // Spaces, a comment if there is one, then the line's end or the text's.
 // Anything else fails with 'what'.
-fn endLine(text: &Array[u8], r: &mut Reader, what: &str) {
+fn endLine(text: &Array[u8], r: &uni Reader, what: &str) {
   skipSpace(text, r);
   if r.pos < text.len && text[r.pos] == '#' { skipComment(text, r); }
   if r.failed || r.pos >= text.len { return; }
@@ -391,7 +391,7 @@ fn endLine(text: &Array[u8], r: &mut Reader, what: &str) {
 }
 
 // A bare key, appended to dest: false, having failed, when there is none
-fn readKey(text: &Array[u8], r: &mut Reader, dest: &mut String, what: &str) bool {
+fn readKey(text: &Array[u8], r: &uni Reader, dest: &uni String, what: &str) bool {
   let start = r.pos;
   while r.pos < text.len && isKeyByte(text[r.pos]) { r.pos = r.pos + 1usize; }
   if r.pos > start {
@@ -415,7 +415,7 @@ fn readKey(text: &Array[u8], r: &mut Reader, dest: &mut String, what: &str) bool
 }
 
 // At '[': a table's header, which starts the table its keys go into
-fn header(text: &Array[u8], r: &mut Reader, doc: &mut Document, current: &mut usize) {
+fn header(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: &uni usize) {
   let at = r.line;
   r.pos = r.pos + 1usize;
   if r.pos < text.len && text[r.pos] == '[' {
@@ -424,7 +424,7 @@ fn header(text: &Array[u8], r: &mut Reader, doc: &mut Document, current: &mut us
   }
   skipSpace(text, r);
   var leaf = String();
-  if !readKey(text, r, &mut leaf, "table name") { return; }
+  if !readKey(text, r, &uni leaf, "table name") { return; }
   let first = String.from(leaf.view());
   var name = String.from(leaf.view());
   var parent = String();
@@ -436,7 +436,7 @@ fn header(text: &Array[u8], r: &mut Reader, doc: &mut Document, current: &mut us
     leaf = String();
     r.pos = r.pos + 1usize;
     skipSpace(text, r);
-    if !readKey(text, r, &mut leaf, "table name") { return; }
+    if !readKey(text, r, &uni leaf, "table name") { return; }
     name.append(".");
     name.append(leaf.view());
     skipSpace(text, r);
@@ -477,10 +477,10 @@ fn header(text: &Array[u8], r: &mut Reader, doc: &mut Document, current: &mut us
 }
 
 // A key, '=' and its value, into the current table
-fn keyValue(text: &Array[u8], r: &mut Reader, doc: &mut Document, current: usize) {
+fn keyValue(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: usize) {
   let at = r.line;
   var key = String();
-  if !readKey(text, r, &mut key, "key") { return; }
+  if !readKey(text, r, &uni key, "key") { return; }
   skipSpace(text, r);
   if r.pos < text.len && text[r.pos] == '.' {
     fail(r, "dotted keys ('a.b = ...') are not supported");
@@ -493,9 +493,9 @@ fn keyValue(text: &Array[u8], r: &mut Reader, doc: &mut Document, current: usize
   r.pos = r.pos + 1usize;
   skipSpace(text, r);
   var value = Value(Kind.Text, at, String(), 0i64, false, List[String](), 0.0);
-  if !readValue(text, r, &mut value) { return; }
+  if !readValue(text, r, &uni value) { return; }
   if current == rootTable {
-    addEntry(&mut doc.root, key, value, r);
+    addEntry(&uni doc.root, key, value, r);
   }
   else {
     // A key named like a sub-table of this table, '[a.b]' before 'b = ...' in
@@ -513,13 +513,13 @@ fn keyValue(text: &Array[u8], r: &mut Reader, doc: &mut Document, current: usize
       failAt(r, value.line, m.view());
       return;
     }
-    addEntry(&mut doc.tables[current], key, value, r);
+    addEntry(&uni doc.tables[current], key, value, r);
   }
   endLine(text, r, "expected the end of the line after the value");
 }
 
 // key and its value into t, unless t has the key already
-fn addEntry(t: &mut Table, key: String, value: Value, r: &mut Reader) {
+fn addEntry(t: &mut Table, key: String, value: Value, r: &uni Reader) {
   if t.has(key.view()) {
     var m = String.from("key '");
     m.append(key.view());
@@ -539,7 +539,7 @@ fn addEntry(t: &mut Table, key: String, value: Value, r: &mut Reader) {
 
 // The value after '=', into dest: false, having failed, when there is none
 // the subset holds
-fn readValue(text: &Array[u8], r: &mut Reader, dest: &mut Value) bool {
+fn readValue(text: &Array[u8], r: &uni Reader, dest: &uni Value) bool {
   if r.pos >= text.len || text[r.pos] == '\n' || text[r.pos] == '\r' || text[r.pos] == '#' {
     fail(r, "expected a value after '='");
     return false;
@@ -547,11 +547,11 @@ fn readValue(text: &Array[u8], r: &mut Reader, dest: &mut Value) bool {
   let c = text[r.pos];
   if c == '"' || c == '\'' {
     dest.kind = Kind.Text;
-    return readString(text, r, &mut dest.text);
+    return readString(text, r, &uni dest.text);
   }
   if c == '[' {
     dest.kind = Kind.List;
-    return readList(text, r, &mut dest.list);
+    return readList(text, r, &uni dest.list);
   }
   if c == '{' {
     fail(r, "inline tables ('{...}') are not supported");
@@ -568,10 +568,10 @@ fn readValue(text: &Array[u8], r: &mut Reader, dest: &mut Value) bool {
   }
   if isFloatWord(word) {
     dest.kind = Kind.Float;
-    return readFloat(word, r, &mut dest.float);
+    return readFloat(word, r, &uni dest.float);
   }
   dest.kind = Kind.Integer;
-  readInteger(word, r, &mut dest.integer)
+  readInteger(word, r, &uni dest.integer)
 }
 
 // Whether word is a float's: 'inf' or 'nan' (signed or not), or a number that
@@ -589,7 +589,7 @@ fn isFloatWord(word: &Array[u8]) bool {
 
 // Digits from at on, a '_' only between two of them: the end of the run,
 // those digits appended to out
-fn floatDigits(body: &Array[u8], at: usize, out: &mut String) usize {
+fn floatDigits(body: &Array[u8], at: usize, out: &uni String) usize {
   var i = at;
   while i < body.len {
     let c = body[i];
@@ -606,7 +606,7 @@ fn floatDigits(body: &Array[u8], at: usize, out: &mut String) usize {
 // one), then a fraction, an exponent or both, '_' only between two digits;
 // or 'inf' or 'nan', signed or not. False, having failed, when it is not one
 // or is beyond f64's range.
-fn readFloat(word: &Array[u8], r: &mut Reader, dest: &mut f64) bool {
+fn readFloat(word: &Array[u8], r: &uni Reader, dest: &uni f64) bool {
   let signed = word.len > 0usize && (word[0usize] == '+' || word[0usize] == '-');
   let body = if signed {&word[1usize..]} else {word};
   var clean = String();
@@ -615,11 +615,11 @@ fn readFloat(word: &Array[u8], r: &mut Reader, dest: &mut f64) bool {
     clean.append(body as &str);
   }
   else {
-    var i = floatDigits(body, 0usize, &mut clean);
+    var i = floatDigits(body, 0usize, &uni clean);
     var ok = i > 0usize && !(i > 1usize && body[0usize] == '0');
     if ok && i < body.len && body[i] == '.' {
       clean.appendByte('.');
-      let j = floatDigits(body, i + 1usize, &mut clean);
+      let j = floatDigits(body, i + 1usize, &uni clean);
       ok = j > i + 1usize;
       i = j;
     }
@@ -627,7 +627,7 @@ fn readFloat(word: &Array[u8], r: &mut Reader, dest: &mut f64) bool {
       clean.appendByte('e');
       i = i + 1usize;
       if i < body.len && (body[i] == '+' || body[i] == '-') { clean.appendByte(body[i]); i = i + 1usize; }
-      let j = floatDigits(body, i, &mut clean);
+      let j = floatDigits(body, i, &uni clean);
       ok = j > i;
       i = j;
     }
@@ -663,7 +663,7 @@ fn hasByte(s: &Array[u8], b: u8) bool {
 
 // word as a decimal integer, into dest: false, having failed, when it is
 // another kind of value or none at all
-fn readInteger(word: &Array[u8], r: &mut Reader, dest: &mut i64) bool {
+fn readInteger(word: &Array[u8], r: &uni Reader, dest: &uni i64) bool {
   let signed = word.len > 0usize && (word[0usize] == '+' || word[0usize] == '-');
   let body = if signed {&word[1usize..]} else {word};
   if body.len == 0usize || !isDigit(body[0usize]) {
@@ -719,7 +719,7 @@ fn readInteger(word: &Array[u8], r: &mut Reader, dest: &mut i64) bool {
 
 // At '"': the string, its escapes decoded, appended to dest. False, having
 // failed, at a string the subset does not hold or one not closed.
-fn readString(text: &Array[u8], r: &mut Reader, dest: &mut String) bool {
+fn readString(text: &Array[u8], r: &uni Reader, dest: &uni String) bool {
   if startsAt(text, r.pos, "\"\"\"") || startsAt(text, r.pos, "'''") {
     fail(r, "multi-line strings are not supported");
     return false;
@@ -755,7 +755,7 @@ fn readString(text: &Array[u8], r: &mut Reader, dest: &mut String) bool {
 }
 
 // At '\' in a string: the character it stands for, appended to dest
-fn readEscape(text: &Array[u8], r: &mut Reader, dest: &mut String) bool {
+fn readEscape(text: &Array[u8], r: &uni Reader, dest: &uni String) bool {
   r.pos = r.pos + 1usize;
   if r.pos >= text.len {
     fail(r, "the string is not closed with '\"' on its line");
@@ -795,7 +795,7 @@ fn hexValue(c: u8) u32 {
 
 // The n hex digits after '\u' or '\U': the character they name, appended to
 // dest in UTF-8
-fn readCodePoint(text: &Array[u8], r: &mut Reader, n: usize, dest: &mut String) bool {
+fn readCodePoint(text: &Array[u8], r: &uni Reader, n: usize, dest: &uni String) bool {
   var cp = 0u32;
   var i = 0usize;
   while i < n {
@@ -835,7 +835,7 @@ fn readCodePoint(text: &Array[u8], r: &mut Reader, n: usize, dest: &mut String) 
 }
 
 // Inside a list: spaces, line ends and comments
-fn skipListSpace(text: &Array[u8], r: &mut Reader) {
+fn skipListSpace(text: &Array[u8], r: &uni Reader) {
   while !r.failed && r.pos < text.len {
     let c = text[r.pos];
     if c == ' ' || c == '\t' { r.pos = r.pos + 1usize; }
@@ -848,7 +848,7 @@ fn skipListSpace(text: &Array[u8], r: &mut Reader) {
 }
 
 // At '[': a list of strings, each appended to dest
-fn readList(text: &Array[u8], r: &mut Reader, dest: &mut List[String]) bool {
+fn readList(text: &Array[u8], r: &uni Reader, dest: &uni List[String]) bool {
   let at = r.line;
   r.pos = r.pos + 1usize;
   while true {
@@ -872,7 +872,7 @@ fn readList(text: &Array[u8], r: &mut Reader, dest: &mut List[String]) bool {
       return false;
     }
     var s = String();
-    if !readString(text, r, &mut s) { return false; }
+    if !readString(text, r, &uni s) { return false; }
     dest.push(s);
     skipListSpace(text, r);
     if r.failed { return false; }

@@ -246,7 +246,7 @@ pub struct Parakeet {
 
   // Open the converted model (a safetensors file) and its vocabulary (one piece a line) and put the model on the device.
   // The device must be made with ComputeRequest(largeBuffers: true).
-  pub fn open(device: &mut Device, modelPath: &Path, vocabPath: &Path) Result[Parakeet, SpeechToTextError] {
+  pub fn open(device: &uni Device, modelPath: &Path, vocabPath: &Path) Result[Parakeet, SpeechToTextError] {
     var file = openSafetensors(modelPath)?;
     // the vocabulary
     var vocab = List[String]();
@@ -262,7 +262,7 @@ pub struct Parakeet {
     Parakeet.placed(device, file, vocab)
   }
 
-  fn placed(device: &mut Device, file: SafetensorsFile, vocab: List[String]) Result[Parakeet, SpeechToTextError] {
+  fn placed(device: &uni Device, file: SafetensorsFile, vocab: List[String]) Result[Parakeet, SpeechToTextError] {
     let st = &file.header;
     let bytes = file.bytes();
     // the front end's tables
@@ -324,7 +324,7 @@ pub struct Parakeet {
       var idx = 0u32;
       var i = 0usize;
       while i < specs.len() {
-        let sp = &mut specs[i];
+        let sp = &uni specs[i];
         var off = alignUp(cur, 256u64);
         if off + sp.bytes > WEIGHT_BUFFER_BYTES && cur > 0u64 {
           sizes.push(cur);
@@ -358,15 +358,15 @@ pub struct Parakeet {
     let slotSmall = u32.from(resident.len());
     weightBytes = weightBytes + u64.from(smallWords.len()) * 4u64;
     resident.push(upload(device, smallWords.view()));
-    let slotX0 = addZeroed(device, &mut resident, PRED);
-    let slotGi = addZeroed(device, &mut resident, 4usize * PRED);
-    let slotGh = addZeroed(device, &mut resident, 4usize * PRED);
-    let slotPp = addZeroed(device, &mut resident, PRED);
-    let slotZ = addZeroed(device, &mut resident, PRED);
-    let slotLogits = addZeroed(device, &mut resident, N_TOKENS + N_DUR);
+    let slotX0 = addZeroed(device, &uni resident, PRED);
+    let slotGi = addZeroed(device, &uni resident, 4usize * PRED);
+    let slotGh = addZeroed(device, &uni resident, 4usize * PRED);
+    let slotPp = addZeroed(device, &uni resident, PRED);
+    let slotZ = addZeroed(device, &uni resident, PRED);
+    let slotLogits = addZeroed(device, &uni resident, N_TOKENS + N_DUR);
     let slotState = u32.from(resident.len());
     var k = 0usize;
-    while k < 8usize { addZeroed(device, &mut resident, PRED); k = k + 1usize; }
+    while k < 8usize { addZeroed(device, &uni resident, PRED); k = k + 1usize; }
     var r = 0usize;
     while r < resident.len() {
       if !resident[r].isValid() { return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: the GPU could not make a buffer (out of memory?)"))); }
@@ -384,58 +384,58 @@ pub struct Parakeet {
       var p = String.from("enc.");
       p <- u64.from(l);
       p <- ".";
-      let ff1a = matrixRef(&specs, &specNames, p.view(), "feed_forward1.linear1.weight", &mut err);
-      let ff1b = matrixRef(&specs, &specNames, p.view(), "feed_forward1.linear2.weight", &mut err);
-      let q = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_q.weight", &mut err);
-      let kk = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_k.weight", &mut err);
-      let v = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_v.weight", &mut err);
-      let o = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_out.weight", &mut err);
-      let pos = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_pos.weight", &mut err);
-      let pw1 = matrixRef(&specs, &specNames, p.view(), "conv.pointwise_conv1.weight", &mut err);
-      let pw2 = matrixRef(&specs, &specNames, p.view(), "conv.pointwise_conv2.weight", &mut err);
-      let ff2a = matrixRef(&specs, &specNames, p.view(), "feed_forward2.linear1.weight", &mut err);
-      let ff2b = matrixRef(&specs, &specNames, p.view(), "feed_forward2.linear2.weight", &mut err);
+      let ff1a = matrixRef(&specs, &specNames, p.view(), "feed_forward1.linear1.weight", &uni err);
+      let ff1b = matrixRef(&specs, &specNames, p.view(), "feed_forward1.linear2.weight", &uni err);
+      let q = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_q.weight", &uni err);
+      let kk = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_k.weight", &uni err);
+      let v = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_v.weight", &uni err);
+      let o = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_out.weight", &uni err);
+      let pos = matrixRef(&specs, &specNames, p.view(), "self_attn.linear_pos.weight", &uni err);
+      let pw1 = matrixRef(&specs, &specNames, p.view(), "conv.pointwise_conv1.weight", &uni err);
+      let pw2 = matrixRef(&specs, &specNames, p.view(), "conv.pointwise_conv2.weight", &uni err);
+      let ff2a = matrixRef(&specs, &specNames, p.view(), "feed_forward2.linear1.weight", &uni err);
+      let ff2b = matrixRef(&specs, &specNames, p.view(), "feed_forward2.linear2.weight", &uni err);
       layers.push(LayerRefs(ff1a, ff1b, q, kk, v, o, pos, pw1, pw2, ff2a, ff2b,
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward1.weight", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward1.bias", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_self_att.weight", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_self_att.bias", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_conv.weight", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_conv.bias", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward2.weight", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward2.bias", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_out.weight", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "norm_out.bias", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "self_attn.pos_bias_u", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "self_attn.pos_bias_v", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "conv.dw.weight", &mut err),
-        smallRef(&smallNames, &smallOffs, p.view(), "conv.dw.bias", &mut err)));
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward1.weight", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward1.bias", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_self_att.weight", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_self_att.bias", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_conv.weight", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_conv.bias", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward2.weight", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_feed_forward2.bias", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_out.weight", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "norm_out.bias", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "self_attn.pos_bias_u", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "self_attn.pos_bias_v", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "conv.dw.weight", &uni err),
+        smallRef(&smallNames, &smallOffs, p.view(), "conv.dw.bias", &uni err)));
       l = l + 1usize;
     }
-    let subOut = matrixRef(&specs, &specNames, "", "sub.out.weight", &mut err);
-    let jointEnc = matrixRef(&specs, &specNames, "", "joint.enc.weight", &mut err);
-    let jointPred = matrixRef(&specs, &specNames, "", "joint.pred.weight", &mut err);
-    let jointOut = matrixRef(&specs, &specNames, "", "joint.out.weight", &mut err);
-    let lstmIh0 = matrixRef(&specs, &specNames, "", "dec.lstm0.w_ih", &mut err);
-    let lstmHh0 = matrixRef(&specs, &specNames, "", "dec.lstm0.w_hh", &mut err);
-    let lstmIh1 = matrixRef(&specs, &specNames, "", "dec.lstm1.w_ih", &mut err);
-    let lstmHh1 = matrixRef(&specs, &specNames, "", "dec.lstm1.w_hh", &mut err);
-    let c0w = smallRef(&smallNames, &smallOffs, "", "sub.conv.0.weight", &mut err);
-    let c0b = smallRef(&smallNames, &smallOffs, "", "sub.conv.0.bias", &mut err);
-    let c2w = smallRef(&smallNames, &smallOffs, "", "sub.conv.2.weight", &mut err);
-    let c2b = smallRef(&smallNames, &smallOffs, "", "sub.conv.2.bias", &mut err);
-    let c3w = smallRef(&smallNames, &smallOffs, "", "sub.conv.3.weight", &mut err);
-    let c3b = smallRef(&smallNames, &smallOffs, "", "sub.conv.3.bias", &mut err);
-    let c5w = smallRef(&smallNames, &smallOffs, "", "sub.conv.5.weight", &mut err);
-    let c5b = smallRef(&smallNames, &smallOffs, "", "sub.conv.5.bias", &mut err);
-    let c6w = smallRef(&smallNames, &smallOffs, "", "sub.conv.6.weight", &mut err);
-    let c6b = smallRef(&smallNames, &smallOffs, "", "sub.conv.6.bias", &mut err);
-    let subOutBias = smallRef(&smallNames, &smallOffs, "", "sub.out.bias", &mut err);
-    let jointEncBias = smallRef(&smallNames, &smallOffs, "", "joint.enc.bias", &mut err);
-    let jointPredBias = smallRef(&smallNames, &smallOffs, "", "joint.pred.bias", &mut err);
-    let jointOutBias = smallRef(&smallNames, &smallOffs, "", "joint.out.bias", &mut err);
-    let lstmBias0 = smallRef(&smallNames, &smallOffs, "", "dec.lstm0.bias", &mut err);
-    let lstmBias1 = smallRef(&smallNames, &smallOffs, "", "dec.lstm1.bias", &mut err);
+    let subOut = matrixRef(&specs, &specNames, "", "sub.out.weight", &uni err);
+    let jointEnc = matrixRef(&specs, &specNames, "", "joint.enc.weight", &uni err);
+    let jointPred = matrixRef(&specs, &specNames, "", "joint.pred.weight", &uni err);
+    let jointOut = matrixRef(&specs, &specNames, "", "joint.out.weight", &uni err);
+    let lstmIh0 = matrixRef(&specs, &specNames, "", "dec.lstm0.w_ih", &uni err);
+    let lstmHh0 = matrixRef(&specs, &specNames, "", "dec.lstm0.w_hh", &uni err);
+    let lstmIh1 = matrixRef(&specs, &specNames, "", "dec.lstm1.w_ih", &uni err);
+    let lstmHh1 = matrixRef(&specs, &specNames, "", "dec.lstm1.w_hh", &uni err);
+    let c0w = smallRef(&smallNames, &smallOffs, "", "sub.conv.0.weight", &uni err);
+    let c0b = smallRef(&smallNames, &smallOffs, "", "sub.conv.0.bias", &uni err);
+    let c2w = smallRef(&smallNames, &smallOffs, "", "sub.conv.2.weight", &uni err);
+    let c2b = smallRef(&smallNames, &smallOffs, "", "sub.conv.2.bias", &uni err);
+    let c3w = smallRef(&smallNames, &smallOffs, "", "sub.conv.3.weight", &uni err);
+    let c3b = smallRef(&smallNames, &smallOffs, "", "sub.conv.3.bias", &uni err);
+    let c5w = smallRef(&smallNames, &smallOffs, "", "sub.conv.5.weight", &uni err);
+    let c5b = smallRef(&smallNames, &smallOffs, "", "sub.conv.5.bias", &uni err);
+    let c6w = smallRef(&smallNames, &smallOffs, "", "sub.conv.6.weight", &uni err);
+    let c6b = smallRef(&smallNames, &smallOffs, "", "sub.conv.6.bias", &uni err);
+    let subOutBias = smallRef(&smallNames, &smallOffs, "", "sub.out.bias", &uni err);
+    let jointEncBias = smallRef(&smallNames, &smallOffs, "", "joint.enc.bias", &uni err);
+    let jointPredBias = smallRef(&smallNames, &smallOffs, "", "joint.pred.bias", &uni err);
+    let jointOutBias = smallRef(&smallNames, &smallOffs, "", "joint.out.bias", &uni err);
+    let lstmBias0 = smallRef(&smallNames, &smallOffs, "", "dec.lstm0.bias", &uni err);
+    let lstmBias1 = smallRef(&smallNames, &smallOffs, "", "dec.lstm1.bias", &uni err);
     if err.len() > 0usize { return Err[Parakeet, SpeechToTextError](SpeechToTextError(err)); }
     // shapes the kernels assume
     if layers[0usize].ff1a.rows != D_FF || layers[0usize].ff1a.cols != D_MODEL || subOut.rows != D_MODEL || subOut.cols != SUB_CH * SUB_F
@@ -456,19 +456,19 @@ pub struct Parakeet {
 
   // Refuse utterances of more than 'frames' encoder frames (80 ms each; the model's own limit, 5000 frames or about 6.7
   // minutes, is the most that can be set)
-  pub fn limitFrames(self: &mut, frames: usize) {
+  pub fn limitFrames(self: &uni, frames: usize) {
     maxFrames = if frames < MAX_ENC_FRAMES { frames } else { MAX_ENC_FRAMES };
   }
 
   // Transcribe 16 kHz mono samples
-  pub fn transcribe(self: &mut, device: &mut Device, samples: &Array[f32]) Result[Transcript, SpeechToTextError] {
+  pub fn transcribe(self: &uni, device: &uni Device, samples: &Array[f32]) Result[Transcript, SpeechToTextError] {
     var r = self.run(device, samples, false)?;
     Ok[Transcript, SpeechToTextError](r.(transcript))
   }
 
   // ...and, with 'trace', keep what the tests compare with NeMo's: the features, the encoder's intermediate outputs and
   // every joint evaluation of the decode
-  pub fn run(self: &mut, device: &mut Device, samples: &Array[f32], trace: bool) Result[Run, SpeechToTextError] {
+  pub fn run(self: &uni, device: &uni Device, samples: &Array[f32], trace: bool) Result[Run, SpeechToTextError] {
     let t0 = Instant.now();
     let feats = frontend.features(samples);
     let t1 = Instant.now();
@@ -482,7 +482,7 @@ pub struct Parakeet {
       var e = encode(self, device, &feats.data, feats.frames, trace)?;
       frames, enc = e.(frames, trace);
       t2 = Instant.now();
-      match decodeGreedy(self, device, frames, &mut steps, trace, &mut tokens, &mut times) {
+      match decodeGreedy(self, device, frames, &uni steps, trace, &uni tokens, &uni times) {
         case let Some(m) { return Err[Run, SpeechToTextError](SpeechToTextError(m.clone())); }
         case is None {}
       }
@@ -505,13 +505,13 @@ pub struct Run {
   pub features: Features;
 }
 
-fn addZeroed(device: &mut Device, resident: &mut List[Buffer], count: usize) u32 {
+fn addZeroed(device: &uni Device, resident: &uni List[Buffer], count: usize) u32 {
   let i = u32.from(resident.len());
   resident.push(zeroed(device, count));
   i
 }
 
-fn matrixRef(specs: &List[Spec], names: &List[String], prefix: &str, name: &str, err: &mut String) WRef {
+fn matrixRef(specs: &List[Spec], names: &List[String], prefix: &str, name: &str, err: &uni String) WRef {
   var full = String.from(prefix);
   full <- name;
   var i = 0usize;
@@ -528,7 +528,7 @@ fn matrixRef(specs: &List[Spec], names: &List[String], prefix: &str, name: &str,
   WRef(0u32, 0usize, 0u32, 0usize, 0usize)
 }
 
-fn smallRef(names: &List[String], offs: &List[usize], prefix: &str, name: &str, err: &mut String) usize {
+fn smallRef(names: &List[String], offs: &List[usize], prefix: &str, name: &str, err: &uni String) usize {
   var full = String.from(prefix);
   full <- name;
   var i = 0usize;
