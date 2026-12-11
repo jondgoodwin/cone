@@ -1994,7 +1994,7 @@ class Linker:
         # CONGO_LINK_EXTRA: files put on the link line after the program's objects, as congo's Linux link does (cnmalloc's
         # shim and package archive, row 550), so the suite can run with that allocator linked. -ldl: dlsym (conestd's
         # heap region, the actors runtime), in libc itself since glibc 2.34
-        return [self.tool, *map(str, objs), "-Wl,--allow-multiple-definition", *shlex.split(os.environ.get("CONGO_LINK_EXTRA", "")), str(self.conestd),
+        return [self.tool, *map(str, objs), *shlex.split(os.environ.get("CONGO_LINK_EXTRA", "")), str(self.conestd),
                 "-o", str(exe), "-lm", "-lpthread", "-ldl"]
 
 
