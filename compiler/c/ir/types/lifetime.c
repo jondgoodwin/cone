@@ -213,7 +213,7 @@ static int lifeOrdered(LifeOrder *order, Name *longer, Name *shorter) {
             // A parameter bounded by a generic trait over other parameters
             // ('I is Iterator[T]') hands what it holds to each of their
             // borrows (lifeBoundsNameRes)
-            if (to == lifeWildName() && lifeBoundParm(shorter))
+            if (to == lifeWildName() && (shorter == NULL || lifeBoundParm(shorter)))
                 return 1;
             uint32_t k;
             for (k = 0; k < nseen && seen[k] != to; ++k)
