@@ -1092,8 +1092,14 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
             // type's namespace, reached as Type.name from outside and by its
             // bare name from the type's own functions and methods. It is not
             // a field, so it has no slot in the value and no receiver.
-            VarDclNode *var = parseVarDcl(parse, immPerm, ParseMayImpl | ParseMaySig);
+            VarDclNode *var = parseVarDcl(parse, immPerm, ParseMayImpl | ParseMaySig | ParseMayThreadLocal);
             var->flags |= FlagStatic | pubflag;
+            // A type's static may be '@threadlocal'; a workgroup's copy is a module global's kind of storage
+            if (var->dclinfo.facts & DclWorkgroup) {
+                errorMsgNode((INode*)var, ErrorWorkgroupPlace,
+                    "Only a global declared at module scope may be '@workgroup', which gives it one copy for each workgroup of a GPU's invocations: 'var @workgroup name'.");
+                var->dclinfo.facts &= ~DclWorkgroup;
+            }
             iNsTypeAddStatic((INsTypeNode*)strnode, var);
             parseEndOfMember();
             parseSpan(parse, &strnode->spans, (INode*)var, mstart, mkw, SpanDcl);
