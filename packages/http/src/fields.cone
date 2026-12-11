@@ -91,6 +91,52 @@ pub fn listHas(list: &Array[u8], token: &str) bool {
   false
 }
 
+// Whether a qvalue text ("0", "0.5", "1.000") is above zero; a malformed one counts as 1
+fn qPositive(q: &Array[u8]) bool {
+  var i = 0usize;
+  while i < q.len {
+    if q[i] >= '1' && q[i] <= '9' {return true;}
+    i = i + 1usize;
+  }
+  q.len == 0usize
+}
+
+// Whether the Accept-Encoding list 'list' accepts 'coding' (RFC 9110 12.5.3): a member naming
+// the coding decides, with "q=0" meaning refused; else a '*' member decides; else no.
+// "gzip;q=0, *" refuses gzip; case and spaces are ignored.
+pub fn acceptsEncoding(list: &Array[u8], coding: &str) bool {
+  var exactSeen = false;
+  var exact = false;
+  var starSeen = false;
+  var star = false;
+  var start = 0usize;
+  while start <= list.len {
+    var end = start;
+    while end < list.len && list[end] != ',' {end = end + 1usize;}
+    let member = &list[start ..< end];
+    var semi = 0usize;
+    while semi < member.len && member[semi] != ';' {semi = semi + 1usize;}
+    let name = trimOws(&member[0usize ..< semi]);
+    var ok = true;
+    var p = semi + 1usize;
+    while p <= member.len && semi < member.len {
+      var pe = p;
+      while pe < member.len && member[pe] != ';' {pe = pe + 1usize;}
+      let param = trimOws(&member[p ..< pe]);
+      if param.len >= 2usize && (param[0] == 'q' || param[0] == 'Q') && param[1] == '=' {
+        ok = qPositive(trimOws(&param[2usize ..< param.len]));
+      }
+      p = pe + 1usize;
+    }
+    if name.len > 0usize {
+      if eqIgnoreCase(name, coding) {exactSeen = true; exact = ok;}
+      else if name.len == 1usize && name[0] == '*' {starSeen = true; star = ok;}
+    }
+    start = end + 1usize;
+  }
+  if exactSeen {exact} else if starSeen {star} else {false}
+}
+
 // ---------------------------------------------------------------------------
 // HttpHeaders
 // ---------------------------------------------------------------------------
