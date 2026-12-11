@@ -1515,6 +1515,14 @@ type inherits bodiless (`structInheritTrait`) is found at `eqName`.
   to such a type, which `==` reads through; an array, a tuple, a function type
   and a virtual reference do not. A refused struct is given a body that says
   false so nothing more is said of it.
+- **A field that points compares by pointee** (row 822; run test
+  `struct_eq_ref_fields`). `&str` and `&List[i32]` compare through the reference,
+  `Rc[imm, S]` and `Uni[S]` through their owner to the `S`, so equal contents at
+  different addresses are equal. A raw `*T` (`PtrTag`) compares by address: it has
+  no pointee the compiler may read (see `doc/manual/safe-intrinsics.html`), and the
+  derive does not look through it. `Option[&str]` is refused today
+  (`ErrorEnumEquality`, 1095; test `struct_eq_ref_option_refused`; row 1398 makes
+  it derive).
 - **Not supplied by this check** for a variant or a trait. An enum that declares
   `Eq` and writes no `==` is supplied one by the parser (`parseEnumSupply`,
   "An enum that lists `Eq` or `Hash`"), taking `&` as `Eq` requires. An enum

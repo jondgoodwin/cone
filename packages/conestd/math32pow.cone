@@ -45,8 +45,9 @@
 //  - The C source calls fma where it needs an exact product error or one rounding of a*b+c. Here the error of a
 //    product p = fl(a*b) is Dekker's exact one (Veltkamp split by 2^27+1: no overflow or underflow can arise in
 //    this algorithm's ranges), which is what fma(a, b, -p) equals; and the two other fma calls (z = xd*ix - 1, and
-//    h = l*y + (zt - ia)), and zl's, use m32pFma, the fma method (one rounding of a*b+c). Until 5 Dec 2026 this
-//    was a software emulation (Dekker product, TwoSum, round to odd, Boldo and Melquiond), 1.7x slower.
+//    h = l*y + (zt - ia)), and zl's, are one rounding of a*b+c too: the CPU's instruction where it has one
+//    (cone_powfHard, chosen by mem.cpuHas("fma")), else cone_fmaSoft's exact integer one (mathfma.cone). No
+//    libm call.
 //  - roundeven (the C source's builtin or assembly) is the add-and-subtract of 1.5*2^52, exact for the |x| < 2^51
 //    this code passes it, with the platform's round-to-nearest-even add.
 
@@ -134,10 +135,10 @@ fn m32pProdErr(a: f64, b: f64, p: f64) f64 {
   ((ah * bh - p) + ah * bl + al * bh) + al * bl
 }
 
-// a*b + c with one rounding: the correctly rounded fma, which IEEE and C require of every platform's fma
-// (hardware where the target has it, the platform's exact one otherwise)
-fn m32pFma(a: f64, b: f64, c: f64) f64 {
-  a.fma(b, c)
+// a*b + c with one rounding (mathfma.cone). 'hw' is a constant at every inline use: true only inside a
+// function that is '@target("fma")', where a.fma is the instruction; false, and the branch is dropped.
+fn m32pFma(a: f64, b: f64, c: f64, hw: bool) f64 inline {
+  if hw {a.fma(b, c)} else {cone_fmaSoft(a, b, c)}
 }
 
 // (xh + xl) * (ch + cl) as a double-double
@@ -302,7 +303,7 @@ fn m32pRoundEven(x: f64) f64 {
 }
 
 // as_powf_accurate2: double-double evaluation
-fn m32pAccurate(x0: f32, y0: f32, isExact: bool) f32 {
+fn m32pAccurate(x0: f32, y0: f32, isExact: bool, hw: bool) f32 {
   let x = f64.from(x0);
   let y = f64.from(y0);
   let tb = x.bits();
@@ -316,7 +317,8 @@ fn m32pAccurate(x0: f32, y0: f32, isExact: bool) f32 {
   let xm = xr - o;
   let xp = xr + o;
   var zh = xm / xp;
-  var zl = m32pFma(zh, -xp, xm) / xp;
+  // not inline and not '@target': the slow path calls the instruction's function
+  var zl = (if hw {cone_fmaHard(zh, -xp, xm)} else {cone_fmaSoft(zh, -xp, xm)}) / xp;
   let z2 = m32pMuldd(zh, zl, zh, zl);
   let z3 = m32pPolydd(z2.h, z2.l, m32pOCh, 13usize);
   let z4 = m32pMuldd(zh, zl, z3.h, z3.l);
@@ -344,7 +346,20 @@ fn m32pAccurate(x0: f32, y0: f32, isExact: bool) f32 {
   f32.from(eh)
 }
 
+// The CPU is asked once (mem.cpuHas keeps the answer). The two forced paths are exported for the tests.
 pub fn cone_powf(x0: f32, y0: f32) f32 {
+  if core.mem.cpuHas("fma") {cone_powfHard(x0, y0)} else {cone_powfSoft(x0, y0)}
+}
+
+pub fn @target("fma") cone_powfHard(x0: f32, y0: f32) f32 {
+  m32pPow(x0, y0, true)
+}
+
+pub fn cone_powfSoft(x0: f32, y0: f32) f32 {
+  m32pPow(x0, y0, false)
+}
+
+fn m32pPow(x0: f32, y0: f32, hw: bool) f32 inline {
   let nan = f32.fromBits(0x7FC00000u32);
   let inf = f32.fromBits(0x7F800000u32);
   var x0v = x0;
@@ -401,7 +416,7 @@ pub fn cone_powf(x0: f32, y0: f32) f32 {
   let k = if j > 13usize {1i64} else {0i64};
   e = e + k;
   let xd = f64.fromBits(m | (0x3FFu64 << 52u64));
-  var z = m32pFma(xd, m32pT_(m32pOIx + j), -1.0);
+  var z = m32pFma(xd, m32pT_(m32pOIx + j), -1.0, hw);
   let z2 = z * z;
   let z4 = z2 * z2;
   var c6 = m32pT_(m32pOC + 6usize) + z * m32pT_(m32pOC + 7usize);
@@ -425,7 +440,7 @@ pub fn cone_powf(x0: f32, y0: f32) f32 {
   }
   if z.abs() < m32pd(0x3E50000000000000u64) { return f32.from(1.0 + z); }   // 2^-26
   let ia = z.floor();
-  let h = m32pFma(l, y, zt - ia);
+  let h = m32pFma(l, y, zt - ia, hw);
   let il = i64.from(ia);
   let jl = il & 15i64;
   let el = (il - jl) >> 4i64;
@@ -440,7 +455,7 @@ pub fn cone_powf(x0: f32, y0: f32) f32 {
   var rr = s + w * c0;
   let off = 468u64;
   if ((rr.bits() + off) & 0xFFFFFFFu64) <= 2u64 * off {
-    return m32pAccurate(x0, y0, m32pIsExact(x0, y0));
+    return m32pAccurate(x0, y0, m32pIsExact(x0, y0), hw);
   }
   if xsgn && m32pIsOdd(y0) { rr = -rr; }
   f32.from(rr)
