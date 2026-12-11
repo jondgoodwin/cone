@@ -97,7 +97,7 @@ pub fn headTokens(vocab: &llmrun.ModelTokens, closeFirst: bool) List[u32] {
     while i < c.len() { out.push(*c[i]); i = i + 1usize; }
   }
   out.push(vocab.imStart);
-  vocab.text("user\n", &mut out);
+  vocab.text("user\n", &uni out);
   out
 }
 
@@ -105,18 +105,18 @@ pub fn headTokens(vocab: &llmrun.ModelTokens, closeFirst: bool) List[u32] {
 pub fn tailTokens(vocab: &llmrun.ModelTokens) List[u32] {
   var out = List[u32]();
   out.push(vocab.imEnd);
-  vocab.text("\n", &mut out);
+  vocab.text("\n", &uni out);
   out.push(vocab.imStart);
-  vocab.text("assistant\n", &mut out);
+  vocab.text("assistant\n", &uni out);
   out.push(vocab.think);
-  vocab.text("\n\n", &mut out);
+  vocab.text("\n\n", &uni out);
   out.push(vocab.thinkEnd);
-  vocab.text("\n\n", &mut out);
+  vocab.text("\n\n", &uni out);
   out
 }
 
 // Start over: the cache empty, the system turn and the opening of a user turn in it
-fn newConversation(engine: &mut llmrun.Engine, device: &mut Device, vocab: &llmrun.ModelTokens, sysTurn: &Array[u32]) Result[void, String] {
+fn newConversation(engine: &uni llmrun.Engine, device: &uni Device, vocab: &llmrun.ModelTokens, sysTurn: &Array[u32]) Result[void, String] {
   engine.reset();
   match engine.feed(device, sysTurn, false) {
     case is Ok {}
@@ -145,7 +145,7 @@ struct Talk {
   speech: voiceaudio.SpeechSource;
   enq: u64;
 
-  fn say(self: &mut, samples: List[f32]) {
+  fn say(self: &uni, samples: List[f32]) {
     enq = enq + voiceaudio.speechBlocks(samples.len());
     speech.speak(samples, sink.generation());
   }
@@ -179,8 +179,8 @@ struct Stats {
 
 // One finished sentence: Kokoro, then its samples into the speaker's queue, noted in 'stats' and 'marks'. 'at' is the
 // cache position the sentence ends at.
-fn speakSentence(tts: &mut texttospeech.Speaker, device: &mut Device, voice: &texttospeech.Voice, speed: f32,
-    out: &mut Talk, text: &str, at: usize, stats: &mut Stats, marks: &mut List[Mark]) Result[bool, String] {
+fn speakSentence(tts: &uni texttospeech.Speaker, device: &uni Device, voice: &texttospeech.Voice, speed: f32,
+    out: &uni Talk, text: &str, at: usize, stats: &uni Stats, marks: &uni List[Mark]) Result[bool, String] {
   let clean = speechText(text.bytes());
   if clean.len() == 0usize { return Ok[bool, String](false); }
   let t0 = Instant.now();
@@ -210,8 +210,8 @@ fn speakSentence(tts: &mut texttospeech.Speaker, device: &mut Device, voice: &te
 // The goodbye: said, then waited for (at most 5 s, and not past a Ctrl-C) until the speaker has played it, and 300 ms
 // more for the device's own buffer. The waits are on the bell (rung when everything handed to the speaker has played),
 // with a timeout so that Ctrl-C is seen.
-fn sayGoodbye(tts: &mut texttospeech.Speaker, device: &mut Device, voice: &texttospeech.Voice, speed: f32,
-    out: &mut Talk, intr: &uni voiceaudio.Interrupt, bell: &voiceaudio.Bell) {
+fn sayGoodbye(tts: &uni texttospeech.Speaker, device: &uni Device, voice: &texttospeech.Voice, speed: f32,
+    out: &uni Talk, intr: &uni voiceaudio.Interrupt, bell: &voiceaudio.Bell) {
   printStr("ai> Goodbye.\n");
   print.flush();
   match tts.speak(device, "Goodbye.", voice, speed) {
@@ -234,7 +234,7 @@ fn sayGoodbye(tts: &mut texttospeech.Speaker, device: &mut Device, voice: &textt
 
 // Run the conversation. Answers the program's exit status. 'device' is a compute device made with
 // `ComputeRequest(largeBuffers: true)`.
-pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
+pub fn run(device: &uni Device, o: &VoiceOptions) i32 {
   // ---- the models
   let loadStart = Instant.now();
   say("loading Qwen, Parakeet and Kokoro ...\n");
@@ -286,7 +286,7 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
     }
     var k = 0usize;
     while k < 4usize {
-      let id = sampler.sample(logits.view(), &mut rng);
+      let id = sampler.sample(logits.view(), &uni rng);
       var one = List[u32]();
       one.push(id);
       match engine.feed(device, one.view(), true) {
@@ -440,7 +440,7 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
         while k < hv.len { hearing.add(&hv[k], 16000u32); k = k + 1usize; }
       }
       heard.clear();
-      match hearing.hear(device, &mut stt) {
+      match hearing.hear(device, &uni stt) {
         case is Ok {}
         case let Err(m) { say(m.view()); say("\n"); break; }
       }
@@ -478,14 +478,14 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
     printStr("\n");
     print.flush();
     if isGoodbye(spoken.view()) {
-      sayGoodbye(&mut tts, device, &voice, o.speed, &mut out, &uni intr, &bell);
+      sayGoodbye(&uni tts, device, &voice, o.speed, &uni out, &uni intr, &bell);
       break;
     }
 
     // THINK: the user's words and the end of the turn into the cache (its start is already there). Without room for
     // them and a reply, a new conversation.
     var turn = List[u32]();
-    vocab.text(spoken.view(), &mut turn);
+    vocab.text(spoken.view(), &uni turn);
     {
       let tail = tailTokens(&vocab);
       var i = 0usize;
@@ -493,7 +493,7 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
     }
     if engine.pos + turn.len() + o.maxTokens + 1usize > engine.ctx {
       printStr("(the context is full: a new conversation)\n");
-      match newConversation(&mut engine, device, &vocab, sysTurn.view()) {
+      match newConversation(&uni engine, device, &vocab, sysTurn.view()) {
         case is Ok {}
         case let Err(m) { say(m.view()); say("\n"); break; }
       }
@@ -536,7 +536,7 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
       takeHeard(&uni heardSrc, &uni heard);
       if probe.speaking() || heard.len() > 0usize { interrupted = true; break; }
       if generating {
-        let id = sampler.sample(logits.view(), &mut rng);
+        let id = sampler.sample(logits.view(), &uni rng);
         if vocab.isStop(id) || made >= o.maxTokens {
           generating = false;
         } else {
@@ -551,7 +551,7 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
               case let Some(s) {
                 var at = engine.pos;
                 if s.inLatest { at = at + 1usize; }
-                match speakSentence(&mut tts, device, &voice, o.speed, &mut out, s.text.view(), at, &mut stats, &mut marks) {
+                match speakSentence(&uni tts, device, &voice, o.speed, &uni out, s.text.view(), at, &uni stats, &uni marks) {
                   case is Ok {}
                   case let Err(m) { say(m.view()); say("\n"); failed = true; more = false; generating = false; }
                 }
@@ -576,7 +576,7 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
         llmrun.writeBytes(stream.finish().view());
         match sentences.finish() {
           case let Some(s) {
-            match speakSentence(&mut tts, device, &voice, o.speed, &mut out, s.text.view(), engine.pos, &mut stats, &mut marks) {
+            match speakSentence(&uni tts, device, &voice, o.speed, &uni out, s.text.view(), engine.pos, &uni stats, &uni marks) {
               case is Ok {}
               case let Err(m) { say(m.view()); say("\n"); failed = true; }
             }
@@ -646,7 +646,7 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
     // The next turn's opening goes into the cache now, while nobody is waiting
     if engine.pos + o.maxTokens + 64usize > engine.ctx {
       printStr("(the context is full: a new conversation)\n");
-      match newConversation(&mut engine, device, &vocab, sysTurn.view()) {
+      match newConversation(&uni engine, device, &vocab, sysTurn.view()) {
         case is Ok {}
         case let Err(m) { say(m.view()); say("\n"); break; }
       }
