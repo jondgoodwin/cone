@@ -1,0 +1,256 @@
+// The packet guard seam: an application seals netmsg's packets with its own
+// cryptography, and netmsg only calls it. The guard here is a toy (an XOR pad
+// and a keyed tag over the header and the sealed bytes), which proves the
+// seam and nothing about cryptography. Checked: the wire with a guard carries
+// the application's messages; a bit flipped anywhere in a datagram, header or
+// payload or tag, is dropped and counted and never answered; maxPacket holds
+// for the whole sealed datagram; the handshake carries the application's bytes
+// in the Request and Response and the Accept, the Challenge (the reply to a
+// Request) stays 21 bytes whatever the Request holds, and a wire with no
+// application bytes is the old one byte for byte.
+
+mod sealed;
+
+import testing use *;
+import collections use *;
+import time use Duration, Instant;
+import netmsg use *;
+import iobuf use IoBuf, Bytes;
+import streams;
+
+fn fz(b: &Array[u8]) Bytes {copyPacket(b).freeze()}
+
+fn at(ms: i64) Instant {Instant.fromNanos(ms * 1000000i64)}
+
+const tagLen = 8usize;
+
+// Test only: an XOR pad and a SipHash tag over the header and the sealed bytes
+struct Toy is PacketGuard {
+  key: u64;
+
+  fn pad(self: &, i: usize) u8 {u8.from((self.key >> u64.from((i % 8usize) * 8usize)) & 255u64) ^ u8.from((i * 31usize) & 255usize)}
+
+  fn tag(self: &, header: &Array[u8], sealed: &Array[u8]) u64 {
+    var all = List[u8]();
+    all.appendSlice(header);
+    all.appendSlice(sealed);
+    sipHash24(self.key, self.key ^ 0x9E3779B97F4A7C15u64, all.view())
+  }
+
+  pub fn overhead(self: &) usize {tagLen}
+
+  pub fn seal(self: &mut, header: &Array[u8], payload: &Array[u8]) List[u8] {
+    var out = List[u8].withCapacity(payload.len + tagLen);
+    var i = 0usize;
+    while i < payload.len {
+      out.push(payload[i] ^ self.pad(i));
+      i = i + 1usize;
+    }
+    let t = self.tag(header, out.view());
+    putU64(&mut out, t);
+    out
+  }
+
+  pub fn open(self: &mut, header: &Array[u8], sealed: &Array[u8]) Option[List[u8]] {
+    if sealed.len < tagLen {return None[List[u8]];}
+    let n = sealed.len - tagLen;
+    let body = &sealed[0usize ..< n];
+    var r = PacketReader.start();
+    let got = r.rdU64(&sealed[n ..< sealed.len]);
+    if got != self.tag(header, body) {return None[List[u8]];}
+    var out = List[u8].withCapacity(n);
+    var i = 0usize;
+    while i < n {
+      out.push(body[i] ^ self.pad(i));
+      i = i + 1usize;
+    }
+    Some[List[u8]](out)
+  }
+}
+
+fn guarded(session: u64) ConnectionCore {
+  var c = ConnectionCore.make(NetConfig.defaults(), session, at(0i64));
+  c.setGuard(Uni[Toy](Toy(0x0123456789ABCDEFu64)));
+  c
+}
+
+fn firstPacket(c: &mut ConnectionCore, ms: i64) List[u8] {
+  var pk = Packets();
+  var evs = List[CoreEvent]();
+  c.poll(at(ms), &uni pk, &uni evs);
+  var r = List[u8]();
+  if pk.len() > 0usize {
+    r = copyBytes(pk[0usize].view());
+  }
+  r
+}
+
+fn main() i32 {
+  let session = 0x5555u64;
+
+  // With a guard, a message gets through, and the datagram does not hold its bytes
+  var a = guarded(session);
+  var b = guarded(session);
+  a.sendReliable(fz("first message"));
+  let sealedPacket = firstPacket(&mut a, 5i64);
+  // 23 header + (4 + 13) message + 8 tag
+  expectUInt(u64.from(sealedPacket.len()), 48u64, "a sealed packet is the plain one and the tag");
+  var plainA = ConnectionCore.make(NetConfig.defaults(), session, at(0i64));
+  plainA.sendReliable(fz("first message"));
+  let plainPacket = firstPacket(&mut plainA, 5i64);
+  expect(sealedPacket.view()[30usize] != plainPacket.view()[30usize] || sealedPacket.view()[31usize] != plainPacket.view()[31usize], "the body is not sent in the clear");
+  var evs = List[CoreEvent]();
+  expect(b.receive(&fz(sealedPacket.view()), at(6i64), &uni evs), "the other end opens it");
+  expectUInt(u64.from(evs.len()), 1u64, "and the message arrives");
+  expectUInt(b.guardRefusals(), 0u64, "nothing was refused");
+
+  // A bit flipped anywhere in the datagram: dropped and counted, and the
+  // connection takes nothing from it
+  var pos = 0usize;
+  var dropped = 0u64;
+  while pos < sealedPacket.len() {
+    var c = guarded(session);
+    var copy = copyBytes(sealedPacket.view());
+    copy[pos] = copy[pos] ^ 1u8;
+    var e = List[CoreEvent]();
+    let took = c.receive(&fz(copy.view()), at(6i64), &uni e);
+    if !took && e.len() == 0usize {dropped = dropped + 1u64;}
+    pos = pos + 1usize;
+  }
+  expectUInt(dropped, u64.from(sealedPacket.len()), "a flipped bit in any byte of a datagram drops it");
+  var one = guarded(session);
+  var hdr = copyBytes(sealedPacket.view());
+  hdr[17usize] = hdr[17usize] ^ 0x80u8;
+  var e2 = List[CoreEvent]();
+  expect(!one.receive(&fz(hdr.view()), at(6i64), &uni e2), "a flipped header bit (in the ack bits) is refused");
+  expectUInt(one.guardRefusals(), 1u64, "and counted");
+  var pay = copyBytes(sealedPacket.view());
+  pay[35usize] = pay[35usize] ^ 0x01u8;
+  expect(!one.receive(&fz(pay.view()), at(6i64), &uni e2), "a flipped payload bit is refused");
+  expectUInt(one.guardRefusals(), 2u64, "and counted");
+  // a refusal sends nothing back
+  var out = Packets();
+  one.poll(at(7i64), &uni out, &uni e2);
+  expect(out.len() <= 1usize, "a refused packet is not answered (only the ordinary keep-alive may follow)");
+
+  // A packet sealed under another key is refused
+  var wrong = ConnectionCore.make(NetConfig.defaults(), session, at(0i64));
+  wrong.setGuard(Uni[Toy](Toy(0x1111u64)));
+  expect(!wrong.receive(&fz(sealedPacket.view()), at(6i64), &uni e2), "another key's packet is refused");
+
+  // maxPacket holds for the whole sealed datagram
+  var big = guarded(session);
+  let biggest = big.maxReliable();
+  expectUInt(u64.from(biggest), u64.from(1200usize - 23usize - 4usize - tagLen), "the room for a message is cut by the tag");
+  var data = List[u8]();
+  putZeros(&mut data, biggest);
+  expect(big.sendReliable(fz(data.view())), "a message of that size is taken");
+  var data2 = List[u8]();
+  putZeros(&mut data2, biggest + 1usize);
+  expect(!big.sendReliable(fz(data2.view())), "a byte more is not");
+  let bigPacket = firstPacket(&mut big, 5i64);
+  expectUInt(u64.from(bigPacket.len()), 1200u64, "the sealed datagram is exactly maxPacket");
+  var rx = guarded(session);
+  var e3 = List[CoreEvent]();
+  expect(rx.receive(&fz(bigPacket.view()), at(6i64), &uni e3), "and opens");
+
+  // Messages that fill a packet to its last byte: two of 584 bytes (588 with
+  // their headers) would fill 1176 of the 1177 bytes left after the 23-byte
+  // header, but the tag takes 8, so only the first goes in the first datagram
+  var two = guarded(session);
+  var m584 = List[u8]();
+  putZeros(&mut m584, 584usize);
+  two.sendReliable(fz(m584.view()));
+  two.sendReliable(fz(m584.view()));
+  var twoOut = Packets();
+  var twoEv = List[CoreEvent]();
+  two.poll(at(5i64), &uni twoOut, &uni twoEv);
+  var widest = 0usize;
+  var k = 0usize;
+  while k < twoOut.len() {
+    if twoOut[k].len() > widest {widest = twoOut[k].len();}
+    k = k + 1usize;
+  }
+  expect(widest > 0usize && widest <= 1200usize, "no sealed datagram is over maxPacket when messages fill it");
+
+  // A Disconnect is sealed, too
+  var closer = guarded(session);
+  closer.close();
+  let bye = firstPacket(&mut closer, 1i64);
+  expectUInt(u64.from(bye.len()), 21u64, "a sealed Disconnect is its 13 bytes and the tag");
+  var peer = guarded(session);
+  expect(peer.receive(&fz(bye.view()), at(2i64), &uni e3), "and the other end takes it");
+  expect(peer.isClosed(), "which closes it");
+  var forged = ConnectionCore.make(NetConfig.defaults(), session, at(0i64));
+  forged.setGuard(Uni[Toy](Toy(0x1111u64)));
+  expect(!forged.receive(&fz(bye.view()), at(2i64), &uni e3), "a Disconnect not sealed under the key does not close it");
+  expect(forged.isActive(), "still open");
+
+  // The handshake's application bytes: in the Request, repeated in the
+  // Response, back in the Accept; and the Challenge is no larger whatever
+  // the Request carries
+  var d = ClientHandshake.make(NetConfig.defaults(), 0x1111222233334444u64, at(0i64));
+  var big2 = List[u8]();
+  putZeros(&mut big2, 1178usize);
+  expect(!d.setHello(big2.view()), "bytes that cannot fit in a Request are refused");
+  expect(d.setHello("noise-1"), "short ones are taken");
+  var pk = Packets();
+  d.poll(at(0i64), &uni pk);
+  let request = copyBytes(pk[0usize].view());
+  expectUInt(u64.from(request.len()), 1200u64, "the Request is still padded to 1200");
+  let gate = ChallengeGate.make(777u64);
+  var w = streams.Writer.make(32usize);
+  let v = gate.handle("1.2.3.4:5", request.view(), at(0i64), &mut w);
+  expect(v is Reply, "a Request is answered with a Challenge, whatever it carries");
+  expect(w.len() <= request.len(), "the reply is never larger than the request");
+  expectUInt(u64.from(w.len()), 21u64, "and is the 21-byte Challenge");
+  expectUInt(u64.from(ChallengeGate.helloOf(request.view()).expect("hello").len()), 7u64, "the Request's application bytes read back");
+  // the Challenge comes back; the Response repeats the bytes
+  d.receive(w.view());
+  var pk2 = Packets();
+  d.poll(at(300i64), &uni pk2);
+  let response = copyBytes(pk2[0usize].view());
+  expectUInt(u64.from(response.len()), 1200u64, "the Response is 1200, too");
+  let hello = ChallengeGate.helloOf(response.view()).expect("hello");
+  expectUInt(u64.from(hello.len()), 7u64, "it carries the same bytes");
+  var w2 = streams.Writer.make(32usize);
+  let v2 = gate.handle("1.2.3.4:5", response.view(), at(300i64), &mut w2);
+  expect(v2 is Accept, "the cookie proved, it is accepted");
+  let session2 = match v2 {case let Accept(x) {x.session} else {0u64}};
+  let acc = ChallengeGate.acceptWith(session2, "noise-2");
+  expectUInt(u64.from(acc.len()), 22u64, "an Accept carries the application's reply");
+  expectUInt(u64.from(ChallengeGate.acceptWith(session2, "").len()), 13u64, "and with none is the 13 bytes it always was");
+  expect(d.receive(acc.view()) is Connected, "the client connects on it");
+  expectUInt(u64.from(d.acceptReply().len), 7u64, "and reads the reply");
+  expect(d.acceptReply()[0usize] == 110u8, "the reply's bytes");
+
+  // With application bytes the client does not take a payload packet for the
+  // Accept (it could not open it without the reply)
+  var d2 = ClientHandshake.make(NetConfig.defaults(), 0x1111222233334444u64, at(0i64));
+  expect(d2.setHello("x"), "set");
+  var pk3 = Packets();
+  d2.poll(at(0i64), &uni pk3);
+  var w3 = streams.Writer.make(32usize);
+  let v3 = gate.handle("1.2.3.4:5", pk3[0usize].view(), at(0i64), &mut w3);
+  d2.receive(w3.view());
+  var pl = streams.Writer.make(13usize);
+  pl.putBE[u32](0x4E4D5331u32);
+  pl.putByte(4u8);
+  pl.putBE[u64](d2.sessionId());
+  expect(!(d2.receive(pl.view()) is Connected), "a payload packet is no Accept when the handshake carries bytes");
+
+  // No application bytes: the Request and Response are the old datagrams
+  var d3 = ClientHandshake.make(NetConfig.defaults(), 0x1111222233334444u64, at(0i64));
+  var pk4 = Packets();
+  d3.poll(at(0i64), &uni pk4);
+  let plainReq = copyBytes(pk4[0usize].view());
+  var allZero = true;
+  var i = 13usize;
+  while i < plainReq.len() {
+    if plainReq[i] != 0u8 {allZero = false;}
+    i = i + 1usize;
+  }
+  expect(allZero, "with no bytes the padding is all zeros, as before");
+  expectUInt(u64.from(ChallengeGate.helloOf(plainReq.view()).expect("hello").len()), 0u64, "which read as no bytes");
+  done()
+}

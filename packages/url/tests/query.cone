@@ -1,0 +1,44 @@
+// Query fields: queryPairs and Url.queryValue, percent-decoded with '+' as a space.
+
+mod query;
+
+import testing use *;
+import collections use String;
+import url use *;
+
+fn main() i32 {
+  let p = queryPairs("a=1&b=x%20y&a=2");
+  expectUInt(u64.from(p.len()), 3u64, "three fields");
+  expectStr(p[0].0.view(), "a", "first name");
+  expectStr(p[0].1.view(), "1", "first value");
+  expectStr(p[1].1.view(), "x y", "%20 is a space");
+  expectStr(p[2].1.view(), "2", "a repeated name is kept");
+  let k = queryPairs("flag&c=p+q&&d=");
+  expectUInt(u64.from(k.len()), 3u64, "empty fields skipped");
+  expectStr(k[0].0.view(), "flag", "a key with no '='");
+  expectStr(k[0].1.view(), "", "...has an empty value");
+  expectStr(k[1].1.view(), "p q", "+ is a space");
+  expectStr(k[2].1.view(), "", "'d=' is empty");
+  expectUInt(u64.from(queryPairs("").len()), 0u64, "an empty query");
+  let bad = queryPairs("x=%zz&y=%4");
+  expectStr(bad[0].1.view(), "%zz", "a bad escape stays as written");
+  expectStr(bad[1].1.view(), "%4", "...and a short one");
+  match Url.parse("http://h/p?a=1&b=x%20y&a=2") {
+    case let Ok(u) {
+      match u.queryValue("a") {
+        case let Some(v) {expectStr(v.view(), "1", "queryValue: the first a");}
+        else {expect(false, "a is found");}
+      }
+      match u.queryValue("b") {
+        case let Some(v) {expectStr(v.view(), "x y", "queryValue decodes");}
+        else {expect(false, "b is found");}
+      }
+      match u.queryValue("zz") {
+        case let Some(v) {expect(false, "a missing name is None");}
+        else {expect(true, "a missing name is None");}
+      }
+    }
+    case let Err(e) {expect(false, "the URL parses");}
+  }
+  done()
+}

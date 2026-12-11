@@ -1,0 +1,168 @@
+// An enum whose variants keep different things in the same bytes has a payload no one
+// scalar names. It is laid out as integers, each at its natural alignment and none wider
+// than the enum's own alignment, so a copy moves words and not bytes. The values below
+// cross every piece of that payload: narrow fields leading up to a word, a word-sized
+// one shared with a pointer and a float, and bytes left over after the last word.
+// Each is moved, swapped, stored in an array, passed and returned by value before it is
+// read back. So are an Option[u64] and the Option of a Result an async generator hands
+// over. Each printed value was checked by hand against the source.
+
+mod enum_payload_words;
+
+import stdio use *;
+import collections use AnyError;
+import iobuf use IoBuf;
+
+struct Flags {
+  pub on: bool;
+  pub small: u8;
+  pub mid: u16;
+  pub big: u32;
+  pub wide: u64;
+}
+
+struct Bytes {
+  pub a: u8;
+  pub b: u8;
+  pub c: u8;
+  pub d: u8;
+  pub e: u8;
+}
+
+struct Three {
+  pub x: u64;
+  pub y: u64;
+  pub z: u64;
+}
+
+enum Held {
+  Whole(Flags);
+  Float(f64);
+  Narrow(Bytes);
+  Long(Three);
+  Nothing;
+}
+
+// Aligned to 4: the payload is 4-byte integers
+enum Held32 {
+  Int(u32);
+  Real(f32);
+  Short(Bytes);
+}
+
+// Aligned to 2: 2-byte integers
+struct Halves {
+  pub h: u16;
+  pub t: u8;
+}
+
+enum Held16 {
+  Half(u16);
+  Pieces(Halves);
+}
+
+fn show(label: &str, n: u64) {
+  printStr(label);
+  printStr(" ");
+  printInt(n as i64);
+  printStr("\n");
+}
+
+fn weigh(h: Held) u64 {
+  match h {
+    case let Whole(f) {
+      var n = u64.from(f.small) * 1u64 + u64.from(f.mid) * 1000u64 + u64.from(f.big) * 100000000u64 + f.wide;
+      if f.on { n += 7u64; }
+      return n;
+    }
+    case let Float(x) { return u64.from(x); }
+    case let Narrow(b) {
+      return u64.from(b.a) + u64.from(b.b) * 10u64 + u64.from(b.c) * 100u64 + u64.from(b.d) * 1000u64
+        + u64.from(b.e) * 10000u64;
+    }
+    case let Long(t) { return t.x + t.y * 1000u64 + t.z * 1000000u64; }
+    case is Nothing { return 0u64; }
+  }
+}
+
+fn through(h: Held) Held {
+  let copy = h;
+  return copy;
+}
+
+fn weigh32(h: Held32) u64 {
+  match h {
+    case let Int(n) { return u64.from(n); }
+    case let Real(x) { return u64.from(x); }
+    case let Short(b) { return u64.from(b.a) + u64.from(b.e) * 1000u64; }
+  }
+}
+
+fn weigh16(h: Held16) u64 {
+  match h {
+    case let Half(n) { return u64.from(n); }
+    case let Pieces(p) { return u64.from(p.h) + u64.from(p.t) * 100000u64; }
+  }
+}
+
+// What 'await input.next' of an async generator of buffers gives
+alias Piece = Option[Result[IoBuf, AnyError]];
+
+fn weighPiece(var p: Piece) u64 {
+  // Moved out whole by swap, then matched through both layers
+  var q = None[Result[IoBuf, AnyError]];
+  p <-> q;
+  match q {
+    case var Some(item) {
+      match item {
+        case var Ok(buf) { return u64.from(buf.len()); }
+        case let Err(e) { return 1000u64; }
+      }
+    }
+    case is None { return 0u64; }
+  }
+}
+
+fn weighOpt(o: Option[u64]) u64 {
+  let x = o;
+  match x {
+    case let Some(v) { return v; }
+    case is None { return 7u64; }
+  }
+}
+
+fn main() i32 {
+  var all = Array[Held, 5]() <- fill Held.Nothing;
+  all[0] = Held.Whole(Flags(true, 5u8, 6u16, 7u32, 3u64));
+  all[1] = Held.Float(12345.0);
+  all[2] = Held.Narrow(Bytes(1u8, 2u8, 3u8, 4u8, 5u8));
+  all[3] = Held.Long(Three(1u64, 2u64, 3u64));
+  var i = 0usize;
+  while i < 5usize {
+    show("held", weigh(through(all[i])));
+    i += 1usize;
+  }
+
+  // Swapped in place, then read where each landed
+  var a = through(all[0]);
+  var b = through(all[3]);
+  a <-> b;
+  show("swapped", weigh(a));
+  show("swapped", weigh(b));
+  b = all[2];
+  show("moved", weigh(b));
+
+  show("word4", weigh32(Held32.Int(4000000000u32)));
+  show("word4", weigh32(Held32.Real(2.5f32)));
+  show("word4", weigh32(Held32.Short(Bytes(9u8, 0u8, 0u8, 0u8, 8u8))));
+  show("word2", weigh16(Held16.Half(60000u16)));
+  show("word2", weigh16(Held16.Pieces(Halves(7u16, 2u8))));
+  var buf = IoBuf(64usize);
+  buf.append("abcde");
+  show("piece", weighPiece(Some[Result[IoBuf, AnyError]](Ok[IoBuf, AnyError](buf))));
+  show("piece", weighPiece(Some[Result[IoBuf, AnyError]](Err[IoBuf, AnyError](AnyError.msg("no")))));
+  show("piece", weighPiece(None[Result[IoBuf, AnyError]]));
+  show("opt", weighOpt(Some[u64](81985529216486895u64)));
+  show("opt", weighOpt(None[u64]));
+  return 0;
+}
