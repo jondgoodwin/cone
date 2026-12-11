@@ -64,6 +64,7 @@ struct ConnectionSlot {
   ip: String;              // the address its peer counts under (ipGroup)
   replacedAt: i64;         // when this connection replaced one of the same socket address; -1 it did not
   accept: List[u8];        // the Accept sent when the application's bytes are in it (resent when the client asks again); empty otherwise
+  cid: u64;                // the connection id its packets carry (guarded connections); 0 for an unguarded one
 }
 
 // The connections an endpoint holds, in the order admitted (removal moves the last into the gap)
@@ -75,6 +76,10 @@ const slotsReserved = 4096usize;
 
 // Where each connection's slot is in 'slots', by the other end's address
 alias SlotsByAddr = Dict[SocketAddr, usize];
+
+// The same, by connection id, for the guarded connections: a guarded packet is
+// found by the id in its header and never by the address it came from
+alias SlotsById = Dict[u64, usize];
 
 // What a server holds of one IP address (ipGroup): its connections
 struct AddrState {
@@ -186,6 +191,7 @@ pub struct EndpointStats {
   pub refusedPerAddress: u64;     // refused at NetConfig.maxPerAddress for their IP address
   pub refusedRate: u64;           // refused by the admission rate (NetConfig.admitRate), or a replacement within a second of the last for its socket address
   pub recvRefused: u64;           // receive buffers the buffer pool refused (IoBuf.tryMake): the batch slot stays owed and is filled again before the next receive
+  pub unknownId: u64;             // guarded datagrams whose connection id no connection has (dropped before any 'open')
 }
 
 pub actor Endpoint {
@@ -199,6 +205,8 @@ pub actor Endpoint {
   gate: ChallengeGate;
   slots: ConnSlots;             // room kept at make for maxClients up to slotsReserved (a client's for one), so the common sizes never regrow; past that it grows by doubling, since a very high limit often means "no limit"
   byAddr: SlotsByAddr;          // the slot's index in 'slots', for each slot's address
+  byId: SlotsById;              // the slot's index in 'slots', for each guarded connection's id
+  idRng: Rng;                   // the connection ids a server gives
   byIp: AddrStates;             // each IP address's connection count
   tokens: i64;                  // the admission bucket, in thousandths of a connection
   refilled: i64;                // the instant 'tokens' was last brought up to date
@@ -225,9 +233,9 @@ pub actor Endpoint {
     let now = Instant.now().nanos();
     *self = Self(server: server, cfg: cfg, hub: hub, sock: UdpSocket.none(),
       group: g, timer: actors.Timer.within(&g), inflight: 0usize,
-      gate: ChallengeGate.fromOs(), slots: ConnSlots.withCapacity(if !server {1usize} else if cfg.maxClients < slotsReserved {cfg.maxClients} else {slotsReserved}), byAddr: SlotsByAddr(), byIp: AddrStates(), nextId: 1u32,
+      gate: ChallengeGate.fromOs(), slots: ConnSlots.withCapacity(if !server {1usize} else if cfg.maxClients < slotsReserved {cfg.maxClients} else {slotsReserved}), byAddr: SlotsByAddr(), byId: SlotsById(), idRng: Rng.make(freshSeed()), byIp: AddrStates(), nextId: 1u32,
       tokens: burstSeconds * 1000i64 * i64.from(cfg.admitRate), refilled: now,
-      stopped: false, refused: EndpointStats(0u64, 0u64, 0u64, 0u64),
+      stopped: false, refused: EndpointStats(0u64, 0u64, 0u64, 0u64, 0u64),
       dialer: hs, dialing: !server,
       remote: remote, app: app, capp: capp);
   }
@@ -419,19 +427,42 @@ pub actor Endpoint {
     if stopped {return;}
     if !server && from != remote {return;}
     let kind = if data.len() > 4usize {data.view()[4usize]} else {255u8};
+    if kind != 255u8 && (kind & kindGuardBit) != 0u8 {
+      // A guarded connection's packet: found by the connection id in its header,
+      // whatever address it came from. An id nobody has is dropped here, before
+      // any guard's 'open' (a packet from a new address is the connection's to
+      // validate: Connection.packet)
+      if dialing {return;}
+      let v = data.view();
+      var found = notFound;
+      if v.len >= 13usize {
+        var r = PacketReader.start();
+        let cid = r.rdU64(&v[5usize ..< 13usize]);
+        match byId.getCopy(&cid) {
+          case let Some(k) { found = k; }
+          else {}
+        }
+      }
+      if found == notFound {
+        refused.unknownId = refused.unknownId + 1u64;
+        return;
+      }
+      slots[found].conn.packet(data, from);
+      return;
+    }
     if kind == kindPayload || kind == kindDisconnect {
       let k = self.find(&from);
       if dialing {
         // Not both at once in practice (a dial that connects ends the dialing),
         // so the copy for the connection is never made on the way a game runs
         if k != notFound {
-          slots[k].conn.packet(copyPacket(data.view()));
+          slots[k].conn.packet(copyPacket(data.view()), from);
         }
         self.dial(data);
         return;
       }
       if k != notFound {
-        slots[k].conn.packet(data);
+        slots[k].conn.packet(data, from);
       }
       return;
     }
@@ -482,6 +513,9 @@ pub actor Endpoint {
     let ip = String.from(slots[k].ip.view());
     self.leaveIp(ip.view());
     let dropped = byAddr.remove(&slots[k].addr);
+    if slots[k].cid != 0u64 {
+      let droppedId = byId.remove(&slots[k].cid);
+    }
     let last = slots.len() - 1usize;
     if k != last {
       slots.swap(k, last);
@@ -490,7 +524,34 @@ pub actor Endpoint {
     if k != last {
       let moved = slots[k].addr;
       byAddr.insert(moved, k);
+      if slots[k].cid != 0u64 {
+        byId.insert(slots[k].cid, k);
+      }
     }
+  }
+
+  // A guarded connection's address has moved, after its path was validated
+  // (Connection.checkPath): the table follows, and the IP counts with it
+  async fn moved(self, id: u32, cid: u64, old: SocketAddr, now: SocketAddr) {
+    var k = notFound;
+    match byId.getCopy(&cid) {
+      case let Some(j) { k = j; }
+      else {}
+    }
+    if k == notFound || slots[k].id != id {return;}
+    if self.find(&now) != notFound {return;}
+    let dropped = byAddr.remove(&slots[k].addr);
+    byAddr.insert(now, k);
+    slots[k].addr = now;
+    let oldIp = String.from(slots[k].ip.view());
+    let newIp = ipGroup(&now);
+    slots[k].ip = String.from(newIp.view());
+    self.leaveIp(oldIp.view());
+    match byIp.getMut(newIp.view()) {
+      case let Some(a) { a.conns = a.conns + 1u32; return; }
+      else {}
+    }
+    byIp.insert(String.from(newIp.view()), AddrState(1u32));
   }
 
   // Queue one of the endpoint's own datagrams for the socket (a message to ourselves)
@@ -565,6 +626,7 @@ pub actor Endpoint {
     var guard = None[Guard];
     var acceptBytes = List[u8]();
     var wire = accept;
+    var cid = 0u64;
     match &mut app {
       case let &mut Some[ServerApp](a) {
         let hello = ChallengeGate.helloOf(response);
@@ -573,7 +635,11 @@ pub actor Endpoint {
         match a.accept(text.view(), h.view()) {
           case let Some(r) {
             let reply, g = r;
-            wire = ChallengeGate.acceptWith(session, reply.view());
+            // The server gives the connection id: a nonzero one nobody holds
+            cid = idRng.next();
+            while cid == 0u64 || byId.contains(&cid) {cid = idRng.next();}
+            let withId = withConnId(cid, reply.view());
+            wire = ChallengeGate.acceptWith(session, withId.view());
             acceptBytes.appendSlice(wire.view());
             guard = Some[Guard](g);
           }
@@ -588,15 +654,16 @@ pub actor Endpoint {
     let id = nextId;
     nextId = nextId + 1u32;
     let conn = Connection(connUdp, id, hub, false, cfg, session, from,
-      Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64, guard);
-    self.addSlot(from, id, conn, session, ip.view(), if replaced {now} else {-1i64}, acceptBytes);
+      Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64, guard, cid);
+    self.addSlot(from, id, conn, session, ip.view(), if replaced {now} else {-1i64}, acceptBytes, cid);
     self.transmit(from, wire);
   }
 
   // Put a connection in the table, and count it against its IP address
-  fn addSlot(self, addr: SocketAddr, id: u32, conn: Connection, session: u64, ip: &str, replacedAt: i64, accept: List[u8]) {
+  fn addSlot(self, addr: SocketAddr, id: u32, conn: Connection, session: u64, ip: &str, replacedAt: i64, accept: List[u8], cid: u64) {
     byAddr.insert(addr, slots.len());
-    slots.push(ConnectionSlot(addr, id, conn, session, String.from(ip), replacedAt, accept));
+    if cid != 0u64 {byId.insert(cid, slots.len());}
+    slots.push(ConnectionSlot(addr, id, conn, session, String.from(ip), replacedAt, accept, cid));
     match byIp.getMut(ip) {
       case let Some(a) { a.conns = a.conns + 1u32; return; }
       else {}
@@ -666,9 +733,17 @@ pub actor Endpoint {
         // The application turns the server's bytes into the guard; if it will
         // not, the connection fails as refused
         var guard = None[Guard];
+        var cid = 0u64;
         match &mut capp {
           case let &mut Some[ClientApp](c) {
-            guard = c.finish(dialer.acceptReply());
+            match acceptConnId(dialer.acceptReply()) {
+              case let Some(x) { cid = x; }
+              else {}
+            }
+            if cid != 0u64 {
+              let appReply = acceptAppReply(dialer.acceptReply());
+              guard = c.finish(appReply.view());
+            }
             if guard is None[Guard] {
               dialing = false;
               timer.stop();
@@ -679,13 +754,13 @@ pub actor Endpoint {
           else {}
         }
         let conn = Connection(connUdp, id, hub, false, cfg, dialer.sessionId(), remote,
-          Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64, guard);
+          Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64, guard, cid);
         let ip = ipGroup(&remote);
-        self.addSlot(remote, id, conn, dialer.sessionId(), ip.view(), -1i64, List[u8]());
+        self.addSlot(remote, id, conn, dialer.sessionId(), ip.view(), -1i64, List[u8](), cid);
         dialing = false;
         timer.stop();
         // The datagram that connected us may be a payload packet
-        conn.packet(data);
+        conn.packet(data, remote);
       }
       case is Refused {
         dialing = false;
