@@ -37,6 +37,7 @@ DOMAINS = [
    ("leafrosette", "Low plants that grow as a ring of blades from one point, as meshes."),
    ("groundcover", "Lush, lived-in ground from rules."),
    ("terraingen", "Landscapes from parameters: a terrain described as data, then eroded and made."),
+   ("terraingengpu", "terraingen's kernels run on a GPU: generation, erosion and landscapes built there."),
    ("terrainlod", "Ground that refines itself with distance, over any height function or heightmap tiles."),
    ("terrainlodgpu", "terrainlod's quadtree drawn through render."),
    ("oceanwaves", "An FFT ocean, calm to storm, that can be stepped, queried and drawn."),
