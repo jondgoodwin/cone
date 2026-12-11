@@ -1,0 +1,110 @@
+// stdinput.nextLine: an actor awaits a line of standard input. Like input.cone, the test starts itself again as a
+// child with standard input redirected from a file. The child's actor reads "a\nb" with 'await stdinput.nextLine()'
+// and sees Some("a"), Some("b"), then None; a second actor keeps counting ticks while the reads wait (it must run:
+// the reads do not hold a worker). The child prints what it saw.
+
+mod nextline;
+
+import testing use *;
+import collections use *;
+import stdio;
+import stdinput;
+import actors;
+import aio;
+import thread;
+import time use Instant, Duration;
+import path use Path;
+import fs;
+import process;
+import libc;
+
+let seen: Atomic[u64];
+let readerDone: Atomic[u64];
+
+fn @initpure init() {
+  seen = Atomic[u64].of(0u64);
+  readerDone = Atomic[u64].of(0u64);
+}
+
+actor Ticker {
+  pub async fn tick(self, n: u64) {
+    var i = 0u64;
+    while i < n { _ = await aio.sleep(Duration.fromMillis(1i64)); i = i + 1u64; seen.add(1u64); }
+  }
+}
+
+actor Reader {
+  pub async fn run(self) {
+    var going = true;
+    while going {
+      let r = await stdinput.nextLine();
+      match r {
+        case let Ok(o) {
+          match o {
+            case let Some(s) { stdio.printStr("[" ); stdio.printStr(s.view()); stdio.printStr("]"); }
+            case is None { stdio.printStr("<end>"); going = false; readerDone.add(1u64); }
+          }
+        }
+        case is Err { stdio.printStr("<err>"); going = false; }
+      }
+    }
+  }
+}
+
+fn child() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 2u32));
+  let t = Ticker();
+  let r = Reader();
+  t.tick(20u64);
+  r.run();
+  // waitQuiet does not wait for a pending read, so wait for the answers themselves (at most 20 s)
+  let limit = Instant.now() + Duration.fromMillis(20000i64);
+  while (readerDone.load() == 0u64 || seen.load() < 20u64) && Instant.now() < limit { thread.yieldNow(); }
+  if seen.load() == 20u64 { stdio.printStr(" ticks"); } else { stdio.printStr(" ticks="); stdio.printUInt(seen.load()); }
+  0i32
+}
+
+fn tempText() String {
+  var variable: cstr = "TMPDIR";
+  #if #os == .windows { variable = "TEMP"; }
+  let temp = libc.getenv(variable);
+  require(#if #os == .windows {temp != null} #else {true}, "TEMP is set");
+  if temp != null {String.from(cstr.fromPtr(temp).view())} else {String.from("/tmp")}
+}
+
+fn runChild(exe: &str, input: &Array[u8], label: &Array[u8]) String {
+  var root = Path.from(tempText().view());
+  root = root.join("cone-stdio-nextline-test");
+  if fs.exists(&root) { _ = fs.removeAll(&root); }
+  require(fs.makeDir(&root) is Ok, "the test's folder made");
+  let file = root.join("in.txt");
+  require(fs.writeFile(&file, input) is Ok, "the input written");
+  var line = String();
+  #if #os == .windows { line.append("cmd /c \"\""); } #else { line.append("\""); }
+  line.append(exe);
+  line.append("\" --child < \"");
+  line.append(file.view());
+  line.append("\"");
+  #if #os == .windows { line.append("\""); }
+  var result = String();
+  match process.runLine(line.view()) {
+    case var Ok(o) { expectUInt(u64.from(o.exitCode), 0u64, label); result <-> o.stdout; }
+    case is Err { expect(false, label); }
+  }
+  _ = fs.removeAll(&root);
+  result
+}
+
+fn main() i32 {
+  let a = process.args();
+  if a.len() >= 2usize && a[1usize].equals("--child") { return child(); }
+  var exe = Path.from("");
+  match process.currentExe() {
+    case var Ok(e) { exe <-> e; }
+    case is Err { require(false, "currentExe"); }
+  }
+  expectStr(runChild(exe.view(), "a\nb", "two lines, a last line with no end").view(), "[a][b]<end> ticks", "a\nb: Some, Some, None, and the ticker ran");
+  expectStr(runChild(exe.view(), "", "empty input").view(), "<end> ticks", "empty input: None at once");
+  done()
+}
