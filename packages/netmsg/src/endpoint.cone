@@ -216,20 +216,11 @@ pub actor Endpoint {
   capp: Option[ClientApp];
 
   fn init(self: &new, server: bool, cfg: NetConfig, hub: EventHub, remote: SocketAddr, seed: u64,
-      app: Option[ServerApp], capp: Option[ClientApp]) {
+      app: Option[ServerApp], capp: Option[ClientApp], hello: List[u8]) {
     var rng = Rng.make(seed);
     let salt = rng.next();
     var hs = ClientHandshake.make(cfg, salt, Instant.now());
-    var capp2 = capp;
-    match &mut capp2 {
-      case let &mut Some[ClientApp](c) {
-        let h = c.hello();
-        if !hs.setHello(h.view()) {
-          panic("netmsg: the client's handshake bytes do not fit in a Request");
-        }
-      }
-      else {}
-    }
+    if hello.len() > 0usize { hs.setHello(hello.view()); }
     let g = CancelGroup.make();
     let now = Instant.now().nanos();
     *self = Self(server: server, cfg: cfg, hub: hub, sock: UdpSocket.none(),
@@ -238,7 +229,7 @@ pub actor Endpoint {
       tokens: burstSeconds * 1000i64 * i64.from(cfg.admitRate), refilled: now,
       stopped: false, refused: EndpointStats(0u64, 0u64, 0u64, 0u64),
       dialer: hs, dialing: !server,
-      remote: remote, app: app, capp: capp2);
+      remote: remote, app: app, capp: capp);
   }
 
   // How many connections are open now
@@ -579,11 +570,12 @@ pub actor Endpoint {
         let hello = ChallengeGate.helloOf(response);
         let Some(h) = hello else {return;};
         let text = from.text();
-        match a.accept(text.view(), h.view()) {
-          case let Some(r) {
-            wire = ChallengeGate.acceptWith(session, r.reply.view());
+        var reply = List[u8]();
+        match a.accept(text.view(), h.view(), &mut reply) {
+          case let Some(g) {
+            wire = ChallengeGate.acceptWith(session, reply.view());
             acceptBytes.appendSlice(wire.view());
-            guard = Some[Guard](r.guard);
+            guard = Some[Guard](g);
           }
           else {
             self.transmit(from, ChallengeGate.denied(ChallengeGate.saltOf(response)));
@@ -737,15 +729,15 @@ fn requireAWorker() {
 // see events.cone; a value a thread cannot fetch from the actor later, so it
 // is made here and handed out with the endpoint)
 fn start(server: bool, bind: SocketAddr, remote: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
-  startWith(server, bind, remote, cfg, None[ServerApp], None[ClientApp])
+  startWith(server, bind, remote, cfg, None[ServerApp], None[ClientApp], List[u8]())
 }
 
 fn startWith(server: bool, bind: SocketAddr, remote: SocketAddr, cfg: NetConfig,
-    app: Option[ServerApp], capp: Option[ClientApp]) Result[(BoundEndpoint, NetEventGen), IoError] {
+    app: Option[ServerApp], capp: Option[ClientApp], hello: List[u8]) Result[(BoundEndpoint, NetEventGen), IoError] {
   requireAWorker();
   let hub = EventHub();
   let events = eventsOf(&hub);
-  let ep = Endpoint(server, cfg, hub, remote, freshSeed(), app, capp);
+  let ep = Endpoint(server, cfg, hub, remote, freshSeed(), app, capp, hello);
   var tx: OneshotSender[Result[SocketAddr, IoError]];
   var rx: OneshotReceiver[Result[SocketAddr, IoError]];
   tx, rx = Oneshot[Result[SocketAddr, IoError]].make();
@@ -795,13 +787,18 @@ pub fn connect(server: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEve
 // handshake bytes go to 'app' (once its cookie is proved), which accepts it
 // with its reply and the PacketGuard for the connection, or refuses it
 pub fn listenGuarded(bind: SocketAddr, cfg: NetConfig, app: ServerApp) Result[(BoundEndpoint, NetEventGen), IoError] {
-  startWith(true, bind, bind, cfg, Some[ServerApp](app), None[ClientApp])
+  startWith(true, bind, bind, cfg, Some[ServerApp](app), None[ClientApp], List[u8]())
 }
 
 // 'connect' for a client whose packets the application seals: 'app' gives the
 // bytes the handshake carries and makes the guard from the server's reply
 pub fn connectGuarded(server: SocketAddr, cfg: NetConfig, app: ClientApp) Result[(BoundEndpoint, NetEventGen), IoError] {
-  startWith(false, clientBindAddress(&server), server, cfg, None[ServerApp], Some[ClientApp](app))
+  var a = app;
+  let hello = a.hello();
+  if hello.len() > handshakeSize - 23usize {
+    return Err[(BoundEndpoint, NetEventGen), IoError](IoError.aborted());
+  }
+  startWith(false, clientBindAddress(&server), server, cfg, None[ServerApp], Some[ClientApp](a), hello)
 }
 
 // Like listen and connect, but a panic if the socket cannot be bound. (The
