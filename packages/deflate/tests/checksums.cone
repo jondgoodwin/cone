@@ -173,6 +173,24 @@ fn main() i32 {
   expectUInt(u64.from(adler32(big.view())), 0x263f3dfau64, "adler32 of 70000 bytes, Python's");
   expectUInt(u64.from(crc32(big.view())), 0xbb2510cbu64, "crc32 of 70000 bytes, Python's");
 
+  // Python's zlib.adler32 of prefixes of gen(1 MiB, 11), at the edge lengths of the 5552-byte stretch, and of 1 MiB of 255
+  let mib = gen(1048576usize, 11u64);
+  var zl = Adler32.start(); zl.update(mib.view(), 0usize, 1usize);
+  expectUInt(u64.from(zl.value()), 0xfa00fau64, "adler32 of 1 byte, Python's");
+  zl = Adler32.start(); zl.update(mib.view(), 0usize, 5551usize);
+  expectUInt(u64.from(zl.value()), 0xb03ce497u64, "adler32 of 5551 bytes, Python's");
+  zl = Adler32.start(); zl.update(mib.view(), 0usize, 5552usize);
+  expectUInt(u64.from(zl.value()), 0x950ce4c1u64, "adler32 of 5552 bytes, Python's");
+  zl = Adler32.start(); zl.update(mib.view(), 0usize, 5553usize);
+  expectUInt(u64.from(zl.value()), 0x7adbe5c0u64, "adler32 of 5553 bytes, Python's");
+  zl = Adler32.start(); zl.update(mib.view(), 0usize, 1048576usize);
+  expectUInt(u64.from(zl.value()), 0x0229e860u64, "adler32 of 1 MiB, Python's");
+  var ffm = List[u8]();
+  var fi = 0usize;
+  while fi < 1048576usize { ffm.push(0xFFu8); fi += 1usize; }
+  zl = Adler32.start(); zl.update(ffm.view(), 0usize, 1048576usize);
+  expectUInt(u64.from(zl.value()), 0x8e88ef11u64, "adler32 of 1 MiB of 255, Python's");
+
   // The vector path of 'update' against the byte loop ('updateScalar'), at every start 0-17 and many lengths,
   // from a fresh state and from a state a first piece left, over random bytes and over 255s (the largest sums)
   var vecSame = true;
@@ -180,6 +198,8 @@ fn main() i32 {
   var ln = 0usize;
   while ln <= 80usize { lens.push(ln); ln += 1usize; }
   lens.push(5551usize); lens.push(5552usize); lens.push(5553usize); lens.push(5568usize);
+  lens.push(1023usize); lens.push(1024usize); lens.push(1025usize); lens.push(1055usize); lens.push(2047usize);
+  lens.push(2048usize); lens.push(2049usize); lens.push(5535usize); lens.push(5536usize); lens.push(5537usize);
   lens.push(11103usize); lens.push(11104usize); lens.push(11105usize); lens.push(20000usize);
   var kind = 0;
   while kind < 2 {
@@ -194,11 +214,14 @@ fn main() i32 {
           var v2 = Adler32.start();
           v1.update(src.view(), st, st + n);
           v2.updateScalar(src.view(), st, st + n);
-          if v1.value() != v2.value() { vecSame = false; }
+          var v3 = Adler32.start();
+          v3.updateNoAvx2(src.view(), st, st + n);
+          if v1.value() != v2.value() || v3.value() != v2.value() { vecSame = false; }
           // after a first piece, as a stream's later calls are
           v1.update(src.view(), st + n, st + n + 300usize);
           v2.updateScalar(src.view(), st + n, st + n + 300usize);
-          if v1.value() != v2.value() { vecSame = false; }
+          v3.updateNoAvx2(src.view(), st + n, st + n + 300usize);
+          if v1.value() != v2.value() || v3.value() != v2.value() { vecSame = false; }
         }
         li += 1usize;
       }
@@ -213,5 +236,8 @@ fn main() i32 {
   h2.updateScalar(huge.view(), 0usize, huge.len());
   expectUInt(u64.from(h1.value()), u64.from(h2.value()), "adler32 of 64 MiB, vector against byte loop");
   expectUInt(u64.from(h1.value()), u64.from(adler32(huge.view())), "adler32 of 64 MiB, one call");
+  var h3 = Adler32.start();
+  h3.updateNoAvx2(huge.view(), 0usize, huge.len());
+  expectUInt(u64.from(h3.value()), u64.from(h2.value()), "adler32 of 64 MiB, 16-byte path (AVX2 off) against byte loop");
   done()
 }
