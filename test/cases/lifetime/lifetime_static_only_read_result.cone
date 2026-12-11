@@ -1,0 +1,46 @@
+// Row 1408 (R1): a place whose type holds borrows, all of them ''static',
+// carries only loans rooted at a global when read. A 'Result[&Array[u8],
+// DataError]' whose 'Ok' arm borrowed a local can still hand on its 'Err'
+// payload: 'DataError' holds only ''static' text, so the narrowed 'e' does not
+// carry the loan of 'buf'.
+//
+// Verdict: accept; prints "err" then 2.
+// Basis: row-1403 report, section 2.4 (A0).
+
+mod lifetime_static_only_read_result;
+
+import stdio use *;
+
+fn rd(s: &Array[u8]) Result[&Array[u8], DataError] {
+  if s[0usize] == 0u8 { return Err[&Array[u8], DataError](DataError.syntax("empty")); }
+  Ok[&Array[u8], DataError](s)
+}
+
+fn outer(n: usize) Result[usize, DataError] {
+  let buf = [1u8, 2u8];
+  let r = rd(&[]buf);
+  match r {
+    case let Err(e) { return Err[usize, DataError](e); }
+    case let Ok(v) { return Ok[usize, DataError](v.len() + n); }
+  }
+}
+
+fn outerEmpty() Result[usize, DataError] {
+  let buf = [0u8, 2u8];
+  let r = rd(&[]buf);
+  match r {
+    case let Err(e) { return Err[usize, DataError](e); }
+    case let Ok(v) { return Ok[usize, DataError](v.len()); }
+  }
+}
+
+fn main() {
+  match outer(0usize) {
+    case let Ok(n) { printStr(if n == 2usize {"2\n"} else {"other\n"}); }
+    case let Err(e) { printStr("err\n"); }
+  }
+  match outerEmpty() {
+    case let Ok(n) { printStr(if n == 2usize {"2\n"} else {"other\n"}); }
+    case let Err(e) { printStr("err\n"); }
+  }
+}

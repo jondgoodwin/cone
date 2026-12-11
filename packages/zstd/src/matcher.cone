@@ -112,8 +112,8 @@ fn emit(src: &Array[u8], anchor: usize, ll: usize, off: u32, ml: usize, reps: &m
       // (or past the count, where the array is stale by design). Both 16-byte ranges are inside their arrays (checked above)
       let d = so.lits + so.nl;
       let f = from as *u8;
-      mem.writeRaw[u64](d as *u64, mem.readRaw[u64](f as *u64));
-      mem.writeRaw[u64]((d + 8usize) as *u64, mem.readRaw[u64]((f + 8usize) as *u64));
+      storeU64(d, loadU64(f));
+      storeU64(d + 8usize, loadU64(f + 8usize));
     } else {
       mem.moveRaw[u8](so.lits + so.nl, from as *u8, ll);
     }
@@ -334,9 +334,9 @@ fn matchFast(src: &Array[u8], start: usize, end: usize, window: usize, log: u32,
     var mc = 0usize;
     while p + step + 8usize <= end {
       let p2 = p + step;
-      let w2 = mem.readRaw[u64]((sp + p2) as *u64);
+      let w2 = loadU64(sp + p2);
       let r = usize.from(reps.r1);
-      if r <= p2 && r <= window && low32(w2) == mem.readRaw[u32]((sp + (p2 - r)) as *u32) {
+      if r <= p2 && r <= window && low32(w2) == loadU32(sp + (p2 - r)) {
         // a repeat at p2; p and p + 1 enter the table first
         slot(t, g, (w0 << sh) * mul, shift, tagOf(low32(w0)), p, p);
         let w1 = w0 >> 8u64;
@@ -348,7 +348,7 @@ fn matchFast(src: &Array[u8], start: usize, end: usize, window: usize, log: u32,
       }
       let w32 = low32(w0);
       let c0 = slot(t, g, (w0 << sh) * mul, shift, tagOf(w32), p, p);
-      if c0 < p && p - c0 <= window && mem.readRaw[u32]((sp + c0) as *u32) == w32 {
+      if c0 < p && p - c0 <= window && loadU32(sp + c0) == w32 {
         // libzstd's next-position entry: p + 1 enters the table before the match is taken
         let w1 = w0 >> 8u64;
         slot(t, g, (w1 << sh) * mul, shift, tagOf(low32(w1)), p + 1usize, p + 1usize);
@@ -360,7 +360,7 @@ fn matchFast(src: &Array[u8], start: usize, end: usize, window: usize, log: u32,
       let w1 = w0 >> 8u64;
       let w132 = low32(w1);
       let c1 = slot(t, g, (w1 << sh) * mul, shift, tagOf(w132), p + 1usize, p + 1usize);
-      if c1 < p + 1usize && p + 1usize - c1 <= window && mem.readRaw[u32]((sp + c1) as *u32) == w132 {
+      if c1 < p + 1usize && p + 1usize - c1 <= window && loadU32(sp + c1) == w132 {
         // libzstd's next-position entry (while the step is short): p2 enters the table before the match is taken
         if step <= 4usize { slot(t, g, (w2 << sh) * mul, shift, tagOf(low32(w2)), p2, p2); }
         kind = 1u32;
@@ -436,28 +436,28 @@ fn matchDouble(src: &Array[u8], start: usize, end: usize, window: usize, longLog
     // candidate is read only below the position it is tried for, so its bytes end by that position + 8 <= end.
     while p + step + 8usize <= end {
       let p1 = p + step;
-      let w = mem.readRaw[u64]((sp + p) as *u64);
+      let w = loadU64(sp + p);
       let w32 = low32(w);
       let tag = tagOf(w32);
       let candL = slot(lt, lg, prod8(w), shiftL, tag, p, p);
       let candS = slot(st, sg, prod5(w), shiftS, tag, p, p);
       let r = reps.r1;
-      if repFits(p + 1usize, r, window) && low32(w >> 8u64) == mem.readRaw[u32]((sp + (p + 1usize - usize.from(r))) as *u32) {
+      if repFits(p + 1usize, r, window) && low32(w >> 8u64) == loadU32(sp + (p + 1usize - usize.from(r))) {
         ml = 4usize + matchLen(src, p + 5usize, p + 5usize - usize.from(r), end);
         ms = p + 1usize;
         kind = 1u32;
         break;
       }
-      if candL < p && p - candL <= window && mem.readRaw[u64]((sp + candL) as *u64) == w {
+      if candL < p && p - candL <= window && loadU64(sp + candL) == w {
         ml = 8usize + matchLen(src, p + 8usize, candL + 8usize, end);
         ms = p;
         mc = candL;
         kind = 2u32;
-      } else if candS < p && p - candS <= window && mem.readRaw[u32]((sp + candS) as *u32) == w32 {
+      } else if candS < p && p - candS <= window && loadU32(sp + candS) == w32 {
         let next = p + 1usize;
-        let w1 = mem.readRaw[u64]((sp + next) as *u64);
+        let w1 = loadU64(sp + next);
         let candL1 = slot(lt, lg, prod8(w1), shiftL, tagOf(low32(w1)), next, next);
-        if candL1 < next && next - candL1 <= window && mem.readRaw[u64]((sp + candL1) as *u64) == w1 {
+        if candL1 < next && next - candL1 <= window && loadU64(sp + candL1) == w1 {
           ml = 8usize + matchLen(src, next + 8usize, candL1 + 8usize, end);
           ms = next;
           mc = candL1;
@@ -471,7 +471,7 @@ fn matchDouble(src: &Array[u8], start: usize, end: usize, window: usize, longLog
       if kind == 2u32 {
         // libzstd's next-position entry: while the step is short, p + step enters the long table before the match is taken
         if step < 4usize {
-          let wn = mem.readRaw[u64]((sp + p1) as *u64);
+          let wn = loadU64(sp + p1);
           slot(lt, lg, prod8(wn), shiftL, tagOf(low32(wn)), p1, p1);
         }
         break;

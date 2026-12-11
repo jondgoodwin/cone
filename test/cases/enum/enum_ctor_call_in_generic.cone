@@ -1,0 +1,111 @@
+// A variant constructed from a field read or a call, and given to a generic variant,
+// 'Ok(State.HasMoney(p.m))', 'Ok(State.HasMoney(g(a)))', 'Ok(State.HasMoney(g(a) + 1))', takes the
+// enum its place wants, as 'Ok(State.HasMoney(c))' does [row 778; row 771 did the same for
+// arithmetic on plain values]. The variant is checked where it is written, among the arguments
+// (narrowing sees the order the source has), and widened to the enum afterwards from the place.
+// Before, a call or a field read among its values kept it from being widened and the
+// function's return type refused it (1013).
+//
+// Each printed value was checked by hand against the source.
+
+mod enum_ctor_call_in_generic;
+
+import stdio use *;
+
+enum State {
+  Idle;
+  HasMoney(i32);
+}
+
+enum Fault {
+  Short(i32);
+}
+
+struct Purse {
+  pub m: i32;
+}
+
+struct Coin {
+  pub v: i32;
+
+  // a user operator, which is a call
+  pub fn `+`(self: &Coin, o: i32) i32 { self.v + o }
+}
+
+fn g(a: i32) i32 { a * 2 }
+
+fn show(label: &str, n: i64) {
+  printStr(label);
+  printStr(" ");
+  printInt(n);
+  printStr("\n");
+}
+
+fn field(p: &Purse) Result[State, Fault] { Ok(State.HasMoney(p.m)) }
+fn call(a: i32) Result[State, Fault] { Ok(State.HasMoney(g(a))) }
+fn fieldPlus(p: &Purse) Result[State, Fault] { Ok(State.HasMoney(p.m + 1)) }
+fn callPlus(a: i32) Result[State, Fault] { Ok(State.HasMoney(g(a) + 1)) }
+fn userOp(c: &Coin, a: i32) Result[State, Fault] { Ok(State.HasMoney(c + a)) }
+fn fault(a: i32) Result[State, Fault] { Err(Fault.Short(g(a))) }
+fn some(p: &Purse) Option[State] { Some(State.HasMoney(p.m)) }
+
+fn both[T](t: T, e: Fault) Result[T, Fault] { Ok(t) }
+
+fn pair[T](a: T, b: T) Option[T] { Some(b) }
+fn same(p: &Purse) Option[State] { pair(State.Idle, State.HasMoney(g(p.m))) }
+
+fn amount(r: Result[State, Fault]) i64 {
+  match r {
+    case let Ok(s) {
+      match s {
+        case let HasMoney(m) {i64.from(m)}
+        else {-1}
+      }
+    }
+    case let Err(e) {
+      match e {
+        case let Short(n) {i64.from(n) + 1000}
+      }
+    }
+  }
+}
+
+// a place that wants the variant itself keeps it: the payload stays 'Result[State.HasMoney, Fault]'
+fn takesVariant(r: Result[State.HasMoney, Fault]) i64 {
+  match r {
+    case let Ok(v) {10}
+    case let Err(e) {-1}
+  }
+}
+
+fn main() {
+  let p = Purse(5);
+  show("variant", takesVariant(Ok(State.HasMoney(g(p.m)))));   // 10
+  // with no place, the variant stays itself: 'r' is 'Result[State.HasMoney, Fault]'
+  let r = both(State.HasMoney(1), Fault.Short(2));
+  show("letVariant", takesVariant(r));         // 10
+  show("field", amount(field(&p)));            // 5
+  show("call", amount(call(4)));               // 8
+  show("fieldPlus", amount(fieldPlus(&p)));    // 6
+  show("callPlus", amount(callPlus(4)));       // 9
+  show("userOp", amount(userOp(&Coin(3), 4))); // 7
+  show("fault", amount(fault(4)));             // 8 + 1000 = 1008
+  match some(&p) {
+    case let Some(s) {
+      match s {
+        case let HasMoney(m) {show("some", i64.from(m));}   // 5
+        else {}
+      }
+    }
+    else {}
+  }
+  match same(&p) {
+    case let Some(s) {
+      match s {
+        case let HasMoney(m) {show("same", i64.from(m));}   // g(5) = 10
+        else {}
+      }
+    }
+    else {}
+  }
+}
