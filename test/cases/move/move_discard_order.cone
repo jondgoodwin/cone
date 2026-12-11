@@ -1,0 +1,42 @@
+// '_ = expr;' drops the value it takes and the temporaries the statement lent
+// at the statement's end, newest first. The discarded value is made after the
+// temporary it was lent, so it dies first: a 'Viewer' holding a borrow of a
+// temporary '&T(7)' finalizes before that T, and its final still reads a live T.
+// The whole output is the assertion.
+//
+// - '_ = view(&T(7));': the Viewer final prints 7 (read through the borrow), then T 7 dies
+// - '_ = view(&kept);': the borrow is of a variable declared before the statement;
+//   only the Viewer dies at the statement, kept dies at the end of main
+
+mod move_discard_order;
+
+import stdio use *;
+
+struct T {
+  pub n: i32;
+  fn final(self: &uni) {
+    printStr("T final ");
+    printInt(i64.from(self.n));
+    printStr("\n");
+  }
+}
+
+struct Viewer {
+  v: &T;
+  fn final(self: &uni) {
+    printStr("Viewer final reads ");
+    printInt(i64.from(self.v.n));
+    printStr("\n");
+  }
+}
+
+fn view(t: &T) Viewer { Viewer(t) }
+
+fn main() {
+  printStr("temporary\n");
+  _ = view(&T(7));
+  printStr("variable\n");
+  let kept = T(8);
+  _ = view(&kept);
+  printStr("end\n");
+}

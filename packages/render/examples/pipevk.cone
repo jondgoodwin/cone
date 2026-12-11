@@ -66,7 +66,7 @@
 // call failed and the validation layer said nothing.
 //
 // '--script' steers the camera with no one at the keyboard: it pushes
-// mouse and key events into SDL's own queue (sdl.PushEvent), never into the
+// mouse and key events into SDL's own queue (sdl.pushEvent), never into the
 // system's, so nothing reaches any other window. Each is pushed just after
 // a frame is presented, to be drained at the top of the next: the longest
 // a real event can wait. It drags the orbit round, zooms, pans, switches to
@@ -258,58 +258,32 @@ fn tour(orbit: &uni Orbit, view: i32, t: f32) {
 
 // ---- The script ----
 
-// Push an event made by 'e' into SDL's queue, from the script's device, at
-// the time it is pushed
-fn pushed(e: &uni sdl.Event) {
-  e.timestamp = 0u64;
-  sdl.PushEvent(e);
-}
-
+// The script's events go into SDL's queue from the script's device, with a
+// timestamp of 0, which SDL fills in as the time they are pushed
 fn pushKey(scancode: u32, key: u32, down: bool) {
-  var e = sdl.Event();
-  e.type = if down {sdl.EVENT_KEY_DOWN} else {sdl.EVENT_KEY_UP};
-  let k = e.keyboardMut();
-  k.which = SCRIPT_DEVICE;
-  k.scancode = scancode;
-  k.key = key;
-  k.down = down;
-  pushed(&uni e);
+  let type = if down {sdl.EVENT_KEY_DOWN} else {sdl.EVENT_KEY_UP};
+  let e = sdl.Event.Key(sdl.KeyboardEvent(type, 0u, 0u64, 0u, SCRIPT_DEVICE, scancode, key,
+    0u16, 0u16, down, false));
+  sdl.pushEvent(&e);
 }
 
 fn pushButton(button: u8, down: bool) {
-  var e = sdl.Event();
-  e.type = if down {sdl.EVENT_MOUSE_BUTTON_DOWN} else {sdl.EVENT_MOUSE_BUTTON_UP};
-  let b = e.mouseButtonMut();
-  b.which = SCRIPT_DEVICE;
-  b.button = button;
-  b.down = down;
-  b.clicks = 1u8;
-  b.x = 400.;
-  b.y = 300.;
-  pushed(&uni e);
+  let type = if down {sdl.EVENT_MOUSE_BUTTON_DOWN} else {sdl.EVENT_MOUSE_BUTTON_UP};
+  let e = sdl.Event.MouseButton(sdl.MouseButtonEvent(type, 0u, 0u64, 0u, SCRIPT_DEVICE, button,
+    down, 1u8, 0u8, 400., 300.));
+  sdl.pushEvent(&e);
 }
 
 fn pushMove(dx: f32, dy: f32, state: u32) {
-  var e = sdl.Event();
-  e.type = sdl.EVENT_MOUSE_MOTION;
-  let m = e.mouseMotionMut();
-  m.which = SCRIPT_DEVICE;
-  m.state = state;
-  m.x = 400.;
-  m.y = 300.;
-  m.xrel = dx;
-  m.yrel = dy;
-  pushed(&uni e);
+  let e = sdl.Event.MouseMotion(sdl.MouseMotionEvent(sdl.EVENT_MOUSE_MOTION, 0u, 0u64, 0u,
+    SCRIPT_DEVICE, state, 400., 300., dx, dy));
+  sdl.pushEvent(&e);
 }
 
 fn pushWheel(y: f32) {
-  var e = sdl.Event();
-  e.type = sdl.EVENT_MOUSE_WHEEL;
-  let w = e.mouseWheelMut();
-  w.which = SCRIPT_DEVICE;
-  w.y = y;
-  w.integer_y = i32.from(y);
-  pushed(&uni e);
+  let e = sdl.Event.MouseWheel(sdl.MouseWheelEvent(sdl.EVENT_MOUSE_WHEEL, 0u, 0u64, 0u,
+    SCRIPT_DEVICE, 0., y, 0u, 0., 0., 0, i32.from(y)));
+  sdl.pushEvent(&e);
 }
 
 // The script's events for frame 'f', pushed after frame f - 1 is presented
@@ -361,15 +335,13 @@ fn pushScript(f: i32) {
 // number of frames
 fn accepted(event: &sdl.Event, automated: bool) bool {
   if !automated { return true; }
-  if event.type == sdl.EVENT_KEY_DOWN || event.type == sdl.EVENT_KEY_UP {
-    return (event as &sdl.KeyboardEvent).which == SCRIPT_DEVICE;
+  match event {
+    case let Key(k) { k.which == SCRIPT_DEVICE }
+    case let MouseMotion(m) { m.which == SCRIPT_DEVICE }
+    case let MouseButton(b) { b.which == SCRIPT_DEVICE }
+    case let MouseWheel(w) { w.which == SCRIPT_DEVICE }
+    else { true }
   }
-  if event.type == sdl.EVENT_MOUSE_MOTION { return (event as &sdl.MouseMotionEvent).which == SCRIPT_DEVICE; }
-  if event.type == sdl.EVENT_MOUSE_BUTTON_DOWN || event.type == sdl.EVENT_MOUSE_BUTTON_UP {
-    return (event as &sdl.MouseButtonEvent).which == SCRIPT_DEVICE;
-  }
-  if event.type == sdl.EVENT_MOUSE_WHEEL { return (event as &sdl.MouseWheelEvent).which == SCRIPT_DEVICE; }
-  true
 }
 
 // Present the frame, and time each event 'pending' holds (those that fed an
@@ -630,20 +602,24 @@ fn main(argc: i32, argv: **u8) i32 {
 
     // The top of the frame: every waiting event drained
     input.beginFrame();
-    var event = sdl.Event();
     var viewKey = false;
-    while win.pollEvent(&uni event) {
-      if accepted(&event, automated) {
-        input.handle(&event);
-        let key = keyDown(&event);
-        if key == sdl.K_TAB { view = (view + 1) % VIEWS; viewKey = true; }
-        if key == sdl.K_0 { view = CAGE_ALONE; viewKey = true; }
-        if key == sdl.K_1 { view = CAGE_ALONE + 1; viewKey = true; }
-        if key == sdl.K_2 { view = CAGE_ALONE + 2; viewKey = true; }
-        if key == sdl.K_3 { view = CAGE_ALONE + 3; viewKey = true; }
-        if key == sdl.K_4 { view = SIDE_BY_SIDE; viewKey = true; }
-        if key == sdl.K_l { view = AUTO_LOD; viewKey = true; }
-        if key == sdl.K_e { wireframe = !wireframe; }
+    while true {
+      match win.pollEvent() {
+        case let Some(event) {
+          if accepted(&event, automated) {
+            input.handle(&event);
+            let key = keyDown(&event);
+            if key == sdl.K_TAB { view = (view + 1) % VIEWS; viewKey = true; }
+            if key == sdl.K_0 { view = CAGE_ALONE; viewKey = true; }
+            if key == sdl.K_1 { view = CAGE_ALONE + 1; viewKey = true; }
+            if key == sdl.K_2 { view = CAGE_ALONE + 2; viewKey = true; }
+            if key == sdl.K_3 { view = CAGE_ALONE + 3; viewKey = true; }
+            if key == sdl.K_4 { view = SIDE_BY_SIDE; viewKey = true; }
+            if key == sdl.K_l { view = AUTO_LOD; viewKey = true; }
+            if key == sdl.K_e { wireframe = !wireframe; }
+          }
+        }
+        else { break; }
       }
     }
     ctx.update(&input);

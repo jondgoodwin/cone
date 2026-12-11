@@ -1,0 +1,60 @@
+// What type check refuses of an associated type's equality: a type whose
+// associated type is another, at the call; and an equality where no
+// constraint's trait takes one, a virtual reference and an 'is' entry.
+//
+// Verdict: refuse. Basis: doc/manual/mod-substitution.html, "Associated types".
+
+mod trait_typecheck_assoc_equality;
+
+trait Holder {
+  type Item;
+  pub fn get(self: &) Item;
+}
+
+struct Num {
+  pub n: i64;
+  pub fn get(self: &) i64 { n }
+}
+
+struct Wide {
+  pub n: u8;
+  pub fn get(self: &) u8 { n }
+}
+
+fn whole[A: Holder[Item = i64]](a: &A) i64 { a.get() }
+fn both[A: Holder, B: Holder[Item = A.Item]](a: &A, b: &B) {}
+
+fn borrowed(s: &<Holder[Item = i64]) {}                 //~ ErrorAssocEquality "'Item = ...' fixes an associated type"
+
+struct Declares is Holder[Item = i64] {                 //~ ErrorAssocEquality "'Item = ...' fixes an associated type"
+  pub n: i64;
+  pub fn get(self: &) i64 { n }
+}
+
+// A source whose pieces are another type than itself: core's Zip asks 'Piece = I'
+// of each source it cuts, so its 'split' is not there to call
+struct Half {
+  pub n: i64;
+  pub fn len(self: &) usize { 0usize }
+  pub fn split(self: &, at: usize) (Half, Half) { (Half(n), Half(n)) }
+}
+
+struct Source is Iterator[i64] {
+  pub n: i64;
+  pub fn next(self: &mut) Option[i64] { None }
+  pub fn len(self: &) usize { 0usize }
+  pub fn split(self: &, at: usize) (Half, Half) { (Half(n), Half(n)) }
+}
+
+fn cut() {
+  let z = Source(1).zip(Source(2));
+  let halves = z.split(1usize);     //~ ErrorWhereAbsent "exists only where I is ParallelIterable[A, Piece = I], and Source is not ParallelIterable[A, Piece = I]. Source's Piece is Half, and the constraint requires Piece = Source"
+}
+
+fn main() {
+  cut();
+  let n = Num(1);
+  let w = Wide(1u8);
+  whole(&w);        //~ ErrorWhereUnmet "whole requires A is Holder[Item = i64], and Wide is not Holder[Item = i64]. Wide's Item is u8, and the constraint requires Item = i64"
+  both(&n, &w);     //~ ErrorWhereUnmet "Wide's Item is u8, and the constraint requires Item = i64"
+}
