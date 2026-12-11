@@ -68,14 +68,14 @@ struct ClientRegistry {
 // Neither touches the registry once the program is over (final): what it recorded then, nothing would end
 fn regAdd(a: ClientActor, id: u64) {
   if programOver.load() {return;}
-  let r = &mut *clientReg;
+  let r = &uni *clientReg;
   r.actors.push(a);
   r.ids.push(id);
 }
 
 fn regRemove(id: u64) {
   if programOver.load() {return;}
-  let r = &mut *clientReg;
+  let r = &uni *clientReg;
   match r.ids.indexOf(&id) {
     case let Some(k) {
       r.actors.remove(k);
@@ -85,8 +85,8 @@ fn regRemove(id: u64) {
   }
 }
 
-fn regCopy(out: &mut List[ClientActor]) {
-  let r = &mut *clientReg;
+fn regCopy(out: &uni List[ClientActor]) {
+  let r = &uni *clientReg;
   var i = 0usize;
   while i < r.actors.len() {
     out.push(r.actors[i]);
@@ -98,7 +98,7 @@ fn regCopy(out: &mut List[ClientActor]) {
 // paused on a fetch is abandoned as the service's own pending ones are, and closes, its connections aborted
 fn abandonClients() {
   var all = List[ClientActor]();
-  regCopy(&mut all);
+  regCopy(&uni all);
   var i = 0usize;
   while i < all.len() {
     all[i].abandon();
@@ -117,17 +117,17 @@ struct WakeCell is Sendable {
   slot: Arc[Mutex, Option[ClientActor]];
 
   fn take(self: &) Option[ClientActor] {
-    let s = &mut *slot;
+    let s = &uni *slot;
     s.take()
   }
 
   fn clear(self: &) {
-    let s = &mut *slot;
+    let s = &uni *slot;
     let gone = s.take();
   }
 
   fn isClear(self: &) bool {
-    let s = &mut *slot;
+    let s = &uni *slot;
     *s is None
   }
 }
@@ -157,7 +157,7 @@ fn clientFetch(ca: &ClientActor, req: httpclient.Request) actors.Awaitable[Resul
   let cell = Arc[Mutex, Option[httpclient.Request]](Some[httpclient.Request](req));
   actors.Awaitable[Result[httpclient.Response, FetchError]].make(
     fn(rp: actors.ReplyOf[Result[httpclient.Response, FetchError]]) [a, cell] {
-      let slot = &mut *cell;
+      let slot = &uni *cell;
       let r = slot.take().unwrap();
       a.fetch(r, rp);
     })
@@ -521,7 +521,7 @@ pub actor ClientActor is ConnOwner {
     var streamed = false;
     var up = None[PieceGen];      // an upload's body goes with its one Send: such a fetch is never sent again
     let key = id.number();
-    match fetches.getMut(&key) {
+    match fetches.getUni(&key) {
       case let Some(r) {
         r.pc = c.pc;
         r.gen = c.gen;
@@ -537,7 +537,7 @@ pub actor ClientActor is ConnOwner {
     }
     if !live {return;}
     let pc = c.pc;
-    match facts.states.getMut(&pc) {
+    match facts.states.getUni(&pc) {
       case let Some(s) {s.sent = s.sent + 1u64;}
       else {}
     }
@@ -581,7 +581,7 @@ pub actor ClientActor is ConnOwner {
       else {}
     }
     // An HTTP/1.1 connection that carried it is aborted by the cancel: it takes nothing more
-    match facts.states.getMut(&pc) {
+    match facts.states.getUni(&pc) {
       case let Some(s) {if s.gen == gen && s.proto == 1u32 {s.takes = false;}}
       else {}
     }
@@ -705,7 +705,7 @@ pub actor ClientActor is ConnOwner {
     var opened = None[StreamReply];
     var events = None[EventReply];
     var own = CancelGroup.make();
-    match fetches.getMut(&key) {
+    match fetches.getUni(&key) {
       case let Some(r) {
         r.holder = Some[BodyHolder](h);
         opened <-> r.opened;
@@ -899,7 +899,7 @@ pub actor ClientActor is ConnOwner {
     }
     if closing {return;}
     var rotated = List[SocketAddr]();
-    match addrs.getMut(&key) {
+    match addrs.getUni(&key) {
       case let Some(a) {
         var i = 0usize;
         while i < a.list.len() {
@@ -973,7 +973,7 @@ pub actor ClientActor is ConnOwner {
     var pipe: Option[TestPipe] = None;
     var routes: Option[HttpRoutes] = None;
     var holding = false;
-    match targets.map.getMut(&key) {
+    match targets.map.getUni(&key) {
       case let Some(t) {
         kind = t.kind;
         addr = t.addr;
@@ -997,7 +997,7 @@ pub actor ClientActor is ConnOwner {
         match l {
           case var Ok(srv) {
             addr = SocketAddr.localhost(srv.port());
-            match targets.map.getMut(&key) {
+            match targets.map.getUni(&key) {
               case let Some(t) {
                 t.addr = addr;
                 t.server <-> srv;
@@ -1007,7 +1007,7 @@ pub actor ClientActor is ConnOwner {
           }
           case let Err(e) {
             kind = kindNone;
-            match targets.map.getMut(&key) {
+            match targets.map.getUni(&key) {
               case let Some(t) {t.kind = kindNone;}
               else {}
             }
@@ -1018,7 +1018,7 @@ pub actor ClientActor is ConnOwner {
     }
     while holding && !closing {
       let s = await aio.sleep(Duration.fromMillis(2i64));
-      match targets.map.getMut(&key) {
+      match targets.map.getUni(&key) {
         case let Some(t) {
           kind = t.kind;
           addr = t.addr;
@@ -1055,7 +1055,7 @@ pub actor ClientActor is ConnOwner {
 
   // A connection is up: its layer open and its protocol chosen
   pub async fn connUp(self, pc: u32, gen: u32, proto: u32, takes: bool, free: usize, recv: u64) {
-    match facts.states.getMut(&pc) {
+    match facts.states.getUni(&pc) {
       case let Some(s) {
         if s.gen != gen {return;}
         s.proto = proto;
@@ -1081,7 +1081,7 @@ pub actor ClientActor is ConnOwner {
 
   // What a connection reported, into the mirror: whether the connection is the one the client holds
   fn apply(self, pc: u32, gen: u32, free: usize, takes: bool, recv: u64) bool {
-    match facts.states.getMut(&pc) {
+    match facts.states.getUni(&pc) {
       case let Some(s) {
         if s.gen != gen {return false;}
         s.free = free;
@@ -1137,7 +1137,7 @@ pub actor ClientActor is ConnOwner {
       head.gen = gen;
       head.now = now;
       head.response = ResponseHead(rr.status, rr.version, rr.headers.clone());
-      match fetches.getMut(&key) {
+      match fetches.getUni(&key) {
         case let Some(r) {r.resp = rr;}
         else {}
       }
@@ -1157,7 +1157,7 @@ pub actor ClientActor is ConnOwner {
       fe.failure = failure;
       core.on(&fe, &facts);
     } else {
-      match fetches.getMut(&key) {
+      match fetches.getUni(&key) {
         case let Some(r) {r.tooBig = true;}
         else {}
       }
@@ -1387,7 +1387,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
 
   // A request on this connection: kept to begin when the protocol has room. False when the connection takes none (an
   // upload's body is then dropped, which tells its producer)
-  fn accept(self: &mut, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
+  fn accept(self: &uni, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
       streamed: bool, bodyGen: Option[PieceGen]) bool {
     recv = recv + 1u64;
     if ended || protoClosed {return false;}
@@ -1474,8 +1474,8 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A reader waits for the next piece
-  fn waitPiece(self: &mut, fetch: u64, rp: BodyReply, cell: ReadCell) {
-    match bodies.getMut(&fetch) {
+  fn waitPiece(self: &uni, fetch: u64, rp: BodyReply, cell: ReadCell) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {
         b.wait = Some[BodyReply](rp);
         b.watch = Some[ReadCell](cell);
@@ -1485,8 +1485,8 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A body's trailers wanted as its end value: left in the cell now if the body has ended, else when it does
-  fn watchTrailers(self: &mut, fetch: u64, cell: Arc[Mutex, TrailerCell]) {
-    match bodies.getMut(&fetch) {
+  fn watchTrailers(self: &uni, fetch: u64, cell: Arc[Mutex, TrailerCell]) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {
         if b.over {b.leaveTrailers(&cell);}
         else {b.cell = Some[Arc[Mutex, TrailerCell]](cell);}
@@ -1496,8 +1496,8 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A waiting read's group was cancelled: it is answered with nothing, which its generator reads as the cut
-  fn cutRead(self: &mut, fetch: u64) {
-    match bodies.getMut(&fetch) {
+  fn cutRead(self: &uni, fetch: u64) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {_ = b.answerWait(None[PieceItem]);}
       else {}
     }
@@ -1566,9 +1566,9 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The fetch ended otherwise than whole: the reader gets what came, then why
-  fn failBody(self: &mut, fetch: u64, why: FetchError) {
+  fn failBody(self: &uni, fetch: u64, why: FetchError) {
     var gone = false;
-    match bodies.getMut(&fetch) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {
         if b.discard {
           gone = true;
@@ -1588,7 +1588,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The client is ending with reads waiting that nothing will answer: they are let go, so the behaviours are abandoned
-  fn dropWaits(self: &mut) {
+  fn dropWaits(self: &uni) {
     var keys = List[u64]();
     var it = bodies.keys();
     while true {
@@ -1600,7 +1600,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var i = 0usize;
     while i < keys.len() {
       let k = keys[i];
-      match bodies.getMut(&k) {
+      match bodies.getUni(&k) {
         case let Some(b) {b.wait = None[BodyReply];}
         else {}
       }
@@ -1618,10 +1618,10 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var j = 0usize;
     while j < streams.len() {
       let s = streams[j];
-      match exch.getMut(&s) {
+      match exch.getUni(&s) {
         case let Some(x) {
-          match &mut x.up {
-            case var &mut Some(u) {u.wait = None[RoomReply];}
+          match &uni x.up {
+            case var &uni Some(u) {u.wait = None[RoomReply];}
             else {}
           }
         }
@@ -1812,15 +1812,15 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The walk waits for the protocol to take what it holds
-  fn waitRoom(self: &mut, stream: u32, fetch: u64, rp: RoomReply) {
+  fn waitRoom(self: &uni, stream: u32, fetch: u64, rp: RoomReply) {
     if !self.walking(stream, fetch) {
       rp.answer(false);
       return;
     }
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {
-        match &mut x.up {
-          case var &mut Some(u) {
+        match &uni x.up {
+          case var &uni Some(u) {
             if u.held.len() == 0usize {rp.answer(true);}
             else {u.wait = Some[RoomReply](rp);}
           }
@@ -2013,7 +2013,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The client is told the connection is up, and then each change in what it takes
-  fn report(self: &mut, cc: &C) {
+  fn report(self: &uni, cc: &C) {
     if ended || protoClosed {return;}
     if !up {
       if !cc.isOpen() {return;}
@@ -2289,7 +2289,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
 
   // A socket read or send failed: kept to be said when the connection ends. A peer that resets a request still being
   // sent is often seen by the send first
-  fn socketFailed(self: &mut, e: &IoError, sending: bool) {
+  fn socketFailed(self: &uni, e: &IoError, sending: bool) {
     if readLost is Some {return;}
     var line = String.from(if sending {"a send failed: "} else {"a receive failed: "});
     if e.kind() == IoErrorKind.ConnectionReset {
@@ -2345,7 +2345,7 @@ pub actor ClientConnActor is BodyHolder {
   // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
   pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem] {
     if actors.isCancelled() {return None[PieceItem];}
-    match ex.takePiece(&mut cc, fetch) {
+    match ex.takePiece(&uni cc, fetch) {
       case var Some(item) {
         self.poke();
         return item;
@@ -2357,7 +2357,7 @@ pub actor ClientConnActor is BodyHolder {
   }
 
   async fn waitBody(self, fetch: u64, rp: BodyReply) {
-    match ex.takePiece(&mut cc, fetch) {
+    match ex.takePiece(&uni cc, fetch) {
       case var Some(item) {
         rp.answer(item);
         self.poke();
@@ -2383,11 +2383,11 @@ pub actor ClientConnActor is BodyHolder {
   }
 
   async fn dropNow(self, fetch: u64) {
-    if ex.dropBody(&mut cc, fetch) {self.turn();}
+    if ex.dropBody(&uni cc, fetch) {self.turn();}
   }
 
   pub async fn discardBody(self, fetch: u64) {
-    if ex.discardBody(&mut cc, fetch) {self.turn();}
+    if ex.discardBody(&uni cc, fetch) {self.turn();}
   }
 
   pub async fn failBody(self, fetch: u64, why: FetchError) {ex.failBody(fetch, why);}
@@ -2500,7 +2500,7 @@ pub actor ClientConnActor is BodyHolder {
         var body = g;
         while true {
           let step = await body.next(None[IoBuf]);
-          let more = ex.upStep(&mut cc, stream, fetch, step);
+          let more = ex.upStep(&uni cc, stream, fetch, step);
           self.poke();
           if more is Stop {break;}
           if more is Room {
@@ -2519,14 +2519,14 @@ pub actor ClientConnActor is BodyHolder {
   // A fetch's request given up: an HTTP/2 stream is reset, an HTTP/1.1 connection aborted
   pub async fn cancel(self, fetch: httpclient.FetchId) {
     if ex.ended {return;}
-    ex.cancel(&mut cc, fetch);
+    ex.cancel(&uni cc, fetch);
     self.turn();
   }
 
   // Close politely once what is under way is done
   pub async fn shutdown(self) {
     if ex.ended {return;}
-    ex.shutdown(&mut cc);
+    ex.shutdown(&uni cc);
     self.turn();
   }
 
@@ -2538,7 +2538,7 @@ pub actor ClientConnActor is BodyHolder {
     atOnce = true;
     let soon = Instant.now() + args.conn.lingerTimeout;
     if writing && soon < writeBy {writeBy = soon;}
-    ex.shutdown(&mut cc);
+    ex.shutdown(&uni cc);
     self.turn();
   }
 
@@ -2596,7 +2596,7 @@ pub actor ClientConnActor is BodyHolder {
 
   pub async fn writeOnce(self) {
     var c = Chain.make(noBound);
-    let n = cc.takeWire(&mut c);
+    let n = cc.takeWire(&uni c);
     if n == 0usize {
       writing = false;
       self.turn();
@@ -2656,7 +2656,7 @@ pub actor ClientConnActor is BodyHolder {
   fn turn(self) {
     if ex.ended || !connected {return;}
     let now = Instant.now();
-    ex.step(&mut cc, now);
+    ex.step(&uni cc, now);
     if !calling && !ex.ended && cc.wantsCall() {
       calling = true;
       selfactor.runCall();
@@ -2687,7 +2687,7 @@ pub actor ClientConnActor is BodyHolder {
       var n = cc.fill(now);
       if n == 0usize && !layerLost(cc.failureOf()) {
         // 'fill' can itself end the protocol (as ConnActor's kick says): what it says is read now
-        ex.step(&mut cc, now);
+        ex.step(&uni cc, now);
         ex.report(&cc);
         isDone = cc.done(now);
         n = cc.fill(now);

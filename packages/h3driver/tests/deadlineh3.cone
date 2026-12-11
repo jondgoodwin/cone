@@ -1,0 +1,187 @@
+// HTTP/3: a route's request deadline (row 1091; HTTP/1.1 and HTTP/2 are actorhttp's requestdeadline). The route has
+// requestWithin 1 s. /never parks until its request's group is cancelled, then answers "late": the client gets 503 at
+// the deadline, the connection stays up and a /fast request on it gets its own 200, and the late answer is dropped and
+// counted (Server.lateAnswers), with no second status. The client is an h3driver Driver on this thread's Loop.
+mod deadlineh3;
+
+import stdio use *;
+import libc;
+import fs;
+import thread;
+import path use Path;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iocore use Loop, Completion, SocketAddr;
+import http use *;
+import tls;
+import actors;
+import aio;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import h3driver;
+
+// A file of tls's test certificates: congo test runs a test in build/<mode>/tests/<name>/
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  let p = certs(name);
+  match fs.readFile(&p) {
+    case var Ok(r) {return r;}
+    case let Err(e) {}
+  }
+  printStr("cannot read a certificate\n");
+  String()
+}
+
+let cancels: Atomic[u64];      // handlers that saw their request's group cancelled
+
+fn @initpure init() {
+  cancels = Atomic[u64].of(0u64);
+}
+
+fn starts(s: &str, part: &str) bool {
+  let a = s as &Array[u8];
+  let b = part as &Array[u8];
+  if b.len > a.len {return false;}
+  (&a[0usize ..< b.len] as &str) == part
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if starts(path.view(), "/never") {
+      var k = 0u32;
+      while k < 1000u32 && !req.group.isCancelled() {
+        let s = await aio.sleep(Duration.fromMillis(20i64));
+        k = k + 1u32;
+      }
+      if req.group.isCancelled() {cancels.add(1u64);}
+      let w = await aio.sleep(Duration.fromMillis(300i64));
+      return HttpResponse.bytes(200u16, String.from("late"));
+    }
+    HttpResponse.bytes(200u16, String.from("fast"))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(if server.offersHttp3() {server.port()} else {0u16});
+  }
+  pub async fn late(self, out: Sender[u64]) {
+    let n = await server.lateAnswers();
+    out.send(n);
+  }
+  pub async fn stop(self) {server.close();}
+}
+
+// One bodiless GET: its status and answer text (status 0: it failed or timed out)
+fn fetch(d: &uni h3driver.Driver, lp: &uni Loop, conn: h3driver.ConnId, path: &str, id: u64, answer: &uni String) u16 {
+  let req = d.request(lp, conn, RequestHead.make("GET", path, "localhost"), BodyLength.sized(0u64), id);
+  d.finish(req);
+  var status = 0u16;
+  var done = false;
+  var failed = false;
+  let until = Instant.now() + Duration.fromSeconds(20i64);
+  while !done && !failed && Instant.now() < until {
+    d.turn(lp);
+    var events = List[h3driver.Event]();
+    d.takeEvents(&uni events);
+    let busy = events.len() > 0usize;
+    var k = 0usize;
+    while k < events.len() {
+      let e = &uni events[k];
+      k = k + 1usize;
+      if e.kind == h3driver.EventKind.Response {
+        status = e.response.status;
+      } else if e.kind == h3driver.EventKind.Data {
+        let v = e.buf.view();
+        answer.appendBytes(v);
+        d.release(req, v.len);
+      } else if e.isTerminal() {
+        if e.kind == h3driver.EventKind.Done {done = true;} else {failed = true;}
+      }
+    }
+    var limit = d.wakeAt();
+    if until < limit {limit = until;}
+    if busy {limit = Instant();}
+    var cs = List[Completion]();
+    lp.poll(limit, &uni cs);
+    var j = 0usize;
+    while j < cs.len() {
+      _ = d.complete(lp, &uni cs[j]);
+      j = j + 1usize;
+    }
+  }
+  if done {status} else {0u16}
+}
+
+fn say(what: &str, b: bool) {printStr(what); printStr(": "); printStr(if b {"yes"} else {"NO"}); printStr("\n");}
+
+fn client(port: u16) {
+  var lp = Loop.mustMake();
+  var ccfg = h3driver.Config.make();
+  ccfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
+  var d = h3driver.Driver.make(ccfg);
+  var conn = h3driver.ConnId.none();
+  match d.connect(&uni lp, SocketAddr.localhost(port), "localhost", 1u64) {
+    case let Ok(c) {conn = c;}
+    case let Err(f) {printStr("  connect failed\n"); return;}
+  }
+  var a1 = String();
+  let t0 = Instant.now();
+  let s1 = fetch(&uni d, &uni lp, conn, "/never", 2u64, &uni a1);
+  let took = Instant.now() - t0;
+  say("never: 503", s1 == 503u16);
+  say("never: at the deadline", took >= Duration.fromMillis(900i64) && took < Duration.fromSeconds(10i64));
+  var a2 = String();
+  let s2 = fetch(&uni d, &uni lp, conn, "/fast", 4u64, &uni a2);
+  say("next on the connection: its own 200", s2 == 200u16 && a2.view() == "fast");
+  // the late answer of /never goes 300 ms after its group is cancelled
+  var w = String();
+  var waited = 0;
+  while waited < 100 {thread.sleep(Duration.fromMillis(20i64)); waited = waited + 1;}
+  d.end(&uni lp);
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  printStr("HTTP/3: a request deadline\n");
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
+    .routes(HttpRoutes.make().respond("", "/", &makeHandler).requestWithin(Duration.fromSeconds(1i64)));
+  let a = Acceptor(Server.none());
+  a.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  client(port);
+  var otx: Sender[u64];
+  var orx: Receiver[u64];
+  otx, orx = Channel[u64].make();
+  a.late(otx.clone());
+  let n = orx.recv() || 0u64;
+  say("handler saw its group cancelled", cancels.load() == 1u64);
+  say("late answer dropped and counted", n == 1u64);
+  a.stop();
+  actors.waitQuiet();
+  0
+}
