@@ -21,7 +21,7 @@ const maxTlsClients = 16usize;                 // configs kept; past it the tabl
 // The tls.Client for a config: one for each config, shared by every connection made with it, so that its session cache lets a
 // later connection to the same server resume
 fn tlsFor(cfg: &tls.ClientConfig) Result[tls.Client, httpclient.Failure] {
-  let tc = &mut *manualTls;
+  let tc = &uni *manualTls;
   if !tc.contains(cfg) {
     match tls.Client.make(cfg.clone()) {
       case let Ok(t) {
@@ -47,14 +47,14 @@ struct ManualRegistry {
 // Neither touches the registry once the program is over (final): what it recorded then, nothing would end
 fn mAdd(a: ManualConn, id: u64) {
   if programOver.load() {return;}
-  let r = &mut *manualReg;
+  let r = &uni *manualReg;
   r.actors.push(a);
   r.ids.push(id);
 }
 
 fn mRemove(id: u64) {
   if programOver.load() {return;}
-  let r = &mut *manualReg;
+  let r = &uni *manualReg;
   match r.ids.indexOf(&id) {
     case let Some(k) {
       r.actors.remove(k);
@@ -68,7 +68,7 @@ fn mRemove(id: u64) {
 fn abandonManual() {
   var all = List[ManualConn]();
   {
-    let r = &mut *manualReg;
+    let r = &uni *manualReg;
     var i = 0usize;
     while i < r.actors.len() {
       all.push(r.actors[i]);
@@ -93,7 +93,7 @@ struct ConnWake is Sendable {
   id: u64;
 
   pub fn signal(self: &) bool {
-    let s = &mut *cell;
+    let s = &uni *cell;
     match s.take() {
       case let Some(a) {
         a.groupCancelled(id);
@@ -104,7 +104,7 @@ struct ConnWake is Sendable {
   }
 
   pub fn isGone(self: &) bool {
-    let s = &mut *cell;
+    let s = &uni *cell;
     *s is None
   }
 }
@@ -200,7 +200,7 @@ pub actor ManualConn is ConnOwner {
           self.endNow();
           return;
         }
-        conn = Some[ClientConnActor](ClientConnActor(selfactor, 1u32, 1u32, list, host, secure, args, group, None[TestPipe], true));
+        conn = Some[ClientConnActor](ClientConnActor(selfactor, 1u32, 1u32, list, host, secure, args, group, None, true));
       }
       case let Err(e) {
         self.answerConnect(Err[Conn, FetchError](FetchError.failed(
@@ -310,7 +310,7 @@ pub actor ManualConn is ConnOwner {
       match reqs.remove(&keys[i]) {
         case var Some(r) {
           let rp, cell = r.(reply, cell);
-          let s = &mut *cell;
+          let s = &uni *cell;
           let gone = s.take();
           rp.answer(Err[httpclient.Response, FetchError](FetchError.cancelled()));
         }
@@ -348,7 +348,7 @@ pub actor ManualConn is ConnOwner {
     match reqs.remove(&id.number()) {
       case var Some(r) {
         let rp, cell = r.(reply, cell);
-        let s = &mut *cell;
+        let s = &uni *cell;
         let gone = s.take();
         if kind == 0u32 {
           var rr = resp;
@@ -382,7 +382,7 @@ pub actor ManualConn is ConnOwner {
       match reqs.remove(&keys[i]) {
         case var Some(r) {
           let rp, cell = r.(reply, cell);
-          let s = &mut *cell;
+          let s = &uni *cell;
           let gone = s.take();
           rp.answer(Err[httpclient.Response, FetchError](FetchError.failed(
             if clean {closedFailure("the connection closed")} else {failure.clone()})));

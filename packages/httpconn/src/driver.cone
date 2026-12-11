@@ -401,7 +401,7 @@ pub struct Driver {
   }
 
   // Events for this thread, moved to out: how many
-  fn handOver(self: &mut, out: &uni List[Event]) usize {
+  fn handOver(self: &uni, out: &uni List[Event]) usize {
     let n = ready.len();
     if n == 0usize {return 0usize;}
     if out.len() == 0usize {
@@ -429,7 +429,7 @@ pub struct Driver {
   // events for this thread to out: how many. A completion that is not the
   // driver's is dropped (counted: stats().unclaimed). Nor does it wait when
   // its first pump delivered events
-  pub fn poll(self: &mut, lp: &mut Loop, until: Instant, out: &uni List[Event]) usize {
+  pub fn poll(self: &uni, lp: &uni Loop, until: Instant, out: &uni List[Event]) usize {
     var n = self.pump(lp, out);
     var limit = until;
     let w = self.wakeAt();
@@ -437,10 +437,10 @@ pub struct Driver {
     if n > 0usize {limit = Instant();}
     var cs = List[Completion]();
     cs <-> comps;
-    lp.poll(limit, &mut cs);
+    lp.poll(limit, &uni cs);
     var k = 0usize;
     while k < cs.len() {
-      let c = &mut cs[k];
+      let c = &uni cs[k];
       if !self.complete(lp, c) {st.unclaimed = st.unclaimed + 1u64;}
       k = k + 1usize;
     }
@@ -451,7 +451,7 @@ pub struct Driver {
 
   // Drive every connection a completion or a call has touched, and append
   // the events for this thread to out: how many
-  pub fn pump(self: &mut, lp: &mut Loop, out: &uni List[Event]) usize {
+  pub fn pump(self: &uni, lp: &uni Loop, out: &uni List[Event]) usize {
     if rearm {self.rearmAccepts(lp);}
     while dirty.len() > 0usize {
       work <-> dirty;
@@ -471,7 +471,7 @@ pub struct Driver {
   }
 
   // Move connection i as far as it can go now
-  fn drive(self: &mut, lp: &mut Loop, i: u32) {
+  fn drive(self: &uni, lp: &uni Loop, i: u32) {
     let now = Instant.now();
     let st = self.conns.borrowAt(i).unwrap().state;
     if st == cClosing {
@@ -617,7 +617,7 @@ pub struct Driver {
 
   // The layer's work for the blocking pool, one at a time (a TLS session's
   // certificate check by the OS): its answer comes back to the layer
-  fn layerCall(self: &mut, lp: &mut Loop, i: u32) {
+  fn layerCall(self: &uni, lp: &uni Loop, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     if !c.callOp.isNone() || !lay(c).wantsCall() {return;}
     let gen = c.gen;
@@ -629,7 +629,7 @@ pub struct Driver {
   }
 
   // A client's next waiting request, when the connection is free for it
-  fn startNext(self: &mut, i: u32, now: Instant) {
+  fn startNext(self: &uni, i: u32, now: Instant) {
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.server || c.current != noEntry || c.waiting.len() == 0usize || c.failure is Some {return;}
     if !c.core.canSendRequest() {return;}
@@ -651,7 +651,7 @@ pub struct Driver {
   }
 
   // The core's events, to their sinks
-  fn events(self: &mut, lp: &mut Loop, i: u32, now: Instant) {
+  fn events(self: &mut, lp: &uni Loop, i: u32, now: Instant) {
     let c = self.conns.borrowMutAt(i).unwrap();
     while c.state == cOpen {
       match c.core.pollEvent() {
@@ -762,7 +762,7 @@ pub struct Driver {
   // A client's waiting requests go on as streams while the peer allows more
   // (its MAX_CONCURRENT_STREAMS); the rest wait in the driver's queue, which
   // h2MaxWaiting bounds, never in the core's
-  fn startStreams(self: &mut, lp: &mut Loop, i: u32, now: Instant) {
+  fn startStreams(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.server {return;}
     while c.waiting.len() > 0usize && c.failure is None && !c.goAway && !c.shutAsked && room2(c) > 0usize {
@@ -772,7 +772,7 @@ pub struct Driver {
       };
       let r = self.reqs.borrowMutAt(ri).unwrap();
       if head.scheme.isEmpty() {head.scheme = String.from(if c.cleartext {"http"} else {"https"});}
-      stripForH2(&mut head.headers);
+      stripForH2(&uni head.headers);
       var stream = 0u32;
       match &mut c.h2 {
         case var &mut Some(h) {stream = h.sendRequest(head, r.body);}
@@ -795,7 +795,7 @@ pub struct Driver {
 
   // A client's HTTP/2 connection whose peer's stream limit has changed since the program was told: a Settings
   // event, so a waiting request can go out on it (or stop going)
-  fn noteLimit(self: &mut, i: u32) {
+  fn noteLimit(self: &uni, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.server {return;}
     let now = match &c.h2 {
@@ -809,7 +809,7 @@ pub struct Driver {
 
   // The HTTP/2 core's events, to their sinks: each names its stream, whose
   // request the event is about (0: the whole connection)
-  fn events2(self: &mut, lp: &mut Loop, i: u32, now: Instant) {
+  fn events2(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     let c = self.conns.borrowMutAt(i).unwrap();
     while c.state == cOpen {
       let ev2 = match &mut c.h2 {
@@ -943,7 +943,7 @@ pub struct Driver {
 
   // The requests still in an HTTP/2 connection's queue, refused: never sent,
   // safe to send again elsewhere
-  fn refuseWaiting2(self: &mut, lp: &mut Loop, i: u32, code: u64) {
+  fn refuseWaiting2(self: &mut, lp: &uni Loop, i: u32, code: u64) {
     let c = self.conns.borrowMutAt(i).unwrap();
     while true {
       let ri = match c.waiting.popFront() {
@@ -961,7 +961,7 @@ pub struct Driver {
   // that carried their last frame is: when a transmit took everything the
   // core had after a request's stream ended its sending, that request's
   // last bytes are in the sends submitted so far ('flushAt')
-  fn flushDone2(self: &mut, lp: &mut Loop, i: u32) {
+  fn flushDone2(self: &mut, lp: &uni Loop, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     var k = 0usize;
     while k < c.flushing.len() {
@@ -1012,7 +1012,7 @@ pub struct Driver {
   }
 
   // An HTTP/2 connection idle for h2IdleTimeout is shut down
-  fn idle2(self: &mut, i: u32, now: Instant) {
+  fn idle2(self: &uni, i: u32, now: Instant) {
     let c = self.conns.borrowAt(i).unwrap();
     if self.isIdle2(i) && now >= c.lastActive + cfg.h2IdleTimeout {self.shutdown2(i);}
   }
@@ -1061,7 +1061,7 @@ pub struct Driver {
   // (allTaken: the core and the layer gave all they had, so every byte the
   // core had written is in a send submitted). Until the protocol is chosen
   // only the layer's own bytes go
-  fn transmit(self: &mut, lp: &mut Loop, i: u32, now: Instant) {
+  fn transmit(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     // The layer's and the loop's calls may reshape the pool, so each use of the entry borrows it afresh
     self.conns.borrowMutAt(i).unwrap().allTaken = false;
     if self.conns.borrowAt(i).unwrap().shut {return;}
@@ -1120,7 +1120,7 @@ pub struct Driver {
 
   // Everything sent and taken by the kernel: a server's answered requests
   // are done
-  fn flushDone(self: &mut, lp: &mut Loop, i: u32) {
+  fn flushDone(self: &mut, lp: &uni Loop, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.flushing.len() == 0usize || !self.flushed(i) {return;}
     while c.flushing.len() > 0usize {
@@ -1151,7 +1151,7 @@ pub struct Driver {
   // The core's deadline on the loop's timers. A timer armed earlier than
   // needed is left to fire (the core finds nothing due, and the next is
   // armed then), so a deadline pushed back by every arrival costs nothing
-  fn armTimer(self: &mut, lp: &mut Loop, i: u32) {
+  fn armTimer(self: &mut, lp: &uni Loop, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     var t = if lay(c).isOpen() {forever()} else {c.openBy};
     match coreTimeout(c) {
@@ -1177,7 +1177,7 @@ pub struct Driver {
   // or bytes are known to be waiting; otherwise a zero-byte one, which pins
   // no buffer and says when bytes (a next request, the end of the stream, a
   // reset) come
-  fn receive(self: &mut, lp: &mut Loop, i: u32) {
+  fn receive(self: &uni, lp: &uni Loop, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     let reading = if c.isH2 {c.streams.len() > 0usize}
       else {c.current != noEntry && !(self.reqs.borrowAt(c.current).unwrap()).readDone};
@@ -1227,7 +1227,7 @@ pub struct Driver {
   // Close the connection once the core says it is over and all it sent has
   // gone: its sending side shut, then what the peer still sends read and
   // dropped until it closes too, or the linger passes
-  fn maybeClose(self: &mut, lp: &mut Loop, i: u32, now: Instant) {
+  fn maybeClose(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     if !self.connLive(i) {return;}
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.state != cOpen {return;}
@@ -1271,7 +1271,7 @@ pub struct Driver {
   }
 
   // A closing connection reads what still comes, and drops it
-  fn lingerRecv(self: &mut, lp: &mut Loop, i: u32) {
+  fn lingerRecv(self: &uni, lp: &uni Loop, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.eof || c.recvOut || c.readyOut {return;}
     let b = match IoBuf.tryMake(lingerSize) {
@@ -1688,7 +1688,7 @@ pub struct Driver {
   }
 
   // A client connection to an address, with no lookup
-  pub fn connectAddr(self: &mut, lp: &mut Loop, addr: SocketAddr, sink: Sink) ConnId {
+  pub fn connectAddr(self: &mut, lp: &uni Loop, addr: SocketAddr, sink: Sink) ConnId {
     self.stamp(lp);
     let i = self.openClient(lp, plainLayer(), sink, Instant.now());
     if !self.connLive(i) {return ConnId.none();}
@@ -1748,14 +1748,14 @@ pub struct Driver {
   }
 
   // A request answered TimedOut if it has not ended by deadline
-  pub fn requestBy(self: &mut, lp: &mut Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
+  pub fn requestBy(self: &uni, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
       deadline: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ReqId {
     self.ask(lp, conn, head, body, sink, None, deadline, file, line)
   }
 
   // A request in a cancel group: the group's cancel cancels it, and its
   // deadline is the tighter of 'deadline' and the group's
-  pub fn requestIn(self: &mut, lp: &mut Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
+  pub fn requestIn(self: &uni, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
       group: CancelGroup, deadline: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ReqId {
     self.ask(lp, conn, head, body, sink, Some[CancelGroup](group), deadline, file, line)
   }
@@ -1867,13 +1867,13 @@ pub struct Driver {
 
   // Listen at addr: each connection accepted is a server connection, its
   // life and its requests told to sink (see the package's header, SERVING)
-  pub fn listen(self: &mut, lp: &mut Loop, addr: SocketAddr, sink: Sink) Result[ListenerId, IoError] {
+  pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, sink: Sink) Result[ListenerId, IoError] {
     self.listenWith(lp, addr, Uni[PlainMaker](PlainMaker.start()), sink)
   }
 
   // Listen, each accepted connection's bytes passing through a layer 'make'
   // makes (see LAYERS)
-  pub fn listenWith(self: &mut, lp: &mut Loop, addr: SocketAddr, var make: Uni[LayerMaker + ShapeKeeping], sink: Sink,
+  pub fn listenWith(self: &uni, lp: &uni Loop, addr: SocketAddr, var make: Uni[LayerMaker + ShapeKeeping], sink: Sink,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) Result[ListenerId, IoError] {
     // No layer exists yet: one is made, asked, and dropped
     let probe = make.make();
@@ -1893,9 +1893,9 @@ pub struct Driver {
   }
 
   // Stop accepting: the connections it made go on
-  pub fn stopListening(self: &mut, lp: &mut Loop, l: ListenerId) bool {
+  pub fn stopListening(self: &uni, lp: &uni Loop, l: ListenerId) bool {
     if l.index >= u32.from(listeners.len()) {return false;}
-    let e = &mut listeners[usize.from(l.index)];
+    let e = &uni listeners[usize.from(l.index)];
     if e.gen != l.gen || !e.open {return false;}
     e.open = false;
     lp.close(e.sock);
@@ -1903,11 +1903,11 @@ pub struct Driver {
   }
 
   // Keep a listener's accepts outstanding, within maxConnections
-  fn armAccepts(self: &mut, lp: &mut Loop, k: u32) {
+  fn armAccepts(self: &uni, lp: &uni Loop, k: u32) {
     let gen = listeners[usize.from(k)].gen;
     let t = self.tok(kAccept, k, gen);
     while true {
-      let e = &mut listeners[usize.from(k)];
+      let e = &uni listeners[usize.from(k)];
       if !e.open || e.acceptsOut >= cfg.acceptDepth || liveConns + acceptsOut >= cfg.maxConnections {break;}
       let sock = e.sock;
       lp.submit(Op.Accept(sock), Target.Here(t));
@@ -1916,7 +1916,7 @@ pub struct Driver {
     }
   }
 
-  fn rearmAccepts(self: &mut, lp: &mut Loop) {
+  fn rearmAccepts(self: &uni, lp: &uni Loop) {
     rearm = false;
     var k = 0u32;
     while k < u32.from(listeners.len()) {
@@ -2179,7 +2179,7 @@ pub struct Driver {
   }
 
   // Abort every connection and stop every listener
-  pub fn abortAll(self: &mut, lp: &mut Loop) {
+  pub fn abortAll(self: &uni, lp: &uni Loop) {
     var k = 0u32;
     while k < u32.from(listeners.len()) {
       let g = listeners[usize.from(k)].gen;

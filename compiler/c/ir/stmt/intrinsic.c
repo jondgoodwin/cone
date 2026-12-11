@@ -629,6 +629,39 @@ FnDclNode *tupleEqFn(uint32_t arity) {
     return arity < 5 ? tupleEqCore[arity] : NULL;
 }
 
+// Core's 'mem.arrayHash', what '.hash(h)' on a fixed array calls
+// (fnCallLowerArrayHash), known by name and package as sliceEq is
+static FnDclNode *arrayHashCore = NULL;
+
+void arrayHashDclNameRes(FnDclNode *fndcl) {
+    if (fndcl->namesym == NULL || strcmp(&fndcl->namesym->namestr, "arrayHash") != 0
+        || (fndcl->dclinfo.facts & DclIntrinsic) || !intrinsicInCore(fndcl))
+        return;
+    if (fndcl->value == NULL || fndcl->genericinfo == NULL) {
+        errorMsgNode((INode *)fndcl, ErrorIntrinsicSig,
+            "'.hash' on a fixed array calls core's generic 'fn arrayHash', with a body, and this declaration says something else.");
+        return;
+    }
+    arrayHashCore = fndcl;
+}
+
+FnDclNode *arrayHashFn(void) {
+    return arrayHashCore;
+}
+
+// Core's Hash trait, found in the module that holds 'mem'
+StructNode *arrayHashTrait(void) {
+    if (arrayHashCore == NULL)
+        return NULL;
+    INode *owner = arrayHashCore->dclinfo.owner;
+    if (owner && owner->tag == StructTag)
+        owner = ((StructNode *)owner)->dclinfo.owner;
+    if (owner == NULL || owner->tag != ModuleTag)
+        return NULL;
+    INode *trait = namespaceFind(&((ModuleNode *)owner)->namespace, hashTraitName);
+    return coreIsHashTrait(trait) ? (StructNode *)trait : NULL;
+}
+
 // Core's 'MemRegion', the header every region at run time begins with and the type
 // a CarriesRegion type holds a pointer to: known by its name and its package
 int coreIsRegion(INode *dcl) {
@@ -906,7 +939,7 @@ void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl)
         &fndcl->namesym->namestr, need, need);
 }
 
-static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha"};
+static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma"};
 
 int targetFeatureKnown(char *name, size_t len) {
     for (size_t i = 0; i < sizeof(targetFeatureNames) / sizeof(targetFeatureNames[0]); ++i)

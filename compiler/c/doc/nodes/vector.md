@@ -2,8 +2,7 @@
 LLVM's `<N x T>`. It is a type of the compiler's own, as the array type is, and unlike it a
 type that **has methods**: its operators and lane methods are made when the type is checked,
 as intrinsics, and its conversions and construction are type literals that generation
-expands. There is no `Vector` struct in Cone source (a number parameter on a generic type is not
-built), so everything about it lives in two files, `ir/types/vector.c` and
+expands. There is no `Vector` struct in Cone source, so everything about it lives in two files, `ir/types/vector.c` and
 `genllvm/genlvector.c`.
 
 **At a glance.** Name resolution lowers the bracketed call on `Vector` into the node

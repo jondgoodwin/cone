@@ -1,0 +1,164 @@
+// deadlinebench: the cost of one request deadline per request (row 1091). Two actorhttp servers in this process, one whose
+// route has 'requestWithin(60 s)' and one without; one caller does <n> small GETs one after another on a kept connection
+// (HTTP/1.1, plain) to each in turn, <rounds> times, alternated, so slow drift lands on both. Prints microseconds per request
+// for each round, then the medians and the spread. Run from a release build:
+//
+//   congo run --release packages/actorhttp/examples/deadlinebench.cone -- <n> <rounds>
+mod deadlinebench;
+
+import stdio use *;
+import libc;
+import collections use List, String;
+import sync use Channel, Sender, Receiver;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import actors;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.bytes(200u16, String.from("0123456789012345678901234567890123456789012345678901234567890123"))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+  pub async fn stop(self) {server.close();}
+}
+
+actor Caller {
+  client: HttpClient;
+  // n GETs one after another; sends the nanoseconds in all (0: one failed)
+  pub async fn run(self, url: String, n: u32, out: Sender[i64]) {
+    let t0 = Instant.now();
+    var k = 0u32;
+    var bad = false;
+    while k < n {
+      let r = await client.send(Request.get(url.view()));
+      match r {
+        case let Ok(resp) {if resp.status != 200u16 {bad = true;}}
+        case let Err(e) {bad = true;}
+      }
+      k = k + 1u32;
+    }
+    out.send(if bad {0i64} else {t0.elapsed().nanos()});
+  }
+}
+
+fn digits(p: *u8) u32 {
+  var n = 0u32;
+  var i = 0usize;
+  while *(p + i) >= 48u8 && *(p + i) <= 57u8 {
+    n = n * 10u32 + u32.from(*(p + i) - 48u8);
+    i = i + 1usize;
+  }
+  n
+}
+
+fn open(a: Acceptor, cfg: ServerConfig) u16 {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  a.open(cfg, ptx.clone());
+  prx.recv() || 0u16
+}
+
+fn urlTo(port: u16) String {
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append("/x");
+  u
+}
+
+fn once(c: Caller, port: u16, n: u32) i64 {
+  var tx: Sender[i64];
+  var rx: Receiver[i64];
+  tx, rx = Channel[i64].make();
+  c.run(urlTo(port), n, tx.clone());
+  rx.recv() || 0i64
+}
+
+fn median(v: &List[i64]) i64 {
+  var s = List[i64]();
+  var i = 0usize;
+  while i < v.len() {s.push(v[i]); i = i + 1usize;}
+  // insertion sort
+  i = 1usize;
+  while i < s.len() {
+    var j = i;
+    while j > 0usize && s[j - 1usize] > s[j] {
+      let t = s[j]; s[j] = s[j - 1usize]; s[j - 1usize] = t;
+      j = j - 1usize;
+    }
+    i = i + 1usize;
+  }
+  s[s.len() / 2usize]
+}
+
+fn main(argc: i32, argv: **u8) i32 {
+  initAll();
+  var n = 3000u32;
+  var rounds = 9u32;
+  if argc > 1i32 {n = digits(*(argv + 1usize));}
+  if argc > 2i32 {rounds = digits(*(argv + 2usize));}
+  let plain = Acceptor(Server.none());
+  let timed = Acceptor(Server.none());
+  let pp = open(plain, ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
+  let tp = open(timed, ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler).requestWithin(Duration.fromSeconds(60i64))));
+  let c = Caller(HttpClient.standard());
+  _ = once(c, pp, 300u32);
+  _ = once(c, tp, 300u32);
+  var plainUs = List[i64]();
+  var timedUs = List[i64]();
+  var r = 0u32;
+  while r < rounds {
+    // alternate the order each round too
+    var a = 0i64;
+    var b = 0i64;
+    if r % 2u32 == 0u32 {
+      a = once(c, pp, n);
+      b = once(c, tp, n);
+    } else {
+      b = once(c, tp, n);
+      a = once(c, pp, n);
+    }
+    plainUs.push(a / 1000i64 / i64.from(n));
+    timedUs.push(b / 1000i64 / i64.from(n));
+    printStr("round ");
+    printUInt(u64.from(r));
+    printStr(": no deadline ");
+    printInt(a / 1000i64 / i64.from(n));
+    printStr(" us/request, deadline ");
+    printInt(b / 1000i64 / i64.from(n));
+    printStr(" us/request\n");
+    r = r + 1u32;
+  }
+  printStr("median: no deadline ");
+  printInt(median(&plainUs));
+  printStr(" us, with deadline ");
+  printInt(median(&timedUs));
+  printStr(" us; deadlines armed ");
+  printUInt(actorhttp.deadlinesArmed());
+  printStr("\n");
+  plain.stop();
+  timed.stop();
+  actors.waitQuiet();
+  0
+}
