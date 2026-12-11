@@ -265,7 +265,7 @@ pub struct H3Conn is Move {
       case let Some(t) {w = t;}
       case is None[Instant] {}
     }
-    share.setLevel(heldByConn(self));
+    if server {share.setLevel(heldByConn(self));}   // a client end draws nothing on the server's send share
     let acks = q.ackedMoves();
     if acks != ackSeen {ackSeen = acks; share.progress(now);}
     match share.stalledAt(stall) {
@@ -386,7 +386,7 @@ pub struct H3Conn is Move {
   pub fn sendCreditOf(self: &, slot: RecId) usize {
     match streams.borrow(slot) {
       case let Some(s) {
-        if heldInQuic(self, s) >= sendWatermark || !share.canRaiseFrom(heldByConn(self), 4096usize) {return 0usize;}
+        if heldInQuic(self, s) >= sendWatermark || (server && !share.canRaiseFrom(heldByConn(self), 4096usize)) {return 0usize;}
         let c = creditOf(self, s);
         usize.from(c)
       }
@@ -510,7 +510,7 @@ pub struct H3Conn is Move {
       }
       else {}
     }
-    if !hold && given && !share.canRaiseFrom(heldByConn(self), buf.capacity()) {
+    if server && !hold && given && !share.canRaiseFrom(heldByConn(self), buf.capacity()) {
       // the share cannot take it: the end of the turn queues the connection for it (FIFO)
       hold = true;
       shareWait = true;

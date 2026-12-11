@@ -11,7 +11,7 @@ import stdio use *;
 import fs;
 import path use Path;
 import process;
-import collections use List, String;
+import collections use List, String, Deque;
 import time use Instant, Duration;
 import iobuf use IoBuf, Chain, setLimits, stats;
 import iocore use SocketAddr;
@@ -334,7 +334,7 @@ const cap = 4194304usize;
 fn main() i32 {
   setLimits(1073741824usize, 8388608usize);
   SendShare.configure(cap, 86016usize);
-  var all = List[Pair]();
+  var all = Deque[Pair]();
   var i = 0usize;
   while i < stalledN + honestN {
     let honest = i >= stalledN;
@@ -345,27 +345,28 @@ fn main() i32 {
     i = i + 1usize;
   }
   var rounds = 0u32;
-  var peak = 0usize;
   var honestDone = 0usize;
   var closed = 0usize;
   while rounds < 400000u32 && (honestDone < honestN || closed < stalledN) {
-    i = 0usize;
-    while i < all.len() {
-      step(&uni all[i]);
-      i = i + 1usize;
-    }
-    let s = SendShare.stats();
-    if s.reserved > peak {peak = s.reserved;}
     honestDone = 0usize;
     closed = 0usize;
     i = 0usize;
-    while i < all.len() {
-      if i >= stalledN {
-        if whole(&all[i]) == 2usize {honestDone = honestDone + 1usize;}
-      } else if all[i].serverClosed {closed = closed + 1usize;}
+    var n = all.len();
+    while i < n {
+      var p = all.popFront().unwrap();
+      step(&uni p);
+      if p.release != 0u32 {
+        if whole(&p) == 2usize {honestDone = honestDone + 1usize;}
+      } else if p.serverClosed {closed = closed + 1usize;}
+      all.push(p);
       i = i + 1usize;
     }
     rounds = rounds + 1u32;
+    if rounds % 25u32 == 1u32 {
+      let q = SendShare.stats();
+      printStr("# r "); printUInt(u64.from(rounds)); printStr(" reserved "); printUInt(u64.from(q.reserved)); printStr(" holders "); printUInt(u64.from(q.holders));
+      printStr(" waiters "); printUInt(u64.from(q.waiters)); printStr(" closed "); printUInt(u64.from(closed)); printStr(" honest "); printUInt(u64.from(honestDone)); printStr("\n");
+    }
   }
   let s = SendShare.stats();
   expectUInt(u64.from(honestDone), u64.from(honestN), "every honest download completes");
