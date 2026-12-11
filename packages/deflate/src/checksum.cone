@@ -9,38 +9,61 @@ pub fn adler32(data: &Array[u8]) u32 {
 }
 
 #if #arch == .x64 {
-// 'groups' groups of 16 bytes from data[at]: the sums x and y taken through them, with no modulo (the caller
-// keeps them to 5552 bytes). For a group of bytes d0..d15 the scalar loop gives x += sum(d) and
-// y += 16 * x(before) + sum((16 - k) * dk). Lanewise: 'acc' sums the widened bytes of the groups so far and
-// 'before' sums 'acc' as it stood before each group (so the 16 * x(before) of every group is 16 * sum(before)
-// plus 16 * groups * x(start)); 'wsum' sums the bytes times their weights 16..1, four lanes of four bytes.
-// No lane overflows: a lane of 'wsum' gains at most 4 * 255 * 16 a group and one of 'before' at most
-// 347 * 4 * 255, over at most 347 groups.
+// 'groups' groups of 32 bytes from data[at]: the sums x and y taken through them, with no modulo (the caller
+// keeps them to 5552 bytes). A run of n bytes d0.. gives x += sum(d) and y += n * x(start) + sum((n - k) * dk),
+// so the weights run n..1 and count down 32 a group. Each 'pmaddwd' (16-bit bytes times 16-bit weights, summed
+// in pairs) takes eight bytes at once: the products are written as 32-bit multiplies of widened 16-bit values
+// and summed in even/odd pairs, which LLVM turns into it. The byte sums gather in 16-bit lanes for at most 32
+// groups (4 * 255 * 32 stays below 32767) before they widen. n is at most 5536, so a weight fits 16 bits, and
+// no 32-bit lane passes the 4.3e9 bound that 5552 bytes keep the whole sum under.
 fn @target("ssse3,sse4.1") adlerGroups(data: &Array[u8], at: usize, groups: usize, x: &uni u32, y: &uni u32) {
-  let w0 = Vector[u32, 4]() <- 16u32, 15u32, 14u32, 13u32;
-  let w1 = Vector[u32, 4]() <- 12u32, 11u32, 10u32, 9u32;
-  let w2 = Vector[u32, 4]() <- 8u32, 7u32, 6u32, 5u32;
-  let w3 = Vector[u32, 4]() <- 4u32, 3u32, 2u32, 1u32;
-  var acc = Vector[u32, 4]() <- fill 0u32;
-  var before = Vector[u32, 4]() <- fill 0u32;
-  var wsum = Vector[u32, 4]() <- fill 0u32;
+  let n = 32u32 * u32.from(groups);
+  let n16 = i16.from(n);
+  let w0 = Vector[i16, 8]() <- 0i16, 1i16, 2i16, 3i16, 4i16, 5i16, 6i16, 7i16;
+  let w1 = Vector[i16, 8]() <- 8i16, 9i16, 10i16, 11i16, 12i16, 13i16, 14i16, 15i16;
+  let w2 = Vector[i16, 8]() <- 16i16, 17i16, 18i16, 19i16, 20i16, 21i16, 22i16, 23i16;
+  let w3 = Vector[i16, 8]() <- 24i16, 25i16, 26i16, 27i16, 28i16, 29i16, 30i16, 31i16;
+  var wa = Vector[i16, 8]() <- fill n16;
+  var wb = wa - w1;
+  var wc = wa - w2;
+  var wd = wa - w3;
+  wa = wa - w0;
+  let step = Vector[i16, 8]() <- fill 32i16;
+  let ones = Vector[i32, 8]() <- fill 1i32;
+  var acc = Vector[i32, 4]() <- fill 0i32;
+  var wsum = Vector[i32, 4]() <- fill 0i32;
   var g = 0usize;
   var p = at;
   while g < groups {
-    let v = Vector[u8, 16].load(data, p);
-    let e0 = Vector[u32, 4].from(v.(0, 1, 2, 3));
-    let e1 = Vector[u32, 4].from(v.(4, 5, 6, 7));
-    let e2 = Vector[u32, 4].from(v.(8, 9, 10, 11));
-    let e3 = Vector[u32, 4].from(v.(12, 13, 14, 15));
-    before = before + acc;
-    acc = acc + (e0 + e1 + e2 + e3);
-    wsum = wsum + (e0 * w0 + e1 * w1 + e2 * w2 + e3 * w3);
-    p = p + 16usize;
-    g = g + 1usize;
+    let stop = if g + 32usize < groups {g + 32usize} else {groups};
+    var a16 = Vector[i16, 8]() <- fill 0i16;
+    while g < stop {
+      let v = Vector[u8, 16].load(data, p);
+      let u = Vector[u8, 16].load(data, p + 16usize);
+      let a = Vector[i16, 8].from(v.(0, 1, 2, 3, 4, 5, 6, 7));
+      let b = Vector[i16, 8].from(v.(8, 9, 10, 11, 12, 13, 14, 15));
+      let c = Vector[i16, 8].from(u.(0, 1, 2, 3, 4, 5, 6, 7));
+      let d = Vector[i16, 8].from(u.(8, 9, 10, 11, 12, 13, 14, 15));
+      let ma = Vector[i32, 8].from(a) * Vector[i32, 8].from(wa);
+      let mb = Vector[i32, 8].from(b) * Vector[i32, 8].from(wb);
+      let mc = Vector[i32, 8].from(c) * Vector[i32, 8].from(wc);
+      let md = Vector[i32, 8].from(d) * Vector[i32, 8].from(wd);
+      wsum = wsum + ((ma.(0, 2, 4, 6) + ma.(1, 3, 5, 7)) + (mb.(0, 2, 4, 6) + mb.(1, 3, 5, 7)))
+                  + ((mc.(0, 2, 4, 6) + mc.(1, 3, 5, 7)) + (md.(0, 2, 4, 6) + md.(1, 3, 5, 7)));
+      a16 = a16 + ((a + b) + (c + d));
+      wa = wa - step;
+      wb = wb - step;
+      wc = wc - step;
+      wd = wd - step;
+      p = p + 32usize;
+      g = g + 1usize;
+    }
+    let t = Vector[i32, 8].from(a16) * ones;
+    acc = acc + (t.(0, 2, 4, 6) + t.(1, 3, 5, 7));
   }
   let a0 = *x;
-  *y = *y + 16u32 * (u32.from(groups) * a0 + before.sum()) + wsum.sum();
-  *x = a0 + acc.sum();
+  *y = *y + n * a0 + u32.from(wsum.sum());
+  *x = a0 + u32.from(acc.sum());
 }
 }
 
@@ -75,11 +98,11 @@ pub struct Adler32 {
       // 5552 bytes cannot overflow 32 bits before the modulo
       let stop = if i + 5552usize < to {i + 5552usize} else {to};
       #if #arch == .x64 {
-        if vec && stop - i >= 32usize {
-          // whole 16-byte groups; the bytes after them go through the loop below
-          let groups = (stop - i) / 16usize;
+        if vec && stop - i >= 64usize {
+          // whole 32-byte groups; the bytes after them go through the loop below
+          let groups = (stop - i) / 32usize;
           adlerGroups(data, i, groups, &uni x, &uni y);
-          i = i + groups * 16usize;
+          i = i + groups * 32usize;
         }
       }
       while i < stop {
