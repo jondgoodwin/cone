@@ -367,7 +367,8 @@ reject an overload name everywhere else. Bail if `objfn` is already marked
   then, and stage 0 the ones only a generic's substitution made one; this one
   is a callee that is a type only once checked (an alias). The construction
   stands at the type's name, except in a generic's instance where that name is
-  a type argument written elsewhere: it keeps its own place in the generic's
+  a type argument written elsewhere (cloneNode marks the head name of each
+  type argument it copies in with `FlagInstArg`): it keeps its own place in the generic's
   body, and the "as instantiated by" note names the instance.
 - **A bare method or field name** (`FlagMethFld`, not `FlagQualified`) →
   rewrite to `self.method`, synthesizing a resolved `self` from parameter 0.

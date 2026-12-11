@@ -398,7 +398,7 @@ void fnCallMarkConstruction(FnCallNode *node) {
     // given as 'Two'), whose copy stands where the instance was written, not
     // where the generic's body builds the value: that construction keeps its
     // own place, and the instance is named by the "as instantiated by" note
-    if (!(node->instnode && (start->lexer != node->lexer || start->linenbr != node->linenbr)))
+    if (!(isNameUseNode(start) && (start->flags & FlagInstArg)))
         inodeLexCopy((INode*)node, start);
     node->flags |= FlagNew;
 }
