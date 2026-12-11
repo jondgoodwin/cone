@@ -278,6 +278,41 @@ ConstDclNode *parseConstDcl(ParseState *parse, int member) {
     return constnode;
 }
 
+// Is the lexer on an associated type's equality: a name followed by a lone '='?
+int parseIsAssocEq() {
+    if (!lexIsToken(IdentToken))
+        return 0;
+    char *p = lex->srcp;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    return *p == '=' && p[1] != '=';
+}
+
+// Parse 'Name = Type', with the lexer on the name
+INode *parseAssocEq(ParseState *parse) {
+    NamedValNode *node = newNamedValNode(NULL);
+    node->flags |= FlagAssocEq;
+    node->name = parseNameUse(parse);
+    inodeLexCopy((INode*)node, node->name);
+    lexNextToken();
+    node->val = parseTypeReq(parse, "'='");
+    return (INode*)node;
+}
+
+// Add an argument of a bracketed list. A positional argument after a named one
+// is refused and left out; a lifetime is not positional.
+void parseAddTypeArg(Nodes **args, INode *arg, int *named) {
+    if (namedValIsAssocEq(arg))
+        *named = 1;
+    else if (*named && arg != NULL
+        && !(arg->tag == NameUseTag && ((NameUseNode*)arg)->namesym->namestr == '\'')) {
+        errorMsgNode(arg, ErrorAssocOrder,
+            "A positional argument cannot follow 'Name = Type'. Write the positional arguments first.");
+        return;
+    }
+    nodesAdd(args, arg);
+}
+
 INode *parseTypeName(ParseState *parse) {
     INode *node = parseNameUse(parse);
     // A path through namespaces parses as a chain of member accesses, which
@@ -291,10 +326,11 @@ INode *parseTypeName(ParseState *parse) {
         int svinlist = parse->inlist;
         parse->inlist = 1;
         if (!lexIsToken(RBracketToken)) {
-            nodesAdd(&fncall->args, parseTypeReq(parse, "'['"));
+            int named = 0;
+            parseAddTypeArg(&fncall->args, parseIsAssocEq() ? parseAssocEq(parse) : parseTypeReq(parse, "'['"), &named);
             while (lexIsToken(CommaToken)) {
                 lexNextToken();
-                nodesAdd(&fncall->args, parseTypeReq(parse, "','"));
+                parseAddTypeArg(&fncall->args, parseIsAssocEq() ? parseAssocEq(parse) : parseTypeReq(parse, "','"), &named);
             }
         }
         parse->inlist = svinlist;

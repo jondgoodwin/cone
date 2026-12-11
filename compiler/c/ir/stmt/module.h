@@ -60,6 +60,10 @@ void modAddFn(ModuleNode *mod, FnDclNode *fnnode);
 
 void modHook(ModuleNode *oldmod, ModuleNode *newmod);
 
+// Hook the type parameters of the generic modules 'mod' is inside, and its own
+// where 'self' asks. Returns whether it pushed a hook level to be popped
+int modHookTemplateParms(ModuleNode *mod, int self);
+
 // Whether a module is a generic module, or a submodule inside one: compiled
 // only as each instance's copy of it, never itself type checked or generated
 int modIsTemplate(ModuleNode *mod);

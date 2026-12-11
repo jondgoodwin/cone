@@ -33,6 +33,8 @@ void typeLitTypeCheck(TypeCheckState *pstate, FnCallNode *lit);
 // unsaid.
 void typeLitNewCheck(TypeCheckState *pstate, FnCallNode **nodep, INode *expectType);
 void typeLitNewArgsChecked(TypeCheckState *pstate, FnCallNode **nodep);
+// The same for a closure's hidden struct, which only the compiler constructs
+void typeLitNewClosure(TypeCheckState *pstate, FnCallNode **nodep);
 
 // The construction an init's '*self = T(...)' fills its self with, while
 // it is checked (assignTypeCheck): the one place but its handle's initializer

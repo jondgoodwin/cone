@@ -154,6 +154,11 @@ int fnCallRefusePermArg(FnCallNode **nodep);
 // name, a value by position when no named value comes before it; else NULL
 FieldDclNode *fnCallTypeLitField(StructNode *strnode, Nodes *args, uint32_t argi);
 
+// The type the argument at 'argi' (of 'nargs' written) is wanted as when every
+// candidate of 'set' that could take that many arguments declares the same type
+// for it, else NULL. 'firstparm' is how many parameters the call's receiver fills
+INode *fnCallArgAgreed(INode *set, uint32_t firstparm, uint32_t argi, uint32_t nargs);
+
 // Do data flow analysis for fncall node (only real function calls)
 void fnCallFlow(FlowState *fstate, FnCallNode **nodep);
 

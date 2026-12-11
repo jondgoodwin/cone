@@ -720,7 +720,7 @@ int modIsTemplate(ModuleNode *mod) {
 // of one to the parameter -- a generic module's submodule binds its parent's,
 // as a generic type's method binds the type's. Returns whether it pushed a hook
 // level, which the caller pops.
-static int modHookTemplateParms(ModuleNode *mod, int self) {
+int modHookTemplateParms(ModuleNode *mod, int self) {
     Nodes *chain = newNodes(2);
     INode *node = self ? (INode*)mod : mod->dclinfo.owner;
     for (; node && node->tag == ModuleTag; node = ((ModuleNode*)node)->dclinfo.owner) {
