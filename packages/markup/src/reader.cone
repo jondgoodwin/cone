@@ -52,15 +52,18 @@ pub fn parseMarkupWith(text: &str, opts: &MarkupOptions) Result[MarkupDocument, 
   var r = Rd(start, start, xml, opts.strict, opts.maxDepth, opts.maxNotes, false,
              MarkupError(0usize, 0u32, 0u32, String()), MarkupNodes(), List[MarkupElement](), MarkupNotes(),
              false, false, start, 1u32, 1u32);
-  readContent(b, &mut r);
+  readContent(b, &uni r);
   // What is still open when the text ends
   while r.stack.len() > 0usize && !r.failed {
     let top = r.stack.len() - 1usize;
     let silent = !r.xml && optionalEnd(r.stack[top].name.view());
-    if !silent { note(b, &mut r, MarkupNoteKind.UnclosedElement, n, r.stack[top].name.clone().view()); }
-    closeTop(&mut r);
+    if !silent {
+      let unclosed = r.stack[top].name.clone();
+      note(b, &uni r, MarkupNoteKind.UnclosedElement, n, unclosed.view());
+    }
+    closeTop(&uni r);
   }
-  if !r.failed && !r.sawRoot { note(b, &mut r, MarkupNoteKind.NoRoot, n, ""); }
+  if !r.failed && !r.sawRoot { note(b, &uni r, MarkupNoteKind.NoRoot, n, ""); }
   if r.failed { return Err[MarkupDocument, MarkupError](r.err.clone()); }
   var doc = MarkupDocument(MarkupNodes(), MarkupNotes(), MarkupMode.Html);
   if r.xml { doc.mode = MarkupMode.Xml; }
@@ -72,7 +75,7 @@ pub fn parseMarkupWith(text: &str, opts: &MarkupOptions) Result[MarkupDocument, 
 // -------- places, notes and failure --------
 
 // Brings lcLine and lcCol to the place of byte 'at'
-fn locate(b: &Array[u8], r: &mut Rd, at: usize) {
+fn locate(b: &Array[u8], r: &uni Rd, at: usize) {
   if at < r.lcPos {
     r.lcPos = r.start;
     r.lcLine = 1u32;
@@ -85,7 +88,7 @@ fn locate(b: &Array[u8], r: &mut Rd, at: usize) {
   }
 }
 
-fn failAt(b: &Array[u8], r: &mut Rd, at: usize, reason: &str) {
+fn failAt(b: &Array[u8], r: &uni Rd, at: usize, reason: &str) {
   if r.failed { return; }
   locate(b, r, at);
   r.failed = true;
@@ -94,7 +97,7 @@ fn failAt(b: &Array[u8], r: &mut Rd, at: usize, reason: &str) {
 
 // Something forgiven: kept as a note, or in strict mode the failure. Past 'maxNotes' one note
 // says so and the rest are dropped.
-fn note(b: &Array[u8], r: &mut Rd, kind: MarkupNoteKind, at: usize, detail: &str) {
+fn note(b: &Array[u8], r: &uni Rd, kind: MarkupNoteKind, at: usize, detail: &str) {
   if r.failed { return; }
   if r.strict {
     var m = String.from(noteWords(kind));
@@ -179,7 +182,7 @@ fn nameOf(b: &Array[u8], from: usize, to: usize, lower: bool) String {
 
 // -------- the tree under construction --------
 
-fn addNode(r: &mut Rd, node: MarkupNode) {
+fn addNode(r: &uni Rd, node: MarkupNode) {
   if r.stack.len() > 0usize {
     let top = r.stack.len() - 1usize;
     r.stack[top].children.push(node);
@@ -189,24 +192,24 @@ fn addNode(r: &mut Rd, node: MarkupNode) {
   }
 }
 
-fn addTextAt(r: &mut Rd, s: &str) {
+fn addTextAt(r: &uni Rd, s: &str) {
   if r.stack.len() > 0usize {
     let top = r.stack.len() - 1usize;
-    addTextTo(&mut r.stack[top].children, s);
+    addTextTo(&uni r.stack.viewUni()[top].children, s);
   }
   else {
-    addTextTo(&mut r.nodes, s);
+    addTextTo(&uni r.nodes, s);
   }
 }
 
 // An element that has no content (void, or closed at once)
-fn placeElement(r: &mut Rd, el: MarkupElement) {
+fn placeElement(r: &uni Rd, el: MarkupElement) {
   if r.stack.len() == 0usize { r.sawRoot = true; }
   addNode(r, MarkupNode.Element(el));
 }
 
 // An element that is now open
-fn pushElement(b: &Array[u8], r: &mut Rd, el: MarkupElement, at: usize) {
+fn pushElement(b: &Array[u8], r: &uni Rd, el: MarkupElement, at: usize) {
   if r.stack.len() >= r.maxDepth {
     var m = String.from("the text is nested deeper than ");
     m.appendUInt(u64.from(r.maxDepth));
@@ -219,7 +222,7 @@ fn pushElement(b: &Array[u8], r: &mut Rd, el: MarkupElement, at: usize) {
 }
 
 // The innermost open element is complete: it goes into its parent
-fn closeTop(r: &mut Rd) {
+fn closeTop(r: &uni Rd) {
   match r.stack.pop() {
     case let Some(e) { addNode(r, MarkupNode.Element(e)); }
     case is None { }
@@ -270,7 +273,7 @@ fn impliedClose(top: &str, next: &str) bool {
 }
 
 // Before an element named 'next' opens, the open elements it ends are closed, quietly
-fn impliedEnds(r: &mut Rd, next: &str) {
+fn impliedEnds(r: &uni Rd, next: &str) {
   while r.stack.len() > 0usize {
     let top = r.stack.len() - 1usize;
     if !impliedClose(r.stack[top].name.view(), next) { return; }
@@ -304,7 +307,7 @@ fn rawEnd(b: &Array[u8], from: usize, name: &str) usize {
   n
 }
 
-fn readContent(b: &Array[u8], r: &mut Rd) {
+fn readContent(b: &Array[u8], r: &uni Rd) {
   let n = b.len;
   while r.pos < n && !r.failed {
     let raw = rawKind(r);
@@ -327,11 +330,11 @@ fn readContent(b: &Array[u8], r: &mut Rd) {
 }
 
 // Text up to 'limit', and, if stopAtLt, up to the next '<'; entities decoded
-fn readText(b: &Array[u8], r: &mut Rd, limit: usize, stopAtLt: bool) {
+fn readText(b: &Array[u8], r: &uni Rd, limit: usize, stopAtLt: bool) {
   var buf = String();
   while r.pos < limit && !r.failed && !(stopAtLt && b[r.pos] == '<') {
     if b[r.pos] == '&' {
-      readEntity(b, r, &mut buf, false);
+      readEntity(b, r, &uni buf, false);
     }
     else {
       let s = r.pos;
@@ -346,7 +349,7 @@ fn readText(b: &Array[u8], r: &mut Rd, limit: usize, stopAtLt: bool) {
 
 // At a '&': what it stands for is appended to 'out' and the reader moves past it. A '&' that starts
 // no entity is kept as it is.
-fn readEntity(b: &Array[u8], r: &mut Rd, out: &mut String, inAttr: bool) {
+fn readEntity(b: &Array[u8], r: &uni Rd, out: &uni String, inAttr: bool) {
   let n = b.len;
   let amp = r.pos;
   var p = amp + 1usize;
@@ -415,7 +418,7 @@ fn readEntity(b: &Array[u8], r: &mut Rd, out: &mut String, inAttr: bool) {
 }
 
 // At a '<'
-fn readMarkup(b: &Array[u8], r: &mut Rd) {
+fn readMarkup(b: &Array[u8], r: &uni Rd) {
   let n = b.len;
   let at = r.pos;
   if at + 1usize >= n {
@@ -430,14 +433,15 @@ fn readMarkup(b: &Array[u8], r: &mut Rd) {
   else { strayLessThan(b, r); }
 }
 
-fn strayLessThan(b: &Array[u8], r: &mut Rd) {
-  note(b, r, MarkupNoteKind.StrayLessThan, r.pos, "");
+fn strayLessThan(b: &Array[u8], r: &uni Rd) {
+  let strayAt = r.pos;
+  note(b, r, MarkupNoteKind.StrayLessThan, strayAt, "");
   addTextAt(r, "<");
   r.pos = r.pos + 1usize;
 }
 
 // '<!' : a comment, CDATA, doctype or other declaration
-fn readBang(b: &Array[u8], r: &mut Rd) {
+fn readBang(b: &Array[u8], r: &uni Rd) {
   let n = b.len;
   let at = r.pos;
   if startsAt(b, at, "<!--") {
@@ -500,7 +504,7 @@ fn readBang(b: &Array[u8], r: &mut Rd) {
 }
 
 // '<?' ... '?>' in Xml mode, '<?' ... '>' in Html mode
-fn readInstruction(b: &Array[u8], r: &mut Rd) {
+fn readInstruction(b: &Array[u8], r: &uni Rd) {
   let n = b.len;
   let at = r.pos;
   if r.xml {
@@ -528,7 +532,7 @@ fn readInstruction(b: &Array[u8], r: &mut Rd) {
 }
 
 // '</name ...>': closes the nearest open element of that name
-fn readEndTag(b: &Array[u8], r: &mut Rd) {
+fn readEndTag(b: &Array[u8], r: &uni Rd) {
   let n = b.len;
   let at = r.pos;
   let ns = at + 2usize;
@@ -559,14 +563,17 @@ fn readEndTag(b: &Array[u8], r: &mut Rd) {
   while r.stack.len() > k && !r.failed {
     let top = r.stack.len() - 1usize;
     let silent = !r.xml && optionalEnd(r.stack[top].name.view());
-    if !silent { note(b, r, MarkupNoteKind.UnclosedElement, at, r.stack[top].name.clone().view()); }
+    if !silent {
+      let unclosed = r.stack[top].name.clone();
+      note(b, r, MarkupNoteKind.UnclosedElement, at, unclosed.view());
+    }
     closeTop(r);
   }
   if !r.failed { closeTop(r); }
 }
 
 // '<name attributes>'
-fn readStartTag(b: &Array[u8], r: &mut Rd) {
+fn readStartTag(b: &Array[u8], r: &uni Rd) {
   let n = b.len;
   let at = r.pos;
   let ns = at + 1usize;
@@ -583,7 +590,7 @@ fn readStartTag(b: &Array[u8], r: &mut Rd) {
     if gt < n { r.pos = gt + 1usize; } else { r.pos = n; }
   }
   else {
-    selfClose = readAttrs(b, r, &mut el);
+    selfClose = readAttrs(b, r, &uni el);
   }
   if r.failed { return; }
   if r.xml {
@@ -596,7 +603,7 @@ fn readStartTag(b: &Array[u8], r: &mut Rd) {
 }
 
 // The attributes of a start tag, to its '>'; true when it ends with '/>'
-fn readAttrs(b: &Array[u8], r: &mut Rd, el: &mut MarkupElement) bool {
+fn readAttrs(b: &Array[u8], r: &uni Rd, el: &uni MarkupElement) bool {
   let n = b.len;
   while !r.failed {
     while r.pos < n && isSpace(b[r.pos]) { r.pos = r.pos + 1usize; }
@@ -629,7 +636,7 @@ fn readAttrs(b: &Array[u8], r: &mut Rd, el: &mut MarkupElement) bool {
     if r.pos < n && b[r.pos] == '=' {
       r.pos = r.pos + 1usize;
       while r.pos < n && isSpace(b[r.pos]) { r.pos = r.pos + 1usize; }
-      if r.pos < n { readAttrValue(b, r, &mut value); }
+      if r.pos < n { readAttrValue(b, r, &uni value); }
     }
     if el.hasAttr(name.view()) {
       note(b, r, MarkupNoteKind.DuplicateAttribute, s, name.view());
@@ -642,7 +649,7 @@ fn readAttrs(b: &Array[u8], r: &mut Rd, el: &mut MarkupElement) bool {
 }
 
 // An attribute's value: quoted or not, entities decoded
-fn readAttrValue(b: &Array[u8], r: &mut Rd, out: &mut String) {
+fn readAttrValue(b: &Array[u8], r: &uni Rd, out: &uni String) {
   let n = b.len;
   let q = b[r.pos];
   if q == '"' || q == '\'' {

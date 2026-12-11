@@ -111,7 +111,7 @@ pub struct Engine {
   pub f0ForSource: List[f32];
 
   // Load the model and its tables from 'dir' (the folder that holds kokoro-v1_0.safetensors and vocab.tsv)
-  pub fn open(device: &mut Device, dir: &str) Result[Engine, TextToSpeechError] {
+  pub fn open(device: &uni Device, dir: &str) Result[Engine, TextToSpeechError] {
     let loaded = Weights.load(device, dir)?;
     let weights, buf = loaded;
     var vocab = Dict[String, u32]();
@@ -168,11 +168,11 @@ pub struct Engine {
 
   // ---- recording helpers ----
 
-  fn zbuf(self: &, job: &mut Job, device: &mut Device, n: usize) u32 { job.give(zeroed(device, n)) }
+  fn zbuf(self: &, job: &uni Job, device: &uni Device, n: usize) u32 { job.give(zeroed(device, n)) }
 
   // A scratch buffer of at least n floats (what is in it is not zero): a free one of the job's, else a new one. In
   // debug mode every buffer is new and exact, so that a probe reads exactly the tensor.
-  fn grab(self: &, job: &mut Job, device: &mut Device, st: &mut St, n: usize) u32 {
+  fn grab(self: &, job: &uni Job, device: &uni Device, st: &uni St, n: usize) u32 {
     if !debug {
       var best = st.poolSlots.len();
       var i = 0usize;
@@ -197,7 +197,7 @@ pub struct Engine {
   }
 
   // The buffer is finished with: the next 'grab' may have it
-  fn release(self: &, st: &mut St, slot: u32) {
+  fn release(self: &, st: &uni St, slot: u32) {
     if debug { return; }
     var i = 0usize;
     while i < st.poolSlots.len() {
@@ -206,11 +206,11 @@ pub struct Engine {
     }
   }
 
-  fn ubuf(self: &, job: &mut Job, device: &mut Device, v: &Array[f32]) u32 {
+  fn ubuf(self: &, job: &uni Job, device: &uni Device, v: &Array[f32]) u32 {
     job.give(upload(device, llmkernels.floatWords(v).view()))
   }
 
-  fn probe(self: &, job: &mut Job, device: &mut Device, st: &mut St, name: &str, slot: u32) {
+  fn probe(self: &, job: &uni Job, device: &uni Device, st: &uni St, name: &str, slot: u32) {
     if debug {
       st.probeNames.push(String.from(name));
       st.probeSlots.push(job.readback(device, slot));
@@ -218,7 +218,7 @@ pub struct Engine {
   }
 
   // y = act(x W^T + b): x [rows, inN] (from element xOff), y [rows, outN]
-  fn linear(self: &, job: &mut Job, device: &mut Device, st: &mut St, x: u32, xOff: usize, y: u32, rows: usize, outN: usize,
+  fn linear(self: &, job: &uni Job, device: &uni Device, st: &uni St, x: u32, xOff: usize, y: u32, rows: usize, outN: usize,
       inN: usize, wName: &str, bName: &str, act: u32) {
     let tmp = self.grab(job, device, st, rows * outN);
     let wOff = weights.at(wName);
@@ -228,14 +228,14 @@ pub struct Engine {
   }
 
   // The style's scale and shift for a layer: fc(style) -> 2 * channels floats
-  fn styleGb(self: &, job: &mut Job, device: &mut Device, st: &mut St, style: u32, prefix: &str, channels: usize) u32 {
+  fn styleGb(self: &, job: &uni Job, device: &uni Device, st: &uni St, style: u32, prefix: &str, channels: usize) u32 {
     let gb = self.grab(job, device, st, 2usize * channels);
     self.linear(job, device, st, style, 0usize, gb, 1usize, 2usize * channels, 128usize, name1(prefix, ".weight").view(), name1(prefix, ".bias").view(), 0u32);
     gb
   }
 
   // Conv1d by tensor name ('prefix.weight', 'prefix.bias'): answers the output length
-  fn conv(self: &, job: &mut Job, device: &mut Device, st: &mut St, x: u32, y: u32, cin: usize, cout: usize, lin: usize, k: usize,
+  fn conv(self: &, job: &uni Job, device: &uni Device, st: &uni St, x: u32, y: u32, cin: usize, cout: usize, lin: usize, k: usize,
       stride: usize, pad: usize, dil: usize, prefix: &str, hasBias: bool, slope: f32) usize {
     let wOff = weights.at(name1(prefix, ".weight").view());
     var bOff = 0usize;
@@ -244,7 +244,7 @@ pub struct Engine {
     Kernels.convLength(lin, k, stride, pad, dil)
   }
 
-  fn adainOf(self: &, job: &mut Job, device: &mut Device, st: &mut St, x: u32, gb: u32, y: u32, channels: usize, len: usize,
+  fn adainOf(self: &, job: &uni Job, device: &uni Device, st: &uni St, x: u32, gb: u32, y: u32, channels: usize, len: usize,
       alphaName: &str, act: u32, slope: f32) {
     var aOff = 0usize;
     if act == 2u32 { aOff = weights.at(alphaName); }
@@ -252,7 +252,7 @@ pub struct Engine {
   }
 
   // StyleTTS2's AdainResBlk1d: x [cin, len] -> [cout, len or 2 len]; answers the output buffer and its length
-  fn adainBlock(self: &, job: &mut Job, device: &mut Device, st: &mut St, x: u32, style: u32, cin: usize, cout: usize,
+  fn adainBlock(self: &, job: &uni Job, device: &uni Device, st: &uni St, x: u32, style: u32, cin: usize, cout: usize,
       len: usize, upsample: bool, prefix: &str) (u32, usize) {
     // the residual: norm1, leaky, (pool), conv1, norm2, leaky, conv2
     let gb1 = self.styleGb(job, device, st, style, name1(prefix, ".norm1.fc").view(), cin);
@@ -305,7 +305,7 @@ pub struct Engine {
 
   // AdaINResBlock1 of the generator: three rounds of adain, snake, dilated convolution, adain, snake, convolution,
   // added to the input
-  fn resBlock1(self: &, job: &mut Job, device: &mut Device, st: &mut St, x: u32, style: u32, ch: usize, len: usize, k: usize,
+  fn resBlock1(self: &, job: &uni Job, device: &uni Device, st: &uni St, x: u32, style: u32, ch: usize, len: usize, k: usize,
       prefix: &str) u32 {
     var cur = x;
     var j = 0usize;
@@ -372,7 +372,7 @@ pub struct Engine {
   }
 
   // ALBERT, bert_encoder: the phonemes' features [t, 512]
-  fn albert(self: &, job: &mut Job, device: &mut Device, st: &mut St, ids: &Array[u32]) u32 {
+  fn albert(self: &, job: &uni Job, device: &uni Device, st: &uni St, ids: &Array[u32]) u32 {
     let t = ids.len;
     let xin = self.ubuf(job, device, self.albertInput(ids).view());
     var h = self.zbuf(job, device, t * 768usize);
@@ -415,7 +415,7 @@ pub struct Engine {
   }
 
   // A bidirectional LSTM layer by the name its tensors share: x [steps, inDim] -> [steps, 512]
-  fn lstmLayer(self: &, job: &mut Job, device: &mut Device, st: &mut St, x: u32, steps: usize, inDim: usize, base: &str) u32 {
+  fn lstmLayer(self: &, job: &uni Job, device: &uni Device, st: &uni St, x: u32, steps: usize, inDim: usize, base: &str) u32 {
     let gates = self.zbuf(job, device, steps * 2048usize);
     st.ok = self.llm.matmulAt(job, device, st.ws, x, gates, QTYPE_F32, 2048usize, inDim, steps,
       weights.at(name1(base, ".wih_cat").view()) * 4usize, 0usize, 0usize) && st.ok;
@@ -426,7 +426,7 @@ pub struct Engine {
   }
 
   // The prosody predictor's text encoder: [t, 640] (the features of the three adaptive-norm layers, then the style)
-  fn durationEncoder(self: &, job: &mut Job, device: &mut Device, st: &mut St, dEn: u32, style: u32, t: usize) u32 {
+  fn durationEncoder(self: &, job: &uni Job, device: &uni Device, st: &uni St, dEn: u32, style: u32, t: usize) u32 {
     let cat = self.zbuf(job, device, t * 640usize);
     st.ok = self.kernels.copy2d(job, device, dEn, cat, t, 512usize, 0usize, 512usize, 1usize, 0usize, 640usize, 1usize) && st.ok;
     st.ok = self.kernels.copy2d(job, device, style, cat, t, 128usize, 0usize, 0usize, 1usize, 512usize, 640usize, 1usize) && st.ok;
@@ -443,7 +443,7 @@ pub struct Engine {
   }
 
   // The text encoder: embeddings, three (convolution, layer norm over the channels, leaky ReLU), an LSTM -> [512, t]
-  fn textEncoder(self: &, job: &mut Job, device: &mut Device, st: &mut St, ids: &Array[u32]) u32 {
+  fn textEncoder(self: &, job: &uni Job, device: &uni Device, st: &uni St, ids: &Array[u32]) u32 {
     let t = ids.len;
     var emb = List[f32].withCapacity(512usize * t);
     var c = 0usize;
@@ -475,7 +475,7 @@ pub struct Engine {
   // ---- the three stages ----
 
   // Stage A on the GPU. Answers the slots of d [t, 640] and t_en [512, t] and of the duration logits' readback.
-  fn stageA(self: &, job: &mut Job, device: &mut Device, st: &mut St, ids: &Array[u32], style: &Array[f32]) (u32, u32, u32) {
+  fn stageA(self: &, job: &uni Job, device: &uni Device, st: &uni St, ids: &Array[u32], style: &Array[f32]) (u32, u32, u32) {
     let t = ids.len;
     let sPred = self.ubuf(job, device, &style[128usize ..< 256usize]);
     let dEn = self.albert(job, device, st, ids);
@@ -494,7 +494,7 @@ pub struct Engine {
 
   // Stage B on the GPU: the frames' features, the pitch and energy. Answers the slots of asr [512, f], F0 [2 f],
   // N [2 f] and the readback of F0.
-  fn stageB(self: &, job: &mut Job, device: &mut Device, st: &mut St, d: u32, tEn: u32, idx: u32, t: usize, f: usize,
+  fn stageB(self: &, job: &uni Job, device: &uni Device, st: &uni St, d: u32, tEn: u32, idx: u32, t: usize, f: usize,
       style: &Array[f32]) (u32, u32, u32, u32) {
     let sPred = self.ubuf(job, device, &style[128usize ..< 256usize]);
     // en [640, f] = d^T repeated by the durations, then [f, 640]
@@ -541,7 +541,7 @@ pub struct Engine {
 
   // Stage C on the GPU: the decoder and the generator. Answers the slot of the generator's last convolution
   // [22, 120 f + 1] and its readback.
-  fn stageC(self: &, job: &mut Job, device: &mut Device, st: &mut St, asr: u32, f0: u32, nn: u32, har: u32, f: usize,
+  fn stageC(self: &, job: &uni Job, device: &uni Device, st: &uni St, asr: u32, f0: u32, nn: u32, har: u32, f: usize,
       style: &Array[f32]) (u32, u32) {
     let sDec = self.ubuf(job, device, &style[0usize ..< 128usize]);
     let lh = 120usize * f + 1usize;
@@ -663,10 +663,10 @@ pub struct Engine {
   }
 
   // Submit the job and wait for it; the weights' buffer is taken back, and the probes read
-  fn finishJob(self: &mut, device: &mut Device, job: Job, st: &St, keep: &Array[u32], wantBack: &Array[u32]) (List[Buffer], List[List[f32]], List[Probe], bool) {
+  fn finishJob(self: &uni, device: &uni Device, job: Job, st: &St, keep: &Array[u32], wantBack: &Array[u32]) (List[Buffer], List[List[f32]], List[Probe], bool) {
     let ticket = works.submit(device, job, Target.Here(1u64));
     var done = List[Completion]();
-    works.waitFor(device, ticket, &mut done);
+    works.waitFor(device, ticket, &uni done);
     var buffers = List[Buffer]();
     var backs = List[List[f32]]();
     var probes = List[Probe]();
@@ -704,13 +704,13 @@ pub struct Engine {
   }
 
   // The weights' buffer, for a job to hold
-  fn takeHeld(self: &mut, device: &mut Device) Buffer {
+  fn takeHeld(self: &uni, device: &uni Device) Buffer {
     held.pop() || zeroed(device, 1usize)
   }
 
   // Say a string of phonemes in a voice's style (256 floats) at a speed (1.0 normal, more is faster). 'noise' is the
   // source generator's randomness; none: drawn from 'rng'.
-  pub fn synthesize(self: &mut, device: &mut Device, phonemes: &str, style: &Array[f32], speed: f32, rng: &mut Rng,
+  pub fn synthesize(self: &uni, device: &uni Device, phonemes: &str, style: &Array[f32], speed: f32, rng: &uni Rng,
       noise: Option[SourceNoise]) Result[Spoken, TextToSpeechError] {
     let t0 = Instant.now();
     let ids = self.tokens(phonemes);
@@ -725,7 +725,7 @@ pub struct Engine {
     var jobA = Job.make(device);
     let wsA = jobA.give(self.takeHeld(device));
     var stA = newSt(wsA);
-    let dSlot, tEnSlot, backA = self.stageA(&mut jobA, device, &mut stA, ids.view(), style);
+    let dSlot, tEnSlot, backA = self.stageA(&uni jobA, device, &uni stA, ids.view(), style);
     let t1 = Instant.now();
     let keepA = [dSlot, tEnSlot];
     let backA1 = [backA];
@@ -734,7 +734,7 @@ pub struct Engine {
     self.recordNanos = self.recordNanos + t1.since(t0).nanos();
     self.gpuNanos = self.gpuNanos + t2.since(t1).nanos();
     if !okA { return Err[Spoken, TextToSpeechError](TextToSpeechError(String.from("texttospeech: a kernel refused its arguments or failed on the GPU (stage A)"))); }
-    appendProbes(&mut probes, probesA);
+    appendProbes(&uni probes, probesA);
 
     // ---- the durations ----
     let logits = &backsA[0usize];
@@ -768,12 +768,12 @@ pub struct Engine {
     var jobB = Job.make(device);
     let wsB = jobB.give(self.takeHeld(device));
     var stB = newSt(wsB);
-    let tEnBuf = popBuffer(&mut bufsA, device);
-    let dBuf = popBuffer(&mut bufsA, device);
+    let tEnBuf = popBuffer(&uni bufsA, device);
+    let dBuf = popBuffer(&uni bufsA, device);
     let dB = jobB.give(dBuf);
     let tEnB = jobB.give(tEnBuf);
     let idxSlot = jobB.give(upload(device, idxWords.view()));
-    let asrSlot, f0Slot, nSlot, backB = self.stageB(&mut jobB, device, &mut stB, dB, tEnB, idxSlot, t, f, style);
+    let asrSlot, f0Slot, nSlot, backB = self.stageB(&uni jobB, device, &uni stB, dB, tEnB, idxSlot, t, f, style);
     let t4 = Instant.now();
     let keepB = [asrSlot, f0Slot, nSlot];
     let backB1 = [backB];
@@ -782,7 +782,7 @@ pub struct Engine {
     self.recordNanos = self.recordNanos + t4.since(t3).nanos();
     self.gpuNanos = self.gpuNanos + t5.since(t4).nanos();
     if !okB { return Err[Spoken, TextToSpeechError](TextToSpeechError(String.from("texttospeech: a kernel refused its arguments or failed on the GPU (stage B)"))); }
-    appendProbes(&mut probes, probesB);
+    appendProbes(&uni probes, probesB);
     let f0 = backsB.pop() || List[f32]();
 
     // ---- the source, on the CPU ----
@@ -800,14 +800,14 @@ pub struct Engine {
     var jobC = Job.make(device);
     let wsC = jobC.give(self.takeHeld(device));
     var stC = newSt(wsC);
-    let nBuf = popBuffer(&mut bufsB, device);
-    let f0Buf = popBuffer(&mut bufsB, device);
-    let asrBuf = popBuffer(&mut bufsB, device);
+    let nBuf = popBuffer(&uni bufsB, device);
+    let f0Buf = popBuffer(&uni bufsB, device);
+    let asrBuf = popBuffer(&uni bufsB, device);
     let asrC = jobC.give(asrBuf);
     let f0C = jobC.give(f0Buf);
     let nC = jobC.give(nBuf);
-    let harSlot = self.ubuf(&mut jobC, device, har.view());
-    let postSlot, backC = self.stageC(&mut jobC, device, &mut stC, asrC, f0C, nC, harSlot, f, style);
+    let harSlot = self.ubuf(&uni jobC, device, har.view());
+    let postSlot, backC = self.stageC(&uni jobC, device, &uni stC, asrC, f0C, nC, harSlot, f, style);
     let t7 = Instant.now();
     let keepC = List[u32]();
     let backC1 = [backC];
@@ -816,7 +816,7 @@ pub struct Engine {
     self.recordNanos = self.recordNanos + t7.since(t6).nanos();
     self.gpuNanos = self.gpuNanos + t8.since(t7).nanos();
     if !okC { return Err[Spoken, TextToSpeechError](TextToSpeechError(String.from("texttospeech: a kernel refused its arguments or failed on the GPU (stage C)"))); }
-    appendProbes(&mut probes, probesC);
+    appendProbes(&uni probes, probesC);
 
     // ---- the inverse STFT, on the CPU ----
     let audio = istft(backsC[0usize].view(), lh);
@@ -831,11 +831,11 @@ pub struct Engine {
 }
 
 // The last buffer of a list (an empty one if it has none, which a stage's own count rules out)
-fn popBuffer(l: &mut List[Buffer], device: &mut Device) Buffer {
+fn popBuffer(l: &uni List[Buffer], device: &uni Device) Buffer {
   l.pop() || zeroed(device, 1usize)
 }
 
-fn appendProbes(target: &mut List[Probe], extra: List[Probe]) {
+fn appendProbes(target: &uni List[Probe], extra: List[Probe]) {
   var all = extra;
   var d = all.drain();
   var more = true;
