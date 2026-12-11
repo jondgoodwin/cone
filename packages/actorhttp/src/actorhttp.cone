@@ -96,6 +96,8 @@
 //   reply.answer(response)                      an HttpReply, once
 //                                               (A HANDLER THAT RETURNS ITS RESPONSE)
 //   liveConnActors()  liveServerActors()     the actors of a routed server that exist now
+//   deadlinesArmed()                          the request deadlines armed so far (a route without requestWithin arms none)
+//   server.lateAnswers()                      the handler answers that came after their request's deadline passed (a reset or a 413 is not one)
 //
 // Each of the first four and the two of a connection makes an OPERATION, an
 // actors.Awaitable[R], which does nothing until an 'await' in a behaviour
@@ -521,7 +523,9 @@
 // A REQUEST'S TIME LIMIT: 'cfg.requestWithin(d)', or 'routes.respond(..).requestWithin(d)' for one route (in place
 // of the server's); none by default, and then a handler that never answers holds its request until the client, the
 // connection or shutdown ends it. It runs from the request's head to the last byte of the response written. Passed
-// with no response head gone: 408, after which HTTP/1.1 closes. With one gone: HTTP/1.1 closes the connection,
+// with no response head gone: 503 (HTTP/1.1 closes after it only if the request body was not read to its end; HTTP/2
+// and 3 end the stream only; a handler's answer after it is dropped and counted, 'server.lateAnswers()'; a handler
+// that ignores cancellation, computing instead of awaiting, runs on until it returns, as in Go). With one gone: HTTP/1.1 closes the connection,
 // HTTP/2 and 3 reset the stream. Either way 'req.group' is cancelled (tests/requestlimit.cone).
 // CUTTING A REQUEST OFF: 'handle' returns 'HttpResponse.abort()' (or gives it to 'reply.answer'): nothing is sent,
 // HTTP/1.1 closes, HTTP/2 and 3 reset the stream.
@@ -625,6 +629,7 @@ import diag;
 import stages use PieceGen, PieceGenWithEnd, PieceItem, cutError;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
+let armedDeadlines: Atomic[u64]; // serverexchanges.cone: request deadlines armed (requestWithin), for deadlinesArmed()
 let liveServers: Atomic[u64];    // ...and ServerActors
 let liveClients: Atomic[u64];    // clientactor.cone: ClientActors alive
 let liveClientConns: Atomic[u64];    // ...and ClientConnActors
@@ -640,6 +645,7 @@ let programOver: Atomic[bool];
 fn @initpure init() {
   nextId = Atomic[u64].of(0u64);
   liveConns = Atomic[u64].of(0u64);
+  armedDeadlines = Atomic[u64].of(0u64);
   liveServers = Atomic[u64].of(0u64);
   liveClients = Atomic[u64].of(0u64);
   liveClientConns = Atomic[u64].of(0u64);
@@ -828,7 +834,7 @@ pub struct HttpClient is Move {
   pub fn streamIn(self: &, req: httpclient.Request, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[BodyStream, FetchError]] {
     var r = limitedRequest(req, lim, file, line);
-    let group = streamGroup(&mut r);
+    let group = streamGroup(&uni r);
     match &ca {
       case let &Some(a) {return clientStream(a, r, group);}
       else {}
@@ -855,7 +861,7 @@ pub struct HttpClient is Move {
     var r = limitedRequest(req, lim, file, line);
     if !r.headers.has("Accept") {r.headers.add("Accept", "text/event-stream");}
     if !r.headers.has("Cache-Control") {r.headers.add("Cache-Control", "no-cache");}
-    let group = streamGroup(&mut r);
+    let group = streamGroup(&uni r);
     match &ca {
       case let &Some(a) {return clientEvents(a, r, group);}
       else {}
@@ -881,7 +887,7 @@ pub struct HttpClient is Move {
     if req.body.len() > 0usize {die("actorhttp: an upload's request body must be empty: its body is the generator given to upload", file, line);}
     if framing.isEmpty() {die("actorhttp: an upload's framing must be sized or unsized", file, line);}
     var r = limitedRequest(req, lim, file, line);
-    let group = streamGroup(&mut r);
+    let group = streamGroup(&uni r);
     var to = None[ClientActor];
     match &ca {
       case let &Some(a) {to = Some[ClientActor](*a);}
@@ -908,7 +914,7 @@ pub struct HttpClient is Move {
 // The group a stream's fetch runs in, put on its request: a child of the request's own
 // group if it has one (so that group still ends it), else a new one. Dropping the
 // stream's handle cancels it
-fn streamGroup(r: &mut httpclient.Request) CancelGroup {
+fn streamGroup(r: &uni httpclient.Request) CancelGroup {
   var g = CancelGroup.make();
   match &r.group {
     case let &Some(p) {g = p.child();}
@@ -998,7 +1004,7 @@ pub struct Conn is Move {
     };
     actors.Awaitable[Result[httpclient.Response, FetchError]].make(
       fn(rp: actors.ReplyOf[Result[httpclient.Response, FetchError]]) [who, call] {
-        let slot = &mut *call;
+        let slot = &uni *call;
         let c = slot.take().unwrap();
         let h, b, g, d = c.(head, body, group, deadline);
         if who is None {
@@ -1042,7 +1048,7 @@ fn connectWith(host: &str, port: u16, secure: bool, cfg: tls.ClientConfig) actor
   let cell = Arc[Mutex, Option[ConnSpec]](Some[ConnSpec](ConnSpec(String.from(host), cfg)));
   actors.Awaitable[Result[Conn, FetchError]].make(
     fn(rp: ConnReply) [cell, port, secure] {
-      let slot = &mut *cell;
+      let slot = &uni *cell;
       let sp = slot.take().unwrap();
       let h, c = sp.(host, cfg);
       let m = ManualConn();

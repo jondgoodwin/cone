@@ -84,7 +84,7 @@ pub struct ClientConn is Move, ClientProto {
 
   // Bytes that came off the socket, at 'now' (an empty buffer: the peer's end).
   // More than readRoom() is a program error
-  pub fn wireIn(self: &mut, buf: IoBuf, now: Instant) {
+  pub fn wireIn(self: &uni, buf: IoBuf, now: Instant) {
     if buf.len() == 0usize {eofSeen = true;}
     if layer is Some {
       self.lWireIn(buf, now);
@@ -298,7 +298,7 @@ pub struct ClientConn is Move, ClientProto {
     if isH2 {
       var hd = head;
       if hd.scheme.isEmpty() {hd.scheme = String.from(if cleartext {"http"} else {"https"});}
-      stripForH2(&mut hd.headers);
+      stripForH2(&uni hd.headers);
       lastActive = now;
       var stream = 0u32;
       match &mut h2 {
@@ -478,7 +478,7 @@ pub struct ClientConn is Move, ClientProto {
   // layer): how many bytes it holds now. A layer that failed with no bytes
   // left for the wire, or that was refused a buffer, is taken here:
   // 'failureOf()' says so, and the owner asks after 'fill'
-  pub fn fill(self: &mut, now: Instant) usize {
+  pub fn fill(self: &uni, now: Instant) usize {
     var hasLayer = false;
     match &layer {
       case let &Some(l) {hasLayer = true;}
@@ -514,7 +514,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // The layer, asked in 'fill', as ServerConn's 'takeLayerFailure' does
-  fn takeLayerFailure(self: &mut) {
+  fn takeLayerFailure(self: &uni) {
     var failed = false;
     var refused = false;
     match &layer {
@@ -535,10 +535,10 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // The protocol's output, into the wire (when there is no layer) or the layer's feed Chain
-  fn pTransmit(self: &mut, now: Instant, direct: bool) usize {
+  fn pTransmit(self: &uni, now: Instant, direct: bool) usize {
     if isH2 {
       var chain = Chain.make(noBound);
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {chain = h.pollTransmit(now);}
         else {}
       }
@@ -554,12 +554,12 @@ pub struct ClientConn is Move, ClientProto {
       }
       return n;
     }
-    if direct {core.pollTransmitInto(now, &mut wire)} else {core.pollTransmitInto(now, &mut tx)}
+    if direct {core.pollTransmitInto(now, &uni wire)} else {core.pollTransmitInto(now, &uni tx)}
   }
 
   // The bytes in the wire Chain, moved to 'dest' to be written to the socket:
   // how many. They count against the watermark until 'wireSent' says they went
-  pub fn takeWire(self: &mut, dest: &mut Chain) usize {
+  pub fn takeWire(self: &uni, dest: &uni Chain) usize {
     let n = wire.len();
     while true {
       match wire.popFront() {
@@ -572,7 +572,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // n of the bytes 'takeWire' gave have been written
-  pub fn wireSent(self: &mut, n: usize) {
+  pub fn wireSent(self: &uni, n: usize) {
     inflight = if n >= inflight {0usize} else {inflight - n};
     self.updatePause();
   }
@@ -634,7 +634,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // Act on every deadline due at 'now'
-  pub fn handleTimeout(self: &mut, now: Instant) {
+  pub fn handleTimeout(self: &uni, now: Instant) {
     if !self.layerOpen() && now >= openBy && failure is None {
       var tf = Failure.make(Stage.Tls, 0u32, ErrorKind.TimedOut, "the TLS handshake did not finish within handshakeTimeout");
       tf.unsent = true;  // the handshake carries no request byte
@@ -680,12 +680,12 @@ pub struct ClientConn is Move, ClientProto {
   // then half-closes the socket, reads out what the peer still sends, and
   // drops it. It also acts on 'shutdown', and sends the layer's own goodbye (a
   // TLS close_notify) into the wire first: the owner takes and writes it, and asks again
-  pub fn done(self: &mut, now: Instant) bool {
+  pub fn done(self: &uni, now: Instant) bool {
     if closeAsked {
       if isH2 {
         if !h2Shut {
           h2Shut = true;
-          match &mut h2 {
+          match &uni h2 {
             case var &mut Some(h) {h.shutdown();}
             else {}
           }
@@ -765,7 +765,7 @@ pub struct ClientConn is Move, ClientProto {
     }
   }
 
-  pub fn takeCall(self: &mut) Op {
+  pub fn takeCall(self: &uni) Op {
     match layer.take() {
       case var Some(l) {
         let op = l.takeCall();
@@ -802,7 +802,7 @@ pub struct ClientConn is Move, ClientProto {
   // A Layer's own calls that change it are made on it taken out of its Option and put
   // back: a virtual call may change the Option it came from, so no borrow of the
   // Option is held across one
-  fn lWireIn(self: &mut, buf: IoBuf, now: Instant) {
+  fn lWireIn(self: &uni, buf: IoBuf, now: Instant) {
     match layer.take() {
       case var Some(l) {
         l.wireIn(buf, now);
@@ -812,7 +812,7 @@ pub struct ClientConn is Move, ClientProto {
     }
   }
 
-  fn lWireOut(self: &mut, now: Instant) IoBuf {
+  fn lWireOut(self: &uni, now: Instant) IoBuf {
     var b = IoBuf();
     match layer.take() {
       case var Some(l) {
@@ -824,7 +824,7 @@ pub struct ClientConn is Move, ClientProto {
     b
   }
 
-  fn lPlainIn(self: &mut, buf: IoBuf) {
+  fn lPlainIn(self: &uni, buf: IoBuf) {
     match layer.take() {
       case var Some(l) {
         l.plainIn(buf);
@@ -846,7 +846,7 @@ pub struct ClientConn is Move, ClientProto {
     b
   }
 
-  fn lCloseSend(self: &mut) {
+  fn lCloseSend(self: &uni) {
     match layer.take() {
       case var Some(l) {
         l.closeSend();
