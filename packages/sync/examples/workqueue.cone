@@ -1,0 +1,160 @@
+// A work queue on actors. Main sends 1000 jobs to a distributor actor, which
+// hands each job to a worker that has asked for one: a worker says "ready"
+// when it starts and again when it finishes a job, so a slow job never holds
+// up the work queued behind it. Four workers share a table of squares, which
+// the first worker to need it builds, through a Once, and a scale, which they
+// read under an Rwlock's read lock. Each result goes to a collector actor,
+// which prints the totals once every job's result has arrived, and these are
+// the same on every run:
+//
+//   congo run packages/sync/examples/workqueue.cone
+//
+//   jobs     1000
+//   results  1000
+//   sum      231060
+//   table built 1 time
+//
+// (Job j's result is (j % 16)^2 times the scale, 3: the squares of 0 to 15
+// sum to 1240, and 1000 jobs are 62 rounds of 16 and the first 8 again, so
+// 3 * (62 * 1240 + 140) = 231060.)
+//
+// No worker sleeps on a lock: an idle worker is just an actor with no
+// message, and the distributor's queue is a field only the distributor
+// reaches. 'workqueuechannel.cone' is the same program on a channel.
+
+mod workqueue;
+
+import stdio use *;
+import collections use *;
+import actors;
+import sync use *;
+
+// The table of squares, built once, under the Once; read under a read lock
+struct Table {pub sq: Array[u64, 16];}
+alias Squares = Arc[Rwlock, Table];
+let tableOnce: Once;
+let builds: Atomic[u32];
+
+// The scale, read by the workers under a read lock
+struct Scale {pub v: u64;}
+alias Scaling = Arc[Rwlock, Scale];
+
+fn @initpure init() {
+  tableOnce = Once.make();
+  builds = Atomic[u32].of(0u32);
+}
+
+fn buildTable(table: Squares) {
+  builds.add(1u32);
+  let t = &uni *table;
+  var i = 0u64;
+  while i < 16u64 {
+    t.sq[i] = i * i;
+    i = i + 1u64;
+  }
+}
+
+// Collects the results, and prints the totals when the last one is in
+actor Collector {
+  expected: usize;
+  count: usize = 0usize;
+  sum: u64 = 0u64;
+
+  pub async fn result(self, r: u64) {
+    count = count + 1usize;
+    sum = sum + r;
+    if count == expected {
+      printStr("jobs     ");
+      printInt(i64.from(count));
+      printStr("\nresults  ");
+      printInt(i64.from(count));
+      printStr("\nsum      ");
+      printInt(i64.from(sum));
+      printStr("\ntable built ");
+      printInt(i64.from(builds.load()));
+      printStr(" time\n");
+    }
+  }
+}
+
+// Does one job at a time, and asks the distributor for the next
+actor Worker {
+  table: Squares;
+  scale: Scaling;
+  collector: Collector;
+  dist: Distributor;
+  me: Option[Worker];
+
+  // An actor is given its own handle like anyone else's
+  pub async fn meet(self, w: Worker) {
+    me = Some[Worker](w);
+  }
+
+  pub async fn run(self, j: u64) {
+    tableOnce.callOnceWith(table, &buildTable);
+    let r = (&*table).sq[j % 16u64] * (&*scale).v;
+    collector.result(r);
+    match me {
+      case let Some(w) {dist.ready(w);}
+      case is None[Worker] {}
+    }
+  }
+}
+
+// Holds the jobs nobody has asked for yet, and the workers with nothing to do
+actor Distributor {
+  jobs: List[u64];
+  next: usize = 0usize;
+  idle: List[Worker];
+
+  fn init(self: &new) {
+    *self = Self(List[u64](), 0usize, List[Worker]());
+  }
+
+  // A job arrives: an idle worker takes it, or it waits its turn
+  pub async fn submit(self, j: u64) {
+    if idle.len() > 0usize {
+      match idle.pop() {
+        case let Some(w) {w.run(j);}
+        case is None[Worker] {}
+      }
+    } else {
+      jobs.push(j);
+    }
+  }
+
+  // A worker asks for a job: the oldest waiting one, or it waits its turn
+  pub async fn ready(self, w: Worker) {
+    if next < jobs.len() {
+      let j = *jobs[next];
+      next = next + 1usize;
+      w.run(j);
+    } else {
+      idle.push(w);
+    }
+  }
+}
+
+fn main() {
+  initAll();
+  let table = Squares(Table(Array[u64, 16]() <- fill 0u64));
+  let scale = Scaling(Scale(1u64));
+  (&uni *scale).v = 3u64;
+
+  let jobsTotal = 1000usize;
+  let collector = Collector(jobsTotal);
+  let dist = Distributor();
+  var k = 0u32;
+  while k < 4u32 {
+    let w = Worker(table, scale, collector, dist, None[Worker]);
+    w.meet(w);
+    dist.ready(w);
+    k = k + 1u32;
+  }
+
+  var j = 0u64;
+  while j < 1000u64 {
+    dist.submit(j);
+    j = j + 1u64;
+  }
+}
