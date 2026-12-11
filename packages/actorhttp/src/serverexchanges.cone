@@ -191,12 +191,13 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   timed: bool;              // some request here has had a deadline
   beats: bool;              // some response here has had a heartbeat
   h1By: Option[Instant];    // HTTP/1.1: the deadline of the request whose response is not yet all written
+  expired: Dict[u64, bool];  // the requests whose deadline passed with their handler running: their answer, when it comes, is a late one
 
   fn make(id: u64, srv: ServerActor, args: Arc[imm, ListenArgs], peer: SocketAddr, secure: bool, quic: bool,
       altSvc: String) ServerExchanges[C] {
     ServerExchanges[C](id: id, srv: srv, args: args, peer: peer, secure: secure, quic: quic, altSvc: altSvc,
       h2Rids: Dict[u64, bool](), h2Live: 0u32, protoClosed: false, cut: false, streams: Dict[u32, Strm](), orphans: Dict[u32, Orph](), pends: Deque[Pend](),
-      full: Deque[HeldAt](), h1ix: 0usize, h1r: None[HttpHandler], nextRid: 1u64, timed: false, beats: false, h1By: None[Instant])
+      full: Deque[HeldAt](), h1ix: 0usize, h1r: None[HttpHandler], nextRid: 1u64, timed: false, beats: false, h1By: None[Instant], expired: Dict[u64, bool]())
   }
 
   // Act on every event the protocol has and answer what can be answered (the owner then starts its wire's next read
@@ -380,7 +381,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     match within {
-      case let Some(d) {rec.dueAt = Some[Instant](now + d); timed = true;}
+      case let Some(d) {rec.dueAt = Some[Instant](now + d); timed = true; armedDeadlines.add(1u64);}
       else {}
     }
     if !h2 {h1By = rec.dueAt;}
@@ -625,15 +626,54 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The handler's response. A request that is gone, or answered already (a 413), drops it. The handler counts as
   // running (h2Live) until its response is sent here, or, for a streamed body, until the walk of it ends
-  fn xAnswer(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, resp: HttpResponse) {
+  fn xAnswer(self: &mut, sc: &mut C, host: ExchangeHost, streamIn: u32, ridIn: u64, resp: HttpResponse) {
     var ok = false;
+    var rid = ridIn;
+    var stream = streamIn;
+    // MUTANT: the answer found by its slot, not by its tag too: it is taken for the request that holds the slot now
+    // (HTTP/1.1: the connection's one stream; HTTP/2 and 3 never reuse a stream id, so there the slot is whichever
+    // stream's handler still holds its exchange)
+    var bySlot = false;
+    #if #defined("MUT_ANSWER_BY_SLOT") {bySlot = true;} #else {}
     match streams.get(&stream) {
-      case let Some(r) {ok = r.rid == rid && r.state == stHanded;}
+      case let Some(r) {
+        ok = (r.rid == rid || bySlot) && r.state == stHanded;
+        if bySlot {rid = r.rid;}
+      }
       else {}
     }
-    if !ok {
-      self.served(rid);
-      return;
+    if bySlot && !ok {
+      var ks = streams.keys();
+      while true {
+        match ks.next() {
+          case let Some(k) {
+            match streams.get(k) {
+              case let Some(r) {
+                if r.state == stHanded {
+                  stream = *k;
+                  rid = r.rid;
+                  ok = true;
+                }
+              }
+              else {}
+            }
+            if ok {break;}
+          }
+          else {break;}
+        }
+      }
+    }
+    // MUTANT: a late answer kept, so it goes out as a second status
+    #if #defined("MUT_LATE_ANSWER_KEPT") {} #else {
+      if !ok {
+        self.served(rid);
+        // counted only when the request's deadline passed (a reset stream or a 413 are not late answers)
+        match expired.remove(&rid) {
+          case let Some(x) {srv.answerLate();}
+          else {}
+        }
+        return;
+      }
     }
     var res = resp;
     var aborted = false;
@@ -1313,8 +1353,8 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     if h1By is Some && streams.len() == 0usize {h1By = None[Instant];}
   }
 
-  // The deadlines that have passed: a request with no response begun is answered 408 (HTTP/1.1: and the connection
-  // closes after it), a response begun is cut off
+  // The deadlines that have passed: a request with no response begun is answered 503 (HTTP/1.1: and the connection
+  // closes after it unless its body was read to the end), a response begun is cut off
   fn expire(self: &mut, sc: &mut C, host: ExchangeHost, now: Instant) {
     self.beat(sc, now);
     // MUTANT: no request deadline
@@ -1343,20 +1383,24 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         let stream = due[i];
         var state = stStreaming;
         var rid = 0u64;
+        var whole = true;
         match streams.get(&stream) {
           case let Some(r) {
             state = r.state;
             rid = r.rid;
+            whole = !r.streamed || r.bodyEnd;
           }
           else {}
         }
         if state < stStreaming {
+          if state == stHanded {expired.insert(rid, true);}
           if state == stQueued {srv.drop1(id, rid);}
+          // HTTP/1.1 keeps the connection when the request's body was read to its end, else it closes after the 503
           if !sc.isHttp2() {
-            sc.shutdown();
+            if !whole {sc.shutdown();}
             h1By = None[Instant];
           }
-          self.answerText(sc, host, stream, 408u16, "the request took too long", state != stFresh);
+          self.answerText(sc, host, stream, 503u16, "the request took too long", state != stFresh);
         } else {
           self.cutOffStream(sc, host, stream);
         }
@@ -1853,9 +1897,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   fn failWaiters(self: &mut, sc: &mut C, host: ExchangeHost, rec: Strm, stream: u32) {
     var r = rec;
-    match &r.group {
-      case let &Some(g) {g.cancel();}
-      else {}
+    // MUTANT: the request's group not cancelled
+    #if #defined("MUT_NO_DEADLINE_CANCEL") {} #else {
+      match &r.group {
+        case let &Some(g) {g.cancel();}
+        else {}
+      }
     }
     match r.waitPiece.take() {
       case var Some(rp) {rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));}
