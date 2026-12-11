@@ -15,75 +15,63 @@
 // longer codes' walk.
 const FastSize = 1usize << usize.from(FastBits);
 
+// What 'Huffman.build' packs into 'fast32' beside 'fast': nothing, a literal/length code or a distance code
+const KindNone = 0u32;
+const KindLit = 1u32;
+const KindDist = 2u32;
+
 pub struct Huffman is Default {
   pub fast: List[u16];
   pub count: List[u16];
   pub symbols: List[u16];
   pub maxLen: u32;
-  // The hot loop's table, 'fast' repacked into 32-bit entries by 'packLit' or 'packDist' (empty until then)
+  // The hot loop's table, 'fast' repacked into 32-bit entries as 'build' assigns the codes (empty until a build of
+  // kind KindLit or KindDist)
   pub fast32: List[u32];
 
-  // 'fast32' for a literal/length code. An entry is 0 where the loop must stop (no short code here, the end of
+  // The 'fast32' entry of the code of symbol 'sym' and length 'len'.
+  //
+  // KindLit: an entry is 0 where the loop must stop (no short code here, the end of
   // block, a symbol of 286 or more); else bits 0-3 the code's length, bits 4-7 the extra bits of a length symbol,
   // bit 8 set for a literal, bit 9 for a length, and bits 16-31 the literal or the length's base.
-  pub fn packLit(self: &mut) {
-    if fast32.len() != FastSize { fast32.resize(FastSize); }
-    let t = fast.view();
-    let out = fast32.viewMut();
-    var i = 0usize;
-    while i < FastSize {
-      let e = t[i];
-      var v = 0u32;
-      if e != 0u16 {
-        let sym = usize.from(e >> 4u16);
-        let l = u32.from(e & 15u16);
-        if sym < 256usize {
-          v = l | 256u32 | (u32.from(sym) << 16u32);
-        } else if sym > 256usize && sym < 286usize {
-          let li = sym - 257usize;
-          v = l | (u32.from(lenExtra[li]) << 4u32) | 512u32 | (u32.from(lenBase[li]) << 16u32);
-        }
-      }
-      out[i] = v;
-      i = i + 1usize;
-    }
-  }
-
-  // 'fast32' for a distance code: 0 where the loop must stop (no short code, a symbol of 30 or more); else bits
+  //
+  // KindDist: 0 where the loop must stop (no short code, a symbol of 30 or more); else bits
   // 0-3 the code's length, bits 4-7 the extra bits, bits 16-31 the base distance.
-  pub fn packDist(self: &mut) {
-    if fast32.len() != FastSize { fast32.resize(FastSize); }
-    let t = fast.view();
-    let out = fast32.viewMut();
-    var i = 0usize;
-    while i < FastSize {
-      let e = t[i];
-      var v = 0u32;
-      if e != 0u16 {
-        let ds = usize.from(e >> 4u16);
-        if ds < 30usize {
-          v = u32.from(e & 15u16) | (u32.from(distExtra[ds]) << 4u32) | (u32.from(distBase[ds]) << 16u32);
-        }
+  fn packed(kind: u32, sym: u16, len: usize) u32 {
+    let l = u32.from(len);
+    let s = usize.from(sym);
+    var v = 0u32;
+    if kind == KindLit {
+      if s < 256usize {
+        v = l | 256u32 | (u32.from(sym) << 16u32);
+      } else if s > 256usize && s < 286usize {
+        let li = s - 257usize;
+        v = l | (u32.from(lenExtra[li]) << 4u32) | 512u32 | (u32.from(lenBase[li]) << 16u32);
       }
-      out[i] = v;
-      i = i + 1usize;
+    } else if s < 30usize {
+      v = l | (u32.from(distExtra[s]) << 4u32) | (u32.from(distBase[s]) << 16u32);
     }
+    v
   }
 
   // A table from the code lengths of symbols 0 to n - 1 (0: unused). false
   // when the lengths are over-subscribed (more codes than bits allow).
   // An incomplete code is allowed only when it holds at most one code
   // (RFC 1951 permits a single distance code); a longer incomplete code is
-  // refused, as zlib does.
-  pub fn build(self: &mut, lengths: &Array[u8], n: usize) bool {
+  // refused, as zlib does. 'kind' says whether 'fast32' is made too.
+  pub fn build(self: &mut, lengths: &Array[u8], n: usize, kind: u32) bool {
     // The tables are sized once, at the first build, and rewritten after that: no growing an entry at a time
     if fast.len() != FastSize { fast.resize(FastSize); }
     if count.len() != 16usize { count.resize(16usize); }
     if symbols.len() < n { symbols.resize(n); }
+    let packing = kind != KindNone;
+    if packing && fast32.len() != FastSize { fast32.resize(FastSize); }
     let table = fast.viewMut();
+    let out = fast32.viewMut();
     let cnt = count.viewMut();
     let syms = symbols.viewMut();
     table.fill(0u16);
+    if packing { out.fill(0u32); }
     cnt.fill(0u16);
     var i = 0usize;
     while i < n {
@@ -128,23 +116,30 @@ pub struct Huffman is Default {
       var c = 0u16;
       while c < cnt[len] {
         let sym = syms[k];
-        // The code's bits reversed into a 'len'-bit number
-        var rev = 0u32;
-        var b = 0usize;
-        while b < len {
-          rev = (rev << 1u32) | ((code >> u32.from(b)) & 1u32);
-          b = b + 1usize;
-        }
-        var e = usize.from(rev);
-        while e < FastSize {
-          table[e] = sym * 16u16 + u16.from(len);
-          e = e + (1usize << len);
-        }
+        // The code's bits reversed into a 'len'-bit number: a 16-bit reversal, then the top 'len' bits
+        var r = code;
+        r = ((r & 0x5555u32) << 1u32) | ((r >> 1u32) & 0x5555u32);
+        r = ((r & 0x3333u32) << 2u32) | ((r >> 2u32) & 0x3333u32);
+        r = ((r & 0x0f0fu32) << 4u32) | ((r >> 4u32) & 0x0f0fu32);
+        r = ((r << 8u32) | (r >> 8u32)) & 0xffffu32;
+        let rev = r >> (16u32 - u32.from(len));
+        let tv = sym * 16u16 + u16.from(len);
+        let pv = if packing { Huffman.packed(kind, sym, len) } else { 0u32 };
+        // Only the first 2^len slots are in play so far: the code goes in the one slot it names
+        table[usize.from(rev)] = tv;
+        if packing { out[usize.from(rev)] = pv; }
         code = code + 1u32;
         k = k + 1usize;
         c = c + 1u16;
       }
       code = code << 1u32;
+      // The next length is read with one bit more, which no code so far cares about: the first 2^len slots
+      // are repeated to fill the next 2^len (zlib's way), instead of a strided write of every code's slots
+      if len < usize.from(FastBits) {
+        let w = 1usize << len;
+        table.copyWithin(0usize, w, w);
+        if packing { out.copyWithin(0usize, w, w); }
+      }
       len = len + 1usize;
     }
     true
