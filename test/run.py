@@ -880,7 +880,7 @@ class Scenario:
     link_options: tuple[str, ...] | None = None
     # 'run' only, Linux only (skipped elsewhere): "duplicate" passes when the
     # link fails with "multiple definition"; "gc" passes when a release link
-    # (--gc-sections) drops deadProbe and a debug link keeps it
+    # (--gc-sections) drops printFloat (a conestd function the program never calls) and a debug link keeps it
     linux_link: str | None = None
     # 'run' only: the include file each package 'link' builds must generate,
     # byte for byte, pinned beside the program, which compiles against it.
@@ -3675,12 +3675,12 @@ class Runner:
 
         if scenario.linux_link == "gc":
             listed = subprocess.run(["nm", str(exe)], capture_output=True, text=True, errors="replace").stdout
-            kept = "deadProbe" in listed
+            kept = re.search(r"\sprintFloat$", listed, re.M) is not None
             wanted = "--debug" in spec.options
             if kept != wanted:
                 result.status = FAIL
                 result.problems.append(
-                    "deadProbe, which nothing calls, "
+                    "printFloat, which the program never calls, "
                     + ("was removed by a debug link, which must keep it" if wanted
                        else "is still in the program after a release link (--gc-sections), which must drop it"))
 
