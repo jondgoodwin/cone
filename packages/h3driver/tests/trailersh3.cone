@@ -2,7 +2,8 @@
 // with an HttpHeaders ('HttpResponse.streamWithTrailers'), the QUIC connection sends them in the closing HEADERS frame after
 // the last byte, and the client's 'BodyStream.bodyWithTrailers' gives them as the end value. Read as a gRPC call's answer:
 // a body of two pieces and then 'grpc-status: 0'; the same through a gzip compressor and an inflater; a body with no trailer
-// field; a body that fails after one piece reads an Err and no end value. -D MUT_TRAILERS_DROPPED and -D MUT_CLIENT_CUT_WHOLE
+// field; a body that fails after one piece reads an Err and no end value (or, by timing, a head that failed: either is a failed
+// exchange, and nothing may be left pending). -D MUT_TRAILERS_DROPPED and -D MUT_CLIENT_CUT_WHOLE
 // make it fail.
 
 mod trailersh3;
@@ -219,6 +220,12 @@ fn show(what: &str, line: &String) {
   printStr("\n");
 }
 
+fn note(s: &str) {
+  let text = s as &Array[u8];
+  libc.fwrite(text as *u8, 1usize, text.len, libc.stderr());
+  libc.fflush(libc.stderr());
+}
+
 fn main() i32 {
   initAll();
   var ptx: Sender[u16];
@@ -237,7 +244,17 @@ fn main() i32 {
     show("call", &ask(&client, port, "/call", false));
     show("gzip", &ask(&client, port, "/gzip", true));
     show("bare", &ask(&client, port, "/bare", false));
-    show("broken", &ask(&client, port, "/broken", false));
+    // The handler fails the moment its first piece is made, so the server may reset the stream before QUIC has sent the
+    // head or that piece (a reset drops what is unsent): the client then reads a body that failed, or a head that
+    // failed, by timing (row 1424). Either is a failed exchange; what must never happen is a body that reads whole.
+    // Which came is printed on stderr (it is not the check)
+    let b = ask(&client, port, "/broken", false);
+    let inBody = b.view() == "HTTP/3: body '', an Err";
+    let inHead = b.view() == "the head failed";
+    printStr("broken: the exchange failed: ");
+    printStr(yes(inBody || inHead));
+    printStr("\n");
+    note(if inBody {"broken: the exchange failed in its body\n"} else if inHead {"broken: the exchange failed in its head\n"} else {"broken: NEITHER\n"});
     acceptor.stop();
   }
   actors.waitQuiet();
