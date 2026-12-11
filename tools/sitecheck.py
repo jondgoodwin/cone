@@ -9,6 +9,9 @@ Classes (a block is a program if it has `fn main`, else a fragment):
   compiles            a program that checks (a `mod` line is added when the block has none)
   fragment            no `fn main`, and its declarations check as they stand (a `mod` line added)
   wrapped             no `fn main`, checks once its statements sit in `fn main() { ... }`, imports hoisted
+  context             checks once the imports a page leaves out are added (LEVELS) and loose statements sit in fn main
+  marked              `<pre class="frag">`: the page says it is a fragment (needs another block, shows a refusal or
+                      core's own text); it is not checked and not counted as a failure
   fails               does not check; first error, line and a likely cause are given (also `context-fragment`: a fragment
                       whose names come from the page's text; `compiler hang`: conec --check ran over 30 s)
   not-code            program output, a shell command, a diagram: nothing of Cone's shape
@@ -29,7 +32,8 @@ PRE = re.compile(r'<pre(\s[^>]*)?>(.*?)</pre>', re.S)
 TAG = re.compile(r'<[^>]+>')
 KW = r'(fn|struct|enum|trait|impl|import|mod|let|mut|const|extern|union|alias|type|static|macro|return|if|match|while|for|loop|region|share|class|pub|use|own|with|ref|extend|#\w+)'
 CODE_LINE = re.compile(r'^\s*' + KW + r'\b.*([;{(,}]|=>)\s*$|^\s*//|^\s*\S.*;\s*$')
-MODLINE = re.compile(r'^\s*mod\s+(\w+)\s*;', re.M)
+# a file's `mod` line: mod x; / pub mod x; / mod @c("P_") x; / mod x use Y; / mod x is T; / mod x extends y;
+MODLINE = re.compile(r'^[ \t]*(?:pub[ \t]+)?mod[ \t]+(?:@\w+\([^)\n]*\)[ \t]*)?(?!trait\b|struct\b|enum\b)(\w+)\b[^;{\n]*;', re.M)
 FNMAIN = re.compile(r'\bfn\s+main\s*\(')
 
 
@@ -51,26 +55,66 @@ def is_code(attr, code):
 
 def classify(attr, code):
     """'not-code', 'program' or 'fragment'."""
+    if re.search(r'class="[^"]*\bfrag\b', attr):
+        return 'marked'     # the page marks it a fragment (needs other blocks, a shown refusal, core's own text...)
     if not is_code(attr, code):
         return 'not-code'
     return 'program' if FNMAIN.search(code) else 'fragment'
 
 
+# imports a page leaves out, by level: each level adds to the one before
+_A = ['import stdio use *;', 'import collections use *;', 'import actors;', 'import sync use *;']
+LEVELS = [[], ['import actors;'], _A,
+          _A + ['import iocore use *;', 'import iobuf use *;', 'import aio;', 'import time;', 'import http use *;',
+                'import arena use *;', 'import testing use *;']]
+DECL = re.compile(r'(pub\s+|actor\s+|async\s+)*(fn|struct|enum|trait|impl|actor|union|alias|type|const|extern|region|extend|macro|class|import|use|mod|#)\b')
+
+
+def split(code, let_top):
+    """(declarations, statements): a chunk starts at each unindented line."""
+    chunks = []
+    for l in code.split('\n'):
+        if l.strip() and not l[0].isspace() and not l.startswith(('}', ')', '//')):
+            chunks.append([l])
+        elif chunks:
+            chunks[-1].append(l)
+        else:
+            chunks.append([l])
+    top, body = [], []
+    for c in chunks:
+        if DECL.match(c[0]) or (let_top and re.match(r'(let|var)\b', c[0])):
+            top.append('\n'.join(c))
+        else:
+            body.append('\n'.join(c))
+    return top, body
+
+
 def variants(code, kind):
     """[(label, source, module)] to try, in order. The first that checks decides the class."""
     m = MODLINE.search(code)
-    if m:
-        base, mod = code, m.group(1)
-    else:
-        mod = 'sample'
-        base = 'mod sample;\n' + code
+    mod = m.group(1) if m else 'sample'
+    pre = [] if m else ['mod sample;']
+    vs = []
     if kind == 'program':
-        return [('compiles', base, mod)]
-    vs = [('fragment', base, mod)]
-    lines = code.split('\n')
-    imports = [l for l in lines if re.match(r'\s*(import|use)\b', l)]
-    rest = [l for l in lines if not re.match(r'\s*(import|use|mod\s+\w+\s*;)', l)]
-    vs.append(('wrapped', 'mod sample;\n' + '\n'.join(imports) + '\nfn main() {\n' + '\n'.join(rest) + '\n}\n', 'sample'))
+        vs.append(('compiles', '\n'.join(pre + [code]), mod))
+    else:
+        vs.append(('fragment', '\n'.join(pre + [code]), mod))
+        lines = code.split('\n')
+        imports = [l for l in lines if re.match(r'\s*(import|use)\b', l)]
+        rest = [l for l in lines if not re.match(r'\s*(import|use)\b', l) and not MODLINE.match(l)]
+        vs.append(('wrapped', 'mod sample;\n' + '\n'.join(imports) + '\nfn main() {\n' + '\n'.join(rest) + '\n}\n', 'sample'))
+    # the page's own context: the imports a page leaves out, and loose statements put in `fn main`
+    for lv in range(len(LEVELS)):
+        extra = [l for l in LEVELS[lv] if l not in code]
+        if kind == 'program':
+            if lv:
+                vs.append(('context', '\n'.join(pre + extra + [code]), mod))
+            continue
+        vs.append(('context', '\n'.join(pre + extra + [code]), mod))
+        for let_top in (False, True):
+            top, body = split(code, let_top)
+            top = [t for t in top if not MODLINE.match(t)]
+            vs.append(('context', '\n'.join(['mod sample;'] + extra + top + ['fn main() {'] + body + ['}']), 'sample'))
     return vs
 
 
@@ -101,8 +145,8 @@ def first_error(out, offset):
 def judge(conec, attr, code, context, env):
     """-> (class, detail)"""
     kind = classify(attr, code)
-    if kind == 'not-code':
-        return 'not-code', ''
+    if kind in ('not-code', 'marked'):
+        return kind, ''
     firsts = None
     for label, src, mod in variants(code, kind):
         rc, out = run_check(conec, src, mod, env)
@@ -183,14 +227,19 @@ def main():
     for j, r in zip(jobs, results):
         pages.setdefault(j[0], {}).setdefault(r[0], 0)
         pages[j[0]][r[0]] += 1
+    real = sum(1 for r in results if r[0] == 'fails' and r[1].endswith('cause: stale-or-bug'))
     L = ['# sitecheck report', '',
-         'Blocks: %d. Programs: %d. Fragments: %d. Not code: %d. Failures: %d.' % (
-             len(jobs), progs, frags, counts.get('not-code', 0), counts.get('fails', 0)), '',
+         'Blocks: %d. Programs: %d. Fragments: %d. Not code: %d. Marked fragments: %d. Failures: %d '
+         '(stale or bug: %d; the rest are not-built, elided, hang or names from the page text: %d).' % (
+             len(jobs), progs, frags, counts.get('not-code', 0), counts.get('marked', 0), counts.get('fails', 0),
+             real, counts.get('fails', 0) - real), '',
          'Results: ' + ', '.join('%s %d' % kv for kv in sorted(counts.items())), '',
-         '## Per page', '', '| page | blocks | compiles | fragment | wrapped | fails | not-code |', '|---|---|---|---|---|---|---|']
+         '## Per page', '', '| page | blocks | compiles | fragment | wrapped | context | marked | fails | not-code |',
+         '|---|---|---|---|---|---|---|---|---|']
     for p, c in pages.items():
-        L.append('| %s | %d | %d | %d | %d | %d | %d |' % (p, sum(c.values()), c.get('compiles', 0), c.get('fragment', 0),
-                                                       c.get('wrapped', 0), c.get('fails', 0), c.get('not-code', 0)))
+        L.append('| %s | %d | %d | %d | %d | %d | %d | %d | %d |' % (
+            p, sum(c.values()), c.get('compiles', 0), c.get('fragment', 0), c.get('wrapped', 0), c.get('context', 0),
+            c.get('marked', 0), c.get('fails', 0), c.get('not-code', 0)))
     L += ['', '## Failures', '', '| page:line | first error and likely cause |', '|---|---|']
     for j, r in zip(jobs, results):
         if r[0] == 'fails':
