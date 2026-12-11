@@ -1,0 +1,51 @@
+// diagramlayoutgpu's 3-D tube mesh, against an independent measure: normals are unit; the vertices
+// of the tube part lie at the radius from the path; the arrow's tip is the path's end.
+
+mod tubetest;
+
+import testing use *;
+import collections use *;
+import geomath use *;
+import mesh use Mesh;
+import diagramlayout use *;
+import diagramlayoutgpu use *;
+
+fn tube() {
+  var path = List[Vec3]();
+  var i = 0u32;
+  while i <= 10u32 { path.push(Vec3(f32.from(i) * 0.2, 0., 0.)); i = i + 1u32; }
+  let m = tubeMesh(&path, 0.05, 0.3, 0.12, 8u32);
+  var worstNormal = 0.0f;
+  var v = 0usize;
+  while v < m.normals.len() {
+    let l = m.normals[v].length();
+    if (l - 1.).abs() > worstNormal { worstNormal = (l - 1.).abs(); }
+    v = v + 1usize;
+  }
+  expectFloat(f64.from(worstNormal), 0.0, 0.001, "normals are unit length");
+  // the tube part: vertices whose x is below the cone's base (2.0 - 0.3 = 1.7) lie 0.05 from the x axis
+  var worstR = 0.0f;
+  v = 0usize;
+  while v < m.positions.len() {
+    let p = *m.positions[v];
+    if p.x < 1.69 {
+      let r = (p.y * p.y + p.z * p.z).sqrt();
+      if (r - 0.05).abs() > worstR { worstR = (r - 0.05).abs(); }
+    }
+    v = v + 1usize;
+  }
+  expectFloat(f64.from(worstR), 0.0, 0.0005, "the tube's vertices lie at its radius from the path");
+  // the tip is at the path's end
+  var tipX = 0.0f;
+  v = 0usize;
+  while v < m.positions.len() { if (*m.positions[v]).x > tipX { tipX = (*m.positions[v]).x; } v = v + 1usize; }
+  expectFloat(f64.from(tipX), 2.0, 0.001, "the arrow's tip is the path's end");
+  // triangles: rings 0..k (k + 1 of them, the last at the cone's base) -> 2 * 8 * k, the cone 8, the base disc 8
+  expect(m.indices.len() % 3usize == 0usize, "whole triangles");
+  expect(m.indices.len() / 3usize >= 2usize * 8usize * 5usize + 16usize, "a mesh of rings, a cone and a base");
+}
+
+fn main() i32 {
+  tube();
+  done()
+}

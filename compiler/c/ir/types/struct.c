@@ -1708,6 +1708,7 @@ static StructNode *structEnumCopyVariant(StructNode *node, StructNode *base, Str
         for (nodesFor(node->genericinfo->parms, cnt, nodesp)) {
             GenVarDclNode *parm = newGVarDclNode(((GenVarDclNode*)*nodesp)->namesym);
             inodeLexCopy((INode*)parm, *nodesp);
+            parm->valtype = ((GenVarDclNode*)*nodesp)->valtype;
             nodesAdd(&copy->genericinfo->parms, (INode*)parm);
             NameUseNode *parmuse = newNameUseFromLex(parm->namesym, (INode*)variant);
             parmuse->dclnode = (INode*)parm;
@@ -2876,7 +2877,18 @@ void structNameRes(NameResState *pstate, StructNode *node) {
         genericParmsNameRes(pstate, node->genericinfo->parms);
         // The type's requirements on its arguments
         genericConstraintsNameRes(pstate, node->genericinfo->parms, &node->genericinfo->where);
-        genericRefuseValueParms(node->genericinfo->parms, node->namesym);
+        // A variant's parameters stand for its enum's: a number one is a number here too
+        if (enclosing && enclosing->genericinfo) {
+            INode **parmp, **encp;
+            uint32_t parmcnt, enccnt;
+            for (nodesFor(node->genericinfo->parms, parmcnt, parmp)) {
+                GenVarDclNode *parm = (GenVarDclNode*)*parmp;
+                for (nodesFor(enclosing->genericinfo->parms, enccnt, encp)) {
+                    if (((GenVarDclNode*)*encp)->namesym == parm->namesym)
+                        parm->valtype = ((GenVarDclNode*)*encp)->valtype;
+                }
+            }
+        }
     }
 
     // 'Self' first: a field's type may name it, and a type resolved by demand
@@ -4571,25 +4583,34 @@ static void structCheckCopy(StructNode *node) {
 // Does this field have a hash that agrees with its '=='? If not, say so at the field and
 // return 0. 'name' is the type the hash is for, 'fname' what the message calls the field
 static int structHashFieldOk(FieldDclNode *field, StructNode *hashtrait, const char *name, const char *fname) {
-    INode *fldtype = itypeGetTypeDcl(field->vtype);
+    // A fixed array is hashed element by element (core's 'mem.arrayHash'), so it is
+    // asked of what it holds, through any depth of arrays
+    INode *vtype = field->vtype;
+    INode *fldtype = itypeGetTypeDcl(vtype);
+    const char *arrayof = "";
+    while (fldtype->tag == ArrayTag) {
+        vtype = arrayElemType(fldtype);
+        fldtype = itypeGetTypeDcl(vtype);
+        arrayof = "an array of ";
+    }
     if (fldtype->tag == FloatNbrTag) {
         errorMsgNode((INode*)field, ErrorHashFloat,
-            "%s declares Hash and writes no `hash`, and its field %s is %s: a float has no hash that agrees with `==`, since NaN is not equal to itself and -0 is equal to 0. Hash an integer made from it (its bits, or its value rounded) in a `hash` of your own, or leave the float out of the key.",
-            name, fname, itypeName(fldtype));
+            "%s declares Hash and writes no `hash`, and its field %s is %s%s: a float has no hash that agrees with `==`, since NaN is not equal to itself and -0 is equal to 0. Hash an integer made from it (its bits, or its value rounded) in a `hash` of your own, or leave the float out of the key.",
+            name, fname, arrayof, itypeName(fldtype));
         return 0;
     }
     if (fldtype->tag == IntNbrTag || fldtype->tag == UintNbrTag)
         return 1;
     if (fldtype->tag == StructTag && (!(fldtype->flags & TraitType) || (fldtype->flags & EnumType))
-        && genericTypeIs(field->vtype, hashtrait))
+        && genericTypeIs(vtype, hashtrait))
         return 1;
     // An owner of text, Uni[str] or Rc[str], is Hash by the compiler's grant (its
     // hash is str's, which feeds the bytes)
-    if (fldtype->tag == RefTag && genericTypeIs(field->vtype, hashtrait))
+    if (fldtype->tag == RefTag && genericTypeIs(vtype, hashtrait))
         return 1;
     errorMsgNode((INode*)field, ErrorHashField,
-        "%s declares Hash and writes no `hash`, and its field %s is %s, which is not Hash. Declare it Hash, or write a `hash` of your own that feeds what identifies %s.",
-        name, fname, fldtype->tag == PtrTag ? "a pointer" : itypeName(fldtype), name);
+        "%s declares Hash and writes no `hash`, and its field %s is %s%s, which is not Hash. Declare it Hash, or write a `hash` of your own that feeds what identifies %s.",
+        name, fname, arrayof, fldtype->tag == PtrTag ? "a pointer" : itypeName(fldtype), name);
     return 0;
 }
 
@@ -4659,7 +4680,22 @@ static void structHashCheck(StructNode *node) {
 // to compare it with? A number (a float's is IEEE's), a raw pointer, a type that
 // meets core's Eq or declares a '==' (an instance's is there only where its
 // parameters allow it), and a reference or slice to such a type, which '=='
-// reads through. Not an array, a tuple, a function or a virtual reference.
+// reads through. A fixed array, and a tuple of two to four elements, have one
+// where each element does. Not a function or a virtual reference, nor an array
+// or slice of tuples, whose elements '==' does not compare (fnCallSliceElemNoEq).
+static int structEqElemIsTuple(INode *type) {
+    INode *dcl = itypeGetTypeDcl(type);
+    for (int depth = 0; depth < 8; ++depth) {
+        if (dcl->tag == ArrayTag)
+            dcl = itypeGetTypeDcl(arrayElemType(dcl));
+        else if (dcl->tag == RefTag || dcl->tag == ArrayRefTag)
+            dcl = itypeGetTypeDcl(((RefNode*)dcl)->vtexp);
+        else
+            break;
+    }
+    return dcl->tag == TTupleTag;
+}
+
 static int structEqFieldHasEq(INode *type, StructNode *eqtrait, int depth) {
     INode *dcl = itypeGetTypeDcl(type);
     switch (dcl->tag) {
@@ -4669,8 +4705,25 @@ static int structEqFieldHasEq(INode *type, StructNode *eqtrait, int depth) {
     case PtrTag:
         return 1;
     case RefTag:
-    case ArrayRefTag:
         return depth < 4 && structEqFieldHasEq(((RefNode*)dcl)->vtexp, eqtrait, depth + 1);
+    case ArrayRefTag:
+        return depth < 4 && !structEqElemIsTuple(((RefNode*)dcl)->vtexp)
+            && structEqFieldHasEq(((RefNode*)dcl)->vtexp, eqtrait, depth + 1);
+    case ArrayTag:
+        // (several sizes are nested arrays)
+        return !structEqElemIsTuple(arrayElemType(dcl))
+            && structEqFieldHasEq(arrayElemType(dcl), eqtrait, depth);
+    case TTupleTag: {
+        TupleNode *tuple = (TupleNode*)dcl;
+        if (tuple->elems->used < 2 || tuple->elems->used > 4)
+            return 0;
+        INode **elemp;
+        uint32_t cnt;
+        for (nodesFor(tuple->elems, cnt, elemp))
+            if (!structEqFieldHasEq(*elemp, eqtrait, depth))
+                return 0;
+        return 1;
+    }
     case StructTag:
         if (genericTypeIs(dcl, eqtrait))
             return 1;

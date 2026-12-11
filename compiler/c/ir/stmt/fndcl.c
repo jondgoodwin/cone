@@ -322,6 +322,7 @@ void fnDclNameRes(NameResState *nstate, FnDclNode *fndclnode) {
     else {
         sliceEqDclNameRes(fndclnode);
         tupleEqDclNameRes(fndclnode);
+        arrayHashDclNameRes(fndclnode);
         heapRegionDclNameRes(fndclnode);
     }
 
@@ -661,6 +662,9 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
         fnBodyNoteCheckable(fnnode, errors != errorsOnEntry);
         return;
     }
+    // Nor is an imported actor's method, which its package checked, until an analysis reads it
+    if (fnBodyDeferImported(fnnode, errors != errorsOnEntry))
+        return;
     fnDclBodyCheck(pstate, fnnode, errorsOnEntry);
 }
 

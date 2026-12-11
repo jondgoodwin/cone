@@ -30,6 +30,9 @@ struct LiveGuard is Move {
 // How many ConnActors exist now (made, and not yet freed)
 pub fn liveConnActors() u64 {liveConns.load()}
 
+// How many request deadlines (requestWithin) have been armed in this process: 0 while no route has one
+pub fn deadlinesArmed() u64 {armedDeadlines.load()}
+
 // How many ServerActors exist now
 pub fn liveServerActors() u64 {liveServers.load()}
 
@@ -99,6 +102,7 @@ pub actor ServerActor {
   refs: u64;                      // Server handles (the last one's going closes the server)
   dl: actors.Timer;               // the shutdown deadline
   refusedBufs: u64;               // responses given up because the buffer pool refused them (Server.refusedBuffers)
+  lateAnswerCount: u64;           // handler answers that found their request gone (Server.lateAnswers)
   guard: LiveGuard;
 
   fn init(self: &new, args: Arc[imm, ListenArgs]) {
@@ -107,7 +111,7 @@ pub actor ServerActor {
       shutdownGroup: CancelGroup.make(), connGroup: CancelGroup.make(), live: 0u64, nextConn: 1u64, conns: Dict[u64, ConnActor](), h3: None[H3Endpoint], h3Done: true, altSvc: String(),
       waiting: Deque[Waiting](), takers: Deque[Taker](),
       closing: false, closedDone: false, closedWaiters: List[actors.ReplyOf[bool]](), accepting: false,
-      refs: 1u64, dl: actors.Timer.make(), refusedBufs: 0u64, guard: LiveGuard(false));
+      refs: 1u64, dl: actors.Timer.make(), refusedBufs: 0u64, lateAnswerCount: 0u64, guard: LiveGuard(false));
   }
 
   // Listen, and answer the caller with the Server (or why not). With HTTP/3 offered the UDP endpoint is bound on the TCP
@@ -459,6 +463,8 @@ pub actor ServerActor {
 
   // A connection gave up a response because the buffer pool refused its buffer
   pub async fn bufferRefused(self) {refusedBufs = refusedBufs + 1u64;}
+  pub async fn answerLate(self) {lateAnswerCount = lateAnswerCount + 1u64;}
+  pub async fn askLate(self, rp: actors.ReplyOf[u64]) {rp.answer(lateAnswerCount);}
 
   pub async fn askRefused(self, rp: actors.ReplyOf[u64]) {rp.answer(refusedBufs);}
 
@@ -533,7 +539,7 @@ pub actor ConnActor is ExchangeHost {
       if ended {break;}
       let now = Instant.now();
       sc.handleTimeout(now);
-      // requests past their time limit: answered 408 or cut off
+      // requests past their time limit: answered 503 or cut off
       hx.expire(&mut sc, selfactor, now);
       if hx.cut && writing {sock.cancelWrite();}
       // a write the peer has not taken within bodyTimeout: the peer does not read, so the connection is let go
@@ -600,7 +606,7 @@ pub actor ConnActor is ExchangeHost {
       }
       else {
         var c = Chain.make(noBound);
-        n = sc.takeWire(&mut c);
+        n = sc.takeWire(&uni c);
         if n == 0usize {
           writing = false;
           self.turn();
@@ -621,7 +627,7 @@ pub actor ConnActor is ExchangeHost {
       sc.wireSent(n);
     }
     // the confirmed write freed blocks (row 1184): a walk holding a refused piece is offered it again
-    hx.drainHeld(&mut sc);
+    hx.drainHeld(&uni sc);
     self.turn();
   }
 
@@ -685,7 +691,7 @@ pub actor ConnActor is ExchangeHost {
         writeBy = now + args.cfg.conn.protocol.bodyTimeout;
         selfactor.writeOnce();
         // what 'fill' took left room under the watermark: a walk waiting for it goes on while this is written
-        hx.drainHeld(&mut sc);
+        hx.drainHeld(&uni sc);
       }
     }
     if !writing {hx.settled();}
@@ -763,7 +769,7 @@ pub actor ConnActor is ExchangeHost {
                   // (what 'withGroup' runs moves nothing out of what it captures, so the reply passes through a Mutex)
                   let box = Arc[Mutex, Option[actors.ReplyOf[bool]]](Some[actors.ReplyOf[bool]](rp));
                   actors.withGroup(&grp, fn() [me, box] {
-                    let slot = &mut *box;
+                    let slot = &uni *box;
                     me.xTurned(slot.take().unwrap());
                   });
                 });

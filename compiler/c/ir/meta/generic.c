@@ -253,6 +253,17 @@ static int genericCaptureValue(FnCallNode *gencall, Nodes *genparms, GenVarDclNo
             }
         }
         else if (((ULitNode*)*genargp)->uintlit != value) {
+            // A number the expected type gives, against one an argument gave:
+            // the call cannot make both, so it is refused naming both. (Not
+            // passed over silently: the earlier number would stand, and the
+            // value made would be refused later, far from the cause.)
+            if (genericExpectMode) {
+                errorMsgNode((INode*)gencall, ErrorGenValueClash,
+                    "The value parameter %s is %" PRIu64 " by the arguments and %" PRIu64 " by the expected type: they must agree on it.",
+                    &parm->namesym->namestr, ((ULitNode*)*genargp)->uintlit, value);
+                genericReported = 1;
+                return 0;
+            }
             errorMsgNode((INode*)gencall, ErrorGenValueClash,
                 "The value parameter %s is %" PRIu64 " by an earlier argument and %" PRIu64 " by another: the arguments must agree on it.",
                 &parm->namesym->namestr, ((ULitNode*)*genargp)->uintlit, value);
@@ -515,7 +526,17 @@ static int genericInferType(FnCallNode *inferredgencall, Nodes *genparms, INode 
             INode **parmargp;
             uint32_t parmcnt;
             for (nodesFor(parmcall->args, parmcnt, parmargp)) {
-                if (genericInferType(inferredgencall, genparms, *parmargp, *instargp++) == 0 && !genericExpectMode)
+                INode *instarg = *instargp++;
+                // A number: a value parameter named here, 'Ring[T, N]', takes
+                // the instance's number
+                if (instarg->tag == ULitTag) {
+                    GenVarDclNode *valparm = genericValueParmOf(*parmargp);
+                    if (valparm && genericCaptureValue(inferredgencall, genparms, valparm, ((ULitNode*)instarg)->uintlit) == 0
+                        && !genericExpectMode)
+                        return 0;
+                    continue;
+                }
+                if (genericInferType(inferredgencall, genparms, *parmargp, instarg) == 0 && !genericExpectMode)
                     return 0;
             }
             return 1;
@@ -1892,10 +1913,9 @@ void genericConstraintsNameRes(NameResState *pstate, Nodes *parms, Nodes **where
     }
 }
 
-// A generic type takes type parameters only. A value parameter on one is
-// refused: its instances, its literals, and the type-or-value reading of
-// 'Name[3]' are not built for a number.
-void genericRefuseValueParms(Nodes *parms, Name *typename) {
+// A generic type alias takes type parameters only: a value parameter on one is
+// refused (a generic type declaration takes one).
+void genericRefuseValueParms(Nodes *parms, Name *aliasname) {
     INode **nodesp;
     uint32_t cnt;
     if (parms == NULL)
@@ -1904,8 +1924,8 @@ void genericRefuseValueParms(Nodes *parms, Name *typename) {
         GenVarDclNode *parm = (GenVarDclNode*)*nodesp;
         if (parm->valtype)
             errorMsgNode(parm->annot ? nodesGet(parm->annot, 0) : *nodesp, ErrorGenValueParm,
-                "%s is a value parameter, and a generic type does not take one yet: only a generic function or method does. (%s takes type parameters.)",
-                &parm->namesym->namestr, &typename->namestr);
+                "%s is a value parameter, and a generic type alias does not take one yet: a generic type, function or method does. (%s takes type parameters.)",
+                &parm->namesym->namestr, &aliasname->namestr);
     }
 }
 
@@ -2809,12 +2829,25 @@ static WhereValue genericMemberWhereNow(INode *generic, Nodes *where, Nodes *par
 
 // Append a type's name, with an instance's type arguments, to 'buf'
 static void genericTypeNameCat(char *buf, size_t size, INode *type, int depth) {
-    INode *dcl = itypeGetTypeDcl(type);
     size_t used = strlen(buf);
+    // A number parameter's argument
+    if (type->tag == ULitTag) {
+        snprintf(buf + used, size - used, "%" PRIu64, ((ULitNode*)type)->uintlit);
+        return;
+    }
+    INode *dcl = itypeGetTypeDcl(type);
     // A raw pointer by what it points at, as it is written: '*Node'
     if (dcl->tag == PtrTag && depth < 4 && isTypeNode(((StarNode*)dcl)->vtexp)) {
         snprintf(buf + used, size - used, "*");
         genericTypeNameCat(buf, size, ((StarNode*)dcl)->vtexp, depth + 1);
+        return;
+    }
+    // A borrow of a sized instance, '&mut Ring[f32, 16]', says the numbers too
+    if (dcl->tag == RefTag && depth < 4 && ((RefNode*)dcl)->region == borrowRef && genericHasNumberArg(dcl)) {
+        INode *perm = ((RefNode*)dcl)->perm;
+        Name *permname = perm && isTypeNode(perm) ? inodeGetName(itypeGetTypeDcl(perm)) : NULL;
+        snprintf(buf + used, size - used, "&%s ", permname ? &permname->namestr : "?");
+        genericTypeNameCat(buf, size, ((RefNode*)dcl)->vtexp, depth + 1);
         return;
     }
     // A reference or an array as it is written: '&mut Point', 'Rc[imm, Pt]',
@@ -2842,6 +2875,24 @@ static void genericTypeNameCat(char *buf, size_t size, INode *type, int depth) {
     }
     used = strlen(buf);
     snprintf(buf + used, size - used, "]");
+}
+
+// Is a type, or what it points at, an instance made with a number,
+// 'Ring[f32, 16]'? Its name alone does not tell it from its other sizes
+int genericHasNumberArg(INode *type) {
+    INode *dcl = itypeGetTypeDcl(type);
+    while (dcl->tag == RefTag || dcl->tag == PtrTag)
+        dcl = itypeGetTypeDcl(dcl->tag == RefTag ? ((RefNode*)dcl)->vtexp : ((StarNode*)dcl)->vtexp);
+    Nodes *args = dcl->tag == StructTag ? itypeInstanceTypeArgs(dcl) : NULL;
+    if (args == NULL)
+        return 0;
+    INode **argsp;
+    uint32_t cnt;
+    for (nodesFor(args, cnt, argsp)) {
+        if ((*argsp)->tag == ULitTag)
+            return 1;
+    }
+    return 0;
 }
 
 // A type named with its arguments, 'Wrap[Option[i64]]', in a fresh buffer
@@ -4470,6 +4521,11 @@ INode *genericMemoize(TypeCheckState *pstate, FnCallNode *srcgencall, INode *nod
             else
                 badargs = 1;
         }
+        else if ((*nodesp)->tag == ULitTag) {
+            errorMsgNode((INode*)*nodesp, ErrorNotType,
+                "Expected a type for a generic parameter: %s takes a type, not a number.", &parm->namesym->namestr);
+            badargs = 1;
+        }
         else if (!isTypeNode(*nodesp)) {
             errorMsgNode((INode*)*nodesp, ErrorNotType, "Expected a type for a generic parameter");
             badargs = 1;
@@ -4824,12 +4880,24 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
                 usesTypeArgs = 1;
         }
     }
-    // A function taking a value parameter, called with brackets, 'dot[3]': there
-    // is nothing else an index of a function can mean, so what is in them are
-    // its generic arguments (genericMemoize refuses one that is no number)
-    if (nodetoclone->tag == FnDclTag && (srcgencall->flags & FlagIndex) && srcgencall->args != NULL
+    // A function or type taking a value parameter, named with brackets,
+    // 'dot[3]' or 'Matrix[2, 3]': there is nothing else an index of one can mean,
+    // so what is in them are its generic arguments (genericMemoize refuses one
+    // that is no number)
+    if ((nodetoclone->tag == FnDclTag || nodetoclone->tag == StructTag)
+        && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen) && srcgencall->args != NULL
         && genericHasValueParm(genericinfo))
         usesTypeArgs = 1;
+    // A number in a trait's brackets, 'is Lanes[3]', where it takes only types:
+    // a trait is never constructed, so it is a type argument all the same, and
+    // genericMemoize refuses it
+    if (nodetoclone->tag == StructTag && (nodetoclone->flags & TraitType) && !(nodetoclone->flags & EnumType)
+        && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen) && srcgencall->args != NULL) {
+        for (nodesFor(srcgencall->args, cnt, argsp)) {
+            if ((*argsp)->tag == ULitTag)
+                usesTypeArgs = 1;
+        }
+    }
 
     // Since the arguments are types, no inference is needed
     // Replace gennnone with instantiated generic, substituting parameters
