@@ -1,1 +1,1 @@
-int cone_dup_probe2(void) { return 2; }
+int cone_dup_probe(void) { return 2; }
