@@ -767,15 +767,13 @@ pub struct Inflater {
       l.push(if i < 144usize {8u8} else if i < 256usize {9u8} else if i < 280usize {7u8} else {8u8});
       i = i + 1usize;
     }
-    lit.build(l.view(), 288usize);
-    lit.packLit();
+    lit.build(l.view(), 288usize, KindLit);
     var d = List[u8].withCapacity(30usize);
     i = 0usize;
     // 32 five-bit codes; 30 and 31 are in the code but never valid (checked
     // in 'codes')
     while i < 32usize { d.push(5u8); i = i + 1usize; }
-    dist.build(d.view(), 32usize);
-    dist.packDist();
+    dist.build(d.view(), 32usize, KindDist);
     litIsFixed = true;
   }
 
@@ -799,7 +797,7 @@ pub struct Inflater {
       i = i + 1usize;
     }
     var cl = Huffman();
-    if !cl.build(lengths.view(), 19usize) {
+    if !cl.build(lengths.view(), 19usize, KindNone) {
       self.fail(ErrorKind.BadBlock, "bad code-length code");
       return;
     }
@@ -849,19 +847,17 @@ pub struct Inflater {
       return;
     }
     litIsFixed = false;
-    if !lit.build(lengths.view(), nlen) {
+    if !lit.build(lengths.view(), nlen, KindLit) {
       self.fail(ErrorKind.BadBlock, "bad literal/length code");
       return;
     }
-    lit.packLit();
     // The distance lengths start at nlen
     var dl = List[u8].withCapacity(ndist);
     dl.appendSlice(&lengths.view()[nlen ..< nlen + ndist]);
-    if !dist.build(dl.view(), ndist) {
+    if !dist.build(dl.view(), ndist, KindDist) {
       self.fail(ErrorKind.BadBlock, "bad distance code");
       return;
     }
-    dist.packDist();
   }
 
   // Copies up to 'n' bytes of a match: 'dist' bytes back, 'len' long (the
@@ -950,7 +946,7 @@ pub struct Inflater {
       bits = bits | (loadU64(sp + pos) << u64.from(nbits));
       pos = pos + usize.from((63u32 ^ nbits) >> 3u32);
       nbits = nbits | 56u32;
-      // Packed entries (see Huffman.packLit): 0 stops the loop, bit 8 a literal, bit 9 a length
+      // Packed entries (see Huffman.packed): 0 stops the loop, bit 8 a literal, bit 9 a length
       var e = mem.readRaw[u32](lp + usize.from(bits & fmask));
       if (e & 256u32) != 0u32 {
         // Up to three literals from this refill (3 x 15 bits <= 48 <= nbits)
