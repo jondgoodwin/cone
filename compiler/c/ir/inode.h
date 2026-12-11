@@ -511,6 +511,11 @@ enum NodeTags {
 // The member of a splice 'val.#f' of a '#each #f in #fields(T)' (fieldEachSplice): the field the loop described, which
 // '@reflect' on the type opens to this reflecting code. Plain 'val.name' never carries it. 0x0040 is free on a name use.
 #define FlagSplice    0x0040        // NameUse: the member of a '#f' splice
+// The name at the head of a generic's type argument as the instance copied it into the generic's body ('T' given
+// as 'Two' becomes a copy of 'Two', still standing where the instance was written). A construction of it
+// ('T(x)') keeps its own place in the generic, not the copy's (fnCallMarkConstruction). Set by cloneNode only.
+// 0x0100 is free on a name use.
+#define FlagInstArg   0x0100        // NameUse: head of a type argument copied into a generic's body
 // The member of a field read the compiler built to walk one of core's cursors as a counted loop (each, parallel each),
 // which reaches the private 'items', 'pos' and 'size' of the '&uni' cursors. No source carries it. 0x0020 is free on
 // a name use.

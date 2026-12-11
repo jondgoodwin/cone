@@ -492,12 +492,21 @@ pub struct World {
   // the joint was made in; set it with setDriveTarget.
   pub fn setJointDrive(self: &mut, j: JointId, stiffness: f32, damping: f32, maxTorque: f32) {
     if !self.jointLive(j) { return; }
+    // A drive set again to what it already is changes nothing, so it must not wake a sleeping island: a ragdoll
+    // that sets its drives every step would otherwise be woken the step after it fell asleep, for ever.
+    let jj = *self.jr(j);
+    // (the damping a caller works out from the inertia its joint carries differs in the last digits from step to step
+    // of a body at rest; only a change of a part in a thousand is a new drive)
+    let changed = !jj.driveOn || driveDiffers(jj.driveHertz, stiffness) || driveDiffers(jj.driveDamping, damping)
+      || driveDiffers(jj.driveMax, maxTorque);
     (self.jr(j)).driveOn = true;
     (self.jr(j)).driveHertz = stiffness;
     (self.jr(j)).driveDamping = damping;
     (self.jr(j)).driveMax = maxTorque;
-    self.wakeAt((self.jr(j)).a);
-    self.wakeAt((self.jr(j)).b);
+    if changed {
+      self.wakeAt(jj.a);
+      self.wakeAt(jj.b);
+    }
   }
   pub fn clearJointDrive(self: &mut, j: JointId) {
     if !self.jointLive(j) { return; }
@@ -509,7 +518,15 @@ pub struct World {
   pub fn setDriveTarget(self: &mut, j: JointId, bodyRelative: Quat) {
     if !self.jointLive(j) { return; }
     let jj = *self.jr(j);
-    (self.jr(j)).driveTarget = (jj.fa.conjugate() * bodyRelative * jj.fb).normalize();
+    let t = (jj.fa.conjugate() * bodyRelative * jj.fb).normalize();
+    let o = jj.driveTarget;
+    let changed = o.x != t.x || o.y != t.y || o.z != t.z || o.w != t.w;
+    (self.jr(j)).driveTarget = t;
+    // a new target moves a driven pair: wake a sleeping island, but not for the same target set again
+    if changed && jj.driveOn {
+      self.wakeAt(jj.a);
+      self.wakeAt(jj.b);
+    }
   }
   pub fn removeJoint(self: &mut, j: JointId) {
     if !self.jointLive(j) { return; }
@@ -1310,6 +1327,11 @@ pub struct World {
       i = i + 1usize;
     }
   }
+}
+
+// Whether a drive setting differs from the one held by more than a part in a thousand
+fn driveDiffers(held: f32, now: f32) bool {
+  (held - now).abs() > 0.001 * held.abs().max(now.abs())
 }
 
 fn findSet(parent: &mut List[u32], x: u32) u32 {

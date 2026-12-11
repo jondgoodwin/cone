@@ -63,6 +63,7 @@ struct ConnectionSlot {
   session: u64;
   ip: String;              // the address its peer counts under (ipGroup)
   replacedAt: i64;         // when this connection replaced one of the same socket address; -1 it did not
+  accept: List[u8];        // the Accept sent when the application's bytes are in it (resent when the client asks again); empty otherwise
 }
 
 // The connections an endpoint holds, in the order admitted (removal moves the last into the gap)
@@ -210,9 +211,16 @@ pub actor Endpoint {
   dialing: bool;
   remote: SocketAddr;
 
-  fn init(self: &new, server: bool, cfg: NetConfig, hub: EventHub, remote: SocketAddr, seed: u64) {
+  // the application's, when it seals the packets (listenGuarded, connectGuarded)
+  app: Option[ServerApp];
+  capp: Option[ClientApp];
+
+  fn init(self: &new, server: bool, cfg: NetConfig, hub: EventHub, remote: SocketAddr, seed: u64,
+      app: Option[ServerApp], capp: Option[ClientApp], hello: List[u8]) {
     var rng = Rng.make(seed);
     let salt = rng.next();
+    var hs = ClientHandshake.make(cfg, salt, Instant.now());
+    if hello.len() > 0usize { hs.setHello(hello.view()); }
     let g = CancelGroup.make();
     let now = Instant.now().nanos();
     *self = Self(server: server, cfg: cfg, hub: hub, sock: UdpSocket.none(),
@@ -220,8 +228,8 @@ pub actor Endpoint {
       gate: ChallengeGate.fromOs(), slots: ConnSlots.withCapacity(if !server {1usize} else if cfg.maxClients < slotsReserved {cfg.maxClients} else {slotsReserved}), byAddr: SlotsByAddr(), byIp: AddrStates(), nextId: 1u32,
       tokens: burstSeconds * 1000i64 * i64.from(cfg.admitRate), refilled: now,
       stopped: false, refused: EndpointStats(0u64, 0u64, 0u64, 0u64),
-      dialer: ClientHandshake.make(cfg, salt, Instant.now()), dialing: !server,
-      remote: remote);
+      dialer: hs, dialing: !server,
+      remote: remote, app: app, capp: capp);
   }
 
   // How many connections are open now
@@ -514,8 +522,13 @@ pub actor Endpoint {
     var replaced = false;
     if k != notFound {
       if slots[k].session == session {
-        // The Accept was lost; say it again
-        self.transmit(from, accept);
+        // The Accept was lost; say it again (the same one, when it holds the
+        // application's reply: its key agreement is not run twice)
+        if slots[k].accept.len() > 0usize {
+          self.transmit(from, copyPacket(slots[k].accept.view()));
+        } else {
+          self.transmit(from, accept);
+        }
         return;
       }
       // The same address, a new session: the old connection is dead, if the
@@ -547,18 +560,43 @@ pub actor Endpoint {
         return;
       }
     }
+    // The cookie is proved and the limits passed: only now does the application
+    // do any work for this client (its key agreement), and it answers in this turn
+    var guard = None[Guard];
+    var acceptBytes = List[u8]();
+    var wire = accept;
+    match &mut app {
+      case let &mut Some[ServerApp](a) {
+        let hello = ChallengeGate.helloOf(response);
+        let Some(h) = hello else {return;};
+        let text = from.text();
+        match a.accept(text.view(), h.view()) {
+          case let Some(r) {
+            let reply, g = r;
+            wire = ChallengeGate.acceptWith(session, reply.view());
+            acceptBytes.appendSlice(wire.view());
+            guard = Some[Guard](g);
+          }
+          else {
+            self.transmit(from, ChallengeGate.denied(ChallengeGate.saltOf(response)));
+            return;
+          }
+        }
+      }
+      else {}
+    }
     let id = nextId;
     nextId = nextId + 1u32;
     let conn = Connection(connUdp, id, hub, false, cfg, session, from,
-      Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64);
-    self.addSlot(from, id, conn, session, ip.view(), if replaced {now} else {-1i64});
-    self.transmit(from, accept);
+      Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64, guard);
+    self.addSlot(from, id, conn, session, ip.view(), if replaced {now} else {-1i64}, acceptBytes);
+    self.transmit(from, wire);
   }
 
   // Put a connection in the table, and count it against its IP address
-  fn addSlot(self, addr: SocketAddr, id: u32, conn: Connection, session: u64, ip: &str, replacedAt: i64) {
+  fn addSlot(self, addr: SocketAddr, id: u32, conn: Connection, session: u64, ip: &str, replacedAt: i64, accept: List[u8]) {
     byAddr.insert(addr, slots.len());
-    slots.push(ConnectionSlot(addr, id, conn, session, String.from(ip), replacedAt));
+    slots.push(ConnectionSlot(addr, id, conn, session, String.from(ip), replacedAt, accept));
     match byIp.getMut(ip) {
       case let Some(a) { a.conns = a.conns + 1u32; return; }
       else {}
@@ -625,10 +663,25 @@ pub actor Endpoint {
     match ev {
       case is Connected {
         let id = 1u32;
+        // The application turns the server's bytes into the guard; if it will
+        // not, the connection fails as refused
+        var guard = None[Guard];
+        match &mut capp {
+          case let &mut Some[ClientApp](c) {
+            guard = c.finish(dialer.acceptReply());
+            if guard is None[Guard] {
+              dialing = false;
+              timer.stop();
+              hub.inject(NetEvent.Left(1u32, CloseReason.Refused));
+              return;
+            }
+          }
+          else {}
+        }
         let conn = Connection(connUdp, id, hub, false, cfg, dialer.sessionId(), remote,
-          Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64);
+          Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64, guard);
         let ip = ipGroup(&remote);
-        self.addSlot(remote, id, conn, dialer.sessionId(), ip.view(), -1i64);
+        self.addSlot(remote, id, conn, dialer.sessionId(), ip.view(), -1i64, List[u8]());
         dialing = false;
         timer.stop();
         // The datagram that connected us may be a payload packet
@@ -676,10 +729,15 @@ fn requireAWorker() {
 // see events.cone; a value a thread cannot fetch from the actor later, so it
 // is made here and handed out with the endpoint)
 fn start(server: bool, bind: SocketAddr, remote: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
+  startWith(server, bind, remote, cfg, None[ServerApp], None[ClientApp], List[u8]())
+}
+
+fn startWith(server: bool, bind: SocketAddr, remote: SocketAddr, cfg: NetConfig,
+    app: Option[ServerApp], capp: Option[ClientApp], hello: List[u8]) Result[(BoundEndpoint, NetEventGen), IoError] {
   requireAWorker();
   let hub = EventHub();
   let events = eventsOf(&hub);
-  let ep = Endpoint(server, cfg, hub, remote, freshSeed());
+  let ep = Endpoint(server, cfg, hub, remote, freshSeed(), app, capp, hello);
   var tx: OneshotSender[Result[SocketAddr, IoError]];
   var rx: OneshotReceiver[Result[SocketAddr, IoError]];
   tx, rx = Oneshot[Result[SocketAddr, IoError]].make();
@@ -723,6 +781,24 @@ pub fn listen(bind: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventG
 // program ends.
 pub fn connect(server: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
   start(false, clientBindAddress(&server), server, cfg)
+}
+
+// 'listen' for a server whose packets the application seals: each client's
+// handshake bytes go to 'app' (once its cookie is proved), which accepts it
+// with its reply and the PacketGuard for the connection, or refuses it
+pub fn listenGuarded(bind: SocketAddr, cfg: NetConfig, app: ServerApp) Result[(BoundEndpoint, NetEventGen), IoError] {
+  startWith(true, bind, bind, cfg, Some[ServerApp](app), None[ClientApp], List[u8]())
+}
+
+// 'connect' for a client whose packets the application seals: 'app' gives the
+// bytes the handshake carries and makes the guard from the server's reply
+pub fn connectGuarded(server: SocketAddr, cfg: NetConfig, app: ClientApp) Result[(BoundEndpoint, NetEventGen), IoError] {
+  var a = app;
+  let hello = a.hello();
+  if hello.len() > handshakeSize - 23usize {
+    return Err[(BoundEndpoint, NetEventGen), IoError](IoError.aborted());
+  }
+  startWith(false, clientBindAddress(&server), server, cfg, None[ServerApp], Some[ClientApp](a), hello)
 }
 
 // Like listen and connect, but a panic if the socket cannot be bound. (The
