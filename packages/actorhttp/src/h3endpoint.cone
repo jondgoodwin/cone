@@ -685,7 +685,7 @@ fn requireAWorker() {
 pub fn startH3Endpoint(bind: SocketAddr, acceptor: Uni[httpclient.H3Acceptor], cfg: H3EndpointConfig)
     Result[H3BoundEndpoint, IoError] {
   requireAWorker();
-  let ep = H3Endpoint(Arc[imm, Uni[httpclient.H3Acceptor]](acceptor), cfg, None[H3Serving]);
+  let ep = H3Endpoint(Arc[imm, Uni[httpclient.H3Acceptor]](acceptor), cfg, None);
   var tx: OneshotSender[Result[SocketAddr, IoError]];
   var rx: OneshotReceiver[Result[SocketAddr, IoError]];
   tx, rx = Oneshot[Result[SocketAddr, IoError]].make();
@@ -1194,6 +1194,13 @@ actor H3ConnActor is ExchangeHost {
       case var Some(body) {
         var going = true;
         while going {
+          // an event stream's heartbeat, due if this wait is long
+          var armed = false;
+          match &mut hx {
+            case let &mut Some(h) {armed = h.parked(stream, rid);}
+            else {}
+          }
+          if armed {self.settle();}
           let step = await body.next(None[IoBuf]);
           let next = self.walkStep(stream, rid, step, cutError() is Some);
           let started = self.poke();

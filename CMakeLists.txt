@@ -221,6 +221,19 @@ if(WIN32)
 	endif()
 endif()
 
+# Sanitizer build: -DCONE_SANITIZE=address builds conec with AddressSanitizer
+# (Linux and clang only). conec uses plain malloc, so ASan interposes cleanly.
+set(CONE_SANITIZE "" CACHE STRING "Sanitizer for conec: address, or empty for none")
+if(CONE_SANITIZE STREQUAL "address")
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+		message(FATAL_ERROR "CONE_SANITIZE=address is supported on Linux with clang only")
+	endif()
+	target_compile_options(conec PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+	target_link_options(conec PRIVATE -fsanitize=address)
+elseif(NOT CONE_SANITIZE STREQUAL "")
+	message(FATAL_ERROR "CONE_SANITIZE must be 'address' or empty, not '${CONE_SANITIZE}'")
+endif()
+
 # The fallback packages folder, where core and stdio are: this repository's
 # own. conec first takes the CONE_PACKAGES environment variable, then the
 # nearest packages folder at or above its own executable's folder (which, from

@@ -227,7 +227,7 @@ pub struct HttpRequestBody is Move {
 enum HttpBody {
   struct Empty {}
   struct Bytes {data: String;}
-  struct Streamed {pieces: Option[PieceGen];}
+  struct Streamed {pieces: Option[PieceGen]; beat: Option[Duration];}
   struct Sized {length: u64; pieces: Option[PieceGen];}
   struct Trailed {pieces: Option[PieceGenWithEnd[HttpHeaders]];}
   struct Aborted {}
@@ -279,8 +279,34 @@ pub struct HttpResponse is Move {
   // Sendable: one that borrows the handler's state does not compile
   pub fn stream(head: ResponseHead, pieces: PieceGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
     checkResponseHead(&head, file, line);
-    let body: HttpBody = HttpBody.Streamed(Some[PieceGen](pieces));
+    let body: HttpBody = HttpBody.Streamed(Some[PieceGen](pieces), None[Duration]);
     HttpResponse(head, body)
+  }
+
+  // A server-sent event stream (text/event-stream, the sse package's events): 'events' is the same item an HttpClient's
+  // 'EventStream.events' yields, so a relay is 'HttpResponse.events(es.events)'. One event is one piece, so nothing the
+  // connection sends can land inside one; an Err breaks the framing as a failed 'stream' does
+  pub fn events(events: EventGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    HttpResponse.eventsWith(ResponseHead.make(200u16), events, None[Duration], file, line)
+  }
+
+  // 'events' with a head of the program's (Content-Type text/event-stream and Cache-Control no-cache are added unless it
+  // has them) and a heartbeat: while the walk waits on 'events' and nothing has been sent for 'heartbeat', the connection
+  // sends an SSE comment line (': ping') between pieces on its own timer, so a quiet stream does not idle out. None, or a
+  // duration that is not positive, sends none
+  pub fn eventsWith(head: ResponseHead, events: EventGen, heartbeat: Option[Duration], file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    var h = head;
+    checkResponseHead(&h, file, line);
+    if !h.headers.has("Content-Type") {_ = h.headers.add("Content-Type", "text/event-stream");}
+    if !h.headers.has("Cache-Control") {_ = h.headers.add("Cache-Control", "no-cache");}
+    var beat = None[Duration];
+    match heartbeat {
+      case let Some(d) {if d > Duration.fromMillis(0i64) {beat = Some[Duration](d);}}
+      else {}
+    }
+    let gen: PieceGen = Uni(eventPieces(events));
+    let body: HttpBody = HttpBody.Streamed(Some[PieceGen](gen), beat);
+    HttpResponse(h, body)
   }
 
   // As 'stream', for a body that ends with trailer fields: the generator ends with an HttpHeaders (a stages.PieceGenWithEnd),
@@ -303,6 +329,39 @@ pub struct HttpResponse is Move {
     checkResponseHead(&head, file, line);
     let body: HttpBody = HttpBody.Sized(length, Some[PieceGen](pieces));
     HttpResponse(head, body)
+  }
+}
+
+// The events as pieces, one event to a piece (it awaits nothing of its own: a message per event is the events' own)
+async fn eventPieces(var events: EventGen) yields fn(back: Option[IoBuf]) PieceItem {
+  while true {
+    let got = await events.next();
+    match got {
+      case var Some(item) {
+        match item {
+          case var Ok(ev) {
+            var text = String();
+            ev.encodeInto(&mut text);
+            match IoBuf.tryMake(text.len()) {
+              case var Some(b) {
+                _ = b.append(text.view());
+                yield Ok[IoBuf, AnyError](b);
+              }
+              case is None {
+                yield Err[IoBuf, AnyError](AnyError.from(BodyError.failed(httpclient.Failure.make(httpclient.Stage.Limit, 0u32,
+                  ErrorKind.Overloaded, "the buffer pool is full"))));
+                return;
+              }
+            }
+          }
+          case var Err(e) {
+            yield Err[IoBuf, AnyError](e);
+            return;
+          }
+        }
+      }
+      case is None {return;}
+    }
   }
 }
 
