@@ -153,11 +153,11 @@ fn dialClient(c: &mut Client, port: u16) {
 }
 
 // Turn the client until 'done' says so (1: connected, 2: answered, 3: ended) or ms pass
-fn runClient(c: &mut Client, mode: u32, ms: i64) {
+fn runClient(c: &uni Client, mode: u32, ms: i64) {
   let until = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < until {
     var cev = List[Event]();
-    c.drv.pump(&mut c.lp, &mut cev);
+    c.drv.pump(&uni c.lp, &uni cev);
     var k = 0usize;
     while k < cev.len() {
       let kind = cev[k].kind;
@@ -187,13 +187,13 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
   }
 }
 
-fn closeClient(c: &mut Client) {
+fn closeClient(c: &uni Client) {
   // a graceful close, so the server's connection ends now and not at its idle timeout
   if c.connected && !c.closed {
     c.drv.close(&mut c.lp, c.conn);
     runClient(c, 3u32, 3000i64);
   }
-  c.drv.abortAll(&mut c.lp);
+  c.drv.abortAll(&uni c.lp);
   runClient(c, 0u32, 100i64);
 }
 
@@ -208,6 +208,8 @@ actor Flooder {
   pub async fn flood(self, con: Arc[imm, Uni[H3Connector]], to: SocketAddr, count: u32, distinct: bool, var done: OneshotSender[u32]) {
     var sent = 0u32;
     var i = 0u32;
+    var initials = List[IoBuf]();
+    var owner = List[u32]();
     // at most 500 sockets, each sending its share: Linux gives a process 1024 descriptors
     var sockets = count;
     if sockets > 500u32 {sockets = 500u32;}
@@ -234,8 +236,8 @@ actor Flooder {
             };
             match client.takeDatagram(Instant.now()) {
               case var Some(b) {
-                let r = await s.sendTo(to, b);
-                sent = sent + 1u32;
+                initials.push(b);
+                owner.push(u32.from(socks.len()));
               }
               case is None[IoBuf] {}
             }
@@ -243,6 +245,23 @@ actor Flooder {
           socks.push(s);
         }
         case let Err(e) {}
+      }
+    }
+    // Every Initial is made before the first is sent: making one is a key exchange and takes seconds under load
+    // (2,000 took 47 s), and the endpoint's connections sit silent, so a flood sent as it was made outlasted their
+    // 30 s idle timeout, their places freed and the flood admitted more than the 32 the test expects (row 1380)
+    while initials.len() > 0usize {
+      match initials.pop() {
+        case var Some(b) {
+          match owner.pop() {
+            case let Some(o) {
+              let r = await socks[usize.from(o)].sendTo(to, b);
+              sent = sent + 1u32;
+            }
+            case is None[u32] {}
+          }
+        }
+        case is None[IoBuf] {}
       }
     }
     done.send(sent);
@@ -352,13 +371,13 @@ fn flooded(con: &Arc[imm, Uni[H3Connector]], count: u32) {
   var c = makeClient(true);
   let began = Instant.now();
   dialClient(&mut c, ep.port);
-  runClient(&mut c, 2u32, 20000i64);
+  runClient(&uni c, 2u32, 20000i64);
   let took = Instant.now() - began;
   expectUInt(u64.from(c.status), 503u64, "2: the real client is answered");
   expect(took < Duration.fromMillis(1000i64), "2: within a second");
   let after = snap(&ep.endpoint);
   expectUInt(after.stats.tokensAccepted, 1u64, "2: it came back with its token");
-  closeClient(&mut c);
+  closeClient(&uni c);
   f.release();
   ep.endpoint.shutdown();
   let gone = waitConns(&ep.endpoint, 0u32, 6000i64);
@@ -374,11 +393,11 @@ fn main() i32 {
     let ep = startEndpoint(H3EndpointConfig.make(), 0i64);
     var c = makeClient(true);
     dialClient(&mut c, ep.port);
-    runClient(&mut c, 2u32, 8000i64);
+    runClient(&uni c, 2u32, 8000i64);
     expectUInt(u64.from(c.status), 503u64, "1: a client of a quiet server is answered");
     let s = snap(&ep.endpoint);
     expectUInt(s.stats.retriesSent, 0u64, "1: and no Retry was sent");
-    closeClient(&mut c);
+    closeClient(&uni c);
     ep.endpoint.shutdown();
   }
 
@@ -424,13 +443,13 @@ fn main() i32 {
     let ep = startEndpoint(cfg, 0i64);
     var c = makeClient(true);
     dialClient(&mut c, ep.port);
-    runClient(&mut c, 2u32, 8000i64);
+    runClient(&uni c, 2u32, 8000i64);
     expect(c.connected, "4: our client connects through a Retry");
     expectUInt(u64.from(c.status), 503u64, "4: and its request is answered");
     let s = snap(&ep.endpoint);
     expect(s.stats.retriesSent >= 1u64, "4: it was sent a Retry");
     expectUInt(s.stats.tokensAccepted, 1u64, "4: and its token was accepted");
-    closeClient(&mut c);
+    closeClient(&uni c);
     ep.endpoint.shutdown();
   }
 

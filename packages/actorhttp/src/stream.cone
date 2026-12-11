@@ -50,7 +50,7 @@ actor trait BodyHolder {
 // The trailer fields of a body that ended whole, as its end value (row 1093). A step's answer goes straight into plain
 // functions (see NO GENERATOR IN THIS FILE MOVES A LOCAL OUT): 'trailStep' queues what a read gave and says whether the
 // body goes on (0), failed (1) or is whole (2); 'trailersOf' takes the trailers the connection left in the cell
-fn trailStep(got: Option[PieceItem], out: &mut Deque[PieceItem]) u32 {
+fn trailStep(got: Option[PieceItem], out: &uni Deque[PieceItem]) u32 {
   match got {
     case var Some(item) {
       let failed = item is Err;
@@ -64,7 +64,7 @@ fn trailStep(got: Option[PieceItem], out: &mut Deque[PieceItem]) u32 {
 
 fn trailersOf(cell: &Arc[Mutex, TrailerCell]) HttpHeaders {
   var t = None[HttpHeaders];
-  let c = &mut **cell;
+  let c = &uni **cell;
   t <-> c.trailers;
   match t {
     case var Some(h) {h}
@@ -83,7 +83,7 @@ async fn endingTrailers(var inner: PieceGen, conn: BodyHolder, fetch: u64, cell:
   var out = Deque[PieceItem]();
   var how = 0u32;
   while how == 0u32 {
-    how = trailStep(await inner.next(takeBuf(&mut give)), &mut out);
+    how = trailStep(await inner.next(takeBuf(&uni give)), &uni out);
     while out.len() > 0usize {
       yield out.popFront().unwrap();
       give <-> back;
@@ -281,13 +281,13 @@ fn limitError() FetchError {
 alias EventItems = Deque[Result[sse.Event, AnyError]];
 
 // A body's step as the events to yield, queued, the piece kept to be given back; false when the stream is over
-fn eventStep(step: Option[PieceItem], rd: &mut sse.Reader, spare: &mut Option[IoBuf], out: &mut EventItems) bool {
+fn eventStep(step: Option[PieceItem], rd: &uni sse.Reader, spare: &uni Option[IoBuf], out: &uni EventItems) bool {
   match step {
     case var Some(item) {
       match item {
         case var Ok(piece) {
           var got = List[sse.Event]();
-          rd.feed(piece.view(), &mut got);
+          rd.feed(piece.view(), &uni got);
           piece.clear();
           *spare = Some[IoBuf](piece);
           each ev in got.drain() {out.push(Ok[sse.Event, AnyError](ev));}
@@ -316,7 +316,7 @@ async fn sseEvents(var input: PieceGen) yields Result[sse.Event, AnyError] {
   var out = EventItems();
   var going = true;
   while going {
-    going = eventStep(await input.next(takeBuf(&mut spare)), &mut rd, &mut spare, &mut out);
+    going = eventStep(await input.next(takeBuf(&uni spare)), &uni rd, &uni spare, &uni out);
     while out.len() > 0usize {
       yield out.popFront().unwrap();
     }
@@ -337,7 +337,7 @@ fn clientStream(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
   let cell = Arc[Mutex, Option[httpclient.Request]](Some[httpclient.Request](req));
   actors.Awaitable[Result[BodyStream, FetchError]].make(
     fn(rp: StreamReply) [a, cell, group] {
-      let slot = &mut *cell;
+      let slot = &uni *cell;
       a.stream(slot.take().unwrap(), group, rp);
     })
 }
@@ -355,7 +355,7 @@ fn clientUpload(ca: &ClientActor, req: httpclient.Request, framing: BodyLength, 
   let cell = Arc[Mutex, Option[UpAsk]](Some[UpAsk](UpAsk(req, body)));
   actors.Awaitable[Result[BodyStream, FetchError]].make(
     fn(rp: StreamReply) [a, cell, framing, group] {
-      let slot = &mut *cell;
+      let slot = &uni *cell;
       let ask = slot.take().unwrap();
       let r, g = ask.(req, body);
       a.upload(r, framing, g, group, rp);
@@ -368,7 +368,7 @@ fn clientEvents(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
   let cell = Arc[Mutex, Option[httpclient.Request]](Some[httpclient.Request](req));
   actors.Awaitable[Result[EventStream, FetchError]].make(
     fn(rp: EventReply) [a, cell, group] {
-      let slot = &mut *cell;
+      let slot = &uni *cell;
       a.streamEvents(slot.take().unwrap(), group, rp);
     })
 }

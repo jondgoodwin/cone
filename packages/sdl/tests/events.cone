@@ -1,10 +1,16 @@
 // The sdl package's events through SDL3's own queue, with no window and no
-// display: SDL's event subsystem alone is started, an event of each kind the
-// package binds is pushed (the mouse's motion, button and wheel, a key, a
-// window's size in pixels, a finger, a quit), and each is polled back and
-// read through its struct: every field, and its nanosecond timestamp, which
-// SDL keeps when one is given, all 64 bits of it, and fills with the time
-// it was pushed when it is 0. Only a failure prints.
+// display: SDL's event subsystem alone is started. Only a failure prints.
+//
+// First a table of every EVENT_ constant: a raw event of that type is pushed
+// as an 'Other', with a known value written at each of its kind's fields'
+// places (as SDL's headers lay them out), and polled back, where it must be
+// the variant of that kind with every field as written. So a type read as the
+// wrong struct fails here.
+//
+// Then each variant is built from its struct, pushed and polled back, and its
+// nanosecond timestamp is checked: SDL keeps one that is given, all 64 bits
+// of it, and fills a 0 with the time it was pushed. Last, types the package
+// does not declare go through 'Other' with all their bytes.
 //
 // It needs SDL3.dll, and no display.
 
@@ -13,176 +19,375 @@ mod events;
 import testing use *;
 import sdl;
 
-// An event with 'type' and 'timestamp', its other fields zero
-fn blank(type: u32, timestamp: u64) sdl.Event {
-  var event = sdl.Event();
-  event.type = type;
-  event.timestamp = timestamp;
-  event
+const big = 0x123456789ABCu64;   // more than 32 bits of nanoseconds
+
+// A raw event of 'type', its 'reserved' and 'timestamp' made from it
+fn blank(type: u32) sdl.RawEvent {
+  var raw = sdl.RawEvent();
+  raw.type = type;
+  raw.reserved = type + 1u;
+  raw.timestamp = big + u64.from(type);
+  raw
 }
 
-fn push(event: &uni sdl.Event, label: &Array[u8]) {
-  require(sdl.PushEvent(event), label);
+// Write 'count' bytes of 'v', low byte first, 'at' bytes from the event's start
+fn put(raw: &uni sdl.RawEvent, at: usize, count: usize, v: u64) {
+  var rest = v;
+  var i = 0usize;
+  while i < count {
+    raw.buffer[at - 16usize + i] = u8.from(rest & 0xFFu64);
+    rest = rest >> 8u64;
+    i += 1usize;
+  }
 }
 
-// The next event, which must be of 'type'
-fn next(event: &uni sdl.Event, type: u32, label: &Array[u8]) {
-  require(sdl.PollEvent(event), label);
-  requireUInt(u64.from(event.type), u64.from(type), label);
+fn put8(raw: &uni sdl.RawEvent, at: usize, v: u64) { put(raw, at, 1usize, v); }
+fn put16(raw: &uni sdl.RawEvent, at: usize, v: u64) { put(raw, at, 2usize, v); }
+fn put32(raw: &uni sdl.RawEvent, at: usize, v: u64) { put(raw, at, 4usize, v); }
+fn put64(raw: &uni sdl.RawEvent, at: usize, v: u64) { put(raw, at, 8usize, v); }
+
+fn push(event: &sdl.Event, label: &Array[u8]) {
+  require(sdl.pushEvent(event), label);
+}
+
+// The one waiting event, which must be there and of 'type'. The poll after it
+// finds nothing, which also takes the mark SDL leaves in its queue at the end
+// of what a poll gathered: an event pushed behind that mark is not answered
+// until a poll has passed it.
+fn next(type: u32, label: &Array[u8]) sdl.Event {
+  match sdl.pollEvent() {
+    case let Some(e) {
+      requireUInt(u64.from(e.type()), u64.from(type), label);
+      expectBool(sdl.pollEvent() is Some, false, label);
+      e
+    }
+    else {
+      require(false, label);
+      sdl.Event.Quit(sdl.CommonEvent(0u, 0u, 0u64))
+    }
+  }
+}
+
+// Push 'raw' as it is, and poll it back
+fn through(raw: sdl.RawEvent, label: &Array[u8]) sdl.Event {
+  let out = sdl.Event.Other(raw);
+  push(&out, label);
+  let e = next(raw.type, label);
+  expectUInt(e.timestamp(), big + u64.from(raw.type), label);
+  e
+}
+
+fn quitType(type: u32, label: &Array[u8]) {
+  match through(blank(type), label) {
+    case let Quit(q) {
+      expectUInt(u64.from(q.reserved), u64.from(type + 1u), label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+fn windowType(type: u32, label: &Array[u8]) {
+  var raw = blank(type);
+  put32(&uni raw, 16usize, 7u64);
+  put32(&uni raw, 20usize, u64.from(type));
+  put32(&uni raw, 24usize, 0xFFFFFFFDu64);
+  match through(raw, label) {
+    case let Window(w) {
+      expectUInt(u64.from(w.windowID), 7u64, label);
+      expectInt(i64.from(w.data1), i64.from(type), label);
+      expectInt(i64.from(w.data2), -3i64, label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+fn keyType(type: u32, label: &Array[u8]) {
+  var raw = blank(type);
+  put32(&uni raw, 16usize, 7u64);
+  put32(&uni raw, 20usize, 8u64);
+  put32(&uni raw, 24usize, 26u64);
+  put32(&uni raw, 28usize, 119u64);
+  put16(&uni raw, 32usize, 0x201u64);
+  put16(&uni raw, 34usize, 17u64);
+  put8(&uni raw, 36usize, 1u64);
+  put8(&uni raw, 37usize, 0u64);
+  match through(raw, label) {
+    case let Key(k) {
+      expectUInt(u64.from(k.windowID), 7u64, label);
+      expectUInt(u64.from(k.which), 8u64, label);
+      expectUInt(u64.from(k.scancode), 26u64, label);
+      expectUInt(u64.from(k.key), 119u64, label);
+      expectUInt(u64.from(k.keymod), 0x201u64, label);
+      expectUInt(u64.from(k.raw), 17u64, label);
+      expectBool(k.down, true, label);
+      expectBool(k.repeat, false, label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+fn textType(type: u32, label: &Array[u8]) {
+  var bytes = Array[u8, 2]() <- fill 0u8;
+  bytes[0usize] = 65u8;
+  var raw = blank(type);
+  put32(&uni raw, 16usize, 7u64);
+  put64(&uni raw, 24usize, u64.from(&uni bytes[0usize] as *u8 as usize));
+  match through(raw, label) {
+    case let TextInput(t) {
+      expectUInt(u64.from(t.windowID), 7u64, label);
+      expectUInt(u64.from(trust {*t.text}), 65u64, label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+fn motionType(type: u32, label: &Array[u8]) {
+  var raw = blank(type);
+  put32(&uni raw, 16usize, 7u64);
+  put32(&uni raw, 20usize, 3u64);
+  put32(&uni raw, 24usize, 5u64);
+  put32(&uni raw, 28usize, 0x42C90000u64);   // 100.5
+  put32(&uni raw, 32usize, 0x43484000u64);   // 200.25
+  put32(&uni raw, 36usize, 0xC0600000u64);   // -3.5
+  put32(&uni raw, 40usize, 0x40800000u64);   // 4
+  match through(raw, label) {
+    case let MouseMotion(m) {
+      expectUInt(u64.from(m.windowID), 7u64, label);
+      expectUInt(u64.from(m.which), 3u64, label);
+      expectUInt(u64.from(m.state), 5u64, label);
+      expectFloat(f64.from(m.x), 100.5, 0., label);
+      expectFloat(f64.from(m.y), 200.25, 0., label);
+      expectFloat(f64.from(m.xrel), -3.5, 0., label);
+      expectFloat(f64.from(m.yrel), 4., 0., label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+fn buttonType(type: u32, label: &Array[u8]) {
+  var raw = blank(type);
+  put32(&uni raw, 16usize, 7u64);
+  put32(&uni raw, 20usize, 3u64);
+  put8(&uni raw, 24usize, 3u64);
+  put8(&uni raw, 25usize, 1u64);
+  put8(&uni raw, 26usize, 2u64);
+  put8(&uni raw, 27usize, 9u64);
+  put32(&uni raw, 28usize, 0x41200000u64);   // 10
+  put32(&uni raw, 32usize, 0x41A00000u64);   // 20
+  match through(raw, label) {
+    case let MouseButton(b) {
+      expectUInt(u64.from(b.windowID), 7u64, label);
+      expectUInt(u64.from(b.which), 3u64, label);
+      expectUInt(u64.from(b.button), 3u64, label);
+      expectBool(b.down, true, label);
+      expectUInt(u64.from(b.clicks), 2u64, label);
+      expectUInt(u64.from(b.padding), 9u64, label);
+      expectFloat(f64.from(b.x), 10., 0., label);
+      expectFloat(f64.from(b.y), 20., 0., label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+fn wheelType(type: u32, label: &Array[u8]) {
+  var raw = blank(type);
+  put32(&uni raw, 16usize, 7u64);
+  put32(&uni raw, 20usize, 3u64);
+  put32(&uni raw, 24usize, 0x3F000000u64);   // 0.5
+  put32(&uni raw, 28usize, 0xC0000000u64);   // -2
+  put32(&uni raw, 32usize, 1u64);
+  put32(&uni raw, 36usize, 0x42040000u64);   // 33
+  put32(&uni raw, 40usize, 0x42300000u64);   // 44
+  put32(&uni raw, 44usize, 6u64);
+  put32(&uni raw, 48usize, 0xFFFFFFFEu64);   // -2
+  match through(raw, label) {
+    case let MouseWheel(w) {
+      expectUInt(u64.from(w.windowID), 7u64, label);
+      expectUInt(u64.from(w.which), 3u64, label);
+      expectFloat(f64.from(w.x), 0.5, 0., label);
+      expectFloat(f64.from(w.y), -2., 0., label);
+      expectUInt(u64.from(w.direction), 1u64, label);
+      expectFloat(f64.from(w.mouse_x), 33., 0., label);
+      expectFloat(f64.from(w.mouse_y), 44., 0., label);
+      expectInt(i64.from(w.integer_x), 6i64, label);
+      expectInt(i64.from(w.integer_y), -2i64, label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+fn fingerType(type: u32, label: &Array[u8]) {
+  var raw = blank(type);
+  put64(&uni raw, 16usize, 0x100000002u64);
+  put64(&uni raw, 24usize, 0x300000004u64);
+  put32(&uni raw, 32usize, 0x3E800000u64);   // 0.25
+  put32(&uni raw, 36usize, 0x3F400000u64);   // 0.75
+  put32(&uni raw, 40usize, 0x3E000000u64);   // 0.125
+  put32(&uni raw, 44usize, 0x3D800000u64);   // 0.0625
+  put32(&uni raw, 48usize, 0x3F000000u64);   // 0.5
+  put32(&uni raw, 52usize, 7u64);
+  match through(raw, label) {
+    case let Finger(f) {
+      expectUInt(f.touchID, 0x100000002u64, label);
+      expectUInt(f.fingerID, 0x300000004u64, label);
+      expectFloat(f64.from(f.x), 0.25, 0., label);
+      expectFloat(f64.from(f.y), 0.75, 0., label);
+      expectFloat(f64.from(f.dx), 0.125, 0., label);
+      expectFloat(f64.from(f.dy), 0.0625, 0., label);
+      expectFloat(f64.from(f.pressure), 0.5, 0., label);
+      expectUInt(u64.from(f.windowID), 7u64, label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+// A type the package does not declare comes back as it went: every byte
+fn otherType(type: u32, label: &Array[u8]) {
+  var raw = blank(type);
+  var i = 0usize;
+  while i < 112usize {
+    raw.buffer[i] = u8.from(i + 100usize);
+    i += 1usize;
+  }
+  match through(raw, label) {
+    case let Other(r) {
+      expectUInt(u64.from(r.type), u64.from(type), label);
+      expectUInt(u64.from(r.reserved), u64.from(type + 1u), label);
+      var wrong = 0u64;
+      var j = 0usize;
+      while j < 112usize {
+        if r.buffer[j] != u8.from(j + 100usize) { wrong += 1u64; }
+        j += 1usize;
+      }
+      expectUInt(wrong, 0u64, label);
+    }
+    else { expect(false, label); }
+  }
+}
+
+// Every EVENT_ constant, one pushed and polled at a time
+fn table() {
+  quitType(sdl.EVENT_QUIT, "quit");
+  windowType(sdl.EVENT_WINDOW_SHOWN, "window shown");
+  windowType(sdl.EVENT_WINDOW_HIDDEN, "window hidden");
+  windowType(sdl.EVENT_WINDOW_EXPOSED, "window exposed");
+  windowType(sdl.EVENT_WINDOW_MOVED, "window moved");
+  windowType(sdl.EVENT_WINDOW_RESIZED, "window resized");
+  windowType(sdl.EVENT_WINDOW_PIXEL_SIZE_CHANGED, "window pixel size");
+  windowType(sdl.EVENT_WINDOW_MINIMIZED, "window minimized");
+  windowType(sdl.EVENT_WINDOW_MAXIMIZED, "window maximized");
+  windowType(sdl.EVENT_WINDOW_RESTORED, "window restored");
+  windowType(sdl.EVENT_WINDOW_MOUSE_ENTER, "window mouse enter");
+  windowType(sdl.EVENT_WINDOW_MOUSE_LEAVE, "window mouse leave");
+  windowType(sdl.EVENT_WINDOW_FOCUS_GAINED, "window focus gained");
+  windowType(sdl.EVENT_WINDOW_FOCUS_LOST, "window focus lost");
+  windowType(sdl.EVENT_WINDOW_CLOSE_REQUESTED, "window close requested");
+  windowType(sdl.EVENT_WINDOW_DISPLAY_SCALE_CHANGED, "window display scale");
+  windowType(sdl.EVENT_WINDOW_ENTER_FULLSCREEN, "window enter fullscreen");
+  windowType(sdl.EVENT_WINDOW_LEAVE_FULLSCREEN, "window leave fullscreen");
+  keyType(sdl.EVENT_KEY_DOWN, "key down");
+  keyType(sdl.EVENT_KEY_UP, "key up");
+  textType(sdl.EVENT_TEXT_INPUT, "text input");
+  motionType(sdl.EVENT_MOUSE_MOTION, "mouse motion");
+  buttonType(sdl.EVENT_MOUSE_BUTTON_DOWN, "mouse button down");
+  buttonType(sdl.EVENT_MOUSE_BUTTON_UP, "mouse button up");
+  wheelType(sdl.EVENT_MOUSE_WHEEL, "mouse wheel");
+  fingerType(sdl.EVENT_FINGER_DOWN, "finger down");
+  fingerType(sdl.EVENT_FINGER_UP, "finger up");
+  fingerType(sdl.EVENT_FINGER_MOTION, "finger motion");
+  fingerType(sdl.EVENT_FINGER_CANCELED, "finger canceled");
+  otherType(sdl.EVENT_USER, "user");
+}
+
+// Each variant built from its struct, pushed, and polled back
+fn built() {
+  push(&sdl.Event.MouseMotion(sdl.MouseMotionEvent(sdl.EVENT_MOUSE_MOTION, 0u, big, 7u, 3u,
+    sdl.BUTTON_MASK_LEFT | sdl.BUTTON_MASK_RIGHT, 100.5, 200.25, -3.5, 4.)), "motion pushed");
+  match next(sdl.EVENT_MOUSE_MOTION, "motion polled") {
+    case let MouseMotion(m) {
+      expectUInt(m.timestamp, big, "motion: its timestamp, all 64 bits");
+      expectUInt(u64.from(m.state), 5u64, "motion: left and right held");
+      expectFloat(f64.from(m.x), 100.5, 0., "motion: x");
+      expectFloat(f64.from(m.yrel), 4., 0., "motion: yrel");
+    }
+    else { expect(false, "motion: its variant"); }
+  }
+  push(&sdl.Event.MouseButton(sdl.MouseButtonEvent(sdl.EVENT_MOUSE_BUTTON_DOWN, 0u, big, 7u, 3u,
+    sdl.BUTTON_RIGHT, true, 2u8, 0u8, 10., 20.)), "button pushed");
+  match next(sdl.EVENT_MOUSE_BUTTON_DOWN, "button polled") {
+    case let MouseButton(b) {
+      expectUInt(u64.from(b.button), 3u64, "button: the right one");
+      expectBool(b.down, true, "button: down");
+      expectUInt(u64.from(b.clicks), 2u64, "button: a double click");
+      expectFloat(f64.from(b.y), 20., 0., "button: y");
+    }
+    else { expect(false, "button: its variant"); }
+  }
+  push(&sdl.Event.MouseWheel(sdl.MouseWheelEvent(sdl.EVENT_MOUSE_WHEEL, 0u, big, 7u, 0u,
+    0.5, -2., sdl.MOUSEWHEEL_FLIPPED, 33., 44., 0, -2)), "wheel pushed");
+  match next(sdl.EVENT_MOUSE_WHEEL, "wheel polled") {
+    case let MouseWheel(w) {
+      expectFloat(f64.from(w.y), -2., 0., "wheel: y");
+      expectUInt(u64.from(w.direction), 1u64, "wheel: flipped");
+      expectInt(i64.from(w.integer_y), -2i64, "wheel: whole notches");
+    }
+    else { expect(false, "wheel: its variant"); }
+  }
+  push(&sdl.Event.Key(sdl.KeyboardEvent(sdl.EVENT_KEY_DOWN, 0u, big, 7u, 0u,
+    sdl.SCANCODE_W, sdl.K_w, sdl.KMOD_LSHIFT, 17u16, true, true)), "key pushed");
+  match next(sdl.EVENT_KEY_DOWN, "key polled") {
+    case let Key(k) {
+      expectUInt(u64.from(k.scancode), 26u64, "key: the scancode of W");
+      expectUInt(u64.from(k.key), 119u64, "key: w");
+      expectUInt(u64.from(k.keymod), 1u64, "key: left shift");
+      expectBool(k.repeat, true, "key: a repeat");
+    }
+    else { expect(false, "key: its variant"); }
+  }
+  push(&sdl.Event.Window(sdl.WindowEvent(sdl.EVENT_WINDOW_PIXEL_SIZE_CHANGED, 0u, big, 7u, 1920, 1080)),
+    "window event pushed");
+  match next(sdl.EVENT_WINDOW_PIXEL_SIZE_CHANGED, "window event polled") {
+    case let Window(w) {
+      expectInt(i64.from(w.data1), 1920i64, "window: width in pixels");
+      expectInt(i64.from(w.data2), 1080i64, "window: height in pixels");
+    }
+    else { expect(false, "window: its variant"); }
+  }
+  push(&sdl.Event.Finger(sdl.TouchFingerEvent(sdl.EVENT_FINGER_DOWN, 0u, big, 0x100000002u64, 0x300000004u64,
+    0.25, 0.75, 0., 0., 0.5, 7u)), "finger pushed");
+  match next(sdl.EVENT_FINGER_DOWN, "finger polled") {
+    case let Finger(f) {
+      expectUInt(f.fingerID, 0x300000004u64, "finger: the finger");
+      expectUInt(u64.from(f.windowID), 7u64, "finger: window");
+    }
+    else { expect(false, "finger: its variant"); }
+  }
+  var bytes = Array[u8, 2]() <- fill 0u8;
+  bytes[0usize] = 66u8;
+  push(&sdl.Event.TextInput(sdl.TextInputEvent(sdl.EVENT_TEXT_INPUT, 0u, big, 7u, &uni bytes[0usize] as *u8)),
+    "text pushed");
+  match next(sdl.EVENT_TEXT_INPUT, "text polled") {
+    case let TextInput(t) {
+      expectUInt(u64.from(trust {*t.text}), 66u64, "text: the bytes it points at");
+    }
+    else { expect(false, "text: its variant"); }
+  }
+  let before = sdl.GetTicksNS();
+  push(&sdl.Event.Quit(sdl.CommonEvent(sdl.EVENT_QUIT, 0u, 0u64)), "quit pushed");
+  let after = sdl.GetTicksNS();
+  let quit = next(sdl.EVENT_QUIT, "quit polled");
+  expect(quit.timestamp() >= before && quit.timestamp() <= after, "quit: stamped with the time it was pushed");
 }
 
 fn main() i32 {
   require(sdl.Init(sdl.INIT_EVENTS), "SDL's events start");
   sdl.FlushEvents(0u, 0xFFFFu);
-  let big = 0x123456789ABCu64;   // more than 32 bits of nanoseconds
-
-  // Pushed: each is made in a whole Event (SDL copies all 128 bytes), and
-  // filled through the struct of its kind
-  {
-    var e = blank(sdl.EVENT_MOUSE_MOTION, big);
-    let m = e.mouseMotionMut();
-    m.windowID = 7u;
-    m.which = 3u;
-    m.state = sdl.BUTTON_MASK_LEFT | sdl.BUTTON_MASK_RIGHT;
-    m.x = 100.5;
-    m.y = 200.25;
-    m.xrel = -3.5;
-    m.yrel = 4.;
-    push(&uni e, "motion pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_MOUSE_BUTTON_DOWN, big + 1u64);
-    let b = e.mouseButtonMut();
-    b.windowID = 7u;
-    b.which = 3u;
-    b.button = sdl.BUTTON_RIGHT;
-    b.down = true;
-    b.clicks = 2u8;
-    b.x = 10.;
-    b.y = 20.;
-    push(&uni e, "button pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_MOUSE_WHEEL, big + 2u64);
-    let w = e.mouseWheelMut();
-    w.windowID = 7u;
-    w.x = 0.5;
-    w.y = -2.;
-    w.direction = sdl.MOUSEWHEEL_FLIPPED;
-    w.mouse_x = 33.;
-    w.mouse_y = 44.;
-    w.integer_x = 0;
-    w.integer_y = -2;
-    push(&uni e, "wheel pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_KEY_DOWN, big + 3u64);
-    let k = e.keyboardMut();
-    k.windowID = 7u;
-    k.scancode = sdl.SCANCODE_W;
-    k.key = sdl.K_w;
-    k.keymod = sdl.KMOD_LSHIFT;
-    k.raw = 17u16;
-    k.down = true;
-    k.repeat = true;
-    push(&uni e, "key pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_WINDOW_PIXEL_SIZE_CHANGED, big + 4u64);
-    let w = e.windowMut();
-    w.windowID = 7u;
-    w.data1 = 1920;
-    w.data2 = 1080;
-    push(&uni e, "window event pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_FINGER_DOWN, big + 5u64);
-    let f = e.touchFingerMut();
-    f.touchID = 0x100000002u64;
-    f.fingerID = 0x300000004u64;
-    f.x = 0.25;
-    f.y = 0.75;
-    f.pressure = 0.5;
-    f.windowID = 7u;
-    push(&uni e, "finger pushed");
-  }
-  let before = sdl.GetTicksNS();
-  {
-    var e = blank(sdl.EVENT_QUIT, 0u64);
-    push(&uni e, "quit pushed");
-  }
-  let after = sdl.GetTicksNS();
-
-  // Polled back, in the order pushed
-  var e = sdl.Event();
-  next(&uni e, sdl.EVENT_MOUSE_MOTION, "motion polled");
-  {
-    let m = &e as &sdl.MouseMotionEvent;
-    expectUInt(m.timestamp, big, "motion: its timestamp, all 64 bits");
-    expectUInt(u64.from(m.windowID), 7u64, "motion: window");
-    expectUInt(u64.from(m.which), 3u64, "motion: mouse");
-    expectUInt(u64.from(m.state), 5u64, "motion: left and right held");
-    expectFloat(f64.from(m.x), 100.5, 0., "motion: x");
-    expectFloat(f64.from(m.y), 200.25, 0., "motion: y");
-    expectFloat(f64.from(m.xrel), -3.5, 0., "motion: xrel");
-    expectFloat(f64.from(m.yrel), 4., 0., "motion: yrel");
-  }
-  next(&uni e, sdl.EVENT_MOUSE_BUTTON_DOWN, "button polled");
-  {
-    let b = &e as &sdl.MouseButtonEvent;
-    expectUInt(b.timestamp, big + 1u64, "button: timestamp");
-    expectUInt(u64.from(b.which), 3u64, "button: mouse");
-    expectUInt(u64.from(b.button), 3u64, "button: the right one");
-    expectBool(b.down, true, "button: down");
-    expectUInt(u64.from(b.clicks), 2u64, "button: a double click");
-    expectFloat(f64.from(b.x), 10., 0., "button: x");
-    expectFloat(f64.from(b.y), 20., 0., "button: y");
-  }
-  next(&uni e, sdl.EVENT_MOUSE_WHEEL, "wheel polled");
-  {
-    let w = &e as &sdl.MouseWheelEvent;
-    expectUInt(w.timestamp, big + 2u64, "wheel: timestamp");
-    expectFloat(f64.from(w.x), 0.5, 0., "wheel: x");
-    expectFloat(f64.from(w.y), -2., 0., "wheel: y");
-    expectUInt(u64.from(w.direction), 1u64, "wheel: flipped");
-    expectFloat(f64.from(w.mouse_x), 33., 0., "wheel: mouse_x");
-    expectFloat(f64.from(w.mouse_y), 44., 0., "wheel: mouse_y");
-    expectInt(i64.from(w.integer_y), -2, "wheel: whole notches");
-  }
-  next(&uni e, sdl.EVENT_KEY_DOWN, "key polled");
-  {
-    let k = &e as &sdl.KeyboardEvent;
-    expectUInt(k.timestamp, big + 3u64, "key: timestamp");
-    expectUInt(u64.from(k.scancode), 26u64, "key: the scancode of W");
-    expectUInt(u64.from(k.key), 119u64, "key: w");
-    expectUInt(u64.from(k.keymod), 1u64, "key: left shift");
-    expectUInt(u64.from(k.raw), 17u64, "key: raw");
-    expectBool(k.down, true, "key: down");
-    expectBool(k.repeat, true, "key: a repeat");
-  }
-  next(&uni e, sdl.EVENT_WINDOW_PIXEL_SIZE_CHANGED, "window event polled");
-  {
-    let w = &e as &sdl.WindowEvent;
-    expectUInt(w.timestamp, big + 4u64, "window: timestamp");
-    expectUInt(u64.from(w.windowID), 7u64, "window: its id");
-    expectInt(i64.from(w.data1), 1920, "window: width in pixels");
-    expectInt(i64.from(w.data2), 1080, "window: height in pixels");
-  }
-  next(&uni e, sdl.EVENT_FINGER_DOWN, "finger polled");
-  {
-    let f = &e as &sdl.TouchFingerEvent;
-    expectUInt(f.timestamp, big + 5u64, "finger: timestamp");
-    expectUInt(f.touchID, 0x100000002u64, "finger: the touch device");
-    expectUInt(f.fingerID, 0x300000004u64, "finger: the finger");
-    expectFloat(f64.from(f.x), 0.25, 0., "finger: x");
-    expectFloat(f64.from(f.y), 0.75, 0., "finger: y");
-    expectFloat(f64.from(f.pressure), 0.5, 0., "finger: pressure");
-    expectUInt(u64.from(f.windowID), 7u64, "finger: window");
-  }
-  next(&uni e, sdl.EVENT_QUIT, "quit polled");
-  expect(e.timestamp >= before && e.timestamp <= after, "quit: stamped with the time it was pushed");
-  expectBool(sdl.PollEvent(&uni e), false, "nothing more");
-
+  table();
+  built();
+  // Types between the declared ones, and past them
+  otherType(0x208u, "an undeclared window type");
+  otherType(0x9000u, "a user's own type");
+  expectBool(sdl.pollEvent() is Some, false, "nothing more");
   sdl.Quit();
   done()
 }

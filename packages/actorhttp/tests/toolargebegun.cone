@@ -1,0 +1,228 @@
+// A request body that goes over the route's limit after the response has begun but is not being walked (row 963):
+// the handler answers at once with a 48 MiB body in hand, most of which sits unsent (the client reads nothing until its body is all sent),
+// and the client's body (not sized, so the head cannot be refused) then runs past the route's bodyLimit of 6,000.
+// A broken response must not end as though whole. HTTP/1.1: the connection is aborted, so the client sees the
+// connection end and no End. HTTP/2: the stream is reset with INTERNAL_ERROR (the old code's stopBody gave NO_ERROR,
+// which reads as a cut and clean ending). The client is httpconn's ClientConn on a socket, in the clear: it sends
+// 5,000 bytes, waits for the response head, then sends the rest. (HTTP/3 is h3driver's toolargebegunh3.)
+mod toolargebegun;
+
+import stdio use *;
+import libc;
+import thread;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf, Chain;
+import iocore use SocketAddr;
+import http use *;
+import httpconn;
+import actors;
+import aio use IoLimits;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpBodyPieces;
+
+const total = 20000usize;
+const prefix = 5000usize;
+
+fn piece(n: usize) IoBuf {
+  var b = IoBuf(n);
+  let w = b.spare();
+  var k = 0usize;
+  while k < n {
+    w[k] = u8.from(k % 251usize);
+    k = k + 1usize;
+  }
+  b.setLen(n);
+  b
+}
+
+// Reads the request's body after the handler has returned its answer: the limit meets this reader, not a generator's
+actor Drain {
+  pub async fn go(self, var body: HttpBodyPieces) {
+    var going = true;
+    while going {
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(got) {}
+            case let Err(e) {going = false;}
+          }
+        }
+        case is None {going = false;}
+      }
+    }
+  }
+}
+
+actor Big is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    Drain().go(req.body.pieces());
+    var chunk = String();
+    var i = 0usize;
+    while i < 1024usize {
+      chunk.append("x");
+      i = i + 1usize;
+    }
+    var s = String();
+    i = 0usize;
+    while i < 49152usize {
+      s.append(chunk.view());
+      i = i + 1usize;
+    }
+    HttpResponse.bytes(200u16, s)
+  }
+}
+
+fn makeBig() HttpHandler {
+  let h = Big();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+  pub async fn stop(self) {server.close();}
+}
+
+actor Wire {
+  pub async fn run(self, port: u16, h2: bool, var out: Sender[String]) {
+    let until = Instant.now() + Duration.fromSeconds(30i64);
+    var sock = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {sock <-> s;}
+      case let Err(e) {out.send(String.from("connect failed")); return;}
+    }
+    var cfg = httpconn.Config.make();
+    cfg.h2PriorKnowledge = h2;
+    var c = httpconn.ClientConn.make(cfg, None, Instant.now());
+    var head = RequestHead.make("POST", "/x", "localhost");
+    head.scheme.append("http");
+    let stream = c.request(head, BodyLength.unsized(), Instant.now());
+    var sent = 0usize;
+    var may = prefix;
+    var finished = false;
+    var status = 0u16;
+    var got = 0usize;
+    var ended = false;
+    var reset = String();
+    var closed = false;
+    var settled = false;
+    var going = true;
+    while going {
+      if sent < may {
+        match c.sendData(stream, piece(may - sent)) {
+          case let Some(back) {}
+          else {sent = may;}
+        }
+      }
+      if !finished && sent == total {
+        c.finish(stream);
+        finished = true;
+      }
+      var headNow = false;
+      var more = true;
+      while more {
+        match c.next(Instant.now()) {
+          case is Nothing {more = false;}
+          case let Response(r) {
+            status = r.head.status;
+            may = total;
+            headNow = true;
+          }
+          case let Interim(i) {}
+          case let Data(d) {
+            let st, buf = d.(stream, buf);
+            got = got + buf.len();
+            if !h2 {c.release(st, buf.len());}   // HTTP/2: the window is what keeps the response unsent
+          }
+          case let End(e) {ended = true;}
+          case let Reset(x) {
+            reset = String.from("code ");
+            reset.appendUInt(x.error.code || 99999u64);
+            going = false;
+          }
+          case let GoAway(g) {}
+          case let Closed(x) {closed = true; going = false;}
+        }
+      }
+      if headNow {continue;}
+      let n = c.fill(Instant.now());
+      var chain = Chain.make(1000000000usize);
+      let m = c.takeWire(&uni chain);
+      if m > 0usize {
+        let w = await sock.writeIn(chain, IoLimits.until(until));
+        c.wireSent(m);
+        match w {
+          case let Ok(x) {}
+          case let Err(e) {going = false; closed = true;}
+        }
+        continue;
+      }
+      if ended || !going {break;}
+      if finished && !settled {
+        thread.sleep(Duration.fromMillis(300i64));   // the server has the tail and has acted on it before the client reads
+        settled = true;
+      }
+      var inbound = IoBuf(cfg.recvSize);
+      let rd = await sock.readIn(inbound, IoLimits.until(until));
+      match rd {
+        case var Ok(b) {
+          let eof = b.len() == 0usize;
+          c.wireIn(b, Instant.now());
+          if eof {going = false; closed = true;}
+        }
+        case let Err(e) {going = false; closed = true;}
+      }
+    }
+    var line = String.from("response head ");
+    line.appendUInt(u64.from(status));
+    line.append(", ");
+    line.append(if got > 0usize {"some body"} else {"no body"});
+    line.append(if ended {", clean End"} else {", no clean End"});
+    line.append(if closed {", connection closed"} else {", connection open"});
+    line.append(", reset: '");
+    line.append(reset.view());
+    line.append("'");
+    out.send(line);
+  }
+}
+
+fn one(h2: bool) {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var otx: Sender[String];
+  var orx: Receiver[String];
+  otx, orx = Channel[String].make();
+  printStr(if h2 {"HTTP/2\n"} else {"HTTP/1.1\n"});
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeBig).bodyLimit(6000usize));
+  cfg.conn.h2PriorKnowledge = h2;
+  let a = Acceptor(Server.none());
+  a.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  let w = Wire();
+  w.run(port, h2, otx.clone());
+  let said = orx.recv() || String();
+  printStr("  client: ");
+  printStr(said.view());
+  printStr("\n");
+  a.stop();
+  actors.waitQuiet();
+}
+
+fn main() i32 {
+  initAll();
+  one(false);
+  one(true);
+  0
+}

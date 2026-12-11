@@ -269,6 +269,7 @@ enum TokenTypes {
     HashDefineToken, // '#define("NAME")': the integer a '-D' gave it, 0 where none did, a fact
     HashEachToken, // '#each': repeats a block once per item of a constant list
     HashFieldsToken, // '#fields': the list of a type parameter's field descriptions, in '#each #f in #fields(T)'
+    HashEmbedToken, // '#embed("path")': a file's bytes, read at compile time, as a string literal of them
     HashSizeToken, // '#size(T)': the byte size of a type, once its layout settles
     HashAlignToken, // '#align(T)': the byte alignment of a type, once its layout settles
     HashNameToken, // '#name("get", #f)': a generated member's name, a fixed word joined to a described item's name (provisional spelling)

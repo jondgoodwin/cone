@@ -1,0 +1,202 @@
+// HTTP/3: a request body that goes over the route's limit after the response has begun but is not being walked
+// (row 963; HTTP/1.1 and HTTP/2 are actorhttp's toolargebegun). The handler answers at once with a 48 MiB body in hand
+// and gives the request's body to an actor that reads it after the answer. The client is an h3driver Driver on this
+// thread's Loop: it sends 5,000 bytes of an unsized body, and when the response head has arrived sends the rest (past
+// the route's bodyLimit of 6,000) and finishes, reading none of the response before then. The response is broken, so
+// the client's request must end in failure (the stream reset), not Done and not left open until a timeout.
+mod toolargebegunh3;
+
+import stdio use *;
+import libc;
+import fs;
+import path use Path;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use Loop, Completion, SocketAddr;
+import http use *;
+import tls;
+import actors;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpBodyPieces;
+import h3driver;
+
+// A file of tls's test certificates: congo test runs a test in build/<mode>/tests/<name>/
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  let p = certs(name);
+  match fs.readFile(&p) {
+    case var Ok(r) {return r;}
+    case let Err(e) {}
+  }
+  printStr("cannot read a certificate\n");
+  String()
+}
+
+const total = 20000usize;
+const prefix = 5000usize;
+
+fn piece(n: usize) IoBuf {
+  var b = IoBuf(n);
+  let w = b.spare();
+  var k = 0usize;
+  while k < n {
+    w[k] = u8.from(k % 251usize);
+    k = k + 1usize;
+  }
+  b.setLen(n);
+  b
+}
+
+// Reads the request's body after the handler has returned its answer: the limit meets this reader
+actor Drain {
+  pub async fn go(self, var body: HttpBodyPieces) {
+    var going = true;
+    while going {
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(got) {}
+            case let Err(e) {going = false;}
+          }
+        }
+        case is None {going = false;}
+      }
+    }
+  }
+}
+
+actor Big is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    Drain().go(req.body.pieces());
+    var chunk = String();
+    var i = 0usize;
+    while i < 1024usize {
+      chunk.append("x");
+      i = i + 1usize;
+    }
+    var s = String();
+    i = 0usize;
+    while i < 49152usize {
+      s.append(chunk.view());
+      i = i + 1usize;
+    }
+    HttpResponse.bytes(200u16, s)
+  }
+}
+
+fn makeBig() HttpHandler {
+  let h = Big();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(if server.offersHttp3() {server.port()} else {0u16});
+  }
+  pub async fn stop(self) {server.close();}
+}
+
+fn client(port: u16) {
+  var lp = Loop.mustMake();
+  var ccfg = h3driver.Config.make();
+  ccfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
+  var d = h3driver.Driver.make(ccfg);
+  var conn = h3driver.ConnId.none();
+  match d.connect(&uni lp, SocketAddr.localhost(port), "localhost", 1u64) {
+    case let Ok(c) {conn = c;}
+    case let Err(f) {printStr("  connect failed\n"); return;}
+  }
+  let req = d.request(&uni lp, conn, RequestHead.make("POST", "/x", "localhost"), BodyLength.unsized(), 2u64);
+  var sent = 0usize;
+  var may = prefix;
+  var finished = false;
+  var status = 0u16;
+  var got = 0usize;
+  var done = false;
+  var failed = false;
+  var code = 99999u64;
+  let until = Instant.now() + Duration.fromSeconds(20i64);
+  while !done && !failed && Instant.now() < until {
+    if sent < may {
+      match d.sendData(req, piece(may - sent)) {
+        case let Some(back) {}
+        else {sent = may;}
+      }
+    }
+    if !finished && sent == total {
+      d.finish(req);
+      finished = true;
+    }
+    d.turn(&uni lp);
+    var events = List[h3driver.Event]();
+    d.takeEvents(&uni events);
+    let busy = events.len() > 0usize;
+    var k = 0usize;
+    while k < events.len() {
+      let e = &uni events[k];
+      k = k + 1usize;
+      if e.kind == h3driver.EventKind.Response {
+        status = e.response.status;
+        may = total;
+      } else if e.kind == h3driver.EventKind.Data {
+        got = got + e.buf.len();   // not released: the flow window keeps the response unsent
+      } else if e.isTerminal() {
+        if e.kind == h3driver.EventKind.Done {done = true;} else {failed = true; code = e.failure.error.code || 99999u64;}
+      }
+    }
+    var limit = d.wakeAt();
+    if until < limit {limit = until;}
+    if busy {limit = Instant();}
+    var cs = List[Completion]();
+    lp.poll(limit, &uni cs);
+    var j = 0usize;
+    while j < cs.len() {
+      _ = d.complete(&uni lp, &uni cs[j]);
+      j = j + 1usize;
+    }
+  }
+  var line = String.from("  client: response head ");
+  line.appendUInt(u64.from(status));
+  line.append(if got > 0usize {", some body"} else {", no body"});
+  line.append(if done {", ended whole"} else {", not ended whole"});
+  line.append(if failed {", failed (code "} else {", not failed (code "});
+  line.appendUInt(code);
+  line.append(")");
+  printStr(line.view());
+  printStr("\n");
+  d.end(&uni lp);
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  printStr("HTTP/3: body over the limit after the response began\n");
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
+    .routes(HttpRoutes.make().respond("", "/", &makeBig).bodyLimit(6000usize));
+  let a = Acceptor(Server.none());
+  a.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  client(port);
+  a.stop();
+  actors.waitQuiet();
+  0
+}
