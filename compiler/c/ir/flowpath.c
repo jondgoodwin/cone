@@ -909,6 +909,24 @@ static PathSet *pwPlaceHolds(Place *pl, INode *node) {
     return pwPlaceSlots(pl, pl->deref ? pathSetThrough(pv->holds) : pv->holds);
 }
 
+static int pwReachesPtr(INode *type, int depth);
+
+// A value read from a place whose type holds borrows but only ''static' ones
+// carries only the loans rooted at a global: every way a value is put in such
+// a place gives it no other (pwStaticOnly), so a loan that ends is only the
+// over-approximation of a whole holder's loans, read through a part of it
+static PathSet *pwGlobalRead(INode *type, PathSet *holds) {
+    if (!pathLoans || holds == NULL || type == NULL || !itypeCarriesBorrow(type)
+            || itypeCarriesEndingBorrow(type) || pwReachesPtr(type, 0))
+        return holds;
+    PathSet *kept = holds;
+    for (uint32_t k = 0; k < holds->cnt; ++k) {
+        if (!loanIsGlobal(loanOf(holds->ids[k])))
+            kept = pathSetWithout(kept, holds->ids[k]);
+    }
+    return kept;
+}
+
 // A temporary as the root of a place ('*make()', 'make().x', an owner made
 // here and lent to a call): its value is walked, and it gets a stand-in
 // variable, which holds what that value carries and ends where the temporary
@@ -1760,6 +1778,7 @@ static PathSet *pwPlaceValue(INode **nodep, int move) {
     // ('*&uni r') carries that borrow's loan too
     if (pwCarries(((IExpNode *)*nodep)->vtype))
         holds = pathSetUnion(holds, pl.kept);
+    holds = pwGlobalRead(((IExpNode *)*nodep)->vtype, holds);
     // A borrow copied out of what a call lent, read through the call's result
     if ((*nodep)->tag == DerefTag)
         holds = pwSlotRead((StarNode *)*nodep, holds);
@@ -9066,6 +9085,15 @@ static PathSet *pwValue(INode **nodep, int move) {
         // A borrow made a raw pointer holds no loan of what it pointed at (pwPointerOf)
         if (iexpGetTypeDcl(node)->tag == PtrTag && pwIsBorrowed(iexpGetTypeDcl(((CastNode *)node)->exp)))
             holds = pwPointerOf(holds);
+        // What a name narrowed to a variant reads out of the enum holds only what its own
+        // type does: a variant of only ''static' borrows takes a global's loans alone
+        if (pathLoans) {
+            INode *from = iexpGetTypeDcl(((CastNode *)node)->exp);
+            INode *to = iexpGetTypeDcl(node);
+            if (from->tag == StructTag && to->tag == StructTag && from != to
+                    && (((StructNode *)from)->flags & TraitType))
+                holds = pwGlobalRead(((IExpNode *)node)->vtype, holds);
+        }
         return pwCarries(((IExpNode *)node)->vtype) ? pathSetUntagged(holds) : NULL;
     }
     case IsTag:

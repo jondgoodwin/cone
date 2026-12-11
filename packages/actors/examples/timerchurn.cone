@@ -1,0 +1,100 @@
+// Timer churn, as a busy server makes it (row 1352): 64 connection actors, each
+// holding an idle timer (30 s) and a head timer (5 s). Each round every
+// connection gets one request: the idle timer is cleared and set again, and
+// the head timer is set, then moved earlier. Connections run on whichever worker
+// is free, so many of these are across workers from the one that filed the
+// timer. Every 200 rounds the program prints the timer counters. The live timers
+// stay at 128 however many rounds ran; the entries in the wheels (heldEntries)
+// should stay near that too, and the dead entries discarded (deadEntries) near 0.
+//
+//   congo run --release packages/actors/examples/timerchurn.cone [-- workers rounds]
+
+mod timerchurn;
+
+import stdio use *;
+import actors;
+import time use Instant;
+import collections use List;
+
+fn digits(p: *u8) u32 {
+  var n = 0u32;
+  var q = p;
+  while *q >= 48u8 && *q <= 57u8 {
+    n = n * 10u32 + u32.from(*q - 48u8);
+    q = q + 1usize;
+  }
+  n
+}
+
+fn nowNs() i64 {Instant.now().nanos()}
+
+actor Conn {
+  idle: actors.Timer;
+  head: actors.Timer;
+
+  pub async fn request(self) {
+    idle.clear();
+    idle.set(Instant.fromNanos(nowNs() + 30000000000i64));
+    head.set(Instant.fromNanos(nowNs() + 5000000000i64));
+    head.set(Instant.fromNanos(nowNs() + 4000000000i64));
+  }
+
+  pub async fn finish(self) {
+    idle.clear();
+    head.clear();
+  }
+}
+
+fn show(round: u32) {
+  let s = actors.timerStats();
+  printStr("round "); printUInt(u64.from(round));
+  printStr(" held "); printUInt(s.held);
+  printStr(" entries "); printUInt(s.heldEntries);
+  printStr(" inPlace "); printUInt(s.movesInPlace);
+  printStr(" across "); printUInt(s.movesAcross);
+  printStr(" refiles "); printUInt(s.refiles);
+  printStr(" dead "); printUInt(s.deadEntries);
+  printStr("\n");
+}
+
+fn main(argc: i32, argv: **u8) {
+  initAll();
+  var workers = 0u32;
+  var rounds = 3000u32;
+  if argc > 1i32 {
+    workers = digits(*(argv + 1usize));
+  }
+  if argc > 2i32 {
+    rounds = digits(*(argv + 2usize));
+  }
+  actors.configure(actors.Options(workers: workers));
+  var conns = List[Conn]();
+  var i = 0u32;
+  while i < 64u32 {
+    conns.push(Conn(actors.Timer.make(), actors.Timer.make()));
+    i = i + 1u32;
+  }
+  var r = 0u32;
+  while r < rounds {
+    var j = 0usize;
+    while j < conns.len() {
+      conns[j].request();
+      j = j + 1usize;
+    }
+    if r % 200u32 == 199u32 {
+      actors.waitUntilIdleFor(time.Duration.fromSeconds(20i64));
+      show(r + 1u32);
+    }
+    r = r + 1u32;
+  }
+  actors.waitUntilIdleFor(time.Duration.fromSeconds(20i64));
+  show(r);
+  var j = 0usize;
+  while j < conns.len() {
+    conns[j].finish();
+    j = j + 1usize;
+  }
+  actors.waitUntilIdleFor(time.Duration.fromSeconds(20i64));
+  show(r);
+  finalAll();
+}

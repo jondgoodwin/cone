@@ -29,6 +29,18 @@ pub const kindPayload = 4u8;
 pub const kindDisconnect = 5u8;
 pub const kindDenied = 6u8;
 
+// A guarded connection's packets (and only those) have the guard bit set in
+// the kind byte, and carry the server-given connection id where an unguarded
+// packet carries the session (the header is the same size). A guarded packet's
+// top bit is the key phase, reserved: nothing rotates keys yet, and it is
+// authenticated with the rest of the header. Path validation (RFC 9000
+// section 9) has two kinds, which exist only guarded: the server's challenge to
+// an address a packet came from, and the answer that echoes its token
+pub const kindGuardBit = 0x40u8;
+pub const keyPhaseBit = 0x80u8;
+pub const kindPathChallenge = 7u8;
+pub const kindPathResponse = 8u8;
+
 // A payload packet's fixed part: protocol id 4, kind 1, session 8, sequence 2,
 // ack 2, ack bits 4, then a count of reliable messages 1 and of latest-wins
 // items 1
@@ -229,13 +241,20 @@ struct StreamIn {
   seq: u16;
 }
 
-// The start of a packet: protocol id, kind, session. The kind, or None when
-// the packet is too short, or is of another protocol or session
-fn readPrefix(c: &mut streams.ByteCursor, protocol: u32, session: u64) Option[u8] {
+// The start of a packet: protocol id, kind, session (a guarded connection's
+// connection id). The kind, or None when the packet is too short, or is of
+// another protocol, session or id, or its kind byte is not the sort this
+// connection's packets have (the guard bit set when guarded, and clear when not)
+fn readPrefix(c: &mut streams.ByteCursor, protocol: u32, session: u64, guarded: bool) Option[u8] {
   let magic = c.getBE[u32]()?;
   let kind = c.getByte()?;
   let sess = c.getBE[u64]()?;
   if magic != protocol || sess != session {return None[u8];}
+  if guarded {
+    if (kind & kindGuardBit) == 0u8 {return None[u8];}
+    return Some[u8](kind & 0x3Fu8);
+  }
+  if kind >= kindGuardBit {return None[u8];}
   Some[u8](kind)
 }
 
@@ -412,6 +431,15 @@ pub struct ConnectionCore {
   penalty: i64;               // how long it must stay acceptable to go back to good
   lastPenaltyAt: i64;
   st: ConnectionStats;
+  guard: Option[Guard];   // the application's seal for every payload and disconnect packet; None: the wire is plain
+  guardOverhead: usize;              // what the guard adds to a packet, bytes (0 with none)
+  guardRefused: u64;                 // packets the guard's 'open' refused
+  guarded: bool;                     // a guard is installed
+  wireId: u64;                       // what packets carry after the kind: the session; once guarded, the connection id (setGuardWithId)
+  keyPhase: bool;                    // the key-phase bit guarded packets are sent with
+  pathRng: Rng;                      // the challenge tokens
+  pathToAnswer: List[u64];           // tokens of challenges received, answered at the next poll
+  pathAnswered: List[u64];           // tokens of answers received, for the connection to check (takePathAnswers)
 
   // A new connection that begins now, with the session both ends know
   pub fn make(cfg: NetConfig, session: u64, now: Instant) ConnectionCore {
@@ -435,7 +463,85 @@ pub struct ConnectionCore {
       Array[StreamIn, 64]() <- fill StreamIn(0u16, 0u16), 0usize,
       t, t - cfg.keepAliveMs * msNs, t, false, false, t, notFound, 0i64, false, -1i64, 0i64, 0u64, -1i64, 0i64, 0i64, 0u64, 0i64,
       false, 0i64, 0i64, 0i64, true, -1i64, 4i64 * secNs, t,
-      ConnectionStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0i64, 0i64, 0u32, true))
+      ConnectionStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0i64, 0i64, 0u32, true),
+      None[Guard], 0usize, 0u64, false, session, false, Rng.make(freshSeed()), List[u64](), List[u64]())
+  }
+
+  // 'setGuard' for a connection the server has given the id 'id': every packet
+  // carries it (and the guard bit) from now on, in place of the session
+  pub fn setGuardWithId(self: &mut, g: Guard, id: u64) {
+    self.setGuard(g);
+    wireId = id;
+  }
+
+  // What packets carry after the kind: the session, or a guarded connection's id
+  pub fn connId(self: &) u64 {wireId}
+
+  // The key-phase bit of the packets sent from now on (guarded connections only;
+  // the guard sees it in the header it authenticates). Nothing sets it yet
+  pub fn setKeyPhase(self: &mut, on: bool) {keyPhase = on;}
+
+  // The kind byte of a packet this connection sends
+  fn kindByte(self: &, kind: u8) u8 {
+    if !guarded {return kind;}
+    var k = kind | kindGuardBit;
+    if keyPhase {k = k | keyPhaseBit;}
+    k
+  }
+
+  // A path challenge or answer: the 13-byte header, then the 8-byte token, sealed
+  fn pathPacket(self: &mut, kind: u8, token: u64) IoBuf {
+    var w = streams.Writer.make(21usize);
+    w.putBE[u32](protocolId);
+    w.putByte(self.kindByte(kind));
+    w.putBE[u64](wireId);
+    w.putBE[u64](token);
+    self.sealed(w.intoBuf(), 13usize)
+  }
+
+  // A challenge for an address a packet came from: its token and the datagram
+  // to send there. The sender holds the token until it comes back
+  pub fn pathChallenge(self: &mut) (u64, IoBuf) {
+    let token = pathRng.next();
+    (token, self.pathPacket(kindPathChallenge, token))
+  }
+
+  // The tokens of the answers received since the last call
+  pub fn takePathAnswers(self: &mut) List[u64] {
+    var r = List[u64]();
+    each t in pathAnswered.drain() { r.push(t); }
+    r
+  }
+
+  // Seal this connection's packets from now on with the application's guard.
+  // Called when the handshake ends, before the first payload packet is built
+  // or read. The guard's overhead comes off every packet's room, so maxPacket
+  // holds for the whole datagram
+  pub fn setGuard(self: &mut, g: Guard) {
+    guardOverhead = g.overhead();
+    guard = Some[Guard](g);
+    guarded = true;
+  }
+
+  pub fn isGuarded(self: &) bool {guardOverhead > 0usize || guarded}
+
+  // Packets the guard refused to open (dropped, never answered)
+  pub fn guardRefusals(self: &) u64 {guardRefused}
+
+  // A packet of 'p' whose first 'hlen' bytes are its header, sealed
+  fn sealed(self: &mut, p: IoBuf, hlen: usize) IoBuf {
+    match &mut guard {
+      case let &mut Some[Guard](g) {
+        let all = p.view();
+        let body = g.seal(&all[0usize ..< hlen], &all[hlen ..< all.len]);
+        var w = streams.Writer.make(hlen + body.len());
+        w.put(&all[0usize ..< hlen]);
+        w.put(body.view());
+        return w.intoBuf();
+      }
+      else {}
+    }
+    p
   }
 
   pub fn sessionId(self: &) u64 {session}
@@ -443,10 +549,10 @@ pub struct ConnectionCore {
   pub fn isClosed(self: &) bool {state == CoreState.Closed}
 
   // The largest reliable message, in bytes
-  pub fn maxReliable(self: &) usize {cfg.maxPacket - headerSize - reliableOverhead}
+  pub fn maxReliable(self: &) usize {cfg.maxPacket - headerSize - reliableOverhead - guardOverhead}
 
   // The largest latest-wins value, in bytes
-  pub fn maxLatest(self: &) usize {cfg.maxPacket - headerSize - latestOverhead}
+  pub fn maxLatest(self: &) usize {cfg.maxPacket - headerSize - latestOverhead - guardOverhead}
 
   // ------------------------------------------------------------------
   // What the application sends
@@ -845,6 +951,11 @@ pub struct ConnectionCore {
   pub fn poll(self: &mut, now: Instant, out: &mut Packets, events: &mut List[CoreEvent]) {
     let t = now.nanos();
     if state == CoreState.Closed {return;}
+    if pathToAnswer.len() > 0usize {
+      var todo = List[u64]();
+      each a in pathToAnswer.drain() { todo.push(a); }
+      each a in todo.drain() { out.push(self.pathPacket(kindPathResponse, a)); }
+    }
     if state == CoreState.Closing {
       if !closeSent {
         var c = 0usize;
@@ -926,12 +1037,12 @@ pub struct ConnectionCore {
   // Building a packet
   // ------------------------------------------------------------------
 
-  fn disconnectPacket(self: &) IoBuf {
+  fn disconnectPacket(self: &mut) IoBuf {
     var w = streams.Writer.make(13usize);
     w.putBE[u32](protocolId);
-    w.putByte(kindDisconnect);
-    w.putBE[u64](session);
-    w.intoBuf()
+    w.putByte(self.kindByte(kindDisconnect));
+    w.putBE[u64](wireId);
+    self.sealed(w.intoBuf(), 13usize)
   }
 
   // The bit i of the ack bitfield: whether packet (remoteSeq - 1 - i) arrived
@@ -956,8 +1067,8 @@ pub struct ConnectionCore {
     let seq = nextSeq;
     nextSeq = nextSeq + 1u16;
     p.putBE[u32](protocolId);
-    p.putByte(kindPayload);
-    p.putBE[u64](session);
+    p.putByte(self.kindByte(kindPayload));
+    p.putBE[u64](wireId);
     p.putBE[u16](seq);
     p.putBE[u16](remoteSeq);
     p.putBE[u32](self.ackBits());
@@ -982,7 +1093,7 @@ pub struct ConnectionCore {
     slot.msgs.clear();
 
     // Reliable messages that are due, oldest first, while they fit
-    var budget = cfg.maxPacket - p.len();
+    var budget = cfg.maxPacket - p.len() - guardOverhead;
     var nRel = 0u8;
     let delay = self.resendDelay();
     var id = relOldest;
@@ -1110,7 +1221,7 @@ pub struct ConnectionCore {
     p.fillBE[u8](latCount, nLat);
     st.packetsSent = st.packetsSent + 1u64;
     st.bytesSent = st.bytesSent + u64.from(p.len());
-    p.intoBuf()
+    self.sealed(p.intoBuf(), headerSize - 2usize)
   }
 
   // ------------------------------------------------------------------
@@ -1123,9 +1234,62 @@ pub struct ConnectionCore {
   // its latest-wins values (given if newer than any delivered)
   pub fn receive(self: &mut, dg: &Bytes, now: Instant, events: &mut List[CoreEvent]) bool {
     if state != CoreState.Active {return false;}
+    if guarded {
+      // Open it first: nothing of the packet is believed, or answered, until
+      // the guard has authenticated its header and its body. What it opens to
+      // is read as a plain packet, the header in front of the opened body
+      let data = dg.view();
+      var c = streams.ByteCursor.over(data);
+      let Some(kind) = readPrefix(&mut c, protocolId, wireId, true) else {
+        st.packetsInvalid = st.packetsInvalid + 1u64;
+        return false;
+      };
+      let hlen = if kind != kindPayload {13usize} else {headerSize - 2usize};
+      if (kind != kindPayload && kind != kindDisconnect && kind != kindPathChallenge && kind != kindPathResponse) || data.len < hlen {
+        st.packetsInvalid = st.packetsInvalid + 1u64;
+        return false;
+      }
+      var opened: Option[List[u8]] = None[List[u8]];
+      match &mut guard {
+        case let &mut Some[Guard](g) {
+          opened = g.open(&data[0usize ..< hlen], &data[hlen ..< data.len]);
+        }
+        else {}
+      }
+      let Some(body) = opened else {
+        guardRefused = guardRefused + 1u64;
+        return false;
+      };
+      if kind == kindPathChallenge || kind == kindPathResponse {
+        // The 8-byte token, authenticated: a challenge is answered at the next
+        // poll, an answer is for the connection to check against what it sent
+        var pr = PacketReader.start();
+        let token = pr.rdU64(body.view());
+        if !pr.ok || body.len() != 8usize {
+          st.packetsInvalid = st.packetsInvalid + 1u64;
+          return false;
+        }
+        if kind == kindPathChallenge {
+          if pathToAnswer.len() < 8usize {pathToAnswer.push(token);}
+        } else {
+          if pathAnswered.len() < 8usize {pathAnswered.push(token);}
+        }
+        return true;
+      }
+      var w = streams.Writer.make(hlen + body.len());
+      w.put(&data[0usize ..< hlen]);
+      w.put(body.view());
+      let plain = w.intoBuf().freeze();
+      return self.receivePlain(&plain, now, events);
+    }
+    self.receivePlain(dg, now, events)
+  }
+
+  // 'receive' for a packet in the clear (a guard's opened packet, or no guard)
+  fn receivePlain(self: &mut, dg: &Bytes, now: Instant, events: &mut List[CoreEvent]) bool {
     let data = dg.view();
     var c = streams.ByteCursor.over(data);
-    let kind = match readPrefix(&mut c, protocolId, session) {
+    let kind = match readPrefix(&mut c, protocolId, wireId, guarded) {
       case let Some(k) {k}
       else {
         st.packetsInvalid = st.packetsInvalid + 1u64;

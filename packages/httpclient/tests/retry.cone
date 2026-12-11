@@ -547,6 +547,23 @@ fn main() i32 {
   let noLoc = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/302").view()));
   expect(noLoc.last == EventKind.Done && noLoc.status == 302u16, "a 302 with no Location: the answer itself");
 
+  // Request.noReuse(): its connection is closed when the exchange ends, so each takes a new one; plain requests
+  // keep sharing one
+  cl.closeIdle(&uni lp);
+  idleFor(&uni cl, &uni sv, &uni lp, Duration.fromMillis(50i64));
+  let acc0 = sv.accepted;
+  let nr1 = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/200").view()).noReuse());
+  let nr2 = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/200").view()).noReuse());
+  expect(nr1.last == EventKind.Done && nr2.last == EventKind.Done, "noReuse: both answered");
+  expect(!nr1.timing.reused && !nr2.timing.reused, "noReuse: neither on a reused connection");
+  expectUInt(sv.accepted - acc0, 2u64, "noReuse: the server accepted two connections");
+  let acc1 = sv.accepted;
+  let pl1 = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/200").view()));
+  let pl2 = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/200").view()));
+  expect(pl1.last == EventKind.Done && pl2.last == EventKind.Done, "plain: both answered");
+  expect(pl2.timing.reused, "plain: the second on the first's connection");
+  expectUInt(sv.accepted - acc1, 1u64, "plain: the server accepted one connection");
+
   // Every fetch answered once; every buffer home
   let s = cl.stats();
   expectUInt(s.fetches, s.done + s.failed + s.cancelled + s.timedOut, "every fetch has had its one final answer");

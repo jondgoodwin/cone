@@ -1461,7 +1461,10 @@ one only where the place the reference's caller loan stands for holds one its
 part flows to -- for a field of a struct declaring lifetimes, one of that
 field's, and for a part of the same parameter moved within it to a field not
 known, every one (`loanStoredApart`, from `pwStoreEscapes` and
-`pwCallStores`): `ErrorEscape` or `ErrorCallEscape` (`loanApart`). Both sides
+`pwCallStores`): `ErrorEscape` or `ErrorCallEscape` (`loanApart`, which tells one
+fault once: a closure's body is walked again as a function of its own, a
+generation later, with fresh nodes and loan numbers, so it also keys a fault on
+its source position, how it escaped and the borrow and variable it names). Both sides
 read the parts the same way, so what a callee is held to is exactly what its
 callers assume. Two names flow only where they are one, or the signature's
 `where` clause orders them (`'a >= 'b`, `'a == 'b`, transitively;
@@ -1586,7 +1589,11 @@ gives the spelling for a struct holding a borrow that ends,
 it carries, so no enclosing literal or later store reports them again. A
 type reaching a raw pointer by value or through an owning reference is not
 asked whole (`pwReachesPtr`): a pointer's loans are its own, of what it was
-made from; its `'static` fields are asked where each is given a value. A
+made from; its `'static` fields are asked where each is given a value. By the
+same invariant a name read whose type holds only `'static` borrows carries only
+the loans rooted at a global (`pwGlobalRead`, in `pwValue`'s read): a
+`Result[&Array[u8], DataError]` whose `Ok` arm borrowed a local still hands on
+its narrowed `Err(e)` payload. A
 function whose only such literal hands its value straight to a call holds
 nothing else that gates it, so the literal is a trigger
 (`FlowGateStatic`). Whether a value a body makes holds loans is still
