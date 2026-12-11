@@ -55,6 +55,7 @@ struct Pair {
   closed: bool;
   requests: usize;
   newestFirst: bool;       // the server fills the newest response first
+  overfeed: bool;          // the server queues whole pieces whatever the peer's credit (a piece larger than the window)
 }
 
 fn connectPair(ccfg: http2.Config, size: usize, release: u32) Pair {
@@ -64,7 +65,7 @@ fn connectPair(ccfg: http2.Config, size: usize, release: u32) Pair {
   Pair(client: http2.Connection.client(ccfg, now), server: httpconn.ServerConn.make(scfg, None[Uni[httpconn.Layer]], now),
     toServer: Chain.make(0xFFFFFFFFFFFFFFFFusize), toClient: Chain.make(0xFFFFFFFFFFFFFFFFusize), now: now,
     outs: List[Out](), ins: List[In](), size: size, release: release, readsSocket: true, most: 0usize,
-    closed: false, requests: 0usize, newestFirst: false)
+    closed: false, requests: 0usize, newestFirst: false, overfeed: false)
 }
 
 fn note(p: &uni Pair) {
@@ -82,8 +83,12 @@ fn feedServer(p: &uni Pair) bool {
       let left = p.outs[i].size - p.outs[i].at;
       var m = if left > piece {piece} else {left};
       let credit = p.server.sendCredit(stream);
-      if credit == 0usize {break;}
-      if credit < m {m = credit;}
+      if p.overfeed {
+        m = if left > 262144usize {262144usize} else {left};      // one piece bigger than any window
+      } else {
+        if credit == 0usize {break;}
+        if credit < m {m = credit;}
+      }
       var b = IoBuf(m);
       var k = 0usize;
       while k < m {
@@ -347,8 +352,62 @@ fn socketStalled() {
   expectUInt(u64.from(whole(&p)), 100u64, "...and every response complete once it reads");
 }
 
+fn blockWindows() http2.Config {
+  var cfg = http2.Config.make();
+  cfg.creditBudget = 262144u64;
+  cfg.streamWindow = 65536u32;
+  cfg.connectionWindowSize = 65536u32;
+  cfg
+}
+
+// Design chat, 11 Dec: a WINDOW_UPDATE that opens a block of credit for queued data counts as the send side moving, though the
+// socket took nothing. (The test's wireSent does not mark progress, so the credit is the only progress here.)
+fn creditIsProgress() {
+  SendShare.configure(budget, 86016usize);
+  var p = connectPair(blockWindows(), 1048576usize, 0u32);
+  p.requests = 1usize;
+  p.overfeed = true;
+  run(&uni p,20000u32, 20u32);
+  expect(p.server.heldToSend() > 0usize, "a download bigger than its window: the server holds bytes for credit");
+  expect(!p.server.sendStalled(p.now), "...and is not stalled at once");
+  p.now = p.now + Duration.fromSeconds(31i64);
+  expect(p.server.sendStalled(p.now), "...but is past the 30 s deadline with nothing moving");
+  // a one-byte WINDOW_UPDATE (on the connection, then on the stream) is a trickle, not a peer that reads
+  var k = 0u32;
+  while k < 2u32 {
+    var w = IoBuf(16usize);
+    w.putUint(4u64, 3usize, true);
+    w.putNum[u8](8u8, true);
+    w.putNum[u8](0u8, true);
+    w.putNum[u32](if k == 0u32 {0u32} else {1u32}, true);
+    w.putNum[u32](1u32, true);
+    p.server.wireIn(w, p.now);
+    k = k + 1u32;
+  }
+  expect(p.server.sendStalled(p.now), "one-byte WINDOW_UPDATEs are not progress: still stalled");
+  // the client reads and returns a block of credit: the peer is moving
+  var i = 0usize;
+  while i < p.ins.len() {
+    if p.ins[i].held > 0usize {
+      p.client.release(p.ins[i].stream, p.ins[i].held);
+      p.ins[i].held = 0usize;
+    }
+    i = i + 1usize;
+  }
+  // (only what the client sends reaches the server: the server's own writes, which would be progress too, are not run)
+  var out = p.client.pollTransmit(p.now);
+  while true {
+    match out.popFront() {
+      case var Some(b) {p.server.wireIn(b, p.now);}
+      case is None[IoBuf] {break;}
+    }
+  }
+  expect(!p.server.sendStalled(p.now), "a block of credit returned: the connection is not stalled, its send side moved");
+}
+
 fn main() i32 {
   setLimits(268435456usize, 8388608usize);
+  creditIsProgress();
   smallCredit();
   unread();
   inOrder(2usize);

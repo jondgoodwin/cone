@@ -152,7 +152,7 @@ actor Trickler {
         let w0 = await s.write(hello);
         var req = IoBuf(64usize);
         frame(&uni req, 0u64, 4u8, 1u8, 0u32);                // SETTINGS ack
-        frame(&uni req, 13u64, 1u8, 5u8, 1u32);               // HEADERS, END_HEADERS, END_STREAM
+        frame(&uni req, 12u64, 1u8, 5u8, 1u32);               // HEADERS, END_HEADERS, END_STREAM
         req.putNum[u8](0x82u8, true);                         // :method GET
         req.putNum[u8](0x86u8, true);                         // :scheme http
         req.putNum[u8](0x44u8, true);                         // :path /down
@@ -200,12 +200,15 @@ actor SlowReader {
         let w0 = await s.write(hello);
         var req = IoBuf(64usize);
         frame(&uni req, 0u64, 4u8, 1u8, 0u32);                // SETTINGS ack
-        frame(&uni req, 13u64, 1u8, 5u8, 1u32);
+        frame(&uni req, 12u64, 1u8, 5u8, 1u32);
         req.putNum[u8](0x82u8, true);
         req.putNum[u8](0x86u8, true);
         req.putNum[u8](0x44u8, true);
         req.putNum[u8](0x05u8, true);
         req.append("/slow");
+        req.putNum[u8](0x01u8, true);
+        req.putNum[u8](0x01u8, true);
+        req.putNum[u8](0x68u8, true);
         let w1 = await s.write(req);
         var unreturned = 0u64;
         var empty = 0u32;      // reads in a row that gave nothing: the server has closed it (a read at its end gives nothing at once)
@@ -239,8 +242,7 @@ actor SlowReader {
       }
       case let Err(e) {}
     }
-    printStr("# DBG slow done total "); printUInt(total); printStr("\n");
-    got.send(if alive {total} else {total + 1000000000u64});
+    got.send(if alive {total} else {0u64});
   }
 }
 
@@ -311,7 +313,6 @@ fn main() i32 {
     printStr("honest downloads that arrived whole: "); printUInt(whole); printStr(" of "); printUInt(honestN); printStr("\n");
     // the slow honest client moves, so it is kept to the end of its download; the trickler is closed
     let slowGot = lrx.recvTimeout(Duration.fromSeconds(120i64)) || 0u64;
-    printStr("# DBG slowGot "); printUInt(slowGot); printStr("\n");
     printStr("the slow honest client (a chunk per 400 ms, past the deadline) kept and whole: "); printStr(yes(slowGot >= slowBytes)); printStr("\n");
     let trickled = krx.recvTimeout(Duration.fromSeconds(60i64)) || 0u64;
     printStr("the one-byte trickler was closed: "); printStr(yes(trickled == 1u64)); printStr("\n");
