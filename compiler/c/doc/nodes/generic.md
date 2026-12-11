@@ -1274,6 +1274,17 @@ requirement, a method an object defines) answers as before. Nothing may read an 
 body; whatever walks `value` of an instance's method asks `later` first, and generation
 stops with a compiler defect on a reference to one (`genlUnmadeDefect`).
 
+**An imported actor's methods wait too** (row 1112; `fnBodyDeferImported`). An include file
+holds an actor whole, state and bodies, but a program that imports the package never generates
+those bodies: the package's own compile checked them and defines them. So in a module this
+compile does not generate (`FlagGenMod` unset), each method of an actor's state, and of the
+types `actor` generated, is given a `later` marked `imported` once its signature and receiver
+are checked. It is no copy: `value` is its own body, and nothing queues it (a reference needs
+only its symbol, so `genlUnmadeDefect` passes it). Only an analysis that reads the body checks
+it: `fnBodyDemand`, from `fnBodyDemandReach` (shape inference, the `parallel each` helper's
+global writes, a module `init`'s reads) or from `siBodyReady`. `--allmethods`, a trust report
+and the optional warnings (`fnBodyImportedEager`) check them all, as before.
+
 **What a later copy needs** (`FnBodyContext`, one per instance or per trait taken into a
 type, and `FnBodyLater`, one per method): what made it, `Self`, the block scope, the
 generic's parameters and arguments (hooked again by `clonePushState`), the clone's

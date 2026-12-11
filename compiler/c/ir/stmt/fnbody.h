@@ -37,6 +37,19 @@ extern int fnBodyFlowing;
 // Does this declaration have a body that is not yet made?
 #define fnBodyUnmade(node) ((node)->tag == FnDclTag && ((FnDclNode*)(node))->later != NULL)
 
+// Set where an option asks for what every body says (a trust report, optional warnings):
+// imported actors' methods are then checked as they are reached
+extern int fnBodyImportedEager;
+
+// An imported actor's method: the include file holds it whole, this compile never
+// generates it, and its package checked it. Its body is left unchecked, to be checked
+// only if an analysis reads it (fnBodyDemand, siBodyReady). Answers 0 where the body
+// is to be checked now. 'sigfailed' as for fnBodyNoteCheckable
+int fnBodyDeferImported(FnDclNode *fn, int sigfailed);
+
+// Is this such a method, still unchecked?
+int fnBodyImportedUnchecked(FnDclNode *fn);
+
 // May this method of a generic type's template wait, in an instance, for a use?
 int fnBodyMayWait(StructNode *template, FnDclNode *oldfn);
 
