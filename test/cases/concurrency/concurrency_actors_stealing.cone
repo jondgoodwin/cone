@@ -36,12 +36,13 @@ struct Results {
   pub spreaderOn: Atomic[u64];  // the spreader's worker, as a bit
   pub done: Atomic[u64];
   pub check: Atomic[u64];
+  pub gaveUp: Atomic[u64];      // 1 once a target's 60 s wait ran out: later targets do not wait again
 }
 
 let results: Results;
 
 fn @initpure init() {
-  results = Results(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+  results = Results(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
 // ---- Target: does some work when asked ----
@@ -61,11 +62,14 @@ actor Target {
     // A target on the spreader's own worker holds that worker until a target has run on another one (up to 60 s):
     // the rest of the queue can then run elsewhere only by being stolen, however late a loaded machine wakes a
     // thief. The wait is on that event, not on the scheduler's timing
-    if (me & results.spreaderOn.load()) != 0u64 {
+    // If no thief ever comes, only the first target waits the 60 s; the test then fails on its output, which says
+    // "run on a worker other than the spreader's false"
+    if (me & results.spreaderOn.load()) != 0u64 && results.gaveUp.load() == 0u64 {
       let limit = time.Instant.now() + time.Duration.fromMillis(60000);
       while (results.ranOn.load() & ~results.spreaderOn.load()) == 0u64 && time.Instant.now() < limit {
         thread.sleep(time.Duration.fromMillis(1));
       }
+      if (results.ranOn.load() & ~results.spreaderOn.load()) == 0u64 {results.gaveUp.store(1u64);}
     }
     results.ranOn.bitOr(me);
     results.check.add(x & 1u64);
