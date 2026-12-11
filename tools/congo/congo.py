@@ -2038,7 +2038,7 @@ class Linker:
         dynamic.write_text("{\n  cnmalloc_*;\n};\n")
         # A release link drops the sections no live code reaches, as Windows' /OPT:REF does: the compiler gives every
         # symbol a section of its own for this. The symbols the dynamic list exports stay roots. Debug links are left alone.
-        strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else ["-Wl,--gc-sections"]) if release else []
+        strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else []) if release else []
         driver = sanitize_cc(self.tool) if SANITIZE[0] else self.tool
         return [driver, *map(str, objs), *extra, str(self.conestd),
                 *(f"-L{p}" for p in paths), *(f"-l{lib}" for lib in libraries),
