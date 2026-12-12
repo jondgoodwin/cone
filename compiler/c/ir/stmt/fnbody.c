@@ -8,7 +8,6 @@
 #include "../../shared/error.h"
 
 #include <string.h>
-#include <stdio.h>
 int fnBodyAll = 0;
 int fnBodyFlowing = 0;
 int fnBodyImportedEager = 0;
@@ -354,7 +353,6 @@ void fnBodyDemand(FnDclNode *fn) {
         return;
     // A signature under way, or a flow walk: it waits in the queue
     if (fnBodyChecking(fn) || fnBodyFlowing) {
-        fprintf(stderr, "TRACE demand %s queued checking=%d flowing=%d\n", fn->namesym ? &fn->namesym->namestr : "?", (int)fnBodyChecking(fn), (int)fnBodyFlowing);
         fnBodyQueue((INode *)fn);
         return;
     }
@@ -439,20 +437,15 @@ static int reachNode(INode *node, void *ctx) {
 void fnBodyDemandReach(FnDclNode *fn) {
     // A body must wait for layouts, as the members of a type do, and for a flow
     // walk to end
-    if (fnBodyAll || structLayoutInFlight() || fnBodyFlowing) {
-        fprintf(stderr, "TRACE reach %s refused all=%d layout=%d flowing=%d\n", fn->namesym ? &fn->namesym->namestr : "?", (int)fnBodyAll, (int)structLayoutInFlight(), (int)fnBodyFlowing);
+    if (fnBodyAll || structLayoutInFlight() || fnBodyFlowing)
         return;
-    }
     ReachSet set = {NULL, 0, 0, ++reachMark};
-    fprintf(stderr, "TRACE reach-start %s done=%d mark=%u/%u\n", fn->namesym ? &fn->namesym->namestr : "?", (int)fn->reachdone, (unsigned)fn->reachmark, (unsigned)set.mark);
     reachAdd(&set, fn);
     int complete = 1;
     for (uint32_t i = 0; i < set.used; ++i) {
         FnDclNode *next = set.fns[i];
-        fprintf(stderr, "TRACE reach-visit %s later=%d typed=%d\n", next->namesym ? &next->namesym->namestr : "?", next->later != NULL, (int)((next->dclinfo.facts & DclBodyTyped) != 0));
         if (next->later)
             fnBodyDemand(next);
-        fprintf(stderr, "TRACE  after demand %s later=%d typed=%d tc=%d\n", next->namesym ? &next->namesym->namestr : "?", next->later != NULL, (int)((next->dclinfo.facts & DclBodyTyped) != 0), (int)((next->flags & TypeChecked) != 0));
         if (next->later || !(next->dclinfo.facts & DclBodyTyped)) {
             if (next->value && !(next->flags & FlagExtern) && !(next->dclinfo.facts & DclIntrinsic))
                 complete = 0;

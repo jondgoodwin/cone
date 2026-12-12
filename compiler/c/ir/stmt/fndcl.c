@@ -828,8 +828,11 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     if (!fstate.dropgate && !seams && !yields)
         fnnode->releasesknown = 1;
     // A name narrowed by a test is followed where a 'mut' borrow of it is held, which only
-    // a marked function can hold: its callees are checked first, as for any followed narrowing
-    if (fstate.narrowname && fstate.gate)
+    // a marked function can hold: its callees are checked first, as for any followed narrowing.
+    // Any function with a gate bit is marked so (whether a name was narrowed is not asked: a
+    // flag for it was read here before any code set it, so it held stack garbage, and the
+    // verdicts of about 1 compile in 160 differed; row 1433)
+    if (fstate.gate)
         fstate.gate |= FlowGateShape;
     if ((fstate.gate || fstate.dropgate || flowGpu || seams || yields) && errors == errorsOnEntry) {
         int loans = fstate.gate != 0 || flowGpu || seams || yields;
@@ -860,7 +863,6 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
                 fnnode->releasesknown = 1;
             // A call the walk could not judge, for a body not checked yet: made
             // again at the end of type check, for that verdict alone
-            if (flowShapeRetry) fprintf(stderr, "TRACE fn %s retry errs %d\n", &fnnode->namesym->namestr, (int)(errors - errorsOnEntry));
             if (flowShapeRetry && errors == errorsOnEntry)
                 shapeWalkDefer(fnnode, 0, seams);
         }
