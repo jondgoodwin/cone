@@ -1,0 +1,63 @@
+
+// The turn budget, CONE_ACTOR_TURN, unset: nothing changes. The batch stays as
+// configured (100 by default; the knob is not a default change), so A's turn ends
+// after 100 messages and B, queued behind them, runs once A has handled 100, not 8.
+// Same shape as turnbudget (one worker, a Driver queues 1000 for A then one for B);
+// the variable is cleared first, so the test holds when the suite runs with it set.
+
+mod turnbudgetunset;
+
+import actors;
+import env;
+import stdio use *;
+
+let handled: Atomic[u64];
+let bSaw: Atomic[u64];
+
+fn @initpure init() {
+  handled = Atomic[u64].of(0u64);
+  bSaw = Atomic[u64].of(0u64);
+}
+
+actor A {
+  pub async fn msg(self, n: u64) {
+    let c = handled.add(1u64) + 1u64;
+    if n == 999u64 {
+      printStr("B ran after ");
+      printInt(i64.from(bSaw.load()));
+      printStr(" of A's 1000\n");
+      printStr("A handled ");
+      printInt(i64.from(c));
+      printStr("\n");
+    }
+  }
+}
+
+actor B {
+  pub async fn once(self) {
+    bSaw.store(handled.load());
+  }
+}
+
+actor Driver {
+  pub async fn go(self, a: A, b: B) {
+    var i = 0u64;
+    while i < 1000u64 {
+      a.msg(i);
+      i = i + 1u64;
+    }
+    b.once();
+  }
+}
+
+fn main() {
+  initAll();
+  env.unset("CONE_ACTOR_TURN");
+  actors.configure(actors.Options(workers: 1u32));
+  {
+    let a = A();
+    let b = B();
+    let d = Driver();
+    d.go(a, b);
+  }
+}
