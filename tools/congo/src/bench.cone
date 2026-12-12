@@ -350,12 +350,42 @@ fn cmdBench(filter: &str, hasFilter: bool, tagGiven: &str, hasTag: bool, compare
   0i32
 }
 
-// The default tag: the date and time the run began, as '%Y%m%d-%H%M%S' (UTC:
-// Congo has no local zone to ask for, where congo.py writes local time)
-fn timeStamp() String {
-  let at = calendar.DateTime.fromTimestamp(time.Timestamp.now());
-  match at.format("%Y%m%d-%H%M%S") {
-    case var Ok(ok) { var s = String(); s <-> ok; s }
-    case is Err { String.from("run") }
+// kernel32's clock in the machine's local zone, as congo.py's time.strftime reads it
+extern {
+  fn @c(system) GetLocalTime(st: *u8);
+}
+
+// n as exactly width decimal digits (its low ones), zeros on the left
+fn digitsOf(out: &mut String, n: u32, width: usize) {
+  var div = 1u32;
+  var k = 1usize;
+  while k < width { div = div * 10u32; k = k + 1usize; }
+  while div > 0u32 {
+    out.appendByte(u8.from(48u32 + (n / div) % 10u32));
+    div = div / 10u32;
   }
+}
+
+// The default tag: the date and time the run began, in the machine's local
+// zone as '%Y%m%d-%H%M%S', as congo.py writes it. SYSTEMTIME is eight
+// little-endian u16s: year month weekday day hour minute second millisecond
+fn timeStamp() String {
+  let st = libc.malloc(16usize);
+  GetLocalTime(st);
+  var f = List[u32]();
+  var k = 0usize;
+  while k < 8usize {
+    f.push(u32.from(st[2usize * k]) + 256u32 * u32.from(st[2usize * k + 1usize]));
+    k = k + 1usize;
+  }
+  libc.free(st);
+  var s = String();
+  digitsOf(&mut s, f[0usize], 4usize);
+  digitsOf(&mut s, f[1usize], 2usize);
+  digitsOf(&mut s, f[3usize], 2usize);
+  s.appendByte(u8.from(45u32));
+  digitsOf(&mut s, f[4usize], 2usize);
+  digitsOf(&mut s, f[5usize], 2usize);
+  digitsOf(&mut s, f[6usize], 2usize);
+  s
 }
