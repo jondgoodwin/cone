@@ -251,18 +251,100 @@ fn runLane(lane: Lane) {
 // global is the workgroup running's own, as on the GPU each workgroup has
 // its own; and nothing resets it between workgroups, as nothing does on the
 // GPU, where workgroup memory starts undefined.
+//
+// The threads are the kernel's own and are kept between its dispatches (see
+// LanePool): starting a thread costs a Windows process the loader lock and
+// every loaded DLL's thread-attach call (a GPU driver's among them), some
+// milliseconds each, and a test of a hundred dispatches of 128 invocations
+// spent minutes there (row 1435).
 fn runTogether(kernel: &Kernel, view: &Array[Words], x: u32, y: u32, z: u32) {
   let size = kernel.workgroup[0usize] * kernel.workgroup[1usize] * kernel.workgroup[2usize];
   var t = Together(Atomic[u32].of(0u32), Atomic[u32].of(0u32), size, kernel as *Kernel,
     if view.len > 0usize { &view[0usize] as *Words } else { null as *Words }, view.len, [x, y, z]);
   let pt = &mut t as *Together;
-  {
-    // A handle dropped joins its thread: every one, at the block's end
-    var lanes = List[thread.Thread[void]]();
-    var l = 0u32;
-    while l < size {
-      lanes.push(thread.start(Lane(pt, l), &runLane));
-      l = l + 1u32;
+  let pool = &mut (*(kernel as *Kernel)).lanes as *LanePool;
+  (&mut *pool).run(pt, size);
+}
+
+// A kernel's lanes between its dispatches: one thread for each invocation of
+// a workgroup, started by the first dispatch and kept, asleep on 'job', until
+// the kernel is dropped. A dispatch hands them its Together, bumps 'job' to
+// wake them, and sleeps on 'done' until every lane has finished its share.
+struct LaneShared {
+  job: Atomic[u32];             // moves on at each dispatch (and at the stop)
+  done: Atomic[u32];            // lanes that have finished this dispatch
+  stop: Atomic[u32];            // 1: the kernel is gone, the lanes end
+  together: *Together;          // the dispatch being run
+  size: u32;                    // lanes
+}
+
+// What a pooled thread is given: the shared state, and its invocation's place
+struct PoolWorker is Sendable {
+  shared: *LaneShared;
+  index: u32;
+}
+
+// A pooled thread's work: sleep until a dispatch is given, run its lane of
+// it, count itself done, and sleep again
+fn poolLane(w: PoolWorker) {
+  let s = w.shared;
+  var seen = 0u32;
+  while true {
+    var job = (*s).job.load();
+    while job == seen {
+      sync.futexWait(&(*s).job, seen);
+      job = (*s).job.load();
+    }
+    seen = job;
+    if (*s).stop.load() != 0u32 { return; }
+    runLane(Lane((*s).together, w.index));
+    if (*s).done.add(1u32) == (*s).size - 1u32 {
+      sync.futexWakeAll(&(*s).done);
+    }
+  }
+}
+
+pub struct LanePool {
+  shared: *LaneShared;
+  threads: List[thread.Thread[void]];
+
+  fn none() LanePool { LanePool(null as *LaneShared, List[thread.Thread[void]]()) }
+
+  // One dispatch over 'size' lanes, started here if need be; it returns when
+  // every lane has finished
+  fn run(self: &mut, together: *Together, size: u32) {
+    if shared as usize == 0usize {
+      let s = libc.malloc(mem.sizeof[LaneShared]()) as *LaneShared;
+      if s as usize == 0usize { fail("runTwin: out of memory"); return; }
+      mem.writeRaw[LaneShared](s, LaneShared(Atomic[u32].of(0u32), Atomic[u32].of(0u32), Atomic[u32].of(0u32),
+        together, size));
+      shared = s;
+      var l = 0u32;
+      while l < size {
+        threads.push(thread.start(PoolWorker(s, l), &poolLane));
+        l = l + 1u32;
+      }
+    }
+    let s = shared;
+    (*s).together = together;
+    (*s).done.store(0u32);
+    (*s).job.add(1u32);
+    sync.futexWakeAll(&(*s).job);
+    var d = (*s).done.load();
+    while d < size {
+      sync.futexWait(&(*s).done, d);
+      d = (*s).done.load();
+    }
+  }
+
+  // The kernel is dropped: the lanes end, and are joined
+  fn final(self: &uni) {
+    if shared as usize != 0usize {
+      (*shared).stop.store(1u32);
+      (*shared).job.add(1u32);
+      sync.futexWakeAll(&(*shared).job);
+      threads.clear();
+      libc.free(shared as *u8);
     }
   }
 }
