@@ -3201,6 +3201,35 @@ class RuntimeLibraries(unittest.TestCase):
             """)
         return self.root / "app.cone"
 
+    def test_a_runtime_dll_is_a_hard_link_to_the_store_and_a_change_does_not_write_through(self):
+        import hashlib
+        store = self.root / "dllstore"
+        self.env["CONGO_DLL_STORE"] = str(store)
+        if True:
+            packages = self.root / "cpkgs"
+            self.registry(packages)
+            pkg = self.tri(packages, '["tri3"]')
+            self.app()
+            run = self.congo("run", "app.cone", cwd=self.root)
+            self.assertEqual(self.program_output(run), "42\n")
+            out = lone_out(self, "app")
+            source = pkg / "clib" / "tri3.dll"
+            first = hashlib.sha256(source.read_bytes()).hexdigest()
+            stored = store / first / "tri3.dll"
+            self.assertTrue(stored.is_file())
+            self.assertEqual(os.stat(out / "tri3.dll").st_ino, os.stat(stored).st_ino)
+            # Another worktree's link to the same store copy
+            other = self.root / "other-tri3.dll"
+            os.link(stored, other)
+            # The DLL changes: this build replaces its file; the other link and
+            # the store keep the old bytes
+            source.write_bytes(source.read_bytes() + b"\0")
+            run = self.congo("run", "app.cone", cwd=self.root)
+            self.assertEqual(self.program_output(run), "42\n")
+            self.assertEqual((out / "tri3.dll").read_bytes(), source.read_bytes())
+            self.assertEqual(hashlib.sha256(other.read_bytes()).hexdigest(), first)
+            self.assertEqual(hashlib.sha256(stored.read_bytes()).hexdigest(), first)
+
     def test_a_runtime_dll_is_copied_beside_the_program(self):
         packages = self.root / "cpkgs"
         self.registry(packages)
@@ -5892,6 +5921,72 @@ def run_in_parallel(jobs: int) -> int:
     else:
         print("OK" + (f" ({', '.join(details)})" if details else ""))
     return 1 if bad else 0
+
+
+@unittest.skipUnless(IS_WINDOWS, "runtime DLLs are placed on Windows only")
+class RuntimeStore(unittest.TestCase):
+    """Runtime DLLs are hard links to one stored copy per content (row 1357),
+    and every writer deletes a target before writing, so a rebuild in one
+    worktree never changes the bytes another worktree's link shows."""
+
+    def setUp(self):
+        import unittest.mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.store = self.root / "store"
+        patch = unittest.mock.patch.dict(os.environ, {"CONGO_DLL_STORE": str(self.store)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.src = self.root / "src"
+        self.src.mkdir()
+        for w in ("wt1", "wt2"):
+            (self.root / w).mkdir()
+
+    def sha(self, p: Path) -> str:
+        import hashlib
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    def test_two_worktrees_share_one_stored_copy_and_a_rebuild_does_not_write_through(self):
+        dll = self.src / "x.dll"
+        dll.write_bytes(b"MZ-one" * 1000)
+        one = self.sha(dll)
+        self.assertTrue(congo.copy_runtime(dll, self.root / "wt1", "x"))
+        self.assertTrue(congo.copy_runtime(dll, self.root / "wt2", "x"))
+        a, b = self.root / "wt1" / "x.dll", self.root / "wt2" / "x.dll"
+        stored = self.store / one / "x.dll"
+        self.assertTrue(stored.is_file())
+        self.assertEqual(os.stat(a).st_ino, os.stat(b).st_ino)
+        self.assertEqual(os.stat(a).st_ino, os.stat(stored).st_ino)
+        self.assertEqual(os.stat(a).st_nlink, 3)
+        # Unchanged: nothing is placed again
+        self.assertFalse(congo.copy_runtime(dll, self.root / "wt1", "x"))
+        # The DLL changes; worktree 1 rebuilds. Worktree 2's bytes stay.
+        dll.write_bytes(b"MZ-two" * 1000)
+        two = self.sha(dll)
+        self.assertTrue(congo.copy_runtime(dll, self.root / "wt1", "x"))
+        self.assertEqual(self.sha(a), two)
+        self.assertEqual(self.sha(b), one)
+        self.assertEqual(self.sha(stored), one)
+        self.assertNotEqual(os.stat(a).st_ino, os.stat(b).st_ino)
+
+    def test_copy_if_changed_unlinks_before_it_writes(self):
+        shared = self.root / "wt1" / "k.spv"
+        shared.write_bytes(b"old")
+        other = self.root / "wt2" / "k.spv"
+        os.link(shared, other)
+        new = self.src / "k.spv"
+        new.write_bytes(b"new!")
+        self.assertTrue(congo.copy_if_changed(new, shared))
+        self.assertEqual(shared.read_bytes(), b"new!")
+        self.assertEqual(other.read_bytes(), b"old")
+
+    def test_without_a_store_it_copies(self):
+        os.environ["CONGO_DLL_STORE"] = str(self.root / "nodir" / "deeper" / "store")
+        dll = self.src / "y.dll"
+        dll.write_bytes(b"abc")
+        self.assertTrue(congo.copy_runtime(dll, self.root / "wt1", "y"))
+        self.assertEqual((self.root / "wt1" / "y.dll").read_bytes(), b"abc")
 
 
 if __name__ == "__main__":
