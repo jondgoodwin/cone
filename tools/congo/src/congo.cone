@@ -104,8 +104,9 @@ fn usageError(msg: String) i32 {
 fn commandUsage(command: &str) String {
   var usage = cat("usage: congo ", command, " [-h]");
   if command == "new" { usage <- " [--lib] name [path]"; }
-  else if command == "build" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache]"; }
-  else if command == "run" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [file]"; }
+  else if command == "init" { usage <- " [--lib] [name]"; }
+  else if command == "build" || command == "layout" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache]"; }
+  else if command == "run" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [--example [NAME]] [file]"; }
   else if command == "test" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [--bless] [--no-run] [--clean-passed] [name]"; }
   else if command == "publish" { usage <- " [--registry URL]"; }
   else if command == "bench" { usage <- " [--tag TAG] [--compare FILE] [name]"; }
@@ -148,7 +149,8 @@ fn looksLikeOption(arg: &str) bool {
 
 fn topHelp() i32 {
   printStr("usage: congo [-h] command ...\n\nThe Cone build tool.\n\npositional arguments:\n  command\n");
-  printStr("    new       make a package folder\n    build     build this package\n");
+  printStr("    new       make a package folder\n    init      make a package of the current folder\n    build     build this package\n");
+  printStr("    layout    build this package and print its types' sizes, field offsets and\n              padding\n");
   printStr("    run       build this package or a lone file, and run it\n");
   printStr("    test      build this package, run its tests and build its examples\n");
   printStr("    bench     build and run this package's bench programs in release, and save\n");
@@ -189,13 +191,20 @@ fn commandHelp(command: &str) i32 {
     printStr("  -h, --help  show this help message and exit\n");
     printStr("  --lib       a library package, whose include file its build generates\n");
   }
-  else if command == "build" {
+  else if command == "init" {
+    printStr("positional arguments:\n  name        the package's name (default: the folder's)\n\noptions:\n");
+    printStr("  -h, --help  show this help message and exit\n");
+    printStr("  --lib       a library package, whose include file its build generates\n");
+  }
+  else if command == "build" || command == "layout" {
     printStr("options:\n");
     releaseAndDefineHelp();
   }
   else if command == "run" {
     printStr("positional arguments:\n  file                  a lone .cone file, run with no manifest\n\noptions:\n");
     releaseAndDefineHelp();
+    printStr("  --example [NAME]      run examples/NAME.cone of this package; with no name,\n");
+    printStr("                        list the examples\n");
     printStr("\nArguments after '--' are passed to the program.\n");
   }
   else if command == "test" {
@@ -254,9 +263,9 @@ fn main() i32 {
   }
   if at == argv.len() { return usageError(String.from("the following arguments are required: command")); }
   let command = argv[at].view();
-  if !(command == "new" || command == "build" || command == "run" || command == "test" || command == "bench" || command == "clean" || command == "publish") {
+  if !(command == "new" || command == "init" || command == "build" || command == "layout" || command == "run" || command == "test" || command == "bench" || command == "clean" || command == "publish") {
     return usageError(cat("argument command: invalid choice: '", command,
-      "' (choose from new, build, run, test, bench, clean, publish)"));
+      "' (choose from new, init, build, layout, run, test, bench, clean, publish)"));
   }
   // new name [path] [--lib]; build [--release] [-D NAME[=INT]]; run
   // [--release] [-D NAME[=INT]] [file]; test [name] [--release]
@@ -280,8 +289,11 @@ fn main() i32 {
   var hasCompare = false;
   var most = 1usize;
   if command == "new" { most = 2usize; }
-  else if command == "build" || command == "publish" { most = 0usize; }
-  let hasRelease = command == "build" || command == "run" || command == "test";
+  else if command == "init" { most = 1usize; }
+  else if command == "build" || command == "layout" || command == "publish" { most = 0usize; }
+  let hasRelease = command == "build" || command == "layout" || command == "run" || command == "test";
+  var example = String();
+  var hasExample = false;
   i = at + 1usize;
   while i < argv.len() {
     let arg = argv[i].view();
@@ -346,13 +358,31 @@ fn main() i32 {
       i = i + 1usize;
       continue;
     }
+    // run --example [NAME]: its value is optional; it takes the next
+    // argument unless that looks like an option, or is attached with '='
+    if command == "run" && isOption(arg, "--example") {
+      hasExample = true;
+      example = String();
+      if i + 1usize < argv.len() && !looksLikeOption(argv[i + 1usize].view()) {
+        example = argv[i + 1usize].clone();
+        i = i + 1usize;
+      }
+      i = i + 1usize;
+      continue;
+    }
+    if command == "run" && eq < arg.len() && isOption(&arg[..<eq], "--example") {
+      hasExample = true;
+      example = String.from(&arg[eq + 1usize..]);
+      i = i + 1usize;
+      continue;
+    }
     var explicit: &str = "";
     if arg.len() >= 2usize && arg[0usize] == '-' && eq < arg.len() {
       // '--flag=value': a flag takes no value
       let opt = &arg[..<eq];
       if opt == "-h" || isOption(opt, "--help") { explicit = "-h/--help"; }
       else if hasRelease && isOption(opt, "--release") { explicit = "--release"; }
-      else if command == "new" && isOption(opt, "--lib") { explicit = "--lib"; }
+      else if (command == "new" || command == "init") && isOption(opt, "--lib") { explicit = "--lib"; }
       else if hasRelease && isOption(opt, "--strip") { explicit = "--strip"; }
       else if hasRelease && isOption(opt, "--lto") { explicit = "--lto"; }
       else if hasRelease && isOption(opt, "--no-cache") { explicit = "--no-cache"; }
@@ -369,7 +399,7 @@ fn main() i32 {
     // Every compile of the build takes it, as it takes each define (conecCommand)
     else if hasRelease && isOption(arg, "--allmethods") { defines.push(String.from("--allmethods")); }
     else if hasRelease && isOption(arg, "--no-cache") { noCache = true; }
-    else if command == "new" && isOption(arg, "--lib") { lib = true; }
+    else if (command == "new" || command == "init") && isOption(arg, "--lib") { lib = true; }
     else if command == "test" && isOption(arg, "--bless") { bless = true; }
     else if command == "test" && isOption(arg, "--no-run") { noRun = true; }
     else if command == "test" && isOption(arg, "--clean-passed") { cleanPassed = true; }
@@ -393,7 +423,15 @@ fn main() i32 {
     eprintStr("congo: error: --lto optimises a release build: add --release\n");
     return 1i32;
   }
+  if command == "init" {
+    if positionals.len() > 0usize { return cmdInit(positionals[0usize].view(), true, lib); }
+    return cmdInit("", false, lib);
+  }
   if command == "build" { return cmdBuild(release, &defines, noCache, strip, lto); }
+  if command == "layout" {
+    defines.push(String.from("--layout"));
+    return cmdBuild(release, &defines, noCache, strip, lto, true);
+  }
   if command == "publish" { return cmdPublish(registryUrl.view(), hasRegistry); }
   if command == "bench" {
     if positionals.len() > 0usize {
@@ -408,6 +446,6 @@ fn main() i32 {
   let hasFile = positionals.len() > 0usize;
   var file = String();
   if hasFile { file = positionals[0usize].clone(); }
-  if command == "run" { cmdRun(file.view(), hasFile, release, &defines, noCache, strip, lto, &programArgs) }
+  if command == "run" { cmdRun(file.view(), hasFile, example.view(), hasExample, release, &defines, noCache, strip, lto, &programArgs) }
   else { cmdClean(file.view(), hasFile) }
 }
