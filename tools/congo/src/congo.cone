@@ -5,6 +5,7 @@
 //     congo build [--release]           build the package the current folder is in
 //     congo run [--release] [file.cone] [-- args...]
 //                                       build it (or one lone file) and run it
+//     congo check [--release]           report the package's errors, writing nothing for it
 //     congo test [name] [--release] [--bless]
 //                                       build the package, run each program in
 //                                       its tests/ and build each in examples/
@@ -100,8 +101,9 @@ fn commandUsage(command: &str) String {
   var usage = cat("usage: congo ", command, " [-h]");
   if command == "new" { usage <- " [--lib] name [path]"; }
   else if command == "build" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache]"; }
+  else if command == "check" { usage <- " [--release] [-D NAME[=INT]] [--no-cache]"; }
   else if command == "run" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [file]"; }
-  else if command == "test" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [--bless] [--no-run] [--clean-passed] [name]"; }
+  else if command == "test" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [--only A,B,C] [--bless] [--no-run] [--clean-passed] [name]"; }
   else if command == "publish" { usage <- " [--registry URL]"; }
   else { usage <- " [file]"; }
   usage
@@ -144,6 +146,8 @@ fn topHelp() i32 {
   printStr("usage: congo [-h] command ...\n\nThe Cone build tool.\n\npositional arguments:\n  command\n");
   printStr("    new       make a package folder\n    build     build this package\n");
   printStr("    run       build this package or a lone file, and run it\n");
+  printStr("    check     report this package's errors, as a build would, and write\n");
+  printStr("              nothing for it (what it imports is built)\n");
   printStr("    test      build this package, run its tests and build its examples\n");
   printStr("    clean     delete what a build wrote\n");
   printStr("    publish   point an index registry at this package's current commit\n");
@@ -153,13 +157,14 @@ fn topHelp() i32 {
 
 // The options build, run and test share, laid out as argparse lays them out
 // beside the long '-D, --define NAME[=INT]'
-fn releaseAndDefineHelp() {
+fn releaseAndDefineHelp(check: bool) {
   printStr("  -h, --help            show this help message and exit\n");
-  printStr("  --release             an optimised build\n");
+  printStr(if check {"  --release             check as a release build\n"} else {"  --release             an optimised build\n"});
   // TEMPORARY, a provisional mechanism whose final design is open
   printStr("  -D, --define NAME[=INT]\n");
   printStr("                        define NAME (1) or NAME=INT for #defined and\n");
   printStr("                        #define in every compile of the build (provisional)\n");
+  if !check {
   printStr("  --strip               emit no debug info (and, on Windows, no PDB); a native\n");
   printStr("                        build otherwise carries function names and line tables\n");
   printStr("  --lto                 with --release, optimise across the packages at link\n");
@@ -167,6 +172,7 @@ fn releaseAndDefineHelp() {
   printStr("                        faster one; built in build/release-lto\n");
   printStr("  --allmethods          make and check every method of every generic type's\n");
   printStr("                        instance, referred to or not\n");
+  }
   printStr("  --no-cache           compile everything, whatever an earlier build left, and\n");
   printStr("                        capture Visual Studio's environment again\n");
 }
@@ -183,17 +189,24 @@ fn commandHelp(command: &str) i32 {
   }
   else if command == "build" {
     printStr("options:\n");
-    releaseAndDefineHelp();
+    releaseAndDefineHelp(false);
+  }
+  else if command == "check" {
+    printStr("options:\n");
+    releaseAndDefineHelp(true);
   }
   else if command == "run" {
     printStr("positional arguments:\n  file                  a lone .cone file, run with no manifest\n\noptions:\n");
-    releaseAndDefineHelp();
+    releaseAndDefineHelp(false);
     printStr("\nArguments after '--' are passed to the program.\n");
   }
   else if command == "test" {
     printStr("positional arguments:\n  name                  only the tests and examples whose file name contains\n");
     printStr("                        this\n\noptions:\n");
-    releaseAndDefineHelp();
+    releaseAndDefineHelp(false);
+    printStr("  --only A,B,C          over a folder of packages, test only these packages\n");
+    printStr("                        (by folder name, comma-separated), run as the whole\n");
+    printStr("                        folder is run; an unknown name is an error\n");
     printStr("  --bless               write the expected output of a test that has none,\n");
     printStr("                        from a run; check it by hand against the source\n");
     printStr("  --no-run              build the tests and examples as a test does, and run\n");
@@ -239,9 +252,9 @@ fn main() i32 {
   }
   if at == argv.len() { return usageError(String.from("the following arguments are required: command")); }
   let command = argv[at].view();
-  if !(command == "new" || command == "build" || command == "run" || command == "test" || command == "clean" || command == "publish") {
+  if !(command == "new" || command == "build" || command == "run" || command == "check" || command == "test" || command == "clean" || command == "publish") {
     return usageError(cat("argument command: invalid choice: '", command,
-      "' (choose from new, build, run, test, clean, publish)"));
+      "' (choose from new, build, run, check, test, clean, publish)"));
   }
   // new name [path] [--lib]; build [--release] [-D NAME[=INT]]; run
   // [--release] [-D NAME[=INT]] [file]; test [name] [--release]
@@ -262,7 +275,10 @@ fn main() i32 {
   var most = 1usize;
   if command == "new" { most = 2usize; }
   else if command == "build" || command == "publish" { most = 0usize; }
-  let hasRelease = command == "build" || command == "run" || command == "test";
+  let hasBuild = command == "build" || command == "run" || command == "test";
+  let hasRelease = hasBuild || command == "check";
+  var only = String();
+  var hasOnly = false;
   i = at + 1usize;
   while i < argv.len() {
     let arg = argv[i].view();
@@ -281,6 +297,22 @@ fn main() i32 {
     if command == "publish" && eq < arg.len() && isOption(&arg[..<eq], "--registry") {
       registryUrl = String.from(&arg[eq + 1usize..]);
       hasRegistry = true;
+      i = i + 1usize;
+      continue;
+    }
+    // test --only A,B,C: its value follows it, or is attached with '='
+    if command == "test" && isOption(arg, "--only") {
+      if i + 1usize >= argv.len() || looksLikeOption(argv[i + 1usize].view()) {
+        return commandError(command, String.from("argument --only: expected one argument"));
+      }
+      only = argv[i + 1usize].clone();
+      hasOnly = true;
+      i = i + 2usize;
+      continue;
+    }
+    if command == "test" && eq < arg.len() && isOption(&arg[..<eq], "--only") {
+      only = String.from(&arg[eq + 1usize..]);
+      hasOnly = true;
       i = i + 1usize;
       continue;
     }
@@ -315,8 +347,8 @@ fn main() i32 {
       if opt == "-h" || isOption(opt, "--help") { explicit = "-h/--help"; }
       else if hasRelease && isOption(opt, "--release") { explicit = "--release"; }
       else if command == "new" && isOption(opt, "--lib") { explicit = "--lib"; }
-      else if hasRelease && isOption(opt, "--strip") { explicit = "--strip"; }
-      else if hasRelease && isOption(opt, "--lto") { explicit = "--lto"; }
+      else if hasBuild && isOption(opt, "--strip") { explicit = "--strip"; }
+      else if hasBuild && isOption(opt, "--lto") { explicit = "--lto"; }
       else if hasRelease && isOption(opt, "--no-cache") { explicit = "--no-cache"; }
       else if command == "test" && isOption(opt, "--bless") { explicit = "--bless"; }
       else if command == "test" && isOption(opt, "--no-run") { explicit = "--no-run"; }
@@ -326,10 +358,10 @@ fn main() i32 {
       return commandError(command, cat("argument ", explicit, ": ignored explicit argument '", &arg[eq + 1usize..], "'"));
     }
     if hasRelease && isOption(arg, "--release") { release = true; }
-    else if hasRelease && isOption(arg, "--strip") { strip = true; }
-    else if hasRelease && isOption(arg, "--lto") { lto = true; }
+    else if hasBuild && isOption(arg, "--strip") { strip = true; }
+    else if hasBuild && isOption(arg, "--lto") { lto = true; }
     // Every compile of the build takes it, as it takes each define (conecCommand)
-    else if hasRelease && isOption(arg, "--allmethods") { defines.push(String.from("--allmethods")); }
+    else if hasBuild && isOption(arg, "--allmethods") { defines.push(String.from("--allmethods")); }
     else if hasRelease && isOption(arg, "--no-cache") { noCache = true; }
     else if command == "new" && isOption(arg, "--lib") { lib = true; }
     else if command == "test" && isOption(arg, "--bless") { bless = true; }
@@ -355,11 +387,12 @@ fn main() i32 {
     eprintStr("congo: error: --lto optimises a release build: add --release\n");
     return 1i32;
   }
+  if command == "check" { return cmdCheck(release, &defines, noCache); }
   if command == "build" { return cmdBuild(release, &defines, noCache, strip, lto); }
   if command == "publish" { return cmdPublish(registryUrl.view(), hasRegistry); }
   if command == "test" {
-    if positionals.len() > 0usize { return cmdTest(positionals[0usize].view(), true, release, bless, noRun, cleanPassed, &defines, noCache, strip, lto); }
-    return cmdTest("", false, release, bless, noRun, cleanPassed, &defines, noCache, strip, lto);
+    if positionals.len() > 0usize { return cmdTest(positionals[0usize].view(), true, release, bless, noRun, cleanPassed, &defines, noCache, strip, lto, only.view(), hasOnly); }
+    return cmdTest("", false, release, bless, noRun, cleanPassed, &defines, noCache, strip, lto, only.view(), hasOnly);
   }
   let hasFile = positionals.len() > 0usize;
   var file = String();

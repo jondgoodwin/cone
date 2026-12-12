@@ -59,13 +59,16 @@ struct Session {
   // empty otherwise: 'congo test' skips such a program (congo.py's
   // MissingLibrary)
   pub missing: String;
+  // 'congo check': the top package is only checked, with conec's --check; nothing is
+  // written for it, the cache is left alone, and what it imports is built as usual
+  pub check: bool;
 }
 
 fn newSession(repo: &Path, reg: Registry, out: &Path, mode: &str, defines: &List[String], useCache: bool, strip: bool,
     lto: bool) Session {
   Session(repo.clone(), reg, out.clone(), String.from(mode), Dict[String, Path](),
     Dict[String, Path](), List[String](), List[String](), Path.from(""), false, noLinkerYet(),
-    copyStrings(defines), useCache, strip, lto, String())
+    copyStrings(defines), useCache, strip, lto, String(), false)
 }
 
 // The libraries every system has (congo.py's OS_LIBRARIES): one of these
@@ -136,6 +139,36 @@ fn buildPackage(repo: &Path, pkg: Package, mode: &str, defines: &List[String], u
     }
     case let Err(e) { fail(e.clone()) }
   }
+}
+
+// 'congo check': build what pkg imports, as build does, and have conec check
+// pkg itself: every error a compile of it gives, with nothing written for it
+// and nothing linked
+fn checkPackage(repo: &Path, pkg: Package, mode: &str, defines: &List[String], useCache: bool) {
+  let folders = registryFolders(repo);
+  let folder = modeFolder(mode, false);
+  let out = buildFolder(repo, &pkg, folder.view());
+  let indexes = registryIndexes();
+  var s = newSession(repo, readRegistry(folders, &indexes), &out, mode, defines, useCache, false, false);
+  s.check = true;
+  let top = s.reg.add(pkg);
+  match restore(&mut s.reg, top) {
+    case is Ok {}
+    case let Err(e) { fail(e.clone()); }
+  }
+  var plan = emptyPlan();
+  match buildOrder(&s.reg, top) {
+    case var Ok(ok) { plan <-> ok; }
+    case let Err(e) { fail(e.clone()); }
+  }
+  match compile(&mut s, &plan, top, "", true) {
+    case is Ok {}
+    case let Err(e) { fail(e.clone()); }
+  }
+  let place = native(&s.reg.packages[top].root);
+  let label = s.reg.packages[top].label();
+  let checked = cat(mode, " ", label.view(), " (", place.view(), ")");
+  say("Checked", checked.view());
 }
 
 // Build the registry's package top, and everything it imports, in the
@@ -302,7 +335,7 @@ fn lonePackage(given: &Path) Result[Package, String] {
 // reads, so that compile is never skipped. 'hasCore' and 'coreUnit' say
 // whether the build has core, and where.
 fn compileUnit(conec: &Path, reg: &Registry, plan: &Plan, u: usize, out: &Path, includes: &Path, mode: &str,
-    defines: &List[String], strip: bool, lto: bool, top: bool, announce: bool, useCache: bool, hasCore: bool, coreUnit: usize) Result[Path, String] {
+    defines: &List[String], strip: bool, lto: bool, top: bool, announce: bool, useCache: bool, hasCore: bool, coreUnit: usize, check: bool) Result[Path, String] {
   let unit = &plan.units[u];
   let pkg = &reg.packages[unit.pkg];
   let output = if top {pkg.output.clone()} else {String.from("library")};
@@ -325,6 +358,26 @@ fn compileUnit(conec: &Path, reg: &Registry, plan: &Plan, u: usize, out: &Path, 
   if isLibrary { outputs.push(incl.clone()); }
   let outText = native(out);
   let descText = native(&desc);
+  if check {
+    // conec reports what a compile would and writes nothing: no key is read
+    // or written, and an earlier build's object and include file stand
+    if announce {
+      let label = pkg.label();
+      let root = native(&pkg.root);
+      let checking = cat(label.view(), " (", root.view(), ")");
+      say("Checking", checking.view());
+    }
+    var checkArgs = List[String]();
+    checkArgs.push(String.from("--check"));
+    checkArgs.push(String.from("-o"));
+    checkArgs.push(outText.clone());
+    checkArgs.push(descText.clone());
+    let checkCommand = conecCommand(conec, defines, strip, false, &checkArgs);
+    if !runConec(&checkCommand) {
+      return Err[Path, String](cat("could not check ", pkg.name.view(), " (build description: ", descText.view(), ")"));
+    }
+    return Ok[Path, String](obj);
+  }
   let rest = argList("-o", outText.view(), descText.view());
   let command = conecCommand(conec, defines, strip, lto, &rest);
   // What the compile reads: the manifest, the description, every source of
@@ -539,7 +592,7 @@ fn compile(s: &mut Session, plan: &Plan, top: usize, topOut: &Path, announce: bo
       makeFolder(&dest);
       var obj: Path = "";
       match compileUnit(&s.conec, &s.reg, plan, u, &dest, &out, s.mode.view(), &s.defines, s.strip, s.lto, isTop,
-        announce || !isTop, s.useCache, hasCoreUnit, coreOfBuild) {
+        announce || !isTop, s.useCache, hasCoreUnit, coreOfBuild, s.check && isTop) {
         case var Ok(ok) { obj <-> ok; }
         case let Err(e) {
           changes.restore();
@@ -562,7 +615,7 @@ fn compile(s: &mut Session, plan: &Plan, top: usize, topOut: &Path, announce: bo
     let u = *plan.order[i];
     let name = s.reg.packages[plan.units[u].pkg].key();
     if plan.units[u].kernels && hasCore && !s.spvs.contains(name.view()) {
-      match compileGpu(s, plan, u, coreUnit) {
+      match compileGpu(s, plan, u, coreUnit, s.check && plan.units[u].pkg == top) {
         case let Ok(ok) { s.spvs.insert(name, ok.clone()); }
         case let Err(e) {
           changes.restore();

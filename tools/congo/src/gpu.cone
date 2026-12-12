@@ -238,7 +238,7 @@ fn visitGpuModule(mods: &List[Module], m: usize, done: &mut List[usize], order: 
 // imports the package; for a package with a gpu/ folder, it imports each
 // module of gpu/ by name, gpu/ leading the search path, and src/ is never
 // compiled for the GPU. Answers the module's path.
-fn compileGpu(s: &mut Session, plan: &Plan, u: usize, core: usize) Result[Path, String] {
+fn compileGpu(s: &mut Session, plan: &Plan, u: usize, core: usize, check: bool) Result[Path, String] {
   let pkg = &s.reg.packages[plan.units[u].pkg];
   let name = pkg.name.clone();
   let module = cat(name.view(), "_gpu");
@@ -312,6 +312,27 @@ fn compileGpu(s: &mut Session, plan: &Plan, u: usize, core: usize) Result[Path, 
   rest.push(String.from("-o"));
   rest.push(native(&work));
   rest.push(native(&source));
+  if check {
+    let label = pkg.label();
+    let checkRoot = if hasGpu {native(&gpuFolder)} else {native(&pkg.root)};
+    let checking = cat(label.view(), " for the GPU (", checkRoot.view(), ")");
+    say("Checking", checking.view());
+    var checkRest = List[String]();
+    var r = 0usize;
+    while r < rest.len() - 2usize {
+      checkRest.push(rest[r].clone());
+      r = r + 1usize;
+    }
+    checkRest.push(String.from("--check"));
+    checkRest.push(rest[rest.len() - 2usize].clone());
+    checkRest.push(rest[rest.len() - 1usize].clone());
+    let checkCommand = conecCommand(&s.conec, &s.defines, s.strip, false, &checkRest);
+    if !runConec(&checkCommand) {
+      let sourcePlace = native(&source);
+      return Err[Path, String](cat("could not check ", name.view(), " for the GPU (", sourcePlace.view(), ")"));
+    }
+    return Ok[Path, String](spv);
+  }
   let command = conecCommand(&s.conec, &s.defines, s.strip, false, &rest);
   // The key (cache.cone) holds what conec may read of each package it finds
   // on its search path and compiles from source, more than it reads, never
