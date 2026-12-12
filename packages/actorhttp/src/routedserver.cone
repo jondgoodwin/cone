@@ -461,6 +461,14 @@ pub actor ServerActor {
     rp.answer(u64.from(waiting.len()));
   }
 
+  // The send share served a waiter of connection id (the wake is a token the owners of freed bytes pass on)
+  pub async fn shareWake(self, id: u64) {
+    match conns.get(&id) {
+      case let Some(c) {c.shareWoken();}
+      else {}
+    }
+  }
+
   // A connection gave up a response because the buffer pool refused its buffer
   pub async fn bufferRefused(self) {refusedBufs = refusedBufs + 1u64;}
   pub async fn answerLate(self) {lateAnswerCount = lateAnswerCount + 1u64;}
@@ -499,6 +507,8 @@ pub actor ConnActor is ExchangeHost {
   out: Chain;
   reading: bool;
   writing: bool;
+  shareWaiting: bool;      // registered in the send share's queue for the bytes of a refused piece (row 1089)
+  stalledOut: bool;        // closed for a send side that did not move (counted once)
   writeBy: Instant;        // while 'writing': the write has to be done by then (a peer that does not read is let go)
   closing: bool;            // the closing sequence has begun
   closeStarted: bool;       // closeOut is running (it starts once no read is parked)
@@ -524,7 +534,7 @@ pub actor ConnActor is ExchangeHost {
     }
     *self = Self(id: id, sc: httpconn.ServerConn.make(args.cfg.conn, layer, now), sock: sock, srv: srv,
       args: args, group: group, tm: actors.Timer.make(), out: Chain.make(noBound),
-      reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, readCancelled: false, ended: false, poked: false,
+      reading: false, writing: false, shareWaiting: false, stalledOut: false, writeBy: now, closing: false, closeStarted: false, readCancelled: false, ended: false, poked: false,
       hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), asking: newAsking(), guard: LiveGuard(true));
     selfactor.begin();
   }
@@ -544,7 +554,21 @@ pub actor ConnActor is ExchangeHost {
       if hx.cut && writing {sock.cancelWrite();}
       // a write the peer has not taken within bodyTimeout: the peer does not read, so the connection is let go
       // (its socket, its maxConnections slot and the bytes held for it) rather than kept for as long as it likes
+      // a send side that holds bytes and has not moved for the deadline (the socket took none, or the peer's acks did not advance):
+      // closed, which frees what it holds for the others (row 1089)
+      if !stalledOut && sc.sendStalled(now) {
+
+        stalledOut = true;
+        SendShare.countStall();
+        sc.abort();
+        sock.cancelWrite();
+      }
+      if shareWaiting && hx.hasHeld() {hx.drainHeld(&uni sc);}
       if writing && now >= writeBy {
+        if !stalledOut {
+          stalledOut = true;
+          SendShare.countStall();
+        }
         sc.abort();
         sock.cancelWrite();
       }
@@ -620,7 +644,10 @@ pub actor ConnActor is ExchangeHost {
       }
     }
     writing = false;
-    if ok {sc.wireSent(n);}
+    if ok {
+      sc.wireSent(n);
+      if n > 0usize {sc.sendProgress(Instant.now());}
+    }
     else {
       // the bytes will not be written: the connection is over, and they no longer wait
       sc.abort();
@@ -639,6 +666,27 @@ pub actor ConnActor is ExchangeHost {
     let now = Instant.now();
     let any = hx.events(&mut sc, selfactor, now);
     self.kick(now);
+  }
+
+  // A refused piece waits for the send share: queue for it once, and pass on the wakes the share made for others
+  fn shareWatch(self) {
+    if sc.shareBound() {
+      if hx.hasHeld() && !shareWaiting {
+        if sc.waitShare(hx.heldNeed(page), 1u64, id) {hx.drainHeld(&uni sc);}
+        else {shareWaiting = true;}
+      }
+    }
+    var woken = List[u64]();
+    #if #defined("MUT_SHARE_NO_WAKE") {} #else {SendShare.takeWakes(1u64, &mut woken);}   // mutant: a granted wait is never passed on
+    while woken.len() > 0usize {srv.shareWake(woken.pop().unwrap());}
+  }
+
+  // The share granted this connection's wait
+  pub async fn shareWoken(self) {
+    shareWaiting = false;
+    if ended {return;}
+    hx.drainHeld(&uni sc);
+    self.turn();
   }
 
   fn kick(self, now: Instant) {
@@ -699,6 +747,7 @@ pub actor ConnActor is ExchangeHost {
       reading = true;
       selfactor.readOnce();
     }
+    self.shareWatch();
     self.setTimer();
     if isDone && !writing && !closing {
       closing = true;
@@ -714,6 +763,27 @@ pub actor ConnActor is ExchangeHost {
 
   fn setTimer(self) {
     var at = sc.pollTimeout();
+    if !stalledOut {
+      match sc.stallAt() {
+        case let Some(t) {
+          match at {
+            case let Some(u) {if t < u {at = Some[Instant](t);}}
+            else {at = Some[Instant](t);}
+          }
+        }
+        else {}
+      }
+    }
+    // a refused piece waits for the share: looked at again soon even if no wake reaches it (the backstop)
+    var backstop = true;
+    #if #defined("MUT_SHARE_NO_WAKE") {backstop = false;}   // mutant: no wake and no backstop
+    if shareWaiting && backstop {
+      let t = Instant.now() + Duration.fromMillis(250i64);
+      match at {
+        case let Some(u) {if t < u {at = Some[Instant](t);}}
+        else {at = Some[Instant](t);}
+      }
+    }
     if writing {
       match at {
         case let Some(t) {if writeBy < t {at = Some[Instant](writeBy);}}
@@ -874,6 +944,7 @@ pub actor ConnActor is ExchangeHost {
     var dead = aio.Socket.none();
     dead <-> sock;
     hx.clear(&mut sc, selfactor);
+    sc.leaveShare();
     srv.connEnded(id);
   }
 

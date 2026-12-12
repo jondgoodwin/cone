@@ -1,0 +1,91 @@
+// The send share's rules, one thread: the floor, the cap, FIFO waiting, the wake (one call for each waiter, none lost),
+// the grant a dead waiter gives back, and the deadline.
+
+mod basics;
+
+import testing use *;
+import collections use List;
+import sendshare use *;
+import time use Instant, Duration;
+
+let woke: Atomic[u32];
+let wokeB: Atomic[u32];
+
+fn drain() {
+  var o = List[u64]();
+  SendShare.takeWakes(1u64, &mut o);
+  var i = 0usize;
+  while i < o.len() {
+    if o[i] == 1u64 {wokeB.add(1u32);} else {woke.add(1u32);}
+    i = i + 1usize;
+  }
+}
+
+fn @initpure init() {
+  woke = Atomic[u32].of(0u32);
+  wokeB = Atomic[u32].of(0u32);
+}
+
+
+
+
+fn main() i32 {
+  initAll();
+  // cap 1000, floor 100: ten holders fill it
+  SendShare.configure(1000usize, 100usize);
+  var hs = List[Holder]();
+  var i = 0;
+  while i < 10 {
+    var h = Holder.make();
+    h.setLevel(1usize);
+    hs.push(h);
+    i = i + 1;
+  }
+  var st = SendShare.stats();
+  expectUInt(u64.from(st.reserved), 1000u64, "ten holders of one byte reserve ten floors");
+  expectUInt(u64.from(st.holders), 10u64, "ten holders");
+  // the floor: a holder under its floor can take up to it though the share is full
+  expect(hs[0].canRaise(99usize), "a holder under its floor takes up to it with the share full");
+  expect(!hs[0].canRaise(100usize), "past its floor it cannot: the share is full");
+  // an eleventh connection cannot become a holder: it waits
+  var late = Holder.make();
+  expect(!late.canRaise(1usize), "a new holder cannot get its floor when the share is full");
+  var bs = List[Holder]();
+  bs.push(Holder.make());
+  let retried = late.waitFor(1usize, 1u64, 0u64);
+  expect(!retried, "the retry after registering fails while the share is full");
+  expectUInt(u64.from(SendShare.stats().waiters), 1u64, "one waiter");
+  let retriedB = bs[0].waitFor(1usize, 1u64, 1u64);
+  expect(!retriedB, "a second waiter queues behind");
+  // while someone waits, nobody barges
+  expect(!hs[1].canRaise(100usize), "while a waiter waits, a draw past the floor waits too");
+  // free one floor: the head of the queue is woken, once, and the second is not
+  hs[0].setLevel(0usize);
+  drain();
+  expectUInt(u64.from(woke.load()), 1u64, "the first waiter is woken");
+  expectUInt(u64.from(wokeB.load()), 0u64, "the second waiter is not woken (FIFO, one floor freed)");
+  expect(late.canRaise(1usize), "the woken holder has its reserve");
+  late.setLevel(1usize);
+  expectUInt(u64.from(SendShare.stats().reserved), 1000u64, "the freed floor went to the head");
+  // the next freed floor wakes the second
+  hs[1].setLevel(0usize);
+  drain();
+  expectUInt(u64.from(wokeB.load()), 1u64, "the second waiter is woken when the next floor is freed");
+  // a waiter that dies with a grant gives it back
+  let before = SendShare.stats().reserved;
+  { let x = bs.pop().unwrap(); }
+  expectUInt(u64.from(before - SendShare.stats().reserved), 100u64, "a waiter that dies with a grant gives it back");
+  expectUInt(SendShare.stats().missedWakes, 0u64, "no wake was missed");
+  // the deadline: from the last progress, only while it holds bytes
+  var d = Holder.make();
+  expect(d.stalledAt(Duration.fromSeconds(30i64)) is None, "no deadline while nothing is held");
+  d.setLevel(10usize);
+  let t0 = Instant.now();
+  expect(!d.stalled(t0, Duration.fromSeconds(30i64)), "not stalled at once");
+  expect(d.stalled(t0 + Duration.fromSeconds(31i64), Duration.fromSeconds(30i64)), "stalled after 30 s with no progress");
+  d.progress(t0 + Duration.fromSeconds(25i64));
+  expect(!d.stalled(t0 + Duration.fromSeconds(31i64), Duration.fromSeconds(30i64)), "progress restarts the clock");
+  d.setLevel(0usize);
+  expect(!d.stalled(t0 + Duration.fromSeconds(300i64), Duration.fromSeconds(30i64)), "holding nothing is never stalled");
+  done()
+}

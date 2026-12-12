@@ -1,0 +1,183 @@
+// Row 1089's case, at the share: 200 stalled connections that take every byte the share lets them and never give one
+// back, beside 20 honest ones downloading. The honest ones that are in before the share fills keep moving on their floors
+// (slower is not possible here: the share is theirs by guarantee); the ones that arrive after wait their turn in the queue
+// and go on when the deadline lets the stalled go. Pool bytes held (the count) never pass the cap.
+
+mod flood;
+
+import testing use *;
+import collections use List;
+import sendshare use *;
+import time use Instant, Duration;
+
+const piece = 16384usize;
+const honestN = 20usize;
+const stalledN = 200usize;
+const total = 64usize;       // pieces an honest connection has to send
+
+let woke: Atomic[u32];
+
+fn drain() {
+  var o = List[u64]();
+  SendShare.takeWakes(1u64, &mut o);
+  var i = 0usize;
+  while i < o.len() {
+    woke.add(1u32);
+    i = i + 1usize;
+  }
+}
+
+fn @initpure init() {woke = Atomic[u32].of(0u32);}
+
+
+
+// One honest connection: sends pieces, each confirmed (taken by the socket) the round after it was queued
+struct Honest is Move {
+  pub h: Holder;
+  pub sent: usize;       // pieces confirmed
+  pub queued: usize;     // pieces held
+  pub waiting: bool;
+}
+
+fn step(x: &mut Honest, now: Instant) {
+  // the socket takes what was queued
+  if x.queued > 0usize {
+    x.sent = x.sent + x.queued;
+    x.queued = 0usize;
+    x.h.setLevel(0usize);
+    x.h.progress(now);
+  }
+  if x.sent + x.queued >= total {return;}
+  var ok = x.h.canRaise(piece);
+  if !ok {ok = x.h.waitFor(piece, 1u64, 0u64);}
+  if ok {
+    x.waiting = false;
+    x.queued = 1usize;
+    x.h.setLevel(piece);
+  } else {
+    x.waiting = true;
+  }
+}
+
+fn finished(xs: &List[Honest]) usize {
+  var n = 0usize;
+  var i = 0usize;
+  while i < xs.len() {
+    if xs[i].sent >= total {n = n + 1usize;}
+    i = i + 1usize;
+  }
+  n
+}
+
+fn main() i32 {
+  initAll();
+  SendShare.configure(37748736usize, 86016usize);
+  let cap = SendShare.cap();
+  let dead = Duration.fromSeconds(30i64);
+  let t0 = Instant.now();
+
+  // 1: the stalled come first and take everything they can, in pieces
+  var stalled = List[Holder]();
+  var i = 0usize;
+  while i < stalledN {
+    stalled.push(Holder.make());
+    i = i + 1usize;
+  }
+  var taking = true;
+  while taking {
+    taking = false;
+    i = 0usize;
+    while i < stalledN {
+      let h = &mut stalled[i];
+      if h.canRaise(piece) {
+        h.setLevel(h.held() + piece);
+        taking = true;
+      }
+      i = i + 1usize;
+    }
+  }
+  expect(SendShare.stats().peak <= cap, "200 stalled connections, greedy: the count stays under the cap");
+  expect(SendShare.stats().reserved + SendShare.floor() > cap, "...and they have taken what there was (no floor more fits)");
+
+  // 2: twenty honest arrive after: none can get a floor, each waits in the queue
+  var honest = List[Honest]();
+  i = 0usize;
+  while i < honestN {
+    honest.push(Honest(Holder.make(), 0usize, 0usize, false));
+    i = i + 1usize;
+  }
+  var round = 0;
+  while round < 10 {
+    i = 0usize;
+    while i < honestN {step(&mut honest[i], t0); i = i + 1usize;}
+    round = round + 1;
+  }
+  expectUInt(u64.from(finished(&honest)), 0u64, "the honest ones that came after the share filled have moved nothing yet");
+  expectUInt(u64.from(SendShare.stats().waiters), u64.from(honestN), "all twenty wait in the queue");
+  expect(SendShare.stats().peak <= cap, "waiting, the count is under the cap");
+
+  // 3: the deadline passes: the stalled ones are closed (dropped), and the waiters are served in order
+  let later = t0 + Duration.fromSeconds(31i64);
+  var closed = 0usize;
+  i = 0usize;
+  while i < stalledN {
+    if stalled[i].stalled(later, dead) {
+      closed = closed + 1usize;
+      stalled[i].setLevel(0usize);
+      SendShare.countStall();
+    }
+    i = i + 1usize;
+  }
+  expectUInt(u64.from(closed), 200u64, "all 200 stalled connections are past the deadline");
+  var rounds = 0;
+  while finished(&honest) < honestN && rounds < 1000 {
+    i = 0usize;
+    while i < honestN {step(&mut honest[i], later); i = i + 1usize;}
+    rounds = rounds + 1;
+  }
+  expectUInt(u64.from(finished(&honest)), u64.from(honestN), "the twenty honest downloads finish");
+  let st = SendShare.stats();
+  expect(st.peak <= cap, "the count never passed the cap");
+  expectUInt(st.stallClosed, 200u64, "stalled closed");
+  expectUInt(st.missedWakes, 0u64, "no wake was missed");
+  drain();
+  expect(woke.load() >=u32.from(honestN), "each waiter was woken");
+
+  // 4: honest first, then the stalled: the honest keep their floors and finish with no wait
+  SendShare.configure(37748736usize, 86016usize);
+  var first = List[Honest]();
+  i = 0usize;
+  while i < honestN {
+    first.push(Honest(Holder.make(), 0usize, 0usize, false));
+    step(&mut first[i], t0);
+    i = i + 1usize;
+  }
+  var stalled2 = List[Holder]();
+  i = 0usize;
+  while i < stalledN {
+    stalled2.push(Holder.make());
+    i = i + 1usize;
+  }
+  taking = true;
+  while taking {
+    taking = false;
+    i = 0usize;
+    while i < stalledN {
+      let h = &mut stalled2[i];
+      if h.canRaise(piece) {
+        h.setLevel(h.held() + piece);
+        taking = true;
+      }
+      i = i + 1usize;
+    }
+  }
+  rounds = 0;
+  while finished(&first) < honestN && rounds < 1000 {
+    i = 0usize;
+    while i < honestN {step(&mut first[i], t0); i = i + 1usize;}
+    rounds = rounds + 1;
+  }
+  expectUInt(u64.from(finished(&first)), u64.from(honestN), "honest ones in before the stalled finish while the stalled hold the share");
+  expect(SendShare.stats().peak <= cap, "the count stayed under the cap");
+  done()
+}
