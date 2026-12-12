@@ -14,3 +14,6 @@ repeat quiet 5000 -> build/logs/head-repeat-quiet3.log; under 24 burners (build/
 1. Wait for chain (poll chain-done.txt, <4 min per wait). Read the 3 logs. If a repeat shows misses, investigate.
 2. Baseline suite on master (python test/run.py with C:/src/cone/build/x64-release/conec.exe, loaded-run -LrBuild) for before/after counts. Not run yet.
 3. Write Ruminations\row-1433-report-2026-12-11.md, push, gh pr create --base master (do not merge), result.json, final report with checks table. Reach FULL (compiler); test/repeat_compile.py is a new script (1000 compiles, ~8 min), not registered in run.py.
+
+## Lane 4140 note (01:58 12 Dec)
+Chain (pids bash 13716/18264) alive, still waiting on gate-train 31156 (wait expires 02:32, then runs beside it). Do not start duplicates. Poll `build/logs/chain-done.txt`; logs head-repeat-quiet3.log, head-repeat-load.log, head-suite.log. Nothing else done by 4140. Baseline master suite still to run.
