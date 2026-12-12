@@ -36,6 +36,9 @@ typedef struct FnDclNode {
     uint8_t sigdeferred;          // A generic method of an instance whose signature is not copied yet: 'vtype' is NULL until fnSigFill (fnbody.h). 0 on every other function
     uint32_t reachmark;           // fnBodyDemandReach's traversal that last reached this function
     uint8_t reachdone;            // Everything it reaches is made and has been read
+    uint8_t reachread;            // Its typed body was read for the functions it names or releases through: 'reachedges' holds them
+    uint32_t nreachedges;
+    struct FnDclNode **reachedges; // The functions its body names, and those a release in it runs, less those that already had 'reachdone' when it was read (reachdone never clears, so a replay skips them just as a fresh read would) (fnBodyDemandReach)
     uint8_t needstrust;           // '@needstrust': a call outside every 'trust' is reported (--report-trust kind 'needstrust'); its own body is not trusted (parser)
     uint8_t vouched;              // Written 'trust', or declared in a 'trust' block or struct: an 'extern' one is vouched safe to call (parser)
     uint8_t releasesknown;        // Flow's lists of what each exit releases are final: each local and parameter dropped somewhere carries VarLendReleased
