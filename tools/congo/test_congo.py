@@ -2157,6 +2157,20 @@ class Testing(unittest.TestCase):
                             for l in third.stdout.splitlines()), third.stdout)
 
     @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
+    def test_bench_time_limit_is_a_timeout_file(self):
+        pkg = self.benched(self.root)
+        (pkg / "bench" / "second.cone").unlink()
+        slow = (pkg / "bench" / "first.cone").read_text(encoding="utf-8")
+        write(pkg / "bench" / "first.cone", slow.replace("cfg.rounds = 3u32", "cfg.rounds = 1000000u32"))
+        write(pkg / "bench" / "first.timeout", "1\n")
+        run = self.congo("bench", "--tag", "slow", cwd=pkg, ok=False)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("first: timed out after 1 seconds", run.stdout + run.stderr)
+        write(pkg / "bench" / "first.timeout", "soon\n")
+        bad = self.congo("bench", "--tag", "bad", cwd=pkg, ok=False)
+        self.assertIn("must hold one positive whole number", bad.stderr)
+
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
     def test_bench_without_a_bench_folder_says_so(self):
         pkg = self.benched(self.root)
         shutil.rmtree(pkg / "bench")

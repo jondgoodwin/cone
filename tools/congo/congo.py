@@ -3852,16 +3852,17 @@ def expected_exit(program: Path) -> int:
                          f" test ends with; it holds {text!r}") from None
 
 
-def test_timeout(program: Path) -> int:
+def test_timeout(program: Path, default: int = TEST_TIMEOUT, what: str = "test") -> int:
     """tests/<name>.timeout holds the seconds this test may run, where it needs
-    more than TEST_TIMEOUT: one positive whole number, as `.exit` holds one."""
+    more than TEST_TIMEOUT: one positive whole number, as `.exit` holds one.
+    A bench's bench/<name>.timeout is read the same way (default 600)."""
     path = program.with_suffix(".timeout")
     if not path.is_file():
-        return TEST_TIMEOUT
+        return default
     text = path.read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"[0-9]{1,6}", text) or int(text) == 0:
         raise CongoError(f"{shown(path)} must hold one positive whole number, the"
-                         f" seconds the test may run; it holds {text!r}")
+                         f" seconds the {what} may run; it holds {text!r}")
     return int(text)
 
 
@@ -5016,6 +5017,7 @@ def cmd_test(args: argparse.Namespace) -> int:
 
 
 BENCH = "bench"
+BENCH_TIMEOUT = 600   # seconds a bench program may run unless bench/<name>.timeout says otherwise
 BENCH_ENV = "CONE_BENCH_LINES"
 BENCH_PREFIX = "@bench\t"
 
@@ -5093,7 +5095,8 @@ def cmd_bench(args: argparse.Namespace) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 failed.append(f"{file.stem}: does not build")
                 continue
-            ran = run_program(exe, into, args.timeout, f"{pkg.name}-{file.stem}", pkg.root, 0)
+            limit = test_timeout(file, BENCH_TIMEOUT, "bench")
+            ran = run_program(exe, into, limit, f"{pkg.name}-{file.stem}", pkg.root, 0)
             out = ran.stdout.decode("utf-8", errors="replace")
             for line in out.splitlines():
                 if not line.startswith(BENCH_PREFIX):
@@ -5110,7 +5113,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
                 print(f"     {name}: {med:.3f} ns/call (median of {rounds}, MAD {mad:.3f})",
                       flush=True)
             if ran.returncode is None:
-                failed.append(f"{file.stem}: timed out after {args.timeout} seconds")
+                failed.append(f"{file.stem}: timed out after {limit} seconds")
             elif ran.returncode != 0:
                 err = ran.stderr.decode("utf-8", errors="replace")
                 print(indent(last_lines(err)), file=sys.stderr, flush=True)
@@ -5245,8 +5248,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                        help="the results file is bench/results/<tag>.txt (default: the date and time)")
     bench.add_argument("--compare", metavar="FILE", default=None,
                        help="a results file of an earlier run: print old, new and new/old")
-    bench.add_argument("--timeout", type=float, default=600, metavar="SECONDS",
-                       help="stop a program that runs longer than this (default 600)")
     bench.set_defaults(func=cmd_bench, release=True)
     clean = sub.add_parser("clean", help="delete what a build wrote")
     clean.add_argument("file", nargs="?", help="a lone .cone file whose build to delete")

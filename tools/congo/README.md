@@ -1037,7 +1037,7 @@ fixtures, setup and teardown; and mocks.
 
 ### Benchmarks
 
-`congo bench [name] [--tag T] [--compare FILE] [--timeout S]`, in a library package, builds each
+`congo bench [name] [--tag T] [--compare FILE]`, in a library package, builds each
 program of its `bench/` folder (beside `tests/`) in release, as a test is built, and runs it alone
 (a quiet machine is the user's affair). A program calls `testing.bench` or `benchWith`; Congo
 sets `CONE_BENCH_LINES` so each bench prints one line for Congo to read, shows it as
@@ -1045,8 +1045,11 @@ sets `CONE_BENCH_LINES` so each bench prints one line for Congo to read, shows i
 date and time): one UTF-8 line a bench, tab-separated `name`, `medianNs`, `madNs`, `rounds`.
 Other lines a program prints are passed through. `--compare FILE` prints, for each bench in
 either file, the old and new median and `new/old` (`new` or `gone` where a name is in one file
-only). The command exits 1 if a program does not build, fails or times out. A package with no `bench/`
-folder is refused. There is no allocation column: counting allocations needs a hook in core's allocator.
+only). A program may run for 600 seconds; `bench/<name>.timeout`, one positive whole number of
+seconds (as `tests/<name>.timeout`, below), sets another, and a program past its time is stopped and
+fails with "timed out after N seconds". The command exits 1 if a program does not build, fails or
+times out. A package with no `bench/` folder is refused, and so is an executable package (a bench
+imports the library it times; an executable has none to import). There is no allocation column: counting allocations needs a hook in core's allocator.
 The Cone Congo has no `bench` yet; its scenarios are skipped with that reason.
 
 ### When a test hangs
