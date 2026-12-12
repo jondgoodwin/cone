@@ -3553,6 +3553,11 @@ class GpuKernels(unittest.TestCase):
         self.congo("build", "--release", cwd=kern)
         self.assertEqual(entry_points(kern / "build" / "release" / "kern.spv"), ["scale"])
 
+        # check compiles the kernels for the GPU with conec's --check: it
+        # reports and writes no .spv
+        run = self.congo("check", cwd=kern)
+        self.assertIn("Checking kern v0.1.0 for the GPU", run.stdout + run.stderr)
+
         # A program that imports kern gets kern.spv beside it, where it runs:
         # a lone file's, a package's, and each test's and example's
         write(self.root / "app.cone", self.PROGRAM.format(name="app"))
