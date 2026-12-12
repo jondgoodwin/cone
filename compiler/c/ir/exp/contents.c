@@ -290,6 +290,14 @@ static INode *contentsRepeat(TypeCheckState *pstate, VarDclNode *recv, EntryNode
     return (INode*)blk;
 }
 
+// The method a collection declares to take 'fill <number>' in one call
+static Name *contentsFillRoomName() {
+    static Name *name = NULL;
+    if (name == NULL)
+        name = nametblFind("fillRoom", 8);
+    return name;
+}
+
 // 'fill x': loop { if (*recv).len() >= (*recv).capacity() {break}; *recv <- x }
 // A collection says how full it is through those two methods
 static INode *contentsFill(VarDclNode *recv, INode *colltype, EntryNode *entry) {
@@ -301,6 +309,15 @@ static INode *contentsFill(VarDclNode *recv, INode *colltype, EntryNode *entry) 
             "'fill' appends a value until the collection is full, which it learns from the collection's 'len()' and 'capacity()' methods, and %s has no '%s' method.",
             itypeName(colltype), &missing->namestr);
         return NULL;
+    }
+    // A number written out ('fill 0u8') is the same value every time round, so a
+    // collection that declares 'fillRoom(value)' fills the room it has in one
+    // pass (List does, a memset for zero bytes), where the loop below asks len,
+    // capacity and a '<-' for each value
+    if ((entry->val->tag == ULitTag || entry->val->tag == FLitTag) && contentsHasMethod(colltype, contentsFillRoomName())) {
+        FnCallNode *call = contentsAsk(recv, contentsFillRoomName(), lexnode);
+        nodesAdd(&call->args, entry->val);
+        return (INode*)call;
     }
     BlockNode *loop = newLoopBlockNode();
     inodeLexCopy((INode*)loop, lexnode);
