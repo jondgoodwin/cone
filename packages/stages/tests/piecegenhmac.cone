@@ -1,0 +1,179 @@
+// Two cases of the old stage tests that the other generator tests did not hold (row 808):
+//
+//   A. (hmacstage) 'digested' over an HmacSha256 ends with the tag that update/finish gives: the stage needs only the
+//      Digester trait. Two pieces go in, and the stream ends once, holding the tag.
+//   B. (mux, S4) a stalled stream holds up nothing but itself: two streams, each its own 'ahead' stage over a source
+//      of its own. The first stream's source stalls before its first piece (a wait of 2 s); the second, at full
+//      rate, is walked to its end meanwhile, whole and in order, while the first is still stalled. Then the first
+//      gives its Err, and every buffer is back.
+
+mod piecegenhmac;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration;
+import actors;
+import aio use IoLimits;
+import cryptohash;
+import stages use *;
+
+async fn twoPieces(a: List[u8], b: List[u8]) yields fn(back: Option[IoBuf]) PieceItem {
+  var x = IoBuf(a.len());
+  _ = x.append(a.view());
+  yield Ok[IoBuf, AnyError](x);
+  var y = IoBuf(b.len());
+  _ = y.append(b.view());
+  yield Ok[IoBuf, AnyError](y);
+}
+
+// 50 pieces of 4 KiB, each filled with its own number
+async fn fifty() yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u8;
+  while i < 50u8 {
+    var b = IoBuf(4096usize);
+    var j = 0usize;
+    while j < 4096usize { _ = b.append(&[i]); j += 1usize; }
+    yield Ok[IoBuf, AnyError](b);
+    i = i + 1u8;
+  }
+}
+
+// stalls before its first piece, in its group, from which a cut only returns
+async fn stalled() yields fn(back: Option[IoBuf]) PieceItem {
+  match await aio.sleepIn(Duration.fromMillis(2000i64), IoLimits.within(actors.currentGroup())) {
+    case is Ok { yield Err[IoBuf, AnyError](AnyError.msg("the wait ran out")); }
+    case is Err {}
+  }
+}
+
+fn same(a: &Array[u8, 32], b: &Array[u8, 32]) bool {
+  var i = 0usize;
+  while i < 32usize {
+    if (*a)[i] != (*b)[i] { return false; }
+    i += 1usize;
+  }
+  true
+}
+
+struct Hm is Sendable {
+  pieces: u64;
+  ended: u64;
+  tag: Array[u8, 32];
+}
+
+struct Fast is Sendable {
+  pieces: u64;
+  inOrder: bool;
+  ended: bool;
+}
+
+actor Walker {
+  pub async fn hmac(self, key: List[u8], p1: List[u8], p2: List[u8], done: OneshotSender[Hm]) {
+    var d = done;
+    var r = Hm(0u64, 0u64, Array[u8, 32]() <- fill 0u8);
+    var body = digested(Uni(twoPieces(p1, p2)), cryptohash.HmacSha256.make(key.view()));
+    var more = true;
+    while more {
+      match await body.next(None[IoBuf]) {
+        case var Yielded(item) { if item is Ok { r.pieces = r.pieces + 1u64; } else { more = false; } }
+        case let Ended(h) { more = false; r.ended = r.ended + 1u64; r.tag = h; }
+        case is Stopped { more = false; }
+      }
+    }
+    d.send(r);
+  }
+
+  // walks 'ahead' over the stalled source, and asks for its first piece for ever
+  pub async fn hold(self, started: OneshotSender[bool]) {
+    var s = started;
+    var body = ahead(Uni(stalled()), 2usize);
+    var cameErr = false;
+    match await body.next(None[IoBuf]) {
+      case var Some(item) { cameErr = item is Err; }
+      case is None {}
+    }
+    s.send(cameErr);
+  }
+
+  pub async fn quick(self, done: OneshotSender[Fast]) {
+    var d = done;
+    var r = Fast(0u64, true, false);
+    var body = ahead(Uni(fifty()), 2usize);
+    var more = true;
+    while more {
+      match await body.next(None[IoBuf]) {
+        case var Some(item) {
+          match item {
+            case let Ok(piece) {
+              if piece.len() != 4096usize { r.inOrder = false; } else {
+                let v = piece.view();
+                if v[0usize] != u8.from(r.pieces) { r.inOrder = false; }
+              }
+              r.pieces = r.pieces + 1u64;
+            }
+            case is Err { more = false; }
+          }
+        }
+        case is None { more = false; r.ended = true; }
+      }
+    }
+    d.send(r);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 2u32));
+  let before = iobuf.stats().lent;
+
+  // A
+  var key = List[u8]();
+  var p1 = List[u8]();
+  var p2 = List[u8]();
+  var i = 0u8;
+  while i < 40u8 { key.push(i + 1u8); i = i + 1u8; }
+  i = 0u8;
+  while i < 100u8 { p1.push(i); i = i + 1u8; }
+  while i < 150u8 { p2.push(i); i = i + 1u8; }
+  var ref = cryptohash.HmacSha256.make(key.view());
+  ref.update(p1.view());
+  ref.update(p2.view());
+  let want = ref.finish();
+  var t: OneshotSender[Hm];
+  var r: OneshotReceiver[Hm];
+  t, r = Oneshot[Hm].make();
+  {
+    let w = Walker();
+    w.hmac(key, p1, p2, t);
+    let h = r.recv() || Hm(0u64, 0u64, Array[u8, 32]() <- fill 0u8);
+    expectUInt(h.pieces, 2u64, "A: both pieces walked");
+    expectUInt(h.ended, 1u64, "A: the end, once");
+    expect(same(&h.tag, &want), "A: the tag is the one update/finish gives");
+  }
+
+  // B
+  var st: OneshotSender[bool];
+  var sr: OneshotReceiver[bool];
+  st, sr = Oneshot[bool].make();
+  var ft: OneshotSender[Fast];
+  var fr: OneshotReceiver[Fast];
+  ft, fr = Oneshot[Fast].make();
+  {
+    let held = Walker();
+    held.hold(st);
+    let q = Walker();
+    q.quick(ft);
+    let f = fr.recv() || Fast(0u64, false, false);
+    expectUInt(f.pieces, 50u64, "B: the stream beside the stalled one gives all 50 pieces");
+    expect(f.inOrder, "B: in order");
+    expect(f.ended, "B: and ends");
+    expect(sr.tryRecv() is None, "B: the stalled stream is still stalled when the other has ended");
+    expect(sr.recv() || false, "B: the stalled stream then fails with its own Err, and nothing else");
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromMillis(10000i64)), "B: quiet");
+  finalAll();
+  expectUInt(iobuf.stats().lent, before, "every buffer is back");
+  done()
+}

@@ -10,9 +10,9 @@
 // still gets its whole window in flight.
 //
 //   let pool = ChunkPool.make(4194304usize);         // at most 4 MiB lent at once
-//   var a = ChunkWindow.make(262144usize, pool);       // stream a: a 256 KiB window
-//   var b = ChunkWindow.make(262144usize, pool);       // stream b: its own window, the same pool
-//   // a stage made with 'pool' draws its output buffers from it: TransformStage[T](down, t, pool)
+//   let a = transformed(sourceA, t, 4usize, Some[ChunkPool](pool));   // stream a, up to 4 pieces ahead
+//   let b = transformed(sourceB, t, 4usize, Some[ChunkPool](pool));   // stream b: the same pool
+//   // a stage made with 'pool' draws its output buffers from it
 //
 // A ChunkPool counts bytes, not buffers: what it lends is measured by the buffers'
 // capacities (an IoBuf's block is a whole size class: 4, 16, 64, 256 KiB, 1 MiB),
@@ -21,9 +21,7 @@
 // a connection's or a pipeline's share of it bounded. A pool is a handle: a
 // copy is another owner of the same counts, and it crosses between actors.
 //
-// (A stream core producer's PieceWindow draws on it by the same rule: piecewindow.cone.)
-//
-// THE DEFAULT POOL. Every stage made without a pool (TransformStage, SocketFrom, TransformPass, and the stages
+// THE DEFAULT POOL. Every stage made without a pool (the stages
 // over a PieceGen) draws from one pool for the process, made when the first of them is, its cap an eighth of
 // iobuf's maxBytes as it stands then (8 MiB at the default 64 MiB): a program that sets iobuf's limits does so
 // first. One pool, because a pool at its cap slows a stream down where iobuf's own bound fails it: a pool for
@@ -35,12 +33,11 @@
 // one buffer past both. 'ChunkPool.alone(cap)' makes a pool that counts against nothing else: its cap adds to the
 // default's and to every other such pool's, so a program that makes one for each of many connections keeps the
 // process within iobuf's bound only if the caps add up to less (it is for a bench or a test measuring one pool
-// alone). 'defaultPool()' is the pool itself, which a source of another package's draws from too (archivestage's:
-// 'ChunkWindow.make(window, defaultPool())'); 'ChunkWindow.own' makes a pool of its own, a share of the default.
+// alone). 'defaultPool()' is the pool itself, which a source of another package draws from too.
 //
 // THE CAP IS HARD EXCEPT FOR THE LAST RESORT. A link with nothing in flight is
 // always lent one buffer even when the pool is full: its stream could otherwise
-// wait for a buffer that no giveBack of its own will ever free (the buffers are
+// wait for a buffer that no hand-back of its own will ever free (the buffers are
 // held by other streams, which owe this one nothing), and a stalled stream is
 // the one thing the design refuses. So the most a pool lends is its cap plus one
 // buffer for each link that was empty when it asked. 'floored' counts those
