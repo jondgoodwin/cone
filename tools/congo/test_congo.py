@@ -2123,7 +2123,6 @@ class Testing(unittest.TestCase):
         write(pkg / "bench" / "second.cone", prog.format(name="second"))
         return pkg
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
     def test_bench_writes_a_file_and_compares(self):
         pkg = self.benched(self.root)
         run = self.congo("bench", "--tag", "one", cwd=pkg)
@@ -2156,7 +2155,6 @@ class Testing(unittest.TestCase):
         self.assertTrue(any(l.startswith("gone away") and l.endswith("gone")
                             for l in third.stdout.splitlines()), third.stdout)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
     def test_bench_time_limit_is_a_timeout_file(self):
         pkg = self.benched(self.root)
         (pkg / "bench" / "second.cone").unlink()
@@ -2170,7 +2168,6 @@ class Testing(unittest.TestCase):
         bad = self.congo("bench", "--tag", "bad", cwd=pkg, ok=False)
         self.assertIn("must hold one positive whole number", bad.stderr)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
     def test_bench_without_a_bench_folder_says_so(self):
         pkg = self.benched(self.root)
         shutil.rmtree(pkg / "bench")

@@ -1,0 +1,361 @@
+// congo bench (congo.py's cmd_bench, read_bench_file and bench_compare): build
+// each program of the package's bench folder in release, run it alone, show its
+// benches and save them in bench/results/<tag>.txt, optionally compared with an
+// earlier results file.
+
+let benchTimeoutSeconds = 600i64;   // seconds a bench program may run unless bench/<name>.timeout says otherwise
+let benchPrefix = "@bench\t";
+
+// One bench's result: its name, its median and MAD in ns, and its rounds
+struct BenchRow {
+  pub name: String;
+  pub med: f64;
+  pub mad: f64;
+  pub rounds: i64;
+}
+
+alias BenchRows = List[BenchRow];
+
+// The row of a name, or the length of the list when there is none
+fn benchIndex(rows: &BenchRows, name: &str) usize {
+  var i = 0usize;
+  while i < rows.len() {
+    if rows[i].name.view() == name { return i; }
+    i = i + 1usize;
+  }
+  rows.len()
+}
+
+// A row set as a Python dict sets it: a name given again keeps its place and
+// takes the new numbers
+fn benchSet(rows: &mut BenchRows, row: BenchRow) {
+  let at = benchIndex(rows, row.name.view());
+  if at < rows.len() { rows[at] = row; }
+  else { rows.push(row); }
+}
+
+fn parseFloat(text: &str) Option[f64] {
+  let t = stripped(text);
+  match f64.parse(t.view()) {
+    case let Ok(x) { Some[f64](x) }
+    case is Err { None }
+  }
+}
+
+fn parseWhole(text: &str) Option[i64] {
+  let t = stripped(text);
+  match i64.parse(t.view()) {
+    case let Ok(x) { Some[i64](x) }
+    case is Err { None }
+  }
+}
+
+// A float written with some places after the mark, as Python's ':.3f'
+fn fixedText(x: f64, places: i32) String {
+  var s = String();
+  s <- format.fixed(x, places);
+  s
+}
+
+// Text with its lines ends as Python's splitlines reads them
+fn linesOf(text: &str) List[String] {
+  let unix = newlines(text);
+  var lines = List[String].from(unix.splitOnChar('\n').map(x => String.from(x)));
+  if lines.len() > 0usize && lines[lines.len() - 1usize].len() == 0usize { lines.pop(); }
+  lines
+}
+
+// A results file: name, medianNs, madNs, rounds on each tab-separated line
+fn readBenchFile(path: &Path) BenchRows {
+  let place = native(path);
+  if !fs.isFile(path) { fail(cat("no results file ", place.view())); }
+  let text = readAll(path);
+  let lines = linesOf(text.view());
+  var found = BenchRows();
+  var n = 0usize;
+  while n < lines.len() {
+    let line = lines[n].view();
+    n = n + 1usize;
+    if isBlank(line) { continue; }
+    let parts = splitText(line, '\t');
+    var good = parts.len() >= 4usize;
+    var med = 0.0;
+    var mad = 0.0;
+    var rounds = 0i64;
+    if good {
+      match parseFloat(parts[1usize].view()) { case let Some(x) { med = x; } case is None { good = false; } }
+      match parseFloat(parts[2usize].view()) { case let Some(x) { mad = x; } case is None { good = false; } }
+      match parseWhole(parts[3usize].view()) { case let Some(x) { rounds = x; } case is None { good = false; } }
+    }
+    if !good {
+      var at = String();
+      at <- u64.from(n);
+      fail(cat(place.view(), ":", at.view(), ": not a results line (name, medianNs, madNs, rounds, tab-separated)"));
+    }
+    benchSet(&mut found, BenchRow(parts[0usize].clone(), med, mad, rounds));
+  }
+  found
+}
+
+fn byText(a: &String, b: &String) i32 { a.view().compare(b.view()) }
+
+// What a bench program is given beyond the environment: its lines of results
+// (CONE_BENCH_LINES), and the backtrace a test is given
+fn benchEnv() Option[process.EnvVars] {
+  var vars = process.EnvVars();
+  if !envHas("CONE_BACKTRACE") { vars.push(process.EnvVar(String.from("CONE_BACKTRACE"), String.from("1"))); }
+  vars.push(process.EnvVar(String.from("CONE_BENCH_LINES"), String.from("1")));
+  Some[process.EnvVars](vars)
+}
+
+// A column: text padded to a width, on its left
+fn rightAligned(text: &str, width: usize) String {
+  var s = String.from(text);
+  s.padStart(width);
+  s
+}
+
+// One line for each bench: name, old and new median ns, and new / old
+fn benchCompare(old: &BenchRows, fresh: &BenchRows) String {
+  var width = 4usize;
+  var names = List[String]();
+  var i = 0usize;
+  while i < old.len() {
+    if old[i].name.len() > width { width = old[i].name.len(); }
+    names.push(old[i].name.clone());
+    i = i + 1usize;
+  }
+  i = 0usize;
+  while i < fresh.len() {
+    if fresh[i].name.len() > width { width = fresh[i].name.len(); }
+    if benchIndex(old, fresh[i].name.view()) == old.len() { names.push(fresh[i].name.clone()); }
+    i = i + 1usize;
+  }
+  names.sortBy(&byText);
+  var out = String.from("name");
+  out.padEnd(width);
+  out <- "  ", rightAligned("old ns", 12usize).view(), "  ", rightAligned("new ns", 12usize).view(),
+    "  ", rightAligned("new/old", 8usize).view();
+  i = 0usize;
+  while i < names.len() {
+    let name = names[i].view();
+    var label = String.from(name);
+    label.padEnd(width);
+    let o = benchIndex(old, name);
+    let n = benchIndex(fresh, name);
+    out <- "\n", label.view(), "  ";
+    if o == old.len() {
+      out <- rightAligned("-", 12usize).view(), "  ", rightAligned(fixedText(fresh[n].med, 3i32).view(), 12usize).view(),
+        "  ", rightAligned("new", 8usize).view();
+    }
+    else if n == fresh.len() {
+      out <- rightAligned(fixedText(old[o].med, 3i32).view(), 12usize).view(), "  ", rightAligned("-", 12usize).view(),
+        "  ", rightAligned("gone", 8usize).view();
+    }
+    else {
+      let ratio = if old[o].med > 0.0 { fixedText(fresh[n].med / old[o].med, 2i32) } else { String.from("-") };
+      out <- rightAligned(fixedText(old[o].med, 3i32).view(), 12usize).view(), "  ",
+        rightAligned(fixedText(fresh[n].med, 3i32).view(), 12usize).view(), "  ", rightAligned(ratio.view(), 8usize).view();
+    }
+    i = i + 1usize;
+  }
+  out
+}
+
+// A line of a bench's output that is a result: the name (the fields before the
+// last three, joined by spaces), median, MAD and rounds; false if it is not one
+fn benchLine(line: &str, row: &mut BenchRow) bool {
+  if !line.startsWith(benchPrefix) { return false; }
+  let parts = splitText(&line[benchPrefix.len()..], '\t');
+  if parts.len() < 3usize { return false; }
+  let k = parts.len() - 3usize;
+  var med = 0.0;
+  var mad = 0.0;
+  var rounds = 0i64;
+  match parseFloat(parts[k].view()) { case let Some(x) { med = x; } case is None { return false; } }
+  match parseFloat(parts[k + 1usize].view()) { case let Some(x) { mad = x; } case is None { return false; } }
+  match parseWhole(parts[k + 2usize].view()) { case let Some(x) { rounds = x; } case is None { return false; } }
+  var name = String();
+  var j = 0usize;
+  while j < k {
+    if j > 0usize { name <- " "; }
+    name <- parts[j].view();
+    j = j + 1usize;
+  }
+  row.name = name;
+  row.med = med;
+  row.mad = mad;
+  row.rounds = rounds;
+  true
+}
+
+// Build and run the current package's bench programs
+fn cmdBench(filter: &str, hasFilter: bool, tagGiven: &str, hasTag: bool, compare: &str, hasCompare: bool) i32 {
+  let repo = findRepo();
+  var pkg = currentPackage();
+  let folder = pkg.root.join("bench");
+  if !fs.isDir(&folder) {
+    let place = shown(&folder);
+    fail(cat(pkg.name.view(), " has no bench folder: put .cone programs that call testing.bench in ", place.view()));
+  }
+  var old = BenchRows();
+  if hasCompare {
+    let given = Path.from(compare);
+    old = readBenchFile(&given);
+  }
+  let files = programs(&folder, filter, hasFilter);
+  if files.len() == 0usize {
+    let place = shown(&folder);
+    var msg = cat(place.view(), " holds no .cone program");
+    if hasFilter { msg <- " with '", filter, "' in its name"; }
+    fail(msg);
+  }
+  if !pkg.output.equals("library") {
+    fail(cat(pkg.name.view(), " is an executable package, and a bench imports the package it times; only a library can be imported"));
+  }
+  var tag = String.from(tagGiven);
+  if !hasTag { tag = timeStamp(); }
+  var tagOk = tag.len() > 0usize;
+  var t = 0usize;
+  while t < tag.len() {
+    let c = tag[t];
+    if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') { tagOk = false; }
+    t = t + 1usize;
+  }
+  if !tagOk { fail(cat("--tag '", tag.view(), "': use letters, digits, '.', '_' and '-' only")); }
+  let pkgName = pkg.name.clone();
+  let pkgRoot = pkg.root.clone();
+  // The build step of 'congo test', in release
+  let label = pkg.label();
+  let rootPlace = native(&pkg.root);
+  let testing = cat(label.view(), " (", rootPlace.view(), ")");
+  say("Testing", testing.view());
+  let folders = registryFolders(&repo);
+  let modeDir = modeFolder("release", false);
+  let out = buildFolder(&repo, &pkg, modeDir.view());
+  let indexes = registryIndexes();
+  var s = newSession(&repo, readRegistry(folders, &indexes), &out, "release", &List[String](), true, false, false);
+  let top = s.reg.add(pkg);
+  s.reg.byName.insert(pkgName.clone(), top);
+  match build(&mut s, top) {
+    case is Ok {}
+    case let Err(e) {
+      warn(cat("error: ", e.view()));
+      let result = cat(pkgName.view(), ": the package does not build");
+      say("Result", result.view());
+      return 1i32;
+    }
+  }
+  var results = BenchRows();
+  var failed = List[String]();
+  var f = 0usize;
+  while f < files.len() {
+    let file = files[f].clone();
+    f = f + 1usize;
+    let stem = String.from(file.stem());
+    say("Benching", stem.view());
+    let runDir = s.out.join("bench").join(stem.view());
+    var exe: Path = "";
+    match buildProgram(&mut s, &file, &runDir) {
+      case var Ok(ok) { exe <-> ok; }
+      case let Err(e) {
+        if !s.missing.isEmpty() { warn(cat("error: ", s.missing.view())); }
+        else { warn(cat("error: ", e.view())); }
+        failed.push(cat(stem.view(), ": does not build"));
+        continue;
+      }
+    }
+    var limit = benchTimeoutSeconds;
+    match timeoutOf(&file, benchTimeoutSeconds, "bench") {
+      case let Ok(n) { limit = n; }
+      case let Err(e) { fail(e.clone()); }
+    }
+    var args = List[String]();
+    args.push(native(&exe));
+    var code = 0u32;
+    var timedOut = false;
+    var stdout = String();
+    var stderr = String();
+    match process.run(args.view(), process.Options(
+        timeout: time.Duration.fromSeconds(limit), crashReport: false, env: benchEnv()), &runDir) {
+      case let Ok(ok) {
+        timedOut = ok.timedOut;
+        code = ok.exitCode;
+        stdout = utf8Decode(ok.stdout.view());
+        stderr = utf8Decode(ok.stderr.view());
+      }
+      case let Err(e) { fail(processMessage(&e)); }
+    }
+    let lines = linesOf(stdout.view());
+    var l = 0usize;
+    while l < lines.len() {
+      var row = BenchRow(String(), 0.0, 0.0, 0i64);
+      if benchLine(lines[l].view(), &mut row) {
+        var text = String.from("     ");
+        text <- row.name.view(), ": ", fixedText(row.med, 3i32).view(), " ns/call (median of ", row.rounds,
+          ", MAD ", fixedText(row.mad, 3i32).view(), ")";
+        printStr(text.view());
+        printStr("\n");
+        printFlush();
+        benchSet(&mut results, row);
+      }
+      else {
+        printStr(lines[l].view());
+        printStr("\n");
+        printFlush();
+      }
+      l = l + 1usize;
+    }
+    if timedOut {
+      var note = cat(stem.view(), ": timed out after ");
+      note <- limit; note <- " seconds";
+      failed.push(note);
+    }
+    else if code != 0u32 {
+      let shownErr = indent(lastLines(stderr.view(), 40usize).view(), "        ");
+      warn(shownErr);
+      var note = cat(stem.view(), ": exit status ");
+      note <- u64.from(code);
+      failed.push(note);
+    }
+  }
+  let resultsFolder = folder.join("results");
+  makeFolder(&resultsFolder);
+  let tagFile = cat(tag.view(), ".txt");
+  let outFile = resultsFolder.join(tagFile.view());
+  var body = String();
+  var r = 0usize;
+  while r < results.len() {
+    body <- results[r].name.view(), "\t", fixedText(results[r].med, 3i32).view(), "\t",
+      fixedText(results[r].mad, 3i32).view(), "\t", results[r].rounds, "\n";
+    r = r + 1usize;
+  }
+  writeAll(&outFile, body.view());
+  let outShown = shown(&outFile);
+  var wrote = String();
+  wrote <- u64.from(results.len());
+  wrote <- " bench(es) to ", outShown.view();
+  say("Wrote", wrote.view());
+  if hasCompare {
+    let table = benchCompare(&old, &results);
+    printStr(table.view());
+    printStr("\n");
+    printFlush();
+  }
+  if failed.len() > 0usize {
+    let listed = String.join(failed.view(), "\n");
+    warn(cat("failed:\n", indent(listed.view(), "    ").view()));
+    return 1i32;
+  }
+  0i32
+}
+
+// The default tag: the date and time the run began, as '%Y%m%d-%H%M%S' (UTC:
+// Congo has no local zone to ask for, where congo.py writes local time)
+fn timeStamp() String {
+  let at = calendar.DateTime.fromTimestamp(time.Timestamp.now());
+  match at.format("%Y%m%d-%H%M%S") {
+    case var Ok(ok) { var s = String(); s <-> ok; s }
+    case is Err { String.from("run") }
+  }
+}
