@@ -146,8 +146,8 @@ fn cmdBuild(release: bool, defines: &List[String], noCache: bool, strip: bool, l
 
 // 'congo run --example <name>': examples/<name>.cone of the package of the
 // current folder, resolved as 'congo run examples/<name>.cone' resolves it.
-// With no name, the examples are listed and the answer is false.
-fn examplePackage(pkg: &Package, name: &str, out: &mut Package) bool {
+// With no name, the examples are listed and the answer is an empty package.
+fn examplePackage(pkg: &Package, name: &str) Package {
   let folder = pkg.root.join("examples");
   let found = programs(&folder, "", false);
   var names = List[String]();
@@ -167,7 +167,7 @@ fn examplePackage(pkg: &Package, name: &str, out: &mut Package) bool {
       printStr(cat("  ", names[i].view(), "\n").view());
       i = i + 1usize;
     }
-    return false;
+    return emptyPackage();
   }
   var base = name;
   if base.len() > 5usize && &base[base.len() - 5usize..] == ".cone" { base = &base[..<base.len() - 5usize]; }
@@ -176,10 +176,13 @@ fn examplePackage(pkg: &Package, name: &str, out: &mut Package) bool {
     if names[i].view() == base {
       let file = folder.join(cat(base, ".cone").view());
       match lonePackage(&file) {
-        case var Ok(ok) { out <-> ok; }
+        case var Ok(ok) {
+          var found = emptyPackage();
+          found <-> ok;
+          return found;
+        }
         case let Err(e) { fail(e.clone()); }
       }
-      return true;
     }
     i = i + 1usize;
   }
@@ -195,7 +198,8 @@ fn cmdRun(file: &str, hasFile: bool, example: &str, hasExample: bool, release: b
   if hasExample {
     if hasFile { fail(String.from("--example names a program in this package's examples folder; it takes no file")); }
     let here = currentPackage();
-    if !examplePackage(&here, example, &mut pkg) { return 0i32; }
+    pkg = examplePackage(&here, example);
+    if pkg.name.isEmpty() { return 0i32; }
   }
   else if hasFile {
     let given = Path.from(file);
