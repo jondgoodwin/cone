@@ -1,0 +1,63 @@
+// The turn budget, CONE_ACTOR_TURN: the most messages an actor handles at one turn,
+// read once when the workers start (it overrides Options.batch; unset, the batch
+// is as configured, 100 by default). One worker; a Driver, running on it, queues
+// 1000 messages for A and then one for B. A's turn ends after the budget and A goes
+// to the back of the queue behind B, so B runs once A has handled exactly the
+// budget's worth. This test sets the budget to 8 before any actor starts.
+
+mod turnbudget;
+
+import actors;
+import env;
+import stdio use *;
+
+let handled: Atomic[u64];
+let bSaw: Atomic[u64];
+
+fn @initpure init() {
+  handled = Atomic[u64].of(0u64);
+  bSaw = Atomic[u64].of(0u64);
+}
+
+actor A {
+  pub async fn msg(self, n: u64) {
+    let c = handled.add(1u64) + 1u64;
+    if n == 999u64 {
+      printStr("B ran after ");
+      printInt(i64.from(bSaw.load()));
+      printStr(" of A's 1000\n");
+      printStr("A handled ");
+      printInt(i64.from(c));
+      printStr("\n");
+    }
+  }
+}
+
+actor B {
+  pub async fn once(self) {
+    bSaw.store(handled.load());
+  }
+}
+
+actor Driver {
+  pub async fn go(self, a: A, b: B) {
+    var i = 0u64;
+    while i < 1000u64 {
+      a.msg(i);
+      i = i + 1u64;
+    }
+    b.once();
+  }
+}
+
+fn main() {
+  initAll();
+  env.set("CONE_ACTOR_TURN", "8");
+  actors.configure(actors.Options(workers: 1u32));
+  {
+    let a = A();
+    let b = B();
+    let d = Driver();
+    d.go(a, b);
+  }
+}
