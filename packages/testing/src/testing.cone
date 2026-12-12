@@ -90,10 +90,14 @@
 // never in a test's pinned .out file: a time changes on every run. A test of
 // the loop checks counts and orderings, never a time. A run beside other work
 // is noise; keeping a machine quiet for timing is the business of the lanes'
-// timing windows, and no thread is pinned to a core. Not here yet: comparing
-// a run with a saved baseline; allocation counts per call (a planned
-// follow-up, which needs a hook in core's allocator); benchmarks found by
-// name or by an attribute, which wait for attributes.
+// timing windows, and no thread is pinned to a core. 'congo bench' runs
+// the programs of a package's bench folder and saves their figures in a file
+// to compare a later run with; it sets the environment variable
+// CONE_BENCH_LINES, which makes a bench print one tab-separated line,
+// '@bench', name, medianNs, madNs, rounds, for congo to read in place of its own line.
+// Not here yet: allocation counts per call (a planned follow-up, which needs
+// a hook in core's allocator); benchmarks found by name or by an attribute,
+// which wait for attributes.
 //
 // Not here yet, deferred to the careful design of testing, which is not yet
 // made: a failure naming the expression it checked
@@ -404,7 +408,18 @@ pub fn benchWith[F: fn()](name: &Array[u8], cfg: &BenchConfig, body: &F) BenchRe
   per.sort();
   let mad = medianOf(&per);
 
-  if cfg.print {
+  if libc.getenv("CONE_BENCH_LINES") as usize != 0usize {
+    // Run by 'congo bench': one machine line, which it reads and shows, whatever 'print' says
+    stdio.printStr("@bench\t");
+    stdio.printStr(name as &str);
+    stdio.printStr("\t");
+    printThousandths(med);
+    stdio.printStr("\t");
+    printThousandths(mad);
+    stdio.printStr("\t");
+    stdio.printUInt(u64.from(rounds));
+    stdio.printStr("\n");
+  } else if cfg.print {
     stdio.printStr(name as &str);
     stdio.printStr(": ");
     printTenths(med);
@@ -449,6 +464,17 @@ fn printTenths(v: f64) {
   stdio.printUInt(n / 10u64);
   stdio.printStr(".");
   stdio.printUInt(n % 10u64);
+}
+
+// 'v' to three decimals
+fn printThousandths(v: f64) {
+  let n = u64.from(v * 1000. + 0.5);
+  stdio.printUInt(n / 1000u64);
+  stdio.printStr(".");
+  let f = n % 1000u64;
+  if f < 100u64 {stdio.printStr("0");};
+  if f < 10u64 {stdio.printStr("0");};
+  stdio.printUInt(f);
 }
 
 fn pass() bool {
