@@ -464,7 +464,6 @@ class Scenarios(unittest.TestCase):
         self.congo("clean", cwd=pkg)
         self.assertFalse((pkg / "build").exists())
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'check' yet")
     def test_check_reports_errors_and_writes_nothing_for_the_package(self):
         self.congo("new", "app", cwd=self.root)
         pkg = self.root / "app"
@@ -488,7 +487,6 @@ class Scenarios(unittest.TestCase):
         built = self.congo("build", cwd=pkg, ok=False)
         self.assertEqual(built.returncode, 1)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'check' yet")
     def test_check_of_a_package_with_a_library_dependency(self):
         shelf = self.root / "reg" / "shelf"
         self.congo("new", "shelf", str(shelf), "--lib", cwd=self.root)
@@ -2694,7 +2692,6 @@ class Testing(unittest.TestCase):
                 self.assertLess(out.index(what), quiet_line, f"--jobs {jobs}: {what}\n{out}")
             self.assertIn("one at a time", out[quiet_line:timing])
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no --only yet")
     def test_only_tests_the_named_packages_of_a_folder(self):
         folder = self.quiet_packages(self.root)
         out = self.congo("test", "--only", "qtwo", cwd=folder).stdout
@@ -3548,6 +3545,11 @@ class GpuKernels(unittest.TestCase):
         # The release build's, in its own folder
         self.congo("build", "--release", cwd=kern)
         self.assertEqual(entry_points(kern / "build" / "release" / "kern.spv"), ["scale"])
+
+        # check compiles the kernels for the GPU with conec's --check: it
+        # reports and writes no .spv
+        run = self.congo("check", cwd=kern)
+        self.assertIn("Checking kern v0.1.0 for the GPU", run.stdout + run.stderr)
 
         # A program that imports kern gets kern.spv beside it, where it runs:
         # a lone file's, a package's, and each test's and example's
