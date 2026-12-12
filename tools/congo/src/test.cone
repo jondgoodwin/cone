@@ -849,7 +849,7 @@ fn packageManifests(folder: &Path) List[Path] {
 
 // Test the current package; or, in a folder of packages that is not a
 // package itself (a registry folder such as packages/), each package in it
-fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: bool, cleanPassed: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool) i32 {
+fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: bool, cleanPassed: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool, only: &str, hasOnly: bool) i32 {
   var mode: &str = "debug";
   if release { mode = "release"; }
   let repo = findRepo();
@@ -861,6 +861,43 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
   let own = here.join("congo.toml");
   var manifests = List[Path]();
   if !fs.isFile(&own) { manifests = packageManifests(&here); }
+  if hasOnly {
+    if manifests.len() == 0usize {
+      fail(String.from("--only names packages of a folder of packages, and this is not one"));
+    }
+    var wanted = List[String]();
+    let parts = splitText(only, ',');
+    var w = 0usize;
+    while w < parts.len() {
+      if parts[w].len() > 0usize { wanted.push(parts[w].clone()); }
+      w = w + 1usize;
+    }
+    var unknown = List[String]();
+    w = 0usize;
+    while w < wanted.len() {
+      var known = false;
+      var k = 0usize;
+      while k < manifests.len() {
+        let folderName = String.from(manifests[k].parent().name());
+        if folderName.view() == wanted[w].view() { known = true; }
+        k = k + 1usize;
+      }
+      if !known { unknown.push(wanted[w].clone()); }
+      w = w + 1usize;
+    }
+    if unknown.len() > 0usize {
+      let listed = String.join(unknown.view(), ", ");
+      fail(cat("--only names no such package: ", listed.view()));
+    }
+    var kept = List[Path]();
+    var k = 0usize;
+    while k < manifests.len() {
+      let folderName = String.from(manifests[k].parent().name());
+      if holdsName(&wanted, folderName.view()) { kept.push(manifests[k].clone()); }
+      k = k + 1usize;
+    }
+    manifests = kept;
+  }
   if manifests.len() == 0usize { manifests.push(currentManifest()); }
   var total = emptyTally(noRun);
   // Over several packages, each package's quiet tests wait (phase 1) and run

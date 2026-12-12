@@ -1443,7 +1443,6 @@ Where it differs from `congo.py`:
 
 ## Not built yet
 
-- `check` in the Cone Congo (`congo.py` has it).
 - `bench` in the Cone Congo (`congo.py` has it); its two scenarios are skipped under `CONGO_EXE`.
 - Runtime libraries anywhere but Windows, where the dynamic loader finds a
   shared library by its own rules (`rpath`, `LD_LIBRARY_PATH`).
