@@ -358,7 +358,6 @@ class Scenarios(unittest.TestCase):
         listed = ", ".join(f'"{f.as_posix()}"' for f in folders)
         write(self.root / "home" / "config.toml", f"[registry]\nfolders = [{listed}]\n")
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'init' yet")
     def test_init_makes_a_package_of_an_existing_folder(self):
         folder = self.root / "already_here"
         write(folder / "notes.txt", "kept\n")
@@ -383,7 +382,6 @@ class Scenarios(unittest.TestCase):
         bad.mkdir()
         self.assertNotEqual(self.congo("init", cwd=bad, ok=False).returncode, 0)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'run --example' yet")
     def test_run_example(self):
         self.congo("new", "demo", cwd=self.root)
         pkg = self.root / "demo"
@@ -408,7 +406,6 @@ class Scenarios(unittest.TestCase):
         both = self.congo("run", "--example", "first", "x.cone", cwd=pkg, ok=False)
         self.assertNotEqual(both.returncode, 0)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo does not give the missing-ngtcp2 hint yet")
     def test_a_missing_ngtcp2_says_what_to_run(self):
         self.congo("new", "needs", cwd=self.root)
         pkg = self.root / "needs"
@@ -646,7 +643,6 @@ class Scenarios(unittest.TestCase):
         self.assertIn("build: release",
                       (pkg / "build" / "release" / "show.conebuild").read_text())
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'layout' yet")
     def test_layout_report(self):
         """'congo layout' builds with conec's --layout and prints each struct's
         size, alignment, field offsets and padding; a second run prints it again
@@ -2123,7 +2119,6 @@ class Testing(unittest.TestCase):
         write(pkg / "bench" / "second.cone", prog.format(name="second"))
         return pkg
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
     def test_bench_writes_a_file_and_compares(self):
         pkg = self.benched(self.root)
         run = self.congo("bench", "--tag", "one", cwd=pkg)
@@ -2156,7 +2151,6 @@ class Testing(unittest.TestCase):
         self.assertTrue(any(l.startswith("gone away") and l.endswith("gone")
                             for l in third.stdout.splitlines()), third.stdout)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
     def test_bench_time_limit_is_a_timeout_file(self):
         pkg = self.benched(self.root)
         (pkg / "bench" / "second.cone").unlink()
@@ -2170,7 +2164,6 @@ class Testing(unittest.TestCase):
         bad = self.congo("bench", "--tag", "bad", cwd=pkg, ok=False)
         self.assertIn("must hold one positive whole number", bad.stderr)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
     def test_bench_without_a_bench_folder_says_so(self):
         pkg = self.benched(self.root)
         shutil.rmtree(pkg / "bench")
