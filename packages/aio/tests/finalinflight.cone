@@ -5,9 +5,10 @@
 //   Sleeper  awaits a 1 hour sleep, holding a Note
 //   Reader   awaits a read on a loopback socket nobody writes to, with a buffer
 //            lent to the read, holding a Note
-//   Quick    awaits a 1 second sleep, which outlasts the 300 ms Busy gives
-//            finalAll() to wait: the work a short operation would have finished
-//            is lost, not waited for
+//   Quick    awaits a 1 hour sleep (it was 1 second until row 1434: a loaded
+//            machine let finalAll()'s wait for Busy outlast it, so its second
+//            half legally ran, 836): work parked in an operation is lost, not
+//            waited for
 //   Callee   awaits a 1 hour sleep; Caller awaits Callee's answer (the future
 //            case: the request is a message already handled, the reply is
 //            owed by an actor itself parked on I/O)
@@ -101,7 +102,11 @@ actor Reader {
 
 actor Quick {
   pub async fn hold(self) {
-    let x = await aio.sleep(Duration.fromMillis(1000i64));
+    // Long enough that no loaded machine lets it expire while finalAll() waits for Busy (row 1434: with
+    // 1 second, finalAll() outlasting it under load made this continuation run, legally, and printed 836).
+    // Nothing here is cancelled: finalAll() abandons what is parked, and only a sleep that expires on its
+    // own first runs its second half.
+    let x = await aio.sleep(Duration.fromSeconds(3600i64));
     ran.add(4u64);
   }
 }

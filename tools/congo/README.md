@@ -38,7 +38,7 @@ congo test --allmethods         check every method of every instance, used or no
 congo test --sanitize=address   build under a sanitizer (address, thread or leak; Linux only for now)
 congo layout               build the package and print each struct's size, alignment, field offsets and
                            padding bytes (a struct padded by a quarter of its size or more is marked
-                           PADDED); it changes nothing, and `congo.py` has it, not yet the Cone port
+                           PADDED); it changes nothing
 congo publish              point an index registry at this package's current commit
 ```
 
@@ -1364,8 +1364,8 @@ links is the Congo running, that Congo is first moved aside to
 build folder while it runs from it; `congo.py clean` can. Windows only, as its
 `process` package and its linking are for now.
 
-(`congo init`, `congo run --example` and `congo update` are in `congo.py` only so far;
-the Cone port has none of them yet. A release carries `congo.py`.)
+(`congo update` is in `congo.py` only so far; the Cone port has not got it yet.
+A release carries `congo.py`.)
 
 **It does everything `congo.py` does:** `congo new` (the manifest and the
 template, byte for byte), `congo build` (debug and `--release`, `-D`, a
