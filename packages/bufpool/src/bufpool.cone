@@ -290,7 +290,9 @@ const pageNoAccess = 0x01u32;
 const protReadWrite = 3i32;
 const protNone = 0i32;
 const madvDontNeed = 4i32;
-const mapPrivateAnonymous = 0x22i32;
+// MAP_PRIVATE | MAP_ANONYMOUS is 0x22 on Linux; Darwin spells MAP_ANON 0x1000, and 0x22 there asks for a file
+// mapping of fd -1, so every slab and oversize block failed on macOS (row 1449)
+const mapPrivateAnonymous = #if #os == .macos {0x1002i32} #else {0x22i32};
 const mapFailed = 0xFFFFFFFFFFFFFFFFusize;
 
 // Blocks (slabs and oversize blocks) and bytes held from the OS by the pool,
@@ -303,7 +305,9 @@ let liveBytes: Atomic[u64];
 const slabBytes = 2097152usize;
 
 // A block's alignment, and the unit every oversize capacity is a multiple of
-pub const page = 4096usize;
+// The OS page is 16 KiB on Apple Silicon, where munmap, mprotect and madvise refuse addresses and lengths that
+// are not a multiple of it (row 1449)
+pub const page = #if #os == .macos {16384usize} #else {4096usize};
 
 const maxClasses = 10usize;    // the five sizes twice: the plain bank, then tryAllocate's
 const maxCache = 32u32;
