@@ -11,7 +11,7 @@ fn silu64(v: f64) f64 { v / (1.0 + libc.exp(0.0 - v)) }
 
 // y = (x - mean) / sqrt(var + eps) * w + b over 'rows' rows of n
 pub fn layernormCpu(x: &Array[f32], small: &Array[f32], n: usize, rows: usize, eps: f64, wOff: usize, bOff: usize,
-    y: &mut Array[f32]) {
+    y: &uni Array[f32]) {
   var r = 0usize;
   while r < rows {
     var s = 0.0;
@@ -36,7 +36,7 @@ pub fn layernormCpu(x: &Array[f32], small: &Array[f32], n: usize, rows: usize, e
 }
 
 // y[r * n + c] = x[r * n + c] + small[bOff + c]
-pub fn biasAddCpu(x: &Array[f32], small: &Array[f32], n: usize, rows: usize, bOff: usize, y: &mut Array[f32]) {
+pub fn biasAddCpu(x: &Array[f32], small: &Array[f32], n: usize, rows: usize, bOff: usize, y: &uni Array[f32]) {
   var i = 0usize;
   while i < n * rows {
     y[i] = f32.from(f64.from(x[i]) + f64.from(small[bOff + i % n]));
@@ -45,13 +45,13 @@ pub fn biasAddCpu(x: &Array[f32], small: &Array[f32], n: usize, rows: usize, bOf
 }
 
 // y[i] = a[i] + s * b[i]
-pub fn scaleAddCpu(a: &Array[f32], b: &Array[f32], n: usize, s: f64, y: &mut Array[f32]) {
+pub fn scaleAddCpu(a: &Array[f32], b: &Array[f32], n: usize, s: f64, y: &uni Array[f32]) {
   var i = 0usize;
   while i < n { y[i] = f32.from(f64.from(a[i]) + s * f64.from(b[i])); i = i + 1usize; }
 }
 
 // y[i] = max(a[aOff + i] + b[i], 0)
-pub fn addReluCpu(a: &Array[f32], aOff: usize, b: &Array[f32], n: usize, y: &mut Array[f32]) {
+pub fn addReluCpu(a: &Array[f32], aOff: usize, b: &Array[f32], n: usize, y: &uni Array[f32]) {
   var i = 0usize;
   while i < n {
     let v = f64.from(a[aOff + i]) + f64.from(b[i]);
@@ -61,7 +61,7 @@ pub fn addReluCpu(a: &Array[f32], aOff: usize, b: &Array[f32], n: usize, y: &mut
 }
 
 // y[r][i] = x[r][i] * sigmoid(x[r][c + i])
-pub fn gluCpu(x: &Array[f32], c: usize, rows: usize, y: &mut Array[f32]) {
+pub fn gluCpu(x: &Array[f32], c: usize, rows: usize, y: &uni Array[f32]) {
   var r = 0usize;
   while r < rows {
     var i = 0usize;
@@ -75,7 +75,7 @@ pub fn gluCpu(x: &Array[f32], c: usize, rows: usize, y: &mut Array[f32]) {
 
 // The depthwise convolution (time-major t x c) with k taps and 'pad' zeros either side, then SiLU
 pub fn dwconvCpu(x: &Array[f32], small: &Array[f32], t: usize, c: usize, k: usize, pad: usize, wOff: usize, bOff: usize,
-    y: &mut Array[f32]) {
+    y: &uni Array[f32]) {
   var tt = 0usize;
   while tt < t {
     var ch = 0usize;
@@ -98,7 +98,7 @@ pub fn dwconvCpu(x: &Array[f32], small: &Array[f32], t: usize, c: usize, k: usiz
 
 // The 2-D convolution of conv2d (the same arguments)
 pub fn conv2dCpu(x: &Array[f32], small: &Array[f32], cin: usize, cout: usize, groups: usize, h: usize, w: usize,
-    k: usize, stride: usize, pad: usize, wOff: usize, bOff: usize, relu: bool, outMode: u32, y: &mut Array[f32]) {
+    k: usize, stride: usize, pad: usize, wOff: usize, bOff: usize, relu: bool, outMode: u32, y: &uni Array[f32]) {
   let oh = convOutLen(h, k, stride, pad);
   let ow = convOutLen(w, k, stride, pad);
   let cpg = cin / groups;
@@ -144,7 +144,7 @@ pub fn conv2dCpu(x: &Array[f32], small: &Array[f32], cin: usize, cout: usize, gr
 
 // scores[h][i][j] as relScores
 pub fn relScoresCpu(small: &Array[f32], q: &Array[f32], k: &Array[f32], pos: &Array[f32], t: usize, nHeads: usize,
-    dk: usize, uOff: usize, vOff: usize, scale: f64, scores: &mut Array[f32]) {
+    dk: usize, uOff: usize, vOff: usize, scale: f64, scores: &uni Array[f32]) {
   let width = nHeads * dk;
   var h = 0usize;
   while h < nHeads {
@@ -172,7 +172,7 @@ pub fn relScoresCpu(small: &Array[f32], q: &Array[f32], k: &Array[f32], pos: &Ar
 }
 
 // out[i][h * dk + d] = sum over j of w[h][i][j] * v[j][h * dk + d]
-pub fn attnValueCpu(w: &Array[f32], v: &Array[f32], t: usize, nHeads: usize, dk: usize, out: &mut Array[f32]) {
+pub fn attnValueCpu(w: &Array[f32], v: &Array[f32], t: usize, nHeads: usize, dk: usize, out: &uni Array[f32]) {
   let width = nHeads * dk;
   var i = 0usize;
   while i < t {
@@ -194,7 +194,7 @@ pub fn attnValueCpu(w: &Array[f32], v: &Array[f32], t: usize, nHeads: usize, dk:
 
 // An LSTM cell: the new hidden and cell states from gi, gh (4 n each), the bias and the previous cell state
 pub fn lstmCellCpu(small: &Array[f32], gi: &Array[f32], gh: &Array[f32], cPrev: &Array[f32], n: usize, bOff: usize,
-    hNew: &mut Array[f32], cNew: &mut Array[f32]) {
+    hNew: &uni Array[f32], cNew: &uni Array[f32]) {
   var u = 0usize;
   while u < n {
     let gI = f64.from(gi[u]) + f64.from(gh[u]) + f64.from(small[bOff + u]);

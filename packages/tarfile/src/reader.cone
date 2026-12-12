@@ -236,7 +236,7 @@ pub struct TarReader is Move {
 
   // More of the archive's bytes, of any size, split anywhere. They are copied, so the caller's are its own
   // again on return. Bytes fed after 'finish' are ignored.
-  pub fn feed(self: &mut, input: &Array[u8]) {
+  pub fn feed(self: &uni, input: &Array[u8]) {
     if ended || err is Some { return; }
     var at = 0usize;
     while at < input.len {
@@ -260,12 +260,12 @@ pub struct TarReader is Move {
 
   // A filled buffer of the archive's bytes, taken as it is (nothing is copied unless it is small). Bytes fed
   // after 'finish' are ignored.
-  pub fn feedBuf(self: &mut, buf: IoBuf) {
+  pub fn feedBuf(self: &uni, buf: IoBuf) {
     if ended || err is Some { return; }
     self.hold(buf);
   }
 
-  fn hold(self: &mut, buf: IoBuf) {
+  fn hold(self: &uni, buf: IoBuf) {
     match rd.push(buf) {
       case let Some(refused) {
         err = Some[TarError](TarError.make(ErrorKind.TooLarge, pos, "more archive was fed than is held; pull until NeedInput before feeding more"));
@@ -275,7 +275,7 @@ pub struct TarReader is Move {
   }
 
   // Says that no more bytes will come: an archive that is cut inside an entry is then a Truncated failure
-  pub fn finish(self: &mut) { ended = true; }
+  pub fn finish(self: &uni) { ended = true; }
 
   // The entry that began last (after Step.Begin; it stays until the next)
   pub fn current(self: &) &Entry { &cur }
@@ -291,20 +291,20 @@ pub struct TarReader is Move {
     }
   }
 
-  fn fail(self: &mut, kind: ErrorKind, at: u64, reason: &str) Option[Step] {
+  fn fail(self: &uni, kind: ErrorKind, at: u64, reason: &str) Option[Step] {
     if err is None { err = Some[TarError](TarError.make(kind, at, reason)); }
     mode = Mode.Over;
     Some[Step](Step.Failed)
   }
 
-  fn failWith(self: &mut, e: TarError) Option[Step] {
+  fn failWith(self: &uni, e: TarError) Option[Step] {
     if err is None { err = Some[TarError](e); }
     mode = Mode.Over;
     Some[Step](Step.Failed)
   }
 
   // Not enough bytes yet: more are wanted, or the archive is cut
-  fn needMore(self: &mut, what: &str) Option[Step] {
+  fn needMore(self: &uni, what: &str) Option[Step] {
     if ended {
       var why = String.from("the archive ends inside ");
       why.append(what);
@@ -314,12 +314,12 @@ pub struct TarReader is Move {
     Some[Step](Step.NeedInput)
   }
 
-  fn overloaded(self: &mut) Option[Step] {
+  fn overloaded(self: &uni) Option[Step] {
     self.fail(ErrorKind.Overloaded, pos, "the archive's bytes came in pieces too small to hold together, and the buffer pool is full; the read is refused")
   }
 
   // Appends the entry's data to 'out', into its spare room, and says what happened. 'out' must have room.
-  pub fn pull(self: &mut, out: &mut IoBuf) Step {
+  pub fn pull(self: &uni, out: &uni IoBuf) Step {
     if out.room() == 0usize && err is None {
       err = Some[TarError](TarError.make(ErrorKind.BadArgument, pos, "pull was given a buffer with no room"));
       mode = Mode.Over;
@@ -340,7 +340,7 @@ pub struct TarReader is Move {
     Step.Done
   }
 
-  fn stepHead(self: &mut) Option[Step] {
+  fn stepHead(self: &uni) Option[Step] {
     if rd.len() < 512usize {
       if ended && rd.len() == 0usize && !paxPending {
         mode = Mode.Over;
@@ -359,11 +359,11 @@ pub struct TarReader is Move {
     pos += 512u64;
     match res {
       case let Err(e) { self.failWith(e) }
-      case var Ok(h) { self.opened(&mut h, at) }
+      case var Ok(h) { self.opened(&uni h, at) }
     }
   }
 
-  fn opened(self: &mut, h: &mut Head, at: u64) Option[Step] {
+  fn opened(self: &uni, h: &uni Head, at: u64) Option[Step] {
     if h.zero {
       if paxPending { return self.fail(ErrorKind.Corrupt, at, "an extended header is followed by the end of the archive"); }
       mode = Mode.Over;
@@ -419,7 +419,7 @@ pub struct TarReader is Move {
     Some[Step](Step.Begin)
   }
 
-  fn stepPax(self: &mut) Option[Step] {
+  fn stepPax(self: &uni) Option[Step] {
     let whole = paxSize + padFor(u64.from(paxSize));
     if rd.len() < whole { return self.needMore("an extended header"); }
     if paxSize > 0usize && !rd.tryReserve(paxSize) { return self.overloaded(); }
@@ -443,7 +443,7 @@ pub struct TarReader is Move {
     }
   }
 
-  fn stepBody(self: &mut, out: &mut IoBuf) Option[Step] {
+  fn stepBody(self: &uni, out: &uni IoBuf) Option[Step] {
     if left == 0u64 { mode = Mode.Pad; return None[Step]; }
     var n = out.room();
     if u64.from(n) > left { n = usize.from(left); }
@@ -458,7 +458,7 @@ pub struct TarReader is Move {
     Some[Step](Step.Data)
   }
 
-  fn stepPad(self: &mut) Option[Step] {
+  fn stepPad(self: &uni) Option[Step] {
     if rd.len() < padLeft { return self.needMore(ofEntry("the padding after", cur.name.view()).view()); }
     rd.consume(padLeft);
     pos += u64.from(padLeft);
