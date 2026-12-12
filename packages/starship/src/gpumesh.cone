@@ -64,7 +64,7 @@ const MaxWords = 33554432u64;
 // The slabs of a grid: each one's first sample layer and its layers, at
 // most 'most' layers each (0: as many as a buffer allows), consecutive ones
 // sharing two sample layers
-fn slabsOf(grid: SampleGrid, most: u32, out: &mut List[u32]) {
+fn slabsOf(grid: SampleGrid, most: u32, out: &uni List[u32]) {
   let per = u64.from(grid.samplesX) * u64.from(grid.samplesY);
   var fit = u32.from((MaxWords - 1u64) / per);
   if most > 0u32 && most < fit { fit = most; }
@@ -82,7 +82,7 @@ fn slabsOf(grid: SampleGrid, most: u32, out: &mut List[u32]) {
 
 // A buffer for the kernels to fill, not zeroed (each word is written before
 // any is read)
-fn scratch(device: &mut Device, words: u64) Buffer {
+fn scratch(device: &uni Device, words: u64) Buffer {
   device.createBuffer(if words == 0u64 { 4u64 } else { 4u64 * words },
     BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC)
 }
@@ -124,10 +124,10 @@ struct ShipMesher {
   // distance at the same point: how many are the same bits, how many
   // differ in sign, and the most they differ by. True if none differs in
   // sign
-  pub fn checkSamples(self: &, device: &mut Device, ship: &ShipData, box: Aabb3, cell: f32, sparse: bool, band: f32) bool {
+  pub fn checkSamples(self: &, device: &uni Device, ship: &ShipData, box: Aabb3, cell: f32, sparse: bool, band: f32) bool {
     let grid = SampleGrid.covering(box, cell);
     var slabs = List[u32]();
-    slabsOf(grid, slabLayers, &mut slabs);
+    slabsOf(grid, slabLayers, &uni slabs);
     let nslabs = slabs.len() / 2usize;
     let blockCount = blocksAlong(grid.samplesX - 1u32) * blocksAlong(grid.samplesY - 1u32)
       * blocksAlong(grid.samplesZ - 1u32);
@@ -158,7 +158,7 @@ struct ShipMesher {
       let back = job.readback(device, out);
       let ticket = works.submit(device, job, Target.Here(0u64));
       var done = List[Completion]();
-      works.waitFor(device, ticket, &mut done);
+      works.waitFor(device, ticket, &uni done);
       if done.len() != 1usize || !done[0usize].ok { print <- "  sampling on the GPU FAILED\n"; return false; }
       let words = done[0usize].words(back);
       // Each slab's samples but its first layer, the slab before's last
@@ -195,12 +195,12 @@ struct ShipMesher {
   // The ship over 'box' in cells 'cell', meshed on the GPU, relaxed 'relax'
   // times, sparse or dense, read back as one mesh; the steps' times into
   // 'times'
-  pub fn meshShip(self: &, device: &mut Device, ship: &ShipData, box: Aabb3, cell: f32, relax: u32, sparse: bool,
-      times: &mut GpuTimes, stats: &mut GpuStats) mesh.Mesh {
+  pub fn meshShip(self: &, device: &uni Device, ship: &ShipData, box: Aabb3, cell: f32, relax: u32, sparse: bool,
+      times: &uni GpuTimes, stats: &uni GpuStats) mesh.Mesh {
     let grid = SampleGrid.covering(box, cell);
     let h = cell * 0.1;
     var slabs = List[u32]();
-    slabsOf(grid, slabLayers, &mut slabs);
+    slabsOf(grid, slabLayers, &uni slabs);
     let nslabs = slabs.len() / 2usize;
     let blx = blocksAlong(grid.samplesX - 1u32);
     let bly = blocksAlong(grid.samplesY - 1u32);
@@ -239,7 +239,7 @@ struct ShipMesher {
     }
     let ticket = works.submit(device, job, Target.Here(0u64));
     var done = List[Completion]();
-    works.waitFor(device, ticket, &mut done);
+    works.waitFor(device, ticket, &uni done);
     if done.len() != 1usize || !done[0usize].ok { return mesh.Mesh(); }
     // Taken apart: the slabs' samples go on to be meshed, and the job's other buffers are kept to the end
     // ('spent'): a buffer's end waits for the GPU to be idle, and ending these before the meshing makes the
@@ -339,7 +339,7 @@ struct ShipMesher {
       let back = rjob.readback(device, endSlot);
       let rt = works.submit(device, rjob, Target.Here(0u64));
       var rdone = List[Completion]();
-      works.waitFor(device, rt, &mut rdone);
+      works.waitFor(device, rt, &uni rdone);
       if rdone.len() != 1usize { return mesh.Mesh(); }
       if !rdone[0usize].ok { return mesh.Mesh(); }
       let w = rdone[0usize].words(back);
@@ -362,8 +362,8 @@ struct ShipMesher {
     var joined = mesh.Mesh();
     k = 0usize;
     while k < nslabs {
-      let part = relaxed[k].readBackMesh(device);
-      join(&mut joined, &part, if k == 0usize { 0u32 } else { *drops[k] });
+      let part = relaxed.viewUni()[k].readBackMesh(device);
+      join(&uni joined, &part, if k == 0usize { 0u32 } else { *drops[k] });
       k = k + 1usize;
     }
     times.reading = micros(t3);
@@ -377,7 +377,7 @@ struct ShipMesher {
 // made only of them (round the grid edges crossing its first sample layer,
 // which the slab before made too) left out, its other indices shifted down
 // by 'drop' and up by the vertices already there
-fn join(out: &mut mesh.Mesh, part: &mesh.Mesh, drop: u32) {
+fn join(out: &uni mesh.Mesh, part: &mesh.Mesh, drop: u32) {
   let base = u32.from(out.positions.len());
   var i = usize.from(drop);
   while i < part.positions.len() {

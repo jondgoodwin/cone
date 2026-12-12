@@ -1,0 +1,139 @@
+// Standard error written beside standard output stays in the order sent. A package
+// that reports a line (gpu, gpuwork, render, window) writes it with stdio's
+// 'eprintStr', so the console's one owner writes both streams; a direct 'fwrite' to
+// the C library's stderr, after an 'fflush' of the C library's stdout, does not wait
+// for what the console holds, and in a pipe the line comes before the text sent
+// ahead of it.
+//
+// Each case is a child process of this test, run through a shell line that merges
+// its standard error into its standard output ('2>&1'), so the parent reads the one
+// pipe in the order it was written. The child starts the runtime (an actor runs, so
+// the console has its owner), prints 1,000 lines from a plain thread, and after every
+// 50th line writes a line with the stand-in for the four packages' 'logLine':
+//
+// 1. "console": the stand-in calls 'eprintStr', as the four now do: every "E n" line
+//    comes straight after line n.
+// 2. "direct": the stand-in is the old call (fflush(stdout), fwrite to stderr): at
+//    least one "E n" line comes before line n (the mutant; this case checks the
+//    test can see the difference).
+
+mod stderrorder;
+
+import testing use *;
+import collections use *;
+import stdio use *;
+import actors;
+import thread;
+import process;
+import libc;
+
+actor Idle {
+  pub async fn nothing(self) {}
+}
+
+// The call the four packages make
+fn logLine(msg: &str) {
+  var m = String.from(msg);
+  m.appendByte('\n');
+  eprintStr(m.view());
+}
+
+// The call the four packages made
+fn logLineDirect(msg: &str) {
+  var m = String.from(msg);
+  m.appendByte('\n');
+  let v: &Array[u8] = m.view();
+  libc.fflush(libc.stdout());
+  libc.fwrite(v as *u8, 1usize, v.len, libc.stderr());
+}
+
+fn sender(direct: u32) u32 {
+  var i = 0u32;
+  while i < 1000u32 {
+    print <- "L ", i, "\n";
+    if i % 50u32 == 49u32 {
+      var m = String.from("E ");
+      m <- i;
+      if direct == 1u32 { logLineDirect(m.view()); } else { logLine(m.view()); }
+    }
+    i = i + 1u32;
+  }
+  direct
+}
+
+fn child(direct: u32) i32 {
+  initAll();
+  // Start the runtime, and with it the console's owner
+  let w = Idle();
+  w.nothing();
+  actors.waitQuiet();
+  let t = thread.start(direct, &sender);
+  t.join();
+  finalAll();
+  0i32
+}
+
+// How many "E n" lines come before their "L n" line, and how many E lines there are
+fn early(text: &String) u32 {
+  var seen = 0u32;
+  var count = 0u32;
+  var bad = 0u32;
+  let all = List[&str].from(text.lines());
+  var k = 0usize;
+  while k < all.len() {
+    let line = all[k];
+    k = k + 1usize;
+    if line.len() < 2usize { continue; }
+    if line.startsWith("L ") { seen = seen + 1u32; }
+    else if line.startsWith("E ") {
+      count = count + 1u32;
+      // The count-th E line is sent after L line number count*50-1: count*50 L lines come first
+      if seen < count * 50u32 { bad = bad + 1u32; }
+    }
+  }
+  if count != 20u32 { return 1000u32; }
+  bad
+}
+
+fn ran(exe: &str, mode: &str) process.Output {
+  // On POSIX, runLine's line is the shell's; on Windows it is the program's own line, so cmd reads it
+  var line = String();
+  #if #os == .windows {
+    line <- "cmd /c \"\"";
+  }
+  #else {
+    line <- "\"";
+  }
+  line <- exe;
+  line <- "\" --child ";
+  line <- mode;
+  line <- " 2>&1";
+  #if #os == .windows {
+    line <- "\"";
+  }
+  match process.runLine(line.view()) {
+    case var Ok(ok) { return ok; }
+    case let Err(e) {
+      let m = String() <- e;
+      expectStr(m.view(), "<started>", mode);
+    }
+  }
+  process.Output(0u32, 0u32, false, String(), String())
+}
+
+fn main() i32 {
+  let a = process.args();
+  if a.len() >= 3usize && a[1usize].equals("--child") {
+    return child(if a[2usize].equals("direct") {1u32} else {0u32});
+  }
+  var exe = String();
+  match process.currentExe() {
+    case let Ok(e) { exe = String.from(e.view()); }
+    case is Err { require(false, "currentExe"); }
+  }
+  let o = ran(exe.view(), "console");
+  expectUInt(u64.from(o.exitCode), 0u64, "console: exits 0");  expectUInt(u64.from(early(&o.stdout)), 0u64, "console: every E line comes after the L line before it");
+  let d = ran(exe.view(), "direct");
+  expectBool(early(&d.stdout) > 0u32, true, "direct: the old call writes an E line ahead of the text sent before it");
+  done()
+}

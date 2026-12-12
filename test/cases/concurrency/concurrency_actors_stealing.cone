@@ -50,6 +50,18 @@ actor Target {
   runs: u64 = 0u64;
 
   pub async fn work(self, n: u64) {
+    let me = 1u64 << u64.from(actors.workerIndex());
+    results.ranOn.bitOr(me);
+    // A target that runs on the spreader's own worker holds that worker until
+    // some target has started on another one (or 30 s pass), so the queued
+    // targets cannot all be finished by their own worker before a thief gets
+    // to steal one, however late the thief wakes on a loaded machine.
+    if (me & results.spreaderOn.load()) != 0u64 {
+      let since = time.Instant.now();
+      while (results.ranOn.load() & ~results.spreaderOn.load()) == 0u64 && since.elapsed() < time.Duration.fromSeconds(30i64) {
+        thread.sleep(time.Duration.fromMillis(1));
+      }
+    }
     var x = 1u64;
     var i = 0u64;
     while i < n {
@@ -57,7 +69,6 @@ actor Target {
       i = i + 1u64;
     }
     runs = runs + 1u64;
-    results.ranOn.bitOr(1u64 << u64.from(actors.workerIndex()));
     results.check.add(x & 1u64);
     results.done.add(1u64);
   }
