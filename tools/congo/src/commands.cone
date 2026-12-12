@@ -73,16 +73,9 @@ fn libraryTemplate(name: &str) String {
     ".cone, beside its object.\n\nmod ", name, ";\n\npub fn answer() i64 {\n  42i64\n}\n")
 }
 
-// Make a package folder: its manifest, src/<name>.cone and an empty tests/
-fn cmdNew(name: &str, folder: &str, lib: bool) i32 {
-  let fault = nameFault(name);
-  if !fault.isEmpty() { fail(cat("'", name, "' ", fault.view())); }
-  let given = Path.from(if folder.len() > 0usize {folder} else {name});
-  let root = resolved(&given);
-  if fs.exists(&root) {
-    let place = native(&root);
-    fail(cat(place.view(), " already exists"));
-  }
+// The folders and files of a new package at root. For 'init' (existing), the
+// folder is there already, and a source file in it is never overwritten.
+fn makePackage(root: &Path, name: &str, lib: bool, existing: bool) {
   var output: &str = "executable";
   if lib { output = "library"; }
   let src = root.join("src");
@@ -94,30 +87,117 @@ fn cmdNew(name: &str, folder: &str, lib: bool) i32 {
   writeLines(&manifest, manifestText.view());
   let fileName = cat(name, ".cone");
   let file = src.join(fileName.view());
-  let template = if lib {libraryTemplate(name)} else {programTemplate(name)};
-  writeLines(&file, template.view());
-  let place = shown(&root);
+  if !(existing && fs.exists(&file)) {
+    let template = if lib {libraryTemplate(name)} else {programTemplate(name)};
+    writeLines(&file, template.view());
+  }
+  let place = shown(root);
   let created = cat(output, " package ", name, " (", place.view(), ")");
   say("Created", created.view());
+}
+
+// Make a package folder: its manifest, src/<name>.cone and an empty tests/
+fn cmdNew(name: &str, folder: &str, lib: bool) i32 {
+  let fault = nameFault(name);
+  if !fault.isEmpty() { fail(cat("'", name, "' ", fault.view())); }
+  let given = Path.from(if folder.len() > 0usize {folder} else {name});
+  let root = resolved(&given);
+  if fs.exists(&root) {
+    let place = native(&root);
+    fail(cat(place.view(), " already exists"));
+  }
+  makePackage(&root, name, lib, false);
   0i32
 }
 
-// Build the current package
-fn cmdBuild(release: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool) i32 {
+// 'congo init': the package of the current folder, which exists already;
+// named by the folder unless a name is given
+fn cmdInit(given: &str, hasName: bool, lib: bool) i32 {
+  let here = Path.from(".");
+  let root = resolved(&here);
+  let name = if hasName {String.from(given)} else {String.from(root.name())};
+  let fault = nameFault(name.view());
+  if !fault.isEmpty() {
+    var m = cat("'", name.view(), "' ", fault.view());
+    if !hasName { m <- "; 'congo init <name>' names the package"; }
+    fail(m);
+  }
+  let manifest = root.join("congo.toml");
+  if fs.exists(&manifest) {
+    let place = native(&manifest);
+    fail(cat(place.view(), " exists already: this folder is a package"));
+  }
+  makePackage(&root, name.view(), lib, true);
+  0i32
+}
+
+// Build the current package. For 'layout', the defines hold conec's
+// --layout, which every compile of the build takes and which prints each
+// struct and enum's size, alignment, field offsets and padding; every
+// compile prints its own, so nothing is taken from the cache.
+fn cmdBuild(release: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool, layout: bool = false) i32 {
   let pkg = currentPackage();
   var mode: &str = "debug";
   if release { mode = "release"; }
   let repo = findRepo();
-  buildPackage(&repo, pkg, mode, defines, !noCache, strip, lto);
+  buildPackage(&repo, pkg, mode, defines, !noCache && !layout, strip, lto);
   0i32
+}
+
+// 'congo run --example <name>': examples/<name>.cone of the package of the
+// current folder, resolved as 'congo run examples/<name>.cone' resolves it.
+// With no name, the examples are listed and the answer is false.
+fn examplePackage(pkg: &Package, name: &str, out: &mut Package) bool {
+  let folder = pkg.root.join("examples");
+  let found = programs(&folder, "", false);
+  var names = List[String]();
+  var i = 0usize;
+  while i < found.len() {
+    names.push(String.from(found[i].stem()));
+    i = i + 1usize;
+  }
+  if name.len() == 0usize {
+    if names.len() == 0usize {
+      let place = shown(&folder);
+      fail(cat(pkg.name.view(), " has no examples (no .cone file in ", place.view(), ")"));
+    }
+    printStr(cat("examples of ", pkg.name.view(), ":\n").view());
+    i = 0usize;
+    while i < names.len() {
+      printStr(cat("  ", names[i].view(), "\n").view());
+      i = i + 1usize;
+    }
+    return false;
+  }
+  var base = name;
+  if base.len() > 5usize && &base[base.len() - 5usize..] == ".cone" { base = &base[..<base.len() - 5usize]; }
+  i = 0usize;
+  while i < names.len() {
+    if names[i].view() == base {
+      let file = folder.join(cat(base, ".cone").view());
+      match lonePackage(&file) {
+        case var Ok(ok) { out <-> ok; }
+        case let Err(e) { fail(e.clone()); }
+      }
+      return true;
+    }
+    i = i + 1usize;
+  }
+  let have = if names.len() > 0usize {String.join(names.view(), ", ")} else {String.from("none")};
+  fail(cat(pkg.name.view(), " has no example '", base, "' (examples: ", have.view(), ")"))
 }
 
 // Build the current package, or a lone file, and run it, passing on its
 // exit code
-fn cmdRun(file: &str, hasFile: bool, release: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool, programArgs: &List[String]) i32 {
+fn cmdRun(file: &str, hasFile: bool, example: &str, hasExample: bool, release: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool, programArgs: &List[String]) i32 {
   let repo = findRepo();
   var pkg = emptyPackage();
-  if hasFile {
+  if hasExample {
+    if hasFile { fail(String.from("--example names a program in this package's examples folder; it takes no file")); }
+    let here = currentPackage();
+    if !examplePackage(&here, example, &mut pkg) { return 0i32; }
+  }
+  else if hasFile {
     let given = Path.from(file);
     match lonePackage(&given) {
       case var Ok(ok) { pkg <-> ok; }
