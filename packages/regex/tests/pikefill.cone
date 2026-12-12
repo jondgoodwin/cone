@@ -1,0 +1,40 @@
+// The Pike VM's working arrays are filled at its first search, and a search makes a fresh
+// Pike each call, so a pattern padded to about 132000 states (as tests/dfa does) fills three
+// arrays of about 264000 values on every search. The fill is one sized allocation and a
+// store loop each ('Pike.ensure'), not an append per value: a hundred searches of a padded
+// pattern give the same answer each time. 'fills' is the number of searches. The time per
+// search (the fill, which is nearly all of it) goes to stderr, which the .out does not pin.
+
+mod pikefill;
+import testing use *;
+import collections use *;
+import regex;
+import time use Instant;
+import stdio;
+
+const fills = 100usize;
+
+fn main() i32 {
+  match regex.Regex.parse("(?:a)|(?:\\z[a-z]{1000}){132}") {
+    case let Ok(re) {
+      let t0 = Instant.now();
+      var i = 0usize;
+      var wrong = 0usize;
+      while i < fills {
+        match re.find("xab") {
+          case let Some(m) { if m.start != 1usize || m.end != 2usize { wrong = wrong + 1usize; } }
+          case is None { wrong = wrong + 1usize; }
+        }
+        i = i + 1usize;
+      }
+      let us = t0.elapsed().micros();
+      var line = String.from("fill-us-per-search ");
+      line <- us / 100i64;
+      line.append("\n");
+      stdio.eprintStr(line.view());
+      expectStr(if wrong == 0usize { "same" } else { "differs" }, "same", "a hundred searches of a padded pattern");
+    }
+    case is Err { expectStr("ERR", "compiled", "the padded pattern compiles"); }
+  }
+  done()
+}
