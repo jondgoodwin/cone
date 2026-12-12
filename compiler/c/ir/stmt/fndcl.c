@@ -38,6 +38,9 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->sigdeferred = 0;
     node->reachmark = 0;
     node->reachdone = 0;
+    node->reachread = 0;
+    node->nreachedges = 0;
+    node->reachedges = NULL;
     node->releasesknown = 0;
     node->heldwrites = 0;
     node->reshapekeys = NULL;
@@ -100,6 +103,9 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
     newnode->sigdeferred = 0;
     newnode->reachmark = 0;
     newnode->reachdone = 0;
+    newnode->reachread = 0;
+    newnode->nreachedges = 0;
+    newnode->reachedges = NULL;
     newnode->releasesknown = 0;
     // A generic method copied with its type -- into a generic type's instance,
     // or a trait's default into an implementer -- is still generic there, with
