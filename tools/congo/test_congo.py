@@ -2093,6 +2093,91 @@ class Testing(unittest.TestCase):
         self.assertTrue(list(build.rglob("doubles.exe")))
         self.assertEqual(list(build.rglob("*.ilk")), [])
 
+    def benched(self, root: Path) -> Path:
+        """A library with two trivial benches, in programs of its bench folder."""
+        pkg = root / "spun"
+        write(pkg / "congo.toml",
+              '[package]\nname = "spun"\nversion = "0.1.0"\noutput = "library"\n')
+        write(pkg / "src" / "spun.cone", """
+            mod spun;
+
+            pub fn twice(n: u64) u64 {
+              n * 2u64
+            }
+            """)
+        prog = """
+            mod {name};
+
+            import spun;
+            import testing use *;
+
+            fn main() i32 {{
+              var cfg = BenchConfig.standard();
+              cfg.warmupMs = 1u32;
+              cfg.rounds = 3u32;
+              benchWith("{name} twice", &cfg, fn() {{ mem.blackBox(spun.twice(mem.blackBox(21u64))); }});
+              0i32
+            }}
+            """
+        write(pkg / "bench" / "first.cone", prog.format(name="first"))
+        write(pkg / "bench" / "second.cone", prog.format(name="second"))
+        return pkg
+
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
+    def test_bench_writes_a_file_and_compares(self):
+        pkg = self.benched(self.root)
+        run = self.congo("bench", "--tag", "one", cwd=pkg)
+        self.assertIn("first twice:", run.stdout)
+        self.assertIn("second twice:", run.stdout)
+        saved = pkg / "bench" / "results" / "one.txt"
+        self.assertTrue(saved.is_file(), run.stdout)
+        rows = [line.split("\t") for line in saved.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(sorted(r[0] for r in rows), ["first twice", "second twice"])
+        for r in rows:
+            self.assertEqual(len(r), 4)
+            self.assertGreater(float(r[1]), 0.0)
+            self.assertGreaterEqual(float(r[2]), 0.0)
+            self.assertEqual(r[3], "3")
+        # Compared with itself the ratios are near 1: timing noise is no assertion
+        again = self.congo("bench", "--tag", "two", "--compare", str(saved), cwd=pkg)
+        table = [l.split() for l in again.stdout.splitlines() if l.startswith(("first twice", "second twice"))
+                 and l.split()[-1].replace(".", "").isdigit() and len(l.split()) >= 5]
+        self.assertEqual(len(table), 2, again.stdout)
+        for t in table:
+            self.assertGreater(float(t[-1]), 0.1)
+            self.assertLess(float(t[-1]), 10.0)
+        # Against a hand-edited file the ratio is the new median over the edited one
+        edited = pkg / "bench" / "results" / "edited.txt"
+        write(edited, "first twice\t1000000.000\t1.000\t3\nsecond twice\t1000000.000\t1.000\t3\n"
+                      "gone away\t5.000\t1.000\t3\n")
+        third = self.congo("bench", "--tag", "three", "--compare", str(edited), cwd=pkg)
+        line = next(l for l in third.stdout.splitlines() if l.startswith("first twice") and "1000000.000" in l)
+        self.assertLess(float(line.split()[-1]), 0.01, line)
+        self.assertTrue(any(l.startswith("gone away") and l.endswith("gone")
+                            for l in third.stdout.splitlines()), third.stdout)
+
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
+    def test_bench_time_limit_is_a_timeout_file(self):
+        pkg = self.benched(self.root)
+        (pkg / "bench" / "second.cone").unlink()
+        slow = (pkg / "bench" / "first.cone").read_text(encoding="utf-8")
+        write(pkg / "bench" / "first.cone", slow.replace("cfg.rounds = 3u32", "cfg.rounds = 1000000u32"))
+        write(pkg / "bench" / "first.timeout", "1\n")
+        run = self.congo("bench", "--tag", "slow", cwd=pkg, ok=False)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("first: timed out after 1 seconds", run.stdout + run.stderr)
+        write(pkg / "bench" / "first.timeout", "soon\n")
+        bad = self.congo("bench", "--tag", "bad", cwd=pkg, ok=False)
+        self.assertIn("must hold one positive whole number", bad.stderr)
+
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'bench' yet")
+    def test_bench_without_a_bench_folder_says_so(self):
+        pkg = self.benched(self.root)
+        shutil.rmtree(pkg / "bench")
+        run = self.congo("bench", cwd=pkg, ok=False)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("has no bench folder", run.stderr)
+
     def counter(self, root: Path) -> Path:
         """A library in no registry, with one function; a test of it that
         passes, one whose expected output is wrong, and one that ends with the

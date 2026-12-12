@@ -23,6 +23,8 @@ congo test                 build the package, run its tests, build its examples
 congo test vec             only the tests and examples with 'vec' in their name
 congo test --clean-passed  delete each passed test's and example's build folder
 congo test --bless         write a new test's expected output from a run
+congo bench                build the programs of bench/ in release, run each, save bench/results/<tag>.txt
+congo bench --compare F    also print old, new and new/old against a results file F ("Benchmarks")
 congo update               bring an installed Cone to the newest release ("Updating an installed Cone")
 congo update --check       say what is installed and what is newest, and change nothing
 congo update --rollback    go back to the release the last update replaced
@@ -1033,6 +1035,23 @@ caller's expression text and location; test functions marked in source
 (`@test`) and a test build; a test reaching a package's private submodules;
 fixtures, setup and teardown; and mocks.
 
+### Benchmarks
+
+`congo bench [name] [--tag T] [--compare FILE]`, in a library package, builds each
+program of its `bench/` folder (beside `tests/`) in release, as a test is built, and runs it alone
+(a quiet machine is the user's affair). A program calls `testing.bench` or `benchWith`; Congo
+sets `CONE_BENCH_LINES` so each bench prints one line for Congo to read, shows it as
+`name: 12.4 ns/call (median of 21, MAD 0.3)` and saves `bench/results/<tag>.txt` (default tag: the
+date and time): one UTF-8 line a bench, tab-separated `name`, `medianNs`, `madNs`, `rounds`.
+Other lines a program prints are passed through. `--compare FILE` prints, for each bench in
+either file, the old and new median and `new/old` (`new` or `gone` where a name is in one file
+only). A program may run for 600 seconds; `bench/<name>.timeout`, one positive whole number of
+seconds (as `tests/<name>.timeout`, below), sets another, and a program past its time is stopped and
+fails with "timed out after N seconds". The command exits 1 if a program does not build, fails or
+times out. A package with no `bench/` folder is refused, and so is an executable package (a bench
+imports the library it times; an executable has none to import). There is no allocation column: counting allocations needs a hook in core's allocator.
+The Cone Congo has no `bench` yet; its scenarios are skipped with that reason.
+
 ### When a test hangs
 
 A test that runs past its time (180 seconds, or the seconds in its
@@ -1425,6 +1444,7 @@ Where it differs from `congo.py`:
 ## Not built yet
 
 - `check` in the Cone Congo (`congo.py` has it).
+- `bench` in the Cone Congo (`congo.py` has it); its two scenarios are skipped under `CONGO_EXE`.
 - Runtime libraries anywhere but Windows, where the dynamic loader finds a
   shared library by its own rules (`rpath`, `LD_LIBRARY_PATH`).
 - A package of C sources, which Congo would compile; a C package whose root

@@ -59,3 +59,31 @@ pub trait HandshakeClient {
 
 pub alias ServerApp = Uni[HandshakeApp + ShapeKeeping + Sendable];
 pub alias ClientApp = Uni[HandshakeClient + ShapeKeeping + Sendable];
+
+// The connection id a guarded connection's Accept carries. The server gives it:
+// the first 8 bytes of the application's bytes in the Accept are the id, and
+// what follows is the application's own reply (what 'finish' gets). The Accept
+// is not itself authenticated, but the id is in every later packet's header,
+// which the guard authenticates: an id altered on the way leaves a connection
+// whose packets the server never opens.
+pub fn acceptConnId(reply: &Array[u8]) Option[u64] {
+  if reply.len < 8usize {return None[u64];}
+  var r = PacketReader.start();
+  let id = r.rdU64(reply);
+  Some[u64](id)
+}
+
+// The application's own reply in an Accept's bytes (after the connection id)
+pub fn acceptAppReply(reply: &Array[u8]) List[u8] {
+  var out = List[u8]();
+  if reply.len > 8usize {out.appendSlice(&reply[8usize ..< reply.len]);}
+  out
+}
+
+// The Accept's bytes for a guarded connection: its id, then the application's reply
+pub fn withConnId(id: u64, reply: &Array[u8]) List[u8] {
+  var out = List[u8].withCapacity(8usize + reply.len);
+  putU64(&mut out, id);
+  out.appendSlice(reply);
+  out
+}

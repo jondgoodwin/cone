@@ -739,7 +739,7 @@ void globalShareCheckAll() {
 // the field is private outside core, which only the compiler bypasses here. Any
 // other argument leaves the call a setup.
 static int vardclAtomicOfLit(VarDclNode *name) {
-    if (name->scope != 0 || (name->flags & FlagStatic) || name->value == NULL
+    if (name->scope != 0 || name->value == NULL
         || name->value->tag != FnCallTag)
         return 0;
     FnCallNode *call = (FnCallNode*)name->value;

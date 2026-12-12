@@ -34,12 +34,12 @@ fn fits(n: usize) bool { n <= 4294967295usize }
 
 
 // An argument block for a dispatch to bind first: packed into the job's slab if it has one, else uploaded
-fn giveArgs(job: &mut Job, device: &mut Device, a: &Args) Binding {
+fn giveArgs(job: &uni Job, device: &uni Device, a: &Args) Binding {
   if job.hasSlab() { return job.pack(a); }
   Binding.whole(job.give(uploadValue(device, a)))
 }
 
-fn run(job: &mut Job, device: &mut Device, kernel: &Kernel, a: &Args, slots: &Array[u32], x: u32, y: u32, z: u32) bool {
+fn run(job: &uni Job, device: &uni Device, kernel: &Kernel, a: &Args, slots: &Array[u32], x: u32, y: u32, z: u32) bool {
   let p = giveArgs(job, device, a);
   var bs = List[Binding].withCapacity(slots.len + 1usize);
   bs.push(p);
@@ -90,7 +90,7 @@ pub struct Kernels {
   // y[co, o] = bias[co] + sum w[co, ci, k] x[ci, o * stride - pad + k * dil] (Conv1d, one group), then the leaky
   // ReLU of 'slope' (1.0: none). x [cin, lin] at element xOff of its buffer, y [cout, lout] at yOff, w [cout, cin, k]
   // at wOff of its buffer, bias at bOff (hasBias false: no bias, 'bias' still names a buffer).
-  pub fn conv1d(self: &, job: &mut Job, device: &mut Device, x: u32, w: u32, y: u32, cin: usize, cout: usize,
+  pub fn conv1d(self: &, job: &uni Job, device: &uni Device, x: u32, w: u32, y: u32, cin: usize, cout: usize,
       lin: usize, k: usize, stride: usize, pad: usize, dil: usize, xOff: usize, yOff: usize, wOff: usize, bOff: usize,
       hasBias: bool, slope: f32) bool {
     if cin == 0usize || cout == 0usize || lin == 0usize || k == 0usize || k > 12usize || stride == 0usize || dil == 0usize { return false; }
@@ -121,7 +121,7 @@ pub struct Kernels {
   }
 
   // ConvTranspose1d with 'groups': y [cout, lout] from x [cin, lin], w [cin, cout / groups, k]
-  pub fn convTranspose1d(self: &, job: &mut Job, device: &mut Device, x: u32, w: u32, y: u32, cin: usize,
+  pub fn convTranspose1d(self: &, job: &uni Job, device: &uni Device, x: u32, w: u32, y: u32, cin: usize,
       cout: usize, lin: usize, k: usize, stride: usize, pad: usize, outPad: usize, groups: usize, xOff: usize, yOff: usize,
       wOff: usize, bOff: usize, hasBias: bool) bool {
     if cin == 0usize || cout == 0usize || lin == 0usize || k == 0usize || stride == 0usize || groups == 0usize { return false; }
@@ -147,7 +147,7 @@ pub struct Kernels {
 
   // A bidirectional 256-unit LSTM layer's recurrence over 'steps' steps: gates [steps, 2, 1024] (the input
   // projection without bias), whhT [2, 256, 1024], bias [2, 1024]; out [steps, 512]
-  pub fn lstm(self: &, job: &mut Job, device: &mut Device, gates: u32, whhT: u32, out: u32, steps: usize,
+  pub fn lstm(self: &, job: &uni Job, device: &uni Device, gates: u32, whhT: u32, out: u32, steps: usize,
       gOff: usize, oOff: usize, wOff: usize, bOff: usize) bool {
     if steps == 0usize || !fits(steps * 2048usize + gOff) { return false; }
     var a = zeroArgs();
@@ -158,7 +158,7 @@ pub struct Kernels {
 
   // Layer norm over n elements of each of 'rows' rows (element j of row r at r * rowStride + j * elemStride); mode 0
   // plain, 1 with gamma/beta, 2 adaptive with gb in 'gamma' (2 n: scale then shift); then the leaky ReLU of 'slope'
-  pub fn layernorm(self: &, job: &mut Job, device: &mut Device, x: u32, gamma: u32, y: u32, n: usize,
+  pub fn layernorm(self: &, job: &uni Job, device: &uni Device, x: u32, gamma: u32, y: u32, n: usize,
       rows: usize, elemStride: usize, rowStride: usize, xOff: usize, yOff: usize, eps: f32, mode: u32, gOff: usize,
       bOff: usize, slope: f32) bool {
     if n == 0usize || rows == 0usize { return false; }
@@ -174,7 +174,7 @@ pub struct Kernels {
 
   // AdaIN over each of 'channels' channels of x [channels, len], the style's scale and shift in gb (2 channels floats
   // at gbOff), then activation act (0 none, 1 leaky with slope, 2 snake with alpha at aOff)
-  pub fn adain(self: &, job: &mut Job, device: &mut Device, x: u32, gb: u32, alpha: u32, y: u32, channels: usize, len: usize,
+  pub fn adain(self: &, job: &uni Job, device: &uni Device, x: u32, gb: u32, alpha: u32, y: u32, channels: usize, len: usize,
       xOff: usize, yOff: usize, gbOff: usize, aOff: usize, act: u32, slope: f32) bool {
     if channels == 0usize || len == 0usize || !fits(channels * len + xOff) { return false; }
     let gx = foldX(channels);
@@ -189,7 +189,7 @@ pub struct Kernels {
 
   // Bidirectional attention over 'steps' positions of 'heads' heads of headDim (at most 64): q, k, v, out [steps,
   // heads * headDim]; steps at most 512
-  pub fn bertAttention(self: &, job: &mut Job, device: &mut Device, q: u32, k: u32, v: u32, out: u32, steps: usize,
+  pub fn bertAttention(self: &, job: &uni Job, device: &uni Device, q: u32, k: u32, v: u32, out: u32, steps: usize,
       heads: usize, headDim: usize, scale: f32) bool {
     if steps == 0usize || steps > 512usize || heads == 0usize || headDim == 0usize || headDim > 64usize || steps > MAX_GROUPS { return false; }
     var a = zeroArgs();
@@ -200,7 +200,7 @@ pub struct Kernels {
   fn elementCount(n: usize) usize { (n + 255usize) / 256usize }
 
   // y[yOff + i] = leaky(x[xOff + i]) for i < n
-  pub fn leaky(self: &, job: &mut Job, device: &mut Device, x: u32, y: u32, n: usize, xOff: usize, yOff: usize, slope: f32) bool {
+  pub fn leaky(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, n: usize, xOff: usize, yOff: usize, slope: f32) bool {
     if n == 0usize || !fits(n + xOff) || !fits(n + yOff) { return false; }
     let groups = Kernels.elementCount(n);
     let gx = foldX(groups);
@@ -211,7 +211,7 @@ pub struct Kernels {
   }
 
   // y[dOff + r * dRs + c * dCs] = x[sOff + r * sRs + c * sCs]
-  pub fn copy2d(self: &, job: &mut Job, device: &mut Device, x: u32, y: u32, rows: usize, cols: usize, sOff: usize, sRs: usize,
+  pub fn copy2d(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, rows: usize, cols: usize, sOff: usize, sRs: usize,
       sCs: usize, dOff: usize, dRs: usize, dCs: usize) bool {
     if rows == 0usize || cols == 0usize || !fits(rows * cols) { return false; }
     let groups = Kernels.elementCount(rows * cols);
@@ -225,7 +225,7 @@ pub struct Kernels {
   }
 
   // y [channels, 2 len] from x [channels, len]: every element twice
-  pub fn repeat2(self: &, job: &mut Job, device: &mut Device, x: u32, y: u32, channels: usize, len: usize, xOff: usize,
+  pub fn repeat2(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, channels: usize, len: usize, xOff: usize,
       yOff: usize) bool {
     if channels == 0usize || len == 0usize || !fits(channels * len * 2usize) { return false; }
     let groups = Kernels.elementCount(channels * len * 2usize);
@@ -238,7 +238,7 @@ pub struct Kernels {
   }
 
   // y[i] = (a[i] + b[i]) * scale for i < n
-  pub fn addScale(self: &, job: &mut Job, device: &mut Device, a: u32, b: u32, y: u32, n: usize, aOff: usize, bOff: usize,
+  pub fn addScale(self: &, job: &uni Job, device: &uni Device, a: u32, b: u32, y: u32, n: usize, aOff: usize, bOff: usize,
       yOff: usize, scale: f32) bool {
     if n == 0usize || !fits(n + aOff) || !fits(n + bOff) || !fits(n + yOff) { return false; }
     let groups = Kernels.elementCount(n);
@@ -251,7 +251,7 @@ pub struct Kernels {
   }
 
   // y[r, c] = act(x[r, c] + bias[c]); act 0 none, 1 leaky (slope), 2 the tanh GELU
-  pub fn biasAct(self: &, job: &mut Job, device: &mut Device, x: u32, bias: u32, y: u32, rows: usize, cols: usize, xOff: usize,
+  pub fn biasAct(self: &, job: &uni Job, device: &uni Device, x: u32, bias: u32, y: u32, rows: usize, cols: usize, xOff: usize,
       bOff: usize, yOff: usize, act: u32, slope: f32) bool {
     if rows == 0usize || cols == 0usize || !fits(rows * cols + xOff) || !fits(rows * cols + yOff) { return false; }
     let groups = Kernels.elementCount(rows * cols);
@@ -264,7 +264,7 @@ pub struct Kernels {
   }
 
   // y[r * yRs + c] = x[xOff + r * xRs + idx[idxOff + c] * xIs] for r < rows and c < cols
-  pub fn gather(self: &, job: &mut Job, device: &mut Device, x: u32, idx: u32, y: u32, rows: usize, cols: usize, xOff: usize,
+  pub fn gather(self: &, job: &uni Job, device: &uni Device, x: u32, idx: u32, y: u32, rows: usize, cols: usize, xOff: usize,
       xRs: usize, xIs: usize, yOff: usize, yRs: usize, idxOff: usize) bool {
     if rows == 0usize || cols == 0usize || !fits(rows * cols + yOff) { return false; }
     let groups = Kernels.elementCount(rows * cols);

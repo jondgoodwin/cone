@@ -47,7 +47,7 @@ fn splitName(name: &Array[u8]) Option[usize] {
 }
 
 // Sets b[at ..< at + bytes.len] to the bytes
-fn setBytes(h: &mut IoBuf, at: usize, bytes: &Array[u8]) {
+fn setBytes(h: &uni IoBuf, at: usize, bytes: &Array[u8]) {
   var k = 0usize;
   while k < bytes.len {
     h.setNum[u8](at + k, bytes[k], false);
@@ -56,7 +56,7 @@ fn setBytes(h: &mut IoBuf, at: usize, bytes: &Array[u8]) {
 }
 
 // A number as octal digits in a field of n bytes, zero-filled to the left, then a NUL
-fn setOctal(h: &mut IoBuf, at: usize, n: usize, v: u64) {
+fn setOctal(h: &uni IoBuf, at: usize, n: usize, v: u64) {
   var rest = v;
   var k = n - 1usize;
   h.setNum[u8](at + k, 0u8, false);
@@ -86,7 +86,7 @@ pub struct TarWriter is Move {
 
   // Adds a regular file. TooLarge if the data is over 16 MiB, or if the bytes made and not yet pulled, with this
   // entry, would pass 32 MiB. The bound is on the bytes held across entries; pulling between adds keeps it clear.
-  pub fn add(self: &mut, name: &str, data: &Array[u8], opts: &EntryOptions) Result[void, TarError] {
+  pub fn add(self: &uni, name: &str, data: &Array[u8], opts: &EntryOptions) Result[void, TarError] {
     if data.len > maxEntry {
       return refusal[void](ErrorKind.TooLarge, 0u64, about("the entry", name, "is larger than 16 MiB, the most one entry may carry").view());
     }
@@ -97,12 +97,12 @@ pub struct TarWriter is Move {
   }
 
   // Adds a folder (its name is written with the '/' a folder's ends in)
-  pub fn addDir(self: &mut, name: &str, opts: &EntryOptions) Result[void, TarError] {
+  pub fn addDir(self: &uni, name: &str, opts: &EntryOptions) Result[void, TarError] {
     var empty = List[u8]();
     self.entry(name, true, empty.view(), opts)
   }
 
-  fn entry(self: &mut, name: &str, dir: bool, data: &Array[u8], opts: &EntryOptions) Result[void, TarError] {
+  fn entry(self: &uni, name: &str, dir: bool, data: &Array[u8], opts: &EntryOptions) Result[void, TarError] {
     if finished {
       return refusal[void](ErrorKind.BadArgument, 0u64, "an entry was added after finish");
     }
@@ -135,23 +135,23 @@ pub struct TarWriter is Move {
     var h = IoBuf(512usize);
     h.putRepeat(0u8, 512usize);
     if cut == 0usize {
-      setBytes(&mut h, 0usize, nb);
+      setBytes(&uni h, 0usize, nb);
     } else {
-      setBytes(&mut h, 345usize, &nb[0usize ..< cut]);
-      setBytes(&mut h, 0usize, &nb[cut + 1usize ..< nb.len]);
+      setBytes(&uni h, 345usize, &nb[0usize ..< cut]);
+      setBytes(&uni h, 0usize, &nb[cut + 1usize ..< nb.len]);
     }
-    setOctal(&mut h, 100usize, 8usize, u64.from(mode));
-    setOctal(&mut h, 108usize, 8usize, 0u64);
-    setOctal(&mut h, 116usize, 8usize, 0u64);
-    setOctal(&mut h, 124usize, 12usize, u64.from(data.len));
-    setOctal(&mut h, 136usize, 12usize, u64.from(opts.modified));
-    setBytes(&mut h, 148usize, "        ".bytes());
+    setOctal(&uni h, 100usize, 8usize, u64.from(mode));
+    setOctal(&uni h, 108usize, 8usize, 0u64);
+    setOctal(&uni h, 116usize, 8usize, 0u64);
+    setOctal(&uni h, 124usize, 12usize, u64.from(data.len));
+    setOctal(&uni h, 136usize, 12usize, u64.from(opts.modified));
+    setBytes(&uni h, 148usize, "        ".bytes());
     h.setNum[u8](156usize, if dir { 53u8 } else { 48u8 }, false);
-    setBytes(&mut h, 257usize, "ustar".bytes());
-    setBytes(&mut h, 263usize, "00".bytes());
+    setBytes(&uni h, 257usize, "ustar".bytes());
+    setBytes(&uni h, 263usize, "00".bytes());
     // the checksum: six octal digits, a NUL, a space
     let sum = checksum(h.view());
-    setOctal(&mut h, 148usize, 7usize, sum);
+    setOctal(&uni h, 148usize, 7usize, sum);
     h.setNum[u8](155usize, 32u8, false);
 
     w.put(h.view());
@@ -166,7 +166,7 @@ pub struct TarWriter is Move {
   }
 
   // Ends the archive: two blocks of zeros. Nothing is added after.
-  pub fn finish(self: &mut) {
+  pub fn finish(self: &uni) {
     if finished { return; }
     w.repeat(0u8, 1024usize);
     held += 1024usize;
@@ -174,7 +174,7 @@ pub struct TarWriter is Move {
   }
 
   // Moves what the writer holds to the chain 'pull' reads from
-  fn settle(self: &mut) {
+  fn settle(self: &uni) {
     if w.isEmpty() { return; }
     var all = w.finish();
     while true {
@@ -188,7 +188,7 @@ pub struct TarWriter is Move {
   // Appends at most 'max' of the bytes made since the last pull to 'dst', and no more than 'dst' has room for.
   // NeedInput: all pulled, add another entry or 'finish'. MoreOutput: pull again, into a buffer with room. Done:
   // finished, and every byte pulled.
-  pub fn pull(self: &mut, dst: &mut IoBuf, max: usize) Status {
+  pub fn pull(self: &uni, dst: &uni IoBuf, max: usize) Status {
     self.settle();
     var n = ready.len();
     if n > max { n = max; }

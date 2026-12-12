@@ -55,7 +55,7 @@ import tls;
 import actors;
 import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpReply, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, PieceGen, PieceItem;
+import stages use Ending, PieceGen, PieceItem;
 import httpdecode;
 import archivestage use zipEntries;
 import zipfile;
@@ -459,19 +459,16 @@ actor Collector {
 // ---------------------------------------------------------------------------
 
 // One file's chunks, checked
-actor CheckSink is ChunkSink {
+actor CheckSink {
   want: u64;
   size: u64;
   col: Collector;
-  up: Option[ChunkSource];
   h: u64;
   n: u64;
 
   pub fn init(self: &new, want: u64, size: u64, col: Collector) {
-    *self = Self(want: want, size: size, col: col, up: None[ChunkSource], h: 0u64, n: 0u64);
+    *self = Self(want: want, size: size, col: col, h: 0u64, n: 0u64);
   }
-
-  pub async fn attach(self, source: ChunkSource) { up = Some[ChunkSource](source); }
 
   pub async fn accept(self, c: IoBuf) {
     let v = c.view();
@@ -479,10 +476,6 @@ actor CheckSink is ChunkSink {
     while i < v.len { h = mix(h, v[i]); i += 1usize; }
     n += u64.from(v.len);
     sample(0u64);
-    match &up {
-      case let &Some(u) { u.giveBack(c); }
-      case is None {}
-    }
   }
 
   pub async fn end(self, how: Ending) {
@@ -602,7 +595,7 @@ actor ZipWhole {
 actor FileFetcher {
   client: HttpClient;
 
-  pub async fn run(self, url: String, sink: ChunkSink, limit: usize, g: CancelGroup, lim: bool) {
+  pub async fn run(self, url: String, sink: CheckSink, limit: usize, g: CancelGroup, lim: bool) {
     var req = Request.get(url.view());
     if lim { req.group = Some[CancelGroup](g); }
     let r = await client.stream(httpdecode.request(req));

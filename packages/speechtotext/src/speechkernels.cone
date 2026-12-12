@@ -148,12 +148,12 @@ pub fn convOutLen(len: usize, k: usize, stride: usize, pad: usize) usize {
   (len + 2usize * pad - k) / stride + 1usize
 }
 
-fn skParams[T](job: &mut Job, device: &mut Device, p: &T) Binding {
+fn skParams[T](job: &uni Job, device: &uni Device, p: &T) Binding {
   if job.hasSlab() { return job.pack(p); }
   Binding.whole(job.give(uploadValue(device, p)))
 }
 
-fn skDispatch(job: &mut Job, device: &mut Device, kernel: &Kernel, p: Binding, slots: &Array[u32], x: u32, y: u32) bool {
+fn skDispatch(job: &uni Job, device: &uni Device, kernel: &Kernel, p: Binding, slots: &Array[u32], x: u32, y: u32) bool {
   var bs = List[Binding].withCapacity(slots.len + 1usize);
   bs.push(p);
   var i = 0usize;
@@ -203,7 +203,7 @@ pub struct SpeechKernels {
   // Y = X W^T for 'batch' input vectors (rows of X, cols f32s each), W a matrix of F32 or F16 weights (rows of cols) at byte
   // 'wByteOffset' of the weights buffer 'w'; X read from element xOffset, Y written from element yOffset. A 64 x 64 tile of
   // Y to a workgroup; the sums are llmkernels' matmul's, bit for bit, several times faster (see speechmatmul.slang).
-  pub fn matmul(self: &, job: &mut Job, device: &mut Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
+  pub fn matmul(self: &, job: &uni Job, device: &uni Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
       batch: usize, wByteOffset: usize, xOffset: usize, yOffset: usize) bool {
     if (qtype != QTYPE_F32 && qtype != QTYPE_F16) || rows == 0usize || cols == 0usize || batch == 0usize { return false; }
     let rb = rowBytes(qtype, cols);
@@ -224,7 +224,7 @@ pub struct SpeechKernels {
   }
 
   // y = (x - mean) / sqrt(var + eps) * small[wOff ..] + small[bOff ..], for each of 'rows' rows of n (at most 65535 rows)
-  pub fn layernorm(self: &, job: &mut Job, device: &mut Device, small: u32, x: u32, y: u32, n: usize, rows: usize,
+  pub fn layernorm(self: &, job: &uni Job, device: &uni Device, small: u32, x: u32, y: u32, n: usize, rows: usize,
       eps: f32, wOff: usize, bOff: usize) bool {
     if n == 0usize || rows == 0usize || rows > SK_MAX_GROUPS || !skFits(n * rows) || !skFits(wOff + n) || !skFits(bOff + n) {
       return false;
@@ -234,7 +234,7 @@ pub struct SpeechKernels {
   }
 
   // y[r * n + c] += small[bOff + c], in place, over 'rows' rows of n
-  pub fn biasAdd(self: &, job: &mut Job, device: &mut Device, small: u32, y: u32, n: usize, rows: usize, bOff: usize) bool {
+  pub fn biasAdd(self: &, job: &uni Job, device: &uni Device, small: u32, y: u32, n: usize, rows: usize, bOff: usize) bool {
     let total = n * rows;
     if n == 0usize || rows == 0usize || !skFits(total) || !skFits(bOff + n) { return false; }
     let groups = (total + 255usize) / 256usize;
@@ -245,7 +245,7 @@ pub struct SpeechKernels {
     skDispatch(job, device, &biasK, p, &[small, y], gx, gy)
   }
 
-  fn element(self: &, job: &mut Job, device: &mut Device, kernel: &Kernel, a: u32, b: u32, y: u32, n: usize, aOff: usize, s: f32) bool {
+  fn element(self: &, job: &uni Job, device: &uni Device, kernel: &Kernel, a: u32, b: u32, y: u32, n: usize, aOff: usize, s: f32) bool {
     if n == 0usize || !skFits(n) || !skFits(aOff + n) { return false; }
     let groups = (n + 255usize) / 256usize;
     let gx = skFoldX(groups);
@@ -256,17 +256,17 @@ pub struct SpeechKernels {
   }
 
   // y[i] = a[i] + s * b[i] for i < n
-  pub fn scaleAdd(self: &, job: &mut Job, device: &mut Device, a: u32, b: u32, y: u32, n: usize, s: f32) bool {
+  pub fn scaleAdd(self: &, job: &uni Job, device: &uni Device, a: u32, b: u32, y: u32, n: usize, s: f32) bool {
     self.element(job, device, &scaleAddK, a, b, y, n, 0usize, s)
   }
 
   // y[i] = max(a[aOff + i] + b[i], 0) for i < n
-  pub fn addRelu(self: &, job: &mut Job, device: &mut Device, a: u32, aOff: usize, b: u32, y: u32, n: usize) bool {
+  pub fn addRelu(self: &, job: &uni Job, device: &uni Device, a: u32, aOff: usize, b: u32, y: u32, n: usize) bool {
     self.element(job, device, &addReluK, a, b, y, n, aOff, 0.0)
   }
 
   // y[r][i] = x[r][i] * sigmoid(x[r][c + i]) for 'rows' rows (x rows of 2 c, y rows of c)
-  pub fn glu(self: &, job: &mut Job, device: &mut Device, x: u32, y: u32, c: usize, rows: usize) bool {
+  pub fn glu(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, c: usize, rows: usize) bool {
     let total = c * rows;
     if c == 0usize || rows == 0usize || !skFits(2usize * total) { return false; }
     let groups = (total + 255usize) / 256usize;
@@ -279,7 +279,7 @@ pub struct SpeechKernels {
 
   // The depthwise 1-D convolution then SiLU over t steps of c channels (time-major): weights c rows of k at
   // small[wOff ..], biases at small[bOff ..], 'pad' zeros either side
-  pub fn dwconv(self: &, job: &mut Job, device: &mut Device, small: u32, x: u32, y: u32, t: usize, c: usize, k: usize,
+  pub fn dwconv(self: &, job: &uni Job, device: &uni Device, small: u32, x: u32, y: u32, t: usize, c: usize, k: usize,
       pad: usize, wOff: usize, bOff: usize) bool {
     let total = t * c;
     if t == 0usize || c == 0usize || k == 0usize || !skFits(total) || !skFits(wOff + c * k) || !skFits(bOff + c) { return false; }
@@ -295,7 +295,7 @@ pub struct SpeechKernels {
   // A 2-D convolution of cin channels of h x w (channel-major) to cout channels, kernel k x k, 'groups' groups; weights
   // [cout][cin / groups][k][k] at small[wOff ..], biases at small[bOff ..]; ReLU after if 'relu'. outMode 0 writes
   // [co][oy][ox], outMode 1 writes [oy][co * ow + ox]. The output is convOutLen(h, ..) x convOutLen(w, ..).
-  pub fn conv2d(self: &, job: &mut Job, device: &mut Device, small: u32, x: u32, y: u32, cin: usize, cout: usize,
+  pub fn conv2d(self: &, job: &uni Job, device: &uni Device, small: u32, x: u32, y: u32, cin: usize, cout: usize,
       groups: usize, h: usize, w: usize, k: usize, stride: usize, pad: usize, wOff: usize, bOff: usize, relu: bool,
       outMode: u32) bool {
     if cin == 0usize || cout == 0usize || groups == 0usize || cin % groups != 0usize || cout % groups != 0usize { return false; }
@@ -319,7 +319,7 @@ pub struct SpeechKernels {
 
   // scores[h][i][j] for t positions: q, k are t rows of nHeads * dk, pos is 2 t - 1 rows of the same width; the position
   // biases u and v at small[uOff ..] and small[vOff ..] (nHeads * dk each); times 'scale'
-  pub fn relScores(self: &, job: &mut Job, device: &mut Device, small: u32, q: u32, k: u32, pos: u32, scores: u32, t: usize,
+  pub fn relScores(self: &, job: &uni Job, device: &uni Device, small: u32, q: u32, k: u32, pos: u32, scores: u32, t: usize,
       nHeads: usize, dk: usize, uOff: usize, vOff: usize, scale: f32) bool {
     let total = nHeads * t * t;
     if t == 0usize || nHeads == 0usize || dk == 0usize || !skFits(total) || !skFits((2usize * t) * nHeads * dk)
@@ -334,7 +334,7 @@ pub struct SpeechKernels {
   }
 
   // out[i][h * dk + d] = sum over j of w[h][i][j] * v[j][h * dk + d]
-  pub fn attnValue(self: &, job: &mut Job, device: &mut Device, w: u32, v: u32, out: u32, t: usize, nHeads: usize, dk: usize) bool {
+  pub fn attnValue(self: &, job: &uni Job, device: &uni Device, w: u32, v: u32, out: u32, t: usize, nHeads: usize, dk: usize) bool {
     let total = t * nHeads * dk;
     if t == 0usize || nHeads == 0usize || dk == 0usize || !skFits(total) || !skFits(nHeads * t * t) { return false; }
     let gs = (total + 255usize) / 256usize;
@@ -347,7 +347,7 @@ pub struct SpeechKernels {
 
   // An LSTM cell's update of n units from gi = W_ih x and gh = W_hh h (4 n floats each), the summed bias at small[bOff ..]
   // (4 n floats), and the previous cell state: the new hidden state and cell state
-  pub fn lstmCell(self: &, job: &mut Job, device: &mut Device, small: u32, gi: u32, gh: u32, cPrev: u32, hNew: u32, cNew: u32,
+  pub fn lstmCell(self: &, job: &uni Job, device: &uni Device, small: u32, gi: u32, gh: u32, cPrev: u32, hNew: u32, cNew: u32,
       n: usize, bOff: usize) bool {
     if n == 0usize || (n + 255usize) / 256usize > SK_MAX_GROUPS || !skFits(bOff + 4usize * n) { return false; }
     let p = skParams(job, device, &LstmParams(u32.from(n), u32.from(bOff), 0u32, 0u32));

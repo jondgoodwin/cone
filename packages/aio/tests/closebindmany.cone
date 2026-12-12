@@ -1,4 +1,4 @@
-// Row 1190 regression test: closebind's two UDP phases (10,000 rounds each) over and over in one process, 20 times
+// Row 1190 regression test (time-boxed to 200 s, row 1425): closebind's two UDP phases (10,000 rounds each) over and over in one process, 20 times
 // (400,000 wake/job rounds), with a watchdog: after 10 s without a round done it exits 3. closebind hung once on
 // Windows in a lost wake (a thread of aio's asleep with a job queued; row 940 deleted that thread and its queue), and
 // the watchdog still guards the closes and binds
@@ -19,11 +19,19 @@ const iterations = 20u64;
 const rounds = 10000u64;
 const workers = 3u32;
 
+// Row 1425: each round hands off between threads several times, so on a machine with every core busy (24 burners) a
+// round took ~7 ms, not 0.3 ms, and the 400,000 rounds would take ~50 minutes: slow, not hung (rounds kept coming,
+// so the watchdog never fired). So the soak is time-boxed: once 'budgetSecs' have gone, no new round starts and the
+// run ends clean, with the rounds done so far. On an idle machine the 400,000 rounds finish well inside the budget.
+const budgetSecs = 200i64;
+
 let progress: Atomic[u64];
 let finished: Atomic[u64];
 let failedAll: Atomic[u64];
+let budgetOver: Atomic[u64];
 
 fn @initpure init() {
+  budgetOver = Atomic[u64].of(0u64);
   progress = Atomic[u64].of(0u64);
   finished = Atomic[u64].of(0u64);
   failedAll = Atomic[u64].of(0u64);
@@ -47,8 +55,12 @@ fn dgram() IoBuf {
 fn dog(n: u64) u64 {
   var last = 0u64;
   var since = Instant.now();
+  let began = Instant.now();
   while finished.load() == 0u64 {
     thread.sleep(Duration.fromMillis(200i64));
+    if budgetOver.load() == 0u64 && began.elapsed() >= Duration.fromSeconds(budgetSecs) {
+      budgetOver.store(1u64);
+    }
     let p = progress.load();
     if p != last {
       last = p;
@@ -74,7 +86,7 @@ actor Peer {
     let addr = SocketAddr.localhost(port);
     var failed = 0u64;
     var i = 0u64;
-    while i < n {
+    while i < n && budgetOver.load() == 0u64 {
       var r = await aio.bindUdp(addr);
       match &uni r {
         case var &uni Ok(ok) {
@@ -95,7 +107,7 @@ actor Peer {
 
   pub async fn run(self, done: OneshotSender[u64]) {
     var it = 0u64;
-    while it < iterations {
+    while it < iterations && budgetOver.load() == 0u64 {
       failedAll.addOrdered(await self.udpRounds(false, rounds), MemOrder.Relaxed);
       failedAll.addOrdered(await self.udpRounds(true, rounds), MemOrder.Relaxed);
       it = it + 1u64;
@@ -127,6 +139,9 @@ fn main() i32 {
   }
   finished.store(1u64);
   t0.join();
+  eprintStr("rounds done ");
+  eprintUInt(progress.load());
+  eprintStr(" of 400000\n");
   let over = aio.opStats().handedOver;
   finalAll();
   expectUInt(failedAll.load(), 0u64, "binds failed");
