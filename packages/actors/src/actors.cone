@@ -148,7 +148,7 @@
 //
 //   (a) The state, 'Counter.State': a struct of the actor's fields and its
 //       methods, behaviours and synchronous ones alike, as written, a bare
-//       'self' taken as 'self: &mut'. It declares nothing about Sendable: it
+//       'self' taken as 'self: &uni'. It declares nothing about Sendable: it
 //       never crosses threads as a value, since only the runtime reaches it
 //       (INSIDE AN ACTOR, below).
 //   (b) The message enum, 'Counter.Msg', declaring Sendable on the strength
@@ -1080,13 +1080,13 @@ fn clockTicks() u64 {
 
 fn clockTicksWindows() u64 {
   var count = 0i64;
-  QueryPerformanceCounter(&mut count as *i64);
+  QueryPerformanceCounter(&uni count as *i64);
   u64.from(count)
 }
 
 fn clockTicksPosix() u64 {
   var ts = PosixClock(0i64, 0i64);
-  clock_gettime(clockMonotonic, &mut ts as *PosixClock);
+  clock_gettime(clockMonotonic, &uni ts as *PosixClock);
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
 }
 
@@ -1096,7 +1096,7 @@ fn clockFrequency() u64 {
 
 fn clockFrequencyWindows() u64 {
   var freq = 0i64;
-  QueryPerformanceFrequency(&mut freq as *i64);
+  QueryPerformanceFrequency(&uni freq as *i64);
   u64.from(freq)
 }
 
@@ -2272,7 +2272,7 @@ pub fn makeActor[S, M: Sendable](dispatch: &fn(s: &uni S, m: *M)) *S {
   var h = Header(tail: Atomic[u64].of(0u64), head: 0u64, cur: nullSeg(), hint: nullSeg(),
     extra: nullExtra(), stride: u32.from(slotHead + payload), bytes: Atomic[u32].of(0u32), high: 0u32, limit: Atomic[u32].of(noLimit),
     link: nullHeader(), run: &runBatch[S, M], release: &releaseHold[M],
-    finalize: &finalizeState[S, M], dispatch: *(&mut f as **u8));
+    finalize: &finalizeState[S, M], dispatch: *(&uni f as **u8));
   // No segment: an actor that is never sent a message costs no more than its
   // block, and the first send makes the first (firstSeg)
   // the actor's number for the tracing hooks
@@ -2282,7 +2282,7 @@ pub fn makeActor[S, M: Sendable](dispatch: &fn(s: &uni S, m: *M)) *S {
   // The owner of the block, put away uncounted as its address, which is the
   // Header's: startActor remakes it
   var slot: *u8 = null;
-  mem.writeRaw[Arc[opaq, Block[S, M]]](&mut slot as *(Arc[opaq, Block[S, M]]), b);
+  mem.writeRaw[Arc[opaq, Block[S, M]]](&uni slot as *(Arc[opaq, Block[S, M]]), b);
   // The collector's knobs read once (gc.cone)
   readEnv();
   stateOf[S, M](slot as *Header)
@@ -2319,7 +2319,7 @@ pub fn startActor[S, M: Sendable](st: *S) Arc[opaq, Mailbox[M]] {
     startQueued[M](h);
   }
   var slot = h;
-  mem.readRaw[Arc[opaq, Mailbox[M]]](&mut slot as *(Arc[opaq, Mailbox[M]]))
+  mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]))
 }
 
 // The new actor's mailbox marked idle, or, finding messages, the actor queued
@@ -2578,7 +2578,7 @@ pub fn sendable[T: Sendable](v: T) T {v}
 // worker that took the actor from a queue calls this.
 fn runBatch[S, M: Sendable](h: *Header, limit: u32) u32 {
   var slot = (*h).dispatch;
-  let f = mem.readRaw[&fn(s: &uni S, m: *M)](&mut slot as *(&fn(s: &uni S, m: *M)));
+  let f = mem.readRaw[&fn(s: &mut S, m: *M)](&uni slot as *(&fn(s: &mut S, m: *M)));
   let st = stateOf[S, M](h);
   let rec = mem.typeRecord[S]();
   curActor = h as usize;
@@ -2624,7 +2624,7 @@ fn runBatch[S, M: Sendable](h: *Header, limit: u32) u32 {
       traceRunStart(h, cause, bhv);
     }
     if kind == kindMsg {
-      f(stateOf[S, M](h) as &uni S, payloadOf(slot) as *M);
+      f(stateOf[S, M](h) as &mut S, payloadOf(slot) as *M);
     } else if kind == kindMsgGroup {
       runInGroup[S, M](f, h, slot, mslot);
     } else {
@@ -2676,10 +2676,10 @@ fn pairSlot(h: *Header) *u8 {
 // into this frame, made the thread's current group while the behaviour runs, and
 // dropped (the owner this message held let go) when it has returned. The message
 // is in mslot
-fn runInGroup[S, M: Sendable](f: &fn(s: &uni S, m: *M), h: *Header, slot: *u8, mslot: *u8) {
+fn runInGroup[S, M: Sendable](f: &fn(s: &mut S, m: *M), h: *Header, slot: *u8, mslot: *u8) {
   let g = mem.readRaw[CancelGroup](payloadOf(slot) as *CancelGroup);
   curGroup = &g as *CancelGroup as usize;
-  f(stateOf[S, M](h) as &uni S, payloadOf(mslot) as *M);
+  f(stateOf[S, M](h) as &mut S, payloadOf(mslot) as *M);
   curGroup = 0usize;
 }
 
@@ -2742,12 +2742,12 @@ fn runReady[S](st: *S, p: *ParPending) {
 // so the count is Arc's (a Relaxed add), whatever Arc's layout.
 fn holdArc[M: Sendable](h: *Header) {
   var slot = h;
-  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&mut slot as *(Arc[opaq, Mailbox[M]]));
+  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
   let held = o;
   var gone1 = h;
   var gone2 = h;
-  mem.writeRaw[Arc[opaq, Mailbox[M]]](&mut gone1 as *(Arc[opaq, Mailbox[M]]), o);
-  mem.writeRaw[Arc[opaq, Mailbox[M]]](&mut gone2 as *(Arc[opaq, Mailbox[M]]), held);
+  mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone1 as *(Arc[opaq, Mailbox[M]]), o);
+  mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone2 as *(Arc[opaq, Mailbox[M]]), held);
 }
 
 // One count of the actor at h, for a place that has no mailbox type M (a
@@ -2767,7 +2767,7 @@ fn holdHeader(h: *Header) {
 // death, Mailbox's finalizer and the free, if it was the last).
 fn releaseHold[M: Sendable](h: *Header) {
   var slot = h;
-  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&mut slot as *(Arc[opaq, Mailbox[M]]));
+  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
 }
 
 // ---------------------------------------------------------------------------
@@ -2834,7 +2834,7 @@ pub fn traceMaskNow() u32 {
 // argument
 pub fn traceSetSink(sink: &fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)) {
   var f = sink;
-  traceSink.store(mem.readRaw[usize](&mut f as *usize));
+  traceSink.store(mem.readRaw[usize](&uni f as *usize));
 }
 
 // A record to the sink, if there is one: also the way a program's own record
@@ -2845,7 +2845,7 @@ pub fn traceEmit(kind: u32, tid: u32, id: u64, arg: u64) {
     return;
   }
   let f = mem.readRaw[&fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)](
-    &mut p as *(&fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)));
+    &uni p as *(&fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)));
   f(kind, workerIndex(), tid, id, arg);
 }
 
@@ -3031,10 +3031,10 @@ fn headerOf[S, M: Sendable](st: &S) *Header {
 // owner of its Mailbox, counted, as copying a handle is
 pub fn selfOf[S, M: Sendable](st: &S) Arc[opaq, Mailbox[M]] {
   var slot = headerOf[S, M](st);
-  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&mut slot as *(Arc[opaq, Mailbox[M]]));
+  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
   let held = o;
   var gone = slot;
-  mem.writeRaw[Arc[opaq, Mailbox[M]]](&mut gone as *(Arc[opaq, Mailbox[M]]), o);
+  mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone as *(Arc[opaq, Mailbox[M]]), o);
   held
 }
 
@@ -3402,7 +3402,7 @@ fn post(r: &mut Reply) {
 // through its ReplyOf[R] instead
 pub fn answerNow[R](rp: Reply, v: R) {
   var r = rp;
-  answerNowIn[R](&mut r, v);
+  answerNowIn[R](&uni r, v);
 }
 
 // ANSWERED IN PLACE. An answerer that keeps the reply where it lives, in a
@@ -3490,7 +3490,7 @@ fn spend(r: &mut Reply) {
 // value dropped or moved into the future by take.
 pub fn answerLent[R](rp: Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
   var r = rp;
-  answerLentIn[R](&mut r, p, take);
+  answerLentIn[R](&uni r, p, take);
 }
 
 // answerLent for a Reply that stays where it is, left spent (ANSWERED IN
@@ -3530,7 +3530,7 @@ pub fn answerLentIn[R](rp: &mut Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
   }
   if (rp.meta & replyBoxed) != 0u64 && mem.sizeof[R]() <= lentMax && mem.alignof[R]() <= 8usize {
     var tk = take;
-    let takep = mem.readRaw[*u8](&mut tk as *(*u8));
+    let takep = mem.readRaw[*u8](&uni tk as *(*u8));
     let put = replyPrepLent(rp, p as *u8, takep);
     spend(rp);
     replyFinish(h, put);
@@ -3665,12 +3665,12 @@ pub fn answerAt[R](slot: &mut Answer, v: R) {
 // is, in the reply's slot or its box
 pub fn resume[S](st: &mut S, run: *u8, data: *u8) {
   var f = run;
-  let fp = mem.readRaw[&fn(s: &mut S, data: *u8)](&mut f as *(&fn(s: &mut S, data: *u8)));
+  let fp = mem.readRaw[&fn(s: &mut S, data: *u8)](&uni f as *(&fn(s: &mut S, data: *u8)));
   fp(st, data);
 }
 pub fn resumeId[S](st: &mut S, run: *u8, id: u64, data: *u8) {
   var f = run;
-  let fp = mem.readRaw[&fn(s: &mut S, id: u64, data: *u8)](&mut f as *(&fn(s: &mut S, id: u64, data: *u8)));
+  let fp = mem.readRaw[&fn(s: &mut S, id: u64, data: *u8)](&uni f as *(&fn(s: &mut S, id: u64, data: *u8)));
   fp(st, id, data);
 }
 
@@ -3742,7 +3742,7 @@ fn dropLate(p: *u8, kind: u64) {
   if (w & 1usize) != 0usize {
     var mine = Array[u64, 16]() <- fill 0u64;
     var f = *((p + replyHead + 8usize) as **u8);
-    let fp = mem.readRaw[&fn(p: *u8, to: *u8)](&mut f as *(&fn(p: *u8, to: *u8)));
+    let fp = mem.readRaw[&fn(p: *u8, to: *u8)](&uni f as *(&fn(p: *u8, to: *u8)));
     fp((w - 1usize) as *u8, &mine[0usize] as *u8);
     return;
   }
@@ -3765,7 +3765,7 @@ fn resumeLent[S](st: *S, p: *u8, kind: u64, run: *u8, id: u64) {
   var mine = Array[u64, 16]() <- fill 0u64;
   let w = *((p + replyHead) as *usize);
   var f = *((p + replyHead + 8usize) as **u8);
-  let fp = mem.readRaw[&fn(p: *u8, to: *u8)](&mut f as *(&fn(p: *u8, to: *u8)));
+  let fp = mem.readRaw[&fn(p: *u8, to: *u8)](&uni f as *(&fn(p: *u8, to: *u8)));
   fp((w - 1usize) as *u8, &mine[0usize] as *u8);
   if kind == kindReply + 1u64 || kind == kindReply + 3u64 {
     resumeId[S](&mut *st, run, id, &mine[0usize] as *u8);
@@ -3792,7 +3792,7 @@ pub struct Pending is GcTraceElements {
   // How a collector reaches the values the parked records hold, whatever the
   // seams' types: each record, as an Erased value, is traced by its own type
   // record's trace (a parked record is a root between messages)
-  pub fn gcTraceElements(self: &mut) PendingWalk {
+  pub fn gcTraceElements(self: &uni) PendingWalk {
     PendingWalk(slots, cap, 0usize)
   }
 
@@ -3948,7 +3948,7 @@ fn lateAnswer(hasId: bool, id: u64) bool {
 }
 
 // Enter table p, which is about to park its first record
-fn pendingRegister(p: &mut Pending) {
+fn pendingRegister(p: &uni Pending) {
   #if #defined("MEMSTATS") { msAsk(17u32, mem.sizeof[PNode]()); }
   let n = libc.malloc(mem.sizeof[PNode]()) as *PNode;
   #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
@@ -4194,7 +4194,7 @@ fn noTrace(record: *u8, mode: u32) {}
 // generation tells (resumeSlotIn drops it). A timeout or a cancel that frees
 // a slot while its reply is in flight would need the same: nothing has a
 // timeout path yet.
-pub fn parkReserve(p: &mut Pending, size: usize, drop: *u8, trace: *u8) u64 {
+pub fn parkReserve(p: &uni Pending, size: usize, drop: *u8, trace: *u8) u64 {
   if p.node as usize == 0usize {
     pendingRegister(p);
   } else if p.cap == 0usize {
@@ -4238,12 +4238,12 @@ pub fn parkReserve(p: &mut Pending, size: usize, drop: *u8, trace: *u8) u64 {
     die("actors: out of memory for a continuation");
   }
   var d = drop;
-  let dropfn = mem.readRaw[&fn(record: *u8)](&mut d as *(&fn(record: *u8)));
+  let dropfn = mem.readRaw[&fn(record: *u8)](&uni d as *(&fn(record: *u8)));
   var tracefn = &noTrace;
   var flags = 1u32;
   if trace as usize != 0usize {
     var t = trace;
-    tracefn = mem.readRaw[&fn(record: *u8, mode: u32)](&mut t as *(&fn(record: *u8, mode: u32)));
+    tracefn = mem.readRaw[&fn(record: *u8, mode: u32)](&uni t as *(&fn(record: *u8, mode: u32)));
     flags = 3u32;
   }
   mem.writeRaw[TypeRecord](recordType(block), TypeRecord(size, 16usize, dropfn, tracefn, flags));
@@ -4254,12 +4254,12 @@ pub fn parkReserve(p: &mut Pending, size: usize, drop: *u8, trace: *u8) u64 {
 }
 
 // Where the record parked at id goes in its block, to write it there
-pub fn parked(p: &mut Pending, id: u64) *u8 {
+pub fn parked(p: &uni Pending, id: u64) *u8 {
   (*(p.slots + usize.from(id)) as *u8) + recordHead
 }
 
 // The reply for id arrived: where its record is, the slot freed
-pub fn unpark(p: &mut Pending, id: u64) *u8 {
+pub fn unpark(p: &uni Pending, id: u64) *u8 {
   let slot = p.slots + usize.from(id);
   let block = *slot as *u8;
   *slot = p.free * 2usize + 1usize;
@@ -4411,13 +4411,13 @@ pub fn parkBlocks() ParkBlocks {
 // What 'async fn ... yields T' declares: each 'await g.next()' gives the next
 // value, and None once there are no more
 pub trait AsyncIterator[T] {
-  pub fn next(self: &mut) Option[T];
+  pub fn next(self: &uni) Option[T];
 }
 
 // What a two-way one, 'async fn ... yields fn(x: In) T', declares: each
 // 'await g.next(input)' fills the step's parameter and gives the next value
 pub trait AsyncTwoWayGenerator[T, In] {
-  pub fn next(self: &mut, input: In) Option[T];
+  pub fn next(self: &uni, input: In) Option[T];
 }
 
 // What 'async fn ... yields T ends E' declares, a generator that ends with a
@@ -4425,12 +4425,12 @@ pub trait AsyncTwoWayGenerator[T, In] {
 // with its value, or stopped without one. Not an AsyncIterator: whoever takes a
 // plain one would lose the end, and read a walk cut short as a whole one
 pub trait AsyncIteratorWithEnd[T, E] {
-  pub fn next(self: &mut) GeneratorStep[T, E];
+  pub fn next(self: &uni) GeneratorStep[T, E];
 }
 
 // The two-way one, 'async fn ... yields fn(x: In) T ends E'
 pub trait AsyncTwoWayGeneratorWithEnd[T, In, E] {
-  pub fn next(self: &mut, input: In) GeneratorStep[T, E];
+  pub fn next(self: &uni, input: In) GeneratorStep[T, E];
 }
 
 // The envelope of a reply that is to be answered with an R, and nothing else:
@@ -4542,8 +4542,8 @@ pub fn startAwait(a: *u8, rp: Reply) {
     f(c, r);
     return;
   }
-  match &mut aw.start {
-    case var &mut Some(f) {(*f)(r);}
+  match &uni aw.start {
+    case var &uni Some(f) {(*f)(r);}
     else {}
   }
 }
@@ -4591,7 +4591,7 @@ pub fn start[R](op: Awaitable[R]) Future[R] {
   var o = op;
   let f = futureOwedBy[R](h);
   let rp = futureReply[R](&f);
-  startAwait(&mut o as *Awaitable[R] as *u8, rp);
+  startAwait(&uni o as *Awaitable[R] as *u8, rp);
   mem.forget[Awaitable[R]](o);
   f
 }
@@ -5953,7 +5953,7 @@ fn monitorMain(arg: WorkerArg) u32 {
         *ap = lookAt.nanos();
       } else if lookAt.nanos() - *ap >= stuckNanos {
         let ts = timerStoreOf(i);
-        if ts as usize != 0usize && timersDeputy(ts, lookAt, &mut dep, false) != 0u64 {
+        if ts as usize != 0usize && timersDeputy(ts, lookAt, &uni dep, false) != 0u64 {
           found = true;
         }
       }
@@ -6033,7 +6033,7 @@ fn monitorPause(timer: usize, d: time.Duration) {
       // nearest the tick
       let ask = if d.nanos() > 500000i64 {d.nanos() - 250000i64} else {d.nanos() / 2i64};
       var due = 0i64 - ask / 100i64;
-      if SetWaitableTimer(timer, &mut due as *i64, 0i32, null, null, 0i32) != 0i32 {
+      if SetWaitableTimer(timer, &uni due as *i64, 0i32, null, null, 0i32) != 0i32 {
         WaitForSingleObject(timer, 0xFFFFFFFFu32);
         return;
       }
@@ -6150,11 +6150,11 @@ fn workerMain(arg: WorkerArg) u32 {
       timersStep(myTimers as *TimerStore);
     }
     var t = emptyTask();
-    if dequePopNewest(tasksOf(w), &mut t as *Task) {
+    if dequePopNewest(tasksOf(w), &uni t as *Task) {
       runTask(s, t);
       continue;
     }
-    if dequeTakeOldest(extDeque(s), &mut t as *Task) {
+    if dequeTakeOldest(extDeque(s), &uni t as *Task) {
       foundAway(w);
       runTask(s, t);
       continue;
@@ -6164,7 +6164,7 @@ fn workerMain(arg: WorkerArg) u32 {
       runActor(w, h);
       continue;
     }
-    if stealTask(s, w, &mut t as *Task) {
+    if stealTask(s, w, &uni t as *Task) {
       foundAway(w);
       runTask(s, t);
       continue;
@@ -6815,7 +6815,7 @@ pub fn requestShutdown() {
       var rp = mem.readRaw[Reply](&(*list).reply as *Reply);
       libc.free(list as *u8);
       list = next;
-      answerVoid(&mut rp);
+      answerVoid(&uni rp);
     }
     shutMark(shutAnswered);
   }
@@ -6911,7 +6911,7 @@ fn shutStart(ctx: *u8, rp: Reply) {
   shutLock.lock();
   if (shutPhase.load() & shutRequested) != 0u32 {
     shutLock.unlock();
-    answerVoid(&mut r);
+    answerVoid(&uni r);
     return;
   }
   let owner = shutOwner as *OrCell;
@@ -7028,7 +7028,7 @@ fn shutDropWaits(waits: *ShutWait, forget: bool) {
 // the push and no answer is refused part way through a request's list. (A wait
 // under orCancelledOp answers a future, whose push to its waiter is gated again
 // and may be refused once the stop has begun, as any future's is)
-fn answerVoid(rp: &mut Reply) {
+fn answerVoid(rp: &uni Reply) {
   if rp.cell as usize != 0usize {
     post(rp);
     spend(rp);

@@ -106,11 +106,11 @@
 //   }
 //
 // **Open files.** 'open(path)' (read-only) and 'create(path)' (read and write, made or emptied) answer a
-// 'File': one owner, moved, closed when it dies, with an unbuffered position: 'read(&mut buf)' (how many,
+// 'File': one owner, moved, closed when it dies, with an unbuffered position: 'read(&uni buf)' (how many,
 // 0 at the end), 'write(data)' (all of it), 'seek(pos)', 'seekBy(delta)', 'seekEnd(delta)' (each answers
 // the new position), 'flush()' (fsync), and 'close()', which answers the close's own error. Its descriptor
 // calls are the C runtime's ('_wopen' with a UTF-16 name and _O_BINARY, '_read' on Windows; 'open', 'read' on Linux), bytes unchanged. A
-// 'LineReader.over(file)' reads it by line: 'readLine(&mut line)' as 'stdinput.readLine' does, in 64 KiB
+// 'LineReader.over(file)' reads it by line: 'readLine(&uni line)' as 'stdinput.readLine' does, in 64 KiB
 // blocks, '\n' and '\r\n' both ending a line, a last line with no end counting.
 //
 // Method choices (defaults for review, not rulings):
@@ -287,7 +287,7 @@ pub fn stat(path: &Path) Result[FileInfo, FsError] {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.stat(c.cstr(), &mut st) != 0i32 { return fail[FileInfo]("stat", path, lastErrno()); }
+  if posix.stat(c.cstr(), &uni st) != 0i32 { return fail[FileInfo]("stat", path, lastErrno()); }
   let kind = st.st_mode & posix.S_IFMT;
   Ok[FileInfo, FsError](FileInfo(st.st_size, time.Timestamp.fromUnixSeconds(st.st_mtime),
     kind == posix.S_IFDIR, kind == posix.S_IFREG))
@@ -299,7 +299,7 @@ fn kindOf(path: &Path) u16 {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.stat(c.cstr(), &mut st) != 0i32 { return 0u16; }
+  if posix.stat(c.cstr(), &uni st) != 0i32 { return 0u16; }
   st.st_mode & posix.S_IFMT
 }
 
@@ -308,7 +308,7 @@ fn kindOf(path: &Path) u16 {
 fn linkKindOf(path: &Path) u16 {
   var c = cText(path);
   var st = emptyStat();
-  if posix.lstat(c.cstr(), &mut st) != 0i32 { return 0u16; }
+  if posix.lstat(c.cstr(), &uni st) != 0i32 { return 0u16; }
   st.st_mode & posix.S_IFMT
 }
 
@@ -332,7 +332,7 @@ pub fn lstat(path: &Path) Result[FileInfo, FsError] {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.lstat(c.cstr(), &mut st) != 0i32 { return fail[FileInfo]("lstat", path, lastErrno()); }
+  if posix.lstat(c.cstr(), &uni st) != 0i32 { return fail[FileInfo]("lstat", path, lastErrno()); }
   let kind = st.st_mode & posix.S_IFMT;
   Ok[FileInfo, FsError](FileInfo(st.st_size, time.Timestamp.fromUnixSeconds(st.st_mtime),
     kind == posix.S_IFDIR, kind == posix.S_IFREG))
@@ -580,7 +580,7 @@ fn setTimesWindows(path: &Path, accessed: time.Timestamp, modified: time.Timesta
 extern {
   // Windows: kernel32 (on every link line), and the C runtime's way from a
   // stream to the handle under it
-  fn @c(system) GetFileSizeEx(h: usize, size: &mut i64) i32;
+  fn @c(system) GetFileSizeEx(h: usize, size: &uni i64) i32;
   fn @c(system) CreateFileMappingW(h: usize, attrs: *u8, protect: u32, sizeHigh: u32, sizeLow: u32,
     name: *u16) usize;
   fn @c(system) MapViewOfFile(map: usize, access: u32, offHigh: u32, offLow: u32, bytes: usize) *u8;
@@ -677,7 +677,7 @@ pub fn mapFile(path: &Path) Result[MappedFile, FsError] {
 fn mapWindows(path: &Path, f: *libc.FILE) Result[MappedFile, FsError] {
   let h = usize.from(_get_osfhandle(_fileno(f)));
   var size = 0i64;
-  if GetFileSizeEx(h, &mut size) == 0i32 {
+  if GetFileSizeEx(h, &uni size) == 0i32 {
     return fail[MappedFile]("mapFile", path, errnoOfWindows(GetLastError()));
   }
   if size == 0i64 { return Ok[MappedFile, FsError](MappedFile()); }
@@ -864,11 +864,11 @@ pub fn readDir(path: &Path) Result[List[DirEntry], FsError] {
 // folder that cannot be read ends the walk with its error.
 pub fn walk(root: &Path) Result[List[DirEntry], FsError] {
   var out = List[DirEntry]();
-  walkInto(root, &mut out)?;
+  walkInto(root, &uni out)?;
   Ok[List[DirEntry], FsError](out)
 }
 
-fn walkInto(dir: &Path, out: &mut List[DirEntry]) Result[void, FsError] {
+fn walkInto(dir: &Path, out: &uni List[DirEntry]) Result[void, FsError] {
   match readDir(dir) {
     case var Err(e) {
       e.op = String.from("walk");
@@ -1040,7 +1040,7 @@ fn globList(base: &Path) Result[List[DirEntry], FsError] {
   }
 }
 
-fn globIn(base: &Path, segs: &List[String], si: usize, dirsOnly: bool, out: &mut List[DirEntry]) Result[void, FsError] {
+fn globIn(base: &Path, segs: &List[String], si: usize, dirsOnly: bool, out: &uni List[DirEntry]) Result[void, FsError] {
   let seg = segs[si].view();
   let last = si + 1usize == segs.len();
   if isStars(seg) {
@@ -1142,7 +1142,7 @@ pub fn glob(pattern: &str) Result[List[DirEntry], FsError] {
     base = base.join(segs[first].view());
     first = first + 1usize;
   }
-  globIn(&base, &segs, first, dirsOnly, &mut out)?;
+  globIn(&base, &segs, first, dirsOnly, &uni out)?;
   out.sortBy(&byPath);
   out.dedupBy(&samePath);
   Ok[List[DirEntry], FsError](out)
@@ -1167,7 +1167,7 @@ pub fn removeAll(path: &Path) Result[void, FsError] {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.lstat(c.cstr(), &mut st) != 0i32 {
+  if posix.lstat(c.cstr(), &uni st) != 0i32 {
     let code = lastErrno();
     if errnoKind(code) == IoErrorKind.NotFound { return succeeded(); }
     return fail[void]("removeAll", path, code);
@@ -1269,7 +1269,7 @@ pub fn copyFile(from: &Path, to: &Path) Result[void, FsError] {
   if code != 0i32 { return failedCopy(from, to, code); }
   // The original's bits (fopen gave the copy the umask's)
   var st = emptyStat();
-  if posix.stat(a.cstr(), &mut st) == 0i32 {
+  if posix.stat(a.cstr(), &uni st) == 0i32 {
     if copyBits(&b, u32.from(st.st_mode)) != 0i32 { return failedCopy(from, to, lastErrno()); }
   }
   succeeded()
@@ -1668,7 +1668,7 @@ pub struct File is Move {
   // The next bytes into 'buf', as many as it has room for or the file has left, whichever is less: how
   // many. 0 means the end of the file (or an empty 'buf'). A read can answer fewer bytes than there are
   // left, so a program that wants a full block asks again.
-  pub fn read(self: &mut, buf: &mut Array[u8]) Result[usize, FsError] {
+  pub fn read(self: &mut, buf: &uni Array[u8]) Result[usize, FsError] {
     if fd < 0i32 { return Err[usize, FsError](self.failed("read", posix.EBADF)); }
     if buf.len == 0usize { return Ok[usize, FsError](0usize); }
     var going = true;
@@ -1682,7 +1682,7 @@ pub struct File is Move {
 
   // All of 'data' at the position, however many system calls it takes; the position moves past it. A file
   // opened with 'open' is read-only and refuses it (EBADF).
-  pub fn write(self: &mut, data: &Array[u8]) Result[void, FsError] {
+  pub fn write(self: &uni, data: &Array[u8]) Result[void, FsError] {
     if fd < 0i32 { return Err[void, FsError](self.failed("write", posix.EBADF)); }
     var done = 0usize;
     while done < data.len {
@@ -1696,24 +1696,24 @@ pub struct File is Move {
 
   // Move to byte 'pos' from the start of the file (past its end is allowed: a write there leaves a gap).
   // Answers the new position.
-  pub fn seek(self: &mut, pos: u64) Result[u64, FsError] {
+  pub fn seek(self: &uni, pos: u64) Result[u64, FsError] {
     if pos > 0x7FFFFFFFFFFFFFFFu64 { return Err[u64, FsError](self.failed("seek", posix.EINVAL)); }
     self.moveTo("seek", i64.from(pos), seekStart)
   }
 
   // Move by 'delta' bytes from where the position is (negative goes back). Answers the new position;
   // a move before the start is refused (EINVAL).
-  pub fn seekBy(self: &mut, delta: i64) Result[u64, FsError] {
+  pub fn seekBy(self: &uni, delta: i64) Result[u64, FsError] {
     self.moveTo("seekBy", delta, seekCurrent)
   }
 
   // Move to 'delta' bytes from the end of the file (0 is the end, negative goes back). Answers the new
   // position, so 'seekEnd(0)' is the file's size.
-  pub fn seekEnd(self: &mut, delta: i64) Result[u64, FsError] {
+  pub fn seekEnd(self: &uni, delta: i64) Result[u64, FsError] {
     self.moveTo("seekEnd", delta, seekFromEnd)
   }
 
-  fn moveTo(self: &mut, op: &str, offset: i64, whence: i32) Result[u64, FsError] {
+  fn moveTo(self: &uni, op: &str, offset: i64, whence: i32) Result[u64, FsError] {
     if fd < 0i32 { return Err[u64, FsError](self.failed(op, posix.EBADF)); }
     let at = rawSeek(fd, offset, whence);
     if at < 0i64 { return Err[u64, FsError](self.failed(op, lastErrno())); }
@@ -1722,7 +1722,7 @@ pub struct File is Move {
 
   // Ask the system to put what was written on the disk (fsync; _commit on Windows). Nothing is held back
   // by this package, so a program that does not need the bytes safely on the disk need not call it.
-  pub fn flush(self: &mut) Result[void, FsError] {
+  pub fn flush(self: &uni) Result[void, FsError] {
     if fd < 0i32 { return Err[void, FsError](self.failed("flush", posix.EBADF)); }
     if rawSync(fd) != 0i32 { return Err[void, FsError](self.failed("flush", lastErrno())); }
     succeeded()
@@ -1730,7 +1730,7 @@ pub struct File is Move {
 
   // Close the file now, and say whether that worked (a write the disk refused can show only here). It is
   // closed either way; closing again does nothing and answers Ok.
-  pub fn close(self: &mut) Result[void, FsError] {
+  pub fn close(self: &uni) Result[void, FsError] {
     if fd < 0i32 { return succeeded(); }
     let was = fd;
     fd = -1i32;
@@ -1792,7 +1792,7 @@ pub struct TempFile is Move {
 
   // The open file, positioned where the last read or write left it (at the
   // start when new): write, 'seek(0)', read back
-  pub fn file(self: &mut) &mut File { &mut handle }
+  pub fn file(self: &uni) &uni File { &uni handle }
 
   fn final(self: &uni) {
     if !given.isEmpty() {
@@ -1839,7 +1839,7 @@ const lineBuffer = 65536usize;
 //       var line = String();
 //       var going = true;
 //       while going {
-//         match lines.readLine(&mut line) {
+//         match lines.readLine(&uni line) {
 //           case let Ok(more) { if more { print <- line.view(), "\n"; } else { going = false; } }
 //           case is Err { going = false; }
 //         }
@@ -1866,12 +1866,12 @@ pub struct LineReader is Move {
   // so is an empty one. The bytes go in as they came: String holds UTF-8 by convention and checks no
   // more than 'appendBytes' does, so a file that is not text makes a String that is not. It does not
   // validate UTF-8, matching String today.
-  pub fn readLine(self: &mut, line: &mut String) Result[bool, FsError] {
+  pub fn readLine(self: &uni, line: &uni String) Result[bool, FsError] {
     line.clear();
     var any = false;
     while true {
       if pos == end {
-        match file.read(buf.viewMut()) {
+        match file.read(buf.viewUni()) {
           case let Ok(n) {
             if n == 0usize { return Ok[bool, FsError](any); }
             pos = 0usize;

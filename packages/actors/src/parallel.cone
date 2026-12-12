@@ -51,7 +51,7 @@
 // order, and at the same time as itself on other pieces. So it must write only
 // the items of its own sub-range (or its own locals), through a raw pointer or
 // an atomic (a body that changes a variable it borrows, or holds an Rc or a
-// &mut, is refused as not Shareable); it must read what it shares only if no
+// &uni, is refused as not Shareable); it must read what it shares only if no
 // piece writes it; and it must not 'await', or block on anything another piece
 // or the loop's caller must do (a piece is run to completion on the worker's
 // stack, and a loop that waited could not finish). It may call
@@ -438,7 +438,7 @@ fn helpUntilDone(s: *Sched, rec: *LoopRec) {
   let mine = curDeque(s);
   while mem.atomicLoad[usize](remp, MemOrder.Acquire) != 0usize {
     var t = emptyTask();
-    if dequePopNewest(mine, &mut t as *Task) || stealTask(s, w, &mut t as *Task) {
+    if dequePopNewest(mine, &uni t as *Task) || stealTask(s, w, &uni t as *Task) {
       runTask(s, t);
     } else {
       yieldProcessor();
@@ -579,7 +579,7 @@ fn rangeRun(lo: usize, hi: usize, grain: usize, adaptive: bool, body: PieceFn, d
   ensureRunning();
   let s = running.load() as *Sched;
   var rec = LoopRec(hi - from, g, body, data, &noDone, null, false, adaptive, if adaptive {inlineSpent} else {0u64}, if adaptive {inlineItems} else {0u64});
-  let p = &mut rec as *LoopRec;
+  let p = &uni rec as *LoopRec;
   runTaskW(s, Task(p, from, hi, (*s).nworkers, false));
   helpUntilDone(s, p);
 }
@@ -609,8 +609,8 @@ pub fn parallelEach(lo: usize, hi: usize, body: PieceFn, data: *u8) {
     cell = childCell(parent);
   }
   var job = EachLoop(body, data, 0usize, cell as usize);
-  rangeRun(lo, hi, 1usize, true, &gatherPiece, &mut job as *EachLoop as *u8);
-  sendGathered(&mut job as *EachLoop);
+  rangeRun(lo, hi, 1usize, true, &gatherPiece, &uni job as *EachLoop as *u8);
+  sendGathered(&uni job as *EachLoop);
   dropCell(cell);
 }
 
@@ -716,7 +716,7 @@ fn gatherPiece(data: *u8, lo: usize, hi: usize) {
     return;
   }
   var piece = Piece(job, lo, nullPieceRec(), curPiece);
-  curPiece = &mut piece as *Piece as usize;
+  curPiece = &uni piece as *Piece as usize;
   // the piece runs in the loop's cancel group, whatever thread it is on
   let savedGroup = curGroup;
   curGroup = (*job).group;

@@ -84,14 +84,14 @@
 //   alias Counter = Arc[Mutex, Count];
 //   imm c = Counter(0u64);   // allocated with its Mutex, unlocked
 //   {
-//     imm n = &mut *c;           // takes the lock, waiting while another holds it
+//     imm n = &uni *c;           // takes the lock, waiting while another holds it
 //     n.total += 1u64;           // n's last use: the lock is given back after it
 //   }
-//   (&mut *c).total += 1u64;     // taken and given back within the statement
+//   (&uni *c).total += 1u64;     // taken and given back within the statement
 //
 // The 'Arc' itself gives no access to its value: no field is read or written,
 // and no method called, except through a borrow. A borrow that may write
-// ('&mut') takes the lock alone; a read-only one ('&') takes a Mutex's one
+// ('&uni') takes the lock alone; a read-only one ('&') takes a Mutex's one
 // lock, or a read lock of an Rwlock, which other readers share. The lock is
 // given back at the borrow's last use: at the end of the statement, or, for a
 // local's initializer's borrow, after the statement holding the last use of
@@ -197,7 +197,7 @@
 // then sees all it did. What is run is any callable taking nothing, or one
 // value: a plain function (&f), a closure (a literal is lent for the call,
 // `o.callOnce(fn() { ... })`, and may change what it borrows), or a struct with
-// a '()' of that signature (&mut s). The parameter is a '&<mut fn(..)': compiled
+// a '()' of that signature (&uni s). The parameter is a '&<mut fn(..)': compiled
 // once and called through the reference, since a Once is for the cold path of a
 // start-up and nothing here is worth inlining:
 //
@@ -282,8 +282,8 @@
 // - The ends are move types. A Sender's 'clone' is the only way to another
 //   (a clone method does not make a type copyable); a Receiver has no clone,
 //   so there is exactly one, and one thread takes from it: the methods that
-//   take values, and close, take it as '&mut'. A SoloSender has no clone
-//   either, so there is exactly one, and its sends take it as '&mut' too: a
+//   take values, and close, take it as '&uni'. A SoloSender has no clone
+//   either, so there is exactly one, and its sends take it as '&uni' too: a
 //   producer holds it in a 'var' variable ('mut t = tx;' of a parameter).
 //   That the channel has one sender is known from the type, not trusted.
 // - The channel ends with its ends, and nothing panics. The last Sender's
@@ -327,7 +327,7 @@
 //   Oneshot[T].make()        the two ends, a tuple as Channel's are
 //   tx.send(v)               put v in: None once it is there; Some(v) back
 //                            when a value was sent already or the receiver
-//                            has gone. Never waits. It takes tx as '&mut',
+//                            has gone. Never waits. It takes tx as '&uni',
 //                            so a sender held in a field sends in place
 //   tx.isClosed()            whether a send would hand its value back
 //   rx.recv()                the value, waiting while there is none; None
@@ -556,7 +556,7 @@ fn rawWait(word: *u32, expected: u32, timeoutNs: u64) bool {
 fn windowsWait(word: *u32, expected: u32, timeoutNs: u64) bool {
   let ms = if timeoutNs == forever {infinite} else {msCeil(timeoutNs)};
   var compare = expected;
-  if WaitOnAddress(word, &mut compare as *u32, 4usize, ms) != 0i32 {
+  if WaitOnAddress(word, &uni compare as *u32, 4usize, ms) != 0i32 {
     return true;
   }
   GetLastError() != errorTimeout
@@ -1601,7 +1601,7 @@ fn ringFinal[T](c: *Chan[T], head: u64) {
 // each side keeping a copy of the other's, which it rereads only when its
 // copy says the ring is full (the sender) or empty (the receiver). There is
 // one sender, which the type system guarantees -- its end has no clone, and
-// sends take it as '&mut' -- so neither side needs a read-modify-write: the
+// sends take it as '&uni' -- so neither side needs a read-modify-write: the
 // sender stores its index, 'tail', releasing, after writing the value; the
 // receiver acquires it, moves the value out, and stores its count, 'taken',
 // releasing, which the sender acquires before it writes that slot again.
@@ -1931,7 +1931,7 @@ pub struct Sender[T: Sendable] is Sendable {
 }
 
 // The sending end of a single-sender channel: there is one, a move type with
-// no clone, and its sends take it as '&mut', so only one thread sends at a
+// no clone, and its sends take it as '&uni', so only one thread sends at a
 // time. Its index and its count of the room it knows of are its own, read
 // and written by nobody else; what the receiver needs of them it publishes
 // in the channel's 'tail'.
@@ -2508,7 +2508,7 @@ pub struct OneshotSender[T: Sendable] is Sendable {
 
   // Send v: None once it is there for the receiver; Some(v), handed back,
   // when a value was sent already or the receiver has gone. Never waits.
-  pub fn send(self: &mut, v: T) Option[T] {
+  pub fn send(self: &uni, v: T) Option[T] {
     if sent || mem.atomicLoad[u32](&(*slot).gone as *u32, MemOrder.Acquire) != 0u32 {
       return Some[T](v);
     }
@@ -2631,7 +2631,7 @@ pub struct OneshotReceiver[T: Sendable] is Sendable {
 //   w, r = latestCell(1024usize);      // values of at most 1024 bytes
 //   w.put(bytes);                      // false, and nothing stored, if longer
 //   var out = Array[u8, 1024]() <- fill 0u8;
-//   match r.readNewer(seen, &mut out) { // newer than 'seen', copied into 'out'
+//   match r.readNewer(seen, &uni out) { // newer than 'seen', copied into 'out'
 //     case let Some(got) { seen = got.version; /* out[0 .. got.len] */ }
 //     case is None[CellRead] {}
 //   }

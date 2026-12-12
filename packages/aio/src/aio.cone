@@ -21,9 +21,9 @@
 //   fn socketOf(r: Result[Socket, IoError]) Socket {
 //     var res = r;
 //     var s = Socket.none();
-//     match &mut res {
-//       case var &mut Ok(ok) {s <-> *ok;}
-//       case let &mut Err(e) {panic("socketOf: the operation failed");}
+//     match &uni res {
+//       case var &uni Ok(ok) {s <-> *ok;}
+//       case let &uni Err(e) {panic("socketOf: the operation failed");}
 //     }
 //     s
 //   }
@@ -496,7 +496,7 @@
 // which the pool's thread works on while it is away.
 //
 // 'onPool(lane, work, arg, buf)' is the same for work of the caller's own: iocore's
-// Op.Call, 'work' an '&fn(arg u64, buf &mut IoBuf) Outcome' run on a thread of
+// Op.Call, 'work' an '&fn(arg u64, buf &uni IoBuf) Outcome' run on a thread of
 // 'lane' with the buffer moved to it. Done(n) answers Ok(CallDone(n, buf));
 // the work's Failed(code) the error of that system number; the buffer goes home
 // on any Err.
@@ -1492,8 +1492,8 @@ fn udpWatch(reg: Option[CancelGroup], core: *OpCore, id: OpId, h: Handle, write:
 // What waits on one side of h under a cancelled group, ended and answered
 fn endCancelledSide(h: Handle, write: bool) {
   var out = List[*OpCore]();
-  sharedNow().endCancelled(h, write, &mut out);
-  udpAnswered(&mut out);
+  sharedNow().endCancelled(h, write, &uni out);
+  udpAnswered(&uni out);
 }
 
 // The watch of a handle's side in a group that waits on it: on the cancelling thread, under the group's lock,
@@ -1535,8 +1535,8 @@ struct UdpWake is Sendable {
 
   pub fn signal(self: &) bool {
     var out = List[*OpCore]();
-    if sharedNow().endWaiting(h, at as *OpCore, id, diag.outcomeCancelled, &mut out) {
-      udpAnswered(&mut out);
+    if sharedNow().endWaiting(h, at as *OpCore, id, diag.outcomeCancelled, &uni out) {
+      udpAnswered(&uni out);
     }
     true
   }
@@ -1607,7 +1607,7 @@ fn fileJob(w: u32) bool {
 }
 
 // Under fileLock: the list of file jobs in flight
-fn fileJobs() &mut List[*OpCore] {
+fn fileJobs() &uni List[*OpCore] {
   var at = fileList.load();
   if at == 0usize {
     let cell = libc.malloc(mem.sizeof[List[*OpCore]]()) as *List[*OpCore];
@@ -1618,7 +1618,7 @@ fn fileJobs() &mut List[*OpCore] {
     at = cell as usize;
     fileList.store(at);
   }
-  at as *List[*OpCore] as &mut List[*OpCore]
+  at as *List[*OpCore] as &uni List[*OpCore]
 }
 
 // Record p taken out of the list; true if a cancel marked it
@@ -1824,12 +1824,12 @@ fn portEventsRun(a: usize, b: usize, n: u32) bool {
       out <-> (*c).out;
       return false;
     }
-    sh.udpCompleted(b as *OpCore, n, &mut out);
+    sh.udpCompleted(b as *OpCore, n, &uni out);
   } #else {
     let datum = u64.from(b);
-    sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), u32.from(u64.from(a)), &mut out);
+    sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), u32.from(u64.from(a)), &uni out);
   }
-  let answered = udpAnswered(&mut out);
+  let answered = udpAnswered(&uni out);
   out.clear();
   out <-> (*c).out;
   answered
@@ -1837,7 +1837,7 @@ fn portEventsRun(a: usize, b: usize, n: u32) bool {
 
 // The records a worker-side wait ended are answered, or, once the program is ending, abandoned (each
 // reply dropped unsent, its buffer home). True if there were any
-fn udpAnswered(out: &mut List[*OpCore]) bool {
+fn udpAnswered(out: &uni List[*OpCore]) bool {
   let ending = ended.load();
   var k = 0usize;
   while k < out.len() {
@@ -2091,8 +2091,8 @@ fn dropHead(h: *JobHead) {
 // Close every handle the table still holds, what waited on it abandoned
 fn closeMadeSockets() {
   var out = List[*OpCore]();
-  sharedNow().closeMade(&mut out);
-  udpAnswered(&mut out);
+  sharedNow().closeMade(&uni out);
+  udpAnswered(&uni out);
 }
 
 // '<program>: ended with N awaited operations pending' on stderr, in one write,
@@ -2856,7 +2856,7 @@ fn cancelSide(h: Handle, write: bool) {
     n = n + roomEndHandle(h);
   }
   cancelsAsked.add(u64.from(n));
-  udpAnswered(&mut out);
+  udpAnswered(&uni out);
   out.clear();
   out <-> (*c).out;
 }
@@ -2868,10 +2868,10 @@ fn closeHere(h: Handle, reset: bool) {
   let c = hereCounts();
   var out = List[*OpCore]();
   out <-> (*c).out;
-  let closed = sharedNow().closeSocket(h, reset, &mut out);
+  let closed = sharedNow().closeSocket(h, reset, &uni out);
   if closed {
     roomEndHandle(h);
-    udpAnswered(&mut out);
+    udpAnswered(&uni out);
     out.clear();
   }
   out <-> (*c).out;
@@ -3594,7 +3594,7 @@ actor PumpTask {
   }
 
   // Record the first failure and end the rest
-  fn fail(self: &mut, e: IoError) {
+  fn fail(self: &uni, e: IoError) {
     var first = false;
     match failure {
       case is None {first = true;}
@@ -3632,7 +3632,7 @@ pub fn sleepIn(d: Duration, lim: IoLimits) actors.Awaitable[Result[void, IoError
 
 // A sleep's answer from the worker's timer cell (actors.timerAwaitable): the
 // value the record would have given for the same outcome
-fn answerSleepCell(rp: &mut actors.Reply, outcome: u32) {
+fn answerSleepCell(rp: &uni actors.Reply, outcome: u32) {
   if outcome == 0u32 {
     actors.answerNowIn[Result[void, IoError]](rp, Ok[void, IoError](nil));
   } else {
@@ -3724,7 +3724,7 @@ pub struct CallDone {
   pub buf: IoBuf;
 }
 
-// 'work(arg, &mut buf)' run on a thread of the blocking pool's 'lane' (iocore's
+// 'work(arg, &uni buf)' run on a thread of the blocking pool's 'lane' (iocore's
 // Op.Call; the package's header, THE BLOCKING POOL'S WORK), the buffer moved to
 // it and back. Done(n) answers Ok(CallDone(n, buf)); the work's Failed(code) is
 // the error of that system number; a lane whose queue is full answers
