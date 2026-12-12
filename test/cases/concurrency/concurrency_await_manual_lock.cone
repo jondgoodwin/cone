@@ -1,0 +1,90 @@
+// The lock examples of the reference manual's section on 'await' in an actor's
+// methods (doc/manual/conc-await.html), compiled and run, so the page cannot
+// drift from what the compiler does. The block the page shows is copied from
+// here verbatim, between the "manual:" lines. The rest are
+// concurrency_await_manual's and concurrency_await_manual_places', split so no
+// one program compiles slowly.
+//
+// - What crosses: a lock taken through a borrow, given back at the 'await' and
+//   taken again (Tally.bump).
+//
+// doc/manual/conc-locks.html shows Tally.bump too, and says what Mixed
+// below checks.
+//
+// Driver.go runs each in turn, awaiting each one's reply.
+
+mod concurrency_await_manual_lock;
+
+import stdio use *;
+import actors;
+import sync use Arc, Mutex;
+
+fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
+
+actor Clock {
+  pub async fn now(self) u64 {42u64}
+}
+
+// manual: lock
+struct Count {pub n: u64;}
+
+actor Tally {
+  count: Arc[Mutex, Count];
+  clock: Clock;
+
+  pub async fn bump(self) u64 {
+    let c = &mut *count;                  // takes the lock
+    c.n += 1u64;
+    let t = await clock.now();            // gives it back
+    (&mut *count).n += t;                 // takes it again, for the statement
+    (&*count).n
+  }
+}
+// manual: end
+
+// Not shown, but said on conc-locks.html: a borrow through a lock that is
+// no local's lasts to the end of its statement, or to an 'await' within it.
+// Mixed reads under the lock, then awaits Locker, which takes the same lock:
+// were it still held, Locker would wait for it, and Mixed for Locker, for
+// good. 7 + 42, then 8 once Locker has added its 1.
+actor Locker {
+  count: Arc[Mutex, Count];
+
+  pub async fn now(self) u64 {
+    (&mut *count).n += 1u64;
+    42u64
+  }
+}
+
+actor Mixed {
+  count: Arc[Mutex, Count];
+  locker: Locker;
+
+  pub async fn read(self) u64 {
+    (&mut *count).n = 7u64;
+    let x = (&*count).n + await locker.now();
+    x + (&*count).n
+  }
+}
+
+actor Driver {
+  mixed: Mixed;
+  tally: Tally;
+
+  pub async fn go(self) {
+    say("bump", await tally.bump());
+    say("mixed", await mixed.read());
+  }
+}
+
+fn main() {
+  initAll();
+  {
+    let clock = Clock();
+    let count = Arc[Mutex, Count](0u64);
+    let shared = Arc[Mutex, Count](0u64);
+    let d = Driver(Mixed(shared, Locker(shared)), Tally(count, clock));
+    d.go();
+  }
+  finalAll();
+}
