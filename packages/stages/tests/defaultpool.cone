@@ -4,7 +4,7 @@
 //
 //   A. a stream 100 ahead whose walker holds its first piece: 32 pieces are asked of its source, the cap's worth
 //   B. while A holds them, every other stage made without a pool has only the one piece it is always lent: a
-//      second generator stage 100 ahead, a TransformStage, a TransformPass and a SocketFrom, none of whose
+//      second generator stage 100 ahead, and a transformed stage, neither of whose
 //      consumers gives a buffer back
 //
 // Mutant, run as 'congo test defaultpool --no-cache -D MUT_OWN_POOL': a stage made without a pool takes one of
@@ -18,8 +18,6 @@ import iobuf use IoBuf;
 import sync use Arc, Oneshot, OneshotSender, OneshotReceiver;
 import time use Duration;
 import actors;
-import aio use Socket;
-import iocore use SocketAddr, IoError;
 import streams use *;
 import stages use *;
 import deflate;
@@ -62,76 +60,6 @@ actor Holder {
   }
 }
 
-// A ChunkSink that keeps every chunk
-actor Keeps is ChunkSink {
-  got: Arc[imm, Atomic[u64]];
-  kept: List[IoBuf];
-
-  pub fn init(self: &new, got: Arc[imm, Atomic[u64]]) { *self = Self(got: got, kept: List[IoBuf]()); }
-  pub async fn attach(self, source: ChunkSource) {}
-  pub async fn accept overload `<-`(self, c: IoBuf) {
-    got.add(1u64);
-    kept.push(c);
-  }
-  pub async fn end(self, how: Ending) {}
-}
-
-// A PieceSink that never answers
-actor Silent is PieceSink[IoBuf] {
-  got: Arc[imm, Atomic[u64]];
-  kept: List[IoBuf];
-
-  pub fn init(self: &new, got: Arc[imm, Atomic[u64]]) { *self = Self(got: got, kept: List[IoBuf]()); }
-  pub async fn piece(self, tag: u64, c: IoBuf) PieceAck[IoBuf] {
-    got.add(1u64);
-    kept.push(c);
-    _ = await never();
-    More
-  }
-  pub async fn end(self, tag: u64, how: Ending) {}
-}
-
-// Sends one piece, and does not wait for its answer
-actor Push {
-  pub async fn run(self, to: StreamTo[IoBuf], data: IoBuf) {
-    var d = to;
-    _ = d.sink.piece(d.tag, data);
-  }
-}
-
-fn socketOf(r: Result[Socket, IoError]) Socket {
-  var res = r;
-  var s = Socket.none();
-  match &uni res {
-    case var &uni Ok(ok) {s <-> *ok;}
-    case let &uni Err(e) { panic("socketOf: the operation failed"); }
-  }
-  s
-}
-
-// Accepts one connection and writes 'data' to it
-actor Server {
-  data: List[u8];
-
-  pub fn init(self: &new, data: List[u8]) { *self = Self(data: data); }
-
-  pub async fn serve(self, port: OneshotSender[u16]) {
-    let listener = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
-    let addr = await listener.localAddr();
-    var p = port;
-    match addr {
-      case let Ok(a) { p.send(a.port()); }
-      case is Err { p.send(0u16); return; }
-    }
-    let conn = socketOf(await listener.accept());
-    var buf = IoBuf(data.len());
-    _ = buf.append(data.view());
-    _ = await conn.write(buf);
-    _ = await never();
-    _ = await listener.localAddr();
-  }
-}
-
 fn count() Arc[imm, Atomic[u64]] { Arc[imm, Atomic[u64]](Atomic[u64].of(0u64)) }
 
 fn input(n: usize) IoBuf {
@@ -163,31 +91,11 @@ fn main() i32 {
   settle();
   expectUInt(second.load(), 1u64, "B: a second generator stage has only the piece it is always lent");
 
-  let chunks = count();
-  let stage = TransformStage[deflate.Deflater](Keeps(chunks), deflate.Deflater.make(deflate.Format.Gzip, 1i32));
-  stage.accept(input(524288usize));
+  let third = count();
+  let c = Holder();
+  c.walk(transformed(Uni(counted(third)), deflate.Deflater.make(deflate.Format.Gzip, 1i32)));
   settle();
-  expectUInt(chunks.load(), 1u64, "B: a TransformStage has only the one chunk");
-
-  let passed = count();
-  let pass = TransformPass[deflate.Deflater](StreamTo[IoBuf].at(Silent(passed), 1u64),
-    deflate.Deflater.make(deflate.Format.Gzip, 1i32));
-  let push = Push();
-  push.run(StreamTo[IoBuf].at(pass, 1u64), input(524288usize));
-  settle();
-  expectUInt(passed.load(), 1u64, "B: a TransformPass has only the one piece");
-
-  var tx: OneshotSender[u16];
-  var rx: OneshotReceiver[u16];
-  tx, rx = Oneshot[u16].make();
-  let server = Server(noise(600000usize));
-  server.serve(tx);
-  let port = rx.recv() || 0u16;
-  let read = count();
-  let socket = SocketFrom();
-  socket.run(SocketAddr.localhost(port), StreamTo[IoBuf].at(Silent(read), 1u64));
-  settle();
-  expectUInt(read.load(), 1u64, "B: a SocketFrom has only the one piece");
+  expectUInt(third.load(), 1u64, "B: a transformed stage has only the piece it is always lent");
 
   done()
 }

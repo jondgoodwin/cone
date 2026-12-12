@@ -76,17 +76,13 @@ match r.peek(4usize) {                 // the first four bytes, or None (too few
 		<span class="pre">ByteCursor</span> is <a href="lib-streams-bytes.html">Building and Reading Bytes</a>.</p>
 
 	<h2 id="stages">Layer 3: stages between actors</h2>
-	<p>Between two actors a stream is a run of owned chunks (an <span class="pre">IoBuf</span> each), handed on by a call
-		and given back by another. Two actor traits say what a stage is to its neighbours, and neither names the other's
-		actor: <span class="pre">ChunkSink</span> takes chunks (<span class="pre">accept</span>, which
-		<span class="pre">sink &lt;- chunk</span> spells; <span class="pre">end</span>; <span class="pre">attach</span>) and
-		<span class="pre">ChunkSource</span> gets emptied ones back (<span class="pre">giveBack</span>) and can be told to
-		<span class="pre">stop(why)</span>. The library's own
-		stages are generic actors: <span class="pre">TransformStage[T]</span> for any transform and
-		<span class="pre">HashStage[D]</span> for a digest that passes the chunk on untouched.
-		The ends of a stream in the OS, in their own package, <span class="pre">stageio</span>, over <span class="pre">aio</span>,
-		have moved on to streams as generators (<span class="pre">stages.PieceGen</span>, an async generator its consumer
-		walks): <span class="pre">fileSource</span>, <span class="pre">socketSource</span>, <span class="pre">connectSource</span>
+	<p>Between two actors a stream is an async generator its consumer walks (<span class="pre">stages.PieceGen</span>), its
+		pieces an <span class="pre">IoBuf</span> each; the consumer hands a piece's buffer back with its next request, and
+		the buffer goes home to its pool when it is dropped. A stage is a generator over one: <span class="pre">stages.transformed</span>
+		for any transform and <span class="pre">stages.digested</span> for a digest that passes the pieces on untouched, each
+		running ahead of its consumer in an actor of its own (<span class="pre">stages.ahead</span> does only that). The
+		ends of a stream in the OS, in their own package, <span class="pre">stageio</span>, over <span class="pre">aio</span>:
+		<span class="pre">fileSource</span>, <span class="pre">socketSource</span>, <span class="pre">connectSource</span>
 		and <span class="pre">pipeSource</span> are generators over their reads, <span class="pre">fileSink</span> and
 		<span class="pre">pipeSink</span> walk one into a file or a pipe, and <span class="pre">runChild</span> gives a child
 		process's output and error as two of them (the child is killed when nothing is left reading it, or when the group it was started in is cancelled; one
@@ -97,41 +93,25 @@ match r.peek(4usize) {                 // the first four bytes, or None (too few
 		to a source of another package). A <span class="pre">fileSink</span> that fails leaves the partly
 		written file as it is (called with <span class="pre">removeOnFailure</span>, <span class="pre">fileSink(g, name, done, true)</span>,
 		it closes and removes a file it had opened, and touches nothing if its open failed), and tells its
-		<span class="pre">Oneshot</span> why. Until the stage traits go, <span class="pre">stages.GenSource</span> walks a generator
-		into a <span class="pre">ChunkSink</span> and <span class="pre">stages.sinkStream</span> gives a
-		<span class="pre">ChunkSink</span> whose chunks are a generator. Both are transitional. The second's stream already runs
-		apart from its walker and must not be put behind <span class="pre">ahead</span>. A zip archive arriving as a stream is read by
+		<span class="pre">Oneshot</span> why. A zip archive arriving as a stream is read by
 		<span class="pre">archivestage</span>'s <span class="pre">zipEntries</span>, which takes the archive's bytes (a
 		<span class="pre">PieceGen</span>) and gives a generator of entries, each a <span class="pre">zipfile.Local</span> header and a
 		<span class="pre">PieceGen</span> of its data, in the archive's order (a <span class="pre">stages.splitStream</span> over
 		<span class="pre">zipfile</span>'s <span class="pre">ArchiveStream</span>); the archive's verdict, which only the central
 		directory at the archive's end can give, comes apart from the entries, as a <span class="pre">Future</span>. The other way, <span class="pre">archivestage</span>'s
 		<span class="pre">saveTo</span> walks a generator of a <span class="pre">zipfile</span> <span class="pre">ZipWriter</span>'s bytes into a file through <span class="pre">fileSink</span> and answers a
-		<span class="pre">Oneshot</span> once, removing the file if the save failed or was cancelled. A consumer that fails, or needs no more, ends the work feeding it
-		by calling <span class="pre">stop(why)</span> on its source: the first terminal event a source sees decides (a stop after
-		the source's end, or a second stop, does nothing), the source still sends its one <span class="pre">end</span>
-		carrying <span class="pre">why</span> (an <span class="pre">Ending</span>: <span class="pre">Finished</span> for "I have
-		what I need", <span class="pre">Failed</span> for "I failed, and why"), the buffers already lent still come back
-		through <span class="pre">giveBack</span>, and a stage in the middle forwards the stop upstream and ends its own
-		downstream once. A stop from an archive entry's sink stops the whole archive. A cancel group stays the way to
-		cancel a whole scope from above; the two arriving together is harmless. (The library's sinks do not call
-		<span class="pre">stop</span> yet.)</p>
-	<p><b>Credit is the buffers.</b> A stage sends only while its window of bytes (256 KiB by default) has room; the
-		buffers come from a pool (a <span class="pre">ChunkPool</span> the program shares among a connection's or a
+		<span class="pre">Oneshot</span> once, removing the file if the save failed or was cancelled. A consumer that fails, or needs no more,
+		drops the generator: a dropped stream tells its producer once, and a stage forwards that upstream.</p>
+	<p><b>Memory is the buffers.</b> A stage runs ahead of its consumer by <span class="pre">n</span> pieces (2 by default);
+		the buffers come from a pool (a <span class="pre">ChunkPool</span> the program shares among a connection's or a
 		pipeline's stages, or else the one default pool of the process, an eighth of <span class="pre">iobuf</span>'s bound on
-		bytes held, which <span class="pre">defaultPool()</span> gives and which <span class="pre">GenSource</span>
-			and <span class="pre">archivestage</span> draw from too), are taken only when there is data, and are sized to
-			it; and the consumer gives the same
-		buffer back when it has <i>finished</i> with the chunk, which is the acknowledgement that lets the next go. A slow
+		bytes held, which <span class="pre">defaultPool()</span> gives and which <span class="pre">archivestage</span>
+		draws from too), are taken only when there is data, and are sized to it. A slow
 		consumer therefore holds a fast producer to its window; an idle stream holds almost nothing.
-		<b>The end, and an error, travel forward</b> as the call <span class="pre">end(how)</span> after the last chunk:
-		<span class="pre">Finished</span>, or <span class="pre">Failed</span> with an <span class="pre">AnyError</span>.
-		<b>Whoever sends the end lets go of the sink with it</b>, so a sink may keep the source it was attached with
-		(and need not drop it at its own <span class="pre">end</span>) without a reference cycle keeping the pair alive.
-		A stage that awaits in <span class="pre">accept</span> (a file write) keeps its stream's order with an
-		<span class="pre">ChunkInbox</span>, so one stream's chunks are handled in order and a stalled stream holds up no other.</p>
-	<p>With stage actors a pipeline is built from the sink end back, each stage made with the one after it. As generators
-		it is built from the source on. Here a gzip stream arrives on a socket, is inflated, hashed and written to a file
+		<b>The end, and an error, come as a step of the generator</b>: the walker's <span class="pre">next</span> answers
+		<span class="pre">None</span> after the last piece, or <span class="pre">Some(Err(why))</span> once, and a stage that
+		meets an <span class="pre">Err</span> passes it on.</p>
+	<p>A stream is built from the source on. Here a gzip stream arrives on a socket, is inflated, hashed and written to a file
 		(<span class="pre">packages/stageio/examples/streamsample.cone</span>, compiled and run, in an actor's behaviour):</p>
 <pre>
 let body = transformed(ahead(connectSource(SocketAddr.localhost(port))),    // the socket is read while inflating
@@ -144,52 +124,21 @@ fileSink(checked(hashed, want), name, done);             // done: OneshotSender[
 		windows of it at a time instead of the body and its inflated form whole, and it overlaps the inflate with the hash
 		and the write.</p>
 
-	<h2 id="core">A piece is a call, and its answer is the way back</h2>
-	<p><span class="pre">stages</span> also has the stream core the stages above are moving to, one package at a
-		time (its names are placeholders). A consumer is a <span class="pre">PieceSink[T]</span>: the producer calls
-		<span class="pre">piece(tag, item)</span> for each piece and then <span class="pre">end(tag, how)</span>. The call
-		answers a <span class="pre">PieceAck[T]</span>: <span class="pre">More</span>, <span class="pre">MoreWith(buffer)</span>
-		(refill this one) or <span class="pre">Stop(why)</span>, so there is no second trait on the producer and no
-		<span class="pre">attach</span>. The tag is a number the receiver chose, so one actor takes many streams. A producer
-		holds its stream as a <span class="pre">StreamTo[T]</span>, which ends it <span class="pre">Failed</span> if it is
-		dropped un-ended; a stream on offer is a <span class="pre">StreamFrom[T]</span>, which declines it if it is dropped
-		untaken. A producer runs ahead: it keeps pieces unanswered up to a budget of bytes (256 KiB by default; two
-		pieces for values), at least two pieces, with buffers from a <span class="pre">ChunkPool</span> that it waits on
-		when it is at its cap. The cap wins over the two: past it a stream is lent a buffer only when it holds none, so a
-		stream over a full pool goes one piece at a time. The stages' answers are collected by a second behaviour as they
-		arrive, so an idle stream holds what today's stages hold: <span class="pre">SocketFrom</span> the buffer it reads
-		into, <span class="pre">TransformPass</span> none. A producer waiting on input and output acts on a
-		<span class="pre">Stop</span> only when the wait is over, so a
-		receiver may build its <span class="pre">StreamTo</span> with a cancel group, a child of its own, and cancel it
-		as it stops: <span class="pre">SocketFrom</span> connects and reads in that group. A
-		receiver whose <span class="pre">piece</span> awaits is entered again before it has answered, so it carries only the
-		tag across the await, looks the stream up again, and puts a generation in the tag.
-		<span class="pre">SocketFrom</span>, <span class="pre">TransformPass[T]</span>, <span class="pre">HashPass[D]</span>
-		and <span class="pre">FileTo</span> are stages on it (so <span class="pre">stages</span> now imports
-		<span class="pre">aio</span>), and <span class="pre">ChunkBridge</span> and <span class="pre">PieceBridge</span>
-		join the two kinds while packages move.</p>
-
 	<h2 id="cancel">Cancelling a stream</h2>
 	<p>Work that is cancelled stops, and a stream is no exception. Everything that runs in a
-		<a href="conc-ioloop.html#cancel-groups">cancel group</a> sees its cancel, and a stage works in the group of the
-		message it handles: a chunk and the end arrive in the group the sender works in, a buffer given back in the
-		consumer's. So a pipeline is cancelled from the consumer back by building it so. The consumer has a group, the source
-		runs in a child of it, and the consumer quits by cancelling its own:</p>
+		<a href="conc-ioloop.html#cancel-groups">cancel group</a> sees its cancel. A stream is cancelled from the consumer
+		back: the consumer has a group, the source runs in a child of it, and the consumer quits by cancelling its own, or
+		by dropping the generator:</p>
 <pre>
 let consumers = CancelGroup.make();
 let upstream = consumers.child();
-actors.withGroup(&amp;upstream, fn() [src] { src.start(port); });
 ...
-consumers.cancel();        // the sink quits: from a behaviour, or from outside
+consumers.cancel();        // the walker quits: from a behaviour, or from outside
 </pre>
-	<p>The next stage up sees the cancelled group on the next buffer given back (or chunk arriving) and stops: it ends
-		downstream with <span class="pre">Failed</span> (a hash stage also answers its digest sink with an error), gives the
-		input it holds back, and lets go of its upstream handle, so the actors do not keep each other alive even when the
-		producer never sends an <span class="pre">end</span>. The stage above sees the chunks it gave back, in the same
-		group, and does the same, all the way to the source. Buffers already out downstream still come home to their
-		pool. A stage in no group never sees a cancel. A source that watches its group
-		(<span class="pre">actors.isCancelled()</span>) can stop sooner; one that does not simply finds, after its window,
-		that no buffers come back.</p>
+	<p>A walk in the cancelled group gets one <span class="pre">Err</span> holding <span class="pre">cancelgroups.Cancelled</span>
+		(a cut), and each stage above it stops and lets go of what it holds, all the way to the source, whose pipe or
+		connection is closed (a child process is killed). Buffers already out still come home to their pool. A stage in no
+		group never sees a cancel.</p>
 	<p>A <span class="pre">parallel each</span> inside a stage's codec runs in a child group of its own, so a piece that
 		finds what it wanted can cancel the loop without cancelling the stream
 		(<a href="conc-actors.html#group-travels">A message carries its sender's cancel group</a>).</p>
