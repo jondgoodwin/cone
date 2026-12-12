@@ -17,3 +17,9 @@ Run bench: `pwsh -File loaded-run.ps1 -LrBuild -LrLane N pwsh -NoProfile -File b
 4. h3 slowness/noise (brief step 5): not looked at; same cause unlikely (QUIC), report what is seen in the final timed run.
 5. http packages' tests green on Windows and Linux (actorhttp, httpconn, http1, httpclient, h3driver, chatapi...) via congo test (LIB incl. openssl/ngtcp2, CONE_DEPS) and linuxq. Report to `Ruminations\row-1443-report-2026-12-12.md`: split, first bad commit, profile, fix, table. PR to master.
 Judgement: bisect done on first-parent merges only (each its own compiler build ~5 min); commits inside #1825 not separated further (the PR is one change: client bodies as generators).
+
+## Lane 4168 update
+- takeWire cap (64K then 16K of whole blocks, clientconn.cone): h1 only 289/272 ms => write size is NOT the cause; reverted.
+- Head 294290237: http1 default writeWatermark 256K->64K. -LrBuild runs (low priority) are bimodal 67-127 / 300-540 ms, so only the quiet run decides.
+- build/q1443.ps1: timed ABBA, master tree C:/src/cone-wt-1443m (4adacfc58) vs head, uploadbench 64 MiB all 3 rounds, run from build/release/examples/uploadbench (certs). Log C:/src/zz-lane-checkpoints/4168-quiet.log. Requested as timed run (timed-request.json in lane folder 4168). Builds happen inside the run (machine too loaded to prebuild).
+- Next (successor): read log; if h1 head within 1.2x base: also check download path (bulkbench/h1 response) not regressed, run http1/actorhttp/httpclient/h3driver tests (Windows + linuxq), write Ruminations\row-1443-report-2026-12-12.md, PR. If not: the cause is something else in #1825 (client walker; stalls ~15ms on write completion): consider other fixes, or report options to design chat.
