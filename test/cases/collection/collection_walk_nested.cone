@@ -1,0 +1,112 @@
+// A loan walk of one function must not need another function walked while it runs
+// (Error 1075, "a function the loan walk was asked to walk while walking another"):
+// a method (compact) called from a method checked before it, which rebuilds lists
+// and dictionaries and so releases dictionaries whose finalizer is checked for the first time there.
+// This is the shape of pegasus3d's replay log, which hit the defect once httpconn made a global
+// public; this reduction does not itself fail on master (row 1448), so it guards the shape and the
+// browser build is the check that fails without the fix.
+
+mod collection_walk_nested;
+
+import stdio use *;
+import collections use *;
+
+pub var @threadlocal budget: usize = 0usize;
+
+struct PartId {
+  slot: u32;
+}
+
+struct LogEntry {
+  key: u64;
+  part: u64;
+  bytes: List[u8];
+}
+
+pub struct ReplayLog {
+  entries: List[LogEntry];
+  at: Dict[u64, usize];
+  pending: List[PartId];
+  dead: Dict[u64, bool];
+  kept: Dict[u64, bool];
+
+  pub fn empty() ReplayLog {
+    ReplayLog(List[LogEntry](), Dict[u64, usize](), List[PartId](), Dict[u64, bool](), Dict[u64, bool]())
+  }
+
+  pub fn len(self: &) usize { entries.len() }
+
+  pub fn despawned(self: &mut, gone: &List[PartId]) {
+    var i = 0usize;
+    while i < gone.len() {
+      pending.push(*gone[i]);
+      i = i + 1usize;
+    }
+  }
+
+  pub fn settle(self: &mut) {
+    var i = 0usize;
+    var hold = false;
+    while i < pending.len() {
+      if kept.contains(&u64.from(pending[i].slot)) { hold = true; }
+      i = i + 1usize;
+    }
+    if !hold {
+      i = 0usize;
+      while i < pending.len() {
+        dead.insert(u64.from(pending[i].slot), true);
+        i = i + 1usize;
+      }
+      if dead.len() > entries.len() / 4usize + 64usize { self.compact(); }
+    }
+    pending.clear();
+  }
+
+  pub fn compact(self: &mut) {
+    if dead.len() == 0usize { return; }
+    var rest = List[LogEntry].withCapacity(entries.len());
+    var index = Dict[u64, usize]();
+    var i = 0usize;
+    while i < entries.len() {
+      var e = LogEntry(0u64, 0u64, List[u8]());
+      e <-> entries[i];
+      if e.part == 0u64 || !dead.contains(&e.part) {
+        if e.key != 0u64 { index.insert(e.key, rest.len()); }
+        rest.push(e);
+      }
+      i = i + 1usize;
+    }
+    entries = rest;
+    at = index;
+    dead = Dict[u64, bool]();
+  }
+
+  pub fn add(self: &mut, key: u64, part: u64, one: List[u8]) {
+    if key != 0u64 {
+      var found = entries.len();
+      match at.get(&key) {
+        case let Some(p) { found = *p; }
+        else {}
+      }
+      if found < entries.len() {
+        entries.set(found, LogEntry(key, part, one));
+        return;
+      }
+      at.insert(key, entries.len());
+    }
+    entries.push(LogEntry(key, part, one));
+  }
+}
+
+fn main() {
+  var l = ReplayLog.empty();
+  l.add(1u64, 10u64, List[u8]());
+  l.add(2u64, 20u64, List[u8]());
+  var gone = List[PartId]();
+  gone.push(PartId(10u32));
+  l.despawned(&gone);
+  l.settle();
+  l.compact();
+  printInt(i64.from(l.len()));
+  printStr("\n");
+}

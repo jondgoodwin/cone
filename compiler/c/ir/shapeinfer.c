@@ -1400,9 +1400,22 @@ static void siHeldFound(SiHeldWalk *w, INode *site) {
     w->sitefn = w->fn;
 }
 
+// Make a function's facts ready for a question the analysis asks. During a flow
+// walk (fnBodyFlowing) only its signature is checked: checking the whole function
+// would flow-walk it inside the walk asking, and the walk's state is not nested
+// (flowPathWalk, Error 1075). Its body is checked in its own walk, and a question
+// that needs it meanwhile is answered as 'not yet', as for any body not made
+// (fnbody.h)
+static void siDemandFn(FnDclNode *fn) {
+    if (fnBodyFlowing)
+        fnCallDemandSignatures((INode *)fn);
+    else
+        fnCallDemandCandidates((INode *)fn);
+}
+
 static void siHeldAdd(SiHeldWalk *w, FnDclNode *fn, uint32_t held) {
     if (!siBodyReady(fn) && !structLayoutInFlight())
-        fnCallDemandCandidates((INode *)fn);
+        siDemandFn(fn);
     for (uint32_t i = 0; i < w->n; ++i) {
         if (w->fns[i].fn == fn && w->fns[i].held == held)
             return;
@@ -2699,7 +2712,7 @@ static void siFreeFn(FnDclNode *fn, void *vc) {
 
 static void siDemandFree(FnDclNode *fn, void *vc) {
     (void)vc;
-    fnCallDemandCandidates((INode *)fn);
+    siDemandFn(fn);
     fnBodyDemandReach(fn);
 }
 
@@ -3650,7 +3663,7 @@ static int skMethod(FnDclNode *meth, StructNode *impl, char *why, size_t size, i
         return ShapeKeepsNo;
     }
     if (!siBodyReady(meth) && !structLayoutInFlight())
-        fnCallDemandCandidates((INode *)meth);
+        siDemandFn(meth);
     fnBodyDemandReach(meth);
     if (!siBodyReady(meth)) {
         if (final && why)
@@ -3748,7 +3761,7 @@ static int skDeathAsk(ShapeDeath *death, void *vc) {
     if (death->kind != DeathFinal || !siVisible(fn))
         return 0;
     if (!siBodyReady(fn) && !structLayoutInFlight())
-        fnCallDemandCandidates((INode *)fn);
+        siDemandFn(fn);
     fnBodyDemandReach(fn);
     if (!siBodyReady(fn)) {
         d->answer = d->final ? ShapeKeepsNo : ShapeKeepsPending;

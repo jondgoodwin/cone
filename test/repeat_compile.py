@@ -7,7 +7,7 @@ each run. Row 1433: a flow-state flag read before it was set (FlowState.narrowna
 the function-walk gate depend on stack garbage, and about 6 compiles in 1000 lost the
 1339. Fails (exit 1) listing the runs that differed.
 
-    python test/repeat_compile.py [--conec PATH] [-n N] [--par K]
+    python test/repeat_compile.py [--conec PATH] [-n N] [--par K] [--src FILE --code CODE]
 """
 from __future__ import annotations
 
@@ -24,11 +24,11 @@ SRC = REPO / "test" / "cases" / "ref" / "ref_flow_fields_apart.cone"
 ERR = re.compile(r"Error (\d+):")
 
 
-def one(conec: str, i: int, tmp: str):
-    r = subprocess.run([conec, "--checktree", "-o", str(Path(tmp) / f"o{i % 64}x{i}"), str(SRC)],
+def one(conec: str, i: int, tmp: str, src: Path, code: str):
+    r = subprocess.run([conec, "--checktree", "-o", str(Path(tmp) / f"o{i % 64}x{i}"), str(src)],
                        capture_output=True, text=True, cwd=REPO)
     codes = ERR.findall(r.stdout + r.stderr)
-    return i, len(codes), "1339" in codes
+    return i, len(codes), code == "" or code in codes
 
 
 def main() -> int:
@@ -36,16 +36,18 @@ def main() -> int:
     ap.add_argument("--conec", default=str(REPO / "build" / "x64-release" / "conec.exe"))
     ap.add_argument("-n", type=int, default=1000)
     ap.add_argument("--par", type=int, default=4)
+    ap.add_argument("--src", default=str(SRC), help="the source to compile")
+    ap.add_argument("--code", default="1339", help="an error code every run must show; empty: none required")
     a = ap.parse_args()
     a.conec = str(Path(a.conec).resolve())
     with tempfile.TemporaryDirectory() as tmp:
         with ThreadPoolExecutor(a.par) as ex:
-            res = list(ex.map(lambda i: one(a.conec, i, tmp), range(a.n)))
+            res = list(ex.map(lambda i: one(a.conec, i, tmp, Path(a.src).resolve(), a.code), range(a.n)))
     want = max(c for _, c, _ in res)
     bad = [(i, c, has) for i, c, has in res if c != want or not has]
     print(f"{a.n} compiles, {want} diagnostics expected, {len(bad)} differ")
     for i, c, has in bad[:20]:
-        print(f"  run {i}: {c} diagnostics, 1339 {'present' if has else 'MISSING'}")
+        print(f"  run {i}: {c} diagnostics, code {a.code or '-'} {'present' if has else 'MISSING'}")
     return 1 if bad else 0
 
 
