@@ -8,6 +8,9 @@
 //     congo test [name] [--release] [--bless]
 //                                       build the package, run each program in
 //                                       its tests/ and build each in examples/
+//     congo bench [name] [--tag TAG] [--compare FILE]
+//                                       build and run the bench programs in
+//                                       release, and save their timings
 //     congo clean [file.cone]           delete what a build wrote
 //     congo publish [--registry URL]    point an index registry at this package's
 //                                       current commit
@@ -46,7 +49,7 @@
 // kept in the Congo home), cache.cone (the build cache's keys), build.cone
 // (the compiles, the link and a build),
 // gpu.cone (the GPU build: a marked package's kernels, and its imports
-// checked), test.cone ('congo test'), sha1.cone and util.cone. Windows only, as the
+// checked), test.cone ('congo test'), bench.cone ('congo bench'),sha1.cone and util.cone. Windows only, as the
 // process package and Congo's linking are for now.
 
 mod congo;
@@ -63,6 +66,7 @@ import toml;
 import textdiff;
 import json;
 import cryptohash;
+import format;
 
 // The Cone repository this Congo belongs to: the nearest folder above its
 // executable holding packages/core, as conec finds its packages folder; the
@@ -104,6 +108,7 @@ fn commandUsage(command: &str) String {
   else if command == "run" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [--example [NAME]] [file]"; }
   else if command == "test" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--no-cache] [--bless] [--no-run] [--clean-passed] [name]"; }
   else if command == "publish" { usage <- " [--registry URL]"; }
+  else if command == "bench" { usage <- " [--tag TAG] [--compare FILE] [name]"; }
   else { usage <- " [file]"; }
   usage
 }
@@ -147,6 +152,8 @@ fn topHelp() i32 {
   printStr("    layout    build this package and print its types' sizes, field offsets and\n              padding\n");
   printStr("    run       build this package or a lone file, and run it\n");
   printStr("    test      build this package, run its tests and build its examples\n");
+  printStr("    bench     build and run this package's bench programs in release, and save\n");
+  printStr("              their timings\n");
   printStr("    clean     delete what a build wrote\n");
   printStr("    publish   point an index registry at this package's current commit\n");
   printStr("\noptions:\n  -h, --help  show this help message and exit\n");
@@ -212,6 +219,13 @@ fn commandHelp(command: &str) i32 {
     printStr("                        has passed (or, with --no-run, built); a failure's is\n");
     printStr("                        kept\n");
   }
+  else if command == "bench" {
+    printStr("positional arguments:\n  name            only the programs whose file name contains this\n\noptions:\n");
+    printStr("  -h, --help      show this help message and exit\n");
+    printStr("  --tag TAG       the results file is bench/results/<tag>.txt (default: the\n");
+    printStr("                  date and time)\n");
+    printStr("  --compare FILE  a results file of an earlier run: print old, new and new/old\n");
+  }
   else if command == "publish" {
     printStr("options:\n  -h, --help      show this help message and exit\n");
     printStr("  --registry URL  the index to publish to (default: the first [registry]\n");
@@ -248,9 +262,9 @@ fn main() i32 {
   }
   if at == argv.len() { return usageError(String.from("the following arguments are required: command")); }
   let command = argv[at].view();
-  if !(command == "new" || command == "init" || command == "build" || command == "layout" || command == "run" || command == "test" || command == "clean" || command == "publish") {
+  if !(command == "new" || command == "init" || command == "build" || command == "layout" || command == "run" || command == "test" || command == "bench" || command == "clean" || command == "publish") {
     return usageError(cat("argument command: invalid choice: '", command,
-      "' (choose from new, init, build, layout, run, test, clean, publish)"));
+      "' (choose from new, init, build, layout, run, test, bench, clean, publish)"));
   }
   // new name [path] [--lib]; build [--release] [-D NAME[=INT]]; run
   // [--release] [-D NAME[=INT]] [file]; test [name] [--release]
@@ -268,6 +282,10 @@ fn main() i32 {
   var positionals = List[String]();
   var registryUrl = String();
   var hasRegistry = false;
+  var benchTag = String();
+  var hasTag = false;
+  var benchCompareFile = String();
+  var hasCompare = false;
   var most = 1usize;
   if command == "new" { most = 2usize; }
   else if command == "init" { most = 1usize; }
@@ -293,6 +311,25 @@ fn main() i32 {
     if command == "publish" && eq < arg.len() && isOption(&arg[..<eq], "--registry") {
       registryUrl = String.from(&arg[eq + 1usize..]);
       hasRegistry = true;
+      i = i + 1usize;
+      continue;
+    }
+    // bench --tag TAG and --compare FILE: the value follows, or is attached with '='
+    if command == "bench" && (isOption(arg, "--tag") || isOption(arg, "--compare")) {
+      let isTag = isOption(arg, "--tag");
+      if i + 1usize >= argv.len() || looksLikeOption(argv[i + 1usize].view()) {
+        var which: &str = "--compare";
+        if isTag { which = "--tag"; }
+        return commandError(command, cat("argument ", which, ": expected one argument"));
+      }
+      if isTag { benchTag = argv[i + 1usize].clone(); hasTag = true; }
+      else { benchCompareFile = argv[i + 1usize].clone(); hasCompare = true; }
+      i = i + 2usize;
+      continue;
+    }
+    if command == "bench" && eq < arg.len() && (isOption(&arg[..<eq], "--tag") || isOption(&arg[..<eq], "--compare")) {
+      if isOption(&arg[..<eq], "--tag") { benchTag = String.from(&arg[eq + 1usize..]); hasTag = true; }
+      else { benchCompareFile = String.from(&arg[eq + 1usize..]); hasCompare = true; }
       i = i + 1usize;
       continue;
     }
@@ -395,6 +432,12 @@ fn main() i32 {
     return cmdBuild(release, &defines, noCache, strip, lto, true);
   }
   if command == "publish" { return cmdPublish(registryUrl.view(), hasRegistry); }
+  if command == "bench" {
+    if positionals.len() > 0usize {
+      return cmdBench(positionals[0usize].view(), true, benchTag.view(), hasTag, benchCompareFile.view(), hasCompare);
+    }
+    return cmdBench("", false, benchTag.view(), hasTag, benchCompareFile.view(), hasCompare);
+  }
   if command == "test" {
     if positionals.len() > 0usize { return cmdTest(positionals[0usize].view(), true, release, bless, noRun, cleanPassed, &defines, noCache, strip, lto); }
     return cmdTest("", false, release, bless, noRun, cleanPassed, &defines, noCache, strip, lto);
