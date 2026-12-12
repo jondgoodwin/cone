@@ -12,20 +12,17 @@
 //   fetch ends, after its reply came.
 // - One scope: Logger.log's two notes, one never named after the 'await',
 //   both die at the method's end, the last declared first.
-// - What crosses: a borrow of a global (''static') used after the 'await';
-//   a lock taken through a borrow, given back at the 'await' and taken again.
+// - What crosses: a borrow of a global (''static') used after the 'await'.
 // - 'selfactor': Doubler.twice awaits its own messages, which run while it
 //   waits.
 // - One request, one reply: Cache.get answers once, from before its 'await'
 //   or after it.
 // - A loop holding an 'await', which is legal: each pass waits for its reply.
-// - The rest of the statement: Shelf.stock's 'await's cut a place's index, a
-//   receiver's call and a compound assignment, each finished after its reply.
-// - Several awaits in a place: Board.fill's indexes are worked out first, the
-//   arrays reached after the last reply.
 //
-// doc/manual/conc-locks.html shows Tally.bump too, and says what Mixed
-// below checks.
+// The examples that need most of the page's actors are split into
+// concurrency_await_manual_places (Shelf, Board) and
+// concurrency_await_manual_lock (Tally, Mixed): one program holding every actor
+// took 10-17 s to compile in release, and timed out under load.
 //
 // Driver.go runs each in turn, awaiting each one's reply, and sends
 // Page.load last, which returns nothing and so is not awaited.
@@ -34,8 +31,6 @@ mod concurrency_await_manual;
 
 import stdio use *;
 import actors;
-import sync use Arc, Mutex;
-import collections use List;
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
@@ -117,23 +112,6 @@ actor Gauge {
 }
 // manual: end
 
-// manual: lock
-struct Count {pub n: u64;}
-
-actor Tally {
-  count: Arc[Mutex, Count];
-  clock: Clock;
-
-  pub async fn bump(self) u64 {
-    let c = &mut *count;                  // takes the lock
-    c.n += 1u64;
-    let t = await clock.now();            // gives it back
-    (&mut *count).n += t;                 // takes it again, for the statement
-    (&*count).n
-  }
-}
-// manual: end
-
 // manual: selfactor
 actor Doubler {
   pub async fn double(self, n: u64) u64 {n * 2u64}
@@ -176,96 +154,21 @@ actor Sizes {
 }
 // manual: end
 
-// manual: rest of the statement
-actor Counter {
-  pub async fn next(self) u64 {2u64}
-}
-
-actor Shelf {
-  counter: Counter;
-  slots: Array[u64, 4];
-  total: u64;
-
-  fn put(self, n: u64) {total = total + n;}
-
-  pub async fn stock(self) u64 {
-    slots[await counter.next()] = 7u64;   // slots is reached after the 'await'
-    self.put(await counter.next());       // and so is self, put's receiver
-    total += await counter.next();        // total is read and written after it
-    slots[2] + total
-  }
-}
-// manual: end
-
-// manual: several awaits in a place
-actor Lane {
-  pub async fn pick(self, n: u64) u64 {n}
-}
-
-actor Board {
-  lane: Lane;
-  cells: Array[Array[u64, 3], 2];
-  marks: List[u64];
-
-  pub async fn fill(self) u64 {
-    cells[await lane.pick(1u64)][await lane.pick(2u64)] = 5u64;                 // cells[1][2]
-    cells[await lane.pick(0u64)][0u64] <-> cells[await lane.pick(1u64)][2u64];  // both sides
-    (cells[0][1], cells[await lane.pick(1u64)][await lane.pick(1u64)]) = (7u64, 8u64);
-    marks <- (cells[1][2], await lane.pick(9u64), 3u64);
-    let row = &cells[await lane.pick(1u64)][await lane.pick(0u64)..<await lane.pick(2u64)];
-    row.len() * 100u64 + cells[0][0] * 10u64 + *marks[1]
-  }
-}
-// manual: end
-
-// Not shown, but said on conc-locks.html: a borrow through a lock that is
-// no local's lasts to the end of its statement, or to an 'await' within it.
-// Mixed reads under the lock, then awaits Locker, which takes the same lock:
-// were it still held, Locker would wait for it, and Mixed for Locker, for
-// good. 7 + 42, then 8 once Locker has added its 1.
-actor Locker {
-  count: Arc[Mutex, Count];
-
-  pub async fn now(self) u64 {
-    (&mut *count).n += 1u64;
-    42u64
-  }
-}
-
-actor Mixed {
-  count: Arc[Mutex, Count];
-  locker: Locker;
-
-  pub async fn read(self) u64 {
-    (&mut *count).n = 7u64;
-    let x = (&*count).n + await locker.now();
-    x + (&*count).n
-  }
-}
-
 actor Driver {
-  mixed: Mixed;
   page: Page;
   logger: Logger;
   gauge: Gauge;
-  tally: Tally;
   doubler: Doubler;
   cache: Cache;
   sizes: Sizes;
-  shelf: Shelf;
-  board: Board;
 
   pub async fn go(self) {
     say("log", await logger.log());
     say("check", await gauge.check());
-    say("bump", await tally.bump());
     say("twice", await doubler.twice(5u64));
     say("get hot", await cache.get(3u64));
     say("get cold", await cache.get(4u64));
     say("total", await sizes.total(3u64));
-    say("stock", await shelf.stock());
-    say("board", await board.fill());
-    say("mixed", await mixed.read());
     page.load(7u64);
   }
 }
@@ -277,11 +180,7 @@ fn main() {
     let clock = Clock();
     let fetcher = Fetcher(net);
     let page = Page(fetcher, 0u64);
-    let count = Arc[Mutex, Count](0u64);
-    let shared = Arc[Mutex, Count](0u64);
-    let d = Driver(Mixed(shared, Locker(shared)), page, Logger(clock), Gauge(clock), Tally(count, clock),
-      Doubler(), Cache(net, 3u64), Sizes(net), Shelf(Counter(), [0u64, 0u64, 0u64, 0u64], 0u64),
-      Board(Lane(), [[0u64, 0u64, 0u64], [0u64, 0u64, 0u64]], List[u64]()));
+    let d = Driver(page, Logger(clock), Gauge(clock), Doubler(), Cache(net, 3u64), Sizes(net));
     d.go();
   }
   finalAll();
