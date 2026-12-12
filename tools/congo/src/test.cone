@@ -849,7 +849,7 @@ fn packageManifests(folder: &Path) List[Path] {
 
 // Test the current package; or, in a folder of packages that is not a
 // package itself (a registry folder such as packages/), each package in it
-fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: bool, cleanPassed: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool) i32 {
+fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: bool, cleanPassed: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool, jobsGiven: i64, hasJobs: bool) i32 {
   var mode: &str = "debug";
   if release { mode = "release"; }
   let repo = findRepo();
@@ -863,6 +863,57 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
   if !fs.isFile(&own) { manifests = packageManifests(&here); }
   if manifests.len() == 0usize { manifests.push(currentManifest()); }
   var total = emptyTally(noRun);
+  var jobs = defaultJobs();
+  if hasJobs { jobs = jobsGiven; }
+  if jobs < 1i64 { fail(String.from("--jobs must be 1 or more")); }
+  // A child Congo of 'congo test --jobs': it tests its own package, leaves its
+  // quiet tests to the parent, and hands its Tally back in a file
+  let jobFile = env.get("CONGO_JOB_TALLY");
+  if jobFile is Some {
+    var pkg = emptyPackage();
+    match readManifest(&manifests[0usize]) {
+      case var Ok(ok) { pkg <-> ok; }
+      case let Err(e) { fail(e.clone()); }
+    }
+    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 1i32);
+    let file = Path.from(jobFile.unwrap().view());
+    writeAll(&file, tallyText(&tally).view());
+    return 0i32;
+  }
+  if jobs > 1i64 && manifests.len() > 1usize {
+    let wide = u64.from(manifests.len());
+    var running = String();
+    running <- wide, " packages, ", u64.from(jobs), " at a time";
+    say("Running", running.view());
+    runPackagesInParallel(&manifests, usize.from(jobs), release, filter, hasFilter, bless, noRun, cleanPassed, defines, noCache, strip, lto, &mut total);
+    // Each quiet test waits for every package, then runs alone
+    var later = List[usize]();
+    var q = 0usize;
+    while q < manifests.len() {
+      var pkg = emptyPackage();
+      match readManifest(&manifests[q]) {
+        case var Ok(ok) { pkg <-> ok; }
+        case let Err(e) { fail(e.clone()); }
+      }
+      if pkg.quiet.len() > 0usize && claimsHost(&pkg) { later.push(q); }
+      q = q + 1usize;
+    }
+    if later.len() > 0usize {
+      say("Quiet", "tests that run alone, one at a time, after all the others");
+      var j = 0usize;
+      while j < later.len() {
+        var pkg = emptyPackage();
+        match readManifest(&manifests[later[j]]) {
+          case var Ok(ok) { pkg <-> ok; }
+          case let Err(e) { fail(e.clone()); }
+        }
+        let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 2i32);
+        total.add(&tally);
+        j = j + 1usize;
+      }
+    }
+    return finishTest(&total, manifests.len(), hasFilter, filter);
+  }
   // Over several packages, each package's quiet tests wait (phase 1) and run
   // after all of them, one at a time with nothing else running (phase 2)
   let several = manifests.len() > 1usize;
@@ -895,13 +946,19 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
       j = j + 1usize;
     }
   }
+  finishTest(&total, manifests.len(), hasFilter, filter)
+}
+
+// The end of 'congo test': the filter that matched nothing, the summary over
+// several packages, and the list of what failed
+fn finishTest(total: &Tally, packages: usize, hasFilter: bool, filter: &str) i32 {
   if hasFilter && total.passed + total.testsBuilt + total.failed + total.skipped + u64.from(total.unrun.len()) + total.built + total.unbuilt + u64.from(total.absent.len()) + total.broken == 0u64 {
     fail(cat("no test or example has '", filter, "' in its name"));
   }
-  if manifests.len() > 1usize {
+  if packages > 1usize {
     let summary = total.summary();
     var result = String();
-    result <- u64.from(manifests.len());
+    result <- u64.from(packages);
     result <- " packages: ", summary.view();
     say("Result", result.view());
   }

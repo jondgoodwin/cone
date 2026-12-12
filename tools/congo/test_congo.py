@@ -781,7 +781,6 @@ class Scenarios(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("--lto optimises a release build", refused.stderr)
 
-    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no --sanitize")
     @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
     def test_sanitize_address_instruments_conestd(self):
         """A heap use-after-free inside a conestd C function (cone_consoleWriteParts
@@ -2687,8 +2686,7 @@ class Testing(unittest.TestCase):
               0i32
             }
             """)
-        # (the Cone Congo has no --jobs yet: it tests one package at a time)
-        for jobs in ((None,) if CONGO_EXE else ("1", "2", "4")):
+        for jobs in ("1", "2", "4"):
             out = self.congo("test", *(("--jobs", jobs) if jobs else ()), cwd=folder).stdout
             timing = out.index("test timing ... ok")
             quiet_line = out.index("Quiet")
