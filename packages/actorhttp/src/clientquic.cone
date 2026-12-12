@@ -124,6 +124,7 @@ actor ClientQuicActor is BodyHolder {
 
   async fn turned(self) {
     poked = false;
+    pTurned.add(1u64);
     self.turn();
   }
 
@@ -185,6 +186,7 @@ actor ClientQuicActor is BodyHolder {
 
   pub async fn timerLoop(self) {
     while await tm.next() {
+      pTimerWake.add(1u64);
       if ex.ended {break;}
       let now = Instant.now();
       match cc.asMut() {
@@ -228,6 +230,7 @@ actor ClientQuicActor is BodyHolder {
 
   // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
   pub async fn walkBody(self, stream: u32, fetch: u64) {
+    pWalk.add(1u64);
     var got = ex.takeWalk(stream, fetch);
     match got {
       case var Some(g) {
@@ -300,6 +303,8 @@ actor ClientQuicActor is BodyHolder {
           failures = 0u32;
           batch = ok;
           let cnt = batch.count();
+          pRecv.add(1u64);
+          pDgIn.add(u64.from(cnt));
           var k = 0u32;
           while k < cnt {
             let from = batch.from(k);
@@ -339,9 +344,10 @@ actor ClientQuicActor is BodyHolder {
 
   // The datagrams in outq go to the socket, one awaited send each; a failed send is the network's loss and QUIC resends
   pub async fn sendOut(self) {
+    pSendOut.add(1u64);
     while true {
       match outq.popFront() {
-        case let Some(p) {let r = await tx.sendTo(peer, p);}
+        case let Some(p) {pDgOut.add(1u64); let r = await tx.sendTo(peer, p);}
         else {break;}
       }
     }
@@ -354,11 +360,14 @@ actor ClientQuicActor is BodyHolder {
   // The turn the value owed after the last one ran out
   pub async fn owedTurn(self) {
     owing = false;
+    pOwed.add(1u64);
     self.turn();
   }
 
   fn turn(self, byTimer: bool = false) {
     if ex.ended {return;}
+    pTurn.add(1u64);
+    if byTimer {pTurnTimer.add(1u64);}
     let now = Instant.now();
     var calling = false;
     var done = false;
@@ -405,6 +414,7 @@ actor ClientQuicActor is BodyHolder {
 
   // The certificate check by the OS, on the blocking pool, and its answer as values
   pub async fn runCall(self) {
+    pCall.add(1u64);
     var op: Option[Op] = None;
     match cc.asMut() {
       case let Some(c) {if c.wantsCall() {op = Some[Op](c.takeCall());}}

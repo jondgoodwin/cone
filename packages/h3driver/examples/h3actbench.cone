@@ -24,7 +24,7 @@ import actorhttp use HttpClient, Server, ServerConfig, HttpQueuedRequest, HttpRe
 import h3driver;
 
 fn certs(name: &str) Path {
-  var p = String.from("C:/src/cone-wt-3983/packages/tls/tests/certs/");
+  var p = String.from("C:/src/cone-wt-4091/packages/tls/tests/certs/");
   p.append(name);
   Path.fromString(p)
 }
@@ -253,7 +253,56 @@ struct Marks {
   handedOver: u64;
 }
 
+// PROBE: runs of each behaviour, tallied by the tracing sink (per worker, one writer each): key = actor type and tag
+let tallyBase: Atomic[usize];
+
+fn @initpure init() {
+  tallyBase = Atomic[usize].of(0usize);
+}
+
+fn tallySink(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
+  if kind != 3u32 {return;}
+  if worker >= 64u32 {return;}
+  let base = tallyBase.load() as *u64;
+  let t = base + usize.from(worker) * 2048usize;
+  var i = usize.from(((arg ^ (arg >> 17u64)) * 0x9E3779B97F4A7C15u64) >> 54u64);
+  while true {
+    let k = *(t + i * 2usize);
+    if k == arg {*(t + i * 2usize + 1usize) = *(t + i * 2usize + 1usize) + 1u64; return;}
+    if k == 0u64 {*(t + i * 2usize) = arg; *(t + i * 2usize + 1usize) = 1u64; return;}
+    i = (i + 1usize) & 1023usize;
+  }
+}
+
+fn tallyDump(tag: &str) {
+  let base = tallyBase.load() as *u64;
+  if base as usize == 0usize {return;}
+  var w = 0usize;
+  while w < 64usize {
+    let t = base + w * 2048usize;
+    var i = 0usize;
+    while i < 1024usize {
+      let k = *(t + i * 2usize);
+      if k != 0u64 {
+        printStr("tally "); printStr(tag); printStr(" w"); printUInt(u64.from(w)); printStr(" type "); printUInt(k >> 32u64);
+        printStr(" tag "); printUInt(k & 0xFFFFFFFFu64); printStr(" n "); printUInt(*(t + i * 2usize + 1usize)); printStr("\n");
+      }
+      i = i + 1usize;
+    }
+    w = w + 1usize;
+  }
+}
+
+fn probes(tag: &str) {
+  tallyDump(tag);
+  printStr("probes "); printStr(tag);
+  var i = 0u32;
+  while i < 12u32 {printStr(" "); printUInt(actorhttp.probeCount(i)); i = i + 1u32;}
+  printStr("\n");
+}
+
 fn marks() Marks {
+  probes("mark");
   let a = actors.stats();
   let o = aio.opStats();
   Marks(a.messages, a.parks, a.activations, o.started, o.handedOver)
@@ -272,6 +321,11 @@ fn moved(from: &Marks, n: u64) {
 
 fn main() i32 {
   initAll();
+  if envNum("ACT_TALLY", 0u64) == 1u64 {
+    tallyBase.store(libc.calloc(64usize * 2048usize, 8usize) as usize);
+    actors.traceSetSink(&tallySink);
+    actors.traceSetMask(1u32);
+  }
   let h3 = envNum("ACT_PROTO", 3u64) == 3u64;
   let want = if h3 {Version.Http3} else {Version.Http2};
   let n = u32.from(envNum("ACT_N", 100u64));
