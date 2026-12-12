@@ -1714,6 +1714,7 @@ static int siDeathAsk(ShapeDeath *death, void *vc) {
         return siHeldDeath(death, c->heldwalk, c->hitnode);
     // An arena's death before the types it may hold are all known: asked again later
     if (death->kind == DeathUnsettled) {
+        fprintf(stderr, "TRACE death unsettled\n");
         c->pending = 1;
         return 0;
     }
@@ -2029,8 +2030,10 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     fnSigDemand(fn);
     if (!siVisible(fn))
         return SiYes;
-    if (!siBodyReady(fn))
+    if (!siBodyReady(fn)) {
+        fprintf(stderr, "TRACE siAsk body not ready: %s\n", fn->namesym ? &fn->namesym->namestr : "?");
         return SiPending;
+    }
     FnSigNode *sig = (FnSigNode *)fn->vtype;
     int base = mode == SiModeTypeG ? SiModeType : (mode == SiModeOutG || mode == SiModeOutN) ? SiModeOut : mode;
     int ofparm = base < SiModeType;
@@ -2132,15 +2135,19 @@ uint32_t shapeUnsettled = 0;
 
 int shapeParamReshapes(FnDclNode *fn, uint32_t k) {
     int answer = siAsk(fn, k, SiModeField, NULL);
-    if (answer == SiPending)
+    if (answer == SiPending) {
         ++shapeUnsettled;
+        fprintf(stderr, "TRACE pending fn %s ready %d typed %d\n", fn->namesym ? &fn->namesym->namestr : "?", siBodyReady(fn), (int)((fn->dclinfo.facts & DclBodyTyped) != 0));
+    }
     return answer != SiNo;
 }
 
 int shapeTypeReshapes(FnDclNode *fn, INode *cont, int viaParams) {
     int answer = siAsk(fn, 0, viaParams ? SiModeType : SiModeOut, cont);
-    if (answer == SiPending)
+    if (answer == SiPending) {
         ++shapeUnsettled;
+        fprintf(stderr, "TRACE pending fn %s ready %d typed %d\n", fn->namesym ? &fn->namesym->namestr : "?", siBodyReady(fn), (int)((fn->dclinfo.facts & DclBodyTyped) != 0));
+    }
     return answer != SiNo;
 }
 
@@ -2279,8 +2286,10 @@ int shapeExternHandsCallable(FnCallNode *call, FnDclNode *callee) {
 // value) taken to write any
 int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont) {
     int answer = siAsk(fn, 0, SiModeOutG, cont);
-    if (answer == SiPending)
+    if (answer == SiPending) {
         ++shapeUnsettled;
+        fprintf(stderr, "TRACE pending fn %s ready %d typed %d\n", fn->namesym ? &fn->namesym->namestr : "?", siBodyReady(fn), (int)((fn->dclinfo.facts & DclBodyTyped) != 0));
+    }
     return answer != SiNo;
 }
 
@@ -2289,8 +2298,10 @@ int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont) {
 // callable). A store through its own parameter, or the death of what that held, is not counted
 int shapeTypeWritesGlobalByName(FnDclNode *fn, INode *cont) {
     int answer = siAsk(fn, 0, SiModeOutN, cont);
-    if (answer == SiPending)
+    if (answer == SiPending) {
         ++shapeUnsettled;
+        fprintf(stderr, "TRACE pending fn %s ready %d typed %d\n", fn->namesym ? &fn->namesym->namestr : "?", siBodyReady(fn), (int)((fn->dclinfo.facts & DclBodyTyped) != 0));
+    }
     return answer != SiNo;
 }
 
