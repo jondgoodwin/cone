@@ -616,6 +616,8 @@ fn @initpure init() {
   hookBusy = Atomic[u64].of(0u64);
   nameCacheAt = Atomic[usize].of(0usize);
   roomLock = Mutex.make();
+  wakeLock = Mutex.make();
+  wakeHead = Atomic[usize].of(0usize);
   roomHead = Atomic[usize].of(0usize);
   roomTail = Atomic[usize].of(0usize);
   roomWoke = Atomic[u32].of(0u32);
@@ -1278,6 +1280,79 @@ fn roomEndHandle(h: Handle) usize {
   roomAnswer(roomUnlink(h, 0usize, 0u64), false)
 }
 
+// WAKES DEFERRED (row 1426). A group's Wakeup (RoomWatch, PoolWake) is called by the group's cancel or timer,
+// under the group's lock, and the shape check holds a Wakeup to ShapeKeeping: its signal may not end a record,
+// because answering one lets go of its reply's group, which frees what a registry's group owns. So a signal
+// only posts what it was told (a node on wakeHead, under wakeLock) and kicks a worker; the answer is made by
+// a worker's hooks (afterTurn, beforePark), in no group's call, by wakeDrain.
+const wakeRoom = 0u32;
+const wakePool = 1u32;
+
+struct WakeJob {
+  next: usize;
+  kind: u32;
+  grace: bool;
+  at: usize;
+  id: OpId;
+  due: i64;
+}
+
+let wakeLock: Mutex;
+let wakeHead: Atomic[usize];      // the posted wakes, newest first, under wakeLock
+
+// Any thread, any lock held: post a wake and kick a worker
+fn wakePost(kind: u32, at: usize, id: OpId, grace: bool, due: i64) {
+  let n = libc.malloc(mem.sizeof[WakeJob]()) as *WakeJob;
+  if n as usize == 0usize {
+    die("aio: out of memory for a wake");
+  }
+  mem.writeRaw[WakeJob](n, WakeJob(0usize, kind, grace, at, id, due));
+  wakeLock.lock();
+  (*n).next = wakeHead.load();
+  wakeHead.store(n as usize);
+  wakeLock.unlock();
+  actors.workerKick();
+}
+
+// A worker's hook: the posted wakes are answered, oldest first. True when there were any
+fn wakeDrain() bool {
+  if wakeHead.load() == 0usize {
+    return false;
+  }
+  wakeLock.lock();
+  var n = wakeHead.load() as *WakeJob;
+  wakeHead.store(0usize);
+  wakeLock.unlock();
+  var rev = 0usize;
+  while n as usize != 0usize {
+    let nx = (*n).next as *WakeJob;
+    (*n).next = rev;
+    rev = n as usize;
+    n = nx;
+  }
+  n = rev as *WakeJob;
+  while n as usize != 0usize {
+    let nx = (*n).next as *WakeJob;
+    let job = *n;
+    libc.free(n as *u8);
+    if job.kind == wakeRoom {
+      roomAnswer(roomUnlink(Handle.none(), job.at, job.id.number()), true);
+    } else {
+      let p = job.at as *OpCore;
+      if job.grace {
+        if !takeBackDirect(p, job.id, diag.outcomeTimedOut) {
+          _ = answerEarlyDirect(p, job.id);
+        }
+      } else {
+        let why = if job.due != 0x7FFFFFFFFFFFFFFFi64 && Instant.now().nanos() >= job.due {diag.outcomeTimedOut} else {diag.outcomeCancelled};
+        _ = takeBackDirect(p, job.id, why);
+      }
+    }
+    n = nx;
+  }
+  true
+}
+
 // A parked record's group: when it is cancelled or ends by its deadline the record, if still parked, is ended.
 // The watch outlives the record, as UdpWake's does (below): isGone asks holdsOp, and signal acts only on a
 // record found in the parked list
@@ -1286,7 +1361,7 @@ struct RoomWatch is Sendable {
   id: OpId;
 
   pub fn signal(self: &) bool {
-    roomAnswer(roomUnlink(Handle.none(), at, id.number()), true);
+    wakePost(wakeRoom, at, id, false, 0i64);
     true
   }
 
@@ -1429,14 +1504,16 @@ fn roomHook() bool {
 // actors' worker hooks (firstUse): after a turn, and before a worker parks, which flushes its cache of buffers
 // while a read is parked, so the stock sees them
 fn afterTurn() {
+  _ = wakeDrain();
   _ = roomHook();
 }
 
 fn beforePark() bool {
+  let woke = wakeDrain();
   if roomHead.load() != 0usize {
     bufpool.flushThread();
   }
-  roomHook()
+  roomHook() || woke
 }
 
 // The group a waiting record is ended through: its own, with its own deadline given a group when that is
@@ -1575,15 +1652,7 @@ struct PoolWake is Sendable {
   due: i64;
 
   pub fn signal(self: &) bool {
-    let p = at as *OpCore;
-    if grace {
-      if !takeBackDirect(p, id, diag.outcomeTimedOut) {
-        _ = answerEarlyDirect(p, id);
-      }
-    } else {
-      let why = if due != 0x7FFFFFFFFFFFFFFFi64 && Instant.now().nanos() >= due {diag.outcomeTimedOut} else {diag.outcomeCancelled};
-      _ = takeBackDirect(p, id, why);
-    }
+    wakePost(wakePool, at, id, grace, due);
     true
   }
 
