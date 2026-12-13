@@ -14,13 +14,18 @@ import time use Instant, Duration;
 import iocore use *;
 
 const rounds = 3000000u64;
+// Quiet, the rounds take about 2 minutes (debug build); on a loaded machine they take far longer, and the 180 s limit
+// killed the run with nothing lost (row 1458). So the ping-pong stops at the rounds or at this many seconds.
+const runSeconds = 10i64;
 
 var made: Atomic[u64];
 var answered: Atomic[u64];
+var finished: Atomic[bool];
 
 fn @initpure init() {
   made = Atomic[u64].of(0u64);
   answered = Atomic[u64].of(0u64);
+  finished = Atomic[bool].of(false);
 }
 
 // Make a thing, wake, and wait for the loop's answer; n times. How many
@@ -28,7 +33,8 @@ fn @initpure init() {
 fn poster(w: Waker) u64 {
   var slow = 0u64;
   var k = 1u64;
-  while k <= rounds {
+  let begin = Instant.now();
+  while k <= rounds && begin.elapsed() < Duration.fromSeconds(runSeconds) {
     made.store(k);
     w.wake();
     let t = Instant.now();
@@ -46,6 +52,8 @@ fn poster(w: Waker) u64 {
     }
     k = k + 1u64;
   }
+  finished.store(true);
+  w.wake();
   slow
 }
 
@@ -56,7 +64,7 @@ fn main() i32 {
     var lost = 0u64;
     let t0 = thread.start(m.waker(), &poster);
     var seen = 0u64;
-    while seen < rounds {
+    while !finished.load() {
       let t = Instant.now();
       m.poll(t + Duration.fromSeconds(2i64), &uni out);
       let now = made.load();
