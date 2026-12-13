@@ -1,11 +1,11 @@
-// A borrow of a value in a slots 'SlotTable' (borrow, borrowMut, borrowAt,
+// A borrow of a value in a slots 'GenPool' (borrow, borrowMut, borrowAt,
 // borrowMutAt) is a borrow of the table, so the table may not be added to,
 // removed from or taken from while the borrow is still to be used: an add may
 // need a new chunk, and a remove or a take finalizes or moves out the value the
 // borrow points at. Through a '&mut' parameter (a path other references share)
 // that is the shape rule, refused at the call (ErrorShapeReshape). A local
 // table lent read-only is frozen (ErrorFrozen); lent mutably, it is an alias
-// loan and the shape rule refuses the add. The compiler finds SlotTable
+// loan and the shape rule refuses the add. The compiler finds GenPool
 // shape-changing from its methods; it declares nothing.
 //
 // The lines without annotations compile. 'twoMut' holds two mutable borrows of
@@ -18,12 +18,12 @@
 
 mod collection_flow_reshape_slots;
 
-import slots use *;
+import pools use *;
 import collections use List;
 
 struct Pt { pub x: i64; pub y: i64; }
 
-fn addWhileBorrowed(t: &mut SlotTable[Pt], s: Slot) i64 {
+fn addWhileBorrowed(t: &mut GenPool[Pt], s: Handle) i64 {
   match t.borrow(s) {
     case let Some(e) {
       t.add(Pt(9i64, 9i64));      //~ ErrorShapeReshape "'add' reshapes the 'GenPool' it is called on"
@@ -33,7 +33,7 @@ fn addWhileBorrowed(t: &mut SlotTable[Pt], s: Slot) i64 {
   }
 }
 
-fn removeWhileMut(t: &mut SlotTable[Pt], s: Slot) i64 {
+fn removeWhileMut(t: &mut GenPool[Pt], s: Handle) i64 {
   match t.borrowMut(s) {
     case let Some(e) {
       t.remove(s);                //~ ErrorShapeReshape "'remove' reshapes the 'GenPool' it is called on"
@@ -44,7 +44,7 @@ fn removeWhileMut(t: &mut SlotTable[Pt], s: Slot) i64 {
   }
 }
 
-fn takeWhileMut(t: &mut SlotTable[Pt], s: Slot) i64 {
+fn takeWhileMut(t: &mut GenPool[Pt], s: Handle) i64 {
   match t.borrowMut(s) {
     case let Some(e) {
       t.take(s);                  //~ ErrorShapeReshape "'take' reshapes the 'GenPool' it is called on"
@@ -54,7 +54,7 @@ fn takeWhileMut(t: &mut SlotTable[Pt], s: Slot) i64 {
   }
 }
 
-fn removeAtWhileAt(t: &mut SlotTable[Pt], i: u32) i64 {
+fn removeAtWhileAt(t: &mut GenPool[Pt], i: u32) i64 {
   match t.borrowAt(i) {
     case let Some(e) {
       t.removeAt(i);              //~ ErrorShapeReshape "'removeAt' reshapes the 'GenPool' it is called on"
@@ -64,7 +64,7 @@ fn removeAtWhileAt(t: &mut SlotTable[Pt], i: u32) i64 {
   }
 }
 
-fn addWhileMutAt(t: &mut SlotTable[Pt], i: u32) i64 {
+fn addWhileMutAt(t: &mut GenPool[Pt], i: u32) i64 {
   match t.borrowMutAt(i) {
     case let Some(e) {
       t.add(Pt(1i64, 1i64));      //~ ErrorShapeReshape "'add' reshapes the 'GenPool' it is called on"
@@ -75,7 +75,7 @@ fn addWhileMutAt(t: &mut SlotTable[Pt], i: u32) i64 {
 }
 
 fn localTake() i64 {
-  var t = SlotTable[Pt](4usize);
+  var t = GenPool[Pt](4usize);
   let a = t.add(Pt(1i64, 2i64));
   match t.borrow(a) {
     case let Some(e) {
@@ -87,7 +87,7 @@ fn localTake() i64 {
 }
 
 fn localAddWhileMut() i64 {
-  var t = SlotTable[Pt](4usize);
+  var t = GenPool[Pt](4usize);
   let a = t.add(Pt(1i64, 2i64));
   match t.borrowMut(a) {
     case let Some(e) {
@@ -98,7 +98,7 @@ fn localAddWhileMut() i64 {
   }
 }
 
-fn twoMut(t: &mut SlotTable[Pt], s: Slot, u: Slot) i64 {
+fn twoMut(t: &mut GenPool[Pt], s: Handle, u: Handle) i64 {
   match t.borrowMut(s) {
     case let Some(e) {
       match t.borrowMut(u) {
@@ -111,7 +111,7 @@ fn twoMut(t: &mut SlotTable[Pt], s: Slot, u: Slot) i64 {
   }
 }
 
-fn readWhileMut(t: &mut SlotTable[Pt], s: Slot) i64 {
+fn readWhileMut(t: &mut GenPool[Pt], s: Handle) i64 {
   match t.borrowMut(s) {
     case let Some(e) {
       e.y = i64.from(t.len());
@@ -124,7 +124,7 @@ fn readWhileMut(t: &mut SlotTable[Pt], s: Slot) i64 {
   }
 }
 
-fn afterLastUse(t: &mut SlotTable[Pt], s: Slot) i64 {
+fn afterLastUse(t: &mut GenPool[Pt], s: Handle) i64 {
   let x = match t.borrow(s) {
     case let Some(e) {e.x}
     else {0i64}
@@ -142,7 +142,7 @@ fn afterLastUse(t: &mut SlotTable[Pt], s: Slot) i64 {
 // (mem-shape.html, "When a call could reshape a collection").
 struct Bin { pub items: List[i64]; }
 
-fn pushWhileAliased(t: &mut SlotTable[Bin], s: Slot) i64 {
+fn pushWhileAliased(t: &mut GenPool[Bin], s: Handle) i64 {
   match t.borrowMut(s) {
     case let Some(e) {
       match t.borrowMut(s) {
@@ -157,7 +157,7 @@ fn pushWhileAliased(t: &mut SlotTable[Bin], s: Slot) i64 {
   }
 }
 
-fn pushWhileItemBorrowed(t: &mut SlotTable[Bin], s: Slot) i64 {
+fn pushWhileItemBorrowed(t: &mut GenPool[Bin], s: Handle) i64 {
   match t.borrowMut(s) {
     case let Some(e) {
       let first = &e.items[0usize];
