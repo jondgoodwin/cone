@@ -31,15 +31,17 @@ typedef struct InterpLit {
     InterpPart parts[1];
 } InterpLit;
 
-// A run of comments the lexer passed: line (//) or block comments, each on the
-// line after the one before it, in the file's text from 'beg' to 'end' (the
-// newline that ends the last line comment, or just past the last '*/'). It is
-// groundwork for doc comments and the formatter: nothing yet reads one but
-// dclSpanAdd, which gives a declaration the run directly above it.
+// A run of doc comment lines the lexer passed: '///' lines or '//!' lines (a run
+// holds one kind), each on the line after the one before it, in the file's text from
+// 'beg' to 'end' (the newline that ends the last line). Plain '//' and block
+// comments are no run. dclSpanAdd gives a declaration the '///' run directly above
+// it; lexDocCheck warns of a run nothing took.
 typedef struct CmtRun {
     char *beg;
     char *end;
     uint32_t endline;  // The line 'end' is on
+    char kind;         // 'D' a run of '///' lines (an item's doc), 'M' a run of '//!' lines (a module's doc)
+    char used;         // A 'D' run a declaration took as its doc
 } CmtRun;
 
 // A source file's runs, in the order written. One header is shared by every
@@ -326,6 +328,10 @@ int parseMetaIsBound(Name *name);
 // between: its text is *beg up to *end, raw, markers included. False where
 // there is none.
 int lexCmtRunAbove(Lexer *lexer, char *start, char **beg, char **end);
+struct DclSpans;
+// At the end of a module file: warn of each '///' run no declaration took and each '//!'
+// run after the file's first item (WarnDocStray)
+void lexDocCheck(Lexer *lexer, struct DclSpans *spans);
 
 // Lexer functions
 void lexInit(ConeOptions *opt);
