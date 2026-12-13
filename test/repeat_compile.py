@@ -24,8 +24,8 @@ SRC = REPO / "test" / "cases" / "ref" / "ref_flow_fields_apart.cone"
 ERR = re.compile(r"Error (\d+):")
 
 
-def one(conec: str, i: int, tmp: str):
-    r = subprocess.run([conec, "--checktree", "-o", str(Path(tmp) / f"o{i % 64}x{i}"), str(SRC)],
+def one(conec: str, i: int, tmp: str, src: Path = SRC):
+    r = subprocess.run([conec, "--checktree", "-o", str(Path(tmp) / f"o{i % 64}x{i}"), str(src)],
                        capture_output=True, text=True, cwd=REPO)
     codes = ERR.findall(r.stdout + r.stderr)
     return i, len(codes), "1339" in codes
@@ -35,14 +35,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--conec", default=str(REPO / "build" / "x64-release" / "conec.exe"))
     ap.add_argument("-n", type=int, default=1000)
+    ap.add_argument("--src", default=str(SRC), help="the test to compile (default ref_flow_fields_apart)")
     ap.add_argument("--par", type=int, default=4)
     a = ap.parse_args()
     a.conec = str(Path(a.conec).resolve())
     with tempfile.TemporaryDirectory() as tmp:
         with ThreadPoolExecutor(a.par) as ex:
-            res = list(ex.map(lambda i: one(a.conec, i, tmp), range(a.n)))
+            res = list(ex.map(lambda i: one(a.conec, i, tmp, Path(a.src).resolve()), range(a.n)))
     want = max(c for _, c, _ in res)
-    bad = [(i, c, has) for i, c, has in res if c != want or not has]
+    # 1339 is required only of the default test; any other test must just give the same count every run
+    need = Path(a.src).resolve() == SRC
+    bad = [(i, c, has) for i, c, has in res if c != want or (need and not has)]
     print(f"{a.n} compiles, {want} diagnostics expected, {len(bad)} differ")
     for i, c, has in bad[:20]:
         print(f"  run {i}: {c} diagnostics, 1339 {'present' if has else 'MISSING'}")

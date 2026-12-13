@@ -178,6 +178,7 @@ DOMAINS = [
    ("quic", "QUIC version 1 (RFC 9000) over ngtcp2, sans-IO."),
    ("h3driver", "HTTP/3 over real UDP: joins quic and http3 to sockets on an iocore Loop."),
    ("httpconn", "HTTP/1.1 and HTTP/2 connections over the completion loop, client and server."),
+   ("sendshare", "One server-wide send share for HTTP/2 and HTTP/3 connections: a floor each, FIFO waiting, stall deadline."),
    ("httpclient", "HTTP fetched by URL in one call, with pooled connections."),
    ("actorhttp", "HTTP and HTTPS an actor awaits."),
    ("httpdecode", "An HTTP body decoded as it arrives (gzip, deflate, zstd, br)."),
