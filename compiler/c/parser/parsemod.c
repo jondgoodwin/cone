@@ -948,10 +948,13 @@ static ModTraitNode *parseModTrait(ParseState *parse, uint16_t pubflag) {
             lexNextToken();
             continue;
         }
+        char *mstart = lex->tokp;
         uint16_t memberpub = parsePub();
+        char *mkw = lex->tokp;
         if (lexIsToken(FnToken)) {
             FnDclNode *fn = (FnDclNode*)parseFn(parse, ParseMayName | ParseMaySig | ParseMayImpl | ParseMemberEnd);
             fn->flags |= memberpub;
+            parseSpan(parse, &trait->spans, (INode*)fn, mstart, mkw, SpanDcl);
             parseTrustBodyCheck(fn);
             if (fn->genericinfo)
                 errorMsgNode((INode*)fn, ErrorModTraitBody,
@@ -967,6 +970,7 @@ static ModTraitNode *parseModTrait(ParseState *parse, uint16_t pubflag) {
             var->flags |= memberpub;
             var->flowtempflags |= VarInitialized;   // A global always holds a valid value
             parseEndOfMember();
+            parseSpan(parse, &trait->spans, (INode*)var, mstart, mkw, SpanDcl);
             modTraitAddMember(trait, (INode*)var);
         }
         else {
@@ -1810,6 +1814,8 @@ void parseModuleFilesParse(ParseState *parse, ModuleNode *mod, SrcFiles *files) 
         if (lex->toktype != EofToken) {
             errorMsgLex(ErrorNoEof, "Expected end-of-file");
         }
+        else
+            lexDocCheck(lex, mod->spans);
         lexPop();
     }
 }
@@ -2269,6 +2275,8 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
     parseGlobalStmts(&parse, mod, 1);
     if (lex->toktype != EofToken)
         errorMsgLex(ErrorNoEof, "Expected end-of-file");
+    else
+        lexDocCheck(lex, mod->spans);
     lexPop();
     modHook(mod, NULL);
     INode **blockp;
