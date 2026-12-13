@@ -1,22 +1,19 @@
-# Row 1456 handover (lane 4274 -> successor)
-Worktree C:\src\cone-wt-4268, branch lane-4268-doc-comments. Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1456.md.
-NOTE: build/HANDOVER.md is TRACKED on master (stale). Before the PR: `git checkout origin/master -- build/HANDOVER.md`.
-Hooks block `sed -i`, python `open(...,'w')`, and NEVER run `python -` with a heredoc (REPL, hangs): use Edit/Write tools and script files.
-Run loaded-run.ps1 from the PowerShell tool (from Bash it says "nested 3 deep"). Build: `pwsh -NoProfile -File C:\src\zz-cone-module-tools\loaded-run.ps1 -LrBuild -LrLane <N> build\cone-build.bat`. Tests: `python test/run.py --conec build/x64-release/conec.exe <names>`. Machine is loaded: suite scenarios time out at 20s; use `--timeout 120 --compile-timeout 120`.
+# Row 1433 handover (lane 4117 -> successor)
+Worktree C:\src\cone-wt-4105, branch lane4105-nondet. Head = commit with the fix, merged with origin/master (git log -1). Compiler build for head: build/x64-r6/conec.exe (built 01:32 on 12 Dec after the merge).
+## CAUSE (done)
+FlowState.narrowname (compiler/c/ir/flow.h) was never initialised by flowStateInit (flow.c). fndcl.c ~832 `if (fstate.narrowname && fstate.gate) fstate.gate |= FlowGateShape;` read stack garbage (value 50 seen in good runs; zero in ~0.3-0.6% of compiles). When zero, writeBytes/putByte/... were not gated FlowGateShape, so shapeDemandCallees(fn) (fndcl.c ~851) was skipped for them, so the bodies of List[i32].push etc. were not typed when paramHeld's loan walk ran; shapeParamReshapes(bm) came out SiPending, flowpath.c ~4362 withheld the 1339 verdict and set flowShapeRetry; fndcl.c ~863 only re-queues the walk when errors == errorsOnEntry, but the walk had already reported ErrorFrozen, so the 1339 was lost. Evidence: traces (build/*.txt badq/bads/badt files vs sgood.txt/tgood.txt): bad runs have no "shapeDemandCallees" reach after "flowfn writeBytes"; "TRACE gate writeBytes gate=28" with narrow=50 in good vs gate=8 in bad.
+Initialising to 0 alone made 1339 ALWAYS missing (5000/5000, build/logs/head-repeat-quiet.log): so garbage was de facto nonzero. FIX applied (judgement call): fndcl.c `if (fstate.gate) fstate.gate |= FlowGateShape;` and the narrowname field + its 3 assignments removed (flow.h, flow.c). Keeps what 99.4% of compiles did.
+Remaining hole (NOT fixed, report it): fndcl.c ~863 retry skipped when the first walk already reported errors, so a withheld verdict is lost then (would duplicate diagnostics: errorMsg has no dedup).
+## Proofs
+- master fails: build/logs/master-repeat.log (python test/repeat_compile.py --conec C:/src/cone/build/x64-release/conec.exe -n 1000 --par 4: 3 of 1000 miss 1339, 7 diagnostics).
+- pre-merge head quiet 5000: build/logs/head-repeat-quiet2.log: 0 differ.
+- init-only mutant (narrowname=0): build/logs/head-repeat-quiet.log 5000 differ.
+## Running (detached, build/chain.sh, via loaded-run; started 01:32)
+repeat quiet 5000 -> build/logs/head-repeat-quiet3.log; under 24 burners (build/underload.ps1) -> head-repeat-load.log; language suite python test/run.py --conec build/x64-r6/conec.exe -> head-suite.log; build/logs/chain-done.txt appears at the end. Each starts only after gate/timing windows clear (gate wait up to 1h). Do not start duplicates.
+## Left
+1. Wait for chain (poll chain-done.txt, <4 min per wait). Read the 3 logs. If a repeat shows misses, investigate.
+2. Baseline suite on master (python test/run.py with C:/src/cone/build/x64-release/conec.exe, loaded-run -LrBuild) for before/after counts. Not run yet.
+3. Write Ruminations\row-1433-report-2026-12-11.md, push, gh pr create --base master (do not merge), result.json, final report with checks table. Reach FULL (compiler); test/repeat_compile.py is a new script (1000 compiles, ~8 min), not registered in run.py.
 
-## Done (all committed)
-- Lexer: only `///` and `//!` runs; WarnDocStray 3011 (stray `///`, late `//!`); iocore stray `///` fixed.
-- `conec --docs` (and `--docs-public`) JSON, incl. submodules (sweep of pgm modules owned by root) and mod-trait members (ModTraitNode.spans). Attributes cannot sit before an item in Cone (they follow the keyword, lexer drops unknown ones), so the "attribute between doc and item" case is untestable; say so in the report.
-- Tests (pass on head, lexical group): lexical_doc_runs (stray `///` -> `//`), lexical_doc_comments (new run.py target "docs"), lexical_doc_warn. Prove-first on master compiler: C:/src/zz-lanes/4274/master-proof2.log (master `--docs` prints nothing; master gives 0 warnings on lexical_doc_warn vs 3 on head).
-- `congo doc [--open] [--all]` (tools/congo/congo.py: DOCS_OUT, run_conec_docs, doc_package, cmd_doc), tools/library/build_docs.py (own Markdown renderer: no `markdown`/`mistune` installed). Golden tools/congo/golden/doc_two_modules.json + test_doc_writes_json_and_html_for_a_two_module_package: passes (log C:/src/zz-lanes/4274/congo-test-doc.log). `congo doc` on packages/fs: log C:/src/zz-lanes/4274/congo-doc-fs.log, html C:\src\cone-wt-4268\packages\fs\build\doc\fs.html; fs missing docs: 0 with / 74 without public (field 13, fn 53, struct 8). (That run predates the submodule fix; rerun for the final numbers.)
-- Full suite on head: C:/src/zz-lanes/4274/suite-head.log: 3027 scenarios, 3077 passed, 110 FAILED, ALL 110 are "timed out after 20s" under load; names in C:/src/zz-lanes/4274/failed.txt.
-
-## Left to do
-1. Re-run the failed names with long timeouts: `python test/run.py --timeout 120 --compile-timeout 120 --conec build/x64-release/conec.exe $(cat C:/src/zz-lanes/4274/failed.txt)`; expect all pass (else compare against master binary with --allow-stale).
-2. `python tools/congo/test_congo.py` (whole file; set CONEC env to the head conec; slow) or at least the check/doc tests.
-3. Docs: new compiler/c/doc/phases/docs.md (JSON schema contract: schema 1, package, modules[path,file,doc], items[kind,name,path,visibility,signature,doc,file,line,members]; kinds fn global field variant struct enum trait alias const macro mod-trait actor actor-trait; doc is marker-stripped Markdown; private included; --docs-public filters); update compiler/c/doc/phases/parse.md ~line 1482 ("no spelling is decided", comment runs now only `///`/`//!`, lexDocCheck, WarnDocStray 3011); manual: doc/manual/syntax-lexical.html after the comment list (~line 906) add a "Doc comments" `<h3>` with the rule and one `///` and one `//!` example.
-4. Whole-tree warning check: `congo doc --all` or conec --docs over packages shows no 3011 warnings (python tools/congo/congo.py doc --all from repo, CONEC set); packages/actorhttp/tests/routedh3.cone `///` attaches fine.
-5. Report C:\Users\jondg\MyDrive\Incubator\Cone\Ruminations\row-1456-report-2026-12-13.md (changes, JSON schema, Markdown route = own renderer, fs summary, judgement calls: `////` not doc; plain `//` between breaks attachment; one warning code 3011 for both cases; reused existing --docs option names; module doc = all `//!` runs before first item; evidence table). Commit, merge origin/master, rerun checks on head, push, `gh pr create --base master`, result.json in C:\src\zz-lanes\<lane>. 
-
-## Judgement calls
-See above; also mod-trait members got spans (needed so their `///` attach).
+## Lane 4140 note (01:58 12 Dec)
+Chain (pids bash 13716/18264) alive, still waiting on gate-train 31156 (wait expires 02:32, then runs beside it). Do not start duplicates. Poll `build/logs/chain-done.txt`; logs head-repeat-quiet3.log, head-repeat-load.log, head-suite.log. Nothing else done by 4140. Baseline master suite still to run.
