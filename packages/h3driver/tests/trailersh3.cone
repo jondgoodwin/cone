@@ -2,7 +2,8 @@
 // with an HttpHeaders ('HttpResponse.streamWithTrailers'), the QUIC connection sends them in the closing HEADERS frame after
 // the last byte, and the client's 'BodyStream.bodyWithTrailers' gives them as the end value. Read as a gRPC call's answer:
 // a body of two pieces and then 'grpc-status: 0'; the same through a gzip compressor and an inflater; a body with no trailer
-// field; a body that fails after one piece reads an Err and no end value. -D MUT_TRAILERS_DROPPED and -D MUT_CLIENT_CUT_WHOLE
+// field; a body that fails after one piece reads an Err and no end value (or, by timing, a head that failed: either is a failed
+// exchange, and nothing may be left pending). -D MUT_TRAILERS_DROPPED and -D MUT_CLIENT_CUT_WHOLE
 // make it fail.
 
 mod trailersh3;
@@ -93,8 +94,13 @@ actor Acceptor {
     ports.send(server.port());
   }
 
-  pub async fn stop(self) {
+  // Close the server and answer when it is closed: its connections drain by timers on the endpoint (stopAll's polls, the
+  // routed server's deadline), and a program that ends before they run out ends with those awaits pending (row 1424: 2 or 3,
+  // after a broken exchange, whose connection takes longer to drain)
+  pub async fn stop(self, done: Sender[bool]) {
     server.close();
+    let closed = await server.closed();
+    done.send(closed);
   }
 }
 
@@ -213,6 +219,16 @@ fn show(what: &str, line: &String) {
   printStr("\n");
 }
 
+// A line for the person reading the run, on stderr (it is not the check). 'congo test -D SHOW_WHICH' puts it on stdout, where a
+// passing run's output differs and the diff shows it: how a loop of runs counts which way the broken case failed
+fn note(s: &str) {
+  #if #defined("SHOW_WHICH") {printStr(s);} #else {
+    let text = s as &Array[u8];
+    libc.fwrite(text as *u8, 1usize, text.len, libc.stderr());
+    libc.fflush(libc.stderr());
+  }
+}
+
 fn main() i32 {
   initAll();
   var ptx: Sender[u16];
@@ -231,8 +247,24 @@ fn main() i32 {
     show("call", &ask(&client, port, "/call", false));
     show("gzip", &ask(&client, port, "/gzip", true));
     show("bare", &ask(&client, port, "/bare", false));
-    show("broken", &ask(&client, port, "/broken", false));
-    acceptor.stop();
+    // The handler fails the moment its first piece is made, so the server may reset the stream before QUIC has sent the
+    // head or that piece (a reset drops what is unsent): the client then reads a body that failed, or a head that
+    // failed, by timing (row 1424). Either is a failed exchange; what must never happen is a body that reads whole.
+    // Which came is printed on stderr (it is not the check)
+    let b = ask(&client, port, "/broken", false);
+    let inBody = b.view() == "HTTP/3: body '', an Err";
+    let inHead = b.view() == "the head failed";
+    printStr("broken: the exchange failed: ");
+    printStr(yes(inBody || inHead));
+    printStr("\n");
+    note(if inBody {"broken: the exchange failed in its body\n"} else if inHead {"broken: the exchange failed in its head\n"} else {"broken: NEITHER\n"});
+    var dtx: Sender[bool];
+    var drx: Receiver[bool];
+    dtx, drx = Channel[bool].make();
+    acceptor.stop(dtx);
+    printStr("the server closed: ");
+    printStr(yes(drx.recv() || false));
+    printStr("\n");
   }
   actors.waitQuiet();
   finalAll();
