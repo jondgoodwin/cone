@@ -1,0 +1,850 @@
+// The hang and crash record (congo.py's capture_hang, capture_crash, Debuggee.on_crash,
+// CrashStacks, hang_windows; the same files, names and lines, since the gate and design
+// chat read them).
+//
+// With CONE_HANG_DIR set, a test stopped for its time leaves <label>-<head>-<time>.txt there,
+// and a test that crashes (Windows: a second-chance exception; Linux: a signal) leaves
+// crash-<label>-<head>-<time>.txt, unless its .exit says it ends in a crash on purpose (a
+// panic). Windows adds a minidump, <the same name>.dmp, and writes into the .txt the stack of
+// every thread, with symbols from the program's .pdb (dbghelp); Linux writes gdb's stacks, else
+// /proc's for a hang, and for a crash the stacks of the core, by gdb or else lldb. Whatever
+// goes wrong is one line on stderr: a record never changes a verdict or holds up a stop.
+//
+// process.run calls 'recordStop' (process.Watch) while the child is still whole: at the
+// second-chance exception, and just before it stops a child whose time has run out. On Linux a
+// crash is read after the child has ended (crashRecordLinux), from the core.
+
+// What the hook is given, as its 'arg'
+struct Watcher {
+  pub label: String;
+  pub repo: Path;
+  pub expected: String;     // the status the test is expected to end with, as its .exit holds it
+  pub record: String;       // the path of the crash record written, or empty
+}
+
+// The names congo.py's CRASH_SIGNALS has: SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV
+fn isCrashSignal(signal: u32) bool {
+  signal == 4u32 || signal == 6u32 || signal == 7u32 || signal == 8u32 || signal == 11u32
+}
+
+// Whether the status a test is expected to end with is a crash on purpose: a negative signal
+// number, or a Windows status 0xCxxxxxxx (a panic's fail-fast)
+fn expectsCrash(expected: &str) bool {
+  if expected.startsWith("-") {
+    return expected == "-4" || expected == "-6" || expected == "-7" || expected == "-8" || expected == "-11";
+  }
+  let value = parseDecimal(expected);
+  ((value & 0xFFFFFFFFu64) >> 28u64) == 12u64
+}
+
+fn parseDecimal(text: &str) u64 {
+  var value = 0u64;
+  var i = 0usize;
+  while i < text.len() {
+    let b = text[i];
+    if b < '0' || b > '9' { return 0u64; }
+    value = value * 10u64 + u64.from(b - '0');
+    i = i + 1usize;
+  }
+  value
+}
+
+// Whether a crash of this test is to be recorded: CONE_HANG_DIR is set, and the test does not
+// end in a crash on purpose
+fn wantsCrashRecord(expected: &str) bool {
+  envHas("CONE_HANG_DIR") && !expectsCrash(expected)
+}
+
+// The label with each run of characters outside [A-Za-z0-9_.-] one underscore
+fn safeLabel(label: &str) String {
+  var out = String();
+  var inRun = false;
+  var i = 0usize;
+  while i < label.len() {
+    let b = label[i];
+    let good = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-';
+    if good {
+      out.appendByte(b);
+      inRun = false;
+    }
+    else if !inRun {
+      out.appendByte('_');
+      inRun = true;
+    }
+    i = i + 1usize;
+  }
+  out
+}
+
+// The short head of the repository a test ran from, or "unknown"
+fn hangHead(repo: &Path) String {
+  var args = List[String]();
+  args.push(String.from("git"));
+  args.push(String.from("rev-parse"));
+  args.push(String.from("--short=8"));
+  args.push(String.from("HEAD"));
+  match process.run(args.view(), process.Options(timeout: time.Duration.fromSeconds(20)), repo) {
+    case let Ok(ok) {
+      if ok.exitCode == 0u32 {
+        let head = utf8Decode(ok.stdout.view());
+        let t = head.view().trim();
+        if t.len() > 0usize { return String.from(t); }
+      }
+    }
+    case is Err {}
+  }
+  String.from("unknown")
+}
+
+fn hexLine(n: u64) String {
+  var s = String.from("0x");
+  let h = hexOf(n);
+  s <- h.view();
+  s
+}
+
+// "0x" and exactly 16 hexadecimal digits, as Python's {n:#018x}
+fn hex16(n: u64) String {
+  let h = hexOf(n);
+  var s = String.from("0x");
+  var pad = 16usize - h.len();
+  while pad > 0usize { s.appendByte('0'); pad = pad - 1usize; }
+  s <- h.view();
+  s
+}
+
+// The file name without its folder: <prefix><label>-<head>-<time>
+fn recordBase(prefix: &str, label: &str, repo: &Path) String {
+  let safe = safeLabel(label);
+  let head = hangHead(repo);
+  let stamp = timeStamp();
+  cat(prefix, safe.view(), "-", head.view(), "-", stamp.view())
+}
+
+// The folder CONE_HANG_DIR names, made; None where it is not set or cannot be made
+fn hangFolder() Option[Path] {
+  match envGet("CONE_HANG_DIR") {
+    case let Some(folder) {
+      if folder.len() == 0usize { return None; }
+      let dest = Path.from(folder.view());
+      match fs.makeDirAll(&dest) {
+        case is Ok {}
+        case is Err { return None; }
+      }
+      Some[Path](dest)
+    }
+    case is None { None }
+  }
+}
+
+fn noteLine(text: &str) {
+  printFlush();
+  eprintStr(text);
+  eprintStr("\n");
+  eprintFlush();
+}
+
+// The record's lines, joined, and the file written
+fn writeRecord(file: &Path, notes: &List[String]) {
+  var text = String.join(notes.view(), "\n");
+  text <- "\n";
+  match fs.writeFile(file, text.view()) {
+    case is Ok {}
+    case is Err { noteLine("congo: capture failed: the record could not be written"); }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The hook process.run calls
+// ---------------------------------------------------------------------------
+
+// process.Watch's onStop: the second-chance exception of a crash (Windows), or a child about to
+// be stopped for its time
+fn recordStop(arg: usize, kind: u32, proc: usize, pid: u32, tid: u32, words: *u64) {
+  let w = arg as *Watcher;
+  if kind == process.stopTime {
+    captureHang(proc, pid, (*w).label.view(), &(*w).repo);
+  }
+  else {
+    let code = u32.from(*words);
+    let want = parseDecimal((*w).expected.view()) & 0xFFFFFFFFu64;
+    if wantsCrashRecord((*w).expected.view()) && u64.from(code) != want {
+      (*w).record = captureCrash(proc, pid, tid, words, (*w).label.view(), &(*w).repo);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A hang
+// ---------------------------------------------------------------------------
+
+// Save what a test about to be stopped for its time was doing: a minidump and a thread list
+// and each thread's stack on Windows, gdb's stacks (else /proc's) on Linux
+fn captureHang(proc: usize, pid: u32, label: &str, repo: &Path) {
+  let found = hangFolder();
+  var dest: Path = "";
+  match found {
+    case let Some(d) { dest = d.clone(); }
+    case is None { return; }
+  }
+  let base = recordBase("", label, repo);
+  var notes = List[String]();
+  var pidText = String.from("process ");
+  pidText <- u64.from(pid);
+  notes.push(pidText);
+  notes.push(cat("label ", label));
+  let repoShown = native(repo);
+  notes.push(cat("repo ", repoShown.view()));
+  let dumpFile = dest.join(cat(base.view(), ".dmp").view());
+  #if #os == .windows {
+    hangWindows(proc, pid, &dumpFile, true, &mut notes);
+  }
+  #else {
+    hangLinux(pid, &mut notes);
+  }
+  let textFile = dest.join(cat(base.view(), ".txt").view());
+  writeRecord(&textFile, &notes);
+  let where = native(&dest);
+  noteLine(cat("congo: hang captured to ", where.view(), "/", base.view(), ".*").view());
+}
+
+// gdb's stack of every thread if gdb is here; else /proc's kernel stacks and wait channels,
+// where they can be read
+fn hangLinux(pid: u32, notes: &mut List[String]) {
+  var pidArg = String();
+  pidArg <- u64.from(pid);
+  if haveProgram("gdb") {
+    var args = List[String]();
+    args.push(String.from("gdb"));
+    args.push(String.from("-p"));
+    args.push(pidArg.clone());
+    args.push(String.from("-batch"));
+    args.push(String.from("-ex"));
+    args.push(String.from("thread apply all bt"));
+    notes.push(String.from("gdb:"));
+    match process.run(args.view(), process.Options(timeout: time.Duration.fromSeconds(60))) {
+      case let Ok(ok) {
+        notes.push(utf8Decode(ok.stdout.view()));
+        notes.push(utf8Decode(ok.stderr.view()));
+      }
+      case is Err {}
+    }
+    return;
+  }
+  notes.push(String.from("gdb is not installed; /proc follows"));
+  let tasks = Path.from(cat("/proc/", pidArg.view(), "/task").view());
+  var entries = List[fs.DirEntry]();
+  match fs.readDir(&tasks) {
+    case var Ok(ok) { entries <-> ok; }
+    case is Err { return; }
+  }
+  var names = List[String]();
+  var i = 0usize;
+  while i < entries.len() {
+    names.push(String.from(entries[i].path.fileName()));
+    i = i + 1usize;
+  }
+  // By thread number
+  names.sortBy(&byNumber);
+  i = 0usize;
+  while i < names.len() {
+    notes.push(cat("thread ", names[i].view()));
+    var j = 0usize;
+    while j < 4usize {
+      var part = "comm";
+      if j == 1usize { part = "wchan"; }
+      else if j == 2usize { part = "stat"; }
+      else if j == 3usize { part = "stack"; }
+      let file = tasks.join(names[i].view()).join(part);
+      match fs.readFile(&file) {
+        case let Ok(text) {
+          let t = String.from(text.view().trim());
+          notes.push(cat("  ", part, ": ", t.view()));
+        }
+        case is Err { notes.push(cat("  ", part, ": unreadable (OSError)")); }
+      }
+      j = j + 1usize;
+    }
+    i = i + 1usize;
+  }
+}
+
+fn byNumber(a: &String, b: &String) i32 {
+  let x = parseDecimal(a.view());
+  let y = parseDecimal(b.view());
+  if x < y { return 0i32 - 1i32; }
+  if x > y { return 1i32; }
+  0i32
+}
+
+// Whether a program of this name is on PATH, found by running it for its version
+fn haveProgram(name: &str) bool {
+  var args = List[String]();
+  args.push(String.from(name));
+  args.push(String.from("--version"));
+  match process.run(args.view(), process.Options(timeout: time.Duration.fromSeconds(20))) {
+    case is Ok { true }
+    case is Err { false }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A crash
+// ---------------------------------------------------------------------------
+
+// A crash at a second-chance exception, the process still whole: the exception, the fault's
+// module, offset and function, every thread's stack with symbols, and a minidump, beside the hang
+// dumps as crash-<label>-<head>-<time>.txt. The path of the .txt, or empty
+fn captureCrash(proc: usize, pid: u32, tid: u32, words: *u64, label: &str, repo: &Path) String {
+  let found = hangFolder();
+  var dest: Path = "";
+  match found {
+    case let Some(d) { dest = d.clone(); }
+    case is None { return String(); }
+  }
+  let base = recordBase("crash-", label, repo);
+  var notes = List[String]();
+  var pidText = String.from("process ");
+  pidText <- u64.from(pid);
+  notes.push(pidText);
+  notes.push(cat("label ", label));
+  let repoShown = native(repo);
+  notes.push(cat("repo ", repoShown.view()));
+  #if #os == .windows {
+    crashStacks(proc, tid, words, &mut notes);
+    let dumpFile = dest.join(cat(base.view(), ".dmp").view());
+    hangWindows(proc, pid, &dumpFile, false, &mut notes);
+  }
+  let textFile = dest.join(cat(base.view(), ".txt").view());
+  writeRecord(&textFile, &notes);
+  let where = native(&dest);
+  noteLine(cat("congo: crash captured to ", where.view(), "/", base.view(), ".*").view());
+  let shownText = native(&textFile);
+  shownText
+}
+
+// Linux: a test killed by a signal (SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE): the core of it is
+// read, as the box allows without root, from where the kernel put it, and every thread's stack
+// written beside the hang dumps as crash-<label>-<head>-<time>.txt.
+//   - a file 'core' or 'core.<pid>' in the test's folder, or
+//   - Ubuntu's apport (core_pattern is a pipe to it): with 'unpackaged=true' under [main] in
+//     ~/.config/apport/settings it writes /var/crash/<path of exe with / as _>.<uid>.crash, which
+//     is taken (moved beside the record, as .crash) and unpacked with apport-unpack.
+// The stacks are gdb's, else lldb's. With no core or no debugger the record says which is
+// missing: what it holds then is the signal and the exe. The path of the .txt, or empty
+fn crashRecordLinux(exe: &Path, cwd: &Path, pid: u32, signal: u32, label: &str, repo: &Path) String {
+  let found = hangFolder();
+  var dest: Path = "";
+  match found {
+    case let Some(d) { dest = d.clone(); }
+    case is None { return String(); }
+  }
+  let base = recordBase("crash-", label, repo);
+  var notes = List[String]();
+  var pidText = String.from("process ");
+  pidText <- u64.from(pid);
+  notes.push(pidText);
+  notes.push(cat("label ", label));
+  let repoShown = native(repo);
+  notes.push(cat("repo ", repoShown.view()));
+  let exeShown = native(exe);
+  notes.push(cat("executable ", exeShown.view()));
+  var sigText = String.from("killed by signal ");
+  sigText <- u64.from(signal);
+  notes.push(sigText);
+  var core: Path = "";
+  var haveCore = false;
+  var inCwd = false;
+  var pidName = String();
+  pidName <- u64.from(pid);
+  let byPid = cwd.join(cat("core.", pidName.view()).view());
+  let plain = cwd.join("core");
+  if fs.isFile(&byPid) { core = byPid.clone(); haveCore = true; inCwd = true; }
+  else if fs.isFile(&plain) { core = plain.clone(); haveCore = true; inCwd = true; }
+  var unpacked: Path = "";
+  if !haveCore {
+    // apport's report, where it names the executable by its path with '/' as '_'
+    var flat = String();
+    var i = 0usize;
+    let exeText = native(exe);
+    while i < exeText.len() {
+      if exeText.view()[i] == '/' { flat.appendByte('_'); } else { flat.appendByte(exeText.view()[i]); }
+      i = i + 1usize;
+    }
+    var uid = String();
+    uid <- u64.from(commandOutputNumber("id", "-u"));
+    let report = Path.from(cat("/var/crash/", flat.view(), ".", uid.view(), ".crash").view());
+    var waited = 0u32;
+    while !fs.isFile(&report) && waited < 40u32 {
+      thread.sleep(time.Duration.fromMillis(250));
+      waited = waited + 1u32;
+    }
+    if fs.isFile(&report) {
+      thread.sleep(time.Duration.fromMillis(500));
+      let kept = dest.join(cat(base.view(), ".crash").view());
+      match fs.rename(&report, &kept) {
+        case is Ok {}
+        case is Err { noteLine("congo: crash capture: the apport report could not be moved"); }
+      }
+      let keptShown = native(&kept);
+      notes.push(cat("apport report kept as ", keptShown.view()));
+      if haveProgram("apport-unpack") {
+        let work = dest.join(cat(base.view(), ".unpacked").view());
+        var args = List[String]();
+        args.push(String.from("apport-unpack"));
+        args.push(keptShown.clone());
+        let workShown = native(&work);
+        args.push(workShown.clone());
+        var done = false;
+        match process.run(args.view(), process.Options(timeout: time.Duration.fromSeconds(120))) {
+          case let Ok(ok) {
+            let coreFile = work.join("CoreDump");
+            if ok.exitCode == 0u32 && fs.isFile(&coreFile) {
+              core = coreFile.clone();
+              haveCore = true;
+              unpacked = work.clone();
+              done = true;
+            }
+            else {
+              let why = utf8Decode(ok.stderr.view());
+              notes.push(cat("apport-unpack failed: ", why.view().trim()));
+            }
+          }
+          case is Err {}
+        }
+        if !done && !haveCore { notes.push(String.from("apport-unpack did not give a core")); }
+      }
+      else {
+        notes.push(String.from("apport-unpack is not installed: the .crash file holds the core"));
+      }
+    }
+    else {
+      notes.push(String.from("no core: none in the test's folder, and no apport report in /var/crash (apport needs 'unpackaged=true' under [main] in ~/.config/apport/settings)"));
+    }
+  }
+  if haveCore {
+    stacksOfCore(exe, &core, &mut notes);
+    if inCwd {
+      let kept = dest.join(cat(base.view(), ".core").view());
+      match fs.rename(&core, &kept) {
+        case is Ok {
+          let keptShown = native(&kept);
+          notes.push(cat("core kept as ", keptShown.view()));
+        }
+        case is Err {}
+      }
+    }
+  }
+  if unpacked.view().len() > 0usize {
+    match fs.removeAll(&unpacked) {
+      case is Ok {}
+      case is Err {}
+    }
+  }
+  let textFile = dest.join(cat(base.view(), ".txt").view());
+  writeRecord(&textFile, &notes);
+  let where = native(&dest);
+  noteLine(cat("congo: crash captured to ", where.view(), "/", base.view(), ".*").view());
+  native(&textFile)
+}
+
+// The number a command prints, or zero
+fn commandOutputNumber(program: &str, arg: &str) u64 {
+  var args = List[String]();
+  args.push(String.from(program));
+  args.push(String.from(arg));
+  match process.run(args.view(), process.Options(timeout: time.Duration.fromSeconds(20))) {
+    case let Ok(ok) {
+      let text = utf8Decode(ok.stdout.view());
+      return parseDecimal(text.view().trim());
+    }
+    case is Err { 0u64 }
+  }
+}
+
+// Every thread's stack from a core, by gdb or else lldb in batch mode
+fn stacksOfCore(exe: &Path, core: &Path, notes: &mut List[String]) {
+  let exeShown = native(exe);
+  let coreShown = native(core);
+  if haveProgram("gdb") {
+    var args = List[String]();
+    args.push(String.from("gdb"));
+    args.push(String.from("-batch"));
+    args.push(String.from("-ex"));
+    args.push(String.from("info signal"));
+    args.push(String.from("-ex"));
+    args.push(String.from("thread apply all bt"));
+    args.push(exeShown.clone());
+    args.push(coreShown.clone());
+    notes.push(String.from("gdb:"));
+    match process.run(args.view(), process.Options(timeout: time.Duration.fromSeconds(180))) {
+      case let Ok(ok) {
+        notes.push(utf8Decode(ok.stdout.view()));
+        notes.push(utf8Decode(ok.stderr.view()));
+      }
+      case is Err {}
+    }
+    return;
+  }
+  var lldb = String();
+  if haveProgram("lldb") { lldb = String.from("lldb"); }
+  else if haveProgram("lldb-23") { lldb = String.from("lldb-23"); }
+  if lldb.len() > 0usize {
+    var args = List[String]();
+    args.push(lldb.clone());
+    args.push(String.from("-b"));
+    args.push(String.from("-c"));
+    args.push(coreShown.clone());
+    args.push(exeShown.clone());
+    args.push(String.from("-o"));
+    args.push(String.from("thread backtrace all"));
+    notes.push(String.from("lldb:"));
+    match process.run(args.view(), process.Options(timeout: time.Duration.fromSeconds(180))) {
+      case let Ok(ok) {
+        notes.push(utf8Decode(ok.stdout.view()));
+        notes.push(utf8Decode(ok.stderr.view()));
+      }
+      case is Err {}
+    }
+    return;
+  }
+  notes.push(String.from("neither gdb nor lldb is installed: the core was not read"));
+}
+
+// ---------------------------------------------------------------------------
+// Windows: dbghelp's stacks and the minidump
+// ---------------------------------------------------------------------------
+
+extern {
+  fn @c(system) OpenThread(access: u32, inherit: i32, tid: u32) usize;
+  fn @c(system) OpenProcess(access: u32, inherit: i32, pid: u32) usize;
+  fn @c(system) GetThreadContext(h: usize, context: *u8) i32;
+  fn @c(system) SuspendThread(h: usize) u32;
+  fn @c(system) CloseHandle(h: usize) i32;
+  fn @c(system) GetLastError() u32;
+  fn @c(system) GetProcessId(h: usize) u32;
+  fn @c(system) CreateToolhelp32Snapshot(flags: u32, pid: u32) usize;
+  fn @c(system) Thread32First(snapshot: usize, entry: *u8) i32;
+  fn @c(system) Thread32Next(snapshot: usize, entry: *u8) i32;
+  fn @c(system) GetThreadTimes(h: usize, created: *u8, exited: *u8, kernel: *u8, user: *u8) i32;
+  fn @c(system) FileTimeToLocalFileTime(from: *u8, to: *u8) i32;
+  fn @c(system) FileTimeToSystemTime(from: *u8, to: *u8) i32;
+  fn @c(system) CreateFileW(name: *u16, access: u32, share: u32, sa: *u8, disposition: u32, flags: u32,
+      template: usize) usize;
+  fn @c(system) LoadLibraryA(name: cstr) usize;
+  fn @c(system) GetProcAddress(module: usize, name: cstr) usize;
+  fn @c(system) MiniDumpWriteDump(process: usize, pid: u32, file: usize, kind: u32, exception: *u8, user: *u8,
+      callback: *u8) i32;
+  fn @c(system) SymSetOptions(options: u32) u32;
+  fn @c(system) SymInitialize(process: usize, path: *u8, invade: i32) i32;
+  fn @c(system) SymCleanup(process: usize) i32;
+  fn @c(system) StackWalk64(machine: u32, process: usize, thread: usize, frame: *u8, context: *u8, readMemory: *u8,
+      tableAccess: *u8, moduleBase: *u8, translate: *u8) i32;
+  fn @c(system) SymFromAddr(process: usize, address: u64, displacement: *u8, symbol: *u8) i32;
+  fn @c(system) SymGetLineFromAddr64(process: usize, address: u64, displacement: *u8, line: *u8) i32;
+  fn @c(system) SymGetModuleInfo64(process: usize, address: u64, info: *u8) i32;
+}
+
+fn rd32(p: *u8, off: usize) u32 { *((p + off) as *u32) }
+fn rd64(p: *u8, off: usize) u64 { *((p + off) as *u64) }
+fn wr32(p: *u8, off: usize, v: u32) { *((p + off) as *u32) = v; }
+fn wr64(p: *u8, off: usize, v: u64) { *((p + off) as *u64) = v; }
+
+// A zeroed buffer of n bytes, from malloc
+fn zeroed(n: usize) *u8 {
+  let p = libc.malloc(n);
+  libc.memset(p, 0i32, n);
+  p
+}
+
+// The NUL-ended text at p + off, at most max bytes
+fn cText(p: *u8, off: usize, max: usize) String {
+  var s = String();
+  var i = 0usize;
+  while i < max && p[off + i] != 0u8 {
+    s.appendByte(p[off + i]);
+    i = i + 1usize;
+  }
+  s
+}
+
+// 'module+offset function+offset file:line' of an address, as far as the symbols reach
+fn describeAddress(proc: usize, pc: u64) String {
+  var out = String();
+  let mod = zeroed(1024usize);
+  wr32(mod, 0usize, 584u32);
+  if SymGetModuleInfo64(proc, pc, mod) != 0i32 {
+    let name = cText(mod, 36usize, 32usize);
+    out <- name.view(), "+0x";
+    let off = hexOf(pc - rd64(mod, 8usize));
+    out <- off.view(), " ";
+  }
+  libc.free(mod);
+  let sym = zeroed(640usize);
+  wr32(sym, 0usize, 88u32);
+  wr32(sym, 80usize, 512u32);
+  let shift = zeroed(8usize);
+  if SymFromAddr(proc, pc, shift, sym) != 0i32 {
+    let name = cText(sym, 84usize, 512usize);
+    out <- name.view(), "+0x";
+    let off = hexOf(rd64(shift, 0usize));
+    out <- off.view();
+  }
+  else {
+    out <- "(no symbol)";
+  }
+  libc.free(sym);
+  libc.free(shift);
+  let line = zeroed(48usize);
+  wr32(line, 0usize, 40u32);
+  let into = zeroed(8usize);
+  if SymGetLineFromAddr64(proc, pc, into, line) != 0i32 {
+    // IMAGEHLP_LINE64: LineNumber at 16, FileName (a char*) at 24
+    let file = rd64(line, 24usize) as *u8;
+    let name = cText(file, 0usize, 1024usize);
+    out <- "  ", name.view(), ":";
+    out <- u64.from(rd32(line, 16usize));
+  }
+  libc.free(line);
+  libc.free(into);
+  out
+}
+
+// The ids of every thread of a process
+fn threadsOf(pid: u32) List[u32] {
+  var tids = List[u32]();
+  let snap = CreateToolhelp32Snapshot(4u32, 0u32);
+  if snap == 0usize || snap == 0usize - 1usize { return tids; }
+  let entry = zeroed(28usize);
+  wr32(entry, 0usize, 28u32);
+  var more = Thread32First(snap, entry) != 0i32;
+  while more {
+    if rd32(entry, 12usize) == pid { tids.push(rd32(entry, 8usize)); }
+    more = Thread32Next(snap, entry) != 0i32;
+  }
+  CloseHandle(snap);
+  libc.free(entry);
+  tids
+}
+
+// SYSTEMTIME at p as 'YYYY-MM-DD HH:MM:SS'
+fn systemTimeText(p: *u8) String {
+  var s = String();
+  digitsOf(&mut s, u32.from(p[0usize]) + 256u32 * u32.from(p[1usize]), 4usize);
+  s.appendByte('-');
+  digitsOf(&mut s, u32.from(p[2usize]), 2usize);
+  s.appendByte('-');
+  digitsOf(&mut s, u32.from(p[6usize]), 2usize);
+  s.appendByte(' ');
+  digitsOf(&mut s, u32.from(p[8usize]), 2usize);
+  s.appendByte(':');
+  digitsOf(&mut s, u32.from(p[10usize]), 2usize);
+  s.appendByte(':');
+  digitsOf(&mut s, u32.from(p[12usize]), 2usize);
+  s
+}
+
+// Load dbghelp's symbols for the process
+fn symbolsFor(proc: usize) bool {
+  SymSetOptions(0x2u32 | 0x10u32 | 0x4u32);
+  SymInitialize(proc, null, 1i32) != 0i32
+}
+
+// One thread's stack with symbols, as congo.py's CrashStacks.walk. A thread that is not the
+// faulting one is suspended as it is read
+fn walkThread(proc: usize, th: usize, tid: u32, faulting: bool, notes: &mut List[String]) {
+  let raw = zeroed(1232usize + 16usize);
+  let context = ((raw as usize + 15usize) & ~15usize) as *u8;
+  wr32(context, 48usize, 0x10001Fu32);
+  if !faulting { SuspendThread(th); }
+  if GetThreadContext(th, context) == 0i32 {
+    var msg = String.from("thread ");
+    msg <- u64.from(tid);
+    msg <- ": GetThreadContext failed (";
+    msg <- u64.from(GetLastError());
+    msg <- ")";
+    notes.push(msg);
+    libc.free(raw);
+    return;
+  }
+  let rsp = rd64(context, 0x98usize);
+  let rbp = rd64(context, 0xA0usize);
+  let rip = rd64(context, 0xF8usize);
+  var head = String.from("--- thread ");
+  head <- u64.from(tid);
+  if faulting { head <- " (FAULTING)"; }
+  head <- ": rip ";
+  let ripText = hexLine(rip);
+  head <- ripText.view(), " rsp ";
+  let rspText = hexLine(rsp);
+  head <- rspText.view();
+  notes.push(head);
+  let frame = zeroed(512usize);
+  wr64(frame, 0usize, rip);
+  wr32(frame, 12usize, 3u32);
+  wr64(frame, 32usize, rbp);
+  wr32(frame, 44usize, 3u32);
+  wr64(frame, 48usize, rsp);
+  wr32(frame, 60usize, 3u32);
+  let dbghelp = LoadLibraryA("dbghelp.dll");
+  let tableAccess = GetProcAddress(dbghelp, "SymFunctionTableAccess64") as *u8;
+  let moduleBase = GetProcAddress(dbghelp, "SymGetModuleBase64") as *u8;
+  var i = 0usize;
+  while i < 64usize {
+    if StackWalk64(0x8664u32, proc, th, frame, context, null, tableAccess, moduleBase, null) == 0i32 { break; }
+    let pc = rd64(frame, 0usize);
+    if pc == 0u64 { break; }
+    var line = String.from("  #");
+    line <- u64.from(i);
+    line <- " ";
+    let pcText = hex16(pc);
+    line <- pcText.view(), " ";
+    let where = describeAddress(proc, pc);
+    line <- where.view();
+    notes.push(line);
+    i = i + 1usize;
+  }
+  libc.free(frame);
+  libc.free(raw);
+}
+
+// A process's threads, each stack with symbols; the faulting thread (0 for none) first
+fn walkThreads(proc: usize, pid: u32, faultTid: u32, notes: &mut List[String]) {
+  var tids = threadsOf(pid);
+  // The faulting thread first
+  var ordered = List[u32]();
+  var i = 0usize;
+  while i < tids.len() {
+    if tids[i] == faultTid { ordered.push(tids[i]); }
+    i = i + 1usize;
+  }
+  i = 0usize;
+  while i < tids.len() {
+    if tids[i] != faultTid { ordered.push(tids[i]); }
+    i = i + 1usize;
+  }
+  i = 0usize;
+  while i < ordered.len() {
+    let tid = ordered[i];
+    let th = OpenThread(0x1F03FFu32, 0i32, tid);
+    if th == 0usize {
+      var msg = String.from("thread ");
+      msg <- u64.from(tid);
+      msg <- ": cannot be opened";
+      notes.push(msg);
+    }
+    else {
+      walkThread(proc, th, tid, tid == faultTid, notes);
+      CloseHandle(th);
+    }
+    i = i + 1usize;
+  }
+}
+
+// The crash's own lines and the stacks of every thread, as congo.py's CrashStacks.write. words
+// are the exception event's union: code and flags, the record's address, the faulting address,
+// the count of parameters and the first two parameters
+fn crashStacks(proc: usize, faultTid: u32, words: *u64, notes: &mut List[String]) {
+  let pid = GetProcessId(proc);
+  let code = u32.from(words[0usize]);
+  let address = words[2usize];
+  var head = String.from("exception code ");
+  let codeText = hexLine(u64.from(code));
+  head <- codeText.view(), ", thread ";
+  head <- u64.from(faultTid);
+  head <- ", parameters ";
+  head <- words[3usize];
+  notes.push(head);
+  if code == 0xC0000005u32 && words[3usize] >= 2u64 {
+    var kind = "kind ";
+    var kindText = String();
+    if words[4usize] == 0u64 { kind = "read"; }
+    else if words[4usize] == 1u64 { kind = "write"; }
+    else if words[4usize] == 8u64 { kind = "execute"; }
+    else { kindText <- u64.from(words[4usize]); }
+    let at = hexLine(words[5usize]);
+    notes.push(cat("access violation: ", kind, kindText.view(), " of address ", at.view()));
+  }
+  let loaded = symbolsFor(proc);
+  notes.push(if loaded {String.from("symbols loaded: True")} else {String.from("symbols loaded: False")});
+  let addrText = hexLine(address);
+  let described = describeAddress(proc, address);
+  notes.push(cat("fault address ", addrText.view(), ": ", described.view()));
+  walkThreads(proc, pid, faultTid, notes);
+  SymCleanup(proc);
+}
+
+// A minidump of the process (full memory) and the list of its threads (id, start time); with
+// stacks, then each thread's stack. The stacks come after the dump, because reading them
+// suspends the threads
+fn hangWindows(proc: usize, pid: u32, dump: &Path, stacks: bool, notes: &mut List[String]) {
+  let tids = threadsOf(pid);
+  var count = String.from("threads ");
+  count <- u64.from(tids.len());
+  notes.push(count);
+  var i = 0usize;
+  while i < tids.len() {
+    var started = String.from("unreadable");
+    let h = OpenThread(0x0800u32, 0i32, tids[i]);
+    if h != 0usize {
+      let times = zeroed(32usize);
+      if GetThreadTimes(h, times, times + 8usize, times + 16usize, times + 24usize) != 0i32 {
+        let local = zeroed(16usize);
+        let system = zeroed(16usize);
+        if FileTimeToLocalFileTime(times, local) != 0i32 && FileTimeToSystemTime(local, system) != 0i32 {
+          started = systemTimeText(system);
+        }
+        libc.free(local);
+        libc.free(system);
+      }
+      libc.free(times);
+      CloseHandle(h);
+    }
+    var line = String.from("thread ");
+    line <- u64.from(tids[i]);
+    line <- " started ";
+    line <- started.view();
+    notes.push(line);
+    i = i + 1usize;
+  }
+  let target = OpenProcess(0x1F0FFFu32, 0i32, pid);
+  if target == 0usize {
+    var msg = String.from("minidump: OpenProcess failed (");
+    msg <- u64.from(GetLastError());
+    msg <- ")";
+    notes.push(msg);
+    return;
+  }
+  let wide = dump.wide();
+  // GENERIC_WRITE, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL
+  let out = CreateFileW(wide.ptr(), 0x40000000u32, 0u32, null, 2u32, 0x80u32, 0usize);
+  if out == 0usize || out == 0usize - 1usize {
+    let shownDump = native(dump);
+    var msg = String.from("minidump: cannot create ");
+    msg <- shownDump.view();
+    msg <- " (";
+    msg <- u64.from(GetLastError());
+    msg <- ")";
+    notes.push(msg);
+    CloseHandle(target);
+    return;
+  }
+  // MiniDumpWithFullMemory | WithHandleData | WithFullMemoryInfo | WithThreadInfo
+  if MiniDumpWriteDump(target, pid, out, 0x2u32 | 0x4u32 | 0x800u32 | 0x1000u32, null, null, null) != 0i32 {
+    notes.push(String.from("minidump: written"));
+  }
+  else {
+    var msg = String.from("minidump: MiniDumpWriteDump failed (");
+    msg <- u64.from(GetLastError());
+    msg <- ")";
+    notes.push(msg);
+  }
+  CloseHandle(out);
+  if stacks {
+    let loaded = symbolsFor(target);
+    notes.push(if loaded {String.from("symbols loaded: True")} else {String.from("symbols loaded: False")});
+    walkThreads(target, pid, 0u32, notes);
+    SymCleanup(target);
+  }
+  CloseHandle(target);
+}
