@@ -2096,19 +2096,73 @@ def find_runtime(name: str, pkg: Package, folders: list[Path], paths: list[Path]
                      f" then the folders LIB lists, then the folders PATH lists")
 
 
+def dll_store_root() -> Path:
+    """Where the one stored copy of each runtime DLL lives: CONGO_DLL_STORE,
+    else C:/src/zz-dll-store. A program's DLL is a hard link to the stored copy,
+    so worktrees share the bytes on disk instead of each holding its own."""
+    return Path(os.environ.get("CONGO_DLL_STORE") or "C:/src/zz-dll-store")
+
+
+def remove_target(target: Path) -> None:
+    """Delete a file before it is replaced. Never write into a target in place:
+    it may be a hard link, and a write goes through to every name it has."""
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def stored_copy(source: Path, name: str) -> Path | None:
+    """The store's copy of source's content, <store>/<sha256>/<name>, added once;
+    None when the store cannot be made (the caller then copies as before)."""
+    try:
+        root = dll_store_root()
+        if not root.parent.is_dir():
+            return None
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        stored = root / digest / name
+        if not stored.is_file():
+            stored.parent.mkdir(parents=True, exist_ok=True)
+            partial = stored.with_name(f"{name}.{os.getpid()}.part")
+            shutil.copyfile(source, partial)
+            os.replace(partial, stored)
+        return stored
+    except OSError:
+        return None
+
+
+def same_bytes(source: Path, target: Path) -> bool:
+    return (target.is_file() and target.stat().st_size == source.stat().st_size
+            and target.read_bytes() == source.read_bytes())
+
+
 def copy_runtime(source: Path, into: Path, name: str) -> bool:
-    """Copy a runtime DLL into a program's folder, unless the copy there is the
-    same already, byte for byte; whether it copied."""
-    return copy_if_changed(source, into / f"{name}.dll")
+    """Put a runtime DLL beside a program, unless the file there is the same
+    already, byte for byte; whether it did. It is a hard link to the store's
+    one copy of that content; where linking fails (another volume, a FAT
+    drive), a copy as before. The old file is deleted first, never written."""
+    target = into / f"{name}.dll"
+    if same_bytes(source, target):
+        return False
+    remove_target(target)
+    stored = stored_copy(source, f"{name}.dll")
+    if stored is not None:
+        try:
+            os.link(stored, target)
+            return True
+        except OSError:
+            pass
+    return copy_if_changed(source, target)
 
 
 def copy_if_changed(source: Path, target: Path) -> bool:
     """Copy a file, unless the copy at target is the same already, byte for
-    byte; whether it copied."""
-    if (target.is_file() and target.stat().st_size == source.stat().st_size
-            and target.read_bytes() == source.read_bytes()):
+    byte; whether it copied. The target is deleted first, so a hard link
+    there is unlinked, not written through."""
+    if same_bytes(source, target):
         return False
     try:
+        remove_target(target)
         shutil.copyfile(source, target)
     except OSError as exc:
         raise CongoError(f"cannot copy {source} to {target}: {exc}") from None
