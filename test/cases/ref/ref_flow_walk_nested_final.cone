@@ -1,56 +1,48 @@
-// A method whose loan walk is under way assigns fresh dictionaries to its fields: each
-// 'Dict[u64, ...]' assigned there is a type whose 'final' was first wanted by the
-// assignment, so its body is checked, and walked, on the spot. That walk is made after
-// the first, not inside it (Error 1075, row 1448; the shape of pegasus3d's ReplayLog)
+// A loan walk is under way in 'total' when the end of an 'each' body releases a 'Pile'
+// while 'items' is borrowed, and the walk asks what 'Pile''s 'final' does, which was not
+// checked yet (it is declared after 'total'; it writes a global). Reading it checks 'final'
+// on the spot, and its body is walked too (it holds a borrow in a loop). That walk is put
+// off to the end of type check, not made inside the first (Error 1075 before, row 1448;
+// the shape of pegasus3d's ReplayLog.compact and Dict's 'final')
 
 mod ref_flow_walk_nested_final;
 import stdio use *;
 import collections use *;
 
-struct LogEntry {
-  key: u64;
-  part: u64;
-  bytes: List[u8];
+fn total(items: &mut List[i32]) i32 {
+  var sum = 0i32;
+  each x in items {
+    var pile = Pile(List[i32](), x);
+    pile.items.push(x);
+    sum = sum + pile.count;
+  }
+  sum
 }
 
-pub struct ReplayLog {
-  entries: List[LogEntry];
-  at: Dict[u64, usize];
-  dead: Dict[u64, bool];
+var @threadlocal hits: i32 = 0i32;
 
-  pub fn empty() ReplayLog {
-    ReplayLog(List[LogEntry](), Dict[u64, usize](), Dict[u64, bool]())
-  }
+struct Pile {
+  items: List[i32];
+  count: i32;
 
-  pub fn add(self: &mut, key: u64, part: u64) {
-    if part != 0u64 && key == 0u64 { dead.insert(part, true); }
-    if key != 0u64 { at.insert(key, entries.len()); }
-    entries.push(LogEntry(key, part, List[u8]()));
-  }
-
-  pub fn compact(self: &mut) {
-    if dead.len() == 0usize { return; }
-    var rest = List[LogEntry].withCapacity(entries.len());
-    var index = Dict[u64, usize]();
-    var i = 0usize;
-    while i < entries.len() {
-      var e = LogEntry(0u64, 0u64, List[u8]());
-      e <-> entries[i];
-      if e.part == 0u64 || !dead.contains(&e.part) {
-        if e.key != 0u64 { index.insert(e.key, rest.len()); }
-        rest.push(e);
-      }
-      i = i + 1usize;
+  fn final(self: &uni) {
+    var rest = List[i32]();
+    each x in self.items.drain() {
+      if x > 1i32 { rest.push(x); }
     }
-    entries = rest;
-    at = index;
-    dead = Dict[u64, bool]();
+    if self.count > 5i32 { eat(rest); }
+    else { self.items = rest; }
+    hits = hits + 1i32;
   }
 }
+
+fn eat(l: List[i32]) {}
 
 fn main() {
-  var log = ReplayLog.empty();
-  log.compact();
-  printInt(i64.from(log.entries.len()));
-  printInt(i64.from(log.at.len()));
+  var l = List[i32]();
+  l.push(1i32);
+  l.push(2i32);
+  l.push(3i32);
+  printInt(i64.from(total(&mut l)));
+  printInt(i64.from(hits));
 }
