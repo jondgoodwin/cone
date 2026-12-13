@@ -204,8 +204,8 @@ fn captureHang(proc: usize, pid: u32, label: &str, repo: &Path) {
   }
   let textFile = dest.join(cat(base.view(), ".txt").view());
   writeRecord(&textFile, &notes);
-  let where = native(&dest);
-  noteLine(cat("congo: hang captured to ", where.view(), "/", base.view(), ".*").view());
+  let spot =native(&dest);
+  noteLine(cat("congo: hang captured to ", spot.view(), "/", base.view(), ".*").view());
 }
 
 // gdb's stack of every thread if gdb is here; else /proc's kernel stacks and wait channels,
@@ -241,7 +241,7 @@ fn hangLinux(pid: u32, notes: &mut List[String]) {
   var names = List[String]();
   var i = 0usize;
   while i < entries.len() {
-    names.push(String.from(entries[i].path.fileName()));
+    names.push(String.from(entries[i].name.view()));
     i = i + 1usize;
   }
   // By thread number
@@ -317,8 +317,8 @@ fn captureCrash(proc: usize, pid: u32, tid: u32, words: *u64, label: &str, repo:
   }
   let textFile = dest.join(cat(base.view(), ".txt").view());
   writeRecord(&textFile, &notes);
-  let where = native(&dest);
-  noteLine(cat("congo: crash captured to ", where.view(), "/", base.view(), ".*").view());
+  let spot =native(&dest);
+  noteLine(cat("congo: crash captured to ", spot.view(), "/", base.view(), ".*").view());
   let shownText = native(&textFile);
   shownText
 }
@@ -443,8 +443,8 @@ fn crashRecordLinux(exe: &Path, cwd: &Path, pid: u32, signal: u32, label: &str, 
   }
   let textFile = dest.join(cat(base.view(), ".txt").view());
   writeRecord(&textFile, &notes);
-  let where = native(&dest);
-  noteLine(cat("congo: crash captured to ", where.view(), "/", base.view(), ".*").view());
+  let spot =native(&dest);
+  noteLine(cat("congo: crash captured to ", spot.view(), "/", base.view(), ".*").view());
   native(&textFile)
 }
 
@@ -518,7 +518,7 @@ fn stacksOfCore(exe: &Path, core: &Path, notes: &mut List[String]) {
 extern {
   fn @c(system) OpenThread(access: u32, inherit: i32, tid: u32) usize;
   fn @c(system) OpenProcess(access: u32, inherit: i32, pid: u32) usize;
-  fn @c(system) GetThreadContext(h: usize, context: *u8) i32;
+  fn @c(system) GetThreadContext(h: usize, ctxBuf: *u8) i32;
   fn @c(system) SuspendThread(h: usize) u32;
   fn @c(system) CloseHandle(h: usize) i32;
   fn @c(system) GetLastError() u32;
@@ -538,7 +538,7 @@ extern {
   fn @c(system) SymSetOptions(options: u32) u32;
   fn @c(system) SymInitialize(process: usize, path: *u8, invade: i32) i32;
   fn @c(system) SymCleanup(process: usize) i32;
-  fn @c(system) StackWalk64(machine: u32, process: usize, thread: usize, frame: *u8, context: *u8, readMemory: *u8,
+  fn @c(system) StackWalk64(machine: u32, process: usize, thread: usize, frame: *u8, ctxBuf: *u8, readMemory: *u8,
       tableAccess: *u8, moduleBase: *u8, translate: *u8) i32;
   fn @c(system) SymFromAddr(process: usize, address: u64, displacement: *u8, symbol: *u8) i32;
   fn @c(system) SymGetLineFromAddr64(process: usize, address: u64, displacement: *u8, line: *u8) i32;
@@ -571,15 +571,15 @@ fn cText(p: *u8, off: usize, max: usize) String {
 // 'module+offset function+offset file:line' of an address, as far as the symbols reach
 fn describeAddress(proc: usize, pc: u64) String {
   var out = String();
-  let mod = zeroed(1024usize);
-  wr32(mod, 0usize, 584u32);
-  if SymGetModuleInfo64(proc, pc, mod) != 0i32 {
-    let name = cText(mod, 36usize, 32usize);
+  let modInfo = zeroed(1024usize);
+  wr32(modInfo, 0usize, 584u32);
+  if SymGetModuleInfo64(proc, pc, modInfo) != 0i32 {
+    let name = cText(modInfo, 36usize, 32usize);
     out <- name.view(), "+0x";
-    let off = hexOf(pc - rd64(mod, 8usize));
+    let off = hexOf(pc - rd64(modInfo, 8usize));
     out <- off.view(), " ";
   }
-  libc.free(mod);
+  libc.free(modInfo);
   let sym = zeroed(640usize);
   wr32(sym, 0usize, 88u32);
   wr32(sym, 80usize, 512u32);
@@ -597,16 +597,16 @@ fn describeAddress(proc: usize, pc: u64) String {
   libc.free(shift);
   let line = zeroed(48usize);
   wr32(line, 0usize, 40u32);
-  let into = zeroed(8usize);
-  if SymGetLineFromAddr64(proc, pc, into, line) != 0i32 {
+  let disp = zeroed(8usize);
+  if SymGetLineFromAddr64(proc, pc, disp, line) != 0i32 {
     // IMAGEHLP_LINE64: LineNumber at 16, FileName (a char*) at 24
-    let file = rd64(line, 24usize) as *u8;
+    let file = usize.from(rd64(line, 24usize)) as *u8;
     let name = cText(file, 0usize, 1024usize);
     out <- "  ", name.view(), ":";
     out <- u64.from(rd32(line, 16usize));
   }
   libc.free(line);
-  libc.free(into);
+  libc.free(disp);
   out
 }
 
@@ -654,10 +654,10 @@ fn symbolsFor(proc: usize) bool {
 // faulting one is suspended as it is read
 fn walkThread(proc: usize, th: usize, tid: u32, faulting: bool, notes: &mut List[String]) {
   let raw = zeroed(1232usize + 16usize);
-  let context = ((raw as usize + 15usize) & ~15usize) as *u8;
-  wr32(context, 48usize, 0x10001Fu32);
+  let ctxBuf = ((raw as usize + 15usize) & ~15usize) as *u8;
+  wr32(ctxBuf, 48usize, 0x10001Fu32);
   if !faulting { SuspendThread(th); }
-  if GetThreadContext(th, context) == 0i32 {
+  if GetThreadContext(th, ctxBuf) == 0i32 {
     var msg = String.from("thread ");
     msg <- u64.from(tid);
     msg <- ": GetThreadContext failed (";
@@ -667,9 +667,9 @@ fn walkThread(proc: usize, th: usize, tid: u32, faulting: bool, notes: &mut List
     libc.free(raw);
     return;
   }
-  let rsp = rd64(context, 0x98usize);
-  let rbp = rd64(context, 0xA0usize);
-  let rip = rd64(context, 0xF8usize);
+  let rsp = rd64(ctxBuf, 0x98usize);
+  let rbp = rd64(ctxBuf, 0xA0usize);
+  let rip = rd64(ctxBuf, 0xF8usize);
   var head = String.from("--- thread ");
   head <- u64.from(tid);
   if faulting { head <- " (FAULTING)"; }
@@ -691,7 +691,7 @@ fn walkThread(proc: usize, th: usize, tid: u32, faulting: bool, notes: &mut List
   let moduleBase = GetProcAddress(dbghelp, "SymGetModuleBase64") as *u8;
   var i = 0usize;
   while i < 64usize {
-    if StackWalk64(0x8664u32, proc, th, frame, context, null, tableAccess, moduleBase, null) == 0i32 { break; }
+    if StackWalk64(0x8664u32, proc, th, frame, ctxBuf, null, tableAccess, moduleBase, null) == 0i32 { break; }
     let pc = rd64(frame, 0usize);
     if pc == 0u64 { break; }
     var line = String.from("  #");
@@ -699,8 +699,8 @@ fn walkThread(proc: usize, th: usize, tid: u32, faulting: bool, notes: &mut List
     line <- " ";
     let pcText = hex16(pc);
     line <- pcText.view(), " ";
-    let where = describeAddress(proc, pc);
-    line <- where.view();
+    let spot =describeAddress(proc, pc);
+    line <- spot.view();
     notes.push(line);
     i = i + 1usize;
   }
@@ -815,9 +815,14 @@ fn hangWindows(proc: usize, pid: u32, dump: &Path, stacks: bool, notes: &mut Lis
     notes.push(msg);
     return;
   }
-  let wide = dump.wide();
+  var dumpNative = native(dump);
+  let wn = MultiByteToWideChar(65001u32, 0u32, dumpNative.cstr().ptr(), -1i32, null, 0i32);
+  let wide = libc.malloc((usize.from(wn) + 1usize) * 2usize) as *u16;
+  *wide = 0u16;
+  if wn > 0i32 { MultiByteToWideChar(65001u32, 0u32, dumpNative.cstr().ptr(), -1i32, wide, wn); }
   // GENERIC_WRITE, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL
-  let out = CreateFileW(wide.ptr(), 0x40000000u32, 0u32, null, 2u32, 0x80u32, 0usize);
+  let out = CreateFileW(wide, 0x40000000u32, 0u32, null, 2u32, 0x80u32, 0usize);
+  libc.free(wide as *u8);
   if out == 0usize || out == 0usize - 1usize {
     let shownDump = native(dump);
     var msg = String.from("minidump: cannot create ");
