@@ -42,7 +42,14 @@ nowhere else, and `shim/cn_plat.h` refuses any other processor).
 powershell -File packages\cnmalloc\shim\build-cn.ps1 -Out <dir>        # writes <dir>\cn.lib
 ```
 
-* A Cone program, the language suite or a package's tests: put `cn.lib` after the program's objects and before the
+* **cnmalloc is the default on Windows (row 1459).** Both Congos build `cn.lib` once per conec build (this script, kept in a
+  `cnmalloc` folder beside conestd) and put it on every program's link line after the program's objects and conestd, before
+  the default libraries. Opt out with `congo build|run|test|bench --no-cnmalloc`, with `[build] cnmalloc = false` in a
+  package's `congo.toml`, or for single tests or examples with `[build] nocnmalloc = ["alloc"]` (the test names).
+  `aio`'s test `alloc` and `iocore`'s test `jobrecord` use that last spelling. A user who still sets `_LINK_` to `cn.lib`
+  gets it once: Congo sees the name in `_LINK_`, does not add its own, and says so once on stderr. Linux is opt-in for now
+  (below).
+* By hand, a Cone program with another build tool: put `cn.lib` after the program's objects and before the
   default libraries with the `_LINK_` environment variable (`link.exe` appends it to its command line), e.g.
   `$env:_LINK_ = '"<dir>\cn.lib"'`. (Not `LINK`: that puts the shim ahead of `conestd.lib`, so conestd's own `malloc`
   calls fall through to the C runtime.) Delete a package's `build\` folder to make congo relink.

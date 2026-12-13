@@ -32,6 +32,7 @@ congo clean                delete the package's build/ folder
 congo clean hello.cone     delete a lone file's build
 congo run -D FAST -D N=2   a constant for #defined and #define
 congo build --no-cache     compile everything, whatever an earlier build left
+congo build --no-cnmalloc  Windows: link the C runtime's heap, not cnmalloc (build, run, test, check, bench)
 congo build --release --strip   no debug info, and no .pdb beside the .exe
 congo build --release --lto     optimise across the packages at link time (ThinLTO)
 congo test --allmethods         check every method of every instance, used or not
@@ -62,6 +63,14 @@ does not read and a profiler (WPA, `llvm-pdbutil`) does; on Linux it stays in
 the ELF. `--strip`, given to `build`, `run` or `test`, passes `--strip` to every
 `conec` compile, so the objects carry none, and writes no `.pdb` (and removes
 the one an earlier link left).
+
+**cnmalloc** (row 1459): on Windows every program links cnmalloc's `cn.lib` in place of the C runtime's heap
+(the Windows heap loses badly to it on concurrent allocation). Congo builds `cn.lib` once per conec build, with
+`packages/cnmalloc/shim/build-cn.ps1`, into a `cnmalloc` folder beside conestd, and puts it last on the link line,
+where `_LINK_` would. To opt out: `--no-cnmalloc` on `build`, `run`, `test`, `check` or `bench`; a `[build]` table in
+`congo.toml` with `cnmalloc = false` (no program of the package takes it) or `nocnmalloc = ["alloc"]` (those tests or
+examples, by name, do not: for a test that defines its own `malloc` family). A `_LINK_` that already names `cn.lib` is
+respected: Congo adds none and says so once. Linux is opt-in for now (`CONGO_LINK_EXTRA`, packages/cnmalloc/README.md).
 
 On Windows no link is incremental: Congo passes `/INCREMENTAL:NO`, debug and
 release. It deletes the program before every link, so there is nothing to reuse,
