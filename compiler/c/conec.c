@@ -262,6 +262,12 @@ int main(int argc, char **argv) {
     // include file is copied from, measured before anything depends on it
     if (coneopt.print_spans)
         dclSpanPrintModule((ModuleNode*)nodesGet(pgmnode->modules, 0));
+    if (coneopt.print_docs) {
+        if (errors == 0)
+            dclDocsPrint(pgmnode->modules, !coneopt.docs_private);
+        errorSummary();
+        return 0;
+    }
     if (errors == 0) {
         timerBegin(SemTimer);
         doAnalysis(&coneopt, &pgmnode);

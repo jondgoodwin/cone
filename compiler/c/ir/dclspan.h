@@ -94,4 +94,7 @@ DclCut *dclCuts(uint32_t *count);
 // the debug switch '--spans', which measures what the parser recorded
 void dclSpanPrintModule(ModuleNode *mod);
 
+// conec --docs: print the package's documentation as one JSON document (compiler/c/doc/phases/docs.md)
+void dclDocsPrint(Nodes *modules, int publicOnly);
+
 #endif
