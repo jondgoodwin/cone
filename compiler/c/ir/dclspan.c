@@ -172,6 +172,8 @@ static void dclSpanPrintList(DclSpans *list, int depth) {
         if (span->node && span->node->tag == StructTag
             && span->kind != SpanActor && span->kind != SpanActorTrait)
             dclSpanPrintList(((StructNode*)span->node)->spans, depth + 1);
+        if (span->node && span->node->tag == ModTraitTag)
+            dclSpanPrintList(((ModTraitNode*)span->node)->spans, depth + 1);
     }
 }
 
@@ -364,6 +366,8 @@ static void docPrintItem(DclSpan *span, char *modpath, char *parentpath, int inE
         members = span->members;
     else if (node && node->tag == StructTag)
         members = ((StructNode*)node)->spans;
+    else if (node && node->tag == ModTraitTag)
+        members = ((ModTraitNode*)node)->spans;
     int isenum = node && node->tag == StructTag && (node->flags & EnumType);
     int firstmember = 1;
     if (members) {
