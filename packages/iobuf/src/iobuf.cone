@@ -4,7 +4,7 @@
 // buffer is LENT to an operation by MOVING it: an IoBuf is a move type with
 // one owner, the operation takes it by value, and the completion hands it
 // back. Nothing else holds it meanwhile, and a borrow of one cannot be
-// submitted, since a '&mut IoBuf' is not an IoBuf and cannot cross to the
+// submitted, since a '&uni IoBuf' is not an IoBuf and cannot cross to the
 // thread completions arrive on (test/cases/concurrency/
 // concurrency_iobuf_loan.cone pins both refusals). Data used to fan one send
 // out to many sockets is frozen first, into Bytes that any number of owners
@@ -35,8 +35,8 @@
 //   IoBuf()         a buffer with no block, capacity 0      (BUFFERS)
 //   b.len()  b.capacity()  b.room()  b.isEmpty()
 //   b.view()              the bytes it holds, '&Array[u8]'
-//   b.spare()             the room after them, '&mut Array[u8]', to fill
-//   b.whole()             the whole block, '&mut Array[u8]'
+//   b.spare()             the room after them, '&uni Array[u8]', to fill
+//   b.whole()             the whole block, '&uni Array[u8]'
 //   b.setLen(n)           say how many bytes it holds (a panic past capacity)
 //   b.append(bytes)       copy in as many as fit: how many
 //   b.putNum(v, big)      a number or float v after the held bytes, most significant
@@ -599,7 +599,7 @@ pub struct IoBuf is Default, Move, Sendable {
 fn storeNum[T](dst: *u8, v: T, big: bool) inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
   let n = mem.sizeof[T]();
   var tmp = v;
-  let src = &mut tmp as *u8;
+  let src = &uni tmp as *u8;
   if big {
     var i = 0usize;
     while i < n {
@@ -613,7 +613,7 @@ fn storeNum[T](dst: *u8, v: T, big: bool) inline where T is u8 || T is u16 || T 
 
 fn storeUint(dst: *u8, v: u64, nbytes: usize, big: bool) inline {
   var tmp = v;
-  let src = &mut tmp as *u8;
+  let src = &uni tmp as *u8;
   if big {
     var i = 0usize;
     while i < nbytes {
@@ -632,7 +632,7 @@ pub fn tryLoadNum[T](b: &Array[u8], at: usize, big: bool) Option[T] inline where
   let n = mem.sizeof[T]();
   if at > b.len || b.len - at < n {return None[T];}
   var tmp = T.from(0u8);
-  let dst = &mut tmp as *u8;
+  let dst = &uni tmp as *u8;
   let src = &b[0usize] as *u8;
   if big {
     var i = 0usize;
@@ -652,7 +652,7 @@ pub fn tryLoadUint(b: &Array[u8], at: usize, nbytes: usize, big: bool, file: &Ar
   if nbytes == 0usize || nbytes > 8usize {panic("iobuf: tryLoadUint takes 1 to 8 bytes", file, line);}
   if at > b.len || b.len - at < nbytes {return None[u64];}
   var tmp = 0u64;
-  let dst = &mut tmp as *u8;
+  let dst = &uni tmp as *u8;
   let src = &b[0usize] as *u8;
   if big {
     var i = 0usize;
@@ -793,7 +793,7 @@ pub struct Chain is Move, Sendable {
     let room = self.lastRoom();
     if room == 0usize {return 0usize;}
     let n = if bytes.len < room {bytes.len} else {room};
-    let b = self.at(count - 1usize) as &mut IoBuf;
+    let b = self.at(count - 1usize) as &uni IoBuf;
     b.append(&bytes[0usize ..< n]);
     total = total + n;
     n

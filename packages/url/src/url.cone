@@ -117,7 +117,7 @@ fn needsEncoding(c: u8) bool {
     c == '|' || c == '}' || c >= 0x80u8
 }
 
-fn appendEncoded(out: &mut String, c: u8) {
+fn appendEncoded(out: &uni String, c: u8) {
   out.appendByte('%');
   out.appendByte(hexDigit(c >> 4u8));
   out.appendByte(hexDigit(c & 15u8));
@@ -125,7 +125,7 @@ fn appendEncoded(out: &mut String, c: u8) {
 
 // A host as written in an authority: in brackets when IPv6. The host is lent to
 // this, so the caller, whose 'out' is its own String, has shown it is no part of it
-fn appendHost(out: &mut String, host: &str, bracketed: bool) {
+fn appendHost(out: &uni String, host: &str, bracketed: bool) {
   if bracketed {
     out.append("[");
     out.append(host);
@@ -142,7 +142,7 @@ pub fn encodeComponent(text: &str) String {
   var out = String.withCapacity(s.len);
   var i = 0usize;
   while i < s.len {
-    if isUnreserved(s[i]) {out.appendByte(s[i]);} else {appendEncoded(&mut out, s[i]);}
+    if isUnreserved(s[i]) {out.appendByte(s[i]);} else {appendEncoded(&uni out, s[i]);}
     i = i + 1usize;
   }
   out
@@ -262,10 +262,10 @@ pub struct Url is Default {
   pub fn parse(text: &str) Result[Url, UrlError] {
     var u = Url();
     let t = trimEnds(text);
-    let e = parseInto(t, &mut u);
+    let e = parseInto(t, &uni u);
     if !e.isNone() {return Err[Url, UrlError](e);}
     if u.scheme.len() == 0usize {return Err[Url, UrlError](UrlError.make(0usize, "a URL starts with its scheme, as 'https:'"));}
-    let f = finish(&mut u);
+    let f = finish(&uni u);
     if !f.isNone() {return Err[Url, UrlError](f);}
     Ok[Url, UrlError](u)
   }
@@ -293,7 +293,7 @@ pub struct Url is Default {
   // the scheme's default
   pub fn authority(self: &) String {
     var out = String();
-    appendHost(&mut out, host.view(), hostKind == HostKind.Ipv6);
+    appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
     if hasPort && port != defaultPort(scheme.view()) {
       out.append(":");
       out.appendUInt(u64.from(port));
@@ -306,7 +306,7 @@ pub struct Url is Default {
   pub fn origin(self: &) String {
     var out = scheme.clone();
     out.append("://");
-    appendHost(&mut out, host.view(), hostKind == HostKind.Ipv6);
+    appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
     out.append(":");
     out.appendUInt(u64.from(self.effectivePort()));
     out
@@ -396,7 +396,7 @@ fn isScheme(s: &Array[u8]) bool {
 
 // A path, query or fragment's text, made tidy (see READING): its error, or
 // none
-fn tidy(s: &Array[u8], base: usize, out: &mut String) UrlError {
+fn tidy(s: &Array[u8], base: usize, out: &uni String) UrlError {
   var i = 0usize;
   while i < s.len {
     let c = s[i];
@@ -410,7 +410,7 @@ fn tidy(s: &Array[u8], base: usize, out: &mut String) UrlError {
 // A reference's parts, read from t into u by RFC 3986's appendix B: its
 // error, or none. Nothing is required: Url.parse and resolution check what
 // they need
-fn parseInto(t: &Array[u8], u: &mut Url) UrlError {
+fn parseInto(t: &Array[u8], u: &uni Url) UrlError {
   // The scheme: before a ':' that comes before any '/', '?' or '#'
   var i = 0usize;
   while i < t.len && t[i] != ':' && t[i] != '/' && t[i] != '?' && t[i] != '#' {i = i + 1usize;}
@@ -438,7 +438,7 @@ fn parseInto(t: &Array[u8], u: &mut Url) UrlError {
   // The path, up to '?' or '#'
   var end = pos;
   while end < t.len && t[end] != '?' && t[end] != '#' {end = end + 1usize;}
-  let pe = tidy(&t[pos ..< end], pos, &mut u.path);
+  let pe = tidy(&t[pos ..< end], pos, &uni u.path);
   if !pe.isNone() {return pe;}
   pos = end;
   // The query, up to '#'
@@ -446,21 +446,21 @@ fn parseInto(t: &Array[u8], u: &mut Url) UrlError {
     u.hasQuery = true;
     end = pos + 1usize;
     while end < t.len && t[end] != '#' {end = end + 1usize;}
-    let qe = tidy(&t[pos + 1usize ..< end], pos + 1usize, &mut u.query);
+    let qe = tidy(&t[pos + 1usize ..< end], pos + 1usize, &uni u.query);
     if !qe.isNone() {return qe;}
     pos = end;
   }
   // The fragment: the rest
   if pos < t.len && t[pos] == '#' {
     u.hasFragment = true;
-    let fe = tidy(&t[pos + 1usize ..], pos + 1usize, &mut u.fragment);
+    let fe = tidy(&t[pos + 1usize ..], pos + 1usize, &uni u.fragment);
     if !fe.isNone() {return fe;}
   }
   UrlError.none()
 }
 
 // '[userinfo@]host[:port]', a at offset base of the text
-fn parseAuthority(a: &Array[u8], base: usize, u: &mut Url) UrlError {
+fn parseAuthority(a: &Array[u8], base: usize, u: &uni Url) UrlError {
   // The user information: before the last '@'
   var at = a.len;
   var k = 0usize;
@@ -603,7 +603,7 @@ fn isIpv6(s: &Array[u8]) bool {
 
 // The checks and tidying an absolute URL takes once read: its error, or
 // none
-fn finish(u: &mut Url) UrlError {
+fn finish(u: &uni Url) UrlError {
   if u.isHttp() {
     if !u.hasAuthority || u.host.len() == 0usize {return UrlError.make(0usize, "an http or https URL has a host");}
   }
@@ -683,7 +683,7 @@ fn merge(base: &Url, rel: &str) String {
 // 5.2.2), and checked as Url.parse checks one
 pub fn resolveRef(base: &Url, ref: &str) Result[Url, UrlError] {
   var r = Url();
-  let e = parseInto(trimEnds(ref), &mut r);
+  let e = parseInto(trimEnds(ref), &uni r);
   if !e.isNone() {return Err[Url, UrlError](e);}
   var t = Url();
   if r.scheme.len() > 0usize {
@@ -731,7 +731,7 @@ pub fn resolveRef(base: &Url, ref: &str) Result[Url, UrlError] {
     t.fragment = fragment;
     t.hasFragment = hasFragment;
   }
-  let f = finish(&mut t);
+  let f = finish(&uni t);
   if !f.isNone() {return Err[Url, UrlError](f);}
   Ok[Url, UrlError](t)
 }

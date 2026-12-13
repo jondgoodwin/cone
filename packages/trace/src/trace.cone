@@ -702,7 +702,7 @@ pub fn installPair(first: Uni[Sink], second: Uni[Sink]) bool {
 fn installed(st: *State, n: u32) {
   mem.atomicStore[u32](&(*st).installed as *u32, n, MemOrder.Release);
   var spec = Array[u8, 1024]() <- fill 0u8;
-  let len = readEnv(&mut spec);
+  let len = readEnv(&uni spec);
   if len != noEnv {
     applyFilter(&mut (*st).operator, mem.sliceFromParts[u8](&spec as *u8, len));
   }
@@ -1025,11 +1025,11 @@ extern fn @c _wgetenv(name: *u16) *u16;
 // set. On Windows it is read from the C runtime's wide environment (where the
 // env package sets variables); a character past ASCII becomes 0xFF, which no
 // directive accepts. What does not fit is cut
-fn readEnv(buf: &mut Array[u8, 1024]) usize {
+fn readEnv(buf: &uni Array[u8, 1024]) usize {
   #if #os == .windows {readEnvWindows(buf)} #else {readEnvPosix(buf)}
 }
 
-fn readEnvWindows(buf: &mut Array[u8, 1024]) usize {
+fn readEnvWindows(buf: &uni Array[u8, 1024]) usize {
   let name = [67u16, 79u16, 78u16, 69u16, 95u16, 84u16, 82u16, 65u16, 67u16, 69u16, 0u16];
   let v = _wgetenv(&name as *u16);
   if v == null {
@@ -1044,7 +1044,7 @@ fn readEnvWindows(buf: &mut Array[u8, 1024]) usize {
   n
 }
 
-fn readEnvPosix(buf: &mut Array[u8, 1024]) usize {
+fn readEnvPosix(buf: &uni Array[u8, 1024]) usize {
   let v = getenv("CONE_TRACE");
   if v == null {
     return noEnv;
@@ -1065,7 +1065,7 @@ fn readEnvPosix(buf: &mut Array[u8, 1024]) usize {
 // running and why. Its events then carry what it answers
 pub fn setContextProvider(provider: &fn() Context) {
   var f = provider;
-  mem.atomicStore[usize](&(*state()).provider as *usize, mem.readRaw[usize](&mut f as *usize), MemOrder.Release);
+  mem.atomicStore[usize](&(*state()).provider as *usize, mem.readRaw[usize](&uni f as *usize), MemOrder.Release);
 }
 
 fn contextNow(st: *State) Context {
@@ -1073,7 +1073,7 @@ fn contextNow(st: *State) Context {
   if p == 0usize {
     return Context();
   }
-  let f = mem.readRaw[&fn() Context](&mut p as *(&fn() Context));
+  let f = mem.readRaw[&fn() Context](&uni p as *(&fn() Context));
   f()
 }
 
@@ -1123,13 +1123,13 @@ pub fn ticks() u64 {
 
 fn ticksWindows() u64 {
   var count = 0i64;
-  QueryPerformanceCounter(&mut count as *i64);
+  QueryPerformanceCounter(&uni count as *i64);
   u64.from(count)
 }
 
 fn ticksPosix() u64 {
   var ts = PosixTimespec(0i64, 0i64);
-  clock_gettime(clockMonotonic, &mut ts as *PosixTimespec);
+  clock_gettime(clockMonotonic, &uni ts as *PosixTimespec);
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
 }
 
@@ -1137,7 +1137,7 @@ fn ticksPosix() u64 {
 pub fn clockFrequency() u64 {
   #if #os == .windows {
     var f = 0i64;
-    QueryPerformanceFrequency(&mut f as *i64);
+    QueryPerformanceFrequency(&uni f as *i64);
     u64.from(f)
   } #else {
     1000000000u64
@@ -1240,7 +1240,7 @@ pub struct Message {
 
 // A message's writer dies: what it wrote is the message's now
 fn messageTextDone(w: &uni TextOut) {
-  let me = w.ownerOf() as &mut Message;
+  let me = w.ownerOf() as &uni Message;
   me.len = w.used();
 }
 
@@ -1322,10 +1322,10 @@ pub struct Private[T] {
   pub fn toDebug(self: &, out: &uni TextOut) {
     // Only a log record's writer ends in logTextDone: any other writer's owner is not a record
     if out.done == &logTextDone as usize {
-      let rec = out.ownerOf() as &mut LogRecord;
+      let rec = out.ownerOf() as &uni LogRecord;
       if rec.allow {
         var t = Message();
-        debugInto(&mut t, self.v);
+        debugInto(&uni t, self.v);
         rec.takePrivate(&t.buf as *u8, t.len);
       }
     }
@@ -1337,7 +1337,7 @@ pub struct Private[T] {
 }
 
 // (a free function: inside Private, 'toDebug' names its own method)
-fn debugInto[T](m: &mut Message, x: &T) {
+fn debugInto[T](m: &uni Message, x: &T) {
   m <- toDebug(x);
 }
 
@@ -1562,7 +1562,7 @@ pub struct LogRecord is DebugText {
 
 // A record's writer dies: what it wrote is the message's, and a field of it
 fn logTextDone(w: &uni TextOut) {
-  let me = w.ownerOf() as &mut LogRecord;
+  let me = w.ownerOf() as &uni LogRecord;
   me.msg.len = w.used();
   me.endText();
 }

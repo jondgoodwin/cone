@@ -17,7 +17,7 @@
 //
 // The generator is a VALUE: an 'Rng' holds its own state (four u64 and the
 // spare half of a normal pair), with no global and no thread-local behind it.
-// Make one per use, hand it to the function that needs numbers as '&mut Rng',
+// Make one per use, hand it to the function that needs numbers as '&uni Rng',
 // give each thread its own ('jumped' makes streams that cannot overlap). The
 // same 'Rng' value is never shared between threads.
 //
@@ -132,7 +132,7 @@ pub fn osFill(buf: &mut Array[u8]) Result[void, OsRandomError] {
   #if #os == .windows {
     while i < buf.len {
       var w = 0u32;
-      let rc = randS(&mut w as *u32);
+      let rc = randS(&uni w as *u32);
       if rc != 0i32 { return Err[void, OsRandomError](OsRandomError(rc)); }
       var k = 0usize;
       while k < 4usize && i < buf.len {
@@ -146,7 +146,7 @@ pub fn osFill(buf: &mut Array[u8]) Result[void, OsRandomError] {
     while i < buf.len {
       var n = buf.len - i;
       if n > 256usize { n = 256usize; }
-      let rc = getEntropy(&mut buf[i] as *u8, n);
+      let rc = getEntropy(&uni buf[i] as *u8, n);
       if rc != 0i32 { return Err[void, OsRandomError](OsRandomError(rc)); }
       i = i + n;
     }
@@ -157,7 +157,7 @@ pub fn osFill(buf: &mut Array[u8]) Result[void, OsRandomError] {
 // 64 random bits from the OS, or None if it refused: eight bytes of 'osFill'
 fn osWord() Option[u64] {
   var b = Array[u8, 8]() <- fill 0u8;
-  match osFill(&mut b) {
+  match osFill(&uni b) {
     case is Err { return None; }
     case is Ok { }
   }
@@ -176,7 +176,7 @@ fn osWord() Option[u64] {
 // the state moves on by an odd constant and the new state is scrambled. It is
 // what 'fromSeed' expands a seed with, and is public for a caller who wants a
 // generator of one u64 of state
-pub fn splitMix64(state: &mut u64) u64 {
+pub fn splitMix64(state: &uni u64) u64 {
   *state = *state + 0x9e3779b97f4a7c15u64;
   var z = *state;
   z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64;
@@ -255,10 +255,10 @@ pub struct Rng {
   // state words. The same seed gives the same numbers on every platform
   pub fn fromSeed(seed: u64) Rng {
     var sm = seed;
-    let a = splitMix64(&mut sm);
-    let b = splitMix64(&mut sm);
-    let c = splitMix64(&mut sm);
-    let d = splitMix64(&mut sm);
+    let a = splitMix64(&uni sm);
+    let b = splitMix64(&uni sm);
+    let c = splitMix64(&uni sm);
+    let d = splitMix64(&uni sm);
     Rng(a, b, c, d, 0.0, false)
   }
 
@@ -306,17 +306,17 @@ pub struct Rng {
   }
 
   // The next 32 random bits: the high half of a draw
-  pub fn nextU32(self: &mut) u32 { u32.from(self.next() >> 32u64) }
+  pub fn nextU32(self: &uni) u32 { u32.from(self.next() >> 32u64) }
 
   // A fair coin
-  pub fn nextBool(self: &mut) bool { (self.next() >> 63u64) == 1u64 }
+  pub fn nextBool(self: &uni) bool { (self.next() >> 63u64) == 1u64 }
 
   // True with probability p (never for p <= 0, always for p >= 1)
-  pub fn chance(self: &mut, p: f64) bool { self.unit() < p }
+  pub fn chance(self: &uni, p: f64) bool { self.unit() < p }
 
   // Advance 2^128 steps at once, the reference 'jump': 2^128 non-overlapping
   // streams of 2^128 draws each, one per thread or actor
-  pub fn jump(self: &mut) {
+  pub fn jump(self: &uni) {
     var a = 0u64;
     var b = 0u64;
     var c = 0u64;
@@ -346,7 +346,7 @@ pub struct Rng {
 
   // A generator at this one's place, while this one jumps 2^128 steps ahead:
   // call it again for the next stream
-  pub fn jumped(self: &mut) Rng {
+  pub fn jumped(self: &uni) Rng {
     let child = self.copyOf();
     self.jump();
     child
@@ -355,7 +355,7 @@ pub struct Rng {
   // -------- integers --------
 
   // An integer in [0, n), every one equally likely (Lemire's method). 0 if n is 0
-  pub fn below(self: &mut, n: u64) u64 {
+  pub fn below(self: &uni, n: u64) u64 {
     if n == 0u64 { return 0u64; }
     var m = mulWide(self.next(), n);
     if m.1 < n {
@@ -369,17 +369,17 @@ pub struct Rng {
   }
 
   // An index in [0, len) (0 for an empty length: check it first)
-  pub fn index(self: &mut, len: usize) usize { usize.from(self.below(u64.from(len))) }
+  pub fn index(self: &uni, len: usize) usize { usize.from(self.below(u64.from(len))) }
 
   // An integer in [lo, hi): lo if the range is empty
-  pub fn rangeU64(self: &mut, lo: u64, hi: u64) u64 {
+  pub fn rangeU64(self: &uni, lo: u64, hi: u64) u64 {
     if hi <= lo { return lo; }
     lo + self.below(hi - lo)
   }
 
   // An integer in [lo, hi]: lo if hi is under it; the whole type if lo is 0 and
   // hi the largest
-  pub fn closedU64(self: &mut, lo: u64, hi: u64) u64 {
+  pub fn closedU64(self: &uni, lo: u64, hi: u64) u64 {
     if hi < lo { return lo; }
     let span = hi - lo + 1u64;
     if span == 0u64 { return self.next(); }
@@ -387,14 +387,14 @@ pub struct Rng {
   }
 
   // An integer in [lo, hi): lo if the range is empty
-  pub fn rangeI64(self: &mut, lo: i64, hi: i64) i64 {
+  pub fn rangeI64(self: &uni, lo: i64, hi: i64) i64 {
     if hi <= lo { return lo; }
     i64.from((u64.from(lo)) + self.below((u64.from(hi)) - (u64.from(lo))))
   }
 
   // An integer in [lo, hi]: lo if hi is under it; the whole type if the ends
   // are its ends
-  pub fn closedI64(self: &mut, lo: i64, hi: i64) i64 {
+  pub fn closedI64(self: &uni, lo: i64, hi: i64) i64 {
     if hi < lo { return lo; }
     let span = (u64.from(hi)) - (u64.from(lo)) + 1u64;
     if span == 0u64 { return i64.from(self.next()); }
@@ -409,19 +409,19 @@ pub struct Rng {
   }
 
   // A float in [0, 1): a multiple of 2^-24, the top 24 bits of a draw
-  pub fn unitF32(self: &mut) f32 {
+  pub fn unitF32(self: &uni) f32 {
     f32.from(self.next() >> 40u64) * (1.0 / 16777216.0)
   }
 
   // A float in [lo, hi) (lo + (hi - lo) * unit: the top can round up to hi
   // when the ends are far from the same size)
-  pub fn rangeF64(self: &mut, lo: f64, hi: f64) f64 { lo + (hi - lo) * self.unit() }
+  pub fn rangeF64(self: &uni, lo: f64, hi: f64) f64 { lo + (hi - lo) * self.unit() }
 
   // -------- lists --------
 
   // The list's values in a random order (Fisher-Yates), every order equally
   // likely
-  pub fn shuffle[T](self: &mut, items: &mut List[T]) {
+  pub fn shuffle[T](self: &uni, items: &uni List[T]) {
     var i = items.len();
     while i > 1usize {
       i = i - 1usize;
@@ -431,25 +431,25 @@ pub struct Rng {
   }
 
   // The shuffled list 0, 1, ..., n - 1
-  pub fn permutation(self: &mut, n: usize) List[usize] {
+  pub fn permutation(self: &uni, n: usize) List[usize] {
     var order = List[usize]();
     var i = 0usize;
     while i < n {
       order.push(i);
       i = i + 1usize;
     }
-    self.shuffle(&mut order);
+    self.shuffle(&uni order);
     order
   }
 
   // The index of a random element of a list of this length: None if it is empty
-  pub fn choiceIndex(self: &mut, len: usize) Option[usize] {
+  pub fn choiceIndex(self: &uni, len: usize) Option[usize] {
     if len == 0usize { return None; }
     Some[usize](self.index(len))
   }
 
   // A borrow of a random element of the list: None if it is empty
-  pub fn choice[T](self: &mut, items: &'a List[T]) Option[&'a T] {
+  pub fn choice[T](self: &uni, items: &'a List[T]) Option[&'a T] {
     if items.len() == 0usize { return None; }
     items.get(self.index(items.len()))
   }
@@ -458,7 +458,7 @@ pub struct Rng {
 
   // A normal number, mean 0 and standard deviation 1 (Marsaglia's polar
   // method): the pair a draw gives is one now and one on the next call
-  pub fn normal(self: &mut) f64 {
+  pub fn normal(self: &uni) f64 {
     if hasSpare {
       hasSpare = false;
       return spare;
@@ -479,15 +479,15 @@ pub struct Rng {
   }
 
   // A normal number with this mean and standard deviation
-  pub fn normalWith(self: &mut, mean: f64, deviation: f64) f64 { mean + deviation * self.normal() }
+  pub fn normalWith(self: &uni, mean: f64, deviation: f64) f64 { mean + deviation * self.normal() }
 
   // An exponential number of rate 1 (mean 1), by inversion: -ln(1 - u)
-  pub fn exponential(self: &mut) f64 {
+  pub fn exponential(self: &uni) f64 {
     0.0 - lnPositive(1.0 - self.unit())
   }
 
   // An exponential number of this rate (mean 1 / rate)
-  pub fn exponentialWith(self: &mut, rate: f64) f64 { self.exponential() / rate }
+  pub fn exponentialWith(self: &uni, rate: f64) f64 { self.exponential() / rate }
 }
 
 // The four words of xoshiro256**'s 'jump' polynomial (the reference's JUMP)
