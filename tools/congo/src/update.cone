@@ -194,13 +194,13 @@ fn siteUrl(site: &str, name: &str) String {
 }
 
 // Run curl for an https URL; its output (to stdout, or to `into` when given)
-fn curlGet(url: &str, into: &Path, seconds: &str) Result[String, String] {
+fn curlGet(url: &str, dest: &Path, seconds: &str) Result[String, String] {
   var args = argList("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https");
   args.push(String.from("--max-time"));
   args.push(String.from(seconds));
-  if into.view().len() > 0usize {
+  if dest.view().len() > 0usize {
     args.push(String.from("-o"));
-    args.push(native(into));
+    args.push(native(dest));
   }
   args.push(String.from(url));
   match process.run(args.view()) {
@@ -359,19 +359,19 @@ fn discardFolder(folder: &Path) {
 }
 
 // fs.rename, tried for a few seconds, where a virus scanner can hold files just written
-fn renameFolder(source: &Path, target: &Path) Result[void, fs.FsError] {
+fn renameFolder(source: &Path, target: &Path) Result[void, String] {
   var attempt = 0i32;
   while true {
     match fs.rename(source, target) {
-      case is Ok { return Ok[void, fs.FsError](nil); }
+      case is Ok { return Ok[void, String](nil); }
       case let Err(e) {
         attempt = attempt + 1i32;
-        if attempt >= 10i32 { return Err[void, fs.FsError](e.clone()); }
+        if attempt >= 10i32 { return Err[void, String](fsMessage(&e)); }
       }
     }
     thread.sleep(time.Duration.fromMillis(300i64));
   }
-  Ok[void, fs.FsError](nil)
+  Ok[void, String](nil)
 }
 
 // One run at a time changes an install: the lock file is held open, shared with
@@ -394,7 +394,7 @@ fn takeLock(root: &Path) Result[usize, String] {
 // exchange: `root` is renamed away and `new` renamed to it, two renames; it
 // renames a folder whose programs are running (this one, a conec), and refuses
 // one that is some process's current folder or holds an open file.
-fn swapFolders(new: &Path, root: &Path, keep: &Path) Result[void, String] {
+fn swapFolders(fresh: &Path, root: &Path, keep: &Path) Result[void, String] {
   match fs.currentDir() {
     case let Ok(here) {
       if samePath(&here, root) || here.view().startsWith(cat(root.view(), "\\").view()) || here.view().startsWith(cat(root.view(), "/").view()) {
@@ -404,15 +404,15 @@ fn swapFolders(new: &Path, root: &Path, keep: &Path) Result[void, String] {
     case is Err {}
   }
   var aside = keep.clone();
-  if samePath(keep, new) { aside = beside(root, ".rollback"); }
+  if samePath(keep, fresh) { aside = beside(root, ".rollback"); }
   match renameFolder(root, &aside) {
     case is Ok {}
-    case let Err(e) { return Err[void, String](fsMessage(&e)); }
+    case let Err(e) { return Err[void, String](e.clone()); }
   }
-  match renameFolder(new, root) {
+  match renameFolder(fresh, root) {
     case is Ok {}
     case let Err(e) {
-      let why = fsMessage(&e);
+      let why = e.clone();
       match renameFolder(&aside, root) {
         case is Ok {}
         case is Err {
@@ -425,7 +425,7 @@ fn swapFolders(new: &Path, root: &Path, keep: &Path) Result[void, String] {
   if !samePath(&aside, keep) {
     match renameFolder(&aside, keep) {
       case is Ok {}
-      case let Err(e) { return Err[void, String](fsMessage(&e)); }
+      case let Err(e) { return Err[void, String](e.clone()); }
     }
   }
   succeeded()
@@ -573,7 +573,7 @@ fn updateInstall(root: &Path, here: &Release) Result[void, String] {
         if fs.exists(&previous) {
           match renameFolder(&previous, &replaced) {
             case is Ok {}
-            case let Err(e) { problem = fsMessage(&e); movedBack = false; }
+            case let Err(e) { problem = e.clone(); movedBack = false; }
           }
         }
         if movedBack {
