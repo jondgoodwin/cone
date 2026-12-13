@@ -611,6 +611,11 @@ int loanNearApart(PathSet *a, PathSet *b, uint32_t *la, uint32_t *lb);
 // The function the loan walk is in
 FnDclNode *flowPathCurrentFn(void);
 
+// True while a loan walk is running. The walk's state is one walk's, so a function
+// whose body is checked meanwhile (a generic type first used by the walk checks its
+// methods) must not be walked then: its walk is put off (shapeWalkDefer)
+int flowPathWalking(void);
+
 // A function's signature as written, from its name to the end of its result;
 // false where its text is not to be had
 int flowPathSigText(FnDclNode *fn, char *out, size_t size);
