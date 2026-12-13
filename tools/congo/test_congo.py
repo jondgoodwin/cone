@@ -487,6 +487,7 @@ class Scenarios(unittest.TestCase):
         built = self.congo("build", cwd=pkg, ok=False)
         self.assertEqual(built.returncode, 1)
 
+    @unittest.skipIf(CONGO_EXE, "no doc in the Cone Congo until row 1461")
     def test_doc_writes_json_and_html_for_a_two_module_package(self):
         """'congo doc' (row 1456): conec --docs's JSON for the package, as the
         golden file holds it, and a page of it with the summary of what is missing"""
