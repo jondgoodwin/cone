@@ -1,0 +1,356 @@
+// The sendshare package: ONE SEND SHARE for a whole server (row 1089). Every HTTP/2 and HTTP/3 connection of the
+// process draws the pool bytes it holds on their way out from one count, waits when it cannot draw, and is let go when
+// its send side has not moved for a deadline.
+//
+//   import sendshare use *;
+//
+//   SendShare.configure(cap, floor)     the cap (pool bytes) and the floor (pool bytes) of every holder; defaults 36 MiB, 84 KiB
+//   SendShare.stats() ShareStats        the counts (see ShareStats)
+//   Holder.make()                       one per connection; a move type, its death gives back everything it holds
+//   h.setLevel(bytes)                   the pool bytes the connection holds now (capacity), set after the fact: never refused
+//   h.canRaise(n) bool                  whether a connection holding 'held()' could hold n more bytes now, without waiting
+//   h.waitFor(n, wake) bool             can't? register for a wake. True if the retry made right after registering succeeded
+//   h.held() usize                      what setLevel last said
+//   h.progress(now)                     the send side moved (a write taken by the socket; bytes acknowledged)
+//   h.stalledAt(d) Option[Instant]      the instant the connection has gone 'd' with no progress while holding bytes, if it holds any
+//   h.stalled(now, d) bool
+//
+// THE FLOOR. A connection that holds any byte holds a reserve of at least 'floor' pool bytes: it is a HOLDER. The
+// reserve of a holder is max(held, floor); the sum of the reserves is the one count, 'reserved', and it never passes the
+// cap except by bytes that already exist (setLevel records what is there, it does not refuse). A holder that holds
+// less than its floor can always take more up to it: the floor is a guarantee, and it is why the in-order reader of
+// row 861 cannot deadlock. A connection holding nothing becomes a holder only if the floor fits the cap: otherwise it
+// waits, and the waiters are served FIFO, so nobody starves. Floors are reserved only while a connection holds something
+// to send, so the 10,000th connection of a server does not cost a floor while it is idle.
+//
+// THE WAKE (the silent failure is a waiter never woken). 'waitFor' takes the queue's lock, adds the waiter, bumps 'waiting',
+// and then retries the draw once, still under the lock, before it returns. A release does 'reserved.sub', then reads
+// 'waiting' (both SeqCst): either the registering retry saw the freed bytes, or the releaser sees waiting > 0 and takes the lock
+// after the entry is in. The releaser then serves the head while its reserve fits: it adds the waiter's reserve to the count on
+// the waiter's behalf (a grant, the waiter's 'granted'), pops it, and calls its waker after the lock is dropped: one
+// call for each waiter woken, never one for each byte. A holder takes the grant in at its next call. A waiter that dies with
+// a grant gives it back. 'kick' is the backstop a connection's timer may call: it serves the head the same way, and counts
+// a wake it had to make as 'missedWakes' (a test asserts 0).
+//
+// THE DEADLINE. The holder's clock starts when it first holds bytes and restarts at each 'progress'; it stops when the
+// holder holds nothing. 'stalledAt' is where the clock ends (progress + d). It is not a rate: any progress resets it.
+mod sendshare;
+
+import collections use Deque, List;
+import sync use Arc, Mutex;
+import time use Instant, Duration;
+
+pub const defaultCap = 37748736usize;     // 36 MiB: three quarters of the default pool's bound less its reserve (what HTTP/2 used)
+pub const defaultFloor = 86016usize;      // 84 KiB: a TLS record's wire block (64 KiB), a payload block and a head block
+pub const defaultStall = 30;              // seconds: D, the send side's deadline
+
+let reserved: Atomic[usize];       // the sum of the holders' reserves, and the grants not yet taken in
+let capBytes: Atomic[usize];
+let floorBytes: Atomic[usize];
+let readyCount: Atomic[usize];     // woken waiters whose wake is not yet called (runWakes)
+let waiting: Atomic[usize];       // entries in the queue (the dead ones not yet popped too)
+let holders: Atomic[usize];        // Holders that hold something
+let wakeCount: Atomic[u64];
+let missedCount: Atomic[u64];
+let stallCount: Atomic[u64];
+let peakReserved: Atomic[usize];
+let nextId: Atomic[u64];
+let queue: Arc[Mutex, Waiters];
+
+fn @initpure init() {
+  reserved = Atomic[usize].of(0usize);
+  capBytes = Atomic[usize].of(defaultCap);
+  floorBytes = Atomic[usize].of(defaultFloor);
+  waiting = Atomic[usize].of(0usize);
+  readyCount = Atomic[usize].of(0usize);
+  holders = Atomic[usize].of(0usize);
+  wakeCount = Atomic[u64].of(0u64);
+  missedCount = Atomic[u64].of(0u64);
+  stallCount = Atomic[u64].of(0u64);
+  peakReserved = Atomic[usize].of(0usize);
+  nextId = Atomic[u64].of(1u64);
+  queue = Arc[Mutex, Waiters](Waiters(Deque[Waiter](), List[Waiter]()));
+}
+
+// What the share counts, at this moment
+pub struct ShareStats {
+  pub cap: usize;
+  pub floor: usize;
+  pub reserved: usize;       // the count (holders' reserves, grants included)
+  pub peak: usize;           // the most 'reserved' has been since 'configure' or 'resetStats'
+  pub holders: usize;
+  pub waiters: usize;
+  pub wakes: u64;
+  pub missedWakes: u64;
+  pub stallClosed: u64;
+}
+
+struct Slot {
+  pub id: u64;
+  pub granted: Atomic[usize];     // reserve added to the count for this holder by a releaser, not yet taken in
+  pub queued: Atomic[bool];
+  pub dead: Atomic[bool];
+}
+
+struct Waiter is Move {
+  pub slot: Arc[imm, Slot];
+  pub delta: usize;             // the reserve it needs added
+  pub host: u64;                // which host takes its wake (takeWakes)
+  pub token: u64;               // what the host knows the waiter by
+}
+
+struct Waiters {pub list: Deque[Waiter]; pub ready: List[Waiter];}
+
+pub struct SendShare {
+  // Set the cap and the floor, and zero the counts. For a program's start (or a test's): holders alive keep what they hold
+  pub fn configure(cap: usize, floor: usize) {
+    capBytes.store(cap);
+    floorBytes.store(floor);
+    SendShare.resetStats();
+  }
+
+  pub fn resetStats() {
+    wakeCount.store(0u64);
+    missedCount.store(0u64);
+    stallCount.store(0u64);
+    peakReserved.store(reserved.load());
+  }
+
+  pub fn cap() usize {capBytes.load()}
+  pub fn floor() usize {floorBytes.load()}
+
+  pub fn stats() ShareStats {
+    ShareStats(capBytes.load(), floorBytes.load(), reserved.load(), peakReserved.load(), holders.load(), waiting.load(),
+      wakeCount.load(), missedCount.load(), stallCount.load())
+  }
+
+  // A connection was closed for a stalled send side (the counter is the stack's: the host calls this)
+  pub fn countStall() {stallCount.add(1u64);}
+
+  // The backstop: serve the head of the queue if it fits. A wake made here is one 'release' should have made
+  pub fn kick() {
+    pump(true);
+  }
+
+  // The wakes the share has made for `host` and not yet taken, as the tokens their waiters gave: appended to out, once per
+  // waiter. Freeing bytes only queues them (a wake is a token, not a call, so nothing runs inside a connection that may be
+  // borrowed from a pool); each host takes its own between turns, where nothing is borrowed, and acts on them. One atomic
+  // load when nothing is queued
+  pub fn takeWakes(host: u64, out: &mut List[u64]) {
+    if readyCount.load() == 0usize {return;}
+    let q = &uni *queue;
+    var keep = List[Waiter]();
+    while q.ready.len() > 0usize {
+      let w = q.ready.pop().unwrap();
+      if w.host == host {out.push(w.token);} else {keep.push(w);}
+    }
+    readyCount.store(keep.len());
+    while keep.len() > 0usize {q.ready.push(keep.pop().unwrap());}
+  }
+}
+fn bump(now: usize) {
+  let p = peakReserved.load();
+  if now > p {peakReserved.max(now);}
+}
+
+// Add delta to the count if it still fits the cap
+fn tryReserve(delta: usize) bool {
+  if delta == 0usize {return true;}
+  let cap = capBytes.load();
+  while true {
+    let cur = reserved.load();
+    if cur + delta > cap {return false;}
+    let old, ok = reserved.compareSwap(cur, cur + delta);
+    if ok {
+      bump(cur + delta);
+      return true;
+    }
+  }
+  false
+}
+
+// Serve the head of the queue while it fits: a grant for each, then its wake, after the lock is let go
+fn pump(backstop: bool) {
+  var wakes = List[Waiter]();
+  {
+    let q = &uni *queue;
+    while true {
+      var head = None[usize];
+      var dead = false;
+      match q.list.peekFront() {
+        case let Some(w) {
+          head = Some[usize](w.delta);
+          dead = w.slot.dead.load();
+        }
+        else {}
+      }
+      match head {
+        case let Some(delta) {
+          if dead {
+            let w = q.list.popFront().unwrap();
+            w.slot.queued.store(false);
+            waiting.sub(1usize);
+          } else if tryReserve(delta) {
+            let w = q.list.popFront().unwrap();
+            w.slot.granted.add(delta);
+            w.slot.queued.store(false);
+            waiting.sub(1usize);
+            wakes.push(w);
+          } else {
+            break;
+          }
+        }
+        else {break;}
+      }
+    }
+  }
+  // the wakes are queued, not called: a wake may do anything (see runWakes)
+  let n = wakes.len();
+  if n > 0usize {
+    wakeCount.add(u64.from(n));
+    if backstop {missedCount.add(u64.from(n));}
+    let q = &uni *queue;
+    while wakes.len() > 0usize {q.ready.push(wakes.pop().unwrap());}
+    readyCount.add(n);
+  }
+}
+
+// One connection's side of the share. Not shared between threads (its owner uses it from one at a time); the count and
+// the queue are what threads share
+pub struct Holder is Move {
+  slot: Arc[imm, Slot];
+  level: usize;          // the bytes it holds, as setLevel last said
+  res: usize;            // its reserve in the count: max(level, floor) while level > 0
+  last: Instant;         // the last progress, or when it began to hold bytes
+
+  pub fn make() Holder {
+    let id = nextId.add(1u64);
+    Holder(Arc[imm, Slot](Slot(id, Atomic[usize].of(0usize), Atomic[bool].of(false), Atomic[bool].of(false))), 0usize, 0usize, Instant.now())
+  }
+
+  pub fn held(self: &) usize {level}
+
+  fn reserveOf(n: usize) usize {
+    if n == 0usize {return 0usize;}
+    var f = floorBytes.load();
+    #if #defined("MUT_SHARE_NO_FLOOR") {f = 0usize;}   // mutant: no floor (an in-order reader behind a full share waits forever)
+    if n < f {f} else {n}
+  }
+
+  // A grant, taken into this holder's reserve
+  fn absorb(self: &mut) {
+    let g = slot.granted.swap(0usize);
+    if g > 0usize {
+      if res == 0usize {holders.add(1usize);}
+      res = res + g;
+    }
+  }
+
+  // Give back reserve the level no longer needs
+  fn trim(self: &mut) {
+    let want = Holder.reserveOf(level);
+    if res > want {
+      let freed = res - want;
+      res = want;
+      if want == 0usize {holders.sub(1usize);}
+      reserved.sub(freed);
+      if waiting.load() > 0usize {pump(false);}
+    }
+  }
+
+  // Whether n more bytes could be held now without waiting: the reserve already covers them, or the extra fits and nobody waits ahead
+  pub fn canRaise(self: &, n: usize) bool {self.canRaiseFrom(level, n)}
+
+  // The same, the holder being at lv bytes now (its level as last recorded may be behind)
+  pub fn canRaiseFrom(self: &, lv: usize, n: usize) bool {
+    let have = res + slot.granted.load();
+    let need = Holder.reserveOf(lv + n);
+    if need <= have {return true;}
+    if waiting.load() > 0usize {return false;}
+    reserved.load() + (need - have) <= capBytes.load()
+  }
+
+  // The bytes held now, recorded after the fact. A rise is never refused (the bytes are there); a fall gives reserve back
+  // and serves waiters
+  pub fn setLevel(self: &mut, bytes: usize) {
+    self.absorb();
+    if bytes > level {
+      if level == 0usize {last = Instant.now();}
+      level = bytes;
+      let need = Holder.reserveOf(bytes);
+      if need > res {
+        let extra = need - res;
+        if res == 0usize {holders.add(1usize);}
+        res = need;
+        let now = reserved.add(extra) + extra;
+        bump(now);
+      }
+    } else if bytes < level {
+      level = bytes;
+      self.trim();
+    }
+  }
+
+  // Can't hold n more now: register to be woken ('wake' is called, once, when the reserve for them was granted), then try once
+  // more. True if that retry succeeded: no wake will come (the reserve is this holder's, take n with setLevel)
+  pub fn waitFor(self: &mut, n: usize, host: u64, token: u64) bool {
+    self.absorb();
+    let need = Holder.reserveOf(level + n);
+    if need <= res {return true;}
+    let delta = need - res;
+    var ok = false;
+    {
+      let q = &uni *queue;
+      if !slot.queued.load() {
+        slot.queued.store(true);
+        waiting.add(1usize);
+        q.list.push(Waiter(slot, delta, host, token));
+      }
+      // the retry, under the lock: this entry is at the head and the reserve fits
+      var atHead = false;
+      match q.list.peekFront() {
+        case let Some(w) {atHead = w.slot.id == slot.id;}
+        else {}
+      }
+      if atHead && tryReserve(delta) {
+        let w = q.list.popFront().unwrap();
+        w.slot.queued.store(false);
+        waiting.sub(1usize);
+        if res == 0usize {holders.add(1usize);}
+        res = res + delta;
+        ok = true;
+      }
+    }
+    ok
+  }
+
+  // The connection is over though its Holder lives on: give back everything, leave the queue, and hold nothing again
+  pub fn leave(self: &mut) {
+    slot.dead.store(true);
+    self.absorb();
+    level = 0usize;
+    self.trim();
+    if slot.queued.load() && waiting.load() > 0usize {pump(false);}
+  }
+
+  // The send side moved
+  pub fn progress(self: &mut, now: Instant) {last = now;}
+
+  // When the deadline is reached with no more progress: None while it holds nothing
+  pub fn stalledAt(self: &, d: Duration) Option[Instant] {
+    if level == 0usize {None[Instant]} else {Some[Instant](last + d)}
+  }
+
+  pub fn stalled(self: &, now: Instant, d: Duration) bool {
+    level > 0usize && now >= last + d
+  }
+
+  fn final(self: &uni) {
+    slot.dead.store(true);
+    let g = slot.granted.swap(0usize);
+    let all = res + g;
+    if res > 0usize {holders.sub(1usize);}
+    if all > 0usize {reserved.sub(all);}
+    if waiting.load() > 0usize {pump(false);}
+  }
+}
