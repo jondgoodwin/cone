@@ -1367,6 +1367,14 @@ build folder while it runs from it; `congo.py clean` can. Windows only, as its
 (`congo update` is in `congo.py` only so far; the Cone port has not got it yet.
 A release carries `congo.py`.)
 
+The hang and crash record (`CONE_HANG_DIR`, see "When a test hangs" and "When a
+test crashes") is in the Cone Congo too, on Windows: `src/crashrec.cone` writes the
+same files (`<label>-<head>-<time>.txt` and `.dmp`, `crash-...`) with every thread's
+stack, walked with dbghelp. It gets the child at the stop through the `process`
+package's `Options.watch` ("Watching a child"). On Linux the Cone Congo does not run
+yet, so the gdb and core-file paths of `crashrec.cone` are written but not used or
+tested.
+
 **It does everything `congo.py` does:** `congo new` (the manifest and the
 template, byte for byte), `congo build` (debug and `--release`, `-D`, a
 program linked or a library's object, the build folder, the descriptions, the
