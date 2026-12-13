@@ -1,16 +1,16 @@
-// What a SlotTable does, case by case. Each expected value is worked out by
+// What a GenPool does, case by case. Each expected value is worked out by
 // hand from the rules:
 // - cells are used in order 0, 1, 2, ..., and a freed cell is the next one used
 //   (the free list is last in, first out);
 // - a cell's first occupant has generation 1, each occupant after it the next
-//   number, and a Slot reaches its value only while the cell's generation is its
+//   number, and a Handle reaches its value only while the cell's generation is its
 //   own;
 // - the table grows by whole chunks and no value ever moves.
 
-mod basics;
+mod cellsbasics;
 
 import testing use *;
-import slots use *;
+import pools use *;
 import collections use List;
 
 struct Pt {
@@ -34,7 +34,7 @@ struct Mortal is Move {
 }
 
 fn addGetRemove() {
-  var t = SlotTable[Pt](4usize);
+  var t = GenPool[Pt](4usize);
   let a = t.add(Pt(1i64, 2i64));
   let b = t.add(Pt(3i64, 4i64));
   expectUInt(u64.from(a.index), 0u64, "first value in cell 0");
@@ -49,30 +49,30 @@ fn addGetRemove() {
 }
 
 fn stale() {
-  var t = SlotTable[Pt](4usize);
+  var t = GenPool[Pt](4usize);
   let a = t.add(Pt(1i64, 2i64));
   t.remove(a);
-  expect(t.borrow(a) is None, "a removed value's Slot reaches nothing");
+  expect(t.borrow(a) is None, "a removed value's Handle reaches nothing");
   expect(!t.remove(a), "removing it again answers false");
   expectUInt(u64.from(t.len()), 0u64, "and does nothing");
   let b = t.add(Pt(5i64, 6i64));
   expectUInt(u64.from(b.index), 0u64, "the freed cell is the next used");
   expectUInt(u64.from(b.gen), 2u64, "as its second occupant");
-  expect(t.borrow(a) is None, "the old Slot still reaches nothing, though the cell is live");
+  expect(t.borrow(a) is None, "the old Handle still reaches nothing, though the cell is live");
   expect(t.borrow(b) is Some, "the new one does");
-  expect(t.borrow(Slot.none()) is None, "none reaches nothing");
-  expect(t.borrow(Slot(900u32, 1u32)) is None, "a Slot past the table reaches nothing");
-  expect(!t.remove(Slot(900u32, 1u32)), "and removes nothing");
+  expect(t.borrow(Handle.none()) is None, "none reaches nothing");
+  expect(t.borrow(Handle(900u32, 1u32)) is None, "a Handle past the table reaches nothing");
+  expect(!t.remove(Handle(900u32, 1u32)), "and removes nothing");
   expect(t.borrowAt(0u32) is Some, "at reaches the live cell by index alone");
   expect(t.borrowAt(1u32) is None, "a free cell by index: null");
   expect(t.borrowAt(900u32) is None, "past the table: null");
 }
 
 fn stable() {
-  // The table grows by moving its cells: every Slot taken at the start still
+  // The table grows by moving its cells: every Handle taken at the start still
   // reaches its own value after 1,000 more values
-  var t = SlotTable[Pt](8usize);
-  var slots = List[Slot]();
+  var t = GenPool[Pt](8usize);
+  var slots = List[Handle]();
 
   var i = 0i64;
   while i < 1000i64 {
@@ -90,13 +90,13 @@ fn stable() {
     if t.borrow(*slots[k]).unwrap().y != i64.from(k) * 2i64 {same = false;}
     k = k + 1usize;
   }
-  expect(same, "every value is reached by its Slot, and intact");
+  expect(same, "every value is reached by its Handle, and intact");
 }
 
 fn churn() {
   // Add and remove in a pattern: live count and reuse hold
-  var t = SlotTable[Pt](16usize);
-  var live = List[Slot]();
+  var t = GenPool[Pt](16usize);
+  var live = List[Handle]();
   var round = 0i64;
   while round < 50i64 {
     var i = 0i64;
@@ -130,7 +130,7 @@ fn churn() {
 fn finalizers() {
   let before = deaths.load();
   {
-    var t = SlotTable[Mortal](4usize);
+    var t = GenPool[Mortal](4usize);
     let a = t.add(Mortal(1i64));
     let b = t.add(Mortal(2i64));
     let c = t.add(Mortal(3i64));
@@ -144,23 +144,23 @@ fn finalizers() {
 }
 
 fn slotAt() {
-  var t = SlotTable[Pt](4usize);
+  var t = GenPool[Pt](4usize);
   let a = t.add(Pt(1i64, 2i64));
-  expect(t.slotAt(0u32) == a, "slotAt names the live value's Slot");
+  expect(t.slotAt(0u32) == a, "slotAt names the live value's Handle");
   t.remove(a);
   expect(t.slotAt(0u32).isNone(), "and none once it is gone");
   expect(t.removeAt(0u32) == false, "removeAt of a free cell: false");
   let b = t.add(Pt(3i64, 4i64));
   expect(t.removeAt(0u32), "removeAt of a live cell: true");
-  expect(t.borrow(b) is None, "and its Slot reaches nothing");
+  expect(t.borrow(b) is None, "and its Handle reaches nothing");
 }
 
 fn take() {
   // A value moved out by value: the caller owns it, so the table's finalizer
-  // does not run, the cell is free for the next add, and the Slot is stale
+  // does not run, the cell is free for the next add, and the Handle is stale
   let before = deaths.load();
   {
-    var t = SlotTable[Mortal](4usize);
+    var t = GenPool[Mortal](4usize);
     let a = t.add(Mortal(1i64));
     let b = t.add(Mortal(2i64));
     match t.take(a) {
@@ -168,14 +168,14 @@ fn take() {
         expectInt(m.id, 1i64, "take gives the value back");
         expectUInt(deaths.load() - before, 0u64, "and does not finalize it");
       }
-      case is None[Mortal] {expect(false, "take of a live Slot gives Some");}
+      case is None[Mortal] {expect(false, "take of a live Handle gives Some");}
     }
     expectUInt(deaths.load() - before, 1u64, "the value taken dies with its new owner");
     expectUInt(u64.from(t.len()), 1u64, "one value left");
-    expect(t.borrow(a) is None, "the Slot taken reaches nothing");
+    expect(t.borrow(a) is None, "the Handle taken reaches nothing");
     match t.take(a) {
-      case let Some(m) {expect(false, "take of a stale Slot gives None");}
-      case is None[Mortal] {expect(true, "take of a stale Slot gives None");}
+      case let Some(m) {expect(false, "take of a stale Handle gives None");}
+      case is None[Mortal] {expect(true, "take of a stale Handle gives None");}
     }
     let c = t.add(Mortal(3i64));
     expectUInt(u64.from(c.index), 0u64, "the freed cell is the next used");
