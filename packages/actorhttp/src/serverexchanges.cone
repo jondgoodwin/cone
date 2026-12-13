@@ -823,6 +823,11 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // within one piece; it is applied to these pieces only: the owner's other sends (an error text) are never refused by it
   // (the divisor is never under 'shareFloor' connections, so a burst's first connections cannot take the pool before the rest arrive)
   fn offerPiece(self: &mut, sc: &mut C, stream: u32, piece: IoBuf) Option[IoBuf] {
+    // HTTP/2: the one server-wide send share bounds it (row 1089), in place of the per-connection allowance below
+    if sc.shareBound() {
+      if !protoClosed && piece.len() > 0usize && !sc.canRaise(piece.capacity()) {return Some[IoBuf](piece);}
+      return sc.sendData(stream, piece);
+    }
     // a floor on the count: the first connections of a burst are not given the whole pool for the sake of being alone
     var live = liveConnActors();
     if live < shareFloor {live = shareFloor;}
@@ -1033,6 +1038,28 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     self.dropStream(sc, host, stream);
     walkAbort
+  }
+
+  // Some walk holds a refused piece
+  fn hasHeld(self: &) bool {full.len() > 0usize}
+
+  // The pool bytes the first refused piece needs (what the share is waited on for), or 'least' when none is found
+  fn heldNeed(self: &mut, least: usize) usize {
+    var need = least;
+    if full.len() == 0usize {return need;}
+    let at = full.peekFront().unwrap();
+    match streams.getMut(&at.stream) {
+      case let Some(r) {
+        if r.rid == at.rid {
+          match &r.held {
+            case let &Some(b) {if b.capacity() > need {need = b.capacity();}}
+            else {}
+          }
+        }
+      }
+      else {}
+    }
+    need
   }
 
   // The refused pieces, offered to the protocol again: a walk whose piece it takes goes on

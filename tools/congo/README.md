@@ -1409,6 +1409,16 @@ environment): `ConeCongoParity` and `ConeCongoMsvcEnvironment`.
 
 Where it differs from `congo.py`:
 
+- `congo test --jobs N` over a folder of packages tests N packages at once on
+  threads of Cone's `thread` package, each waiting on a child Congo (this
+  program again, started in the package's folder, its output captured; it is told
+  by the environment variable `CONGO_JOB_TALLY`, the file to write its counts to). A package's
+  output is printed as one block, in folder order, as `congo.py`'s is. `congo.py`
+  builds every package first, one at a time, into the folder `.congo-shared`; the
+  Cone Congo has no shared folder, so each child builds its package into its own
+  `build/` and `--jobs` saves less there. `--sanitize` is read and refused off Linux
+  with `congo.py`'s message; the Cone Congo itself runs only on Windows for now.
+
 - A manifest or machine config outside the TOML subset the `toml` package reads
   is refused with that package's reason (`line 2: a list may hold only
   strings`), where `tomllib` either reads it or words its error its own way.

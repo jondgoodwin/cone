@@ -861,6 +861,12 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
             if (timerFine)
                 timerBegin(FlowTimer);
         }
+        // A loan walk is running and this body is checked meanwhile (a generic type
+        // the walk was the first to use checks its methods, 'final' among them): the
+        // walk's state is the running walk's, so this one is made at the end of type
+        // check with the others put off. A seam's or a yield's cannot wait
+        if (walknow && flowPathWalking() && !seams && !yields && !initmod)
+            walknow = 0;
         if (walknow) {
             ++fnBodyFlowing;
             flowPathWalk(fnnode, loans, fstate.dropgate || seams || yields, seams);
