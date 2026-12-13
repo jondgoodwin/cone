@@ -10,11 +10,16 @@
 // /proc's for a hang, and for a crash the stacks of the core, by gdb or else lldb. Whatever
 // goes wrong is one line on stderr: a record never changes a verdict or holds up a stop.
 //
-// process.run calls 'recordStop' (process.Watch) while the child is still whole: at the
-// second-chance exception, and just before it stops a child whose time has run out. On Linux a
-// crash is read after the child has ended (crashRecordLinux), from the core.
+// process.run calls 'recordStop' (the hook of process.Options.watch) while the child is still
+// whole: at the second-chance exception, and just before it stops a child whose time has run
+// out. On Linux a crash is read after the child has ended (crashRecordLinux), from the core.
 
-// What the hook is given, as its 'arg'
+// The address of the Watcher of the test being run, which the hook reads: a Congo process runs
+// one test at a time ('--jobs' starts a Congo per package), and the hook is called on the thread
+// that called process.run
+var @threadlocal watched = 0usize;
+
+// What the hook needs to know of the test
 struct Watcher {
   pub label: String;
   pub repo: Path;
@@ -158,11 +163,12 @@ fn writeRecord(file: &Path, notes: &List[String]) {
 // The hook process.run calls
 // ---------------------------------------------------------------------------
 
-// process.Watch's onStop: the second-chance exception of a crash (Windows), or a child about to
-// be stopped for its time
-fn recordStop(arg: usize, kind: u32, proc: usize, pid: u32, tid: u32, words: *u64) {
-  let w = arg as *Watcher;
-  if kind == process.stopTime {
+// The hook of process.Options.watch: kind 1 is the second-chance exception of a crash
+// (Windows), kind 2 a child about to be stopped for its time
+fn recordStop(kind: u32, proc: usize, pid: u32, tid: u32, words: *u64) {
+  if watched == 0usize { return; }
+  let w = watched as *Watcher;
+  if kind == 2u32 {
     captureHang(proc, pid, (*w).label.view(), &(*w).repo);
   }
   else {

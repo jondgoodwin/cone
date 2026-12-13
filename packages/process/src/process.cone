@@ -37,12 +37,12 @@
 //   process.commandLine(args)     the line 'run' hands Windows for args
 //   process.args()                this program's arguments, in UTF-8 (env.args())
 //   process.currentExe()          this program's executable, a Path
-//   process.Watch                 'Options.watch': a call 'run' makes just before it ends a child
+//   Options.watch                 a call 'run' makes just before it ends a child
 //
-// **Watching a child.** With 'Options.watch: Some(Watch(arg, onStop))', 'run' calls
-// 'onStop(arg, kind, process, pid, tid, words)' while the child is still whole, on the
-// calling thread, just before it ends the child: kind 'stopCrash' (Windows, a child run
-// with 'crashReport: false', at the second-chance exception) or 'stopTime' (its time ran
+// **Watching a child.** With 'Options.watch: Some(&hook)', 'run' calls
+// 'hook(kind, process, pid, tid, words)' while the child is still whole, on the
+// calling thread, just before it ends the child: kind 1 (Windows, a child run
+// with 'crashReport: false', at the second-chance exception) or 2 (its time ran
 // out). The hook may read the child (stacks, a minidump) and must not end it. Congo's
 // hang and crash record (CONE_HANG_DIR) is built on it. Children from 'launch' are not
 // watched.
@@ -839,33 +839,19 @@ pub struct Options {
   // Start the child's environment empty, rather than from this program's: it holds then only what 'env' sets
   pub clearEnv: bool = false;
   // For 'run': called as the child is about to be ended for a crash or for its time (above, "Watching a child"); None
-  // calls nothing
-  pub watch: Option[Watch] = None;
-}
-
-// What a watcher is told, in 'Watch.onStop's 'kind'
-pub const stopCrash = 1u32;
-pub const stopTime = 2u32;
-
-// A call made by 'run' just before it ends a child, while the child is still whole, so that what it was doing can be
-// written down. 'onStop(arg, kind, process, pid, tid, words)' is called on the thread that called 'run', with 'arg'
-// as given here, 'kind' either 'stopCrash' (Windows only, and only for a child run with 'crashReport: false': the
-// second-chance exception the child is about to be ended for, 'tid' the thread it came in, 'words' the 20 words of
-// the debug event's union: the exception's code, flags, record and address, its parameter count and first
-// parameters) or 'stopTime' (the child's time has run out: 'tid' is 0 and 'words' null). 'process' is the child's
-// process handle (Windows; PROCESS_ALL_ACCESS) or its pid (POSIX); 'pid' is its id. It must not end the child
-pub struct Watch {
-  pub arg: usize;
-  pub onStop: &fn(arg: usize, kind: u32, process: usize, pid: u32, tid: u32, words: *u64);
+  // calls nothing. 'watch(kind, process, pid, tid, words)' is called on the thread that called 'run', while the child
+  // is still whole, with 'kind' 1 (Windows only, and only for a child run with 'crashReport: false': the second-chance
+  // exception the child is about to be ended for, 'tid' the thread it came in, 'words' the 20 words of the debug
+  // event's union: the exception's code, flags, record and address, its parameter count and first parameters) or 2
+  // (the child's time has run out: 'tid' is 0 and 'words' null). 'process' is the child's process handle (Windows;
+  // PROCESS_ALL_ACCESS) or its pid (POSIX); 'pid' is its id. The call must not end the child
+  pub watch: Option[&fn(kind: u32, process: usize, pid: u32, tid: u32, words: *u64)] = None;
 }
 
 // Tell the watcher, if there is one, that the child is about to be stopped for its time
 fn notifyTime(opts: &Options, process: usize, pid: u32) {
   match opts.watch {
-    case let Some(w) {
-      let f = w.onStop;
-      f(w.arg, stopTime, process, pid, 0u32, null);
-    }
+    case let Some(f) { f(2u32, process, pid, 0u32, null); }
     case is None {}
   }
 }
@@ -1798,7 +1784,7 @@ struct Debuggee {
   pub exited: bool;
   pub ev: DebugEvent;
   pub pid: u32;
-  pub watch: Option[Watch];
+  pub watch: Option[&fn(kind: u32, process: usize, pid: u32, tid: u32, words: *u64)];
 }
 
 // Handle the debuggee's events that come within ms milliseconds; whether it
@@ -1824,10 +1810,7 @@ fn pump(d: &uni Debuggee, ms: u32) bool {
       }
       else {
         match d.watch {
-          case let Some(w) {
-            let f = w.onStop;
-            f(w.arg, stopCrash, d.child, d.pid, d.ev.tid, &d.ev.u as *u64);
-          }
+          case let Some(f) { f(1u32, d.child, d.pid, d.ev.tid, &d.ev.u as *u64); }
           case is None {}
         }
         if TerminateProcess(d.child, code) == 0i32 { status = dbgNotHandled; }
