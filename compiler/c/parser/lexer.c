@@ -1599,7 +1599,7 @@ void lexDocCheck(Lexer *lexer, DclSpans *spans) {
         CmtRun *run = &runs->items[i];
         if (run->kind == 'D' && !run->used) {
             run->used = 1;
-            errorMsgPos(lexer, run->beg, WarnDocStray, "This '///' doc comment documents nothing: a declaration must follow it on the next line (only attributes may come between). Use '//' for a plain comment.");
+            errorMsgPos(lexer, run->beg, WarnDocStray, "This '///' doc comment documents nothing: a declaration must follow it on the next line. Use '//' for a plain comment.");
         }
         else if (run->kind == 'M' && first && run->beg > first) {
             run->kind = 'X';
