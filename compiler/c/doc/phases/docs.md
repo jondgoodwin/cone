@@ -28,7 +28,7 @@ with public items only. Private items are otherwise included, with their `visibi
 - `schema`: 1. Changes that remove or rename a field raise it.
 - `modules[]`: every module, `path` dotted, `file` relative to the package source folder, `doc` the `//!` text ("" if none).
 - `items[]`: in source order. `kind` is one of `fn global field variant struct enum trait alias const macro mod-trait
-  actor actor-trait`. `path` is dotted from the package root. `visibility` is `public` or `private`.
+  actor actor-trait`. `path` is dotted from the package root. `visibility` is `pub` or `private`.
   `signature` is the source text from the span start to the body or header end the span records (no resolved types yet).
   `doc` is the marker-stripped Markdown, `""` when the item has none: the missing-docs list is a filter on this.
   `line` is 1-based. `members[]` holds items of the same shape for fields, variants, methods, trait members and the
