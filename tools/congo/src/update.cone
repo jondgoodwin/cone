@@ -1,0 +1,673 @@
+// 'congo update': an installed Cone replaces itself with the newest release,
+// as congo.py's does, message for message.
+//
+// The site's latest.json, which tools/release/release.py stage writes, names
+// the newest release's commit and each system's archive with its SHA-256. The
+// release is unpacked beside the install and moved into its place only once it
+// is whole and verified, so PATH and the links into it need no change, and
+// nothing is written but the install and:
+//
+//     <install>.previous/   the install an update replaced, for --rollback
+//     <install>.update/     the download and unpacking, gone when the run ends
+//     <install>.rollback/   the middle step of a rollback
+//     <install>.lock        an empty file, held open (shared with no one) while
+//                           an install is being changed
+//
+// What differs from congo.py: an https site is read through curl (Windows 10
+// and later carry curl.exe; this Congo then needs no TLS library beside it),
+// only .zip archives are unpacked (this Congo is Windows only for now), and the
+// install is found from where this program stands: the nearest folder above it
+// holding a release's VERSION and bin/conec.exe. An archive must hold
+// bin/conec.exe, and bin/congo.exe or bin/congo.cmd.
+
+const updateSite = "https://cone.jondgoodwin.com";
+
+extern {
+  fn @c(system) CreateFileA(name: *u8, access: u32, share: u32, security: *u8, how: u32, flags: u32, model: *u8) usize;
+  fn @c(system) CloseHandle(handle: usize) i32;
+  fn @c(system) GetLastError() u32;
+}
+
+// What a release's VERSION says
+struct Release {
+  pub commit: String;
+  pub platform: String;
+  pub when: String;
+}
+
+// What the site's latest.json names
+struct Latest {
+  pub commit: String;
+  pub when: String;
+  pub platforms: List[String];
+  pub files: List[String];
+  pub digests: List[String];
+}
+
+fn isLowerHex(s: &str, n: usize) bool {
+  if s.len() != n { return false; }
+  var i = 0usize;
+  while i < n {
+    let b = s[i];
+    if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn isDigit(b: u8) bool { b >= '0' && b <= '9' }
+
+// A commit's time as VERSION and latest.json write it: YYYY-MM-DD HH:MM:SS UTC
+fn goodCommitTime(s: &str) bool {
+  if s.len() != 23usize { return false; }
+  var i = 0usize;
+  while i < 19usize {
+    let b = s[i];
+    if i == 4usize || i == 7usize { if b != '-' { return false; } }
+    else if i == 10usize { if b != ' ' { return false; } }
+    else if i == 13usize || i == 16usize { if b != ':' { return false; } }
+    else if !isDigit(b) { return false; }
+    i = i + 1usize;
+  }
+  &s[19usize..] == " UTC"
+}
+
+// An archive's name: no folder, ends .zip or .tar.gz
+fn goodArchiveName(s: &str) bool {
+  if !(s.endsWith(".zip") || s.endsWith(".tar.gz")) { return false; }
+  var i = 0usize;
+  while i < s.len() {
+    let b = s[i];
+    let letter = isDigit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-';
+    if !(letter || (i > 0usize && b == '.')) { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// Whether a is the same as b or sorts after it (commit times sort as text)
+fn textAtLeast(a: &str, b: &str) bool {
+  var i = 0usize;
+  while i < a.len() && i < b.len() {
+    if a[i] != b[i] { return a[i] > b[i]; }
+    i = i + 1usize;
+  }
+  a.len() >= b.len()
+}
+
+// The first eight characters, as the messages name a commit
+fn short(commit: &str) &str { &commit[..<8usize] }
+
+// The line of a VERSION that starts with a label, after it
+fn versionLine(lines: &List[String], label: &str) String {
+  var i = 0usize;
+  while i < lines.len() {
+    if lines[i].startsWith(label) { return String.from(&lines[i].view()[label.len()..]); }
+    i = i + 1usize;
+  }
+  String()
+}
+
+// (commit, platform, commit time) from the VERSION a release's archive
+// carries; None where `root` has none (a checkout of the repository, say)
+fn installedRelease(root: &Path) Option[Release] {
+  let file = root.join("VERSION");
+  var text = String();
+  match fs.readFile(&file) {
+    case var Ok(ok) { text <-> ok; }
+    case is Err { return None[Release]; }
+  }
+  let lines = splitLines(text.view());
+  if lines.len() == 0usize || !lines[0usize].startsWith("Cone, commit ") { return None[Release]; }
+  let commit = String.from(&lines[0usize].view()[13usize..]);
+  let platform = versionLine(&lines, "platform ");
+  let when = versionLine(&lines, "commit time ");
+  if !isLowerHex(commit.view(), 40usize) || platform.len() == 0usize || !goodCommitTime(when.view()) {
+    return None[Release];
+  }
+  Some[Release](Release(commit, platform, when))
+}
+
+fn exeSuffix() &str { ".exe" }
+
+// The install this program runs from: the nearest folder above it with a
+// release's VERSION and bin/conec.exe
+fn thisInstall() Result[Path, String] {
+  var exe: Path = "";
+  match process.currentExe() {
+    case var Ok(ok) { exe <-> ok; }
+    case is Err { return Err[Path, String](String.from("cannot tell where this program is")); }
+  }
+  var folder = exe.parent();
+  while true {
+    let conec = folder.join("bin/conec.exe");
+    if fs.isFile(&conec) {
+      match installedRelease(&folder) {
+        case is Some { return Ok[Path, String](folder); }
+        case is None {}
+      }
+    }
+    let up = folder.parent();
+    if up.view() == folder.view() { break; }
+    folder = up;
+  }
+  let here = native(&exe.parent());
+  Err[Path, String](cat(here.view(), " is not in an installed Cone (no release's VERSION and bin/conec.exe above it), so there is nothing to update: a checkout of the repository is updated with git"))
+}
+
+fn updateHostPlatform() &str {
+  #if #os == .windows { "windows-x64" } #else { "linux-x86_64" }
+}
+
+// Where releases are read from: the Cone site, else what CONE_UPDATE_URL names
+// (an https:// or file:// URL, or a folder)
+fn updateSiteOf() Result[String, String] {
+  var site = String.from(updateSite);
+  match envGet("CONE_UPDATE_URL") {
+    case let Some(s) { if s.len() > 0usize { site = s.clone(); } }
+    case is None {}
+  }
+  if site.view().contains("://") && !site.startsWith("https://") && !site.startsWith("file://") {
+    return Err[String, String](cat("CONE_UPDATE_URL is ", site.view(), ": an update is read from an https:// or file:// URL, or a folder"));
+  }
+  Ok[String, String](site)
+}
+
+// A site's file: its local path (a folder site, or a file:// URL), or ""
+fn siteFolderFile(site: &str, name: &str) Path {
+  var folder = String();
+  if site.startsWith("file://") {
+    var rest = &site[7usize..];
+    // file:///C:/x names C:/x; file://host/x is not local
+    if rest.startsWith("/") && rest.len() > 2usize && rest[2usize] == ':' { rest = &rest[1usize..]; }
+    folder = String.from(rest);
+  }
+  else if !site.contains("://") { folder = String.from(site); }
+  else { return Path.from(""); }
+  Path.from(folder.view()).join(name)
+}
+
+fn siteUrl(site: &str, name: &str) String {
+  var base = site;
+  while base.endsWith("/") { base = &base[..<base.len() - 1usize]; }
+  cat(base, "/", name)
+}
+
+// Run curl for an https URL; its output (to stdout, or to `into` when given)
+fn curlGet(url: &str, dest: &Path, seconds: &str) Result[String, String] {
+  var args = argList("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https");
+  args.push(String.from("--max-time"));
+  args.push(String.from(seconds));
+  if dest.view().len() > 0usize {
+    args.push(String.from("-o"));
+    args.push(native(dest));
+  }
+  args.push(String.from(url));
+  match process.run(args.view()) {
+    case let Ok(ok) {
+      if ok.exitCode != 0u32 {
+        let said = utf8Text(ok.stderr.view());
+        return Err[String, String](cat("cannot fetch ", url, ": ", said.view(), "; nothing was changed"));
+      }
+      Ok[String, String](utf8Text(ok.stdout.view()))
+    }
+    case let Err(e) {
+      let why = String() <- e;
+      if e.notFound() {
+        return Err[String, String](cat("cannot fetch ", url, ": curl was not found on PATH; nothing was changed"));
+      }
+      Err[String, String](cat("cannot fetch ", url, ": ", why.view(), "; nothing was changed"))
+    }
+  }
+}
+
+// The file `name` of the site, as text
+fn siteText(site: &str, name: &str) Result[String, String] {
+  let local = siteFolderFile(site, name);
+  if local.view().len() > 0usize {
+    match fs.readFile(&local) {
+      case let Ok(data) { return Ok[String, String](data.clone()); }
+      case let Err(e) {
+        let why = fsMessage(&e);
+        return Err[String, String](cat("cannot fetch ", native(&local).view(), ": ", why.view(), "; nothing was changed"));
+      }
+    }
+  }
+  curlGet(siteUrl(site, name).view(), &Path.from(""), "60")
+}
+
+// The file `name` of the site, written to `dest`
+fn siteDownload(site: &str, name: &str, dest: &Path) Result[void, String] {
+  let local = siteFolderFile(site, name);
+  if local.view().len() > 0usize {
+    match fs.copyFile(&local, dest) {
+      case is Ok { return succeeded(); }
+      case let Err(e) {
+        let why = fsMessage(&e);
+        return Err[void, String](cat("cannot fetch ", native(&local).view(), ": ", why.view(), "; nothing was changed"));
+      }
+    }
+  }
+  match curlGet(siteUrl(site, name).view(), dest, "1800") {
+    case is Ok { succeeded() }
+    case let Err(e) { Err[void, String](e.clone()) }
+  }
+}
+
+fn jsonText(doc: &json.Json, key: &str) String {
+  match doc.getText(key) {
+    case let Some(t) { String.from(t) }
+    case is None { String() }
+  }
+}
+
+fn badLatest(site: &str) String {
+  cat(site, "/latest.json does not name a release as this Congo reads it: run the install command again (", updateSite, "/download.html)")
+}
+
+// The newest release: its commit, that commit's time, and each platform's
+// archive name and SHA-256
+fn readLatest(site: &str) Result[Latest, String] {
+  var text = String();
+  match siteText(site, "latest.json") {
+    case var Ok(ok) { text <-> ok; }
+    case let Err(e) { return Err[Latest, String](e.clone()); }
+  }
+  var doc = json.Json.Null;
+  match json.parse(text.view()) {
+    case var Ok(parsed) { doc <-> parsed; }
+    case is Err { return Err[Latest, String](badLatest(site)); }
+  }
+  let latest = Latest(jsonText(&doc, "commit"), jsonText(&doc, "commit_time"), List[String](), List[String](), List[String]());
+  var out = latest;
+  if !isLowerHex(out.commit.view(), 40usize) || !goodCommitTime(out.when.view()) {
+    return Err[Latest, String](badLatest(site));
+  }
+  match doc.get("archives") {
+    case let Some(archives) {
+      if !archives.isObject() { return Err[Latest, String](badLatest(site)); }
+      var i = 0usize;
+      while i < archives.len() {
+        var name = String();
+        match archives.keyAt(i) { case let Some(n) { name = String.from(n); } case is None {} }
+        var entry = json.Json.Null;
+        match archives.valueAt(i) {
+          case let Some(v) { if !v.isObject() { return Err[Latest, String](badLatest(site)); } }
+          case is None { return Err[Latest, String](badLatest(site)); }
+        }
+        var file = String();
+        var digest = String();
+        match archives.valueAt(i) {
+          case let Some(v) { file = jsonText(v, "file"); digest = jsonText(v, "sha256"); }
+          case is None {}
+        }
+        digest = lowerAscii(digest.view());
+        if !goodArchiveName(file.view()) || !isLowerHex(digest.view(), 64usize) {
+          return Err[Latest, String](badLatest(site));
+        }
+        out.platforms.push(name);
+        out.files.push(file);
+        out.digests.push(digest);
+        i = i + 1usize;
+      }
+    }
+    case is None { return Err[Latest, String](badLatest(site)); }
+  }
+  Ok[Latest, String](out)
+}
+
+fn lowerAscii(s: &str) String {
+  var out = String();
+  var i = 0usize;
+  while i < s.len() {
+    var b = s[i];
+    if b >= 'A' && b <= 'Z' { b = b + 32u8; }
+    out.appendByte(b);
+    i = i + 1usize;
+  }
+  out
+}
+
+// Why the site's release is not taken, where it is older than the installed
+// one; "" where it is not older
+fn olderRelease(latest: &Latest, here: &Release) String {
+  if latest.commit.equals(here.commit.view()) || textAtLeast(latest.when.view(), here.when.view()) {
+    return String();
+  }
+  cat("the site's newest release, ", short(latest.commit.view()), " of ", latest.when.view(),
+    ", is older than the installed ", short(here.commit.view()), " of ", here.when.view())
+}
+
+fn platformIndex(latest: &Latest, platform: &str) Option[usize] {
+  var i = 0usize;
+  while i < latest.platforms.len() {
+    if latest.platforms[i].equals(platform) { return Some[usize](i); }
+    i = i + 1usize;
+  }
+  None[usize]
+}
+
+fn beside(root: &Path, suffix: &str) Path {
+  let name = cat(root.name(), suffix);
+  root.parent().join(name.view())
+}
+
+// Delete a folder of an update's own, if it is there. What cannot be deleted
+// now is left for the next run.
+fn discardFolder(folder: &Path) {
+  if fs.exists(folder) { _ = fs.removeAll(folder); }
+}
+
+// fs.rename, tried for a few seconds, where a virus scanner can hold files just written
+fn renameFolder(source: &Path, target: &Path) Result[void, String] {
+  var attempt = 0i32;
+  while true {
+    match fs.rename(source, target) {
+      case is Ok { return Ok[void, String](nil); }
+      case let Err(e) {
+        attempt = attempt + 1i32;
+        if attempt >= 10i32 { return Err[void, String](fsMessage(&e)); }
+      }
+    }
+    thread.sleep(time.Duration.fromMillis(300i64));
+  }
+  Ok[void, String](nil)
+}
+
+// One run at a time changes an install: the lock file is held open, shared with
+// no one, and the system drops it with the process, however that ends
+fn takeLock(root: &Path) Result[usize, String] {
+  let lock = beside(root, ".lock");
+  var name = native(&lock);
+  let handle = CreateFileA(name.cstr().ptr(), 0x40000000u32, 0u32, null, 4u32, 0x80u32, null);
+  if handle == 0xFFFFFFFFFFFFFFFFusize {
+    if GetLastError() == 32u32 {
+      return Err[usize, String](String.from("another congo update is changing this install"));
+    }
+    return Err[usize, String](cat("cannot write beside the install (", name.view(), "); nothing was changed"));
+  }
+  Ok[usize, String](handle)
+}
+
+// Put `new` at `root`, leaving what was at `root` at `keep` (which may be `new`
+// itself: a rollback). Where it fails, `root` is as it was. Windows has no
+// exchange: `root` is renamed away and `new` renamed to it, two renames; it
+// renames a folder whose programs are running (this one, a conec), and refuses
+// one that is some process's current folder or holds an open file.
+fn swapFolders(fresh: &Path, root: &Path, keep: &Path) Result[void, String] {
+  match fs.currentDir() {
+    case let Ok(here) {
+      if samePath(&here, root) || here.view().startsWith(cat(root.view(), "\\").view()) || here.view().startsWith(cat(root.view(), "/").view()) {
+        _ = fs.setCurrentDir(&root.parent());
+      }
+    }
+    case is Err {}
+  }
+  var aside = keep.clone();
+  if samePath(keep, fresh) { aside = beside(root, ".rollback"); }
+  match renameFolder(root, &aside) {
+    case is Ok {}
+    case let Err(e) { return Err[void, String](e.clone()); }
+  }
+  match renameFolder(fresh, root) {
+    case is Ok {}
+    case let Err(e) {
+      let why = e.clone();
+      match renameFolder(&aside, root) {
+        case is Ok {}
+        case is Err {
+          return Err[void, String](cat(why.view(), "; the install is now at ", native(&aside).view(), ": rename it to ", native(root).view()));
+        }
+      }
+      return Err[void, String](why);
+    }
+  }
+  if !samePath(&aside, keep) {
+    match renameFolder(&aside, keep) {
+      case is Ok {}
+      case let Err(e) { return Err[void, String](e.clone()); }
+    }
+  }
+  succeeded()
+}
+
+// Put right what a run that was killed left beside the install: the release
+// kept for a rollback, if it was on its way, and the unfinished download
+fn recoverUpdate(root: &Path) {
+  let previous = beside(root, ".previous");
+  let staging = beside(root, ".update");
+  let rollback = beside(root, ".rollback");
+  let replaced = staging.join("replaced");
+  var lefts = List[Path]();
+  lefts.push(rollback);
+  lefts.push(replaced);
+  var i = 0usize;
+  while i < lefts.len() {
+    match installedRelease(&lefts[i]) {
+      case is Some {
+        if !fs.exists(&previous) { _ = renameFolder(&lefts[i], &previous); }
+        else { discardFolder(&lefts[i]); }
+      }
+      case is None {}
+    }
+    i = i + 1usize;
+  }
+  discardFolder(&staging);
+}
+
+// Download the release's archive into `staging`, verify it and unpack it; the
+// folder that is to become the install. `release` is what its VERSION must say.
+fn fetchRelease(site: &str, release: &Release, file: &str, expected: &str, staging: &Path, root: &Path) Result[Path, String] {
+  let archive = staging.join(file);
+  say("Downloading", file);
+  let remote = cat("downloads/", short(release.commit.view()), "/", file);
+  match siteDownload(site, remote.view(), &archive) {
+    case is Ok {}
+    case let Err(e) { return Err[Path, String](e.clone()); }
+  }
+  var data = String();
+  match fs.readFile(&archive) {
+    case var Ok(ok) { data <-> ok; }
+    case let Err(e) { return Err[Path, String](fsMessage(&e)); }
+  }
+  let digest = cryptohash.sha256(data.view());
+  let got = hexOfDigest(&digest);
+  if !got.equals(expected) {
+    return Err[Path, String](cat(file, " is not the release's file (SHA-256 ", got.view(), ", expected ", expected, "); nothing was changed"));
+  }
+  say("Verified", "SHA-256");
+  say("Unpacking", file);
+  let unpacked = staging.join("unpacked");
+  if !file.endsWith(".zip") {
+    return Err[Path, String](cat("the update failed: ", file, " is not a .zip, and this Congo unpacks only those. The install in ", native(root).view(), " is unchanged"));
+  }
+  var failure = String();
+  match zipfile.Archive.open(data.view()) {
+    case let Ok(zip) {
+      match zip.extractAll(data.view(), &unpacked, &zipfile.ExtractOptions.safe()) {
+        case is Ok {}
+        case let Err(e) { failure = String() <- e; }
+      }
+    }
+    case let Err(e) { failure = String() <- e; }
+  }
+  if failure.len() > 0usize {
+    return Err[Path, String](cat("the update failed: ", failure.view(), ". The install in ", native(root).view(), " is unchanged"));
+  }
+  let fresh = unpacked.join("cone");
+  var good = false;
+  match installedRelease(&fresh) {
+    case let Some(found) {
+      good = found.commit.equals(release.commit.view()) && found.platform.equals(release.platform.view())
+        && found.when.equals(release.when.view())
+        && fs.isFile(&fresh.join("bin/conec.exe"))
+        && (fs.isFile(&fresh.join("bin/congo.exe")) || fs.isFile(&fresh.join("bin/congo.cmd")));
+    }
+    case is None {}
+  }
+  if !good {
+    return Err[Path, String](cat(file, " does not hold the ", release.platform.view(), " release ", short(release.commit.view()), "; nothing was changed"));
+  }
+  Ok[Path, String](fresh)
+}
+
+fn updateInstall(root: &Path, here: &Release) Result[void, String] {
+  var site = String();
+  match updateSiteOf() {
+    case var Ok(ok) { site <-> ok; }
+    case let Err(e) { return Err[void, String](e.clone()); }
+  }
+  match envGet("CONE_UPDATE_URL") {
+    case let Some(s) {
+      // said before anything is read, so an update from elsewhere is never silent
+      if s.len() > 0usize { say("Using", cat(site.view(), " (CONE_UPDATE_URL)").view()); }
+    }
+    case is None {}
+  }
+  var held = 0usize;
+  match takeLock(root) {
+    case let Ok(h) { held = h; }
+    case let Err(e) { return Err[void, String](e.clone()); }
+  }
+  recoverUpdate(root);
+  var latest = Latest(String(), String(), List[String](), List[String](), List[String]());
+  match readLatest(site.view()) {
+    case var Ok(ok) { latest <-> ok; }
+    case let Err(e) { CloseHandle(held); return Err[void, String](e.clone()); }
+  }
+  if latest.commit.equals(here.commit.view()) {
+    CloseHandle(held);
+    say("Up to date", cat("Cone ", short(here.commit.view()), " is the newest release").view());
+    return succeeded();
+  }
+  let older = olderRelease(&latest, here);
+  if older.len() > 0usize {
+    CloseHandle(held);
+    return Err[void, String](cat(older.view(), ": not installed (congo update --rollback goes back to the release the last update replaced); nothing was changed"));
+  }
+  var at = 0usize;
+  match platformIndex(&latest, here.platform.view()) {
+    case let Some(k) { at = k; }
+    case is None {
+      CloseHandle(held);
+      return Err[void, String](cat("the newest release, ", short(latest.commit.view()), ", has no download for ", here.platform.view(), "; nothing was changed"));
+    }
+  }
+  let previous = beside(root, ".previous");
+  if fs.exists(&previous) && installedRelease(&previous) is None {
+    CloseHandle(held);
+    return Err[void, String](cat("the install an update replaces is kept at ", native(&previous).view(), ", and what is there is not a Cone install: move it away; nothing was changed"));
+  }
+  let staging = beside(root, ".update");
+  let replaced = staging.join("replaced");   // the release before last, until the swap is made
+  var problem = String();
+  match fs.makeDir(&staging) {
+    case is Ok {}
+    case let Err(e) { problem = fsMessage(&e); }
+  }
+  if problem.len() == 0usize {
+    let release = Release(latest.commit.clone(), here.platform.clone(), latest.when.clone());
+    match fetchRelease(site.view(), &release, latest.files[at].view(), latest.digests[at].view(), &staging, root) {
+      case let Ok(fresh) {
+        var movedBack = true;
+        if fs.exists(&previous) {
+          match renameFolder(&previous, &replaced) {
+            case is Ok {}
+            case let Err(e) { problem = e.clone(); movedBack = false; }
+          }
+        }
+        if movedBack {
+          match swapFolders(&fresh, root, &previous) {
+            case is Ok {}
+            case let Err(e) {
+              problem = cat("cannot replace ", native(root).view(), ": ", e.view(),
+                ". Something may be using it (a terminal whose current folder is inside it, or a file of it open in another program): close it and run congo update again. The install is unchanged");
+              if fs.exists(&replaced) && !fs.exists(&previous) { _ = renameFolder(&replaced, &previous); }
+            }
+          }
+        }
+      }
+      case let Err(e) { problem = e.clone(); }
+    }
+  }
+  discardFolder(&staging);
+  CloseHandle(held);
+  if problem.len() > 0usize { return Err[void, String](problem); }
+  say("Updated", cat("Cone ", short(here.commit.view()), " to ", short(latest.commit.view()), " (congo update --rollback goes back)").view());
+  succeeded()
+}
+
+fn rollbackInstall(root: &Path, here: &Release) Result[void, String] {
+  var held = 0usize;
+  match takeLock(root) {
+    case let Ok(h) { held = h; }
+    case let Err(e) { return Err[void, String](e.clone()); }
+  }
+  recoverUpdate(root);
+  let previous = beside(root, ".previous");
+  var back = String();
+  match installedRelease(&previous) {
+    case let Some(found) { if fs.isFile(&previous.join("bin/conec.exe")) { back = found.commit.clone(); } }
+    case is None {}
+  }
+  if back.len() == 0usize {
+    CloseHandle(held);
+    return Err[void, String](cat("nothing to roll back to: ", native(&previous).view(), " holds no earlier install (congo update keeps the one it replaces there)"));
+  }
+  match swapFolders(&previous, root, &previous) {
+    case is Ok {}
+    case let Err(e) {
+      CloseHandle(held);
+      return Err[void, String](cat("cannot roll back: ", e.view(), ". Something may be using ", native(root).view(), ": close it and try again"));
+    }
+  }
+  CloseHandle(held);
+  say("Rolled back", cat("Cone ", short(here.commit.view()), " to ", short(back.view()), " (congo update --rollback again returns to ", short(here.commit.view()), ")").view());
+  succeeded()
+}
+
+fn checkInstall(root: &Path, here: &Release) Result[void, String] {
+  var site = String();
+  match updateSiteOf() {
+    case var Ok(ok) { site <-> ok; }
+    case let Err(e) { return Err[void, String](e.clone()); }
+  }
+  var latest = Latest(String(), String(), List[String](), List[String](), List[String]());
+  match readLatest(site.view()) {
+    case var Ok(ok) { latest <-> ok; }
+    case let Err(e) { return Err[void, String](e.clone()); }
+  }
+  say("Installed", cat("Cone ", short(here.commit.view()), " of ", here.when.view(), ", in ", native(root).view()).view());
+  say("Newest", cat("Cone ", short(latest.commit.view()), " of ", latest.when.view(), ", at ", site.view()).view());
+  let older = olderRelease(&latest, here);
+  if latest.commit.equals(here.commit.view()) { say("Up to date", ""); }
+  else if older.len() > 0usize { say("Note", cat(older.view(), ": congo update does not install it").view()); }
+  else if platformIndex(&latest, here.platform.view()) is None {
+    say("Note", cat("the newest release has no download for ", here.platform.view()).view());
+  }
+  else { say("Available", "congo update installs it"); }
+  succeeded()
+}
+
+// congo update [--check | --rollback]
+fn cmdUpdate(check: bool, rollback: bool) i32 {
+  var root: Path = "";
+  match thisInstall() {
+    case var Ok(ok) { root <-> ok; }
+    case let Err(e) { fail(e.clone()); }
+  }
+  var here = Release(String(), String(), String());
+  match installedRelease(&root) {
+    case var Some(found) { here <-> found; }
+    case is None { fail(String.from("the install has no VERSION")); }
+  }
+  var outcome = succeeded();
+  if rollback { outcome = rollbackInstall(&root, &here); }
+  else if check { outcome = checkInstall(&root, &here); }
+  else { outcome = updateInstall(&root, &here); }
+  match outcome {
+    case is Ok {}
+    case let Err(e) { fail(e.clone()); }
+  }
+  0i32
+}

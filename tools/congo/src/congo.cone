@@ -13,6 +13,7 @@
 //                                       build and run the bench programs in
 //                                       release, and save their timings
 //     congo clean [file.cone]           delete what a build wrote
+//     congo update [--check|--rollback] bring this installed Cone to the newest release
 //     congo publish [--registry URL]    point an index registry at this package's
 //                                       current commit
 //
@@ -50,7 +51,7 @@
 // kept in the Congo home), cache.cone (the build cache's keys), build.cone
 // (the compiles, the link and a build),
 // gpu.cone (the GPU build: a marked package's kernels, and its imports
-// checked), test.cone ('congo test'), bench.cone ('congo bench'), sha1.cone and util.cone. Windows only, as the
+// checked), test.cone ('congo test'), bench.cone ('congo bench'), update.cone ('congo update'),sha1.cone and util.cone. Windows only, as the
 // process package and Congo's linking are for now.
 
 mod congo;
@@ -68,6 +69,7 @@ import toml;
 import textdiff;
 import json;
 import cryptohash;
+import zipfile;
 import format;
 
 // The Cone repository this Congo belongs to: the nearest folder above its
@@ -112,6 +114,7 @@ fn commandUsage(command: &str) String {
   else if command == "test" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--sanitize KIND] [--no-cache] [-j N] [--only A,B,C] [--bless] [--no-run] [--clean-passed] [name]"; }
   else if command == "publish" { usage <- " [--registry URL]"; }
   else if command == "bench" { usage <- " [--tag TAG] [--compare FILE] [name]"; }
+  else if command == "update" { usage <- " [--check | --rollback]"; }
   else { usage <- " [file]"; }
   usage
 }
@@ -161,6 +164,7 @@ fn topHelp() i32 {
   printStr("              their timings\n");
   printStr("    clean     delete what a build wrote\n");
   printStr("    publish   point an index registry at this package's current commit\n");
+  printStr("    update    bring this installed Cone to the newest release\n");
   printStr("\noptions:\n  -h, --help  show this help message and exit\n");
   0i32
 }
@@ -247,6 +251,11 @@ fn commandHelp(command: &str) i32 {
     printStr("                  date and time)\n");
     printStr("  --compare FILE  a results file of an earlier run: print old, new and new/old\n");
   }
+  else if command == "update" {
+    printStr("options:\n  -h, --help  show this help message and exit\n");
+    printStr("  --check     say what is installed and what is newest, and change nothing\n");
+    printStr("  --rollback  go back to the release the last update replaced\n");
+  }
   else if command == "publish" {
     printStr("options:\n  -h, --help      show this help message and exit\n");
     printStr("  --registry URL  the index to publish to (default: the first [registry]\n");
@@ -283,9 +292,9 @@ fn main() i32 {
   }
   if at == argv.len() { return usageError(String.from("the following arguments are required: command")); }
   let command = argv[at].view();
-  if !(command == "new" || command == "init" || command == "build" || command == "layout" || command == "run" || command == "check" || command == "test" || command == "bench" || command == "clean" || command == "publish") {
+  if !(command == "new" || command == "init" || command == "build" || command == "layout" || command == "run" || command == "check" || command == "test" || command == "bench" || command == "clean" || command == "publish" || command == "update") {
     return usageError(cat("argument command: invalid choice: '", command,
-      "' (choose from new, init, build, layout, run, check, test, bench, clean, publish)"));
+      "' (choose from new, init, build, layout, run, check, test, bench, clean, publish, update)"));
   }
   // new name [path] [--lib]; build [--release] [-D NAME[=INT]]; run
   // [--release] [-D NAME[=INT]] [file]; test [name] [--release]
@@ -310,10 +319,12 @@ fn main() i32 {
   var hasTag = false;
   var benchCompareFile = String();
   var hasCompare = false;
+  var checkOnly = false;
+  var rollback = false;
   var most = 1usize;
   if command == "new" { most = 2usize; }
   else if command == "init" { most = 1usize; }
-  else if command == "build" || command == "layout" || command == "publish" { most = 0usize; }
+  else if command == "build" || command == "layout" || command == "publish" || command == "update" { most = 0usize; }
   let hasBuild = command == "build" || command == "layout" || command == "run" || command == "test";
   let hasRelease = hasBuild || command == "check";
   var only = String();
@@ -460,6 +471,8 @@ fn main() i32 {
       else if hasBuild && isOption(opt, "--strip") { explicit = "--strip"; }
       else if hasBuild && isOption(opt, "--lto") { explicit = "--lto"; }
       else if hasRelease && isOption(opt, "--no-cache") { explicit = "--no-cache"; }
+      else if command == "update" && isOption(opt, "--check") { explicit = "--check"; }
+      else if command == "update" && isOption(opt, "--rollback") { explicit = "--rollback"; }
       else if command == "test" && isOption(opt, "--bless") { explicit = "--bless"; }
       else if command == "test" && isOption(opt, "--no-run") { explicit = "--no-run"; }
       else if command == "test" && isOption(opt, "--clean-passed") { explicit = "--clean-passed"; }
@@ -474,6 +487,8 @@ fn main() i32 {
     else if hasBuild && isOption(arg, "--allmethods") { defines.push(String.from("--allmethods")); }
     else if hasRelease && isOption(arg, "--no-cache") { noCache = true; }
     else if (command == "new" || command == "init") && isOption(arg, "--lib") { lib = true; }
+    else if command == "update" && isOption(arg, "--check") { checkOnly = true; }
+    else if command == "update" && isOption(arg, "--rollback") { rollback = true; }
     else if command == "test" && isOption(arg, "--bless") { bless = true; }
     else if command == "test" && isOption(arg, "--no-run") { noRun = true; }
     else if command == "test" && isOption(arg, "--clean-passed") { cleanPassed = true; }
@@ -533,6 +548,10 @@ fn main() i32 {
   if command == "layout" {
     defines.push(String.from("--layout"));
     return cmdBuild(release, &defines, noCache, strip, lto, true);
+  }
+  if command == "update" {
+    if checkOnly && rollback { return commandError(command, String.from("argument --rollback: not allowed with argument --check")); }
+    return cmdUpdate(checkOnly, rollback);
   }
   if command == "publish" { return cmdPublish(registryUrl.view(), hasRegistry); }
   if command == "bench" {

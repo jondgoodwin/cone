@@ -1,19 +1,18 @@
-# Row 1433 handover (lane 4117 -> successor)
-Worktree C:\src\cone-wt-4105, branch lane4105-nondet. Head = commit with the fix, merged with origin/master (git log -1). Compiler build for head: build/x64-r6/conec.exe (built 01:32 on 12 Dec after the merge).
-## CAUSE (done)
-FlowState.narrowname (compiler/c/ir/flow.h) was never initialised by flowStateInit (flow.c). fndcl.c ~832 `if (fstate.narrowname && fstate.gate) fstate.gate |= FlowGateShape;` read stack garbage (value 50 seen in good runs; zero in ~0.3-0.6% of compiles). When zero, writeBytes/putByte/... were not gated FlowGateShape, so shapeDemandCallees(fn) (fndcl.c ~851) was skipped for them, so the bodies of List[i32].push etc. were not typed when paramHeld's loan walk ran; shapeParamReshapes(bm) came out SiPending, flowpath.c ~4362 withheld the 1339 verdict and set flowShapeRetry; fndcl.c ~863 only re-queues the walk when errors == errorsOnEntry, but the walk had already reported ErrorFrozen, so the 1339 was lost. Evidence: traces (build/*.txt badq/bads/badt files vs sgood.txt/tgood.txt): bad runs have no "shapeDemandCallees" reach after "flowfn writeBytes"; "TRACE gate writeBytes gate=28" with narrow=50 in good vs gate=8 in bad.
-Initialising to 0 alone made 1339 ALWAYS missing (5000/5000, build/logs/head-repeat-quiet.log): so garbage was de facto nonzero. FIX applied (judgement call): fndcl.c `if (fstate.gate) fstate.gate |= FlowGateShape;` and the narrowname field + its 3 assignments removed (flow.h, flow.c). Keeps what 99.4% of compiles did.
-Remaining hole (NOT fixed, report it): fndcl.c ~863 retry skipped when the first walk already reported errors, so a withheld verdict is lost then (would duplicate diagnostics: errorMsg has no dedup).
-## Proofs
-- master fails: build/logs/master-repeat.log (python test/repeat_compile.py --conec C:/src/cone/build/x64-release/conec.exe -n 1000 --par 4: 3 of 1000 miss 1339, 7 diagnostics).
-- pre-merge head quiet 5000: build/logs/head-repeat-quiet2.log: 0 differ.
-- init-only mutant (narrowname=0): build/logs/head-repeat-quiet.log 5000 differ.
-## Running (detached, build/chain.sh, via loaded-run; started 01:32)
-repeat quiet 5000 -> build/logs/head-repeat-quiet3.log; under 24 burners (build/underload.ps1) -> head-repeat-load.log; language suite python test/run.py --conec build/x64-r6/conec.exe -> head-suite.log; build/logs/chain-done.txt appears at the end. Each starts only after gate/timing windows clear (gate wait up to 1h). Do not start duplicates.
+# Row 1463 (lane 4314) HANDOVER: `congo update` in the Cone Congo
+Worktree C:/src/cone-wt-4314, branch lane4314-1463 (base 7aebd52aa). Build env for congo.py/congo: copy of conec in build/x64-release (done, touched);
+set CONEC/CONESTD/CONE_DEPS=C:\src\cone\deps as in protocol. Build Cone Congo: `cd tools/congo; python congo.py build` through loaded-run.ps1 -LrBuild -LrLane <N>
+(then `build\debug\congo.exe build` rebuilds itself; it renames itself to .old).
+## Done
+- test_congo.py: CongoUpdate un-skipped under CONGO_EXE (update() runs <install>/bin/congo.exe; make_tree copies CONGO_EXE to bin/congo.exe on Windows);
+  killed-while-unpacking (Python hook) skipped under CONGO_EXE; new test_the_cone_congo_clears_a_killed_run (leftover Cone.update + lock held via ctypes CreateFileW share 0).
+- Prove-first: master Congo fails 15 of 18 (invalid choice 'update'): build/update-master-4314.log (command: `$env:CONGO_EXE=...build\debug\congo.exe; python test_congo.py CongoUpdate` in tools/congo).
+- tools/congo/src/update.cone WRITTEN, NEVER COMPILED (expect syntax/API errors to fix). Design: install found from exe upward (VERSION + bin/conec.exe); lock = CreateFileA share 0 on <install>.lock;
+  https via curl.exe (no TLS lib in congo), file:// and folder sites via fs; .zip only (Congo is Windows only); archive must hold bin/conec.exe + bin/congo.exe or bin/congo.cmd (not congo.py).
 ## Left
-1. Wait for chain (poll chain-done.txt, <4 min per wait). Read the 3 logs. If a repeat shows misses, investigate.
-2. Baseline suite on master (python test/run.py with C:/src/cone/build/x64-release/conec.exe, loaded-run -LrBuild) for before/after counts. Not run yet.
-3. Write Ruminations\row-1433-report-2026-12-11.md, push, gh pr create --base master (do not merge), result.json, final report with checks table. Reach FULL (compiler); test/repeat_compile.py is a new script (1000 compiles, ~8 min), not registered in run.py.
-
-## Lane 4140 note (01:58 12 Dec)
-Chain (pids bash 13716/18264) alive, still waiting on gate-train 31156 (wait expires 02:32, then runs beside it). Do not start duplicates. Poll `build/logs/chain-done.txt`; logs head-repeat-quiet3.log, head-repeat-load.log, head-suite.log. Nothing else done by 4140. Baseline master suite still to run.
+1. Wire into src/congo.cone: `import zipfile;`; add "update" to command list/choices message/usage/help/topHelp (help text: "bring this installed Cone to the newest release"; --check "say what is installed and what is newest, and change nothing"; --rollback "go back to the release the last update replaced"); flags --check/--rollback mutually exclusive (argparse: "argument --rollback: not allowed with argument --check"); most=0 positionals; call cmdUpdate(check, rollback). Add update.cone to header-comment file list and the congo.cone `congo update` line.
+2. Compile (fix update.cone errors; likely spots: `None[Release]` returns, `&Path.from("")` temp borrow, `cat(...).view()` temporaries passed to say, `s.contains`, `String.startsWith(cat(..).view())`, `CloseHandle(held);` discarding result (use `_ =`), `var entry` unused, `let latest ... var out = latest`).
+3. Run `python test_congo.py CongoUpdate` with CONGO_EXE (log on head, via loaded-run), plus the whole `test_congo.py` with CONGO_EXE (compare to baseline: run on master exe first for counts) and default (congo.py) run.
+4. README: replace "(`congo update` is in `congo.py` only so far...)" paragraph (tools/congo/README.md ~line 1367) and any 'update' only-in-congo.py lists; congo.cone header.
+5. Merge origin/master, rerun, push, PR, report `Ruminations\row-1463-report-2026-12-13.md`, result.json checks (table of command/log/result).
+## Judgement calls so far
+curl for https; zip only; archive needn't hold congo.py; hidden Python-hook test replaced by a Cone-twin test.

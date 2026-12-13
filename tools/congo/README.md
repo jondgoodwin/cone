@@ -1364,8 +1364,11 @@ links is the Congo running, that Congo is first moved aside to
 build folder while it runs from it; `congo.py clean` can. Windows only, as its
 `process` package and its linking are for now.
 
-(`congo update` is in `congo.py` only so far; the Cone port has not got it yet.
-A release carries `congo.py`.)
+`congo update` is in the Cone port too (`src/update.cone`): it finds the install
+from where `congo.exe` stands, reads an `https` site through `curl.exe` (Windows 10
+and later carry it), unpacks `.zip` archives only, and holds `<install>.lock` open
+while it changes the install. A release archive must hold `bin/conec.exe` and
+`bin/congo.exe` or `bin/congo.cmd`.
 
 **It does everything `congo.py` does:** `congo new` (the manifest and the
 template, byte for byte), `congo build` (debug and `--release`, `-D`, a
