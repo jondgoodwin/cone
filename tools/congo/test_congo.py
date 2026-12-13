@@ -487,6 +487,55 @@ class Scenarios(unittest.TestCase):
         built = self.congo("build", cwd=pkg, ok=False)
         self.assertEqual(built.returncode, 1)
 
+    def test_doc_writes_json_and_html_for_a_two_module_package(self):
+        """'congo doc' (row 1456): conec --docs's JSON for the package, as the
+        golden file holds it, and a page of it with the summary of what is missing"""
+        self.congo("new", "app", cwd=self.root)
+        pkg = self.root / "app"
+        write(pkg / "src" / "app.cone", """
+            //! A small app.
+            //!
+            //! Its **guide** is here.
+
+            mod app;
+            import stdio;
+
+            // A plain comment is not a doc.
+            fn helper() i32 { 1i32 }
+
+            /// Runs the app.
+            ///
+            /// Say more here.
+            pub fn main() i32 {
+              stdio.printStr("hi\\n");
+              twice.of(2i64);
+              0i32
+            }
+            """)
+        write(pkg / "src" / "twice.cone", """
+            //! Doubles numbers.
+
+            mod twice;
+
+            /// Doubles `n`.
+            pub fn of(n: i64) i64 {
+              n + n
+            }
+
+            pub fn undocumented() {}
+            """)
+        run = self.congo("doc", cwd=pkg)
+        self.assertIn("Missing docs", run.stdout)
+        data = json.loads((pkg / "build" / "doc" / "app.json").read_text(encoding="utf-8"))
+        for entry in data["modules"] + data["items"]:
+            entry["file"] = Path(entry["file"]).name
+        golden = json.loads((Path(__file__).parent / "golden" / "doc_two_modules.json").read_text(encoding="utf-8"))
+        self.assertEqual(data, golden)
+        page = (pkg / "build" / "doc" / "app.html").read_text(encoding="utf-8")
+        self.assertIn("<strong>guide</strong>", page)
+        self.assertIn("<code>n</code>", page)
+        self.assertLess(page.index("A small app."), page.index("Runs the app."))
+
     def test_check_of_a_package_with_a_library_dependency(self):
         shelf = self.root / "reg" / "shelf"
         self.congo("new", "shelf", str(shelf), "--lib", cwd=self.root)

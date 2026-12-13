@@ -95,6 +95,6 @@ DclCut *dclCuts(uint32_t *count);
 void dclSpanPrintModule(ModuleNode *mod);
 
 // conec --docs: print the package's documentation as one JSON document (compiler/c/doc/phases/docs.md)
-void dclDocsPrint(ModuleNode *root, int publicOnly);
+void dclDocsPrint(Nodes *modules, int publicOnly);
 
 #endif

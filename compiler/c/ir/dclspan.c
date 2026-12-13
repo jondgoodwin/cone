@@ -438,7 +438,31 @@ static void docPrintModDoc(ModuleNode *mod, Lexer *parentlex) {
     }
 }
 
+// The modules already printed, so the sweep of the program's modules (a submodule
+// is bound in its parent's namespace, not its nodes) never prints one twice
+static ModuleNode *docDone[4096];
+static uint32_t docDoneCount = 0;
+
+static int docSeen(ModuleNode *mod) {
+    for (uint32_t i = 0; i < docDoneCount; ++i)
+        if (docDone[i] == mod)
+            return 1;
+    if (docDoneCount < 4096)
+        docDone[docDoneCount++] = mod;
+    return 0;
+}
+
+// Is mod the root, or owned by it through its chain of parent modules?
+static int docUnder(ModuleNode *mod, ModuleNode *root) {
+    for (INode *m = (INode*)mod; m && m->tag == ModuleTag; m = ((ModuleNode*)m)->dclinfo.owner)
+        if (m == (INode*)root)
+            return 1;
+    return 0;
+}
+
 static int docModules(ModuleNode *mod, int first, Lexer *parentlex) {
+    if (docSeen(mod))
+        return first;
     if (mod->spans && mod->spans->count) {
         char path[512] = "";
         docModulePath(mod, path, sizeof(path));
@@ -463,6 +487,8 @@ static int docModules(ModuleNode *mod, int first, Lexer *parentlex) {
 }
 
 static void docItems(ModuleNode *mod) {
+    if (docSeen(mod))
+        return;
     if (mod->spans && mod->spans->count) {
         char path[512] = "";
         docModulePath(mod, path, sizeof(path));
@@ -477,15 +503,28 @@ static void docItems(ModuleNode *mod) {
 }
 
 // Print the documentation of the package just parsed, as one JSON document
-void dclDocsPrint(ModuleNode *root, int publicOnly) {
+void dclDocsPrint(Nodes *modules, int publicOnly) {
+    ModuleNode *root = (ModuleNode*)nodesGet(modules, 0);
     docPublicOnly = publicOnly;
     printf("{\"schema\": 1, \"package\": ");
     char *name = root->namesym ? &root->namesym->namestr : "";
     docJsonStr(name, strlen(name));
     printf(", \"modules\": [");
-    docModules(root, 1, NULL);
+    int first = docModules(root, 1, NULL);
+    // The submodules, each in its parent's namespace: every module of the program the root owns
+    for (uint32_t i = 1; i < modules->used; ++i) {
+        ModuleNode *sub = (ModuleNode*)nodesGet(modules, i);
+        if (docUnder(sub, root))
+            first = docModules(sub, first, NULL);
+    }
     printf("\n  ],\n  \"items\": [");
     docFirst = 1;
+    docDoneCount = 0;
     docItems(root);
+    for (uint32_t i = 1; i < modules->used; ++i) {
+        ModuleNode *sub = (ModuleNode*)nodesGet(modules, i);
+        if (docUnder(sub, root))
+            docItems(sub);
+    }
     printf("\n  ]\n}\n");
 }

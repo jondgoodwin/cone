@@ -264,7 +264,7 @@ int main(int argc, char **argv) {
         dclSpanPrintModule((ModuleNode*)nodesGet(pgmnode->modules, 0));
     if (coneopt.print_docs) {
         if (errors == 0)
-            dclDocsPrint((ModuleNode*)nodesGet(pgmnode->modules, 0), !coneopt.docs_private);
+            dclDocsPrint(pgmnode->modules, !coneopt.docs_private);
         errorSummary();
         return 0;
     }
