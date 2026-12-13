@@ -169,8 +169,9 @@ static void usage()
         "  --wasm          Compile for WebAssembly target.\n"
         "  --pic           Compile using position independent code (the default on Linux).\n"
         "  --nopic         Don't compile using position independent code, on Linux too.\n"
-        "  --docs, -g      Generate code documentation.\n"
-        "  --docs-public   Generate code documentation for public types only.\n"
+        "  --docs, -g      Parse only, then print the package's documentation ('///' and\n"
+        "                  '//!' comments, every item) as JSON to stdout.\n"
+        "  --docs-public   The same, with public items only.\n"
         ,
         "Rarely needed options:\n"
         "  --safe          Allow only the listed packages to use C FFI.\n"
@@ -447,13 +448,15 @@ int coneOptSet(ConeOptions *opt, int *argc, char **argv) {
         case OPT_DOCS:
         {
             opt->docs = 1;
+            opt->print_docs = 1;
             opt->docs_private = 1;
         }
         break;
         case OPT_DOCS_PUBLIC:
         {
             opt->docs = 1;
-            opt->docs_private = 1;
+            opt->print_docs = 1;
+            opt->docs_private = 0;
         }
         break;
         case OPT_BUILDFLAG:

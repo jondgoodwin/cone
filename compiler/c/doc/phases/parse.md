@@ -1479,13 +1479,14 @@ Nothing in it is looked up, since nothing of it reaches name resolution.
   passes over: its node is the handle the module binds, and its `members` are the
   spans of the braces as written, recorded on the body struct as it was parsed.
   The generated declarations have no spans.
-- **The comment run above a declaration is kept** (groundwork for doc comments
-  and the formatter; no spelling is decided, and nothing reads it in checking
-  or generation). The lexer notes each run of comments, line or block, that
-  begins its own line, each on the line after the one before (`CmtRuns` on the
-  `Lexer`, shared by the copies a line mark and an interpolation make); a
-  trailing comment after code, and a generated include file's `//#line` marks,
-  belong to no run. `dclSpanAdd` asks `lexCmtRunAbove` for the run that ends on
+- **A doc comment run above a declaration is kept and attached** (row 1456; the
+  `--docs` JSON is specified in `docs.md`; checking and generation do not read it).
+  The lexer notes each run of `///` or `//!` lines that begins its own line, each
+  on the line after the one before (`CmtRuns` on the `Lexer`, shared by the copies
+  a line mark and an interpolation make); plain `//`, `/* */` and `////` comments,
+  a trailing comment after code, and a generated include file's `//#line` marks,
+  belong to no run. `lexDocCheck` warns (`WarnDocStray`, 3011) of a `///` run no
+  declaration follows and of a `//!` run after the module's first item. `dclSpanAdd` asks `lexCmtRunAbove` for the run that ends on
   the line directly above the span's first token, nothing but white space and
   one line break between, and keeps it raw (markers included) as the span's
   `doc` and `docend`. So every declaration that has a span has its run: a
