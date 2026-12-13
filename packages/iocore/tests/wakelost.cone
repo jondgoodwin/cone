@@ -1,0 +1,83 @@
+// Row 1458: a wake lost between the loop and its poster, looked for by time, not by count. One poster, one loop,
+// strictly alternating (a job made, a wake, the loop answers), for a fixed time. wakepong runs 3,000,000 rounds, and
+// on a loaded machine that took past its 180 s limit with the poster waiting and the loop asleep in the kernel: the
+// picture of a lost wake, and of a slow ping-pong alike. Here an answer owed for more than half a second counts as
+// lost, and the number of rounds is told, so the two can be told apart. None may be lost.
+
+mod wakelost;
+
+import testing use *;
+import thread;
+import stdio;
+import collections;
+import time use Instant, Duration;
+import iocore use *;
+
+const runSeconds = 10i64;
+const owedMs = 500i64;
+
+var made: Atomic[u64];
+var answered: Atomic[u64];
+var finished: Atomic[bool];
+
+fn @initpure init() {
+  made = Atomic[u64].of(0u64);
+  answered = Atomic[u64].of(0u64);
+  finished = Atomic[bool].of(false);
+}
+
+// Returns rounds * 1000 + (answers owed more than owedMs, capped at 999)
+fn poster(w: Waker) u64 {
+  var lostN = 0u64;
+  var k = 1u64;
+  let begin = Instant.now();
+  while begin.elapsed() < Duration.fromSeconds(runSeconds) {
+    made.store(k);
+    w.wake();
+    let t = Instant.now();
+    var spins = 0u32;
+    while answered.load() < k {
+      spins = spins + 1u32;
+      if spins % 256u32 == 0u32 {
+        thread.yieldNow();
+        if t.elapsed() >= Duration.fromMillis(owedMs) {
+          lostN = lostN + 1u64;
+          answered.store(k);
+        }
+      }
+    }
+    k = k + 1u64;
+  }
+  finished.store(true);
+  made.store(k);
+  w.wake();
+  (k - 1u64) * 1000u64 + (if lostN > 999u64 {999u64} else {lostN})
+}
+
+fn main() i32 {
+  {
+    var m = Loop.mustMake();
+    var out = collections.List[Completion]();
+    let t0 = thread.start(m.waker(), &poster);
+    var seen = 0u64;
+    while !finished.load() {
+      m.poll(Instant.now() + Duration.fromSeconds(5i64), &uni out);
+      let now = made.load();
+      if now > seen {
+        seen = now;
+        answered.store(now);
+      }
+    }
+    let r = t0.join();
+    // Rounds are told only when something was lost: the count varies with the load
+    if r % 1000u64 != 0u64 {
+      stdio.printStr("wakelost: rounds ");
+      stdio.printUInt(r / 1000u64);
+      stdio.printStr(", lost ");
+      stdio.printUInt(r % 1000u64);
+      stdio.printStr("\n");
+    }
+    expectUInt(r % 1000u64, 0u64, "no answer was owed for more than half a second");
+  }
+  done()
+}
