@@ -1118,9 +1118,9 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             for host in hosts:
                 if host not in ("windows", "linux", "macos"):
                     raise SuiteError(f"{where}.check: 'hosts' names 'windows', 'linux' or 'macos', not {host!r}")
-            if entry.get("target") not in ("llvmir", "preir", "symbols", "asm", "stdout", "meta", "trust", "layout", "spans", "file"):
+            if entry.get("target") not in ("llvmir", "preir", "symbols", "asm", "stdout", "meta", "trust", "layout", "spans", "docs", "file"):
                 raise SuiteError(
-                    f"{where}.check: target must be 'llvmir', 'preir', 'symbols', 'asm', 'meta', 'stdout', 'trust', 'layout', 'spans' or 'file'")
+                    f"{where}.check: target must be 'llvmir', 'preir', 'symbols', 'asm', 'meta', 'stdout', 'trust', 'layout', 'spans', 'docs' or 'file'")
             # 'file' names a file the compile wrote into the scenario's output folder
             if entry["target"] == "file":
                 if not isinstance(entry.get("file"), str) or not entry["file"]:
@@ -1137,7 +1137,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             if "object" in entry:
                 if entry["target"] == "stdout":
                     raise SuiteError(f"{where}.check: 'object' names a generated object, which has no stdout")
-                if entry["target"] in ("trust", "layout", "spans"):
+                if entry["target"] in ("trust", "layout", "spans", "docs"):
                     raise SuiteError(f"{where}.check: {entry['target']!r} reads the scenario's own report, not a linked object's")
                 if entry["target"] == "asm":
                     raise SuiteError(f"{where}.check: 'asm' reads the scenario's own assembly, not a linked object's")
@@ -1148,7 +1148,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             if entry["target"] == "stdout" and category != "run":
                 raise SuiteError(
                     f"{where}.check: only a 'run' scenario produces stdout to check")
-            if entry["target"] in ("llvmir", "preir", "symbols", "asm", "trust", "layout", "spans") and category not in ("compile", "run"):
+            if entry["target"] in ("llvmir", "preir", "symbols", "asm", "trust", "layout", "spans", "docs") and category not in ("compile", "run"):
                 raise SuiteError(
                     f"{where}.check: a {category!r} scenario reaches no code generation")
             matches = parse_matches(f"{where}.check", entry.get("matches", []))
@@ -3409,6 +3409,20 @@ class Runner:
                 else:
                     (out_dir / f"{scenario.source.stem}.spans").write_text(spans.stdout, encoding="utf-8")
                     self.check_artifacts(result, scenario, out_dir, "spans")
+            # 'docs': the JSON conec --docs prints (the doc comments and each item's place), from a run of its own
+            if any(c.target == "docs" for c in scenario.checks):
+                docs_cmd = [str(self.conec), *spec.options, "--docs", "-o", out_rel, scenario.source_rel]
+                result.commands.append(quote(docs_cmd))
+                docs = execute(docs_cmd, REPO, out_dir, "conec-docs",
+                               self.compile_timeout_for(scenario, spec), self.args.max_output)
+                if docs.killed or docs.code != 0:
+                    result.status = FAIL
+                    result.problems.append("--docs "
+                                           + (f"was {docs.killed}" if docs.killed else f"exited {docs.code}")
+                                           + "\n" + indent(docs.stdout + docs.stderr))
+                else:
+                    (out_dir / f"{scenario.source.stem}.docs").write_text(docs.stdout, encoding="utf-8")
+                    self.check_artifacts(result, scenario, out_dir, "docs")
         if result.status == PASS and scenario.category == "run":
             self.link_and_run(result, scenario, spec, out_dir)
             if result.status == PASS:
@@ -3848,6 +3862,8 @@ class Runner:
                 text = normalize((out_dir / f"{stem}.layout").read_text(encoding="utf-8", errors="replace"))
             elif check.target == "spans":
                 text = normalize((out_dir / f"{stem}.spans").read_text(encoding="utf-8", errors="replace"))
+            elif check.target == "docs":
+                text = normalize((out_dir / f"{stem}.docs").read_text(encoding="utf-8", errors="replace"))
             elif check.target == "meta":
                 # What --meta-ir wrote: each '#each' with the IR of the passes the parser made of it
                 artifact = out_dir / f"{stem}.meta"

@@ -243,7 +243,7 @@ fn portMake() {
       if mk != 0usize && assoc != 0usize {
         let f = mk as *u8 as NtCreatePacket;
         var packet = 0usize;
-        if f(&mut packet as *usize, 0x10000000u32, null) == 0i32 {
+        if f(&uni packet as *usize, 0x10000000u32, null) == 0i32 {
           (*p).packet = packet;
           (*p).associate = assoc;
         }
@@ -257,7 +257,7 @@ fn portMake() {
       return;
     }
     var a = PortKevent(usize.from(portDatumBreak), portFilterUser, portEvAdd | portEvClear, 0u32, 0i64, 0usize);
-    if kevent(kq, &mut a as *PortKevent, 1i32, null, 0i32, null) != 0i32 {
+    if kevent(kq, &uni a as *PortKevent, 1i32, null, 0i32, null) != 0i32 {
       portSysClose(kq);
       libc.free(p as *u8);
       return;
@@ -274,8 +274,8 @@ fn portMake() {
     let tm = timerfd_create(portClockMonotonic, portNonBlock | portCloexec);
     var a = PortEvent(portEpollIn, portDatumBreak, 0u32);
     var b = PortEvent(portEpollIn, portDatumTimer, 0u32);
-    if ev < 0i32 || tm < 0i32 || epoll_ctl(ep, portEpollAdd, ev, &mut a as *PortEvent) != 0i32
-        || epoll_ctl(ep, portEpollAdd, tm, &mut b as *PortEvent) != 0i32 {
+    if ev < 0i32 || tm < 0i32 || epoll_ctl(ep, portEpollAdd, ev, &uni a as *PortEvent) != 0i32
+        || epoll_ctl(ep, portEpollAdd, tm, &uni b as *PortEvent) != 0i32 {
       if ev >= 0i32 {portSysClose(ev);}
       if tm >= 0i32 {portSysClose(tm);}
       portSysClose(ep);
@@ -382,10 +382,10 @@ fn portBreak(p: *WorkerPort) {
     PostQueuedCompletionStatus((*p).handle, 0u32, portKeyBreak, null);
   } #elif #os == .macos {
     var t = PortKevent(usize.from(portDatumBreak), portFilterUser, 0u16, portNoteTrigger, 0i64, 0usize);
-    kevent(i32.from((*p).handle), &mut t as *PortKevent, 1i32, null, 0i32, null);
+    kevent(i32.from((*p).handle), &uni t as *PortKevent, 1i32, null, 0i32, null);
   } #else {
     var one = 1u64;
-    portSysWrite(i32.from((*p).wake), &mut one as *u8, 8usize);
+    portSysWrite(i32.from((*p).wake), &uni one as *u8, 8usize);
   }
 }
 
@@ -489,7 +489,7 @@ fn portArm(p: *WorkerPort, until: i64, now: i64) u32 {
         // early, then again for the rest) and no lateness was saved (mean
         // 1.02 ms either way, 3 ms sleeps, 4 workers, row 493)
         var due = 0i64 - (left + 99i64) / 100i64;
-        SetWaitableTimer((*p).timer, &mut due as *i64, 0i32, null, null, 0i32);
+        SetWaitableTimer((*p).timer, &uni due as *i64, 0i32, null, null, 0i32);
         (*p).armedFor.storeOrdered(until, MemOrder.Relaxed);
         if (*p).associated.load() == 0u32 {
           let f = (*p).associate as *u8 as NtAssociatePacket;
@@ -497,7 +497,7 @@ fn portArm(p: *WorkerPort, until: i64, now: i64) u32 {
           // packet queued at once, the flag set besides (probed on Windows 11
           // 26200, lane 731: both timer kinds, the flag asked or not)
           var already = 0u8;
-          if f((*p).packet, (*p).handle, (*p).timer, portKeyTimer as *u8, null, 0i32, 0usize, &mut already as *u8) == 0i32 {
+          if f((*p).packet, (*p).handle, (*p).timer, portKeyTimer as *u8, null, 0i32, 0usize, &uni already as *u8) == 0i32 {
             (*p).associated.store(1u32);
           }
         }
@@ -516,13 +516,13 @@ fn portArm(p: *WorkerPort, until: i64, now: i64) u32 {
     // 1.5 ms, and no wait's backstop came first
     if (*p).armedFor.loadOrdered(MemOrder.Relaxed) != until {
       var t = PortKevent(usize.from(portDatumTimer), portFilterTimer, portEvAdd | portEvOneshot, portNoteNseconds | portNoteCritical, left, 0usize);
-      kevent(i32.from((*p).handle), &mut t as *PortKevent, 1i32, null, 0i32, null);
+      kevent(i32.from((*p).handle), &uni t as *PortKevent, 1i32, null, 0i32, null);
       (*p).armedFor.storeOrdered(until, MemOrder.Relaxed);
     }
   } #else {
     if (*p).armedFor.loadOrdered(MemOrder.Relaxed) != until {
       var spec = PortTimerSpec(0i64, 0i64, left / 1000000000i64, left % 1000000000i64);
-      timerfd_settime(i32.from((*p).timer), 0i32, &mut spec as *PortTimerSpec, null);
+      timerfd_settime(i32.from((*p).timer), 0i32, &uni spec as *PortTimerSpec, null);
       (*p).armedFor.storeOrdered(until, MemOrder.Relaxed);
     }
   }
@@ -536,7 +536,7 @@ fn portWait(p: *WorkerPort, ms: u32) u32 {
   let buf = entriesHere(p);
   #if #os == .windows {
     var got = 0u32;
-    if GetQueuedCompletionStatusEx((*p).handle, buf as *PortEntry, (*p).batch, &mut got as *u32, ms, 0i32) == 0i32 {
+    if GetQueuedCompletionStatusEx((*p).handle, buf as *PortEntry, (*p).batch, &uni got as *u32, ms, 0i32) == 0i32 {
       return 0u32;
     }
     got
@@ -546,7 +546,7 @@ fn portWait(p: *WorkerPort, ms: u32) u32 {
       n = kevent(i32.from((*p).handle), null, 0i32, buf as *PortKevent, i32.from((*p).batch), null);
     } else {
       var t = PortTimespec(i64.from(ms / 1000u32), i64.from(ms % 1000u32) * 1000000i64);
-      n = kevent(i32.from((*p).handle), null, 0i32, buf as *PortKevent, i32.from((*p).batch), &mut t as *PortTimespec);
+      n = kevent(i32.from((*p).handle), null, 0i32, buf as *PortKevent, i32.from((*p).batch), &uni t as *PortTimespec);
     }
     if n <= 0i32 {0u32} else {u32.from(n)}
   } #else {
@@ -609,13 +609,13 @@ fn portTake(p: *WorkerPort, got: u32, holder: bool) bool {
       let e = (buf as *PortEvent) + usize.from(k);
       if (*e).hi == 0u32 && (*e).lo == portDatumBreak {
         var counter = 0u64;
-        portSysRead(i32.from((*p).wake), &mut counter as *u8, 8usize);
+        portSysRead(i32.from((*p).wake), &uni counter as *u8, 8usize);
         if holder {portTakeHold();}
         (*p).breakPending.store(0u32);
         own = true;
       } else if (*e).hi == 0u32 && (*e).lo == portDatumTimer {
         var expirations = 0u64;
-        portSysRead(i32.from((*p).timer), &mut expirations as *u8, 8usize);
+        portSysRead(i32.from((*p).timer), &uni expirations as *u8, 8usize);
         (*p).armedFor.storeOrdered(0i64, MemOrder.Relaxed);
         (*p).timerEntries.addOrdered(1u64, MemOrder.Relaxed);
         own = true;

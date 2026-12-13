@@ -32,6 +32,7 @@ typedef struct ModTraitNode {
     DclInfo dclinfo;         // Owner (the declaring module) and visibility
     Nodes *nodes;            // Each member, a FnDclNode or VarDclNode, in the order written
     Namespace namespace;     // Each member by its name
+    struct DclSpans *spans;  // Where each member sits in its file, in the order parsed (dclspan.h); NULL for none
 } ModTraitNode;
 
 ModTraitNode *newModTraitNode(Name *namesym);

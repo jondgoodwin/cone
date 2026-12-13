@@ -361,6 +361,25 @@ void errorMsgLexAfter(int code, const char *msg, ...) {
     errorEachNote(code);
 }
 
+// Report at a place in the source text of the lexer's file ('pos' is into lexer->source)
+void errorMsgPos(Lexer *lexer, char *pos, int code, const char *msg, ...) {
+    uint32_t line = 1;
+    char *linep = lexer->source;
+    for (char *p = lexer->source; p < pos && *p; ++p)
+        if (*p == '\n') {
+            ++line;
+            linep = p + 1;
+        }
+    va_list argptr;
+    va_start(argptr, msg);
+    if (errorDrop(code, lexer->url, line, (uint32_t)(pos - linep), NULL, msg, argptr)) {
+        va_end(argptr);
+        return;
+    }
+    errorOutCode(pos, line, linep, lexer->url, code, msg, argptr);
+    va_end(argptr);
+}
+
 // Send an error message to stderr
 void errorMsgLex(int code, const char *msg, ...) {
     va_list argptr;
