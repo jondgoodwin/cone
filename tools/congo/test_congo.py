@@ -5487,7 +5487,6 @@ sys.exit(congo.main(["update"]))
 """
 
 
-@unittest.skipIf(CONGO_EXE, "the Cone Congo has no 'update' yet")
 @unittest.skipIf(congo.HOST_OS == "macos", "no release has a macOS archive yet")
 class CongoUpdate(unittest.TestCase):
     """'congo update' of an install made in a temporary folder, from a folder that
@@ -5530,6 +5529,9 @@ class CongoUpdate(unittest.TestCase):
             path.write_bytes(text.encode())
         (folder / "tools" / "congo").mkdir(parents=True)
         shutil.copy2(HERE / "congo.py", folder / "tools" / "congo" / "congo.py")
+        if CONGO_EXE and windows:
+            # the Cone Congo's own install: it finds its install from where its program stands
+            shutil.copy2(CONGO_EXE, folder / "bin" / "congo.exe")
 
     def publish(self, commit: str) -> Path:
         """Stage and publish a release of `commit`; this system's archive."""
@@ -5554,8 +5556,9 @@ class CongoUpdate(unittest.TestCase):
         return downloads / archives[self.PLATFORM].name
 
     def update(self, *args: str, ok: bool = True) -> subprocess.CompletedProcess:
-        run = subprocess.run([sys.executable, str(self.install / "tools" / "congo" / "congo.py"),
-                              "update", *args], cwd=self.root, env=self.env, capture_output=True,
+        program = ([str(self.install / "bin" / "congo.exe")] if CONGO_EXE else
+                   [sys.executable, str(self.install / "tools" / "congo" / "congo.py")])
+        run = subprocess.run([*program, "update", *args], cwd=self.root, env=self.env, capture_output=True,
                              encoding="utf-8", timeout=120)
         self.assertEqual(run.returncode, 0 if ok else 1, run.stdout + run.stderr)
         return run
@@ -5676,6 +5679,7 @@ class CongoUpdate(unittest.TestCase):
         self.assertEqual(self.contents(self.install), before)
         self.assertEqual(self.names(), {"Cone", "Cone.lock"})
 
+    @unittest.skipIf(CONGO_EXE, "hooks Python's unpacking: test_the_cone_congo_clears_a_killed_run is its Cone twin")
     def test_killed_while_unpacking_leaves_the_install_working(self):
         self.publish(self.B)
         self.update()
@@ -5704,6 +5708,35 @@ class CongoUpdate(unittest.TestCase):
         self.assertEqual(self.contents(self.install), before)
         # the install still runs, and the next update clears up and goes through
         self.assertIn("Installed Cone bbbbbbbb", self.update("--check").stdout)
+        self.update()
+        self.assertEqual(self.marker(self.install), "cccccccc")
+        self.assertEqual(self.marker(self.root / "Cone.previous"), "bbbbbbbb")
+        self.assertEqual(self.names(), {"Cone", "Cone.previous", "Cone.lock"})
+
+    @unittest.skipUnless(CONGO_EXE and IS_WINDOWS, "the Cone Congo's run of the killed-while-unpacking case")
+    def test_the_cone_congo_clears_a_killed_run(self):
+        # what a run killed part way leaves: its folder with half an unpacking, and the lock file
+        # it held (the system dropped the lock itself); while another run holds the install, a
+        # second is turned away
+        import ctypes
+        self.publish(self.B)
+        self.update()
+        self.publish(self.C)
+        before = self.contents(self.install)
+        left = self.root / "Cone.update" / "unpacked" / "cone"
+        left.mkdir(parents=True)
+        (left / "VERSION").write_text("half")
+        self.assertIn("Installed Cone bbbbbbbb", self.update("--check").stdout)
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        handle = kernel32.CreateFileW(str(self.root / "Cone.lock"), 0x40000000, 0, None, 4, 0, None)
+        self.assertNotEqual(handle, ctypes.c_void_p(-1).value, "the test could not hold the lock")
+        try:
+            self.assertIn("another congo update", self.update(ok=False).stderr)
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        self.assertEqual(self.contents(self.install), before)
+        self.assertTrue((self.root / "Cone.update").is_dir())
         self.update()
         self.assertEqual(self.marker(self.install), "cccccccc")
         self.assertEqual(self.marker(self.root / "Cone.previous"), "bbbbbbbb")
