@@ -5879,9 +5879,11 @@ class CnmallocDefault(unittest.TestCase):
 
     def package(self, build: str = "", tests: dict[str, str] | None = None) -> Path:
         folder = self.root / "probe"
+        output = "library" if tests else "executable"
         write(folder / "congo.toml",
-              '[package]\nname = "probe"\nversion = "0.1.0"\noutput = "executable"\n' + build)
-        write(folder / "src" / "probe.cone", PROBE)
+              f'[package]\nname = "probe"\nversion = "0.1.0"\noutput = "{output}"\n' + build)
+        write(folder / "src" / "probe.cone",
+              "mod probe;\npub fn one() i32 { 1i32 }\n" if tests else PROBE)
         for name, text in (tests or {}).items():
             write(folder / "tests" / f"{name}.cone", text.replace("probe", name, 1))
             expected = "heap: system\n" if name.startswith("system") else "heap: cnmalloc\n"

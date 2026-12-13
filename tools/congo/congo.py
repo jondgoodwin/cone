@@ -4076,7 +4076,7 @@ def programs(folder: Path, name_filter: str | None) -> list[Path]:
     return [p for p in found if name_filter is None or name_filter in p.stem]
 
 
-def build_program(session: Session, file: Path, into: Path, pkg: Package | None = None) -> Path:
+def build_program(session: Session, file: Path, into: Path, owner: Package | None = None) -> Path:
     """A test or example program, built as a lone file of its own that imports
     the package by name: its imports resolved through the session's registry,
     where the package under test is found first; the packages it imports
@@ -4087,7 +4087,7 @@ def build_program(session: Session, file: Path, into: Path, pkg: Package | None 
     order = build_order(pkg, session.registry)
     objs = session.compile(order, pkg, top_out=into, announce=False)
     exe = into / f"{pkg.name}{EXE_EXT}"
-    session.link(order, objs, exe, announce=False, cnmalloc=cnmalloc_wanted(pkg, file.stem))
+    session.link(order, objs, exe, announce=False, cnmalloc=cnmalloc_wanted(owner, file.stem))
     return exe
 
 
