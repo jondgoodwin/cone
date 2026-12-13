@@ -1,0 +1,214 @@
+// 'congo test --jobs N' over a folder of packages (congo.py's
+// run_packages_in_parallel): several packages are tested at once, and each
+// package's output is printed as one block, in the order of the folder, when
+// it has ended.
+//
+// How: Congo is one program with its output written straight to the
+// console, with no per-thread buffer to catch what a package prints, so each
+// package is tested by a child Congo (this program again, started in the
+// package's folder, its output captured). A thread of Cone's own waits for
+// each child (up to N at a time; the oldest is joined, and its block printed,
+// before the next starts). The child is told by one environment variable,
+// CONGO_JOB_TALLY, the file to write its Tally to: it then tests its own package
+// only (its quiet tests left for the parent, as a package of a folder is) and
+// prints no failure list, since the parent counts and lists them all.
+
+// What a thread hands back: the child's output and the Tally text it wrote
+struct JobResult {
+  pub out: String;
+  pub err: String;
+  pub tally: String;
+  pub started: bool;       // false: the child could not be started
+  pub why: String;         // when it could not
+}
+
+// What a thread is given: the child's command line, its folder, and the file
+// it writes its Tally to. Plain text, so it can cross to the thread
+struct JobSpec {
+  pub args: List[String];
+  pub dir: String;
+  pub tallyFile: String;
+}
+
+// The Tally as lines of 'key value' (a text a child writes and the parent reads)
+fn tallyText(t: &Tally) String {
+  var s = String();
+  s <- "passed ", t.passed, "\n";
+  s <- "failed ", t.failed, "\n";
+  s <- "skipped ", t.skipped, "\n";
+  s <- "built ", t.built, "\n";
+  s <- "unbuilt ", t.unbuilt, "\n";
+  s <- "broken ", t.broken, "\n";
+  s <- "testsBuilt ", t.testsBuilt, "\n";
+  var i = 0usize;
+  while i < t.unrun.len() { s <- "unrun ", t.unrun[i].view(), "\n"; i = i + 1usize; }
+  i = 0usize;
+  while i < t.absent.len() { s <- "absent ", t.absent[i].view(), "\n"; i = i + 1usize; }
+  i = 0usize;
+  while i < t.failures.len() { s <- "failure ", t.failures[i].view(), "\n"; i = i + 1usize; }
+  s
+}
+
+// The value of '--jobs', already checked to be an optional sign and digits
+fn parseJobs(text: &str) i64 {
+  var digits = text;
+  var negative = false;
+  if digits.startsWith("-") { negative = true; digits = &digits[1usize..]; }
+  else if digits.startsWith("+") { digits = &digits[1usize..]; }
+  var value = 0i64;
+  var i = 0usize;
+  while i < digits.len() && value < 1000000i64 {
+    value = value * 10i64 + (i64.from(digits[i]) - 48i64);
+    i = i + 1usize;
+  }
+  if negative { 0i64 - value } else { value }
+}
+
+// What '--jobs' is without a number: half the logical processors, at least 1
+fn defaultJobs() i64 {
+  let half = i64.from(thread.parallelism()) / 2i64;
+  if half < 1i64 { 1i64 } else { half }
+}
+
+fn wholeNumber(text: &str) u64 {
+  var value = 0u64;
+  var i = 0usize;
+  while i < text.len() {
+    let b = text[i];
+    if b >= '0' && b <= '9' { value = value * 10u64 + (u64.from(b) - 48u64); }
+    i = i + 1usize;
+  }
+  value
+}
+
+// The Tally a child wrote
+fn tallyFromText(text: &str, noRun: bool) Tally {
+  var t = emptyTally(noRun);
+  let lines = splitLines(text);
+  var i = 0usize;
+  while i < lines.len() {
+    let line = lines[i].view();
+    let space = findByte(line, ' ', 0usize);
+    if space < line.len() {
+      let key = &line[..<space];
+      let value = &line[space + 1usize..];
+      if key == "passed" { t.passed = wholeNumber(value); }
+      else if key == "failed" { t.failed = wholeNumber(value); }
+      else if key == "skipped" { t.skipped = wholeNumber(value); }
+      else if key == "built" { t.built = wholeNumber(value); }
+      else if key == "unbuilt" { t.unbuilt = wholeNumber(value); }
+      else if key == "broken" { t.broken = wholeNumber(value); }
+      else if key == "testsBuilt" { t.testsBuilt = wholeNumber(value); }
+      else if key == "unrun" { t.unrun.push(String.from(value)); }
+      else if key == "absent" { t.absent.push(String.from(value)); }
+      else if key == "failure" { t.failures.push(String.from(value)); }
+    }
+    i = i + 1usize;
+  }
+  t
+}
+
+// The thread's work: run the child, wait, read what it wrote
+fn runJob(spec: JobSpec) JobResult {
+  var vars = process.EnvVars();
+  vars.push(process.EnvVar(String.from("CONGO_JOB_TALLY"), spec.tallyFile.clone()));
+  if !envHas("CONE_BACKTRACE") {
+    vars.push(process.EnvVar(String.from("CONE_BACKTRACE"), String.from("1")));
+  }
+  let dir = Path.from(spec.dir.view());
+  match process.run(spec.args.view(), process.Options(env: Some[process.EnvVars](vars)), &dir) {
+    case let Ok(ok) {
+      var tally = String();
+      let file = Path.from(spec.tallyFile.view());
+      if fs.isFile(&file) { tally = readAll(&file); }
+      JobResult(utf8Decode(ok.stdout.view()), utf8Decode(ok.stderr.view()), tally, true, String())
+    }
+    case let Err(e) {
+      JobResult(String(), String(), String(), false, String() <- e)
+    }
+  }
+}
+
+// Join one thread, print its package's block, and count its Tally
+fn finishJob(t: thread.Thread[JobResult], pkgName: &str, noRun: bool, total: &mut Tally) {
+  let r = t.join();
+  printStr(r.out.view());
+  printFlush();
+  eprintStr(r.err.view());
+  eprintFlush();
+  if !r.started {
+    warn(cat("error: ", pkgName, ": ", r.why.view()));
+    var broke = emptyTally(noRun);
+    broke.failed = 1u64;
+    broke.failures.push(cat(pkgName, ": congo crashed: ", r.why.view()));
+    total.add(&broke);
+    return;
+  }
+  if r.tally.len() == 0usize {
+    // The child ended before it wrote its Tally: a crash of Congo's own
+    var broke = emptyTally(noRun);
+    broke.failed = 1u64;
+    broke.failures.push(cat(pkgName, ": congo crashed"));
+    total.add(&broke);
+    return;
+  }
+  let t2 = tallyFromText(r.tally.view(), noRun);
+  total.add(&t2);
+}
+
+// Test every package of manifests on `jobs` threads, as the options say
+fn runPackagesInParallel(manifests: &List[Path], jobs: usize, release: bool, filter: &str, hasFilter: bool, bless: bool,
+    noRun: bool, cleanPassed: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool,
+    total: &mut Tally) {
+  var exe: Path = "";
+  match process.currentExe() {
+    case var Ok(ok) { exe <-> ok; }
+    case let Err(e) { fail(String() <- e); }
+  }
+  var made = fs.tempDir();
+  if made is Err { fail(String.from("cannot make a temporary folder for the jobs' results")); }
+  let temp = made.unwrap();
+  // The command line a child is given, the same options as this one
+  var common = List[String]();
+  common.push(native(&exe));
+  common.push(String.from("test"));
+  if release { common.push(String.from("--release")); }
+  var d = 0usize;
+  while d < defines.len() {
+    // An option of conec's own ('--allmethods', '--sanitize=KIND') goes as it is
+    if defines[d].startsWith("--") { common.push(defines[d].clone()); }
+    else { common.push(String.from("-D")); common.push(defines[d].clone()); }
+    d = d + 1usize;
+  }
+  if strip { common.push(String.from("--strip")); }
+  if lto { common.push(String.from("--lto")); }
+  if noCache { common.push(String.from("--no-cache")); }
+  if bless { common.push(String.from("--bless")); }
+  if noRun { common.push(String.from("--no-run")); }
+  if cleanPassed { common.push(String.from("--clean-passed")); }
+  if hasFilter { common.push(String.from(filter)); }
+  var started = Deque[thread.Thread[JobResult]]();
+  var names = List[String]();
+  var next = 0usize;      // the next package to start
+  var done = 0usize;      // the next package whose block is to be printed
+  while done < manifests.len() {
+    while next < manifests.len() && next - done < jobs {
+      let folder = manifests[next].parent();
+      var tallyName = String();
+      tallyName <- next, ".tally";
+      let tallyPath = temp.path().join(tallyName.view());
+      var args = List[String]();
+      var c = 0usize;
+      while c < common.len() { args.push(common[c].clone()); c = c + 1usize; }
+      let spec = JobSpec(args, native(&folder), native(&tallyPath));
+      names.push(String.from(folder.name()));
+      started.push(thread.start[JobSpec, JobResult](spec, &runJob));
+      next = next + 1usize;
+    }
+    match started.popFront() {
+      case var Some(t) { finishJob(t, names[done].view(), noRun, total); }
+      case is None {}
+    }
+    done = done + 1usize;
+  }
+}
