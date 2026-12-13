@@ -1810,6 +1810,8 @@ void parseModuleFilesParse(ParseState *parse, ModuleNode *mod, SrcFiles *files) 
         if (lex->toktype != EofToken) {
             errorMsgLex(ErrorNoEof, "Expected end-of-file");
         }
+        else
+            lexDocCheck(lex, mod->spans);
         lexPop();
     }
 }
@@ -2269,6 +2271,8 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
     parseGlobalStmts(&parse, mod, 1);
     if (lex->toktype != EofToken)
         errorMsgLex(ErrorNoEof, "Expected end-of-file");
+    else
+        lexDocCheck(lex, mod->spans);
     lexPop();
     modHook(mod, NULL);
     INode **blockp;

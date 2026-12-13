@@ -862,6 +862,7 @@ enum ErrorCode {
 
     WarnLifetimeTie = 3009, // A function with a body and no lifetime named, whose signature ties a borrowed parameter to its result or to another parameter, while its body never returns that parameter's borrow nor stores it: its callers are held to a tie the body does not need. The message gives the signature that separates them. Pointed at the parameter
     WarnUnusedVar = 3010,   // A local `let` or `var` written as a statement that nothing ever reads: a variable only written to counts as unread. A name starting with `_` is exempt, as is any variable the compiler made. Reported only under `--warn-unused-var` until the packages and tests are cleaned of them. Pointed at the declaration
+    WarnDocStray = 3011,    // A `///` doc comment that no declaration follows directly (a blank line, a statement, a plain comment, the end of a block or file comes first), or a `//!` module doc written after the module's first item. Pointed at the comment
 
     // Uncounted
     Uncounted = 9000,
@@ -929,6 +930,8 @@ void errorExit(int exitcode, const char *msg, ...);
 void errorMsgNode(INode *node, int code, const char *msg, ...);
 void errorMsgLex(int code, const char *msg, ...);
 void errorMsgLexAfter(int code, const char *msg, ...);
+struct Lexer;
+void errorMsgPos(struct Lexer *lexer, char *pos, int code, const char *msg, ...);
 void errorMsg(int code, const char *msg, ...);
 void errorUnreachable(INode *node, const char *msg);
 void errorSummary();

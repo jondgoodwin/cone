@@ -1501,26 +1501,29 @@ void lexScanTickedIdent(char *srcp) {
     lex->srcp = srcp + 1;
 }
 
-// Note a comment the lexer has just passed: it lies from 'beg' to 'end', and
-// began on line 'startline'. One that begins its line, or follows a comment at
-// most one line above, is part of a run; a comment after code on its line (a
-// trailing one) belongs to no run. A stretch lexed twice (a mark restored)
-// notes nothing the second time.
+// Note a doc comment line the lexer has just passed: it lies from 'beg' to 'end', and
+// began on line 'startline'. '///' (not '////') and '//!' lines are noted; every other
+// comment is not. One that begins its line, or follows a line of its kind just above,
+// is part of a run; a comment after code on its line (a trailing one) belongs to no run.
+// A stretch lexed twice (a mark restored) notes nothing the second time.
 static void lexNoteComment(char *beg, char *end, uint32_t startline) {
     CmtRuns *runs = lex->cmtruns;
     if (runs == NULL)
         return;
+    char kind;
+    if (beg[2] == '/' && beg[3] != '/')
+        kind = 'D';
+    else if (beg[2] == '!')
+        kind = 'M';
+    else
+        return;
     CmtRun *last = runs->count ? &runs->items[runs->count - 1] : NULL;
     if (last && beg < last->end)
         return;
-    int joins = last && startline == last->endline;
-    if (!joins) {
-        for (char *p = lex->linep; p < beg; ++p)
-            if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\x1a')
-                return;
-        joins = last && startline == last->endline + 1;
-    }
-    if (joins) {
+    for (char *p = lex->linep; p < beg; ++p)
+        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\x1a')
+            return;
+    if (last && last->kind == kind && startline == last->endline + 1) {
         last->end = end;
         last->endline = lex->linenbr;
         return;
@@ -1536,6 +1539,8 @@ static void lexNoteComment(char *beg, char *end, uint32_t startline) {
     run->beg = beg;
     run->end = end;
     run->endline = lex->linenbr;
+    run->kind = kind;
+    run->used = 0;
 }
 
 int lexCmtRunAbove(Lexer *lexer, char *start, char **beg, char **end) {
@@ -1554,6 +1559,8 @@ int lexCmtRunAbove(Lexer *lexer, char *start, char **beg, char **end) {
     if (lo == 0)
         return 0;
     CmtRun *run = &runs->items[lo - 1];
+    if (run->kind != 'D')
+        return 0;
     // Only white space, and one line break, lies between the run and 'start'
     int newlines = 0;
     for (char *p = run->end; p < start; ++p) {
@@ -1564,9 +1571,41 @@ int lexCmtRunAbove(Lexer *lexer, char *start, char **beg, char **end) {
     }
     if (newlines != 1)
         return 0;
+    run->used = 1;
     *beg = run->beg;
     *end = run->end;
     return 1;
+}
+
+// The first top-level span of 'lexer''s file that is an item, not the 'mod' line
+static char *lexFirstItem(Lexer *lexer, DclSpans *spans) {
+    char *first = NULL;
+    if (spans)
+        for (uint32_t i = 0; i < spans->count; ++i) {
+            DclSpan *span = spans->items[i];
+            if (span->lexer == lexer && span->kind != SpanModLine && span->start
+                && (first == NULL || span->start < first))
+                first = span->start;
+        }
+    return first;
+}
+
+void lexDocCheck(Lexer *lexer, DclSpans *spans) {
+    CmtRuns *runs = lexer->cmtruns;
+    if (runs == NULL || lexer->genat)
+        return;
+    char *first = lexFirstItem(lexer, spans);
+    for (uint32_t i = 0; i < runs->count; ++i) {
+        CmtRun *run = &runs->items[i];
+        if (run->kind == 'D' && !run->used) {
+            run->used = 1;
+            errorMsgPos(lexer, run->beg, WarnDocStray, "This '///' doc comment documents nothing: a declaration must follow it on the next line (only attributes may come between). Use '//' for a plain comment.");
+        }
+        else if (run->kind == 'M' && first && run->beg > first) {
+            run->kind = 'X';
+            errorMsgPos(lexer, run->beg, WarnDocStray, "This '//!' module doc comment comes after the module's first item: write it at the top of the file, before any item.");
+        }
+    }
 }
 
 // Skip over nested block comment. Every line inside it is counted, so the
