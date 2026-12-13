@@ -119,34 +119,41 @@ fn crowdCheck(rx: &uni Receiver[u64], n: u64, what: &str) {
   expect(done == n, label.view());
 }
 
-// Takes the end times (ms since the crowd's start) of 'n' children of 2 s and checks that more than four of them ended
-// within 1.8 s of the first to end. A cap of four lets only four start together, so the fifth ends 2 s or more after the
-// first; no cap lets them all end together, and a loaded machine's slow starts spread them but do not put the fifth a
-// child's whole run behind the first. (A bound on the total time failed under load: 36 of 50 runs beside 24 burners.)
+// Takes the end times (ms since the crowd's start) of 'n' children of 2 s and checks that some 1.9 s window holds more
+// than four of them. A cap of four makes each slot's ends at least 2 s apart, so no 1.9 s window holds a fifth; no cap
+// lets them all end together, and a loaded machine's slow starts spread them but still leave five close together. (A bound
+// on the total time failed under load: 36 of 50 runs beside 24 burners; a window from the first end failed 2 of 5 in a
+// round when the first child was early and the rest slow to start.)
 fn together(ends: &uni Receiver[u64], n: u64, what: &str) {
   var at: Array[u64, 12] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-  var first = 999999u64;
   var k = 0u64;
   while k < n {
     let e = take(ends);
     at[k] = e;
-    if e < first {first = e;}
     k = k + 1u64;
   }
-  var near = 0u64;
+  var best = 0u64;
   k = 0u64;
   while k < n {
-    if at[k] < first + 1800u64 {near = near + 1u64;}
+    var near = 0u64;
+    var j = 0u64;
+    while j < n {
+      if at[j] >= at[k] {
+        if at[j] < at[k] + 1900u64 {near = near + 1u64;}
+      }
+      j = j + 1u64;
+    }
+    if near > best {best = near;}
     k = k + 1u64;
   }
   var label = String();
   label.append(what);
-  label.append(" [ended within 1.8 s of the first: ");
-  label.appendUInt(near);
+  label.append(" [most ending within 1.9 s: ");
+  label.appendUInt(best);
   label.append(" of ");
   label.appendUInt(n);
   label.append("]");
-  expect(near > 4u64, label.view());
+  expect(best > 4u64, label.view());
 }
 
 // 1 for a failure of the kind NotFound, else 0
@@ -407,7 +414,7 @@ fn main() i32 {
       k = k + 1u64;
     }
     crowdCheck(&uni rx, 12u64, "twelve children at once: each Done");
-    together(&uni erx, 12u64, "...together, not four at a time (more than four end within 1.8 s of the first)");
+    together(&uni erx, 12u64, "...together, not four at a time (more than four end within 1.9 s)");
   }
 
   // 1 MiB on each stream
@@ -469,7 +476,7 @@ fn main() i32 {
       k = k + 1u64;
     }
     crowdCheck(&uni rx, 12u64, "twelve crashReport:false children at once: each Done");
-    together(&uni erx, 12u64, "...together, not four at a time (more than four end within 1.8 s of the first)");
+    together(&uni erx, 12u64, "...together, not four at a time (more than four end within 1.9 s)");
   }
 
   // Four 'crashReport: false' children stopped by their timeouts, and a fifth running in a group main cancels
