@@ -2399,6 +2399,15 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
     obj = out / f"{unit.pkg.name}{LTO_EXT if LTO[0] else OBJ_EXT}"
     include = include_for(unit.pkg, out)
     outputs = [obj, include] if output == "library" else [obj]
+    if check and DOCS_OUT[0] is not None:
+        # 'congo doc': conec parses the package and prints its documentation
+        # as JSON on stdout (compiler/c/doc/phases/docs.md); nothing is built
+        if announce:
+            say("Documenting", f"{unit.pkg.label()} ({unit.pkg.root})")
+        if not run_conec_docs(conec_command([str(conec), "--docs", "-o", str(out), str(desc)]),
+                              env, DOCS_OUT[0]):
+            raise CongoError(f"could not read the documentation of {unit.pkg.name} (build description: {desc})")
+        return obj
     if check:
         if announce:
             say("Checking", f"{unit.pkg.label()} ({unit.pkg.root})")
@@ -2449,6 +2458,25 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
         record_key(key_file, key, inputs, outputs)
         RUN_BUILT[str(key_file)] = key
     return obj
+
+
+# Where 'congo doc' has conec's --docs JSON written; None for every other command
+DOCS_OUT: list = [None]
+
+
+def run_conec_docs(command: list[str], env: dict[str, str], target: Path) -> bool:
+    """Run conec --docs: its stdout, the JSON document, is written to target;
+    what it said on stderr (warnings, errors) is shown."""
+    result = subprocess.run(command, env=env, capture_output=True)
+    said = utf8_text(result.stderr)
+    chatter = [line for line in said.splitlines()
+               if line.strip() and not line.startswith("Compile finished")]
+    if chatter:
+        print("\n".join(chatter), flush=True)
+    if result.returncode == 0:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(result.stdout)
+    return result.returncode == 0
 
 
 def run_conec(command: list[str], env: dict[str, str]) -> bool:
@@ -3136,6 +3164,44 @@ def cmd_layout(args: argparse.Namespace) -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     check_package(current_package(), "release" if args.release else "debug")
+    return 0
+
+
+def doc_package(pkg: Package) -> Path:
+    """'congo doc' for one package: conec --docs on its sources writes
+    build/doc/<name>.json, tools/library/build_docs.py its page beside it, and
+    the missing-docs summary is printed. Returns the page."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "library"))
+    import build_docs
+    folder = pkg.root / "build" / "doc"
+    target = folder / f"{pkg.name}.json"
+    DOCS_OUT[0] = target
+    try:
+        check_package(pkg, "debug")
+    finally:
+        DOCS_OUT[0] = None
+    data = json.loads(target.read_text(encoding="utf-8"))
+    page = folder / f"{pkg.name}.html"
+    css = Path(__file__).resolve().parents[2] / "doc" / "manual" / "standard.css"
+    if css.is_file():
+        shutil.copyfile(css, folder / "standard.css")
+    page.write_text(build_docs.render(data), encoding="utf-8")
+    say("Wrote", f"{target}")
+    say("Wrote", f"{page}")
+    print(build_docs.summary_text(data))
+    return page
+
+
+def cmd_doc(args: argparse.Namespace) -> int:
+    if args.all:
+        folder = Path(__file__).resolve().parents[2] / "packages"
+        pages = [doc_package(read_manifest(m)) for m in sorted(folder.glob(f"*/{MANIFEST}"))]
+        page = pages[0] if pages else None
+    else:
+        page = doc_package(current_package())
+    if args.open and page is not None:
+        import webbrowser
+        webbrowser.open(page.as_uri())
     return 0
 
 
@@ -5272,6 +5338,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     add_define_argument(check)
     add_cache_argument(check)
     check.set_defaults(func=cmd_check)
+    doc = sub.add_parser("doc", help="write this package's documentation: build/doc/<name>.json from"
+                                     " conec --docs, and <name>.html (what its '///' and '//!' say)")
+    doc.add_argument("--open", action="store_true", help="open the page when it is written")
+    doc.add_argument("--all", action="store_true", help="document every package under packages/")
+    add_define_argument(doc)
+    add_cache_argument(doc)
+    doc.set_defaults(func=cmd_doc)
     test = sub.add_parser("test", help="build this package, run its tests and build its"
                                        " examples")
     test.add_argument("name", nargs="?",
