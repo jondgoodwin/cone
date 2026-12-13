@@ -1,0 +1,148 @@
+// sharebench (row 1089): one large HTTP/2 download over loopback, both ends in this process, and the time it took: the cost on
+// the common path of the server's send share (the same source builds before and after the row, since it uses only the
+// public API).
+//
+//   congo run --release packages/actorhttp/examples/sharebench.cone -- <MiB> <downloads at once>
+//
+// Prints "BENCH mib=<n> conns=<n> ms=<n> mibps=<n>" and the process' CPU time.
+
+mod sharebench;
+
+import stdio use *;
+import libc;
+import process;
+import thread;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import time use Duration, Instant;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request, Config;
+import actors;
+import aio;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use PieceItem;
+import iobuf use IoBuf;
+
+const pieceBytes = 131072usize;
+let totalBytes: Atomic[u64];
+fn @initpure init() {totalBytes = Atomic[u64].of(0u64);}
+
+fn piece() IoBuf {
+  var b = IoBuf(pieceBytes + 1usize);
+  _ = b.putRepeat(120u8, pieceBytes);
+  b
+}
+
+async fn down(total: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < total {
+    yield Ok[IoBuf, AnyError](piece());
+    at = at + u64.from(pieceBytes);
+  }
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let n = totalBytes.load();
+    HttpResponse.sized(ResponseHead.make(200u16), n, Uni(down(n)))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Front {
+  server: Server;
+  pub async fn open(self, ports: Sender[u16]) {
+    var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler).unlimitedBody());
+    cfg.conn.h2PriorKnowledge = true;
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+  pub async fn stop(self) {server.close();}
+}
+
+actor Reader {
+  client: HttpClient;
+  pub async fn download(self, port: u16, done: Sender[u64]) {
+    var u = String.from("http://127.0.0.1:");
+    u.appendUInt(u64.from(port));
+    u.append("/x");
+    let r = await client.stream(Request.get(u.view()));
+    var got = 0u64;
+    match r {
+      case let Ok(bs) {
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {got = got + u64.from(b.len());}
+                case is Err {going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+      }
+      case is Err {}
+    }
+    done.send(got);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var mib = 512u64;
+  var conns = 1u64;
+  let a = process.args();
+  if a.len() > 1usize {match u64.parse(a[1usize].view()) {case let Ok(v) {mib = v;} case is Err {}}}
+  if a.len() > 2usize {match u64.parse(a[2usize].view()) {case let Ok(v) {conns = v;} case is Err {}}}
+  totalBytes.store(mib * 1048576u64);
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  {
+    let front = Front(Server.none());
+    front.open(ptx.clone());
+    let port = prx.recv() || 0u16;
+    var cfg = Config.make();
+    cfg.maxPerOrigin = 64u32;
+    cfg.conn.h2PriorKnowledge = true;
+    let reader = Reader(HttpClient.make(cfg, 268435456usize));
+    let t0 = Instant.now();
+    var i = 0u64;
+    while i < conns {
+      reader.download(port, dtx.clone());
+      i = i + 1u64;
+    }
+    var done = 0u64;
+    var bytes = 0u64;
+    while done < conns {
+      match drx.recvTimeout(Duration.fromSeconds(600i64)) {
+        case let Some(n) {done = done + 1u64; bytes = bytes + n;}
+        case is None[u64] {break;}
+      }
+    }
+    let ms = (Instant.now() - t0).millis();
+    printStr("BENCH mib="); printUInt(mib); printStr(" conns="); printUInt(conns); printStr(" got="); printUInt(bytes / 1048576u64);
+    printStr(" ms="); printInt(ms); printStr(" mibps="); printInt(i64.from(bytes / 1048576u64) * 1000i64 / (ms + 1i64)); printStr("\n");
+    front.stop();
+  }
+  finalAll();
+  0i32
+}
+

@@ -1,0 +1,84 @@
+// The wake across threads: a waiter registers while another thread frees the share's only room. Either the retry after
+// registering sees the room, or the releaser sees the waiter and wakes it: never neither (the silent failure: a waiter
+// never woken, which looks like a slow client). 3000 rounds; missedWakes (a wake only the backstop made) must stay 0.
+
+mod racewake;
+
+import collections use List;
+import testing use *;
+import thread;
+import sendshare use *;
+import time use Duration;
+
+let woke: Atomic[u32];
+let ready: Atomic[u32];
+let go: Atomic[u32];
+let freed: Atomic[u32];
+
+fn drain() {
+  var o = List[u64]();
+  SendShare.takeWakes(1u64, &mut o);
+  var i = 0usize;
+  while i < o.len() {
+    woke.add(1u32);
+    i = i + 1usize;
+  }
+}
+
+fn @initpure init() {
+  woke = Atomic[u32].of(0u32);
+  ready = Atomic[u32].of(0u32);
+  go = Atomic[u32].of(0u32);
+  freed = Atomic[u32].of(0u32);
+}
+
+
+
+// The other thread: takes the whole share (one floor), says so, waits for the gate, and gives it back
+fn releaser(round: u64) u64 {
+  var x = Holder.make();
+  x.setLevel(1usize);
+  ready.store(1u32);
+  while go.load() == 0u32 {thread.yieldNow();}
+  x.setLevel(0usize);
+  freed.store(1u32);
+  round
+}
+
+fn main() i32 {
+  initAll();
+  var lost = 0u64;
+  var viaRetry = 0u64;
+  var viaWake = 0u64;
+  var r = 0u64;
+  while r < 3000u64 {
+    SendShare.configure(100usize, 100usize);
+    woke.store(0u32);
+    ready.store(0u32);
+    go.store(0u32);
+    freed.store(0u32);
+    let t = thread.start(r, &releaser);
+    while ready.load() == 0u32 {thread.yieldNow();}
+    var w = Holder.make();
+    go.store(1u32);
+    var ok = w.canRaise(1usize);
+    if !ok {ok = w.waitFor(1usize, 1u64, 0u64);}
+    t.join();
+    // the releaser has given back; the waiter was either granted by its retry, or is woken (the wake is made in the
+    // releaser's thread, before 'join' returns)
+    drain();
+    if ok {
+      viaRetry = viaRetry + 1u64;
+    } else if woke.load() == 1u32 {
+      viaWake = viaWake + 1u64;
+      if !w.canRaise(1usize) {lost = lost + 1u64;}
+    } else {
+      lost = lost + 1u64;
+    }
+    r = r + 1u64;
+  }
+  expectUInt(lost, 0u64, "no waiter was left neither granted nor woken");
+  expectUInt(SendShare.stats().missedWakes, 0u64, "no wake was missed");
+  expectUInt(viaRetry + viaWake, 3000u64, "every round ended one way or the other");
+  done()
+}
