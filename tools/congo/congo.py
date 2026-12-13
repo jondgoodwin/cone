@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# FROZEN (13 Dec 2026): this is the old Congo. The Cone Congo (src/, built by CMake
+# beside conec; the launchers congo and congo.bat run it) is the one users run, and
+# every new command or option goes there only. This file takes bug fixes, and the
+# changes the pipeline needs while it still runs on it (such as the cnmalloc link),
+# and nothing else. `CONGO_PY=1 congo ...` runs it through the launchers. It will be
+# retired once the Cone Congo has what only it has: `doc`, `update`, the hang
+# record, shared libraries over a folder (rows 1461-1463, then 1464).
 """Congo, the Cone build tool, version 1.
 
     congo new <name> [--lib]          make a package folder
