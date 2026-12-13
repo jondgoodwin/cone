@@ -869,7 +869,9 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
                 fnnode->releasesknown = 1;
             // A call the walk could not judge, for a body not checked yet: made
             // again at the end of type check, for that verdict alone
-            if (flowShapeRetry && errors == errorsOnEntry)
+            // (the sink drops a diagnostic the first walk already reported, so
+            // an error of the first walk does not keep the withheld verdict away)
+            if (flowShapeRetry)
                 shapeWalkDefer(fnnode, 0, seams);
         }
         else
