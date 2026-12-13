@@ -759,7 +759,66 @@ fn findRuntime(repo: &Path, name: &str, pkgName: &str, folders: &List[Path], pat
 fn copyRuntime(source: &Path, folder: &Path, name: &str) Result[bool, String] {
   let file = cat(name, ".dll");
   let target = folder.join(file.view());
+  if sameFile(source, &target) { return Ok[bool, String](false); }
+  // The program's DLL is a hard link to the store's one copy of that content
+  // (congo.py's copy_runtime): the target is deleted first, never written in
+  // place, and where linking fails the DLL is copied as before
+  removeTarget(&target);
+  if linkFromStore(source, &target, file.view()) { return Ok[bool, String](true); }
   copyIfChanged(source, &target)
+}
+
+// Delete a file before it is replaced: it may be a hard link, and a write
+// through it would change every name the bytes have
+fn removeTarget(target: &Path) {
+  if fs.exists(target) { _ = fs.removeFile(target); }
+}
+
+extern {
+  fn @c(system) CreateHardLinkA(newName: *u8, existing: *u8, security: *u8) i32;
+}
+
+// Whether the target holds the source's bytes already
+fn sameFile(source: &Path, target: &Path) bool {
+  if !fs.isFile(target) { return false; }
+  var data = String();
+  match fs.readFile(source) {
+    case var Ok(ok) { data <-> ok; }
+    case is Err { return false; }
+  }
+  var there = String();
+  match fs.readFile(target) {
+    case var Ok(ok) { there <-> ok; }
+    case is Err { return false; }
+  }
+  there.len() == data.len() && there.equals(data.view())
+}
+
+// Link target to the store's copy of source's content, <store>/<sha256>/<name>,
+// added once (written under a temporary name, then renamed); false where the
+// store or the link cannot be made, and the caller copies
+fn linkFromStore(source: &Path, target: &Path, file: &str) bool {
+  let rootText = envOr("CONGO_DLL_STORE", "C:/src/zz-dll-store");
+  let root = Path.fromString(rootText);
+  if !fs.isDir(&root.parent()) { return false; }
+  let digest = contentHash(source);
+  let folder = root.join(digest.view());
+  let stored = folder.join(file);
+  if !fs.isFile(&stored) {
+    match fs.makeDirAll(&folder) { case is Ok {} case is Err { return false; } }
+    let partName = cat(file, ".cone.part");
+    let part = folder.join(partName.view());
+    match fs.readFile(source) {
+      case let Ok(data) {
+        match fs.writeFile(&part, data.view()) { case is Ok {} case is Err { return false; } }
+      }
+      case is Err { return false; }
+    }
+    match fs.rename(&part, &stored) { case is Ok {} case is Err { return false; } }
+  }
+  var to = native(target);
+  var from = native(&stored);
+  CreateHardLinkA(to.cstr().ptr(), from.cstr().ptr(), null) != 0i32
 }
 
 // Copy a file, unless the copy at target is the same already, byte for byte;
@@ -783,6 +842,7 @@ fn copyIfChanged(source: &Path, target: &Path) Result[bool, String] {
     }
     if there.len() == data.len() && there.equals(data.view()) { return Ok[bool, String](false); }
   }
+  removeTarget(target);
   match fs.writeFile(target, data.view()) {
     case is Ok {}
     case let Err(e) {
