@@ -1,0 +1,179 @@
+// The JSON line, pinned: logsink.formatJson on events built by hand (no sink, no clock), every line read back
+// with json.parse. Fields of every type and 0 to 4 of them, the static fields first, a message with quotes,
+// backslashes, control bytes, invalid UTF-8 and U+2028, NaN and infinity, a message at the facade's longest, and
+// an interval's begin and end.
+
+mod jsontest;
+
+import testing use *;
+import collections use String, List;
+import time use Timestamp;
+import trace use Level, Kind0, Kind1, Kind3, Kind4, Nanos, Ticks, Value, Event, Phase, Context, noWorker;
+import json;
+import logsink;
+
+let none: Kind0;
+let one: Kind1[u64];
+let mixed: Kind3[f64, bool, Nanos];
+let four: Kind4[i64, u64, &str, Ticks];
+
+fn @initpure init() {
+  none = Kind0.make("started", "app", Level.Info);
+  one = Kind1[u64].make("count", "app.db", Level.Warn, "n");
+  mixed = Kind3[f64, bool, Nanos].make("mixed", "app", Level.Error, "ratio", "ok", "took");
+  four = Kind4[i64, u64, &str, Ticks].make("four", "app", Level.Debug, "a", "b", "c", "at");
+}
+
+const noon = 1762853415i64;         // 2025-11-11T09:30:15Z
+
+fn at() Timestamp { Timestamp.fromUnixSeconds(noon) }
+
+fn event(k: &trace.Info, phase: Phase, span: u64, vals: &Array[Value], msg: &str) Event {
+  Event(k, phase, span, vals, msg, 0u64, Context(noWorker, 0u64), "t.cone", 1u32)
+}
+
+fn parsed(line: &String, label: &str) json.Json {
+  expect(line.len() > 0usize && line.view()[line.len() - 1usize] == '\n', label);
+  let body = line.view()[0..<line.len() - 1usize];
+  expect(!body.contains("\n"), label);
+  match json.parse(body) {
+    case let Ok(j) { j }
+    case let Err(e) {
+      expect(false, label);
+      json.Json.Null
+    }
+  }
+}
+
+fn render(e: &Event) String {
+  var s = String();
+  logsink.formatJson(e, at(), &uni s);
+  s
+}
+
+fn text(j: &json.Json, key: &str) &str {
+  match j.getText(key) {
+    case let Some(t) { t }
+    case is None { expect(false, key); "" }
+  }
+}
+
+fn numText(j: &json.Json, key: &str) &str {
+  match j.get(key) {
+    case let Some(v) {
+      match v.numberText() {
+        case let Some(t) { t }
+        case is None { expect(false, key); "" }
+      }
+    }
+    case is None { expect(false, key); "" }
+  }
+}
+
+fn main() i32 {
+  trace.setDefaultLevel(Level.Trace);
+  let zero = Value.U64(0u64);
+
+  beginCase("no fields: time, level, target, message and nothing else");
+  var s = render(&event(&none.info, Phase.Event, 0u64, &[zero, zero, zero, zero][0..<0usize], ""));
+  expectStr(s.view(), "{\"time\":\"2025-11-11T09:30:15.000Z\",\"level\":\"INFO\",\"target\":\"app\",\"message\":\"started\"}\n", "exact");
+  let j0 = parsed(&s, "parses");
+  expectUInt(u64.from(j0.len()), 4u64, "four members");
+  endCase();
+
+  beginCase("one field, its name and number");
+  s = render(&event(&one.info, Phase.Event, 0u64, &[Value.U64(18446744073709551615u64), zero, zero, zero][0..<1usize], "hello"));
+  let j1 = parsed(&s, "parses");
+  expectStr(text(&j1, "level"), "WARN", "level");
+  expectStr(text(&j1, "target"), "app.db", "target");
+  expectStr(text(&j1, "message"), "hello", "message");
+  expectStr(numText(&j1, "n"), "18446744073709551615", "u64 max");
+  endCase();
+
+  beginCase("three fields of three types");
+  s = render(&event(&mixed.info, Phase.Event, 0u64, &[Value.F64(0.5), Value.Bool(true), Value.Duration(830000i64), zero][0..<3usize], ""));
+  let j2 = parsed(&s, "parses");
+  expectStr(text(&j2, "level"), "ERROR", "level");
+  expectStr(text(&j2, "message"), "mixed", "no message: the kind's name");
+  expectStr(numText(&j2, "ratio"), "0.5", "f64");
+  expect(j2.getBool("ok") == Some[bool](true), "bool is a JSON bool");
+  expectStr(numText(&j2, "took"), "830000", "duration is nanoseconds");
+  endCase();
+
+  beginCase("four fields: i64 negative, u64, text, ticks");
+  s = render(&event(&four.info, Phase.Event, 0u64, &[Value.I64(-9223372036854775807i64 - 1i64), Value.U64(7u64), Value.Text("x"), Value.Time(12345u64)], "m"));
+  let j3 = parsed(&s, "parses");
+  expectStr(text(&j3, "level"), "DEBUG", "level");
+  expectStr(numText(&j3, "a"), "-9223372036854775808", "i64 min");
+  expectStr(numText(&j3, "b"), "7", "u64");
+  expectStr(text(&j3, "c"), "x", "text");
+  expectStr(numText(&j3, "at"), "12345", "ticks are a number");
+  expectUInt(u64.from(j3.len()), 8u64, "four envelope members and four fields");
+  endCase();
+
+  beginCase("text: quotes, backslashes, control bytes, U+2028, multibyte");
+  let nasty = "q\"b\\ \n\r\t\x01\x1f \u{2028}\u{2029} \u{e9}\u{1f600} /";
+  s = render(&event(&four.info, Phase.Event, 0u64, &[Value.I64(1i64), Value.U64(2u64), Value.Text(nasty), Value.Time(3u64)], nasty));
+  let j4 = parsed(&s, "parses");
+  expectStr(text(&j4, "c"), nasty, "text field round-trips");
+  expectStr(text(&j4, "message"), nasty, "message round-trips");
+  expect(!s.view().contains("\u{2028}") && !s.view().contains("\u{2029}"), "U+2028 and U+2029 are escaped");
+  endCase();
+
+  beginCase("invalid UTF-8 becomes U+FFFD");
+  var bad = String();
+  bad.append("a");
+  bad.appendByte(0xFFu8);
+  bad.append("b");
+  bad.appendByte(0xC3u8);
+  bad.appendByte(0x28u8);
+  bad.appendByte(0xE2u8);
+  bad.appendByte(0x82u8);
+  s = render(&event(&four.info, Phase.Event, 0u64, &[Value.I64(1i64), Value.U64(2u64), Value.Text(bad.view()), Value.Time(3u64)], bad.view()));
+  let j5 = parsed(&s, "parses");
+  expectStr(text(&j5, "c"), "a\u{fffd}b\u{fffd}(\u{fffd}", "each bad run is one U+FFFD, the '(' kept");
+  expectStr(text(&j5, "message"), "a\u{fffd}b\u{fffd}(\u{fffd}", "message likewise");
+  endCase();
+
+  beginCase("NaN and infinity are null");
+  let zf = 0.0;
+  s = render(&event(&mixed.info, Phase.Event, 0u64, &[Value.F64(zf / zf), Value.F64(1.0 / zf), Value.F64(-1.0 / zf), zero][0..<3usize], ""));
+  let j6 = parsed(&s, "parses");
+  expect(j6.get("ratio").unwrap().isNull(), "NaN");
+  expect(j6.get("ok").unwrap().isNull(), "+inf (the field named ok holds the second value)");
+  expect(j6.get("took").unwrap().isNull(), "-inf");
+  endCase();
+
+  beginCase("a message at the facade's longest");
+  var long = String();
+  while long.len() < trace.messageBytes { long.append("0123456789\""); }
+  s = render(&event(&none.info, Phase.Event, 0u64, &[zero][0..<0usize], long.view()[0..<trace.messageBytes]));
+  let j7 = parsed(&s, "parses");
+  expectUInt(u64.from(text(&j7, "message").len()), u64.from(trace.messageBytes), "whole");
+  endCase();
+
+  beginCase("an interval: phase and span");
+  s = render(&event(&one.info, Phase.Begin, 7u64, &[Value.U64(1u64), zero, zero, zero][0..<1usize], "req"));
+  let j8 = parsed(&s, "parses");
+  expectStr(text(&j8, "phase"), "begin", "phase");
+  expectStr(numText(&j8, "span"), "7", "span");
+  s = render(&event(&one.info, Phase.End, 7u64, &[zero][0..<0usize], "req"));
+  let j9 = parsed(&s, "parses");
+  expectStr(text(&j9, "phase"), "end", "phase");
+  expect(!j9.has("n"), "an end has no fields");
+  endCase();
+
+  beginCase("static fields come first, escaped");
+  var st = logsink.StaticFields.new();
+  st.add("service", "billing \"api\"");
+  st.add("ver\n", "1.2");
+  var t = String();
+  logsink.formatJsonWith(&event(&one.info, Phase.Event, 0u64, &[Value.U64(1u64), zero, zero, zero][0..<1usize], "m"), at(), &st, &uni t);
+  expect(t.view().startsWith("{\"service\":\"billing \\\"api\\\"\",\"ver\\n\":\"1.2\",\"time\":"), "first, in order");
+  let ja = parsed(&t, "parses");
+  expectStr(text(&ja, "service"), "billing \"api\"", "value");
+  expectStr(text(&ja, "ver\n"), "1.2", "name");
+  endCase();
+
+  done()
+}

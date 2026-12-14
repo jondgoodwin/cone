@@ -1,0 +1,267 @@
+// The JSON sinks, installed for real. Each case is a child process of this test (a trace sink installs once a
+// process); the parent reads what the child wrote and parses every line with json.parse.
+//
+// 1. file: 2 threads emit 300 events each through installJsonFile with static fields (an event of a kind with
+//    4 typed fields, and a Log line holding a private value the sink was not allowed): every line is whole,
+//    parses, carries the static fields first and the right types, each writer's lines are in order, and the
+//    private text is nowhere in the file.
+// 2. rotate: the same through installRotatingJsonFile with a 1000-byte limit and every file kept: every file is
+//    within the limit, every line parses, none is lost or out of order.
+// 3. console: installJsonWith on standard output, 2 threads: every captured line parses and none is torn.
+// 4. busy: a second JSON install is refused (EBUSY) and the file left as it was.
+
+mod jsonfile;
+
+import testing use *;
+import collections use *;
+import stdio use *;
+import thread;
+import time use Duration;
+import process;
+import fs;
+import path use Path;
+import json;
+import trace use Level, Kind4, Log, private;
+import logsink;
+
+const writers = 2u64;
+const perWriter = 300u64;
+const limit = 1000u64;
+const secret = "hunter2-s3cret";
+
+let lineKind: Kind4[u64, u64, &str, f64];
+let note: Log;
+
+fn @initpure init() {
+  lineKind = Kind4[u64, u64, &str, f64].make("line", "w", Level.Info, "id", "seq", "pad", "ratio");
+  note = Log.make("w.note", Level.Info);
+}
+
+fn work(id: u64) u64 {
+  let pw = secret;
+  var i = 0u64;
+  while i < perWriter {
+    lineKind.emit(id, i, "a\"b\\c\td", 0.25);
+    if i % 50u64 == 0u64 {
+      note <- $"login {private(&pw)} by {id}";
+    }
+    i = i + 1u64;
+  }
+  id
+}
+
+fn spawn() {
+  var ts = List[thread.Thread[u64]]();
+  var i = 0u64;
+  while i < writers {
+    ts.push(thread.start(i, &work));
+    i = i + 1u64;
+  }
+  while ts.len() > 0usize {
+    match ts.pop() {
+      case let Some(t) { t.join(); }
+      case is None { }
+    }
+  }
+}
+
+fn statics() logsink.StaticFields {
+  var s = logsink.StaticFields.new();
+  s.add("service", "billing");
+  s.add("version", "1.2.3");
+  s
+}
+
+fn childFile(p: &Path, maxBytes: u64, keep: u64) i32 {
+  match logsink.installRotatingJsonFileWith(p, Level.Info, maxBytes, keep, &statics()) {
+    case let Ok(log) {
+      spawn();
+      trace.flush();
+      if log.failures() != 0u64 { return 3i32; }
+      if maxBytes > 0u64 && log.rotations() < 5u64 { return 7i32; }
+      0i32
+    }
+    case is Err { 1i32 }
+  }
+}
+
+fn childBusy(p: &Path) i32 {
+  match logsink.installJsonFile(p, Level.Info) {
+    case let Ok(log) {
+      match logsink.installJsonFile(p, Level.Info) {
+        case is Ok { return 4i32; }
+        case is Err { }
+      }
+      if logsink.installJson(Level.Info) { return 5i32; }
+      lineKind.emit(1u64, 1u64, "x", 1.0);
+      trace.flush();
+      0i32
+    }
+    case is Err { 1i32 }
+  }
+}
+
+fn childConsole() i32 {
+  if !logsink.installJsonWith(Level.Info, &statics()) { return 1i32; }
+  spawn();
+  trace.flush();
+  0i32
+}
+
+fn child(mode: &str, p: &str) i32 {
+  initAll();
+  let path = Path.from(p);
+  if mode == "file" { return childFile(&path, 0u64, 0u64); }
+  if mode == "rotate" { return childFile(&path, limit, 200u64); }
+  if mode == "busy" { return childBusy(&path); }
+  if mode == "console" { return childConsole(); }
+  2i32
+}
+
+fn ran(exe: &str, mode: &str, p: &str) process.Output {
+  var o = process.Output(0u32, 0u32, false, String(), String());
+  var c = List[String]();
+  c.push(String.from(exe));
+  c.push(String.from("--child"));
+  c.push(String.from(mode));
+  c.push(String.from(p));
+  match process.run(c.view(), process.Options(timeout: Duration.fromMillis(180000i64))) {
+    case var Ok(ok) { o <-> ok; }
+    case let Err(e) {
+      let m = String() <- e;
+      expectStr(m.view(), "<started>", mode);
+    }
+  }
+  o
+}
+
+fn numbered(p: &str, n: u64) Path {
+  var s = String.from(p);
+  s.append(".");
+  s.appendUInt(n);
+  Path.from(s.view())
+}
+
+fn readFile(p: &Path, most: u64, label: &str) String {
+  match fs.readFile(p) {
+    case let Ok(s) {
+      expect(u64.from(s.len()) <= most, label);
+      s
+    }
+    case is Err { require(false, label); String() }
+  }
+}
+
+fn gather(name: &str, count: u64, most: u64, label: &str) String {
+  var all = String();
+  var i = count;
+  while i >= 1u64 {
+    all <- readFile(&numbered(name, i), most, label).view();
+    i = i - 1u64;
+  }
+  all <- readFile(&Path.from(name), most, label).view();
+  all
+}
+
+fn oldCount(name: &str) u64 {
+  var n = 0u64;
+  while fs.exists(&numbered(name, n + 1u64)) {
+    n = n + 1u64;
+  }
+  n
+}
+
+fn has(s: &str, needle: &str) bool { s.contains(needle) }
+
+// Every line parses and is right: static fields first, the typed fields of a 'line' event, the 'login' lines
+// without the secret. Each writer's 'line' events run 0, 1, 2 ... in order. 'lines' is the count expected
+fn check(text: &String, label: &str) {
+  expect(!has(text.view(), secret), label);
+  var next = List[u64]();
+  var k = 0u64;
+  while k < writers {
+    next.push(0u64);
+    k = k + 1u64;
+  }
+  var events = 0u64;
+  var logins = 0u64;
+  var bad = 0u64;
+  var misordered = 0u64;
+  let all = List[&str].from(text.lines());
+  var li = 0usize;
+  while li < all.len() {
+    let ln = all[li];
+    li = li + 1usize;
+    if !ln.startsWith("{\"service\":\"billing\",\"version\":\"1.2.3\",\"time\":\"") {
+      bad = bad + 1u64;
+      continue;
+    }
+    match json.parse(ln) {
+      case let Ok(j) {
+        let msg = j.getText("message").unwrap();
+        if j.getText("level") != Some[&str]("INFO") { bad = bad + 1u64; continue; }
+        if msg == "line" {
+          let id = j.getU64("id").unwrap();
+          let seq = j.getU64("seq").unwrap();
+          if j.getText("target") != Some[&str]("w") || j.getText("pad") != Some[&str]("a\"b\\c\td")
+            || j.getF64("ratio") != Some[f64](0.25) || id >= writers {
+            bad = bad + 1u64;
+            continue;
+          }
+          let slot = usize.from(id);
+          if next[slot] != seq { misordered = misordered + 1u64; }
+          next[slot] = seq + 1u64;
+          events = events + 1u64;
+        } else if msg.startsWith("login <private> by ") {
+          logins = logins + 1u64;
+        } else {
+          bad = bad + 1u64;
+        }
+      }
+      case is Err { bad = bad + 1u64; }
+    }
+  }
+  expectUInt(bad, 0u64, label);
+  expectUInt(misordered, 0u64, label);
+  expectUInt(events, writers * perWriter, label);
+  expectUInt(logins, writers * (perWriter / 50u64), label);
+}
+
+fn main() i32 {
+  let a = process.args();
+  if a.len() >= 4usize && a[1usize].equals("--child") {
+    return child(a[2usize].view(), a[3usize].view());
+  }
+  var exe = String();
+  match process.currentExe() {
+    case let Ok(e) { exe = String.from(e.view()); }
+    case is Err { require(false, "currentExe"); }
+  }
+  match fs.tempDir() {
+    case let Ok(dir) {
+      let f = String.from(dir.path().join("a.log").view());
+      let r = ran(exe.view(), "file", f.view());
+      expectUInt(u64.from(r.exitCode), 0u64, "file: the child exits 0");
+      check(&readFile(&Path.from(f.view()), 100000000u64, "file"), "file: lines whole, typed, in order, secret absent");
+
+      let g = String.from(dir.path().join("b.log").view());
+      let t = ran(exe.view(), "rotate", g.view());
+      expectUInt(u64.from(t.exitCode), 0u64, "rotate: the child exits 0");
+      let n = oldCount(g.view());
+      expect(n >= 5u64, "rotate: the file was rotated several times");
+      check(&gather(g.view(), n, limit, "rotate: every file within the limit"), "rotate: lines whole, typed, in order, none lost");
+
+      let h = String.from(dir.path().join("c.log").view());
+      let b = ran(exe.view(), "busy", h.view());
+      expectUInt(u64.from(b.exitCode), 0u64, "busy: a second install is refused");
+      let one = readFile(&Path.from(h.view()), 100000u64, "busy");
+      expectUInt(u64.from(List[&str].from(one.lines()).len()), 1u64, "busy: one line, from the first sink");
+
+      let c = ran(exe.view(), "console", "");
+      expectUInt(u64.from(c.exitCode), 0u64, "console: the child exits 0");
+      check(&c.stdout, "console: lines whole, typed, in order, secret absent");
+    }
+    case is Err { require(false, "tempDir"); }
+  }
+  done()
+}
