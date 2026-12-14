@@ -1,15 +1,14 @@
-// Row 1374. The zstd, deflate and brotli codecs read and write 16, 32 and 64 bits at byte offsets of their buffers.
-// 'mem.readRaw[u64]' is a load with 'align 8', so at an odd offset it is undefined behaviour and, on ARM, a possible
-// fault. They now move the word as bytes (unaligned.cone in each package), the way collections' control group does
-// (row 843). Round trips of inputs that start at every offset from a word boundary keep every path honest on x86.
+// Row 1374, split by row 1467 from one test of all three codecs (that one compile took 30 s alone and timed out at 120 s in
+// the suite, nearly all of it LLVM's optimize and codegen). The zstd codec reads and writes 16, 32 and 64 bits at byte
+// offsets of its buffers; 'mem.readRaw[u64]' is a load with 'align 8', so at an odd offset it is undefined behaviour and,
+// on ARM, a possible fault. It moves the word as bytes now (unaligned.cone in the package), the way collections' control
+// group does (row 843). Round trips of inputs that start at every offset from a word boundary keep every path honest on x86.
 
-mod intrinsic_decompressors_unaligned_success;
+mod intrinsic_decompressors_unaligned_zstd;
 
 import stdio use *;
 import collections use *;
 import zstd;
-import deflate;
-import brotli;
 
 fn make(n: usize) List[u8] {
   var data = List[u8]();
@@ -38,7 +37,6 @@ fn same(a: &Array[u8], b: &Array[u8]) bool {
 fn main() {
   let data = make(20000usize);
   var zbad = 0u32;
-  var gbad = 0u32;
   var off = 0usize;
   while off < 9usize {
     let part = &data.view()[off ..< off + 9000usize + off * 7usize];
@@ -51,24 +49,7 @@ fn main() {
       }
       lv += 4;
     }
-    var gl = 1;
-    while gl <= 6 {
-      let g = deflate.gzipCompress(part, gl);
-      match deflate.gzipDecompress(g.view(), 0usize) {
-        case let Ok(back) { if !same(back.view(), part) { gbad += 1u32; } }
-        case let Err(_) { gbad += 1u32; }
-      }
-      gl += 5;
-    }
     off += 1usize;
   }
   print <- zbad, " zstd round trips wrong\n";
-  print <- gbad, " deflate round trips wrong\n";
-  // Not a brotli stream: refused, not read past
-  var refused = 0u32;
-  match brotli.decompress(&data.view()[3 ..< 400], 0usize) {
-    case let Ok(_) {}
-    case let Err(_) { refused += 1u32; }
-  }
-  print <- refused, " brotli refusal\n";
 }
