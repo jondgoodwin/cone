@@ -1,0 +1,98 @@
+// The helper: Fatal stops at once, Done returns, the policy running out gives
+// RetryError, and a synthetic clock moves by the sum of the waits.
+
+mod runs;
+
+import testing use *;
+import random use Rng;
+import time use Duration, Clock;
+import retry use Backoff, Jitter, Verdict, Done, Retry, Fatal, RetryError, runWith, run;
+
+fn ms(n: i64) Duration { Duration.fromMillis(n) }
+
+fn main() i32 {
+  let e = Backoff.exponential(ms(100i64), 2i64, ms(1000i64));
+  var rng = Rng.fromSeed(7u64);
+
+  // Done on the third try: waits 100 + 200
+  var clock = Clock.synth();
+  let r = runWith(&e, &uni rng, &uni clock, fn(a: u32) [] Verdict[i32, i32] {
+    if a < 3u32 { Retry[i32, i32](a as i32) } else { Done[i32, i32](99i32) }
+  });
+  match r {
+    case let Ok(v) { expectInt(i64.from(v), 99i64, "the value comes back"); }
+    case is Err { expect(false, "should be Ok"); }
+  }
+  expectInt(clock.now().nanos(), 300000000i64, "synthetic clock moved by 100 + 200 ms");
+
+  // Fatal at attempt 1
+  clock = Clock.synth();
+  let r2 = runWith(&e, &uni rng, &uni clock, fn(a: u32) [] Verdict[i32, i32] {
+    Fatal[i32, i32](5i32)
+  });
+  match r2 {
+    case let Err(x) {
+      expectInt(i64.from(x.last), 5i64, "Fatal's error");
+      expectInt(i64.from(x.attempts), 1i64, "Fatal: attempts");
+      expect(x.fatal, "Fatal: fatal flag");
+      expectInt(x.spent.nanos(), 0i64, "Fatal: no time spent");
+    }
+    case is Ok { expect(false, "should be Err"); }
+  }
+  expectInt(clock.now().nanos(), 0i64, "Fatal sleeps nothing");
+
+  // max attempts 1: no retry, no wait
+  clock = Clock.synth();
+  let one = e.withMaxAttempts(1u32);
+  let r3 = runWith(&one, &uni rng, &uni clock, fn(a: u32) [] Verdict[i32, i32] {
+    Retry[i32, i32](8i32)
+  });
+  match r3 {
+    case let Err(x) { expect(!x.fatal && x.attempts == 1u32 && x.last == 8i32, "max attempts 1: error"); }
+    case is Ok { expect(false, "should be Err"); }
+  }
+  expectInt(clock.now().nanos(), 0i64, "max attempts 1: no wait");
+
+  // max attempts 4: waits 100 + 200 + 400
+  clock = Clock.synth();
+  let four = e.withMaxAttempts(4u32);
+  let r4 = runWith(&four, &uni rng, &uni clock, fn(a: u32) [] Verdict[i32, i32] {
+    Retry[i32, i32](a as i32)
+  });
+  match r4 {
+    case let Err(x) {
+      expect(!x.fatal && x.attempts == 4u32 && x.last == 4i32, "max attempts 4: error is the last");
+      expectInt(x.spent.nanos(), 700000000i64, "max attempts 4: time spent");
+    }
+    case is Ok { expect(false, "should be Err"); }
+  }
+  expectInt(clock.now().nanos(), 700000000i64, "clock moved by the sum of the waits");
+
+  // deadline 650 ms: waits 100, 200 fit (300); 400 more would end at 700
+  clock = Clock.synth();
+  let dl = e.withDeadline(ms(650i64));
+  let r5 = runWith(&dl, &uni rng, &uni clock, fn(a: u32) [] Verdict[i32, i32] {
+    Retry[i32, i32](a as i32)
+  });
+  match r5 {
+    case let Err(x) { expectInt(i64.from(x.attempts), 3i64, "deadline cuts the sequence at three tries"); }
+    case is Ok { expect(false, "should be Err"); }
+  }
+  expectInt(clock.now().nanos(), 300000000i64, "deadline: clock at 300 ms");
+
+  // jitter with a synthetic clock: total wait within the sum of nominals
+  clock = Clock.synth();
+  let j = e.withJitter(Jitter.Full).withMaxAttempts(5u32);
+  let r6 = runWith(&j, &uni rng, &uni clock, fn(a: u32) [] Verdict[i32, i32] { Retry[i32, i32](0i32) });
+  expect(clock.now().nanos() <= 1500000000i64, "full jitter waits at most the nominal sum");
+
+  // the real clock, a short real sleep
+  let tiny = Backoff.constant(ms(2i64)).withMaxAttempts(3u32);
+  let r7 = run(&tiny, &uni rng, fn(a: u32) [] Verdict[i32, i32] { Retry[i32, i32](0i32) });
+  match r7 {
+    case let Err(x) { expect(x.attempts == 3u32 && x.spent.nanos() >= 4000000i64, "real run sleeps its two waits"); }
+    case is Ok { expect(false, "should be Err"); }
+  }
+
+  done()
+}
