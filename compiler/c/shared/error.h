@@ -935,5 +935,8 @@ void errorMsgPos(struct Lexer *lexer, char *pos, int code, const char *msg, ...)
 void errorMsg(int code, const char *msg, ...);
 void errorUnreachable(INode *node, const char *msg);
 void errorSummary();
+// --diag-format json: diagnostics go to stderr as JSON Lines (doc/diagnostics/json-format.md)
+extern int errorDiagJson;
+void errorDiagBegin(void);
 
 #endif
