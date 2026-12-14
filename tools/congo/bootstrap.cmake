@@ -143,7 +143,14 @@ if(CMAKE_HOST_WIN32)
 		${WINLIBS}
 		RESULT_VARIABLE rc OUTPUT_VARIABLE log ERROR_VARIABLE log)
 else()
-	execute_process(COMMAND ${LINKER} ${OBJS} ${CONESTD} -o ${EXE} -lm -lpthread -ldl
+	# Drop what nothing reaches: Congo's Windows-only calls (util.cone's kernel32
+	# externs) have no definition here, as in congo.py's release link
+	if(CMAKE_HOST_APPLE)
+		set(STRIP -Wl,-dead_strip)
+	else()
+		set(STRIP -Wl,--gc-sections)
+	endif()
+	execute_process(COMMAND ${LINKER} ${OBJS} ${CONESTD} -o ${EXE} ${STRIP} -lm -lpthread -ldl
 		RESULT_VARIABLE rc OUTPUT_VARIABLE log ERROR_VARIABLE log)
 endif()
 if(NOT rc EQUAL 0)
