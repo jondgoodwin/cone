@@ -136,8 +136,8 @@ pub struct Gauge is Move {
 /// bound. Shared as 'Arc[imm, Histogram]'.
 pub struct Histogram is Move {
   bounds: List[f64];
-  buckets: List[Atomic[u64]];   // one per bound, then the +Inf bucket; not cumulative
-  sum: Atomic[u64];             // the bits of an f64
+  counts: List[Atomic[u64]];   // one per bound, then the +Inf bucket; not cumulative
+  total: Atomic[u64];             // the bits of an f64
   nan: Atomic[u64];
 
   /// Bounds for times in seconds: 1 ms to 10 s, in 1, 2.5, 5 steps
@@ -170,7 +170,7 @@ pub struct Histogram is Move {
       counts.push(Atomic[u64].of(0u64));
       k = k + 1usize;
     }
-    Ok(Histogram(bounds: b, buckets: counts, sum: Atomic[u64].of(0.0.bits()), nan: Atomic[u64].of(0u64)))
+    Ok(Histogram(bounds: b, counts: counts, total: Atomic[u64].of(0.0.bits()), nan: Atomic[u64].of(0u64)))
   }
 
   /// Count v in its bucket and add it to the sum. A NaN is neither: it is counted
@@ -187,12 +187,12 @@ pub struct Histogram is Move {
       let mid = (lo + hi) / 2usize;
       if self.bounds[mid] < v { lo = mid + 1usize; } else { hi = mid; }
     }
-    self.buckets[lo].addOrdered(1u64, MemOrder.Relaxed);
-    var seen = self.sum.loadOrdered(MemOrder.Relaxed);
+    self.counts[lo].addOrdered(1u64, MemOrder.Relaxed);
+    var seen = self.total.loadOrdered(MemOrder.Relaxed);
     var stored = false;
     while !stored {
       let next = (f64.fromBits(seen) + v).bits();
-      seen, stored = self.sum.compareSwapOrdered(seen, next, MemOrder.Relaxed, MemOrder.Relaxed);
+      seen, stored = self.total.compareSwapOrdered(seen, next, MemOrder.Relaxed, MemOrder.Relaxed);
     }
   }
 
@@ -205,24 +205,24 @@ pub struct Histogram is Move {
   pub fn count(self: &) u64 {
     var n = 0u64;
     var i = 0usize;
-    while i < self.buckets.len() {
-      n = n + self.buckets[i].loadOrdered(MemOrder.Relaxed);
+    while i < self.counts.len() {
+      n = n + self.counts[i].loadOrdered(MemOrder.Relaxed);
       i = i + 1usize;
     }
     n
   }
 
   /// The sum of what was observed
-  pub fn sum(self: &) f64 {f64.fromBits(self.sum.loadOrdered(MemOrder.Relaxed))}
+  pub fn sum(self: &) f64 {f64.fromBits(self.total.loadOrdered(MemOrder.Relaxed))}
 
   /// How many NaNs were refused
   pub fn rejected(self: &) u64 {self.nan.loadOrdered(MemOrder.Relaxed)}
 
   /// The count in bucket i, not cumulative; i == bounds' length is the '+Inf' bucket
-  pub fn bucket(self: &, i: usize) u64 {self.buckets[i].loadOrdered(MemOrder.Relaxed)}
+  pub fn bucket(self: &, i: usize) u64 {self.counts[i].loadOrdered(MemOrder.Relaxed)}
 
   /// How many buckets there are: one more than the bounds
-  pub fn buckets(self: &) usize {self.buckets.len()}
+  pub fn buckets(self: &) usize {self.counts.len()}
 }
 
 // -------- families --------
@@ -312,11 +312,21 @@ fn newFamily(name: &str, help: &str, labels: &Array[&str], kind: u8, bounds: &Ar
 fn histogramOf(f: &Family) Histogram {
   match Histogram.make(f.bounds.view()) {
     case let Ok(h) { h }
-    case is Err { Histogram(bounds: List[f64](), buckets: List[Atomic[u64]](), sum: Atomic[u64].of(0u64), nan: Atomic[u64].of(0u64)) }
+    case is Err { Histogram(bounds: List[f64](), counts: List[Atomic[u64]](), total: Atomic[u64].of(0u64), nan: Atomic[u64].of(0u64)) }
   }
 }
 
 // Whether 'with' may make a child for these values; counts a refusal
+fn noStrs() Array[&str, 0] {
+  let a = Array[&str, 0]() <- fill "";
+  a
+}
+
+fn noFloats() Array[f64, 0] {
+  let a = Array[f64, 0]() <- fill 0.0;
+  a
+}
+
 fn mayMake(f: &Family, ch: &Children, values: &Array[&str]) bool {
   if values.len != f.labelNames.len() || ch.sets.len() >= f.cap {
     f.dropped.inc();
@@ -333,7 +343,7 @@ pub struct CounterFamily {
   /// The child for these values, one per label name in order. Too many children
   /// already, or the wrong number of values, answers a counter that is not
   /// rendered, and counts one in 'metrics_dropped_total'.
-  pub fn with(self: &, values: &Array[&str]) Arc[imm, Counter] {
+  pub fn labels(self: &, values: &Array[&str]) Arc[imm, Counter] {
     let f = &*fam;
     let ch = &uni *f.state;
     let pos, found = locate(ch, values);
@@ -357,7 +367,7 @@ pub struct GaugeFamily {
   fam: Arc[imm, Family];
 
   /// The child for these values; see CounterFamily.with
-  pub fn with(self: &, values: &Array[&str]) Arc[imm, Gauge] {
+  pub fn labels(self: &, values: &Array[&str]) Arc[imm, Gauge] {
     let f = &*fam;
     let ch = &uni *f.state;
     let pos, found = locate(ch, values);
@@ -381,7 +391,7 @@ pub struct HistogramFamily {
   fam: Arc[imm, Family];
 
   /// The child for these values; see CounterFamily.with
-  pub fn with(self: &, values: &Array[&str]) Arc[imm, Histogram] {
+  pub fn labels(self: &, values: &Array[&str]) Arc[imm, Histogram] {
     let f = &*fam;
     let ch = &uni *f.state;
     let pos, found = locate(ch, values);
@@ -440,7 +450,7 @@ struct RegState {
 /// actors that register or render.
 pub struct Registry {
   state: Arc[Mutex, RegState];
-  dropped: Arc[imm, Counter];
+  drops: Arc[imm, Counter];
   cap: usize;
 
   /// A registry with the default cap of 10,000 children to a family. It has one
@@ -451,10 +461,10 @@ pub struct Registry {
   pub fn makeWithCap(cap: usize) Registry {
     let dropped = Arc[imm, Counter](Counter.make());
     let reg = Registry(state: Arc[Mutex, RegState](RegState(fams: List[Arc[imm, Family]]())),
-      dropped: dropped, cap: cap);
-    let none = Array[&str, 0]();
+      drops: dropped, cap: cap);
+    let none = noStrs();
     let f = Arc[imm, Family](newFamily("metrics_dropped_total",
-      "Label sets refused because a family was full or given the wrong values", &none, kindCounter, &Array[f64, 0](), cap, dropped));
+      "Label sets refused because a family was full or given the wrong values", &none, kindCounter, &noFloats(), cap, dropped));
     // The dropped counter is the one child of its family
     {
       let ch = &uni *f.state;
@@ -467,7 +477,7 @@ pub struct Registry {
   }
 
   /// How many label sets have been refused, in all families
-  pub fn dropped(self: &) u64 {dropped.value()}
+  pub fn dropped(self: &) u64 {drops.value()}
 
   // Check the name and labels, then add the family unless the name is taken
   fn add(self: &, f: Family, bounds: &Array[f64]) Result[Arc[imm, Family], MetricsError] {
@@ -502,13 +512,13 @@ pub struct Registry {
 
   fn family(self: &, name: &str, help: &str, labels: &Array[&str], kind: u8, bounds: &Array[f64])
       Result[Arc[imm, Family], MetricsError] {
-    self.add(newFamily(name, help, labels, kind, bounds, cap, dropped), bounds)
+    self.add(newFamily(name, help, labels, kind, bounds, cap, drops), bounds)
   }
 
   /// A counter with no labels
   pub fn registerCounter(self: &, name: &str, help: &str) Result[Arc[imm, Counter], MetricsError] {
-    match self.registerCounterFamily(name, help, &Array[&str, 0]()) {
-      case let Ok(f) { Ok(f.with(&Array[&str, 0]())) }
+    match self.registerCounterFamily(name, help, &noStrs()) {
+      case let Ok(f) { Ok(f.labels(&noStrs())) }
       case let Err(e) { Err(e) }
     }
   }
@@ -516,7 +526,7 @@ pub struct Registry {
   /// A counter for each list of values of these label names
   pub fn registerCounterFamily(self: &, name: &str, help: &str, labels: &Array[&str])
       Result[CounterFamily, MetricsError] {
-    match self.family(name, help, labels, kindCounter, &Array[f64, 0]()) {
+    match self.family(name, help, labels, kindCounter, &noFloats()) {
       case let Ok(f) { Ok(CounterFamily(fam: f)) }
       case let Err(e) { Err(e) }
     }
@@ -524,8 +534,8 @@ pub struct Registry {
 
   /// A gauge with no labels
   pub fn registerGauge(self: &, name: &str, help: &str) Result[Arc[imm, Gauge], MetricsError] {
-    match self.registerGaugeFamily(name, help, &Array[&str, 0]()) {
-      case let Ok(f) { Ok(f.with(&Array[&str, 0]())) }
+    match self.registerGaugeFamily(name, help, &noStrs()) {
+      case let Ok(f) { Ok(f.labels(&noStrs())) }
       case let Err(e) { Err(e) }
     }
   }
@@ -533,7 +543,7 @@ pub struct Registry {
   /// A gauge for each list of values of these label names
   pub fn registerGaugeFamily(self: &, name: &str, help: &str, labels: &Array[&str])
       Result[GaugeFamily, MetricsError] {
-    match self.family(name, help, labels, kindGauge, &Array[f64, 0]()) {
+    match self.family(name, help, labels, kindGauge, &noFloats()) {
       case let Ok(f) { Ok(GaugeFamily(fam: f)) }
       case let Err(e) { Err(e) }
     }
@@ -542,8 +552,8 @@ pub struct Registry {
   /// A histogram with no labels and these bounds (see Histogram.make)
   pub fn registerHistogram(self: &, name: &str, help: &str, bounds: &Array[f64])
       Result[Arc[imm, Histogram], MetricsError] {
-    match self.registerHistogramFamily(name, help, &Array[&str, 0](), bounds) {
-      case let Ok(f) { Ok(f.with(&Array[&str, 0]())) }
+    match self.registerHistogramFamily(name, help, &noStrs(), bounds) {
+      case let Ok(f) { Ok(f.labels(&noStrs())) }
       case let Err(e) { Err(e) }
     }
   }
@@ -568,7 +578,8 @@ pub struct Registry {
     var out = String();
     var i = 0usize;
     while i < all.len() {
-      renderFamily(&*all[i], &mut out);
+      let fm = all[i];
+      renderFamily(&*fm, &mut out);
       i = i + 1usize;
     }
     out
@@ -584,9 +595,21 @@ fn putEscaped(out: &mut String, s: &str, quotes: bool) {
     if c == '\\' { out.append("\\\\"); }
     else if c == '\n' { out.append("\\n"); }
     else if c == '"' && quotes { out.append("\\\""); }
-    else { out.push(c); }
+    else { out.appendByte(c); }
     i = i + 1usize;
   }
+}
+
+fn putStr(out: &mut String, s: &String) {
+  var t = String();
+  t <- s.view();
+  out.append(t.view());
+}
+
+fn putEscapedStr(out: &mut String, s: &String, quotes: bool) {
+  var t = String();
+  t <- s.view();
+  putEscaped(out, t.view(), quotes);
 }
 
 fn putF64(out: &mut String, x: f64) {
@@ -603,9 +626,9 @@ fn putLabels(out: &mut String, f: &Family, set: &List[String], le: &str) {
   var i = 0usize;
   while i < f.labelNames.len() {
     if i > 0usize { out.append(","); }
-    out.append(f.labelNames[i].view());
+    putStr(out, &f.labelNames[i]);
     out.append("=\"");
-    putEscaped(out, set[i].view(), true);
+    putEscapedStr(out, &set[i], true);
     out.append("\"");
     i = i + 1usize;
   }
@@ -619,7 +642,7 @@ fn putLabels(out: &mut String, f: &Family, set: &List[String], le: &str) {
 }
 
 fn putLine(out: &mut String, f: &Family, suffix: &str, set: &List[String], le: &str) {
-  out.append(f.name.view());
+  putStr(out, &f.name);
   out.append(suffix);
   putLabels(out, f, set, le);
   out.append(" ");
@@ -627,11 +650,11 @@ fn putLine(out: &mut String, f: &Family, suffix: &str, set: &List[String], le: &
 
 fn renderFamily(f: &Family, out: &mut String) {
   out.append("# HELP ");
-  out.append(f.name.view());
+  putStr(out, &f.name);
   out.append(" ");
-  putEscaped(out, f.help.view(), false);
+  putEscapedStr(out, &f.help, false);
   out.append("\n# TYPE ");
-  out.append(f.name.view());
+  putStr(out, &f.name);
   if f.kind == kindCounter { out.append(" counter\n"); }
   else if f.kind == kindGauge { out.append(" gauge\n"); }
   else { out.append(" histogram\n"); }
