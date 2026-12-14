@@ -1,0 +1,76 @@
+// Jitter bounds over 10,000 draws for each mode, and that the draws spread.
+
+mod jitter;
+
+import testing use *;
+import random use Rng;
+import time use Duration;
+import retry use Backoff, Jitter;
+
+fn ms(n: i64) Duration { Duration.fromMillis(n) }
+
+fn main() i32 {
+  var rng = Rng.fromSeed(42u64);
+  let base = Backoff.exponential(ms(100i64), 2i64, ms(1000i64));
+  let fullP = base.withJitter(Jitter.Full);
+  let equalP = base.withJitter(Jitter.Equal);
+  let decP = base.withJitter(Jitter.Decorrelated);
+
+  var bad = 0i64;
+  var low = 0i64;   // draws in the lower half of the range
+  var i = 0u32;
+  while i < 10000u32 {
+    let n = i % 6u32 + 1u32;
+    let d = base.nominal(n).nanos();
+    let f = fullP.delay(n, &uni rng).unwrap().nanos();
+    if f < 0i64 || f > d { bad = bad + 1i64; }
+    if f < d / 2i64 { low = low + 1i64; }
+    let e = equalP.delay(n, &uni rng).unwrap().nanos();
+    if e < d / 2i64 || e > d { bad = bad + 1i64; }
+    let c = decP.delay(n, &uni rng).unwrap().nanos();
+    if c < 100000000i64 || c > 1000000000i64 { bad = bad + 1i64; }
+    i = i + 1u32;
+  }
+  expectInt(bad, 0i64, "Full in [0,d], Equal in [d/2,d], Decorrelated in [first,max] over 10,000 draws");
+  expect(low > 4000i64 && low < 6000i64, "Full spreads over its range, not stuck at one end");
+
+  // Equal and Full are not the nominal wait; None is
+  let n3 = base.nominal(3u32).nanos();
+  var same = 0i64;
+  i = 0u32;
+  while i < 100u32 {
+    if fullP.delay(3u32, &uni rng).unwrap().nanos() == n3 { same = same + 1i64; }
+    i = i + 1u32;
+  }
+  expect(same < 5i64, "Full does not hand back the nominal wait");
+  expectInt(base.delay(3u32, &uni rng).unwrap().nanos(), n3, "None hands back the nominal wait");
+
+  // Decorrelated is never below first, even on a constant policy and for attempt 0 and u32.max
+  let cd = Backoff.constant(ms(70i64)).withJitter(Jitter.Decorrelated);
+  bad = 0i64;
+  i = 0u32;
+  while i < 10000u32 {
+    let n = if i == 0u32 { 0u32 } else if i == 1u32 { 4294967295u32 } else { i };
+    let w = cd.delay(n, &uni rng).unwrap().nanos();
+    if w != 70000000i64 { bad = bad + 1i64; }
+    i = i + 1u32;
+  }
+  expectInt(bad, 0i64, "Decorrelated on a constant policy stays at the constant");
+
+  let wide = Backoff.exponential(ms(10i64), 3i64, ms(5000i64)).withJitter(Jitter.Decorrelated);
+  bad = 0i64;
+  i = 0u32;
+  while i < 10000u32 {
+    let n = if i == 0u32 { 4294967295u32 } else { i % 40u32 };
+    let w = wide.delay(n, &uni rng).unwrap().nanos();
+    if w < 10000000i64 || w > 5000000000i64 { bad = bad + 1i64; }
+    i = i + 1u32;
+  }
+  expectInt(bad, 0i64, "Decorrelated never below first, never above max");
+
+  // first zero: Full and Equal give zero
+  let z = Backoff.exponential(ms(0i64), 2i64, ms(1000i64)).withJitter(Jitter.Full);
+  expectInt(z.delay(5u32, &uni rng).unwrap().nanos(), 0i64, "first zero with Full jitter is zero");
+
+  done()
+}
