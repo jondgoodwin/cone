@@ -3450,7 +3450,7 @@ class Runner:
             if done.code != compiled.code:
                 problems.append(f"--diag-format json: exit {done.code}, text mode {compiled.code}")
             counted = errors = warnings = 0
-            summaries = 0
+            summaries = stops = 0
             for line in done.stderr.splitlines():
                 if not line.strip():
                     continue
@@ -3461,6 +3461,9 @@ class Runner:
                     continue
                 if "summary" in rec:
                     summaries += 1
+                elif rec.get("code") is None:
+                    stops += 1      # a stop with no number (errorExit): text mode has no header for it, and no summary follows
+                    continue
                 elif rec.get("severity") == "error":
                     errors += 1
                 elif rec.get("severity") == "warning":
@@ -3468,7 +3471,7 @@ class Runner:
             text = sum(1 for l in compiled.stderr.split("\n") if DIAG_RE.match(l))
             if not problems and errors + warnings != text:
                 problems.append(f"--diag-format json: {errors + warnings} records, text mode {text} diagnostics")
-            if not problems and summaries != 1:
+            if not problems and summaries != (0 if stops else 1):
                 problems.append(f"--diag-format json: {summaries} summary records")
         if problems:
             result.status = FAIL
