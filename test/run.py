@@ -58,6 +58,11 @@ _notecheck = _importutil.module_from_spec(_nc_spec)
 _nc_spec.loader.exec_module(_notecheck)
 notecheck_main = _notecheck.main
 notecheck_selftest = _notecheck.selftest
+# The examples in conec --explain's texts, checked the same way (test/explain_check.py)
+_ex_spec = _importutil.spec_from_file_location("explain_check", Path(__file__).resolve().with_name("explain_check.py"))
+_explain_check = _importutil.module_from_spec(_ex_spec)
+_ex_spec.loader.exec_module(_explain_check)
+explain_main = _explain_check.main
 CASES = REPO / "test" / "cases"
 CODES_TOML = REPO / "test" / "codes.toml"
 TAGS_TOML = REPO / "test" / "tags.toml"
@@ -4940,6 +4945,9 @@ def main(argv: list[str]) -> int:
         # And so does the SPIR-V a package's test carries, compiled by this
         # compiler from kernels the same file holds
         if not args.selectors and found is None and check_embedded_kernels(args.conec) != 0:
+            status = status or 1
+        # and the examples in the texts of conec --explain
+        if not args.selectors and found is None and explain_main(["--conec", str(args.conec)]) != 0:
             status = status or 1
     print(f"finished in {time.monotonic() - started:.1f}s")
     return no_link_status(results, args.allow_no_link, status)
