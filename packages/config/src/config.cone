@@ -1,0 +1,500 @@
+// The config package: a program's settings, joined from the four places a
+// server reads them. Lowest priority first: defaults written in code; a TOML
+// file (the toml package's Document); environment variables; the command line
+// (the args package's Matches). A higher layer's value for a key replaces a
+// lower layer's; a key only a lower layer has survives.
+//
+//   mod server;
+//   import collections use String, List;
+//   import config use Settings;
+//
+//   fn main() i32 {
+//     var s = Settings();
+//     s.setDefault("server.port", "8080");
+//     // ... s = s.merge(&Settings.fromToml(&doc)); s = s.merge(&Settings.fromEnv("APP", &keys)); ...
+//     match s.requireUInt("server.port") {
+//       case let Ok(port) { ... }
+//       case let Err(e) { /* String() <- e: server.port: "abc" is not an integer (from environment APP_SERVER_PORT) */ }
+//     }
+//     0i32;
+//   }
+//
+// CHOICES. Each says what was chosen and what was left out.
+//
+// - A key is dotted text, 'server.port'. Every value is kept as text with its
+//   layer and where in that layer it came from; the typed reads parse on
+//   demand, so a bad value is reported when the program asks for it, with the
+//   key and the place it came from, not when the layers are joined.
+// - 'fromToml' flattens tables: a key 'port' in '[server]' is 'server.port'; a
+//   key before any table keeps its name. Integers, floats and booleans become
+//   their text; a list of strings stays a list. (The toml package refuses
+//   quoted keys and dotted keys, so a key containing a dot in quotes cannot
+//   reach here.)
+// - 'fromEnv(prefix, keys)' reads only the keys the program names, each
+//   through 'env.get': the env package has no listing of the environment.
+//   The variable for 'server.port' with prefix 'APP' (or 'APP_') is
+//   'APP_SERVER_PORT': letters are made capitals, '.' and '-' become '_', and
+//   a '_' in the key becomes '__', so 'server.max_conns' is
+//   'APP_SERVER_MAX__CONNS'. A variable set to the empty text is a present
+//   key with empty text (on Windows the C runtime cannot hold an empty
+//   variable, so there it is simply absent). The package never calls 'env.set'.
+// - 'fromMatches(&m, names)' takes the options of that name the command line
+//   gave (not their defaults): the option's long name is the key. A flag is
+//   'true'; an option given more than once is a list.
+// - 'merge' builds a new Settings and changes neither argument.
+// - A typed read of a key that is present but bad is always an error, even
+//   in the 'OrDefault' form, which supplies its default only for a key that
+//   is absent. The empty text is present: 'intOrDefault' of an empty value is
+//   an error, not the default.
+// - Integers and numbers are read with the surrounding spaces taken off; text
+//   is exactly as written. A bool is true/false/1/0/yes/no in either case.
+//   A list is the layer's own list, or the text split on ',' with each piece
+//   trimmed (empty text is the empty list).
+// - 'dump' lists the keys in the order they were first set, each with its
+//   source, and shows '***' for the keys named to redact.
+
+mod config;
+
+import collections use String, List;
+import toml use Document, Table;
+import args use Matches;
+import env;
+
+// -------- layers --------
+
+/// The place a value came from. Later in this list wins in a merge.
+pub enum Layer {
+  Default;
+  File;
+  Env;
+  Args;
+
+  /// The layer's name for a person: "default", "file", "environment", "command line".
+  pub fn describe(self: &Layer) &str {
+    match self {
+      case is Default { "default" }
+      case is File { "file" }
+      case is Env { "environment" }
+      case is Args { "command line" }
+    }
+  }
+}
+
+// -------- failure --------
+
+/// What was wrong with a read.
+pub enum ErrorKind {
+  Missing;
+  NotInteger;
+  OutOfRange;
+  Negative;
+  NotNumber;
+  NotBool;
+}
+
+/// A read that failed: the key, what was wrong, the text found and where it came from.
+pub struct ConfigError is Error {
+  pub key: String;
+  pub kind: ErrorKind;
+  /// The text found ("" for Missing)
+  pub value: String;
+  /// Where it came from, such as "environment APP_SERVER_PORT"; "" for Missing
+  pub source: String;
+
+  /// One line for a person: 'server.port: "abc" is not an integer (from environment APP_SERVER_PORT)'
+  pub fn toText(self: &, out: &uni TextOut) {
+    out <- key.view();
+    match kind {
+      case is Missing { out <- ": is not set"; return; }
+      case is NotInteger { out <- ": \"", value.view(), "\" is not an integer"; }
+      case is OutOfRange { out <- ": \"", value.view(), "\" is out of range for a 64-bit integer"; }
+      case is Negative { out <- ": \"", value.view(), "\" is negative, and must be 0 or more"; }
+      case is NotNumber { out <- ": \"", value.view(), "\" is not a number"; }
+      case is NotBool { out <- ": \"", value.view(), "\" is not a boolean (true, false, 1, 0, yes or no)"; }
+    }
+    out <- " (from ", source.view(), ")";
+  }
+}
+
+// -------- settings --------
+
+// One key's value, as text, the list it is when it is one, and where it came from
+struct Entry {
+  key: String;
+  value: String;
+  items: List[String];
+  isList: bool;
+  layer: Layer;
+  origin: String;
+}
+
+fn cloneItems(items: &List[String]) List[String] {
+  var out = List[String].withCapacity(items.len());
+  var i = 0usize;
+  while i < items.len() { out.push(items[i].clone()); i = i + 1usize; }
+  out
+}
+
+fn joinItems(items: &List[String]) String {
+  var out = String();
+  var i = 0usize;
+  while i < items.len() {
+    if i > 0usize { out.append(","); }
+    out.append(items[i].view());
+    i = i + 1usize;
+  }
+  out
+}
+
+fn cloneEntry(e: &Entry) Entry {
+  Entry(e.key.clone(), e.value.clone(), cloneItems(&e.items), e.isList, e.layer, e.origin.clone())
+}
+
+fn failure(key: &str, kind: ErrorKind, value: &str, source: &str) ConfigError {
+  ConfigError(String.from(key), kind, String.from(value), String.from(source))
+}
+
+/// Settings: named keys with text values and the layer each came from.
+pub struct Settings {
+  entries: List[Entry];
+
+  /// No keys
+  pub fn initEmpty overload init(self: &new) {
+    *self = Settings(List[Entry]());
+  }
+
+  fn find(self: &, key: &str) usize {
+    var i = 0usize;
+    while i < entries.len() {
+      if entries[i].key.view() == key { return i; }
+      i = i + 1usize;
+    }
+    entries.len()
+  }
+
+  // Add the entry, replacing one of the same key
+  fn put(self: &uni, e: Entry) {
+    let i = self.find(e.key.view());
+    if i < entries.len() { entries[i] = e; } else { entries.push(e); }
+  }
+
+  // -------- building --------
+
+  /// Set a default, the lowest layer, for a key
+  pub fn setDefault(self: &uni, key: &str, value: &str) {
+    self.put(Entry(String.from(key), String.from(value), List[String](), false, Layer.Default, String.from("default")));
+  }
+
+  /// Set a default list for a key
+  pub fn setDefaultList(self: &uni, key: &str, items: &List[String]) {
+    self.put(Entry(String.from(key), joinItems(items), cloneItems(items), true, Layer.Default, String.from("default")));
+  }
+
+  // The keys of one table of a TOML document, under 'prefix'
+  fn addTable(self: &uni, t: &Table, prefix: &str) {
+    var i = 0usize;
+    while i < t.entries.len() {
+      var key = String();
+      if prefix.len > 0usize { key.append(prefix); key.append("."); }
+      key.append(t.entries[i].key.view());
+      var origin = String.from("TOML file, line ");
+      origin.appendUInt(u64.from(t.entries[i].value.line));
+      var value = String();
+      var items = List[String]();
+      var isList = false;
+      match t.entries[i].value.kind {
+        case is Text { value = t.entries[i].value.text.clone(); }
+        case is Integer { value.appendInt(t.entries[i].value.integer); }
+        case is Boolean { value.append(if t.entries[i].value.boolean { "true" } else { "false" }); }
+        case is Float { value.appendF64(t.entries[i].value.float); }
+        case is List {
+          items = cloneItems(&t.entries[i].value.list);
+          value = joinItems(&items);
+          isList = true;
+        }
+      }
+      self.put(Entry(key, value, items, isList, Layer.File, origin));
+      i = i + 1usize;
+    }
+  }
+
+  /// The settings a TOML document holds, tables flattened to dotted keys
+  pub fn fromToml(doc: &Document) Settings {
+    var s = Settings();
+    s.addTable(&doc.root, "");
+    var i = 0usize;
+    while i < doc.tables.len() {
+      s.addTable(&doc.tables[i], doc.tables[i].name.view());
+      i = i + 1usize;
+    }
+    s
+  }
+
+  /// The environment variable that holds a key: prefix, '_' if the prefix lacks one, then the key in capitals
+  /// with '.' and '-' as '_' and '_' as '__'
+  pub fn envName(prefix: &str, key: &str) String {
+    var out = String();
+    if prefix.len > 0usize {
+      let p: &Array[u8] = prefix;
+      var i = 0usize;
+      while i < p.len { out.appendByte(p[i]); i = i + 1usize; }
+      if p[p.len - 1usize] != '_' { out.appendByte('_'); }
+    }
+    let k: &Array[u8] = key;
+    var j = 0usize;
+    while j < k.len {
+      let c = k[j];
+      if c == '.' || c == '-' { out.appendByte('_'); }
+      else if c == '_' { out.appendByte('_'); out.appendByte('_'); }
+      else if c >= 'a' && c <= 'z' { out.appendByte(c - 32u8); }
+      else { out.appendByte(c); }
+      j = j + 1usize;
+    }
+    out
+  }
+
+  /// The settings the environment holds for the keys listed, each read with 'env.get' from its 'envName'
+  pub fn fromEnv(prefix: &str, keys: &List[String]) Settings {
+    var s = Settings();
+    var i = 0usize;
+    while i < keys.len() {
+      let name = Settings.envName(prefix, keys[i].view());
+      match env.get(name.view()) {
+        case let Some(v) {
+          var origin = String.from("environment ");
+          origin.append(name.view());
+          s.put(Entry(keys[i].clone(), v, List[String](), false, Layer.Env, origin));
+        }
+        case is None { }
+      }
+      i = i + 1usize;
+    }
+    s
+  }
+
+  /// The settings the command line gave, for the options named (declared in the Spec that made 'm'; the
+  /// program stops if one is not). An option's default is not a setting of this layer.
+  pub fn fromMatches(m: &Matches, names: &List[String]) Settings {
+    var s = Settings();
+    var i = 0usize;
+    while i < names.len() {
+      let name = names[i].view();
+      if m.has(name) {
+        var vals = m.list(name);
+        var origin = String.from("command line --");
+        origin.append(name);
+        if vals.len() == 0usize {
+          s.put(Entry(names[i].clone(), String.from("true"), List[String](), false, Layer.Args, origin));
+        }
+        else if m.count(name) > 1usize {
+          s.put(Entry(names[i].clone(), joinItems(&vals), vals, true, Layer.Args, origin));
+        }
+        else {
+          s.put(Entry(names[i].clone(), vals[vals.len() - 1usize].clone(), List[String](), false, Layer.Args, origin));
+        }
+      }
+      i = i + 1usize;
+    }
+    s
+  }
+
+  /// This and 'higher' joined as new Settings: a key in both takes higher's value and source
+  pub fn merge(self: &, higher: &Settings) Settings {
+    var out = Settings();
+    var i = 0usize;
+    while i < entries.len() { out.put(cloneEntry(&entries[i])); i = i + 1usize; }
+    var j = 0usize;
+    while j < higher.entries.len() { out.put(cloneEntry(&higher.entries[j])); j = j + 1usize; }
+    out
+  }
+
+  // -------- looking --------
+
+  /// Whether the key is set (an empty value is set)
+  pub fn has(self: &, key: &str) bool { self.find(key) < entries.len() }
+
+  /// How many keys
+  pub fn len(self: &) usize { entries.len() }
+
+  /// The keys, in the order first set
+  pub fn keys(self: &) List[String] {
+    var out = List[String].withCapacity(entries.len());
+    var i = 0usize;
+    while i < entries.len() { out.push(entries[i].key.clone()); i = i + 1usize; }
+    out
+  }
+
+  /// The layer the key's value came from; None when it is not set
+  pub fn source(self: &, key: &str) Option[Layer] {
+    let i = self.find(key);
+    if i == entries.len() { return None; }
+    Some[Layer](entries[i].layer)
+  }
+
+  /// Where in its layer the value came from, such as "environment APP_SERVER_PORT"; None when not set
+  pub fn origin(self: &, key: &str) Option[String] {
+    let i = self.find(key);
+    if i == entries.len() { return None; }
+    Some[String](entries[i].origin.clone())
+  }
+
+  /// Every key with its value and source, one per line, the value of a key named in 'redact' shown as ***
+  pub fn dump(self: &, redact: &List[String]) String {
+    var out = String();
+    var i = 0usize;
+    while i < entries.len() {
+      var hide = false;
+      var r = 0usize;
+      while r < redact.len() {
+        if redact[r].view() == entries[i].key.view() { hide = true; }
+        r = r + 1usize;
+      }
+      out.append(entries[i].key.view());
+      out.append(" = ");
+      out.append(if hide { "***" } else { entries[i].value.view() });
+      out.append(" (");
+      out.append(entries[i].origin.view());
+      out.append(")\n");
+      i = i + 1usize;
+    }
+    out
+  }
+
+  // -------- typed reads --------
+
+  fn missing(self: &, key: &str) ConfigError { failure(key, ErrorKind.Missing, "", "") }
+
+  fn bad(self: &, i: usize, kind: ErrorKind) ConfigError {
+    failure(entries[i].key.view(), kind, entries[i].value.view(), entries[i].origin.view())
+  }
+
+  fn numberFail[T](self: &, i: usize, e: NumberConvError[T]) ConfigError {
+    match e {
+      case is TooLarge { self.bad(i, ErrorKind.OutOfRange) }
+      case is TooSmall { self.bad(i, ErrorKind.OutOfRange) }
+      else { self.bad(i, ErrorKind.NotInteger) }
+    }
+  }
+
+  /// The text of the key (a list as its items joined by ','); an error when it is not set
+  pub fn requireText(self: &, key: &str) Result[String, ConfigError] {
+    let i = self.find(key);
+    if i == entries.len() { return Err[String, ConfigError](self.missing(key)); }
+    Ok[String, ConfigError](entries[i].value.clone())
+  }
+
+  /// The text of the key, or 'dflt' when it is not set
+  pub fn textOrDefault(self: &, key: &str, dflt: &str) String {
+    let i = self.find(key);
+    if i == entries.len() { return String.from(dflt); }
+    entries[i].value.clone()
+  }
+
+  /// The key as a whole number (i64); an error when it is not set, is not one or does not fit
+  pub fn requireInt(self: &, key: &str) Result[i64, ConfigError] {
+    let i = self.find(key);
+    if i == entries.len() { return Err[i64, ConfigError](self.missing(key)); }
+    match i64.parse(entries[i].value.view().trim()) {
+      case let Ok(n) { Ok[i64, ConfigError](n) }
+      case let Err(e) { Err[i64, ConfigError](self.numberFail[i64](i, e)) }
+    }
+  }
+
+  /// As 'requireInt', but 'dflt' when the key is not set (a value that is set and bad is still an error)
+  pub fn intOrDefault(self: &, key: &str, dflt: i64) Result[i64, ConfigError] {
+    if self.find(key) == entries.len() { return Ok[i64, ConfigError](dflt); }
+    self.requireInt(key)
+  }
+
+  /// The key as a whole number of 0 or more (u64); a negative one is its own error
+  pub fn requireUInt(self: &, key: &str) Result[u64, ConfigError] {
+    let i = self.find(key);
+    if i == entries.len() { return Err[u64, ConfigError](self.missing(key)); }
+    let t = entries[i].value.view().trim();
+    match u64.parse(t) {
+      case let Ok(n) { Ok[u64, ConfigError](n) }
+      case let Err(e) {
+        if t.startsWith("-") {
+          match i64.parse(t) {
+            case is Ok { return Err[u64, ConfigError](self.bad(i, ErrorKind.Negative)); }
+            case is Err { }
+          }
+        }
+        Err[u64, ConfigError](self.numberFail[u64](i, e))
+      }
+    }
+  }
+
+  /// As 'requireUInt', but 'dflt' when the key is not set
+  pub fn uintOrDefault(self: &, key: &str, dflt: u64) Result[u64, ConfigError] {
+    if self.find(key) == entries.len() { return Ok[u64, ConfigError](dflt); }
+    self.requireUInt(key)
+  }
+
+  /// The key as a number (f64); not a NaN or an infinity
+  pub fn requireFloat(self: &, key: &str) Result[f64, ConfigError] {
+    let i = self.find(key);
+    if i == entries.len() { return Err[f64, ConfigError](self.missing(key)); }
+    match f64.parse(entries[i].value.view().trim()) {
+      case let Ok(x) {
+        if x - x != 0.0 { return Err[f64, ConfigError](self.bad(i, ErrorKind.NotNumber)); }
+        Ok[f64, ConfigError](x)
+      }
+      case is Err { Err[f64, ConfigError](self.bad(i, ErrorKind.NotNumber)) }
+    }
+  }
+
+  /// As 'requireFloat', but 'dflt' when the key is not set
+  pub fn floatOrDefault(self: &, key: &str, dflt: f64) Result[f64, ConfigError] {
+    if self.find(key) == entries.len() { return Ok[f64, ConfigError](dflt); }
+    self.requireFloat(key)
+  }
+
+  /// The key as a boolean: true, false, 1, 0, yes or no, in any case
+  pub fn requireBool(self: &, key: &str) Result[bool, ConfigError] {
+    let i = self.find(key);
+    if i == entries.len() { return Err[bool, ConfigError](self.missing(key)); }
+    var w = String.from(entries[i].value.view().trim());
+    w.lowerAscii();
+    if w.view() == "true" || w.view() == "1" || w.view() == "yes" { return Ok[bool, ConfigError](true); }
+    if w.view() == "false" || w.view() == "0" || w.view() == "no" { return Ok[bool, ConfigError](false); }
+    Err[bool, ConfigError](self.bad(i, ErrorKind.NotBool))
+  }
+
+  /// As 'requireBool', but 'dflt' when the key is not set
+  pub fn boolOrDefault(self: &, key: &str, dflt: bool) Result[bool, ConfigError] {
+    if self.find(key) == entries.len() { return Ok[bool, ConfigError](dflt); }
+    self.requireBool(key)
+  }
+
+  // The items of entry i: its own list, or its text split on ','
+  fn itemsOf(self: &, i: usize) List[String] {
+    if entries[i].isList { return cloneItems(&entries[i].items); }
+    var out = List[String]();
+    let t = entries[i].value.view().trim();
+    if t.len == 0usize { return out; }
+    var it = t.splitOnChar(',');
+    var going = true;
+    while going {
+      match it.next() {
+        case let Some(piece) { out.push(String.from(piece.trim())); }
+        case is None { going = false; }
+      }
+    }
+    out
+  }
+
+  /// The key as a list of text: the layer's own list, or its text split on ',' with each piece trimmed
+  pub fn requireList(self: &, key: &str) Result[List[String], ConfigError] {
+    let i = self.find(key);
+    if i == entries.len() { return Err[List[String], ConfigError](self.missing(key)); }
+    Ok[List[String], ConfigError](self.itemsOf(i))
+  }
+
+  /// As 'requireList', but 'dflt' when the key is not set
+  pub fn listOrDefault(self: &, key: &str, dflt: &List[String]) List[String] {
+    let i = self.find(key);
+    if i == entries.len() { return cloneItems(dflt); }
+    self.itemsOf(i)
+  }
+}

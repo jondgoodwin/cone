@@ -1,0 +1,87 @@
+mod layers;
+
+import testing use *;
+import collections use String, List;
+import config use Settings, Layer;
+
+fn layerNum(s: &Settings, key: &str) i64 {
+  match s.source(key) {
+    case let Some(l) {
+      match l {
+        case is Default { 1i64 }
+        case is File { 2i64 }
+        case is Env { 3i64 }
+        case is Args { 4i64 }
+      }
+    }
+    case is None { 0i64 }
+  }
+}
+
+fn main() i32 {
+  var defaults = Settings();
+  defaults.setDefault("a", "default");
+  defaults.setDefault("b", "default");
+  defaults.setDefault("c", "default");
+  defaults.setDefault("d", "default");
+  var file = Settings();
+  file.setDefault("b", "file");
+  file.setDefault("c", "file");
+  file.setDefault("d", "file");
+  var envs = Settings();
+  envs.setDefault("c", "env");
+  envs.setDefault("d", "env");
+  var cmd = Settings();
+  cmd.setDefault("d", "cmd");
+
+  // Each layer is made with the lowest 'Default' source here; the layers below are merged in the order
+  // defaults < file < env < command line, and the value is the highest layer's that has the key
+  let m = defaults.merge(&file).merge(&envs).merge(&cmd);
+  expectInt(i64.from(m.len()), 4i64, "four keys");
+  expectStr(m.textOrDefault("a", "x").view(), "default", "a only in defaults survives");
+  expectStr(m.textOrDefault("b", "x").view(), "file", "file beats defaults");
+  expectStr(m.textOrDefault("c", "x").view(), "env", "env beats file");
+  expectStr(m.textOrDefault("d", "x").view(), "cmd", "command line beats env");
+  expectStr(m.textOrDefault("zz", "x").view(), "x", "absent key takes the default");
+  expectBool(m.has("a"), true, "has a");
+  expectBool(m.has("zz"), false, "has zz");
+  expectInt(layerNum(&m, "a"), 1i64, "a from default");
+  expectInt(layerNum(&m, "zz"), 0i64, "zz has no source");
+
+  // merge changes neither argument
+  expectStr(defaults.textOrDefault("d", "x").view(), "default", "defaults unchanged");
+  expectStr(cmd.textOrDefault("a", "x").view(), "x", "higher unchanged");
+
+  // Lower order: a higher layer given first still wins when it is 'higher'
+  let rev = cmd.merge(&defaults);
+  expectStr(rev.textOrDefault("d", "x").view(), "default", "merge takes its argument as higher");
+
+  // Empty text versus missing
+  var e = Settings();
+  e.setDefault("empty", "");
+  expectBool(e.has("empty"), true, "empty is set");
+  expectBool(e.has("missing"), false, "missing is not set");
+  expectStr(e.textOrDefault("empty", "dflt").view(), "", "empty text is not the default");
+  expectStr(e.textOrDefault("missing", "dflt").view(), "dflt", "missing takes the default");
+  let over = Settings().merge(&e);
+  expectBool(over.has("empty"), true, "empty survives a merge");
+  var hi = Settings();
+  hi.setDefault("empty", "now");
+  expectStr(e.merge(&hi).textOrDefault("empty", "x").view(), "now", "a value replaces an empty one");
+  var hi2 = Settings();
+  hi2.setDefault("b", "");
+  expectStr(m.merge(&hi2).textOrDefault("b", "x").view(), "", "an empty higher value replaces a lower one");
+
+  // Keys in the order first set
+  let ks = m.keys();
+  expectInt(i64.from(ks.len()), 4i64, "keys");
+  expectStr(ks[0usize].view(), "a", "first key");
+  expectStr(ks[3usize].view(), "d", "last key");
+
+  // Where a default came from
+  match m.origin("a") {
+    case let Some(o) { expectStr(o.view(), "default", "origin of a default"); }
+    case is None { expect(false, "origin of a"); }
+  }
+  done()
+}

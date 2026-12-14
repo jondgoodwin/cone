@@ -1,0 +1,151 @@
+mod typed;
+
+import testing use *;
+import collections use String, List;
+import config use Settings, ConfigError, ErrorKind;
+
+fn intText(s: &Settings, key: &str) String {
+  match s.requireInt(key) {
+    case let Ok(n) { var t = String(); t.appendInt(n); t }
+    case let Err(e) { var t = String(); t <- e; t }
+  }
+}
+
+fn uintText(s: &Settings, key: &str) String {
+  match s.requireUInt(key) {
+    case let Ok(n) { var t = String(); t.appendUInt(n); t }
+    case let Err(e) { var t = String(); t <- e; t }
+  }
+}
+
+fn boolText(s: &Settings, key: &str) String {
+  match s.requireBool(key) {
+    case let Ok(b) { String.from(if b { "T" } else { "F" }) }
+    case let Err(e) { var t = String(); t <- e; t }
+  }
+}
+
+fn floatText(s: &Settings, key: &str) String {
+  match s.requireFloat(key) {
+    case let Ok(x) { var t = String(); t.appendF64(x); t }
+    case let Err(e) { var t = String(); t <- e; t }
+  }
+}
+
+fn main() i32 {
+  var s = Settings();
+  s.setDefault("n", "42");
+  s.setDefault("neg", "-7");
+  s.setDefault("padded", "  12 ");
+  s.setDefault("big", "9223372036854775808");
+  s.setDefault("small", "-9223372036854775809");
+  s.setDefault("maxi", "9223372036854775807");
+  s.setDefault("maxu", "18446744073709551615");
+  s.setDefault("bigu", "18446744073709551616");
+  s.setDefault("word", "abc");
+  s.setDefault("empty", "");
+  s.setDefault("half", "2.5");
+
+  // Integers
+  expectStr(intText(&s, "n").view(), "42", "int");
+  expectStr(intText(&s, "neg").view(), "-7", "negative int");
+  expectStr(intText(&s, "padded").view(), "12", "spaces are taken off");
+  expectStr(intText(&s, "maxi").view(), "9223372036854775807", "i64 max");
+  expectStr(intText(&s, "word").view(), "word: \"abc\" is not an integer (from default)", "not an integer");
+  expectStr(intText(&s, "empty").view(), "empty: \"\" is not an integer (from default)", "empty is not an integer");
+  expectStr(intText(&s, "big").view(), "big: \"9223372036854775808\" is out of range for a 64-bit integer (from default)", "too big");
+  expectStr(intText(&s, "small").view(), "small: \"-9223372036854775809\" is out of range for a 64-bit integer (from default)", "too small");
+  expectStr(intText(&s, "half").view(), "half: \"2.5\" is not an integer (from default)", "a float is not an integer");
+  expectStr(intText(&s, "nokey").view(), "nokey: is not set", "missing int");
+
+  // Unsigned
+  expectStr(uintText(&s, "n").view(), "42", "uint");
+  expectStr(uintText(&s, "maxu").view(), "18446744073709551615", "u64 max");
+  expectStr(uintText(&s, "bigu").view(), "bigu: \"18446744073709551616\" is out of range for a 64-bit integer (from default)", "uint too big");
+  expectStr(uintText(&s, "neg").view(), "neg: \"-7\" is negative, and must be 0 or more (from default)", "negative uint");
+  expectStr(uintText(&s, "word").view(), "word: \"abc\" is not an integer (from default)", "uint word");
+
+  // The OrDefault forms: the default only for an absent key
+  match s.intOrDefault("nokey", 9i64) { case let Ok(n) { expectInt(n, 9i64, "absent takes the default"); } case is Err { expect(false, "intOrDefault absent"); } }
+  match s.intOrDefault("n", 9i64) { case let Ok(n) { expectInt(n, 42i64, "present wins"); } case is Err { expect(false, "intOrDefault present"); } }
+  match s.intOrDefault("word", 9i64) { case is Ok { expect(false, "bad value must not fall back"); } case is Err { expect(true, "bad value is an error"); } }
+  match s.intOrDefault("empty", 9i64) { case is Ok { expect(false, "empty must not fall back"); } case is Err { expect(true, "empty is an error"); } }
+  match s.uintOrDefault("nokey", 5u64) { case let Ok(n) { expectUInt(n, 5u64, "uint default"); } case is Err { expect(false, "uintOrDefault absent"); } }
+  match s.floatOrDefault("nokey", 1.5) { case let Ok(x) { expectFloat(x, 1.5, 0.0, "float default"); } case is Err { expect(false, "floatOrDefault absent"); } }
+  match s.boolOrDefault("nokey", true) { case let Ok(b) { expectBool(b, true, "bool default"); } case is Err { expect(false, "boolOrDefault absent"); } }
+
+  // The error carries the key, the kind and the source
+  match s.requireInt("word") {
+    case is Ok { expect(false, "word is not an int"); }
+    case let Err(e) {
+      expectStr(e.key.view(), "word", "error key");
+      expectStr(e.value.view(), "abc", "error value");
+      expectStr(e.source.view(), "default", "error source");
+      expect(e.kind == ErrorKind.NotInteger, "error kind");
+    }
+  }
+
+  // Floats
+  expectStr(floatText(&s, "half").view(), "2.5", "float");
+  expectStr(floatText(&s, "n").view(), "42", "an integer is a number");
+  expectStr(floatText(&s, "word").view(), "word: \"abc\" is not a number (from default)", "not a number");
+  var f = Settings();
+  f.setDefault("nan", "nan");
+  f.setDefault("inf", "inf");
+  expectStr(floatText(&f, "nan").view(), "nan: \"nan\" is not a number (from default)", "nan refused");
+  expectStr(floatText(&f, "inf").view(), "inf: \"inf\" is not a number (from default)", "inf refused");
+
+  // Bool spellings
+  var b = Settings();
+  let yes = [ "true", "TRUE", "True", "1", "yes", "YES", "Yes", " yes " ];
+  let no = [ "false", "FALSE", "False", "0", "no", "NO", "No" ];
+  var i = 0usize;
+  while i < yes.len { b.setDefault("k", yes[i]); expectStr(boolText(&b, "k").view(), "T", "true spelling"); i = i + 1usize; }
+  i = 0usize;
+  while i < no.len { b.setDefault("k", no[i]); expectStr(boolText(&b, "k").view(), "F", "false spelling"); i = i + 1usize; }
+  b.setDefault("k", "maybe");
+  expectStr(boolText(&b, "k").view(), "k: \"maybe\" is not a boolean (true, false, 1, 0, yes or no) (from default)", "bad bool");
+  b.setDefault("k", "");
+  expectStr(boolText(&b, "k").view(), "k: \"\" is not a boolean (true, false, 1, 0, yes or no) (from default)", "empty bool");
+  b.setDefault("k", "2");
+  expectStr(boolText(&b, "k").view(), "k: \"2\" is not a boolean (true, false, 1, 0, yes or no) (from default)", "2 is not a bool");
+
+  // Lists: the text split on commas, trimmed
+  var l = Settings();
+  l.setDefault("csv", "a, b ,c");
+  l.setDefault("one", "solo");
+  l.setDefault("none", "");
+  match l.requireList("csv") {
+    case let Ok(v) {
+      expectInt(i64.from(v.len()), 3i64, "three items");
+      expectStr(v[0usize].view(), "a", "item 0");
+      expectStr(v[1usize].view(), "b", "item 1 trimmed");
+      expectStr(v[2usize].view(), "c", "item 2");
+    }
+    case is Err { expect(false, "csv list"); }
+  }
+  match l.requireList("one") { case let Ok(v) { expectInt(i64.from(v.len()), 1i64, "one item"); } case is Err { expect(false, "one"); } }
+  match l.requireList("none") { case let Ok(v) { expectInt(i64.from(v.len()), 0i64, "empty text is the empty list"); } case is Err { expect(false, "none"); } }
+  match l.requireList("nokey") { case is Ok { expect(false, "missing list"); } case is Err { expect(true, "missing list is an error"); } }
+  var dl = List[String]();
+  dl.push(String.from("x"));
+  expectInt(i64.from(l.listOrDefault("nokey", &dl).len()), 1i64, "list default");
+  expectInt(i64.from(l.listOrDefault("csv", &dl).len()), 3i64, "list present");
+
+  // A default list keeps its items, even ones holding a comma
+  var withComma = List[String]();
+  withComma.push(String.from("a,b"));
+  withComma.push(String.from("c"));
+  l.setDefaultList("lst", &withComma);
+  match l.requireList("lst") {
+    case let Ok(v) { expectInt(i64.from(v.len()), 2i64, "list items kept"); expectStr(v[0usize].view(), "a,b", "comma inside an item"); }
+    case is Err { expect(false, "lst"); }
+  }
+  expectStr(l.textOrDefault("lst", "").view(), "a,b,c", "a list's text is its items joined by commas");
+
+  // Text
+  match s.requireText("word") { case let Ok(t) { expectStr(t.view(), "abc", "text"); } case is Err { expect(false, "text"); } }
+  match s.requireText("empty") { case let Ok(t) { expectStr(t.view(), "", "empty text"); } case is Err { expect(false, "empty text"); } }
+  match s.requireText("nokey") { case is Ok { expect(false, "missing text"); } case is Err { expect(true, "missing text is an error"); } }
+  done()
+}
