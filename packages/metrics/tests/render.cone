@@ -1,0 +1,67 @@
+// The registry: the exact text for a hand-written set of metrics, label
+// escaping, an empty histogram, duplicate and bad names, the label cap, and a
+// render order that is the same every time.
+
+mod render;
+
+import testing use *;
+import collections use String;
+import metrics use Registry, MetricsErrorKind;
+
+fn main() i32 {
+  let reg = Registry.make();
+  let reqs = reg.registerCounter("requests_total", "Requests served").expect("c");
+  reqs.add(3u64);
+  let inflight = reg.registerGauge("inflight", "In flight").expect("g");
+  inflight.set(5i64);
+  inflight.dec();
+  let bounds = [1.0, 2.0];
+  let lat = reg.registerHistogram("latency_seconds", "Latency", &bounds).expect("h");
+  let text0 = reg.render();
+  let want0 = "# HELP metrics_dropped_total Label sets refused\n# TYPE metrics_dropped_total counter\nmetrics_dropped_total 0\n# HELP requests_total Requests served\n# TYPE requests_total counter\nrequests_total 3\n# HELP inflight In flight\n# TYPE inflight gauge\ninflight 4\n# HELP latency_seconds Latency\n# TYPE latency_seconds histogram\nlatency_seconds_bucket{le=\"1\"} 0\nlatency_seconds_bucket{le=\"2\"} 0\nlatency_seconds_bucket{le=\"+Inf\"} 0\nlatency_seconds_sum 0\nlatency_seconds_count 0\n";
+  expectStr(text0.view(), want0, "empty histogram renders");
+  lat.observe(1.0);
+  lat.observe(3.0);
+  let text1 = reg.render();
+  let want1 = "latency_seconds_bucket{le=\"1\"} 1\nlatency_seconds_bucket{le=\"2\"} 1\nlatency_seconds_bucket{le=\"+Inf\"} 2\nlatency_seconds_sum 4\nlatency_seconds_count 2\n";
+  expect(text1.contains(want1), "buckets are cumulative; sum and count");
+  expectStr(reg.render().view(), text1.view(), "stable");
+
+  // labels, escaped; children in byte order of their values
+  let fam = reg.registerCounterFamily("by_path", "By path", &["path", "code"]).expect("f");
+  fam.with(&["/b", "200"]).inc();
+  fam.with(&["/a\"q\\z\nn", "500"]).add(2u64);
+  fam.with(&["/b", "200"]).inc();
+  expectUInt(u64.from(fam.children()), 2u64, "two children");
+  let text2 = reg.render();
+  let want2 = "by_path{path=\"/a\\\"q\\\\z\\nn\",code=\"500\"} 2\nby_path{path=\"/b\",code=\"200\"} 2\n";
+  expect(text2.contains(want2), "escaped labels in order");
+
+  // refusals
+  match reg.registerCounter("requests_total", "again") {
+    case is Ok { expect(false, "duplicate accepted"); }
+    case let Err(e) { expect(e.kind is Duplicate, "duplicate is an error"); }
+  }
+  expect(reg.registerCounter("9bad", "x") is Err, "leading digit refused");
+  expect(reg.registerCounter("has space", "x") is Err, "space refused");
+  expect(reg.registerCounter("", "x") is Err, "empty name refused");
+  expect(reg.registerCounter("ok:name_1", "x") is Ok, "colon allowed");
+  expect(reg.registerHistogramFamily("h2", "x", &["le"], &bounds) is Err, "le label refused");
+
+  // the cap
+  let small = Registry.makeWithCap(2usize);
+  let f2 = small.registerGaugeFamily("g", "g", &["k"]).expect("f2");
+  f2.with(&["a"]).set(1i64);
+  f2.with(&["b"]).set(2i64);
+  f2.with(&["c"]).set(3i64);
+  f2.with(&["d"]).set(4i64);
+  expectUInt(u64.from(f2.children()), 2u64, "capped at 2");
+  expectUInt(small.dropped(), 2u64, "two refusals counted");
+  expect(small.render().contains("metrics_dropped_total 2\n"), "dropped rendered");
+  f2.with(&["a"]).inc();
+  expectInt(f2.with(&["a"]).value(), 2i64, "existing child still works");
+  // wrong number of values
+  f2.with(&["a", "b"]).set(9i64);
+  expectUInt(small.dropped(), 3u64, "wrong value count counted");
+  done()
+}
