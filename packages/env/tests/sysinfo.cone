@@ -1,0 +1,124 @@
+// env.vars(), homeDir(), tempDir(), hostName() and cpuCount(): the variables
+// listed (one set here present, one unset absent, sorted, empty value kept on
+// POSIX, no entry named by '=' on Windows), the machine's answers sane, and a
+// child started with 'process.run' and an empty environment (clearEnv) asked
+// where home and temp are: it falls back to the system's own answer.
+
+mod sysinfo;
+
+import testing use *;
+import collections use *;
+import env;
+import fs;
+import process;
+import stdio use print;
+
+fn names(v: &List[env.EnvVar]) String {
+  var s = String();
+  var i = 0usize;
+  while i < v.len() {
+    s.append(v[i].name.view());
+    s.append("\n");
+    i = i + 1usize;
+  }
+  s
+}
+
+fn find(v: &List[env.EnvVar], name: &str) i64 {
+  var i = 0usize;
+  while i < v.len() {
+    if v[i].name.view() == name { return i64.from(i); }
+    i = i + 1usize;
+  }
+  -1i64
+}
+
+fn parent() i32 {
+  env.set("CONE_ENV_TEST_VARS_A", "alpha é");
+  env.set("CONE_ENV_TEST_VARS_B", "beta");
+  env.set("CONE_ENV_TEST_VARS_GONE", "x");
+  env.unset("CONE_ENV_TEST_VARS_GONE");
+  let all = env.vars();
+  let a = find(&all, "CONE_ENV_TEST_VARS_A");
+  let b = find(&all, "CONE_ENV_TEST_VARS_B");
+  expect(a >= 0i64, "a variable set here is listed");
+  expect(b > a, "sorted by name: A before B");
+  expect(find(&all, "CONE_ENV_TEST_VARS_GONE") < 0i64, "an unset variable is not listed");
+  if a >= 0i64 { expectStr(all[usize.from(a)].value.view(), "alpha é", "the value, in UTF-8"); }
+  var sorted = true;
+  var starts = false;
+  var i = 0usize;
+  while i < all.len() {
+    if i > 0usize && (all[i - 1usize].name.view() <=> all[i].name.view()) > 0i32 { sorted = false; }
+    if all[i].name.len() == 0usize || all[i].name.view().contains("=") { starts = true; }
+    i = i + 1usize;
+  }
+  expect(sorted, "the whole list is sorted by name");
+  expect(!starts, "no name is empty or holds '=' (Windows' '=C:' entries are skipped)");
+  let d = env.dump();
+  expectUInt(u64.from(d.skipped), 0u64, "nothing in a test's environment is skipped");
+  expectUInt(u64.from(d.vars.len()), u64.from(env.vars().len()), "dump and vars agree");
+
+  // An empty value is a variable on POSIX; on Windows setting it removes it
+  env.set("CONE_ENV_TEST_VARS_EMPTY", "");
+  let again = env.vars();
+  expect((find(&again, "CONE_ENV_TEST_VARS_EMPTY") >= 0i64) == #if #os == .windows {false} #else {true},
+    "an empty value is listed on POSIX only");
+  env.unset("CONE_ENV_TEST_VARS_EMPTY");
+  env.unset("CONE_ENV_TEST_VARS_A");
+  env.unset("CONE_ENV_TEST_VARS_B");
+  expect(find(&env.vars(), "CONE_ENV_TEST_VARS_A") < 0i64, "removed again, not listed");
+
+  expect(env.cpuCount() >= 1usize, "cpuCount is at least 1");
+  match env.hostName() {
+    case let Ok(h) { expect(h.len() > 0usize, "hostName is not empty"); }
+    case is Err { expect(false, "hostName answers"); }
+  }
+  let t = env.tempDir();
+  expect(fs.isDir(&t), "tempDir is a folder that exists");
+  expect(!t.isEmpty(), "tempDir is not empty");
+  match env.homeDir() {
+    case let Some(h) { expect(!h.isEmpty(), "homeDir is not empty"); }
+    case is None { expect(false, "homeDir answers where the environment has a home"); }
+  }
+
+  // A child with an empty environment
+  var args = List[String]();
+  match process.currentExe() {
+    case let Ok(exe) { args.push(String.from(exe.view())); }
+    case is Err { require(false, "own path"); }
+  }
+  args.push(String.from("child"));
+  var opts = process.Options();
+  opts.clearEnv = true;
+  match process.run(args.view(), opts) {
+    case let Ok(out) {
+      expectUInt(u64.from(out.exitCode), 0u64, "the child ran");
+      #if #os == .windows {
+        expect(out.stdout.view().contains("temp:"), "the child names a temp folder");
+      } #else {
+        expect(out.stdout.view().contains("home:/"), "with HOME unset homeDir falls back to the user database");
+        expect(out.stdout.view().contains("temp:/tmp\n"), "with TMPDIR unset tempDir is /tmp");
+      }
+    }
+    case is Err { expect(false, "the child starts"); }
+  }
+  done()
+}
+
+fn child() i32 {
+  match env.homeDir() {
+    case let Some(h) { print <- "home:"; print <- h.view(); print <- "\n"; }
+    case is None { print <- "home:none\n"; }
+  }
+  print <- "temp:";
+  print <- env.tempDir().view();
+  print <- "\n";
+  0i32
+}
+
+fn main() i32 {
+  let a = env.args();
+  if a.len() > 1usize && a[1usize].view() == "child" { return child(); }
+  parent()
+}
