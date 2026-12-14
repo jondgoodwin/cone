@@ -21,6 +21,26 @@
 //   installRotatingFile(path, max, maxBytes, keep)   as installFile, rotating app.log to app.log.1 .. .keep by size
 //   formatLine(e, at, line)  the line layout as a pure function of an event and a time: what 'record' writes
 //
+//   JsonConsoleSink, JsonFileSink    the same two sinks writing one JSON object a line (below, THE JSON LINE)
+//   installJson(max), installJsonWith(max, statics)
+//   installJsonFile(path, max), installRotatingJsonFile(path, max, maxBytes, keep), installRotatingJsonFileWith(.., statics)
+//   StaticFields               'service', 'version', 'host' ...: members written first on every JSON line
+//   formatJson(e, at, line), formatJsonWith(e, at, statics, line)   the JSON layout as a pure function
+//
+// THE JSON LINE. One object and a newline, for a collector (Loki, Elastic, Datadog) that wants fields, not text:
+//
+//   {"service":"api","time":"2026-11-11T09:30:15.250Z","level":"INFO","target":"fetcher","message":"fetched","bytes":5120,"took":830000}
+//
+// The static fields, then time (as in the text line), level (upper case), target, message (the text, or the kind's
+// name), for an interval "phase" ("begin"/"end") and "span", then each field under its declared name: i64 and
+// u64 as numbers, f64 as a number or null (NaN, infinity), bool, text as a string, a duration as nanoseconds,
+// a time as the facade's tick count (a number: ticks are no date). Text is escaped by a small escaper of this
+// package (the json package's writer owns its output string and refuses invalid UTF-8): control bytes as
+// \u00XX or \n \r \t, each ill-formed UTF-8 run as U+FFFD, U+2028 and U+2029 as escapes. The JSON sinks share
+// the text sinks' file, lock and rotation code (installRotatingJsonFile is installRotatingFile with another
+// formatter), so every guarantee below holds for them too. Private values (trace's 'private(&x)') are handled
+// as by the text sinks: no JSON sink allows them, so the facade hands the sink "<private>" in their place.
+//
 // THE LINE. Time, level, target, text, then each field as name=value, separated by single spaces; one event is
 // one line, ended by a newline.
 //
@@ -181,6 +201,15 @@ struct FileState {
     self.reopen();
   }
 
+  // fsync, counting a failure; nothing when the file is closed
+  fn sync(self: &uni) {
+    if !isOpen { return; }
+    match self.file.flush() {
+      case is Ok {}
+      case is Err { failed = failed + 1u64; }
+    }
+  }
+
   fn put(self: &uni, line: &Array[u8]) {
     let n = u64.from(line.len);
     if !isOpen && !self.reopen() {
@@ -220,12 +249,68 @@ pub struct FileSink is trace.Sink {
 
   pub fn flush(self: &) {
     let st = &uni *state;
-    if !st.isOpen { return; }
-    match st.file.flush() {
-      case is Ok {}
-      case is Err {st.failed = st.failed + 1u64;}
-    }
+    st.sync();
   }
+}
+
+// The file sink's JSON form: the lines of 'formatJsonWith' written to the same kind of file under the same lock
+pub struct JsonFileSink is trace.Sink {
+  max: Level;
+  state: SharedFile;
+  statics: StaticFields;
+
+  pub fn enabled(self: &, k: &trace.Info) bool {
+    k.level != Level.Off && k.level.rank() <= self.max.rank()
+  }
+
+  pub fn record(self: &, e: &trace.Event) {
+    var line = String.withCapacity(256usize);
+    formatJsonWith(e, Timestamp.now(), &statics, &uni line);
+    let st = &uni *state;
+    st.put(line.view());
+  }
+
+  pub fn flush(self: &) {
+    let st = &uni *state;
+    st.sync();
+  }
+}
+
+// The console sink's JSON form: one JSON object a line on standard output, whole under many threads as
+// 'ConsoleSink''s lines are
+pub struct JsonConsoleSink is trace.Sink {
+  max: Level;
+  statics: StaticFields;
+
+  pub fn enabled(self: &, k: &trace.Info) bool {
+    k.level != Level.Off && k.level.rank() <= self.max.rank()
+  }
+
+  pub fn record(self: &, e: &trace.Event) {
+    var line = String.withCapacity(256usize);
+    formatJsonWith(e, Timestamp.now(), &statics, &uni line);
+    print <- line.view();
+  }
+}
+
+// Fields written on every JSON line, before the event's own: a service name, a version, a host. Each is a name
+// and a text value; names and values are escaped as the event's text is. Build one, 'add' to it, and give it to
+// 'installJsonWith', 'installRotatingJsonFileWith' or 'formatJsonWith'. A name that an event's own field or a
+// key of the line ('time', 'level', 'target', 'message', 'phase', 'span') also uses appears twice: none is
+// dropped or renamed here.
+pub struct StaticFields {
+  rendered: String;       // '"service":"api","version":"1",': each member with its comma after it
+
+  pub fn make() StaticFields { StaticFields(String()) }
+
+  pub fn add(self: &uni, name: &str, value: &str) {
+    appendJsonText(&uni rendered, name);
+    rendered.append(":");
+    appendJsonText(&uni rendered, value);
+    rendered.append(",");
+  }
+
+  pub fn clone(self: &) StaticFields { StaticFields(String.from(rendered.view())) }
 }
 
 // The program's handle on the file sink it installed: how many writes have failed, and which file
@@ -266,6 +351,20 @@ pub fn installFile(path: &Path, max: Level) Result[FileLog, fs.FsError] {
 // process holds the file open without share-delete; any OS: permissions) leaves the old file in place and
 // writing to it, and is tried again at the next line ('FileLog.rotationFailures()' counts them).
 pub fn installRotatingFile(path: &Path, max: Level, maxBytes: u64, keep: u64) Result[FileLog, fs.FsError] {
+  match openState(path, maxBytes, keep) {
+    case let Ok(shared) {
+      if !trace.install(Uni[FileSink](max, shared)) {
+        return Err[FileLog, fs.FsError](busy(path));
+      }
+      trace.setDefaultLevel(max);
+      Ok[FileLog, fs.FsError](FileLog(shared, path.clone()))
+    }
+    case let Err(e) { Err[FileLog, fs.FsError](e) }
+  }
+}
+
+// Opens the log for appending and makes the state the file sinks share: the file, its size and the rotation's books
+fn openState(path: &Path, maxBytes: u64, keep: u64) Result[SharedFile, fs.FsError] {
   match fs.append(path) {
     case var Ok(f) {
       var first = 0u64;
@@ -273,15 +372,178 @@ pub fn installRotatingFile(path: &Path, max: Level, maxBytes: u64, keep: u64) Re
         case let Ok(info) { first = u64.from(info.size); }
         case is Err {}
       }
-      let shared = SharedFile(FileState(f, 0u64, path.clone(), maxBytes, keep, first, true, 0u64, 0u64));
-      if !trace.install(Uni[FileSink](max, shared)) {
-        return Err[FileLog, fs.FsError](fs.FsError(String.from("installFile"), path.clone(), Path.from(""), posix.EBUSY));
+      Ok[SharedFile, fs.FsError](SharedFile(FileState(f, 0u64, path.clone(), maxBytes, keep, first, true, 0u64, 0u64)))
+    }
+    case let Err(e) { Err[SharedFile, fs.FsError](e) }
+  }
+}
+
+// The Err of an install that found a sink already installed
+fn busy(path: &Path) fs.FsError {
+  fs.FsError(String.from("installFile"), path.clone(), Path.from(""), posix.EBUSY)
+}
+
+// As 'installFile', but each line is a JSON object ('formatJson'). Same file, same lock, same Err.
+pub fn installJsonFile(path: &Path, max: Level) Result[FileLog, fs.FsError] {
+  installRotatingJsonFileWith(path, max, 0u64, 0u64, &StaticFields.make())
+}
+
+// As 'installRotatingFile', each line a JSON object ('formatJson'): the same rotation, by size, in whole lines
+pub fn installRotatingJsonFile(path: &Path, max: Level, maxBytes: u64, keep: u64) Result[FileLog, fs.FsError] {
+  installRotatingJsonFileWith(path, max, maxBytes, keep, &StaticFields.make())
+}
+
+// As 'installRotatingJsonFile', with 'statics' written first on every line
+pub fn installRotatingJsonFileWith(path: &Path, max: Level, maxBytes: u64, keep: u64, statics: &StaticFields) Result[FileLog, fs.FsError] {
+  match openState(path, maxBytes, keep) {
+    case let Ok(shared) {
+      if !trace.install(Uni[JsonFileSink](max, shared, statics.clone())) {
+        return Err[FileLog, fs.FsError](busy(path));
       }
       trace.setDefaultLevel(max);
       Ok[FileLog, fs.FsError](FileLog(shared, path.clone()))
     }
     case let Err(e) { Err[FileLog, fs.FsError](e) }
   }
+}
+
+// Installs a JsonConsoleSink wanting kinds up to 'max', as 'install' does the text one: trace's default level is set
+// to 'max' too; false, and the level left alone, when a sink was already installed
+pub fn installJson(max: Level) bool {
+  installJsonWith(max, &StaticFields.make())
+}
+
+// As 'installJson', with 'statics' written first on every line
+pub fn installJsonWith(max: Level, statics: &StaticFields) bool {
+  if !trace.install(Uni[JsonConsoleSink](max, statics.clone())) {
+    return false;
+  }
+  trace.setDefaultLevel(max);
+  true
+}
+
+// The JSON line for event 'e' as of time 'at', ended by a newline: formatJsonWith with no static fields
+pub fn formatJson(e: &trace.Event, at: Timestamp, line: &uni String) {
+  formatJsonWith(e, at, &StaticFields.make(), line);
+}
+
+// One JSON object and a newline: 'statics' first, then "time" (RFC 3339 UTC with milliseconds, as 'formatLine'
+// writes it), "level" (ERROR WARN INFO DEBUG TRACE), "target", "message" (the event's text, or the kind's name
+// when it has none), for an interval "phase" ("begin" or "end") and "span", then each field of the kind under
+// its name: i64 and u64 as numbers, f64 as a number or null when NaN or infinite, bool, text as a string, a
+// duration as a number of nanoseconds, a time (the facade's ticks, which are no date) as a number. Text is
+// valid UTF-8 in the output: each ill-formed byte run in a message or text value becomes U+FFFD, and U+2028 and
+// U+2029 are written as escapes. Pure, as 'formatLine' is.
+pub fn formatJsonWith(e: &trace.Event, at: Timestamp, statics: &StaticFields, line: &uni String) {
+  let k = e.kind;
+  line.append("{");
+  line.append(statics.rendered.view());
+  line.append("\"time\":\"");
+  appendTime(line, at);
+  line.append("\",\"level\":\"");
+  line.append(levelText(k.level));
+  line.append("\",\"target\":");
+  appendJsonText(line, k.target);
+  line.append(",\"message\":");
+  appendJsonText(line, if e.message.len > 0usize {e.message} else {k.name});
+  if e.phase != trace.Phase.Event {
+    line.append(if e.phase == trace.Phase.Begin {",\"phase\":\"begin\""} else {",\"phase\":\"end\""});
+    line.append(",\"span\":");
+    line.appendUInt(e.span);
+  }
+  var i = 0usize;
+  while i < e.values.len {
+    line.append(",");
+    appendJsonText(line, k.names[i]);
+    line.append(":");
+    match e.values[i] {
+      case let I64(v) {line.appendInt(v);}
+      case let U64(v) {line.appendUInt(v);}
+      case let F64(v) {
+        if v == v && v - v == 0.0 {line.appendF64(v);} else {line.append("null");}
+      }
+      case let Bool(v) {line.append(if v {"true"} else {"false"});}
+      case let Text(v) {appendJsonText(line, v);}
+      case let Duration(v) {line.appendInt(v);}
+      case let Time(v) {line.appendUInt(v);}
+    }
+    i = i + 1usize;
+  }
+  line.append("}\n");
+}
+
+// How many bytes of well-formed UTF-8 start at b[i] (a byte of 0x80 or more): 0 when none, and then 'bad' is how
+// many bytes make the ill-formed run (the lead and the continuations that were right), written as one U+FFFD
+fn utf8Run(b: &Array[u8], i: usize, bad: &uni usize) usize {
+  let c = b[i];
+  var n = 0usize;
+  var lo = 0x80u8;
+  var hi = 0xBFu8;
+  if c >= 0xC2u8 && c <= 0xDFu8 { n = 2usize; }
+  else if c >= 0xE0u8 && c <= 0xEFu8 {
+    n = 3usize;
+    if c == 0xE0u8 { lo = 0xA0u8; }
+    if c == 0xEDu8 { hi = 0x9Fu8; }
+  }
+  else if c >= 0xF0u8 && c <= 0xF4u8 {
+    n = 4usize;
+    if c == 0xF0u8 { lo = 0x90u8; }
+    if c == 0xF4u8 { hi = 0x8Fu8; }
+  }
+  else {
+    *bad = 1usize;
+    return 0usize;
+  }
+  var j = 1usize;
+  while j < n {
+    let ok = i + j < b.len && b[i + j] >= (if j == 1usize {lo} else {0x80u8}) && b[i + j] <= (if j == 1usize {hi} else {0xBFu8});
+    if !ok {
+      *bad = j;
+      return 0usize;
+    }
+    j = j + 1usize;
+  }
+  n
+}
+
+// 's' as a JSON string in quotes
+fn appendJsonText(line: &uni String, s: &str) {
+  let b: &Array[u8] = s;
+  line.append("\"");
+  var i = 0usize;
+  while i < b.len {
+    let c = b[i];
+    if c == '"' {line.append("\\\""); i = i + 1usize;}
+    else if c == '\\' {line.append("\\\\"); i = i + 1usize;}
+    else if c == '\n' {line.append("\\n"); i = i + 1usize;}
+    else if c == '\r' {line.append("\\r"); i = i + 1usize;}
+    else if c == '\t' {line.append("\\t"); i = i + 1usize;}
+    else if c < 32u8 {
+      line.append("\\u00");
+      line.appendByte(hexDigit(c / 16u8));
+      line.appendByte(hexDigit(c % 16u8));
+      i = i + 1usize;
+    }
+    else if c < 128u8 {line.appendByte(c); i = i + 1usize;}
+    else {
+      var bad = 0usize;
+      let n = utf8Run(b, i, &uni bad);
+      if n == 0usize {
+        // U+FFFD for the ill-formed run
+        line.appendByte(0xEFu8);
+        line.appendByte(0xBFu8);
+        line.appendByte(0xBDu8);
+        i = i + bad;
+      } else if n == 3usize && c == 0xE2u8 && b[i + 1usize] == 0x80u8 && (b[i + 2usize] == 0xA8u8 || b[i + 2usize] == 0xA9u8) {
+        line.append(if b[i + 2usize] == 0xA8u8 {"\\u2028"} else {"\\u2029"});
+        i = i + 3usize;
+      } else {
+        line.appendBytes(&b[i..<i + n]);
+        i = i + n;
+      }
+    }
+  }
+  line.append("\"");
 }
 
 // Appends the line for event 'e' as of time 'at' (a wall-clock time, not the event's own ticks), ended by a
