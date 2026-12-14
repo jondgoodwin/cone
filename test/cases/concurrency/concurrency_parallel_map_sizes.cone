@@ -1,0 +1,51 @@
+// A 'parallel each' map over 0, 1, 127, 128, 129 and 1,000,003 items gives the same list as a
+// serial loop (row 1501: the piece loop's loads are read once and its range checked once, so
+// the pieces must still cover every item exactly once, whatever the split). Item i is mapped
+// to 3i + 1, so a list of n items sums to 3 * n(n-1)/2 + n, worked out by hand:
+//   n = 0: 0;  1: 1;  127: 24130;  128: 24512;  129: 24897;  1,000,003: 1,500,008,500,012
+
+mod concurrency_parallel_map_sizes;
+
+import stdio use *;
+import collections use *;
+import actors;
+
+fn mapPar(src: &List[u64], out: &uni List[u64]) {
+  parallel each v, p in src.iter().zip(out.mutItems()) { *p = *v * 3u64 + 1u64; }
+}
+
+fn mapSerial(src: &List[u64], out: &uni List[u64]) {
+  each v, p in src.iter().zip(out.mutItems()) { *p = *v * 3u64 + 1u64; }
+}
+
+fn check(n: usize) {
+  var src = List[u64]();
+  var i = 0usize;
+  while i < n { src.push(u64.from(i)); i = i + 1usize; }
+  var a = List[u64]();
+  a.resize(n, 0u64);
+  var b = List[u64]();
+  b.resize(n, 0u64);
+  mapPar(&src, &uni a);
+  mapSerial(&src, &uni b);
+  var sum = 0u64;
+  var same = 1u64;
+  i = 0usize;
+  while i < n {
+    sum = sum + a[i];
+    if a[i] != b[i] { same = 0u64; }
+    i = i + 1usize;
+  }
+  printUInt(sum);
+  if same == 1u64 { printStr(" same\n"); } else { printStr(" DIFFERENT\n"); }
+}
+
+fn main() {
+  actors.configure(actors.Options(workers: 4u32));
+  check(0usize);
+  check(1usize);
+  check(127usize);
+  check(128usize);
+  check(129usize);
+  check(1000003usize);
+}
