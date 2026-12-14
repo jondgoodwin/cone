@@ -57,12 +57,55 @@ def check_all(conec: Path, only: list[str]) -> int:
     return 1 if failures else 0
 
 
+HINT = "(conec --explain "
+
+
+def check_driver(conec: Path) -> int:
+    """What conec prints for --explain, and the once-per-code hint line after an error."""
+    failures = 0
+    out = REPO / "build" / "explain-out"
+    out.mkdir(parents=True, exist_ok=True)
+
+    def run(args, source=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            if source is not None:
+                (Path(tmp) / "example.cone").write_text(source, encoding="utf8")
+                args = args + [str(Path(tmp) / "example.cone")]
+            return subprocess.run([str(conec)] + args, cwd=REPO, capture_output=True, text=True, timeout=300)
+
+    def expect(ok, what, got):
+        nonlocal failures
+        if not ok:
+            print(f"explain driver: {what}\n{got}")
+            failures += 1
+
+    for code in ("1013", "1048"):
+        done = run(["--explain", code])
+        expect(done.returncode == 0 and done.stdout.startswith(f"# Error {code}"),
+               f"--explain {code} should print a text starting '# Error {code}', exit 0", done.stdout[:200] + done.stderr)
+    done = run(["--explain", "1252"])
+    expect(done.returncode == 0 and "1252" in done.stdout and not done.stdout.startswith("# Error"),
+           "--explain 1252 (no text written) should print its one-line message", done.stdout + done.stderr)
+    # two errors of one explained code (1013): the hint line comes once
+    two = "mod x;\n\nfn a() i32 {\n  3u8\n}\n\nfn b() i32 {\n  4u8\n}\n\nfn main() i32 {\n  3\n}\n"
+    done = run(["--check", "-o", str(out)], two)
+    n, hints = len(re.findall(r"^Error 1013:", done.stderr, re.M)), done.stderr.count(HINT)
+    expect(n >= 2 and hints == 1 and "(conec --explain 1013 for more)" in done.stderr,
+           f"two Error 1013 should give the hint exactly once (errors {n}, hints {hints})", done.stderr)
+    # a code with no text written: no hint
+    done = run(["--check", "-o", str(out)], "mod x;\n\nfn main() i32 {\n  3;\n")
+    expect(re.search(r"^Error 1005:", done.stderr, re.M) and "(conec --explain 1005 " not in done.stderr and "(conec --explain 1510 for more)" in done.stderr,
+           "Error 1005 (no text written) should print no hint line, its explained neighbour 1510 should", done.stderr)
+    print(f"explain driver: {failures} failures")
+    return 1 if failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--conec", type=Path, default=REPO / "build" / "x64-release" / ("conec.exe" if sys.platform == "win32" else "conec"))
     p.add_argument("codes", nargs="*")
     a = p.parse_args(argv)
-    return check_all(a.conec, a.codes)
+    return check_all(a.conec, a.codes) | (0 if a.codes else check_driver(a.conec))
 
 
 if __name__ == "__main__":

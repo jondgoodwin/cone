@@ -18,7 +18,7 @@ string(REPLACE "\n" ";" hdr "${hdr}")
 function(cstr var text)
     string(REPLACE "\\" "\\\\" text "${text}")
     string(REPLACE "\"" "\\\"" text "${text}")
-    string(REPLACE "?" "\?" text "${text}")
+    string(REPLACE "?" "\\?" text "${text}")
     set(${var} "${text}" PARENT_SCOPE)
 endfunction()
 
