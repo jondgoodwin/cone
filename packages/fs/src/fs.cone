@@ -40,6 +40,10 @@
 //! - Make, list, copy, remove a folder: [`makeDir`], [`makeDirAll`], [`readDir`], [`walk`], [`copyDir`], [`removeDir`], [`removeAll`]
 //! - Find files by pattern: [`glob`]
 //! - Temporary files and folders: [`tempDir`], [`tempFile`]
+//! - Durable and safe writes: [`writeAtomic`], [`File.syncAll`], [`File.syncData`]
+//! - Links: [`symlink`], [`readLink`]
+//! - One program at a time: [`LockFile`]
+//! - Room left on a disk: [`freeSpace`]
 //! - Permissions and times: [`chmod`], [`utime`]
 //! - The current folder: [`currentDir`], [`setCurrentDir`], [`absolute`]
 //!
@@ -329,6 +333,7 @@ import posix;
 import collections use String, List;
 import iobuf use IoBuf, Chain, largestClass;
 import path use Path;
+import env;
 import sync;
 import time;
 import ioerror use IoErrorKind, errnoKind;
@@ -1629,14 +1634,7 @@ pub struct TempDir is Move {
 }
 
 fn tempBase() Path {
-  var variable: cstr = "TMPDIR";
-  #if #os == .windows { variable = "TEMP"; }
-  let t = libc.getenv(variable);
-  if t != null {
-    let p = Path.from(cstr.fromPtr(t).view());
-    if !p.isEmpty() { return p; }
-  }
-  #if #os == .windows { Path.from(".") } #else { Path.from("/tmp") }
+  env.tempDir()
 }
 
 // n in lower-case hex
@@ -1837,6 +1835,10 @@ fn rawSync(fd: i32) i32 {
   #if #os == .windows { _commit(fd) } #else { posixFsync(fd) }
 }
 
+fn rawSyncData(fd: i32) i32 {
+  #if #os == .windows { _commit(fd) } #else { fdatasync(fd) }
+}
+
 /// A file held open, for reading, writing or both, with a position that every read and write moves.
 ///
 /// Nothing
@@ -1911,6 +1913,26 @@ pub struct File is Move {
   pub fn flush(self: &uni) Result[void, FsError] {
     if fd < 0i32 { return Err[void, FsError](self.failed("flush", posix.EBADF)); }
     if rawSync(fd) != 0i32 { return Err[void, FsError](self.failed("flush", lastErrno())); }
+    succeeded()
+  }
+
+  /// Put everything written to this file on the disk, data and the file's own details (its size, its
+  /// times), before answering: `fsync`, and `_commit` (FlushFileBuffers) on Windows. After an Ok, a
+  /// power loss cannot take back what was written so far. Without it, a write is only in the system's
+  /// cache, and a power loss may keep none, some, or an odd part of it. A new file's name in its folder
+  /// is not made durable by this; `writeAtomic` does that as well. Closed: EBADF.
+  pub fn syncAll(self: &uni) Result[void, FsError] {
+    if fd < 0i32 { return Err[void, FsError](self.failed("syncAll", posix.EBADF)); }
+    if rawSync(fd) != 0i32 { return Err[void, FsError](self.failed("syncAll", lastErrno())); }
+    succeeded()
+  }
+
+  /// Like `syncAll`, but a file's details that no later read needs (its times) may be left behind:
+  /// `fdatasync` on Linux, which can be faster. Where the system has no such call (Windows) it does
+  /// what `syncAll` does. Closed: EBADF.
+  pub fn syncData(self: &uni) Result[void, FsError] {
+    if fd < 0i32 { return Err[void, FsError](self.failed("syncData", posix.EBADF)); }
+    if rawSyncData(fd) != 0i32 { return Err[void, FsError](self.failed("syncData", lastErrno())); }
     succeeded()
   }
 
@@ -2012,6 +2034,378 @@ pub fn tempFile() Result[TempFile, FsError] {
     if code != posix.EEXIST || tries >= 100i32 { return fail[TempFile]("tempFile", &candidate, code); }
   }
   fail[TempFile]("tempFile", &base, posix.EINVAL)
+}
+
+// -------- durable and safe operations --------
+
+extern {
+  // Windows: kernel32's
+  fn @c(system) CreateSymbolicLinkW(link: *u16, target: *u16, flags: u32) u8;
+  fn @c(system) DeviceIoControl(h: usize, code: u32, inBuf: *u8, inLen: u32, outBuf: *u8, outLen: u32,
+    returned: &uni u32, overlapped: *u8) i32;
+  fn @c(system) WideCharToMultiByte(page: u32, flags: u32, from: *u16, fromLen: i32, to: *u8, toLen: i32,
+    defaultChar: *u8, usedDefault: *u8) i32;
+  fn @c(system) LockFileEx(h: usize, flags: u32, reserved: u32, lenLow: u32, lenHigh: u32, overlapped: *u8) i32;
+  fn @c(system) GetDiskFreeSpaceExW(dir: *u16, avail: &uni u64, total: &uni u64, free: &uni u64) i32;
+  // Linux: the C library's
+  fn @c flock(fd: i32, op: i32) i32;
+  fn @c fdatasync(fd: i32) i32;
+  fn @c statvfs(path: cstr, buf: *u8) i32;
+}
+
+const eagain = 11i32;                      // EAGAIN (EWOULDBLOCK) on Linux, where flock answers it
+const lockExclusive = 2i32;                // LOCK_EX
+const lockNoWait = 4i32;                   // LOCK_NB
+const winLockExclusive = 2u32;             // LOCKFILE_EXCLUSIVE_LOCK
+const winLockNoWait = 1u32;                // LOCKFILE_FAIL_IMMEDIATELY
+const symlinkDirFlag = 1u32;               // SYMBOLIC_LINK_FLAG_DIRECTORY
+const symlinkUnprivileged = 2u32;          // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE (developer mode)
+const openReparsePoint = 0x00200000u32;    // FILE_FLAG_OPEN_REPARSE_POINT
+const fsctlGetReparsePoint = 0x900A8u32;   // FSCTL_GET_REPARSE_POINT
+const reparseBufferSize = 16384usize;
+
+// A path in UTF-16 for a Windows call, made with malloc (the caller frees it), or null where it is not UTF-8
+fn wideOf(path: &Path) *u16 {
+  var c = cText(path);
+  let n = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
+  if n <= 0i32 { return null; }
+  let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
+  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
+  wide
+}
+
+// The POSIX error number for a Windows error number from the link and lock calls above
+fn linkErrno(code: u32) i32 {
+  if code == 1314u32 { posix.EPERM }                       // ERROR_PRIVILEGE_NOT_HELD
+  else if code == 80u32 || code == 183u32 { posix.EEXIST } // FILE_EXISTS, ALREADY_EXISTS
+  else if code == 267u32 { posix.ENOTDIR }                 // DIRECTORY
+  else { errnoOfWindows(code) }
+}
+
+// Make the folder's entries durable, where the system allows it (POSIX): open the folder and fsync it.
+// A failure is ignored, as some file systems refuse to sync a folder.
+fn syncFolder(dir: &Path) {
+  #if #os == .windows {
+  } #else {
+    let at = if dir.isEmpty() { Path.from(".") } else { dir.clone() };
+    let fd = openFd(&at, openRead);
+    if fd >= 0i32 {
+      rawSync(fd);
+      rawClose(fd);
+    }
+  }
+}
+
+// The name of a temporary file beside 'path': '.name.tmp-' and the process and the time in hex
+fn atomicName(path: &Path, tries: i32) Path {
+  let pid = #if #os == .windows {_getpid()} #else {getpid()};
+  var name = String.from(".");
+  name.append(path.name());
+  name.append(".tmp-");
+  name.append(hexText(u64.from(pid)).view());
+  name.append("-");
+  name.append(hexText(u64.from(time.Instant.now().nanos()) + u64.from(tries)).view());
+  path.parent().join(name.view())
+}
+
+// The permission bits of a file that is there, or 0xFFFFFFFF
+fn modeOf(path: &Path) u32 {
+  var c = cText(path);
+  var st = emptyStat();
+  if posix.stat(c.cstr(), &uni st) != 0i32 { return 0xFFFFFFFFu32; }
+  u32.from(st.st_mode) & modeBits
+}
+
+/// Replace a file's whole contents with `data` so that a crash or power loss leaves either the
+/// complete old file or the complete new one, never a mix or a short file.
+///
+/// It writes a new file beside `path` (named `.name.tmp-...` in the same folder, so the rename stays
+/// on one volume), `syncAll`s it, renames it over `path` (`rename`'s replace-existing rule, on both
+/// systems), and on POSIX syncs the folder so the new name is on the disk too. A failure removes the
+/// temporary file and leaves `path` as it was; a folder that is missing is NotFound and nothing is
+/// made. A process killed mid-call can leave its temporary file behind (never `path` half-written).
+///
+/// What it guarantees on power loss: after an Ok, the new bytes are on the disk (as far as the disk
+/// and its driver honour a flush; a disk that lies about flushing cannot be helped). Before the Ok,
+/// `path` holds the old file or the new. On a system that cannot sync a folder (Windows), the rename
+/// itself may be lost after power loss, leaving the complete old file.
+///
+/// An existing file's permission bits are kept on POSIX (a new file gets `writeFile`'s). Its other
+/// links, owner and extended attributes are not: it is a new file under the old name. A link at `path`
+/// is replaced by the file, not followed. On Windows it fails (EACCES) where another program holds
+/// `path` open without sharing, or `path` is read-only, as `rename` does.
+pub fn writeAtomic(path: &Path, data: &Array[u8]) Result[void, FsError] {
+  if hasNul(path) { return fail[void]("writeAtomic", path, posix.EINVAL); }
+  if path.name().len == 0usize { return fail[void]("writeAtomic", path, posix.ENOENT); }
+  useUtf8();
+  if isDir(path) { return fail[void]("writeAtomic", path, posix.EISDIR); }
+  let dir = path.parent();
+  var tries = 0i32;
+  var tmp = Path.from("");
+  var fd = -1i32;
+  while fd < 0i32 {
+    tmp = atomicName(path, tries);
+    fd = openFdMode(&tmp, openReadWrite | createFlag() | exclusiveFlag(), 0x1B6u32);
+    if fd < 0i32 {
+      let code = openErrno(&tmp);
+      tries = tries + 1i32;
+      if code != posix.EEXIST || tries >= 100i32 { return fail[void]("writeAtomic", path, code); }
+    }
+  }
+  var file = File(fd, tmp.clone());
+  var failed = 0i32;
+  #if #os == .windows { } #else {
+    let mode = modeOf(path);
+    if mode != 0xFFFFFFFFu32 {
+      var c = cText(&tmp);
+      posixChmod(c.cstr(), mode);
+    }
+  }
+  match file.write(data) {
+    case let Err(e) { failed = e.code; }
+    case is Ok { }
+  }
+  if failed == 0i32 {
+    match file.syncAll() {
+      case let Err(e) { failed = e.code; }
+      case is Ok { }
+    }
+  }
+  match file.close() {
+    case let Err(e) { if failed == 0i32 { failed = e.code; } }
+    case is Ok { }
+  }
+  if failed == 0i32 {
+    match rename(&tmp, path) {
+      case let Err(e) { failed = e.code; }
+      case is Ok { }
+    }
+  }
+  if failed != 0i32 {
+    _ = removeFile(&tmp);
+    return fail[void]("writeAtomic", path, failed);
+  }
+  syncFolder(&dir);
+  succeeded()
+}
+
+/// Make `link` a symbolic link whose text is `target`, which need not exist (a relative `target` is
+/// read from the folder holding `link`, not the current folder). A name that is taken is
+/// AlreadyExists.
+///
+/// On Windows, making a link needs the privilege or Developer Mode, and without it the answer is
+/// PermissionDenied (a program that cannot rely on links falls back to copying). `target` is made a
+/// folder link where it names a folder that is there, a file link otherwise, and `/` in it becomes `\`.
+pub fn symlink(target: &Path, link: &Path) Result[void, FsError] {
+  if hasNul(target) || hasNul(link) {
+    return Err[void, FsError](FsError(String.from("symlink"), link.clone(), target.clone(), posix.EINVAL));
+  }
+  useUtf8();
+  var code = 0i32;
+  #if #os == .windows {
+    let resolved = if target.isAbsolute() { target.clone() } else { link.parent().join(target) };
+    var flags = symlinkUnprivileged;
+    if isDir(&resolved) { flags = flags | symlinkDirFlag; }
+    var text = String();
+    var i = 0usize;
+    let tv: &Array[u8] = target.view();
+    while i < tv.len {
+      let b = if tv[i] == '/' { 92u8 } else { tv[i] };
+      text.appendBytes(mem.sliceFromParts(&b as *u8, 1usize));
+      i = i + 1usize;
+    }
+    let wl = wideOf(link);
+    let wt = wideOf(&Path.fromString(text));
+    if wl == null || wt == null { code = posix.EINVAL; }
+    else {
+      var made = CreateSymbolicLinkW(wl, wt, flags);
+      var err = GetLastError();
+      if made == 0u8 && err == 87u32 {
+        // an older Windows does not know the unprivileged flag
+        made = CreateSymbolicLinkW(wl, wt, flags & symlinkDirFlag);
+        err = GetLastError();
+      }
+      if made == 0u8 { code = linkErrno(err); }
+    }
+    if wl != null { libc.free(wl as *u8); }
+    if wt != null { libc.free(wt as *u8); }
+  } #else {
+    var a = cText(target);
+    var b = cText(link);
+    if posixSymlink(a.cstr(), b.cstr()) != 0i32 { code = lastErrno(); }
+  }
+  if code != 0i32 {
+    return Err[void, FsError](FsError(String.from("symlink"), link.clone(), target.clone(), code));
+  }
+  succeeded()
+}
+
+/// The text a symbolic link holds: where it points, as it was made (relative stays relative), whether
+/// or not that exists. A path that is not a link is refused (EINVAL), a missing one is NotFound.
+/// A link longer than 4095 bytes is refused (ENAMETOOLONG) on POSIX. On Windows only symbolic links
+/// are read (not junctions), and the text is given with `/` separators.
+pub fn readLink(path: &Path) Result[Path, FsError] {
+  if hasNul(path) { return fail[Path]("readLink", path, posix.EINVAL); }
+  useUtf8();
+  #if #os == .windows {
+    let wide = wideOf(path);
+    if wide == null { return fail[Path]("readLink", path, posix.EINVAL); }
+    let h = CreateFileW(wide, 0u32, shareAll, null, openExisting, backupSemantics | openReparsePoint, 0usize);
+    let err = GetLastError();
+    libc.free(wide as *u8);
+    if h == invalidHandle { return fail[Path]("readLink", path, errnoOfWindows(err)); }
+    let buf = libc.malloc(reparseBufferSize);
+    var got = 0u32;
+    let ok = DeviceIoControl(h, fsctlGetReparsePoint, null, 0u32, buf, u32.from(reparseBufferSize), &uni got, null);
+    let ioErr = GetLastError();
+    CloseHandle(h);
+    if ok == 0i32 {
+      libc.free(buf);
+      // a file that is not a reparse point at all: ERROR_NOT_A_REPARSE_POINT (4390)
+      return fail[Path]("readLink", path, if ioErr == 4390u32 { posix.EINVAL } else { errnoOfWindows(ioErr) });
+    }
+    let tag = *(buf as *u32);
+    if tag != tagSymlink { libc.free(buf); return fail[Path]("readLink", path, posix.EINVAL); }
+    // SYMLINK_REPARSE_BUFFER: tag, data length, reserved (8 bytes), then the substitute name's offset and length, the
+    // print name's offset and length (2 bytes each), flags (4), and the names from byte 20
+    let subOff = usize.from(*((buf as usize + 8usize) as *u16));
+    let subLen = usize.from(*((buf as usize + 10usize) as *u16));
+    let prtOff = usize.from(*((buf as usize + 12usize) as *u16));
+    let prtLen = usize.from(*((buf as usize + 14usize) as *u16));
+    var from = buf as usize + 20usize + prtOff;
+    var chars = prtLen / 2usize;
+    if prtLen == 0usize {
+      from = buf as usize + 20usize + subOff;
+      chars = subLen / 2usize;
+      // '\??\' leads an absolute substitute name
+      if chars >= 4usize && *(from as *u16) == 92u16 && *((from + 2usize) as *u16) == 63u16 {
+        from = from + 8usize;
+        chars = chars - 4usize;
+      }
+    }
+    var text = String();
+    if chars > 0usize {
+      let n = WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), null, 0i32, null, null);
+      if n > 0i32 {
+        let out = libc.malloc(usize.from(n)) as *u8;
+        WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), out, n, null, null);
+        text = String.fromBytes(mem.sliceFromParts(out, usize.from(n)));
+        libc.free(out);
+      }
+    }
+    libc.free(buf);
+    Ok[Path, FsError](Path.fromString(text).normalize())
+  } #else {
+    var a = cText(path);
+    var buf = Array[u8, 4097]() <- fill 0u8;
+    let bp: *u8 = &[]buf as *u8;
+    let n = posixReadlink(a.cstr(), bp, linkTextMax);
+    if n < 0i64 { return fail[Path]("readLink", path, lastErrno()); }
+    if usize.from(n) >= linkTextMax { return fail[Path]("readLink", path, eNameTooLong); }
+    buf[usize.from(n)] = 0u8;
+    Ok[Path, FsError](Path.from(cstr.fromPtr(bp).view()))
+  }
+}
+
+/// An exclusive advisory lock on a file, held until it is dropped (or `release`d), and let go by the
+/// system when the process dies, however it dies. It is how a server keeps to one running copy, or two
+/// programs keep from working on a folder together.
+///
+/// The lock is on the open file, so a second try by the same process, through another `LockFile`, is
+/// refused just as another process's is. "Advisory": it keeps out only a program that asks for the same
+/// lock; it does not stop anything from reading or writing the file (on Windows the lock covers the
+/// file's first byte, which no program should read). The lock file is made if missing and stays after;
+/// its contents are not touched, so a program may write its process id into it. One owner, moved,
+/// never copied. Locks on a network file system are as good as that system makes them.
+pub struct LockFile is Move {
+  handle: File;
+
+  /// Take the lock, waiting for as long as another holds it. Do not call it for a path this process
+  /// already holds: it would wait for itself. A missing folder is NotFound, a folder at `path` EISDIR.
+  pub fn acquire(path: &Path) Result[LockFile, FsError] { lockOn("acquire", path, true) }
+
+  /// Take the lock if it is free, and answer at once. Held by another `LockFile`, in this process or
+  /// another, it is ResourceBusy (`FsError.kind()`; errno EBUSY on every system).
+  pub fn tryAcquire(path: &Path) Result[LockFile, FsError] { lockOn("tryAcquire", path, false) }
+
+  /// The path of the lock file, as it was given
+  pub fn path(self: &) &Path { handle.path() }
+
+  /// Let the lock go now, rather than when this is dropped. It is let go (the file closed) either way.
+  pub fn release(self: &uni) { _ = handle.close(); }
+}
+
+fn lockOn(op: &str, path: &Path, wait: bool) Result[LockFile, FsError] {
+  if hasNul(path) { return fail[LockFile](op, path, posix.EINVAL); }
+  useUtf8();
+  let fd = openFd(path, openReadWrite | createFlag());
+  if fd < 0i32 { return fail[LockFile](op, path, openErrno(path)); }
+  if isDir(path) { rawClose(fd); return fail[LockFile](op, path, posix.EISDIR); }
+  let code = lockFd(fd, wait);
+  if code != 0i32 { rawClose(fd); return fail[LockFile](op, path, code); }
+  Ok[LockFile, FsError](LockFile(File(fd, path.clone())))
+}
+
+// Lock an open file exclusively: 0, or the error number (EBUSY where another holds it and 'wait' is false)
+fn lockFd(fd: i32, wait: bool) i32 {
+  #if #os == .windows {
+    let h = _get_osfhandle(fd) as usize;
+    var ov = Array[u8, 32]() <- fill 0u8;   // an OVERLAPPED at offset 0
+    let flags = if wait { winLockExclusive } else { winLockExclusive | winLockNoWait };
+    if LockFileEx(h, flags, 0u32, 1u32, 0u32, &[]ov as *u8) != 0i32 { return 0i32; }
+    let err = GetLastError();
+    if err == 33u32 || err == 32u32 { posix.EBUSY } else { errnoOfWindows(err) }   // LOCK_VIOLATION, SHARING_VIOLATION
+  } #else {
+    let op = if wait { lockExclusive } else { lockExclusive | lockNoWait };
+    while true {
+      if flock(fd, op) == 0i32 { return 0i32; }
+      let err = lastErrno();
+      if err == eagain { return posix.EBUSY; }
+      if err != eintr { return err; }
+    }
+    posix.EIO
+  }
+}
+
+/// How many bytes an unprivileged program may still write on the volume that holds `path` (a file or a
+/// folder that is there; a file is asked through its volume). On POSIX it is `statvfs`'s blocks
+/// available to an unprivileged user (a root-reserved share is not counted); on Windows it is the
+/// caller's free bytes, which a disk quota lowers. A missing path is NotFound. It is a moment's
+/// reading: another program may use the room before the caller does.
+pub fn freeSpace(path: &Path) Result[u64, FsError] {
+  if hasNul(path) { return fail[u64]("freeSpace", path, posix.EINVAL); }
+  if path.isEmpty() { return fail[u64]("freeSpace", path, posix.ENOENT); }
+  useUtf8();
+  #if #os == .windows {
+    var at = path.clone();
+    if isFile(path) {
+      at = path.parent();
+      if at.isEmpty() { at = Path.from("."); }
+    }
+    let wide = wideOf(&at);
+    if wide == null { return fail[u64]("freeSpace", path, posix.EINVAL); }
+    var avail = 0u64;
+    var total = 0u64;
+    var spare = 0u64;
+    let ok = GetDiskFreeSpaceExW(wide, &uni avail, &uni total, &uni spare);
+    let err = GetLastError();
+    libc.free(wide as *u8);
+    if ok == 0i32 { return fail[u64]("freeSpace", path, errnoOfWindows(err)); }
+    Ok[u64, FsError](avail)
+  } #else {
+    var c = cText(path);
+    let buf = libc.malloc(512usize);
+    if statvfs(c.cstr(), buf) != 0i32 {
+      let code = lastErrno();
+      libc.free(buf);
+      return fail[u64]("freeSpace", path, code);
+    }
+    // struct statvfs: f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, each 8 bytes (x86-64 and aarch64 Linux)
+    let frsize = *((buf as usize + 8usize) as *u64);
+    let bavail = *((buf as usize + 32usize) as *u64);
+    libc.free(buf);
+    Ok[u64, FsError](frsize * bavail)
+  }
 }
 
 // -------- lines --------
