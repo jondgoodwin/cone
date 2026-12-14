@@ -1666,6 +1666,21 @@ def is_msvc_linker(tool: str) -> bool:
     return "Microsoft" in console_text(banner.stdout) + console_text(banner.stderr)
 
 
+def vcvars_timeout() -> int:
+    """Seconds vcvars64.bat may take: CONGO_VCVARS_TIMEOUT, else 120 (a cold
+    first run has measured under a minute)."""
+    text = os.environ.get("CONGO_VCVARS_TIMEOUT", "").strip()
+    if not text:
+        return 120
+    try:
+        seconds = int(text)
+    except ValueError:
+        seconds = 0
+    if seconds <= 0:
+        raise CongoError(f"CONGO_VCVARS_TIMEOUT must be whole seconds, not {text!r}")
+    return seconds
+
+
 def env_value(env: dict[str, str], name: str) -> str | None:
     """A variable by its name in any case, as Windows names it: os.environ spells
     WindowsSdkDir WINDOWSSDKDIR."""
@@ -1984,8 +1999,26 @@ class Linker:
         # the environment, which 'cmd /u' prints in UTF-16 so that every value
         # arrives whole.
         marker = "--congo: vcvars64.bat's environment--"
-        result = subprocess.run(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
-                                env=base, capture_output=True)
+        limit = vcvars_timeout()
+        child = subprocess.Popen(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
+                                 env=base, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err_bytes = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            # Kill cmd and everything it started, which would hold the pipes open
+            if IS_WINDOWS:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)],
+                               capture_output=True, stdin=subprocess.DEVNULL)
+            child.kill()
+            try:
+                out, err_bytes = child.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                out, err_bytes = b"", b""
+            said = (console_text(out.partition(marker.encode())[0]) + console_text(err_bytes)).strip()
+            raise CongoError(f"{vcvars} did not finish in {limit} s"
+                             + (f"; it had printed:\n{said}\n" if said else "; it had printed nothing. ")
+                             + "Set CONGO_VCVARS_TIMEOUT (whole seconds) to raise the limit") from None
+        result = subprocess.CompletedProcess(child.args, child.returncode, out, err_bytes)
         before, found, after = result.stdout.partition(marker.encode())
         printed = console_text(before)
         variables = ""

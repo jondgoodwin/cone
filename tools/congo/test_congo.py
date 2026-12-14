@@ -4914,6 +4914,24 @@ class MsvcEnvironmentCache(unittest.TestCase):
             os.environ["CONGO_HOME"] = self.saved
         self.tmp.cleanup()
 
+    def test_a_vcvars_that_stalls_is_stopped_and_cached_nothing(self):
+        fake = self.root / "vcvars64.bat"
+        done = self.root / "finished.txt"
+        write(fake, f"@echo starting\n@ping -n 8 127.0.0.1 >nul\n@echo done>\"{done}\"\n")
+        os.environ["CONGO_VCVARS_TIMEOUT"] = "2"
+        try:
+            with self.assertRaises(congo.CongoError) as caught:
+                self.real(dict(os.environ), str(fake))
+        finally:
+            os.environ.pop("CONGO_VCVARS_TIMEOUT", None)
+        text = str(caught.exception)
+        for part in (str(fake), "2 s", "starting", "CONGO_VCVARS_TIMEOUT"):
+            self.assertIn(part, text)
+        self.assertFalse((self.home / "msvc-env.json").exists())
+        # The batch file's last line never runs: its process tree is gone
+        time.sleep(8)
+        self.assertFalse(done.exists())
+
     def test_a_template_keeps_the_environment_around_it(self):
         templates = {"LIB": "A;B;<congo:base>", "PATH": "V;<congo:base>;W", "VSCMD_VER": "17"}
         env = congo.MsvcEnvironment.apply(templates, {"Lib": r"C:\sdl3", "Path": "P", "X": "1"})
