@@ -1,5 +1,5 @@
 # Builds the Cone Congo (tools/congo/src) with CMake alone: no Python, no
-# Congo. Run by the 'congo' target of the repository's CMakeLists.txt as
+# Congo. Run by the 'cone-congo' target of the repository's CMakeLists.txt as
 #   cmake -DCONEC=.. -DCONESTD=.. -DREPO=.. -DOUT=.. -DEXE=.. -DLINKER=.. -P bootstrap.cmake
 # It does what 'congo build' does for Congo's own package and the packages it
 # imports: writes each package's build description, compiles the packages one

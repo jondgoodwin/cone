@@ -321,5 +321,5 @@ if(CONE_CONGO)
 		COMMENT "Building the Cone Congo"
 		VERBATIM
 	)
-	add_custom_target(congo ALL DEPENDS ${CONGO_EXE})
+	add_custom_target(cone-congo ALL DEPENDS ${CONGO_EXE})
 endif()
