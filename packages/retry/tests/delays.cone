@@ -1,0 +1,82 @@
+// Exact waits for each shape with no jitter, and the edges: attempt 0, attempt
+// u32.max, factor 1, first zero, the attempt limit and the deadline.
+
+mod delays;
+
+import testing use *;
+import random use Rng;
+import time use Duration;
+import retry use Backoff, Jitter;
+
+fn ms(n: i64) Duration { Duration.fromMillis(n) }
+
+// The wait after attempt n in whole milliseconds, or -1 for None
+fn at(p: &Backoff, n: u32) i64 {
+  var rng = Rng.fromSeed(1u64);
+  match p.delay(n, &uni rng) {
+    case let Some(d) { d.nanos() / 1000000i64 }
+    case is None { -1i64 }
+  }
+}
+
+// The wait from delayAfter in whole milliseconds, or -1 for None
+fn after(p: &Backoff, n: u32, elapsedMs: i64) i64 {
+  var rng = Rng.fromSeed(1u64);
+  match p.delayAfter(n, ms(elapsedMs), &uni rng) {
+    case let Some(d) { d.nanos() / 1000000i64 }
+    case is None { -1i64 }
+  }
+}
+
+fn main() i32 {
+  let c = Backoff.constant(ms(50i64));
+  expectInt(at(&c, 1u32), 50i64, "constant, attempt 1");
+  expectInt(at(&c, 9u32), 50i64, "constant, attempt 9");
+
+  let l = Backoff.linear(ms(100i64), ms(30i64), ms(200i64));
+  expectInt(at(&l, 1u32), 100i64, "linear, attempt 1");
+  expectInt(at(&l, 2u32), 130i64, "linear, attempt 2");
+  expectInt(at(&l, 3u32), 160i64, "linear, attempt 3");
+  expectInt(at(&l, 4u32), 190i64, "linear, attempt 4");
+  expectInt(at(&l, 5u32), 200i64, "linear, held to max");
+  expectInt(at(&l, 4294967295u32), 200i64, "linear, attempt u32.max saturates at max");
+
+  let e = Backoff.exponential(ms(100i64), 2i64, ms(1000i64));
+  expectInt(at(&e, 1u32), 100i64, "exponential, attempt 1");
+  expectInt(at(&e, 2u32), 200i64, "exponential, attempt 2");
+  expectInt(at(&e, 3u32), 400i64, "exponential, attempt 3");
+  expectInt(at(&e, 4u32), 800i64, "exponential, attempt 4");
+  expectInt(at(&e, 5u32), 1000i64, "exponential, held to max");
+  expectInt(at(&e, 0u32), 100i64, "attempt 0 reads as attempt 1");
+  expectInt(at(&e, 4294967295u32), 1000i64, "exponential, attempt u32.max saturates at max");
+
+  let big = Backoff.exponential(Duration.fromNanos(4611686018427387904i64), 1000000i64, Duration.fromNanos(9223372036854775807i64));
+  expectInt(at(&big, 3u32) , 9223372036854775807i64 / 1000000i64, "a product past i64 stops at max, never wraps");
+
+  let f1 = Backoff.exponential(ms(40i64), 1i64, ms(1000i64));
+  expectInt(at(&f1, 1u32), 40i64, "factor 1, attempt 1");
+  expectInt(at(&f1, 4294967295u32), 40i64, "factor 1, attempt u32.max stays at first");
+
+  let z = Backoff.exponential(ms(0i64), 2i64, ms(1000i64));
+  expectInt(at(&z, 1u32), 0i64, "first zero, attempt 1");
+  expectInt(at(&z, 4294967295u32), 0i64, "first zero stays zero");
+
+  let m1 = e.withMaxAttempts(1u32);
+  expectInt(at(&m1, 1u32), -1i64, "max attempts 1 means no retry");
+  let m3 = e.withMaxAttempts(3u32);
+  expectInt(at(&m3, 1u32), 100i64, "max attempts 3: wait after 1");
+  expectInt(at(&m3, 2u32), 200i64, "max attempts 3: wait after 2");
+  expectInt(at(&m3, 3u32), -1i64, "max attempts 3: stop after 3");
+
+  // the deadline: waits 100, 200, 400 are 100, 300, 700 cumulative
+  let dl = e.withDeadline(ms(650i64));
+  expectInt(after(&dl, 1u32, 0i64), 100i64, "deadline: first wait fits");
+  expectInt(after(&dl, 2u32, 100i64), 200i64, "deadline: second wait fits");
+  expectInt(after(&dl, 3u32, 250i64), 400i64, "deadline: 250 + 400 fits 650 exactly, wait left whole");
+  expectInt(after(&dl, 3u32, 300i64), -1i64, "deadline: 300 + 400 passes 650");
+  expectInt(after(&dl, 4u32, 700i64), -1i64, "deadline: 700 + 800 passes 650");
+  expectInt(after(&dl, 3u32, 251i64), -1i64, "deadline: 251 + 400 passes 650");
+  expectInt(after(&e, 30u32, 100000i64), 1000i64, "no deadline, no cut");
+
+  done()
+}
