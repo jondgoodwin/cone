@@ -487,7 +487,6 @@ class Scenarios(unittest.TestCase):
         built = self.congo("build", cwd=pkg, ok=False)
         self.assertEqual(built.returncode, 1)
 
-    @unittest.skipIf(CONGO_EXE, "no doc in the Cone Congo until row 1461")
     def test_doc_writes_json_and_html_for_a_two_module_package(self):
         """'congo doc' (row 1456): conec --docs's JSON for the package, as the
         golden file holds it, and a page of it with the summary of what is missing"""
@@ -4750,7 +4749,6 @@ def clean_environment() -> dict[str, str]:
     return env
 
 
-@unittest.skipIf(CONGO_EXE, "congo.py only: the Cone Congo does not share libraries yet")
 class SharedLibraries(unittest.TestCase):
     """'congo test' over a folder of packages compiles each library once for the
     run, in .congo-shared/ in that folder, not once for every package. A wrong

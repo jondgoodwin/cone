@@ -62,13 +62,16 @@ struct Session {
   // 'congo check': the top package is only checked, with conec's --check; nothing is
   // written for it, the cache is left alone, and what it imports is built as usual
   pub check: bool;
+  // 'congo doc': with check, the top package is read with conec's --docs, whose
+  // JSON is written to this file; empty for every other command
+  pub docs: String;
 }
 
 fn newSession(repo: &Path, reg: Registry, out: &Path, mode: &str, defines: &List[String], useCache: bool, strip: bool,
     lto: bool) Session {
   Session(repo.clone(), reg, out.clone(), String.from(mode), Dict[String, Path](),
     Dict[String, Path](), List[String](), List[String](), Path.from(""), false, noLinkerYet(),
-    copyStrings(defines), useCache, strip, lto, String(), false)
+    copyStrings(defines), useCache, strip, lto, String(), false, String())
 }
 
 // The libraries every system has (congo.py's OS_LIBRARIES): one of these
@@ -144,13 +147,14 @@ fn buildPackage(repo: &Path, pkg: Package, mode: &str, defines: &List[String], u
 // 'congo check': build what pkg imports, as build does, and have conec check
 // pkg itself: every error a compile of it gives, with nothing written for it
 // and nothing linked
-fn checkPackage(repo: &Path, pkg: Package, mode: &str, defines: &List[String], useCache: bool) {
+fn checkPackage(repo: &Path, pkg: Package, mode: &str, defines: &List[String], useCache: bool, docs: &str = "") {
   let folders = registryFolders(repo);
   let folder = modeFolder(mode, false);
   let out = buildFolder(repo, &pkg, folder.view());
   let indexes = registryIndexes();
   var s = newSession(repo, readRegistry(folders, &indexes), &out, mode, defines, useCache, false, false);
   s.check = true;
+  s.docs = String.from(docs);
   let top = s.reg.add(pkg);
   match restore(&mut s.reg, top) {
     case is Ok {}
@@ -335,7 +339,7 @@ fn lonePackage(given: &Path) Result[Package, String] {
 // reads, so that compile is never skipped. 'hasCore' and 'coreUnit' say
 // whether the build has core, and where.
 fn compileUnit(conec: &Path, reg: &Registry, plan: &Plan, u: usize, out: &Path, includes: &Path, mode: &str,
-    defines: &List[String], strip: bool, lto: bool, top: bool, announce: bool, useCache: bool, hasCore: bool, coreUnit: usize, check: bool) Result[Path, String] {
+    defines: &List[String], strip: bool, lto: bool, top: bool, announce: bool, useCache: bool, hasCore: bool, coreUnit: usize, check: bool, docsTo: &str = "") Result[Path, String] {
   let unit = &plan.units[u];
   let pkg = &reg.packages[unit.pkg];
   let output = if top {pkg.output.clone()} else {String.from("library")};
@@ -358,6 +362,26 @@ fn compileUnit(conec: &Path, reg: &Registry, plan: &Plan, u: usize, out: &Path, 
   if isLibrary { outputs.push(incl.clone()); }
   let outText = native(out);
   let descText = native(&desc);
+  if check && docsTo.len() > 0usize {
+    // 'congo doc': conec parses the package and prints its documentation as
+    // JSON on stdout; nothing is built
+    if announce {
+      let label = pkg.label();
+      let root = native(&pkg.root);
+      let documenting = cat(label.view(), " (", root.view(), ")");
+      say("Documenting", documenting.view());
+    }
+    var docArgs = List[String]();
+    docArgs.push(String.from("--docs"));
+    docArgs.push(String.from("-o"));
+    docArgs.push(outText.clone());
+    docArgs.push(descText.clone());
+    let docCommand = conecCommand(conec, defines, strip, false, &docArgs);
+    if !runConecDocs(&docCommand, docsTo) {
+      return Err[Path, String](cat("could not read the documentation of ", pkg.name.view(), " (build description: ", descText.view(), ")"));
+    }
+    return Ok[Path, String](obj);
+  }
   if check {
     // conec reports what a compile would and writes nothing: no key is read
     // or written, and an earlier build's object and include file stand
@@ -495,6 +519,47 @@ fn runConec(args: &List[String]) bool {
   code == 0u32
 }
 
+// Run conec --docs: its stdout, the JSON document, is written to target; what
+// it said on stderr (warnings, errors) is shown
+fn runConecDocs(args: &List[String], target: &str) bool {
+  var code = 0u32;
+  var chatter = String();
+  match process.run(args.view()) {
+    case let Ok(ok) {
+      chatter = utf8Text(ok.stderr.view());
+      code = ok.exitCode;
+      if code == 0u32 {
+        let file = Path.from(target);
+        let folder = file.parent();
+        makeFolder(&folder);
+        match fs.writeFile(&file, ok.stdout.view()) {
+          case is Ok {}
+          case let Err(e) { fail(fsMessage(&e)); }
+        }
+      }
+    }
+    case let Err(e) {
+      fail(String() <- e);
+    }
+  }
+  let lines = splitLines(chatter.view());
+  var shownLines = List[String]();
+  var i = 0usize;
+  while i < lines.len() {
+    if !isBlank(lines[i].view()) && !lines[i].startsWith("Compile finished") {
+      shownLines.push(lines[i].clone());
+    }
+    i = i + 1usize;
+  }
+  if shownLines.len() > 0usize {
+    let said = String.join(shownLines.view(), "\n");
+    printStr(said.view());
+    printStr("\n");
+    printFlush();
+  }
+  code == 0u32
+}
+
 fn makeFolder(folder: &Path) {
   match fs.makeDirAll(folder) {
     case is Ok {}
@@ -592,7 +657,8 @@ fn compile(s: &mut Session, plan: &Plan, top: usize, topOut: &Path, announce: bo
       makeFolder(&dest);
       var obj: Path = "";
       match compileUnit(&s.conec, &s.reg, plan, u, &dest, &out, s.mode.view(), &s.defines, s.strip, s.lto, isTop,
-        announce || !isTop, s.useCache, hasCoreUnit, coreOfBuild, s.check && isTop) {
+        announce || !isTop, s.useCache, hasCoreUnit, coreOfBuild, s.check && isTop,
+        if s.check && isTop {s.docs.view()} else {""}) {
         case var Ok(ok) { obj <-> ok; }
         case let Err(e) {
           changes.restore();
