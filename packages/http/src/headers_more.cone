@@ -1,0 +1,638 @@
+// ======== Typed readers and builders for header fields: cookies, Authorization,
+// media types and Accept ========
+//
+// Each reads a field's value (or builds one) and checks it; none touches a
+// HttpHeaders itself, so a caller reads 'headers.valueAt(i)' and hands it in.
+// Comparing a presented secret (a Bearer token, a Basic password) must use
+// cryptohash's constantTimeEq, not '=='; this package does not do it for you.
+
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+// s's bytes from a to b, as a String
+fn textOf(s: &Array[u8], a: usize, b: usize) String {String.fromBytes(&s[a ..< b])}
+
+// s lower-cased in ASCII, as a String
+fn lowerText(s: &Array[u8]) String {
+  var out = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {out.appendByte(lowerAscii(s[i])); i = i + 1usize;}
+  out
+}
+
+// ---------------------------------------------------------------------------
+// Cookies (RFC 6265)
+// ---------------------------------------------------------------------------
+
+// A cookie-octet (RFC 6265, 4.1.1): a visible ASCII character but not '"', ',', ';' or '\'
+pub fn isCookieOctet(c: u8) bool {
+  c == 0x21u8 || (c >= 0x23u8 && c <= 0x2Bu8) || (c >= 0x2Du8 && c <= 0x3Au8) ||
+    (c >= 0x3Cu8 && c <= 0x5Bu8) || (c >= 0x5Du8 && c <= 0x7Eu8)
+}
+
+// Whether s is a cookie value: cookie-octets, alone or between double quotes
+pub fn isCookieValue(s: &Array[u8]) bool {
+  var a = 0usize;
+  var b = s.len;
+  if s.len >= 2usize && s[0] == '"' && s[s.len - 1usize] == '"' {a = 1usize; b = s.len - 1usize;}
+  while a < b {
+    if !isCookieOctet(s[a]) {return false;}
+    a = a + 1usize;
+  }
+  true
+}
+
+// One cookie of a request: its name and its value (the quotes of a quoted value removed)
+pub struct Cookie is Default {
+  pub name: String;
+  pub value: String;
+
+  pub fn init(self: &new) {*self = Cookie(String(), String());}
+}
+
+// The cookies of a request's Cookie field, in the order written
+pub alias Cookies = List[Cookie];
+
+// What 'parseCookieHeader' read: the cookies, and how many pairs it skipped
+pub struct CookieHeader is Default {
+  pub cookies: Cookies;
+  pub skipped: usize;     // pairs with no '=', or a name that is no token, or a value of unsuitable characters
+
+  pub fn init(self: &new) {*self = CookieHeader(Cookies(), 0usize);}
+
+  // The first cookie named 'name' (names are case-sensitive); None when there is none
+  pub fn get(self: &, name: &str) Option[String] {
+    var i = 0usize;
+    while i < cookies.len() {
+      if cookies[i].name.view() == name {return Some[String](cookies[i].value.clone());}
+      i = i + 1usize;
+    }
+    None
+  }
+
+  // How many cookies are named 'name'
+  pub fn count(self: &, name: &str) usize {
+    var n = 0usize;
+    var i = 0usize;
+    while i < cookies.len() {
+      if cookies[i].name.view() == name {n = n + 1usize;}
+      i = i + 1usize;
+    }
+    n
+  }
+}
+
+// A request's Cookie field value read as 'name=value' pairs split at ';'. It is tolerant: spaces
+// around names and values, no space after ';', an empty value, '=' inside a value (only the first
+// '=' splits) and a quoted value all read; a pair that is no good (no '=', a name that is no
+// token, a value with a character no cookie value has) is skipped and counted in 'skipped'.
+// Empty pairs (';;' or a trailing ';') are not pairs. Duplicate names are all kept, in order.
+pub fn parseCookieHeader(text: &str) CookieHeader {
+  let s: &Array[u8] = text;
+  var out = CookieHeader();
+  var start = 0usize;
+  while start <= s.len {
+    var end = start;
+    while end < s.len && s[end] != ';' {end = end + 1usize;}
+    let pair = trimOws(&s[start ..< end]);
+    if pair.len > 0usize {
+      var eq = 0usize;
+      while eq < pair.len && pair[eq] != '=' {eq = eq + 1usize;}
+      if eq == pair.len {out.skipped = out.skipped + 1usize;}
+      else {
+        let name = trimOws(&pair[0usize ..< eq]);
+        var value = trimOws(&pair[eq + 1usize ..< pair.len]);
+        if value.len >= 2usize && value[0] == '"' && value[value.len - 1usize] == '"' {
+          value = &value[1usize ..< value.len - 1usize];
+        }
+        if isToken(name) && isCookieValue(value) {
+          out.cookies.push(Cookie(String.fromBytes(name), String.fromBytes(value)));
+        } else {out.skipped = out.skipped + 1usize;}
+      }
+    }
+    start = end + 1usize;
+  }
+  out
+}
+
+// A SameSite attribute: Unset writes none
+pub enum SameSite {
+  Unset, Strict, Lax, None
+}
+
+// Why a Set-Cookie could not be made
+pub struct CookieError is Error {
+  pub why: String;
+
+  pub fn make(why: &str) CookieError {CookieError(String.from(why))}
+
+  pub fn toText(self: &, out: &uni TextOut) {out <- "cookie: ", why.view();}
+}
+
+// Whether s may be an attribute value (a Path or Domain): no control character and no ';'
+fn isAttrValue(s: &Array[u8]) bool {
+  var i = 0usize;
+  while i < s.len {
+    if s[i] < 0x20u8 || s[i] == 0x7Fu8 || s[i] == ';' {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+// A cookie a response sets: fields to fill, then 'toHeader' checks them all and writes the
+// field's value. An empty path, domain or expires is left out.
+pub struct SetCookie is Default {
+  pub name: String;
+  pub value: String;
+  pub path: String;
+  pub domain: String;
+  pub hasMaxAge: bool;
+  pub maxAge: i64;         // seconds; zero or less expires the cookie at once
+  pub expires: String;     // an HTTP date, as calendar's httpDate writes it
+  pub secure: bool;
+  pub httpOnly: bool;
+  pub sameSite: SameSite;
+
+  pub fn init(self: &new) {
+    *self = SetCookie(String(), String(), String(), String(), false, 0i64, String(), false, false, SameSite.Unset);
+  }
+
+  // A cookie of this name and value, no attributes
+  pub fn make(name: &str, value: &str) SetCookie {
+    var c = SetCookie();
+    c.name = String.from(name);
+    c.value = String.from(value);
+    c
+  }
+
+  // The Set-Cookie field's value: 'sid=abc; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Lax'.
+  // Err when the name is no token, the value has a character a cookie value may not
+  // (a space, '"' inside, ',', ';', '\', a control character: this never adds quotes for you),
+  // a path, domain or expires holds a control character or ';', or SameSite=None is
+  // set without Secure (browsers drop such a cookie).
+  pub fn toHeader(self: &) Result[String, CookieError] {
+    if !isToken(name.view()) {return Err[String, CookieError](CookieError.make("the name is no token"));}
+    if !isCookieValue(value.view()) {return Err[String, CookieError](CookieError.make("the value has a character no cookie value may have"));}
+    if !isAttrValue(path.view()) {return Err[String, CookieError](CookieError.make("the path has a ';' or a control character"));}
+    if !isAttrValue(domain.view()) {return Err[String, CookieError](CookieError.make("the domain has a ';' or a control character"));}
+    if !isAttrValue(expires.view()) {return Err[String, CookieError](CookieError.make("the expires has a ';' or a control character"));}
+    if sameSite == SameSite.None && !secure {
+      return Err[String, CookieError](CookieError.make("SameSite=None needs Secure"));
+    }
+    var out = String.withCapacity(name.len() + value.len() + 64usize);
+    out <- name.view(), "=", value.view();
+    if !expires.isEmpty() {out <- "; Expires=", expires.view();}
+    if hasMaxAge {out <- "; Max-Age="; out.appendInt(maxAge);}
+    if !domain.isEmpty() {out <- "; Domain=", domain.view();}
+    if !path.isEmpty() {out <- "; Path=", path.view();}
+    if secure {out <- "; Secure";}
+    if httpOnly {out <- "; HttpOnly";}
+    if sameSite == SameSite.Strict {out <- "; SameSite=Strict";}
+    else if sameSite == SameSite.Lax {out <- "; SameSite=Lax";}
+    else if sameSite == SameSite.None {out <- "; SameSite=None";}
+    Ok[String, CookieError](out)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Authorization (RFC 9110 11.6, RFC 7617, RFC 6750)
+// ---------------------------------------------------------------------------
+
+// The scheme an Authorization field named
+pub enum AuthScheme {
+  Basic, Bearer, Other
+}
+
+// Why an Authorization value could not be read
+pub struct AuthError is Error {
+  pub why: String;
+
+  pub fn make(why: &str) AuthError {AuthError(String.from(why))}
+
+  pub fn toText(self: &, out: &uni TextOut) {out <- "authorization: ", why.view();}
+}
+
+// What an Authorization field held. Basic fills 'user' and 'password'; Bearer fills 'token'; any
+// other scheme fills 'scheme' (as written) and 'rest' (the text after it, spaces trimmed).
+pub struct Credentials is Default {
+  pub kind: AuthScheme;
+  pub user: String;
+  pub password: String;
+  pub token: String;
+  pub scheme: String;
+  pub rest: String;
+
+  pub fn init(self: &new) {
+    *self = Credentials(AuthScheme.Other, String(), String(), String(), String(), String());
+  }
+}
+
+// Whether s is well-formed UTF-8
+fn isUtf8(s: &Array[u8]) bool {
+  var i = 0usize;
+  while i < s.len {
+    let c = s[i];
+    var n = 0usize;
+    if c < 0x80u8 {n = 0usize;}
+    else if c >= 0xC2u8 && c <= 0xDFu8 {n = 1usize;}
+    else if c >= 0xE0u8 && c <= 0xEFu8 {n = 2usize;}
+    else if c >= 0xF0u8 && c <= 0xF4u8 {n = 3usize;}
+    else {return false;}
+    if n > 0usize && i + n >= s.len {return false;}
+    var k = 1usize;
+    while k <= n {
+      if (s[i + k] & 0xC0u8) != 0x80u8 {return false;}
+      k = k + 1usize;
+    }
+    if c == 0xE0u8 && s[i + 1usize] < 0xA0u8 {return false;}
+    if c == 0xEDu8 && s[i + 1usize] > 0x9Fu8 {return false;}
+    if c == 0xF0u8 && s[i + 1usize] < 0x90u8 {return false;}
+    if c == 0xF4u8 && s[i + 1usize] > 0x8Fu8 {return false;}
+    i = i + n + 1usize;
+  }
+  true
+}
+
+// An Authorization field's value read: 'Basic' with its base64 text decoded and split at the
+// first ':' (so a password may hold ':'; a user name may not), 'Bearer' with its token, or
+// another scheme with the rest of the text. The scheme's case is ignored. Err for no scheme,
+// a scheme that is no token, bad base64, no ':' in a Basic's text, a decoded Basic that is not
+// UTF-8, or a Bearer with an empty or spaced token. Compare what it returns with
+// cryptohash's constantTimeEq.
+pub fn parseAuthorization(text: &str) Result[Credentials, AuthError] {
+  let all: &Array[u8] = text;
+  let s = trimOws(all);
+  var sp = 0usize;
+  while sp < s.len && !isOws(s[sp]) {sp = sp + 1usize;}
+  let scheme = &s[0usize ..< sp];
+  if !isToken(scheme) {return Err[Credentials, AuthError](AuthError.make("no scheme"));}
+  let rest = trimOws(&s[sp ..< s.len]);
+  var c = Credentials();
+  if eqIgnoreCase(scheme, "basic") {
+    var i = 0usize;
+    while i < rest.len {
+      if isOws(rest[i]) {return Err[Credentials, AuthError](AuthError.make("space inside the Basic credentials"));}
+      i = i + 1usize;
+    }
+    let dec = decodeBase64(rest);
+    var bytes = List[u8]();
+    match dec {
+      case let Ok(b) {bytes = b;}
+      case let Err(e) {return Err[Credentials, AuthError](AuthError.make("the Basic credentials are not base64"));}
+    }
+    var colon = 0usize;
+    while colon < bytes.len() && bytes[colon] != ':' {colon = colon + 1usize;}
+    if colon == bytes.len() {return Err[Credentials, AuthError](AuthError.make("the Basic credentials have no ':'"));}
+    if !isUtf8(&bytes.view()[0usize ..< bytes.len()]) {
+      return Err[Credentials, AuthError](AuthError.make("the Basic credentials are not UTF-8"));
+    }
+    c.kind = AuthScheme.Basic;
+    c.user = String.fromBytes(&bytes.view()[0usize ..< colon]);
+    c.password = String.fromBytes(&bytes.view()[colon + 1usize ..< bytes.len()]);
+  } else if eqIgnoreCase(scheme, "bearer") {
+    var i = 0usize;
+    while i < rest.len {
+      if isOws(rest[i]) {return Err[Credentials, AuthError](AuthError.make("space inside the Bearer token"));}
+      i = i + 1usize;
+    }
+    if rest.len == 0usize {return Err[Credentials, AuthError](AuthError.make("the Bearer token is empty"));}
+    c.kind = AuthScheme.Bearer;
+    c.token = String.fromBytes(rest);
+  } else {
+    c.kind = AuthScheme.Other;
+    c.scheme = String.fromBytes(scheme);
+    c.rest = String.fromBytes(rest);
+  }
+  Ok[Credentials, AuthError](c)
+}
+
+// ---------------------------------------------------------------------------
+// Media types (RFC 9110 8.3.1)
+// ---------------------------------------------------------------------------
+
+// Why a media type could not be read
+pub struct MediaTypeError is Error {
+  pub why: String;
+
+  pub fn make(why: &str) MediaTypeError {MediaTypeError(String.from(why))}
+
+  pub fn toText(self: &, out: &uni TextOut) {out <- "media type: ", why.view();}
+}
+
+// One ';name=value' parameter: the name lower-cased, the value as written (a quoted one unquoted)
+pub struct MediaParam is Default {
+  pub name: String;
+  pub value: String;
+
+  pub fn init(self: &new) {*self = MediaParam(String(), String());}
+}
+
+// A media type's parameters, in order
+pub alias MediaParams = List[MediaParam];
+
+// A media type: 'application/json; charset=utf-8'. The type, subtype and parameter names are
+// kept lower case (they are case-insensitive); parameter values keep their case.
+pub struct MediaType is Default {
+  pub type: String;
+  pub subtype: String;
+  pub params: MediaParams;
+
+  pub fn init(self: &new) {*self = MediaType(String(), String(), MediaParams());}
+
+  // A type and subtype with no parameters, lower-cased; not checked
+  pub fn make(type: &str, subtype: &str) MediaType {
+    let t: &Array[u8] = type;
+    let s: &Array[u8] = subtype;
+    MediaType(lowerText(t), lowerText(s), MediaParams())
+  }
+
+  // Read 'type/subtype' with any ';name=value' parameters (values a token or a quoted string,
+  // whose ';' is part of the value). Err for a missing or non-token type or subtype, a
+  // parameter without '=' or with a bad name, or an unterminated quoted string. Wildcards ('*/*',
+  // 'text/*') are accepted here, and spaces around ';' are fine.
+  pub fn parse(text: &str) Result[MediaType, MediaTypeError] {
+    let all: &Array[u8] = text;
+    let s = trimOws(all);
+    var slash = 0usize;
+    while slash < s.len && s[slash] != '/' && s[slash] != ';' {slash = slash + 1usize;}
+    if slash == s.len || s[slash] != '/' {return Err[MediaType, MediaTypeError](MediaTypeError.make("no '/'"));}
+    var semi = slash;
+    while semi < s.len && s[semi] != ';' {semi = semi + 1usize;}
+    let ty = trimOws(&s[0usize ..< slash]);
+    let sub = trimOws(&s[slash + 1usize ..< semi]);
+    if !isToken(ty) || !isToken(sub) {return Err[MediaType, MediaTypeError](MediaTypeError.make("the type or subtype is no token"));}
+    var m = MediaType(lowerText(ty), lowerText(sub), MediaParams());
+    var p = semi;
+    while p < s.len {
+      // s[p] is ';'
+      p = p + 1usize;
+      var ne = p;
+      while ne < s.len && s[ne] != '=' && s[ne] != ';' {ne = ne + 1usize;}
+      let name = trimOws(&s[p ..< ne]);
+      if name.len == 0usize && ne == s.len {break;}     // a trailing ';'
+      if name.len == 0usize && s[ne] == ';' {p = ne; continue;}
+      if ne == s.len || s[ne] != '=' || !isToken(name) {
+        return Err[MediaType, MediaTypeError](MediaTypeError.make("a parameter has no '=' or its name is no token"));
+      }
+      var v = ne + 1usize;
+      while v < s.len && isOws(s[v]) {v = v + 1usize;}
+      var value = String();
+      if v < s.len && s[v] == '"' {
+        v = v + 1usize;
+        var closed = false;
+        while v < s.len {
+          if s[v] == '\\' && v + 1usize < s.len {value.appendByte(s[v + 1usize]); v = v + 2usize;}
+          else if s[v] == '"' {closed = true; v = v + 1usize; break;}
+          else {value.appendByte(s[v]); v = v + 1usize;}
+        }
+        if !closed {return Err[MediaType, MediaTypeError](MediaTypeError.make("a quoted parameter value is not closed"));}
+        while v < s.len && isOws(s[v]) {v = v + 1usize;}
+        if v < s.len && s[v] != ';' {return Err[MediaType, MediaTypeError](MediaTypeError.make("text after a quoted parameter value"));}
+      } else {
+        var ve = v;
+        while ve < s.len && s[ve] != ';' {ve = ve + 1usize;}
+        let tok = trimOws(&s[v ..< ve]);
+        if !isToken(tok) {return Err[MediaType, MediaTypeError](MediaTypeError.make("a parameter value is no token"));}
+        value = String.fromBytes(tok);
+        v = ve;
+      }
+      m.params.push(MediaParam(lowerText(name), value));
+      p = v;
+    }
+    Ok[MediaType, MediaTypeError](m)
+  }
+
+  // 'type/subtype', with no parameters
+  pub fn essence(self: &) String {
+    var out = String.withCapacity(type.len() + subtype.len() + 1usize);
+    out <- type.view(), "/", subtype.view();
+    out
+  }
+
+  // The value of the first parameter named 'name' (compared ignoring case), None when there is none
+  pub fn param(self: &, name: &str) Option[String] {
+    let n: &Array[u8] = name;
+    var i = 0usize;
+    while i < params.len() {
+      if eqIgnoreCase(params[i].name.view(), n) {return Some[String](params[i].value.clone());}
+      i = i + 1usize;
+    }
+    None
+  }
+
+  // The type as text: 'text/html; charset=utf-8'; a value that is no token is written quoted
+  pub fn text(self: &) String {
+    var out = self.essence();
+    var i = 0usize;
+    while i < params.len() {
+      out <- "; ", params[i].name.view(), "=";
+      let v = params[i].value.view();
+      if isToken(v) {out <- v;}
+      else {
+        out <- "\"";
+        var k = 0usize;
+        while k < v.len() {
+          if v[k] == '"' || v[k] == '\\' {out.appendByte('\\');}
+          out.appendByte(v[k]);
+          k = k + 1usize;
+        }
+        out <- "\"";
+      }
+      i = i + 1usize;
+    }
+    out
+  }
+
+  pub fn toText(self: &, out: &uni TextOut) {out <- self.text().view();}
+
+  // The type a file extension ('json', or '.JSON') suggests, from a small fixed table: html, css,
+  // js, json, txt, csv, xml, png, jpg (and jpeg), gif, svg, pdf, wasm, woff2, zip, gz, ico, mp4.
+  // Any other gives application/octet-stream. Text types carry no charset parameter.
+  pub fn forExtension(ext: &str) MediaType {
+    var e = ext;
+    if e.len() > 0usize && e[0] == '.' {e = &e[1usize ..< e.len()];}
+    let l = lowerText(e);
+    let k = l.view();
+    if k == "html" || k == "htm" {MediaType.make("text", "html")}
+    else if k == "css" {MediaType.make("text", "css")}
+    else if k == "js" || k == "mjs" {MediaType.make("text", "javascript")}
+    else if k == "json" {MediaType.make("application", "json")}
+    else if k == "txt" {MediaType.make("text", "plain")}
+    else if k == "csv" {MediaType.make("text", "csv")}
+    else if k == "xml" {MediaType.make("application", "xml")}
+    else if k == "png" {MediaType.make("image", "png")}
+    else if k == "jpg" || k == "jpeg" {MediaType.make("image", "jpeg")}
+    else if k == "gif" {MediaType.make("image", "gif")}
+    else if k == "svg" {MediaType.make("image", "svg+xml")}
+    else if k == "pdf" {MediaType.make("application", "pdf")}
+    else if k == "wasm" {MediaType.make("application", "wasm")}
+    else if k == "woff2" {MediaType.make("font", "woff2")}
+    else if k == "zip" {MediaType.make("application", "zip")}
+    else if k == "gz" {MediaType.make("application", "gzip")}
+    else if k == "ico" {MediaType.make("image", "x-icon")}
+    else if k == "mp4" {MediaType.make("video", "mp4")}
+    else {MediaType.make("application", "octet-stream")}
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Accept (RFC 9110 12.5.1)
+// ---------------------------------------------------------------------------
+
+// One member of an Accept field: a type (the subtype or both may be '*'), its weight 'q' in
+// thousandths (0 to 1000), and its parameters other than q
+pub struct AcceptItem is Default {
+  pub type: String;
+  pub subtype: String;
+  pub q: u32;
+  pub params: MediaParams;
+
+  pub fn init(self: &new) {*self = AcceptItem(String(), String(), 1000u32, MediaParams());}
+
+  // 3 for 'type/subtype', 2 for 'type/*', 1 for '*/*'
+  pub fn specificity(self: &) u32 {
+    if type.view() == "*" {1u32} else if subtype.view() == "*" {2u32} else {3u32}
+  }
+
+  // Whether this item's type covers 'm' (parameters aside)
+  pub fn covers(self: &, m: &MediaType) bool {
+    if type.view() == "*" {return true;}
+    if type != m.type {return false;}
+    subtype.view() == "*" || subtype == m.subtype
+  }
+}
+
+// An Accept field's members, best first
+pub alias Accept = List[AcceptItem];
+
+// A q-value's text ("1", "0.5", "1.000", "1.5") in thousandths: more than 1 is clamped to 1000,
+// digits after the third are dropped; None when it is not a number
+fn parseQ(q: &Array[u8]) Option[u32] {
+  if q.len == 0usize {return None;}
+  var whole = 0u32;
+  var i = 0usize;
+  while i < q.len && q[i] >= '0' && q[i] <= '9' {
+    if whole < 1000u32 {whole = whole * 10u32 + u32.from(q[i] - '0');}
+    i = i + 1usize;
+  }
+  if i == 0usize {return None;}
+  var frac = 0u32;
+  var digits = 0u32;
+  if i < q.len {
+    if q[i] != '.' {return None;}
+    i = i + 1usize;
+    while i < q.len {
+      if q[i] < '0' || q[i] > '9' {return None;}
+      if digits < 3u32 {frac = frac * 10u32 + u32.from(q[i] - '0'); digits = digits + 1u32;}
+      i = i + 1usize;
+    }
+  }
+  while digits < 3u32 {frac = frac * 10u32; digits = digits + 1u32;}
+  if whole >= 1u32 {return Some[u32](1000u32);}
+  Some[u32](frac)
+}
+
+// Whether a goes before b: higher q first, then more specific, then more parameters
+fn acceptBefore(a: &AcceptItem, b: &AcceptItem) bool {
+  if a.q != b.q {return a.q > b.q;}
+  if a.specificity() != b.specificity() {return a.specificity() > b.specificity();}
+  a.params.len() > b.params.len()
+}
+
+// An Accept field's value read into its members, sorted by q (highest first), then by
+// specificity ('text/html' before 'text/*' before '*/*'), then by parameter count; members of
+// equal rank stay in the order written. A member that is no media type, or whose q is not a
+// number, is skipped. A q above 1 counts as 1. Names and types are lower-cased.
+pub fn parseAccept(text: &str) Accept {
+  let s: &Array[u8] = text;
+  var out = Accept();
+  var start = 0usize;
+  while start <= s.len {
+    // a member ends at a ',' outside quotes
+    var end = start;
+    var inq = false;
+    while end < s.len && (inq || s[end] != ',') {
+      if s[end] == '"' {inq = !inq;}
+      else if inq && s[end] == '\\' && end + 1usize < s.len {end = end + 1usize;}
+      end = end + 1usize;
+    }
+    let member = trimOws(&s[start ..< end]);
+    start = end + 1usize;
+    if member.len == 0usize {continue;}
+    let parsed = MediaType.parse(String.fromBytes(member).view());
+    match parsed {
+      case let Err(e) {continue;}
+      case let Ok(m) {
+        var item = AcceptItem(m.type.clone(), m.subtype.clone(), 1000u32, MediaParams());
+        var good = true;
+        var seenQ = false;
+        var i = 0usize;
+        while i < m.params.len() {
+          if m.params[i].name.view() == "q" && !seenQ {
+            seenQ = true;
+            match parseQ(m.params[i].value.view()) {
+              case let Some(q) {item.q = q;}
+              case let None {good = false;}
+            }
+          } else if !seenQ {
+            item.params.push(MediaParam(m.params[i].name.clone(), m.params[i].value.clone()));
+          }   // parameters after q are accept-extensions: dropped
+          i = i + 1usize;
+        }
+        if good {
+          out.push(item);
+          var k = out.len() - 1usize;
+          while k > 0usize && acceptBefore(&out[k], &out[k - 1usize]) {out.swap(k, k - 1usize); k = k - 1usize;}
+        }
+      }
+    }
+  }
+  out
+}
+
+// The weight 'accept' gives 'm': that of the most specific member covering it (a member of
+// the same type and subtype with parameters matching beats one without), 0 for none
+fn weightOf(accept: &Accept, m: &MediaType) u32 {
+  var best = 0u32;
+  var bestRank = 0u32;
+  var i = 0usize;
+  while i < accept.len() {
+    let it = &accept[i];
+    if it.covers(m) {
+      var rank = it.specificity() * 100u32;
+      var ok = true;
+      var k = 0usize;
+      while k < it.params.len() {
+        match m.param(it.params[k].name.view()) {
+          case let Some(v) {if v != it.params[k].value {ok = false;}}
+          case let None {ok = false;}
+        }
+        k = k + 1usize;
+      }
+      if ok {
+        rank = rank + u32.from(it.params.len());
+        if rank > bestRank {bestRank = rank; best = it.q;}
+      }
+    }
+    i = i + 1usize;
+  }
+  best
+}
+
+// The index in 'offered' of the type to answer with: the one 'accept' weighs highest, the
+// first offered winning a tie. None when none has a weight above 0 (q=0 refuses a type).
+// An empty 'accept' (no Accept field, or none that read) accepts anything, so the first offered.
+pub fn negotiate(accept: &Accept, offered: &List[MediaType]) Option[usize] {
+  if offered.len() == 0usize {return None;}
+  if accept.len() == 0usize {return Some[usize](0usize);}
+  var bestAt = 0usize;
+  var bestQ = 0u32;
+  var i = 0usize;
+  while i < offered.len() {
+    let q = weightOf(accept, &offered[i]);
+    if q > bestQ {bestQ = q; bestAt = i;}
+    i = i + 1usize;
+  }
+  if bestQ == 0u32 {None} else {Some[usize](bestAt)}
+}
