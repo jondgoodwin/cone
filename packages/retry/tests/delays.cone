@@ -19,6 +19,15 @@ fn at(p: &Backoff, n: u32) i64 {
   }
 }
 
+// The wait from delayAfter in whole milliseconds, or -1 for None
+fn after(p: &Backoff, n: u32, elapsedMs: i64) i64 {
+  var rng = Rng.fromSeed(1u64);
+  match p.delayAfter(n, ms(elapsedMs), &uni rng) {
+    case let Some(d) { d.nanos() / 1000000i64 }
+    case is None { -1i64 }
+  }
+}
+
 fn main() i32 {
   let c = Backoff.constant(ms(50i64));
   expectInt(at(&c, 1u32), 50i64, "constant, attempt 1");
@@ -61,14 +70,13 @@ fn main() i32 {
 
   // the deadline: waits 100, 200, 400 are 100, 300, 700 cumulative
   let dl = e.withDeadline(ms(650i64));
-  var rng = Rng.fromSeed(1u64);
-  expect(dl.delayAfter(1u32, ms(0i64), &uni rng).isSome(), "deadline: first wait fits");
-  expect(dl.delayAfter(2u32, ms(100i64), &uni rng).isSome(), "deadline: second wait fits");
-  expect(dl.delayAfter(3u32, ms(300i64), &uni rng).isSome(), "deadline: 300 + 400 fits 650");
-  expect(dl.delayAfter(3u32, ms(300i64), &uni rng).unwrap().nanos() == 400000000i64, "deadline leaves the wait whole");
-  expect(dl.delayAfter(4u32, ms(700i64), &uni rng).isNone(), "deadline: 700 + 800 passes 650");
-  expect(dl.delayAfter(3u32, ms(251i64), &uni rng).isNone(), "deadline: 251 + 400 passes 650");
-  expect(e.delayAfter(30u32, ms(100000i64), &uni rng).isSome(), "no deadline, no cut");
+  expectInt(after(&dl, 1u32, 0i64), 100i64, "deadline: first wait fits");
+  expectInt(after(&dl, 2u32, 100i64), 200i64, "deadline: second wait fits");
+  expectInt(after(&dl, 3u32, 250i64), 400i64, "deadline: 250 + 400 fits 650 exactly, wait left whole");
+  expectInt(after(&dl, 3u32, 300i64), -1i64, "deadline: 300 + 400 passes 650");
+  expectInt(after(&dl, 4u32, 700i64), -1i64, "deadline: 700 + 800 passes 650");
+  expectInt(after(&dl, 3u32, 251i64), -1i64, "deadline: 251 + 400 passes 650");
+  expectInt(after(&e, 30u32, 100000i64), 1000i64, "no deadline, no cut");
 
   done()
 }
