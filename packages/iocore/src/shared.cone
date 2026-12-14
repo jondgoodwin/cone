@@ -1438,8 +1438,10 @@ pub struct Shared is Move, Sendable {
       }
     }
     // A deadline or a group done with is answered by the Loop, as at a start
+    // No deadline and no group: nothing to be due, so the check is skipped (the clock is read once, for the
+    // stamps)
     let now = Instant.now();
-    if dueOutcome(r, now) != 0u32 {return issueNot;}
+    if hasLimit(r) && dueOutcome(r, now) != 0u32 {return issueNot;}
     #if #os == .windows {
       // A datagram on a worker-side socket tried under the shared lock (tryPublic) is started there, and
       // left for 'listStarted' if the kernel keeps it
@@ -2003,6 +2005,16 @@ fn watchNoAt(e: *SEntry, write: bool) *u32 {
   if write {&(*e).wwatchNo as *u32} else {&(*e).rwatchNo as *u32}
 }
 
+// Whether record r has a deadline or a group: only then can it be due at an issue
+fn hasLimit(r: &mut OpCore) bool {
+  var lim = r.deadline < forever();
+  match r.group {
+    case let Some(g) {lim = true;}
+    else {}
+  }
+  lim
+}
+
 // What a record's group and deadline say at 'now': diag.outcomeCancelled for a
 // group cancelled, diag.outcomeTimedOut for a deadline (its own or its
 // group's) reached, else 0
@@ -2375,7 +2387,6 @@ fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u
   if rc == 0i32 {
     // Done at once, and no packet will come: the port is skipped on success
     if started {mem.atomicStore[u32](&r.ustate as *u32, usNone, MemOrder.Relaxed);}
-    r.dequeued = Instant.now();
     if r.kind == diag.kindRecv || r.kind == diag.kindRecvFrom || r.kind == diag.kindRecvMany {r.bufGrow(usize.from(got));}
     if r.kind == diag.kindRecvMany {
       r.batchOne(false);
@@ -2427,7 +2438,6 @@ fn winIssueFile(p: *OpCore, raw: usize, now: Instant) u32 {
     let code = GetLastError();
     // Pending: nothing of the record is touched here after (its completion may be taken at once)
     if code == errorIoPending {return issuePending;}
-    r.dequeued = Instant.now();
     if code == errorHandleEof {return answeredHere(p, diag.outcomeDone, 0usize, 0u32);}
     return answeredHere(p, diag.outcomeFailed, 0usize, code);
   }
@@ -2465,7 +2475,6 @@ fn winIssuePipe(p: *OpCore, raw: usize, now: Instant) u32 {
     let code = GetLastError();
     // Pending: nothing of the record is touched here after (its completion may be taken at once)
     if code == errorIoPending {return issuePending;}
-    r.dequeued = Instant.now();
     if !write && code == errorBrokenPipe {return answeredHere(p, diag.outcomeDone, 0usize, 0u32);}
     return answeredHere(p, diag.outcomeFailed, 0usize, code);
   }
@@ -2516,7 +2525,6 @@ fn winIssueGather(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     libc.free(bufs as *u8);
   }
   if rc == 0i32 {
-    r.dequeued = Instant.now();
     return answeredHere(p, diag.outcomeDone, usize.from(got), 0u32);
   }
   if code == errorIoPending {return issuePending;}
