@@ -6,3 +6,7 @@ Design (see header of metrics.cone): Counter/Gauge/Histogram = structs of Atomic
 Likely compile fixes: `out <- n` vs append on &mut String, `&Array[&str,0]()` empty-array spelling, copying Arc out of list elements (may need clone), enum comments, `const` u8, f64 `1.0/0.0`, Histogram.bucket/ buckets name clash (field `buckets` vs method `buckets()` and `sum`: rename fields to counts/total), `let a,b = f()` multi-return syntax.
 TODO: tests (8 threads x100000 counter+gauge exact; boundaries; NaN; negative; huge; empty histogram render; escaping; duplicate; cap; stable order; exact expected text), prove-first: new tests fail on master (package absent: log it), examples/serve.cone via actorhttp (15 lines), README/library catalogue line (doc/library/*.html, check_catalogue.py), PR body listing every new public name; full test_congo.
 Prove-first log on master: not yet made.
+
+## Lane 4447 addendum (14 Dec ~03:40)
+Added tests/threads.cone, histogram.cone, render.cone and examples/serve.cone, all UNCOMPILED (expected text in render.cone is a guess at FloatText output and `1`/`+Inf` spellings; fix after first run). Remove tests/first.cone if redundant.
+Build still never ran: loaded-run -LrBuild (lane 4447, from 02:31) waited >70 min: first the dispatcher quiet window (to 07:36), then lane 4217's timing.flag; it never gave exit 76. Re-run: `. build\env.ps1`; in packages\metrics `pwsh -NoProfile -File C:\src\zz-cone-module-tools\loaded-run.ps1 -LrBuild -LrLane <N> python C:\src\cone-wt-4442\tools\congo\congo.py test`.
