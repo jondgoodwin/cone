@@ -99,7 +99,7 @@ fn dict_corpus() -> String {
     s
 }
 
-fn text_corpus() -> String {
+fn text_corpus(mail: bool) -> String {
     let mut r = Rng(3);
     let mut s = String::with_capacity(10485760 + 100);
     let mut words = 0u32;
@@ -127,6 +127,9 @@ fn text_corpus() -> String {
             s.push(';');
         }
         words += 1;
+        if mail && words % 40 == 0 {
+            s.push_str(&format!(" user{:02}@host{:02}.example.com", words / 40 % 100, words / 4000 % 100));
+        }
         s.push(if words % 12 == 0 { '\n' } else { ' ' });
     }
     s
@@ -145,6 +148,20 @@ fn pattern_of(row: &str) -> &'static str {
         "(?-u)(GET|POST|PUT) /(\\w+)\\?x=(\\d+)"
     } else if row.starts_with("p5") {
         P5
+    } else if row.starts_with("q1") {
+        "ERROR|WARN|FATAL"
+    } else if row.starts_with("q2") {
+        "[0-9]+ms"
+    } else if row.starts_with("q3") {
+        "^(\\d{4})-(\\d\\d)-(\\d\\d)T(\\S+) (\\w+) (.*)$"
+    } else if row.starts_with("q4") {
+        "(?i)error"
+    } else if row.starts_with("q5") {
+        "\\w+"
+    } else if row.starts_with("q6") {
+        "^2026-11-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ ERROR"
+    } else if row.starts_with("q7") {
+        "[\\w.+-]+@[\\w-]+\\.[\\w.]+"
     } else if row.starts_with("u1") {
         "\\w+ing\\b"
     } else if row.starts_with("u2") {
@@ -165,12 +182,29 @@ trait Side {
     fn is_match(&self, text: &str) -> bool;
     fn find_all(&self, text: &str) -> (u64, u64);
     fn caps_all(&self, text: &str) -> (u64, u64);
+    // the groups of the first match only: (1 or 0, checksum)
+    fn caps_first(&self, text: &str, h: u64) -> (u64, u64);
 }
 
 struct A(Regex);
 struct B(PikeVM, std::cell::RefCell<regex_automata::nfa::thompson::pikevm::Cache>);
 
 impl Side for A {
+    fn caps_first(&self, text: &str, h: u64) -> (u64, u64) {
+        match self.0.captures(text) {
+            Some(c) => {
+                let mut h = h;
+                for i in 0..c.len() {
+                    match c.get(i) {
+                        Some(m) => h = mix(mix(h, m.start() as u64 + 1), m.end() as u64 + 1),
+                        None => h = mix(h, 0),
+                    }
+                }
+                (1, h)
+            }
+            None => (0, h),
+        }
+    }
     fn is_match(&self, text: &str) -> bool {
         self.0.is_match(text)
     }
@@ -198,6 +232,22 @@ impl Side for A {
 }
 
 impl Side for B {
+    fn caps_first(&self, text: &str, h: u64) -> (u64, u64) {
+        let mut cache = self.1.borrow_mut();
+        let mut c = self.0.create_captures();
+        self.0.captures(&mut cache, text, &mut c);
+        if !c.is_match() {
+            return (0, h);
+        }
+        let mut h = h;
+        for i in 0..c.group_len() {
+            match c.get_group(i) {
+                Some(sp) => h = mix(mix(h, sp.start as u64 + 1), sp.end as u64 + 1),
+                None => h = mix(h, 0),
+            }
+        }
+        (1, h)
+    }
     fn is_match(&self, text: &str) -> bool {
         self.0.is_match(&mut self.1.borrow_mut(), text)
     }
@@ -234,6 +284,22 @@ fn make(side: &str, pat: &str) -> Box<dyn Side> {
         let cache = vm.create_cache();
         Box::new(B(vm, std::cell::RefCell::new(cache)))
     }
+}
+
+fn lcaps_row(re: &dyn Side, text: &str) -> (u64, u64) {
+    let b = text.as_bytes();
+    let (mut pos, mut n, mut h) = (0usize, 0u64, 0u64);
+    while pos < b.len() {
+        let mut e = pos;
+        while e < b.len() && b[e] != b'\n' {
+            e += 1;
+        }
+        let (c, nh) = re.caps_first(&text[pos..e], h);
+        n += c;
+        h = nh;
+        pos = e + 1;
+    }
+    (n, h)
 }
 
 fn is_row(re: &dyn Side, text: &str) -> (u64, u64) {
@@ -278,6 +344,23 @@ pub fn run(args: &[String]) {
         us = t0.elapsed().as_micros();
         count = n;
         sum = n;
+    } else if row == "qcompile" {
+        let pats: Vec<&str> = ["q1", "q2", "q3", "q4", "q5", "q6", "q7"].iter().map(|r| pattern_of(r)).collect();
+        let t0 = Instant::now();
+        let mut n = 0u64;
+        for _ in 0..300 {
+            for p in &pats {
+                if side == "a" {
+                    n += Regex::new(p).unwrap().captures_len() as u64;
+                } else {
+                    let vm = PikeVM::new(p).unwrap();
+                    n += vm.get_nfa().group_info().group_len(PatternID::ZERO) as u64;
+                }
+            }
+        }
+        us = t0.elapsed().as_micros();
+        count = n;
+        sum = n;
     } else if row == "adv64k" || row == "adv1m" {
         let size = if row == "adv64k" { 65536 } else { 1048576 };
         let hay = "a".repeat(size);
@@ -294,8 +377,10 @@ pub fn run(args: &[String]) {
     } else {
         let (text, reps) = if row.starts_with("p5") {
             (dict_corpus(), 10)
-        } else if row.starts_with("p6") || row.starts_with("u1") || row.starts_with("u2") {
-            (text_corpus(), 1)
+        } else if row.starts_with("q7") {
+            (text_corpus(true), 1)
+        } else if row.starts_with("p6") || row.starts_with("u1") || row.starts_with("u2") || row.starts_with("q5") {
+            (text_corpus(false), 1)
         } else {
             (log_corpus(), 1)
         };
@@ -305,6 +390,8 @@ pub fn run(args: &[String]) {
         for _ in 0..reps {
             out = if row.ends_with("-is") {
                 is_row(re.as_ref(), &text)
+            } else if row.ends_with("-lcaps") {
+                lcaps_row(re.as_ref(), &text)
             } else if row.ends_with("-caps") {
                 re.caps_all(&text)
             } else {
