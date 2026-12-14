@@ -4918,12 +4918,16 @@ class MsvcEnvironmentCache(unittest.TestCase):
         fake = self.root / "vcvars64.bat"
         done = self.root / "finished.txt"
         write(fake, f"@echo starting\n@ping -n 8 127.0.0.1 >nul\n@echo done>\"{done}\"\n")
+        before = os.environ.get("CONGO_VCVARS_TIMEOUT")
         os.environ["CONGO_VCVARS_TIMEOUT"] = "2"
         try:
             with self.assertRaises(congo.CongoError) as caught:
                 self.real(dict(os.environ), str(fake))
         finally:
-            os.environ.pop("CONGO_VCVARS_TIMEOUT", None)
+            if before is None:
+                os.environ.pop("CONGO_VCVARS_TIMEOUT", None)
+            else:
+                os.environ["CONGO_VCVARS_TIMEOUT"] = before
         text = str(caught.exception)
         for part in (str(fake), "2 s", "starting", "CONGO_VCVARS_TIMEOUT"):
             self.assertIn(part, text)
