@@ -106,8 +106,8 @@ python3 test/run.py --conec build/x64-release/conec
   `libLLVM.so`; a 1.6 MB `conec`). Keep that change local; never commit it.
 - On Linux `conec` makes position-independent code by default (Ubuntu's `cc` links PIE); `--nopic`
   opts out.
-- Congo runs on Linux (`python3 tools/congo/congo.py test` in a package's folder, `conec` at
-  `build/x64-release/conec`). Packages built on Windows alone (`sdl` and what draws) do not build or
+- Congo runs on Linux (`tools/congo/congo test` in a package's folder, the Cone Congo that the cmake
+  build above makes beside `conec` at `build/x64-release/congo`; `CONGO_PY=1` runs the frozen `congo.py`). Packages built on Windows alone (`sdl` and what draws) do not build or
   run there; a package's README says what it needs.
 - A test whose output differs by system has `name.linux.out` beside `name.out` (Congo reads
   `name.<host>.out` first). Write tests to print the same everywhere where possible, asking

@@ -108,7 +108,7 @@ sanitizer runtime is the compiler's own.
 
 Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`. Put
 `tools/congo/` on `PATH` to type `congo`. Both run **the Cone Congo**, which one
-CMake build makes beside `conec` (`congo.exe` in the build folder; no Python
+CMake build makes beside `conec` (`congo.exe`, or `congo` on Linux and macOS, in the build folder; no Python
 needed: `tools/congo/bootstrap.cmake`), or `tools/congo/build/debug/congo.exe`
 from `congo build` in `tools/congo`, or the one `CONGO_EXE` names. If none is
 built they print how to build it. `congo.py` is the **old Python implementation,
