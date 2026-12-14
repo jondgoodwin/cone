@@ -29,7 +29,9 @@
 //   u.effectivePort()  u.isHttp()  u.isSecure()  u.sameOrigin(o)  defaultPort(scheme)
 //   HostKind: Empty, Name, Ipv4, Ipv6
 //   UrlError: e.at e.why String() <- e                                     (ERRORS)
-//   encodeComponent(s)  decode(s)  removeDotSegments(path)               (HELPERS)
+//   encodeComponent(s)  encodePath(s)  encodeQuery(s)  decode(s)  decodeQuery(s)
+//   queryPairs(query)  queryString(pairs)  removeDotSegments(path)       (HELPERS)
+//   (hex text of bytes, and back: format's hexBytes and parseHexBytes)
 //
 // READING. 'Url.parse' takes an absolute URL: a scheme, then what follows
 // it as RFC 3986's generic syntax splits it (its appendix B). Spaces and C0
@@ -71,12 +73,16 @@
 // HELPERS. 'encodeComponent(s)' percent-encodes every byte that is not
 // unreserved (a letter, a digit, '-', '.', '_', '~'): for a value put into a
 // query or a path segment. 'decode(s)' undoes percent-encoding, None when a
-// '%' is not followed by two hex digits.
+// '%' is not followed by two hex digits. 'encodePath(s)' keeps what a path may
+// hold ('/', ':', '@', the sub-delims). A query's names and values are form-encoded
+// (a space is '+'): 'encodeQuery(s)' and 'decodeQuery(s)' do one, 'queryPairs(q)'
+// reads a whole query into (name, value) pairs and 'queryString(pairs)' writes one
+// (no '?'); 'u.queryValue(name)' is the first value of a name.
 //
 // Not here yet: WHATWG's URL standard where it parts from RFC 3986 (a '\'
 // read as '/' in http URLs, hosts written in decimal or hex as IPv4, its
 // own percent-encode sets per scheme); internationalized names (IDNA);
-// a query's name=value pairs as data (application/x-www-form-urlencoded).
+// a query's name=value pairs as data (application/x-www-form-urlencoded)
 
 mod url;
 
@@ -143,6 +149,66 @@ pub fn encodeComponent(text: &str) String {
   var i = 0usize;
   while i < s.len {
     if isUnreserved(s[i]) {out.appendByte(s[i]);} else {appendEncoded(&uni out, s[i]);}
+    i = i + 1usize;
+  }
+  out
+}
+
+// A path with every byte percent-encoded that a path may not hold as it is: the
+// unreserved characters, the sub-delims, ':', '@' and '/' stay. Whole paths, not segments
+// (a segment with a '/' in it is encodeComponent's)
+pub fn encodePath(text: &str) String {
+  let s: &Array[u8] = text;
+  var out = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    let c = s[i];
+    if isUnreserved(c) || isSubDelim(c) || c == ':' || c == '@' || c == '/' {out.appendByte(c);}
+    else {appendEncoded(&uni out, c);}
+    i = i + 1usize;
+  }
+  out
+}
+
+// A name or value for a query string, as an HTML form writes it: the unreserved characters
+// stay, a space is '+', every other byte is %XX (a literal '+' is %2B)
+pub fn encodeQuery(text: &str) String {
+  let s: &Array[u8] = text;
+  var out = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    if isUnreserved(s[i]) {out.appendByte(s[i]);}
+    else if s[i] == ' ' {out.appendByte('+');}
+    else {appendEncoded(&uni out, s[i]);}
+    i = i + 1usize;
+  }
+  out
+}
+
+// A query's name or value with its form-encoding undone: '+' is a space and %XX is its
+// byte; None when a '%' is not followed by two hex digits (queryPairs keeps a bad escape
+// as written; this refuses it)
+pub fn decodeQuery(text: &str) Option[String] {
+  let s: &Array[u8] = text;
+  var plus = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    plus.appendByte(if s[i] == '+' {' '} else {s[i]});
+    i = i + 1usize;
+  }
+  decode(plus.view())
+}
+
+// The query string for these name and value pairs, each encodeQuery'd: [("a","x y"),("b","1")]
+// is 'a=x+y&b=1'. No pairs is the empty text; no '?' is added. The inverse of queryPairs
+pub fn queryString(pairs: &List[(String, String)]) String {
+  var out = String();
+  var i = 0usize;
+  while i < pairs.len() {
+    if i > 0usize {out.appendByte('&');}
+    out.append(encodeQuery(pairs[i].0.view()).view());
+    out.appendByte('=');
+    out.append(encodeQuery(pairs[i].1.view()).view());
     i = i + 1usize;
   }
   out
