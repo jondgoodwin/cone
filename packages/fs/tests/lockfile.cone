@@ -1,0 +1,147 @@
+// LockFile: an exclusive advisory lock held until dropped, and released when the process dies.
+//
+//   - tryAcquire on a free path makes the file and holds the lock; a second tryAcquire of the same
+//     path, in this process, fails ResourceBusy; after release, or the owner's death, it succeeds;
+//   - a child process holding the lock makes this process's tryAcquire fail ResourceBusy, and the
+//     lock is free again once the child is killed;
+//   - a lock held here makes a child's tryAcquire fail (the child exits 0 for 'busy');
+//   - acquire on a free path takes it; a folder or a missing folder is refused.
+
+mod lockfile;
+
+import testing use *;
+import collections use *;
+import ioerror use IoErrorKind;
+import path use Path;
+import time use Duration, Instant;
+import thread;
+import process;
+import fs;
+
+// The child that takes the lock, says so by making the marker file, and sleeps until killed
+fn holder(lock: &Path, marker: &Path) i32 {
+  match fs.LockFile.tryAcquire(lock) {
+    case let Ok(l) {
+      if fs.writeFile(marker, "up") is Err { return 2i32; }
+      var i = 0i32;
+      while i < 600i32 {
+        thread.sleep(Duration.fromMillis(100i64));
+        i = i + 1i32;
+      }
+      0i32
+    }
+    case is Err { 3i32 }
+  }
+}
+
+// The child that tries once: exit 0 if the lock was busy, 1 if it got it
+fn prober(lock: &Path) i32 {
+  match fs.LockFile.tryAcquire(lock) {
+    case let Ok(l) { 1i32 }
+    case let Err(e) { if e.kind() == IoErrorKind.ResourceBusy {0i32} else {4i32} }
+  }
+}
+
+fn busy(lock: &Path) bool {
+  match fs.LockFile.tryAcquire(lock) {
+    case let Err(e) { e.kind() == IoErrorKind.ResourceBusy }
+    case is Ok { false }
+  }
+}
+
+fn free(lock: &Path) bool {
+  match fs.LockFile.tryAcquire(lock) {
+    case is Ok { true }
+    case is Err { false }
+  }
+}
+
+fn command(exe: &String, mode: &str, a: &Path, b: &Path) List[String] {
+  var c = List[String]();
+  c.push(String.from(exe.view()));
+  c.push(String.from(mode));
+  c.push(String.from(a.view()));
+  if !b.isEmpty() { c.push(String.from(b.view())); }
+  c
+}
+
+fn main() i32 {
+  let a = process.args();
+  if a.len() >= 4usize && a[1usize].equals("--hold") {
+    return holder(&Path.from(a[2usize].view()), &Path.from(a[3usize].view()));
+  }
+  if a.len() >= 3usize && a[1usize].equals("--probe") {
+    return prober(&Path.from(a[2usize].view()));
+  }
+  var exe = String();
+  match process.currentExe() {
+    case let Ok(e) { exe = String.from(e.view()); }
+    case is Err { require(false, "currentExe"); }
+  }
+  match fs.tempDir() {
+    case let Err(e) { expect(false, "tempDir makes a folder"); }
+    case let Ok(t) {
+      let dir = t.path();
+      let lock = dir.join("app.lock");
+
+      expect(!fs.exists(&lock), "no lock file yet");
+      match fs.LockFile.tryAcquire(&lock) {
+        case let Err(e) { expect(false, "tryAcquire on a free path"); }
+        case let Ok(l0) {
+          var l = l0;
+          expect(fs.isFile(&lock), "tryAcquire makes the lock file");
+          expect(l.path().view() == lock.view(), "path() is the path it was given");
+          expect(busy(&lock), "a second tryAcquire in this process: ResourceBusy");
+          // another process, while this one holds it
+          match process.run(command(&exe, "--probe", &lock, &Path.from("")).view()) {
+            case let Ok(o) { expectUInt(u64.from(o.exitCode), 0u64, "a child's tryAcquire is busy while this process holds it"); }
+            case is Err { expect(false, "run the probing child"); }
+          }
+          l.release();
+          expect(free(&lock), "after release it is free (and that holder dropped at once)");
+        }
+      }
+      expect(free(&lock), "a dropped lock is free");
+      expect(fs.exists(&lock), "the lock file stays");
+
+      // acquire, which waits, on a free path
+      match fs.LockFile.acquire(&lock) {
+        case let Ok(l) { expect(busy(&lock), "acquire holds it"); }
+        case is Err { expect(false, "acquire on a free path"); }
+      }
+      expect(free(&lock), "and drops it");
+
+      // refusals
+      match fs.LockFile.tryAcquire(dir) {
+        case let Err(e) { expect(true, "a folder is refused"); }
+        case is Ok { expect(false, "a folder is refused"); }
+      }
+      match fs.LockFile.tryAcquire(&dir.join("no/such/x.lock")) {
+        case let Err(e) { expect(e.kind() == IoErrorKind.NotFound, "a missing folder: NotFound"); }
+        case is Ok { expect(false, "a missing folder fails"); }
+      }
+
+      // held by a child
+      let marker = dir.join("marker");
+      match process.launch(command(&exe, "--hold", &lock, &marker).view()) {
+        case let Err(e) { expect(false, "launch the holder"); }
+        case let Ok(child) {
+          let t0 = Instant.now();
+          while !fs.exists(&marker) && t0.elapsed() < Duration.fromSeconds(30i64) {
+            thread.sleep(Duration.fromMillis(20i64));
+          }
+          require(fs.exists(&marker), "the child took the lock");
+          expect(busy(&lock), "a child holds it: ResourceBusy here");
+          child.kill();
+          var got = false;
+          let t1 = Instant.now();
+          while !got && t1.elapsed() < Duration.fromSeconds(10i64) {
+            if free(&lock) { got = true; } else { thread.sleep(Duration.fromMillis(20i64)); }
+          }
+          expect(got, "once the child is killed the lock is free");
+        }
+      }
+    }
+  }
+  done()
+}
