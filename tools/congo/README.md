@@ -1260,6 +1260,16 @@ Visual Studio's environment, in the Congo home (below).
   An inherited x64 environment is used as it is, and an x86 one is converted
   by a run of `vcvars64.bat` each time, as before.
 
+  **`CONE_VCVARS_NOCACHE=1`** in the environment captures it again, as
+  `--no-cache` does: for a test, or after a Visual Studio install changed in a
+  way the key does not see. A run of `vcvars64.bat` is stopped after
+  **`CONGO_VCVARS_TIMEOUT`** seconds (default 120) with an error that says so,
+  so a hung run fails plainly instead of holding the build. `test/run.py` keeps
+  its own copy of the captured environment, `%LOCALAPPDATA%\cone\vcvars-env.json`
+  (it applies the changes to the environment it starts from, as the file here
+  does), and takes both variables too; callers starting together there take a
+  lock, so one runs the batch file and the others read what it wrote.
+
 What these tools print, Congo reads in the encoding each writes: `conec`'s
 messages, and `vswhere`'s answer (asked with `-utf8`), as UTF-8; what
 `link.exe` and `vcvars64.bat` print, in the code page of the console Congo

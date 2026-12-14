@@ -251,6 +251,23 @@ fn runVcvars(changes: &mut EnvChanges) Result[Vcvars, String] {
   runVcvarsAt(&vcvars, changes)
 }
 
+// The seconds a run of vcvars64.bat may take: CONGO_VCVARS_TIMEOUT, a positive whole number, else 120. A hung run
+// fails plainly instead of holding the build
+fn vcvarsTimeoutSeconds() i64 {
+  let raw = envOr("CONGO_VCVARS_TIMEOUT", "");
+  let text = raw.view();
+  var value = 0i64;
+  var good = text.len() > 0usize && text.len() <= 6usize;
+  var i = 0usize;
+  while good && i < text.len() {
+    let b = text[i];
+    if b >= '0' && b <= '9' { value = value * 10i64 + (i64.from(b) - 48i64); }
+    else { good = false; }
+    i = i + 1usize;
+  }
+  if good && value > 0i64 { value } else { 120i64 }
+}
+
 // The same, of the vcvars64.bat given
 fn runVcvarsAt(vcvars: &Path, changes: &mut EnvChanges) Result[Vcvars, String] {
   let vcvarsText = native(vcvars);
@@ -263,8 +280,15 @@ fn runVcvarsAt(vcvars: &Path, changes: &mut EnvChanges) Result[Vcvars, String] {
   var out = String();
   var err = String();
   var code = 0u32;
-  match process.runLine(line.view()) {
+  let limit = vcvarsTimeoutSeconds();
+  match process.runLine(line.view(), process.Options(timeout: time.Duration.fromSeconds(limit))) {
     case let Ok(ok) {
+      if ok.timedOut {
+        var note = String.from(vcvarsText.view());
+        note <- " did not finish in "; note <- limit;
+        note <- " s and was stopped (CONGO_VCVARS_TIMEOUT sets the limit, in seconds)";
+        return Err[Vcvars, String](note);
+      }
       out = ok.stdout.clone();
       err = consoleText(ok.stderr.view());
       code = ok.exitCode;
