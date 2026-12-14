@@ -51,7 +51,7 @@ import thread;
 
 // -------- jitter --------
 
-// How a wait is spread so many clients do not retry together; formulas above
+/// How a wait is spread so many clients do not retry together; formulas above
 pub enum Jitter {
   None;
   Full;
@@ -67,9 +67,9 @@ enum Shape {
 
 // -------- the policy --------
 
-// A retry policy, a plain value. Build it with one of the three shape
-// functions, then adjust with the 'with' functions, each of which answers a
-// changed copy.
+/// A retry policy, a plain value. Build it with one of the three shape
+/// functions, then adjust with the 'with' functions, each of which answers a
+/// changed copy.
 pub struct Backoff {
   shape: Shape;
   firstNs: i64;
@@ -79,19 +79,19 @@ pub struct Backoff {
   attempts: u32;  // 0 = no limit
   deadlineNs: i64; // < 0 = none
 
-  // The same wait, 'd', every time
+  /// The same wait, 'd', every time
   pub fn constant(d: Duration) Backoff {
     let n = clampLow(d.nanos());
     Backoff(Shape.Constant, n, 0i64, n, Jitter.None, 0u32, -1i64)
   }
 
-  // 'first', then 'first + step', ... held to 'max'
+  /// 'first', then 'first + step', ... held to 'max'
   pub fn linear(first: Duration, step: Duration, max: Duration) Backoff {
     let m = clampLow(max.nanos());
     Backoff(Shape.Linear, minI(clampLow(first.nanos()), m), clampLow(step.nanos()), m, Jitter.None, 0u32, -1i64)
   }
 
-  // 'first', then times 'factor' each time ('factor' a whole number), held to 'max'
+  /// 'first', then times 'factor' each time ('factor' a whole number), held to 'max'
   pub fn exponential(first: Duration, factor: i64, max: Duration) Backoff {
     let m = clampLow(max.nanos());
     Backoff(Shape.Exponential, minI(clampLow(first.nanos()), m), factor, m, Jitter.None, 0u32, -1i64)
@@ -101,30 +101,30 @@ pub struct Backoff {
     Backoff(shape, firstNs, step, maxNs, j, attempts, deadlineNs)
   }
 
-  // At most 'n' tries in all; 0 is no limit
+  /// At most 'n' tries in all; 0 is no limit
   pub fn withMaxAttempts(self: &, n: u32) Backoff {
     Backoff(shape, firstNs, step, maxNs, jit, n, deadlineNs)
   }
 
-  // No wait may end later than 'd' after the first try began
+  /// No wait may end later than 'd' after the first try began
   pub fn withDeadline(self: &, d: Duration) Backoff {
     Backoff(shape, firstNs, step, maxNs, jit, attempts, clampLow(d.nanos()))
   }
 
-  // The wait before jitter after the 'n'-th try failed (n from 1; 0 reads as 1)
+  /// The wait before jitter after the 'n'-th try failed (n from 1; 0 reads as 1)
   pub fn nominal(self: &, n: u32) Duration {
     Duration.fromNanos(nominalNs(self, n))
   }
 
-  // How long to wait after try number 'attempt' failed, or None to stop
-  // because the attempt limit is met. Pure: it sleeps nothing and reads no clock
+  /// How long to wait after try number 'attempt' failed, or None to stop
+  /// because the attempt limit is met. Pure: it sleeps nothing and reads no clock
   pub fn delay(self: &, attempt: u32, rng: &uni Rng) Option[Duration] {
     if attempts != 0u32 && attempt >= attempts { return None[Duration]; }
     Some[Duration](Duration.fromNanos(jittered(self, attempt, rng)))
   }
 
-  // 'delay', and also None if 'elapsed' (time since the first try began) plus
-  // the wait would pass the deadline
+  /// 'delay', and also None if 'elapsed' (time since the first try began) plus
+  /// the wait would pass the deadline
   pub fn delayAfter(self: &, attempt: u32, elapsed: Duration, rng: &uni Rng) Option[Duration] {
     match self.delay(attempt, rng) {
       case let Some(d) {
@@ -199,16 +199,16 @@ fn jittered(p: &Backoff, attempt: u32, rng: &uni Rng) i64 {
 
 // -------- the helper --------
 
-// What one try answers: a value, a failure worth another try, or one that
-// cannot succeed and stops the helper at once
+/// What one try answers: a value, a failure worth another try, or one that
+/// cannot succeed and stops the helper at once
 pub enum Verdict[T, E] {
   Done(T);
   Retry(E);
   Fatal(E);
 }
 
-// Why 'run' gave up: the last error, the tries made, the time spent, and
-// whether it was a Fatal (true) or the policy running out (false)
+/// Why 'run' gave up: the last error, the tries made, the time spent, and
+/// whether it was a Fatal (true) or the policy running out (false)
 pub struct RetryError[E] {
   pub last: E;
   pub attempts: u32;
@@ -216,15 +216,15 @@ pub struct RetryError[E] {
   pub fatal: bool;
 }
 
-// Try 'f(1)', 'f(2)', ... under 'policy', sleeping (thread.sleep) the policy's
-// wait between tries, until Done or Fatal, or until the policy says stop
+/// Try 'f(1)', 'f(2)', ... under 'policy', sleeping (thread.sleep) the policy's
+/// wait between tries, until Done or Fatal, or until the policy says stop
 pub fn run[T, E, F: fn(attempt: u32) Verdict[T, E]](policy: &Backoff, rng: &uni Rng, f: F) Result[T, RetryError[E]] {
   var clock = Clock.real();
   runWith[T, E, F](policy, rng, &uni clock, f)
 }
 
-// 'run' on a given clock. A real clock sleeps for real; a synthetic one is
-// advanced by each wait instead, so a test never sleeps and can read the sum
+/// 'run' on a given clock. A real clock sleeps for real; a synthetic one is
+/// advanced by each wait instead, so a test never sleeps and can read the sum
 pub fn runWith[T, E, F: fn(attempt: u32) Verdict[T, E]](policy: &Backoff, rng: &uni Rng, clock: &uni Clock, f: F) Result[T, RetryError[E]] {
   let start = clock.now();
   var attempt = 1u32;
