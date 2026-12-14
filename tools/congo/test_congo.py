@@ -56,6 +56,29 @@ def write(path: Path, text: str) -> None:
     path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
 
 
+class ChangedDuringBuild(unittest.TestCase):
+    """A package's source changes after Congo scanned it (a merge into the folder
+    a long build reads its packages from). The description is written from the
+    scan, so the compile would run on a source that imports what the description
+    does not provide: Congo refuses with a message that says so, rather than
+    conec's 'build description provides nothing' (row 1537)."""
+    def package(self, tmp: str, header: str):
+        root = Path(tmp) / "env"
+        write(root / "src" / "env.cone", header + "\nlet x: Int;\n")
+        pkg = congo.Package("env", "0.1.0", "library", root, root / "src" / "env.cone")
+        return pkg, congo.scan_package(pkg)
+
+    def test_an_import_added_since_the_scan_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg, tree = self.package(tmp, "mod env;\nimport libc;\n")
+            congo.check_scan_current(pkg, tree)
+            write(pkg.src, "mod env;\nimport libc;\nimport path use Path;\nlet x: Int;\n")
+            with self.assertRaises(congo.CongoError) as caught:
+                congo.check_scan_current(pkg, tree)
+            self.assertIn("changed since Congo read it", str(caught.exception))
+            self.assertIn("env", str(caught.exception))
+
+
 class HeaderScan(unittest.TestCase):
     def scan(self, text: str) -> congo.Header:
         with tempfile.TemporaryDirectory() as tmp:
