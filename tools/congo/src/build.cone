@@ -201,7 +201,7 @@ fn build(s: &mut Session, top: usize) Result[Path, String] {
     say("Finished", finished.view());
     return Ok[Path, String](obj);
   }
-  let exeName = cat(name.view(), ".exe");
+  let exeName = cat(name.view(), exeExt());
   let exe = s.out.join(exeName.view());
   match link(s, &plan, &objs, &exe, true) {
     case is Ok {}
@@ -238,7 +238,7 @@ fn buildProgram(s: &mut Session, file: &Path, dest: &Path) Result[Path, String] 
     case var Ok(ok) { pkg <-> ok; }
     case let Err(e) { return Err[Path, String](e.clone()); }
   }
-  let exeName = cat(pkg.name.view(), ".exe");
+  let exeName = cat(pkg.name.view(), exeExt());
   let top = s.reg.add(pkg);
   match restore(&mut s.reg, top) {
     case is Ok {}
@@ -350,7 +350,7 @@ fn compileUnit(conec: &Path, reg: &Registry, plan: &Plan, u: usize, out: &Path, 
     }
   }
   let incl = includeFor(pkg, out);
-  let objName = cat(pkg.name.view(), if lto {".bc"} else {".obj"});
+  let objName = cat(pkg.name.view(), if lto {".bc"} else {objExt()});
   let obj = out.join(objName.view());
   let isLibrary = output.equals("library");
   var outputs = List[Path]();
@@ -896,7 +896,7 @@ fn ltoLink(s: &Session, bitcode: &List[Path], exe: &Path, announce: bool) Result
   while i < bitcode.len() {
     var name = String();
     name.appendUInt(u64.from(i));
-    name <- ".obj";
+    name <- objExt();
     objs.push(place.join(name.view()));
     i = i + 1usize;
   }
@@ -1107,6 +1107,74 @@ fn link(s: &mut Session, plan: &Plan, objs: &List[Path], exe: &Path, announce: b
   succeeded()
 }
 
+// The link on Linux and macOS: the C compiler driver over the objects, any
+// CONGO_LINK_EXTRA files (split on blanks), conestd, the libraries; the
+// program exports cnmalloc_* through --dynamic-list, and a release link drops
+// the sections nothing reaches (congo.py, Linker.command)
+fn runPosixLink(s: &mut Session, objOrder: &List[Path], exe: &Path, libraries: &List[String], paths: &List[Path]) LinkRun {
+  var command = List[String]();
+  command.push(native(&s.linker.tool));
+  var i = 0usize;
+  while i < objOrder.len() {
+    command.push(native(&objOrder[i]));
+    i = i + 1usize;
+  }
+  let extra = envOr("CONGO_LINK_EXTRA", "");
+  let words = splitText(extra.view(), ' ');
+  i = 0usize;
+  while i < words.len() {
+    if !words[i].isEmpty() { command.push(words[i].clone()); }
+    i = i + 1usize;
+  }
+  command.push(native(&s.linker.conestd));
+  i = 0usize;
+  while i < paths.len() {
+    let place = native(&paths[i]);
+    command.push(cat("-L", place.view()));
+    i = i + 1usize;
+  }
+  i = 0usize;
+  while i < libraries.len() {
+    command.push(cat("-l", libraries[i].view()));
+    i = i + 1usize;
+  }
+  let exeText = native(exe);
+  let dynamic = cat(exeText.view(), ".dynlist");
+  var wrote = true;
+  let dynamicPath = Path.from(dynamic.view());
+  match fs.writeFile(&dynamicPath, "{\n  cnmalloc_*;\n};\n") {
+    case is Ok {}
+    case is Err { wrote = false; }
+  }
+  if !wrote { return LinkRun(command, 1u32, false, cat("could not write ", dynamic.view(), "\n")); }
+  command.push(cat("-Wl,--dynamic-list=", dynamic.view()));
+  if s.mode.equals("release") {
+    command.push(String.from(if hostIsMacos() {"-Wl,-dead_strip"} else {"-Wl,--gc-sections"}));
+  }
+  command.push(String.from("-o"));
+  command.push(exeText.clone());
+  command.push(String.from("-lm"));
+  command.push(String.from("-lpthread"));
+  command.push(String.from("-ldl"));
+  var code = 0u32;
+  var ran = true;
+  var said = String();
+  match process.run(command.view()) {
+    case let Ok(ok) {
+      code = ok.exitCode;
+      said = consoleText(ok.stdout.view());
+      let err = consoleText(ok.stderr.view());
+      said <- err.view();
+    }
+    case let Err(e) {
+      ran = false;
+      let why = String() <- e;
+      said = cat(command[0usize].view(), " could not run: ", why.view(), "\n");
+    }
+  }
+  LinkRun(command, code, ran, said)
+}
+
 // One run of the linker: the line it was given, its exit status, whether it
 // could be started, and what it said
 struct LinkRun {
@@ -1126,6 +1194,7 @@ struct LinkRun {
 // Studio's environment again may find another link.exe.
 fn runLink(s: &mut Session, objOrder: &List[Path], exe: &Path, libraries: &List[String], paths: &List[Path]) LinkRun {
   var command = List[String]();
+  if !onWindows() { return runPosixLink(s, objOrder, exe, libraries, paths); }
   command.push(native(&s.linker.tool));
   command.push(String.from("/NOLOGO"));
   var i = 0usize;
