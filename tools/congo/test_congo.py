@@ -4964,6 +4964,33 @@ class MsvcEnvironmentCache(unittest.TestCase):
         change(data)
         file.write_text(json.dumps(data), encoding="utf-8")
 
+    def test_cone_vcvars_nocache_captures_again(self):
+        self.assertEqual(self.made(), (1, False))
+        self.assertEqual(self.made(), (1, True))
+        os.environ["CONE_VCVARS_NOCACHE"] = "1"
+        try:
+            self.assertEqual(self.made(), (2, False))
+        finally:
+            del os.environ["CONE_VCVARS_NOCACHE"]
+        self.assertEqual(self.made(), (2, True))
+
+    def test_a_hung_vcvars_run_fails_at_the_limit(self):
+        bat = self.root / "vcvars64.bat"
+        bat.write_text("@echo off\r\nping -n 60 127.0.0.1 >nul\r\n", encoding="utf-8")
+        before = os.environ.get("CONGO_VCVARS_TIMEOUT")
+        os.environ["CONGO_VCVARS_TIMEOUT"] = "2"
+        try:
+            started = time.monotonic()
+            with self.assertRaises(congo.CongoError) as caught:
+                self.real(dict(os.environ), str(bat))
+            self.assertIn("CONGO_VCVARS_TIMEOUT", str(caught.exception))
+            self.assertLess(time.monotonic() - started, 40)
+        finally:
+            if before is None:
+                del os.environ["CONGO_VCVARS_TIMEOUT"]
+            else:
+                os.environ["CONGO_VCVARS_TIMEOUT"] = before
+
     def test_the_environment_is_captured_once_and_captured_again_when_stale(self):
         first = self.linker()
         self.assertEqual((self.runs, first.cached), (1, False))
