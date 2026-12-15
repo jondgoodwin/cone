@@ -4605,7 +4605,9 @@ class BuildCache(unittest.TestCase):
             write(script, f"""
                 @echo off
                 "{self.conec}" %*
-                if not defined CONGO_TEST_CLOBBER exit /b %errorlevel%
+                set status=%errorlevel%
+                if defined CONGO_TEST_EDIT copy /y "%CONGO_TEST_EDIT_FROM%" "%CONGO_TEST_EDIT%" >nul
+                if not defined CONGO_TEST_CLOBBER exit /b %status%
                 echo half-written> "%CONGO_TEST_CLOBBER%"
                 if not defined CONGO_TEST_HANG exit /b 1
                 echo started> "%CONGO_TEST_HANG%\\started"
@@ -4623,6 +4625,7 @@ class BuildCache(unittest.TestCase):
                 #!/bin/sh
                 "{self.conec}" "$@"
                 status=$?
+                [ -n "$CONGO_TEST_EDIT" ] && cp "$CONGO_TEST_EDIT_FROM" "$CONGO_TEST_EDIT"
                 [ -z "$CONGO_TEST_CLOBBER" ] && exit $status
                 echo half-written > "$CONGO_TEST_CLOBBER"
                 [ -z "$CONGO_TEST_HANG" ] && exit 1
@@ -4633,6 +4636,35 @@ class BuildCache(unittest.TestCase):
                 """)
             script.chmod(0o755)
         return script
+
+    def test_a_package_changed_during_the_build_is_refused_by_name(self):
+        """The source of app changes while the build compiles what it needs
+        (a merge into the folder a long build reads): app's description would
+        be written from the scan before the change, so Congo refuses, naming
+        the cause (row 1544, as row 1537 for congo.py)."""
+        app = self.chain()
+        self.env["CONEC"] = str(self.wrapper())
+        self.env["CONESTD"] = str(congo.conestd_path(self.conec))
+        later = self.root / "app-later.cone"
+        write(later, """
+            mod app;
+
+            import stdio;
+            import mid;
+            import libc;
+
+            fn main() i32 {
+              stdio.print <- mid.twice();
+              stdio.print <- "\\n";
+              0i32
+            }
+            """)
+        self.env["CONGO_TEST_EDIT"] = str(app / "src" / "app.cone")
+        self.env["CONGO_TEST_EDIT_FROM"] = str(later)
+        run = self.congo("run", cwd=app, ok=False)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("changed since Congo read it", run.stderr)
+        self.assertIn("package app", run.stderr)
 
     def test_a_compile_that_fails_or_is_killed_leaves_no_key(self):
         app = self.chain()

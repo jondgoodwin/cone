@@ -540,3 +540,45 @@ fn visitModule(pkg: &Package, mods: &List[Module], reg: &Registry, m: usize,
   state.set(m, visited);
   succeeded()
 }
+
+// What a description is written from (congo.py's tree_shape): each module's
+// name, files, imports and extends, in the tree's order. Two scans of an
+// unchanged package give the same text.
+fn treeShape(mods: &List[Module]) String {
+  var s = String.from("");
+  var i = 0usize;
+  while i < mods.len() {
+    let m = &mods[i];
+    s.append(m.name.view()); s.append("\n");
+    var f = 0usize;
+    while f < m.files.len() {
+      let shownFile = shown(&m.files[f]);
+      s.append(" file "); s.append(shownFile.view()); s.append("\n");
+      f = f + 1usize;
+    }
+    var k = 0usize;
+    while k < m.imports.len() {
+      s.append(" import "); s.append(m.imports[k].written.view()); s.append("\n");
+      k = k + 1usize;
+    }
+    if m.hasExtends { s.append(" extends "); s.append(m.extended.written.view()); s.append("\n"); }
+    i = i + 1usize;
+  }
+  s
+}
+
+// Refuses a package whose source has changed since Congo scanned it (congo.py's
+// check_scan_current, row 1537). A build scans every package first and compiles
+// them in turn; a package a merge updates meanwhile would otherwise have a
+// description written from the old scan, and the compiler would fail with 'the
+// build description provides nothing for import ...', naming no cause.
+fn checkScanCurrent(pkg: &Package, scanned: &List[Module]) {
+  match scanPackage(pkg) {
+    case let Ok(now) {
+      if treeShape(&now).equals(treeShape(scanned).view()) { return; }
+    }
+    case is Err {}
+  }
+  let place = shown(&pkg.root);
+  fail(cat("package ", pkg.name.view(), ": its source (", place.view(), ") has changed since Congo read it at the start of this build, so the build description Congo wrote from it would not match the source; something updated the package while the build ran. Build again"));
+}
