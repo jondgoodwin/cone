@@ -259,7 +259,7 @@ pub struct Writer is Move {
   // room (an idle writer lends no empty block); a fallible one takes it now (the
   // pool may refuse it, and the writer is starved, b already held). A buffer in
   // use that holds nothing stays in use after b. An empty b is dropped. A starved writer drops b
-  pub fn putBuf(self: &uni, b: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn putBuf(self: &mut, b: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if refused || b.len() == 0usize {return;}
     if buf.len() == 0usize {
       _ = chain.push(b);        // a mark taken in the empty buffer now names b: truncateTo keeps the buffer in use
@@ -304,7 +304,7 @@ pub struct Writer is Move {
   // the same size in its place. A buffer that holds an unfilled slot, or
   // follows one, is not given: a panic. A pool that has no more to give panics,
   // as 'IoBuf(size)' does
-  pub fn take(self: &uni, file: &Array[u8] = srcFile(), line: u32 = srcLine()) IoBuf {
+  pub fn take(self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) IoBuf {
     if refused {return IoBuf();}
     if chain.segments() > 0usize {
       match self.popHeld() {
@@ -342,7 +342,7 @@ pub struct Writer is Move {
   }
 
   // The oldest buffer held, unless it holds or follows an unfilled slot or a live mark
-  fn popHeld(self: &uni) Option[IoBuf] {
+  fn popHeld(self: &mut) Option[IoBuf] {
     match self.holdOrd() {
       case let Some(ord) {if first >= ord {return None[IoBuf];}}
       case is None[usize] {}
@@ -449,7 +449,7 @@ pub struct Writer is Move {
   // As finish for a writer from tryMake: None when the pool refused a block,
   // and then every byte held goes back to the pool. Not starved, it is
   // finish, a panic over an unfilled slot included
-  pub fn tryFinish(self: &uni, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[Chain] {
+  pub fn tryFinish(self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[Chain] {
     if !refused {return Some[Chain](self.finish(file, line));}
     var all = Chain.make(0xFFFFFFFFFFFFFFFFusize);
     all <-> chain;
@@ -734,7 +734,7 @@ pub struct Writer is Move {
   }
 
   // n bytes of value b
-  pub fn repeat(self: &uni, b: u8, n: usize) {
+  pub fn repeat(self: &mut, b: u8, n: usize) {
     var left = n;
     while left > 0usize {
       let k = buf.putRepeat(b, left);
@@ -744,7 +744,7 @@ pub struct Writer is Move {
   }
 
   // Zeros up to the next multiple of align of 'total()' (none if already there)
-  pub fn pad(self: &uni, align: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn pad(self: &mut, align: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if align == 0usize {panic("streams: Writer.pad to an alignment of 0", file, line);}
     let rem = self.total() % align;
     if rem != 0usize {self.repeat(0u8, align - rem);}
@@ -758,7 +758,7 @@ pub struct Writer is Move {
   }
 
   // A number, its most significant byte first
-  pub fn putBE[T](self: &uni, v: T) inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
+  pub fn putBE[T](self: &mut, v: T) inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     if !buf.putNum[T](v, true) {
       if self.rollFor(mem.sizeof[T]()) {_ = buf.putNum[T](v, true);}
     }
@@ -771,7 +771,7 @@ pub struct Writer is Move {
   }
 
   // The low nbytes (1 to 8) of v, most significant first: a panic if v does not fit them
-  pub fn putUintBE(self: &uni, v: u64, nbytes: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn putUintBE(self: &mut, v: u64, nbytes: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.putUint(v, nbytes, true, file, line);
   }
 
