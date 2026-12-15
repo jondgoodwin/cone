@@ -1,6 +1,6 @@
 // Parallel loops: a range of work spread over the actors' workers (the
 // package's header, PARALLEL LOOPS). This is the LOW-LEVEL form: a callable
-// that takes an index range, called as a library. The language's 'parallel each'
+// that takes an index range, called as a library. The language's `parallel each`
 // is written over the same machinery (parallelEach, below), and checks the
 // rules of its body at compile time; for a caller of parallelRange they are its
 // own, beyond what a Shareable body is checked for.
@@ -24,7 +24,7 @@
 //                          grain (except the last of a range that does not
 //                          divide), and return when all have finished. The body
 //                          is a callable taking (lo, hi): a closure, a function
-//                          reference or a struct with a '()', lent for the
+//                          reference or a struct with a `()`, lent for the
 //                          call, and Shareable
 //   actors.parallelRangeThen(lo, hi, grain, body, onDone)
 //                          the same, but return at once: whichever piece
@@ -36,7 +36,7 @@
 //   actors.RangeBody       fn(lo usize, hi usize)
 //   actors.PieceFn         &fn(data *u8, lo usize, hi usize)
 //   actors.parallelEach(lo, hi, piece, data)
-//                          what a 'parallel each' becomes: parallelRange that
+//                          what a `parallel each` becomes: parallelRange that
 //                          splits on demand (no grain), and the messages the
 //                          pieces send to actors gathered and sent after the
 //                          loop in iteration order (SENDS GATHERED). Called by
@@ -52,13 +52,13 @@
 // the items of its own sub-range (or its own locals), through a raw pointer or
 // an atomic (a body that changes a variable it borrows, or holds an Rc or a
 // &uni, is refused as not Shareable); it must read what it shares only if no
-// piece writes it; and it must not 'await', or block on anything another piece
+// piece writes it; and it must not `await`, or block on anything another piece
 // or the loop's caller must do (a piece is run to completion on the worker's
 // stack, and a loop that waited could not finish). It may call
 // parallelRange itself: the inner loop finishes inside the piece that began
 // it. It may send messages (their order across pieces is not defined; a
 // parallelEach's are gathered). A body that breaks these rules races: nothing
-// here checks it, and 'parallel each' refuses such a body where it is written.
+// here checks it, and `parallel each` refuses such a body where it is written.
 //
 // SPLIT ON DEMAND (Cilk, TBB, Rayon). The loop starts as ONE task, the whole
 // range [lo, hi), which the caller runs itself. Whoever runs a task splits it
@@ -114,17 +114,21 @@
 // counted (liveScheduled) so that finalAll() does not stop the workers while
 // it is unfinished.
 
-// The body of a loop: a sub-range [lo, hi) of the range, called possibly many
-// times and at once on different pieces. A callable of this signature is what
-// parallelRange and parallelRangeThen take (a closure, a function reference, or
-// a struct with a '()' of it), as a '[F: RangeBody + Shareable]'
+/// The body of a loop: a sub-range [lo, hi) of the range, called possibly many
+/// times and at once on different pieces.
+///
+/// A callable of this signature is what
+/// parallelRange and parallelRangeThen take (a closure, a function reference, or
+/// a struct with a `()` of it), as a `[F: RangeBody + Shareable]`
 pub alias RangeBody = fn(lo: usize, hi: usize);
 
-// How the runtime itself holds a body, and how the compiler's code hands it one:
-// a function reference and a pointer to the record of what the body uses, which
-// the function is given beside a sub-range. The compiler outlines a 'parallel
-// each' loop into such a function (genlpar.c) and calls parallelEach or parSeam
-// with it; parallelRange and parallelRangeThen make one of a callable
+/// How the runtime itself holds a body, and how the compiler's code hands it one:
+/// a function reference and a pointer to the record of what the body uses, which
+/// the function is given beside a sub-range.
+///
+/// The compiler outlines a 'parallel
+/// each' loop into such a function (genlpar.c) and calls parallelEach or parSeam
+/// with it; parallelRange and parallelRangeThen make one of a callable
 pub alias PieceFn = &fn(data: *u8, lo: usize, hi: usize);
 
 // How many tasks a deque holds
@@ -137,25 +141,40 @@ const taskMask = 127u64;
 // a task reads what it needs from it before its own subtraction, since the
 // caller of a blocking loop may return the instant the count reaches zero.
 struct LoopRec {
-  pub remaining: usize;         // items not yet run (atomic)
+  /// items not yet run (atomic)
+  pub remaining: usize;
+  /// The most items one task runs.
   pub grain: usize;
+  /// The loop's body, called for each range of items.
   pub body: PieceFn;
+  /// The data the body is called with.
   pub data: *u8;
-  pub onDone: &fn(arg: *u8);     // called by the last task, scheduled form only
+  /// called by the last task, scheduled form only
+  pub onDone: &fn(arg: *u8);
+  /// The argument `onDone` is called with.
   pub doneArg: *u8;
-  pub scheduled: bool;          // a heap block, with an onDone to call
-  pub adaptive: bool;           // splits on demand (a 'parallel each'), not to 'grain'
-  pub costTicks: u64;           // adaptive: clock ticks the cost guard spent running costItems items inline
+  /// a heap block, with an onDone to call
+  pub scheduled: bool;
+  /// splits on demand (a `parallel each`), not to `grain`
+  pub adaptive: bool;
+  /// adaptive: clock ticks the cost guard spent running costItems items inline
+  pub costTicks: u64;
+  /// The items the cost guard ran inline to measure what an item costs.
   pub costItems: u64;
 }
 
 // A task: a range of a loop. It is a plain value; a deque holds copies.
 struct Task {
+  /// The loop this task belongs to.
   pub rec: *LoopRec;
+  /// The first item of the task's range.
   pub lo: usize;
+  /// One past the last item of the task's range.
   pub hi: usize;
-  pub splits: u32;              // adaptive loops: how many more times this piece may split
-  pub stolen: bool;             // taken from another deque by a thief (set by stealTask)
+  /// adaptive loops: how many more times this piece may split
+  pub splits: u32;
+  /// taken from another deque by a thief (set by stealTask)
+  pub stolen: bool;
 }
 
 // A queue of tasks under a lock (a Mutex per worker, held for a few
@@ -163,9 +182,13 @@ struct Task {
 // thieves take at the oldest. 'n' is how many it holds, written under the
 // lock, and read without it where a look is enough.
 struct TaskDeque {
+  /// The lock that guards the deque.
   pub lock: sync.Mutex;
+  /// How many tasks the deque holds.
   pub n: u64;
-  pub head: u64;                // the position of the oldest, counting up for ever
+  /// the position of the oldest, counting up for ever
+  pub head: u64;
+  /// The tasks themselves.
   pub items: Array[Task, 128];
 }
 
@@ -524,29 +547,31 @@ fn noteCost(winTicks: u64, winItems: usize, allTicks: u64, allItems: usize) {
 // (Jon, 9 Oct 2026: 25 us to 2.2 us on 1,000 cheap items) capped an expensive
 // loop of 611 items at about 8 pieces; Jon, 9 Nov 2026, replaced it with this.
 
-// Run body over the range [lo, hi) of indexes, in pieces of at least grain
-// items (a range no longer than grain is one call, made at once on the
-// caller's thread, with nothing else started) on the workers of the actors'
-// scheduler, and return when every piece has finished. An empty range
-// (hi <= lo) calls nothing. The caller works on its own loop while it waits.
-//
-// The body is any callable taking a sub-range: a closure written at the call
-// (it reaches what it uses by borrowing it or by listing it), a function
-// reference, or a struct with a '()'. It is lent for the call, and compiled
-// for each body: the call of it from a piece is the body itself, not a call
-// through a reference. Its pieces run at the same time, so it must be
-// Shareable (what it holds is safe to read from several threads, which refuses
-// a body that borrows a variable it changes, or holds an Rc), and it takes
-// `self: &`, so a body that changes a variable it borrows is refused.
-//
-// This is the low-level form: 'parallel each' sits on parallelEach, which
-// shares its machinery. Beyond what the compiler checks of a body here, it
-// TRUSTS ITS CALLER on the body's rules: the body writes only the items of the
-// sub-range it is handed (through a raw pointer, or an atomic), reads shared
-// data that no piece writes, and does not 'await' or wait on another piece
-// (this file's header, WHAT THE BODY MAY DO). It may be called from main, from
-// any thread, or from inside an actor's behaviour, where the actor is not run
-// again until it returns; the workers are started if no actor has started them.
+/// Run body over the range [lo, hi) of indexes, in pieces of at least grain
+/// items (a range no longer than grain is one call, made at once on the
+/// caller's thread, with nothing else started) on the workers of the actors'
+/// scheduler, and return when every piece has finished.
+///
+/// An empty range
+/// (hi <= lo) calls nothing. The caller works on its own loop while it waits.
+///
+/// The body is any callable taking a sub-range: a closure written at the call
+/// (it reaches what it uses by borrowing it or by listing it), a function
+/// reference, or a struct with a `()`. It is lent for the call, and compiled
+/// for each body: the call of it from a piece is the body itself, not a call
+/// through a reference. Its pieces run at the same time, so it must be
+/// Shareable (what it holds is safe to read from several threads, which refuses
+/// a body that borrows a variable it changes, or holds an Rc), and it takes
+/// `self: &`, so a body that changes a variable it borrows is refused.
+///
+/// This is the low-level form: `parallel each` sits on parallelEach, which
+/// shares its machinery. Beyond what the compiler checks of a body here, it
+/// TRUSTS ITS CALLER on the body's rules: the body writes only the items of the
+/// sub-range it is handed (through a raw pointer, or an atomic), reads shared
+/// data that no piece writes, and does not `await` or wait on another piece
+/// (this file's header, WHAT THE BODY MAY DO). It may be called from main, from
+/// any thread, or from inside an actor's behaviour, where the actor is not run
+/// again until it returns; the workers are started if no actor has started them.
 pub fn parallelRange[F: fn(lo: usize, hi: usize) + Shareable](lo: usize, hi: usize, grain: usize, body: &F) {
   rangeRun(lo, hi, grain, false, &callBody[F], body as *F as *u8);
 }
@@ -584,14 +609,16 @@ fn rangeRun(lo: usize, hi: usize, grain: usize, adaptive: bool, body: PieceFn, d
   helpUntilDone(s, p);
 }
 
-// The loop a 'parallel each' becomes (the compiler outlines the loop's body
-// into a function, whose first parameter is a record of the variables it uses):
-// a range loop that splits on demand (runTask, adaptive): no grain, a budget of
-// splits that a thief renews. The workers are
-// started if no actor has started them. The body's rules are the language's:
-// the compiler has checked them. Unlike parallelRange, it gathers the messages
-// the pieces send to actors and sends them after the loop, in iteration order
-// (SENDS GATHERED, below).
+/// The loop a `parallel each` becomes (the compiler outlines the loop's body
+/// into a function, whose first parameter is a record of the variables it uses):
+/// a range loop that splits on demand (runTask, adaptive): no grain, a budget of
+/// splits that a thief renews.
+///
+/// The workers are
+/// started if no actor has started them. The body's rules are the language's:
+/// the compiler has checked them. Unlike parallelRange, it gathers the messages
+/// the pieces send to actors and sends them after the loop, in iteration order
+/// (SENDS GATHERED, below).
 pub fn parallelEach(lo: usize, hi: usize, body: PieceFn, data: *u8) {
   if hi <= lo {
     return;
@@ -663,41 +690,60 @@ var @threadlocal curPiece: usize = 0usize;
 // the pieces that sent something, a stack of records pushed as the pieces end
 // (the head's address, atomic)
 struct EachLoop {
+  /// The body of the loop, called for each piece.
   pub body: PieceFn;
+  /// The data the body is called with.
   pub data: *u8;
+  /// The pieces' records of what they sent, a stack pushed as the pieces end.
   pub records: usize;
-  pub group: usize;         // the cancel group the pieces run in: a handle the loop's starter keeps alive until the loop ends, or 0 (THE GROUP TRAVELS)
+  /// the cancel group the pieces run in: a handle the loop's starter keeps alive until the loop ends, or 0 (THE GROUP TRAVELS)
+  pub group: usize;
 }
 
 // What a piece is while it runs: on the stack of gatherPiece
 struct Piece {
+  /// The loop this piece belongs to.
   pub owner: *EachLoop;
+  /// The first item of the piece.
   pub lo: usize;
-  pub rec: *PieceRec;       // its messages, once it has sent one
-  pub prev: usize;          // the piece this thread was running when it began
+  /// its messages, once it has sent one
+  pub rec: *PieceRec;
+  /// the piece this thread was running when it began
+  pub prev: usize;
 }
 
 // The messages one piece sent, in the order it sent them
 struct PieceRec {
-  pub next: *PieceRec;      // the loop's stack
+  /// the loop's stack
+  pub next: *PieceRec;
+  /// The first item of the piece.
   pub lo: usize;
+  /// The first message the piece sent.
   pub first: *Sent;
+  /// The last message the piece sent.
   pub last: *Sent;
 }
 
 // A message kept: its link, the actor's mailbox, and what delivers it (the
 // message type is known to the function alone)
 struct Sent {
+  /// The next message sent.
   pub next: *Sent;
+  /// The actor's header the message goes to.
   pub h: *Header;
+  /// The function that delivers the message.
   pub deliver: &fn(e: *Sent);
 }
 
 // A kept message of type M, laid out as a Sent followed by the message
 struct SentMsg[M: Sendable] {
+  /// The next message sent.
   pub next: *Sent;
+  /// The actor's header the message goes to.
   pub h: *Header;
+  /// The function that delivers the message.
   pub deliver: &fn(e: *Sent);
+  /// The message.
   pub msg: M;
 }
 
@@ -814,18 +860,20 @@ fn sendGathered(job: *EachLoop) {
   }
 }
 
-// The same loop, started and left: it returns at once, and the piece that
-// finishes last calls onDone, on whichever thread runs it, exactly once; for an
-// empty range, or one no longer than grain, onDone is called before this
-// returns, after the single call of body for the latter. The first task goes on
-// top of the caller's own queue if it is a worker, else on the shared deque,
-// and workers take it from there. Both callables are moved in, since they
-// outlive this call: each is kept in an owner of its own and finalized when the
-// loop has finished (the body after its last piece, onDone after its call), so
-// a closure listing what it uses (a closure that borrows a local is refused:
-// the local would be gone) is the shape of both. The body is Sendable and
-// Shareable, being called from several threads at once, and onDone Sendable.
-// The same trust in the body's rules as parallelRange.
+/// The same loop, started and left: it returns at once, and the piece that
+/// finishes last calls onDone, on whichever thread runs it, exactly once; for an
+/// empty range, or one no longer than grain, onDone is called before this
+/// returns, after the single call of body for the latter.
+///
+/// The first task goes on
+/// top of the caller's own queue if it is a worker, else on the shared deque,
+/// and workers take it from there. Both callables are moved in, since they
+/// outlive this call: each is kept in an owner of its own and finalized when the
+/// loop has finished (the body after its last piece, onDone after its call), so
+/// a closure listing what it uses (a closure that borrows a local is refused:
+/// the local would be gone) is the shape of both. The body is Sendable and
+/// Shareable, being called from several threads at once, and onDone Sendable.
+/// The same trust in the body's rules as parallelRange.
 pub fn parallelRangeThen[B: fn(lo: usize, hi: usize) + Sendable + Shareable, D: fn() + Sendable](
     lo: usize, hi: usize, grain: usize, body: B, onDone: D) {
   let box = libc.malloc(mem.sizeof[ThenBox]()) as *ThenBox;
@@ -840,7 +888,9 @@ pub fn parallelRangeThen[B: fn(lo: usize, hi: usize) + Sendable + Shareable, D: 
 
 // What parallelRangeThen keeps while the loop runs, in a block of its own
 struct ThenBox {
+  /// The loop's body, owned until the loop has finished.
   pub body: Uni[imm, fn(lo: usize, hi: usize) + Sendable + Shareable];
+  /// The function called once the loop has finished.
   pub onDone: Uni[fn() + Sendable];
 }
 
@@ -928,23 +978,34 @@ var @threadlocal curActor: usize = 0usize;
 
 // A loop a behaviour began, and how to go on when it has finished
 struct ParPending {
+  /// The header of the actor whose behaviour is waiting for its loop.
   pub h: *Header;
+  /// The first item of the loop.
   pub lo: usize;
+  /// One past the last item of the loop.
   pub hi: usize;
-  pub body: PieceFn;            // the compiler's piece, handed 'caps'
-  pub caps: *u8;                // the block of copies the pieces read, or 0 (freed when the loop ends)
-  pub resume: *u8;              // the seam's resume function
-  pub id: u64;                  // the record's slot in the pending table
-  pub hasId: bool;              // false where the record is empty
-  pub job: *EachLoop;           // the loop's gathering of sends, once it has begun
-  pub group: *CancelGroup;      // a copy of the behaviour's cancel group (another owner), or null: the rest of the behaviour and the loop's sends run in it
-  pub child: *CancelGroup;      // the loop's own child of that group, made when the loop begins, which its pieces run in; null with no group
+  /// the compiler's piece, handed `caps`
+  pub body: PieceFn;
+  /// the block of copies the pieces read, or 0 (freed when the loop ends)
+  pub caps: *u8;
+  /// the seam's resume function
+  pub resume: *u8;
+  /// the record's slot in the pending table
+  pub id: u64;
+  /// false where the record is empty
+  pub hasId: bool;
+  /// the loop's gathering of sends, once it has begun
+  pub job: *EachLoop;
+  /// a copy of the behaviour's cancel group (another owner), or null: the rest of the behaviour and the loop's sends run in it
+  pub group: *CancelGroup;
+  /// the loop's own child of that group, made when the loop begins, which its pieces run in; null with no group
+  pub child: *CancelGroup;
 }
 
 fn nullPar() *ParPending {null}
 
-// A block of 'size' bytes for the copies a loop's pieces read, kept by the
-// compiler's code until parSeam hands it over
+/// A block of `size` bytes for the copies a loop's pieces read, kept by the
+/// compiler's code until parSeam hands it over
 pub fn parBlock(size: usize) *u8 {
   let b = libc.malloc(size);
   if b as usize == 0usize {
@@ -953,10 +1014,12 @@ pub fn parBlock(size: usize) *u8 {
   b
 }
 
-// A behaviour's 'parallel each' over [lo, hi), cut at the loop's end: note it in
-// the actor whose behaviour is running, to begin once the behaviour has
-// returned. 'resume' is the seam's resume function and 'id' its record's slot
-// in the pending table (hasId false: no record)
+/// A behaviour's `parallel each` over [lo, hi), cut at the loop's end: note it in
+/// the actor whose behaviour is running, to begin once the behaviour has
+/// returned.
+///
+/// `resume` is the seam's resume function and `id` its record's slot
+/// in the pending table (hasId false: no record)
 pub fn parSeam(lo: usize, hi: usize, body: PieceFn, caps: *u8, resume: *u8, id: u64, hasId: bool) {
   let h = curActor as *Header;
   if h as usize == 0usize {

@@ -1,99 +1,99 @@
-// The logsink package: a console sink for the trace package. It writes one text line an event:
-//
-//   2026-11-11T09:30:15.250Z INFO fetcher fetched bytes=5120 took=830000ns
-//   2026-11-11T09:30:15.251Z WARN fetcher the server said 503 status=503
-//   2026-11-11T09:30:15.251Z INFO fetcher request begin url="http://x/a b" span=7
-//
-//   mod app;
-//   import trace use Level;
-//   import logsink;
-//
-//   fn main() i32 {
-//     logsink.install(Level.Info);     // the one sink, wanting errors, warnings and info
-//     ...
-//   }
-//
-//   ConsoleSink                the sink: 'is trace.Sink'
-//   install(max)               installs one, wanting kinds no more detailed than 'max'
-//   FileSink                   a sink that appends the same lines to a file: 'is trace.Sink'
-//   FileLog                    the program's handle on an installed FileSink: 'failures()', 'path()'
-//   installFile(path, max)     opens the file for appending and installs a FileSink; the FsError if it cannot
-//   installRotatingFile(path, max, maxBytes, keep)   as installFile, rotating app.log to app.log.1 .. .keep by size
-//   formatLine(e, at, line)  the line layout as a pure function of an event and a time: what 'record' writes
-//
-//   JsonConsoleSink, JsonFileSink    the same two sinks writing one JSON object a line (below, THE JSON LINE)
-//   installJson(max), installJsonWith(max, statics)
-//   installJsonFile(path, max), installRotatingJsonFile(path, max, maxBytes, keep), installRotatingJsonFileWith(.., statics)
-//   StaticFields               'service', 'version', 'host' ...: members written first on every JSON line
-//   formatJson(e, at, line), formatJsonWith(e, at, statics, line)   the JSON layout as a pure function
-//
-// THE JSON LINE. One object and a newline, for a collector (Loki, Elastic, Datadog) that wants fields, not text:
-//
-//   {"service":"api","time":"2026-11-11T09:30:15.250Z","level":"INFO","target":"fetcher","message":"fetched","bytes":5120,"took":830000}
-//
-// The static fields, then time (as in the text line), level (upper case), target, message (the text, or the kind's
-// name), for an interval "phase" ("begin"/"end") and "span", then each field under its declared name: i64 and
-// u64 as numbers, f64 as a number or null (NaN, infinity), bool, text as a string, a duration as nanoseconds,
-// a time as the facade's tick count (a number: ticks are no date). Text is escaped by a small escaper of this
-// package (the json package's writer owns its output string and refuses invalid UTF-8): control bytes as
-// \u00XX or \n \r \t, each ill-formed UTF-8 run as U+FFFD, U+2028 and U+2029 as escapes. The JSON sinks share
-// the text sinks' file, lock and rotation code (installRotatingJsonFile is installRotatingFile with another
-// formatter), so every guarantee below holds for them too. Private values (trace's 'private(&x)') are handled
-// as by the text sinks: no JSON sink allows them, so the facade hands the sink "<private>" in their place.
-//
-// THE LINE. Time, level, target, text, then each field as name=value, separated by single spaces; one event is
-// one line, ended by a newline.
-//
-//   time    RFC 3339 in UTC with milliseconds, always 24 bytes: '2026-11-11T09:30:15.250Z'. It is the wall clock
-//           read when 'record' runs (an event's own time is the facade's monotonic ticks, which is no date), so
-//           it may differ from the event's moment by the time a thread spent between emitting and recording.
-//   level   the kind's level, upper case: ERROR WARN INFO DEBUG TRACE
-//   target  the kind's target
-//   text    the event's message; an event with none (emit) shows the kind's name. An interval's start and end add
-//           ' begin' or ' end' and, after the fields, span=N. Control bytes in the text are written as \n \r \t
-//           or \xHH, so no event spans two lines.
-//   fields  name=value in the kind's order. Numbers as digits, a bool as true/false, a duration as 'Nns', a time
-//           (the facade's ticks) as its number. A text value shows bare when it is non-empty and holds no space,
-//           '=', '"' or backslash or control byte; else it is in double quotes with \" \\ \n \r \t \xHH escapes.
-//
-// THE FILTER. 'enabled' says yes to a kind whose level is not Off and no more detailed than 'max'. It is the
-// sink's own cut, beside the facade's by target (trace.setLevel, CONE_TRACE), which still applies too.
-//
-// LINES STAY WHOLE. 'record' runs on the emitting thread, many at once. It builds the line in a String of its
-// own (no state is shared between calls: the sink holds only its level and two function pointers, never written
-// after install) and writes it with ONE 'print <- line' of one text: that is a single stdio record, and a record
-// is taken away whole under the console's lock (conestd/stdio.cone), so lines of different threads never
-// interleave, however long.
-//
-// THE ACTORS CONSOLE OWNER. In a program that runs actors, stdio's engine hands every finished record to the
-// owner thread (actors/src/console.cone) instead of writing it. The sink needs to know nothing of that: it
-// prints through stdio like any code, so its line is one record to the owner too, in order with the emitting
-// thread's other prints, and 'trace.flush()' / the program's end drain it with the rest. A behaviour that logs
-// pays a hand-over, not a write. The sink never writes to the console by any other way (no fd of its own).
-//
-// THE FILE SINK. 'FileSink' writes the same 'formatLine' text to a file opened by 'fs.append' (made if missing;
-// an existing file keeps its bytes, so a second program run, or a second install of one path, adds to it).
-// CONCURRENCY: A LOCK. The file and the count of failed writes live in one 'Arc[Mutex, FileState]'. 'record'
-// builds its line on the emitting thread with no lock held, then takes the mutex for ONE 'File.write' of the
-// whole line and gives it back, so lines of any threads or actors never interleave, and the lock covers only
-// the write system call. (An owner thread with a queue, the console's pattern, would make an event cost a
-// hand-over and lose the line when the program dies before the owner runs; here an event is in the file, in
-// the OS's hands, when 'record' returns, so a crash loses at most the event in flight.) Each thread's own
-// events stay in the order it emitted them, since each write finishes before that thread's next 'record'.
-// FLUSHING. Nothing is buffered by this package: each event is one write to the descriptor. 'flush()' (what
-// 'trace.flush()' calls) is an fsync, to reach the disk; per event it would cost a disk wait a line. So lines
-// are written through with no fsync per event: a process crash loses nothing already recorded, while an OS
-// crash between flushes may lose lines.
-// ERRORS. A file that cannot be opened is 'installFile''s Err, the 'FsError' of 'fs.append'. A write that
-// fails after that (disk full, the file gone from under it) is counted, not raised: the event is lost, the
-// later events are tried again, and 'FileLog.failures()' says how many have failed so far. A sink that is
-// already installed is an Err too (code EBUSY, op "installFile"), the file closed again.
-//
-// ROTATION. See 'installRotatingFile': by size, whole lines, under the same lock as the write.
-//
-// NOT HERE: rotation by time, colour, a stream other than standard output.
-//
-// The package imports trace, calendar, time, collections, stdio, fs, path, posix and sync.
+//! The logsink package: a console sink for the trace package. It writes one text line an event:
+//!
+//!   2026-11-11T09:30:15.250Z INFO fetcher fetched bytes=5120 took=830000ns
+//!   2026-11-11T09:30:15.251Z WARN fetcher the server said 503 status=503
+//!   2026-11-11T09:30:15.251Z INFO fetcher request begin url="http://x/a b" span=7
+//!
+//!   mod app;
+//!   import trace use Level;
+//!   import logsink;
+//!
+//!   fn main() i32 {
+//!     logsink.install(Level.Info);     // the one sink, wanting errors, warnings and info
+//!     ...
+//!   }
+//!
+//!   ConsoleSink                the sink: `is trace.Sink`
+//!   install(max)               installs one, wanting kinds no more detailed than `max`
+//!   FileSink                   a sink that appends the same lines to a file: `is trace.Sink`
+//!   FileLog                    the program's handle on an installed FileSink: `failures()`, `path()`
+//!   installFile(path, max)     opens the file for appending and installs a FileSink; the FsError if it cannot
+//!   installRotatingFile(path, max, maxBytes, keep)   as installFile, rotating app.log to app.log.1 .. .keep by size
+//!   formatLine(e, at, line)  the line layout as a pure function of an event and a time: what `record` writes
+//!
+//!   JsonConsoleSink, JsonFileSink    the same two sinks writing one JSON object a line (below, THE JSON LINE)
+//!   installJson(max), installJsonWith(max, statics)
+//!   installJsonFile(path, max), installRotatingJsonFile(path, max, maxBytes, keep), installRotatingJsonFileWith(.., statics)
+//!   StaticFields               `service`, `version`, `host` ...: members written first on every JSON line
+//!   formatJson(e, at, line), formatJsonWith(e, at, statics, line)   the JSON layout as a pure function
+//!
+//! THE JSON LINE. One object and a newline, for a collector (Loki, Elastic, Datadog) that wants fields, not text:
+//!
+//!   {"service":"api","time":"2026-11-11T09:30:15.250Z","level":"INFO","target":"fetcher","message":"fetched","bytes":5120,"took":830000}
+//!
+//! The static fields, then time (as in the text line), level (upper case), target, message (the text, or the kind's
+//! name), for an interval "phase" ("begin"/"end") and "span", then each field under its declared name: i64 and
+//! u64 as numbers, f64 as a number or null (NaN, infinity), bool, text as a string, a duration as nanoseconds,
+//! a time as the facade's tick count (a number: ticks are no date). Text is escaped by a small escaper of this
+//! package (the json package's writer owns its output string and refuses invalid UTF-8): control bytes as
+//! \u00XX or \n \r \t, each ill-formed UTF-8 run as U+FFFD, U+2028 and U+2029 as escapes. The JSON sinks share
+//! the text sinks' file, lock and rotation code (installRotatingJsonFile is installRotatingFile with another
+//! formatter), so every guarantee below holds for them too. Private values (trace's `private(&x)`) are handled
+//! as by the text sinks: no JSON sink allows them, so the facade hands the sink "<private>" in their place.
+//!
+//! THE LINE. Time, level, target, text, then each field as name=value, separated by single spaces; one event is
+//! one line, ended by a newline.
+//!
+//!   time    RFC 3339 in UTC with milliseconds, always 24 bytes: `2026-11-11T09:30:15.250Z`. It is the wall clock
+//!           read when `record` runs (an event's own time is the facade's monotonic ticks, which is no date), so
+//!           it may differ from the event's moment by the time a thread spent between emitting and recording.
+//!   level   the kind's level, upper case: ERROR WARN INFO DEBUG TRACE
+//!   target  the kind's target
+//!   text    the event's message; an event with none (emit) shows the kind's name. An interval's start and end add
+//!           ' begin' or ' end' and, after the fields, span=N. Control bytes in the text are written as \n \r \t
+//!           or \xHH, so no event spans two lines.
+//!   fields  name=value in the kind's order. Numbers as digits, a bool as true/false, a duration as `Nns`, a time
+//!           (the facade's ticks) as its number. A text value shows bare when it is non-empty and holds no space,
+//!           `=`, `"` or backslash or control byte; else it is in double quotes with \" \\ \n \r \t \xHH escapes.
+//!
+//! THE FILTER. `enabled` says yes to a kind whose level is not Off and no more detailed than `max`. It is the
+//! sink's own cut, beside the facade's by target (trace.setLevel, CONE_TRACE), which still applies too.
+//!
+//! LINES STAY WHOLE. `record` runs on the emitting thread, many at once. It builds the line in a String of its
+//! own (no state is shared between calls: the sink holds only its level and two function pointers, never written
+//! after install) and writes it with ONE `print <- line` of one text: that is a single stdio record, and a record
+//! is taken away whole under the console's lock (conestd/stdio.cone), so lines of different threads never
+//! interleave, however long.
+//!
+//! THE ACTORS CONSOLE OWNER. In a program that runs actors, stdio's engine hands every finished record to the
+//! owner thread (actors/src/console.cone) instead of writing it. The sink needs to know nothing of that: it
+//! prints through stdio like any code, so its line is one record to the owner too, in order with the emitting
+//! thread's other prints, and `trace.flush()` / the program's end drain it with the rest. A behaviour that logs
+//! pays a hand-over, not a write. The sink never writes to the console by any other way (no fd of its own).
+//!
+//! THE FILE SINK. `FileSink` writes the same `formatLine` text to a file opened by `fs.append` (made if missing;
+//! an existing file keeps its bytes, so a second program run, or a second install of one path, adds to it).
+//! CONCURRENCY: A LOCK. The file and the count of failed writes live in one `Arc[Mutex, FileState]`. `record`
+//! builds its line on the emitting thread with no lock held, then takes the mutex for ONE `File.write` of the
+//! whole line and gives it back, so lines of any threads or actors never interleave, and the lock covers only
+//! the write system call. (An owner thread with a queue, the console's pattern, would make an event cost a
+//! hand-over and lose the line when the program dies before the owner runs; here an event is in the file, in
+//! the OS's hands, when `record` returns, so a crash loses at most the event in flight.) Each thread's own
+//! events stay in the order it emitted them, since each write finishes before that thread's next `record`.
+//! FLUSHING. Nothing is buffered by this package: each event is one write to the descriptor. `flush()` (what
+//! `trace.flush()` calls) is an fsync, to reach the disk; per event it would cost a disk wait a line. So lines
+//! are written through with no fsync per event: a process crash loses nothing already recorded, while an OS
+//! crash between flushes may lose lines.
+//! ERRORS. A file that cannot be opened is 'installFile''s Err, the `FsError` of `fs.append`. A write that
+//! fails after that (disk full, the file gone from under it) is counted, not raised: the event is lost, the
+//! later events are tried again, and `FileLog.failures()` says how many have failed so far. A sink that is
+//! already installed is an Err too (code EBUSY, op "installFile"), the file closed again.
+//!
+//! ROTATION. See `installRotatingFile`: by size, whole lines, under the same lock as the write.
+//!
+//! NOT HERE: rotation by time, colour, a stream other than standard output.
+//!
+//! The package imports trace, calendar, time, collections, stdio, fs, path, posix and sync.
 
 mod logsink;
 
@@ -107,13 +107,16 @@ import path use Path;
 import posix;
 import sync use Arc, Mutex;
 
+/// A sink that writes each event as a line of text to the console.
 pub struct ConsoleSink is trace.Sink {
   max: Level;
 
+  /// Whether the sink wants events of the kind.
   pub fn enabled(self: &, k: &trace.Info) bool {
     k.level != Level.Off && k.level.rank() <= self.max.rank()
   }
 
+  /// Writes the event as a line of text.
   pub fn record(self: &, e: &trace.Event) {
     var line = String.withCapacity(160usize);
     formatLine(e, Timestamp.now(), &uni line);
@@ -232,14 +235,17 @@ struct FileState {
 
 alias SharedFile = Arc[Mutex, FileState];
 
+/// A sink that writes each event as a line of text to a file.
 pub struct FileSink is trace.Sink {
   max: Level;
   state: SharedFile;
 
+  /// Whether the sink wants events of the kind.
   pub fn enabled(self: &, k: &trace.Info) bool {
     k.level != Level.Off && k.level.rank() <= self.max.rank()
   }
 
+  /// Writes the event as a line of text.
   pub fn record(self: &, e: &trace.Event) {
     var line = String.withCapacity(160usize);
     formatLine(e, Timestamp.now(), &uni line);
@@ -247,22 +253,25 @@ pub struct FileSink is trace.Sink {
     st.put(line.view());
   }
 
+  /// Writes out what the sink has buffered.
   pub fn flush(self: &) {
     let st = &uni *state;
     st.sync();
   }
 }
 
-// The file sink's JSON form: the lines of 'formatJsonWith' written to the same kind of file under the same lock
+/// The file sink's JSON form: the lines of `formatJsonWith` written to the same kind of file under the same lock
 pub struct JsonFileSink is trace.Sink {
   max: Level;
   state: SharedFile;
   statics: StaticFields;
 
+  /// Whether the sink wants events of the kind.
   pub fn enabled(self: &, k: &trace.Info) bool {
     k.level != Level.Off && k.level.rank() <= self.max.rank()
   }
 
+  /// Writes the event as a line of JSON.
   pub fn record(self: &, e: &trace.Event) {
     var line = String.withCapacity(256usize);
     formatJsonWith(e, Timestamp.now(), &statics, &uni line);
@@ -270,22 +279,25 @@ pub struct JsonFileSink is trace.Sink {
     st.put(line.view());
   }
 
+  /// Writes out what the sink has buffered.
   pub fn flush(self: &) {
     let st = &uni *state;
     st.sync();
   }
 }
 
-// The console sink's JSON form: one JSON object a line on standard output, whole under many threads as
-// 'ConsoleSink''s lines are
+/// The console sink's JSON form: one JSON object a line on standard output, whole under many threads as
+/// 'ConsoleSink''s lines are
 pub struct JsonConsoleSink is trace.Sink {
   max: Level;
   statics: StaticFields;
 
+  /// Whether the sink wants events of the kind.
   pub fn enabled(self: &, k: &trace.Info) bool {
     k.level != Level.Off && k.level.rank() <= self.max.rank()
   }
 
+  /// Writes the event as a line of JSON.
   pub fn record(self: &, e: &trace.Event) {
     var line = String.withCapacity(256usize);
     formatJsonWith(e, Timestamp.now(), &statics, &uni line);
@@ -293,16 +305,20 @@ pub struct JsonConsoleSink is trace.Sink {
   }
 }
 
-// Fields written on every JSON line, before the event's own: a service name, a version, a host. Each is a name
-// and a text value; names and values are escaped as the event's text is. Build one, 'add' to it, and give it to
-// 'installJsonWith', 'installRotatingJsonFileWith' or 'formatJsonWith'. A name that an event's own field or a
-// key of the line ('time', 'level', 'target', 'message', 'phase', 'span') also uses appears twice: none is
-// dropped or renamed here.
+/// Fields written on every JSON line, before the event's own: a service name, a version, a host.
+///
+/// Each is a name
+/// and a text value; names and values are escaped as the event's text is. Build one, `add` to it, and give it to
+/// `installJsonWith`, `installRotatingJsonFileWith` or `formatJsonWith`. A name that an event's own field or a
+/// key of the line (`time`, `level`, `target`, `message`, `phase`, `span`) also uses appears twice: none is
+/// dropped or renamed here.
 pub struct StaticFields {
   rendered: String;       // '"service":"api","version":"1",': each member with its comma after it
 
+  /// Makes an empty set of fields.
   pub fn make() StaticFields { StaticFields(String()) }
 
+  /// Adds a field, a name and a text value, to write on every line.
   pub fn add(self: &uni, name: &str, value: &str) {
     appendJsonText(&uni rendered, name);
     rendered.append(":");
@@ -310,46 +326,50 @@ pub struct StaticFields {
     rendered.append(",");
   }
 
+  /// Makes a copy of the set of fields.
   pub fn clone(self: &) StaticFields { StaticFields(String.from(rendered.view())) }
 }
 
-// The program's handle on the file sink it installed: how many writes have failed, and which file
+/// The program's handle on the file sink it installed: how many writes have failed, and which file
 pub struct FileLog {
   state: SharedFile;
   given: Path;
 
-  // Events lost because their write failed
+  /// Events lost because their write failed
   pub fn failures(self: &) u64 {
     (&*state).failed
   }
 
-  // Rotations done so far
+  /// Rotations done so far
   pub fn rotations(self: &) u64 {
     (&*state).rotated
   }
 
-  // Rotations given up on (the rename was refused), each retried at the next line; no line is lost by one
+  /// Rotations given up on (the rename was refused), each retried at the next line; no line is lost by one
   pub fn rotationFailures(self: &) u64 {
     (&*state).rotateFailed
   }
 
+  /// The path of the file the sink writes.
   pub fn path(self: &) &Path { &given }
 }
 
-// Opens 'path' for appending (made if missing, never emptied) and installs a FileSink wanting kinds up to 'max',
-// setting trace's default level to 'max' as 'install' does. The file grows without limit. Err: the FsError of
-// the open, or EBUSY when a sink was already installed (the file is closed again and the default level left alone).
+/// Opens `path` for appending (made if missing, never emptied) and installs a FileSink wanting kinds up to `max`,
+/// setting trace's default level to `max` as `install` does. The file grows without limit. Err: the FsError of
+/// the open, or EBUSY when a sink was already installed (the file is closed again and the default level left alone).
 pub fn installFile(path: &Path, max: Level) Result[FileLog, fs.FsError] {
   installRotatingFile(path, max, 0u64, 0u64)
 }
 
-// As 'installFile', but the file is rotated by size: when a line would take the file past 'maxBytes', 'app.log'
-// is renamed 'app.log.1', 'app.log.1' becomes 'app.log.2' and so on up to 'app.log.<keep>', the one that would
-// be '<keep+1>' is deleted, and a fresh 'app.log' takes the line. A line is never split: one longer than
-// 'maxBytes' goes alone into a file by itself. 'keep' 0 keeps no old files (the full one is deleted); 'maxBytes'
-// 0 never rotates. An existing file's size counts from the start. A rename that is refused (Windows: another
-// process holds the file open without share-delete; any OS: permissions) leaves the old file in place and
-// writing to it, and is tried again at the next line ('FileLog.rotationFailures()' counts them).
+/// As `installFile`, but the file is rotated by size: when a line would take the file past `maxBytes`, `app.log`
+/// is renamed `app.log.1`, `app.log.1` becomes `app.log.2` and so on up to `app.log.<keep>`, the one that would
+/// be `<keep+1>` is deleted, and a fresh `app.log` takes the line.
+///
+/// A line is never split: one longer than
+/// `maxBytes` goes alone into a file by itself. `keep` 0 keeps no old files (the full one is deleted); `maxBytes`
+/// 0 never rotates. An existing file's size counts from the start. A rename that is refused (Windows: another
+/// process holds the file open without share-delete; any OS: permissions) leaves the old file in place and
+/// writing to it, and is tried again at the next line (`FileLog.rotationFailures()` counts them).
 pub fn installRotatingFile(path: &Path, max: Level, maxBytes: u64, keep: u64) Result[FileLog, fs.FsError] {
   match openState(path, maxBytes, keep) {
     case let Ok(shared) {
@@ -383,17 +403,17 @@ fn busy(path: &Path) fs.FsError {
   fs.FsError(String.from("installFile"), path.clone(), Path.from(""), posix.EBUSY)
 }
 
-// As 'installFile', but each line is a JSON object ('formatJson'). Same file, same lock, same Err.
+/// As `installFile`, but each line is a JSON object (`formatJson`). Same file, same lock, same Err.
 pub fn installJsonFile(path: &Path, max: Level) Result[FileLog, fs.FsError] {
   installRotatingJsonFileWith(path, max, 0u64, 0u64, &StaticFields.make())
 }
 
-// As 'installRotatingFile', each line a JSON object ('formatJson'): the same rotation, by size, in whole lines
+/// As `installRotatingFile`, each line a JSON object (`formatJson`): the same rotation, by size, in whole lines
 pub fn installRotatingJsonFile(path: &Path, max: Level, maxBytes: u64, keep: u64) Result[FileLog, fs.FsError] {
   installRotatingJsonFileWith(path, max, maxBytes, keep, &StaticFields.make())
 }
 
-// As 'installRotatingJsonFile', with 'statics' written first on every line
+/// As `installRotatingJsonFile`, with `statics` written first on every line
 pub fn installRotatingJsonFileWith(path: &Path, max: Level, maxBytes: u64, keep: u64, statics: &StaticFields) Result[FileLog, fs.FsError] {
   match openState(path, maxBytes, keep) {
     case let Ok(shared) {
@@ -407,13 +427,13 @@ pub fn installRotatingJsonFileWith(path: &Path, max: Level, maxBytes: u64, keep:
   }
 }
 
-// Installs a JsonConsoleSink wanting kinds up to 'max', as 'install' does the text one: trace's default level is set
-// to 'max' too; false, and the level left alone, when a sink was already installed
+/// Installs a JsonConsoleSink wanting kinds up to `max`, as `install` does the text one: trace's default level is set
+/// to `max` too; false, and the level left alone, when a sink was already installed
 pub fn installJson(max: Level) bool {
   installJsonWith(max, &StaticFields.make())
 }
 
-// As 'installJson', with 'statics' written first on every line
+/// As `installJson`, with `statics` written first on every line
 pub fn installJsonWith(max: Level, statics: &StaticFields) bool {
   if !trace.install(Uni[JsonConsoleSink](max, statics.clone())) {
     return false;
@@ -422,18 +442,20 @@ pub fn installJsonWith(max: Level, statics: &StaticFields) bool {
   true
 }
 
-// The JSON line for event 'e' as of time 'at', ended by a newline: formatJsonWith with no static fields
+/// The JSON line for event `e` as of time `at`, ended by a newline: formatJsonWith with no static fields
 pub fn formatJson(e: &trace.Event, at: Timestamp, line: &uni String) {
   formatJsonWith(e, at, &StaticFields.make(), line);
 }
 
-// One JSON object and a newline: 'statics' first, then "time" (RFC 3339 UTC with milliseconds, as 'formatLine'
-// writes it), "level" (ERROR WARN INFO DEBUG TRACE), "target", "message" (the event's text, or the kind's name
-// when it has none), for an interval "phase" ("begin" or "end") and "span", then each field of the kind under
-// its name: i64 and u64 as numbers, f64 as a number or null when NaN or infinite, bool, text as a string, a
-// duration as a number of nanoseconds, a time (the facade's ticks, which are no date) as a number. Text is
-// valid UTF-8 in the output: each ill-formed byte run in a message or text value becomes U+FFFD, and U+2028 and
-// U+2029 are written as escapes. Pure, as 'formatLine' is.
+/// One JSON object and a newline: `statics` first, then "time" (RFC 3339 UTC with milliseconds, as `formatLine`
+/// writes it), "level" (ERROR WARN INFO DEBUG TRACE), "target", "message" (the event's text, or the kind's name
+/// when it has none), for an interval "phase" ("begin" or "end") and "span", then each field of the kind under
+/// its name: i64 and u64 as numbers, f64 as a number or null when NaN or infinite, bool, text as a string, a
+/// duration as a number of nanoseconds, a time (the facade's ticks, which are no date) as a number.
+///
+/// Text is
+/// valid UTF-8 in the output: each ill-formed byte run in a message or text value becomes U+FFFD, and U+2028 and
+/// U+2029 are written as escapes. Pure, as `formatLine` is.
 pub fn formatJsonWith(e: &trace.Event, at: Timestamp, statics: &StaticFields, line: &uni String) {
   let k = e.kind;
   line.append("{");
@@ -546,9 +568,9 @@ fn appendJsonText(line: &uni String, s: &str) {
   line.append("\"");
 }
 
-// Appends the line for event 'e' as of time 'at' (a wall-clock time, not the event's own ticks), ended by a
-// newline. Pure: it reads nothing else and writes only 'line'. 'record' calls it with the real clock; a test
-// calls it with a fixed time to pin the layout.
+/// Appends the line for event `e` as of time `at` (a wall-clock time, not the event's own ticks), ended by a
+/// newline. Pure: it reads nothing else and writes only `line`. `record` calls it with the real clock; a test
+/// calls it with a fixed time to pin the layout.
 pub fn formatLine(e: &trace.Event, at: Timestamp, line: &uni String) {
   appendTime(line, at);
   let k = e.kind;
@@ -598,11 +620,13 @@ fn levelText(l: Level) &str {
   }
 }
 
-// Installs a console sink wanting kinds up to 'max' (Level.Info: errors, warnings and info), and sets trace's
-// default level to 'max' too, as Rust's fmt().with_max_level(..).init() does: a sink at Info that is shown no
-// Info line (the facade's default is Warn) would be a trap. A target named by trace.setLevel or CONE_TRACE keeps
-// its own level, and a later setDefaultLevel overrides this one. False when a sink was already installed
-// (trace's rule); the default level is then left alone.
+/// Installs a console sink wanting kinds up to `max` (Level.Info: errors, warnings and info), and sets trace's
+/// default level to `max` too, as Rust's fmt().with_max_level(..).init() does: a sink at Info that is shown no
+/// Info line (the facade's default is Warn) would be a trap.
+///
+/// A target named by trace.setLevel or CONE_TRACE keeps
+/// its own level, and a later setDefaultLevel overrides this one. False when a sink was already installed
+/// (trace's rule); the default level is then left alone.
 pub fn install(max: Level) bool {
   if !trace.install(Uni[ConsoleSink](max)) {
     return false;

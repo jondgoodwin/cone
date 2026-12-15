@@ -7,12 +7,12 @@
 // to a send), and the writer starts again on a fresh one.
 //
 // TWO WAYS TO FILL, one writer. A stage that has a Transform pull into the
-// buffer's spare room, or reads straight into it, uses 'spare' and 'advance'.
+// buffer's spare room, or reads straight into it, uses `spare` and `advance`.
 // Code that builds bytes (a file's header, a datagram, a frame) uses the puts:
 // they take everything, and when the buffer in use fills it joins a Chain of
 // filled buffers the writer holds and a fresh one goes on. The writer does no
 // I/O, takes no lock and calls nothing; the caller takes the filled buffers
-// when it likes ('take' or 'popFull' one at a time, 'finish' for all).
+// when it likes (`take` or `popFull` one at a time, `finish` for all).
 //
 //   var w = Writer.make(65536usize);        // a 64 KiB buffer, empty
 //   let n = fillFrom(w.spare());            // write into the room...
@@ -33,7 +33,7 @@
 //
 // THE FILL-IN-PLACE CALLS act on the buffer in use:
 //
-//   w.spare()       the room after the written bytes, '&uni Array[u8]', to fill
+//   w.spare()       the room after the written bytes, `&uni Array[u8]`, to fill
 //   w.advance(n)    n bytes of the room are written (a panic past the room)
 //   w.room()  w.isFull()  w.isEmpty()  w.view()  w.buffer()
 //   w.len()         the bytes held: those in the buffers held and in use
@@ -74,7 +74,7 @@
 //   w.slotUint(n)   reserves n bytes (1 to 8), for an odd width (zstd's 3-byte block header), and
 //                   gives a Slot[u64]; w.fillUintLE(s, v)  w.fillUintBE(s, v) write it
 //
-// A slot holds its buffer: while one is unfilled, 'take' and 'popFull' give no buffer from its buffer
+// A slot holds its buffer: while one is unfilled, `take` and `popFull` give no buffer from its buffer
 // on, so the bytes stay where the fill can reach them and nothing is copied.
 //
 // CLEARING, MARKS AND DRAINING:
@@ -86,14 +86,14 @@
 //   w.truncateTo(m) drop everything written since the mark m. m stays live; marks and slots made after
 //                   it end. w.release(m) ends a mark. A mark of another writer, or one spent (released,
 //                   or ended by finish, clear, intoBuf or a truncateTo to an older mark), is a panic.
-//                   A live mark holds its buffers as an unfilled slot does: 'take' and 'popFull' give
+//                   A live mark holds its buffers as an unfilled slot does: `take` and `popFull` give
 //                   none from its buffer on, so a truncate never reaches a buffer already handed on.
-//                   'take' with a live mark is a panic, as with an unfilled slot: it hands on the
+//                   `take` with a live mark is a panic, as with an unfilled slot: it hands on the
 //                   buffer the mark holds, and a caller still holding a mark means to truncate there
-//                   again. 'finish' and 'intoBuf' end the marks instead: they hand on everything, so
+//                   again. `finish` and `intoBuf` end the marks instead: they hand on everything, so
 //                   there is nothing left to cut back to and a mark is only a possible cut point
 //   w.drainTo(dest) copy out and remove up to dest.len bytes from the front: how many. Never past the
-//                   oldest unfilled slot or live mark. For a Transform's 'pull' draining a writer
+//                   oldest unfilled slot or live mark. For a Transform's `pull` draining a writer
 //
 // Starved (a writer from tryMake whose pool refused a block, below): mark gives a dummy; truncateTo,
 // release, fillUint and drainTo do nothing (drainTo gives 0); clear drops what is held and the
@@ -114,15 +114,15 @@
 // use becomes one with no room, so a put that fits costs what it always did and
 // a put after the refusal fails its room check and lands in the same place.
 // A starved writer drops what it holds; send only what you popped before it
-// starved: what is held may end mid-put or mid-frame, so 'popFull' and 'take'
-// give nothing once starved. 'tryFinish' gives None and every byte held goes
-// back to the pool. 'finish' on a
+// starved: what is held may end mid-put or mid-frame, so `popFull` and `take`
+// give nothing once starved. `tryFinish` gives None and every byte held goes
+// back to the pool. `finish` on a
 // starved writer is a panic (a program that asks for Option uses tryFinish).
-// 'Writer.tryEmpty(size)' is the same without a first block, asked for at the
+// `Writer.tryEmpty(size)` is the same without a first block, asked for at the
 // first put, for a writer built where it cannot fail (a struct's field).
-// 'putBuf(buf)' moves a filled buffer in whole, no copy: the buffer in use if
+// `putBuf(buf)` moves a filled buffer in whole, no copy: the buffer in use if
 // it holds bytes, then buf, then a fresh buffer in use (fallible there).
-// A writer from 'make' or 'over' is as it was: a refused block is a panic.
+// A writer from `make` or `over` is as it was: a refused block is a panic.
 //
 // WHY THE BYTES ARE SAFE. The stores are IoBuf's (putNum, putUint, setNum and
 // Chain.setNum): each is one check of the room and one store of the number's
@@ -132,9 +132,9 @@
 // Machines are little-endian.
 //
 // Like Reader this lives inside one stage: it does no I/O, takes no lock and
-// never waits. The buffers are IoBufs from the buffer pool, so 'take' hands a
+// never waits. The buffers are IoBufs from the buffer pool, so `take` hands a
 // stage's output on without a copy and a dropped writer returns its blocks.
-
+//
 // The serial of a slot reserved after the pool refused: it is never filled
 const noSlot = 0xFFFFFFFFFFFFFFFFusize;
 
@@ -163,20 +163,20 @@ struct MarkRec {
   live: bool;
 }
 
-// A place in a Writer's output, to cut back to: 'mark' makes one, 'truncateTo'
-// drops everything written since, 'release' ends it
+/// A place in a Writer's output, to cut back to: `mark` makes one, `truncateTo`
+/// drops everything written since, `release` ends it
 pub struct Mark {
   writer: u64;       // the writer that made it
   serial: usize;     // its place in that writer's marks, counting from the writer's start
 }
 
-// Room reserved for a number in a Writer, to be filled later
+/// Room reserved for a number in a Writer, to be filled later
 pub struct Slot[T] {
   writer: u64;       // the writer that made it
   serial: usize;     // its place in that writer's slots, counting from the writer's start
 }
 
-// A buffer being filled, the filled ones it holds, and its size, for the next after 'take'
+/// A buffer being filled, the filled ones it holds, and its size, for the next after `take`
 pub struct Writer is Move {
   buf: IoBuf;               // the buffer in use
   chain: Chain;             // the filled buffers held, oldest first; the buffer in use follows them
@@ -196,15 +196,17 @@ pub struct Writer is Move {
   fallible: bool;           // blocks come from IoBuf.tryMake: a refusal is recorded, not a panic
   refused: bool;            // the pool refused a block (fallible only): every put since is dropped
 
-  // A writer over a fresh buffer with room for at least size bytes
+  /// A writer over a fresh buffer with room for at least size bytes
   pub fn make(size: usize) Writer {
     Writer.over2(IoBuf(size), size, false)
   }
 
-  // A writer whose blocks all come from IoBuf.tryMake, the first included:
-  // None when the pool refuses that one. When the pool later refuses a block
-  // the writer records it (see 'starved'), drops every put after, and
-  // never panics for it. For the buffers a peer's bytes cause
+  /// A writer whose blocks all come from IoBuf.tryMake, the first included:
+  /// None when the pool refuses that one.
+  ///
+  /// When the pool later refuses a block
+  /// the writer records it (see `starved`), drops every put after, and
+  /// never panics for it. For the buffers a peer's bytes cause
   pub fn tryMake(size: usize) Option[Writer] {
     match IoBuf.tryMake(size) {
       case var Some(b) {Some[Writer](Writer.over2(b, size, true))}
@@ -212,20 +214,20 @@ pub struct Writer is Move {
     }
   }
 
-  // A fallible writer that holds no block yet (the pool is asked at the
-  // first put, with blocks of at least size after): for a writer made
-  // where it cannot fail, as a struct's own. Starved if that first ask is refused
+  /// A fallible writer that holds no block yet (the pool is asked at the
+  /// first put, with blocks of at least size after): for a writer made
+  /// where it cannot fail, as a struct's own. Starved if that first ask is refused
   pub fn tryEmpty(size: usize) Writer {
     Writer.over2(IoBuf(), size, true)
   }
 
-  // Whether the pool refused a block (a writer from tryMake): what was put
-  // since is not all there. Set where a block is asked for, so a put that
-  // fits the room never looks at it
+  /// Whether the pool refused a block (a writer from tryMake): what was put
+  /// since is not all there. Set where a block is asked for, so a put that
+  /// fits the room never looks at it
   pub fn starved(self: &) bool {refused}
 
-  // A writer over a buffer a caller has started (its written bytes stay); a
-  // fresh buffer is as large as this one's capacity
+  /// A writer over a buffer a caller has started (its written bytes stay); a
+  /// fresh buffer is as large as this one's capacity
   pub fn over(buf: IoBuf) Writer {
     let size = buf.capacity();
     Writer.over2(buf, size, false)
@@ -239,26 +241,28 @@ pub struct Writer is Move {
 
   // ---- The buffer in use ----
 
-  // The room after the written bytes, to fill
+  /// The room after the written bytes, to fill
   pub fn spare(self: &mut) &mut Array[u8] {buf.spare()}
 
-  // Say that n bytes of the room are now written: a panic, at the caller's
-  // line, past the room
+  /// Say that n bytes of the room are now written: a panic, at the caller's
+  /// line, past the room
   pub fn advance(self: &mut, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if n > buf.room() {panic("streams: Writer.advance past the room", file, line);}
     buf.setLen(buf.len() + n);
   }
 
-  // Copy in as many of bytes as fit in the buffer in use: how many
+  /// Copy in as many of bytes as fit in the buffer in use: how many
   pub fn putSome(self: &mut, bytes: &Array[u8]) usize {buf.append(bytes)}
 
-  // A filled buffer of the caller's moved into the stream whole, never copied
-  // (not even a small one: it is a segment of its own, as a DATA frame's body
-  // is). The buffer in use, if it holds bytes, is held first, then b. Then
-  // an infallible writer takes its fresh buffer at the next write that needs
-  // room (an idle writer lends no empty block); a fallible one takes it now (the
-  // pool may refuse it, and the writer is starved, b already held). A buffer in
-  // use that holds nothing stays in use after b. An empty b is dropped. A starved writer drops b
+  /// A filled buffer of the caller's moved into the stream whole, never copied
+  /// (not even a small one: it is a segment of its own, as a DATA frame's body
+  /// is).
+  ///
+  /// The buffer in use, if it holds bytes, is held first, then b. Then
+  /// an infallible writer takes its fresh buffer at the next write that needs
+  /// room (an idle writer lends no empty block); a fallible one takes it now (the
+  /// pool may refuse it, and the writer is starved, b already held). A buffer in
+  /// use that holds nothing stays in use after b. An empty b is dropped. A starved writer drops b
   pub fn putBuf(self: &mut, b: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if refused || b.len() == 0usize {return;}
     if buf.len() == 0usize {
@@ -279,31 +283,36 @@ pub struct Writer is Move {
     }
   }
 
-  // How many bytes are held (in the buffers held and the one in use), and how
-  // many more fit in the buffer in use
+  /// How many bytes are held (in the buffers held and the one in use), and how
+  /// many more fit in the buffer in use
   pub fn len(self: &) usize {chain.len() + buf.len()}
+  /// How many more bytes the writer's current buffer can take before it is full.
   pub fn room(self: &) usize {buf.room()}
+  /// Whether nothing has been written.
   pub fn isEmpty(self: &) bool {chain.isEmpty() && buf.isEmpty()}
+  /// Whether the writer's current buffer is full.
   pub fn isFull(self: &) bool {buf.room() == 0usize}
 
-  // The bytes written to the buffer in use
+  /// The bytes written to the buffer in use
   pub fn view(self: &) &Array[u8] {buf.view()}
 
-  // The buffer in use itself, for a Transform's 'pull' to write into: it fills
-  // the spare room and sets the length, as 'spare' and 'advance' do
+  /// The buffer in use itself, for a Transform's `pull` to write into: it fills
+  /// the spare room and sets the length, as `spare` and `advance` do
   pub fn buffer(self: &mut) &mut IoBuf {&mut buf}
 
-  // The bytes handed on (taken, popped, drained, finished) plus the bytes held:
-  // clear and truncateTo lower it by what they drop
+  /// The bytes handed on (taken, popped, drained, finished) plus the bytes held:
+  /// clear and truncateTo lower it by what they drop
   pub fn total(self: &) usize {popped + chain.len() + buf.len()}
 
   // ---- Taking ----
 
-  // The oldest buffer held, with its bytes, moved out; when none is held, the
-  // buffer in use with its written bytes, moved out and a fresh empty one of
-  // the same size in its place. A buffer that holds an unfilled slot, or
-  // follows one, is not given: a panic. A pool that has no more to give panics,
-  // as 'IoBuf(size)' does
+  /// The oldest buffer held, with its bytes, moved out; when none is held, the
+  /// buffer in use with its written bytes, moved out and a fresh empty one of
+  /// the same size in its place.
+  ///
+  /// A buffer that holds an unfilled slot, or
+  /// follows one, is not given: a panic. A pool that has no more to give panics,
+  /// as `IoBuf(size)` does
   pub fn take(self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) IoBuf {
     if refused {return IoBuf();}
     if chain.segments() > 0usize {
@@ -325,8 +334,8 @@ pub struct Writer is Move {
     out
   }
 
-  // The buffer with its written bytes, moved out, and none left in the
-  // writer: for the last hand-over of a stage that has held nothing
+  /// The buffer with its written bytes, moved out, and none left in the
+  /// writer: for the last hand-over of a stage that has held nothing
   pub fn intoBuf(self: &mut) IoBuf {
     var out = IoBuf();
     out <-> buf;
@@ -411,8 +420,8 @@ pub struct Writer is Move {
     mlive = 0usize;
   }
 
-  // The oldest filled buffer, or None: a buffer held, or the buffer in use
-  // when it is full; never one that holds an unfilled slot or follows one
+  /// The oldest filled buffer, or None: a buffer held, or the buffer in use
+  /// when it is full; never one that holds an unfilled slot or follows one
   pub fn popFull(self: &mut) Option[IoBuf] {
     if refused {return None[IoBuf];}
     if chain.segments() == 0usize {
@@ -422,9 +431,9 @@ pub struct Writer is Move {
     self.popHeld()
   }
 
-  // Every byte held, in order, as a Chain, the buffer in use included: a
-  // panic, at the caller's line, if a slot is unfilled. The writer holds
-  // nothing after, and can go on being put to
+  /// Every byte held, in order, as a Chain, the buffer in use included: a
+  /// panic, at the caller's line, if a slot is unfilled. The writer holds
+  /// nothing after, and can go on being put to
   pub fn finish(self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Chain {
     if refused {panic("streams: Writer.finish on a starved writer (a writer from tryMake ends with tryFinish)", file, line);}
     if open != 0usize {panic("streams: Writer.finish with a slot not filled", file, line);}
@@ -446,9 +455,9 @@ pub struct Writer is Move {
     all
   }
 
-  // As finish for a writer from tryMake: None when the pool refused a block,
-  // and then every byte held goes back to the pool. Not starved, it is
-  // finish, a panic over an unfilled slot included
+  /// As finish for a writer from tryMake: None when the pool refused a block,
+  /// and then every byte held goes back to the pool. Not starved, it is
+  /// finish, a panic over an unfilled slot included
   pub fn tryFinish(self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[Chain] {
     if !refused {return Some[Chain](self.finish(file, line));}
     var all = Chain.make(0xFFFFFFFFFFFFFFFFusize);
@@ -466,10 +475,12 @@ pub struct Writer is Move {
 
   // ---- Clearing, marking and draining ----
 
-  // Drop everything held and keep the buffer in use, empty, for reuse: the
-  // other buffers go back to the pool. Every slot and mark ends (their handles
-  // are spent). total() drops by what is dropped, as truncateTo's does. A starved writer
-  // drops what it holds and stays starved
+  /// Drop everything held and keep the buffer in use, empty, for reuse: the
+  /// other buffers go back to the pool.
+  ///
+  /// Every slot and mark ends (their handles
+  /// are spent). total() drops by what is dropped, as truncateTo's does. A starved writer
+  /// drops what it holds and stays starved
   pub fn clear(self: &mut) {
     var gone = Chain.make(0xFFFFFFFFFFFFFFFFusize);
     gone <-> chain;
@@ -482,9 +493,9 @@ pub struct Writer is Move {
     self.endMarks();
   }
 
-  // A place in the output, to cut back to with truncateTo. While it is live,
-  // popFull and take give no buffer from its buffer on, as for an unfilled
-  // slot. A starved writer gives a dummy
+  /// A place in the output, to cut back to with truncateTo. While it is live,
+  /// popFull and take give no buffer from its buffer on, as for an unfilled
+  /// slot. A starved writer gives a dummy
   pub fn mark(self: &mut) Mark {
     if refused {return Mark(wid, noSlot);}
     marks.push(MarkRec(first + chain.segments(), buf.len(), self.total(), base + recs.len(), true));
@@ -504,8 +515,8 @@ pub struct Writer is Move {
     m.serial - mbase
   }
 
-  // End a mark: the buffers it held may go on. A panic for a mark of another
-  // writer or one spent
+  /// End a mark: the buffers it held may go on. A panic for a mark of another
+  /// writer or one spent
   pub fn release(self: &mut, m: Mark, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let i = self.markIndex(m, file, line);
     if i == noSlot {return;}
@@ -514,10 +525,12 @@ pub struct Writer is Move {
     if mlive == 0usize {self.endMarks();}
   }
 
-  // Drop everything written since the mark. The mark stays live (truncate to
-  // it again, or release it); marks made after it end, and so do slots made
-  // after it (filling one is a panic). A panic for a mark of another writer or
-  // one spent. A starved writer does nothing: it drops what it holds
+  /// Drop everything written since the mark.
+  ///
+  /// The mark stays live (truncate to
+  /// it again, or release it); marks made after it end, and so do slots made
+  /// after it (filling one is a panic). A panic for a mark of another writer or
+  /// one spent. A starved writer does nothing: it drops what it holds
   pub fn truncateTo(self: &mut, m: Mark, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let i = self.markIndex(m, file, line);
     if i == noSlot {return;}
@@ -601,11 +614,13 @@ pub struct Writer is Move {
     drained = 0usize;
   }
 
-  // Copy out and remove up to dest.len bytes from the front of what is held:
-  // how many. Never past the oldest unfilled slot or live mark. Copies only the
-  // bytes it removes, and hands no buffer on. A drain of part of the buffer in
-  // use rolls it (a fresh block): on a writer from tryMake a refusal starves
-  // the writer, never a panic. A starved writer gives 0
+  /// Copy out and remove up to dest.len bytes from the front of what is held:
+  /// how many.
+  ///
+  /// Never past the oldest unfilled slot or live mark. Copies only the
+  /// bytes it removes, and hands no buffer on. A drain of part of the buffer in
+  /// use rolls it (a fresh block): on a writer from tryMake a refusal starves
+  /// the writer, never a panic. A starved writer gives 0
   pub fn drainTo(self: &mut, dest: &mut Array[u8]) usize {
     if refused {return 0usize;}
     var want = dest.len;
@@ -718,7 +733,7 @@ pub struct Writer is Move {
 
   // ---- Putting ----
 
-  // All of bytes, a new buffer whenever the current one fills
+  /// All of bytes, a new buffer whenever the current one fills
   pub fn put(self: &mut, bytes: &Array[u8]) {
     var at = buf.append(bytes);
     while at < bytes.len {
@@ -727,13 +742,14 @@ pub struct Writer is Move {
     }
   }
 
+  /// Appends one byte.
   pub fn putByte(self: &mut, b: u8) {
     if !buf.putNum[u8](b, false) {
       if self.rollFor(1usize) {_ = buf.putNum[u8](b, false);}
     }
   }
 
-  // n bytes of value b
+  /// n bytes of value b
   pub fn repeat(self: &mut, b: u8, n: usize) {
     var left = n;
     while left > 0usize {
@@ -743,34 +759,34 @@ pub struct Writer is Move {
     }
   }
 
-  // Zeros up to the next multiple of align of 'total()' (none if already there)
+  /// Zeros up to the next multiple of align of `total()` (none if already there)
   pub fn pad(self: &mut, align: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if align == 0usize {panic("streams: Writer.pad to an alignment of 0", file, line);}
     let rem = self.total() % align;
     if rem != 0usize {self.repeat(0u8, align - rem);}
   }
 
-  // A number, its least significant byte first
+  /// A number, its least significant byte first
   pub fn putLE[T](self: &mut, v: T) inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     if !buf.putNum[T](v, false) {
       if self.rollFor(mem.sizeof[T]()) {_ = buf.putNum[T](v, false);}
     }
   }
 
-  // A number, its most significant byte first
+  /// A number, its most significant byte first
   pub fn putBE[T](self: &mut, v: T) inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     if !buf.putNum[T](v, true) {
       if self.rollFor(mem.sizeof[T]()) {_ = buf.putNum[T](v, true);}
     }
   }
 
-  // The low nbytes (1 to 8) of v, least significant first: a panic, at the
-  // caller's line, if v does not fit them
+  /// The low nbytes (1 to 8) of v, least significant first: a panic, at the
+  /// caller's line, if v does not fit them
   pub fn putUintLE(self: &mut, v: u64, nbytes: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.putUint(v, nbytes, false, file, line);
   }
 
-  // The low nbytes (1 to 8) of v, most significant first: a panic if v does not fit them
+  /// The low nbytes (1 to 8) of v, most significant first: a panic if v does not fit them
   pub fn putUintBE(self: &mut, v: u64, nbytes: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.putUint(v, nbytes, true, file, line);
   }
@@ -787,13 +803,13 @@ pub struct Writer is Move {
 
   // ---- Slots ----
 
-  // Room for a number, to be filled later: contiguous, so the fill is one store
+  /// Room for a number, to be filled later: contiguous, so the fill is one store
   pub fn slot[T](self: &mut) Slot[T] where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     Slot[T](wid, self.reserve(mem.sizeof[T]()))
   }
 
-  // Room for an unsigned number of nbytes (1 to 8), to be filled later with
-  // fillUintLE or fillUintBE: for an odd width, as zstd's 3-byte block header
+  /// Room for an unsigned number of nbytes (1 to 8), to be filled later with
+  /// fillUintLE or fillUintBE: for an odd width, as zstd's 3-byte block header
   pub fn slotUint(self: &mut, nbytes: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Slot[u64] {
     if nbytes == 0usize || nbytes > 8usize {panic("streams: Writer.slotUint takes 1 to 8 bytes", file, line);}
     Slot[u64](wid, self.reserve(nbytes))
@@ -810,13 +826,13 @@ pub struct Writer is Move {
     base + recs.len() - 1usize
   }
 
-  // Fill a slotUint, the number's least significant byte first: a panic for a
-  // slot of another writer, one filled twice, or a v that needs more bytes
+  /// Fill a slotUint, the number's least significant byte first: a panic for a
+  /// slot of another writer, one filled twice, or a v that needs more bytes
   pub fn fillUintLE(self: &mut, s: Slot[u64], v: u64, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.fillUint(s, v, false, file, line);
   }
 
-  // As fillUintLE, most significant byte first
+  /// As fillUintLE, most significant byte first
   pub fn fillUintBE(self: &mut, s: Slot[u64], v: u64, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.fillUint(s, v, true, file, line);
   }
@@ -863,12 +879,12 @@ pub struct Writer is Move {
     }
   }
 
-  // Fill a slot, the number's least significant byte first
+  /// Fill a slot, the number's least significant byte first
   pub fn fillLE[T](self: &mut, s: Slot[T], v: T, file: &Array[u8] = srcFile(), line: u32 = srcLine()) where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     self.fill[T](s, v, false, file, line);
   }
 
-  // Fill a slot, the number's most significant byte first
+  /// Fill a slot, the number's most significant byte first
   pub fn fillBE[T](self: &mut, s: Slot[T], v: T, file: &Array[u8] = srcFile(), line: u32 = srcLine()) where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     self.fill[T](s, v, true, file, line);
   }
@@ -886,14 +902,14 @@ pub struct Writer is Move {
 
   // ---- The scoped form ----
 
-  // A slot for a T, f(w), and the slot filled with the number of bytes f
-  // wrote, least significant first: a panic, at the caller's line, if they
-  // do not fit a T
+  /// A slot for a T, f(w), and the slot filled with the number of bytes f
+  /// wrote, least significant first: a panic, at the caller's line, if they
+  /// do not fit a T
   pub fn lengthPrefixedLE[T](self: &mut, f: &fn(w: &mut Writer), file: &Array[u8] = srcFile(), line: u32 = srcLine()) where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 {
     self.lengthPrefixed[T](f, false, file, line);
   }
 
-  // As lengthPrefixedLE, most significant first
+  /// As lengthPrefixedLE, most significant first
   pub fn lengthPrefixedBE[T](self: &mut, f: &fn(w: &mut Writer), file: &Array[u8] = srcFile(), line: u32 = srcLine()) where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 {
     self.lengthPrefixed[T](f, true, file, line);
   }
@@ -912,9 +928,9 @@ pub struct Writer is Move {
 
   // ---- From a Reader ----
 
-  // n bytes from the front of r, consumed. Whole front segments that lie
-  // within n move as they are when the buffer in use is empty; the rest is
-  // copied. A panic, at the caller's line, if r holds fewer than n
+  /// n bytes from the front of r, consumed. Whole front segments that lie
+  /// within n move as they are when the buffer in use is empty; the rest is
+  /// copied. A panic, at the caller's line, if r holds fewer than n
   pub fn putFrom(self: &mut, r: &mut Reader, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if n > r.len() {panic("streams: Writer.putFrom more than the reader holds", file, line);}
     var left = n;
