@@ -99,8 +99,9 @@ def main():
     for d, (i, b) in sorted(unique.items(), key=lambda kv: kv[1][0]):
         L.append('const z%d = "%s";' % (i, lit(b)))
     L.append("")
-    L.append("// The TZif bytes of an IANA zone name, or None if the package holds no such zone.")
-    L.append("// Feed them to calendar's Zone.fromTzif")
+    L.append("/// The TZif bytes of an IANA zone name, or None if the package holds no such zone.")
+    L.append("///")
+    L.append("/// Feed them to calendar's `Zone.fromTzif`.")
     L.append("pub fn find(name: &str) Option[&'static str] {")
     for n in sorted(zones):
         i = unique[hashlib.sha256(zones[n]).hexdigest()][0]
@@ -108,8 +109,9 @@ def main():
     L.append("  None")
     L.append("}")
     L.append("")
-    L.append("// The Zone of an IANA zone name, or None if the package holds no such zone. Use it")
-    L.append("// when zonedata.named answers NoSource")
+    L.append("/// The Zone of an IANA zone name, or None if the package holds no such zone.")
+    L.append("///")
+    L.append("/// Use it when `zonedata.named` answers NoSource.")
     L.append("pub fn zone(name: &str) Option[Zone] {")
     L.append("  match find(name) {")
     L.append("    case let Some(bytes) {")
