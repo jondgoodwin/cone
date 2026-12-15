@@ -1,130 +1,147 @@
-// The cryptohash package: SHA-256, SHA-512 and SHA-1 (FIPS 180-4), MD5 (not for
-// security), SHA3-256 and SHA3-512 (FIPS 202), HMAC over
-// each (RFC 2104, FIPS 198-1), a constant-time comparison for MACs, and key
-// derivation over HMAC-SHA-256 (PBKDF2, HKDF).
-// Written in Cone, with no C library and no call to the OS.
+//! Hash functions and message authentication, written in Cone: SHA-256, SHA-512, SHA-1, MD5,
+//! SHA3-256 and SHA3-512, HMAC, and key derivation.
+//!
+//! Each hash comes two ways: a function that takes a whole message and gives its digest
+//! (`sha256`), and a streaming hasher (`Sha256`) that takes the message in pieces. HMAC likewise:
+//! `hmacSha256` for a key and a whole message, `HmacSha256` for a stream. Digests and tags are
+//! fixed arrays, and a message, key or tag is anything that lends a byte slice: a string literal,
+//! a String's `view()`, a `List[u8]`'s `view()`, a fixed array's `&`. The package calls nothing
+//! of the OS's and links no C library, and gives the same bytes on every machine.
+//!
+//! ```cone
+//! mod digest;
+//! import stdio use *;
+//! import cryptohash;
+//!
+//! fn main() i32 {
+//!   let d = cryptohash.sha256("abc");            // an Array[u8, 32] of the digest
+//!   printInt(i64.from(d[0]));                    // 186 (0xba, the first byte of ba7816bf...)
+//!   printStr("\n");
+//!
+//!   var h = cryptohash.Sha256.make();            // streaming: the state is a value
+//!   h.update("a");
+//!   h.update("bc");
+//!   let same = h.finish();                       // the same 32 bytes as d
+//!   printInt(if cryptohash.constantTimeEq(&d, &same) { 1i64 } else { 0i64 });   // 1
+//!   printStr("\n");
+//!
+//!   let tag = cryptohash.hmacSha256("a key", "a message");    // an Array[u8, 32]
+//!   var mac = cryptohash.HmacSha256.make("a key");
+//!   mac.update("a message");
+//!   printInt(if mac.verify(&tag) { 1i64 } else { 0i64 });     // 1: compared in constant time
+//!   printStr("\n");
+//!
+//!   var key = Array[u8, 16]() <- fill 0u8;
+//!   let ok = cryptohash.pbkdf2Sha256("password", "salt", 1000u32, &uni key);
+//!   printInt(if ok is Ok { 1i64 } else { 0i64 });             // 1
+//!   printStr("\n");
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/tour.cone` hashes a message in one call and in pieces, makes a MAC and checks a tag;
+//! `examples/throughput.cone` prints the speed.
+//!
+//! # What it has
+//!
+//! - Streaming hashers [`Sha256`], [`Sha512`], [`Sha1`] (FIPS 180-4), [`Md5`] (RFC 1321),
+//!   [`Sha3_256`], [`Sha3_512`] (FIPS 202): `make`, `update` (also named `feed`, which is what
+//!   package streams' Digester asks for), `finish`, `copyOf`, `reset`, `length`
+//! - One call for a whole message: [`sha256`], [`sha512`], [`sha1`], [`md5`], [`sha3_256`],
+//!   [`sha3_512`]
+//! - Streaming MACs [`HmacSha256`], [`HmacSha512`], [`HmacSha1`] (RFC 2104, FIPS 198-1): `make(key)`,
+//!   `update`, `finish`, `verify(tag)`, `copyOf`
+//! - One call for a key and a whole message: [`hmacSha256`], [`hmacSha512`], [`hmacSha1`]
+//! - [`constantTimeEq`]: equal strings, compared in constant time
+//! - Key derivation over HMAC-SHA-256: [`pbkdf2Sha256`] (RFC 8018) and [`hkdfSha256`]
+//!   (RFC 5869) fill a caller's buffer and answer an `Err` for a request the RFC forbids
+//!
+//! Digests and tags: `Array[u8, 32]` for SHA-256, SHA3-256 and the HMAC of SHA-256, `Array[u8, 64]`
+//! for SHA-512, SHA3-512 and its HMAC, `Array[u8, 20]` for SHA-1 and its HMAC, `Array[u8, 16]` for
+//! MD5.
+//!
+//! A hasher is a value: it holds its whole state, with no global and no thread-local behind it.
+//! Make one per use and pass it on as `&mut`, so two threads cannot share one. `copyOf` forks a
+//! hash in progress (to hash a common prefix once), `reset` empties it, and `finish` takes `&`
+//! and leaves the hasher as it was, so it can be asked for its digest and fed more afterwards.
+//! An HMAC under any key length is allowed, an empty key too: a key longer than the hash's block
+//! (64 bytes, 128 for SHA-512) is hashed first. `verify` answers false for a tag of the wrong
+//! length, so a truncated tag is not accepted; a protocol that sends one compares the prefix it
+//! sent itself.
+//!
+//! # Not for security, and what is not here
+//!
+//! SHA-1 IS LEGACY. SHA-1 collisions can be made (SHAttered, 2017; a chosen-prefix collision, 2019
+//! and 2020), so it must not be used for a new security purpose: not for signatures,
+//! certificates, or telling files apart against an attacker. It is here for formats that name it
+//! (git object names, the WebSocket handshake, old protocols and the RFC 2202 vectors). Use
+//! SHA-256 or SHA-512 for anything new. HMAC-SHA-1 is not broken by collisions, but is for the
+//! same old uses.
+//!
+//! MD5 IS NOT FOR SECURITY: it is for checksums and legacy formats that name it, since collisions
+//! are made in seconds.
+//!
+//! These are not password hashes. A password needs a slow, memory-hard function (Argon2, scrypt,
+//! bcrypt), which this package does not have; a fast hash of a password is a weak way to keep
+//! one. `pbkdf2Sha256` stretches a password slowly but is not memory-hard. Neither key derivation
+//! is constant-time beyond what HMAC already is.
+//!
+//! Not here: SHAKE (the extendable-output functions), KMAC, HMAC over MD5 or SHA-3, and the
+//! hardware paths (the x86 SHA extensions, ARM's crypto instructions). Key and state memory is
+//! not wiped after use: Cone has no way to say that a store must not be removed, so a wipe could
+//! be dropped by the optimiser and would promise what it cannot keep. A caller who must scrub
+//! holds its key in memory it overwrites itself.
+//!
+//! # Failure
+//!
+//! Hashing and MACs cannot fail. The two key derivations answer `Err` with a message when
+//! `iterations` is 0 or an output is longer than the RFC allows, and `Ok` otherwise.
+//!
+//! # Speed
+//!
+//! Speed is measured, not chased: `examples/throughput.cone` prints it (about 225 MB/s for
+//! SHA-256, 335 for SHA-512 and SHA-1, and 255 for HMAC-SHA-256 in a release build on the
+//! author's x86-64 laptop, bounds checks on).
+
+// Implementation notes (how the package is written; the guide above says what it does).
 //
-//   mod digest;
-//   import stdio use *;
-//   import cryptohash;
+// - Written from FIPS 180-4 in plain integer arithmetic (additions that wrap, rotates, shifts,
+//   xor, and, or): the algorithms' own operations, so the same bytes come out on every machine
+//   and every byte order. The hasher reads its input a byte at a time and builds each word
+//   big-endian itself. Left out: the SIMD and hardware paths (the x86 SHA extensions, ARM's
+//   crypto instructions, AVX2 multi-buffer), which Cone cannot spell, and which would make a
+//   second code path to test.
+// - A hasher is a struct of its chaining words, one partly filled block, the fill and the byte
+//   count. `finish` works on a copy.
+// - The round constants are locals. SHA-256 needs 64 words and SHA-512 80; a module-level table
+//   would be a global, and globals hold. Each compression function builds its table as a local
+//   array on entry, and takes all the blocks of one `update` call per entry, so a large update
+//   pays for the table once and a one-byte update pays for it on each full block only. Left out:
+//   a function that works each constant out on demand (it needs cube roots of primes to 64 bits
+//   of fraction), and a table held in each hasher (it would copy 256 or 640 bytes with every
+//   `copyOf`).
+// - The message length is a u64 count of bytes. SHA-256 and SHA-1 count it in bits in 64, so are
+//   limited to 2^61 bytes by the standard; SHA-512's standard length is 128 bits and here is the
+//   64-bit byte count widened, so a message past 2^61 bytes (two exabytes) is not hashed
+//   correctly. A hasher cannot be fed that much in a lifetime.
+// - HMAC: the inner and outer pads (0x36 and 0x5c) are fed to two hashers once, in `make`, and
+//   kept, so a MAC costs its message plus two compressions however many times it is asked. A key
+//   shorter than the block is padded with zeros. RFC 2104 does not forbid an empty key. Left
+//   out: a one-shot that takes a truncation.
+// - The comparison (`constantTimeEq`, which `verify` calls) is written without a branch or an
+//   index that depends on the data: it xors each pair of bytes, or-s the results into one byte
+//   and tests that byte once, at the end. See the function for what an optimiser could still do
+//   to it.
+// - SHA-3 is Keccak-f[1600] in a sponge (`Keccak`, written once in sha3.cone and shared by both
+//   hashers; private until SHAKE or KMAC needs it).
+// - The `trust` design (Design 9) may revisit the key derivations' timing.
+// - The tests compare against NIST's published examples and RFC test vectors and against
+//   Python's hashlib as an oracle, which the package never calls.
 //
-//   fn main() i32 {
-//     imm d = cryptohash.sha256("abc");            // an Array[u8, 32] of the digest
-//     printInt(i64.from(d[0]));                   // 186 (0xba, the first byte of ba7816bf...)
-//
-//     mut h = cryptohash.Sha256.make();           // streaming: the state is a value
-//     h.update("a");
-//     h.update("bc");
-//     imm same = h.finish();                      // the same 32 bytes as d
-//
-//     imm tag = cryptohash.hmacSha256("a key", "a message");    // an Array[u8, 32]
-//     mut mac = cryptohash.HmacSha256.make("a key");
-//     mac.update("a message");
-//     printInt(if mac.verify(&tag) { 1i64; } else { 0i64; });   // 1: compared in constant time
-//     0i32;
-//   }
-//
-// What is here, by name:
-//
-//   Sha256, Sha512, Sha1       streaming hashers: 'make', 'update' (also named
-//                              'feed', which is what package streams' Digester
-//                              asks for), 'finish', 'copyOf', 'reset', 'length'
-//   sha256, sha512, sha1       one call for a whole message
-//   HmacSha256, HmacSha512,    streaming MACs: 'make(key)', 'update', 'finish',
-//   HmacSha1                   'verify(tag)', 'copyOf'
-//   hmacSha256, hmacSha512,    one call for a key and a whole message
-//   hmacSha1
-//   constantTimeEq             equal strings, compared in constant time
-//   pbkdf2Sha256, hkdfSha256   key derivation over HMAC-SHA-256: fill a caller's
-//                              buffer, answer false for a request the RFC forbids
-//
-// Digests and tags are fixed arrays: 'Array[u8, 32]' for SHA-256 and its HMAC,
-// 'Array[u8, 64]' for SHA-512 and its HMAC, 'Array[u8, 20]' for SHA-1 and its
-// HMAC, 'Array[u8, 16]' for MD5, 'Array[u8, 32]' and 'Array[u8, 64]' for
-// SHA3-256 and SHA3-512. A message, key or tag is anything that lends a byte slice: a string
-// literal, a String's 'view()', a List[u8]'s 'view()', a fixed array's '&'.
-//
-// SHA-1 IS LEGACY. SHA-1 collisions can be made (SHAttered, 2017; a
-// chosen-prefix collision, 2019 and 2020), so it must not be used for a new
-// security purpose: not for signatures, certificates, or telling files apart
-// against an attacker. It is here for formats that name it (git object names,
-// the WebSocket handshake, old protocols and the RFC 2202 vectors). Use
-// SHA-256 or SHA-512 for anything new. HMAC-SHA-1 is not broken by collisions,
-// but is for the same old uses.
-//
-// ALSO HERE: MD5 ('Md5', 'md5'; 16-byte digests) and SHA-3 ('Sha3_256', 'Sha3_512',
-// 'sha3_256', 'sha3_512'; FIPS 202), with the same streaming methods as 'Sha1'.
-// MD5 IS NOT FOR SECURITY: it is for checksums and legacy formats that name it,
-// since collisions are made in seconds. SHA-3 is Keccak-f[1600] in a sponge
-// ('Keccak', written once in sha3.cone and shared by both). SHAKE (the
-// extendable-output functions) and HMAC over MD5 or SHA-3 are not here.
-//
-// These are not password hashes. A password needs a slow, memory-hard function
-// (Argon2, scrypt, bcrypt), which this package does not have; a fast hash of a
-// password is a weak way to keep one. It does have key derivation over
-// HMAC-SHA-256: 'pbkdf2Sha256' (RFC 8018) and 'hkdfSha256' (RFC 5869). Neither
-// is constant-time beyond what HMAC already is; the 'trust' design (Design 9)
-// may revisit that. PBKDF2 stretches a password slowly but is not memory-hard.
-//
-// METHOD CHOICES. These are defaults a later design may revisit. Each says
-// what was chosen and what was left out.
-//
-// - Written from FIPS 180-4 in plain integer arithmetic (additions that wrap,
-//   rotates, shifts, xor, and, or): the algorithms' own operations, so the
-//   same bytes come out on every machine and every byte order. The hasher
-//   reads its input a byte at a time and builds each word big-endian itself.
-//   Left out: the SIMD and hardware paths (the x86 SHA extensions, ARM's
-//   crypto instructions, AVX2 multi-buffer), which Cone cannot spell, and
-//   which would make a second code path to test. Speed is measured, not
-//   chased: examples/throughput.cone prints it (about 225 MB/s for SHA-256,
-//   335 for SHA-512 and SHA-1, and 255 for HMAC-SHA-256 in a release build on
-//   the author's x86-64 laptop, bounds checks on).
-// - The state is a value. A hasher is a struct of its chaining words, one
-//   partly filled block, the fill and the byte count, with no global and no
-//   thread-local behind it; make one per use, hand it on as '&mut Sha256', and
-//   '&mut' keeps two threads from one. 'copyOf' forks a hash in progress (to
-//   hash a common prefix once), and 'finish' takes '&' and works on a copy, so
-//   a hasher can be asked for its digest and fed more afterwards (as Go's
-//   'Sum' and Python's 'digest' do). 'reset' empties it.
-// - The round constants are locals. SHA-256 needs 64 words and SHA-512 80; a
-//   module-level table would be a global, and globals hold. Each compression
-//   function builds its table as a local array on entry, and takes all the
-//   blocks of one 'update' call per entry, so a large update pays for the
-//   table once and a one-byte update pays for it on each full block only.
-//   Left out: a function that works each constant out on demand (it needs
-//   cube roots of primes to 64 bits of fraction), and a table held in each
-//   hasher (it would copy 256 or 640 bytes with every 'copyOf').
-// - The message length is a u64 count of bytes. SHA-256 and SHA-1 count it in
-//   bits in 64, so are limited to 2^61 bytes by the standard; SHA-512's
-//   standard length is 128 bits and here is the 64-bit byte count widened, so a
-//   message past 2^61 bytes (two exabytes) is not hashed correctly. A
-//   hasher cannot be fed that much in a lifetime.
-// - HMAC follows RFC 2104: a key longer than the hash's block (64 bytes, 128
-//   for SHA-512) is hashed first, a shorter one padded with zeros; the inner
-//   and outer pads (0x36 and 0x5c) are fed to two hashers once, in 'make', and
-//   kept, so a MAC costs its message plus two compressions however many times
-//   it is asked. An empty key is allowed (RFC 2104 does not forbid it). 'verify'
-//   answers false for a tag of the wrong length: a truncated tag is not
-//   accepted, so a protocol that sends one compares the prefix it sent
-//   itself. Left out: HMAC with other hashes, KMAC, and a one-shot that takes a
-//   truncation.
-// - The comparison ('constantTimeEq', which 'verify' calls) is written without
-//   a branch or an index that depends on the data: it xors each pair of bytes,
-//   or-s the results into one byte and tests that byte once, at the end. See
-//   the function for what an optimiser could still do to it.
-// - Key and state memory is not wiped after use. Cone has no way to say that
-//   a store must not be removed, so a wipe could be dropped by the optimiser
-//   and would promise what it cannot keep. A caller who must scrub holds its
-//   key in memory it overwrites itself.
-// - No global and no thread-local. The tests compare against NIST's published
-//   examples and RFC test vectors and against Python's hashlib as an oracle,
-//   which the package never calls.
-//
-// What the rest of the tree already has, and is not moved onto this package:
-// core's 'Hasher' is wyhash, a fast non-cryptographic hash for hash tables,
-// seeded from conestd's 'hash.cone' (the OS's entropy); 'tls' asks OpenSSL's
-// EVP_Digest for the SHA-256 of a certificate's public key (a pin), since
-// OpenSSL is TLS's only C library; Congo's Python tools hash with Python's
-// hashlib. No SHA or HMAC was in conestd or core, and no caller is migrated.
+// What the rest of the tree already has, and is not moved onto this package: core's `Hasher` is
+// wyhash, a fast non-cryptographic hash for hash tables, seeded from conestd's `hash.cone` (the
+// OS's entropy); `tls` asks OpenSSL's EVP_Digest for the SHA-256 of a certificate's public key (a
+// pin), since OpenSSL is TLS's only C library; Congo's Python tools hash with Python's hashlib.
+// No SHA or HMAC was in conestd or core, and no caller is migrated.
 
 mod cryptohash;

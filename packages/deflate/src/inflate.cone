@@ -231,46 +231,49 @@ struct BitIn {
 
 // Where in the framing the stream is
 enum Stage {
-  // Before the data: a zlib or gzip header
+  /// Before the data: a zlib or gzip header.
   Head;
-  // The DEFLATE data
+  /// The DEFLATE data.
   Body;
-  // After the data: the checksum
+  /// After the data: the checksum.
   Trail;
-  // After a gzip member: another one, padding, or the end
+  /// After a gzip member: another one, padding, or the end.
   Between;
-  // Complete
+  /// Complete.
   End;
 }
 
 // Where in the DEFLATE data
 enum Phase {
-  // The next thing is a block header
+  /// The next thing is a block header.
   BlockHead;
-  // Inside a stored block
+  /// Inside a stored block.
   Stored;
-  // Inside a Huffman block
+  /// Inside a Huffman block.
   Codes;
-  // The last block is done
+  /// The last block is done.
   Finished;
 }
 
 // The default cap on the output: 1 GiB
 fn defaultLimit() u64 { 1073741824u64 }
 
-// Everything about a stream being inflated. Make one with 'new', 'feed' it,
-// 'finish' it when the input is over, 'pull' the output.
-//
-//   mut inf = deflate.Inflater.make(deflate.Format.Gzip);
-//   mut out = IoBuf(65536usize);
-//   inf.feed(chunk);                        // any size, split anywhere
-//   while true {
-//     out.clear();
-//     imm s = inf.pull(&mut out);           // at most the buffer's room at a time
-//     ... use out.view() ...
-//     if s != deflate.Status.MoreOutput { break; }
-//   }
-//   // NeedInput: feed the next chunk, or inf.finish() and pull once more
+/// An inflater: decodes a raw DEFLATE, zlib or gzip stream fed in pieces of any size.
+///
+/// Make one with `make`, `feed` it, `finish` it when the input is over, `pull` the output:
+///
+/// ```cone
+/// var inf = deflate.Inflater.make(deflate.Format.Gzip);
+/// var out = IoBuf(65536usize);
+/// inf.feed(chunk);                        // any size, split anywhere
+/// while true {
+///   out.clear();
+///   let s = inf.pull(&uni out);           // at most the buffer's room at a time
+///   // ... use out.view() ...
+///   if s != deflate.Status.MoreOutput { break; }
+/// }
+/// // NeedInput: feed the next chunk, or inf.finish() and pull once more
+/// ```
 pub struct Inflater {
   format: Format;
   bi: BitIn;
@@ -313,8 +316,8 @@ pub struct Inflater {
   // False switches 'fastRun' off, for tests/fastdiff.cone, which decodes with and without it
   fast: bool;
 
-  // An inflater for a stream in 'format'. A gzip stream may hold several
-  // members, all inflated one after another (see 'setMultiMember').
+  /// An inflater for a stream in `format`. A gzip stream may hold several
+  /// members, all inflated one after another (see `setMultiMember`).
   pub fn make(format: Format) Inflater {
     let startStage = if format == Format.Raw {Stage.Body} else {Stage.Head};
     let table = if format == Format.Gzip {Crc32.make()} else {Crc32(List[u32]())};
@@ -324,16 +327,22 @@ pub struct Inflater {
       DeflateError.make(ErrorKind.BadBlock, 0u64, ""), true)
   }
 
-  // (pub for tests/fastdiff.cone, not an API) Turns the fast inner loop 'fastRun' on or off; off, every
-  // symbol takes the slow path. The output and the Status must not depend on it.
-  pub fn setFastLoop(self: &uni, on: bool) { fast = on; }
+  /// Turns the fast inner loop on or off (for testing, not part of the API); the output and the
+  /// Status do not depend on it.
+  pub fn setFastLoop(self: &uni, on: bool) {
+    // pub for tests/fastdiff.cone, which decodes with and without it; off, every symbol takes
+    // the slow path.
+    fast = on;
+  }
 
-  // Appends input. It is copied, so the caller's bytes are its own again at
-  // once. Feed in pieces of any size; pull until NeedInput before feeding the
-  // next, or the input piles up. The input held is in pool buffers, so held
-  // input past about the pool's bound fails the stream with TooLarge rather
-  // than panicking; feeding in pieces and pulling between
-  // keeps the held input small. After a failure, feed does nothing.
+  /// Appends input.
+  ///
+  /// It is copied, so the caller's bytes are its own again at
+  /// once. Feed in pieces of any size; pull until NeedInput before feeding the
+  /// next, or the input piles up. The input held is in pool buffers, so held
+  /// input past about the pool's bound fails the stream with TooLarge rather
+  /// than panicking; feeding in pieces and pulling between
+  /// keeps the held input small. After a failure, feed does nothing.
   pub fn feed(self: &mut, chunk: &Array[u8]) {
     if failed { return; }
     // The room left in the last segment first, then buffers of at most 1 MiB for the rest
@@ -354,53 +363,53 @@ pub struct Inflater {
     }
   }
 
-  // Says that no more input will come: what is still waiting in the decoder
-  // is decoded, and a stream that is not complete is then a Truncated failure
+  /// Says that no more input will come: what is still waiting in the decoder
+  /// is decoded, and a stream that is not complete is then a Truncated failure
   pub fn finish(self: &mut) { finished = true; }
 
-  // The most output the whole stream may reach, in bytes (1 GiB at first). A
-  // stream that would pass it fails with TooLarge, which bounds the memory a
-  // hostile stream can ask for: DEFLATE expands at most 1032 to 1.
+  /// The most output the whole stream may reach, in bytes (1 GiB at first). A
+  /// stream that would pass it fails with TooLarge, which bounds the memory a
+  /// hostile stream can ask for: DEFLATE expands at most 1032 to 1.
   pub fn setLimit(self: &mut, bytes: u64) { limit = bytes; }
 
-  // No cap on the output ('setLimit' of the largest number): for a stream whose size is known to be safe or is
-  // bounded another way. 'make' caps the output at 1 GiB, which a long stream (a large download) passes.
+  /// No cap on the output (`setLimit` of the largest number): for a stream whose size is known to be safe or is
+  /// bounded another way. `make` caps the output at 1 GiB, which a long stream (a large download) passes.
   pub fn setUnlimited(self: &mut) { limit = 0xFFFFFFFFFFFFFFFFu64; }
 
-  // Gzip: whether members after the first are read (yes at first, as
-  // 'gzip -d' does). With 'false' the stream ends after the first member and
-  // whatever follows is left for 'takeRest'.
+  /// Gzip: whether members after the first are read (yes at first, as
+  /// `gzip -d` does). With `false` the stream ends after the first member and
+  /// whatever follows is left for `takeRest`.
   pub fn setMultiMember(self: &mut, multi: bool) { self.multi = multi; }
 
-  // Why the stream failed; meaningful once a pull answered Failed
+  /// Why the stream failed; meaningful once a pull answered Failed
   pub fn error(self: &) &DeflateError { &err }
 
-  // The Transform's 'failure': the error as an AnyError once a pull answered
-  // Failed, None before (a stage may ask at any time)
+  /// The Transform's `failure`: the error as an AnyError once a pull answered
+  /// Failed, None before (a stage may ask at any time)
   pub fn failure(self: &) Option[AnyError] {
     if failed { Some[AnyError](AnyError.from(err.clone())) } else { None[AnyError] }
   }
 
-  // Gzip: the header of the member being read, or of the last one read
+  /// Gzip: the header of the member being read, or of the last one read
   pub fn gzipHeader(self: &) &GzipHeader { &header }
 
-  // Gzip: how many members have been read to their end
+  /// Gzip: how many members have been read to their end
   pub fn memberCount(self: &) u32 { members }
 
-  // Bytes of input used up to now (a byte whose bits are partly used counts)
+  /// Bytes of input used up to now (a byte whose bits are partly used counts)
   pub fn totalIn(self: &) u64 {
     inBase + u64.from(bi.pos - usize.from(bi.nbits / 8u32))
   }
 
-  // Bytes of output produced up to now
+  /// Bytes of output produced up to now
   pub fn totalOut(self: &) u64 { outTotal }
 
-  // Whether the stream is complete
+  /// Whether the stream is complete
   pub fn isDone(self: &) bool { stage == Stage.End }
 
-  // After Done: the input bytes that came after the stream (a gzip member's
-  // end with 'setMultiMember(false)', a zlib stream's Adler-32, a raw
-  // stream's last byte), taken out
+  /// After Done: the input bytes that came after the stream (a gzip member's
+  /// end with `setMultiMember(false)`, a zlib stream's Adler-32, a raw
+  /// stream's last byte), taken out
   pub fn takeRest(self: &mut) List[u8] {
     var rest = List[u8]();
     if stage == Stage.End {
@@ -414,11 +423,12 @@ pub struct Inflater {
     rest
   }
 
-  // Decodes into a buffer's spare room (the Transform of package streams),
-  // appending at most 'out.room()' bytes and lengthening 'out' by them, and
-  // answers what it is waiting for: NeedInput (all input used), MoreOutput
-  // (the room came first), Done, or Failed (and the Inflater stays failed).
-  // Anything pulled before a failure has been delivered and is good.
+  /// Decodes into a buffer's spare room (the Transform of package streams),
+  /// appending at most `out.room()` bytes and lengthening `out` by them, and
+  /// answers what it is waiting for: NeedInput (all input used), MoreOutput
+  /// (the room came first), Done, or Failed (and the Inflater stays failed).
+  ///
+  /// Anything pulled before a failure has been delivered and is good.
   pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
     if failed { return Status.Failed; }
     let s = self.advance(out.room());

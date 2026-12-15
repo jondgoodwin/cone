@@ -211,50 +211,54 @@ fn restoreOne(e: &Entry, path: &Path, folder: bool, opts: &ExtractOptions) bool 
   ok
 }
 
-// One entry of a plan: which entry of the archive, its cleaned name, what it makes
+/// One entry of a plan: which entry of the archive, its cleaned name, what it makes
 pub struct PlanItem {
-  // The entry's index in the archive
+  /// The entry's index in the archive
   pub index: usize;
-  // Its name as a relative path of '/'-separated names that stays inside the destination ('' for the
-  // destination itself)
+  /// Its name as a relative path of `/`-separated names that stays inside the destination (empty for the
+  /// destination itself)
   pub name: String;
-  // A folder: it has no data
+  /// A folder: it has no data
   pub folder: bool;
 }
 
-// What 'planExtract' decided: every entry looked at, nothing written. It is the one place the safety
-// rules live: a caller that writes the entries itself (zipfile's own extractAll, or archivestage's actor)
-// goes through it, entry by entry, and does only the writing of each file's data:
-//
-//   var plan = zipfile.planExtract(&ar, bytes, &dest, &opts)?;      // refused: nothing was made
-//   var k = 0usize;
-//   while k < plan.count() {
-//     match plan.begin(&ar, k)? {            // checks again, makes the folders, clears the way
-//       case let Some(path) { ...write the entry's data to 'path', then: plan.written(&ar, k, &path, n); }
-//       case is None {}                      // a folder: made, nothing to write
-//     }
-//     k += 1usize;
-//   }
-//   let got = plan.finish(&ar);              // the folders' times and modes, the totals
-//
-// The file's own data is the caller's to write, and to remove if it comes out wrong.
+/// What `planExtract` decided: every entry looked at, nothing written.
+///
+/// It is the one place the safety
+/// rules live: a caller that writes the entries itself (zipfile's own extractAll, or archivestage's actor)
+/// goes through it, entry by entry, and does only the writing of each file's data:
+///
+///   var plan = zipfile.planExtract(&ar, bytes, &dest, &opts)?;      // refused: nothing was made
+///   var k = 0usize;
+///   while k < plan.count() {
+///     match plan.begin(&ar, k)? {            // checks again, makes the folders, clears the way
+///       case let Some(path) { ...write the entry's data to `path`, then: plan.written(&ar, k, &path, n); }
+///       case is None {}                      // a folder: made, nothing to write
+///     }
+///     k += 1usize;
+///   }
+///   let got = plan.finish(&ar);              // the folders' times and modes, the totals
+///
+/// The file's own data is the caller's to write, and to remove if it comes out wrong.
 pub struct ExtractPlan {
-  // The destination, absolute
+  /// The destination, absolute
   pub base: Path;
-  // The entries to extract, in the order to extract them
+  /// The entries to extract, in the order to extract them
   pub items: List[PlanItem];
   opts: ExtractOptions;
   verified: Set[String];
   pending: List[Pending];
   got: Extracted;
 
+  /// How many entries the plan will extract.
   pub fn count(self: &) usize { items.len() }
 
+  /// The `k`th entry of the plan (`k` below `count()`).
   pub fn item(self: &, k: usize) &PlanItem { &items.view()[k] }
 
-  // Begins item 'k': the names on its way are looked at again (none may be a link), a folder is made, a
-  // file's folder is made and what is already there is dealt with (refused unless 'overwrite'). Answers
-  // the path of the file whose data is to be written, or None for a folder, which is made and counted.
+  /// Begins item `k`: the names on its way are looked at again (none may be a link), a folder is made, a
+  /// file's folder is made and what is already there is dealt with (refused unless `overwrite`). Answers
+  /// the path of the file whose data is to be written, or None for a folder, which is made and counted.
   pub fn begin(self: &mut, ar: &Archive, k: usize) Result[Option[Path], ZipError] {
     let i = items[k].index;
     let clean = String.from(items[k].name.view());
@@ -297,7 +301,7 @@ pub struct ExtractPlan {
     Ok[Option[Path], ZipError](Some[Path](walk))
   }
 
-  // Item 'k's file, 'path', has all its data: 'bytes' are counted and its time and mode are set
+  /// Item `k`'s file, `path`, has all its data: `bytes` are counted and its time and mode are set
   pub fn written(self: &uni, ar: &Archive, k: usize, path: &Path, bytes: u64) {
     got.files += 1usize;
     got.bytes += bytes;
@@ -305,7 +309,7 @@ pub struct ExtractPlan {
     if (opts.restoreTimes || opts.restoreMode) && !restoreOne(e, path, false, &opts) { got.unrestored += 1usize; }
   }
 
-  // Every item is done: the folders' times and modes are set, the deepest first. What was extracted.
+  /// Every item is done: the folders' times and modes are set, the deepest first. What was extracted.
   pub fn finish(self: &uni, ar: &Archive) Extracted {
     pending.sortBy(&deeperFirst);
     var k = 0usize;
@@ -366,10 +370,12 @@ fn baseOf(dest: &Path) Result[Path, ZipError] {
   Ok[Path, ZipError](fs.absolute(dest)?)
 }
 
-// Looks at every entry of the archive 'ar' (whose bytes are 'data') for extracting under 'dest' and writes
-// nothing but the destination folder: every name, kind, method and the limits are checked, and a name that
-// would leave 'dest', a link on the way or a file in the way (unless 'overwrite') refuses it all. The
-// plan is what 'extractAll' runs, and what an extractor that does its own I/O runs (see ExtractPlan).
+/// Looks at every entry of the archive `ar` (whose bytes are `data`) for extracting under `dest` and writes
+/// nothing but the destination folder: every name, kind, method and the limits are checked, and a name that
+/// would leave `dest`, a link on the way or a file in the way (unless `overwrite`) refuses it all.
+///
+/// The
+/// plan is what `extractAll` runs, and what an extractor that does its own I/O runs (see ExtractPlan).
 pub fn planExtract(ar: &Archive, data: &Array[u8], dest: &Path, opts: &ExtractOptions) Result[ExtractPlan, ZipError] {
   let base = baseOf(dest)?;
   // First every entry is looked at, and nothing is written
