@@ -1,123 +1,124 @@
-// The time package: time values, the one way every Cone package says how
-// long and when. A length of time is a Duration; a moment read from the
-// machine's steady clock, for measuring, is an Instant; a moment on the
-// calendar's clock, UTC, is a Timestamp; and a Clock is where a program
-// reads Instants from, the real clock or a synthetic one moved by hand, so
-// that code that measures time can be run on time a test chooses.
-//
-//   mod work;
-//   import time use Duration, Instant;
-//   import thread;
-//
-//   fn main() i32 {
-//     imm start = Instant.now();
-//     thread.sleep(Duration.fromMillis(5));
-//     imm took = start.elapsed();             // a Duration, at least 5 ms
-//     if took > Duration.fromSeconds(1) { ... }
-//     imm ms = took.millis();                 // whole milliseconds
-//     imm s = took.secondsF64();              // seconds, with the fraction
-//     0i32;
-//   }
-//
-//   Duration     a signed length of time, in nanoseconds         (DURATION)
-//   Instant      a moment of the steady clock, for measuring     (INSTANT)
-//   Timestamp    a moment of UTC, nanoseconds since 1970         (TIMESTAMP)
-//   Clock        the real steady clock, or a synthetic one       (CLOCK)
-//
-// DURATION. A signed 64-bit count of nanoseconds: about 292 years either
-// way. Negative durations are values like any other: an Instant less a later
-// one is negative.
-//
-//   Duration.zero()                 no time
-//   Duration.fromNanos(n)           n nanoseconds; and fromMicros, fromMillis,
-//   Duration.fromSeconds(n)         fromSeconds, fromMinutes, fromHours, each
-//                                   taking an i64 count of its unit
-//   d.nanos()                       the whole count of each unit, the
-//   d.micros()  d.millis()          fraction dropped, toward zero (as Cone's
-//   d.seconds() d.minutes()         integer division does): 1.9 s is 1
-//   d.hours()                       second, and -1.9 s is -1
-//   d.secondsF64()                  seconds as an f64, with the fraction
-//   d + e   d - e   -d              sums, differences, the negation
-//   d * n   d / n                   times or divided by an i64 (toward zero)
-//   ==  !=  <  <=  >  >=            compared as their nanoseconds are
-//   d.abs()  d.isZero()  d.isNegative()
-//
-// 'Duration()' is zero too, and is the spelling a field's or a
-// parameter's default takes, since a default must be a constant and a call
-// is not one: 'pub timeout Duration = Duration();'. Likewise 'new
-// Instant()' is the steady clock's origin and 'Timestamp()' the epoch.
-//
-// OVERFLOW is whatever Cone's i64 arithmetic does, which today is to wrap,
-// two's complement, with no check and no panic: 'Duration.fromHours(n)' for
-// an n past about 2.5 million hours, a sum past 292 years, or the 'abs' of
-// the most negative duration, wraps round silently. A duration divided by 0,
-// or the most negative one divided by -1, is undefined, as an i64 division
-// is (on x86 the program stops with a hardware fault). No checked or
-// saturating forms are here yet.
-//
-// INSTANT. A moment of the machine's steady (monotonic) clock: it never goes
-// back, and is not moved when the calendar clock is set. It is for measuring
-// how long something took, and for deadlines. What one Instant holds on its
-// own means nothing; two of them, from one run of the program, give the time
-// between them.
-//
-//   Instant.now()                   the steady clock now
-//   i.elapsed()                     Instant.now() - i, a Duration
-//   i + d   i - d                   an Instant a Duration later or earlier
-//   i - j                           the Duration from j to i (negative if j
-//                                   is later)
-//   ==  !=  <  <=  >  >=            earlier is less
-//   i.nanos(), Instant.fromNanos(n) the nanoseconds since the clock's origin
-//                                   (near the machine's start, on Windows and Linux),
-//                                   for a program that keeps a count of its
-//                                   own; only differences mean anything
-//
-// TIMESTAMP. A moment of Coordinated Universal Time: a signed 64-bit count of
-// nanoseconds since 1970-01-01 00:00:00 UTC, Unix time's epoch, so before
-// 1970 it is negative. Its range is 1677 to 2262. Leap seconds are
-// ignored, as Unix time ignores them: every day is 86400 seconds. It is read
-// from the calendar clock, which may be set back or forward while a program
-// runs, so measure with an Instant, never with two Timestamps.
-//
-//   Timestamp.now()                 UTC now, to the clock's precision
-//   Timestamp.fromUnixSeconds(s)    s whole seconds after the epoch, as
-//                                   libc.time() and a file's time count them
-//   Timestamp.fromUnixNanos(n)      n nanoseconds after it
-//   t.unixSeconds()                 the whole seconds, rounded down (toward
-//                                   the past, as Unix time does: half a
-//                                   second before 1970 is -1)
-//   t.unixNanos()                   the nanoseconds
-//   t + d   t - d                   a Timestamp a Duration later or earlier
-//   t - u                           the Duration from u to t
-//   ==  !=  <  <=  >  >=            earlier is less
-//
-// No calendar here: no years, months and days, and no formatting or parsing
-// of dates. Those are the 'calendar' package's, over this one (a Timestamp
-// read as a DateTime, RFC 3339 and HTTP's dates), so that this package, which
-// sync, thread, fs and process import, needs nothing but libc. No time zones
-// in either yet.
-//
-// CLOCK. Where a program that measures time reads it, so that it can be
-// handed a synthetic clock instead of the real one: a test, a replay, a
-// simulation run faster than the wall. A real clock reads Instant.now(); a
-// synthetic one starts at Instant.fromNanos(0) and moves only when it is
-// advanced, by exactly what it is advanced by.
-//
-//   Clock.real()                    the steady clock
-//   Clock.synth()                   a synthetic clock, at its origin
-//   c.now()                         the clock's Instant now
-//   c.advance(d)                    move a synthetic clock on by d (d is not
-//                                   negative: the clock never goes back)
-//   c.synthetic                     whether it is synthetic
-//
-//   fn timed(clock &Clock) Duration {
-//     imm start = clock.now();
-//     ... the work ...
-//     clock.now() - start;
-//   }
+//! Time values: the one way every Cone package says how long and when.
+//!
+//! A length of time is a [`Duration`]; a moment read from the machine's steady clock, for measuring,
+//! is an [`Instant`]; a moment on the calendar's clock, UTC, is a [`Timestamp`]; and a [`Clock`] is
+//! where a program reads Instants from, the real clock or a synthetic one moved by hand, so that code
+//! that measures time can be run on time a test chooses.
+//!
+//! ```cone
+//! mod work;
+//! import time use Duration, Instant;
+//! import thread;
+//!
+//! fn main() i32 {
+//!   let start = Instant.now();
+//!   thread.sleep(Duration.fromMillis(5));
+//!   let took = start.elapsed();             // a Duration, at least 5 ms
+//!   let ms = took.millis();                 // whole milliseconds
+//!   let s = took.secondsF64();              // seconds, with the fraction
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`Duration`]: a signed length of time, in nanoseconds.
+//! - [`Instant`]: a moment of the steady clock, for measuring.
+//! - [`Timestamp`]: a moment of UTC, nanoseconds since 1970.
+//! - [`Clock`]: the real steady clock, or a synthetic one.
+//!
+//! There is no calendar here: no years, months and days, and no formatting or parsing of dates.
+//! Those are the `calendar` package's, over this one (a Timestamp read as a DateTime, RFC 3339 and
+//! HTTP's dates), so that this package, which sync, thread, fs and process import, needs nothing but
+//! libc. There are no time zones in either yet. Not built yet: repeating timers, and checked or
+//! saturating `Duration` arithmetic.
+//!
+//! # Duration
+//!
+//! A signed 64-bit count of nanoseconds: about 292 years either way. Negative durations are values
+//! like any other: an Instant less a later one is negative.
+//!
+//! - `Duration.zero()` is no time. `Duration.fromNanos(n)`, `fromMicros`, `fromMillis`,
+//!   `fromSeconds`, `fromMinutes` and `fromHours` each take an i64 count of their unit.
+//! - `d.nanos()`, `micros()`, `millis()`, `seconds()`, `minutes()` and `hours()` are the whole count
+//!   of each unit, the fraction dropped toward zero (as Cone's integer division does): 1.9 s is 1
+//!   second, and -1.9 s is -1. `d.secondsF64()` is seconds as an f64, with the fraction.
+//! - `d + e`, `d - e` and `-d` are sums, differences and the negation; `d * n` and `d / n` are times
+//!   or divided by an i64 (toward zero).
+//! - `==  !=  <  <=  >  >=` compare as the nanoseconds do. `d.abs()`, `d.isZero()` and
+//!   `d.isNegative()` do what they say.
+//!
+//! `Duration()` is zero too, and is the spelling a field's or a parameter's default takes, since a
+//! default must be a constant and a call is not one: `pub timeout Duration = Duration();`. Likewise
+//! `Instant()` is the steady clock's origin and `Timestamp()` the epoch.
+//!
+//! Overflow is whatever Cone's i64 arithmetic does, which today is to wrap, two's complement, with no
+//! check and no panic: `Duration.fromHours(n)` for an n past about 2.5 million hours, a sum past 292
+//! years, or the `abs` of the most negative duration, wraps round silently. A duration divided by 0,
+//! or the most negative one divided by -1, is undefined, as an i64 division is (on x86 the program
+//! stops with a hardware fault). No checked or saturating forms are here yet.
+//!
+//! # Instant
+//!
+//! A moment of the machine's steady (monotonic) clock: it never goes back, and is not moved when the
+//! calendar clock is set. It is for measuring how long something took, and for deadlines (deadlines in
+//! Cone's I/O are Instants, never durations: to wait five seconds from now, add the Duration to
+//! `Instant.now()`). What one Instant holds on its own means nothing; two of them, from one run of the
+//! program, give the time between them.
+//!
+//! - `Instant.now()` is the steady clock now; `i.elapsed()` is `Instant.now() - i`, a Duration.
+//! - `i + d` and `i - d` are an Instant a Duration later or earlier; `i - j` is the Duration from j
+//!   to i (negative if j is later). The comparisons put earlier as less.
+//! - `i.nanos()` and `Instant.fromNanos(n)` are the nanoseconds since the clock's origin (near the
+//!   machine's start, on Windows and Linux), for a program that keeps a count of its own; only
+//!   differences mean anything.
+//!
+//! # Timestamp
+//!
+//! A moment of Coordinated Universal Time: a signed 64-bit count of nanoseconds since 1970-01-01
+//! 00:00:00 UTC, Unix time's epoch, so before 1970 it is negative. Its range is 1677 to 2262. Leap
+//! seconds are ignored, as Unix time ignores them: every day is 86400 seconds. It is read from the
+//! calendar clock, which may be set back or forward while a program runs, so measure with an Instant,
+//! never with two Timestamps.
+//!
+//! - `Timestamp.now()` is UTC now, to the clock's precision.
+//! - `Timestamp.fromUnixSeconds(s)` and `Timestamp.fromUnixNanos(n)` make one from a count, as
+//!   `libc.time()` and a file's time count them; `t.unixSeconds()` and `t.unixNanos()` read it back.
+//!   `unixSeconds` rounds down, toward the past, as Unix time does: half a second before 1970 is -1.
+//! - `t + d` and `t - d` are a Timestamp a Duration later or earlier; `t - u` is the Duration from u
+//!   to t. They compare like instants.
+//!
+//! # Clock
+//!
+//! Where a program that measures time reads it, so that it can be handed a synthetic clock instead of
+//! the real one: a test, a replay, a simulation run faster than the wall. A real clock reads
+//! `Instant.now()`; a synthetic one starts at `Instant.fromNanos(0)` and moves only when it is
+//! advanced, by exactly what it is advanced by.
+//!
+//! - `Clock.real()` is the steady clock; `Clock.synth()` is a synthetic clock, at its origin.
+//! - `c.now()` is the clock's Instant now; `c.synthetic` says which kind it is.
+//! - `c.advance(d)` moves a synthetic clock on by d. It asserts that the clock is synthetic and that d
+//!   is not negative: a clock never goes back.
+//!
+//! ```cone
+//! import time use Clock, Duration;
+//!
+//! fn timed(clock: &uni Clock) Duration {
+//!   let start = clock.now();
+//!   if clock.synthetic { clock.advance(Duration.fromMillis(16)); }
+//!   clock.now() - start
+//! }
+//! ```
+//!
+//! # The name
+//!
+//! The package's name is also the name of libc's `time()`, the C library's whole seconds since 1970.
+//! A module that imports this package and folds all of libc's names in collides on it ("time is
+//! already a name of this module"), and leaves libc's out: `import libc use * but time;`, then
+//! `libc.time(null)` where it is wanted.
 //
 // WHAT DEPENDS ON THE OS. The values and their arithmetic are no OS's, and
-// Timestamp.now() is ISO C's: C11's 'timespec_get' with TIME_UTC (libc's
+// Timestamp.now() is ISO C's: C11's `timespec_get` with TIME_UTC (libc's
 // binding), seconds and nanoseconds since 1970, which the Windows runtime
 // fills from the system clock in steps of 100 ns. Instant.now() is the one
 // part that depends on the OS: ISO C reaches no steady clock (C11 has none;
@@ -126,12 +127,6 @@
 // nanoseconds by QueryPerformanceFrequency (split, so the multiplication
 // cannot overflow), and elsewhere POSIX's clock_gettime with CLOCK_MONOTONIC.
 // '#if #os == .windows' chooses, so only the target's calls are generated.
-//
-// THE NAME. The package's name is also the name of libc's 'time()', the C
-// library's whole seconds since 1970. A module that imports this package
-// and folds all of libc's names in collides on it ('time is already a name
-// of this module'), and leaves libc's out: 'import libc use * but time;',
-// then 'libc.time(null)' where it is wanted.
 
 mod time;
 
@@ -204,46 +199,71 @@ const nsPerSecond = 1000000000i64;
 const nsPerMinute = 60000000000i64;
 const nsPerHour = 3600000000000i64;
 
-// A signed length of time, in nanoseconds
+/// A signed length of time, in nanoseconds
 pub struct Duration {
   ns: i64 = 0i64;
 
+  /// No time.
   pub fn zero() Duration {Duration(0i64)}
+  /// A duration of `n` nanoseconds.
   pub fn fromNanos(n: i64) Duration {Duration(n)}
+  /// A duration of `n` microseconds; wraps on overflow.
   pub fn fromMicros(n: i64) Duration {Duration(n * nsPerMicro)}
+  /// A duration of `n` milliseconds; wraps on overflow.
   pub fn fromMillis(n: i64) Duration {Duration(n * nsPerMilli)}
+  /// A duration of `n` seconds; wraps on overflow.
   pub fn fromSeconds(n: i64) Duration {Duration(n * nsPerSecond)}
+  /// A duration of `n` minutes; wraps on overflow.
   pub fn fromMinutes(n: i64) Duration {Duration(n * nsPerMinute)}
+  /// A duration of `n` hours; wraps on overflow (an `n` past about 2.5 million).
   pub fn fromHours(n: i64) Duration {Duration(n * nsPerHour)}
 
-  // The whole count of each unit, toward zero
+  /// The whole count of each unit, toward zero
   pub fn nanos(self) i64 {ns}
+  /// The whole microseconds, the fraction dropped toward zero.
   pub fn micros(self) i64 {ns / nsPerMicro}
+  /// The whole milliseconds, the fraction dropped toward zero.
   pub fn millis(self) i64 {ns / nsPerMilli}
+  /// The whole seconds, the fraction dropped toward zero.
   pub fn seconds(self) i64 {ns / nsPerSecond}
+  /// The whole minutes, the fraction dropped toward zero.
   pub fn minutes(self) i64 {ns / nsPerMinute}
+  /// The whole hours, the fraction dropped toward zero.
   pub fn hours(self) i64 {ns / nsPerHour}
 
-  // Seconds, with the fraction. Split, so that the whole seconds convert
-  // exactly and only the fraction is divided
+  /// Seconds, with the fraction. Split, so that the whole seconds convert
+  /// exactly and only the fraction is divided
   pub fn secondsF64(self) f64 {
     f64.from(ns / nsPerSecond) + f64.from(ns % nsPerSecond) / 1000000000.0
   }
 
+  /// Whether it is no time.
   pub fn isZero(self) bool {ns == 0i64}
+  /// Whether it is less than no time.
   pub fn isNegative(self) bool {ns < 0i64}
+  /// The length without its sign; the most negative duration wraps and stays negative.
   pub fn abs(self) Duration {if ns < 0i64 {Duration(0i64 - ns)} else {self}}
 
+  /// The two lengths summed; wraps on overflow.
   pub fn add overload `+`(self, o: Duration) Duration {Duration(ns + o.ns)}
+  /// This length less the other; wraps on overflow.
   pub fn sub overload `-`(self, o: Duration) Duration {Duration(ns - o.ns)}
+  /// The negation.
   pub fn neg overload `-`(self) Duration {Duration(0i64 - ns)}
+  /// This length times `n`; wraps on overflow.
   pub fn mul overload `*`(self, n: i64) Duration {Duration(ns * n)}
+  /// This length divided by `n`, toward zero; dividing by 0 is undefined.
   pub fn div overload `/`(self, n: i64) Duration {Duration(ns / n)}
 
+  /// Whether the two are the same length.
   pub fn eq overload `==`(self, o: Duration) bool {ns == o.ns}
+  /// Whether this is shorter than the other (as signed lengths).
   pub fn lt overload `<`(self, o: Duration) bool {ns < o.ns}
+  /// Whether this is no longer than the other.
   pub fn le overload `<=`(self, o: Duration) bool {ns <= o.ns}
+  /// Whether this is longer than the other.
   pub fn gt overload `>`(self, o: Duration) bool {ns > o.ns}
+  /// Whether this is no shorter than the other.
   pub fn ge overload `>=`(self, o: Duration) bool {ns >= o.ns}
 }
 
@@ -251,25 +271,36 @@ pub struct Duration {
 // Instant
 // ---------------------------------------------------------------------------
 
-// A moment of the steady clock: nanoseconds from a fixed, arbitrary origin
+/// A moment of the steady clock: nanoseconds from a fixed, arbitrary origin
 pub struct Instant {
   ns: i64 = 0i64;
 
+  /// The steady clock now.
   pub fn now() Instant {Instant(steadyNs())}
+  /// The Instant `n` nanoseconds after the clock's origin.
   pub fn fromNanos(n: i64) Instant {Instant(n)}
+  /// The nanoseconds since the clock's origin; only differences between two of them mean anything.
   pub fn nanos(self) i64 {ns}
 
-  // The time since this moment
+  /// The time since this moment
   pub fn elapsed(self) Duration {Duration.fromNanos(steadyNs() - ns)}
 
+  /// The Instant `d` later.
   pub fn later overload `+`(self, d: Duration) Instant {Instant(ns + d.nanos())}
+  /// The Instant `d` earlier.
   pub fn earlier overload `-`(self, d: Duration) Instant {Instant(ns - d.nanos())}
+  /// The Duration from `o` to this one, negative if `o` is later.
   pub fn since overload `-`(self, o: Instant) Duration {Duration.fromNanos(ns - o.ns)}
 
+  /// Whether the two are the same moment.
   pub fn eq overload `==`(self, o: Instant) bool {ns == o.ns}
+  /// Whether this moment is earlier than the other.
   pub fn lt overload `<`(self, o: Instant) bool {ns < o.ns}
+  /// Whether this moment is no later than the other.
   pub fn le overload `<=`(self, o: Instant) bool {ns <= o.ns}
+  /// Whether this moment is later than the other.
   pub fn gt overload `>`(self, o: Instant) bool {ns > o.ns}
+  /// Whether this moment is no earlier than the other.
   pub fn ge overload `>=`(self, o: Instant) bool {ns >= o.ns}
 }
 
@@ -277,30 +308,42 @@ pub struct Instant {
 // Timestamp
 // ---------------------------------------------------------------------------
 
-// A moment of UTC: nanoseconds since 1970-01-01 00:00:00 UTC, leap seconds
-// ignored
+/// A moment of UTC: nanoseconds since 1970-01-01 00:00:00 UTC, leap seconds
+/// ignored
 pub struct Timestamp {
   ns: i64 = 0i64;
 
+  /// UTC now, to the calendar clock's precision.
   pub fn now() Timestamp {Timestamp(utcNs())}
+  /// The moment `s` whole seconds after the epoch (negative before it); wraps on overflow.
   pub fn fromUnixSeconds(s: i64) Timestamp {Timestamp(s * nsPerSecond)}
+  /// The moment `n` nanoseconds after the epoch (negative before it).
   pub fn fromUnixNanos(n: i64) Timestamp {Timestamp(n)}
 
-  // Whole seconds since the epoch, rounded down: toward the past
+  /// Whole seconds since the epoch, rounded down: toward the past
   pub fn unixSeconds(self) i64 {
     let q = ns / nsPerSecond;
     if ns % nsPerSecond < 0i64 {q - 1i64} else {q}
   }
+  /// The nanoseconds since the epoch.
   pub fn unixNanos(self) i64 {ns}
 
+  /// The Timestamp `d` later.
   pub fn later overload `+`(self, d: Duration) Timestamp {Timestamp(ns + d.nanos())}
+  /// The Timestamp `d` earlier.
   pub fn earlier overload `-`(self, d: Duration) Timestamp {Timestamp(ns - d.nanos())}
+  /// The Duration from `o` to this one, negative if `o` is later.
   pub fn since overload `-`(self, o: Timestamp) Duration {Duration.fromNanos(ns - o.ns)}
 
+  /// Whether the two are the same moment.
   pub fn eq overload `==`(self, o: Timestamp) bool {ns == o.ns}
+  /// Whether this moment is earlier than the other.
   pub fn lt overload `<`(self, o: Timestamp) bool {ns < o.ns}
+  /// Whether this moment is no later than the other.
   pub fn le overload `<=`(self, o: Timestamp) bool {ns <= o.ns}
+  /// Whether this moment is later than the other.
   pub fn gt overload `>`(self, o: Timestamp) bool {ns > o.ns}
+  /// Whether this moment is no earlier than the other.
   pub fn ge overload `>=`(self, o: Timestamp) bool {ns >= o.ns}
 }
 
@@ -308,22 +351,25 @@ pub struct Timestamp {
 // Clock
 // ---------------------------------------------------------------------------
 
-// Where Instants are read from: the steady clock, or a synthetic one that
-// moves only when advanced
+/// Where Instants are read from: the steady clock, or a synthetic one that
+/// moves only when advanced
 pub struct Clock {
+  /// Whether this clock is synthetic: it moves only when advanced.
   pub synthetic: bool;
   at: Instant;
 
+  /// A clock that reads the steady clock.
   pub fn real() Clock {Clock(false, Instant.fromNanos(0i64))}
+  /// A synthetic clock, at the origin, moved only by [`advance`](Clock.advance).
   pub fn synth() Clock {Clock(true, Instant.fromNanos(0i64))}
 
-  // The clock's time now
+  /// The clock's time now
   pub fn now(self: &) Instant {
     if synthetic {return at;}
     Instant.now()
   }
 
-  // Move a synthetic clock on by d, which is not negative
+  /// Move a synthetic clock on by d, which is not negative
   pub fn advance(self: &uni, d: Duration) {
     assert(synthetic, "only a synthetic clock is advanced");
     assert(!d.isNegative(), "a clock is not moved back");
