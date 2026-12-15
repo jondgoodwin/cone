@@ -1,14 +1,18 @@
 // ======== The request: messages, the settings, and the JSON and HTTP they become ========
 
-// Who said a message
+/// Who said a message.
 pub enum Role {
+  /// Instructions that set how the model behaves.
   System,
+  /// What the person asking says.
   User,
+  /// What the model said earlier in the conversation.
   Assistant,
+  /// The answer to a tool call the model made.
   Tool
 }
 
-// The role as the API spells it
+/// The role as the API spells it.
 pub fn roleName(r: Role) &str {
   if r == Role.System {"system"}
   else if r == Role.User {"user"}
@@ -16,31 +20,40 @@ pub fn roleName(r: Role) &str {
   else {"tool"}
 }
 
-// One message of the conversation: plain text only
+/// One message of the conversation: plain text only.
 pub struct Message {
+  /// Who said the message.
   pub role: Role;
+  /// The text of the message.
   pub content: String;
-  pub name: String;           // the participant's name; empty: none is sent
-  pub toolCallId: String;     // Role.Tool: the id of the call this answers; empty: none is sent
+  /// The participant's name; empty: none is sent.
+  pub name: String;
+  /// Role.Tool: the id of the call this answers; empty: none is sent.
+  pub toolCallId: String;
 
+  /// Makes a new Message.
   pub fn make(role: Role, content: &str) Message {
     Message(role, String.from(content), String(), String())
   }
 
+  /// System.
   pub fn system(text: &str) Message {Message.make(Role.System, text)}
+  /// User.
   pub fn user(text: &str) Message {Message.make(Role.User, text)}
+  /// Assistant.
   pub fn assistant(text: &str) Message {Message.make(Role.Assistant, text)}
 
-  // A tool's answer to the call whose id is callId
+  /// A tool's answer to the call whose id is callId.
   pub fn tool(callId: &str, text: &str) Message {
     Message(Role.Tool, String.from(text), String(), String.from(callId))
   }
 
+  /// Clone.
   pub fn clone(self: &) Message {
     Message(role, content.clone(), name.clone(), toolCallId.clone())
   }
 
-  // The message as the API's JSON object
+  /// The message as the API's JSON object.
   pub fn toJson(self: &) json.Json {
     var o = json.Json.newObject();
     o.set("role", json.Json.fromText(roleName(role)));
@@ -51,21 +64,30 @@ pub struct Message {
   }
 }
 
-// What to ask (see the package's header, THE REQUEST). The fields left None
-// are not sent, so the server's own defaults apply
+/// What to ask (see the package guide, THE REQUEST). The fields left None
+/// are not sent, so the server's own defaults apply.
 pub struct ChatRequest {
+  /// The name of the model to ask, as the server knows it.
   pub model: String;
+  /// The conversation so far, in order, sent as `messages`.
   pub messages: List[Message];
+  /// The sampling temperature, sent as `temperature`; None: not sent.
   pub temperature: Option[f64];
+  /// The nucleus-sampling probability mass, sent as `top_p`; None: not sent.
   pub topP: Option[f64];
+  /// The most tokens the reply may have, sent as `max_tokens` (or `max_completion_tokens` for models that need that name); None: not sent.
   pub maxTokens: Option[u64];
-  pub stop: List[String];        // sequences that end the reply; none: no 'stop' is sent
-  pub includeUsage: bool;        // streamed: ask for a last chunk with the token counts
+  /// Sequences that end the reply; none: no `stop` is sent.
+  pub stop: List[String];
+  /// Streamed: ask for a last chunk with the token counts.
+  pub includeUsage: bool;
 
+  /// Makes a new ChatRequest.
   pub fn make(model: &str) ChatRequest {
     ChatRequest(String.from(model), List[Message](), None, None, None, List[String](), false)
   }
 
+  /// Clone.
   pub fn clone(self: &) ChatRequest {
     var ms = List[Message]();
     each m in &messages {ms.push(m.clone());}
@@ -74,22 +96,28 @@ pub struct ChatRequest {
     ChatRequest(model.clone(), ms, temperature, topP, maxTokens, ss, includeUsage)
   }
 
+  /// Adds.
   pub fn add(self: &uni, m: Message) {messages.push(m);}
+  /// Adds system.
   pub fn addSystem(self: &uni, text: &str) {messages.push(Message.system(text));}
+  /// Adds user.
   pub fn addUser(self: &uni, text: &str) {messages.push(Message.user(text));}
+  /// Adds assistant.
   pub fn addAssistant(self: &uni, text: &str) {messages.push(Message.assistant(text));}
+  /// Adds tool.
   pub fn addTool(self: &uni, callId: &str, text: &str) {messages.push(Message.tool(callId, text));}
+  /// Adds stop.
   pub fn addStop(self: &uni, sequence: &str) {stop.push(String.from(sequence));}
 
-  // Why it cannot be sent, or "" when it can
+  /// Why it cannot be sent, or "" when it can.
   pub fn problem(self: &) &str {
     if model.len() == 0usize {return "the request names no model";}
     if messages.len() == 0usize {return "the request has no messages";}
     ""
   }
 
-  // The request body the API takes. 'stream' asks for server-sent chunks;
-  // 'completionName' names the token limit 'max_completion_tokens'
+  /// The request body the API takes. `stream` asks for server-sent chunks;
+  /// `completionName` names the token limit `max_completion_tokens`
   pub fn toJson(self: &, stream: bool, completionName: bool) json.Json {
     var o = json.Json.newObject();
     o.set("model", json.Json.fromText(model.view()));
@@ -128,11 +156,13 @@ pub struct ChatRequest {
   }
 }
 
-// The HTTP request that posts a chat request to an endpoint: the body written,
-// the Content-Type and Accept fields set, and the key, if the endpoint names an
-// environment variable for one, read now and put in the Authorization field
-// and nowhere else. A request that cannot be written, or whose key's variable
-// is not set, is an error and nothing is sent
+/// The HTTP request that posts a chat request to an endpoint: the body written,
+/// the Content-Type and Accept fields set, and the key, if the endpoint names an
+/// environment variable for one, read now and put in the Authorization field
+/// and nowhere else.
+///
+/// A request that cannot be written, or whose key's variable
+/// is not set, is an error and nothing is sent.
 pub fn httpRequest(ep: &Endpoint, req: &ChatRequest, stream: bool) Result[httpclient.Request, ChatError] {
   let why = req.problem();
   if why.len() > 0usize {

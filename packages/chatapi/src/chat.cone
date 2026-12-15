@@ -1,8 +1,8 @@
 // ======== The actors: a Chat that makes calls, a ChatStream that is read ========
 
-// A whole reply put together from the chunks of a streamed one: the first id,
-// model and role seen, every chunk's text in order, the last finish reason and
-// the usage the stream gave
+/// A whole reply put together from the chunks of a streamed one: the first id,
+/// model and role seen, every chunk's text in order, the last finish reason and
+/// the usage the stream gave.
 pub fn absorb(r: &uni ChatReply, d: &Delta) {
   if r.id.len() == 0usize {r.id = d.id.clone();}
   if r.model.len() == 0usize {r.model = d.model.clone();}
@@ -15,42 +15,42 @@ pub fn absorb(r: &uni ChatReply, d: &Delta) {
   }
 }
 
-// A chat API client an actor awaits (the package's header, CHAT and STREAM):
-// it holds the actorhttp HttpClient its calls go through and the Endpoint they go
-// to. Each behaviour answers a Result
+/// A chat API client an actor awaits (the package guide, CHAT and STREAM):
+/// it holds the actorhttp HttpClient its calls go through and the Endpoint they go
+/// to. Each behaviour answers a Result.
 pub actor Chat {
   client: actorhttp.HttpClient;
   endpoint: Endpoint;
 
-  // A Chat over a client (actorhttp.HttpClient.standard() is the usual one; share it with
-  // 'clone' to share its connection pools) for an endpoint
+  /// A Chat over a client (actorhttp.HttpClient.standard() is the usual one; share it with
+  /// `clone` to share its connection pools) for an endpoint.
   pub fn init(self: &new, client: actorhttp.HttpClient, endpoint: Endpoint) {
     *self = Self(client: client, endpoint: endpoint);
   }
 
-  // A whole reply: the request is posted and the answer read when it is whole
+  /// A whole reply: the request is posted and the answer read when it is whole.
   pub async fn complete(self, req: ChatRequest) Result[ChatReply, ChatError] {
     let hreq = httpRequest(&endpoint, &req, false)?;
     let resp = await client.send(hreq)?;
     replyOfResponse(&resp)
   }
 
-  // The same, ended if lim says so (an aio.IoLimits: a cancel group and a deadline)
+  /// The same, ended if lim says so (an aio.IoLimits: a cancel group and a deadline)
   pub async fn completeIn(self, req: ChatRequest, lim: IoLimits) Result[ChatReply, ChatError] {
     let hreq = httpRequest(&endpoint, &req, false)?;
     let resp = await client.sendIn(hreq, lim)?;
     replyOfResponse(&resp)
   }
 
-  // A streamed reply: answered when the response's head arrives, with a
-  // ChatStream to read the chunks from, or the error that the status or the
-  // transport gives
+  /// A streamed reply: answered when the response's head arrives, with a
+  /// ChatStream to read the chunks from, or the error that the status or the
+  /// transport gives.
   pub async fn stream(self, req: ChatRequest) Result[ChatStream, ChatError] {
     let r = await selfactor.streamIn(req, IoLimits.none());
     r
   }
 
-  // The same, the whole stream ended if lim says so
+  /// The same, the whole stream ended if lim says so.
   pub async fn streamIn(self, req: ChatRequest, lim: IoLimits) Result[ChatStream, ChatError] {
     let hreq = httpRequest(&endpoint, &req, true)?;
     // (a transport error becomes the ChatError ChatError.from makes of it)
@@ -114,15 +114,17 @@ fn isEventStream(h: &http.HttpHeaders) bool {
 // ---------------------------------------------------------------------------
 
 
-// A streamed reply being read (the package's header, STREAM): the response read
-// as server-sent events (BodyStream.events), a generator over its body, and each
-// event's data is a chunk of the reply. 'next' awaits the next delta, one at a
-// time: it answers Ok(Some(delta)), Ok(None) once the reply is whole ('[DONE]'),
-// or an error, after which it answers Ok(None). Dropping the last handle drops
-// the EventStream, which cancels the rest of the exchange.
-// The events are out of 'stream' while a 'next' steps them (an actor takes other
-// messages at an await), so a 'next' that finds one in hand waits its turn, in
-// the order it came
+/// A streamed reply being read (the package guide, STREAM): the response read
+/// as server-sent events (BodyStream.events), a generator over its body, and each
+/// event's data is a chunk of the reply.
+///
+/// `next` awaits the next delta, one at a
+/// time: it answers Ok(Some(delta)), Ok(None) once the reply is whole (`[DONE]`),
+/// or an error, after which it answers Ok(None). Dropping the last handle drops
+/// the EventStream, which cancels the rest of the exchange.
+/// The events are out of `stream` while a `next` steps them (an actor takes other
+/// messages at an await), so a `next` that finds one in hand waits its turn, in
+/// the order it came.
 pub actor ChatStream {
   stream: Option[actorhttp.EventStream];
   chunks: u64;                // chunks read, for the error that names one
@@ -143,7 +145,7 @@ pub actor ChatStream {
     }
   }
 
-  // The next delta of the reply
+  /// Waits for the next delta of the reply. Answers Ok(Some(delta)), or Ok(None) once the reply is whole; after an error it answers Ok(None).
   pub async fn next(self) Result[Option[Delta], ChatError] {
     if busy {
       queued = queued + 1usize;
@@ -226,7 +228,7 @@ pub actor ChatStream {
     out
   }
 
-  // The rest of the stream gathered into a whole reply
+  /// The rest of the stream gathered into a whole reply.
   pub async fn collect(self) Result[ChatReply, ChatError] {
     var reply = ChatReply();
     var why = ChatError.make(ChatErrorKind.Stream, "");
