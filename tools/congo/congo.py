@@ -1734,6 +1734,13 @@ def utf8_text(data: bytes) -> str:
     return newlines(data.decode("utf-8", "replace"))
 
 
+def vcvars_timeout() -> int:
+    """Seconds a run of vcvars64.bat may take: CONGO_VCVARS_TIMEOUT (a positive
+    whole number), else 120. A hung run fails plainly instead of holding a lane."""
+    raw = os.environ.get("CONGO_VCVARS_TIMEOUT", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else 120
+
+
 def console_text(data: bytes) -> str:
     """What a console program Congo starts printed, link.exe and cmd among
     them: text in the code page of the console it shares with Congo, or, when
@@ -1974,7 +1981,9 @@ class MsvcEnvironment:
                     ) -> tuple[dict[str, str], tuple[str, str] | None, bool]:
         """vcvars64.bat's environment over base: (the environment, the run of
         vcvars64.bat where there was one, whether it came from the file).
-        'fresh' captures it again whatever the file holds."""
+        'fresh' captures it again whatever the file holds; so does
+        CONE_VCVARS_NOCACHE=1 in the environment."""
+        fresh = fresh or os.environ.get("CONE_VCVARS_NOCACHE") == "1"
         if not fresh:
             vcvars = MsvcEnvironment.recorded_vcvars()
             if vcvars is not None:
@@ -2101,8 +2110,21 @@ class Linker:
         # the environment, which 'cmd /u' prints in UTF-16 so that every value
         # arrives whole.
         marker = "--congo: vcvars64.bat's environment--"
-        result = subprocess.run(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
-                                env=base, capture_output=True)
+        limit = vcvars_timeout()
+        proc = subprocess.Popen(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
+                                env=base, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err_bytes = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            # Our own child and what it started, by the id Popen gave
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise CongoError(f"{vcvars} did not finish in {limit} s and was stopped "
+                             "(CONGO_VCVARS_TIMEOUT sets the limit, in seconds)")
+        result = subprocess.CompletedProcess(proc.args, proc.returncode, out, err_bytes)
         before, found, after = result.stdout.partition(marker.encode())
         printed = console_text(before)
         variables = ""

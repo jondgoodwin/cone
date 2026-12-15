@@ -1,118 +1,289 @@
-// The fs package: files and folders, synchronously. A file is read or
-// written whole, or mapped into memory for reading; a folder is made, listed, walked and removed; a file's size,
-// time and kind are asked; and the current folder is read and changed.
-//
-//   mod notes;
-//   import stdio use *;
-//   import collections use *;
-//   import fs;
-//
-//   fn main() i32 {
-//     var text = String();
-//     match fs.readFile("notes.txt") {
-//       case let Ok(ok) { text = ok; }              // the String moved out
-//       case let Err(e) {
-//         let m = String() <- e;                    // 'readFile notes.txt: No such file or directory'
-//         eprintStr(m.view());
-//         return 1i32;
-//       }
-//     }
-//     text.append("another line\n");
-//     imm wrote = fs.writeFile("notes.txt", text.view());
-//     if wrote is Err { return 1i32; }
-//     0i32;
-//   }
-//
-// 'examples/sizes.cone' walks a folder and prints each file's size.
-//
-// **Failure.** Everything that can fail answers a core 'Result': 'Ok' with
-// the value ('Result[void, FsError]' where there is none, its 'Ok' holding
-// 'nil'), or 'Err' with an 'FsError', which says what was being done
-// ('op', the function's name), to which path ('path', and 'other' for the
-// second path of 'rename'), and why: 'kind()', iocore's IoErrorKind, the
-// same on every system (NotFound, PermissionDenied, AlreadyExists, ...; the
-// ioerror package's, which iocore's IoError shares), which
-// a caller matches on, and 'code', the C library's errno it was read from, a
-// posix 'E...' constant, kept for diagnostics. Its text ('String() <- e') is one line to
-// show a person, 'readFile notes.txt: No such file or directory', and
-// 'notFound()' asks the commonest question about it. A path holding a NUL byte, which C would read
-// as its end, fails with EINVAL before anything is asked of the system.
-// Cone has no '?' yet, so a caller matches each Result; a value is moved out
-// of a matched 'Ok' by binding it ('case let Ok(ok) { text = ok; }').
-// 'readBytes' reads a file as a Chain of buffers (iobuf's), with no String between: a caller that needs
-// one contiguous block copies it out once ('chain.copyOut'), one that passes the bytes on copies nothing.
-// Asking whether something is there is not a failure: 'exists', 'isDir' and
-// 'isFile' answer a bool, false for anything they cannot see.
-//
-// **Paths** are the 'path' package's 'Path': a function that opens or names a
-// file takes a '&Path', and nothing else. A string literal written where one
-// is wanted is made one ('fs.readFile("notes.txt")'), and a 'Path' in a
-// variable is lent, not given away: the call leaves it as it was. Any other
-// text is made a Path first, 'Path.from(s)'. '/' separates names, and on Windows
-// '\' too (the 'path' package's rules for the system). A path
-// the package makes (a listed entry's 'path', and each one 'walk' gives) is the
-// folder's path as given joined to the name by 'Path.join', a '/' between them
-// unless the folder's path ends in a separator; 'currentDir' and 'absolute'
-// answer a normalized 'Path', every separator '/' ('C:/work/notes.txt'),
-// which the C runtime and Windows take everywhere. Relative paths are read from
-// the current folder.
-//
-// **UTF-8 names.** The first call that hands a path to the C runtime sets
-// the C library's character type (LC_CTYPE) to UTF-8 when the program has
-// left it at C's default, "C". On Windows that is what makes the runtime read
-// and answer file names as UTF-8 (without it, 'é' names some other file);
-// it changes nothing else: numbers, dates and sorting keep C's own forms.
-// A program that has chosen a character type of its own keeps it. On POSIX
-// a name is its bytes, which the system takes as they are, and nothing is set.
-//
-// **Links.** 'stat', 'isDir' and 'isFile' follow a symbolic link to what it
-// names, as POSIX's 'stat' does. A listing does not: an entry that is a link
-// says so ('isLink'), and is then neither a folder nor a file. 'walk' never
-// goes down into a linked folder, and 'removeAll' removes a link itself,
-// never what it leads to. On Windows a link is any reparse point: a
-// symbolic link or a directory junction, and also some cloud-storage
-// placeholders, which are then left whole. 'lstat' is 'stat' without
-// following, and 'isLink(path)' asks the one question, both through the posix
-// package's 'lstat': on Windows the C runtime's '_findfirst64' (over
-// FindFirstFile) reading the reparse-point attribute, the very test a
-// listing's 'isLink' makes, so 'isLink' and a listing always agree (the
-// reparse tag, which would tell a symbolic link from a junction from a
-// placeholder, is not read, because this package calls all of them links);
-// on Linux the C library's 'lstat'.
-//
-// **Permissions and times.** 'chmod(path, mode)' sets POSIX permission bits
-// (Linux: 'chmod'). Windows has only a read-only attribute, so there 'chmod'
-// reads the owner's write bit alone (0o200): set makes the file writable,
-// clear makes it read-only (the C runtime's '_chmod'), and the other bits are
-// ignored. 'utime(path, accessed, modified)' sets the two times (Linux:
-// 'utimensat', nanoseconds kept; Windows: 'SetFileTime' on a handle opened to
-// write attributes only, 100 ns kept), as Timestamps of the time package.
-// Both follow a link, as POSIX's do.
-//
-// **Mapped files.** 'mapFile(path)' maps a whole file for reading and answers a
-// 'MappedFile': one owner, moved, whose 'view()' is the file's bytes in place
-// (a '&Array[u8]'), 'size()' their count, 'isEmpty()', and 'base()' the address
-// of the first byte for handing on (a GPU upload). Its death unmaps the view;
-// no file stays open. The OS reads a page when it is first touched, so a file
-// far larger than memory (a multi-gigabyte model's weights) is mapped at no
-// cost and only what is read is loaded. Sizes and offsets are 64 bits whole:
-// a file past 4 GB is mapped as any other (the test mapfile_big.cone maps a
-// sparse one with markers either side of 4 GiB and past 5 GiB). It is Sendable,
-// and an 'Arc[imm, MappedFile]' shares one among threads.
-//
-//   match fs.mapFile("model.bin") {
-//     case imm m Ok { imm w = m.view(); ... w[0usize] ... }   // read in place, nothing copied
-//     case imm e Err { ... }                                // as readFile's
-//   }
-//
-// **Open files.** 'open(path)' (read-only) and 'create(path)' (read and write, made or emptied) answer a
-// 'File': one owner, moved, closed when it dies, with an unbuffered position: 'read(&uni buf)' (how many,
-// 0 at the end), 'write(data)' (all of it), 'seek(pos)', 'seekBy(delta)', 'seekEnd(delta)' (each answers
-// the new position), 'flush()' (fsync), and 'close()', which answers the close's own error. Its descriptor
-// calls are the C runtime's ('_wopen' with a UTF-16 name and _O_BINARY, '_read' on Windows; 'open', 'read' on Linux), bytes unchanged. A
-// 'LineReader.over(file)' reads it by line: 'readLine(&uni line)' as 'stdinput.readLine' does, in 64 KiB
-// blocks, '\n' and '\r\n' both ending a line, a last line with no end counting.
-//
+//! Files and folders, read and written synchronously.
+//!
+//! A file is read or written whole, or opened and read or written in pieces, or mapped into
+//! memory for reading. A folder is made, listed, walked, copied and removed. A file's size,
+//! time and kind are asked, and the current folder is read and changed. Every call
+//! finishes before it returns: a call that touches the disk waits for the disk.
+//!
+//! ```cone
+//! mod notes;
+//! import stdio use *;
+//! import collections use *;
+//! import fs;
+//!
+//! fn main() i32 {
+//!   var text = String();
+//!   match fs.readFile("notes.txt") {
+//!     case let Ok(ok) { text = ok; }              // the String moved out
+//!     case let Err(e) {
+//!       let m = String() <- e;                    // 'readFile notes.txt: No such file or directory'
+//!       eprintStr(m.view());
+//!       return 1i32;
+//!     }
+//!   }
+//!   text.append("another line\n");
+//!   imm wrote = fs.writeFile("notes.txt", text.view());
+//!   if wrote is Err { return 1i32; }
+//!   0i32;
+//! }
+//! ```
+//!
+//! `examples/sizes.cone` walks a folder and prints each file's size.
+//!
+//! # What it has
+//!
+//! - Read or write a whole file: [`readFile`], [`readBytes`], [`writeFile`], [`appendFile`]
+//! - Read or write in pieces: [`open`], [`create`], [`append`] give a [`File`]; [`LineReader`] reads it by line
+//! - Read a big file without copying it: [`mapFile`] gives a [`MappedFile`]
+//! - Ask about a name: [`stat`], [`lstat`], [`exists`], [`isDir`], [`isFile`], [`isLink`]
+//! - Rename, copy, remove a file: [`rename`], [`copyFile`], [`removeFile`]
+//! - Make, list, copy, remove a folder: [`makeDir`], [`makeDirAll`], [`readDir`], [`walk`], [`copyDir`], [`removeDir`], [`removeAll`]
+//! - Find files by pattern: [`glob`]
+//! - Temporary files and folders: [`tempDir`], [`tempFile`]
+//! - Durable and safe writes: [`writeAtomic`], [`File.syncAll`], [`File.syncData`]
+//! - Links: [`symlink`], [`readLink`]
+//! - One program at a time: [`LockFile`]
+//! - Room left on a disk: [`freeSpace`]
+//! - Permissions and times: [`chmod`], [`utime`]
+//! - The current folder: [`currentDir`], [`setCurrentDir`], [`absolute`]
+//!
+//! # Failure
+//!
+//! Everything that can fail answers a core `Result`: `Ok` with the value (`Result[void, FsError]`
+//! where there is none, its `Ok` holding `nil`), or `Err` with an [`FsError`]. Cone has no `?`
+//! yet, so a caller matches each `Result`; a value is moved out of a matched `Ok` by binding it
+//! (`case let Ok(ok) { text = ok; }`).
+//!
+//! An [`FsError`] says what was being done (`op`, the function's name), to which path (`path`,
+//! and `other` for the second path of [`rename`]), and why:
+//!
+//! - [`FsError.kind`] is the `IoErrorKind` of the `ioerror` package (`NotFound`,
+//!   `PermissionDenied`, `AlreadyExists`, `IsADirectory`, `DirectoryNotEmpty`, ...), the same on
+//!   every system. This is what a program matches on.
+//! - `code` is the C library's `errno` the kind was read from, one of the `posix` package's `E...`
+//!   constants, kept for diagnostics.
+//! - `String() <- e` is one line to show a person, `readFile notes.txt: No such file or directory`.
+//! - [`FsError.notFound`] asks the commonest question about it.
+//!
+//! A path holding a NUL byte, which C would read as its end, fails with `EINVAL` before anything
+//! is asked of the system. Asking whether something is there is not a failure: [`exists`],
+//! [`isDir`] and [`isFile`] answer a `bool`, false for anything they cannot see.
+//!
+//! ```cone
+//! match fs.readFile(&dir.join("missing.txt")) {
+//!   case let Err(e) {
+//!     printStr("op: ");        printStr(e.op.view());
+//!     printStr("\npath: ");    printStr(e.path.view());
+//!     printStr("\ncode: ");    printInt(i64.from(e.code));
+//!     printStr("\nnotFound: "); printStr(if e.notFound() {"yes"} else {"no"});
+//!     printStr("\nmessage: "); let m = String() <- e; printStr(m.view());
+//!     printStr("\n");
+//!   }
+//!   case is Ok { return 1i32; }
+//! }
+//! ```
+//!
+//! With `dir` the folder `scratch-errors`, that prints:
+//!
+//! ```text
+//! op: readFile
+//! path: scratch-errors/missing.txt
+//! code: 2
+//! notFound: yes
+//! message: readFile scratch-errors/missing.txt: No such file or directory
+//! ```
+//!
+//! # Paths
+//!
+//! Paths are the `path` package's `Path`: a function that opens or names a file takes a `&Path`,
+//! and nothing else. A string literal written where one is wanted is made one
+//! (`fs.readFile("notes.txt")`), and a `Path` in a variable is lent, not given away: the call
+//! leaves it as it was. Any other text, such as a `&str` held in a variable, is made a `Path`
+//! first with `Path.from(s)`. `/` separates names, and on Windows `\` too. Relative paths are read
+//! from the current folder.
+//!
+//! A path the package makes (a listed entry's `path`, and each one [`walk`] gives) is the
+//! folder's path as given joined to the name by `Path.join`. [`currentDir`] and [`absolute`]
+//! answer a normalized `Path`, every separator `/` (`C:/work/notes.txt`), which the C runtime
+//! and Windows take everywhere.
+//!
+//! **UTF-8 names.** A name is UTF-8. The first call that hands a path to the C runtime sets the
+//! C library's character type (`LC_CTYPE`) to UTF-8 when the program has left it at C's default,
+//! `"C"`. On Windows that is what makes the runtime read and answer file names as UTF-8 (without
+//! it, `é` names some other file). It changes nothing else: numbers, dates and sorting keep C's
+//! own forms, and a program that has chosen a character type of its own keeps it. On POSIX a
+//! name is its bytes, which the system takes as they are, and nothing is set.
+//!
+//! # Whole files
+//!
+//! [`readFile`] answers the whole of a file as a `String`, its bytes as they are: text or not,
+//! NULs included. [`readBytes`] answers it as a `Chain` of buffers with no `String` between:
+//! a caller that needs one contiguous block copies it out once (`chain.copyOut`), one that
+//! passes the bytes on copies nothing. [`writeFile`] makes the file hold exactly the data,
+//! making it if it is not there; [`appendFile`] adds to the end. The data is a `&Array[u8]`: a
+//! string literal, or a `String`'s `view()`. A failure anywhere (the folder is not there, the
+//! disk is full, the file is open elsewhere) answers an `Err` naming the function.
+//!
+//! # Open files and lines
+//!
+//! [`open`] (read-only) and [`create`] (read and write, made or emptied) answer a [`File`]:
+//! one owner, moved, closed when it dies, with an unbuffered position. [`append`] opens a file
+//! for writing only, every write going to the end. Nothing is buffered: each call is one
+//! system call, and the bytes are as they are on Windows too (no line-end changes, and a
+//! non-ASCII name works). A [`LineReader`] reads a file by line, `\n` and `\r\n` both ending a
+//! line:
+//!
+//! ```cone
+//! match fs.open("notes.txt") {
+//!   case let Ok(f) {
+//!     var lines = fs.LineReader.over(f);
+//!     var line = String();
+//!     var going = true;
+//!     while going {
+//!       match lines.readLine(&uni line) {
+//!         case let Ok(more) { if more { print <- line.view(), "\n"; } else { going = false; } }
+//!         case is Err { going = false; }
+//!       }
+//!     }
+//!   }
+//!   case is Err { }
+//! }
+//! ```
+//!
+//! # Mapped files
+//!
+//! [`mapFile`] maps a whole file for reading and answers a [`MappedFile`], whose `view()` is the
+//! file's bytes in place, with nothing copied. The OS reads a page when it is first touched, so a
+//! file far larger than memory (a multi-gigabyte model's weights) is mapped at no cost and only
+//! what is read is loaded. Sizes and offsets are 64 bits whole: a file past 4 GB is mapped as any
+//! other. A `MappedFile` is Sendable, and an `Arc[imm, MappedFile]` shares one among threads.
+//!
+//! ```cone
+//! match fs.mapFile("model.bin") {
+//!   case imm m Ok { imm w = m.view(); ... w[0usize] ... }   // read in place, nothing copied
+//!   case imm e Err { ... }                                // as readFile's
+//! }
+//! ```
+//!
+//! The map is read-only and of the whole file (to read a range, take a sub-slice of the view; only
+//! the pages touched are read). A file that is not there, a folder (`EISDIR`), anything but a regular
+//! file (`EINVAL`) or a path holding a NUL is refused with an [`FsError`] whose `op` is `"mapFile"`.
+//! An empty file is mapped as an empty view. A file made shorter while it is mapped, by this program
+//! or another, faults when the lost part is read (`SIGBUS` on Linux, an in-page error on Windows),
+//! and Windows refuses to remove, rename or truncate a file while it is mapped, so a program lets
+//! the map go first. Not built: a writable map, a map of a byte range, `madvise`-style hints,
+//! prefetch and large pages.
+//!
+//! # Asking about a file
+//!
+//! [`stat`] answers a [`FileInfo`] (size, time modified, folder or regular file), following a
+//! symbolic link to what it names. `modified` is a `Timestamp` of the `time` package in whole
+//! seconds: the C runtime's `stat` counts no finer.
+//!
+//! ```cone
+//! let name = Path.from("scratch-modtime.txt");
+//! fs.writeFile(&name, "x");
+//! match fs.stat(&name) {
+//!   case let Ok(info) {
+//!     let age = Timestamp.now() - info.modified;   // modified is a Timestamp, whole seconds
+//!     printStr(if age < Duration.fromSeconds(10) {"written less than 10 s ago"} else {"older"});
+//!   }
+//!   case is Err { return 1i32; }
+//! }
+//! fs.removeFile(&name);
+//! ```
+//!
+//! # Names, copies and temporary files
+//!
+//! [`rename`] gives a file or folder another name, replacing a file already there on every
+//! system. [`removeFile`] removes a file. [`copyFile`] copies a file's bytes and its permission
+//! bits, and [`copyDir`] a folder and all below it. [`tempDir`] and [`tempFile`] make a new folder
+//! or file in the system's temporary folder, removed when their owner dies.
+//!
+//! ```cone
+//! let dir: Path = "scratch-wholefiles";
+//! fs.removeAll(&dir);
+//! report("makeDir", fs.makeDir(&dir));
+//! let file = dir.join("notes.txt");
+//! report("writeFile", fs.writeFile(&file, "first line\n"));
+//! report("appendFile", fs.appendFile(&file, "second line\n"));
+//! let moved = dir.join("renamed.txt");
+//! report("rename", fs.rename(&file, &moved));
+//! report("rename again", fs.rename(&file, &moved));
+//! report("removeFile", fs.removeFile(&moved));
+//! report("removeDir", fs.removeDir(&dir));
+//! ```
+//!
+//! It prints `ok` for each step, except that the second rename says
+//! `rename scratch-wholefiles/notes.txt to scratch-wholefiles/renamed.txt: No such file or directory`.
+//!
+//! # Folders
+//!
+//! [`makeDir`] makes a folder whose parent must be there; [`makeDirAll`] makes every folder on
+//! the way. [`readDir`] answers a `List[DirEntry]` of what one folder holds, sorted by name byte
+//! by byte (so `README.txt` before `src`, and `Strings.cone` before `arrays.cone`); [`walk`]
+//! answers every entry below a folder, depth first, each folder's own entries straight after
+//! it. A [`DirEntry`] has `name`, `path` (the folder's path as given, joined to the name), and
+//! `isDir`, `isFile` and `isLink`.
+//!
+//! ```cone
+//! let root: Path = "scratch-folders";
+//! if fs.makeDirAll(&root.join("src/util")) is Err { return 1i32; }
+//! fs.writeFile(&root.join("README.txt"), "read me");
+//! fs.writeFile(&root.join("src/main.cone"), "mod main;");
+//! fs.writeFile(&root.join("src/util/arrays.cone"), "mod arrays;");
+//! match fs.walk(&root) {
+//!   case let Ok(all) { list(&all); }     // README.txt, src, main.cone, util, arrays.cone
+//!   case is Err { return 1i32; }
+//! }
+//! ```
+//!
+//! # Finding files by pattern
+//!
+//! [`glob`] answers every file and folder a pattern names, sorted by path: `*` any run of
+//! characters within one name, `?` any one character, `[a-z]` a class, `**` any depth of
+//! folders. A name beginning with `.` is matched only by a pattern name that begins with `.`.
+//! Nothing matching is an empty list, not an error. See [`glob`] for the whole rules.
+//!
+//! # Links
+//!
+//! [`stat`], [`isDir`] and [`isFile`] follow a symbolic link to what it names, as POSIX's `stat`
+//! does. A listing does not: an entry that is a link says so (`isLink`), and is then neither a
+//! folder nor a file. [`walk`] and [`glob`] never go down into a linked folder, and [`removeAll`]
+//! removes a link itself, never what it leads to. On Windows a link is any reparse point: a
+//! symbolic link or a directory junction, and also some cloud-storage placeholders, which are then
+//! left whole. [`lstat`] is [`stat`] without following, and [`isLink`] asks the one question.
+//!
+//! # Permissions and times
+//!
+//! [`chmod`] sets POSIX permission bits; Windows has only a read-only attribute, so there it reads
+//! the owner's write bit alone. [`utime`] sets the access and modification times as `Timestamp`s.
+//! Both follow a link.
+//!
+//! # The current folder
+//!
+//! [`currentDir`] answers the folder relative paths are read from and [`setCurrentDir`] changes it
+//! for the whole program (every thread). [`absolute`] reads a path's text alone: the current folder,
+//! then the path, normalized, whether or not anything is there.
+//!
+//! ```cone
+//! // absolute reads only the text: nothing need be there, '..' drops a name
+//! match fs.absolute("scratch-cwd/sub/../y.txt") {
+//!   case let Ok(p) { printStr(p.name()); }      // y.txt
+//!   case is Err { return 1i32; }
+//! }
+//! ```
+//!
+//! # What differs by system
+//!
+//! The package is written over ISO C (`fopen`, `fread`, `fwrite`) and POSIX (`stat`, `lstat`,
+//! `unlink`, `mkdir`, `rmdir`, `getcwd`, `chdir`, `realpath`, `opendir`, `readdir`); on Windows the
+//! `posix` package maps those names onto the C runtime. Where Windows behaves differently from
+//! POSIX it is said beside the function: [`chmod`] has one bit there, a name is one name whatever
+//! its ASCII case ([`glob`]), and `modified` is in whole seconds on both. [`mapFile`] and [`utime`]
+//! call kernel32 on Windows.
+
+// Implementation notes (how the package is written; the guide above says what it does).
 // Method choices (defaults for review, not rulings):
 // - The whole file, read-only, private: no writable map, no map of a byte
 //   range, no offset. A range is a sub-slice of the view; the OS pages in only
@@ -137,14 +308,6 @@
 //   the file. Linux: the size is lseek's end offset (64 bits), then mmap
 //   (PROT_READ, MAP_PRIVATE, offset 0). The Windows externs are kernel32's,
 //   on every link line already; the rest is the C library's.
-// - An empty file is an empty view with no address, since the OS cannot map no
-//   bytes.
-// - The size is the file's when mapped. A file made shorter while mapped, by
-//   this program or another, faults when the lost part is read (SIGBUS on
-//   Linux, an in-page error on Windows), and Windows refuses to remove,
-//   rename or truncate a file while it is mapped; a map that must not hold
-//   its file keeps the file alone or is dropped first.
-//
 // **What differs by system.** The package itself is written over ISO C (libc's
 // 'fopen', 'fread', 'fwrite', 'rename') and POSIX (posix's 'stat', 'lstat',
 // 'unlink', 'mkdir', 'rmdir', 'getcwd', 'chdir', 'realpath', 'opendir',
@@ -170,30 +333,31 @@ import posix;
 import collections use String, List;
 import iobuf use IoBuf, Chain, largestClass;
 import path use Path;
+import env;
 import sync;
 import time;
 import ioerror use IoErrorKind, errnoKind;
 
 // -------- failure --------
 
-// Why an operation failed: what was being done, to which path, and the C
-// library's error number, whose kind is the same on every system
+/// Why an operation failed: what was being done, to which path, and the C
+/// library's error number, whose kind is the same on every system
 pub struct FsError is Error {
-  // The function that failed: "readFile", "makeDir", ...
+  /// The function that failed: "readFile", "makeDir", ...
   pub op: String;
-  // The path it was given
+  /// The path it was given
   pub path: Path;
-  // The second path, 'rename''s 'to'; empty for the others
+  /// The second path, 'rename''s `to`; empty for the others
   pub other: Path;
-  // The C library's errno: posix.ENOENT, posix.EACCES, ...
+  /// The C library's errno: posix.ENOENT, posix.EACCES, ...
   pub code: i32;
 
-  // What went wrong, the same on every system: ioerror's IoErrorKind for the
-  // errno (NotFound for ENOENT, PermissionDenied for EACCES, ...)
+  /// What went wrong, the same on every system: ioerror's IoErrorKind for the
+  /// errno (NotFound for ENOENT, PermissionDenied for EACCES, ...)
   pub fn kind(self: &) IoErrorKind { errnoKind(code) }
 
-  // One line for a person: 'readFile notes.txt: No such file or directory',
-  // or 'rename a.txt to b.txt: File exists'
+  /// One line for a person: `readFile notes.txt: No such file or directory`,
+  /// or `rename a.txt to b.txt: File exists`
   pub fn toText(self: &, out: &uni TextOut) {
     out <- op.view();
     if !path.isEmpty() { out <- " ", path.view(); }
@@ -201,11 +365,11 @@ pub struct FsError is Error {
     out <- ": ", libc.strerror(code).view();
   }
 
-  // Whether it failed because nothing has that name (NotFound: ENOENT)
+  /// Whether it failed because nothing has that name (NotFound: ENOENT)
   pub fn notFound(self: &) bool { self.kind() == IoErrorKind.NotFound }
 
-  // Whether it failed because something already has that name (AlreadyExists:
-  // EEXIST)
+  /// Whether it failed because something already has that name (AlreadyExists:
+  /// EEXIST)
   pub fn alreadyExists(self: &) bool { self.kind() == IoErrorKind.AlreadyExists }
 }
 
@@ -265,15 +429,16 @@ fn setUtf8() {
 
 // -------- status --------
 
-// What 'stat' tells of a file or folder
+/// What `stat` tells of a file or folder
 pub struct FileInfo {
-  // Its size in bytes; 0 for a folder
+  /// Its size in bytes; 0 for a folder
   pub size: i64;
-  // When it was last written, a Timestamp of the time package (UTC), in
-  // whole seconds: the C runtime's stat counts no finer
+  /// When it was last written, a Timestamp of the time package (UTC), in
+  /// whole seconds: the C runtime's stat counts no finer
   pub modified: time.Timestamp;
+  /// A folder (a link is followed, so this is what it leads to).
   pub isDir: bool;
-  // A regular file: not a folder, a device or anything else
+  /// A regular file: not a folder, a device or anything else
   pub isFile: bool;
 }
 
@@ -281,7 +446,7 @@ fn emptyStat() posix.Stat {
   posix.Stat(0u64, 0u64, 0u16, 0u32, 0u32, 0u32, 0u64, 0i64, 0i64, 0i64, 0i64)
 }
 
-// The size, time and kind of what a path names, following a link
+/// The size, time and kind of what a path names, following a link
 pub fn stat(path: &Path) Result[FileInfo, FsError] {
   if hasNul(path) { return fail[FileInfo]("stat", path, posix.EINVAL); }
   useUtf8();
@@ -312,21 +477,23 @@ fn linkKindOf(path: &Path) u16 {
   st.st_mode & posix.S_IFMT
 }
 
-// Whether anything has that name
+/// Whether anything has that name
 pub fn exists(path: &Path) bool { kindOf(path) != 0u16 }
 
-// Whether a folder has that name
+/// Whether a folder has that name
 pub fn isDir(path: &Path) bool { kindOf(path) == posix.S_IFDIR }
 
-// Whether a regular file has that name
+/// Whether a regular file has that name
 pub fn isFile(path: &Path) bool { kindOf(path) == posix.S_IFREG }
 
-// The size, time and kind of what a path names, NOT following a link: a link
-// is described itself. A link is neither a folder nor a file here ('isDir' and
-// 'isFile' false), as in a listing; its 'size' is the system's (on Windows 0)
-// and its 'modified' its own. Anything that is not a link answers as 'stat'
-// does. A path nothing has is refused (ENOENT). This sees a link whose target
-// is gone, which 'stat' refuses.
+/// The size, time and kind of what a path names, NOT following a link: a link
+/// is described itself.
+///
+/// A link is neither a folder nor a file here (`isDir` and
+/// `isFile` false), as in a listing; its `size` is the system's (on Windows 0)
+/// and its `modified` its own. Anything that is not a link answers as `stat`
+/// does. A path nothing has is refused (ENOENT). This sees a link whose target
+/// is gone, which `stat` refuses.
 pub fn lstat(path: &Path) Result[FileInfo, FsError] {
   if hasNul(path) { return fail[FileInfo]("lstat", path, posix.EINVAL); }
   useUtf8();
@@ -338,13 +505,15 @@ pub fn lstat(path: &Path) Result[FileInfo, FsError] {
     kind == posix.S_IFDIR, kind == posix.S_IFREG))
 }
 
-// Whether the name itself is a link, a link whose target is gone as well as one
-// that leads somewhere (on POSIX 'exists' and 'isDir' follow the first and say
-// false; the Windows runtime's 'stat' answers for a junction whose folder is
-// gone as for the junction itself, so they say true). On POSIX a symbolic link;
-// on Windows any reparse point (a symbolic link, a directory junction, a
-// cloud-storage placeholder), the same test a listing's 'isLink' makes, so the
-// two always agree. False for anything it cannot see.
+/// Whether the name itself is a link, a link whose target is gone as well as one
+/// that leads somewhere (on POSIX `exists` and `isDir` follow the first and say
+/// false; the Windows runtime's `stat` answers for a junction whose folder is
+/// gone as for the junction itself, so they say true).
+///
+/// On POSIX a symbolic link;
+/// on Windows any reparse point (a symbolic link, a directory junction, a
+/// cloud-storage placeholder), the same test a listing's `isLink` makes, so the
+/// two always agree. False for anything it cannot see.
 pub fn isLink(path: &Path) bool {
   if hasNul(path) { return false; }
   useUtf8();
@@ -361,7 +530,7 @@ fn openErrno(path: &Path) i32 {
   if code == posix.EACCES && isDir(path) {posix.EISDIR} else {code}
 }
 
-// The whole of a file, its bytes as they are: text or not, NULs included
+/// The whole of a file, its bytes as they are: text or not, NULs included
 pub fn readFile(path: &Path) Result[String, FsError] {
   if hasNul(path) { return fail[String]("readFile", path, posix.EINVAL); }
   useUtf8();
@@ -384,14 +553,16 @@ pub fn readFile(path: &Path) Result[String, FsError] {
   Ok[String, FsError](out)
 }
 
-// The whole of a file as a Chain of buffers, read straight into them: no String built and copied from.
-// A Chain, not one IoBuf, because a file is any size and a buffer is a pool block (a file past the
-// pool's bound could never be one): the buffers start at 64 KiB and double to the pool's largest block
-// (1 MiB), so a file under 64 KiB is one segment and a large one a short chain. A caller that wants one
-// contiguous block calls 'copyOut' once, at its edge; one that passes the bytes on copies nothing. Fails
-// with ENOMEM (a kind of its own, OutOfMemory) when the pool will not give a buffer without growing past
-// its bound (IoBuf.tryMake), where 'readFile' would grow its String without limit.
+/// Reads a whole file as a `Chain` of buffers, with no `String` built and copied from.
+///
+/// A caller that wants one contiguous block calls `copyOut` once, at its edge; one that
+/// passes the bytes on copies nothing. Fails with ENOMEM (kind `OutOfMemory`) when the
+/// buffer pool will not give a buffer without growing past its bound, where [`readFile`]
+/// would grow its `String` without limit.
 pub fn readBytes(path: &Path) Result[Chain, FsError] {
+  // A Chain, not one IoBuf, because a file is any size and a buffer is a pool block (a file past the
+  // pool's bound could never be one): the buffers start at 64 KiB and double to the pool's largest block
+  // (1 MiB), so a file under 64 KiB is one segment and a large one a short chain.
   if hasNul(path) { return fail[Chain]("readBytes", path, posix.EINVAL); }
   useUtf8();
   var c = cText(path);
@@ -438,13 +609,13 @@ fn writeWith(op: &str, path: &Path, data: &Array[u8], mode: cstr) Result[void, F
   succeeded()
 }
 
-// Make the file hold exactly data, making it if it is not there and
-// replacing what it held if it is
+/// Make the file hold exactly data, making it if it is not there and
+/// replacing what it held if it is
 pub fn writeFile(path: &Path, data: &Array[u8]) Result[void, FsError] {
   writeWith("writeFile", path, data, "wb")
 }
 
-// Add data to the end of the file, making it if it is not there
+/// Add data to the end of the file, making it if it is not there
 pub fn appendFile(path: &Path, data: &Array[u8]) Result[void, FsError] {
   writeWith("appendFile", path, data, "ab")
 }
@@ -479,19 +650,20 @@ const invalidHandle = 0xFFFFFFFFFFFFFFFFusize;
 const ticksPerSecond = 10000000i64;      // FILETIME counts 100 ns
 const secondsTo1970 = 11644473600i64;    // from 1601-01-01, FILETIME's origin, to 1970
 
-// Set what a path names' permission bits, following a link to its target.
-// 'mode' is POSIX's: the nine permission bits (0o755 is 0x1ED) and, on POSIX,
-// setuid, setgid and sticky above them; any bit above those is ignored.
-//
-// Windows has no permission bits, only a read-only attribute, and this does not
-// pretend otherwise: the one bit it reads is the owner's write bit (0o200, 0x80).
-// Set, the file is made writable; clear, it is made read-only. Every other bit
-// of 'mode' is accepted and ignored there, so 'chmod(p, 0o644)' and
-// 'chmod(p, 0o666)' do the same, and a program that wants a file read-only everywhere
-// clears the three write bits (0o444). A file made read-only is then refused
-// by 'writeFile' (EACCES). There is no reader of the bits in this package
-// ('FileInfo' holds none); the posix package's 'stat' gives 'st_mode', which on
-// Windows has the write bit clear for a read-only file.
+/// Set what a path names' permission bits, following a link to its target.
+///
+/// `mode` is POSIX's: the nine permission bits (0o755 is 0x1ED) and, on POSIX,
+/// setuid, setgid and sticky above them; any bit above those is ignored.
+///
+/// Windows has no permission bits, only a read-only attribute, and this does not
+/// pretend otherwise: the one bit it reads is the owner's write bit (0o200, 0x80).
+/// Set, the file is made writable; clear, it is made read-only. Every other bit
+/// of `mode` is accepted and ignored there, so `chmod(p, 0o644)` and
+/// `chmod(p, 0o666)` do the same, and a program that wants a file read-only everywhere
+/// clears the three write bits (0o444). A file made read-only is then refused
+/// by `writeFile` (EACCES). There is no reader of the bits in this package
+/// (`FileInfo` holds none); the posix package's `stat` gives `st_mode`, which on
+/// Windows has the write bit clear for a read-only file.
 pub fn chmod(path: &Path, mode: u32) Result[void, FsError] {
   if hasNul(path) { return fail[void]("chmod", path, posix.EINVAL); }
   useUtf8();
@@ -506,16 +678,18 @@ pub fn chmod(path: &Path, mode: u32) Result[void, FsError] {
   succeeded()
 }
 
-// Set when a file or folder was last read and last written, following a link
-// to its target. Both are Timestamps of the time package (as 'FileInfo's
-// 'modified' is), UTC; mind the order: the access time first, as POSIX's
-// 'utime' takes them. Linux keeps the nanoseconds given (the file system may round
-// them: ext4 does not, FAT does to 2 seconds); Windows keeps 100 nanoseconds,
-// rounded down. A time before 1970 is set on both, though the Windows C runtime's
-// 'stat' (so 'FileInfo.modified') shows none, only -1 second. Setting a
-// time needs ownership of the file or write access to it (EACCES or EPERM
-// otherwise); a file another program has open without sharing is refused on
-// Windows (EACCES). The change time is the system's own and is not set.
+/// Set when a file or folder was last read and last written, following a link
+/// to its target.
+///
+/// Both are Timestamps of the time package (as 'FileInfo's
+/// `modified` is), UTC; mind the order: the access time first, as POSIX's
+/// `utime` takes them. Linux keeps the nanoseconds given (the file system may round
+/// them: ext4 does not, FAT does to 2 seconds); Windows keeps 100 nanoseconds,
+/// rounded down. A time before 1970 is set on both, though the Windows C runtime's
+/// `stat` (so `FileInfo.modified`) shows none, only -1 second. Setting a
+/// time needs ownership of the file or write access to it (EACCES or EPERM
+/// otherwise); a file another program has open without sharing is refused on
+/// Windows (EACCES). The change time is the system's own and is not set.
 pub fn utime(path: &Path, accessed: time.Timestamp, modified: time.Timestamp) Result[void, FsError] {
   if hasNul(path) { return fail[void]("utime", path, posix.EINVAL); }
   useUtf8();
@@ -614,32 +788,33 @@ fn errnoOfWindows(code: u32) i32 {
   else { posix.EIO }
 }
 
-// A read-only view of a whole file's bytes, held by the OS's memory mapping:
-// one owner, moved, never copied. 'view' lends the bytes, in place, as a
-// '&Array[u8]'; the OS reads a page from the file when it is first touched, so
-// a file larger than memory costs nothing to map and only what is read is
-// loaded. Its death unmaps the view; the file itself is not held open. It
-// declares Sendable, a promise taken on trust, for its raw pointer: the view is
-// the owner's alone and read-only, so it may be handed to another thread, and
-// 'Arc[imm, MappedFile]' shares it among threads.
+/// A read-only view of a whole file's bytes, held by the OS's memory mapping.
+///
+/// One owner, moved, never copied. [`MappedFile.view`] lends the bytes, in place, as a
+/// `&Array[u8]`; the OS reads a page from the file when it is first touched, so a file larger
+/// than memory costs nothing to map and only what is read is loaded. Its death unmaps the view;
+/// the file itself is not held open. It is `Sendable`, and `Arc[imm, MappedFile]` shares it
+/// among threads.
 pub struct MappedFile is Default, Move, Sendable {
+  // Sendable is a promise taken on trust, for the raw pointer: the view is the owner's alone
+  // and read-only, so it may be handed to another thread.
   ptr: *u8;          // the view's first byte; null for an empty file
   bytes: usize;      // the file's size when it was mapped
 
   fn init(self: &new) { *self = MappedFile(null, 0usize); }
 
-  // The file's size in bytes, as it was when mapped
+  /// The file's size in bytes, as it was when mapped
   pub fn size(self: &) usize { bytes }
 
-  // Whether the file held nothing
+  /// Whether the file held nothing
   pub fn isEmpty(self: &) bool { bytes == 0usize }
 
-  // The file's bytes, in place: a view as long as 'size()', good while this
-  // owner lives
+  /// The file's bytes, in place: a view as long as `size()`, good while this
+  /// owner lives
   pub fn view(self: &) &Array[u8] { mem.sliceFromParts(ptr, bytes) }
 
-  // The address of the first byte (null for an empty file), for handing the
-  // mapping on, to a GPU upload for instance. Good while this owner lives.
+  /// The address of the first byte (null for an empty file), for handing the
+  /// mapping on, to a GPU upload for instance. Good while this owner lives.
   pub fn base(self: &) *u8 { ptr }
 
   // Unmap the view
@@ -650,13 +825,15 @@ pub struct MappedFile is Default, Move, Sendable {
   }
 }
 
-// Map a file for reading, whole. A file that is not there, a folder, anything
-// that is not a regular file, or one that cannot be read is refused, as
-// 'readFile' refuses it. An empty file is mapped as an empty view (the OS
-// cannot map no bytes). The file must stay as long as the mapping does: one
-// that is truncated while mapped, by this program or another, makes a read of
-// the lost part fault (SIGBUS on Linux, an in-page error on Windows), and
-// Windows refuses to remove or rename a mapped file.
+/// Map a file for reading, whole.
+///
+/// A file that is not there, a folder, anything
+/// that is not a regular file, or one that cannot be read is refused, as
+/// `readFile` refuses it. An empty file is mapped as an empty view (the OS
+/// cannot map no bytes). The file must stay as long as the mapping does: one
+/// that is truncated while mapped, by this program or another, makes a read of
+/// the lost part fault (SIGBUS on Linux, an in-page error on Windows), and
+/// Windows refuses to remove or rename a mapped file.
 pub fn mapFile(path: &Path) Result[MappedFile, FsError] {
   if hasNul(path) { return fail[MappedFile]("mapFile", path, posix.EINVAL); }
   useUtf8();
@@ -707,13 +884,15 @@ fn mapLinux(path: &Path, f: *libc.FILE) Result[MappedFile, FsError] {
 
 // -------- names --------
 
-// Give a file or folder another name, which may be in another folder on the
-// same volume. Where 'to' is already a file, it is replaced, on every system (POSIX's 'rename', and on Windows
-// kernel32's MoveFileExW with MOVEFILE_REPLACE_EXISTING; the C runtime's 'rename' would refuse there): a
-// reader sees the old file or the new one, never none, on POSIX; on Windows the replacement is made by the
-// system in one call, and fails (EACCES) if another process holds 'to' open without share-delete. Where 'to' is
-// a folder, it is refused on both (EISDIR or ENOTEMPTY on POSIX, EACCES on Windows), and nothing changes.
+/// Gives a file or folder another name, which may be in another folder on the same volume.
+///
+/// Where `to` is already a file, it is replaced, on every system: a reader sees the old file or
+/// the new one, never none, on POSIX; on Windows the replacement fails (EACCES) if another
+/// process holds `to` open without share-delete. Where `to` is a folder, it is refused on both
+/// (EISDIR or ENOTEMPTY on POSIX, EACCES on Windows), and nothing changes.
 pub fn rename(from: &Path, to: &Path) Result[void, FsError] {
+  // POSIX's 'rename'; on Windows kernel32's MoveFileExW with MOVEFILE_REPLACE_EXISTING, in one
+  // system call (the C runtime's 'rename' would refuse an existing 'to' there).
   if hasNul(from) || hasNul(to) {
     return Err[void, FsError](FsError(String.from("rename"), from.clone(), to.clone(), posix.EINVAL));
   }
@@ -752,7 +931,7 @@ fn renameWindows(from: &Path, to: &Path) i32 {
   if moved == 0i32 { errnoOfWindows(err) } else { 0i32 }
 }
 
-// Remove a file. A folder is refused (EISDIR): 'removeDir' or 'removeAll'
+/// Remove a file. A folder is refused (EISDIR): `removeDir` or `removeAll`
 pub fn removeFile(path: &Path) Result[void, FsError] {
   if hasNul(path) { return fail[void]("removeFile", path, posix.EINVAL); }
   useUtf8();
@@ -763,8 +942,8 @@ pub fn removeFile(path: &Path) Result[void, FsError] {
 
 // -------- folders --------
 
-// Make a folder, whose parent must be there. One already there is refused
-// (EEXIST).
+/// Make a folder, whose parent must be there. One already there is refused
+/// (EEXIST).
 pub fn makeDir(path: &Path) Result[void, FsError] {
   if hasNul(path) { return fail[void]("makeDir", path, posix.EINVAL); }
   useUtf8();
@@ -773,9 +952,9 @@ pub fn makeDir(path: &Path) Result[void, FsError] {
   succeeded()
 }
 
-// Make a folder and every folder above it that is not there yet. A folder
-// already there is success; a file in the way is refused (ENOTDIR), and so
-// is a parent that cannot be made, whose error names it.
+/// Make a folder and every folder above it that is not there yet. A folder
+/// already there is success; a file in the way is refused (ENOTDIR), and so
+/// is a parent that cannot be made, whose error names it.
 pub fn makeDirAll(path: &Path) Result[void, FsError] {
   if hasNul(path) { return fail[void]("makeDirAll", path, posix.EINVAL); }
   let kind = kindOf(path);
@@ -794,7 +973,7 @@ pub fn makeDirAll(path: &Path) Result[void, FsError] {
   succeeded()
 }
 
-// Remove an empty folder. One with anything in it is refused (ENOTEMPTY).
+/// Remove an empty folder. One with anything in it is refused (ENOTEMPTY).
 pub fn removeDir(path: &Path) Result[void, FsError] {
   if hasNul(path) { return fail[void]("removeDir", path, posix.EINVAL); }
   useUtf8();
@@ -803,25 +982,26 @@ pub fn removeDir(path: &Path) Result[void, FsError] {
   succeeded()
 }
 
-// One entry of a folder
+/// One entry of a folder
 pub struct DirEntry {
-  // Its name in the folder
+  /// Its name in the folder
   pub name: String;
-  // The folder's path as given joined to the name: 'src/main.cone'
+  /// The folder's path as given joined to the name: `src/main.cone`
   pub path: Path;
+  /// A folder (a link is neither a folder nor a file here).
   pub isDir: bool;
-  // A regular file
+  /// A regular file
   pub isFile: bool;
-  // A link, which is neither a folder nor a file here: 'stat' its path to
-  // learn what it leads to
+  /// A link, which is neither a folder nor a file here: `stat` its path to
+  /// learn what it leads to
   pub isLink: bool;
 }
 
 fn byName(a: &DirEntry, b: &DirEntry) i32 { a.name.compare(b.name.view()) }
 
-// What a folder holds, '.' and '..' left out, sorted by name, byte by byte
-// (so 'B' before 'a', and a UTF-8 name by its bytes). A path that is not a
-// folder is refused (ENOTDIR).
+/// What a folder holds, `.` and `..` left out, sorted by name, byte by byte
+/// (so `B` before `a`, and a UTF-8 name by its bytes). A path that is not a
+/// folder is refused (ENOTDIR).
 pub fn readDir(path: &Path) Result[List[DirEntry], FsError] {
   if hasNul(path) { return fail[List[DirEntry]]("readDir", path, posix.EINVAL); }
   useUtf8();
@@ -857,11 +1037,13 @@ pub fn readDir(path: &Path) Result[List[DirEntry], FsError] {
   Ok[List[DirEntry], FsError](out)
 }
 
-// Every entry below a folder, depth first: each folder's entries in name
-// order, each folder's own entries straight after it. The folder itself is
-// not among them. Each entry's path is the root as given joined with the
-// names down to it. A linked folder is listed but not gone into. The first
-// folder that cannot be read ends the walk with its error.
+/// Every entry below a folder, depth first: each folder's entries in name
+/// order, each folder's own entries straight after it.
+///
+/// The folder itself is
+/// not among them. Each entry's path is the root as given joined with the
+/// names down to it. A linked folder is listed but not gone into. The first
+/// folder that cannot be read ends the walk with its error.
 pub fn walk(root: &Path) Result[List[DirEntry], FsError] {
   var out = List[DirEntry]();
   walkInto(root, &uni out)?;
@@ -1089,29 +1271,30 @@ fn byPath(a: &DirEntry, b: &DirEntry) i32 {
 
 fn samePath(a: &DirEntry, b: &DirEntry) bool { byPath(a, b) == 0i32 }
 
-// Every file and folder a pattern names, sorted by path, as 'walk' lists them:
-// a List of 'DirEntry', each one's path the pattern's literal start joined to
-// the names down to the match. Nothing matching is an empty list, not an error.
-//   '*'      any run of characters within one name ('*' never crosses a '/')
-//   '?'      any one character
-//   '[abc]'  one of those; '[a-z]' one in the range; '[!a-z]' one not in it
-//   '**'     as a whole name: no folder or any depth of them ('a/**/b' is
-//            'a/b', 'a/x/b', 'a/x/y/b'); last, everything below
-//   '\'      makes the next character ordinary, on POSIX only
-// A name beginning with '.' is matched only by a pattern name that begins with
-// '.': neither '*', '?', a class nor '**' reaches a hidden one. A pattern ending
-// in '/' matches folders only. Like 'walk', 'glob' never goes down into a
-// linked folder (a link is a match like any other name, listed as a link), so
-// a link back up the tree cannot loop it. So '**' matches links but does not
-// follow them, unlike Python's recursive glob, which does. The leading names of the pattern
-// with no wildcard are joined into the folder it starts in and opened as
-// given, so a link there is followed by the system. Only what the pattern can
-// match is read: it starts in that folder, and a folder is listed only if the
-// pattern can match something in it, not the whole tree.
-// By system: on Windows '/' and '\' both separate names, so '\' escapes
-// nothing, and ASCII letters match without regard to case; on POSIX only '/'
-// separates names, and case counts. A folder that cannot be read ends it with
-// its error (op "glob"); one that is not there holds nothing.
+/// Finds every file and folder a pattern names, sorted by path as [`walk`] lists them.
+///
+/// The result is a `List` of [`DirEntry`], each one's path the pattern's literal start joined to
+/// the names down to the match. Nothing matching is an empty list, not an error.
+///
+/// - `*` any run of characters within one name (it never crosses a `/`)
+/// - `?` any one character
+/// - `[abc]` one of those; `[a-z]` one in the range; `[!a-z]` one not in it
+/// - `**` as a whole name: no folder or any depth of them (`a/**/b` is `a/b`, `a/x/b`,
+///   `a/x/y/b`); last, everything below
+/// - `\` makes the next character ordinary, on POSIX only
+///
+/// A name beginning with `.` is matched only by a pattern name that begins with `.`: neither
+/// `*`, `?`, a class nor `**` reaches a hidden one. A pattern ending in `/` matches folders only.
+/// Like [`walk`], `glob` never goes down into a linked folder (a link is a match like any other
+/// name, listed as a link), so a link back up the tree cannot loop it; `**` matches links but does
+/// not follow them, unlike Python's recursive glob. The leading names of the pattern with no
+/// wildcard are opened as given, so a link there is followed by the system. Only what the pattern
+/// can match is read: a folder is listed only if the pattern can match something in it, not the
+/// whole tree.
+///
+/// On Windows `/` and `\` both separate names, so `\` escapes nothing, and ASCII letters match
+/// without regard to case; on POSIX only `/` separates names, and case counts. A folder that
+/// cannot be read ends it with its error (op `"glob"`); one that is not there holds nothing.
 pub fn glob(pattern: &str) Result[List[DirEntry], FsError] {
   var out = List[DirEntry]();
   var i = 0usize;
@@ -1148,13 +1331,15 @@ pub fn glob(pattern: &str) Result[List[DirEntry], FsError] {
   Ok[List[DirEntry], FsError](out)
 }
 
-// Remove what a path names, and, for a folder, everything in it. A link is
-// removed itself, never what it leads to. Nothing there is success. The
-// first thing that will not go (a read-only file, a file another program
-// has open) ends it with its error, and what was removed before stays
-// removed. As a guard against a path made wrongly, a path that is empty, is
-// a root or a volume ('C:/', '/', 'C:'), or ends in '.' or '..' is refused
-// (EINVAL).
+/// Remove what a path names, and, for a folder, everything in it.
+///
+/// A link is
+/// removed itself, never what it leads to. Nothing there is success. The
+/// first thing that will not go (a read-only file, a file another program
+/// has open) ends it with its error, and what was removed before stays
+/// removed. As a guard against a path made wrongly, a path that is empty, is
+/// a root or a volume (`C:/`, `/`, `C:`), or ends in `.` or `..` is refused
+/// (EINVAL).
 pub fn removeAll(path: &Path) Result[void, FsError] {
   if hasNul(path) { return fail[void]("removeAll", path, posix.EINVAL); }
   let n = path.normalize();
@@ -1218,12 +1403,14 @@ fn removeLink(path: &Path) Result[void, FsError] {
 
 // -------- copying --------
 
-// Copy a file's bytes to another path, making it or replacing what it held,
-// and give the copy the original's permission bits (on Windows, its
-// read-only attribute). A folder as 'from' is refused (EISDIR), and so is
-// the same file as both (EINVAL), which would empty it. A failure names both
-// paths, as 'rename' does. The copy is not atomic: a failure part-way leaves
-// a partial 'to'.
+/// Copy a file's bytes to another path, making it or replacing what it held,
+/// and give the copy the original's permission bits (on Windows, its
+/// read-only attribute).
+///
+/// A folder as `from` is refused (EISDIR), and so is
+/// the same file as both (EINVAL), which would empty it. A failure names both
+/// paths, as `rename` does. The copy is not atomic: a failure part-way leaves
+/// a partial `to`.
 pub fn copyFile(from: &Path, to: &Path) Result[void, FsError] {
   if hasNul(from) || hasNul(to) { return failedCopy(from, to, posix.EINVAL); }
   useUtf8();
@@ -1288,22 +1475,20 @@ fn copyBits(c: &String, mode: u32) i32 {
   }
 }
 
-// Copy a folder and everything in it to a path that is not there yet, built on
-// 'walk' and 'copyFile': 'to' is made (its folder must exist; an existing 'to',
-// of any kind, is refused, AlreadyExists), every folder below 'from' is made
-// below it, and every file copied with its permission bits. Folders are made
-// with the default mode (a folder's permission bits are not copied). On POSIX a
-// symbolic link is copied as a link with the same text, never followed, so a
-// link loop cannot recurse and a dangling link copies. On Windows 'walk' reports
-// every reparse point as a link and does not go into it; copyDir reads the
-// reparse tag: a symbolic link or a directory junction stops the copy with an
-// error (EINVAL) naming it, since recreating one needs its reparse data, which
-// this package does not read; any other tag (OneDrive's cloud placeholders
-// above all) is an ordinary file or folder and is copied by reading it. Anything
-// that is neither folder, file nor link (a device, a pipe) is EINVAL too. The
-// first failure stops the copy and names its path; what was copied before it
-// stays.
+/// Copies a folder and everything in it to a path that is not there yet.
+///
+/// `to` is made (its folder must exist; an existing `to`, of any kind, is refused,
+/// `AlreadyExists`), every folder below `from` is made below it, and every file copied with its
+/// permission bits. Folders are made with the default mode. On POSIX a symbolic link is copied
+/// as a link with the same text, never followed, so a link loop cannot recurse and a dangling
+/// link copies. On Windows a symbolic link or a directory junction stops the copy with an error
+/// (EINVAL) naming it, since recreating one needs its reparse data; any other reparse point
+/// (OneDrive's cloud placeholders above all) is an ordinary file or folder and is copied by
+/// reading it. Anything that is neither folder, file nor link (a device, a pipe) is EINVAL too.
+/// The first failure stops the copy and names its path; what was copied before it stays.
 pub fn copyDir(from: &Path, to: &Path) Result[void, FsError] {
+  // Built on 'walk' and 'copyFile'. On Windows 'walk' reports every reparse point as a link and
+  // does not go into it; the reparse tag is read here to tell them apart.
   if hasNul(from) || hasNul(to) { return fail[void]("copyDir", from, posix.EINVAL); }
   useUtf8();
   let kind = kindOf(from);
@@ -1430,15 +1615,16 @@ extern {
   fn @c getpid() i32;
 }
 
-// A folder made new in the system's temporary folder (TMPDIR, or /tmp, on
-// POSIX; TEMP on Windows), removed with everything in it when its owner dies.
-// One owner, moved, never copied. Readable by its owner alone on POSIX.
-// Removal at death is best effort: a failure (a file another program holds
-// open on Windows) is not reported, and leaves the folder behind.
+/// A folder made new in the system's temporary folder (TMPDIR, or /tmp, on
+/// POSIX; TEMP on Windows), removed with everything in it when its owner dies.
+///
+/// One owner, moved, never copied. Readable by its owner alone on POSIX.
+/// Removal at death is best effort: a failure (a file another program holds
+/// open on Windows) is not reported, and leaves the folder behind.
 pub struct TempDir is Move {
   dir: Path;
 
-  // The folder's absolute path, good while this owner lives
+  /// The folder's absolute path, good while this owner lives
   pub fn path(self: &) &Path { &dir }
 
   // Remove the folder and everything in it
@@ -1448,14 +1634,7 @@ pub struct TempDir is Move {
 }
 
 fn tempBase() Path {
-  var variable: cstr = "TMPDIR";
-  #if #os == .windows { variable = "TEMP"; }
-  let t = libc.getenv(variable);
-  if t != null {
-    let p = Path.from(cstr.fromPtr(t).view());
-    if !p.isEmpty() { return p; }
-  }
-  #if #os == .windows { Path.from(".") } #else { Path.from("/tmp") }
+  env.tempDir()
 }
 
 // n in lower-case hex
@@ -1498,10 +1677,11 @@ fn madeAbsolute(candidate: &Path) Path {
   candidate.clone()
 }
 
-// Make a new folder, named 'cone-' and the process and the time in hex, in
-// the system's temporary folder. A name already taken is tried again, so two
-// calls never share a folder.
+/// Makes a new folder in the system's temporary folder, owned by the returned [`TempDir`].
+///
+/// A name already taken is tried again, so two calls never share a folder.
 pub fn tempDir() Result[TempDir, FsError] {
+  // Named 'cone-' and the process and the time in hex.
   let base = tempBase();
   var tries = 0i32;
   while true {
@@ -1520,7 +1700,7 @@ pub fn tempDir() Result[TempDir, FsError] {
 
 // -------- the current folder --------
 
-// The folder relative paths are read from, normalized ('C:/work')
+/// The folder relative paths are read from, normalized (`C:/work`)
 pub fn currentDir() Result[Path, FsError] {
   useUtf8();
   // A null buffer of size 0: the runtime allocates one as long as it needs
@@ -1531,8 +1711,8 @@ pub fn currentDir() Result[Path, FsError] {
   Ok[Path, FsError](raw.normalize())
 }
 
-// Make path the folder relative paths are read from, for the whole program
-// (every thread)
+/// Make path the folder relative paths are read from, for the whole program
+/// (every thread)
 pub fn setCurrentDir(path: &Path) Result[void, FsError] {
   if hasNul(path) { return fail[void]("setCurrentDir", path, posix.EINVAL); }
   useUtf8();
@@ -1541,10 +1721,12 @@ pub fn setCurrentDir(path: &Path) Result[void, FsError] {
   succeeded()
 }
 
-// The absolute, normalized path of path, read from the current folder: 'a.txt'
-// in 'C:/work' is 'C:/work/a.txt'. Its text is all that is read: whatever is
-// or is not there, links are not followed, and '..' drops the name before
-// it. "" is the current folder.
+/// The absolute, normalized path of path, read from the current folder: `a.txt`
+/// in `C:/work` is `C:/work/a.txt`.
+///
+/// Its text is all that is read: whatever is
+/// or is not there, links are not followed, and `..` drops the name before
+/// it. "" is the current folder.
 pub fn absolute(path: &Path) Result[Path, FsError] {
   if hasNul(path) { return fail[Path]("absolute", path, posix.EINVAL); }
   if path.isEmpty() { return currentDir(); }
@@ -1653,21 +1835,27 @@ fn rawSync(fd: i32) i32 {
   #if #os == .windows { _commit(fd) } #else { posixFsync(fd) }
 }
 
-// A file held open, for reading, writing or both, with a position that every read and write moves. Nothing
-// is buffered here: each 'read' and 'write' is one system call (or a few, for a write that goes in pieces),
-// so a program that reads small pieces wraps the file in a 'LineReader' or reads big blocks itself. One owner,
-// moved, never copied; dying closes the handle, and a failure of that close is lost, so a program that must
-// know calls 'close' itself. Every failure is an 'FsError' naming the operation and the path, as the rest of
-// this package's are. The bytes are as they are: no line ends are changed on Windows either.
+fn rawSyncData(fd: i32) i32 {
+  #if #os == .windows { _commit(fd) } #else { fdatasync(fd) }
+}
+
+/// A file held open, for reading, writing or both, with a position that every read and write moves.
+///
+/// Nothing
+/// is buffered here: each `read` and `write` is one system call (or a few, for a write that goes in pieces),
+/// so a program that reads small pieces wraps the file in a `LineReader` or reads big blocks itself. One owner,
+/// moved, never copied; dying closes the handle, and a failure of that close is lost, so a program that must
+/// know calls `close` itself. Every failure is an `FsError` naming the operation and the path, as the rest of
+/// this package's are. The bytes are as they are: no line ends are changed on Windows either.
 pub struct File is Move {
   fd: i32;           // the descriptor; -1 once closed
   given: Path;       // as it was given, for the failures
 
   fn failed(self: &, op: &str, code: i32) FsError { failure(op, &given, code) }
 
-  // The next bytes into 'buf', as many as it has room for or the file has left, whichever is less: how
-  // many. 0 means the end of the file (or an empty 'buf'). A read can answer fewer bytes than there are
-  // left, so a program that wants a full block asks again.
+  /// The next bytes into `buf`, as many as it has room for or the file has left, whichever is less: how
+  /// many. 0 means the end of the file (or an empty `buf`). A read can answer fewer bytes than there are
+  /// left, so a program that wants a full block asks again.
   pub fn read(self: &mut, buf: &uni Array[u8]) Result[usize, FsError] {
     if fd < 0i32 { return Err[usize, FsError](self.failed("read", posix.EBADF)); }
     if buf.len == 0usize { return Ok[usize, FsError](0usize); }
@@ -1680,8 +1868,8 @@ pub struct File is Move {
     Err[usize, FsError](self.failed("read", lastErrno()))
   }
 
-  // All of 'data' at the position, however many system calls it takes; the position moves past it. A file
-  // opened with 'open' is read-only and refuses it (EBADF).
+  /// All of `data` at the position, however many system calls it takes; the position moves past it. A file
+  /// opened with `open` is read-only and refuses it (EBADF).
   pub fn write(self: &uni, data: &Array[u8]) Result[void, FsError] {
     if fd < 0i32 { return Err[void, FsError](self.failed("write", posix.EBADF)); }
     var done = 0usize;
@@ -1694,21 +1882,21 @@ pub struct File is Move {
     succeeded()
   }
 
-  // Move to byte 'pos' from the start of the file (past its end is allowed: a write there leaves a gap).
-  // Answers the new position.
+  /// Move to byte `pos` from the start of the file (past its end is allowed: a write there leaves a gap).
+  /// Answers the new position.
   pub fn seek(self: &uni, pos: u64) Result[u64, FsError] {
     if pos > 0x7FFFFFFFFFFFFFFFu64 { return Err[u64, FsError](self.failed("seek", posix.EINVAL)); }
     self.moveTo("seek", i64.from(pos), seekStart)
   }
 
-  // Move by 'delta' bytes from where the position is (negative goes back). Answers the new position;
-  // a move before the start is refused (EINVAL).
+  /// Move by `delta` bytes from where the position is (negative goes back). Answers the new position;
+  /// a move before the start is refused (EINVAL).
   pub fn seekBy(self: &uni, delta: i64) Result[u64, FsError] {
     self.moveTo("seekBy", delta, seekCurrent)
   }
 
-  // Move to 'delta' bytes from the end of the file (0 is the end, negative goes back). Answers the new
-  // position, so 'seekEnd(0)' is the file's size.
+  /// Move to `delta` bytes from the end of the file (0 is the end, negative goes back). Answers the new
+  /// position, so `seekEnd(0)` is the file's size.
   pub fn seekEnd(self: &uni, delta: i64) Result[u64, FsError] {
     self.moveTo("seekEnd", delta, seekFromEnd)
   }
@@ -1720,16 +1908,36 @@ pub struct File is Move {
     Ok[u64, FsError](u64.from(at))
   }
 
-  // Ask the system to put what was written on the disk (fsync; _commit on Windows). Nothing is held back
-  // by this package, so a program that does not need the bytes safely on the disk need not call it.
+  /// Ask the system to put what was written on the disk (fsync; _commit on Windows). Nothing is held back
+  /// by this package, so a program that does not need the bytes safely on the disk need not call it.
   pub fn flush(self: &uni) Result[void, FsError] {
     if fd < 0i32 { return Err[void, FsError](self.failed("flush", posix.EBADF)); }
     if rawSync(fd) != 0i32 { return Err[void, FsError](self.failed("flush", lastErrno())); }
     succeeded()
   }
 
-  // Close the file now, and say whether that worked (a write the disk refused can show only here). It is
-  // closed either way; closing again does nothing and answers Ok.
+  /// Put everything written to this file on the disk, data and the file's own details (its size, its
+  /// times), before answering: `fsync`, and `_commit` (FlushFileBuffers) on Windows. After an Ok, a
+  /// power loss cannot take back what was written so far. Without it, a write is only in the system's
+  /// cache, and a power loss may keep none, some, or an odd part of it. A new file's name in its folder
+  /// is not made durable by this; `writeAtomic` does that as well. Closed: EBADF.
+  pub fn syncAll(self: &uni) Result[void, FsError] {
+    if fd < 0i32 { return Err[void, FsError](self.failed("syncAll", posix.EBADF)); }
+    if rawSync(fd) != 0i32 { return Err[void, FsError](self.failed("syncAll", lastErrno())); }
+    succeeded()
+  }
+
+  /// Like `syncAll`, but a file's details that no later read needs (its times) may be left behind:
+  /// `fdatasync` on Linux, which can be faster. Where the system has no such call (Windows) it does
+  /// what `syncAll` does. Closed: EBADF.
+  pub fn syncData(self: &uni) Result[void, FsError] {
+    if fd < 0i32 { return Err[void, FsError](self.failed("syncData", posix.EBADF)); }
+    if rawSyncData(fd) != 0i32 { return Err[void, FsError](self.failed("syncData", lastErrno())); }
+    succeeded()
+  }
+
+  /// Close the file now, and say whether that worked (a write the disk refused can show only here). It is
+  /// closed either way; closing again does nothing and answers Ok.
   pub fn close(self: &uni) Result[void, FsError] {
     if fd < 0i32 { return succeeded(); }
     let was = fd;
@@ -1738,7 +1946,7 @@ pub struct File is Move {
     succeeded()
   }
 
-  // The path it was opened with
+  /// The path it was opened with
   pub fn path(self: &) &Path { &given }
 
   // Close the handle if 'close' has not
@@ -1757,41 +1965,43 @@ fn openWith(op: &str, path: &Path, flags: i32) Result[File, FsError] {
   Ok[File, FsError](File(fd, path.clone()))
 }
 
-// Open an existing file for reading, at its start. A missing file is NotFound; a folder is refused
-// (EISDIR), as 'readFile' refuses it.
+/// Open an existing file for reading, at its start. A missing file is NotFound; a folder is refused
+/// (EISDIR), as `readFile` refuses it.
 pub fn open(path: &Path) Result[File, FsError] {
   openWith("open", path, openRead)
 }
 
-// Make a file for reading and writing, at its start: a new one if the path is free, and an existing
-// one is emptied. A missing folder above it is NotFound.
+/// Make a file for reading and writing, at its start: a new one if the path is free, and an existing
+/// one is emptied. A missing folder above it is NotFound.
 pub fn create(path: &Path) Result[File, FsError] {
   openWith("create", path, openReadWrite | createFlag() | openTruncate)
 }
 
-// Open a file for writing only, made if the path is free (an existing one keeps its bytes), every write
-// going to the end of the file whatever the position (O_APPEND; _O_APPEND on Windows). A read is refused
-// (EBADF).
+/// Open a file for writing only, made if the path is free (an existing one keeps its bytes), every write
+/// going to the end of the file whatever the position (O_APPEND; _O_APPEND on Windows). A read is refused
+/// (EBADF).
 pub fn append(path: &Path) Result[File, FsError] {
   openWith("append", path, openWriteOnly | createFlag() | appendFlag())
 }
 
 // -------- temporary files --------
 
-// A file made new in the system's temporary folder (where 'tempDir' makes its
-// folders), open for reading and writing, and removed when its owner dies. One
-// owner, moved, never copied; readable and writable by its owner alone on
-// POSIX. As with 'TempDir', removal at death is best effort: a failure is not
-// reported, and leaves the file behind. Its handle is closed first.
+/// A file made new in the system's temporary folder (where `tempDir` makes its
+/// folders), open for reading and writing, and removed when its owner dies.
+///
+/// One
+/// owner, moved, never copied; readable and writable by its owner alone on
+/// POSIX. As with `TempDir`, removal at death is best effort: a failure is not
+/// reported, and leaves the file behind. Its handle is closed first.
 pub struct TempFile is Move {
   given: Path;
   handle: File;
 
-  // The file's absolute path, good while this owner lives
+  /// The file's absolute path, good while this owner lives
   pub fn path(self: &) &Path { &given }
 
-  // The open file, positioned where the last read or write left it (at the
-  // start when new): write, 'seek(0)', read back
+  /// The open file, positioned where the last read or write left it (at the
+  /// start when new): write, `seek(0)`, read back
   pub fn file(self: &uni) &uni File { &uni handle }
 
   fn final(self: &uni) {
@@ -1802,10 +2012,12 @@ pub struct TempFile is Move {
   }
 }
 
-// Make a new, empty file, named as 'tempDir' names its folder, in the system's
-// temporary folder, made only if no file by that name is there (so two calls
-// never share one), open for reading and writing. The file's mode is 0600 on
-// POSIX; Windows ignores the mode (the file is simply writable).
+/// Make a new, empty file, named as `tempDir` names its folder, in the system's
+/// temporary folder, made only if no file by that name is there (so two calls
+/// never share one), open for reading and writing.
+///
+/// The file's mode is 0600 on
+/// POSIX; Windows ignores the mode (the file is simply writable).
 pub fn tempFile() Result[TempFile, FsError] {
   let base = tempBase();
   var tries = 0i32;
@@ -1824,36 +2036,412 @@ pub fn tempFile() Result[TempFile, FsError] {
   fail[TempFile]("tempFile", &base, posix.EINVAL)
 }
 
+// -------- durable and safe operations --------
+
+extern {
+  // Windows: kernel32's
+  fn @c(system) CreateSymbolicLinkW(link: *u16, target: *u16, flags: u32) u8;
+  fn @c(system) DeviceIoControl(h: usize, code: u32, inBuf: *u8, inLen: u32, outBuf: *u8, outLen: u32,
+    returned: &uni u32, overlapped: *u8) i32;
+  fn @c(system) WideCharToMultiByte(page: u32, flags: u32, from: *u16, fromLen: i32, to: *u8, toLen: i32,
+    defaultChar: *u8, usedDefault: *u8) i32;
+  fn @c(system) LockFileEx(h: usize, flags: u32, reserved: u32, lenLow: u32, lenHigh: u32, overlapped: *u8) i32;
+  fn @c(system) GetDiskFreeSpaceExW(dir: *u16, avail: &uni u64, total: &uni u64, free: &uni u64) i32;
+  // Linux: the C library's
+  fn @c flock(fd: i32, op: i32) i32;
+  fn @c fdatasync(fd: i32) i32;
+  fn @c statvfs(path: cstr, buf: *u8) i32;
+}
+
+const eagain = 11i32;                      // EAGAIN (EWOULDBLOCK) on Linux, where flock answers it
+const lockExclusive = 2i32;                // LOCK_EX
+const lockNoWait = 4i32;                   // LOCK_NB
+const winLockExclusive = 2u32;             // LOCKFILE_EXCLUSIVE_LOCK
+const winLockNoWait = 1u32;                // LOCKFILE_FAIL_IMMEDIATELY
+const symlinkDirFlag = 1u32;               // SYMBOLIC_LINK_FLAG_DIRECTORY
+const symlinkUnprivileged = 2u32;          // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE (developer mode)
+const openReparsePoint = 0x00200000u32;    // FILE_FLAG_OPEN_REPARSE_POINT
+const fsctlGetReparsePoint = 0x900A8u32;   // FSCTL_GET_REPARSE_POINT
+const reparseBufferSize = 16384usize;
+
+// A path in UTF-16 for a Windows call, made with malloc (the caller frees it), or null where it is not UTF-8
+fn wideOf(path: &Path) *u16 {
+  var c = cText(path);
+  let n = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
+  if n <= 0i32 { return null; }
+  let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
+  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
+  wide
+}
+
+// The POSIX error number for a Windows error number from the link and lock calls above
+fn linkErrno(code: u32) i32 {
+  if code == 1314u32 { posix.EPERM }                       // ERROR_PRIVILEGE_NOT_HELD
+  else if code == 80u32 || code == 183u32 { posix.EEXIST } // FILE_EXISTS, ALREADY_EXISTS
+  else if code == 267u32 { posix.ENOTDIR }                 // DIRECTORY
+  else { errnoOfWindows(code) }
+}
+
+// Make the folder's entries durable, where the system allows it (POSIX): open the folder and fsync it.
+// A failure is ignored, as some file systems refuse to sync a folder.
+fn syncFolder(dir: &Path) {
+  #if #os == .windows {
+  } #else {
+    let at = if dir.isEmpty() { Path.from(".") } else { dir.clone() };
+    let fd = openFd(&at, openRead);
+    if fd >= 0i32 {
+      rawSync(fd);
+      rawClose(fd);
+    }
+  }
+}
+
+// The name of a temporary file beside 'path': '.name.tmp-' and the process and the time in hex
+fn atomicName(path: &Path, tries: i32) Path {
+  let pid = #if #os == .windows {_getpid()} #else {getpid()};
+  var name = String.from(".");
+  name.append(path.name());
+  name.append(".tmp-");
+  name.append(hexText(u64.from(pid)).view());
+  name.append("-");
+  name.append(hexText(u64.from(time.Instant.now().nanos()) + u64.from(tries)).view());
+  path.parent().join(name.view())
+}
+
+// The permission bits of a file that is there, or 0xFFFFFFFF
+fn modeOf(path: &Path) u32 {
+  var c = cText(path);
+  var st = emptyStat();
+  if posix.stat(c.cstr(), &uni st) != 0i32 { return 0xFFFFFFFFu32; }
+  u32.from(st.st_mode) & modeBits
+}
+
+/// Replace a file's whole contents with `data` so that a crash or power loss leaves either the
+/// complete old file or the complete new one, never a mix or a short file.
+///
+/// It writes a new file beside `path` (named `.name.tmp-...` in the same folder, so the rename stays
+/// on one volume), `syncAll`s it, renames it over `path` (`rename`'s replace-existing rule, on both
+/// systems), and on POSIX syncs the folder so the new name is on the disk too. A failure removes the
+/// temporary file and leaves `path` as it was; a folder that is missing is NotFound and nothing is
+/// made. A process killed mid-call can leave its temporary file behind (never `path` half-written).
+///
+/// What it guarantees on power loss: after an Ok, the new bytes are on the disk (as far as the disk
+/// and its driver honour a flush; a disk that lies about flushing cannot be helped). Before the Ok,
+/// `path` holds the old file or the new. On a system that cannot sync a folder (Windows), the rename
+/// itself may be lost after power loss, leaving the complete old file.
+///
+/// An existing file's permission bits are kept on POSIX (a new file gets `writeFile`'s). Its other
+/// links, owner and extended attributes are not: it is a new file under the old name. A link at `path`
+/// is replaced by the file, not followed. On Windows it fails (EACCES) where another program holds
+/// `path` open without sharing, or `path` is read-only, as `rename` does.
+pub fn writeAtomic(path: &Path, data: &Array[u8]) Result[void, FsError] {
+  if hasNul(path) { return fail[void]("writeAtomic", path, posix.EINVAL); }
+  if path.name().len == 0usize { return fail[void]("writeAtomic", path, posix.ENOENT); }
+  useUtf8();
+  if isDir(path) { return fail[void]("writeAtomic", path, posix.EISDIR); }
+  let dir = path.parent();
+  var tries = 0i32;
+  var tmp = Path.from("");
+  var fd = -1i32;
+  while fd < 0i32 {
+    tmp = atomicName(path, tries);
+    fd = openFdMode(&tmp, openReadWrite | createFlag() | exclusiveFlag(), 0x1B6u32);
+    if fd < 0i32 {
+      let code = openErrno(&tmp);
+      tries = tries + 1i32;
+      if code != posix.EEXIST || tries >= 100i32 { return fail[void]("writeAtomic", path, code); }
+    }
+  }
+  var file = File(fd, tmp.clone());
+  var failed = 0i32;
+  #if #os == .windows { } #else {
+    let mode = modeOf(path);
+    if mode != 0xFFFFFFFFu32 {
+      var c = cText(&tmp);
+      posixChmod(c.cstr(), mode);
+    }
+  }
+  match file.write(data) {
+    case let Err(e) { failed = e.code; }
+    case is Ok { }
+  }
+  if failed == 0i32 {
+    match file.syncAll() {
+      case let Err(e) { failed = e.code; }
+      case is Ok { }
+    }
+  }
+  match file.close() {
+    case let Err(e) { if failed == 0i32 { failed = e.code; } }
+    case is Ok { }
+  }
+  if failed == 0i32 {
+    match rename(&tmp, path) {
+      case let Err(e) { failed = e.code; }
+      case is Ok { }
+    }
+  }
+  if failed != 0i32 {
+    _ = removeFile(&tmp);
+    return fail[void]("writeAtomic", path, failed);
+  }
+  syncFolder(&dir);
+  succeeded()
+}
+
+/// Make `link` a symbolic link whose text is `target`, which need not exist (a relative `target` is
+/// read from the folder holding `link`, not the current folder). A name that is taken is
+/// AlreadyExists.
+///
+/// On Windows, making a link needs the privilege or Developer Mode, and without it the answer is
+/// PermissionDenied (a program that cannot rely on links falls back to copying). `target` is made a
+/// folder link where it names a folder that is there, a file link otherwise, and `/` in it becomes `\`.
+pub fn symlink(target: &Path, link: &Path) Result[void, FsError] {
+  if hasNul(target) || hasNul(link) {
+    return Err[void, FsError](FsError(String.from("symlink"), link.clone(), target.clone(), posix.EINVAL));
+  }
+  useUtf8();
+  var code = 0i32;
+  #if #os == .windows {
+    let resolved = if target.isAbsolute() { target.clone() } else { link.parent().join(target) };
+    var flags = symlinkUnprivileged;
+    if isDir(&resolved) { flags = flags | symlinkDirFlag; }
+    var text = String();
+    var i = 0usize;
+    let tv: &Array[u8] = target.view();
+    while i < tv.len {
+      let b = if tv[i] == '/' { 92u8 } else { tv[i] };
+      text.appendBytes(mem.sliceFromParts(&b as *u8, 1usize));
+      i = i + 1usize;
+    }
+    let wl = wideOf(link);
+    let wt = wideOf(&Path.fromString(text));
+    if wl == null || wt == null { code = posix.EINVAL; }
+    else {
+      var made = CreateSymbolicLinkW(wl, wt, flags);
+      var err = GetLastError();
+      if made == 0u8 && err == 87u32 {
+        // an older Windows does not know the unprivileged flag
+        made = CreateSymbolicLinkW(wl, wt, flags & symlinkDirFlag);
+        err = GetLastError();
+      }
+      if made == 0u8 { code = linkErrno(err); }
+    }
+    if wl != null { libc.free(wl as *u8); }
+    if wt != null { libc.free(wt as *u8); }
+  } #else {
+    var a = cText(target);
+    var b = cText(link);
+    if posixSymlink(a.cstr(), b.cstr()) != 0i32 { code = lastErrno(); }
+  }
+  if code != 0i32 {
+    return Err[void, FsError](FsError(String.from("symlink"), link.clone(), target.clone(), code));
+  }
+  succeeded()
+}
+
+/// The text a symbolic link holds: where it points, as it was made (relative stays relative), whether
+/// or not that exists. A path that is not a link is refused (EINVAL), a missing one is NotFound.
+/// A link longer than 4095 bytes is refused (ENAMETOOLONG) on POSIX. On Windows only symbolic links
+/// are read (not junctions), and the text is given with `/` separators.
+pub fn readLink(path: &Path) Result[Path, FsError] {
+  if hasNul(path) { return fail[Path]("readLink", path, posix.EINVAL); }
+  useUtf8();
+  #if #os == .windows {
+    let wide = wideOf(path);
+    if wide == null { return fail[Path]("readLink", path, posix.EINVAL); }
+    let h = CreateFileW(wide, 0u32, shareAll, null, openExisting, backupSemantics | openReparsePoint, 0usize);
+    let err = GetLastError();
+    libc.free(wide as *u8);
+    if h == invalidHandle { return fail[Path]("readLink", path, errnoOfWindows(err)); }
+    let buf = libc.malloc(reparseBufferSize);
+    var got = 0u32;
+    let ok = DeviceIoControl(h, fsctlGetReparsePoint, null, 0u32, buf, u32.from(reparseBufferSize), &uni got, null);
+    let ioErr = GetLastError();
+    CloseHandle(h);
+    if ok == 0i32 {
+      libc.free(buf);
+      // a file that is not a reparse point at all: ERROR_NOT_A_REPARSE_POINT (4390)
+      return fail[Path]("readLink", path, if ioErr == 4390u32 { posix.EINVAL } else { errnoOfWindows(ioErr) });
+    }
+    let tag = *(buf as *u32);
+    if tag != tagSymlink { libc.free(buf); return fail[Path]("readLink", path, posix.EINVAL); }
+    // SYMLINK_REPARSE_BUFFER: tag, data length, reserved (8 bytes), then the substitute name's offset and length, the
+    // print name's offset and length (2 bytes each), flags (4), and the names from byte 20
+    let subOff = usize.from(*((buf as usize + 8usize) as *u16));
+    let subLen = usize.from(*((buf as usize + 10usize) as *u16));
+    let prtOff = usize.from(*((buf as usize + 12usize) as *u16));
+    let prtLen = usize.from(*((buf as usize + 14usize) as *u16));
+    var from = buf as usize + 20usize + prtOff;
+    var chars = prtLen / 2usize;
+    if prtLen == 0usize {
+      from = buf as usize + 20usize + subOff;
+      chars = subLen / 2usize;
+      // '\??\' leads an absolute substitute name
+      if chars >= 4usize && *(from as *u16) == 92u16 && *((from + 2usize) as *u16) == 63u16 {
+        from = from + 8usize;
+        chars = chars - 4usize;
+      }
+    }
+    var text = String();
+    if chars > 0usize {
+      let n = WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), null, 0i32, null, null);
+      if n > 0i32 {
+        let out = libc.malloc(usize.from(n)) as *u8;
+        WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), out, n, null, null);
+        text = String.fromBytes(mem.sliceFromParts(out, usize.from(n)));
+        libc.free(out);
+      }
+    }
+    libc.free(buf);
+    Ok[Path, FsError](Path.fromString(text).normalize())
+  } #else {
+    var a = cText(path);
+    var buf = Array[u8, 4097]() <- fill 0u8;
+    let bp: *u8 = &[]buf as *u8;
+    let n = posixReadlink(a.cstr(), bp, linkTextMax);
+    if n < 0i64 { return fail[Path]("readLink", path, lastErrno()); }
+    if usize.from(n) >= linkTextMax { return fail[Path]("readLink", path, eNameTooLong); }
+    buf[usize.from(n)] = 0u8;
+    Ok[Path, FsError](Path.from(cstr.fromPtr(bp).view()))
+  }
+}
+
+/// An exclusive advisory lock on a file, held until it is dropped (or `release`d), and let go by the
+/// system when the process dies, however it dies. It is how a server keeps to one running copy, or two
+/// programs keep from working on a folder together.
+///
+/// The lock is on the open file, so a second try by the same process, through another `LockFile`, is
+/// refused just as another process's is. "Advisory": it keeps out only a program that asks for the same
+/// lock; it does not stop anything from reading or writing the file (on Windows the lock covers the
+/// file's first byte, which no program should read). The lock file is made if missing and stays after;
+/// its contents are not touched, so a program may write its process id into it. One owner, moved,
+/// never copied. Locks on a network file system are as good as that system makes them.
+pub struct LockFile is Move {
+  handle: File;
+
+  /// Take the lock, waiting for as long as another holds it. Do not call it for a path this process
+  /// already holds: it would wait for itself. A missing folder is NotFound, a folder at `path` EISDIR.
+  pub fn acquire(path: &Path) Result[LockFile, FsError] { lockOn("acquire", path, true) }
+
+  /// Take the lock if it is free, and answer at once. Held by another `LockFile`, in this process or
+  /// another, it is ResourceBusy (`FsError.kind()`; errno EBUSY on every system).
+  pub fn tryAcquire(path: &Path) Result[LockFile, FsError] { lockOn("tryAcquire", path, false) }
+
+  /// The path of the lock file, as it was given
+  pub fn path(self: &) &Path { handle.path() }
+
+  /// Let the lock go now, rather than when this is dropped. It is let go (the file closed) either way.
+  pub fn release(self: &uni) { _ = handle.close(); }
+}
+
+fn lockOn(op: &str, path: &Path, wait: bool) Result[LockFile, FsError] {
+  if hasNul(path) { return fail[LockFile](op, path, posix.EINVAL); }
+  useUtf8();
+  let fd = openFd(path, openReadWrite | createFlag());
+  if fd < 0i32 { return fail[LockFile](op, path, openErrno(path)); }
+  if isDir(path) { rawClose(fd); return fail[LockFile](op, path, posix.EISDIR); }
+  let code = lockFd(fd, wait);
+  if code != 0i32 { rawClose(fd); return fail[LockFile](op, path, code); }
+  Ok[LockFile, FsError](LockFile(File(fd, path.clone())))
+}
+
+// Lock an open file exclusively: 0, or the error number (EBUSY where another holds it and 'wait' is false)
+fn lockFd(fd: i32, wait: bool) i32 {
+  #if #os == .windows {
+    let h = _get_osfhandle(fd) as usize;
+    var ov = Array[u8, 32]() <- fill 0u8;   // an OVERLAPPED at offset 0
+    let flags = if wait { winLockExclusive } else { winLockExclusive | winLockNoWait };
+    if LockFileEx(h, flags, 0u32, 1u32, 0u32, &[]ov as *u8) != 0i32 { return 0i32; }
+    let err = GetLastError();
+    if err == 33u32 || err == 32u32 { posix.EBUSY } else { errnoOfWindows(err) }   // LOCK_VIOLATION, SHARING_VIOLATION
+  } #else {
+    let op = if wait { lockExclusive } else { lockExclusive | lockNoWait };
+    while true {
+      if flock(fd, op) == 0i32 { return 0i32; }
+      let err = lastErrno();
+      if err == eagain { return posix.EBUSY; }
+      if err != eintr { return err; }
+    }
+    posix.EIO
+  }
+}
+
+/// How many bytes an unprivileged program may still write on the volume that holds `path` (a file or a
+/// folder that is there; a file is asked through its volume). On POSIX it is `statvfs`'s blocks
+/// available to an unprivileged user (a root-reserved share is not counted); on Windows it is the
+/// caller's free bytes, which a disk quota lowers. A missing path is NotFound. It is a moment's
+/// reading: another program may use the room before the caller does.
+pub fn freeSpace(path: &Path) Result[u64, FsError] {
+  if hasNul(path) { return fail[u64]("freeSpace", path, posix.EINVAL); }
+  if path.isEmpty() { return fail[u64]("freeSpace", path, posix.ENOENT); }
+  useUtf8();
+  #if #os == .windows {
+    var at = path.clone();
+    if isFile(path) {
+      at = path.parent();
+      if at.isEmpty() { at = Path.from("."); }
+    }
+    let wide = wideOf(&at);
+    if wide == null { return fail[u64]("freeSpace", path, posix.EINVAL); }
+    var avail = 0u64;
+    var total = 0u64;
+    var spare = 0u64;
+    let ok = GetDiskFreeSpaceExW(wide, &uni avail, &uni total, &uni spare);
+    let err = GetLastError();
+    libc.free(wide as *u8);
+    if ok == 0i32 { return fail[u64]("freeSpace", path, errnoOfWindows(err)); }
+    Ok[u64, FsError](avail)
+  } #else {
+    var c = cText(path);
+    let buf = libc.malloc(512usize);
+    if statvfs(c.cstr(), buf) != 0i32 {
+      let code = lastErrno();
+      libc.free(buf);
+      return fail[u64]("freeSpace", path, code);
+    }
+    // struct statvfs: f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, each 8 bytes (x86-64 and aarch64 Linux)
+    let frsize = *((buf as usize + 8usize) as *u64);
+    let bavail = *((buf as usize + 32usize) as *u64);
+    libc.free(buf);
+    Ok[u64, FsError](frsize * bavail)
+  }
+}
+
 // -------- lines --------
 
 const lineBuffer = 65536usize;
 
-// Lines read from a 'File', one 'readLine' at a time, as 'stdinput.readLine' reads them from standard input.
-// It reads the file in 64 KiB blocks and finds the line ends in the block, so a line costs no call per byte
-// and a long line (past the block) is gathered from as many blocks as it takes. It owns the file ('over'
-// takes it), so the file's position is the reader's.
-//
-//   match fs.open("notes.txt") {
-//     case let Ok(f) {
-//       var lines = fs.LineReader.over(f);
-//       var line = String();
-//       var going = true;
-//       while going {
-//         match lines.readLine(&uni line) {
-//           case let Ok(more) { if more { print <- line.view(), "\n"; } else { going = false; } }
-//           case is Err { going = false; }
-//         }
-//       }
-//     }
-//     case is Err { }
-//   }
+/// Reads lines from a [`File`], one [`LineReader.readLine`] at a time, as `stdinput.readLine`
+/// reads them from standard input.
+///
+/// It owns the file (`over` takes it), so the file's position is the reader's. It reads in 64 KiB
+/// blocks, so a line costs no call per byte, and a long line is gathered from as many blocks as it
+/// takes.
+///
+/// ```cone
+/// match fs.open("notes.txt") {
+///   case let Ok(f) {
+///     var lines = fs.LineReader.over(f);
+///     var line = String();
+///     var going = true;
+///     while going {
+///       match lines.readLine(&uni line) {
+///         case let Ok(more) { if more { print <- line.view(), "\n"; } else { going = false; } }
+///         case is Err { going = false; }
+///       }
+///     }
+///   }
+///   case is Err { }
+/// }
+/// ```
 pub struct LineReader is Move {
   file: File;
   buf: List[u8];     // lineBuffer bytes, the first 'end' of them read from the file
   pos: usize;        // the next unread byte of buf
   end: usize;        // bytes in buf that were read from the file
 
-  // A reader of 'file' from where its position is now
+  /// A reader of `file` from where its position is now
   pub fn over(file: File) LineReader {
     var b = List[u8].withCapacity(lineBuffer);
     var i = 0usize;
@@ -1861,11 +2449,13 @@ pub struct LineReader is Move {
     LineReader(file, b, 0usize, 0usize)
   }
 
-  // The next line into 'line', replacing what it held, without its line end ('\n' or '\r\n'). Ok(false),
-  // with 'line' empty, at the end of the file. A last line with no '\n' is a line, as it is for stdinput;
-  // so is an empty one. The bytes go in as they came: String holds UTF-8 by convention and checks no
-  // more than 'appendBytes' does, so a file that is not text makes a String that is not. It does not
-  // validate UTF-8, matching String today.
+  /// The next line into `line`, replacing what it held, without its line end (`\n` or `\r\n`).
+  ///
+  /// Ok(false),
+  /// with `line` empty, at the end of the file. A last line with no `\n` is a line, as it is for stdinput;
+  /// so is an empty one. The bytes go in as they came: String holds UTF-8 by convention and checks no
+  /// more than `appendBytes` does, so a file that is not text makes a String that is not. It does not
+  /// validate UTF-8, matching String today.
   pub fn readLine(self: &uni, line: &uni String) Result[bool, FsError] {
     line.clear();
     var any = false;

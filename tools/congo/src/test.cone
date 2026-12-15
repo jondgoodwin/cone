@@ -390,7 +390,7 @@ struct Verdict {
 fn verdictOf(passed: bool, detail: String) Verdict { Verdict(passed, detail, false) }
 
 // Build, run and compare one test program
-fn runTest(s: &mut Session, file: &Path, bless: bool) Verdict {
+fn runTest(s: &mut Session, file: &Path, bless: bool, pkgName: &str, pkgRoot: &Path) Verdict {
   // A copy: 'file' may be reached through 's', which building the program changes
   let ownStem = String.from(file.stem());
   let stem = ownStem.view();
@@ -419,8 +419,21 @@ fn runTest(s: &mut Session, file: &Path, bless: bool) Verdict {
   var shownStderr = String();
   // A crash, a panic's above all, ends at once, not held while Windows
   // reports it (the process package's "A crash")
-  match process.run(args.view(), process.Options(
-      timeout: time.Duration.fromSeconds(limit), crashReport: false, env: backtraceEnv()), &dest) {
+  // What a hang or a crash is recorded under (CONE_HANG_DIR), and what the test is expected to end with
+  var watcherLabel = String.from(pkgName);
+  watcherLabel <- "-", stem;
+  var watcherExpected = String.from("0");
+  match expectedExit(file) {
+    case var Ok(ok) { watcherExpected <-> ok; }
+    case is Err {}
+  }
+  var watcher = Watcher(watcherLabel, pkgRoot.clone(), watcherExpected, String());
+  watched = ((&mut watcher) as *Watcher) as usize;
+  let ran = process.run(args.view(), process.Options(
+      timeout: time.Duration.fromSeconds(limit), crashReport: false, env: backtraceEnv(),
+      watch: Some(&recordStop)), &dest);
+  watched = 0usize;
+  match ran {
     case let Ok(ok) {
       if ok.timedOut {
         // What it wrote to stderr says how far it got: a panic's line, say,
@@ -540,8 +553,14 @@ fn runTest(s: &mut Session, file: &Path, bless: bool) Verdict {
       problems.push(cat("stderr differs:\n", shownDiff.view()));
     }
   }
+  // Said only with a failure: a record never changes a test's verdict
+  if problems.len() > 0usize && !watcher.record.isEmpty() {
+    problems.push(cat("crash record: ", watcher.record.view()));
+  }
   if problems.len() > 0usize && !isStrippedAway(stderr.view()) && !errChecked {
-    let namedErr = showStderr(shownStderr.view(), &exe);
+    var namedErr = showStderr(shownStderr.view(), &exe);
+    // A crashed test's stderr says how far it got, as a stopped test's does: its last 40 lines
+    if !watcher.record.isEmpty() { namedErr = lastLines(namedErr.view(), 40usize); }
     let shownErr = indent(namedErr.view(), "  ");
     problems.push(cat("stderr:\n", shownErr.view()));
   }
@@ -624,6 +643,7 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
   var s = newSession(repo, readRegistry(folders, &indexes), &out, mode, defines, useCache, strip, lto);
   takeCnmalloc(&mut s, &pkg);
   let name = pkg.name.clone();
+  let packageRoot = pkg.root.clone();
   let quietNames = copyStrings(&pkg.quiet);
   let isLibrary = pkg.output.equals("library");
   let testsFolder = pkg.root.join("tests");
@@ -769,7 +789,7 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
       i = i + 1usize;
       continue;
     }
-    let verdict = runTest(&mut s, file, bless);
+    let verdict = runTest(&mut s, file, bless, name.view(), &packageRoot);
     if verdict.skipped {
       let skippedLine = cat("        test ", stem, " ... skipped (", verdict.detail.view(), ")");
       report(skippedLine.view(), "");
