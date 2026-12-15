@@ -31,22 +31,26 @@ fn errorOf(d: &Dec) BrotliError {
   BrotliError.make(kindOf(d.errCode), d.inBase + u64.from(d.errAt), d.errReason.view())
 }
 
-// A decompressor: its settings and, for a stream fed in pieces, the whole of that stream's state. Make one with
-// 'make', 'feed' it, 'finish' it when the input is over, 'pull' the output (a Transform of package streams):
-//
-//   mut dc = brotli.Decompressor.make();
-//   mut out = IoBuf(65536usize);
-//   dc.feed(chunk);                         // any size, split anywhere
-//   while true {
-//     out.clear();
-//     imm s = dc.pull(&mut out);            // at most the buffer's room at a time
-//     ... use out.view() ...
-//     if s != Status.MoreOutput { break; }
-//   }
-//   // NeedInput: feed the next chunk, or dc.finish() and pull once more
-//
-// 'make' gives the defaults: a limit of 1 GiB of output and a window of up to 16 MiB. 'run' decodes a whole
-// buffer in one call (the same decoder, with the input all there and finished).
+/// A Brotli decompressor, for a whole stream in one call (`run`) or a stream fed in pieces.
+///
+/// Make one with `make`, `feed` it, `finish` it when the input is over, `pull` the output (it is
+/// a Transform of package streams):
+///
+/// ```cone
+/// var dc = brotli.Decompressor.make();
+/// var out = IoBuf(65536usize);
+/// dc.feed(chunk);                         // any size, split anywhere
+/// while true {
+///   out.clear();
+///   let s = dc.pull(&uni out);            // at most the buffer's room at a time
+///   // ... use out.view() ...
+///   if s != brotli.Status.MoreOutput { break; }
+/// }
+/// // NeedInput: feed the next chunk, or dc.finish() and pull once more
+/// ```
+///
+/// `make` gives the defaults: a limit of 1 GiB of output and a window of up to 16 MiB. `run`
+/// decodes a whole buffer in one call.
 pub struct Decompressor {
   d: Dec;
   // The input fed and not yet taken into the decoder
@@ -56,29 +60,32 @@ pub struct Decompressor {
   failed: bool;
   err: BrotliError;
 
+  /// A decompressor with the default settings: at most 1 GiB of output and a window of up to 16 MiB.
   pub fn make() Decompressor {
     Decompressor(freshDec(defaultLimit(), 24u32), streams.Reader.make(0xFFFFFFFFFFFFFFFFusize), defaultLimit(), 24u32,
       false, BrotliError.make(ErrorKind.BadHeader, 0u64, ""))
   }
 
-  // The most output a run may produce, in bytes; a stream that would make more is refused as TooLarge, before
-  // it writes the meta-block that passes the limit
+  /// The most output a run may produce, in bytes; a stream that would make more is refused as TooLarge, before
+  /// it writes the meta-block that passes the limit
   pub fn setLimit(self: &uni, bytes: u64) {
     limit = usize.from(bytes);
     d.limit = limit;
   }
 
-  // The largest window, in bits (10 to 24), the stream may ask for; the window is also the most output a run
-  // may need to look back over. A stream that asks for more is refused as WindowTooLarge.
+  /// The largest window, in bits (10 to 24), the stream may ask for; the window is also the most output a run
+  /// may need to look back over. A stream that asks for more is refused as WindowTooLarge.
   pub fn setMaxWindow(self: &uni, bits: u32) {
     maxWindow = if bits > 24u32 {24u32} else {bits};
     d.maxWbits = maxWindow;
   }
 
-  // Appends input. It is copied, so the caller's bytes are its own again at once. Feed in pieces of any size;
-  // pull until NeedInput before feeding the next, or the input piles up. The input held is in pool buffers, so
-  // held input past about the pool's bound fails the stream with TooLarge rather than panicking; feeding in
-  // pieces and pulling between keeps the held input small. After a failure, feed does nothing.
+  /// Appends input.
+  ///
+  /// It is copied, so the caller's bytes are its own again at once. Feed in pieces of any size;
+  /// pull until NeedInput before feeding the next, or the input piles up. The input held is in pool buffers, so
+  /// held input past about the pool's bound fails the stream with TooLarge rather than panicking; feeding in
+  /// pieces and pulling between keeps the held input small. After a failure, feed does nothing.
   pub fn feed(self: &mut, chunk: &Array[u8]) {
     if failed { return; }
     // The room left in the last segment first, then buffers of at most 1 MiB for the rest
@@ -103,31 +110,31 @@ pub struct Decompressor {
     }
   }
 
-  // Says that no more input will come: what is still waiting in the decoder is decoded, and a stream that is not
-  // complete is then a Truncated failure
+  /// Says that no more input will come: what is still waiting in the decoder is decoded, and a stream that is not
+  /// complete is then a Truncated failure
   pub fn finish(self: &mut) { d.finished = true; }
 
-  // Why the stream failed; meaningful once a pull answered Failed
+  /// Why the stream failed; meaningful once a pull answered Failed
   pub fn error(self: &) &BrotliError { &err }
 
-  // The Transform's 'failure': the error as an AnyError once a pull answered Failed, None before (a stage may
-  // ask at any time)
+  /// The Transform's `failure`: the error as an AnyError once a pull answered Failed, None before (a stage may
+  /// ask at any time)
   pub fn failure(self: &) Option[AnyError] {
     if failed { Some[AnyError](AnyError.from(err.clone())) } else { None[AnyError] }
   }
 
-  // Bytes of input used up to now (a byte whose bits are partly used counts)
+  /// Bytes of input used up to now (a byte whose bits are partly used counts)
   pub fn totalIn(self: &) u64 {
     d.inBase + u64.from(d.bi.pos - usize.from(d.bi.nbits / 8u32))
   }
 
-  // Bytes of output produced up to now
+  /// Bytes of output produced up to now
   pub fn totalOut(self: &) u64 { u64.from(d.outTotal) }
 
-  // Whether the stream is complete
+  /// Whether the stream is complete
   pub fn isDone(self: &) bool { d.stage == StEnd && !failed }
 
-  // After Done: the input bytes that came after the stream's last meta-block, taken out
+  /// After Done: the input bytes that came after the stream's last meta-block, taken out
   pub fn takeRest(self: &uni) List[u8] {
     var rest = List[u8]();
     if d.stage == StEnd && !failed {
@@ -141,10 +148,11 @@ pub struct Decompressor {
     rest
   }
 
-  // Decodes into a buffer's spare room (the Transform of package streams), appending at most 'out.room()' bytes
-  // and lengthening 'out' by them, and answers what it is waiting for: NeedInput (all input used), MoreOutput
-  // (the room came first), Done, or Failed (and the decompressor stays failed). Anything pulled before a
-  // failure has been delivered and is good.
+  /// Decodes into a buffer's spare room (the Transform of package streams), appending at most
+  /// `out.room()` bytes, and answers what it is waiting for: NeedInput (all input used),
+  /// MoreOutput (the room came first), Done, or Failed (and the decompressor stays failed).
+  ///
+  /// Anything pulled before a failure has been delivered and is good.
   pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
     if failed { return Status.Failed; }
     self.drain();
@@ -207,11 +215,13 @@ pub struct Decompressor {
     }
   }
 
-  // Decompresses 'data', a whole Brotli stream, and answers the bytes. 'expected' is a size hint: the output
-  // size if known (0 if not), which only reserves room (never more than 64 MiB up front); a wrong hint costs
-  // time, not correctness. Bytes after the stream's last meta-block are refused as BadHeader (offset: where
-  // they start); a stream fed in pieces hands them back instead (takeRest). 'run' starts a stream of its own
-  // and leaves the totals of it behind.
+  /// Decompresses `data`, a whole Brotli stream, and answers the bytes.
+  ///
+  /// `expected` is a size hint: the output
+  /// size if known (0 if not), which only reserves room (never more than 64 MiB up front); a wrong hint costs
+  /// time, not correctness. Bytes after the stream's last meta-block are refused as BadHeader (offset: where
+  /// they start); a stream fed in pieces hands them back instead (takeRest). `run` starts a stream of its own
+  /// and leaves the totals of it behind.
   pub fn run(self: &uni, data: &Array[u8], expected: usize) Result[List[u8], BrotliError] {
     var dd = freshDec(limit, maxWindow);
     dd.retain = true;
@@ -242,9 +252,9 @@ pub struct Decompressor {
   }
 }
 
-// Decompress a Brotli stream (RFC 7932) held in memory. 'expected' is a size hint: the output size if known
-// (0 if not); it only reserves room, and the output is bounded by 1 GiB whatever it says. Bytes after the
-// stream's last meta-block are refused as BadHeader.
+/// Decompress a Brotli stream (RFC 7932) held in memory. `expected` is a size hint: the output size if known
+/// (0 if not); it only reserves room, and the output is bounded by 1 GiB whatever it says. Bytes after the
+/// stream's last meta-block are refused as BadHeader.
 pub fn decompress(data: &Array[u8], expected: usize) Result[List[u8], BrotliError] {
   var dc = Decompressor.make();
   dc.run(data, expected)

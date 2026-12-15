@@ -1,76 +1,76 @@
-// The pools package: sets of records that holders elsewhere name by a handle.
-// Order doesn't matter, freed cells are reused, and a stale handle reaches
-// nothing. GenPool[T] is the default kind; DensePool[T] (rows kept contiguous,
-// for a walk that costs O(live)) and IdPool (bare ids, no values) are the others.
-// The pool owns its entries and its owner removes them;
-// everyone else holds a Handle: a 32-bit cell index and a 32-bit generation,
-// plain data, copied freely, owning nothing.
-//
-//   mod demo;
-//   import pools use *;
-//
-//   struct Conn {pub fd: i64; pub open: bool;}
-//
-//   fn demo() {
-//     var t = GenPool[Conn]();                   // or GenPool[Conn](100): room for 100 entries to start
-//     imm a = t.add(Conn(7i64, true));          // a Handle
-//     match t.borrowMut(a) {                     // Some(&mut Conn), or None if a's entry is gone
-//       case let Some(c) {c.open = false;}       // no add, remove or take while c is used
-//       else {}
-//     }
-//     t.remove(a);                               // finalized; a stops reaching it, even after its cell is reused
-//     var it = t.iter();                         // a cursor over the live entries, in index order
-//     match it.next() {case let Some(c) {} case is None {}}
-//   }
-//
-//   GenPool[T]()       an empty pool, no block until the first add (the last argument of every
-//                      init is the region the block comes from; the heap's if none is named)
-//   GenPool[T](n)      an empty pool with room for n entries
-//   t.add(v)           move v in: its Handle
-//   t.borrow(h)        Some(&T) of the entry h names, None if h is stale or none
-//   t.borrowMut(h)     Some(&mut T) of it, the same
-//   t.borrowAt(i)      Some(&T) of the live entry in cell i, None if the cell is not live or past the pool
-//   t.borrowMutAt(i)   Some(&mut T) of it, the same
-//   t.handleAt(i)      the Handle of the live entry in cell i (Handle.none() if not live)
-//   t.slotAt(i)        the same as handleAt (its earlier name, kept for callers still using it)
-//   t.remove(h)        retire and free at once (the default): true; false if h was stale
-//   t.removeAt(i)      the same for whatever live entry occupies cell i
-//   t.retire(h)        the entry is dead to every handle and to borrowAt(i), not finalized, its cell not reused: true
-//   t.retireAt(i)      the same, by cell index
-//   t.free(h)          finalize a retired entry and free its cell: true; false if h names no retired entry
-//   t.freeAt(i)        the same, by cell index
-//   t.take(h)          move the entry h names out, by value, freeing its cell: Some(v); None if h was stale
-//   t.len()            how many live entries
-//   t.bound()          how many cells have been used, live or free: cells 0 up to bound() are the ones to index
-//   t.isLive(i)        whether cell i holds a live entry
-//   t.iter()           a cursor over the live entries (&T), in index order
-//   t.entries()        the same, each with its cell index: (u32, &T)
-//   t.nextLive(i)      the first live cell at or after i, or noCell
-//
-// WALKING. iter, entries and nextLive scan the cells of the block, so a walk costs O(capacity), not O(live):
-// a pool that is walked while sparse should be a DensePool (as in Rust's slotmap).
-//
-// STORAGE. The cells are one contiguous block, as a List's values are, from the
-// pool's region, grown by doubling when it is full. A cell is an 8-byte header
-// (its generation, and the next free cell when it is free) then the value. A
-// cell is reached by its index from the block's start: a lookup is the block's
-// address, a compare with the count of cells used, and the cell. Entries MOVE
-// when the block grows, so no entry's address leaves the pool: there is no
-// function that returns one, and a borrow is refused (by the compiler, as for a
-// List) while it is still to be used across an add, remove, retire, free or take.
-// Free cells are chained, the one freed last reused first; cells never used
-// are taken in index order. Nothing is given back until the pool dies.
-//
-// DEATH. 'retire' makes an entry dead to every handle without finalizing it
-// (a GPU resource still in use by frames in flight is the case); 'free'
-// finalizes it and frees the cell; 'remove' does both. A cell whose generation
-// would wrap is retired for good and never reused.
-//
-// ONE THREAD AT A TIME. A pool does no locking: the thread that owns it adds,
-// removes and looks entries up. A pool is Sendable where its entry type is, so
-// it may then be moved, whole, to another thread or actor; the
-// handles are plain data and travel anywhere, but only the owner uses them on the pool. The pool's death finalizes every entry still in
-// it (retired ones included) and gives the block back to its region.
+//! The pools package: sets of records that holders elsewhere name by a handle.
+//! Order doesn't matter, freed cells are reused, and a stale handle reaches
+//! nothing. GenPool[T] is the default kind; DensePool[T] (rows kept contiguous,
+//! for a walk that costs O(live)) and IdPool (bare ids, no values) are the others.
+//! The pool owns its entries and its owner removes them;
+//! everyone else holds a Handle: a 32-bit cell index and a 32-bit generation,
+//! plain data, copied freely, owning nothing.
+//!
+//!   mod demo;
+//!   import pools use *;
+//!
+//!   struct Conn {pub fd: i64; pub open: bool;}
+//!
+//!   fn demo() {
+//!     var t = GenPool[Conn]();                   // or GenPool[Conn](100): room for 100 entries to start
+//!     imm a = t.add(Conn(7i64, true));          // a Handle
+//!     match t.borrowMut(a) {                     // Some(&mut Conn), or None if a's entry is gone
+//!       case let Some(c) {c.open = false;}       // no add, remove or take while c is used
+//!       else {}
+//!     }
+//!     t.remove(a);                               // finalized; a stops reaching it, even after its cell is reused
+//!     var it = t.iter();                         // a cursor over the live entries, in index order
+//!     match it.next() {case let Some(c) {} case is None {}}
+//!   }
+//!
+//!   GenPool[T]()       an empty pool, no block until the first add (the last argument of every
+//!                      init is the region the block comes from; the heap's if none is named)
+//!   GenPool[T](n)      an empty pool with room for n entries
+//!   t.add(v)           move v in: its Handle
+//!   t.borrow(h)        Some(&T) of the entry h names, None if h is stale or none
+//!   t.borrowMut(h)     Some(&mut T) of it, the same
+//!   t.borrowAt(i)      Some(&T) of the live entry in cell i, None if the cell is not live or past the pool
+//!   t.borrowMutAt(i)   Some(&mut T) of it, the same
+//!   t.handleAt(i)      the Handle of the live entry in cell i (Handle.none() if not live)
+//!   t.slotAt(i)        the same as handleAt (its earlier name, kept for callers still using it)
+//!   t.remove(h)        retire and free at once (the default): true; false if h was stale
+//!   t.removeAt(i)      the same for whatever live entry occupies cell i
+//!   t.retire(h)        the entry is dead to every handle and to borrowAt(i), not finalized, its cell not reused: true
+//!   t.retireAt(i)      the same, by cell index
+//!   t.free(h)          finalize a retired entry and free its cell: true; false if h names no retired entry
+//!   t.freeAt(i)        the same, by cell index
+//!   t.take(h)          move the entry h names out, by value, freeing its cell: Some(v); None if h was stale
+//!   t.len()            how many live entries
+//!   t.bound()          how many cells have been used, live or free: cells 0 up to bound() are the ones to index
+//!   t.isLive(i)        whether cell i holds a live entry
+//!   t.iter()           a cursor over the live entries (&T), in index order
+//!   t.entries()        the same, each with its cell index: (u32, &T)
+//!   t.nextLive(i)      the first live cell at or after i, or noCell
+//!
+//! WALKING. iter, entries and nextLive scan the cells of the block, so a walk costs O(capacity), not O(live):
+//! a pool that is walked while sparse should be a DensePool (as in Rust's slotmap).
+//!
+//! STORAGE. The cells are one contiguous block, as a List's values are, from the
+//! pool's region, grown by doubling when it is full. A cell is an 8-byte header
+//! (its generation, and the next free cell when it is free) then the value. A
+//! cell is reached by its index from the block's start: a lookup is the block's
+//! address, a compare with the count of cells used, and the cell. Entries MOVE
+//! when the block grows, so no entry's address leaves the pool: there is no
+//! function that returns one, and a borrow is refused (by the compiler, as for a
+//! List) while it is still to be used across an add, remove, retire, free or take.
+//! Free cells are chained, the one freed last reused first; cells never used
+//! are taken in index order. Nothing is given back until the pool dies.
+//!
+//! DEATH. `retire` makes an entry dead to every handle without finalizing it
+//! (a GPU resource still in use by frames in flight is the case); `free`
+//! finalizes it and frees the cell; `remove` does both. A cell whose generation
+//! would wrap is retired for good and never reused.
+//!
+//! ONE THREAD AT A TIME. A pool does no locking: the thread that owns it adds,
+//! removes and looks entries up. A pool is Sendable where its entry type is, so
+//! it may then be moved, whole, to another thread or actor; the
+//! handles are plain data and travel anywhere, but only the owner uses them on the pool. The pool's death finalizes every entry still in
+//! it (retired ones included) and gives the block back to its region.
 
 mod pools;
 
@@ -108,26 +108,36 @@ fn @initpure init() {
   denseGrow = Kind4[u64, u64, u64, u64].make("densepool.grow", "memory", Level.Debug, "elem", "n", "inst", "aux");
 }
 
+/// The cell number that names no cell: the end of the free list, and the cell of `Handle.none()`.
 pub const noCell = 0xFFFFFFFFu32;
 const liveMark = 0xFFFFFFFEu32;      // a cell's 'next' while it holds a live entry
 const retiredMark = 0xFFFFFFFDu32;   // retired, waiting for free
 const deadMark = 0xFFFFFFFCu32;      // retired for good: its generation was used up
 
-// A cell's number and which occupant of it: plain data
+/// A cell's number and which occupant of it: plain data
 pub struct Handle is Eq, Hash {
+  /// The cell the handle names.
   pub index: u32;
+  /// Which occupant of that cell the handle names.
   pub gen: u32;
 
+  /// A handle that names nothing: never alive in any pool.
   pub fn none() Handle {Handle(noCell, 0u32)}
+  /// Whether it is `none()`.
   pub fn isNone(self) bool {gen == 0u32}
+  /// Whether two handles name the same occupant of the same cell.
   pub fn `==`(self: &, o: &Handle) bool {index == o.index && gen == o.gen}
+  /// Whether two handles name different occupants or cells.
   pub fn `!=`(self, o: Handle) bool {index != o.index || gen != o.gen}
 }
 
 // A cell: bookkeeping, then the value
 struct Cell[T] {
+  /// Which occupant of the cell this is; changes each time the cell is freed.
   pub gen: u32;
+  /// The next free cell while the cell is free, else a mark saying what the cell holds.
   pub next: u32;          // free: the next free cell, noCell for the last; else a mark
+  /// The entry the cell holds.
   pub value: T;
 }
 
@@ -150,6 +160,9 @@ fn cellRoom[T](r: *MemRegion, n: usize) u32 {
   if got > 0xFFFFFFF0usize {0xFFFFFFF0u32} else {u32.from(got)}
 }
 
+/// A generational pool of entries of one type, in cells named by [`Handle`]s.
+///
+/// See the package guide for the walk, storage and death rules. It does no locking and is `Sendable` where `T` is.
 pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements {
   cells: *Cell[T];        // the block
   top: u32;               // cells used so far: 0 up to top are the cells ever taken
@@ -158,12 +171,12 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   live: u32;
   region: *MemRegion;
 
-  // An empty pool: no block until the first add
+  /// An empty pool: no block until the first add
   pub fn initEmpty overload init(self: &new, region: *MemRegion) {
     *self = GenPool[T](nullOf[Cell[T]](), 0u32, 0u32, noCell, 0u32, region);
   }
 
-  // An empty pool with room for at least n entries
+  /// An empty pool with room for at least n entries
   pub fn initCapacity overload init(self: &new, n: usize, region: *MemRegion) {
     *self = GenPool[T](nullOf[Cell[T]](), 0u32, 0u32, noCell, 0u32, region);
     if n > 0usize {
@@ -175,7 +188,9 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     }
   }
 
+  /// How many live entries it holds.
   pub fn len(self: &) usize {usize.from(live)}
+  /// How many cells have been used, live or free: cells 0 up to `bound()` are the ones to index.
   pub fn bound(self: &) usize {usize.from(top)}
 
   // The cell i names, or null if it has never been used
@@ -184,6 +199,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     cells + usize.from(i)
   }
 
+  /// Whether cell `i` holds a live entry.
   pub fn isLive(self: &, i: u32) bool {
     if i >= top {return false;}
     (*(cells + usize.from(i))).next == liveMark
@@ -208,7 +224,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     }
   }
 
-  // v moved into a free cell: its Handle
+  /// v moved into a free cell: its Handle
   pub fn add(self: &mut, v: T) Handle inline {
     var i = freeHead;
     if i != noCell {
@@ -243,78 +259,85 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     &(*c).value as *T
   }
 
-  // TRANSITIONAL, for actorhttp only (its records hold plug-ins reached through a Uni[Trait],
-  // which the borrow checker will not let a borrowed cell reach). The address of the entry h
-  // names; a panic, at the caller's line, if h is stale or none. The address is good only until
-  // the pool changes shape. Other code uses borrow/borrowMut.
+  /// Returns the address of the entry `h` names; panics, at the caller's line, if `h` is stale or none.
+  ///
+  /// Transitional, for actorhttp only. The address is good only until the pool changes shape. Other code uses
+  /// `borrow` and `borrowMut`.
   pub fn rawGet(self: &, h: Handle, file: &Array[u8] = srcFile(), line: u32 = srcLine()) *T {
     let p = self.peek(h);
     if p as usize == 0usize {panic("pools: GenPool.rawGet of a handle that names no live entry", file, line);}
     p
   }
 
-  // The address of the live entry in cell i; a panic, at the caller's line, if the cell is not
-  // live. TRANSITIONAL, as 'rawGet'
+  /// Returns the address of the live entry in cell `i`; panics, at the caller's line, if the cell is not live.
+  ///
+  /// Transitional, as `rawGet`.
   pub fn rawAt(self: &, i: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) *T {
     let p = self.peekAt(i);
     if p as usize == 0usize {panic("pools: GenPool.rawAt of a cell that is not live", file, line);}
     p
   }
 
+  /// Some borrow of the entry `h` names, or None if `h` is stale or none.
   pub fn borrow(self: &, h: Handle) Option[&T] {
     let p = self.peek(h);
     if p as usize == 0usize {return None;}
     Some[&T](p as &T)
   }
 
+  /// Some mutable borrow of the entry `h` names, or None if `h` is stale or none.
   pub fn borrowMut(self: &mut, h: Handle) Option[&mut T] {
     let p = self.peek(h);
     if p as usize == 0usize {return None;}
     Some[&mut T](p as &mut T)
   }
 
+  /// Some borrow of the live entry in cell `i`, or None if the cell is not live or is past the pool.
   pub fn borrowAt(self: &, i: u32) Option[&T] {
     let p = self.peekAt(i);
     if p as usize == 0usize {return None;}
     Some[&T](p as &T)
   }
 
+  /// Some mutable borrow of the live entry in cell `i`, or None if the cell is not live or is past the pool.
   pub fn borrowMutAt(self: &mut, i: u32) Option[&mut T] {
     let p = self.peekAt(i);
     if p as usize == 0usize {return None;}
     Some[&mut T](p as &mut T)
   }
 
-  // 'borrow' and 'borrowAt' lending '&uni', from a pool held '&uni': the pool stays
-  // borrowed while the entry is used
+  /// `borrow` and `borrowAt` lending '&uni', from a pool held '&uni': the pool stays
+  /// borrowed while the entry is used
   pub fn borrowUni(self: &uni, h: Handle) Option[&uni T] {
     let p = self.peek(h);
     if p as usize == 0usize {return None;}
     Some[&uni T](p as &uni T)
   }
 
+  /// As [`borrowUni`](GenPool), by cell index.
   pub fn borrowUniAt(self: &uni, i: u32) Option[&uni T] {
     let p = self.peekAt(i);
     if p as usize == 0usize {return None;}
     Some[&uni T](p as &uni T)
   }
 
-  // A copy of the entry h names, or None: the read that holds no borrow into the
-  // block, so it works through a shared path. Only where T is Clone
+  /// A copy of the entry h names, or None: the read that holds no borrow into the
+  /// block, so it works through a shared path. Only where T is Clone
   pub fn getCopy(self: &, h: Handle) Option[T] where T is Clone {
     let p = self.peek(h);
     if p as usize == 0usize {return None;}
     Some[T]((p as &T).clone())
   }
 
+  /// As [`getCopy`](GenPool), by cell index.
   pub fn getCopyAt(self: &, i: u32) Option[T] where T is Clone {
     let p = self.peekAt(i);
     if p as usize == 0usize {return None;}
     Some[T]((p as &T).clone())
   }
 
-  // Put v in place of the live entry h names, finalizing the old one: false (and v
-  // dies) if there is none
+  /// Put v in place of the live entry h names, finalizing the old one: false (and v
+  /// dies) if there is none
   pub fn set(self: &uni, h: Handle, v: T) bool {
     let p = self.peek(h);
     if p as usize == 0usize {return false;}
@@ -323,6 +346,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     true
   }
 
+  /// As [`set`](GenPool), by cell index.
   pub fn setAt(self: &uni, i: u32, v: T) bool {
     let p = self.peekAt(i);
     if p as usize == 0usize {return false;}
@@ -331,7 +355,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     true
   }
 
-  // The Handle of the live entry in cell i, or Handle.none()
+  /// The Handle of the live entry in cell i, or Handle.none()
   pub fn handleAt(self: &, i: u32) Handle {
     if i >= top {return Handle.none();}
     let c = cells + usize.from(i);
@@ -339,7 +363,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     Handle(i, (*c).gen)
   }
 
-  // The same as handleAt: its earlier name, kept for callers still using it
+  /// The same as handleAt: its earlier name, kept for callers still using it
   pub fn slotAt(self: &, i: u32) Handle {self.handleAt(i)}
 
   // A cell has been emptied of its entry (already finalized or moved out): give
@@ -355,7 +379,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     freeHead = i;
   }
 
-  // Finalize the entry in cell i and free the cell: true if there was one
+  /// Finalize the entry in cell i and free the cell: true if there was one
   pub fn removeAt(self: &mut, i: u32) bool inline {
     if i >= top {return false;}
     let c = cells + usize.from(i);
@@ -364,6 +388,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     true
   }
 
+  /// Finalizes the entry `h` names and frees its cell, returning true; returns false if `h` is stale.
   pub fn remove(self: &mut, h: Handle) bool inline {
     if h.index >= top {return false;}
     let c = cells + usize.from(h.index);
@@ -380,8 +405,8 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     genReturn.emit(u64.from(mem.sizeof[Cell[T]]()), u64.from(live), u64.from(self as usize), u64.from(top - live));
   }
 
-  // The live entry in cell i is dead to every handle, not finalized, and its
-  // cell is kept: true if there was one
+  /// The live entry in cell i is dead to every handle, not finalized, and its
+  /// cell is kept: true if there was one
   pub fn retireAt(self: &mut, i: u32) bool {
     if i >= top {return false;}
     let c = cells + usize.from(i);
@@ -392,13 +417,14 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     true
   }
 
+  /// Makes the entry `h` names dead to every handle without finalizing it or reusing its cell, returning true; returns false if `h` is stale.
   pub fn retire(self: &mut, h: Handle) bool {
     if h.index >= top {return false;}
     if (*(cells + usize.from(h.index))).gen != h.gen {return false;}
     self.retireAt(h.index)
   }
 
-  // Finalize the retired entry in cell i and free the cell: true if there was one
+  /// Finalize the retired entry in cell i and free the cell: true if there was one
   pub fn freeAt(self: &mut, i: u32) bool {
     if i >= top {return false;}
     let c = cells + usize.from(i);
@@ -408,15 +434,15 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     true
   }
 
-  // Finalize the entry h named, which must have been retired, and free its cell
+  /// Finalize the entry h named, which must have been retired, and free its cell
   pub fn free(self: &mut, h: Handle) bool {
     if h.index >= top {return false;}
     if (*(cells + usize.from(h.index))).gen != h.gen {return false;}
     self.freeAt(h.index)
   }
 
-  // Move the entry h names out of the pool, by value, and free its cell: the
-  // value is the caller's now, so nothing is finalized
+  /// Move the entry h names out of the pool, by value, and free its cell: the
+  /// value is the caller's now, so nothing is finalized
   pub fn take(self: &mut, h: Handle) Option[T] {
     if h.index >= top {return None;}
     let c = cells + usize.from(h.index);
@@ -428,7 +454,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     Some[T](v)
   }
 
-  // The first live cell at or after i, or noCell
+  /// The first live cell at or after i, or noCell
   pub fn nextLive(self: &, i: u32) u32 {
     if i == noCell {return noCell;}
     var k = i;
@@ -439,20 +465,20 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     noCell
   }
 
-  // A cursor over the live entries, in index order. It borrows the pool, which
-  // may not change while the cursor, or an entry it gave, is used
+  /// A cursor over the live entries, in index order. It borrows the pool, which
+  /// may not change while the cursor, or an entry it gave, is used
   pub fn iter(self: &) PoolIter[T] {PoolIter[T](self, 0u32)}
 
-  // The same, each entry with its cell index
+  /// The same, each entry with its cell index
   pub fn entries(self: &) PoolEntries[T] {PoolEntries[T](self, 0u32)}
 
-  // How a collector reaches what the pool holds, in its block: a writable
-  // reference to the value of each cell that holds one (a live cell, or a
-  // retired one, which keeps its value until the pool dies), in index order
+  /// How a collector reaches what the pool holds, in its block: a writable
+  /// reference to the value of each cell that holds one (a live cell, or a
+  /// retired one, which keeps its value until the pool dies), in index order
   pub fn gcTraceElements(self: &mut) PoolGcTraceItems[T] {PoolGcTraceItems[T](self, 0u32)}
 
-  // FOR TESTS, NOT AN API: set the generation of the free cell i (to start it
-  // near the top). Does nothing if the cell is not free.
+  /// FOR TESTS, NOT AN API: set the generation of the free cell i (to start it
+  /// near the top). Does nothing if the cell is not free.
   pub fn setGenForTests(self: &mut, i: u32, g: u32) {
     let c = self.cellOrNull(i);
     if c as usize == 0usize {return;}
@@ -475,10 +501,14 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 }
 
+/// A cursor over a [`GenPool`]'s live entries, in index order.
+///
+/// It borrows the pool, which may not change while the cursor is used. Each step scans the cells, so a walk costs O(capacity).
 pub struct PoolIter['a, T] is Iterator[&T] {
   pool: &'a GenPool[T];
   pos: u32;
 
+  /// The next live entry, or None at the end.
   pub fn next(self: &mut) Option[&'a T] {
     let p = pool.cells;
     var k = pos;
@@ -502,6 +532,7 @@ struct PoolGcTraceItems['a, T] is Iterator[&mut T] {
   pool: &'a mut GenPool[T];
   pos: u32;
 
+  /// The next value to trace, or None at the end.
   pub fn next(self: &mut) Option[&'a mut T] {
     let p = pool.cells;
     var k = pos;
@@ -518,10 +549,14 @@ struct PoolGcTraceItems['a, T] is Iterator[&mut T] {
   }
 }
 
+/// A cursor over a [`GenPool`]'s live entries, each with its cell index.
+///
+/// It borrows the pool, which may not change while the cursor is used.
 pub struct PoolEntries['a, T] is Iterator[(u32, &T)] {
   pool: &'a GenPool[T];
   pos: u32;
 
+  /// The next live entry with its cell index, or None at the end.
   pub fn next(self: &mut) Option[(u32, &'a T)] {
     let i = pool.nextLive(pos);
     if i == noCell {pos = noCell; return None;}
@@ -634,29 +669,32 @@ struct RowBlock[T] is Move, GcTraceElements {
   }
 }
 
-// A collector reaches the Gc references in the rows through 'block' (RowBlock
-// declares GcTraceElements), so DensePool needs no declaration of its own
-// (packages/pools/tests/densegc.cone pins it).
+/// A pool whose entries are kept in contiguous rows, so a walk costs O(live), named by [`Handle`]s.
+///
+/// Removing an entry moves the last row into its place, so rows are not in the order the entries were added.
 pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
+  // A collector reaches the Gc references in the rows through 'block' (RowBlock declares GcTraceElements), so
+  // DensePool needs no declaration of its own (packages/pools/tests/densegc.cone pins it).
   index: GenPool[u32];    // sparse: a cell's row
   block: RowBlock[T];
 
-  // An empty pool, 'DensePool[Light]()': no block until the first add. The
-  // last argument of every init is the region the blocks come from
+  /// An empty pool, 'DensePool[Light]()': no block until the first add. The
+  /// last argument of every init is the region the blocks come from
   pub fn initEmpty overload init(self: &new, region: *MemRegion) {
     *self = DensePool[T](GenPool[u32](region), RowBlock[T].make(region));
   }
 
-  // An empty pool with room for at least n entries, 'DensePool[Light](100)'
+  /// An empty pool with room for at least n entries, 'DensePool[Light](100)'
   pub fn initCapacity overload init(self: &new, n: usize, region: *MemRegion) {
     var b = RowBlock[T].make(region);
     b.reserve(n);
     *self = DensePool[T](GenPool[u32](n, region), b);
   }
 
+  /// How many live entries it holds.
   pub fn len(self: &) usize {block.n}
 
-  // v moved into a new last row: its Handle
+  /// v moved into a new last row: its Handle
   pub fn add(self: &mut, v: T) Handle {
     let h = index.add(u32.from(block.n));
     block.push(v, h.index);
@@ -664,13 +702,14 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
     h
   }
 
-  // The row h names, or noCell if it is gone
+  /// The row h names, or noCell if it is gone
   pub fn rowIndex(self: &, h: Handle) u32 {
     let p = index.peek(h);
     if p as usize == 0usize {return noCell;}
     *p
   }
 
+  /// Whether `h` names a live entry.
   pub fn isLive(self: &, h: Handle) bool {index.peek(h) as usize != 0usize}
 
   // The entry h names, or null if it is gone. Private: the address is good
@@ -681,64 +720,72 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
     block.vals + usize.from(*p)
   }
 
+  /// Some borrow of the entry `h` names, or None if it is gone.
   pub fn borrow(self: &, h: Handle) Option[&T] {
     let p = self.get(h);
     if p as usize == 0usize {return None;}
     Some[&T](p as &T)
   }
 
+  /// Some mutable borrow of the entry `h` names, or None if it is gone.
   pub fn borrowMut(self: &mut, h: Handle) Option[&mut T] {
     let p = self.get(h);
     if p as usize == 0usize {return None;}
     Some[&mut T](p as &mut T)
   }
 
-  // The Handle of the entry in row r, or Handle.none() if there is no such row
+  /// The Handle of the entry in row r, or Handle.none() if there is no such row
   pub fn handleAt(self: &, r: u32) Handle {
     if usize.from(r) >= block.n {return Handle.none();}
     index.handleAt(*(block.cells + usize.from(r)))
   }
 
-  // The entry in row r, or None
+  /// The entry in row r, or None
   pub fn borrowAt(self: &, r: u32) Option[&T] {
     if usize.from(r) >= block.n {return None;}
     Some[&T]((block.vals + usize.from(r)) as &T)
   }
 
+  /// Some mutable borrow of the entry in row `r`, or None.
   pub fn borrowMutAt(self: &mut, r: u32) Option[&mut T] {
     if usize.from(r) >= block.n {return None;}
     Some[&mut T]((block.vals + usize.from(r)) as &mut T)
   }
 
-  // The rows as a slice, in row order. The pool may not change while it is held
+  /// The rows as a slice, in row order. The pool may not change while it is held
   pub fn rows(self: &) &Array[T] {mem.sliceFromParts(block.vals, block.n)}
+  /// The rows as a mutable slice, in row order. The pool may not change while it is held.
   pub fn rowsMut(self: &mut) &mut Array[T] {mem.sliceFromPartsMut(block.vals, block.n)}
+  /// The rows as a `&uni` slice, in row order. The pool may not change while it is held.
   pub fn rowsUni(self: &uni) &uni Array[T] {mem.sliceFromPartsUni(block.vals, block.n)}
 
-  // 'borrow' and 'borrowAt' lending '&uni', from a pool held '&uni'
+  /// `borrow` and `borrowAt` lending '&uni', from a pool held '&uni'
   pub fn borrowUni(self: &uni, h: Handle) Option[&uni T] {
     let p = self.get(h);
     if p as usize == 0usize {return None;}
     Some[&uni T](p as &uni T)
   }
 
+  /// As [`borrowUni`](DensePool), by row.
   pub fn borrowUniAt(self: &uni, r: u32) Option[&uni T] {
     if usize.from(r) >= block.n {return None;}
     Some[&uni T]((block.vals + usize.from(r)) as &uni T)
   }
 
-  // The reads and writes by value, for a shared path (as GenPool's)
+  /// The reads and writes by value, for a shared path (as GenPool's)
   pub fn getCopy(self: &, h: Handle) Option[T] where T is Clone {
     let p = self.get(h);
     if p as usize == 0usize {return None;}
     Some[T]((p as &T).clone())
   }
 
+  /// As [`getCopy`](DensePool), by row.
   pub fn getCopyAt(self: &, r: u32) Option[T] where T is Clone {
     if usize.from(r) >= block.n {return None;}
     Some[T](((block.vals + usize.from(r)) as &T).clone())
   }
 
+  /// Puts `v` in place of the entry `h` names, finalizing the old one, returning true; returns false (and `v` dies) if there is none.
   pub fn set(self: &uni, h: Handle, v: T) bool {
     let r = self.rowIndex(h);
     if r == noCell {return false;}
@@ -746,6 +793,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
     true
   }
 
+  /// As [`set`](DensePool), by row.
   pub fn setAt(self: &uni, r: u32, v: T) bool {
     if usize.from(r) >= block.n {return false;}
     block.put(usize.from(r), v);
@@ -763,7 +811,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
     denseReturn.emit(u64.from(mem.sizeof[T]()), u64.from(block.n), u64.from(&block as usize), u64.from(block.cap));
   }
 
-  // Finalize the entry h names and take it out: true if there was one
+  /// Finalize the entry h names and take it out: true if there was one
   pub fn remove(self: &mut, h: Handle) bool {
     let p = index.peek(h);
     if p as usize == 0usize {return false;}
@@ -771,7 +819,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
     true
   }
 
-  // Move the entry out by value; nothing is finalized
+  /// Move the entry out by value; nothing is finalized
   pub fn take(self: &mut, h: Handle) Option[T] {
     let p = index.peek(h);
     if p as usize == 0usize {return None;}
@@ -781,8 +829,8 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
     Some[T](v)
   }
 
-  // Remove every entry (finalized, last row first). Every handle becomes stale,
-  // each cell's generation moving on
+  /// Remove every entry (finalized, last row first). Every handle becomes stale,
+  /// each cell's generation moving on
   pub fn clear(self: &mut) {
     while block.n > 0usize {
       let r = block.n - 1usize;
@@ -792,21 +840,25 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
     }
   }
 
-  // A cursor over the rows in order. It borrows the pool, which may not change
-  // while the cursor, or an entry it gave, is used
+  /// A cursor over the rows in order. It borrows the pool, which may not change
+  /// while the cursor, or an entry it gave, is used
   pub fn iter(self: &) DenseIter[T] {DenseIter[T](self, 0usize)}
 
-  // FOR TESTS, NOT AN API: set the generation of the free sparse cell c (to
-  // start it near the top). Does nothing if the cell is not free.
+  /// FOR TESTS, NOT AN API: set the generation of the free sparse cell c (to
+  /// start it near the top). Does nothing if the cell is not free.
   pub fn setGenForTests(self: &mut, c: u32, g: u32) {
     index.setGenForTests(c, g);
   }
 }
 
+/// A cursor over a [`DensePool`]'s rows, in row order.
+///
+/// It borrows the pool, which may not change while the cursor is used.
 pub struct DenseIter['a, T] is Iterator[&T] {
   pool: &'a DensePool[T];
   pos: usize;
 
+  /// The next row's entry, or None at the end.
   pub fn next(self: &mut) Option[&'a T] {
     if pos >= pool.block.n {return None;}
     let p = pool.block.vals + pos;
@@ -821,6 +873,7 @@ struct RowGcTraceItems['a, T] is Iterator[&mut T] {
   block: &'a mut RowBlock[T];
   pos: usize;
 
+  /// The next row's value, or None at the end.
   pub fn next(self: &mut) Option[&'a mut T] {
     if pos >= block.n {return None;}
     let p = block.vals + pos;

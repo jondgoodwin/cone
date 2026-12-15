@@ -1,45 +1,59 @@
-// The zonedata package: where a calendar Zone comes from on this machine. The
-// calendar package reads a Zone from the bytes of a TZif file (RFC 8536) and
-// reads no file and asks the system nothing; this package is the part that
-// asks. It answers a Zone by IANA name, and the machine's own.
-//
-//   import zonedata;
-//
-//   match zonedata.named("America/Sao_Paulo") {
-//     case let Ok(zone) { ... zone.offsetAt(t) ... }
-//     case let Err(e) { ... String() <- e ... }
-//   }
-//   let here = zonedata.localZone();          // Result[Zone, ZoneError]
-//
-// What it has:
-//
-//   named(name)            the Zone of an IANA name, 'Europe/Kyiv'
-//   localZone()            the Zone the machine is set to
-//   localZoneName()        the IANA name of that zone
-//   isValidName(name)      whether a text may be a zone's name (see below)
-//   windowsToIana(id)      the IANA name of a Windows zone id (windowszones.cone,
-//                          generated from CLDR by tools/zonedata/genwindowszones.py)
-//   ZoneError, ZoneErrorKind
-//
-// **What differs by system.**
-//   - Linux and other POSIX systems: 'named' reads /usr/share/zoneinfo/<name>.
-//     'localZone' reads the TZ variable, then /etc/localtime. A TZ that is a name
-//     ('Europe/Paris', or ':Europe/Paris') or an absolute path to a zone file
-//     is read (the path directly, outside the zoneinfo folder, as glibc does);
-//     one that is set and empty means UTC; a POSIX rule that names no file,
-//     such as 'EST5EDT,M3.2.0,M11.1.0' or '<+03>-3', becomes a Zone of that
-//     rule alone (no history), read by calendar's footer parser. With no TZ,
-//     /etc/localtime is read. 'localZoneName' answers TZ's name or, when
-//     /etc/localtime is a link into the zoneinfo folder, the name after
-//     'zoneinfo/'; a copy of the file, or a TZ rule, has no name and is an Err.
-//   - Windows holds no zone files. 'named' answers the Err
-//     'no zone data source on this platform; call tzdata.zone' (the kind is
-//     NoSource). 'localZoneName' asks Windows for the zone's id (as 'Eastern
-//     Standard Time') and maps it to its IANA name; 'localZone' then asks 'named'
-//     for it, and so is the same Err until a data source exists.
-//
-// A name is checked before any file is opened, so a name cannot reach outside
-// the zoneinfo folder: see 'isValidName'.
+//! Where a calendar `Zone` comes from on this machine: by IANA name, or the zone the machine is set to.
+//!
+//! The `calendar` package builds a `Zone` from the bytes of a TZif file (RFC 8536) but reads no file
+//! and asks the system nothing; this package is the part that asks. Each lookup answers a
+//! `Result[Zone, ZoneError]`, and nothing here keeps state between calls.
+//!
+//! What it has:
+//!
+//! - `named(name)`: the `Zone` of an IANA name such as `Europe/Kyiv`.
+//! - `localZone()`: the `Zone` the machine is set to.
+//! - `localZoneName()`: the IANA name of that zone.
+//! - `isValidName(name)`: whether a text may be a zone's name at all.
+//! - `windowsToIana(id)`: the IANA name of a Windows zone id (CLDR's table, 142 ids).
+//! - `ZoneError` and `ZoneErrorKind`: why a lookup failed.
+//!
+//! ```cone
+//! import zonedata;
+//! import stdio use *;
+//! import collections use String;
+//!
+//! fn main() i32 {
+//!   printStr(if zonedata.isValidName("Europe/Kyiv") { "valid\n" } else { "invalid\n" });
+//!   match zonedata.named("../etc/passwd") {
+//!     case let Ok(zone) { printStr("found\n"); }
+//!     case let Err(e) {
+//!       var line = String();
+//!       line <- e;
+//!       printStr(line.view());            // not a zone name: ...
+//!       printStr("\n");
+//!     }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! A name is checked (see `isValidName`) before any file is opened, so a name cannot reach outside
+//! the zoneinfo folder; a bad one is an Err of kind `BadName`.
+//!
+//! What differs by system:
+//!
+//! - Linux and other POSIX systems: `named` reads `/usr/share/zoneinfo/<name>`. `localZone` reads
+//!   the `TZ` variable, then `/etc/localtime`. A `TZ` that is a name (`Europe/Paris`, or
+//!   `:Europe/Paris`) or an absolute path to a zone file is read (the path directly, outside the
+//!   zoneinfo folder, as glibc does); one that is set and empty means UTC; a POSIX rule that names
+//!   no file, such as `EST5EDT,M3.2.0,M11.1.0` or `<+03>-3`, becomes a `Zone` of that rule alone
+//!   (no history). With no `TZ`, `/etc/localtime` is read. `localZoneName` answers the name in `TZ`
+//!   or, when `/etc/localtime` is a link into the zoneinfo folder, the name after `zoneinfo/`; a
+//!   copy of the file, or a `TZ` rule, has no name and is an Err of kind `NoLocalZone`.
+//! - Windows holds no zone files: `named` answers the Err `no zone data source on this platform;
+//!   call tzdata.zone` (kind `NoSource`). `localZoneName` asks Windows for the zone's id (such as
+//!   `Eastern Standard Time`) and maps it to its IANA name; `localZone` then asks `named` for it,
+//!   so it is the same Err until a data source exists.
+
+// Implementation notes (how the package is written; the guide above says what it does).
+// windowszones.cone is generated from CLDR by tools/zonedata/genwindowszones.py. A POSIX rule is
+// read by wrapping it in the smallest version 2 TZif file and handing that to calendar's parser.
 
 mod zonedata;
 
@@ -52,24 +66,33 @@ import libc;
 
 // -------- failure --------
 
-// What kind of failure it was
+/// What kind of failure it was
 pub enum ZoneErrorKind {
-  BadName,              // the name cannot be a zone's name: nothing was read
-  NotFound,             // no zone of that name
-  NoSource,             // this platform has no zone data to read
-  Unreadable,           // the file or the system's answer could not be read
-  BadData,              // the file is not a TZif file calendar reads
-  NoLocalZone           // the system does not say which zone is the local one
+  /// The name cannot be a zone's name: nothing was read.
+  BadName;
+  /// No zone of that name.
+  NotFound;
+  /// This platform has no zone data to read.
+  NoSource;
+  /// The file or the system's answer could not be read.
+  Unreadable;
+  /// The file is not a TZif file `calendar` reads.
+  BadData;
+  /// The system does not say which zone is the local one.
+  NoLocalZone;
 }
 
-// Why a Zone could not be had: the kind, the name asked for (empty for the
-// local zone), and a line saying what happened
+/// Why a Zone could not be had: the kind, the name asked for (empty for the
+/// local zone), and a line saying what happened
 pub struct ZoneError is Error {
+  /// What kind of failure it was.
   pub kind: ZoneErrorKind;
+  /// The name asked for; empty for the local zone.
   pub name: String;
+  /// A line saying what happened.
   pub reason: String;
 
-  // One line for a person: "zone 'Mars/Olympus': no zone of that name"
+  /// One line for a person: "zone 'Mars/Olympus': no zone of that name"
   pub fn toText(self: &, out: &uni TextOut) {
     if !name.isEmpty() { out <- "zone '", name.view(), "': "; }
     out <- reason.view();
@@ -82,11 +105,13 @@ fn failure[T](kind: ZoneErrorKind, name: &str, reason: &str) Result[T, ZoneError
 
 // -------- names --------
 
-// Whether text may name a zone: one or more parts joined by '/', each part
-// made of ASCII letters and digits and '_', '-', '+' and '.' (the characters
-// IANA's names use, as in 'America/Port-au-Prince' and 'Etc/GMT+5'), no part
-// empty and none '.' or '..'. So no name is absolute, begins or ends with '/',
-// holds '\', ':' or a NUL, or climbs out of a folder.
+/// Whether text may name a zone: one or more parts joined by `/`, each part
+/// made of ASCII letters and digits and `_`, `-`, `+` and `.` (the characters
+/// IANA's names use, as in `America/Port-au-Prince` and `Etc/GMT+5`), no part
+/// empty and none `.` or `..`.
+///
+/// So no name is absolute, begins or ends with `/`,
+/// holds `\`, `:` or a NUL, or climbs out of a folder.
 pub fn isValidName(name: &str) bool {
   let b: &Array[u8] = name;
   if b.len == 0usize { return false; }
@@ -166,9 +191,9 @@ fn ruleZone(rule: &str) Option[Zone] {
 
 const zoneinfoDir ="/usr/share/zoneinfo/";
 
-// The Zone of an IANA name ('Europe/Kyiv'). On Linux it is read from
-// /usr/share/zoneinfo; Windows has no such folder and answers the Err of kind
-// NoSource until a data package is imported
+/// The Zone of an IANA name (`Europe/Kyiv`). On Linux it is read from
+/// /usr/share/zoneinfo; Windows has no such folder and answers the Err of kind
+/// NoSource until a data package is imported
 pub fn named(name: &str) Result[Zone, ZoneError] {
   if !isValidName(name) {
     return failure[Zone](ZoneErrorKind.BadName, name,
@@ -185,11 +210,13 @@ pub fn named(name: &str) Result[Zone, ZoneError] {
 
 // -------- the local zone --------
 
-// The Zone the machine is set to. On Linux: TZ, then /etc/localtime. TZ may be
-// a name, ':name', an absolute path to a zone file (read directly, outside the
-// zoneinfo directory, as glibc does), empty (UTC), or a POSIX rule string such
-// as 'EST5EDT,M3.2.0,M11.1.0' that names no file (a Zone of that rule alone).
-// On Windows: the Windows zone's IANA name, then 'named'
+/// The Zone the machine is set to.
+///
+/// On Linux: TZ, then /etc/localtime. TZ may be
+/// a name, `:name`, an absolute path to a zone file (read directly, outside the
+/// zoneinfo directory, as glibc does), empty (UTC), or a POSIX rule string such
+/// as `EST5EDT,M3.2.0,M11.1.0` that names no file (a Zone of that rule alone).
+/// On Windows: the Windows zone's IANA name, then `named`
 pub fn localZone() Result[Zone, ZoneError] {
   #if #os == .windows {
     match localZoneName() {
@@ -201,10 +228,12 @@ pub fn localZone() Result[Zone, ZoneError] {
   }
 }
 
-// The IANA name of the machine's zone, 'Europe/Paris'. An Err of kind
-// NoLocalZone when the system does not say, or says a zone with no IANA name
-// (a copy of a zone file at /etc/localtime, or a Windows zone this package
-// does not know)
+/// The IANA name of the machine's zone, `Europe/Paris`.
+///
+/// An Err of kind
+/// NoLocalZone when the system does not say, or says a zone with no IANA name
+/// (a copy of a zone file at /etc/localtime, or a Windows zone this package
+/// does not know)
 pub fn localZoneName() Result[String, ZoneError] {
   #if #os == .windows {
     localNameWindows()

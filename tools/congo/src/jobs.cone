@@ -28,6 +28,7 @@ struct JobSpec {
   pub args: List[String];
   pub dir: String;
   pub tallyFile: String;
+  pub shared: String;      // the folder the run's libraries are shared in
 }
 
 // The Tally as lines of 'key value' (a text a child writes and the parent reads)
@@ -112,6 +113,7 @@ fn tallyFromText(text: &str, noRun: bool) Tally {
 fn runJob(spec: JobSpec) JobResult {
   var vars = process.EnvVars();
   vars.push(process.EnvVar(String.from("CONGO_JOB_TALLY"), spec.tallyFile.clone()));
+  vars.push(process.EnvVar(String.from("CONGO_SHARED"), spec.shared.clone()));
   if !envHas("CONE_BACKTRACE") {
     vars.push(process.EnvVar(String.from("CONE_BACKTRACE"), String.from("1")));
   }
@@ -159,7 +161,7 @@ fn finishJob(t: thread.Thread[JobResult], pkgName: &str, noRun: bool, total: &mu
 // Test every package of manifests on `jobs` threads, as the options say
 fn runPackagesInParallel(manifests: &List[Path], jobs: usize, release: bool, filter: &str, hasFilter: bool, bless: bool,
     noRun: bool, cleanPassed: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool,
-    total: &mut Tally) {
+    shared: &Path, total: &mut Tally) {
   var exe: Path = "";
   match process.currentExe() {
     case var Ok(ok) { exe <-> ok; }
@@ -200,7 +202,7 @@ fn runPackagesInParallel(manifests: &List[Path], jobs: usize, release: bool, fil
       var args = List[String]();
       var c = 0usize;
       while c < common.len() { args.push(common[c].clone()); c = c + 1usize; }
-      let spec = JobSpec(args, native(&folder), native(&tallyPath));
+      let spec = JobSpec(args, native(&folder), native(&tallyPath), native(shared));
       names.push(String.from(folder.name()));
       started.push(thread.start[JobSpec, JobResult](spec, &runJob));
       next = next + 1usize;

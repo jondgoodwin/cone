@@ -670,6 +670,28 @@ def scan_header(path: Path) -> Header:
     return Header(mod, imports, extends, c_named)
 
 
+def tree_shape(module: Module):
+    """What a description is written from: a module's name, files, imports,
+    extends and, in turn, its children's."""
+    return (module.name, [str(f) for f in module.files], [i.written for i in module.imports],
+            module.extends.written if module.extends else None,
+            [tree_shape(c) for c in module.children])
+
+
+def check_scan_current(pkg: Package, tree: Module) -> None:
+    """Refuse a package whose source has changed since Congo scanned it. A build
+    scans every package first and compiles them in turn; a long one reading its
+    packages from a folder a merge updates meanwhile (row 1537: a build of
+    pegasusserver begun before env gained 'import path') would otherwise write
+    a description from the old scan and fail in the compiler with 'the build
+    description provides nothing for import path', which names no cause."""
+    if tree_shape(scan_package(pkg)) != tree_shape(tree):
+        raise CongoError(f"package {pkg.name}: its source ({shown(pkg.root)}) has changed"
+                         f" since Congo read it at the start of this build, so the build"
+                         f" description Congo wrote from it would not match the source;"
+                         f" something updated the package while the build ran. Build again")
+
+
 def holds_kernel(path: Path) -> bool:
     """Whether a source file declares a compute entry point, 'fn @compute':
     read to its end with the header scan's tokens, so that one written in a
@@ -2525,6 +2547,7 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
     compiled into a shared folder is skipped, or its failure not repeated,
     for any later package whose key is the same (RUN_BUILT, RUN_FAILED)."""
     output = unit.pkg.output if top else "library"
+    check_scan_current(unit.pkg, unit.tree)
     desc = out / f"{unit.pkg.name}.conebuild"
     desc.write_text(description(unit, mode, output, includes or out, packages, homes),
                     encoding="utf-8")

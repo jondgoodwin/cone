@@ -18,41 +18,62 @@
 // after, kept on the first edit of a step). Typing a run of letters, or backspacing, MERGES into one
 // step by History.pushMerging; moving the carets or pausing ('breakStep') ends the run.
 
+/// The "no such place" answer, the largest `usize`: `firstDirtyLine` gives it when no line is dirty.
 pub const NOT_FOUND = 18446744073709551615usize;
 
-// Undo tags (History's merge tags)
+/// Undo tags (History's merge tags): a step of no kind, which never merges.
 pub const TAG_OTHER = 0u32;
+/// The tag of a step of typing, which merges with typing before it.
 pub const TAG_TYPING = 1u32;
+/// The tag of a step of backspacing, which merges with backspacing before it.
 pub const TAG_BACKSPACE = 2u32;
+/// The tag of a step of forward deleting, which merges with deleting before it.
 pub const TAG_DELETE = 3u32;
 
+/// A selection of a document: an anchor and a head, which is the same place for a plain caret.
 pub struct Caret {
+  /// Where the selection began (the end that stays when it grows).
   pub anchor: usize;
+  /// Where the caret is drawn (the end that moves when it grows).
   pub head: usize;
-  pub goal: i32 = -1i32;                // the column up/down try to keep, or -1
+  /// The column up and down try to keep across short lines, or -1.
+  pub goal: i32 = -1i32;
 
+  /// The lower end of the selection.
   pub fn lo(self: &) usize {if anchor < head {anchor} else {head}}
+  /// The upper end of the selection.
   pub fn hi(self: &) usize {if anchor < head {head} else {anchor}}
+  /// Whether nothing is selected: the anchor is the head.
   pub fn isEmpty(self: &) bool {anchor == head}
 }
 
+/// A plain caret, with nothing selected, at an offset.
 pub fn caretAt(off: usize) Caret {Caret(off, off)}
 
-// The History command of a Doc: replace removed.len() bytes at pos by 'inserted'
+/// The History command of a Doc: replace removed.len() bytes at pos by `inserted`
 pub struct Edit {
+  /// Where the replacement is.
   pub pos: usize;
+  /// The text that was there.
   pub removed: String;
+  /// The text that is there now.
   pub inserted: String;
-  pub before: List[Caret];              // the carets before the step (only on the step's first edit; else empty)
+  /// The carets before the step (only on the step's first edit; else empty).
+  pub before: List[Caret];
+  /// The carets after the edit.
   pub after: List[Caret];
 }
 
-// What undo and redo act on
+/// What undo and redo act on
 pub struct Core {
+  /// The text.
   pub buf: TextBuffer;
+  /// The carets, sorted and not overlapping; the last is the primary one.
   pub carets: List[Caret];
-  pub version: u64 = 0u64;              // changes with every edit, undo and redo
-  pub firstDirty: usize = 18446744073709551615usize;   // the lowest line edited since 'clearDirty' (NOT_FOUND: none)
+  /// Changes with every edit, undo and redo.
+  pub version: u64 = 0u64;
+  /// The lowest line edited since `clearDirty` (`NOT_FOUND`: none).
+  pub firstDirty: usize = 18446744073709551615usize;
 }
 
 fn copyCarets(c: &List[Caret]) List[Caret] {
@@ -65,7 +86,7 @@ fn copyCarets(c: &List[Caret]) List[Caret] {
   out
 }
 
-// Applies one command to the document in one direction (History's replay function)
+/// Applies one command to the document in one direction (History's replay function)
 pub fn applyEdit(core: &mut Core, e: &Edit, undoing: bool) {
   let line = core.buf.lineOf(e.pos);
   if line < core.firstDirty {core.firstDirty = line;}
@@ -82,7 +103,7 @@ pub fn applyEdit(core: &mut Core, e: &Edit, undoing: bool) {
   core.version = core.version + 1u64;
 }
 
-// 0 whitespace, 1 word character, 2 punctuation, 3 line break
+/// 0 whitespace, 1 word character, 2 punctuation, 3 line break
 pub fn charClass(b: u8) u32 {
   if b == 10u8 || b == 13u8 {return 3u32;}
   if b == 32u8 || b == 9u8 {return 0u32;}
@@ -127,31 +148,57 @@ fn mergeEdit(prev: &mut Edit, next: &Edit) bool {
   false
 }
 
+/// A kind of caret movement for `Doc.move`: one character left.
 pub const MOVE_LEFT = 1u32;
+/// One character right.
 pub const MOVE_RIGHT = 2u32;
+/// One line up, keeping the goal column.
 pub const MOVE_UP = 3u32;
+/// One line down, keeping the goal column.
 pub const MOVE_DOWN = 4u32;
-pub const MOVE_LINE_START = 5u32;      // smart: first the indent's end, then column 0
+/// To the start of the line: first the end of its indent, then column 0.
+pub const MOVE_LINE_START = 5u32;
+/// To the end of the line.
 pub const MOVE_LINE_END = 6u32;
+/// To the start of the word before.
 pub const MOVE_WORD_LEFT = 7u32;
+/// To the end of the word after.
 pub const MOVE_WORD_RIGHT = 8u32;
+/// To the start of the text.
 pub const MOVE_DOC_START = 9u32;
+/// To the end of the text.
 pub const MOVE_DOC_END = 10u32;
+/// `pageLines` lines up.
 pub const MOVE_PAGE_UP = 11u32;
+/// `pageLines` lines down.
 pub const MOVE_PAGE_DOWN = 12u32;
 
+/// A document: text with carets and selections, the editing operations, and undo and redo.
+///
+/// Every operation works on all carets at once, and each changing operation is one undo step.
+/// See `Doc.fromText` to make one, `Doc.insertText` and the other editing methods to change it, and
+/// `Doc.move` to move the carets.
 pub struct Doc {
+  /// The text and carets, which undo and redo act on.
   pub core: Core;
+  /// The undo and redo history.
   pub hist: History[Edit];
+  /// How many columns a tab stands for (4 unless set).
   pub tabWidth: u32 = 4u32;
-  pub indentUnit: String;               // what one level of indent inserts
-  pub crlf: bool = false;               // new line breaks are "\r\n"
-  pub pageLines: u32 = 20u32;           // how far PAGE_UP / PAGE_DOWN move (the widget sets it)
+  /// What one level of indent inserts (two spaces unless set).
+  pub indentUnit: String;
+  /// Whether new line breaks are `\r\n` (set from the text by `fromText`).
+  pub crlf: bool = false;
+  /// How many lines `MOVE_PAGE_UP` and `MOVE_PAGE_DOWN` move (the widget sets it).
+  pub pageLines: u32 = 20u32;
 
+  /// An empty document with one caret.
   pub fn make() Doc {
     Doc.fromText("")
   }
 
+  /// A document holding a copy of `text`, with one caret at the start; new line breaks use CRLF if
+  /// the text's first one does.
   pub fn fromText(text: &str) Doc {
     var d = Doc(Core(TextBuffer.fromText(text), List[Caret]()), History[Edit].make(), 4u32, String.from("  "));
     d.core.carets.push(caretAt(0usize));
@@ -159,22 +206,34 @@ pub struct Doc {
     d
   }
 
+  /// The text, to read.
   pub fn buffer(self: &) &TextBuffer {&core.buf}
+  /// A number that changes with every edit, undo and redo.
   pub fn version(self: &) u64 {core.version}
+  /// The length of the text in bytes.
   pub fn len(self: &) usize {core.buf.len()}
+  /// The number of lines.
   pub fn lineCount(self: &) usize {core.buf.lineCount()}
+  /// The number of carets (at least one).
   pub fn caretCount(self: &) usize {core.carets.len()}
+  /// Caret `i`, in order of position; the last is the primary one.
   pub fn caret(self: &, i: usize) Caret {*core.carets[i]}
+  /// Whether the text has changed since `markSaved` (undoing back to it is clean again).
   pub fn isDirty(self: &) bool {hist.isDirty()}
+  /// Records that the text is saved now.
   pub fn markSaved(self: &mut) {hist.markSaved();}
+  /// Forgets which lines changed, as after the highlighter has caught up.
   pub fn clearDirty(self: &mut) {core.firstDirty = NOT_FOUND;}
+  /// The lowest line changed since `clearDirty`, or `NOT_FOUND`.
   pub fn firstDirtyLine(self: &) usize {core.firstDirty}
+  /// Ends the run of typing or deleting, so the next one is a new undo step (call it after a pause).
   pub fn breakStep(self: &mut) {hist.breakMerge();}
 
   fn eol(self: &) &str {if crlf {"\r\n"} else {"\n"}}
 
   // ---- characters and columns ----
 
+  /// The offset of the character before `off`; a `\r\n` counts as one character.
   pub fn prevChar(self: &, off: usize) usize {
     if off == 0usize {return 0usize;}
     var j = off - 1usize;
@@ -183,6 +242,7 @@ pub struct Doc {
     j
   }
 
+  /// The offset of the character after `off`; a `\r\n` counts as one character.
   pub fn nextChar(self: &, off: usize) usize {
     let n = core.buf.len();
     if off >= n {return n;}
@@ -192,7 +252,7 @@ pub struct Doc {
     j
   }
 
-  // The visual column of an offset
+  /// The visual column of an offset
   pub fn colOf(self: &, off: usize) u32 {
     let line = core.buf.lineOf(off);
     var col = 0u32;
@@ -206,7 +266,7 @@ pub struct Doc {
     col
   }
 
-  // The offset on a line nearest to a visual column (the line's end if the line is shorter)
+  /// The offset on a line nearest to a visual column (the line's end if the line is shorter)
   pub fn offsetAtCol(self: &, line: usize, col: u32) usize {
     let end = core.buf.lineEnd(line);
     var c = 0u32;
@@ -225,7 +285,7 @@ pub struct Doc {
     end
   }
 
-  // The offset after the leading whitespace of a line
+  /// The offset after the leading whitespace of a line
   pub fn indentEnd(self: &, line: usize) usize {
     let end = core.buf.lineEnd(line);
     var i = core.buf.lineStart(line);
@@ -235,6 +295,7 @@ pub struct Doc {
 
   // ---- word boundaries ----
 
+  /// The start of the word at or before `off` on its line (the previous character at a line's start).
   pub fn wordLeft(self: &, off: usize) usize {
     if off == 0usize {return 0usize;}
     let line = core.buf.lineOf(off);
@@ -247,6 +308,7 @@ pub struct Doc {
     j
   }
 
+  /// The start of the next word after `off` on its line (the next character at a line's end).
   pub fn wordRight(self: &, off: usize) usize {
     let n = core.buf.len();
     if off >= n {return n;}
@@ -262,7 +324,7 @@ pub struct Doc {
     j
   }
 
-  // The (start, end) of the word or run of like characters around an offset
+  /// The (start, end) of the word or run of like characters around an offset
   pub fn wordAt(self: &, off: usize) Caret {
     let line = core.buf.lineOf(off);
     let ls = core.buf.lineStart(line);
@@ -305,14 +367,14 @@ pub struct Doc {
     core.carets = out;
   }
 
-  // One caret at an offset (the others go)
+  /// One caret at an offset (the others go)
   pub fn setCaret(self: &mut, off: usize) {
     core.carets.clear();
     core.carets.push(caretAt(clampOff(off)));
     hist.breakMerge();
   }
 
-  // Extends (or sets) the selection of the primary (last) caret to an offset
+  /// Extends (or sets) the selection of the primary (last) caret to an offset
   pub fn extendTo(self: &mut, off: usize) {
     let n = core.carets.len();
     let c = *core.carets[n - 1usize];
@@ -321,40 +383,46 @@ pub struct Doc {
     hist.breakMerge();
   }
 
+  /// Adds a caret at an offset (it becomes the primary, the last); one that lands on another merges with it.
   pub fn addCaret(self: &mut, off: usize) {
     core.carets.push(caretAt(clampOff(off)));
     normalize();
     hist.breakMerge();
   }
 
+  /// One selection from `anchor` to `head` (the other carets go).
   pub fn setSelection(self: &mut, anchor: usize, head: usize) {
     core.carets.clear();
     core.carets.push(Caret(clampOff(anchor), clampOff(head)));
     hist.breakMerge();
   }
 
-  // Adds a second selection (the new one becomes the primary, the last)
+  /// Adds a second selection (the new one becomes the primary, the last)
   pub fn addSelection(self: &mut, anchor: usize, head: usize) {
     core.carets.push(Caret(clampOff(anchor), clampOff(head)));
     normalize();
     hist.breakMerge();
   }
 
+  /// Selects the whole text.
   pub fn selectAll(self: &mut) {setSelection(0usize, core.buf.len());}
 
+  /// Selects the word around `off` (the other carets go).
   pub fn selectWordAt(self: &mut, off: usize) {
     let w = wordAt(off);
     setSelection(w.anchor, w.head);
   }
 
+  /// Selects the whole line holding `off`, with its line break (the other carets go).
   pub fn selectLineAt(self: &mut, off: usize) {
     let l = core.buf.lineOf(off);
     setSelection(core.buf.lineStart(l), core.buf.lineEndWithBreak(l));
   }
 
+  /// An offset kept inside the text: `off`, or the text's length if that is less.
   pub fn clampOff(self: &, off: usize) usize {if off > core.buf.len() {core.buf.len()} else {off}}
 
-  // Moves every caret; with 'extend' the anchors stay (a selection grows), else they follow
+  /// Moves every caret; with `extend` the anchors stay (a selection grows), else they follow
   pub fn move(self: &mut, kind: u32, extend: bool) {
     let n = core.carets.len();
     var i = 0usize;
@@ -477,7 +545,7 @@ pub struct Doc {
 
   // ---- typing and deleting ----
 
-  // Each selection replaced by 's' (the carets end after it)
+  /// Each selection replaced by `s` (the carets end after it)
   pub fn insertText(self: &mut, s: &str) {
     let n = core.carets.len();
     var los = List[usize].withCapacity(n);
@@ -513,8 +581,8 @@ pub struct Doc {
     commit(&los, &his, &texts, after, tag);
   }
 
-  // Each selection replaced by its own piece of 'parts' when there are as many parts as carets, else
-  // by all of 'whole'
+  /// Each selection replaced by its own line of `whole` when there are as many lines as carets (more
+  /// than one), else by all of `whole`, with its line breaks made to match the document's.
   pub fn paste(self: &mut, whole: &str) {
     let n = core.carets.len();
     var lines = List[String]();
@@ -545,8 +613,9 @@ pub struct Doc {
     commit(&los, &his, &texts, after, TAG_OTHER);
   }
 
-  // Deletes the selections; empty carets delete 'back' (or forward) by a character or a word
+  /// Deletes the selections; empty carets delete backward (Backspace) by a character, or a word if `byWord`
   pub fn deleteBackward(self: &mut, byWord: bool) {delete(true, byWord);}
+  /// Deletes the selections; empty carets delete forward (Delete) by a character, or a word if `byWord`
   pub fn deleteForward(self: &mut, byWord: bool) {delete(false, byWord);}
 
   fn delete(self: &mut, back: bool, byWord: bool) {
@@ -590,7 +659,7 @@ pub struct Doc {
     commit(&ml, &mh, &mt, after, tag);
   }
 
-  // Deletes the whole line of each caret
+  /// Deletes the whole line of each caret
   pub fn deleteLines(self: &mut) {
     let n = core.carets.len();
     var los = List[usize]();
@@ -620,8 +689,8 @@ pub struct Doc {
     commit(&los, &his, &texts, after, TAG_OTHER);
   }
 
-  // Enter: a line break, then the indent of the line (and one more level after an opening bracket;
-  // between a bracket and its closer, the closer goes on a line of its own)
+  /// Enter: a line break, then the indent of the line (and one more level after an opening bracket;
+  /// between a bracket and its closer, the closer goes on a line of its own)
   pub fn newline(self: &mut, autoIndent: bool) {
     let n = core.carets.len();
     var los = List[usize].withCapacity(n);
@@ -675,8 +744,8 @@ pub struct Doc {
     commit(&los, &his, &texts, after, TAG_OTHER);
   }
 
-  // Tab: with a selection over several lines (or Shift-Tab), indents or outdents those lines; else a
-  // plain Tab inserts the indent unit up to the next stop
+  /// Tab: with a selection over several lines (or Shift-Tab), indents or outdents those lines; else a
+  /// plain Tab inserts the indent unit up to the next stop
   pub fn indentLines(self: &mut, outdent: bool) {
     let n = core.carets.len();
     var los = List[usize]();
@@ -724,7 +793,7 @@ pub struct Doc {
     commit(&los, &his, &texts, after, TAG_OTHER);
   }
 
-  // Tab pressed: indent lines if a selection spans lines; else insert the unit at the caret
+  /// Tab pressed: indent lines if a selection spans lines; else insert the unit at the caret
   pub fn tab(self: &mut, shift: bool) {
     var multi = shift;
     var i = 0usize;
@@ -737,7 +806,7 @@ pub struct Doc {
     if multi {indentLines(shift);} else {insertText(unit.view());}
   }
 
-  // The selected text of every caret, joined by line breaks
+  /// The selected text of every caret, joined by line breaks
   pub fn selectedText(self: &) String {
     var out = String();
     var i = 0usize;
@@ -752,6 +821,7 @@ pub struct Doc {
     out
   }
 
+  /// Whether any caret has text selected.
   pub fn hasSelection(self: &) bool {
     var i = 0usize;
     while i < core.carets.len() {
@@ -761,7 +831,7 @@ pub struct Doc {
     false
   }
 
-  // Replaces the whole text (after a load); undo history is cleared
+  /// Replaces the whole text (after a load); undo history is cleared
   pub fn setText(self: &mut, text: &str) {
     core.buf = TextBuffer.fromText(text);
     core.carets.clear();
@@ -774,12 +844,14 @@ pub struct Doc {
 
   // ---- undo and redo ----
 
+  /// Undoes the latest step, putting the carets back where they were; false if there is none.
   pub fn undo(self: &mut) bool {hist.undo(&mut core, &applyEdit)}
+  /// Redoes the step undone last; false if there is none.
   pub fn redo(self: &mut) bool {hist.redo(&mut core, &applyEdit)}
 
   // ---- replacing for find and replace ----
 
-  // Replaces each given range [los[i], his[i]) by 'with', as one undo step (ranges ascending, disjoint)
+  /// Replaces each given range [los[i], his[i]) by `with`, as one undo step (ranges ascending, disjoint)
   pub fn replaceRanges(self: &mut, los: &List[usize], his: &List[usize], repl: &str) {
     var texts = List[String].withCapacity(los.len());
     var i = 0usize;
@@ -798,8 +870,8 @@ pub struct Doc {
 
   // ---- bracket matching ----
 
-  // The offset of the bracket matching the one AT 'off' (one of ()[]{}), or NOT_FOUND. 'code' says
-  // whether the byte at an offset counts (false inside a string or comment). Scans at most 'limit' bytes
+  /// The offset of the bracket matching the one AT `off` (one of ()[]{}), or NOT_FOUND. `code` says
+  /// whether the byte at an offset counts (false inside a string or comment). Scans at most `limit` bytes
   pub fn matchBracket[F: fn(off: usize) bool](self: &, off: usize, code: &F, limit: usize) usize {
     if off >= core.buf.len() {return NOT_FOUND;}
     let b = core.buf.byteAt(off);
