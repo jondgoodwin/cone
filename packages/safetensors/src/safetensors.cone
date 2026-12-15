@@ -1,25 +1,28 @@
-// ======== Reading a safetensors file's header and tensors ========
-//
-// A safetensors file is eight bytes (a little-endian u64 N), N bytes of JSON, then the tensors' bytes. The JSON is
-// an object from each tensor's name to {"dtype", "shape", "data_offsets": [begin, end]} (offsets from the start of
-// the bytes after the JSON), and may hold "__metadata__", an object of text. This reader checks what it
-// uses: every tensor's range is within the file and as long as its dtype and shape say.
-//
-//   match openSafetensors(&path) {                   // maps the file (fs.mapFile) and parses its header
-//     case let Ok(file) {
-//       file.header.find("model.layer.weight")       // Option[&TensorInfo]: dtype, shape, byte range
-//       file.header.floats(file.bytes(), "model.layer.weight")     // Option[List[f32]], F16 and BF16 widened
-//     }
-//     case let Err(why) { ... }
-//   }
-//
-// or, for bytes already in memory, 'parseSafetensors(bytes)'. A tensor's raw bytes are 'header.bytesOf(bytes, t)'
-// (little-endian, row-major, as the file has them; a GPU upload can take them as they are).
-//
-// Dtypes: F32, F16, BF16 and I32 (the codes ST_F32, ST_F16, ST_BF16, ST_I32). A file with another dtype (F64, I64,
-// the 8-bit ones) is refused with a message naming it. Shapes are read as given; tensors are not required to be in
-// any order or contiguous, only each within the file and as long as its dtype and shape say. The values of a
-// tensor are read assuming a little-endian machine, which every machine Cone targets is.
+//! ======== Reading a safetensors file's header and tensors ========
+//!
+//! A safetensors file is eight bytes (a little-endian u64 N), N bytes of JSON, then the tensors' bytes. The JSON is
+//! an object from each tensor's name to {"dtype", "shape", "data_offsets": [begin, end]} (offsets from the start of
+//! the bytes after the JSON), and may hold "__metadata__", an object of text. This reader checks what it
+//! uses: every tensor's range is within the file and as long as its dtype and shape say.
+//!
+//!   match openSafetensors(&path) {                   // maps the file (fs.mapFile) and parses its header
+//! ```cone
+//!   case let Ok(file) {
+//!     file.header.find("model.layer.weight")       // Option[&TensorInfo]: dtype, shape, byte range
+//!     file.header.floats(file.bytes(), "model.layer.weight")     // Option[List[f32]], F16 and BF16 widened
+//!   }
+//!   case let Err(why) { ... }
+//! ```
+//!
+//!   }
+//!
+//! or, for bytes already in memory, `parseSafetensors(bytes)`. A tensor's raw bytes are `header.bytesOf(bytes, t)`
+//! (little-endian, row-major, as the file has them; a GPU upload can take them as they are).
+//!
+//! Dtypes: F32, F16, BF16 and I32 (the codes ST_F32, ST_F16, ST_BF16, ST_I32). A file with another dtype (F64, I64,
+//! the 8-bit ones) is refused with a message naming it. Shapes are read as given; tensors are not required to be in
+//! any order or contiguous, only each within the file and as long as its dtype and shape say. The values of a
+//! tensor are read assuming a little-endian machine, which every machine Cone targets is.
 
 mod safetensors;
 
@@ -28,13 +31,13 @@ import path use Path;
 import fs;
 import json use Json;
 
-// The element types of the tensors this package reads
+/// The element types of the tensors this package reads
 pub const ST_F32 = 0u32;
 pub const ST_F16 = 1u32;
 pub const ST_I32 = 2u32;
 pub const ST_BF16 = 3u32;
 
-// The f32 an IEEE half's 16 bits stand for (exact)
+/// The f32 an IEEE half's 16 bits stand for (exact)
 pub fn halfBitsToF32(h: u16) f32 {
   let sign = u32.from(h >> 15u16) << 31u32;
   let e = u32.from((h >> 10u16) & 0x1Fu16);
@@ -49,14 +52,14 @@ pub fn halfBitsToF32(h: u16) f32 {
   f32.fromBits(sign | ((e + 112u32) << 23u32) | (m << 13u32))
 }
 
-// The f32 a bfloat16's 16 bits stand for (exact: the top half of an f32)
+/// The f32 a bfloat16's 16 bits stand for (exact: the top half of an f32)
 pub fn bfloat16BitsToF32(h: u16) f32 { f32.fromBits(u32.from(h) << 16u32) }
 
 pub struct TensorInfo {
   pub name: String;
   pub dtype: u32;
   pub shape: List[usize];
-  // Byte range within the file
+  /// Byte range within the file
   pub begin: usize;
   pub end: usize;
 
@@ -69,7 +72,7 @@ pub struct TensorInfo {
 
   pub fn bytes(self: &) usize { end - begin }
 
-  // Rows of a matrix and its columns (the last dimension); a vector is one row
+  /// Rows of a matrix and its columns (the last dimension); a vector is one row
   pub fn cols(self: &) usize { if shape.len() == 0usize { 1usize } else { *shape[shape.len() - 1usize] } }
 
   pub fn rows(self: &) usize { if self.cols() == 0usize { 0usize } else { self.elements() / self.cols() } }
@@ -77,12 +80,12 @@ pub struct TensorInfo {
 
 pub struct Safetensors {
   pub tensors: List[TensorInfo];
-  // The header's metadata, name and value
+  /// The header's metadata, name and value
   pub metadata: List[String];
   // Tensor name to its place in 'tensors', built as the header is read
   byName: Dict[String, usize];
 
-  // The index of the tensor 'name'
+  /// The index of the tensor `name`
   pub fn indexOf(self: &, name: &str) Option[usize] {
     match byName.get(name) {
       case let Some(i) {
@@ -109,10 +112,10 @@ pub struct Safetensors {
     }
   }
 
-  // The bytes of tensor t in the file's bytes
+  /// The bytes of tensor t in the file's bytes
   pub fn bytesOf(self: &, file: &Array[u8], t: &TensorInfo) &Array[u8] { &file[t.begin..<t.end] }
 
-  // Tensor 'name' as f32 values (an F16 tensor widened), in the file's row-major order
+  /// Tensor `name` as f32 values (an F16 tensor widened), in the file's row-major order
   pub fn floats(self: &, file: &Array[u8], name: &str) Option[List[f32]] {
     match self.find(name) {
       case let Some(t) {
@@ -140,7 +143,7 @@ pub struct Safetensors {
     }
   }
 
-  // Tensor 'name' as i32 values (an I32 tensor only)
+  /// Tensor `name` as i32 values (an I32 tensor only)
   pub fn ints(self: &, file: &Array[u8], name: &str) Option[List[i32]] {
     match self.find(name) {
       case let Some(t) {
@@ -160,7 +163,7 @@ pub struct Safetensors {
     }
   }
 
-  // A metadata value by key
+  /// A metadata value by key
   pub fn meta(self: &, key: &str) Option[&str] {
     var i = 0usize;
     while i + 1usize < metadata.len() {
@@ -171,13 +174,13 @@ pub struct Safetensors {
   }
 }
 
-// Why a safetensors file could not be read: the whole line, "safetensors: " first
+/// Why a safetensors file could not be read: the whole line, "safetensors: " first
 pub struct SafetensorsError is Error, Sendable {
   pub reason: String;
 
   pub fn toText(self: &, out: &uni TextOut) { out <- reason.view(); }
 
-  // What '?' makes of a file that could not be mapped, or of a header that is not JSON
+  /// What `?` makes of a file that could not be mapped, or of a header that is not JSON
   pub fn fromFs overload from(e: fs.FsError) SafetensorsError {
     var m = String.from("safetensors: ");
     let why = String() <- e;
@@ -217,26 +220,26 @@ pub fn dtypeName(dtype: u32) &str {
   "I32"
 }
 
-// A safetensors file mapped into memory, with its header parsed
+/// A safetensors file mapped into memory, with its header parsed
 pub struct SafetensorsFile {
   pub header: Safetensors;
   file: fs.MappedFile;
 
-  // The whole file's bytes
+  /// The whole file's bytes
   pub fn bytes(self: &) &Array[u8] { file.view() }
 
-  // The address of the file's first byte, for a GPU upload of a tensor's bytes in place
+  /// The address of the file's first byte, for a GPU upload of a tensor's bytes in place
   pub fn base(self: &) *u8 { file.base() }
 }
 
-// Map a file and parse its header; why not as a message
+/// Map a file and parse its header; why not as a message
 pub fn openSafetensors(path: &Path) Result[SafetensorsFile, SafetensorsError] {
   let f = fs.mapFile(path)?;
   let h = parseSafetensors(f.view())?;
   Ok[SafetensorsFile, SafetensorsError](SafetensorsFile(h, f))
 }
 
-// Parse a file's bytes (the whole file, mapped or read)
+/// Parse a file's bytes (the whole file, mapped or read)
 pub fn parseSafetensors(file: &Array[u8]) Result[Safetensors, SafetensorsError] {
   if file.len < 8usize { return stErr("too short for a header length"); }
   var n = 0u64;

@@ -37,8 +37,8 @@ fn syntaxReason(kind: ErrorKind) &'static str {
   }
 }
 
-// A JsonError as a DataError: Syntax, with the reason of its kind and the offset (the line and
-// column stay in the JsonError)
+/// A JsonError as a DataError: Syntax, with the reason of its kind and the offset (the line and
+/// column stay in the JsonError)
 pub fn toDataError(e: JsonError) DataError {
   var d = DataError.syntax(syntaxReason(e.kind));
   d.offset = e.offset;
@@ -49,7 +49,7 @@ pub fn toDataError(e: JsonError) DataError {
 // Writing
 // ---------------------------------------------------------------------------
 
-// The writing side. One value, then 'finish' for the text or the first failure.
+/// The writing side. One value, then `finish` for the text or the first failure.
 pub struct JsonSerializer is Serializer {
   w: Writer;
   keyNext: bool;      // a map's key is to come: the next text is a name
@@ -70,7 +70,7 @@ pub struct JsonSerializer is Serializer {
     false
   }
 
-  // The text, or the first failure. The serializer is given up.
+  /// The text, or the first failure. The serializer is given up.
   pub fn finish(self) Result[String, JsonError] {
     var me = self;
     if me.bad {
@@ -140,15 +140,15 @@ pub struct JsonSerializer is Serializer {
   }
 }
 
-// The compact JSON text of a value of a type that is Serialize: a number, a bool, a String, or a
-// type that declares 'is Serialize' (a struct that writes nothing more is walked field by field).
-// Any other type is refused at the call, naming it.
+/// The compact JSON text of a value of a type that is Serialize: a number, a bool, a String, or a
+/// type that declares `is Serialize` (a struct that writes nothing more is walked field by field).
+/// Any other type is refused at the call, naming it.
 pub fn toJson[T](v: &T) Result[String, JsonError] where T is Serialize {
   let opts = WriteOptions.standard();
   toJsonWith(v, &opts)
 }
 
-// The same with the writer's options: 'WriteOptions(2usize, false)' indents by two spaces
+/// The same with the writer's options: `WriteOptions(2usize, false)` indents by two spaces
 pub fn toJsonWith[T](v: &T, opts: &WriteOptions) Result[String, JsonError] where T is Serialize {
   var s = JsonSerializer(*opts);
   serializeValue[T](v, &mut s);
@@ -159,17 +159,17 @@ pub fn toJsonWith[T](v: &T, opts: &WriteOptions) Result[String, JsonError] where
 // Reading
 // ---------------------------------------------------------------------------
 
-// The reading side, over a Reader. Take one from 'jsonDeserializer(text)'.
+/// The reading side, over a Reader. Take one from `jsonDeserializer(text)`.
 pub struct JsonDeserializer['a] is Deserializer {
   reader: Reader['a];
   has: bool;          // an event is peeked and not yet taken
   ev: Event;
   objects: List[bool];  // each open variant: written as an object (it holds a value), not a bare name
 
-  // Where the last token read starts, in bytes
+  /// Where the last token read starts, in bytes
   pub fn offset(self: &) usize { self.reader.offset() }
 
-  // A DataError placed at the last token read, unless it already has a place
+  /// A DataError placed at the last token read, unless it already has a place
   pub fn located(self: &, e: DataError) DataError {
     var d = e;
     if d.offset == 0usize { d.offset = self.reader.offset(); }
@@ -310,8 +310,8 @@ pub struct JsonDeserializer['a] is Deserializer {
     // The name stays peeked: 'matchField' or 'readTextInto' takes it
     Ok[FieldKey, DataError](FieldKey.Name)
   }
-  // A variant is a bare string (a variant that holds nothing) or an object of one member named for it,
-  // whose value is what it holds. Which one is seen is kept for 'matchVariant' and 'endVariant'
+  /// A variant is a bare string (a variant that holds nothing) or an object of one member named for it,
+  /// whose value is what it holds. Which one is seen is kept for `matchVariant` and `endVariant`
   pub fn beginVariant(self: &mut) Result[FieldKey, DataError] {
     let ev = self.look()?;
     if ev == Event.Text {
@@ -370,7 +370,7 @@ pub struct JsonDeserializer['a] is Deserializer {
     Ok[void, DataError](nil)
   }
 
-  // After the value: nothing but white space may follow
+  /// After the value: nothing but white space may follow
   pub fn finish(self: &mut) Result[void, DataError] {
     let ev = self.take()?;
     if ev != Event.Done { return Err[void, DataError](self.wrong("text after the JSON value")); }
@@ -382,15 +382,17 @@ pub fn jsonDeserializer(text: &'a Array[u8]) JsonDeserializer['a] {
   JsonDeserializer(reader(text), false, Event.Done, List[bool]())
 }
 
-// A value of type T read from JSON text, built on the heap: 'fromJson[Person](text)'. A failure is a
-// DataError: Syntax for text that is not JSON, Type for a value of the wrong kind, Range for a
-// number that does not fit, Missing for a member that is not there, with the field's name. Its
-// 'offset' is the byte of the text where it was found.
+/// A value of type T read from JSON text, built on the heap: `fromJson[Person](text)`.
+///
+/// A failure is a
+/// DataError: Syntax for text that is not JSON, Type for a value of the wrong kind, Range for a
+/// number that does not fit, Missing for a member that is not there, with the field's name. Its
+/// `offset` is the byte of the text where it was found.
 pub fn fromJson[T](text: &Array[u8]) Result[T, DataError] where T is Deserialize[T] {
   fromJsonIn[T](text, heapRegion())
 }
 
-// The same, built in 'region' (a String's block): 'fromJsonIn[Person](text, arena.region)'
+/// The same, built in `region` (a String's block): `fromJsonIn[Person](text, arena.region)`
 pub fn fromJsonIn[T](text: &Array[u8], region: *MemRegion) Result[T, DataError] where T is Deserialize[T] {
   var d = jsonDeserializer(text);
   match deserializeValue[T](&mut d, region) {

@@ -41,19 +41,21 @@ fn paramsOf(level: i32) Params {
   Params(21u32, 17u32, 16u32, 5u32)
 }
 
-// Everything about a stream being compressed. Make one with 'make', 'feed'
-// it, 'finish' it when the input is over, 'pull' the output.
-//
-//   mut c = zstd.Compressor.make(3);
-//   mut out = IoBuf(65536usize);
-//   c.feed(chunk);                          // any size, split anywhere
-//   while true {
-//     out.clear();
-//     imm s = c.pull(&mut out);             // at most the buffer's room at a time
-//     ... write out ...
-//     if s != zstd.Status.MoreOutput { break; }
-//   }
-//   // NeedInput: feed the next chunk, or c.finish() and pull until Done
+/// Everything about a stream being compressed.
+///
+/// Make one with `make`, `feed`
+/// it, `finish` it when the input is over, `pull` the output.
+///
+///   mut c = zstd.Compressor.make(3);
+///   mut out = IoBuf(65536usize);
+///   c.feed(chunk);                          // any size, split anywhere
+///   while true {
+///     out.clear();
+///     imm s = c.pull(&mut out);             // at most the buffer's room at a time
+///     ... write out ...
+///     if s != zstd.Status.MoreOutput { break; }
+///   }
+///   // NeedInput: feed the next chunk, or c.finish() and pull until Done
 pub struct Compressor {
   par: Params;
   // The input: buf holds the bytes from absolute position 'base' on; 'cur'
@@ -88,9 +90,9 @@ pub struct Compressor {
   finishing: bool;
   done: bool;
 
-  // A compressor at 'level': 1 and 2 the fast matcher (512 KiB and 1 MiB
-  // windows), 3 the double-fast one (2 MiB), as 'paramsOf' says. Levels
-  // below 1 act as 1, above 3 as 3.
+  /// A compressor at `level`: 1 and 2 the fast matcher (512 KiB and 1 MiB
+  /// windows), 3 the double-fast one (2 MiB), as `paramsOf` says. Levels
+  /// below 1 act as 1, above 3 as 3.
   pub fn make(level: i32) Compressor {
     let lv = if level < 1 {1} else if level > 3 {3} else {level};
     Compressor(paramsOf(lv), Some[List[u8]](List[u8]()), 0u64, 0usize, List[u32](), List[u32](), List[u8](), List[u8](),
@@ -98,9 +100,9 @@ pub struct Compressor {
       Xxh64.make(0u64), 0u64, 0u64, 0u64, false, false, false)
   }
 
-  // Appends input. It is copied, so the caller's bytes are its own again at
-  // once. Feed in pieces of any size; pull until NeedInput before feeding the
-  // next, or the input piles up. Bytes fed after 'finish' are ignored.
+  /// Appends input. It is copied, so the caller's bytes are its own again at
+  /// once. Feed in pieces of any size; pull until NeedInput before feeding the
+  /// next, or the input piles up. Bytes fed after `finish` are ignored.
   pub fn feed(self: &mut, chunk: &Array[u8]) {
     if finishing { return; }
     xxh.update(chunk, 0usize, chunk.len);
@@ -108,12 +110,12 @@ pub struct Compressor {
     buf.asMut().unwrap().appendSlice(chunk);
   }
 
-  // Says that no more input will come; the frame is then completed by
-  // pulling until Done
+  /// Says that no more input will come; the frame is then completed by
+  /// pulling until Done
   pub fn finish(self: &mut) { finishing = true; }
 
-  // The Transform's 'failure': a compressor never fails, so always None
-  // (barring the output's memory being refused: then Failed, and a TooLarge)
+  /// The Transform's `failure`: a compressor never fails, so always None
+  /// (barring the output's memory being refused: then Failed, and a TooLarge)
   pub fn failure(self: &) Option[AnyError] {
     if out.starved() {
       return Some[AnyError](AnyError.from(ZstdError.make(ErrorKind.TooLarge, outTotal, "zstd: no memory for the output")));
@@ -121,21 +123,23 @@ pub struct Compressor {
     None[AnyError]
   }
 
-  // Bytes of input fed so far
+  /// Bytes of input fed so far
   pub fn totalIn(self: &) u64 { inTotal }
 
-  // Bytes of output delivered so far
+  /// Bytes of output delivered so far
   pub fn totalOut(self: &) u64 { outTotal }
 
-  // Whether the frame is complete and every byte of it delivered
+  /// Whether the frame is complete and every byte of it delivered
   pub fn isDone(self: &) bool { done && out.isEmpty() }
 
-  // Appends compressed bytes into the buffer's spare room (the Transform of
-  // package streams), at most 'dest.room()' of them, and answers what it
-  // waits for: NeedInput (all input used; feed more or 'finish'), MoreOutput
-  // (more is ready; pull again) or Done. A block's output comes whole when
-  // the block is written, so the output lags the input by up to 128 KiB; the
-  // room bounds what one pull hands over, not what the compressor holds.
+  /// Appends compressed bytes into the buffer's spare room (the Transform of
+  /// package streams), at most `dest.room()` of them, and answers what it
+  /// waits for: NeedInput (all input used; feed more or `finish`), MoreOutput
+  /// (more is ready; pull again) or Done.
+  ///
+  /// A block's output comes whole when
+  /// the block is written, so the output lags the input by up to 128 KiB; the
+  /// room bounds what one pull hands over, not what the compressor holds.
   pub fn pullBuf overload pull(self: &mut, dest: &mut IoBuf) Status {
     let room = dest.room();
     let n = self.ready(room);
