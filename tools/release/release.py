@@ -32,7 +32,10 @@ Windows needs LLVM 23 (default C:\\LLVM\\23), CMake, Ninja and the Visual
 Studio 2022 C++ tools, SDL3's development kit (--sdl3), the fetched OpenSSL
 (--openssl), ngtcp2 as tools/deps/build_ngtcp2.py built it (--ngtcp2; the quic
 package's DLLs), and Python's embeddable zip (--python-zip; see `fetch-python`).
-Linux needs apt's llvm-23-dev, cmake, ninja-build and build-essential.
+Linux is built in the image tools/release/linux-build.Dockerfile makes (its header has
+the docker commands): llvm-23-dev and libpolly-23-dev at one version, so conec links LLVM
+statically. `linux` stops with an error when `ldd` names libLLVM; BUILD-INFO.txt records
+the linkage found. Test: python tools/release/test_static.py.
 
 Python 3.11 or later, standard library only.
 """
