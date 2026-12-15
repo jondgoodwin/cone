@@ -569,7 +569,7 @@ Content-Length: 0
 		never waits anywhere else. A program that also submits operations of its own to the loop polls the loop
 		itself, gives each completion to <span class="pre">drv.complete(lp, &amp;mut c)</span> (which says whether it was
 		the driver's, by <span class="pre">drv.owns(token)</span>), then calls
-		<span class="pre">drv.pump(lp, &amp;mut events)</span>; the loop's poll may wait no later than
+		<span class="pre">drv.pump(lp, &amp;uni events)</span>; the loop's poll may wait no later than
 		<span class="pre">drv.wakeAt()</span>. Several drivers may share a loop, each completion offered to one
 		after another until one says true: every live driver has a number of its own in its tokens, so none
 		says true of another's. At most 1024 drivers can be alive at once in a process; one more is a panic.
@@ -832,7 +832,7 @@ if e.kind == EventKind.End {
 	<p><span class="pre">drv.connect(&amp;mut lp, host, port, sink)</span> makes a client connection and gives
 		its <span class="pre">ConnId</span> at once. The host is looked up on the loop's name-lookup lane unless it is
 		an IPv4 address written as one, each address it gives is tried in turn, and the whole is bounded by
-		<span class="pre">connectTimeout</span> (10 s). <span class="pre">drv.connectAddr(&amp;mut lp, addr, sink)</span>
+		<span class="pre">connectTimeout</span> (10 s). <span class="pre">drv.connectAddr(&amp;uni lp, addr, sink)</span>
 		skips the lookup. The sink is told <span class="pre">Connected</span> first (<span class="pre">e.peer</span> is
 		the other end) and, last, exactly one <span class="pre">Closed</span>, <span class="pre">e.clean</span> when
 		it ended as HTTP meant it to (a kept-alive connection's end, an idle timeout, <span class="pre">Connection:
@@ -984,7 +984,7 @@ if e.kind == EventKind.End {
 		<span class="pre">maxRedirects</span>. The client writes <span class="pre">Host</span> from the URL and the framing
 		fields from the body, and adds <span class="pre">User-Agent</span> and <span class="pre">Accept: */*</span> when the
 		request has none. A URL's user information is never sent.</p>
-	<p><span class="pre">client.fetchWhole(&amp;mut lp, request, limit)</span> does it all in one call: it drives the
+	<p><span class="pre">client.fetchWhole(&amp;uni lp, request, limit)</span> does it all in one call: it drives the
 		loop until the fetch has its final answer and gives a <span class="pre">Response</span>:
 		<span class="pre">outcome</span> (an <span class="pre">EventKind</span>: <span class="pre">Done</span>,
 		<span class="pre">Failed</span>, <span class="pre">Cancelled</span> or <span class="pre">TimedOut</span>;
@@ -1052,18 +1052,18 @@ fn main() {
   var client = Client.make(Config.make());
 
   // One call, the whole body: up to 64 KiB of it
-  let hello = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/").view()), 65536usize);
+  let hello = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/").view()), 65536usize);
   show("GET /", &amp;hello);
 
   // A redirect is followed; the URL that answered is on the response
-  let moved = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/old").view()), 65536usize);
+  let moved = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/old").view()), 65536usize);
   show("GET /old", &amp;moved);
   printStr(if moved.url.view() == urlOf(port, "/").view() {"  answered by the URL of /\n"} else {"  answered by another URL\n"});
 
   // Redirects are the caller's to follow when it says none
   var stay = Request.get(urlOf(port, "/old").view());
   stay.maxRedirects = 0u32;
-  let still = client.fetchWhole(&amp;mut lp, stay, 65536usize);
+  let still = client.fetchWhole(&amp;uni lp, stay, 65536usize);
   show("GET /old, no redirects", &amp;still);
   match still.headers.get("location") {
     case let Some(v) {
@@ -1078,22 +1078,22 @@ fn main() {
   var post = Request.make("POST", urlOf(port, "/echo").view());
   post.headers.add("Content-Type", "text/plain");
   post.body = String.from("sent whole");
-  let echoed = client.fetchWhole(&amp;mut lp, post, 65536usize);
+  let echoed = client.fetchWhole(&amp;uni lp, post, 65536usize);
   show("POST /echo", &amp;echoed);
 
   // A page that is not there is an answer, not a failure
-  let missing = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/missing").view()), 65536usize);
+  let missing = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/missing").view()), 65536usize);
   show("GET /missing", &amp;missing);
 
   // A failure says where it failed
-  let bad = client.fetchWhole(&amp;mut lp, Request.get("ftp://127.0.0.1/"), 65536usize);
+  let bad = client.fetchWhole(&amp;uni lp, Request.get("ftp://127.0.0.1/"), 65536usize);
   show("GET ftp://", &amp;bad);
   printStr("  ");
   print <- bad.failure;
   printStr("\n");
 
   // A GET is repeated on a fresh connection when the first is reset under it; two repeats, then it fails
-  let reset = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/reset").view()), 65536usize);
+  let reset = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/reset").view()), 65536usize);
   show("GET /reset", &amp;reset);
   printUInt(u64.from(reset.failure.attempts));
   printStr(" attempts\n");
@@ -1108,7 +1108,7 @@ fn main() {
   printUInt(s.redirects);
   printStr(" redirects\n");
 
-  client.abortAll(&amp;mut lp);
+  client.abortAll(&amp;uni lp);
   stop.store(true);
   server.join();
 }
@@ -1131,8 +1131,8 @@ GET /reset: Failed, read stage
 
 	<h3 id="httpclient-events">A fetch's events</h3>
 	<p>A program that wants a response as it arrives, or many fetches at once, asks and polls.
-		<span class="pre">client.get(&amp;mut lp, url, sink)</span> and
-		<span class="pre">client.send(&amp;mut lp, request, sink)</span> give a <span class="pre">FetchId</span> and
+		<span class="pre">client.get(&amp;uni lp, url, sink)</span> and
+		<span class="pre">client.send(&amp;uni lp, request, sink)</span> give a <span class="pre">FetchId</span> and
 		later exactly one final answer, <span class="pre">Done</span>, <span class="pre">Failed</span>,
 		<span class="pre">Cancelled</span> or <span class="pre">TimedOut</span>, and nothing after it. Before it:
 		<span class="pre">Response</span> (<span class="pre">e.response</span>, the head of the response that will be
@@ -1141,7 +1141,7 @@ GET /reset: Failed, read stage
 		owns, handed back with <span class="pre">client.release(id, n)</span>) and <span class="pre">End</span>
 		(<span class="pre">e.trailers</span>). The sink is <span class="pre">Sink.Here(token)</span>
 		as in <span class="pre">httpconn</span>, and the polling is
-		<span class="pre">client.poll(&amp;mut lp, until, &amp;mut events)</span>, or
+		<span class="pre">client.poll(&amp;uni lp, until, &amp;uni events)</span>, or
 		<span class="pre">complete</span> and <span class="pre">pump</span> beside a program's own operations, with
 		<span class="pre">wakeAt()</span>. A fetch that cannot be made &mdash; a URL that does not parse or is not http or
 		https, the queue full, its group cancelled, its deadline past &mdash; is answered at once.
@@ -1208,7 +1208,7 @@ fn main() {
   client.send(&amp;uni lp, getAt(port, "/visible", Intent.Visible), Sink.Here(3u64));
   let dropped = client.send(&amp;uni lp, getAt(port, "/cancelled", Intent.Visible), Sink.Here(4u64));
   client.send(&amp;uni lp, getAt(port, "/urgent", Intent.Urgent), Sink.Here(5u64));
-  client.cancel(&amp;uni lp, dropped);
+  client.cancel(&amp;mut lp, dropped);
 
   // Each fetch's events, as they come
   var events = List[Event]();
@@ -1342,7 +1342,7 @@ fn main() {
 <pre>
 struct TlsMaker {
   server: tls.Server;
-  pub fn make(self: &amp;uni) Uni[httpconn.Layer] {Uni[tls.Stream](server.stream())}
+  pub fn make(self: &amp;mut) Uni[httpconn.Layer] {Uni[tls.Stream](server.stream())}
 }
 
 // ... and where the plain server called drv.listen:
@@ -1479,28 +1479,28 @@ asking the OS: Failed, tls: closed: certificate untrusted: A certificate chain p
 <pre>
 // Move what each side has to send to the other until neither has any;
 // what each reads is appended to its string
-fn pump(c: &amp;uni tls.Session, s: &amp;uni tls.Session, cin: &amp;uni String, sin: &amp;uni String) {
+fn pump(c: &amp;mut tls.Session, s: &amp;mut tls.Session, cin: &amp;mut String, sin: &amp;mut String) {
   var buf = Array[u8, 20000]() &lt;- fill 0u8;
   var moved = true;
   while moved {
     moved = false;
     while c.pending() > 0usize {
-      let n = c.transmit(&amp;uni buf[0usize ..&lt; 20000usize]);
+      let n = c.transmit(&amp;mut buf[0usize ..&lt; 20000usize]);
       s.feed(&amp;buf[0usize ..&lt; n]);
       moved = true;
     }
     while s.pending() > 0usize {
-      let n = s.transmit(&amp;uni buf[0usize ..&lt; 20000usize]);
+      let n = s.transmit(&amp;mut buf[0usize ..&lt; 20000usize]);
       c.feed(&amp;buf[0usize ..&lt; n]);
       moved = true;
     }
     while c.canRead() {
-      let n = c.read(&amp;uni buf[0usize ..&lt; 20000usize]);
+      let n = c.read(&amp;mut buf[0usize ..&lt; 20000usize]);
       if n == 0usize {break;}
       cin.appendBytes(&amp;buf[0usize ..&lt; n]);
     }
     while s.canRead() {
-      let n = s.read(&amp;uni buf[0usize ..&lt; 20000usize]);
+      let n = s.read(&amp;mut buf[0usize ..&lt; 20000usize]);
       if n == 0usize {break;}
       sin.appendBytes(&amp;buf[0usize ..&lt; n]);
     }
@@ -1532,7 +1532,7 @@ fn main() {
           var s = srv.session();
           var cin = String();
           var sin = String();
-          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
+          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
           printStr(if c.isOpen() &amp;&amp; s.isOpen() {"handshake done\n"} else {"no handshake\n"});
           let info = c.info();
           printStr(info.versionName.view());
@@ -1546,26 +1546,26 @@ fn main() {
 
           // Plaintext in, ciphertext out, and the other way
           c.write("ping");
-          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
+          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
           printStr("server read: ");
           printStr(sin.view());
           printStr("\n");
           s.write("pong");
-          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
+          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
           printStr("client read: ");
           printStr(cin.view());
           printStr("\n");
 
           // Closing is a message too
           c.close();
-          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
+          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
           printStr(if s.peerEnded() {"the server saw the client close\n"} else {"still open\n"});
           printStr(if s.info().closeNotify {"...with a close_notify\n"} else {"...without one\n"});
 
           // The same client, the wrong name
           var c2 = cl.session("example.org");
           var s2 = srv.session();
-          pump(&amp;uni c2, &amp;uni s2, &amp;uni cin, &amp;uni sin);
+          pump(&amp;mut c2, &amp;mut s2, &amp;mut cin, &amp;mut sin);
           if c2.isFailed() {
             let why = String() <- c2.error();
             printStr(why.view());
