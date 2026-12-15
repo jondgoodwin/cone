@@ -13,7 +13,7 @@ struct Span {
   inScratch: bool;
 }
 
-// One row. It lives until the Reader's next 'next', which rewrites it.
+/// One row. It lives until the Reader's next `next`, which rewrites it.
 pub struct Record['a] {
   src: &'a Array[u8];
   spans: List[Span];
@@ -21,10 +21,10 @@ pub struct Record['a] {
   startLine: u32;
   num: u32;
 
-  // How many fields
+  /// How many fields
   pub fn len(self: &) usize { self.spans.len() }
 
-  // Field i, a borrow of the text (or of the record's scratch); None past the end
+  /// Field i, a borrow of the text (or of the record's scratch); None past the end
   pub fn get(self: &, i: usize) Option[&str] {
     match self.spans.get(i) {
       case let Some(sp) {
@@ -35,8 +35,8 @@ pub struct Record['a] {
     }
   }
 
-  // Field i; one past the end is a program error, a panic at the line of the
-  // caller: ask 'len' or use 'get'
+  /// Field i; one past the end is a program error, a panic at the line of the
+  /// caller: ask `len` or use `get`
   pub fn `[]`(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &str {
     let f = self.get(i);
     if !f.isTrue() {
@@ -47,7 +47,7 @@ pub struct Record['a] {
     f.unwrap()
   }
 
-  // Whether field i was written in quotes
+  /// Whether field i was written in quotes
   pub fn wasQuoted(self: &, i: usize) bool {
     match self.spans.get(i) {
       case let Some(sp) { sp.quoted }
@@ -55,13 +55,13 @@ pub struct Record['a] {
     }
   }
 
-  // The line the record started on (from 1)
+  /// The line the record started on (from 1)
   pub fn line(self: &) u32 { self.startLine }
 
-  // The record's number (from 1; a header is record 1)
+  /// The record's number (from 1; a header is record 1)
   pub fn number(self: &) u32 { self.num }
 
-  // The fields as owned Strings
+  /// The fields as owned Strings
   pub fn toList(self: &) List[String] {
     var out = List[String]();
     var i = 0usize;
@@ -81,6 +81,9 @@ pub struct Record['a] {
   }
 }
 
+/// A pull reader over a CSV text held in memory: `next` answers one record at a time.
+///
+/// Make one with `reader` or `readerWith`. It borrows the text, which must outlive it.
 pub struct Reader['a] {
   src: &'a Array[u8];
   pos: usize;
@@ -101,9 +104,9 @@ pub struct Reader['a] {
   finished: bool;
   err: CsvError;
 
-  // The next record, or Ok(None) at the end of the text, or why the text is not
-  // CSV. The Record is borrowed from the Reader and rewritten by the next call.
-  // After a failure it answers the same failure again.
+  /// The next record, or Ok(None) at the end of the text, or why the text is not
+  /// CSV. The Record is borrowed from the Reader and rewritten by the next call.
+  /// After a failure it answers the same failure again.
   pub fn next(self: &mut) Result[Option[&Record], CsvError] {
     if self.failed { return Err[Option[&Record], CsvError](self.err.clone()); }
     let s = self.step();
@@ -112,13 +115,13 @@ pub struct Reader['a] {
     Ok[Option[&Record], CsvError](Some[&Record](&self.rec))
   }
 
-  // The header record, when 'Options.header' was set and the text had one
+  /// The header record, when `Options.header` was set and the text had one
   pub fn headers(self: &) Option[&Record] {
     if self.hasHdr { return Some[&Record](&self.hdr); }
     None[&Record]
   }
 
-  // The column named name in the header (the first of that name)
+  /// The column named name in the header (the first of that name)
   pub fn index(self: &, name: &str) Option[usize] {
     if !self.hasHdr { return None[usize]; }
     var i = 0usize;
@@ -132,10 +135,10 @@ pub struct Reader['a] {
     None[usize]
   }
 
-  // The line (from 1) the reader is at: where the next record starts
+  /// The line (from 1) the reader is at: where the next record starts
   pub fn line(self: &) u32 { self.lineNo }
 
-  // Bytes of the text read so far
+  /// Bytes of the text read so far
   pub fn offset(self: &) usize { self.pos }
 
   fn fail(self: &mut, kind: ErrorKind, at: usize, reason: &str) {
@@ -281,15 +284,15 @@ pub struct Reader['a] {
   }
 }
 
-// A Reader over text, standard options. A leading UTF-8 byte-order mark is
-// passed over.
+/// A Reader over text, standard options. A leading UTF-8 byte-order mark is
+/// passed over.
 pub fn reader(text: &'a Array[u8]) Reader['a] {
   let opts = Options.standard();
   readerWith(text, &opts)
 }
 
-// Options that cannot work (a delimiter equal to the quote, or either one CR or LF) are a program error:
-// a panic at the line of the caller, naming the option.
+/// Options that cannot work (a delimiter equal to the quote, or either one CR or LF) are a program error:
+/// a panic at the line of the caller, naming the option.
 pub fn readerWith(text: &'a Array[u8], opts: &'b Options, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Reader['a] {
   checkOptions(opts.delimiter, opts.quote, "csv.readerWith", file, line);
   var start = 0usize;
@@ -307,8 +310,8 @@ pub fn readerWith(text: &'a Array[u8], opts: &'b Options, file: &Array[u8] = src
   r
 }
 
-// Every record of text, as owned Strings; the first failure otherwise. Standard
-// options (the first record is a record, whatever it holds).
+/// Every record of text, as owned Strings; the first failure otherwise. Standard
+/// options (the first record is a record, whatever it holds).
 pub fn readAll(text: &Array[u8]) Result[Rows, CsvError] {
   var r = reader(text);
   var rows = Rows();

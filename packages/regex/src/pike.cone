@@ -15,33 +15,45 @@ const backtrackBudget = 262144usize;
 
 // A step to take in an epsilon closure: explore a state, or put a slot back
 struct Frame {
+  /// Whether to explore a state or restore a slot.
   pub tag: u32;
+  /// The state number, or the old value of the slot.
   pub val: usize;
 }
 
 // The scratch of a search. Two lists of threads share the arrays, the second
 // list a program's states further on. Built for one program and slot count.
 struct Pike {
+  /// The number of states of the program.
   pub n: usize;
+  /// How many capture slots a thread keeps.
   pub nslots: usize;
+  /// The states of each thread list, in priority order (a sparse set, with `sparse`).
   pub dense: List[u32];
+  /// For each state, where it is in `dense`.
   pub sparse: List[u32];
+  /// How many threads each of the two lists holds.
   pub lens: List[usize];
+  /// The capture slots of each thread.
   pub slots: List[usize];
+  /// The pending steps of the closure being explored.
   pub stack: List[Frame];
+  /// The slots of the thread being followed.
   pub cur: List[usize];
-  // The slots of the match a search found
+  /// The slots of the match a search found
   pub result: List[usize];
-  // How many slots the Pike run in progress keeps (the whole match's two, or all)
+  /// How many slots the Pike run in progress keeps (the whole match's two, or all)
   pub act: usize;
-  // The arrays above are filled when the first Pike run needs them
+  /// The arrays above are filled when the first Pike run needs them
   pub ready: bool;
-  // The bounded backtracker's visited bits: one for each state at each position
+  /// The bounded backtracker's visited bits: one for each state at each position
   pub visited: List[u64];
-  // The lazy DFAs' caches, set up at the first search that uses them
+  /// The lazy DFAs' caches, set up at the first search that uses them
   pub fwd: Dfa;
+  /// The reverse DFA's cache, likewise.
   pub rev: Dfa;
 
+  /// Scratch for searching `prog` with `nslots` capture slots.
   pub fn start(prog: &Program, nslots: usize) Pike {
     let n = prog.insts.len();
     var lens = List[usize]();
@@ -64,11 +76,13 @@ struct Pike {
     slots = List[usize](2 * n * nslots); slots.resize(2 * n * nslots, 0usize);
   }
 
-  // Search from byte 'from' (see 'pikeRun'). With groups wanted, the bounded
-  // backtracker answers whenever its visited bits fit the budget; a text too long
-  // for that is searched by the Pike VM for the match's bounds only, and the
-  // backtracker then finds the groups within the match.
+  /// Searches `text` from byte `from` and says whether it found a match, leaving the match's
+  /// slots in `result`; `earliest` stops at the first position a match is known to exist.
   pub fn search(self: &mut, prog: &Program, text: &Array[u8], from: usize, earliest: bool) bool {
+    // With groups wanted, the bounded
+    // backtracker answers whenever its visited bits fit the budget; a text too long
+    // for that is searched by the Pike VM for the match's bounds only, and the
+    // backtracker then finds the groups within the match.
     if nslots <= 2 {
       if from <= text.len && n <= dfaMaxStates && text.len - from >= dfaMinText && !fwd.failed && !rev.failed {
         let r = dfaSearch(prog, text, from, earliest);

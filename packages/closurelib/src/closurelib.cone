@@ -1,34 +1,57 @@
-// The closurelib package: closures written in bodies other packages use. A
-// closure is a struct the compiler makes from the literal, and a body an
-// importer expands (an inline function, a generic's instance) is compiled again
-// in the importer's object, so the importer makes the closure's struct again
-// from the text the include file carries. This package is the sample of that:
-// a closure in an inline function that names a private function, one in a
-// generic function with state of its own, one in a function compiled here alone,
-// and a generic that is given a closure.
+//! Sample functions that carry closures in bodies other packages use.
+//!
+//! A closure is a struct the compiler makes from the literal. A body an importer expands (an inline function, a
+//! generic's instance) is compiled again in the importer's object, so the importer makes the closure's struct again
+//! from the text the include file carries. This package is the sample of that, and what its tests walk through.
+//!
+//! What it has:
+//!
+//! - [`scaled`]: a closure in an inline function that names a private function.
+//! - [`twice`]: a closure in a generic function, with state of its own.
+//! - [`plain`]: a closure in a function compiled here alone.
+//! - [`sumOf`], [`applyTo`], [`applyMut`], [`applyPlus`]: functions given a closure to call.
+//! - [`counter`] and [`Hook`]: a closure made here and handed over, or kept in a field.
+//!
+//! ```cone
+//! import closurelib;
+//!
+//! fn main() {
+//!   let a = closurelib.scaled(2i64, 3i64);
+//!   let b = closurelib.plain(4i32);
+//! }
+//! ```
 
 mod closurelib;
 
 // Private: the closure in 'scaled' names it, and so travels with the body
 fn base() i64 { 100i64 }
 
+/// Returns `x * k + 100`, computed by a closure inside the inline body.
+///
+/// The body is expanded in the importer's object, together with the private function it names.
 pub fn scaled(x: i64, k: i64) i64 inline {
   let f = fn(v: i64) i64 { v * k + base() };
   f(x)
 }
 
+/// Calls a counting closure twice and returns the second count, which is `n + 2`.
+///
+/// The closure keeps its own state; `v` is only there to make the function generic.
 pub fn twice[T](v: T, n: i32) i32 {
   var calls = fn() [var c = n] i32 { c += 1; c };
   calls();
   calls()
 }
 
+/// Returns `n + 1`, through a closure that captures `n`.
+///
+/// Compiled here alone: an importer calls it as an ordinary function.
 pub fn plain(n: i32) i32 {
   let g = fn(x: i32) i32 { x + n };
   g(1)
 }
 
-// Sum of f over 1..n
+/// Sum of f over 1..n
 pub fn sumOf[F: fn(x: i64) i64](f: &uni F, n: i64) i64 {
   var total = 0i64;
   var i = 1i64;
@@ -39,24 +62,29 @@ pub fn sumOf[F: fn(x: i64) i64](f: &uni F, n: i64) i64 {
   total
 }
 
-// A callable taken by reference: the signature is a trait the importer's
-// closure, struct or plain function meets, and the call dispatches through
-// the vtable the importer's object builds
+/// A callable taken by reference: the signature is a trait the importer's
+/// closure, struct or plain function meets, and the call dispatches through
+/// the vtable the importer's object builds
 pub fn applyTo(f: &<fn(x: i64) i64, v: i64) i64 { f(v) }
 
+/// Calls a callable taken by mutable reference on `v` and returns the result.
+///
+/// Like [`applyTo`], but the callable may change its own state between calls.
 pub fn applyMut(f: &<mut fn(x: i64) i64, v: i64) i64 { f(v) }
 
-// Expanded in the importer's object, with a private function the body names
+/// Expanded in the importer's object, with a private function the body names
 pub fn applyPlus(f: &<fn(x: i64) i64, v: i64) i64 inline { f(v) + base() }
 
-// An owner of a callable made here and handed over: the closure's struct is
-// compiled in this object, its vtable and its use in the importer's
+/// An owner of a callable made here and handed over: the closure's struct is
+/// compiled in this object, its vtable and its use in the importer's
 pub fn counter(start: i64) Uni[fn(x: i64) i64] {
   Uni[fn(x: i64) i64](fn(x: i64) [var at = start] i64 { at += x; at })
 }
 
-// A callable kept in a field, called as the field's name
+/// A callable kept in a field, called as the field's name
 pub struct Hook {
+  /// The callable the hook holds.
   pub run: Uni[fn(x: i64) i64];
+  /// Calls the held callable on `v` and returns its result.
   pub fn fire(self: &uni, v: i64) i64 { run(v) }
 }

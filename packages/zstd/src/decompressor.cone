@@ -16,29 +16,29 @@
 
 // Where in the input the stream is
 enum Stage {
-  // Between frames: the next is a magic number, or the end
+  /// Between frames: the next is a magic number, or the end.
   Magic;
-  // Inside a skippable frame's data
+  /// Inside a skippable frame's data.
   Skip;
-  // A zstd frame's header
+  /// A zstd frame's header.
   Header;
-  // A block header (and the block)
+  /// A block header (and the block).
   BlockHead;
-  // The frame's content checksum
+  /// The frame's content checksum.
   Checksum;
-  // Complete
+  /// Complete.
   End;
 }
 
 // What one unit of work came to
 enum Step {
-  // Done; go on to the next
+  /// Done; go on to the next.
   Go;
-  // The input ran out inside it
+  /// The input ran out inside it.
   Wait;
-  // The stream is complete
+  /// The stream is complete.
   Stop;
-  // The input is not valid; 'err' says why
+  /// The input is not valid; `err` says why.
   Fail;
 }
 
@@ -53,19 +53,22 @@ fn defaultMaxWindow() u64 { 134217728u64 }
 fn frameMagic() u32 { 0xFD2FB528u32 }
 fn skippableMagic() u32 { 0x184D2A50u32 }
 
-// Everything about a stream being decompressed. Make one with 'make', 'feed'
-// it, 'finish' it when the input is over, 'pull' the output.
-//
-//   mut d = zstd.Decompressor.make();
-//   mut out = IoBuf(65536usize);
-//   d.feed(chunk);                          // any size, split anywhere
-//   while true {
-//     out.clear();
-//     imm s = d.pull(&mut out);             // at most the buffer's room at a time
-//     ... use out ...
-//     if s != zstd.Status.MoreOutput { break; }
-//   }
-//   // NeedInput: feed the next chunk, or d.finish() and pull once more
+/// A decompressor: decodes zstd frames fed in pieces of any size.
+///
+/// Make one with `make`, `feed` it, `finish` it when the input is over, `pull` the output:
+///
+/// ```cone
+/// var d = zstd.Decompressor.make();
+/// var out = IoBuf(65536usize);
+/// d.feed(chunk);                          // any size, split anywhere
+/// while true {
+///   out.clear();
+///   let s = d.pull(&uni out);             // at most the buffer's room at a time
+///   // ... use out.view() ...
+///   if s != zstd.Status.MoreOutput { break; }
+/// }
+/// // NeedInput: feed the next chunk, or d.finish() and pull once more
+/// ```
 pub struct Decompressor {
   // The input fed and not yet used (a Reader: what a step has used is
   // consumed from its front), and how many bytes were used before it. A step
@@ -102,8 +105,8 @@ pub struct Decompressor {
   frames: u32;
   err: Option[ZstdError];
 
-  // A decompressor for a stream of zstd frames (and skippable frames), all
-  // decoded one after another (see 'setMultiFrame')
+  /// A decompressor for a stream of zstd frames (and skippable frames), all
+  /// decoded one after another (see `setMultiFrame`)
   pub fn make() Decompressor {
     Decompressor(Reader.make(0xFFFFFFFFFFFFFFFFusize), 0u64, false, Stage.Magic, 0u64,
       0u64, 0usize, false, None[u64], 0u64, Xxh64.make(0u64), Entropy.make(),
@@ -111,9 +114,9 @@ pub struct Decompressor {
       List[u8](), true, 0u32, None[ZstdError])
   }
 
-  // Appends input. It is copied, so the caller's bytes are its own again at
-  // once. Feed in pieces of any size; pull until NeedInput before feeding the
-  // next, or the input piles up.
+  /// Appends input. It is copied, so the caller's bytes are its own again at
+  /// once. Feed in pieces of any size; pull until NeedInput before feeding the
+  /// next, or the input piles up.
   pub fn feed(self: &mut, chunk: &Array[u8]) {
     // The room left in the last segment first, then one new buffer for the rest
     if self.failed() { return; }
@@ -139,37 +142,41 @@ pub struct Decompressor {
     }
   }
 
-  // Says that no more input will come: a frame that is not complete is then
-  // a Truncated failure
+  /// Says that no more input will come: a frame that is not complete is then
+  /// a Truncated failure
   pub fn finish(self: &mut) { finished = true; }
 
-  // The most output the whole stream may reach, in bytes (1 GiB at first). A
-  // stream that would pass it fails with TooLarge; a frame header that
-  // declares more is refused at once.
+  /// The most output the whole stream may reach, in bytes (1 GiB at first). A
+  /// stream that would pass it fails with TooLarge; a frame header that
+  /// declares more is refused at once.
   pub fn setLimit(self: &mut, bytes: u64) { limit = bytes; }
 
-  // The largest window a frame may ask for, in bytes (128 MiB at first, as
-  // the zstd tool's default). A frame asking for more is refused with
-  // WindowTooLarge before anything of it is decoded: the window is the
-  // memory a Decompressor needs (about twice the window, at most).
+  /// The largest window a frame may ask for, in bytes (128 MiB at first, as
+  /// the zstd tool's default).
+  ///
+  /// A frame asking for more is refused with
+  /// WindowTooLarge before anything of it is decoded: the window is the
+  /// memory a Decompressor needs (about twice the window, at most).
   pub fn setMaxWindow(self: &mut, bytes: u64) { maxWindow = bytes; }
 
-  // A raw-content dictionary: bytes that every frame read from now on may
-  // match from, as if they came just before its content. (zstd's
-  // "rawContent" mode: the bytes are not parsed, so a dictionary in zstd's
-  // own format is taken as content too, and a frame that names a dictionary
-  // by its ID is refused all the same.) Copied.
+  /// A raw-content dictionary: bytes that every frame read from now on may
+  /// match from, as if they came just before its content.
+  ///
+  /// (zstd's
+  /// "rawContent" mode: the bytes are not parsed, so a dictionary in zstd's
+  /// own format is taken as content too, and a frame that names a dictionary
+  /// by its ID is refused all the same.) Copied.
   pub fn setDictionary(self: &mut, content: &Array[u8]) {
     dict.clear();
     dict.appendSlice(content);
   }
 
-  // Whether frames after the first are read (yes at first, as 'zstd -d'
-  // does). With 'false' the stream ends after the first zstd frame and
-  // whatever follows is left for 'takeRest'.
+  /// Whether frames after the first are read (yes at first, as `zstd -d`
+  /// does). With `false` the stream ends after the first zstd frame and
+  /// whatever follows is left for `takeRest`.
   pub fn setMultiFrame(self: &mut, multi: bool) { self.multi = multi; }
 
-  // Why the stream failed: None until a pull answers Failed
+  /// Why the stream failed: None until a pull answers Failed
   pub fn error(self: &) Option[ZstdError] {
     match &err {
       case let &Some(e) { Some[ZstdError](e.clone()) }
@@ -177,8 +184,8 @@ pub struct Decompressor {
     }
   }
 
-  // The Transform's 'failure': the error as an AnyError once a pull answered
-  // Failed, None before (a stage may ask at any time)
+  /// The Transform's `failure`: the error as an AnyError once a pull answered
+  /// Failed, None before (a stage may ask at any time)
   pub fn failure(self: &) Option[AnyError] {
     match &err {
       case let &Some(e) { Some[AnyError](AnyError.from(e.clone())) }
@@ -186,21 +193,21 @@ pub struct Decompressor {
     }
   }
 
-  // How many zstd frames have been read to their end (skippable frames
-  // are not counted)
+  /// How many zstd frames have been read to their end (skippable frames
+  /// are not counted)
   pub fn frameCount(self: &) u32 { frames }
 
-  // Bytes of input used up to now
+  /// Bytes of input used up to now
   pub fn totalIn(self: &) u64 { inBase }
 
-  // Bytes of output produced up to now
+  /// Bytes of output produced up to now
   pub fn totalOut(self: &) u64 { outTotal }
 
-  // Whether the stream is complete
+  /// Whether the stream is complete
   pub fn isDone(self: &) bool { stage == Stage.End }
 
-  // After Done: the input bytes that came after the stream (with
-  // 'setMultiFrame(false)', whatever follows the first frame), taken out
+  /// After Done: the input bytes that came after the stream (with
+  /// `setMultiFrame(false)`, whatever follows the first frame), taken out
   pub fn takeRest(self: &mut) List[u8] {
     var rest = List[u8]();
     if stage == Stage.End {
@@ -212,12 +219,14 @@ pub struct Decompressor {
     rest
   }
 
-  // Decodes into a buffer's spare room (the Transform of package streams),
-  // appending at most 'out.room()' bytes and lengthening 'out' by them, and
-  // answers what it is waiting for: NeedInput (all input used), MoreOutput
-  // (the room came first), Done, or Failed (and the Decompressor stays
-  // failed). Anything pulled before a failure was decoded from blocks that
-  // were valid; a frame's checksum is checked only at its end.
+  /// Decodes into a buffer's spare room (the Transform of package streams),
+  /// appending at most `out.room()` bytes and lengthening `out` by them, and
+  /// answers what it is waiting for: NeedInput (all input used), MoreOutput
+  /// (the room came first), Done, or Failed (and the Decompressor stays
+  /// failed).
+  ///
+  /// Anything pulled before a failure was decoded from blocks that
+  /// were valid; a frame's checksum is checked only at its end.
   pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
     let room = out.room();
     self.pullInto(room, out)
