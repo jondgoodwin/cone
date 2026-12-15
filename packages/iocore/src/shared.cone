@@ -1438,8 +1438,8 @@ pub struct Shared is Move, Sendable {
       }
     }
     // A deadline or a group done with is answered by the Loop, as at a start
-    // No deadline and no group: nothing to be due, so the check is skipped (the clock is read once, for the
-    // stamps)
+    // No deadline and no group: nothing can be due, so the check is skipped. The clock read stays: it stamps
+    // the issue, and is the issue-time read of 'dequeued'
     let now = Instant.now();
     if hasLimit(r) && dueOutcome(r, now) != 0u32 {return issueNot;}
     #if #os == .windows {
@@ -1567,7 +1567,7 @@ pub struct Shared is Move, Sendable {
       return issueNot;
     }
     var got = issueNot;
-    var due = dueOutcome(r, now);
+    var due = if hasLimit(r) {dueOutcome(r, now)} else {0u32};
     // THE CANCEL EPOCH: a cancel asked since this operation started (noteStart), whether the I/O thread has
     // handled it or not, found it unlisted and will not come to it again: it is answered Cancelled here. A
     // cancel asked after this look finds it listed, because both are under this entry's exclusive lock
@@ -1595,7 +1595,7 @@ pub struct Shared is Move, Sendable {
       // deadline lost with it. A deadline reached, or a group cancelled, never un-happens, so what the try
       // declined for it is due here too, and is answered at once, as above
       var late = 0u32;
-      if got == issueNot {late = dueOutcome(r, Instant.now());}
+      if got == issueNot && hasLimit(r) {late = dueOutcome(r, Instant.now());}
       if late != 0u32 {
         stampIssued(p, now);
         got = answeredHere(p, late, 0usize, 0u32);
@@ -1758,7 +1758,7 @@ pub struct Shared is Move, Sendable {
         listWait(e, p);
         // A cancel or a deadline reached in the gap never un-happens, and endWaiting, which found nothing
         // listed, answered false to it: the abort is asked here, as endWaiting asks it
-        var due = dueOutcome(r, Instant.now());
+        var due = if hasLimit(r) {dueOutcome(r, Instant.now())} else {0u32};
         // A handle-level cancel (askWaiting: cancelRead, cancelWrite) in the gap found the record unlisted, and
         // the socket stays open, so nothing else would end it: the entry's count of cancels moved since the start
         let now = cancelsOf(e, r);
