@@ -144,6 +144,83 @@
 //! the start of a well-formed character is read as U+FFFD, as core's `chars`
 //! reads it, and each such byte is a letter of its own in a group. A number
 //! made of such bytes is invalid.
+//!
+//! ## A worked example of the reader
+//!
+//! A program that loops on the reader itself, with the options `--frames N`
+//! (or `-f N`) and `--headless`, and any number of files:
+//!
+//! ```text
+//! mod tool;
+//!
+//! import stdio use *;
+//! import collections use *;
+//! import args use *;
+//!
+//! fn run() Result[u64, ArgError] {
+//!   var frames = 60i64;
+//!   var headless = false;
+//!   var files = List[String]();
+//!   var r = ArgReader.fromEnv();                 // skips the program's name
+//!   while true {
+//!     match r.next()? {
+//!       case let Some(arg) {
+//!         match arg {
+//!           case let Long(n) if n == "frames" { frames = r.int()?; }
+//!           case let Long(n) if n == "headless" { headless = true; }
+//!           case let Short(c) if c == 'f' { frames = r.int()?; }
+//!           case let Value(v) { files.push(v); }
+//!           else { return Err[u64, ArgError](arg.unexpected()); }
+//!         }
+//!       }
+//!       case is None { break; }
+//!     }
+//!   }
+//!   Ok[u64, ArgError](u64.from(frames) + u64.from(files.len()))
+//! }
+//!
+//! fn main() i32 {
+//!   match run() {
+//!     case let Ok(n) { print <- n; print <- "\n"; 0i32 }
+//!     case let Err(e) { print <- toText(&e); print <- "\nUsage: tool [--frames N] [--headless] FILE...\n"; 2i32 }
+//!   }
+//! }
+//! ```
+//!
+//! Run with `--frames 3 -f4 --headless a.txt b.txt` it prints `6` (the last
+//! frame count, 4, and two files). Run with `--frames x`, `-f` or `--zz`, it
+//! prints a line and the usage line, and exits with 2:
+//!
+//! ```text
+//! --frames wants a whole number, got 'x'
+//! Usage: tool [--frames N] [--headless] FILE...
+//!
+//! -f wants a value
+//! Usage: tool [--frames N] [--headless] FILE...
+//!
+//! unknown option --zz
+//! Usage: tool [--frames N] [--headless] FILE...
+//! ```
+//!
+//! ## Errors
+//!
+//! An `ArgError` is one of `UnknownOption`, `UnexpectedArgument`,
+//! `UnexpectedValue`, `Missing`, `BadValue` and `OutOfRange` (and the Spec's
+//! help request and near-miss suggestion). `r.next()` answers an Err only for
+//! a value given to an option that took none. The messages of the typed
+//! readers:
+//!
+//! ```text
+//! --frames wants a whole number, got 'x'               int
+//! --frames wants a whole number, 0 or more, got '-5'   uint
+//! --ratio wants a number, got 'x'                      float
+//! --frames is out of range: '99999999999999999999'
+//! --frames wants a value
+//! ```
+//!
+//! After `--headless=yes`, `value()` answers "yes". `ArgReader.from(list)`
+//! lets a test run the reader without a process. A program that wants only
+//! the list of arguments imports `env` and needs no lexer.
 
 mod args;
 

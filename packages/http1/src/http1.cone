@@ -208,6 +208,125 @@
 //! the Request event's head and answers with `sendContinue()` when it wants
 //! the body.
 //!
+//! ## A worked example
+//! A server connection is fed a request and says what it heard and what it wants sent. Each line of the wire text ends in a carriage return and a line feed. The second connection is given a request with two Host fields: it is refused, never repaired, and the connection answers 400 and ends.
+//!
+//! ```text
+//! mod http1demo;
+//!
+//! import stdio use *;
+//! import collections use String;
+//! import time use Instant;
+//! import iobuf use *;
+//! import http use *;
+//! import http1 use *;
+//!
+//! // Everything the connection has to say, until it needs something from the program
+//! fn events(c: &mut Connection) {
+//!   while true {
+//!     match c.pollEvent() {
+//!       case var Request(e) {
+//!         printStr("event Request ");
+//!         printStr(e.head.methodName());
+//!         printStr(" ");
+//!         printStr(e.head.target.view());
+//!         printStr(" for ");
+//!         printStr(e.head.authority.view());
+//!         printStr("\n");
+//!       }
+//!       case var Data(d) {
+//!         printStr("event Data ");
+//!         printUInt(u64.from(d.buf.len()));
+//!         printStr(" bytes\n");
+//!         c.release(d.buf.len());
+//!       }
+//!       case is End {printStr("event End\n");}
+//!       case var Failed(f) {
+//!         printStr("event Failed ");
+//!         print <- f.error;
+//!         printStr("\n");
+//!       }
+//!       case is Closed {
+//!         printStr("event Closed\n");
+//!         return;
+//!       }
+//!       case is NeedData {
+//!         printStr("event NeedData\n");
+//!         return;
+//!       }
+//!       else {return;}
+//!     }
+//!   }
+//! }
+//!
+//! // The bytes the connection wants sent, written out
+//! fn wire(c: &mut Connection, at: Instant) {
+//!   var ch = c.pollTransmit(at);
+//!   while true {
+//!     match ch.popFront() {
+//!       case let Some(b) {printStr(b.view() as &str);}
+//!       else {break;}
+//!     }
+//!   }
+//! }
+//!
+//! fn main() {
+//!   let now = Instant.now();
+//!   var server = Connection.server(Config.make(), now);
+//!
+//!   // Bytes arrive, as a socket would bring them
+//!   var arrived = IoBuf(256usize);
+//!   arrived.append("POST /notes HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello");
+//!   server.handleInput(arrived, now);
+//!   events(&mut server);
+//!
+//!   // The program answers; the connection says what to put on the wire
+//!   var head = ResponseHead.make(201u16);
+//!   head.headers.add("Content-Type", "text/plain");
+//!   server.sendResponse(head, BodyLength.sized(3u64));
+//!   var body = IoBuf(16usize);
+//!   body.append("ok\n");
+//!   server.sendData(body);
+//!   server.finish();
+//!   printStr("--- to send:\n");
+//!   wire(&mut server, now);
+//!   printStr("---\n");
+//!
+//!   // A request it will not accept is refused, and the connection ends
+//!   var bad = Connection.server(Config.make(), now);
+//!   var junk = IoBuf(256usize);
+//!   junk.append("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n");
+//!   bad.handleInput(junk, now);
+//!   events(&mut bad);
+//!   printStr("--- to send:\n");
+//!   wire(&mut bad, now);
+//!   printStr("---\n");
+//! }
+//! ```
+//!
+//! It prints:
+//!
+//! ```text
+//! event Request POST /notes for example.com
+//! event Data 5 bytes
+//! event End
+//! --- to send:
+//! HTTP/1.1 201 Created
+//! Content-Type: text/plain
+//! Content-Length: 3
+//!
+//! ok
+//! ---
+//! event Failed malformed: the request has more than one Host
+//! event Closed
+//! --- to send:
+//! HTTP/1.1 400 Bad Request
+//! Connection: close
+//! Content-Length: 0
+//!
+//! ---
+//! ```
+//!
 //! MEASURED, release, an i7-13700HX on Windows 11, other builds running
 //! beside it (examples/bench.cone and examples/loopback.cone; numbers vary
 //! run to run):

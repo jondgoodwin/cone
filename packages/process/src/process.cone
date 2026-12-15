@@ -227,6 +227,186 @@
 //! posix_spawn's own file action, an argument list that needs no quoting, an
 //! exit code of 0 to 255, and beside it in the Output the signal that ended the
 //! child, if one did), with nothing of Windows'.
+//!
+//! ## The Output
+//!
+//! `Output` holds `exitCode` (a u32, see above), `signal`, `timedOut`, `stdout`
+//! and `stderr` (two Strings, kept apart, empty when the child inherited them) and
+//! `success()`. On POSIX `signal` is the signal that ended the child, when one
+//! did (6 for abort, 9 for SIGKILL), else 0, and it is always 0 on Windows. A
+//! child killed by signal 9 has exit code 137, as one that exits 137 does: `signal`
+//! tells them apart. `args` is a `&Array[String]`, a `List[String]`'s `view()`;
+//! `opts` and `dir` have defaults, so `process.run(list.view())` is a whole call.
+//!
+//! ## Options
+//!
+//! An Options is built with named fields, each with a default:
+//! `process.Options(timeout: Duration.fromSeconds(60), inherit: true)`.
+//!
+//! ```text
+//! timeout      a Duration; above zero, the child is stopped when it has passed.
+//!              Zero (the default) waits as long as it runs
+//! inherit      false; true shares this program's input, output and error
+//! crashReport  true; false ends a crashing child here at once (see "A crash")
+//! input        Some(iobuf.Bytes), None by default: bytes, not text, written to the
+//!              child's standard input, which is then closed
+//! env          Some(vars): process.EnvVar(name, value) in an EnvVars (env.vars()
+//!              is one); each replaces the inherited variable of its name, or adds
+//!              one. A name given twice is the last one's
+//! removeEnv    Some(names), a List[String]: names the child is not given, applied
+//!              before env; a name it has not is no error
+//! clearEnv     true: the child starts from an empty environment
+//! stdin        for launch: a pipe for the child's input (Child.takeStdin)
+//! watch        see "Watching a child"
+//! ```
+//!
+//! `input` is used by `run` and `runLine`; `launch` ignores it (it has `stdin` and
+//! `takeStdin`), as does a call where `inherit` is true.
+//!
+//! ## An example: run and its answer
+//!
+//! This program is its own child: started with "child" as its first argument it
+//! writes to both streams and exits with code 3, and the parent finds its own
+//! executable with `currentExe`.
+//!
+//! ```text
+//! fn child() i32 {
+//!   printStr("to standard output\n");
+//!   eprintStr("to standard error\n");
+//!   3i32
+//! }
+//!
+//! fn main() i32 {
+//!   let mine = process.args();
+//!   if mine.len() > 1usize && mine[1usize].equals("child") { return child(); }
+//!
+//!   var args = List[String]();
+//!   match process.currentExe() {
+//!     case let Ok(exe) { args.push(String.from(exe.view())); }
+//!     case is Err { return 1i32; }
+//!   }
+//!   args.push(String.from("child"));
+//!
+//!   match process.run(args.view()) {
+//!     case let Ok(o) {
+//!       // print o.exitCode, o.success(), o.timedOut, o.stdout.trim(), o.stderr.trim()
+//!     }
+//!     case let Err(e) { ... String() <- e ... return 1i32; }
+//!   }
+//!
+//!   // A program that cannot be started is the Err
+//!   var missing = List[String]();
+//!   missing.push(String.from("no-such-program-anywhere"));
+//!   match process.run(missing.view()) {
+//!     case let Err(e) { ... String() <- e, e.notFound(), e.code ... }
+//!     case is Ok { ... }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! It prints (on Windows):
+//!
+//! ```text
+//! exit code 3, success no, timed out no
+//! stdout: to standard output
+//! stderr: to standard error
+//! run no-such-program-anywhere: The system cannot find the file specified
+//! notFound: yes, code 2
+//! ```
+//!
+//! ## An example: folder, environment, time limit, inherit
+//!
+//! A child prints its current folder's name and the variable `GREETING` (or
+//! `<none>`), or else writes a line, flushes and sleeps ten seconds. The parent
+//! runs it in a folder of its own with the variable set, then without either,
+//! then in a folder that is not there, then the sleeper under a time limit, then
+//! with `inherit`:
+//!
+//! ```text
+//! env.set("GREETING", "hello from the parent");
+//! match process.run(inFolder.view(), process.Options(), "scratch-options") { ... }
+//! env.unset("GREETING");
+//! match process.run(inFolder.view()) { ... }
+//! match process.run(inFolder.view(), process.Options(), "scratch-options/missing") { ... }
+//! match process.run(sleeper.view(), process.Options(timeout: Duration.fromMillis(300))) { ... }
+//! printFlush();
+//! match process.run(shared.view(), process.Options(inherit: true)) { ... }
+//! ```
+//!
+//! It prints (the third line starts with the path of the program's own
+//! executable, shortened here):
+//!
+//! ```text
+//! child says: scratch-options hello from the parent
+//! child says: cone-probes-docs4-2026-10-11 <none>
+//! run C:/.../runoptions.exe in scratch-options/missing: The directory name is invalid
+//! timed out yes, exit code 1, success no, wrote: going to sleep
+//! child, sharing this output:
+//! cone-probes-docs4-2026-10-11 <none>
+//! captured nothing: yes
+//! ```
+//!
+//! On POSIX a working folder that is not there or not a folder fails with ENOENT
+//! or ENOTDIR before anything is started.
+//!
+//! ## The watch hook
+//!
+//! With kind 1, `tid` is the crashing thread and `words` the debug event's
+//! exception words; with kind 2, `tid` is 0 and `words` null. `process` is the
+//! child's handle (Windows) or pid (POSIX).
+//!
+//! ## Arguments: an example
+//!
+//! `process.commandLine(args)` answers the line as a String, so a program can
+//! show what `run` will hand Windows. An argument that is not UTF-8 is refused
+//! (error 1113), as is one holding a NUL (error 87); an empty `args`, or a
+//! program name holding a `"`, is refused too (on POSIX a NUL, or an empty `args`,
+//! is refused with EINVAL). `runLine` takes the same Options and folder, and
+//! answers the same.
+//!
+//! ```text
+//! args:  tool, plain, two words, say "hi", (empty), C:\dir with space\
+//! line: tool plain "two words" "say \"hi\"" "" "C:\dir with space\\"
+//! child read: [plain][two words][say "hi"][][C:\dir with space\]
+//!
+//! process.runLine("cmd /c echo hello from cmd")
+//! runLine: hello from cmd
+//! ```
+//!
+//! ## The error
+//!
+//! An Err from `run`, `runLine` or `currentExe` holds a ProcessError:
+//!
+//! ```text
+//! op       the function that failed: "run", "runLine", "currentExe"
+//! program  the program, as run was given it (runLine's whole line)
+//! dir      the Path of the working folder it was to start in, or ""
+//! code     the system's error number, a u32 (GetLastError's, or errno's: ENOENT 2,
+//!          ENOTDIR 20, EINVAL 22, ...)
+//! ```
+//!
+//! The package names the Windows codes it gives or reads: `process.errorFileNotFound`
+//! (2), `errorPathNotFound` (3), `errorInvalidParameter` (87), `errorInvalidName`
+//! (123), `errorDirectory` (267) and `errorNoUnicodeTranslation` (1113). A code the
+//! system has no text for is told as its kind and number ('other, OS error 12345').
+//! `notFound()` is true for no such program (or no folder on its path):
+//! ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND, on POSIX ENOENT.
+//!
+//! ## This program: an example
+//!
+//! `process.currentExe()` answers a `Result[Path, ProcessError]`. `args()` is a
+//! `List[String]`; `main`'s argv loses whatever the code page cannot hold, `args()`
+//! does not.
+//!
+//! ```text
+//! // run with: first "second arg" é
+//! count: 4
+//! argument 1: first
+//! argument 2: second arg
+//! argument 3: é
+//! running myargs.exe (absolute: yes)
+//! ```
 
 mod process;
 

@@ -123,6 +123,107 @@
 //! HTTP/1.1 failure is the connection's); and one line saying what was
 //! wrong.
 //!
+//! ## Working with fields
+//! `add` is the way in, and `addUInt(name, n)` adds a number as its decimal text. `set(name, value)` replaces every field of that name with one; `remove(name)` removes them all and says how many it removed. `get(name)` is an `Option[&Array[u8]]`, the first value. `len()`, `nameAt(i)` and `valueAt(i)` walk the fields in order, and `isEmpty()` and `clear()` do what they say. A `Version` is `Http10`, `Http11`, `Http2` or `Http3`. A BodyLength's `isEmpty()`, `isSized()` and `isUnsized()` ask which kind it is; `kind` and `length` are public. The bytes of a body travel separately, in buffers.
+//!
+//! ## A worked example
+//! This program builds a request, shows the rules for fields, methods, statuses and bodies, and prints an error. Then comes what it prints.
+//!
+//! ```text
+//! mod msgs;
+//!
+//! import stdio use *;
+//! import collections use String;
+//! import http use *;
+//!
+//! fn main() {
+//!   // A request: method, target, authority; fields beside them
+//!   var req = RequestHead.make("GET", "/tiles/7/12.bin", "example.com");
+//!   req.headers.add("Accept", "application/octet-stream");
+//!   req.headers.add("Range", "bytes=0-65535");
+//!   printStr(req.methodName());
+//!   printStr(" ");
+//!   printStr(req.target.view());
+//!   printStr(" to ");
+//!   printStr(req.authority.view());
+//!   printStr(", ");
+//!   printUInt(u64.from(req.headers.len()));
+//!   printStr(" fields\n");
+//!
+//!   // Names compare ignoring case; the first value comes back
+//!   match req.headers.get("RANGE") {
+//!     case let Some(v) {
+//!       printStr("Range is ");
+//!       printStr(v as &str);
+//!       printStr("\n");
+//!     }
+//!     case is None[&Array[u8]] {printStr("no Range\n");}
+//!   }
+//!
+//!   // A field that is not allowed is refused, and nothing is added
+//!   let ok = req.headers.add("Bad Name", "x");
+//!   printStr(if ok {"added\n"} else {"refused: "});
+//!   printStr(checkFieldName("Bad Name"));
+//!   printStr("\n");
+//!   printStr(if req.headers.add("X-Note", "two\nlines") {"added\n"} else {"refused a value with a newline\n"});
+//!
+//!   // A repeated field is kept as often as it came; joined only when asked
+//!   var h = HttpHeaders();
+//!   h.add("Set-Cookie", "a=1");
+//!   h.add("Set-Cookie", "b=2");
+//!   h.add("Connection", "keep-alive, Upgrade");
+//!   printUInt(u64.from(h.count("set-cookie")));
+//!   printStr(" cookies; joined: ");
+//!   printStr(h.joined("Set-Cookie").view());
+//!   printStr("\n");
+//!   printStr(if h.hasToken("connection", "upgrade") {"Connection lists upgrade\n"} else {"no upgrade\n"});
+//!   h.set("Set-Cookie", "c=3");
+//!   printUInt(u64.from(h.count("Set-Cookie")));
+//!   printStr(" cookie after set\n");
+//!
+//!   // Methods, statuses, bodies
+//!   let m = methodOf("PUT");
+//!   printStr(if isIdempotent(m) && !isSafe(m) {"PUT is idempotent, not safe\n"} else {"?\n"});
+//!   printStr(if methodOf("get") == Method.Other {"'get' is not GET\n"} else {"?\n"});
+//!   printStr(reasonPhrase(404u16));
+//!   printStr("; ");
+//!   printStr(if isRedirect(302u16) {"302 is a redirect; "} else {"?; "});
+//!   printStr(if responseHasBody(Method.Head, 200u16) {"HEAD has a body\n"} else {"a response to HEAD has no body\n"});
+//!
+//!   var resp = ResponseHead.make(200u16);
+//!   resp.headers.addUInt("X-Count", 42u64);
+//!   match resp.headers.get("x-count") {
+//!     case let Some(v) {printStr(v as &str);}
+//!     case is None[&Array[u8]] {}
+//!   }
+//!   printStr("\n");
+//!   let body = BodyLength.sized(1024u64);
+//!   printStr(if body.isSized() && !body.isUnsized() {"sized\n"} else {"?\n"});
+//!
+//!   let err = HttpError.make(ErrorKind.Malformed, 400u16, "a header field's name has a space before its colon");
+//!   print <- err;
+//!   printStr("\n");
+//! }
+//! ```
+//!
+//! It prints:
+//!
+//! ```text
+//! GET /tiles/7/12.bin to example.com, 2 fields
+//! Range is bytes=0-65535
+//! refused: a field's name has a space or a tab in it, or before its colon
+//! refused a value with a newline
+//! 2 cookies; joined: a=1, b=2
+//! Connection lists upgrade
+//! 1 cookie after set
+//! PUT is idempotent, not safe
+//! 'get' is not GET
+//! Not Found; 302 is a redirect; a response to HEAD has no body
+//! 42
+//! sized
+//! malformed: a header field's name has a space before its colon
+//! ```
+//!
 //! URLs are the url package's, and the request and response with their
 //! bodies the client layer's (httpclient). Not here yet: typed accessors for
 //! particular fields (content types, ranges, caching); cookies; a body's

@@ -209,6 +209,179 @@
 //! `String() <- info` says it in a line, which is what a Stream's `describe` gives
 //! httpconn's `layerInfo`.
 //!
+//! ## Making a Client or a Server
+//! `Client.make(config)` and `Server.make(config)` each give a `Result`, and fail with a TlsError when the configuration cannot be loaded: a root bundle with no certificate, a file that cannot be read, a key that is not the certificate's. `Server.make(ServerConfig.make(&certFile, &keyFile))` is a server from a certificate chain and a private key in PEM files.
+//!
+//! ## A client that trusts a test server
+//! By default the operating system verifies the server. The test certificates the package keeps (`server.pem` and `server.key`, for `localhost` and `127.0.0.1`, under a test root the machine does not trust) show both answers: a client given the test root as its only trust anchor, and a client left to the system. The program is in two parts, a server on a thread and this client:
+//!
+//! ```text
+//! fn main() {
+//!   // ... the server thread and its port, as before ...
+//!   var address = String.from("https://127.0.0.1:");
+//!   address.appendUInt(u64.from(port));
+//!   address.append("/");
+//!
+//!   // A client that trusts the test root, and only it
+//!   var trusting = httpclient.Config.make();
+//!   trusting.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+//!   trusting.tlsConfig.offline = true;
+//!   var lp = Loop.mustMake();
+//!   var client = httpclient.Client.make(trusting);
+//!   let ok = client.fetchWhole(&mut lp, httpclient.Request.get(address.view()), 4096usize);
+//!   printStr(if ok.isOk() {"trusting client: "} else {"trusting client failed: "});
+//!   printUInt(u64.from(ok.status));
+//!   printStr(" ");
+//!   printStr(ok.body.view());
+//!   printStr("\n");
+//!
+//!   // A client that asks the operating system, which has never heard of that root
+//!   var asking = httpclient.Config.make();
+//!   asking.tlsConfig.offline = true;
+//!   var lp2 = Loop.mustMake();
+//!   var client2 = httpclient.Client.make(asking);
+//!   let refused = client2.fetchWhole(&mut lp2, httpclient.Request.get(address.view()), 4096usize);
+//!   printStr("asking the OS: ");
+//!   print <- toDebug(&refused.outcome);
+//!   printStr(", ");
+//!   print <- refused.failure;
+//!   printStr("\n");
+//!
+//!   client.abortAll(&mut lp);
+//!   client2.abortAll(&mut lp2);
+//!   stop.store(true);
+//!   server.join();
+//! }
+//! ```
+//!
+//! On Windows it prints the following; the system verifier's own words differ on Linux, where they carry OpenSSL's verify result:
+//!
+//! ```text
+//! trusting client: 200 secure
+//! asking the OS: Failed, tls: closed: certificate untrusted: A certificate chain processed, but terminated in a root certificate which is not trusted by the trust provider (Windows 0x800b0109)
+//! ```
+//!
+//! ## A worked example without a socket
+//! The program moves the bytes between a client's session and a server's by hand, which is all a Session needs from its owner. `certs(name)` makes the Path of one of the test certificates. The second client session asks for a name the certificate is not for, and fails.
+//!
+//! ```text
+//! // Move what each side has to send to the other until neither has any;
+//! // what each reads is appended to its string
+//! fn pump(c: &mut tls.Session, s: &mut tls.Session, cin: &mut String, sin: &mut String) {
+//!   var buf = Array[u8, 20000]() <- fill 0u8;
+//!   var moved = true;
+//!   while moved {
+//!     moved = false;
+//!     while c.pending() > 0usize {
+//!       let n = c.transmit(&mut buf[0usize ..< 20000usize]);
+//!       s.feed(&buf[0usize ..< n]);
+//!       moved = true;
+//!     }
+//!     while s.pending() > 0usize {
+//!       let n = s.transmit(&mut buf[0usize ..< 20000usize]);
+//!       c.feed(&buf[0usize ..< n]);
+//!       moved = true;
+//!     }
+//!     while c.canRead() {
+//!       let n = c.read(&mut buf[0usize ..< 20000usize]);
+//!       if n == 0usize {break;}
+//!       cin.appendBytes(&buf[0usize ..< n]);
+//!     }
+//!     while s.canRead() {
+//!       let n = s.read(&mut buf[0usize ..< 20000usize]);
+//!       if n == 0usize {break;}
+//!       sin.appendBytes(&buf[0usize ..< n]);
+//!     }
+//!   }
+//! }
+//!
+//! fn main() {
+//!   // The server's side: its certificate chain and key
+//!   let certFile = certs("server.pem");
+//!   let keyFile = certs("server.key");
+//!   let server = tls.Server.make(tls.ServerConfig.make(&certFile, &keyFile));
+//!
+//!   // The client's side: trusts the test root alone
+//!   var rootPem = String();
+//!   let caFile = certs("ca.pem");
+//!   match fs.readFile(&caFile) {
+//!     case var Ok(r) {rootPem <=> r;}
+//!     case let Err(e) {}
+//!   }
+//!   var config = tls.ClientConfig.make();
+//!   config.verify = tls.Verifier.roots(rootPem.view());
+//!
+//!   match server {
+//!     case let Ok(srv) {
+//!       match tls.Client.make(config) {
+//!         case let Ok(cl) {
+//!           // One session each; no socket anywhere
+//!           var c = cl.session("localhost");
+//!           var s = srv.session();
+//!           var cin = String();
+//!           var sin = String();
+//!           pump(&mut c, &mut s, &mut cin, &mut sin);
+//!           printStr(if c.isOpen() && s.isOpen() {"handshake done\n"} else {"no handshake\n"});
+//!           let info = c.info();
+//!           printStr(info.versionName.view());
+//!           printStr(" ");
+//!           printStr(info.cipher.view());
+//!           printStr(", ALPN ");
+//!           printStr(info.alpn.view());
+//!           printStr(", verified by ");
+//!           print <- toText(&info.verifiedBy);
+//!           printStr("\n");
+//!
+//!           // Plaintext in, ciphertext out, and the other way
+//!           c.write("ping");
+//!           pump(&mut c, &mut s, &mut cin, &mut sin);
+//!           printStr("server read: ");
+//!           printStr(sin.view());
+//!           printStr("\n");
+//!           s.write("pong");
+//!           pump(&mut c, &mut s, &mut cin, &mut sin);
+//!           printStr("client read: ");
+//!           printStr(cin.view());
+//!           printStr("\n");
+//!
+//!           // Closing is a message too
+//!           c.close();
+//!           pump(&mut c, &mut s, &mut cin, &mut sin);
+//!           printStr(if s.peerEnded() {"the server saw the client close\n"} else {"still open\n"});
+//!           printStr(if s.info().closeNotify {"...with a close_notify\n"} else {"...without one\n"});
+//!
+//!           // The same client, the wrong name
+//!           var c2 = cl.session("example.org");
+//!           var s2 = srv.session();
+//!           pump(&mut c2, &mut s2, &mut cin, &mut sin);
+//!           if c2.isFailed() {
+//!             let why = String() <- c2.error();
+//!             printStr(why.view());
+//!           } else {
+//!             printStr("no failure");
+//!           }
+//!           printStr("\n");
+//!         }
+//!         case let Err(e) {print <- e;}
+//!       }
+//!     }
+//!     case let Err(e) {print <- e;}
+//!   }
+//! }
+//! ```
+//!
+//! It prints:
+//!
+//! ```text
+//! handshake done
+//! TLSv1.3 TLS_AES_256_GCM_SHA384, ALPN http/1.1, verified by roots
+//! server read: ping
+//! client read: pong
+//! the server saw the client close
+//! ...with a close_notify
+//! tls: certificate name mismatch: hostname mismatch (OpenSSL's verify result 62)
+//! ```
+//!
 //! ## Windows and linux
 //!
 //! The OS's verifier is crypt32's on Windows (SecTrust on

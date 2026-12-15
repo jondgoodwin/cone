@@ -162,6 +162,229 @@
 //! HTTP/2, the stream). An HTTP/1.1 server answers one request at a time per
 //! connection; a pipelined one is read when the answer before it is whole.
 //!
+//! ## Expect: 100-continue
+//!
+//! A server that wants a request's body only on its say-so sees `Expect: 100-continue` in the request's head and calls `drv.sendContinue(req)`; `drv.sendInterim(req, head)` sends another 1xx. The client that sent the field may queue its body at once, but the bytes go only when the 100 comes (it sees an `Interim` event), or when the expect timeout, one second unless `Config.protocol` (http1's) says otherwise, passes without one.
+//!
+//! A server that listens on `SocketAddr.localhost(port)` is reached on `127.0.0.1` only (port 0 asks for any free port, and `drv.localAddr(&lp, listener)` says which); `SocketAddr.v4(a, b, c, d, port)` makes any other address. `drv.stopListening(lp, l)` stops one listener and leaves its connections; `drv.abortAll(lp)` aborts every connection and stops every listener.
+//!
+//! ## A server and a client
+//!
+//! The same driver can be a server and a client at once. The program below is a whole server and a client to try it with, on one loop. The server keeps a `Pending` for each request it is reading, since a request's events can interleave with another connection's; at `End` it takes the `Pending` out and routes it; at a final event it forgets one it never answered. (The body is copied out, or the `Pending` moved in whole, before the answer is started, since answering changes the driver and the compiler refuses to lend a string across that.) The client asks three things, one after another on one kept-alive connection, and prints what comes back.
+//!
+//! ```cone
+//! mod server;
+//!
+//! import stdio use *;
+//! import collections use List, String;
+//! import time use Instant, Duration;
+//! import iobuf use *;
+//! import iocore use Loop, SocketAddr, forever;
+//! import http use *;
+//! import httpconn use *;
+//!
+//! const tokServer = 100u64;
+//! const tokConn = 1u64;
+//! const tokReq = 2u64;
+//!
+//! // A request being read: what its head said, and its body so far
+//! struct Pending {
+//!   pub req: ReqId;
+//!   pub method: Method;
+//!   pub target: String;
+//!   pub body: String;
+//! }
+//!
+//! fn find(pending: &List[Pending], req: ReqId) usize {
+//!   var k = 0usize;
+//!   while k < pending.len() {
+//!     if pending[k].req == req {return k;}
+//!     k = k + 1usize;
+//!   }
+//!   pending.len()
+//! }
+//!
+//! // Answer with a body that is a whole text
+//! fn reply(drv: &mut Driver, req: ReqId, status: u16, text: &Array[u8]) {
+//!   var head = ResponseHead.make(status);
+//!   head.headers.add("Content-Type", "text/plain");
+//!   drv.respond(req, head, BodyLength.sized(u64.from(text.len)));
+//!   var buf = IoBuf(text.len + 1usize);
+//!   buf.append(text);
+//!   drv.sendData(req, buf);
+//!   drv.finish(req);
+//! }
+//!
+//! // The routes: a request read whole
+//! fn route(drv: &mut Driver, p: Pending) {
+//!   if p.method == Method.Get && p.target.view() == "/" {
+//!     reply(drv, p.req, 200u16, "Hello from Cone.\n");
+//!   } else if p.method == Method.Post && p.target.view() == "/echo" {
+//!     reply(drv, p.req, 200u16, p.body.view());
+//!   } else {
+//!     reply(drv, p.req, 404u16, "No such page.\n");
+//!   }
+//! }
+//!
+//! // What the server does with one event of its own
+//! fn serve(drv: &mut Driver, pending: &mut List[Pending], e: &mut Event) {
+//!   if e.kind == EventKind.Request {
+//!     pending.push(Pending(e.req, e.request.method, e.request.target.clone(), String()));
+//!   } else if e.kind == EventKind.Data {
+//!     let k = find(pending, e.req);
+//!     if k < pending.len() {(&mut pending[k]).body.appendBytes(e.buf.view());}
+//!     drv.release(e.req, e.buf.len());
+//!   } else if e.kind == EventKind.End {
+//!     let k = find(pending, e.req);
+//!     if k < pending.len() {
+//!       pending.swap(k, pending.len() - 1usize);
+//!       match pending.pop() {
+//!         case let Some(p) {route(drv, p);}
+//!         case is None[Pending] {}
+//!       }
+//!     }
+//!   } else if e.isTerminal() {
+//!     // Done, or the connection failed first: either way, the request is over
+//!     let k = find(pending, e.req);
+//!     if k < pending.len() {
+//!       pending.swap(k, pending.len() - 1usize);
+//!       pending.pop();
+//!     }
+//!   }
+//! }
+//!
+//! // The client's requests, one after another on one kept-alive connection
+//! fn ask(drv: &mut Driver, lp: &mut Loop, conn: ConnId, step: u32) {
+//!   if step == 0u32 {
+//!     drv.request(lp, conn, RequestHead.get("/", "localhost"), BodyLength(), Sink.Here(tokReq));
+//!   } else if step == 1u32 {
+//!     drv.request(lp, conn, RequestHead.get("/nothing", "localhost"), BodyLength(), Sink.Here(tokReq));
+//!   } else {
+//!     drv.request(lp, conn, RequestHead.make("POST", "/echo", "localhost"), BodyLength.sized(12u64),
+//!       Sink.Here(tokReq));
+//!   }
+//! }
+//!
+//! fn main() {
+//!   var lp = Loop.mustMake();
+//!   var drv = Driver.make(Config.make());
+//!
+//!   // Listen on any free port of this machine
+//!   var port = 0u16;
+//!   match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+//!     case let Ok(l) {
+//!       match drv.localAddr(&lp, l) {
+//!         case let Ok(a) {port = a.port();}
+//!         case let Err(e) {}
+//!       }
+//!     }
+//!     case let Err(e) {print <- e;}
+//!   }
+//!
+//!   // A client on the same loop asks it three things
+//!   let conn = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn));
+//!   var step = 0u32;
+//!   ask(&mut drv, &mut lp, conn, step);
+//!   var pending = List[Pending]();
+//!   var events = List[Event]();
+//!   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
+//!   while step < 3u32 && Instant.now() < giveUp {
+//!     drv.poll(&uni lp, giveUp, &uni events);
+//!     var k = 0usize;
+//!     while k < events.len() {
+//!       let e = &mut events[k];
+//!       k = k + 1usize;
+//!       if e.token == tokServer {
+//!         serve(&mut drv, &mut pending, e);
+//!       } else if e.token == tokReq {
+//!         if e.kind == EventKind.Response {
+//!           printUInt(u64.from(e.response.status));
+//!           printStr(" ");
+//!           printStr(reasonPhrase(e.response.status));
+//!           printStr(": ");
+//!         } else if e.kind == EventKind.Data {
+//!           printStr(e.buf.view() as &str);
+//!           drv.release(e.req, e.buf.len());
+//!         } else if e.kind == EventKind.Writable {
+//!           var buf = IoBuf(16usize);
+//!           buf.append("hello, Cone\n");
+//!           drv.sendData(e.req, buf);
+//!           drv.finish(e.req);
+//!         } else if e.isTerminal() {
+//!           step = step + 1u32;
+//!           if step < 3u32 {ask(&mut drv, &mut lp, conn, step);}
+//!         }
+//!       }
+//!     }
+//!     events.clear();
+//!   }
+//!   drv.abortAll(&uni lp);
+//! }
+//! ```
+//!
+//! Output:
+//!
+//! ```text
+//! 200 OK: Hello from Cone.
+//! 404 Not Found: No such page.
+//! 200 OK: hello, Cone
+//! ```
+//!
+//! ## Streaming a body
+//!
+//! A body is never gathered whole, in either direction. A server sends one a piece at a time with `sendData`, which takes the buffer (`None` comes back) or hands it back, `Some(buf)`, when the connection already has a watermark's worth waiting to go out. A `Writable` event then says there is room again. The same holds for a client sending a request body. In the other direction, a body the program receives is on loan: `drv.release(req, n)` says it is done with `n` bytes, and once `bodyWindow` bytes (256 KiB) are out unreleased the driver stops reading and TCP's own flow control holds the peer.
+//!
+//! An unknown length is sent with `BodyLength.unsized()`, which HTTP/1.1 writes in the chunked coding, and `finishWith(req, trailers)` ends it with trailer fields.
+//!
+//! The server below sends 1 MiB in 64 KiB pieces, stopping when a piece is refused, and the client checks every byte. Its main loop is the previous program's, with these two parts changed:
+//!
+//! ```text
+//! // A response going out: how much of it has been sent
+//! struct Sending {
+//!   pub req: ReqId;
+//!   pub sent: usize;
+//!   pub active: bool;
+//! }
+//!
+//! // Send as many pieces as the connection takes now; finish when all are gone
+//! fn sendPieces(drv: &mut Driver, s: &mut Sending) {
+//!   while s.sent < total {
+//!     var buf = IoBuf(piece);
+//!     let room = buf.spare();
+//!     var i = 0usize;
+//!     while i < piece {
+//!       room[i] = u8.from((s.sent + i) % 251usize);
+//!       i = i + 1usize;
+//!     }
+//!     buf.setLen(piece);
+//!     match drv.sendData(s.req, buf) {
+//!       case is None[IoBuf] {s.sent = s.sent + piece;}     // taken
+//!       else {return;}                                      // refused: wait for Writable
+//!     }
+//!   }
+//!   drv.finish(s.req);
+//!   s.active = false;
+//! }
+//!
+//! // ... in the loop over the events, for the server's:
+//! if e.kind == EventKind.End {
+//!   // The request is read; answer with a body of known length, sent as the connection takes it
+//!   drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(total)));
+//!   out.req = e.req;
+//!   out.active = true;
+//!   sendPieces(&mut drv, &mut out);
+//! } else if e.kind == EventKind.Writable && out.active {
+//!   writable = writable + 1u32;
+//!   sendPieces(&mut drv, &mut out);
+//! }
+//! ```
+//!
+//! The program prints (`total` is 1048576 and `piece` 65536):
+//!
+//! ```text
+//! 1048576 bytes received, 0 wrong; the server was told to wait at least once
+//! ```
+//!
 //! ## Sinks
 //!
 //! Where events go, and the token they carry back (plain data the
@@ -248,6 +471,8 @@
 //! handshake's, are not the request's). A request may be retried on
 //! another connection when unsent, or when idempotent and noResponse: the
 //! client layer's decision (invariant I21), which these two say exactly.
+//!
+//! `toText` joins a failure's parts as the stage, the kind, then the system's number and its words, for example `connect: closed: ... (connection refused, OS error 10061: ...)`. A `Tls` stage's words already hold the certificate verifier's number and text. The error kind of a number is `IoError(code).kind()`; a certificate verifier's number is read as a `TlsErrorKind` by `tls.certErrorKind(code)`, the same on both systems.
 //!
 //! LAYERS: the seam for TLS. Between the socket and the protocol core is a
 //! byte-stream layer, a Layer: the bytes that came off the wire go in by
@@ -388,6 +613,22 @@
 //!   binds), counted over 'ServerConn.queuedCapacity(stream)', which says 0 for an
 //!   HTTP/2 stream with nothing of its own queued (so every stream may always queue one piece). The queued
 //!   blocks are at most the share plus one block a stream, at most 'h2.maxConcurrentStreams' (row 1187).
+//!
+//! ## Configuration
+//!
+//! `Config.make()` gives the defaults, each a public field to change:
+//!
+//! ```text
+//! protocol         http1.Config: the bounds and timeouts of HTTP/1.1
+//! connectTimeout   10 s: the whole of a client connection's lookup and connect
+//! recvSize         16 KiB: each receive's buffer
+//! sendDepth        4 sends in flight per connection
+//! maxConnections   10,000: an accept past it is not made
+//! maxWaiting       1: requests that may wait on a busy HTTP/1.1 connection
+//! lingerTimeout    2 s: a closing connection sends its FIN and waits that long for the peer's
+//! acceptDepth      4 accepts outstanding per listener
+//! idleRecvReady    true: an idle connection waits with a zero-byte receive and pins no buffer
+//! ```
 //!
 //! ## Diagnostics
 //!

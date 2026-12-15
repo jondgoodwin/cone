@@ -134,6 +134,144 @@
 //! its own loop and client, for a program that wants one URL and nothing
 //! more.
 //!
+//! ## Requests and responses
+//!
+//! `Request.get(url)` is a request for a URL written as text, `Request.make(method, url)` any method's, and `Request.to(method, Url)` takes a parsed `Url`. A `Request` has public fields to set: `headers`, `body` (a `String`, sent whole with its `Content-Length`), `intent` and `score`, `deadline` (an absolute `Instant`), `group` (an `Option[CancelGroup]`) and `maxRedirects`.
+//!
+//! `fetchWhole` gives a `Response`: `outcome` (an `EventKind`: `Done`, `Failed`, `Cancelled` or `TimedOut`; `isOk()` is true of `Done`), `status`, `version`, `headers`, the whole `body` as a `String`, `url` (the URL that answered, after any redirects), `failure` and `timing`. A 404 is an answer, not a failure. A failure says where it failed, by its `stage`.
+//!
+//! ## Example: fetching whole
+//!
+//! The server in this example is httpconn's, with three more routes, run by a thread of its own whose listening port it sends back on a channel: `/` answers 200 `Hello from Cone.`, `/old` answers 302 with `Location: /`, `/echo` answers 200 with the method, a space and the body it was sent, and `/reset` resets the connection without an answer. The server needs a thread of its own because `fetchWhole` polls the loop itself, so a loop that also runs a server's driver cannot use it. The client is:
+//!
+//! ```text
+//! fn urlOf(port: u16, path: &str) String {
+//!   var u = String.from("http://127.0.0.1:");
+//!   u.appendUInt(u64.from(port));
+//!   u.append(path);
+//!   u
+//! }
+//!
+//! fn show(label: &str, r: &Response) {
+//!   printStr(label);
+//!   printStr(": ");
+//!   if r.isOk() {
+//!     printUInt(u64.from(r.status));
+//!     printStr(" ");
+//!     printStr(r.body.view());
+//!     printStr("  (");
+//!     printUInt(u64.from(r.timing.redirects));
+//!     printStr(" redirects, ");
+//!     printUInt(u64.from(r.timing.attempts));
+//!     printStr(" requests, ");
+//!     printStr(if r.timing.reused {"kept connection"} else {"new connection"});
+//!     printStr(")\n");
+//!   } else {
+//!     print <- toDebug(&r.outcome);
+//!     printStr(", ");
+//!     print <- toText(&r.failure.stage);
+//!     printStr(" stage\n");
+//!   }
+//! }
+//!
+//! fn main() {
+//!   // The server, on its own thread, and the port it listens on
+//!   var portTx: Sender[u16];
+//!   var portRx: Receiver[u16];
+//!   portTx, portRx = Channel[u16].make();
+//!   let stop = Arc[imm, Atomic[bool]](Atomic[bool].of(false));
+//!   let server = thread.start(ServerArgs(portTx, stop), &serverThread);
+//!   var port = 0u16;
+//!   match portRx.recv() {
+//!     case let Some(p) {port = p;}
+//!     case is None[u16] {}
+//!   }
+//!
+//!   var lp = Loop.mustMake();
+//!   var client = Client.make(Config.make());
+//!
+//!   // One call, the whole body: up to 64 KiB of it
+//!   let hello = client.fetchWhole(&mut lp, Request.get(urlOf(port, "/").view()), 65536usize);
+//!   show("GET /", &hello);
+//!
+//!   // A redirect is followed; the URL that answered is on the response
+//!   let moved = client.fetchWhole(&mut lp, Request.get(urlOf(port, "/old").view()), 65536usize);
+//!   show("GET /old", &moved);
+//!   printStr(if moved.url.view() == urlOf(port, "/").view() {"  answered by the URL of /\n"} else {"  answered by another URL\n"});
+//!
+//!   // Redirects are the caller's to follow when it says none
+//!   var stay = Request.get(urlOf(port, "/old").view());
+//!   stay.maxRedirects = 0u32;
+//!   let still = client.fetchWhole(&mut lp, stay, 65536usize);
+//!   show("GET /old, no redirects", &still);
+//!   match still.headers.get("location") {
+//!     case let Some(v) {
+//!       printStr("  Location: ");
+//!       printStr(v as &str);
+//!       printStr("\n");
+//!     }
+//!     case is None[&Array[u8]] {}
+//!   }
+//!
+//!   // A POST with a body and a header field
+//!   var post = Request.make("POST", urlOf(port, "/echo").view());
+//!   post.headers.add("Content-Type", "text/plain");
+//!   post.body = String.from("sent whole");
+//!   let echoed = client.fetchWhole(&mut lp, post, 65536usize);
+//!   show("POST /echo", &echoed);
+//!
+//!   // A page that is not there is an answer, not a failure
+//!   let missing = client.fetchWhole(&mut lp, Request.get(urlOf(port, "/missing").view()), 65536usize);
+//!   show("GET /missing", &missing);
+//!
+//!   // A failure says where it failed
+//!   let bad = client.fetchWhole(&mut lp, Request.get("ftp://127.0.0.1/"), 65536usize);
+//!   show("GET ftp://", &bad);
+//!   printStr("  ");
+//!   print <- bad.failure;
+//!   printStr("\n");
+//!
+//!   // A GET is repeated on a fresh connection when the first is reset under it; two repeats, then it fails
+//!   let reset = client.fetchWhole(&mut lp, Request.get(urlOf(port, "/reset").view()), 65536usize);
+//!   show("GET /reset", &reset);
+//!   printUInt(u64.from(reset.failure.attempts));
+//!   printStr(" attempts\n");
+//!
+//!   let s = client.stats();
+//!   printUInt(s.fetches);
+//!   printStr(" fetches, ");
+//!   printUInt(s.reused);
+//!   printStr(" on a kept connection, ");
+//!   printUInt(s.retries);
+//!   printStr(" retries, ");
+//!   printUInt(s.redirects);
+//!   printStr(" redirects\n");
+//!
+//!   client.abortAll(&mut lp);
+//!   stop.store(true);
+//!   server.join();
+//! }
+//! ```
+//!
+//! It prints:
+//!
+//! ```text
+//! GET /: 200 Hello from Cone.  (0 redirects, 1 requests, new connection)
+//! GET /old: 200 Hello from Cone.  (1 redirects, 2 requests, kept connection)
+//!   answered by the URL of /
+//! GET /old, no redirects: 302 moved  (0 redirects, 1 requests, kept connection)
+//!   Location: /
+//! POST /echo: 200 POST sent whole  (0 redirects, 1 requests, kept connection)
+//! GET /missing: 404 No such page.  (0 redirects, 1 requests, kept connection)
+//! GET ftp://: Failed, url stage
+//!   url: malformed: only http and https URLs are fetched
+//! GET /reset: Failed, read stage
+//! 3 attempts
+//! 7 fetches, 6 on a kept connection, 2 retries, 1 redirects
+//! ```
+//!
+//! `fetchWhole` follows the redirect of `/old` and the answer's `url` is that of `/`; with `maxRedirects` set to 0 the 302 is the answer and its `Location` is read from the headers. The reset `GET` is repeated on a fresh connection twice, then fails at the `read` stage with 3 attempts.
+//!
 //! ## Pools
 //!
 //! Connections are pooled per ORIGIN, the URL's scheme, host and port
@@ -189,6 +327,94 @@
 //! Priority field and PRIORITY_UPDATE are to come). An intent is strict: a
 //! Background request waits while any Urgent one does for the same
 //! connections.
+//!
+//! ## Events and the order of fetches
+//!
+//! `reprioritize(id, intent, score)` changes a waiting fetch's place and says whether it still could (a fetch already under way keeps what it has). At most `maxQueued` (10,000) requests wait; past that a fetch is Failed at once, at `Stage.Queue`.
+//!
+//! The program below limits the client to one connection, so the order shows, and sends five fetches before it first polls, one of them cancelled while it waits. (The server answers every GET with 200 and its own target as the body; the first number on each line is the fetch's token.) The server thread, its port and `urlOf` are as in the example above, and `getAt(port, path, intent)` is a GET of a path at an intent:
+//!
+//! ```text
+//! fn getAt(port: u16, path: &str, intent: Intent) Request {
+//!   var r = Request.get(urlOf(port, path).view());
+//!   r.intent = intent;
+//!   r
+//! }
+//!
+//! fn main() {
+//!   // ... the server thread and its port, as before ...
+//!
+//!   // One connection to an origin at a time, so the order requests are
+//!   // given it shows
+//!   var config = Config.make();
+//!   config.maxPerOrigin = 1u32;
+//!   var lp = Loop.mustMake();
+//!   var client = Client.make(config);
+//!
+//!   // Five requests, asked for in this order; the fourth is changed its mind about
+//!   client.send(&mut lp, getAt(port, "/background", Intent.Background), Sink.Here(1u64));
+//!   client.send(&mut lp, getAt(port, "/prefetch", Intent.Prefetch), Sink.Here(2u64));
+//!   client.send(&mut lp, getAt(port, "/visible", Intent.Visible), Sink.Here(3u64));
+//!   let dropped = client.send(&mut lp, getAt(port, "/cancelled", Intent.Visible), Sink.Here(4u64));
+//!   client.send(&mut lp, getAt(port, "/urgent", Intent.Urgent), Sink.Here(5u64));
+//!   client.cancel(&mut lp, dropped);
+//!
+//!   // Each fetch's events, as they come
+//!   var events = List[Event]();
+//!   var finals = 0u32;
+//!   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
+//!   while finals < 5u32 && Instant.now() < giveUp {
+//!     client.poll(&mut lp, giveUp, &mut events);
+//!     var k = 0usize;
+//!     while k < events.len() {
+//!       let e = &mut events[k];
+//!       k = k + 1usize;
+//!       printUInt(e.token);
+//!       printStr(" ");
+//!       print <- toDebug(&e.kind);
+//!       if e.kind == EventKind.Response {
+//!         printStr(" ");
+//!         printUInt(u64.from(e.response.status));
+//!       } else if e.kind == EventKind.Data {
+//!         printStr(" ");
+//!         printStr(e.buf.view() as &str);
+//!         client.release(e.id, e.buf.len());
+//!       } else if e.isTerminal() {
+//!         finals = finals + 1u32;
+//!       }
+//!       printStr("\n");
+//!     }
+//!     events.clear();
+//!   }
+//!   client.abortAll(&mut lp);
+//!   stop.store(true);
+//!   server.join();
+//! }
+//! ```
+//!
+//! It prints:
+//!
+//! ```text
+//! 4 Cancelled
+//! 5 Response 200
+//! 5 Data /urgent
+//! 5 End
+//! 5 Done
+//! 3 Response 200
+//! 3 Data /visible
+//! 3 End
+//! 3 Done
+//! 2 Response 200
+//! 2 Data /prefetch
+//! 2 End
+//! 2 Done
+//! 1 Response 200
+//! 1 Data /background
+//! 1 End
+//! 1 Done
+//! ```
+//!
+//! The cancelled fetch is answered at once; the rest go by intent, Urgent first and Background last, however they were asked for.
 //!
 //! ## Http/2
 //!
@@ -360,6 +586,10 @@
 //! Queue, Resolve, Connect, Read, Write, Http, Tls, Closed, Limit, Redirect),
 //! the system's own number when the OS gave one, an http.HttpError (its
 //! kind, detail, and noResponse), `unsent`, and how many attempts were made.
+//!
+//! ## Configuration
+//!
+//! `Config.make()` gives the defaults, each a public field to change: `conn` (an `httpconn.Config`, its driver's), `tlsConfig` (a `tls.ClientConfig`), `http2`, `maxPerOrigin`, `maxTotal`, `idleTimeout`, `maxLifetime`, `maxQueued`, `maxRetries`, `maxRedirects`, `maxOrigins`, `maxStreamsPerConnection`, `userAgent` (`cone-httpclient/0.1`) and the HTTP/3 fields. A failure's `toText` joins its stage, kind and the system's number and words; a stage's and an intent's `toText` name the enums, and `toDebug` an event's kind.
 //!
 //! ## Diagnostics
 //!
