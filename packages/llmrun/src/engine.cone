@@ -302,7 +302,7 @@ pub fn planModel(path: &Path, options: &LoadOptions, bindingSize: u64, deviceLoc
   Ok[PlanSummary, LlmError](PlanSummary(p.sizes.len(), p.specs.len(), p.budget))
 }
 
-fn norm(model: &gguf.Model, file: &Array[u8], device: &mut Device, name: &str, n: usize) Result[Buffer, LlmError] {
+fn norm(model: &gguf.Model, file: &Array[u8], device: &uni Device, name: &str, n: usize) Result[Buffer, LlmError] {
   match model.find(name) {
     case let Some(t) {
       if t.dims.len() != 1usize || usize.from(*t.dims[0usize]) != n || t.kind.code() != QTYPE_F32 {
@@ -386,7 +386,7 @@ pub struct Engine {
   // Open a GGUF file and put the model on the device. The device must be made with 'ComputeRequest.largeBuffers'
   // (weights are bound in buffers over WebGPU's 128 MiB). Answers why not when the file is not a model this build
   // runs, a tensor is of a type with no kernel, or the model and its cache would not fit the GPU's memory.
-  pub fn open(device: &mut Device, path: &Path, options: &LoadOptions) Result[Engine, LlmError] {
+  pub fn open(device: &uni Device, path: &Path, options: &LoadOptions) Result[Engine, LlmError] {
     if options.ctx == 0usize || options.chunk == 0usize {
       return Err[Engine, LlmError](LlmError(String.from("llmrun: the context and the chunk must be positive")));
     }
@@ -394,17 +394,17 @@ pub struct Engine {
     Engine.parsed(device, f, options)
   }
 
-  fn parsed(device: &mut Device, mapped: fs.MappedFile, options: &LoadOptions) Result[Engine, LlmError] {
+  fn parsed(device: &uni Device, mapped: fs.MappedFile, options: &LoadOptions) Result[Engine, LlmError] {
     let m = gguf.parse(mapped.view())?;
     Engine.described(device, mapped, m, options)
   }
 
-  fn described(device: &mut Device, mapped: fs.MappedFile, model: gguf.Model, options: &LoadOptions) Result[Engine, LlmError] {
+  fn described(device: &uni Device, mapped: fs.MappedFile, model: gguf.Model, options: &LoadOptions) Result[Engine, LlmError] {
     let info = readInfo(&model)?;
     Engine.placed(device, mapped, model, info, options)
   }
 
-  fn placed(device: &mut Device, mapped: fs.MappedFile, model: gguf.Model, info: ModelInfo, options: &LoadOptions) Result[Engine, LlmError] {
+  fn placed(device: &uni Device, mapped: fs.MappedFile, model: gguf.Model, info: ModelInfo, options: &LoadOptions) Result[Engine, LlmError] {
     let shape = info.shape.clone();
     var plan = makePlan(&model, &info, options, device.maxStorageBufferBindingSize, device.compute.deviceLocalBytes)?;
     let specs, sizes = plan.(specs, sizes);
@@ -524,7 +524,7 @@ pub struct Engine {
   // Run 'tokens' after the ones already run, in chunks, and answer the logits of the last (vocab f32s; none when
   // 'wantLogits' is false, which skips the output layer). Fails, with the position unchanged, if they would run
   // past the cache or a token is outside the vocabulary.
-  pub fn feed(self: &mut, device: &mut Device, tokens: &Array[u32], wantLogits: bool) Result[List[f32], LlmError] {
+  pub fn feed(self: &mut, device: &uni Device, tokens: &Array[u32], wantLogits: bool) Result[List[f32], LlmError] {
     if tokens.len == 0usize { return Err[List[f32], LlmError](LlmError(String.from("llmrun: no tokens to run"))); }
     if pos + tokens.len > ctx {
       var m = String.from("llmrun: the context is full (");
@@ -546,7 +546,7 @@ pub struct Engine {
   }
 
   // One job: 'tokens' (at most 'chunk') at positions pos0 .. through every layer
-  fn forward(self: &mut, device: &mut Device, tokens: &Array[u32], pos0: usize, wantLogits: bool) Result[List[f32], LlmError] {
+  fn forward(self: &mut, device: &uni Device, tokens: &Array[u32], pos0: usize, wantLogits: bool) Result[List[f32], LlmError] {
     let s = &info.shape;
     let n = tokens.len;
     let dim = s.dim;
@@ -602,7 +602,7 @@ pub struct Engine {
   // A job over the resident buffers (slot = index; the parameter slab the one after them) that keeps its bind
   // groups for the next: the first from the buffers in 'resident', every later one from the last job's
   // Completion, whose buffers (and bind groups) it takes over, the job's own (the logits' readback) left to be freed
-  fn startJob(self: &mut, device: &mut Device) Job {
+  fn startJob(self: &mut, device: &uni Device) Job {
     match last.pop() {
       case var Some(c) { return c.again(device, u32.from(nres + 1usize)); }
       case is None { }
@@ -662,7 +662,7 @@ fn addUploaded(device: &mut Device, resident: &mut List[Buffer], words: List[u32
 }
 
 // y = W x for one vector (a matvec) or n of them (a matmul)
-fn mm(k: &Kernels, job: &mut Job, device: &mut Device, w: &WRef, x: u32, y: u32, n: usize) bool {
+fn mm(k: &Kernels, job: &uni Job, device: &uni Device, w: &WRef, x: u32, y: u32, n: usize) bool {
   if n == 1usize {
     return k.matvecAt(job, device, w.buf, x, y, w.qtype, w.rows, w.cols, w.off, 0usize, 0usize);
   }
@@ -671,7 +671,7 @@ fn mm(k: &Kernels, job: &mut Job, device: &mut Device, w: &WRef, x: u32, y: u32,
 
 // Record the whole forward pass of n tokens at pos0 .. into the job, whose slots 0 .. are the resident buffers.
 // Answers false if any kernel refused (nothing wrong with the engine: a size beyond a kernel's limit).
-fn recordForward(e: &Engine, job: &mut Job, device: &mut Device, n: usize, pos0: usize, wantLogits: bool) bool {
+fn recordForward(e: &Engine, job: &uni Job, device: &uni Device, n: usize, pos0: usize, wantLogits: bool) bool {
   let s = &e.info.shape;
   let k = &e.kernels;
   let sc = &e.sc;
