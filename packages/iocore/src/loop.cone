@@ -53,7 +53,7 @@ fn writes(k: u32) bool {
     || k == diag.kindPipeWrite
 }
 
-/// What a handle is ('sh.register's kind, shared.cone)
+/// What a handle is
 pub const hSocket = 1u32;
 /// A listening socket (made by `listen`).
 pub const hListener = 2u32;
@@ -145,7 +145,7 @@ struct HEntry {
   pub hint: u32;
   /// The operations in flight on it, per direction, in the order started: what
   /// cancelHandle and close reach, and on Linux the wait queues readiness tries
-  /// in order (linux.cone)
+  /// in order
   pub reads: *OpCore;
   /// The last record of `reads`, where the next one is added.
   pub readsTail: *OpCore;
@@ -159,7 +159,7 @@ struct HEntry {
   /// Windows: a child some WaitChild has answered for (a second fails, as Linux's reaping makes it)
   pub waited: u32 = 0u32;
   /// 0: this Loop's. 1: a UDP socket bound onto the worker port, or a TCP socket or listener joined to it: its
-  /// waits are not this Loop's (shared.cone, UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
+  /// waits are not this Loop's
   pub worker: u32 = 0u32;
 }
 
@@ -366,7 +366,7 @@ pub struct Loop {
   /// With a worker port given (setWorkerPort)
   /// the listener is worker-side: its accepts are issued through the shared table
   /// (the Loop refuses one), and every socket it accepts is worker-side
-  /// (shared.cone, ACCEPT AND CONNECT): the worker threads handle its accepts,
+  /// so the worker threads handle its accepts,
   /// reads and writes directly. Without a port, or (Windows) on a socket that
   /// cannot skip the port on success, the socket is this Loop's.
   pub fn listen(self: &mut, addr: SocketAddr, backlog: i32 = 128i32) Result[Handle, IoError] {
@@ -415,7 +415,7 @@ pub struct Loop {
   /// It is not connected: every
   /// datagram it sends names its destination, and every one it receives
   /// names its sender. With a worker port given (setWorkerPort) the socket is
-  /// worker-side (UDP ON THE WORKER PORT, shared.cone): the worker threads handle
+  /// worker-side: the worker threads handle
   /// its reads and writes directly. Without a port the socket is this Loop's.
   pub fn bindUdp(self: &mut, addr: SocketAddr) Result[Handle, IoError] {
     let s = udpSocket(addr.family());
@@ -461,7 +461,7 @@ pub struct Loop {
     }
   }
 
-  /// The switch for UDP ON THE WORKER PORT (shared.cone): a UDP socket bound
+  /// The switch for UDP sockets on the worker port: a UDP socket bound
   /// after this call is registered with `port` (Linux: an epoll descriptor;
   /// Windows: a completion port), not with this Loop's, and its datagram
   /// operations are issued and answered through the shared table alone.
@@ -519,7 +519,7 @@ pub struct Loop {
   }
 
   /// The address a socket is bound to: one this Loop holds, or a worker-side one
-  /// no Loop holds (shared.cone, WHOSE A HANDLE IS)
+  /// no Loop holds
   pub fn localAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
     let i = self.handleIndex(h);
     if i != noEntry {return rawLocalAddr((handles.borrowAt(i).unwrap()).raw);}
@@ -558,7 +558,7 @@ pub struct Loop {
   ///
   /// With a worker port given (setWorkerPort) the file is worker-side, Windows only: its completions come
   /// to the worker port, not to this Loop's, and its ReadAt and WriteAt are issued
-  /// and answered through the shared table (shared.cone, FILES ON THE WORKER PORT),
+  /// and answered through the shared table,
   /// the Loop refusing one. It then joins the port with its completions NOT skipping
   /// the port on success, so every operation is answered when its completion is
   /// taken. Without a port, or if the file cannot join, it is the Loop's, as ever.
@@ -630,7 +630,7 @@ pub struct Loop {
   ///   end (a child never waited for stays a zombie until the caller reaps it).
   ///   Failed (the system's error number) if the pidfd cannot be made.
   /// With a worker port given (setWorkerPort): the child is worker-side, as a file or a
-  /// UDP socket is: its waits are the worker threads' (shared.cone, CHILDREN ON THE WORKER PORT), never
+  /// UDP socket is: its waits are the worker threads', never
   /// the Loop's. Windows: a process handle cannot join a port (each wait has a packet of its own, which
   /// posts to the worker port); Linux: its pidfd is on the worker port's epoll.
   pub fn adoptChild(self: &mut, raw: usize) Result[Handle, IoError] {
@@ -824,7 +824,7 @@ pub struct Loop {
     self.finish(p, statusSuccess, bytes, Instant.now());
   }
 
-  /// The handles as other threads see them (shared.cone, WORKER-SIDE ISSUE):
+  /// The handles as other threads see them:
   /// the table every handle is registered in, the same at every call, each call
   /// another holder of it.
   ///
@@ -2137,15 +2137,14 @@ pub struct Loop {
   /// Each still answers once, as a
   /// cancel's does. How many were asked (one asked already is not asked
   /// again); 0 for a handle that names nothing. On a socket no Loop holds
-  /// (shared.cone, WHOSE A HANDLE IS), what is asked is what waits in its entry.
+  /// what is asked is what waits in its entry.
   pub fn cancelHandle(self: &mut, h: Handle, write: bool) usize {
     self.cancelHandleAt(h, write, 0u32, false)
   }
 
   /// `cancelHandle` for a cancel that was asked EARLIER by another thread, which counted it on the entry
   /// (sh.askCancelEpoch, under the entry's lock) and got `epoch`: on a socket no Loop holds, it reaches the
-  /// operations that started before it was asked (sh.noteStart) and no later one (THE CANCEL EPOCH in
-  /// shared.cone).
+  /// operations that started before it was asked (sh.noteStart) and no later one.
   ///
   /// The Loop's own operations are ended as cancelHandle ends them: they are started by this
   /// thread, in the order the asks and the starts were queued, so what is in flight here was started before.
