@@ -36,34 +36,39 @@ import huffman use *;
 // The numbers RFC 7541 fixes
 // ---------------------------------------------------------------------------
 
-// SETTINGS_HEADER_TABLE_SIZE's initial value: both tables start this large
-// (RFC 9113, section 6.5.2)
+/// SETTINGS_HEADER_TABLE_SIZE's initial value: both tables start this large
+/// (RFC 9113, section 6.5.2)
 pub const defaultHeaderTableSize = 4096usize;
 
-// What an entry costs beyond its name and value (section 4.1)
+/// What an entry costs beyond its name and value (section 4.1)
 pub const entryOverhead = 32usize;
 
-// How many entries the static table holds (Appendix A)
+/// How many entries the static table holds (Appendix A)
 pub const staticTableLen = 61usize;
 
-// The largest integer read: anything an index, a length or a table size can
-// be in practice, and small enough that no sum of them overflows
+/// The largest integer read: anything an index, a length or a table size can
+/// be in practice, and small enough that no sum of them overflows.
 pub const maxInteger = 0xFFFFFFFFu64;
 
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
 
-// HPACK's bounds and choices, each a field to change (see the package's
-// header, HPACK BOUNDS)
+/// HPACK's bounds and choices, each a field to change (see the package's
+/// header, HPACK BOUNDS)
 pub struct HpackConfig {
-  pub headerTableSize: usize;       // the decoder's table, advertised as SETTINGS_HEADER_TABLE_SIZE
-  pub encoderTableSize: usize;      // the most the encoder's table takes, whatever the peer allows
-  pub maxHeaderListSize: usize;     // a decoded list past this is refused, decoded to keep in step
-  pub headerListAbortSize: usize;   // a decoded list past this stops decoding: a connection error
-  pub huffman: bool;                // Huffman-code a string unless that is longer
+  /// The decoder's table, advertised as SETTINGS_HEADER_TABLE_SIZE.
+  pub headerTableSize: usize;
+  /// The most the encoder's table takes, whatever the peer allows.
+  pub encoderTableSize: usize;
+  /// A decoded list past this is refused, decoded to keep in step.
+  pub maxHeaderListSize: usize;
+  /// A decoded list past this stops decoding: a connection error.
+  pub headerListAbortSize: usize;
+  /// Huffman-code a string unless that is longer.
+  pub huffman: bool;
 
-  // The defaults
+  /// The defaults.
   pub fn make() HpackConfig {
     HpackConfig(headerTableSize: defaultHeaderTableSize, encoderTableSize: defaultHeaderTableSize,
       maxHeaderListSize: 16384usize, headerListAbortSize: 65536usize, huffman: true)
@@ -74,30 +79,36 @@ pub struct HpackConfig {
 // Fields
 // ---------------------------------------------------------------------------
 
-// One header field: name and value as bytes, as they travel. 'sensitive'
-// says it is sent as a never-indexed literal, which keeps it out of every
-// dynamic table it passes through (section 7.1.3); the decoder sets it on a
-// field that arrived that way, so passing it on keeps it sensitive
+/// One header field: name and value as bytes, as they travel.
+///
+/// `sensitive`
+/// says it is sent as a never-indexed literal, which keeps it out of every
+/// dynamic table it passes through (section 7.1.3); the decoder sets it on a
+/// field that arrived that way, so passing it on keeps it sensitive.
 pub struct HeaderField {
+  /// The name.
   pub name: String;
+  /// The value.
   pub value: String;
+  /// The sensitive.
   pub sensitive: bool;
 
+  /// Makes a new HeaderField.
   pub fn make(name: &Array[u8], value: &Array[u8]) HeaderField {
     HeaderField(String.fromBytes(name), String.fromBytes(value), false)
   }
 
-  // A field never to be indexed
+  /// A field never to be indexed.
   pub fn secret(name: &Array[u8], value: &Array[u8]) HeaderField {
     HeaderField(String.fromBytes(name), String.fromBytes(value), true)
   }
 
-  // What it counts for in a header list and a table: its name's and value's
-  // bytes and 32 (section 4.1; RFC 9113, section 6.5.2)
+  /// What it counts for in a header list and a table: its name's and value's
+  /// bytes and 32 (section 4.1; RFC 9113, section 6.5.2)
   pub fn size(self: &) usize {name.len() + value.len() + entryOverhead}
 }
 
-// The size of a header list as SETTINGS_MAX_HEADER_LIST_SIZE counts it
+/// The size of a header list as SETTINGS_MAX_HEADER_LIST_SIZE counts it.
 pub fn listSize(fields: &Array[HeaderField]) usize {
   var n = 0usize;
   var i = 0usize;
@@ -108,10 +119,12 @@ pub fn listSize(fields: &Array[HeaderField]) usize {
   n
 }
 
-// Whether a field of this name is always sent never-indexed, whatever its
-// HeaderField says: the credentials RFC 7541 (section 7.1.3) names, the
-// authorization headers and cookies, short ones being guessable. Compared
-// ignoring ASCII case
+/// Whether a field of this name is always sent never-indexed, whatever its
+/// HeaderField says: the credentials RFC 7541 (section 7.1.3) names, the
+/// authorization headers and cookies, short ones being guessable.
+///
+/// Compared
+/// ignoring ASCII case.
 pub fn isSensitiveName(name: &Array[u8]) bool {
   eqIgnoreCase(name, "authorization") || eqIgnoreCase(name, "proxy-authorization") ||
     eqIgnoreCase(name, "cookie")
@@ -143,25 +156,29 @@ fn bytesEq(a: &Array[u8], b: &Array[u8]) bool {
 // Errors
 // ---------------------------------------------------------------------------
 
-// What kind of failure (see the package's header, HPACK ERRORS)
+/// What kind of failure (see the package guide, HPACK ERRORS)
 pub enum HpackErrorKind {
-  Malformed,    // the block breaks RFC 7541: COMPRESSION_ERROR, the connection ends
+  /// The block breaks RFC 7541: COMPRESSION_ERROR, the connection ends.
+  Malformed,
   TooLarge,     // the list passed maxHeaderListSize: decoded in full, the tables in step; refuse the one message
   Abandoned     // the list passed headerListAbortSize: decoding stopped, the tables out of step; the connection ends
 }
 
-// Why a block could not be decoded
+/// Why a block could not be decoded.
 pub struct HpackError is Error {
+  /// The kind.
   pub kind: HpackErrorKind;
-  pub detail: String;           // what was wrong, one line
+  /// What was wrong, one line.
+  pub detail: String;
 
+  /// Makes a new HpackError.
   pub fn make(kind: HpackErrorKind, detail: &str) HpackError {HpackError(kind, String.from(detail))}
 
-  // Whether the decoder's table is lost, so the connection must end
-  // (RFC 9113, section 4.3: COMPRESSION_ERROR)
+  /// Whether the decoder's table is lost, so the connection must end
+  /// (RFC 9113, section 4.3: COMPRESSION_ERROR)
   pub fn isConnectionError(self: &) bool {kind != HpackErrorKind.TooLarge}
 
-  // 'malformed: an index of 0'
+  /// `malformed: an index of 0`
   pub fn toText(self: &, out: &uni TextOut) {
     if kind == HpackErrorKind.Malformed {out <- "malformed";}
     else if kind == HpackErrorKind.TooLarge {out <- "too large";} else {out <- "abandoned";}
@@ -173,9 +190,9 @@ pub struct HpackError is Error {
 // Integers (section 5.1)
 // ---------------------------------------------------------------------------
 
-// Append value as an integer with an N-bit prefix (1 to 8): the first
-// byte's high bits are 'flags', its low prefixBits hold the value or, when
-// it does not fit, all ones and the rest follows seven bits a byte
+/// Append value as an integer with an N-bit prefix (1 to 8): the first
+/// byte's high bits are `flags`, its low prefixBits hold the value or, when
+/// it does not fit, all ones and the rest follows seven bits a byte.
 pub fn encodeInteger(out: &mut List[u8], flags: u8, prefixBits: u32, value: u64) {
   let max = (1u64 << u64.from(prefixBits)) - 1u64;
   if value < max {
@@ -191,10 +208,10 @@ pub fn encodeInteger(out: &mut List[u8], flags: u8, prefixBits: u32, value: u64)
   out.push(u8.from(v));
 }
 
-// Read an integer with an N-bit prefix starting at src[*pos], moving *pos
-// past it: the value, or why not -- the block ends inside it, or it is past
-// maxInteger (which also bounds how many continuation bytes are read, so a
-// run of 0x80 bytes cannot go on)
+/// Read an integer with an N-bit prefix starting at src[*pos], moving *pos
+/// past it: the value, or why not -- the block ends inside it, or it is past
+/// maxInteger (which also bounds how many continuation bytes are read, so a
+/// run of 0x80 bytes cannot go on)
 pub fn decodeInteger(src: &Array[u8], pos: &uni usize, prefixBits: u32) Result[u64, &str] {
   if *pos >= src.len {return Err[u64, &str]("an integer is cut off by the block's end");}
   let max = (1u64 << u64.from(prefixBits)) - 1u64;
@@ -219,9 +236,9 @@ pub fn decodeInteger(src: &Array[u8], pos: &uni usize, prefixBits: u32) Result[u
 // Strings (section 5.2)
 // ---------------------------------------------------------------------------
 
-// Append s as a string literal: Huffman-coded when 'huffman' is asked and
-// that is no longer (as the RFC's examples choose at equal lengths), raw
-// otherwise and when s is empty
+/// Append s as a string literal: Huffman-coded when `huffman` is asked and
+/// that is no longer (as the RFC's examples choose at equal lengths), raw
+/// otherwise and when s is empty.
 pub fn encodeString(out: &uni List[u8], s: &Array[u8], huffman: bool) {
   if huffman && s.len > 0usize {
     let n = huffmanEncodedLen(s);
@@ -239,18 +256,21 @@ pub fn encodeString(out: &uni List[u8], s: &Array[u8], huffman: bool) {
   }
 }
 
-// How reading a string ended
+/// How reading a string ended.
 pub enum StringStatus {
-  Done,         // read, and appended
+  /// Read, and appended.
+  Done,
   Malformed,    // cut off, or a bad Huffman string: see the reason
   TooLong       // longer than the limit asked for: nothing read past its length
 }
 
-// Read the string literal at src[*pos], moving *pos past it, and append its
-// bytes to out, at most limit of them. A raw string longer than limit is
-// refused from its length alone, before a byte of it is copied; a Huffman
-// string as its decoding passes the limit. 'why' is set to the reason when
-// it is Malformed
+/// Read the string literal at src[*pos], moving *pos past it, and append its
+/// bytes to out, at most limit of them.
+///
+/// A raw string longer than limit is
+/// refused from its length alone, before a byte of it is copied; a Huffman
+/// string as its decoding passes the limit. `why` is set to the reason when
+/// it is Malformed.
 pub fn decodeString(src: &Array[u8], pos: &uni usize, limit: usize, out: &mut List[u8], why: &mut &str) StringStatus {
   if *pos >= src.len {
     *why = "a string is cut off by the block's end";
@@ -291,21 +311,22 @@ pub fn decodeString(src: &Array[u8], pos: &uni usize, limit: usize, out: &mut Li
 // Representations (section 6)
 // ---------------------------------------------------------------------------
 
-// How a literal is to be indexed (section 6.2)
+/// How a literal is to be indexed (section 6.2)
 pub enum Indexing {
-  Incremental,  // 01: added to the dynamic table
+  /// 01: added to the dynamic table.
+  Incremental,
   Without,      // 0000: not added
   Never         // 0001: not added, here or by any intermediary
 }
 
-// Append an indexed field: the entry at index, 1 to 61 the static table's,
-// 62 on the dynamic table's, newest first
+/// Append an indexed field: the entry at index, 1 to 61 the static table's,
+/// 62 on the dynamic table's, newest first.
 pub fn encodeIndexed(out: &uni List[u8], index: usize) {
   encodeInteger(out, 0x80u8, 7u32, u64.from(index));
 }
 
-// Append a literal field: the name the entry at nameIndex has, or, for a
-// nameIndex of 0, the name given; then the value
+/// Append a literal field: the name the entry at nameIndex has, or, for a
+/// nameIndex of 0, the name given; then the value.
 pub fn encodeLiteral(out: &uni List[u8], how: Indexing, nameIndex: usize, name: &Array[u8], value: &Array[u8], huffman: bool) {
   if how == Indexing.Incremental {encodeInteger(out, 0x40u8, 6u32, u64.from(nameIndex));}
   else if how == Indexing.Never {encodeInteger(out, 0x10u8, 4u32, u64.from(nameIndex));}
@@ -314,7 +335,7 @@ pub fn encodeLiteral(out: &uni List[u8], how: Indexing, nameIndex: usize, name: 
   encodeString(out, value, huffman);
 }
 
-// Append a dynamic table size update
+/// Append a dynamic table size update.
 pub fn encodeSizeUpdate(out: &uni List[u8], size: usize) {
   encodeInteger(out, 0x20u8, 5u32, u64.from(size));
 }
@@ -339,22 +360,26 @@ let staticValues: Array[&str, 61] = [
   "", "gzip, deflate", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
   "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
 
-// The static table's entry at index, 1 to 61: its name, and its value ("" for
-// most)
+/// The static table's entry at index, 1 to 61: its name, and its value ("" for
+/// most)
 pub fn staticName(index: usize) &str {staticNames[index - 1usize]}
+/// Static value.
 pub fn staticValue(index: usize) &str {staticValues[index - 1usize]}
 
-// Where a field was found in a table: 'index' 0 when nowhere; 'exact' when
-// the value matched too, not only the name
+/// Where a field was found in a table: `index` 0 when nowhere; `exact` when
+/// the value matched too, not only the name.
 pub struct TableMatch {
+  /// The index.
   pub index: usize;
+  /// The exact.
   pub exact: bool;
 
+  /// None.
   pub fn none() TableMatch {TableMatch(0usize, false)}
 }
 
-// The static table's entry holding this name and value, else the first
-// holding this name, else none
+/// The static table's entry holding this name and value, else the first
+/// holding this name, else none.
 pub fn staticFind(name: &Array[u8], value: &Array[u8]) TableMatch {
   var named = 0usize;
   var i = 0usize;
@@ -380,20 +405,22 @@ struct Entry {
   valueLen: usize;
 }
 
-// A dynamic table: entries newest first, the sum of their sizes never past
-// its maximum size, the oldest evicted to make room. The entries' bytes (name,
-// then value, back to back) are kept in one byte ring the table owns, and the
-// entries are a ring of their own (a Deque): once the two have their room, an
-// entry added or evicted allocates nothing.
-//
-// Names and values are read as slices, so an entry's bytes are whole in the
-// ring, never split by its end: an entry that would not fit before the end
-// goes to the start, and the rest is dead until the oldest entries are
-// evicted past it. The byte ring is at least twice the maximum size, which is
-// enough for that: once the oldest are evicted the entries hold at most the
-// maximum size less the new entry's bytes, and either the room after the
-// newest or the room before the oldest holds the new entry. A larger maximum
-// size lays the ring out again, whole, at the next add; the ring only grows
+/// A dynamic table: entries newest first, the sum of their sizes never past
+/// its maximum size, the oldest evicted to make room.
+///
+/// The entries' bytes (name,
+/// then value, back to back) are kept in one byte ring the table owns, and the
+/// entries are a ring of their own (a Deque): once the two have their room, an
+/// entry added or evicted allocates nothing.
+///
+/// Names and values are read as slices, so an entry's bytes are whole in the
+/// ring, never split by its end: an entry that would not fit before the end
+/// goes to the start, and the rest is dead until the oldest entries are
+/// evicted past it. The byte ring is at least twice the maximum size, which is
+/// enough for that: once the oldest are evicted the entries hold at most the
+/// maximum size less the new entry's bytes, and either the room after the
+/// newest or the room before the oldest holds the new entry. A larger maximum
+/// size lays the ring out again, whole, at the next add; the ring only grows.
 pub struct DynamicTable {
   entries: Deque[Entry];
   ring: List[u8];           // the entries' bytes; its length is the ring's size, 0 until the first add
@@ -401,29 +428,35 @@ pub struct DynamicTable {
   used: usize;              // the sum of the entries' sizes (section 4.1)
   limit: usize;             // the maximum size
 
+  /// Makes a new DynamicTable.
   pub fn make(maxSize: usize) DynamicTable {DynamicTable(Deque[Entry](), List[u8](), 0usize, 0usize, maxSize)}
 
+  /// Len.
   pub fn len(self: &) usize {entries.len()}
+  /// Size.
   pub fn size(self: &) usize {used}
+  /// Max size.
   pub fn maxSize(self: &) usize {limit}
 
-  // The entry at i, 0 the newest (HPACK's index 62): its name, as http's
-  // Field gives it, and its value's bytes
+  /// The entry at i, 0 the newest (HPACK's index 62): its name, as http's
+  /// Field gives it, and its value's bytes.
   pub fn name(self: &, i: usize) &str {self.nameBytes(&entries[i]) as &str}
+  /// Value.
   pub fn value(self: &, i: usize) &Array[u8] {self.valueBytes(&entries[i])}
+  /// Entry size.
   pub fn entrySize(self: &, i: usize) usize {entries[i].nameLen + entries[i].valueLen + entryOverhead}
 
   fn nameBytes(self: &'a, e: &Entry) &'a Array[u8] {&ring.view()[e.off ..< e.off + e.nameLen]}
   fn valueBytes(self: &'a, e: &Entry) &'a Array[u8] {&ring.view()[e.off + e.nameLen ..< e.off + e.nameLen + e.valueLen]}
 
-  // A new maximum size, evicting the oldest entries until they fit (section 4.3)
+  /// A new maximum size, evicting the oldest entries until they fit (section 4.3)
   pub fn setMaxSize(self: &mut, n: usize) {
     limit = n;
     self.evictTo(n);
   }
 
-  // Add an entry, evicting the oldest to make room; one larger than the
-  // maximum size empties the table and is not added (section 4.4)
+  /// Add an entry, evicting the oldest to make room; one larger than the
+  /// maximum size empties the table and is not added (section 4.4)
   pub fn add(self: &mut, name: String, value: String) {
     self.addBytes(name.view(), value.view());
   }
@@ -482,8 +515,8 @@ pub struct DynamicTable {
     if want > entries.len() {entries.reserve(want - entries.len());}
   }
 
-  // The entry holding this name and value, else the newest holding this
-  // name, else none; the index counts from 1, the newest
+  /// The entry holding this name and value, else the newest holding this
+  /// name, else none; the index counts from 1, the newest.
   pub fn find(self: &, name: &Array[u8], value: &Array[u8]) TableMatch {
     var named = 0usize;
     var i = 0usize;
@@ -512,8 +545,8 @@ pub struct DynamicTable {
 // The encoder
 // ---------------------------------------------------------------------------
 
-// One end of a direction of a connection: header lists in, header blocks
-// out (see the package's header, THE ENCODER)
+/// One end of a direction of a connection: header lists in, header blocks
+/// out (see the package guide, THE ENCODER)
 pub struct HpackEncoder {
   table: DynamicTable;
   cap: usize;               // encoderTableSize
@@ -521,6 +554,7 @@ pub struct HpackEncoder {
   target: usize;            // the table's size once the pending updates are sent
   lowest: Option[usize];    // the smallest size since the last block, when an update is owed
 
+  /// Makes a new HpackEncoder.
   pub fn make(cfg: &HpackConfig) HpackEncoder {
     let t = if cfg.encoderTableSize < defaultHeaderTableSize {cfg.encoderTableSize} else {defaultHeaderTableSize};
     HpackEncoder(table: DynamicTable.make(defaultHeaderTableSize), cap: cfg.encoderTableSize,
@@ -528,8 +562,8 @@ pub struct HpackEncoder {
       lowest: if t != defaultHeaderTableSize {Some[usize](t)} else {None})
   }
 
-  // The peer's SETTINGS_HEADER_TABLE_SIZE arrived: the table follows it, up
-  // to encoderTableSize, and the next block says so
+  /// The peer's SETTINGS_HEADER_TABLE_SIZE arrived: the table follows it, up
+  /// to encoderTableSize, and the next block says so.
   pub fn setPeerTableSize(self: &mut, n: usize) {
     let t = if n < cap {n} else {cap};
     target = t;
@@ -539,10 +573,10 @@ pub struct HpackEncoder {
     }
   }
 
-  // The table, as the peer's decoder holds it once the blocks so far arrive
+  /// The table, as the peer's decoder holds it once the blocks so far arrive.
   pub fn dynamicTable(self: &) &DynamicTable {&table}
 
-  // Encode a whole header list as one block, appended to out
+  /// Encode a whole header list as one block, appended to out.
   pub fn encode(self: &mut, fields: &Array[HeaderField], out: &uni List[u8]) {
     self.startBlock(out);
     var i = 0usize;
@@ -552,9 +586,9 @@ pub struct HpackEncoder {
     }
   }
 
-  // Begin a block: the size updates owed, if any (section 4.2: the smallest
-  // size since the last block, then the size to end at). A block built field
-  // by field begins with this
+  /// Begin a block: the size updates owed, if any (section 4.2: the smallest
+  /// size since the last block, then the size to end at). A block built field
+  /// by field begins with this.
   pub fn startBlock(self: &mut, out: &uni List[u8]) {
     match lowest {
       case let Some(l) {
@@ -570,10 +604,10 @@ pub struct HpackEncoder {
     lowest = None;
   }
 
-  // Encode one field, appended to out: the table's whole entry where there
-  // is one; else a literal naming the table's entry for the name where there
-  // is one, added to the table where it fits; a sensitive field (by its flag
-  // or its name) is a never-indexed literal
+  /// Encode one field, appended to out: the table's whole entry where there
+  /// is one; else a literal naming the table's entry for the name where there
+  /// is one, added to the table where it fits; a sensitive field (by its flag
+  /// or its name) is a never-indexed literal.
   pub fn field(self: &mut, name: &Array[u8], value: &Array[u8], sensitive: bool, out: &uni List[u8]) {
     let m = self.find(name, value);
     if sensitive || isSensitiveName(name) {
@@ -609,8 +643,8 @@ pub struct HpackEncoder {
 // The decoder
 // ---------------------------------------------------------------------------
 
-// The other end: header blocks in, header lists out (see the package's
-// header, THE DECODER)
+/// The other end: header blocks in, header lists out (see the package's
+/// header, THE DECODER)
 pub struct HpackDecoder {
   cfg: HpackConfig;
   table: DynamicTable;
@@ -620,35 +654,35 @@ pub struct HpackDecoder {
   name: List[u8];           // a literal's name and value as they are read
   value: List[u8];
 
-  // A decoder whose table starts at the protocol's 4096 bytes, as the peer's
-  // encoder assumes until it reads our SETTINGS
+  /// A decoder whose table starts at the protocol's 4096 bytes, as the peer's
+  /// encoder assumes until it reads our SETTINGS.
   pub fn make(cfg: HpackConfig) HpackDecoder {
     HpackDecoder(cfg: cfg, table: DynamicTable.make(defaultHeaderTableSize),
       allowed: defaultHeaderTableSize, updateOwed: false, failed: false,
       name: List[u8](), value: List[u8]())
   }
 
-  // The table, as the peer's encoder holds it
+  /// The table, as the peer's encoder holds it.
   pub fn dynamicTable(self: &) &DynamicTable {&table}
 
-  // Our SETTINGS_HEADER_TABLE_SIZE, headerTableSize, has been sent: from now
-  // on the peer may raise its table to it, since it may read the SETTINGS
-  // before we see its ACK
+  /// Our SETTINGS_HEADER_TABLE_SIZE, headerTableSize, has been sent: from now
+  /// on the peer may raise its table to it, since it may read the SETTINGS
+  /// before we see its ACK.
   pub fn settingSent(self: &uni) {
     if cfg.headerTableSize > allowed {allowed = cfg.headerTableSize;}
   }
 
-  // The peer acknowledged our SETTINGS_HEADER_TABLE_SIZE: no update may pass
-  // headerTableSize from now on, and if the table is larger, the next block
-  // must begin by shrinking it
+  /// The peer acknowledged our SETTINGS_HEADER_TABLE_SIZE: no update may pass
+  /// headerTableSize from now on, and if the table is larger, the next block
+  /// must begin by shrinking it.
   pub fn settingAcknowledged(self: &mut) {
     allowed = cfg.headerTableSize;
     if table.maxSize() > allowed {updateOwed = true;}
   }
 
-  // Decode a whole header block, appending its fields to out: Ok with the
-  // list's size, or why not (see the package's header, HPACK ERRORS). On an
-  // error, out is as it was
+  /// Decode a whole header block, appending its fields to out: Ok with the
+  /// list's size, or why not (see the package guide, HPACK ERRORS). On an
+  /// error, out is as it was.
   pub fn decode(self: &mut, block: &Array[u8], out: &mut List[HeaderField]) Result[usize, HpackError] {
     let start = out.len();
     if failed {return self.refuse(out, start, HpackErrorKind.Malformed, "an earlier block failed: the table is lost");}

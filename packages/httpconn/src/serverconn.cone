@@ -8,34 +8,51 @@
 // and the time, and takes the bytes it has to send; it keeps no table, makes
 // no pool of records and knows no Loop.
 
-// What happened on a server connection (ServerConn.next). A request's head
-// is read at once by 'request' (HTTP/1.1: kept in the connection and given back
-// when the exchange ends; HTTP/2: 'takeRequest' moves it out), the bytes of its
-// body come as Data and the end of them as End. HTTP/1.1's events name stream 0
+/// What happened on a server connection (ServerConn.next).
+///
+/// A request's head
+/// is read at once by `request` (HTTP/1.1: kept in the connection and given back
+/// when the exchange ends; HTTP/2: `takeRequest` moves it out), the bytes of its
+/// body come as Data and the end of them as End. HTTP/1.1's events name stream 0.
 pub enum ServerEvent {
-  pub struct Nothing {}          // none now: bytes are wanted (or reading is paused)
+  /// None now: bytes are wanted (or reading is paused)
+  pub struct Nothing {}
+  /// The request type.
   pub struct Request {
+    /// The stream.
     pub stream: u32;
+    /// The body.
     pub body: BodyLength;
   }
+  /// The data type.
   pub struct Data {
+    /// The stream.
     pub stream: u32;
+    /// The buf.
     pub buf: IoBuf;
   }
+  /// The end type.
   pub struct End {
+    /// The stream.
     pub stream: u32;
+    /// The trailers.
     pub trailers: HttpHeaders;
   }
-  pub struct Reset { // HTTP/2: the peer reset the stream
+  /// HTTP/2: the peer reset the stream.
+  pub struct Reset {
+    /// The stream.
     pub stream: u32;
+    /// The error.
     pub error: HttpError;
   }
-  pub struct Closed { // the protocol is over (once); output may still be going
+  /// The protocol is over (once); output may still be going.
+  pub struct Closed {
+    /// The failure.
     pub failure: Option[Failure];
   }
 }
 
-// One server connection's whole state (see above)
+/// One server connection's whole state (see above)
 pub struct ServerConn is Move, ServerProto {
   cfg: Config;
   layer: Option[Uni[Layer]];   // None: the socket's bytes are the protocol's
@@ -69,7 +86,7 @@ pub struct ServerConn is Move, ServerProto {
   readDone: bool;              // ...its request is read whole
   respDone: bool;              // ...its response is whole
 
-  // A connection accepted at 'now', over 'layer' (None: plain), taking cfg's bounds
+  /// A connection accepted at `now`, over `layer` (None: plain), taking cfg's bounds.
   pub fn make(cfg: Config, layer: Option[Uni[Layer]], now: Instant) ServerConn {
     let cleartext = match &layer {
       case let &Some(l) {l.isOpen()}
@@ -90,9 +107,9 @@ pub struct ServerConn is Move, ServerProto {
   // Reading
   // ---------------------------------------------------------------------------
 
-  // How many wire bytes 'wireIn' takes now: 0 while reading is paused (the
-  // output is over the write watermark, and resumes below half of it), while the
-  // protocol has no credit, and once the socket's end has come
+  /// How many wire bytes `wireIn` takes now: 0 while reading is paused (the
+  /// output is over the write watermark, and resumes below half of it), while the
+  /// protocol has no credit, and once the socket's end has come.
   pub fn readRoom(self: &) usize {
     if paused || eofSeen || self.pClosed() {return 0usize;}
     let credit = self.pCredit();
@@ -105,8 +122,8 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
-  // Bytes that came off the socket, at 'now' (an empty buffer: the peer's end).
-  // More than readRoom() is a program error
+  /// Bytes that came off the socket, at `now` (an empty buffer: the peer's end).
+  /// More than readRoom() is a program error.
   pub fn wireIn(self: &uni, buf: IoBuf, now: Instant) {
     if buf.len() == 0usize {eofSeen = true;}
     if layer is Some {
@@ -188,7 +205,7 @@ pub struct ServerConn is Move, ServerProto {
     if rs > feedRecord || !gives {rs} else {feedRecord}
   }
 
-  // Each receive's buffer for this connection: 'recvSize' within what its protocol core can hold (Config.recvFor)
+  /// Each receive's buffer for this connection: `recvSize` within what its protocol core can hold (Config.recvFor)
   pub fn recvSize(self: &) usize {cfg.recvFor(isH2)}
 
   fn layerFailed(self: &mut) {
@@ -308,9 +325,9 @@ pub struct ServerConn is Move, ServerProto {
   // Events
   // ---------------------------------------------------------------------------
 
-  // The next thing that happened, at 'now' (Nothing when none). HTTP/1.1
-  // holds back the next request while reading is paused: the output queued
-  // for the request answered before it has to go first
+  /// The next thing that happened, at `now` (Nothing when none). HTTP/1.1
+  /// holds back the next request while reading is paused: the output queued
+  /// for the request answered before it has to go first.
   pub fn next(self: &mut, now: Instant) ServerEvent {
     self.feed(now);
     let ev = if isH2 {self.next2(now)} else {self.next1(now)};
@@ -406,12 +423,12 @@ pub struct ServerConn is Move, ServerProto {
     ServerEvent.Nothing
   }
 
-  // The head of the request the last Request event named (HTTP/1.1: kept, and
-  // read until the exchange ends)
+  /// The head of the request the last Request event named (HTTP/1.1: kept, and
+  /// read until the exchange ends)
   pub fn request(self: &) &RequestHead {&head}
 
-  // The same, moved out (an HTTP/2 stream's handler is given it whole); the
-  // connection keeps an empty one
+  /// The same, moved out (an HTTP/2 stream's handler is given it whole); the
+  /// connection keeps an empty one.
   pub fn takeRequest(self: &mut) RequestHead {
     var out = RequestHead();
     out <-> head;
@@ -419,8 +436,8 @@ pub struct ServerConn is Move, ServerProto {
     out
   }
 
-  // A request head whose exchange is over, given back so the next request is read into it, its blocks kept
-  // (HTTP/1.1; HTTP/2's heads are made anew). A head not given back is dropped by its owner, as ever
+  /// A request head whose exchange is over, given back so the next request is read into it, its blocks kept
+  /// (HTTP/1.1; HTTP/2's heads are made anew). A head not given back is dropped by its owner, as ever.
   pub fn recycleRequest(self: &uni, spare: RequestHead) {
     if !isH2 {core.recycleRequest(spare);}
   }
@@ -429,11 +446,11 @@ pub struct ServerConn is Move, ServerProto {
   // Answering
   // ---------------------------------------------------------------------------
 
-  // The response head the program fills before 'respond': kept, and emptied by it
+  /// The response head the program fills before `respond`: kept, and emptied by it.
   pub fn response(self: &mut) &mut ResponseHead {&mut resp}
 
-  // The response whose head was written into 'response()', its body (if any)
-  // by sendData and finish. The head is emptied for the next
+  /// The response whose head was written into `response()`, its body (if any)
+  /// by sendData and finish. The head is emptied for the next.
   pub fn respond(self: &mut, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let status = resp.status;
     if isH2 {
@@ -460,7 +477,7 @@ pub struct ServerConn is Move, ServerProto {
     if readDone {inFlight = false;}
   }
 
-  // An interim 1xx (not 101), before the final response
+  /// An interim 1xx (not 101), before the final response.
   pub fn sendInterim(self: &mut, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
       match &mut h2 {
@@ -473,14 +490,14 @@ pub struct ServerConn is Move, ServerProto {
     self.updatePause();
   }
 
-  // '100 Continue': the server wants the request's body
+  /// `100 Continue`: the server wants the request's body.
   pub fn sendContinue(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.sendInterim(stream, ResponseHead.make(100u16), file, line);
   }
 
-  // Body bytes: None once queued; Some(buf) back, refused, at the write watermark. HTTP/2 hands it back too, for a
-  // stream that holds bytes already, while the peer's window is used up or the connection's bytes on their way hold
-  // cfg.h2SendBudget of the pool
+  /// Body bytes: None once queued; Some(buf) back, refused, at the write watermark. HTTP/2 hands it back too, for a
+  /// stream that holds bytes already, while the peer's window is used up or the connection's bytes on their way hold
+  /// cfg.h2SendBudget of the pool.
   pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     var back: Option[IoBuf] = None;
     if isH2 {
@@ -496,13 +513,15 @@ pub struct ServerConn is Move, ServerProto {
     back
   }
 
-  // The pool bytes the queued output holds: the blocks of the protocol's queue (HTTP/1.1), the layer's and the wire's, and
-  // those written but not yet confirmed. A small piece the protocol joined into a block already queued adds none. The
-  // owner counts this against the connection's send allowance (row 1184)
-  // (row 1187) The count is what a piece of this stream would wait behind: on HTTP/2 a stream with nothing of its own queued
-  // has nothing to wait behind (its piece goes out within the peer's window whatever the other streams hold), so it says 0,
-  // and the owner's rule 'a queue that is empty always takes one piece' holds for each stream, not for the connection: one
-  // stalled stream filling the share does not starve its siblings
+  /// The pool bytes the queued output holds: the blocks of the protocol's queue (HTTP/1.1), the layer's and the wire's, and
+  /// those written but not yet confirmed.
+  ///
+  /// A small piece the protocol joined into a block already queued adds none. The
+  /// owner counts this against the connection's send allowance (row 1184)
+  /// (row 1187) The count is what a piece of this stream would wait behind: on HTTP/2 a stream with nothing of its own queued
+  /// has nothing to wait behind (its piece goes out within the peer's window whatever the other streams hold), so it says 0,
+  /// and the owner's rule `a queue that is empty always takes one piece` holds for each stream, not for the connection: one
+  /// stalled stream filling the share does not starve its siblings.
   pub fn queuedCapacity(self: &, stream: u32) usize {
     var q = wire.capacity() + tx.capacity() + inflightCapacity;
     if !isH2 {q = q + core.queuedCapacity();}
@@ -518,7 +537,7 @@ pub struct ServerConn is Move, ServerProto {
     q
   }
 
-  // How many more bytes sendData takes before it refuses
+  /// How many more bytes sendData takes before it refuses.
   pub fn writeRoom(self: &, stream: u32) usize {
     if isH2 {
       if self.overBudget(page) {return 0usize;}
@@ -530,8 +549,8 @@ pub struct ServerConn is Move, ServerProto {
     core.writeRoom()
   }
 
-  // How many body bytes the peer's flow control takes now on an HTTP/2 stream (http2's sendCredit), 0 also while
-  // the connection holds cfg.h2SendBudget; HTTP/1.1 has no windows, so no bound
+  /// How many body bytes the peer's flow control takes now on an HTTP/2 stream (http2's sendCredit), 0 also while
+  /// the connection holds cfg.h2SendBudget; HTTP/1.1 has no windows, so no bound.
   pub fn sendCredit(self: &, stream: u32) usize {
     if isH2 {
       if self.overBudget(page) {return 0usize;}
@@ -543,8 +562,8 @@ pub struct ServerConn is Move, ServerProto {
     0xFFFFFFFFFFFFFFFFusize
   }
 
-  // The pool's bytes an HTTP/2 connection's response bytes hold on their way out: the streams' queues (by block
-  // capacity), and the frames on their way to the socket, a head's block counted for every second buffer
+  /// The pool's bytes an HTTP/2 connection's response bytes hold on their way out: the streams' queues (by block
+  /// capacity), and the frames on their way to the socket, a head's block counted for every second buffer.
   pub fn heldToSend(self: &) usize {
     // by block capacity (a TLS record's 64 KiB wire block counts whole, not by its bytes)
     var n = wire.capacity() + tx.capacity() + inflightCapacity;
@@ -564,34 +583,35 @@ pub struct ServerConn is Move, ServerProto {
   // cap so that it can always progress; its other streams wait for the share like any holder)
   fn overBudget(self: &, n: usize) bool {isH2 && !share.canRaise(n) && self.heldToSend() > 0usize}
 
-  // Wait for the server-wide send share to take n more bytes: 'wake' is called once when it can. True if it can now
+  /// Wait for the server-wide send share to take n more bytes: `wake` is called once when it can. True if it can now.
   pub fn waitShare(self: &mut, n: usize, host: u64, token: u64) bool {
     if !isH2 {return true;}
     self.share.setLevel(self.heldToSend());
     self.share.waitFor(n, host, token)
   }
 
-  // Whether this connection's sends are bounded by the shared send share (HTTP/2) rather than by an allowance of its own
+  /// Whether this connection's sends are bounded by the shared send share (HTTP/2) rather than by an allowance of its own.
   pub fn shareBound(self: &) bool {isH2}
 
-  // Whether the share would take n more bytes now
+  /// Whether the share would take n more bytes now.
   pub fn canRaise(self: &, n: usize) bool {!self.overBudget(n)}
 
-  // The send side moved: the socket took bytes
+  /// The send side moved: the socket took bytes.
   pub fn sendProgress(self: &mut, now: Instant) {self.share.progress(now);}
 
-  // When the connection is closed for a send side that has not moved, if it still holds bytes to send
+  /// When the connection is closed for a send side that has not moved, if it still holds bytes to send.
   pub fn stallAt(self: &) Option[Instant] {
     if !isH2 {return None[Instant];}
     share.stalledAt(cfg.sendStall)
   }
 
+  /// Sends stalled.
   pub fn sendStalled(self: &, now: Instant) bool {isH2 && share.stalled(now, cfg.sendStall)}
 
-  // The connection is over: whatever it held on the send share goes back, though its object may live on a while
+  /// The connection is over: whatever it held on the send share goes back, though its object may live on a while.
   pub fn leaveShare(self: &mut) {share.leave();}
 
-  // The body is whole
+  /// The body is whole.
   pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
       match &mut h2 {
@@ -605,9 +625,9 @@ pub struct ServerConn is Move, ServerProto {
     self.updatePause();
   }
 
-  // The body is whole, and these trailer fields follow it: HTTP/2 sends them in a closing HEADERS frame, HTTP/1.1 after
-  // the last chunk. A response that is not chunked (an HTTP/1.0 peer's, or one with a length) cannot carry them: they are
-  // not sent, and the body is finished as it is
+  /// The body is whole, and these trailer fields follow it: HTTP/2 sends them in a closing HEADERS frame, HTTP/1.1 after
+  /// the last chunk. A response that is not chunked (an HTTP/1.0 peer's, or one with a length) cannot carry them: they are
+  /// not sent, and the body is finished as it is.
   pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
       match &mut h2 {
@@ -625,7 +645,7 @@ pub struct ServerConn is Move, ServerProto {
     self.updatePause();
   }
 
-  // The program is done with n bytes of body that Data events handed it
+  /// The program is done with n bytes of body that Data events handed it.
   pub fn release(self: &mut, stream: u32, n: usize) {
     if isH2 {
       match &mut h2 {
@@ -637,9 +657,9 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
-  // A request whose answer is whole and whose body is no longer wanted: an
-  // HTTP/2 stream is reset with NO_ERROR; HTTP/1.1 reads the rest out (up to
-  // 256 KiB) to keep the connection. False when it does nothing
+  /// A request whose answer is whole and whose body is no longer wanted: an
+  /// HTTP/2 stream is reset with NO_ERROR; HTTP/1.1 reads the rest out (up to
+  /// 256 KiB) to keep the connection. False when it does nothing.
   pub fn stopBody(self: &mut, stream: u32) bool {
     if isH2 {
       match &mut h2 {
@@ -651,8 +671,8 @@ pub struct ServerConn is Move, ServerProto {
     core.dropBody()
   }
 
-  // A request whose response cannot be sent (see ServerProto): HTTP/2 resets the stream, what it queued and not yet
-  // framed dropped (its HEADERS, already encoded, still go, so HPACK stays in step); HTTP/1.1 aborts the connection
+  /// A request whose response cannot be sent (see ServerProto): HTTP/2 resets the stream, what it queued and not yet
+  /// framed dropped (its HEADERS, already encoded, still go, so HPACK stays in step); HTTP/1.1 aborts the connection.
   pub fn reset(self: &mut, stream: u32, processed: bool) {
     if isH2 {
       match &mut h2 {
@@ -669,11 +689,13 @@ pub struct ServerConn is Move, ServerProto {
   // Writing
   // ---------------------------------------------------------------------------
 
-  // Move everything ready to send into the connection's wire Chain (the
-  // layer's own bytes, a handshake's, first; then the protocol's through the
-  // layer): how many bytes it holds now. A layer that failed with no bytes
-  // left for the wire, or that was refused a buffer, is taken here:
-  // 'failureOf()' says so, and the owner asks after 'fill'
+  /// Move everything ready to send into the connection's wire Chain (the
+  /// layer's own bytes, a handshake's, first; then the protocol's through the
+  /// layer): how many bytes it holds now.
+  ///
+  /// A layer that failed with no bytes
+  /// left for the wire, or that was refused a buffer, is taken here:
+  /// `failureOf()` says so, and the owner asks after `fill`
   pub fn fill(self: &uni, now: Instant) usize {
     var hasLayer = false;
     match &layer {
@@ -760,8 +782,8 @@ pub struct ServerConn is Move, ServerProto {
     if direct {core.pollTransmitInto(now, &uni wire)} else {core.pollTransmitInto(now, &uni tx)}
   }
 
-  // The bytes in the wire Chain, moved to 'dest' to be written to the socket:
-  // how many. They count against the watermark until 'wireSent' says they went
+  /// The bytes in the wire Chain, moved to `dest` to be written to the socket:
+  /// how many. They count against the watermark until `wireSent` says they went.
   pub fn takeWire(self: &uni, dest: &uni Chain) usize {
     let n = wire.len();
     while true {
@@ -777,8 +799,8 @@ pub struct ServerConn is Move, ServerProto {
     n
   }
 
-  // The same for a wire Chain of exactly one block: that block itself, counted as 'takeWire' counts, so a write of it
-  // needs no Chain and no box for one (row 1147). None, the wire untouched, when it holds no block or more than one
+  /// The same for a wire Chain of exactly one block: that block itself, counted as `takeWire` counts, so a write of it
+  /// needs no Chain and no box for one (row 1147). None, the wire untouched, when it holds no block or more than one.
   pub fn takeWireOne(self: &uni) Option[IoBuf] {
     if wire.segments() != 1usize {return None[IoBuf];}
     match wire.popFront() {
@@ -791,7 +813,7 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
-  // n of the bytes 'takeWire' or 'takeWireOne' gave have been written
+  /// n of the bytes `takeWire` or `takeWireOne` gave have been written.
   pub fn wireSent(self: &uni, n: usize) {
     if n >= inflight {
       inflightCapacity = 0usize;
@@ -804,8 +826,8 @@ pub struct ServerConn is Move, ServerProto {
     self.updatePause();
   }
 
-  // Bytes waiting to go to the socket: in the protocol, the layer, the wire
-  // Chain and written but not confirmed
+  /// Bytes waiting to go to the socket: in the protocol, the layer, the wire
+  /// Chain and written but not confirmed.
   pub fn queued(self: &) usize {
     var q = wire.len() + tx.len() + inflight;
     if !isH2 {q = q + core.queued();}
@@ -830,7 +852,7 @@ pub struct ServerConn is Move, ServerProto {
   // Deadlines and the end
   // ---------------------------------------------------------------------------
 
-  // The one Instant to wake at and call handleTimeout, or None
+  /// The one Instant to wake at and call handleTimeout, or None.
   pub fn pollTimeout(self: &) Option[Instant] {
     var best: Option[Instant] = None;
     if isH2 {
@@ -851,7 +873,7 @@ pub struct ServerConn is Move, ServerProto {
     best
   }
 
-  // Act on every deadline due at 'now'
+  /// Act on every deadline due at `now`
   pub fn handleTimeout(self: &uni, now: Instant) {
     if !self.layerOpen() && now >= openBy && failure is None {
       failure = Some[Failure](Failure.make(Stage.Tls, 0u32, ErrorKind.TimedOut, "the TLS handshake did not finish within handshakeTimeout"));
@@ -874,25 +896,29 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
-  // Close once what is under way is done: HTTP/1.1 finishes the request in
-  // hand and ends; HTTP/2 sends GOAWAY and lets its open streams finish. An
-  // HTTP/1.1 response whose head has not gone says 'Connection: close', and no
-  // request after the one in hand is taken
+  /// Close once what is under way is done: HTTP/1.1 finishes the request in
+  /// hand and ends; HTTP/2 sends GOAWAY and lets its open streams finish.
+  ///
+  /// An
+  /// HTTP/1.1 response whose head has not gone says `Connection: close`, and no
+  /// request after the one in hand is taken.
   pub fn shutdown(self: &mut) {
     closeAsked = true;
     if !isH2 {core.closeAfterExchange();}
   }
 
-  // End the connection now, dropping what was not yet sent
+  /// End the connection now, dropping what was not yet sent.
   pub fn abort(self: &mut) {
     if failure is None {failure = Some[Failure](Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was aborted"));}
     self.pAbort();
   }
 
-  // Whether the connection is over and all it had to send has gone: the owner
-  // then half-closes the socket, reads out what the peer still sends, and
-  // drops it. It also acts on 'shutdown', and sends the layer's own goodbye (a
-  // TLS close_notify) into the wire first: the owner takes and writes it, and asks again
+  /// Whether the connection is over and all it had to send has gone: the owner
+  /// then half-closes the socket, reads out what the peer still sends, and
+  /// drops it.
+  ///
+  /// It also acts on `shutdown`, and sends the layer's own goodbye (a
+  /// TLS close_notify) into the wire first: the owner takes and writes it, and asks again.
   pub fn done(self: &uni, now: Instant) bool {
     if closeAsked {
       if isH2 {
@@ -928,17 +954,17 @@ pub struct ServerConn is Move, ServerProto {
     true
   }
 
-  // Why the connection failed, once it has
+  /// Why the connection failed, once it has.
   pub fn failureOf(self: &) &Option[Failure] {&failure}
 
-  // Whether the protocol chosen is HTTP/2
+  /// Whether the protocol chosen is HTTP/2.
   pub fn isHttp2(self: &) bool {isH2}
 
-  // Whether the layer's handshake is done and the protocol chosen
+  /// Whether the layer's handshake is done and the protocol chosen.
   pub fn isOpen(self: &) bool {decided}
 
-  // The layer's work for the blocking pool (a TLS session's certificate check
-  // by the OS), as the Layer says it: whether there is some, the work, its answer
+  /// The layer's work for the blocking pool (a TLS session's certificate check
+  /// by the OS), as the Layer says it: whether there is some, the work, its answer.
   pub fn wantsCall(self: &) bool {
     match &layer {
       case let &Some(l) {l.wantsCall()}
@@ -946,6 +972,7 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
+  /// Takes call.
   pub fn takeCall(self: &uni) Op {
     match layer.take() {
       case var Some(l) {
@@ -957,6 +984,7 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
+  /// Calls done.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {
     match layer.take() {
       case var Some(l) {

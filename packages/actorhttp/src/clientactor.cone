@@ -56,7 +56,7 @@ struct ClientGuard is Move {
   }
 }
 
-// How many ClientActors exist now (made, and not yet freed)
+/// How many ClientActors exist now (made, and not yet freed)
 pub fn liveClientActors() u64 {liveClients.load()}
 
 // The client actors not yet closed and their ids, behind a lock (each borrow of it takes the lock)
@@ -106,7 +106,7 @@ fn abandonClients() {
   }
 }
 
-// How many ClientConnActors exist now
+/// How many ClientConnActors exist now.
 pub fn liveClientConnActors() u64 {liveClientConns.load()}
 
 // A fetch's watch on its cancel group. The group's cancel (any thread, under the group's lock) runs 'signal', which posts the
@@ -136,6 +136,7 @@ struct FetchWake is Sendable {
   cell: WakeCell;
   id: httpclient.FetchId;
 
+  /// Signal.
   pub fn signal(self: &) bool {
     match cell.take() {
       case let Some(a) {
@@ -146,6 +147,7 @@ struct FetchWake is Sendable {
     }
   }
 
+  /// Whether it is gone.
   pub fn isGone(self: &) bool {cell.isClear()}
 }
 
@@ -178,17 +180,23 @@ struct ClientArgs {
 
 alias FetchReply = actors.ReplyOf[Result[httpclient.Response, FetchError]];
 
-// What a connection actor tells, and whom: the actor that owns the connection. A client's pool is one (ClientActor); a
-// connection a program makes itself has a ManualConn (manualconn.cone), which is no pool and holds the one connection
+/// What a connection actor tells, and whom: the actor that owns the connection. A client's pool is one (ClientActor); a
+/// connection a program makes itself has a ManualConn (manualconn.cone), which is no pool and holds the one connection.
 pub actor trait ConnOwner {
+  /// Connected.
   pub async fn connected(self, pc: u32, gen: u32);
+  /// Conn up.
   pub async fn connUp(self, pc: u32, gen: u32, proto: u32, takes: bool, free: usize, recv: u64);
+  /// Conn state.
   pub async fn connState(self, pc: u32, gen: u32, free: usize, takes: bool, recv: u64);
+  /// Exchange ended.
   pub async fn exchangeEnded(self, pc: u32, gen: u32, id: httpclient.FetchId, kind: u32, resp: httpclient.Response,
       failure: httpclient.Failure, free: usize, takes: bool, recv: u64);
+  /// Conn ended.
   pub async fn connEnded(self, pc: u32, gen: u32, clean: bool, failure: httpclient.Failure, tlsFailed: bool);
-  // A streamed exchange's head has arrived (bodybuffer.cone keeps its body), and a body's walker wants no more of one
+  /// A streamed exchange's head has arrived (bodybuffer.cone keeps its body), and a body's walker wants no more of one.
   pub async fn exchangeHead(self, pc: u32, gen: u32, id: httpclient.FetchId, resp: httpclient.Response);
+  /// Body dropped.
   pub async fn bodyDropped(self, pc: u32, gen: u32, id: httpclient.FetchId);
 }
 
@@ -232,6 +240,7 @@ alias CStates = Dict[u32, CState];
 struct Facts is httpclient.ConnFacts {
   states: CStates;
 
+  /// Whether it is idle.
   pub fn isIdle(self: &, c: httpclient.ConnRef) bool {
     match states.get(&c.pc) {
       case let Some(s) {s.gen == c.gen && s.takes && factsRoom(s) > 0usize}
@@ -239,6 +248,7 @@ struct Facts is httpclient.ConnFacts {
     }
   }
 
+  /// Takes.
   pub fn takes(self: &, c: httpclient.ConnRef) bool {
     match states.get(&c.pc) {
       case let Some(s) {s.gen == c.gen && s.takes}
@@ -246,6 +256,7 @@ struct Facts is httpclient.ConnFacts {
     }
   }
 
+  /// Protocol.
   pub fn protocol(self: &, c: httpclient.ConnRef) Option[Version] {
     match states.get(&c.pc) {
       case let Some(s) {
@@ -256,7 +267,7 @@ struct Facts is httpclient.ConnFacts {
     }
   }
 
-  // A request made now on the QUIC connection goes out at once: it is up, takes requests, and the value has room
+  /// A request made now on the QUIC connection goes out at once: it is up, takes requests, and the value has room.
   pub fn h3Room(self: &, c: httpclient.ConnRef) bool {
     match states.get(&c.pc) {
       case let Some(s) {s.gen == c.gen && s.proto == 3u32 && s.takes && factsRoom(s) > 0usize}
@@ -308,6 +319,7 @@ struct HeldDial is Move {
 alias HeldDials = List[HeldDial];
 alias ClosingConns = List[u32];          // pooled connection numbers
 
+/// The client actor actor.
 pub actor ClientActor is ConnOwner {
   args: Arc[imm, ClientArgs];
   core: httpclient.ClientCore;
@@ -347,7 +359,7 @@ pub actor ClientActor is ConnOwner {
     selfactor.deadlineLoop();
   }
 
-  // The program ends: the replies the client holds are let go unanswered (see abandonClients), and then it closes
+  /// The program ends: the replies the client holds are let go unanswered (see abandonClients), and then it closes.
   pub async fn abandon(self) {
     fetches.clear();
     selfactor.close();
@@ -355,7 +367,7 @@ pub actor ClientActor is ConnOwner {
 
   // ---- fetches
 
-  // A fetch: asked of the core, its reply kept until the core answers it
+  /// A fetch: asked of the core, its reply kept until the core answers it.
   pub async fn fetch(self, req: httpclient.Request, rp: FetchReply) {
     // Asked once the program is over: its reply dropped, so the behaviour awaiting it is abandoned
     if programOver.load() {return;}
@@ -371,7 +383,7 @@ pub actor ClientActor is ConnOwner {
     self.pump();
   }
 
-  // A fetch answered at its head, its body held by its connection and walked by whoever has the handle (stream.cone)
+  /// A fetch answered at its head, its body held by its connection and walked by whoever has the handle (stream.cone)
   pub async fn stream(self, req: httpclient.Request, own: CancelGroup, rp: StreamReply) {
     if programOver.load() {return;}
     if closing {
@@ -381,8 +393,8 @@ pub actor ClientActor is ConnOwner {
     self.askStreamed(req, own, Some[StreamReply](rp), None[EventReply], None[PieceGen], BodyLength());
   }
 
-  // A request whose body the connection walks as the peer takes it (UPLOADS), answered at the response's head as a
-  // stream is
+  /// A request whose body the connection walks as the peer takes it (UPLOADS), answered at the response's head as a
+  /// stream is.
   pub async fn upload(self, req: httpclient.Request, framing: BodyLength, body: PieceGen, own: CancelGroup,
       rp: StreamReply) {
     if programOver.load() {return;}
@@ -393,6 +405,7 @@ pub actor ClientActor is ConnOwner {
     self.askStreamed(req, own, Some[StreamReply](rp), None[EventReply], Some[PieceGen](body), framing);
   }
 
+  /// Stream events.
   pub async fn streamEvents(self, req: httpclient.Request, own: CancelGroup, rp: EventReply) {
     if programOver.load() {return;}
     if closing {
@@ -485,7 +498,7 @@ pub actor ClientActor is ConnOwner {
     }
   }
 
-  // The fetch's cancel group was cancelled (told by FetchWake): the core ends the fetch, as for the program's own cancel
+  /// The fetch's cancel group was cancelled (told by FetchWake): the core ends the fetch, as for the program's own cancel.
   pub async fn groupCancelled(self, id: httpclient.FetchId) {
     let key = id.number();
     // A group ended by its own deadline ends the fetch TimedOut, as the fetch's own deadline (the group's is the core's too) does
@@ -659,8 +672,8 @@ pub actor ClientActor is ConnOwner {
 
   // ---- streams
 
-  // The head of a streamed exchange. The core says whether it is the fetch's answer or a redirect it follows, whose
-  // body its connection is told to drop
+  /// The head of a streamed exchange. The core says whether it is the fetch's answer or a redirect it follows, whose
+  /// body its connection is told to drop.
   pub async fn exchangeHead(self, pc: u32, gen: u32, id: httpclient.FetchId, resp: httpclient.Response) {
     let key = id.number();
     let current = match fetches.get(&key) {
@@ -730,8 +743,8 @@ pub actor ClientActor is ConnOwner {
     }
   }
 
-  // A walker wants no more of a body that is still arriving: the fetch is cancelled, which resets an HTTP/2 or HTTP/3
-  // stream and closes an HTTP/1.1 connection
+  /// A walker wants no more of a body that is still arriving: the fetch is cancelled, which resets an HTTP/2 or HTTP/3
+  /// stream and closes an HTTP/1.1 connection.
   pub async fn bodyDropped(self, pc: u32, gen: u32, id: httpclient.FetchId) {
     let key = id.number();
     let current = match fetches.get(&key) {
@@ -755,6 +768,7 @@ pub actor ClientActor is ConnOwner {
     }
   }
 
+  /// Deadline loop.
   pub async fn deadlineLoop(self) {
     while await tm.next() {
       let now = Instant.now();
@@ -830,8 +844,8 @@ pub actor ClientActor is ConnOwner {
     }
   }
 
-  // The connection's address: the next of its name's, the name looked up when it is not kept. The actor is made with every
-  // address from there on, in the order, so a failed connect moves to the next
+  /// The connection's address: the next of its name's, the name looked up when it is not kept. The actor is made with every
+  /// address from there on, in the order, so a failed connect moves to the next.
   pub async fn dial(self, pc: u32, gen: u32, host: String, port: u16, secure: bool) {
     var seamList: Option[List[SocketAddr]] = None;
     if self.targets.map.len() > 0usize {
@@ -931,6 +945,7 @@ pub actor ClientActor is ConnOwner {
     selfactor.dialH3(r.pc, r.gen, host, port, core.h3Deadline(r.pc));
   }
 
+  /// Dial h3.
   pub async fn dialH3(self, pc: u32, gen: u32, host: String, port: u16, upBy: Instant) {
     let r = await aio.resolveIn(host.view(), port, IoLimits(Some[CancelGroup](group), upBy));
     if closing {return;}
@@ -965,8 +980,8 @@ pub actor ClientActor is ConnOwner {
     qconns.insert(pc, a);
   }
 
-  // A connection to an origin the test seam names: to its address, or on its next pipe, or to its handler's listener (started
-  // on the first dial)
+  /// A connection to an origin the test seam names: to its address, or on its next pipe, or to its handler's listener (started
+  /// on the first dial)
   pub async fn dialTest(self, pc: u32, gen: u32, host: String, key: String, secure: bool) {
     var kind = kindNone;
     var addr = SocketAddr.localhost(0u16);
@@ -1050,10 +1065,10 @@ pub actor ClientActor is ConnOwner {
     selfactor.connEnded(pc, gen, false, fl, tlsFailed);
   }
 
-  // The socket is connected: a pooled connection is not asked to say so (only a ManualConn's, which answers its connect)
+  /// The socket is connected: a pooled connection is not asked to say so (only a ManualConn's, which answers its connect)
   pub async fn connected(self, pc: u32, gen: u32) {}
 
-  // A connection is up: its layer open and its protocol chosen
+  /// A connection is up: its layer open and its protocol chosen.
   pub async fn connUp(self, pc: u32, gen: u32, proto: u32, takes: bool, free: usize, recv: u64) {
     match facts.states.getUni(&pc) {
       case let Some(s) {
@@ -1072,7 +1087,7 @@ pub actor ClientActor is ConnOwner {
     self.pump();
   }
 
-  // A connection's report: the requests it takes now, whether it takes any
+  /// A connection's report: the requests it takes now, whether it takes any.
   pub async fn connState(self, pc: u32, gen: u32, free: usize, takes: bool, recv: u64) {
     if !self.apply(pc, gen, free, takes, recv) {return;}
     core.touchConn(pc);
@@ -1093,9 +1108,9 @@ pub actor ClientActor is ConnOwner {
     }
   }
 
-  // An exchange ended on a connection. kind: 0 its response is whole (Done), 1 it failed (failure), 2 its body is over the
-  // limit (the connection has given it up). The connection's report goes with it, so the core meets the connection as the
-  // exchange left it
+  /// An exchange ended on a connection. kind: 0 its response is whole (Done), 1 it failed (failure), 2 its body is over the
+  /// limit (the connection has given it up). The connection's report goes with it, so the core meets the connection as the
+  /// exchange left it.
   pub async fn exchangeEnded(self, pc: u32, gen: u32, id: httpclient.FetchId, kind: u32, resp: httpclient.Response,
       failure: httpclient.Failure, free: usize, takes: bool, recv: u64) {
     self.apply(pc, gen, free, takes, recv);
@@ -1169,7 +1184,7 @@ pub actor ClientActor is ConnOwner {
     self.pump();
   }
 
-  // A connection ended (its protocol over, or it could not be made): the core is told, and ends or sends again each fetch on it
+  /// A connection ended (its protocol over, or it could not be made): the core is told, and ends or sends again each fetch on it.
   pub async fn connEnded(self, pc: u32, gen: u32, clean: bool, failure: httpclient.Failure, tlsFailed: bool) {
     match facts.states.get(&pc) {
       case let Some(s) {if s.gen != gen {return;}}
@@ -1191,9 +1206,10 @@ pub actor ClientActor is ConnOwner {
 
   // ---- the client's end
 
+  /// Adds ref.
   pub async fn addRef(self) {refs = refs + 1u64;}
 
-  // The last handle's going closes the client
+  /// The last handle's going closes the client.
   pub async fn dropRef(self) {
     if refs > 0u64 {refs = refs - 1u64;}
     if refs == 0u64 {self.closeNow();}
@@ -1203,7 +1219,7 @@ pub actor ClientActor is ConnOwner {
     if !closing {selfactor.close();}
   }
 
-  // Every fetch is cancelled (answered Cancelled), every connection told to abort, its I/O ended; no timer is left
+  /// Every fetch is cancelled (answered Cancelled), every connection told to abort, its I/O ended; no timer is left.
   pub async fn close(self) {
     if closing {return;}
     closing = true;
@@ -1304,8 +1320,11 @@ struct UpRec is Move {
 
 // What the walk does after a step: step again, wait for room first, or end
 enum UpMore {
+  /// The go case.
   Go;
+  /// The room case.
   Room;
+  /// The stop case.
   Stop;
 }
 
@@ -2303,7 +2322,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 }
 
-// The connection actor over a TCP socket: its wire half (connect, TLS, reads, writes, the close) around the exchange half
+/// The connection actor over a TCP socket: its wire half (connect, TLS, reads, writes, the close) around the exchange half.
 pub actor ClientConnActor is BodyHolder {
   poked: bool;              // a 'turned' is on its way
   args: Arc[imm, ClientArgs];
@@ -2342,7 +2361,7 @@ pub actor ClientConnActor is BodyHolder {
   // ---- the bodies a walker reads (BodyHolder). What they release is written in a turn of this connection's own
   // group, not the walker's, so a walker's cancel does not reach the connection's I/O
 
-  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  /// PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs.
   pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem] {
     if actors.isCancelled() {return None[PieceItem];}
     match ex.takePiece(&uni cc, fetch) {
@@ -2373,10 +2392,13 @@ pub actor ClientConnActor is BodyHolder {
     if g.isCancelled() {let ignored = w.signal();}
   }
 
+  /// Reads cut.
   pub async fn readCut(self, fetch: u64) {ex.cutRead(fetch);}
 
+  /// Watch trailers.
   pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]) bool {ex.watchTrailers(fetch, cell); true}
 
+  /// Drops body.
   pub async fn dropBody(self, fetch: u64) {
     let me = selfactor;
     actors.withGroup(&group, fn() [me, fetch] {me.dropNow(fetch);});
@@ -2386,10 +2408,12 @@ pub actor ClientConnActor is BodyHolder {
     if ex.dropBody(&uni cc, fetch) {self.turn();}
   }
 
+  /// Discard body.
   pub async fn discardBody(self, fetch: u64) {
     if ex.discardBody(&uni cc, fetch) {self.turn();}
   }
 
+  /// Fail body.
   pub async fn failBody(self, fetch: u64, why: FetchError) {ex.failBody(fetch, why);}
 
   fn poke(self) {
@@ -2404,7 +2428,7 @@ pub actor ClientConnActor is BodyHolder {
     self.turn();
   }
 
-  // Connect (each address in turn, within connectTimeout), then the connection's layer and protocol
+  /// Connect (each address in turn, within connectTimeout), then the connection's layer and protocol.
   pub async fn begin(self) {
     let until = Instant.now() + args.conn.connectTimeout;
     var fail = httpclient.Failure.make(httpclient.Stage.Connect, 0u32, ErrorKind.Closed, "the connection could not be made");
@@ -2452,6 +2476,7 @@ pub actor ClientConnActor is BodyHolder {
     self.turn();
   }
 
+  /// Timer loop.
   pub async fn timerLoop(self) {
     while await tm.next() {
       if ex.ended {break;}
@@ -2467,7 +2492,7 @@ pub actor ClientConnActor is BodyHolder {
 
   // ---- what the client asks
 
-  // A request on this connection: begun now if the protocol has room, else when it has
+  /// A request on this connection: begun now if the protocol has room, else when it has.
   pub async fn send(self, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
       streamed: bool = false, bodyGen: Option[PieceGen] = None[PieceGen]) {
     if !ex.accept(fetch, head, body, bytes, streamed, bodyGen) {return;}
@@ -2490,9 +2515,9 @@ pub actor ClientConnActor is BodyHolder {
     }
   }
 
-  // Steps an upload's body, one step at a time; what a step gave goes to the protocol, and the next step waits while the
-  // protocol is at its watermark. The bytes are written in a turn of the connection's own group ('poke')
-  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  /// Steps an upload's body, one step at a time; what a step gave goes to the protocol, and the next step waits while the
+  /// protocol is at its watermark. The bytes are written in a turn of the connection's own group (`poke`)
+  /// PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs.
   pub async fn walkBody(self, stream: u32, fetch: u64) {
     var got = ex.takeWalk(stream, fetch);
     match got {
@@ -2516,23 +2541,23 @@ pub actor ClientConnActor is BodyHolder {
 
   async fn upRoom(self, stream: u32, fetch: u64, rp: RoomReply) {ex.waitRoom(stream, fetch, rp);}
 
-  // A fetch's request given up: an HTTP/2 stream is reset, an HTTP/1.1 connection aborted
+  /// A fetch's request given up: an HTTP/2 stream is reset, an HTTP/1.1 connection aborted.
   pub async fn cancel(self, fetch: httpclient.FetchId) {
     if ex.ended {return;}
     ex.cancel(&uni cc, fetch);
     self.turn();
   }
 
-  // Close politely once what is under way is done
+  /// Close politely once what is under way is done.
   pub async fn shutdown(self) {
     if ex.ended {return;}
     ex.shutdown(&uni cc);
     self.turn();
   }
 
-  // An idle connection closed to make room: what the protocol and its layer still say is written, then the socket is
-  // dropped, the client being told only once it is closed (a new connection waits for that). A peer that does not read
-  // holds those writes no longer than lingerTimeout, so it cannot hold the dials behind them for a body's timeout
+  /// An idle connection closed to make room: what the protocol and its layer still say is written, then the socket is
+  /// dropped, the client being told only once it is closed (a new connection waits for that). A peer that does not read
+  /// holds those writes no longer than lingerTimeout, so it cannot hold the dials behind them for a body's timeout.
   pub async fn makeRoom(self) {
     if ex.ended {return;}
     atOnce = true;
@@ -2542,7 +2567,7 @@ pub actor ClientConnActor is BodyHolder {
     self.turn();
   }
 
-  // End now
+  /// End now.
   pub async fn abort(self) {
     ex.aborted = true;
     ex.hard = true;
@@ -2563,6 +2588,7 @@ pub actor ClientConnActor is BodyHolder {
 
   // ---- reading and writing: one socket operation at a time each, each a turn of its own
 
+  /// Reads once.
   pub async fn readOnce(self) {
     if ex.ended || ex.closing {
       reading = false;
@@ -2594,6 +2620,7 @@ pub actor ClientConnActor is BodyHolder {
     self.turn();
   }
 
+  /// Writes once.
   pub async fn writeOnce(self) {
     var c = Chain.make(noBound);
     let n = cc.takeWire(&uni c);
@@ -2627,7 +2654,7 @@ pub actor ClientConnActor is BodyHolder {
     self.turn();
   }
 
-  // The layer's job on the blocking pool (a TLS certificate check by the OS), and its answer as values
+  /// The layer's job on the blocking pool (a TLS certificate check by the OS), and its answer as values.
   pub async fn runCall(self) {
     match cc.takeCall() {
       case let Call(w) {
@@ -2745,8 +2772,8 @@ pub actor ClientConnActor is BodyHolder {
     }
   }
 
-  // The closing sequence: half-close, then read and drop what the peer still sends until it closes, a read fails, the
-  // group is cancelled or the linger passes
+  /// The closing sequence: half-close, then read and drop what the peer still sends until it closes, a read fails, the
+  /// group is cancelled or the linger passes.
   pub async fn closeOut(self) {
     let c = await sock.closeWrite();
     let until = Instant.now() + args.conn.lingerTimeout;

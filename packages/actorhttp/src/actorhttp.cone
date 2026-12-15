@@ -685,35 +685,40 @@ fn die(msg: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Never {
 // How an awaited exchange ends
 // ---------------------------------------------------------------------------
 
-// How an exchange that did not finish ended
+/// How an exchange that did not finish ended.
 pub enum FetchErrorKind {
-  Failed,        // the network, the server or the client's limits refused it: 'failure' says why
+  /// The network, the server or the client's limits refused it: `failure` says why.
+  Failed,
   Cancelled,     // its cancel group was cancelled, or the handle it was on was dropped
   TimedOut      // its deadline passed
 }
 
-// Why an awaited exchange has no response. A failure is not a panic: a
-// cancel and a deadline are errors of a kind of their own, as iocore's
-// IoError makes them
+/// Why an awaited exchange has no response. A failure is not a panic: a
+/// cancel and a deadline are errors of a kind of their own, as iocore's
+/// IoError makes them.
 pub struct FetchError is Error {
-  pub failure: httpclient.Failure;   // Failed: the stage, the system's code, the HTTP error; else none
+  /// Failed: the stage, the system's code, the HTTP error; else none.
+  pub failure: httpclient.Failure;
   cause: FetchErrorKind;
 
+  /// Failed.
   pub fn failed(f: httpclient.Failure) FetchError {FetchError(f, FetchErrorKind.Failed)}
+  /// Cancelled.
   pub fn cancelled() FetchError {FetchError(httpclient.Failure.none(), FetchErrorKind.Cancelled)}
+  /// Timed out.
   pub fn timedOut() FetchError {FetchError(httpclient.Failure.none(), FetchErrorKind.TimedOut)}
 
-  // How it came to be
+  /// How it came to be.
   pub fn kind(self: &) FetchErrorKind {cause}
 
-  // Ended by a cancel
+  /// Ended by a cancel.
   pub fn isCancelled(self: &) bool {cause == FetchErrorKind.Cancelled}
 
-  // Ended by its deadline
+  /// Ended by its deadline.
   pub fn isTimedOut(self: &) bool {cause == FetchErrorKind.TimedOut}
 
-  // 'connect: closed: the connection could not be made (...)', or 'cancelled',
-  // or 'deadline passed'
+  /// `connect: closed: the connection could not be made (...)`, or `cancelled`,
+  /// or `deadline passed`
   pub fn toText(self: &, out: &uni TextOut) {
     if cause == FetchErrorKind.Cancelled {out <- "cancelled";}
     else if cause == FetchErrorKind.TimedOut {out <- "deadline passed";}
@@ -753,22 +758,24 @@ fn final() {
 // Clients
 // ---------------------------------------------------------------------------
 
-// What a client takes a body up to unless it is made with another limit
+/// What a client takes a body up to unless it is made with another limit.
 pub const defaultMaxBody = 16777216usize;
 
-// A client of HTTP and HTTPS servers, as an actor holds one (the package's
-// header, A CLIENT): plain data naming a httpclient.Client that the service
-// thread owns, which moves, and which 'clone' makes another handle to. The
-// last handle's going ends the client
+/// A client of HTTP and HTTPS servers, as an actor holds one (the package's
+/// header, A CLIENT): plain data naming a httpclient.Client that the service
+/// thread owns, which moves, and which `clone` makes another handle to.
+///
+/// The
+/// last handle's going ends the client.
 pub struct HttpClient is Move {
   id: u64;
   ca: Option[ClientActor];   // the client actor that runs the fetches (clientactor.cone)
 
-  // A client with httpclient's defaults, whose bodies are read up to defaultMaxBody
+  /// A client with httpclient's defaults, whose bodies are read up to defaultMaxBody.
   pub fn standard() HttpClient {HttpClient.make(httpclient.Config.make(), defaultMaxBody)}
 
-  // A client with cfg's pools, limits and TLS, whose response bodies are
-  // read up to maxBody bytes (past it the exchange fails at Stage.Limit)
+  /// A client with cfg's pools, limits and TLS, whose response bodies are
+  /// read up to maxBody bytes (past it the exchange fails at Stage.Limit)
   pub fn make(cfg: httpclient.Config, maxBody: usize) HttpClient {
     let id = newId();
     let parts = httpclient.partsOf(&cfg);
@@ -776,8 +783,8 @@ pub struct HttpClient is Move {
     HttpClient(id, Some[ClientActor](ca))
   }
 
-  // A client for tests (testseam.cone): the same, but the origins 'targets' names go where it says (an address, a pipe, a
-  // handler). Its fetches use them. A config with HTTP/3 is refused
+  /// A client for tests (testseam.cone): the same, but the origins `targets` names go where it says (an address, a pipe, a
+  /// handler). Its fetches use them. A config with HTTP/3 is refused.
   pub fn makeTest(cfg: httpclient.Config, maxBody: usize, targets: TestTargets) HttpClient {
     let id = newId();
     let parts = httpclient.partsOf(&cfg);
@@ -786,12 +793,13 @@ pub struct HttpClient is Move {
     HttpClient(id, Some[ClientActor](ca))
   }
 
-  // An HttpClient naming nothing, which ends nothing
+  /// An HttpClient naming nothing, which ends nothing.
   pub fn none() HttpClient {HttpClient(0u64, None[ClientActor])}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {id == 0u64}
 
-  // Another handle to the same client, its pools and its limits
+  /// Another handle to the same client, its pools and its limits.
   pub fn clone(self: &) HttpClient {
     match &ca {
       case let &Some(a) {a.addRef();}
@@ -800,26 +808,26 @@ pub struct HttpClient is Move {
     HttpClient(id, ca)
   }
 
-  // A GET of a URL written as text, answered with the whole response
+  /// A GET of a URL written as text, answered with the whole response.
   pub fn get(self: &, url: &str) actors.Awaitable[Result[httpclient.Response, FetchError]] {
     self.sendIn(httpclient.Request.get(url), IoLimits.none())
   }
 
-  // A GET ended if lim says so (the package's header, CANCEL AND DEADLINES)
+  /// A GET ended if lim says so (the package guide, CANCEL AND DEADLINES)
   pub fn getIn(self: &, url: &str, lim: IoLimits) actors.Awaitable[Result[httpclient.Response, FetchError]] {
     self.sendIn(httpclient.Request.get(url), lim)
   }
 
-  // A request, answered with the whole response. A request the client
-  // writes the framing of, or whose method is not a token, or CONNECT, is a
-  // program error: a panic at the caller's line
+  /// A request, answered with the whole response. A request the client
+  /// writes the framing of, or whose method is not a token, or CONNECT, is a
+  /// program error: a panic at the caller's line.
   pub fn send(self: &, req: httpclient.Request, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[httpclient.Response, FetchError]] {
     self.sendIn(req, IoLimits.none(), file, line)
   }
 
-  // A request ended if lim says so, and its own deadline and group too: the
-  // tighter deadline, and lim's group if it has one
+  /// A request ended if lim says so, and its own deadline and group too: the
+  /// tighter deadline, and lim's group if it has one.
   pub fn sendIn(self: &, req: httpclient.Request, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[httpclient.Response, FetchError]] {
     checkRequest(&req, file, line);
@@ -841,15 +849,15 @@ pub struct HttpClient is Move {
       })
   }
 
-  // A request whose response the actor reads as it arrives, body chunk by
-  // chunk (the package's header, STREAMS): answered when the response's head
-  // arrives, with a BodyStream whose 'read' awaits each piece
+  /// A request whose response the actor reads as it arrives, body chunk by
+  /// chunk (the package guide, STREAMS): answered when the response's head
+  /// arrives, with a BodyStream whose `read` awaits each piece.
   pub fn stream(self: &, req: httpclient.Request, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[BodyStream, FetchError]] {
     self.streamIn(req, IoLimits.none(), file, line)
   }
 
-  // The same, the whole fetch ended if lim says so, and the request's own deadline and group too
+  /// The same, the whole fetch ended if lim says so, and the request's own deadline and group too.
   pub fn streamIn(self: &, req: httpclient.Request, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[BodyStream, FetchError]] {
     var r = limitedRequest(req, lim, file, line);
@@ -865,16 +873,18 @@ pub struct HttpClient is Move {
   }
 
 
-  // A request whose response is read as server-sent events (STREAMS): it asks
-  // for 'Accept: text/event-stream' and 'Cache-Control: no-cache' unless the
-  // request has them, and is answered when the head arrives with an
-  // EventStream whose 'next' awaits each event. It is no GET only: any method
+  /// A request whose response is read as server-sent events (STREAMS): it asks
+  /// for `Accept: text/event-stream` and `Cache-Control: no-cache` unless the
+  /// request has them, and is answered when the head arrives with an
+  /// EventStream whose `next` awaits each event.
+  ///
+  /// It is no GET only: any method.
   pub fn events(self: &, req: httpclient.Request, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[EventStream, FetchError]] {
     self.eventsIn(req, IoLimits.none(), file, line)
   }
 
-  // The same, the whole stream ended if lim says so, and the request's own deadline and group too
+  /// The same, the whole stream ended if lim says so, and the request's own deadline and group too.
   pub fn eventsIn(self: &, req: httpclient.Request, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[EventStream, FetchError]] {
     var r = limitedRequest(req, lim, file, line);
@@ -891,16 +901,18 @@ pub struct HttpClient is Move {
       })
   }
 
-  // A request whose body is a generator of pieces, walked as the peer takes it (the package's header, UPLOADS): the
-  // request's own body must be empty (a panic otherwise), 'framing' says the body's length, sized or unsized. Answered,
-  // as 'stream' is, when the response's head arrives, with a BodyStream. A streamed body cannot be sent twice: the fetch
-  // is never retried, and a 307 or 308 is the response
+  /// A request whose body is a generator of pieces, walked as the peer takes it (the package guide, UPLOADS): the
+  /// request's own body must be empty (a panic otherwise), `framing` says the body's length, sized or unsized.
+  ///
+  /// Answered,
+  /// as `stream` is, when the response's head arrives, with a BodyStream. A streamed body cannot be sent twice: the fetch
+  /// is never retried, and a 307 or 308 is the response.
   pub fn upload(self: &, req: httpclient.Request, framing: BodyLength, body: PieceGen, file: &Array[u8] = srcFile(),
       line: u32 = srcLine()) actors.Awaitable[Result[BodyStream, FetchError]] {
     self.uploadIn(req, framing, body, IoLimits.none(), file, line)
   }
 
-  // The same, the whole fetch ended if lim says so, and the request's own deadline and group too
+  /// The same, the whole fetch ended if lim says so, and the request's own deadline and group too.
   pub fn uploadIn(self: &, req: httpclient.Request, framing: BodyLength, body: PieceGen, lim: IoLimits,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) actors.Awaitable[Result[BodyStream, FetchError]] {
     if req.body.len() > 0usize {die("actorhttp: an upload's request body must be empty: its body is the generator given to upload", file, line);}
@@ -991,28 +1003,32 @@ fn checkRequest(r: &httpclient.Request, file: &Array[u8], line: u32) {
 // Connections
 // ---------------------------------------------------------------------------
 
-// One connection an actor holds (the package's header, A CONNECTION): a handle
-// to the ManualConn actor that owns it (manualconn.cone), which moves.
-// Dropping it closes the connection politely, or resets it if an exchange is
-// still in flight on it, which then ends Cancelled
+/// One connection an actor holds (the package guide, A CONNECTION): a handle
+/// to the ManualConn actor that owns it (manualconn.cone), which moves.
+///
+/// Dropping it closes the connection politely, or resets it if an exchange is
+/// still in flight on it, which then ends Cancelled.
 pub struct Conn is Move {
   owner: Option[ManualConn];
 
-  // A Conn naming nothing, which closes nothing
+  /// A Conn naming nothing, which closes nothing.
   pub fn none() Conn {Conn(None[ManualConn])}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {owner is None}
 
-  // A request with its whole body ('' for none), on this connection: the
-  // response, whole. The head is the caller's to make, its authority the
-  // host (RequestHead.make("GET", "/", "example.com")); one request is on
-  // the wire at a time, and a second waits for it
+  /// A request with its whole body ('' for none), on this connection: the
+  /// response, whole.
+  ///
+  /// The head is the caller's to make, its authority the
+  /// host (RequestHead.make("GET", "/", "example.com")); one request is on
+  /// the wire at a time, and a second waits for it.
   pub fn request(self: &, head: RequestHead, body: String, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[httpclient.Response, FetchError]] {
     self.requestIn(head, body, IoLimits.none(), file, line)
   }
 
-  // A request ended if lim says so (the package's header, CANCEL AND DEADLINES)
+  /// A request ended if lim says so (the package guide, CANCEL AND DEADLINES)
   pub fn requestIn(self: &, head: RequestHead, body: String, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[httpclient.Response, FetchError]] {
     checkHead(&head, file, line);
@@ -1044,15 +1060,15 @@ pub struct Conn is Move {
   }
 }
 
-// A connection to host:port, plain. The host is looked up and connected
-// within its connectTimeout (10 s), and the Conn answered when the socket is
-// connected
+/// A connection to host:port, plain. The host is looked up and connected
+/// within its connectTimeout (10 s), and the Conn answered when the socket is
+/// connected.
 pub fn connect(host: &str, port: u16) actors.Awaitable[Result[Conn, FetchError]] {
   connectWith(host, port, false, tls.ClientConfig.make())
 }
 
-// A connection to host:port through TLS, the server's certificate checked as
-// cfg says (the host is the name it must hold)
+/// A connection to host:port through TLS, the server's certificate checked as
+/// cfg says (the host is the name it must hold)
 pub fn connectSecure(host: &str, port: u16, cfg: tls.ClientConfig) actors.Awaitable[Result[Conn, FetchError]] {
   connectWith(host, port, true, cfg)
 }

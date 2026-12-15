@@ -39,11 +39,17 @@ fn fetchErrorOf(e: &AnyError) FetchError {
 // walker wants no more, 'discardBody' that a redirect's body is nobody's, 'failBody' how the fetch ended otherwise than
 // whole, and 'readCut' that a waiting read's group was cancelled
 actor trait BodyHolder {
+  /// Reads.
   pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem];
+  /// Drops body.
   pub async fn dropBody(self, fetch: u64);
+  /// Discard body.
   pub async fn discardBody(self, fetch: u64);
+  /// Fail body.
   pub async fn failBody(self, fetch: u64, why: FetchError);
+  /// Reads cut.
   pub async fn readCut(self, fetch: u64);
+  /// Watch trailers.
   pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]) bool;
 }
 
@@ -200,38 +206,45 @@ async fn bodyPieces(var h: BodyHandle) yields fn(back: Option[IoBuf]) PieceItem 
 // The handles
 // ---------------------------------------------------------------------------
 
-// A response being read as it arrives. The status and header fields are known when
-// it is made; 'body' is the rest, a generator of pieces (stages.PieceGen): step it
-// ('await response.body.next(None[IoBuf])'), or move it into a stage. A piece's
-// error holds the FetchError (cancelled, timed out, or failed with httpclient's
-// Failure), or a cancelgroups.Cancelled for a walker that was cut. Dropping it
-// before the body has ended cancels the rest of the fetch: an HTTP/2 or HTTP/3
-// stream is reset; an HTTP/1.1 connection is closed, unless the rest of the body
-// has already arrived
+/// A response being read as it arrives.
+///
+/// The status and header fields are known when
+/// it is made; `body` is the rest, a generator of pieces (stages.PieceGen): step it
+/// (`await response.body.next(None[IoBuf])`), or move it into a stage. A piece's
+/// error holds the FetchError (cancelled, timed out, or failed with httpclient's
+/// Failure), or a cancelgroups.Cancelled for a walker that was cut. Dropping it
+/// before the body has ended cancels the rest of the fetch: an HTTP/2 or HTTP/3
+/// stream is reset; an HTTP/1.1 connection is closed, unless the rest of the body
+/// has already arrived.
 pub struct BodyStream is Move {
+  /// The status.
   pub status: u16;
-  pub version: Version;     // the protocol that carried it
+  /// The protocol that carried it.
+  pub version: Version;
+  /// The headers.
   pub headers: HttpHeaders;
-  pub url: String;          // the URL that answered, after any redirects
+  /// The URL that answered, after any redirects.
+  pub url: String;
+  /// The body.
   pub body: PieceGen;
   holder: BodyHolder;       // the connection actor that keeps the body
   fetch: u64;
   group: CancelGroup;       // the fetch's own: cancelled, the fetch ends
 
-  // Whether the status is a 2xx
+  /// Whether the status is a 2xx.
   pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
 
-  // The body with its trailer fields as its end value: the pieces, then the trailers the server sent after them (empty if
-  // none). A body that fails or is cut off ends in its Err and has no end value, so a stream cut short never reads as
-  // whole. It moves the body, so 'body' is gone
+  /// The body with its trailer fields as its end value: the pieces, then the trailers the server sent after them (empty if
+  /// none). A body that fails or is cut off ends in its Err and has no end value, so a stream cut short never reads as
+  /// whole. It moves the body, so `body` is gone.
   pub fn bodyWithTrailers(self) PieceGenWithEnd[HttpHeaders] {
     let body, holder, fetch = self.(body, holder, fetch);
     Uni(endingTrailers(body, holder, fetch, Arc[Mutex, TrailerCell](TrailerCell(None[HttpHeaders]))))
   }
 
-  // The body read as server-sent events instead: the same head, the events a
-  // generator over the body. The sse package's Reader runs in the walker (no
-  // message per event), and an event past its limit is a failure at Stage.Limit
+  /// The body read as server-sent events instead: the same head, the events a
+  /// generator over the body. The sse package's Reader runs in the walker (no
+  /// message per event), and an event past its limit is a failure at Stage.Limit.
   pub fn events(self) EventStream {
     let status, version, headers, url, body = self.(status, version, headers, url, body);
     EventStream(status, version, headers, url, Uni(sseEvents(body)))
@@ -242,24 +255,31 @@ pub struct BodyStream is Move {
 // ended otherwise than whole, and nothing follows it
 alias EventGen = Uni[actors.AsyncIterator[Result[sse.Event, AnyError]] + Sendable];
 
-// A response read as server-sent events (the sse package's): 'await es.events.next()'
-// is None when the stream ends cleanly, Some(Ok(event)) for each event, Some(Err)
-// otherwise. The error is a body piece's: it holds the FetchError (a deadline, a
-// cancel of the fetch, the connection breaking, an event past the reader's limit),
-// or a cancelgroups.Cancelled for a walker that was cut. A comment (": ping") is no
-// event; the stream's 'id' is each event's, as the sse package's Reader keeps it.
-// Dropping it before the stream has ended cancels the rest of the fetch
+/// A response read as server-sent events (the sse package's): `await es.events.next()`
+/// is None when the stream ends cleanly, Some(Ok(event)) for each event, Some(Err)
+/// otherwise.
+///
+/// The error is a body piece's: it holds the FetchError (a deadline, a
+/// cancel of the fetch, the connection breaking, an event past the reader's limit),
+/// or a cancelgroups.Cancelled for a walker that was cut. A comment (": ping") is no
+/// event; the stream's `id` is each event's, as the sse package's Reader keeps it.
+/// Dropping it before the stream has ended cancels the rest of the fetch.
 pub struct EventStream is Move {
+  /// The status.
   pub status: u16;
+  /// The version.
   pub version: Version;
+  /// The headers.
   pub headers: HttpHeaders;
+  /// The url.
   pub url: String;
+  /// The events.
   pub events: EventGen;
 
-  // Whether the status is a 2xx
+  /// Whether the status is a 2xx.
   pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
 
-  // Whether the server said it is an event stream (a 200 with Content-Type text/event-stream)
+  /// Whether the server said it is an event stream (a 200 with Content-Type text/event-stream)
   pub fn isEventStream(self: &) bool {
     if status != 200u16 {return false;}
     match headers.get("Content-Type") {

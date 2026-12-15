@@ -73,7 +73,7 @@ const recsPerChunk = 64u32;
 const maxChunks = 8192u32;
 /// A pool's ceiling when none is set, and the most one can be set to. The rest
 /// of the directory (262,144 records more) holds the records taken past it,
-/// each only until its refusal is answered and taken
+/// each only until its refusal is answered and taken.
 pub const maxCeiling = 262144u32;
 
 /// A Connect's `at`: report a refusal at once (Windows sends the SYN once)
@@ -81,7 +81,7 @@ pub const connectRefuseFast = 1u64;
 
 /// What the Loop works on: the first part of every record (see above). The
 /// request's fields are the asker's to fill before `lp.start`; the answer is
-/// read by its methods
+/// read by its methods.
 pub struct OpCore {
   ov: Overlapped = Overlapped(0usize, 0usize, 0u32, 0u32, 0usize);
   wsa: WsaBuf = WsaBuf(0u32, null);
@@ -207,17 +207,17 @@ pub struct OpCore {
   pub fn isEarly(self: &) bool {early && !late}
 
   /// Whether it was taken with its pool at its ceiling: the asker answers it
-  /// Failed (recordsFullCode()) and dissolves it. `lp.start` does so itself
+  /// Failed (recordsFullCode()) and dissolves it. `lp.start` does so itself.
   pub fn isRefused(self: &) bool {over}
 
   /// An early one given back: the asker dissolves it, its buffer going home.
   /// Its outcome is the kernel's own when a receive, read or send finished
-  /// after all (Done, its count, the bytes in its buffer); TimedOut otherwise
+  /// after all (Done, its count, the bytes in its buffer); TimedOut otherwise.
   pub fn isLate(self: &) bool {late}
 
   /// Issued on another thread and handed to the Loop in flight (shared.cone):
   /// the kernel holds it, so it is started on the Loop (lp.start links it),
-  /// never dissolved unstarted
+  /// never dissolved unstarted.
   pub fn isIssued(self: &) bool {link != linkNone}
 
   /// Whether the Loop holds nothing of it: answered (or never started), off
@@ -445,7 +445,7 @@ struct Span {
 /// `count()` on are untouched. The owner takes each filled buffer out with
 /// `swapOut`, leaving a fresh one in the slot. 64 is the width of `cuts`, the
 /// ceiling. Sendable is taken on trust: the batch is moved into the receive and
-/// moved back, so no Cone code holds it while the system fills it
+/// moved back, so no Cone code holds it while the system fills it.
 pub struct DatagramSlot is Sendable {
   /// The buf.
   pub buf: IoBuf;
@@ -463,7 +463,7 @@ pub struct DatagramBatch is Sendable {
   filled: u32;         // datagrams the last receive put (slots 0 to filled-1)
   cuts: u64;           // bit k: slot k's datagram was cut
 
-  /// A batch of `slots` slots (at most 64), each given a fresh buffer of `room`.
+  /// A batch of `slots` slots (at most 64), each given a fresh buffer of `room`
   pub fn make(slots: u32, room: usize) Uni[DatagramBatch] {
     let n = if slots > 64u32 {64u32} else {slots};
     var b = DatagramBatch(DatagramSlots() <- fill DatagramSlot(IoBuf(), SocketAddr(Array[u8, 28]() <- fill 0u8, 0i32)), n, 0u32, 0u64);
@@ -628,7 +628,7 @@ fn inFlightAt(p: *OpCore, gen: u32) bool {
 /// it keeps its index for the pool's life, so the generation alone answers, and
 /// it alone is read, atomically. Never `core.id() != id` on such a record:
 /// `id()` reads the generation plainly, and the index, which `fill` writes
-/// plainly (the same value) when the record is taken again
+/// plainly (the same value) when the record is taken again.
 pub fn holdsOp(p: *OpCore, id: OpId) bool {
   mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) == id.gen
 }
@@ -754,12 +754,12 @@ fn homeDead(p: *OpCore) {
 ///
 /// Move, and Sendable on trust as its
 /// state is: shared through an Arc (or held by the one thread that owns it), it
-/// may be taken from on any thread
+/// may be taken from on any thread.
 pub struct OpPool[A: Sendable] is Move, Sendable {
   home: *PoolHome;
 
   /// An empty pool: it grows a chunk of 64 records at a time. Its ceiling is
-  /// 262,144 records in use, until `setCeiling` lowers it
+  /// 262,144 records in use, until `setCeiling` lowers it.
   pub fn make() OpPool[A] {
     let h = libc.malloc(mem.sizeof[PoolHome]()) as *PoolHome;
     let d = libc.calloc(usize.from(maxChunks), 8usize) as *usize;
@@ -778,7 +778,7 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   }
 
   /// The same on the owner thread: the records it gave back since its last
-  /// flushHere come first, without the lock
+  /// flushHere come first, without the lock.
   pub fn takeHere(self: &, ask: A) *OpRec[A] {
     let st = (home as &PoolHome).lists();
     let p = st.batch;
@@ -816,7 +816,7 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   }
 
   /// Record p read out whole, from any thread, and its cell free: the value,
-  /// to take apart with a field list
+  /// to take apart with a field list.
   pub fn dissolve(self: &, p: *OpRec[A]) OpRec[A] {
     let r = mem.readRaw[OpRec[A]](p);
     giveCell(home, p as *OpCore);
@@ -850,7 +850,7 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   }
 
   /// Record i (taken or free), or null past the records made: by the fixed
-  /// directory, from any thread
+  /// directory, from any thread.
   pub fn at(self: &, i: u32) *OpRec[A] {
     let st = home as &PoolHome;
     if i / recsPerChunk >= st.chunks.load() {return null;}
@@ -863,7 +863,7 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
 
   /// The ceiling: a record taken with n or more already in use is refused
   /// (`core.isRefused()`). 262,144 at most, which a greater n is read as. Records
-  /// already taken are not touched
+  /// already taken are not touched.
   pub fn setCeiling(self: &, n: u32) {
     (home as &PoolHome).ceiling.store(if n > maxCeiling {maxCeiling} else {n});
   }

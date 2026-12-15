@@ -12,9 +12,11 @@ const windowBlock = 16384u32;                // a block of credit: one TLS recor
 const protocolWindow = 65535u32;            // every window's size until SETTINGS or WINDOW_UPDATE say otherwise
 const shutdownPing = 0x73687574646f776eu64;  // "shutdown": the PING that times a graceful GOAWAY
 const firstWindow = 16384u64;                // a new stream is raised to this window at once, as the spare allows (the window before budgets)
-pub const defaultCreditBudget = 1048576u64;  // 1 MiB: a connection's receive credit, which its streams' windows share
+/// 1 MiB: a connection's receive credit, which its streams' windows share.
+pub const defaultCreditBudget = 1048576u64;
 const smallestBlock = 4096usize;             // the buffer pool's smallest block, which a DATA frame of a byte takes whole
-pub const minStreamFloor = 2048u64;         // a stream's announced window at the least, whatever the budget
+/// A stream's announced window at the least, whatever the budget.
+pub const minStreamFloor = 2048u64;
 
 // The client's connection preface (section 3.4)
 fn clientPreface() &str {"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"}
@@ -23,25 +25,39 @@ fn clientPreface() &str {"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"}
 // Configuration
 // ---------------------------------------------------------------------------
 
-// A connection's bounds, each a field to change (see the package's header,
-// CONNECTION BOUNDS)
+/// A connection's bounds, each a field to change (see the package guide,
+/// CONNECTION BOUNDS)
 pub struct Config {
-  pub frames: FrameConfig;            // the frame layer's bounds; maxFrameSize is our SETTINGS_MAX_FRAME_SIZE
-  pub hpack: HpackConfig;             // HPACK's; maxHeaderListSize is our SETTINGS_MAX_HEADER_LIST_SIZE
-  pub maxConcurrentStreams: u32;      // our SETTINGS_MAX_CONCURRENT_STREAMS: a peer's stream past it is refused
-  pub assumedPeerStreams: u32;        // the peer's, assumed until its SETTINGS say
-  pub streamWindow: u32;              // h2's stream window (SETTINGS_INITIAL_WINDOW_SIZE): the most a stream's window grows to, drawn from creditBudget. What we announce in SETTINGS is the stream's floor, a share of creditBudget (see CREDIT)
-  pub creditBudget: u64;              // bytes of receive credit the connection's streams share: the most it holds unread
-  pub connectionWindowSize: u32;      // the connection's receive window
-  pub maxBuffered: usize;             // input held unparsed: at least frameHeaderLen + frames.maxFrameSize
-  pub writeWatermark: usize;          // a stream's body bytes queued before sendData hands a buffer back (a server's owner also counts queuedCapacity against the connection's share of the pool; the first limit reached refuses)
-  pub maxQueuedRequests: usize;       // a client's requests waiting for the peer's stream limit
-  pub maxPeerResets: u32;             // streams the peer resets, in one resetInterval (rapid reset)
-  pub maxLocalResets: u32;            // streams reset for the peer's faults, in one resetInterval (MadeYouReset)
+  /// The frame layer's bounds; maxFrameSize is our SETTINGS_MAX_FRAME_SIZE.
+  pub frames: FrameConfig;
+  /// HPACK's; maxHeaderListSize is our SETTINGS_MAX_HEADER_LIST_SIZE.
+  pub hpack: HpackConfig;
+  /// Our SETTINGS_MAX_CONCURRENT_STREAMS: a peer's stream past it is refused.
+  pub maxConcurrentStreams: u32;
+  /// The peer's, assumed until its SETTINGS say.
+  pub assumedPeerStreams: u32;
+  /// H2's stream window (SETTINGS_INITIAL_WINDOW_SIZE): the most a stream's window grows to, drawn from creditBudget. What we announce in SETTINGS is the stream's floor, a share of creditBudget (see CREDIT)
+  pub streamWindow: u32;
+  /// Bytes of receive credit the connection's streams share: the most it holds unread.
+  pub creditBudget: u64;
+  /// The connection's receive window.
+  pub connectionWindowSize: u32;
+  /// Input held unparsed: at least frameHeaderLen + frames.maxFrameSize.
+  pub maxBuffered: usize;
+  /// A stream's body bytes queued before sendData hands a buffer back (a server's owner also counts queuedCapacity against the connection's share of the pool; the first limit reached refuses)
+  pub writeWatermark: usize;
+  /// A client's requests waiting for the peer's stream limit.
+  pub maxQueuedRequests: usize;
+  /// Streams the peer resets, in one resetInterval (rapid reset)
+  pub maxPeerResets: u32;
+  /// Streams reset for the peer's faults, in one resetInterval (MadeYouReset)
+  pub maxLocalResets: u32;
+  /// The reset interval.
   pub resetInterval: Duration;
-  pub settingsTimeout: Duration;      // how long our SETTINGS may go unacknowledged
+  /// How long our SETTINGS may go unacknowledged.
+  pub settingsTimeout: Duration;
 
-  // The defaults
+  /// The defaults.
   pub fn make() Config {
     Config(frames: FrameConfig.make(), hpack: HpackConfig.make(), maxConcurrentStreams: 100u32,
       assumedPeerStreams: 100u32, streamWindow: 262144u32, creditBudget: defaultCreditBudget, connectionWindowSize: 16777216u32,
@@ -99,57 +115,92 @@ fn creditSpare(cfg: &Config) u64 {
 // Events
 // ---------------------------------------------------------------------------
 
-// What happened (see the package's header, EVENTS). Every event names its
-// stream; those of the whole connection name stream 0
+/// What happened (see the package guide, EVENTS). Every event names its
+/// stream; those of the whole connection name stream 0.
 pub enum Event {
+  /// The need data type.
   pub struct NeedData {
+    /// The stream.
     pub stream: u32;
   }
+  /// The request type.
   pub struct Request {
+    /// The stream.
     pub stream: u32;
+    /// The head.
     pub head: RequestHead;
+    /// The body.
     pub body: BodyLength;
   }
+  /// The response type.
   pub struct Response {
+    /// The stream.
     pub stream: u32;
+    /// The head.
     pub head: ResponseHead;
+    /// The body.
     pub body: BodyLength;
   }
+  /// The interim type.
   pub struct Interim {
+    /// The stream.
     pub stream: u32;
+    /// The head.
     pub head: ResponseHead;
   }
+  /// The data type.
   pub struct Data {
+    /// The stream.
     pub stream: u32;
+    /// The buf.
     pub buf: IoBuf;
   }
+  /// The end type.
   pub struct End {
+    /// The stream.
     pub stream: u32;
+    /// The trailers.
     pub trailers: HttpHeaders;
   }
+  /// The reset type.
   pub struct Reset {
+    /// The stream.
     pub stream: u32;
+    /// The error.
     pub error: HttpError;
   }
+  /// The go away type.
   pub struct GoAway {
+    /// The stream.
     pub stream: u32;
+    /// The last stream.
     pub lastStream: u32;
+    /// The code.
     pub code: ErrorCode;
+    /// The debug.
     pub debug: String;
   }
+  /// The pong type.
   pub struct Pong {
+    /// The stream.
     pub stream: u32;
+    /// The data.
     pub data: u64;
   }
+  /// The failed type.
   pub struct Failed {
+    /// The stream.
     pub stream: u32;
+    /// The error.
     pub error: HttpError;
   }
+  /// The closed type.
   pub struct Closed {
+    /// The stream.
     pub stream: u32;
   }
 
-  // The stream it names (0: the connection)
+  /// The stream it names (0: the connection)
   pub fn streamId(self: &) u32 {self.stream}
 }
 
@@ -265,8 +316,8 @@ fn kindOfCode(code: ErrorCode) ErrorKind {
 // The connection
 // ---------------------------------------------------------------------------
 
-// One HTTP/2 connection's protocol state (see the package's header, THE
-// CONNECTION)
+/// One HTTP/2 connection's protocol state (see the package guide, THE
+/// CONNECTION)
 pub struct Connection is Move {
   clientRole: bool;
   cfg: Config;
@@ -346,12 +397,12 @@ pub struct Connection is Move {
   bytesOut: u64;
   streamsOpened: u64;
 
-  // A client connection: its preface and SETTINGS go out at the first
-  // pollTransmit
+  /// A client connection: its preface and SETTINGS go out at the first
+  /// pollTransmit.
   pub fn client(cfg: Config, now: Instant) Connection {Connection.make(true, cfg, now)}
 
-  // A server connection, awaiting the client's preface; its SETTINGS go out
-  // at the first pollTransmit
+  /// A server connection, awaiting the client's preface; its SETTINGS go out
+  /// at the first pollTransmit.
   pub fn server(cfg: Config, now: Instant) Connection {Connection.make(false, cfg, now)}
 
   fn make(client: bool, cfg: Config, now: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Connection {
@@ -419,13 +470,14 @@ pub struct Connection is Move {
     }
   }
 
+  /// Whether it is client.
   pub fn isClient(self: &) bool {clientRole}
 
   // ------------------------------------------------------------- the four calls
 
-  // Bytes that arrived, at 'at': every whole frame among them is acted on
-  // now. An empty buffer says the peer has finished sending. More than
-  // readCredit() is a program error
+  /// Bytes that arrived, at `at`: every whole frame among them is acted on
+  /// now. An empty buffer says the peer has finished sending. More than
+  /// readCredit() is a program error.
   pub fn handleInput(self: &mut, buf: IoBuf, at: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     now = at;
     let n = buf.len();
@@ -443,10 +495,12 @@ pub struct Connection is Move {
     self.process();
   }
 
-  // What to send next, moved out as a Chain for one gather write (empty when
-  // there is nothing). Body frames are cut here, a frame at a time from each
-  // stream in turn, as the windows allow. Take again only once the last send
-  // is done: the control-frame flood bound counts what is taken in between
+  /// What to send next, moved out as a Chain for one gather write (empty when
+  /// there is nothing).
+  ///
+  /// Body frames are cut here, a frame at a time from each
+  /// stream in turn, as the windows allow. Take again only once the last send
+  /// is done: the control-frame flood bound counts what is taken in between.
   pub fn pollTransmit(self: &mut, at: Instant) Chain {
     now = at;
     if noBuffer || writer.isStarved() {return self.overloaded();}
@@ -477,14 +531,14 @@ pub struct Connection is Move {
     out
   }
 
-  // The one Instant the driver must wake at and call handleTimeout, or None:
-  // our SETTINGS's acknowledgement, while it is awaited
+  /// The one Instant the driver must wake at and call handleTimeout, or None:
+  /// our SETTINGS's acknowledgement, while it is awaited.
   pub fn pollTimeout(self: &) Option[Instant] {
     if failed || closed || settingsOut == 0u32 {return None;}
     Some[Instant](settingsAt)
   }
 
-  // The driver woke at 'at': a deadline passed is acted on
+  /// The driver woke at `at`: a deadline passed is acted on.
   pub fn handleTimeout(self: &mut, at: Instant) {
     now = at;
     if failed || closed {return;}
@@ -493,7 +547,7 @@ pub struct Connection is Move {
     }
   }
 
-  // The next event (see the package's header, EVENTS)
+  /// The next event (see the package guide, EVENTS)
   pub fn pollEvent(self: &mut) Event {
     // Reading stopped at blockLimit: on again once the program has released enough
     if stalled && blockHeld < blockLimit {self.process();}
@@ -516,16 +570,16 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- credit
 
-  // How many more bytes handleInput takes now
+  /// How many more bytes handleInput takes now.
   pub fn readCredit(self: &) usize {
     if failed || closed || eof {return 0usize;}
     if blockHeld >= blockLimit {return 0usize;}      // BLOCK CREDIT: back-pressure, the socket is not read
     if input.len() >= cfg.maxBuffered {0usize} else {cfg.maxBuffered - input.len()}
   }
 
-  // The program is done with n bytes of a stream's body, handed out in Data
-  // events: the stream's window gets them back (the connection's got them
-  // back as they arrived)
+  /// The program is done with n bytes of a stream's body, handed out in Data
+  /// events: the stream's window gets them back (the connection's got them
+  /// back as they arrived)
   pub fn release(self: &mut, stream: u32, n: usize) {
     let slot = self.slotOf(stream);
     if slot.isNone() {return;}
@@ -543,27 +597,27 @@ pub struct Connection is Move {
     self.creditStream(slot);
   }
 
-  // A stream's credit now: the bytes the peer may have sent on it and its
-  // owner not released (CREDIT). 0 when it is gone. Exists for tests, not a
-  // supported API; goes away once tests can reach private code
+  /// A stream's credit now: the bytes the peer may have sent on it and its
+  /// owner not released (CREDIT). 0 when it is gone. Exists for tests, not a
+  /// supported API; goes away once tests can reach private code.
   pub fn window(self: &, stream: u32) u64 {
     let slot = self.slotOf(stream);
     if slot.isNone() {return 0u64;}
     u64.from(floor) + (streams.borrow(slot).unwrap()).drawn
   }
 
-  // A stream's body bytes that arrived and its owner has not released.
-  // Exists for tests, not a supported API; goes away once tests can reach
-  // private code
+  /// A stream's body bytes that arrived and its owner has not released.
+  /// Exists for tests, not a supported API; goes away once tests can reach
+  /// private code.
   pub fn unreleased(self: &, stream: u32) usize {
     let slot = self.slotOf(stream);
     if slot.isNone() {return 0usize;}
     (streams.borrow(slot).unwrap()).outstanding
   }
 
-  // The credit no stream holds, for streams that keep reading to draw.
-  // Exists for tests, not a supported API; goes away once tests can reach
-  // private code
+  /// The credit no stream holds, for streams that keep reading to draw.
+  /// Exists for tests, not a supported API; goes away once tests can reach
+  /// private code.
   pub fn spareCredit(self: &) u64 {spare}
 
   // A stream the peer can send no more on (its end came, it was reset or
@@ -597,16 +651,16 @@ pub struct Connection is Move {
     spare = spare - grant;
   }
 
-  // A stream's body bytes queued to send, and how many more sendData takes
-  // before it hands a buffer back
+  /// A stream's body bytes queued to send, and how many more sendData takes
+  /// before it hands a buffer back.
   pub fn queued(self: &, stream: u32) usize {
     let slot = self.slotOf(stream);
     if slot.isNone() {return 0usize;}
     (streams.borrow(slot).unwrap()).outBytes
   }
 
-  // The buffer-pool bytes the streams' queued bodies hold: their blocks' capacity (a piece joined into the last block adds
-  // none). A server counts it against the connection's share of the pool (row 1187)
+  /// The buffer-pool bytes the streams' queued bodies hold: their blocks' capacity (a piece joined into the last block adds
+  /// none). A server counts it against the connection's share of the pool (row 1187)
   pub fn queuedCapacity(self: &) usize {
     var total = 0usize;
     var i = 0u32;
@@ -624,16 +678,19 @@ pub struct Connection is Move {
     total
   }
 
+  /// Writes room.
   pub fn writeRoom(self: &, stream: u32) usize {
     let q = self.queued(stream);
     if q >= cfg.writeWatermark || self.sendCredit(stream) == 0usize {0usize} else {cfg.writeWatermark - q}
   }
 
-  // How many body bytes the peer's flow-control windows take now on a stream:
-  // the stream's and the connection's, less what already waits. A program that
-  // cuts its body into pieces no longer than this queues nothing the peer has
-  // not asked for. No bound (the largest usize) for a stream no longer in the
-  // table, whose sendData drops what it is given
+  /// How many body bytes the peer's flow-control windows take now on a stream:
+  /// the stream's and the connection's, less what already waits.
+  ///
+  /// A program that
+  /// cuts its body into pieces no longer than this queues nothing the peer has
+  /// not asked for. No bound (the largest usize) for a stream no longer in the
+  /// table, whose sendData drops what it is given.
   pub fn sendCredit(self: &, stream: u32) usize {
     let slot = self.slotOf(stream);
     if slot.isNone() {return 0xFFFFFFFFFFFFFFFFusize;}
@@ -644,7 +701,7 @@ pub struct Connection is Move {
     if room > 0i64 {usize.from(room)} else {0usize}
   }
 
-  // Every stream's body bytes queued to send
+  /// Every stream's body bytes queued to send.
   pub fn queuedAll(self: &) usize {
     var n = 0usize;
     var i = 0u32;
@@ -655,8 +712,8 @@ pub struct Connection is Move {
     n
   }
 
-  // The pool's bytes those hold, by their blocks' capacity, and one smallest block more for each buffer: the head
-  // of the DATA frame it will go out in, which takes a block of its own, outside the queue
+  /// The pool's bytes those hold, by their blocks' capacity, and one smallest block more for each buffer: the head
+  /// of the DATA frame it will go out in, which takes a block of its own, outside the queue.
   pub fn held(self: &) usize {
     var n = 0usize;
     var i = 0u32;
@@ -674,11 +731,13 @@ pub struct Connection is Move {
     n
   }
 
-  // Whether a stream's sending is over: its last frame (END_STREAM, or its
-  // RST_STREAM) is among the frames written, so the next pollTransmit gives
-  // it if an earlier one has not; true too of a stream no longer in the
-  // table. A driver that has taken pollTransmit's chain since knows the
-  // stream's bytes are in its hands
+  /// Whether a stream's sending is over: its last frame (END_STREAM, or its
+  /// RST_STREAM) is among the frames written, so the next pollTransmit gives
+  /// it if an earlier one has not; true too of a stream no longer in the
+  /// table.
+  ///
+  /// A driver that has taken pollTransmit's chain since knows the
+  /// stream's bytes are in its hands.
   pub fn sendEnded(self: &, stream: u32) bool {
     let slot = self.slotOf(stream);
     if slot.isNone() {return true;}
@@ -687,20 +746,22 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- sending
 
-  // Whether a request may be sent now: a client, open, not going away, with
-  // a stream id left and room among the open streams or in the queue
+  /// Whether a request may be sent now: a client, open, not going away, with
+  /// a stream id left and room among the open streams or in the queue.
   pub fn canSendRequest(self: &) bool {
     clientRole && !failed && !closed && !eof && !goAwaySent && !peerGoAway && nextLocal <= maxStreamId &&
       (localOpen < peerMaxStreams || waiting.len() < cfg.maxQueuedRequests)
   }
 
-  // A client's request: its stream's id, by which every later call and
-  // event names it. Its HEADERS go out now, or, with the peer's stream limit
-  // reached, once a stream closes (it waits in the queue, which
-  // maxQueuedRequests bounds); its body (if any) by sendData and finish,
-  // queued meanwhile. Anything but canSendRequest() is a program error, and
-  // so are CONNECT, an empty scheme, target or authority, and a field the
-  // core writes itself or HTTP/2 does not have
+  /// A client's request: its stream's id, by which every later call and
+  /// event names it.
+  ///
+  /// Its HEADERS go out now, or, with the peer's stream limit
+  /// reached, once a stream closes (it waits in the queue, which
+  /// maxQueuedRequests bounds); its body (if any) by sendData and finish,
+  /// queued meanwhile. Anything but canSendRequest() is a program error, and
+  /// so are CONNECT, an empty scheme, target or authority, and a field the
+  /// core writes itself or HTTP/2 does not have.
   pub fn sendRequest(self: &mut, head: RequestHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32 {
     if !clientRole {panic("http2: sendRequest on a server's connection", file, line);}
     if !self.canSendRequest() {panic("http2: sendRequest when canSendRequest() is false", file, line);}
@@ -725,14 +786,14 @@ pub struct Connection is Move {
     id
   }
 
-  // A server's response to a stream's request: its head now, its body (if
-  // any) by sendData and finish. A stream that has ended meanwhile (reset)
-  // drops it; one not a request's, or answered already, is a program error
+  /// A server's response to a stream's request: its head now, its body (if
+  /// any) by sendData and finish. A stream that has ended meanwhile (reset)
+  /// drops it; one not a request's, or answered already, is a program error.
   pub fn sendResponse(self: &mut, stream: u32, head: ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.respondWith(stream, &head, body, file, line);
   }
 
-  // The same, the head only read: its owner keeps it (and refills it for the next response)
+  /// The same, the head only read: its owner keeps it (and refills it for the next response)
   pub fn respondWith(self: &mut, stream: u32, head: &ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http2: sendResponse on a client's connection", file, line);}
     if failed || closed {return;}
@@ -760,7 +821,7 @@ pub struct Connection is Move {
     s.left = body.length;
   }
 
-  // A server's interim response, a 1xx other than 101, before its final one
+  /// A server's interim response, a 1xx other than 101, before its final one.
   pub fn sendInterim(self: &mut, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http2: sendInterim on a client's connection", file, line);}
     if failed || closed {return;}
@@ -775,15 +836,17 @@ pub struct Connection is Move {
     self.writeBlock(stream, false);
   }
 
-  // Body bytes for a stream, moved in: None once queued (or dropped, the
-  // stream or the connection having ended), or Some(buf) back when the
-  // stream holds bytes already and either its queue would pass writeWatermark
-  // or the peer's window for it or for the connection is used up (a stream
-  // that holds nothing takes one buffer whatever the window). Sending with no
-  // body under way,
-  // or past a Content-Length, is a program error. A buffer no longer than
-  // the peer's SETTINGS_MAX_FRAME_SIZE, sent with window to spare, goes out
-  // as one frame's payload without a copy; a longer one is cut, copying
+  /// Body bytes for a stream, moved in: None once queued (or dropped, the
+  /// stream or the connection having ended), or Some(buf) back when the
+  /// stream holds bytes already and either its queue would pass writeWatermark
+  /// or the peer's window for it or for the connection is used up (a stream
+  /// that holds nothing takes one buffer whatever the window).
+  ///
+  /// Sending with no
+  /// body under way,
+  /// or past a Content-Length, is a program error. A buffer no longer than
+  /// the peer's SETTINGS_MAX_FRAME_SIZE, sent with window to spare, goes out
+  /// as one frame's payload without a copy; a longer one is cut, copying.
   pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if failed || closed {return None;}
     let slot = self.slotOf(stream);
@@ -815,14 +878,14 @@ pub struct Connection is Move {
     None
   }
 
-  // A stream's body is whole: END_STREAM once its queue is sent. Nothing to
-  // do (ended, finished) does nothing; short of a Content-Length is a
-  // program error
+  /// A stream's body is whole: END_STREAM once its queue is sent. Nothing to
+  /// do (ended, finished) does nothing; short of a Content-Length is a
+  /// program error.
   pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.finishWith(stream, HttpHeaders(), file, line);
   }
 
-  // The body is whole, and these trailer fields follow it
+  /// The body is whole, and these trailer fields follow it.
   pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if failed || closed {return;}
     let slot = self.slotOf(stream);
@@ -838,15 +901,17 @@ pub struct Connection is Move {
     if s.opened {self.makeReady(s);}
   }
 
-  // End a stream now, with RST_STREAM and this code (CANCEL, say; a server
-  // that has answered whole may say NO_ERROR to stop the request's body,
-  // section 8.1): what it had queued is dropped, frames still in flight are
-  // ignored, and no event follows. A waiting request leaves the queue,
-  // never sent. A stream already ended does nothing. One exception, so that
-  // a server may ask for the stop as soon as it has finished its answer:
-  // NO_ERROR on a server stream whose 'finish' was called but whose last
-  // frame is still queued waits for that frame, then resets (the answer is
-  // not dropped)
+  /// End a stream now, with RST_STREAM and this code (CANCEL, say; a server
+  /// that has answered whole may say NO_ERROR to stop the request's body,
+  /// section 8.1): what it had queued is dropped, frames still in flight are
+  /// ignored, and no event follows.
+  ///
+  /// A waiting request leaves the queue,
+  /// never sent. A stream already ended does nothing. One exception, so that
+  /// a server may ask for the stop as soon as it has finished its answer:
+  /// NO_ERROR on a server stream whose `finish` was called but whose last
+  /// frame is still queued waits for that frame, then resets (the answer is
+  /// not dropped)
   pub fn reset(self: &mut, stream: u32, code: ErrorCode) {
     if failed || closed {return;}
     let slot = self.slotOf(stream);
@@ -867,11 +932,11 @@ pub struct Connection is Move {
     self.settle(slot);
   }
 
-  // reset with CANCEL: the program no longer wants the stream
+  /// reset with CANCEL: the program no longer wants the stream.
   pub fn cancel(self: &mut, stream: u32) {self.reset(stream, ErrorCode.Cancel);}
 
-  // A PING with these eight bytes; its answer comes as a Pong event. False
-  // when control frames are past their bound, untaken
+  /// A PING with these eight bytes; its answer comes as a Pong event. False
+  /// when control frames are past their bound, untaken.
   pub fn ping(self: &mut, data: u64) bool {
     if failed || closed {return false;}
     if !writer.ping(data, false) {return false;}
@@ -879,11 +944,13 @@ pub struct Connection is Move {
     true
   }
 
-  // Close gracefully (section 6.8): no new streams, those in flight finish,
-  // then Closed. A server sends GOAWAY with the largest id and a PING, and
-  // when the PING comes back (a round trip, so whatever the client sent
-  // before it has arrived) a second GOAWAY naming the last stream it took;
-  // a client sends GOAWAY at once, and its waiting requests are refused
+  /// Close gracefully (section 6.8): no new streams, those in flight finish,
+  /// then Closed.
+  ///
+  /// A server sends GOAWAY with the largest id and a PING, and
+  /// when the PING comes back (a round trip, so whatever the client sent
+  /// before it has arrived) a second GOAWAY naming the last stream it took;
+  /// a client sends GOAWAY at once, and its waiting requests are refused.
   pub fn shutdown(self: &mut) {
     if failed || closed || goAwaySent {return;}
     goAwaySent = true;
@@ -904,31 +971,40 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- closing
 
-  // Whether the connection has ended, cleanly or not
+  /// Whether the connection has ended, cleanly or not.
   pub fn isClosed(self: &) bool {failed || closed}
 
-  // Whether the driver should close the socket now: the connection has
-  // ended and everything it had to send has been taken
+  /// Whether the driver should close the socket now: the connection has
+  /// ended and everything it had to send has been taken.
   pub fn shouldClose(self: &) bool {(failed || closed) && writer.queuedBytes() == 0usize}
 
-  // End the connection now, dropping whatever was not yet sent
+  /// End the connection now, dropping whatever was not yet sent.
   pub fn abort(self: &mut) {
     closed = true;
     let dropped = writer.take();
     ready.clear();
   }
 
+  /// Bytes received.
   pub fn bytesReceived(self: &) u64 {bytesIn}
+  /// Bytes sent.
   pub fn bytesSent(self: &) u64 {bytesOut}
+  /// Streams opened count.
   pub fn streamsOpenedCount(self: &) u64 {streamsOpened}
+  /// Live streams.
   pub fn liveStreams(self: &) usize {streams.len()}
+  /// Opens local streams.
   pub fn openLocalStreams(self: &) u32 {localOpen}
+  /// Queued requests.
   pub fn queuedRequests(self: &) usize {waiting.len()}
+  /// Peer max concurrent streams.
   pub fn peerMaxConcurrentStreams(self: &) u32 {peerMaxStreams}
+  /// Peer max header list size.
   pub fn peerMaxHeaderListSize(self: &) u32 {peerMaxHeaderList}
+  /// Connection send window.
   pub fn connectionSendWindow(self: &) i64 {connSend}
 
-  // A stream's send window, or 0 when it is gone
+  /// A stream's send window, or 0 when it is gone.
   pub fn streamSendWindow(self: &, stream: u32) i64 {
     let slot = self.slotOf(stream);
     if slot.isNone() {return 0i64;}
@@ -1432,8 +1508,8 @@ pub struct Connection is Move {
     if s.outBytes > 0usize || s.finishing {self.makeReady(s);}
   }
 
-  // How many WINDOW_UPDATEs have opened a block or more of credit for bytes queued: a peer that is reading, though slowly,
-  // sends these; a one-byte trickle never does (row 1089: the sender's progress signal beside the socket taking bytes)
+  /// How many WINDOW_UPDATEs have opened a block or more of credit for bytes queued: a peer that is reading, though slowly,
+  /// sends these; a one-byte trickle never does (row 1089: the sender's progress signal beside the socket taking bytes)
   pub fn creditOpened(self: &) u64 {windowOpened}
 
   fn onSettings(self: &mut, ack: bool, values: &Array[Setting]) {

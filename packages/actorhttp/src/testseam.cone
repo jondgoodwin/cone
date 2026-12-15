@@ -18,8 +18,8 @@
 // The in-memory pipe
 // ---------------------------------------------------------------------------
 
-// The far end of one connection, held by the test: what the client wrote is 'seen', what the test 'say's is read by the
-// client (any amount, up to the room of each read), and 'hangup' ends the reading side as a closed socket does
+/// The far end of one connection, held by the test: what the client wrote is `seen`, what the test 'say's is read by the
+/// client (any amount, up to the room of each read), and `hangup` ends the reading side as a closed socket does.
 pub actor TestPipe {
   inbox: String;                 // said, not yet read by the client
   seen: String;                  // everything the client wrote
@@ -29,24 +29,25 @@ pub actor TestPipe {
   watch: Option[actors.ReplyOf[String]];                    // the test's wait for the client's bytes
   watchAt: usize;
 
+  /// Inits.
   pub fn init(self: &new) {
     *self = Self(inbox: String(), seen: String(), hung: false, reader: None[actors.ReplyOf[Result[IoBuf, IoError]]], room: 0usize,
       watch: None[actors.ReplyOf[String]], watchAt: 0usize);
   }
 
-  // The test speaks: these bytes are what the client reads next
+  /// The test speaks: these bytes are what the client reads next.
   pub async fn say(self, text: String) {
     inbox.append(text.view());
     self.feed();
   }
 
-  // The test closes its end: once what was said is read, a read ends the stream
+  /// The test closes its end: once what was said is read, a read ends the stream.
   pub async fn hangup(self) {
     hung = true;
     self.feed();
   }
 
-  // The client's read of up to room bytes: answered at once if there are bytes (or the end), else when there are
+  /// The client's read of up to room bytes: answered at once if there are bytes (or the end), else when there are.
   pub async fn read(self, room: usize, rp: actors.ReplyOf[Result[IoBuf, IoError]]) {
     if reader is Some {
       rp.answer(Err[IoBuf, IoError](IoError.ofKind(IoErrorKind.ResourceBusy)));
@@ -57,7 +58,7 @@ pub actor TestPipe {
     self.feed();
   }
 
-  // The client's read given up
+  /// The client's read given up.
   pub async fn cancelRead(self) {
     var r: Option[actors.ReplyOf[Result[IoBuf, IoError]]] = None;
     r <-> reader;
@@ -67,7 +68,7 @@ pub actor TestPipe {
     }
   }
 
-  // The client's write
+  /// The client's write.
   pub async fn write(self, b: IoBuf) {
     seen.appendBytes(b.view());
     if watch is Some && seen.len() >= watchAt {
@@ -80,7 +81,7 @@ pub actor TestPipe {
     }
   }
 
-  // The bytes the client has written, once there are at least n of them
+  /// The bytes the client has written, once there are at least n of them.
   pub async fn seenAtLeast(self, n: usize, rp: actors.ReplyOf[String]) {
     if seen.len() >= n {
       rp.answer(String.from(seen.view()));
@@ -119,7 +120,7 @@ pub actor TestPipe {
   }
 }
 
-// What the client has written to the pipe, once it is at least n bytes long
+/// What the client has written to the pipe, once it is at least n bytes long.
 pub fn pipeSeen(p: TestPipe, n: usize) actors.Awaitable[String] {
   actors.Awaitable[String].make(fn(rp: actors.ReplyOf[String]) [p, n] {p.seenAtLeast(n, rp);})
 }
@@ -138,7 +139,7 @@ const kindPipe = 2u32;
 const kindHandler = 3u32;
 const kindAddresses = 4u32;  // a list the name's lookup is taken to have found (the real address rotation then runs)
 
-// Where one origin's connections go
+/// Where one origin's connections go.
 pub struct TestTarget is Move {
   kind: u32;
   addr: SocketAddr;              // the address; a handler's, once its listener is up (port 0 until then)
@@ -153,8 +154,8 @@ pub struct TestTarget is Move {
     TestTarget(kind, addr, List[TestPipe](), 0usize, None, false, Server.none(), List[SocketAddr]())
   }
 
-  // The origin's name looks up to this list, in place of the resolver: its connections take the addresses in turn, as for a
-  // name with several addresses (one lookup serves a burst; each dial after it takes the next address first)
+  /// The origin's name looks up to this list, in place of the resolver: its connections take the addresses in turn, as for a
+  /// name with several addresses (one lookup serves a burst; each dial after it takes the next address first)
   pub fn addresses(l: &List[SocketAddr]) TestTarget {
     var t = TestTarget.plain(kindAddresses, SocketAddr.localhost(0u16));
     var i = 0usize;
@@ -165,14 +166,17 @@ pub struct TestTarget is Move {
     t
   }
 
+  /// Address.
   pub fn address(a: SocketAddr) TestTarget {TestTarget.plain(kindAddress, a)}
 
+  /// Pipe.
   pub fn pipe(p: &TestPipe) TestTarget {
     var t = TestTarget.plain(kindPipe, SocketAddr.localhost(0u16));
     t.wires.push(*p);
     t
   }
 
+  /// Pipes.
   pub fn pipes(l: &List[TestPipe]) TestTarget {
     var t = TestTarget.plain(kindPipe, SocketAddr.localhost(0u16));
     var i = 0usize;
@@ -183,6 +187,7 @@ pub struct TestTarget is Move {
     t
   }
 
+  /// Handler.
   pub fn handler(r: HttpRoutes) TestTarget {
     var t = TestTarget.plain(kindHandler, SocketAddr.localhost(0u16));
     t.routes = Some[HttpRoutes](r);
@@ -192,15 +197,17 @@ pub struct TestTarget is Move {
 
 alias TargetMap = Dict[String, TestTarget];
 
-// The origins a client redirects, by "host:port" as the URL spells them (the host in lower case)
+/// The origins a client redirects, by "host:port" as the URL spells them (the host in lower case)
 pub struct TestTargets is Move {
   map: TargetMap;
 
+  /// None.
   pub fn none() TestTargets {TestTargets(TargetMap())}
 
+  /// Makes a new TestTargets.
   pub fn make() TestTargets {TestTargets(TargetMap())}
 
-  // The origin host:port goes to target
+  /// The origin host:port goes to target.
   pub fn to(self, host: &str, port: u16, target: TestTarget) TestTargets {
     var t = self;
     t.map.insert(targetKey(host, port), target);

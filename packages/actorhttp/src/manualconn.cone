@@ -92,6 +92,7 @@ struct ConnWake is Sendable {
   cell: Arc[Mutex, Option[ManualConn]];
   id: u64;
 
+  /// Signal.
   pub fn signal(self: &) bool {
     let s = &uni *cell;
     match s.take() {
@@ -103,6 +104,7 @@ struct ConnWake is Sendable {
     }
   }
 
+  /// Whether it is gone.
   pub fn isGone(self: &) bool {
     let s = &uni *cell;
     *s is None
@@ -127,6 +129,7 @@ struct ConnCall is Move {
   deadline: Instant;
 }
 
+/// The manual conn actor.
 pub actor ManualConn is ConnOwner {
   conn: Option[ClientConnActor];
   group: CancelGroup;           // ends the connection's I/O when the Conn is dropped under a request
@@ -149,8 +152,8 @@ pub actor ManualConn is ConnOwner {
     mAdd(selfactor, myId);
   }
 
-  // The program ends (see abandonManual): the replies held are let go unanswered, so a behaviour paused on one is abandoned,
-  // and the connection is reset. Nothing is waited for: its connection actor tells of its end when its cancelled I/O completes
+  /// The program ends (see abandonManual): the replies held are let go unanswered, so a behaviour paused on one is abandoned,
+  /// and the connection is reset. Nothing is waited for: its connection actor tells of its end when its cancelled I/O completes.
   pub async fn abandon(self) {
     reqs.clear();
     pending = None[ConnReply];
@@ -169,8 +172,8 @@ pub actor ManualConn is ConnOwner {
     mRemove(rid);
   }
 
-  // The connection made: the host looked up (within connectTimeout), then the connection actor, which connects each address in
-  // turn
+  /// The connection made: the host looked up (within connectTimeout), then the connection actor, which connects each address in
+  /// turn.
   pub async fn start(self, rp: ConnReply, host: String, port: u16, secure: bool, cfg: tls.ClientConfig) {
     // Asked once the program is over: its reply dropped, so the behaviour awaiting it is abandoned, and no TLS context is
     // looked up or made
@@ -222,8 +225,8 @@ pub actor ManualConn is ConnOwner {
 
   // ---- what the program asks
 
-  // A request on the connection: its whole body, and its limits. Given a group of its own so that the program's group and its
-  // deadline both end it
+  /// A request on the connection: its whole body, and its limits. Given a group of its own so that the program's group and its
+  /// deadline both end it.
   pub async fn exchange(self, head: RequestHead, body: String, outer: Option[CancelGroup], deadline: Instant, rp: FetchReply) {
     if programOver.load() {return;}
     if closing || ended {
@@ -274,7 +277,7 @@ pub actor ManualConn is ConnOwner {
     FetchError.cancelled()
   }
 
-  // A request's group ended: it is answered, and its exchange given up on the connection (which resets an HTTP/1.1 one)
+  /// A request's group ended: it is answered, and its exchange given up on the connection (which resets an HTTP/1.1 one)
   pub async fn groupCancelled(self, key: u64) {
     match reqs.remove(&key) {
       case var Some(r) {
@@ -289,8 +292,8 @@ pub actor ManualConn is ConnOwner {
     }
   }
 
-  // The Conn is dropped: what waits is answered Cancelled, and the connection reset if a request was on it, else closed
-  // politely
+  /// The Conn is dropped: what waits is answered Cancelled, and the connection reset if a request was on it, else closed
+  /// politely.
   pub async fn close(self) {
     if closing {return;}
     closing = true;
@@ -329,20 +332,25 @@ pub actor ManualConn is ConnOwner {
 
   // ---- what the connection tells
 
+  /// Connected.
   pub async fn connected(self, pc: u32, gen: u32) {
     self.answerConnect(Ok[Conn, FetchError](Conn(Some[ManualConn](selfactor))));
   }
 
+  /// Conn up.
   pub async fn connUp(self, pc: u32, gen: u32, chosen: u32, takes: bool, free: usize, recv: u64) {
     proto = chosen;
   }
 
+  /// Conn state.
   pub async fn connState(self, pc: u32, gen: u32, free: usize, takes: bool, recv: u64) {}
 
-  // A manual connection asks for no streamed exchange
+  /// A manual connection asks for no streamed exchange.
   pub async fn exchangeHead(self, pc: u32, gen: u32, id: httpclient.FetchId, resp: httpclient.Response) {}
+  /// Body dropped.
   pub async fn bodyDropped(self, pc: u32, gen: u32, id: httpclient.FetchId) {}
 
+  /// Exchange ended.
   pub async fn exchangeEnded(self, pc: u32, gen: u32, id: httpclient.FetchId, kind: u32, resp: httpclient.Response,
       failure: httpclient.Failure, free: usize, takes: bool, recv: u64) {
     match reqs.remove(&id.number()) {
@@ -364,7 +372,7 @@ pub actor ManualConn is ConnOwner {
     }
   }
 
-  // The connection is over: a connect not yet answered fails with why, and each request on it with the same
+  /// The connection is over: a connect not yet answered fails with why, and each request on it with the same.
   pub async fn connEnded(self, pc: u32, gen: u32, clean: bool, failure: httpclient.Failure, tlsFailed: bool) {
     self.endNow();
     conn = None[ClientConnActor];

@@ -161,20 +161,31 @@ struct PConn {
 alias Fetches = GenPool[Fetch];
 alias PConns = GenPool[PConn];
 
-// What of its Config a client keeps once made: its limits (the driver has
-// the connection's, the TLS context the TLS config's)
+/// What of its Config a client keeps once made: its limits (the driver has
+/// the connection's, the TLS context the TLS config's)
 pub struct Limits {
+  /// The max per origin.
   pub maxPerOrigin: u32;
+  /// The max total.
   pub maxTotal: u32;
+  /// The max lifetime.
   pub maxLifetime: Duration;
+  /// The max queued.
   pub maxQueued: u32;
+  /// The max retries.
   pub maxRetries: u32;
+  /// The max redirects.
   pub maxRedirects: u32;
+  /// The user agent.
   pub userAgent: String;
-  pub priorKnowledge: bool;      // http connections speak HTTP/2 from their first byte (the driver's h2PriorKnowledge)
-  pub h3Origins: List[String];   // the origins (Url.origin) known to speak HTTP/3
+  /// Http connections speak HTTP/2 from their first byte (the driver's h2PriorKnowledge)
+  pub priorKnowledge: bool;
+  /// The origins (Url.origin) known to speak HTTP/3.
+  pub h3Origins: List[String];
+  /// The h3 timeout.
   pub h3Timeout: Duration;
-  pub maxStreams: u32;          // streams the client puts on one HTTP/2 connection (the peer's own limit may be lower; no limit of ours is 4294967295)
+  /// Streams the client puts on one HTTP/2 connection (the peer's own limit may be lower; no limit of ours is 4294967295)
+  pub maxStreams: u32;
 }
 
 // An origin: its pool and its queue
@@ -215,19 +226,23 @@ struct Wire is ConnFacts {
   drv: httpconn.Driver;
   h3: Uni[Http3];                    // the HTTP/3 plug-in: the config's maker's, or NoHttp3
 
+  /// Whether it is idle.
   pub fn isIdle(self: &, c: ConnRef) bool {drv.isIdle(c.id)}
 
+  /// Takes.
   pub fn takes(self: &, c: ConnRef) bool {
     if !c.quic {return drv.takesRequests(c.id);}
     h3.takesRequests(c.qid)
   }
 
+  /// Protocol.
   pub fn protocol(self: &, c: ConnRef) Option[Version] {drv.protocol(c.id)}
 
+  /// H3 room.
   pub fn h3Room(self: &, c: ConnRef) bool {h3.hasRoom(c.qid)}
 }
 
-// A client of HTTP and HTTPS servers on one Loop (see the package's header)
+/// A client of HTTP and HTTPS servers on one Loop (see the package guide)
 pub struct Client {
   wire: Wire;                 // its driver and its HTTP/3 plug-in
   tlsc: Result[tls.Client, Failure];    // its https connections' TLS context, or why it could not be made
@@ -237,11 +252,13 @@ pub struct Client {
   ready: List[Event];        // events for this thread, until pump hands them over
   h3evs: List[H3Event];
 
-  // A client whose connections take cfg's limits and buffers from pool. Its
-  // TLS context is made now from cfg.tlsConfig; if that fails (a root bundle
-  // with no certificate), every https fetch fails with why (Stage.Tls). The
-  // config is taken apart: the driver gets the connection's part, the TLS
-  // context the TLS config, and the pool its limits
+  /// A client whose connections take cfg's limits and buffers from pool.
+  ///
+  /// Its
+  /// TLS context is made now from cfg.tlsConfig; if that fails (a root bundle
+  /// with no certificate), every https fetch fails with why (Stage.Tls). The
+  /// config is taken apart: the driver gets the connection's part, the TLS
+  /// context the TLS config, and the pool its limits.
   pub fn make(cfg: Config, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Client {
     if cfg.maxPerOrigin == 0u32 || cfg.maxTotal == 0u32 {
       panic("httpclient: maxPerOrigin and maxTotal are at least 1", file, line);
@@ -287,7 +304,7 @@ pub struct Client {
       comps: List[Completion](), ready: List[Event](), h3evs: List[H3Event]())
   }
 
-  // Its counters, as they are now
+  /// Its counters, as they are now.
   pub fn stats(self: &) ClientStats {
     var s = cc.st;
     s.queuedNow = cc.queuedN;
@@ -315,20 +332,20 @@ pub struct Client {
     s
   }
 
-  // Its driver's counters: connections, requests and bytes
+  /// Its driver's counters: connections, requests and bytes.
   pub fn driverStats(self: &) httpconn.DriverStats {wire.drv.stats()}
 
-  // Fetches not yet answered
+  /// Fetches not yet answered.
   pub fn live(self: &) u32 {cc.liveFetches}
 
-  // Connections its HTTP/3 plug-in still holds (0 without one): a client
-  // being let go waits for them as for its driver's
+  /// Connections its HTTP/3 plug-in still holds (0 without one): a client
+  /// being let go waits for them as for its driver's.
   pub fn http3Live(self: &) usize {wire.h3.live()}
 
-  // Fetches waiting for a connection
+  /// Fetches waiting for a connection.
   pub fn queued(self: &) u32 {cc.queuedN}
 
-  // Whether id names a fetch not yet answered
+  /// Whether id names a fetch not yet answered.
   pub fn isLive(self: &, id: FetchId) bool {self.fetchIndex(id) != noEntry}
 
   // ---------------------------------------------------------------------------
@@ -382,16 +399,18 @@ pub struct Client {
   // Fetching
   // ---------------------------------------------------------------------------
 
-  // A GET of a URL written as text, its events to sink (see the package's
-  // header, FETCHING)
+  /// A GET of a URL written as text, its events to sink (see the package's
+  /// header, FETCHING)
   pub fn get(self: &uni, lp: &uni Loop, text: &str, sink: Sink, file: &Array[u8] = srcFile(), line: u32 = srcLine()) FetchId {
     self.send(lp, Request.get(text), sink, file, line)
   }
 
-  // A request, its events to sink (see the package's header, FETCHING). A
-  // request whose fields are the client's to write (Host, Content-Length,
-  // Transfer-Encoding), or whose method is not a token or is CONNECT, is a
-  // program error: a panic at the caller's line
+  /// A request, its events to sink (see the package guide, FETCHING).
+  ///
+  /// A
+  /// request whose fields are the client's to write (Host, Content-Length,
+  /// Transfer-Encoding), or whose method is not a token or is CONNECT, is a
+  /// program error: a panic at the caller's line.
   pub fn send(self: &uni, lp: &uni Loop, req: Request, sink: Sink, file: &Array[u8] = srcFile(), line: u32 = srcLine()) FetchId {
     var r = req;
     if !isToken(r.methodName()) {panic("httpclient: the request's method is not a token", file, line);}
@@ -405,10 +424,10 @@ pub struct Client {
     id
   }
 
-  // A request whose body is streamed (see the package's header, A STREAMED BODY): the request's own
-  // body must be empty; its head goes out as the connection is chosen, framing says the body's length
-  // (sized: Content-Length; unsized: chunked on HTTP/1.1, plain DATA on HTTP/2 and HTTP/3), and the
-  // body follows piece by piece through pushBody and endBody
+  /// A request whose body is streamed (see the package guide, A STREAMED BODY): the request's own
+  /// body must be empty; its head goes out as the connection is chosen, framing says the body's length
+  /// (sized: Content-Length; unsized: chunked on HTTP/1.1, plain DATA on HTTP/2 and HTTP/3), and the
+  /// body follows piece by piece through pushBody and endBody.
   pub fn sendUpload(self: &uni, lp: &uni Loop, req: Request, sink: Sink, framing: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) FetchId {
     if req.body.len() > 0usize {panic("httpclient: a streamed request's own body must be empty", file, line);}
     if framing.isEmpty() {panic("httpclient: a streamed request's framing must be sized or unsized", file, line);}
@@ -423,9 +442,9 @@ pub struct Client {
     id
   }
 
-  // A piece of a streamed fetch's body, queued; it is the connection's from here. A fetch that has
-  // ended, or whose body is wanted no more, drops it. More than a sized body's length, or any after
-  // endBody, is a program error
+  /// A piece of a streamed fetch's body, queued; it is the connection's from here. A fetch that has
+  /// ended, or whose body is wanted no more, drops it. More than a sized body's length, or any after
+  /// endBody, is a program error.
   pub fn pushBody(self: &uni, lp: &uni Loop, id: FetchId, b: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
@@ -445,7 +464,7 @@ pub struct Client {
     if f.upWritable && f.state == fActive {self.feedUpload(lp, fi);}
   }
 
-  // A streamed fetch's body is whole. Short of a sized body's length is a program error
+  /// A streamed fetch's body is whole. Short of a sized body's length is a program error.
   pub fn endBody(self: &mut, lp: &mut Loop, id: FetchId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
@@ -462,8 +481,8 @@ pub struct Client {
   }
 
 
-  // The program is done with n bytes of a fetch's body that Data events to
-  // this thread handed it: credit back to its connection, which reads again
+  /// The program is done with n bytes of a fetch's body that Data events to
+  /// this thread handed it: credit back to its connection, which reads again.
   pub fn release(self: &mut, id: FetchId, n: usize) {
     let fi = self.fetchIndex(id);
     if fi == noEntry || n == 0usize {return;}
@@ -496,8 +515,8 @@ pub struct Client {
     wire.h3.cancel(lp, qreq);
   }
 
-  // Ask a fetch to end (see the package's header, CANCEL AND DEADLINES):
-  // true while its answer is still to come
+  /// Ask a fetch to end (see the package guide, CANCEL AND DEADLINES):
+  /// true while its answer is still to come.
   pub fn cancel(self: &mut, lp: &mut Loop, id: FetchId) bool {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return false;}
@@ -505,8 +524,8 @@ pub struct Client {
     true
   }
 
-  // A fetch's intent and score, changed: a waiting fetch takes its new place
-  // in the order at once. True while its answer is still to come
+  /// A fetch's intent and score, changed: a waiting fetch takes its new place
+  /// in the order at once. True while its answer is still to come.
   pub fn reprioritize(self: &uni, id: FetchId, intent: Intent, score: i64) bool {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return false;}
@@ -517,7 +536,7 @@ pub struct Client {
     true
   }
 
-  // Every idle pooled connection closed (politely): how many
+  /// Every idle pooled connection closed (politely): how many.
   pub fn closeIdle(self: &uni, lp: &uni Loop) u32 {
     var n = 0u32;
     var o = 0usize;
@@ -554,7 +573,7 @@ pub struct Client {
     n
   }
 
-  // Every fetch answered Cancelled, every connection reset
+  /// Every fetch answered Cancelled, every connection reset.
   pub fn abortAll(self: &uni, lp: &uni Loop) {
     var i = 0u32;
     while usize.from(i) < cc.fetches.bound() {
@@ -604,8 +623,8 @@ pub struct Client {
   // Driving
   // ---------------------------------------------------------------------------
 
-  // The latest a poll of the loop may wait to (see the package's header,
-  // THE CLIENT)
+  /// The latest a poll of the loop may wait to (see the package guide,
+  /// THE CLIENT)
   pub fn wakeAt(self: &) Instant {
     if ready.len() > 0usize || cc.wantSchedule {return Instant();}
     var w = wire.drv.wakeAt();
@@ -621,10 +640,12 @@ pub struct Client {
     w
   }
 
-  // Poll the loop, at most until 'until' and not at all while events are
-  // ready; hand the client what completed; drive what it touched; append the
-  // events for this thread to out: how many. Nor does it wait when its
-  // first pump delivered events
+  /// Poll the loop, at most until `until` and not at all while events are
+  /// ready; hand the client what completed; drive what it touched; append the
+  /// events for this thread to out: how many.
+  ///
+  /// Nor does it wait when its
+  /// first pump delivered events.
   pub fn poll(self: &uni, lp: &uni Loop, until: Instant, out: &uni List[Event]) usize {
     var n = self.pump(lp, out);
     var limit = until;
@@ -645,8 +666,8 @@ pub struct Client {
     n + self.pump(lp, out)
   }
 
-  // A completion from the loop: true if it was this client's (its driver's,
-  // or one of its own timers), which takes what it needs from it
+  /// A completion from the loop: true if it was this client's (its driver's,
+  /// or one of its own timers), which takes what it needs from it.
   pub fn complete(self: &mut, lp: &mut Loop, comp: &mut Completion) bool {
     if wire.drv.complete(lp, comp) {return true;}
     if wire.h3.complete(lp, comp) {return true;}
@@ -666,8 +687,8 @@ pub struct Client {
     true
   }
 
-  // Drive everything the completions and calls have touched, and append the
-  // events for this thread to out: how many
+  /// Drive everything the completions and calls have touched, and append the
+  /// events for this thread to out: how many.
   pub fn pump(self: &uni, lp: &uni Loop, out: &uni List[Event]) usize {
     var rounds = 0u32;
     while rounds < 64u32 {
@@ -1252,9 +1273,9 @@ pub struct Client {
   // One call
   // ---------------------------------------------------------------------------
 
-  // A request fetched whole: the loop driven until its final answer, its body
-  // gathered up to limit bytes (past it, Failed at Stage.Limit). Other
-  // fetches' events that arrive meanwhile wait for the next poll
+  /// A request fetched whole: the loop driven until its final answer, its body
+  /// gathered up to limit bytes (past it, Failed at Stage.Limit). Other
+  /// fetches' events that arrive meanwhile wait for the next poll.
   pub fn fetchWhole(self: &uni, lp: &uni Loop, req: Request, limit: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Response {
     let id = self.send(lp, req, Sink.Here(0u64), file, line);
     var resp = Response.blank();
@@ -1311,8 +1332,8 @@ pub struct Client {
   // which dies with it; the sockets the loop's
 }
 
-// One URL fetched whole, with a loop and a client of its own made for it
-// and gone after (see the package's header, FETCHING)
+/// One URL fetched whole, with a loop and a client of its own made for it
+/// and gone after (see the package guide, FETCHING)
 pub fn getWhole(text: &str, limit: usize) Response {
   var lp = Loop.mustMake();
   var c = Client.make(Config.make());
@@ -1323,17 +1344,24 @@ pub fn getWhole(text: &str, limit: usize) Response {
   r
 }
 
-// What a host of its own (the client actor, actorhttp) makes its client from: a Config taken apart as
-// Client.make does it, the pool's limits, each connection's config, and the TLS context (or why there is none)
+/// What a host of its own (the client actor, actorhttp) makes its client from: a Config taken apart as
+/// Client.make does it, the pool's limits, each connection's config, and the TLS context (or why there is none)
 pub struct Parts {
+  /// The limits.
   pub limits: Limits;
+  /// The max origins.
   pub maxOrigins: u32;
+  /// The conn.
   pub conn: httpconn.Config;
+  /// The tlsc.
   pub tlsc: Result[tls.Client, Failure];
-  pub http3: bool;               // the config names an HTTP/3 plug-in
-  pub h3: Option[Uni[H3Connector]];   // ...and its connector, which a host that runs connections as actors makes them from (None: no plug-in, or it makes none)
+  /// The config names an HTTP/3 plug-in.
+  pub http3: bool;
+  /// ...and its connector, which a host that runs connections as actors makes them from (None: no plug-in, or it makes none)
+  pub h3: Option[Uni[H3Connector]];
 }
 
+/// Parts of.
 pub fn partsOf(cfg: &Config) Parts {
   if cfg.maxPerOrigin == 0u32 || cfg.maxTotal == 0u32 {
     panic("httpclient: maxPerOrigin and maxTotal are at least 1");

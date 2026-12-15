@@ -1,36 +1,54 @@
 // ======== The reply: a whole one, a streamed chunk, and the API's errors ========
 
-// The tokens a call used, as the server counted them
+/// The tokens a call used, as the server counted them.
 pub struct Usage {
+  /// The prompt tokens.
   pub promptTokens: u64;
+  /// The completion tokens.
   pub completionTokens: u64;
+  /// The total tokens.
   pub totalTokens: u64;
 }
 
-// A whole reply: the first choice of the server's answer
+/// A whole reply: the first choice of the server's answer.
 pub struct ChatReply is Default {
+  /// The id.
   pub id: String;
-  pub model: String;           // the model that answered, as the server names it
-  pub created: i64;            // seconds since the epoch, or 0 when the server sent none
-  pub role: String;            // 'assistant'
-  pub content: String;         // the text; empty when the server sent none (null)
-  pub finishReason: String;    // 'stop', 'length', ...; empty when the server sent none
+  /// The model that answered, as the server names it.
+  pub model: String;
+  /// Seconds since the epoch, or 0 when the server sent none.
+  pub created: i64;
+  /// `assistant`.
+  pub role: String;
+  /// The text; empty when the server sent none (null)
+  pub content: String;
+  /// `stop`, `length`, ...; empty when the server sent none.
+  pub finishReason: String;
+  /// The usage.
   pub usage: Option[Usage];
 
+  /// Inits.
   pub fn init(self: &new) {
     *self = ChatReply(String(), String(), 0i64, String(), String(), String(), None);
   }
 }
 
-// One piece of a streamed reply: what one chunk of the stream added
+/// One piece of a streamed reply: what one chunk of the stream added.
 pub struct Delta is Default {
+  /// The id.
   pub id: String;
+  /// The model.
   pub model: String;
-  pub role: String;            // set on the first chunk ('assistant'), empty after
-  pub content: String;         // the text this chunk adds; may be empty
-  pub finishReason: String;    // set on the chunk that ends the reply, empty before
-  pub usage: Option[Usage];    // set on the last chunk when the request asked (includeUsage)
+  /// Set on the first chunk (`assistant`), empty after.
+  pub role: String;
+  /// The text this chunk adds; may be empty.
+  pub content: String;
+  /// Set on the chunk that ends the reply, empty before.
+  pub finishReason: String;
+  /// Set on the last chunk when the request asked (includeUsage)
+  pub usage: Option[Usage];
 
+  /// Inits.
   pub fn init(self: &new) {
     *self = Delta(String(), String(), String(), String(), String(), None);
   }
@@ -110,8 +128,8 @@ fn errorObject(doc: &json.Json, kind: ChatErrorKind, status: u16) Option[ChatErr
   }
 }
 
-// The error a non-2xx answer is: the API's error object if the body holds
-// one, else the status and the start of the body
+/// The error a non-2xx answer is: the API's error object if the body holds
+/// one, else the status and the start of the body.
 pub fn apiError(status: u16, body: &Array[u8]) ChatError {
   match json.parse(body) {
     case let Ok(doc) {
@@ -142,7 +160,7 @@ pub fn apiError(status: u16, body: &Array[u8]) ChatError {
 
 // -------- a whole reply --------
 
-// Read the body of a 200 as the API's chat completion
+/// Read the body of a 200 as the API's chat completion.
 pub fn parseReply(text: &Array[u8]) Result[ChatReply, ChatError] {
   match json.parse(text) {
     case let Ok(doc) {replyOf(&doc)}
@@ -172,9 +190,9 @@ fn replyOf(doc: &json.Json) Result[ChatReply, ChatError] {
   Ok[ChatReply, ChatError](r)
 }
 
-// The reply a response is: its body read as a chat completion if its status
-// is 2xx, the API's error if it is not. For a program that drives
-// httpclient itself with the request 'httpRequest' made
+/// The reply a response is: its body read as a chat completion if its status
+/// is 2xx, the API's error if it is not. For a program that drives
+/// httpclient itself with the request `httpRequest` made.
 pub fn replyOfResponse(r: &httpclient.Response) Result[ChatReply, ChatError] {
   if r.outcome != httpclient.EventKind.Done {
     return Err[ChatReply, ChatError](ChatError.make(ChatErrorKind.Transport, (String() <- r.failure).view()));
@@ -185,7 +203,7 @@ pub fn replyOfResponse(r: &httpclient.Response) Result[ChatReply, ChatError] {
   parseReply(r.body.view())
 }
 
-// The error an actorhttp exchange that gave no response is
+/// The error an actorhttp exchange that gave no response is.
 pub fn transportError(e: &actorhttp.FetchError) ChatError {
   if e.isCancelled() {return ChatError.make(ChatErrorKind.Cancelled, "cancelled");}
   if e.isTimedOut() {return ChatError.make(ChatErrorKind.TimedOut, "deadline passed");}
@@ -194,14 +212,14 @@ pub fn transportError(e: &actorhttp.FetchError) ChatError {
 
 // -------- a streamed chunk --------
 
-// Whether an event's data is the stream's last word, '[DONE]'
+/// Whether an event's data is the stream's last word, `[DONE]`
 pub fn isDone(data: &Array[u8]) bool {
   let t = data as &str;
   t.trim() == "[DONE]"
 }
 
-// The text of one chunk's 'data' (not '[DONE]'): what it adds. A chunk
-// that carries an error object is a Stream error
+/// The text of one chunk's `data` (not `[DONE]`): what it adds. A chunk
+/// that carries an error object is a Stream error.
 pub fn parseChunk(text: &Array[u8]) Result[Delta, ChatError] {
   match json.parse(text) {
     case let Ok(doc) {deltaOf(&doc)}

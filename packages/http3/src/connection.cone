@@ -12,18 +12,25 @@
 // Configuration
 // ---------------------------------------------------------------------------
 
-// A connection's bounds, each a field to change (see the package's header,
-// CONNECTION BOUNDS)
+/// A connection's bounds, each a field to change (see the package guide,
+/// CONNECTION BOUNDS)
 pub struct Config {
-  pub qpack: QpackConfig;           // QPACK's bounds, SETTINGS_MAX_FIELD_SECTION_SIZE among them
-  pub maxRequestStreams: usize;     // request streams the peer may have open at once: what to advertise
-  pub maxControlFrames: usize;      // control-stream frames the peer may send in one second
-  pub streamBuffer: usize;          // bytes a stream holds that are not yet read or handed on
-  pub bodyWindow: usize;            // body bytes a stream hands out unreleased
-  pub writeWatermark: usize;        // bytes a stream holds to send before sendData hands a buffer back
-  pub grease: bool;                 // send a reserved setting and frame (section 7.2.8, 7.2.4.1)
+  /// QPACK's bounds, SETTINGS_MAX_FIELD_SECTION_SIZE among them.
+  pub qpack: QpackConfig;
+  /// Request streams the peer may have open at once: what to advertise.
+  pub maxRequestStreams: usize;
+  /// Control-stream frames the peer may send in one second.
+  pub maxControlFrames: usize;
+  /// Bytes a stream holds that are not yet read or handed on.
+  pub streamBuffer: usize;
+  /// Body bytes a stream hands out unreleased.
+  pub bodyWindow: usize;
+  /// Bytes a stream holds to send before sendData hands a buffer back.
+  pub writeWatermark: usize;
+  /// Send a reserved setting and frame (section 7.2.8, 7.2.4.1)
+  pub grease: bool;
 
-  // The defaults
+  /// The defaults.
   pub fn make() Config {
     Config(qpack: QpackConfig.make(), maxRequestStreams: 100usize, maxControlFrames: 10000usize,
       streamBuffer: 32768usize, bodyWindow: 65536usize, writeWatermark: 65536usize, grease: true)
@@ -34,62 +41,102 @@ pub struct Config {
 // Events and transmits
 // ---------------------------------------------------------------------------
 
-// What happened (see the package's header, EVENTS)
+/// What happened (see the package guide, EVENTS)
 pub enum Event {
+  /// The need data type.
   pub struct NeedData {}
+  /// The request type.
   pub struct Request {
+    /// The stream.
     pub stream: u64;
+    /// The head.
     pub head: RequestHead;
+    /// The body.
     pub body: BodyLength;
   }
+  /// The response type.
   pub struct Response {
+    /// The stream.
     pub stream: u64;
+    /// The head.
     pub head: ResponseHead;
+    /// The body.
     pub body: BodyLength;
   }
+  /// The interim type.
   pub struct Interim {
+    /// The stream.
     pub stream: u64;
+    /// The head.
     pub head: ResponseHead;
   }
+  /// The data type.
   pub struct Data {
+    /// The stream.
     pub stream: u64;
+    /// The buf.
     pub buf: IoBuf;
   }
+  /// The end type.
   pub struct End {
+    /// The stream.
     pub stream: u64;
+    /// The trailers.
     pub trailers: HttpHeaders;
   }
+  /// The failed type.
   pub struct Failed {
+    /// The stream.
     pub stream: u64;
+    /// The error.
     pub error: HttpError;
   }
+  /// The go away type.
   pub struct GoAway {
+    /// The id.
     pub id: u64;
   }
+  /// The closed type.
   pub struct Closed {
+    /// The error.
     pub error: Option[HttpError];
   }
 }
 
-// What to do to the QUIC connection (see the package's header, TRANSMITS)
+/// What to do to the QUIC connection (see the package guide, TRANSMITS)
 pub enum Transmit {
+  /// The nothing type.
   pub struct Nothing {}
+  /// The write type.
   pub struct Write {
+    /// The stream.
     pub stream: u64;
+    /// The data.
     pub data: Chain;
+    /// The fin.
     pub fin: bool;
   }
+  /// The reset type.
   pub struct Reset {
+    /// The stream.
     pub stream: u64;
+    /// The code.
     pub code: u64;
   }
+  /// The stop sending type.
   pub struct StopSending {
+    /// The stream.
     pub stream: u64;
+    /// The code.
     pub code: u64;
   }
+  /// The close type.
   pub struct Close {
+    /// The code.
     pub code: u64;
+    /// The reason.
     pub reason: String;
+    /// The graceful.
     pub graceful: bool;
   }
 }
@@ -100,7 +147,8 @@ pub enum Transmit {
 
 // What a stream the peer opened is
 enum StreamKind {
-  Request,      // a request stream (a client's bidirectional stream)
+  /// A request stream (a client's bidirectional stream)
+  Request,
   Untyped,      // a unidirectional stream whose type has not all arrived
   Control,      // the peer's control stream
   Encoder,      // the peer's QPACK encoder stream
@@ -110,7 +158,8 @@ enum StreamKind {
 
 // Where reading a request stream has got to (section 4.1)
 enum ReadState {
-  Head,         // the HEADERS of the message (a client: of a response, interim ones first)
+  /// The HEADERS of the message (a client: of a response, interim ones first)
+  Head,
   Body,         // DATA, or HEADERS of the trailers
   Tail,         // the trailers came: nothing but unknown frames until the end
   Done,         // the stream ended and the message was whole
@@ -119,7 +168,8 @@ enum ReadState {
 
 // Where sending on a request stream has got to
 enum WriteState {
-  Idle,         // a server's: no response begun
+  /// A server's: no response begun.
+  Idle,
   Body,         // a message's body, by sendData
   Done          // the message is whole
 }
@@ -243,9 +293,9 @@ fn flushTail(s: &mut H3Stream) {
 // The bytes a stream holds to send
 fn queuedOf(s: &H3Stream) usize {s.out.len() + s.tail.len()}
 
-// The least a Chain holds from the pool beyond its bytes: a smallest block for
-// each buffer (a buffer's capacity is at least a page), less the bytes. What
-// is held because of how the bytes arrived, not for the bytes
+/// The least a Chain holds from the pool beyond its bytes: a smallest block for
+/// each buffer (a buffer's capacity is at least a page), less the bytes. What
+/// is held because of how the bytes arrived, not for the bytes.
 pub fn chainWaste(c: &Chain) usize {
   let blocks = c.segments() * page;
   if blocks > c.len() {blocks - c.len()} else {0usize}
@@ -282,7 +332,7 @@ fn copyError(e: &HttpError) HttpError {
 // The connection
 // ---------------------------------------------------------------------------
 
-// One HTTP/3 connection's protocol state (see the package's header)
+/// One HTTP/3 connection's protocol state (see the package guide)
 pub struct Connection is Move {
   clientRole: bool;
   cfg: Config;
@@ -330,12 +380,12 @@ pub struct Connection is Move {
   gone: bool;                // the transport closed: what arrived whole is still read
   failure: Option[HttpError];
 
-  // A client connection: its control and QPACK streams open at once (2, 6
-  // and 10), its requests on 0, 4, 8, ...
+  /// A client connection: its control and QPACK streams open at once (2, 6
+  /// and 10), its requests on 0, 4, 8, ...
   pub fn client(cfg: Config, now: Instant) Connection {Connection.make(true, cfg, now)}
 
-  // A server connection: its control and QPACK streams open at once (3, 7
-  // and 11)
+  /// A server connection: its control and QPACK streams open at once (3, 7
+  /// and 11)
   pub fn server(cfg: Config, now: Instant) Connection {Connection.make(false, cfg, now)}
 
   fn make(client: bool, cfg: Config, now: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Connection {
@@ -377,14 +427,17 @@ pub struct Connection is Move {
       closed: false, gone: false, failure: None)
   }
 
+  /// Whether it is client.
   pub fn isClient(self: &) bool {clientRole}
 
   // ------------------------------------------------------------- input
 
-  // Bytes that arrived on a stream at 'at', and whether they are its last
-  // (an empty buffer with fin: the stream ended). A stream the peer opens
-  // begins with its first bytes. More than readCredit(stream) is a program
-  // error, a panic
+  /// Bytes that arrived on a stream at `at`, and whether they are its last
+  /// (an empty buffer with fin: the stream ended).
+  ///
+  /// A stream the peer opens
+  /// begins with its first bytes. More than readCredit(stream) is a program
+  /// error, a panic.
   pub fn handleStream(self: &mut, stream: u64, buf: IoBuf, fin: bool, at: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     now = at;
@@ -425,7 +478,7 @@ pub struct Connection is Move {
     self.reap(i);
   }
 
-  // The peer reset its side of a stream (QUIC's RESET_STREAM) with code
+  /// The peer reset its side of a stream (QUIC's RESET_STREAM) with code.
   pub fn handleReset(self: &mut, stream: u64, code: u64, at: Instant) {
     now = at;
     if closed || gone {return;}
@@ -464,12 +517,14 @@ pub struct Connection is Move {
     self.reap(i);
   }
 
-  // The peer asked us to stop sending on a stream (QUIC's STOP_SENDING)
-  // with code: its side is reset with that code. H3_NO_ERROR is a server
-  // saying it needs no more of a request it has answered (section 4.1);
-  // any other code fails the exchange. A server's exchange fails so too
-  // with its request read whole and its response still going: the client
-  // has abandoned it, and nothing else would tell the program
+  /// The peer asked us to stop sending on a stream (QUIC's STOP_SENDING)
+  /// with code: its side is reset with that code.
+  ///
+  /// H3_NO_ERROR is a server
+  /// saying it needs no more of a request it has answered (section 4.1);
+  /// any other code fails the exchange. A server's exchange fails so too
+  /// with its request read whole and its response still going: the client
+  /// has abandoned it, and nothing else would tell the program.
   pub fn handleStopSending(self: &mut, stream: u64, code: u64, at: Instant) {
     now = at;
     if closed || gone {return;}
@@ -498,10 +553,10 @@ pub struct Connection is Move {
     self.reap(i);
   }
 
-  // The QUIC connection closed, by the peer's CONNECTION_CLOSE with code or
-  // the transport's own end (an idle timeout): every exchange still open
-  // fails, and so does the connection unless it ended cleanly (H3_NO_ERROR
-  // with nothing open)
+  /// The QUIC connection closed, by the peer's CONNECTION_CLOSE with code or
+  /// the transport's own end (an idle timeout): every exchange still open
+  /// fails, and so does the connection unless it ended cleanly (H3_NO_ERROR
+  /// with nothing open)
   pub fn handleClose(self: &mut, code: u64, at: Instant) {
     now = at;
     if closed || gone {return;}
@@ -523,7 +578,7 @@ pub struct Connection is Move {
     failure = Some[HttpError](e);
   }
 
-  // How many more bytes handleStream will take on a stream now
+  /// How many more bytes handleStream will take on a stream now.
   pub fn readCredit(self: &, stream: u64) usize {
     if closed || gone {return 0usize;}
     match ids.getCopy(&stream) {
@@ -540,8 +595,8 @@ pub struct Connection is Move {
     }
   }
 
-  // The consumer is done with n bytes of a stream's body that Data events
-  // handed out
+  /// The consumer is done with n bytes of a stream's body that Data events
+  /// handed out.
   pub fn release(self: &mut, stream: u64, n: usize) {
     match ids.getCopy(&stream) {
       case let Some(sl) {
@@ -554,7 +609,7 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- output
 
-  // The next thing to do to the QUIC connection: Nothing when there is none
+  /// The next thing to do to the QUIC connection: Nothing when there is none.
   pub fn pollTransmit(self: &mut, at: Instant) Transmit {
     now = at;
     match commands.popFront() {
@@ -620,14 +675,15 @@ pub struct Connection is Move {
     Transmit.Nothing
   }
 
-  // HTTP/3 keeps no deadline of its own (QUIC's idle timeout is the
-  // transport's): None. Here so a driver holds this core as it holds http1's
+  /// HTTP/3 keeps no deadline of its own (QUIC's idle timeout is the
+  /// transport's): None. Here so a driver holds this core as it holds http1's.
   pub fn pollTimeout(self: &) Option[Instant] {None}
+  /// Handles timeout.
   pub fn handleTimeout(self: &mut, at: Instant) {now = at;}
 
   // ------------------------------------------------------------- events
 
-  // The next event (see the package's header, EVENTS)
+  /// The next event (see the package guide, EVENTS)
   pub fn pollEvent(self: &mut) Event {
     while true {
       match events.popFront() {
@@ -684,13 +740,13 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- sending
 
-  // Whether a request may be sent now: a client, open, and no GOAWAY sent
-  // or received
+  /// Whether a request may be sent now: a client, open, and no GOAWAY sent
+  /// or received.
   pub fn canSendRequest(self: &) bool {clientRole && !closed && !gone && !goAwaySent && !goAwayIn}
 
-  // A client's request on a new request stream, whose number is returned:
-  // its head now, its body (if any) by sendData and finish. Anything but
-  // canSendRequest() is a program error, a panic
+  /// A client's request on a new request stream, whose number is returned:
+  /// its head now, its body (if any) by sendData and finish. Anything but
+  /// canSendRequest() is a program error, a panic.
   pub fn sendRequest(self: &mut, head: RequestHead, body: BodyLength,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) u64 {
     if !clientRole {panic("http3: sendRequest on a server's connection", file, line);}
@@ -718,10 +774,12 @@ pub struct Connection is Move {
     id
   }
 
-  // A server's response on the stream its request came on: its head now,
-  // its body (if any) by sendData and finish. A stream with no request
-  // handed on, or already answered, is a program error; one reset or gone,
-  // or a closed connection, takes nothing
+  /// A server's response on the stream its request came on: its head now,
+  /// its body (if any) by sendData and finish.
+  ///
+  /// A stream with no request
+  /// handed on, or already answered, is a program error; one reset or gone,
+  /// or a closed connection, takes nothing.
   pub fn sendResponse(self: &mut, stream: u64, head: ResponseHead, body: BodyLength,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http3: sendResponse on a client's connection", file, line);}
@@ -734,7 +792,7 @@ pub struct Connection is Move {
     self.respond(r, head, body, file, line);
   }
 
-  // A server's interim response, a 1xx other than 101, before its final one
+  /// A server's interim response, a 1xx other than 101, before its final one.
   pub fn sendInterim(self: &mut, stream: u64, head: ResponseHead,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http3: sendInterim on a client's connection", file, line);}
@@ -750,12 +808,14 @@ pub struct Connection is Move {
     if !self.putSection(r, &fields) {self.refuseStream(r);}
   }
 
-  // Body bytes on a stream, moved in: None once they are queued (or dropped,
-  // when the stream was reset or the connection closed, or when the pool
-  // refused the frame head's buffer: the exchange then fails Overloaded, its
-  // stream reset), or Some(buf) back when the stream holds writeWatermark bytes
-  // to send. Sending with no
-  // body under way, or past a Content-Length, is a program error
+  /// Body bytes on a stream, moved in: None once they are queued (or dropped,
+  /// when the stream was reset or the connection closed, or when the pool
+  /// refused the frame head's buffer: the exchange then fails Overloaded, its
+  /// stream reset), or Some(buf) back when the stream holds writeWatermark bytes
+  /// to send.
+  ///
+  /// Sending with no
+  /// body under way, or past a Content-Length, is a program error.
   pub fn sendData(self: &mut, stream: u64, buf: IoBuf,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if closed || gone {return None;}
@@ -779,14 +839,14 @@ pub struct Connection is Move {
     None
   }
 
-  // The body is whole, and the stream ends
+  /// The body is whole, and the stream ends.
   pub fn finish(self: &mut, stream: u64, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.finishWith(stream, HttpHeaders(), file, line);
   }
 
-  // The body is whole, these trailer fields follow it, and the stream ends.
-  // Short of a Content-Length is a program error; already whole, reset or
-  // gone, nothing happens
+  /// The body is whole, these trailer fields follow it, and the stream ends.
+  /// Short of a Content-Length is a program error; already whole, reset or
+  /// gone, nothing happens.
   pub fn finishWith(self: &mut, stream: u64, trailers: HttpHeaders,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if closed || gone {return;}
@@ -808,9 +868,9 @@ pub struct Connection is Move {
     s.fin = true;
   }
 
-  // A server stops reading one request, the answer being whole or not: the peer is asked to stop sending it
-  // (STOP_SENDING with H3_NO_ERROR, section 4.1) and what arrives is dropped. What this end sends on the
-  // stream goes on. No event follows for the request's rest. Nothing if its side is over already
+  /// A server stops reading one request, the answer being whole or not: the peer is asked to stop sending it
+  /// (STOP_SENDING with H3_NO_ERROR, section 4.1) and what arrives is dropped. What this end sends on the
+  /// stream goes on. No event follows for the request's rest. Nothing if its side is over already.
   pub fn stopBody(self: &mut, stream: u64) {
     if closed || gone || clientRole {return;}
     match ids.getCopy(&stream) {
@@ -823,9 +883,9 @@ pub struct Connection is Move {
     }
   }
 
-  // Give up one exchange: its stream is reset and reading it stopped, both
-  // with code (H3_REQUEST_CANCELLED, as a client cancelling a request does,
-  // section 4.1.1). No event follows for it
+  /// Give up one exchange: its stream is reset and reading it stopped, both
+  /// with code (H3_REQUEST_CANCELLED, as a client cancelling a request does,
+  /// section 4.1.1). No event follows for it.
   pub fn reset(self: &mut, stream: u64, code: u64 = h3RequestCancelled) {
     if closed || gone {return;}
     match ids.getCopy(&stream) {
@@ -841,11 +901,13 @@ pub struct Connection is Move {
     }
   }
 
-  // Begin a graceful end (section 5.2): GOAWAY goes out, no request is sent
-  // or taken after it, and once the requests open have finished the
-  // connection closes with H3_NO_ERROR. A server's GOAWAY names the lowest
-  // request stream it has not seen, a client's push ID 0 (it allows no
-  // pushes)
+  /// Begin a graceful end (section 5.2): GOAWAY goes out, no request is sent
+  /// or taken after it, and once the requests open have finished the
+  /// connection closes with H3_NO_ERROR.
+  ///
+  /// A server's GOAWAY names the lowest
+  /// request stream it has not seen, a client's push ID 0 (it allows no
+  /// pushes)
   pub fn goAway(self: &mut) {
     if closed || gone || goAwaySent {return;}
     let id = if clientRole {0u64} else {nextUnseen};
@@ -854,7 +916,7 @@ pub struct Connection is Move {
     goAwaySentId = id;
   }
 
-  // End the connection now with code, every exchange open failing
+  /// End the connection now with code, every exchange open failing.
   pub fn abort(self: &mut, code: u64 = h3NoError) {
     if closed || gone {return;}
     let e = HttpError.coded(ErrorKind.Closed, code, ErrorScope.Connection, "the connection was aborted");
@@ -865,13 +927,15 @@ pub struct Connection is Move {
     closed = true;
   }
 
-  // End the connection now, Overloaded: the buffer pool (iobuf's maxBytes) had
-  // no room for a buffer this connection needs. Every exchange open fails
-  // Overloaded and the connection closes with H3_INTERNAL_ERROR. The driver
-  // calls it for the buffers it makes (a receive's, a copy's); the connection
-  // calls it for its own shared streams' (control, QPACK) and a client's
-  // first request head. A request stream's output refused a buffer is not
-  // this: that one stream is reset (refuseStream) and the connection goes on
+  /// End the connection now, Overloaded: the buffer pool (iobuf's maxBytes) had
+  /// no room for a buffer this connection needs.
+  ///
+  /// Every exchange open fails
+  /// Overloaded and the connection closes with H3_INTERNAL_ERROR. The driver
+  /// calls it for the buffers it makes (a receive's, a copy's); the connection
+  /// calls it for its own shared streams' (control, QPACK) and a client's
+  /// first request head. A request stream's output refused a buffer is not
+  /// this: that one stream is reset (refuseStream) and the connection goes on.
   pub fn starve(self: &mut, why: &str) {
     if closed || gone {return;}
     let e = HttpError.coded(ErrorKind.Overloaded, h3InternalError, ErrorScope.Connection, why);
@@ -892,8 +956,8 @@ pub struct Connection is Move {
     Transmit.Nothing
   }
 
-  // The bytes a stream holds to send that pollTransmit has not yet given out,
-  // frame heads included
+  /// The bytes a stream holds to send that pollTransmit has not yet given out,
+  /// frame heads included.
   pub fn queued(self: &, stream: u64) usize {
     match ids.getCopy(&stream) {
       case let Some(sl) {return queuedOf(streams.borrowAt(sl.index).unwrap());}
@@ -901,7 +965,7 @@ pub struct Connection is Move {
     }
   }
 
-  // ...and every request stream's together
+  /// ...and every request stream's together.
   pub fn queuedAll(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -912,8 +976,8 @@ pub struct Connection is Move {
     n
   }
 
-  // The pool's bytes those hold, by their blocks' capacity: what the program
-  // counts against a connection's share
+  /// The pool's bytes those hold, by their blocks' capacity: what the program
+  /// counts against a connection's share.
   pub fn held(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -927,7 +991,7 @@ pub struct Connection is Move {
     n
   }
 
-  // How many more bytes sendData takes on a stream before it hands one back
+  /// How many more bytes sendData takes on a stream before it hands one back.
   pub fn writeRoom(self: &, stream: u64) usize {
     match ids.getCopy(&stream) {
       case let Some(sl) {
@@ -940,11 +1004,12 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- asking
 
+  /// Whether it is closed.
   pub fn isClosed(self: &) bool {closed || gone}
 
-  // The least its streams (input and out) hold from the pool beyond their
-  // bytes: the cost a peer's many streams and tiny pieces put on this
-  // connection (the h3driver package's header, THE BLOCK BUDGET).
+  /// The least its streams (input and out) hold from the pool beyond their
+  /// bytes: the cost a peer's many streams and tiny pieces put on this
+  /// connection (the h3driver package guide, THE BLOCK BUDGET).
   pub fn wasteBytes(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -958,9 +1023,9 @@ pub struct Connection is Move {
     n
   }
 
-  // Give the buffers its streams hold (input and out) back to the pool now,
-  // for a connection that 'starve' has ended: its streams read and write no
-  // more
+  /// Give the buffers its streams hold (input and out) back to the pool now,
+  /// for a connection that `starve` has ended: its streams read and write no
+  /// more.
   pub fn shed(self: &mut) {
     var i = 0usize;
     while i < streams.bound() {
@@ -974,20 +1039,23 @@ pub struct Connection is Move {
     }
   }
 
-  // Request streams open: those the program sees, then every one with a
-  // record (refused ones awaiting the peer's reset too)
+  /// Request streams open: those the program sees, then every one with a
+  /// record (refused ones awaiting the peer's reset too)
   pub fn openRequests(self: &) usize {activeRequests}
+  /// Requests stream records.
   pub fn requestStreamRecords(self: &) usize {requestRecords}
 
-  // Whether the peer's SETTINGS arrived, and what they said
+  /// Whether the peer's SETTINGS arrived, and what they said.
   pub fn settingsReceived(self: &) bool {settingsIn}
+  /// Peer settings.
   pub fn peerSettings(self: &) &Settings {&peer}
 
-  // The GOAWAY id received, or None
+  /// The GOAWAY id received, or None.
   pub fn goAwayReceived(self: &) Option[u64] {if goAwayIn {Some[u64](goAwayInId)} else {None}}
 
-  // The QPACK ends, to look at their tables
+  /// The QPACK ends, to look at their tables.
   pub fn qpackEncoder(self: &) &QpackEncoder {&enc}
+  /// Qpack decoder.
   pub fn qpackDecoder(self: &) &QpackDecoder {&dec}
 
   // ------------------------------------------------------------- inside: streams

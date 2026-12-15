@@ -6,29 +6,34 @@
 // Errors
 // ---------------------------------------------------------------------------
 
-// How a server call ended without its answer
+/// How a server call ended without its answer.
 pub enum ServerErrorKind {
-  Failed,        // the listen or the TLS setup was refused: 'message' says why
+  /// The listen or the TLS setup was refused: `message` says why.
+  Failed,
   Closed        // the server was closed, or the exchange is over (its peer left, or its response was whole)
 }
 
-// Why a server call has no answer. A peer that left is not a panic: a write
-// to it answers Closed
+/// Why a server call has no answer. A peer that left is not a panic: a write
+/// to it answers Closed.
 pub struct ServerError is Error {
   cause: ServerErrorKind;
-  pub code: u32;           // Failed: the system's own number when it gave one (Windows' error, the errno on Linux), else 0
+  /// Failed: the system's own number when it gave one (Windows' error, the errno on Linux), else 0.
+  pub code: u32;
   text: String;
 
+  /// Failed.
   pub fn failed(code: u32, text: &str) ServerError {ServerError(ServerErrorKind.Failed, code, String.from(text))}
+  /// Closed.
   pub fn closed() ServerError {ServerError(ServerErrorKind.Closed, 0u32, String())}
 
+  /// Kind.
   pub fn kind(self: &) ServerErrorKind {cause}
 
-  // The server or the exchange is over
+  /// The server or the exchange is over.
   pub fn isClosed(self: &) bool {cause == ServerErrorKind.Closed}
 
-  // 'could not listen (address in use, OS error 10048: Only one usage of
-  // each socket address ...)', or 'closed'
+  /// 'could not listen (address in use, OS error 10048: Only one usage of
+  /// each socket address ...)', or `closed`
   pub fn toText(self: &, out: &uni TextOut) {
     if cause == ServerErrorKind.Closed {out <- "closed";}
     else {
@@ -44,83 +49,97 @@ pub struct ServerError is Error {
 // Configuration
 // ---------------------------------------------------------------------------
 
-// A server's bounds and settings (the package's header, A SERVER)
+/// A server's bounds and settings (the package guide, A SERVER)
 pub struct ServerConfig {
-  pub conn: httpconn.Config;                // its driver's: protocol bounds and timeouts, buffers, maxConnections
-  pub maxBody: usize;                       // the most request body bytes it takes (past it, 413)
-  pub maxPending: usize;                    // the most requests that wait for an actor to take them (past it, 503)
-  pub tlsConfig: Option[tls.ServerConfig];  // Some: every connection is TLS
-  pub http2: bool;                          // TLS: HTTP/2 offered (ALPN "h2" before "http/1.1")
-  pub http3: Option[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]];   // TLS: HTTP/3 on UDP, by this plug-in's maker
-  pub bodiesStreamed: bool;                 // every request is delivered at its head, its body read through 'request.body' (maxBody applies to none)
-  pub httpRoutes: Option[HttpRoutes];          // Some: a routed server, on connection actors (routedserver.cone); None: listen gives it the queue route
-  pub shutdownTimeout: Duration;            // a routed server's close: connections still open after it are reset
-  pub requestTimeout: Option[Duration];     // each request's time, from its head ('requestWithin'); None: no limit
+  /// Its driver's: protocol bounds and timeouts, buffers, maxConnections.
+  pub conn: httpconn.Config;
+  /// The most request body bytes it takes (past it, 413)
+  pub maxBody: usize;
+  /// The most requests that wait for an actor to take them (past it, 503)
+  pub maxPending: usize;
+  /// Some: every connection is TLS.
+  pub tlsConfig: Option[tls.ServerConfig];
+  /// TLS: HTTP/2 offered (ALPN "h2" before "http/1.1")
+  pub http2: bool;
+  /// TLS: HTTP/3 on UDP, by this plug-in's maker.
+  pub http3: Option[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]];
+  /// Every request is delivered at its head, its body read through `request.body` (maxBody applies to none)
+  pub bodiesStreamed: bool;
+  /// Some: a routed server, on connection actors (routedserver.cone); None: listen gives it the queue route.
+  pub httpRoutes: Option[HttpRoutes];
+  /// A routed server's close: connections still open after it are reset.
+  pub shutdownTimeout: Duration;
+  /// Each request's time, from its head (`requestWithin`); None: no limit.
+  pub requestTimeout: Option[Duration];
 
-  // The defaults: plain HTTP/1.1, httpconn's bounds, bodies up to 1 MiB, 1024 requests waiting
+  /// The defaults: plain HTTP/1.1, httpconn's bounds, bodies up to 1 MiB, 1024 requests waiting.
   pub fn make() ServerConfig {
     ServerConfig(httpconn.Config.make(), defaultMaxRequestBody, 1024usize, None, false, None, false, None,
       Duration.fromSeconds(10i64), None[Duration])
   }
 
-  // The same with a router: the server then runs on connection actors, a request going to the route that
-  // matches it (a handler, or the queue 'server.next()' takes from). A routed server offers HTTP/3 (its
-  // server actor owns the endpoint); it streams bodies when the config says 'streamBodies()', as the server without a router does
+  /// The same with a router: the server then runs on connection actors, a request going to the route that
+  /// matches it (a handler, or the queue `server.next()` takes from). A routed server offers HTTP/3 (its
+  /// server actor owns the endpoint); it streams bodies when the config says `streamBodies()`, as the server without a router does.
   pub fn routes(self, r: HttpRoutes) ServerConfig {
     var c = self;
     c.httpRoutes = Some[HttpRoutes](r);
     c
   }
 
-  // The same with another shutdown deadline (default 10 s)
+  /// The same with another shutdown deadline (default 10 s)
   pub fn shutdownWithin(self, d: Duration) ServerConfig {
     var c = self;
     c.shutdownTimeout = d;
     c
   }
 
-  // The same with a time limit on each request, counted from its head to the last byte of its response (none by
-  // default). With no response head gone when it passes, the answer is 503, and an HTTP/1.1 connection closes after
-  // it unless its body was read to the end; with one gone, the response is cut off (HTTP/1.1: the connection closes, HTTP/2 and 3: the stream is reset).
-  // Either way the request's cancel group is cancelled. A route may set its own ('HttpRoutes.requestWithin'). A head
-  // slow to arrive is the head timeout's, not this one's
+  /// The same with a time limit on each request, counted from its head to the last byte of its response (none by
+  /// default).
+  ///
+  /// With no response head gone when it passes, the answer is 503, and an HTTP/1.1 connection closes after
+  /// it unless its body was read to the end; with one gone, the response is cut off (HTTP/1.1: the connection closes, HTTP/2 and 3: the stream is reset).
+  /// Either way the request's cancel group is cancelled. A route may set its own (`HttpRoutes.requestWithin`). A head
+  /// slow to arrive is the head timeout's, not this one's.
   pub fn requestWithin(self, d: Duration) ServerConfig {
     var c = self;
     c.requestTimeout = Some[Duration](d);
     c
   }
 
-  // The same through TLS, with a certificate chain and a key (tls.ServerConfig's)
+  /// The same through TLS, with a certificate chain and a key (tls.ServerConfig's)
   pub fn secure(self, cfg: tls.ServerConfig) ServerConfig {
     var c = self;
     c.tlsConfig = Some[tls.ServerConfig](cfg);
     c
   }
 
-  // The same delivering every request at its head, with no body gathered: the handler takes the body as a
-  // stream with 'request.body' ('pieces()' or 'all(limit)'), and 'Expect: 100-continue' is
-  // answered when it first does. 'maxBody' means nothing to such a server (requestbody.cone)
+  /// The same delivering every request at its head, with no body gathered: the handler takes the body as a
+  /// stream with `request.body` (`pieces()` or `all(limit)`), and `Expect: 100-continue` is
+  /// answered when it first does. `maxBody` means nothing to such a server (requestbody.cone)
   pub fn streamBodies(self) ServerConfig {
     var c = self;
     c.bodiesStreamed = true;
     c
   }
 
-  // The same offering HTTP/2 through TLS: a client that offers h2 by ALPN
-  // gets it, one that does not HTTP/1.1. Without TLS, HTTP/2 is by prior
-  // knowledge alone ('conn.h2PriorKnowledge': every connection speaks it)
+  /// The same offering HTTP/2 through TLS: a client that offers h2 by ALPN
+  /// gets it, one that does not HTTP/1.1. Without TLS, HTTP/2 is by prior
+  /// knowledge alone (`conn.h2PriorKnowledge`: every connection speaks it)
   pub fn offerHttp2(self) ServerConfig {
     var c = self;
     c.http2 = true;
     c
   }
 
-  // The same offering HTTP/3 beside it: a UDP socket on the TCP listener's
-  // own address and port, its QUIC connections through the plug-in 'maker'
-  // makes (h3driver's 'plugin'), with the TLS config's certificate and key;
-  // the TCP responses say so in an Alt-Svc field (h3 on that port, for a day)
-  // unless the program wrote one. It needs TLS ('secure'): without it the
-  // listen fails
+  /// The same offering HTTP/3 beside it: a UDP socket on the TCP listener's
+  /// own address and port, its QUIC connections through the plug-in `maker`
+  /// makes (h3driver's `plugin`), with the TLS config's certificate and key;
+  /// the TCP responses say so in an Alt-Svc field (h3 on that port, for a day)
+  /// unless the program wrote one.
+  ///
+  /// It needs TLS (`secure`): without it the
+  /// listen fails.
   pub fn offerHttp3(self, maker: &fn(t: &tls.ClientConfig) Uni[httpclient.Http3]) ServerConfig {
     var c = self;
     c.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](maker);
@@ -147,41 +166,45 @@ fn serverAlpn(names: &List[String], http2: bool) List[String] {
   out
 }
 
-// The most request body bytes a server takes unless it is made with another limit
+/// The most request body bytes a server takes unless it is made with another limit.
 pub const defaultMaxRequestBody = 1048576usize;
 
 // ---------------------------------------------------------------------------
 // The Server
 // ---------------------------------------------------------------------------
 
-// A listening server, as an actor holds one (the package's header, A SERVER):
-// plain data naming a listener that the service thread owns, which moves, and
-// which 'clone' makes another handle to. The last handle's going closes the
-// server: it stops listening and refuses what waits (the exchanges already
-// taken go on)
+/// A listening server, as an actor holds one (the package guide, A SERVER):
+/// plain data naming a listener that the service thread owns, which moves, and
+/// which `clone` makes another handle to.
+///
+/// The last handle's going closes the
+/// server: it stops listening and refuses what waits (the exchanges already
+/// taken go on)
 pub struct Server is Move {
   addr: SocketAddr;
   tlsOn: bool;
   h3On: bool;
   act: Option[ServerActor];      // its actor (None for a Server naming nothing)
 
-  // A Server naming nothing, which closes nothing
+  /// A Server naming nothing, which closes nothing.
   pub fn none() Server {Server(SocketAddr.localhost(0u16), false, false, None)}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {act is None}
 
-  // The address it listens on (its port, if it was asked for 0)
+  /// The address it listens on (its port, if it was asked for 0)
   pub fn localAddr(self: &) SocketAddr {addr}
 
+  /// Port.
   pub fn port(self: &) u16 {addr.port()}
 
-  // Whether its connections are TLS
+  /// Whether its connections are TLS.
   pub fn isSecure(self: &) bool {tlsOn}
 
-  // Whether it serves HTTP/3 too, on UDP at the same address and port
+  /// Whether it serves HTTP/3 too, on UDP at the same address and port.
   pub fn offersHttp3(self: &) bool {h3On}
 
-  // Another handle to the same server
+  /// Another handle to the same server.
   pub fn clone(self: &) Server {
     match &act {
       case let &Some(a) {a.addRef();}
@@ -190,10 +213,12 @@ pub struct Server is Move {
     Server(addr, tlsOn, h3On, act)
   }
 
-  // The next request of the queue route (the only route of a server listened without routes), as a value, and the
-  // reply its response goes into (responder.cone); or Closed when the server is closed. Any number of actors may
-  // await 'next' at once: each request goes to one of them, in the order they asked. A request waits in the
-  // server (up to maxPending of them) until an actor asks for it
+  /// The next request of the queue route (the only route of a server listened without routes), as a value, and the
+  /// reply its response goes into (responder.cone); or Closed when the server is closed.
+  ///
+  /// Any number of actors may
+  /// await `next` at once: each request goes to one of them, in the order they asked. A request waits in the
+  /// server (up to maxPending of them) until an actor asks for it.
   pub fn next(self: &, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[HttpQueuedRequest, ServerError]] {
     match &act {
@@ -210,10 +235,12 @@ pub struct Server is Move {
       })
   }
 
-  // Ask the server to stop listening, and go on: the service thread closes the
-  // listener shortly after, answers every 'next' waiting Closed and the requests
-  // that no actor took 503, and lets the exchanges taken go on. The handles
-  // stay, and name a closed server. 'closed()' says when that has been done
+  /// Ask the server to stop listening, and go on: the service thread closes the
+  /// listener shortly after, answers every `next` waiting Closed and the requests
+  /// that no actor took 503, and lets the exchanges taken go on.
+  ///
+  /// The handles
+  /// stay, and name a closed server. `closed()` says when that has been done.
   pub fn close(self: &) {
     match &act {
       case let &Some(a) {a.close();}
@@ -221,10 +248,12 @@ pub struct Server is Move {
     }
   }
 
-  // Complete (true) once the server is closed, by 'close' or the last handle's
-  // going: the listener shut, so a connect is refused, every 'next' waiting
-  // answered Closed and the untaken requests 503. At once if it already is.
-  // Awaiting it does not close the server
+  /// Complete (true) once the server is closed, by `close` or the last handle's
+  /// going: the listener shut, so a connect is refused, every `next` waiting
+  /// answered Closed and the untaken requests 503.
+  ///
+  /// At once if it already is.
+  /// Awaiting it does not close the server.
   pub fn closed(self: &) actors.Awaitable[bool] {
     match &act {
       case let &Some(a) {
@@ -236,10 +265,12 @@ pub struct Server is Move {
     actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) {rp.answer(true);})
   }
 
-  // How many requests are in the server now, read whole and waiting for an
-  // actor to 'next' them (at most maxPending; a request whose client has gone
-  // counts until a 'next' skips it). 0 for a closed server or none. For
-  // monitoring a server that its actors are keeping up with
+  /// How many requests are in the server now, read whole and waiting for an
+  /// actor to `next` them (at most maxPending; a request whose client has gone
+  /// counts until a `next` skips it).
+  ///
+  /// 0 for a closed server or none. For
+  /// monitoring a server that its actors are keeping up with.
   pub fn waiting(self: &) actors.Awaitable[u64] {
     match &act {
       case let &Some(a) {
@@ -251,8 +282,8 @@ pub struct Server is Move {
     actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) {rp.answer(0u64);})
   }
 
-  // The handler answers that came after their request's deadline passed: each was dropped and sent nothing
-  // (not a reset stream's, not a 413's). 0 for a closed server or one without routes
+  /// The handler answers that came after their request's deadline passed: each was dropped and sent nothing
+  /// (not a reset stream's, not a 413's). 0 for a closed server or one without routes.
   pub fn lateAnswers(self: &) actors.Awaitable[u64] {
     match &act {
       case let &Some(a) {
@@ -264,12 +295,14 @@ pub struct Server is Move {
     actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) {rp.answer(0u64);})
   }
 
-  // How many responses a routed server has given up because the buffer pool
-  // refused a buffer for their bytes (iobuf's tryMake: clients that ask and do
-  // not read fill the pool): each was one stream reset (HTTP/2 and 3) or one
-  // connection ended (HTTP/1.1; or one whose TLS was refused a buffer with nothing
-  // left under way), the server going on. 0 for a closed server, none,
-  // or one without routes. 'iobuf.stats().refused' counts every refusal in the process
+  /// How many responses a routed server has given up because the buffer pool
+  /// refused a buffer for their bytes (iobuf's tryMake: clients that ask and do
+  /// not read fill the pool): each was one stream reset (HTTP/2 and 3) or one
+  /// connection ended (HTTP/1.1; or one whose TLS was refused a buffer with nothing
+  /// left under way), the server going on.
+  ///
+  /// 0 for a closed server, none,
+  /// or one without routes. `iobuf.stats().refused` counts every refusal in the process.
   pub fn refusedBuffers(self: &) actors.Awaitable[u64] {
     match &act {
       case let &Some(a) {
@@ -289,12 +322,14 @@ pub struct Server is Move {
   }
 }
 
-// A server listening at addr, plain or through TLS as cfg says: the Server
-// when it is listening, or why it could not (the address in use, a
-// certificate that could not be loaded). Asking for port 0 takes any free one;
-// with HTTP/3 offered, the number must be free for UDP too, so a UDP bind that
-// finds it taken starts the listen over on a fresh port (up to 16 tries). A
-// port the caller named is never retried
+/// A server listening at addr, plain or through TLS as cfg says: the Server
+/// when it is listening, or why it could not (the address in use, a
+/// certificate that could not be loaded).
+///
+/// Asking for port 0 takes any free one;
+/// with HTTP/3 offered, the number must be free for UDP too, so a UDP bind that
+/// finds it taken starts the listen over on a fresh port (up to 16 tries). A
+/// port the caller named is never retried.
 pub fn listen(addr: SocketAddr, cfg: ServerConfig) actors.Awaitable[Result[Server, ServerError]] {
   if cfg.httpRoutes is Some {return listenRouted(addr, cfg);}
   // no routes: every request goes to the queue route, taken by 'server.next()'

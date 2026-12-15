@@ -52,12 +52,16 @@
 const noStamp = 0u64;
 const staleSlack = 64usize;       // stale entries a queue may hold beyond twice its live ones
 
-// What a waiting fetch is ordered by: its intent's rank, then the higher score, then the earlier asked
+/// What a waiting fetch is ordered by: its intent's rank, then the higher score, then the earlier asked.
 pub struct FetchKey is Ordered {
+  /// The rank.
   pub rank: u32;
+  /// The score.
   pub score: i64;
+  /// The seq.
   pub seq: u64;
 
+  /// Cmp.
   pub fn cmp overload `<=>`(self: &, o: &FetchKey) i32 {
     if rank != o.rank {return rank <=> o.rank;}
     if score != o.score {return o.score <=> score;}
@@ -96,32 +100,38 @@ struct LruRef {
 // The pool's face: what it asks of a connection, the commands it gives and the events it takes
 // ---------------------------------------------------------------------------
 
-// What the pool is told of one of its connections' transport, to ask the host about it (see ConnFacts)
+/// What the pool is told of one of its connections' transport, to ask the host about it (see ConnFacts)
 pub struct ConnRef {
-  pub id: httpconn.ConnId;     // the driver's connection (a TCP one)
-  pub qid: u64;                // the HTTP/3 plug-in's (a QUIC one)
+  /// The driver's connection (a TCP one)
+  pub id: httpconn.ConnId;
+  /// The HTTP/3 plug-in's (a QUIC one)
+  pub qid: u64;
+  /// The quic.
   pub quic: bool;
-  pub pc: u32;                 // the pool's record of it, and its generation: a host whose connections
-  pub gen: u32;                // are its own values (the client actor's) finds them by these
+  /// The pool's record of it, and its generation: a host whose connections.
+  pub pc: u32;
+  /// Are its own values (the client actor's) finds them by these.
+  pub gen: u32;
 }
 
-// What the pool reads of its connections' transports, which only the host knows: the driver's or the plug-in's
-// own state, which moves without the pool being told. Reads only, nothing is done by asking. The pool asks as it
-// decides, one command at a time (ClientCore.next), so each answer holds what the commands before it did
+/// What the pool reads of its connections' transports, which only the host knows: the driver's or the plug-in's
+/// own state, which moves without the pool being told. Reads only, nothing is done by asking. The pool asks as it
+/// decides, one command at a time (ClientCore.next), so each answer holds what the commands before it did.
 pub trait ConnFacts {
-  // Open and free: a request put on it starts at once (HTTP/2: the peer allows another stream)
+  /// Open and free: a request put on it starts at once (HTTP/2: the peer allows another stream)
   pub fn isIdle(self: &, c: ConnRef) bool;
-  // Still takes new requests, now or once it is free (not closing, going away or failed)
+  /// Still takes new requests, now or once it is free (not closing, going away or failed)
   pub fn takes(self: &, c: ConnRef) bool;
-  // The protocol its handshake chose, once it has
+  /// The protocol its handshake chose, once it has.
   pub fn protocol(self: &, c: ConnRef) Option[Version];
-  // A request made now on this HTTP/3 connection goes out at once
+  /// A request made now on this HTTP/3 connection goes out at once.
   pub fn h3Room(self: &, c: ConnRef) bool;
 }
 
-// What the pool asks its host to do
+/// What the pool asks its host to do.
 pub enum CommandKind {
-  Open,        // open pooled connection pc to host:port (secure: with TLS); tell opened(pc, id) after, or connectFailed(pc, why)
+  /// Open pooled connection pc to host:port (secure: with TLS); tell opened(pc, id) after, or connectFailed(pc, why)
+  Open,
   OpenH3,      // begin an HTTP/3 attempt for origin pc (the host's own: its lookup, its plug-in's connect)
   Send,        // put request fetch on connection pc: head, body, token; tell sent(fetch, req, qreq) after
   Close,       // close connection pc politely (the driver's id, or the plug-in's qid)
@@ -130,32 +140,53 @@ pub enum CommandKind {
   Answer       // fetch's one final answer: event goes to its sink, watch is let go, 'held' bytes credited back to req or qreq
 }
 
-// A command: its kind and the fields that kind fills (the rest are empty)
+/// A command: its kind and the fields that kind fills (the rest are empty)
 pub struct Command {
+  /// The kind.
   pub kind: CommandKind;
-  pub fetch: FetchId;          // Send, Cancel, Watch, Answer
-  pub pc: u32;                 // the pooled connection (OpenH3: the origin)
-  pub gen: u32;                // ...its generation (a token carries the low 24 bits)
-  pub id: httpconn.ConnId;     // Send, Close
-  pub qid: u64;                // Send, Close
-  pub quic: bool;              // Send, Close
-  pub room: bool;              // Close: made to make room (connections, origins). The connection carries nothing,
-                               // and a host that opens later has it closed before it opens (maxOrigins and maxTotal
-                               // are the client's promise)
+  /// Send, Cancel, Watch, Answer.
+  pub fetch: FetchId;
+  /// The pooled connection (OpenH3: the origin)
+  pub pc: u32;
+  /// ...its generation (a token carries the low 24 bits)
+  pub gen: u32;
+  /// Send, Close.
+  pub id: httpconn.ConnId;
+  /// Send, Close.
+  pub qid: u64;
+  /// Send, Close.
+  pub quic: bool;
+  /// Close: made to make room (connections, origins). The connection carries nothing,.
+  pub room: bool;
+  /// and a host that opens later has it closed before it opens (maxOrigins and maxTotal
+  /// are the client's promise)
   pub host: String;            // Open
-  pub port: u16;               // Open
-  pub secure: bool;            // Open
-  pub head: RequestHead;       // Send
-  pub body: BodyLength;        // Send
-  pub token: u64;              // Send
-  pub deadline: Instant;       // Watch
-  pub group: Option[CancelGroup];   // Watch
-  pub event: Event;            // Answer
-  pub watch: OpId;             // Answer: the fetch's timer, to let go
-  pub held: usize;             // Answer: body bytes handed out and not released, to credit back
-  pub req: httpconn.ReqId;     // Answer, Cancel
-  pub qreq: H3Req;             // Answer, Cancel
+  /// Open.
+  pub port: u16;
+  /// Open.
+  pub secure: bool;
+  /// Send.
+  pub head: RequestHead;
+  /// Send.
+  pub body: BodyLength;
+  /// Send.
+  pub token: u64;
+  /// Watch.
+  pub deadline: Instant;
+  /// Watch.
+  pub group: Option[CancelGroup];
+  /// Answer.
+  pub event: Event;
+  /// Answer: the fetch's timer, to let go.
+  pub watch: OpId;
+  /// Answer: body bytes handed out and not released, to credit back.
+  pub held: usize;
+  /// Answer, Cancel.
+  pub req: httpconn.ReqId;
+  /// Answer, Cancel.
+  pub qreq: H3Req;
 
+  /// Makes a new Command.
   pub fn make(k: CommandKind) Command {
     Command(kind: k, fetch: FetchId.none(), pc: noEntry, gen: 0u32, id: httpconn.ConnId.none(), qid: 0u64, quic: false,
       room: false, host: String(), port: 0u16, secure: false, head: RequestHead(), body: BodyLength(), token: 0u64,
@@ -164,9 +195,10 @@ pub struct Command {
   }
 }
 
-// What happened that the pool is to take in (ClientCore.on)
+/// What happened that the pool is to take in (ClientCore.on)
 pub enum PoolEventKind {
-  Connected,       // connection pc is connected
+  /// Connection pc is connected.
+  Connected,
   Closed,          // connection pc is closed: clean, or failure (tls: its TLS failed)
   Settings,        // connection pc's peer changed its HTTP/2 stream limit: its origin's waiting fetches are looked at again
   Done,            // fetch's exchange ended well
@@ -178,28 +210,43 @@ pub enum PoolEventKind {
   Reprioritize     // the program changes fetch's intent and score
 }
 
-// What the pool says of a head a host hands on as it arrives (ClientCore.headArrived, the seam to actorhttp). The
-// names are provisional
+/// What the pool says of a head a host hands on as it arrives (ClientCore.headArrived, the seam to actorhttp). The
+/// names are provisional.
 pub enum HeadOutcome {
-  Stale,           // not the fetch's current attempt: dropped, as a late event is
+  /// Not the fetch's current attempt: dropped, as a late event is.
+  Stale,
   Answer,          // the head is the fetch's answer, and the fetch is not sent again
   Redirect         // a redirect the pool follows once Done comes, its body nobody's
 }
 
+/// The pool event type.
 pub struct PoolEvent {
+  /// The kind.
   pub kind: PoolEventKind;
+  /// The pc.
   pub pc: u32;
+  /// The fetch.
   pub fetch: FetchId;
+  /// The clean.
   pub clean: bool;
+  /// The tls.
   pub tls: bool;
+  /// The timed out.
   pub timedOut: bool;
+  /// The failure.
   pub failure: Failure;
+  /// The response.
   pub response: ResponseHead;
+  /// The intent.
   pub intent: Intent;
+  /// The score.
   pub score: i64;
-  pub now: Instant;            // when it happened, as the host reads its clock (zero: the core reads it)
-  pub gen: u32;                // Response, Done, Failed, Stopped: the generation of connection pc, which the exchange was on (pc given: the event is dropped if that is not the fetch's current attempt)
+  /// When it happened, as the host reads its clock (zero: the core reads it)
+  pub now: Instant;
+  /// Response, Done, Failed, Stopped: the generation of connection pc, which the exchange was on (pc given: the event is dropped if that is not the fetch's current attempt)
+  pub gen: u32;
 
+  /// Makes a new PoolEvent.
   pub fn make(k: PoolEventKind) PoolEvent {
     PoolEvent(kind: k, pc: noEntry, fetch: FetchId.none(), clean: false, tls: false, timedOut: false,
       failure: Failure.none(), response: ResponseHead(), intent: Intent.Visible, score: 0i64, now: Instant(), gen: 0u32)
@@ -208,6 +255,7 @@ pub struct PoolEvent {
 
 const h3Step = 3u32;        // what stepH3 did: one command given, ask again
 
+/// The client core type.
 pub struct ClientCore {
   fetches: Fetches;
   liveFetches: u32;
@@ -244,7 +292,7 @@ pub struct ClientCore {
   vpos: usize;                // ...and the one it is at
   clock: Instant;             // the time the event being taken carries (zero: none, and the real time is read)
 
-  // A core to the limits cfg, its origins kept up to maxOrigins; h3on: the host has an HTTP/3 plug-in
+  /// A core to the limits cfg, its origins kept up to maxOrigins; h3on: the host has an HTTP/3 plug-in.
   pub fn make(cfg: Limits, maxOrigins: u32, h3on: bool) ClientCore {
     let priorKnowledge = cfg.priorKnowledge;
     let h3Origins = cfg.h3Origins.clone();
@@ -854,9 +902,9 @@ pub struct ClientCore {
   // before it did. The core calls nothing of a loop or a driver
   // ---------------------------------------------------------------------------
 
-  // The next command: a queued one, else the scheduler's next decision. None when there is none: a pass
-  // that has ended is begun again only when an event has asked for it (wantSchedule), so the host runs its
-  // own events between passes
+  /// The next command: a queued one, else the scheduler's next decision. None when there is none: a pass
+  /// that has ended is begun again only when an event has asked for it (wantSchedule), so the host runs its
+  /// own events between passes.
   pub fn next[F: ConnFacts](self: &mut, f: &F) Option[Command] {
     while true {
       match out.popFront() {
@@ -868,25 +916,25 @@ pub struct ClientCore {
     None
   }
 
-  // The next queued command, none of the scheduler's
+  /// The next queued command, none of the scheduler's.
   pub fn take(self: &mut) Option[Command] {out.popFront()}
 
-  // Fetches not yet answered
+  /// Fetches not yet answered.
   pub fn live(self: &) u32 {liveFetches}
 
-  // Origins held now (a test reads it; the client's stats count them itself)
+  /// Origins held now (a test reads it; the client's stats count them itself)
   pub fn originCount(self: &) u32 {u32.from(origins.len())}
 
-  // Fetches waiting for a connection
+  /// Fetches waiting for a connection.
   pub fn queued(self: &) u32 {queuedN}
 
-  // The scheduler is to look at origin oi again
+  /// The scheduler is to look at origin oi again.
   pub fn touch(self: &mut, oi: u32) {
     self.markDirty(oi);
     wantSchedule = true;
   }
 
-  // An event taken in. The time it carries (e.now) is the time of everything the core stamps while taking it
+  /// An event taken in. The time it carries (e.now) is the time of everything the core stamps while taking it.
   pub fn on[F: ConnFacts](self: &uni, e: &PoolEvent, f: &F) {
     clock = e.now;
     self.onEvent(e, f);
@@ -929,8 +977,8 @@ pub struct ClientCore {
     }
   }
 
-  // THE SEAM TO actorhttp, NOT FOR PROGRAMS (the name is provisional): a host that hands a response's body on as it
-  // arrives tells the pool of the head first, ahead of the exchange's Done, and is told what the head is (HeadOutcome)
+  /// THE SEAM TO actorhttp, NOT FOR PROGRAMS (the name is provisional): a host that hands a response's body on as it
+  /// arrives tells the pool of the head first, ahead of the exchange's Done, and is told what the head is (HeadOutcome)
   pub fn headArrived(self: &uni, id: FetchId, pc: u32, gen: u32, response: &ResponseHead, now: Instant) HeadOutcome {
     let fi = self.fetchIndex(id);
     if fi == noEntry || !self.attemptOf(fi, pc, gen) {return HeadOutcome.Stale;}
@@ -940,10 +988,12 @@ pub struct ClientCore {
     if following {HeadOutcome.Redirect} else {HeadOutcome.Answer}
   }
 
-  // THE SEAM TO actorhttp, NOT FOR PROGRAMS: 'ask' for a request whose body the host sends as
-  // it is produced (the request's own is empty; framing says its length). It is queued as a streamed fetch, so A
-  // STREAMED BODY's rules hold: never retried, a 307 or 308 its response, a fresh HTTP/1.1 connection. The Send command
-  // carries the framing as its body; the pieces never pass the pool
+  /// THE SEAM TO actorhttp, NOT FOR PROGRAMS: `ask` for a request whose body the host sends as
+  /// it is produced (the request's own is empty; framing says its length).
+  ///
+  /// It is queued as a streamed fetch, so A
+  /// STREAMED BODY's rules hold: never retried, a 307 or 308 its response, a fresh HTTP/1.1 connection. The Send command
+  /// carries the framing as its body; the pieces never pass the pool.
   pub fn askUpload(self: &uni, req: Request, sink: Sink, framing: BodyLength, now: Instant) FetchId {
     let id = self.ask(req, sink, now);
     let fi = self.fetchIndex(id);
@@ -956,15 +1006,15 @@ pub struct ClientCore {
     id
   }
 
-  // The URL fetch id is at now, after the redirects followed so far, as text (empty when it is no live fetch)
+  /// The URL fetch id is at now, after the redirects followed so far, as text (empty when it is no live fetch)
   pub fn urlOf(self: &, id: FetchId) String {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return String();}
     (fetches.borrowAt(fi).unwrap()).url.text()
   }
 
-  // Connection pc's room or its taking requests has changed (a host whose connections tell it so): the
-  // scheduler is to look at its origin again
+  /// Connection pc's room or its taking requests has changed (a host whose connections tell it so): the
+  /// scheduler is to look at its origin again.
   pub fn touchConn(self: &uni, pc: u32) {
     match pconns.borrowAt(pc) {
       case let Some(p) {
@@ -981,11 +1031,12 @@ pub struct ClientCore {
     f.state == fActive && f.conn == pc && f.connGen == gen
   }
 
-  // The host's answers to commands: the driver's connection of Open, the request of Send, the timer of Watch
+  /// The host's answers to commands: the driver's connection of Open, the request of Send, the timer of Watch.
   pub fn opened(self: &mut, pc: u32, id: httpconn.ConnId) {
     (pconns.borrowMutAt(pc).unwrap()).id = id;
   }
 
+  /// Sent.
   pub fn sent(self: &mut, id: FetchId, req: httpconn.ReqId, qreq: H3Req) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
@@ -994,6 +1045,7 @@ pub struct ClientCore {
     ft.qreq = qreq;
   }
 
+  /// Watching.
   pub fn watching(self: &mut, id: FetchId, op: OpId) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
@@ -1023,9 +1075,9 @@ pub struct ClientCore {
   // Asking
   // ---------------------------------------------------------------------------
 
-  // A request asked for: its record made and queued (the host has checked it is one the client may send).
-  // One that cannot be made is answered at once (an Answer command), and one with a deadline or group
-  // is to be watched (a Watch command)
+  /// A request asked for: its record made and queued (the host has checked it is one the client may send).
+  /// One that cannot be made is answered at once (an Answer command), and one with a deadline or group
+  /// is to be watched (a Watch command)
   pub fn ask(self: &uni, req: Request, sink: Sink, now: Instant) FetchId {
     clock = now;
     let id = self.askAt(req, sink, now);
@@ -1389,7 +1441,7 @@ pub struct ClientCore {
     if p.state == pShared {self.touch(p.origin);}
   }
 
-  // Pooled connection pc is connected
+  /// Pooled connection pc is connected.
   pub fn connected[F: ConnFacts](self: &uni, pc: u32, f: &F) {
     let p = pconns.borrowMutAt(pc).unwrap();
     let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
@@ -1419,13 +1471,15 @@ pub struct ClientCore {
     }
   }
 
-  // Pooled connection pc is closed, cleanly or with failure (tls: its TLS failed)
-  //
-  // A fetch still on the connection at its Closed (its own Failed did not come first) is ended here by the
-  // rule of Failed: sent again if that is safe, else answered Failed (with the connection's failure, or, for a
-  // clean close, that the connection closed under it). Each is answered or sent again, once, whatever order
-  // a host tells its connection's end and its fetches' in: a Done, Failed or Stopped that names its connection
-  // (PoolEvent.pc, gen) and comes after this is of the earlier attempt, and is dropped (attemptOf)
+  /// Pooled connection pc is closed, cleanly or with failure (tls: its TLS failed)
+  ///
+  /// A fetch still on the connection at its Closed (its own Failed did not come first) is ended here by the
+  /// rule of Failed: sent again if that is safe, else answered Failed (with the connection's failure, or, for a
+  /// clean close, that the connection closed under it).
+  ///
+  /// Each is answered or sent again, once, whatever order
+  /// a host tells its connection's end and its fetches' in: a Done, Failed or Stopped that names its connection
+  /// (PoolEvent.pc, gen) and comes after this is of the earlier attempt, and is dropped (attemptOf)
   pub fn closed(self: &uni, pc: u32, clean: bool, failure: Failure, tls: bool) {
     // An idle connection closed with its origin dropped (closeAndDrop): no origin, no fetch, its record freed
     if (pconns.borrowAt(pc).unwrap()).origin == noEntry {
@@ -1678,7 +1732,7 @@ pub struct ClientCore {
     og.undecided = og.undecided - 1u32;
   }
 
-  // Every connection whose protocol is awaited, asked again
+  /// Every connection whose protocol is awaited, asked again.
   pub fn learnAll[F: ConnFacts](self: &uni, f: &F) {
     var k = undecided.len();
     while k > 0usize {
@@ -1711,8 +1765,8 @@ pub struct ClientCore {
     out.push(c);
   }
 
-  // The Open command for pc could not be carried out (no TLS context): nothing for its origin can be
-  // fetched, and what waits there is answered Failed
+  /// The Open command for pc could not be carried out (no TLS context): nothing for its origin can be
+  /// fetched, and what waits there is answered Failed.
   pub fn connectFailed(self: &mut, pc: u32, fl: Failure) {
     let oi = (pconns.borrowAt(pc).unwrap()).origin;
     let og2 = origins.borrowMutAt(u32.from(oi)).unwrap();
@@ -1947,13 +2001,14 @@ pub struct ClientCore {
     h3Step
   }
 
-  // The time the attempt of record pc is to have connected by (http3Timeout from its beginning)
+  /// The time the attempt of record pc is to have connected by (http3Timeout from its beginning)
   pub fn h3Deadline(self: &, pc: u32) Instant {(pconns.borrowAt(pc).unwrap()).h3By}
 
-  // HTTP/3 attempt pc given up before it connected (its lookup or its connect failed, or its deadline passed): it leaves its
-  // origin and the pool's counts; fellBack: the origin's HTTP/3 is not tried again for h3BrokenFor and its fetches take TCP.
-  // The record stays, for the host to free once its own things (the lookup, the connection) are ended. A connection that
-  // ends by itself comes through 'closed', which does the same
+  /// HTTP/3 attempt pc given up before it connected (its lookup or its connect failed, or its deadline passed): it leaves its
+  /// origin and the pool's counts; fellBack: the origin's HTTP/3 is not tried again for h3BrokenFor and its fetches take TCP.
+  ///
+  /// The record stays, for the host to free once its own things (the lookup, the connection) are ended. A connection that
+  /// ends by itself comes through `closed`, which does the same.
   pub fn dropH3Attempt(self: &mut, pc: u32, fellBack: bool) {
     let p = pconns.borrowMutAt(pc).unwrap();
     let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
@@ -1968,9 +2023,9 @@ pub struct ClientCore {
     self.touch(p.origin);
   }
 
-  // An HTTP/3 attempt begins for origin oi (the OpenH3 command's pc): its connection record made, counted in the origin and the
-  // pool, and the origin's own connection while it is made or open. The host looks the name up and connects, and tells
-  // Connected (a PoolEvent) or Closed. The record's handle: its pc and generation
+  /// An HTTP/3 attempt begins for origin oi (the OpenH3 command's pc): its connection record made, counted in the origin and the
+  /// pool, and the origin's own connection while it is made or open. The host looks the name up and connects, and tells
+  /// Connected (a PoolEvent) or Closed. The record's handle: its pc and generation.
   pub fn beginH3(self: &mut, oi: u32) ConnRef {
     let pc = self.newConn();
     self.attachConn(pc, oi);
@@ -1989,8 +2044,8 @@ pub struct ClientCore {
     self.refOf(pc)
   }
 
-  // An Alt-Svc field on the response of fetch fi, which came over TCP: its h3 alternative for the fetch's origin kept with its
-  // max-age, or a 'clear' taken (prior knowledge stays). Read only when the host has an HTTP/3 plug-in. Both hosts call this
+  /// An Alt-Svc field on the response of fetch fi, which came over TCP: its h3 alternative for the fetch's origin kept with its
+  /// max-age, or a `clear` taken (prior knowledge stays). Read only when the host has an HTTP/3 plug-in. Both hosts call this.
   pub fn learnAltSvc(self: &mut, id: FetchId, headers: &HttpHeaders) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
