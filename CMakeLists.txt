@@ -68,8 +68,23 @@ if(TARGET Polly)
 endif()
 
 
-add_executable(conec 
+# The text behind 'conec --explain N': built into conec from the Markdown files
+# in compiler/c/doc/diagnostics/explain (the Visual Studio project runs the same script)
+file(GLOB CONE_EXPLAIN_MD CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/compiler/c/doc/diagnostics/explain/*.md)
+set(CONE_EXPLAIN_C ${CMAKE_BINARY_DIR}/explaintexts.c)
+add_custom_command(
+	OUTPUT ${CONE_EXPLAIN_C}
+	COMMAND ${CMAKE_COMMAND} -DERROR_H=${CMAKE_SOURCE_DIR}/compiler/c/shared/error.h
+		-DEXPLAIN_DIR=${CMAKE_SOURCE_DIR}/compiler/c/doc/diagnostics/explain
+		-DOUT=${CONE_EXPLAIN_C} -P ${CMAKE_SOURCE_DIR}/tools/explain_gen.cmake
+	DEPENDS ${CMAKE_SOURCE_DIR}/tools/explain_gen.cmake ${CMAKE_SOURCE_DIR}/compiler/c/shared/error.h ${CONE_EXPLAIN_MD}
+	COMMENT "Generating the --explain texts"
+	VERBATIM
+)
+
+add_executable(conec
 	compiler/c/conec.c
+	${CONE_EXPLAIN_C}
 	compiler/c/coneopts.c
 
 	compiler/c/shared/error.c

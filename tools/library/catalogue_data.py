@@ -114,7 +114,6 @@ DOMAINS = [
    ("collections", "A growable list, an owned string, dictionaries, a set, a fixed-length bit set, a double-ended queue and a column-per-field SoaList."),
    ("pool", "A generational pool: values of one type in slots, handed back as Refs that go stale when the slot is reused."),
    ("pools", "Sets of records that holders elsewhere name by a handle; GenPool[T] is the default kind."),
-   ("slots", "A compatibility shim: SlotTable and Slot are now aliases for pools' GenPool and Handle."),
    ("iobuf", "Owned buffers for I/O, lent to an operation by moving them."),
    ("bufpool", "The buffer pool: a static region of power-of-two buffers."),
   ]),
@@ -156,6 +155,7 @@ DOMAINS = [
    ("sync", "What threads share safely: Arc, the futex, Mutex, Rwlock, Condvar, Semaphore and Once."),
    ("actors", "The runtime Cone's actors run on: mailboxes, behaviours and worker threads."),
    ("cancelgroups", "The one carrier of \"stop this work\" for all of Cone's concurrency."),
+   ("retry", "Backoff policies with jitter, and a retry helper with a deadline, for calls that fail now and then."),
   ]),
  ]),
  ("streaming", "Networking and streaming", "Streams first, then what is streamed: the asynchronous I/O runtime, HTTP, files, archives, compression and messages.", [
