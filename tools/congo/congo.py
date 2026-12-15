@@ -653,6 +653,28 @@ def scan_header(path: Path) -> Header:
     return Header(mod, imports, extends, c_named)
 
 
+def tree_shape(module: Module):
+    """What a description is written from: a module's name, files, imports,
+    extends and, in turn, its children's."""
+    return (module.name, [str(f) for f in module.files], [i.written for i in module.imports],
+            module.extends.written if module.extends else None,
+            [tree_shape(c) for c in module.children])
+
+
+def check_scan_current(pkg: Package, tree: Module) -> None:
+    """Refuse a package whose source has changed since Congo scanned it. A build
+    scans every package first and compiles them in turn; a long one reading its
+    packages from a folder a merge updates meanwhile (row 1537: a build of
+    pegasusserver begun before env gained 'import path') would otherwise write
+    a description from the old scan and fail in the compiler with 'the build
+    description provides nothing for import path', which names no cause."""
+    if tree_shape(scan_package(pkg)) != tree_shape(tree):
+        raise CongoError(f"package {pkg.name}: its source ({shown(pkg.root)}) has changed"
+                         f" since Congo read it at the start of this build, so the build"
+                         f" description Congo wrote from it would not match the source;"
+                         f" something updated the package while the build ran. Build again")
+
+
 def holds_kernel(path: Path) -> bool:
     """Whether a source file declares a compute entry point, 'fn @compute':
     read to its end with the header scan's tokens, so that one written in a
@@ -1617,6 +1639,13 @@ def utf8_text(data: bytes) -> str:
     return newlines(data.decode("utf-8", "replace"))
 
 
+def vcvars_timeout() -> int:
+    """Seconds a run of vcvars64.bat may take: CONGO_VCVARS_TIMEOUT (a positive
+    whole number), else 120. A hung run fails plainly instead of holding a lane."""
+    raw = os.environ.get("CONGO_VCVARS_TIMEOUT", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else 120
+
+
 def console_text(data: bytes) -> str:
     """What a console program Congo starts printed, link.exe and cmd among
     them: text in the code page of the console it shares with Congo, or, when
@@ -1857,7 +1886,9 @@ class MsvcEnvironment:
                     ) -> tuple[dict[str, str], tuple[str, str] | None, bool]:
         """vcvars64.bat's environment over base: (the environment, the run of
         vcvars64.bat where there was one, whether it came from the file).
-        'fresh' captures it again whatever the file holds."""
+        'fresh' captures it again whatever the file holds; so does
+        CONE_VCVARS_NOCACHE=1 in the environment."""
+        fresh = fresh or os.environ.get("CONE_VCVARS_NOCACHE") == "1"
         if not fresh:
             vcvars = MsvcEnvironment.recorded_vcvars()
             if vcvars is not None:
@@ -1984,8 +2015,21 @@ class Linker:
         # the environment, which 'cmd /u' prints in UTF-16 so that every value
         # arrives whole.
         marker = "--congo: vcvars64.bat's environment--"
-        result = subprocess.run(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
-                                env=base, capture_output=True)
+        limit = vcvars_timeout()
+        proc = subprocess.Popen(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
+                                env=base, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err_bytes = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            # Our own child and what it started, by the id Popen gave
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise CongoError(f"{vcvars} did not finish in {limit} s and was stopped "
+                             "(CONGO_VCVARS_TIMEOUT sets the limit, in seconds)")
+        result = subprocess.CompletedProcess(proc.args, proc.returncode, out, err_bytes)
         before, found, after = result.stdout.partition(marker.encode())
         printed = console_text(before)
         variables = ""
@@ -2386,6 +2430,7 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
     compiled into a shared folder is skipped, or its failure not repeated,
     for any later package whose key is the same (RUN_BUILT, RUN_FAILED)."""
     output = unit.pkg.output if top else "library"
+    check_scan_current(unit.pkg, unit.tree)
     desc = out / f"{unit.pkg.name}.conebuild"
     desc.write_text(description(unit, mode, output, includes or out, packages, homes),
                     encoding="utf-8")

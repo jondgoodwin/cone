@@ -225,6 +225,29 @@ def write(path: Path, text: str) -> None:
     path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
 
 
+class ChangedDuringBuild(unittest.TestCase):
+    """A package's source changes after Congo scanned it (a merge into the folder
+    a long build reads its packages from). The description is written from the
+    scan, so the compile would run on a source that imports what the description
+    does not provide: Congo refuses with a message that says so, rather than
+    conec's 'build description provides nothing' (row 1537)."""
+    def package(self, tmp: str, header: str):
+        root = Path(tmp) / "env"
+        write(root / "src" / "env.cone", header + "\nlet x: Int;\n")
+        pkg = congo.Package("env", "0.1.0", "library", root, root / "src" / "env.cone")
+        return pkg, congo.scan_package(pkg)
+
+    def test_an_import_added_since_the_scan_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg, tree = self.package(tmp, "mod env;\nimport libc;\n")
+            congo.check_scan_current(pkg, tree)
+            write(pkg.src, "mod env;\nimport libc;\nimport path use Path;\nlet x: Int;\n")
+            with self.assertRaises(congo.CongoError) as caught:
+                congo.check_scan_current(pkg, tree)
+            self.assertIn("changed since Congo read it", str(caught.exception))
+            self.assertIn("env", str(caught.exception))
+
+
 class HeaderScan(unittest.TestCase):
     def scan(self, text: str) -> congo.Header:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1155,6 +1178,59 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Error 1019: The name nosuch does not refer to a declared name\n", out)
         self.assertIn(f"^--- {spelled}:4:3\n", out)
         self.assertIn("congo: error: could not compile bad", err)
+
+    def test_a_package_edited_after_the_scan_is_refused_not_miscompiled(self):
+        # Row 1537: a build scans every package first and compiles them in turn.
+        # Here greet gains 'import time' once its turn comes (as a merge into
+        # the folder a long build reads did to env, which gained 'import path'
+        # 17 minutes into pegasusserver's build). The description was written
+        # from the scan, so without a check conec stops with "the build
+        # description provides nothing for 'import time'"; Congo says instead
+        # that the package changed since it read it
+        packages = self.root / "mypackages"
+        self.registry(packages)
+        write(packages / "greeting" / "congo.toml",
+              '[package]\nname = "greet"\nversion = "1.2.3"\noutput = "library"\n')
+        source = packages / "greeting" / "src" / "greet.cone"
+        write(source, """
+            mod greet;
+
+            import stdio;
+
+            pub fn hello() {
+              stdio.print <- "greet\\n";
+            }
+            """)
+        write(self.root / "app.cone", """
+            mod app;
+
+            import greet;
+
+            fn main() i32 {
+              greet.hello();
+              0i32
+            }
+            """)
+        edit = textwrap.dedent(f"""
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, {str(HERE)!r})
+            import congo
+            real = congo.compile_unit
+            def compile_unit(conec, unit, *rest, **named):
+                if unit.pkg.name == "greet":
+                    src = Path({str(source)!r})
+                    src.write_text(src.read_text().replace("import stdio;", "import stdio;\\nimport time;"))
+                return real(conec, unit, *rest, **named)
+            congo.compile_unit = compile_unit
+            sys.exit(congo.main(["run", "app.cone"]))
+            """)
+        run = subprocess.run([sys.executable, "-c", edit], cwd=self.root, env=self.env,
+                             capture_output=True, text=True)
+        said = run.stdout + run.stderr
+        self.assertNotEqual(run.returncode, 0, said)
+        self.assertIn("changed since Congo read it", said)
+        self.assertNotIn("provides nothing", said)
 
     def test_a_package_from_the_registry_importing_stdio(self):
         packages = self.root / "mypackages"
@@ -3101,8 +3177,6 @@ class Testing(unittest.TestCase):
         what it was, and its last stderr lines are in Congo's output. A
         passing test leaves none, and neither does a test that ends in a
         panic on purpose (its .exit says so)."""
-        if CONGO_EXE:
-            self.skipTest("the crash record is congo.py's: the Cone Congo has no CONE_HANG_DIR path")
         pkg = self.halver(self.root)             # even passes; odd panics on purpose, in debug
         with open(pkg / "src" / "halver.cone", "a", encoding="utf-8", newline="\n") as src:
             src.write("\npub fn poke(p: *i64) i64 {\n  *p\n}\n\n"
@@ -3159,6 +3233,55 @@ class Testing(unittest.TestCase):
         run = self.congo("test", "even", cwd=pkg)
         self.assertIn("test even ... ok", run.stdout)
         self.assertEqual(list(hangs.glob("crash-*")), [])
+
+    def test_a_hung_test_leaves_a_record_with_every_threads_stack(self):
+        """With CONE_HANG_DIR set, a test stopped for its time leaves
+        <label>-<head>-<time>.txt there (process, label and repo lines, the
+        threads, and each thread's stack) and, on Windows, a .dmp minidump;
+        the verdict is as without. Unset, nothing is written."""
+        pkg = self.root / "sleepy2"
+        write(pkg / "congo.toml",
+              '[package]\nname = "sleepy2"\nversion = "0.1.0"\noutput = "library"\n')
+        write(pkg / "src" / "sleepy2.cone", "mod sleepy2;\n\npub fn one() i64 {\n  1i64\n}\n")
+        write(pkg / "tests" / "nap.cone", """
+            mod nap;
+
+            import stdio use *;
+            import thread;
+            import time;
+
+            fn main() i32 {
+              eprintStr("nap: about to sleep\\n");
+              thread.sleep(time.Duration.fromSeconds(600));
+              0i32
+            }
+            """)
+        write(pkg / "tests" / "nap.out", "")
+        write(pkg / "tests" / "nap.timeout", "10\n")
+        hangs = self.root / "hangs2"
+        self.env["CONE_HANG_DIR"] = str(hangs)
+        run = self.congo("test", "nap", cwd=pkg, ok=False)
+        self.assertIn("timed out after 10 seconds", run.stdout)
+        records = sorted(hangs.glob("sleepy2-nap-*.txt"))
+        self.assertEqual(len(records), 1, [p.name for p in records])
+        text = records[0].read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^process \d+$")
+        self.assertIn("label sleepy2-nap", text)
+        self.assertRegex(text, r"(?m)^repo ")
+        if IS_WINDOWS:
+            self.assertRegex(text, r"(?m)^threads \d+$")
+            self.assertRegex(text, r"(?m)^thread \d+ started ")
+            self.assertIn("minidump: written", text)
+            self.assertIn("--- thread", text)
+            self.assertEqual(len(list(hangs.glob("sleepy2-nap-*.dmp"))), 1)
+        else:
+            self.assertTrue("gdb:" in text or "gdb is not installed" in text, text)
+        # Unset, nothing is written
+        for old in hangs.glob("*"):
+            old.unlink()
+        del self.env["CONE_HANG_DIR"]
+        self.congo("test", "nap", cwd=pkg, ok=False)
+        self.assertEqual(list(hangs.glob("*")), [])
 
     def test_a_panics_backtrace_is_named_and_not_compared(self):
         # Congo sets CONE_BACKTRACE for each test it runs, so a panic writes a
@@ -5132,6 +5255,33 @@ class MsvcEnvironmentCache(unittest.TestCase):
         data = json.loads(file.read_text(encoding="utf-8"))
         change(data)
         file.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_cone_vcvars_nocache_captures_again(self):
+        self.assertEqual(self.made(), (1, False))
+        self.assertEqual(self.made(), (1, True))
+        os.environ["CONE_VCVARS_NOCACHE"] = "1"
+        try:
+            self.assertEqual(self.made(), (2, False))
+        finally:
+            del os.environ["CONE_VCVARS_NOCACHE"]
+        self.assertEqual(self.made(), (2, True))
+
+    def test_a_hung_vcvars_run_fails_at_the_limit(self):
+        bat = self.root / "vcvars64.bat"
+        bat.write_text("@echo off\r\nping -n 60 127.0.0.1 >nul\r\n", encoding="utf-8")
+        before = os.environ.get("CONGO_VCVARS_TIMEOUT")
+        os.environ["CONGO_VCVARS_TIMEOUT"] = "2"
+        try:
+            started = time.monotonic()
+            with self.assertRaises(congo.CongoError) as caught:
+                self.real(dict(os.environ), str(bat))
+            self.assertIn("CONGO_VCVARS_TIMEOUT", str(caught.exception))
+            self.assertLess(time.monotonic() - started, 40)
+        finally:
+            if before is None:
+                del os.environ["CONGO_VCVARS_TIMEOUT"]
+            else:
+                os.environ["CONGO_VCVARS_TIMEOUT"] = before
 
     def test_the_environment_is_captured_once_and_captured_again_when_stale(self):
         first = self.linker()
