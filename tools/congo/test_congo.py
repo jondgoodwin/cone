@@ -56,6 +56,29 @@ def write(path: Path, text: str) -> None:
     path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
 
 
+class ChangedDuringBuild(unittest.TestCase):
+    """A package's source changes after Congo scanned it (a merge into the folder
+    a long build reads its packages from). The description is written from the
+    scan, so the compile would run on a source that imports what the description
+    does not provide: Congo refuses with a message that says so, rather than
+    conec's 'build description provides nothing' (row 1537)."""
+    def package(self, tmp: str, header: str):
+        root = Path(tmp) / "env"
+        write(root / "src" / "env.cone", header + "\nlet x: Int;\n")
+        pkg = congo.Package("env", "0.1.0", "library", root, root / "src" / "env.cone")
+        return pkg, congo.scan_package(pkg)
+
+    def test_an_import_added_since_the_scan_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg, tree = self.package(tmp, "mod env;\nimport libc;\n")
+            congo.check_scan_current(pkg, tree)
+            write(pkg.src, "mod env;\nimport libc;\nimport path use Path;\nlet x: Int;\n")
+            with self.assertRaises(congo.CongoError) as caught:
+                congo.check_scan_current(pkg, tree)
+            self.assertIn("changed since Congo read it", str(caught.exception))
+            self.assertIn("env", str(caught.exception))
+
+
 class HeaderScan(unittest.TestCase):
     def scan(self, text: str) -> congo.Header:
         with tempfile.TemporaryDirectory() as tmp:
@@ -986,6 +1009,59 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Error 1019: The name nosuch does not refer to a declared name\n", out)
         self.assertIn(f"^--- {spelled}:4:3\n", out)
         self.assertIn("congo: error: could not compile bad", err)
+
+    def test_a_package_edited_after_the_scan_is_refused_not_miscompiled(self):
+        # Row 1537: a build scans every package first and compiles them in turn.
+        # Here greet gains 'import time' once its turn comes (as a merge into
+        # the folder a long build reads did to env, which gained 'import path'
+        # 17 minutes into pegasusserver's build). The description was written
+        # from the scan, so without a check conec stops with "the build
+        # description provides nothing for 'import time'"; Congo says instead
+        # that the package changed since it read it
+        packages = self.root / "mypackages"
+        self.registry(packages)
+        write(packages / "greeting" / "congo.toml",
+              '[package]\nname = "greet"\nversion = "1.2.3"\noutput = "library"\n')
+        source = packages / "greeting" / "src" / "greet.cone"
+        write(source, """
+            mod greet;
+
+            import stdio;
+
+            pub fn hello() {
+              stdio.print <- "greet\\n";
+            }
+            """)
+        write(self.root / "app.cone", """
+            mod app;
+
+            import greet;
+
+            fn main() i32 {
+              greet.hello();
+              0i32
+            }
+            """)
+        edit = textwrap.dedent(f"""
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, {str(HERE)!r})
+            import congo
+            real = congo.compile_unit
+            def compile_unit(conec, unit, *rest, **named):
+                if unit.pkg.name == "greet":
+                    src = Path({str(source)!r})
+                    src.write_text(src.read_text().replace("import stdio;", "import stdio;\\nimport time;"))
+                return real(conec, unit, *rest, **named)
+            congo.compile_unit = compile_unit
+            sys.exit(congo.main(["run", "app.cone"]))
+            """)
+        run = subprocess.run([sys.executable, "-c", edit], cwd=self.root, env=self.env,
+                             capture_output=True, text=True)
+        said = run.stdout + run.stderr
+        self.assertNotEqual(run.returncode, 0, said)
+        self.assertIn("changed since Congo read it", said)
+        self.assertNotIn("provides nothing", said)
 
     def test_a_package_from_the_registry_importing_stdio(self):
         packages = self.root / "mypackages"
