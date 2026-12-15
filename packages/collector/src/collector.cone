@@ -12,20 +12,24 @@
 //! a traced region, import it.
 //!
 //! ```cone
-//! mod scene;
+//! import stdio use *;
 //! import collector;          // binds `Gc`, the region, as well as `collector`
 //!
 //! struct LeafValue {
-//!   pub n i64;
-//!   fn final(self: &uni) { ... }
+//!   pub n: i64;
+//!   fn final(self: &uni) { printStr("leaf freed\n"); }
 //! }
 //! alias Leaf = Gc[mut, LeafValue];
-//! struct Pair { pub left Leaf; pub right Leaf; }
+//! struct Pair { pub left: Leaf; pub right: Leaf; }
 //!
 //! fn build() {
-//!   mut p = Gc[mut, Pair](Leaf(1), Leaf(2));
-//!   p.left = Leaf(3);            // Leaf 1 is garbage now
-//!   Gc.collect();                    // Leaf 1's `final` runs here
+//!   var p = Gc[mut, Pair](Leaf(1i64), Leaf(2i64));
+//!   p.left = Leaf(3i64);         // Leaf 1 is garbage now
+//! }
+//!
+//! fn main() {
+//!   build();
+//!   Gc.collect();                // the pair is garbage too: `final` runs three times
 //! }
 //! ```
 //!
@@ -33,23 +37,23 @@
 //!
 //! The collector is single threaded: each thread has a collector of
 //! its own (its lists, counters and settings, and its roots, a chain in
-//! conestd's roots.cone, are all thread-local globals), and nothing here is
+//! the runtime's, are all thread-local globals), and nothing here is
 //! synchronized. A `Gc` reference is for the thread that made it: held, reached
 //! or dropped on another thread, the object is outside that thread's lists, and
 //! the thread that made it may free it while the reference lives. The compiler
 //! refuses a `Gc` made or held inside an actor or a `parallel each`
-//! (ErrorGcStopgap): an actor has a collector of its own, the actors package's,
+//! (a compile error): an actor has a collector of its own, the actors package's,
 //! and this one is for code outside actors. That check sees only what is written
 //! in the actor or the loop, so the collector also panics, at the first `Gc` a
 //! thread makes, when the thread is an actors worker (a worker is shared by every
 //! actor that runs on it, so a `Gc` made during one actor's turn would be
 //! collected and finalized during others'): a helper an actor calls may not make
 //! one. The main thread and threads from the thread package collect as usual, and
-//! a thread's end (Question 57 (a), row 1407) finalizes every object still alive,
+//! a thread's end finalizes every object still alive,
 //! newest first, and frees the heap, with no call in the thread's code: a thread's
-//! first Gc arms conestd's thread-exit slot (threadexit.c, as bufpool does), which
+//! first Gc arms the runtime's thread-exit hook, which
 //! runs the end on that thread once its function has returned. The main thread's
-//! end, the program's, stays under the 27 Nov rule: nothing is run;
+//! end, the program's, runs nothing;
 //! nothing yet guards a `Gc` handed from one plain thread to another.
 //!
 //! ## The name
@@ -59,7 +63,7 @@
 //! `import collector;` binds both names, and a program writes 'Gc[mut,
 //! LeafValue](1)' and `Gc.collect()`. `import collector use *;` binds them too.
 //!
-//! WHAT A PROGRAM CALLS:
+//! ## What a program calls
 //!
 //! ```text
 //! Gc.collect()          a full collection, now: one in progress is finished
@@ -103,8 +107,7 @@
 //! A function's roots are its `Gc` locals and one
 //! birth slot per allocation site; a slot keeps what it holds until its site
 //! runs again or the function returns, and a local until the function returns,
-//! whatever its scope (compiler/c/doc/phases/generation.md, "a little floating
-//! garbage, bounded by the sites"). So `Gc.collect()` finalizes every value
+//! whatever its scope (a little floating garbage, bounded by the sites). So `Gc.collect()` finalizes every value
 //! made in a function only once that function has returned: called in the
 //! making function itself, after a loop of three, it may finalize two.
 //!

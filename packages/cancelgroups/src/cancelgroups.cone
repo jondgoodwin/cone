@@ -9,18 +9,28 @@
 //! CancelGroup is 16 bytes, which the actors package's slot header is sized for.
 //!
 //! ```cone
+//! import stdio use *;
 //! import cancelgroups use *;
 //!
-//! let g = CancelGroup.make();
-//! let job = g.child();                    // cancelled with g, or by its own cancel
-//! ...
-//! while !job.isCancelled() {              // a flag load, a few ns, in any loop
-//!   ...one piece of work...
+//! fn main() {
+//!   let g = CancelGroup.make();
+//!   let job = g.child();                    // cancelled with g, or by its own cancel
+//!   var pieces = 0u32;
+//!   while !job.isCancelled() {              // a flag load, a few ns, in any loop
+//!     pieces = pieces + 1u32;               // one piece of work
+//!     if pieces == 3u32 { g.cancel(); }     // in real code: elsewhere, any thread
+//!   }
+//!   printUInt(u64.from(pieces)); printStr(" pieces\n");
+//!   match job.cause() {                     // why: Cancelled
+//!     case let Some(c) { printStr("cancelled\n"); }
+//!     else { printStr("live\n"); }
+//!   }
 //! }
-//! ...elsewhere, any thread...
-//! g.cancel();                             // true the first time
-//! match job.cause() {case let Some(c) {...} else {}}   // why: Cancelled
+//! ```
 //!
+//! The calls:
+//!
+//! ```text
 //! CancelGroup.make()   .until(deadline)      a group; one with a deadline
 //! g.child()  g.childUntil(d)  g.shield(d)    a child; one with a tighter deadline; cleanup's
 //! g.cancel()  g.cancelWith(cause)            ask every operation to end; say why
@@ -67,12 +77,14 @@
 //! the runtime's stop does not fire, and timers still armed then are dropped
 //! unfired.
 //!
-//! HOLDERS (row 470). A handle that a program, a message or a loop holds is a
+//! ## Holders
+//!
+//! A handle that a program, a message or a loop holds is a
 //! holder, and so is every member of the group: a behaviour running in it, an
 //! actor parked on an await in it (the actors' await table keeps a handle). Not
 //! holders (`inner()`): a child's copy of its parent, and the copy of an actor
 //! parked in its own group's orCancelled await with no arm left but the cancel
-//! (its callee's reply dropped: orcancelled.cone, groupDemote). While a
+//! (its callee's reply dropped). While a
 //! group has a holder, or a timer of its own that may yet cancel it, nothing
 //! changes. When its last holder goes with neither, nothing can cancel it any
 //! more: the loops it holds are let go unsignalled and `watch` takes none after.
