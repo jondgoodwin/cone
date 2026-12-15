@@ -100,6 +100,44 @@ void errorExit(int exitcode, const char *msg, ...) {
     exit(exitcode);
 }
 
+const ExplainEntry *explainFind(int code) {
+    for (int i = 0; i < explainCount; ++i)
+        if (explainTable[i].code == code)
+            return &explainTable[i];
+    return NULL;
+}
+
+int explainPrint(int code) {
+    const ExplainEntry *e = explainFind(code);
+    if (!e) {
+        printf("No diagnostic has the code %d.\n", code);
+        return ExitOpts;
+    }
+    if (e->text) {
+        fputs(e->text, stdout);
+        return 0;
+    }
+    printf("%s %d (%s): %s\n", code < WarnCode ? "Error" : "Warning", code, e->name, e->brief);
+    printf("No explanation is written yet.\n");
+    return 0;
+}
+
+// The first time a code that has an explanation is reported in a run, point at it
+static uint8_t *errorHinted = NULL;
+static void errorHint(int code) {
+    if (errorSilent || code == Uncounted)
+        return;
+    const ExplainEntry *e = explainFind(code);
+    if (!e || !e->text)
+        return;
+    if (!errorHinted)
+        errorHinted = (uint8_t*)calloc(Uncounted + 1, 1);
+    if (!errorHinted || errorHinted[code])
+        return;
+    errorHinted[code] = 1;
+    fprintf(stderr, "  (conec --explain %d for more)\n", code);
+}
+
 // Send an error message to stderr
 void errorOut(int code, const char *msg, va_list args) {
     // Prefix for error message
@@ -250,6 +288,7 @@ void errorOutCode(char *tokp, uint32_t linenbr, char *linep, char *url, int code
         ++pos;
     }
     fprintf(stderr, "^--- %s:%d:%d\n", url, linenbr, pos);
+    errorHint(code);
 }
 
 // How many frames of an instantiation trace are worth printing.
@@ -405,6 +444,7 @@ void errorMsg(int code, const char *msg, ...) {
         return;
     }
     errorOut(code, msg, argptr);
+    errorHint(code);
     va_end(argptr);
 }
 
