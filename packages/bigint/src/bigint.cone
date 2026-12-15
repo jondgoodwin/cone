@@ -1,59 +1,90 @@
-// The bigint package: arbitrary-size integers, written in Cone with no C
-// library and no call to the OS. It holds the unsigned magnitude 'BigUint' and
-// the signed 'BigInt' (a sign and a BigUint magnitude, with no negative zero;
-// the same methods, with 'divmod' truncating like Rust's '/' and '%' and
-// 'divEuclid'/'remEuclid' for a non-negative remainder, and text with a leading '-').
+//! Arbitrary-size integers, written in Cone with no C library and no call to the OS.
+//!
+//! The package has [`BigUint`], an unsigned integer, and [`BigInt`], a signed one (a sign and a
+//! `BigUint` magnitude, with no negative zero). They have the same methods, with `divmod`
+//! truncating like Rust's `/` and `%`, `divEuclid` and `remEuclid` for a non-negative remainder,
+//! and text with a leading `-`.
+//!
+//! ## What it has
+//!
+//! - Arithmetic: `add`, `sub`, `mul`, `mulSmall`, `divmod`, `divmodSmall`, `pow`, `shiftLeft`
+//!   and `shiftRight` (and `shl` and `shr`). `BigUint.sub` can fail, going below zero.
+//! - Number theory: `modPow`, `gcd` and `modInverse`.
+//! - Bits: `bitLen`, `testBit`, `and`, `or`, `xor` (and `not` on `BigInt`).
+//! - Text: `parse`, `parseHex` and `parseBase` read; `toText` and `toTextBase` write.
+//! - Bytes: `toBytesBE`, `toBytesLE`, `fromBytesBE` and `fromBytesLE`.
+//! - Comparison and hashing: `==`, `cmp` (the `<=>` of `Ordered`) and `hash`, so a number is a
+//!   `Dict` key and sorts.
+//! - [`BigUintError`] and [`BigUintErrorKind`]: why an operation was refused.
+//!
+//! ## Example
+//!
+//! ```cone
+//! mod factorial;
+//! import stdio use *;
+//! import collections use *;
+//! import bigint;
+//!
+//! fn main() i32 {
+//!   var f = bigint.BigUint.fromU64(1u64);
+//!   var i = 2u64;
+//!   while i <= 25u64 { f = f.mulSmall(i); i = i + 1u64; }
+//!   var s = String();
+//!   s <- f;                                    // 15511210043330985984000000
+//!   printStr(s.view());
+//!   0i32
+//! }
+//! ```
+//!
+//! ## Values
+//!
+//! A [`BigUint`] is a value that owns its limbs: `u64` digits in a `List`, least significant
+//! first, normalised (the list never ends in a zero limb, so zero is the empty list and one
+//! number has one list). Every operation borrows its operands (`&`) and answers a new number;
+//! none changes its operand.
+//!
+//! Operators wait for operator methods (Backlog 10), so the arithmetic is named methods, as core
+//! names its own.
+//!
+//! ## Failure
+//!
+//! A subtraction that would go below zero, a division by zero, and text that is not a number are
+//! a `Result[_, BigUintError]`. Nothing wraps and nothing panics. The error says its kind and,
+//! for a bad digit, the byte offset.
+//!
+//! ## Cost
+//!
+//! - Multiplication is Karatsuba while the smaller operand has at least `karatsubaThreshold`
+//!   limbs, schoolbook O(n*m) below.
+//! - Division by a word below 2^32 is fast; a larger word or a `BigUint` divisor takes the
+//!   general (schoolbook) path.
+//! - `parse` and `toTextBase` are quadratic in the length of the text; `toText` (base 10) is
+//!   faster for large numbers, but its division is still schoolbook.
+//!
+//! ## Text
+//!
+//! `parse` reads base 10, `parseHex` base 16, `parseBase` any base 2 to 36. Digits only: no sign
+//! (except a leading `-` on `BigInt`), no prefix, no `_` or whitespace; upper and lower case
+//! letters both read. `toText` writes base 10 and `toTextBase` any base 2 to 36, lower case, to
+//! a `TextOut` (`String() <- n`, or `n.toTextBase(&uni s.textOut(), 16u32)`).
+//!
+//! `BigInt` bit operations read a negative number as two's complement with endless 1s above.
+//! `shiftLeft`, `shiftRight` and `mulSmall` are public because the tests and callers need them
+//! (2^n, n!).
+
+// METHOD CHOICES (maintainers). These are defaults a later design may revisit.
 //
-//   mod factorial;
-//   import stdio use *;
-//   import collections use *;
-//   import bigint;
-//
-//   fn main() i32 {
-//     var f = bigint.BigUint.fromU64(1u64);
-//     var i = 2u64;
-//     while i <= 25u64 { f = f.mulSmall(i); i = i + 1u64; }
-//     var s = String();
-//     s <- f;                                    // 15511210043330985984000000
-//     printStr(s.view());
-//     0i32;
-//   }
-//
-// A BigUint is a VALUE that owns its limbs: 'u64' digits in a 'List', least
-// significant first, NORMALISED (the list never ends in a zero limb, so zero is
-// the empty list and one number has one list). Every operation borrows its
-// operands ('&') and answers a new BigUint; none changes its operand.
-//
-// Operators wait for operator methods (Backlog 10), so the arithmetic is named
-// methods, as core names its own: 'parse' and 'toText' for text, 'cmp' (the
-// '<=>' of the 'Ordered' trait), '==' ('Eq') and 'hash' ('Hash') so a BigUint
-// is a Dict key and sorts.
-//
-// METHOD CHOICES. These are defaults a later design may revisit.
-//
-// - A subtraction that would go below zero, a division by zero, and text that
-//   is not a number are a 'Result[_, BigUintError]'. Nothing wraps and nothing
-//   panics. The error says its kind and, for a bad digit, the byte offset.
-// - Multiplication is Karatsuba while the smaller operand has at least
-//   'karatsubaThreshold' limbs, schoolbook O(n*m) below. The 64 x 64 -> 128 bit
-//   product is four 32 x 32 products in integers (as the random package does),
-//   since Cone has no 128-bit type.
+// - The 64 x 64 -> 128 bit product is four 32 x 32 products in integers (as the random
+//   package does), since Cone has no 128-bit type.
 // - Division by a BigUint is Knuth's Algorithm D (TAOCP 4.3.1) on 32-bit
 //   digits, so that every step is within u64 arithmetic. Division by a word
 //   below 2^32 (the fast path, which text conversion also uses) runs two
-//   half-limbs a limb; a word of 2^32 or more takes the general path.
-// - Text: 'parse' reads base 10, 'parseHex' base 16, 'parseBase' any base 2 to
-//   36. Digits only: no sign, no prefix, no '_' or whitespace; upper and lower
-//   case letters both read. 'toText' writes base 10 and 'toTextBase' any
-//   base 2 to 36, lower case, to a 'TextOut' ('String() <- n', or
-//   'n.toTextBase(&uni s.textOut(), 16u32)'). 'parse' and 'toTextBase' are
-//   quadratic (a chunk of digits at a time); 'toText' (base 10) divides and
-//   conquers by 10^(19 * 2^k) above 'decCutoff' limbs (still schoolbook division).
-// - 'modPow' is square-and-multiply: Montgomery (CIOS, 64-bit limbs) when the modulus is odd,
-//   a 'divmod' after each product when it is even. 'gcd' is Euclid, 'modInverse' extended Euclid.
-//   Bit operations on 'BigInt' read a negative number as two's complement with endless 1s above.
-// - 'shiftLeft', 'shiftRight' and 'mulSmall' are public because the tests and
-//   callers need them (2^n, n!); they are not in the brief's list.
+//   half-limbs a limb.
+// - `parse` and `toTextBase` work a chunk of digits at a time; `toText` (base 10) divides and
+//   conquers by 10^(19 * 2^k) above `decCutoff` limbs.
+// - `modPow` is square-and-multiply: Montgomery (CIOS, 64-bit limbs) when the modulus is odd,
+//   a `divmod` after each product when it is even. `gcd` is Euclid, `modInverse` extended Euclid.
+// - `shiftLeft`, `shiftRight` and `mulSmall` are not in the brief's list.
 
 mod bigint;
 
@@ -61,15 +92,22 @@ import collections use List, String;
 
 // -------- failure --------
 
+/// The reason an operation was refused.
 pub enum BigUintErrorKind {
-  Underflow;      // a subtraction below zero
-  DivideByZero;   // a division or remainder by zero
-  Empty;          // text with no digits
-  BadDigit;       // a character that is not a digit of the base, at 'position'
-  BadBase;        // a base outside 2 to 36
-  NegativeExponent;  // a negative exponent for modPow
+  /// A subtraction below zero.
+  Underflow;
+  /// A division or remainder by zero.
+  DivideByZero;
+  /// Text with no digits.
+  Empty;
+  /// A character that is not a digit of the base, at `position`.
+  BadDigit;
+  /// A base outside 2 to 36.
+  BadBase;
+  /// A negative exponent for `modPow`.
+  NegativeExponent;
 
-  // The reason, in a few words
+  /// Writes the reason, in a few words, to `out`.
   pub fn describe(self: &BigUintErrorKind, out: &uni TextOut) {
     match self {
       case is Underflow { out <- "subtraction below zero"; }
@@ -82,13 +120,14 @@ pub enum BigUintErrorKind {
   }
 }
 
-// Why an operation was refused
+/// Why an operation was refused.
 pub struct BigUintError is Error {
+  /// What went wrong.
   pub kind: BigUintErrorKind;
-  // For BadDigit, the byte offset of the character at fault; else 0
+  /// For `BadDigit`, the byte offset of the character at fault; else 0.
   pub position: usize;
 
-  // One line for a person: 'bigint: not a digit of the base, at offset 3'
+  /// Writes one line for a person, such as `bigint: not a digit of the base, at offset 3`.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "bigint: ";
     kind.describe(out);
@@ -660,64 +699,76 @@ fn montPow(base: &BigUint, e: &BigUint, m: &BigUint) BigUint {
 }
 // -------- BigUint --------
 
-// What 'divmod' answers: 'quot * divisor + rem' is the dividend and 'rem' is below the divisor
+/// What [`BigUint.divmod`] answers: `quot * divisor + rem` is the dividend and `rem` is below the divisor.
 pub struct QuotRem {
+  /// The quotient.
   pub quot: BigUint;
+  /// The remainder, below the divisor.
   pub rem: BigUint;
 }
 
-// What 'divmodSmall' answers: the same, the remainder a word
+/// What [`BigUint.divmodSmall`] answers: the same, the remainder a word.
 pub struct QuotRemWord {
+  /// The quotient.
   pub quot: BigUint;
+  /// The remainder, below the divisor.
   pub rem: u64;
 }
 
-// An unsigned integer of any size: limbs of u64, least significant first, no
-// zero limb at the top
+/// An unsigned integer of any size.
+///
+/// It is a value that owns its limbs: `u64` digits, least significant first, with no zero
+/// limb at the top.
 pub struct BigUint is Eq, Ordered, Hash, Clone {
   limbs: List[u64];
 
+  /// Returns zero.
   pub fn zero() BigUint { BigUint(List[u64]()) }
 
+  /// Returns one.
   pub fn one() BigUint { BigUint.fromU64(1u64) }
 
+  /// Returns the number with the value of `x`.
   pub fn fromU64(x: u64) BigUint {
     var l = List[u64]();
     if x != 0u64 { l.push(x); }
     BigUint(l)
   }
 
-  // The number whose limbs these are, least significant first (zero limbs at the top are dropped)
+  /// The number whose limbs these are, least significant first (zero limbs at the top are dropped)
   pub fn fromLimbs(limbs: List[u64]) BigUint {
     var l = limbs;
     trim(&uni l);
     BigUint(l)
   }
 
-  // The limbs, least significant first
+  /// The limbs, least significant first
   pub fn limbView(self: &) &Array[u64] { limbs.view() }
 
+  /// Whether the number is zero.
   pub fn isZero(self: &) bool { limbs.len() == 0usize }
 
-  // How many bits the number needs: 0 for zero
+  /// How many bits the number needs: 0 for zero
   pub fn bitLen(self: &) usize {
     let n = limbs.len();
     if n == 0usize { return 0usize; }
     n * 64usize - usize.from((*limbs[n - 1usize]).leadingZeros())
   }
 
-  // The number as a u64, None if it does not fit
+  /// The number as a u64, None if it does not fit
   pub fn toU64(self: &) Option[u64] {
     if limbs.len() == 0usize { return Some[u64](0u64); }
     if limbs.len() == 1usize { return Some[u64](*limbs[0usize]); }
     None[u64]
   }
 
+  /// Returns a copy of the number.
   pub fn clone(self: &) BigUint { BigUint(limbs.clone()) }
 
+  /// Whether the two numbers are equal.
   pub fn `==`(self: &, o: &BigUint) bool { self.cmp(o) == 0i32 }
 
-  // -1, 0 or 1 as this number is below, equal to or above the other
+  /// -1, 0 or 1 as this number is below, equal to or above the other
   pub fn cmp overload `<=>`(self: &, o: &BigUint) i32 {
     if limbs.len() != o.limbs.len() {
       return if limbs.len() < o.limbs.len() { -1i32 } else { 1i32 };
@@ -732,6 +783,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     0i32
   }
 
+  /// Feeds the number to a hasher, so equal numbers hash alike.
   pub fn hash(self: &, h: &mut Hasher) {
     h.writeU64(u64.from(limbs.len()));
     var i = 0usize;
@@ -741,6 +793,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     }
   }
 
+  /// Returns the sum.
   pub fn add(self: &, o: &BigUint) BigUint {
     let n = if limbs.len() > o.limbs.len() { limbs.len() } else { o.limbs.len() };
     var out = List[u64].withCapacity(n + 1usize);
@@ -761,7 +814,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint(out)
   }
 
-  // This minus the other; Underflow if the other is the larger
+  /// This minus the other; Underflow if the other is the larger
   pub fn sub(self: &, o: &BigUint) Result[BigUint, BigUintError] {
     if self.cmp(o) < 0i32 {
       return Err[BigUint, BigUintError](failure(BigUintErrorKind.Underflow, 0usize));
@@ -784,10 +837,10 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     Ok[BigUint, BigUintError](BigUint(out))
   }
 
-  // The product: Karatsuba while both operands have 'karatsubaThreshold' limbs or more, schoolbook below
+  /// The product: Karatsuba while both operands have `karatsubaThreshold` limbs or more, schoolbook below
   pub fn mul(self: &, o: &BigUint) BigUint { BigUint(karatsubaLimbs(&limbs, &o.limbs, karatsubaThreshold)) }
 
-  // This times a word
+  /// This times a word
   pub fn mulSmall(self: &, m: u64) BigUint {
     if m == 0u64 { return BigUint.zero(); }
     var out = limbs.clone();
@@ -795,7 +848,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint(out)
   }
 
-  // This shifted left by a number of bits (times 2^bits)
+  /// This shifted left by a number of bits (times 2^bits)
   pub fn shiftLeft(self: &, bits: usize) BigUint {
     if limbs.len() == 0usize { return BigUint.zero(); }
     let whole = bits / 64usize;
@@ -814,7 +867,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint(out)
   }
 
-  // This shifted right by a number of bits (divided by 2^bits, rounded down)
+  /// This shifted right by a number of bits (divided by 2^bits, rounded down)
   pub fn shiftRight(self: &, bits: usize) BigUint {
     let whole = bits / 64usize;
     if whole >= limbs.len() { return BigUint.zero(); }
@@ -830,7 +883,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint(out)
   }
 
-  // Quotient and remainder by a word: DivideByZero if it is 0
+  /// Quotient and remainder by a word: DivideByZero if it is 0
   pub fn divmodSmall(self: &, d: u64) Result[QuotRemWord, BigUintError] {
     if d == 0u64 {
       return Err[QuotRemWord, BigUintError](failure(BigUintErrorKind.DivideByZero, 0usize));
@@ -853,7 +906,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     Ok[QuotRemWord, BigUintError](QuotRemWord(BigUint(fromDigits(&qd)), limbOr0(&fromDigits(&rd), 0usize)))
   }
 
-  // Quotient and remainder: DivideByZero if the divisor is zero
+  /// Quotient and remainder: DivideByZero if the divisor is zero
   pub fn divmod(self: &, d: &BigUint) Result[QuotRem, BigUintError] {
     if d.limbs.len() == 0usize {
       return Err[QuotRem, BigUintError](failure(BigUintErrorKind.DivideByZero, 0usize));
@@ -875,14 +928,14 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     Ok[QuotRem, BigUintError](QuotRem(BigUint(fromDigits(&qd)), BigUint(fromDigits(&rd))))
   }
 
-  // Base 10 text: digits only
+  /// Base 10 text: digits only
   pub fn parse(text: &str) Result[BigUint, BigUintError] { BigUint.parseBase(text, 10u32) }
 
-  // Base 16 text: digits only, either case, no '0x'
+  /// Base 16 text: digits only, either case, no `0x`.
   pub fn parseHex(text: &str) Result[BigUint, BigUintError] { BigUint.parseBase(text, 16u32) }
 
-  // Text in a base from 2 to 36: one or more digits (letters of either case
-  // for 10 and up), nothing else
+  /// Text in a base from 2 to 36: one or more digits (letters of either case
+  /// for 10 and up), nothing else
   pub fn parseBase(text: &str, base: u32) Result[BigUint, BigUintError] {
     if base < 2u32 || base > 36u32 {
       return Err[BigUint, BigUintError](failure(BigUintErrorKind.BadBase, 0usize));
@@ -918,14 +971,14 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     Ok[BigUint, BigUintError](BigUint(l))
   }
 
-  // The number in base 10, written to a writer ('String() <- n')
+  /// The number in base 10, written to a writer (`String() <- n`).
   pub fn toText(self: &, out: &uni TextOut) {
     let s = decText(self);
     out <- s.view();
   }
 
-  // The number in a base from 2 to 36 (lower case), written to a writer; a
-  // base outside it is written as 10
+  /// The number in a base from 2 to 36 (lower case), written to a writer; a
+  /// base outside it is written as 10
   pub fn toTextBase(self: &, out: &uni TextOut, base: u32) {
     let s = textBase(&limbs, base);
     out <- s.view();
@@ -933,7 +986,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
 
   // -------- powers, number theory, bits, bytes --------
 
-  // This to the power e (num-bigint's 'pow'); 0^0 is 1
+  /// This to the power e (num-bigint's `pow`); 0^0 is 1
   pub fn pow(self: &, e: u32) BigUint {
     var result = BigUint.one();
     var base = self.clone();
@@ -946,10 +999,12 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     result
   }
 
-  // This to the power e, modulo m (num-bigint's 'modpow'): DivideByZero if m is zero. An odd
-  // modulus uses Montgomery reduction (no division inside the loop); an even one reduces by
-  // 'divmod' after each product. The answer is below m (0 when m is 1).
+  /// This to the power e, modulo m (num-bigint's `modpow`); DivideByZero if m is zero.
+  ///
+  /// The answer is below m (0 when m is 1).
   pub fn modPow(self: &, e: &BigUint, m: &BigUint) Result[BigUint, BigUintError] {
+    // An odd modulus uses Montgomery reduction (no division inside the loop); an even one
+    // reduces by `divmod` after each product.
     if m.isZero() {
       return Err[BigUint, BigUintError](failure(BigUintErrorKind.DivideByZero, 0usize));
     }
@@ -968,7 +1023,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     Ok[BigUint, BigUintError](result)
   }
 
-  // The greatest common divisor (Euclid); gcd(0, 0) is 0
+  /// The greatest common divisor (Euclid); gcd(0, 0) is 0
   pub fn gcd(self: &, o: &BigUint) BigUint {
     var a = self.clone();
     var b = o.clone();
@@ -980,8 +1035,9 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     a
   }
 
-  // The x below m with this * x = 1 (mod m), or None when there is none (gcd not 1, or m zero).
-  // For m = 1 the answer is 0.
+  /// The x below m with this * x = 1 (mod m), or None when there is none (gcd not 1, or m zero).
+  ///
+  /// For m = 1 the answer is 0.
   pub fn modInverse(self: &, m: &BigUint) Option[BigUint] {
     if m.isZero() { return None[BigUint]; }
     var r0 = m.clone();
@@ -1007,14 +1063,14 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     }
   }
 
-  // Bit i (0 is the least significant)
+  /// Bit i (0 is the least significant)
   pub fn testBit(self: &, i: u32) bool {
     let at = usize.from(i) / 64usize;
     if at >= limbs.len() { return false; }
     ((*limbs[at] >> u64.from(i % 64u32)) & 1u64) == 1u64
   }
 
-  // Bitwise and
+  /// Bitwise and
   pub fn and(self: &, o: &BigUint) BigUint {
     let n = if limbs.len() < o.limbs.len() { limbs.len() } else { o.limbs.len() };
     var out = List[u64].withCapacity(n);
@@ -1023,7 +1079,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint.fromLimbs(out)
   }
 
-  // Bitwise or
+  /// Bitwise or
   pub fn or(self: &, o: &BigUint) BigUint {
     let n = if limbs.len() > o.limbs.len() { limbs.len() } else { o.limbs.len() };
     var out = List[u64].withCapacity(n);
@@ -1032,7 +1088,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint.fromLimbs(out)
   }
 
-  // Bitwise exclusive or
+  /// Bitwise exclusive or
   pub fn xor(self: &, o: &BigUint) BigUint {
     let n = if limbs.len() > o.limbs.len() { limbs.len() } else { o.limbs.len() };
     var out = List[u64].withCapacity(n);
@@ -1041,13 +1097,13 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint.fromLimbs(out)
   }
 
-  // This shifted left by bits (times 2^bits)
+  /// This shifted left by bits (times 2^bits)
   pub fn shl(self: &, bits: u32) BigUint { self.shiftLeft(usize.from(bits)) }
 
-  // This shifted right by bits (divided by 2^bits, rounded down)
+  /// This shifted right by bits (divided by 2^bits, rounded down)
   pub fn shr(self: &, bits: u32) BigUint { self.shiftRight(usize.from(bits)) }
 
-  // The bytes, most significant first, no leading zero byte; zero is one zero byte (as num-bigint)
+  /// The bytes, most significant first, no leading zero byte; zero is one zero byte (as num-bigint)
   pub fn toBytesBE(self: &) List[u8] {
     let le = self.toBytesLE();
     var out = List[u8].withCapacity(le.len());
@@ -1056,7 +1112,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     out
   }
 
-  // The bytes, least significant first, no trailing zero byte; zero is one zero byte
+  /// The bytes, least significant first, no trailing zero byte; zero is one zero byte
   pub fn toBytesLE(self: &) List[u8] {
     let n = (self.bitLen() + 7usize) / 8usize;
     var out = List[u8].withCapacity(n + 1usize);
@@ -1069,7 +1125,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     out
   }
 
-  // The number whose bytes these are, most significant first (leading zeros allowed; none gives 0)
+  /// The number whose bytes these are, most significant first (leading zeros allowed; none gives 0)
   pub fn fromBytesBE(bytes: &Array[u8]) BigUint {
     let n = bytes.len();
     var l = List[u64].withCapacity(n / 8usize + 1usize);
@@ -1087,7 +1143,7 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     BigUint.fromLimbs(l)
   }
 
-  // The number whose bytes these are, least significant first (trailing zeros allowed; none gives 0)
+  /// The number whose bytes these are, least significant first (trailing zeros allowed; none gives 0)
   pub fn fromBytesLE(bytes: &Array[u8]) BigUint {
     let n = bytes.len();
     var l = List[u64].withCapacity(n / 8usize + 1usize);
@@ -1108,10 +1164,14 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
 
 // -------- BigInt --------
 
-// What the signed 'divmod' answers: 'quot * divisor + rem' is the dividend. The division truncates
-// toward zero (as Rust's '/' and '%' do), so 'rem' has the sign of the dividend and is smaller than the divisor
+/// What the signed [`BigInt.divmod`] answers: `quot * divisor + rem` is the dividend.
+///
+/// The division truncates toward zero (as Rust's `/` and `%` do), so `rem` has the sign of the
+/// dividend and is smaller than the divisor.
 pub struct IntQuotRem {
+  /// The quotient, rounded toward zero.
   pub quot: BigInt;
+  /// The remainder, with the dividend's sign.
   pub rem: BigInt;
 }
 
@@ -1120,33 +1180,39 @@ fn signed(negative: bool, mag: BigUint) BigInt {
   BigInt(negative && !mag.isZero(), mag)
 }
 
-// A signed integer of any size: a BigUint magnitude and a sign
+/// A signed integer of any size: a [`BigUint`] magnitude and a sign, with no negative zero.
 pub struct BigInt is Eq, Ordered, Hash, Clone {
   negative: bool;
   mag: BigUint;
 
+  /// Returns zero.
   pub fn zero() BigInt { BigInt(false, BigUint.zero()) }
 
+  /// Returns one.
   pub fn one() BigInt { BigInt(false, BigUint.one()) }
 
+  /// Returns the number with the value of `x`, any i64 included.
   pub fn fromI64(x: i64) BigInt {
     if x >= 0i64 { return BigInt(false, BigUint.fromU64(u64.from(x))); }
     BigInt(true, BigUint.fromU64(u64.from(-(x + 1i64)) + 1u64))
   }
 
-  // A sign and a magnitude: negative zero becomes zero
+  /// A sign and a magnitude: negative zero becomes zero
   pub fn fromParts(negative: bool, mag: BigUint) BigInt { signed(negative, mag) }
 
+  /// Returns the non-negative number with this magnitude.
   pub fn fromBigUint(mag: BigUint) BigInt { BigInt(false, mag) }
 
+  /// Whether the number is zero.
   pub fn isZero(self: &) bool { mag.isZero() }
 
+  /// Whether the number is below zero (zero is not negative).
   pub fn isNegative(self: &) bool { negative }
 
-  // The absolute value, as a BigUint
+  /// The absolute value, as a BigUint
   pub fn magnitude(self: &) BigUint { mag.clone() }
 
-  // The number as an i64, None if it does not fit
+  /// The number as an i64, None if it does not fit
   pub fn toI64(self: &) Option[i64] {
     match mag.toU64() {
       case is None { None[i64] }
@@ -1161,28 +1227,32 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     }
   }
 
+  /// Returns a copy of the number.
   pub fn clone(self: &) BigInt { BigInt(negative, mag.clone()) }
 
-  // The same magnitude with the opposite sign (zero stays zero)
+  /// The same magnitude with the opposite sign (zero stays zero)
   pub fn negate(self: &) BigInt { signed(!negative, mag.clone()) }
 
-  // The number without its sign
+  /// The number without its sign
   pub fn abs(self: &) BigInt { BigInt(false, mag.clone()) }
 
+  /// Whether the two numbers are equal.
   pub fn `==`(self: &, o: &BigInt) bool { self.cmp(o) == 0i32 }
 
-  // -1, 0 or 1 as this number is below, equal to or above the other
+  /// -1, 0 or 1 as this number is below, equal to or above the other
   pub fn cmp overload `<=>`(self: &, o: &BigInt) i32 {
     if negative != o.negative { return if negative { -1i32 } else { 1i32 }; }
     let c = mag.cmp(&o.mag);
     if negative { -c } else { c }
   }
 
+  /// Feeds the number to a hasher, so equal numbers hash alike.
   pub fn hash(self: &, h: &mut Hasher) {
     h.writeU64(if negative { 1u64 } else { 0u64 });
     mag.hash(h);
   }
 
+  /// Returns the sum.
   pub fn add(self: &, o: &BigInt) BigInt {
     if negative == o.negative { return BigInt(negative, mag.add(&o.mag)); }
     // Opposite signs: the larger magnitude's sign, the difference of the magnitudes
@@ -1190,13 +1260,15 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     else { signed(o.negative, subKnown(&o.mag, &mag)) }
   }
 
-  // This minus the other: always defined
+  /// This minus the other: always defined
   pub fn sub(self: &, o: &BigInt) BigInt { self.add(&o.negate()) }
 
+  /// Returns the product.
   pub fn mul(self: &, o: &BigInt) BigInt { signed(negative != o.negative, mag.mul(&o.mag)) }
 
-  // Quotient and remainder, truncating toward zero like Rust's '/' and '%': the remainder has the
-  // dividend's sign. DivideByZero if the divisor is zero.
+  /// Quotient and remainder, truncating toward zero like Rust's `/` and `%`.
+  ///
+  /// The remainder has the dividend's sign. DivideByZero if the divisor is zero.
   pub fn divmod(self: &, d: &BigInt) Result[IntQuotRem, BigUintError] {
     match mag.divmod(&d.mag) {
       case let Err(e) { Err[IntQuotRem, BigUintError](e) }
@@ -1206,8 +1278,9 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     }
   }
 
-  // Euclidean quotient (Rust's 'div_euclid'): the remainder 'remEuclid' is never negative.
-  // DivideByZero if the divisor is zero.
+  /// Euclidean quotient (Rust's `div_euclid`), paired with a remainder `remEuclid` that is never negative.
+  ///
+  /// DivideByZero if the divisor is zero.
   pub fn divEuclid(self: &, d: &BigInt) Result[BigInt, BigUintError] {
     match self.divmod(d) {
       case let Err(e) { Err[BigInt, BigUintError](e) }
@@ -1220,8 +1293,9 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     }
   }
 
-  // Euclidean remainder (Rust's 'rem_euclid'): 0 up to but excluding the divisor's magnitude.
-  // DivideByZero if the divisor is zero.
+  /// Euclidean remainder (Rust's `rem_euclid`): 0 up to but excluding the divisor's magnitude.
+  ///
+  /// DivideByZero if the divisor is zero.
   pub fn remEuclid(self: &, d: &BigInt) Result[BigInt, BigUintError] {
     match self.divmod(d) {
       case let Err(e) { Err[BigInt, BigUintError](e) }
@@ -1232,10 +1306,10 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     }
   }
 
-  // Base 10 text with an optional leading '-': otherwise digits only
+  /// Base 10 text with an optional leading `-`: otherwise digits only.
   pub fn parse(text: &str) Result[BigInt, BigUintError] { BigInt.parseBase(text, 10u32) }
 
-  // Text in a base from 2 to 36 with an optional leading '-'. "-0" is zero. An error's position counts the '-'.
+  /// Text in a base from 2 to 36 with an optional leading '-'. "-0" is zero. An error's position counts the '-'.
   pub fn parseBase(text: &str, base: u32) Result[BigInt, BigUintError] {
     let bytes: &Array[u8] = text;
     if bytes.len() == 0usize || bytes[0usize] != '-' {
@@ -1256,13 +1330,13 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     }
   }
 
-  // The number in base 10 ('-' first when negative), written to a writer ('String() <- n')
+  /// The number in base 10 (`-` first when negative), written to a writer (`String() <- n`).
   pub fn toText(self: &, out: &uni TextOut) {
     if negative { out <- "-"; }
     mag.toText(out);
   }
 
-  // The number in a base from 2 to 36 (lower case), '-' first when negative
+  /// The number in a base from 2 to 36 (lower case), '-' first when negative
   pub fn toTextBase(self: &, out: &uni TextOut, base: u32) {
     if negative { out <- "-"; }
     mag.toTextBase(out, base);
@@ -1270,12 +1344,14 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
 
   // -------- powers, number theory, bits, bytes --------
 
-  // This to the power e (num-bigint's 'pow'): negative only when this is negative and e odd
+  /// This to the power e (num-bigint's `pow`): negative only when this is negative and e odd
   pub fn pow(self: &, e: u32) BigInt { signed(negative && (e & 1u32) == 1u32, mag.pow(e)) }
 
-  // This to the power e, modulo m (num-bigint's 'modpow'): the magnitudes are raised modulo |m|
-  // and the result is negative only for a negative base and an odd exponent (the sign of the
-  // truncating '%'). NegativeExponent if e is negative, DivideByZero if m is zero.
+  /// This to the power e, modulo m (num-bigint's `modpow`).
+  ///
+  /// The magnitudes are raised modulo |m| and the result is negative only for a negative base
+  /// and an odd exponent (the sign of the truncating `%`). NegativeExponent if e is negative,
+  /// DivideByZero if m is zero.
   pub fn modPow(self: &, e: &BigInt, m: &BigInt) Result[BigInt, BigUintError] {
     if e.negative {
       return Err[BigInt, BigUintError](failure(BigUintErrorKind.NegativeExponent, 0usize));
@@ -1286,11 +1362,12 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     }
   }
 
-  // The greatest common divisor, never negative
+  /// The greatest common divisor, never negative
   pub fn gcd(self: &, o: &BigInt) BigInt { BigInt.fromBigUint(mag.gcd(&o.mag)) }
 
-  // The x in 0 up to but excluding |m| with this * x = 1 (mod |m|), or None when there is none (gcd not 1, or m zero).
-  // (num-bigint's 'modinv' keeps the sign of m instead; here the answer is always non-negative.)
+  /// The x in 0 up to but excluding |m| with this * x = 1 (mod |m|), or None when there is none (gcd not 1, or m zero).
+  ///
+  /// The answer is always non-negative (num-bigint's `modinv` keeps the sign of m instead).
   pub fn modInverse(self: &, m: &BigInt) Option[BigInt] {
     match self.remEuclid(m) {
       case is Err { None[BigInt] }
@@ -1303,48 +1380,51 @@ pub struct BigInt is Eq, Ordered, Hash, Clone {
     }
   }
 
-  // How many bits the magnitude needs: 0 for zero (as num-bigint's 'bits': the sign is not counted)
+  /// How many bits the magnitude needs: 0 for zero (as num-bigint's `bits`: the sign is not counted)
   pub fn bitLen(self: &) usize { mag.bitLen() }
 
-  // Bit i of the two's complement form (negative numbers read as an endless run of 1s above their top)
+  /// Bit i of the two's complement form (negative numbers read as an endless run of 1s above their top)
   pub fn testBit(self: &, i: u32) bool {
     if !negative { return mag.testBit(i); }
     !subKnown(&mag, &BigUint.one()).testBit(i)
   }
 
-  // Bitwise and, on the two's complement form (as Python and Java)
+  /// Bitwise and, on the two's complement form (as Python and Java)
   pub fn and(self: &, o: &BigInt) BigInt { bitOp(self, o, 0u32) }
 
-  // Bitwise or, on the two's complement form
+  /// Bitwise or, on the two's complement form
   pub fn or(self: &, o: &BigInt) BigInt { bitOp(self, o, 1u32) }
 
-  // Bitwise exclusive or, on the two's complement form
+  /// Bitwise exclusive or, on the two's complement form
   pub fn xor(self: &, o: &BigInt) BigInt { bitOp(self, o, 2u32) }
 
-  // Bitwise not: -x - 1
+  /// Bitwise not: -x - 1
   pub fn not(self: &) BigInt { self.negate().sub(&BigInt.one()) }
 
-  // This times 2^bits
+  /// This times 2^bits
   pub fn shl(self: &, bits: u32) BigInt { signed(negative, mag.shiftLeft(usize.from(bits))) }
 
-  // This divided by 2^bits, rounded toward negative infinity (an arithmetic shift, as Python and Java;
-  // num-bigint's '>>' on a negative number rounds the same way)
+  /// This divided by 2^bits, rounded toward negative infinity.
+  ///
+  /// This is an arithmetic shift, as in Python and Java; num-bigint's `>>` on a negative number
+  /// rounds the same way.
   pub fn shr(self: &, bits: u32) BigInt {
     if !negative { return BigInt(false, mag.shiftRight(usize.from(bits))); }
     let q = subKnown(&mag, &BigUint.one()).shiftRight(usize.from(bits));
     BigInt(true, q.add(&BigUint.one()))
   }
 
-  // The magnitude's bytes, most significant first; zero is one zero byte. The sign is 'isNegative'.
+  /// The magnitude's bytes, most significant first; zero is one zero byte. The sign is `isNegative`.
   pub fn toBytesBE(self: &) List[u8] { mag.toBytesBE() }
 
-  // The magnitude's bytes, least significant first; zero is one zero byte
+  /// The magnitude's bytes, least significant first; zero is one zero byte
   pub fn toBytesLE(self: &) List[u8] { mag.toBytesLE() }
 
-  // The number with this sign whose magnitude is these bytes, most significant first (as num-bigint's
-  // 'from_bytes_be(sign, bytes)', with a bool in place of the Sign)
+  /// The number with this sign whose magnitude is these bytes, most significant first.
+  ///
+  /// It is num-bigint's `from_bytes_be(sign, bytes)`, with a bool in place of the Sign.
   pub fn fromBytesBE(negative: bool, bytes: &Array[u8]) BigInt { signed(negative, BigUint.fromBytesBE(bytes)) }
 
-  // The same, least significant byte first
+  /// The same, least significant byte first
   pub fn fromBytesLE(negative: bool, bytes: &Array[u8]) BigInt { signed(negative, BigUint.fromBytesLE(bytes)) }
 }
