@@ -1,66 +1,95 @@
-//! The textdiff package: the differences between two texts, line by line, and
-//! the unified diff that shows them, as `diff -u`, git and Python's difflib
-//! print it.
+//! The differences between two texts, line by line, and the unified diff that shows them.
 //!
-//!   mod check;
-//!   import collections use *;
-//!   import textdiff;
+//! The diff is printed as `diff -u`, git and Python's `difflib.unified_diff` print it: `--- a`
+//! and `+++ b` headers, then a hunk of changed lines with a few unchanged lines around each.
+//! [`unifiedText`] does it for two texts, [`unified`] for two lists of lines, and [`spans`] gives
+//! the edit itself, as stretches of lines kept, deleted, inserted or replaced.
 //!
-//!   fn main() {
 //! ```cone
-//!   imm want = String.from("one\ntwo\nthree\n");
-//!   imm got = String.from("one\n2\nthree\n");
-//!   imm shown = textdiff.unifiedText(want.view(), got.view(), "want", "got");
+//! mod demo;
+//! import stdio use *;
+//! import collections use *;
+//! import textdiff;
+//!
+//! fn main() i32 {
+//!   let want = String.from("one\ntwo\nthree\n");
+//!   let got = String.from("one\n2\nthree\n");
+//!   let shown = textdiff.unifiedText(want.view(), got.view(), "want", "got");
 //!   // shown is "--- want\n+++ got\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n"
+//!   printStr(shown.view());
+//!
+//!   // The same edit as stretches of lines
+//!   let a = List[String].from(want.lines().map(x => String.from(x)));
+//!   let b = List[String].from(got.lines().map(x => String.from(x)));
+//!   let edit = textdiff.spans(a.view(), b.view());
+//!   var changed = 0usize;
+//!   var i = 0usize;
+//!   while i < edit.len() {
+//!     if edit[i].kind != textdiff.Kind.Equal { changed = changed + 1usize; }
+//!     i = i + 1usize;
+//!   }
+//!   0i32
+//! }
 //! ```
 //!
-//!   }
+//! `examples/compare.cone` shows a test runner's use: the output a test printed against the
+//! output it was expected to print.
 //!
-//! Three functions, from the edit itself to the text that shows it:
-//! - `spans(a, b)`, over two lists of lines, gives the edit as Spans: stretches
-//!   of a's lines and b's, each Equal, or a's Deleted, or b's Inserted, or a's
-//!   Replaced by b's, in order, covering both lists, Equal alternating with the
-//!   others (difflib's opcodes, in its names);
-//! - `unified(a, b, aName, bName, around)`, over two lists of lines, gives the
-//!   unified diff: `--- aName` and `+++ bName`, then a hunk for each run of
-//!   changes, headed `@@ -start,count +start,count @@`, its lines marked ' ' (in
-//!   both), `-` (only in a) and `+` (only in b), with `around` unchanged lines
-//!   around each change, 3 unless another number is given. Two changes with
-//!   no more than twice that many unchanged lines between them share a hunk.
-//!   Two lists the same give an empty String;
-//! - `unifiedText(a, b, aName, bName, around)` does that for two texts, split
-//!   into lines at each `\n`. A last line with no `\n` is a different line from
-//!   the same text with one, and is shown followed by the line
-//!   `\ No newline at end of file`, as `diff` shows it. A `\r` is part of its
-//!   line.
+//! # What it has
 //!
-//! The format is difflib.unified_diff's, character for character: the headers
-//! (with no dates), the ranges (a count of 1 left out, an empty range starting
-//! at the line before it), the unchanged lines around each change, and which
-//! changes share a hunk; within a hunk, a run of changes shows every `-` line
-//! before its `+` lines. Two texts print as `diff -u` prints them. Which lines are
-//! matched is this package's own: a minimal edit, the fewest lines deleted and
-//! inserted (Myers' O(ND) algorithm, in its linear-space form, as `diff` and
-//! git use it, after the lines the two share at their start and end are set
-//! aside). difflib matches the longest common run first and then the rest on
-//! either side of it, which is not always minimal. So where several edits are
-//! equally small, or difflib's is not the smallest, the two can pair lines
-//! differently and print different hunks; where the edit is forced, as for
-//! one changed, added or removed run of lines found nowhere else in the other
-//! text, they print the same.
+//! - [`spans`], over two lists of lines, gives the edit as [`Span`]s: stretches of a's lines and
+//!   b's, each [`Kind`].Equal, or a's Delete, or b's Insert, or a's Replace by b's, in order,
+//!   covering both lists, Equal alternating with the others (difflib's opcodes, in its names)
+//! - [`unified`], over two lists of lines, gives the unified diff: `--- aName` and `+++ bName`,
+//!   then a hunk for each run of changes, headed `@@ -start,count +start,count @@`, its lines
+//!   marked ' ' (in both), `-` (only in a) and `+` (only in b), with `around` unchanged lines
+//!   around each change, 3 unless another number is given. Two changes with no more than twice
+//!   that many unchanged lines between them share a hunk. Two lists the same give an empty
+//!   String
+//! - [`unifiedText`] does that for two texts, split into lines at each `\n`. A last line with no
+//!   `\n` is a different line from the same text with one, and is shown followed by the line
+//!   `\ No newline at end of file`, as `diff` shows it. A `\r` is part of its line
 //!
-//! Lines are compared byte for byte. Each distinct line is given a number
-//! first, so the algorithm compares numbers; its time is O((n + m) d) for n
-//! and m lines and d lines deleted and inserted, and its memory O(n + m).
+//! # The format and the edit
+//!
+//! The format is difflib.unified_diff's, character for character: the headers (with no dates),
+//! the ranges (a count of 1 left out, an empty range starting at the line before it), the
+//! unchanged lines around each change, and which changes share a hunk; within a hunk, a run of
+//! changes shows every `-` line before its `+` lines. Two texts print as `diff -u` prints them.
+//!
+//! Which lines are matched is this package's own: a minimal edit, the fewest lines deleted and
+//! inserted (Myers' algorithm, as `diff` and git use it). difflib matches the longest common run
+//! first and then the rest on either side of it, which is not always minimal. So where several
+//! edits are equally small, or difflib's is not the smallest, the two can pair lines differently
+//! and print different hunks; where the edit is forced, as for one changed, added or removed run
+//! of lines found nowhere else in the other text, they print the same.
+//!
+//! Lines are compared byte for byte. The time is O((n + m) d) for n and m lines and d lines
+//! deleted and inserted, and the memory O(n + m).
+//!
+//! # Failure
+//!
+//! None: nothing here can fail, and no input is refused.
+
+// Implementation notes (how the package is written; the guide above says what it does).
+// Each distinct line is given a number first, so the algorithm compares numbers. Myers' O(ND)
+// algorithm is used in its linear-space form (the middle snake), after the lines the two share
+// at their start and end are set aside.
 
 mod textdiff;
 
 import collections use *;
 
-/// What a Span does: keeps lines both have, deletes a's, inserts b's, or
-/// replaces a's with b's
+/// What a Span does: keeps lines both have, deletes a's, inserts b's, or replaces a's with b's.
 pub enum Kind {
-  Equal, Delete, Insert, Replace
+  /// The two stretches hold the same lines.
+  Equal;
+  /// The lines are a's only.
+  Delete;
+  /// The lines are b's only.
+  Insert;
+  /// a's lines are replaced by b's.
+  Replace;
 }
 
 /// One stretch of the edit: a's lines from aStart up to, not including, aEnd,
@@ -70,10 +99,15 @@ pub enum Kind {
 /// lines; a Delete's b stretch, and an Insert's a stretch, is empty, at the
 /// place the lines left or arrive.
 pub struct Span {
+  /// What the span does with its lines.
   pub kind: Kind;
+  /// The index in a of the stretch's first line.
   pub aStart: usize;
+  /// The index in a just past the stretch's last line.
   pub aEnd: usize;
+  /// The index in b of the stretch's first line.
   pub bStart: usize;
+  /// The index in b just past the stretch's last line.
   pub bEnd: usize;
 }
 
@@ -203,7 +237,9 @@ fn addRun(runs: &uni List[Span], aStart: usize, aEnd: usize, bStart: usize, bEnd
 
 // A point in a and b
 struct Cut {
+  /// The index in a.
   pub a: usize;
+  /// The index in b.
   pub b: usize;
 }
 

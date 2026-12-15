@@ -1,24 +1,139 @@
-//! The textedit package: an editing core for text and code, the commands that undo it, and a multi-line
-//! code editor widget on uilayout.
+//! An editing core for text and code, the commands that undo it, and a multi-line code editor widget on uilayout.
 //!
-//! THE CORE (no window, no GPU, no uilayout):
-//!   history.cone   History[C]: a general undo/redo command history any editor can reuse
-//!   buffer.cone    TextBuffer: a piece-table text buffer with a line index, for large files
-//!   doc.cone       Doc: a TextBuffer with multiple carets and selections, the editing operations (type, delete,
+//! The core has no window, no GPU and no uilayout: a [`TextBuffer`] holds the text, a [`Doc`] adds
+//! carets, selections and the editing operations, and a [`History`] makes every change undoable. The
+//! widget, an [`Editor`], shows a `Doc` in one hosted node of a uilayout `Ui` with a gutter,
+//! scrolling, syntax colours and bracket matching, and turns the Ui's keyboard and mouse events into
+//! `Doc` operations. It draws into the Ui's draw list and leaves rendering to the host.
+//!
 //! ```cone
-//!                newline with auto-indent, indent, paste, move by character, word, line, page) and undo
+//! mod demo;
+//! import stdio use *;
+//! import collections use *;
+//! import textedit use *;
+//!
+//! fn main() i32 {
+//!   var d = Doc.fromText("let x = 1;\nlet y = 2;\n");
+//!   d.setCaret(d.len());
+//!   d.insertText("// done");
+//!   d.newline(true);                              // a line break, indented like the line before
+//!   d.undo();
+//!   d.undo();                                     // back to the text we began with
+//!   let o = FindOptions.make("let");
+//!   let n = replaceAll(&uni d, &o, "var");        // every match, one undo step
+//!   printStr(d.buffer().all().view());            // var x = 1; / var y = 2;
+//!   0i32
+//! }
 //! ```
 //!
-//!   find.cone      literal find and replace (case, whole word) over a TextBuffer or a Doc
-//!   highlight.cone Token, the highlighter interface (a line function with a carried state), SyntaxTheme
-//!   conelex.cone   coneTokenizer: Cone source, from the manual's lexical rules
-//! THE WIDGET:
-//!   editor.cone    Editor: a hosted uilayout node with a gutter, scrolling, selections, syntax colours,
+//! The widget, with a fixed-width measure of 8 pixels a character (a real host measures with its
+//! font), the Cone highlighter, and one frame:
+//!
 //! ```cone
-//!                bracket matching and the keyboard and mouse; its draw list goes through uilayout's
+//! mod demo;
+//! import collections use *;
+//! import geomath use *;
+//! import uilayout use *;
+//! import textedit use *;
+//!
+//! fn main() i32 {
+//!   var measure = fn(t: &str, font: u32, size: f32) Vec2 { Vec2(f32.from(t.len()) * 8., 20.) };
+//!   var ui = Ui.make(800., 600.);
+//!   let root = ui.root;
+//!   var ed = Editor.make(&uni ui, root, "fn main() { }\n");
+//!   ui.setSize(ed.node, 400., 200.);
+//!   layout(&uni ui, &uni measure);
+//!   ed.refresh(&uni ui, &uni measure, &coneTokenizer);   // true: a draw list was made
+//!   var list = DrawList.make();
+//!   drawUi(&ui, &uni list);                              // the editor's rectangles and text are in it
+//!   0i32
+//! }
 //! ```
 //!
-//! See Design\textedit.md for the design, the methods chosen and the open questions.
+//! `examples/editordemo.cone` shows the editor on a real GPU, headless, with its own small renderer.
+//!
+//! # What it has
+//!
+//! - Text storage for large files: [`TextBuffer`], a piece table with a line index, in bytes of UTF-8
+//! - Documents: [`Doc`] with several [`Caret`]s, selections, typing, deleting, Enter with auto-indent, Tab and Shift-Tab, paste, and moves by character, word, line and page ([`Doc.move`] and the `MOVE_` constants)
+//! - Undo and redo of every change, with typing and deleting merged into steps: [`Doc.undo`], [`Doc.redo`], and the general [`History`]
+//! - Literal find and replace over a buffer or a doc: [`FindOptions`], [`findNext`], [`findPrev`], [`findAll`], [`selectNext`], [`selectPrev`], [`replaceNext`], [`replaceAll`]
+//! - Highlighting: the highlighter interface and [`Token`] with the `TK_` kinds, [`SyntaxTheme`] with a dark scheme, [`plainTokenizer`] and [`coneTokenizer`]
+//! - The widget: [`Editor`] with [`EditorStyle`]; [`Editor.pump`] applies input, [`Editor.refresh`] makes the draw list
+//!
+//! # Offsets, lines and columns
+//!
+//! Offsets are bytes of UTF-8, and the `Doc` keeps the carets on character boundaries; a `\r\n`
+//! counts as one character. A line ends at `\n`, and a `\r` just before it is not part of the
+//! line's text, so CRLF files load, show and save byte for byte; a `Doc` made from text that uses
+//! CRLF inserts CRLF for new line breaks. Columns are visual: a tab advances to the next multiple of
+//! `Doc.tabWidth`, a UTF-8 continuation byte takes none. Up and down keep a caret's goal column across
+//! short lines.
+//!
+//! # Carets and undo
+//!
+//! Every operation works on the whole list of carets, as in Sublime Text or VS Code: a keystroke
+//! with five carets makes five edits, which undo in one step, and undo puts the carets back where
+//! they were. Carets are kept sorted; ones that overlap merge. Typing a run of letters, backspacing
+//! and forward deleting merge into one undo step; moving the carets, a pause ([`Doc.breakStep`]) or
+//! a save ends the run. [`Doc.markSaved`] and [`Doc.isDirty`] tell whether the text differs from the
+//! last save. The history is a line: a new change after an undo throws the redo steps away.
+//!
+//! # Find
+//!
+//! Search is literal, over a [`TextBuffer`] or through a `Doc`'s selection. Case is folded for ASCII
+//! letters unless `matchCase` is set, a whole-word match must not touch a word character on either
+//! side, and a needle may span lines. The scan walks the buffer piece by piece without copying it.
+//! There are no regular expressions here (the regex package is separate).
+//!
+//! # Highlighting
+//!
+//! A highlighter is a function `fn(line: &str, state: u32, out: &mut List[Token]) u32`, called a line
+//! at a time: `line` is one line's text, `state` is what the previous line ended in (0 at the top), `out`
+//! receives the line's tokens as byte ranges in order (a gap is plain text), and the result is the
+//! state this line ends in (for example, inside a block comment). An edit retokenizes only from the
+//! edited line down. The editor takes the function as a generic argument, so any module can write one.
+//!
+//! # The widget in a frame
+//!
+//! Push the host's input into the Ui (`pointerMove`, `pointerDown`, `keyDown`, `textInput`, `wheel`,
+//! ...), call uilayout's `layout`, then [`Editor.pump`] to apply the events queued for the node,
+//! [`Editor.refresh`] to remake the draw list if anything it shows changed, and `drawUi`. Only the
+//! lines in view are built, so a 10,000 line file costs what its visible lines cost, plus the
+//! `TextBuffer`'s own work. Scrolling is in pixels and keeps the caret in view after an edit or a move.
+//!
+//! The font is measured through a function `fn(text: &str, font: u32, size: f32) Vec2`. A monospaced
+//! font (the default) is measured once; a proportional one (`style.mono = false`) is measured run by run.
+//!
+//! The editor keeps its own clipboard and never calls the system. Around `pump`, the host copies
+//! `Editor.clipboard` to the system clipboard when `clipboardWritten` is set (then clears it), and
+//! fills `clipboard` from the system when [`Editor.needsClipboard`] says a paste is waiting.
+//!
+//! The keys handled are the arrows (with Ctrl by word, with Shift extending), Home and End (with
+//! Ctrl, to the text's ends), Page Up and Page Down, Backspace, Delete, Enter, Tab, Escape (back to
+//! one caret), and Ctrl with A, C, X, V, Z, Y, D (select the word, then the next occurrence) and, with
+//! Shift, Z (redo) and K (delete lines). Alt-click adds a caret, Shift-click extends, double click
+//! selects a word, triple click a line, and a click in the gutter a line.
+//!
+//! # Limits
+//!
+//! An edit moves the line index after it, so it costs time in the number of lines below it (a 100
+//! MB file of 2 million lines moves about 16 MB per edit near its top), not the logarithm that a
+//! balanced piece tree would give. Bracket matching looks at most `EditorStyle.matchLimit` bytes away.
+
+// Implementation notes (how the package is written; the guide above says what it does).
+//
+// THE CORE (no window, no GPU, no uilayout), by file:
+//   history.cone   History[C]: a general undo/redo command history any editor can reuse
+//   buffer.cone    TextBuffer: a piece-table text buffer with a line index, for large files
+//   doc.cone       Doc: a TextBuffer with multiple carets and selections and the editing operations
+//   find.cone      literal find and replace (case, whole word) over a TextBuffer or a Doc
+//   highlight.cone Token, the highlighter interface (a line function with a carried state), SyntaxTheme
+//   conelex.cone   coneTokenizer: Cone source, from the manual's lexical rules
+// THE WIDGET:
+//   editor.cone    Editor: a hosted uilayout node; its draw list goes through uilayout's DrawList
+//
+// See Design\textedit.md for the design, the methods chosen and the open questions.
 
 mod textedit;
 

@@ -1,49 +1,55 @@
-//! The binarytext package: bytes as text. Base64 (RFC 4648's standard and
-//! URL-safe alphabets, with or without `=` padding) and hex (base 16, lower or
-//! upper case), encoded and decoded in Cone, with no C library and no call to
-//! the OS. Each comes one-shot and streaming; a streaming encoder or decoder is
-//! a VALUE that holds its own state, fed chunks split at any offset.
+//! Bytes as text: base64 (RFC 4648's standard and URL-safe alphabets, with or without `=` padding)
+//! and hex (base 16, lower or upper case), encoded and decoded in Cone with no C library and no
+//! call to the OS.
 //!
-//!   mod tokens;
-//!   import stdio use *;
-//!   import binarytext;
+//! Each format comes one-shot and streaming. A streaming encoder or decoder is a value that holds
+//! its own state and is fed chunks split at any offset. A decode failure is a `DecodeError` that
+//! says what was wrong and where.
 //!
-//!   fn main() i32 {
+//! What it has:
+//!
+//! - One-shot, text out: `encodeBase64(bytes)`, `encodeBase64Url(bytes)`,
+//!   `encodeBase64With(bytes, &format)`, `encodeHex(bytes)` (lower case) and
+//!   `encodeHexUpper(bytes)`. `appendBase64` and `appendHex` append to a `String` the caller owns.
+//! - One-shot, bytes out: `decodeBase64(text)`, `decodeBase64Url(text)`,
+//!   `decodeBase64With(text, &format)` and `decodeHex(text)`, each a
+//!   `Result[List[u8], DecodeError]`. `decodeBase64Into` and `decodeHexInto` append to a `List`
+//!   the caller owns and answer how many bytes.
+//! - Streaming: `Base64Encoder`, `Base64Decoder`, `HexEncoder` and `HexDecoder` (`update` a chunk
+//!   at a time, then `finish`).
+//! - `Base64Format` and `Alphabet`, which say how a base64 text is written and read.
+//! - `DecodeError` and `DecodeErrorKind`.
+//!
+//! The input of a decode is `&Array[u8]`, which a `&str` or a `String`'s `view()` is as well.
+//!
 //! ```cone
+//! import stdio use *;
+//! import collections use String;
+//! import binarytext;
+//!
+//! fn main() i32 {
 //!   printStr(binarytext.encodeBase64("foobar").view());   // Zm9vYmFy
 //!   printStr("\n");
 //!   printStr(binarytext.encodeHex("foobar").view());      // 666f6f626172
 //!   printStr("\n");
 //!   match binarytext.decodeBase64("Zm9vYg==") {           // strict: padding, characters,
-//!     case imm bytes Ok {                                 // and trailing bits all checked
+//!     case let Ok(bytes) {                                // and trailing bits all checked
 //!       printStr(bytes.view() as &str);                   // foob
+//!       printStr("\n");
 //!     }
-//!     case imm e Err {
-//!       imm m = String() <- e;                            // 'binarytext: ... at offset 3'
+//!     case let Err(e) {
+//!       var m = String();
+//!       m <- e;                                           // binarytext: ... at offset N
 //!       printStr(m.view());
 //!       return 1i32;
 //!     }
 //!   }
-//!   0i32;
+//!   0i32
+//! }
 //! ```
 //!
-//!   }
-//!
-//! One-shot, text out: `encodeBase64(bytes)`, `encodeBase64Url(bytes)`,
-//! `encodeBase64With(bytes, &format)`, `encodeHex(bytes)` (lower case),
-//! `encodeHexUpper(bytes)`. `appendBase64` and `appendHex` append to a String
-//! the caller owns. One-shot, bytes out: `decodeBase64(text)`,
-//! `decodeBase64Url(text)`, `decodeBase64With(text, &format)`, `decodeHex(text)`,
-//! each a Result[List[u8], DecodeError]; `decodeBase64Into` and `decodeHexInto`
-//! append to a List the caller owns and answer how many bytes. Streaming:
-//! `Base64Encoder`, `Base64Decoder`, `HexEncoder` and `HexDecoder` (`update` a
-//! chunk at a time, then `finish`); the one-shot decoders are made of the
-//! streaming ones and the encoders write their groups with the same function,
-//! so there is one grammar. The input of a decode is `&Array[u8]`, which a `&str`
-//! or a String's `view()` is as well.
-//!
-//! METHOD CHOICES. These are defaults a later design may revisit. Each says
-//! what was chosen and what was left out.
+//! Behaviour and limits. These are defaults a later design may revisit. Each says what was chosen
+//! and what was left out.
 //!
 //! - Decoding is STRICT by default. A base64 text is refused for: a byte that
 //!   is not in the alphabet (the two alphabets differ in two characters, `+`
@@ -94,25 +100,24 @@
 //!   split at any of its characters. `finish` ends one text and resets the
 //!   decoder or encoder for the next. Left out: a decoder that reads from a
 //!   file or socket by itself (the caller feeds it).
-//! - No table. Decoding a character is a comparison against ranges (`A`-`Z`,
-//!   `a`-`z`, `0`-`9` and two symbols) and encoding is the same ranges run the
-//!   other way; a lookup table here would be a module-level global, and globals
-//!   hold. It is a few comparisons a character, not the table's one load.
-//! - Existing routines this package does NOT migrate (separate changes
-//!   later): gltfimport's private `b64Val` and `base64Decode`
-//!   (packages/gltfimport/src/gltfbuf.cone; lenient: both alphabets, whitespace
-//!   skipped, `=` ends the data, nothing about trailing bits) and the three
-//!   copies of a test-only `base64` encoder in gltfimport/tests (gltfcube,
-//!   gltffuzz, gltfskin); the hex digit readers in json (reader.cone
-//!   `hexValue`), gltfimport (json.cone `hexVal`), toml (`hexValue`), tls
-//!   (`hexDigit`, which `pinnedSha256` decodes a pin with) and url
-//!   (`hexValue` and `hexDigit`, percent-encoding, upper case); the tests'
-//!   private `hexOf` in json, toml and process; starship's `hexOf` (over
-//!   `String.appendHex`); and collections' `String.appendHex` itself, which
-//!   writes a number, not bytes. conestd, core, httpconn, imagedecode and
-//!   http1 have no base64 or hex routine of their own (http1 reads a chunk
-//!   size in hex, by its own loop).
 //! - Written in Cone with no C call, no global and no thread-local.
+
+// Implementation notes (how the package is written; the guide above says what it does).
+// The one-shot decoders are made of the streaming ones and the encoders write their groups with
+// the same function, so there is one grammar.
+// No table. Decoding a character is a comparison against ranges (A-Z, a-z, 0-9 and two symbols)
+// and encoding is the same ranges run the other way; a lookup table here would be a module-level
+// global, and globals hold. It is a few comparisons a character, not the table's one load.
+// Existing routines this package does NOT migrate (separate changes later): gltfimport's private
+// b64Val and base64Decode (packages/gltfimport/src/gltfbuf.cone; lenient: both alphabets,
+// whitespace skipped, '=' ends the data, nothing about trailing bits) and the three copies of a
+// test-only base64 encoder in gltfimport/tests (gltfcube, gltffuzz, gltfskin); the hex digit
+// readers in json (reader.cone hexValue), gltfimport (json.cone hexVal), toml (hexValue), tls
+// (hexDigit, which pinnedSha256 decodes a pin with) and url (hexValue and hexDigit,
+// percent-encoding, upper case); the tests' private hexOf in json, toml and process; starship's
+// hexOf (over String.appendHex); and collections' String.appendHex itself, which writes a
+// number, not bytes. conestd, core, httpconn, imagedecode and http1 have no base64 or hex
+// routine of their own (http1 reads a chunk size in hex, by its own loop).
 
 mod binarytext;
 
@@ -120,21 +125,20 @@ import collections use String, List;
 
 // -------- failure --------
 
-/// What kind of thing was wrong with the text
+/// What kind of thing was wrong with the text.
 pub enum DecodeErrorKind {
-  // A byte that is not in the alphabet (or is whitespace, when whitespace is
-  // not skipped)
+  /// A byte that is not in the alphabet (or is whitespace, when whitespace is not skipped).
   BadCharacter;
-  // Padding that does not match the format: '=' where none may be or in the
-  // wrong number, data after the padding, or padding missing
+  /// Padding that does not match the format: `=` where none may be or in the wrong number, data
+  /// after the padding, or padding missing.
   BadPadding;
-  // A length no bytes make: one base64 character in the last group, or an odd
-  // count of hex digits
+  /// A length no bytes make: one base64 character in the last group, or an odd count of hex
+  /// digits.
   BadLength;
-  // Base64 whose unused trailing bits are not zero
+  /// Base64 whose unused trailing bits are not zero.
   NonCanonical;
 
-  /// True for BadCharacter: the fault is a byte of the text, which may be a NUL
+  /// True for `BadCharacter`: the fault is a byte of the text, which may be a NUL.
   pub fn isCharacterFault(self: &DecodeErrorKind) bool {
     match self {
       case is BadCharacter { true }
@@ -144,7 +148,7 @@ pub enum DecodeErrorKind {
     }
   }
 
-  /// The same kind, for a decoder that stores it and hands it out again
+  /// The same kind, for code that stores it and hands it out again.
   pub fn clone(self: &DecodeErrorKind) DecodeErrorKind {
     match self {
       case is BadCharacter { DecodeErrorKind.BadCharacter }
@@ -155,8 +159,9 @@ pub enum DecodeErrorKind {
   }
 }
 
-/// Why a text could not be decoded
+/// Why a text could not be decoded.
 pub struct DecodeError is Error {
+  /// What was wrong.
   pub kind: DecodeErrorKind;
   /// Where, in bytes from the start of the text (of the whole stream, for a
   /// streaming decoder). For a fault at the end of the text, its length
@@ -164,14 +169,16 @@ pub struct DecodeError is Error {
   /// The byte at fault, or 0 when the fault is at the end of the text (a NUL
   /// byte inside the text is a BadCharacter at its offset, with byte 0 too)
   pub byte: u8;
+  /// A phrase saying what is wrong, for a person.
   pub reason: String;
 
-  /// One line for a person: 'binarytext: the text holds `x`, which is not in the
-  /// alphabet, at offset 4'
+  /// One line for a person: "binarytext: the byte 'x' (0x78) is not in the alphabet, at
+  /// offset 4".
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "binarytext: ", reason.view(), ", at offset ", offset;
   }
 
+  /// An independent copy of this error.
   pub fn clone(self: &) DecodeError {
     DecodeError(kind, offset, byte, reason.clone())
   }

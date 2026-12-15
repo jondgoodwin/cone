@@ -1,48 +1,56 @@
-//! The regex package: regular expressions in Cone, with no C library. A pattern
-//! in Rust's regex syntax is parsed, compiled to a byte-level automaton, and run
-//! by a Pike VM: every search takes time proportional to the pattern's size times
-//! the text's length, whatever the pattern, so a pattern built from a user's input
-//! is no denial of service. When the groups of a match are wanted (`captures`,
-//! `capturesFrom`, `replace` with a `$1`), a bounded backtracker finds them where the
-//! states x text positions it must remember fit 32 KB of bits (RE2's budget): it is
-//! quicker than the Pike VM there. A longer text is searched by the Pike VM for the
-//! match's bounds alone, and the backtracker then finds the groups inside the match
-//! if the match is short enough; else the Pike VM finds them. Both give the same
-//! answer, and either way the time is bounded by states x positions.
+//! Regular expressions in Rust's syntax, in Cone, with no C library.
 //!
-//! A search that wants only the bounds of a match (`isMatch`, `find`, `findFrom`, `matches`,
-//! `split`, and `replace` without a `$1`) on a text of 512 bytes or more is first tried by a
-//! lazy DFA (src/dfa.cone): one table lookup for each byte, the states made as the search
-//! first needs them and kept in a cache of a fixed number of bytes. A forward DFA finds the
-//! end of the match and a reverse DFA the start. If the cache keeps filling up, the DFA
-//! gives the search to the Pike VM (RE2's rule), so no pattern is slower than the Pike VM by
-//! more than a constant. A program of 10000 states or more is not given to the DFA.
+//! A pattern is parsed once into a [`Regex`], then searched with as often as you like: find the
+//! first match ([`Regex.find`]), test for one ([`Regex.isMatch`]), take the groups of a match
+//! ([`Regex.captures`], a [`Captures`]), walk all matches ([`Regex.matches`]), split a text at
+//! them ([`Regex.split`]) or replace them ([`Regex.replace`], [`Regex.replaceAll`]). A pattern
+//! the package cannot run is refused with a [`RegexError`]. Every search takes time proportional
+//! to the pattern's size times the text's length, whatever the pattern, so a pattern built from a
+//! user's input is no denial of service.
 //!
-//!   mod demo;
-//!   import stdio use *;
-//!   import regex;
-//!
-//!   fn main() i32 {
 //! ```cone
+//! mod demo;
+//! import stdio use *;
+//! import collections use *;
+//! import regex;
+//!
+//! fn main() i32 {
 //!   match regex.Regex.parse("(?P<year>[0-9]{4})-(?P<month>[0-9]{2})") {
 //!     case let Ok(re) {
 //!       match re.captures("due 2026-11, paid 2026-12") {
 //!         case let Some(c) { printStr(c.named("year").unwrap()); }   // 2026
 //!         case is None {}
 //!       }
+//!       printStr(re.replaceAll("2026-11", "$month/$year").view());   // 11/2026
 //!     }
-//!     case let Err(e) { printStr(String() <- e); }
+//!     case let Err(e) { printStr((String() <- e).view()); }
 //!   }
 //!   0i32
+//! }
 //! ```
 //!
-//!   }
+//! `examples/tour.cone` is a longer tour.
 //!
-//! WHAT IS NOT THERE, ON PURPOSE. No backreferences and no look-around: both need
-//! a backtracking engine, and a backtracking engine takes exponential time on some
-//! patterns. A pattern that uses one is refused with an ErrorKind.Unsupported error.
+//! # What it has
 //!
-//! SYNTAX. Rust's: literals; `.`; classes `[a-z0-9_]`, `[^x]`, nested classes and
+//! - Compile a pattern: [`Regex.parse`] for text, [`Regex.parseBytes`] for bytes that need not be UTF-8
+//! - Test and find: [`Regex.isMatch`], [`Regex.find`], [`Regex.findFrom`], giving a [`Match`]
+//! - Groups, numbered and named: [`Regex.captures`], [`Regex.capturesFrom`], [`Regex.groupCount`]; read them with [`Captures.get`], [`Captures.named`], [`Captures.span`]
+//! - Iterate: [`Regex.matches`] gives [`Matches`], [`Regex.split`] gives [`Split`]
+//! - Replace, with `$1`, `${name}` and `$$` in the replacement: [`Regex.replace`], [`Regex.replaceAll`]
+//! - Tune the memory of the lazy DFA: [`Regex.setCacheBudget`]
+//! - Failures: [`RegexError`] with an [`ErrorKind`]
+//!
+//! # What is not there, on purpose
+//!
+//! No backreferences and no look-around: both need a backtracking engine, and a backtracking
+//! engine takes exponential time on some patterns. A pattern that uses one is refused with an
+//! `ErrorKind.Unsupported` error. Also not there yet: `\p{..}` named properties and Unicode
+//! case-insensitive matching (below).
+//!
+//! # Syntax
+//!
+//! Rust's: literals; `.`; classes `[a-z0-9_]`, `[^x]`, nested classes and
 //! the operators `&&`, `--` and `~~` inside them; the POSIX names `[[:alpha:]]`; the
 //! escapes `\n \t \r \f \v \a \xHH \x{H..} \uHHHH \u{H..} \UHHHHHHHH` and an escaped
 //! punctuation mark; `\d \s \w \D \S \W \b \B` (Unicode, or ASCII with `(?-u)`; below); `^ $ \A \z`;
@@ -53,46 +61,72 @@
 //! alternative that can match and, for a repetition, the most (or with a `?`, the
 //! fewest) copies that can.
 //!
-//! UNICODE. Rust's classes are Unicode by default, and so are these: `\d` is general
+//! # Unicode
+//!
+//! Rust's classes are Unicode by default, and so are these: `\d` is general
 //! category Nd, `\s` is White_Space, `\w` is Alphabetic, M (marks), Nd, Pc and
 //! Join_Control (UTS #18 Annex C), `\D \S \W` their complements, and `\b` and `\B` are
-//! the edges of a run of `\w` characters. The sets come from the unicode package's class
-//! table (unicode.classRanges) and a class is compiled to UTF-8 byte ranges
-//! like any other, so the lazy DFA runs them. One exception: a pattern with a Unicode `\b`
-//! or `\B` is run by the DFA only over ASCII; at the first byte past ASCII the DFA gives
-//! the search to the Pike VM (as Rust's regex-automata does), since whether a position is
-//! a word boundary depends on the whole character on either side. Nothing silently means
-//! less than Rust's meaning:
+//! the edges of a run of `\w` characters. Nothing silently means less than Rust's meaning:
+//!
 //! - `\p{..}` and `(?i)` on a letter in Unicode mode are refused with
-//!   ErrorKind.Unsupported (they need the general-category and case-folding tables as
-//!   class sets).
+//!   `ErrorKind.Unsupported` (they need the general-category and case-folding tables).
 //! - `(?-u)` turns Unicode mode off, and is accepted: then `\d \s \w \b` are ASCII
-//!   and `(?i)` folds ASCII letters only. A pattern for text (Regex.parse) may not
+//!   and `(?i)` folds ASCII letters only. A pattern for text ([`Regex.parse`]) may not
 //!   then match bytes past ASCII on their own: `(?-u).` and `(?-u)[^a]` are refused,
-//!   as in Rust, since they could match half a character. Regex.parseBytes lifts
+//!   as in Rust, since they could match half a character. [`Regex.parseBytes`] lifts
 //!   that: its patterns may match any bytes, and its text need not be UTF-8.
 //! - Everything else is Unicode already, and needs no table: `.` and a negated class
 //!   take any one character, `[α-ω]` is a range of code points, `é` and `日本` are
 //!   literals.
 //! - `(?u)` is refused until the tables are built: Unicode mode is already the default.
 //!
-//! POSITIONS are byte offsets into the text. A match never begins or ends inside a
-//! character of a Regex.parse pattern's text, and an empty match is never reported
+//! # Positions
+//!
+//! Positions are byte offsets into the text. A match never begins or ends inside a
+//! character of a [`Regex.parse`] pattern's text, and an empty match is never reported
 //! between two bytes of one character.
 //!
-//! SCRATCH. A search needs working space of the size of the program (states x
-//! slots), or for the backtracker up to 32 KB of bits, or for the lazy DFAs a cache of up to
-//! `setCacheBudget` bytes (1 MB unless set). Each call of `isMatch`, `find`, `findFrom`, `captures`, `replace` and
-//! `replaceAll` makes its own; `matches` and `split` make one for the whole
-//! iteration. A Regex is not changed by a search, so one may be shared.
+//! # Memory and sharing
 //!
-//! LIMITS. A pattern may be nested 250 deep, a repetition count may be at most 1000,
-//! and a program at most 200000 states (the error is ErrorKind.TooBig).
+//! A search needs working space of the size of the program (states x slots), or for the
+//! backtracker up to 32 KB of bits, or for the lazy DFAs a cache of up to
+//! [`Regex.setCacheBudget`] bytes (1 MB unless set). Each call of `isMatch`, `find`, `findFrom`,
+//! `captures`, `replace` and `replaceAll` makes its own; `matches` and `split` make one for the
+//! whole iteration. A search does not change the `Regex`, so one may be shared.
 //!
-//! METHOD CHOICES. Left out for now, each to come as its own step: literal prefilters beyond a pattern's own leading literal (which is scanned for
-//! with a plain loop), a reusable cache, a closure form of `replaceAll`, `\p{..}` named
-//! properties (they need the general-category and script tables as class sets) and Unicode
-//! case-insensitive matching.
+//! # Limits
+//!
+//! A pattern may be nested 250 deep, a repetition count may be at most 1000,
+//! and a program at most 200000 states (the error is `ErrorKind.TooBig`).
+
+// Implementation notes (how the package is written; the guide above says what it does).
+//
+// Engines. A pattern is compiled to a byte-level automaton and run by a Pike VM. When the
+// groups of a match are wanted (`captures`, `capturesFrom`, `replace` with a `$1`), a bounded
+// backtracker finds them where the states x text positions it must remember fit 32 KB of bits
+// (RE2's budget): it is quicker than the Pike VM there. A longer text is searched by the Pike
+// VM for the match's bounds alone, and the backtracker then finds the groups inside the match
+// if the match is short enough; else the Pike VM finds them. Both give the same answer, and
+// either way the time is bounded by states x positions.
+//
+// A search that wants only the bounds of a match (`isMatch`, `find`, `findFrom`, `matches`,
+// `split`, and `replace` without a `$1`) on a text of 512 bytes or more is first tried by a
+// lazy DFA (src/dfa.cone): one table lookup for each byte, the states made as the search
+// first needs them and kept in a cache of a fixed number of bytes. A forward DFA finds the
+// end of the match and a reverse DFA the start. If the cache keeps filling up, the DFA
+// gives the search to the Pike VM (RE2's rule), so no pattern is slower than the Pike VM by
+// more than a constant. A program of 10000 states or more is not given to the DFA.
+//
+// Unicode sets come from the unicode package's class table (unicode.classRanges) and a class
+// is compiled to UTF-8 byte ranges like any other, so the lazy DFA runs them. One exception:
+// a pattern with a Unicode `\b` or `\B` is run by the DFA only over ASCII; at the first byte
+// past ASCII the DFA gives the search to the Pike VM (as Rust's regex-automata does), since
+// whether a position is a word boundary depends on the whole character on either side.
+//
+// Method choices. Left out for now, each to come as its own step: literal prefilters beyond a
+// pattern's own leading literal (which is scanned for with a plain loop), a reusable cache, a
+// closure form of `replaceAll`, `\p{..}` named properties (they need the general-category and
+// script tables as class sets) and Unicode case-insensitive matching.
 
 mod regex;
 
@@ -103,20 +137,23 @@ import unicode;
 
 /// What kind of thing was wrong with a pattern
 pub enum ErrorKind {
-  // The pattern is not well formed
+  /// The pattern is not well formed.
   Syntax;
-  // The pattern uses something this package does not do (look-around, a
-  // backreference, a Unicode class before the tables exist, ...)
+  /// The pattern uses something this package does not do (look-around, a
+  /// backreference, a Unicode class before the tables exist, ...).
   Unsupported;
-  // The pattern is too big: a repetition count over 1000, or more than 200000 states
+  /// The pattern is too big: a repetition count over 1000, or more than 200000 states.
   TooBig;
 }
 
 /// Why a pattern was refused: the kind, where in the pattern (a byte offset)
 /// and a sentence
 pub struct RegexError is Error {
+  /// What kind of fault it is.
   pub kind: ErrorKind;
+  /// Where in the pattern it was found, as a byte offset.
   pub offset: usize;
+  /// A sentence saying what is wrong.
   pub reason: String;
 
   /// One line for a person: `regex: at byte 3: this group is never closed`
@@ -124,6 +161,7 @@ pub struct RegexError is Error {
     out <- "regex: at byte ", offset, ": ", reason.view();
   }
 
+  /// A copy of the error.
   pub fn clone(self: &) RegexError {
     RegexError(kind, offset, reason.clone())
   }
@@ -133,11 +171,15 @@ pub struct RegexError is Error {
 
 /// A match: the bytes start..<end of the text
 pub struct Match {
+  /// Byte offset of the first byte of the match.
   pub start: usize;
+  /// Byte offset just past the last byte of the match.
   pub end: usize;
 
+  /// The length of the match in bytes.
   pub fn len(self: &) usize { end - start }
 
+  /// Whether the match has no bytes.
   pub fn isEmpty(self: &) bool { end == start }
 }
 
@@ -405,10 +447,13 @@ pub struct Regex {
   }
 }
 
-// A part of a replacement: the text of 'with' from a to b, or group a
+// A part of a replacement: the text of `repl` from a to b, or group a
 struct Piece {
+  /// Whether this piece is a group to insert (group `a`) rather than literal text.
   pub isGroup: bool;
+  /// The group number, or the start of the literal run in the replacement.
   pub a: usize;
+  /// The end of the literal run in the replacement.
   pub b: usize;
 }
 
@@ -423,6 +468,7 @@ pub struct Matches['a] is Iterator[Match] {
   lastEnd: usize;
   done: bool;
 
+  /// The next match, or None when there are no more.
   pub fn next(self: &mut) Option[Match] {
     while !done {
       if pos > text.len() { done = true; return None; }
@@ -446,6 +492,7 @@ pub struct Split['a] is Iterator[&str] {
   found: Matches['a];
   last: usize;
 
+  /// The next part of the text, or None after the last one.
   pub fn next(self: &mut) Option[&'a str] {
     let t = text;
     if last > t.len() { return None; }

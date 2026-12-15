@@ -231,48 +231,49 @@ struct BitIn {
 
 // Where in the framing the stream is
 enum Stage {
-  // Before the data: a zlib or gzip header
+  /// Before the data: a zlib or gzip header.
   Head;
-  // The DEFLATE data
+  /// The DEFLATE data.
   Body;
-  // After the data: the checksum
+  /// After the data: the checksum.
   Trail;
-  // After a gzip member: another one, padding, or the end
+  /// After a gzip member: another one, padding, or the end.
   Between;
-  // Complete
+  /// Complete.
   End;
 }
 
 // Where in the DEFLATE data
 enum Phase {
-  // The next thing is a block header
+  /// The next thing is a block header.
   BlockHead;
-  // Inside a stored block
+  /// Inside a stored block.
   Stored;
-  // Inside a Huffman block
+  /// Inside a Huffman block.
   Codes;
-  // The last block is done
+  /// The last block is done.
   Finished;
 }
 
 // The default cap on the output: 1 GiB
 fn defaultLimit() u64 { 1073741824u64 }
 
-/// Everything about a stream being inflated.
+/// An inflater: decodes a raw DEFLATE, zlib or gzip stream fed in pieces of any size.
 ///
-/// Make one with `new`, `feed` it,
-/// `finish` it when the input is over, `pull` the output.
+/// Make one with `make`, `feed` it, `finish` it when the input is over, `pull` the output:
 ///
-///   mut inf = deflate.Inflater.make(deflate.Format.Gzip);
-///   mut out = IoBuf(65536usize);
-///   inf.feed(chunk);                        // any size, split anywhere
-///   while true {
-///     out.clear();
-///     imm s = inf.pull(&mut out);           // at most the buffer's room at a time
-///     ... use out.view() ...
-///     if s != deflate.Status.MoreOutput { break; }
-///   }
-///   // NeedInput: feed the next chunk, or inf.finish() and pull once more
+/// ```cone
+/// var inf = deflate.Inflater.make(deflate.Format.Gzip);
+/// var out = IoBuf(65536usize);
+/// inf.feed(chunk);                        // any size, split anywhere
+/// while true {
+///   out.clear();
+///   let s = inf.pull(&uni out);           // at most the buffer's room at a time
+///   // ... use out.view() ...
+///   if s != deflate.Status.MoreOutput { break; }
+/// }
+/// // NeedInput: feed the next chunk, or inf.finish() and pull once more
+/// ```
 pub struct Inflater {
   format: Format;
   bi: BitIn;
@@ -326,9 +327,13 @@ pub struct Inflater {
       DeflateError.make(ErrorKind.BadBlock, 0u64, ""), true)
   }
 
-  /// (pub for tests/fastdiff.cone, not an API) Turns the fast inner loop `fastRun` on or off; off, every
-  /// symbol takes the slow path. The output and the Status must not depend on it.
-  pub fn setFastLoop(self: &uni, on: bool) { fast = on; }
+  /// Turns the fast inner loop on or off (for testing, not part of the API); the output and the
+  /// Status do not depend on it.
+  pub fn setFastLoop(self: &uni, on: bool) {
+    // pub for tests/fastdiff.cone, which decodes with and without it; off, every symbol takes
+    // the slow path.
+    fast = on;
+  }
 
   /// Appends input.
   ///

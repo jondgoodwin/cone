@@ -1,8 +1,153 @@
-//! The richtext package: documents with paragraphs, styles, lists and images (see Design\richtext.md).
+//! Rich text documents: paragraphs of styled text, lists and images, with editing, undo and layout.
 //!
-//!   model.cone   Style, Run, Block, ImageInfo, Pos; run operations; styles over a range
-//!   edit.cone    RichEditor: typing, deleting, formatting, lists, images; selection; undo through textedit's History
-//!   layout.cone  Faces, layoutRich: line breaking, justification, lists, floats; hit testing, caret and selection geometry
+//! A document is a list of [`Block`]s. A block is one paragraph, heading or list item: its UTF-8
+//! text and a list of [`Run`]s that cover that text exactly, each run a length in bytes and a
+//! [`Style`] (bold, italic, underline, size, colour, link). Neighbouring runs with the same style are
+//! merged, so a document is as small as its formatting. A place in the document is a [`Pos`]: a
+//! block number and a byte offset on a character boundary.
+//!
+//! A [`RichEditor`] holds a document, a selection and an undo history. Its methods type, delete,
+//! format and make lists and images, and each is one undo step (typing a word undoes as one). Then
+//! [`layoutRich`] (or `RichEditor.fullLayout` and `RichEditor.relayout`) breaks the blocks into lines
+//! and places every glyph, giving a [`RichLayout`] to draw from; [`posAt`], [`caretRect`] and
+//! [`selectionRects`] ask it where things are. Layout depends on fonts and the document only: the
+//! package draws nothing, so the host draws the glyphs (for example from an `msdftext` atlas), the
+//! images, the underlines and the selection.
+//!
+//! ```cone
+//! mod guide;
+//! import stdio use *;
+//! import collections use *;
+//! import fs;
+//! import path use Path;
+//! import msdftext use Font;
+//! import richtext use *;
+//!
+//! fn main() i32 {
+//!   // A font: any TrueType file will do
+//!   var font: Option[Font] = None;
+//!   match fs.readFile(&Path.from("C:/Windows/Fonts/georgia.ttf")) {
+//!     case let Ok(bytes) {
+//!       match Font.load(bytes.view()) {
+//!         case let Ok(f) { font = Some[Font](f); }
+//!         case is Err {}
+//!       }
+//!     }
+//!     case is Err {}
+//!   }
+//!   let Some(regular) = font else { printStr("no font\n"); return 1i32; };
+//!   let faces = Faces.make(regular);
+//!
+//!   // Type two paragraphs, then make the first word of the first one bold
+//!   var ed = RichEditor.make();
+//!   ed.insertText("Hello rich text\nSecond paragraph");
+//!   ed.setCaret(pos(0usize, 0usize), false);
+//!   ed.setCaret(pos(0usize, 5usize), true);        // select "Hello"
+//!   ed.toggleStyle(OP_BOLD);
+//!   ed.setCaret(pos(1usize, 0usize), false);
+//!   ed.toggleList(BK_BULLET);                      // the second paragraph becomes a bullet
+//!
+//!   // Lay it out on a page 400 pixels wide
+//!   let cfg = LayoutConfig.standard(400.0);
+//!   let layout = ed.fullLayout(&faces, &cfg);
+//!   printInt(i64.from(layout.lines.len()));
+//!   printStr(" lines, ");
+//!   printInt(i64.from(layout.glyphs.len()));
+//!   printStr(" glyphs\n");
+//!
+//!   // Where to draw the caret, and what a click at the top left lands on
+//!   let caret = caretRect(&layout, ed.head());
+//!   printInt(i64.from(i32.from(caret.y)));
+//!   printStr("\n");
+//!   let hit = posAt(&layout, 41.0, 40.0);
+//!   printInt(i64.from(hit.off));
+//!   printStr("\n");
+//!
+//!   ed.undo();                                     // the list change is undone
+//!   let text = plainText(&ed.core.blocks);
+//!   printStr(text.view());
+//!   printStr("\n");
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - The model (`model.cone`): [`Style`], [`Run`], [`Block`], [`ImageInfo`], [`Pos`]; run
+//!   operations ([`insertInBlock`], [`deleteInBlock`], [`splitBlockAt`], [`appendBlock`],
+//!   [`normalizeRuns`], [`styleAt`], [`plainText`]); style changes over a range ([`StyleOp`],
+//!   [`styleRange`], [`rangeHas`]); character and word steps in UTF-8 text ([`prevCharOff`],
+//!   [`nextCharOff`], [`prevWordOff`], [`nextWordOff`])
+//! - The editor (`edit.cone`): [`RichEditor`] with typing ([`RichEditor.insertText`],
+//!   [`RichEditor.backspace`], [`RichEditor.deleteForward`], [`RichEditor.enter`]), the selection
+//!   ([`RichEditor.setCaret`], [`RichEditor.selectAll`], [`RichEditor.moveHorizontal`]), formatting
+//!   ([`RichEditor.toggleStyle`], [`RichEditor.styleSelection`], [`RichEditor.setBlockKind`],
+//!   [`RichEditor.toggleList`], [`RichEditor.indent`], [`RichEditor.setAlign`]), images
+//!   ([`RichEditor.addImage`], [`RichEditor.insertImage`]), undo and redo ([`RichEditor.undo`],
+//!   [`RichEditor.redo`]), and layout kept up to date ([`RichEditor.fullLayout`],
+//!   [`RichEditor.relayout`])
+//! - Layout (`layout.cone`): [`Faces`] (the fonts), [`LayoutConfig`], [`layoutRich`] and
+//!   [`layoutRichFrom`], producing a [`RichLayout`] of [`GlyphP`], [`LineP`], [`BoxP`] and [`RectP`];
+//!   asking it: [`lineOf`], [`xOf`], [`caretRect`], [`posAt`], [`posOnLine`], [`lineStartPos`],
+//!   [`lineEndPos`], [`moveLine`], [`selectionRects`], [`boxAt`], [`linkAt`]
+//!
+//! # Blocks, lists and images
+//!
+//! - A block's `kind` is `BK_PARA`, `BK_H1` to `BK_H3` (headings are bold and larger than the
+//!   body text) or `BK_BULLET` and `BK_NUMBER`. Its `align` is `AL_LEFT`, `AL_CENTER`,
+//!   `AL_RIGHT` or `AL_JUSTIFY` (the last line of a paragraph is not stretched). A block whose
+//!   `align` is `AL_LEFT` takes the layout's own `LayoutConfig.align`.
+//! - Lists are not nested objects: consecutive list blocks make a list, `depth` is the nesting, and
+//!   numbering (`1.`, then `a.`, then roman numerals, by depth) is worked out at layout time from the
+//!   blocks before. Bullets change by depth too.
+//! - An image is an object in the text flow: one anchor character (U+FFFC, `OBJECT_CHAR_BYTES`
+//!   bytes) whose run's `Style.image` is the image's number plus 1. Add the image's description with
+//!   `RichEditor.addImage`, then put it in with `RichEditor.insertImage`. Its `ImageInfo.place` is
+//!   `PL_INLINE` (a very large character on the line), or `PL_LEFT` and `PL_RIGHT` (floated: the
+//!   picture goes at the top of its paragraph against the margin, and the lines beside it, in later
+//!   paragraphs too, are narrower until its bottom).
+//! - Links are numbers: a run's `Style.link` is 0 or a number the host gives meaning to; `linkAt`
+//!   answers the number under a point.
+//!
+//! # Editing
+//!
+//! - The caret takes the style of the character before it. Toggling bold with no selection sets a
+//!   pending style that the next typed character takes and any movement forgets.
+//! - Undo is by block: each change records the blocks it touched as they were and as they are, so
+//!   typing costs a copy of the paragraph it is in. Typing a word is one step; a space, a newline,
+//!   a movement or a formatting change ends the step. The history is `textedit`'s `History`, in
+//!   `RichEditor.hist` (call `hist.markSaved()` when saving; `RichEditor.isDirty` then tells whether
+//!   there are unsaved changes).
+//! - The editor knows nothing of layout. Movement by line and hit testing need a [`RichLayout`]:
+//!   [`moveLine`], [`posAt`], [`lineStartPos`], [`lineEndPos`].
+//! - Every method takes positions on character boundaries of blocks that exist; none checks.
+//!
+//! # Layout
+//!
+//! - Lines are broken greedily: a line takes words until the next does not fit, then breaks at the
+//!   last space, or at a hyphen, or inside a word that alone is wider than the line. Justified
+//!   lines widen their spaces. Text is not hyphenated, shaped for complex scripts, or laid out
+//!   right to left.
+//! - Bold and italic are separate font files: [`Faces`] holds a regular face and optionally bold,
+//!   italic and bold italic ones. A missing face falls back to the regular one; there is no
+//!   synthetic bold or slant.
+//! - Positions are in pixels, x to the right and y down, the page's top left being 0. The width
+//!   is fixed by `LayoutConfig.width`; the height comes out in `RichLayout.height`.
+//! - After an edit, `RichEditor.relayout` lays out again only the blocks the edits touched and takes
+//!   the rest from the previous layout, and the result is the same as a full layout.
+//! - The cost of `layoutRich` is proportional to the document's size, and `RichLayout` holds one
+//!   `GlyphP` for every character.
+
+// Implementation notes (how the package is written; the guide above says what it does).
+//
+//   model.cone   Style, Run, Block, ImageInfo, Pos; run operations; styles over a range
+//   edit.cone    RichEditor: typing, deleting, formatting, lists, images; selection; undo through textedit's History
+//   layout.cone  Faces, layoutRich: line breaking, justification, lists, floats; hit testing, caret and selection geometry
+//
+// The design is in Design\richtext.md. The model, the editor and the layout each keep their own
+// header comment on how they work: the run lists (model.cone), the one undo command 'BlockEdit' and
+// the edit window (edit.cone), and greedy first-fit line breaking against Knuth and Plass's
+// total fit, and how floats are anchored (layout.cone).
 
 mod richtext;
 

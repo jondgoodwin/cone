@@ -31,24 +31,26 @@ fn errorOf(d: &Dec) BrotliError {
   BrotliError.make(kindOf(d.errCode), d.inBase + u64.from(d.errAt), d.errReason.view())
 }
 
-/// A decompressor: its settings and, for a stream fed in pieces, the whole of that stream's state.
+/// A Brotli decompressor, for a whole stream in one call (`run`) or a stream fed in pieces.
 ///
-/// Make one with
-/// `make`, `feed` it, `finish` it when the input is over, `pull` the output (a Transform of package streams):
+/// Make one with `make`, `feed` it, `finish` it when the input is over, `pull` the output (it is
+/// a Transform of package streams):
 ///
-///   mut dc = brotli.Decompressor.make();
-///   mut out = IoBuf(65536usize);
-///   dc.feed(chunk);                         // any size, split anywhere
-///   while true {
-///     out.clear();
-///     imm s = dc.pull(&mut out);            // at most the buffer's room at a time
-///     ... use out.view() ...
-///     if s != Status.MoreOutput { break; }
-///   }
-///   // NeedInput: feed the next chunk, or dc.finish() and pull once more
+/// ```cone
+/// var dc = brotli.Decompressor.make();
+/// var out = IoBuf(65536usize);
+/// dc.feed(chunk);                         // any size, split anywhere
+/// while true {
+///   out.clear();
+///   let s = dc.pull(&uni out);            // at most the buffer's room at a time
+///   // ... use out.view() ...
+///   if s != brotli.Status.MoreOutput { break; }
+/// }
+/// // NeedInput: feed the next chunk, or dc.finish() and pull once more
+/// ```
 ///
-/// `make` gives the defaults: a limit of 1 GiB of output and a window of up to 16 MiB. `run` decodes a whole
-/// buffer in one call (the same decoder, with the input all there and finished).
+/// `make` gives the defaults: a limit of 1 GiB of output and a window of up to 16 MiB. `run`
+/// decodes a whole buffer in one call.
 pub struct Decompressor {
   d: Dec;
   // The input fed and not yet taken into the decoder
@@ -58,6 +60,7 @@ pub struct Decompressor {
   failed: bool;
   err: BrotliError;
 
+  /// A decompressor with the default settings: at most 1 GiB of output and a window of up to 16 MiB.
   pub fn make() Decompressor {
     Decompressor(freshDec(defaultLimit(), 24u32), streams.Reader.make(0xFFFFFFFFFFFFFFFFusize), defaultLimit(), 24u32,
       false, BrotliError.make(ErrorKind.BadHeader, 0u64, ""))
@@ -145,12 +148,11 @@ pub struct Decompressor {
     rest
   }
 
-  /// Decodes into a buffer's spare room (the Transform of package streams), appending at most `out.room()` bytes
-  /// and lengthening `out` by them, and answers what it is waiting for: NeedInput (all input used), MoreOutput
-  /// (the room came first), Done, or Failed (and the decompressor stays failed).
+  /// Decodes into a buffer's spare room (the Transform of package streams), appending at most
+  /// `out.room()` bytes, and answers what it is waiting for: NeedInput (all input used),
+  /// MoreOutput (the room came first), Done, or Failed (and the decompressor stays failed).
   ///
-  /// Anything pulled before a
-  /// failure has been delivered and is good.
+  /// Anything pulled before a failure has been delivered and is good.
   pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
     if failed { return Status.Failed; }
     self.drain();

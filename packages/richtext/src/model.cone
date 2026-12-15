@@ -17,55 +17,92 @@
 // A position in the document is a block number and a byte offset in that block's text, always on a
 // character boundary.
 
+/// A block's kind: an ordinary paragraph.
 pub const BK_PARA = 0u32;
+/// A block's kind: a first-level heading.
 pub const BK_H1 = 1u32;
+/// A block's kind: a second-level heading.
 pub const BK_H2 = 2u32;
+/// A block's kind: a third-level heading.
 pub const BK_H3 = 3u32;
+/// A block's kind: a bulleted list item.
 pub const BK_BULLET = 4u32;
+/// A block's kind: a numbered list item.
 pub const BK_NUMBER = 5u32;
 
+/// A block's alignment: text starts at the left edge.
 pub const AL_LEFT = 0u32;
+/// A block's alignment: each line is centred.
 pub const AL_CENTER = 1u32;
+/// A block's alignment: text ends at the right edge.
 pub const AL_RIGHT = 2u32;
+/// A block's alignment: lines are spread to fill the width (the last line of a paragraph is not).
 pub const AL_JUSTIFY = 3u32;
 
+/// An image's placement: in the line of text, like a very large character.
 pub const PL_INLINE = 0u32;
+/// An image's placement: floated to the left, with text wrapping around it.
 pub const PL_LEFT = 1u32;
+/// An image's placement: floated to the right, with text wrapping around it.
 pub const PL_RIGHT = 2u32;
 
-pub const OBJECT_CHAR_BYTES = 3usize;      // U+FFFC as UTF-8: EF BF BC
+/// The size in bytes of the anchor character an image takes in the text (U+FFFC as UTF-8: EF BF BC).
+pub const OBJECT_CHAR_BYTES = 3usize;
 
+/// The look of a run of text. A `Style` is a small value; copy it freely.
 pub struct Style {
+  /// Bold weight.
   pub bold: bool;
+  /// Italic slant.
   pub italic: bool;
+  /// Underlined.
   pub underline: bool;
-  pub size: f32;                 // pixels of em; 0: the block's own size
-  pub color: u32;                // 0xRRGGBBAA; 0: the document's text colour
-  pub link: u32;                 // 0: none; else a link number the host gives meaning to
-  pub image: u32;                // 0: none; else the image's number + 1 (an anchor character)
+  /// The size in pixels of an em; 0 means the block's own size (a heading's, or the layout's).
+  pub size: f32;
+  /// The text colour as 0xRRGGBBAA; 0 means the document's text colour.
+  pub color: u32;
+  /// 0 for no link, else a link number the host gives meaning to.
+  pub link: u32;
+  /// 0 for none; else the image's number plus 1, which marks the run as an image's anchor character.
+  pub image: u32;
 
+  /// The style of unformatted text: no bold, italic or underline, the block's size, the document's
+  /// colour, no link and no image.
   pub fn plain() Style { Style(false, false, false, 0.0, 0u32, 0u32, 0u32) }
 }
 
+/// True if two styles are alike in every field.
 pub fn sameStyle(a: &Style, b: &Style) bool {
   a.bold == b.bold && a.italic == b.italic && a.underline == b.underline && a.size == b.size && a.color == b.color
     && a.link == b.link && a.image == b.image
 }
 
+/// A stretch of a block's text with one style.
 pub struct Run {
-  pub len: usize;                // bytes
+  /// The length in bytes.
+  pub len: usize;
+  /// The style of those bytes.
   pub style: Style;
 }
 
+/// One paragraph, heading or list item: its text and the runs that style it. The runs' lengths add
+/// up to the text's length; `normalizeRuns` restores that shape after edits made by hand.
 pub struct Block is Default {
+  /// What the block is: one of the `BK_` constants.
   pub kind: u32;
-  pub depth: u32;                // list nesting, 0 is the outermost
+  /// How deep the block is in a list; 0 is the outermost. Not used by other kinds.
+  pub depth: u32;
+  /// How the lines are aligned: one of the `AL_` constants.
   pub align: u32;
+  /// The text, UTF-8.
   pub text: String;
+  /// The styled runs that cover the text exactly.
   pub runs: List[Run];
 
+  /// An empty paragraph, left aligned, with no text and no runs.
   pub fn init(self: &new) { *self = Block(BK_PARA, 0u32, AL_LEFT, String(), List[Run]()); }
 
+  /// A paragraph holding a copy of `text` in one run of `style`.
   pub fn fromText(text: &str, style: Style) Block {
     var b = Block();
     b.text = String.from(text);
@@ -73,35 +110,52 @@ pub struct Block is Default {
     b
   }
 
+  /// True for a bulleted or numbered list item.
   pub fn isList(self: &) bool { kind == BK_BULLET || kind == BK_NUMBER }
+  /// True for a heading of any level.
   pub fn isHeading(self: &) bool { kind >= BK_H1 && kind <= BK_H3 }
 }
 
 /// An image the document refers to. `pixels` may be empty (the host draws it from the number).
 pub struct ImageInfo {
-  pub w: f32;                    // the size it is shown at, pixels
+  /// The width it is shown at, in pixels.
+  pub w: f32;
+  /// The height it is shown at, in pixels.
   pub h: f32;
-  pub place: u32;                // PL_...
+  /// How it sits in the text: one of the `PL_` constants.
+  pub place: u32;
+  /// A text description, for a host that cannot show the image.
   pub alt: String;
-  pub pw: u32 = 0u32;            // the pixel grid (RGBA8), if the document carries one
+  /// The width of the pixel grid, if the document carries one (0 if not).
+  pub pw: u32 = 0u32;
+  /// The height of the pixel grid, if the document carries one (0 if not).
   pub ph: u32 = 0u32;
+  /// The pixel grid (RGBA8, `pw` by `ph`), or empty when the host draws the image from its number.
   pub pixels: List[u8];
 }
 
-/// A place in the document
+/// A place in the document: a block number and a byte offset in that block's text, on a
+/// character boundary.
 pub struct Pos {
+  /// The block's number in the document.
   pub block: usize;
-  pub off: usize;                // bytes
+  /// The byte offset in the block's text.
+  pub off: usize;
 
+  /// True if this place is before or the same as `o`.
   pub fn le(self: &, o: &Pos) bool { block < o.block || (block == o.block && off <= o.off) }
+  /// True if this place is strictly before `o`.
   pub fn lt(self: &, o: &Pos) bool { block < o.block || (block == o.block && off < o.off) }
+  /// True if both are the same place.
   pub fn same(self: &, o: &Pos) bool { block == o.block && off == o.off }
 }
 
+/// The place at byte `off` of block `block`.
 pub fn pos(block: usize, off: usize) Pos { Pos(block, off) }
 
 // ---- characters ----
 
+/// True if the byte is a UTF-8 continuation byte (not the first byte of a character).
 pub fn isContByte(b: u8) bool { b >= 128u8 && b < 192u8 }
 
 /// The offset of the character before `off`
@@ -151,6 +205,7 @@ pub fn nextWordOff(t: &str, off: usize) usize {
 
 // ---- copies (a List and a String have no copy of their own) ----
 
+/// A copy of a block: its text and runs are copied.
 pub fn cloneBlock(b: &Block) Block {
   var runs = List[Run].withCapacity(b.runs.len());
   var i = 0usize;
@@ -161,6 +216,8 @@ pub fn cloneBlock(b: &Block) Block {
   Block(b.kind, b.depth, b.align, String.from(b.text.view()), runs)
 }
 
+/// Copies `count` blocks of a list, starting at `first`, into a new list. The range must lie inside
+/// the list.
 pub fn cloneBlocks(blocks: &List[Block], first: usize, count: usize) List[Block] {
   var out = List[Block].withCapacity(count);
   var i = 0usize;
@@ -314,20 +371,32 @@ pub fn appendBlock(b: &mut Block, other: &Block) {
 
 // ---- style changes over a range ----
 
+/// A style change: set or clear bold (`StyleOp.on`).
 pub const OP_BOLD = 1u32;
+/// A style change: set or clear italic (`StyleOp.on`).
 pub const OP_ITALIC = 2u32;
+/// A style change: set or clear underline (`StyleOp.on`).
 pub const OP_UNDERLINE = 3u32;
+/// A style change: set the size in pixels (`StyleOp.num`).
 pub const OP_SIZE = 4u32;
+/// A style change: set the colour (`StyleOp.val`, 0xRRGGBBAA).
 pub const OP_COLOR = 5u32;
+/// A style change: set the link number (`StyleOp.val`, 0 for none).
 pub const OP_LINK = 6u32;
 
+/// One change to a style: which field (`kind`, an `OP_` constant) and the new value.
 pub struct StyleOp {
+  /// Which field changes: one of the `OP_` constants.
   pub kind: u32;
-  pub on: bool;                  // for bold, italic, underline
-  pub num: f32;                  // for size
-  pub val: u32;                  // for colour and link
+  /// The new value for bold, italic and underline.
+  pub on: bool;
+  /// The new value for size.
+  pub num: f32;
+  /// The new value for colour and link.
+  pub val: u32;
 }
 
+/// Makes the change `op` to the style `s`.
 pub fn applyOp(s: &mut Style, op: &StyleOp) {
   if op.kind == OP_BOLD { s.bold = op.on; }
   else if op.kind == OP_ITALIC { s.italic = op.on; }
@@ -337,6 +406,7 @@ pub fn applyOp(s: &mut Style, op: &StyleOp) {
   else if op.kind == OP_LINK { s.link = op.val; }
 }
 
+/// True if the style already has what `op` would set.
 pub fn hasOp(s: &Style, op: &StyleOp) bool {
   if op.kind == OP_BOLD { return s.bold == op.on; }
   if op.kind == OP_ITALIC { return s.italic == op.on; }

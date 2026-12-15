@@ -3,7 +3,7 @@
 // A Writer is told what to write, in order, and keeps the text and the state
 // it needs to get the commas, colons, quotes and indentation right:
 //
-//   mut w = Writer(WriteOptions.standard());
+//   var w = Writer(WriteOptions.standard());
 //   w.beginObject();
 //   w.key("name");  w.string("hello");
 //   w.key("tags");  w.beginArray();  w.int(1i64);  w.boolean(true);  w.endArray();
@@ -18,6 +18,7 @@
 
 // An open array or object
 struct OpenFrame {
+  /// Whether it is an object (else an array).
   pub isObject: bool;
   /// Elements or members written so far
   pub count: usize;
@@ -25,7 +26,16 @@ struct OpenFrame {
   pub owed: bool;
 }
 
+/// A JSON text built value by value, with no tree: tell it what to write, in order, then take
+/// the text from `finish`.
+///
+/// Make one with `Writer(WriteOptions.standard())`. It gets the commas, colons, quotes and
+/// indentation right. A call out of order (a value where a key belongs, an end with nothing open,
+/// a second top-level value) or a value JSON cannot hold (NaN, infinity, a number whose text is
+/// not a number, a string that is not UTF-8) does not stop the program: the Writer remembers the
+/// first such failure, writes nothing more, and `finish` answers it.
 pub struct Writer {
+  /// How the text is written.
   pub opts: WriteOptions;
   out: String;
   open: List[OpenFrame];
@@ -33,6 +43,7 @@ pub struct Writer {
   failed: bool;
   err: JsonError;
 
+  /// Makes an empty writer with options `opts`; the constructor behind `Writer(opts)`.
   pub fn init(self: &new, opts: WriteOptions) {
     *self = Writer(opts, String(), List[OpenFrame](), false, false, JsonError.none());
   }
@@ -93,6 +104,8 @@ pub struct Writer {
     r
   }
 
+  /// Opens an object, a value like any other (a top-level value, an array element, or the value
+  /// of the key just written). Write its members with `key` and a value, then `endObject`.
   pub fn beginObject(self: &mut) {
     let r = self.lead();
     if r == 0usize { return; }
@@ -100,6 +113,7 @@ pub struct Writer {
     self.open.push(OpenFrame(true, 0usize, false));
   }
 
+  /// Opens an array, a value like any other. Write its elements, then `endArray`.
   pub fn beginArray(self: &mut) {
     let r = self.lead();
     if r == 0usize { return; }
@@ -107,8 +121,11 @@ pub struct Writer {
     self.open.push(OpenFrame(false, 0usize, false));
   }
 
+  /// Closes the open object; a failure (`WriteOrder`) if the innermost open thing is not one, or
+  /// a key is still owed its value.
   pub fn endObject(self: &mut) { self.end(true); }
 
+  /// Closes the open array; a failure (`WriteOrder`) if the innermost open thing is not one.
   pub fn endArray(self: &mut) { self.end(false); }
 
   fn end(self: &mut, isObject: bool) {
@@ -171,6 +188,7 @@ pub struct Writer {
     }
   }
 
+  /// A string value, escaped; a failure (`WriteValue`) if `s` is not UTF-8.
   pub fn string(self: &mut, s: &str) {
     let r = self.lead();
     if r == 0usize { return; }
@@ -188,12 +206,14 @@ pub struct Writer {
     self.out.append(text);
   }
 
+  /// An integer value, in decimal.
   pub fn int(self: &mut, n: i64) {
     let r = self.lead();
     if r == 0usize { return; }
     appendDecimal(&mut self.out, r == 2usize, n < 0i64, if n < 0i64 { 0u64 - u64.from(n) } else { u64.from(n) });
   }
 
+  /// An unsigned integer value, in decimal.
   pub fn uint(self: &mut, n: u64) {
     let r = self.lead();
     if r == 0usize { return; }
@@ -214,11 +234,13 @@ pub struct Writer {
     }
   }
 
+  /// A `true` or `false` value.
   pub fn boolean(self: &mut, b: bool) {
     if !self.beforeValue() { return; }
     if b { self.out.append("true"); } else { self.out.append("false"); }
   }
 
+  /// A `null` value.
   pub fn nullValue(self: &mut) {
     if !self.beforeValue() { return; }
     self.out.append("null");

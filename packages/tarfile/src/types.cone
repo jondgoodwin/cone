@@ -1,68 +1,74 @@
 // ======== Steps, failure, entries and options ========
 
-/// What a `pull` of a TarReader found
+/// What a `pull` of a TarReader found.
 pub enum Step {
-  // The reader holds no more of the archive than it has used: feed more, or 'finish' and pull again
+  /// The reader holds no more of the archive than it has used: feed more, or `finish` and pull again.
   NeedInput;
-  // An entry's header was read: 'current()' describes it, and its data (if any) follows as Data
+  /// An entry's header was read: `current()` describes it, and its data (if any) follows as `Data`.
   Begin;
-  // Some of the entry's data was appended to the buffer given to 'pull'
+  /// Some of the entry's data was appended to the buffer given to `pull`.
   Data;
-  // The entry is complete (its data and the padding after it have all gone by)
+  /// The entry is complete (its data and the padding after it have all gone by).
   End;
-  // The archive is over: its end marker was read, or its bytes ended between entries
+  /// The archive is over: its end marker was read, or its bytes ended between entries.
   Done;
-  // The archive is not good; 'error()' says why
+  /// The archive is not good; `error()` says why.
   Failed;
 }
 
-/// What a `pull` of a TarWriter found
+/// What a `pull` of a TarWriter found.
 pub enum Status {
-  // Everything written so far has been pulled: add another entry, or 'finish'
+  /// Everything written so far has been pulled: add another entry, or `finish`.
   NeedInput;
-  // The limit of this pull was reached; more is ready, pull again
+  /// The limit of this pull was reached; more is ready, pull again.
   MoreOutput;
-  // The archive is finished and every byte has been pulled
+  /// The archive is finished and every byte has been pulled.
   Done;
 }
 
-/// What kind of thing went wrong
+/// What kind of thing went wrong.
 pub enum ErrorKind {
-  // A header is not a ustar header (no 'ustar' magic): these bytes are not a tar archive of the kind read here
+  /// A header is not a ustar header (no `ustar` magic): these bytes are not a tar archive of the kind
+  /// read here.
   NotTar;
-  // The archive ends inside a header, an entry's data or its padding
+  /// The archive ends inside a header, an entry's data or its padding.
   Truncated;
-  // A header is not what the format says: a checksum that fails, a number that is not octal, a name that is
-  // not UTF-8, a folder or link that carries data
+  /// A header is not what the format says: a checksum that fails, a number that is not octal, a name that
+  /// is not UTF-8, a folder or link that carries data.
   Corrupt;
-  // The archive is well formed but asks for something this package does not do: an entry type other than a
-  // file, a folder or a symbolic link, a GNU long-name record, a PAX record other than 'path' and 'size', a
-  // number in base 256
+  /// The archive is well formed but asks for something this package does not do: an entry type other than
+  /// a file, a folder or a symbolic link, a GNU long-name record, a PAX record other than `path` and
+  /// `size`, a number in base 256.
   Unsupported;
-  // An extended header or a size is larger than a limit allows
+  /// An extended header or a size is larger than a limit allows.
   TooLarge;
-  // The caller asked for something that cannot be written: a name that is empty or does not fit in ustar, a
-  // mode or time that does not fit its field, an entry added after 'finish'
+  /// The caller asked for something that cannot be written: a name that is empty or does not fit in
+  /// ustar, a mode or time that does not fit its field, an entry added after `finish`.
   BadArgument;
-  // A read could not get a buffer from the pool for bytes that arrived in pieces; the read ends here, the
-  // process is fine
+  /// A read could not get a buffer from the pool for bytes that arrived in pieces; the read ends here,
+  /// the process is fine.
   Overloaded;
 }
 
 /// Why an operation failed: what kind, where in the archive (a byte offset, 0 if none applies), and a
 /// sentence that says what and, where there is one, names the entry.
 pub struct TarError is Error {
+  /// What kind of failure it is.
   pub kind: ErrorKind;
+  /// The byte offset in the archive where it was found, or 0 if none applies.
   pub offset: u64;
+  /// A sentence saying what went wrong, naming the entry where there is one.
   pub reason: String;
 
+  /// Makes an error from its kind, offset and reason (the reason is copied).
   pub fn make(kind: ErrorKind, offset: u64, reason: &str) TarError {
     TarError(kind, offset, String.from(reason))
   }
 
-  /// The reason, as one line for a person
+  /// The reason, as one line for a person.
   pub fn toText(self: &, out: &uni TextOut) { out <- reason.view(); }
 
+  /// Returns an independent copy of the error.
   pub fn clone(self: &) TarError {
     TarError(kind, offset, reason.clone())
   }
@@ -80,8 +86,11 @@ fn about(first: &str, name: &str, rest: &str) String {
 
 /// What an entry is. Other types (hard links, devices, pipes, ...) are refused when read.
 pub enum EntryKind {
+  /// A regular file; its data follows the header.
   File;
+  /// A folder; it carries no data.
   Dir;
+  /// A symbolic link; `Entry.link` holds its target and it carries no data.
   Symlink;
 }
 
@@ -95,6 +104,7 @@ pub struct Entry {
   /// The name is given as stored: it may be absolute or contain `..`. Code that writes entries to disk must
   /// check each name before using it as a path, or an archive can write outside the folder it is unpacked into.
   pub name: String;
+  /// Whether the entry is a file, a folder or a symbolic link.
   pub kind: EntryKind;
   /// The bytes of data that follow the header (a PAX `size` record replaces the field); 0 for a folder or link
   pub size: u64;
@@ -107,10 +117,12 @@ pub struct Entry {
   /// Where the entry's header starts in the archive (an extended header before it is counted)
   pub offset: u64;
 
+  /// An empty entry: a file with no name, size, mode, time or link.
   pub fn blank() Entry {
     Entry(String(), EntryKind.File, 0u64, 0u32, 0i64, String(), 0u64)
   }
 
+  /// Returns an independent copy of the entry.
   pub fn clone(self: &) Entry {
     Entry(name.clone(), kind, size, mode, mtime, link.clone(), offset)
   }
@@ -123,6 +135,7 @@ pub struct EntryOptions {
   /// Modification time, seconds since 1970 UTC (not negative)
   pub modified: i64;
 
+  /// The default options: mode 0 (the default for the entry's kind) and time 0.
   pub fn plain() EntryOptions {
     EntryOptions(0u32, 0i64)
   }

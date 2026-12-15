@@ -1,35 +1,70 @@
-//! The markup package: HTML and XML text read to a tree, and written, in Cone,
-//! with no C library. This part is the tree, the errors and notes, and the
-//! options; the reader is in reader.cone, the writer in writer.cone.
+//! Reads HTML and XML text into a tree, and writes a tree or built-up markup back to text, in Cone
+//! with no C library.
 //!
-//!   mod page;
-//!   import stdio use *;
-//!   import markup use *;
+//! `parseMarkup` and `parseMarkupWith` read text into a `MarkupDocument`: its `nodes` are the
+//! top-level `MarkupNode`s (text, comment, doctype, instruction, or a `MarkupElement` with
+//! `attrs` and `children`), its `notes` are what the reader forgave, and its `mode` is the mode
+//! used. `MarkupOptions` chooses the mode (`MarkupMode`) and the limits. `MarkupWriter` builds
+//! markup text call by call, escaping everything it is given; `writeMarkup` and `writeMarkupNode`
+//! write a tree.
 //!
-//!   fn main() i32 {
+//! What it has:
+//!
+//! - `parseMarkup(text)` and `parseMarkupWith(text, &opts)`: text to a `MarkupDocument`, in HTML or
+//!   XML mode, forgiving or (with `strict`) failing on the first oddity.
+//! - `MarkupElement`: `make`, `setAttr`, `add`, `addText` to build; `attr`, `hasAttr`, `len`, `at`,
+//!   `first`, `findAll` (a `MarkupFind` iterator), `text`, `isVoid` to ask.
+//! - `MarkupNote` and `MarkupNoteKind`: each thing forgiven, with offset, line and column.
+//! - `MarkupWriter`, `writeMarkup`, `writeMarkupNode`: text out, escaped by construction.
+//!
 //! ```cone
+//! mod example;
+//!
+//! import stdio use *;
+//! import collections use String;
+//! import markup use *;
+//!
+//! fn main() i32 {
 //!   match parseMarkup("<p class=intro>Fish &amp; chips<br>to go</p>") {
 //!     case let Ok(doc) {
 //!       match doc.root() {
 //!         case let Some(p) {
 //!           match p.attr("class") {                 // Some("intro"): borrowed from doc
-//!             case let Some(c) { printStr(c); }
+//!             case let Some(c) { printStr(c); printStr("\n"); }
 //!             case is None { }
 //!           }
 //!           let t = p.text();                        // "Fish & chipsto go"
 //!           printStr(t.view());
+//!           printStr("\n");
 //!         }
 //!         case is None { }
 //!       }
 //!     }
-//!     case let Err(e) { let m = String() <- e; printStr(m.view()); }
+//!     case let Err(e) {
+//!       let m = String() <- e;
+//!       printStr(m.view());
+//!       return 1i32;
+//!     }
+//!   }
+//!   var w = MarkupWriter(MarkupMode.Html);
+//!   w.doctype();
+//!   w.open("p");
+//!   w.attr("class", "intro");
+//!   w.text("Fish & chips <3");               // written as `Fish &amp; chips &lt;3`
+//!   w.close();
+//!   match w.finish() {
+//!     case let Ok(s) { printStr(s.view()); printStr("\n"); }
+//!     case let Err(e) {
+//!       let m = String() <- e;
+//!       printStr(m.view());
+//!       return 1i32;
+//!     }
 //!   }
 //!   0i32
+//! }
 //! ```
 //!
-//!   }
-//!
-//! METHOD CHOICES. Defaults a later design may revisit.
+//! READING.
 //!
 //! - The reader is forgiving, as HTML is written, so it nearly never fails. It
 //!   answers a MarkupDocument whose `notes` say everything it forgave (an
@@ -61,11 +96,11 @@
 //!   (a 20000-deep tree needs `maxDepth` raised, as the default is 256).
 //! - Written in Cone with no C call, no global that changes and no thread-local.
 //!
-//! THE WRITER (writer.cone). `MarkupWriter` writes markup text: `open`, `attr`, `text`, `close`, `comment`,
+//! WRITING. `MarkupWriter` writes markup text: `open`, `attr`, `text`, `close`, `comment`,
 //! `doctype`, `xmlDeclaration`, `element`, `node` (a tree read earlier), `unescaped`, then `finish`, which
 //! answers the text or the first failure. Every string the caller gives is escaped by construction, so a
 //! page built from untrusted text cannot be broken out of; only `unescaped` (grep for it) writes a string
-//! as it is. Choices a user will meet:
+//! as it is. What to expect:
 //!
 //! - A name (element or attribute) must be letters, digits, `-`, `_`, `.`, `:` and start with a letter,
 //!   `_` or `:`; a byte of 0x80 or more counts as a letter, as the reader reads it. Any other name is a
@@ -83,48 +118,60 @@
 //! - A call out of order, or a refused string, does not stop the program: the writer keeps the first
 //!   failure, writes nothing more, and `finish` answers it.
 
+// Implementation notes (how the package is written; the guide above says what it does).
+//
+// This file holds the tree, the notes, the errors and the options. The reader (reader.cone) is one
+// pass over the bytes with an explicit stack of open elements, and the entity table (entities.cone) is
+// a sorted string searched by bisection; the writer (writer.cone) funnels every byte through four
+// private functions. Walking (`text`, `findAll`) and dropping a tree use lists, not recursion, so
+// depth costs memory and not the stack.
+
 mod markup;
 
 import collections use String, List, ListIter;
 
 // -------- how a text is read --------
 
-/// HTML or XML
+/// How a text is read or written: as HTML, as XML, or (reading only) as whichever the text looks like.
 pub enum MarkupMode {
-  // Xml when the text starts (after a byte order mark and white space) with '<?xml', else Html
+  /// Read as XML when the text starts (after a byte order mark and white space) with `<?xml`, else
+  /// as HTML; written as HTML.
   Auto;
+  /// HTML rules: names in lower case, void elements, raw `script` and `style`, optional end tags.
   Html;
+  /// XML rules: names keep their case, every element must be closed, empty elements are `<name/>`.
   Xml;
 }
 
-/// What the reader forgave, as a note's kind
+/// What the reader forgave, as a note's kind.
 pub enum MarkupNoteKind {
-  // An element was open when the text ended or when an outer element's end tag closed it
+  /// An element was open when the text ended or when an outer element's end tag closed it.
   UnclosedElement;
-  // An end tag with nothing open to close; it is dropped
+  /// An end tag with nothing open to close; it is dropped.
   StrayEndTag;
-  // A '<' that starts nothing; it is kept as text
+  /// A `<` that starts nothing; it is kept as text.
   StrayLessThan;
-  // '&name;' where the name is not known; kept as written
+  /// `&name;` where the name is not known; kept as written.
   UnknownEntity;
-  // '&#...;' out of range, a surrogate or NUL; read as U+FFFD
+  /// `&#...;` out of range, a surrogate or NUL; read as U+FFFD.
   BadNumericEntity;
-  // '&amp' or '&#65' without its ';'
+  /// `&amp` or `&#65` without its `;`.
   MissingSemicolon;
-  // An attribute name given twice in one tag; the first value is kept
+  /// An attribute name given twice in one tag; the first value is kept.
   DuplicateAttribute;
-  // The text ended inside a tag, comment, CDATA, doctype or instruction
+  /// The text ended inside a tag, comment, CDATA, doctype or instruction.
   UnterminatedConstruct;
-  // A character a name may not hold
+  /// A character a name may not hold.
   BadName;
-  // No element at the top of the text
+  /// No element at the top of the text.
   NoRoot;
-  // The notes passed 'MarkupOptions.maxNotes'; the rest are dropped
+  /// The notes passed `MarkupOptions.maxNotes`; the rest are dropped.
   TooManyNotes;
 }
 
-/// How a text is read
+/// How a text is read: the mode and the limits.
 pub struct MarkupOptions {
+  /// How the text is read; `MarkupMode.Auto` decides from the text.
   pub mode: MarkupMode;
   /// The most elements open at once; a text that nests deeper is an error
   pub maxDepth: usize;
@@ -143,12 +190,17 @@ pub struct MarkupOptions {
 
 /// Something the reader forgave, and where: the byte at fault, with its offset
 /// in bytes from the start of the text and its line and column (from 1, in
-/// bytes). `detail` says which element or entity, or what.
+/// bytes).
 pub struct MarkupNote {
+  /// What was forgiven.
   pub kind: MarkupNoteKind;
+  /// Bytes from the start of the text to the byte at fault.
   pub offset: usize;
+  /// Line of that byte, from 1.
   pub line: u32;
+  /// Column of that byte in bytes, from 1.
   pub column: u32;
+  /// Which element or entity, or what; may be empty.
   pub detail: String;
 
   /// One line for a person: `markup: line 3, column 9: unclosed element: p`
@@ -157,6 +209,7 @@ pub struct MarkupNote {
     out <- noteWords(kind), detail.view();
   }
 
+  /// A copy of the note.
   pub fn clone(self: &) MarkupNote {
     MarkupNote(kind, offset, line, column, detail.clone())
   }
@@ -183,9 +236,13 @@ fn noteWords(k: MarkupNoteKind) &str {
 /// where, in bytes from the start of the text, and the line and column of that
 /// byte; a writing one holds line 0.
 pub struct MarkupError is Error {
+  /// Bytes from the start of the text to the byte at fault; 0 for a writing failure.
   pub offset: usize;
+  /// Line of that byte, from 1; 0 for a writing failure.
   pub line: u32;
+  /// Column of that byte in bytes, from 1; 0 for a writing failure.
   pub column: u32;
+  /// What went wrong, in words.
   pub reason: String;
 
   /// One line for a person: `markup: line 1, column 9: ...`
@@ -195,6 +252,7 @@ pub struct MarkupError is Error {
     out <- reason.view();
   }
 
+  /// A copy of the error.
   pub fn clone(self: &) MarkupError {
     MarkupError(offset, line, column, reason.clone())
   }
@@ -204,34 +262,48 @@ pub struct MarkupError is Error {
 
 /// One attribute; a valueless one has the value ""
 pub struct MarkupAttr {
+  /// The attribute's name, as written.
   pub name: String;
+  /// The attribute's value, with entities decoded.
   pub value: String;
 
+  /// A copy of the attribute.
   pub fn clone(self: &) MarkupAttr { MarkupAttr(name.clone(), value.clone()) }
 }
 
+/// The attributes of an element, in the order written.
 pub alias MarkupAttrs = List[MarkupAttr];
+/// The notes of a document, in the order met.
 pub alias MarkupNotes = List[MarkupNote];
 
-/// A piece of a document
+/// A piece of a document.
 pub enum MarkupNode {
+  /// Character data, entities decoded (CDATA is text too).
   Text(String);
-  // Between '<!--' and '-->'
+  /// The text between `<!--` and `-->`.
   Comment(String);
-  // What follows '<!DOCTYPE', without the '>' or the white space around it
+  /// What follows `<!DOCTYPE`, without the `>` or the white space around it.
   Doctype(String);
-  // What is between '<?' and '?>'
+  /// What is between `<?` and `?>`.
   Instruction(String);
+  /// An element with its attributes and children.
   Element(MarkupElement);
 
+  /// A Text node holding a copy of s.
   pub fn fromText(s: &str) MarkupNode { MarkupNode.Text(String.from(s)) }
+  /// A Comment node holding a copy of s.
   pub fn fromComment(s: &str) MarkupNode { MarkupNode.Comment(String.from(s)) }
+  /// An Element node that takes e.
   pub fn fromElement(e: MarkupElement) MarkupNode { MarkupNode.Element(e) }
 
+  /// Whether this is a Text node.
   pub fn isText(self: &MarkupNode) bool { self is Text }
+  /// Whether this is an Element node.
   pub fn isElement(self: &MarkupNode) bool { self is Element }
+  /// Whether this is a Comment node.
   pub fn isComment(self: &MarkupNode) bool { self is Comment }
 
+  /// The text of a Text node, borrowed from the node; None for any other kind.
   pub fn asText(self: &MarkupNode) Option[&str] {
     match self {
       case let Text(s) { Some[&str](s.view()) }
@@ -239,6 +311,7 @@ pub enum MarkupNode {
     }
   }
 
+  /// The element of an Element node, borrowed from the node; None for any other kind.
   pub fn asElement(self: &MarkupNode) Option[&MarkupElement] {
     match self {
       case let Element(e) { Some[&MarkupElement](e) }
@@ -246,6 +319,7 @@ pub enum MarkupNode {
     }
   }
 
+  /// A deep copy of the node and everything below it.
   pub fn clone(self: &MarkupNode) MarkupNode {
     match self {
       case let Text(s) { MarkupNode.Text(s.clone()) }
@@ -257,16 +331,20 @@ pub enum MarkupNode {
   }
 }
 
+/// The children of an element, or the top-level nodes of a document.
 pub alias MarkupNodes = List[MarkupNode];
 
-/// An element: its name (lower case in Html mode), attributes in the order
-/// written, children, and where its start tag is (line and column from 1; 0
-/// for an element built by hand)
+/// An element: its name, attributes, children, and where its start tag is.
 pub struct MarkupElement {
+  /// The tag name, with any namespace prefix; lower case when read in Html mode.
   pub name: String;
+  /// The attributes, in the order written.
   pub attrs: MarkupAttrs;
+  /// The content, in document order.
   pub children: MarkupNodes;
+  /// Line of the start tag, from 1; 0 for an element built by hand.
   pub line: u32;
+  /// Column of the start tag in bytes, from 1; 0 for an element built by hand.
   pub column: u32;
 
   // -------- building --------
@@ -307,6 +385,7 @@ pub struct MarkupElement {
     None
   }
 
+  /// Whether the element has an attribute of that name.
   pub fn hasAttr(self: &, name: &str) bool {
     var i = 0usize;
     while i < attrs.len() {
@@ -319,6 +398,7 @@ pub struct MarkupElement {
   /// How many children
   pub fn len(self: &) usize { children.len() }
 
+  /// The child at index i, borrowed; None past the end.
   pub fn at(self: &, i: usize) Option[&MarkupNode] { children.get(i) }
 
   /// The elements below this one named name, in document order, depth first,
@@ -371,6 +451,7 @@ pub struct MarkupElement {
     }
   }
 
+  /// A deep copy of the element and everything below it.
   pub fn clone(self: &) MarkupElement {
     var a = MarkupAttrs();
     var i = 0usize;
@@ -392,6 +473,7 @@ pub struct MarkupFind['a] is Iterator[&MarkupElement] {
   path: List[usize];
   name: String;
 
+  /// The next matching element, borrowed from the tree; None when there are no more.
   pub fn next(self: &mut) Option[&'a MarkupElement] {
     while self.path.len() > 0usize {
       let top = self.path.len() - 1usize;
@@ -424,7 +506,9 @@ pub struct MarkupFind['a] is Iterator[&MarkupElement] {
 
 /// What a read gives: the top-level nodes, what was forgiven, and the mode used
 pub struct MarkupDocument {
+  /// The top-level nodes, in document order.
   pub nodes: MarkupNodes;
+  /// Everything the reader forgave; empty for well-formed text.
   pub notes: MarkupNotes;
   /// Html or Xml: what Auto came to
   pub mode: MarkupMode;
@@ -442,6 +526,7 @@ pub struct MarkupDocument {
     None
   }
 
+  /// Whether the reader forgave anything.
   pub fn hasNotes(self: &) bool { notes.len() > 0usize }
 }
 

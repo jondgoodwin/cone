@@ -30,6 +30,10 @@
 // The model is the linear stack every editor uses (a new command after an undo throws the redo
 // branch away); an undo TREE (Emacs undo-tree, Vim) is not built.
 
+/// An undo and redo history of the commands of any editor, where `C` is the editor's own command type.
+///
+/// The editor changes its document itself, then records the change with `push`; the history
+/// only stores, groups and replays. See the notes at the top of the file for groups and merging.
 pub struct History[C] {
   cmds: List[C];                 // every recorded command, oldest first
   ends: List[usize];             // for each group, the index in cmds just after its last command
@@ -40,6 +44,7 @@ pub struct History[C] {
   mergeOk: bool = false;         // the last group may take another command by merging
   saved: i64 = 0i64;             // the value of 'top' at the save point, or -1 when it is out of reach
 
+  /// An empty history, with its save point at the start.
   pub fn make() History[C] {
     History[C](List[C](), List[usize](), List[u32]())
   }
@@ -116,10 +121,15 @@ pub struct History[C] {
 
   // ---- replay ----
 
+  /// Whether there is a step to undo.
   pub fn canUndo(self: &) bool {top > 0usize}
+  /// Whether there is an undone step to redo.
   pub fn canRedo(self: &) bool {top < ends.len()}
+  /// How many steps can be undone.
   pub fn undoCount(self: &) usize {top}
+  /// How many steps can be redone.
   pub fn redoCount(self: &) usize {ends.len() - top}
+  /// How many commands are stored, in all steps.
   pub fn commandCount(self: &) usize {cmds.len()}
 
   /// Undoes the latest step: apply(target, command, true) for each command of it, last to first.
@@ -157,11 +167,13 @@ pub struct History[C] {
 
   // ---- the save point ----
 
+  /// Remembers that the document is saved now, and stops merging into the last step.
   pub fn markSaved(self: &mut) {
     saved = i64.from(top);
     mergeOk = false;
   }
 
+  /// Whether the history stands anywhere but at the save point.
   pub fn isDirty(self: &) bool {saved != i64.from(top)}
 
   /// Forgets all steps (a document was reloaded)

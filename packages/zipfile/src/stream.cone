@@ -60,35 +60,42 @@
 
 /// What a pull found
 pub enum Step {
-  // Everything fed is used: feed more, or 'finish' and pull again
+  /// Everything fed is used: feed more, or `finish` and pull again.
   NeedInput;
-  // An entry begins: 'current()' describes it
+  /// An entry begins: `current()` describes it.
   Begin;
-  // The buffer was given decompressed data of the entry (at least one byte); pull again
+  /// The buffer was given decompressed data of the entry (at least one byte); pull again.
   Data;
-  // The entry is complete, its size and CRC-32 checked
+  /// The entry is complete, its size and CRC-32 checked.
   End;
-  // The archive is complete and its central directory agrees with every entry
+  /// The archive is complete and its central directory agrees with every entry.
   Done;
-  // The archive is not good: 'error()' says why
+  /// The archive is not good: `error()` says why.
   Failed;
 }
 
 /// What an entry's local header says
 pub struct Local {
+  /// The name as UTF-8 text (as `Entry.name`).
   pub name: String;
+  /// The name's bytes exactly as stored.
   pub rawName: List[u8];
+  /// The compression method: 0 stored, 8 deflate, 93 zstd.
   pub method: u16;
+  /// The general-purpose flag bits (3 means a data descriptor follows the data).
   pub flags: u16;
   /// The CRC-32 and sizes the header gives (zero for an entry with a data descriptor)
   pub crc: u32;
+  /// The stored size of the entry's data, in bytes (0 with a data descriptor).
   pub compressedSize: u64;
+  /// The decompressed size of the entry's data, in bytes (0 with a data descriptor).
   pub size: u64;
   /// Where the local header starts in the archive
   pub offset: u64;
   /// The header has a zip64 extra field (so a data descriptor after the data has 8-byte sizes)
   pub zip64: bool;
 
+  /// An empty header, what `current()` answers before any entry has begun.
   pub fn blank() Local {
     Local(String(), List[u8](), 0u16, 0u16, 0u32, 0u64, 0u64, 0u64, false)
   }
@@ -108,12 +115,19 @@ struct Seen {
 }
 
 enum Mode {
+  /// Reading the next local header (or the start of the central directory).
   Head;
+  /// Delivering the data of an entry.
   Body;
+  /// Passing over the entry's remaining stored bytes after its codec has finished.
   Skip;
+  /// Checking the entry's size and CRC-32, and ending it.
   Finish;
+  /// Reading the data descriptor after an entry's data.
   Descriptor;
+  /// Reading the central directory and end records.
   Tail;
+  /// The stream is Done or Failed.
   Over;
 }
 
@@ -210,7 +224,7 @@ fn zstdFaultOf(label: &str, zd: &zstd.Decompressor, at: u64) ZipError {
   }
 }
 
-/// An archive being read as it arrives. See the top of this file.
+/// An archive being read as it arrives: `feed` its bytes, `pull` entries and their decompressed data.
 pub struct ArchiveStream is Move {
   rd: Reader;
   ended: bool;
