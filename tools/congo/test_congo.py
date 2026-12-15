@@ -4836,6 +4836,33 @@ class BuildCache(unittest.TestCase):
         self.assertIn("changed since Congo read it", run.stderr)
         self.assertIn("package app", run.stderr)
 
+    def test_a_nested_module_changed_during_the_build_is_refused(self):
+        """The same, where the file that changes belongs to a module two levels
+        down (app > sub > deep): the comparison sees nesting, so Congo
+        refuses (review of row 1544)."""
+        app = self.chain()
+        self.env["CONEC"] = str(self.wrapper())
+        self.env["CONESTD"] = str(congo.conestd_path(self.conec))
+        write(app / "src" / "sub" / "sub.cone", """
+            mod sub;
+            """)
+        deep = app / "src" / "sub" / "deep.cone"
+        write(deep, """
+            mod deep;
+            """)
+        later = self.root / "deep-later.cone"
+        write(later, """
+            mod deep;
+
+            import libc;
+            """)
+        self.env["CONGO_TEST_EDIT"] = str(deep)
+        self.env["CONGO_TEST_EDIT_FROM"] = str(later)
+        run = self.congo("run", cwd=app, ok=False)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("changed since Congo read it", run.stderr)
+        self.assertIn("package app", run.stderr)
+
     def test_a_compile_that_fails_or_is_killed_leaves_no_key(self):
         app = self.chain()
         out = app / "build" / "debug"
