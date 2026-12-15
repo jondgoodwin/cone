@@ -467,6 +467,19 @@ https://cone.jondgoodwin.com/download.html
 """
 
 
+def llvm_linkage(ldd_output: str) -> str:
+    """"static" when `ldd` names no libLLVM; otherwise refuse: the archive would not run on a
+    machine without LLVM. The build falls back to the shared library when the LLVM install has
+    no libPolly.a (CMakeLists.txt, "No Polly archive")."""
+    shared = [line.split()[0] for line in ldd_output.splitlines() if "libLLVM" in line]
+    if shared:
+        raise ReleaseError(
+            f"conec links {shared[0]} instead of LLVM statically, so the archive needs LLVM installed. "
+            "The LLVM install it was built against has no libPolly.a: install libpolly-23-dev at the "
+            "same version as llvm-23-dev, or build in tools/release/linux-build.Dockerfile")
+    return "static"
+
+
 def build_linux(args: argparse.Namespace) -> None:
     if sys.platform != "linux":
         raise ReleaseError("the linux archive is built on Linux x86-64")
@@ -489,13 +502,14 @@ def build_linux(args: argparse.Namespace) -> None:
     shutil.copy2(build / "conec", bin_ / "conec")
     shutil.copy2(build / "libconestd.a", bin_ / "libconestd.a")
     run(["strip", "--strip-all", bin_ / "conec"])
+    linkage = llvm_linkage(subprocess.run(["ldd", bin_ / "conec"], capture_output=True, text=True, check=True).stdout)
     (bin_ / "congo").write_text(CONGO_SH, encoding="utf-8", newline="\n")
     (root / "README.txt").write_text(README_LINUX, encoding="utf-8", newline="\n")
     shutil.copy2(llvm_license(args.llvm_license), root / "licenses" / "LICENSE-LLVM-Apache-2.0-with-LLVM-exception.txt")
     (root / "BUILD-INFO.txt").write_text(
         f"commit {source.full}\n"
         f"built on {subprocess.run(['lsb_release', '-ds'], capture_output=True, text=True).stdout.strip()}\n"
-        f"llvm {subprocess.run(['llvm-config-23', '--version'], capture_output=True, text=True).stdout.strip()} (static)\n"
+        f"llvm {subprocess.run(['llvm-config-23', '--version'], capture_output=True, text=True).stdout.strip()} ({linkage})\n"
         f"glibc {subprocess.run(['ldd', '--version'], capture_output=True, text=True).stdout.splitlines()[0]}\n"
         f"conec sha256 {sha256_of(bin_ / 'conec')}\n", encoding="utf-8", newline="\n")
 
