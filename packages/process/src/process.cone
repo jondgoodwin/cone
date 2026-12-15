@@ -37,6 +37,15 @@
 //   process.commandLine(args)     the line 'run' hands Windows for args
 //   process.args()                this program's arguments, in UTF-8 (env.args())
 //   process.currentExe()          this program's executable, a Path
+//   Options.watch                 a call 'run' makes just before it ends a child
+//
+// **Watching a child.** With 'Options.watch: Some(&hook)', 'run' calls
+// 'hook(kind, process, pid, tid, words)' while the child is still whole, on the
+// calling thread, just before it ends the child: kind 1 (Windows, a child run
+// with 'crashReport: false', at the second-chance exception) or 2 (its time ran
+// out). The hook may read the child (stacks, a minidump) and must not end it. Congo's
+// hang and crash record (CONE_HANG_DIR) is built on it. Children from 'launch' are not
+// watched.
 //
 // Two systems run programs by two designs, and the package gives the same
 // interface over both; where they differ it is said below ('#if #os == .windows'
@@ -829,6 +838,26 @@ pub struct Options {
   pub removeEnv: Option[List[String]] = None;
   // Start the child's environment empty, rather than from this program's: it holds then only what 'env' sets
   pub clearEnv: bool = false;
+  /// A call `run` makes while a child it is about to end is still whole, so a supervisor (a test runner, a
+  /// crash recorder) can look at it first: read its threads' stacks, write a minidump. None calls nothing.
+  /// `run` only; children from `launch` are not watched.
+  ///
+  /// The call is `watch(kind, process, pid, tid, words)`, made on the thread that called `run`, just before the
+  /// child is ended; it must not end the child itself. `kind` is 1 (Windows only, and only for a child run with
+  /// `crashReport: false`) when the child hit a second-chance exception: `tid` is the thread it came in on and
+  /// `words` points at the 20 words of the debug event's union (the exception's code, flags, record and address,
+  /// its parameter count and first parameters). `kind` is 2 when the child's time ran out: `tid` is 0 and `words`
+  /// null. `process` is the child's process handle (Windows; PROCESS_ALL_ACCESS) or its pid (POSIX), and `pid` is
+  /// its id.
+  pub watch: Option[&fn(kind: u32, process: usize, pid: u32, tid: u32, words: *u64)] = None;
+}
+
+// Tell the watcher, if there is one, that the child is about to be stopped for its time
+fn notifyTime(opts: &Options, process: usize, pid: u32) {
+  match opts.watch {
+    case let Some(f) { f(2u32, process, pid, 0u32, null); }
+    case is None {}
+  }
 }
 
 // One variable for a child's environment: a name and its value, both UTF-8
@@ -1756,6 +1785,8 @@ struct Debuggee {
   pub seenBreakpoint: bool;
   pub exited: bool;
   pub ev: DebugEvent;
+  pub pid: u32;
+  pub watch: Option[&fn(kind: u32, process: usize, pid: u32, tid: u32, words: *u64)];
 }
 
 // Handle the debuggee's events that come within ms milliseconds; whether it
@@ -1779,8 +1810,12 @@ fn pump(d: &uni Debuggee, ms: u32) bool {
       else if firstChance {
         status = dbgNotHandled;
       }
-      else if TerminateProcess(d.child, code) == 0i32 {
-        status = dbgNotHandled;
+      else {
+        match d.watch {
+          case let Some(f) { f(1u32, d.child, d.pid, d.ev.tid, &d.ev.u as *u64); }
+          case is None {}
+        }
+        if TerminateProcess(d.child, code) == 0i32 { status = dbgNotHandled; }
       }
     }
     else if d.ev.code == createProcessDebugEvent || d.ev.code == loadDllDebugEvent {
@@ -1832,7 +1867,7 @@ fn debuggeeThread(arg: usize) u32 {
   SetEvent(done);
   // From here the caller's record is not ours
   if code != 0u32 || mine == 0usize { return 0u32; }
-  var d = Debuggee(true, mine, false, false, DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64));
+  var d = Debuggee(true, mine, false, false, DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64), 0u32, None);
   while !d.exited {
     if pump(&uni d, 100u32) { break; }
     if WaitForSingleObject(mine, 0u32) == 0u32 {
@@ -2038,7 +2073,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
 
   // Run as this program's debuggee, its events are handled while it runs
   var dbg = Debuggee(!opts.crashReport, pi.hProcess, false, false,
-    DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64));
+    DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64), pi.dwProcessId, opts.watch);
 
   // Both outputs at once, so that a child blocked writing one is never
   // waiting on a reader blocked on the other
@@ -2076,6 +2111,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
     }
     else if r == waitTimeout {
       timedOut = true;
+      notifyTime(&opts, pi.hProcess, pi.dwProcessId);
       stop(job, pi.hProcess);
       cancel(&uni so);
       cancel(&uni se);
@@ -2104,6 +2140,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
     while !pump(&uni dbg, waitFor(timed, deadline, true)) && !timedOut {
       if timed && remaining(timed, deadline) == 0u32 {
         timedOut = true;
+        notifyTime(&opts, pi.hProcess, pi.dwProcessId);
         stop(job, pi.hProcess);
       }
     }
@@ -2115,6 +2152,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
   }
   else if !timedOut && WaitForSingleObject(pi.hProcess, remaining(timed, deadline)) == waitTimeout {
     timedOut = true;
+    notifyTime(&opts, pi.hProcess, pi.dwProcessId);
     stop(job, pi.hProcess);
   }
   WaitForSingleObject(pi.hProcess, infinite);
@@ -2434,6 +2472,7 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
     let ready = pollFds(pp, 3u64, remainingMs(timed, deadline));
     if ready == 0i32 {
       timedOut = true;
+      notifyTime(&opts, usize.from(pid), u32.from(pid));
       stopGroup(pid, timed);
       reading = false;
     }
@@ -2467,6 +2506,7 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
       }
       else if remainingMs(timed, deadline) == 0i32 {
         timedOut = true;
+        notifyTime(&opts, usize.from(pid), u32.from(pid));
         stopGroup(pid, timed);
       }
       else {

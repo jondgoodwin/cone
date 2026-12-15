@@ -2955,8 +2955,6 @@ class Testing(unittest.TestCase):
         what it was, and its last stderr lines are in Congo's output. A
         passing test leaves none, and neither does a test that ends in a
         panic on purpose (its .exit says so)."""
-        if CONGO_EXE:
-            self.skipTest("the crash record is congo.py's: the Cone Congo has no CONE_HANG_DIR path")
         pkg = self.halver(self.root)             # even passes; odd panics on purpose, in debug
         with open(pkg / "src" / "halver.cone", "a", encoding="utf-8", newline="\n") as src:
             src.write("\npub fn poke(p: *i64) i64 {\n  *p\n}\n\n"
@@ -3013,6 +3011,55 @@ class Testing(unittest.TestCase):
         run = self.congo("test", "even", cwd=pkg)
         self.assertIn("test even ... ok", run.stdout)
         self.assertEqual(list(hangs.glob("crash-*")), [])
+
+    def test_a_hung_test_leaves_a_record_with_every_threads_stack(self):
+        """With CONE_HANG_DIR set, a test stopped for its time leaves
+        <label>-<head>-<time>.txt there (process, label and repo lines, the
+        threads, and each thread's stack) and, on Windows, a .dmp minidump;
+        the verdict is as without. Unset, nothing is written."""
+        pkg = self.root / "sleepy2"
+        write(pkg / "congo.toml",
+              '[package]\nname = "sleepy2"\nversion = "0.1.0"\noutput = "library"\n')
+        write(pkg / "src" / "sleepy2.cone", "mod sleepy2;\n\npub fn one() i64 {\n  1i64\n}\n")
+        write(pkg / "tests" / "nap.cone", """
+            mod nap;
+
+            import stdio use *;
+            import thread;
+            import time;
+
+            fn main() i32 {
+              eprintStr("nap: about to sleep\\n");
+              thread.sleep(time.Duration.fromSeconds(600));
+              0i32
+            }
+            """)
+        write(pkg / "tests" / "nap.out", "")
+        write(pkg / "tests" / "nap.timeout", "10\n")
+        hangs = self.root / "hangs2"
+        self.env["CONE_HANG_DIR"] = str(hangs)
+        run = self.congo("test", "nap", cwd=pkg, ok=False)
+        self.assertIn("timed out after 10 seconds", run.stdout)
+        records = sorted(hangs.glob("sleepy2-nap-*.txt"))
+        self.assertEqual(len(records), 1, [p.name for p in records])
+        text = records[0].read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^process \d+$")
+        self.assertIn("label sleepy2-nap", text)
+        self.assertRegex(text, r"(?m)^repo ")
+        if IS_WINDOWS:
+            self.assertRegex(text, r"(?m)^threads \d+$")
+            self.assertRegex(text, r"(?m)^thread \d+ started ")
+            self.assertIn("minidump: written", text)
+            self.assertIn("--- thread", text)
+            self.assertEqual(len(list(hangs.glob("sleepy2-nap-*.dmp"))), 1)
+        else:
+            self.assertTrue("gdb:" in text or "gdb is not installed" in text, text)
+        # Unset, nothing is written
+        for old in hangs.glob("*"):
+            old.unlink()
+        del self.env["CONE_HANG_DIR"]
+        self.congo("test", "nap", cwd=pkg, ok=False)
+        self.assertEqual(list(hangs.glob("*")), [])
 
     def test_a_panics_backtrace_is_named_and_not_compared(self):
         # Congo sets CONE_BACKTRACE for each test it runs, so a panic writes a
