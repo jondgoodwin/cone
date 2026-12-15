@@ -10,32 +10,52 @@
 // A key, a string or a number's text is held by the Reader, which 'text()'
 // shows until the next call to 'next'.
 
-// What the Reader found. 'Key', 'Text' and 'Number' leave their text in
-// 'reader.text()'; a string's escapes are decoded, a number's text is as
-// written. 'Done' is the end of the one value the text holds, after which
-// only white space may follow; it is answered again if asked again.
+/// What the Reader found.
+///
+/// `Key`, `Text` and `Number` leave their text in
+/// `reader.text()`; a string's escapes are decoded, a number's text is as
+/// written. `Done` is the end of the one value the text holds, after which
+/// only white space may follow; it is answered again if asked again.
 pub enum Event is Serialize, Deserialize[Event] {
+  /// A `{`.
   StartObject;
+  /// A `}`.
   EndObject;
+  /// A `[`.
   StartArray;
+  /// A `]`.
   EndArray;
+  /// An object member's name; its text is in `text()`.
   Key;
+  /// A string value; its text is in `text()`.
   Text;
+  /// A number; its text as written is in `text()`.
   Number;
+  /// The literal `true`.
   True;
+  /// The literal `false`.
   False;
+  /// The literal `null`.
   Null;
+  /// The end of the text's one value.
   Done;
 }
 
 // What the Reader wants next
 enum Want {
+  /// A value.
   NeedValue;
+  /// A value, or the end of the array.
   NeedValueOrEnd;
+  /// A name, or the end of the object.
   NeedKeyOrEnd;
+  /// A name.
   NeedKey;
+  /// A comma, or the end of the container.
   NeedCommaOrEnd;
+  /// Only white space: the value is complete.
   NeedEnd;
+  /// Nothing: `Done` has been answered.
   Finished;
 }
 
@@ -43,6 +63,12 @@ enum Want {
 const inArray = 1u8;
 const inObject = 2u8;
 
+/// A pull reader over a JSON text held in memory: `next` answers one `Event` at a time, with no
+/// tree built.
+///
+/// Make one with `reader` or `readerWith`. It borrows the text, which must outlive it. It never
+/// recurses, so a deeply nested text costs memory, not stack; `Options.maxDepth` still refuses a
+/// text nested too deep.
 pub struct Reader['a] {
   src: &'a Array[u8];
   pos: usize;
@@ -54,21 +80,23 @@ pub struct Reader['a] {
   failed: bool;
   err: JsonError;
 
-  // The text of the Key, Text or Number just read
+  /// The text of the Key, Text or Number just read
   pub fn text(self: &) &str { self.buf.view() }
 
-  // Where the last event's token starts, in bytes from the start of the text
+  /// Where the last event's token starts, in bytes from the start of the text
   pub fn offset(self: &) usize { self.tokenStart }
 
-  // The line (from 1) and column (in bytes, from 1) of the last event's token
+  /// The line (from 1) and column (in bytes, from 1) of the last event's token
   pub fn line(self: &) u32 { lineOf(self.src, self.tokenStart) }
+  /// The column of that token, in bytes from 1. Like `line`, it scans the text from its start:
+  /// use it for errors, not for every token.
   pub fn column(self: &) u32 { columnOf(self.src, self.tokenStart) }
 
-  // How many arrays and objects are open
+  /// How many arrays and objects are open
   pub fn depth(self: &) usize { self.stack.len() }
 
-  // The next event, or why the text is not JSON. After a failure it answers
-  // the same failure again.
+  /// The next event, or why the text is not JSON. After a failure it answers
+  /// the same failure again.
   pub fn next(self: &mut) Result[Event, JsonError] {
     if self.failed { return Err[Event, JsonError](self.err.clone()); }
     let ev = self.step();
@@ -76,8 +104,8 @@ pub struct Reader['a] {
     Ok[Event, JsonError](ev)
   }
 
-  // Skips the value that comes next, all of it (an array or object with its
-  // contents). None when it is skipped, or the failure.
+  /// Skips the value that comes next, all of it (an array or object with its
+  /// contents). None when it is skipped, or the failure.
   pub fn skipValue(self: &mut) Option[JsonError] {
     var levels = 0usize;
     while true {
@@ -394,13 +422,15 @@ pub struct Reader['a] {
   }
 }
 
-// A Reader over text, standard options. A leading UTF-8 byte-order mark is
-// passed over.
+/// A Reader over text, standard options. A leading UTF-8 byte-order mark is
+/// passed over.
 pub fn reader(text: &'a Array[u8]) Reader['a] {
   let opts = Options.standard();
   readerWith(text, &opts)
 }
 
+/// A Reader over text with the limits in `opts` (`maxDepth`). A leading UTF-8 byte-order mark is
+/// passed over.
 pub fn readerWith(text: &'a Array[u8], opts: &'b Options) Reader['a] {
   var start = 0usize;
   if text.len >= 3usize && text[0usize] == 0xEFu8 && text[1usize] == 0xBBu8 && text[2usize] == 0xBFu8 {

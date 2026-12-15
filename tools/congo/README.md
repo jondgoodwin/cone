@@ -1191,8 +1191,10 @@ the `src/` and `gpu/` of each, more than `conec` reads, never less. A build
 whose order holds no `core` (`libc` built on its own) is never skipped, since
 Congo then cannot say where `conec` loads the prelude from.
 
-**`congo test` over a folder of packages shares its libraries (congo.py only;
-the Cone Congo has not been given it yet).** Each package's own build is in
+**`congo test` over a folder of packages shares its libraries (both Congos;
+the Cone Congo's is in `test.cone` and `build.cone`, its `Homes` in
+`order.cone`, and a `--jobs` run builds every package and what its tests import
+in the parent first, then tells each child the folder in `CONGO_SHARED`).** Each package's own build is in
 its `build/<mode>/` as above, but every other package that build reaches
 (`core`, `libc`, `stdio`, `collections`, whatever it imports) is compiled into
 `.congo-shared/<mode>-<hash>/<name>-<hash>/` in the folder tested, once for the
