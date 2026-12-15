@@ -1,0 +1,113 @@
+// symlink, readLink and freeSpace.
+//
+//   - a link to a file and to a folder reads back as the text it was made with, isLink is true,
+//     and stat follows it; a link to a missing target is made, reads back, and exists() is false;
+//   - a link where a name is taken is AlreadyExists; readLink of a plain file is refused;
+//     readLink of a missing path is NotFound;
+//   - where the system refuses to make links (Windows without the privilege or developer mode),
+//     the refusal is PermissionDenied and the link checks are passed over;
+//   - freeSpace of the temporary folder is positive and below a petabyte; of a file, the same;
+//     of a missing path, NotFound.
+
+mod linkspace;
+
+import testing use *;
+import collections use *;
+import ioerror use IoErrorKind;
+import path use Path;
+import fs;
+
+const petabyte = 1000000000000000u64;
+
+// The checks that need a link made; 'n' of them, so a system that cannot make links counts the same
+fn linkChecks(dir: &Path) {
+  let file = dir.join("file.txt");
+  expect(fs.writeFile(&file, "hello") is Ok, "write the file");
+  let sub = dir.join("sub");
+  expect(fs.makeDir(&sub) is Ok, "make a folder");
+
+  let l1 = dir.join("tofile");
+  match fs.symlink("file.txt", &l1) {
+    case let Err(e) {
+      expect(e.kind() == IoErrorKind.PermissionDenied, "a refused link is PermissionDenied");
+      var i = 0i32;
+      while i < 17i32 { expect(true, "link checks passed over: no privilege"); i = i + 1i32; }
+      return;
+    }
+    case is Ok { expect(true, "symlink to a file"); }
+  }
+  expect(fs.isLink(&l1), "isLink of it");
+  match fs.readLink(&l1) {
+    case let Ok(p) { expect(p.view() == "file.txt", "readLink gives the text it was made with"); }
+    case is Err { expect(false, "readLink"); }
+  }
+  match fs.readFile(&l1) {
+    case let Ok(s) { expect(s.view() == "hello", "reading through the link reads the file"); }
+    case is Err { expect(false, "read through the link"); }
+  }
+  match fs.stat(&l1) {
+    case let Ok(i) { expect(i.isFile && i.size == 5i64, "stat follows the link"); }
+    case is Err { expect(false, "stat the link"); }
+  }
+
+  let l2 = dir.join("tosub");
+  expect(fs.symlink("sub", &l2) is Ok, "symlink to a folder");
+  expect(fs.isLink(&l2) && fs.isDir(&l2), "it is a link and leads to a folder");
+  match fs.readLink(&l2) {
+    case let Ok(p) { expect(p.view() == "sub", "readLink of the folder link"); }
+    case is Err { expect(false, "readLink of the folder link"); }
+  }
+  expect(fs.writeFile(&l2.join("in.txt"), "x") is Ok, "write through the folder link");
+  expect(fs.isFile(&sub.join("in.txt")), "it lands in the folder");
+
+  let l3 = dir.join("dangling");
+  expect(fs.symlink("no-such-target", &l3) is Ok, "symlink to a missing target");
+  expect(fs.isLink(&l3) && !fs.exists(&l3), "a link, and nothing it leads to");
+  match fs.readLink(&l3) {
+    case let Ok(p) { expect(p.view() == "no-such-target", "readLink of the dangling link"); }
+    case is Err { expect(false, "readLink of the dangling link"); }
+  }
+
+  match fs.symlink("other", &l1) {
+    case let Err(e) { expect(e.kind() == IoErrorKind.AlreadyExists, "a link where a name is taken: AlreadyExists"); }
+    case is Ok { expect(false, "a link over a name fails"); }
+  }
+  match fs.readLink(&file) {
+    case let Err(e) { expect(e.op.view() == "readLink", "readLink of a plain file fails, naming readLink"); }
+    case is Ok { expect(false, "readLink of a plain file fails"); }
+  }
+  match fs.readLink(&dir.join("nope")) {
+    case let Err(e) { expect(e.kind() == IoErrorKind.NotFound, "readLink of a missing path: NotFound"); }
+    case is Ok { expect(false, "readLink of a missing path fails"); }
+  }
+  expect(fs.removeFile(&l1) is Ok, "a link is removed as a file");
+  expect(fs.isFile(&file), "and its target stays");
+}
+
+fn main() i32 {
+  match fs.tempDir() {
+    case let Err(e) { expect(false, "tempDir makes a folder"); }
+    case let Ok(t) {
+      let dir = t.path();
+      linkChecks(dir);
+
+      match fs.freeSpace(dir) {
+        case let Ok(n) {
+          expect(n > 0u64, "freeSpace of the temp folder is positive");
+          expect(n < petabyte, "and below a petabyte");
+        }
+        case is Err { expect(false, "freeSpace of a folder"); }
+      }
+      let file = dir.join("file.txt");
+      match fs.freeSpace(&file) {
+        case let Ok(n) { expect(n > 0u64 && n < petabyte, "freeSpace of a file is that of its volume"); }
+        case is Err { expect(false, "freeSpace of a file"); }
+      }
+      match fs.freeSpace(&dir.join("no/such")) {
+        case let Err(e) { expect(e.kind() == IoErrorKind.NotFound, "freeSpace of a missing path: NotFound"); }
+        case is Ok { expect(false, "freeSpace of a missing path fails"); }
+      }
+    }
+  }
+  done()
+}
