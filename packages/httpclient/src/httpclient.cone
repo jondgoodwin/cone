@@ -1,387 +1,397 @@
-// The httpclient package: HTTP fetched by URL, in one call. A Client takes
-// a request for a URL -- 'http://' or 'https://' -- and answers it with the
-// response's events and then exactly one final answer, as httpconn does for
-// one connection; between the two it does what a program should not have
-// to: it keeps a pool of connections per origin and reuses them, opens new
-// ones within its limits, holds the requests that wait in four intents and
-// decides which one the next free connection takes, retries a request that
-// is safe to repeat when a connection fails under it, follows redirects,
-// and carries each request's cancel, group and deadline down to the
-// connection. It is the request scheduler of the async I/O design: the one
-// layer that holds the real order of what is fetched.
-//
-//   mod fetch;
-//   import collections use List;
-//   import iocore use Loop, forever;
-//   import httpclient use *;
-//
-//   fn main() {
-//     mut lp = Loop.mustMake();
-//     mut client = Client.make(Config.make());
-//     client.get(&mut lp, "https://example.com/", Sink.Here(1u64));
-//     mut events = List[Event]();
-//     mut going = true;
-//     while going {
-//       client.poll(&mut lp, forever(), &uni events);     // waits in the loop, and only there
-//       mut k = 0usize;
-//       while k < events.len() {
-//         imm e = &mut events[k];
-//         if e.kind == EventKind.Response { ... e.response.status ... e.url ... }
-//         else if e.kind == EventKind.Data { ... e.buf.view() ...; client.release(e.id, e.buf.len()); }
-//         else if e.isTerminal() {going = false;}            // exactly one: Done, Failed,
-//         k = k + 1usize;                                 // Cancelled or TimedOut
-//       }
-//       events.clear();
-//     }
-//     // or, in one call, the whole body up to a limit:
-//     imm r = client.fetchWhole(&mut lp, Request.get("https://example.com/"), 1048576usize);
-//     if r.isOk() { ... r.status ... r.body.view() ... } else { ... String() <- r.failure ... }
-//   }
-//
-//   Client.make(config)  getWhole(url, limit)                   (THE CLIENT)
-//   c.get(lp, url, sink)  c.send(lp, request, sink)  c.fetchWhole(lp, request, limit)  (FETCHING)
-//   c.sendUpload(lp, request, sink, framing)  c.pushBody(lp, id, buf)  c.endBody(lp, id)  (A STREAMED BODY)
-//   c.release(id, n)  c.cancel(lp, id)  c.reprioritize(id, intent, score)
-//   c.closeIdle(lp)  c.abortAll(lp)
-//   c.poll(lp, until, events)  c.complete(lp, c)  c.pump(lp, events)  c.wakeAt()  (DRIVING)
-//   c.stats()  c.driverStats()  c.live()  c.queued()  c.isLive(id)  c.http3Live()
-//   Config.make(): conn tlsConfig http2 maxPerOrigin maxTotal idleTimeout  (CONFIGURATION)
-//     maxLifetime maxQueued maxRetries maxRedirects userAgent maxOrigins
-//     maxStreamsPerConnection
-//     http3 http3Origins http3Timeout                                    (HTTP/3)
-//   trait Http3  NoHttp3  H3Event H3Kind H3Req  http3From(maker, t)       (THE PLUG-IN)
-//   Http3.acceptor(cfg, maxConnections)  Http3.connector()                                (THE PLUG-IN, FOR ACTORS)
-//   trait H3ServerConn H3ClientConn H3Acceptor H3Connector  H3Cid          (h3.cone, THE ACTORS' SIDE)
-//   readAltSvc(value, host): AltSvc.H3(port, maxAge) Clear Nothing
-//   Request.get(url)  Request.make(method, url)  Request.to(method, Url)  (REQUESTS)
-//     r.url r.headers r.body r.intent r.score r.deadline r.group r.maxRedirects
-//   Intent: Urgent Visible Prefetch Background;  toText(i)               (INTENTS)
-//   Sink.Here(token)                                                    (SINKS)
-//   Event: e.kind e.token e.id, and per kind e.response e.body e.url e.buf  (EVENTS)
-//     e.trailers e.failure e.timing;  e.isTerminal()
-//   EventKind: Response Data End BodyRoom BodyEnded Done Failed Cancelled TimedOut;  toDebug(k)
-//   Response: r.outcome r.status r.version r.headers r.body r.url r.failure r.timing r.isOk()
-//   Failure: f.stage f.code f.error f.unsent f.attempts String() <- f;  Stage  (FAILURES)
-//   Timing: t.queued t.dispatched t.firstByte t.ended t.attempts t.redirects t.reused
-//   ClientCore.make(limits, maxOrigins, h3on)  Limits  ConnRef  trait ConnFacts   (THE POOL)
-//     core.ask(request, sink, now)  core.on(poolEvent, facts)  core.next(facts)  core.take()
-//     Command: c.kind (CommandKind: Open OpenH3 Send Close Cancel Watch Answer) and its fields
-//     PoolEvent: e.kind (PoolEventKind: Connected Closed Done Failed Stopped Response Due Cancel
-//       Reprioritize) and its fields
-//
-// THE POOL. The pool's decisions are a value, ClientCore (core.cone), that calls nothing of a loop or a
-// driver: which waiting fetch goes on which connection, where a connection is opened, when a fetch is
-// sent again after its connection fails, how a redirect is followed, which idle connection is closed for
-// room. Events go in ('ask', and 'on' for a connection connected or closed, an exchange done, failed or
-// stopped, a response head, a timer run out, a cancel, a reprioritize), and commands come out ('next'
-// gives them one at a time: Open a connection, Send a request, Close, Cancel, Watch a fetch's timer,
-// Answer a fetch). A host carries out each command before it asks for the next, since the pool reads what
-// its connections say of themselves (ConnFacts: idle, takes requests, protocol chosen, HTTP/3 room) as it
-// decides, and each command changes that. Two hosts: the polled Client (client.cone: its driver, its
-// loop's timers, its HTTP/3 plug-in), and a client actor (stage 4's). Each fetch is answered once, or sent
-// again, never both and never neither (tests/coredrive.cone drives it with events and no loop). A host
-// that hands a response's body on as it arrives tells the pool of the head first ('headArrived': the seam
-// to actorhttp's streamed responses, not a call for programs), and one that sends a request's body as it is
-// produced asks with 'askUpload' (the same seam), whose Send command carries the framing.
-//
-// THE CLIENT. One per Loop, driven by the loop's thread, as httpconn's
-// Driver is, which it owns: every connection it makes is one of its
-// driver's. It never waits: 'poll(lp, until, events)' is the loop's poll,
-// waiting at most until 'until' (and not at all while events are ready),
-// then everything the completions moved, the client's events for this
-// thread appended to 'events' (lent 'uni', as httpconn's are). A program that also runs other work on the
-// loop (a server's driver of its own, its own operations) polls the loop
-// itself and hands each completion to 'complete' (true when it was the
-// client's), then calls 'pump'; its poll may wait no later than 'wakeAt()'.
-//
-// FETCHING. 'get(lp, url, sink)' is a GET of a URL written as text;
-// 'send(lp, request, sink)' sends a Request, which says its method, URL,
-// header fields, body (whole, as bytes: sent with its Content-Length, so a
-// retry or a 307 can send it again; a body sent as it is produced is A
-// STREAMED BODY), intent and score, deadline, group, and how many redirects it
-// follows. Each gives a FetchId and later exactly one final answer, Done,
-// Failed, Cancelled or TimedOut, and nothing after it (invariant I1). Before
-// it: Response (the head of the response that will be the answer, after any
-// redirects, with the URL that gave it; its head's 'version' says which
-// protocol carried it, see HTTP/2), Data (the body's bytes, in order,
-// each an IoBuf the program owns), End (the body is whole, with its trailer
-// fields). A fetch that cannot be made is answered at once: a URL that does
-// not parse or is not http or https (Stage.Url), the queue full (Queue), its
-// group cancelled or its deadline passed. A request's header fields are its
-// own, but for Host (written from the URL), the framing fields (written
-// from the body) and a few the client adds when they are missing:
-// User-Agent (the config's) and 'Accept: */*'. It asks for no content
-// coding (no Accept-Encoding): bodies arrive as the server stores them.
-// 'fetchWhole(lp, request, limit)' does it all in one call: it drives the
-// loop until the fetch's final answer and gives a Response, its status,
-// version, fields and whole body, or its failure; a body longer than limit fails it
-// (Stage.Limit). Events for other fetches that arrive meanwhile are kept
-// for the next poll; it polls the loop as 'poll' does, so a loop that also
-// runs other work (a server's driver) cannot use it, since what completes
-// for that work would be dropped. 'getWhole(url, limit)' is the same with
-// its own loop and client, for a program that wants one URL and nothing
-// more.
-//
-// POOLS. Connections are pooled per ORIGIN, the URL's scheme, host and port
-// ('https://example.com:443'): a connection that ends an exchange with both
-// sides willing to keep it is idle in its origin's pool, and the next
-// request for that origin takes it rather than a new one. At most
-// 'maxPerOrigin' connections are open to an origin (16: a browser's 6 is
-// politeness to home routers, and a service client would queue at its
-// seventh request) and 'maxTotal' in all (256); an idle one is closed after
-// 'idleTimeout' (50 s: below the servers it meets, 60 s for Cone's own and
-// most load balancers, so the client, not the server, ends an idle
-// connection and no request is sent on one the server is closing), or when
-// the total is reached and another origin needs a connection (the one idle
-// longest, of an origin nothing waits for, is the one closed);
-// 'closeIdle(lp)' closes every idle one now. A connection is not given a
-// request once it has been open 'maxLifetime' (5 min): it is closed then,
-// so a DNS change or a new server behind a load balancer is seen. A
-// connection closing (its FIN sent, the server's awaited) counts toward
-// neither limit. HTTP/1.1 carries one request at a time on a connection
-// (no pipelining), so these are also the most requests under way at once
-// over HTTP/1.1; an HTTP/2 connection carries many (HTTP/2, below).
-// Every https connection takes its TLS session from one tls.Client the
-// client makes from 'config.tlsConfig' (the OS's own verifier unless it
-// says otherwise), so a new connection to a server resumes from a TLS
-// session an earlier one was sent: the tls package caches TLS 1.3's tickets
-// as they arrive, each used once, so a connection opened while another to
-// the same server is still open resumes too, as long as a ticket is left
-// (OpenSSL's servers send two after a full handshake and one after a
-// resumed one). A connection that cannot
-// be made (its name not found, no connection within connectTimeout, a TLS
-// handshake or certificate refused) fails every request waiting for its
-// origin when no other connection to the origin is up: they would meet the
-// same failure.
-//
-// INTENTS AND THE ORDER. Every request has an intent, the design's four
-// (section 4.6): Urgent (the frame waits on it), Visible (in view now; the
-// default), Prefetch (likely soon) and Background (speculative); and a
-// score within its intent, higher first, which its owner may recompute as
-// often as it likes ('reprioritize(id, intent, score)', the design's
-// priority accumulator: whatever has not gone keeps what its owner gives
-// it). Requests wait in their origin's queue; when a connection to the
-// origin is free, the request that takes it is the first by intent, then
-// score, then the order asked (so equal requests go first come, first
-// served); when connections must be opened, the origins whose first
-// request is first get them first. A request is given a connection only
-// once it is free -- connected, idle -- never queued behind another's
-// exchange, so a request asked for later at a higher intent overtakes every
-// one still waiting. On HTTP/2 the same order decides which waiting request
-// becomes the next stream when the server allows one more. Under way, a
-// request's intent changes nothing more (no priority on the wire: RFC 9218's
-// Priority field and PRIORITY_UPDATE are to come). An intent is strict: a
-// Background request waits while any Urgent one does for the same
-// connections.
-//
-// HTTP/2. An https connection offers HTTP/2 by ALPN ('http2', true by
-// default: "h2" put before "http/1.1" in the TLS config's list; false takes
-// it out) and speaks it when the server chooses it; an http connection
-// speaks it only by prior knowledge ('conn.h2PriorKnowledge': every http
-// connection of the client's, from its first byte, never by an Upgrade).
-// Each Response says which protocol carried it ('version': Version.Http2 or
-// Http11); the program's calls are the same either way. Per origin, an
-// HTTP/2 connection carries many fetches, a stream each: another is opened
-// to the origin only when every one that takes requests has
-// 'maxStreamsPerConnection' streams on it (up to maxPerOrigin, which maxTotal
-// also counts), and a fetch goes on the one with the fewest streams, a tie
-// to the one used least recently. A fetch becomes a
-// stream only while the server allows another (its MAX_CONCURRENT_STREAMS);
-// the rest wait in the client's queue, in the order. A connection's protocol
-// is known once its TLS handshake has chosen it, and an origin remembers
-// what its last connection spoke: one known to speak HTTP/2 opens a single
-// connection and waits for it; one not yet known opens connections as for
-// HTTP/1.1, each taking one fetch until its protocol is chosen, and those
-// left over once it is HTTP/2 close as soon as they carry nothing. A
-// connection going away (the server's GOAWAY, its idle timeout, its
-// lifetime passed) takes no new fetch, and the next opens another while
-// the streams still on it finish. A stream reset or cancelled ends that
-// fetch alone: the connection carries on. An idle HTTP/2 connection closes
-// after idleTimeout, as an HTTP/1.1 one does.
-//
-// HTTP/3. A client speaks HTTP/3 (QUIC over UDP) only through a PLUG-IN,
-// since this package imports no QUIC: 'http3' names the maker of one, a
-// function from the TLS config to a Uni[Http3] (h3driver's 'plugin';
-// a program importing httpclient alone, or with it None, the default,
-// never links QUIC's C libraries). The plug-in runs on the client's Loop,
-// beside its driver: 'complete', 'pump' and 'wakeAt' take it in. An https
-// origin is fetched over HTTP/3 when it is known to speak it: by prior
-// knowledge ('http3Origins', URLs whose origin is taken: its own port, for
-// good), or by an Alt-Svc field on a response that came over HTTP/1.1 or
-// HTTP/2 ('h3=":443"; ma=86400': the first "h3" alternative on the same
-// host, kept for its max-age, 24 hours when none is given; 'clear' forgets
-// it; another host's is not taken; RFC 7838). While an origin is known so,
-// its fetches go on its one QUIC connection alone and open no TCP one: the
-// first fetch makes the connection (the host looked up, its first IPv4
-// address, the Alt-Svc's port, the certificate checked against the host as
-// the TLS config says) and waits for it; once it is connected, waiting
-// fetches become its streams while it has room (the peer's stream limit:
-// at most one waits in the plug-in, the rest here, in the order), and each
-// Response says Version.Http3. A connection not connected within
-// 'http3Timeout' (1 s: a handshake to a far server, its certificate checked
-// by the OS, takes a few hundred milliseconds) is given up, as is one whose
-// lookup or handshake fails first: the fetches waiting take TCP as above,
-// and the origin's HTTP/3 is not tried again for five minutes (Chrome's
-// first back-off), so a network that drops UDP costs one http3Timeout per
-// origin, not one per fetch. A connection going away (GOAWAY, QUIC's idle
-// timeout, maxLifetime) takes no new fetch, and the next makes another.
-// Retries are HTTP/2's: a stream refused (sent before a GOAWAY's last, or
-// never reached QUIC) whatever the method, one cut off with no response
-// byte when the method is idempotent. The pool's decisions are ClientCore's, so
-// this client and actorhttp's client actor share them, Alt-Svc learning and the
-// fallback included; the actor makes its connections from the plug-in's
-// connector (h3.cone, THE ACTORS' SIDE), not through a Loop. Not here: racing QUIC against TCP
-// (Chrome's), HTTPS DNS records, 0-RTT, IPv6 (quic's addresses are IPv4),
-// another host's alternative, and Alt-Svc's 'persist'.
-//
-// RETRIES (invariant I21). A request is tried again, on another connection,
-// when its connection ended under it -- reset, closed, a receive or send
-// failed (httpconn's stages Read, Write and Closed, or Http when the core's
-// failure is the connection's end, kind Closed) -- and it is known safe to
-// repeat: no byte of it reached the socket (httpconn's 'unsent'); or no
-// byte of a response arrived ('noResponse') and either its method is
-// idempotent (GET, HEAD, OPTIONS, TRACE, PUT, DELETE) or its connection was
-// a reused HTTP/1.1 one, kept from an exchange before: a kept connection the
-// server closed as the request went out (the idle race) never read it,
-// whatever its method (an HTTP/2 server says so with GOAWAY instead). On
-// HTTP/2, a stream the server refused -- REFUSED_STREAM, or a stream above
-// its GOAWAY's last (http's ErrorKind.Refused: not processed) -- is tried
-// again whatever its method, and a stream it reset (ErrorKind.Reset) only
-// when no byte of a response came and its method is idempotent. At most
-// 'maxRetries' times (2), and never once its Response has gone to its sink,
-// nor for a streamed body (A STREAMED BODY).
-// A connection that could not be made, a TLS failure, a protocol refusal
-// and a timeout are not retried. A retried request keeps its place in the
-// order.
-//
-// REDIRECTS. A response of 301, 302, 303, 307 or 308 with a Location is
-// followed, up to 'maxRedirects' (10, reqwest's) or the request's own;
-// past it the request fails (Stage.Redirect); with 0 none is followed and
-// the 3xx is the answer. The Location is resolved against the URL that
-// answered (RFC 3986), the redirect's body read and dropped (cut off past
-// 64 KiB). 303 makes the next request a GET (a HEAD stays a HEAD), as 301
-// and 302 do of a POST, as browsers and reqwest do; its body and its
-// Content- fields go. 307 and 308 send the same method and body again. A
-// redirect to another origin drops the request's Authorization,
-// Proxy-Authorization and Cookie fields: credentials never cross origins.
-// The fetch's events tell only of the response that ends it; its Timing
-// counts the redirects.
-//
-// A STREAMED BODY. 'sendUpload(lp, request, sink, framing)' sends a request
-// whose own body is empty and whose body the program supplies as it is
-// produced: 'framing' is BodyLength.sized(n) (Content-Length) or .unsized()
-// (chunked on HTTP/1.1; plain DATA ending the stream on HTTP/2 and HTTP/3).
-// The head goes out as the connection is chosen, before any byte is pushed.
-// 'pushBody(lp, id, buf)' queues a piece (the connection's from there on: the
-// program keeps nothing of it) and 'endBody(lp, id)' says the body is whole.
-// The fetch's queue is drained as the connection takes pieces (a refusal and
-// Writable pace it, as for a String body); each time it is empty and the body
-// not ended it sends a BodyRoom event, once, to say the connection has taken
-// every piece pushed so far: the program's flow control (push the next piece
-// then). A body longer than a sized framing, or shorter at endBody, is a
-// program error (a panic), because the cores panic on either; the program
-// counts. A streamed body cannot be sent twice, so such a fetch is never
-// retried, and a 307 or 308 (or any redirect that would send the same body
-// again) is its answer, not followed; a 301, 302 or 303 that makes the next
-// request a GET drops the body, as for a String body. A response that comes
-// before the body is all pushed ends the body: a BodyEnded event comes
-// before that Response (or before the redirect is followed), the queue is
-// dropped, and later pushes are dropped. (The connection ends the exchange:
-// HTTP/1.1 closes after the answer, HTTP/2 resets the stream.) Because it
-// cannot be sent again if a kept connection proves stale under it, a streamed
-// fetch on HTTP/1.1 never takes an idle pooled connection that has carried an
-// exchange: it waits for a new one (the client closes the connection idle
-// longest if the limits leave no room). On HTTP/2 it is a stream of the
-// shared connection like any other: a stale one shows as GOAWAY before the
-// stream starts. A String body keeps the pool and the retry.
-//
-// CANCEL AND DEADLINES. The cancellation contract is iocore's. 'cancel(lp,
-// id)' asks a fetch to end: waiting, it is taken out and answered Cancelled
-// at once; under way, its connection's exchange is ended (HTTP/1.1 can only
-// reset the connection; HTTP/2 resets the stream alone) and the answer
-// says how it ended -- Cancelled, or
-// what it had come to first. A Request's 'deadline' (an absolute Instant)
-// answers it TimedOut then, waiting or under way, across its retries and
-// redirects; its 'group', an iocore CancelGroup, cancels it with the
-// group's 'cancel', from any thread, and gives it the group's deadline when
-// that is the tighter. The client watches each such fetch with one timer on
-// the loop, in its group, so a cancel from another thread wakes the loop.
-//
-// SINKS AND CREDIT (invariant I9: bounded memory). Where a fetch's events go,
-// and the token they carry back: Sink.Here(token), appended for this thread
-// by poll and pump. (A program that wants them on another thread sends them
-// there itself from what poll appends.) A response's body bytes are on loan to the
-// program until it says it is done with them: 'release(id, n)' for Data. Its
-// connection reads no more than httpconn's body window (256 KiB) ahead of
-// what was released, and TCP holds the server: a slow consumer slows the
-// link, never fills memory (on HTTP/2 the window is its stream's, 'conn.h2'
-// streamWindow, 256 KiB at most, drawn from creditBudget: a slow consumer stops only its own stream). A fetch's final answer releases what it still had out (the
-// bytes the program holds then are its own). Nothing queues without a
-// bound: at most 'maxQueued' requests wait (10,000; past it, Failed at
-// once, Stage.Queue: a full queue is a visible error, never silent growth),
-// 'maxTotal' connections, and the body window per connection. Origins are
-// bounded too: past 'maxOrigins' (1,024; 0 is no limit) the origins left idle
-// (nothing waiting, no connection, no fetch naming them) are forgotten, least
-// recently used first, as a new one needs the room; one whose first connect
-// failed, with nothing waiting, is not kept at all. And on one HTTP/2
-// connection the client puts at most 'maxStreamsPerConnection' streams at
-// once (100; 0 is no limit of the client's own), or the peer's limit when that is
-// lower; the rest wait in their order.
-//
-// FAILURES. A Failed answer carries a Failure: the stage it failed at (Url,
-// Queue, Resolve, Connect, Read, Write, Http, Tls, Closed, Limit, Redirect),
-// the system's own number when the OS gave one, an http.HttpError (its
-// kind, detail, and noResponse), 'unsent', and how many attempts were made.
-//
-// DIAGNOSTICS. 'stats()' counts fetches by their final answer, retries,
-// redirects, requests sent on a kept connection against new ones (and as
-// HTTP/2 streams, and over HTTP/3), HTTP/3 attempts and those that fell
-// back, Alt-Svc alternatives learned,
-// connections opened and closed, events delivered, the
-// queue now and at its deepest; 'driverStats()' is the driver's own. Done
-// carries the fetch's Timing: when it was asked for, last given a
-// connection, its response's first byte, its end, the attempts and
-// redirects it took, and whether its connection was reused.
-//
-// MEASURED, release, an i7-13700HX on Windows 11, other work on the machine
-// (examples/bench.cone; numbers vary run to run). Every request is a GET
-// answered 200 with 64 bytes over 127.0.0.1; latency is from the fetch
-// being asked for to its Done:
-//
-// - One at a time, the server's driver on the client's own loop: 47,000 to
-//   56,000 a second, p50 16 to 19 us; httpconn alone the same way, the same
-//   hour, 68,000, p50 13.8 us: the client adds 2.5 to 5 us a request (a URL
-//   read, the head built, the order kept, the events moved).
-// - The server on a thread of its own, plain: one at a time on a kept
-//   connection 26,000 to 31,000 a second, p50 28 to 33 us; 64 at once over
-//   six connections, the client's queue holding the rest, 70,000 to 82,000
-//   a second (p50 0.7 to 0.85 ms, mostly the queue); each on a new
-//   connection (cold) 4,400 to 5,500 a second, p50 0.18 to 0.22 ms.
-// - Over TLS 1.3, the same: one at a time 18,000 to 25,000 a second, p50 35
-//   to 45 us; 64 at once 55,000 to 61,000 a second; each on a new
-//   connection resuming the last one's session 840 to 1,000 a second, p50
-//   1.0 to 1.1 ms; each on a new client, a full handshake, 520 to 590 a
-//   second, p50 1.4 to 1.5 ms.
-// - Memory per pooled idle connection, both its ends in one process, no
-//   buffer held: plain, 8.2 KB of private bytes the first time a thousand
-//   are opened at once (the connections' records at both ends, and the
-//   request and fetch tables grown for a thousand at once; httpconn's own
-//   measure, the same way, 6.3 KB), 1.3 to 1.6 KB once those tables have
-//   grown (the records reused); TLS 94 to 116 KB, 70 to 94 KB, OpenSSL's
-//   sessions most of it. The client's own record of a pooled connection is
-//   72 bytes.
-// - HTTP/3: h3driver's examples/clientbench.cone.
-//
-// Not here yet: a request body streamed (it is sent whole); HTTP/3 beyond
-// what its section says, priorities on the wire (RFC 9218), HTTPS records; a second
-// HTTP/2 connection to an origin whose streams are all in use;
-// compression (no Accept-Encoding is sent, and a Content-Encoding is left to
-// the program); cookies; proxies; authentication (a URL's user information
-// is never sent); a cache; happy eyeballs (httpconn tries a name's addresses
-// in turn); a Request handle whose death cancels (cancel by id or by a
-// group); a response's events delivered to an actor as they come (the
-// actorhttp package gives an actor the whole response, awaited); and the
-// browser back end over fetch().
+//! The httpclient package: HTTP fetched by URL, in one call. A Client takes
+//! a request for a URL -- `http://` or `https://` -- and answers it with the
+//! response's events and then exactly one final answer, as httpconn does for
+//! one connection; between the two it does what a program should not have
+//! to: it keeps a pool of connections per origin and reuses them, opens new
+//! ones within its limits, holds the requests that wait in four intents and
+//! decides which one the next free connection takes, retries a request that
+//! is safe to repeat when a connection fails under it, follows redirects,
+//! and carries each request's cancel, group and deadline down to the
+//! connection. It is the request scheduler of the async I/O design: the one
+//! layer that holds the real order of what is fetched.
+//!
+//! ```cone
+//! mod fetch;
+//! import collections use List;
+//! import iocore use Loop, forever;
+//! import httpclient use *;
+//!
+//! fn main() {
+//!   mut lp = Loop.mustMake();
+//!   mut client = Client.make(Config.make());
+//!   client.get(&mut lp, "https://example.com/", Sink.Here(1u64));
+//!   mut events = List[Event]();
+//!   mut going = true;
+//!   while going {
+//!     client.poll(&mut lp, forever(), &uni events);     // waits in the loop, and only there
+//!     mut k = 0usize;
+//!     while k < events.len() {
+//!       imm e = &mut events[k];
+//!       if e.kind == EventKind.Response { ... e.response.status ... e.url ... }
+//!       else if e.kind == EventKind.Data { ... e.buf.view() ...; client.release(e.id, e.buf.len()); }
+//!       else if e.isTerminal() {going = false;}            // exactly one: Done, Failed,
+//!       k = k + 1usize;                                 // Cancelled or TimedOut
+//!     }
+//!     events.clear();
+//!   }
+//!   // or, in one call, the whole body up to a limit:
+//!   imm r = client.fetchWhole(&mut lp, Request.get("https://example.com/"), 1048576usize);
+//!   if r.isOk() { ... r.status ... r.body.view() ... } else { ... String() <- r.failure ... }
+//! }
+//!
+//! Client.make(config)  getWhole(url, limit)                   (THE CLIENT)
+//! c.get(lp, url, sink)  c.send(lp, request, sink)  c.fetchWhole(lp, request, limit)  (FETCHING)
+//! c.sendUpload(lp, request, sink, framing)  c.pushBody(lp, id, buf)  c.endBody(lp, id)  (A STREAMED BODY)
+//! c.release(id, n)  c.cancel(lp, id)  c.reprioritize(id, intent, score)
+//! c.closeIdle(lp)  c.abortAll(lp)
+//! c.poll(lp, until, events)  c.complete(lp, c)  c.pump(lp, events)  c.wakeAt()  (DRIVING)
+//! c.stats()  c.driverStats()  c.live()  c.queued()  c.isLive(id)  c.http3Live()
+//! Config.make(): conn tlsConfig http2 maxPerOrigin maxTotal idleTimeout  (CONFIGURATION)
+//!   maxLifetime maxQueued maxRetries maxRedirects userAgent maxOrigins
+//!   maxStreamsPerConnection
+//!   http3 http3Origins http3Timeout                                    (HTTP/3)
+//! trait Http3  NoHttp3  H3Event H3Kind H3Req  http3From(maker, t)       (THE PLUG-IN)
+//! Http3.acceptor(cfg, maxConnections)  Http3.connector()                                (THE PLUG-IN, FOR ACTORS)
+//! trait H3ServerConn H3ClientConn H3Acceptor H3Connector  H3Cid          (h3.cone, THE ACTORS' SIDE)
+//! readAltSvc(value, host): AltSvc.H3(port, maxAge) Clear Nothing
+//! Request.get(url)  Request.make(method, url)  Request.to(method, Url)  (REQUESTS)
+//!   r.url r.headers r.body r.intent r.score r.deadline r.group r.maxRedirects
+//! Intent: Urgent Visible Prefetch Background;  toText(i)               (INTENTS)
+//! Sink.Here(token)                                                    (SINKS)
+//! Event: e.kind e.token e.id, and per kind e.response e.body e.url e.buf  (EVENTS)
+//!   e.trailers e.failure e.timing;  e.isTerminal()
+//! EventKind: Response Data End BodyRoom BodyEnded Done Failed Cancelled TimedOut;  toDebug(k)
+//! Response: r.outcome r.status r.version r.headers r.body r.url r.failure r.timing r.isOk()
+//! Failure: f.stage f.code f.error f.unsent f.attempts String() <- f;  Stage  (FAILURES)
+//! Timing: t.queued t.dispatched t.firstByte t.ended t.attempts t.redirects t.reused
+//! ClientCore.make(limits, maxOrigins, h3on)  Limits  ConnRef  trait ConnFacts   (THE POOL)
+//!   core.ask(request, sink, now)  core.on(poolEvent, facts)  core.next(facts)  core.take()
+//!   Command: c.kind (CommandKind: Open OpenH3 Send Close Cancel Watch Answer) and its fields
+//!   PoolEvent: e.kind (PoolEventKind: Connected Closed Done Failed Stopped Response Due Cancel
+//!     Reprioritize) and its fields
+//! ```
+//!
+//! THE POOL. The pool's decisions are a value, ClientCore (core.cone), that calls nothing of a loop or a
+//! driver: which waiting fetch goes on which connection, where a connection is opened, when a fetch is
+//! sent again after its connection fails, how a redirect is followed, which idle connection is closed for
+//! room. Events go in (`ask`, and `on` for a connection connected or closed, an exchange done, failed or
+//! stopped, a response head, a timer run out, a cancel, a reprioritize), and commands come out (`next`
+//! gives them one at a time: Open a connection, Send a request, Close, Cancel, Watch a fetch's timer,
+//! Answer a fetch). A host carries out each command before it asks for the next, since the pool reads what
+//! its connections say of themselves (ConnFacts: idle, takes requests, protocol chosen, HTTP/3 room) as it
+//! decides, and each command changes that. Two hosts: the polled Client (client.cone: its driver, its
+//! loop's timers, its HTTP/3 plug-in), and a client actor (stage 4's). Each fetch is answered once, or sent
+//! again, never both and never neither (tests/coredrive.cone drives it with events and no loop). A host
+//! that hands a response's body on as it arrives tells the pool of the head first (`headArrived`: the seam
+//! to actorhttp's streamed responses, not a call for programs), and one that sends a request's body as it is
+//! produced asks with `askUpload` (the same seam), whose Send command carries the framing.
+//!
+//! THE CLIENT. One per Loop, driven by the loop's thread, as httpconn's
+//! Driver is, which it owns: every connection it makes is one of its
+//! driver's. It never waits: `poll(lp, until, events)` is the loop's poll,
+//! waiting at most until `until` (and not at all while events are ready),
+//! then everything the completions moved, the client's events for this
+//! thread appended to `events` (lent `uni`, as httpconn's are). A program that also runs other work on the
+//! loop (a server's driver of its own, its own operations) polls the loop
+//! itself and hands each completion to `complete` (true when it was the
+//! client's), then calls `pump`; its poll may wait no later than `wakeAt()`.
+//!
+//! FETCHING. `get(lp, url, sink)` is a GET of a URL written as text;
+//! `send(lp, request, sink)` sends a Request, which says its method, URL,
+//! header fields, body (whole, as bytes: sent with its Content-Length, so a
+//! retry or a 307 can send it again; a body sent as it is produced is A
+//! STREAMED BODY), intent and score, deadline, group, and how many redirects it
+//! follows. Each gives a FetchId and later exactly one final answer, Done,
+//! Failed, Cancelled or TimedOut, and nothing after it (invariant I1). Before
+//! it: Response (the head of the response that will be the answer, after any
+//! redirects, with the URL that gave it; its head's `version` says which
+//! protocol carried it, see HTTP/2), Data (the body's bytes, in order,
+//! each an IoBuf the program owns), End (the body is whole, with its trailer
+//! fields). A fetch that cannot be made is answered at once: a URL that does
+//! not parse or is not http or https (Stage.Url), the queue full (Queue), its
+//! group cancelled or its deadline passed. A request's header fields are its
+//! own, but for Host (written from the URL), the framing fields (written
+//! from the body) and a few the client adds when they are missing:
+//! User-Agent (the config's) and `Accept: */*`. It asks for no content
+//! coding (no Accept-Encoding): bodies arrive as the server stores them.
+//! `fetchWhole(lp, request, limit)` does it all in one call: it drives the
+//! loop until the fetch's final answer and gives a Response, its status,
+//! version, fields and whole body, or its failure; a body longer than limit fails it
+//! (Stage.Limit). Events for other fetches that arrive meanwhile are kept
+//! for the next poll; it polls the loop as `poll` does, so a loop that also
+//! runs other work (a server's driver) cannot use it, since what completes
+//! for that work would be dropped. `getWhole(url, limit)` is the same with
+//! its own loop and client, for a program that wants one URL and nothing
+//! more.
+//!
+//! POOLS. Connections are pooled per ORIGIN, the URL's scheme, host and port
+//! (`https://example.com:443`): a connection that ends an exchange with both
+//! sides willing to keep it is idle in its origin's pool, and the next
+//! request for that origin takes it rather than a new one. At most
+//! `maxPerOrigin` connections are open to an origin (16: a browser's 6 is
+//! politeness to home routers, and a service client would queue at its
+//! seventh request) and `maxTotal` in all (256); an idle one is closed after
+//! `idleTimeout` (50 s: below the servers it meets, 60 s for Cone's own and
+//! most load balancers, so the client, not the server, ends an idle
+//! connection and no request is sent on one the server is closing), or when
+//! the total is reached and another origin needs a connection (the one idle
+//! longest, of an origin nothing waits for, is the one closed);
+//! `closeIdle(lp)` closes every idle one now. A connection is not given a
+//! request once it has been open `maxLifetime` (5 min): it is closed then,
+//! so a DNS change or a new server behind a load balancer is seen. A
+//! connection closing (its FIN sent, the server's awaited) counts toward
+//! neither limit. HTTP/1.1 carries one request at a time on a connection
+//! (no pipelining), so these are also the most requests under way at once
+//! over HTTP/1.1; an HTTP/2 connection carries many (HTTP/2, below).
+//! Every https connection takes its TLS session from one tls.Client the
+//! client makes from `config.tlsConfig` (the OS's own verifier unless it
+//! says otherwise), so a new connection to a server resumes from a TLS
+//! session an earlier one was sent: the tls package caches TLS 1.3's tickets
+//! as they arrive, each used once, so a connection opened while another to
+//! the same server is still open resumes too, as long as a ticket is left
+//! (OpenSSL's servers send two after a full handshake and one after a
+//! resumed one). A connection that cannot
+//! be made (its name not found, no connection within connectTimeout, a TLS
+//! handshake or certificate refused) fails every request waiting for its
+//! origin when no other connection to the origin is up: they would meet the
+//! same failure.
+//!
+//! INTENTS AND THE ORDER. Every request has an intent, the design's four
+//! (section 4.6): Urgent (the frame waits on it), Visible (in view now; the
+//! default), Prefetch (likely soon) and Background (speculative); and a
+//! score within its intent, higher first, which its owner may recompute as
+//! often as it likes (`reprioritize(id, intent, score)`, the design's
+//! priority accumulator: whatever has not gone keeps what its owner gives
+//! it). Requests wait in their origin's queue; when a connection to the
+//! origin is free, the request that takes it is the first by intent, then
+//! score, then the order asked (so equal requests go first come, first
+//! served); when connections must be opened, the origins whose first
+//! request is first get them first. A request is given a connection only
+//! once it is free -- connected, idle -- never queued behind another's
+//! exchange, so a request asked for later at a higher intent overtakes every
+//! one still waiting. On HTTP/2 the same order decides which waiting request
+//! becomes the next stream when the server allows one more. Under way, a
+//! request's intent changes nothing more (no priority on the wire: RFC 9218's
+//! Priority field and PRIORITY_UPDATE are to come). An intent is strict: a
+//! Background request waits while any Urgent one does for the same
+//! connections.
+//!
+//! HTTP/2. An https connection offers HTTP/2 by ALPN (`http2`, true by
+//! default: "h2" put before "http/1.1" in the TLS config's list; false takes
+//! it out) and speaks it when the server chooses it; an http connection
+//! speaks it only by prior knowledge (`conn.h2PriorKnowledge`: every http
+//! connection of the client's, from its first byte, never by an Upgrade).
+//! Each Response says which protocol carried it (`version`: Version.Http2 or
+//! Http11); the program's calls are the same either way. Per origin, an
+//! HTTP/2 connection carries many fetches, a stream each: another is opened
+//! to the origin only when every one that takes requests has
+//! `maxStreamsPerConnection` streams on it (up to maxPerOrigin, which maxTotal
+//! also counts), and a fetch goes on the one with the fewest streams, a tie
+//! to the one used least recently. A fetch becomes a
+//! stream only while the server allows another (its MAX_CONCURRENT_STREAMS);
+//! the rest wait in the client's queue, in the order. A connection's protocol
+//! is known once its TLS handshake has chosen it, and an origin remembers
+//! what its last connection spoke: one known to speak HTTP/2 opens a single
+//! connection and waits for it; one not yet known opens connections as for
+//! HTTP/1.1, each taking one fetch until its protocol is chosen, and those
+//! left over once it is HTTP/2 close as soon as they carry nothing. A
+//! connection going away (the server's GOAWAY, its idle timeout, its
+//! lifetime passed) takes no new fetch, and the next opens another while
+//! the streams still on it finish. A stream reset or cancelled ends that
+//! fetch alone: the connection carries on. An idle HTTP/2 connection closes
+//! after idleTimeout, as an HTTP/1.1 one does.
+//!
+//! HTTP/3. A client speaks HTTP/3 (QUIC over UDP) only through a PLUG-IN,
+//! since this package imports no QUIC: `http3` names the maker of one, a
+//! function from the TLS config to a Uni[Http3] (h3driver's `plugin`;
+//! a program importing httpclient alone, or with it None, the default,
+//! never links QUIC's C libraries). The plug-in runs on the client's Loop,
+//! beside its driver: `complete`, `pump` and `wakeAt` take it in. An https
+//! origin is fetched over HTTP/3 when it is known to speak it: by prior
+//! knowledge (`http3Origins`, URLs whose origin is taken: its own port, for
+//! good), or by an Alt-Svc field on a response that came over HTTP/1.1 or
+//! HTTP/2 (`h3=":443"; ma=86400`: the first "h3" alternative on the same
+//! host, kept for its max-age, 24 hours when none is given; `clear` forgets
+//! it; another host's is not taken; RFC 7838). While an origin is known so,
+//! its fetches go on its one QUIC connection alone and open no TCP one: the
+//! first fetch makes the connection (the host looked up, its first IPv4
+//! address, the Alt-Svc's port, the certificate checked against the host as
+//! the TLS config says) and waits for it; once it is connected, waiting
+//! fetches become its streams while it has room (the peer's stream limit:
+//! at most one waits in the plug-in, the rest here, in the order), and each
+//! Response says Version.Http3. A connection not connected within
+//! `http3Timeout` (1 s: a handshake to a far server, its certificate checked
+//! by the OS, takes a few hundred milliseconds) is given up, as is one whose
+//! lookup or handshake fails first: the fetches waiting take TCP as above,
+//! and the origin's HTTP/3 is not tried again for five minutes (Chrome's
+//! first back-off), so a network that drops UDP costs one http3Timeout per
+//! origin, not one per fetch. A connection going away (GOAWAY, QUIC's idle
+//! timeout, maxLifetime) takes no new fetch, and the next makes another.
+//! Retries are HTTP/2's: a stream refused (sent before a GOAWAY's last, or
+//! never reached QUIC) whatever the method, one cut off with no response
+//! byte when the method is idempotent. The pool's decisions are ClientCore's, so
+//! this client and actorhttp's client actor share them, Alt-Svc learning and the
+//! fallback included; the actor makes its connections from the plug-in's
+//! connector (h3.cone, THE ACTORS' SIDE), not through a Loop. Not here: racing QUIC against TCP
+//! (Chrome's), HTTPS DNS records, 0-RTT, IPv6 (quic's addresses are IPv4),
+//! another host's alternative, and Alt-Svc's `persist`.
+//!
+//! RETRIES (invariant I21). A request is tried again, on another connection,
+//! when its connection ended under it -- reset, closed, a receive or send
+//! failed (httpconn's stages Read, Write and Closed, or Http when the core's
+//! failure is the connection's end, kind Closed) -- and it is known safe to
+//! repeat: no byte of it reached the socket (httpconn's `unsent`); or no
+//! byte of a response arrived (`noResponse`) and either its method is
+//! idempotent (GET, HEAD, OPTIONS, TRACE, PUT, DELETE) or its connection was
+//! a reused HTTP/1.1 one, kept from an exchange before: a kept connection the
+//! server closed as the request went out (the idle race) never read it,
+//! whatever its method (an HTTP/2 server says so with GOAWAY instead). On
+//! HTTP/2, a stream the server refused -- REFUSED_STREAM, or a stream above
+//! its GOAWAY's last (http's ErrorKind.Refused: not processed) -- is tried
+//! again whatever its method, and a stream it reset (ErrorKind.Reset) only
+//! when no byte of a response came and its method is idempotent. At most
+//! `maxRetries` times (2), and never once its Response has gone to its sink,
+//! nor for a streamed body (A STREAMED BODY).
+//! A connection that could not be made, a TLS failure, a protocol refusal
+//! and a timeout are not retried. A retried request keeps its place in the
+//! order.
+//!
+//! REDIRECTS. A response of 301, 302, 303, 307 or 308 with a Location is
+//! followed, up to `maxRedirects` (10, reqwest's) or the request's own;
+//! past it the request fails (Stage.Redirect); with 0 none is followed and
+//! the 3xx is the answer. The Location is resolved against the URL that
+//! answered (RFC 3986), the redirect's body read and dropped (cut off past
+//! 64 KiB). 303 makes the next request a GET (a HEAD stays a HEAD), as 301
+//! and 302 do of a POST, as browsers and reqwest do; its body and its
+//! Content- fields go. 307 and 308 send the same method and body again. A
+//! redirect to another origin drops the request's Authorization,
+//! Proxy-Authorization and Cookie fields: credentials never cross origins.
+//! The fetch's events tell only of the response that ends it; its Timing
+//! counts the redirects.
+//!
+//! A STREAMED BODY. `sendUpload(lp, request, sink, framing)` sends a request
+//! whose own body is empty and whose body the program supplies as it is
+//! produced: `framing` is BodyLength.sized(n) (Content-Length) or .unsized()
+//! (chunked on HTTP/1.1; plain DATA ending the stream on HTTP/2 and HTTP/3).
+//! The head goes out as the connection is chosen, before any byte is pushed.
+//! `pushBody(lp, id, buf)` queues a piece (the connection's from there on: the
+//! program keeps nothing of it) and `endBody(lp, id)` says the body is whole.
+//! The fetch's queue is drained as the connection takes pieces (a refusal and
+//! Writable pace it, as for a String body); each time it is empty and the body
+//! not ended it sends a BodyRoom event, once, to say the connection has taken
+//! every piece pushed so far: the program's flow control (push the next piece
+//! then). A body longer than a sized framing, or shorter at endBody, is a
+//! program error (a panic), because the cores panic on either; the program
+//! counts. A streamed body cannot be sent twice, so such a fetch is never
+//! retried, and a 307 or 308 (or any redirect that would send the same body
+//! again) is its answer, not followed; a 301, 302 or 303 that makes the next
+//! request a GET drops the body, as for a String body. A response that comes
+//! before the body is all pushed ends the body: a BodyEnded event comes
+//! before that Response (or before the redirect is followed), the queue is
+//! dropped, and later pushes are dropped. (The connection ends the exchange:
+//! HTTP/1.1 closes after the answer, HTTP/2 resets the stream.) Because it
+//! cannot be sent again if a kept connection proves stale under it, a streamed
+//! fetch on HTTP/1.1 never takes an idle pooled connection that has carried an
+//! exchange: it waits for a new one (the client closes the connection idle
+//! longest if the limits leave no room). On HTTP/2 it is a stream of the
+//! shared connection like any other: a stale one shows as GOAWAY before the
+//! stream starts. A String body keeps the pool and the retry.
+//!
+//! CANCEL AND DEADLINES. The cancellation contract is iocore's. 'cancel(lp,
+//! id)' asks a fetch to end: waiting, it is taken out and answered Cancelled
+//! at once; under way, its connection's exchange is ended (HTTP/1.1 can only
+//! reset the connection; HTTP/2 resets the stream alone) and the answer
+//! says how it ended -- Cancelled, or
+//! what it had come to first. A Request's `deadline` (an absolute Instant)
+//! answers it TimedOut then, waiting or under way, across its retries and
+//! redirects; its `group`, an iocore CancelGroup, cancels it with the
+//! group's `cancel`, from any thread, and gives it the group's deadline when
+//! that is the tighter. The client watches each such fetch with one timer on
+//! the loop, in its group, so a cancel from another thread wakes the loop.
+//!
+//! SINKS AND CREDIT (invariant I9: bounded memory). Where a fetch's events go,
+//! and the token they carry back: Sink.Here(token), appended for this thread
+//! by poll and pump. (A program that wants them on another thread sends them
+//! there itself from what poll appends.) A response's body bytes are on loan to the
+//! program until it says it is done with them: `release(id, n)` for Data. Its
+//! connection reads no more than httpconn's body window (256 KiB) ahead of
+//! what was released, and TCP holds the server: a slow consumer slows the
+//! link, never fills memory (on HTTP/2 the window is its stream's, `conn.h2`
+//! streamWindow, 256 KiB at most, drawn from creditBudget: a slow consumer stops only its own stream). A fetch's final answer releases what it still had out (the
+//! bytes the program holds then are its own). Nothing queues without a
+//! bound: at most `maxQueued` requests wait (10,000; past it, Failed at
+//! once, Stage.Queue: a full queue is a visible error, never silent growth),
+//! `maxTotal` connections, and the body window per connection. Origins are
+//! bounded too: past `maxOrigins` (1,024; 0 is no limit) the origins left idle
+//! (nothing waiting, no connection, no fetch naming them) are forgotten, least
+//! recently used first, as a new one needs the room; one whose first connect
+//! failed, with nothing waiting, is not kept at all. And on one HTTP/2
+//! connection the client puts at most `maxStreamsPerConnection` streams at
+//! once (100; 0 is no limit of the client's own), or the peer's limit when that is
+//! lower; the rest wait in their order.
+//!
+//! FAILURES. A Failed answer carries a Failure: the stage it failed at (Url,
+//! Queue, Resolve, Connect, Read, Write, Http, Tls, Closed, Limit, Redirect),
+//! the system's own number when the OS gave one, an http.HttpError (its
+//! kind, detail, and noResponse), `unsent`, and how many attempts were made.
+//!
+//! DIAGNOSTICS. `stats()` counts fetches by their final answer, retries,
+//! redirects, requests sent on a kept connection against new ones (and as
+//! HTTP/2 streams, and over HTTP/3), HTTP/3 attempts and those that fell
+//! back, Alt-Svc alternatives learned,
+//! connections opened and closed, events delivered, the
+//! queue now and at its deepest; `driverStats()` is the driver's own. Done
+//! carries the fetch's Timing: when it was asked for, last given a
+//! connection, its response's first byte, its end, the attempts and
+//! redirects it took, and whether its connection was reused.
+//!
+//! MEASURED, release, an i7-13700HX on Windows 11, other work on the machine
+//! (examples/bench.cone; numbers vary run to run). Every request is a GET
+//! answered 200 with 64 bytes over 127.0.0.1; latency is from the fetch
+//! being asked for to its Done:
+//!
+//! - One at a time, the server's driver on the client's own loop: 47,000 to
+//! ```
+//! 56,000 a second, p50 16 to 19 us; httpconn alone the same way, the same
+//! hour, 68,000, p50 13.8 us: the client adds 2.5 to 5 us a request (a URL
+//! read, the head built, the order kept, the events moved).
+//! ```
+//! - The server on a thread of its own, plain: one at a time on a kept
+//! ```
+//! connection 26,000 to 31,000 a second, p50 28 to 33 us; 64 at once over
+//! six connections, the client's queue holding the rest, 70,000 to 82,000
+//! a second (p50 0.7 to 0.85 ms, mostly the queue); each on a new
+//! connection (cold) 4,400 to 5,500 a second, p50 0.18 to 0.22 ms.
+//! ```
+//! - Over TLS 1.3, the same: one at a time 18,000 to 25,000 a second, p50 35
+//! ```
+//! to 45 us; 64 at once 55,000 to 61,000 a second; each on a new
+//! connection resuming the last one's session 840 to 1,000 a second, p50
+//! 1.0 to 1.1 ms; each on a new client, a full handshake, 520 to 590 a
+//! second, p50 1.4 to 1.5 ms.
+//! ```
+//! - Memory per pooled idle connection, both its ends in one process, no
+//! ```
+//! buffer held: plain, 8.2 KB of private bytes the first time a thousand
+//! are opened at once (the connections' records at both ends, and the
+//! request and fetch tables grown for a thousand at once; httpconn's own
+//! measure, the same way, 6.3 KB), 1.3 to 1.6 KB once those tables have
+//! grown (the records reused); TLS 94 to 116 KB, 70 to 94 KB, OpenSSL's
+//! sessions most of it. The client's own record of a pooled connection is
+//! 72 bytes.
+//! ```
+//! - HTTP/3: h3driver's examples/clientbench.cone.
+//!
+//! Not here yet: a request body streamed (it is sent whole); HTTP/3 beyond
+//! what its section says, priorities on the wire (RFC 9218), HTTPS records; a second
+//! HTTP/2 connection to an origin whose streams are all in use;
+//! compression (no Accept-Encoding is sent, and a Content-Encoding is left to
+//! the program); cookies; proxies; authentication (a URL's user information
+//! is never sent); a cache; happy eyeballs (httpconn tries a name's addresses
+//! in turn); a Request handle whose death cancels (cancel by id or by a
+//! group); a response's events delivered to an actor as they come (the
+//! actorhttp package gives an actor the whole response, awaited); and the
+//! browser back end over fetch().
 
 mod httpclient;
 

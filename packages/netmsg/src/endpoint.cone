@@ -185,15 +185,21 @@ const flushMillis = 300i64;
 // How long the receive waits before asking again for a buffer the pool refused
 const owedStepMillis = 10i64;
 
-// What an endpoint has refused to admit, by the limit that refused it
+/// What an endpoint has refused to admit, by the limit that refused it.
 pub struct EndpointStats {
-  pub refusedFull: u64;           // new addresses refused at NetConfig.maxClients
-  pub refusedPerAddress: u64;     // refused at NetConfig.maxPerAddress for their IP address
-  pub refusedRate: u64;           // refused by the admission rate (NetConfig.admitRate), or a replacement within a second of the last for its socket address
-  pub recvRefused: u64;           // receive buffers the buffer pool refused (IoBuf.tryMake): the batch slot stays owed and is filled again before the next receive
-  pub unknownId: u64;             // guarded datagrams whose connection id no connection has (dropped before any 'open')
+  /// New addresses refused at NetConfig.maxClients.
+  pub refusedFull: u64;
+  /// Refused at NetConfig.maxPerAddress for their IP address.
+  pub refusedPerAddress: u64;
+  /// Refused by the admission rate (NetConfig.admitRate), or a replacement within a second of the last for its socket address.
+  pub refusedRate: u64;
+  /// Receive buffers the buffer pool refused (IoBuf.tryMake): the batch slot stays owed and is filled again before the next receive.
+  pub recvRefused: u64;
+  /// Guarded datagrams whose connection id no connection has (dropped before any `open`)
+  pub unknownId: u64;
 }
 
+/// The endpoint actor.
 pub actor Endpoint {
   server: bool;
   cfg: NetConfig;
@@ -240,20 +246,22 @@ pub actor Endpoint {
       remote: remote, app: app, capp: capp);
   }
 
-  // How many connections are open now
+  /// How many connections are open now.
   pub async fn connections(self) u32 {
     u32.from(slots.len())
   }
 
-  // What the endpoint has refused to admit so far, by kind (all zero for a client)
+  /// What the endpoint has refused to admit so far, by kind (all zero for a client)
   pub async fn stats(self) EndpointStats {
     refused
   }
 
-  // End every connection (each tells its peer), send what is queued, close the
-  // socket. Call it before the program ends. The stream's end follows the Left of
-  // every connection, which are given to a walker that is slow first: treat the end
-  // as every connection gone.
+  /// End every connection (each tells its peer), send what is queued, close the
+  /// socket.
+  ///
+  /// Call it before the program ends. The stream's end follows the Left of
+  /// every connection, which are given to a walker that is slow first: treat the end
+  /// as every connection gone.
   pub async fn shutdown(self) {
     if stopped {return;}
     stopped = true;
@@ -777,16 +785,18 @@ pub actor Endpoint {
 // Starting one
 // ---------------------------------------------------------------------------
 
-// An endpoint bound to a UDP port: the actor to shut down, and the port the
-// socket has (the system's choice when port 0 was asked). A server's and a
-// client's alike
+/// An endpoint bound to a UDP port: the actor to shut down, and the port the
+/// socket has (the system's choice when port 0 was asked). A server's and a
+/// client's alike
 pub struct BoundEndpoint {
+  /// The endpoint.
   pub endpoint: Endpoint;
+  /// The port.
   pub port: u16;
   bound: SocketAddr;
 
-  // The address the socket is bound to, with the port the system chose (what
-  // POSIX's getsockname and Rust's local_addr give); its port is 'port'
+  /// The address the socket is bound to, with the port the system chose (what
+  /// POSIX's getsockname and Rust's local_addr give); its port is `port`
   pub fn localAddress(self: &) SocketAddr { bound }
 }
 
@@ -842,31 +852,35 @@ fn clientBindAddress(server: &SocketAddr) SocketAddr {
   }
 }
 
-// Listen for clients at 'bind' (port 0 has the system choose one: 'port'
-// says which). The result is the endpoint and the stream of every client's
-// events (a NetEventGen: 'let server, events = mustListen(...)'). Call
-// 'endpoint.shutdown()' before the program ends.
+/// Listen for clients at `bind` (port 0 has the system choose one: `port`
+/// says which).
+///
+/// The result is the endpoint and the stream of every client's
+/// events (a NetEventGen: `let server, events = mustListen(...)`). Call
+/// `endpoint.shutdown()` before the program ends.
 pub fn listen(bind: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
   start(true, bind, bind, cfg)
 }
 
-// Connect to the server at 'server': the handshake runs in the background,
-// and the stream (the second of the result) gives Joined when it is done, or
-// Left (NoAnswer or Refused) if it fails. Call 'endpoint.shutdown()' before the
-// program ends.
+/// Connect to the server at `server`: the handshake runs in the background,
+/// and the stream (the second of the result) gives Joined when it is done, or
+/// Left (NoAnswer or Refused) if it fails.
+///
+/// Call `endpoint.shutdown()` before the
+/// program ends.
 pub fn connect(server: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
   start(false, clientBindAddress(&server), server, cfg)
 }
 
-// 'listen' for a server whose packets the application seals: each client's
-// handshake bytes go to 'app' (once its cookie is proved), which accepts it
-// with its reply and the PacketGuard for the connection, or refuses it
+/// `listen` for a server whose packets the application seals: each client's
+/// handshake bytes go to `app` (once its cookie is proved), which accepts it
+/// with its reply and the PacketGuard for the connection, or refuses it
 pub fn listenGuarded(bind: SocketAddr, cfg: NetConfig, app: ServerApp) Result[(BoundEndpoint, NetEventGen), IoError] {
   startWith(true, bind, bind, cfg, Some[ServerApp](app), None[ClientApp], List[u8]())
 }
 
-// 'connect' for a client whose packets the application seals: 'app' gives the
-// bytes the handshake carries and makes the guard from the server's reply
+/// `connect` for a client whose packets the application seals: `app` gives the
+/// bytes the handshake carries and makes the guard from the server's reply
 pub fn connectGuarded(server: SocketAddr, cfg: NetConfig, app: ClientApp) Result[(BoundEndpoint, NetEventGen), IoError] {
   var a = app;
   let hello = a.hello();
@@ -876,12 +890,13 @@ pub fn connectGuarded(server: SocketAddr, cfg: NetConfig, app: ClientApp) Result
   startWith(false, clientBindAddress(&server), server, cfg, None[ServerApp], Some[ClientApp](a), hello)
 }
 
-// Like listen and connect, but a panic if the socket cannot be bound. (The
-// stream is moved out of the result by 'expect', not copied.)
+/// Like listen and connect, but a panic if the socket cannot be bound. (The
+/// stream is moved out of the result by `expect`, not copied.)
 pub fn mustListen(bind: SocketAddr, cfg: NetConfig) (BoundEndpoint, NetEventGen) {
   start(true, bind, bind, cfg).expect("netmsg: cannot bind the server's UDP socket")
 }
 
+/// Must connect.
 pub fn mustConnect(server: SocketAddr, cfg: NetConfig) (BoundEndpoint, NetEventGen) {
   start(false, clientBindAddress(&server), server, cfg).expect("netmsg: cannot bind the client's UDP socket")
 }

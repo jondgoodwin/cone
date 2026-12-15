@@ -41,16 +41,17 @@ const evVerify = 2u32;
 const evClosed = 4u32;
 const evFailed = 8u32;
 
-// What happened, once each (see the package's header, SESSIONS)
+/// What happened, once each (see the package guide, SESSIONS)
 pub enum SessionEvent {
-  Nothing,        // nothing new
+  /// Nothing new.
+  Nothing,
   HandshakeDone,  // open: plaintext may be written and read
   VerifyNeeded,   // the OS's verifier must run: verifyOp or verifyNow
   PeerClosed,     // the peer's stream has ended (close_notify, or its end)
   Failed         // the session failed: error()
 }
 
-// One TLS connection, in either role (see the package's header, SESSIONS)
+/// One TLS connection, in either role (see the package guide, SESSIONS)
 pub struct Session is Move {
   ssl: *u8;
   rbio: *u8;           // the network's bytes, for OpenSSL to read
@@ -167,7 +168,7 @@ pub struct Session is Move {
   // Bytes in and out
   // ---------------------------------------------------------------------------
 
-  // Ciphertext that arrived: every byte is taken (how many)
+  /// Ciphertext that arrived: every byte is taken (how many)
   pub fn feed(self: &mut, cipher: &Array[u8]) usize {
     if cipher.len == 0usize || phase == pFailed {return cipher.len;}
     self.begin();
@@ -180,7 +181,7 @@ pub struct Session is Move {
     cipher.len
   }
 
-  // The transport's stream has ended (a TCP FIN)
+  /// The transport's stream has ended (a TCP FIN)
   pub fn feedEnd(self: &mut) {
     if eof {return;}
     eof = true;
@@ -190,10 +191,10 @@ pub struct Session is Move {
     }
   }
 
-  // Bytes ready to go out on the wire
+  /// Bytes ready to go out on the wire.
   pub fn pending(self: &) usize {BIO_ctrl_pending(wbio)}
 
-  // Copy bytes to go out into out: how many
+  /// Copy bytes to go out into out: how many.
   pub fn transmit(self: &mut, out: &mut Array[u8]) usize {
     if out.len == 0usize {return 0usize;}
     var got = 0usize;
@@ -209,8 +210,8 @@ pub struct Session is Move {
     begunAt = Instant.now();
   }
 
-  // Plaintext to protect and send: how many bytes were taken, all of them
-  // once the session is open, none before
+  /// Plaintext to protect and send: how many bytes were taken, all of them
+  /// once the session is open, none before
   pub fn write(self: &mut, plain: &Array[u8]) usize {
     if phase != pOpen || sentClose || plain.len == 0usize {return 0usize;}
     ERR_clear_error();
@@ -220,11 +221,11 @@ pub struct Session is Move {
     0usize
   }
 
-  // Whether plaintext may be waiting to be read
+  /// Whether plaintext may be waiting to be read.
   pub fn canRead(self: &) bool {phase == pOpen && mayRead && !gotClose}
 
-  // Plaintext that came, into out: how many bytes; 0 when none is ready.
-  // TLS 1.3's tickets, which come after the handshake, are taken in here
+  /// Plaintext that came, into out: how many bytes; 0 when none is ready.
+  /// TLS 1.3's tickets, which come after the handshake, are taken in here
   pub fn read(self: &mut, out: &mut Array[u8]) usize {
     let got = self.readSome(out);
     self.harvest();
@@ -263,7 +264,7 @@ pub struct Session is Move {
     0usize
   }
 
-  // Queue close_notify: no more plaintext will be written
+  /// Queue close_notify: no more plaintext will be written.
   pub fn close(self: &mut) {
     if sentClose {return;}
     sentClose = true;
@@ -278,7 +279,7 @@ pub struct Session is Move {
   // State
   // ---------------------------------------------------------------------------
 
-  // What has happened, once each, in the order the kinds are listed
+  /// What has happened, once each, in the order the kinds are listed.
   pub fn pollEvent(self: &mut) SessionEvent {
     if (events & evHandshake) != 0u32 {
       events = events & ~evHandshake;
@@ -299,28 +300,29 @@ pub struct Session is Move {
     SessionEvent.Nothing
   }
 
-  // The handshake is done: plaintext flows
+  /// The handshake is done: plaintext flows.
   pub fn isOpen(self: &) bool {phase == pOpen}
 
-  // The handshake has not ended yet (waiting for the OS's verifier too)
+  /// The handshake has not ended yet (waiting for the OS's verifier too)
   pub fn isHandshaking(self: &) bool {phase == pHandshake || phase == pVerify}
 
+  /// Whether it is failed.
   pub fn isFailed(self: &) bool {phase == pFailed}
 
-  // It failed because the pool had no buffer for it (the failure is not the peer's)
+  /// It failed because the pool had no buffer for it (the failure is not the peer's)
   pub fn overloaded(self: &) bool {noBuffer}
 
-  // The peer's stream has ended, and every byte of it has been read
+  /// The peer's stream has ended, and every byte of it has been read.
   pub fn peerEnded(self: &) bool {gotClose || (eof && !mayRead)}
 
-  // Why it failed (TlsError.none() while it has not)
+  /// Why it failed (TlsError.none() while it has not)
   pub fn error(self: &) &TlsError {&err}
 
-  // Whether close_notify has been queued
+  /// Whether close_notify has been queued.
   pub fn closed(self: &) bool {sentClose}
 
-  // The application protocol ALPN chose ('h2', 'http/1.1'), or empty: none
-  // agreed, or the handshake not that far
+  /// The application protocol ALPN chose (`h2`, `http/1.1`), or empty: none
+  /// agreed, or the handshake not that far
   pub fn alpn(self: &) String {
     var ap = null as *u8;
     var alen = 0u32;
@@ -330,7 +332,7 @@ pub struct Session is Move {
     out
   }
 
-  // What it negotiated
+  /// What it negotiated.
   pub fn info(self: &) TlsInfo {
     let alpn = self.alpn();
     let v = if SSL_version(ssl) == tls13Version {TlsVersion.Tls13} else {TlsVersion.Tls12};
@@ -479,13 +481,13 @@ pub struct Session is Move {
   // The OS's verifier (see the package's header, VERIFIERS)
   // ---------------------------------------------------------------------------
 
-  // Whether the handshake waits for the OS's verifier, its job not yet
-  // handed out
+  /// Whether the handshake waits for the OS's verifier, its job not yet
+  /// handed out
   pub fn wantsVerify(self: &) bool {verifyWanted}
 
-  // The OS's verifier as a pool operation on the client's 'verifyLane': the
-  // chain the server sent and the name asked for, in a buffer from pool.
-  // Its completion goes to verifyDone
+  /// The OS's verifier as a pool operation on the client's `verifyLane`: the
+  /// chain the server sent and the name asked for, in a buffer from pool.
+  /// Its completion goes to verifyDone
   pub fn verifyOp(self: &mut) Op {
     // The job's size comes from the peer's certificates, so the chain may be
     // too large or the pool may refuse its buffer (iobuf's tryMake): the
@@ -496,14 +498,14 @@ pub struct Session is Move {
     }
   }
 
-  // The OS's verifier's answer, from the pool
+  /// The OS's verifier's answer, from the pool.
   pub fn verifyDone(self: &mut, c: &mut Completion) {
     if c.isDone() {self.verifyAnswered(&c.buf, None);}
     else {self.verifyAnswered(&c.buf, Some[IoError](c.error()));}
   }
 
-  // The same answer as values, for a host that has none of iocore's Completion (a job run by aio.onPool): the
-  // buffer the job filled, and None when it ran, or the error that said it did not
+  /// The same answer as values, for a host that has none of iocore's Completion (a job run by aio.onPool): the
+  /// buffer the job filled, and None when it ran, or the error that said it did not
   pub fn verifyAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError]) {
     if phase != pVerify {return;}
     verifyTime = Instant.now() - verifyAt;
@@ -522,8 +524,8 @@ pub struct Session is Move {
     }
   }
 
-  // The OS's verifier, run here: it blocks, perhaps fetching over the
-  // network. For a program with no loop
+  /// The OS's verifier, run here: it blocks, perhaps fetching over the
+  /// network. For a program with no loop
   pub fn verifyNow(self: &mut) {
     if !verifyWanted {return;}
     match self.verifyBuffer() {

@@ -1,48 +1,50 @@
-// An HTTP body decoded as it arrives: two plain functions over actorhttp's BodyStream.
-// 'request' asks for the encodings this can decode; 'decoded' reads the response's head
-// and gives its body as a generator of decoded pieces (stages.PieceGen): the body
-// through the codec the head's Content-Encoding names (gzip, deflate, zstd or br:
-// stages.transformed with deflate.Inflater, zstd.Decompressor or brotli.Decompressor),
-// or the body itself when it is not encoded.
-//
-//   var req = httpdecode.request(Request.get(url));
-//   let r = await client.stream(req);                              // Result[BodyStream, FetchError]
-//   ...match r to 'body', read body.status and body.headers...
-//   var pieces = httpdecode.decoded(body, actorhttp.defaultMaxBody);
-//   let step = await pieces.next(None[IoBuf]);                     // Some(Ok(bytes)), Some(Err(why)), None at the end
-//
-// 'decoded' takes the BodyStream: what a caller wants of its status and headers is
-// read first. The generator may be walked here, or moved into a stage or another actor.
-//
-// WHY A PACKAGE OF ITS OWN. A codec stage needs its codec, and a program that
-// imports actorhttp should not link deflate, zstd and brotli (whose static dictionary is 122 KB)
-// unless it decodes. So this
-// package, which imports both, sits over actorhttp and stages; neither imports it.
-//
-// WHAT IS HELD. An encoded body's codec runs in a stage of its own, a bounded
-// number of pieces ahead of the walker (stages.transformed). The stage steps the
-// body only when it has room, so a slow walker slows the stage and the stage the
-// fetch: what is held is the fetch's window and the stage's few buffers.
-//
-// THE LIMIT bounds bytes OUT, the DECODED output: 'limit' is what the
-// decompression may produce (past it the decoder fails with the codec's own
-// TooLarge error, and the stream ends with that Err). A body that is not encoded
-// is not held to it. This differs from
-// fetchWhole (and get/send), whose limit counts bytes ON THE WIRE, the
-// undecoded body. Use actorhttp.defaultMaxBody, the same number, so that a
-// decoded body is held to the same bound as an undecoded one; the wire side of
-// a compressed body is not bounded by it.
-//
-// HOW IT ENDS. A whole body ends with None. A corrupt or oversized stream gives one
-// Err (the codec's own, message and typed error intact) and ends; the body is
-// dropped, which cancels the fetch, so the server's remaining bytes are not read.
-// A Content-Encoding this package cannot decode (several codings listed, or one not
-// named here) gives one Err("httpdecode: unsupported Content-Encoding") and ends, the
-// body dropped at once. A body that fails on the way gives its own Err (the
-// FetchError, as BodyStream.body's), and a walker whose group is cut gets a
-// cancelgroups.Cancelled. Dropping the generator before its end cancels the fetch.
-// A failure before the head is the caller's Err from 'client.stream': there is no
-// body to decode then. 'Content-Encoding' stays in the head as the server sent it.
+//! An HTTP body decoded as it arrives: two plain functions over actorhttp's BodyStream.
+//! `request` asks for the encodings this can decode; `decoded` reads the response's head
+//! and gives its body as a generator of decoded pieces (stages.PieceGen): the body
+//! through the codec the head's Content-Encoding names (gzip, deflate, zstd or br:
+//! stages.transformed with deflate.Inflater, zstd.Decompressor or brotli.Decompressor),
+//! or the body itself when it is not encoded.
+//!
+//! ```
+//! var req = httpdecode.request(Request.get(url));
+//! let r = await client.stream(req);                              // Result[BodyStream, FetchError]
+//! ...match r to 'body', read body.status and body.headers...
+//! var pieces = httpdecode.decoded(body, actorhttp.defaultMaxBody);
+//! let step = await pieces.next(None[IoBuf]);                     // Some(Ok(bytes)), Some(Err(why)), None at the end
+//! ```
+//!
+//! `decoded` takes the BodyStream: what a caller wants of its status and headers is
+//! read first. The generator may be walked here, or moved into a stage or another actor.
+//!
+//! WHY A PACKAGE OF ITS OWN. A codec stage needs its codec, and a program that
+//! imports actorhttp should not link deflate, zstd and brotli (whose static dictionary is 122 KB)
+//! unless it decodes. So this
+//! package, which imports both, sits over actorhttp and stages; neither imports it.
+//!
+//! WHAT IS HELD. An encoded body's codec runs in a stage of its own, a bounded
+//! number of pieces ahead of the walker (stages.transformed). The stage steps the
+//! body only when it has room, so a slow walker slows the stage and the stage the
+//! fetch: what is held is the fetch's window and the stage's few buffers.
+//!
+//! THE LIMIT bounds bytes OUT, the DECODED output: `limit` is what the
+//! decompression may produce (past it the decoder fails with the codec's own
+//! TooLarge error, and the stream ends with that Err). A body that is not encoded
+//! is not held to it. This differs from
+//! fetchWhole (and get/send), whose limit counts bytes ON THE WIRE, the
+//! undecoded body. Use actorhttp.defaultMaxBody, the same number, so that a
+//! decoded body is held to the same bound as an undecoded one; the wire side of
+//! a compressed body is not bounded by it.
+//!
+//! HOW IT ENDS. A whole body ends with None. A corrupt or oversized stream gives one
+//! Err (the codec's own, message and typed error intact) and ends; the body is
+//! dropped, which cancels the fetch, so the server's remaining bytes are not read.
+//! A Content-Encoding this package cannot decode (several codings listed, or one not
+//! named here) gives one Err("httpdecode: unsupported Content-Encoding") and ends, the
+//! body dropped at once. A body that fails on the way gives its own Err (the
+//! FetchError, as BodyStream.body's), and a walker whose group is cut gets a
+//! cancelgroups.Cancelled. Dropping the generator before its end cancels the fetch.
+//! A failure before the head is the caller's Err from `client.stream`: there is no
+//! body to decode then. `Content-Encoding` stays in the head as the server sent it.
 
 mod httpdecode;
 

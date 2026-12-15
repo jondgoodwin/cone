@@ -53,18 +53,25 @@ fn writes(k: u32) bool {
     || k == diag.kindPipeWrite
 }
 
-// What a handle is ('sh.register's kind, shared.cone)
+/// What a handle is ('sh.register's kind, shared.cone)
 pub const hSocket = 1u32;
+/// The h listener.
 pub const hListener = 2u32;
+/// The h file.
 pub const hFile = 3u32;
-pub const hDatagram = 4u32;       // a bound UDP socket
-pub const hPipe = 5u32;           // one end of a pipe (adoptPipe)
-pub const hChild = 6u32;          // a child process (adoptChild)
+/// A bound UDP socket.
+pub const hDatagram = 4u32;
+/// One end of a pipe (adoptPipe)
+pub const hPipe = 5u32;
+/// A child process (adoptChild)
+pub const hChild = 6u32;
 
 // One index of the Loop's own storage: the entry it holds and that entry's
 // generation, or generation 0 and nothing (free, or another thread's handle)
 struct HCell {
+  /// The gen.
   pub gen: u32;
+  /// The e.
   pub e: HEntry;
 }
 
@@ -126,21 +133,30 @@ alias HEntryId = Handle;
 
 // An entry of the Loop's storage (see HEntries)
 struct HEntry {
-  pub raw: usize;          // the OS's: Windows' handle or socket, Linux's descriptor
+  /// The OS's: Windows' handle or socket, Linux's descriptor.
+  pub raw: usize;
+  /// The kind.
   pub kind: u32;
+  /// The family.
   pub family: u16;
-  pub hint: u32;           // the hint word, kept for the layer that opened it (lp.hint, lp.setHint)
-  // The operations in flight on it, per direction, in the order started: what
-  // cancelHandle and close reach, and on Linux the wait queues readiness tries
-  // in order (linux.cone)
+  /// The hint word, kept for the layer that opened it (lp.hint, lp.setHint)
+  pub hint: u32;
+  /// The operations in flight on it, per direction, in the order started: what
+  /// cancelHandle and close reach, and on Linux the wait queues readiness tries
+  /// in order (linux.cone)
   pub reads: *OpCore;
+  /// The reads tail.
   pub readsTail: *OpCore;
+  /// The writes.
   pub writes: *OpCore;
+  /// The writes tail.
   pub writesTail: *OpCore;
-  pub skip: u32;           // Windows: a socket whose completions skip the port on success: one done at once posts none
-  pub waited: u32 = 0u32;  // Windows: a child some WaitChild has answered for (a second fails, as Linux's reaping makes it)
-  // 0: this Loop's. 1: a UDP socket bound onto the worker port, or a TCP socket or listener joined to it: its
-  // waits are not this Loop's (shared.cone, UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
+  /// Windows: a socket whose completions skip the port on success: one done at once posts none.
+  pub skip: u32;
+  /// Windows: a child some WaitChild has answered for (a second fails, as Linux's reaping makes it)
+  pub waited: u32 = 0u32;
+  /// 0: this Loop's. 1: a UDP socket bound onto the worker port, or a TCP socket or listener joined to it: its
+  /// waits are not this Loop's (shared.cone, UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
   pub worker: u32 = 0u32;
 }
 
@@ -171,8 +187,8 @@ fn nullCore() *OpCore {null}
 // Loop
 // ---------------------------------------------------------------------------
 
-// The completion loop (see the package's header, THE LOOP). Driven by one
-// thread
+/// The completion loop (see the package guide, THE LOOP). Driven by one
+/// thread
 pub struct Loop {
   loopId: u64;
   driverGen: u32;          // the last generation 'nextDriverGen' handed out
@@ -207,7 +223,7 @@ pub struct Loop {
   shared: Shared;          // the handle table, as other threads see it too: made at the first handle or share() (shared.cone)
   workerPort: usize;       // the port UDP sockets are bound onto (setWorkerPort); 0: none, the switch is off
 
-  // A new loop for the calling thread, or the reason there is none
+  /// A new loop for the calling thread, or the reason there is none.
   pub fn make() Result[Loop, IoError] {
     var port = 0usize;
     var wake = 0usize;
@@ -218,9 +234,9 @@ pub struct Loop {
     Ok[Loop, IoError](Loop.assemble(port, wake, tick))
   }
 
-  // A new loop; a panic, at the caller's line, if there can be none. (It
-  // does not unwrap make's Result: Cone moves no value out of a matched
-  // variant's field, and a Loop has no empty value to swap in)
+  /// A new loop; a panic, at the caller's line, if there can be none. (It
+  /// does not unwrap make's Result: Cone moves no value out of a matched
+  /// variant's field, and a Loop has no empty value to swap in)
   pub fn mustMake(file: &Array[u8] = srcFile(), line: u32 = srcLine()) Loop {
     var port = 0usize;
     var wake = 0usize;
@@ -269,76 +285,86 @@ pub struct Loop {
       workerPort: 0usize)
   }
 
-  // Its id, unique in the process, as its diagnostics records name it
+  /// Its id, unique in the process, as its diagnostics records name it.
   pub fn id(self: &) u64 {loopId}
 
-  // A generation, 1 to 255, in turn, for a layer above that gives its
-  // tokens a mark of its own on this loop (httpconn's drivers): two that
-  // ask in turn have different ones until 255 more have asked in between,
-  // so a late completion of a layer that is gone does not look like the
-  // answer a later one with the same mark is waiting for. Per loop; no
-  // global
+  /// A generation, 1 to 255, in turn, for a layer above that gives its
+  /// tokens a mark of its own on this loop (httpconn's drivers): two that
+  /// ask in turn have different ones until 255 more have asked in between,
+  /// so a late completion of a layer that is gone does not look like the
+  /// answer a later one with the same mark is waiting for.
+  ///
+  /// Per loop; no
+  /// global
   pub fn nextDriverGen(self: &mut) u64 {
     driverGen = if driverGen >= 255u32 {1u32} else {driverGen + 1u32};
     u64.from(driverGen)
   }
 
-  // Operations and timers submitted and not yet answered
+  /// Operations and timers submitted and not yet answered.
   pub fn inFlight(self: &) u64 {stats.inFlight}
 
-  // Its counters, as they are now: its own, and the posts other threads made
+  /// Its counters, as they are now: its own, and the posts other threads made.
   pub fn counters(self: &) diag.Counters {
     var c = stats;
     c.posted = port.posts.loadOrdered(MemOrder.Relaxed);
     c
   }
 
-  // Hand every answer delivered here to s, as a diag.OpRecord
+  /// Hand every answer delivered here to s, as a diag.OpRecord.
   pub fn subscribe(self: &mut, s: diag.Subscriber) {
     sub = s;
     subscribed = true;
   }
 
-  // A Waker for this loop: Sendable; copied to share
+  /// A Waker for this loop: Sendable; copied to share.
   pub fn waker(self: &) Waker {Waker(port)}
 
-  // For the loop's thread, when a wait it capped ended with work waiting and no wake taken (row 1190's backstop):
-  // lowers the wake words, so that a wake lost with the word raised does not swallow every wake after it
+  /// For the loop's thread, when a wait it capped ended with work waiting and no wake taken (row 1190's backstop):
+  /// lowers the wake words, so that a wake lost with the word raised does not swallow every wake after it
   pub fn healWake(self: &) {port.heal();}
 
-  // How long after an operation's deadline the loop waits for the kernel
-  // (or the pool) to answer its cancel and give the buffer back, before it
-  // answers TimedOut without the buffer (see the package's header,
-  // DEADLINES). 1 ms unless set; zero answers at the deadline itself
+  /// How long after an operation's deadline the loop waits for the kernel
+  /// (or the pool) to answer its cancel and give the buffer back, before it
+  /// answers TimedOut without the buffer (see the package guide,
+  /// DEADLINES).
+  ///
+  /// 1 ms unless set; zero answers at the deadline itself
   pub fn setGrace(self: &mut, d: Duration) {grace = d;}
 
-  // A Request for operation id: a handle whose death cancels it, which may
-  // be held on any thread (see the package's header, REQUESTS)
+  /// A Request for operation id: a handle whose death cancels it, which may
+  /// be held on any thread (see the package guide, REQUESTS)
   pub fn request(self: &, id: OpId) Request {Request(Waker(port), id, !id.isNone())}
 
-  // The old API's records: how many are taken (in flight, decided, or
-  // abandoned to the kernel), and how many its pool has made
+  /// The old API's records: how many are taken (in flight, decided, or
+  /// abandoned to the kernel), and how many its pool has made
   pub fn records(self: &) u32 {pool.inUse()}
+  /// Records made.
   pub fn recordsMade(self: &) u32 {pool.size()}
 
-  // The ceiling of that pool, as OpPool.setCeiling's: with n records taken, the
-  // next 'submit', timer or 'external' is answered Failed (recordsFullCode())
-  // and never started. 'refused' is how many have been. An asker's records are
-  // its own pool's, under that pool's ceiling
+  /// The ceiling of that pool, as OpPool.setCeiling's: with n records taken, the
+  /// next `submit`, timer or `external` is answered Failed (recordsFullCode())
+  /// and never started.
+  ///
+  /// `refused` is how many have been. An asker's records are
+  /// its own pool's, under that pool's ceiling
   pub fn setCeiling(self: &, n: u32) {pool.setCeiling(n);}
+  /// Refused.
   pub fn refused(self: &) u64 {pool.refused()}
 
   // -------------------------------------------------------------------------
   // Handles
   // -------------------------------------------------------------------------
 
-  // A TCP socket listening at addr, for Accept; addr's port 0 has the OS
-  // choose one, which localAddr tells. With a worker port given (setWorkerPort)
-  // the listener is worker-side: its accepts are issued through the shared table
-  // (the Loop refuses one), and every socket it accepts is worker-side
-  // (shared.cone, ACCEPT AND CONNECT): the worker threads handle its accepts,
-  // reads and writes directly. Without a port, or (Windows) on a socket that
-  // cannot skip the port on success, the socket is this Loop's.
+  /// A TCP socket listening at addr, for Accept; addr's port 0 has the OS
+  /// choose one, which localAddr tells.
+  ///
+  /// With a worker port given (setWorkerPort)
+  /// the listener is worker-side: its accepts are issued through the shared table
+  /// (the Loop refuses one), and every socket it accepts is worker-side
+  /// (shared.cone, ACCEPT AND CONNECT): the worker threads handle its accepts,
+  /// reads and writes directly. Without a port, or (Windows) on a socket that
+  /// cannot skip the port on success, the socket is this Loop's.
   pub fn listen(self: &mut, addr: SocketAddr, backlog: i32 = 128i32) Result[Handle, IoError] {
     let s = tcpSocket(addr.family());
     if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
@@ -379,12 +405,14 @@ pub struct Loop {
     Ok[Handle, IoError](h)
   }
 
-  // A UDP socket bound to addr, for RecvFrom and SendTo; addr's port 0 has
-  // the OS choose one, which localAddr tells. It is not connected: every
-  // datagram it sends names its destination, and every one it receives
-  // names its sender. With a worker port given (setWorkerPort) the socket is
-  // worker-side (UDP ON THE WORKER PORT, shared.cone): the worker threads handle
-  // its reads and writes directly. Without a port the socket is this Loop's.
+  /// A UDP socket bound to addr, for RecvFrom and SendTo; addr's port 0 has
+  /// the OS choose one, which localAddr tells.
+  ///
+  /// It is not connected: every
+  /// datagram it sends names its destination, and every one it receives
+  /// names its sender. With a worker port given (setWorkerPort) the socket is
+  /// worker-side (UDP ON THE WORKER PORT, shared.cone): the worker threads handle
+  /// its reads and writes directly. Without a port the socket is this Loop's.
   pub fn bindUdp(self: &mut, addr: SocketAddr) Result[Handle, IoError] {
     let s = udpSocket(addr.family());
     if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
@@ -429,12 +457,14 @@ pub struct Loop {
     }
   }
 
-  // The switch for UDP ON THE WORKER PORT (shared.cone): a UDP socket bound
-  // after this call is registered with 'port' (Linux: an epoll descriptor;
-  // Windows: a completion port), not with this Loop's, and its datagram
-  // operations are issued and answered through the shared table alone. 0
-  // switches it off, which is the default. The port is the caller's: it
-  // outlives every socket bound onto it, and it waits on it. On the Loop's thread
+  /// The switch for UDP ON THE WORKER PORT (shared.cone): a UDP socket bound
+  /// after this call is registered with `port` (Linux: an epoll descriptor;
+  /// Windows: a completion port), not with this Loop's, and its datagram
+  /// operations are issued and answered through the shared table alone.
+  ///
+  /// 0
+  /// switches it off, which is the default. The port is the caller's: it
+  /// outlives every socket bound onto it, and it waits on it. On the Loop's thread
   pub fn setWorkerPort(self: &mut, port: usize) {
     workerPort = port;
     // The table keeps it for the threads that accept and connect
@@ -442,11 +472,13 @@ pub struct Loop {
     setTablePort(&shared, port);
   }
 
-  // h, a worker-side socket this Loop made (listen or bindUdp, with a
-  // worker port), let go to the shared table: the Loop holds it no more, any
-  // thread closes it ('sh.closeSocket'), and 'sh.closeMade' closes it at a
-  // program's end if nobody has. 'cancelHandle' and 'localAddr' still reach it.
-  // False, and h stays as it is, for any other handle. On the Loop's thread
+  /// h, a worker-side socket this Loop made (listen or bindUdp, with a
+  /// worker port), let go to the shared table: the Loop holds it no more, any
+  /// thread closes it (`sh.closeSocket`), and `sh.closeMade` closes it at a
+  /// program's end if nobody has.
+  ///
+  /// `cancelHandle` and `localAddr` still reach it.
+  /// False, and h stays as it is, for any other handle. On the Loop's thread
   pub fn release(self: &mut, h: Handle) bool {
     if !self.isWorker(h) || !shared.lock(h) {return false;}
     (*shared.entry(h.index)).owner = ownMade;
@@ -470,20 +502,20 @@ pub struct Loop {
     (*shared.entry(h.index)).worker = 0u8;
   }
 
-  // A bound UDP socket; a panic, at the caller's line, if there can be none.
+  /// A bound UDP socket; a panic, at the caller's line, if there can be none.
   pub fn mustBindUdp(self: &mut, addr: SocketAddr, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Handle {
     let Ok(r) = self.bindUdp(addr) else {panic("iocore: bindUdp failed", file, line);};
     r
   }
 
-  // A listening socket; a panic, at the caller's line, if there can be none
+  /// A listening socket; a panic, at the caller's line, if there can be none.
   pub fn mustListen(self: &mut, addr: SocketAddr, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Handle {
     let Ok(r) = self.listen(addr) else {panic("iocore: listen failed", file, line);};
     r
   }
 
-  // The address a socket is bound to: one this Loop holds, or a worker-side one
-  // no Loop holds (shared.cone, WHOSE A HANDLE IS)
+  /// The address a socket is bound to: one this Loop holds, or a worker-side one
+  /// no Loop holds (shared.cone, WHOSE A HANDLE IS)
   pub fn localAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
     let i = self.handleIndex(h);
     if i != noEntry {return rawLocalAddr((handles.borrowAt(i).unwrap()).raw);}
@@ -494,37 +526,39 @@ pub struct Loop {
     got
   }
 
-  // The address of a connected socket's peer
+  /// The address of a connected socket's peer.
   pub fn peerAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
     let raw = self.rawOf(h, hSocket);
     if raw == invalidHandle {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
     rawPeerAddr(raw)
   }
 
-  // TCP keepalive on a connected socket (KeepAlive says what), set now: 0,
-  // or the system's error number of the option the OS refused (IoError(n)
-  // reads it); ERROR_INVALID_HANDLE (EBADF) when h is no connected socket
+  /// TCP keepalive on a connected socket (KeepAlive says what), set now: 0,
+  /// or the system's error number of the option the OS refused (IoError(n)
+  /// reads it); ERROR_INVALID_HANDLE (EBADF) when h is no connected socket
   pub fn setKeepAlive(self: &mut, h: Handle, ka: KeepAlive) u32 {
     let raw = self.rawOf(h, hSocket);
     if raw == invalidHandle {return noSuchHandle();}
     rawSetKeepAlive(raw, ka)
   }
 
-  // A connected socket's TCP keepalive, as the OS reads it back: probes 0
-  // when it is off (Windows reads userTimeout as 0: it has no such option)
+  /// A connected socket's TCP keepalive, as the OS reads it back: probes 0
+  /// when it is off (Windows reads userTimeout as 0: it has no such option)
   pub fn keepAlive(self: &, h: Handle) Result[KeepAlive, IoError] {
     let raw = self.rawOf(h, hSocket);
     if raw == invalidHandle {return Err[KeepAlive, IoError](IoError(noSuchHandle()));}
     rawKeepAlive(raw)
   }
 
-  // A file, for ReadAt and WriteAt. With a worker port given (setWorkerPort) the file is worker-side, Windows only: its completions come
-  // to the worker port, not to this Loop's, and its ReadAt and WriteAt are issued
-  // and answered through the shared table (shared.cone, FILES ON THE WORKER PORT),
-  // the Loop refusing one. It then joins the port with its completions NOT skipping
-  // the port on success, so every operation is answered when its completion is
-  // taken. Without a port, or if the file cannot join, it is the Loop's, as ever.
-  // Linux: a file is read and written by the pool's threads, whatever the port
+  /// A file, for ReadAt and WriteAt.
+  ///
+  /// With a worker port given (setWorkerPort) the file is worker-side, Windows only: its completions come
+  /// to the worker port, not to this Loop's, and its ReadAt and WriteAt are issued
+  /// and answered through the shared table (shared.cone, FILES ON THE WORKER PORT),
+  /// the Loop refusing one. It then joins the port with its completions NOT skipping
+  /// the port on success, so every operation is answered when its completion is
+  /// taken. Without a port, or if the file cannot join, it is the Loop's, as ever.
+  /// Linux: a file is read and written by the pool's threads, whatever the port
   pub fn openFile(self: &mut, path: &Path, access: Access) Result[Handle, IoError] {
     let text: &Array[u8] = path.view();
     #if #os == .windows {
@@ -579,20 +613,22 @@ pub struct Loop {
     }
   }
 
-  // A child process, for WaitChild. What 'raw' is differs by system, and so
-  // does what the loop owns:
-  // - Windows: the process HANDLE (it needs SYNCHRONIZE and
-  //   PROCESS_QUERY_LIMITED_INFORMATION). The loop OWNS it from this call,
-  //   whatever the result: 'close' closes it, and a failed adopt has.
-  // - Linux: the process id. The loop owns only the pidfd it opens for it
-  //   (pidfd_open, Linux 5.3 and later), closed by 'close'; the pid stays the
-  //   caller's, and the child is reaped by the WaitChild that answers with its
-  //   end (a child never waited for stays a zombie until the caller reaps it).
-  //   Failed (the system's error number) if the pidfd cannot be made.
-  // With a worker port given (setWorkerPort): the child is worker-side, as a file or a
-  // UDP socket is: its waits are the worker threads' (shared.cone, CHILDREN ON THE WORKER PORT), never
-  // the Loop's. Windows: a process handle cannot join a port (each wait has a packet of its own, which
-  // posts to the worker port); Linux: its pidfd is on the worker port's epoll
+  /// A child process, for WaitChild.
+  ///
+  /// What `raw` is differs by system, and so
+  /// does what the loop owns:
+  /// - Windows: the process HANDLE (it needs SYNCHRONIZE and
+  ///   PROCESS_QUERY_LIMITED_INFORMATION). The loop OWNS it from this call,
+  ///   whatever the result: `close` closes it, and a failed adopt has.
+  /// - Linux: the process id. The loop owns only the pidfd it opens for it
+  ///   (pidfd_open, Linux 5.3 and later), closed by `close`; the pid stays the
+  ///   caller's, and the child is reaped by the WaitChild that answers with its
+  ///   end (a child never waited for stays a zombie until the caller reaps it).
+  ///   Failed (the system's error number) if the pidfd cannot be made.
+  /// With a worker port given (setWorkerPort): the child is worker-side, as a file or a
+  /// UDP socket is: its waits are the worker threads' (shared.cone, CHILDREN ON THE WORKER PORT), never
+  /// the Loop's. Windows: a process handle cannot join a port (each wait has a packet of its own, which
+  /// posts to the worker port); Linux: its pidfd is on the worker port's epoll
   pub fn adoptChild(self: &mut, raw: usize) Result[Handle, IoError] {
     #if #os == .windows {
       let h = self.register(raw, hChild, 0u16);
@@ -610,13 +646,15 @@ pub struct Loop {
     }
   }
 
-  // One end of a pipe, for PipeRead and PipeWrite. 'raw' is the OS's: on
-  // Windows a HANDLE opened FILE_FLAG_OVERLAPPED (a named pipe's end; an
-  // anonymous pipe cannot be), on Linux a descriptor (made non-blocking here).
-  // The loop owns it from this call, whatever the result: 'close' closes it,
-  // and a failed adopt has closed it. From the first
-  // adopted pipe, SIGPIPE is ignored process-wide; a write to a closed reader
-  // fails with an error instead (Linux; Windows has no such signal)
+  /// One end of a pipe, for PipeRead and PipeWrite.
+  ///
+  /// `raw` is the OS's: on
+  /// Windows a HANDLE opened FILE_FLAG_OVERLAPPED (a named pipe's end; an
+  /// anonymous pipe cannot be), on Linux a descriptor (made non-blocking here).
+  /// The loop owns it from this call, whatever the result: `close` closes it,
+  /// and a failed adopt has closed it. From the first
+  /// adopted pipe, SIGPIPE is ignored process-wide; a write to a closed reader
+  /// fails with an error instead (Linux; Windows has no such signal)
   pub fn adoptPipe(self: &mut, raw: usize) Result[Handle, IoError] {
     #if #os == .windows {
       if CreateIoCompletionPort(raw, portHandle, keyIo, 0u32) == 0usize {
@@ -642,11 +680,11 @@ pub struct Loop {
     }
   }
 
-  // Whether h names something this loop holds
+  /// Whether h names something this loop holds.
   pub fn isOpen(self: &, h: Handle) bool {self.handleIndex(h) != noEntry}
 
-  // The hint word of h: a u32 kept for the layer that opened it (aio's calm
-  // bit), 0 when it is opened; 0 for a handle that names nothing
+  /// The hint word of h: a u32 kept for the layer that opened it (aio's calm
+  /// bit), 0 when it is opened; 0 for a handle that names nothing
   pub fn hint(self: &, h: Handle) u32 {
     match handles.borrow(HEntryId(h.index, h.gen)) {
       case let Some(e) {e.hint}
@@ -654,7 +692,7 @@ pub struct Loop {
     }
   }
 
-  // Set h's hint word: false, and nothing set, if h names nothing
+  /// Set h's hint word: false, and nothing set, if h names nothing.
   pub fn setHint(self: &mut, h: Handle, v: u32) bool {
     match handles.borrowMut(HEntryId(h.index, h.gen)) {
       case let Some(e) {e.hint = v;}
@@ -663,9 +701,9 @@ pub struct Loop {
     true
   }
 
-  // Close what h names: every operation in flight on it is cancelled (each
-  // still answers), and h names nothing from now on. False if it named
-  // nothing already
+  /// Close what h names: every operation in flight on it is cancelled (each
+  /// still answers), and h names nothing from now on. False if it named
+  /// nothing already
   pub fn close(self: &mut, h: Handle) bool {
     let i = self.handleIndex(h);
     if i == noEntry {return false;}
@@ -698,21 +736,25 @@ pub struct Loop {
     true
   }
 
-  // A connected socket's sending side is finished (a half-close: TCP's FIN
-  // goes after what was sent): its peer's receive ends, Done(0), while this
-  // side can still receive. 0, or the system's error number (IoError(n)
-  // reads it); a send submitted after it fails. ERROR_INVALID_HANDLE (Linux's
-  // EBADF: InvalidInput) when h is no connected socket
+  /// A connected socket's sending side is finished (a half-close: TCP's FIN
+  /// goes after what was sent): its peer's receive ends, Done(0), while this
+  /// side can still receive.
+  ///
+  /// 0, or the system's error number (IoError(n)
+  /// reads it); a send submitted after it fails. ERROR_INVALID_HANDLE (Linux's
+  /// EBADF: InvalidInput) when h is no connected socket
   pub fn shutdown(self: &mut, h: Handle) u32 {
     let raw = self.rawOf(h, hSocket);
     if raw == invalidHandle {return noSuchHandle();}
     rawShutdownSend(raw)
   }
 
-  // Close a connected socket abortively: its peer sees the connection
-  // reset (RST), not finished, and what was not yet sent is dropped. As
-  // 'close' otherwise: everything in flight on it is cancelled, and h names
-  // nothing from now on. False if it named no socket
+  /// Close a connected socket abortively: its peer sees the connection
+  /// reset (RST), not finished, and what was not yet sent is dropped.
+  ///
+  /// As
+  /// `close` otherwise: everything in flight on it is cancelled, and h names
+  /// nothing from now on. False if it named no socket
   pub fn reset(self: &mut, h: Handle) bool {
     let i = self.handleIndex(h);
     if i == noEntry {return false;}
@@ -778,12 +820,14 @@ pub struct Loop {
     self.finish(p, statusSuccess, bytes, Instant.now());
   }
 
-  // The handles as other threads see them (shared.cone, WORKER-SIDE ISSUE):
-  // the table every handle is registered in, the same at every call, each call
-  // another holder of it. The loop is one holder itself, and lets go in its
-  // death (final), after unpublishing every handle of its own: the table is
-  // freed by the last holder to let go, a thread that holds one may look at it
-  // after the loop has died. On the loop's thread
+  /// The handles as other threads see them (shared.cone, WORKER-SIDE ISSUE):
+  /// the table every handle is registered in, the same at every call, each call
+  /// another holder of it.
+  ///
+  /// The loop is one holder itself, and lets go in its
+  /// death (final), after unpublishing every handle of its own: the table is
+  /// freed by the last holder to let go, a thread that holds one may look at it
+  /// after the loop has died. On the loop's thread
   pub fn share(self: &mut) Shared {
     self.makeTable();
     shared.clone()
@@ -1232,50 +1276,54 @@ pub struct Loop {
   // Submitting: the old API
   // -------------------------------------------------------------------------
 
-  // Start an operation; its answer goes where 'to' says (see the package's
-  // header, OPERATIONS and TARGETS). Its id, for cancel
+  /// Start an operation; its answer goes where `to` says (see the package's
+  /// header, OPERATIONS and TARGETS). Its id, for cancel
   pub fn submit(self: &mut, op: Op, to: Target, file: &Array[u8] = srcFile(), line: u32 = srcLine()) OpId {
     self.startOp(op, to, forever(), None, file, line)
   }
 
-  // Start an operation that answers TimedOut if it has not finished by
-  // deadline (see the package's header, DEADLINES)
+  /// Start an operation that answers TimedOut if it has not finished by
+  /// deadline (see the package guide, DEADLINES)
   pub fn submitBy(self: &mut, op: Op, to: Target, deadline: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) OpId {
     self.startOp(op, to, deadline, None, file, line)
   }
 
-  // Start an operation in a cancel group: the group's cancel cancels it, and
-  // its deadline is the tighter of 'deadline' and the group's (forever()
-  // for the group's alone). Answered Cancelled at once, never started, when
-  // the group is cancelled already (see the package's header, CANCEL GROUPS)
+  /// Start an operation in a cancel group: the group's cancel cancels it, and
+  /// its deadline is the tighter of `deadline` and the group's (forever()
+  /// for the group's alone).
+  ///
+  /// Answered Cancelled at once, never started, when
+  /// the group is cancelled already (see the package guide, CANCEL GROUPS)
   pub fn submitIn(self: &mut, op: Op, to: Target, group: CancelGroup, deadline: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) OpId {
     self.startOp(op, to, deadline, Some[CancelGroup](group), file, line)
   }
 
-  // A timer: it answers Done (n 0) at 'at', to its target, unless cancelled
+  /// A timer: it answers Done (n 0) at `at`, to its target, unless cancelled.
   pub fn after(self: &mut, at: Instant, to: Target, file: &Array[u8] = srcFile(), line: u32 = srcLine()) OpId {
     self.startTimer(at, to, None, file, line)
   }
 
-  // A timer in a cancel group: the group's cancel cancels it
+  /// A timer in a cancel group: the group's cancel cancels it.
   pub fn afterIn(self: &mut, at: Instant, to: Target, group: CancelGroup,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) OpId {
     self.startTimer(at, to, Some[CancelGroup](group), file, line)
   }
 
-  // An external operation: one ended by whoever holds the Completer this
-  // answers -- another thread, a GPU fence's watcher -- from any thread,
-  // its answer delivered where 'to' says as any operation's is (see the
-  // package's header, EXTERNAL OPERATIONS). buf is lent to the completer
-  // (IoBuf() for none) and comes back in the answer
+  /// An external operation: one ended by whoever holds the Completer this
+  /// answers -- another thread, a GPU fence's watcher -- from any thread,
+  /// its answer delivered where `to` says as any operation's is (see the
+  /// package guide, EXTERNAL OPERATIONS).
+  ///
+  /// buf is lent to the completer
+  /// (IoBuf() for none) and comes back in the answer
   pub fn external(self: &mut, to: Target, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Completer {
     self.startExternal(to, buf, forever(), None, file, line)
   }
 
-  // An external operation in a cancel group, with a deadline (forever()
-  // for the group's alone)
+  /// An external operation in a cancel group, with a deadline (forever()
+  /// for the group's alone)
   pub fn externalIn(self: &mut, to: Target, buf: IoBuf, group: CancelGroup, deadline: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) Completer {
     self.startExternal(to, buf, deadline, Some[CancelGroup](group), file, line)
@@ -1487,14 +1535,16 @@ pub struct Loop {
   // Starting: the new API, and what both share
   // -------------------------------------------------------------------------
 
-  // Start record p, which its asker took from its pool (OpPool.take) and
-  // filled -- kind, handle, buf or bytes, at, deadline, group, lane and work,
-  // and the address (setPeer) for SendTo and Connect -- or took back from
-  // takeDone to start again (a read's second stage). On the loop's thread.
-  // Its answer is no Completion: it goes on the done list, which takeDone
-  // hands over after poll (see the package's header, RECORDS). A panic, at
-  // the caller's line, for a record in flight or abandoned, an external
-  // operation's, or one of the old API's
+  /// Start record p, which its asker took from its pool (OpPool.take) and
+  /// filled -- kind, handle, buf or bytes, at, deadline, group, lane and work,
+  /// and the address (setPeer) for SendTo and Connect -- or took back from
+  /// takeDone to start again (a read's second stage).
+  ///
+  /// On the loop's thread.
+  /// Its answer is no Completion: it goes on the done list, which takeDone
+  /// hands over after poll (see the package guide, RECORDS). A panic, at
+  /// the caller's line, for a record in flight or abandoned, an external
+  /// operation's, or one of the old API's
   pub fn start(self: &mut, p: *OpCore, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let r = p as &mut OpCore;
     if r.link != linkNone {
@@ -1512,10 +1562,12 @@ pub struct Loop {
     self.begin(p);
   }
 
-  // The asker's records answered since the last call, moved to the end of
-  // out (each a pointer to its OpCore): how many. Each is then the asker's to
-  // dissolve or to start again -- except one that isEarly(), which the asker
-  // answers and leaves to the kernel: it comes back once more, isLate()
+  /// The asker's records answered since the last call, moved to the end of
+  /// out (each a pointer to its OpCore): how many.
+  ///
+  /// Each is then the asker's to
+  /// dissolve or to start again -- except one that isEarly(), which the asker
+  /// answers and leaves to the kernel: it comes back once more, isLate()
   pub fn takeDone(self: &mut, out: &mut List[*OpCore]) usize {
     let n = done.len();
     var k = 0usize;
@@ -2053,11 +2105,13 @@ pub struct Loop {
   // Cancel
   // -------------------------------------------------------------------------
 
-  // Ask an operation or a timer to end (see the package's header, CANCEL):
-  // true while its answer is still to come, false once it is decided or for
-  // an id that names nothing. The ids are the old API's (submit's, after's,
-  // a Completer's); an asker's record is ended by its handle (cancelHandle)
-  // or its group
+  /// Ask an operation or a timer to end (see the package guide, CANCEL):
+  /// true while its answer is still to come, false once it is decided or for
+  /// an id that names nothing.
+  ///
+  /// The ids are the old API's (submit's, after's,
+  /// a Completer's); an asker's record is ended by its handle (cancelHandle)
+  /// or its group
   pub fn cancel(self: &mut, id: OpId) bool {
     if id.isNone() {return false;}
     let rp = pool.at(id.index);
@@ -2072,21 +2126,25 @@ pub struct Loop {
     true
   }
 
-  // Ask every operation in flight on h, in one direction, to end: its reads
-  // (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
-  // Linux's connect), old API and new alike. Each still answers once, as a
-  // cancel's does. How many were asked (one asked already is not asked
-  // again); 0 for a handle that names nothing. On a socket no Loop holds
-  // (shared.cone, WHOSE A HANDLE IS), what is asked is what waits in its entry
+  /// Ask every operation in flight on h, in one direction, to end: its reads
+  /// (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
+  /// Linux's connect), old API and new alike.
+  ///
+  /// Each still answers once, as a
+  /// cancel's does. How many were asked (one asked already is not asked
+  /// again); 0 for a handle that names nothing. On a socket no Loop holds
+  /// (shared.cone, WHOSE A HANDLE IS), what is asked is what waits in its entry
   pub fn cancelHandle(self: &mut, h: Handle, write: bool) usize {
     self.cancelHandleAt(h, write, 0u32, false)
   }
 
-  // 'cancelHandle' for a cancel that was asked EARLIER by another thread, which counted it on the entry
-  // (sh.askCancelEpoch, under the entry's lock) and got 'epoch': on a socket no Loop holds, it reaches the
-  // operations that started before it was asked (sh.noteStart) and no later one (THE CANCEL EPOCH in
-  // shared.cone). The Loop's own operations are ended as cancelHandle ends them: they are started by this
-  // thread, in the order the asks and the starts were queued, so what is in flight here was started before
+  /// `cancelHandle` for a cancel that was asked EARLIER by another thread, which counted it on the entry
+  /// (sh.askCancelEpoch, under the entry's lock) and got `epoch`: on a socket no Loop holds, it reaches the
+  /// operations that started before it was asked (sh.noteStart) and no later one (THE CANCEL EPOCH in
+  /// shared.cone).
+  ///
+  /// The Loop's own operations are ended as cancelHandle ends them: they are started by this
+  /// thread, in the order the asks and the starts were queued, so what is in flight here was started before
   pub fn cancelHandleUpTo(self: &mut, h: Handle, write: bool, epoch: u32) usize {
     self.cancelHandleAt(h, write, epoch, true)
   }
@@ -2477,9 +2535,9 @@ pub struct Loop {
   // Waiting
   // -------------------------------------------------------------------------
 
-  // Wait for answers, at most until 'until', and append them to out: how
-  // many (see the package's header, POLL). It returns too when an asker's
-  // records are on the done list (takeDone)
+  /// Wait for answers, at most until `until`, and append them to out: how
+  /// many (see the package guide, POLL). It returns too when an asker's
+  /// records are on the done list (takeDone)
   pub fn poll(self: &mut, until: Instant, out: &mut List[Completion]) usize {
     stats.polls = stats.polls + 1u64;
     woken = false;
@@ -2521,10 +2579,12 @@ pub struct Loop {
     n
   }
 
-  // Whether the loop has a time to keep within d: a timer due, or a held
-  // operation to retry. A thread that keeps its time by the loop's own wait
-  // does not stand aside then (Waker's STANDING ASIDE): the wait aside looks
-  // only every so often, and the loop's wait is armed for the instant
+  /// Whether the loop has a time to keep within d: a timer due, or a held
+  /// operation to retry.
+  ///
+  /// A thread that keeps its time by the loop's own wait
+  /// does not stand aside then (Waker's STANDING ASIDE): the wait aside looks
+  /// only every so often, and the loop's wait is armed for the instant
   pub fn dueWithin(self: &mut, d: Duration) bool {
     if held.len() > 0usize {return true;}
     match wheel.nextExpiry() {

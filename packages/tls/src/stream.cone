@@ -8,7 +8,7 @@ const recordPlain = 16384usize;       // the most plaintext one record carries
 const wireBound = 1048576usize;       // ciphertext held unread, at most, before receiving stops
 const sendChunk = 65536usize;         // the most one wire buffer carries
 
-// A TLS session as a byte-stream layer
+/// A TLS session as a byte-stream layer.
 pub struct Stream is Move {
   s: Session;
   waiting: Chain;        // the protocol's bytes, until the handshake is done
@@ -17,15 +17,16 @@ pub struct Stream is Move {
   scratch: IoBuf;        // plainOut's buffer, kept while a read finds no record whole and handed out only when it holds one
   wireLimit: usize;      // the ciphertext this connection may hold unread: its share of the window (wireBound until the driver gives one)
 
+  /// Makes a new Stream.
   pub fn make(s: Session) Stream {
     Stream(s: s, waiting: Chain.make(0xFFFFFFFFFFFFFFFFusize), closeAsked: false, noBuffer: false,
       scratch: IoBuf(), wireLimit: wireBound)
   }
 
-  // Its session: its info, its error
+  /// Its session: its info, its error.
   pub fn session(self: &) &Session {&s}
 
-  // Bytes that came off the socket; an empty buffer is the peer's FIN
+  /// Bytes that came off the socket; an empty buffer is the peer's FIN.
   pub fn wireIn(self: &mut, buf: IoBuf, now: Instant) {
     if buf.len() == 0usize {
       s.feedEnd();
@@ -35,7 +36,7 @@ pub struct Stream is Move {
     self.flushWaiting();
   }
 
-  // The next bytes for the socket, moved out; empty when there are none
+  /// The next bytes for the socket, moved out; empty when there are none.
   pub fn wireOut(self: &mut, now: Instant) IoBuf {
     self.flushWaiting();
     let n = s.pending();
@@ -54,14 +55,14 @@ pub struct Stream is Move {
     b
   }
 
-  // How many more wire bytes it will take now
+  /// How many more wire bytes it will take now.
   pub fn wireRoom(self: &) usize {
     let held = BIO_ctrl_pending(s.rbio);
     if held >= wireLimit {0usize} else {wireLimit - held}
   }
 
-  // The protocol's bytes to send: protected at once when the session is
-  // open, else kept until it is
+  /// The protocol's bytes to send: protected at once when the session is
+  /// open, else kept until it is
   pub fn plainIn(self: &mut, buf: IoBuf) {
     if buf.len() == 0usize {return;}
     if s.isOpen() && waiting.len() == 0usize && !s.closed() {
@@ -71,7 +72,7 @@ pub struct Stream is Move {
     waiting.pushJoin(buf);
   }
 
-  // The next of the protocol's bytes that came, moved out; empty when none
+  /// The next of the protocol's bytes that came, moved out; empty when none.
   pub fn plainOut(self: &mut) IoBuf {
     if !s.canRead() || noBuffer {return IoBuf();}
     // A pool within its reserve of maxBytes gives no buffer: the record stays in
@@ -101,44 +102,44 @@ pub struct Stream is Move {
     out
   }
 
-  // Bytes it holds that are ready to go out on the wire. The protocol's
-  // bytes waiting for the handshake are not among them: a connection given
-  // up before its handshake ends need not wait for them
+  /// Bytes it holds that are ready to go out on the wire. The protocol's
+  /// bytes waiting for the handshake are not among them: a connection given
+  /// up before its handshake ends need not wait for them
   pub fn pending(self: &) usize {s.pending()}
 
-  // Whether the protocol's bytes flow: the handshake is done
+  /// Whether the protocol's bytes flow: the handshake is done.
   pub fn isOpen(self: &) bool {s.isOpen()}
 
-  // Whether the peer's stream has ended and every byte of it was taken
+  /// Whether the peer's stream has ended and every byte of it was taken.
   pub fn peerEnded(self: &) bool {s.peerEnded()}
 
-  // No more of the protocol's bytes will be sent: close_notify, once what
-  // waits has gone into the session
+  /// No more of the protocol's bytes will be sent: close_notify, once what
+  /// waits has gone into the session
   pub fn closeSend(self: &mut) {
     closeAsked = true;
     self.flushWaiting();
     if !s.isOpen() {s.close();}
   }
 
-  // Whether it has failed: reported once what it had to send (an alert)
-  // has gone out
+  /// Whether it has failed: reported once what it had to send (an alert)
+  /// has gone out
   pub fn failed(self: &) bool {noBuffer || (s.isFailed() && s.pending() == 0usize)}
 
-  // The number the OS gave for the reason, else 0 (TlsError's osError): its
-  // certificate verifier's own (Windows' error, or OpenSSL's verify result
-  // on Linux; 'certErrorKind' reads it as a kind), or the system's own number
-  // of the verifier's job that could not run
+  /// The number the OS gave for the reason, else 0 (TlsError's osError): its
+  /// certificate verifier's own (Windows' error, or OpenSSL's verify result
+  /// on Linux; `certErrorKind` reads it as a kind), or the system's own number
+  /// of the verifier's job that could not run
   pub fn failureCode(self: &) u32 {s.error().osError}
 
-  // Whether the failure is the pool's refusal of a buffer (iobuf's tryMake), a
-  // moment that passes: the driver then ends the connection Overloaded
+  /// Whether the failure is the pool's refusal of a buffer (iobuf's tryMake), a
+  /// moment that passes: the driver then ends the connection Overloaded
   pub fn overloaded(self: &) bool {noBuffer || s.overloaded()}
 
-  // A TLS session's plaintext comes a record at a time, of a size known only when read out
+  /// A TLS session's plaintext comes a record at a time, of a size known only when read out.
   pub fn givesRecords(self: &) bool {true}
 
-  // Why it failed, in words: its kind, and its detail, which holds the
-  // OS's text and number when the OS gave the reason
+  /// Why it failed, in words: its kind, and its detail, which holds the
+  /// OS's text and number when the OS gave the reason
   pub fn failureText(self: &) String {
     if noBuffer {return String.from("no buffer for the bytes, the buffer pool is full (iobuf maxBytes)");}
     let e = s.error();
@@ -148,35 +149,35 @@ pub struct Stream is Move {
     out
   }
 
-  // What it negotiated, for diagnostics: its info's text, once the
-  // handshake is done ('handshaking' before; its error once it has failed)
+  /// What it negotiated, for diagnostics: its info's text, once the
+  /// handshake is done (`handshaking` before; its error once it has failed)
   pub fn describe(self: &) String {
     if s.isOpen() || (s.peerEnded() && !s.isFailed() && !s.isHandshaking()) {return String() <- s.info();}
     if s.isFailed() {return String() <- s.error();}
     String.from("handshaking")
   }
 
-  // The application protocol ALPN chose ('h2', 'http/1.1') once the
-  // handshake is done, which the driver speaks on the connection; empty
-  // before, or when none was agreed
+  /// The application protocol ALPN chose (`h2`, `http/1.1`) once the
+  /// handshake is done, which the driver speaks on the connection; empty
+  /// before, or when none was agreed
   pub fn alpn(self: &) String {
     if !s.isOpen() {return String();}
     s.alpn()
   }
 
-  // Whether it has work for the blocking pool: the OS's verifier
+  /// Whether it has work for the blocking pool: the OS's verifier.
   pub fn wantsCall(self: &) bool {s.wantsVerify()}
 
-  // That work, as a pool operation
+  /// That work, as a pool operation.
   pub fn takeCall(self: &mut) Op {s.verifyOp()}
 
-  // Its answer
+  /// Its answer.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {
     s.verifyDone(c);
     self.flushWaiting();
   }
 
-  // Its answer as values (see Session.verifyAnswered): for a host that ran the job on the pool itself
+  /// Its answer as values (see Session.verifyAnswered): for a host that ran the job on the pool itself.
   pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {
     s.verifyAnswered(buf, failed);
     self.flushWaiting();

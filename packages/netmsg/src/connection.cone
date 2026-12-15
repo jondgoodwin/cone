@@ -82,6 +82,7 @@ struct InBind {
   cell: Option[LatestWriter];
 }
 
+/// The connection actor.
 pub actor Connection {
   kind: u32;
   id: u32;
@@ -158,12 +159,14 @@ pub actor Connection {
   // What the application sends
   // ------------------------------------------------------------------
 
-  // A reliable message: it arrives once, in order. At most maxReliableBytes
-  // (1173 with the default packet size). A larger one is refused: nothing is
-  // sent and this connection's stream gives NetEvent.Refused (fragmentation
-  // is not built; the connection goes on). The same on every kind of
-  // connection. If so many messages are waiting that outboxBound is reached, the
-  // peer is not keeping up and the connection ends with CloseReason.Overflow.
+  /// A reliable message: it arrives once, in order.
+  ///
+  /// At most maxReliableBytes
+  /// (1173 with the default packet size). A larger one is refused: nothing is
+  /// sent and this connection's stream gives NetEvent.Refused (fragmentation
+  /// is not built; the connection goes on). The same on every kind of
+  /// connection. If so many messages are waiting that outboxBound is reached, the
+  /// peer is not keeping up and the connection ends with CloseReason.Overflow.
   pub async fn sendReliable(self, data: Bytes) {
     if !open {return;}
     if data.len() > peer.maxReliable() {
@@ -190,10 +193,12 @@ pub actor Connection {
     }
   }
 
-  // The newest value of a latest-wins stream: sent in the next packet with
-  // room unless a newer value replaces it first, and never resent. At most
-  // maxLatestBytes (1171 by default); a larger value, or one for a 65th
-  // stream, is refused as a message is (NetEvent.Refused).
+  /// The newest value of a latest-wins stream: sent in the next packet with
+  /// room unless a newer value replaces it first, and never resent.
+  ///
+  /// At most
+  /// maxLatestBytes (1171 by default); a larger value, or one for a 65th
+  /// stream, is refused as a message is (NetEvent.Refused).
   pub async fn sendLatest(self, stream: u16, data: Bytes) {
     if !open {return;}
     if data.len() > peer.maxLatest() {
@@ -214,15 +219,17 @@ pub actor Connection {
     self.reschedule();
   }
 
-  // Bind a stream to a cell: from now the stream's value is the cell's newest,
-  // taken at each send slot (the packet copies it from the cell, under the
-  // stream's 'weight' like a sendLatest stream) and sent when newer than the
-  // last one sent. A value waiting from sendLatest on this stream is dropped; a
-  // stream already bound is rebound: the old cell is let go and nothing more
-  // of it is sent, the new cell is sent from its first value on. The stream
-  // keeps its sequence. A cell that takes values over maxLatestBytes, or a 65th
-  // stream, is refused as a sendLatest is (NetEvent.Refused). In-process, a bound
-  // cell's newest is delivered when flushCells is called, and has no weight.
+  /// Bind a stream to a cell: from now the stream's value is the cell's newest,
+  /// taken at each send slot (the packet copies it from the cell, under the
+  /// stream's `weight` like a sendLatest stream) and sent when newer than the
+  /// last one sent.
+  ///
+  /// A value waiting from sendLatest on this stream is dropped; a
+  /// stream already bound is rebound: the old cell is let go and nothing more
+  /// of it is sent, the new cell is sent from its first value on. The stream
+  /// keeps its sequence. A cell that takes values over maxLatestBytes, or a 65th
+  /// stream, is refused as a sendLatest is (NetEvent.Refused). In-process, a bound
+  /// cell's newest is delivered when flushCells is called, and has no weight.
   pub async fn bindLatest(self, stream: u16, cell: LatestReader, weight: u32) {
     if !open {return;}
     if cell.capacity() > peer.maxLatest() {
@@ -249,8 +256,8 @@ pub actor Connection {
     self.reschedule();
   }
 
-  // Let go of a stream's cell: nothing more of the cell is sent, and the stream
-  // is sendLatest's again
+  /// Let go of a stream's cell: nothing more of the cell is sent, and the stream
+  /// is sendLatest's again
   pub async fn unbindLatest(self, stream: u16) {
     if !open {return;}
     if kind == connDirect {
@@ -264,15 +271,17 @@ pub actor Connection {
     }
   }
 
-  // Make a stream bound to a cell (bindLatest) the connection's clock, the
-  // phase lock: its send slots follow from when its newest value was written
-  // (the value's writtenAt plus one send interval plus this connection's own
-  // spread, 0 to spreadMs milliseconds, so many connections do not wake at once),
-  // not from wherever the connection began, so a state waits a few milliseconds
-  // for its slot, not half an interval. Never faster than the send rate; a
-  // writer on another clock, or stopped, leaves the slots free-running. A stream
-  // not bound to a cell is ignored; unbindLatest of the clock stream ends the
-  // lock. In-process there are no send slots: no effect (flushCells is the clock).
+  /// Make a stream bound to a cell (bindLatest) the connection's clock, the
+  /// phase lock: its send slots follow from when its newest value was written
+  /// (the value's writtenAt plus one send interval plus this connection's own
+  /// spread, 0 to spreadMs milliseconds, so many connections do not wake at once),
+  /// not from wherever the connection began, so a state waits a few milliseconds
+  /// for its slot, not half an interval.
+  ///
+  /// Never faster than the send rate; a
+  /// writer on another clock, or stopped, leaves the slots free-running. A stream
+  /// not bound to a cell is ignored; unbindLatest of the clock stream ends the
+  /// lock. In-process there are no send slots: no effect (flushCells is the clock).
   pub async fn followCell(self, stream: u16, spreadMs: u32) {
     if !open {return;}
     if kind == connDirect {return;}
@@ -281,14 +290,16 @@ pub actor Connection {
     }
   }
 
-  // This stream's newest incoming value goes into the cell, not to the events
-  // (no Update event): the receiver reads it from the cell's reader. A value
-  // longer than the cell's capacity is dropped and counted in
-  // ConnectionStats.cellRefused. A stream already bound is rebound: the old cell
-  // is let go and keeps what it held, the new cell gets only values that arrive
-  // from now on. A value that arrived before the bind was an Update and stays
-  // one, even when it still waits for the walker's step. The stream's
-  // sequence is the protocol's, so an older value never follows a newer one.
+  /// This stream's newest incoming value goes into the cell, not to the events
+  /// (no Update event): the receiver reads it from the cell's reader.
+  ///
+  /// A value
+  /// longer than the cell's capacity is dropped and counted in
+  /// ConnectionStats.cellRefused. A stream already bound is rebound: the old cell
+  /// is let go and keeps what it held, the new cell gets only values that arrive
+  /// from now on. A value that arrived before the bind was an Update and stays
+  /// one, even when it still waits for the walker's step. The stream's
+  /// sequence is the protocol's, so an older value never follows a newer one.
   pub async fn bindIncoming(self, stream: u16, cell: LatestWriter) {
     if !open {return;}
     var k = 0usize;
@@ -304,20 +315,22 @@ pub actor Connection {
     inBinds[k].cell = Some[LatestWriter](cell);
   }
 
-  // Let go of an incoming stream's cell: its values are Updates again. An
-  // unbound stream is a no-op
+  /// Let go of an incoming stream's cell: its values are Updates again. An
+  /// unbound stream is a no-op
   pub async fn unbindIncoming(self, stream: u16) {
     var k = 0usize;
     while k < inBinds.len() && inBinds[k].stream != stream {k = k + 1usize;}
     if k < inBinds.len() {inBinds[k].cell = None[LatestWriter];}
   }
 
-  // Send what the bound cells hold now. In-process, each bound cell newer than
-  // the last one delivered is delivered at once as an Update, in order with the
-  // messages sent before and after it (one frame of lockstep single player: state,
-  // then the frame's end). Over UDP and simulated, it looks at the cells now rather
-  // than at the next send slot, and what is newer goes in a packet when the
-  // pacing allows
+  /// Send what the bound cells hold now.
+  ///
+  /// In-process, each bound cell newer than
+  /// the last one delivered is delivered at once as an Update, in order with the
+  /// messages sent before and after it (one frame of lockstep single player: state,
+  /// then the frame's end). Over UDP and simulated, it looks at the cells now rather
+  /// than at the next send slot, and what is newer goes in a packet when the
+  /// pacing allows
   pub async fn flushCells(self) {
     if !open {return;}
     if kind == connDirect {
@@ -333,16 +346,16 @@ pub actor Connection {
     }
   }
 
-  // How much a stream's waiting value counts when a packet cannot carry all of
-  // them: its priority grows by 'weight' each packet it waits, and the highest
-  // goes first (default 1)
+  /// How much a stream's waiting value counts when a packet cannot carry all of
+  /// them: its priority grows by `weight` each packet it waits, and the highest
+  /// goes first (default 1)
   pub async fn setStreamWeight(self, stream: u16, weight: u32) {
     if kind != connDirect {
       peer.setStreamWeight(stream, weight);
     }
   }
 
-  // End the connection: the other end is told
+  /// End the connection: the other end is told.
   pub async fn close(self) {
     self.closeNow();
     while true {
@@ -353,8 +366,8 @@ pub actor Connection {
     }
   }
 
-  // What the connection has measured: round trip time, loss, packets. All
-  // zeros for an in-process connection, which has no link
+  /// What the connection has measured: round trip time, loss, packets. All
+  /// zeros for an in-process connection, which has no link
   pub async fn stats(self) ConnectionStats {
     var s = peer.stats();
     s.latestStale = s.latestStale + staleOut;
@@ -365,17 +378,19 @@ pub actor Connection {
     s
   }
 
-  // As if the socket had answered a send with the system's error number 'code'.
-  // For tests: a full send buffer, or a socket closed under the connection,
-  // cannot be made to happen on demand
+  /// As if the socket had answered a send with the system's error number `code`.
+  /// For tests: a full send buffer, or a socket closed under the connection,
+  /// cannot be made to happen on demand
   pub async fn sendAnswered(self, code: u32) {
     self.sendFailed(IoError(code));
   }
 
-  // The walker's step, forwarded by the hub: answer it with the next event this connection
-  // has, then tell the hub it is served (before the answer, so the walker's next step finds the
-  // hub ready for it), and whether another event waits. If there is none after all, the envelope
-  // goes back to the hub
+  /// The walker's step, forwarded by the hub: answer it with the next event this connection
+  /// has, then tell the hub it is served (before the answer, so the walker's next step finds the
+  /// hub ready for it), and whether another event waits.
+  ///
+  /// If there is none after all, the envelope
+  /// goes back to the hub
   pub async fn serve(self, rp: actors.ReplyOf[Option[NetEvent]]) {
     reported = false;
     match self.nextEvent() {
@@ -389,7 +404,7 @@ pub actor Connection {
     }
   }
 
-  // The stream was dropped: end the connection (CloseReason.Local)
+  /// The stream was dropped: end the connection (CloseReason.Local)
   pub async fn abandoned(self) {
     self.closeNow();
     while true {
@@ -881,20 +896,24 @@ pub actor Connection {
   }
 }
 
-// The two ends of an in-process connection
+/// The two ends of an in-process connection.
 pub struct ConnectionPair {
+  /// The a.
   pub a: Connection;
+  /// The b.
   pub b: Connection;
 }
 
-// Two connections joined in this process, delivering messages directly: no
-// socket and no packets, so nothing is lost or late and the order is the
-// order sent. Each end's stream (the pair's second and third values) gives Joined (with the Connection to
-// send through), then the other end's messages, and ends after its Left. This
-// is single player: the server actor and the player talk through the same
-// messages they would over UDP. 'idA' is the id a's events carry (the server
-// numbers its clients; a walker of several pairs' streams tells them apart by
-// it, so each gets a different id), 'idB' b's.
+/// Two connections joined in this process, delivering messages directly: no
+/// socket and no packets, so nothing is lost or late and the order is the
+/// order sent.
+///
+/// Each end's stream (the pair's second and third values) gives Joined (with the Connection to
+/// send through), then the other end's messages, and ends after its Left. This
+/// is single player: the server actor and the player talk through the same
+/// messages they would over UDP. `idA` is the id a's events carry (the server
+/// numbers its clients; a walker of several pairs' streams tells them apart by
+/// it, so each gets a different id), `idB` b's.
 pub fn pairInProcess(idA: u32, idB: u32) (ConnectionPair, NetEventGen, NetEventGen) {
   let cfg = NetConfig.defaults();
   let none = SocketAddr.localhost(0u16);
@@ -909,16 +928,18 @@ pub fn pairInProcess(idA: u32, idB: u32) (ConnectionPair, NetEventGen, NetEventG
   (ConnectionPair(a, b), eventsA, eventsB)
 }
 
-// The driver of a simulated pair: a thread that ticks both ends every
-// millisecond. stop() ends it
+/// The driver of a simulated pair: a thread that ticks both ends every
+/// millisecond. stop() ends it
 pub struct SimulatedPair {
+  /// The a.
   pub a: Connection;
+  /// The b.
   pub b: Connection;
   stopTx: Sender[u32];
   doneRx: Receiver[u32];
 
-  // Stop the clock and wait for it. The connections stay: they can still be
-  // closed, and nothing more moves between them
+  /// Stop the clock and wait for it. The connections stay: they can still be
+  /// closed, and nothing more moves between them
   pub fn stop(self: &mut) {
     stopTx.send(1u32);
     doneRx.recv();
@@ -926,9 +947,13 @@ pub struct SimulatedPair {
 }
 
 struct SimArgs is Sendable {
+  /// The a.
   pub a: Connection;
+  /// The b.
   pub b: Connection;
+  /// The stop.
   pub stop: Receiver[u32];
+  /// The done.
   pub done: Sender[u32];
 }
 
@@ -946,11 +971,13 @@ fn simMain(var x: SimArgs) u32 {
   0u32
 }
 
-// Two connections in this process with the real protocol running between
-// them across a simulated link: 'toB' is what a's packets suffer, 'toA' what
-// b's do. The packets are real; only the socket is missing. A thread ticks
-// both ends, so the link's delays are real time (millisecond resolution).
-// Call stop() when done.
+/// Two connections in this process with the real protocol running between
+/// them across a simulated link: `toB` is what a's packets suffer, `toA` what
+/// b's do.
+///
+/// The packets are real; only the socket is missing. A thread ticks
+/// both ends, so the link's delays are real time (millisecond resolution).
+/// Call stop() when done.
 pub fn pairSimulated(cfg: NetConfig, toB: LinkConfig, toA: LinkConfig, seed: u64, idA: u32, idB: u32) (SimulatedPair, NetEventGen, NetEventGen) {
   let none = SocketAddr.localhost(0u16);
   let session = 0x5151515151515151u64;
