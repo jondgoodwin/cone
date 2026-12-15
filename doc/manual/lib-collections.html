@@ -38,515 +38,33 @@
 		(<a href="#contents">a collection's contents</a>).</p>
 
 	<h2 id="list">List</h2>
-	<p>A <span class="pre">List[T]</span> is a growable array: pushing onto it makes room as it needs, doubling
-		its block as it fills. Growth from empty starts at 8 values for a 1-byte element (so a
-		<span class="pre">List[u8]</span> or <span class="pre">String</span> of up to 7 bytes needs no second block),
-		4 for an element up to 1 KiB, and 1 above that, as Rust's <span class="pre">Vec</span> does;
-		<span class="pre">withCapacity(n)</span> gives exactly n, as Rust's <span class="pre">with_capacity</span> does, and builds of known length (clone, from a slice or str) are exact; growth (push, reserve and the appends) doubles, and from empty starts at 8, 4 or 1 element by size. <span class="pre">xs &lt;- v</span> is a push. An element is the place
-		<span class="pre">xs[i]</span>, as an array's is: read (a copy), written, <span class="pre">xs[i] = v</span>,
-		borrowed with <span class="pre">&amp;xs[i]</span>, or borrowed to change with
-		<span class="pre">&amp;mut xs[i]</span>.</p>
-	<p><span class="pre">List.from(it)</span> makes a list of what an iterator gives, in order: a generator or another
-		list's iterator says the element type, so it is not written
-		(<a href="mod-generativity.html#staticinfer">a function called through the generic type</a>);
-		<span class="pre">List[String].from(it)</span> writes it.</p>
-<pre>
-mod listdemo;
-
-import stdio use *;
-import collections use *;
-
-fn main() i32 {
-  var xs = List[i32]();
-  xs.push(3);
-  xs &lt;- 4;                       // &lt;- is push
-  xs.push(5);
-  print &lt;- xs.len();
-  print &lt;- "\n";
-  print &lt;- xs[1usize];           // the element, copied
-  print &lt;- "\n";
-  match xs.pop() {
-    case let Some(v) {print &lt;- v; print &lt;- "\n";}
-    case is None {print &lt;- "empty\n";}
-  }
-  match xs.get(7usize) {         // get does not panic
-    case let Some(v) {print &lt;- *v; print &lt;- "\n";}
-    case is None {print &lt;- "no seventh\n";}
-  }
-  var total = 0;
-  each x in &amp;xs {                // walks the slice the list lends
-    total += *x;
-  }
-  print &lt;- total;
-  print &lt;- "\n";
-  let zeros = List[i32](5) &lt;- fill 0;
-  print &lt;- zeros.len();
-  print &lt;- "\n";
-  0i32
-}
-</pre>
-	<p>This prints <span class="pre">3</span>, <span class="pre">4</span>, <span class="pre">5</span>,
-		<span class="pre">no seventh</span>, <span class="pre">7</span> and <span class="pre">5</span>,
-		one to a line. <span class="pre">peek()</span> (an <span class="pre">Option</span> of a borrow of the
-		last value) and <span class="pre">get(i)</span> (the same for position <span class="pre">i</span>,
-		<span class="pre">None</span> past the end) do not panic.</p>
-	<p>A list is <span class="pre">String</span>'s twin for any element.
-		<span class="pre">list.view()</span> lends its elements as a <span class="pre">&amp;Array[T]</span>, the slice, and the
-		list <a href="mod-extensibility.html#lend">folds the methods of <span class="pre">Array[T]</span> in as its own</a>
-		(<span class="pre">list.len</span> is <span class="pre">Array[T]</span>'s).
-		<span class="pre">list.viewMut()</span> lends them as a <span class="pre">&amp;mut Array[T]</span>, and a list reached only by
-		a <span class="pre">&amp;uni</span> (a <span class="pre">&amp;uni</span> parameter, <span class="pre">(&amp;uni list).viewUni()</span>
-		for a local) lends them as a <span class="pre">&amp;uni Array[T]</span>, <span class="pre">viewUni</span>, which a
-		<a href="conc-parallel.html#parallelroot"><span class="pre">parallel each</span> that changes its items</a> may take as its
-		source; a String's bytes likewise.</p>
-	<p><span class="pre">list.freeze()</span> consumes the list and moves its elements, uncopied, into a fixed-size
-		owner, a <span class="pre">Uni[Array[T]]</span> (<a href="memory.html">Memory</a>).</p>
-	<p>The rest of a list's methods: <span class="pre">List[T]()</span> and
-		<span class="pre">List[T].withCapacity(n)</span> make one, as <span class="pre">List[T]()</span> and
-		<span class="pre">List[T](n)</span> do; <span class="pre">capacity()</span>, <span class="pre">isEmpty()</span>
-		and <span class="pre">reserve(n)</span>; <span class="pre">set(i, v)</span> and <span class="pre">swap(i, j)</span>,
-		each a panic past the end; <span class="pre">clear()</span>; <span class="pre">truncate(n)</span>, which cuts the
-		list to <span class="pre">n</span> values, finalizing those it drops (after it has stopped counting them), and does nothing when
-		<span class="pre">n</span> is not less than its length; <span class="pre">dedup()</span>, which drops each value that
-		equals the one before it, keeping the first of each run (for any <a href="mod-substitution.html#eqtrait">Eq</a>
-		type), <span class="pre">contains(&amp;x)</span> and <span class="pre">indexOf(&amp;x)</span> (the place of the
-		first value equal to <span class="pre">x</span>, or None; both for an Eq type), the list's own
-		<span class="pre">==</span>, <span class="pre">a == b</span>, equal when both hold equal values in the same
-		places (for an Eq type), and <span class="pre">dedupBy(same)</span>, which does the same
-		for any type with <span class="pre">same(kept, next)</span> a function of two borrows answering true to drop
-		<span class="pre">next</span> (the values dropped are finalized);
-		<span class="pre">resize(n, v)</span>, which makes it
-		<span class="pre">n</span> clones of a value long or drops the values past <span class="pre">n</span>, and exists
-		only where <span class="pre">T</span> is <a href="mod-substitution.html#clonetrait">Clone</a>;
-		<span class="pre">clone()</span>, a second list holding a clone of each value (also only where
-		<span class="pre">T</span> is Clone); <span class="pre">appendSlice(src)</span>, which adds a clone of a
-		slice's values at the end with one reserve (one block copy where <span class="pre">T</span> copies, but one at a
-		time, each copy counted, where a value is or holds a counted owner; where it is
-		Clone, each value cloned in order) (where <span class="pre">T</span> is Clone, and
-		<span class="pre">src</span> not a slice of the list itself, which is refused); <span class="pre">appendList(other)</span>,
-		which moves every value of another list on, consuming it, for any <span class="pre">T</span> including a type that
-		moves; and <span class="pre">sortBy(f)</span>, which sorts in place by a
-		closure that takes two values and answers a negative number when the first comes first. (The send operator's
-		<span class="pre">xs &lt;- each src</span>, <a href="#send">below</a>, appends every item of a source one at a
-		time; <span class="pre">appendSlice</span> does the same for a slice with one reserve.) The cursors
-		(<span class="pre">iter</span>, <span class="pre">mutItems</span>, <span class="pre">indexed</span>,
-		<span class="pre">chunks</span>, <span class="pre">mutChunks</span>, <span class="pre">mutArrays</span>,
-		<span class="pre">drain</span>) are under <a href="#iteration">Walking a collection</a>.</p>
-	<p>A list inserts and removes anywhere, as a <a href="#string">String</a> does (its <span class="pre">insert</span> and
-		<span class="pre">remove</span> are the pattern). Each of these changes the length, so the compiler refuses it while a
-		view of the list, or a borrow of an element, is live, exactly as for <span class="pre">push</span>; each moves the
-		values after the place by one block move, and an index out of range is a panic naming the line of the call.
-		<span class="pre">insert(i, v)</span> puts <span class="pre">v</span> at <span class="pre">i</span> (0 up to the length) and
-		moves the tail up one; <span class="pre">insert(i, src)</span> does the same for a slice, copying or cloning its values as
-		<span class="pre">appendSlice</span> does. <span class="pre">remove(i)</span> moves the value at <span class="pre">i</span> out
-		and closes the gap; <span class="pre">remove(start, end)</span> finalizes the values from <span class="pre">start</span> up to,
-		not including, <span class="pre">end</span> and closes the gap; <span class="pre">swapRemove(i)</span> moves the value out and
-		puts the last value in its place, in constant time; <span class="pre">removeIf(pred)</span> drops (and finalizes) every value
-		<span class="pre">pred</span> is true of, in one pass. <span class="pre">replace(start, end, src)</span> takes the range away
-		and puts a copy of the slice in its place, which may be longer or shorter. <span class="pre">splitOff(i)</span> moves
-		the values from <span class="pre">i</span> on into a new list; <span class="pre">extend(it)</span> appends everything an
-		iterator gives; <span class="pre">shrinkToFit()</span> gives back the room beyond the values in the heap region, and is a no-op
-		in any other (an arena, ...) except that an empty list gives its block back;
-		<span class="pre">resize(n)</span> pads with the default value, for a <span class="pre">T</span> that is
-		<span class="pre">Default</span>. <span class="pre">drain(start, end)</span> is <span class="pre">drain()</span> for a range:
-		the cursor moves the values out one at a time, and the list closes the gap when the cursor ends (the values it did not
-		reach are finalized). An array&rsquo;s methods that keep the length are the list&rsquo;s too: see
-		<a href="#sorting">Sorting</a> and the list of array methods below.</p>
+	<p><span class="pre">List</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h2 id="dict">Dict</h2>
-	<p><span class="pre">Dict[K, V]</span> is a SwissTable: an
-		open-addressed table with a control byte for each bucket (empty, removed, or the top 7 bits of the
-		key's hash), read eight at a time as one 64-bit word, so a lookup compares a key only in a bucket
-		whose tag matches; it holds up to 7/8 of its buckets, and doubles when full. Its keys are any type
-		that is <span class="pre">Hash</span>: integers and <span class="pre">bool</span>, a
-		<span class="pre">String</span>, a <span class="pre">pool.Ref[T]</span>, a struct that declares
-		<span class="pre">is Hash</span> (the compiler supplies its hash from its fields, and the struct writes
-		the <span class="pre">==</span> that goes with it); a float key is
-		refused. A key moves in and the dictionary owns it.</p>
-<pre>
-mod dictdemo;
-
-import stdio use *;
-import collections use *;
-
-fn main() i32 {
-  var counts = Dict[String, i64]();
-  let words = ["to", "be", "or", "not", "to", "be"];
-  each w in &amp;words {
-    *counts.getOrInsert(String.from(*w), 0i64) += 1i64;   // one search; the String moves in
-  }
-  print &lt;- counts.len();
-  print &lt;- "\n";
-  print &lt;- *counts["be"];                          // a &amp;str looks up a Dict[String, V]
-  print &lt;- "\n";
-  if counts.contains("not") { print &lt;- "has not\n"; }
-  match counts.get("or") {
-    case let Some(n) {print &lt;- *n; print &lt;- "\n";}
-    case is None {print &lt;- "none\n";}
-  }
-  match counts.remove("to") {                      // the value comes out
-    case let Some(n) {print &lt;- n; print &lt;- "\n";}
-    case is None {print &lt;- "none\n";}
-  }
-  print &lt;- counts.len();
-  print &lt;- "\n";
-  0i32
-}
-</pre>
-	<p>This prints <span class="pre">4</span>, <span class="pre">2</span>, <span class="pre">has not</span>,
-		<span class="pre">1</span>, <span class="pre">2</span> and <span class="pre">3</span>, one to a line.</p>
+	<p><span class="pre">Dict</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h3 id="dictmethods">Looking things up</h3>
-	<p>Lookups take a <span class="pre">&amp;K</span>: <span class="pre">get(&amp;k)</span> is an
-		<span class="pre">Option</span> of a borrow of the value, <span class="pre">getMut</span> a mutable one,
-		<span class="pre">getCopy</span> an <span class="pre">Option</span> of a clone (only where the value
-		is Clone, which is the lookup that works through a shared <span class="pre">Rc[mut, Dict[K, V]]</span>),
-		<span class="pre">contains</span>, <span class="pre">remove</span> (the value moved out, the key
-		finalized), <span class="pre">d[&amp;k]</span> and <span class="pre">&amp;mut d[&amp;k]</span>
-		(a panic for a key it does not hold), <span class="pre">insert(k, v)</span> (when it replaced an
-		entry, finalizing the old key, an <span class="pre">Option</span> holding the old value moved out to
-		the caller, and <span class="pre">None</span> for a new key; the value dies with the
-		caller's binding, or at the end of a statement that ignores it; <span class="pre">d &lt;- k: v</span> ignores it), <span class="pre">getOrInsert(k, v)</span> (a mutable
-		borrow of the value held, or else <span class="pre">v</span> moved in, with one search:
-		<span class="pre">*counts.getOrInsert(word, 0) += 1</span>), <span class="pre">clear</span>,
-		<span class="pre">len</span> and <span class="pre">capacity</span> (the entries it holds before it
-		grows).</p>
-
 	<h3 id="dicttext">Text keys looked up as <span class="pre">&amp;str</span></h3>
-	<p>A <span class="pre">Dict[String, V]</span>, a <span class="pre">Dict[Uni[str], V]</span> or a
-		<span class="pre">Dict[Rc[str], V]</span> (an owner of text is <span class="pre">Hash</span>, an
-		immutable key with no spare capacity; a literal given to <span class="pre">insert</span> is
-		copied into the owner) also takes the key as the body it lends or holds, a
-		<span class="pre">&amp;str</span>
-		(<span class="pre">d.contains("core")</span>), for every one of these lookups: a literal, a view
-		(<span class="pre">s.view()</span>, a slice of text), a <span class="pre">Uni[str]</span> and an
-		<span class="pre">Rc[str]</span> are each lent as a <span class="pre">&amp;str</span>, so none
-		builds a <span class="pre">String</span> to ask. They find the key they equal because a
-		<span class="pre">str</span>, a <span class="pre">String</span> and a literal feed a hasher the same bytes
-		(<span class="pre">str</span> has a <span class="pre">hash</span> of its own) and
-		<span class="pre">==</span> compares the bytes. A <span class="pre">d["sdl"]</span> of a key it does
-		not hold is a panic that names the key; one by a <span class="pre">&amp;K</span> does not. A
-		<span class="pre">&amp;Array[u8]</span> is not text until it says so: <span class="pre">bytes as &amp;str</span>.</p>
-
 	<h3 id="dictorder">Visiting order and seeds</h3>
-	<p>A dictionary is <b>unordered</b>: each dictionary keeps a
-		seed of its own, the process's random one by default, so <span class="pre">keys()</span>,
-		<span class="pre">values()</span> and <span class="pre">entries()</span> (cursors, each
-		<span class="pre">next()</span> giving an <span class="pre">Option</span> of a borrow, the
-		dictionary loaned while one is used) visit in a different order on every run, and a program sorts,
-		or looks a key up, rather than rely on it. <span class="pre">Dict[K, V].deterministic()</span> fixes the
-		seed, and then the same keys inserted in the same order are visited in the same order on every run;
-		<span class="pre">Dict[K, V].withSeed(n)</span> takes one of your own. When the order matters to the
-		output, use an <a href="#ordereddict"><span class="pre">OrderedDict</span></a>,
-		a <span class="pre">Dict</span> that visits in the order of insertion, with the same methods under the same names.</p>
+	<p>These three are in the <span class="pre">Dict</span> item page.</p>
 
 	<h2 id="ordereddict">OrderedDict</h2>
-	<p><span class="pre">OrderedDict[K, V]</span> is a
-		<span class="pre">Dict</span> that visits in the order of insertion, on every run and under every
-		seed, which is what a program wants to print, write out as a file, or replay (a JSON object, a
-		configuration, HTTP headers). It has the same methods under the same names, including the
-		<span class="pre">&amp;str</span> lookups of an <span class="pre">OrderedDict[String, V]</span> and the cursors
-		<span class="pre">keys()</span>, <span class="pre">values()</span> and <span class="pre">entries()</span>,
-		and the same seeds.</p>
-<pre>
-mod ordered;
-
-import stdio use *;
-import collections use *;
-
-fn main() i32 {
-  var headers = OrderedDict[String, String]();
-  headers &lt;- String.from("Host"): String.from("example.org");
-  headers &lt;- String.from("Accept"): String.from("text/html");
-  headers &lt;- String.from("Host"): String.from("cone.dev");   // replaced where it stands
-  each key, value in &amp;headers {
-    print &lt;- key.view();
-    print &lt;- ": ";
-    print &lt;- value.view();
-    print &lt;- "\n";
-  }
-  headers.remove("Host");                                    // the later entries move down
-  headers &lt;- String.from("Host"): String.from("again");      // a key put back goes last
-  each key in headers.keys() {
-    print &lt;- key.view();
-    print &lt;- "\n";
-  }
-  0i32
-}
-</pre>
-	<p>This prints <span class="pre">Host: cone.dev</span>, <span class="pre">Accept: text/html</span>, then
-		<span class="pre">Accept</span> and <span class="pre">Host</span>.</p>
-	<p>Its layout is a compact, ordered table: a
-		dense array of (hash, key, value) in insertion order, which the cursors walk front to back, and beside
-		it an index with the same control bytes and eight-at-a-time probe as <span class="pre">Dict</span>'s,
-		holding for each bucket a <span class="pre">u32</span> position in the array, so a table holds fewer than
-		2<sup>32</sup> entries. A lookup is one memory access slower than <span class="pre">Dict</span>'s;
-		iteration is faster, with no empty buckets to skip. Inserting a key it holds replaces that entry
-		<i>where it stands</i>; a key put back after a <span class="pre">remove</span> goes to the end.
-		<span class="pre">remove</span> keeps the order: every later entry moves down one place, so it costs
-		the entries after the one removed.
-		<span class="pre">swapRemove(&amp;k)</span> is O(1) but moves the last entry into the hole, which
-		breaks the order. If you mostly look keys up and rarely iterate, <span class="pre">Dict</span> is the
-		faster choice.</p>
+	<p><span class="pre">OrderedDict</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h2 id="set">Set</h2>
-	<p><span class="pre">Set[T]</span> is a set of any type that is
-		<span class="pre">Hash</span>: a <span class="pre">Dict</span> whose values take no bytes, so it has
-		the dictionary's table, seed and unordered visiting. <span class="pre">insert(x)</span> answers whether
-		<span class="pre">x</span> was new (a held element stays, and the item given dies),
-		<span class="pre">contains(&amp;x)</span>, <span class="pre">remove(&amp;x)</span> (true when it was
-		held), <span class="pre">clear</span>, <span class="pre">len</span>, <span class="pre">isEmpty</span>,
-		<span class="pre">capacity</span>, <span class="pre">deterministic()</span> and
-		<span class="pre">withSeed(n)</span>; <span class="pre">items()</span> is a cursor over borrows of the
-		elements. A <span class="pre">Set[String]</span> takes an element as the <span class="pre">&amp;str</span>
-		a <span class="pre">String</span> lends (<span class="pre">s.contains("core")</span>).</p>
-<pre>
-mod setdemo;
-
-import stdio use *;
-import collections use *;
-
-fn main() i32 {
-  var seen = Set[String]();
-  let words = ["to", "be", "or", "not", "to", "be"];
-  var repeats = 0;
-  each w in &amp;words {
-    if !seen.insert(String.from(*w)) {      // insert answers whether the element was new
-      repeats += 1;
-    }
-  }
-  print &lt;- seen.len();
-  print &lt;- " distinct, ";
-  print &lt;- repeats;
-  print &lt;- " repeats\n";
-  if seen.contains("or") { print &lt;- "or is in\n"; }
-  if seen.remove("or") { print &lt;- "or removed\n"; }
-  if !seen.contains("or") { print &lt;- "or is out\n"; }
-  0i32
-}
-</pre>
-	<p>This prints <span class="pre">4 distinct, 2 repeats</span>, then <span class="pre">or is in</span>,
-		<span class="pre">or removed</span> and <span class="pre">or is out</span>.</p>
+	<p><span class="pre">Set</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h2 id="bitset">BitSet</h2>
-	<p><span class="pre">BitSet</span> is a fixed count of flags, a bit each (eight a byte, where a
-		<span class="pre">List[bool]</span> takes a byte each). <span class="pre">BitSet(n)</span> has
-		<span class="pre">n</span> flags, all clear; <span class="pre">BitSet.full(n)</span> has them all set. The count is
-		fixed when it is made, and the flags live in 64-bit words in a <span class="pre">List[u64]</span>, so they come from
-		the region the set is made in, as a list's block does (<span class="pre">BitSet(n, region)</span>).
-		<span class="pre">get(i)</span> answers a flag, <span class="pre">set(i)</span> and <span class="pre">clear(i)</span>
-		change one, <span class="pre">assign(i, on)</span> does either, <span class="pre">count()</span> is how many are set
-		(a popcount a word at a time), <span class="pre">len</span> is the count of flags, and there are
-		<span class="pre">isEmpty</span>, <span class="pre">clearAll</span> and <span class="pre">setAll</span>. Against another
-		set of the same length, <span class="pre">unionWith</span>, <span class="pre">intersectWith</span> and
-		<span class="pre">differenceWith</span> change this one in place, a word at a time; a different length is a panic
-		naming both. <span class="pre">iter()</span> is a cursor giving the index of each set flag, lowest first, by a
-		trailing-zero count (the set may not change while it is used). An index past <span class="pre">len</span> is a panic
-		at the caller's line, as a list's is. The bits of the last word past <span class="pre">len</span> are always zero, so
-		<span class="pre">count</span> and the cursor never see them. It does not grow: there is no
-		<span class="pre">push</span> or <span class="pre">resize</span>.</p>
-<pre>
-mod bitsetdemo;
-
-import stdio use *;
-import collections use *;
-
-fn main() i32 {
-  var a = BitSet(100usize);
-  var b = BitSet(100usize);
-  a.set(3usize); a.set(64usize); a.set(99usize);
-  b.set(64usize); b.set(70usize);
-  a.unionWith(&amp;b);                       // a is now {3, 64, 70, 99}
-  print &lt;- a.count();
-  print &lt;- " flags:";
-  var it = a.iter();
-  while true {
-    match it.next() {
-      case let Some(i) { print &lt;- " "; print &lt;- i; }
-      case is None { break; }
-    }
-  }
-  print &lt;- "\n";
-  0i32
-}
-</pre>
-	<p>This prints <span class="pre">4 flags: 3 64 70 99</span>.</p>
+	<p><span class="pre">BitSet</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h2 id="deque">Deque</h2>
-	<p><span class="pre">Deque[T]</span> is a double-ended queue, a
-		growable ring buffer: its values are in one block, as a
-		circle, the first at a slot that moves, so <span class="pre">push</span> and
-		<span class="pre">pop</span> at the back and <span class="pre">pushFront</span> and
-		<span class="pre">popFront</span> at the front are all O(1), where a
-		<span class="pre">List</span> can take a value off its front only by moving every other one.
-		<span class="pre">peek()</span> and <span class="pre">peekFront()</span> are an
-		<span class="pre">Option</span> of a borrow of the last and the first value,
-		<span class="pre">get(i)</span> the same of position <span class="pre">i</span> counted from the
-		front (<span class="pre">None</span> past the end), <span class="pre">d[i]</span> and
-		<span class="pre">&amp;mut d[i]</span> borrow it (a panic past the end),
-		<span class="pre">contains(&amp;x)</span> and <span class="pre">indexOf(&amp;x)</span> (the position from the front of the first value equal to <span class="pre">x</span>, or None; both for an Eq type, as for a list), and
-		<span class="pre">items()</span> is a cursor over borrows from the front to the back.</p>
-<pre>
-mod dequedemo;
-
-import stdio use *;
-import collections use *;
-
-fn main() i32 {
-  var line = Deque[i32]();
-  line.push(1);
-  line.push(2);
-  line.push(3);
-  line.pushFront(0);                  // O(1) at the front too
-  match line.popFront() {
-    case let Some(v) {print &lt;- v; print &lt;- "\n";}
-    case is None {print &lt;- "empty\n";}
-  }
-  match line.peek() {                 // the last, as a borrow
-    case let Some(v) {print &lt;- *v; print &lt;- "\n";}
-    case is None {print &lt;- "empty\n";}
-  }
-  print &lt;- *line[1usize];             // counted from the front
-  print &lt;- "\n";
-  each v in &amp;line {
-    print &lt;- *v;
-    print &lt;- " ";
-  }
-  print &lt;- "\n";
-  0i32
-}
-</pre>
-	<p>This prints <span class="pre">0</span>, <span class="pre">3</span>, <span class="pre">2</span> and
-		<span class="pre">1 2 3</span>.</p>
-	<p>A full block is replaced by one twice the size (4, 8, 16, ...), the values moved in order with the
-		first in slot 0; it never shrinks. <span class="pre">reserve(n)</span>,
-		<span class="pre">capacity</span>, <span class="pre">clear</span> (finalizing front to back,
-		keeping the block), <span class="pre">len</span>, <span class="pre">isEmpty</span> and
-		<span class="pre">Deque[T](n)</span>, a block of exactly <span class="pre">n</span> slots,
-		are a list's. Its values may wrap round the block's end, so it has no
-		<span class="pre">view()</span>: read them by position or with the cursor.</p>
+	<p><span class="pre">Deque</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h2 id="priorityqueue">PriorityQueue</h2>
-	<p><span class="pre">PriorityQueue[P, T]</span> hands out its items cheapest first. Each item goes in with a
-		priority, <span class="pre">push(p, t)</span>, and <span class="pre">pop()</span> removes the pair with the
-		least priority and answers it as an <span class="pre">Option</span> of <span class="pre">(P, T)</span>
-		(<span class="pre">None</span> when the queue is empty). <span class="pre">peek()</span> is an
-		<span class="pre">Option</span> of borrows of that pair, <span class="pre">(&amp;P, &amp;T)</span>, and
-		removes nothing. It is a binary min-heap: <span class="pre">push</span> and <span class="pre">pop</span> are
-		O(log n), <span class="pre">peek</span>, <span class="pre">len</span> and <span class="pre">isEmpty</span> are O(1).
-		It is built as two lists in the heap's order, the priorities in one and the items in the other, so a comparison
-		reads only priorities, packed together. A queue made with
-		<span class="pre">PriorityQueue[f32, u32]()</span> takes its blocks from the heap's region, and one made in a
-		region (<span class="pre">new a[PriorityQueue[f32, u32]](16)</span>, <a href="mem-collections.html">Collections
-		placed in a region</a>) from that.</p>
-<pre>
-mod prioritydemo;
-
-import stdio use *;
-import collections use *;
-
-fn main() i32 {
-  var jobs = PriorityQueue[i32, String]();
-  jobs.push(5, String.from("write report"));
-  jobs.push(3, String.from("answer mail"));
-  jobs.push(8, String.from("tidy desk"));
-  match jobs.peek() {                 // the least priority, as borrows
-    case let Some(pair) {
-      let p, job = pair;
-      print &lt;- *p; print &lt;- " "; print &lt;- job.view(); print &lt;- "\n";
-    }
-    case is None {print &lt;- "nothing to do\n";}
-  }
-  var more = true;
-  while more {
-    match jobs.pop() {                // the least priority, moved out
-      case let Some(pair) {
-        let p, job = pair;
-        print &lt;- p; print &lt;- " "; print &lt;- job.view(); print &lt;- "\n";
-      }
-      case is None {more = false;}
-    }
-  }
-  0i32
-}
-</pre>
-	<p>This prints <span class="pre">3 answer mail</span> for the peek, then
-		<span class="pre">3 answer mail</span>, <span class="pre">5 write report</span> and
-		<span class="pre">8 tidy desk</span>.</p>
-	<p>Priorities are ordered by <span class="pre">&lt;=&gt;</span> on <span class="pre">P</span>: any number, text, or a
-		struct that defines <span class="pre">&lt;=&gt;</span>; nothing else is asked of <span class="pre">P</span>.
-		A float priority is ordered by IEEE total order, so a NaN has a place (after every number, or before every
-		number when its sign bit is set). Priorities that compare equal come out in no particular order; a queue that needs one order among
-		equals puts the tie-breaker into the priority, a struct whose <span class="pre">&lt;=&gt;</span> compares it
-		second. Values move in and out and are never copied, so <span class="pre">T</span> may be a type that moves
-		or has a <span class="pre">final</span>; a pair popped dies where it ends up, and the queue's death (or
-		<span class="pre">clear</span>) finalizes each pair it still holds. A borrow from
-		<span class="pre">peek</span> is good until the queue next changes.
-		<span class="pre">len</span>, <span class="pre">isEmpty</span>, <span class="pre">capacity</span>,
-		<span class="pre">reserve(n)</span>, <span class="pre">clear</span> and <span class="pre">PriorityQueue[P, T](n)</span>
-		are a list's.</p>
-	<p>Use it when the next value wanted is always the least of those waiting and values keep arriving: the open
-		list of a search, a timer queue, the next event of a simulation. To order values that are all known up front,
-		sort them once with <span class="pre">sortBy</span> instead: a sorted list costs n log n once and is read in
-		any order, where a queue costs log n for each value in and out, and pays off only when pushes and pops are
-		mixed.</p>
+	<p><span class="pre">PriorityQueue</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h2 id="soalist">SoaList</h2>
-	<p><span class="pre">SoaList[T]</span> is a list of rows of a struct <span class="pre">T</span> held as columns, one
-		<span class="pre">List</span> for each field of <span class="pre">T</span>, named as the field is and of its type.
-		A loop that touches one field reads one packed column, and two columns may be borrowed together, each with its own
-		permission, as two fields of a struct are. It is written in Cone, over the compile-time walk of
-		<span class="pre">T</span>'s fields (<a href="mod-generativity.html#metagen">Members made from a type's fields</a>),
-		so <span class="pre">T</span> must be a struct whose fields are public, or all visible to the module that makes
-		the <span class="pre">SoaList</span> (a type from another module opts in with
-		<span class="pre">@reflect</span>).</p>
-<pre>
-struct Particle { pub x: i32; pub y: i64; }
-
-fn main() {
-  var ps = SoaList[Particle]();
-  ps.push(Particle(1, 10i64));
-  ps.push(Particle(2, 20i64));
-  ps.x[1usize] = 7;                    // a column is a List: index it, write it
-  let p = ps.get(1usize).unwrap();     // a whole row, built from each column: Particle(7, 20)
-  print &lt;- ps.len(), " ", ps.y[0usize], " ", p.x, "\n";   // 2 10 7
-}
-</pre>
-	<p><span class="pre">push(row)</span> and <span class="pre">get(i)</span> exist where <span class="pre">T</span> is
-		<span class="pre">Copy</span>, because a row is taken apart field by field and a field of an owned value that
-		moves cannot be moved out of it. <span class="pre">get(i)</span> is the checked read, as a list's is: it answers
-		an <span class="pre">Option[T]</span>, <span class="pre">None</span> past the end. It holds the row by value, not
-		a reference, since no contiguous row exists to point at. A <span class="pre">T</span> with a field that moves (a
-		<span class="pre">String</span>, a type with a <span class="pre">final</span>) is built and read by column,
-		<span class="pre">ps.name.push(s)</span> and <span class="pre">ps.name[i]</span>, and whoever pushes to columns
-		one at a time keeps them the same length; when the list dies and <span class="pre">T</span> has something to finalize, each row is built whole again from its columns, first to last, and dropped, so <span class="pre">T</span>'s own <span class="pre">final</span> runs once for it, then each field's (the fields must be ones the list's module may give a value to, so a private field of an <span class="pre">@reflect</span> type is refused there, with <span class="pre">ErrorFieldsRebuild</span> naming the field); a <span class="pre">T</span> with nothing to finalize costs nothing extra. <span class="pre">len</span>
-		is the length of the columns and <span class="pre">isEmpty</span> is a list's. A field of
-		<span class="pre">T</span> named <span class="pre">push</span>, <span class="pre">get</span>,
-		<span class="pre">len</span>, <span class="pre">isEmpty</span>, <span class="pre">remove</span>,
-		<span class="pre">swapRemove</span>, <span class="pre">rowAt</span> or <span class="pre">setRowAt</span> clashes with the method of that name and is
-		refused (<span class="pre">ErrorMetaGenClash</span>, naming the field and <span class="pre">T</span>). A push can move the blocks, so a column borrowed before it is stale after.</p>
-	<p><span class="pre">remove(i)</span> and <span class="pre">swapRemove(i)</span> take row <span class="pre">i</span> out
-		whole, as a list's do (<span class="pre">remove</span> closes the gap in order, <span class="pre">swapRemove</span>
-		puts the last row in its place; a program error past the end), and work for any <span class="pre">T</span>, a
-		move type and a type with a <span class="pre">final</span> included: the row is rebuilt from a raw read of each
-		column's value, and the caller owns it. <span class="pre">SoaList[T]</span> is <span class="pre">Sendable</span>
-		where <span class="pre">T</span> is, and <span class="pre">SoaList[T](region)</span>, or one made in an arena,
-		gives each column its blocks from the region.</p>
-	<p><span class="pre">SoaList</span> declares the built-in marker <span class="pre">SoaLayout</span>, and the
-		compiler makes a row of such a type a place: <span class="pre">ps[i].pos</span> is the element
-		<span class="pre">ps.pos[i]</span> of the column, so it reads, assigns, <span class="pre">+=</span>s,
-		<span class="pre">++</span>s and borrows (<span class="pre">&amp;uni ps[i].pos</span>) as that element does, with
-		the column's own borrow rules, and <span class="pre">ps[i].pos.x += 1</span> reaches into it. A name that is no
-		column is refused (<span class="pre">ErrorSoaNoColumn</span>, naming <span class="pre">T</span>). Where
-		<span class="pre">T</span> is <span class="pre">Copy</span>, a whole row is read as <span class="pre">ps[i]</span>
-		(<span class="pre">ps.rowAt(i)</span>, a program error past the end) and written as
-		<span class="pre">ps[i] = r</span> (<span class="pre">ps.setRowAt(i, r)</span>). A whole row cannot be
-		borrowed, being split into columns: <span class="pre">&amp;ps[i]</span>, <span class="pre">&amp;mut ps[i]</span> and
-		<span class="pre">&amp;uni ps[i]</span> are refused (<span class="pre">ErrorSoaRowBorrow</span>), and the form
-		to write is <span class="pre">&amp;uni ps.pos[i]</span>. The list may be a variable, a field of one
-		(<span class="pre">self.ps[i].pos</span>), or the result of a call to a function or method that is not generic
-		(<span class="pre">w.list()[i].pos</span>), since its type is read before it is checked.</p>
-	<p><i>Not built:</i> a borrowed slice of rows.</p>
+	<p><span class="pre">SoaList</span> is documented on its item page in the <span class="pre">collections</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/collections</span>, <span class="pre">packages/collections/build/doc/collections.html</span>): what it is for, how to use it, what it costs, with an example.</p>
 
 	<h2 id="string">String</h2>
 	<p><span class="pre">String</span> is the growable string: a list of bytes, lent as text,
@@ -977,7 +495,7 @@ each x, y, z in a.mutChunks(n).zip(b.mutChunks(m)).zip(c.mutChunks(k)) {
 struct Countdown {
   n: i32;
 
-  pub fn next(self: &amp;mut) Option[i32] {
+  pub fn next(self: &amp;uni) Option[i32] {
     if n &lt;= 0 { return None[i32]; }
     let v = n;
     n = n - 1;
@@ -1072,14 +590,7 @@ struct Countdown is Iterator[i64] {         // declared: it has map, filter, sum
 	<p>A chain is compiled into one loop, with each closure's body in line. How that works, and the
 		<span class="pre">Iterator</span> trait that gives a cursor its adapters, are in
 		<a href="mod-substitution.html#iterators">Traits</a> and <a href="mod-generativity.html">Generativity</a>.</p>
-	<p id="statistics">Statistics over an <span class="pre">Array[f64]</span> are free functions of this package. A quantile is a fraction
-		<span class="pre">q</span> from 0 to 1 (the median is 0.5, the 95th percentile 0.95), found by linear
-		interpolation between the two values around the rank <span class="pre">q * (n - 1)</span>, which is NumPy's default;
-		a <span class="pre">q</span> outside 0 to 1 is the first or last value.
-		<span class="pre">quantileSorted(xs, q)</span> reads values already in ascending order, so several quantiles cost one sort
-		(<span class="pre">xs.sort(); quantileSorted(xs.view(), 0.95)</span>); <span class="pre">quantile(xs, q)</span> and
-		<span class="pre">median(xs)</span> take them in any order and reorder the array, in O(n) expected time;
-		<span class="pre">mean(xs)</span> is the sum over the count. Each answers NaN for an empty array.</p>
+	<p id="statistics">Statistics over an <span class="pre">Array[f64]</span> (<span class="pre">quantile</span>, <span class="pre">quantileSorted</span>, <span class="pre">median</span>, <span class="pre">mean</span>) are free functions of the <span class="pre">collections</span> package; they are described in its generated guide, <span class="pre">packages/collections/build/doc/collections.html</span>.</p>
 	<p>A source never runs the loop itself, taking the body as a closure. One whose items cannot all be had at once,
 		such as a line reader that lends each line from its own buffer, is a cursor whose <span class="pre">next</span> lends
 		from the cursor, or a <a href="rec-generators.html">generator</a>. The parallel reductions are <a href="conc-parallel.html#parallelreduce">on their own page</a>.
@@ -1325,11 +836,11 @@ var greetings: Array[u8, 11] = "Hello Jeter";
 let peter: Array[u8, 5] = "Peter";
 let helen: Array[u8, 5] = "Helen";
 let jayne: Array[u8, 5] = "Jayne";
-let first = &amp;mut greetings[6..=10];
+let first = &amp;uni greetings[6..=10];
 first.copyFrom(&amp;peter);          // "Hello Peter"
-let second = &amp;mut greetings[6..&lt;11];
+let second = &amp;uni greetings[6..&lt;11];
 second.copyFrom(&amp;helen);         // "Hello Helen"
-let third = &amp;mut greetings[6..];
+let third = &amp;uni greetings[6..];
 third.copyFrom(&amp;jayne);          // "Hello Jayne" (end is assumed if unspecified)
 </pre>
     <p>The range operators say where the segment ends. The first number is always the index of the first
@@ -1349,7 +860,7 @@ third.copyFrom(&amp;jayne);          // "Hello Jayne" (end is assumed if unspeci
         with the slice's <span class="pre">fill</span> method:</p>
 <pre>
 var numbers = [0, -1, -2, -3];
-let middle = &amp;mut numbers[1 ..&lt; 3];
+let middle = &amp;uni numbers[1 ..&lt; 3];
 middle.fill(2);
 // numbers == [0, 2, 2, -3]
 </pre>
@@ -1630,15 +1141,15 @@ let charRef = &amp;textSlice[2];   // points to 'd'
         copied from another slice with <span class="pre">copyFrom</span>.
         Both segments must have the same type and size.</p>
 <pre>
-fn copyTwo(dst: &amp;mut Array[i32], src: &amp;Array[i32]) {
-  let to = &amp;mut dst[1..&lt;3];
+fn copyTwo(dst: &amp;uni Array[i32], src: &amp;Array[i32]) {
+  let to = &amp;uni dst[1..&lt;3];
   to.copyFrom(&amp;src[0..&lt;2]);
 }
 </pre>
     <p>Similarly, a single value can be repeatedly filled into a slice's elements:</p>
 <pre>
-fn fillTwo(arrref: &amp;mut Array[i32]) {
-  let to = &amp;mut arrref[1..&lt;3];
+fn fillTwo(arrref: &amp;uni Array[i32]) {
+  let to = &amp;uni arrref[1..&lt;3];
   to.fill(2);
 }
 </pre>
