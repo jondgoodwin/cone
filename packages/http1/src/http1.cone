@@ -16,23 +16,39 @@
 //! import iobuf use *;
 //! import time use Instant;
 //!
-//! var conn = Connection.client(Config.make(), Instant.now());
-//! conn.sendRequest(RequestHead.get("/a.bin", "example.com"), BodyLength());
-//! while true {                                     // the driver's loop:
-//!   send(conn.pollTransmit(now));                  // a Chain: one gather write
-//!   if conn.readCredit() >= 65536usize { recv(...) }  // read only with credit
-//!   conn.handleInput(arrived, now);                // bytes that came (empty: the end)
-//!   match conn.pollEvent() {                       // what that means
-//!     case mut r Response { ... r.head.status ... r.body ... }
-//!     case mut d Data { ... d.buf ...; conn.release(n); }   // credit back
-//!     case is End { ... }                          // the response is whole
-//!     case mut f Failed { ... String() <- f.error ... }
-//!     case is NeedData { ... }                     // read more
-//!     ...
+//! fn main() {
+//!   let now = Instant.now();
+//!   var conn = Connection.client(Config.make(), now);
+//!   conn.sendRequest(RequestHead.get("/a.bin", "example.com"), BodyLength());
+//!   var out = conn.pollTransmit(now);              // a Chain: one gather write
+//!   match out.popFront() {
+//!     case var Some(b) {}                          // b.view() are the request's bytes
+//!     else {}
 //!   }
-//!   wake at conn.pollTimeout(), then conn.handleTimeout(now);
+//!   let reply: &Array[u8] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+//!   var buf = IoBuf(4096usize);                    // what the socket's receive brought
+//!   buf.append(&reply[0usize ..< reply.len]);
+//!   conn.handleInput(buf, now);                    // bytes that came (empty: the end)
+//!   var going = true;
+//!   while going {
+//!     match conn.pollEvent() {                     // what that means
+//!       case var Response(r) {}                    // r.head.status, r.body
+//!       case var Data(d) {conn.release(d.buf.len());}   // credit back
+//!       case is End {going = false;}               // the response is whole
+//!       case var Failed(f) {going = false;}        // f.error
+//!       else {going = false;}                      // NeedData, Paused, Closed
+//!     }
+//!   }
+//!   match conn.pollTimeout() {                     // the driver wakes then,
+//!     case let Some(at) {conn.handleTimeout(at);}  // and says so
+//!     case is None[Instant] {}
+//!   }
 //! }
+//! ```
 //!
+//! The calls, in the order a driver uses them:
+//!
+//! ```text
 //! Connection.client(config, now)  Connection.server(config, now)
 //! c.handleInput(buf, now)      bytes that arrived; an empty buffer is the  (THE FOUR CALLS)
 //!                              end of the peer's stream

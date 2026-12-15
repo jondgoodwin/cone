@@ -12,22 +12,58 @@
 //!
 //! ```cone
 //! mod fetch;
-//! import quic;
+//! import stdio use *;
 //! import time use Instant;
+//! import quic;
 //!
-//! let ctx = quic.Context.client(quic.Config.make())...;     // ALPN h3, the OS's verifier
-//! var c = quic.Connection.client(&ctx, "example.com", &here, &there, now)...;
-//! while !c.isClosed() {                          // the driver's loop:
-//!   send(c.pollTransmit(now));                   // payloads to send, until empty
-//!   c.handleInput(received.view(), now);         // a payload that came
-//!   match c.pollEvent() {                        // what that means, until Nothing
-//!     case is VerifyNeeded {... submit c.verifyOp() ... c.verifyDone(&mut completion) ...}
-//!     case is HandshakeDone { let s = c.openBidi()...; c.writeBytes(s, request); c.finish(s); }
-//!     case let Data(d) {... d.buf ... d.fin ...; c.release(d.stream, n); }   // credit back
-//!     case let Closed(x) {... x.code ...}
-//!     ...
+//! fn send(payload: &Array[u8]) {printUInt(u64.from(payload.len)); printStr(" bytes to the socket\n");}
+//!
+//! // The driver's loop for one client connection: the program's socket and clock are the rest of it
+//! fn drive(c: &uni quic.Connection, request: &str, now: Instant) {
+//!   var turns = 0u32;
+//!   while !c.isClosed() && turns < 4u32 {         // a real driver loops until closed, waiting for the socket or c.wakeAt()
+//!     turns = turns + 1u32;
+//!     while true {                                   // payloads to send, until empty
+//!       let p = c.pollTransmit(now);
+//!       if p.len() == 0usize {break;}
+//!       send(p.view());
+//!     }
+//!     // c.handleInput(received.view(), now);       // each payload that came
+//!     var more = true;
+//!     while more {                                   // what that means, until Nothing
+//!       match c.pollEvent() {
+//!         case is Nothing {more = false;}
+//!         case is VerifyNeeded {c.verifyNow();}      // or submit c.verifyOp() and c.verifyDone(&uni completion) later
+//!         case is HandshakeDone {
+//!           match c.openBidi() {
+//!             case let Some(s) {c.writeBytes(s, request); c.finish(s);}
+//!             case is None[i64] {}
+//!           }
+//!         }
+//!         case let Data(d) {
+//!           printStr(d.buf.view() as &str);           // d.buf, d.fin
+//!           c.release(d.stream, d.buf.len());         // credit back
+//!         }
+//!         case let Closed(x) {printUInt(x.code); printStr(" closed\n");}
+//!         else {}
+//!       }
+//!     }
 //!   }
-//!   wake at c.wakeAt(), and call c.pollTransmit(now) then, input or none
+//! }
+//!
+//! fn main() {
+//!   match quic.Context.client(quic.Config.make()) {   // ALPN h3, the OS's verifier
+//!     case let Ok(ctx) {
+//!       let here = quic.Addr.v4(127u8, 0u8, 0u8, 1u8, 50000u16);
+//!       let there = quic.Addr.v4(127u8, 0u8, 0u8, 1u8, 4433u16);
+//!       let now = Instant.now();
+//!       match quic.Connection.client(&ctx, "example.com", &here, &there, now) {
+//!         case var Ok(c) {drive(&uni c, "GET /", now);}
+//!         case let Err(e) {print <- e; printStr("\n");}
+//!       }
+//!     }
+//!     case let Err(e) {print <- e; printStr("\n");}
+//!   }
 //! }
 //! ```
 //!

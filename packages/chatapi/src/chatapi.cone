@@ -7,38 +7,52 @@
 //!
 //! ```cone
 //! mod ask;
-//! import collections use List;
+//! import stdio use *;
+//! import actors;
 //! import actorhttp use HttpClient;
 //! import chatapi use *;
 //!
 //! actor Asker {
-//!   chat Chat;
+//!   chat: Chat;
 //!
 //!   pub async fn ask(self) {
-//!     mut req = ChatRequest.make("gpt-4o-mini");
+//!     var req = ChatRequest.make("gpt-4o-mini");
 //!     req.addSystem("Answer in one sentence.");
 //!     req.addUser("Why is the sky blue?");
 //!     req.temperature = Some[f64](0.2);
 //!     req.maxTokens = Some[u64](100u64);
-//!     imm r = await chat.complete(req);                 // a whole reply
+//!     let r = await chat.complete(req.clone());         // a whole reply
 //!     match r {
-//!       case imm ok Ok {...ok.content...  ok.finishReason...  ok.usage...}
-//!       case imm e Err {...String() <- e...  e.isRetryable()...}
+//!       case let Ok(ok) {printStr(ok.content.view());}  // also ok.finishReason, ok.usage
+//!       case let Err(e) {print <- e; printStr("\n");}   // e.isRetryable() says whether to try again
 //!     }
 //!
-//!     imm opened = await chat.stream(req);              // or its chunks as they come
+//!     let opened = await chat.stream(req);              // or its chunks as they come
 //!     match opened {
-//!       case imm cs Ok {
-//!         imm n = await cs.next();                      // Ok(Some(delta)), Ok(None) at the end, or an Err
-//!         ...
+//!       case let Ok(cs) {
+//!         let n = await cs.next();                      // Ok(Some(delta)), Ok(None) at the end, or an Err
+//!         match n {
+//!           case let Ok(ok) {
+//!             match ok {
+//!               case let Some(d) {printStr(d.content.view());}
+//!               case is None[Delta] {}
+//!             }
+//!           }
+//!           case let Err(e) {print <- e; printStr("\n");}
+//!         }
 //!       }
-//!       case imm e Err {...}
+//!       case let Err(e) {print <- e; printStr("\n");}
 //!     }
 //!   }
 //! }
 //!
-//! ...  Asker(Chat(HttpClient.standard(), Endpoint.openai()))  // the key in $OPENAI_API_KEY
-//! ...  Asker(Chat(HttpClient.standard(), Endpoint.loopback(8080u16)))  // a local server, no key
+//! fn main() {
+//!   initAll();
+//!   // the key in $OPENAI_API_KEY; Endpoint.loopback(8080u16) is a local server, no key
+//!   let a = Asker(Chat(HttpClient.standard(), Endpoint.openai()));
+//!   // a.ask() would send the question
+//!   finalAll();
+//! }
 //! ```
 //!
 //! (tests/calls.cone and tests/replies.cone are this, run against a mock server;

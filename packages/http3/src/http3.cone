@@ -21,27 +21,33 @@
 //! import iobuf use IoBuf;
 //! import time use Instant;
 //!
-//! mut conn = Connection.client(Config.make(), now);
-//! let id = conn.sendRequest(RequestHead.get("/a.bin", "example.com"), BodyLength());
-//! while true {                                       // the driver's loop:
-//!   match conn.pollTransmit(now) {                   // what to do, until Nothing
-//!     case let Write(w) { quic.send(w.stream, w.data, w.fin) }  // a new id opens its stream
-//!     case let Reset(r) { quic.resetStream(r.stream, r.code) }
-//!     case let StopSending(r) { quic.stopSending(r.stream, r.code) }
-//!     case let Close(c) { quic.close(c.code, c.graceful) }
-//!     case is Nothing { ... }
+//! fn main() {
+//!   let now = Instant.now();
+//!   var conn = Connection.client(Config.make(), now);
+//!   let id = conn.sendRequest(RequestHead.get("/a.bin", "example.com"), BodyLength());
+//!   var more = true;
+//!   while more {                                       // what to do, until Nothing
+//!     match conn.pollTransmit(now) {
+//!       case var Write(w) {}                           // QUIC: send w.data on w.stream, w.fin
+//!       case var Reset(r) {}                           // QUIC: reset r.stream with r.code
+//!       case var StopSending(r) {}                     // QUIC: stop sending on r.stream
+//!       case var Close(c) {}                           // QUIC: close with c.code, c.graceful
+//!       case is Nothing {more = false;}
+//!     }
 //!   }
-//!   // read a stream only with credit
-//!   conn.handleStream(stream, bytes, fin, now);      // or handleReset, handleStopSending, handleClose
-//!   match conn.pollEvent() {                         // what that means
-//!     case mut r Response { ... r.stream ... r.head.status ... r.body ... }
-//!     case mut d Data { ... d.buf ...; conn.release(d.stream, n); }
-//!     case mut e End { ... e.trailers ... }          // the response is whole
-//!     case mut f Failed { ... f.error.isRetrySafe() ... f.error.scope ... }
-//!     case mut g GoAway { ... }                      // no new requests
-//!     case mut c Closed { ... c.error ... }          // and every later event
-//!     case is NeedData { ... }
-//!     ...
+//!   // what the QUIC stream delivered, read only with credit
+//!   conn.handleStream(id, IoBuf(4096usize), false, now);   // or handleReset, handleStopSending, handleClose
+//!   var going = true;
+//!   while going {
+//!     match conn.pollEvent() {                         // what that means
+//!       case var Response(r) {}                        // r.stream, r.head.status, r.body
+//!       case var Data(d) {conn.release(d.stream, d.buf.len());}
+//!       case var End(e) {going = false;}               // the response is whole: e.trailers
+//!       case var Failed(f) {going = false;}            // f.error.isRetrySafe(), f.error.scope
+//!       case var GoAway(g) {}                          // no new requests
+//!       case var Closed(c) {going = false;}            // and every later event: c.error
+//!       else {going = false;}                          // NeedData ...
+//!     }
 //!   }
 //! }
 //! ```

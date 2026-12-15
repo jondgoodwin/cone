@@ -14,24 +14,60 @@
 //! import http use *;
 //! import http2 use *;
 //!
-//! mut conn = Connection.client(Config.make(), now);
-//! var head = RequestHead.get("/a.bin", "example.com");
-//! head.scheme = String.from("https");                 // HTTP/2 sends the scheme
-//! let id = conn.sendRequest(head, BodyLength());  // its stream's id
-//! while true {                                        // the driver's loop, http1's:
-//!   send(conn.pollTransmit(now));                     // a Chain, one gather write
-//!   conn.handleInput(arrived, now);                   // within conn.readCredit()
-//!   match conn.pollEvent() {                          // every event names its stream
-//!     case let Response(r) { ... r.stream ... r.head.status ... }
-//!     case let Data(d) { ... d.buf ...; conn.release(d.stream, n); }
-//!     case let End(e) { ... }                         // that stream is whole
-//!     case let Reset(r) { ... r.error.isRetrySafe() ... }   // that stream alone ended
-//!     case let Failed(f) { ... }                      // the connection ended
-//!     ...
+//! import iobuf use *;
+//! import time use Instant;
+//! import collections use List, String;
+//!
+//! fn connect() {
+//!   let now = Instant.now();
+//!   var conn = Connection.client(Config.make(), now);
+//!   var head = RequestHead.get("/a.bin", "example.com");
+//!   head.scheme = String.from("https");            // HTTP/2 sends the scheme
+//!   let id = conn.sendRequest(head, BodyLength());  // its stream's id
+//!   var out = conn.pollTransmit(now);              // a Chain, one gather write
+//!   var arrived = IoBuf(4096usize);                // what the socket's receive brought
+//!   conn.handleInput(arrived, now);                // within conn.readCredit()
+//!   var going = true;
+//!   while going {
+//!     match conn.pollEvent() {                     // every event names its stream
+//!       case var Response(r) {}                    // r.stream, r.head.status
+//!       case var Data(d) {conn.release(d.stream, d.buf.len());}
+//!       case var End(e) {}                         // that stream is whole
+//!       case var Reset(r) {}                       // that stream alone ended: r.error.isRetrySafe()
+//!       case var Failed(f) {going = false;}        // the connection ended
+//!       else {going = false;}                      // NeedData, GoAway, Closed ...
+//!     }
 //!   }
-//!   wake at conn.pollTimeout(), then conn.handleTimeout(now);
+//!   match conn.pollTimeout() {
+//!     case let Some(at) {conn.handleTimeout(at);}
+//!     case is None[Instant] {}
+//!   }
 //! }
 //!
+//! fn headers() {
+//!   var enc = HpackEncoder.make(&HpackConfig.make());   // one direction's two ends
+//!   var dec = HpackDecoder.make(HpackConfig.make());
+//!   var fields = List[HeaderField]();
+//!   fields.push(HeaderField.make(":method", "GET"));
+//!   fields.push(HeaderField.secret("x-api-key", "k"));  // never indexed
+//!   var block = List[u8]();
+//!   enc.encode(fields.view(), &uni block);              // a header block
+//!   var got = List[HeaderField]();
+//!   match dec.decode(block.view(), &uni got) {          // the same list back
+//!     case let Ok(size) {}                              // got[0usize].name.view()
+//!     case let Err(e) {}                                // e.isConnectionError()
+//!   }
+//! }
+//!
+//! fn main() {
+//!   connect();
+//!   headers();
+//! }
+//! ```
+//!
+//! The connection's calls:
+//!
+//! ```text
 //! Connection.client(config, now)  Connection.server(config, now)  (THE CONNECTION)
 //! c.handleInput(buf, now)  c.pollTransmit(now)  c.pollTimeout()  c.handleTimeout(now)
 //! c.pollEvent()  c.readCredit()  c.release(stream, n)
@@ -48,23 +84,6 @@
 //! Config.make(): the bounds, each a field to change           (CONNECTION BOUNDS)
 //! Event: NeedData Request Response Interim Data End Reset      (EVENTS)
 //!   GoAway Pong Failed Closed   e.streamId()
-//!
-//! mod headers;
-//! import collections use List;
-//! import http2 use *;
-//!
-//! mut enc = HpackEncoder.make(&HpackConfig.make());   // one direction's two ends
-//! mut dec = HpackDecoder.make(HpackConfig.make());
-//! mut fields = List[HeaderField]();
-//! fields.push(HeaderField.make(":method", "GET"));
-//! fields.push(HeaderField.secret("x-api-key", "..."));  // never indexed
-//! mut block = List[u8]();
-//! enc.encode(fields.view(), &uni block);              // a header block
-//! mut got = List[HeaderField]();
-//! match dec.decode(block.view(), &uni got) {          // the same list back
-//!   case let Ok(size) { ... got[0usize].name.view() ... }
-//!   case let Err(e) { ... String() <- e ... e.isConnectionError() ... }
-//! }
 //! ```
 //!
 //! ## Reference
