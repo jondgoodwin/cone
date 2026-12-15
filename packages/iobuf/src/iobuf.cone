@@ -218,7 +218,7 @@
 //! on, whichever took it. WHEN A THREAD ENDS its cache goes back to the stock by
 //! itself, whoever started the thread (Cone's `thread.start`, the actors
 //! runtime's workers, a thread pool's, one made by C code): the pool registers
-//! with the process's thread-exit slot (conestd's threadexit.c) and arms it on a
+//! with the process's thread-exit slot and arms it on a
 //! thread's first take or return. A buffer dropped on the thread after that (by
 //! another exit callback) goes straight to the stock. `flushThread()` gives the
 //! cache back early, for a thread that will live on idle with blocks the others
@@ -287,6 +287,7 @@
 //! on Windows and anonymous mmap on Linux, in the bufpool package, which says how.
 //! A chain's segments are a ring of IoBufs in one block from the C allocator,
 //! moved with core's `mem` intrinsics, as a List's elements are.
+// The thread-exit slot is conestd's threadexit.c.
 
 mod iobuf;
 
@@ -335,15 +336,15 @@ pub const page = 4096usize;
 /// request is `oversize`, allocated for itself and freed when it returns.
 pub const classCount = 5u32;
 
-/// Class size.
+/// The size in bytes of class `c`, from 0 (4 KiB) to `classCount - 1` (1 MiB).
 pub fn classSize(c: u32) usize {bufpool.classSize(c)}
 
-/// The largest size a class holds.
+/// The size in bytes of the largest class, 1 MiB; a larger request is oversize.
 pub const largestClass = 1048576usize;
 
 /// What the pool holds from the OS now, for leak checks.
 pub fn osBlocks() u64 {bufpool.osBlocks()}
-/// Os bytes.
+/// The bytes the pool holds from the OS now, committed, for leak checks.
 pub fn osBytes() u64 {bufpool.osBytes()}
 
 /// This thread's cache back to the stock and every wholly idle slab back to the
@@ -365,11 +366,11 @@ pub fn setLimits(maxBytes: usize, keepBytes: usize) {bufpool.setLimits(maxBytes,
 
 /// The pool's counters, as `stats` copies them out.
 pub struct Stats {
-  /// The bound on bytes held from the OS.
+  /// The bound on bytes held from the OS, slabs and oversize blocks together (`setLimits`).
   pub maxBytes: usize;
   /// THE RESERVE in bytes: a quarter of maxBytes, at least five slabs, at most half (what tryMake leaves)
   pub reserveBytes: usize;
-  /// The bound on idle bytes kept.
+  /// The bound on idle bytes the stock keeps before wholly idle slabs go back to the OS (`setLimits`).
   pub keepBytes: usize;
   /// Bytes held from the OS: lent out and idle.
   pub heldBytes: usize;
@@ -500,7 +501,9 @@ fn homeRelease(r: *HomeRec) {
   }
 }
 
-/// The io buf type.
+/// A block of memory from the buffer pool with a count of the bytes in use. It
+/// is a move type: it is lent to an operation by moving it, and its block goes
+/// back to the pool when it dies.
 pub struct IoBuf is Default, Move, Sendable {
   data: *u8;
   used: usize;
@@ -558,20 +561,20 @@ pub struct IoBuf is Default, Move, Sendable {
     Some[IoBuf](IoBuf(b, 0usize, room, 0usize))
   }
 
-  /// Len.
+  /// How many bytes are in use.
   pub fn len(self: &) usize {used}
-  /// Capacity.
+  /// How many bytes the block holds in all, in use or not.
   pub fn capacity(self: &) usize {cap}
-  /// Room.
+  /// How many bytes are left to fill: `capacity() - len()`.
   pub fn room(self: &) usize {cap - used}
   /// Whether it is empty.
   pub fn isEmpty(self: &) bool {used == 0usize}
 
-  /// The bytes it holds.
+  /// The bytes in use, `len()` of them, as a read-only slice.
   pub fn view(self: &) &Array[u8] {mem.sliceFromParts(data, used)}
   /// The room after them, to fill.
   pub fn spare(self: &mut) &mut Array[u8] {mem.sliceFromPartsMut(data + used, cap - used)}
-  /// The whole block.
+  /// The whole block, `capacity()` bytes, in use or not, as a writable slice.
   pub fn whole(self: &mut) &mut Array[u8] {mem.sliceFromPartsMut(data, cap)}
   /// Its address, for the OS.
   pub fn base(self: &) *u8 {data}

@@ -111,14 +111,13 @@
 //! says so). Every record is on a registry. WHEN A THREAD ENDS, whoever started
 //! it, its blocks go back to the stock and its record is retired for the next
 //! thread to reuse: the module's init registers bufpoolThreadEnded with conestd's
-//! thread-exit slot (threadexit.c: a fiber-local slot's callback on Windows, a
-//! pthread key's destructor on Linux), and a thread's first record arms it, so a
+//! thread-exit slot, and a thread's first record arms it, so a
 //! thread that never takes or returns a block pays nothing. After its exit flush
 //! the thread is FINISHED: its `myCache` is the late record, every line's cap 0,
 //! so a block taken or returned on it later (by another exit callback) goes
 //! straight to the stock, counted apart, and no record is made that nobody would
 //! flush. Once the module's final has begun (`stopping`), and while the process
-//! is ending (threadexit.c asks), a thread's end gives nothing back: it only
+//! is ending, a thread's end gives nothing back: it only
 //! marks its record ended. The final flushes the calling thread's record and the
 //! ended ones, and leaves a running thread's alone (a detached thread, an iocore
 //! worker, may be taking from it that moment; its blocks go back with the
@@ -143,7 +142,7 @@
 //! slabs wholly idle are given back to the OS, a whole slab at a time, but never
 //! below the bound, so a steady load does not make the OS calls it saved.
 //!
-//! BYTES COUNTED (row 658). The bound counts bytes that hold something, not address space, in two ways.
+//! BYTES COUNTED. The bound counts bytes that hold something, not address space, in two ways.
 //! - CARVED, NOT WHOLE: a slab's blocks are committed and counted a COMMIT CHUNK (64 KiB, or the block if
 //!   larger) at a time, as the bump mark carves them: a slab's first take counts one chunk, not 2 MiB. The
 //!   growth path pays one commit call (Windows; on Linux the mapping is readable already and the chunk is
@@ -250,6 +249,9 @@
 //!   returning one to a class it did not come from panics when the stock sees it.
 //! - The module's final gives back every slab whose blocks are all home; a
 //!   slab with a block still lent (a leak) is left, and osBlocks() shows it.
+// The thread-exit slot is conestd's threadexit.c: a fiber-local slot's callback
+// on Windows, a pthread key's destructor on Linux; it also says whether the
+// process is ending. The bytes-counted bound is row 658.
 
 mod bufpool;
 
@@ -327,8 +329,9 @@ let liveBytes: Atomic[u64];
 const slabBytes = 2097152usize;
 
 /// A block's alignment, and the unit every oversize capacity is a multiple of
+// Row 1449.
 /// The OS page is 16 KiB on Apple Silicon, where munmap, mprotect and madvise refuse addresses and lengths that
-/// are not a multiple of it (row 1449)
+/// are not a multiple of it.
 pub const page = #if #os == .macos {16384usize} #else {4096usize};
 
 const maxClasses = 10usize;    // the five sizes twice: the plain bank, then tryAllocate's
@@ -1731,13 +1734,13 @@ fn releaseOversize(b: *u8, size: usize) {
 // Counters
 // ---------------------------------------------------------------------------
 
-/// The block stats type.
+/// The pool's counters for blocks, as `stats` copies them out. Sizes are in bytes.
 pub struct BlockStats {
-  /// The max bytes.
+  /// The bound on bytes held from the OS, slabs and oversize blocks together (`setLimits`).
   pub maxBytes: usize;
   /// THE RESERVE: what the try bank leaves of maxBytes (maxBytes less tryMark's bound)
   pub reserveBytes: usize;
-  /// The keep bytes.
+  /// The bound on idle bytes the stock keeps before wholly idle slabs go back to the OS (`setLimits`).
   pub keepBytes: usize;
   /// The committed bytes of slabs, and oversize blocks, from the OS.
   pub heldBytes: usize;
@@ -1833,10 +1836,10 @@ pub fn blockStats() BlockStats {
 /// The classes, 4 KiB to 1 MiB, each four times the last; a larger request is
 /// `oversize`, a block of its own.
 pub const classCount = 5u32;
-/// The largest class.
+/// The size in bytes of the largest class, 1 MiB; a larger request is oversize.
 pub const largestClass = 1048576usize;
 
-/// Class size.
+/// The size in bytes of class `c`, from 0 (4 KiB) to `classCount - 1` (1 MiB).
 pub fn classSize(c: u32) usize {
   if c == 0u32 {4096usize}
   else if c == 1u32 {16384usize}

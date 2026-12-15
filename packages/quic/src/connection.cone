@@ -71,9 +71,9 @@ struct Box {
 /// The Destination Connection ID of a client's first Initial, as a Retry token carries it: what the server's
 /// original_destination_connection_id transport parameter must name after a Retry (RFC 9000 section 7.3)
 pub struct OriginalId {
-  /// The bytes.
+  /// The ID's bytes; only the first len are meaningful.
   pub bytes: Array[u8, 20];
-  /// The len.
+  /// How many of bytes the ID uses, 0 to 20.
   pub len: usize;
 }
 
@@ -83,7 +83,7 @@ pub enum RetryCheck {
   pub struct NoToken {}
   /// Sealed with this key, for this address and ID, in time.
   pub struct Valid {
-    /// The original.
+    /// The client's first Destination Connection ID, recovered from the token, to be named in the server's transport parameters.
     pub original: OriginalId;
   }
   /// Any other token: another seal, address or ID, or too old.
@@ -145,52 +145,52 @@ fn emptyHd() PktHd {PktHd(Cid.none(), Cid.none(), 0i64, null, 0usize, 0usize, 0u
 
 /// What happened, once each (see the package guide, EVENTS)
 pub enum Event {
-  /// The nothing type.
+  /// Nothing happened; there is no event to handle now.
   pub struct Nothing {}
   /// Streams may carry data both ways.
   pub struct HandshakeDone {}
   /// The OS's verifier must run: verifyOp or verifyNow.
   pub struct VerifyNeeded {}
-  /// The peer opened it.
+  /// The peer opened a stream, which can now be read (and, if bidirectional, written).
   pub struct PeerStream {
-    /// The stream.
+    /// The stream's QUIC number.
     pub stream: i64;
   }
   /// In order; fin: its end.
   pub struct Data {
-    /// The stream.
+    /// The number of the stream the bytes arrived on.
     pub stream: i64;
-    /// The buf.
+    /// The bytes, owned by the program, in the order they were sent.
     pub buf: IoBuf;
-    /// The fin.
+    /// Whether this piece ends the stream: no more bytes follow.
     pub fin: bool;
   }
-  /// The peer reset its sending half.
+  /// The peer reset its sending half of a stream: no more data will come on it.
   pub struct Reset {
-    /// The stream.
+    /// The number of the stream that was reset.
     pub stream: i64;
-    /// The code.
+    /// The application error code the peer gave in its RESET_STREAM.
     pub code: u64;
   }
   /// The peer stopped this end's sending (STOP_SENDING)
   pub struct WriteStopped {
-    /// The stream.
+    /// The number of the stream whose sending the peer stopped; writes to it are refused from now.
     pub stream: i64;
   }
-  /// The peer allows this end more streams.
+  /// The peer raised the limit on the streams this end may open, so a refused or waiting open can be tried again.
   pub struct MoreStreams {
-    /// The bidi.
+    /// True when the limit raised is for bidirectional streams, false for unidirectional ones.
     pub bidi: bool;
   }
-  /// The closed type.
+  /// The connection ended. This is the last event, and it comes once.
   pub struct Closed {
-    /// The by peer.
+    /// True when the peer closed it (its CONNECTION_CLOSE arrived); false when this end did, or it failed or timed out.
     pub byPeer: bool;
-    /// The app.
+    /// True when code is an application error code, false when it is a transport one; meaningful when byPeer or an application close.
     pub app: bool;
-    /// The code.
+    /// The error code the close carried (0 when this end failed or idled out; error() says what failed).
     pub code: u64;
-    /// The idle.
+    /// True when the connection ended because the idle timeout passed with no traffic.
     pub idle: bool;
   }
 }

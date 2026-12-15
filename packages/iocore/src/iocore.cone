@@ -874,8 +874,8 @@ import timewheel use Wheel, TimerId, Expiry;
 import diag;
 import ioerror use IoErrorKind, osKind, gaiNumber, gaiOf, gaiFloor;
 
-// The cancel group is the cancelgroups package's, which actors and 'parallel
-// each' reach as well; iocore's own names for it stay
+/// The cancel group is the cancelgroups package's, which actors and 'parallel
+/// each' reach as well; iocore's own names for it stay
 pub import cancelgroups use CancelGroup, Cause;
 
 // What a cancel group tells a loop with: a packet carrying keyGroup, posted to
@@ -998,7 +998,7 @@ pub struct Handle is Eq {
 // Where an IoError came from: the system (its kind read from its number), or
 // iocore's own ending of an operation
 enum ErrorSource {
-  /// The system case.
+  /// A system number: the kind is read from `code`.
   System,
   Cancel,
   Deadline,
@@ -1019,7 +1019,8 @@ enum ErrorSource {
 /// Truncated error carries the system's number for a datagram too long
 /// (WSAEMSGSIZE, EMSGSIZE)
 pub struct IoError is Error, Sendable {
-  /// The code.
+  /// The system's own error number (Windows' on Windows, the errno on Linux, a getaddrinfo failure
+  /// as its EAI_ number); 0 for a cancel's, a deadline's, or one made of a kind.
   pub code: u32;
   origin: ErrorSource = ErrorSource.System;
   made: IoErrorKind = IoErrorKind.Other;
@@ -1339,13 +1340,14 @@ pub struct SocketAddr is Eq, Hash {
 /// ends (Windows has no such option). Times go to the OS in whole seconds
 /// (at least one), userTimeout in milliseconds; 0 probes is keepalive off.
 pub struct KeepAlive {
-  /// The idle.
+  /// How long a connection is idle (nothing received) before the first probe goes.
   pub idle: Duration;
-  /// The interval.
+  /// How long between probes once they have begun.
   pub interval: Duration;
-  /// The probes.
+  /// How many unanswered probes end the connection; 0 is keepalive off.
   pub probes: u32;
-  /// The user timeout.
+  /// Linux's TCP_USER_TIMEOUT: the longest sent bytes may wait unacknowledged before the connection
+  /// ends. Windows has no such option.
   pub userTimeout: Duration;
 
   /// No keepalive.
@@ -1368,111 +1370,116 @@ fn keepSeconds(d: Duration) i32 {
 /// A job for the kernel (see the package guide, OPERATIONS). Every variant
 /// that carries bytes takes an owner of them, never a borrow (I2, I3)
 pub enum Op {
-  /// The connect type.
+  /// Connects a new TCP socket to an address; the answer carries the socket's Handle.
   pub struct Connect {
-    /// The addr.
+    /// The address to connect to.
     pub addr: SocketAddr;
   }
-  /// The accept type.
+  /// Takes the next connection from a listening socket; the answer carries the new socket's Handle.
   pub struct Accept {
-    /// The listener.
+    /// The listening socket (from `listen`) to take the connection from.
     pub listener: Handle;
   }
-  /// The recv type.
+  /// Receives up to the buffer's room from a stream socket: Done(n) adds n bytes, Done(0) is the
+  /// end of the stream.
   pub struct Recv {
-    /// The sock.
+    /// The connected socket to receive from.
     pub sock: Handle;
-    /// The buf.
+    /// The buffer received into; it comes back in the answer.
     pub buf: IoBuf;
   }
-  /// The recv ready type.
+  /// A zero-byte receive that holds no buffer: Done(0) once data has arrived or the stream has
+  /// ended.
   pub struct RecvReady {
-    /// The sock.
+    /// The connected socket to wait on.
     pub sock: Handle;
   }
-  /// The send type.
+  /// Sends all of a buffer's bytes on a stream socket; Done(n) is the bytes sent.
   pub struct Send {
-    /// The sock.
+    /// The connected socket to send on.
     pub sock: Handle;
-    /// The buf.
+    /// The bytes to send; the buffer comes back in the answer.
     pub buf: IoBuf;
   }
-  /// The send bytes type.
+  /// Sends all of an immutable Bytes on a stream socket; Done(n) is the bytes sent.
   pub struct SendBytes {
-    /// The sock.
+    /// The connected socket to send on.
     pub sock: Handle;
-    /// The bytes.
+    /// The bytes to send; the operation owns them until it answers.
     pub bytes: Bytes;
   }
-  /// The send chain type.
+  /// Sends every unconsumed byte of a Chain, its segments in order, as one operation; Done(n) is
+  /// the bytes sent.
   pub struct SendChain {
-    /// The sock.
+    /// The connected socket to send on.
     pub sock: Handle;
-    /// The bufs.
+    /// The chain to send; it comes back whole in the answer (`Completion.bufs`).
     pub bufs: Chain;
   }
-  /// The read at type.
+  /// Reads from a file at a byte offset, with no cursor shared between operations; reading past the
+  /// end is Done(0).
   pub struct ReadAt {
-    /// The file.
+    /// The file (from `openFile`) to read.
     pub file: Handle;
-    /// The at.
+    /// The byte offset in the file to read from.
     pub at: u64;
-    /// The buf.
+    /// The buffer read into; it comes back in the answer.
     pub buf: IoBuf;
   }
-  /// The write at type.
+  /// Writes all of a buffer's bytes to a file at a byte offset, with no cursor shared between
+  /// operations.
   pub struct WriteAt {
-    /// The file.
+    /// The file (from `openFile`) to write.
     pub file: Handle;
-    /// The at.
+    /// The byte offset in the file to write at.
     pub at: u64;
-    /// The buf.
+    /// The bytes to write; the buffer comes back in the answer.
     pub buf: IoBuf;
   }
-  /// The call type.
+  /// Runs a function on a thread of a blocking-pool lane; its Outcome is the answer.
   pub struct Call {
-    /// The lane.
+    /// The lane whose threads may run the work.
     pub lane: Lane;
-    /// The work.
+    /// The function to run, `fn(arg u64, buf &mut IoBuf) Outcome`.
     pub work: WorkFn;
-    /// The arg.
+    /// The number passed to `work`.
     pub arg: u64;
-    /// The buf.
+    /// The buffer moved to the work's thread and back in the answer.
     pub buf: IoBuf;
   }
-  /// The recv from type.
+  /// Receives ONE datagram into the buffer's room; the sender is in the answer's `peer`.
   pub struct RecvFrom {
-    /// The sock.
+    /// The bound UDP socket (from `bindUdp`) to receive on.
     pub sock: Handle;
-    /// The buf.
+    /// The buffer received into; it comes back in the answer.
     pub buf: IoBuf;
   }
-  /// The send to type.
+  /// Sends all of a buffer as ONE datagram to an address; Done(n) is its bytes.
   pub struct SendTo {
-    /// The sock.
+    /// The bound UDP socket to send from.
     pub sock: Handle;
-    /// The addr.
+    /// The destination address.
     pub addr: SocketAddr;
-    /// The buf.
+    /// The datagram's bytes; the buffer comes back in the answer.
     pub buf: IoBuf;
   }
-  /// The wait child type.
+  /// Answers when a child process has ended: Done(n), n the exit code.
   pub struct WaitChild {
-    /// The child.
+    /// The child (from `adoptChild`) to wait for.
     pub child: Handle;
   }
-  /// The pipe read type.
+  /// Reads what a pipe holds, at most the buffer's room; Done(0) is the end of the stream.
   pub struct PipeRead {
-    /// The pipe.
+    /// The pipe end (from `adoptPipe`) to read.
     pub pipe: Handle;
-    /// The buf.
+    /// The buffer read into; it comes back in the answer.
     pub buf: IoBuf;
   }
-  /// The pipe write type.
+  /// Writes all of a buffer's bytes to a pipe; the answer comes when the last is taken.
   pub struct PipeWrite {
-    /// The pipe.
+    /// The pipe end (from `adoptPipe`) to write.
     pub pipe: Handle;
-    /// The buf.
+    /// The bytes to write; the buffer comes back in the answer.
     pub buf: IoBuf;
   }
 }
@@ -1480,35 +1487,37 @@ pub enum Op {
 /// Where an operation's answer goes, and the token it carries back (see the
 /// package guide, TARGETS)
 pub enum Target {
-  /// The token case.
+  /// The number the loop hands back in the answer, unread: what it means is the driver's own.
   pub token: u64;
-  /// The here type.
+  /// The answer goes to this loop's own `poll`.
   pub struct Here {}
-  /// The post type.
+  /// The answer is posted to another loop, which a thread idle in its own `poll` wakes to take.
   pub struct Post {
-    /// The waker.
+    /// Wakes the loop the answer goes to.
     pub waker: Waker;
   }
-  /// The chan type.
+  /// The answer is sent on a sync channel; a bounded one that is full has it held and tried again.
   pub struct Chan {
-    /// The tx.
+    /// The sending end of the channel the answer goes on.
     pub tx: Sender[Completion];
   }
-  /// The once type.
+  /// The answer is sent on a sync one-shot, for a caller that blocks on its receiver.
   pub struct Once {
-    /// The tx.
+    /// The sending end of the one-shot the answer goes on.
     pub tx: OneshotSender[Completion];
   }
-  /// The status type.
+  /// The answer is left in a slot of a StatusArray, which a thread looks at when it chooses and
+  /// never waits on.
   pub struct Status {
-    /// The board.
+    /// The status array the answer is left in.
     pub board: StatusArray;
-    /// The slot.
+    /// The slot of `board` the answer is left in; a slot already holding an operation, or out of
+    /// range, is a panic.
     pub slot: u32;
   }
-  /// The hook type.
+  /// The answer is handed to a closure of another runtime, which the loop calls on its own thread.
   pub struct Hook {
-    /// The sink.
+    /// The closure the answer is handed to.
     pub sink: Sink;
   }
 }
@@ -1544,19 +1553,19 @@ pub struct Sink is Move {
 
 /// How an operation ended: its one terminal reply (I1)
 pub enum Outcome {
-  /// The done type.
+  /// The operation finished.
   pub struct Done {
-    /// The n.
+    /// The count the operation reports: the bytes moved, or a WaitChild's exit code.
     pub n: usize;
   }
-  /// The failed type.
+  /// The operation failed.
   pub struct Failed {
-    /// The code.
+    /// The system's own error number (see IoError).
     pub code: u32;
   }
-  /// The cancelled type.
+  /// The operation was ended by a cancel before it finished.
   pub struct Cancelled {}
-  /// The timed out type.
+  /// The operation's deadline passed before it finished.
   pub struct TimedOut {}
 }
 
@@ -1564,9 +1573,9 @@ pub enum Outcome {
 pub struct Completion {
   /// The id of the loop it was submitted to.
   pub loop: u64;
-  /// The id.
+  /// The operation the answer is for.
   pub id: OpId;
-  /// The token.
+  /// The token the operation was submitted with, handed back unread.
   pub token: u64;
   /// Diag.kindRecv, ...
   pub kind: u32;
@@ -1584,11 +1593,11 @@ pub struct Completion {
   pub handle: Handle;
   /// RecvFrom's sender, SendTo's destination, Connect's address; else size 0.
   pub peer: SocketAddr;
-  /// The submitted.
+  /// When the operation was submitted.
   pub submitted: Instant;
-  /// The dequeued.
+  /// When the loop took the answer from the kernel (see the package guide, ANSWERS).
   pub dequeued: Instant;
-  /// The delivered.
+  /// When `poll` handed the answer over, or the loop it was posted to took it.
   pub delivered: Instant;
 
   /// Whether it is done.
@@ -1643,9 +1652,10 @@ pub struct Completion {
 // Sendable, a promise taken on trust: the port's handle is safe to use from
 // any thread, which is what a port is for
 let dropWake: Atomic[u32];
-/// DEBUG HOOK (row 1190, for aio's lostwake test): the next wake post that would reach the system is counted but not
-/// made, as row 1190's dump shows a lost one (the word raised, the post counted, nothing in the port). The loop's
-/// next wakes are then swallowed by the raised word until Loop.healWake lowers it.
+// Row 1190: the dump of a lost wake showed the word raised, the post counted, nothing in the port
+/// DEBUG HOOK, for aio's lostwake test: the next wake post that would reach the system is counted but not
+/// made, as if it were lost. The loop's next wakes are then swallowed by the raised word until
+/// Loop.healWake lowers it.
 pub fn dbgDropNextWake() {dropWake.store(1u32);}
 
 struct Port is Sendable {

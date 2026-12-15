@@ -22,17 +22,17 @@ pub const protocolId = 0x4E4D5331u32;
 
 /// The kinds of packet (the byte after the protocol id)
 pub const kindRequest = 0u8;
-/// The kind challenge.
+/// The server's answer to a Request, carrying the client's salt and a cookie the client must echo.
 pub const kindChallenge = 1u8;
-/// The kind response.
+/// The client's second handshake packet: its salt and the cookie from the Challenge.
 pub const kindResponse = 2u8;
-/// The kind accept.
+/// The server's answer to a valid Response: the session the connection will use.
 pub const kindAccept = 3u8;
-/// The kind payload.
+/// A packet of an open connection, carrying reliable messages and latest-wins values.
 pub const kindPayload = 4u8;
-/// The kind disconnect.
+/// A packet that tells the other end the connection is ending.
 pub const kindDisconnect = 5u8;
-/// The kind denied.
+/// The server's refusal of a connection attempt (it is full).
 pub const kindDenied = 6u8;
 
 /// A guarded connection's packets (and only those) have the guard bit set in
@@ -45,11 +45,11 @@ pub const kindDenied = 6u8;
 /// section 9) has two kinds, which exist only guarded: the server's challenge to
 /// an address a packet came from, and the answer that echoes its token.
 pub const kindGuardBit = 0x40u8;
-/// The key phase bit.
+/// The top bit of a guarded packet's kind byte, the key phase; reserved and always clear for now.
 pub const keyPhaseBit = 0x80u8;
-/// The kind path challenge.
+/// A guarded server's challenge to an address a packet came from, carrying a token to echo.
 pub const kindPathChallenge = 7u8;
-/// The kind path response.
+/// The answer to a path challenge, echoing its token.
 pub const kindPathResponse = 8u8;
 
 /// A payload packet's fixed part: protocol id 4, kind 1, session 8, sequence 2,
@@ -60,7 +60,7 @@ pub const headerSize = 23usize;
 /// Bytes a reliable message adds to its data (id 2, length and flags 2) and a
 /// latest-wins item adds (stream 2, sequence 2, length and flags 2)
 pub const reliableOverhead = 4usize;
-/// The latest overhead.
+/// Bytes that a latest-wins item adds to a packet, besides its data.
 pub const latestOverhead = 6usize;
 
 // Slots in each of the four rings (packets sent, packets received, reliable
@@ -188,28 +188,28 @@ pub enum CloseReason {
 pub enum CoreEvent {
   /// A reliable message, in order.
   pub struct Reliable {
-    /// The data.
+    /// The message's bytes.
     pub data: Bytes;
   }
   /// The newest value of a stream, and the stream's position among those heard of (never changes)
   pub struct Latest {
-    /// The stream.
+    /// The id of the stream the value belongs to.
     pub stream: u16;
-    /// The data.
+    /// The value's bytes.
     pub data: Bytes;
-    /// The pos.
+    /// The stream's position among the incoming streams heard of; it does not change for the connection's life.
     pub pos: usize;
   }
   /// The connection ended.
   pub struct Closed {
-    /// The reason.
+    /// Why it ended.
     pub reason: CloseReason;
   }
 }
 
 /// What a connection has measured.
 pub struct ConnectionStats {
-  /// The packets sent.
+  /// The number of packets the connection has produced to send.
   pub packetsSent: u64;
   /// Valid, new packets.
   pub packetsReceived: u64;
@@ -217,9 +217,9 @@ pub struct ConnectionStats {
   pub packetsDuplicate: u64;
   /// Refused: wrong session, short, malformed.
   pub packetsInvalid: u64;
-  /// The bytes sent.
+  /// The total size, in bytes, of the packets sent.
   pub bytesSent: u64;
-  /// The bytes received.
+  /// The total size, in bytes, of the packets received.
   pub bytesReceived: u64;
   /// Reliable messages in packets, resends included.
   pub reliableSent: u64;
@@ -227,9 +227,9 @@ pub struct ConnectionStats {
   pub reliableResent: u64;
   /// Reliable messages given to the application.
   pub reliableDelivered: u64;
-  /// The latest sent.
+  /// Latest-wins values put into packets sent.
   pub latestSent: u64;
-  /// The latest delivered.
+  /// Latest-wins values given to the application.
   pub latestDelivered: u64;
   /// Arrived late: an older value than one already delivered.
   pub latestStale: u64;
@@ -245,7 +245,7 @@ pub struct ConnectionStats {
   pub cellNoRoom: u64;
   /// Smoothed round trip time; 0 before the first sample.
   pub rttMs: i64;
-  /// The rtt var ms.
+  /// The variation of the round trip time, in milliseconds; 0 before the first sample.
   pub rttVarMs: i64;
   /// Of our packets, in a thousand, that never got acknowledged.
   pub lossPermille: u32;
@@ -260,7 +260,9 @@ pub struct ConnectionStats {
 /// The largest reliable message, and the largest latest-wins value, a
 /// connection with this configuration carries, in bytes.
 pub fn maxReliableBytes(cfg: NetConfig) usize {cfg.maxPacket - headerSize - reliableOverhead}
-/// Max latest bytes.
+/// The largest latest-wins value, in bytes, that a connection with this
+/// configuration can carry (before any guard overhead; `maxLatest` on a
+/// connection's core accounts for it).
 pub fn maxLatestBytes(cfg: NetConfig) usize {cfg.maxPacket - headerSize - latestOverhead}
 
 // A packet sent: kept until the ring slot is needed again
@@ -424,10 +426,14 @@ struct LatestItem {
   data: Bytes;
 }
 
-/// The core state kinds.
+/// Where a connection core is in its life.
 pub enum CoreState {
-  /// The active case.
-  Active, Closing, Closed
+  /// Open: it sends and receives.
+  Active,
+  /// `close` was called; the next poll sends the disconnect packets.
+  Closing,
+  /// Ended: it neither sends nor receives.
+  Closed
 }
 
 /// One connection's half of the protocol.

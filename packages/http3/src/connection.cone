@@ -30,7 +30,7 @@ pub struct Config {
   /// Send a reserved setting and frame (section 7.2.8, 7.2.4.1)
   pub grease: bool;
 
-  /// The defaults.
+  /// A Config with every bound at its default: 100 request streams, 10000 control frames a second, 32768 bytes buffered per stream, 65536 bytes of body window and of write watermark, and grease on.
   pub fn make() Config {
     Config(qpack: QpackConfig.make(), maxRequestStreams: 100usize, maxControlFrames: 10000usize,
       streamBuffer: 32768usize, bodyWindow: 65536usize, writeWatermark: 65536usize, grease: true)
@@ -43,100 +43,100 @@ pub struct Config {
 
 /// What happened (see the package guide, EVENTS)
 pub enum Event {
-  /// The need data type.
+  /// Nothing more to report until bytes arrive or the program acts.
   pub struct NeedData {}
-  /// The request type.
+  /// A server's request arrived: its head is read and its body, if any, follows as Data and End.
   pub struct Request {
-    /// The stream.
+    /// The request stream's number.
     pub stream: u64;
-    /// The head.
+    /// The request's method, target and header fields.
     pub head: RequestHead;
-    /// The body.
+    /// What is known of the body when the head arrives: empty, an exact length (Content-Length), or unknown.
     pub body: BodyLength;
   }
-  /// The response type.
+  /// A client's response arrived: its head is read and its body, if any, follows as Data and End.
   pub struct Response {
-    /// The stream.
+    /// The number of the request stream the response answers.
     pub stream: u64;
-    /// The head.
+    /// The response's status and header fields.
     pub head: ResponseHead;
-    /// The body.
+    /// What is known of the body when the head arrives: empty, an exact length (Content-Length), or unknown.
     pub body: BodyLength;
   }
-  /// The interim type.
+  /// A client's interim (1xx) response arrived; the final Response follows.
   pub struct Interim {
-    /// The stream.
+    /// The number of the request stream the response answers.
     pub stream: u64;
-    /// The head.
+    /// The interim response's status and header fields.
     pub head: ResponseHead;
   }
-  /// The data type.
+  /// A piece of a message's body arrived.
   pub struct Data {
-    /// The stream.
+    /// The stream the body belongs to.
     pub stream: u64;
-    /// The buf.
+    /// The bytes, owned by the program, in the order they arrived.
     pub buf: IoBuf;
   }
-  /// The end type.
+  /// A message arrived whole: the stream's read side ended cleanly.
   pub struct End {
-    /// The stream.
+    /// The stream that ended.
     pub stream: u64;
-    /// The trailers.
+    /// The trailer fields the message ended with; empty for most messages.
     pub trailers: HttpHeaders;
   }
-  /// The failed type.
+  /// One exchange failed: a stream error, or, with the error's scope Connection, an open exchange when the connection failed.
   pub struct Failed {
-    /// The stream.
+    /// The stream that failed.
     pub stream: u64;
-    /// The error.
+    /// What went wrong, with its kind (for example Refused, which is safe to retry) and, for a server, the status to answer with.
     pub error: HttpError;
   }
-  /// The go away type.
+  /// The peer sent GOAWAY: no new requests, and a client's requests at or above the id failed as Refused.
   pub struct GoAway {
-    /// The id.
+    /// The id the peer named: the lowest request stream number it did not process (a client's GOAWAY names a push ID).
     pub id: u64;
   }
-  /// The closed type.
+  /// The connection is over; the first one carries the failure, and every later event is also Closed.
   pub struct Closed {
-    /// The error.
+    /// Why the connection failed, or none when it ended cleanly.
     pub error: Option[HttpError];
   }
 }
 
 /// What to do to the QUIC connection (see the package guide, TRANSMITS)
 pub enum Transmit {
-  /// The nothing type.
+  /// Nothing to do now.
   pub struct Nothing {}
-  /// The write type.
+  /// Send bytes on a stream; the first write to a new stream number opens it.
   pub struct Write {
-    /// The stream.
+    /// The stream to write to.
     pub stream: u64;
-    /// The data.
+    /// The bytes, as a Chain of buffers to send in one gather write.
     pub data: Chain;
-    /// The fin.
+    /// Whether the stream's sending side ends after these bytes.
     pub fin: bool;
   }
-  /// The reset type.
+  /// RESET_STREAM a stream's sending side with an error code.
   pub struct Reset {
-    /// The stream.
+    /// The stream to reset.
     pub stream: u64;
-    /// The code.
+    /// The HTTP/3 error code to reset it with.
     pub code: u64;
   }
-  /// The stop sending type.
+  /// STOP_SENDING a stream, asking the peer to stop sending on it, with an error code.
   pub struct StopSending {
-    /// The stream.
+    /// The stream to stop.
     pub stream: u64;
-    /// The code.
+    /// The HTTP/3 error code to stop it with.
     pub code: u64;
   }
-  /// The close type.
+  /// CONNECTION_CLOSE the QUIC connection.
   pub struct Close {
-    /// The code.
+    /// The HTTP/3 error code to close with (H3_NO_ERROR for a clean close).
     pub code: u64;
-    /// The reason.
+    /// A human-readable reason, sent with the close.
     pub reason: String;
-    /// The graceful.
+    /// Whether this is the clean end of a drain: if true, send it once the transport has delivered everything written before it; if false, send it at once.
     pub graceful: bool;
   }
 }

@@ -90,7 +90,7 @@ pub struct OpCore {
   // ConnectEx's, RecvFrom's sender and SendTo's destination (a SocketAddr at
   // its start for the last three)
   addr: Array[u8, 96] = Array[u8, 96]() <- fill 0u8;
-  /// The request.
+  /// What the operation is: a `diag.kind...` number such as `diag.kindRecv`.
   pub kind: u32 = 0u32;                  // diag.kindRecv, ...
   /// The socket or file it names.
   pub handle: Handle;
@@ -100,17 +100,17 @@ pub struct OpCore {
   pub deadline: Instant;
   /// A Call's lane and work.
   pub lane: Lane = Lane(0u32);
-  /// The work.
+  /// A Call's work function, run on a thread of its lane; unused by other kinds.
   pub work: WorkFn;
   /// What the operation owns: None when absent.
   pub buf: Option[IoBuf] = None;
-  /// The bytes.
+  /// A SendBytes's bytes, owned by the operation until it answers.
   pub bytes: Option[Bytes] = None;
   /// A gather's buffers (SendChain): out of line, 8 bytes here.
   pub bufs: Option[Uni[Chain]] = None;
   /// A recvMany's batch, in and answered (kindRecvMany): out of line, 8 bytes here.
   pub batch: Option[Uni[DatagramBatch]] = None;
-  /// The group.
+  /// The cancel group the operation belongs to, if any; the group's cancel ends it.
   pub group: Option[CancelGroup] = None;
   // The promise: the Loop's thread only
   state: u32 = stFree;
@@ -125,7 +125,7 @@ pub struct OpCore {
   listed: bool = false;                  // on the Loop's done list, not yet handed over by takeDone
   side: u32 = onNone;                    // the list it is on while in flight
   timer: TimerId;                        // its deadline's (or grace's) timer, or a timer's own
-  /// The submitted.
+  /// When the operation was submitted, as a Completion's `submitted`.
   pub submitted: Instant = Instant();
   /// When the loop took it from the kernel, as a Completion's.
   pub dequeued: Instant = Instant();
@@ -136,11 +136,12 @@ pub struct OpCore {
   /// number, Done's count, Failed's error number, and the socket Accept or
   /// Connect made (Handle.none() else)
   pub status: u32 = 0u32;
-  /// The n.
+  /// Done's count: the bytes moved (for a WaitChild, the exit code).
   pub n: usize = 0usize;
-  /// The code.
+  /// Failed's error number, the system's own (for a Linux WaitChild ended by a signal, the signal's
+  /// number); 0 otherwise.
   pub code: u32 = 0u32;
-  /// The new handle.
+  /// The socket an Accept or a Connect made, or Handle.none() for any other operation.
   pub newHandle: Handle;
   newSock: usize = invalidHandle;        // Accept's or Connect's new socket, until registered
   raw: usize = 0usize;                   // the OS handle the kernel holds it on, for CancelIoEx
@@ -427,11 +428,23 @@ pub struct OpCore {
 // Where some bytes lie: Linux's struct iovec on x86-64, which sendmsg takes
 // as they are; Windows' WSABUFs are made from them
 struct Span {
-  /// The base.
+  /// The address of the segment's first byte (iovec's iov_base).
   pub base: *u8;
-  /// The len.
+  /// The segment's length in bytes (iovec's iov_len).
   pub len: usize;
 }
+
+/// One slot of a DatagramBatch: the buffer a datagram is received into, and where it came from.
+pub struct DatagramSlot is Sendable {
+  /// The buffer a datagram is received into: its room is where the datagram goes, and the datagram
+  /// is appended to it.
+  pub buf: IoBuf;
+  /// The address the slot's datagram came from; set by the receive.
+  pub from: SocketAddr;
+}
+
+// The block of slots: 64, the width of the cut bits
+alias DatagramSlots = Array[DatagramSlot, 64];
 
 /// A recvMany's batch, kept by its owner for life and lent to each receive: a
 /// fixed block of up to 64 slots, each a buffer (its room is where a datagram
@@ -446,17 +459,6 @@ struct Span {
 /// `swapOut`, leaving a fresh one in the slot. 64 is the width of `cuts`, the
 /// ceiling. Sendable is taken on trust: the batch is moved into the receive and
 /// moved back, so no Cone code holds it while the system fills it.
-pub struct DatagramSlot is Sendable {
-  /// The buf.
-  pub buf: IoBuf;
-  /// The from.
-  pub from: SocketAddr;
-}
-
-// The block of slots: 64, the width of the cut bits
-alias DatagramSlots = Array[DatagramSlot, 64];
-
-/// The datagram batch type.
 pub struct DatagramBatch is Sendable {
   slots: DatagramSlots;
   used: u32;           // slots in use, at most 64, set at make
@@ -531,9 +533,9 @@ pub struct DatagramBatch is Sendable {
 /// A record: the Loop's part, then the asker's (aio: the reply and its policy
 /// state; the old API: the target and the token)
 pub struct OpRec[A] {
-  /// The core.
+  /// The Loop's part of the record: what every operation has.
   pub core: OpCore;
-  /// The ask.
+  /// The asker's part of the record: what aio, or the old API, keeps beside the core.
   pub ask: A;
 }
 

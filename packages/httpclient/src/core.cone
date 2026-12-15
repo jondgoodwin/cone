@@ -54,11 +54,11 @@ const staleSlack = 64usize;       // stale entries a queue may hold beyond twice
 
 /// What a waiting fetch is ordered by: its intent's rank, then the higher score, then the earlier asked.
 pub struct FetchKey is Ordered {
-  /// The rank.
+  /// The intent's rank: 0 for Urgent, 1 Visible, 2 Prefetch, 3 for the lowest; the lower is served first.
   pub rank: u32;
-  /// The score.
+  /// The request's score, within its intent: the higher is served first.
   pub score: i64;
-  /// The seq.
+  /// The order the fetch was asked in: the lower (earlier) is served first among equals.
   pub seq: u64;
 
   /// Cmp.
@@ -106,11 +106,11 @@ pub struct ConnRef {
   pub id: httpconn.ConnId;
   /// The HTTP/3 plug-in's (a QUIC one)
   pub qid: u64;
-  /// The quic.
+  /// Whether it is a QUIC (HTTP/3) connection, named by `qid`, rather than a TCP one named by `id`.
   pub quic: bool;
-  /// The pool's record of it, and its generation: a host whose connections.
+  /// The pool's record of the connection; a host that keeps connection values of its own (the client actor) finds them by this and `gen`.
   pub pc: u32;
-  /// Are its own values (the client actor's) finds them by these.
+  /// The generation of the pool's record `pc`.
   pub gen: u32;
 }
 
@@ -142,7 +142,7 @@ pub enum CommandKind {
 
 /// A command: its kind and the fields that kind fills (the rest are empty)
 pub struct Command {
-  /// The kind.
+  /// What the host is asked to do.
   pub kind: CommandKind;
   /// Send, Cancel, Watch, Answer.
   pub fetch: FetchId;
@@ -219,27 +219,27 @@ pub enum HeadOutcome {
   Redirect         // a redirect the pool follows once Done comes, its body nobody's
 }
 
-/// The pool event type.
+/// One event the host gives the pool (ClientCore.on): its kind and the fields that kind fills (the rest are empty).
 pub struct PoolEvent {
-  /// The kind.
+  /// What happened.
   pub kind: PoolEventKind;
-  /// The pc.
+  /// The pooled connection the event is about (`noEntry` when none).
   pub pc: u32;
-  /// The fetch.
+  /// The fetch the event is about.
   pub fetch: FetchId;
-  /// The clean.
+  /// Closed: the connection ended as HTTP meant it to.
   pub clean: bool;
-  /// The tls.
+  /// Closed: the connection's failure was its TLS layer's.
   pub tls: bool;
-  /// The timed out.
+  /// Stopped, Due: the fetch ended by its deadline, not by cancellation.
   pub timedOut: bool;
-  /// The failure.
+  /// Closed when not clean, Failed: why.
   pub failure: Failure;
-  /// The response.
+  /// Response: the response's head.
   pub response: ResponseHead;
-  /// The intent.
+  /// Reprioritize: the fetch's new intent.
   pub intent: Intent;
-  /// The score.
+  /// Reprioritize: the fetch's new score.
   pub score: i64;
   /// When it happened, as the host reads its clock (zero: the core reads it)
   pub now: Instant;
@@ -255,7 +255,7 @@ pub struct PoolEvent {
 
 const h3Step = 3u32;        // what stepH3 did: one command given, ask again
 
-/// The client core type.
+/// The pool as a value: events go in, commands come out; it calls nothing of the loop's or the driver's (see the notes above).
 pub struct ClientCore {
   fetches: Fetches;
   liveFetches: u32;

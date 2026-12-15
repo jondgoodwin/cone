@@ -55,9 +55,9 @@ fn writes(k: u32) bool {
 
 /// What a handle is ('sh.register's kind, shared.cone)
 pub const hSocket = 1u32;
-/// The h listener.
+/// A listening socket (made by `listen`).
 pub const hListener = 2u32;
-/// The h file.
+/// A file (made by `openFile`).
 pub const hFile = 3u32;
 /// A bound UDP socket.
 pub const hDatagram = 4u32;
@@ -69,9 +69,10 @@ pub const hChild = 6u32;
 // One index of the Loop's own storage: the entry it holds and that entry's
 // generation, or generation 0 and nothing (free, or another thread's handle)
 struct HCell {
-  /// The gen.
+  /// The generation of the handle this cell holds; 0 when the cell is free or holds a handle
+  /// another thread registered.
   pub gen: u32;
-  /// The e.
+  /// The entry the cell holds; read only while `gen` is not 0.
   pub e: HEntry;
 }
 
@@ -135,9 +136,10 @@ alias HEntryId = Handle;
 struct HEntry {
   /// The OS's: Windows' handle or socket, Linux's descriptor.
   pub raw: usize;
-  /// The kind.
+  /// What the handle is: hSocket, hListener, hFile, hDatagram, hPipe or hChild.
   pub kind: u32;
-  /// The family.
+  /// The address family the socket was made with (as `SocketAddr.family()` gives it); the socket an
+  /// Accept on a listener makes is of the same family.
   pub family: u16;
   /// The hint word, kept for the layer that opened it (lp.hint, lp.setHint)
   pub hint: u32;
@@ -145,11 +147,12 @@ struct HEntry {
   /// cancelHandle and close reach, and on Linux the wait queues readiness tries
   /// in order (linux.cone)
   pub reads: *OpCore;
-  /// The reads tail.
+  /// The last record of `reads`, where the next one is added.
   pub readsTail: *OpCore;
-  /// The writes.
+  /// The operations in flight on the handle's write side (sends, WriteAt, and on Linux a connect),
+  /// in the order started.
   pub writes: *OpCore;
-  /// The writes tail.
+  /// The last record of `writes`, where the next one is added.
   pub writesTail: *OpCore;
   /// Windows: a socket whose completions skip the port on success: one done at once posts none.
   pub skip: u32;
@@ -320,7 +323,8 @@ pub struct Loop {
   /// A Waker for this loop: Sendable; copied to share.
   pub fn waker(self: &) Waker {Waker(port)}
 
-  /// For the loop's thread, when a wait it capped ended with work waiting and no wake taken (row 1190's backstop):
+  // Row 1190's backstop
+  /// For the loop's thread, when a wait it capped ended with work waiting and no wake taken:
   /// lowers the wake words, so that a wake lost with the word raised does not swallow every wake after it.
   pub fn healWake(self: &) {port.heal();}
 

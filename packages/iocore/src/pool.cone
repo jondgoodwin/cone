@@ -91,7 +91,7 @@ fn homeState(p: *OpCore) {
 
 /// A lane of the blocking pool (see the package guide, THE BLOCKING POOL)
 pub struct Lane is Eq, Hash {
-  /// The id.
+  /// The lane's number in the pool's table of lanes (0 is the general lane, 1 the DNS lane).
   pub id: u32;
 
   /// General work: up to 4 threads, 1,024 queued.
@@ -117,15 +117,16 @@ pub struct Lane is Eq, Hash {
 /// at least and at most, the jobs it queues at most, and how long a thread
 /// beyond the least waits idle before it leaves.
 pub struct LaneConfig {
-  /// The name.
+  /// The lane's name, given to its threads so that a debugger shows it.
   pub name: &str = "iocore";
-  /// The min threads.
+  /// The threads the lane starts with and keeps even when idle; 0 starts none until a job waits.
   pub minThreads: u32 = 0u32;
-  /// The max threads.
+  /// The most threads the lane runs at once; 0 is read as 1.
   pub maxThreads: u32 = 4u32;
-  /// The queue bound.
+  /// The most jobs that may wait in the lane's queue; past it a submit is refused or, with
+  /// `waitWhenFull`, kept waiting. 0 is read as 1.
   pub queueBound: u32 = 1024u32;
-  /// The idle millis.
+  /// How long, in milliseconds, a thread beyond `minThreads` waits idle before it leaves.
   pub idleMillis: u32 = 10000u32;
   /// A job offered with the queue full: false refuses it at once (EBUSY), true
   /// keeps it in the lane's waiting list, holding no thread, until the queue
@@ -143,7 +144,7 @@ pub struct LaneStats {
   pub running: u32;
   /// Threads now.
   pub threads: u32;
-  /// The max threads.
+  /// The most threads the lane may run at once (its config's `maxThreads`).
   pub maxThreads: u32;
   /// Threads ever started.
   pub started: u64;
@@ -155,7 +156,7 @@ pub struct LaneStats {
   pub refused: u64;
   /// Nanoseconds jobs spent queued, in all.
   pub waitNs: u64;
-  /// The longest a job was queued.
+  /// The longest any one job was queued before a thread took it, in nanoseconds.
   pub maxWaitNs: u64;
   /// Jobs in the waiting list now: offered to a full queue, holding no thread.
   pub waiting: u32;
@@ -760,11 +761,11 @@ pub fn resolveWork(arg: u64, buf: &mut IoBuf) Outcome {
 
 /// A file's metadata, as a statOp's buffer holds it.
 pub struct FileStat {
-  /// The size.
+  /// The file's size, in bytes.
   pub size: u64;
   /// Windows' FILE_ATTRIBUTE_... bits.
   pub attributes: u32;
-  /// The modified.
+  /// When the file was last written.
   pub modified: Timestamp;
 
   /// Whether it is dir.

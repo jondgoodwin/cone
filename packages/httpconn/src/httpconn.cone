@@ -612,7 +612,7 @@
 //!   A server connection's send allowance is also the connection's share of the pool (the watermark still
 //!   binds), counted over 'ServerConn.queuedCapacity(stream)', which says 0 for an
 //!   HTTP/2 stream with nothing of its own queued (so every stream may always queue one piece). The queued
-//!   blocks are at most the share plus one block a stream, at most 'h2.maxConcurrentStreams' (row 1187).
+//!   blocks are at most the share plus one block a stream, at most 'h2.maxConcurrentStreams'.
 //!
 //! ## Configuration
 //!
@@ -667,6 +667,7 @@
 //! scheduler orders requests before they reach a connection); a response's
 //! events delivered to an actor as they come (the actorhttp package gives an
 //! actor the whole response).
+// The per-stream queued-capacity rule in the guide above: row 1187.
 
 mod httpconn;
 
@@ -816,9 +817,9 @@ fn bufferFor(size: usize) usize {
 /// HTTP/1.1 connection's core takes `protocol`, http1's own Config; every
 /// HTTP/2 connection's `h2`, http2's (see HTTP/2)
 pub struct Config {
-  /// The protocol.
+  /// The bounds and timeouts every HTTP/1.1 connection's core takes.
   pub protocol: http1.Config;
-  /// The h2.
+  /// The bounds and timeouts every HTTP/2 connection's core takes.
   pub h2: http2.Config;
   /// A connection with no handshake (no TLS) speaks HTTP/2, both roles.
   pub h2PriorKnowledge: bool;
@@ -838,7 +839,8 @@ pub struct Config {
   pub sendDepth: u32;
   /// Connections the driver holds at once.
   pub maxConnections: u32;
-  /// A server connection holding bytes to send whose send side has not moved this long is closed (row 1089)
+  // (row 1089)
+  /// A server connection holding bytes to send whose send side has not moved this long is closed.
   pub sendStall: Duration;
   /// Requests waiting on a busy or connecting connection.
   pub maxWaiting: u32;
@@ -854,7 +856,7 @@ pub struct Config {
   /// receives: an HTTP/1.1 head, or a partial HTTP/2 frame.
   ///
   /// A receive is made only when the core has credit for all of
-  /// it, so a larger one would wait for credit the core never has (row 1107), and one that left no room for that
+  /// it, so a larger one would wait for credit the core never has, and one that left no room for that
   /// residue would wait for the residue to go, which it does only when more bytes come.
   pub fn recvFor(self: &, speaksH2: bool) usize {
     var held = 0usize;
@@ -882,7 +884,7 @@ pub struct Config {
     fit
   }
 
-  /// The defaults.
+  /// The defaults: 10 s to connect and to handshake, 60 s for an idle HTTP/2 connection, 30 s send stall.
   pub fn make() Config {
     Config(protocol: http1.Config.make(), h2: http2.Config.make(), h2PriorKnowledge: false,
       h2MaxWaiting: 100u32, h2IdleTimeout: Duration.fromSeconds(60i64),
@@ -926,7 +928,7 @@ pub enum Stage {
 
 /// Why a request or a connection failed (see the package guide, FAILURES)
 pub struct Failure is Error {
-  /// The stage.
+  /// Where it failed: looking up, connecting, reading, writing, in the HTTP core, in the TLS layer, closed early, or at a bound.
   pub stage: Stage;
   /// The system's own number (Windows' error, the errno on Linux), or 0.
   pub code: u32;
@@ -987,9 +989,9 @@ pub struct Timing {
 /// Where events go, and the token they carry back (see the package's
 /// header, SINKS)
 pub enum Sink {
-  /// The token case.
+  /// A number the program chooses, which comes back in the `token` of every event sent to this sink.
   pub token: u64;
-  /// The here type.
+  /// The sink is the program itself, here in the driver's event list.
   pub struct Here {}
 }
 
@@ -1020,11 +1022,11 @@ pub enum EventKind {
 /// empty). A struct, as iocore's Completion is, so a program reads it in
 /// place in its list, with no swap to narrow it.
 pub struct Event {
-  /// The kind.
+  /// What happened; it says which of the other fields are filled.
   pub kind: EventKind;
   /// Its sink's token.
   pub token: u64;
-  /// The connection it is about.
+  /// The connection the event happened on.
   pub conn: ConnId;
   /// The request it is about, or ReqId.none()
   pub req: ReqId;
@@ -1088,11 +1090,11 @@ pub struct DriverStats {
   pub requests: u64;
   /// Final answers, by outcome.
   pub done: u64;
-  /// The failed.
+  /// ...that ended in a Failed event.
   pub failed: u64;
-  /// The cancelled.
+  /// ...that ended in a Cancelled event.
   pub cancelled: u64;
-  /// The timed out.
+  /// ...that ended in a TimedOut event.
   pub timedOut: u64;
   /// Events handed to sinks.
   pub events: u64;

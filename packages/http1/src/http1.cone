@@ -368,32 +368,32 @@ pub struct Config {
   pub maxHeadBytes: usize;
   /// A response's head, a client reading it.
   pub maxResponseHeadBytes: usize;
-  /// The max line bytes.
+  /// The longest single line, in bytes, accepted in a head: a request line, status line or field line; a longer one fails as TooLarge (414 for a request line). Default 8 KiB.
   pub maxLineBytes: usize;
-  /// The max headers.
+  /// The most header fields accepted in one head or trailer section; more fails as TooLarge. Default 100.
   pub maxHeaders: usize;
-  /// The max chunk line bytes.
+  /// The longest chunk-size line, in bytes, accepted in a chunked body; a longer one fails as TooLarge. Default 1 KiB.
   pub maxChunkLineBytes: usize;
-  /// The max chunk digits.
+  /// The most hexadecimal digits accepted in a chunk size; more fails as TooLarge. Default 16.
   pub maxChunkDigits: usize;
-  /// The max buffered.
+  /// The most input bytes, in bytes, the connection holds that it has not parsed or handed on; `readCredit()` is the room left. It must be at least the head bound of the connection's role, or making the connection panics. Default 256 KiB.
   pub maxBuffered: usize;
-  /// The body window.
+  /// The body bytes that may be out in Data events, not yet `release`d, before the connection gives Paused instead of more Data. Default 256 KiB.
   pub bodyWindow: usize;
-  /// The write watermark.
+  /// The bytes waiting to be sent past which `sendData` hands a buffer back instead of queueing it. Default 256 KiB.
   pub writeWatermark: usize;
-  /// The head timeout.
+  /// How long a head may take, from when it is awaited to its last byte; on expiry the exchange fails as TimedOut (408). Default 30 s.
   pub headTimeout: Duration;
-  /// The body timeout.
+  /// The longest gap between two arrivals of a body; on expiry the exchange fails as TimedOut. Default 30 s.
   pub bodyTimeout: Duration;
-  /// The idle timeout.
+  /// How long a kept-alive connection may sit between exchanges, or a new one before its first; on expiry the connection closes. Default 60 s.
   pub idleTimeout: Duration;
-  /// The expect timeout.
+  /// How long a request sent with `Expect: 100-continue` holds its body back waiting for a 100 (Continue). Default 1 s.
   pub expectTimeout: Duration;
-  /// The auto error response.
+  /// Whether a server, on a failure with a status to answer (400, 408, 414, 431, 501, 503, 505), writes that error response itself before closing. Default true.
   pub autoErrorResponse: bool;
 
-  /// The defaults.
+  /// The defaults, as listed on each field.
   pub fn make() Config {
     Config(maxHeadBytes: 32768usize, maxResponseHeadBytes: 65536usize, maxLineBytes: 8192usize, maxHeaders: 100usize,
       maxChunkLineBytes: 1024usize, maxChunkDigits: 16usize, maxBuffered: 262144usize,
@@ -410,45 +410,45 @@ pub struct Config {
 
 /// What happened (see the package guide, EVENTS)
 pub enum Event {
-  /// The need data type.
+  /// Nothing more to report until more bytes arrive.
   pub struct NeedData {}
-  /// The paused type.
+  /// Nothing more to report until the program acts: releases body credit, sends a request, or answers the request.
   pub struct Paused {}
-  /// The request type.
+  /// A server read a request's head.
   pub struct Request {
-    /// The head.
+    /// The request's head.
     pub head: RequestHead;
-    /// The body.
+    /// What is known of the request's body; Data and End follow.
     pub body: BodyLength;
   }
-  /// The response type.
+  /// A client read a final response's head.
   pub struct Response {
-    /// The head.
+    /// The response's head.
     pub head: ResponseHead;
-    /// The body.
+    /// What is known of the response's body; Data and End follow.
     pub body: BodyLength;
   }
-  /// The interim type.
+  /// A client read an interim (1xx) response, which comes before the final Response.
   pub struct Interim {
-    /// The head.
+    /// The interim response's head.
     pub head: ResponseHead;
   }
-  /// The data type.
+  /// A piece of a message's body.
   pub struct Data {
-    /// The buf.
+    /// The body bytes, owned by the receiver; they count against `bodyWindow` until `release`d.
     pub buf: IoBuf;
   }
-  /// The end type.
+  /// A message is whole: its body, if any, has been given.
   pub struct End {
-    /// The trailers.
+    /// The trailer fields; empty for most messages.
     pub trailers: HttpHeaders;
   }
-  /// The failed type.
+  /// The exchange failed and the connection is over; every later event is Closed.
   pub struct Failed {
-    /// The error.
+    /// Why it failed.
     pub error: HttpError;
   }
-  /// The closed type.
+  /// The connection has ended, cleanly or after a Failed.
   pub struct Closed {}
 }
 
@@ -472,7 +472,7 @@ enum ReadState {
 
 // Where sending a message has got to
 enum WriteState {
-  /// The idle case.
+  // Idle: no message being sent. Sized: a Content-Length body. Chunked: a chunked body. UntilClose: a body that ends with the connection. Done: the message is whole.
   Idle, Sized, Chunked, UntilClose, Done
 }
 

@@ -17,37 +17,37 @@
 pub enum ServerEvent {
   /// None now: bytes are wanted (or reading is paused)
   pub struct Nothing {}
-  /// The request type.
+  /// A request's head arrived (the head itself is read with `request`).
   pub struct Request {
-    /// The stream.
+    /// The stream the request is on; 0 on HTTP/1.1.
     pub stream: u32;
-    /// The body.
+    /// What is known of the request's body; Data and End follow.
     pub body: BodyLength;
   }
-  /// The data type.
+  /// A piece of a request's body arrived.
   pub struct Data {
-    /// The stream.
+    /// The stream the body is on; 0 on HTTP/1.1.
     pub stream: u32;
-    /// The buf.
+    /// The body bytes, owned by the receiver.
     pub buf: IoBuf;
   }
-  /// The end type.
+  /// A request is whole.
   pub struct End {
-    /// The stream.
+    /// The stream that ended; 0 on HTTP/1.1.
     pub stream: u32;
-    /// The trailers.
+    /// The trailer fields; empty for most requests.
     pub trailers: HttpHeaders;
   }
   /// HTTP/2: the peer reset the stream.
   pub struct Reset {
-    /// The stream.
+    /// The stream that was reset.
     pub stream: u32;
-    /// The error.
+    /// Why the peer reset it.
     pub error: HttpError;
   }
   /// The protocol is over (once); output may still be going.
   pub struct Closed {
-    /// The failure.
+    /// Why it ended; None for a clean end.
     pub failure: Option[Failure];
   }
 }
@@ -513,12 +513,14 @@ pub struct ServerConn is Move, ServerProto {
     back
   }
 
+  // (rows 1184 and 1187)
   /// The pool bytes the queued output holds: the blocks of the protocol's queue (HTTP/1.1), the layer's and the wire's, and
   /// those written but not yet confirmed.
   ///
   /// A small piece the protocol joined into a block already queued adds none. The
-  /// owner counts this against the connection's send allowance (row 1184)
-  /// (row 1187) The count is what a piece of this stream would wait behind: on HTTP/2 a stream with nothing of its own queued
+  /// owner counts this against the connection's send allowance.
+  ///
+  /// The count is what a piece of this stream would wait behind: on HTTP/2 a stream with nothing of its own queued
   /// has nothing to wait behind (its piece goes out within the peer's window whatever the other streams hold), so it says 0,
   /// and the owner's rule `a queue that is empty always takes one piece` holds for each stream, not for the connection: one
   /// stalled stream filling the share does not starve its siblings.
@@ -611,7 +613,7 @@ pub struct ServerConn is Move, ServerProto {
   /// The connection is over: whatever it held on the send share goes back, though its object may live on a while.
   pub fn leaveShare(self: &mut) {share.leave();}
 
-  /// The body is whole.
+  /// Ends the response body on `stream`, with no trailer fields: no more data follows.
   pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
       match &mut h2 {
@@ -799,8 +801,9 @@ pub struct ServerConn is Move, ServerProto {
     n
   }
 
+  // (row 1147)
   /// The same for a wire Chain of exactly one block: that block itself, counted as `takeWire` counts, so a write of it
-  /// needs no Chain and no box for one (row 1147). None, the wire untouched, when it holds no block or more than one.
+  /// needs no Chain and no box for one. None, the wire untouched, when it holds no block or more than one.
   pub fn takeWireOne(self: &uni) Option[IoBuf] {
     if wire.segments() != 1usize {return None[IoBuf];}
     match wire.popFront() {

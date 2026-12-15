@@ -190,7 +190,7 @@
 //! Linux first tries a receive into a buffer of the room asked, and
 //! gives the buffer back if the receive would block, unless iocore's READ HINT says the socket has nothing
 //! (its last receive would block, no edge since): then it waits at once, with no call, and the epoll edge
-//! answers the wait with no peek (row 1376). Waiting is iocore's
+//! answers the wait with no peek. Waiting is iocore's
 //! Op.RecvReady, a zero-byte receive, on Windows from the start: it ends when
 //! bytes are there (or the stream has ended), then a receive with a buffer takes
 //! them, on the worker that took the report, with the same record (readAnyNext).
@@ -2022,15 +2022,15 @@ fn dropRec(ctx: *u8) {
 // A job's header, first in its block: the function made for the job's type, which
 // drops the block
 struct JobHead {
-  /// The drop.
+  /// Drops a job's block: made for the job's type, it drops the body and frees the block.
   pub drop: &fn(job: *u8);
 }
 
 // A job: its header, then what it is
 struct Job[J] {
-  /// The head.
+  /// The job's header, first in its block.
   pub head: JobHead;
-  /// The body.
+  /// What the job is: its arguments and its reply.
   pub body: J;
 }
 
@@ -2209,9 +2209,9 @@ fn dropJobAt(ctx: *u8) {
 /// Made by `none`, `until` or
 /// `within`, or by hand: `IoLimits(Some[CancelGroup](g), d)`
 pub struct IoLimits {
-  /// The group.
+  /// The cancel group whose cancel ends the operation, or None.
   pub group: Option[CancelGroup];
-  /// The deadline.
+  /// The absolute time after which the operation is answered TimedOut; `forever()` for none.
   pub deadline: Instant;
 
   /// Neither: the operation ends when it finishes.
@@ -2643,9 +2643,10 @@ fn takeCall(p: *u8, to: *u8) {
 pub struct OpStats {
   /// Records taken and not yet dissolved: an operation each, made, in flight or answered and not taken.
   pub inUse: u64;
-  /// A sleep on a worker is a cell of that worker's timer service (actors, row 483), not a record, so it is
-  /// not counted here (actors.timerStats counts the cells)
-  pub made: u64;           // records the pool has made (chunks of 64), free or taken
+  // The timer service is the actors package's (row 483)
+  /// Records the pool has made (in chunks of 64), free or taken. A sleep on a worker is a cell of that
+  /// worker's timer service, not a record, so it is not counted here (actors.timerStats counts the cells).
+  pub made: u64;
   /// Operations cancelRead and cancelWrite have asked to end.
   pub cancelsAsked: u64;
   /// Answers taken, their records dissolved.
@@ -2716,11 +2717,11 @@ pub fn setRecordCeiling(n: u32) {
 
 // A listening socket, made through the shared table (iocore's callerListen)
 struct ListenJob {
-  /// The addr.
+  /// The address to listen on.
   pub addr: SocketAddr;
-  /// The backlog.
+  /// The longest queue of connections the system keeps waiting to be accepted.
   pub backlog: i32;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2733,9 +2734,9 @@ struct ListenJob {
 
 // A UDP socket bound, as ListenJob
 struct BindUdpJob {
-  /// The addr.
+  /// The address to bind.
   pub addr: SocketAddr;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2749,9 +2750,9 @@ struct BindUdpJob {
 // A pipe end adopted (PIPES ON THE WORKER PORT). The end's number was given away ('intoRaw') before the job was
 // made, and the table owns it from the adopt, whatever the result
 struct AdoptPipeJob {
-  /// The raw.
+  /// The pipe end's system number (a HANDLE or a descriptor), which the table owns from the adopt.
   pub raw: usize;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2766,9 +2767,9 @@ struct AdoptPipeJob {
 // without being consumed, and only once the table took it: an Err drops it with the job (the child is ended and
 // reaped)
 struct AdoptChildJob {
-  /// The proc.
+  /// The child process to adopt; it is let go once the table has taken it.
   pub proc: process.ChildProcess;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2784,9 +2785,9 @@ struct AdoptChildJob {
 
 // A socket's address
 struct LocalAddrJob {
-  /// The h.
+  /// The socket whose local address is asked.
   pub h: Handle;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2809,9 +2810,9 @@ fn unitResult(code: u32) Result[void, IoError] {
 
 // A socket's sending side finished
 struct ShutdownJob {
-  /// The h.
+  /// The socket whose sending side is finished.
   pub h: Handle;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2827,9 +2828,9 @@ struct ShutdownJob {
 
 // A socket's peer
 struct PeerAddrJob {
-  /// The h.
+  /// The connected socket whose peer address is asked.
   pub h: Handle;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2845,11 +2846,11 @@ struct PeerAddrJob {
 
 // A socket's keepalive set
 struct SetKeepAliveJob {
-  /// The h.
+  /// The socket the keepalive is set on.
   pub h: Handle;
-  /// The ka.
+  /// The keepalive settings to apply.
   pub ka: KeepAlive;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2865,9 +2866,9 @@ struct SetKeepAliveJob {
 
 // A socket's keepalive read back
 struct KeepAliveJob {
-  /// The h.
+  /// The socket whose keepalive is read.
   pub h: Handle;
-  /// The reply.
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2987,9 +2988,9 @@ fn resetHandle(h: Handle) {
 
 /// What acceptFrom answers: the connection, and the address of its other end.
 pub struct Accepted {
-  /// The sock.
+  /// The accepted connection.
   pub sock: Socket;
-  /// The peer.
+  /// The address of the connection's other end.
   pub peer: SocketAddr;
 }
 
@@ -3190,9 +3191,9 @@ pub struct Socket is Move, Sendable {
 /// A datagram received: its bytes, in the buffer the receive was given, and the
 /// address it came from.
 pub struct Datagram {
-  /// The buf.
+  /// The received bytes, in the buffer the receive was given.
   pub buf: IoBuf;
-  /// The from.
+  /// The address the datagram came from.
   pub from: SocketAddr;
 }
 
@@ -3203,11 +3204,12 @@ pub struct Datagram {
 /// `slot` is, for the refusal of a batch (InvalidInput), its first used slot with
 /// no room; u32's maximum otherwise.
 pub struct RecvFailed is Sendable {
-  /// The error.
+  /// Why the receive failed.
   pub error: IoError;
-  /// The batch.
+  /// The batch the receive was given, back for reuse; None only in the one bad case where the
+  /// kernel still holds it (Windows).
   pub batch: Option[Uni[DatagramBatch]];
-  /// The slot.
+  /// For a refused batch, its first used slot with no room; u32's maximum otherwise.
   pub slot: u32;
 }
 
@@ -3478,9 +3480,9 @@ pub struct Pipe is Move, Sendable {
 /// How a child ended: its exit code, and on Linux the signal that ended it (then the code is 0); the signal is 0
 /// otherwise and always on Windows.
 pub struct ChildExit {
-  /// The code.
+  /// The child's exit code; 0 when a signal ended it (Linux).
   pub code: u32;
-  /// The signal.
+  /// The signal that ended the child (Linux); 0 otherwise, and always on Windows.
   pub signal: u32;
 }
 
@@ -3860,9 +3862,9 @@ pub fn statIn(path: &Path, lim: IoLimits) actors.Awaitable[Result[FileStat, IoEr
 /// What a pool call answers when its work is Done: the count its work returned
 /// and the buffer, as the work left it.
 pub struct CallDone {
-  /// The n.
+  /// The count the work returned.
   pub n: usize;
-  /// The buf.
+  /// The buffer, as the work left it.
   pub buf: IoBuf;
 }
 

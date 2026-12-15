@@ -58,11 +58,11 @@ pub const maxInteger = 0x3FFFFFFFFFFFFFFFu64;
 
 /// The error codes (RFC 9204 section 6; RFC 9114 section 8.1)
 pub const h3ClosedCriticalStream = 0x0104u64;
-/// The qpack decompression failed.
+/// QPACK_DECOMPRESSION_FAILED (0x200): a field section cannot be decoded.
 pub const qpackDecompressionFailed = 0x0200u64;
-/// The qpack encoder stream error.
+/// QPACK_ENCODER_STREAM_ERROR (0x201): the encoder stream carries an invalid instruction.
 pub const qpackEncoderStreamError = 0x0201u64;
-/// The qpack decoder stream error.
+/// QPACK_DECODER_STREAM_ERROR (0x202): the decoder stream carries an invalid instruction.
 pub const qpackDecoderStreamError = 0x0202u64;
 
 const noRef = 0xFFFFFFFFFFFFFFFFu64;       // no dynamic entry referenced yet
@@ -87,7 +87,7 @@ pub struct QpackConfig {
   /// Huffman-code a string unless that is longer.
   pub huffman: bool;
 
-  /// The defaults.
+  /// A QpackConfig with every bound at its default: no dynamic table in either direction, no blocked streams, a 16384-byte field section limit, 1000 unacknowledged sections, and Huffman coding on.
   pub fn make() QpackConfig {
     QpackConfig(maxTableCapacity: 0usize, blockedStreams: 0usize, maxFieldSectionSize: 16384usize,
       encoderTableCapacity: 0usize, maxUnacknowledgedSections: 1000usize, huffman: true)
@@ -110,7 +110,7 @@ pub enum QpackErrorKind {
 
 /// Why QPACK failed.
 pub struct QpackError is Error {
-  /// The kind.
+  /// Which kind of failure it is; the kind decides the error code and whether the connection must end.
   pub kind: QpackErrorKind;
   /// What was wrong, one line.
   pub detail: String;
@@ -377,11 +377,11 @@ pub fn staticValue(index: usize) &str {staticValues[index]}
 /// Where a field was found in a table: `found` when its name was; `exact`
 /// when its value was too; `index` the entry's (absolute, in the dynamic table)
 pub struct TableHit {
-  /// The found.
+  /// Whether the table has an entry with the searched name.
   pub found: bool;
-  /// The index.
+  /// The matching entry's index: into the static table, or an absolute index in the dynamic one. Meaningless when found is false.
   pub index: u64;
-  /// The exact.
+  /// Whether that entry's value matches too; false when only the name did.
   pub exact: bool;
 
   /// None.
@@ -886,7 +886,7 @@ pub struct QpackEncoder {
 pub enum Decoded {
   /// Its fields were appended; the list's size.
   pub struct Done {
-    /// The size.
+    /// The section's size in bytes, as maxFieldSectionSize counts it.
     pub size: usize;
   }
   /// It waits for inserts: see pollUnblocked.
@@ -895,7 +895,7 @@ pub enum Decoded {
 
 /// A blocked section decoded once the inserts it waited for arrived.
 pub struct Unblocked {
-  /// The stream id.
+  /// The number of the stream whose blocked section this is.
   pub streamId: u64;
   /// As `decode` gives, the list's size.
   pub result: Result[usize, QpackError];

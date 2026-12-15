@@ -52,12 +52,12 @@ pub struct Config {
   pub maxPeerResets: u32;
   /// Streams reset for the peer's faults, in one resetInterval (MadeYouReset)
   pub maxLocalResets: u32;
-  /// The reset interval.
+  /// The span over which maxPeerResets and maxLocalResets are counted; resets past either limit within it end the connection with ENHANCE_YOUR_CALM.
   pub resetInterval: Duration;
   /// How long our SETTINGS may go unacknowledged.
   pub settingsTimeout: Duration;
 
-  /// The defaults.
+  /// A Config with the default bounds: 100 concurrent streams, 256 KiB stream windows, a 1 MiB credit budget, a 16 MiB connection window, a 30 s reset interval and a 10 s SETTINGS timeout.
   pub fn make() Config {
     Config(frames: FrameConfig.make(), hpack: HpackConfig.make(), maxConcurrentStreams: 100u32,
       assumedPeerStreams: 100u32, streamWindow: 262144u32, creditBudget: defaultCreditBudget, connectionWindowSize: 16777216u32,
@@ -118,85 +118,85 @@ fn creditSpare(cfg: &Config) u64 {
 /// What happened (see the package guide, EVENTS). Every event names its
 /// stream; those of the whole connection name stream 0.
 pub enum Event {
-  /// The need data type.
+  /// Nothing more to report: no event waits until bytes arrive or the program acts. Always names stream 0.
   pub struct NeedData {
-    /// The stream.
+    /// Always 0.
     pub stream: u32;
   }
-  /// The request type.
+  /// A request arrived (a server's event): its head and how its body will come.
   pub struct Request {
-    /// The stream.
+    /// The stream the request came on; answer it with this id.
     pub stream: u32;
-    /// The head.
+    /// The request's method, target and headers, with the pseudo-header fields mapped into it.
     pub head: RequestHead;
-    /// The body.
+    /// How the body will arrive: its Content-Length when the request gave one, unsized when it did not, empty when the stream ended with the head.
     pub body: BodyLength;
   }
-  /// The response type.
+  /// A response's head arrived (a client's event): its final status and how its body will come.
   pub struct Response {
-    /// The stream.
+    /// The stream of the request this answers.
     pub stream: u32;
-    /// The head.
+    /// The response's status and headers.
     pub head: ResponseHead;
-    /// The body.
+    /// How the body will arrive: its Content-Length when given, unsized when not, empty when the stream ended with the head (also for a response to HEAD, a 204 or a 304).
     pub body: BodyLength;
   }
-  /// The interim type.
+  /// An interim (1xx) response arrived (a client's event), before the final one.
   pub struct Interim {
-    /// The stream.
+    /// The stream of the request this precedes the final response of.
     pub stream: u32;
-    /// The head.
+    /// The interim response's status and headers.
     pub head: ResponseHead;
   }
-  /// The data type.
+  /// A piece of a message's body arrived. Give its credit back with release once consumed.
   pub struct Data {
-    /// The stream.
+    /// The stream the body belongs to.
     pub stream: u32;
-    /// The buf.
+    /// The body bytes, owned by the program.
     pub buf: IoBuf;
   }
-  /// The end type.
+  /// A message ended: its body is complete.
   pub struct End {
-    /// The stream.
+    /// The stream that ended.
     pub stream: u32;
-    /// The trailers.
+    /// The trailer fields, empty when the message had none.
     pub trailers: HttpHeaders;
   }
-  /// The reset type.
+  /// One stream ended without its End: the peer reset it, this end answered a stream error of the peer's, or a request was refused unprocessed.
   pub struct Reset {
-    /// The stream.
+    /// The stream that ended.
     pub stream: u32;
-    /// The error.
+    /// Why: its kind, the code and whether it is safe to retry (see HttpError).
     pub error: HttpError;
   }
-  /// The go away type.
+  /// The peer is going away: it takes no streams above lastStream.
   pub struct GoAway {
-    /// The stream.
+    /// Always 0.
     pub stream: u32;
-    /// The last stream.
+    /// The highest stream the peer may have processed; requests above it were not.
     pub lastStream: u32;
-    /// The code.
+    /// The peer's reason: NoError for a graceful shutdown.
     pub code: ErrorCode;
-    /// The debug.
+    /// The peer's additional debug data, as text; empty when it sent none.
     pub debug: String;
   }
-  /// The pong type.
+  /// The peer answered a PING of ours.
   pub struct Pong {
-    /// The stream.
+    /// Always 0.
     pub stream: u32;
-    /// The data.
+    /// The eight bytes of the PING, as the big-endian number given to ping.
     pub data: u64;
   }
-  /// The failed type.
+  /// The connection ended in failure: a connection error, or the peer closed with streams under way. Comes after a Reset to every stream under way, and before Closed.
   pub struct Failed {
-    /// The stream.
+    /// Always 0.
     pub stream: u32;
-    /// The error.
+    /// What went wrong, with the scope of the connection.
     pub error: HttpError;
   }
-  /// The closed type.
+  /// The connection is over, cleanly or after Failed: no event follows. Send what pollTransmit still holds before dropping it.
   pub struct Closed {
-    /// The stream.
+    /// Always 0.
     pub stream: u32;
   }
 
@@ -659,8 +659,9 @@ pub struct Connection is Move {
     (streams.borrow(slot).unwrap()).outBytes
   }
 
+  // Row 1187: the server's bound on queued blocks
   /// The buffer-pool bytes the streams' queued bodies hold: their blocks' capacity (a piece joined into the last block adds
-  /// none). A server counts it against the connection's share of the pool (row 1187)
+  /// none). A server counts it against the connection's share of the pool
   pub fn queuedCapacity(self: &) usize {
     var total = 0usize;
     var i = 0u32;
@@ -1508,8 +1509,9 @@ pub struct Connection is Move {
     if s.outBytes > 0usize || s.finishing {self.makeReady(s);}
   }
 
+  // Row 1089: the sender's progress signal beside the socket taking bytes
   /// How many WINDOW_UPDATEs have opened a block or more of credit for bytes queued: a peer that is reading, though slowly,
-  /// sends these; a one-byte trickle never does (row 1089: the sender's progress signal beside the socket taking bytes)
+  /// sends these; a one-byte trickle never does
   pub fn creditOpened(self: &) u64 {windowOpened}
 
   fn onSettings(self: &mut, ack: bool, values: &Array[Setting]) {

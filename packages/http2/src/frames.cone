@@ -38,34 +38,34 @@ pub const frameHeaderLen = 9usize;
 /// SETTINGS_MAX_FRAME_SIZE's initial value and smallest allowed, and its
 /// largest (section 6.5.2)
 pub const defaultMaxFrameSize = 16384usize;
-/// The largest max frame size.
+/// The largest SETTINGS_MAX_FRAME_SIZE a peer may announce, 2^24-1 bytes (section 6.5.2).
 pub const largestMaxFrameSize = 16777215usize;
 
 /// The largest flow-control window and window increment, and the largest
 /// stream identifier (sections 5.1.1, 6.9.1)
 pub const maxWindowSize = 0x7FFFFFFFu32;
-/// The max stream id.
+/// The largest stream identifier, 2^31-1 (the identifier is 31 bits wide).
 pub const maxStreamId = 0x7FFFFFFFu32;
 
 /// The frame types (section 6; 6.10 for CONTINUATION)
 pub const typeData = 0x0u8;
-/// The type headers.
+/// HEADERS (0x1): opens a stream and carries a field block fragment (section 6.2).
 pub const typeHeaders = 0x1u8;
-/// The type priority.
+/// PRIORITY (0x2): a stream's dependency and weight, deprecated (section 6.3).
 pub const typePriority = 0x2u8;
-/// The type rst stream.
+/// RST_STREAM (0x3): ends one stream with an error code (section 6.4).
 pub const typeRstStream = 0x3u8;
-/// The type settings.
+/// SETTINGS (0x4): the connection's parameters, or their acknowledgement (section 6.5).
 pub const typeSettings = 0x4u8;
-/// The type push promise.
+/// PUSH_PROMISE (0x5): a server's promise of a pushed stream (section 6.6).
 pub const typePushPromise = 0x5u8;
-/// The type ping.
+/// PING (0x6): eight opaque bytes the peer echoes, for liveness and round-trip time (section 6.7).
 pub const typePing = 0x6u8;
-/// The type go away.
+/// GOAWAY (0x7): the sender will take no more streams; carries the last stream and an error code (section 6.8).
 pub const typeGoAway = 0x7u8;
-/// The type window update.
+/// WINDOW_UPDATE (0x8): raises a stream's or the connection's flow-control window (section 6.9).
 pub const typeWindowUpdate = 0x8u8;
-/// The type continuation.
+/// CONTINUATION (0x9): the rest of a field block begun by HEADERS or PUSH_PROMISE (section 6.10).
 pub const typeContinuation = 0x9u8;
 
 /// The flags, each meaningful only for the types named.
@@ -82,19 +82,19 @@ pub const flagPriority = 0x20u8;
 /// The SETTINGS parameters (section 6.5.2; RFC 8441, section 3; RFC 9218,
 /// section 2.1)
 pub const settingHeaderTableSize = 0x1u16;
-/// The setting enable push.
+/// SETTINGS_ENABLE_PUSH (0x2): 0 forbids the server to push, 1 allows it.
 pub const settingEnablePush = 0x2u16;
-/// The setting max concurrent streams.
+/// SETTINGS_MAX_CONCURRENT_STREAMS (0x3): how many streams the sender lets its peer have open at once.
 pub const settingMaxConcurrentStreams = 0x3u16;
-/// The setting initial window size.
+/// SETTINGS_INITIAL_WINDOW_SIZE (0x4): the flow-control window a new stream starts with, in bytes.
 pub const settingInitialWindowSize = 0x4u16;
-/// The setting max frame size.
+/// SETTINGS_MAX_FRAME_SIZE (0x5): the largest frame payload the sender accepts, in bytes.
 pub const settingMaxFrameSize = 0x5u16;
-/// The setting max header list size.
+/// SETTINGS_MAX_HEADER_LIST_SIZE (0x6): the largest header list the sender accepts, in the size section 6.5.2 counts.
 pub const settingMaxHeaderListSize = 0x6u16;
-/// The setting enable connect protocol.
+/// SETTINGS_ENABLE_CONNECT_PROTOCOL (0x8): 1 lets a client use the extended CONNECT with a :protocol (RFC 8441).
 pub const settingEnableConnectProtocol = 0x8u16;
-/// The setting no rfc7540 priorities.
+/// SETTINGS_NO_RFC7540_PRIORITIES (0x9): 1 says the sender ignores RFC 7540's priority signals (RFC 9218).
 pub const settingNoRfc7540Priorities = 0x9u16;
 
 // ---------------------------------------------------------------------------
@@ -117,7 +117,7 @@ pub struct FrameConfig {
   /// A client's SETTINGS_ENABLE_PUSH: PUSH_PROMISE is refused unless set.
   pub enablePush: bool;
 
-  /// The defaults.
+  /// A FrameConfig with the default bounds: 16384-byte frames, 64 KiB field blocks, 8 CONTINUATIONs, 1 empty frame in a row, 10000 queued control frames, push off.
   pub fn make() FrameConfig {
     FrameConfig(maxFrameSize: defaultMaxFrameSize, maxHeaderBlockSize: 65536usize,
       maxContinuations: 8usize, maxEmptyFrames: 1usize, maxQueuedControlFrames: 10000usize,
@@ -133,7 +133,7 @@ pub struct FrameConfig {
 /// as Unknown, keeping its value; it means nothing special (section 7: it
 /// MAY be treated as INTERNAL_ERROR)
 pub enum ErrorCode {
-  /// The no error case.
+  /// NO_ERROR (0x0): a graceful close, not a fault.
   NoError, ProtocolError, InternalError, FlowControlError, SettingsTimeout, StreamClosed,
   FrameSizeError, RefusedStream, Cancel, CompressionError, ConnectError, EnhanceYourCalm,
   InadequateSecurity, Http11Required, Unknown(u32);
@@ -159,7 +159,7 @@ pub enum ErrorCode {
     }
   }
 
-  /// The code a value on the wire names.
+  /// The code a value on the wire names; Unknown keeps a value the RFC does not define.
   pub fn of(v: u32) ErrorCode {
     match v {
       case 0x0u32 {ErrorCode.NoError}
@@ -208,7 +208,7 @@ pub enum ErrorCode {
 /// What an error ends (section 5.4): one stream (RST_STREAM) or the whole
 /// connection (GOAWAY, then close)
 pub enum Scope {
-  /// The stream case.
+  /// The error ends one stream, which is reset.
   Stream,
   Connection
 }
@@ -216,9 +216,9 @@ pub enum Scope {
 /// A frame the RFC says to refuse: the code to send, what it ends, the
 /// frame's stream, and why (see the package guide, FRAME ERRORS)
 pub struct FrameError is Error {
-  /// The code.
+  /// The error code to send in the RST_STREAM or GOAWAY.
   pub code: ErrorCode;
-  /// The scope.
+  /// Whether the error ends one stream or the connection.
   pub scope: Scope;
   /// The frame's stream: the one a stream error resets.
   pub stream: u32;
@@ -268,13 +268,13 @@ fn streamError(code: ErrorCode, stream: u32, why: &'static str) FrameError {
 /// A frame's nine-byte header: the payload's length, its type, its flags and
 /// its stream (the reserved bit dropped)
 pub struct FrameHeader {
-  /// The length.
+  /// The payload's length in bytes, not counting the nine header bytes.
   pub length: usize;
-  /// The kind.
+  /// The frame type (typeData and the others).
   pub kind: u8;
-  /// The flags.
+  /// The flag bits, each meaningful only for some types (flagEndStream and the others).
   pub flags: u8;
-  /// The stream.
+  /// The stream identifier; 0 for a frame of the connection as a whole.
   pub stream: u32;
 
   /// The header at the start of b (at least nine bytes), the reserved bit
@@ -331,20 +331,20 @@ fn readU32(b: &Array[u8], at: usize) u32 {
 /// deprecates): parsed and passed on, for the connection to ignore. `weight`
 /// is as it travels, 0 to 255 for 1 to 256.
 pub struct PrioritySpec {
-  /// The exclusive.
+  /// Whether the stream becomes the only dependent of its parent.
   pub exclusive: bool;
-  /// The dependency.
+  /// The stream this one depends on.
   pub dependency: u32;
-  /// The weight.
+  /// The weight as it travels: 0 to 255 for 1 to 256.
   pub weight: u8;
 }
 
 /// One SETTINGS parameter, as it travels; a SETTINGS frame's are kept in
 /// order, as section 6.5.3 has them processed.
 pub struct Setting {
-  /// The id.
+  /// Which parameter: one of the setting constants (settingMaxFrameSize and the others).
   pub id: u16;
-  /// The value.
+  /// The parameter's value; its meaning and range depend on the id.
   pub value: u32;
 }
 
@@ -355,13 +355,13 @@ pub enum Frame {
   /// Body bytes. `flowLength` is the whole payload's length, padding and all,
   /// which is what flow control counts (section 6.9.1)
   pub struct Data {
-    /// The stream.
+    /// The stream the body belongs to.
     pub stream: u32;
-    /// The end stream.
+    /// Whether this is the stream's last frame from its sender.
     pub endStream: bool;
-    /// The data.
+    /// The body bytes, padding removed.
     pub data: IoBuf;
-    /// The flow length.
+    /// The payload's length with its padding, which is what flow control counts.
     pub flowLength: usize;
   }
 
@@ -372,76 +372,76 @@ pub enum Frame {
   /// raised once the block is decoded: the block must be decoded all the
   /// same, or the peer's HPACK table and ours part (section 4.3)
   pub struct Headers {
-    /// The stream.
+    /// The stream the HEADERS opens or continues.
     pub stream: u32;
-    /// The end stream.
+    /// Whether this is the stream's last frame from its sender.
     pub endStream: bool;
-    /// The priority.
+    /// The dependency and weight when the frame carried them, else none.
     pub priority: Option[PrioritySpec];
-    /// The block.
+    /// The field block, its CONTINUATIONs joined, for HPACK to decode.
     pub block: List[u8];
-    /// The stream error.
+    /// The stream error the frame earns, or none.
     pub streamError: Option[FrameError];
   }
 
-  /// The priority type.
+  /// PRIORITY: a stream's dependency and weight (section 6.3), deprecated; parsed and passed on.
   pub struct Priority {
-    /// The stream.
+    /// The stream the priority is for.
     pub stream: u32;
-    /// The spec.
+    /// Its dependency and weight.
     pub spec: PrioritySpec;
   }
 
-  /// The rst stream type.
+  /// RST_STREAM: the sender ends one stream (section 6.4).
   pub struct RstStream {
-    /// The stream.
+    /// The stream ended.
     pub stream: u32;
-    /// The code.
+    /// Why it ended.
     pub code: ErrorCode;
   }
 
-  /// The settings type.
+  /// SETTINGS: parameters for the connection, or the acknowledgement of ours (section 6.5).
   pub struct Settings {
-    /// The ack.
+    /// Whether this acknowledges our SETTINGS; an acknowledgement carries no values.
     pub ack: bool;
-    /// The values.
+    /// The parameters, in the order they came.
     pub values: List[Setting];
   }
 
   /// A server's promise of a stream it will push; refused unless a client's
   /// FrameConfig.enablePush is set.
   pub struct PushPromise {
-    /// The stream.
+    /// The stream the promise is made on, one the client opened.
     pub stream: u32;
-    /// The promised.
+    /// The stream the server promises to open.
     pub promised: u32;
-    /// The block.
+    /// The promised request's field block.
     pub block: List[u8];
   }
 
   /// The eight opaque bytes, as one big-endian number.
   pub struct Ping {
-    /// The ack.
+    /// Whether this answers a PING of ours.
     pub ack: bool;
-    /// The data.
+    /// The eight bytes, which an answer repeats.
     pub data: u64;
   }
 
-  /// The go away type.
+  /// GOAWAY: the sender takes no more streams (section 6.8).
   pub struct GoAway {
-    /// The last stream.
+    /// The highest stream the sender may have processed; those above it were not.
     pub lastStream: u32;
-    /// The code.
+    /// Why the sender is going away; NoError for a graceful shutdown.
     pub code: ErrorCode;
-    /// The debug.
+    /// Additional debug data, opaque bytes; empty when none came.
     pub debug: List[u8];
   }
 
   /// Stream 0 is the connection's window.
   pub struct WindowUpdate {
-    /// The stream.
+    /// The stream whose window is raised; 0 for the connection's.
     pub stream: u32;
-    /// The increment.
+    /// The bytes added to the window.
     pub increment: u32;
   }
 }
@@ -450,14 +450,14 @@ pub enum Frame {
 pub enum Parsed {
   /// Nothing more until more bytes arrive.
   pub struct NeedData {}
-  /// The next frame.
+  /// A whole frame was read; its bytes are consumed.
   pub struct Got {
-    /// The frame.
+    /// The frame read.
     pub frame: Frame;
   }
   /// A frame refused: a stream error, or a connection error, which every later call repeats.
   pub struct Failed {
-    /// The error.
+    /// The fault, and whether it ends the stream or the connection.
     pub error: FrameError;
   }
 }

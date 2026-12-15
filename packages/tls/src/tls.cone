@@ -461,7 +461,7 @@ fn @initpure init() {
 
 /// A version of TLS.
 pub enum TlsVersion is Eq, Hash {
-  /// The tls12 case.
+  /// `Tls12` is TLS 1.2 and `Tls13` is TLS 1.3.
   Tls12, Tls13
 }
 
@@ -472,14 +472,16 @@ fn versionNumber(v: TlsVersion) i32 {
 /// Which library does the TLS. Auto is OpenSSL, the one built; a second
 /// (SChannel, rustls) fits behind the same Session.
 pub enum Backend is Eq, Hash {
-  /// The auto case.
+  /// `Auto` leaves the choice to the package, which today picks OpenSSL; `OpenSsl` asks for OpenSSL.
   Auto, OpenSsl
 }
 
 /// Who decides that the server is who it claims to be (see the package's
 /// header, VERIFIERS)
 pub enum VerifyKind is Eq, Hash {
-  /// The platform case.
+  /// `Platform` is the operating system's verifier; `Roots` accepts only chains that end in the PEM roots given;
+  /// `Pinned` accepts only a server whose public key is one of those pinned; `Insecure` checks nothing
+  /// (development only).
   Platform, Roots, Pinned, Insecure;
 
   /// The kind's name, in lower case: `platform`
@@ -494,7 +496,7 @@ pub enum VerifyKind is Eq, Hash {
 
 /// A verifier: its kind and what it holds.
 pub struct Verifier is Eq, Hash, Clone {
-  /// The kind.
+  /// Which verifier this is: the operating system's, roots, pinned keys, or none.
   pub kind: VerifyKind;
   bundle: String;       // Roots: the PEM bundle
   pins: List[u8];       // Pinned: 32 bytes for each key
@@ -557,17 +559,17 @@ fn hexDigit(c: u8) u32 {
 
 /// How a Client is made (see the package guide, CONFIGURATION)
 pub struct ClientConfig is Eq, Hash, Clone {
-  /// The verify.
+  /// How the server's certificate is checked; the operating system's verifier by default.
   pub verify: Verifier;
   /// Offered, in order.
   pub alpn: List[String];
-  /// The min version.
+  /// The oldest TLS version the client offers; TLS 1.2 by default.
   pub minVersion: TlsVersion;
-  /// The max version.
+  /// The newest TLS version the client offers; TLS 1.3 by default.
   pub maxVersion: TlsVersion;
   /// Sessions resumed when the server allows.
   pub resume: bool;
-  /// The backend.
+  /// The library that does the TLS; `Auto` by default.
   pub backend: Backend;
   /// Where the OS's verifier runs.
   pub verifyLane: Lane;
@@ -597,11 +599,11 @@ pub struct ServerConfig {
   pub keyFile: Path;
   /// Accepted, in its order of preference.
   pub alpn: List[String];
-  /// The min version.
+  /// The oldest TLS version the server accepts; TLS 1.2 by default.
   pub minVersion: TlsVersion;
-  /// The max version.
+  /// The newest TLS version the server accepts; TLS 1.3 by default.
   pub maxVersion: TlsVersion;
-  /// The backend.
+  /// The library that does the TLS; `Auto` by default.
   pub backend: Backend;
   /// 12 hours; zero or negative: the keys rotate only by `rotateTicketKeys`.
   pub ticketKeyRotationInterval: Duration;
@@ -656,7 +658,7 @@ pub enum TlsErrorKind {
 
 /// Why a session failed, or a context could not be made.
 pub struct TlsError is Error {
-  /// The kind.
+  /// What sort of failure it was; the certificate kinds say how the server's certificate was refused.
   pub kind: TlsErrorKind;
   /// The back end's or the OS's own number for it.
   pub code: u32;
@@ -687,7 +689,7 @@ pub struct TlsError is Error {
 
 /// What a session negotiated (see the package guide, DIAGNOSTICS)
 pub struct TlsInfo {
-  /// The version.
+  /// The TLS version the session settled on.
   pub version: TlsVersion;
   /// `TLSv1.3`.
   pub versionName: String;
@@ -697,7 +699,7 @@ pub struct TlsInfo {
   pub alpn: String;
   /// An earlier session was resumed: no full handshake.
   pub resumed: bool;
-  /// The verified by.
+  /// The kind of verifier that checked the peer's certificate.
   pub verifiedBy: VerifyKind;
   /// From its first bytes to its end, the OS's verifier included.
   pub handshakeTime: Duration;
@@ -705,7 +707,7 @@ pub struct TlsInfo {
   pub verifyTime: Duration;
   /// The peer's close_notify came.
   pub closeNotify: bool;
-  /// The stream ended without one.
+  /// The stream ended without a close_notify, so what came may have been cut short.
   pub truncated: bool;
 
   /// 'TLSv1.3 TLS_AES_256_GCM_SHA384, ALPN http/1.1, handshake 41.2 ms
@@ -739,19 +741,19 @@ fn appendMillis(out: &mut String, d: Duration) {
 
 /// The process's counters (see the package guide, DIAGNOSTICS)
 pub struct TlsStats {
-  /// The handshakes.
+  /// How many handshakes have finished.
   pub handshakes: u64;
-  /// The resumed.
+  /// How many of those resumed an earlier session.
   pub resumed: u64;
-  /// The failures.
+  /// How many sessions have failed.
   pub failures: u64;
-  /// The verifications.
+  /// How many certificate chains have been handed to a verifier.
   pub verifications: u64;
-  /// The close notify sent.
+  /// How many close_notify alerts have been sent.
   pub closeNotifySent: u64;
-  /// The close notify received.
+  /// How many close_notify alerts have come from peers.
   pub closeNotifyReceived: u64;
-  /// The truncated.
+  /// How many streams ended with no close_notify.
   pub truncated: u64;
   /// Resuming clients' arrivals blocks made and not yet freed.
   pub arrivalsLive: u64;
