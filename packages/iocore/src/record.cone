@@ -603,13 +603,13 @@ pub fn holdsOp(p: *OpCore, id: OpId) bool {
   mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) == id.gen
 }
 
-// size bytes from src to dst, but for the 4 bytes at offset a and the 4 at b
-fn copyAround(dst: *u8, src: *u8, size: usize, a: usize, b: usize) {
+// Size bytes at dst zeroed but for the 4-byte words at offsets a and b
+fn zeroAround(dst: *u8, size: usize, a: usize, b: usize) {
   let lo = if a < b {a} else {b};
   let hi = if a < b {b} else {a};
-  libc.memcpy(dst, src, lo);
-  libc.memcpy(dst + lo + 4usize, src + lo + 4usize, hi - lo - 4usize);
-  libc.memcpy(dst + hi + 4usize, src + hi + 4usize, size - hi - 4usize);
+  libc.memset(dst, 0i32, lo);
+  libc.memset(dst + lo + 4usize, 0i32, hi - lo - 4usize);
+  libc.memset(dst + hi + 4usize, 0i32, size - hi - 4usize);
 }
 
 // A chunk of free records, chained in index order onto the free list: the
@@ -766,19 +766,37 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
     let st = home as &PoolHome;
     let over = st.live.add(1u32) >= st.ceiling.load();
     if over {_ = st.refusals.add(1u64);}
-    var fresh = OpRec[A](OpCore(index: index, gen: gen, home: home, state: stTaken, over: over,
-      handle: Handle.none(), deadline: forever(), work: &noWork, timer: TimerId.none(),
-      newHandle: Handle.none(), jstate: Atomic[u32].of(jobHome), jasked: Atomic[u32].of(0u32),
-      jfin: Atomic[u64].of(0u64), jfd: 0i32 - 1i32), ask);
-    // Whole but for the generation word: a stale-id cancel may be loading it
-    // from the Loop's thread, or a group's old watch from any thread
-    // ('holdsOp'), so 'gen' and 'state' are never written plainly here; the
-    // rest is copied around them, then the word is published
-    let base = &fresh as *u8;
-    let og = (&fresh.core.gen as *u8) as usize - base as usize;
-    let os = (&fresh.core.state as *u8) as usize - base as usize;
-    copyAround(r as *u8, base, mem.sizeof[OpRec[A]](), og, os);
-    mem.forget[OpRec[A]](fresh);
+    // Built in place (row 1471), not made on the stack and copied: the cell's OpCore is zeroed but for
+    // the generation word, which a stale-id cancel may be loading from the Loop's thread, or a group's
+    // old watch from any thread ('holdsOp'), so 'gen' and 'state' are never written plainly here. What
+    // is not zero is written, then the word is published. (What the cell held was read out or dropped
+    // when it was given back: nothing is dropped here)
+    let og = (&(*p).gen as *u8) as usize - p as usize;
+    let os = (&(*p).state as *u8) as usize - p as usize;
+    zeroAround(p as *u8, mem.sizeof[OpCore](), og, os);
+    mem.writeRaw[Handle](&(*p).handle as *Handle, Handle.none());
+    mem.writeRaw[Instant](&(*p).deadline as *Instant, forever());
+    mem.writeRaw[WorkFn](&(*p).work as *WorkFn, &noWork);
+    mem.writeRaw[Option[IoBuf]](&(*p).buf as *Option[IoBuf], None[IoBuf]);
+    mem.writeRaw[Option[Bytes]](&(*p).bytes as *Option[Bytes], None[Bytes]);
+    mem.writeRaw[Option[Uni[Chain]]](&(*p).bufs as *Option[Uni[Chain]], None[Uni[Chain]]);
+    mem.writeRaw[Option[Uni[DatagramBatch]]](&(*p).batch as *Option[Uni[DatagramBatch]], None[Uni[DatagramBatch]]);
+    mem.writeRaw[Option[CancelGroup]](&(*p).group as *Option[CancelGroup], None[CancelGroup]);
+    mem.writeRaw[Option[Waker]](&(*p).waker as *Option[Waker], None[Waker]);
+    mem.writeRaw[TimerId](&(*p).timer as *TimerId, TimerId.none());
+    mem.writeRaw[Handle](&(*p).newHandle as *Handle, Handle.none());
+    mem.writeRaw[Instant](&(*p).submitted as *Instant, Instant());
+    mem.writeRaw[Instant](&(*p).dequeued as *Instant, Instant());
+    mem.writeRaw[Instant](&(*p).stashAt as *Instant, Instant());
+    mem.writeRaw[Atomic[u32]](&(*p).jstate as *Atomic[u32], Atomic[u32].of(jobHome));
+    mem.writeRaw[Atomic[u32]](&(*p).jasked as *Atomic[u32], Atomic[u32].of(0u32));
+    mem.writeRaw[Atomic[u64]](&(*p).jfin as *Atomic[u64], Atomic[u64].of(0u64));
+    (*p).index = index;
+    (*p).home = home;
+    (*p).over = over;
+    (*p).newSock = invalidHandle;
+    (*p).jfd = 0i32 - 1i32;
+    mem.writeRaw[A](&(*r).ask as *A, ask);
     publishWord(p, stTaken, gen);
     r
   }
