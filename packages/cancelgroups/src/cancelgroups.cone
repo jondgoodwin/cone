@@ -8,43 +8,35 @@
 //! the behaviour handling it works in that group (actors.currentGroup()); a
 //! CancelGroup is 16 bytes, which the actors package's slot header is sized for.
 //!
-//!   import cancelgroups use *;
+//! ```cone
+//! import cancelgroups use *;
 //!
-//!   let g = CancelGroup.make();
-//!   let job = g.child();                    // cancelled with g, or by its own cancel
-//!   ...
-//!   while !job.isCancelled() {              // a flag load, a few ns, in any loop
-//!     ...one piece of work...
-//!   }
-//!   ...elsewhere, any thread...
-//!   g.cancel();                             // true the first time
-//!   match job.cause() {case let Some(c) {...} else {}}   // why: Cancelled
+//! let g = CancelGroup.make();
+//! let job = g.child();                    // cancelled with g, or by its own cancel
+//! ...
+//! while !job.isCancelled() {              // a flag load, a few ns, in any loop
+//!   ...one piece of work...
+//! }
+//! ...elsewhere, any thread...
+//! g.cancel();                             // true the first time
+//! match job.cause() {case let Some(c) {...} else {}}   // why: Cancelled
 //!
-//!   CancelGroup.make()   .until(deadline)      a group; one with a deadline
-//!   g.child()  g.childUntil(d)  g.shield(d)    a child; one with a tighter deadline; cleanup's
-//!   g.cancel()  g.cancelWith(cause)            ask every operation to end; say why
-//!   g.isCancelled()  g.cause()                 the state; its reason (None while live)
-//!   g.deadline()  g.isShield()  g.id()
-//!   g.watch(loopId, &w)                        a loop to tell on a cancel (WAKING LOOPS)
-//!   Cause: Cancelled, TimedOut, SiblingFinished, Shutdown
-//!   Cancelled(cause)                           the error of work that was cancelled (an Error, Sendable):
-//!                                              what actors.checkCancelled() answers, for `?`
-//!   Wakeup                                    what a loop gives `watch`
-//!   forever()                                  a deadline that never comes
+//! CancelGroup.make()   .until(deadline)      a group; one with a deadline
+//! g.child()  g.childUntil(d)  g.shield(d)    a child; one with a tighter deadline; cleanup's
+//! g.cancel()  g.cancelWith(cause)            ask every operation to end; say why
+//! g.isCancelled()  g.cause()                 the state; its reason (None while live)
+//! g.deadline()  g.isShield()  g.id()
+//! g.watch(loopId, &w)                        a loop to tell on a cancel (WAKING LOOPS)
+//! Cause: Cancelled, TimedOut, SiblingFinished, Shutdown
+//! Cancelled(cause)                           the error of work that was cancelled (an Error, Sendable):
+//!                                            what actors.checkCancelled() answers, for `?`
+//! Wakeup                                    what a loop gives `watch`
+//! forever()                                  a deadline that never comes
+//! ```
 //!
-//! HOW IT IS BUILT. A group is an Arc to its state. The state holds one word,
-//! the flag and its cause together: 0 while live, else the cause's code. A
-//! cancel stores the code once (the first cancel's cause stays), then tells the
-//! loops. A child reaches its parent's state through a raw pointer (`up`) that
-//! its own owner of the parent keeps alive, so `isCancelled` walks the chain of
-//! flags with plain loads: no Arc is copied, no count touched, and the walk is
-//! declared inline, so it compiles into the caller's loop. A copy of an
-//! Arc-held parent per level cost 54 ns at depth 3 and 880 times a loop's pace
-//! under 24 workers (the proof of concept of 31 Oct 2026); now a check is
-//! one load per level. A shield has no `up`: its parent's cancel does not
-//! reach it.
+//! ## Deadlines
 //!
-//! DEADLINES. A group with a deadline of its own (until, childUntil with a
+//! A group with a deadline of its own (until, childUntil with a
 //! tighter one, shield) arms ONE timer, on a thread of this package's that is
 //! started with the first one, which cancels the group with the cause TimedOut
 //! when the deadline comes. A loop therefore never reads the clock to learn
@@ -89,34 +81,52 @@
 //! reference cycle, and the actor it holds is never released. Each group tells
 //! only the loops in its own registry (a child's loops are in its parent's too),
 //! so each decides for itself.
-//!
-//! WAKING LOOPS. A loop that blocks (iocore's poll) is told by a posted
-//! message, never by a callback the canceller runs: `watch` gives the group a
-//! Wakeup of the loop's own, whose `signal` posts the loop a packet. The
-//! group keeps one per loop, for itself and each ancestor up to a shield, and
-//! a cancel signals them under the group's lock. The registration and the
-//! cancel take that lock, and the registering loop reads the flag again after
-//! it, so a cancel and a registration racing on two threads are ordered by the
-//! lock: either the cancel sees the loop and tells it, or the loop sees the
-//! flag set. A loop that has gone is dropped from the list at the next
-//! registration.
-//!
-//! FOR A WORKER'S TIMERS (the runtime's, not for programs: `watchHere` and
-//! `watchWorker` are public only because the actors runtime and aio call them
-//! from their packages). A timer's cell on a worker is told of a cancel of ITS
-//! OWN group, and not of an ancestor's: `watchHere` puts its Wakeup in this
-//! group's registry alone, each call a new entry, so that arming a sleep in a
-//! group costs one lock of that group and nothing up the chain. The ancestors
-//! are told through the worker: `watchWorker` registers the worker's own Wakeup
-//! (one per worker index, for good) in the group and its ancestors up to a
-//! shield the first time, and every later call from that worker is a test of one
-//! bit in the group (128 bits, in two words) with no lock and no walk. The bit
-//! is set after the ancestors are registered, so it says the whole chain is. A
-//! worker's entry is never swept as a dead loop's is, and is told once per
-//! cancel however many timers it has. The actors runtime's cells call
-//! `watchWorkerAbove`, which is `watchWorker` on the parent: the group's own
-//! cancel then tells only its cells' Wakeups, and the worker hears only of the
-//! ancestors' (row 483).
+
+// Implementation notes, not part of the guide.
+//
+// How it is built
+//
+// A group is an Arc to its state. The state holds one word,
+// the flag and its cause together: 0 while live, else the cause's code. A
+// cancel stores the code once (the first cancel's cause stays), then tells the
+// loops. A child reaches its parent's state through a raw pointer (`up`) that
+// its own owner of the parent keeps alive, so `isCancelled` walks the chain of
+// flags with plain loads: no Arc is copied, no count touched, and the walk is
+// declared inline, so it compiles into the caller's loop. A copy of an
+// Arc-held parent per level cost 54 ns at depth 3 and 880 times a loop's pace
+// under 24 workers (the proof of concept of 31 Oct 2026); now a check is
+// one load per level. A shield has no `up`: its parent's cancel does not
+// reach it.
+//
+// Waking loops
+//
+// A loop that blocks (iocore's poll) is told by a posted
+// message, never by a callback the canceller runs: `watch` gives the group a
+// Wakeup of the loop's own, whose `signal` posts the loop a packet. The
+// group keeps one per loop, for itself and each ancestor up to a shield, and
+// a cancel signals them under the group's lock. The registration and the
+// cancel take that lock, and the registering loop reads the flag again after
+// it, so a cancel and a registration racing on two threads are ordered by the
+// lock: either the cancel sees the loop and tells it, or the loop sees the
+// flag set. A loop that has gone is dropped from the list at the next
+// registration.
+//
+// FOR A WORKER'S TIMERS (the runtime's, not for programs: `watchHere` and
+// `watchWorker` are public only because the actors runtime and aio call them
+// from their packages). A timer's cell on a worker is told of a cancel of ITS
+// OWN group, and not of an ancestor's: `watchHere` puts its Wakeup in this
+// group's registry alone, each call a new entry, so that arming a sleep in a
+// group costs one lock of that group and nothing up the chain. The ancestors
+// are told through the worker: `watchWorker` registers the worker's own Wakeup
+// (one per worker index, for good) in the group and its ancestors up to a
+// shield the first time, and every later call from that worker is a test of one
+// bit in the group (128 bits, in two words) with no lock and no walk. The bit
+// is set after the ancestors are registered, so it says the whole chain is. A
+// worker's entry is never swept as a dead loop's is, and is told once per
+// cancel however many timers it has. The actors runtime's cells call
+// `watchWorkerAbove`, which is `watchWorker` on the parent: the group's own
+// cancel then tells only its cells' Wakeups, and the worker hears only of the
+// ancestors' (row 483).
 
 mod cancelgroups;
 

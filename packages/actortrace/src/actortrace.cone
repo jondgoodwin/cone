@@ -3,36 +3,42 @@
 //! message's run beginning, a message's run ending), three ways, so that the
 //! ways can be compared on one workload; and reads the file back.
 //!
-//!   import actortrace;
+//! ```cone
+//! import actortrace;
 //!
-//!   let send = actortrace.register("my.event", actortrace.layerUser, actortrace.levelHigh);
-//!   actortrace.start(actortrace.methodBuffers, "trace.bin", actortrace.Options());
-//!   actortrace.setLevel(actortrace.layerActors, actortrace.levelHigh);
-//!   ... the program runs; actors send and run; actortrace.emit(&send, 0, id, arg) ...
-//!   let totals = actortrace.finish();       // the records written, the records dropped, ...
+//! let send = actortrace.register("my.event", actortrace.layerUser, actortrace.levelHigh);
+//! actortrace.start(actortrace.methodBuffers, "trace.bin", actortrace.Options());
+//! actortrace.setLevel(actortrace.layerActors, actortrace.levelHigh);
+//! ... the program runs; actors send and run; actortrace.emit(&send, 0, id, arg) ...
+//! let totals = actortrace.finish();       // the records written, the records dropped, ...
+//! ```
 //!
 //! WHAT IT HAS
 //!
-//!   Kind, register(name, layer, level)   a record kind is a value: a name, a layer
-//!                                        and a level; a program registers its kinds.
-//!                                        Ids 1 to 4 are the actors package's hooks
-//!                                        (send, reply, run, end), registered by the
-//!                                        package, in layer 0
-//!   setLevel(layer, level)               the runtime mask: levelOff records nothing
-//!                                        from the layer; levelLow counts (per worker,
-//!                                        per kind, never sent anywhere); levelHigh
-//!                                        records every kind of the layer that is
-//!                                        levelHigh. A record kind is recorded when its
-//!                                        layer's level is at least the kind's. A
-//!                                        disabled layer costs one relaxed load and a
-//!                                        bit test (actors.traceLayerOn)
-//!   emit(&kind, actor, id, arg)          a record of the program's own kind
-//!   start(method, path, opts)            begin recording by one of the ways
-//!   finish()                             flush, close, answer Totals
-//!   Record                               what the file holds: 32 bytes
-//!   summarize(view) / Summary            the reader (reader.cone)
+//! ```text
+//! Kind, register(name, layer, level)   a record kind is a value: a name, a layer
+//!                                      and a level; a program registers its kinds.
+//!                                      Ids 1 to 4 are the actors package's hooks
+//!                                      (send, reply, run, end), registered by the
+//!                                      package, in layer 0
+//! setLevel(layer, level)               the runtime mask: levelOff records nothing
+//!                                      from the layer; levelLow counts (per worker,
+//!                                      per kind, never sent anywhere); levelHigh
+//!                                      records every kind of the layer that is
+//!                                      levelHigh. A record kind is recorded when its
+//!                                      layer's level is at least the kind's. A
+//!                                      disabled layer costs one relaxed load and a
+//!                                      bit test (actors.traceLayerOn)
+//! emit(&kind, actor, id, arg)          a record of the program's own kind
+//! start(method, path, opts)            begin recording by one of the ways
+//! finish()                             flush, close, answer Totals
+//! Record                               what the file holds: 32 bytes
+//! summarize(view) / Summary            the reader (reader.cone)
+//! ```
 //!
-//! THE RECORD. 32 bytes: u64 time (the clock's ticks), u16 kind, u16 worker,
+//! ## The record
+//!
+//! 32 bytes: u64 time (the clock's ticks), u16 kind, u16 worker,
 //! u32 actor, u64 id, u64 argument. The clock is QueryPerformanceCounter on
 //! Windows (clock_gettime on Linux); its frequency is in the file's header. The
 //! four kinds of the actors package use the fields so: the id is the message's
@@ -41,7 +47,9 @@
 //! the behaviour (the low 8 bits the message's tag, the upper 32 the actor's
 //! state type); the actor is the actor's number, the receiver's for a send.
 //!
-//! THE FILE. A header, then the records. The header (little-endian, written
+//! ## The file
+//!
+//! A header, then the records. The header (little-endian, written
 //! byte by byte) is: 8 bytes "CONETRC1"; u32 version (1); u32 header size in
 //! bytes (a multiple of 32, where the first record begins); u64 clock
 //! frequency; u64 clock count at start(); u32 number of kinds; u32 number of
@@ -52,23 +60,27 @@
 //!
 //! THE THREE WAYS (methods). Same events, same record:
 //!
-//!   methodBuffers (B)  each worker fills a buffer of its own (64 KB); a full one
-//!                      is moved to the logger as ONE message (no copy), which
-//!                      writes it and hands it back to a pool of spare buffers. A
-//!                      full buffer with no spare: the record is dropped, counted.
-//!   methodEtw (C)      Event Tracing for Windows, as TraceLogging does it: a
-//!                      self-describing event per record, written with advapi32's
-//!                      EventWriteTransfer (etw.cone). No file; a session
-//!                      (logman, tracelog, wpr) records it.
-//!   methodText (D)     a line of text per event, formatted by the worker into its
-//!                      own buffer, which the worker writes when full: the
-//!                      formatting baseline.
-//!   methodNull         the record is made and dropped: the cost of the hook, the
-//!                      clock and the sink with nowhere to put the record.
-//!   methodCount        the hook runs and counts and nothing more.
+//! ```text
+//! methodBuffers (B)  each worker fills a buffer of its own (64 KB); a full one
+//!                    is moved to the logger as ONE message (no copy), which
+//!                    writes it and hands it back to a pool of spare buffers. A
+//!                    full buffer with no spare: the record is dropped, counted.
+//! methodEtw (C)      Event Tracing for Windows, as TraceLogging does it: a
+//!                    self-describing event per record, written with advapi32's
+//!                    EventWriteTransfer (etw.cone). No file; a session
+//!                    (logman, tracelog, wpr) records it.
+//! methodText (D)     a line of text per event, formatted by the worker into its
+//!                    own buffer, which the worker writes when full: the
+//!                    formatting baseline.
+//! methodNull         the record is made and dropped: the cost of the hook, the
+//!                    clock and the sink with nowhere to put the record.
+//! methodCount        the hook runs and counts and nothing more.
+//! ```
 //!
 //! Counters: every event of an enabled layer is counted per worker per kind,
 //! whatever the level (counts() sums them).
+//!
+//! A complete program using the package: `examples/tracestat.cone`.
 
 mod actortrace;
 

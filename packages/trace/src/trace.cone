@@ -7,60 +7,66 @@
 //! from the CONE_TRACE environment variable. Logging and tracing are one pipeline: a
 //! log message is an event with a level and a text.
 //!
-//!   mod fetcher;                                // a package that does loggable work
-//!   import trace use Level, Kind1, Kind2, Nanos;
+//! ```cone
+//! mod fetcher;                                // a package that does loggable work
+//! import trace use Level, Kind1, Kind2, Nanos;
 //!
-//!   let fetched: Kind2[u64, Nanos];             // a kind: declared once, a global
-//!   let failed: Kind1[i64];
-//!   let request: Kind1[&str];                   // an interval: begin and end
-//!   fn @initpure init() {
-//!     fetched = Kind2[u64, Nanos].make("fetched", "fetcher", Level.Debug, "bytes", "took");
-//!     failed = Kind1[i64].make("failed", "fetcher", Level.Warn, "code");
-//!     request = Kind1[&str].make("request", "fetcher", Level.Info, "url");
-//!   }
+//! let fetched: Kind2[u64, Nanos];             // a kind: declared once, a global
+//! let failed: Kind1[i64];
+//! let request: Kind1[&str];                   // an interval: begin and end
+//! fn @initpure init() {
+//!   fetched = Kind2[u64, Nanos].make("fetched", "fetcher", Level.Debug, "bytes", "took");
+//!   failed = Kind1[i64].make("failed", "fetcher", Level.Warn, "code");
+//!   request = Kind1[&str].make("request", "fetcher", Level.Info, "url");
+//! }
 //!
-//!   fn fetch(url: &str) {
-//!     let span = request.begin(url);            // 0 when the kind is off
-//!     ...
-//!     fetched.emit(body.len, Nanos(took));      // an event: values only
-//!     failed.logMessage(code, (trace.Message() <- "server said ", code));   // with a message
-//!     request.end(span);                        // after an `await`, on another worker: fine
-//!   }
+//! fn fetch(url: &str) {
+//!   let span = request.begin(url);            // 0 when the kind is off
+//!   ...
+//!   fetched.emit(body.len, Nanos(took));      // an event: values only
+//!   failed.logMessage(code, (trace.Message() <- "server said ", code));   // with a message
+//!   request.end(span);                        // after an `await`, on another worker: fine
+//! }
 //!
-//!   // and the program:
-//!   trace.install(Uni[MySink](...));            // errors and warnings, by default
-//!   trace.setLevel("fetcher", Level.Info);      // CONE_TRACE wins where it names fetcher
+//! // and the program:
+//! trace.install(Uni[MySink](...));            // errors and warnings, by default
+//! trace.setLevel("fetcher", Level.Info);      // CONE_TRACE wins where it names fetcher
+//! ```
 //!
 //! WHAT IT HAS
 //!
-//!   Level                    Off, Error, Warn, Info, Debug, Trace (Rust's five, and Off)
-//!   Kind0 .. Kind4           a kind of event with 0 to 4 typed fields: its name, its
-//!                            target, its level, and its fields' names; the field
-//!                            types are the kind's type arguments. Made by `make` in
-//!                            the declaring module's init, and kept in a global
-//!   k.emit(a, b)             MACROS on a kind, one argument per field: an event;
-//!   k.log(a, b, msg)         an event with a message, a `&str`;
-//!   k.logMessage(a, b, msg)  one with a Message (one overloaded `log` once macros overload);
-//!   k.begin(a, b)            an interval's start, answering its id (0 when off);
-//!   k.end(id)                its end. Off, none of them evaluates its arguments
-//!   Info                     what every kind holds, and what a sink is shown
-//!   Type, Value              the field types and their values (below)
-//!   Nanos, Ticks             a duration field's value, a time field's value
-//!   Event, Phase, Context    what a sink records: a borrowed view
-//!   Sink                     the trait a sink meets: enabled, record, flush
-//!   install(sink)            the one sink, once; with none, every event is off
-//!   installPair(a, b)        or two, both receiving: the fan-out
-//!   setLevel(target, level)  a target's most detailed level
-//!   setDefaultLevel(level)   the level of every target not named (Warn until set)
-//!   filter(spec)             all the program's levels, in CONE_TRACE's grammar
-//!   levelOf(target)          the level a target has now
-//!   refresh()                every kind's state worked out again
-//!   setContextProvider(f)    the runtime's: who is running, and why
-//!   flush()                  the sinks' flush
-//!   (Message() <- a, b, ..)  a message formatted in place, with no allocation
-//!   ticks(), clockFrequency()  the clock events are stamped with
+//! ```cone
+//! Level                    Off, Error, Warn, Info, Debug, Trace (Rust's five, and Off)
+//! Kind0 .. Kind4           a kind of event with 0 to 4 typed fields: its name, its
+//!                          target, its level, and its fields' names; the field
+//!                          types are the kind's type arguments. Made by `make` in
+//!                          the declaring module's init, and kept in a global
+//! k.emit(a, b)             MACROS on a kind, one argument per field: an event;
+//! k.log(a, b, msg)         an event with a message, a `&str`;
+//! k.logMessage(a, b, msg)  one with a Message (one overloaded `log` once macros overload);
+//! k.begin(a, b)            an interval's start, answering its id (0 when off);
+//! k.end(id)                its end. Off, none of them evaluates its arguments
+//! Info                     what every kind holds, and what a sink is shown
+//! Type, Value              the field types and their values (below)
+//! Nanos, Ticks             a duration field's value, a time field's value
+//! Event, Phase, Context    what a sink records: a borrowed view
+//! Sink                     the trait a sink meets: enabled, record, flush
+//! install(sink)            the one sink, once; with none, every event is off
+//! installPair(a, b)        or two, both receiving: the fan-out
+//! setLevel(target, level)  a target's most detailed level
+//! setDefaultLevel(level)   the level of every target not named (Warn until set)
+//! filter(spec)             all the program's levels, in CONE_TRACE's grammar
+//! levelOf(target)          the level a target has now
+//! refresh()                every kind's state worked out again
+//! setContextProvider(f)    the runtime's: who is running, and why
+//! flush()                  the sinks' flush
+//! (Message() <- a, b, ..)  a message formatted in place, with no allocation
+//! ticks(), clockFrequency()  the clock events are stamped with
+//! ```
 //!
-//! LEVELS AND TARGETS. A kind has one level; a target, a name such as "actors"
+//! ## Levels and targets
+//!
+//! A kind has one level; a target, a name such as "actors"
 //! or "httpclient", has a most detailed level wanted, by default the default
 //! level, which is Warn until set: a program that installs a sink sees its
 //! errors and warnings. A kind is on when a sink is installed (with none,
@@ -83,13 +89,15 @@
 //! `filter` takes too (filling the program's layer, replacing what the program
 //! set before):
 //!
-//!   spec       = [ directive { "," directive } ]
-//!   directive  = level                  the default level, for every target not named
-//!              | target "=" level       that target's level
-//!              | target                 that target at Trace: everything
-//!   level      = off | error | warn | info | debug | trace     (any case)
-//!   target     = 1 to 32 bytes, none of them `,`, `=` or a space; compared
-//!                exactly, so case matters
+//! ```text
+//! spec       = [ directive { "," directive } ]
+//! directive  = level                  the default level, for every target not named
+//!            | target "=" level       that target's level
+//!            | target                 that target at Trace: everything
+//! level      = off | error | warn | info | debug | trace     (any case)
+//! target     = 1 to 32 bytes, none of them `,`, `=` or a space; compared
+//!              exactly, so case matters
+//! ```
 //!
 //! Spaces and tabs around a directive, a target or a level are ignored, and so
 //! is an empty directive. A bare word is a level when it is a level's name.
@@ -105,7 +113,9 @@
 //! made, and an argument of another type where it is emitted, by the compiler.
 //! A kind has at most four fields; one that needs more is two kinds.
 //!
-//! THE SINK. A struct declaring `is trace.Sink`. `enabled` is asked when a
+//! ## The sink
+//!
+//! A struct declaring `is trace.Sink`. `enabled` is asked when a
 //! kind's state is worked out, under the facade's lock: it may look at the kind,
 //! and may not emit. `record` gets each event of a kind it wanted, on the
 //! thread that made it, possibly many threads at once; the event is borrowed,
@@ -116,18 +126,24 @@
 //! each asked `enabled` for itself and given only the kinds it wanted; the
 //! kind's byte holds one bit for each.
 //!
-//! CONTEXT. Each event carries the time, read once per event that is on
+//! ## Context
+//!
+//! Each event carries the time, read once per event that is on
 //! (QueryPerformanceCounter on Windows, CLOCK_MONOTONIC on POSIX, in ticks of
 //! clockFrequency()), and a Context: the worker running and the cause id, from
 //! the provider a runtime registers (the actors package). The facade knows
 //! nothing of actors; with no provider the worker is noWorker and the cause 0.
 //!
-//! INTERVALS. `begin` answers a fresh id, which `end` is given. Nothing is held
+//! ## Intervals
+//!
+//! `begin` answers a fresh id, which `end` is given. Nothing is held
 //! on a stack or by a thread, so the end may come after an `await`, on another
 //! worker, or from another actor. A begin of a kind that is off answers 0, and
 //! an end given 0 records nothing.
 //!
-//! MACROS AND LAZY ARGUMENTS. emit, log, begin and end are macros, so that an
+//! ## Macros and lazy arguments
+//!
+//! emit, log, begin and end are macros, so that an
 //! argument is substituted where it is used, inside the test of the kind's
 //! state, and never evaluated when the kind is off. Under typed macros each of
 //! their value parameters becomes `lazy` (the comment on each macro names them).

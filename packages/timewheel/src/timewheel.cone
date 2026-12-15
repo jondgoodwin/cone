@@ -11,46 +11,50 @@
 //! completion loop (iocore, next) owns one per loop, waits in the OS until
 //! nextExpiry, and turns what expired hands it into completions.
 //!
-//!   mod loop;
-//!   import time use Duration, Instant, Clock;
-//!   import collections use List;
-//!   import timewheel use *;
+//! ```cone
+//! mod loop;
+//! import time use Duration, Instant, Clock;
+//! import collections use List;
+//! import timewheel use *;
 //!
-//!   fn main() {
-//!     mut clock = Clock.synth();              // or Clock.real()
-//!     mut w = Wheel.make(clock.now());
-//!     imm id = w.insert(clock.now() + Duration.fromSeconds(30), 7u64);
-//!     ... the operation finished in time ...
-//!     w.cancel(id);                           // true: it will never fire
-//!     mut out = List[Expiry]();
-//!     // the loop: wait until w.nextExpiry(), then
-//!     w.expired(clock.now(), &uni out);       // what fired, each once, in order
-//!   }
+//! fn main() {
+//!   mut clock = Clock.synth();              // or Clock.real()
+//!   mut w = Wheel.make(clock.now());
+//!   imm id = w.insert(clock.now() + Duration.fromSeconds(30), 7u64);
+//!   ... the operation finished in time ...
+//!   w.cancel(id);                           // true: it will never fire
+//!   mut out = List[Expiry]();
+//!   // the loop: wait until w.nextExpiry(), then
+//!   w.expired(clock.now(), &uni out);       // what fired, each once, in order
+//! }
 //!
-//!   Wheel.make(now)            an empty wheel, its time starting at now
-//!   w.insert(at, token)        arm a timer for the Instant `at`, in lane 0:
-//!                              a TimerId
-//!   w.insertIn(lane, at, token)   the same in a lane, with its slop
-//!   w.insertPrecise(at, token) arm one that fires on time, however far off
-//!   w.cancel(id)               true if it was pending and now never fires;
-//!                              false, doing nothing, if it fired or was
-//!                              cancelled already
-//!   w.isPending(id)  w.isPrecise(id)
-//!   w.nextExpiry()             Some Instant the loop must next wake at, the
-//!                              earlier of the two below; None, nothing armed
-//!   w.nextPrecise()            Some earliest precise deadline: arm the
-//!                              high-resolution timer for it
-//!   w.nextTimeout()            Some next tick the wheel needs
-//!   w.expired(now, out)        move time on to now and append every timer due
-//!                              to out, an Expiry each: how many
-//!   w.setSlop(lane, d)  w.slopOf(lane)            (LANES AND SLOP)
-//!   w.now()  w.len()  w.isEmpty()  w.stats()
-//!   tick(), tickNanos, levels, slotsPerLevel, lanes
+//! Wheel.make(now)            an empty wheel, its time starting at now
+//! w.insert(at, token)        arm a timer for the Instant `at`, in lane 0:
+//!                            a TimerId
+//! w.insertIn(lane, at, token)   the same in a lane, with its slop
+//! w.insertPrecise(at, token) arm one that fires on time, however far off
+//! w.cancel(id)               true if it was pending and now never fires;
+//!                            false, doing nothing, if it fired or was
+//!                            cancelled already
+//! w.isPending(id)  w.isPrecise(id)
+//! w.nextExpiry()             Some Instant the loop must next wake at, the
+//!                            earlier of the two below; None, nothing armed
+//! w.nextPrecise()            Some earliest precise deadline: arm the
+//!                            high-resolution timer for it
+//! w.nextTimeout()            Some next tick the wheel needs
+//! w.expired(now, out)        move time on to now and append every timer due
+//!                            to out, an Expiry each: how many
+//! w.setSlop(lane, d)  w.slopOf(lane)            (LANES AND SLOP)
+//! w.now()  w.len()  w.isEmpty()  w.stats()
+//! tick(), tickNanos, levels, slotsPerLevel, lanes
 //!
-//!   TimerId.none()  id.isNone()  ==  !=
-//!   Expiry: e.id, e.token, e.deadline (the Instant it was armed for)
+//! TimerId.none()  id.isNone()  ==  !=
+//! Expiry: e.id, e.token, e.deadline (the Instant it was armed for)
+//! ```
 //!
-//! TWO KINDS OF TIMER. A timeout is a timer in the wheel: it fires at the
+//! ## Two kinds of timer
+//!
+//! A timeout is a timer in the wheel: it fires at the
 //! first tick at or after its deadline, so up to a tick late and never
 //! early. A precise timer is in the precise set: it fires when expired is
 //! given an instant at or after its deadline, to the nanosecond the loop
@@ -70,7 +74,9 @@
 //! time.Clock: the real clock, or a synthetic one for tests, which is how
 //! every test here runs, to the nanosecond.
 //!
-//! THE WHEEL. Tokio's shape (Varghese and Lauck's hierarchical wheel): six
+//! ## The wheel
+//!
+//! Tokio's shape (Varghese and Lauck's hierarchical wheel): six
 //! levels of 64 slots, a millisecond the bottom level's slot and each level's
 //! slot 64 of the one below, so the levels span 64 ms, 4.1 s, 4.4 min, 4.7 h,
 //! 12.4 days and 795 days. A timer goes in the level of the highest 6-bit
@@ -118,7 +124,9 @@
 //! and cancelling it does nothing and says so. Nothing is ever delivered
 //! twice, and nothing cancelled is ever delivered.
 //!
-//! LANES AND SLOP. A timer goes in one of 8 lanes (insert uses lane 0). A
+//! ## Lanes and slop
+//!
+//! A timer goes in one of 8 lanes (insert uses lane 0). A
 //! lane's slop is how much later than its tick its timers may fire, in whole
 //! ticks: each is rounded up to the next multiple of the slop on the wheel's
 //! grid, so timers within one slop of one another fire in one wake (Pony's

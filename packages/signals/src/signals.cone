@@ -1,15 +1,23 @@
 //! The signals package: a program hears Ctrl-C or a terminate request as a flag it looks at, and shuts down cleanly
 //! rather than dying mid-write.
 //!
-//!   signals.install(SignalSet.all())?;                    // Ctrl-C and terminate are now flags
-//!   while !signals.take(Signal.Interrupt) { ...work... }  // `take` reads and clears; `received` reads only
+//! ```cone
+//! signals.install(SignalSet.all())?;                    // Ctrl-C and terminate are now flags
+//! while !signals.take(Signal.Interrupt) { ...work... }  // `take` reads and clears; `received` reads only
+//! ```
 //!
 //! The two signals:
-//!   Interrupt  Ctrl-C (Windows: CTRL_C_EVENT; POSIX: SIGINT)
-//!   Terminate  a request to end (Windows: the console's close, the user's logoff and the system's shutdown; POSIX: SIGTERM)
+//!
+//! ```text
+//! Interrupt  Ctrl-C (Windows: CTRL_C_EVENT; POSIX: SIGINT)
+//! Terminate  a request to end (Windows: the console's close, the user's logoff and the system's shutdown; POSIX: SIGTERM)
+//! ```
+//!
 //! Windows' Ctrl-Break is not an Interrupt and is left alone, so it still ends a program that has stopped looking.
 //!
-//! WHAT INSTALLING CHANGES. Once a signal is installed, it no longer ends the program: it sets the flag and nothing
+//! ## What installing changes
+//!
+//! Once a signal is installed, it no longer ends the program: it sets the flag and nothing
 //! else, and Ctrl-C does nothing more until the program looks at the flag. A program that installs and then never looks
 //! cannot be stopped by Ctrl-C (Ctrl-Break on Windows, SIGKILL on POSIX, still can). Install once the program is able to
 //! act on the flag, and look at it from the loop that does the work. Installing again with a larger set adds signals; a
@@ -20,11 +28,15 @@
 //! this package), after which Windows ends the process whether the flag was looked at or not. A program has only that
 //! long to finish. Ctrl-C (Interrupt) is not like this: its handler returns at once and the program runs on as long as it likes.
 //!
-//! ASKING FOR A SHUTDOWN. A program that would rather be asked to end than look at a flag calls
+//! ## Asking for a shutdown
 //!
-//!   signals.requestShutdownOn(SignalSet.all())?;          // once, before main waits
-//!   ... start the actors; each owner of a source of work awaits actors.shutdownRequested() and stops it ...
-//!   let clean = actors.waitForShutdown(grace);            // main, then return
+//! A program that would rather be asked to end than look at a flag calls
+//!
+//! ```cone
+//! signals.requestShutdownOn(SignalSet.all())?;          // once, before main waits
+//! ... start the actors; each owner of a source of work awaits actors.shutdownRequested() and stops it ...
+//! let clean = actors.waitForShutdown(grace);            // main, then return
+//! ```
 //!
 //! It installs the set, and what it changes is this: THE FIRST Ctrl-C (or terminate) asks for a shutdown, as
 //! actors.requestShutdown() does, and ends nothing itself; A SECOND ENDS THE PROGRAM AT ONCE, so one stuck in its grace
@@ -32,32 +44,42 @@
 //! that does not, and does not look at actors.isShutdownRequested() either, runs on after the first Ctrl-C. The first
 //! and second are counted across the whole set (an Interrupt then a Terminate is a second), from the call on. The
 //! second ends the process with
-//!   Interrupt   130
-//!   Terminate   143 on POSIX (128 + SIGTERM); 0xC000013A on Windows, what the console's default handler exits with
+//!
+//! ```text
+//! Interrupt   130
+//! Terminate   143 on POSIX (128 + SIGTERM); 0xC000013A on Windows, what the console's default handler exits with
+//! ```
+//!
 //! by the second signal's own kind, and nothing more of the program runs: no finalizer, no flush of buffered output.
 //! The flags are set as for `install`. A signal installed by `install` alone and not in the set stays a flag, and
 //! calling again with another set adds to it. While nothing arrives it costs nothing: on Windows no thread is added
 //! (the system makes one for each event, and it makes the request); on Linux one thread is started by the first call,
 //! asleep in the read of a pipe the handler writes to, and it ends once it has made the request.
 //!
-//! WHY THE HANDLER DOES SO LITTLE. For a signal that is only installed it does one thing, an atomic store of a bit in
-//! one word. On POSIX a
-//! handler runs on whatever thread the signal interrupted, between any two instructions, and may call only
-//! async-signal-safe functions: it must not allocate, take a lock, print, or touch a collection the program may be in the
-//! middle of using. A lock-free atomic store is safe there. For a signal in requestShutdownOn's set it adds only atomic
-//! operations and one of two calls that are async-signal-safe: `write` of one byte to the pipe, once in the program's
-//! life, or `_exit`. On Windows the handler runs on a fresh thread the system
-//! creates for it, concurrent with the rest of the program, so the same care holds for another reason: the words are
-//! shared with the other threads and only an atomic operation on them is safe. It is an ordinary thread, so there the
-//! handler calls actors.requestShutdown() itself, as any plain thread may. A signal arriving twice before the flag is
-//! taken is one signal (it is a flag, not a count).
-//!
-//! POSIX installs with `sigaction` and SA_RESTART, so a system call the signal interrupts is restarted rather than failing
-//! with EINTR. A program blocked in a call that does not restart (a sleep) wakes late rather than at once; look at the
-//! flag between calls. Where another library has installed its own handler for the same signal (SDL does, for SIGINT and
-//! SIGTERM, once its events start), whichever installed last is the one that runs; install this one after.
-//!
-//! Linux and Windows only. Delivering a signal as an event to actors and cancel groups is a later change.
+//! A complete program using the package: `examples/countuntil.cone`.
+
+// Implementation notes, not part of the guide.
+//
+// Why the handler does so little
+//
+// For a signal that is only installed it does one thing, an atomic store of a bit in
+// one word. On POSIX a
+// handler runs on whatever thread the signal interrupted, between any two instructions, and may call only
+// async-signal-safe functions: it must not allocate, take a lock, print, or touch a collection the program may be in the
+// middle of using. A lock-free atomic store is safe there. For a signal in requestShutdownOn's set it adds only atomic
+// operations and one of two calls that are async-signal-safe: `write` of one byte to the pipe, once in the program's
+// life, or `_exit`. On Windows the handler runs on a fresh thread the system
+// creates for it, concurrent with the rest of the program, so the same care holds for another reason: the words are
+// shared with the other threads and only an atomic operation on them is safe. It is an ordinary thread, so there the
+// handler calls actors.requestShutdown() itself, as any plain thread may. A signal arriving twice before the flag is
+// taken is one signal (it is a flag, not a count).
+//
+// POSIX installs with `sigaction` and SA_RESTART, so a system call the signal interrupts is restarted rather than failing
+// with EINTR. A program blocked in a call that does not restart (a sleep) wakes late rather than at once; look at the
+// flag between calls. Where another library has installed its own handler for the same signal (SDL does, for SIGINT and
+// SIGTERM, once its events start), whichever installed last is the one that runs; install this one after.
+//
+// Linux and Windows only. Delivering a signal as an event to actors and cancel groups is a later change.
 
 mod signals;
 

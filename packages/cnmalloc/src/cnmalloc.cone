@@ -3,69 +3,87 @@
 //! It is off by default: nothing links it unless a program asks (README.md, "Linking it").
 //!
 //! TWO DESIGNS, AND WHICH ONE A PROGRAM GETS (row 533)
-//!   Design 1 gives each size class a lock. Design 2 (row 454, "THE SECOND DESIGN" below) takes and gives small cells with one
-//!   atomic each. CNMALLOC=design=lock or design=lockfree chooses. When it names neither:
-//!     Windows (x64), behind the shim (cn.lib): design 2, lock-free.
-//!     Linux: design 1, until its rows are measured there. A Linux program uses the C runtime's allocator unless it links
-//!     cnmalloc itself.
-//!     A heap with no shim behind it (cnm_make; cnm_boot(false), as allocheap's is): design 1, on both systems, because
-//!     design 2's allocate and free are C in the shim. Told design=lockfree, such a heap still takes it and can serve large
-//!     blocks only: a small allocation there calls a function nobody installed.
-//!   x64 only: design 2's memory orderings are checked nowhere else (shim/cn_plat.h refuses other processors).
+//!
+//! ```text
+//! Design 1 gives each size class a lock. Design 2 (row 454, "THE SECOND DESIGN" below) takes and gives small cells with one
+//! atomic each. CNMALLOC=design=lock or design=lockfree chooses. When it names neither:
+//!   Windows (x64), behind the shim (cn.lib): design 2, lock-free.
+//!   Linux: design 1, until its rows are measured there. A Linux program uses the C runtime's allocator unless it links
+//!   cnmalloc itself.
+//!   A heap with no shim behind it (cnm_make; cnm_boot(false), as allocheap's is): design 1, on both systems, because
+//!   design 2's allocate and free are C in the shim. Told design=lockfree, such a heap still takes it and can serve large
+//!   blocks only: a small allocation there calls a function nobody installed.
+//! x64 only: design 2's memory orderings are checked nowhere else (shim/cn_plat.h refuses other processors).
+//! ```
 //!
 //! The heap has no per-thread state. Everything a thread touches is under a lock or is read-only. (Row 426's
 //! optional workers' cache is the one per-thread thing, and it is in shim/cn_shim.c, outside the heap: a cached
 //! cell stays counted as used here, see "The workers' cache" below.)
 //!
 //! THE FOUR PARTS
-//!   OS layer     os.cone is the interface (reserve, commit, decommit, release), oswin.cone the Windows
-//!                implementation (VirtualAlloc, VirtualFree) and oslinux.cone the Linux one (mmap, mprotect, madvise,
-//!                munmap; row 550). osplat.cone picks the one the build targets, and is the only name this file uses.
-//!                The layer is the only code that asks the system for memory, time, a lock, a timer or the settings.
-//!   Reservation  "reserve with room, commit as it grows": a large block's own OS reservation, with address space
-//!                to grow in place (largeAlloc, largeResize below). INTERFACE: largeAlloc(n, align) -> block,
-//!                largeResize(p, n) -> grows or shrinks in place when it can, largeFree(p). The second API set
-//!                hands this to pools as a capacity that grows (Jon's declared-capacity idea).
-//!   Page pool    64 KiB pages carved from one reservation; INTERFACE: poolTake(need) -> a page whose first `need`
-//!                bytes are committed (lowest address first, committed-empty before decommitted before fresh
-//!                address), poolPut(page) -> an empty page comes back (it may be decommitted at once or later),
-//!                giveRun / cnm_collect -> the give-back. The second API set hands runs of pages to pools as slabs;
-//!                this version's interface is one page at a time, which is what the size classes use.
-//!   Size classes the first client of both: one lock per class, cells cut from pages, no header anywhere.
+//!
+//! ```cone
+//! OS layer     os.cone is the interface (reserve, commit, decommit, release), oswin.cone the Windows
+//!              implementation (VirtualAlloc, VirtualFree) and oslinux.cone the Linux one (mmap, mprotect, madvise,
+//!              munmap; row 550). osplat.cone picks the one the build targets, and is the only name this file uses.
+//!              The layer is the only code that asks the system for memory, time, a lock, a timer or the settings.
+//! Reservation  "reserve with room, commit as it grows": a large block's own OS reservation, with address space
+//!              to grow in place (largeAlloc, largeResize below). INTERFACE: largeAlloc(n, align) -> block,
+//!              largeResize(p, n) -> grows or shrinks in place when it can, largeFree(p). The second API set
+//!              hands this to pools as a capacity that grows (Jon's declared-capacity idea).
+//! Page pool    64 KiB pages carved from one reservation; INTERFACE: poolTake(need) -> a page whose first `need`
+//!              bytes are committed (lowest address first, committed-empty before decommitted before fresh
+//!              address), poolPut(page) -> an empty page comes back (it may be decommitted at once or later),
+//!              giveRun / cnm_collect -> the give-back. The second API set hands runs of pages to pools as slabs;
+//!              this version's interface is one page at a time, which is what the size classes use.
+//! Size classes the first client of both: one lock per class, cells cut from pages, no header anywhere.
+//! ```
 //!
 //! LARGE BLOCKS AND THEIR COMMIT (row 547)
-//!   A freed large block (above 32 KiB) stays committed in the cache, under largecap and the give-back delay. When a
-//!   request takes it, the block keeps at most (request rounded up to 4 KiB) + largeSlack committed bytes while it
-//!   lives; the rest is decommitted. THE BOUND: a live large block never holds more than request + largeSlack
-//!   committed (default 256 KiB, CNMALLOC=largeslack=<bytes>; 0 keeps only the request). Beyond the bound nothing
-//!   changes: the cached bytes stay under largecap and the delay. The slack exists because the block usually grows
-//!   again at once (a List's realloc), and a tail decommitted and committed again faults every page twice.
-//!   Why 256 KiB: it is the smallest slack that keeps the whole saving (havlak's faults and decommits match no trim at
-//!   all), so the saving doesn't hang on one program's sizes. 128 KiB keeps 99.7% but sits on the knee (havlak still
-//!   decommits and regrows about 1,070 times). The cost over 128 KiB is about 2 MiB on a workload built to stress the
-//!   bound (16 freed 3 MiB blocks, then 2,000 live 40-200 KiB blocks: +4.1 MiB, +1.7% over trimming to the request).
+//!
+//! ```text
+//! A freed large block (above 32 KiB) stays committed in the cache, under largecap and the give-back delay. When a
+//! request takes it, the block keeps at most (request rounded up to 4 KiB) + largeSlack committed bytes while it
+//! lives; the rest is decommitted. THE BOUND: a live large block never holds more than request + largeSlack
+//! committed (default 256 KiB, CNMALLOC=largeslack=<bytes>; 0 keeps only the request). Beyond the bound nothing
+//! changes: the cached bytes stay under largecap and the delay. The slack exists because the block usually grows
+//! again at once (a List's realloc), and a tail decommitted and committed again faults every page twice.
+//! Why 256 KiB: it is the smallest slack that keeps the whole saving (havlak's faults and decommits match no trim at
+//! all), so the saving doesn't hang on one program's sizes. 128 KiB keeps 99.7% but sits on the knee (havlak still
+//! decommits and regrows about 1,070 times). The cost over 128 KiB is about 2 MiB on a workload built to stress the
+//! bound (16 freed 3 MiB blocks, then 2,000 live 40-200 KiB blocks: +4.1 MiB, +1.7% over trimming to the request).
+//! ```
 //!
 //! LOCK ORDER (the whole of it)
-//!   a class lock, THEN the pool lock, then (inside giveRun) nothing; never the reverse. The large table's lock
-//!   is taken alone (it never holds a class or pool lock, and takes none while held). The timer's lock is taken
-//!   alone and never while any other cnmalloc lock is held. Operating-system calls (commit, decommit) may happen
-//!   while a class lock and the pool lock are held in this version; they are counted (the pool's commitCalls and
-//!   decommitCalls, the large table's sysCalls).
+//!
+//! ```text
+//! a class lock, THEN the pool lock, then (inside giveRun) nothing; never the reverse. The large table's lock
+//! is taken alone (it never holds a class or pool lock, and takes none while held). The timer's lock is taken
+//! alone and never while any other cnmalloc lock is held. Operating-system calls (commit, decommit) may happen
+//! while a class lock and the pool lock are held in this version; they are counted (the pool's commitCalls and
+//! decommitCalls, the large table's sysCalls).
+//! ```
 //!
 //! THE CONCURRENCY RULE
-//!   Everything about a page that holds cells of class c (its descriptor, its cells' free list, its bit in c's
-//!   bitmap) is read and written only under c's lock. The one exception is free()'s read of the descriptor's
-//!   class (see freeSmall). A page's class is changed only by the pool, under the pool lock, while the page is
-//!   empty and in no class's hands. No atomics, no lock-free path. (That is the lock design, design 1. The second
-//!   design (row 454) keeps the lock for everything but a page's cells, which are bits in a second descriptor taken
-//!   and given by one atomic operation each: "THE SECOND DESIGN" below has its rules.)
+//!
+//! ```text
+//! Everything about a page that holds cells of class c (its descriptor, its cells' free list, its bit in c's
+//! bitmap) is read and written only under c's lock. The one exception is free()'s read of the descriptor's
+//! class (see freeSmall). A page's class is changed only by the pool, under the pool lock, while the page is
+//! empty and in no class's hands. No atomics, no lock-free path. (That is the lock design, design 1. The second
+//! design (row 454) keeps the lock for everything but a page's cells, which are bits in a second descriptor taken
+//! and given by one atomic operation each: "THE SECOND DESIGN" below has its rules.)
+//! ```
 //!
 //! ADDRESS SPACE
-//!   One reservation (size a setting, default 64 GiB) holds every small-block page. (p - base) < size is the
-//!   ownership test. A page is (p - base) >> 16. Descriptors (64 bytes each) are in a second reservation, one per
-//!   page, committed 4 KiB at a time as pages come into use; nothing is in a page but cells. The classes' and
-//!   the pool's bitmaps (three levels, so the lowest page with a free cell is three find-first-set operations)
-//!   are in a third reservation, committed in 4 KiB chunks as bits are first set.
+//!
+//! ```text
+//! One reservation (size a setting, default 64 GiB) holds every small-block page. (p - base) < size is the
+//! ownership test. A page is (p - base) >> 16. Descriptors (64 bytes each) are in a second reservation, one per
+//! page, committed 4 KiB at a time as pages come into use; nothing is in a page but cells. The classes' and
+//! the pool's bitmaps (three levels, so the lowest page with a free cell is three find-first-set operations)
+//! are in a third reservation, committed in 4 KiB chunks as bits are first set.
+//! ```
 //!
 //! This package is C-named (`mod @c`): no prelude, no core, no globals, no runtime of Cone's. Each function takes
 //! the heap, an address made by cnm_create; shim/cn_shim.c holds the one global that points at the process's heap

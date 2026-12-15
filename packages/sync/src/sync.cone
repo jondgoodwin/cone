@@ -15,51 +15,71 @@
 //! import: it needs nothing of the OS (as Rust keeps its atomics in
 //! `core::sync::atomic`). core.cone's ATOMIC VALUES section is its guide.
 //!
-//!   Arc            Rc whose count is atomic: `Arc[imm, T](...)`  (SHARED OWNERS)
-//!   futexWait, futexWaitTimeout, futexWake, futexWakeAll         (THE FUTEX)
-//!   Mutex          one thread at a time                          (THE LOCKS)
-//!   Rwlock         many readers, or one writer
-//!   Arc[Mutex, T], Arc[Rwlock, T]  a borrow takes the lock      (LOCK PERMISSIONS)
-//!   Condvar        sleep until another thread says something changed
-//!   Semaphore      a count of permits, taken and given back
-//!   Once           a function run exactly once, however many threads ask
-//!   Channel[T]     values sent by many threads, or one, taken by one
-//!                                                                (CHANNELS)
-//!   Oneshot[T]     one value, sent once, from one thread to one (ONE-SHOTS)
-//!   latestCell(n)  LatestWriter, LatestReader: the newest value of up to n
-//!                  bytes, read whole by any number of readers  (LATEST-VALUE CELLS)
+//! ```text
+//! Arc            Rc whose count is atomic: `Arc[imm, T](...)`  (SHARED OWNERS)
+//! futexWait, futexWaitTimeout, futexWake, futexWakeAll         (THE FUTEX)
+//! Mutex          one thread at a time                          (THE LOCKS)
+//! Rwlock         many readers, or one writer
+//! Arc[Mutex, T], Arc[Rwlock, T]  a borrow takes the lock      (LOCK PERMISSIONS)
+//! Condvar        sleep until another thread says something changed
+//! Semaphore      a count of permits, taken and given back
+//! Once           a function run exactly once, however many threads ask
+//! Channel[T]     values sent by many threads, or one, taken by one
+//!                                                              (CHANNELS)
+//! Oneshot[T]     one value, sent once, from one thread to one (ONE-SHOTS)
+//! latestCell(n)  LatestWriter, LatestReader: the newest value of up to n
+//!                bytes, read whole by any number of readers  (LATEST-VALUE CELLS)
+//! ```
 //!
-//! THE FUTEX. The foundation every lock here is built on, and what the thread
+//! ## The futex
+//!
+//! The foundation every lock here is built on, and what the thread
 //! package's parking is built on: a 32-bit atomic word that threads sleep on
 //! while it holds a value, and are woken from.
 //!
 //! - `sync.futexWait(&word, expected)`: if the word still holds `expected`
-//!   -- checked by the OS atomically with going to sleep, so a change and
-//!   wake made between the caller's own check and this call is not missed --
-//!   sleep until woken. It returns when it was woken, when the word already
-//!   differed, or spuriously, which the OS permits. So a caller loops:
 //!
-//!     while word.load() == 0u32 {
-//!       sync.futexWait(&word, 0u32);
-//!     }
+//! ```cone
+//! -- checked by the OS atomically with going to sleep, so a change and
+//! wake made between the caller's own check and this call is not missed --
+//! sleep until woken. It returns when it was woken, when the word already
+//! differed, or spuriously, which the OS permits. So a caller loops:
+//!
+//!   while word.load() == 0u32 {
+//!     sync.futexWait(&word, 0u32);
+//!   }
+//! ```
 //!
 //! - `sync.futexWaitTimeout(&word, expected, d)`: the same, sleeping at most
-//!   d, a Duration of the time package. It returns false only when the
-//!   timeout passed; true otherwise. On Windows the timeout is rounded up to
-//!   whole milliseconds, and its resolution is the system's timer tick, up to
-//!   15.6 ms: a 30 ms timeout may take 45; a timeout of 2^32 - 1 ms (49.7
-//!   days) or more is that long, not forever. On Linux it is to the
-//!   nanosecond, as the kernel's timers go. Zero, or a negative duration,
-//!   checks the word and returns false at once if it still holds `expected`.
-//! - `sync.futexWake(&word)` wakes one thread waiting on the word, and
-//!   `futexWakeAll(&word)` every one. A wake is not remembered: with no thread
-//!   waiting it does nothing, so store the new value first, then wake.
-//! - The word is an Atomic[u32], taken by any reference, as its own operations
-//!   are. Nothing checks that it stays alive while any thread may wait on it or
-//!   wake it: the caller keeps that true. It is 32 bits because Linux's futex
-//!   is. Waiting and waking reach only the threads of this process.
 //!
-//! THE LOCKS: Mutex, Rwlock, Condvar and Once. Each is built on the futex
+//! ```text
+//! d, a Duration of the time package. It returns false only when the
+//! timeout passed; true otherwise. On Windows the timeout is rounded up to
+//! whole milliseconds, and its resolution is the system's timer tick, up to
+//! 15.6 ms: a 30 ms timeout may take 45; a timeout of 2^32 - 1 ms (49.7
+//! days) or more is that long, not forever. On Linux it is to the
+//! nanosecond, as the kernel's timers go. Zero, or a negative duration,
+//! checks the word and returns false at once if it still holds `expected`.
+//! ```
+//!
+//! - `sync.futexWake(&word)` wakes one thread waiting on the word, and
+//!
+//! ```text
+//! `futexWakeAll(&word)` every one. A wake is not remembered: with no thread
+//! waiting it does nothing, so store the new value first, then wake.
+//! ```
+//!
+//! - The word is an Atomic[u32], taken by any reference, as its own operations
+//!
+//! ```text
+//! are. Nothing checks that it stays alive while any thread may wait on it or
+//! wake it: the caller keeps that true. It is 32 bits because Linux's futex
+//! is. Waiting and waking reach only the threads of this process.
+//! ```
+//!
+//! ## The locks
+//!
+//! Mutex, Rwlock, Condvar and Once. Each is built on the futex
 //! alone, not on the OS's own locks, as Rust's standard library has built its
 //! own since 2022: each is one Atomic[u32] (Rwlock, two), holds no OS handle,
 //! needs no finalizer, and may be moved while nobody holds or waits on it.
@@ -67,27 +87,33 @@
 //! by `make()`, and every operation takes it by any reference, even `imm`, as
 //! Atomic's do: a lock is shared by all the threads that use it.
 //!
-//!   imm lock Mutex;             // both set by the module's init:
-//!   mut names List[u64];        //   Mutex.make(), List[u64]()
+//! ```cone
+//! imm lock Mutex;             // both set by the module's init:
+//! mut names List[u64];        //   Mutex.make(), List[u64]()
 //!
-//!   fn add(n u64) {             // called from any number of threads
-//!     lock.lock();
-//!     names.push(n);            // touched only while `lock` is held
-//!     lock.unlock();
-//!   }
+//! fn add(n u64) {             // called from any number of threads
+//!   lock.lock();
+//!   names.push(n);            // touched only while `lock` is held
+//!   lock.unlock();
+//! }
+//! ```
 //!
-//! LOCK PERMISSIONS. Mutex and Rwlock are lock permissions too: written in
+//! ## Lock permissions
+//!
+//! Mutex and Rwlock are lock permissions too: written in
 //! the permission slot of an `Arc`, the lock lives in each allocation's header
 //! beside the count, and the compiler takes it and gives it back, so nothing
 //! reaches the value unlocked:
 //!
-//!   alias Counter = Arc[Mutex, Count];
-//!   imm c = Counter(0u64);   // allocated with its Mutex, unlocked
-//!   {
-//!     imm n = &uni *c;           // takes the lock, waiting while another holds it
-//!     n.total += 1u64;           // n's last use: the lock is given back after it
-//!   }
-//!   (&uni *c).total += 1u64;     // taken and given back within the statement
+//! ```cone
+//! alias Counter = Arc[Mutex, Count];
+//! imm c = Counter(0u64);   // allocated with its Mutex, unlocked
+//! {
+//!   imm n = &uni *c;           // takes the lock, waiting while another holds it
+//!   n.total += 1u64;           // n's last use: the lock is given back after it
+//! }
+//! (&uni *c).total += 1u64;     // taken and given back within the statement
+//! ```
 //!
 //! The `Arc` itself gives no access to its value: no field is read or written,
 //! and no method called, except through a borrow. A borrow that may write
@@ -104,7 +130,9 @@
 //! is in the header, which no program names, so no wait is offered while one
 //! is held.
 //!
-//! PLAIN LOCKS ARE UNCHECKED. A Mutex or Rwlock held as a value is a plain
+//! ## Plain locks are unchecked
+//!
+//! A Mutex or Rwlock held as a value is a plain
 //! lock, with explicit `lock()` and `unlock()`, guarding nothing the compiler
 //! can see: WHAT IT PROTECTS IS THE PROGRAM'S TO KEEP. Nothing stops a thread
 //! reaching the data without taking the lock, or keeping a reference to it
@@ -112,24 +140,45 @@
 //! holds. So:
 //!
 //! - Every `lock` is paired with one `unlock` on the same thread, and the data
-//!   is reached only between them.
+//!
+//! ```text
+//! is reached only between them.
+//! ```
+//!
 //! - A lock is not reentrant: a thread that locks a Mutex it already holds
-//!   sleeps forever.
+//!
+//! ```text
+//! sleeps forever.
+//! ```
+//!
 //! - Unlocking a lock that is not locked is detected where it is cheap to --
-//!   the unlock sees that nothing held it -- and ends the program with a
-//!   message on stderr. Unlocking one another thread holds is not detected.
+//!
+//! ```text
+//! the unlock sees that nothing held it -- and ends the program with a
+//! message on stderr. Unlocking one another thread holds is not detected.
+//! ```
+//!
 //! - A thread that ends while holding a lock leaves it locked forever: there is
-//!   no poisoning, since Cone has no panics that unwind; a panic ends the whole
-//!   process.
+//!
+//! ```text
+//! no poisoning, since Cone has no panics that unwind; a panic ends the whole
+//! process.
+//! ```
+//!
 //! - Moving or dropping a lock while any thread holds it or waits on it is the
-//!   program's error, and is not detected.
+//!
+//! ```text
+//! program's error, and is not detected.
+//! ```
 //!
 //! Mutex: one thread at a time.
 //!
-//!   Mutex.make()        an unlocked Mutex
-//!   m.lock()            take it, sleeping while another thread holds it
-//!   m.unlock()          give it up, waking a thread waiting for it
-//!   m.tryLock()         take it if nobody holds it: whether it was taken
+//! ```text
+//! Mutex.make()        an unlocked Mutex
+//! m.lock()            take it, sleeping while another thread holds it
+//! m.unlock()          give it up, waking a thread waiting for it
+//! m.tryLock()         take it if nobody holds it: whether it was taken
+//! ```
 //!
 //! Rwlock: any number of readers at once, or one writer alone. A reader and a
 //! writer are only what the program calls them: a read lock is shared, and
@@ -138,30 +187,34 @@
 //! cannot starve it. At most 2^30 - 2 readers may hold it at once; one more
 //! ends the program.
 //!
-//!   Rwlock.make()       an unlocked Rwlock
-//!   l.readLock()  l.readUnlock()  l.tryReadLock()
-//!   l.writeLock()  l.writeUnlock()  l.tryWriteLock()
+//! ```text
+//! Rwlock.make()       an unlocked Rwlock
+//! l.readLock()  l.readUnlock()  l.tryReadLock()
+//! l.writeLock()  l.writeUnlock()  l.tryWriteLock()
+//! ```
 //!
 //! Condvar: a thread sleeps, holding no lock, until another says that what it
 //! waits for may have changed. It is always used with a Mutex that guards what
 //! is waited for, and a waiter always loops, rechecking under the lock, since
 //! a wait may return spuriously and another thread may get there first:
 //!
-//!     m.lock();
-//!     while buffer.isEmpty() {
-//!       ready.condWait(&m);   // unlocks m, sleeps, locks m again
-//!     }
-//!     ... take from the buffer ...
-//!     m.unlock();
+//! ```cone
+//!   m.lock();
+//!   while buffer.isEmpty() {
+//!     ready.condWait(&m);   // unlocks m, sleeps, locks m again
+//!   }
+//!   ... take from the buffer ...
+//!   m.unlock();
 //!
-//!   Condvar.make()               a Condvar
-//!   c.condWait(&m)               unlock m, sleep until notified, lock m
-//!                                again. m must be locked by this thread.
-//!   c.condWaitTimeout(&m, d)     the same, sleeping at most d, a Duration
-//!                                (as futexWaitTimeout rounds it): false
-//!                                only if the timeout passed
-//!   c.notifyOne()                wake one waiting thread
-//!   c.notifyAll()                wake every waiting thread
+//! Condvar.make()               a Condvar
+//! c.condWait(&m)               unlock m, sleep until notified, lock m
+//!                              again. m must be locked by this thread.
+//! c.condWaitTimeout(&m, d)     the same, sleeping at most d, a Duration
+//!                              (as futexWaitTimeout rounds it): false
+//!                              only if the timeout passed
+//! c.notifyOne()                wake one waiting thread
+//! c.notifyAll()                wake every waiting thread
+//! ```
 //!
 //! (The wait is `condWait`, as the futex's is `futexWait`.)
 //!
@@ -181,12 +234,14 @@
 //! semaphore is also how a thread says "one more item is ready"). A program
 //! that wants at most n at once releases only what it acquired.
 //!
-//!   Semaphore.make(n)          a semaphore holding n permits
-//!   s.acquire()                take a permit, sleeping while there is none
-//!   s.tryAcquire()             take one if there is: whether it did
-//!   s.acquireTimeout(d)        the same, sleeping at most d, a Duration:
-//!                              false only if no permit came by then
-//!   s.release()                add a permit, waking a sleeper
+//! ```text
+//! Semaphore.make(n)          a semaphore holding n permits
+//! s.acquire()                take a permit, sleeping while there is none
+//! s.tryAcquire()             take one if there is: whether it did
+//! s.acquireTimeout(d)        the same, sleeping at most d, a Duration:
+//!                            false only if no permit came by then
+//! s.release()                add a permit, waking a sleeper
+//! ```
 //!
 //! A permit belongs to no thread: any thread may release. Sleepers are not
 //! served in any order. It is built on the futex, not on a Condvar, so no Mutex
@@ -201,11 +256,13 @@
 //! once and called through the reference, since a Once is for the cold path of a
 //! start-up and nothing here is worth inlining:
 //!
-//!   Once.make()               a Once whose function has not run
-//!   o.callOnce(f)             run f() if no call on this Once has run one
-//!   o.callOnceWith(arg, f)    run f(arg) likewise. `arg` is moved in, and
-//!                             dropped unused when another call ran first.
-//!   o.isCompleted()           whether a call has run its function to the end
+//! ```text
+//! Once.make()               a Once whose function has not run
+//! o.callOnce(f)             run f() if no call on this Once has run one
+//! o.callOnceWith(arg, f)    run f(arg) likewise. `arg` is moved in, and
+//!                           dropped unused when another call ran first.
+//! o.isCompleted()           whether a call has run its function to the end
+//! ```
 //!
 //! A function run by a Once that calls the same Once sleeps forever.
 //!
@@ -214,7 +271,9 @@
 //! Rust's), since each must be one instruction and Atomic's `Ordered` forms
 //! choose theirs as the program runs.
 //!
-//! CHANNELS. A channel is a pipe between threads with two ends: whoever holds
+//! ## Channels
+//!
+//! A channel is a pipe between threads with two ends: whoever holds
 //! a sending end puts values in, and whoever holds the receiving end takes
 //! them out, oldest first. A Channel[T] has one receiver, and comes in three
 //! kinds. Two have any number of senders (MPSC), and their ends are the same
@@ -227,116 +286,149 @@
 //! pipeline's stage, a thread's own log buffer). The receiver waits only
 //! while the channel is empty.
 //!
-//!   mut tx Sender[u64];
-//!   mut rx Receiver[u64];
-//!   tx, rx = Channel[u64].make();      // the two ends; or .bounded(1024)
-//!   imm tx2 = tx.clone();              // a second sender, said out loud
-//!   thread.start(tx2, &producer);      // an end moves to another thread
-//!   tx <- 7u64;                        // send; or tx.send(7u64)
-//!   mut more = true;
-//!   while more {
-//!     match rx.recv() {                // waits; None once closed and empty
-//!       case imm v Some {total = total + v.value;}
-//!       case is None[u64] {more = false;}
-//!     }
+//! ```cone
+//! mut tx Sender[u64];
+//! mut rx Receiver[u64];
+//! tx, rx = Channel[u64].make();      // the two ends; or .bounded(1024)
+//! imm tx2 = tx.clone();              // a second sender, said out loud
+//! thread.start(tx2, &producer);      // an end moves to another thread
+//! tx <- 7u64;                        // send; or tx.send(7u64)
+//! mut more = true;
+//! while more {
+//!   match rx.recv() {                // waits; None once closed and empty
+//!     case imm v Some {total = total + v.value;}
+//!     case is None[u64] {more = false;}
 //!   }
+//! }
 //!
-//!   Channel[T].make()        a new unbounded channel: its Sender[T] and its
-//!                            Receiver[T], a tuple assigned to two variables
-//!                            declared first (a declaration cannot yet take a
-//!                            tuple apart)
-//!   Channel[T].bounded(n)    a new bounded channel, holding at most n values:
-//!                            n rounded up to a power of two, and 0 taken as 1
-//!   Channel[T].spsc(n)       a new single-sender channel, holding at most n
-//!                            values, rounded as bounded's are: its
-//!                            SoloSender[T] and its Receiver[T]
-//!   tx.send(v)               put v in, waiting while a bounded channel is
-//!                            full. None once it is in, or Some(v), the value
-//!                            handed back, when the receiver has gone or
-//!                            closed the channel -- which wakes a send
-//!                            waiting for room, to hand its value back too
-//!   tx <- v                  the same: `<-`, Cone's append, is send. It
-//!                            borrows tx as `mut`, as `+=` does, so tx is a
-//!                            `var` variable or a reference to a Sender;
-//!                            `tx <- (a, b)` sends each in turn
-//!   tx.trySend(v)            send, but never waiting: Some(v) back when a
-//!                            bounded channel is full, too
-//!   tx.sendTimeout(v, d)     send, waiting at most d, a Duration, for room
-//!                            (the futex's resolution: it may run over by a
-//!                            tick): Some(v) back when none came
-//!   tx.clone()               another Sender on the same channel (not a
-//!                            SoloSender: it has none)
-//!   tx.isClosed()            whether the channel is closed, so that a
-//!                            trySend handed back on an open channel found
-//!                            it full
-//!   rx.recv()              the next value, waiting while there is none;
-//!                            None once the channel is closed and every value
-//!                            sent has been taken
-//!   rx.tryRecv()             the next value if one is there; never waits
-//!   rx.recvTimeout(d)        recv, waiting at most d, a Duration (the
-//!                            futex's resolution: it may run over by a tick)
-//!   rx.close()               refuse every later send, handing its value
-//!                            back; what was sent before still comes out
-//!   rx.isClosed()            whether it is closed: nothing more will arrive
+//! Channel[T].make()        a new unbounded channel: its Sender[T] and its
+//!                          Receiver[T], a tuple assigned to two variables
+//!                          declared first (a declaration cannot yet take a
+//!                          tuple apart)
+//! Channel[T].bounded(n)    a new bounded channel, holding at most n values:
+//!                          n rounded up to a power of two, and 0 taken as 1
+//! Channel[T].spsc(n)       a new single-sender channel, holding at most n
+//!                          values, rounded as bounded's are: its
+//!                          SoloSender[T] and its Receiver[T]
+//! tx.send(v)               put v in, waiting while a bounded channel is
+//!                          full. None once it is in, or Some(v), the value
+//!                          handed back, when the receiver has gone or
+//!                          closed the channel -- which wakes a send
+//!                          waiting for room, to hand its value back too
+//! tx <- v                  the same: `<-`, Cone's append, is send. It
+//!                          borrows tx as `mut`, as `+=` does, so tx is a
+//!                          `var` variable or a reference to a Sender;
+//!                          `tx <- (a, b)` sends each in turn
+//! tx.trySend(v)            send, but never waiting: Some(v) back when a
+//!                          bounded channel is full, too
+//! tx.sendTimeout(v, d)     send, waiting at most d, a Duration, for room
+//!                          (the futex's resolution: it may run over by a
+//!                          tick): Some(v) back when none came
+//! tx.clone()               another Sender on the same channel (not a
+//!                          SoloSender: it has none)
+//! tx.isClosed()            whether the channel is closed, so that a
+//!                          trySend handed back on an open channel found
+//!                          it full
+//! rx.recv()              the next value, waiting while there is none;
+//!                          None once the channel is closed and every value
+//!                          sent has been taken
+//! rx.tryRecv()             the next value if one is there; never waits
+//! rx.recvTimeout(d)        recv, waiting at most d, a Duration (the
+//!                          futex's resolution: it may run over by a tick)
+//! rx.close()               refuse every later send, handing its value
+//!                          back; what was sent before still comes out
+//! rx.isClosed()            whether it is closed: nothing more will arrive
+//! ```
 //!
 //! - The ends are move types. A Sender's `clone` is the only way to another
-//!   (a clone method does not make a type copyable); a Receiver has no clone,
-//!   so there is exactly one, and one thread takes from it: the methods that
-//!   take values, and close, take it as `&uni`. A SoloSender has no clone
-//!   either, so there is exactly one, and its sends take it as `&uni` too: a
-//!   producer holds it in a `var` variable (`mut t = tx;` of a parameter).
-//!   That the channel has one sender is known from the type, not trusted.
-//! - The channel ends with its ends, and nothing panics. The last Sender's
-//!   death closes it, or the SoloSender's: the receiver takes what is left,
-//!   then recv answers None. The Receiver's death closes it too: each send
-//!   waiting for room wakes, each send then and later gets its value back,
-//!   and each value still in the channel is finalized there, once. The
-//!   memory goes when both sides have.
-//! - A bounded channel's send waits for as long as the channel stays full:
-//!   a receiver that stops taking without going leaves its senders waiting
-//!   for good. Where that may happen -- two threads each sending to the
-//!   other, say -- send with trySend or sendTimeout, or unbounded.
-//! - The two MPSC kinds share their ends' types, so what takes a Sender[T]
-//!   takes either: the kind is the constructor's choice alone. An unbounded
-//!   channel is never full, so its trySend and sendTimeout are its send.
-//!   Every kind's receiving end is a Receiver[T], so what takes one takes
-//!   any; a SoloSender[T] is not a Sender[T].
-//! - A value moves in and moves out: a number, a struct, a `Uni` or `uni`
-//!   owner. A large value is best sent as an owner, since a slot holds the
-//!   whole T, and a bounded channel has its n slots from the start. A value
-//!   never taken is finalized exactly once.
-//! - T must be Sendable, as the thread package's `start` asks of what it is
-//!   handed: a channel of a borrow, a `mut` owner or an `Rc[imm, T]` owner is
-//!   refused where it is named. The ends declare Sendable, so they cross.
-//! - Not here yet: a channel of no capacity, whose send waits for the
-//!   receiver to take its value (Go's unbuffered, Rust's sync_channel(0));
-//!   taking every value waiting at once (`drain`); and `each v in rx`, which
-//!   needs the iteration protocol. `select` over several channels is left out
-//!   for now.
 //!
-//! ONE-SHOTS. A one-shot channel carries one value, once, from one thread to
+//! ```text
+//! (a clone method does not make a type copyable); a Receiver has no clone,
+//! so there is exactly one, and one thread takes from it: the methods that
+//! take values, and close, take it as `&uni`. A SoloSender has no clone
+//! either, so there is exactly one, and its sends take it as `&uni` too: a
+//! producer holds it in a `var` variable (`mut t = tx;` of a parameter).
+//! That the channel has one sender is known from the type, not trusted.
+//! ```
+//!
+//! - The channel ends with its ends, and nothing panics. The last Sender's
+//!
+//! ```text
+//! death closes it, or the SoloSender's: the receiver takes what is left,
+//! then recv answers None. The Receiver's death closes it too: each send
+//! waiting for room wakes, each send then and later gets its value back,
+//! and each value still in the channel is finalized there, once. The
+//! memory goes when both sides have.
+//! ```
+//!
+//! - A bounded channel's send waits for as long as the channel stays full:
+//!
+//! ```text
+//! a receiver that stops taking without going leaves its senders waiting
+//! for good. Where that may happen -- two threads each sending to the
+//! other, say -- send with trySend or sendTimeout, or unbounded.
+//! ```
+//!
+//! - The two MPSC kinds share their ends' types, so what takes a Sender[T]
+//!
+//! ```text
+//! takes either: the kind is the constructor's choice alone. An unbounded
+//! channel is never full, so its trySend and sendTimeout are its send.
+//! Every kind's receiving end is a Receiver[T], so what takes one takes
+//! any; a SoloSender[T] is not a Sender[T].
+//! ```
+//!
+//! - A value moves in and moves out: a number, a struct, a `Uni` or `uni`
+//!
+//! ```text
+//! owner. A large value is best sent as an owner, since a slot holds the
+//! whole T, and a bounded channel has its n slots from the start. A value
+//! never taken is finalized exactly once.
+//! ```
+//!
+//! - T must be Sendable, as the thread package's `start` asks of what it is
+//!
+//! ```text
+//! handed: a channel of a borrow, a `mut` owner or an `Rc[imm, T]` owner is
+//! refused where it is named. The ends declare Sendable, so they cross.
+//! ```
+//!
+//! - Not here yet: a channel of no capacity, whose send waits for the
+//!
+//! ```cone
+//! receiver to take its value (Go's unbuffered, Rust's sync_channel(0));
+//! taking every value waiting at once (`drain`); and `each v in rx`, which
+//! needs the iteration protocol. `select` over several channels is left out
+//! for now.
+//! ```
+//!
+//! ## One-shots
+//!
+//! A one-shot channel carries one value, once, from one thread to
 //! one: the reply to a request, a synchronous call's answer (the iocore
 //! package's Target.Once delivers an operation's answer on one).
 //!
-//!   mut tx OneshotSender[u64];
-//!   mut rx OneshotReceiver[u64];
-//!   tx, rx = Oneshot[u64].make();
-//!   thread.start(tx, &answer);          // the sender moves to the answering thread
-//!   match rx.recv() { ... }             // waits for the one value
+//! ```cone
+//! mut tx OneshotSender[u64];
+//! mut rx OneshotReceiver[u64];
+//! tx, rx = Oneshot[u64].make();
+//! thread.start(tx, &answer);          // the sender moves to the answering thread
+//! match rx.recv() { ... }             // waits for the one value
 //!
-//!   Oneshot[T].make()        the two ends, a tuple as Channel's are
-//!   tx.send(v)               put v in: None once it is there; Some(v) back
-//!                            when a value was sent already or the receiver
-//!                            has gone. Never waits. It takes tx as `&uni`,
-//!                            so a sender held in a field sends in place
-//!   tx.isClosed()            whether a send would hand its value back
-//!   rx.recv()                the value, waiting while there is none; None
-//!                            when the sender went without sending, or the
-//!                            value was taken already
-//!   rx.recvTimeout(d)        the same, waiting at most d (a tick over, as
-//!                            the futex's waits may be)
-//!   rx.tryRecv()             the value if it is there; never waits
-//!   rx.isReady()  rx.isClosed()
+//! Oneshot[T].make()        the two ends, a tuple as Channel's are
+//! tx.send(v)               put v in: None once it is there; Some(v) back
+//!                          when a value was sent already or the receiver
+//!                          has gone. Never waits. It takes tx as `&uni`,
+//!                          so a sender held in a field sends in place
+//! tx.isClosed()            whether a send would hand its value back
+//! rx.recv()                the value, waiting while there is none; None
+//!                          when the sender went without sending, or the
+//!                          value was taken already
+//! rx.recvTimeout(d)        the same, waiting at most d (a tick over, as
+//!                          the futex's waits may be)
+//! rx.tryRecv()             the value if it is there; never waits
+//! rx.isReady()  rx.isClosed()
+//! ```
 //!
 //! Both ends are move types, Sendable, with no clone. A sender that dies
 //! without sending closes it: its receiver, waiting or not, gets None. A
@@ -352,6 +444,8 @@
 //! Lamport's ring, with no read-modify-write on either side, each side
 //! keeping a copy of the other's index; the futex only when one side sleeps,
 //! and the fence that sleep needs made only by the side going to sleep.
+//!
+//! A complete program using the package: `examples/bank.cone`.
 
 mod sync;
 

@@ -6,27 +6,29 @@
 //! counters, and a subscriber decides what to keep. With no subscriber the
 //! cost is one branch; nothing prints unless a program asks for it.
 //!
-//!   mod watch;
-//!   import diag;
-//!   import iocore use *;
+//! ```cone
+//! mod watch;
+//! import diag;
+//! import iocore use *;
 //!
-//!   fn main() {
-//!     mut lp = ...an iocore Loop...;
-//!     lp.subscribe(&diag.textSubscriber);     // one line per operation
-//!     ...
-//!     imm c = lp.counters();                  // a diag.Counters
-//!     mut h = diag.Histogram.make();
-//!     h.record(latencyNanos);
-//!     h.percentile(0.99)  h.max()  h.count()
-//!   }
+//! fn main() {
+//!   mut lp = ...an iocore Loop...;
+//!   lp.subscribe(&diag.textSubscriber);     // one line per operation
+//!   ...
+//!   imm c = lp.counters();                  // a diag.Counters
+//!   mut h = diag.Histogram.make();
+//!   h.record(latencyNanos);
+//!   h.percentile(0.99)  h.max()  h.count()
+//! }
 //!
-//!   OpRecord              one operation, as delivered            (RECORDS)
-//!   Counters              a loop's live counts                   (COUNTERS)
-//!   Histogram             latencies, p50 / p99 and the maximum    (HISTOGRAMS)
-//!   Subscriber            what a loop hands each record to       (SUBSCRIBERS)
-//!   textSubscriber        prints one line per record to stdout
-//!   nextLoopId()          a new loop's id, unique in the process (IDS)
-//!   kindName(k), outcomeName(o), printNanos(ns)
+//! OpRecord              one operation, as delivered            (RECORDS)
+//! Counters              a loop's live counts                   (COUNTERS)
+//! Histogram             latencies, p50 / p99 and the maximum    (HISTOGRAMS)
+//! Subscriber            what a loop hands each record to       (SUBSCRIBERS)
+//! textSubscriber        prints one line per record to stdout
+//! nextLoopId()          a new loop's id, unique in the process (IDS)
+//! kindName(k), outcomeName(o), printNanos(ns)
+//! ```
 //!
 //! IDS. A loop has an id from `nextLoopId`, unique in the process, and each
 //! operation an id unique in its loop (iocore's OpId, an entry of its
@@ -34,28 +36,39 @@
 //! one operation in the whole process, so records from several loops can be
 //! merged into one story.
 //!
-//! RECORDS. An OpRecord is plain data: the loop's id and the operation's, its
+//! ## Records
+//!
+//! An OpRecord is plain data: the loop's id and the operation's, its
 //! kind (KIND...), how it ended (OUTCOME...), the system's own error number when it
 //! failed, the bytes it moved, its token, and three instants of the time
 //! package's steady clock:
 //!
 //! - `submitted`: when the loop was given it;
 //! - `dequeued`: when the loop took its completion from the kernel's queue
-//!   (or, for a timer, when the loop saw it was due). IOCP does not say when
-//!   the kernel finished an operation; the dequeue is the earliest moment the
-//!   loop can know, and so the upper bound of the kernel's finish. When the
-//!   loop was waiting in the kernel it is within a few microseconds of it;
-//!   when the loop was busy, the completion waited in the port's queue first;
+//!
+//! ```cone
+//! (or, for a timer, when the loop saw it was due). IOCP does not say when
+//! the kernel finished an operation; the dequeue is the earliest moment the
+//! loop can know, and so the upper bound of the kernel's finish. When the
+//! loop was waiting in the kernel it is within a few microseconds of it;
+//! when the loop was busy, the completion waited in the port's queue first;
+//! ```
+//!
 //! - `delivered`: when its answer was handed to its owner: returned from
-//!   `poll` on the loop's own thread, or taken from the port of the loop it
-//!   was posted to.
+//!
+//! ```text
+//! `poll` on the loop's own thread, or taken from the port of the loop it
+//! was posted to.
+//! ```
 //!
 //! So dequeued - submitted is the KERNEL LATENCY (for a receive, mostly the
 //! wait for the peer), and delivered - dequeued is the DELIVERY LATENCY, the
 //! runtime's own cost: for an answer posted to another loop, the hop between
 //! threads. A record is made when the answer is delivered, so it is complete.
 //!
-//! COUNTERS. A loop's Counters are exact and cost a few additions an
+//! ## Counters
+//!
+//! A loop's Counters are exact and cost a few additions an
 //! operation: operations submitted and delivered, by outcome; in flight now
 //! and at most; passes of the loop (`polls`), those that waited in the
 //! kernel, and the completions taken per wait (largest batch); the
@@ -76,13 +89,17 @@
 //! submitted at every moment, which
 //! is the exactly-once check (iocore's invariant I1).
 //!
-//! HISTOGRAMS. A Histogram counts values (nanoseconds, by its use here) in
+//! ## Histograms
+//!
+//! A Histogram counts values (nanoseconds, by its use here) in
 //! log-linear buckets: every power of two split in 16, so a percentile is
 //! reported within 1/16 (6.25%) above the true value, and the minimum, the
 //! maximum and the mean are exact. It holds 1,024 counts and allocates
 //! nothing. The 3-D budget is judged on the maximum, so it is always kept.
 //!
-//! SUBSCRIBERS. A Subscriber is a function a loop calls with each record as
+//! ## Subscribers
+//!
+//! A Subscriber is a function a loop calls with each record as
 //! it is delivered, on the loop's own thread: `&fn(r &OpRecord)`. A loop has
 //! none until one is given, and then the cost of a record is the call.
 //! `textSubscriber` prints one line per record; a program that wants to keep

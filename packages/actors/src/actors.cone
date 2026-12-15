@@ -11,127 +11,131 @@
 //! start with the first actor, and the module's finalizer waits until all is
 //! quiet and stops them.
 //!
-//!   import actors;
+//! ```cone
+//! import actors;
 //!
-//!   actor Counter {
-//!     count u64;
-//!     fn init(self: &new, start u64) {*self = Self(count: start);}
-//!     pub async fn add(self, n u64) {count = count + n;}
-//!   }
+//! actor Counter {
+//!   count u64;
+//!   fn init(self: &new, start u64) {*self = Self(count: start);}
+//!   pub async fn add(self, n u64) {count = count + n;}
+//! }
 //!
-//!   fn main() {
-//!     imm c = Counter(0u64);         // the first actor starts the workers
-//!     c.add(5u64);                       // a message: queued, run later
-//!     c.add(7u64);                       // run after the first
-//!   }                                    // then the program's final waits until all is quiet
+//! fn main() {
+//!   imm c = Counter(0u64);         // the first actor starts the workers
+//!   c.add(5u64);                       // a message: queued, run later
+//!   c.add(7u64);                       // run after the first
+//! }                                    // then the program's final waits until all is quiet
+//! ```
 //!
 //! An actor is declared with `actor` (the reference manual, "Actors"), and a
 //! module declaring one imports this package. What it has:
 //!
-//!   actors.configure(opts)          before the first actor: how many workers,
-//!                                   and the batch limit (actors.Options)
-//!   actors.stats()                  what the workers have done so far: Stats
-//!   actors.workerIndex()            the worker running the caller, or
-//!                                   actors.noWorker
-//!   actors.Mailbox[M]               what an actor's handle owns: the runtime's
-//!                                   part of an actor taking messages M
-//!   actors.makeActor[S, M](&dispatch)
-//!                                   a new actor's block: where its state goes
-//!   actors.startActor[S, M](st)     the actor, its state made: its
-//!                                   `Arc[opaq, Mailbox[M]]`
-//!   actors.send[M](mb, msg)         queue msg in the actor's mailbox
-//!   actors.sendable(v)              v, if it may cross threads (the check)
-//!   actors.currentGroup()           the cancel group the caller works in: in a
-//!                                   behaviour, its message's sender's
-//!                                   (THE GROUP TRAVELS, below)
-//!   actors.isCancelled()            whether that group is cancelled
-//!   actors.checkCancelled()         Ok, or Err(Cancelled) with the cause where it is cancelled: for `?`
-//!   actors.withGroup(&g, body)      run body in group g: the messages it sends
-//!                                   carry g
-//!   actors.orCancelled(fut), actors.orCancelledOp(op), actors.lateAnswersOwed()
-//!                                   an await that wakes at the cancel: Ok(the answer) or
-//!                                   Err(Cancelled); the answers still owed to the awakened
-//!                                   (orcancelled.cone)
-//!   actors.Awaitable[R]             an operation a behaviour may `await`, whose
-//!                                   answer is an R (AWAITING, below)
-//!   actors.Future[T]                a behaviour's value kept, to `await` later
-//!                                   (FUTURES, below)
-//!   actors.start(op)                an Awaitable started now, its answer kept as a
-//!                                   Future[R] (START, after startAwait); the name is a placeholder
-//!   actors.liveFutures()            how many futures are not yet freed
-//!   actors.workerHooks(after, idle), actors.askAfterTurn(),
-//!   actors.workerWatch(ms), actors.workerKick()
-//!                                   for the I/O package, not for programs: what a worker
-//!                                   runs between turns (WORKER HOOKS, at `me`)
-//!   actors.wakeIdle()               for the I/O package, not for programs: every sleeping worker
-//!                                   looks once more and runs its `idle` hook before it sleeps
-//!                                   again (WORKER HOOKS)
-//!   actors.timerAwaitable[R](when, relative, group, limit, answer)
-//!                                   for the I/O package, not for programs: a timer awaited
-//!                                   on the awaiting worker's own wheel (THE WORKERS'
-//!                                   TIMERS, timers.cone); actors.timerStats(), a test hook
-//!   actors.workerPort(), actors.workerEvents(events), actors.workerPortWaits(more)
-//!                                   for the I/O package, not for programs: the runtime's
-//!                                   own OS wait, where one parked worker at a time waits
-//!                                   and keeps the parked workers' time (THE WORKER PORT
-//!                                   AND THE POLLER, poller.cone); actors.pollerStats(),
-//!                                   actors.seemWorkForever(), test hooks
-//!   actors.parkBlocks()             the record blocks and per-thread keeps the runtime has
-//!                                   taken from the allocator and given back (RECORD BLOCKS KEPT)
-//!   actors.liveSegments()           how many mailbox segments are not yet freed
-//!   actors.messageAllocs()          how many allocations the runtime has made
-//!                                   for messages (THE MAILBOX, below)
-//!   actors.liveSegmentBytes()       the bytes of those segments
-//!   actors.mailboxDepth(mb), mailboxHighWater(mb), mailboxBytes(mb),
-//!   setMailboxLimit(mb, n), mailboxTooFull(mb)
-//!                                   what a mailbox holds and when it is too
-//!                                   full (MAILBOX LIMIT, below)
-//!   actors.groupAwaitsLive()        the awaits parked in a cancel group (THE GROUP SURVIVES AN AWAIT)
-//!   actors.testGroupedReply(), testActorWithGroupedAwait(), testKillActor(a)
-//!                                   TEST-ONLY, not for programs (Cone has no test-only
-//!                                   visibility, so they are public): reach the drop of an
-//!                                   unanswered grouped Reply and the death of an actor with a
-//!                                   grouped await outstanding
-//!   actors.waitQuiet()            wait until no actor is queued or running
-//!   actors.waitUntilIdle()          INTERIM: wait until no actor is queued or
-//!                                   running and no awaited operation is
-//!                                   outstanding (WAITING FOR IDLE, below)
-//!   actors.waitUntilIdleFor(limit)  the same with a deadline (a time.Duration): true if
-//!                                   idle in time, false if not; what is unfinished
-//!                                   goes on, and finalAll abandons it as usual
-//!   actors.requestShutdown()        ask the program to end: the first call answers
-//!                                   every await of shutdownRequested() (SHUTTING
-//!                                   DOWN GRACEFULLY, below)
-//!   actors.shutdownRequested()      an Awaitable[void], answered when the request
-//!                                   is made, or at once if it has been
-//!   actors.isShutdownRequested()    whether it has been made, one relaxed load
-//!   actors.waitForShutdown(grace)   for main or a plain thread: block until the
-//!                                   request, then waitUntilIdleFor(grace)
-//!   actors.InFlight                 a count of the work a shutdown waits for:
-//!                                   InFlight.make(), begin() (a Ticket, one job
-//!                                   until dropped), count(), group(),
-//!                                   waitForShutdown(), waitForShutdownFor(grace)
-//!                                   (IN FLIGHT, inflight.cone)
-//!   actors.parallelRange(lo, hi, grain, body)
-//!                                   run body, a callable taking (lo, hi), over
-//!                                   [lo, hi) in pieces spread over the workers,
-//!                                   and wait for all
-//!                                   (PARALLEL LOOPS, below, and parallel.cone)
-//!   actors.parallelRangeThen(lo, hi, grain, body, onDone)
-//!                                   the same, not waiting: the last piece
-//!                                   calls onDone
-//!   actors.parallelEach(lo, hi, piece, data)
-//!                                   what a `parallel each` runs through: the
-//!                                   same with a grain chosen for the workers (at least 128),
-//!                                   the pieces' sends sent after the loop in
-//!                                   iteration order. The compiler's code calls it
-//!                                   with a function reference and a record
-//!   actors.parSum(view), parFold(view, init, step, combine), parFindFirst(view, pred)
-//!                                   what `xs.parallel().sum()`, `fold` and
-//!                                   `findFirst` become: a reduction over a view
-//!                                   of a source that can split itself, the same
-//!                                   result with any number of workers
-//!                                   (reduce.cone has the account)
+//! ```text
+//! actors.configure(opts)          before the first actor: how many workers,
+//!                                 and the batch limit (actors.Options)
+//! actors.stats()                  what the workers have done so far: Stats
+//! actors.workerIndex()            the worker running the caller, or
+//!                                 actors.noWorker
+//! actors.Mailbox[M]               what an actor's handle owns: the runtime's
+//!                                 part of an actor taking messages M
+//! actors.makeActor[S, M](&dispatch)
+//!                                 a new actor's block: where its state goes
+//! actors.startActor[S, M](st)     the actor, its state made: its
+//!                                 `Arc[opaq, Mailbox[M]]`
+//! actors.send[M](mb, msg)         queue msg in the actor's mailbox
+//! actors.sendable(v)              v, if it may cross threads (the check)
+//! actors.currentGroup()           the cancel group the caller works in: in a
+//!                                 behaviour, its message's sender's
+//!                                 (THE GROUP TRAVELS, below)
+//! actors.isCancelled()            whether that group is cancelled
+//! actors.checkCancelled()         Ok, or Err(Cancelled) with the cause where it is cancelled: for `?`
+//! actors.withGroup(&g, body)      run body in group g: the messages it sends
+//!                                 carry g
+//! actors.orCancelled(fut), actors.orCancelledOp(op), actors.lateAnswersOwed()
+//!                                 an await that wakes at the cancel: Ok(the answer) or
+//!                                 Err(Cancelled); the answers still owed to the awakened
+//!                                 (orcancelled.cone)
+//! actors.Awaitable[R]             an operation a behaviour may `await`, whose
+//!                                 answer is an R (AWAITING, below)
+//! actors.Future[T]                a behaviour's value kept, to `await` later
+//!                                 (FUTURES, below)
+//! actors.start(op)                an Awaitable started now, its answer kept as a
+//!                                 Future[R] (START, after startAwait); the name is a placeholder
+//! actors.liveFutures()            how many futures are not yet freed
+//! actors.workerHooks(after, idle), actors.askAfterTurn(),
+//! actors.workerWatch(ms), actors.workerKick()
+//!                                 for the I/O package, not for programs: what a worker
+//!                                 runs between turns (WORKER HOOKS, at `me`)
+//! actors.wakeIdle()               for the I/O package, not for programs: every sleeping worker
+//!                                 looks once more and runs its `idle` hook before it sleeps
+//!                                 again (WORKER HOOKS)
+//! actors.timerAwaitable[R](when, relative, group, limit, answer)
+//!                                 for the I/O package, not for programs: a timer awaited
+//!                                 on the awaiting worker's own wheel (THE WORKERS'
+//!                                 TIMERS, timers.cone); actors.timerStats(), a test hook
+//! actors.workerPort(), actors.workerEvents(events), actors.workerPortWaits(more)
+//!                                 for the I/O package, not for programs: the runtime's
+//!                                 own OS wait, where one parked worker at a time waits
+//!                                 and keeps the parked workers' time (THE WORKER PORT
+//!                                 AND THE POLLER, poller.cone); actors.pollerStats(),
+//!                                 actors.seemWorkForever(), test hooks
+//! actors.parkBlocks()             the record blocks and per-thread keeps the runtime has
+//!                                 taken from the allocator and given back (RECORD BLOCKS KEPT)
+//! actors.liveSegments()           how many mailbox segments are not yet freed
+//! actors.messageAllocs()          how many allocations the runtime has made
+//!                                 for messages (THE MAILBOX, below)
+//! actors.liveSegmentBytes()       the bytes of those segments
+//! actors.mailboxDepth(mb), mailboxHighWater(mb), mailboxBytes(mb),
+//! setMailboxLimit(mb, n), mailboxTooFull(mb)
+//!                                 what a mailbox holds and when it is too
+//!                                 full (MAILBOX LIMIT, below)
+//! actors.groupAwaitsLive()        the awaits parked in a cancel group (THE GROUP SURVIVES AN AWAIT)
+//! actors.testGroupedReply(), testActorWithGroupedAwait(), testKillActor(a)
+//!                                 TEST-ONLY, not for programs (Cone has no test-only
+//!                                 visibility, so they are public): reach the drop of an
+//!                                 unanswered grouped Reply and the death of an actor with a
+//!                                 grouped await outstanding
+//! actors.waitQuiet()            wait until no actor is queued or running
+//! actors.waitUntilIdle()          INTERIM: wait until no actor is queued or
+//!                                 running and no awaited operation is
+//!                                 outstanding (WAITING FOR IDLE, below)
+//! actors.waitUntilIdleFor(limit)  the same with a deadline (a time.Duration): true if
+//!                                 idle in time, false if not; what is unfinished
+//!                                 goes on, and finalAll abandons it as usual
+//! actors.requestShutdown()        ask the program to end: the first call answers
+//!                                 every await of shutdownRequested() (SHUTTING
+//!                                 DOWN GRACEFULLY, below)
+//! actors.shutdownRequested()      an Awaitable[void], answered when the request
+//!                                 is made, or at once if it has been
+//! actors.isShutdownRequested()    whether it has been made, one relaxed load
+//! actors.waitForShutdown(grace)   for main or a plain thread: block until the
+//!                                 request, then waitUntilIdleFor(grace)
+//! actors.InFlight                 a count of the work a shutdown waits for:
+//!                                 InFlight.make(), begin() (a Ticket, one job
+//!                                 until dropped), count(), group(),
+//!                                 waitForShutdown(), waitForShutdownFor(grace)
+//!                                 (IN FLIGHT, inflight.cone)
+//! actors.parallelRange(lo, hi, grain, body)
+//!                                 run body, a callable taking (lo, hi), over
+//!                                 [lo, hi) in pieces spread over the workers,
+//!                                 and wait for all
+//!                                 (PARALLEL LOOPS, below, and parallel.cone)
+//! actors.parallelRangeThen(lo, hi, grain, body, onDone)
+//!                                 the same, not waiting: the last piece
+//!                                 calls onDone
+//! actors.parallelEach(lo, hi, piece, data)
+//!                                 what a `parallel each` runs through: the
+//!                                 same with a grain chosen for the workers (at least 128),
+//!                                 the pieces' sends sent after the loop in
+//!                                 iteration order. The compiler's code calls it
+//!                                 with a function reference and a record
+//! actors.parSum(view), parFold(view, init, step, combine), parFindFirst(view, pred)
+//!                                 what `xs.parallel().sum()`, `fold` and
+//!                                 `findFirst` become: a reduction over a view
+//!                                 of a source that can split itself, the same
+//!                                 result with any number of workers
+//!                                 (reduce.cone has the account)
+//! ```
 //!
 //! The five before Awaitable are what an actor's own code calls, and the compiler
 //! generates that code from the `actor` declaration
@@ -142,55 +146,59 @@
 //! import thread. It is all Cone, over the thread package's threads and sync's
 //! futex, Mutex, Once and `Arc`: nothing it does needed C.
 //!
-//! THE SHAPE OF AN ACTOR. For the Counter above the compiler generates four
+//! ## The shape of an actor
+//!
+//! For the Counter above the compiler generates four
 //! declarations, named as no source can spell, so that nothing but the actor
 //! reaches them:
 //!
-//!   (a) The state, `Counter.State`: a struct of the actor's fields and its
-//!       methods, behaviours and synchronous ones alike, as written, a bare
-//!       `self` taken as `self: &uni`. It declares nothing about Sendable: it
-//!       never crosses threads as a value, since only the runtime reaches it
-//!       (INSIDE AN ACTOR, below).
-//!   (b) The message enum, `Counter.Msg`, declaring Sendable on the strength
-//!       of the compiler's check of every behaviour's parameters: one variant
-//!       per behaviour, named for it, whose fields are its parameters.
+//! ```cone
+//! (a) The state, `Counter.State`: a struct of the actor's fields and its
+//!     methods, behaviours and synchronous ones alike, as written, a bare
+//!     `self` taken as `self: &uni`. It declares nothing about Sendable: it
+//!     never crosses threads as a value, since only the runtime reaches it
+//!     (INSIDE AN ACTOR, below).
+//! (b) The message enum, `Counter.Msg`, declaring Sendable on the strength
+//!     of the compiler's check of every behaviour's parameters: one variant
+//!     per behaviour, named for it, whose fields are its parameters.
 //!
-//!         enum Counter.Msg is Sendable {struct add {n u64;}}
+//!       enum Counter.Msg is Sendable {struct add {n u64;}}
 //!
-//!       A behaviour that returns a value has a second variant, sent awaited,
-//!       carrying a Reply too. (A reply to an await is no variant of the
-//!       enum: it is a slot of its own kind in the mailbox, REPLIES, below.)
+//!     A behaviour that returns a value has a second variant, sent awaited,
+//!     carrying a Reply too. (A reply to an await is no variant of the
+//!     enum: it is a slot of its own kind in the mailbox, REPLIES, below.)
 //!
-//!   (c) The handle, `Counter`: one field, the `Arc[opaq, T]` owner of the
-//!       actor's Mailbox that startActor answers; an initializer for each of
-//!       the state's, which makes the actor's block, runs the state's init in
-//!       it, and starts the actor (A NEW ACTOR, below); and a send function per
-//!       behaviour, as public as it, which builds the variant and sends it.
+//! (c) The handle, `Counter`: one field, the `Arc[opaq, T]` owner of the
+//!     actor's Mailbox that startActor answers; an initializer for each of
+//!     the state's, which makes the actor's block, runs the state's init in
+//!     it, and starts the actor (A NEW ACTOR, below); and a send function per
+//!     behaviour, as public as it, which builds the variant and sends it.
 //!
-//!         struct Counter {
-//!           mailbox Arc[opaq, actors.Mailbox[Counter.Msg]];
-//!           fn init(self: &new, start u64) {
-//!             imm st = actors.makeActor[Counter.State, Counter.Msg](&Counter.dispatch);
-//!             mem.writeRaw[Counter.State](st, Counter.State(start));
-//!             *self = Self(mailbox: actors.startActor[Counter.State, Counter.Msg](st));
-//!           }
-//!           pub fn add(self: &, n u64) {
-//!             actors.send[Counter.Msg](mailbox, Counter.Msg.add[n]);
-//!           }
+//!       struct Counter {
+//!         mailbox Arc[opaq, actors.Mailbox[Counter.Msg]];
+//!         fn init(self: &new, start u64) {
+//!           imm st = actors.makeActor[Counter.State, Counter.Msg](&Counter.dispatch);
+//!           mem.writeRaw[Counter.State](st, Counter.State(start));
+//!           *self = Self(mailbox: actors.startActor[Counter.State, Counter.Msg](st));
 //!         }
-//!
-//!   (d) The dispatch function, `Counter.dispatch`, handed each message where
-//!       it lies in its slot: it tests which variant the message is, moves
-//!       each argument out of it, and calls the behaviour. The slot is then
-//!       done with, nothing in it finalized, so each argument is moved exactly
-//!       once.
-//!
-//!         fn Counter.dispatch(self: &uni Counter.State, msg *Counter.Msg) {
-//!           if &*msg is &Counter.Msg.add {
-//!             imm p = msg as *Counter.Msg.add;
-//!             self.add(take(&(*p).n));     // take: mem.readRaw of the field
-//!           }
+//!         pub fn add(self: &, n u64) {
+//!           actors.send[Counter.Msg](mailbox, Counter.Msg.add[n]);
 //!         }
+//!       }
+//!
+//! (d) The dispatch function, `Counter.dispatch`, handed each message where
+//!     it lies in its slot: it tests which variant the message is, moves
+//!     each argument out of it, and calls the behaviour. The slot is then
+//!     done with, nothing in it finalized, so each argument is moved exactly
+//!     once.
+//!
+//!       fn Counter.dispatch(self: &uni Counter.State, msg *Counter.Msg) {
+//!         if &*msg is &Counter.Msg.add {
+//!           imm p = msg as *Counter.Msg.add;
+//!           self.add(take(&(*p).n));     // take: mem.readRaw of the field
+//!         }
+//!       }
+//! ```
 //!
 //! The order of the four does not matter, and the compiler writes the state,
 //! the handle, the message enum and the dispatch function in that order. A
@@ -219,29 +227,9 @@
 //! not cross threads (`Rc`, a `mut` owner of either kind) and its handle
 //! still crosses: in a message, to a thread, into another actor's state.
 //!
-//! ONE ALLOCATION PER ACTOR. The `Arc` allocation holds the Mailbox and then
-//! the state, so that a send touches one block. `Arc` sees only the Mailbox,
-//! so the Mailbox finalizes the state: its Header carries a function,
-//! `finalize`, made for the state's type when the actor started, which the
-//! Mailbox's finalizer calls before the block is freed. The mailbox's slots
-//! are not in the block: they are in segments of their own (THE MAILBOX,
-//! below), the first allocated with the block.
+//! ## An actor's life
 //!
-//! A NEW ACTOR is real before its state's `init` runs, and that init runs on
-//! the state where it will stay: the handle's initializer makes the block, the
-//! state unmade (makeActor), runs the init in it (a construction written raw
-//! fills the place it is written to), then starts the actor (startActor). So
-//! `selfactor`, and a send to the actor itself, are good inside the init and
-//! anything it calls. The actor runs no message until the init returns: its
-//! mailbox starts BUSY, not idle, as though a worker were running it, so a
-//! send made meanwhile -- by the init, or by another actor handed the handle
-//! -- queues its message and schedules nothing. startActor then does what a
-//! worker does at the end of a turn: it marks the mailbox idle or, finding
-//! messages there, takes the scheduler's owner and queues the actor, which
-//! runs them in the order sent. A panic in the init is the panic: the program
-//! ends, and the block is never freed.
-//!
-//! AN ACTOR'S LIFE. An actor lives while anything holds a handle to it or it
+//! An actor lives while anything holds a handle to it or it
 //! has a message to handle. While it is queued to run, or running, the
 //! scheduler holds one owner of it too, taken by the send that found it idle
 //! and dropped when the worker running it finds its mailbox empty and marks
@@ -257,7 +245,9 @@
 //! (concurrency_actors_pingpong). An actor still alive when the program ends
 //! is never finalized.
 //!
-//! MESSAGES. A send is one-way: it queues the message and returns; nothing
+//! ## Messages
+//!
+//! A send is one-way: it queues the message and returns; nothing
 //! waits for the behaviour to run, and what it returns is dropped, unless
 //! the message was awaited (AWAITING, below). Each sender's
 //! messages to one actor are handled in the order sent, and a message is
@@ -270,56 +260,9 @@
 //! `Arc` owners, handles; never a borrow, a `mut` owner, an `Rc` owner or a
 //! `Gc` reference. actors.sendable is the same check, for code written by hand.
 //!
-//! INSIDE AN ACTOR. A method has its state `mut` and runs alone: no other
-//! method of the same actor runs until it returns. It may use anything a
-//! single thread may, borrows and `Uni` and `Rc` owners included, however the
-//! actor moves between workers. The state is made on the thread that starts
-//! the actor, from Sendable arguments, and from then on is reached by the
-//! runtime alone -- by the worker running the actor, from the Mailbox, and
-//! by the finalizer at its death -- never by a handle. That is why it needs
-//! to be nothing: the state is not Sendable, and is refused wherever it
-//! would cross threads as a value (a channel, a thread's start), while the
-//! runtime's own hand-offs move the whole actor, in order:
+//! ## Awaiting
 //!
-//! - `Rc` needs no atomic count inside an actor, since one worker at a time
-//!   runs it, and every hand-off of an actor from one worker to the next
-//!   orders all the first did before anything the next does. The hand-offs,
-//!   and where each is ordered: an actor queued again after its turn is
-//!   pushed to a run queue with a Release store and taken with an Acquire
-//!   compare-and-swap (or stolen with one); an actor marked idle is marked by
-//!   an AcqRel compare-and-swap on its mailbox's tail, which the next send's
-//!   claim, an add on the same word, reads, or (when it stopped to wait for a
-//!   slot) by an AcqRel compare-and-swap on that slot's word, which the
-//!   publication's exchange of it reads; and the sender that finds the mark
-//!   queues the actor (Release) for a worker to take (Acquire); and its death follows 'Arc's
-//!   Release decrement and Acquire load. Each chain is release to acquire, so
-//!   what one method did happens before the next method runs, wherever.
-//! - The collector package's `Gc` is NOT supported inside an actor. That
-//!   collector is single-threaded and an actor runs on every worker in turn: a
-//!   traced reference made, held, reached or dropped by an actor corrupts it.
-//!   The compiler refuses one made or held in an actor, in its state, its
-//!   methods' parameters or its methods' bodies (ErrorGcStopgap), and the thread
-//!   check refuses `Gc` in a message. Every actor has a collector of its own, a
-//!   part of this package (gc.cone): `ActorGc`, a region whose values 'new
-//!   self[T](...)' makes and a copying collector frees between the actor's
-//!   messages. The region's record is kept by the actor's Header, made when the actor first asks for it;
-//!   after each message a worker asks it to collect, if the actor has used it,
-//!   with the actor's state and its type record, whose trace hands the collector
-//!   every reference the state holds, the pending table's records among them
-//!   (Pending is GcTraceElements, a record an Erased value naming it and its
-//!   own type record); the actor's death finishes the region, after its state's
-//!   death. Nothing is collected while a `parallel each` the behaviour began is
-//!   still to run its passes.
-//! - A thread-local global (`mut @threadlocal x T`) seen from an actor's
-//!   method is the current WORKER's copy, not the actor's: its next message
-//!   may run on another worker, with another copy. An actor keeps its own
-//!   state in its fields.
-//! - A method that blocks (a lock held long, a sleep, a channel's recv) holds
-//!   its worker for as long, and the others take up its queue by stealing; a
-//!   method that never returns keeps its actor, and one worker, forever.
-//!   Actors wait by being sent a message, or by `await`.
-//!
-//! AWAITING. In an actor's behaviour, `imm b = await fetcher.fetch(u)` sends
+//! In an actor's behaviour, `imm b = await fetcher.fetch(u)` sends
 //! fetch to the actor `fetcher` awaited, and waits for what it returns. The
 //! compiler cuts the behaviour there (compiler/c/genllvm/genlawait.c): its first
 //! half returns to the dispatcher at the `await`, and what it still needs --
@@ -328,24 +271,39 @@
 //! comes. The generated code calls what follows `releaseHold`, below:
 //!
 //! - The request carries an envelope, a Reply, in the message, beside the
-//!   arguments; the method's signature is as written. The awaiting actor
-//!   makes it (replyFor): one count of the awaiting actor, so it cannot die
-//!   while the reply is owed, the seam's resume function (which second half)
-//!   and, where the record is not empty, its id (parkReserve) -- an empty
-//!   record has no slot and no id -- and the size of the value awaited. Nothing
-//!   is allocated: the actor answering claims the slot then (REPLIES, below).
+//!
+//! ```text
+//! arguments; the method's signature is as written. The awaiting actor
+//! makes it (replyFor): one count of the awaiting actor, so it cannot die
+//! while the reply is owed, the seam's resume function (which second half)
+//! and, where the record is not empty, its id (parkReserve) -- an empty
+//! record has no slot and no id -- and the size of the value awaited. Nothing
+//! is allocated: the actor answering claims the slot then (REPLIES, below).
+//! ```
+//!
 //! - The actor answering claims a slot in the awaiting actor's ring, writes
-//!   the resume function, the id and the value into it, and publishes it
-//!   (answerNow, answerAt, answered), knowing nothing of the awaiting actor's
-//!   type; the count becomes the scheduler's owner, or is let go.
+//!
+//! ```text
+//! the resume function, the id and the value into it, and publishes it
+//! (answerNow, answerAt, answered), knowing nothing of the awaiting actor's
+//! type; the count becomes the scheduler's owner, or is let go.
+//! ```
+//!
 //! - The awaiting actor's worker finds the slot in its mailbox, in its place
-//!   among the messages, and calls the resume function (resume, resumeId), which
-//!   takes the record out of the table (unpark) and calls the second half with
-//!   it and the value.
+//!
+//! ```text
+//! among the messages, and calls the resume function (resume, resumeId), which
+//! takes the record out of the table (unpark) and calls the second half with
+//! it and the value.
+//! ```
+//!
 //! - A behaviour that returns a value and itself awaits keeps the envelope it
-//!   answers in its state's Answer slot while it runs (ask, askNone); each
-//!   seam carries it in the record, so whichever half returns the value
-//!   answers (answerTo).
+//!
+//! ```text
+//! answers in its state's Answer slot while it runs (ask, askNone); each
+//! seam carries it in the record, so whichever half returns the value
+//! answers (answerTo).
+//! ```
 //!
 //! What is awaited may instead be an OPERATION, an Awaitable[R]: something its
 //! maker starts at the seam, whose one answer is an R -- the aio package's I/O
@@ -371,7 +329,9 @@
 //! its own (aio's IoLimits), and the starter wakes at a cancel with
 //! `await actors.orCancelled(fut)` on the future.
 //!
-//! FUTURES. A call of a behaviour returning a T whose value is kept, 'imm fut =
+//! ## Futures
+//!
+//! A call of a behaviour returning a T whose value is kept, 'imm fut =
 //! peer.count()', sends the request awaited at once and gives a Future[T]: the
 //! handle's method the compiler generates for it makes a future, Pending
 //! (futureFor), and the request's envelope is the future's producer's
@@ -453,7 +413,9 @@
 //! the actors are doing: messages still in flight are dropped silently, and no
 //! actor still alive is finalized.
 //!
-//! THE CONSOLE'S OWNER. When the workers start, this package installs the
+//! ## The console's owner
+//!
+//! When the workers start, this package installs the
 //! console's owner (console.cone): a thread of its own that alone writes
 //! standard output and standard error from then on, so that no behaviour ever
 //! makes a console system call. A record a send statement finishes is moved to
@@ -467,7 +429,9 @@
 //! drain and writes its message itself; C's exit runs conestd's atexit flush,
 //! which waits for it.
 //!
-//! WAITING FOR IDLE (INTERIM). A program whose actors await I/O or a timer
+//! ## Waiting for idle (interim)
+//!
+//! A program whose actors await I/O or a timer
 //! ends as soon as `main` returns if no actor is queued or running: an actor
 //! paused on an operation is neither, so the finalizer above finds quiet, the
 //! aio package ends the I/O, and the paused behaviour is abandoned. A program
@@ -487,7 +451,9 @@
 //! Awaitable's maker is counted without doing anything; a wait for a shutdown
 //! (shutdownRequested) is the one that is not.
 //!
-//! SHUTTING DOWN GRACEFULLY. A program asked to end (`actors.requestShutdown()`)
+//! ## Shutting down gracefully
+//!
+//! A program asked to end (`actors.requestShutdown()`)
 //! tells whoever awaits `actors.shutdownRequested()`, each of whom stops its own
 //! source of work, and `main`, blocked in `actors.waitForShutdown(grace)`, then
 //! waits for idle within the grace and returns (GRACEFUL SHUTDOWN, below).
@@ -511,180 +477,9 @@
 //! to the number of workers less 1, or actors.noWorker on any other thread: for
 //! tests, and for per-worker tallies.
 //!
-//! TRACING HOOKS. Three events -- a message sent (and a reply, which is a
-//! message too), a message's run beginning, a message's run ending -- are
-//! handed to a sink function if their layer is switched on in a mask: one
-//! relaxed load and a bit test when it is not. The sink is the tracing
-//! package's (actortrace), which this package knows nothing of: it calls
-//! whatever `traceSetSink` was given. Each message carries the id of the send
-//! that made it in its slot's cause word, so a send's record and its run start
-//! give the message's time in the mailbox, and the sends a behaviour makes name
-//! it as their cause. The section TRACING HOOKS, below, is the account.
+//! ## Replies
 //!
-//! THE MAILBOX is a ring of fixed-size slots, grown in linked segments (the
-//! code is under "The mailbox", below). A slot is a 16-byte header, then a
-//! payload. The header's first word, `seq`, is the slot's publication; its
-//! second, `cause`, is the id of the send that made the message (TRACING HOOKS,
-//! below), 0 when the hooks are off. The payload is the message M itself,
-//! in the size of M rounded to 16 bytes and not under 32 (a message sent in a
-//! cancel group takes two slots, THE GROUP TRAVELS, below): the size of a slot
-//! follows from M, so it is as big as the actor's largest message needs. A send
-//! allocates nothing:
-//!
-//! - It CLAIMS a position with one atomic add on the mailbox's `tail` word
-//!   (bits 0 to 62 count the positions claimed, one per send, from 0; bit 63
-//!   is the idle mark, below). The consumer takes positions in order, so each
-//!   sender's messages are handled in the order sent, and a send has taken its
-//!   place before it returns.
-//! - It finds the position's slot. A segment covers the positions from its
-//!   `base` for its `count` slots. The sender starts at the `hint`, the last
-//!   segment a sender used, and follows `next` links while the position lies
-//!   beyond. Past the last segment it links one: a spare if there is one,
-//!   else a new segment, put on with a compare-and-swap of the last one's
-//!   `next`; if another sender's got there first, that one is used and this
-//!   sender's is kept as a spare. A sender past the middle of a segment of 8
-//!   slots or more links the next one ahead (the first to take the segment's
-//!   `ahead` flag does it), so that later senders find it there. No sender
-//!   ever waits for another's progress: each only does the work itself.
-//! - It writes the message into the slot, in place: dispatch is handed a pointer
-//!   to the payload and moves each argument out of it.
-//! - It PUBLISHES with one exchange of `seq`, to the position times 8 plus a
-//!   kind. A slot is the consumer's to take when its `seq` is that, for the
-//!   position the consumer is at; any other value (zero in fresh memory, or the
-//!   publication of a position gone by) is not.
-//!
-//! The worker running the actor, the consumer, takes the slot at its `head`
-//! position when it is published, and goes on to the next. It reads the
-//! published payload with an Acquire load of `seq`, the sender's exchange being
-//! the Release. It never waits for a sender: a slot that is not published, or
-//! a segment not yet linked, is simply not ready.
-//!
-//! An actor has no segment until it is sent a message: the first send makes
-//! the first, of 2 slots (so an actor never messaged costs its block and
-//! nothing else; firstSeg says how senders arriving together at a new actor
-//! make it, with one compare-and-swap and no waiting). Later segments grow by
-//! a factor of 4 up to 256 slots (or the most that fit in 16 KB), but not past
-//! what the queue asks (twice its depth, rounded up to a power of two, and not
-//! under a "small" segment of about 2 KB of slots). With the 16-byte header and
-//! 32-byte minimum payload, an actor sent a message holds a segment of at least
-//! 32 + 2 * 48 bytes. Nothing limits a mailbox yet: it grows as the senders
-//! outrun the consumer (MAILBOX LIMIT, below).
-//!
-//! THE IDLE MARK. A mailbox whose actor is not queued or running is idle, and
-//! the next send schedules the actor. Exactly one sender does, and the actor is
-//! never left idle with a message in its mailbox. There are two ways the
-//! consumer comes to rest, because a position may be claimed and not yet
-//! published:
-//!
-//! - Nothing is claimed beyond what it has taken (`tail` counts exactly the
-//!   positions taken): it marks the mailbox idle with one compare-and-swap of
-//!   `tail`, from the count to the count with bit 63. A send claims by adding to
-//!   the same word, so either its claim comes first, the compare-and-swap fails,
-//!   and the consumer goes on to the second way below (or, finding the message
-//!   published, goes on running), or the compare-and-swap comes first and the
-//!   claim finds the bit. A sender whose claim found the bit set, having
-//!   published, clears it with an atomic and: the sender that clears it is the
-//!   one to schedule the actor (the others find it clear). It takes the
-//!   scheduler's owner of the actor and queues it.
-//! - A position is claimed and its slot is not yet published (see the next
-//!   section): it parks on that slot.
-//!
-//! A SLOT CLAIMED AND NOT YET PUBLISHED. A sender can stop between its claim and
-//! its publication (preempted, or stalled by the test hook, stallNextPublish).
-//! The consumer, reaching that position, finds a slot it cannot take, and it
-//! must neither wait for the sender nor go idle in a way that loses the actor
-//! when the publication lands after it has stopped. It parks on the slot: it
-//! changes the slot's `seq` with one compare-and-swap, from what it held to
-//! position * 8 + 7, kindWaiting, and returns to the scheduler, which lets go
-//! of the actor (it is idle, and the worker did not spin). The sender's
-//! publication is the exchange of the same word, and it answers what the word
-//! held. The two operations are on one word, so one comes after the other:
-//!
-//! - If the consumer's compare-and-swap comes second, it fails, because the
-//!   word is the publication, and the consumer finds the message there and goes
-//!   on to take it. Nothing is parked and nothing needs scheduling.
-//! - If the sender's exchange comes second, it answers the waiting mark, and
-//!   this sender schedules the actor: it takes the scheduler's owner and queues
-//!   it, as for the idle mark. The message published, and every message behind
-//!   it that was published meanwhile, are taken in order when the actor runs.
-//!
-//! So the sender whose publication lands after the consumer has stopped is the
-//! one that schedules it, whichever way it stopped: the one that finds the
-//! waiting mark in the slot, or the one that clears the idle mark. Messages
-//! published behind the parked slot schedule nothing (they find neither mark:
-//! the idle mark is set only when nothing is claimed beyond what is taken), so
-//! a stalled sender costs the workers nothing while it is stalled. If the
-//! segment holding the position has not been linked yet (the sender that
-//! claimed it is still looking for one), the consumer links it, as a sender
-//! would, to have a word to mark. A position claimed before the actor's init
-//! returned, and unpublished, is handled the same way by startActor.
-//! (packages/actors/tests/ringstall.cone holds a sender between claim and
-//! publication, with 3,000 messages published behind it, with the consumer
-//! idle and with it busy when the sender claims.)
-//!
-//! SEGMENTS ARE REUSED, a drained segment as soon as no sender can reach it,
-//! not when the mailbox falls quiet, so that a mailbox with a continuous stream
-//! into it (never idle) allocates nothing once its segments have filled to the
-//! most the stream queues (packages/actors/tests/ringstream.cone: a stream of
-//! 1,500,000 messages through some 24 segments). A sender reaches a segment
-//! only between its claim and its publication: it claims first, then reads the
-//! hint and walks, and touches no segment after it publishes. When the
-//! consumer moves on from a segment it (1) moves its own segment, which senders
-//! read, and the hint, off it, and (2) notes how many positions had been claimed
-//! then, the segment's `mark`. A sender that claimed after the note read the
-//! hint and the consumer's segment after they had moved (the claim, the moves
-//! and the note are all sequentially consistent), so it holds a segment ahead
-//! of this one. A sender that claimed before it holds a position below the
-//! mark; the segment is reusable once every position below the mark is
-//! published (the consumer looks ahead through the slots, once each, to see:
-//! publishedUpTo), since a sender that has published touches no segment. Then
-//! it goes to the pool, up to a budget in BYTES of twice the mailbox's recent
-//! high-water mark (not under a small segment, the floor, nor over 256 KB), and
-//! the pool fills the spare places, 16 of them, from which senders take the
-//! segment they link. A kept segment too small for the growth of the ring is
-//! freed. Segment memory is returned to the allocator by this freeing, by the
-//! giving back at rest (below) and at the actor's death.
-//!
-//! COMING TO REST. A mailbox that grew and then fell quiet must not keep what
-//! it grew for as long as its actor lives: with a great many actors that is
-//! most of the memory. When the consumer finds nothing claimed beyond what it
-//! has taken, just before it marks the mailbox idle (atRest): the high-water
-//! mark halves (so the budget follows recent use, not the all-time peak). An
-//! actor with nothing above the floor to give back returns at once. A rest
-//! that follows GROWTH since the previous one trims what is kept to the budget
-//! (keepBudget: twice the high-water mark in slots, between the floor and
-//! 256 KB) and no further; a CALM rest (no growth since the previous one)
-//! reclaims the drained segments that can be reused, trims what is kept to the
-//! floor, two small segments less those a sender has linked beyond the ring's
-//! own already (restFloor, trimKept; the linked ones are the ring's and stay),
-//! and, if the segment the ring is in is
-//! larger than a small one, gives up its remaining slots and goes on in a
-//! small one (shrinkChain: one compare-and-swap of the
-//! tail claims the slots, the segment is retired as a drained one, and the next
-//! is the one linked ahead or a small one linked now; never more than two rounds
-//! and the position moves before anything is linked, or the segment linked would
-//! be sized for the slots just claimed, as if they were queued). Nothing in it
-//! waits for a sender: a send claiming a position meanwhile finds the swap fail
-//! (and nothing is done) or lands past the segment's end, where it links as it
-//! would anyway. The result is that an actor sent one burst and then nothing
-//! holds three small segments (the one the ring is in and two more, linked or
-//! kept: about 7.7 KB with 64-byte slots) after two rests, however it came to
-//! them; under load, where a send can come into a rest, a rest may be left
-//! holding one or two more for a rest or two (the tests' bound: at most six
-//! segments, 20 KB, and the 8 KB bound broken in at most 8 of 400 rests: the
-//! rests that still hold four are the case of a segment a sender linked ahead
-//! while the rest was being made, which is never trimmed, being the ring's),
-//! and after one at most what the burst's budget allows (about 32 KB at 64-byte
-//! slots), not the ring the burst made. A mailbox that is never quiet never
-//! gets there. One that falls quiet for a moment in a stream keeps most of what
-//! it kept (the budget) after a growth rest, and gives the rest back at a calm
-//! one, allocating again when the stream goes on: the cost of the fix, paid in
-//! allocations, not in latency (packages/actors/tests/ringstream.cone keeps
-//! ballast in its consumer's ring so that it is quiet for no moment; without,
-//! a busy machine drained it some dozens of times in 1.5 million messages and
-//! the allocations did not stop).
-//!
-//! REPLIES. An await is a seam: its continuation is the receipt of another
+//! An await is a seam: its continuation is the receipt of another
 //! message in the same ring. The reply's slot is claimed at reply time, in the
 //! awaiting actor's ring, by whoever answers (an actor, a pool thread, a future
 //! that has arrived), who writes the resume record into the payload and the
@@ -702,7 +497,9 @@
 //! publishes the same kind of slot, carrying the consumer's reference to the
 //! future as its value, when the future ends.
 //!
-//! MAILBOX LIMIT. The ring counts what it holds: bytes of segments (mailboxBytes),
+//! ## Mailbox limit
+//!
+//! The ring counts what it holds: bytes of segments (mailboxBytes),
 //! the most queued at once, seen at the start of each of the worker's turns
 //! (mailboxHighWater), the depth now (mailboxDepth), and a limit that the
 //! holder of the Header can set (setMailboxLimit) and ask against (mailboxTooFull:
@@ -768,242 +565,577 @@
 //! inject queue, its tail for a worker's), then reads the sleepers and swaps
 //! `searching`.
 //!
-//! THE PARK WORD. Each worker sleeps on a word of its own (`park`, on a cache
-//! line of its own in the Worker), not on one word all of them share, so that
-//! a worker knows when it comes back whether it was the one woken. The word is
-//! RUNNING, PARKED or NOTIFIED:
-//! - The worker, going to park, stores PARKED, then sets its bit in the
-//!   sleepers' bitmap (`parked`: 64 workers a word), then adds itself to the
-//!   sleepers' count, then clears `searching`, then looks once more (anyWork),
-//!   all sequentially consistent. Work seen: it clears its bit, takes itself
-//!   out (a compare-and-swap PARKED to RUNNING; if a notify marked it
-//!   meanwhile, the mark is its own to spend: it stores RUNNING), counts itself
-//!   out of the sleepers, and goes back to the loop. No work: it sleeps,
-//!   futexWait(park, PARKED).
-//! - notify, after its checks (sleepers, `spinning`, `searching`), chooses a
-//!   sleeper from the bitmap: the lowest set bit (trailingZeros), from the
-//!   first word up. It claims the bit (an atomic and that clears it, reading
-//!   what it was: a bit another cleared first is passed over), then turns
-//!   that worker's word from PARKED to NOTIFIED with a compare-and-swap, and
-//!   only then wakes the word. A claimed worker whose word is not PARKED (on
-//!   its way out of the park, its bit's clearing not yet seen) is passed over,
-//!   and notify tries the next bit. One load finds a sleeper among 64 workers,
-//!   where a scan of the park words would touch a cache line a worker (24 of
-//!   them here, for each of a round trip's four answer pushes).
-//!   The lowest bit first keeps the work on the fewest workers.
-//! - The bitmap's one invariant, which no lost wake needs: a worker whose word
-//!   is PARKED has its bit set. Bits are cleared only by the worker leaving
-//!   the park and by a notify's claim, and a claim is followed at once by the
-//!   compare-and-swap: if that turns the word to NOTIFIED the worker is no
-//!   longer PARKED; if it fails the word was not PARKED then, and a worker that
-//!   parks again later stores PARKED and only then sets its bit, after the
-//!   claim. A stale set bit (a worker woken, its bit set again by its next
-//!   park before an older claim's clearing) costs a notify one failed
-//!   compare-and-swap, nothing else.
-//! - WHO UNCOUNTS: the sleepers' count goes down exactly once a park, always
-//!   by the worker itself as it leaves (uncount: on the look-saw-work way out,
-//!   and on the chosen way out, never by a notify's claim). So the count is
-//!   the workers between their count and their leaving: those with a set bit,
-//!   and those whose bit a claim (or their own leaving) has cleared and that
-//!   have not yet left (a stale bit belongs to one of those). A debug build
-//!   asserts what can be checked of it at the two points that move it: the
-//!   count never goes below 0, nor above the number of workers. (The sum
-//!   itself is not asserted: it moves under the reader's feet.)
-//! - THE CLAIMED-BUT-LEAVING CASE: a notify may claim the bit of a worker
-//!   whose look has seen work and that is leaving, and turn its word to
-//!   NOTIFIED before the worker's own compare-and-swap. The worker's then
-//!   fails; the mark is its to spend: it stores RUNNING and runs (stats'
-//!   marksSpent). The notify's wake lands on a word nobody waits on: it woke
-//!   nobody new, and its push is served by a worker that was leaving anyway,
-//!   or, if that worker takes other work, by the next notify: taking work away
-//!   (foundAway) wakes another if the inject queue still holds some, which
-//!   chooses a second sleeper (tests/parkleave.cone shows it). If the worker's
-//!   compare-and-swap comes first, the notify's fails and it chooses the next
-//!   set bit.
-//! - Back from its futexWait, the worker reads its word. NOTIFIED: it was
-//!   chosen; it stores RUNNING, counts itself out of the sleepers and goes back
-//!   to the loop, where it looks, and finding nothing it goes to idle as any
-//!   worker does (it may spin). PARKED: nobody chose it (the OS's wait returned
-//!   for another reason: on Windows, WaitOnAddress may return with no wake of
-//!   the word; measured at up to 16 such returns a round trip in one program).
-//!   It sleeps again at once, with no spin and no look: it is still published,
-//!   so every push made since is covered as before (below), and a look would
-//!   only cost the time a futile spin did. The stop marks every worker
-//!   NOTIFIED and wakes each one's word.
-//! NO WAKE IS LOST under the park word, every case:
-//! - A push before the worker publishes itself: the worker's look after
-//!   publishing sees it (the look follows the publication, the push precedes
-//!   notify's read of the sleepers; whichever of the two comes first in the
-//!   sequentially consistent order, either notify sees the worker counted or the
-//!   look sees the push).
-//! - A push after the worker has published itself and looked: notify sees the
-//!   count, and the bit set before it, so it goes on to choose. If this
-//!   worker is chosen, its word is
-//!   NOTIFIED before the wake, so a worker that has not yet called futexWait
-//!   finds the word is not PARKED and the wait returns at once, and one asleep
-//!   is woken by the wake that follows: the mark comes first, so neither
-//!   order of the mark and the wait loses it (tests/parkwake.cone forces a
-//!   mark between the look and the wait).
-//! - Two notifies racing for one sleeper: the claim of its bit lets one have
-//!   it; the other passes it over and chooses another, or finds none, which
-//!   leaves `searching` set (a wake that woke nobody): every worker counted
-//!   among the sleepers is then
-//!   chosen already (it wakes and looks), or on its way out of the park (it is
-//!   awake and runs work, and parks again only after publishing and looking),
-//!   and each of them clears `searching` when it next parks or takes work away
-//!   (foundAway), so a later push is not left unwoken.
-//! - A chosen worker that finds no work: it was woken to look and looked;
-//!   what it was woken for was taken by another (a spinner, or the pushing
-//!   worker itself). It goes to idle and parks again as any worker does.
-//! - A chosen worker mid-spin cannot happen: a spinner's word is RUNNING, and
-//!   notify does not wake while one spins at all (THE SPIN).
-//! - A worker that marks nothing: a return with the word still PARKED was no
-//!   wake of ours, and sleeping again loses nothing, since the worker is still
-//!   published and any push since has been, or will be, covered by a notify
-//!   that marks a published worker.
-//! - The stop: `stopping` is stored before the marks, and a worker checks it
-//!   after publishing (before its wait) and after every chosen return.
-//!
-//! THE SEARCH INVARIANT (Go's rule; #989's lost wake, Bug 2). While any queue
-//! holds a runnable actor and a worker sleeps, at least one worker is searching
-//! (spinning, or woken and not yet done looking) and has not yet looked at every
-//! queue. `Only its owner pushes, and the owner is awake` is not enough: an
-//! owner in a turn that does not end is awake and unavailable. Duties keep it:
-//! 1. A SEARCHER THAT FINDS WORK HANDS THE SEARCH ON. A worker that leaves
-//!    searching by taking an actor (inject, a steal, a loop piece) wakes one more
-//!    if work is queued anywhere, not only in the inject queue and its own
-//!    (foundAway; notify itself declines when another worker spins or searches).
-//!    So does a woken worker that takes the actor in its own queue (a hook's
-//!    answer is pushed there): else `searching` stays set through that turn.
-//! 2. A SEARCHER THAT FINDS NOTHING LOOKS AGAIN BEFORE IT SLEEPS. After it has
-//!    left `spinning`, published itself and cleared `searching`, idle looks at
-//!    every queue (anyWork) and, seeing work, leaves the park for the loop,
-//!    which steals (this already held).
-//! 3. A PUSH TO ONE'S OWN QUEUE WAKES ONE WHEN NONE LOOKS (Go's ready, which
-//!    calls wakep after runqput). An owner whose queue was empty runs the actor
-//!    when its turn ends, but a turn may not end soon, or ever, when the actor
-//!    is what that turn waits for. So localPush calls notify even into an empty
-//!    queue: notify wakes a sleeper only if one is parked and none spins or
-//!    searches, else it costs a load. At high load there is no sleeper to wake
-//!    and it does nothing; at light load, where workers park after the spin,
-//!    it bounds how long an actor waits behind another's long turn. It costs a
-//!    wake per send in a conversation between two actors, when no worker spins.
-//! The constants of the spin, the cap, the inject look and duty 3 are settings
-//! (Options: spinMicros, spinCap, injectEvery, wakeOnPush, monitorMicros), so that a benchmark
-//! can try them per workload; their defaults are the values below.
-//!
-//! THE SPIN. Parking costs a wake: the waker's futexWake, and the sleeper's
-//! time to run again, measured on the 24-thread laptop (Windows) at 4 to 10 us
-//! (the median, with 23 threads parked on one word and one woken every 15 to
-//! 200 us; 13 us at one a millisecond). Work that comes back within a few
-//! microseconds (an answer from another thread, the next message of a
-//! conversation) is cheaper caught by looking.
-//! - Where: in idle, after the worker has found no work anywhere (its own
-//!   queues, the inject queue, every loop piece, every other worker's queue)
-//!   and before it counts itself a sleeper.
-//! - The bound is in time, not looks: `spinMicros`, 8 us, about what the
-//!   park and its wake cost when the core is awake, so that spinning the bound
-//!   and then parking costs at most about twice the better of the two (the
-//!   rule for spinning before blocking: spin for as long as blocking costs).
-//!   The clock is QueryPerformanceCounter on Windows (100 ns ticks) and
-//!   clock_gettime's CLOCK_MONOTONIC elsewhere, read once a look; `spinTicks`
-//!   is the bound in its ticks, set when the workers start.
-//! - The cap: at most `spinCap` workers spin at once, an atomic count in the
-//!   Sched (a compare-and-swap below the cap joins it); a worker that cannot
-//!   join parks at once. spinCap is half the workers (tokio's rule for its
-//!   searching workers) and never more than `spinMost`, 4: past a few
-//!   spinners, more of them catch nothing a spinner already would, and an idle
-//!   program on 24 workers must not burn 24 cores. One with a single worker.
-//! - A look is anyWork, the same look the park makes after counting itself a
-//!   sleeper. There is no pause instruction between looks: Cone has none
-//!   (neither an intrinsic nor anything in the C library), so a look is the
-//!   loads and the clock's read.
-//! - A spinner also looks at the worker port on each step (row 578), while
-//!   something waits there (a socket's operation) and nobody holds the role
-//!   (poller.cone, busyPoll: a poll without waiting). A completion that lands
-//!   while a worker spins would otherwise be seen only when the spin ends,
-//!   which is most of a socket ping-pong's completions (92-94%) and its extra
-//!   8 us a take. The step is then a system call rather than two queue
-//!   reads, so the spin burns its bound in the kernel; its length and spinCap
-//!   are unchanged.
-//! - A push while a worker spins wakes nobody (notify): the spinner will see
-//!   it, and the pusher is spared the futexWake, and no
-//!   sleeper is woken to find the work gone and take a spinner's place.
-//!   tokio's rule, no wake while a worker is searching, with spinners
-//!   counted as searching.
-//! - NO WAKE IS LOST. A spinner counts itself in `spinning` and in neither
-//!   `sleepers` nor `searching`. A push adds to the queue (sequentially
-//!   consistent), then notify reads the sleepers and `spinning` and swaps
-//!   `searching` (all sequentially consistent). A spinner leaves the spin in
-//!   one of two ways, and either way the push is taken:
-//!   - By its bound, not having seen the push: it takes itself out of
-//!     `spinning`, then goes on to the park exactly as a worker that never
-//!     spun: it counts itself a sleeper and clears `searching`, then looks
-//!     (all sequentially consistent). If notify read `spinning` before the
-//!     spinner left it, the push came before the spinner's look after it,
-//!     which sees it. Otherwise notify's reads pair with the park's as they
-//!     always have (THE PARK WORD, NO WAKE IS LOST).
-//!   - By seeing work, the push or another: it goes back to the worker's loop
-//!     and takes work in the loop's order, the inject queue before any steal,
-//!     exactly as a worker woken to look (`searching`) does, and is covered
-//!     the same way: taking work away from its own queue (the inject queue's
-//!     every-61st-turn take included), foundAway wakes another if the inject
-//!     queue, its own queue or a loop piece still holds work; a push to a
-//!     worker's own queue is run by that worker in any case, being awake. A
-//!     worker that saw work and then found none goes to idle again and looks
-//!     again.
-//!   A notify that found a sleeper and no spinner woke that sleeper, not a
-//!   spinner: one more worker looking, never one fewer. And a spin ends: by
-//!   its bound when no work comes, or by seeing work; a worker sees work only
-//!   while some is queued, so a program with nothing left to run has every
-//!   worker parked within the bound (tests/spinrest.cone; tests/wakestress.cone
-//!   and wakestressone.cone stress the wake). The narrowest window, a push
-//!   between the spin's last look and the worker's count of itself as a
-//!   sleeper, which finds nobody to wake and is taken only by the park's look,
-//!   is forced by a test hook (holdNextPark, below; tests/parklook.cone).
-//!
-//! `stats()` counts the spins begun, those that saw work and those that ran to
-//! their bound, the parks (a worker published and asleep), and the reparks (a
-//! return from the wait with the word still PARKED, slept again at once).
-//!
-//! QUIESCENCE is found by counting activations: an actor's time from the send
-//! that made it runnable to the worker's marking it idle. Each worker counts,
-//! on its own cache line, the activations it began (its sends that found an
-//! actor idle) and those it ended; activations begun off the workers are
-//! counted in one shared count. The finalizer reads every worker's `ended`,
-//! then every `begun` and the shared count, all sequentially consistent:
-//! since the counts only grow, sums that agree agreed at the moment between
-//! the two passes, when no actor was active and so no mailbox held a message
-//! -- Mattern's four-counter method. A worker ends an activation only after
-//! letting go of the scheduler's owner, so an actor's finalizer, which may
-//! send, runs inside the activation that ends it. Workers going to sleep wake
-//! the finalizer when the last of them does, and it reads the counts again.
-//! Pony finds quiescence with rounds of messages between its schedulers; the
-//! counts here cost each activation two sequentially consistent stores (an
-//! exchange each, on x86) to a line of the worker's own, and nothing shared.
-//!
-//! ROOM LEFT. Four things the runtime will want are designed around, and
-//! none built:
-//!
-//! - Run classes (frame and background work at a fixed ratio): a second ring
-//!   per worker, and a class in the Header that says which ring an actor is
-//!   pushed to; the turn counter that already interleaves the inject queue
-//!   chooses between the rings.
-//! - A control lane: a second ring (tail, head, segments) in the Header,
-//!   drained first by runBatch; the idle mark stays on the first ring's tail,
-//!   and a send to either ring takes the actor out of idle through it.
-//! - tokio's LIFO slot: one pointer per worker, holding the actor the running
-//!   actor made runnable most recently, taken before the worker's own queue;
-//!   `schedule` is the one place it would be filled, and the ring is where
-//!   the slot's previous occupant would go.
-//! - Muting a sender to an overloaded actor: a mark in the Header that runActor
-//!   checks before queueing the sender again, with a list of muted actors
-//!   per receiver to queue when it catches up. The ring counts what it holds
-//!   and answers mailboxTooFull for it (MAILBOX LIMIT); the mute is not built.
-//!
-//! The package's own calls to the OS are a yield and THE SPIN's clock, chosen
-//! by the target's OS; the rest is the thread package's and sync's, on Windows
-//! and on Linux.
+//! A complete program using the package: `examples/pingpong.cone`.
+
+// Implementation notes, not part of the guide.
+//
+// One allocation per actor
+//
+// The `Arc` allocation holds the Mailbox and then
+// the state, so that a send touches one block. `Arc` sees only the Mailbox,
+// so the Mailbox finalizes the state: its Header carries a function,
+// `finalize`, made for the state's type when the actor started, which the
+// Mailbox's finalizer calls before the block is freed. The mailbox's slots
+// are not in the block: they are in segments of their own (THE MAILBOX,
+// below), the first allocated with the block.
+//
+// A NEW ACTOR is real before its state's `init` runs, and that init runs on
+// the state where it will stay: the handle's initializer makes the block, the
+// state unmade (makeActor), runs the init in it (a construction written raw
+// fills the place it is written to), then starts the actor (startActor). So
+// `selfactor`, and a send to the actor itself, are good inside the init and
+// anything it calls. The actor runs no message until the init returns: its
+// mailbox starts BUSY, not idle, as though a worker were running it, so a
+// send made meanwhile -- by the init, or by another actor handed the handle
+// -- queues its message and schedules nothing. startActor then does what a
+// worker does at the end of a turn: it marks the mailbox idle or, finding
+// messages there, takes the scheduler's owner and queues the actor, which
+// runs them in the order sent. A panic in the init is the panic: the program
+// ends, and the block is never freed.
+//
+// Inside an actor
+//
+// A method has its state `mut` and runs alone: no other
+// method of the same actor runs until it returns. It may use anything a
+// single thread may, borrows and `Uni` and `Rc` owners included, however the
+// actor moves between workers. The state is made on the thread that starts
+// the actor, from Sendable arguments, and from then on is reached by the
+// runtime alone -- by the worker running the actor, from the Mailbox, and
+// by the finalizer at its death -- never by a handle. That is why it needs
+// to be nothing: the state is not Sendable, and is refused wherever it
+// would cross threads as a value (a channel, a thread's start), while the
+// runtime's own hand-offs move the whole actor, in order:
+//
+// - `Rc` needs no atomic count inside an actor, since one worker at a time
+//
+// runs it, and every hand-off of an actor from one worker to the next
+// orders all the first did before anything the next does. The hand-offs,
+// and where each is ordered: an actor queued again after its turn is
+// pushed to a run queue with a Release store and taken with an Acquire
+// compare-and-swap (or stolen with one); an actor marked idle is marked by
+// an AcqRel compare-and-swap on its mailbox's tail, which the next send's
+// claim, an add on the same word, reads, or (when it stopped to wait for a
+// slot) by an AcqRel compare-and-swap on that slot's word, which the
+// publication's exchange of it reads; and the sender that finds the mark
+// queues the actor (Release) for a worker to take (Acquire); and its death follows 'Arc's
+// Release decrement and Acquire load. Each chain is release to acquire, so
+// what one method did happens before the next method runs, wherever.
+//
+// - The collector package's `Gc` is NOT supported inside an actor. That
+//
+// collector is single-threaded and an actor runs on every worker in turn: a
+// traced reference made, held, reached or dropped by an actor corrupts it.
+// The compiler refuses one made or held in an actor, in its state, its
+// methods' parameters or its methods' bodies (ErrorGcStopgap), and the thread
+// check refuses `Gc` in a message. Every actor has a collector of its own, a
+// part of this package (gc.cone): `ActorGc`, a region whose values 'new
+// self[T](...)' makes and a copying collector frees between the actor's
+// messages. The region's record is kept by the actor's Header, made when the actor first asks for it;
+// after each message a worker asks it to collect, if the actor has used it,
+// with the actor's state and its type record, whose trace hands the collector
+// every reference the state holds, the pending table's records among them
+// (Pending is GcTraceElements, a record an Erased value naming it and its
+// own type record); the actor's death finishes the region, after its state's
+// death. Nothing is collected while a `parallel each` the behaviour began is
+// still to run its passes.
+//
+// - A thread-local global (`mut @threadlocal x T`) seen from an actor's
+//
+// method is the current WORKER's copy, not the actor's: its next message
+// may run on another worker, with another copy. An actor keeps its own
+// state in its fields.
+//
+// - A method that blocks (a lock held long, a sleep, a channel's recv) holds
+//
+// its worker for as long, and the others take up its queue by stealing; a
+// method that never returns keeps its actor, and one worker, forever.
+// Actors wait by being sent a message, or by `await`.
+//
+// Tracing hooks
+//
+// Three events -- a message sent (and a reply, which is a
+// message too), a message's run beginning, a message's run ending -- are
+// handed to a sink function if their layer is switched on in a mask: one
+// relaxed load and a bit test when it is not. The sink is the tracing
+// package's (actortrace), which this package knows nothing of: it calls
+// whatever `traceSetSink` was given. Each message carries the id of the send
+// that made it in its slot's cause word, so a send's record and its run start
+// give the message's time in the mailbox, and the sends a behaviour makes name
+// it as their cause. The section TRACING HOOKS, below, is the account.
+//
+// THE MAILBOX is a ring of fixed-size slots, grown in linked segments (the
+// code is under "The mailbox", below). A slot is a 16-byte header, then a
+// payload. The header's first word, `seq`, is the slot's publication; its
+// second, `cause`, is the id of the send that made the message (TRACING HOOKS,
+// below), 0 when the hooks are off. The payload is the message M itself,
+// in the size of M rounded to 16 bytes and not under 32 (a message sent in a
+// cancel group takes two slots, THE GROUP TRAVELS, below): the size of a slot
+// follows from M, so it is as big as the actor's largest message needs. A send
+// allocates nothing:
+//
+// - It CLAIMS a position with one atomic add on the mailbox's `tail` word
+//
+// (bits 0 to 62 count the positions claimed, one per send, from 0; bit 63
+// is the idle mark, below). The consumer takes positions in order, so each
+// sender's messages are handled in the order sent, and a send has taken its
+// place before it returns.
+//
+// - It finds the position's slot. A segment covers the positions from its
+//
+// `base` for its `count` slots. The sender starts at the `hint`, the last
+// segment a sender used, and follows `next` links while the position lies
+// beyond. Past the last segment it links one: a spare if there is one,
+// else a new segment, put on with a compare-and-swap of the last one's
+// `next`; if another sender's got there first, that one is used and this
+// sender's is kept as a spare. A sender past the middle of a segment of 8
+// slots or more links the next one ahead (the first to take the segment's
+// `ahead` flag does it), so that later senders find it there. No sender
+// ever waits for another's progress: each only does the work itself.
+//
+// - It writes the message into the slot, in place: dispatch is handed a pointer
+//
+// to the payload and moves each argument out of it.
+//
+// - It PUBLISHES with one exchange of `seq`, to the position times 8 plus a
+//
+// kind. A slot is the consumer's to take when its `seq` is that, for the
+// position the consumer is at; any other value (zero in fresh memory, or the
+// publication of a position gone by) is not.
+//
+// The worker running the actor, the consumer, takes the slot at its `head`
+// position when it is published, and goes on to the next. It reads the
+// published payload with an Acquire load of `seq`, the sender's exchange being
+// the Release. It never waits for a sender: a slot that is not published, or
+// a segment not yet linked, is simply not ready.
+//
+// An actor has no segment until it is sent a message: the first send makes
+// the first, of 2 slots (so an actor never messaged costs its block and
+// nothing else; firstSeg says how senders arriving together at a new actor
+// make it, with one compare-and-swap and no waiting). Later segments grow by
+// a factor of 4 up to 256 slots (or the most that fit in 16 KB), but not past
+// what the queue asks (twice its depth, rounded up to a power of two, and not
+// under a "small" segment of about 2 KB of slots). With the 16-byte header and
+// 32-byte minimum payload, an actor sent a message holds a segment of at least
+// 32 + 2 * 48 bytes. Nothing limits a mailbox yet: it grows as the senders
+// outrun the consumer (MAILBOX LIMIT, below).
+//
+// The idle mark
+//
+// A mailbox whose actor is not queued or running is idle, and
+// the next send schedules the actor. Exactly one sender does, and the actor is
+// never left idle with a message in its mailbox. There are two ways the
+// consumer comes to rest, because a position may be claimed and not yet
+// published:
+//
+// - Nothing is claimed beyond what it has taken (`tail` counts exactly the
+//
+// positions taken): it marks the mailbox idle with one compare-and-swap of
+// `tail`, from the count to the count with bit 63. A send claims by adding to
+// the same word, so either its claim comes first, the compare-and-swap fails,
+// and the consumer goes on to the second way below (or, finding the message
+// published, goes on running), or the compare-and-swap comes first and the
+// claim finds the bit. A sender whose claim found the bit set, having
+// published, clears it with an atomic and: the sender that clears it is the
+// one to schedule the actor (the others find it clear). It takes the
+// scheduler's owner of the actor and queues it.
+//
+// - A position is claimed and its slot is not yet published (see the next
+//
+// section): it parks on that slot.
+//
+// A SLOT CLAIMED AND NOT YET PUBLISHED. A sender can stop between its claim and
+// its publication (preempted, or stalled by the test hook, stallNextPublish).
+// The consumer, reaching that position, finds a slot it cannot take, and it
+// must neither wait for the sender nor go idle in a way that loses the actor
+// when the publication lands after it has stopped. It parks on the slot: it
+// changes the slot's `seq` with one compare-and-swap, from what it held to
+// position * 8 + 7, kindWaiting, and returns to the scheduler, which lets go
+// of the actor (it is idle, and the worker did not spin). The sender's
+// publication is the exchange of the same word, and it answers what the word
+// held. The two operations are on one word, so one comes after the other:
+//
+// - If the consumer's compare-and-swap comes second, it fails, because the
+//
+// word is the publication, and the consumer finds the message there and goes
+// on to take it. Nothing is parked and nothing needs scheduling.
+//
+// - If the sender's exchange comes second, it answers the waiting mark, and
+//
+// this sender schedules the actor: it takes the scheduler's owner and queues
+// it, as for the idle mark. The message published, and every message behind
+// it that was published meanwhile, are taken in order when the actor runs.
+//
+// So the sender whose publication lands after the consumer has stopped is the
+// one that schedules it, whichever way it stopped: the one that finds the
+// waiting mark in the slot, or the one that clears the idle mark. Messages
+// published behind the parked slot schedule nothing (they find neither mark:
+// the idle mark is set only when nothing is claimed beyond what is taken), so
+// a stalled sender costs the workers nothing while it is stalled. If the
+// segment holding the position has not been linked yet (the sender that
+// claimed it is still looking for one), the consumer links it, as a sender
+// would, to have a word to mark. A position claimed before the actor's init
+// returned, and unpublished, is handled the same way by startActor.
+// (packages/actors/tests/ringstall.cone holds a sender between claim and
+// publication, with 3,000 messages published behind it, with the consumer
+// idle and with it busy when the sender claims.)
+//
+// SEGMENTS ARE REUSED, a drained segment as soon as no sender can reach it,
+// not when the mailbox falls quiet, so that a mailbox with a continuous stream
+// into it (never idle) allocates nothing once its segments have filled to the
+// most the stream queues (packages/actors/tests/ringstream.cone: a stream of
+// 1,500,000 messages through some 24 segments). A sender reaches a segment
+// only between its claim and its publication: it claims first, then reads the
+// hint and walks, and touches no segment after it publishes. When the
+// consumer moves on from a segment it (1) moves its own segment, which senders
+// read, and the hint, off it, and (2) notes how many positions had been claimed
+// then, the segment's `mark`. A sender that claimed after the note read the
+// hint and the consumer's segment after they had moved (the claim, the moves
+// and the note are all sequentially consistent), so it holds a segment ahead
+// of this one. A sender that claimed before it holds a position below the
+// mark; the segment is reusable once every position below the mark is
+// published (the consumer looks ahead through the slots, once each, to see:
+// publishedUpTo), since a sender that has published touches no segment. Then
+// it goes to the pool, up to a budget in BYTES of twice the mailbox's recent
+// high-water mark (not under a small segment, the floor, nor over 256 KB), and
+// the pool fills the spare places, 16 of them, from which senders take the
+// segment they link. A kept segment too small for the growth of the ring is
+// freed. Segment memory is returned to the allocator by this freeing, by the
+// giving back at rest (below) and at the actor's death.
+//
+// Coming to rest
+//
+// A mailbox that grew and then fell quiet must not keep what
+// it grew for as long as its actor lives: with a great many actors that is
+// most of the memory. When the consumer finds nothing claimed beyond what it
+// has taken, just before it marks the mailbox idle (atRest): the high-water
+// mark halves (so the budget follows recent use, not the all-time peak). An
+// actor with nothing above the floor to give back returns at once. A rest
+// that follows GROWTH since the previous one trims what is kept to the budget
+// (keepBudget: twice the high-water mark in slots, between the floor and
+// 256 KB) and no further; a CALM rest (no growth since the previous one)
+// reclaims the drained segments that can be reused, trims what is kept to the
+// floor, two small segments less those a sender has linked beyond the ring's
+// own already (restFloor, trimKept; the linked ones are the ring's and stay),
+// and, if the segment the ring is in is
+// larger than a small one, gives up its remaining slots and goes on in a
+// small one (shrinkChain: one compare-and-swap of the
+// tail claims the slots, the segment is retired as a drained one, and the next
+// is the one linked ahead or a small one linked now; never more than two rounds
+// and the position moves before anything is linked, or the segment linked would
+// be sized for the slots just claimed, as if they were queued). Nothing in it
+// waits for a sender: a send claiming a position meanwhile finds the swap fail
+// (and nothing is done) or lands past the segment's end, where it links as it
+// would anyway. The result is that an actor sent one burst and then nothing
+// holds three small segments (the one the ring is in and two more, linked or
+// kept: about 7.7 KB with 64-byte slots) after two rests, however it came to
+// them; under load, where a send can come into a rest, a rest may be left
+// holding one or two more for a rest or two (the tests' bound: at most six
+// segments, 20 KB, and the 8 KB bound broken in at most 8 of 400 rests: the
+// rests that still hold four are the case of a segment a sender linked ahead
+// while the rest was being made, which is never trimmed, being the ring's),
+// and after one at most what the burst's budget allows (about 32 KB at 64-byte
+// slots), not the ring the burst made. A mailbox that is never quiet never
+// gets there. One that falls quiet for a moment in a stream keeps most of what
+// it kept (the budget) after a growth rest, and gives the rest back at a calm
+// one, allocating again when the stream goes on: the cost of the fix, paid in
+// allocations, not in latency (packages/actors/tests/ringstream.cone keeps
+// ballast in its consumer's ring so that it is quiet for no moment; without,
+// a busy machine drained it some dozens of times in 1.5 million messages and
+// the allocations did not stop).
+//
+// The park word
+//
+// Each worker sleeps on a word of its own (`park`, on a cache
+// line of its own in the Worker), not on one word all of them share, so that
+// a worker knows when it comes back whether it was the one woken. The word is
+// RUNNING, PARKED or NOTIFIED:
+// - The worker, going to park, stores PARKED, then sets its bit in the
+//
+// sleepers' bitmap (`parked`: 64 workers a word), then adds itself to the
+// sleepers' count, then clears `searching`, then looks once more (anyWork),
+// all sequentially consistent. Work seen: it clears its bit, takes itself
+// out (a compare-and-swap PARKED to RUNNING; if a notify marked it
+// meanwhile, the mark is its own to spend: it stores RUNNING), counts itself
+// out of the sleepers, and goes back to the loop. No work: it sleeps,
+// futexWait(park, PARKED).
+//
+// - notify, after its checks (sleepers, `spinning`, `searching`), chooses a
+//
+// sleeper from the bitmap: the lowest set bit (trailingZeros), from the
+// first word up. It claims the bit (an atomic and that clears it, reading
+// what it was: a bit another cleared first is passed over), then turns
+// that worker's word from PARKED to NOTIFIED with a compare-and-swap, and
+// only then wakes the word. A claimed worker whose word is not PARKED (on
+// its way out of the park, its bit's clearing not yet seen) is passed over,
+// and notify tries the next bit. One load finds a sleeper among 64 workers,
+// where a scan of the park words would touch a cache line a worker (24 of
+// them here, for each of a round trip's four answer pushes).
+// The lowest bit first keeps the work on the fewest workers.
+//
+// - The bitmap's one invariant, which no lost wake needs: a worker whose word
+//
+// is PARKED has its bit set. Bits are cleared only by the worker leaving
+// the park and by a notify's claim, and a claim is followed at once by the
+// compare-and-swap: if that turns the word to NOTIFIED the worker is no
+// longer PARKED; if it fails the word was not PARKED then, and a worker that
+// parks again later stores PARKED and only then sets its bit, after the
+// claim. A stale set bit (a worker woken, its bit set again by its next
+// park before an older claim's clearing) costs a notify one failed
+// compare-and-swap, nothing else.
+//
+// - WHO UNCOUNTS: the sleepers' count goes down exactly once a park, always
+//
+// by the worker itself as it leaves (uncount: on the look-saw-work way out,
+// and on the chosen way out, never by a notify's claim). So the count is
+// the workers between their count and their leaving: those with a set bit,
+// and those whose bit a claim (or their own leaving) has cleared and that
+// have not yet left (a stale bit belongs to one of those). A debug build
+// asserts what can be checked of it at the two points that move it: the
+// count never goes below 0, nor above the number of workers. (The sum
+// itself is not asserted: it moves under the reader's feet.)
+//
+// - THE CLAIMED-BUT-LEAVING CASE: a notify may claim the bit of a worker
+//
+// whose look has seen work and that is leaving, and turn its word to
+// NOTIFIED before the worker's own compare-and-swap. The worker's then
+// fails; the mark is its to spend: it stores RUNNING and runs (stats'
+// marksSpent). The notify's wake lands on a word nobody waits on: it woke
+// nobody new, and its push is served by a worker that was leaving anyway,
+// or, if that worker takes other work, by the next notify: taking work away
+// (foundAway) wakes another if the inject queue still holds some, which
+// chooses a second sleeper (tests/parkleave.cone shows it). If the worker's
+// compare-and-swap comes first, the notify's fails and it chooses the next
+// set bit.
+//
+// - Back from its futexWait, the worker reads its word. NOTIFIED: it was
+//
+// chosen; it stores RUNNING, counts itself out of the sleepers and goes back
+// to the loop, where it looks, and finding nothing it goes to idle as any
+// worker does (it may spin). PARKED: nobody chose it (the OS's wait returned
+// for another reason: on Windows, WaitOnAddress may return with no wake of
+// the word; measured at up to 16 such returns a round trip in one program).
+// It sleeps again at once, with no spin and no look: it is still published,
+// so every push made since is covered as before (below), and a look would
+// only cost the time a futile spin did. The stop marks every worker
+// NOTIFIED and wakes each one's word.
+//
+// NO WAKE IS LOST under the park word, every case:
+// - A push before the worker publishes itself: the worker's look after
+//
+// publishing sees it (the look follows the publication, the push precedes
+// notify's read of the sleepers; whichever of the two comes first in the
+// sequentially consistent order, either notify sees the worker counted or the
+// look sees the push).
+//
+// - A push after the worker has published itself and looked: notify sees the
+//
+// count, and the bit set before it, so it goes on to choose. If this
+// worker is chosen, its word is
+// NOTIFIED before the wake, so a worker that has not yet called futexWait
+// finds the word is not PARKED and the wait returns at once, and one asleep
+// is woken by the wake that follows: the mark comes first, so neither
+// order of the mark and the wait loses it (tests/parkwake.cone forces a
+// mark between the look and the wait).
+//
+// - Two notifies racing for one sleeper: the claim of its bit lets one have
+//
+// it; the other passes it over and chooses another, or finds none, which
+// leaves `searching` set (a wake that woke nobody): every worker counted
+// among the sleepers is then
+// chosen already (it wakes and looks), or on its way out of the park (it is
+// awake and runs work, and parks again only after publishing and looking),
+// and each of them clears `searching` when it next parks or takes work away
+// (foundAway), so a later push is not left unwoken.
+//
+// - A chosen worker that finds no work: it was woken to look and looked;
+//
+// what it was woken for was taken by another (a spinner, or the pushing
+// worker itself). It goes to idle and parks again as any worker does.
+//
+// - A chosen worker mid-spin cannot happen: a spinner's word is RUNNING, and
+//
+// notify does not wake while one spins at all (THE SPIN).
+//
+// - A worker that marks nothing: a return with the word still PARKED was no
+//
+// wake of ours, and sleeping again loses nothing, since the worker is still
+// published and any push since has been, or will be, covered by a notify
+// that marks a published worker.
+//
+// - The stop: `stopping` is stored before the marks, and a worker checks it
+//
+// after publishing (before its wait) and after every chosen return.
+//
+// THE SEARCH INVARIANT (Go's rule; #989's lost wake, Bug 2). While any queue
+// holds a runnable actor and a worker sleeps, at least one worker is searching
+// (spinning, or woken and not yet done looking) and has not yet looked at every
+// queue. `Only its owner pushes, and the owner is awake` is not enough: an
+// owner in a turn that does not end is awake and unavailable. Duties keep it:
+// 1. A SEARCHER THAT FINDS WORK HANDS THE SEARCH ON. A worker that leaves
+//
+// searching by taking an actor (inject, a steal, a loop piece) wakes one more
+// if work is queued anywhere, not only in the inject queue and its own
+// (foundAway; notify itself declines when another worker spins or searches).
+// So does a woken worker that takes the actor in its own queue (a hook's
+// answer is pushed there): else `searching` stays set through that turn.
+//
+// 2. A SEARCHER THAT FINDS NOTHING LOOKS AGAIN BEFORE IT SLEEPS. After it has
+//
+// left `spinning`, published itself and cleared `searching`, idle looks at
+// every queue (anyWork) and, seeing work, leaves the park for the loop,
+// which steals (this already held).
+//
+// 3. A PUSH TO ONE'S OWN QUEUE WAKES ONE WHEN NONE LOOKS (Go's ready, which
+//
+// calls wakep after runqput). An owner whose queue was empty runs the actor
+// when its turn ends, but a turn may not end soon, or ever, when the actor
+// is what that turn waits for. So localPush calls notify even into an empty
+// queue: notify wakes a sleeper only if one is parked and none spins or
+// searches, else it costs a load. At high load there is no sleeper to wake
+// and it does nothing; at light load, where workers park after the spin,
+// it bounds how long an actor waits behind another's long turn. It costs a
+// wake per send in a conversation between two actors, when no worker spins.
+//
+// The constants of the spin, the cap, the inject look and duty 3 are settings
+// (Options: spinMicros, spinCap, injectEvery, wakeOnPush, monitorMicros), so that a benchmark
+// can try them per workload; their defaults are the values below.
+//
+// The spin
+//
+// Parking costs a wake: the waker's futexWake, and the sleeper's
+// time to run again, measured on the 24-thread laptop (Windows) at 4 to 10 us
+// (the median, with 23 threads parked on one word and one woken every 15 to
+// 200 us; 13 us at one a millisecond). Work that comes back within a few
+// microseconds (an answer from another thread, the next message of a
+// conversation) is cheaper caught by looking.
+// - Where: in idle, after the worker has found no work anywhere (its own
+//
+// queues, the inject queue, every loop piece, every other worker's queue)
+// and before it counts itself a sleeper.
+//
+// - The bound is in time, not looks: `spinMicros`, 8 us, about what the
+//
+// park and its wake cost when the core is awake, so that spinning the bound
+// and then parking costs at most about twice the better of the two (the
+// rule for spinning before blocking: spin for as long as blocking costs).
+// The clock is QueryPerformanceCounter on Windows (100 ns ticks) and
+// clock_gettime's CLOCK_MONOTONIC elsewhere, read once a look; `spinTicks`
+// is the bound in its ticks, set when the workers start.
+//
+// - The cap: at most `spinCap` workers spin at once, an atomic count in the
+//
+// Sched (a compare-and-swap below the cap joins it); a worker that cannot
+// join parks at once. spinCap is half the workers (tokio's rule for its
+// searching workers) and never more than `spinMost`, 4: past a few
+// spinners, more of them catch nothing a spinner already would, and an idle
+// program on 24 workers must not burn 24 cores. One with a single worker.
+//
+// - A look is anyWork, the same look the park makes after counting itself a
+//
+// sleeper. There is no pause instruction between looks: Cone has none
+// (neither an intrinsic nor anything in the C library), so a look is the
+// loads and the clock's read.
+//
+// - A spinner also looks at the worker port on each step (row 578), while
+//
+// something waits there (a socket's operation) and nobody holds the role
+// (poller.cone, busyPoll: a poll without waiting). A completion that lands
+// while a worker spins would otherwise be seen only when the spin ends,
+// which is most of a socket ping-pong's completions (92-94%) and its extra
+// 8 us a take. The step is then a system call rather than two queue
+// reads, so the spin burns its bound in the kernel; its length and spinCap
+// are unchanged.
+//
+// - A push while a worker spins wakes nobody (notify): the spinner will see
+//
+// it, and the pusher is spared the futexWake, and no
+// sleeper is woken to find the work gone and take a spinner's place.
+// tokio's rule, no wake while a worker is searching, with spinners
+// counted as searching.
+//
+// - NO WAKE IS LOST. A spinner counts itself in `spinning` and in neither
+//
+// `sleepers` nor `searching`. A push adds to the queue (sequentially
+// consistent), then notify reads the sleepers and `spinning` and swaps
+// `searching` (all sequentially consistent). A spinner leaves the spin in
+// one of two ways, and either way the push is taken:
+// - By its bound, not having seen the push: it takes itself out of
+//   `spinning`, then goes on to the park exactly as a worker that never
+//   spun: it counts itself a sleeper and clears `searching`, then looks
+//   (all sequentially consistent). If notify read `spinning` before the
+//   spinner left it, the push came before the spinner's look after it,
+//   which sees it. Otherwise notify's reads pair with the park's as they
+//   always have (THE PARK WORD, NO WAKE IS LOST).
+// - By seeing work, the push or another: it goes back to the worker's loop
+//   and takes work in the loop's order, the inject queue before any steal,
+//   exactly as a worker woken to look (`searching`) does, and is covered
+//   the same way: taking work away from its own queue (the inject queue's
+//   every-61st-turn take included), foundAway wakes another if the inject
+//   queue, its own queue or a loop piece still holds work; a push to a
+//   worker's own queue is run by that worker in any case, being awake. A
+//   worker that saw work and then found none goes to idle again and looks
+//   again.
+// A notify that found a sleeper and no spinner woke that sleeper, not a
+// spinner: one more worker looking, never one fewer. And a spin ends: by
+// its bound when no work comes, or by seeing work; a worker sees work only
+// while some is queued, so a program with nothing left to run has every
+// worker parked within the bound (tests/spinrest.cone; tests/wakestress.cone
+// and wakestressone.cone stress the wake). The narrowest window, a push
+// between the spin's last look and the worker's count of itself as a
+// sleeper, which finds nobody to wake and is taken only by the park's look,
+// is forced by a test hook (holdNextPark, below; tests/parklook.cone).
+//
+// `stats()` counts the spins begun, those that saw work and those that ran to
+// their bound, the parks (a worker published and asleep), and the reparks (a
+// return from the wait with the word still PARKED, slept again at once).
+//
+// QUIESCENCE is found by counting activations: an actor's time from the send
+// that made it runnable to the worker's marking it idle. Each worker counts,
+// on its own cache line, the activations it began (its sends that found an
+// actor idle) and those it ended; activations begun off the workers are
+// counted in one shared count. The finalizer reads every worker's `ended`,
+// then every `begun` and the shared count, all sequentially consistent:
+// since the counts only grow, sums that agree agreed at the moment between
+// the two passes, when no actor was active and so no mailbox held a message
+// -- Mattern's four-counter method. A worker ends an activation only after
+// letting go of the scheduler's owner, so an actor's finalizer, which may
+// send, runs inside the activation that ends it. Workers going to sleep wake
+// the finalizer when the last of them does, and it reads the counts again.
+// Pony finds quiescence with rounds of messages between its schedulers; the
+// counts here cost each activation two sequentially consistent stores (an
+// exchange each, on x86) to a line of the worker's own, and nothing shared.
+//
+// Room left
+//
+// Four things the runtime will want are designed around, and
+// none built:
+//
+// - Run classes (frame and background work at a fixed ratio): a second ring
+//
+// per worker, and a class in the Header that says which ring an actor is
+// pushed to; the turn counter that already interleaves the inject queue
+// chooses between the rings.
+//
+// - A control lane: a second ring (tail, head, segments) in the Header,
+//
+// drained first by runBatch; the idle mark stays on the first ring's tail,
+// and a send to either ring takes the actor out of idle through it.
+//
+// - tokio's LIFO slot: one pointer per worker, holding the actor the running
+//
+// actor made runnable most recently, taken before the worker's own queue;
+// `schedule` is the one place it would be filled, and the ring is where
+// the slot's previous occupant would go.
+//
+// - Muting a sender to an overloaded actor: a mark in the Header that runActor
+//
+// checks before queueing the sender again, with a list of muted actors
+// per receiver to queue when it catches up. The ring counts what it holds
+// and answers mailboxTooFull for it (MAILBOX LIMIT); the mute is not built.
+//
+// The package's own calls to the OS are a yield and THE SPIN's clock, chosen
+// by the target's OS; the rest is the thread package's and sync's, on Windows
+// and on Linux.
 
 mod actors use ActorGc;
 

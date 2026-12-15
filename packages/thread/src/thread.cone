@@ -5,30 +5,34 @@
 //! the sync package's, which this package imports for its parking and its
 //! own atomic counts.
 //!
-//!   mod sums;
-//!   import thread;
+//! ```cone
+//! mod sums;
+//! import thread;
 //!
-//!   fn triangle(n i64) i64 { ... }
+//! fn triangle(n i64) i64 { ... }
 //!
-//!   fn main() {
-//!     imm t = thread.start(100i64, &triangle);  // runs triangle(100)
-//!     ...                                       // main goes on
-//!     imm total = t.join();                     // waits; 5050
-//!   }
+//! fn main() {
+//!   imm t = thread.start(100i64, &triangle);  // runs triangle(100)
+//!   ...                                       // main goes on
+//!   imm total = t.join();                     // waits; 5050
+//! }
+//! ```
 //!
 //! What it has:
 //!
-//!   thread.start(arg, &f)              a new thread running f(arg): a Thread[R]
-//!   thread.startWith(opts, arg, &f)    the same, with a name and a stack size
-//!   t.join()                           wait for it; what f returned
-//!   t.detach()                         let it run on alone
-//!   t.id()  t.name()  t.unpark()  t.threadRef()
-//!   thread.current()                   the running thread, as a ThreadRef
-//!   r.id()  r.name()  r.unpark()  r.clone()
-//!   thread.parallelism()               how many threads can run at once
-//!   thread.sleep(d)                    sleep for a time.Duration, to within about a millisecond
-//!   thread.yieldNow()                  let another thread run
-//!   thread.park()                      sleep until this thread is unparked
+//! ```text
+//! thread.start(arg, &f)              a new thread running f(arg): a Thread[R]
+//! thread.startWith(opts, arg, &f)    the same, with a name and a stack size
+//! t.join()                           wait for it; what f returned
+//! t.detach()                         let it run on alone
+//! t.id()  t.name()  t.unpark()  t.threadRef()
+//! thread.current()                   the running thread, as a ThreadRef
+//! r.id()  r.name()  r.unpark()  r.clone()
+//! thread.parallelism()               how many threads can run at once
+//! thread.sleep(d)                    sleep for a time.Duration, to within about a millisecond
+//! thread.yieldNow()                  let another thread run
+//! thread.park()                      sleep until this thread is unparked
+//! ```
 //!
 //! Deliberately not here: killing a thread, priorities, pinning a thread to a
 //! processor, a flag asking a thread to stop, and scoped threads (a function
@@ -36,7 +40,9 @@
 //! On Windows and on Linux: every call the package makes to the OS is in its
 //! own section below, beside nothing else.
 //!
-//! STARTING A THREAD. `thread.start(arg, &f)` starts a new OS thread
+//! ## Starting a thread
+//!
+//! `thread.start(arg, &f)` starts a new OS thread
 //! running `f(arg)`, and returns its handle at once, a Thread[R]. f is a plain
 //! function taking one A and returning an R, which may be `void`; a closure
 //! cannot capture anything yet, so a function and one value is the whole of
@@ -45,64 +51,99 @@
 //! if f moves it on).
 //!
 //! - The type arguments A and R are inferred from the argument and from f's
-//!   signature. A number literal keeps its own type, i32 unless suffixed, and
-//!   must agree with f's parameter: `thread.start(100i64, &triangle)`.
+//!
+//! ```text
+//! signature. A number literal keeps its own type, i32 unless suffixed, and
+//! must agree with f's parameter: `thread.start(100i64, &triangle)`.
+//! ```
+//!
 //! - The function comes last, after the argument. `spawn`, the name this was
-//!   designed with, is reserved.
+//!
+//! ```text
+//! designed with, is reserved.
+//! ```
+//!
 //! - A and R must be Sendable, which the compiler checks where `start` is
-//!   called: what may cross to another thread is a value the thread owns
-//!   outright (a number, a struct of them, a `Uni` owner, a `uni` owner of
-//!   what may cross itself) or an owner of an `imm` or `opaq` value whose
-//!   region's count is atomic: an `Arc[imm, T]` owner (the sync package's `Arc`,
-//!   after `import sync use Arc`), which `start` copies (one owner more, going
-//!   when the thread is done with it), so that the value dies once, after the
-//!   last thread lets it go (tests/arcshare.cone). Refused, naming what is at
-//!   fault: a borrowed reference, unless it lives for the whole program (a
-//!   borrow of a global) and is `imm`, `opaq` or `uni` of what may cross
-//!   itself, as 'A + `static` says (`thread.start(&imm table, &sum)`); one to
-//!   the starting thread's stack, or an `ro` or `mut` one, is refused. Also
-//!   refused: a `mut` or `ro` owner, an `Rc` owner of any
-//!   permission but `uni` (its count is not atomic), a `Gc` reference, and a
-//!   raw pointer, since nothing checks what it points at. A struct carrying raw
-//!   pointers the program shares safely, with the sync package's atomics or
-//!   locks, declares `is Sendable`, a promise the compiler takes on trust
-//!   (tests/counter.cone).
+//!
+//! ```text
+//! called: what may cross to another thread is a value the thread owns
+//! outright (a number, a struct of them, a `Uni` owner, a `uni` owner of
+//! what may cross itself) or an owner of an `imm` or `opaq` value whose
+//! region's count is atomic: an `Arc[imm, T]` owner (the sync package's `Arc`,
+//! after `import sync use Arc`), which `start` copies (one owner more, going
+//! when the thread is done with it), so that the value dies once, after the
+//! last thread lets it go (tests/arcshare.cone). Refused, naming what is at
+//! fault: a borrowed reference, unless it lives for the whole program (a
+//! borrow of a global) and is `imm`, `opaq` or `uni` of what may cross
+//! itself, as 'A + `static` says (`thread.start(&imm table, &sum)`); one to
+//! the starting thread's stack, or an `ro` or `mut` one, is refused. Also
+//! refused: a `mut` or `ro` owner, an `Rc` owner of any
+//! permission but `uni` (its count is not atomic), a `Gc` reference, and a
+//! raw pointer, since nothing checks what it points at. A struct carrying raw
+//! pointers the program shares safely, with the sync package's atomics or
+//! locks, declares `is Sendable`, a promise the compiler takes on trust
+//! (tests/counter.cone).
+//! ```
 //!
 //! `thread.startWith(thread.Options(name: "worker", stackSize: s), arg, &f)`
 //! does the same with options, each of which has a default:
 //!
 //! - `name` (text, "" by default) is copied when the thread starts, so the
-//!   text need only live through the call. It is Cone's: the thread and its
-//!   handle see it through `name()`, and the OS and its debuggers do not.
+//!
+//! ```text
+//! text need only live through the call. It is Cone's: the thread and its
+//! handle see it through `name()`, and the OS and its debuggers do not.
+//! ```
+//!
 //! - `stackSize` (0 by default) is how many bytes of address space to reserve
-//!   for the thread's stack. 0 is the system's default: on Windows the
-//!   executable's (1 MB as the Visual C++ linker writes it), on Linux the C
-//!   library's (the process's stack limit, usually 8 MB). Any other size is
-//!   rounded up to 64 KB at least, and on Windows to its allocation granularity,
-//!   and there a size of 4 GB or more is taken as 4 GB less one byte.
-//!   Running past the end of a stack is a trap.
+//!
+//! ```text
+//! for the thread's stack. 0 is the system's default: on Windows the
+//! executable's (1 MB as the Visual C++ linker writes it), on Linux the C
+//! library's (the process's stack limit, usually 8 MB). Any other size is
+//! rounded up to 64 KB at least, and on Windows to its allocation granularity,
+//! and there a size of 4 GB or more is taken as 4 GB less one byte.
+//! Running past the end of a stack is a trap.
+//! ```
 //!
 //! A thread that cannot be started, or a block the C library cannot allocate,
 //! is a panic: what went wrong on stderr, then the C library's `abort`. A
 //! panic, or a trap, on any thread ends the whole process, the other threads
 //! with it.
 //!
-//! THE HANDLE. A Thread[R] is the one owner of its thread, a move type:
+//! ## The handle
+//!
+//! A Thread[R] is the one owner of its thread, a move type:
 //!
 //! - `t.join()` waits for the thread to finish and returns what f returned.
-//!   It takes the handle, so a thread is joined once.
+//!
+//! ```text
+//! It takes the handle, so a thread is joined once.
+//! ```
+//!
 //! - `t.detach()` takes the handle and lets the thread run on alone. What f
-//!   returns is then finalized on the thread when f is done, since nobody
-//!   will read it.
+//!
+//! ```text
+//! returns is then finalized on the thread when f is done, since nobody
+//! will read it.
+//! ```
+//!
 //! - A handle that dies unjoined and undetached JOINS: its finalizer waits for
-//!   the thread, and finalizes what f returned. A handle held in a local waits
-//!   at the end of the local's block. That is tidiness, not safety: a handle
-//!   can be kept where it never dies (a global, a leaked allocation), and a
-//!   process ends without finalizing anything its threads still hold, so no
-//!   program may depend on the join for its correctness. Join what must be
-//!   finished.
+//!
+//! ```text
+//! the thread, and finalizes what f returned. A handle held in a local waits
+//! at the end of the local's block. That is tidiness, not safety: a handle
+//! can be kept where it never dies (a global, a leaked allocation), and a
+//! process ends without finalizing anything its threads still hold, so no
+//! program may depend on the join for its correctness. Join what must be
+//! finished.
+//! ```
+//!
 //! - `t.id()`, `t.name()` and `t.unpark()` are the thread's own, as below;
-//!   `t.threadRef()` is a ThreadRef to it, to hand to others.
+//!
+//! ```text
+//! `t.threadRef()` is a ThreadRef to it, to hand to others.
+//! ```
 //!
 //! A handle's methods take it by value or borrow it, as any value's do; a
 //! handle held in a field or in a collection cannot be moved out to join,
@@ -113,20 +154,33 @@
 //! with it, detached or not. Handles in main's own locals have been joined by
 //! then, as each died at the end of its block.
 //!
-//! WHO IS RUNNING. `thread.current()` is a ThreadRef to the thread calling it.
+//! ## Who is running
+//!
+//! `thread.current()` is a ThreadRef to the thread calling it.
 //! A ThreadRef keeps its thread's identity alive, not the thread, and may be
 //! sent to other threads; it is a move type, and `r.clone()` makes another.
 //!
 //! - `id()` is the OS's thread id, a u32 (Windows' thread id, Linux's kernel
-//!   thread id), the same seen from the thread and from its handle. The OS may
-//!   give an id to a new thread once the thread that had it has ended and its
-//!   handle is gone.
+//!
+//! ```text
+//! thread id), the same seen from the thread and from its handle. The OS may
+//! give an id to a new thread once the thread that had it has ended and its
+//! handle is gone.
+//! ```
+//!
 //! - `name()` is the name `startWith` was given, or "". The main thread, and
-//!   any thread this package did not start, has the empty name.
+//!
+//! ```text
+//! any thread this package did not start, has the empty name.
+//! ```
+//!
 //! - A thread this package did not start (main, or one started through the OS
-//!   directly) gets its identity the first time it asks, by `current()` or
-//!   `park()`, and never gives it back, since nothing runs when such a thread
-//!   ends: one small block per such thread.
+//!
+//! ```text
+//! directly) gets its identity the first time it asks, by `current()` or
+//! `park()`, and never gives it back, since nothing runs when such a thread
+//! ends: one small block per such thread.
+//! ```
 //!
 //! `thread.parallelism()` is how many logical processors the machine has, in
 //! all processor groups (on Linux, the ones online): how many threads can truly
@@ -147,7 +201,9 @@
 //! that is ready to run. `yieldNow()` gives it to any thread ready to run on
 //! the same processor. Each returns at once if there is none.
 //!
-//! PARKING. Each thread has one parking token, which it starts without.
+//! ## Parking
+//!
+//! Each thread has one parking token, which it starts without.
 //! `thread.park()` takes the token, sleeping until there is one to take;
 //! `t.unpark()` (or `r.unpark()`, on its handle or a ThreadRef) makes it
 //! available. So an unpark sent before the park is not lost: the park takes it
@@ -182,6 +238,8 @@
 //! own copy, which starts as the literal. Nothing finalizes a thread's copies
 //! when it ends. The `testing` package counts its checks in globals, so a
 //! package's tests make their checks on the main thread.
+//!
+//! A complete program using the package: `examples/workers.cone`.
 
 mod thread;
 
