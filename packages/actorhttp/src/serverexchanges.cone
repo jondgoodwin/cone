@@ -390,6 +390,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     if !h2 {h1By = rec.dueAt;}
+    var sendCont = false;
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
     } else if returns && body.isSized() && body.length > u64.from(limit) {
@@ -397,10 +398,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       rec.rejected = true;
       rec.expect = false;
     } else if !streamed && expect {
-      sc.sendContinue(stream);
+      sendCont = true;
       rec.expect = false;
     }
     let rej = rec.rejected;
+    // after the last use of 'rec': the protocol call may reshape 'streams'
+    if sendCont {sc.sendContinue(stream);}
     if rej {self.tooLarge(sc, host, stream);}
     else if streamed {self.routeRequest(sc, host, stream);}
   }
