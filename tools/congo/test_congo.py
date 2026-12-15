@@ -6278,6 +6278,14 @@ class CnmallocDefault(unittest.TestCase):
         run = self.congo("test", cwd=folder)
         self.assertIn("2 passed", run.stdout + run.stderr)
 
+    def test_a_bad_build_table_is_refused(self):
+        for build, words in (("\n[build]\ncnmallock = false\n", "cnmallock"),
+                             ("\n[build]\nnocnmalloc = \"alloc\"\n", "nocnmalloc")):
+            folder = self.package(build)
+            run = self.congo("run", "--no-cache", cwd=folder, ok=False)
+            self.assertNotEqual(run.returncode, 0, build)
+            self.assertIn(words, run.stdout + run.stderr)
+
     def test_a_link_variable_that_already_names_cn_lib_is_not_doubled(self):
         folder = self.package()
         self.congo("build", cwd=folder)       # makes cn.lib, beside conestd
