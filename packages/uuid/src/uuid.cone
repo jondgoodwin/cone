@@ -1,47 +1,55 @@
-// The uuid package: universally unique identifiers as RFC 9562 defines them. A
-// 'Uuid' is a 16-byte value; 'Uuid.v4()' is 122 random bits from the OS,
-// 'Uuid.v7()' is the Unix time in milliseconds followed by random bits, so v7s
-// sort by when they were made; 'parse' and 'toText' go to and from the
-// hyphenated text.
+//! Universally unique identifiers as RFC 9562 defines them.
+//!
+//! A [`Uuid`] is a 16-byte value; `Uuid.v4()` is 122 random bits from the OS, `Uuid.v7()` is the Unix
+//! time in milliseconds followed by random bits, so v7s sort by when they were made; `parse` and
+//! `toText` go to and from the hyphenated text.
+//!
+//! ```cone
+//! mod ids;
+//! import collections use String;
+//! import uuid use Uuid;
+//!
+//! fn main() i32 {
+//!   match Uuid.v4() {
+//!     case let Ok(u) { var s = String(); s <- u; /* "919108f7-52d1-4320-9bac-f847db4148a8" */ }
+//!     case is Err { }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`Uuid`]: the value. `Uuid.zero()` (the nil UUID) and `Uuid.max()`; `Uuid.fromBytes(b)` and
+//!   `u.bytes()` convert to and from the 16 bytes in RFC order; `u.version()`, `u.isRfcVariant()` and
+//!   `u.isZero()` read it.
+//! - `Uuid.v4()` and `Uuid.v7()` make one; [`UuidGen`] makes v7s that sort in the order they were made.
+//! - `Uuid.parse(text)` reads the hyphenated text, or refuses it with a [`UuidError`]; `toText` writes
+//!   it. The comparisons `==` and `<=>`, and `hash`, are by the 128 bits.
+//!
+//! # Choices
+//!
+//! Each says what was chosen and what was left out.
+//!
+//! - Randomness is `random.osFill`: the OS's secure generator, never `Rng`. It can fail, so `v4`, `v7`
+//!   and `UuidGen.next` answer a Result with random's `OsRandomError`.
+//! - `v7` follows RFC 9562 section 5.7 with its 48-bit millisecond clock from the time package, 12 bits
+//!   `rand_a` and 62 bits `rand_b`, all random. Two v7s made in the same millisecond by `Uuid.v7()` are
+//!   in no particular order. For ids that must sort in the order they were made, hold a `UuidGen` and
+//!   call `next()`: it is the RFC's method 2 (a 12-bit counter in `rand_a`, started at a random value
+//!   below 2048 whenever the millisecond moves on, and counted up within one millisecond; if the
+//!   counter fills, the millisecond is advanced by one, as the RFC allows). If the clock reads earlier
+//!   than the last id it made, it keeps the last millisecond. The generator is a value, with no global
+//!   and no thread-local behind it, so one generator is not shared between threads.
+//! - `parse` reads exactly the 36-character hyphenated form (8-4-4-4-12), hex digits of either case.
+//!   Left out: braces, `urn:uuid:`, and the form with no hyphens; a caller who has them strips them
+//!   first. Any version and variant is accepted, since `parse` reads text and does not judge it.
+//! - `toText` writes lower case, hyphenated, as RFC 9562 says to write one.
+//! - The order is by bytes, first byte most significant, which is also the RFC's own order for v7. Left
+//!   out: v1, v3, v5, v6 and v8 (v5 needs SHA-1, which cryptohash has; it can come later).
 //
-//   mod ids;
-//   import uuid use Uuid;
-//
-//   fn main() i32 {
-//     match Uuid.v4() {
-//       case let Ok(u) { var s = String(); s <- u; /* "919108f7-52d1-4320-9bac-f847db4148a8" */ }
-//       case is Err { }
-//     }
-//     0i32;
-//   }
-//
-// CHOICES. Each says what was chosen and what was left out.
-//
-// - The value is two u64 (the first eight bytes and the last eight, big-endian),
-//   which makes '==', '<=>' and 'hash' three one-line comparisons. 'bytes' and
-//   'fromBytes' convert to and from the 16 bytes in RFC order.
-// - Randomness is 'random.osFill': the OS's secure generator, never 'Rng'. It
-//   can fail, so 'v4', 'v7' and 'UuidGen.next' answer a Result with random's
-//   'OsRandomError'.
-// - 'v7' follows RFC 9562 section 5.7 with its 48-bit millisecond clock from
-//   the time package, 12 bits 'rand_a' and 62 bits 'rand_b', all random. Two
-//   v7s made in the same millisecond by 'Uuid.v7()' are in no particular
-//   order. For ids that must sort in the order they were made, hold a
-//   'UuidGen' and call 'next()': it is the RFC's method 2 (a 12-bit counter in
-//   'rand_a', started at a random value below 2048 whenever the millisecond
-//   moves on, and counted up within one millisecond; if the counter fills, the
-//   millisecond is advanced by one, as the RFC allows). If the clock reads
-//   earlier than the last id it made, it keeps the last millisecond. The
-//   generator is a value, with no global and no thread-local behind it, so one
-//   generator is not shared between threads.
-// - 'parse' reads exactly the 36-character hyphenated form (8-4-4-4-12), hex
-//   digits of either case. Left out: braces, 'urn:uuid:', and the form with no
-//   hyphens; a caller who has them strips them first. Any version and variant
-//   is accepted, since 'parse' reads text and does not judge it.
-// - 'toText' writes lower case, hyphenated, as RFC 9562 says to write one.
-// - The order is by bytes, first byte most significant, which is also the RFC's
-//   own order for v7. Left out: v1, v3, v5, v6 and v8 (v5 needs SHA-1, which
-//   cryptohash has; it can come later).
+// The value is two u64 (the first eight bytes and the last eight, big-endian),
+// which makes '==', '<=>' and `hash` three one-line comparisons.
 
 mod uuid;
 
@@ -51,12 +59,16 @@ import time use Timestamp;
 
 // -------- failure --------
 
+/// Why a text was refused as a UUID.
 pub enum UuidErrorKind {
+  /// The text is not 36 bytes long.
   BadLength;   // not 36 bytes long
+  /// A hyphen is missing at offset 8, 13, 18 or 23, or one is elsewhere.
   BadHyphen;   // a hyphen missing at 8, 13, 18 or 23, or one elsewhere
+  /// A character is not a hex digit.
   BadDigit;    // a character that is not a hex digit
 
-  // The reason, in a few words
+  /// The reason, in a few words
   pub fn describe(self: &UuidErrorKind, out: &uni TextOut) {
     match self {
       case is BadLength { out <- "not 36 characters long"; }
@@ -66,14 +78,15 @@ pub enum UuidErrorKind {
   }
 }
 
-// Why text was refused
+/// Why text was refused
 pub struct UuidError is Error {
+  /// Why the text was refused.
   pub kind: UuidErrorKind;
-  // For BadHyphen and BadDigit, the byte offset of the character at fault; for
-  // BadLength, the length found
+  /// For BadHyphen and BadDigit, the byte offset of the character at fault; for
+  /// BadLength, the length found
   pub position: usize;
 
-  // One line for a person: 'uuid: not a hex digit, at offset 3'
+  /// One line for a person: 'uuid: not a hex digit, at offset 3'
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "uuid: ";
     kind.describe(out);
@@ -121,26 +134,26 @@ fn getWord(buf: &Array[u8], at: usize) u64 {
 
 // -------- Uuid --------
 
-// A UUID: 128 bits, held as the first eight bytes ('hi') and the last eight
-// ('lo'), each big-endian
+/// A UUID: 128 bits, held as the first eight bytes (`hi`) and the last eight
+/// (`lo`), each big-endian
 pub struct Uuid is Eq, Ordered, Hash {
   hi: u64 = 0u64;
   lo: u64 = 0u64;
 
-  // Whether this is the nil UUID, all zero bits of the RFC (all zero bits). "nil" is a keyword, so it is spelled zero
+  /// The nil UUID of the RFC, all zero bits (`nil` is a keyword, so it is spelled `zero`)
   pub fn zero() Uuid { Uuid(0u64, 0u64) }
 
-  // The max UUID, all one bits
+  /// The max UUID, all one bits
   pub fn max() Uuid { Uuid(0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64) }
 
-  // The UUID of these 16 bytes, as they stand: the version and variant bits
-  // are not touched
+  /// The UUID of these 16 bytes, as they stand: the version and variant bits
+  /// are not touched
   pub fn fromBytes(b: &Array[u8, 16]) Uuid {
     let a: &Array[u8] = b;
     Uuid(getWord(a, 0usize), getWord(a, 8usize))
   }
 
-  // The 16 bytes, in RFC order
+  /// The 16 bytes, in RFC order
   pub fn bytes(self: &) Array[u8, 16] {
     var out = Array[u8, 16]() <- fill 0u8;
     putWord(&uni out, 0usize, hi);
@@ -148,17 +161,17 @@ pub struct Uuid is Eq, Ordered, Hash {
     out
   }
 
-  // 4 for a random UUID, 7 for a time-ordered one, and so on: the top four
-  // bits of byte 6
+  /// 4 for a random UUID, 7 for a time-ordered one, and so on: the top four
+  /// bits of byte 6
   pub fn version(self: &) u32 { u32.from((hi >> 12u64) & 15u64) }
 
-  // True if the variant bits are the RFC's own (binary 10 at the top of byte 8)
+  /// True if the variant bits are the RFC's own (binary 10 at the top of byte 8)
   pub fn isRfcVariant(self: &) bool { (lo >> 62u64) == 2u64 }
 
-  // Whether this is the nil UUID, all zero bits
+  /// Whether this is the nil UUID, all zero bits
   pub fn isZero(self: &) bool { hi == 0u64 && lo == 0u64 }
 
-  // A random UUID (version 4): 122 random bits from the OS
+  /// A random UUID (version 4): 122 random bits from the OS
   pub fn v4() Result[Uuid, OsRandomError] {
     var buf = Array[u8, 16]() <- fill 0u8;
     match osFill(&uni buf) {
@@ -171,9 +184,9 @@ pub struct Uuid is Eq, Ordered, Hash {
     Ok[Uuid, OsRandomError](Uuid(h, l))
   }
 
-  // A time-ordered UUID (version 7) for the current time. The milliseconds
-  // order two made apart; two made in the same millisecond are in no
-  // particular order: for those, 'UuidGen.next'
+  /// A time-ordered UUID (version 7) for the current time. The milliseconds
+  /// order two made apart; two made in the same millisecond are in no
+  /// particular order: for those, `UuidGen.next`
   pub fn v7() Result[Uuid, OsRandomError] {
     var buf = Array[u8, 16]() <- fill 0u8;
     match osFill(&uni buf) {
@@ -185,7 +198,7 @@ pub struct Uuid is Eq, Ordered, Hash {
     Ok[Uuid, OsRandomError](v7Of(ms, getWord(a, 0usize) & 0xFFFu64, getWord(a, 8usize)))
   }
 
-  // The UUID of hyphenated text: 8-4-4-4-12 hex digits, either case
+  /// The UUID of hyphenated text: 8-4-4-4-12 hex digits, either case
   pub fn parse(text: &str) Result[Uuid, UuidError] {
     let t: &Array[u8] = text;
     if t.len != 36usize {
@@ -212,7 +225,7 @@ pub struct Uuid is Eq, Ordered, Hash {
     Ok[Uuid, UuidError](Uuid(h, l))
   }
 
-  // Lower case, hyphenated: 'out <- uuid' or 'String() <- uuid'
+  /// Lower case, hyphenated: 'out <- uuid' or 'String() <- uuid'
   pub fn toText(self: &, out: &uni TextOut) {
     var s = String();
     var i = 0usize;
@@ -226,15 +239,17 @@ pub struct Uuid is Eq, Ordered, Hash {
     out <- s.view();
   }
 
+  /// Whether the two have the same 128 bits.
   pub fn `==`(self: &, o: &Uuid) bool { hi == o.hi && lo == o.lo }
 
-  // -1, 0 or 1 by bytes, the first most significant
+  /// -1, 0 or 1 by bytes, the first most significant
   pub fn cmp overload `<=>`(self: &, o: &Uuid) i32 {
     if hi != o.hi { return if hi < o.hi { -1i32 } else { 1i32 }; }
     if lo != o.lo { return if lo < o.lo { -1i32 } else { 1i32 }; }
     0i32
   }
 
+  /// Feeds the 128 bits to the hasher, so a Uuid can key a Dict.
   pub fn hash(self: &, h: &mut Hasher) {
     h.writeU64(hi);
     h.writeU64(lo);
@@ -258,17 +273,18 @@ fn v7Of(ms: u64, randA: u64, randB: u64) Uuid {
 
 // -------- UuidGen --------
 
-// Makes v7 UUIDs that sort in the order they were made, however many in a
-// millisecond. A value: keep one where the ids are made, not shared between
-// threads
+/// Makes v7 UUIDs that sort in the order they were made, however many in a
+/// millisecond. A value: keep one where the ids are made, not shared between
+/// threads
 pub struct UuidGen {
   lastMs: u64 = 0u64;
   counter: u64 = 0u64;
   started: bool = false;
 
+  /// A new generator, which has made no id yet.
   pub fn make() UuidGen { UuidGen(0u64, 0u64, false) }
 
-  // The next v7 UUID, after every one this generator gave
+  /// The next v7 UUID, after every one this generator gave
   pub fn next(self: &uni) Result[Uuid, OsRandomError] {
     var buf = Array[u8, 16]() <- fill 0u8;
     match osFill(&uni buf) {

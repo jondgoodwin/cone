@@ -390,6 +390,33 @@ fn includeFor(pkg: &Package, out: &Path) Path {
   out.join(file.view())
 }
 
+// Where each package of a build is compiled, and its include file found.
+// Alone, every package is in 'out'. Under 'congo test' over a folder of
+// packages ('has'), the package under test ('own', its key) is built in 'out'
+// as ever and every other package of the build in a folder of its own in the
+// shared one, named for the package and where its source is, so two packages
+// of one name never meet (congo.py's Session.home)
+struct Homes {
+  pub out: Path;
+  pub shared: Path;
+  pub has: bool;
+  pub own: String;
+
+  pub fn of(self: &, pkg: &Package) Path {
+    if !has || pkg.lone || pkg.key().equals(own.view()) { return out.clone(); }
+    let spelled = native(&pkg.root);
+    let digest = sha1Hex(spelled.view());
+    let tag = digest.sub(0usize, 8usize);
+    let folder = cat(pkg.name.view(), "-", tag.view());
+    shared.join(folder.view())
+  }
+
+  pub fn includeOf(self: &, pkg: &Package) Path {
+    let home = of(pkg);
+    includeFor(pkg, &home)
+  }
+}
+
 // A path as a build description writes it: absolute, with '/', since the
 // description is read as Cone source and a backslash begins an escape
 fn conePath(p: &Path) String {
@@ -402,7 +429,7 @@ fn conePath(p: &Path) String {
 // The build description of one package; 'out' is the folder the include
 // files of the packages it imports are in. Its lines end as Python's
 // write_text ends them on Windows, in '\r\n'.
-fn description(reg: &Registry, unit: &Unit, mode: &str, output: &str, out: &Path, packages: &List[usize]) String {
+fn description(reg: &Registry, unit: &Unit, mode: &str, output: &str, homes: &Homes, packages: &List[usize]) String {
   let pkg = &reg.packages[unit.pkg];
   let label = pkg.label();
   var text = String();
@@ -419,17 +446,17 @@ fn description(reg: &Registry, unit: &Unit, mode: &str, output: &str, out: &Path
   var i = 0usize;
   while i < packages.len() {
     let dep = &reg.packages[*packages[i]];
-    let incl = includeFor(dep, out);
+    let incl = homes.includeOf(dep);
     let place = conePath(&incl);
     text <- "import ", dep.name.view(), ": \"", place.view(), "\"\r\n";
     i = i + 1usize;
   }
   if packages.len() > 0usize { text <- "\r\n"; }
-  emit(reg, unit, 0usize, 0usize, out, &mut text);
+  emit(reg, unit, 0usize, 0usize, homes, &mut text);
   text
 }
 
-fn emit(reg: &Registry, unit: &Unit, m: usize, depth: usize, out: &Path, text: &mut String) {
+fn emit(reg: &Registry, unit: &Unit, m: usize, depth: usize, homes: &Homes, text: &mut String) {
   var pad = String();
   var d = 0usize;
   while d < depth {
@@ -450,7 +477,7 @@ fn emit(reg: &Registry, unit: &Unit, m: usize, depth: usize, out: &Path, text: &
   i = 0usize;
   while i < module.lines.len() {
     let line = &module.lines[i];
-    let incl = includeFor(&reg.packages[line.pkg], out);
+    let incl = homes.includeOf(&reg.packages[line.pkg]);
     let place = conePath(&incl);
     let importName = line.name.clone();
     text <- pad.view(), "    import ", importName.view(), ": \"", place.view(), "\"\r\n";
@@ -458,7 +485,7 @@ fn emit(reg: &Registry, unit: &Unit, m: usize, depth: usize, out: &Path, text: &
   }
   i = 0usize;
   while i < module.children.len() {
-    emit(reg, unit, *module.children[i], depth + 1usize, out, text);
+    emit(reg, unit, *module.children[i], depth + 1usize, homes, text);
     i = i + 1usize;
   }
   text <- pad.view(), "}\r\n";

@@ -58,42 +58,49 @@
 // 'setEntryLimit' (1 GiB at first) when it has no sizes in it. Between a feed and the pulls that use it the
 // stream holds what was fed, so pull until NeedInput before feeding more.
 
-// What a pull found
+/// What a pull found
 pub enum Step {
-  // Everything fed is used: feed more, or 'finish' and pull again
+  /// Everything fed is used: feed more, or `finish` and pull again.
   NeedInput;
-  // An entry begins: 'current()' describes it
+  /// An entry begins: `current()` describes it.
   Begin;
-  // The buffer was given decompressed data of the entry (at least one byte); pull again
+  /// The buffer was given decompressed data of the entry (at least one byte); pull again.
   Data;
-  // The entry is complete, its size and CRC-32 checked
+  /// The entry is complete, its size and CRC-32 checked.
   End;
-  // The archive is complete and its central directory agrees with every entry
+  /// The archive is complete and its central directory agrees with every entry.
   Done;
-  // The archive is not good: 'error()' says why
+  /// The archive is not good: `error()` says why.
   Failed;
 }
 
-// What an entry's local header says
+/// What an entry's local header says
 pub struct Local {
+  /// The name as UTF-8 text (as `Entry.name`).
   pub name: String;
+  /// The name's bytes exactly as stored.
   pub rawName: List[u8];
+  /// The compression method: 0 stored, 8 deflate, 93 zstd.
   pub method: u16;
+  /// The general-purpose flag bits (3 means a data descriptor follows the data).
   pub flags: u16;
-  // The CRC-32 and sizes the header gives (zero for an entry with a data descriptor)
+  /// The CRC-32 and sizes the header gives (zero for an entry with a data descriptor)
   pub crc: u32;
+  /// The stored size of the entry's data, in bytes (0 with a data descriptor).
   pub compressedSize: u64;
+  /// The decompressed size of the entry's data, in bytes (0 with a data descriptor).
   pub size: u64;
-  // Where the local header starts in the archive
+  /// Where the local header starts in the archive
   pub offset: u64;
-  // The header has a zip64 extra field (so a data descriptor after the data has 8-byte sizes)
+  /// The header has a zip64 extra field (so a data descriptor after the data has 8-byte sizes)
   pub zip64: bool;
 
+  /// An empty header, what `current()` answers before any entry has begun.
   pub fn blank() Local {
     Local(String(), List[u8](), 0u16, 0u16, 0u32, 0u64, 0u64, 0u64, false)
   }
 
-  // Whether the sizes and CRC-32 follow the data, in a data descriptor
+  /// Whether the sizes and CRC-32 follow the data, in a data descriptor
   pub fn hasDescriptor(self: &) bool { (flags & 8u16) != 0u16 }
 }
 
@@ -108,12 +115,19 @@ struct Seen {
 }
 
 enum Mode {
+  /// Reading the next local header (or the start of the central directory).
   Head;
+  /// Delivering the data of an entry.
   Body;
+  /// Passing over the entry's remaining stored bytes after its codec has finished.
   Skip;
+  /// Checking the entry's size and CRC-32, and ending it.
   Finish;
+  /// Reading the data descriptor after an entry's data.
   Descriptor;
+  /// Reading the central directory and end records.
   Tail;
+  /// The stream is Done or Failed.
   Over;
 }
 
@@ -210,7 +224,7 @@ fn zstdFaultOf(label: &str, zd: &zstd.Decompressor, at: u64) ZipError {
   }
 }
 
-// An archive being read as it arrives. See the top of this file.
+/// An archive being read as it arrives: `feed` its bytes, `pull` entries and their decompressed data.
 pub struct ArchiveStream is Move {
   rd: Reader;
   ended: bool;
@@ -237,21 +251,21 @@ pub struct ArchiveStream is Move {
   tailStart: u64;
   dir: Option[Archive];
 
-  // A stream at the start of an archive
+  /// A stream at the start of an archive
   pub fn make() ArchiveStream {
     ArchiveStream(Reader.make(16777216usize), false, Mode.Head, None[ZipError], 0u64, List[Seen](), Local.blank(),
       deflate.Crc32.make(), 0u32, 0u64, 0u64, 0u64, 0u64, false, deflate.Inflater.make(deflate.Format.Raw),
       zstd.Decompressor.make(), 1073741824u64, 16777216usize, List[u8](), 0u64, None[Archive])
   }
 
-  // The most an entry without sizes in its header may decompress to
+  /// The most an entry without sizes in its header may decompress to
   pub fn setEntryLimit(self: &uni, bytes: u64) { entryLimit = bytes; }
 
-  // The most the end records and the central directory may come to
+  /// The most the end records and the central directory may come to
   pub fn setMaxDirectory(self: &uni, bytes: usize) { maxTail = bytes; }
 
-  // More of the archive's bytes, of any size, split anywhere. They are copied, so the caller's are its own
-  // again on return. Bytes fed after 'finish' are ignored.
+  /// More of the archive's bytes, of any size, split anywhere. They are copied, so the caller's are its own
+  /// again on return. Bytes fed after `finish` are ignored.
   pub fn feed(self: &mut, input: &Array[u8]) {
     if ended || err is Some { return; }
     var at = 0usize;
@@ -280,16 +294,16 @@ pub struct ArchiveStream is Move {
     }
   }
 
-  // Says that no more bytes will come: an archive that is not complete is then a Truncated failure
+  /// Says that no more bytes will come: an archive that is not complete is then a Truncated failure
   pub fn finish(self: &mut) { ended = true; }
 
-  // The entry that began last (after Step.Begin; it stays until the next)
+  /// The entry that began last (after Step.Begin; it stays until the next)
   pub fn current(self: &) &Local { &cur }
 
-  // How many entries are complete
+  /// How many entries are complete
   pub fn entriesDone(self: &) usize { seen.len() }
 
-  // Why a pull answered Failed (a copy); None until it has
+  /// Why a pull answered Failed (a copy); None until it has
   pub fn error(self: &) Option[ZipError] {
     match &err {
       case let Some(e) { Some[ZipError](e.clone()) }
@@ -297,7 +311,7 @@ pub struct ArchiveStream is Move {
     }
   }
 
-  // After Done: the archive's central directory, as Archive.open would have read it (taken out)
+  /// After Done: the archive's central directory, as Archive.open would have read it (taken out)
   pub fn directory(self: &uni) Option[Archive] { dir.take() }
 
   fn fail(self: &mut, kind: ErrorKind, at: u64, reason: &str) Option[Step] {
@@ -321,7 +335,7 @@ pub struct ArchiveStream is Move {
     Some[Step](Step.NeedInput)
   }
 
-  // Appends output to 'out', into its spare room, and says what happened. 'out' must have room.
+  /// Appends output to `out`, into its spare room, and says what happened. `out` must have room.
   pub fn pull(self: &mut, out: &mut IoBuf) Step {
     while true {
       if err is Some { return Step.Failed; }

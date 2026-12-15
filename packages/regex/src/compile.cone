@@ -26,28 +26,44 @@ const noState = 0xFFFFFFFFu32;
 // 'x' (first) and 'y' (count) of 'trans'. Split: 'next' is tried first, then
 // 'x'. Save: slot 'x' then 'next'. Look: assertion 'x' then 'next'.
 struct Inst {
+  /// Which kind of state: one of the `op` constants.
   pub op: u8;
+  /// For Byte, the lowest byte it reads.
   pub lo: u8;
+  /// For Byte, the highest byte it reads.
   pub hi: u8;
+  /// The state that follows (the first one tried, for Split).
   pub next: u32;
+  /// A second number whose meaning depends on `op`: see above.
   pub x: u32;
+  /// For Sparse, how many edges it has.
   pub y: u32;
 }
 
-// One edge of a Sparse state: bytes lo..hi lead to 'next'. Disjoint and sorted.
+// One edge of a Sparse state: bytes lo..hi lead to `next`. Disjoint and sorted.
 struct Trans {
+  /// The lowest byte of the edge.
   pub lo: u8;
+  /// The highest byte of the edge.
   pub hi: u8;
+  /// The state the edge leads to.
   pub next: u32;
 }
 
+// The state of one compilation: the states made so far.
 struct Compiler {
+  /// The states, by number.
   pub insts: List[Inst];
+  /// The edges of the Sparse states.
   pub trans: List[Trans];
+  /// Sparse states already made, by their edges, so equal ones are shared.
   pub cache: Dict[String, u32];
+  /// Set when the program grew past the state limit.
   pub failed: bool;
+  /// Scratch: the UTF-8 sequences of the class being compiled.
   pub seqs: List[u8];
 
+  /// A compiler with no states yet.
   pub fn start() Compiler {
     Compiler(List[Inst](), List[Trans](), Dict[String, u32](), false, List[u8]())
   }
@@ -58,6 +74,7 @@ struct Compiler {
     u32.from(insts.len() - 1)
   }
 
+  /// Adds a state of kind `op` that goes on to `next`, with the extra number `x`.
   pub fn plain(self: &uni, op: u8, next: u32, x: u32) u32 {
     push(Inst(op, 0u8, 0u8, next, x, 0u32))
   }
@@ -180,6 +197,8 @@ struct Compiler {
 
   // -------- nodes --------
 
+  /// Compiles the tree node `id` so that it continues at state `next`, and gives the state it
+  /// begins at.
   pub fn node(self: &uni, p: &Parser, id: u32, next: u32) u32 {
     if failed { return 0; }
     let n = p.nodes[usize.from(id)];
@@ -456,18 +475,24 @@ fn startStates(insts: &List[Inst], trans: &List[Trans], start: u32, lo: &uni Lis
 
 // The compiled program
 struct Program {
+  /// The states, by number.
   pub insts: List[Inst];
+  /// The edges of the Sparse states.
   pub trans: List[Trans];
+  /// The state a search begins at.
   pub start: u32;
-  // Slots for the captures: two for each group, the whole match first
+  /// Slots for the captures: two for each group, the whole match first
   pub slots: usize;
+  /// The bytes every match must begin with, which a search scans for.
   pub prefix: List[u8];
-  // startStates, or empty, and for each a range of the bytes it can read
+  /// startStates, or empty, and for each a range of the bytes it can read
   pub seed: List[u32];
+  /// For each seed state, the lowest byte it can read.
   pub seedLo: List[u8];
+  /// For each seed state, the highest byte it can read.
   pub seedHi: List[u8];
-  // Whether the pattern can match the empty text
+  /// Whether the pattern can match the empty text
   pub nullable: bool;
-  // The lazy DFAs' graphs and byte classes
+  /// The lazy DFAs' graphs and byte classes
   pub dp: DfaProg;
 }
