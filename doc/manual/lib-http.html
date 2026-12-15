@@ -790,7 +790,7 @@ struct Sending {
 }
 
 // Send as many pieces as the connection takes now; finish when all are gone
-fn sendPieces(drv: &amp;mut Driver, s: &amp;mut Sending) {
+fn sendPieces(drv: &amp;uni Driver, s: &amp;uni Sending) {
   while s.sent &lt; total {
     var buf = IoBuf(piece);
     let room = buf.spare();
@@ -815,10 +815,10 @@ if e.kind == EventKind.End {
   drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(total)));
   out.req = e.req;
   out.active = true;
-  sendPieces(&amp;mut drv, &amp;mut out);
+  sendPieces(&amp;uni drv, &amp;uni out);
 } else if e.kind == EventKind.Writable &amp;&amp; out.active {
   writable = writable + 1u32;
-  sendPieces(&amp;mut drv, &amp;mut out);
+  sendPieces(&amp;uni drv, &amp;uni out);
 }
 </pre>
 	<p>The program prints (<span class="pre">total</span> is 1048576 and <span class="pre">piece</span> 65536):</p>
@@ -1203,22 +1203,22 @@ fn main() {
   var client = Client.make(config);
 
   // Five requests, asked for in this order; the fourth is changed its mind about
-  client.send(&amp;mut lp, getAt(port, "/background", Intent.Background), Sink.Here(1u64));
-  client.send(&amp;mut lp, getAt(port, "/prefetch", Intent.Prefetch), Sink.Here(2u64));
-  client.send(&amp;mut lp, getAt(port, "/visible", Intent.Visible), Sink.Here(3u64));
-  let dropped = client.send(&amp;mut lp, getAt(port, "/cancelled", Intent.Visible), Sink.Here(4u64));
-  client.send(&amp;mut lp, getAt(port, "/urgent", Intent.Urgent), Sink.Here(5u64));
-  client.cancel(&amp;mut lp, dropped);
+  client.send(&amp;uni lp, getAt(port, "/background", Intent.Background), Sink.Here(1u64));
+  client.send(&amp;uni lp, getAt(port, "/prefetch", Intent.Prefetch), Sink.Here(2u64));
+  client.send(&amp;uni lp, getAt(port, "/visible", Intent.Visible), Sink.Here(3u64));
+  let dropped = client.send(&amp;uni lp, getAt(port, "/cancelled", Intent.Visible), Sink.Here(4u64));
+  client.send(&amp;uni lp, getAt(port, "/urgent", Intent.Urgent), Sink.Here(5u64));
+  client.cancel(&amp;uni lp, dropped);
 
   // Each fetch's events, as they come
   var events = List[Event]();
   var finals = 0u32;
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while finals &lt; 5u32 &amp;&amp; Instant.now() &lt; giveUp {
-    client.poll(&amp;mut lp, giveUp, &amp;mut events);
+    client.poll(&amp;uni lp, giveUp, &amp;uni events);
     var k = 0usize;
     while k &lt; events.len() {
-      let e = &amp;mut events[k];
+      let e = &amp;uni events[k];
       k = k + 1usize;
       printUInt(e.token);
       printStr(" ");
@@ -1237,7 +1237,7 @@ fn main() {
     }
     events.clear();
   }
-  client.abortAll(&amp;mut lp);
+  client.abortAll(&amp;uni lp);
   stop.store(true);
   server.join();
 }
@@ -1342,14 +1342,14 @@ fn main() {
 <pre>
 struct TlsMaker {
   server: tls.Server;
-  pub fn make(self: &amp;mut) Uni[httpconn.Layer] {Uni[tls.Stream](server.stream())}
+  pub fn make(self: &amp;uni) Uni[httpconn.Layer] {Uni[tls.Stream](server.stream())}
 }
 
 // ... and where the plain server called drv.listen:
 match tls.Server.make(tls.ServerConfig.make(&amp;certFile, &amp;keyFile)) {
   case let Ok(tlsServer) {
     let maker = Uni[TlsMaker](TlsMaker(tlsServer));
-    match drv.listenWith(&amp;mut lp, SocketAddr.localhost(0u16), maker, httpconn.Sink.Here(100u64)) {
+    match drv.listenWith(&amp;uni lp, SocketAddr.localhost(0u16), maker, httpconn.Sink.Here(100u64)) {
       ...
     }
   }
@@ -1377,7 +1377,7 @@ fn main() {
   trusting.tlsConfig.offline = true;
   var lp = Loop.mustMake();
   var client = httpclient.Client.make(trusting);
-  let ok = client.fetchWhole(&amp;mut lp, httpclient.Request.get(address.view()), 4096usize);
+  let ok = client.fetchWhole(&amp;uni lp, httpclient.Request.get(address.view()), 4096usize);
   printStr(if ok.isOk() {"trusting client: "} else {"trusting client failed: "});
   printUInt(u64.from(ok.status));
   printStr(" ");
@@ -1389,15 +1389,15 @@ fn main() {
   asking.tlsConfig.offline = true;
   var lp2 = Loop.mustMake();
   var client2 = httpclient.Client.make(asking);
-  let refused = client2.fetchWhole(&amp;mut lp2, httpclient.Request.get(address.view()), 4096usize);
+  let refused = client2.fetchWhole(&amp;uni lp2, httpclient.Request.get(address.view()), 4096usize);
   printStr("asking the OS: ");
   print <- toDebug(&amp;refused.outcome);
   printStr(", ");
   print <- refused.failure;
   printStr("\n");
 
-  client.abortAll(&amp;mut lp);
-  client2.abortAll(&amp;mut lp2);
+  client.abortAll(&amp;uni lp);
+  client2.abortAll(&amp;uni lp2);
   stop.store(true);
   server.join();
 }
@@ -1479,28 +1479,28 @@ asking the OS: Failed, tls: closed: certificate untrusted: A certificate chain p
 <pre>
 // Move what each side has to send to the other until neither has any;
 // what each reads is appended to its string
-fn pump(c: &amp;mut tls.Session, s: &amp;mut tls.Session, cin: &amp;mut String, sin: &amp;mut String) {
+fn pump(c: &amp;uni tls.Session, s: &amp;uni tls.Session, cin: &amp;uni String, sin: &amp;uni String) {
   var buf = Array[u8, 20000]() &lt;- fill 0u8;
   var moved = true;
   while moved {
     moved = false;
     while c.pending() > 0usize {
-      let n = c.transmit(&amp;mut buf[0usize ..&lt; 20000usize]);
+      let n = c.transmit(&amp;uni buf[0usize ..&lt; 20000usize]);
       s.feed(&amp;buf[0usize ..&lt; n]);
       moved = true;
     }
     while s.pending() > 0usize {
-      let n = s.transmit(&amp;mut buf[0usize ..&lt; 20000usize]);
+      let n = s.transmit(&amp;uni buf[0usize ..&lt; 20000usize]);
       c.feed(&amp;buf[0usize ..&lt; n]);
       moved = true;
     }
     while c.canRead() {
-      let n = c.read(&amp;mut buf[0usize ..&lt; 20000usize]);
+      let n = c.read(&amp;uni buf[0usize ..&lt; 20000usize]);
       if n == 0usize {break;}
       cin.appendBytes(&amp;buf[0usize ..&lt; n]);
     }
     while s.canRead() {
-      let n = s.read(&amp;mut buf[0usize ..&lt; 20000usize]);
+      let n = s.read(&amp;uni buf[0usize ..&lt; 20000usize]);
       if n == 0usize {break;}
       sin.appendBytes(&amp;buf[0usize ..&lt; n]);
     }
@@ -1532,7 +1532,7 @@ fn main() {
           var s = srv.session();
           var cin = String();
           var sin = String();
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
           printStr(if c.isOpen() &amp;&amp; s.isOpen() {"handshake done\n"} else {"no handshake\n"});
           let info = c.info();
           printStr(info.versionName.view());
@@ -1546,26 +1546,26 @@ fn main() {
 
           // Plaintext in, ciphertext out, and the other way
           c.write("ping");
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
           printStr("server read: ");
           printStr(sin.view());
           printStr("\n");
           s.write("pong");
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
           printStr("client read: ");
           printStr(cin.view());
           printStr("\n");
 
           // Closing is a message too
           c.close();
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;uni cin, &amp;uni sin);
           printStr(if s.peerEnded() {"the server saw the client close\n"} else {"still open\n"});
           printStr(if s.info().closeNotify {"...with a close_notify\n"} else {"...without one\n"});
 
           // The same client, the wrong name
           var c2 = cl.session("example.org");
           var s2 = srv.session();
-          pump(&amp;mut c2, &amp;mut s2, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c2, &amp;uni s2, &amp;uni cin, &amp;uni sin);
           if c2.isFailed() {
             let why = String() <- c2.error();
             printStr(why.view());
