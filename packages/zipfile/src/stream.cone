@@ -12,7 +12,7 @@
 //   arch.feed(bytesThatArrived);              // any size, split anywhere (a copy is kept of what is not used yet)
 //   var out = IoBuf(65536usize);
 //   while true {
-//     let s = arch.pull(&mut out);            // fills out's spare room: out must have some
+//     let s = arch.pull(&uni out);            // fills out's spare room: out must have some
 //     if s == Step.Begin     { ... arch.current().name ...; }
 //     else if s == Step.Data { ... out.view() ...; out.clear(); }
 //     else if s == Step.End  { ... the entry is complete and checked ... }
@@ -266,7 +266,7 @@ pub struct ArchiveStream is Move {
 
   /// More of the archive's bytes, of any size, split anywhere. They are copied, so the caller's are its own
   /// again on return. Bytes fed after `finish` are ignored.
-  pub fn feed(self: &mut, input: &Array[u8]) {
+  pub fn feed(self: &uni, input: &Array[u8]) {
     if ended || err is Some { return; }
     var at = 0usize;
     while at < input.len {
@@ -295,7 +295,7 @@ pub struct ArchiveStream is Move {
   }
 
   /// Says that no more bytes will come: an archive that is not complete is then a Truncated failure
-  pub fn finish(self: &mut) { ended = true; }
+  pub fn finish(self: &uni) { ended = true; }
 
   /// The entry that began last (after Step.Begin; it stays until the next)
   pub fn current(self: &) &Local { &cur }
@@ -320,23 +320,23 @@ pub struct ArchiveStream is Move {
   }
 
   // The pool would not give the buffer that bytes held in pieces need (a peer's bytes cause it): the read ends
-  fn overloaded(self: &mut) Option[Step] {
+  fn overloaded(self: &uni) Option[Step] {
     self.fail(ErrorKind.Overloaded, pos, "the archive's bytes came in pieces too small to hold together, and the buffer pool is full; the read is refused")
   }
 
-  fn failWith(self: &mut, e: ZipError) Option[Step] {
+  fn failWith(self: &uni, e: ZipError) Option[Step] {
     if err is None { err = Some[ZipError](e); }
     Some[Step](Step.Failed)
   }
 
   // Not enough bytes yet: more are wanted, or the archive is cut
-  fn needMore(self: &mut, what: &str) Option[Step] {
+  fn needMore(self: &uni, what: &str) Option[Step] {
     if ended { return self.fail(ErrorKind.Truncated, pos, about("the archive ends inside", what, "(truncated?)").view()); }
     Some[Step](Step.NeedInput)
   }
 
   /// Appends output to `out`, into its spare room, and says what happened. `out` must have room.
-  pub fn pull(self: &mut, out: &mut IoBuf) Step {
+  pub fn pull(self: &uni, out: &uni IoBuf) Step {
     while true {
       if err is Some { return Step.Failed; }
       var r = None[Step];
@@ -355,7 +355,7 @@ pub struct ArchiveStream is Move {
     Step.Done
   }
 
-  fn stepHead(self: &mut) Option[Step] {
+  fn stepHead(self: &uni) Option[Step] {
     if rd.len() < 4usize { return self.needMore("the archive's records"); }
     if !rd.tryReserve(4usize) { return self.overloaded(); }
     var sig = 0u32;
@@ -396,7 +396,7 @@ pub struct ArchiveStream is Move {
     }
   }
 
-  fn begin(self: &mut, l: Local) Option[Step] {
+  fn begin(self: &uni, l: Local) Option[Step] {
     let at = l.offset;
     if (l.flags & 0x0041u16) != 0u16 || l.method == 99u16 {
       return self.fail(ErrorKind.Encrypted, at, about("the entry", l.name.view(), "is encrypted; this package does not decrypt").view());
@@ -445,7 +445,7 @@ pub struct ArchiveStream is Move {
     Some[Step](Step.Begin)
   }
 
-  fn stepBody(self: &mut, out: &mut IoBuf) Option[Step] {
+  fn stepBody(self: &uni, out: &uni IoBuf) Option[Step] {
     if out.room() == 0usize { return Some[Step](Step.Data); }
     let before = out.len();
     let desc = cur.hasDescriptor();
@@ -517,14 +517,14 @@ pub struct ArchiveStream is Move {
   }
 
   // 'out' grew from 'before': count it
-  fn counted(self: &mut, out: &IoBuf, before: usize) {
+  fn counted(self: &uni, out: &IoBuf, before: usize) {
     crc = table.update(crc, out.view(), before, out.len());
     got += u64.from(out.len() - before);
   }
 
   // Bytes taken off the reader and not wanted: they are first again
   // False, with nothing changed, when the pool will not give the buffer for 'rest'
-  fn putBack(self: &mut, rest: List[u8]) bool {
+  fn putBack(self: &uni, rest: List[u8]) bool {
     var nr = Reader.make(16777216usize);
     if rest.len() > 0usize {
       var b = match IoBuf.tryMake(rest.len()) {
@@ -546,7 +546,7 @@ pub struct ArchiveStream is Move {
   }
 
   // The deflate or zstd stream is over, and the entry had more compressed bytes than it used
-  fn stepSkip(self: &mut) Option[Step] {
+  fn stepSkip(self: &uni) Option[Step] {
     var n = rd.len();
     if u64.from(n) > left { n = usize.from(left); }
     if n == 0usize {
@@ -560,7 +560,7 @@ pub struct ArchiveStream is Move {
   }
 
   // An entry without a descriptor is over: its size and CRC-32 against the header's
-  fn stepFinish(self: &mut) Option[Step] {
+  fn stepFinish(self: &uni) Option[Step] {
     if got != cur.size {
       var why = about("the entry", cur.name.view(), "gives ");
       why.appendUInt(got);
@@ -574,14 +574,14 @@ pub struct ArchiveStream is Move {
     self.record()
   }
 
-  fn record(self: &mut) Option[Step] {
+  fn record(self: &uni) Option[Step] {
     seen.push(Seen(copyBytes(cur.rawName.view()), cur.method, cur.offset, crc, got, comp));
     mode = Mode.Head;
     Some[Step](Step.End)
   }
 
   // After a descriptor entry's data: the descriptor, in any of its four shapes, must say what was seen
-  fn stepDescriptor(self: &mut) Option[Step] {
+  fn stepDescriptor(self: &uni) Option[Step] {
     if rd.len() < 24usize && !ended { return Some[Step](Step.NeedInput); }
     let avail = rd.len();
     let max = if avail < 24usize { avail } else { 24usize };
@@ -633,7 +633,7 @@ pub struct ArchiveStream is Move {
   }
 
   // The central directory and the end records: held, and compared with the entries when all have arrived
-  fn stepTail(self: &mut) Option[Step] {
+  fn stepTail(self: &uni) Option[Step] {
     while true {
       match rd.popFront() {
         case let Some(b) {
