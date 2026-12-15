@@ -4839,7 +4839,7 @@ class BuildCache(unittest.TestCase):
     def test_a_nested_module_changed_during_the_build_is_refused(self):
         """The same, where the file that changes belongs to a module two levels
         down (app > sub > deep): the comparison sees nesting, so Congo
-        refuses (review of row 1544)."""
+        refuses."""
         app = self.chain()
         self.env["CONEC"] = str(self.wrapper())
         self.env["CONESTD"] = str(congo.conestd_path(self.conec))
