@@ -22,7 +22,11 @@
 //!   buf.setLen(n);                          // ...and says how much
 //!   use(buf.view());
 //! }                                         // buf dies: its block goes back to the buffer pool
+//! ```
 //!
+//! ## Reference
+//!
+//! ```text
 //! IoBuf(size)           a buffer with room for at least size bytes, empty;
 //!                       out of memory is a panic at the caller's line (THE BUFFER POOL)
 //! stats()               the pool's counters, a Stats
@@ -76,7 +80,9 @@
 //! c.popFront()          the first segment moved out whole
 //! ```
 //!
-//! BUFFERS. An IoBuf is a block of memory from the buffer pool, 4 KiB-aligned and
+//! ## Buffers
+//!
+//! An IoBuf is a block of memory from the buffer pool, 4 KiB-aligned and
 //! a whole number of 4 KiB pages long, so a later unbuffered file read (whose
 //! buffer, offset and length must be multiples of the sector size) needs a
 //! flag and not a different buffer; and how many of its bytes are filled, its
@@ -98,7 +104,7 @@
 //! room, the end of a stream), and the start of a buffer that `popFront` or a
 //! refused `push` may or may not fill in:
 //!
-//! ```
+//! ```text
 //! var b = IoBuf();
 //! match chain.popFront() {
 //!   case let Some(s) {b = s;}
@@ -106,7 +112,9 @@
 //! }
 //! ```
 //!
-//! THE BUFFER POOL. An IoBuf's block comes from the buffer pool, the bufpool
+//! ## The buffer pool
+//!
+//! An IoBuf's block comes from the buffer pool, the bufpool
 //! package's static region (core's `MemRegion`, one object for the process, as
 //! the heap's is; `bufferPool()` answers it). IoBuf draws on it as a List draws
 //! on the heap's: `IoBuf(n)` is a construction, nothing names a region, and the
@@ -118,7 +126,9 @@
 //! capacity of 4,096. The pool, its slabs, its per-thread caches, its two bounds
 //! and the OS calls are the bufpool package guide; what it means here:
 //!
-//! SIZE CLASSES. `IoBuf(n)` is served from the smallest class that holds n:
+//! ## Size classes
+//!
+//! `IoBuf(n)` is served from the smallest class that holds n:
 //! 4 KiB, 16 KiB, 64 KiB, 256 KiB or 1 MiB, each four times the one before,
 //! so a buffer is never more than four times the size asked for (a request
 //! just over a class's size wastes most of the next); its capacity is the
@@ -131,29 +141,29 @@
 //! `oversize`: a block of its own, rounded up to whole pages, counted against
 //! the bound, never kept idle, and given back to the OS when it dies.
 //!
-//! THE BOUNDS. Two, each a number of bytes, belong to the process:
+//! ## The bounds
+//!
+//! Two, each a number of bytes, belong to the process:
 //!
 //! - `maxBytes` (64 MiB by default) bounds what the pool holds from the OS,
-//! ```
-//! lent and idle together, slabs and oversize blocks. A construction that
-//! would pass it first gives idle slabs of every class back to the OS and
-//! flushes the thread's cache; if that is not enough the region answers a null
-//! block and IoBuf's construction PANICS, at the caller's line. A refusal as
-//! a value is 'IoBuf.tryMake(n)' (it cannot be 'trynew IoBuf(n)', which the
-//! compiler refuses, error 1217: 'trynew' takes a managed reference type, and
-//! an IoBuf is a value owning its block). THE RESERVE below says what it
-//! leaves a plain construction.
-//! ```
+//!   lent and idle together, slabs and oversize blocks. A construction that
+//!   would pass it first gives idle slabs of every class back to the OS and
+//!   flushes the thread's cache; if that is not enough the region answers a null
+//!   block and IoBuf's construction PANICS, at the caller's line. A refusal as
+//!   a value is 'IoBuf.tryMake(n)' (it cannot be 'trynew IoBuf(n)', which the
+//!   compiler refuses, error 1217: 'trynew' takes a managed reference type, and
+//!   an IoBuf is a value owning its block). THE RESERVE below says what it
+//!   leaves a plain construction.
 //! - `keepBytes` (8 MiB by default) bounds the idle bytes the stock keeps: when
-//! ```
-//! blocks come home past it, slabs wholly idle go back to the OS, a whole slab
-//! at a time, though never below the bound.
-//! ```
+//!   blocks come home past it, slabs wholly idle go back to the OS, a whole slab
+//!   at a time, though never below the bound.
 //!
 //! `setLimits(maxBytes, keepBytes)` sets them for the process, once, at
 //! start-up; a bound of 0 leaves that one alone.
 //!
-//! THE RESERVE. For the buffers a peer's bytes cause, use `IoBuf.tryMake(n)`:
+//! ## The reserve
+//!
+//! For the buffers a peer's bytes cause, use `IoBuf.tryMake(n)`:
 //! None means the pool will not give one without eating into the room for the
 //! program's own plain constructions. tryMake takes its blocks from slabs of its
 //! own (a second bank of the same five classes, which stats() sums with the
@@ -168,7 +178,9 @@
 //! construction says it does; a program expecting that raises setLimits, or uses
 //! tryMake. A buffer goes home to the bank it came from, whatever thread drops it.
 //!
-//! THE LIMIT, PLAINLY. A refusal is a value and there is no retry: tryMake does
+//! ## The limit, plainly
+//!
+//! A refusal is a value and there is no retry: tryMake does
 //! not wait for memory to come back, and trying again at once adds nothing, since
 //! the taking already trims idle slabs and flushes this thread's cache first. The
 //! caller ends what asked (a connection, a fetch) and releases what it held. The
@@ -194,7 +206,9 @@
 //! While threads live, `stats().lent == 0` is the leak check: a block in a
 //! thread's cache is home.
 //!
-//! THE PER-THREAD CACHES. Each thread keeps a few idle blocks of each size
+//! ## The per-thread caches
+//!
+//! Each thread keeps a few idle blocks of each size
 //! (up to 32 of 4 KiB, 2 of 16 KiB, 2 of 64 KiB, 1 of 256 KiB, none of 1 MiB:
 //! about 540 KiB), so most takes and returns touch no lock and no other
 //! thread's memory. The big classes keep few because a buffer an I/O thread has
@@ -216,7 +230,9 @@
 //! (NOTHING FINALIZES A `@threadlocal` YET when its thread ends, a language gap,
 //! mod-globals says so), which keeps its block, and a thread killed outright.
 //!
-//! HOMES. A buffer may be lent: `buf.setHome(&home)` (home an IoHome, made by the lender with
+//! ## Homes
+//!
+//! A buffer may be lent: `buf.setHome(&home)` (home an IoHome, made by the lender with
 //! `IoHome.make(ctx, give)`, which owns the Sendable ctx) makes its death, instead of releasing the
 //! block, call `give(&ctx, m)`
 //! with a fresh empty buffer m on the same block, which has no home and so releases the block when it dies.
@@ -230,7 +246,9 @@
 //! worker, after that, is refused inside the send and its message dropped (so a buffer in it goes to its pool), never a
 //! panic, never lost in a mailbox.
 //!
-//! SHARED BYTES. `buf.freeze()` moves a filled buffer into Bytes: its bytes,
+//! ## Shared bytes
+//!
+//! `buf.freeze()` moves a filled buffer into Bytes: its bytes,
 //! read-only, shared by any number of owners on any number of threads, as one
 //! send fanned out to many sockets needs (the kernel only reads a send's
 //! bytes). Copying Bytes makes another owner, not another copy of the bytes;
@@ -238,7 +256,9 @@
 //! with a range, so the block goes back to the buffer pool once, after its last
 //! owner dies, wherever that is. Nothing can reach the buffer to write to it.
 //!
-//! CHAINS. A Chain is a stream's bytes as they arrived, one pooled buffer per
+//! ## Chains
+//!
+//! A Chain is a stream's bytes as they arrived, one pooled buffer per
 //! read, on the model of .NET's System.IO.Pipelines: the reader pushes each
 //! filled buffer as its read completes, and a parser looks at all the
 //! unconsumed bytes as one sequence -- finds a delimiter across segment

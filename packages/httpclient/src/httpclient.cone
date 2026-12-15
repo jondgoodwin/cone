@@ -38,7 +38,11 @@
 //!   imm r = client.fetchWhole(&mut lp, Request.get("https://example.com/"), 1048576usize);
 //!   if r.isOk() { ... r.status ... r.body.view() ... } else { ... String() <- r.failure ... }
 //! }
+//! ```
 //!
+//! ## Reference
+//!
+//! ```text
 //! Client.make(config)  getWhole(url, limit)                   (THE CLIENT)
 //! c.get(lp, url, sink)  c.send(lp, request, sink)  c.fetchWhole(lp, request, limit)  (FETCHING)
 //! c.sendUpload(lp, request, sink, framing)  c.pushBody(lp, id, buf)  c.endBody(lp, id)  (A STREAMED BODY)
@@ -71,7 +75,9 @@
 //!     Reprioritize) and its fields
 //! ```
 //!
-//! THE POOL. The pool's decisions are a value, ClientCore (core.cone), that calls nothing of a loop or a
+//! ## The pool
+//!
+//! The pool's decisions are a value, ClientCore (core.cone), that calls nothing of a loop or a
 //! driver: which waiting fetch goes on which connection, where a connection is opened, when a fetch is
 //! sent again after its connection fails, how a redirect is followed, which idle connection is closed for
 //! room. Events go in (`ask`, and `on` for a connection connected or closed, an exchange done, failed or
@@ -86,7 +92,9 @@
 //! to actorhttp's streamed responses, not a call for programs), and one that sends a request's body as it is
 //! produced asks with `askUpload` (the same seam), whose Send command carries the framing.
 //!
-//! THE CLIENT. One per Loop, driven by the loop's thread, as httpconn's
+//! ## The client
+//!
+//! One per Loop, driven by the loop's thread, as httpconn's
 //! Driver is, which it owns: every connection it makes is one of its
 //! driver's. It never waits: `poll(lp, until, events)` is the loop's poll,
 //! waiting at most until `until` (and not at all while events are ready),
@@ -96,7 +104,9 @@
 //! itself and hands each completion to `complete` (true when it was the
 //! client's), then calls `pump`; its poll may wait no later than `wakeAt()`.
 //!
-//! FETCHING. `get(lp, url, sink)` is a GET of a URL written as text;
+//! ## Fetching
+//!
+//! `get(lp, url, sink)` is a GET of a URL written as text;
 //! `send(lp, request, sink)` sends a Request, which says its method, URL,
 //! header fields, body (whole, as bytes: sent with its Content-Length, so a
 //! retry or a 307 can send it again; a body sent as it is produced is A
@@ -124,7 +134,9 @@
 //! its own loop and client, for a program that wants one URL and nothing
 //! more.
 //!
-//! POOLS. Connections are pooled per ORIGIN, the URL's scheme, host and port
+//! ## Pools
+//!
+//! Connections are pooled per ORIGIN, the URL's scheme, host and port
 //! (`https://example.com:443`): a connection that ends an exchange with both
 //! sides willing to keep it is idle in its origin's pool, and the next
 //! request for that origin takes it rather than a new one. At most
@@ -156,7 +168,9 @@
 //! origin when no other connection to the origin is up: they would meet the
 //! same failure.
 //!
-//! INTENTS AND THE ORDER. Every request has an intent, the design's four
+//! ## Intents and the order
+//!
+//! Every request has an intent, the design's four
 //! (section 4.6): Urgent (the frame waits on it), Visible (in view now; the
 //! default), Prefetch (likely soon) and Background (speculative); and a
 //! score within its intent, higher first, which its owner may recompute as
@@ -176,7 +190,9 @@
 //! Background request waits while any Urgent one does for the same
 //! connections.
 //!
-//! HTTP/2. An https connection offers HTTP/2 by ALPN (`http2`, true by
+//! ## Http/2
+//!
+//! An https connection offers HTTP/2 by ALPN (`http2`, true by
 //! default: "h2" put before "http/1.1" in the TLS config's list; false takes
 //! it out) and speaks it when the server chooses it; an http connection
 //! speaks it only by prior knowledge (`conn.h2PriorKnowledge`: every http
@@ -201,7 +217,9 @@
 //! fetch alone: the connection carries on. An idle HTTP/2 connection closes
 //! after idleTimeout, as an HTTP/1.1 one does.
 //!
-//! HTTP/3. A client speaks HTTP/3 (QUIC over UDP) only through a PLUG-IN,
+//! ## Http/3
+//!
+//! A client speaks HTTP/3 (QUIC over UDP) only through a PLUG-IN,
 //! since this package imports no QUIC: `http3` names the maker of one, a
 //! function from the TLS config to a Uni[Http3] (h3driver's `plugin`;
 //! a program importing httpclient alone, or with it None, the default,
@@ -256,7 +274,9 @@
 //! and a timeout are not retried. A retried request keeps its place in the
 //! order.
 //!
-//! REDIRECTS. A response of 301, 302, 303, 307 or 308 with a Location is
+//! ## Redirects
+//!
+//! A response of 301, 302, 303, 307 or 308 with a Location is
 //! followed, up to `maxRedirects` (10, reqwest's) or the request's own;
 //! past it the request fails (Stage.Redirect); with 0 none is followed and
 //! the 3xx is the answer. The Location is resolved against the URL that
@@ -269,7 +289,9 @@
 //! The fetch's events tell only of the response that ends it; its Timing
 //! counts the redirects.
 //!
-//! A STREAMED BODY. `sendUpload(lp, request, sink, framing)` sends a request
+//! ## A streamed body
+//!
+//! `sendUpload(lp, request, sink, framing)` sends a request
 //! whose own body is empty and whose body the program supplies as it is
 //! produced: `framing` is BodyLength.sized(n) (Content-Length) or .unsized()
 //! (chunked on HTTP/1.1; plain DATA ending the stream on HTTP/2 and HTTP/3).
@@ -297,7 +319,9 @@
 //! shared connection like any other: a stale one shows as GOAWAY before the
 //! stream starts. A String body keeps the pool and the retry.
 //!
-//! CANCEL AND DEADLINES. The cancellation contract is iocore's. 'cancel(lp,
+//! ## Cancel and deadlines
+//!
+//! The cancellation contract is iocore's. 'cancel(lp,
 //! id)' asks a fetch to end: waiting, it is taken out and answered Cancelled
 //! at once; under way, its connection's exchange is ended (HTTP/1.1 can only
 //! reset the connection; HTTP/2 resets the stream alone) and the answer
@@ -330,12 +354,16 @@
 //! once (100; 0 is no limit of the client's own), or the peer's limit when that is
 //! lower; the rest wait in their order.
 //!
-//! FAILURES. A Failed answer carries a Failure: the stage it failed at (Url,
+//! ## Failures
+//!
+//! A Failed answer carries a Failure: the stage it failed at (Url,
 //! Queue, Resolve, Connect, Read, Write, Http, Tls, Closed, Limit, Redirect),
 //! the system's own number when the OS gave one, an http.HttpError (its
 //! kind, detail, and noResponse), `unsent`, and how many attempts were made.
 //!
-//! DIAGNOSTICS. `stats()` counts fetches by their final answer, retries,
+//! ## Diagnostics
+//!
+//! `stats()` counts fetches by their final answer, retries,
 //! redirects, requests sent on a kept connection against new ones (and as
 //! HTTP/2 streams, and over HTTP/3), HTTP/3 attempts and those that fell
 //! back, Alt-Svc alternatives learned,
@@ -351,35 +379,27 @@
 //! being asked for to its Done:
 //!
 //! - One at a time, the server's driver on the client's own loop: 47,000 to
-//! ```
-//! 56,000 a second, p50 16 to 19 us; httpconn alone the same way, the same
-//! hour, 68,000, p50 13.8 us: the client adds 2.5 to 5 us a request (a URL
-//! read, the head built, the order kept, the events moved).
-//! ```
+//!   56,000 a second, p50 16 to 19 us; httpconn alone the same way, the same
+//!   hour, 68,000, p50 13.8 us: the client adds 2.5 to 5 us a request (a URL
+//!   read, the head built, the order kept, the events moved).
 //! - The server on a thread of its own, plain: one at a time on a kept
-//! ```
-//! connection 26,000 to 31,000 a second, p50 28 to 33 us; 64 at once over
-//! six connections, the client's queue holding the rest, 70,000 to 82,000
-//! a second (p50 0.7 to 0.85 ms, mostly the queue); each on a new
-//! connection (cold) 4,400 to 5,500 a second, p50 0.18 to 0.22 ms.
-//! ```
+//!   connection 26,000 to 31,000 a second, p50 28 to 33 us; 64 at once over
+//!   six connections, the client's queue holding the rest, 70,000 to 82,000
+//!   a second (p50 0.7 to 0.85 ms, mostly the queue); each on a new
+//!   connection (cold) 4,400 to 5,500 a second, p50 0.18 to 0.22 ms.
 //! - Over TLS 1.3, the same: one at a time 18,000 to 25,000 a second, p50 35
-//! ```
-//! to 45 us; 64 at once 55,000 to 61,000 a second; each on a new
-//! connection resuming the last one's session 840 to 1,000 a second, p50
-//! 1.0 to 1.1 ms; each on a new client, a full handshake, 520 to 590 a
-//! second, p50 1.4 to 1.5 ms.
-//! ```
+//!   to 45 us; 64 at once 55,000 to 61,000 a second; each on a new
+//!   connection resuming the last one's session 840 to 1,000 a second, p50
+//!   1.0 to 1.1 ms; each on a new client, a full handshake, 520 to 590 a
+//!   second, p50 1.4 to 1.5 ms.
 //! - Memory per pooled idle connection, both its ends in one process, no
-//! ```
-//! buffer held: plain, 8.2 KB of private bytes the first time a thousand
-//! are opened at once (the connections' records at both ends, and the
-//! request and fetch tables grown for a thousand at once; httpconn's own
-//! measure, the same way, 6.3 KB), 1.3 to 1.6 KB once those tables have
-//! grown (the records reused); TLS 94 to 116 KB, 70 to 94 KB, OpenSSL's
-//! sessions most of it. The client's own record of a pooled connection is
-//! 72 bytes.
-//! ```
+//!   buffer held: plain, 8.2 KB of private bytes the first time a thousand
+//!   are opened at once (the connections' records at both ends, and the
+//!   request and fetch tables grown for a thousand at once; httpconn's own
+//!   measure, the same way, 6.3 KB), 1.3 to 1.6 KB once those tables have
+//!   grown (the records reused); TLS 94 to 116 KB, 70 to 94 KB, OpenSSL's
+//!   sessions most of it. The client's own record of a pooled connection is
+//!   72 bytes.
 //! - HTTP/3: h3driver's examples/clientbench.cone.
 //!
 //! Not here yet: a request body streamed (it is sent whole); HTTP/3 beyond

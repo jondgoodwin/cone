@@ -1,6 +1,6 @@
 //! The aio package: I/O an actor awaits. A behaviour of an actor writes
 //!
-//! ```
+//! ```text
 //! imm r = await conn.read(buf);
 //! ```
 //!
@@ -56,7 +56,7 @@
 //!
 //! What there is:
 //!
-//! ```
+//! ```text
 //! aio.listen(addr)        a TCP socket listening at addr       Result[Socket, IoError]
 //! aio.listen(addr, backlog)  the same, with that backlog (an i32; the other has 128)
 //! aio.connect(addr)       a TCP socket connected to addr       Result[Socket, IoError]
@@ -157,7 +157,9 @@
 //! does nothing until an `await` in a behaviour starts it; the 'await''s value
 //! is its R. Made and never awaited, it is dropped, and nothing is done.
 //!
-//! WHAT THE SECOND HALF SEES. Each operation declares its own result, a Result:
+//! ## What the second half sees
+//!
+//! Each operation declares its own result, a Result:
 //! the success, or the operating system's failure, as a synchronous call that
 //! can fail answers. `await` adds nothing to it, and the compiler refuses an
 //! `await` on an operation whose value is not used (it holds the failure). A
@@ -170,7 +172,9 @@
 //! connect's and listen's is the new Socket, which comes out of the Result by
 //! matching it: `case let Ok(s)`.
 //!
-//! READS WITH NO BUFFER. `s.read()` is a read whose caller holds no buffer, and
+//! ## Reads with no buffer
+//!
+//! `s.read()` is a read whose caller holds no buffer, and
 //! the connection holds none while it waits for the other end to speak: a
 //! thousand idle connections pin no memory, where a thousand `read(IoBuf(4096))`
 //! pin 4 MiB (and the kernel locks the pages). The I/O side takes the buffer,
@@ -181,7 +185,9 @@
 //! and a buffer is never taken for a failed read. A read's bytes are the same
 //! either way; only when the buffer is taken differs, and so does the cost.
 //!
-//! HOW IT WAITS. Linux first tries a receive into a buffer of the room asked, and
+//! ## How it waits
+//!
+//! Linux first tries a receive into a buffer of the room asked, and
 //! gives the buffer back if the receive would block, unless iocore's READ HINT says the socket has nothing
 //! (its last receive would block, no edge since): then it waits at once, with no call, and the epoll edge
 //! answers the wait with no peek (row 1376). Waiting is iocore's
@@ -196,7 +202,9 @@
 //! abandoned like any awaited operation (THE PROGRAM'S END). The caller's
 //! deadline bounds the whole read, both of its operations.
 //!
-//! CANCEL AND DEADLINES. An operation is answered exactly once, as in iocore:
+//! ## Cancel and deadlines
+//!
+//! An operation is answered exactly once, as in iocore:
 //! Done (the Result's success), Failed (its error, of the kind the system's
 //! number is: ioerror's IoErrorKind, ConnectionRefused, NotFound, ..., the same
 //! on every system, and the number itself in `code`), Cancelled or TimedOut.
@@ -228,7 +236,9 @@
 //! may arrive before it has started: the group's state, not the order of the
 //! calls, decides.
 //!
-//! ONE DIRECTION OF A HANDLE. `s.cancelRead()` and `s.cancelWrite()` (on a
+//! ## One direction of a handle
+//!
+//! `s.cancelRead()` and `s.cancelWrite()` (on a
 //! Socket, a UdpSocket and a File) end EVERY operation in flight on the
 //! handle's read side (accept, receive, a datagram's receive, a file's read),
 //! or on its write side (send, a datagram's send, a file's write), and nothing
@@ -250,20 +260,20 @@
 //! one is cancelled; each such operation no cancel asked for is started again on
 //! the same record, so the rule is the same on every system.
 //!
-//! SOCKET CONTROLS. A connected Socket's half-close, peer address and keepalive,
+//! ## Socket controls
+//!
+//! A connected Socket's half-close, peer address and keepalive,
 //! and its abortive close (localAddr, of any socket, is done as these are):
 //!
 //! - `s.closeWrite()` finishes the sending side: what was sent goes, then TCP's
-//! ```
-//! FIN, so the peer's read ends at the clean end of the stream while s still
-//! reads; a write after it fails (the system's error). aio does not order it
-//! behind a write in flight: the caller's rule is to await its last write
-//! first, as one write pump does. A write still held then: on Linux the part
-//! the kernel has not taken is refused and the write fails; on Windows a
-//! send is taken whole into the kernel's buffers long before (tests/
-//! halfclose.cone measured it), so the question did not arise. Reads in
-//! flight go on.
-//! ```
+//!   FIN, so the peer's read ends at the clean end of the stream while s still
+//!   reads; a write after it fails (the system's error). aio does not order it
+//!   behind a write in flight: the caller's rule is to await its last write
+//!   first, as one write pump does. A write still held then: on Linux the part
+//!   the kernel has not taken is refused and the write fails; on Windows a
+//!   send is taken whole into the kernel's buffers long before (tests/
+//!   halfclose.cone measured it), so the question did not arise. Reads in
+//!   flight go on.
 //! - `s.peerAddr()`, `s.setKeepAlive(ka)` and `s.keepAlive()` are iocore's own.
 //! ```cone
 //! 'KeepAlive' is iocore's:
@@ -275,45 +285,39 @@
 //! an Err (a stale handle: the system's number for no such handle).
 //! ```
 //! - `s.acceptFrom()` is `accept` answering also the peer's address
-//! ```
-//! ('Accepted {sock, peer}'): iocore reads it from the new socket when it
-//! adopts it (OpCore.peer, an accept's record now names it). 'Accepted.peer'
-//! is empty (size 0, port 0) when the peer reset before the accept completed.
-//! ```
+//!   ('Accepted {sock, peer}'): iocore reads it from the new socket when it
+//!   adopts it (OpCore.peer, an accept's record now names it). 'Accepted.peer'
+//!   is empty (size 0, port 0) when the peer reset before the accept completed.
 //! - `s.reset()` CONSUMES the Socket: the connection is closed abortively (the
-//! ```
-//! peer's read fails ConnectionReset, and what was not yet sent is dropped),
-//! every operation in flight on it is answered Cancelled. It is done on the
-//! calling thread, as a close is, and done when 'reset' returns. A handle that
-//! is no connected socket (a listener) is closed as usual. No answer. Because
-//! the Socket is consumed, no later call can reach it.
-//! ```
+//!   peer's read fails ConnectionReset, and what was not yet sent is dropped),
+//!   every operation in flight on it is answered Cancelled. It is done on the
+//!   calling thread, as a close is, and done when 'reset' returns. A handle that
+//!   is no connected socket (a listener) is closed as usual. No answer. Because
+//!   the Socket is consumed, no later call can reach it.
 //!
-//! THE PUMP. `aio.pump(a, b, idle)` takes two connected Sockets, which are not
+//! ## The pump
+//!
+//! `aio.pump(a, b, idle)` takes two connected Sockets, which are not
 //! given back, and starts copying what each receives to the other, in an actor
 //! of its own; the future it answers is the end of that, and both Sockets are
 //! closed by then. A pump whose future is dropped runs on to its end. As any
 //! I/O, it does not keep the program open.
 //! - The clean end of one stream is passed on (`closeWrite`) and the other
-//! ```
-//! direction goes on. Both ended: Ok.
-//! ```
+//!   direction goes on. Both ended: Ok.
 //! - `idle` with no bytes received or sent in either direction: Err TimedOut. A
-//! ```
-//! write counts when it is answered, so a reader taking less than one buffer
-//! (16 KiB) in that time is idle. 'idle' of zero or less: no limit.
-//! ```
+//!   write counts when it is answered, so a reader taking less than one buffer
+//!   (16 KiB) in that time is idle. 'idle' of zero or less: no limit.
 //! - A failed read, write or closeWrite ends it with that Err. For a peer that
-//! ```
-//! reset (ConnectionReset, ConnectionAborted, BrokenPipe) both Sockets are
-//! closed abortively, so the other peer sees a reset too.
-//! ```
+//!   reset (ConnectionReset, ConnectionAborted, BrokenPipe) both Sockets are
+//!   closed abortively, so the other peer sees a reset too.
 //! - `pumpIn` also ends by lim's group (Err Cancelled) or deadline (TimedOut).
 //! A reset is seen by the read or write it fails. A peer that has finished
 //! sending, or whose bytes are waiting on a slow reader, has no read in flight:
 //! its reset is seen at the next write to it, and otherwise at the idle limit.
 //!
-//! ONE RECORD PER OPERATION. Every awaited operation (a socket's, a datagram
+//! ## One record per operation
+//!
+//! Every awaited operation (a socket's, a datagram
 //! socket's and a file's, a connect, a sleep, a lookup, a file's metadata, a
 //! child process) is ONE RECORD of iocore's (an OpRec, its OpCore and aio's
 //! part after it: the reply, what the record is doing, a read with no buffer's
@@ -322,49 +326,39 @@
 //! a UdpSocket and a File are a Handle. The record is the carrier:
 //!
 //! - The call that makes the operation (`conn.read(buf)`) takes a record on its
-//! ```
-//! own thread (iocore's 'pool.take', under the pool's lock) and puts in the
-//! request and the buffer. The record is the Awaitable's context
-//! (actors.Awaitable.of: no closure); the 'await' puts the reply in and starts
-//! it there and then (ONE PATH, below). Dropped unawaited, the Awaitable
-//! dissolves the record where it is dropped, its buffer home.
-//! ```
+//!   own thread (iocore's 'pool.take', under the pool's lock) and puts in the
+//!   request and the buffer. The record is the Awaitable's context
+//!   (actors.Awaitable.of: no closure); the 'await' puts the reply in and starts
+//!   it there and then (ONE PATH, below). Dropped unawaited, the Awaitable
+//!   dissolves the record where it is dropped, its buffer home.
 //! - When it is over the reply is SPRUNG: the record is lent to the answer's
-//! ```
-//! 'take' (actors.answerLentIn), and 'take' DISSOLVES it -- reads it whole and
-//! takes it apart, once -- and makes the answer from its pieces, the Result
-//! written straight into the awaiting actor's place: Ok(buf), or the error
-//! from the status and the code; a failed read's buffer, or a sent one, goes
-//! home with the rest. Where the awaiting actor's slot holds the answer,
-//! 'take' runs on the thread that sprung it, before the answer is pushed; where
-//! it does not (most actors: a slot holds 16 bytes of answer), the answer is
-//! lent and 'take' runs on the awaiting actor's worker as it reaches the reply,
-//! before the behaviour goes on. Either way the record is dissolved under the
-//! pool's lock. Nothing is allocated for an operation: no closure, no hook, no
-//! box for the answer, no record of aio's.
-//! ```
+//!   'take' (actors.answerLentIn), and 'take' DISSOLVES it -- reads it whole and
+//!   takes it apart, once -- and makes the answer from its pieces, the Result
+//!   written straight into the awaiting actor's place: Ok(buf), or the error
+//!   from the status and the code; a failed read's buffer, or a sent one, goes
+//!   home with the rest. Where the awaiting actor's slot holds the answer,
+//!   'take' runs on the thread that sprung it, before the answer is pushed; where
+//!   it does not (most actors: a slot holds 16 bytes of answer), the answer is
+//!   lent and 'take' runs on the awaiting actor's worker as it reaches the reply,
+//!   before the behaviour goes on. Either way the record is dissolved under the
+//!   pool's lock. Nothing is allocated for an operation: no closure, no hook, no
+//!   box for the answer, no record of aio's.
 //! - A record is lent only once nothing else holds it: off its handle's entry,
-//! ```
-//! its watches gone, no job away. A trust claim: from the spring on, only
-//! 'take' touches the record, on whichever thread runs it, and a cancel, a
-//! close or a group's cancel on the same handle cannot reach it. aio checks it
-//! at the spring ('isLetGo'; a panic if not).
-//! ```
+//!   its watches gone, no job away. A trust claim: from the spring on, only
+//!   'take' touches the record, on whichever thread runs it, and a cancel, a
+//!   close or a group's cancel on the same handle cannot reach it. aio checks it
+//!   at the spring ('isLetGo'; a panic if not).
 //! - The one bad case: a deadline's grace runs out while a pool thread still
-//! ```
-//! has the record. The actor is answered TimedOut at once, by a value made with
-//! nothing from the record (actors.answerNowIn: the Reply left spent in the
-//! record, which may allocate a box for the answer, on this rare path alone);
-//! the record stays until the thread gives it back, and is then dissolved like
-//! any other, its buffer home, nothing delivered.
-//! ```
+//!   has the record. The actor is answered TimedOut at once, by a value made with
+//!   nothing from the record (actors.answerNowIn: the Reply left spent in the
+//!   record, which may allocate a box for the answer, on this rare path alone);
+//!   the record stays until the thread gives it back, and is then dissolved like
+//!   any other, its buffer home, nothing delivered.
 //! - Two operations at once on one handle are two records.
 //! - A record is reached by a raw pointer, and a store through one does not
-//! ```
-//! finalize the value it replaces (the manual's safe-pointers page): a Move
-//! field of a record (its buffer, its reply, a run's part) is assigned
-//! through a reference ('setBuf'), so that what it held is let go.
-//! ```
+//!   finalize the value it replaces (the manual's safe-pointers page): a Move
+//!   field of a record (its buffer, its reply, a run's part) is assigned
+//!   through a reference ('setBuf'), so that what it held is let go.
 //!
 //! The calls that make a handle or read one -- listen, bindUdp, localAddr, the
 //! socket controls -- are one per handle, not per operation: each is a job block
@@ -376,7 +370,9 @@
 //! operation then in flight on it cancelled. A Socket waiting in a paused
 //! behaviour's record stays open until the behaviour ends, as any value does.
 //!
-//! ONE PATH. aio has no thread and no Loop. At its first use on any thread aio
+//! ## One path
+//!
+//! aio has no thread and no Loop. At its first use on any thread aio
 //! makes its table of handles (iocore's Shared.make, with the actors runtime's
 //! worker port) and gives the runtime its hooks (firstUse). Every operation then
 //! starts on the thread that awaits it, with the handle's entry locked across the
@@ -396,15 +392,21 @@
 //! the system's number, and so does a handle already closed. A program without
 //! actors uses iocore's Loop, not aio.
 //!
-//! NO HOSTED SERVICES. Another package's code does not run inside aio. A package
+//! ## No hosted services
+//!
+//! Another package's code does not run inside aio. A package
 //! that drives its own I/O polls a Loop of its own, on a thread of its own.
 //!
-//! AN ACTOR'S LIFE. An operation in flight holds a count of the actor that
+//! ## An actor's life
+//!
+//! An operation in flight holds a count of the actor that
 //! awaits it, in its reply's envelope, as a request to another actor does: the
 //! actor lives until the answer comes, whether or not anything else holds it.
 //! A socket whose peer never answers keeps its reader alive for as long.
 //!
-//! THE PROGRAM'S END. The package's finalizer, which finalAll() runs before the actors package's,
+//! ## The program's end
+//!
+//! The package's finalizer, which finalAll() runs before the actors package's,
 //! waits until no actor is queued or running (an actor paused on I/O is
 //! neither; one with an answer waiting in its mailbox, a lent one among them, is
 //! queued, so its `take` has run, and its record is dissolved, before this goes
@@ -486,7 +488,9 @@
 //! operations on a file have their limits. On Windows a file's reads and writes
 //! go through the worker port; on Linux each is a pool thread's job.
 //!
-//! SLEEPING. A sleep made on one of the actors runtime's workers is a timer of
+//! ## Sleeping
+//!
+//! A sleep made on one of the actors runtime's workers is a timer of
 //! that worker's own (actors.timerAwaitable, the runtime's THE WORKERS' TIMERS):
 //! the behaviour pauses, and the worker that awaited it answers between its
 //! turns when the time comes; a cancel is answered by the thread that cancels.
@@ -504,7 +508,9 @@
 //! whose cause is TimedOut, the group's deadline, TimedOut). Dropped unawaited, a
 //! sleep does nothing.
 //!
-//! THE BLOCKING POOL'S WORK. `resolve`, `stat` and `run` are the three things
+//! ## The blocking pool's work
+//!
+//! `resolve`, `stat` and `run` are the three things
 //! iocore's blocking pool (its THE BLOCKING POOL) does for work with no
 //! completion form, each awaited as the rest: the awaiting thread gives it to a
 //! thread of the pool, which does it and answers the actor. The job is answered exactly once, as
@@ -547,7 +553,9 @@
 //! told apart by the attributes; a symbolic link is followed on Linux, as `stat`
 //! does.
 //!
-//! CHILD PROCESSES. `run` and `runLine` are the process package's synchronous
+//! ## Child processes
+//!
+//! `run` and `runLine` are the process package's synchronous
 //! `run` and `runLine`, awaited: the same arguments (the same Options: a
 //! `timeout` that stops the child and everything it started, `inherit`, `crashReport`;
 //! the same folder), the same Output (exit code, a signal on POSIX, `timedOut`,
@@ -575,45 +583,29 @@
 //!
 //! METHOD CHOICES (defaults, not rulings):
 //!  - `run` is `process.launch` and iocore's pipe and child operations (iocore's
-//! ```
-//!  PIPES and CHILDREN), driven by an actor made for the run. The output is
-//!  collected in memory, as the process package's is.
-//! ```
+//!   PIPES and CHILDREN), driven by an actor made for the run. The output is
+//!   collected in memory, as the process package's is.
 //!  - A start failure is an IoError of the number the process package gives,
-//! ```
-//!  the system's own (Windows' on Windows, the errno on Linux), its kind read
-//!  from it as any IoError's is.
-//! ```
+//!   the system's own (Windows' on Windows, the errno on Linux), its kind read
+//!   from it as any IoError's is.
 //!  - A read with no buffer (`read()`) is two operations, a RecvReady and a Recv,
-//! ```
-//!  on one record started twice; the room is 4 KiB (READS WITH NO BUFFER).
-//!  Neither was ruled on.
-//! ```
+//!   on one record started twice; the room is 4 KiB (READS WITH NO BUFFER).
+//!   Neither was ruled on.
 //!  - An operation's record is taken at the call that makes the operation, not
-//! ```
-//!  at its 'await': the buffer is in the record from then on, and the
-//!  Awaitable, a context word, names it.
-//! ```
+//!   at its 'await': the buffer is in the record from then on, and the
+//!   Awaitable, a context word, names it.
 //!  - The answer is made by the `take` the reply is sprung with, which
-//! ```
-//!  dissolves the record (ONE RECORD PER OPERATION), so that a lent answer
-//!  needs no place of its own: on the awaiting actor's worker when it is
-//!  lent, on the thread that sprung it when the slot holds it.
-//! ```
+//!   dissolves the record (ONE RECORD PER OPERATION), so that a lent answer
+//!   needs no place of its own: on the awaiting actor's worker when it is
+//!   lent, on the thread that sprung it when the slot holds it.
 //!  - listen, bindUdp and localAddr are jobs (one per handle). A job is the
-//! ```
-//!  Awaitable's context word (Awaitable.of), its block the one allocation.
-//! ```
+//!   Awaitable's context word (Awaitable.of), its block the one allocation.
 //!  - `stat` and `resolve` make their buffer for the call, not
-//! ```
-//!  one the caller passes; 'resolve' has the port as its second parameter
-//!  with a default of 0, and gives a List, whole.
-//! ```
+//!   one the caller passes; 'resolve' has the port as its second parameter
+//!   with a default of 0, and gives a List, whole.
 //!  - There is no `readFile` (iocore's `readFileOp`): a file opened with
-//! ```
-//!  'openFile' and read with 'readAt' does what it does, with the buffer the
-//!  caller chooses.
-//! ```
+//!   'openFile' and read with 'readAt' does what it does, with the buffer the
+//!   caller chooses.
 //!
 //! On Windows and Linux, as iocore is; TCP sockets, UDP sockets and files (a
 //! socket does one operation at a time per direction, as iocore's do; a file

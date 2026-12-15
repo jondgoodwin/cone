@@ -1,7 +1,7 @@
 //! The actorhttp package: HTTP and HTTPS an actor awaits. A behaviour of an
 //! actor writes
 //!
-//! ```
+//! ```text
 //! imm r = await client.get("https://example.com/");
 //! ```
 //!
@@ -55,7 +55,7 @@
 //!
 //! What there is:
 //!
-//! ```
+//! ```text
 //! HttpClient.standard()  HttpClient.make(cfg, maxBody)   a client of http:// and https:// servers   (A CLIENT)
 //! c.clone()  HttpClient.none()  c.isNone()           another handle to it; a handle naming nothing
 //! HttpClient.makeTest(cfg, maxBody, TestTargets.make().to(host, port, TestTarget.address(a) | .pipe(&p) | .pipes(&l) |
@@ -112,7 +112,9 @@
 //! starts it; the 'await''s value is its R. Made and never awaited, it is
 //! dropped, and nothing is done.
 //!
-//! WHAT THE SECOND HALF SEES. Each operation declares its own result, a Result:
+//! ## What the second half sees
+//!
+//! Each operation declares its own result, a Result:
 //! the whole response, or why there is none. `await` adds nothing to it. The
 //! success is httpclient's Response (its status, the protocol that carried it
 //! -- `version`, Version.Http3, Http2 or Http11 -- header fields, body as bytes,
@@ -127,7 +129,9 @@
 //! framing field of the caller's) is a program error: a panic at the line of
 //! the call, as httpclient's and httpconn's are.
 //!
-//! A CLIENT. `HttpClient.make(cfg, maxBody)` takes an httpclient.Config (its pools
+//! ## A client
+//!
+//! `HttpClient.make(cfg, maxBody)` takes an httpclient.Config (its pools
 //! per origin, retries, redirects and TLS settings are httpclient's) and the
 //! most body bytes a response may have; past it the exchange fails at
 //! Stage.Limit, as fetchWhole's does. The httpclient.Client it names lives in
@@ -146,7 +150,9 @@
 //! response's `version` says which protocol was used (httpclient's header,
 //! HTTP/2).
 //!
-//! A CONNECTION. `connect(host, port)` makes one connection on an actor of its own
+//! ## A connection
+//!
+//! `connect(host, port)` makes one connection on an actor of its own
 //! (a ManualConn, manualconn.cone, which owns a ClientConnActor, the actor a client's
 //! pool makes, outside any client's pool; the host looked up and connected within
 //! connectTimeout, 10 s) and answers a Conn when it is made; `connectSecure` does so through a
@@ -168,7 +174,9 @@
 //! Stage.Closed. Dropping the Conn closes the connection politely, or resets
 //! it, the exchange in flight answered Cancelled, if there is one.
 //!
-//! CANCEL AND DEADLINES. An exchange is answered exactly once: the Response,
+//! ## Cancel and deadlines
+//!
+//! An exchange is answered exactly once: the Response,
 //! or an Err that is Failed, Cancelled or TimedOut, as aio's operations are,
 //! httpclient's final answer mapped to it. What limits one is a IoLimits (aio's;
 //! the package's own type is no different), given to the `In` form of the call:
@@ -188,12 +196,16 @@
 //! has started: the group's state, not the order of the calls, decides. A client or a Conn
 //! dropped while an exchange of it is in flight ends it Cancelled.
 //!
-//! NO SERVICE THREAD. The package has none, and aio has none: a client, a server and each connection is an
+//! ## No service thread
+//!
+//! The package has none, and aio has none: a client, a server and each connection is an
 //! actor, whose reads and writes wait on aio's one path (aio.cone's header, ONE PATH). The actors' workers never
 //! wait on I/O. A request in flight holds a count of the actor that awaits it, in its reply's envelope, as a
 //! request to another actor does: the actor lives until the answer comes.
 //!
-//! THE PROGRAM'S END. The package's finalizer, which finalAll() runs before
+//! ## The program's end
+//!
+//! The package's finalizer, which finalAll() runs before
 //! aio's and the actors package's, waits until no actor is queued or running
 //! (an actor paused on a fetch is neither). Then each client actor and manual
 //! connection lets go of the replies it holds and is ended, its connections
@@ -208,7 +220,9 @@
 //! package's registries are still there; once the program is over, those actors
 //! record nothing in them, since nothing would end it.
 //!
-//! UPLOADS. `client.upload(request, framing, body)` (or `uploadIn` with a lim) sends a request whose body is `body`,
+//! ## Uploads
+//!
+//! `client.upload(request, framing, body)` (or `uploadIn` with a lim) sends a request whose body is `body`,
 //! a stages.PieceGen the caller gives: the request's own body must be empty, `framing` is BodyLength.sized(n) or
 //! .unsized() (chunked on HTTP/1.1, plain DATA on HTTP/2 and HTTP/3). It is answered like `client.stream`, when the
 //! response's head arrives, with the response's BodyStream. The fetch starts when it is awaited, as every Awaitable's
@@ -231,7 +245,9 @@
 //! PieceGen, and goes to `upload` so. Dropped before its end (a response included), its frame's finalizers run and the
 //! pipeline's source learns it; one that has sent its end is told nothing.
 //!
-//! STREAMS. `client.stream(request)` and `client.events(request)` are answered
+//! ## Streams
+//!
+//! `client.stream(request)` and `client.events(request)` are answered
 //! when the response's HEAD arrives (not its body), redirects followed first,
 //! with a handle that moves, a BodyStream or an EventStream, which carries the
 //! status, the header fields and the answering URL. An HTTP error status is an
@@ -295,7 +311,9 @@
 //! ends one that sends nothing for that long, so a server of events sends a
 //! comment now and then (a streamed response's pieces).
 //!
-//! A SERVER. `actorhttp.listen(addr, cfg)` answers a Server when it is
+//! ## A server
+//!
+//! `actorhttp.listen(addr, cfg)` answers a Server when it is
 //! listening (port 0 takes any free port, `server.port()` says which; with HTTP/3
 //! offered the TCP and UDP ports are one number, so when another process holds that
 //! UDP port a port-0 listen starts over on a fresh port, up to 16 tries, while a
@@ -339,7 +357,9 @@
 //! request at a time and the next once the response is whole, until the client or
 //! `Connection: close` ends it.
 //!
-//! HTTP/2. `cfg.offerHttp2()` has a TLS server's ALPN take "h2" before
+//! ## Http/2
+//!
+//! `cfg.offerHttp2()` has a TLS server's ALPN take "h2" before
 //! "http/1.1": a client that offers h2 gets it, one that does not HTTP/1.1.
 //! Each stream of an HTTP/2 connection is a request of its own, many at once,
 //! delivered and answered exactly as above (the request's head says
@@ -347,7 +367,9 @@
 //! connection carrying on. Without TLS, HTTP/2 is by prior knowledge alone
 //! (`cfg.conn.h2PriorKnowledge`: every connection of the server speaks it).
 //!
-//! HTTP/3. `cfg.offerHttp3(maker)` (TLS only: a plain server asked for it
+//! ## Http/3
+//!
+//! `cfg.offerHttp3(maker)` (TLS only: a plain server asked for it
 //! fails to listen) listens on UDP beside the TCP listener, at its own
 //! address and port, through the HTTP/3 plug-in `maker` makes (h3driver's
 //! `plugin`: this package imports no QUIC, so a program that names none links
@@ -377,7 +399,9 @@
 //! server actor owns its own endpoint (A ROUTED SERVER); a program or a test starts one itself only for a server of its own.
 //!
 //!
-//! A CLIENT ON ACTORS. A whole-body fetch (`get`, `getIn`, `send`, `sendIn`) whose request has no cancel group
+//! ## A client on actors
+//!
+//! A whole-body fetch (`get`, `getIn`, `send`, `sendIn`) whose request has no cancel group
 //! goes to a ClientActor that owns the pool (an httpclient.ClientCore: its origins, waiting fetches, limits, retries
 //! and redirects) and carries out the commands the core gives; each connection is a ClientConnActor that owns its
 //! socket, its httpconn.ClientConn and its one Timer, with TLS (the certificate check on the blocking pool by
@@ -402,14 +426,16 @@
 //! transport changes. It applies to the fetches the client actor runs.
 //!
 //!
-//! A ROUTED SERVER. `cfg.routes(table)` makes the server run on connection actors: the server is an actor
+//! ## A routed server
+//!
+//! `cfg.routes(table)` makes the server run on connection actors: the server is an actor
 //! that owns the listening socket and the live count, each accepted connection is an actor of its own that
 //! owns its socket, its httpconn.ServerConn (the protocol, sans-I/O) and its one Timer, and the sockets'
 //! reads and writes wait on the shared worker port
 //! (routedserver.cone). Without `route`, `listen` is the server of A SERVER above, unchanged. A HttpRoutes
 //! (router.cone) is built before `listen`:
 //!
-//! ```
+//! ```text
 //! let table = HttpRoutes.make()
 //!   .handle("", "/api", &makeApi)            // any host, a path prefix, the handler's factory
 //!   .handle("example.com", "/", &makeSite)   // a host (ignoring case and port) beats "any" at a tie
@@ -425,7 +451,9 @@
 //! requests in order (a request for another route makes another), and an HTTP/2 stream gets one of its own,
 //! so a slow request does not hold its connection's others.
 //!
-//! A HANDLER THAT RETURNS ITS RESPONSE. A route made with `routes.respond(host, prefix, factory)` has a handler of
+//! ## A handler that returns its response
+//!
+//! A route made with `routes.respond(host, prefix, factory)` has a handler of
 //! the actor trait HttpHandler, `pub async fn handle(self, req: HttpRequest) HttpResponse` (responder.cone), made
 //! as an HttpHandler is. The connection awaits it in a behaviour of its own for each request and sends what it returns,
 //! the same for HTTP/1.1, HTTP/2 and HTTP/3. HTTP's rules hold by construction: one return value, so one final
@@ -438,14 +466,12 @@
 //! 413 at the head (the handler is not called; with `Expect: 100-continue` the 413 goes instead of the 100; HTTP/1.1
 //! closes after it, HTTP/2 and HTTP/3 end the stream); a chunked or unsized body that passes it while walked gives the
 //! walker Err (BodyError.tooLarge) and the server answers 413 if no head has gone, else the response's framing breaks.
-//! ```
 //! - 'await req.body.all(limit)' takes the body whole, once ('var req: HttpRequest'), and answers an
 //!   'Expect: 100-continue'. Past 'limit', or the route's limit if that is smaller, it answers too large, the server
 //!   answers 413 (if no head has gone) and what 'handle' returns is dropped. A second call answers Err (BodyError.taken).
 //! - 'req.body.pieces()' takes it in pieces, once (A BODY IN PIECES, below).
 //! - A request dropped with its body not taken declines it: what arrives is discarded and its credit released,
 //!   so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
-//! ```
 //! A response is `HttpResponse.empty(status)`, `HttpResponse.bytes(status, data)` or `HttpResponse.of(head, data)`,
 //! its `head` the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
 //! 500. A response with trailers is `HttpResponse.streamWithTrailers` (below).
@@ -461,7 +487,6 @@
 //! The generator must be Sendable, so one that borrows the handler's state does not compile. The connection steps it
 //! with None each time (`back` hands back no buffer: the protocol keeps each piece it takes, and a buffer with an
 //! IoHome of its own goes home when it has been sent). One walk is parked for a stream at a time.
-//! ```
 //! - PACE. A piece the protocol refuses at its write watermark waits, and the generator is not stepped again until it
 //!   has been taken: a peer that reads slowly slows the producer. A generator that awaits nothing costs no message
 //!   for a piece.
@@ -492,11 +517,10 @@
 //! - A PROXY hands the back end's body on: await 'client.streamIn(request, IoLimits.within(req.group))', then return
 //!   'HttpResponse.stream(head, body)' of its BodyStream's body. The handler is out of the path from then on, and the
 //!   client's leaving cancels the back end's exchange.
-//! ```
 //! A BODY IN PIECES. `var body = req.body.pieces();` is an async two-way generator (HttpBodyPieces), which may be
 //! walked where it is or handed to whatever walks it, another actor included:
 //!
-//! ```
+//! ```text
 //! var back = None[IoBuf];
 //! while true {
 //!   var give = None[IoBuf];
@@ -552,7 +576,9 @@
 //! that returns nothing does. Takers of `next` wait in one line. Its body is the one the queue route gathered
 //! (up to `maxBody`; with `cfg.streamBodies()`, as it arrives).
 //!
-//! A RESPONSE THE POOL REFUSES. A client that asks and does not read fills the buffer pool, so the buffers a
+//! ## A response the pool refuses
+//!
+//! A client that asks and does not read fills the buffer pool, so the buffers a
 //! response's bytes are copied into are tryMake (iobuf, THE RESERVE), never a plain construction, which would panic
 //! the process at the bound. Refused, the one request fails and the server goes on: HTTP/2 and 3 reset that stream
 //! (INTERNAL_ERROR, H3_INTERNAL_ERROR; for an answer of the server's own to a request the program never had,

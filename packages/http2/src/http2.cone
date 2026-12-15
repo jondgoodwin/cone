@@ -65,7 +65,11 @@
 //!   case let Ok(size) { ... got[0usize].name.view() ... }
 //!   case let Err(e) { ... String() <- e ... e.isConnectionError() ... }
 //! }
+//! ```
 //!
+//! ## Reference
+//!
+//! ```text
 //! HpackConfig.make(): the bounds, each a field to change     (HPACK BOUNDS)
 //! HeaderField.make(name, value)  .secret(name, value)         (FIELDS)
 //!   f.name  f.value  f.sensitive  f.size()
@@ -128,7 +132,9 @@
 //! maxStreamId  type*  flag*  setting*
 //! ```
 //!
-//! FIELDS. A HeaderField is a name and a value as bytes, as they travel, and
+//! ## Fields
+//!
+//! A HeaderField is a name and a value as bytes, as they travel, and
 //! whether it is sensitive. HPACK takes them as given: lowercasing names,
 //! checking pseudo-header fields and refusing connection-specific ones is
 //! the HTTP/2 layer's (RFC 9113, section 8.2), so an intermediary passes a
@@ -138,7 +144,9 @@
 //! every field named authorization, proxy-authorization or cookie as
 //! sensitive, whatever its flag says (section 7.1.3).
 //!
-//! THE ENCODER. `encode` writes a whole list as one block. A field whose
+//! ## The encoder
+//!
+//! `encode` writes a whole list as one block. A field whose
 //! name and value are an entry of either table is sent as its index; any
 //! other as a literal naming the table's entry for the name where there is
 //! one, added to the dynamic table (incremental indexing) where it fits, and
@@ -150,7 +158,9 @@
 //! (section 4.2: the smallest size since the last block, then the final
 //! one). A block built a field at a time begins with `startBlock`.
 //!
-//! THE DECODER. `decode` takes a whole header block (the HTTP/2 layer joins
+//! ## The decoder
+//!
+//! `decode` takes a whole header block (the HTTP/2 layer joins
 //! a HEADERS frame's fragment to its CONTINUATIONs first, bounding their
 //! total) and appends its fields to a list. Its table starts at 4096 bytes,
 //! as the peer's encoder assumes until it reads our SETTINGS. The driver
@@ -185,14 +195,18 @@
 //! one-byte references to one large entry costs a byte each and expands
 //! 4 KB each, so expansion, not the block's length, is what is counted.
 //!
-//! HPACK ERRORS. An HpackError has a kind and one line of detail. Malformed
+//! ## Hpack errors
+//!
+//! An HpackError has a kind and one line of detail. Malformed
 //! and Abandoned leave the decoder's table out of step with the peer's
 //! encoder, so `isConnectionError` says the connection must end
 //! (COMPRESSION_ERROR, RFC 9113 section 4.3), and the decoder refuses every
 //! later block; TooLarge leaves it in step, so the connection goes on. On
 //! any error the list handed in is as it was.
 //!
-//! TABLES. The static table is Appendix A's 61 entries; QPACK's (RFC 9204,
+//! ## Tables
+//!
+//! The static table is Appendix A's 61 entries; QPACK's (RFC 9204,
 //! Appendix A) is a different 99, so what it shares is the shape, not the
 //! data. A DynamicTable is a list of entries newest first, its size the sum
 //! of their sizes, kept under its maximum by evicting the oldest; an entry
@@ -201,10 +215,14 @@
 //! maximum is raised past it) and the entries in a ring of their own: an entry
 //! added or evicted allocates nothing once they are made.
 //!
-//! HUFFMAN. RFC 7541's Appendix B code, encoded and decoded a byte at a
+//! ## Huffman
+//!
+//! RFC 7541's Appendix B code, encoded and decoded a byte at a
 //! time and needing no state between strings (see huffman.cone's header).
 //!
-//! FRAMES. A Frame is one of nine: the ten types of RFC 9113, section 6,
+//! ## Frames
+//!
+//! A Frame is one of nine: the ten types of RFC 9113, section 6,
 //! less CONTINUATION, whose fragments the reader joins to the HEADERS or
 //! PUSH_PROMISE they continue, so a field block arrives whole, as HPACK's
 //! decoder takes it. Each frame is checked as far as the frame alone can
@@ -221,7 +239,9 @@
 //! An error code the RFC does not define arrives as ErrorCode.Unknown with
 //! its value.
 //!
-//! THE READER. `next(input)` takes the next frame from a Chain of the bytes
+//! ## The reader
+//!
+//! `next(input)` takes the next frame from a Chain of the bytes
 //! that arrived, reading its header across the segments where it lies,
 //! consuming its bytes, and gives Got(frame), NeedData (nothing is consumed
 //! then), or Failed(error). It waits for a frame's whole payload, so the
@@ -238,7 +258,9 @@
 //! client never sends, and so does a client's unless `enablePush` is set
 //! (server push is not supported above the frames).
 //!
-//! THE WRITER. A FrameWriter queues frames as the buffers one gather write
+//! ## The writer
+//!
+//! A FrameWriter queues frames as the buffers one gather write
 //! sends: `take()` moves them all out as a Chain, in order, which iocore's
 //! SendChain sends in one call. A DATA frame's payload is the caller's own
 //! IoBuf, moved in whole as a segment of its own after its header, never
@@ -255,44 +277,38 @@
 //! when its last send is done, as one SendChain at a time does: then what
 //! the writer holds is what the peer has not let it send.
 //!
-//! FRAME ERRORS. A FrameError names the code to send, its scope (a stream
+//! ## Frame errors
+//!
+//! A FrameError names the code to send, its scope (a stream
 //! error is RST_STREAM on that stream, a connection error GOAWAY and close,
 //! section 5.4), the frame's stream, and why; `flowLength` is a refused
 //! DATA frame's length, which the connection still counts against its
 //! window (section 6.9). Every error RFC 9113 names at the frame's level:
 //! - FRAME_SIZE_ERROR (4.2, 6): past maxFrameSize, the stream's for DATA and
-//! ```
-//! unknown types on a stream, the connection's for HEADERS, PUSH_PROMISE,
-//! CONTINUATION, SETTINGS and anything on stream 0; a padded frame with no
-//! room for its pad length (DATA: the stream's; HEADERS, PUSH_PROMISE: the
-//! connection's); HEADERS too short for its priority, PUSH_PROMISE for its
-//! promised stream (the connection's); PRIORITY not 5 bytes (the
-//! stream's); RST_STREAM, WINDOW_UPDATE not 4, PING not 8, GOAWAY under 8,
-//! SETTINGS not a multiple of 6, a SETTINGS ACK not empty (the
-//! connection's).
-//! ```
+//!   unknown types on a stream, the connection's for HEADERS, PUSH_PROMISE,
+//!   CONTINUATION, SETTINGS and anything on stream 0; a padded frame with no
+//!   room for its pad length (DATA: the stream's; HEADERS, PUSH_PROMISE: the
+//!   connection's); HEADERS too short for its priority, PUSH_PROMISE for its
+//!   promised stream (the connection's); PRIORITY not 5 bytes (the
+//!   stream's); RST_STREAM, WINDOW_UPDATE not 4, PING not 8, GOAWAY under 8,
+//!   SETTINGS not a multiple of 6, a SETTINGS ACK not empty (the
+//!   connection's).
 //! - PROTOCOL_ERROR, the connection's: DATA, HEADERS, PRIORITY, RST_STREAM,
-//! ```
-//! PUSH_PROMISE or CONTINUATION on stream 0; SETTINGS, PING or GOAWAY on a
-//! stream; padding as long as the payload left for it or longer (6.1, 6.2,
-//! 6.6); a field block interrupted by any other frame, or a CONTINUATION
-//! on another stream or with no block begun (6.10); a WINDOW_UPDATE of 0
-//! on stream 0; SETTINGS_ENABLE_PUSH not 0 or 1, or 1 to a client;
-//! SETTINGS_MAX_FRAME_SIZE outside 2^14 to 2^24-1;
-//! SETTINGS_ENABLE_CONNECT_PROTOCOL or SETTINGS_NO_RFC7540_PRIORITIES not 0
-//! or 1 (RFC 8441, RFC 9218); PUSH_PROMISE to a server, or to a client
-//! with push off (6.6, 8.4).
-//! ```
+//!   PUSH_PROMISE or CONTINUATION on stream 0; SETTINGS, PING or GOAWAY on a
+//!   stream; padding as long as the payload left for it or longer (6.1, 6.2,
+//!   6.6); a field block interrupted by any other frame, or a CONTINUATION
+//!   on another stream or with no block begun (6.10); a WINDOW_UPDATE of 0
+//!   on stream 0; SETTINGS_ENABLE_PUSH not 0 or 1, or 1 to a client;
+//!   SETTINGS_MAX_FRAME_SIZE outside 2^14 to 2^24-1;
+//!   SETTINGS_ENABLE_CONNECT_PROTOCOL or SETTINGS_NO_RFC7540_PRIORITIES not 0
+//!   or 1 (RFC 8441, RFC 9218); PUSH_PROMISE to a server, or to a client
+//!   with push off (6.6, 8.4).
 //! - PROTOCOL_ERROR, the stream's: a WINDOW_UPDATE of 0 on a stream (6.9);
-//! ```
-//! PRIORITY naming its own stream (5.3.1), and a HEADERS frame doing so,
-//! which is still handed on, its block decoded, with the error in its
-//! 'streamError'.
-//! ```
+//!   PRIORITY naming its own stream (5.3.1), and a HEADERS frame doing so,
+//!   which is still handed on, its block decoded, with the error in its
+//!   'streamError'.
 //! - FLOW_CONTROL_ERROR, the connection's: SETTINGS_INITIAL_WINDOW_SIZE past
-//! ```
-//! 2^31-1.
-//! ```
+//!   2^31-1.
 //! - ENHANCE_YOUR_CALM, the connection's: a bound below crossed.
 //!
 //! FRAME BOUNDS (each a field of FrameConfig; the defaults are the research
@@ -317,7 +333,9 @@
 //! abuse bounds that need the connection's state are the connection's (see
 //! CONNECTION BOUNDS).
 //!
-//! THE CONNECTION. http1's outside (its header, THE FOUR CALLS), with a
+//! ## The connection
+//!
+//! http1's outside (its header, THE FOUR CALLS), with a
 //! stream id wherever HTTP/2 needs one. `handleInput(bytes, now)` acts on
 //! every whole frame that arrived at once, so the core reads the network
 //! continuously and never waits on any stream's consumer (section 5.2.2);
@@ -404,7 +422,9 @@
 //! httpconn's read credit (readCredit) is not this budget: it bounds the input
 //! held unparsed, which release never touches, so it is not drawn on.
 //!
-//! BLOCK CREDIT. The budget counts bytes, but each DATA frame arrives in a block
+//! ## Block credit
+//!
+//! The budget counts bytes, but each DATA frame arrives in a block
 //! of the pool's, 4 KiB at the least, so frames of a byte that a program polls
 //! and sits on would hold a block each. Data events are charged by the capacity
 //! of the blocks they queue, given back as the program releases their bytes (or
@@ -424,7 +444,9 @@
 //! handleInput) that arrives while frames wait behind the limit is acted on once
 //! they are parsed.
 //!
-//! EVENTS. `pollEvent` gives one Event each call, every one naming its
+//! ## Events
+//!
+//! `pollEvent` gives one Event each call, every one naming its
 //! stream (0 for the connection's own), until NeedData (nothing more until
 //! bytes arrive or the program acts). A request comes to a server as
 //! Request (its head, with the stream id), any number of Data (owned IoBufs,
@@ -469,7 +491,9 @@
 //! BodyLength, Host as `:authority`), and so are a request's CONNECT and an
 //! empty scheme, target or authority.
 //!
-//! ENDING. `reset(stream, code)` ends one stream with RST_STREAM (`cancel`
+//! ## Ending
+//!
+//! `reset(stream, code)` ends one stream with RST_STREAM (`cancel`
 //! says CANCEL); a server that has answered whole may say NO_ERROR to stop
 //! the request's body (section 8.1), which a client takes as no error. A
 //! stream error of the peer's resets that stream alone; a connection error
@@ -506,47 +530,37 @@
 //! (10 s) is how long our SETTINGS may go unacknowledged before GOAWAY
 //! SETTINGS_TIMEOUT (section 6.5.3).
 //!
-//! H2SPEC. h2spec's list, from memory (h2spec was neither run nor fetched:
+//! ## H2spec
+//!
+//! h2spec's list, from memory (h2spec was neither run nor fetched:
 //! there is no server to run it against yet), followed as a checklist. The
 //! frame-level cases are tests/frames, frameerrors and framelimits; those
 //! that need the connection are tests/h2spec, the windows and limits
 //! tests/connlimits; HPACK's are tests/malformed:
 //! - 3.5 the preface: the server's SETTINGS first, a wrong preface, a first
-//! ```
-//! frame not SETTINGS: done.
-//! ```
+//!   frame not SETTINGS: done.
 //! - 4.1 unknown type (also ignored by the connection), unknown flags,
-//! ```
-//! reserved bit; 4.2 DATA at SETTINGS_MAX_FRAME_SIZE, past it (DATA,
-//! HEADERS); 4.3 a block HPACK cannot decode (COMPRESSION_ERROR): done.
-//! ```
+//!   reserved bit; 4.2 DATA at SETTINGS_MAX_FRAME_SIZE, past it (DATA,
+//!   HEADERS); 4.3 a block HPACK cannot decode (COMPRESSION_ERROR): done.
 //! - 5.1 idle (DATA, RST_STREAM, WINDOW_UPDATE, PRIORITY allowed),
-//! ```
-//! half-closed remote (DATA, HEADERS), closed (after RST_STREAM, after
-//! END_STREAM both ways, after our own RST_STREAM ignored); 5.1.1 an even
-//! id from a client, an id below one used; 5.1.2 the stream limit; 5.3.1 a
-//! stream depending on itself; 5.4.1 GOAWAY then close; 5.5 unknown
-//! frames: done.
-//! ```
+//!   half-closed remote (DATA, HEADERS), closed (after RST_STREAM, after
+//!   END_STREAM both ways, after our own RST_STREAM ignored); 5.1.1 an even
+//!   id from a client, an id below one used; 5.1.2 the stream limit; 5.3.1 a
+//!   stream depending on itself; 5.4.1 GOAWAY then close; 5.5 unknown
+//!   frames: done.
 //! - 6.1 to 6.10 at the frame's level (above), and: 6.1 DATA on a stream not
-//! ```
-//! open; 6.4 RST_STREAM on an idle stream; 6.5.3 SETTINGS acknowledged,
-//! and its timeout; 6.7 PING answered, a PING ACK not; 6.9.1 a window past
-//! 2^31-1, stream and connection; 6.9.2 SETTINGS_INITIAL_WINDOW_SIZE of 1,
-//! a change taking windows below zero: done.
-//! ```
+//!   open; 6.4 RST_STREAM on an idle stream; 6.5.3 SETTINGS acknowledged,
+//!   and its timeout; 6.7 PING answered, a PING ACK not; 6.9.1 a window past
+//!   2^31-1, stream and connection; 6.9.2 SETTINGS_INITIAL_WINDOW_SIZE of 1,
+//!   a change taking windows below zero: done.
 //! - 8.1 a second HEADERS without END_STREAM, trailers with a pseudo-header;
-//! ```
-//! 8.1.1 Content-Length longer and shorter than the body; 8.2.1 an
-//! upper-case name, a value ending in a space; 8.2.2 Connection, TE other
-//! than trailers; 8.3.1 :method, :scheme, :path missing, :scheme and :path
-//! empty, a pseudo-header twice, unknown, a response's, after a header
-//! field, ':protocol'; 8.4 a PUSH_PROMISE to a client: done.
-//! ```
+//!   8.1.1 Content-Length longer and shorter than the body; 8.2.1 an
+//!   upper-case name, a value ending in a space; 8.2.2 Connection, TE other
+//!   than trailers; 8.3.1 :method, :scheme, :path missing, :scheme and :path
+//!   empty, a pseudo-header twice, unknown, a response's, after a header
+//!   field, ':protocol'; 8.4 a PUSH_PROMISE to a client: done.
 //! - Not covered: anything over a real socket (h2spec itself), 6.9.1's
-//! ```
-//! pacing of tiny windows over time, and section 8's server push.
-//! ```
+//!   pacing of tiny windows over time, and section 8's server push.
 //!
 //! MEASURED, release, an i7-13700HX on Windows 11, other builds running
 //! beside it (examples/framebench.cone; numbers vary run to run): written,
