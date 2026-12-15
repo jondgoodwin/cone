@@ -1225,25 +1225,30 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var n = pends.len();
     while n > 0usize {
       n = n - 1usize;
-      var p = pends.popFront().unwrap();
-      let stream = p.stream;
-      if !self.live(stream, p.rid) {
-        self.answerClosed(sc, host, p);
+      // the front pend is worked on where it stands: it is moved out only when its stream is gone or the pool is dry
+      // (those reach back into 'pends'), or to the back when its stream is blocked
+      let stream = pends[0usize].stream;
+      if !self.live(stream, pends[0usize].rid) {
+        let gone = pends.popFront().unwrap();
+        self.answerClosed(sc, host, gone);
         continue;
       }
       if blocked.get(&stream) is Some {
-        pends.push(p);
+        let held = pends.popFront().unwrap();
+        pends.push(held);
         continue;
       }
-      if p.isFinish {
+      if pends[0usize].isFinish {
         var total = 0u64;
         match streams.get(&stream) {
           case let Some(r) {total = r.written;}
           else {}
         }
+        let rpF = (&mut pends[0usize]).rpF.take();
+        pends.dropFront();
         sc.finish(stream);
         self.completeStream(sc, host, stream);
-        match p.rpF.take() {
+        match rpF {
           case var Some(rp) {rp.answer(Ok[u64, ServerError](total));}
           else {}
         }
@@ -1252,9 +1257,11 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       // a write: as much as the protocol takes
       var refused = false;
       var starved = false;      // the pool gave no buffer
-      let bytes = p.data.view() as &Array[u8];
-      while p.off < bytes.len && !refused && !starved {
-        let left = bytes.len - p.off;
+      // the pend is looked at afresh around each protocol call: a call may reshape 'pends', and a borrow may not span it
+      let total = pends[0usize].data.len();
+      while pends[0usize].off < total && !refused && !starved {
+        let off = pends[0usize].off;
+        let left = total - off;
         var m = if left > writePiece {writePiece} else {left};
         // no more than the peer's flow control takes (HTTP/2 and 3), and no buffer made while it takes none: the
         // rest stays here, on the heap, until a window opens
@@ -1267,10 +1274,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         match IoBuf.tryMake(m) {
           case var Some(got) {
             var b = got;
-            b.append(&bytes[p.off ..< p.off + m]);
+            b.append(&(pends[0usize].data.view() as &Array[u8])[off ..< off + m]);
             match sc.sendData(stream, b) {
               case let Some(back) {refused = true;}
-              else {p.off = p.off + m;}
+              else {(&mut pends[0usize]).off = off + m;}
             }
           }
           else {starved = true;}
@@ -1278,18 +1285,21 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
       if starved {
         // the write is answered as when the client leaves: the stream is gone (its later pends find it so, above)
-        self.answerClosed(sc, host, p);
+        let gone = pends.popFront().unwrap();
+        self.answerClosed(sc, host, gone);
         self.refuseSend(sc, host, stream, true);
       } else if refused {
         blocked.insert(stream, true);
-        pends.push(p);
+        let held = pends.popFront().unwrap();
+        pends.push(held);
       } else {
-        let total = bytes.len;
+        let rpW = (&mut pends[0usize]).rpW.take();
+        pends.dropFront();
         match streams.getMut(&stream) {
           case let Some(r) {r.written = r.written + u64.from(total);}
           else {}
         }
-        match p.rpW.take() {
+        match rpW {
           case var Some(rp) {rp.answer(Ok[usize, ServerError](total));}
           else {}
         }
