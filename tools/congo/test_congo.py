@@ -50,10 +50,11 @@ IS_WINDOWS = congo.IS_WINDOWS
 #   * A hang with no child (pure Python) is caught by faulthandler's watchdog
 #     timer, a little after the limit: it dumps every thread's stack, which
 #     shows where the test stood, and ends the run.
-# The limit is 300 s, or CONGO_TEST_TIMEOUT seconds when that is set. A test or
+# The limit is 600 s, or CONGO_TEST_TIMEOUT seconds when that is set: the tests run
+# side by side, and on a busy machine a sound one has taken 295 s. A test or
 # class that is legitimately longer says so with @time_limit(seconds); a value
 # below CONGO_TEST_TIMEOUT is raised to it.
-DEFAULT_TEST_LIMIT = int(os.environ.get("CONGO_TEST_TIMEOUT") or 300)
+DEFAULT_TEST_LIMIT = int(os.environ.get("CONGO_TEST_TIMEOUT") or 600)
 WATCHDOG_GRACE = 30     # seconds the watchdog waits beyond the limit
 
 
@@ -4508,6 +4509,7 @@ class BuildCache(unittest.TestCase):
         run = self.congo("run", *args, cwd=app)
         return compiled(run), self.program_output(run)
 
+    @time_limit(1800)       # the longest: 444 s in a gate on a busy machine
     def test_only_what_reads_a_change_is_compiled_again(self):
         app = self.chain()
         out = app / "build" / "debug"
