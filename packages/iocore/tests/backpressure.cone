@@ -156,7 +156,15 @@ fn main() i32 {
       pattern(&uni b, 3u8);
       let id = lp.submit(Op.Send(client, b), Target.Here(21u64));
       lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
-      if out.len() == 0usize {blocked = id;}
+      // A send that is only slow (the loop's thread was not given the CPU for
+      // 20 ms, or the kernel opened the buffers a little late) is not blocked:
+      // it answers within moments, and the sends behind it would answer too.
+      // So one that is still unanswered is given a longer wait before it is
+      // taken to be blocked
+      if out.len() == 0usize {
+        lp.poll(Instant.now() + Duration.fromMillis(300i64), &uni out);
+        if out.len() == 0usize {blocked = id;}
+      }
       out.clear();
       tries = tries + 1u32;
     }

@@ -10,25 +10,25 @@
 // once, at the workers' start or at the first workerPort(), and closed when
 // the stop has joined the workers.
 //
-// THE POLLER ROLE. One worker at a time holds it ('pollerAt', its index + 1;
+// THE POLLER ROLE. One worker at a time holds it (`pollerAt`, its index + 1;
 // 0 none) and parks by waiting in the port instead of on its futex word; the
 // others park on their words as before. A worker going to park takes the role
 // if it is free, by one compare-and-swap BEFORE it publishes itself PARKED, so
 // that a notifier whose compare-and-swap sees PARKED also sees the role
 // (SeqCst both) and chooses the right wake: a futex wake, or a BREAK, a packet
 // posted to the port (a PostQueuedCompletionStatus, an eventfd write, a
-// NOTE_TRIGGER of the user event), coalesced by 'breakPending' as iocore's
+// NOTE_TRIGGER of the user event), coalesced by `breakPending` as iocore's
 // Port.wakes are. The port remembers a break posted before the wait begins (a
 // queued packet; a level-triggered eventfd; a triggered user event, which stays
 // pending until a kevent returns it and EV_CLEAR resets it), so
 // mark-then-break is safe in either order, as mark-then-futexWake
 // is. wakeOne chooses futex sleepers first and the poller last.
 //
-// KEEPING TIME. The poller's wait is bounded by 'pollUntil': the earliest of
-// its own cells and every parked worker's (a parked worker publishes 'due',
-// timers.cone). A Dekker pair on 'due' and 'pollUntil': a parker stores 'due'
-// then loads 'pollUntil', and breaks the wait if its due is sooner; the poller
-// stores 'pollUntil' then loads every 'due', and again while the earliest
+// KEEPING TIME. The poller's wait is bounded by `pollUntil`: the earliest of
+// its own cells and every parked worker's (a parked worker publishes `due`,
+// timers.cone). A Dekker pair on `due` and `pollUntil`: a parker stores `due`
+// then loads `pollUntil`, and breaks the wait if its due is sooner; the poller
+// stores `pollUntil` then loads every `due`, and again while the earliest
 // moves earlier. Either the poller's look sees the due, or its store came
 // first and the parker breaks it. Back from the wait, the poller lets go of the
 // role (the first store after the system call), and fires the overdue cells of
@@ -55,7 +55,7 @@
 // spinning worker (THE SPIN, actors.cone) on each step of its spin, and the
 // monitor at each tick wakes a sleeper to take the role, or, with none,
 // polls without waiting itself.
-
+//
 // The port's own entries. Linux: an epoll datum's high word 0 (a handle's
 // generation is never 0), the low word one of these. macOS: the ident of the
 // port's one EVFILT_USER (the break) and one EVFILT_TIMER (the timer); a
@@ -70,40 +70,59 @@ const defaultPollBatch = 16u32;
 
 // Linux: struct epoll_event, packed (as iocore's EpollEvent)
 struct PortEvent {
+  /// The kinds of event to wait for (the bits `epoll` takes).
   pub events: u32;
+  /// The low half of the event's 64-bit data.
   pub lo: u32;
+  /// The high half of the event's 64-bit data.
   pub hi: u32;
 }
 
 // Linux: struct itimerspec
 struct PortTimerSpec {
+  /// The seconds of the timer's repeat interval.
   pub intervalSec: i64;
+  /// The nanoseconds of the timer's repeat interval.
   pub intervalNsec: i64;
+  /// The seconds until the timer first fires.
   pub valueSec: i64;
+  /// The nanoseconds until the timer first fires.
   pub valueNsec: i64;
 }
 
 // macOS: struct kevent (<sys/event.h>; 32 bytes on arm64 and x86-64)
 struct PortKevent {
+  /// The event's identifier, as `kevent` takes it.
   pub ident: usize;
+  /// The kind of event, as `kevent` takes it.
   pub filter: i16;
+  /// The action flags, as `kevent` takes them.
   pub flags: u16;
+  /// The filter-specific flags, as `kevent` takes them.
   pub fflags: u32;
+  /// The filter-specific data, as `kevent` takes it.
   pub data: i64;
+  /// The caller's value, handed back with the event.
   pub udata: usize;
 }
 
 // macOS: struct timespec
 struct PortTimespec {
+  /// The whole seconds.
   pub sec: i64;
+  /// The nanoseconds beyond them.
   pub nsec: i64;
 }
 
 // Windows: OVERLAPPED_ENTRY
 struct PortEntry {
+  /// The completion key the port handed back.
   pub key: usize;
+  /// The address of the completed operation's overlapped structure.
   pub ov: *u8;
+  /// The system's own field of the entry.
   pub internal: usize;
+  /// How many bytes the operation transferred.
   pub bytes: u32;
 }
 
@@ -317,22 +336,24 @@ fn portClose() {
   // as the timer stores are kept (timers.cone)
 }
 
-// THE PORT'S OTHER ENTRIES, for the I/O package and not for programs (public
-// because aio calls it from its own package, as workerHooks is): the port's
-// handle, made now if it was not (an epoll descriptor on Linux, a kqueue on
-// macOS, a completion port on Windows), for a socket to be registered with; 0 if the system gave
-// none, or once the stop has closed it
+/// THE PORT'S OTHER ENTRIES, for the I/O package and not for programs (public
+/// because aio calls it from its own package, as workerHooks is): the port's
+/// handle, made now if it was not (an epoll descriptor on Linux, a kqueue on
+/// macOS, a completion port on Windows), for a socket to be registered with; 0 if the system gave
+/// none, or once the stop has closed it
 pub fn workerPort() usize {
   let p = portEnsure();
   if p as usize == 0usize {0usize} else {(*p).handle}
 }
 
-// The same: the hook every other entry of the port goes to, on the worker (or
-// the monitor) that took it, under inHook. Linux: (the epoll events, the datum
-// as entry | gen << 32, 0); macOS: (the address of the struct kevent, valid
-// for the call only, its udata, 0); Windows: (the key, the OVERLAPPED, the bytes). True
-// when it answered anything. Set once, before anything is registered; a later
-// call changes nothing
+/// The same: the hook every other entry of the port goes to, on the worker (or
+/// the monitor) that took it, under inHook.
+///
+/// Linux: (the epoll events, the datum
+/// as entry | gen << 32, 0); macOS: (the address of the struct kevent, valid
+/// for the call only, its udata, 0); Windows: (the key, the OVERLAPPED, the bytes). True
+/// when it answered anything. Set once, before anything is registered; a later
+/// call changes nothing
 pub fn workerEvents(events: &fn(a: usize, b: usize, n: u32) bool) {
   if portHookAt.load() != 0usize {
     return;
@@ -345,8 +366,8 @@ pub fn workerEvents(events: &fn(a: usize, b: usize, n: u32) bool) {
   portHookAt.store(h as usize);
 }
 
-// The same: one more (or one fewer) operation waits in the port. While any
-// does and nobody holds the role, busy workers and the monitor poll it
+/// The same: one more (or one fewer) operation waits in the port. While any
+/// does and nobody holds the role, busy workers and the monitor poll it
 pub fn workerPortWaits(more: bool) {
   let p = portEnsure();
   if p as usize == 0usize {
@@ -880,23 +901,36 @@ fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32, watch: i64) bo
   (*s).stopping.load() == 0u32
 }
 
-// A TEST HOOK, not part of the API (tests/pollerrole.cone, aio's timer tests):
-// the worker port's counts, all 0 with no port
+/// A TEST HOOK, not part of the API (tests/pollerrole.cone, aio's timer tests):
+/// the worker port's counts, all 0 with no port
 pub struct PollerStats {
-  pub waits: u64;          // waits in the port by the role's holder
-  pub entries: u64;        // entries taken, the port's own break and timer included
-  pub fullBatches: u64;    // waits back with a full batch (pollBatch)
-  pub breaks: u64;         // breaks posted
-  pub deputyFires: u64;    // parked workers' cells fired by the poller
-  pub gapWakes: u64;       // the monitor's wakes with nobody holding the role
-  pub busyPolls: u64;      // polls without waiting
-  pub timerEntries: u64;   // the port's own timer's expiries taken
-  pub timeouts: u64;       // timed waits back with nothing (the wait's own timeout, not the timer's packet)
-  pub lateMax: i64;        // the latest a timed wait came back past its instant, in nanoseconds
-  pub batch: u32;          // pollBatch
-  pub fineTimer: bool;     // the port has its high-resolution timer (Linux and macOS: always)
+  /// waits in the port by the role's holder
+  pub waits: u64;
+  /// entries taken, the port's own break and timer included
+  pub entries: u64;
+  /// waits back with a full batch (pollBatch)
+  pub fullBatches: u64;
+  /// breaks posted
+  pub breaks: u64;
+  /// parked workers' cells fired by the poller
+  pub deputyFires: u64;
+  /// the monitor's wakes with nobody holding the role
+  pub gapWakes: u64;
+  /// polls without waiting
+  pub busyPolls: u64;
+  /// the port's own timer's expiries taken
+  pub timerEntries: u64;
+  /// timed waits back with nothing (the wait's own timeout, not the timer's packet)
+  pub timeouts: u64;
+  /// the latest a timed wait came back past its instant, in nanoseconds
+  pub lateMax: i64;
+  /// pollBatch
+  pub batch: u32;
+  /// the port has its high-resolution timer (Linux and macOS: always)
+  pub fineTimer: bool;
 }
 
+/// What the poller has done so far, as a [`PollerStats`].
 pub fn pollerStats() PollerStats {
   let p = portEver.load() as *WorkerPort;
   if p as usize == 0usize {

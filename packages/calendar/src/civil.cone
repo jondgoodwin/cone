@@ -1,10 +1,13 @@
-// ======== The civil calendar: Date, TimeOfDay, DateTime and Weekday ========
+// The civil calendar: [`Date`], [`TimeOfDay`], [`DateTime`] and [`Weekday`].
 //
-// Pure arithmetic, no OS: the proleptic Gregorian calendar (its leap-year
-// rule run back before 1582 and on past 9999), years counted astronomically
-// (year 0 is 1 BC, -1 is 2 BC), every day 86400 seconds. A Date converts to
-// and from a count of days since 1970-01-01, the day Unix time starts on,
-// by Howard Hinnant's algorithms 'days_from_civil' and 'civil_from_days'
+// It is pure arithmetic, no OS's: the proleptic Gregorian calendar (its leap-year rule run back
+// before 1582 and on past 9999), years counted astronomically (year 0 is 1 BC, -1 is 2 BC), every
+// day 86400 seconds. A Date converts to and from a count of days since 1970-01-01, the day Unix time
+// starts on, exact for every year, before 1970 too. [`isLeapYear`] and [`daysInMonth`] are the rules
+// for a year or month alone. A part out of range is never wrapped or carried into a value: a
+// constructor answers an Option, None for a date or a time that does not exist.
+//
+// The days are Howard Hinnant's algorithms 'days_from_civil' and 'civil_from_days'
 // ("chrono-Compatible Low-Level Date Algorithms",
 // https://howardhinnant.github.io/date_algorithms.html), which shift the year
 // to start in March, so the leap day falls last, and count in 400-year eras
@@ -25,13 +28,13 @@ fn floorDiv(a: i64, b: i64) i64 {
 
 fn floorMod(a: i64, b: i64) i64 { a - floorDiv(a, b) * b }
 
-// Whether year is a leap year of the Gregorian calendar: divisible by 4,
-// and not by 100 unless by 400 (2000 is, 1900 and 2100 are not)
+/// Whether year is a leap year of the Gregorian calendar: divisible by 4,
+/// and not by 100 unless by 400 (2000 is, 1900 and 2100 are not)
 pub fn isLeapYear(year: i64) bool {
   year % 4i64 == 0i64 && (year % 100i64 != 0i64 || year % 400i64 == 0i64)
 }
 
-// How many days month (1 to 12) of year has; 0 for a month not 1 to 12
+/// How many days month (1 to 12) of year has; 0 for a month not 1 to 12
 pub fn daysInMonth(year: i64, month: i64) i64 {
   if month == 2i64 {
     if isLeapYear(year) {29i64} else {28i64}
@@ -76,11 +79,12 @@ fn weekdayIndex(days: i64) i64 { floorMod(days + 3i64, 7i64) }
 // Weekday
 // ---------------------------------------------------------------------------
 
-// A day of the week. ISO 8601's week starts on Monday
+/// A day of the week. ISO 8601's week starts on Monday
 pub enum Weekday {
+  /// Monday, the first day of an ISO 8601 week; the others follow in order to Sunday.
   Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday;
 
-  // The English full name, 'Monday'
+  /// The English full name, `Monday`
   pub fn toText(self: &, out: &uni TextOut) {
     let w = *self;
     out <- if w == Weekday.Monday {dayName(0i64)}
@@ -119,16 +123,16 @@ fn dayName(i: i64) &str {
 // Date
 // ---------------------------------------------------------------------------
 
-// A day of the proleptic Gregorian calendar: a year, a month (1 to 12) and a
-// day of the month. Only a date that exists is ever made
+/// A day of the proleptic Gregorian calendar: a year, a month (1 to 12) and a
+/// day of the month. Only a date that exists is ever made
 pub struct Date {
   y: i32 = 1970i32;
   m: i8 = 1i8;
   d: i8 = 1i8;
 
-  // The date, or None when there is no such date: a month not 1 to 12, a day
-  // not in the month (30 February, 29 February of a common year), a year
-  // outside i32's range
+  /// The date, or None when there is no such date: a month not 1 to 12, a day
+  /// not in the month (30 February, 29 February of a common year), a year
+  /// outside i32's range
   pub fn fromYmd(year: i64, month: i64, day: i64) Option[Date] {
     if year < -2147483648i64 || year > 2147483647i64 || month < 1i64 || month > 12i64
       || day < 1i64 || day > calendar.daysInMonth(year, month) {
@@ -137,58 +141,71 @@ pub struct Date {
     Some[Date](Date(i32.from(year), i8.from(month), i8.from(day)))
   }
 
-  // The date n days after 1970-01-01 (before it when n is negative)
+  /// The date n days after 1970-01-01 (before it when n is negative)
   pub fn fromUnixDays(n: i64) Date { civilFromDays(n) }
 
+  /// The year, counted astronomically (year 0 is 1 BC).
   pub fn year(self) i32 {y}
+  /// The month, 1 to 12.
   pub fn month(self) i8 {m}
+  /// The day of the month, 1 to 31.
   pub fn day(self) i8 {d}
 
-  // The days from 1970-01-01 to this date, negative before it
+  /// The days from 1970-01-01 to this date, negative before it
   pub fn unixDays(self) i64 { daysFromCivil(i64.from(y), i64.from(m), i64.from(d)) }
 
+  /// The day of the week.
   pub fn weekday(self) Weekday { weekdayFromIndex(weekdayIndex(self.unixDays())) }
-  // ISO 8601's number for the day of the week: 1 is Monday, 7 Sunday
+  /// ISO 8601's number for the day of the week: 1 is Monday, 7 Sunday
   pub fn isoWeekday(self) i8 { i8.from(weekdayIndex(self.unixDays()) + 1i64) }
-  // The day of the year, 1 to 365, or 366 in a leap year
+  /// The day of the year, 1 to 365, or 366 in a leap year
   pub fn dayOfYear(self) i16 {
     i16.from(self.unixDays() - daysFromCivil(i64.from(y), 1i64, 1i64) + 1i64)
   }
+  /// Whether this date's year is a leap year.
   pub fn isLeapYear(self) bool { calendar.isLeapYear(i64.from(y)) }
+  /// How many days this date's month has.
   pub fn daysInMonth(self) i8 { i8.from(calendar.daysInMonth(i64.from(y), i64.from(m))) }
+  /// How many days this date's year has: 365, or 366 in a leap year.
   pub fn daysInYear(self) i16 { if calendar.isLeapYear(i64.from(y)) {366i16} else {365i16} }
 
-  // The date n days later, or earlier when n is negative
+  /// The date n days later, or earlier when n is negative
   pub fn addDays(self, n: i64) Date { civilFromDays(self.unixDays() + n) }
-  // The date n days earlier
+  /// The date n days earlier
   pub fn subDays(self, n: i64) Date { civilFromDays(self.unixDays() - n) }
-  // The days from o to this date: negative when o is later
+  /// The days from o to this date: negative when o is later
   pub fn daysSince(self, o: Date) i64 { self.unixDays() - o.unixDays() }
 
+  /// Whether the two are the same day.
   pub fn eq overload `==`(self, o: Date) bool {y == o.y && m == o.m && d == o.d}
+  /// Whether this day is earlier than the other.
   pub fn lt overload `<`(self, o: Date) bool {dateCompare(self, o) < 0i32}
+  /// Whether this day is no later than the other.
   pub fn le overload `<=`(self, o: Date) bool {dateCompare(self, o) <= 0i32}
+  /// Whether this day is later than the other.
   pub fn gt overload `>`(self, o: Date) bool {dateCompare(self, o) > 0i32}
+  /// Whether this day is no earlier than the other.
   pub fn ge overload `>=`(self, o: Date) bool {dateCompare(self, o) >= 0i32}
 
-  // RFC 3339's full-date, '2026-10-03'; a year outside 0000 to 9999 in ISO
-  // 8601's expanded form, '+012026-10-03', '-000044-03-15'
+  /// RFC 3339's full-date, '2026-10-03'; a year outside 0000 to 9999 in ISO
+  /// 8601's expanded form, '+012026-10-03', '-000044-03-15'
   pub fn rfc3339(self) String {
     var out = String.withCapacity(16usize);
     appendDate(&uni out, self);
     out
   }
 
-  // For a person, '3 Oct 2026', '3 October 2026' or 'Saturday, 3 October 2026'
+  /// For a person, '3 Oct 2026', '3 October 2026' or 'Saturday, 3 October 2026'
   pub fn styled(self, style: DateStyle) StyledDate {
     StyledDate(self, false, TimeOfDay(), false, 0i32, style)
   }
 
-  // The same text, by `<-` and in `$"..."`; toDebug too
+  /// The same text, by `<-` and in `$"..."`; toDebug too
   pub fn toText(self: &, out: &uni TextOut) { out <- self.rfc3339().view(); }
+  /// Writes the same text as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) { out <- self.rfc3339().view(); }
 
-  // A full-date, '2026-10-03', and nothing else: the Date, or why not
+  /// A full-date, '2026-10-03', and nothing else: the Date, or why not
   pub fn parseRfc3339(text: &str) Result[Date, TimeError] {
     var s = newScan();
     let date = scanDate(text, &uni s);
@@ -210,16 +227,16 @@ fn dateCompare(a: Date, b: Date) i32 {
 // TimeOfDay
 // ---------------------------------------------------------------------------
 
-// A time on a day's clock: an hour (0 to 23), a minute and a second (0 to 59)
-// and a nanosecond (0 to 999999999). No leap second: a minute has 60 seconds,
-// as a Timestamp's has
+/// A time on a day's clock: an hour (0 to 23), a minute and a second (0 to 59)
+/// and a nanosecond (0 to 999999999). No leap second: a minute has 60 seconds,
+/// as a Timestamp's has
 pub struct TimeOfDay {
   h: i8 = 0i8;
   mi: i8 = 0i8;
   s: i8 = 0i8;
   ns: i32 = 0i32;
 
-  // The time, or None when a part is out of its range
+  /// The time, or None when a part is out of its range
   pub fn fromHms(hour: i64, minute: i64, second: i64, nanos: i64 = 0i64) Option[TimeOfDay] {
     if hour < 0i64 || hour > 23i64 || minute < 0i64 || minute > 59i64 || second < 0i64 || second > 59i64
       || nanos < 0i64 || nanos > 999999999i64 {
@@ -228,34 +245,44 @@ pub struct TimeOfDay {
     Some[TimeOfDay](TimeOfDay(i8.from(hour), i8.from(minute), i8.from(second), i32.from(nanos)))
   }
 
+  /// The hour, 0 to 23.
   pub fn hour(self) i8 {h}
+  /// The minute, 0 to 59.
   pub fn minute(self) i8 {mi}
+  /// The second, 0 to 59.
   pub fn second(self) i8 {s}
+  /// The nanosecond within the second, 0 to 999999999.
   pub fn nanosecond(self) i32 {ns}
 
-  // The time since midnight
+  /// The time since midnight
   pub fn sinceMidnight(self) Duration { Duration.fromNanos(todNanos(self)) }
 
+  /// Whether the two are the same time of day.
   pub fn eq overload `==`(self, o: TimeOfDay) bool {todNanos(self) == todNanos(o)}
+  /// Whether this time is earlier in the day than the other.
   pub fn lt overload `<`(self, o: TimeOfDay) bool {todNanos(self) < todNanos(o)}
+  /// Whether this time is no later in the day than the other.
   pub fn le overload `<=`(self, o: TimeOfDay) bool {todNanos(self) <= todNanos(o)}
+  /// Whether this time is later in the day than the other.
   pub fn gt overload `>`(self, o: TimeOfDay) bool {todNanos(self) > todNanos(o)}
+  /// Whether this time is no earlier in the day than the other.
   pub fn ge overload `>=`(self, o: TimeOfDay) bool {todNanos(self) >= todNanos(o)}
 
-  // RFC 3339's partial-time, '14:05:09', with a fraction of a second only
-  // when there is one, in as few digits as hold it exactly: '14:05:09.5',
-  // '14:05:09.000000001'
+  /// RFC 3339's partial-time, '14:05:09', with a fraction of a second only
+  /// when there is one, in as few digits as hold it exactly: '14:05:09.5',
+  /// '14:05:09.000000001'
   pub fn rfc3339(self) String {
     var out = String.withCapacity(20usize);
     appendTime(&uni out, self);
     out
   }
 
-  // The same text, by `<-` and in `$"..."`; toDebug too
+  /// The same text, by `<-` and in `$"..."`; toDebug too
   pub fn toText(self: &, out: &uni TextOut) { out <- self.rfc3339().view(); }
+  /// Writes the same text as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) { out <- self.rfc3339().view(); }
 
-  // A partial-time, '14:05:09' or '14:05:09.25', and nothing else
+  /// A partial-time, '14:05:09' or '14:05:09.25', and nothing else
   pub fn parseRfc3339(text: &str) Result[TimeOfDay, TimeError] {
     var s = newScan();
     let tod = scanTime(text, &uni s, true);
@@ -281,15 +308,16 @@ fn todFromNanos(n: i64) TimeOfDay {
 // DateTime
 // ---------------------------------------------------------------------------
 
-// A Date and a TimeOfDay together, in UTC: the calendar's reading of a
-// Timestamp, over any year a Date holds
+/// A Date and a TimeOfDay together, in UTC: the calendar's reading of a
+/// Timestamp, over any year a Date holds
 pub struct DateTime {
   ymd: Date = Date();
   hms: TimeOfDay = TimeOfDay();
 
+  /// The DateTime of a date and a time of day; every pair is one.
   pub fn fromParts(date: Date, tod: TimeOfDay) DateTime { DateTime(date, tod) }
 
-  // The date and time, or None when either does not exist
+  /// The date and time, or None when either does not exist
   pub fn fromYmdHms(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, nanos: i64 = 0i64) Option[DateTime] {
     if year < -2147483648i64 || year > 2147483647i64 || month < 1i64 || month > 12i64
       || day < 1i64 || day > daysInMonth(year, month)
@@ -301,36 +329,44 @@ pub struct DateTime {
       TimeOfDay(i8.from(hour), i8.from(minute), i8.from(second), i32.from(nanos))))
   }
 
-  // The calendar's reading of a Timestamp. Every Timestamp has one
+  /// The calendar's reading of a Timestamp. Every Timestamp has one
   pub fn fromTimestamp(t: Timestamp) DateTime {
     let days = floorDiv(t.unixNanos(), nsPerDay);
     DateTime(civilFromDays(days), todFromNanos(t.unixNanos() - days * nsPerDay))
   }
 
-  // The Timestamp of this moment, or None when it is outside a Timestamp's
-  // range
+  /// The Timestamp of this moment, or None when it is outside a Timestamp's
+  /// range
   pub fn toTimestamp(self) Option[Timestamp] { timestampOf(self) }
 
+  /// The date part.
   pub fn date(self) Date {ymd}
+  /// The time of day part.
   pub fn time(self) TimeOfDay {hms}
 
-  // A Duration later or earlier, carried across days, months and years
+  /// A Duration later or earlier, carried across days, months and years
   pub fn later overload `+`(self, d: Duration) DateTime { dateTimeAdd(self, d.nanos()) }
+  /// A DateTime a Duration earlier, carried across days, months and years.
   pub fn earlier overload `-`(self, d: Duration) DateTime { dateTimeAdd(self, 0i64 - d.nanos()) }
-  // The Duration from o to this one, which wraps past 292 years, as a
-  // Duration's arithmetic does
+  /// The Duration from o to this one, which wraps past 292 years, as a
+  /// Duration's arithmetic does
   pub fn since overload `-`(self, o: DateTime) Duration {
     Duration.fromNanos((ymd.unixDays() - o.ymd.unixDays()) * nsPerDay + todNanos(hms) - todNanos(o.hms))
   }
 
+  /// Whether the two are the same moment.
   pub fn eq overload `==`(self, o: DateTime) bool {ymd == o.ymd && hms == o.hms}
+  /// Whether this moment is earlier than the other.
   pub fn lt overload `<`(self, o: DateTime) bool {dateTimeCompare(self, o) < 0i32}
+  /// Whether this moment is no later than the other.
   pub fn le overload `<=`(self, o: DateTime) bool {dateTimeCompare(self, o) <= 0i32}
+  /// Whether this moment is later than the other.
   pub fn gt overload `>`(self, o: DateTime) bool {dateTimeCompare(self, o) > 0i32}
+  /// Whether this moment is no earlier than the other.
   pub fn ge overload `>=`(self, o: DateTime) bool {dateTimeCompare(self, o) >= 0i32}
 
-  // RFC 3339 in UTC, '2026-10-03T14:05:09Z', the fraction as TimeOfDay's;
-  // a year outside 0000 to 9999 in ISO 8601's expanded form
+  /// RFC 3339 in UTC, '2026-10-03T14:05:09Z', the fraction as TimeOfDay's;
+  /// a year outside 0000 to 9999 in ISO 8601's expanded form
   pub fn rfc3339(self) String {
     var out = String.withCapacity(32usize);
     appendDate(&uni out, ymd);
@@ -340,16 +376,17 @@ pub struct DateTime {
     out
   }
 
-  // For a person, '3 October 2026 14:05:09 UTC' (long); see DateStyle
+  /// For a person, '3 October 2026 14:05:09 UTC' (long); see DateStyle
   pub fn styled(self, style: DateStyle) StyledDate {
     StyledDate(ymd, true, hms, false, 0i32, style)
   }
 
-  // The same text, by `<-` and in `$"..."`; toDebug too
+  /// The same text, by `<-` and in `$"..."`; toDebug too
   pub fn toText(self: &, out: &uni TextOut) { out <- self.rfc3339().view(); }
+  /// Writes the same text as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) { out <- self.rfc3339().view(); }
 
-  // An RFC 3339 date-time, its offset 'Z' or '+hh:mm' or '-hh:mm', as UTC
+  /// An RFC 3339 date-time, its offset `Z` or '+hh:mm' or '-hh:mm', as UTC
   pub fn parseRfc3339(text: &str) Result[DateTime, TimeError] {
     var s = newScan();
     let dt = scanDateTime(text, &uni s);
@@ -357,14 +394,14 @@ pub struct DateTime {
     Ok[DateTime, TimeError](dt)
   }
 
-  // Written by a pattern (a strftime subset, in pattern.cone's header), this
-  // being UTC: %z writes '+0000' and %Z 'UTC'
+  /// Written by a pattern (a strftime subset, in pattern.cone's header), this
+  /// being UTC: %z writes '+0000' and %Z `UTC`
   pub fn format(self, pattern: &str) Result[String, TimeError] {
     formatPattern(self, Offset(0i32, "UTC", false), pattern)
   }
 
-  // Read by a pattern. A %z in it is the text's offset, and the result is UTC
-  // by it; with none, the text is read as UTC
+  /// Read by a pattern. A %z in it is the text's offset, and the result is UTC
+  /// by it; with none, the text is read as UTC
   pub fn parse(pattern: &str, text: &str) Result[DateTime, TimeError] {
     match parseOffsetPattern(pattern, text, false) {
       case let Ok(ok) { Ok[DateTime, TimeError](ok.dt - Duration.fromSeconds(i64.from(ok.offset.seconds))) }

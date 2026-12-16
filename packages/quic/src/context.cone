@@ -8,26 +8,39 @@
 // protocol is copied into each connection's callback block, which OpenSSL's
 // ALPN callback reads, so no callback reaches anything of the Context's.
 
-// How a Context's connections are made (see the package's header, CONFIG)
+/// How a Context's connections are made (see the package guide, CONFIG)
 pub struct Config {
-  pub alpn: String;              // the one application protocol offered (client) or accepted (server)
-  pub verify: tls.Verifier;      // a client's: who decides the server is who it claims to be
-  pub offline: bool;             // a client's: the OS's verifier fetches nothing
-  pub verifyLane: Lane;          // a client's: the blocking pool's lane verifyOp runs on
-  pub streamWindow: u64;         // the most a stream's window grows to: bytes the peer may send on it before this end releases more
-  pub creditBudget: u64;         // bytes of receive credit the connection's streams share: the most it holds unread (CREDIT)
-  pub connectionWindow: u64;     // bytes the peer may send on every stream together, in flight
-  pub maxStreamsBidi: u64;       // bidirectional streams the peer may have open
-  pub maxStreamsUni: u64;        // unidirectional streams the peer may have open
-  pub idleTimeout: Duration;     // silence that ends the connection (the smaller of both ends'); zero: none
-  pub maxUdpPayload: usize;      // the largest UDP payload sent, and the largest the peer may send (1200 at least)
-  pub handshakeTimeout: Duration; // a connection whose handshake is not done by then ends (ngtcp2's own default is none); zero: none
-  pub streamIdLimit: u64;        // stream ids stay under this: no bidirectional stream credit is granted past it (2^32 by default)
+  /// The one application protocol offered (client) or accepted (server)
+  pub alpn: String;
+  /// A client's: who decides the server is who it claims to be.
+  pub verify: tls.Verifier;
+  /// A client's: the OS's verifier fetches nothing.
+  pub offline: bool;
+  /// A client's: the blocking pool's lane verifyOp runs on.
+  pub verifyLane: Lane;
+  /// The most a stream's window grows to: bytes the peer may send on it before this end releases more.
+  pub streamWindow: u64;
+  /// Bytes of receive credit the connection's streams share: the most it holds unread (CREDIT)
+  pub creditBudget: u64;
+  /// Bytes the peer may send on every stream together, in flight.
+  pub connectionWindow: u64;
+  /// Bidirectional streams the peer may have open.
+  pub maxStreamsBidi: u64;
+  /// Unidirectional streams the peer may have open.
+  pub maxStreamsUni: u64;
+  /// Silence that ends the connection (the smaller of both ends'); zero: none.
+  pub idleTimeout: Duration;
+  /// The largest UDP payload sent, and the largest the peer may send (1200 at least)
+  pub maxUdpPayload: usize;
+  /// A connection whose handshake is not done by then ends (ngtcp2's own default is none); zero: none.
+  pub handshakeTimeout: Duration;
+  /// Stream ids stay under this: no bidirectional stream credit is granted past it (2^32 by default)
+  pub streamIdLimit: u64;
 
-  // The defaults (see the package's header, CONFIG): ALPN h3, the OS's
-  // verifier, 256 KiB a stream at most, 1 MiB of credit the connection's
-  // streams share, 16 MiB the connection, 100 bidirectional
-  // streams and 16 unidirectional, 30 s idle, 1452-byte payloads
+  /// The defaults (see the package guide, CONFIG): ALPN h3, the OS's
+  /// verifier, 256 KiB a stream at most, 1 MiB of credit the connection's
+  /// streams share, 16 MiB the connection, 100 bidirectional
+  /// streams and 16 unidirectional, 30 s idle, 1452-byte payloads.
   pub fn make() Config {
     Config(alpn: String.from("h3"), verify: tls.Verifier.platform(), offline: false,
       verifyLane: tls.defaultVerifyLane(), streamWindow: defaultStreamWindow,
@@ -38,18 +51,27 @@ pub struct Config {
   }
 }
 
-// The Config's defaults, by name (see the package's header, CONFIG)
+/// The Config's defaults, by name (see the package guide, CONFIG)
 pub const defaultStreamWindow = 262144u64;          // 256 KiB
-pub const defaultCreditBudget = 1048576u64;         // 1 MiB: about a connection's share of the default 64 MiB pool (h3driver's Config.make sets its own)
-pub const minStreamFloor = 2048u64;                 // a stream's first window at the least, whatever the budget
+/// 1 MiB: about a connection's share of the default 64 MiB pool (h3driver's Config.make sets its own)
+pub const defaultCreditBudget = 1048576u64;
+/// A stream's first window at the least, whatever the budget.
+pub const minStreamFloor = 2048u64;
 const streamFirstWindow = 16384u64;                 // 16 KiB: the window a new stream is raised to at once, as the spare allows (the window before budgets)
-pub const defaultConnectionWindow = 16777216u64;    // 16 MiB
+/// 16 MiB.
+pub const defaultConnectionWindow = 16777216u64;
+/// How many bidirectional streams the peer may have open at once, by default: 100.
 pub const defaultMaxStreamsBidi = 100u64;
+/// How many unidirectional streams the peer may have open at once, by default: 16.
 pub const defaultMaxStreamsUni = 16u64;
+/// How long a connection may be silent before it ends, by default: 30 seconds.
 pub const defaultIdleSeconds = 30i64;
+/// The largest UDP payload, in bytes, to send and to let the peer send, by default: 1452.
 pub const defaultMaxUdpPayload = 1452usize;
+/// How long a handshake may take before the connection ends, by default: 10 seconds.
 pub const defaultHandshakeSeconds = 10i64;
-pub const defaultStreamIdLimit = 4294967296u64;      // 2^32
+/// 2^32.
+pub const defaultStreamIdLimit = 4294967296u64;
 
 // A stream's first window, its floor (see the package's header, CREDIT): half
 // the budget over the streams the peer may have open, so that the floors of
@@ -92,14 +114,14 @@ struct QuicCore is Sendable {
 
 alias Core = Arc[imm, QuicCore];
 
-// What one side's connections share (see the header of this file). A copy shares the same SSL_CTX (a
-// handle on an 'Arc[imm, ...]'), so every acceptor and connection actor on every worker holds one
+/// What one side's connections share (see the header of this file). A copy shares the same SSL_CTX (a
+/// handle on an `Arc[imm, ...]`), so every acceptor and connection actor on every worker holds one.
 pub struct Context {
   core: Core;
 
-  // A client's: the server's certificate checked by cfg.verify, against the
-  // name each Connection connects to; cfg.alpn offered, and required of the
-  // server. A Roots verifier whose bundle holds no certificate is refused
+  /// A client's: the server's certificate checked by cfg.verify, against the
+  /// name each Connection connects to; cfg.alpn offered, and required of the
+  /// server. A Roots verifier whose bundle holds no certificate is refused.
   pub fn client(cfg: Config) Result[Context, QuicError] {
     helperReady();
     let ctx = newCtx(TLS_client_method());
@@ -131,10 +153,12 @@ pub struct Context {
     Ok[Context, QuicError](Context(Core(QuicCore(ctx, false, wire, checked(cfg)))))
   }
 
-  // A server's: its certificate chain and private key from PEM files;
-  // cfg.alpn the one protocol it accepts (a client offering none of it is
-  // refused with no_application_protocol). It sends no session tickets and
-  // takes no early data
+  /// A server's: its certificate chain and private key from PEM files;
+  /// cfg.alpn the one protocol it accepts (a client offering none of it is
+  /// refused with no_application_protocol).
+  ///
+  /// It sends no session tickets and
+  /// takes no early data.
   pub fn server(cfg: Config, certFile: &Path, keyFile: &Path) Result[Context, QuicError] {
     helperReady();
     let ctx = newCtx(TLS_server_method());
@@ -169,9 +193,10 @@ pub struct Context {
     Ok[Context, QuicError](Context(Core(QuicCore(ctx, true, wire, checked(cfg)))))
   }
 
+  /// Whether it is server.
   pub fn isServer(self: &) bool {core.serverRole}
 
-  // The Config its connections are made with
+  /// The Config the context's connections are made with.
   pub fn config(self: &) &Config {&core.cfg}
 
   // The SSL_CTX, and ALPN's wire bytes, for the Connections made from it

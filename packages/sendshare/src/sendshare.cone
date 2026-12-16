@@ -1,47 +1,80 @@
-// The sendshare package: ONE SEND SHARE for a whole server (row 1089). Every HTTP/2 and HTTP/3 connection of the
-// process draws the pool bytes it holds on their way out from one count, waits when it cannot draw, and is let go when
-// its send side has not moved for a deadline.
+//! One send share for a whole server: a single count of the pool bytes every connection holds on their way out.
+//!
+//! Every HTTP/2 and HTTP/3 connection of the process draws the pool bytes it holds from one count, waits when it cannot
+//! draw, and is let go when its send side has not moved for a deadline. Each connection has a [`Holder`]; the process
+//! has one [`SendShare`] with the cap, the floor and the counts.
+//!
+//! What it has:
+//!
+//! - `SendShare.configure(cap, floor)`: sets the cap (pool bytes) and the floor (pool bytes) of every holder; defaults
+//!   are [`defaultCap`] (36 MiB) and [`defaultFloor`] (84 KiB).
+//! - `SendShare.stats()`: a [`ShareStats`] with the counts.
+//! - `Holder.make()`: one per connection; a move type, its death gives back everything it holds.
+//! - `h.setLevel(bytes)`: the pool bytes the connection holds now, set after the fact: never refused.
+//! - `h.canRaise(n)`: whether a connection holding `held()` could hold `n` more bytes now, without waiting.
+//! - `h.waitFor(n, host, token)`: can't? register for a wake. True if the retry made right after registering
+//!   succeeded, and then no wake will come.
+//! - `SendShare.takeWakes(host, out)`: the tokens of the waiters woken for `host`; a host calls it between turns.
+//! - `h.held()`: what `setLevel` last said.
+//! - `h.progress(now)`: the send side moved (a write taken by the socket; bytes acknowledged).
+//! - `h.stalledAt(d)`: the instant the connection has gone `d` with no progress while holding bytes, if it holds any.
+//! - `h.stalled(now, d)`: whether that instant has been reached.
+//!
+//! ```cone
+//! import sendshare use *;
+//!
+//! fn main() {
+//!   SendShare.configure(1000000usize, 10000usize);
+//!   var h = Holder.make();
+//!   h.setLevel(5000usize);                  // 5000 pool bytes are in flight
+//!   assert(h.held() == 5000usize);
+//!   assert(h.canRaise(1000usize));
+//!   h.setLevel(0usize);                     // all sent: the reserve goes back
+//! }
+//! ```
+//!
+//! # The floor
+//!
+//! A connection that holds any byte holds a reserve of at least `floor` pool bytes: it is a holder. The reserve of a
+//! holder is max(held, floor); the sum of the reserves is the one count, and it never passes the cap except by bytes
+//! that already exist (`setLevel` records what is there, it does not refuse). A holder that holds less than its floor
+//! can always take more up to it: the floor is a guarantee that an in-order reader cannot deadlock. A connection
+//! holding nothing becomes a holder only if the floor fits the cap: otherwise it waits, and the waiters are served
+//! first in, first out, so nobody starves. Floors are reserved only while a connection holds something to send, so the
+//! 10,000th connection of a server does not cost a floor while it is idle.
+//!
+//! # Waiting and waking
+//!
+//! A waiter is woken by token, not by a call: when bytes are freed the waiters whose reserve now fits are granted it,
+//! and each one's `host` and `token` are queued. A host calls `SendShare.takeWakes(host, out)` between turns, where
+//! nothing is borrowed, and acts on the tokens it gets: one for each waiter woken, never one for each byte. A holder
+//! takes its grant in at its next call, and a waiter that dies with a grant gives it back. `SendShare.kick()` is a
+//! backstop a connection's timer may call: it serves the head of the queue the same way, and counts a wake it had to
+//! make as `missedWakes` (a correct program sees 0).
+//!
+//! # The deadline
+//!
+//! The holder's clock starts when it first holds bytes and restarts at each `progress`; it stops when the holder holds
+//! nothing. `stalledAt` is where the clock ends (progress plus `d`). It is not a rate: any progress resets it.
 //
-//   import sendshare use *;
-//
-//   SendShare.configure(cap, floor)     the cap (pool bytes) and the floor (pool bytes) of every holder; defaults 36 MiB, 84 KiB
-//   SendShare.stats() ShareStats        the counts (see ShareStats)
-//   Holder.make()                       one per connection; a move type, its death gives back everything it holds
-//   h.setLevel(bytes)                   the pool bytes the connection holds now (capacity), set after the fact: never refused
-//   h.canRaise(n) bool                  whether a connection holding 'held()' could hold n more bytes now, without waiting
-//   h.waitFor(n, wake) bool             can't? register for a wake. True if the retry made right after registering succeeded
-//   h.held() usize                      what setLevel last said
-//   h.progress(now)                     the send side moved (a write taken by the socket; bytes acknowledged)
-//   h.stalledAt(d) Option[Instant]      the instant the connection has gone 'd' with no progress while holding bytes, if it holds any
-//   h.stalled(now, d) bool
-//
-// THE FLOOR. A connection that holds any byte holds a reserve of at least 'floor' pool bytes: it is a HOLDER. The
-// reserve of a holder is max(held, floor); the sum of the reserves is the one count, 'reserved', and it never passes the
-// cap except by bytes that already exist (setLevel records what is there, it does not refuse). A holder that holds
-// less than its floor can always take more up to it: the floor is a guarantee, and it is why the in-order reader of
-// row 861 cannot deadlock. A connection holding nothing becomes a holder only if the floor fits the cap: otherwise it
-// waits, and the waiters are served FIFO, so nobody starves. Floors are reserved only while a connection holds something
-// to send, so the 10,000th connection of a server does not cost a floor while it is idle.
-//
-// THE WAKE (the silent failure is a waiter never woken). 'waitFor' takes the queue's lock, adds the waiter, bumps 'waiting',
-// and then retries the draw once, still under the lock, before it returns. A release does 'reserved.sub', then reads
-// 'waiting' (both SeqCst): either the registering retry saw the freed bytes, or the releaser sees waiting > 0 and takes the lock
-// after the entry is in. The releaser then serves the head while its reserve fits: it adds the waiter's reserve to the count on
-// the waiter's behalf (a grant, the waiter's 'granted'), pops it, and calls its waker after the lock is dropped: one
-// call for each waiter woken, never one for each byte. A holder takes the grant in at its next call. A waiter that dies with
-// a grant gives it back. 'kick' is the backstop a connection's timer may call: it serves the head the same way, and counts
-// a wake it had to make as 'missedWakes' (a test asserts 0).
-//
-// THE DEADLINE. The holder's clock starts when it first holds bytes and restarts at each 'progress'; it stops when the
-// holder holds nothing. 'stalledAt' is where the clock ends (progress + d). It is not a rate: any progress resets it.
+// THE WAKE (the silent failure is a waiter never woken). 'waitFor' takes the queue's lock, adds the waiter, bumps
+// 'waiting', and then retries the draw once, still under the lock, before it returns. A release does 'reserved.sub',
+// then reads 'waiting' (both SeqCst): either the registering retry saw the freed bytes, or the releaser sees
+// waiting > 0 and takes the lock after the entry is in. The releaser then serves the head while its reserve fits: it
+// adds the waiter's reserve to the count on the waiter's behalf (a grant, the waiter's 'granted'), pops it, and
+// queues its wake after the lock is dropped.
+
 mod sendshare;
 
 import collections use Deque, List;
 import sync use Arc, Mutex;
 import time use Instant, Duration;
 
+/// The default cap: 36 MiB of pool bytes, what HTTP/2 used.
 pub const defaultCap = 37748736usize;     // 36 MiB: three quarters of the default pool's bound less its reserve (what HTTP/2 used)
+/// The default floor: 84 KiB, a TLS record's wire block (64 KiB), a payload block and a head block.
 pub const defaultFloor = 86016usize;      // 84 KiB: a TLS record's wire block (64 KiB), a payload block and a head block
+/// The default deadline for the send side, in seconds.
 pub const defaultStall = 30;              // seconds: D, the send side's deadline
 
 let reserved: Atomic[usize];       // the sum of the holders' reserves, and the grants not yet taken in
@@ -72,43 +105,67 @@ fn @initpure init() {
   queue = Arc[Mutex, Waiters](Waiters(Deque[Waiter](), List[Waiter]()));
 }
 
-// What the share counts, at this moment
+/// What the share counts, at this moment
 pub struct ShareStats {
+  /// The cap, in pool bytes.
   pub cap: usize;
+  /// The floor, in pool bytes.
   pub floor: usize;
+  /// The count: the holders' reserves, grants included.
   pub reserved: usize;       // the count (holders' reserves, grants included)
+  /// The most `reserved` has been since `configure` or `resetStats`.
   pub peak: usize;           // the most 'reserved' has been since 'configure' or 'resetStats'
+  /// How many holders hold something.
   pub holders: usize;
+  /// How many waiters are in the queue.
   pub waiters: usize;
+  /// How many waiters have been woken.
   pub wakes: u64;
+  /// How many wakes the backstop `kick` had to make: a correct program sees 0.
   pub missedWakes: u64;
+  /// How many connections were closed for a stalled send side, as the host counted with `countStall`.
   pub stallClosed: u64;
 }
 
 struct Slot {
+  /// The holder's number.
   pub id: u64;
+  /// Reserve added to the count for this holder by a releaser, not yet taken in.
   pub granted: Atomic[usize];     // reserve added to the count for this holder by a releaser, not yet taken in
+  /// Whether the holder is in the queue.
   pub queued: Atomic[bool];
+  /// Whether the holder is gone.
   pub dead: Atomic[bool];
 }
 
 struct Waiter is Move {
+  /// The waiting holder's slot.
   pub slot: Arc[imm, Slot];
+  /// The reserve it needs added.
   pub delta: usize;             // the reserve it needs added
+  /// Which host takes its wake.
   pub host: u64;                // which host takes its wake (takeWakes)
+  /// What the host knows the waiter by.
   pub token: u64;               // what the host knows the waiter by
 }
 
 struct Waiters {pub list: Deque[Waiter]; pub ready: List[Waiter];}
 
+/// The process-wide send share: one count of the pool bytes every connection holds on their way out.
+///
+/// Its calls are on the type, not a value: `SendShare.configure(...)`, `SendShare.stats()`. It is shared by every
+/// thread of the process.
 pub struct SendShare {
-  // Set the cap and the floor, and zero the counts. For a program's start (or a test's): holders alive keep what they hold
+  /// Sets the cap and the floor, and zeroes the counts: for a program's start (or a test's).
+  ///
+  /// Holders alive keep what they hold.
   pub fn configure(cap: usize, floor: usize) {
     capBytes.store(cap);
     floorBytes.store(floor);
     SendShare.resetStats();
   }
 
+  /// Zeroes the wake, missed-wake and stall counts, and sets `peak` to the current count.
   pub fn resetStats() {
     wakeCount.store(0u64);
     missedCount.store(0u64);
@@ -116,26 +173,32 @@ pub struct SendShare {
     peakReserved.store(reserved.load());
   }
 
+  /// The cap, in pool bytes.
   pub fn cap() usize {capBytes.load()}
+  /// The floor, in pool bytes.
   pub fn floor() usize {floorBytes.load()}
 
+  /// Returns the counts at this moment.
   pub fn stats() ShareStats {
     ShareStats(capBytes.load(), floorBytes.load(), reserved.load(), peakReserved.load(), holders.load(), waiting.load(),
       wakeCount.load(), missedCount.load(), stallCount.load())
   }
 
-  // A connection was closed for a stalled send side (the counter is the stack's: the host calls this)
+  /// Counts a connection closed for a stalled send side: the counter is the stack's, so the host calls this.
   pub fn countStall() {stallCount.add(1u64);}
 
-  // The backstop: serve the head of the queue if it fits. A wake made here is one 'release' should have made
+  /// The backstop: serves the head of the queue if it fits.
+  ///
+  /// A wake made here is one the release should have made, and is counted as a missed wake.
   pub fn kick() {
     pump(true);
   }
 
-  // The wakes the share has made for `host` and not yet taken, as the tokens their waiters gave: appended to out, once per
-  // waiter. Freeing bytes only queues them (a wake is a token, not a call, so nothing runs inside a connection that may be
-  // borrowed from a pool); each host takes its own between turns, where nothing is borrowed, and acts on them. One atomic
-  // load when nothing is queued
+  /// Appends to `out` the tokens of the wakes the share has made for `host` and not yet taken, once per waiter.
+  ///
+  /// Freeing bytes only queues a wake (a wake is a token, not a call, so nothing runs inside a connection that may be
+  /// borrowed from a pool); each host takes its own between turns, where nothing is borrowed, and acts on them. Costs
+  /// one atomic load when nothing is queued.
   pub fn takeWakes(host: u64, out: &mut List[u64]) {
     if readyCount.load() == 0usize {return;}
     let q = &uni *queue;
@@ -215,19 +278,23 @@ fn pump(backstop: bool) {
   }
 }
 
-// One connection's side of the share. Not shared between threads (its owner uses it from one at a time); the count and
-// the queue are what threads share
+/// One connection's side of the share.
+///
+/// Not shared between threads (its owner uses it from one at a time); the count and the queue are what threads
+/// share. Its death gives back everything it holds.
 pub struct Holder is Move {
   slot: Arc[imm, Slot];
   level: usize;          // the bytes it holds, as setLevel last said
   res: usize;            // its reserve in the count: max(level, floor) while level > 0
   last: Instant;         // the last progress, or when it began to hold bytes
 
+  /// Makes a holder for a new connection, holding nothing.
   pub fn make() Holder {
     let id = nextId.add(1u64);
     Holder(Arc[imm, Slot](Slot(id, Atomic[usize].of(0usize), Atomic[bool].of(false), Atomic[bool].of(false))), 0usize, 0usize, Instant.now())
   }
 
+  /// The bytes the holder holds, as `setLevel` last said.
   pub fn held(self: &) usize {level}
 
   fn reserveOf(n: usize) usize {
@@ -258,10 +325,12 @@ pub struct Holder is Move {
     }
   }
 
-  // Whether n more bytes could be held now without waiting: the reserve already covers them, or the extra fits and nobody waits ahead
+  /// Whether `n` more bytes could be held now without waiting.
+  ///
+  /// True when the reserve already covers them, or the extra fits and nobody waits ahead.
   pub fn canRaise(self: &, n: usize) bool {self.canRaiseFrom(level, n)}
 
-  // The same, the holder being at lv bytes now (its level as last recorded may be behind)
+  /// As [`canRaise`](Holder), the holder being at `lv` bytes now (its level as last recorded may be behind).
   pub fn canRaiseFrom(self: &, lv: usize, n: usize) bool {
     let have = res + slot.granted.load();
     let need = Holder.reserveOf(lv + n);
@@ -270,8 +339,9 @@ pub struct Holder is Move {
     reserved.load() + (need - have) <= capBytes.load()
   }
 
-  // The bytes held now, recorded after the fact. A rise is never refused (the bytes are there); a fall gives reserve back
-  // and serves waiters
+  /// Records the bytes held now, after the fact.
+  ///
+  /// A rise is never refused (the bytes are there); a fall gives reserve back and serves waiters.
   pub fn setLevel(self: &mut, bytes: usize) {
     self.absorb();
     if bytes > level {
@@ -291,8 +361,11 @@ pub struct Holder is Move {
     }
   }
 
-  // Can't hold n more now: register to be woken ('wake' is called, once, when the reserve for them was granted), then try once
-  // more. True if that retry succeeded: no wake will come (the reserve is this holder's, take n with setLevel)
+  /// Registers to be woken when `n` more bytes cannot be held now, then tries once more.
+  ///
+  /// The wake is `token` for `host`, taken with [`takeWakes`](SendShare), once, when the reserve for them was granted.
+  /// Returns true if the retry succeeded: no wake will come, the reserve is this holder's, and `n` may be taken with
+  /// `setLevel`.
   pub fn waitFor(self: &mut, n: usize, host: u64, token: u64) bool {
     self.absorb();
     let need = Holder.reserveOf(level + n);
@@ -324,7 +397,7 @@ pub struct Holder is Move {
     ok
   }
 
-  // The connection is over though its Holder lives on: give back everything, leave the queue, and hold nothing again
+  /// Ends the connection's claim though its holder lives on: gives back everything and leaves the queue.
   pub fn leave(self: &mut) {
     slot.dead.store(true);
     self.absorb();
@@ -333,14 +406,15 @@ pub struct Holder is Move {
     if slot.queued.load() && waiting.load() > 0usize {pump(false);}
   }
 
-  // The send side moved
+  /// Records that the send side moved at `now`, which restarts the deadline.
   pub fn progress(self: &mut, now: Instant) {last = now;}
 
-  // When the deadline is reached with no more progress: None while it holds nothing
+  /// The instant the deadline `d` is reached with no more progress, or None while the holder holds nothing.
   pub fn stalledAt(self: &, d: Duration) Option[Instant] {
     if level == 0usize {None[Instant]} else {Some[Instant](last + d)}
   }
 
+  /// Whether the connection holds bytes and has gone `d` with no progress as of `now`.
   pub fn stalled(self: &, now: Instant, d: Duration) bool {
     level > 0usize && now >= last + d
   }

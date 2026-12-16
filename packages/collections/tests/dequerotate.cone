@@ -1,0 +1,56 @@
+// Deque.rotateFront moves the first value to the back in the deque's own storage:
+// order is kept and nothing dies, also when the block is full and when the run
+// wraps round it
+
+mod dequerotate;
+
+import testing use *;
+import collections use *;
+
+var @threadlocal deaths = 0i64;
+
+struct Rec {
+  pub n: i64;
+  pub a: i64;
+  pub b: i64;
+  pub c: i64;
+  pub e: i64;
+  fn final(self: &uni) { deaths = deaths + 1i64; }
+}
+
+fn rec(n: i64) Rec { Rec(n, 0i64, 0i64, 0i64, 0i64) }
+
+fn main() i32 {
+  var d = Deque[Rec]();
+  d.rotateFront();
+  expectUInt(u64.from(d.len()), 0, "empty: nothing happens");
+  d.push(rec(1));
+  d.rotateFront();
+  expectInt(d[0usize].n, 1, "one value: unchanged");
+  d.push(rec(2));
+  d.push(rec(3));
+  d.push(rec(4));
+  // the block holds 4 and is full: rotating moves nothing but the head
+  d.rotateFront();
+  expectInt(d[0usize].n, 2, "2 first after one rotation");
+  expectInt(d[3usize].n, 1, "1 last");
+  d.rotateFront();
+  d.rotateFront();
+  expectInt(d[0usize].n, 4, "4 first after three");
+  expectInt(d[1usize].n, 1, "then 1");
+  expectInt(d[2usize].n, 2, "then 2");
+  expectInt(d[3usize].n, 3, "then 3");
+  expectInt(deaths, 0, "nothing died in rotation");
+  // not full, wrapped: drop the front twice, push so the run wraps, then rotate
+  expect(d.dropFront(), "dropped 4");
+  expect(d.dropFront(), "dropped 1");
+  d.push(rec(5));
+  expectInt(deaths, 2, "the two dropped died");
+  d.rotateFront();
+  expectUInt(u64.from(d.len()), 3, "three left");
+  expectInt(d[0usize].n, 3, "3 first");
+  expectInt(d[1usize].n, 5, "then 5");
+  expectInt(d[2usize].n, 2, "2 last");
+  expectInt(deaths, 2, "still two deaths");
+  done()
+}

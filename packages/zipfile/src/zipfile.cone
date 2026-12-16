@@ -1,187 +1,276 @@
-// The zipfile package: ZIP archives (PKWARE APPNOTE 6.3.10) read, written and extracted safely. Written
-// in Cone over the deflate package (method 8, and the CRC-32), the zstd package (method 93, read and written) and
-// fs (files and folders), with no C library. It is named zipfile, not zip, because a module called zip cannot exist: core has a public
-// function 'zip' (the two-collection walk), and a module may not share a name with what core brings in
-// (Error 1011), while Congo makes a package's module the package's name (Error 1130).
+//! ZIP archives (PKWARE APPNOTE 6.3.10): read, written and extracted safely.
+//!
+//! An archive is read from its bytes in memory (or as the bytes arrive), written entry by entry into
+//! memory or a file, and extracted to a folder with every name checked first, so that an archive from
+//! someone else cannot write outside the folder it is given. Entries may be stored, deflated or
+//! compressed with zstd (method 93); zip64 archives are read and written. It is written in Cone over
+//! the `deflate` package (method 8, and the CRC-32), the `zstd` package and `fs` (files and folders),
+//! with no C library. The module is named `zipfile`, not `zip`, because core has a public function
+//! `zip`, and a module may not share a name with what core brings in.
+//!
+//! The types and how they fit:
+//!
+//! - [`Archive`] is an opened archive: its central directory, as a list of [`Entry`]. The archive's
+//!   bytes stay the caller's and are lent to each call that reads an entry's data (a value cannot hold
+//!   a borrow).
+//! - [`EntryReader`] delivers one entry's data in pieces; [`ArchiveStream`] reads a whole archive as its
+//!   bytes arrive, from the front.
+//! - [`ZipWriter`] makes an archive: entries are added whole with [`EntryOptions`], and the bytes come
+//!   out of `bytes`, `pull` or `saveTo`.
+//! - [`ExtractOptions`] and [`Extracted`] say how, and what came of, an extraction to a folder;
+//!   [`planExtract`] makes the checked plan of one, for an extractor that does its own I/O.
+//! - [`ZipError`] is every failure: an [`ErrorKind`], a byte offset and a sentence.
+//!
+//! ```cone
+//! mod zipex;
+//!
+//! import stdio use *;
+//! import collections use *;
+//! import path use Path;
+//! import zipfile;
+//!
+//! fn main() i32 {
+//!   // Write an archive in memory: a file and a folder
+//!   var w = zipfile.ZipWriter.make();
+//!   let opts = zipfile.EntryOptions.plain();
+//!   match w.add("docs/readme.txt", "Hello, hello, hello, hello, hello.\n", &opts) {
+//!     case is Ok {}
+//!     case let Err(e) { printStr(e.reason.view()); return 1i32; }
+//!   }
+//!   match w.addDir("docs/empty", &opts) {
+//!     case is Ok {}
+//!     case let Err(e) { printStr(e.reason.view()); return 1i32; }
+//!   }
+//!   var bytes = List[u8]();
+//!   match w.bytes() {
+//!     case let Ok(ok) { bytes = ok; }
+//!     case let Err(e) { printStr(e.reason.view()); return 1i32; }
+//!   }
+//!
+//!   // Read it: the directory, one entry by name (the others untouched), then everything to a folder
+//!   match zipfile.Archive.open(bytes.view()) {
+//!     case let Ok(ar) {
+//!       printInt(i64.from(ar.count()));
+//!       printStr(" entries\n");
+//!       match ar.readNamed(bytes.view(), "docs/readme.txt") {
+//!         case let Ok(text) { printStr(String.fromBytes(text.view()).view()); }
+//!         case let Err(e) { printStr(e.reason.view()); return 1i32; }
+//!       }
+//!       let eopts = zipfile.ExtractOptions.safe();
+//!       match ar.extractAll(bytes.view(), &Path.from("out"), &eopts) {   // every name checked first
+//!         case let Ok(got) { printInt(i64.from(got.files)); printStr(" files extracted\n"); }
+//!         case let Err(e) { printStr(e.reason.view()); return 1i32; }
+//!       }
+//!     }
+//!     case let Err(e) { printStr(e.reason.view()); return 1i32; }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/tour.cone` writes, lists, reads, streams and extracts; `examples/bench.cone` times them.
+//!
+//! # What it has
+//!
+//! - Open an archive held in memory (`fs.readFile`, or `fs.mapFile` for one too big to read whole):
+//!   [`Archive.open`] reads the end records and the central directory; [`Archive.count`],
+//!   [`Archive.entry`], [`Archive.find`]; the fields `comment`, `prefix`, `zip64`, `entries`
+//! - Read an entry, checked: [`Archive.read`] and [`Archive.readNamed`] give the whole data as a
+//!   `List[u8]`; [`Archive.reader`] gives an [`EntryReader`] with `pull(data, &uni out, max)` (a
+//!   [`Status`]: `MoreOutput`, `Done`, `Failed`), `error()`, `name()`, `size()`, `delivered()`. Its
+//!   input is all there, so `NeedInput` never happens.
+//! - What an entry says: [`Entry`] has `name`, `rawName`, `comment`, `method`, `flags`, `crc`,
+//!   `compressedSize`, `size`, `offset`, `madeBy`, `externalAttrs`, `dosDate`, `dosTime`, `modified`,
+//!   `modifiedExact`, and `isDir()`, `isSymlink()`, `isEncrypted()`, `unixMode()`, `methodName()`
+//! - Extract to a folder, safely: [`Archive.extractAll`], [`Archive.extractOne`] with an
+//!   [`ExtractOptions`] (`overwrite`, `maxTotal`, `restoreMode`, `restoreTimes`; `safe()`); answers an
+//!   [`Extracted`] (`files`, `folders`, `bytes`, `unrestored`)
+//! - Plan an extraction and do the I/O yourself: [`planExtract`] answers an [`ExtractPlan`], with
+//!   `count()`, `item(k)` (a [`PlanItem`] with `index`, `name`, `folder`), `begin(&ar, k)` (the way
+//!   looked at again, folders made, the path of the file to write), `written(&ar, k, &path, bytes)`,
+//!   `finish(&ar)`. This is the plan `extractAll` runs.
+//! - Read an archive as its bytes arrive: [`ArchiveStream`] with `make()`, `feed(bytes)`, `finish()`,
+//!   `pull(&uni IoBuf)` giving a [`Step`] (`NeedInput`, `Begin`, `Data`, `End`, `Done`, `Failed`),
+//!   `current()` (a [`Local`], the entry that began), `error()`, `directory()` (after `Done`),
+//!   `entriesDone()`, `setEntryLimit(bytes)`, `setMaxDirectory(bytes)`
+//! - Write an archive: [`ZipWriter`] with `make()`, `add(name, data, &opts)`, `addDir(name, &opts)`,
+//!   `addFile(name, path, &opts)`, `addTree(root, prefix, &opts)`, `setComment(text)`,
+//!   `setZip64(always)`, `finish()`, `pull(&uni IoBuf, max)`, `bytes()` (finish and take all),
+//!   `saveTo(path)` (finish and write what has not been pulled), `count()`, `isFinished()`
+//! - How an entry is written: [`EntryOptions`] has `method`, `level`, `modified`, `mode`, `zip64`,
+//!   `comment`; make one with `plain()`, `stored()`, `deflated(level)`, `zstd(level)`; the method
+//!   numbers are [`methodStored`], [`methodDeflate`], [`methodZstd`]
+//! - Failure: [`ZipError`] `{ kind, offset, reason }` with `clone()`; [`ErrorKind`] is `NotZip`,
+//!   `Truncated`, `Corrupt`, `Unsupported`, `Encrypted`, `BadChecksum`, `BadData`, `TooLarge`,
+//!   `UnsafePath`, `SymlinkEntry`, `Exists`, `Io`, `NotFound`, `BadArgument`, `Overloaded`
+//!
+//! # Reading
+//!
+//! Only the central directory is read to open an archive; an entry's data is touched only when it is
+//! read. The directory is the authority for sizes, CRC-32 and method. An entry's local header must
+//! agree with it on the method and the name (two readers disagreeing about what an archive says is how
+//! archives are made to hide things). Every read checks the entry's size and CRC-32 at its end, and
+//! bounds the output by the size the directory declares: a compressed stream that goes past it fails
+//! `TooLarge` before the memory is used, whatever its expansion. Every length and offset is checked
+//! against the archive's size, so a hostile archive can be refused but not run the reader off the end.
+//!
+//! The end record is looked for over the last 65535 + 22 bytes. Bytes in front of the archive (a
+//! self-extractor) are found and counted past (`Archive.prefix`). A zip64 archive is read through its
+//! zip64 end record and extra fields. An archive in several disks is refused (`Unsupported`).
+//! When an entry has a data descriptor (flag bit 3), it must say what the directory says.
+//!
+//! Encrypted entries (flag bit 0 or 6, or the AES method 99) and methods other than stored, deflate
+//! and zstd are listed, and refused on reading with `Encrypted` or `Unsupported` and a reason that says
+//! so. Method 93 (zstd) follows the zstd package's limits: the output may not pass the entry's declared
+//! size (`TooLarge`), and a frame that asks for a window past the zstd package's default (128 MiB) is
+//! refused before any of it is decoded (`TooLarge`), so an archive cannot make a reader allocate by
+//! declaring a window. A zstd frame's own content checksum, when it has one, fails as `BadChecksum`, as
+//! does the entry's CRC-32 for any method; a stream that is cut, damaged or followed by bytes that are
+//! not a frame is `BadData`. Several frames in a row, and skippable frames between them, are read as
+//! `zstd -d` reads them; an empty entry may be an empty zstd frame or no bytes at all. A frame that
+//! names a dictionary is `Unsupported`.
+//!
+//! # Names and times
+//!
+//! An entry's name is the stored bytes if they are valid UTF-8 (ASCII included, with or without flag
+//! bit 11), else the bytes read as code page 437, the format's default; `rawName` keeps the bytes. The
+//! Info-ZIP Unicode Path field is used when its CRC-32 matches the header's name. A `\` in a name is
+//! kept (Windows PowerShell 5.1's `Compress-Archive` writes `dir\file.txt`); `find` tries the name
+//! with its `/` written `\` when the exact name is not there, and extraction takes `\` for a
+//! separator. Of two entries with one name, `find` answers the later (as Python's zipfile does).
+//!
+//! `modified` is seconds since 1970: exact UTC from the extended timestamp field when the entry has
+//! one (`modifiedExact`), else the DOS date and time read as if they were UTC (they are local time of
+//! an unrecorded zone, to two seconds, 1980 on; a zero or impossible field is the nearest real one).
+//!
+//! # Streaming
+//!
+//! `Archive.open` wants the whole archive in memory, since the central directory is at its end. An
+//! [`ArchiveStream`] works through the archive from its front instead: each entry's local header, then
+//! the entry's data, decompressed (stored, deflate, zstd) and handed on as it comes, so the first file
+//! of an archive being fetched can be used before the last byte has arrived. Like a codec of the
+//! `streams` package it holds no I/O: bytes in with `feed`, output out with `pull`, `finish` for the
+//! end of the input. Its output has a shape: entries, each beginning with `Step.Begin` and ending with
+//! `Step.End`, with the entry's data (`Step.Data`) in between. `feed` may be given any size, split
+//! anywhere; pull until `NeedInput` before feeding more, and give `pull` a buffer with room.
+//!
+//! - As an entry streams by, its output may not pass its declared size, and at its end its size and
+//!   CRC-32 must be what the local header (or its data descriptor) says. `Step.End` says the entry
+//!   is whole and matches its own header, never that the archive agrees with itself.
+//! - The central directory comes last, so it is compared only when it arrives: it must list exactly
+//!   the entries that were streamed, at their offsets, agreeing on name, method, sizes and CRC-32. A
+//!   disagreement ends the stream `Failed` (`Corrupt` or `BadChecksum`) after the entries were handed
+//!   on. A caller that cannot act on an entry until the archive is known to be the one its directory
+//!   describes waits for `Done`.
+//! - A stored entry with a data descriptor cannot be framed and is refused (`Unsupported`), unless it
+//!   is empty. Encrypted entries and methods other than stored, deflate and zstd are refused too.
+//! - Not supported, because the bytes come in order: bytes in front of the archive (`NotZip`),
+//!   anything between the last entry and the central directory, several disks.
+//! - The end records and central directory are held (about 60 bytes an entry) up to
+//!   `setMaxDirectory` (16 MiB at first); an entry without sizes in its header may decompress to at
+//!   most `setEntryLimit` (1 GiB at first). If a buffer cannot be had for bytes that arrived in
+//!   pieces, the read ends `Overloaded`.
+//!
+//! # Writing
+//!
+//! Each entry is written when added, whole: local header, then data, with the sizes and CRC-32 known,
+//! so no data descriptor is written. `pull` hands out what has been made and drops it, so an archive
+//! of many files can be written to a file or socket holding one entry and the central directory (about
+//! 60 bytes an entry) at a time. Entries cannot be added in pieces.
+//!
+//! Method 8 uses deflate's levels 0 to 9 (6 by default); a deflated entry that does not come out
+//! smaller is stored instead, as are folders and empty files. Method 93 (`EntryOptions.zstd(level)`)
+//! makes one zstd frame per entry, with the content size and checksum in it, at levels 1 to 3, with
+//! the same fall back to storing; only a tool that knows method 93 can extract it. A name that is not
+//! ASCII is written as UTF-8 with flag bit 11 (an entry comment too); the Unix mode goes in the high
+//! half of the external attributes, and an extended timestamp field carries a `modified` time exactly
+//! (the DOS fields hold it to 2 seconds, clamped to 1980 through 2107).
+//!
+//! A name already added is refused (`BadArgument`), as is an empty one, one over 65535 bytes, and any
+//! method but 0, 8 and 93. A name extraction would refuse is written all the same (the writer is how
+//! the tests make hostile archives). zip64 is written where something needs it: an entry of 4 GiB or
+//! more, an offset of 4 GiB or more, 65535 entries or more, a directory of 4 GiB or more, and for an
+//! entry whose options say `zip64`. `setZip64(true)` writes it everywhere.
+//!
+//! # Extracting safely
+//!
+//! An archive is data from someone else and an entry's name is a path it chooses ("zip slip"). So
+//! every entry is checked before the first byte is written, and one that fails ends the extraction
+//! with nothing made:
+//!
+//! - A name that is empty, holds a NUL, is absolute (`/x`, `\x`), starts with a drive letter (`C:x`),
+//!   or has a `..` component (any, even one that stays inside: `a/../b` is refused) is `UnsafePath`.
+//!   A `\` is a separator, so `..\x` is a `..` component.
+//! - A symbolic-link entry (Unix mode type 0120000) is `SymlinkEntry` and never made; an encrypted
+//!   entry or an unread method is refused.
+//! - On Windows a name with a character it cannot hold (`< > : " | ? *` or a control), a trailing
+//!   space or dot, or a device name (CON, NUL, COM1 and so on) is refused too; other systems take
+//!   those names.
+//! - A file already there is `Exists` unless `overwrite`; a folder in a file's way always is; two
+//!   entries for one file are `Exists` unless `overwrite` (the later wins).
+//! - A name on an entry's way in the destination that is a link (one the archive did not make) is
+//!   refused, because it could lead anywhere; a link that leads nowhere counts too.
+//! - `maxTotal` bounds the sum of the declared sizes.
+//!
+//! An entry that fails half way (a bad CRC-32, data that does not inflate) removes its file; the files
+//! before it stay. Files are written a megabyte at a time.
+//!
+//! Restored: each file's and folder's modified time (`restoreTimes`, on by default) and, when asked
+//! (`restoreMode`, off by default), the nine permission bits of the entry's Unix mode, so the execute
+//! bit of a script comes back; never setuid, setgid or sticky. A folder's time and mode are set after
+//! its files are written. On Windows `fs.chmod` keeps only the owner-write bit: a mode without it
+//! makes the file read-only, the execute bit means nothing there, and a folder's mode is not applied.
+//! What a file system will not keep is counted in `Extracted.unrestored`, not failed. Owners and
+//! groups are not restored.
+//!
+//! # Not here
+//!
+//! Encryption (ZipCrypto, AES) and signatures; methods 9 (Deflate64), 12 (bzip2), 14 (LZMA), 95 (xz),
+//! 98 (PPMd); zstd dictionaries, and zstd levels past 3; archives in several disks; zip64 extensible
+//! data and the central-directory encryption of strong encryption; entries written in pieces; owners
+//! of extracted files; updating an archive in place (read it, write another).
+
+// Implementation notes (how the package is written; the guide above says what it does).
 //
-//   mod unpack;
-//   import stdio use *;
-//   import zipfile;
+// Why zipfile and not zip: a module called zip cannot exist, because core has a public function `zip`
+// (the two-collection walk) and a module may not share a name with what core brings in (Error 1011),
+// while Congo makes a package's module the package's name (Error 1130).
 //
-//   fn main() i32 {
-//     // 'bytes' is the archive in memory (fs.readFile, or fs.mapFile for one too big to read whole)
-//     match zipfile.Archive.open(bytes) {
-//       case let Ok(ar) {
-//         match ar.readNamed(bytes, "docs/readme.txt") {              // one entry, the others untouched
-//           case let Ok(text) { ... }
-//           case let Err(e) { printStr(e.reason.view()); }
-//         }
-//         imm opts = zipfile.ExtractOptions.safe();
-//         ar.extractAll(bytes, "out", &opts);                         // every name checked first
-//       }
-//       case let Err(e) { printStr(e.reason.view()); return 1i32; }
-//     }
-//     0i32;
-//   }
+// Reading. The end-of-central-directory record is looked for over the last 65535 + 22 bytes, the one
+// whose comment runs exactly to the end winning (a comment can hold bytes that look like a record),
+// else the nearest that fits. If a field of it is saturated (0xFFFF, 0xFFFFFFFF) and the zip64
+// locator is there, the zip64 end record is read, and so are the zip64 extra fields of the central
+// records (the fields whose 32-bit places are 0xFFFFFFFF, in the order the format says). Bytes in
+// front of the archive are found by comparing where the directory ends with where its offset says it
+// starts. The local header's sizes are not compared with the directory's (a data descriptor may hold
+// the real ones); its name is, as Python's zipfile requires. A data descriptor is read in any of its
+// four shapes (with or without the signature, 4 or 8 bytes a size); one that cannot be read at all is
+// not held against the entry. tests/refuse.cone cuts an archive at every length and flips bits in two
+// archives. Method 93 is read through the zstd package's Decompressor, fed the entry's bytes 64 KiB
+// at a time, and a whole-entry read goes through the same streamed read, so the two cannot disagree.
 //
-// 'examples/tour.cone' writes, lists, reads, streams and extracts; 'examples/bench.cone' times them.
+// Writing. Left out: adding an entry's data in pieces (a streaming Deflater cannot fall back to
+// storing, and a local header written first cannot say whether the sizes need zip64). Method 93 is
+// made by the zstd package's one-call `compress`, "version needed" 63 (APPNOTE 6.3). Checked by hand:
+// bsdtar 3.8.9 with libzstd 1.5.7 extracted every zstd file byte for byte, though it exits 1 with
+// "Truncated zstd file body" for an entry of exactly 131072 bytes, whose file it still writes right:
+// it does the same for the reference libzstd's own frame of that data, so it is bsdtar's, not the
+// frame's. The zip64 archives the tests make were also read back by Python's zipfile, Info-ZIP's
+// unzip -t and Windows' tar (bsdtar). `setZip64(true)` saturates every field of the end record, which
+// is how the readers of zip64 are tested.
 //
-// WHAT IS HERE
-//
-//   READING          the archive's bytes are the caller's, lent to each call (a value cannot hold a borrow)
-//     Archive.open(data) Result[Archive, ZipError]     reads the end records and the central directory
-//       count(), entry(i) &Entry, find(name) Option[usize], comment, prefix, zip64, entries
-//       read(data, i), readNamed(data, name)           the whole entry, checked: Result[List[u8], ZipError]
-//       reader(data, i) Result[EntryReader, ZipError]  the entry in bounded pieces
-//       extractAll(data, dest, &opts), extractOne(data, i, dest, &opts)   to a folder, safely
-//     planExtract(&ar, data, dest, &opts) Result[ExtractPlan, ZipError]   every entry checked, nothing written:
-//       the plan extractAll runs, for an extractor that does its own I/O (archivestage's). ExtractPlan: count(),
-//       item(k) &PlanItem { index, name, folder }, begin(&ar, k) (the way looked at again, folders made, the
-//       path of the file to write), written(&ar, k, &path, bytes), finish(&ar) Extracted; see extract.cone.
-//     EntryReader: pull(data, &mut out, max) Status (MoreOutput, Done, Failed), error(), name(), size(),
-//       delivered(). Like an Inflater's, but the whole input is there, so NeedInput never happens.
-//   STREAMING        an archive read as its bytes arrive (stream.cone has the whole account)
-//     ArchiveStream.make(), feed(bytes), finish(), pull(&mut IoBuf) Step (NeedInput, Begin, Data, End, Done,
-//       Failed), current() &Local (the entry that began), error(), directory() (after Done), entriesDone(),
-//       setEntryLimit(bytes), setMaxDirectory(bytes). Each entry's data comes out decompressed (stored, deflate,
-//       zstd) as it arrives, checked at its end; the central directory, which comes last, is compared with
-//       the entries when it has arrived, and a disagreement ends the stream Failed after the entries went on.
-//       A stored entry with data and a data descriptor cannot be framed and is refused (Unsupported).
-//     Entry: name, rawName, comment, method, flags, crc, compressedSize, size, offset, madeBy,
-//       externalAttrs, dosDate, dosTime, modified, modifiedExact; isDir(), isSymlink(), isEncrypted(),
-//       unixMode(), methodName()
-//   WRITING          entries are added whole; the bytes made come out of 'pull' in pieces of any size
-//     ZipWriter.make(), add(name, data, &opts), addDir(name, &opts), addFile(name, path, &opts),
-//       addTree(root, prefix, &opts), setComment(text), setZip64(always), finish(), pull(&mut IoBuf, max)
-//       Status (NeedInput, MoreOutput, Done), bytes() Result[List[u8], ZipError] (finish and take all),
-//       saveTo(path) (finish and write what has not been pulled), count(), isFinished()
-//     EntryOptions: method, level, modified, mode, zip64, comment; plain(), stored(), deflated(level),
-//       zstd(level)
-//   OPTIONS AND RESULTS
-//     ExtractOptions { overwrite, maxTotal, restoreMode, restoreTimes }, safe(); Extracted { files, folders,
-//       bytes, unrestored }
-//   FAILURE          ZipError { kind, offset, reason }, clone(); ErrorKind: NotZip, Truncated,
-//     Corrupt, Unsupported, Encrypted, BadChecksum, BadData, TooLarge, UnsafePath, SymlinkEntry, Exists,
-//     Io, NotFound, BadArgument, Overloaded
-//
-// HOW AN ARCHIVE IS READ
-//
-//   From the end: the end-of-central-directory record is looked for over the last 65535 + 22 bytes, the
-//   one whose comment runs exactly to the end winning (a comment can hold bytes that look like a
-//   record), else the nearest that fits. If a field of it is saturated (0xFFFF, 0xFFFFFFFF) and the
-//   zip64 locator is there, the zip64 end record is read, and so are the zip64 extra fields of the
-//   central records (the fields whose 32-bit places are 0xFFFFFFFF, in the order the format says). Bytes
-//   in front of the archive (a self-extractor) are found by comparing where the directory ends with
-//   where its offset says it starts; every offset is then counted past them ('Archive.prefix').
-//   Only the central directory is read to open; an entry's data is touched only when it is read.
-//   An archive in several disks is refused (Unsupported).
-//   The central directory is the authority for sizes, CRC-32 and method. An entry's local header must
-//   agree with it on the method and the name (as Python's zipfile requires of the name; two readers
-//   disagreeing about what an archive says is how archives are made to hide things), and locates the
-//   data past its own name and extra field. Its sizes are not compared (a data descriptor may hold the
-//   real ones). When flag bit 3 is set, the data descriptor after the data is read in any of its four
-//   shapes (with or without the signature, 4 or 8 bytes a size) and must say what the central directory
-//   says; one that cannot be read at all is not held against the entry.
-//   Every read checks the entry's size and CRC-32 at its end, and bounds the output by the size the
-//   central directory declares (a deflate stream that goes past it fails TooLarge before the memory is
-//   used, whatever the stream's expansion). Every length and offset is checked against the archive's
-//   size before it is used, in 64 bits, so a hostile archive can be refused but not run off the end;
-//   tests/refuse.cone cuts an archive at every length and flips bits in two archives.
-//   Encrypted entries (flag bit 0 or 6, or the AES method 99) and methods other than stored, deflate
-//   and zstd are listed, and refused on reading with Encrypted or Unsupported and a reason that says so.
-//   METHOD 93 (zstd) is read through package zstd's Decompressor, fed the entry's bytes 64 KiB at a time,
-//   and a whole-entry read goes through the same streamed read, so the two cannot disagree. The zstd
-//   package's limits apply to it unchanged: the output may not pass the entry's declared size
-//   (TooLarge, as deflate's), and a frame whose header asks for a window past the zstd package's default
-//   (128 MiB) is refused before any of it is decoded (TooLarge), so an archive cannot make a reader
-//   allocate by declaring a window. A zstd frame's own content checksum, when it has one, fails as
-//   BadChecksum, as does the entry's CRC-32 for any method; a stream that is cut, damaged or followed by
-//   bytes that are not a frame is BadData. Several frames in a row, and skippable frames between them,
-//   are read as 'zstd -d' reads them; an empty entry may be an empty zstd frame (what zstd tools write)
-//   or no bytes at all. A frame that names a dictionary is Unsupported (a zip entry has none to name).
-//
-// NAMES AND TIMES
-//
-//   An entry's name is the stored bytes if they are valid UTF-8 (ASCII included, with or without flag bit
-//   11), else the bytes read as code page 437, the format's default; 'rawName' keeps the bytes. The
-//   Info-ZIP Unicode Path field is used when its CRC-32 matches the header's name. A '\' in a name is
-//   kept (Windows PowerShell 5.1's Compress-Archive writes 'dir\file.txt'); 'find' tries the name with its
-//   '/' written '\' when the exact name is not there, and extraction takes '\' for a separator.
-//   Of two entries with one name, 'find' answers the later (as Python's zipfile does).
-//   'modified' is seconds since 1970: exact UTC from the extended timestamp field when the entry has one
-//   ('modifiedExact'), else the DOS date and time read as if they were UTC (they are local time of an
-//   unrecorded zone, to two seconds, 1980 on; a zero or impossible field is the nearest real one).
-//
-// HOW AN ARCHIVE IS WRITTEN
-//
-//   Each entry is written when added, whole: local header, then data, with the sizes and CRC-32 known, so
-//   no data descriptor is written and nothing is patched. 'pull' hands out what has been made and drops
-//   it, so an archive of many files can be written to a file or socket holding one entry and the central
-//   directory (about 60 bytes an entry) at a time. Left out: adding an entry's data in pieces (a
-//   streaming Deflater cannot fall back to storing, and a local header written first cannot say whether
-//   the sizes need zip64).
-//   Method 8 uses deflate's levels 0 to 9 (6 by default); a deflated entry that does not come out smaller is stored
-//   instead, as are folders and empty files. METHOD 93 (zstd, 'EntryOptions.zstd(level)') is made by
-//   package zstd's one-call 'compress' at its levels 1 to 3: one frame per entry with the content size
-//   and the content checksum in it, "version needed" 63 (APPNOTE 6.3), and the same fall back to storing
-//   when the frame is not smaller than the data. Only a tool that knows method 93 can extract it
-//   (the tests read it back with this package's reader; by hand, bsdtar 3.8.9 with libzstd 1.5.7 extracted
-//   every file byte for byte, though it exits 1 with "Truncated zstd file body" for an entry of exactly
-//   131072 bytes, whose file it still writes right: it does the same for the reference libzstd's own
-//   frame of that data, so it is bsdtar's, not the frame's). A name that is not ASCII is written as UTF-8 with flag
-//   bit 11 (an entry comment too); the Unix mode goes in the high half of the external attributes with
-//   the host system 3, and an extended timestamp field carries a time given in 'modified' exactly (the
-//   DOS fields hold it to 2 seconds, clamped to 1980 through 2107). A name already added is refused
-//   (BadArgument), as is an empty one, one over 65535 bytes, and any method but 0, 8 and 93. A name
-//   extraction would refuse is written all the same (the writer is how the tests make hostile archives).
-//   zip64 is written where something needs it: an entry of 4 GiB or more, an offset of 4 GiB or more, 65535
-//   entries or more, a directory of 4 GiB or more, and for an entry whose options say 'zip64' (its local
-//   header and central record then carry a zip64 field). 'setZip64(true)' writes it everywhere, with
-//   every field of the end record saturated, which is how the readers of zip64 are tested; the zip64
-//   archives the tests make were also read back by Python's zipfile, Info-ZIP's unzip -t and Windows'
-//   tar (bsdtar).
-//
-// EXTRACTING SAFELY (extract.cone has the whole rule)
-//
-//   An archive is data from someone else and an entry's name is a path it chooses ("zip slip"). So
-//   every entry is checked before the first byte is written, and one that fails ends the extraction
-//   with nothing made: a name that is empty, holds a NUL, is absolute ('/x', '\x'), starts with a drive
-//   letter ('C:x'), or has a '..' component (any, even one that stays inside: 'a/../b' is refused) is
-//   UnsafePath; a '\' is a separator, so '..\x' is a '..' component; a symbolic-link entry (Unix mode type
-//   0120000) is SymlinkEntry and never made; an encrypted entry or an unread method is refused. On Windows a name with
-//   a character it cannot hold (< > : " | ? * or a control), a trailing space or dot, or a device name
-//   (CON, NUL, COM1 and so on) is refused too; other systems take those names. A file already there is
-//   Exists unless 'overwrite'; a folder in a file's way always is; two entries for one file are Exists
-//   unless 'overwrite' (the later wins). A name on an entry's way in the destination, the entry's own
-//   included, that is a link (a link the archive did not make) is refused, because it could lead
-//   anywhere: 'fs.isLink' sees a link that leads nowhere too, and every entry's way is looked at before
-//   the first byte is written. 'maxTotal' bounds the sum of the declared sizes. An entry that fails half
-//   way (a bad CRC-32, data that does not inflate) removes its file; the files before it stay. Files are
-//   written a megabyte at a time.
-//   Restored: each file's and folder's modified time ('ExtractOptions.restoreTimes', on by default) and,
-//   when asked ('restoreMode', off by default), the nine permission bits of the entry's Unix mode, so the
-//   execute bit of a script comes back; never setuid, setgid or sticky. A folder's time and mode are set
-//   after its files are written. On Windows 'fs.chmod' keeps only the owner-write bit: a mode without it
-//   makes the file read-only, the execute bit means nothing there, and a folder's mode is not applied.
-//   What a file system will not keep is counted in 'Extracted.unrestored', not failed. Not restored:
-//   owners and groups.
-//
-// SPEED. Informative, on a loaded 13th-gen Core i7-13700HX, release build, examples/bench.cone: 200
+// Speed. Informative, on a loaded 13th-gen Core i7-13700HX, release build, examples/bench.cone: 200
 // files of 1 MB (three quarters text that deflates about 8 to 1, a quarter noise that does not):
 // whole-entry reads about 150 MB/s of data, streaming reads in 64 KiB pulls about 120 MB/s,
-// extraction to disk about 90 MB/s. deflate's own inflate runs at 200 to 400 MB/s; what this adds is the
-// CRC-32, and a copy into the caller's list that was byte at a time and is now 'List.appendSlice', one
-// block copy, for stored entries (the other entries' output is deflate's and zstd's own). With nothing to
-// compress or inflate (the bench's 200 stored entries of 1 MB, medians of 5): adding and writing 114 to 241
-// MB/s, whole-entry reads 372 to 722, streamed reads 292 to 735; extraction to disk is the disk's, about
-// 135 either way. The mixed archive above moves by under 10 percent (whole-entry reads 154 to 169 MB/s).
-// The writer's 'pull' still goes through a list of its own: the compiler cannot show that the caller's
-// list is not the writer's buffer, so it refuses to lend a view of one to the other's 'appendSlice'.
-//
-// NOT HERE: encryption (ZipCrypto, AES) and signatures; methods 9 (Deflate64), 12 (bzip2), 14 (LZMA),
-// 95 (xz), 98 (PPMd); zstd dictionaries, and zstd levels past 3; archives in several disks; zip64
-// extensible data and the central-directory encryption of strong encryption; entries written in pieces; owners of extracted
-// files; updating an archive in place (read it, write another).
+// extraction to disk about 90 MB/s. deflate's own inflate runs at 200 to 400 MB/s; what this adds is
+// the CRC-32, and a copy into the caller's list that was byte at a time and is now `List.appendSlice`,
+// one block copy, for stored entries (the other entries' output is deflate's and zstd's own). With
+// nothing to compress or inflate (the bench's 200 stored entries of 1 MB, medians of 5): adding and
+// writing 114 to 241 MB/s, whole-entry reads 372 to 722, streamed reads 292 to 735; extraction to
+// disk is the disk's, about 135 either way. The mixed archive above moves by under 10 percent
+// (whole-entry reads 154 to 169 MB/s). The writer's `pull` still goes through a list of its own: the
+// compiler cannot show that the caller's list is not the writer's buffer, so it refuses to lend a
+// view of one to the other's `appendSlice`.
 //
 // Its files are one module, and only this one, the root, imports:
 //
