@@ -1756,29 +1756,36 @@ PermNode *fnCallAppendBorrowPerm(INode *lval, INode *colltype) {
     }
     else if (found->tag != FnDclTag)
         return mutPerm;
-    int wantsmut = 0, wantsro = 0;
+    int wantsmut = 0, wantsro = 0, wantsshared = 0;
     while (ncand--) {
         FnDclNode *cand = (FnDclNode*)*candp++;
         int mut = 1;
+        int uni = 0;
         if (cand->vtype->tag == FnSigTag && ((FnSigNode*)cand->vtype)->parms->used > 0) {
             INode *selftype = ((IExpNode*)nodesGet(((FnSigNode*)cand->vtype)->parms, 0))->vtype;
-            if (selftype->tag == RefTag)
+            if (selftype->tag == RefTag) {
                 mut = (permGetFlags(((RefNode*)selftype)->perm) & MayWrite) != 0;
+                uni = itypeGetTypeDcl(((RefNode*)selftype)->perm) == (INode*)uniPerm;
+            }
         }
         if (mut)
             wantsmut = 1;
         else
             wantsro = 1;
+        if (mut && !uni)
+            wantsshared = 1;
     }
+    INode *lvalperm = (INode*)immPerm;
+    uint16_t scope = 0;
+    iexpGetLvalInfo(lval,&lvalperm, &scope);
+    // Every writing '<-' has 'self: &uni': the writer is lent '&uni' where its place may lend it
+    // (a 'var' local, as '&uni x' does), and '&mut' elsewhere, as before
+    if (wantsmut && !wantsshared && borrowLocalLendsUni(lval, lvalperm, scope, (INode*)uniPerm))
+        return uniPerm;
     if (wantsmut && !wantsro)
         return mutPerm;
-    if (wantsmut) {
-        INode *lvalperm = (INode*)immPerm;
-        uint16_t scope = 0;
-        iexpGetLvalInfo(lval,&lvalperm, &scope);
-        if (permGetFlags(lvalperm) & MayWrite)
-            return mutPerm;
-    }
+    if (wantsmut && (permGetFlags(lvalperm) & MayWrite))
+        return mutPerm;
     return itypeIsImmutable(colltype) ? immPerm : roPerm;
 }
 
