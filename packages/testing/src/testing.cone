@@ -1,110 +1,137 @@
-// The testing package: checks for a package's tests. A test is a program in
-// the package's tests/ folder that imports the package it tests, and this one,
-// by name; 'congo test' runs it and compares what it prints and the status it
-// exits with. This package is ordinary library code, the first phase of how
-// Cone tests: nothing in it is known to the compiler.
-//
-//   mod sums;
-//   import testing use *;
-//   import mylib;
-//
-//   fn main() i32 {
-//     expectInt(mylib.sum(2, 3), 5, "sum of 2 and 3");
-//     expectFloat(mylib.mean(1., 2.), 1.5, 0.000001, "mean of 1 and 2");
-//     expect(mylib.isEven(4), "4 is even");
-//     done();
-//   }
-//
-// Each check counts itself and, when it passes, prints nothing. When it fails,
-// it prints one line, the label and then what was expected against what was
-// got,
-//
-//   sum of 2 and 3: expected 5, got 6
-//
-// and the test goes on, so one run reports every check that fails. 'done'
-// prints the summary, '3 checks passed' or '3 checks, 1 failed', and returns
-// the exit status, 0 or 1, which 'main' returns. The summary is part of the
-// output the test's .out file pins, so the file also pins how many checks ran.
-// A test that cannot run here returns 'skip(reason)' instead, which congo
-// reports as skipped with the reason.
-//
-// A table of inputs is checked with a case per row: 'beginCase(name)' and
-// 'endCase()' around the checks of one row make a failing check's line start
-// with the row's name, and 'done' adds 'in N cases' to the summary, only when
-// cases were used.
-//
-//   while i < n { beginCase(names[i]); expectInt(f(ins[i]), wants[i], "f"); endCase(); i = i + 1; }
-//
-// Each 'expect' function has a 'require' twin that stops the test when its
-// check fails: it prints the failure line, then 'stopped: 2 checks, 1 failed',
-// and ends the program with exit status 1 through the C library's 'exit', which
-// writes out what was printed first. Use it where going on would make no
-// sense, as when a later check reads something this one found missing. Each
-// test is its own program, so stopping one stops nothing else.
-//
-// Every 'expect' and 'require' function returns true when its check passed,
-// for a test that wants to branch on it.
-//
-// How values print:
-// - integers exactly;
-// - floats to six decimal places, rounded, so the noise in the last digits of
-//   an f32 does not show ('-0.000000' prints as '0.000000'); NaN and infinity
-//   as 'nan', 'inf' and '-inf'; a value of nine million million or more as the
-//   shortest text that reads back ('1e+20'). A float check also prints its tolerance
-//   so ('1.0'). When the tolerance is below a millionth, a failing expected
-//   and got can print alike. A float literal with no suffix is an f32, so it
-//   carries an f32's rounding into the f64 a check takes: against an f64
-//   result, with a tolerance finer than about a ten-millionth of the value,
-//   write the expected value as an f64, '0.1';
-// - strings as given, in double quotes, so leading and trailing spaces show;
-// - bool as 'true' or 'false'.
-//
-// Each kind of value has a check of its own name (expectInt, expectUInt, ...)
-// rather than one overloaded name, because overloads for i64 and u64 make a
-// check of two plain integer literals ambiguous: the compiler does not prefer
-// an exact match over a coercion.
-//
-// Benchmarks: 'bench(name, &body)' times a function and prints one line,
-//
-//   fastSum: 12.4 ns/call (median of 21, MAD 0.3)
-//
-// 'body' is a function, a closure or a struct with '()', taking nothing, met
-// statically as 'sortBy' meets its order so a call can inline. The loop warms
-// up (100 ms), sizes a batch by doubling its calls until one batch takes about
-// 1 ms, so a clock read (tens of ns) is shared by thousands of calls, then
-// times 21 such batches and reports ns per call: the median, the least and
-// greatest ('minNs', 'maxNs') and the median absolute deviation ('madNs'),
-// returned in a BenchResult. With the standard settings a bench takes about
-// 0.2 s (the 100 ms warm-up, the doubling, and 21 rounds of about 1 ms; a body
-// of milliseconds per call takes longer, one batch being at least one call).
-// 'benchWith(name, &cfg, &body)' takes the settings, from
-// 'BenchConfig.standard()' with a field changed ('print' off silences the line,
-// for a test, whose pinned .out cannot hold a time). Wrap what the body computes
-// in 'mem.blackBox' so the optimiser cannot delete or hoist it: for a pure
-// function 'f', 'mem.blackBox(f(mem.blackBox(x)))' (a constant input still
-// folds, so the input is wrapped too). It costs about 0.3 ns a box, so the
-// figures a bench prints include about twice that for this form and are not
-// corrected for it.
-//
-// The numbers belong in the stdout of an example program run by 'congo run',
-// never in a test's pinned .out file: a time changes on every run. A test of
-// the loop checks counts and orderings, never a time. A run beside other work
-// is noise; keeping a machine quiet for timing is the business of the lanes'
-// timing windows, and no thread is pinned to a core. 'congo bench' runs
-// the programs of a package's bench folder and saves their figures in a file
-// to compare a later run with; it sets the environment variable
-// CONE_BENCH_LINES, which makes a bench print one tab-separated line,
-// '@bench', name, medianNs, madNs, rounds, for congo to read in place of its own line.
-// Not here yet: allocation counts per call (a planned follow-up, which needs
-// a hook in core's allocator); benchmarks found by name or by an attribute,
-// which wait for attributes.
-//
-// Not here yet, deferred to the careful design of testing, which is not yet
-// made: a failure naming the expression it checked
-// and the line it is on, which needs the compiler to hand a function its
-// caller's expression text and location; test functions marked in source
-// ('@test') and a test build; a test reaching a package's private submodules;
-// fixtures, setup and teardown beyond a program's own; and mocks.
+//! The testing package: checks for a package's tests. A test is a program in
+//! the package's tests/ folder that imports the package it tests, and this one,
+//! by name; `congo test` runs it and compares what it prints and the status it
+//! exits with. This package is ordinary library code, the first phase of how
+//! Cone tests: nothing in it is known to the compiler.
+//!
+//! ```cone
+//! import testing use *;
+//!
+//! fn sum(a: i64, b: i64) i64 { a + b }
+//! fn mean(a: f64, b: f64) f64 { (a + b) / 2.0 }
+//! fn isEven(n: i64) bool { n % 2i64 == 0i64 }
+//!
+//! fn main() i32 {
+//!   expectInt(sum(2i64, 3i64), 5, "sum of 2 and 3");
+//!   expectFloat(mean(1.0, 2.0), 1.5, 0.000001, "mean of 1 and 2");
+//!   expect(isEven(4i64), "4 is even");
+//!   done()
+//! }
+//! ```
+//!
+//! ## Failures and the summary
+//!
+//! Each check counts itself and, when it passes, prints nothing. When it fails,
+//! it prints one line, the label and then what was expected against what was
+//! got,
+//!
+//! ```text
+//! sum of 2 and 3: expected 5, got 6
+//! ```
+//!
+//! and the test goes on, so one run reports every check that fails. `done`
+//! prints the summary, `3 checks passed` or `3 checks, 1 failed`, and returns
+//! the exit status, 0 or 1, which `main` returns. The summary is part of the
+//! output the test's .out file pins, so the file also pins how many checks ran.
+//! A test that cannot run here returns `skip(reason)` instead, which congo
+//! reports as skipped with the reason.
+//!
+//! ## Tables of cases
+//!
+//! A table of inputs is checked with a case per row: `beginCase(name)` and
+//! `endCase()` around the checks of one row make a failing check's line start
+//! with the row's name, and `done` adds `in N cases` to the summary, only when
+//! cases were used.
+//!
+//! ```text
+//! while i < n { beginCase(names[i]); expectInt(f(ins[i]), wants[i], "f"); endCase(); i = i + 1; }
+//! ```
+//!
+//! ## Stopping a test
+//!
+//! Each `expect` function has a `require` twin that stops the test when its
+//! check fails: it prints the failure line, then `stopped: 2 checks, 1 failed`,
+//! and ends the program with exit status 1 through the C library's `exit`, which
+//! writes out what was printed first. Use it where going on would make no
+//! sense, as when a later check reads something this one found missing. Each
+//! test is its own program, so stopping one stops nothing else.
+//!
+//! Every `expect` and `require` function returns true when its check passed,
+//! for a test that wants to branch on it.
+//!
+//! ## How values print
+//!
+//! - integers exactly;
+//! - floats to six decimal places, rounded, so the noise in the last digits of
+//!
+//! ```text
+//! an f32 does not show (`-0.000000` prints as `0.000000`); NaN and infinity
+//! as `nan`, `inf` and `-inf`; a value of nine million million or more as the
+//! shortest text that reads back (`1e+20`). A float check also prints its tolerance
+//! so (`1.0`). When the tolerance is below a millionth, a failing expected
+//! and got can print alike. A float literal with no suffix is an f32, so it
+//! carries an f32's rounding into the f64 a check takes: against an f64
+//! result, with a tolerance finer than about a ten-millionth of the value,
+//! write the expected value as an f64, `0.1`;
+//! ```
+//!
+//! - strings as given, in double quotes, so leading and trailing spaces show;
+//! - bool as `true` or `false`.
+//!
+//! Each kind of value has a check of its own name (expectInt, expectUInt, ...)
+//! rather than one overloaded name, because overloads for i64 and u64 make a
+//! check of two plain integer literals ambiguous: the compiler does not prefer
+//! an exact match over a coercion.
+//!
+//! ## Benchmarks
+//!
+//! `bench(name, &body)` times a function and prints one line,
+//!
+//! ```text
+//! fastSum: 12.4 ns/call (median of 21, MAD 0.3)
+//! ```
+//!
+//! `body` is a function, a closure or a struct with `()`, taking nothing, met
+//! statically as `sortBy` meets its order so a call can inline. The loop warms
+//! up (100 ms), sizes a batch by doubling its calls until one batch takes about
+//! 1 ms, so a clock read (tens of ns) is shared by thousands of calls, then
+//! times 21 such batches and reports ns per call: the median, the least and
+//! greatest (`minNs`, `maxNs`) and the median absolute deviation (`madNs`),
+//! returned in a BenchResult. With the standard settings a bench takes about
+//! 0.2 s (the 100 ms warm-up, the doubling, and 21 rounds of about 1 ms; a body
+//! of milliseconds per call takes longer, one batch being at least one call).
+//! `benchWith(name, &cfg, &body)` takes the settings, from
+//! `BenchConfig.standard()` with a field changed (`print` off silences the line,
+//! for a test, whose pinned .out cannot hold a time). Wrap what the body computes
+//! in `mem.blackBox` so the optimiser cannot delete or hoist it: for a pure
+//! function `f`, `mem.blackBox(f(mem.blackBox(x)))` (a constant input still
+//! folds, so the input is wrapped too). It costs about 0.3 ns a box, so the
+//! figures a bench prints include about twice that for this form and are not
+//! corrected for it.
+//!
+//! The numbers belong in the stdout of an example program run by `congo run`,
+//! never in a test's pinned .out file: a time changes on every run. A test of
+//! the loop checks counts and orderings, never a time. A run beside other work
+//! is noise; keeping a machine quiet for timing is the business of the lanes'
+//! timing windows, and no thread is pinned to a core. `congo bench` runs
+//! the programs of a package's bench folder and saves their figures in a file
+//! to compare a later run with; it sets the environment variable
+//! CONE_BENCH_LINES, which makes a bench print one tab-separated line,
+//! `@bench`, name, medianNs, madNs, rounds, for congo to read in place of its own line.
+//! Not here yet: allocation counts per call (a planned follow-up, which needs
+//! a hook in core's allocator); benchmarks found by name or by an attribute,
+//! which wait for attributes.
+//!
+//! ## Not here yet
+//!
+//! Deferred to the careful design of testing, which is not yet
+//! made: a failure naming the expression it checked
+//! and the line it is on, which needs the compiler to hand a function its
+//! caller's expression text and location; test functions marked in source
+//! (`@test`) and a test build; a test reaching a package's private submodules;
+//! fixtures, setup and teardown beyond a program's own; and mocks.
+//!
+//! A complete program using the package: `examples/sums.cone`.
 
 mod testing;
 
@@ -133,7 +160,7 @@ fn @initpure init() {
 
 // -------- checks that record a failure and go on --------
 
-// The condition holds. A failure prints 'label: failed'.
+/// The condition holds. A failure prints `label: failed`.
 pub fn expect(cond: bool, label: &Array[u8]) bool {
   if cond {
     pass()
@@ -144,7 +171,7 @@ pub fn expect(cond: bool, label: &Array[u8]) bool {
   }
 }
 
-// Two signed integers are equal. An i32, i16 or i8 value is widened to i64.
+/// Two signed integers are equal. An i32, i16 or i8 value is widened to i64.
 pub fn expectInt(got: i64, want: i64, label: &Array[u8]) bool {
   if got == want {
     pass()
@@ -159,8 +186,8 @@ pub fn expectInt(got: i64, want: i64, label: &Array[u8]) bool {
   }
 }
 
-// Two unsigned integers are equal. A usize, u32, u16 or u8 value is widened
-// to u64.
+/// Two unsigned integers are equal. A usize, u32, u16 or u8 value is widened
+/// to u64.
 pub fn expectUInt(got: u64, want: u64, label: &Array[u8]) bool {
   if got == want {
     pass()
@@ -175,9 +202,9 @@ pub fn expectUInt(got: u64, want: u64, label: &Array[u8]) bool {
   }
 }
 
-// Two floats differ by no more than the tolerance, 'within'. An f32 value is
-// widened to f64. A NaN is never within any tolerance of anything. A failure
-// prints 'label: expected 0.500000 within 0.0001, got 0.600000'.
+/// Two floats differ by no more than the tolerance, `within`. An f32 value is
+/// widened to f64. A NaN is never within any tolerance of anything. A failure
+/// prints `label: expected 0.500000 within 0.0001, got 0.600000`.
 pub fn expectFloat(got: f64, want: f64, within: f64, label: &Array[u8]) bool {
   let diff = if got < want {want - got} else {got - want};
   if diff <= within {
@@ -195,7 +222,7 @@ pub fn expectFloat(got: f64, want: f64, within: f64, label: &Array[u8]) bool {
   }
 }
 
-// Two strings hold the same bytes. A failure prints both in double quotes.
+/// Two strings hold the same bytes. A failure prints both in double quotes.
 pub fn expectStr(got: &Array[u8], want: &Array[u8], label: &Array[u8]) bool {
   if got == want {
     pass()
@@ -210,7 +237,7 @@ pub fn expectStr(got: &Array[u8], want: &Array[u8], label: &Array[u8]) bool {
   }
 }
 
-// Two Bools are equal. A failure prints 'label: expected true, got false'.
+/// Two Bools are equal. A failure prints `label: expected true, got false`.
 pub fn expectBool(got: bool, want: bool, label: &Array[u8]) bool {
   if got == want {
     pass()
@@ -225,10 +252,12 @@ pub fn expectBool(got: bool, want: bool, label: &Array[u8]) bool {
   }
 }
 
-// Two values of any Eq type are equal by '=='. Both are lent, so a type that moves
-// (a String, a list) is compared where it is. A failure prints
-// 'label: got <got>, want <want>', both sides in their debug form (core's toDebug:
-// the type's own, or the one the compiler writes when asked).
+/// Two values of any Eq type are equal by `==`.
+///
+/// Both are lent, so a type that moves
+/// (a String, a list) is compared where it is. A failure prints
+/// `label: got <got>, want <want>`, both sides in their debug form (core's toDebug:
+/// the type's own, or the one the compiler writes when asked).
 pub fn expectEq[T: Eq](got: &T, want: &T, label: &Array[u8]) bool {
   if got == want {
     pass()
@@ -244,46 +273,55 @@ pub fn expectEq[T: Eq](got: &T, want: &T, label: &Array[u8]) bool {
 // Each is its 'expect' twin, and when the check fails, prints the summary
 // with 'stopped:' before it and ends the program with exit status 1.
 
+/// Reports a failure named `label` unless `cond` is true; returns `cond`.
 pub fn require(cond: bool, label: &Array[u8]) bool {
   if expect(cond, label) {true} else {stop()}
 }
 
+/// Reports a failure naming `label`, `got` and `want` unless the two integers are equal; returns whether they are.
 pub fn requireInt(got: i64, want: i64, label: &Array[u8]) bool {
   if expectInt(got, want, label) {true} else {stop()}
 }
 
+/// Reports a failure naming `label`, `got` and `want` unless the two unsigned integers are equal; returns whether they are.
 pub fn requireUInt(got: u64, want: u64, label: &Array[u8]) bool {
   if expectUInt(got, want, label) {true} else {stop()}
 }
 
+/// Reports a failure unless `got` is within `within` of `want`; returns whether it is.
 pub fn requireFloat(got: f64, want: f64, within: f64, label: &Array[u8]) bool {
   if expectFloat(got, want, within, label) {true} else {stop()}
 }
 
+/// Reports a failure naming `label`, `got` and `want` unless the two texts are equal; returns whether they are.
 pub fn requireStr(got: &Array[u8], want: &Array[u8], label: &Array[u8]) bool {
   if expectStr(got, want, label) {true} else {stop()}
 }
 
+/// Reports a failure naming `label` unless the two booleans are equal; returns whether they are.
 pub fn requireBool(got: bool, want: bool, label: &Array[u8]) bool {
   if expectBool(got, want, label) {true} else {stop()}
 }
 
+/// Reports a failure named `label` unless the two values are equal; returns whether they are.
 pub fn requireEq[T: Eq](got: &T, want: &T, label: &Array[u8]) bool {
   if expectEq(got, want, label) {true} else {stop()}
 }
 
 // -------- cases: one body, many inputs --------
 
-// Begins a case: until 'endCase', every failing check's line starts with 'name',
-// so a loop over a table of inputs says which input failed,
-//
-//   parse "1e400": expected 0, got 1
-//
-// A case is not a check: each check in it counts as it does outside one. The
-// name is copied, so it may be dropped at once; a name over 120 bytes keeps its
-// first bytes (cut on a UTF-8 boundary) and ends in '...'. Beginning a case
-// inside a case replaces it. An empty name is no case. The case is the calling
-// thread's.
+/// Begins a case: until `endCase`, every failing check's line starts with `name`,
+/// so a loop over a table of inputs says which input failed,
+///
+///   parse "1e400": expected 0, got 1
+///
+/// A case is not a check: each check in it counts as it does outside one.
+///
+/// The
+/// name is copied, so it may be dropped at once; a name over 120 bytes keeps its
+/// first bytes (cut on a UTF-8 boundary) and ends in `...`. Beginning a case
+/// inside a case replaces it. An empty name is no case. The case is the calling
+/// thread's.
 pub fn beginCase(name: &Array[u8]) {
   caseLen = 0usize;
   if name.len != 0usize {
@@ -309,25 +347,27 @@ pub fn beginCase(name: &Array[u8]) {
   };
 }
 
-// Ends the current case, so checks print as they do with none
+/// Ends the current case, so checks print as they do with none
 pub fn endCase() {
   caseLen = 0usize;
 }
 
 // -------- the end of a test --------
 
-// Prints '5 checks passed', or '5 checks, 2 failed', and returns the exit
-// status for 'main' to return: 0 when every check passed, 1 when any failed.
+/// Prints `5 checks passed`, or `5 checks, 2 failed`, and returns the exit
+/// status for `main` to return: 0 when every check passed, 1 when any failed.
 pub fn done() i32 {
   summary();
   if failures.load() == 0u64 {0i32} else {1i32}
 }
 
-// For a test that cannot run its checks here (a file it needs is absent):
-// prints 'skipped: ' and the reason, and returns the status for 'main' to
-// return, 77, which 'congo test' reports as skipped, with the reason, rather
-// than passed or failed. Nothing is compared with the test's .out file, so a
-// run that skips never claims the checks it did not make.
+/// For a test that cannot run its checks here (a file it needs is absent):
+/// prints `skipped: ` and the reason, and returns the status for `main` to
+/// return, 77, which `congo test` reports as skipped, with the reason, rather
+/// than passed or failed.
+///
+/// Nothing is compared with the test's .out file, so a
+/// run that skips never claims the checks it did not make.
 pub fn skip(reason: &Array[u8]) i32 {
   stdio.printStr("skipped: ");
   stdio.printStr(reason as &str);
@@ -337,37 +377,48 @@ pub fn skip(reason: &Array[u8]) i32 {
 
 // -------- benchmarks --------
 
-// What one 'bench' measured, in ns per call
+/// What one `bench` measured, in ns per call
 pub struct BenchResult {
-  pub rounds: usize;     // samples taken
-  pub iters: u64;        // calls in each sample
-  pub medianNs: f64;     // the median of the samples
+  /// samples taken
+  pub rounds: usize;
+  /// calls in each sample
+  pub iters: u64;
+  /// the median of the samples
+  pub medianNs: f64;
+  /// The shortest run, in nanoseconds.
   pub minNs: f64;
+  /// The longest run, in nanoseconds.
   pub maxNs: f64;
-  pub madNs: f64;        // the median absolute deviation of the samples from their median
+  /// the median absolute deviation of the samples from their median
+  pub madNs: f64;
 }
 
-// The settings of a run. 'BenchConfig.standard()' is the defaults; change a
-// field of it for a slow body (fewer 'rounds') or a smoke test (1 round, no warm-up).
+/// The settings of a run. `BenchConfig.standard()` is the defaults; change a
+/// field of it for a slow body (fewer `rounds`) or a smoke test (1 round, no warm-up).
 pub struct BenchConfig {
-  pub warmupMs: u32;     // untimed warm-up: 100
-  pub rounds: u32;       // samples: 21, odd so the median is a sample
-  pub batchMs: u32;      // the length a sample's batch of calls grows to: 1
-  pub print: bool;       // print the line: true. Turn it off for any caller collecting
+  /// untimed warm-up: 100
+  pub warmupMs: u32;
+  /// samples: 21, odd so the median is a sample
+  pub rounds: u32;
+  /// the length a sample's batch of calls grows to: 1
+  pub batchMs: u32;
+  /// print the line: true. Turn it off for any caller collecting
+  pub print: bool;
                          // BenchResults quietly (a lane script, a later 'congo bench', a test,
                          // whose pinned .out cannot hold a time)
 
+  /// The standard benchmark settings.
   pub fn standard() BenchConfig {BenchConfig(100u32, 21u32, 1u32, true)}
 }
 
-// Time 'body' with the standard settings, print its line, return the result
+/// Time `body` with the standard settings, print its line, return the result
 pub fn bench[F: fn()](name: &Array[u8], body: &F) BenchResult {
   let cfg = BenchConfig.standard();
   benchWith(name, &cfg, body)
 }
 
-// Time 'body' with the settings given, print 'name: 12.4 ns/call (median of 21, MAD 0.3)',
-// return the result. At least one round is taken.
+/// Time `body` with the settings given, print `name: 12.4 ns/call (median of 21, MAD 0.3)`,
+/// return the result. At least one round is taken.
 pub fn benchWith[F: fn()](name: &Array[u8], cfg: &BenchConfig, body: &F) BenchResult {
   let batchNs = i64.from(cfg.batchMs) * 1000000i64;
   let warmNs = i64.from(cfg.warmupMs) * 1000000i64;
