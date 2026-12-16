@@ -78,7 +78,7 @@ pub struct LooseOctree[T: Copy] {
       | (if p.z >= c.z {4u32} else {0u32})
   }
 
-  fn makeChildren(self: &uni, n: u32) {
+  fn makeChildren(self: &mut, n: u32) {
     let ni = usize.from(n);
     if nodes[ni].child != NONE {return;}
     var first = NONE;
@@ -107,7 +107,7 @@ pub struct LooseOctree[T: Copy] {
   }
 
   // The cell at 'level' on the way to the point: its node, centre, half-size
-  fn descend(self: &uni, level: i32, p: Vec3, outC: &uni Vec3, outH: &uni f32) u32 {
+  fn descend(self: &mut, level: i32, p: Vec3, outC: &mut Vec3, outH: &mut f32) u32 {
     var node = 0u32;
     var c = center;
     var h = half;
@@ -126,7 +126,7 @@ pub struct LooseOctree[T: Copy] {
   }
 
   // The cell an item with this box belongs in
-  fn cellFor(self: &uni, b: Aabb3) u32 {
+  fn cellFor(self: &mut, b: Aabb3) u32 {
     let bc = b.center();
     let he = b.halfExtents();
     let e = he.x.max(he.y.max(he.z));
@@ -152,10 +152,10 @@ pub struct LooseOctree[T: Copy] {
     }
     var c0 = center;
     var h0 = half;
-    descend(level, bc, &uni c0, &uni h0)
+    descend(level, bc, &mut c0, &mut h0)
   }
 
-  fn link(self: &uni, slot: u32, node: u32) {
+  fn link(self: &mut, slot: u32, node: u32) {
     let si = usize.from(slot);
     let ni = usize.from(node);
     let head = nodes[ni].first;
@@ -171,7 +171,7 @@ pub struct LooseOctree[T: Copy] {
     }
   }
 
-  fn unlink(self: &uni, slot: u32) {
+  fn unlink(self: &mut, slot: u32) {
     let si = usize.from(slot);
     let node = (*items.cell(si)).x;
     let next = (*items.cell(si)).y;
@@ -194,26 +194,26 @@ pub struct LooseOctree[T: Copy] {
     }
   }
 
-  fn flagMoved(self: &uni, slot: u32) {
+  fn flagMoved(self: &mut, slot: u32) {
     if !(*items.cell(usize.from(slot))).moved {
       (*items.cell(usize.from(slot))).moved = true;
       moved.push(slot);
     }
   }
 
-  pub fn insert(self: &uni, box: Aabb3, handle: T) Proxy {
+  pub fn insert(self: &mut, box: Aabb3, handle: T) Proxy {
     let p = items.add(box, handle);
     link(p.slot, cellFor(box));
     flagMoved(p.slot);
     p
   }
 
-  pub fn remove(self: &uni, p: Proxy) bool {
+  pub fn remove(self: &mut, p: Proxy) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
     unlink(p.slot);
     var ended = List[u32]();
-    pairs.forget(p.slot, &uni ended);
+    pairs.forget(p.slot, &mut ended);
     let h = (*items.cell(si)).handle;
     var i = 0usize;
     while i < ended.len() {
@@ -238,7 +238,7 @@ pub struct LooseOctree[T: Copy] {
   // The item has a new box. It stays in its cell if that is still the one it
   // belongs in. 'displacement' is accepted for the same call as the BVH's
   // and not used. Answers whether the item changed cell.
-  pub fn move(self: &uni, p: Proxy, box: Aabb3, displacement: Vec3) bool {
+  pub fn move(self: &mut, p: Proxy, box: Aabb3, displacement: Vec3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
     (*items.cell(si)).box = box;
@@ -254,11 +254,11 @@ pub struct LooseOctree[T: Copy] {
 
   // ---------------- queries ----------------
 
-  pub fn overlapAabb[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &uni F) {
+  pub fn overlapAabb[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &mut F) {
     walkAabb(0u32, center, half, box, visit);
   }
 
-  fn walkAabb[F: fn(h: T, p: Proxy) bool](self: &, node: u32, c: Vec3, h: f32, box: Aabb3, visit: &uni F) bool {
+  fn walkAabb[F: fn(h: T, p: Proxy) bool](self: &, node: u32, c: Vec3, h: f32, box: Aabb3, visit: &mut F) bool {
     let ni = usize.from(node);
     if nodes[ni].count == 0u32 {return true;}
     if node != 0u32 && !loose(c, h).overlaps(box) {return true;}
@@ -308,14 +308,14 @@ pub struct LooseOctree[T: Copy] {
     true
   }
 
-  pub fn frustum[F: fn(h: T, p: Proxy) bool](self: &, f: &Frustum, visit: &uni F) {
+  pub fn frustum[F: fn(h: T, p: Proxy) bool](self: &, f: &Frustum, visit: &mut F) {
     walkFrustum(0u32, center, half, ALL_PLANES, f, visit);
   }
 
   // 'mask' names the planes the parent cell straddled; the root's own bounds
   // are not tested (it holds whatever fits nowhere deeper, wherever it is),
   // so its items are tested against all six
-  fn walkFrustum[F: fn(h: T, p: Proxy) bool](self: &, node: u32, c: Vec3, h: f32, mask: u32, f: &Frustum, visit: &uni F) bool {
+  fn walkFrustum[F: fn(h: T, p: Proxy) bool](self: &, node: u32, c: Vec3, h: f32, mask: u32, f: &Frustum, visit: &mut F) bool {
     let ni = usize.from(node);
     if nodes[ni].count == 0u32 {return true;}
     var m = mask;
@@ -346,13 +346,13 @@ pub struct LooseOctree[T: Copy] {
   // As Bvh.rayCast: 'visit' answers the reach from then on, or a negative
   // number to stop. Cells are visited nearest first by the entry into their
   // loose bounds.
-  pub fn rayCast[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+  pub fn rayCast[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &mut F) {
     let r = RayQ.from(ray);
     var limit = maxT;
     walkRay(0u32, center, half, r, limit, visit);
   }
 
-  fn walkRay[F: fn(h: T, p: Proxy, t: f32) f32](self: &, node: u32, c: Vec3, h: f32, r: RayQ, limit0: f32, visit: &uni F) f32 {
+  fn walkRay[F: fn(h: T, p: Proxy, t: f32) f32](self: &, node: u32, c: Vec3, h: f32, r: RayQ, limit0: f32, visit: &mut F) f32 {
     var limit = limit0;
     let ni = usize.from(node);
     if nodes[ni].count == 0u32 {return limit;}
@@ -412,7 +412,7 @@ pub struct LooseOctree[T: Copy] {
       best = Some(Hit[T](h, p, t));
       t
     };
-    rayCast(ray, maxT, &uni grab);
+    rayCast(ray, maxT, &mut grab);
     best
   }
 
@@ -420,7 +420,7 @@ pub struct LooseOctree[T: Copy] {
     var wrap = fn(h: T, p: Proxy, t: f32) f32 {
       if visit(h, p, t) {FAR} else {-1.}
     };
-    rayCast(ray, maxT, &uni wrap);
+    rayCast(ray, maxT, &mut wrap);
   }
 
   pub fn nearest(self: &, point: Vec3, k: usize, out: &uni List[Neighbor[T]]) {
@@ -459,9 +459,9 @@ pub struct LooseOctree[T: Copy] {
 
   // ---------------- pairs ----------------
 
-  fn queryBox(self: &, box: Aabb3, found: &uni List[u32]) {
+  fn queryBox(self: &, box: Aabb3, found: &mut List[u32]) {
     var collect = fn(h: T, p: Proxy) bool { found.push(p.slot); true };
-    overlapAabb(box, &uni collect);
+    overlapAabb(box, &mut collect);
   }
 
   pub fn allPairs(self: &, out: &uni List[Pair[T]]) {
@@ -470,7 +470,7 @@ pub struct LooseOctree[T: Copy] {
     while i < items.bound() {
       if items.isLive(i) {
         found.clear();
-        queryBox((*items.cell(i)).box, &uni found);
+        queryBox((*items.cell(i)).box, &mut found);
         var j = 0usize;
         while j < found.len() {
           let o = *found[j];
@@ -484,7 +484,7 @@ pub struct LooseOctree[T: Copy] {
     }
   }
 
-  pub fn updatePairs(self: &uni, events: &uni PairEvents[T]) {
+  pub fn updatePairs(self: &mut, events: &uni PairEvents[T]) {
     var i = 0usize;
     while i < pendingRemoved.len() {
       events.removed.push(*pendingRemoved[i]);
@@ -504,8 +504,8 @@ pub struct LooseOctree[T: Copy] {
       found.clear();
       added.clear();
       ended.clear();
-      queryBox((*items.cell(mi)).box, &uni found);
-      pairs.sync(m, &found, &uni added, &uni ended);
+      queryBox((*items.cell(mi)).box, &mut found);
+      pairs.sync(m, &found, &mut added, &mut ended);
       var j = 0usize;
       while j < added.len() {
         let o = *added[j];

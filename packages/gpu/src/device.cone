@@ -58,7 +58,7 @@ pub struct Device {
     let vci = vulkan.ImageViewCreateInfo(image: image, viewType: vulkan.IMAGE_VIEW_TYPE_2D, format: vk,
       components: vulkan.ComponentMapping(), subresourceRange: vulkan.ImageSubresourceRange(aspectMask: aspectOf(vk)));
     var view = vulkan.ImageView(0u64);
-    if check(backend.fns.createImageView(backend.device, &vci, nullp(), &uni view), "vkCreateImageView") {
+    if check(backend.fns.createImageView(backend.device, &vci, nullp(), &mut view), "vkCreateImageView") {
       result.backend.view = view;
       result.backend.ownsView = true;
     }
@@ -69,17 +69,17 @@ pub struct Device {
   // frame that last used this frame's state, and reset its command pools.
   // 'getCurrentTexture', 'createCommandEncoder', 'writeBuffer' and
   // 'createTexture' begin one themselves.
-  pub fn beginFrame(self: &uni) { beginQueueFrame(&uni queue); }
+  pub fn beginFrame(self: &mut) { beginQueueFrame(&mut queue); }
 
   // End a frame that presents nothing (a swapchain's 'present' ends its own):
   // its fence is signalled once all it submitted is done
-  pub fn endFrame(self: &uni) {
+  pub fn endFrame(self: &mut) {
     if !queue.backend.inFrame { return; }
     endFrameSignalling(self, 0u32, null);
   }
 
   // Wait until the GPU has finished everything submitted
-  pub fn waitIdle(self: &uni) {
+  pub fn waitIdle(self: &mut) {
     if self.isValid() { check(backend.fns.deviceWaitIdle(backend.device), "vkDeviceWaitIdle"); }
   }
 
@@ -98,17 +98,17 @@ pub struct Device {
     let i = usize.from(frame % u64.from(FRAMES_IN_FLIGHT));
     if !queue.backend.frames[i].pending { return true; }
     var fence = queue.backend.frames[i].fence;
-    backend.fns.waitForFences(backend.device, 1u32, &uni fence as *vulkan.Fence, vulkan.TRUE, 0u64) == vulkan.SUCCESS
+    backend.fns.waitForFences(backend.device, 1u32, &mut fence as *vulkan.Fence, vulkan.TRUE, 0u64) == vulkan.SUCCESS
   }
 
   // Wait until the GPU has finished frame 'frame', and nothing submitted
   // after it. A frame still being recorded is not waited for, since it would
   // never finish: end it first.
-  pub fn waitFrame(self: &uni, frame: u64) {
+  pub fn waitFrame(self: &mut, frame: u64) {
     if frame >= frameNumber || self.frameDone(frame) { return; }
     let i = usize.from(frame % u64.from(FRAMES_IN_FLIGHT));
     var fence = queue.backend.frames[i].fence;
-    check(backend.fns.waitForFences(backend.device, 1u32, &uni fence as *vulkan.Fence, vulkan.TRUE, NO_TIMEOUT),
+    check(backend.fns.waitForFences(backend.device, 1u32, &mut fence as *vulkan.Fence, vulkan.TRUE, NO_TIMEOUT),
       "vkWaitForFences");
   }
 
@@ -120,7 +120,7 @@ pub struct Device {
     var fence = vulkan.Fence(0u64);
     if self.isValid() {
       let fci = vulkan.FenceCreateInfo();
-      check(backend.fns.createFence(backend.device, &fci, nullp(), &uni fence), "vkCreateFence");
+      check(backend.fns.createFence(backend.device, &fci, nullp(), &mut fence), "vkCreateFence");
     }
     Fence(backend.device, backend.fns, fence, false)
   }
@@ -133,12 +133,12 @@ pub struct Device {
 
   // Hold frames to 'n' command buffers (at most the 128 a frame has; 0: all of them), to see what a program does that asks for
   // more than its frame has
-  pub fn setCommandBufferLimit(self: &uni, n: u32) { queue.backend.commandBufferLimit = n; }
+  pub fn setCommandBufferLimit(self: &mut, n: u32) { queue.backend.commandBufferLimit = n; }
 
   // A command encoder, recording into a command buffer of this frame's
-  pub fn createCommandEncoder(self: &uni) CommandEncoder {
-    beginQueueFrame(&uni queue);
-    let cmd = nextCommandBuffer(&uni queue);
+  pub fn createCommandEncoder(self: &mut) CommandEncoder {
+    beginQueueFrame(&mut queue);
+    let cmd = nextCommandBuffer(&mut queue);
     queue.backend.frames[usize.from(queue.backend.frameIndex)].encoders = queue.backend.frames[usize.from(queue.backend.frameIndex)].encoders + 1u32;
     CommandEncoder(EncoderBackend(cmd, queue.fns))
   }
@@ -149,7 +149,7 @@ pub struct Device {
   // (WebGPU's "fifo"). With 'depthFormat' TEXTURE_FORMAT_DEPTH32_FLOAT, it
   // also keeps a depth texture of its size, made again with it
   // (TEXTURE_FORMAT_UNDEFINED: none). Check 'isValid'.
-  pub fn createSwapChain(self: &uni, surface: &Surface, width: u32, height: u32, depthFormat: u32) SwapChain {
+  pub fn createSwapChain(self: &mut, surface: &Surface, width: u32, height: u32, depthFormat: u32) SwapChain {
     self.makeSwapChain(surface, width, height, depthFormat, false)
   }
 
@@ -160,11 +160,11 @@ pub struct Device {
   // image, and it has no depth texture. 'getCurrentTexture' answers SKIPPED
   // when no image is free this instant, and the mirror shows one frame less.
   // Check 'isValid'.
-  pub fn createMirrorSwapChain(self: &uni, surface: &Surface, width: u32, height: u32) SwapChain {
+  pub fn createMirrorSwapChain(self: &mut, surface: &Surface, width: u32, height: u32) SwapChain {
     self.makeSwapChain(surface, width, height, TEXTURE_FORMAT_UNDEFINED, true)
   }
 
-  fn makeSwapChain(self: &uni, surface: &Surface, width: u32, height: u32, depthFormat: u32, mirror: bool) SwapChain {
+  fn makeSwapChain(self: &mut, surface: &Surface, width: u32, height: u32, depthFormat: u32, mirror: bool) SwapChain {
     var sc = SwapChain(SwapChainBackend(backend.device, backend.fns, backend.physical, backend.ifns, surface.backend.surface,
       vulkan.SwapchainKHR(0u64), vulkan.FORMAT_UNDEFINED, 0u32, 0u32, false,
       Array[vulkan.Image, 8]() <- fill vulkan.Image(0u64),
@@ -179,7 +179,7 @@ pub struct Device {
     var i = 0usize;
     while i < 2usize {
       var sem = vulkan.Semaphore(0u64);
-      check(backend.fns.createSemaphore(backend.device, &sci, nullp(), &uni sem), "vkCreateSemaphore");
+      check(backend.fns.createSemaphore(backend.device, &sci, nullp(), &mut sem), "vkCreateSemaphore");
       sc.backend.acquire[i] = sem;
       i = i + 1usize;
     }
@@ -193,7 +193,7 @@ pub struct Device {
   // the CPU caches, where the GPU has it, so reading it back is fast; any
   // other is in the GPU's own memory, written by 'queue.writeBuffer' (with
   // COPY_DST) or cleared by 'queue.clearBuffer'. Check 'isValid'.
-  pub fn createBuffer(self: &uni, size: u64, usage: u32) Buffer {
+  pub fn createBuffer(self: &mut, size: u64, usage: u32) Buffer {
     var vkUsage = 0u32;
     if (usage & BUFFER_USAGE_COPY_SRC) != 0u32 { vkUsage = vkUsage | vulkan.BUFFER_USAGE_TRANSFER_SRC_BIT; }
     if (usage & (BUFFER_USAGE_COPY_DST | BUFFER_USAGE_QUERY_RESOLVE)) != 0u32 {
@@ -237,13 +237,13 @@ pub struct Device {
   // The ray-tracing structure over one mesh's triangles, 'vertexCount' float3 positions and
   // 'indexCount' u32 indices, both buffers made with BUFFER_USAGE_ACCELERATION_STRUCTURE_INPUT
   // (raytracing.cone). Needs 'rayTracing'. Check 'isValid'.
-  pub fn createBottomLevel(self: &uni, positions: &Buffer, vertexCount: u32, indices: &Buffer, indexCount: u32) AccelerationStructure {
+  pub fn createBottomLevel(self: &mut, positions: &Buffer, vertexCount: u32, indices: &Buffer, indexCount: u32) AccelerationStructure {
     makeBottomLevel(self, positions, vertexCount, indices, indexCount)
   }
 
   // The structure over up to 'maxInstances' placed bottom-level ones (raytracing.cone). Needs
   // 'rayTracing'. Check 'isValid'.
-  pub fn createTopLevel(self: &uni, maxInstances: u32) AccelerationStructure { makeTopLevel(self, maxInstances) }
+  pub fn createTopLevel(self: &mut, maxInstances: u32) AccelerationStructure { makeTopLevel(self, maxInstances) }
 
   // A texture 'desc' describes, in the GPU's own memory: one to draw into,
   // its usage TEXTURE_USAGE_RENDER_ATTACHMENT (and TEXTURE_USAGE_COPY_SRC to
@@ -260,7 +260,7 @@ pub struct Device {
   // texture, not drawn into, and at most MAX_TEXTURE_DIMENSION_3D each way.
   // It is moved to the layout it rests in ahead of the next submission.
   // Check 'isValid'.
-  pub fn createTexture(self: &uni, desc: &TextureDescriptor) Texture {
+  pub fn createTexture(self: &mut, desc: &TextureDescriptor) Texture {
     var result = Texture(TextureBackend(vulkan.Image(0u64), vulkan.ImageView(0u64), KIND_NONE, true,
       backend.device, backend.fns, vulkan.DeviceMemory(0u64)), desc.width, desc.height, desc.format, desc.usage,
       desc.mipLevelCount, desc.depthOrArrayLayers, desc.dimension);
@@ -348,7 +348,7 @@ pub struct Device {
     var memory = vulkan.DeviceMemory(0u64);
     var view = vulkan.ImageView(0u64);
     if !makeImageLevels(&backend.fns, backend.device, &queue.backend.memory, desc.width, desc.height, format, vkUsage,
-        desc.mipLevelCount, desc.depthOrArrayLayers, flags, volume, &uni image, &uni memory, &uni view) {
+        desc.mipLevelCount, desc.depthOrArrayLayers, flags, volume, &mut image, &mut memory, &mut view) {
       return result;
     }
     result.backend.image = image;
@@ -360,7 +360,7 @@ pub struct Device {
     // Room for a view of each level of each layer, a cube and an array view
     // of each level, and a few more
     result.backend.views = newViews(desc.mipLevelCount * (desc.depthOrArrayLayers + 2u32) + 8u32);
-    let cmd = uploadCommands(&uni queue);
+    let cmd = uploadCommands(&mut queue);
     if !isNull(cmd) { firstLayout(&backend.fns, cmd, image, kind); }
     result
   }
@@ -376,7 +376,7 @@ pub struct Device {
     if self.isValid() && spirv.len > 0usize && workgroupsWithinLimits(spirv) && capabilitiesEnabled(spirv, &compute)
         && floatModesOffered(spirv, &compute) {
       let ci = vulkan.ShaderModuleCreateInfo(codeSize: spirv.len * 4usize, pCode: &spirv[0] as *u32);
-      check(backend.fns.createShaderModule(backend.device, &ci, nullp(), &uni module), "vkCreateShaderModule");
+      check(backend.fns.createShaderModule(backend.device, &ci, nullp(), &mut module), "vkCreateShaderModule");
     }
     ShaderModule(ShaderModuleBackend(backend.device, backend.fns, module))
   }
@@ -424,7 +424,7 @@ pub struct Device {
     let ci = vulkan.DescriptorSetLayoutCreateInfo(bindingCount: u32.from(entries.len),
       pBindings: &bindings as *vulkan.DescriptorSetLayoutBinding);
     var layout = vulkan.DescriptorSetLayout(0u64);
-    check(backend.fns.createDescriptorSetLayout(backend.device, &ci, nullp(), &uni layout), "vkCreateDescriptorSetLayout");
+    check(backend.fns.createDescriptorSetLayout(backend.device, &ci, nullp(), &mut layout), "vkCreateDescriptorSetLayout");
     result.backend.layout = layout;
     result
   }
@@ -603,7 +603,7 @@ pub struct Device {
       basePipelineHandle: vulkan.Pipeline(0u64));
     var pipeline = vulkan.Pipeline(0u64);
     check(backend.fns.createGraphicsPipelines(backend.device, vulkan.PipelineCache(0u64), 1u32,
-      &ci as *vulkan.GraphicsPipelineCreateInfo, nullp(), &uni pipeline as *vulkan.Pipeline), "vkCreateGraphicsPipelines");
+      &ci as *vulkan.GraphicsPipelineCreateInfo, nullp(), &mut pipeline as *vulkan.Pipeline), "vkCreateGraphicsPipelines");
     result.backend.pipeline = pipeline;
     result
   }
@@ -620,7 +620,7 @@ pub struct Device {
       basePipelineHandle: vulkan.Pipeline(0u64));
     var pipeline = vulkan.Pipeline(0u64);
     check(backend.fns.createComputePipelines(backend.device, vulkan.PipelineCache(0u64), 1u32,
-      &ci as *vulkan.ComputePipelineCreateInfo, nullp(), &uni pipeline as *vulkan.Pipeline), "vkCreateComputePipelines");
+      &ci as *vulkan.ComputePipelineCreateInfo, nullp(), &mut pipeline as *vulkan.Pipeline), "vkCreateComputePipelines");
     result.backend.pipeline = pipeline;
     result
   }
@@ -639,7 +639,7 @@ pub struct Device {
     }
     let ci = vulkan.QueryPoolCreateInfo(queryType: vulkan.QUERY_TYPE_TIMESTAMP, queryCount: count);
     var pool = vulkan.QueryPool(0u64);
-    check(backend.fns.createQueryPool(backend.device, &ci, nullp(), &uni pool), "vkCreateQueryPool");
+    check(backend.fns.createQueryPool(backend.device, &ci, nullp(), &mut pool), "vkCreateQueryPool");
     result.backend.pool = pool;
     result
   }
@@ -669,7 +669,7 @@ pub struct Device {
         ci.compareEnable = vulkan.TRUE;
         ci.compareOp = desc.compare - 1u32;      // Vulkan's order, from 0
       }
-      check(backend.fns.createSampler(backend.device, &ci, nullp(), &uni sampler), "vkCreateSampler");
+      check(backend.fns.createSampler(backend.device, &ci, nullp(), &mut sampler), "vkCreateSampler");
     }
     Sampler(SamplerBackend(backend.device, backend.fns, sampler))
   }
@@ -725,7 +725,7 @@ pub struct Device {
     let pci = vulkan.DescriptorPoolCreateInfo(maxSets: 1u32, poolSizeCount: u32.from(sizeCount),
       pPoolSizes: &sizes as *vulkan.DescriptorPoolSize);
     var pool = vulkan.DescriptorPool(0u64);
-    if !check(backend.fns.createDescriptorPool(backend.device, &pci, nullp(), &uni pool), "vkCreateDescriptorPool") {
+    if !check(backend.fns.createDescriptorPool(backend.device, &pci, nullp(), &mut pool), "vkCreateDescriptorPool") {
       return result;
     }
     result.backend.pool = pool;
@@ -733,7 +733,7 @@ pub struct Device {
     let ai = vulkan.DescriptorSetAllocateInfo(descriptorPool: pool, descriptorSetCount: 1u32,
       pSetLayouts: &mut setLayout as *vulkan.DescriptorSetLayout);
     var set = vulkan.DescriptorSet(0u64);
-    if !check(backend.fns.allocateDescriptorSets(backend.device, &ai, &uni set as *vulkan.DescriptorSet),
+    if !check(backend.fns.allocateDescriptorSets(backend.device, &ai, &mut set as *vulkan.DescriptorSet),
         "vkAllocateDescriptorSets") {
       return result;
     }
@@ -783,10 +783,10 @@ pub struct Device {
     backend.fns.deviceWaitIdle(backend.device);
     var i = 0usize;
     while i < 2usize {
-      destroyReleased(&backend.fns, backend.device, &uni queue.backend.frames[i], true);
+      destroyReleased(&backend.fns, backend.device, &mut queue.backend.frames[i], true);
       backend.fns.destroyCommandPool(backend.device, queue.backend.frames[i].pool, nullp());
       backend.fns.destroyFence(backend.device, queue.backend.frames[i].fence, nullp());
-      destroyRetired(&backend.fns, backend.device, &uni queue.backend.frames[i], true);
+      destroyRetired(&backend.fns, backend.device, &mut queue.backend.frames[i], true);
       if queue.backend.frames[i].staging.buffer.h != 0u64 {
         backend.fns.destroyBuffer(backend.device, queue.backend.frames[i].staging.buffer, nullp());
         backend.fns.freeMemory(backend.device, queue.backend.frames[i].staging.memory, nullp());
@@ -802,10 +802,9 @@ pub struct Device {
 // are any, which waits for the acquired swapchain image if nothing did,
 // signals 'signalCount' semaphores and the frame's fence (a signal covers
 // every command submitted before it), and moves on to the next frame
-fn endFrameSignalling(device: &uni Device, signalCount: u32, signals: *vulkan.SemaphoreSubmitInfo) bool {
+fn endFrameSignalling(device: &mut Device, signalCount: u32, signals: *vulkan.SemaphoreSubmitInfo) bool {
   let i = usize.from(device.queue.backend.frameIndex);
-  let fence = device.queue.backend.frames[i].fence;
-  let ok = submitCommands(&uni device.queue, nullCommandBuffer(), fence,
+  let ok = submitCommands(&mut device.queue, nullCommandBuffer(), device.queue.backend.frames[i].fence,
     signalCount, signals);
   device.queue.backend.frames[i].pending = ok;
   device.queue.backend.frameIndex = (device.queue.backend.frameIndex + 1u32) % FRAMES_IN_FLIGHT;
@@ -844,7 +843,7 @@ fn allocateFlagged(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalD
   let flags = vulkan.MemoryAllocateFlagsInfo(flags: vulkan.MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT);
   let mai = vulkan.MemoryAllocateInfo(pNext: if addressable { &flags as *u8 } else { null },
     allocationSize: req.size, memoryTypeIndex: typeIndex);
-  check(fns.allocateMemory(device, &mai, nullp(), &uni memory), "vkAllocateMemory");
+  check(fns.allocateMemory(device, &mai, nullp(), &mut memory), "vkAllocateMemory");
   memory
 }
 
@@ -882,10 +881,10 @@ fn allocateBuffer(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalDe
   let mapped = mapping != 0u32;
   let bci = vulkan.BufferCreateInfo(size: size, usage: usage, pQueueFamilyIndices: null);
   var buffer = vulkan.Buffer(0u64);
-  if !check(fns.createBuffer(device, &bci, nullp(), &uni buffer), "vkCreateBuffer") { return result; }
+  if !check(fns.createBuffer(device, &bci, nullp(), &mut buffer), "vkCreateBuffer") { return result; }
   result.buffer = buffer;
   var req = zeroed[vulkan.MemoryRequirements]();
-  fns.getBufferMemoryRequirements(device, buffer, &uni req);
+  fns.getBufferMemoryRequirements(device, buffer, &mut req);
   var memory = vulkan.DeviceMemory(0u64);
   if mapped {
     let typeIndex = mappedMemoryType(props, req.memoryTypeBits, mapping);
@@ -896,7 +895,7 @@ fn allocateBuffer(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalDe
     result.coherent = (props.memoryTypes[usize.from(typeIndex)].propertyFlags
       & vulkan.MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0u32;
     let mai = vulkan.MemoryAllocateInfo(allocationSize: req.size, memoryTypeIndex: typeIndex);
-    check(fns.allocateMemory(device, &mai, nullp(), &uni memory), "vkAllocateMemory");
+    check(fns.allocateMemory(device, &mai, nullp(), &mut memory), "vkAllocateMemory");
   } else {
     memory = allocateFlagged(fns, device, props, &req, vulkan.MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
       (usage & vulkan.BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0u32);
@@ -906,7 +905,7 @@ fn allocateBuffer(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalDe
   check(fns.bindBufferMemory(device, buffer, memory, 0u64), "vkBindBufferMemory");
   if mapped {
     var p = nullp();
-    if check(fns.mapMemory(device, memory, 0u64, vulkan.WHOLE_SIZE, 0u32, &uni p), "vkMapMemory") {
+    if check(fns.mapMemory(device, memory, 0u64, vulkan.WHOLE_SIZE, 0u32, &mut p), "vkMapMemory") {
       result.mapped = p;
     }
   }
@@ -916,7 +915,7 @@ fn allocateBuffer(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalDe
 // A 2-D image 'width' by 'height' of 'format' and Vulkan's 'usage', in the
 // GPU's memory, of its own, and a view of all of it
 fn makeImage(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalDeviceMemoryProperties, width: u32, height: u32,
-    format: u32, usage: u32, image: &uni vulkan.Image, memory: &uni vulkan.DeviceMemory, view: &uni vulkan.ImageView) bool {
+    format: u32, usage: u32, image: &mut vulkan.Image, memory: &mut vulkan.DeviceMemory, view: &mut vulkan.ImageView) bool {
   makeImageLevels(fns, device, props, width, height, format, usage, 1u32, 1u32, 0u32, false, image, memory, view)
 }
 
@@ -924,8 +923,8 @@ fn makeImage(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalDeviceM
 // (cube-compatible, say); the view is of every level and layer, 2-D or, with
 // several layers, a 2-D array. A 'volume' is 3-D, 'layers' deep, its view 3-D.
 fn makeImageLevels(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalDeviceMemoryProperties, width: u32, height: u32,
-    format: u32, usage: u32, levels: u32, layers: u32, flags: u32, volume: bool, image: &uni vulkan.Image,
-    memory: &uni vulkan.DeviceMemory, view: &uni vulkan.ImageView) bool {
+    format: u32, usage: u32, levels: u32, layers: u32, flags: u32, volume: bool, image: &mut vulkan.Image,
+    memory: &mut vulkan.DeviceMemory, view: &mut vulkan.ImageView) bool {
   var imageType = vulkan.IMAGE_TYPE_2D;
   var depth = 1u32;
   var arrayLayers = layers;
@@ -939,7 +938,7 @@ fn makeImageLevels(fns: &DevFns, device: vulkan.Device, props: &vulkan.PhysicalD
     pQueueFamilyIndices: null);
   if !check(fns.createImage(device, &ici, nullp(), image), "vkCreateImage") { return false; }
   var req = zeroed[vulkan.MemoryRequirements]();
-  fns.getImageMemoryRequirements(device, *image, &uni req);
+  fns.getImageMemoryRequirements(device, *image, &mut req);
   *memory = allocate(fns, device, props, &req, vulkan.MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   if memory.h == 0u64 { return false; }
   if !check(fns.bindImageMemory(device, *image, *memory, 0u64), "vkBindImageMemory") { return false; }
@@ -967,7 +966,7 @@ fn makePipelineLayout(fns: &DevFns, device: vulkan.Device, setCount: u32, sets: 
     pSetLayouts: sets as *vulkan.DescriptorSetLayout, pushConstantRangeCount: ranges,
     pPushConstantRanges: &range as *vulkan.PushConstantRange);
   var layout = vulkan.PipelineLayout(0u64);
-  check(fns.createPipelineLayout(device, &ci, nullp(), &uni layout), "vkCreatePipelineLayout");
+  check(fns.createPipelineLayout(device, &ci, nullp(), &mut layout), "vkCreatePipelineLayout");
   result.backend.layout = layout;
   result
 }

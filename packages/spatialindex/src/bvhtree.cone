@@ -38,7 +38,7 @@ struct BvhTree {
 
   fn isLeaf(self: &, n: u32) bool {nodes[usize.from(n)].b == NONE}
 
-  fn alloc(self: &uni) u32 {
+  fn alloc(self: &mut) u32 {
     if free != NONE {
       let n = free;
       free = nodes[usize.from(n)].parent;
@@ -53,19 +53,19 @@ struct BvhTree {
     n
   }
 
-  fn release(self: &uni, n: u32) {
+  fn release(self: &mut, n: u32) {
     nodes[usize.from(n)].parent = free;
     nodes[usize.from(n)].height = -1i32;
     free = n;
   }
 
-  fn clear(self: &uni) {
+  fn clear(self: &mut) {
     nodes.clear();
     root = NONE;
     free = NONE;
   }
 
-  fn newLeaf(self: &uni, slot: u32, fat: Aabb3) u32 {
+  fn newLeaf(self: &mut, slot: u32, fat: Aabb3) u32 {
     let n = alloc();
     nodes[usize.from(n)].box = fat;
     nodes[usize.from(n)].a = slot;
@@ -77,7 +77,7 @@ struct BvhTree {
   // ---- dynamic insertion and removal ----
 
   // Puts a leaf (already holding its box) into the tree
-  fn insertLeaf(self: &uni, leaf: u32) {
+  fn insertLeaf(self: &mut, leaf: u32) {
     if root == NONE {
       root = leaf;
       nodes[usize.from(leaf)].parent = NONE;
@@ -123,7 +123,7 @@ struct BvhTree {
   }
 
   // From a node to the root: rebalance, then refit height and box
-  fn walkUp(self: &uni, from: u32) {
+  fn walkUp(self: &mut, from: u32) {
     var index = from;
     while index != NONE {
       index = balance(index);
@@ -136,7 +136,7 @@ struct BvhTree {
   }
 
   // Takes a leaf out of the tree (the leaf node stays allocated)
-  fn removeLeaf(self: &uni, leaf: u32) {
+  fn removeLeaf(self: &mut, leaf: u32) {
     if leaf == root {
       root = NONE;
       return;
@@ -163,7 +163,7 @@ struct BvhTree {
   // Box2D 2.4's rotation: if one child of 'ia' is two taller than the other,
   // lift the taller one over 'ia' (swapping 'ia' with it) and keep, of the
   // lifted node's children, the taller under it. Returns the new top.
-  fn balance(self: &uni, ia: u32) u32 {
+  fn balance(self: &mut, ia: u32) u32 {
     let a = usize.from(ia);
     if nodes[a].b == NONE || nodes[a].height < 2i32 {return ia;}
     let ib = nodes[a].a;
@@ -247,7 +247,7 @@ struct BvhTree {
   // ---- refit ----
 
   // Recomputes the boxes of every ancestor of a leaf from its children
-  fn refitUp(self: &uni, from: u32) {
+  fn refitUp(self: &mut, from: u32) {
     var index = from;
     while index != NONE {
       let c1 = nodes[usize.from(index)].a;
@@ -259,13 +259,13 @@ struct BvhTree {
 
   // Recomputes every internal node's box, children before parents, given the
   // leaf boxes as they now stand. Heights are left as they are.
-  fn refitAll(self: &uni) {
+  fn refitAll(self: &mut) {
     if root == NONE {return;}
     var order = List[u32]();
     var stack = List[u32]();
     stack.push(root);
     while stack.len() > 0usize {
-      let n = popU32(&uni stack);
+      let n = popU32(&mut stack);
       if nodes[usize.from(n)].b != NONE {
         order.push(n);
         stack.push(nodes[usize.from(n)].a);
@@ -288,7 +288,7 @@ struct BvhTree {
     var stack = List[u32]();
     stack.push(root);
     while stack.len() > 0usize {
-      let n = popU32(&uni stack);
+      let n = popU32(&mut stack);
       if nodes[usize.from(n)].b != NONE {
         total = total + area(nodes[usize.from(n)].box);
         stack.push(nodes[usize.from(n)].a);
@@ -303,17 +303,16 @@ struct BvhTree {
 
   // Throws the tree away and builds one over the given leaves (nodes already
   // allocated with their boxes) by binned SAH
-  fn buildFrom(self: &uni, work: &uni List[BuildItem]) {
+  fn buildFrom(self: &mut, work: &mut List[BuildItem]) {
     if work.len() == 0usize {
       root = NONE;
       return;
     }
-    let n = work.len();
-    root = buildRange(work, 0usize, n);
+    root = buildRange(work, 0usize, work.len());
     nodes[usize.from(root)].parent = NONE;
   }
 
-  fn buildRange(self: &uni, work: &uni List[BuildItem], lo: usize, hi: usize) u32 {
+  fn buildRange(self: &mut, work: &mut List[BuildItem], lo: usize, hi: usize) u32 {
     if hi - lo == 1usize {return work[lo].node;}
     // bounds of the centroids
     var cb = Aabb3();

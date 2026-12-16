@@ -21,10 +21,10 @@ fn noEnd() {}
 // XR_KHR_vulkan_enable2 does (xrCreateVulkanInstanceKHR adds the extensions a
 // headset needs). 'user' is whatever the caller gave 'createWith'; the
 // answer is the VkResult.
-pub alias InstanceMaker = &fn(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instance: &uni vulkan.Instance) i32;
+pub alias InstanceMaker = &fn(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instance: &mut vulkan.Instance) i32;
 
 // The maker of every instance but a runtime's: vkCreateInstance
-fn makeInstanceDirect(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instance: &uni vulkan.Instance) i32 {
+fn makeInstanceDirect(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instance: &mut vulkan.Instance) i32 {
   vulkan.createInstance(createInfo, nullp(), instance)
 }
 
@@ -101,7 +101,7 @@ pub struct Instance {
       return result;
     }
     var version = 0u32;
-    if !check(vulkan.enumerateInstanceVersion(&uni version), "vkEnumerateInstanceVersion") { return result; }
+    if !check(vulkan.enumerateInstanceVersion(&mut version), "vkEnumerateInstanceVersion") { return result; }
     if version < vulkan.API_VERSION_1_3 {
       fail("the Vulkan loader is older than Vulkan 1.3");
       return result;
@@ -167,7 +167,7 @@ pub struct Instance {
       enabledLayerCount: layerCount, ppEnabledLayerNames: &layers as **u8,
       enabledExtensionCount: next, ppEnabledExtensionNames: &exts as **u8);
     var handle = 0usize as vulkan.Instance;
-    if !check(maker(user, &ci, &uni handle), "vkCreateInstance") { return result; }
+    if !check(maker(user, &ci, &mut handle), "vkCreateInstance") { return result; }
     result.backend.handle = handle;
     result.backend.fns = Arc[imm, vulkan.InstanceFns](vulkan.InstanceFns.load(handle));
     let ifns = result.backend.fns;
@@ -177,7 +177,7 @@ pub struct Instance {
     }
     if result.debugMessages && ifns.hasDebugUtils() {
       var messenger = vulkan.DebugUtilsMessengerEXT(0u64);
-      if check(ifns.createDebugUtilsMessengerEXT(handle, &dbg, nullp(), &uni messenger), "vkCreateDebugUtilsMessengerEXT") {
+      if check(ifns.createDebugUtilsMessengerEXT(handle, &dbg, nullp(), &mut messenger), "vkCreateDebugUtilsMessengerEXT") {
         result.backend.messenger = messenger;
       }
     }
@@ -219,16 +219,16 @@ pub struct Instance {
     if self.isValid() {
       // How many devices, asked first; every one is considered
       var n = 0u32;
-      let counted = check(backend.fns.enumeratePhysicalDevices(backend.handle, &uni n, null), "vkEnumeratePhysicalDevices");
+      let counted = check(backend.fns.enumeratePhysicalDevices(backend.handle, &mut n, null), "vkEnumeratePhysicalDevices");
       var devices = List[vulkan.PhysicalDevice]();
       devices.resize(usize.from(n), 0usize as vulkan.PhysicalDevice);
-      if counted && check(backend.fns.enumeratePhysicalDevices(backend.handle, &uni n, devices.viewMut() as *vulkan.PhysicalDevice),
+      if counted && check(backend.fns.enumeratePhysicalDevices(backend.handle, &mut n, devices.viewMut() as *vulkan.PhysicalDevice),
           "vkEnumeratePhysicalDevices") {
         devices.truncate(usize.from(n));
         var i = 0usize;
         while i < devices.len() {
           var family = 0u32;
-          let score = adapterScore(&backend.fns, *devices[i], surface.backend.surface, powerPreference, true, &uni family);
+          let score = adapterScore(&backend.fns, *devices[i], surface.backend.surface, powerPreference, true, &mut family);
           if score > chosenScore {
             chosen = *devices[i];
             chosenFamily = family;
@@ -253,7 +253,7 @@ pub struct Instance {
   pub fn requestAdapterFor(self: &, physical: vulkan.PhysicalDevice) Adapter {
     var family = 0u32;
     let score = if self.isValid() {
-      adapterScore(&backend.fns, physical, vulkan.SurfaceKHR(0u64), POWER_PREFERENCE_HIGH_PERFORMANCE, false, &uni family)
+      adapterScore(&backend.fns, physical, vulkan.SurfaceKHR(0u64), POWER_PREFERENCE_HIGH_PERFORMANCE, false, &mut family)
     } else {
       0
     };
@@ -271,7 +271,7 @@ pub struct Instance {
   pub fn requestAdapterForSurface(self: &, physical: vulkan.PhysicalDevice, surface: &Surface) Adapter {
     var family = 0u32;
     let score = if self.isValid() {
-      adapterScore(&backend.fns, physical, surface.backend.surface, POWER_PREFERENCE_HIGH_PERFORMANCE, true, &uni family)
+      adapterScore(&backend.fns, physical, surface.backend.surface, POWER_PREFERENCE_HIGH_PERFORMANCE, true, &mut family)
     } else {
       0
     };
@@ -286,9 +286,9 @@ pub struct Instance {
   // The Adapter record of the GPU 'chosen', whose graphics queue family is 'chosenFamily'
   fn describeAdapter(self: &, chosen: vulkan.PhysicalDevice, chosenFamily: u32) Adapter {
     var props = zeroed[vulkan.PhysicalDeviceProperties]();
-    backend.fns.getPhysicalDeviceProperties(chosen, &uni props);
+    backend.fns.getPhysicalDeviceProperties(chosen, &mut props);
     var name = String();
-    appendCStr(&uni name, &uni props.deviceName as *u8);
+    appendCStr(&mut name, &mut props.deviceName as *u8);
     var version = String();
     version <- u64.from(vulkan.apiVersionMajor(props.apiVersion));
     version.appendByte('.');
@@ -317,7 +317,7 @@ pub struct Instance {
 // draws and presents. 'swapchain': the GPU must offer VK_KHR_swapchain (one that
 // draws to a window must; one that draws to a headset's images need not)
 fn adapterScore(ifns: &InstFns, physical: vulkan.PhysicalDevice, surface: vulkan.SurfaceKHR, powerPreference: u32, swapchain: bool,
-    family: &uni u32) i32 {
+    family: &mut u32) i32 {
   var discrete = 3;
   var integrated = 2;
   if powerPreference == POWER_PREFERENCE_LOW_POWER {
@@ -325,26 +325,26 @@ fn adapterScore(ifns: &InstFns, physical: vulkan.PhysicalDevice, surface: vulkan
     integrated = 3;
   }
   var props = zeroed[vulkan.PhysicalDeviceProperties]();
-  ifns.getPhysicalDeviceProperties(physical, &uni props);
+  ifns.getPhysicalDeviceProperties(physical, &mut props);
   if props.apiVersion < vulkan.API_VERSION_1_3 { return 0; }
   if swapchain && !hasDeviceExtension(ifns, physical, "VK_KHR_swapchain") { return 0; }
 
   var f13 = vulkan.PhysicalDeviceVulkan13Features();
   var f2 = vulkan.PhysicalDeviceFeatures2(pNext: &mut f13 as *u8, features: zeroed[vulkan.PhysicalDeviceFeatures]());
-  ifns.getPhysicalDeviceFeatures2(physical, &uni f2);
+  ifns.getPhysicalDeviceFeatures2(physical, &mut f2);
   if f13.dynamicRendering != vulkan.TRUE || f13.synchronization2 != vulkan.TRUE { return 0; }
 
   // How many families, asked first, then all of them
   var n = 0u32;
-  ifns.getPhysicalDeviceQueueFamilyProperties(physical, &uni n, null);
+  ifns.getPhysicalDeviceQueueFamilyProperties(physical, &mut n, null);
   var families = List[vulkan.QueueFamilyProperties]();
   families.resize(usize.from(n), zeroed[vulkan.QueueFamilyProperties]());
-  ifns.getPhysicalDeviceQueueFamilyProperties(physical, &uni n, families.viewMut() as *vulkan.QueueFamilyProperties);
+  ifns.getPhysicalDeviceQueueFamilyProperties(physical, &mut n, families.viewMut() as *vulkan.QueueFamilyProperties);
   families.truncate(usize.from(n));
   var i = 0u32;
   while i < n {
     var presents = vulkan.TRUE;       // with no surface, any queue family that draws
-    if surface.h != 0u64 { ifns.getPhysicalDeviceSurfaceSupportKHR(physical, i, surface, &uni presents); }
+    if surface.h != 0u64 { ifns.getPhysicalDeviceSurfaceSupportKHR(physical, i, surface, &mut presents); }
     if (families[usize.from(i)].queueFlags & vulkan.QUEUE_GRAPHICS_BIT) != 0u32 && presents == vulkan.TRUE {
       *family = i;
       if props.deviceType == vulkan.PHYSICAL_DEVICE_TYPE_DISCRETE_GPU { return discrete; }
@@ -394,7 +394,7 @@ struct AdapterBackend {
 // (xrCreateVulkanDeviceKHR adds the extensions a headset needs). 'user' is
 // whatever the caller gave 'requestDeviceVia'; the answer is the VkResult.
 pub alias DeviceMaker = &fn(user: *u8, physical: vulkan.PhysicalDevice, createInfo: &vulkan.DeviceCreateInfo,
-  device: &uni vulkan.Device) i32;
+  device: &mut vulkan.Device) i32;
 
 // The optional features a device made through 'requestDeviceVia' may ask for
 pub struct DeviceFeatures {
@@ -405,7 +405,7 @@ pub struct DeviceFeatures {
 // What the layer's own path passes where a maker is asked for: it makes the
 // device itself, with vkCreateDevice, and never calls this
 fn makeDeviceDirect(user: *u8, physical: vulkan.PhysicalDevice, createInfo: &vulkan.DeviceCreateInfo,
-    device: &uni vulkan.Device) i32 {
+    device: &mut vulkan.Device) i32 {
   vulkan.ERROR_INITIALIZATION_FAILED
 }
 
@@ -471,7 +471,7 @@ pub struct Adapter {
     var accel = vulkan.PhysicalDeviceAccelerationStructureFeaturesKHR(pNext: &mut rq as *u8);
     var address = vulkan.PhysicalDeviceBufferDeviceAddressFeatures(pNext: &mut accel as *u8);
     var available = vulkan.PhysicalDeviceFeatures2(pNext: &mut address as *u8, features: zeroed[vulkan.PhysicalDeviceFeatures]());
-    backend.fns.getPhysicalDeviceFeatures2(backend.physical, &uni available);
+    backend.fns.getPhysicalDeviceFeatures2(backend.physical, &mut available);
     address.bufferDeviceAddress == vulkan.TRUE && accel.accelerationStructure == vulkan.TRUE && rq.rayQuery == vulkan.TRUE
   }
 
@@ -494,7 +494,7 @@ pub struct Adapter {
     var heaps = List[MemoryHeapInfo]();
     if !self.isValid() { return heaps; }
     var memory = zeroed[vulkan.PhysicalDeviceMemoryProperties]();
-    backend.fns.getPhysicalDeviceMemoryProperties(backend.physical, &uni memory);
+    backend.fns.getPhysicalDeviceMemoryProperties(backend.physical, &mut memory);
     var h = 0usize;
     while h < usize.from(memory.memoryHeapCount) && h < 16usize {
       heaps.push(MemoryHeapInfo(memory.memoryHeaps[h].size, (memory.memoryHeaps[h].flags & vulkan.MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0u32));
@@ -572,9 +572,9 @@ pub struct Adapter {
     // where the GPU has it (every desktop one does), else samplers filter
     // trilinearly only ('Device.maxAnisotropy' is 0)
     var props = zeroed[vulkan.PhysicalDeviceProperties]();
-    backend.fns.getPhysicalDeviceProperties(backend.physical, &uni props);
+    backend.fns.getPhysicalDeviceProperties(backend.physical, &mut props);
     var available = vulkan.PhysicalDeviceFeatures2(pNext: null, features: zeroed[vulkan.PhysicalDeviceFeatures]());
-    backend.fns.getPhysicalDeviceFeatures2(backend.physical, &uni available);
+    backend.fns.getPhysicalDeviceFeatures2(backend.physical, &mut available);
     var enabled = zeroed[vulkan.PhysicalDeviceFeatures]();
     if available.features.raw[vulkan.FEATURE_SAMPLER_ANISOTROPY] == vulkan.TRUE && props.limits.maxSamplerAnisotropy >= 1. {
       enabled.raw[vulkan.FEATURE_SAMPLER_ANISOTROPY] = vulkan.TRUE;
@@ -599,9 +599,9 @@ pub struct Adapter {
       pEnabledFeatures: &enabled as *vulkan.PhysicalDeviceFeatures);
     var device = 0usize as vulkan.Device;
     let made = if external {
-      maker(user, backend.physical, &dci, &uni device)
+      maker(user, backend.physical, &dci, &mut device)
     } else {
-      backend.fns.createDevice(backend.physical, &dci, nullp(), &uni device)
+      backend.fns.createDevice(backend.physical, &dci, nullp(), &mut device)
     };
     if !check(made, "vkCreateDevice") { return result; }
     result.backend.device = device;
@@ -624,17 +624,17 @@ pub struct Adapter {
       result.rayTracing = result.backend.ray.found;
     }
     var queue = 0usize as vulkan.Queue;
-    fns.getDeviceQueue(device, backend.queueFamily, 0u32, &uni queue);
+    fns.getDeviceQueue(device, backend.queueFamily, 0u32, &mut queue);
     result.queue.backend.handle = queue;
     result.queue.backend.device = device;
-    backend.fns.getPhysicalDeviceMemoryProperties(backend.physical, &uni result.queue.backend.memory);
+    backend.fns.getPhysicalDeviceMemoryProperties(backend.physical, &mut result.queue.backend.memory);
 
     // Timestamps, if the queue keeps time: a tick's length
     var n = 0u32;
-    backend.fns.getPhysicalDeviceQueueFamilyProperties(backend.physical, &uni n, null);
+    backend.fns.getPhysicalDeviceQueueFamilyProperties(backend.physical, &mut n, null);
     var families = List[vulkan.QueueFamilyProperties]();
     families.resize(usize.from(n), zeroed[vulkan.QueueFamilyProperties]());
-    backend.fns.getPhysicalDeviceQueueFamilyProperties(backend.physical, &uni n, families.viewMut() as *vulkan.QueueFamilyProperties);
+    backend.fns.getPhysicalDeviceQueueFamilyProperties(backend.physical, &mut n, families.viewMut() as *vulkan.QueueFamilyProperties);
     families.truncate(usize.from(n));
     if backend.queueFamily < n && families[usize.from(backend.queueFamily)].timestampValidBits > 0u32 {
       result.timestampPeriod = props.limits.timestampPeriod;
@@ -649,10 +649,10 @@ pub struct Adapter {
     var i = 0usize;
     while i < 2usize {
       var fence = vulkan.Fence(0u64);
-      check(fns.createFence(device, &fci, nullp(), &uni fence), "vkCreateFence");
+      check(fns.createFence(device, &fci, nullp(), &mut fence), "vkCreateFence");
       result.queue.backend.frames[i].fence = fence;
       var pool = vulkan.CommandPool(0u64);
-      check(fns.createCommandPool(device, &pci, nullp(), &uni pool), "vkCreateCommandPool");
+      check(fns.createCommandPool(device, &pci, nullp(), &mut pool), "vkCreateCommandPool");
       result.queue.backend.frames[i].pool = pool;
       i = i + 1usize;
     }
