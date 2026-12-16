@@ -13,33 +13,33 @@
 //
 //   let done: OneshotSender[Result[ChildExit, AnyError]] ...
 //   let child, out, err = runChild(args, dir, done);   // launches args[0] (process.launch) in dir ("" here)
-//   // walk 'out' and 'err', each as any source; 'child.kill()' ends it
+//   // walk `out` and `err`, each as any source; `child.kill()` ends it
 //
 // The two streams are independent (one held back does not stop the other, and a child that fills its error pipe
-// is not deadlocked by our reading its output). The exit is told on 'done' once, and only after BOTH streams have
-// ended, whichever way each did: so BOTH ARE WALKED TO THEIR END, OR DROPPED. An Err on 'done' is a child that
+// is not deadlocked by our reading its output). The exit is told on `done` once, and only after BOTH streams have
+// ended, whichever way each did: so BOTH ARE WALKED TO THEIR END, OR DROPPED. An Err on `done` is a child that
 // could not be started or whose pipes or wait could not be set up; both streams are then an Err.
 //
 // KILL WHEN NOTHING IS LEFT READING, OR ON A CANCEL. A stream is HELD until it ends or is dropped.
 //   - A stream dropped before its end, walked or not, while the other is still held, is read on to its end and
 //     thrown away, so the child cannot block on a full pipe: wanting only the output is no reason to end it.
 //   - Dropping the last stream still held, before its end, has the child killed, with the programs it started.
-//   - So does a cancel (or the deadline) of the group 'runChild' was called in, whether or not anything is
+//   - So does a cancel (or the deadline) of the group `runChild` was called in, whether or not anything is
 //     walking then: a stream whose child was killed so ends in an Err holding cancelgroups.Cancelled, never as whole.
 //   - A stream cut off at a step (its walker's group cancelled, or its wrapper in stages.ahead, transformed or
 //     digested dropped with a read in flight) is a stream let go of, and counts as dropped: read on and thrown
 //     away while the other is held, the child killed when it was the last held. The two cuts are not told apart.
-// 'kill' ends the child on request, and the streams then end as whole.
+// `kill` ends the child on request, and the streams then end as whole.
 //
-// THE INPUT is NUL, unless 'input' is given (ChildInput(from, done)): the child is launched with a pipe for its
-// input and 'from' is walked into it (pipeSink, with 'done'). Its end or failure does not stop the child, and the
+// THE INPUT is NUL, unless `input` is given (ChildInput(from, done)): the child is launched with a pipe for its
+// input and `from` is walked into it (pipeSink, with `done`). Its end or failure does not stop the child, and the
 // exit does not wait for it.
 //
 // A KILL AFTER THE EXIT. Once the exit is known the child is not killed again (its pid may belong to another
-// process by then); a 'kill' that arrives in the short time between the loop's reaping and this actor's learning
+// process by then); a `kill` that arrives in the short time between the loop's reaping and this actor's learning
 // of it is the one case left, as in process.Child's note.
 //
-// THE EXIT WAITS FOR THE PIPES. A grandchild the child left holding a pipe delays the stream's end and so 'done',
+// THE EXIT WAITS FOR THE PIPES. A grandchild the child left holding a pipe delays the stream's end and so `done`,
 // even after the child itself is gone. A kill ends the programs the child started as well (a job object on
 // Windows, a process group on Linux), which releases the pipes.
 
@@ -76,15 +76,18 @@ async fn readPipe(pipe: Pipe) yields fn(back: Option[IoBuf]) PieceItem {
   }
 }
 
+/// Makes a generator that reads the pipe piece by piece.
 pub fn pipeSource(pipe: Pipe) PieceGen {
   Uni(readPipe(pipe))
 }
 
 // ---- a child ----
 
-// A child's standard input: 'from' is walked into it, and 'done' told as pipeSink tells it
+/// A child's standard input: `from` is walked into it, and `done` told as pipeSink tells it
 pub struct ChildInput is Move, Sendable {
+  /// The generator walked into the child's standard input.
   pub from: PieceGen;
+  /// Told the bytes written, or the error, when the walk ends.
   pub done: OneshotSender[Result[u64, AnyError]];
 }
 
@@ -173,7 +176,7 @@ async fn childStream(boss: ChildStages, which: u32, var hold: StreamHold) yields
   }
 }
 
-// A child process, its pipes and its exit. 'runChild' makes one
+/// A child process, its pipes and its exit. `runChild` makes one
 pub actor ChildStages {
   done: Option[OneshotSender[Result[ChildExit, AnyError]]];
   input: Option[ChildInput];
@@ -197,6 +200,7 @@ pub actor ChildStages {
   exitKnown: bool;
   told: bool;
 
+  /// Makes the stages of a child process: `done` is told how it exited, and `input`, if any, is walked into its standard input.
   pub fn init(self: &new, done: OneshotSender[Result[ChildExit, AnyError]], input: Option[ChildInput]) {
     *self = Self(done: Some[OneshotSender[Result[ChildExit, AnyError]]](done), input: input,
       proc: None[process.Child], out: Pipe.none(), err: Pipe.none(), settled: false, failed: false,
@@ -205,7 +209,7 @@ pub actor ChildStages {
       watching: None[CancelGroup], exit: None[Result[ChildExit, AnyError]], exitKnown: false, told: false);
   }
 
-  // Launches args (args[0] the program) in dir and waits for its exit
+  /// Launches args (args[0] the program) in dir and waits for its exit
   pub async fn start(self, args: List[String], dir: Path) {
     let held = selfactor.clone();     // the child is reaped and its exit told even if nothing else holds this actor
     var wantsIn = false;
@@ -347,7 +351,7 @@ pub actor ChildStages {
     }
   }
 
-  // End the child and every program it started, if it is running
+  /// End the child and every program it started, if it is running
   pub async fn kill(self) {
     self.end();
   }
@@ -360,8 +364,8 @@ pub actor ChildStages {
     }
   }
 
-  // The child's output (0) or error (1) pipe, once it is launched. For this package's own generators, not for
-  // users, as are 'wasCut', 'streamOver' and 'streamDropped': public only so that they can send them
+  /// The child's output (0) or error (1) pipe, once it is launched. For this package's own generators, not for
+  /// users, as are `wasCut`, `streamOver` and `streamDropped`: public only so that they can send them
   pub async fn take(self, which: u32) Result[Pipe, AnyError] {
     if !settled {
       let me = selfactor;
@@ -393,20 +397,20 @@ pub actor ChildStages {
     match b { case var Some(rp) { rp.answer(true); } case is None {} }
   }
 
-  // Whether the child was killed for a cancel of the group. For this package's generators
+  /// Whether the child was killed for a cancel of the group. For this package's generators
   pub async fn wasCut(self) bool {
     cancelled
   }
 
-  // A stream ended (whole, or by a failure of its own). For this package's generators
+  /// A stream ended (whole, or by a failure of its own). For this package's generators
   pub async fn streamOver(self, which: u32) {
     self.letGoOf(which);
     ended = ended + 1u32;
     self.check();
   }
 
-  // A stream dropped before its end, with its pipe if it had taken it. While the other is held the pipe is
-  // drained; else nothing is left reading, and the child is stopped. For this package's generators
+  /// A stream dropped before its end, with its pipe if it had taken it. While the other is held the pipe is
+  /// drained; else nothing is left reading, and the child is stopped. For this package's generators
   pub async fn streamDropped(self, which: u32, p: Pipe) {
     self.letGoOf(which);
     if failed { return; }
@@ -509,7 +513,7 @@ pub actor ChildStages {
   }
 }
 
-// A child process, launched in the group of this call: its handle, its standard output and its standard error
+/// A child process, launched in the group of this call: its handle, its standard output and its standard error
 pub fn runChild(args: List[String], dir: Path, done: OneshotSender[Result[ChildExit, AnyError]],
     input: Option[ChildInput] = None[ChildInput]) ChildStages, PieceGen, PieceGen {
   let child = ChildStages(done, input);
