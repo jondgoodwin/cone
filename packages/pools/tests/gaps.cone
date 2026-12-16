@@ -1,0 +1,37 @@
+// What a GenPool does not do: a Handle is not tied to the pool it came from. Used with another pool of the same type
+// it is checked there like any handle, and this is today's behaviour, not a promise:
+// - where the other pool has no live entry in that cell at that generation, it reaches None;
+// - where the other pool's cell is at the same generation and live, it reaches that pool's own entry: the wrong one,
+//   but a live value of the right type, never stray memory.
+// (Ported from the retired package 'pool's gaps test, which could pin nothing and only described the hole.)
+
+mod gaps;
+
+import testing use *;
+import pools use *;
+
+struct Pt {
+  pub x: i64;
+  pub y: i64;
+}
+
+fn xOf(p: &GenPool[Pt], h: Handle) i64 {
+  match p.borrow(h) {
+    case let Some(v) { v.x }
+    case is None { -1 }
+  }
+}
+
+fn main() i32 {
+  var a = GenPool[Pt]();
+  var b = GenPool[Pt]();
+  let h = a.add(Pt(1, 2));
+  expectInt(xOf(&b, h), -1, "an empty pool has no entry for another pool's handle");
+  let g = b.add(Pt(7, 8));
+  expectInt(xOf(&a, h), 1, "its own pool reaches it");
+  expectInt(xOf(&b, h), 7, "another pool whose cell 0 is live at generation 1 reaches its own entry instead");
+  expectInt(xOf(&b, g), 7, "as its own handle does");
+  b.remove(g);
+  expectInt(xOf(&b, h), -1, "once that cell is freed the handle reaches nothing there");
+  done()
+}
