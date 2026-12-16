@@ -1,36 +1,53 @@
 // ======== The remesher ========
 
-// What to ask for. Make one with 'RemeshOptions.faces' or '.edge', then set
-// what else is wanted.
+/// What to ask for. Make one with `RemeshOptions.faces` or `.edge`, then set
+/// what else is wanted.
 pub struct RemeshOptions {
-  pub faces: u32;                // the face count aimed at (0: use edgeLength)
-  pub edgeLength: f32;           // the output's edge length (0: from 'faces')
-  pub creaseAngle: f32;          // radians; edges whose faces turn more are creases (0: none)
-  pub creaseChannel: bool;       // edges with "crease" above 0 are creases
-  pub guides: List[u32];         // pairs of source vertices joined by an edge the field must follow
-  pub density: String;           // a vertex channel of relative density ("": even)
-  pub symmetryAxis: i32;         // mirror plane normal: 0 x, 1 y, 2 z; -1 none
-  pub symmetryOffset: f32;       // where the plane cuts that axis
-  pub orientIterations: u32;     // smoothing passes at the finest level
+  /// The face count aimed at (0: use edgeLength).
+  pub faces: u32;
+  /// The output's edge length (0: from `faces`).
+  pub edgeLength: f32;
+  /// Radians; edges whose faces turn more are creases (0: none).
+  pub creaseAngle: f32;
+  /// Edges with "crease" above 0 are creases.
+  pub creaseChannel: bool;
+  /// Pairs of source vertices joined by an edge the field must follow.
+  pub guides: List[u32];
+  /// A vertex channel of relative density ("": even).
+  pub density: String;
+  /// Mirror plane normal: 0 x, 1 y, 2 z; -1 none.
+  pub symmetryAxis: i32;
+  /// Where the plane cuts that axis.
+  pub symmetryOffset: f32;
+  /// Smoothing passes at the finest level.
+  pub orientIterations: u32;
+  /// Smoothing passes of the position field at the finest level.
   pub positionIterations: u32;
-  pub relax: u32;                // tangent smoothing passes of the result
-  pub tolerance: f32;            // how far a lattice may disagree and still settle (in steps)
-  pub maxPolygon: u32;           // larger faces than this are dropped as holes
-  pub project: bool;             // lay the result on the source
-  pub carry: bool;               // carry the source's channels
+  /// Tangent smoothing passes of the result.
+  pub relax: u32;
+  /// How far a lattice may disagree and still settle (in steps).
+  pub tolerance: f32;
+  /// Larger faces than this are dropped as holes.
+  pub maxPolygon: u32;
+  /// Lay the result on the source.
+  pub project: bool;
+  /// Carry the source's channels.
+  pub carry: bool;
 
+  /// Options that aim at `n` faces, all else at its default.
   pub fn withFaces(n: u32) RemeshOptions {
     RemeshOptions(n, 0., 0., false, List[u32](), String(), -1i32, 0., 5u32, 6u32, 2u32, 0.3, 8u32, true, true)
   }
 
+  /// Options that aim at edges of length `len`, all else at its default.
   pub fn withEdge(len: f32) RemeshOptions {
     RemeshOptions(0u32, len, 0., false, List[u32](), String(), -1i32, 0., 5u32, 6u32, 2u32, 0.3, 8u32, true, true)
   }
 
-  // A guide: an edge of the source, (a, b) vertex numbers
+  /// A guide: an edge of the source, (a, b) vertex numbers
   pub fn addGuide(self: &uni, a: u32, b: u32) { guides.push(a); guides.push(b); }
 
-  // The path of source vertices (each a neighbour of the one before) as guides
+  /// The path of source vertices (each a neighbour of the one before) as guides
   pub fn addGuidePath(self: &uni, path: &List[u32], closed: bool) {
     var i = 0usize;
     while i + 1usize < path.len() { guides.push(*path[i]); guides.push(*path[i + 1usize]); i = i + 1usize; }
@@ -38,27 +55,46 @@ pub struct RemeshOptions {
   }
 }
 
-// The remesh and what it took
+/// The remesh and what it took
 pub struct Remesh {
+  /// The quad mesh.
   pub mesh: PolyMesh;
-  pub edgeLength: f32;           // the lattice spacing used
+  /// The lattice spacing used.
+  pub edgeLength: f32;
+  /// What went wrong, in words: empty when nothing did.
   pub problems: List[String];
-  pub workVertices: u32;         // the working mesh (source cut into triangles, long edges split)
+  /// The working mesh (source cut into triangles, long edges split).
+  pub workVertices: u32;
+  /// Triangles in the working mesh.
   pub workTriangles: u32;
+  /// Levels of the hierarchy the fields were solved over.
   pub levels: u32;
-  pub extracted: u32;            // faces read straight off the graph
-  pub polygonsSplit: u32;        // larger faces cut into quads
+  /// Faces read straight off the graph.
+  pub extracted: u32;
+  /// Larger faces cut into quads.
+  pub polygonsSplit: u32;
+  /// Holes in the result that were closed.
   pub holesFilled: u32;
-  pub clusters: u32;             // output vertices the fields settled on
-  pub graphEdges: u32;           // edges between them
-  pub merged: u32;               // source edges that joined two input vertices into one output vertex
-  pub stepped: u32;              // source edges that stepped one lattice cell
-  pub unsettled: u32;            // source edges the fields left undecided
-  pub orientError: f32;          // mean angle between neighbouring orientations (radians)
-  pub latticeError: f32;         // mean disagreement of neighbouring lattices (in steps)
-  pub fieldSeconds: f64;       // hierarchy and the two fields
+  /// Output vertices the fields settled on.
+  pub clusters: u32;
+  /// Edges between them.
+  pub graphEdges: u32;
+  /// Source edges that joined two input vertices into one output vertex.
+  pub merged: u32;
+  /// Source edges that stepped one lattice cell.
+  pub stepped: u32;
+  /// Source edges the fields left undecided.
+  pub unsettled: u32;
+  /// Mean angle between neighbouring orientations (radians).
+  pub orientError: f32;
+  /// Mean disagreement of neighbouring lattices (in steps).
+  pub latticeError: f32;
+  /// Hierarchy and the two fields.
+  pub fieldSeconds: f64;
+  /// Seconds spent extracting the faces.
   pub extractSeconds: f64;
-  pub finishSeconds: f64;        // assembling, settling, carrying channels
+  /// Assembling, settling, carrying channels.
+  pub finishSeconds: f64;
 }
 
 fn constraints(w: &Work, nrm: &List[Vec3], cori: &uni List[Vec3], ckind: &uni List[u32], vfeat: &uni List[u32]) {
@@ -124,8 +160,8 @@ fn weightedArea(w: &Work) f32 {
 
 fn seconds(i: Instant) f64 { i.elapsed().secondsF64() }
 
-// The source remeshed as quads. See the top of the file for the method and the
-// options.
+/// The source remeshed as quads. See the top of the file for the method and the
+/// options.
 pub fn quadRemesh(src: &PolyMesh, opt: &RemeshOptions) Remesh {
   var problems = List[String]();
   let t0 = Instant.now();

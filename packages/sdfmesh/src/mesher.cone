@@ -63,28 +63,41 @@ fn sqrtf(a: f32) f32 { a.sqrt() }
 fn len3(v: Vec3) f32 { sqrtf(v.x * v.x + v.y * v.y + v.z * v.z) }
 fn dot3(a: Vec3, b: Vec3) f32 { a.x * b.x + a.y * b.y + a.z * b.z }
 
-// A shape made into a surface net: vertices (one per piece of surface in a
-// crossed cell), their gradient normals, and quads, four vertex indices
-// each, counterclockwise seen from outside. 'toMesh' cuts the quads into
-// triangles; 'toPolyMesh' keeps them, for 'validate'
+/// A shape made into a surface net: vertices (one per piece of surface in a
+/// crossed cell), their gradient normals, and quads, four vertex indices
+/// each, counterclockwise seen from outside. `toMesh` cuts the quads into
+/// triangles; `toPolyMesh` keeps them, for `validate`
 pub struct SurfaceNet {
+  /// The vertices' positions.
   pub positions: List[Vec3];
+  /// The vertices' gradient normals, one for each position.
   pub normals: List[Vec3];
+  /// Four vertex indices for each quad, counterclockwise seen from outside.
   pub quads: List[u32];
+  /// The side of one grid cell.
   pub cellSize: f32;
-  pub cellsX: u32;               // the grid's cells along x, y and z
+  /// The grid's cells along x, y and z.
+  pub cellsX: u32;
+  /// The grid's cells along y.
   pub cellsY: u32;
+  /// The grid's cells along z.
   pub cellsZ: u32;
-  pub evaluations: u64;          // how many times the shape was asked its distance, in all
-  pub sampled: u64;              // of which at the grid's samples (of (cellsX + 1)(cellsY + 1)(cellsZ + 1))
-  pub blocks: u32;               // blocks in the sparse pass
-  pub blocksSkipped: u32;        // of which were far from the surface
+  /// How many times the shape was asked its distance, in all.
+  pub evaluations: u64;
+  /// Of which at the grid's samples (of (cellsX + 1)(cellsY + 1)(cellsZ + 1)).
+  pub sampled: u64;
+  /// Blocks in the sparse pass.
+  pub blocks: u32;
+  /// Of which were far from the surface.
+  pub blocksSkipped: u32;
 
+  /// How many vertices the net has.
   pub fn vertexCount(self: &) usize { positions.len() }
+  /// How many quads the net has.
   pub fn quadCount(self: &) usize { quads.len() / 4usize }
 
-  // Triangles: each quad cut along its shorter diagonal (the first, 0 to 2,
-  // when they are equal), the positions and normals as they are
+  /// Triangles: each quad cut along its shorter diagonal (the first, 0 to 2,
+  /// when they are equal), the positions and normals as they are
   pub fn toMesh(self: &) mesh.Mesh {
     var m = mesh.Mesh();
     var i = 0usize;
@@ -113,8 +126,8 @@ pub struct SurfaceNet {
     m
   }
 
-  // The quads as a half-edge mesh; a quad it cannot add is reported into
-  // 'problems' (none should be)
+  /// The quads as a half-edge mesh; a quad it cannot add is reported into
+  /// `problems` (none should be)
   pub fn toPolyMesh(self: &, problems: &uni List[String]) mesh.PolyMesh {
     var counts = List[u32].withCapacity(quads.len() / 4usize);
     var q = 0usize;
@@ -242,13 +255,13 @@ fn netTables() NetTables {
   NetTables(pieces, edgePiece)
 }
 
-// surfaceNet's tables of a cell's pieces packed as words, two for each of
-// the 256 ways a cell's corners fall (bit c set: corner c inside), for a
-// mesher that must split cells into the same pieces, as sdfmeshgpu's
-// kernels do. The first word holds edges 0 to 7's pieces, four bits each;
-// the second edges 8 to 11's in bits 0 to 15 and the cell's number of
-// pieces in bits 16 to 19. A piece of 15 is an edge the surface does not
-// cross
+/// surfaceNet's tables of a cell's pieces packed as words, two for each of
+/// the 256 ways a cell's corners fall (bit c set: corner c inside), for a
+/// mesher that must split cells into the same pieces, as sdfmeshgpu's
+/// kernels do. The first word holds edges 0 to 7's pieces, four bits each;
+/// the second edges 8 to 11's in bits 0 to 15 and the cell's number of
+/// pieces in bits 16 to 19. A piece of 15 is an edge the surface does not
+/// cross
 pub fn netTableWords() List[u32] {
   let tables = netTables();
   var out = List[u32].withCapacity(512usize);
@@ -296,13 +309,13 @@ fn pickAxis(a: usize, x: usize, y: usize, z: usize) usize {
   if a == 0usize { x } else if a == 1usize { y } else { z }
 }
 
-// The shape made into a surface net over 'box', in cubic cells 'cellSize' a
-// side. The grid covers the box and one cell more on every side, so a box
-// that holds the shape gives a closed mesh; a surface reaching the grid's
-// edge is left open there. 'relax' times, each vertex is moved along the
-// gradient by its distance (towards the surface), kept inside its cell; 0
-// leaves the average of the crossings. With 'sparse', blocks far from the
-// surface are not sampled (the result is the same)
+/// The shape made into a surface net over `box`, in cubic cells `cellSize` a
+/// side. The grid covers the box and one cell more on every side, so a box
+/// that holds the shape gives a closed mesh; a surface reaching the grid's
+/// edge is left open there. `relax` times, each vertex is moved along the
+/// gradient by its distance (towards the surface), kept inside its cell; 0
+/// leaves the average of the crossings. With `sparse`, blocks far from the
+/// surface are not sampled (the result is the same)
 pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sparse: bool) SurfaceNet {
   let tables = netTables();
   let cs = cellSize;
@@ -550,12 +563,12 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
     u32.from(blocksX * blocksY * blocksZ), blocksSkipped)
 }
 
-// Levels of detail: 'count' surface nets of the shape over 'box', the first
-// (level 0, the finest) in cells 'finest' a side, each next in cells twice
-// as large, sparse and relaxed 'relax' times. Each level is meshed on its
-// own from the field (none is simplified from another), so each is as
-// true to the shape as its cells allow; 'toMesh' makes each a mesh for a
-// renderer's chain of levels
+/// Levels of detail: `count` surface nets of the shape over `box`, the first
+/// (level 0, the finest) in cells `finest` a side, each next in cells twice
+/// as large, sparse and relaxed `relax` times. Each level is meshed on its
+/// own from the field (none is simplified from another), so each is as
+/// true to the shape as its cells allow; `toMesh` makes each a mesh for a
+/// renderer's chain of levels
 pub fn netLevels[S: Shape](shape: &S, box: Aabb3, finest: f32, count: u32, relax: u32) List[SurfaceNet] {
   var out = List[SurfaceNet].withCapacity(usize.from(count));
   var cell = finest;
