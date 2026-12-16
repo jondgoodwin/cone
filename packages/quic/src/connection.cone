@@ -474,7 +474,7 @@ pub struct Connection is Move {
   // ---------------------------------------------------------------------------
 
   /// One UDP payload that came from the peer.
-  pub fn handleInput(self: &uni, packet: &Array[u8], now: Instant) {
+  pub fn handleInput(self: &mut, packet: &Array[u8], now: Instant) {
     // OpenSSL's error queue is the thread's: another connection's leftovers on this worker are not this one's
     ERR_clear_error();
     self.expire(now);
@@ -509,9 +509,9 @@ pub struct Connection is Move {
   /// a time, round robin, several streams' into one packet where they fit;
   /// ngtcp2's own frames (the handshake, acknowledgements, flow control) ride
   /// with them or alone. A wake time that has come is acted on first.
-  pub fn pollTransmit(self: &uni, now: Instant) IoBuf {
+  pub fn pollTransmit(self: &mut, now: Instant) IoBuf {
     var spare: Option[IoBuf] = None;
-    self.pollTransmitWith(&uni spare, now)
+    self.pollTransmitWith(&mut spare, now)
   }
 
   /// The same, into a buffer the caller keeps: `spare` is the datagram's buffer when it holds one of
@@ -631,7 +631,7 @@ pub struct Connection is Move {
   }
 
   /// The stream's end, after what was written. False as for write.
-  pub fn finish(self: &uni, stream: i64) bool {
+  pub fn finish(self: &mut, stream: i64) bool {
     let p = self.writable(stream);
     if p == noStream {return false;}
     self.st(p).fin = true;
@@ -640,7 +640,7 @@ pub struct Connection is Move {
 
   /// Abandon a stream's sending half with an application code (RESET_STREAM):
   /// what was written and not yet sent goes nowhere.
-  pub fn reset(self: &uni, stream: i64, code: u64) bool {
+  pub fn reset(self: &mut, stream: i64, code: u64) bool {
     let p = self.cellOf(stream);
     if closed || p == noStream || self.st(p).gone || self.st(p).writeShut || !self.canSend(stream) {return false;}
     ngtcp2_conn_shutdown_stream_write(conn, 0u32, stream, code);
@@ -663,7 +663,7 @@ pub struct Connection is Move {
   /// The owner has used n more of a stream's received bytes: the peer may
   /// send that many more on it (see the package guide, CREDIT). A stream
   /// ngtcp2 has closed goes once its bytes are all released.
-  pub fn release(self: &uni, stream: i64, n: usize) {
+  pub fn release(self: &mut, stream: i64, n: usize) {
     let p = self.cellOf(stream);
     if n == 0usize || p == noStream {return;}
     let k = u64.from(n);
@@ -805,7 +805,7 @@ pub struct Connection is Move {
 
   /// Close the connection with an application error code (0: no error): the
   /// next pollTransmit writes the CONNECTION_CLOSE, and Closed follows.
-  pub fn close(self: &uni, code: u64) {
+  pub fn close(self: &mut, code: u64) {
     if closed {return;}
     match &closing {
       case let Some(c) {return;}
@@ -819,7 +819,7 @@ pub struct Connection is Move {
   // ---------------------------------------------------------------------------
 
   /// What happened next, once each; Nothing when nothing is new.
-  pub fn pollEvent(self: &uni) Event {
+  pub fn pollEvent(self: &mut) Event {
     match events.popFront() {
       case let Some(e) {return e;}
       case is None[Event] {}
@@ -1152,7 +1152,7 @@ pub struct Connection is Move {
   }
 
   // Remember the first failure, from ngtcp2's error
-  fn fail(self: &uni, code: i32, what: &str) {
+  fn fail(self: &mut, code: i32, what: &str) {
     var d = String.from(what);
     if code == errCrypto {
       let alert = ngtcp2_conn_get_tls_alert(conn);
@@ -1169,7 +1169,7 @@ pub struct Connection is Move {
         d.appendInt(i64.from(vr));
         d.append(")");
       }
-      sslErrors(&uni d);
+      sslErrors(&mut d);
     }
     self.failWith(QuicError(code, 0u32, d));
   }
@@ -1209,7 +1209,7 @@ pub struct Connection is Move {
   // A stream the peer can send no more on holds credit only for the bytes its
   // owner has not yet released (never under the floor): the rest of its
   // window returns to the budget
-  fn shrink(self: &uni, p: u32) {
+  fn shrink(self: &mut, p: u32) {
     let keep = if self.st(p).unreleased > floor {self.st(p).unreleased} else {floor};
     if self.st(p).window > keep {
       spare = spare + (self.st(p).window - keep);

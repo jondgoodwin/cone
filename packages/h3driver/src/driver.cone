@@ -538,18 +538,18 @@ pub struct Driver {
 
   // End a connection gracefully: a GOAWAY, what is open finishes, then the
   // close (see CONNECTIONS). False for one that has gone
-  pub fn close(self: &uni, lp: &uni Loop, conn: ConnId) bool {
+  pub fn close(self: &mut, lp: &mut Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
-    (match conns.borrowUniAt(conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.goAway();
+    conns.borrowMutAt(conn.index).unwrap().core.goAway();
     self.markDirty(conn.index);
     true
   }
 
   // End a connection now: every request on it Failed (Closed), the close
   // sent with H3_NO_ERROR
-  pub fn abort(self: &uni, lp: &uni Loop, conn: ConnId) bool {
+  pub fn abort(self: &mut, lp: &mut Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
-    let c = match conns.borrowUniAt(conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let c = conns.borrowMutAt(conn.index).unwrap();
     c.core.h.abort(http3.h3NoError);
     c.core.work = true;
     self.markDirty(conn.index);
@@ -667,10 +667,10 @@ pub struct Driver {
   }
 
   // A server's interim response (a 1xx) before its final one
-  pub fn sendInterim(self: &uni, req: ReqId, head: ResponseHead,
+  pub fn sendInterim(self: &mut, req: ReqId, head: ResponseHead,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     if !self.strmLive(req) {return false;}
-    let ok = (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.interimTo(RecId(req.index, req.gen), head, file, line);
+    let ok = conns.borrowMutAt(req.conn.index).unwrap().core.interimTo(RecId(req.index, req.gen), head, file, line);
     self.markDirty(req.conn.index);
     ok
   }
@@ -679,14 +679,14 @@ pub struct Driver {
   // in: None once taken (or dropped, the request having gone), or Some(buf)
   // back when the stream holds sendWatermark bytes in QUIC or writeWatermark
   // in HTTP/3 (Writable follows when there is room)
-  pub fn sendData(self: &uni, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &mut, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if !self.strmLive(req) {return None;}
     self.markDirty(req.conn.index);
-    (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.sendBody(RecId(req.index, req.gen), buf, file, line)
+    conns.borrowMutAt(req.conn.index).unwrap().core.sendBody(RecId(req.index, req.gen), buf, file, line)
   }
 
   // The body is whole: the stream's end follows it
-  pub fn finish(self: &uni, req: ReqId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finish(self: &mut, req: ReqId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.finishWith(req, HttpHeaders(), file, line);
   }
 
@@ -699,9 +699,9 @@ pub struct Driver {
 
   // The program is done with n bytes of a request's body that Data events
   // handed out: HTTP/3 may hand out more (see CREDIT AND MEMORY)
-  pub fn release(self: &uni, req: ReqId, n: usize) {
+  pub fn release(self: &mut, req: ReqId, n: usize) {
     if !self.connLive(req.conn) {return;}
-    (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.releaseBody(RecId(req.index, req.gen), n);
+    conns.borrowMutAt(req.conn.index).unwrap().core.releaseBody(RecId(req.index, req.gen), n);
     self.markDirty(req.conn.index);
   }
 
@@ -720,9 +720,9 @@ pub struct Driver {
   // Give a request up: its exchange is reset both ways
   // (H3_REQUEST_CANCELLED), and it is answered Cancelled now. False when it
   // has had its final answer
-  pub fn cancel(self: &uni, lp: &uni Loop, req: ReqId) bool {
+  pub fn cancel(self: &mut, lp: &mut Loop, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
-    let ok = (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.cancelRequest(RecId(req.index, req.gen), Instant.now());
+    let ok = conns.borrowMutAt(req.conn.index).unwrap().core.cancelRequest(RecId(req.index, req.gen), Instant.now());
     self.pull(req.conn.index);
     self.markDirty(req.conn.index);
     ok
@@ -748,15 +748,15 @@ pub struct Driver {
   // A connection's turn
   // ---------------------------------------------------------------------------
 
-  fn markDirty(self: &uni, i: u32) {
-    let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+  fn markDirty(self: &mut, i: u32) {
+    let c = conns.borrowMutAt(i).unwrap();
     if !c.dirty {
       c.dirty = true;
       dirty.push(i);
     }
   }
 
-  fn emit(self: &uni, e: Event) {
+  fn emit(self: &mut, e: Event) {
     st.events = st.events + 1u64;
     ready.push(e);
   }

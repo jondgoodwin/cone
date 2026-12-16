@@ -24,11 +24,11 @@ pub trait ServerProto {
   /// Responds.
   pub fn respond(self: &uni, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine());
   /// Sends interim.
-  pub fn sendInterim(self: &uni, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  pub fn sendInterim(self: &mut, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine());
   /// Sends continue.
   pub fn sendContinue(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
   /// Response body bytes: None once queued; Some(buf) back, refused, at the write watermark.
-  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf];
+  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf];
   /// Writes room.
   pub fn writeRoom(self: &, stream: u32) usize;
   /// How many body bytes the peer's flow control takes now on a stream (0 while it is used up, or the connection
@@ -43,11 +43,11 @@ pub trait ServerProto {
   /// HTTP/3's own credit is its budget, so its adapter says 0.
   pub fn queuedCapacity(self: &, stream: u32) usize;
   /// Finishes.
-  pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
   /// The body is whole and these trailer fields follow it.
   pub fn finishWith(self: &uni, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine());
   /// The program is done with n bytes of request body that Data events handed it.
-  pub fn release(self: &uni, stream: u32, n: usize);
+  pub fn release(self: &mut, stream: u32, n: usize);
   /// The request's body is no longer wanted: false when nothing was done.
   pub fn stopBody(self: &uni, stream: u32) bool;
   /// Give up a request whose response cannot be sent.
@@ -56,15 +56,15 @@ pub trait ServerProto {
   /// H3_REQUEST_REJECTED (not processed, safe to send again) when the program has not had the request (`processed` false,
   /// with no response head sent), else INTERNAL_ERROR or H3_INTERNAL_ERROR. HTTP/1.1 aborts the connection
   /// processed — true: the application began processing the request (INTERNAL_ERROR); false: it never had it (REFUSED_STREAM / H3_REQUEST_REJECTED)
-  pub fn reset(self: &uni, stream: u32, processed: bool);
+  pub fn reset(self: &mut, stream: u32, processed: bool);
   /// The one Instant to wake at and call handleTimeout, or None.
   pub fn pollTimeout(self: &) Option[Instant];
   /// Handles timeout.
   pub fn handleTimeout(self: &uni, now: Instant);
   /// Close once what is under way is done; end now; whether the connection is over and all it had to send has gone.
-  pub fn shutdown(self: &uni);
+  pub fn shutdown(self: &mut);
   /// Abort.
-  pub fn abort(self: &uni);
+  pub fn abort(self: &mut);
   /// Done.
   pub fn done(self: &uni, now: Instant) bool;
   /// Why the connection failed, once it has.
@@ -78,7 +78,7 @@ pub trait ServerProto {
   /// Takes call.
   pub fn takeCall(self: &uni) Op;
   /// Calls done.
-  pub fn callDone(self: &uni, c: &uni Completion, now: Instant);
+  pub fn callDone(self: &mut, c: &mut Completion, now: Instant);
 }
 
 /// A client connection's protocol surface: the requests that go, the responses that come.
@@ -89,15 +89,15 @@ pub trait ClientProto {
   pub fn request(self: &uni, head: RequestHead, body: BodyLength, now: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32;
   /// Sends data.
-  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf];
+  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf];
   /// Writes room.
   pub fn writeRoom(self: &, stream: u32) usize;
   /// Finishes.
-  pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
   /// The program is done with n bytes of response body that Data events handed it.
-  pub fn release(self: &uni, stream: u32, n: usize);
+  pub fn release(self: &mut, stream: u32, n: usize);
   /// A request given up.
-  pub fn cancel(self: &uni, stream: u32);
+  pub fn cancel(self: &mut, stream: u32);
   /// The next thing that happened, at `now` (Nothing when none)
   pub fn next(self: &uni, now: Instant) ClientEvent;
   /// Polls timeout.
@@ -105,9 +105,9 @@ pub trait ClientProto {
   /// Handles timeout.
   pub fn handleTimeout(self: &uni, now: Instant);
   /// Shutdown.
-  pub fn shutdown(self: &uni);
+  pub fn shutdown(self: &mut);
   /// Abort.
-  pub fn abort(self: &uni);
+  pub fn abort(self: &mut);
   /// Done.
   pub fn done(self: &uni, now: Instant) bool;
   /// Failure of.
@@ -127,7 +127,7 @@ pub trait ClientProto {
   /// Takes call.
   pub fn takeCall(self: &uni) Op;
   /// Calls done.
-  pub fn callDone(self: &uni, c: &uni Completion, now: Instant);
+  pub fn callDone(self: &mut, c: &mut Completion, now: Instant);
   /// Calls answered.
   pub fn callAnswered(self: &uni, buf: &IoBuf, failed: Option[IoError], now: Instant);
 }

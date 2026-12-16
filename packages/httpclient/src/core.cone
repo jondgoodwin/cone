@@ -371,12 +371,12 @@ pub struct ClientCore {
     }
   }
 
-  fn newConn(self: &uni) u32 {
+  fn newConn(self: &mut) u32 {
     let opened = self.now();
     let h = pconns.add(PConn(gen: 0u32, state: pConnecting, id: httpconn.ConnId.none(), origin: noEntry,
       active: 0u32, uses: 0u32, opened: opened, proto: protoUnknown, awaiting: false, quic: false, qid: 0u64,
       lookup: OpId.none(), h3By: Instant(), idleStamp: noStamp, lastUsed: 0u64, fetches: List[u32]()));
-    ((match pconns.borrowUniAt(h.index) {case let Some(v) {v} case is None {panic("unwrap of None")}})).gen = h.gen;
+    (pconns.borrowMutAt(h.index).unwrap()).gen = h.gen;
     h.index
   }
 
@@ -557,9 +557,9 @@ pub struct ClientCore {
   }
 
   // Fetch fi into its origin's queue (an origin it is not yet counted in is counted)
-  fn enqueue(self: &uni, fi: u32) {
+  fn enqueue(self: &mut, fi: u32) {
     self.leaveConn(fi);
-    let f = match fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let f = fetches.borrowMutAt(fi).unwrap();
     let was = f.origin;
     let oi = self.originFor(&f.url);
     f.origin = oi;
@@ -574,11 +574,11 @@ pub struct ClientCore {
     qordNext = qordNext + 1u64;
     if was != oi {
       if was != noEntry {
-        let og0 = match origins.borrowUniAt(was) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+        let og0 = origins.borrowMutAt(was).unwrap();
         og0.refs = og0.refs - 1u32;
         self.mayBeIdle(was);
       }
-      let og1 = match origins.borrowUniAt(oi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      let og1 = origins.borrowMutAt(oi).unwrap();
       og1.refs = og1.refs + 1u32;
     }
     self.pushWaiting(fi);
@@ -726,8 +726,8 @@ pub struct ClientCore {
   // ---------------------------------------------------------------------------
 
   // Origin oi is to be visited by the scheduler
-  fn markDirty(self: &uni, oi: u32) {
-    let og = match origins.borrowUniAt(oi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+  fn markDirty(self: &mut, oi: u32) {
+    let og = origins.borrowMutAt(oi).unwrap();
     if og.dirty {return;}
     og.dirty = true;
     dirty.push(oi);
@@ -917,7 +917,7 @@ pub struct ClientCore {
   }
 
   /// The next queued command, none of the scheduler's.
-  pub fn take(self: &uni) Option[Command] {out.popFront()}
+  pub fn take(self: &mut) Option[Command] {out.popFront()}
 
   /// Fetches not yet answered.
   pub fn live(self: &) u32 {liveFetches}
@@ -1175,7 +1175,7 @@ pub struct ClientCore {
   }
 
   // A fetch that cannot be made is answered Failed at once
-  fn refuse(self: &uni, fi: u32, stage: Stage, detail: &str) {
+  fn refuse(self: &mut, fi: u32, stage: Stage, detail: &str) {
     var fl = Failure.make(stage, 0u32, if stage == Stage.Queue {ErrorKind.TooLarge} else {ErrorKind.Malformed}, detail);
     fl.unsent = true;
     fl.error.noResponse = true;
@@ -1188,11 +1188,11 @@ pub struct ClientCore {
   // ---------------------------------------------------------------------------
 
   // Fetch fi's one final answer: queued as a command, and the fetch freed
-  fn finish(self: &uni, fi: u32, how: u32, fl: Option[Failure]) {
+  fn finish(self: &mut, fi: u32, how: u32, fl: Option[Failure]) {
     if !self.fetchLive(fi) {return;}
     self.leaveConn(fi);
     // (A waiting fetch's entry in its origin's queue goes with its record, in freeFetchRec)
-    let f = match fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let f = fetches.borrowMutAt(fi).unwrap();
     var c = Command.make(CommandKind.Answer);
     c.watch = f.watch;
     f.watch = OpId.none();
@@ -2229,7 +2229,7 @@ fn markFallback(og: &uni Origin, st: &uni ClientStats) {
 }
 
 // Remove the first v from l, keeping the order: whether it was there
-fn removeValue(l: &uni List[u32], v: u32) bool {
+fn removeValue(l: &mut List[u32], v: u32) bool {
   match l.indexOf(&v) {
     case let Some(k) {l.remove(k); true}
     case is None[usize] {false}

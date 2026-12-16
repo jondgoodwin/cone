@@ -145,7 +145,7 @@ pub struct Session is Move {
     // The Roots verifier checks the name in OpenSSL; the others, themselves
     if s.kind == VerifyKind.Roots {SSL_set1_host(s.ssl, cname);}
     if s.resume {
-      let cached = (&mut *s.state).takeCached(serverName);
+      let cached = uniOf(s.state).takeCached(serverName);
       if cached as usize != 0usize {
         SSL_set_session(s.ssl, cached);
         SSL_SESSION_free(cached);
@@ -265,7 +265,7 @@ pub struct Session is Move {
   }
 
   /// Queue close_notify: no more plaintext will be written.
-  pub fn close(self: &uni) {
+  pub fn close(self: &mut) {
     if sentClose {return;}
     sentClose = true;
     if phase != pOpen {return;}
@@ -280,7 +280,7 @@ pub struct Session is Move {
   // ---------------------------------------------------------------------------
 
   /// What has happened, once each, in the order the kinds are listed.
-  pub fn pollEvent(self: &uni) SessionEvent {
+  pub fn pollEvent(self: &mut) SessionEvent {
     if (events & evHandshake) != 0u32 {
       events = events & ~evHandshake;
       return SessionEvent.HandshakeDone;
@@ -409,7 +409,7 @@ pub struct Session is Move {
   }
 
   // The session fails: its error, reported once
-  fn fail(self: &uni, kind: TlsErrorKind, code: u32, detail: &str) {
+  fn fail(self: &mut, kind: TlsErrorKind, code: u32, detail: &str) {
     if phase == pFailed {return;}
     if !ownError {err = TlsError.make(kind, code, detail);}
     phase = pFailed;
@@ -610,14 +610,14 @@ pub struct Session is Move {
   // The sessions OpenSSL handed over since the last harvest, into the
   // context's cache: OpenSSL's call has returned, so its lock is taken
   // here, one statement for each, and no call into OpenSSL is under way
-  fn harvest(self: &uni) {
+  fn harvest(self: &mut) {
     if arrivals as usize == 0usize {return;}
     let n = *(arrivals as *usize);
     var k = 0usize;
     while k < n {
       let sess = (*arrivalAt(arrivals, k)) as *u8;
       let key = host.clone();
-      (&mut *state).putCached(key, sess);
+      uniOf(state).putCached(key, sess);
       k = k + 1usize;
     }
     *(arrivals as *usize) = 0usize;
@@ -637,7 +637,7 @@ pub struct Session is Move {
         if sess as usize != 0usize {
           if SSL_SESSION_is_resumable(sess) == 1i32 {
             let key = host.clone();
-            (&mut *state).putCached(key, sess);
+            uniOf(state).putCached(key, sess);
           } else {
             SSL_SESSION_free(sess);
           }
@@ -656,6 +656,9 @@ pub struct Session is Move {
 
 // Whether a server's name is an IP address (written as one) rather than a
 // DNS name
+// The one holder of a raw pointer's target, lent uniquely: a cast consumes its operand
+fn uniOf[T](p: *T) &uni T {p as &uni T}
+
 fn isAddress(name: &str) bool {
   if name.isEmpty() {return false;}
   var k = 0usize;
