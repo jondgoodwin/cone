@@ -206,6 +206,10 @@ int itypeMayHoldStoredBorrow(INode *type) {
 #define NoBorrowMaxDepth 16
 static INode *noBorrowAsking[NoBorrowMaxDepth];
 static int noBorrowDepth = 0;
+// Set by closureHoldsNoStoredBorrow: a collection's '*MemRegion' holds hooks
+// installed by user code, which must be global (the region's own note, core),
+// so no borrow of a local is stored through it; it is no borrow to count there
+static int noBorrowRegionOk = 0;
 
 int itypeHoldsNoBorrow(INode *type) {
     if (type == NULL)
@@ -226,6 +230,12 @@ int itypeHoldsNoBorrow(INode *type) {
             return 0;
         return itypeHoldsNoBorrow(((RefNode *)type)->vtexp);
     case PtrTag:
+        if (noBorrowRegionOk) {
+            INode *pointee = itypeGetTypeDcl(((StarNode *)type)->vtexp);
+            Name *pname = pointee && pointee->tag == StructTag ? inodeGetName(pointee) : NULL;
+            if (pname && strcmp(&pname->namestr, "MemRegion") == 0)
+                return 1;
+        }
         return itypeHoldsNoBorrow(((StarNode *)type)->vtexp);
     case ArrayTag:
         return itypeHoldsNoBorrow(arrayElemType(type));
@@ -731,6 +741,52 @@ static int insideHolds(InsideSet *set, INode *type) {
     }
 }
 
+// Is this a closure that can store no borrow whatever is lent beside it, the
+// lent type being only partly seen? Each capture is a borrow of a variable the
+// compiler fills, so it is asked as insideHoldsCapture asks it, by what the
+// variable holds and what can be written through it: a variable the body
+// cannot assign, holding a reference, is no slot, and a read-only reference
+// is written through by nothing. Every state entry must hold no borrow
+static int closureHoldsNoStoredBorrow(INode *holder) {
+    INode *dcl = itypeGetTypeDcl(holder);
+    ClosureInfo *clo = dcl && dcl->tag == StructTag ? closureOfStruct(dcl) : NULL;
+    if (clo == NULL)
+        return 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&((StructNode *)dcl)->fields, cnt, nodesp)) {
+        ClosureCap *cap = NULL;
+        for (uint32_t i = 0; i < clo->ncaps; ++i) {
+            if (clo->caps[i].field == (FieldDclNode *)*nodesp)
+                cap = &clo->caps[i];
+        }
+        INode *vtype = ((IExpNode *)*nodesp)->vtype;
+        if (cap == NULL || cap->state) {
+            if (!itypeHoldsNoBorrow(vtype))
+                return 0;
+            continue;
+        }
+        INode *slot = itypeGetTypeDcl(vtype);
+        if (slot == NULL || (slot->tag != RefTag && slot->tag != ArrayRefTag) || !isTypeNode(((RefNode *)slot)->vtexp))
+            return 0;
+        INode *var = ((RefNode *)slot)->vtexp;
+        INode *vdcl = itypeGetTypeDcl(var);
+        INode *vperm = cap->dcl && cap->dcl->perm ? itypeGetTypeDcl(cap->dcl->perm) : NULL;
+        if (vdcl != NULL && (vdcl->tag == RefTag || vdcl->tag == ArrayRefTag) && vperm != NULL
+            && vperm->tag == PermTag && !(permGetFlags(vperm) & MayWrite)) {
+            RefNode *r = (RefNode *)vdcl;
+            if (!(permGetFlags(r->perm) & MayWrite) && !permIsLock(r->perm))
+                continue;
+            if (!isTypeNode(r->vtexp) || !itypeHoldsNoBorrow(r->vtexp))
+                return 0;
+            continue;
+        }
+        if (!itypeHoldsNoBorrow(var))
+            return 0;
+    }
+    return 1;
+}
+
 static int insideAsk(INode *holder, INode *x, int readonly, int owned, ClosureInfo **byclo, ClosureCap **bycap) {
     if (byclo) {
         *byclo = NULL;
@@ -738,6 +794,13 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned, ClosureIn
     }
     if (itypeHoldsNoBorrow(holder))
         return 0;
+    if (!owned) {
+        noBorrowRegionOk = 1;
+        int none = closureHoldsNoStoredBorrow(holder);
+        noBorrowRegionOk = 0;
+        if (none)
+            return 0;
+    }
     InsideSet set;
     set.byclo = NULL;
     set.bycap = NULL;
