@@ -328,7 +328,7 @@ pub struct ServerConn is Move, ServerProto {
   /// The next thing that happened, at `now` (Nothing when none). HTTP/1.1
   /// holds back the next request while reading is paused: the output queued
   /// for the request answered before it has to go first.
-  pub fn next(self: &uni, now: Instant) ServerEvent {
+  pub fn next(self: &mut, now: Instant) ServerEvent {
     self.feed(now);
     let ev = if isH2 {self.next2(now)} else {self.next1(now)};
     self.updatePause();
@@ -341,7 +341,7 @@ pub struct ServerConn is Move, ServerProto {
     ServerEvent.Closed(failure.take())
   }
 
-  fn next1(self: &uni, now: Instant) ServerEvent {
+  fn next1(self: &mut, now: Instant) ServerEvent {
     if headOut && !inFlight {
       // The exchange is over: the head goes back to the core to be read into again
       var h = RequestHead();
@@ -429,7 +429,7 @@ pub struct ServerConn is Move, ServerProto {
 
   /// The same, moved out (an HTTP/2 stream's handler is given it whole); the
   /// connection keeps an empty one.
-  pub fn takeRequest(self: &uni) RequestHead {
+  pub fn takeRequest(self: &mut) RequestHead {
     var out = RequestHead();
     out <-> head;
     headOut = false;   // HTTP/1.1: nothing of the connection's to hand back; 'recycleRequest' lends the core a head
@@ -447,15 +447,15 @@ pub struct ServerConn is Move, ServerProto {
   // ---------------------------------------------------------------------------
 
   /// The response head the program fills before `respond`: kept, and emptied by it.
-  pub fn response(self: &uni) &mut ResponseHead {&mut resp}
+  pub fn response(self: &mut) &mut ResponseHead {&mut resp}
 
   /// The response whose head was written into `response()`, its body (if any)
   /// by sendData and finish. The head is emptied for the next.
-  pub fn respond(self: &uni, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn respond(self: &mut, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let status = resp.status;
     if isH2 {
-      stripForH2(&uni resp.headers);
-      match &uni h2 {
+      stripForH2(&mut resp.headers);
+      match &mut h2 {
         case var &mut Some(h) {h.respondWith(stream, &resp, body, file, line);}
         else {}
       }
@@ -491,7 +491,7 @@ pub struct ServerConn is Move, ServerProto {
   }
 
   /// `100 Continue`: the server wants the request's body.
-  pub fn sendContinue(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn sendContinue(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.sendInterim(stream, ResponseHead.make(100u16), file, line);
   }
 
@@ -630,9 +630,9 @@ pub struct ServerConn is Move, ServerProto {
   /// The body is whole, and these trailer fields follow it: HTTP/2 sends them in a closing HEADERS frame, HTTP/1.1 after
   /// the last chunk. A response that is not chunked (an HTTP/1.0 peer's, or one with a length) cannot carry them: they are
   /// not sent, and the body is finished as it is.
-  pub fn finishWith(self: &uni, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
-      match &uni h2 {
+      match &mut h2 {
         case var &mut Some(h) {h.finishWith(stream, trailers, file, line);}
         else {}
       }
@@ -662,9 +662,9 @@ pub struct ServerConn is Move, ServerProto {
   /// A request whose answer is whole and whose body is no longer wanted: an
   /// HTTP/2 stream is reset with NO_ERROR; HTTP/1.1 reads the rest out (up to
   /// 256 KiB) to keep the connection. False when it does nothing.
-  pub fn stopBody(self: &uni, stream: u32) bool {
+  pub fn stopBody(self: &mut, stream: u32) bool {
     if isH2 {
-      match &uni h2 {
+      match &mut h2 {
         case var &mut Some(h) {h.reset(stream, http2.ErrorCode.NoError);}
         else {return false;}
       }

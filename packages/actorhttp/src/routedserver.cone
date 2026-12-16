@@ -559,7 +559,7 @@ pub actor ConnActor is ExchangeHost {
       let now = Instant.now();
       sc.handleTimeout(now);
       // requests past their time limit: answered 503 or cut off
-      hx.expire(&uni sc, selfactor, now);
+      hx.expire(&mut sc, selfactor, now);
       if hx.cut && writing {sock.cancelWrite();}
       // a write the peer has not taken within bodyTimeout: the peer does not read, so the connection is let go
       // (its socket, its maxConnections slot and the bytes held for it) rather than kept for as long as it likes
@@ -618,7 +618,7 @@ pub actor ConnActor is ExchangeHost {
       case let Ok(b) {
         let eof = b.len() == 0usize;
         sc.wireIn(b, Instant.now());
-        if eof {hx.peerLeft(&uni sc, selfactor);}
+        if eof {hx.peerLeft(&mut sc, selfactor);}
       }
       case let Err(e) {sc.abort();}
     }
@@ -675,7 +675,7 @@ pub actor ConnActor is ExchangeHost {
   fn turn(self) {
     if ended {return;}
     let now = Instant.now();
-    let any = hx.events(&uni sc, selfactor, now);
+    let any = hx.events(&mut sc, selfactor, now);
     self.kick(now);
   }
 
@@ -717,7 +717,7 @@ pub actor ConnActor is ExchangeHost {
       // nothing more taken from it, so no waiting write is answered as sent
       var again = n == 0usize;
       while again && !layerLost(sc.failureOf()) {
-        let said = hx.events(&uni sc, selfactor, now);
+        let said = hx.events(&mut sc, selfactor, now);
         if hx.cut {
           self.finishEnd();
           return;
@@ -830,7 +830,7 @@ pub actor ConnActor is ExchangeHost {
           // an event stream's heartbeat, due if this wait is long
           if hx.parked(stream, rid) {self.setTimer();}
           let step = await body.next(None[IoBuf]);
-          let next = hx.walkStep(&uni sc, selfactor, stream, rid, step, cutError() is Some);
+          let next = hx.walkStep(&mut sc, selfactor, stream, rid, step, cutError() is Some);
           // HTTP/1.1, a body that broke: what is queued goes, then the close, with no last chunk
           if next == walkAbort && !ended {
             _ = sc.fill(Instant.now());
@@ -956,7 +956,7 @@ pub actor ConnActor is ExchangeHost {
     tm.stop();
     var dead = aio.Socket.none();
     dead <-> sock;
-    hx.clear(&uni sc, selfactor);
+    hx.clear(&mut sc, selfactor);
     sc.leaveShare();
     srv.connEnded(id);
   }
@@ -965,7 +965,7 @@ pub actor ConnActor is ExchangeHost {
 
   /// X body all.
   pub async fn xBodyAll(self, stream: u32, rid: u64, limit: usize, rp: actors.ReplyOf[Result[String, BodyError]]) {
-    hx.xBodyAll(&uni sc, selfactor, stream, rid, limit, rp);
+    hx.xBodyAll(&mut sc, selfactor, stream, rid, limit, rp);
     self.turn();
   }
 
@@ -976,19 +976,19 @@ pub actor ConnActor is ExchangeHost {
 
   /// X body drop.
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
-    hx.xBodyDrop(&uni sc, selfactor, stream, rid);
+    hx.xBodyDrop(&mut sc, selfactor, stream, rid);
     self.turn();
   }
 
   /// X body drain.
   pub async fn xBodyDrain(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
-    hx.xBodyDrain(&uni sc, selfactor, stream, rid, rp);
+    hx.xBodyDrain(&mut sc, selfactor, stream, rid, rp);
     self.turn();
   }
 
   /// X body piece.
   pub async fn xBodyPiece(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
-    hx.xBodyPiece(&uni sc, selfactor, stream, rid, rp);
+    hx.xBodyPiece(&mut sc, selfactor, stream, rid, rp);
     self.turn();
   }
 
@@ -1010,7 +1010,7 @@ pub actor ConnActor is ExchangeHost {
         #if #defined("FORCE_ANSWER_READY") {holdForAnswer();}
         let resp = await asked;
         if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
-        hx.xAnswer(&uni sc, selfactor, stream, rid, resp);
+        hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
       }
       else {hx.served(rid);}
@@ -1019,7 +1019,7 @@ pub actor ConnActor is ExchangeHost {
 
   /// X interim.
   pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead) {
-    hx.xInterim(&uni sc, selfactor, stream, rid, head);
+    hx.xInterim(&mut sc, selfactor, stream, rid, head);
     self.turn();
   }
 
@@ -1032,7 +1032,7 @@ pub actor ConnActor is ExchangeHost {
         let resp = await actors.Awaitable[HttpResponse].make(
           fn(reply: actors.ReplyOf[HttpResponse]) [box] {handOver(&box, reply);});
         if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
-        hx.xAnswer(&uni sc, selfactor, stream, rid, resp);
+        hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
       }
       else {to.staleRequest(rp);}

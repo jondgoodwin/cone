@@ -283,7 +283,7 @@ fn factsRoom(s: &CState) usize {
 }
 
 // Remove the first v from l, keeping the order
-fn dropValue(l: &uni List[u32], v: u32) {
+fn dropValue(l: &mut List[u32], v: u32) {
   match l.indexOf(&v) {
     case let Some(k) {l.remove(k);}
     case is None[usize] {}
@@ -1455,7 +1455,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   // ---- the bodies being walked
 
   // The next piece of fetch's body, its credit released; None when a reader must wait
-  fn takePiece(self: &uni, cc: &uni C, fetch: u64) Option[Option[PieceItem]] {
+  fn takePiece(self: &mut, cc: &mut C, fetch: u64) Option[Option[PieceItem]] {
     var got = None[IoBuf];
     var stream = 0u32;
     var release = 0usize;
@@ -1563,7 +1563,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A redirect's body is nobody's: dropped, and what still comes dropped as it does
-  fn discardBody(self: &uni, cc: &uni C, fetch: u64) bool {
+  fn discardBody(self: &mut, cc: &mut C, fetch: u64) bool {
     var stream = 0u32;
     var held = 0usize;
     var over = false;
@@ -1662,12 +1662,12 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The generator of an upload just begun, taken by its walk
-  fn takeWalk(self: &uni, stream: u32, fetch: u64) Option[PieceGen] {
+  fn takeWalk(self: &mut, stream: u32, fetch: u64) Option[PieceGen] {
     var g = None[PieceGen];
     if !self.walking(stream, fetch) {return g;}
     match exch.getMut(&stream) {
       case let Some(x) {
-        match &uni x.up {
+        match &mut x.up {
           case var &mut Some(u) {g <-> u.gen;}
           else {}
         }
@@ -1692,7 +1692,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
 
   // What a step of an upload's body gave. A walker whose group is cut when a step answers an Err or the end has not seen
   // the body whole: the fetch is cancelled and the request never finished (stages' AN ERR DURING A CUT IS THE CUT)
-  fn upStep(self: &uni, cc: &uni C, stream: u32, fetch: u64, step: Option[PieceItem]) UpMore {
+  fn upStep(self: &mut, cc: &mut C, stream: u32, fetch: u64, step: Option[PieceItem]) UpMore {
     if !self.walking(stream, fetch) {return UpMore.Stop;}
     match step {
       case var Some(item) {
@@ -1713,7 +1713,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A piece of an upload: counted against a sized length, then given to the protocol
-  fn upPiece(self: &uni, cc: &uni C, stream: u32, piece: IoBuf) UpMore {
+  fn upPiece(self: &mut, cc: &mut C, stream: u32, piece: IoBuf) UpMore {
     let n = u64.from(piece.len());
     // an empty piece is nothing (a chunk of no bytes would end an HTTP/1.1 body)
     if n == 0u64 {return UpMore.Go;}
@@ -1721,7 +1721,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var queued = false;
     match exch.getMut(&stream) {
       case let Some(x) {
-        match &uni x.up {
+        match &mut x.up {
           case var &mut Some(u) {
             u.got = u.got + n;
             over = u.sized && u.got > u.length;
@@ -1744,7 +1744,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       case var Some(b) {
         match exch.getMut(&stream) {
           case let Some(x) {
-            match &uni x.up {
+            match &mut x.up {
               case var &mut Some(u) {u.held.push(b);}
               else {}
             }
@@ -1760,12 +1760,12 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The generator ended: a sized body short of its length fails; else the request is whole
-  fn upEnd(self: &uni, cc: &uni C, stream: u32) {
+  fn upEnd(self: &mut, cc: &mut C, stream: u32) {
     var short = false;
     var now = false;
     match exch.getMut(&stream) {
       case let Some(x) {
-        match &uni x.up {
+        match &mut x.up {
           case var &mut Some(u) {
             short = u.sized && u.got != u.length;
             u.ended = true;
@@ -1786,7 +1786,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
 
   // The walk's record let go: its group cancelled, a walk waiting for room told to stop. It is moved out before it
   // dies, since its finalizer and its generator's run while no borrow of the exchanges may be held
-  fn upDrop(self: &uni, stream: u32) {
+  fn upDrop(self: &mut, stream: u32) {
     var old = None[UpRec];
     match exch.getMut(&stream) {
       case let Some(x) {old <-> x.up;}
@@ -1795,32 +1795,32 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The request is whole
-  fn upDone(self: &uni, stream: u32) {
+  fn upDone(self: &mut, stream: u32) {
     match exch.getMut(&stream) {
       case let Some(x) {x.finished = true;}
       else {}
     }
     self.upDrop(stream);
-    dropValue(&uni bodying, stream);
+    dropValue(&mut bodying, stream);
   }
 
   // The request cannot be sent whole: its exchange is given up (an HTTP/2 or HTTP/3 stream reset, an HTTP/1.1
   // connection closed with no last chunk) and the fetch fails
-  fn upFail(self: &uni, cc: &uni C, stream: u32, why: httpclient.Failure) {
+  fn upFail(self: &mut, cc: &mut C, stream: u32, why: httpclient.Failure) {
     var fetch = httpclient.FetchId.none();
     match exch.get(&stream) {
       case let Some(x) {fetch = x.fetch;}
       else {return;}
     }
     exch.remove(&stream);
-    dropValue(&uni bodying, stream);
+    dropValue(&mut bodying, stream);
     if !cc.isHttp2() {hard = true;}
     cc.cancel(stream);
     self.tellExchange(cc, fetch, 1u32, httpclient.Response.blank(), why);
   }
 
   // The walk was cut: the client is asked to give the fetch up, which cancels the exchange. Nothing more of the body goes
-  fn upCancel(self: &uni, stream: u32) {
+  fn upCancel(self: &mut, stream: u32) {
     var id = httpclient.FetchId.none();
     match exch.get(&stream) {
       case let Some(x) {id = x.fetch;}
@@ -1851,12 +1851,12 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // What an upload's walk left held goes to the protocol as it takes it; the walk is told once it has all gone
-  fn pushUpload(self: &uni, cc: &uni C, stream: u32) {
+  fn pushUpload(self: &mut, cc: &mut C, stream: u32) {
     while true {
       var b = None[IoBuf];
       match exch.getMut(&stream) {
         case let Some(x) {
-          match &uni x.up {
+          match &mut x.up {
             case var &mut Some(u) {b = u.held.popFront();}
             else {return;}
           }
@@ -1869,7 +1869,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
             case var Some(back) {
               match exch.getMut(&stream) {
                 case let Some(x) {
-                  match &uni x.up {
+                  match &mut x.up {
                     case var &mut Some(u) {u.held.pushFront(back);}
                     else {}
                   }
@@ -1888,7 +1888,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var w = None[RoomReply];
     match exch.getMut(&stream) {
       case let Some(x) {
-        match &uni x.up {
+        match &mut x.up {
           case var &mut Some(u) {
             whole = u.ended;
             w <-> u.wait;
@@ -1909,7 +1909,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A piece of a streamed exchange's body
-  fn onBody(self: &uni, cc: &uni C, stream: u32, fetch: httpclient.FetchId, buf: IoBuf) {
+  fn onBody(self: &mut, cc: &mut C, stream: u32, fetch: httpclient.FetchId, buf: IoBuf) {
     let n = buf.len();
     let key = fetch.number();
     var cut = false;
@@ -1935,7 +1935,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       // too much of a redirect's body: its exchange is cut off and the redirect followed
       bodies.remove(&key);
       exch.remove(&stream);
-      dropValue(&uni bodying, stream);
+      dropValue(&mut bodying, stream);
       if !cc.isHttp2() {hard = true;}
       cc.cancel(stream);
       self.tellExchange(cc, fetch, 0u32, httpclient.Response.blank(), httpclient.Failure.none());
@@ -1943,7 +1943,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A streamed exchange has ended well
-  fn endBody(self: &uni, cc: &uni C, stream: u32, fetch: u64, trailers: HttpHeaders) {
+  fn endBody(self: &mut, cc: &mut C, stream: u32, fetch: u64, trailers: HttpHeaders) {
     var gone = false;
     var release = 0usize;
     let one = !cc.isHttp2();
@@ -1984,7 +1984,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
 
   // What happened on the connection, and what follows from it: the protocol's events taken in, each request that waits begun as
   // the protocol has room, each request body not whole pushed as the protocol takes it
-  fn step(self: &uni, cc: &uni C, now: Instant) {
+  fn step(self: &mut, cc: &mut C, now: Instant) {
     var more = true;
     while more {
       match cc.next(now) {
@@ -2052,7 +2052,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // Each request that waits begins as the protocol has room
-  fn drainPends(self: &uni, cc: &uni C, now: Instant) {
+  fn drainPends(self: &mut, cc: &mut C, now: Instant) {
     while pends.len() > 0usize && cc.room() > 0usize {
       let p = pends.popFront().unwrap();
       let fetch, head, body, bytes, streamed, bodyGen = p.(fetch, head, body, bytes, streamed, up);
@@ -2077,7 +2077,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
 
   // The request bodies not yet whole go into the protocol as it takes them. A call into the protocol may reach anything, so no
   // borrow of an exchange is held across one: what it needs is copied out first and the exchange found again after
-  fn pushBodies(self: &uni, cc: &uni C) {
+  fn pushBodies(self: &mut, cc: &mut C) {
     var i = 0usize;
     while i < bodying.len() {
       let stream = bodying[i];
@@ -2155,7 +2155,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
   }
 
-  fn onResponse(self: &uni, stream: u32, head: ResponseHead) {
+  fn onResponse(self: &mut, stream: u32, head: ResponseHead) {
     var told = None[httpclient.Response];
     var fetch = httpclient.FetchId.none();
     var cutUp = false;
@@ -2192,7 +2192,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
   }
 
-  fn onData(self: &uni, cc: &uni C, stream: u32, buf: IoBuf) {
+  fn onData(self: &mut, cc: &mut C, stream: u32, buf: IoBuf) {
     var walked = false;
     var walker = httpclient.FetchId.none();
     match exch.get(&stream) {
@@ -2211,7 +2211,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var fetch = httpclient.FetchId.none();
     match exch.getMut(&stream) {
       case let Some(x) {
-        if !streams.gather(&uni x.resp.body, buf.view(), maxBody) {
+        if !streams.gather(&mut x.resp.body, buf.view(), maxBody) {
           x.tooBig = true;
           over = true;
           fetch = x.fetch;
@@ -2222,7 +2222,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     cc.release(stream, n);
     if over {
       exch.remove(&stream);
-      dropValue(&uni bodying, stream);
+      dropValue(&mut bodying, stream);
       if !cc.isHttp2() {hard = true;}
       cc.cancel(stream);
       self.tellExchange(cc, fetch, 2u32, httpclient.Response.blank(), httpclient.Failure.none());
@@ -2230,7 +2230,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A streamed exchange's trailers are kept with its body (row 1093 gives them as the body's end value)
-  fn onEnd(self: &uni, cc: &uni C, stream: u32, trailers: HttpHeaders) {
+  fn onEnd(self: &mut, cc: &mut C, stream: u32, trailers: HttpHeaders) {
     match exch.remove(&stream) {
       case var Some(x) {
         // The response is whole and the request never was: HTTP/2 and 3 reset the stream (HTTP/1.1's protocol closes the
@@ -2245,7 +2245,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
   }
 
-  fn onReset(self: &uni, cc: &C, stream: u32, error: HttpError) {
+  fn onReset(self: &mut, cc: &C, stream: u32, error: HttpError) {
     match exch.remove(&stream) {
       case var Some(x) {
         // a body being walked waits for the client's 'failBody'; one nobody has is let go
@@ -2264,7 +2264,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The client is told an exchange ended, with what the connection takes now
-  fn tellExchange(self: &uni, cc: &C, fetch: httpclient.FetchId, kind: u32, resp: httpclient.Response, fl: httpclient.Failure) {
+  fn tellExchange(self: &mut, cc: &C, fetch: httpclient.FetchId, kind: u32, resp: httpclient.Response, fl: httpclient.Failure) {
     lastFree = self.free(cc);
     lastTakes = self.takesNow(cc);
     client.exchangeEnded(pc, gen, fetch, kind, resp, fl, lastFree, lastTakes, recv);
@@ -2285,7 +2285,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     self.tell(f is None, fl, tlsFailed);
   }
 
-  fn tell(self: &uni, clean: bool, fl: httpclient.Failure, tlsFailed: bool) {
+  fn tell(self: &mut, clean: bool, fl: httpclient.Failure, tlsFailed: bool) {
     if told {return;}
     told = true;
     var why = fl;

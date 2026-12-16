@@ -465,10 +465,10 @@ pub struct Client {
   }
 
   /// A streamed fetch's body is whole. Short of a sized body's length is a program error.
-  pub fn endBody(self: &uni, lp: &uni Loop, id: FetchId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn endBody(self: &mut, lp: &uni Loop, id: FetchId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
-    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
     if f.upGone {return;}
     if !f.streamed {panic("httpclient: endBody on a fetch that was not made by sendUpload", file, line);}
     if f.upEnded {return;}
@@ -910,7 +910,7 @@ pub struct Client {
   // alternative for the fetch's origin cached with its max-age, or a 'clear'
   // taken. Read only when there is a plug-in to use it
   // (the core's: the client actor learns from it as well)
-  fn learnAltSvc(self: &uni, fi: u32, headers: &HttpHeaders) {
+  fn learnAltSvc(self: &mut, fi: u32, headers: &HttpHeaders) {
     self.cc.learnAltSvcOf(fi, headers);
   }
 
@@ -1158,7 +1158,7 @@ pub struct Client {
 
   // An event of fetch fi's request on the driver, taken by value: what it
   // carries goes on whole into the fetch's own event
-  fn onRequest(self: &uni, lp: &uni Loop, fi: u32, e: httpconn.Event) {
+  fn onRequest(self: &mut, lp: &uni Loop, fi: u32, e: httpconn.Event) {
     let k = e.kind;
     if k == httpconn.EventKind.Response {
       self.learnAltSvc(fi, &e.response.headers);
@@ -1242,8 +1242,8 @@ pub struct Client {
   }
 
   // Fetch fi's response is whole
-  fn reqEnd(self: &uni, fi: u32, trailers: HttpHeaders) {
-    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+  fn reqEnd(self: &mut, fi: u32, trailers: HttpHeaders) {
+    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
     if f.following {return;}
     var ev = Event.make(EventKind.End, f.sink.token, self.idOf(fi));
     ev.trailers = trailers;
@@ -1252,19 +1252,19 @@ pub struct Client {
 
   // Fetch fi's exchange ended well: its connection is free again (or carries
   // on), and the fetch is Done, or follows its redirect
-  fn reqDone(self: &uni, lp: &uni Loop, fi: u32) {
+  fn reqDone(self: &mut, lp: &uni Loop, fi: u32) {
     cc.requestDone(fi, &wire);
     self.drain(lp);
   }
 
   // Fetch fi's exchange failed with fl: retried when that is safe, else Failed
-  fn reqFailed(self: &uni, lp: &uni Loop, fi: u32, fl: Failure) {
+  fn reqFailed(self: &mut, lp: &uni Loop, fi: u32, fl: Failure) {
     cc.requestFailed(fi, fl, &wire);
     self.drain(lp);
   }
 
   // Fetch fi's exchange was cancelled, or timed out (the driver's own timeout)
-  fn reqStopped(self: &uni, lp: &uni Loop, fi: u32, timedOut: bool) {
+  fn reqStopped(self: &mut, lp: &uni Loop, fi: u32, timedOut: bool) {
     cc.requestStopped(fi, timedOut, &wire);
     self.drain(lp);
   }
