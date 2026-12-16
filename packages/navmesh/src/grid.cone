@@ -23,28 +23,43 @@
 // Ties between equal routes are broken the same way every run (the heap pops
 // the lower cell number first), so a search is deterministic.
 
+/// A cell of a grid, by its column and row.
 pub struct Cell {
+  /// The column.
   pub x: i32;
+  /// The row.
   pub y: i32;
 }
 
+/// What `gridAStar` and `gridJps` return: whether a path was found, how much it cost, and the cells.
 pub struct GridPath {
+  /// True when a path from the start to the goal was found.
   pub found: bool;
-  pub refused: bool;       // the search was not run (see gridJps)
-  pub cost: f32;           // the path's total cost
-  pub cells: List[Cell];   // start to goal, every cell passed, start first (A*);
-                          // for gridJps the jump points only, until 'expandJumps'
-  pub expanded: u32;       // cells taken off the open list: the work done
+  /// True when the search was not run at all, because `gridJps` is for a grid of equal weights and this one has weights.
+  pub refused: bool;
+  /// The path's total cost.
+  pub cost: f32;
+  /// The path from the start to the goal, start first. `gridAStar` lists every cell passed; `gridJps` lists only the jump points (the start, the turning cells and the goal) until `expandJumps` fills in the rest.
+  pub cells: List[Cell];
+  /// How many cells were taken off the open list: a measure of the work the search did.
+  pub expanded: u32;
 
+  /// A `GridPath` that found nothing.
   pub fn none() GridPath { GridPath(false, false, 0., List[Cell](), 0u32) }
 }
 
+/// A rectangular grid of cells, each open or blocked and with a weight (the cost of entering it). A search runs on it with `gridAStar` or `gridJps`.
 pub struct Grid {
+  /// The number of columns.
   pub w: i32;
+  /// The number of rows.
   pub h: i32;
+  /// Whether each cell is open, row by row.
   pub walk: List[bool];
+  /// The cost of entering each cell, row by row; 1 unless set.
   pub weight: List[f32];
 
+  /// A `w` by `h` grid with every cell open at weight 1.
   pub fn make(w: i32, h: i32) Grid {
     var g = Grid(w, h, List[bool](), List[f32]());
     let n = usize.from(w) * usize.from(h);
@@ -55,8 +70,8 @@ pub struct Grid {
     g
   }
 
-  // From text rows: '#' blocked, anything else open; a digit 2 to 9 is open
-  // with that weight. Rows are the grid's y from 0 down the page
+  /// From text rows: `#` blocked, anything else open; a digit 2 to 9 is open
+  /// with that weight. Rows are the grid's y from 0 down the page
   pub fn fromRows(rows: &Array[&str]) Grid {
     let h = i32.from(rows.len);
     var w = 0i32;
@@ -84,25 +99,30 @@ pub struct Grid {
 
   fn index(self: &, x: i32, y: i32) usize inline { usize.from(y) * usize.from(w) + usize.from(x) }
 
+  /// Whether the cell (`x`, `y`) is on the grid.
   pub fn inside(self: &, x: i32, y: i32) bool inline { x >= 0i32 && y >= 0i32 && x < w && y < h }
 
+  /// Whether the cell is on the grid and open.
   pub fn isWalkable(self: &, x: i32, y: i32) bool {
     if !self.inside(x, y) { return false; }
     *walk[self.index(x, y)]
   }
 
+  /// Block the cell, or open it again.
   pub fn setBlocked(self: &uni, x: i32, y: i32, blocked: bool) {
     walk.set(self.index(x, y), !blocked);
   }
 
+  /// Set the cost of entering the cell to `wt`.
   pub fn setWeight(self: &uni, x: i32, y: i32, wt: f32) {
     weight.set(self.index(x, y), wt);
   }
 
+  /// The cost of entering the cell.
   pub fn weightAt(self: &, x: i32, y: i32) f32 { *weight[self.index(x, y)] }
 
-  // Whether a step from (x, y) by (dx, dy) is allowed: the cell entered open
-  // and, on a diagonal, both cells it passes between
+  /// Whether a step from (x, y) by (dx, dy) is allowed: the cell entered open
+  /// and, on a diagonal, both cells it passes between
   pub fn canStep(self: &, x: i32, y: i32, dx: i32, dy: i32) bool {
     if !self.isWalkable(x + dx, y + dy) { return false; }
     if dx != 0i32 && dy != 0i32 {
@@ -128,8 +148,8 @@ fn stepLength(dx: i32, dy: i32) f32 inline {
   1.
 }
 
-// The cheapest path from (sx, sy) to (gx, gy), by A*. 'found' false when
-// either end is blocked or outside, or no route exists
+/// The cheapest path from (sx, sy) to (gx, gy), by A*. `found` false when
+/// either end is blocked or outside, or no route exists
 pub fn gridAStar(g: &Grid, sx: i32, sy: i32, gx: i32, gy: i32, diagonal: bool) GridPath {
   var res = GridPath.none();
   if !g.isWalkable(sx, sy) || !g.isWalkable(gx, gy) { return res; }
@@ -256,9 +276,9 @@ fn jumpFrom(g: &Grid, x: i32, y: i32, dx: i32, dy: i32, gx: i32, gy: i32) Jump {
   jumpStraight(g, x, y, dx, dy, gx, gy)
 }
 
-// The same cheapest length as 'gridAStar' on a grid of equal weights, by jump
-// point search. 'cells' holds the jump points (start, turning cells, goal);
-// 'expandJumps' fills in the cells between
+/// The same cheapest length as `gridAStar` on a grid of equal weights, by jump
+/// point search. `cells` holds the jump points (start, turning cells, goal);
+/// `expandJumps` fills in the cells between
 pub fn gridJps(g: &Grid, sx: i32, sy: i32, gx: i32, gy: i32) GridPath {
   var res = GridPath.none();
   var r = 0usize;
@@ -364,8 +384,8 @@ pub fn gridJps(g: &Grid, sx: i32, sy: i32, gx: i32, gy: i32) GridPath {
   res
 }
 
-// Jump points (each in line with the next) as every cell between: the form
-// 'gridAStar' gives
+/// Jump points (each in line with the next) as every cell between: the form
+/// `gridAStar` gives
 pub fn expandJumps(p: &GridPath) List[Cell] {
   var out = List[Cell]();
   if p.cells.len() == 0usize { return out; }
