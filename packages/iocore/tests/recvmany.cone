@@ -75,7 +75,7 @@ fn sendNum(pool: &OpPool[Ask], sh: &Shared, from: Handle, port: u16, s: u64, n: 
   let c = &mut (*r).core;
   c.kind = diag.kindSendTo;
   c.handle = from;
-  c.setPeer(SocketAddr.localhost(port));
+  uniOf(r as *OpCore).setPeer(SocketAddr.localhost(port));
   var b = IoBuf(256usize);
   let len = if n == 0usize {lenOf(s)} else {n};
   var j = 0usize;
@@ -323,8 +323,9 @@ fn main() i32 {
     sendNum(&pool, &sh, u, vport, 401u64, 0usize);
     thread.sleep(Duration.fromMillis(30i64));
     let p3 = batchOn(&pool, v, 3usize, 64usize);
-    match &mut (*(p3 as *OpRec[Ask])).core.batch {
-      case var &mut Some(bt) {let old = bt.swapOut(1u32, roomBuf(0usize));}
+    let bp = &mut (*(p3 as *OpRec[Ask])).core.batch as *Option[Uni[DatagramBatch]];
+    match uniOf(bp) {
+      case var &uni Some(bt) {let old = bt.swapOut(1u32, roomBuf(0usize));}
       else {expect(false, "5: a batch");}
     }
     expectUInt(u64.from(issueOnly(&sh, v, p3)), u64.from(issueNot), "5: a middle slot with no room is not issued");
@@ -408,3 +409,6 @@ fn issueOnly(sh: &Shared, h: Handle, p: *OpCore) u32 {
   sh.unlock(h);
   got
 }
+
+// A raw pointer's one holder, lent as &uni (a cast moves the pointer, so it is made here)
+fn uniOf[T](p: *T) &uni T {p as &uni T}
