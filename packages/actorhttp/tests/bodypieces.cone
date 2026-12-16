@@ -313,17 +313,20 @@ actor App is HttpHandler {
       return HttpResponse.bytes(200u16, number(n));
     }
     if path.view() == "/stop" || path.view() == "/unstepped" {
-      // one piece (or none), then the generator is dropped; the answer waits until the client has sent it all
+      // one piece (or none), then the generator is dropped; the answer waits until the body's end has arrived (an
+      // answer sooner, with more than HTTP/1.1's 256 KiB drain bound still to come, ends the connection: the client's
+      // gate opens once its body is queued, not once the server has read it)
       {
         var body = req.body.pieces();
         if path.view() == "/stop" {let step = await body.next(None[IoBuf]);}
       }
+      let whole = await req.body.drain();
       var waits = 0u32;
       while gate.load() == 0u64 && waits < 1000u32 {
         let z = await aio.sleep(Duration.fromMillis(10i64));
         waits = waits + 1u32;
       }
-      return said(if gate.load() != 0u64 {"the client sent it all"} else {"STALLED"});
+      return said(if whole && gate.load() != 0u64 {"the client sent it all"} else {"STALLED"});
     }
     if path.view() == "/refuse" {return HttpResponse.empty(413u16);}
     if path.view() == "/all" {

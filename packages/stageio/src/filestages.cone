@@ -4,22 +4,22 @@
 //   fileSink(g, String.from("out.bin"), tx);              // tx: OneshotSender[Result[u64, AnyError]]
 //   rx.recv();                                            // Some(Ok(n)): n bytes are in out.bin
 //
-// FILESOURCE reads one read at a time (no read ahead: row 1085's 'actors.start' would allow several in flight).
+// FILESOURCE reads one read at a time (no read ahead: row 1085's `actors.start` would allow several in flight).
 // A file that cannot be opened or read is an Err.
 //
 // FILESINK creates (or empties) the file when the first piece arrives, and writes each piece after the one before
 // it. The write takes the piece itself, no copy, and its buffer goes back to the source with the next step. An
-// empty stream leaves an empty file. 'done' is told once: Ok(bytes written), or Err(why) if the stream failed, was
+// empty stream leaves an empty file. `done` is told once: Ok(bytes written), or Err(why) if the stream failed, was
 // cut off, or the file could not be opened or written. A partly written file is left as it is, unless the sink
-// was called with 'removeOnFailure'.
+// was called with `removeOnFailure`.
 //
-// REMOVE ON FAILURE. 'fileSink(g, name, done, true)' owns the file it opened: if it fails AFTER its open
-// succeeded, it closes the file, removes it, and only then tells 'done' the error, so an Err on 'done' means no
+// REMOVE ON FAILURE. `fileSink(g, name, done, true)` owns the file it opened: if it fails AFTER its open
+// succeeded, it closes the file, removes it, and only then tells `done` the error, so an Err on `done` means no
 // file is left. If the open itself fails, or the stream fails before its first piece, it touches nothing: a file
 // already there stays as it was. The close is queued to aio's thread and may trail the removal; the file is
 // opened with delete sharing (iocore), so the removal does not wait for it.
-
-// The file 'name', as a stream
+//
+// The file `name`, as a stream
 async fn readFileStream(name: String) yields fn(back: Option[IoBuf]) PieceItem {
   var give = None[IoBuf];
   give <-> back;
@@ -67,6 +67,7 @@ async fn readFileStream(name: String) yields fn(back: Option[IoBuf]) PieceItem {
   }
 }
 
+/// Makes a generator that reads the file `name` piece by piece.
 pub fn fileSource(name: String) PieceGen {
   Uni(readFileStream(name))
 }
@@ -76,10 +77,12 @@ actor FileWalk {
   made: bool;                   // the open succeeded: the file is ours
   at: u64;
 
+  /// Makes a file walker.
   pub fn init(self: &new) {
     *self = Self(made: false, at: 0u64);
   }
 
+  /// Walks the generator `g` into the file `name`, writing each piece, and tells `done` the bytes written or the error; with `removeOnFailure` the file is removed if the walk fails.
   pub async fn run(self, g: PieceGen, name: String, done: OneshotSender[Result[u64, AnyError]],
       removeOnFailure: bool) {
     let held = selfactor.clone();       // the walk is finished even if nothing else holds this actor
@@ -157,7 +160,7 @@ actor FileWalk {
   }
 }
 
-// Walks 'g' into the file 'name'
+/// Walks `g` into the file `name`
 pub fn fileSink(g: PieceGen, name: String, done: OneshotSender[Result[u64, AnyError]], removeOnFailure: bool = false) {
   FileWalk().run(g, name, done, removeOnFailure);
 }
