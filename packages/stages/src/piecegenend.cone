@@ -215,8 +215,10 @@ pub fn aheadEnding[E: Sendable](g: PieceGenWithEnd[E], n: usize = 2usize, pool: 
 // ---- a stage over a Transform ----
 
 // As walkTransform, over a stream with an end: the end goes on once the transform has finished
-async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[E], var t: T)
+async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[E], var first: Option[T])
     yields fn(back: Option[IoBuf]) PieceItem ends E {
+  var t = None[T];
+  t <-> first;
   var spare = None[IoBuf];
   spare <-> back;
   var inBack = None[IoBuf];
@@ -234,7 +236,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
           case var Yielded(item) {
             match item {
               case var Ok(c) {
-                t.feed(c.view());
+                heldFeed[T](&uni t, c.view());
                 c.clear();
                 inBack = Some[IoBuf](c);
               }
@@ -246,7 +248,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
               case let Some(cut) { yield cut; return; }
               case is None {}
             }
-            t.finish();
+            heldFinish[T](&uni t);
             ended = true;
             last = Some[E](e);
           }
@@ -291,7 +293,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
         }
       }
     }
-    st = t.pull(&uni out);
+    st = heldPull[T](&uni t, &uni out);
     if out.isEmpty() {
       spare = Some[IoBuf](out);
     } else {
@@ -300,7 +302,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
     }
     if st == Status.Failed {
       var why = AnyError.msg("streams: the transform failed");
-      match t.failure() {
+      match heldFailure[T](&t) {
         case let Some(e) { why = e; }
         case is None {}
       }
@@ -335,7 +337,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
 /// `g` through `t`, in an actor of its own, as `transformed` does; the end of `g` is the end of the result
 pub fn transformedEnding[T: Transform, E: Sendable](g: PieceGenWithEnd[E], t: T, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGenWithEnd[E] {
-  aheadEnding[E](Uni(walkTransformEnd[T, E](g, t)), n, pool)
+  aheadEnding[E](Uni(walkTransformEnd[T, E](g, Some[T](t))), n, pool)
 }
 
 // ---- a stage over a Digester ----

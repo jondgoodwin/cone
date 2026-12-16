@@ -11,13 +11,14 @@ it prints from, not copied from a run.
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
-import subprocess
+import subprocess as _real_subprocess
 import sys
 import tempfile
 import textwrap
@@ -36,6 +37,175 @@ import congo  # noqa: E402
 CONGO_EXE = os.environ.get("CONGO_EXE")
 CONGO = [CONGO_EXE] if CONGO_EXE else [sys.executable, str(HERE / "congo.py")]
 IS_WINDOWS = congo.IS_WINDOWS
+
+
+# A time limit on every test (row 1486). A scenario that stalls (a child congo, a
+# compile, a linker waiting on something) fails in minutes, naming the test and
+# the command, instead of holding a lane for hours.
+#   * Every process this file starts goes through `subprocess` below, a shim of
+#     the standard module whose run and Popen wait no longer than the test's
+#     remaining time (or the caller's own timeout, if smaller), and on expiry
+#     kill the whole process tree (taskkill /T /F on Windows, a process-group
+#     kill elsewhere) and raise TestTimedOut, naming the test and the command.
+#   * A hang with no child (pure Python) is caught by faulthandler's watchdog
+#     timer, a little after the limit: it dumps every thread's stack, which
+#     shows where the test stood, and ends the run.
+# The limit is 600 s, or CONGO_TEST_TIMEOUT seconds when that is set: the tests run
+# side by side, and on a busy machine a sound one has taken 295 s. A test or
+# class that is legitimately longer says so with @time_limit(seconds); a value
+# below CONGO_TEST_TIMEOUT is raised to it.
+DEFAULT_TEST_LIMIT = int(os.environ.get("CONGO_TEST_TIMEOUT") or 600)
+WATCHDOG_GRACE = 30     # seconds the watchdog waits beyond the limit
+
+
+class TestTimedOut(AssertionError):
+    """A test (or a process it started) ran past its time limit."""
+
+
+def time_limit(seconds: int):
+    """Mark a test, or every test of a class (and its setUpClass), as legitimately
+    long: its limit is `seconds`, not the default."""
+    def mark(target):
+        target.congo_time_limit = seconds
+        if isinstance(target, type) and "setUpClass" in vars(target):
+            inner = vars(target)["setUpClass"].__func__
+
+            def limited(cls):
+                with limit_scope(f"{cls.__name__}.setUpClass", max(seconds, DEFAULT_TEST_LIMIT)):
+                    inner(cls)
+            target.setUpClass = classmethod(limited)
+        return target
+    return mark
+
+
+_scope: list = []      # [(label, deadline, limit)], innermost last
+
+
+@contextlib.contextmanager
+def limit_scope(label: str, seconds: float):
+    _scope.append((label, time.monotonic() + seconds, seconds))
+    try:
+        yield
+    finally:
+        _scope.pop()
+
+
+def _timeout_for(caller: float | None) -> tuple[float | None, bool]:
+    """(the timeout to wait with, whether it is the test's budget that ends the wait)."""
+    if not _scope:      # a class's setUpClass, say: the default limit, unless the caller gives one
+        return (caller, False) if caller is not None else (DEFAULT_TEST_LIMIT, True)
+    _, deadline, _ = _scope[-1]
+    remaining = max(deadline - time.monotonic(), 0.1)
+    if caller is not None and caller < remaining:
+        return caller, False
+    return remaining, True
+
+
+def _kill_tree(proc) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if IS_WINDOWS:
+            _real_subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                                 stdout=_real_subprocess.DEVNULL, stderr=_real_subprocess.DEVNULL)
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+class TimedPopen(_real_subprocess.Popen):
+    """Popen whose waits end at the test's time limit, killing the process tree."""
+
+    def __init__(self, *args, **kw):
+        if not IS_WINDOWS:
+            kw.setdefault("start_new_session", True)    # so the group can be killed
+        super().__init__(*args, **kw)
+
+    def _expired(self) -> TestTimedOut:
+        label, _, limit = _scope[-1] if _scope else ("outside a test", 0, DEFAULT_TEST_LIMIT)
+        _kill_tree(self)
+        return TestTimedOut(f"{label} ran past its {limit} s limit (CONGO_TEST_TIMEOUT); "
+                            f"still running: {self.args!r}")
+
+    def wait(self, timeout=None):
+        eff, own = _timeout_for(timeout)
+        try:
+            return super().wait(eff)
+        except _real_subprocess.TimeoutExpired:
+            if not own:
+                raise
+            raise self._expired() from None
+
+    def communicate(self, input=None, timeout=None):
+        eff, own = _timeout_for(timeout)
+        try:
+            return super().communicate(input, eff)
+        except _real_subprocess.TimeoutExpired:
+            if not own:
+                raise
+            failure = self._expired()
+            try:
+                super().communicate(timeout=10)     # drain the pipes the kill closed
+            except Exception:
+                pass
+            raise failure from None
+
+
+def _timed_run(args, *, input=None, capture_output=False, timeout=None, check=False, **kw):
+    """subprocess.run, with the test's time limit and a tree kill."""
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = _real_subprocess.PIPE
+    with TimedPopen(args, **kw) as proc:
+        try:
+            out, err = proc.communicate(input, timeout=timeout)
+        except BaseException:
+            _kill_tree(proc)
+            raise
+        code = proc.poll()
+    if check and code:
+        raise _real_subprocess.CalledProcessError(code, args, out, err)
+    return _real_subprocess.CompletedProcess(args, code, out, err)
+
+
+class _SubprocessShim:
+    """The `subprocess` module with run and Popen replaced by the timed ones."""
+    run = staticmethod(_timed_run)
+    Popen = TimedPopen
+
+    def __getattr__(self, name):
+        return getattr(_real_subprocess, name)
+
+
+subprocess = _SubprocessShim()
+
+
+def _test_limit(test: unittest.TestCase) -> int:
+    method = getattr(test, test._testMethodName, None)
+    own = (getattr(method, "congo_time_limit", None)
+           or getattr(type(test), "congo_time_limit", None) or DEFAULT_TEST_LIMIT)
+    return max(own, DEFAULT_TEST_LIMIT)
+
+
+_plain_run = unittest.TestCase.run
+
+
+def _limited_run(self, result=None):
+    limit = _test_limit(self)
+    faulthandler.dump_traceback_later(limit + WATCHDOG_GRACE, exit=True)
+    try:
+        with limit_scope(self.id(), limit):
+            return _plain_run(self, result)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+unittest.TestCase.run = _limited_run
 
 
 def compiler_folder(env: dict[str, str], default: Path | None = None) -> str:
@@ -4338,6 +4508,7 @@ class BuildCache(unittest.TestCase):
         run = self.congo("run", *args, cwd=app)
         return compiled(run), self.program_output(run)
 
+    @time_limit(1800)       # the longest: 444 s in a gate on a busy machine
     def test_only_what_reads_a_change_is_compiled_again(self):
         app = self.chain()
         out = app / "build" / "debug"
@@ -4604,7 +4775,9 @@ class BuildCache(unittest.TestCase):
             write(script, f"""
                 @echo off
                 "{self.conec}" %*
-                if not defined CONGO_TEST_CLOBBER exit /b %errorlevel%
+                set status=%errorlevel%
+                if defined CONGO_TEST_EDIT copy /y "%CONGO_TEST_EDIT_FROM%" "%CONGO_TEST_EDIT%" >nul
+                if not defined CONGO_TEST_CLOBBER exit /b %status%
                 echo half-written> "%CONGO_TEST_CLOBBER%"
                 if not defined CONGO_TEST_HANG exit /b 1
                 echo started> "%CONGO_TEST_HANG%\\started"
@@ -4622,6 +4795,7 @@ class BuildCache(unittest.TestCase):
                 #!/bin/sh
                 "{self.conec}" "$@"
                 status=$?
+                [ -n "$CONGO_TEST_EDIT" ] && cp "$CONGO_TEST_EDIT_FROM" "$CONGO_TEST_EDIT"
                 [ -z "$CONGO_TEST_CLOBBER" ] && exit $status
                 echo half-written > "$CONGO_TEST_CLOBBER"
                 [ -z "$CONGO_TEST_HANG" ] && exit 1
@@ -4632,6 +4806,62 @@ class BuildCache(unittest.TestCase):
                 """)
             script.chmod(0o755)
         return script
+
+    def test_a_package_changed_during_the_build_is_refused_by_name(self):
+        """The source of app changes while the build compiles what it needs
+        (a merge into the folder a long build reads): app's description would
+        be written from the scan before the change, so Congo refuses, naming
+        the cause (row 1544, as row 1537 for congo.py)."""
+        app = self.chain()
+        self.env["CONEC"] = str(self.wrapper())
+        self.env["CONESTD"] = str(congo.conestd_path(self.conec))
+        later = self.root / "app-later.cone"
+        write(later, """
+            mod app;
+
+            import stdio;
+            import mid;
+            import libc;
+
+            fn main() i32 {
+              stdio.print <- mid.twice();
+              stdio.print <- "\\n";
+              0i32
+            }
+            """)
+        self.env["CONGO_TEST_EDIT"] = str(app / "src" / "app.cone")
+        self.env["CONGO_TEST_EDIT_FROM"] = str(later)
+        run = self.congo("run", cwd=app, ok=False)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("changed since Congo read it", run.stderr)
+        self.assertIn("package app", run.stderr)
+
+    def test_a_nested_module_changed_during_the_build_is_refused(self):
+        """The same, where the file that changes belongs to a module two levels
+        down (app > sub > deep): the comparison sees nesting, so Congo
+        refuses."""
+        app = self.chain()
+        self.env["CONEC"] = str(self.wrapper())
+        self.env["CONESTD"] = str(congo.conestd_path(self.conec))
+        write(app / "src" / "sub" / "sub.cone", """
+            mod sub;
+            """)
+        deep = app / "src" / "sub" / "deep.cone"
+        write(deep, """
+            mod deep;
+            """)
+        later = self.root / "deep-later.cone"
+        write(later, """
+            mod deep;
+
+            import libc;
+            """)
+        self.env["CONGO_TEST_EDIT"] = str(deep)
+        self.env["CONGO_TEST_EDIT_FROM"] = str(later)
+        run = self.congo("run", cwd=app, ok=False)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("changed since Congo read it", run.stderr)
+        self.assertIn("package app", run.stderr)
 
     def test_a_compile_that_fails_or_is_killed_leaves_no_key(self):
         app = self.chain()
@@ -4863,7 +5093,7 @@ def clean_environment() -> dict[str, str]:
             "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
             "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
             "CommonProgramFiles", "CommonProgramFiles(x86)", "NUMBER_OF_PROCESSORS",
-            "PROCESSOR_ARCHITECTURE", "OS")
+            "PROCESSOR_ARCHITECTURE", "OS", "CONGO_VCVARS_TIMEOUT")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     root = env.get("SystemRoot", r"C:\Windows")
     env["PATH"] = ";".join([str(Path(sys.executable).parent), rf"{root}\System32", root,
@@ -5016,6 +5246,11 @@ class MsvcEnvironmentCache(unittest.TestCase):
         self.home = self.root / "home"
         self.saved = os.environ.get("CONGO_HOME")
         os.environ["CONGO_HOME"] = str(self.home)
+        # The real vcvars64.bat takes minutes on a loaded machine: these tests
+        # are about the cache, so the limit is the loose one (the timeout tests
+        # set their own)
+        self.saved_limit = os.environ.get("CONGO_VCVARS_TIMEOUT")
+        os.environ["CONGO_VCVARS_TIMEOUT"] = "900"
         self.runs = 0
         real = congo.Linker.run_vcvars
 
@@ -5029,6 +5264,10 @@ class MsvcEnvironmentCache(unittest.TestCase):
     def tearDown(self):
         congo.Linker.run_vcvars = staticmethod(self.real)
         congo.USE_CACHE[0] = True
+        if self.saved_limit is None:
+            os.environ.pop("CONGO_VCVARS_TIMEOUT", None)
+        else:
+            os.environ["CONGO_VCVARS_TIMEOUT"] = self.saved_limit
         if self.saved is None:
             os.environ.pop("CONGO_HOME", None)
         else:
@@ -5288,6 +5527,43 @@ class ConeCongoMsvcEnvironment(unittest.TestCase):
     edit = MsvcEnvironmentCache.edit
     test_a_link_that_fails_for_the_environment_captures_it_again = (
         MsvcEnvironmentCache.test_a_link_that_fails_for_the_environment_captures_it_again)
+
+    def test_the_time_limit_and_the_no_cache_switch(self):
+        hello = self.root / "hello"
+        write(hello / "congo.toml",
+              '[package]\nname = "hello"\nversion = "0.1.0"\noutput = "executable"\n')
+        write(hello / "src" / "hello.cone", """
+            mod hello;
+
+            import stdio;
+
+            fn main() i32 {
+              stdio.print <- "hello\\n";
+              0i32
+            }
+            """)
+        env = {**clean_environment(), "CONGO_HOME": str(self.home)}
+
+        def run(**more) -> subprocess.CompletedProcess:
+            return subprocess.run([*CONGO, "run"], cwd=hello, env={**env, **more},
+                                  capture_output=True, text=True)
+
+        file = congo.MsvcEnvironment.path()
+        # No file, and a one-second limit: the real call (seconds long) is
+        # stopped and says so, and nothing is kept
+        stopped = run(CONGO_VCVARS_TIMEOUT="1")
+        self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        self.assertIn("CONGO_VCVARS_TIMEOUT", stopped.stdout + stopped.stderr)
+        self.assertFalse(file.is_file())
+        # Captured once, read the next time (the file is not written again)
+        done = run()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        stamp = file.stat().st_mtime_ns
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(file.stat().st_mtime_ns, stamp)
+        # CONE_VCVARS_NOCACHE=1: captured again
+        self.assertEqual(run(CONE_VCVARS_NOCACHE="1").returncode, 0)
+        self.assertNotEqual(file.stat().st_mtime_ns, stamp)
 
 
 @unittest.skipUnless(shutil.which("git"), "Congo fetches packages with git")
@@ -6077,6 +6353,61 @@ class TrustMap(unittest.TestCase):
             self.assertLessEqual({"deref", "extern"}, kinds)
 
 
+class TestTimeLimit(unittest.TestCase):
+    """Exercises the per-test limit itself: a child that sleeps past a 2 s limit
+    is killed with the process it started, and the failure names this test and
+    the command."""
+
+    def test_a_child_past_the_limit_is_killed_with_its_children_and_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "grandchild.pid"
+            code = textwrap.dedent("""
+                import subprocess, sys, time
+                g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
+                open(sys.argv[1], 'w').write(str(g.pid))
+                time.sleep(120)
+            """)
+            started = time.monotonic()
+            with limit_scope(self.id(), 2):
+                with self.assertRaises(TestTimedOut) as caught:
+                    subprocess.run([sys.executable, "-c", code, str(pidfile)], capture_output=True)
+            self.assertLess(time.monotonic() - started, 30)
+            message = str(caught.exception)
+            self.assertIn(self.id(), message)
+            self.assertIn("2 s limit", message)
+            self.assertIn("time.sleep(120)", message)        # the command line
+            grandchild = int(pidfile.read_text())
+            for _ in range(50):
+                if not self.alive(grandchild):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(self.alive(grandchild), "the child's child is still running")
+
+    def test_a_wait_without_a_timeout_is_limited_too(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        with limit_scope(self.id(), 1):
+            with self.assertRaises(TestTimedOut):
+                child.wait()
+        self.assertIsNotNone(child.poll())
+
+    def test_a_timeout_the_caller_gave_stays_the_callers(self):
+        with limit_scope(self.id(), 60):
+            with self.assertRaises(_real_subprocess.TimeoutExpired):
+                subprocess.run([sys.executable, "-c", "import time; time.sleep(120)"], timeout=1)
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        if IS_WINDOWS:
+            out = _real_subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                                       capture_output=True, text=True).stdout
+            return f" {pid} " in out
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+
 def run_in_parallel(jobs: int) -> int:
     """The suite on `jobs` processes, each a serial run of some of its tests; one
     summary line at the end, as unittest prints it."""
@@ -6089,7 +6420,7 @@ def run_in_parallel(jobs: int) -> int:
     def run(group: list[str]) -> tuple[list[str], str]:
         done = subprocess.run([sys.executable, str(HERE / "test_congo.py"), "-v", *group],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
+                              encoding="utf-8", errors="replace", timeout=3 * 3600)
         return group, done.stderr + (done.stdout if done.returncode else "")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
