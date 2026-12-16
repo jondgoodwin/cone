@@ -6267,6 +6267,33 @@ def parallel_tasks() -> list[list[str]]:
     return tasks
 
 
+class Bootstrap(unittest.TestCase):
+    """tools/congo/bootstrap.cmake builds the Cone Congo with CMake alone, from
+    its own table of packages. The table must name each package's source files
+    (every .cone file of its src/) and import only packages it lists before it;
+    the CMake build itself is the proof that it compiles."""
+
+    def table(self):
+        import re
+        text = (HERE / "bootstrap.cmake").read_text(encoding="utf-8")
+        body = text.split("set(PKGS", 1)[1].split("\n)", 1)[0]
+        return [r.split("|") for r in re.findall(r'^\t"(.*)"$', body, re.M)]
+
+    def test_the_table_names_every_source_file(self):
+        packages = HERE.parent.parent / "packages"
+        for name, imports, more in self.table():
+            expect = {name} | {m for m in more.split(",") if m}
+            found = {p.stem for p in (packages / name / "src").glob("*.cone")}
+            self.assertEqual(found, expect, name)
+
+    def test_the_table_lists_imports_before_the_importer(self):
+        seen = set()
+        for name, imports, more in self.table():
+            for imp in filter(None, imports.split(",")):
+                self.assertIn(imp, seen, f"{name} imports {imp}")
+            seen.add(name)
+
+
 class WindowsLinkLine(unittest.TestCase):
     """The link line on Windows, read with the host faked so it runs anywhere:
     no link is incremental, debug or release, stripped or not."""

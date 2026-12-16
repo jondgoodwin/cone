@@ -156,9 +156,14 @@ const utf8Page = 65001u32;
 // ends with the status instead (see dllNote). OR-ed into the mode already
 // set, as SetErrorMode's documentation advises; process.run never passes
 // CREATE_DEFAULT_ERROR_MODE, which would undo this.
-fn hardErrorsToStatus() {
+fn hardErrorsWindows() {
   let before = SetErrorMode(0u32);
   SetErrorMode(before | 0x8001u32);       // | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
+}
+
+// Only Windows has the error mode; elsewhere there is nothing to set
+fn hardErrorsToStatus() {
+  #if #os == .windows { hardErrorsWindows(); } #else { }
 }
 
 // A line saying that the program, by its full path, did not start because a
@@ -176,6 +181,10 @@ fn dllNote(code: u32, exe: &Path) String {
 
 // n UTF-16 units from p, as UTF-8; a lone surrogate becomes U+FFFD
 fn fromUtf16(p: *u16, n: i32) String {
+  #if #os == .windows {fromUtf16Windows(p, n)} #else {String()}
+}
+
+fn fromUtf16Windows(p: *u16, n: i32) String {
   var out = String();
   if n <= 0i32 { return out; }
   let size = WideCharToMultiByte(utf8Page, 0u32, p, n, null, 0i32, null, null);
@@ -193,6 +202,10 @@ fn fromUtf16(p: *u16, n: i32) String {
 // is the OEM one. congo.py reads it the same way, through Windows' own
 // conversion; every line end made '\n'
 fn consoleText(bytes: &Array[u8]) String {
+  #if #os == .windows {consoleTextWindows(bytes)} #else {utf8Text(bytes)}
+}
+
+fn consoleTextWindows(bytes: &Array[u8]) String {
   var page = GetConsoleOutputCP();
   if page == 0u32 { page = GetOEMCP(); }
   if page == utf8Page { return utf8Text(bytes); }

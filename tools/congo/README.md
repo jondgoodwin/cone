@@ -106,8 +106,18 @@ changes, and links it instead of the plain `libconestd.a`, which a plain build s
 C files, and the link, use `clang-23` or `clang` (`CONGO_SANITIZE_CC` names another), so the
 sanitizer runtime is the compiler's own.
 
-Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`, or
-as `python tools/congo/congo.py`. Put `tools/congo/` on `PATH` to type `congo`.
+Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`. Put
+`tools/congo/` on `PATH` to type `congo`. Both run **the Cone Congo**, which one
+CMake build makes beside `conec` (`congo.exe`, or `congo` on Linux and macOS, in the build folder; no Python
+needed: `tools/congo/bootstrap.cmake`), or `tools/congo/build/debug/congo.exe`
+from `congo build` in `tools/congo`, or the one `CONGO_EXE` names. If none is
+built they print how to build it. `congo.py` is the **old Python implementation,
+frozen** (bug fixes and what the build pipeline needs while it runs on it; a new
+command or option goes into the Cone Congo only): `CONGO_PY=1 congo ...` or
+`python tools/congo/congo.py` runs it. Until they are ported (rows 1461-1463) the
+Cone Congo lacks four things only `congo.py` has: `congo doc`, `congo update`, the
+hang and crash record (`CONE_HANG_DIR`), and shared libraries over a folder of
+packages (`.congo-shared/`); use `CONGO_PY=1` for those.
 
 ```
 > congo new hello
@@ -1355,7 +1365,12 @@ the packages' tests: `congo test` in `packages/` does.
 
 ## Congo in Cone
 
-Congo is being ported to Cone, in stages, so that nothing needs Python. The
+The Cone Congo is the Congo users run; `congo.py` is frozen (see above). A CMake
+build makes it: `cmake --build build/x64-release` builds `conec`, `conestd` and then
+`congo.exe` beside them (`-DCONE_CONGO=OFF` skips it; on by default on Windows and
+Linux), through `tools/congo/bootstrap.cmake`, which keeps its own table of Congo's
+packages: add a package or a source file to the table when Congo imports one
+(`test_congo.py`'s Bootstrap tests catch a missing file or an import out of order). The
 port is a package here, beside `congo.py`: `tools/congo/congo.toml`, its root
 `src/congo.cone` (the only file that imports) and the files joining its module
 (`commands.cone`, `header.cone`, `paths.cone`, `registry.cone`, `modules.cone`,

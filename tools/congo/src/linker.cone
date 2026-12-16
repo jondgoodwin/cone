@@ -16,7 +16,7 @@ fn findConec(repo: &Path) Result[Path, String] {
     }
     return Ok[Path, String](p);
   }
-  let build = repo.join("build/x64-release/conec.exe");
+  let build = repo.join(if onWindows() {"build/x64-release/conec.exe"} else {"build/x64-release/conec"});
   if !repo.isEmpty() && fs.isFile(&build) {
     warnIfStale(repo, &build);
     return Ok[Path, String](build);
@@ -78,7 +78,7 @@ fn findConestd(conec: &Path) Result[Path, String] {
   }
   else {
     let folder = conec.parent();
-    lib = folder.join("conestd.lib");
+    lib = folder.join(conestdFile());
   }
   if !fs.isFile(&lib) {
     let place = native(&lib);
@@ -529,6 +529,14 @@ fn findLinker(conestd: &Path, useCache: bool) Result[Linker, String] {
   var linker = Linker(Path.from(""), conestd.clone(), List[String](), List[String](), false, false,
     noVcvars());
   let startPath = envOr("PATH", "");
+  if !onWindows() {
+    // The C compiler driver links (congo.py's Linker: cc, else gcc)
+    var tool = which("cc", startPath.view());
+    if tool.isEmpty() { tool = which("gcc", startPath.view()); }
+    if tool.isEmpty() { return Err[Linker, String](String.from("no cc or gcc on PATH to link with")); }
+    linker.tool = tool;
+    return Ok[Linker, String](linker);
+  }
   let inherited = which("link.exe", startPath.view());
   if !(!inherited.isEmpty() && isMsvcLinker(&inherited)) {
     match msvcEnvironment(&mut linker, !useCache) {
