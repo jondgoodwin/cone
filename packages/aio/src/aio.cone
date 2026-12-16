@@ -628,7 +628,7 @@ import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
 import ioerror use IoErrorKind;
-import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
+import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, markAskedDirect, takeAskedDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
 import path use Path;
 import process;
 import actors;
@@ -656,6 +656,7 @@ fn @initpure init() {
   udpWaiting = Atomic[u64].of(0u64);
   holdAnswerMs = Atomic[i64].of(0i64);
   hookBusy = Atomic[u64].of(0u64);
+  askedOut = Atomic[u64].of(0u64);
   nameCacheAt = Atomic[usize].of(0usize);
   roomLock = Mutex.make();
   roomHead = Atomic[usize].of(0usize);
@@ -783,7 +784,6 @@ fn setBatch(p: *OpCore, batch: Uni[DatagramBatch]) {
 // handle), what it is doing and the kind of iocore operation, limited by lim:
 // any thread
 fn takeRec(what: u32, kind: u32, h: Handle, lim: IoLimits) *OpRec[Ask] {
-  dbgWhat(what); // DBG
   let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, 0u64, forever(), None));
   let c = &mut (*p).core;
   c.kind = kind;
@@ -1632,7 +1632,11 @@ struct PoolWake is Sendable {
       }
     } else {
       let why = if due != 0x7FFFFFFFFFFFFFFFi64 && Instant.now().nanos() >= due {diag.outcomeTimedOut} else {diag.outcomeCancelled};
-      _ = takeBackDirect(p, id, why);
+      if !takeBackDirect(p, id, why) {
+        // A job its thread runs is left (its thread answers it when it returns): counted until then
+        askedOut.add(1u64);
+        if !markAskedDirect(p, id) {askedOut.sub(1u64);}
+      }
     }
     true
   }
@@ -1798,6 +1802,8 @@ fn poolHere(rp: *OpRec[Ask]) bool {
 // timed it (how: iocore's directDone, directBack, directEarly, directLate)
 fn directAnswer(p: *OpCore, how: u32) {
   let rp = p as *OpRec[Ask];
+  // A job whose cancel came while its thread ran it: its answer, below, ends the count the program's end waits for
+  let asked = how != directEarly && how != directBack && takeAskedDirect(p);
   // A file's job that has ended leaves the list; its count ends after the last touch of the record
   let file = how != directEarly && fileJob((*rp).ask.what);
   var marked = false;
@@ -1806,6 +1812,7 @@ fn directAnswer(p: *OpCore, how: u32) {
     // Answered early, and now the job has ended: the record dissolved, its buffer home, the spent reply dropped
     let gone = dissolveAt(p as *u8);
     if file {filesOut.sub(1u64);}
+    if asked {askedOut.sub(1u64);}
     return;
   }
   if how == directEarly {
@@ -1843,6 +1850,7 @@ fn directAnswer(p: *OpCore, how: u32) {
     answerRec(rp);
   }
   if file {filesOut.sub(1u64);}
+  if asked {askedOut.sub(1u64);}
 }
 
 // The port's entry for a UDP socket, taken by the worker that waited in it (actors' workerEvents; under
@@ -1947,6 +1955,11 @@ fn udpEnded(rp: *OpRec[Ask]) {
 // the last answer pushed or record dropped: an atomic held by a 'let' global, set in 'init'
 let hookBusy: Atomic[u64];
 
+// The direct pool jobs (POOL JOBS ANSWERED BY THEIR THREAD) whose cancel came while their thread ran them, not yet
+// answered: that answer is made by the pool's thread, outside any actor's turn, so the runtime's quiet does not wait
+// for it. An atomic held by a 'let' global, set in 'init'
+let askedOut: Atomic[u64];
+
 // aio's end, on every system: wait until no worker is inside the hook (portEvents), until, on Windows, every
 // wait is over (the close of every socket aborted what waited on it, and the poller takes the aborted
 // completions, each record answered abandoned, so that no record or buffer is the kernel's when the program
@@ -1962,10 +1975,10 @@ fn waitUdpHome() {
   }
 }
 
-// Until no worker is inside the port's hook (portEvents), or 5 s
+// Until no worker is inside the port's hook (portEvents) and no cancelled pool job still runs to its answer, or 5 s
 fn waitHookIdle() {
   let limit = Instant.now() + Duration.fromMillis(5000i64);
-  while hookBusy.load() != 0u64 && Instant.now() < limit {
+  while (hookBusy.load() != 0u64 || askedOut.load() != 0u64) && Instant.now() < limit {
     thread.sleep(Duration.fromMillis(1i64));
   }
 }
@@ -2194,7 +2207,6 @@ fn final() {
   actors.waitQuiet();
   if !actors.isShutdownRequested() {
     sayPending(actors.stats().awaitsPending);
-    if actors.stats().awaitsPending > 0u64 {dbgLine("aio");} // DBG
   }
   initLock.lock();
   ended.store(true);
@@ -2209,23 +2221,6 @@ fn final() {
   waitUdpHome();
   closeMadeSockets();
   waitUdpHome();
-}
-
-fn dbgWhat(w: u32) { // DBG
-  var l = String.from("DBG take ");
-  l.appendUInt(u64.from(w)); l <- "\n";
-  let t = l.view() as &Array[u8];
-  libc.fwrite(t as *u8, 1usize, t.len, libc.stderr());
-  libc.fflush(libc.stderr());
-}
-
-pub fn dbgLine(tag: &str) { // DBG
-  var l = String.from("DBG ");
-  l <- tag;
-  l <- " started="; l.appendUInt(actors.dbgCount(0u32)); l <- " ended="; l.appendUInt(actors.dbgCount(1u32)); l <- " doubled="; l.appendUInt(actors.dbgCount(2u32)); l <- " abandoned="; l.appendUInt(actors.dbgCount(3u32)); l <- "\n";
-  let t = l.view() as &Array[u8];
-  libc.fwrite(t as *u8, 1usize, t.len, libc.stderr());
-  libc.fflush(libc.stderr());
 }
 
 // An awaitable job dropped unawaited: its body dropped, its block freed
