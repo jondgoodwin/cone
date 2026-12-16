@@ -758,7 +758,7 @@ class Scenarios(unittest.TestCase):
         self.assertTrue(generated, "the compiler supplies no items to leave out")
         self.assertTrue(all(i["doc"] == "" for i in generated))
         lines = [l.split() for l in run.stdout.splitlines() if l.startswith("  ")]
-        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "3", "/", "0"]])
+        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "4", "/", "0"]])
 
     def test_doc_takes_a_doc_on_every_enum_variant(self):
         # Row 1587: the variants of one comma list each have a '///', and none is
