@@ -119,20 +119,29 @@
 // order and the patch relaxation runs a fixed count, so the same mesh and
 // numbers give the same bits every run and in debug and release builds.
 
-pub const BevelOffset = 0u32;          // the width is Blender's Offset (see above)
-pub const BevelWidth = 1u32;           // the width is between the strip's two sides
-pub const BevelDepth = 2u32;           // the width is from the edge to the chord across the strip
+/// The width is Blender's Offset (see above).
+pub const BevelOffset = 0u32;
+/// The width is the distance between the strip's two sides.
+pub const BevelWidth = 1u32;
+/// The width is the distance from the edge to the chord across the strip.
+pub const BevelDepth = 2u32;
 
-pub const BevelVertexMeshGrid = 0u32;   // a box's corner patched by a grid of quads
-pub const BevelVertexMeshCutoff = 1u32; // every corner one polygon
+/// A box's corner is patched by a grid of quads.
+pub const BevelVertexMeshGrid = 0u32;
+/// Every corner becomes one polygon.
+pub const BevelVertexMeshCutoff = 1u32;
 
-// What a bevel made: the mesh, its strip faces and its corner faces (each in
-// order: what a later step may select), and the factor the clamp scaled every
-// width by (1 when nothing overlapped, or without the clamp)
+/// What a bevel made: the mesh, its strip faces and its corner faces (each in
+/// order: what a later step may select), and the factor the clamp scaled every
+/// width by (1 when nothing overlapped, or without the clamp)
 pub struct Bevelled {
+  /// The bevelled mesh.
   pub mesh: PolyMesh;
+  /// The faces of the strips along the bevelled edges, in order.
   pub stripFaces: List[u32];
+  /// The faces of the corner patches, in order.
   pub cornerFaces: List[u32];
+  /// The factor the clamp scaled every width by.
   pub clamp: f32;
 }
 
@@ -145,14 +154,14 @@ const BevelTerminal = 4u32;   // one strip ending in a face beyond it
 
 // -------- selections --------
 
-// Weight 1 for each edge listed, 0 for the rest; a number past the last edge
-// is reported and left out
+/// Weight 1 for each edge listed, 0 for the rest; a number past the last edge
+/// is reported and left out
 pub fn bevelSelectEdges(m: &PolyMesh, edges: &Array[u32], problems: &mut List[String]) List[f32] {
   bevelSelectList(m.edgeCount(), edges, "edge ", problems)
 }
 
-// Weight 1 for each vertex listed, 0 for the rest; a number past the last
-// vertex is reported and left out
+/// Weight 1 for each vertex listed, 0 for the rest; a number past the last
+/// vertex is reported and left out
 pub fn bevelSelectVertices(m: &PolyMesh, vertices: &Array[u32], problems: &mut List[String]) List[f32] {
   bevelSelectList(m.vertexCount(), vertices, "vertex ", problems)
 }
@@ -179,9 +188,9 @@ fn bevelSelectList(n: usize, items: &Array[u32], what: &str, problems: &mut List
   out
 }
 
-// Weight 1 for each edge whose two faces' normals differ by more than 'angle'
-// (radians; Blender's Angle limit method, whose default is 30 degrees), 0 for
-// the rest and for every edge on the boundary
+/// Weight 1 for each edge whose two faces' normals differ by more than 'angle'
+/// (radians; Blender's Angle limit method, whose default is 30 degrees), 0 for
+/// the rest and for every edge on the boundary
 pub fn bevelSelectByAngle(m: &PolyMesh, angle: f32) List[f32] {
   let ne = m.edgeCount();
   let limit = angle.cos();
@@ -198,9 +207,9 @@ pub fn bevelSelectByAngle(m: &PolyMesh, angle: f32) List[f32] {
   out
 }
 
-// The values of the f32 channel named 'name' in 'domain' (EdgeDomain or
-// VertexDomain) as a selection: Blender's "bevel_weight_edge" and
-// "bevel_weight_vert". A channel not found is reported, and every weight is 0.
+/// The values of the f32 channel named 'name' in 'domain' (EdgeDomain or
+/// VertexDomain) as a selection: Blender's "bevel_weight_edge" and
+/// "bevel_weight_vert". A channel not found is reported, and every weight is 0.
 pub fn bevelSelectByChannel(m: &PolyMesh, domain: u32, name: &str, problems: &mut List[String]) List[f32] {
   let n = m.domainSize(domain);
   var out = List[f32].withCapacity(n);
@@ -221,37 +230,37 @@ pub fn bevelSelectByChannel(m: &PolyMesh, domain: u32, name: &str, problems: &mu
 
 // -------- the operators --------
 
-// The listed edges bevelled by 'width' (Blender's Offset) into 'segments'
-// faces with a circular profile, the overlap clamped, each box corner patched
-// (see above); the mesh unchanged, with a line in 'problems', when refused
+/// The listed edges bevelled by 'width' (Blender's Offset) into 'segments'
+/// faces with a circular profile, the overlap clamped, each box corner patched
+/// (see above); the mesh unchanged, with a line in 'problems', when refused
 pub fn bevelEdges(m: &PolyMesh, edges: &Array[u32], width: f32, segments: u32, problems: &mut List[String]) PolyMesh {
   let sel = bevelSelectEdges(m, edges, problems);
   let b = bevelEdgesWith(m, sel.view(), width, BevelOffset, segments, 0.5, true, BevelVertexMeshGrid, problems);
   b.(mesh)
 }
 
-// Edges bevelled with every option: 'weights' one per edge (above 0 selects
-// the edge and scales its width), the width measured by 'widthType'
-// (BevelOffset, BevelWidth or BevelDepth), 'segments' faces across each strip,
-// the profile's 'shape' (0 to 1, 0.5 circular), 'clamp' overlap, and
-// 'vertexMesh' (BevelVertexMeshGrid or BevelVertexMeshCutoff) for a box's
-// corners
+/// Edges bevelled with every option: 'weights' one per edge (above 0 selects
+/// the edge and scales its width), the width measured by 'widthType'
+/// (BevelOffset, BevelWidth or BevelDepth), 'segments' faces across each strip,
+/// the profile's 'shape' (0 to 1, 0.5 circular), 'clamp' overlap, and
+/// 'vertexMesh' (BevelVertexMeshGrid or BevelVertexMeshCutoff) for a box's
+/// corners
 pub fn bevelEdgesWith(m: &PolyMesh, weights: &Array[f32], width: f32, widthType: u32, segments: u32, shape: f32, clamp: bool,
     vertexMesh: u32, problems: &mut List[String]) Bevelled {
   bevelRun(m, true, weights, width, widthType, segments, shape, clamp, vertexMesh, problems)
 }
 
-// The listed vertices bevelled (cut off) by 'width' along each edge, into
-// 'segments' with a circular profile, the overlap clamped
+/// The listed vertices bevelled (cut off) by 'width' along each edge, into
+/// 'segments' with a circular profile, the overlap clamped
 pub fn bevelVertices(m: &PolyMesh, vertices: &Array[u32], width: f32, segments: u32, problems: &mut List[String]) PolyMesh {
   let sel = bevelSelectVertices(m, vertices, problems);
   let b = bevelVerticesWith(m, sel.view(), width, segments, 0.5, true, problems);
   b.(mesh)
 }
 
-// Vertices bevelled with every option: 'weights' one per vertex (above 0
-// selects the vertex and scales its width), 'segments', the profile's 'shape'
-// and 'clamp'
+/// Vertices bevelled with every option: 'weights' one per vertex (above 0
+/// selects the vertex and scales its width), 'segments', the profile's 'shape'
+/// and 'clamp'
 pub fn bevelVerticesWith(m: &PolyMesh, weights: &Array[f32], width: f32, segments: u32, shape: f32, clamp: bool,
     problems: &mut List[String]) Bevelled {
   bevelRun(m, false, weights, width, BevelOffset, segments, shape, clamp, BevelVertexMeshCutoff, problems)
@@ -264,22 +273,39 @@ pub fn bevelVerticesWith(m: &PolyMesh, weights: &Array[f32], width: f32, segment
 // original corners its values blend), the edge each corner's incoming side
 // keeps (NoIndex for a new one) and each face's source face
 struct BevelBuild {
+  /// The output points.
   pub pos: List[Vec3];
-  pub off: List[Vec3];      // per point: its move at the full width (a point that moves before the clamp)
-  pub kind: List[u32];      // per point: 0 its recipe made, 1 on edge (pa -> pb), 2 a mitre at corner pa
+  /// The move of each point at the full width (where the point goes before the clamp).
+  pub off: List[Vec3];
+  /// How each point was made: 0 by its recipe, 1 on an edge (pa -> pb), 2 as a mitre at corner pa.
+  pub kind: List[u32];
+  /// Per point: the edge's start (kind 1) or the corner (kind 2).
   pub pa: List[u32];
+  /// Per point: the edge's end (kind 1); unused for kind 2.
   pub pb: List[u32];
-  pub rStart: List[u32];    // per point: its recipe's first term
+  /// The first recipe term of each point.
+  pub rStart: List[u32];
+  /// Per point: the number of terms in its recipe.
   pub rCount: List[u32];
+  /// The original vertex of each recipe term, all points' terms in a row.
   pub rSrc: List[u32];
+  /// The weight of each recipe term.
   pub rW: List[f32];
+  /// Per face: its corner count.
   pub counts: List[u32];
+  /// The points of every face's corners, in a row.
   pub idx: List[u32];
-  pub eSrc: List[u32];      // per corner given
-  pub cStart: List[u32];    // per corner given: its recipe's first term
+  /// The source edge of each given corner.
+  pub eSrc: List[u32];
+  /// The first recipe term of each given corner.
+  pub cStart: List[u32];
+  /// Per corner given: the number of terms in its recipe.
   pub cCount: List[u32];
+  /// The original corner of each recipe term, all corners' terms in a row.
   pub cSrc: List[u32];
+  /// The weight of each corner recipe term.
   pub cW: List[f32];
+  /// Per face: its source face.
   pub fSrc: List[u32];
 
   fn addPoint(self: &uni, p: Vec3) u32 {
@@ -347,12 +373,17 @@ struct BevelBuild {
 
 // The per-half-edge lists the work keeps
 struct BevelLinks {
-  pub chStart: List[u32];   // per corner (a half-edge ending at a bevelled vertex, in a face): its chain
+  /// The first chain entry of each corner (a half-edge ending at a bevelled vertex, in a face).
+  pub chStart: List[u32];
+  /// Per corner: the number of points in its chain.
   pub chLen: List[u32];
-  pub chIds: List[u32];     // the chains: the points replacing the corner's vertex, in the face's order
-  pub endOf: List[u32];     // per half-edge leaving a bevelled vertex along an edge not bevelled: its end there
-  pub profStart: List[u32]; // per half-edge leaving a vertex along a bevelled edge (edge mode), or per
-                           // corner (vertex mode): its profile's points
+  /// The chains: the points replacing each corner's vertex, in the face's order.
+  pub chIds: List[u32];
+  /// The end point of each half-edge that leaves a bevelled vertex along an edge that is not bevelled.
+  pub endOf: List[u32];
+  /// The first profile point of each half-edge leaving a vertex along a bevelled edge (edge mode), or of each corner (vertex mode).
+  pub profStart: List[u32];
+  /// The points of every profile, in a row.
   pub profIds: List[u32];
 
   fn first(self: &, c: u32) u32 {*chIds[usize.from(*chStart[usize.from(c)])]}
