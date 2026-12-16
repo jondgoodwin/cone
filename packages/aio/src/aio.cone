@@ -640,6 +640,10 @@ import bufpool;
   extern fn @c("memstats_asking") msAsk(kind: u32, elem: usize);
 }
 
+// The one holder of a raw pointer's target, lent uniquely: a cast consumes its operand, so it is
+// made here and the caller keeps its pointer
+fn uniOf[T](p: *T) &uni T {p as &uni T}
+
 fn @initpure init() {
   initLock = Mutex.make();
   fileLock = Mutex.make();
@@ -760,20 +764,20 @@ let countsAt: Atomic[usize];
 // through a raw pointer does not finalize the value it replaces -- the
 // manual's safe-pointers page -- and the buffer would never go home)
 fn setBuf(p: *OpCore, b: Option[IoBuf]) {
-  let c = p as &mut OpCore;
+  let c = uniOf(p);
   c.buf = b;
 }
 
 // A gather's chain, moved into the record out of line (as iocore's SendChain does)
 fn setChain(p: *OpCore, bufs: Chain) {
-  let c = p as &mut OpCore;
+  let c = uniOf(p);
   c.bufs = Some[Uni[Chain]](Uni[Chain](bufs));
 }
 
 // A recvMany's batch, cleared of the last receive's count and cut bits, moved
 // into the record: the same block, by pointer, nothing copied
 fn setBatch(p: *OpCore, batch: Uni[DatagramBatch]) {
-  let c = p as &mut OpCore;
+  let c = uniOf(p);
   var b = batch;
   b.clear();
   c.batch = Some[Uni[DatagramBatch]](b);
@@ -972,7 +976,7 @@ fn firstUse() {
 // A read with no buffer whose second stage (the take, readAnyNext) found its socket closed meanwhile ends
 // Cancelled: a close between the two stages is the operation's end
 fn readAnyClosed(rp: *OpRec[Ask]) {
-  let r = rp as *OpCore as &mut OpCore;
+  let r = uniOf(rp as *OpCore);
   if (*rp).ask.what == opRecvAny && (*rp).ask.stage == stageTake() && r.status == diag.outcomeFailed
       && r.code == noSuchHandleCode() {
     r.status = diag.outcomeCancelled;
@@ -987,7 +991,7 @@ fn readAnyClosed(rp: *OpRec[Ask]) {
 // of the record is touched once it is listed: another thread may answer it
 fn connectHere(rp: *OpRec[Ask]) bool {
   let core = rp as *OpCore;
-  let r = core as &mut OpCore;
+  let r = uniOf(core);
   let reg = udpGroupOf(r);
   let id = r.id();
   (*rp).ask.udp = true;
@@ -1012,7 +1016,7 @@ fn connectHere(rp: *OpRec[Ask]) bool {
 // of the record is touched once it is listed: another thread may answer it
 fn waitHere(rp: *OpRec[Ask]) bool {
   let core = rp as *OpCore;
-  let r = core as &mut OpCore;
+  let r = uniOf(core);
   let reg = udpGroupOf(r);
   let id = r.id();
   let h = r.handle;
@@ -1043,7 +1047,7 @@ fn waitHere(rp: *OpRec[Ask]) bool {
 // answer it
 fn startedHere(rp: *OpRec[Ask]) {
   let core = rp as *OpCore;
-  let r = core as &mut OpCore;
+  let r = uniOf(core);
   let reg = udpGroupOf(r);
   let id = r.id();
   let h = r.handle;
@@ -1074,7 +1078,7 @@ fn startedHere(rp: *OpRec[Ask]) {
 // when bytes are there). Bytes there, the same record takes them (readAnyNext)
 fn readAnyHere(rp: *OpRec[Ask]) bool {
   let core = rp as *OpCore;
-  let r = core as &mut OpCore;
+  let r = uniOf(core);
   // The read starts now (THE CANCEL EPOCH): its own start, whichever way it goes, not the second stage's
   {
     let sh0 = sharedNow();
@@ -1114,7 +1118,7 @@ fn readAnyHere(rp: *OpRec[Ask]) bool {
 // but Done). A pool that refused the buffer: the read waits for room (ROOM), the bytes staying with the socket
 fn readAnyNext(rp: *OpRec[Ask]) bool {
   let core = rp as *OpCore;
-  let r = core as &mut OpCore;
+  let r = uniOf(core);
   if (*rp).ask.what != opRecvAny || r.kind != diag.kindRecvReady || r.status != diag.outcomeDone {
     return false;
   }
@@ -1134,7 +1138,7 @@ fn readAnyNext(rp: *OpRec[Ask]) bool {
 // bytes. As readAnyNext's answer
 fn readAnyTake(rp: *OpRec[Ask], got: Option[IoBuf]) bool {
   let core = rp as *OpCore;
-  let r = core as &mut OpCore;
+  let r = uniOf(core);
   // The first stage's count is let go of only after the second stage has taken over (its own wait counted,
   // or the record answered, which uncounts it itself): the count never dips to 0 between, where aio's end
   // would see no wait left while this worker still holds the record
@@ -1285,7 +1289,7 @@ fn roomUnlink(h: Handle, only: usize, idn: u64) *OpCore {
 
 // A record answered ended: outcome, no bytes
 fn roomEndNow(rp: *OpRec[Ask], outcome: u32) {
-  let r = rp as *OpCore as &mut OpCore;
+  let r = uniOf(rp as *OpCore);
   r.status = outcome;
   r.code = 0u32;
   r.n = 0usize;
@@ -1301,7 +1305,7 @@ fn roomAnswer(first: *OpCore, byGroup: bool) usize {
     (*p).qnext = nullCore();
     var outcome = diag.outcomeCancelled;
     if byGroup {
-      let due = roomDue(p as &mut OpCore);
+      let due = roomDue(uniOf(p));
       if due != 0u32 {outcome = due;}
     }
     roomEndNow(p as *OpRec[Ask], outcome);
@@ -1345,7 +1349,7 @@ struct RoomWatch is Sendable {
 // woken once to flush their caches
 fn roomPark(rp: *OpRec[Ask], fresh: bool) {
   let core = rp as *OpCore;
-  let r = core as &mut OpCore;
+  let r = uniOf(core);
   let h = r.handle;
   let sh = sharedNow();
   var open = false;
@@ -1730,7 +1734,7 @@ fn startFile(rp: *OpRec[Ask]) u32 {
 // Start record rp's pool job so that its thread answers it. False for a record that is not a pool call or a
 // file's job. Everything but the start itself is arranged before it, the watches after it
 fn poolHere(rp: *OpRec[Ask]) bool {
-  let core = &mut (*rp).core;
+  let core = uniOf(&mut (*rp).core as *OpCore);
   let file = fileJob((*rp).ask.what);
   if core.kind != diag.kindCall && !file {
     return false;
@@ -1814,7 +1818,7 @@ fn directAnswer(p: *OpCore, how: u32) {
     }
     return;
   }
-  let core = &mut (*rp).core;
+  let core = uniOf(&mut (*rp).core as *OpCore);
   if marked {
     core.status = diag.outcomeCancelled;
     core.n = 0usize;
@@ -2289,7 +2293,7 @@ fn timeSleep(rp: *OpRec[Ask]) {
 // thread itself waits, looking every 5 ms at its group and deadline, and answers
 fn sleepHere(rp: *OpRec[Ask]) {
   timeSleep(rp);
-  let r = rp as *OpCore as &mut OpCore;
+  let r = uniOf(rp as *OpCore);
   var status = diag.outcomeDone;
   while true {
     let now = Instant.now();
@@ -2322,7 +2326,7 @@ fn sleepHere(rp: *OpRec[Ask]) {
 
 // A record that could not be started: answered Failed with the system's number
 fn failNow(rp: *OpRec[Ask], code: u32) {
-  let r = rp as *OpCore as &mut OpCore;
+  let r = uniOf(rp as *OpCore);
   r.status = diag.outcomeFailed;
   r.code = code;
   r.n = 0usize;
@@ -2899,7 +2903,7 @@ fn startControl[J](ctx: *u8, rp: actors.Reply) {
   }
   let c = hereCounts();
   bump(&mut (*c).started as *u64);
-  (*p).body.here(sharedNow());
+  uniOf(&mut (*p).body as *J).here(sharedNow());
   bump(&mut (*c).here as *u64);
   dropHead(ctx as *JobHead);
 }
@@ -3328,7 +3332,7 @@ pub struct UdpSocket is Move, Sendable {
 fn sendToOn(h: Handle, addr: SocketAddr, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[usize, IoError]] {
   let p = takeRec(opSendTo, diag.kindSendTo, h, lim);
   setBuf(p as *OpCore, Some[IoBuf](buf));
-  (*p).core.setPeer(addr);
+  uniOf(&mut (*p).core as *OpCore).setPeer(addr);
   recAwaitable[Result[usize, IoError]](p)
 }
 
@@ -3565,7 +3569,7 @@ pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoErr
   b.clear();
   b.append(text);
   let p = takeRec(opOpen, diag.kindCall, Handle.none(), IoLimits.none());
-  fillCall(&mut (*p).core, Op.Call(Lane.general(), &openWork, code, b));
+  fillCall(uniOf(&mut (*p).core as *OpCore), Op.Call(Lane.general(), &openWork, code, b));
   recAwaitable[Result[File, IoError]](p)
 }
 
@@ -3616,7 +3620,7 @@ pub fn connectInPlain overload connectIn(addr: SocketAddr, lim: IoLimits) actors
 /// The same, made as opts says.
 pub fn connectInOpts overload connectIn(addr: SocketAddr, opts: ConnectOptions, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
   let p = takeRec(opConnect, diag.kindConnect, Handle.none(), lim);
-  (*p).core.setPeer(addr);
+  uniOf(&mut (*p).core as *OpCore).setPeer(addr);
   (*p).core.at = if opts.refuseFast {connectRefuseFast} else {0u64};
   recAwaitable[Result[Socket, IoError]](p)
 }
@@ -3844,7 +3848,7 @@ pub fn resolve(host: &str, port: u16 = 0u16) actors.Awaitable[Result[List[Socket
 /// while the lookup goes on.
 pub fn resolveIn(host: &str, port: u16, lim: IoLimits) actors.Awaitable[Result[List[SocketAddr], IoError]] {
   let p = takeRec(opResolve, diag.kindCall, Handle.none(), lim);
-  fillCall(&mut (*p).core, resolveOp(host, port, IoBuf(roomFor(host))));
+  fillCall(uniOf(&mut (*p).core as *OpCore), resolveOp(host, port, IoBuf(roomFor(host))));
   // The lookup goes through the name cache (namecache.cone)
   (*p).core.work = &resolveShared;
   recAwaitable[Result[List[SocketAddr], IoError]](p)
@@ -3859,7 +3863,7 @@ pub fn stat(path: &Path) actors.Awaitable[Result[FileStat, IoError]] {
 /// A query ended if lim says so.
 pub fn statIn(path: &Path, lim: IoLimits) actors.Awaitable[Result[FileStat, IoError]] {
   let p = takeRec(opStat, diag.kindCall, Handle.none(), lim);
-  fillCall(&mut (*p).core, statOp(path, Lane.general(), IoBuf(roomFor(path.view()))));
+  fillCall(uniOf(&mut (*p).core as *OpCore), statOp(path, Lane.general(), IoBuf(roomFor(path.view()))));
   recAwaitable[Result[FileStat, IoError]](p)
 }
 
@@ -3889,7 +3893,7 @@ pub fn onPool(lane: Lane, work: WorkFn, arg: u64, buf: IoBuf) actors.Awaitable[R
 /// on, its answer dropped.
 pub fn onPoolIn(lane: Lane, work: WorkFn, arg: u64, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[CallDone, IoError]] {
   let p = takeRec(opCall, diag.kindCall, Handle.none(), lim);
-  fillCall(&mut (*p).core, Op.Call(lane, work, arg, buf));
+  fillCall(uniOf(&mut (*p).core as *OpCore), Op.Call(lane, work, arg, buf));
   recAwaitable[Result[CallDone, IoError]](p)
 }
 
