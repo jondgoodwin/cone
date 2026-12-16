@@ -445,7 +445,10 @@ in the type at all: flow's loan walk records which loans each local may hold,
 per path, and a borrow's source stays frozen until the last use of whatever
 holds its loan, which for a borrow stored through a parameter is the caller,
 after the function returns ([Flow Analysis](../../compiler/c/doc/phases/flow.md),
-"The loan walk"). Named lifetimes — on a signature's references (`&'a T`), declared by a
+"The loan walk"). A closure lent beside `self` is refused only when something it
+captured could hold a borrow of what was lent (a captured `List[&str]` can; a
+captured `&mut u32` counter, or `&Font` and `&mut Atlas`, cannot), not because
+the type of a capture is one that `self` happens to reach. Named lifetimes — on a signature's references (`&'a T`), declared by a
 struct and named on its uses (`struct Cursor['a]`, `Cursor['a]`), ordered by a
 `where` clause (`'a >= 'b`) — divide the caller band by identity within one
 signature, never by a number: the loan walk keeps a caller loan per part of
