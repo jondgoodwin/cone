@@ -1770,6 +1770,27 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
     Some[T](mem.readRaw(ptr + slot))
   }
 
+  /// Finalize the first value where it stands, with no copy of it out. False when
+  /// it is empty. Work on it first through '&mut deque[0]'
+  pub fn dropFront(self: &mut) bool {
+    if used == 0usize { return false; }
+    mem.finalize(ptr + head);
+    head = if head + 1usize == cap {0usize} else {head + 1usize};
+    used = used - 1usize;
+    true
+  }
+
+  /// Move the first value to the back, in the deque's own storage: the rest each move up one position. Nothing
+  /// happens when it holds fewer than two values
+  pub fn rotateFront(self: &mut) {
+    if used < 2usize { return; }
+    let v = mem.readRaw(ptr + head);
+    head = if head + 1usize == cap {0usize} else {head + 1usize};
+    used = used - 1usize;
+    mem.writeRaw(ptr + self.slot(used), v);
+    used = used + 1usize;
+  }
+
   /// A borrow of the last value, for reading it now, or None when it is empty
   pub fn peek(self: &) Option[&T] {
     if used == 0usize { return None; }
@@ -2827,7 +2848,8 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
       let slot = (slots + found) as &uni DictEntry[K, V];
       mem.finalize(&slot.key as *K);
       let old = mem.readRaw(&slot.value as *V);
-      mem.writeRaw(slots + found, DictEntry[K, V](key, value));
+      mem.writeRaw(&slot.key as *K, key);
+      mem.writeRaw(&slot.value as *V, value);
       return Some[V](old);
     }
     self.fill(self.roomFor(hash, found), hash, key, value);
@@ -3105,7 +3127,10 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
     if mem.readRaw[u8](ctrl + i) == ctrlEmpty { left = left - 1usize; }
     ctrlSet(ctrl, mask, i, hashTag(hash));
     items = items + 1usize;
-    mem.writeRaw(slots + i, DictEntry[K, V](key, value));
+    // key and value go straight into the bucket's fields: no DictEntry temporary, so a large value is not copied through one
+    let slot = (slots + i) as &mut DictEntry[K, V];
+    mem.writeRaw(&slot.key as *K, key);
+    mem.writeRaw(&slot.value as *V, value);
   }
 
   // Remove the entry in bucket i: its key is finalized, its value moved out.
