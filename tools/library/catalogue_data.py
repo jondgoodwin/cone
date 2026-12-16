@@ -138,6 +138,7 @@ DOMAINS = [
   ("The program and its machine", [
    ("env", "The process's environment: its arguments and environment variables, read, set and removed."),
    ("args", "A program's command line: a declared parser (options, typed values, defaults, generated help and errors) over a small lexer."),
+   ("config", "Layered settings for a server: defaults, a TOML file, environment variables and the command line, with typed reads whose errors name the key and the layer."),
    ("process", "Run another program and wait for it with its output captured; this program's own arguments and path."),
    ("signals", "Ctrl-C and terminate as a flag the program looks at, or as a request to shut down, so it can end cleanly."),
   ]),
