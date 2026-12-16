@@ -1,48 +1,50 @@
 // ======== displaceOnto: pieces laid on a shared base surface as displacements inside their footprints ========
-///
-/// A head, a hand or a hull is built as ONE base surface (a fitted cage, subdivided), and each described piece (a
-/// swept face, a strip, a lip) is applied to it as a displacement inside the piece's footprint: no mesh is cut, no two
-/// meshes are welded, so there is no open edge and no seam by construction (the 27 Nov 2026 assembled-head
-/// experiment: 0 open edges where trimming and joining left 4,350, 840 slivers against 8,480). It needs each piece to
-/// be a function over the base along the base's normal; an undercut is not, and stays a job for trimming and joining.
-///
-/// displaceOnto(base, targets, footprints, reaches, ambiguous, maxEdge, maxPasses, problems):
-///   - 'targets' are the pieces' surfaces, 'footprints' one per target (see Footprint below: a weight that is a
-///     function of PLACE, so it is exact at every vertex the refinement makes, with no staircase of base vertices
-///     in it), 'reaches' one search length per target (a piece laid close to the base needs a short one, a coarse
-///     strip a long one: the assembled head used 0.6 and 1.5, and a ray that reaches too far finds a second sheet).
-///   - EACH TARGET MUST BE A SINGLE SHEET over the base along the normal (one surface, not a skin with an inner
-///     sheet or a fold-back): the height is recast at every new vertex, and where a target has two sheets the recast
-///     of neighbouring vertices can find different ones, so the height field jumps at every scale and refinement
-///     never ends (the assembled head's front strip, a skin with inner sheets, did not converge; taking 88% of it by
-///     ray visibility did not cure it, so single sheet is necessary here, not shown sufficient). The reported
-///     ambiguous-cast count says how many casts met two sheets.
-///   - THE HEIGHT of a piece at a vertex is the signed distance along the vertex's normal to the piece's surface,
-///     found by a line cast both ways within the target's reach (every hit on it, up to 8 a way). No hit counts as a
-///     miss and the height is 0. More than one DISTINCT hit (hits closer than reach / 300 are one) is counted too and
-///     'ambiguous' says what then: AmbiguousZero, the height is 0 (an ambiguous cast adds nothing), or
-///     AmbiguousNearest, the nearest hit's (what the assembled-head experiment did).
-///   - A vertex moves along its normal (the base's PolyMesh.vertexNormals: angle weighted, where the experiment used
-///     area weights) by the sum over targets of weight * height. Where a vertex's weights sum to over 1 (by more than
-///     1e-6) they are first divided by their sum: two pieces whose footprints overlap or abut share the
-///     boundary as a partition of unity (at an edge shared by weights 1 and 1 the result is the mean of the heights),
-///     rather than both pushing. Weights under 1 are not raised: the rest is the base. A weight that is not above 0
-///     (or not a number) is 0.
-///   - REFINEMENT is displaceRegion's, one driver (dsRun in heightpatch.cone): the region is the faces that have a
-///     vertex with a weight; every edge of it whose length AFTER displacement is over 'maxEdge' is split at its
-///     middle, up to 'maxPasses' passes; the ring of faces beside a split edge is split to match. A new vertex
-///     takes the normalised average of its ends' normals, its weights FROM THE FOOTPRINTS at its own place, and
-///     the height CAST AGAIN there (not interpolated: an interpolated height gave a moire in the experiment, the
-///     steep test here records what it does). Channels are carried as displaceRegion carries them.
-///   - Every vertex whose weights are all 0, every face outside the region and its ring, is bit for bit the input.
-///   - A REFUSAL is a problem line and an unchanged copy: 'targets', 'footprints' and 'reaches' of different lengths;
-///     a footprint with fewer than 2 boundary points (3 if closed) or a width below 0; a reach or 'maxEdge' at or
-///     below 0 (or not a number); an unknown 'ambiguous'; an estimated result over 2,000,000 faces. No target is a
-///     silent copy.
-///   - The REPORT, as problem lines with counts: "displaceOnto: N casts found no hit", "... found more than one
-///     distinct hit", "N vertices had weights over 1 and were normalised", and displaceRegion's cap line. A cast is
-///     one vertex and one target with weight over 0, every vertex counted once (new ones as they are made).
-///
+//
+// A head, a hand or a hull is built as ONE base surface (a fitted cage, subdivided), and each described piece (a
+// swept face, a strip, a lip) is applied to it as a displacement inside the piece's footprint: no mesh is cut, no two
+// meshes are welded, so there is no open edge and no seam by construction (the 27 Nov 2026 assembled-head
+// experiment: 0 open edges where trimming and joining left 4,350, 840 slivers against 8,480). It needs each piece to
+// be a function over the base along the base's normal; an undercut is not, and stays a job for trimming and joining.
+//
+// displaceOnto(base, targets, footprints, reaches, ambiguous, maxEdge, maxPasses, problems):
+//   - 'targets' are the pieces' surfaces, 'footprints' one per target (see Footprint below: a weight that is a
+//     function of PLACE, so it is exact at every vertex the refinement makes, with no staircase of base vertices
+//     in it), 'reaches' one search length per target (a piece laid close to the base needs a short one, a coarse
+//     strip a long one: the assembled head used 0.6 and 1.5, and a ray that reaches too far finds a second sheet).
+//   - EACH TARGET MUST BE A SINGLE SHEET over the base along the normal (one surface, not a skin with an inner
+//     sheet or a fold-back): the height is recast at every new vertex, and where a target has two sheets the recast
+//     of neighbouring vertices can find different ones, so the height field jumps at every scale and refinement
+//     never ends (the assembled head's front strip, a skin with inner sheets, did not converge; taking 88% of it by
+//     ray visibility did not cure it, so single sheet is necessary here, not shown sufficient). The reported
+//     ambiguous-cast count says how many casts met two sheets.
+//   - THE HEIGHT of a piece at a vertex is the signed distance along the vertex's normal to the piece's surface,
+//     found by a line cast both ways within the target's reach (every hit on it, up to 8 a way). No hit counts as a
+//     miss and the height is 0. More than one DISTINCT hit (hits closer than reach / 300 are one) is counted too and
+//     'ambiguous' says what then: AmbiguousZero, the height is 0 (an ambiguous cast adds nothing), or
+//     AmbiguousNearest, the nearest hit's (what the assembled-head experiment did).
+//   - A vertex moves along its normal (the base's PolyMesh.vertexNormals: angle weighted, where the experiment used
+//     area weights) by the sum over targets of weight * height. Where a vertex's weights sum to over 1 (by more than
+//     1e-6) they are first divided by their sum: two pieces whose footprints overlap or abut share the
+//     boundary as a partition of unity (at an edge shared by weights 1 and 1 the result is the mean of the heights),
+//     rather than both pushing. Weights under 1 are not raised: the rest is the base. A weight that is not above 0
+//     (or not a number) is 0.
+//   - REFINEMENT: the region (the faces that have a vertex with a weight) is split wherever an edge is longer than
+//     'maxEdge' after displacement, for up to 'maxPasses' passes, so the displaced surface stays smooth. A new
+//     vertex takes its height cast again at its own place. Channels are carried as displaceRegion carries them.
+//   (How it works: displaceRegion's one driver, dsRun in heightpatch.cone, splits at its middle every region edge
+//   whose length after displacement is over 'maxEdge', and the ring of faces beside it to match. A new vertex takes
+//   the normalised average of its ends' normals and its weights from the footprints at its own place. The height is
+//   cast again there, not interpolated: an interpolated height gave a moire in the experiment, and the steep test
+//   here records what it does.)
+//   - Every vertex whose weights are all 0, every face outside the region and its ring, is bit for bit the input.
+//   - A REFUSAL is a problem line and an unchanged copy: 'targets', 'footprints' and 'reaches' of different lengths;
+//     a footprint with fewer than 2 boundary points (3 if closed) or a width below 0; a reach or 'maxEdge' at or
+//     below 0 (or not a number); an unknown 'ambiguous'; an estimated result over 2,000,000 faces. No target is a
+//     silent copy.
+//   - The REPORT, as problem lines with counts: "displaceOnto: N casts found no hit", "... found more than one
+//     distinct hit", "N vertices had weights over 1 and were normalised", and displaceRegion's cap line. A cast is
+//     one vertex and one target with weight over 0, every vertex counted once (new ones as they are made).
+//
 /// Footprint: a polyline lying on the base ('closed' joins its last point to its first), and two widths. The weight at
 /// a point p whose base normal is n is the smoothstep of the signed distance s from p to the polyline,
 /// smoothstep((s + outward) / (inward + outward)) clamped to 0..1: 1 from 'inward' inside, 0 from 'outward' outside.
