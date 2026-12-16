@@ -1,12 +1,39 @@
-//! The genwalk package: generators that other packages walk. A generator
-//! ('yields') is a struct and a method made from its body, so a package that
-//! exports one carries the declaration whole in its include file, and an importer
-//! makes the struct again from it. This package is the sample of that: a free
-//! generator, one whose body uses a private type and a private function of this
-//! package, a generic one, the methods of a plain type (one of them private, which
-//! a public one hands on to), a method that changes its receiver, and the methods
-//! of a generic type. Its async generators ('async fn ... yields') are exported
-//! the same way, for an actor of the importer's to walk.
+//! A set of sample generators, written to be walked by another package.
+//!
+//! A generator (`fn ... yields T`) is a struct and a method made from its
+//! body, so a package that exports one carries the declaration whole in its
+//! include file, and the importer makes the struct again from it. genwalk is
+//! the sample of that. A program reaches it with `import genwalk use *;` and
+//! walks each generator with `each`.
+//!
+//! # What it has
+//!
+//! - [`count`], [`clamped`] and [`evenCount`]: free generators. `clamped`'s
+//!   body uses a private type and function of this package, and `evenCount`
+//!   hands on to a generator in the submodule `ranges`.
+//! - [`items`]: a generic free generator over a `List[T]`.
+//! - [`Tree`], [`Counter`] and [`Bag`]: types whose methods are generators.
+//!   `Tree` has a private generator that its public `walk` hands on to;
+//!   `Counter.up` changes the receiver it was lent; `Bag[T]` names one
+//!   generator `iter`, so that `each` walks the bag itself.
+//! - [`doubled`] and [`summed`]: async generators, for an actor of the
+//!   importer's to walk.
+//! - [`squares`] and [`thrice`]: generator closures in public functions.
+//!
+//! # Example
+//!
+//! ```
+//! import stdio use *;
+//! import genwalk use *;
+//!
+//! fn main() i32 {
+//!   each v in count(4i64) { printInt(v); printStr(" "); }
+//!   printStr("\n");
+//!   0
+//! }
+//! ```
+//!
+//! This prints `0 1 2 3`.
 
 mod genwalk;
 
@@ -20,6 +47,8 @@ pub async fn doubled(f: actors.Future[i64]) yields i64 {
   yield v * 2i64;
 }
 
+/// A two-way async generator: each value sent in is added to a running total, which is yielded back.
+/// Starts from `from`.
 pub async fn summed(from: i64) yields fn(x: i64) i64 {
   var total = from;
   while true {
@@ -70,14 +99,19 @@ pub fn items[T](l: &List[T]) yields &T {
   }
 }
 
+/// One node of a [`Tree`]: its value and the positions of its children.
 pub struct Node {
+  /// The value this node holds.
   pub val: i64;
+  /// Position of the left child in the tree's array, or a negative number for none.
   pub left: i64;
+  /// Position of the right child in the tree's array, or a negative number for none.
   pub right: i64;
 }
 
 /// A tree held in an array, a node's children numbered by position
 pub struct Tree {
+  /// The seven nodes, a node's children named by position; node 0 is the root.
   pub nodes: Array[Node, 7];
 
   /// In order: the public method hands on to a private generator method
@@ -104,8 +138,10 @@ pub struct Tree {
 
 /// A receiver lent mutably: the generator changes what it was lent
 pub struct Counter {
+  /// The running count, which [`Counter.up`] advances.
   pub n: i64;
 
+  /// Yields `n + 1`, `n + 2` ... for `k` values, leaving `n` at the last one.
   pub fn up(self: &mut, k: i64) yields i64 {
     var i = 0i64;
     while i < k {
@@ -118,8 +154,10 @@ pub struct Counter {
 
 /// A generic type's generators, one named 'iter' so that 'each' walks the bag
 pub struct Bag[T] {
+  /// The items, in the order they were added.
   pub all: List[T];
 
+  /// Yields each item in order from first to last; this is what `each` walks.
   pub fn iter(self: &) yields &T {
     var i = 0usize;
     while i < all.len {
@@ -128,6 +166,7 @@ pub struct Bag[T] {
     }
   }
 
+  /// Yields each item from last to first.
   pub fn backward(self: &) yields &T {
     var i = all.len;
     while i > 0usize {
@@ -154,6 +193,7 @@ pub fn squares(n: i64) Uni[Iterator[i64]] {
   })
 }
 
+/// Pushes `v` onto `got` three times, by walking a generator closure over it.
 pub fn thrice[T](v: T, got: &uni List[T]) {
   var g = fn() [item = v, var i = 0i64] yields T {
     while i < 3i64 { yield item; i = i + 1i64; }
