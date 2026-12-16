@@ -38,8 +38,9 @@
 //!   [`defaultPort`]`(scheme)`.
 //! - [`HostKind`]: `Empty`, `Name`, `Ipv4`, `Ipv6`.
 //! - [`UrlError`]: `e.at`, `e.why` and `String() <- e`.
-//! - Helpers: [`encodeComponent`], [`decode`], [`removeDotSegments`], [`queryPairs`], `u.queryValue(name)`,
-//!   [`isUnreserved`] and [`isSubDelim`].
+//! - Helpers: [`encodeComponent`], [`encodePath`], [`encodeQuery`], [`decode`], [`decodeQuery`],
+//!   [`removeDotSegments`], [`queryPairs`], [`queryString`], `u.queryValue(name)`, [`isUnreserved`] and
+//!   [`isSubDelim`]. Hex text of bytes, and back, is format's `hexBytes` and `parseHexBytes`.
 //!
 //! # Reading
 //!
@@ -88,8 +89,10 @@
 //!
 //! `encodeComponent(s)` percent-encodes every byte that is not unreserved (a letter, a digit, `-`, `.`,
 //! `_`, `~`): for a value put into a query or a path segment. `decode(s)` undoes percent-encoding, None
-//! when a `%` is not followed by two hex digits. `queryPairs(query)` reads a query as form fields, and
-//! `u.queryValue(name)` gives the first field of that name.
+//! when a `%` is not followed by two hex digits. `encodePath(s)` keeps what a path may hold (`/`, `:`,
+//! `@`, the sub-delims). A query's names and values are form-encoded (a space is `+`): `encodeQuery(s)`
+//! and `decodeQuery(s)` do one, `queryPairs(query)` reads a whole query into (name, value) pairs,
+//! `queryString(pairs)` writes one (no `?`), and `u.queryValue(name)` gives the first value of a name.
 //!
 //! Not here yet: WHATWG's URL standard where it parts from RFC 3986 (a `\` read as `/` in http URLs,
 //! hosts written in decimal or hex as IPv4, its own percent-encode sets per scheme) and
@@ -165,6 +168,67 @@ pub fn encodeComponent(text: &str) String {
   out
 }
 
+/// A path with every byte percent-encoded that a path may not hold as it is: the
+/// unreserved characters, the sub-delims, ':', '@' and '/' stay. Whole paths, not segments
+/// (a segment with a '/' in it is encodeComponent's)
+pub fn encodePath(text: &str) String {
+  let s: &Array[u8] = text;
+  var out = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    let c = s[i];
+    if isUnreserved(c) || isSubDelim(c) || c == ':' || c == '@' || c == '/' {out.appendByte(c);}
+    else {appendEncoded(&uni out, c);}
+    i = i + 1usize;
+  }
+  out
+}
+
+/// A name or value for a query string, as an HTML form writes it: the unreserved characters
+/// stay, a space is '+', every other byte is %XX (a literal '+' is %2B)
+pub fn encodeQuery(text: &str) String {
+  let s: &Array[u8] = text;
+  var out = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    if isUnreserved(s[i]) {out.appendByte(s[i]);}
+    else if s[i] == ' ' {out.appendByte('+');}
+    else {appendEncoded(&uni out, s[i]);}
+    i = i + 1usize;
+  }
+  out
+}
+
+/// A query's name or value with its form-encoding undone: '+' is a space and %XX is its
+/// byte; None when a '%' is not followed by two hex digits (queryPairs keeps a bad escape
+/// as written; this refuses it)
+pub fn decodeQuery(text: &str) Option[String] {
+  let s: &Array[u8] = text;
+  var plus = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    plus.appendByte(if s[i] == '+' {' '} else {s[i]});
+    i = i + 1usize;
+  }
+  decode(plus.view())
+}
+
+/// The query string for these name and value pairs, each encodeQuery'd: [("a","x y"),("b","1")]
+/// is 'a=x+y&b=1'. No pairs is the empty text; no '?' is added. The inverse of queryPairs
+pub fn queryString(pairs: &List[(String, String)]) String {
+  var out = String();
+  var i = 0usize;
+  while i < pairs.len() {
+    if i > 0usize {out.appendByte('&');}
+    out.append(encodeQuery(pairs[i].0.view()).view());
+    out.appendByte('=');
+    out.append(encodeQuery(pairs[i].1.view()).view());
+    i = i + 1usize;
+  }
+  out
+}
+
+/// s with its percent-encoding undone; None when a '%' is not followed by
 /// s with its percent-encoding undone; None when a '%' is not followed by
 /// two hex digits
 pub fn decode(text: &str) Option[String] {
