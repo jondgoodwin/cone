@@ -392,7 +392,7 @@ pub struct Driver {
   // A client connection to addr, the server's certificate checked against
   // serverName: its id, or why it could not be begun (see the package's
   // header, CONNECTIONS)
-  pub fn connect(self: &uni, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[ConnId, Failure] {
+  pub fn connect(self: &mut, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[ConnId, Failure] {
     st.connects = st.connects + 1u64;
     if conns.len() >= usize.from(maxConnections) {
       return Err[ConnId, Failure](Failure.make(Stage.Limit, 0u32, ErrorKind.Refused, "maxConnections reached"));
@@ -440,7 +440,7 @@ pub struct Driver {
           }
           r = r + 1u32;
         }
-        (match conns.borrowUni(s) {case let Some(v) {v} case is None {panic("unwrap of None")}}).recvsOut = recvDepth;
+        conns.borrowMut(s).unwrap().recvsOut = recvDepth;
         self.markDirty(s.index);
         return Ok[ConnId, Failure](ConnId(s.index, s.gen));
       }
@@ -631,7 +631,7 @@ pub struct Driver {
 
   // A request on a client connection, its events carrying token: its id, or
   // ReqId.none() when it is Failed at once (see REQUESTS)
-  pub fn request(self: &uni, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, token: u64) ReqId {
+  pub fn request(self: &mut, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, token: u64) ReqId {
     st.requests = st.requests + 1u64;
     var usable = self.connLive(conn);
     if usable {
@@ -642,7 +642,7 @@ pub struct Driver {
       self.failNow(token, conn, Stage.Closed, ErrorKind.Closed, "the connection is closed, or not a client's");
       return ReqId.none();
     }
-    let cr = match conns.borrowUniAt(conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let cr = conns.borrowMutAt(conn.index).unwrap();
     if !cr.core.canRequest() {
       self.failNow(token, conn, Stage.Closed, ErrorKind.Refused, "the connection takes no more requests (a GOAWAY, or its end)");
       return ReqId.none();

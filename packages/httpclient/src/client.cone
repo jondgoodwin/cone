@@ -387,7 +387,7 @@ pub struct Client {
 
   fn newConn(self: &mut) u32 {cc.newConn()}
 
-  fn freeConnRec(self: &uni, i: u32) {cc.freeConnRec(i);}
+  fn freeConnRec(self: &mut, i: u32) {cc.freeConnRec(i);}
 
   // The client's scheduler is to look at origin oi again
   fn touch(self: &mut, oi: u32) {
@@ -764,7 +764,7 @@ pub struct Client {
   }
 
   // One command carried out: true when it sent a request or began a connection
-  fn exec(self: &uni, lp: &uni Loop, command: Command) bool {
+  fn exec(self: &mut, lp: &uni Loop, command: Command) bool {
     var c = command;
     let k = c.kind;
     if k == CommandKind.Answer {
@@ -917,7 +917,7 @@ pub struct Client {
   // An HTTP/3 attempt for origin oi: its host looked up (bounded by the
   // attempt's deadline), then the plug-in's connect to its first IPv4
   // address, on the Alt-Svc's port. The record and the counts are the core's (beginH3)
-  fn openH3(self: &uni, lp: &uni Loop, oi: u32) {
+  fn openH3(self: &mut, lp: &uni Loop, oi: u32) {
     let pc = self.cc.beginH3(oi).pc;
     let p = self.cc.pconns.borrowAt(pc).unwrap();
     let pgen = p.gen;
@@ -927,7 +927,7 @@ pub struct Client {
     let h3Port = og.h3Port;
     let tok = wire.drv.upperToken(lp, kWatch, resolveBit | (u64.from(pgen & watchGenMask) << 24u64) | u64.from(pc));
     let op = lp.submitBy(resolveOp(host.view(), h3Port, IoBuf(resolveSize)), Target.Here(tok), limit);
-    (match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}}).lookup = op;
+    self.cc.pconns.borrowMutAt(pc).unwrap().lookup = op;
   }
 
   // An HTTP/3 attempt's lookup has answered: the connect, or the fallback
@@ -1089,7 +1089,7 @@ pub struct Client {
   }
 
   // As much of fetch fi's body as its connection takes now
-  fn sendBody(self: &uni, lp: &uni Loop, fi: u32) {
+  fn sendBody(self: &mut, lp: &uni Loop, fi: u32) {
     if self.cc.fetches.borrowAt(fi).unwrap().streamed {
       self.feedUpload(lp, fi);
       return;
@@ -1109,7 +1109,7 @@ pub struct Client {
       var b = match IoBuf.tryMake(n) {
         case var Some(got) {got}
         else {
-          let h = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+          let h = self.cc.fetches.borrowMutAt(fi).unwrap();
           if h.ending == endNone {h.ending = endFailed;}
           self.cancelReq(lp, fi);
           return;
@@ -1120,7 +1120,7 @@ pub struct Client {
       let all = self.cc.fetches.borrowAt(fi).unwrap().body.view() as &Array[u8];
       b.append(&all[sent ..< sent + n]);
       if self.sendPiece(fi, b) {
-        (match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}}).sent = sent + n;
+        self.cc.fetches.borrowMutAt(fi).unwrap().sent = sent + n;
       } else {
         return;      // refused: Writable comes when there is room
       }
@@ -1136,7 +1136,7 @@ pub struct Client {
   }
 
   // A piece of fetch fi's body to what carries its request: whether it was taken
-  fn sendPiece(self: &uni, fi: u32, b: IoBuf) bool {
+  fn sendPiece(self: &mut, fi: u32, b: IoBuf) bool {
     match self.offerPiece(fi, b) {
       case is None[IoBuf] {true}
       else {false}
