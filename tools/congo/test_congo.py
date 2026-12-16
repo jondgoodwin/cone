@@ -729,6 +729,37 @@ class Scenarios(unittest.TestCase):
         self.assertIn("<code>n</code>", page)
         self.assertLess(page.index("A small app."), page.index("Runs the app."))
 
+    def test_doc_does_not_count_compiler_generated_items_as_missing(self):
+        # An enum that is Serialize and Deserialize gets serialize and
+        # deserialize from the compiler, with no source line to document
+        self.congo("new", "app", cwd=self.root)
+        pkg = self.root / "app"
+        write(pkg / "src" / "app.cone", """
+            //! A small app.
+
+            mod app;
+
+            /// Which way.
+            pub enum Way is Serialize, Deserialize[Way] {
+              /// Up.
+              Up,
+              /// Down.
+              Down
+            }
+
+            /// Runs the app.
+            pub fn main() i32 {
+              0i32
+            }
+            """)
+        run = self.congo("doc", cwd=pkg)
+        data = json.loads((pkg / "build" / "doc" / "app.json").read_text(encoding="utf-8"))
+        generated = [i for i in data["items"] if i["file"].startswith("<")]
+        self.assertTrue(generated, "the compiler supplies no items to leave out")
+        self.assertTrue(all(i["doc"] == "" for i in generated))
+        lines = [l.split() for l in run.stdout.splitlines() if l.startswith("  ")]
+        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "3", "/", "0"]])
+
     def test_check_of_a_package_with_a_library_dependency(self):
         shelf = self.root / "reg" / "shelf"
         self.congo("new", "shelf", str(shelf), "--lib", cwd=self.root)
