@@ -1396,8 +1396,8 @@ fn wakeDrain() bool {
 }
 
 // A parked record's group: when it is cancelled or ends by its deadline the record, if still parked, is ended.
-// The watch outlives the record, as UdpWake's does (below): isGone asks holdsOp, and signal acts only on a
-// record found in the parked list
+// The watch outlives the record, as UdpWake's does (below): isGone asks holdsOp, and signal only posts a wake
+// (wakePost); a worker's hook (wakeDrain) acts on it, and only on a record found in the parked list
 struct RoomWatch is Sendable {
   at: usize;
   id: OpId;
@@ -1545,7 +1545,8 @@ fn roomHook() bool {
   done
 }
 
-// actors' worker hooks (firstUse): after a turn, and before a worker parks, which flushes its cache of buffers
+// actors' worker hooks (firstUse): after a turn, and before a worker parks, which answer the posted wakes
+// (wakeDrain) and flush its cache of buffers
 // while a read is parked, so the stock sees them
 fn afterTurn() {
   _ = wakeDrain();
@@ -1692,7 +1693,7 @@ struct UdpWake is Sendable {
 // A direct job's Wakeup in one of its two groups. 'grace': the grace group's. 'due': the first group's
 // deadline in nanoseconds (the cause is told from it: holding the group here would make a cycle in the
 // group's own registry). Sendable on trust, as UdpWake is: it names the record by address and id, and
-// every question goes by the generation first
+// every question goes by the generation first. Its signal only posts a wake (wakePost); a worker's hook answers it
 struct PoolWake is Sendable {
   at: usize;
   id: OpId;
