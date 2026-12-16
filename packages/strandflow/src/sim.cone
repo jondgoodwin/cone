@@ -98,7 +98,7 @@ pub struct StrandSim {
   pub fn particleCount(self: &) usize {
     var n = 0usize;
     var g = 0usize;
-    while g < groups.len() { n = n + groups[g].body.pos.len(); g = g + 1usize; }
+    while g < groups.len() { n = n + groups.viewUni()[g].body.pos.len(); g = g + 1usize; }
     n
   }
 
@@ -112,7 +112,7 @@ pub struct StrandSim {
     // each group's wind lattice
     var g = 0usize;
     while g < groups.len() {
-      let b = &uni groups[g].body;
+      let b = &uni groups.viewUni()[g].body as *SoftBody as &uni SoftBody;
       if b.windGrid.len() == 0usize {
         b.setWindGrid(Vec3(0., 0., 0.), 1., gridSize, gridSize, gridSize);
       }
@@ -141,10 +141,10 @@ pub struct StrandSim {
       c = c + 1usize;
     }
     let count = strandBody.pos.len();
-    let base = usize.from(groups[g].body.merge(strandBody));
+    let base = usize.from(groups.viewUni()[g].body.merge(strandBody));
     // the ghost and the root ride the frame
-    groups[g].body.attachAt(u32.from(base), *shape[0usize]);
-    groups[g].body.attachAt(u32.from(base + 1usize), *shape[1usize]);
+    groups.viewUni()[g].body.attachAt(u32.from(base), *shape[0usize]);
+    groups.viewUni()[g].body.attachAt(u32.from(base + 1usize), *shape[1usize]);
     var j = 0usize;
     while j < count {
       groups[g].goalLocal.push(*shape[j]);
@@ -160,7 +160,7 @@ pub struct StrandSim {
 
   // The shapes group 'g''s strands are pushed out of, in the world
   pub fn setColliders(self: &uni, g: usize, shapes: &List[Collider]) {
-    let b = &uni groups[g].body;
+    let b = &uni groups.viewUni()[g].body as *SoftBody as &uni SoftBody;
     b.colliders.clear();
     var i = 0usize;
     while i < shapes.len() { b.colliders.push(*shapes[i]); i = i + 1usize; }
@@ -168,7 +168,7 @@ pub struct StrandSim {
 
   // The position of particle 'j' of strand 'k' of group 'g' (0: the ghost, 1: the root)
   pub fn particle(self: &, g: usize, k: usize, j: usize) Vec3 {
-    *groups[g].body.pos[groups[g].strands[k].first + j]
+    *groups.viewUni()[g].body.pos[groups[g].strands[k].first + j]
   }
 
   // Advance 'dt' seconds
@@ -182,7 +182,7 @@ pub struct StrandSim {
   }
 
   fn fillFlow(self: &uni, g: usize) {
-    let b = &uni groups[g].body;
+    let b = &uni groups.viewUni()[g].body as *SoftBody as &uni SoftBody;
     let box = b.bounds();
     let lo = box.0 - Vec3(0.05, 0.05, 0.05);
     let span = (box.1 + Vec3(0.05, 0.05, 0.05)) - lo;
@@ -216,15 +216,15 @@ pub struct StrandSim {
     // second, and a step of another length takes as many as keep the substep the same (a step of 1/120 s takes half of them)
     let want = dt * 60. * f32.from(groups[g].style.substeps);
     let count = i32.from(libc.ceilf(want - 0.001));
-    groups[g].body.substeps = if count < 1 { 1u32 } else { u32.from(count) };
-    groups[g].body.moveAnchors(groups[g].frame);
-    groups[g].body.beginSteps(&uni workers, dt, Vec3(0., 0., 0.));
-    while groups[g].body.substepsLeft() > 0u32 {
-      groups[g].body.nextSubstep(&uni workers);
+    groups.viewUni()[g].body.substeps = if count < 1 { 1u32 } else { u32.from(count) };
+    groups.viewUni()[g].body.moveAnchors(groups[g].frame);
+    groups.viewUni()[g].body.beginSteps(&uni workers, dt, Vec3(0., 0., 0.));
+    while groups.viewUni()[g].body.substepsLeft() > 0u32 {
+      groups.viewUni()[g].body.nextSubstep(&uni workers);
       self.followTheLeader(g);
       self.relax(g);
     }
-    groups[g].body.endSteps();
+    groups.viewUni()[g].body.endSteps();
   }
 
   // After each substep, FOLLOW THE LEADER (Muller, Kim, Chentanez, Mukherjee, Gross and Pettre 2012, "Simulation of Hair: Dynamic
@@ -234,7 +234,7 @@ pub struct StrandSim {
   // and in order, which a pass of the solver cannot do along a chain. The position change is not given to the velocity (the
   // solver has made it already), so it only removes error and puts no energy in.
   fn followTheLeader(self: &uni, g: usize) {
-    let b = &uni groups[g].body;
+    let b = &uni groups.viewUni()[g].body as *SoftBody as &uni SoftBody;
     var s = 0usize;
     while s < groups[g].strands.len() {
       let st = groups[g].strands[s];
@@ -254,7 +254,7 @@ pub struct StrandSim {
 
   // After each substep: the fluid's drag on every free particle, and the style spring (impulses on the velocities)
   fn relax(self: &uni, g: usize) {
-    let b = &uni groups[g].body;
+    let b = &uni groups.viewUni()[g].body as *SoftBody as &uni SoftBody;
     let style = groups[g].style;
     let h = b.substepSeconds();
     let fraction = f32.from(b.stepIndex) / f32.from(b.stepSubs);
