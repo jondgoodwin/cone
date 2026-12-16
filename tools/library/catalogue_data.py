@@ -114,7 +114,6 @@ DOMAINS = [
    ("collections", "A growable list, an owned string, dictionaries, a set, a fixed-length bit set, a double-ended queue and a column-per-field SoaList."),
    ("pool", "A generational pool: values of one type in slots, handed back as Refs that go stale when the slot is reused."),
    ("pools", "Sets of records that holders elsewhere name by a handle; GenPool[T] is the default kind."),
-   ("slots", "A compatibility shim: SlotTable and Slot are now aliases for pools' GenPool and Handle."),
    ("iobuf", "Owned buffers for I/O, lent to an operation by moving them."),
    ("bufpool", "The buffer pool: a static region of power-of-two buffers."),
   ]),
@@ -156,6 +155,7 @@ DOMAINS = [
    ("sync", "What threads share safely: Arc, the futex, Mutex, Rwlock, Condvar, Semaphore and Once."),
    ("actors", "The runtime Cone's actors run on: mailboxes, behaviours and worker threads."),
    ("cancelgroups", "The one carrier of \"stop this work\" for all of Cone's concurrency."),
+   ("retry", "Backoff policies with jitter, and a retry helper with a deadline, for calls that fail now and then."),
   ]),
  ]),
  ("streaming", "Networking and streaming", "Streams first, then what is streamed: the asynchronous I/O runtime, HTTP, files, archives, compression and messages.", [
@@ -178,6 +178,7 @@ DOMAINS = [
    ("quic", "QUIC version 1 (RFC 9000) over ngtcp2, sans-IO."),
    ("h3driver", "HTTP/3 over real UDP: joins quic and http3 to sockets on an iocore Loop."),
    ("httpconn", "HTTP/1.1 and HTTP/2 connections over the completion loop, client and server."),
+   ("sendshare", "One server-wide send share for HTTP/2 and HTTP/3 connections: a floor each, FIFO waiting, stall deadline."),
    ("httpclient", "HTTP fetched by URL in one call, with pooled connections."),
    ("actorhttp", "HTTP and HTTPS an actor awaits."),
    ("httpdecode", "An HTTP body decoded as it arrives (gzip, deflate, zstd, br)."),

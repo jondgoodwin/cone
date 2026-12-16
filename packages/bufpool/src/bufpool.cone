@@ -1,233 +1,258 @@
-// The bufpool package: THE BUFFER POOL, a static region of power-of-two buffers.
-// It is a region in Cone's run-time region model (core's 'MemRegion': alloc,
-// resize, release, and the size an alloc gives), one object for the whole
-// process, as the heap's is, and anything that takes a region can be handed it:
-//
-//   import bufpool use *;
-//   import collections use *;
-//
-//   fn main() {
-//     var bytes = List[u8](3000usize, bufferPool());   // room for 4096: all of it is the list's
-//     bytes.push(7u8);
-//   }                                                   // its block goes home to the pool
-//
-//   bufferPool()          the buffer pool region, a '*MemRegion'        (THE REGION)
-//
-// What it is for: to grab a power-of-two buffer and use it as a collection of
-// bytes, nothing more elaborate than that. I/O is its biggest user (the iobuf
-// package's IoBuf draws on it by default), and the name is not meant to stop
-// other uses. Out of memory is a null block, as the heap's and every region's is,
-// and a caller that cannot go on without a block panics (IoBuf does, at its
-// caller's line).
-//
-// THE REGION. Five classes of blocks: 4, 16, 64, 256 KiB and 1 MiB. A request is
-// served from the smallest class that holds it, so a block is never more than
-// four times what was asked, and the region's SIZE function answers the class's
-// size: a list asked for 3,000 bytes has a capacity of 4,096 and uses it all (the
-// holder takes the room the size function says; core's MemRegion header comment
-// has the promise). A request over 1 MiB is not pooled: a block of its own from
-// the OS, rounded up to whole pages, counted against the bound, never kept idle,
-// and given back to the OS when it is released.
-//   - alloc(bytes, align) is a block of the class that holds 'bytes', page-aligned
-//     (and aligned to its own size, a power of two, since its slab is aligned to
-//     2 MiB); an 'align' over a page is refused with a panic;
-//   - release(block, bytes) takes the block home BY ITS SIZE: the class is the
-//     one that holds 'bytes', and 'bytes' is the room the block was given or any
-//     byte count with the same answer, which is what a collection hands back.
-//     It needs no token and no class, since the block leads to its slab by its
-//     address (SLABS);
-//   - resize(block, old, new, align) keeps the block when the class that holds
-//     'new' is the one that holds 'old', and otherwise moves to the class that
-//     fits, copying, and releases the old one;
-//   - size(bytes, align) is the class's size, or the pages for an oversize one.
-// A block may be released on any thread, whichever took it.
-//
-// The mechanism underneath is "fixed-size blocks with per-thread caches". Its raw
-// calls (blockTake, blockPut, holdOversize, releaseOversize) are private: safe
-// code could return a block twice through them. A later user of the mechanism
-// (a stock of equal-sized blocks, such as the mailbox rings' segments) gets an
-// owning handle (as core's AlignedBlock), designed when it comes. What the
-// package exports of it:
-//
-//   registerClass(blockSize, cacheBlocks)    a class; during init; a panic once the pool is in use  (CLASSES)
-//   flushThread()        this thread's cache goes back to the stock now; its end does too (THREADS)
-//   trimStock()          this thread's cache, and every idle slab, go back to the OS  (THE OS)
-//   trimEverything()     the same after every thread's cache is flushed; a panic if another
-//                        thread still has a cache (nothing else is safe to do with it)
-//   setLimits(maxBytes, keepBytes)  the process-wide bounds
-//   addRoomWake(f), armRoomWake()   a refused caller learns room has come back  (ROOM WAKE)
-//   blockStats()         the counters, a BlockStats
-//   osBlocks(), osBytes()  what the pool holds from the OS now
-//   classSize(c), page, largestClass, classCount        (the region's classes)
-//
-// SLABS. A SLAB is one allocation from the OS (VirtualAlloc, mmap) of 2 MiB,
-// carved into 2 MiB / blockSize blocks; blocks never move, and the slab goes
-// back to the OS whole, when every one of its blocks is home in the stock. Every
-// slab is ALIGNED TO 2 MiB, and the page just before it is its HEADER, the slab's
-// record: a block leads to its slab by masking its address with 2 MiB - 1 and
-// stepping back a page, so no token travels with a block. (Precedent: mimalloc's
-// aligned segments.) How the alignment is made, written to one contract on both
-// systems: the OS is asked for 2 MiB + 2 MiB + a page, the aligned 2 MiB (and
-// the header page before it) is picked out of it. On Windows the rest stays
-// reserved and uncommitted (VirtualAlloc reserves it all; only the header and the
-// blocks carved so far are committed; VirtualFree releases the whole reservation, from the base
-// the header remembers). On Linux the rest is unmapped at both edges (mmap, then
-// munmap of the head and the tail). The header page is not counted in the bound
-// or in osBytes(), only the bytes of blocks that hold something: see BYTES COUNTED. A block is at
-// least 8 bytes: while it sits idle in the stock its first word links it to the
-// next. Classes are registered while modules initialise, before any thread takes
-// a block: at most 10, each with a cache of at most 32 blocks. The pool registers
-// the five sizes twice, as classes 0 to 4 (the PLAIN BANK) and 5 to 9 (the
-// TRY BANK, which only tryAllocate takes from; see THE BANKS).
-//
-// THREADS. Each thread has a CACHE: for each class a stack of idle blocks (an
-// array of block pointers in the thread's own record, so that taking one touches
-// nothing of the block, and a return nothing of its slab), at most cacheBlocks
-// of them, and so at most cacheBlocks * blockSize bytes. A take pops the thread's
-// own stack and a return pushes it, touching no lock and no other thread's
-// memory. An empty stack refills from the central stock a batch at a time (half
-// the bound, at least one); a full one gives its OLDEST batch back, so a block
-// cannot sit at the bottom of a cache pinning a slab. A block thus goes home to
-// the cache of whichever thread it dies on. A class with cacheBlocks of 0 has no
-// cache: each take and return is one locked step.
-//
-// The cache is a malloc'd record found through one '@threadlocal' pointer,
-// not stored in the '@threadlocal' itself, because nothing finalizes a thread's
-// copy of a '@threadlocal' yet when its thread ends (the manual's mod-globals
-// says so). Every record is on a registry. WHEN A THREAD ENDS, whoever started
-// it, its blocks go back to the stock and its record is retired for the next
-// thread to reuse: the module's init registers bufpoolThreadEnded with conestd's
-// thread-exit slot (threadexit.c: a fiber-local slot's callback on Windows, a
-// pthread key's destructor on Linux), and a thread's first record arms it, so a
-// thread that never takes or returns a block pays nothing. After its exit flush
-// the thread is FINISHED: its 'myCache' is the late record, every line's cap 0,
-// so a block taken or returned on it later (by another exit callback) goes
-// straight to the stock, counted apart, and no record is made that nobody would
-// flush. Once the module's final has begun ('stopping'), and while the process
-// is ending (threadexit.c asks), a thread's end gives nothing back: it only
-// marks its record ended. The final flushes the calling thread's record and the
-// ended ones, and leaves a running thread's alone (a detached thread, an iocore
-// worker, may be taking from it that moment; its blocks go back with the
-// process). flushThread does the same early, for a thread that lives
-// on idle. If the slot is not to be had (cone_threadExitAdd answers 0: its table
-// is full, or the system refused the slot), nothing is armed, a thread's end
-// gives nothing back, and flushThread is the pool's only give-back from a
-// thread; the pool otherwise works as ever and does not panic for it.
-//
-// THE STOCK. For each class, a lock and a list of slabs; each slab has its own
-// free list of returned blocks and a bump mark for the blocks never yet
-// handed out, so a fresh slab touches no memory until its blocks are used. The
-// stock takes the first slab with a block to give. One process-wide bound
-// (default 64 MiB) limits the bytes held from the OS, slabs and oversize
-// blocks together: a slab that would pass it first has the idle slabs of
-// every class given back, then the thread's own cache flushed, then the idle blocks
-// of the slabs that remain decommitted (BYTES COUNTED), and if that is
-// not enough blockTake answers null. A second bound (default 8 MiB) is the
-// idle bytes the stock keeps: when blocks come home and the idle bytes pass it,
-// slabs wholly idle are given back to the OS, a whole slab at a time, but never
-// below the bound, so a steady load does not make the OS calls it saved.
-//
-// BYTES COUNTED (row 658). The bound counts bytes that hold something, not address space, in two ways.
-//   - CARVED, NOT WHOLE: a slab's blocks are committed and counted a COMMIT CHUNK (64 KiB, or the block if
-//     larger) at a time, as the bump mark carves them: a slab's first take counts one chunk, not 2 MiB. The
-//     growth path pays one commit call (Windows; on Linux the mapping is readable already and the chunk is
-//     only counted) per chunk ever carved, never one per take or return. osBytes() and the memory
-//     trace report these committed bytes.
-//   - IDLE, NOT PINNED: a slab with one block still lent cannot go back whole, and its idle blocks would hold
-//     the bound's bytes for nothing. When a take is refused at the bound, after the idle slabs are given back
-//     and this thread's cache is flushed, the idle blocks of the slabs that remain are DECOMMITTED
-//     (decommitForRoom): taken off their free list, marked in the slab's bitmap (the header page's 'bits', 512
-//     at most: blocks of a page or more), and their pages given back to the OS (VirtualFree MEM_DECOMMIT;
-//     madvise MADV_DONTNEED then PROT_NONE), and their bytes leave 'held'. A take of the slab uses the free
-//     list, then the bump mark, then a decommitted block, recommitted after its bytes are counted again
-//     (never by making room under a lock: the take counts first, outside it). The class lock is held across
-//     the marking and the decommit, so a take cannot bring a marked block back under the late decommit. A
-//     decommitted block is never touched until it is recommitted (its pages fault on Windows and read zero on
-//     Linux after MADV_DONTNEED). stockBytes is the COMMITTED idle bytes. The take and return fast paths, a
-//     spill and a refill's batch are unchanged: the new work is in a slab with nothing committed to take
-//     and on the refusal path only.
-//
-// THE BANKS. A flood of a peer's small buffers must not leave the program's own
-// constructions without a slab, whichever way the peer's blocks are freed. So
-// tryAllocate takes from slabs of its own, the try bank: a second set of classes
-// of the same five sizes, with their own stock, slab lists and caches. The plain
-// bank grows to maxBytes, as ever. The try bank gets a new slab (or an oversize
-// block) only while the bytes held, both banks together, plus the slab stay
-// within maxBytes less a reserve, a quarter of maxBytes (at least five slabs, at
-// most half). So the plain bank can always grow by the reserve, however the try
-// bank's blocks lie. A free block of the try bank is always safe to give. A
-// block goes home to the bank it came from: release reads the slab's 'home', a
-// copy of its class written once on a line of the header page of its own.
-//
-// COUNTS. Each thread counts its own takes and returns, per class, in its
-// record (plain numbers, no atomics: one add on the path); the stats add them
-// up. So they are exact once the threads that took and returned have stopped;
-// read while others run, they are a sum of moments. The OS counters and the
-// stock's are exact: kept under its locks or atomically.
-//
-// ROOM WAKE. A caller that tryAllocate (or IoBuf.tryMake) refused can wait for room instead of
-// retrying on a timer. The waiting layer registers a function at module initialisation
-// (addRoomWake: at most four, a panic once a thread has a record), and a waiter's protocol is:
-//   1. a take is refused;  2. armRoomWake();  3. retry the take once;
-//   4. if it is refused too, park outside the pool, on its own terms;
-//   5. when woken, armRoomWake() again before retrying the parked takes, so that room that arrives
-//      during the retry pass fires again.
-// The order is the whole argument. A room event is made where room is made, after it is made and
-// outside every lock of the pool: the blocks of a stockPut (a spill, a flush, a thread's end, a late
-// return, a return with no cache), the bytes of 'held' lowered by freeSlabs and by releaseOversize.
-// An event reads the armed word once (one atomic load when nobody waits); when armed it disarms it
-// and calls every registered function, so a burst of room is one wake, and a waiter that arms again
-// asks for the next. No wake is lost, by two pairs. A stockPut's blocks are published by the class
-// lock's release, and its event reads the word after it; the waiter's arm comes before its retry,
-// which takes the same lock. The retry's lock comes after the event's unlock (it sees the blocks) or
-// before it (the arm is then before the event's read, which sees it armed). 'held' is atomic and
-// every operation on it and on the armed word is sequentially consistent: the arm, then the retry's
-// reserve; the sub, then the event's read. 'reserve' raises 'held' by a compare-and-swap and never
-// raises it and lowers it again, because a refusal made by a count that goes away a moment later would
-// leave a waiter that has room in hand with no event to wake it. A refused take of one class can
-// be helped by a return of another (the retry's trim gives back a slab the return left idle), so
-// every stockPut is an event, and a wasted wake is a spurious one: allowed. A retry that finds room
-// leaves the wake armed: at most one spurious run. THE WAKE FUNCTION is called on whatever thread
-// made the room, a thread's exit callback among them, and for any room, not for one caller: it may
-// post a message or a completion or set a flag; it must not take or return a pool block, call back
-// into the pool or block. 'Must not block' is the rule that stays a rule (breaking it hangs, it
-// corrupts nothing); the rest is not what safety rests on: a wake that takes blocks, returns them,
-// calls trimStock or does all three, is safe at every site that makes room, shown by
-// tests/roomreenter.cone (Windows, and Linux under ASan): a spill (a line that is the whole batch
-// too), a return with no cache, a late return, flushThread, a thread's end (where 'myCache' is
-// already the late record, so the wake's takes and returns go straight to the stock), trimEverything,
-// freeSlabs, releaseOversize, a take that gives idle slabs back to make room for its own slab, and the
-// final. What makes it so: room made while a cache line is half moved (a spill's batch still in
-// the line, a refill's batch landing in the line's own slots) or while the registry's lock is held is
-// only noted (noteRoom), and announced (roomAnnounce) once the line is whole, after the block that
-// caused the spill is in it, and after the lock is released. A wake that does these things may
-// be wasteful (a second event, a spurious wake), never unsafe. KNOWN LIMITS: (a) blocks idle in another thread's cache are not room
-// until that thread spills, flushes or ends, so a waiter can wait while memory sits in busy
-// threads' caches. Closed for the actors workers by aio: while a read waits, each worker about to sleep
-// flushes its cache, and aio's backstop tick wakes the sleepers to do so (aio's THE BACKSTOP). Still open
-// for any other thread (a program's own): its cache is room only once it spills, flushes or ends. A flush
-// retires the thread's record, so a trace line keyed by the record's address (bufCache's id) can change
-// across it. (b) An OS refusal of memory the bound allows (VirtualAlloc, mmap, malloc
-// failing) is not room and runs no event: a waiter refused in the instant a concurrent attempt's
-// reserved bytes were given back after such a refusal waits for the next real event.
-//
-// The module's init makes the region and registers the five classes twice; its final
-// gives every idle slab back to the OS, after every module that uses the pool has
-// finalized.
-//
-// CAVEATS (what only the program can keep true):
-// - A thread's cache is touched only by that thread, by its end and flushThread
-//   (both under the registry's lock) and by the module's final, which flushes
-//   only the calling thread's and ended threads' records (a thread still running
-//   at the final keeps its cache). trimEverything flushes every
-//   cache, so it panics unless every other thread's record is retired (the thread
-//   ended, or called flushThread): a cache cannot be emptied from outside while
-//   its thread may be taking from it or returning to it.
-// - A block is returned once, with the size it was given (the class is found by
-//   it). A block the pool did not give leads to a header that is not there;
-//   returning one to a class it did not come from panics when the stock sees it.
-// - The module's final gives back every slab whose blocks are all home; a
-//   slab with a block still lent (a leak) is left, and osBlocks() shows it.
+//! The bufpool package: THE BUFFER POOL, a static region of power-of-two buffers.
+//! It is a region in Cone's run-time region model (core's `MemRegion`: alloc,
+//! resize, release, and the size an alloc gives), one object for the whole
+//! process, as the heap's is, and anything that takes a region can be handed it:
+//!
+//! ```cone
+//! mod demo;
+//! import bufpool use *;
+//! import collections use *;
+//!
+//! fn main() {
+//!   var bytes = List[u8](3000usize, bufferPool());   // room for 4096: all of it is the list's
+//!   bytes.push(7u8);
+//! }                                                   // its block goes home to the pool
+//! ```
+//!
+//! ## Reference
+//!
+//! ```text
+//! bufferPool()          the buffer pool region, a '*MemRegion'        (THE REGION)
+//! ```
+//!
+//! What it is for: to grab a power-of-two buffer and use it as a collection of
+//! bytes, nothing more elaborate than that. I/O is its biggest user (the iobuf
+//! package's IoBuf draws on it by default), and the name is not meant to stop
+//! other uses. Out of memory is a null block, as the heap's and every region's is,
+//! and a caller that cannot go on without a block panics (IoBuf does, at its
+//! caller's line).
+//!
+//! ## The region
+//!
+//! Five classes of blocks: 4, 16, 64, 256 KiB and 1 MiB. A request is
+//! served from the smallest class that holds it, so a block is never more than
+//! four times what was asked, and the region's SIZE function answers the class's
+//! size: a list asked for 3,000 bytes has a capacity of 4,096 and uses it all (the
+//! holder takes the room the size function says; core's MemRegion header comment
+//! has the promise). A request over 1 MiB is not pooled: a block of its own from
+//! the OS, rounded up to whole pages, counted against the bound, never kept idle,
+//! and given back to the OS when it is released.
+//! - alloc(bytes, align) is a block of the class that holds 'bytes', page-aligned
+//!   (and aligned to its own size, a power of two, since its slab is aligned to
+//!   2 MiB); an 'align' over a page is refused with a panic;
+//! - release(block, bytes) takes the block home BY ITS SIZE: the class is the
+//!   one that holds 'bytes', and 'bytes' is the room the block was given or any
+//!   byte count with the same answer, which is what a collection hands back.
+//!   It needs no token and no class, since the block leads to its slab by its
+//!   address (SLABS);
+//! - resize(block, old, new, align) keeps the block when the class that holds
+//!   'new' is the one that holds 'old', and otherwise moves to the class that
+//!   fits, copying, and releases the old one;
+//! - size(bytes, align) is the class's size, or the pages for an oversize one.
+//! A block may be released on any thread, whichever took it.
+//!
+//! The mechanism underneath is "fixed-size blocks with per-thread caches". Its raw
+//! calls (blockTake, blockPut, holdOversize, releaseOversize) are private: safe
+//! code could return a block twice through them. A later user of the mechanism
+//! (a stock of equal-sized blocks, such as the mailbox rings' segments) gets an
+//! owning handle (as core's AlignedBlock), designed when it comes. What the
+//! package exports of it:
+//!
+//! ```text
+//! registerClass(blockSize, cacheBlocks)    a class; during init; a panic once the pool is in use  (CLASSES)
+//! flushThread()        this thread's cache goes back to the stock now; its end does too (THREADS)
+//! trimStock()          this thread's cache, and every idle slab, go back to the OS  (THE OS)
+//! trimEverything()     the same after every thread's cache is flushed; a panic if another
+//!                      thread still has a cache (nothing else is safe to do with it)
+//! setLimits(maxBytes, keepBytes)  the process-wide bounds
+//! addRoomWake(f), armRoomWake()   a refused caller learns room has come back  (ROOM WAKE)
+//! blockStats()         the counters, a BlockStats
+//! osBlocks(), osBytes()  what the pool holds from the OS now
+//! classSize(c), page, largestClass, classCount        (the region's classes)
+//! ```
+//!
+//! ## Slabs
+//!
+//! A SLAB is one allocation from the OS (VirtualAlloc, mmap) of 2 MiB,
+//! carved into 2 MiB / blockSize blocks; blocks never move, and the slab goes
+//! back to the OS whole, when every one of its blocks is home in the stock. Every
+//! slab is ALIGNED TO 2 MiB, and the page just before it is its HEADER, the slab's
+//! record: a block leads to its slab by masking its address with 2 MiB - 1 and
+//! stepping back a page, so no token travels with a block. (Precedent: mimalloc's
+//! aligned segments.) How the alignment is made, written to one contract on both
+//! systems: the OS is asked for 2 MiB + 2 MiB + a page, the aligned 2 MiB (and
+//! the header page before it) is picked out of it. On Windows the rest stays
+//! reserved and uncommitted (VirtualAlloc reserves it all; only the header and the
+//! blocks carved so far are committed; VirtualFree releases the whole reservation, from the base
+//! the header remembers). On Linux the rest is unmapped at both edges (mmap, then
+//! munmap of the head and the tail). The header page is not counted in the bound
+//! or in osBytes(), only the bytes of blocks that hold something: see BYTES COUNTED. A block is at
+//! least 8 bytes: while it sits idle in the stock its first word links it to the
+//! next. Classes are registered while modules initialise, before any thread takes
+//! a block: at most 10, each with a cache of at most 32 blocks. The pool registers
+//! the five sizes twice, as classes 0 to 4 (the PLAIN BANK) and 5 to 9 (the
+//! TRY BANK, which only tryAllocate takes from; see THE BANKS).
+//!
+//! ## Threads
+//!
+//! Each thread has a CACHE: for each class a stack of idle blocks (an
+//! array of block pointers in the thread's own record, so that taking one touches
+//! nothing of the block, and a return nothing of its slab), at most cacheBlocks
+//! of them, and so at most cacheBlocks * blockSize bytes. A take pops the thread's
+//! own stack and a return pushes it, touching no lock and no other thread's
+//! memory. An empty stack refills from the central stock a batch at a time (half
+//! the bound, at least one); a full one gives its OLDEST batch back, so a block
+//! cannot sit at the bottom of a cache pinning a slab. A block thus goes home to
+//! the cache of whichever thread it dies on. A class with cacheBlocks of 0 has no
+//! cache: each take and return is one locked step.
+//!
+//! The cache is a malloc'd record found through one `@threadlocal` pointer,
+//! not stored in the `@threadlocal` itself, because nothing finalizes a thread's
+//! copy of a `@threadlocal` yet when its thread ends (the manual's mod-globals
+//! says so). Every record is on a registry. WHEN A THREAD ENDS, whoever started
+//! it, its blocks go back to the stock and its record is retired for the next
+//! thread to reuse: the module's init registers bufpoolThreadEnded with conestd's
+//! thread-exit slot, and a thread's first record arms it, so a
+//! thread that never takes or returns a block pays nothing. After its exit flush
+//! the thread is FINISHED: its `myCache` is the late record, every line's cap 0,
+//! so a block taken or returned on it later (by another exit callback) goes
+//! straight to the stock, counted apart, and no record is made that nobody would
+//! flush. Once the module's final has begun (`stopping`), and while the process
+//! is ending, a thread's end gives nothing back: it only
+//! marks its record ended. The final flushes the calling thread's record and the
+//! ended ones, and leaves a running thread's alone (a detached thread, an iocore
+//! worker, may be taking from it that moment; its blocks go back with the
+//! process). flushThread does the same early, for a thread that lives
+//! on idle. If the slot is not to be had (cone_threadExitAdd answers 0: its table
+//! is full, or the system refused the slot), nothing is armed, a thread's end
+//! gives nothing back, and flushThread is the pool's only give-back from a
+//! thread; the pool otherwise works as ever and does not panic for it.
+//!
+//! ## The stock
+//!
+//! For each class, a lock and a list of slabs; each slab has its own
+//! free list of returned blocks and a bump mark for the blocks never yet
+//! handed out, so a fresh slab touches no memory until its blocks are used. The
+//! stock takes the first slab with a block to give. One process-wide bound
+//! (default 64 MiB) limits the bytes held from the OS, slabs and oversize
+//! blocks together: a slab that would pass it first has the idle slabs of
+//! every class given back, then the thread's own cache flushed, then the idle blocks
+//! of the slabs that remain decommitted (BYTES COUNTED), and if that is
+//! not enough blockTake answers null. A second bound (default 8 MiB) is the
+//! idle bytes the stock keeps: when blocks come home and the idle bytes pass it,
+//! slabs wholly idle are given back to the OS, a whole slab at a time, but never
+//! below the bound, so a steady load does not make the OS calls it saved.
+//!
+//! BYTES COUNTED. The bound counts bytes that hold something, not address space, in two ways.
+//! - CARVED, NOT WHOLE: a slab's blocks are committed and counted a COMMIT CHUNK (64 KiB, or the block if
+//!   larger) at a time, as the bump mark carves them: a slab's first take counts one chunk, not 2 MiB. The
+//!   growth path pays one commit call (Windows; on Linux the mapping is readable already and the chunk is
+//!   only counted) per chunk ever carved, never one per take or return. osBytes() and the memory
+//!   trace report these committed bytes.
+//! - IDLE, NOT PINNED: a slab with one block still lent cannot go back whole, and its idle blocks would hold
+//!   the bound's bytes for nothing. When a take is refused at the bound, after the idle slabs are given back
+//!   and this thread's cache is flushed, the idle blocks of the slabs that remain are DECOMMITTED
+//!   (decommitForRoom): taken off their free list, marked in the slab's bitmap (the header page's 'bits', 512
+//!   at most: blocks of a page or more), and their pages given back to the OS (VirtualFree MEM_DECOMMIT;
+//!   madvise MADV_DONTNEED then PROT_NONE), and their bytes leave 'held'. A take of the slab uses the free
+//!   list, then the bump mark, then a decommitted block, recommitted after its bytes are counted again
+//!   (never by making room under a lock: the take counts first, outside it). The class lock is held across
+//!   the marking and the decommit, so a take cannot bring a marked block back under the late decommit. A
+//!   decommitted block is never touched until it is recommitted (its pages fault on Windows and read zero on
+//!   Linux after MADV_DONTNEED). stockBytes is the COMMITTED idle bytes. The take and return fast paths, a
+//!   spill and a refill's batch are unchanged: the new work is in a slab with nothing committed to take
+//!   and on the refusal path only.
+//!
+//! ## The banks
+//!
+//! A flood of a peer's small buffers must not leave the program's own
+//! constructions without a slab, whichever way the peer's blocks are freed. So
+//! tryAllocate takes from slabs of its own, the try bank: a second set of classes
+//! of the same five sizes, with their own stock, slab lists and caches. The plain
+//! bank grows to maxBytes, as ever. The try bank gets a new slab (or an oversize
+//! block) only while the bytes held, both banks together, plus the slab stay
+//! within maxBytes less a reserve, a quarter of maxBytes (at least five slabs, at
+//! most half). So the plain bank can always grow by the reserve, however the try
+//! bank's blocks lie. A free block of the try bank is always safe to give. A
+//! block goes home to the bank it came from: release reads the slab's `home`, a
+//! copy of its class written once on a line of the header page of its own.
+//!
+//! ## Counts
+//!
+//! Each thread counts its own takes and returns, per class, in its
+//! record (plain numbers, no atomics: one add on the path); the stats add them
+//! up. So they are exact once the threads that took and returned have stopped;
+//! read while others run, they are a sum of moments. The OS counters and the
+//! stock's are exact: kept under its locks or atomically.
+//!
+//! ## Room wake
+//!
+//! A caller that tryAllocate (or IoBuf.tryMake) refused can wait for room instead of
+//! retrying on a timer. The waiting layer registers a function at module initialisation
+//! (addRoomWake: at most four, a panic once a thread has a record), and a waiter's protocol is:
+//! 1. a take is refused;  2. armRoomWake();  3. retry the take once;
+//! 4. if it is refused too, park outside the pool, on its own terms;
+//! 5. when woken, armRoomWake() again before retrying the parked takes, so that room that arrives
+//!    during the retry pass fires again.
+//! The order is the whole argument. A room event is made where room is made, after it is made and
+//! outside every lock of the pool: the blocks of a stockPut (a spill, a flush, a thread's end, a late
+//! return, a return with no cache), the bytes of `held` lowered by freeSlabs and by releaseOversize.
+//! An event reads the armed word once (one atomic load when nobody waits); when armed it disarms it
+//! and calls every registered function, so a burst of room is one wake, and a waiter that arms again
+//! asks for the next. No wake is lost, by two pairs. A stockPut's blocks are published by the class
+//! lock's release, and its event reads the word after it; the waiter's arm comes before its retry,
+//! which takes the same lock. The retry's lock comes after the event's unlock (it sees the blocks) or
+//! before it (the arm is then before the event's read, which sees it armed). `held` is atomic and
+//! every operation on it and on the armed word is sequentially consistent: the arm, then the retry's
+//! reserve; the sub, then the event's read. `reserve` raises `held` by a compare-and-swap and never
+//! raises it and lowers it again, because a refusal made by a count that goes away a moment later would
+//! leave a waiter that has room in hand with no event to wake it. A refused take of one class can
+//! be helped by a return of another (the retry's trim gives back a slab the return left idle), so
+//! every stockPut is an event, and a wasted wake is a spurious one: allowed. A retry that finds room
+//! leaves the wake armed: at most one spurious run. THE WAKE FUNCTION is called on whatever thread
+//! made the room, a thread's exit callback among them, and for any room, not for one caller: it may
+//! post a message or a completion or set a flag; it must not take or return a pool block, call back
+//! into the pool or block. `Must not block` is the rule that stays a rule (breaking it hangs, it
+//! corrupts nothing); the rest is not what safety rests on: a wake that takes blocks, returns them,
+//! calls trimStock or does all three, is safe at every site that makes room, shown by
+//! tests/roomreenter.cone (Windows, and Linux under ASan): a spill (a line that is the whole batch
+//! too), a return with no cache, a late return, flushThread, a thread's end (where `myCache` is
+//! already the late record, so the wake's takes and returns go straight to the stock), trimEverything,
+//! freeSlabs, releaseOversize, a take that gives idle slabs back to make room for its own slab, and the
+//! final. What makes it so: room made while a cache line is half moved (a spill's batch still in
+//! the line, a refill's batch landing in the line's own slots) or while the registry's lock is held is
+//! only noted (noteRoom), and announced (roomAnnounce) once the line is whole, after the block that
+//! caused the spill is in it, and after the lock is released. A wake that does these things may
+//! be wasteful (a second event, a spurious wake), never unsafe. KNOWN LIMITS: (a) blocks idle in another thread's cache are not room
+//! until that thread spills, flushes or ends, so a waiter can wait while memory sits in busy
+//! threads' caches. Closed for the actors workers by aio: while a read waits, each worker about to sleep
+//! flushes its cache, and aio's backstop tick wakes the sleepers to do so (aio's THE BACKSTOP). Still open
+//! for any other thread (a program's own): its cache is room only once it spills, flushes or ends. A flush
+//! retires the thread's record, so a trace line keyed by the record's address (bufCache's id) can change
+//! across it. (b) An OS refusal of memory the bound allows (VirtualAlloc, mmap, malloc
+//! failing) is not room and runs no event: a waiter refused in the instant a concurrent attempt's
+//! reserved bytes were given back after such a refusal waits for the next real event.
+//!
+//! The module's init makes the region and registers the five classes twice; its final
+//! gives every idle slab back to the OS, after every module that uses the pool has
+//! finalized.
+//!
+//! CAVEATS (what only the program can keep true):
+//! - A thread's cache is touched only by that thread, by its end and flushThread
+//!   (both under the registry's lock) and by the module's final, which flushes
+//!   only the calling thread's and ended threads' records (a thread still running
+//!   at the final keeps its cache). trimEverything flushes every
+//!   cache, so it panics unless every other thread's record is retired (the thread
+//!   ended, or called flushThread): a cache cannot be emptied from outside while
+//!   its thread may be taking from it or returning to it.
+//! - A block is returned once, with the size it was given (the class is found by
+//!   it). A block the pool did not give leads to a header that is not there;
+//!   returning one to a class it did not come from panics when the stock sees it.
+//! - The module's final gives back every slab whose blocks are all home; a
+//!   slab with a block still lent (a leak) is left, and osBlocks() shows it.
+// The thread-exit slot is conestd's threadexit.c: a fiber-local slot's callback
+// on Windows, a pthread key's destructor on Linux; it also says whether the
+// process is ending. The bytes-counted bound is row 658.
 
 mod bufpool;
 
@@ -304,9 +329,9 @@ let liveBytes: Atomic[u64];
 // 2 MiB, and the page before it is its header
 const slabBytes = 2097152usize;
 
-// A block's alignment, and the unit every oversize capacity is a multiple of
-// The OS page is 16 KiB on Apple Silicon, where munmap, mprotect and madvise refuse addresses and lengths that
-// are not a multiple of it (row 1449)
+// Row 1449.
+/// The OS page is 16 KiB on Apple Silicon, where munmap, mprotect and madvise refuse addresses and lengths that
+/// are not a multiple of it.
 pub const page = #if #os == .macos {16384usize} #else {4096usize};
 
 const maxClasses = 10usize;    // the five sizes twice: the plain bank, then tryAllocate's
@@ -429,9 +454,10 @@ fn osFree(block: *u8, size: usize) {
   bufRelease.emit(0u64, u64.from(size), 0u64, u64.from(size));
 }
 
-// What the pool holds from the OS now: slabs and oversize blocks, and their bytes
-// (a slab's committed blocks, less its decommitted ones; its header page is not counted)
+/// What the pool holds from the OS now: slabs and oversize blocks, and their bytes
+/// (a slab's committed blocks, less its decommitted ones; its header page is not counted)
 pub fn osBlocks() u64 {liveBlocks.load()}
+/// Os bytes.
 pub fn osBytes() u64 {liveBytes.load()}
 
 // ---------------------------------------------------------------------------
@@ -572,8 +598,10 @@ struct Globals {
   decommitHook: usize;       // test-only (setDecommitHook): the address of a hook decommitSlab calls, 0 in a program
 }
 
-pub const defaultMaxBytes = 67108864usize;     // 64 MiB held from the OS at most
-pub const defaultKeepBytes = 8388608usize;     // 8 MiB of idle blocks kept
+/// 64 MiB held from the OS at most.
+pub const defaultMaxBytes = 67108864usize;
+/// 8 MiB of idle blocks kept.
+pub const defaultKeepBytes = 8388608usize;
 
 let gAddr: Atomic[usize];
 
@@ -645,9 +673,9 @@ fn returnsAt(tc: *ThreadCache, c: usize) *u64 {
 fn linkNext(b: *u8) *u8 {*(b as **u8)}
 fn setNext(b: *u8, next: *u8) {*(b as **u8) = next;}
 
-// Register a class of blocks of blockSize bytes (at least 8, a multiple of 8, at
-// most a slab) carved from slabs of 2 MiB, each thread keeping up to cacheBlocks
-// (at most 32) of them. Answers its number. During module initialisation only
+/// Register a class of blocks of blockSize bytes (at least 8, a multiple of 8, at
+/// most a slab) carved from slabs of 2 MiB, each thread keeping up to cacheBlocks
+/// (at most 32) of them. Answers its number. During module initialisation only.
 pub fn registerClass(blockSize: usize, cacheBlocks: u32) usize {
   let g = glob();
   (*g).regLock.lock();
@@ -677,8 +705,8 @@ pub fn registerClass(blockSize: usize, cacheBlocks: u32) usize {
   c
 }
 
-// The process-wide bounds, in bytes held from the OS and idle bytes kept. A
-// zero leaves the bound as it is
+/// The process-wide bounds, in bytes held from the OS and idle bytes kept. A
+/// zero leaves the bound as it is.
 pub fn setLimits(maxBytes: usize, keepBytes: usize) {
   let g = glob();
   if maxBytes != 0usize {(*g).maxBytes.store(u64.from(maxBytes));}
@@ -693,14 +721,16 @@ const roomArmedBit = 1u32;
 const roomHookBit = 2u32;
 const maxRoomWakes = 4u32;
 
-// Register a function the pool calls when room may have come back to a caller it
-// refused, and that caller has armed the wake (armRoomWake). During module
-// initialisation only: a panic once a thread has a record, as registerClass. At
-// most four. The function is called on whatever thread made the room (a thread
-// returning a block, one ending, one trimming), outside every lock of the pool,
-// and it is called for ANY room, not for one caller: it must only post a
-// message or a completion or set a flag. It must not take or return a pool
-// block, nor call back into the pool, and it must not block
+/// Register a function the pool calls when room may have come back to a caller it
+/// refused, and that caller has armed the wake (armRoomWake).
+///
+/// During module
+/// initialisation only: a panic once a thread has a record, as registerClass. At
+/// most four. The function is called on whatever thread made the room (a thread
+/// returning a block, one ending, one trimming), outside every lock of the pool,
+/// and it is called for ANY room, not for one caller: it must only post a
+/// message or a completion or set a flag. It must not take or return a pool
+/// block, nor call back into the pool, and it must not block.
 pub fn addRoomWake(f: &fn @c ()) {
   let g = glob();
   (*g).regLock.lock();
@@ -714,19 +744,21 @@ pub fn addRoomWake(f: &fn @c ()) {
     panic("bufpool: too many room wakes");
   }
   var held = f;    // kept as an address, as setFlushHook does
-  *(((&(*g).roomWakes) as *usize) + usize.from(n)) = mem.readRaw[usize](&mut held as *usize);
+  *(((&(*g).roomWakes) as *usize) + usize.from(n)) = mem.readRaw[usize](&uni held as *usize);
   (*g).roomWakeCount = n + 1u32;
   (*g).regLock.unlock();
 }
 
-// A caller the pool refused (tryAllocate or IoBuf.tryMake answered null) arms the
-// wake, THEN retries once; if that is refused it parks on its own terms. The
-// order is the whole argument: room made after the arm finds the wake armed and
-// calls the registered functions once (they are then disarmed); room made before
-// it is seen by the retry. A waiter woken calls this again before it retries, so
-// room that arrives during its retry pass fires again. A wake may be spurious (a
-// retry that finds room leaves the wake armed). Sequentially consistent, as the
-// room events' reads are
+/// A caller the pool refused (tryAllocate or IoBuf.tryMake answered null) arms the
+/// wake, THEN retries once; if that is refused it parks on its own terms.
+///
+/// The
+/// order is the whole argument: room made after the arm finds the wake armed and
+/// calls the registered functions once (they are then disarmed); room made before
+/// it is seen by the retry. A waiter woken calls this again before it retries, so
+/// room that arrives during its retry pass fires again. A wake may be spurious (a
+/// retry that finds room leaves the wake armed). Sequentially consistent, as the
+/// room events' reads are.
 pub fn armRoomWake() {
   (*glob()).roomState.bitOr(roomArmedBit);
 }
@@ -767,27 +799,29 @@ fn roomEventArmed(g: *Globals, s: u32) {
   let n = usize.from((*g).roomWakeCount);
   while i < n {
     var p = *(((&(*g).roomWakes) as *usize) + i);
-    let w = mem.readRaw[&fn @c ()](&mut p as *(&fn @c ()));
+    let w = mem.readRaw[&fn @c ()](&uni p as *(&fn @c ()));
     w();
     i = i + 1usize;
   }
 }
 
-// A test-only hook, as setFlushHook: f is called by every room event that runs while the hook is
-// set, on the thread making the room, after the room is made and before the event reads the
-// armed flag, so a test can hold the returner there while a waiter arms and retries. A program
-// does not set it. The hook costs a program nothing: the bit that says it is set shares the
-// word the event loads anyway
+/// A test-only hook, as setFlushHook: f is called by every room event that runs while the hook is
+/// set, on the thread making the room, after the room is made and before the event reads the
+/// armed flag, so a test can hold the returner there while a waiter arms and retries.
+///
+/// A program
+/// does not set it. The hook costs a program nothing: the bit that says it is set shares the
+/// word the event loads anyway.
 pub fn setRoomHook(f: &fn()) {
   var held = f;
-  (*glob()).roomHook = mem.readRaw[usize](&mut held as *usize);
+  (*glob()).roomHook = mem.readRaw[usize](&uni held as *usize);
   (*glob()).roomState.bitOr(roomHookBit);
 }
 
 fn runRoomHook(g: *Globals) {
   var p = (*g).roomHook;
   if p != 0usize {
-    let hook = mem.readRaw[&fn()](&mut p as *(&fn()));
+    let hook = mem.readRaw[&fn()](&uni p as *(&fn()));
     hook();
   }
 }
@@ -974,9 +1008,9 @@ fn spill(tc: *ThreadCache, c: usize, ln: *CacheLine) {
   bufCache.emit(0u64, (*tc).misses, u64.from(tc as usize), cacheHeld(tc));
 }
 
-// All of this thread's cache back to the stock, and its record retired for
-// the next thread: early, before the thread ends, which does the same itself
-// (THREADS)
+/// All of this thread's cache back to the stock, and its record retired for
+/// the next thread: early, before the thread ends, which does the same itself
+/// (THREADS)
 pub fn flushThread() {
   let tc = myCache;
   if tc as usize == 0usize || tc == (*glob()).lateRec {
@@ -993,29 +1027,32 @@ pub fn flushThread() {
   roomAnnounce(g);
 }
 
-// A test-only hook: f is called by decommitSlab (the bound's limit path) after it has taken a slab's
-// idle blocks off the free list and marked them, and before it decommits them, with the class's lock
-// held, so a test can hold the decommitter there while another thread tries to take from the class.
-// No program sets it
+/// A test-only hook: f is called by decommitSlab (the bound's limit path) after it has taken a slab's
+/// idle blocks off the free list and marked them, and before it decommits them, with the class's lock
+/// held, so a test can hold the decommitter there while another thread tries to take from the class.
+///
+/// No program sets it.
 pub fn setDecommitHook(f: &fn()) {
   var held = f;
-  (*glob()).decommitHook = mem.readRaw[usize](&mut held as *usize);
+  (*glob()).decommitHook = mem.readRaw[usize](&uni held as *usize);
 }
 
 fn runDecommitHook(g: *Globals) {
   var p = (*g).decommitHook;
   if p != 0usize {
-    let hook = mem.readRaw[&fn()](&mut p as *(&fn()));
+    let hook = mem.readRaw[&fn()](&uni p as *(&fn()));
     hook();
   }
 }
 
-// A test-only consistency walk of every slab, under each class's lock: the free list, the decommit
-// bitmap and the counts agree (every carved block is lent or cached, on the free list or decommitted;
-// a block on the free list is not marked; the marks are the count; the committed part is a whole number
-// of chunks that covers the carved blocks; a slab is listed while it has something to give), and, when the
-// pool is quiet, the bytes the slabs hold (committed, less decommitted) and the oversize blocks' are what
-// 'held' and osBytes() say. Answers the number of disagreements found: 0 is a sound stock
+/// A test-only consistency walk of every slab, under each class's lock: the free list, the decommit
+/// bitmap and the counts agree (every carved block is lent or cached, on the free list or decommitted;
+/// a block on the free list is not marked; the marks are the count; the committed part is a whole number
+/// of chunks that covers the carved blocks; a slab is listed while it has something to give), and, when the
+/// pool is quiet, the bytes the slabs hold (committed, less decommitted) and the oversize blocks' are what
+/// `held` and osBytes() say.
+///
+/// Answers the number of disagreements found: 0 is a sound stock.
 pub fn checkSlabs() u64 {
   let g = glob();
   var faults = 0u64;
@@ -1064,22 +1101,24 @@ pub fn checkSlabs() u64 {
   faults
 }
 
-// A test-only hook, a slow-path field (never read by a take or a return): f is
-// called by every flushCache (a thread's end, flushThread, trimStock,
-// trimEverything), on the flushing thread, after it has read a line's count and
-// before it empties the line, so a test can hold a dying thread there while
-// another thread trims. f does nothing on a thread the test did not mean (the
-// test marks its own thread). No program sets it
+/// A test-only hook, a slow-path field (never read by a take or a return): f is
+/// called by every flushCache (a thread's end, flushThread, trimStock,
+/// trimEverything), on the flushing thread, after it has read a line's count and
+/// before it empties the line, so a test can hold a dying thread there while
+/// another thread trims.
+///
+/// f does nothing on a thread the test did not mean (the
+/// test marks its own thread). No program sets it.
 pub fn setFlushHook(f: &fn()) {
   var held = f;    // kept as an address: a borrowed reference cannot be stored in a global's field
-  (*glob()).flushHook = mem.readRaw[usize](&mut held as *usize);
+  (*glob()).flushHook = mem.readRaw[usize](&uni held as *usize);
 }
 
 // The test-only park point, called with the line's count read and not yet emptied
 fn runFlushHook(g: *Globals) {
   var p = (*g).flushHook;
   if p != 0usize {
-    let hook = mem.readRaw[&fn()](&mut p as *(&fn()));
+    let hook = mem.readRaw[&fn()](&uni p as *(&fn()));
     hook();
   }
 }
@@ -1110,7 +1149,7 @@ fn flushCache(tc: *ThreadCache, fire: bool) {
 // bound or the OS refuses a slab
 fn stockTake(g: *Globals, cs: *ClassState, want: u32, dest: **u8, fire: bool) u32 {
   var ctx = TakeCtx(0u64, 0u64, 0u32);
-  let cx = &mut ctx as *TakeCtx;
+  let cx = &uni ctx as *TakeCtx;
   var got = 0u32;
   while true {
     (*cx).need = 0u64;
@@ -1593,21 +1632,23 @@ fn trimStockOf(g: *Globals, fire: bool) {
   }
 }
 
-// This thread's cache back to the stock, and every wholly idle slab to the OS
+/// This thread's cache back to the stock, and every wholly idle slab to the OS.
 pub fn trimStock() {
   let tc = myCache;
   if tc as usize != 0usize {flushCache(tc, true);}
   trimStockOf(glob(), true);
 }
 
-// Every thread's cache back to the stock, and every wholly idle slab to the
-// OS. A cache is emptied only by its own thread (or by that thread's end, which
-// runs under the registry's lock), so this is for when every other thread has
-// ended or called flushThread: if another record is live it panics, naming the
-// cause, where flushing it would hand a block out twice. Under the lock, which
-// every path that makes a record live or retires it also takes, the check holds
-// for the whole walk. A leak check does not need it: stats().lent counts a block
-// in a cache as home (trimStock is the call for idle slabs)
+/// Every thread's cache back to the stock, and every wholly idle slab to the
+/// OS.
+///
+/// A cache is emptied only by its own thread (or by that thread's end, which
+/// runs under the registry's lock), so this is for when every other thread has
+/// ended or called flushThread: if another record is live it panics, naming the
+/// cause, where flushing it would hand a block out twice. Under the lock, which
+/// every path that makes a record live or retires it also takes, the check holds
+/// for the whole walk. A leak check does not need it: stats().lent counts a block
+/// in a cache as home (trimStock is the call for idle slabs)
 pub fn trimEverything() {
   let g = glob();
   let me = myCache;
@@ -1693,25 +1734,43 @@ fn releaseOversize(b: *u8, size: usize) {
 // Counters
 // ---------------------------------------------------------------------------
 
+/// The pool's counters for blocks, as `stats` copies them out. Sizes are in bytes.
 pub struct BlockStats {
+  /// The bound on bytes held from the OS, slabs and oversize blocks together (`setLimits`).
   pub maxBytes: usize;
-  pub reserveBytes: usize;  // THE RESERVE: what the try bank leaves of maxBytes (maxBytes less tryMark's bound)
+  /// THE RESERVE: what the try bank leaves of maxBytes (maxBytes less tryMark's bound)
+  pub reserveBytes: usize;
+  /// The bound on idle bytes the stock keeps before wholly idle slabs go back to the OS (`setLimits`).
   pub keepBytes: usize;
-  pub heldBytes: usize;     // the committed bytes of slabs, and oversize blocks, from the OS
-  pub lentBytes: usize;     // blocks out of the cache and stock, and oversize blocks
-  pub cachedBytes: usize;   // idle in threads' caches
-  pub idleBytes: usize;     // held and not lent: cached, idle in the stock, and carved into a commit chunk but not yet taken
-  pub stockBytes: usize;    // idle in the stock, carved and returned: committed (a decommitted block is not counted)
-  pub lent: u64;            // blocks lent now (oversize too)
-  pub takes: u64;           // blocks ever lent
-  pub reuses: u64;          // takes served by the thread's own cache
-  pub osAllocs: u64;        // slabs and oversize blocks got from the OS
-  pub osFrees: u64;         // and given back
-  pub slabs: usize;         // slabs held
-  pub threads: usize;       // thread caches on the registry
-  pub refused: u64;         // takes tryAllocate refused
+  /// The committed bytes of slabs, and oversize blocks, from the OS.
+  pub heldBytes: usize;
+  /// Blocks out of the cache and stock, and oversize blocks.
+  pub lentBytes: usize;
+  /// Idle in threads' caches.
+  pub cachedBytes: usize;
+  /// Held and not lent: cached, idle in the stock, and carved into a commit chunk but not yet taken.
+  pub idleBytes: usize;
+  /// Idle in the stock, carved and returned: committed (a decommitted block is not counted)
+  pub stockBytes: usize;
+  /// Blocks lent now (oversize too)
+  pub lent: u64;
+  /// Blocks ever lent.
+  pub takes: u64;
+  /// Takes served by the thread's own cache.
+  pub reuses: u64;
+  /// Slabs and oversize blocks got from the OS.
+  pub osAllocs: u64;
+  /// And given back.
+  pub osFrees: u64;
+  /// Slabs held.
+  pub slabs: usize;
+  /// Thread caches on the registry.
+  pub threads: usize;
+  /// Takes tryAllocate refused.
+  pub refused: u64;
 }
 
+/// Block stats.
 pub fn blockStats() BlockStats {
   let g = glob();
   var takes = 0u64;
@@ -1774,11 +1833,13 @@ pub fn blockStats() BlockStats {
 // The region: the five classes, and MemRegion's four functions over them
 // ---------------------------------------------------------------------------
 
-// The classes, 4 KiB to 1 MiB, each four times the last; a larger request is
-// 'oversize', a block of its own
+/// The classes, 4 KiB to 1 MiB, each four times the last; a larger request is
+/// `oversize`, a block of its own.
 pub const classCount = 5u32;
+/// The size in bytes of the largest class, 1 MiB; a larger request is oversize.
 pub const largestClass = 1048576usize;
 
+/// The size in bytes of class `c`, from 0 (4 KiB) to `classCount - 1` (1 MiB).
 pub fn classSize(c: u32) usize {
   if c == 0u32 {4096usize}
   else if c == 1u32 {16384usize}
@@ -1815,9 +1876,9 @@ fn pageCeil(size: usize) usize {
 // initialised only by a literal, and these are function addresses)
 let poolRegion: MemRegion;
 
-// The buffer pool region, for any construction that takes one: 'List[u8](3000,
-// bufferPool())'. A block it gives is page-aligned; its size function answers
-// the class's size
+/// The buffer pool region, for any construction that takes one: 'List[u8](3000,
+/// bufferPool())'. A block it gives is page-aligned; its size function answers
+/// the class's size.
 pub fn bufferPool() *MemRegion {&poolRegion as *MemRegion}
 
 fn poolAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
@@ -1831,12 +1892,14 @@ fn poolAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
   blockTake(c)
 }
 
-// The block 'bufferPool().allocate(bytes, page)' gives, but taken from the try
-// bank (THE BANKS) and one the pool may REFUSE (null): a free block of the bank
-// is always given; a new slab or an oversize block only while the bytes held
-// stay within maxBytes less the reserve. For the blocks a peer's bytes cause, so
-// that no flood can leave the constructions a program makes on its own account
-// (plain, which panic past maxBytes) without room. Release it as any block
+/// The block `bufferPool().allocate(bytes, page)` gives, but taken from the try
+/// bank (THE BANKS) and one the pool may REFUSE (null): a free block of the bank
+/// is always given; a new slab or an oversize block only while the bytes held
+/// stay within maxBytes less the reserve.
+///
+/// For the blocks a peer's bytes cause, so
+/// that no flood can leave the constructions a program makes on its own account
+/// (plain, which panic past maxBytes) without room. Release it as any block.
 pub fn tryAllocate(bytes: usize) *u8 {
   let g = glob();
   let c = classFor(bytes);

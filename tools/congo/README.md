@@ -1191,8 +1191,10 @@ the `src/` and `gpu/` of each, more than `conec` reads, never less. A build
 whose order holds no `core` (`libc` built on its own) is never skipped, since
 Congo then cannot say where `conec` loads the prelude from.
 
-**`congo test` over a folder of packages shares its libraries (congo.py only;
-the Cone Congo has not been given it yet).** Each package's own build is in
+**`congo test` over a folder of packages shares its libraries (both Congos;
+the Cone Congo's is in `test.cone` and `build.cone`, its `Homes` in
+`order.cone`, and a `--jobs` run builds every package and what its tests import
+in the parent first, then tells each child the folder in `CONGO_SHARED`).** Each package's own build is in
 its `build/<mode>/` as above, but every other package that build reaches
 (`core`, `libc`, `stdio`, `collections`, whatever it imports) is compiled into
 `.congo-shared/<mode>-<hash>/<name>-<hash>/` in the folder tested, once for the
@@ -1259,6 +1261,16 @@ Visual Studio's environment, in the Congo home (below).
   link is then done once more, and its error says so), and `--no-cache`.
   An inherited x64 environment is used as it is, and an x86 one is converted
   by a run of `vcvars64.bat` each time, as before.
+
+  **`CONE_VCVARS_NOCACHE=1`** in the environment captures it again, as
+  `--no-cache` does: for a test, or after a Visual Studio install changed in a
+  way the key does not see. A run of `vcvars64.bat` is stopped after
+  **`CONGO_VCVARS_TIMEOUT`** seconds (default 120) with an error that says so,
+  so a hung run fails plainly instead of holding the build. `test/run.py` keeps
+  its own copy of the captured environment, `%LOCALAPPDATA%\cone\vcvars-env.json`
+  (it applies the changes to the environment it starts from, as the file here
+  does), and takes both variables too; callers starting together there take a
+  lock, so one runs the batch file and the others read what it wrote.
 
 What these tools print, Congo reads in the encoding each writes: `conec`'s
 messages, and `vswhere`'s answer (asked with `-utf8`), as UTF-8; what
@@ -1367,6 +1379,14 @@ build folder while it runs from it; `congo.py clean` can. Windows only, as its
 (`congo update` is in `congo.py` only so far; the Cone port has not got it yet.
 A release carries `congo.py`.)
 
+The hang and crash record (`CONE_HANG_DIR`, see "When a test hangs" and "When a
+test crashes") is in the Cone Congo too, on Windows: `src/crashrec.cone` writes the
+same files (`<label>-<head>-<time>.txt` and `.dmp`, `crash-...`) with every thread's
+stack, walked with dbghelp. It gets the child at the stop through the `process`
+package's `Options.watch` ("Watching a child"). On Linux the Cone Congo does not run
+yet, so the gdb and core-file paths of `crashrec.cone` are written but not used or
+tested.
+
 **It does everything `congo.py` does:** `congo new` (the manifest and the
 template, byte for byte), `congo build` (debug and `--release`, `-D`, a
 program linked or a library's object, the build folder, the descriptions, the
@@ -1409,6 +1429,16 @@ environment): `ConeCongoParity` and `ConeCongoMsvcEnvironment`.
 
 Where it differs from `congo.py`:
 
+- `congo test --jobs N` over a folder of packages tests N packages at once on
+  threads of Cone's `thread` package, each waiting on a child Congo (this
+  program again, started in the package's folder, its output captured; it is told
+  by the environment variable `CONGO_JOB_TALLY`, the file to write its counts to). A package's
+  output is printed as one block, in folder order, as `congo.py`'s is. `congo.py`
+  builds every package first, one at a time, into the folder `.congo-shared`; the
+  Cone Congo has no shared folder, so each child builds its package into its own
+  `build/` and `--jobs` saves less there. `--sanitize` is read and refused off Linux
+  with `congo.py`'s message; the Cone Congo itself runs only on Windows for now.
+
 - A manifest or machine config outside the TOML subset the `toml` package reads
   is refused with that package's reason (`line 2: a list may hold only
   strings`), where `tomllib` either reads it or words its error its own way.
@@ -1443,7 +1473,6 @@ Where it differs from `congo.py`:
 
 ## Not built yet
 
-- `check` in the Cone Congo (`congo.py` has it).
 - `bench` in the Cone Congo (`congo.py` has it); its two scenarios are skipped under `CONGO_EXE`.
 - Runtime libraries anywhere but Windows, where the dynamic loader finds a
   shared library by its own rules (`rpath`, `LD_LIBRARY_PATH`).

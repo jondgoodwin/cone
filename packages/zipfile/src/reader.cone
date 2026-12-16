@@ -103,24 +103,26 @@ fn descriptorFault(name: &str, flags: u16, crc: u32, csize: u64, size: u64, data
   None[ZipError]
 }
 
-// One entry's data, delivered in pieces of at most the size asked for, checked as it goes. Made by
-// 'Archive.reader'. The archive's bytes are lent to every pull, so the reader holds nothing of them
-// but its position.
-//
-//   match ar.reader(data, i) {
-//     case var Ok(r) {
-//       var piece = IoBuf(65536usize);
-//       while true {
-//         piece.clear();
-//         imm s = r.pull(data, &mut piece, piece.room());
-//         ... use piece ...
-//         if s != Status.MoreOutput { break; }
-//       }
-//       // Done: the size and the CRC-32 matched. Failed: 'r.error()' says why; what was delivered
-//       // before the failure is data the archive held, but not yet checked.
-//     }
-//     case let Err(e) { ... }
-//   }
+/// One entry's data, delivered in pieces of at most the size asked for, checked as it goes.
+///
+/// Made by
+/// `Archive.reader`. The archive's bytes are lent to every pull, so the reader holds nothing of them
+/// but its position.
+///
+///   match ar.reader(data, i) {
+///     case var Ok(r) {
+///       var piece = IoBuf(65536usize);
+///       while true {
+///         piece.clear();
+///         imm s = r.pull(data, &uni piece, piece.room());
+///         ... use piece ...
+///         if s != Status.MoreOutput { break; }
+///       }
+///       // Done: the size and the CRC-32 matched. Failed: `r.error()` says why; what was delivered
+///       // before the failure is data the archive held, but not yet checked.
+///     }
+///     case let Err(e) { ... }
+///   }
 pub struct EntryReader is Move {
   label: String;
   method: u16;
@@ -146,16 +148,16 @@ pub struct EntryReader is Move {
   // Why the entry failed, once it has
   err: Option[ZipError];
 
-  // The entry's name, as the archive spells it
+  /// The entry's name, as the archive spells it
   pub fn name(self: &) &str { label.view() }
 
-  // The size the entry says it has, in bytes
+  /// The size the entry says it has, in bytes
   pub fn size(self: &) u64 { want }
 
-  // Bytes delivered so far
+  /// Bytes delivered so far
   pub fn delivered(self: &) u64 { got }
 
-  // Why a pull answered Failed (a copy); None while the entry has not failed
+  /// Why a pull answered Failed (a copy); None while the entry has not failed
   pub fn error(self: &) Option[ZipError] {
     match &err {
       case let Some(e) { Some[ZipError](e.clone()) }
@@ -168,12 +170,13 @@ pub struct EntryReader is Move {
     Status.Failed
   }
 
-  // Appends at most 'max' (at least 1) bytes of the entry to 'out', and no more than 'out' has room for.
-  // NeedInput never happens: the archive is all there. 'data' must be the bytes the reader was made from.
-  // The codec writes straight into 'out' (one copy) when 'max' is at least 'out.room()'; a smaller 'max'
-  // costs one more copy, through a buffer of its own. A call with no room in 'out' delivers nothing and
-  // answers MoreOutput.
-  pub fn pull(self: &mut, data: &Array[u8], out: &mut IoBuf, max: usize) Status {
+  /// Appends at most `max` (at least 1) bytes of the entry to `out`, and no more than `out` has room for.
+  ///
+  /// NeedInput never happens: the archive is all there. `data` must be the bytes the reader was made from.
+  /// The codec writes straight into `out` (one copy) when `max` is at least `out.room()`; a smaller `max`
+  /// costs one more copy, through a buffer of its own. A call with no room in `out` delivers nothing and
+  /// answers MoreOutput.
+  pub fn pull(self: &uni, data: &Array[u8], out: &uni IoBuf, max: usize) Status {
     if err is Some { return Status.Failed; }
     if done { return Status.Done; }
     let cap = if max == 0usize { 1usize } else { max };
@@ -189,7 +192,7 @@ pub struct EntryReader is Move {
     s
   }
 
-  fn pullStored(self: &mut, data: &Array[u8], out: &mut IoBuf, cap: usize) Status {
+  fn pullStored(self: &uni, data: &Array[u8], out: &uni IoBuf, cap: usize) Status {
     let left = end - pos;
     var n = if u64.from(cap) < left { cap } else { usize.from(left) };
     if out.room() < n { n = out.room(); }
@@ -199,8 +202,8 @@ pub struct EntryReader is Move {
     if pos == end { Status.Done } else { Status.MoreOutput }
   }
 
-  fn pullDeflate(self: &mut, data: &Array[u8], out: &mut IoBuf, cap: usize) Status {
-    let s = pumpCapped(&mut inf, data, &mut pos, end, &mut fedAll, &mut told, out, cap);
+  fn pullDeflate(self: &uni, data: &Array[u8], out: &uni IoBuf, cap: usize) Status {
+    let s = pumpCapped(&uni inf, data, &uni pos, end, &uni fedAll, &uni told, out, cap);
     if s == deflate.Status.MoreOutput { return Status.MoreOutput; }
     if s == deflate.Status.Done { return Status.Done; }
     if s == deflate.Status.NeedInput {
@@ -218,8 +221,8 @@ pub struct EntryReader is Move {
   // Method 93: the zstd package's Decompressor, fed the entry's bytes 64 KiB at a time. Its own limits
   // apply as they do to any zstd stream: the output is bounded by the entry's size, and a frame that asks
   // for a window past the Decompressor's default (128 MiB) is refused before anything of it is decoded.
-  fn pullZstd(self: &mut, data: &Array[u8], out: &mut IoBuf, cap: usize) Status {
-    let s = pumpCapped(&mut zd, data, &mut pos, end, &mut fedAll, &mut told, out, cap);
+  fn pullZstd(self: &uni, data: &Array[u8], out: &uni IoBuf, cap: usize) Status {
+    let s = pumpCapped(&uni zd, data, &uni pos, end, &uni fedAll, &uni told, out, cap);
     if s == zstd.Status.MoreOutput { return Status.MoreOutput; }
     if s == zstd.Status.Done { return Status.Done; }
     if s == zstd.Status.NeedInput {
@@ -231,7 +234,7 @@ pub struct EntryReader is Move {
   // The zstd package's failure as this package's: the output limit and the window limit are TooLarge, a
   // frame whose content checksum fails is BadChecksum, a frame that names a dictionary is Unsupported (a
   // zip entry has none to name), anything else is BadData
-  fn zstdFault(self: &mut) Status {
+  fn zstdFault(self: &uni) Status {
     match zd.error() {
       case let Some(ze) {
         var kind = ErrorKind.BadData;
@@ -258,7 +261,7 @@ pub struct EntryReader is Move {
 
   // The end: the size and the CRC-32 must be what the central directory said, and the data
   // descriptor, if the entry has one, must agree
-  fn verify(self: &mut, data: &Array[u8]) Status {
+  fn verify(self: &uni, data: &Array[u8]) Status {
     if got != want {
       var why = String.from("the entry gives ");
       why.appendUInt(got);
@@ -352,7 +355,8 @@ fn readZstdEntry(ar: &Archive, data: &Array[u8], i: usize) Result[List[u8], ZipE
   var chunk = IoBuf(1048576usize);
   while true {
     chunk.clear();
-    let s = r.pull(data, &mut chunk, chunk.room());
+    let room = chunk.room();
+    let s = r.pull(data, &uni chunk, room);
     out.appendSlice(chunk.view());
     if s == Status.Done { break; }
     if s == Status.Failed {
@@ -370,7 +374,7 @@ fn readZstdEntry(ar: &Archive, data: &Array[u8], i: usize) Result[List[u8], ZipE
 // (the next piece only when the codec asks, or the input piles up) and telling 'finish' once after the last.
 // Answers MoreOutput (the cap is reached), Done, Failed (the caller maps the codec's own error), or
 // NeedInput when the codec still wants input after 'finish': the data ends before the stream does.
-fn pumpCapped[T: Transform](t: &mut T, data: &Array[u8], pos: &mut u64, end: u64, fedAll: &mut bool, told: &mut bool, out: &mut IoBuf, cap: usize) deflate.Status {
+fn pumpCapped[T: Transform](t: &uni T, data: &Array[u8], pos: &uni u64, end: u64, fedAll: &uni bool, told: &uni bool, out: &uni IoBuf, cap: usize) deflate.Status {
   let before = out.len();
   while true {
     let produced = out.len() - before;

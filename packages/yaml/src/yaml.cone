@@ -1,77 +1,131 @@
-// The yaml package: a reader (and, in src/writer.cone, a writer) for the YAML
-// people actually write: configuration files and CI files. It serves the
-// common file, not the whole of YAML 1.2, and refuses what it leaves out by
-// name rather than reading it as something else.
+//! A reader and a writer for the YAML people actually write: configuration files and CI files.
+//!
+//! It serves the common file, not the whole of YAML 1.2, and refuses what it leaves out by name
+//! rather than reading it as something else. `parseYaml(text)` reads a text into a list of
+//! `YamlValue`, one per document; `writeYaml(&value)` writes one back.
+//!
+//! # How the pieces fit
+//!
+//! - `parseYaml` (or `parseYamlWith`, with a `YamlOptions` that sets the caps) answers
+//!   `Ok(YamlDocuments)` or `Err(YamlError)`.
+//! - A `YamlValue` is an enum: `Null`, `Bool`, `Int`, `Float`, `Text`, `Seq` or `Map`. Matching on
+//!   it reaches the contents; the methods do the common asking: `get` and `at`, `len`, the
+//!   `as...` and `get...` getters, which answer an `Option`, and the `is...` tests.
+//! - A mapping is a list of `YamlEntry` (key and value) in the order written.
+//! - A value can also be built by hand (`newMap`, `newSeq`, `fromText`, `set`, `push`, ...) and
+//!   written with `writeYaml` or `writeYamlDocuments`.
+//!
+//! # What it has
+//!
+//! - `parseYaml`, `parseYamlWith`, `YamlOptions`, `YamlDocuments`.
+//! - `YamlValue`, `YamlEntry`, `YamlEntries`, `YamlError`.
+//! - `writeYaml`, `writeYamlDocuments` (src/writer.cone).
+//!
+//! # What it reads
+//!
+//! - Block mappings and sequences, by indentation, nested to any depth up to the cap (a sequence
+//!   may sit at the same indentation as its key, `- ` after `key:`); compact nesting (`- a: 1`, `- - x`).
+//! - Flow sequences `[a, b]` and mappings `{a: 1, b: 2}`, over several lines, with a trailing `,`.
+//! - Plain, single-quoted and double-quoted scalars, the quoted ones over several lines (a line
+//!   break folds to a space, a blank line to a newline), double-quoted with YAML's escapes
+//!   (\0 \a \b \t \n \v \f \r \e \  \" \/ \\ \N \_ \L \P \xHH \uHHHH \UHHHHHHHH and `\` before a
+//!   line break); a plain scalar may run over several lines in the same way.
+//! - Block scalars `|` (literal) and `>` (folded), with a chomping indicator (`-` strip, `+` keep,
+//!   none clip) and an indentation indicator (1 to 9).
+//! - Comments (`#` after a space, or at the start of a line); several documents in one text,
+//!   separated by `---` and ended by `...`; the text may start with a byte order mark and end its
+//!   lines in `\n`, `\r\n` or `\r`.
+//! - Anchors `&name` and aliases `*name` (see the caps below).
+//!
+//! # What a value is
+//!
+//! A plain scalar is resolved by YAML 1.2's core schema: `null`, `Null`,
+//! `NULL`, `~` and nothing at all are null; `true`, `True`, `TRUE`, `false`, `False`, `FALSE` are
+//! booleans (and not `yes`, `no`, `on` or `off`, which are text); an integer is decimal (`12`,
+//! `-3`, `+4`, `007`), `0x1F` or `0o17`, in i64's range (a decimal beyond it is read as a float);
+//! a float has a fraction or an exponent (`1.5`, `.5`, `5.`, `1e3`, `-2.5E-3`) or is `.inf`,
+//! `-.inf`, `+.inf` or `.nan` (any of the cases YAML allows: `.inf`, `.Inf`, `.INF`); every
+//! other plain scalar is text. A quoted scalar and a block scalar are always text. A mapping's
+//! keys are always text: the key as written (a quoted key decoded), so `1: a` has the key "1".
+//!
+//! # What it refuses
+//!
+//! Each is refused with its line and column and a reason that names it:
+//! explicit tags (`!foo`, `!!int`), complex keys (`? `, and a `[...]` or `{...}` used as a key),
+//! directives (`%YAML`, `%TAG`), merge keys (`<<`), an anchor on a mapping's key, an alias as a
+//! key, a pair inside a flow sequence (`[a: 1]`), a key used twice in one mapping. So is malformed
+//! text: bad indentation (a tab cannot indent), a quote not closed, a bad escape, a control
+//! character, text that is not UTF-8, an alias with no anchor.
+//!
+//! # Safety
+//!
+//! An alias is read as a copy of its anchor's value, so a text of a few hundred bytes
+//! can name a value of billions (`billion laughs`). `YamlOptions.maxExpanded` caps the total size
+//! the aliases of one text copy (a value counts one, and each byte of its text one more); past it
+//! the text is refused. `maxDepth` caps how deep collections nest (a deep text costs memory, and
+//! the cap spares the stack). Both are set on the `YamlOptions` given to `parseYamlWith`.
+//!
+//! # Failure
+//!
+//! `parseYaml` answers a core `Result`: `Ok` with the `YamlDocuments` (a list holding one
+//! `YamlValue` for each document, none for an empty text) or `Err` with a `YamlError`, whose
+//! `String() <- e` is the one line to show a person (`line 3, column 5: ...`). A key that is not
+//! there, or holds another kind of value, is not a failure: each typed getter answers `None`.
+//!
+//! # Writing
+//!
+//! `writeYaml(&value)` answers the block-style text of one value, `writeYamlDocuments(&docs)` the
+//! text of several, each after a `---` line (both a `Result[String, YamlError]`). The text reads
+//! back to the same tree: a text is plain only where it would read back as the same text,
+//! otherwise in double quotes; floats keep a `.` or an exponent. A mapping holding a key twice, or
+//! a nesting deeper than 100, is refused with a `YamlError` whose line is 0 (shown as its reason
+//! alone).
+//!
+//! Mappings keep the order the keys were written in.
+//!
+//! # Example
+//!
+//! ```cone
+//! mod config;
+//!
+//! import stdio use *;
+//! import collections use String;
+//! import yaml;
+//!
+//! fn main() i32 {
+//!   let text = "name: demo\nports: [80, 443]\nenabled: true\n";
+//!   match yaml.parseYaml(text) {
+//!     case let Ok(docs) {                          // a YamlDocuments, one YamlValue per document
+//!       let doc = &docs[0usize];
+//!       match doc.getText("name") {
+//!         case let Some(n) { printStr(n); printStr("\n"); }      // demo
+//!         case is None { return 1i32; }
+//!       }
+//!       match doc.get("ports") {
+//!         case let Some(p) { printUInt(u64.from(p.len())); printStr(" ports\n"); }
+//!         case is None { return 1i32; }
+//!       }
+//!       match yaml.writeYaml(doc) {                  // block-style text that reads back the same
+//!         case let Ok(t) { printStr(t.view()); }
+//!         case let Err(e) { let m = String() <- e; printStr(m.view()); return 1i32; }
+//!       }
+//!     }
+//!     case let Err(e) {
+//!       let m = String() <- e;               // such as `line 3, column 5: tags are not supported`
+//!       printStr(m.view());
+//!       return 1i32;
+//!     }
+//!   }
+//!   0i32
+//! }
+//! ```
+
+// Implementation notes (how the package is written; the guide above says what it does).
 //
-//   mod config;
-//   import collections use *;
-//   import yaml use *;
-//
-//   fn main() i32 {
-//     imm text = "name: demo\nports: [80, 443]\nenabled: true\n";
-//     match yaml.parseYaml(text) {
-//       case let Ok(docs) {                          // a YamlDocuments, one YamlValue per document
-//         let doc = &docs[0usize];
-//         match doc.getText("name") { case let Some(n) { ... n ... } case is None { ... } }
-//         match doc.get("ports") { case let Some(p) { ... p.len() ... } case is None { ... } }
-//       }
-//       case let Err(e) {
-//         let m = String() <- e;               // such as 'line 3, column 5: tags are not supported'
-//         return 1i32;
-//       }
-//     }
-//     0i32;
-//   }
-//
-// **What it reads.**
-// - Block mappings and sequences, by indentation, nested to any depth up to the cap (a sequence
-//   may sit at the same indentation as its key, '- ' after 'key:'); compact nesting ('- a: 1', '- - x').
-// - Flow sequences '[a, b]' and mappings '{a: 1, b: 2}', over several lines, with a trailing ','.
-// - Plain, single-quoted and double-quoted scalars, the quoted ones over several lines (a line
-//   break folds to a space, a blank line to a newline), double-quoted with YAML's escapes
-//   (\0 \a \b \t \n \v \f \r \e \  \" \/ \\ \N \_ \L \P \xHH \uHHHH \UHHHHHHHH and '\' before a
-//   line break); a plain scalar may run over several lines in the same way.
-// - Block scalars '|' (literal) and '>' (folded), with a chomping indicator ('-' strip, '+' keep,
-//   none clip) and an indentation indicator (1 to 9).
-// - Comments ('#' after a space, or at the start of a line); several documents in one text,
-//   separated by '---' and ended by '...'; the text may start with a byte order mark and end its
-//   lines in '\n', '\r\n' or '\r'.
-// - Anchors '&name' and aliases '*name' (see the caps below).
-//
-// **What a value is.** A plain scalar is resolved by YAML 1.2's core schema: 'null', 'Null',
-// 'NULL', '~' and nothing at all are null; 'true', 'True', 'TRUE', 'false', 'False', 'FALSE' are
-// booleans (and not 'yes', 'no', 'on' or 'off', which are text); an integer is decimal ('12',
-// '-3', '+4', '007'), '0x1F' or '0o17', in i64's range (a decimal beyond it is read as a float);
-// a float has a fraction or an exponent ('1.5', '.5', '5.', '1e3', '-2.5E-3') or is '.inf',
-// '-.inf', '+.inf' or '.nan' (any of the cases YAML allows: '.inf', '.Inf', '.INF'); every
-// other plain scalar is text. A quoted scalar and a block scalar are always text. A mapping's
-// keys are always text: the key as written (a quoted key decoded), so '1: a' has the key "1".
-//
-// **What it refuses.** Each is refused with its line and column and a reason that names it:
-// explicit tags ('!foo', '!!int'), complex keys ('? ', and a '[...]' or '{...}' used as a key),
-// directives ('%YAML', '%TAG'), merge keys ('<<'), an anchor on a mapping's key, an alias as a
-// key, a pair inside a flow sequence ('[a: 1]'), a key used twice in one mapping. So is malformed
-// text: bad indentation (a tab cannot indent), a quote not closed, a bad escape, a control
-// character, text that is not UTF-8, an alias with no anchor.
-//
-// **Safety.** An alias is read as a copy of its anchor's value, so a text of a few hundred bytes
-// can name a value of billions ('billion laughs'). 'YamlOptions.maxExpanded' caps the total size
-// the aliases of one text copy (a value counts one, and each byte of its text one more); past it
-// the text is refused. 'maxDepth' caps how deep collections nest (a deep text costs memory, and
-// the cap spares the stack). Both are set on the 'YamlOptions' given to 'parseYamlWith'.
-//
-// **Failure** is a core 'Result': 'parseYaml' answers 'Ok' with the YamlDocuments (a list holding
-// one YamlValue for each document, none for an empty text) or 'Err' with a YamlError, whose
-// 'String() <- e' is the one line to show a person. A key that is not there, or holds another
-// kind of value, is not a failure: each typed getter answers None.
-//
-// **Writing.** 'writeYaml(&value)' answers the block-style text of one value, 'writeYamlDocuments(&docs)'
-// the text of several, each after a '---' line (both a 'Result[String, YamlError]'). The text reads
-// back to the same tree: a text is plain only where it would read back as the same text, otherwise
-// in double quotes; floats keep a '.' or an exponent. A mapping holding a key twice, or a nesting
-// deeper than 100, is refused with a YamlError whose line is 0.
-//
-// Mappings keep the order the keys were written in.
+// - The reader is one pass over the bytes by recursive descent (see src/reader.cone), so the
+//   `maxDepth` cap bounds the recursion too. Line breaks are made `\n` and a byte order mark is
+//   dropped before reading, so offsets in an error count bytes of that normalised text.
+// - The writer (src/writer.cone) is written so that `parseYaml(writeYaml(v))` gives the same tree.
 
 mod yaml;
 
@@ -79,21 +133,27 @@ import collections use String, List;
 
 // -------- failure --------
 
-// Why a text could not be read: where (the byte offset, and the line and column of that byte,
-// both counted from 1) and what was wrong
+/// Why a text could not be read or written: where (the byte offset, and the line and column of
+/// that byte, both counted from 1) and what was wrong.
 pub struct YamlError is Error {
+  /// Bytes from the start of the text (line breaks as `\n`, a byte order mark dropped) to the
+  /// failing byte.
   pub offset: usize;
+  /// The line of that byte, from 1; 0 for a writing failure.
   pub line: u32;
+  /// The column of that byte, in bytes from 1; 0 for a writing failure.
   pub column: u32;
+  /// What was wrong, in words.
   pub reason: String;
 
-  // One line for a person: 'line 3, column 5: tags are not supported'. A writing failure holds
-  // line 0 and is shown as its reason alone.
+  /// One line for a person: `line 3, column 5: tags are not supported`. A writing failure holds
+  /// line 0 and is shown as its reason alone.
   pub fn toText(self: &, out: &uni TextOut) {
     if line > 0u32 { out <- "line ", line, ", column ", column, ": "; }
     out <- reason.view();
   }
 
+  /// An owned copy of the error.
   pub fn clone(self: &) YamlError {
     YamlError(offset, line, column, reason.clone())
   }
@@ -101,54 +161,72 @@ pub struct YamlError is Error {
 
 // -------- options --------
 
-// How a text is read
+/// How a text is read
 pub struct YamlOptions {
-  // The most collections open at once; a text that nests deeper is refused
+  /// The most collections open at once; a text that nests deeper is refused
   pub maxDepth: usize;
-  // The most that all the aliases of a text may copy, in values and bytes of text; a text whose
-  // aliases copy more is refused
+  /// The most that all the aliases of a text may copy, in values and bytes of text; a text whose
+  /// aliases copy more is refused
   pub maxExpanded: usize;
 
+  /// The caps a text is read with by default: 100 collections deep, and 1,000,000 for aliases to
+  /// copy.
   pub fn standard() YamlOptions { YamlOptions(100usize, 1000000usize) }
 }
 
 // -------- the tree --------
 
-// One key of a mapping and its value
+/// One key of a mapping and its value.
 pub struct YamlEntry {
+  /// The key, always text.
   pub key: String;
+  /// What it is set to.
   pub value: YamlValue;
 
+  /// A deep copy of the entry.
   pub fn clone(self: &) YamlEntry { YamlEntry(key.clone(), value.clone()) }
 }
 
-// The documents of one text, in order
+/// The documents of one text, in order
 pub alias YamlDocuments = List[YamlValue];
 
-// The entries of a mapping, in the order written
+/// The entries of a mapping, in the order written
 pub alias YamlEntries = List[YamlEntry];
 
-// One YAML value. Matching on it reaches the contents ('case let Seq(s)'); the methods below do
-// the common asking.
+/// One YAML value. Matching on it reaches the contents (`case let Seq(s)`); the methods below do
+/// the common asking.
 pub enum YamlValue {
+  /// `null`, `~`, or nothing at all.
   Null;
+  /// `true` or `false`.
   Bool(bool);
+  /// A decimal, `0x` or `0o` integer in i64's range.
   Int(i64);
+  /// A number with a fraction or an exponent, `.inf` or `.nan`.
   Float(f64);
+  /// Any other plain scalar, and every quoted or block scalar.
   Text(String);
+  /// A sequence: its elements in order.
   Seq(List[YamlValue]);
+  /// A mapping: its entries in the order written.
   Map(List[YamlEntry]);
 
   // -------- building --------
 
+  /// A text value holding a copy of `s`.
   pub fn fromText(s: &str) YamlValue { YamlValue.Text(String.from(s)) }
+  /// A boolean value.
   pub fn fromBool(b: bool) YamlValue { YamlValue.Bool(b) }
+  /// An integer value.
   pub fn fromInt(n: i64) YamlValue { YamlValue.Int(n) }
+  /// A float value.
   pub fn fromFloat(x: f64) YamlValue { YamlValue.Float(x) }
+  /// An empty sequence, to fill with `push`.
   pub fn newSeq() YamlValue { YamlValue.Seq(List[YamlValue]()) }
+  /// An empty mapping, to fill with `set`.
   pub fn newMap() YamlValue { YamlValue.Map(List[YamlEntry]()) }
 
-  // Add an element to a sequence; false (and v dropped) for anything else
+  /// Add an element to a sequence; false (and v dropped) for anything else
   pub fn push(self: &uni YamlValue, v: YamlValue) bool {
     match self {
       case var Seq(a) {
@@ -159,8 +237,8 @@ pub enum YamlValue {
     }
   }
 
-  // Set a key of a mapping: the entry of that name takes v, or one is added at the end. False
-  // (and v dropped) for anything but a mapping.
+  /// Set a key of a mapping: the entry of that name takes v, or one is added at the end. False
+  /// (and v dropped) for anything but a mapping.
   pub fn set(self: &uni YamlValue, key: &str, v: YamlValue) bool {
     match self {
       case var Map(m) {
@@ -179,7 +257,7 @@ pub enum YamlValue {
     }
   }
 
-  // A deep copy
+  /// A deep copy
   pub fn clone(self: &YamlValue) YamlValue {
     match self {
       case is Null { YamlValue.Null }
@@ -204,15 +282,22 @@ pub enum YamlValue {
 
   // -------- asking --------
 
+  /// Whether it is `Null`.
   pub fn isNull(self: &YamlValue) bool { self is Null }
+  /// Whether it is a `Bool`.
   pub fn isBool(self: &YamlValue) bool { self is Bool }
+  /// Whether it is an `Int`.
   pub fn isInt(self: &YamlValue) bool { self is Int }
+  /// Whether it is a `Float`.
   pub fn isFloat(self: &YamlValue) bool { self is Float }
+  /// Whether it is `Text`.
   pub fn isText(self: &YamlValue) bool { self is Text }
+  /// Whether it is a `Seq`.
   pub fn isSeq(self: &YamlValue) bool { self is Seq }
+  /// Whether it is a `Map`.
   pub fn isMap(self: &YamlValue) bool { self is Map }
 
-  // A sequence's elements or a mapping's entries; 0 for anything else
+  /// A sequence's elements or a mapping's entries; 0 for anything else
   pub fn len(self: &YamlValue) usize {
     match self {
       case let Seq(a) { a.len() }
@@ -221,7 +306,7 @@ pub enum YamlValue {
     }
   }
 
-  // Element i of a sequence
+  /// Element i of a sequence
   pub fn at(self: &YamlValue, i: usize) Option[&YamlValue] {
     match self {
       case let Seq(a) { a.get(i) }
@@ -229,7 +314,7 @@ pub enum YamlValue {
     }
   }
 
-  // The value of the entry named key in a mapping
+  /// The value of the entry named key in a mapping
   pub fn get(self: &YamlValue, key: &str) Option[&YamlValue] {
     match self {
       case let Map(m) {
@@ -242,6 +327,7 @@ pub enum YamlValue {
     }
   }
 
+  /// Whether a mapping has an entry named `key`; false for anything but a mapping.
   pub fn has(self: &YamlValue, key: &str) bool {
     match self.get(key) {
       case is Some { true }
@@ -249,7 +335,7 @@ pub enum YamlValue {
     }
   }
 
-  // The key of entry i of a mapping
+  /// The key of entry i of a mapping
   pub fn keyAt(self: &YamlValue, i: usize) Option[&str] {
     match self {
       case let Map(m) {
@@ -262,7 +348,7 @@ pub enum YamlValue {
     }
   }
 
-  // The value of entry i of a mapping
+  /// The value of entry i of a mapping
   pub fn valueAt(self: &YamlValue, i: usize) Option[&YamlValue] {
     match self {
       case let Map(m) {
@@ -275,6 +361,7 @@ pub enum YamlValue {
     }
   }
 
+  /// The boolean, or `None` when it is not a `Bool`.
   pub fn asBool(self: &YamlValue) Option[bool] {
     match self {
       case let Bool(b) { Some[bool](*b) }
@@ -282,6 +369,7 @@ pub enum YamlValue {
     }
   }
 
+  /// The text, borrowed from the value, or `None` when it is not `Text`.
   pub fn asText(self: &YamlValue) Option[&str] {
     match self {
       case let Text(t) { Some[&str](t.view()) }
@@ -289,6 +377,7 @@ pub enum YamlValue {
     }
   }
 
+  /// The integer, or `None` when it is not an `Int` (a float is not truncated).
   pub fn asInt(self: &YamlValue) Option[i64] {
     match self {
       case let Int(n) { Some[i64](*n) }
@@ -296,8 +385,8 @@ pub enum YamlValue {
     }
   }
 
-  // A float; an integer is answered as the float equal to it, since '1' and '1.0' are both
-  // the number one to a program that wants a float
+  /// A float; an integer is answered as the float equal to it, since `1` and `1.0` are both
+  /// the number one to a program that wants a float
   pub fn asFloat(self: &YamlValue) Option[f64] {
     match self {
       case let Float(x) { Some[f64](*x) }
@@ -306,7 +395,7 @@ pub enum YamlValue {
     }
   }
 
-  // The same, for the entry named key of a mapping
+  /// `asText` of the entry named `key` of a mapping; `None` when there is no such entry.
   pub fn getText(self: &YamlValue, key: &str) Option[&str] {
     match self.get(key) {
       case let Some(v) { v.asText() }
@@ -314,6 +403,7 @@ pub enum YamlValue {
     }
   }
 
+  /// `asBool` of the entry named `key`; `None` when there is no such entry.
   pub fn getBool(self: &YamlValue, key: &str) Option[bool] {
     match self.get(key) {
       case let Some(v) { v.asBool() }
@@ -321,6 +411,7 @@ pub enum YamlValue {
     }
   }
 
+  /// `asInt` of the entry named `key`; `None` when there is no such entry.
   pub fn getInt(self: &YamlValue, key: &str) Option[i64] {
     match self.get(key) {
       case let Some(v) { v.asInt() }
@@ -328,6 +419,8 @@ pub enum YamlValue {
     }
   }
 
+  /// `asFloat` of the entry named `key` (an integer entry answers as a float); `None` when there
+  /// is no such entry.
   pub fn getFloat(self: &YamlValue, key: &str) Option[f64] {
     match self.get(key) {
       case let Some(v) { v.asFloat() }

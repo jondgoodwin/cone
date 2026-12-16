@@ -193,8 +193,8 @@ struct Lst {
 alias Conns = GenPool[Conn];
 alias Reqs = GenPool[Req];
 
-// The driver of HTTP/1.1 and HTTP/2 connections on one Loop (see the package's header,
-// THE DRIVER)
+/// The driver of HTTP/1.1 and HTTP/2 connections on one Loop (see the package guide,
+/// THE DRIVER)
 pub struct Driver {
   cfg: Config;
   tokBase: u64;
@@ -210,7 +210,7 @@ pub struct Driver {
   comps: List[Completion];
   st: DriverStats;
 
-  // A driver whose connections take cfg's bounds and buffers from pool
+  /// A driver whose connections take cfg's bounds and buffers from pool.
   pub fn make(cfg: Config, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Driver {
     let number = u64.from(takeNumber(file, line));
     Driver(cfg: cfg, tokBase: tokTop | (number << numberShift),
@@ -221,16 +221,16 @@ pub struct Driver {
       comps: List[Completion](), st: DriverStats.zero())
   }
 
-  // Its counters, as they are now
+  /// Its counters, as they are now.
   pub fn stats(self: &) DriverStats {st}
 
-  // Connections open or being made
+  /// Connections open or being made.
   pub fn live(self: &) u32 {liveConns}
 
-  // Its configuration
+  /// Its configuration.
   pub fn config(self: &) Config {cfg}
 
-  // Whether a token is one of this driver's operations
+  /// Whether a token is one of this driver's operations.
   pub fn owns(self: &, token: u64) bool {(token >> numberShift) == (tokBase >> numberShift)}
 
   fn tok(self: &, kind: u64, index: u32, gen: u32) u64 {
@@ -245,24 +245,26 @@ pub struct Driver {
     }
   }
 
-  // A token in this driver's space for the layer above it, to submit its
-  // own operations to the same loop with (httpclient's deadlines and
-  // groups): its kind has the top of its five bits set, which no operation
-  // of the driver's has, so 'complete' leaves its completion (false) and
-  // 'owns' is true of it. 'kind' is the layer's own, 0 to 15 (a larger one
-  // is a panic); 'n' is the layer's own, its low 40 bits kept: the driver's
-  // generation takes the eight above them. The generation is taken from
-  // 'lp', the loop the token goes to, if the driver has none yet (as a
-  // connect or a listen takes it)
+  /// A token in this driver's space for the layer above it, to submit its
+  /// own operations to the same loop with (httpclient's deadlines and
+  /// groups): its kind has the top of its five bits set, which no operation
+  /// of the driver's has, so `complete` leaves its completion (false) and
+  /// `owns` is true of it.
+  ///
+  /// `kind` is the layer's own, 0 to 15 (a larger one
+  /// is a panic); `n` is the layer's own, its low 40 bits kept: the driver's
+  /// generation takes the eight above them. The generation is taken from
+  /// `lp`, the loop the token goes to, if the driver has none yet (as a
+  /// connect or a listen takes it)
   pub fn upperToken(self: &mut, lp: &mut Loop, kind: u8, n: u64, file: &Array[u8] = srcFile(), line: u32 = srcLine()) u64 {
     if kind >= 16u8 {panic("httpconn: an upper token's kind is 0 to 15", file, line);}
     self.stamp(lp);
     tokBase | ((u64.from(kind) | upperKind) << kindShift) | (n & upperMask)
   }
 
-  // Whether a token is one this driver's 'upperToken' made: its number and
-  // its generation are this driver's (a dead driver's with the same number
-  // had another)
+  /// Whether a token is one this driver's `upperToken` made: its number and
+  /// its generation are this driver's (a dead driver's with the same number
+  /// had another)
   pub fn isUpperToken(self: &, token: u64) bool {
     self.owns(token) && ((token >> kindShift) & upperKind) != 0u64
       && ((token >> dgenShift) & dgenMask) == ((tokBase >> dgenShift) & dgenMask)
@@ -417,18 +419,20 @@ pub struct Driver {
   // Driving
   // ---------------------------------------------------------------------------
 
-  // The latest a poll of the loop may wait to (see the package's header,
-  // THE DRIVER)
+  /// The latest a poll of the loop may wait to (see the package guide,
+  /// THE DRIVER)
   pub fn wakeAt(self: &) Instant {
     if dirty.len() > 0usize || ready.len() > 0usize {return Instant();}
     forever()
   }
 
-  // Poll the loop, at most until 'until' and not at all while events are
-  // ready; hand the driver what completed; drive what it touched; append the
-  // events for this thread to out: how many. A completion that is not the
-  // driver's is dropped (counted: stats().unclaimed). Nor does it wait when
-  // its first pump delivered events
+  /// Poll the loop, at most until `until` and not at all while events are
+  /// ready; hand the driver what completed; drive what it touched; append the
+  /// events for this thread to out: how many.
+  ///
+  /// A completion that is not the
+  /// driver's is dropped (counted: stats().unclaimed). Nor does it wait when
+  /// its first pump delivered events.
   pub fn poll(self: &uni, lp: &uni Loop, until: Instant, out: &uni List[Event]) usize {
     var n = self.pump(lp, out);
     var limit = until;
@@ -449,8 +453,8 @@ pub struct Driver {
     n + self.pump(lp, out)
   }
 
-  // Drive every connection a completion or a call has touched, and append
-  // the events for this thread to out: how many
+  /// Drive every connection a completion or a call has touched, and append
+  /// the events for this thread to out: how many.
   pub fn pump(self: &uni, lp: &uni Loop, out: &uni List[Event]) usize {
     if rearm {self.rearmAccepts(lp);}
     while dirty.len() > 0usize {
@@ -1498,9 +1502,9 @@ pub struct Driver {
   // Completions
   // ---------------------------------------------------------------------------
 
-  // A completion from the loop: true if it was this driver's, which takes
-  // what it needs from it (its buffer); false if it was not (see the
-  // package's header, THE DRIVER)
+  /// A completion from the loop: true if it was this driver's, which takes
+  /// what it needs from it (its buffer); false if it was not (see the
+  /// package guide, THE DRIVER)
   pub fn complete(self: &mut, lp: &mut Loop, comp: &mut Completion) bool {
     let token = comp.token;
     if !self.owns(token) {return false;}
@@ -1654,13 +1658,13 @@ pub struct Driver {
   // Clients
   // ---------------------------------------------------------------------------
 
-  // A client connection to host:port, its life told to sink (see the
-  // package's header, CONNECTIONS)
+  /// A client connection to host:port, its life told to sink (see the
+  /// package guide, CONNECTIONS)
   pub fn connect(self: &mut, lp: &mut Loop, host: &str, port: u16, sink: Sink) ConnId {
     self.connectWith(lp, host, port, plainLayer(), sink)
   }
 
-  // A client connection whose bytes pass through layer (see LAYERS)
+  /// A client connection whose bytes pass through layer (see LAYERS)
   pub fn connectWith(self: &mut, lp: &mut Loop, host: &str, port: u16, layer: Uni[Layer], sink: Sink,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) ConnId {
     self.checkRecords(layer.givesRecords(), file, line);
@@ -1687,7 +1691,7 @@ pub struct Driver {
     id
   }
 
-  // A client connection to an address, with no lookup
+  /// A client connection to an address, with no lookup.
   pub fn connectAddr(self: &mut, lp: &uni Loop, addr: SocketAddr, sink: Sink) ConnId {
     self.stamp(lp);
     let i = self.openClient(lp, plainLayer(), sink, Instant.now());
@@ -1740,21 +1744,21 @@ pub struct Driver {
     self.conns.borrowMutAt(i).unwrap().connOp = op;
   }
 
-  // A request on a client connection, its events to sink (see the package's
-  // header, REQUESTS)
+  /// A request on a client connection, its events to sink (see the package's
+  /// header, REQUESTS)
   pub fn request(self: &mut, lp: &mut Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) ReqId {
     self.ask(lp, conn, head, body, sink, None, forever(), file, line)
   }
 
-  // A request answered TimedOut if it has not ended by deadline
+  /// A request answered TimedOut if it has not ended by deadline.
   pub fn requestBy(self: &uni, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
       deadline: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ReqId {
     self.ask(lp, conn, head, body, sink, None, deadline, file, line)
   }
 
-  // A request in a cancel group: the group's cancel cancels it, and its
-  // deadline is the tighter of 'deadline' and the group's
+  /// A request in a cancel group: the group's cancel cancels it, and its
+  /// deadline is the tighter of `deadline` and the group's.
   pub fn requestIn(self: &uni, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
       group: CancelGroup, deadline: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ReqId {
     self.ask(lp, conn, head, body, sink, Some[CancelGroup](group), deadline, file, line)
@@ -1865,14 +1869,14 @@ pub struct Driver {
   // Servers
   // ---------------------------------------------------------------------------
 
-  // Listen at addr: each connection accepted is a server connection, its
-  // life and its requests told to sink (see the package's header, SERVING)
+  /// Listen at addr: each connection accepted is a server connection, its
+  /// life and its requests told to sink (see the package guide, SERVING)
   pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, sink: Sink) Result[ListenerId, IoError] {
     self.listenWith(lp, addr, Uni[PlainMaker](PlainMaker.start()), sink)
   }
 
-  // Listen, each accepted connection's bytes passing through a layer 'make'
-  // makes (see LAYERS)
+  /// Listen, each accepted connection's bytes passing through a layer `make`
+  /// makes (see LAYERS)
   pub fn listenWith(self: &uni, lp: &uni Loop, addr: SocketAddr, var make: Uni[LayerMaker + ShapeKeeping], sink: Sink,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) Result[ListenerId, IoError] {
     // No layer exists yet: one is made, asked, and dropped
@@ -1886,13 +1890,13 @@ pub struct Driver {
     Ok[ListenerId, IoError](ListenerId(k, 1u32))
   }
 
-  // The address a listener is bound to (its port, when it asked for 0)
+  /// The address a listener is bound to (its port, when it asked for 0)
   pub fn localAddr(self: &, lp: &Loop, l: ListenerId) Result[SocketAddr, IoError] {
     if l.index >= u32.from(listeners.len()) {return Err[SocketAddr, IoError](IoError.ofKind(IoErrorKind.InvalidInput));}
     lp.localAddr(listeners[usize.from(l.index)].sock)
   }
 
-  // Stop accepting: the connections it made go on
+  /// Stop accepting: the connections it made go on.
   pub fn stopListening(self: &uni, lp: &uni Loop, l: ListenerId) bool {
     if l.index >= u32.from(listeners.len()) {return false;}
     let e = &uni listeners[usize.from(l.index)];
@@ -1958,9 +1962,9 @@ pub struct Driver {
     self.markDirty(i);
   }
 
-  // A server's response to request req (see the package's header,
-  // SERVING): its body, if any, by sendData and finish. False if the
-  // request has ended (its connection closed)
+  /// A server's response to request req (see the package guide,
+  /// SERVING): its body, if any, by sendData and finish. False if the
+  /// request has ended (its connection closed)
   pub fn respond(self: &mut, req: ReqId, head: ResponseHead, body: BodyLength,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     let ri = self.reqIndex(req);
@@ -1979,7 +1983,7 @@ pub struct Driver {
     true
   }
 
-  // A server's interim response, a 1xx other than 101, before its final one
+  /// A server's interim response, a 1xx other than 101, before its final one.
   pub fn sendInterim(self: &mut, req: ReqId, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     let ri = self.reqIndex(req);
     if ri == noEntry {return false;}
@@ -1991,7 +1995,7 @@ pub struct Driver {
     true
   }
 
-  // '100 Continue': the server wants the request's body
+  /// `100 Continue`: the server wants the request's body.
   pub fn sendContinue(self: &mut, req: ReqId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     self.sendInterim(req, ResponseHead.make(100u16), file, line)
   }
@@ -2000,11 +2004,11 @@ pub struct Driver {
   // Bodies, credit, cancel, closing
   // ---------------------------------------------------------------------------
 
-  // Body bytes for a request (a client's) or a response (a server's),
-  // moved in: None once queued (or dropped, when the request has ended);
-  // Some(buf) back, refused, when the connection's send queue is at its
-  // watermark or the request has not started -- Writable says when to try
-  // again (see the package's header, CREDIT)
+  /// Body bytes for a request (a client's) or a response (a server's),
+  /// moved in: None once queued (or dropped, when the request has ended);
+  /// Some(buf) back, refused, when the connection's send queue is at its
+  /// watermark or the request has not started -- Writable says when to try
+  /// again (see the package guide, CREDIT)
   pub fn sendData(self: &mut, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     let ri = self.reqIndex(req);
     if ri == noEntry {return None;}
@@ -2033,12 +2037,12 @@ pub struct Driver {
     None
   }
 
-  // The body is whole
+  /// Ends the body this end is sending on `req` (a client's request body, a server's response body), with no trailer fields: no more data follows.
   pub fn finish(self: &mut, req: ReqId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.finishWith(req, HttpHeaders(), file, line);
   }
 
-  // The body is whole, and these trailer fields follow it (a chunked body)
+  /// The body is whole, and these trailer fields follow it (a chunked body)
   pub fn finishWith(self: &mut, req: ReqId, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let ri = self.reqIndex(req);
     if ri == noEntry {return;}
@@ -2058,10 +2062,10 @@ pub struct Driver {
     if r.server && r.readDone {self.toFlushing(r.conn, ri);}
   }
 
-  // The program is done with n bytes of body that Data events to this
-  // thread handed it: credit back to the connection (HTTP/1.1), which reads
-  // again, or to the request's stream alone (HTTP/2), whose peer sends again;
-  // a stream that has ended is owed nothing
+  /// The program is done with n bytes of body that Data events to this
+  /// thread handed it: credit back to the connection (HTTP/1.1), which reads
+  /// again, or to the request's stream alone (HTTP/2), whose peer sends again;
+  /// a stream that has ended is owed nothing.
   pub fn release(self: &mut, req: ReqId, n: usize) {
     let ci = self.connIndex(req.conn);
     if ci == noEntry || n == 0usize {return;}
@@ -2076,13 +2080,15 @@ pub struct Driver {
     self.markDirty(ci);
   }
 
-  // A server's request whose answer is whole (respond with an empty body, or finish) and whose body the
-  // program no longer wants (it answered without reading the upload, or dropped it): over HTTP/2 the
-  // stream is reset with RST_STREAM(NO_ERROR) (RFC 9113 section 8.1), so the client stops sending, the
-  // answer is not cut, and the request needs no End from the client. Returns false, and does nothing, when
-  // req names no request; when it is a client's; when the answer is not yet whole; or when the request was
-  // already read whole. Over HTTP/1.1 the connection reads the rest of the body out (up to 256 KiB, then it
-  // fails), so the next request is not lost in it, and the request ends with the body (true: draining began)
+  /// A server's request whose answer is whole (respond with an empty body, or finish) and whose body the
+  /// program no longer wants (it answered without reading the upload, or dropped it): over HTTP/2 the
+  /// stream is reset with RST_STREAM(NO_ERROR) (RFC 9113 section 8.1), so the client stops sending, the
+  /// answer is not cut, and the request needs no End from the client.
+  ///
+  /// Returns false, and does nothing, when
+  /// req names no request; when it is a client's; when the answer is not yet whole; or when the request was
+  /// already read whole. Over HTTP/1.1 the connection reads the rest of the body out (up to 256 KiB, then it
+  /// fails), so the next request is not lost in it, and the request ends with the body (true: draining began)
   pub fn stopBody(self: &mut, req: ReqId) bool {
     let ri = self.reqIndex(req);
     if ri == noEntry {return false;}
@@ -2104,8 +2110,8 @@ pub struct Driver {
     true
   }
 
-  // Ask a request to end (see the package's header, CANCEL AND DEADLINES):
-  // true while its answer is still to come
+  /// Ask a request to end (see the package guide, CANCEL AND DEADLINES):
+  /// true while its answer is still to come.
   pub fn cancel(self: &mut, lp: &mut Loop, req: ReqId) bool {
     let ri = self.reqIndex(req);
     if ri == noEntry {return false;}
@@ -2158,8 +2164,8 @@ pub struct Driver {
     self.closeNow(lp, ci, true, false);
   }
 
-  // Close a connection once what was asked of it is done (see the
-  // package's header, CONNECTIONS): false if it names none
+  /// Close a connection once what was asked of it is done (see the
+  /// package guide, CONNECTIONS): false if it names none.
   pub fn close(self: &mut, lp: &mut Loop, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
@@ -2168,7 +2174,7 @@ pub struct Driver {
     true
   }
 
-  // Reset a connection now: every request on it answered Cancelled
+  /// Reset a connection now: every request on it answered Cancelled.
   pub fn abort(self: &mut, lp: &mut Loop, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
@@ -2178,7 +2184,7 @@ pub struct Driver {
     true
   }
 
-  // Abort every connection and stop every listener
+  /// Abort every connection and stop every listener.
   pub fn abortAll(self: &uni, lp: &uni Loop) {
     var k = 0u32;
     while k < u32.from(listeners.len()) {
@@ -2193,13 +2199,13 @@ pub struct Driver {
     }
   }
 
-  // Whether a connection is open: connected (or accepted), not yet closing
+  /// Whether a connection is open: connected (or accepted), not yet closing.
   pub fn isOpen(self: &, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     ci != noEntry && (self.conns.borrowAt(ci).unwrap()).state == cOpen
   }
 
-  // Whether a client connection is open and free: a request on it starts at once
+  /// Whether a client connection is open and free: a request on it starts at once.
   pub fn isIdle(self: &, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
@@ -2213,11 +2219,13 @@ pub struct Driver {
       c.failure is None && !c.closeAsked && c.core.canSendRequest()
   }
 
-  // Whether a client connection still takes new requests, now or once it is
-  // free: being made or open, not closing or failed, and on HTTP/2 no GOAWAY
-  // sent or received. An HTTP/2 connection whose streams are all in use is
-  // not idle but still takes them; one going away takes none. False for an id
-  // that names none
+  /// Whether a client connection still takes new requests, now or once it is
+  /// free: being made or open, not closing or failed, and on HTTP/2 no GOAWAY
+  /// sent or received.
+  ///
+  /// An HTTP/2 connection whose streams are all in use is
+  /// not idle but still takes them; one going away takes none. False for an id
+  /// that names none.
   pub fn takesRequests(self: &, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
@@ -2225,9 +2233,9 @@ pub struct Driver {
     !c.server && c.state != cClosing && c.failure is None && !c.closeAsked && !c.goAway && !c.shutAsked
   }
 
-  // The protocol a connection speaks: Http11 or Http2, once it is chosen
-  // (at its layer's opening: the TLS handshake's ALPN, or at once for a
-  // connection with no handshake); None before, or for an id that names none
+  /// The protocol a connection speaks: Http11 or Http2, once it is chosen
+  /// (at its layer's opening: the TLS handshake's ALPN, or at once for a
+  /// connection with no handshake); None before, or for an id that names none.
   pub fn protocol(self: &, conn: ConnId) Option[Version] {
     let ci = self.connIndex(conn);
     if ci == noEntry {return None;}
@@ -2236,26 +2244,26 @@ pub struct Driver {
     Some[Version](if c.isH2 {Version.Http2} else {Version.Http11})
   }
 
-  // What a connection's layer says of itself, for diagnostics: 'plain', or a
-  // TLS session's version, cipher, ALPN and handshake time; empty when the
-  // connection names none
+  /// What a connection's layer says of itself, for diagnostics: `plain`, or a
+  /// TLS session's version, cipher, ALPN and handshake time; empty when the
+  /// connection names none.
   pub fn layerInfo(self: &, conn: ConnId) String {
     let ci = self.connIndex(conn);
     if ci == noEntry {return String();}
     lay(self.conns.borrowAt(ci).unwrap()).describe()
   }
 
-  // The address a connection is connected to (the one being tried, while
-  // it connects)
+  /// The address a connection is connected to (the one being tried, while
+  /// it connects)
   pub fn peer(self: &, conn: ConnId) SocketAddr {
     let ci = self.connIndex(conn);
     if ci == noEntry {return SocketAddr.localhost(0u16);}
     (self.conns.borrowAt(ci).unwrap()).peer
   }
 
-  // A connection's TCP keepalive as the OS reads it back (diagnostics: the
-  // driver sets its Config's 'keepAlive' on every socket once connected or
-  // accepted)
+  /// A connection's TCP keepalive as the OS reads it back (diagnostics: the
+  /// driver sets its Config's `keepAlive` on every socket once connected or
+  /// accepted)
   pub fn keepAliveOf(self: &, lp: &Loop, conn: ConnId) Result[KeepAlive, IoError] {
     let ci = self.connIndex(conn);
     if ci == noEntry {return Err[KeepAlive, IoError](IoError.ofKind(IoErrorKind.InvalidInput));}

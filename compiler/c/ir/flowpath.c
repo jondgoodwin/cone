@@ -9490,10 +9490,13 @@ static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams);
 // fails (pathCandFail): a failure only ever adds, so each walk has fewer open
 // candidates than the last, and the last holds the candidates that are moves.
 // A walk that reported an error is not made again; the function is refused
+static int walking = 0;
+int flowPathWalking(void) { return walking; }
+
 void flowPathWalk(FnDclNode *fndcl, int loans, int drops, int seams) {
     // The walk's state is file-static, as flow's variable stack is: safe
-    // because flow never runs re-entrantly, which this holds it to
-    static int walking = 0;
+    // because a walk is never made inside another, which this holds it to (a
+    // function checked while one runs has its walk put off: fndcl.c, walknow)
     if (walking) {
         errorUnreachable((INode *)fndcl, "a function the loan walk was asked to walk while walking another");
         return;

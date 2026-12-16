@@ -2,65 +2,70 @@
 
 // -------- failure --------
 
-// What kind of thing was wrong
+/// What kind of thing was wrong.
 pub enum ErrorKind {
-  // The file does not start with "GGUF"
+  /// The file does not start with "GGUF".
   BadMagic;
-  // The file is a GGUF file written big-endian (its version reads as 0x03000000
-  // or 0x02000000): this package reads little-endian only
+  /// The file is a GGUF file written big-endian (its version reads as 0x03000000
+  /// or 0x02000000): this package reads little-endian only.
   BigEndian;
-  // A version other than 2 and 3 (version 1 had 32-bit counts)
+  /// A version other than 2 and 3 (version 1 had 32-bit counts).
   UnsupportedVersion;
-  // The file ends where more was needed
+  /// The file ends where more was needed.
   Truncated;
-  // A metadata value type that does not exist
+  /// A metadata value type that does not exist.
   BadValueType;
-  // A tensor type this package does not know (see the header for the list)
+  /// A tensor type this package does not know (see the package guide for the list it reads).
   BadTensorType;
-  // A tensor's dimensions: none, more than 4, a zero, a product that
-  // overflows, or a first dimension that is not a whole number of blocks
+  /// A tensor's dimensions: none, more than 4, a zero, a product that
+  /// overflows, or a first dimension that is not a whole number of blocks.
   BadDimensions;
-  // 'general.alignment' that is not a non-zero power of two, or a tensor's
-  // offset that is not a multiple of it
+  /// A `general.alignment` that is not a non-zero power of two, or a tensor's
+  /// offset that is not a multiple of it.
   BadAlignment;
-  // A tensor that reaches past the end of the file
+  /// A tensor that reaches past the end of the file.
   BadOffset;
-  // A metadata key written twice
+  /// A metadata key written twice.
   DuplicateKey;
-  // A tensor name written twice
+  /// A tensor name written twice.
   DuplicateTensor;
-  // Arrays nested deeper than the reader follows
+  /// Arrays nested deeper than the reader follows (8 levels).
   TooDeep;
-  // Asking, not reading: a count of values that is not a whole number of
-  // blocks, bytes too few for the count, an index out of range
+  /// Asking, not reading: a count of values that is not a whole number of
+  /// blocks, bytes too few for the count, an index out of range.
   BadSize;
-  // Writing: a tensor whose bytes are not the number its type and dimensions
-  // need, or a metadata value the format cannot hold
+  /// Writing: a tensor whose bytes are not the number its type and dimensions
+  /// need, or a metadata value the format cannot hold.
   BadInput;
-  // Writing: the buffer pool refused a block, because the file is larger than
-  // the pool allows (64 MiB by default). 'offset' is the bytes written before
-  // the step that starved (0 if the header or table did)
+  /// Writing: the buffer pool refused a block, because the file is larger than
+  /// the pool allows (64 MiB by default). `offset` is the bytes written before
+  /// the step that starved (0 if the header or table did).
   TooLarge;
 }
 
-// Why a file could not be read, or a model written. 'offset' is the position
-// in the file of the byte at fault (0 for a fault that has no position).
+/// Why a file could not be read, or a model written. `offset` is the position
+/// in the file of the byte at fault (0 for a fault that has no position).
 pub struct GgufError is Error {
+  /// What kind of fault it is.
   pub kind: ErrorKind;
+  /// The position in the file of the byte at fault; 0 when it has no position.
   pub offset: u64;
+  /// A sentence saying what is wrong.
   pub reason: String;
 
+  /// Makes an error from its parts, copying `reason`.
   pub fn make(kind: ErrorKind, offset: u64, reason: &str) GgufError {
     GgufError(kind, offset, String.from(reason))
   }
 
-  // One line for a person: 'gguf: at offset 24: the file ends inside a string'
+  /// One line for a person: `gguf: at offset 24: the file ends inside a string`
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "gguf: ";
     if offset > 0u64 { out <- "at offset ", offset, ": "; }
     out <- reason.view();
   }
 
+  /// A copy of the error.
   pub fn clone(self: &) GgufError {
     GgufError(kind, offset, reason.clone())
   }
@@ -68,23 +73,37 @@ pub struct GgufError is Error {
 
 // -------- metadata values --------
 
-// The type of a metadata value, as the file names it (the numbers are the
-// format's own: 'code' answers one and 'fromCode' reads one)
+/// The type of a metadata value, as the file names it (the numbers are the
+/// format's own: `code` answers one and `fromCode` reads one)
 pub enum ValueType {
+  /// An unsigned 8-bit integer.
   U8;
+  /// A signed 8-bit integer.
   I8;
+  /// An unsigned 16-bit integer.
   U16;
+  /// A signed 16-bit integer.
   I16;
+  /// An unsigned 32-bit integer.
   U32;
+  /// A signed 32-bit integer.
   I32;
+  /// A 32-bit float.
   F32;
+  /// A boolean, one byte in the file.
   Bool;
+  /// A string.
   Str;
+  /// An array of values of one type.
   Items;
+  /// An unsigned 64-bit integer.
   U64;
+  /// A signed 64-bit integer.
   I64;
+  /// A 64-bit float.
   F64;
 
+  /// The format's number for this type.
   pub fn code(self: &ValueType) u32 {
     match self {
       case is U8 { 0u32 }
@@ -103,6 +122,7 @@ pub enum ValueType {
     }
   }
 
+  /// The type with the format's number `code`, or `None` if there is no such type.
   pub fn fromCode(code: u32) Option[ValueType] {
     if code == 0u32 { return Some[ValueType](ValueType.U8); }
     if code == 1u32 { return Some[ValueType](ValueType.I8); }
@@ -120,6 +140,7 @@ pub enum ValueType {
     None
   }
 
+  /// A copy of the type.
   pub fn clone(self: &ValueType) ValueType {
     match self {
       case is U8 { ValueType.U8 }
@@ -139,35 +160,51 @@ pub enum ValueType {
   }
 }
 
-// One metadata value. Matching on it reaches the contents ('case imm n U32').
-// A Bool is one byte in the file, 0 or 1; the reader takes any non-zero byte as
-// true.
+/// One metadata value. Matching on it reaches the contents (`case imm n U32`).
+/// A Bool is one byte in the file, 0 or 1; the reader takes any non-zero byte as
+/// true.
 pub enum Value {
+  /// An unsigned 8-bit integer.
   U8(u8);
+  /// A signed 8-bit integer.
   I8(i8);
+  /// An unsigned 16-bit integer.
   U16(u16);
+  /// A signed 16-bit integer.
   I16(i16);
+  /// An unsigned 32-bit integer.
   U32(u32);
+  /// A signed 32-bit integer.
   I32(i32);
+  /// A 32-bit float.
   F32(f32);
+  /// A boolean.
   Bool(bool);
+  /// A string (the bytes the file holds, not checked to be UTF-8).
   Str(String);
+  /// An unsigned 64-bit integer.
   U64(u64);
+  /// A signed 64-bit integer.
   I64(i64);
+  /// A 64-bit float.
   F64(f64);
 
-  // An array of values, all of one type. The type is kept for an empty array
-  // too, so a file written from what was read has the same bytes. Arrays may
-  // hold arrays.
+  /// An array of values, all of one type. The type is kept for an empty array
+  /// too, so a file written from what was read has the same bytes. Arrays may
+  /// hold arrays.
   struct Items {
+    /// The type every element has.
     pub elem: ValueType;
+    /// The elements, in file order.
     pub items: List[Value];
 
+    /// The number of elements.
     pub fn len(self: &) usize { items.len() }
 
+    /// Element i, or `None` if i is past the end.
     pub fn get(self: &, i: usize) Option[&Value] { items.get(i) }
 
-    // Element i as text, when the array holds strings and i is in range
+    /// Element i as text, when the array holds strings and i is in range
     pub fn text(self: &, i: usize) Option[&str] {
       match items.get(i) {
         case let Some(v) { v.asText() }
@@ -175,7 +212,7 @@ pub enum Value {
       }
     }
 
-    // Element i as an integer, when it is one that fits an i64
+    /// Element i as an integer, when it is one that fits an i64
     pub fn int(self: &, i: usize) Option[i64] {
       match items.get(i) {
         case let Some(v) { v.asI64() }
@@ -183,7 +220,7 @@ pub enum Value {
       }
     }
 
-    // Element i as a float, when it is an F32 or F64
+    /// Element i as a float, when it is an F32 or F64
     pub fn float(self: &, i: usize) Option[f64] {
       match items.get(i) {
         case let Some(v) { v.asF64() }
@@ -191,13 +228,15 @@ pub enum Value {
       }
     }
 
+    /// Appends v. It does not check that v has the array's element type; a `Writer` refuses
+    /// such an array when the file is made.
     pub fn push(self: &uni, v: Value) { items.push(v); }
   }
 
-  // An empty array of this element type
+  /// An empty array of this element type
   pub fn newList(elem: ValueType) Value { Value.Items(elem, List[Value]()) }
 
-  // The value's type, as the file names it
+  /// The value's type, as the file names it
   pub fn valueType(self: &Value) ValueType {
     match self {
       case is U8 { ValueType.U8 }
@@ -216,9 +255,10 @@ pub enum Value {
     }
   }
 
+  /// A string value holding a copy of s.
   pub fn fromText(s: &str) Value { Value.Str(String.from(s)) }
 
-  // An unsigned or non-negative signed integer value, as a u64
+  /// An unsigned or non-negative signed integer value, as a u64
   pub fn asU64(self: &Value) Option[u64] {
     match self {
       case let U8(x) { Some[u64](u64.from(*x)) }
@@ -233,7 +273,7 @@ pub enum Value {
     }
   }
 
-  // An integer value that fits an i64 (a U64 past i64's range is None)
+  /// An integer value that fits an i64 (a U64 past i64's range is None)
   pub fn asI64(self: &Value) Option[i64] {
     match self {
       case let U8(x) { Some[i64](i64.from(*x)) }
@@ -248,7 +288,7 @@ pub enum Value {
     }
   }
 
-  // An F32 or F64 value, as an f64
+  /// An F32 or F64 value, as an f64
   pub fn asF64(self: &Value) Option[f64] {
     match self {
       case let F32(x) { Some[f64](f64.from(*x)) }
@@ -257,6 +297,7 @@ pub enum Value {
     }
   }
 
+  /// A Bool value, as a bool; `None` for any other type.
   pub fn asBool(self: &Value) Option[bool] {
     match self {
       case let Bool(x) { Some[bool](*x) }
@@ -264,6 +305,7 @@ pub enum Value {
     }
   }
 
+  /// A Str value, as a `&str` borrowed from the value; `None` for any other type.
   pub fn asText(self: &Value) Option[&str] {
     match self {
       case let Str(s) { Some[&str](s.view()) }
@@ -271,6 +313,7 @@ pub enum Value {
     }
   }
 
+  /// An array value, borrowed from the value; `None` for any other type.
   pub fn asList(self: &Value) Option[&Items] {
     match self {
       case let Items(l) { Some[&Items](l) }
@@ -278,7 +321,7 @@ pub enum Value {
     }
   }
 
-  // A copy of the value, arrays and all
+  /// A copy of the value, arrays and all
   pub fn clone(self: &Value) Value {
     match self {
       case let U8(x) { Value.U8(*x) }
@@ -301,8 +344,8 @@ pub enum Value {
     }
   }
 
-  // True when both are the same type and hold the same contents (floats are
-  // equal by their bits, so a NaN equals itself and 0.0 differs from -0.0)
+  /// True when both are the same type and hold the same contents (floats are
+  /// equal by their bits, so a NaN equals itself and 0.0 differs from -0.0)
   pub fn same(self: &Value, other: &Value) bool {
     match self {
       case let U8(a) { match other { case let U8(b) { return *a == *b; } else { return false; } } }
@@ -335,27 +378,36 @@ pub enum Value {
   }
 }
 
-// One key and its value
+/// One key and its value
 pub struct MetaEntry {
+  /// The key, such as `general.architecture`.
   pub key: String;
+  /// The value stored under the key.
   pub value: Value;
 }
 
 // -------- tensor types --------
 
-// How a tensor's elements are stored. 'blockSize' elements make a block of
-// 'blockBytes' bytes; F32, F16 and BF16 are blocks of one element. The block
-// layouts are described in the package's header.
+/// How a tensor's elements are stored. `blockSize` elements make a block of
+/// `blockBytes` bytes; F32, F16 and BF16 are blocks of one element. The block
+/// layouts are described in the package guide.
 pub enum TensorType {
+  /// 32-bit floats.
   F32;
+  /// IEEE half-precision floats.
   F16;
+  /// 4-bit quantised, blocks of 32 with a half scale.
   Q4_0;
+  /// 8-bit quantised, blocks of 32 with a half scale.
   Q8_0;
+  /// 4-bit k-quant, blocks of 256 with packed scales and mins.
   Q4_K;
+  /// 6-bit k-quant, blocks of 256 with 8-bit scales.
   Q6_K;
+  /// bfloat16 floats (the top 16 bits of an f32).
   BF16;
 
-  // ggml's number for the type
+  /// ggml's number for the type
   pub fn code(self: &TensorType) u32 {
     match self {
       case is F32 { 0u32 }
@@ -368,6 +420,7 @@ pub enum TensorType {
     }
   }
 
+  /// The type with ggml's number `code`, or `None` if this package does not read that type.
   pub fn fromCode(code: u32) Option[TensorType] {
     if code == 0u32 { return Some[TensorType](TensorType.F32); }
     if code == 1u32 { return Some[TensorType](TensorType.F16); }
@@ -379,7 +432,7 @@ pub enum TensorType {
     None
   }
 
-  // ggml's name for the type, for a person: "F32", "Q4_K", ...
+  /// ggml's name for the type, for a person: "F32", "Q4_K", ...
   pub fn toText(self: &TensorType, out: &uni TextOut) {
     match self {
       case is F32 { out <- "F32"; }
@@ -392,7 +445,7 @@ pub enum TensorType {
     }
   }
 
-  // Elements in one block
+  /// Elements in one block
   pub fn blockSize(self: &TensorType) usize {
     match self {
       case is F32 { 1usize }
@@ -405,7 +458,7 @@ pub enum TensorType {
     }
   }
 
-  // Bytes in one block
+  /// Bytes in one block
   pub fn blockBytes(self: &TensorType) usize {
     match self {
       case is F32 { 4usize }
@@ -418,7 +471,7 @@ pub enum TensorType {
     }
   }
 
-  // True for the types that hold quantised blocks, not plain floats
+  /// True for the types that hold quantised blocks, not plain floats
   pub fn isQuantized(self: &TensorType) bool {
     match self {
       case is F32 { false }
@@ -428,6 +481,7 @@ pub enum TensorType {
     }
   }
 
+  /// A copy of the type.
   pub fn clone(self: &TensorType) TensorType {
     match self {
       case is F32 { TensorType.F32 }
@@ -443,31 +497,38 @@ pub enum TensorType {
 
 // -------- the parsed model --------
 
-// One entry of the tensor table. 'dims' are ggml's 'ne': the first is the
-// fastest-varying (a row's length), so a matrix of 4096 rows of 11008 numbers
-// has dims [11008, 4096]. 'offset' is from the start of the tensor data
-// ('Model.dataStart'), not of the file.
+/// One entry of the tensor table.
+///
+/// `dims` are ggml's `ne`: the first is the
+/// fastest-varying (a row's length), so a matrix of 4096 rows of 11008 numbers
+/// has dims [11008, 4096]. `offset` is from the start of the tensor data
+/// (`Model.dataStart`), not of the file.
 pub struct Tensor {
+  /// The tensor's name, such as `token_embd.weight`.
   pub name: String;
+  /// How its elements are stored.
   pub kind: TensorType;
+  /// Its dimensions, 1 to 4 of them, the first being a row's length.
   pub dims: List[u64];
+  /// Where its bytes begin, counted from `Model.dataStart`.
   pub offset: u64;
-  // Elements in all
+  /// Elements in all
   pub elements: u64;
-  // Bytes the tensor occupies in the file
+  /// Bytes the tensor occupies in the file
   pub bytes: u64;
 
-  // Numbers in one row: the first dimension
+  /// Numbers in one row: the first dimension
   pub fn rowLength(self: &) u64 { *dims[0usize] }
 
-  // How many rows: the product of the other dimensions
+  /// How many rows: the product of the other dimensions
   pub fn rowCount(self: &) u64 { elements / *dims[0usize] }
 
-  // Bytes in one row
+  /// Bytes in one row
   pub fn rowBytes(self: &) u64 {
     (*dims[0usize] / u64.from(kind.blockSize())) * u64.from(kind.blockBytes())
   }
 
+  /// A copy of the entry.
   pub fn clone(self: &) Tensor {
     var d = List[u64]();
     each x in &dims { d.push(*x); }
@@ -475,28 +536,31 @@ pub struct Tensor {
   }
 }
 
-// A GGUF file's header, metadata and tensor table. It holds none of the
-// tensors' bytes: those are in the file's own bytes, which the caller keeps
-// (a read buffer, or later a mapped file), and are reached with 'tensorBytes'.
+/// A GGUF file's header, metadata and tensor table. It holds none of the
+/// tensors' bytes: those are in the file's own bytes, which the caller keeps
+/// (a read buffer, or later a mapped file), and are reached with `tensorBytes`.
 pub struct Model is Default {
-  // The file's version: 2 or 3
+  /// The file's version: 2 or 3
   pub version: u32;
-  // The alignment tensor data and every tensor within it keep
+  /// The alignment tensor data and every tensor within it keep
   pub alignment: u64;
-  // Where in the file the tensor data begins
+  /// Where in the file the tensor data begins
   pub dataStart: u64;
+  /// The metadata entries, in file order.
   pub meta: List[MetaEntry];
+  /// The tensor table, in file order.
   pub tensors: List[Tensor];
-  // Tensor name to its place in 'tensors', built as the table is read
+  // Tensor name to its place in `tensors`, built as the table is read
   byName: Dict[String, usize];
 
+  /// An empty model: version 3, alignment 32, no metadata and no tensors.
   pub fn init(self: &new) {
     *self = Model(3u32, 32u64, 0u64, List[MetaEntry](), List[Tensor](), Dict[String, usize]());
   }
 
   // -------- metadata --------
 
-  // The value of a key
+  /// The value of a key
   pub fn get(self: &, key: &str) Option[&Value] {
     each e in &meta {
       if e.key.view() == key { return Some[&Value](&e.value); }
@@ -504,6 +568,7 @@ pub struct Model is Default {
     None
   }
 
+  /// True if the model has the key.
   pub fn has(self: &, key: &str) bool {
     match self.get(key) {
       case is Some { true }
@@ -511,7 +576,7 @@ pub struct Model is Default {
     }
   }
 
-  // A string value
+  /// A string value
   pub fn text(self: &, key: &str) Option[&str] {
     match self.get(key) {
       case let Some(v) { v.asText() }
@@ -519,7 +584,7 @@ pub struct Model is Default {
     }
   }
 
-  // An integer value (any width, signed or not) that is not negative
+  /// An integer value (any width, signed or not) that is not negative
   pub fn uint(self: &, key: &str) Option[u64] {
     match self.get(key) {
       case let Some(v) { v.asU64() }
@@ -527,7 +592,7 @@ pub struct Model is Default {
     }
   }
 
-  // An integer value that fits an i64
+  /// An integer value that fits an i64
   pub fn int(self: &, key: &str) Option[i64] {
     match self.get(key) {
       case let Some(v) { v.asI64() }
@@ -535,7 +600,7 @@ pub struct Model is Default {
     }
   }
 
-  // A float value (F32 or F64) as an f64
+  /// A float value (F32 or F64) as an f64
   pub fn float(self: &, key: &str) Option[f64] {
     match self.get(key) {
       case let Some(v) { v.asF64() }
@@ -543,6 +608,7 @@ pub struct Model is Default {
     }
   }
 
+  /// A Bool value.
   pub fn flag(self: &, key: &str) Option[bool] {
     match self.get(key) {
       case let Some(v) { v.asBool() }
@@ -550,7 +616,7 @@ pub struct Model is Default {
     }
   }
 
-  // An array value: the tokenizer's tokens, scores and merges are these
+  /// An array value: the tokenizer's tokens, scores and merges are these
   pub fn list(self: &, key: &str) Option[&Value.Items] {
     match self.get(key) {
       case let Some(v) { v.asList() }
@@ -560,7 +626,7 @@ pub struct Model is Default {
 
   // -------- tensors --------
 
-  // The tensor of a name, and its place in the table
+  /// The tensor of a name, and its place in the table
   pub fn find(self: &, name: &str) Option[&Tensor] {
     match self.indexOf(name) {
       case let Some(i) { tensors.get(i) }
@@ -568,6 +634,7 @@ pub struct Model is Default {
     }
   }
 
+  /// The place of the tensor of a name in `tensors`, or `None` if there is none.
   pub fn indexOf(self: &, name: &str) Option[usize] {
     match byName.get(name) {
       case let Some(i) {
@@ -587,9 +654,9 @@ pub struct Model is Default {
     None
   }
 
-  // The bytes of tensor t within the file's bytes: a view of exactly 't.bytes'
-  // bytes, which 'parse' has checked lie inside the file (so 'file' must be the
-  // same bytes the model was read from).
+  /// The bytes of tensor t within the file's bytes: a view of exactly `t.bytes`
+  /// bytes, which `parse` has checked lie inside the file (so `file` must be the
+  /// same bytes the model was read from).
   pub fn tensorBytes(self: &, file: &'a Array[u8], t: &Tensor) &'a Array[u8] {
     let start = usize.from(dataStart + t.offset);
     &file[start..<start + usize.from(t.bytes)]

@@ -10,6 +10,7 @@
 #include "shared/options.h"
 #include "shared/memory.h"
 #include "shared/fileio.h"
+#include "shared/error.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@ enum
 {
     OPT_VERSION,
     OPT_HELP,
+    OPT_EXPLAIN,
     OPT_DEBUG,
     OPT_BUILDFLAG,
     OPT_STRIP,
@@ -82,6 +84,7 @@ static opt_arg_t args[] =
 {
     { "version", 'v', OPT_ARG_NONE, OPT_VERSION },
     { "help", 'h', OPT_ARG_NONE, OPT_HELP },
+    { "explain", '\0', OPT_ARG_REQUIRED, OPT_EXPLAIN },
     { "debug", 'd', OPT_ARG_NONE, OPT_DEBUG },
     { "define", 'D', OPT_ARG_REQUIRED, OPT_BUILDFLAG },
     { "strip", 's', OPT_ARG_NONE, OPT_STRIP },
@@ -149,6 +152,7 @@ static void usage()
         "Options:\n"
         "  --version, -v   Print the version of the compiler and exit.\n"
         "  --help, -h      Print this help text and exit.\n"
+        "  --explain N     Explain the error or warning numbered N and exit.\n"
         "  --debug, -d     Don't optimise the output.\n"
         "  --define, -D    Define a constant, which #defined and #define\n"
         "    =name         answer (1), or with =123 that integer.\n"
@@ -169,8 +173,9 @@ static void usage()
         "  --wasm          Compile for WebAssembly target.\n"
         "  --pic           Compile using position independent code (the default on Linux).\n"
         "  --nopic         Don't compile using position independent code, on Linux too.\n"
-        "  --docs, -g      Generate code documentation.\n"
-        "  --docs-public   Generate code documentation for public types only.\n"
+        "  --docs, -g      Parse only, then print the package's documentation ('///' and\n"
+        "                  '//!' comments, every item) as JSON to stdout.\n"
+        "  --docs-public   The same, with public items only.\n"
         ,
         "Rarely needed options:\n"
         "  --safe          Allow only the listed packages to use C FFI.\n"
@@ -437,6 +442,16 @@ int coneOptSet(ConeOptions *opt, int *argc, char **argv) {
             usage();
             return 0;
 
+        case OPT_EXPLAIN: {
+            char *end;
+            long code = strtol(s.arg_val, &end, 10);
+            if (*s.arg_val == '\0' || *end != '\0') {
+                printf("--explain takes the number of an error or warning, such as 1013: %s\n", s.arg_val);
+                return -1;
+            }
+            return explainPrint((int)code) == 0 ? 0 : -1;
+        }
+
         case OPT_DEBUG: opt->release = 0; break;
         case OPT_STRIP: opt->strip_debug = 1; break;
         case OPT_OUTPUT: opt->output = s.arg_val; break;
@@ -447,13 +462,15 @@ int coneOptSet(ConeOptions *opt, int *argc, char **argv) {
         case OPT_DOCS:
         {
             opt->docs = 1;
+            opt->print_docs = 1;
             opt->docs_private = 1;
         }
         break;
         case OPT_DOCS_PUBLIC:
         {
             opt->docs = 1;
-            opt->docs_private = 1;
+            opt->print_docs = 1;
+            opt->docs_private = 0;
         }
         break;
         case OPT_BUILDFLAG:

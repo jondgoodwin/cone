@@ -58,6 +58,11 @@ _notecheck = _importutil.module_from_spec(_nc_spec)
 _nc_spec.loader.exec_module(_notecheck)
 notecheck_main = _notecheck.main
 notecheck_selftest = _notecheck.selftest
+# The examples in conec --explain's texts, checked the same way (test/explain_check.py)
+_ex_spec = _importutil.spec_from_file_location("explain_check", Path(__file__).resolve().with_name("explain_check.py"))
+_explain_check = _importutil.module_from_spec(_ex_spec)
+_ex_spec.loader.exec_module(_explain_check)
+explain_main = _explain_check.main
 CASES = REPO / "test" / "cases"
 CODES_TOML = REPO / "test" / "codes.toml"
 TAGS_TOML = REPO / "test" / "tags.toml"
@@ -1118,9 +1123,9 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             for host in hosts:
                 if host not in ("windows", "linux", "macos"):
                     raise SuiteError(f"{where}.check: 'hosts' names 'windows', 'linux' or 'macos', not {host!r}")
-            if entry.get("target") not in ("llvmir", "preir", "symbols", "asm", "stdout", "meta", "trust", "layout", "spans", "file"):
+            if entry.get("target") not in ("llvmir", "preir", "symbols", "asm", "stdout", "meta", "trust", "layout", "spans", "docs", "file"):
                 raise SuiteError(
-                    f"{where}.check: target must be 'llvmir', 'preir', 'symbols', 'asm', 'meta', 'stdout', 'trust', 'layout', 'spans' or 'file'")
+                    f"{where}.check: target must be 'llvmir', 'preir', 'symbols', 'asm', 'meta', 'stdout', 'trust', 'layout', 'spans', 'docs' or 'file'")
             # 'file' names a file the compile wrote into the scenario's output folder
             if entry["target"] == "file":
                 if not isinstance(entry.get("file"), str) or not entry["file"]:
@@ -1137,7 +1142,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             if "object" in entry:
                 if entry["target"] == "stdout":
                     raise SuiteError(f"{where}.check: 'object' names a generated object, which has no stdout")
-                if entry["target"] in ("trust", "layout", "spans"):
+                if entry["target"] in ("trust", "layout", "spans", "docs"):
                     raise SuiteError(f"{where}.check: {entry['target']!r} reads the scenario's own report, not a linked object's")
                 if entry["target"] == "asm":
                     raise SuiteError(f"{where}.check: 'asm' reads the scenario's own assembly, not a linked object's")
@@ -1148,7 +1153,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             if entry["target"] == "stdout" and category != "run":
                 raise SuiteError(
                     f"{where}.check: only a 'run' scenario produces stdout to check")
-            if entry["target"] in ("llvmir", "preir", "symbols", "asm", "trust", "layout", "spans") and category not in ("compile", "run"):
+            if entry["target"] in ("llvmir", "preir", "symbols", "asm", "trust", "layout", "spans", "docs") and category not in ("compile", "run"):
                 raise SuiteError(
                     f"{where}.check: a {category!r} scenario reaches no code generation")
             matches = parse_matches(f"{where}.check", entry.get("matches", []))
@@ -1770,6 +1775,177 @@ def vcvars_command(vcvars: str, rest: str) -> str:
     return f'cmd /c ""{vcvars}" >nul && {rest}"'
 
 
+VCVARS_CACHE_FORMAT = 1
+# Set by a scenario's caller or a test to see where the last environment came from: "cache" or "run"
+VCVARS_SOURCE = [""]
+
+
+def vcvars_timeout() -> int:
+    """Seconds the one real run of vcvars64.bat may take: CONGO_VCVARS_TIMEOUT
+    (a positive whole number, the name congo.py uses too), else 120."""
+    raw = os.environ.get("CONGO_VCVARS_TIMEOUT", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else 120
+
+
+def vcvars_cache_path() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "cone" / "vcvars-env.json"
+
+
+def vcvars_cache_key(vcvars: str) -> str:
+    """The batch file's path and modification time, and the architecture it sets up
+    (vcvars64.bat is x64)."""
+    import hashlib
+    stat = Path(vcvars).stat()
+    text = f"format {VCVARS_CACHE_FORMAT}\nvcvars {os.path.normcase(vcvars)}\nmtime {stat.st_mtime_ns}\narch x64"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def vcvars_changes(before: dict[str, str], after: dict[str, str]) -> dict[str, list[str]]:
+    """What vcvars did to the environment: for each variable it changed, how. A value that
+    ends with the old one (PATH, LIB: Visual Studio's folders in front) is kept as what
+    went in front, so that the caller's own entries survive in whatever environment the
+    cache is applied to; one that starts with it as what went behind; else the whole value."""
+    changes: dict[str, list[str]] = {}
+    for name, value in after.items():
+        old = before.get(name)
+        if old == value:
+            continue
+        if old and value.endswith(old):
+            changes[name] = ["prepend", value[: len(value) - len(old)]]
+        elif old and value.startswith(old):
+            changes[name] = ["append", value[len(old):]]
+        else:
+            changes[name] = ["set", value]
+    return changes
+
+
+def vcvars_apply(base: dict[str, str], changes: dict[str, list[str]]) -> dict[str, str]:
+    env = dict(base)
+    for name, (how, text) in changes.items():
+        old = env.get(name, "")
+        env[name] = text + old if how == "prepend" else old + text if how == "append" else text
+    return env
+
+
+def vcvars_capture(vcvars: str) -> dict[str, str] | None:
+    """One real run of vcvars64.bat and 'set', limited to CONGO_VCVARS_TIMEOUT seconds."""
+    limit = vcvars_timeout()
+    proc = subprocess.Popen(vcvars_command(vcvars, "set"), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, errors="replace")
+    try:
+        stdout, _ = proc.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        # Our own child and what it started, by the id Popen gave
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        print(f"{vcvars} did not finish in {limit} s and was stopped "
+              "(CONGO_VCVARS_TIMEOUT sets the limit, in seconds)", file=sys.stderr)
+        return None
+    if proc.returncode != 0:
+        return None
+    # Windows names are case-insensitive and os.environ holds them upper-cased, but 'set' prints each in the
+    # spelling it has in the block ('Path' under a scheduled task): merge by the upper-cased name, or the old
+    # PATH stays beside a new 'Path' and no Microsoft link.exe is found.
+    env: dict[str, str] = {}
+    for line in stdout.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            env[key.upper() if IS_WINDOWS else key] = value
+    return env
+
+
+def vcvars_environment(vcvars: str) -> dict[str, str] | None:
+    """The environment vcvars64.bat produces over this process's, from the cache file
+    %LOCALAPPDATA%\\cone\\vcvars-env.json where it is current, else from one real run, kept
+    for the next caller. Callers starting together take a lock file: one runs the batch file
+    and the rest wait for what it writes (a lock older than the run's time limit is a dead
+    caller's and is taken over). The file is written to a temporary name and renamed; a
+    corrupt or stale one is made again. CONE_VCVARS_NOCACHE=1 runs the batch file whatever
+    the file holds."""
+    import json
+    path = vcvars_cache_path()
+    key = vcvars_cache_key(vcvars)
+    base = dict(os.environ)
+    use_cache = os.environ.get("CONE_VCVARS_NOCACHE") != "1"
+
+    def cached() -> dict[str, str] | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            changes = data["changes"]
+            if (data["key"] == key and isinstance(changes, dict)
+                    and all(isinstance(v, list) and len(v) == 2 and v[0] in ("prepend", "append", "set")
+                            and isinstance(v[1], str) for v in changes.values())):
+                VCVARS_SOURCE[0] = "cache"
+                return vcvars_apply(base, changes)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    if use_cache:
+        env = cached()
+        if env is not None:
+            return env
+    lock = path.with_name(path.name + ".lock")
+    stale = vcvars_timeout() + 20
+    held = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + stale
+        while True:
+            try:
+                os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                held = True
+                break
+            except FileExistsError:
+                pass
+            except OSError:
+                break                       # no lock to be had: run it, as an uncached caller does
+            if use_cache:
+                env = cached()
+                if env is not None:
+                    return env
+            try:
+                if time.time() - lock.stat().st_mtime > stale:
+                    lock.unlink(missing_ok=True)    # a dead caller's
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
+        if held and use_cache:
+            env = cached()                  # written while we waited for the lock
+            if env is not None:
+                return env
+        return vcvars_run_and_keep(vcvars, path, key, base)
+    finally:
+        if held:
+            lock.unlink(missing_ok=True)
+
+
+def vcvars_run_and_keep(vcvars: str, path: Path, key: str, base: dict[str, str]) -> dict[str, str] | None:
+    """The one real run, and its environment written to the cache file."""
+    import json
+    env = vcvars_capture(vcvars)
+    VCVARS_SOURCE[0] = "run"
+    if env is None:
+        return None
+    changes = vcvars_changes(base, env)
+    partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_text(json.dumps({"format": VCVARS_CACHE_FORMAT, "key": key, "vcvars": vcvars,
+                                       "changes": changes}, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(partial, path)
+    except OSError:
+        partial.unlink(missing_ok=True)
+    return vcvars_apply(base, changes)
+
+
 def check_embedded_kernels(conec: Path) -> int:
     """packages/gpuwork/tests/kernels.cone embeds the SPIR-V conec makes of its
     kernels. Compile them again and compare (tests/kernels.py --check): 0 if the
@@ -1927,21 +2103,7 @@ class Linker:
         vcvars = find_vcvars()
         if not vcvars:
             return dict(os.environ) if self._is_msvc_linker("link.exe") else None
-        result = subprocess.run(
-            vcvars_command(vcvars, "set"),
-            capture_output=True, text=True, errors="replace",
-        )
-        if result.returncode != 0:
-            return None
-        # Windows names are case-insensitive and os.environ holds them upper-cased, but 'set' prints each in the
-        # spelling it has in the block ('Path' under a scheduled task): merge by the upper-cased name, or the old
-        # PATH stays beside a new 'Path' and no Microsoft link.exe is found.
-        env = dict(os.environ)
-        for line in result.stdout.splitlines():
-            if "=" in line:
-                key, value = line.split("=", 1)
-                env[key.upper() if IS_WINDOWS else key] = value
-        return env
+        return vcvars_environment(vcvars)
 
     @staticmethod
     def _is_msvc_linker(tool: str | list[str],
@@ -3409,6 +3571,20 @@ class Runner:
                 else:
                     (out_dir / f"{scenario.source.stem}.spans").write_text(spans.stdout, encoding="utf-8")
                     self.check_artifacts(result, scenario, out_dir, "spans")
+            # 'docs': the JSON conec --docs prints (the doc comments and each item's place), from a run of its own
+            if any(c.target == "docs" for c in scenario.checks):
+                docs_cmd = [str(self.conec), *spec.options, "--docs", "-o", out_rel, scenario.source_rel]
+                result.commands.append(quote(docs_cmd))
+                docs = execute(docs_cmd, REPO, out_dir, "conec-docs",
+                               self.compile_timeout_for(scenario, spec), self.args.max_output)
+                if docs.killed or docs.code != 0:
+                    result.status = FAIL
+                    result.problems.append("--docs "
+                                           + (f"was {docs.killed}" if docs.killed else f"exited {docs.code}")
+                                           + "\n" + indent(docs.stdout + docs.stderr))
+                else:
+                    (out_dir / f"{scenario.source.stem}.docs").write_text(docs.stdout, encoding="utf-8")
+                    self.check_artifacts(result, scenario, out_dir, "docs")
         if result.status == PASS and scenario.category == "run":
             self.link_and_run(result, scenario, spec, out_dir)
             if result.status == PASS:
@@ -3848,6 +4024,8 @@ class Runner:
                 text = normalize((out_dir / f"{stem}.layout").read_text(encoding="utf-8", errors="replace"))
             elif check.target == "spans":
                 text = normalize((out_dir / f"{stem}.spans").read_text(encoding="utf-8", errors="replace"))
+            elif check.target == "docs":
+                text = normalize((out_dir / f"{stem}.docs").read_text(encoding="utf-8", errors="replace"))
             elif check.target == "meta":
                 # What --meta-ir wrote: each '#each' with the IR of the passes the parser made of it
                 artifact = out_dir / f"{stem}.meta"
@@ -4665,6 +4843,67 @@ def coverage_report(scenarios: list[Scenario], codes: dict[str, int]) -> None:
 
 # ---------------------------------------------------------------------------
 
+def vcvars_cache_selftest() -> int:
+    """The environment vcvars64.bat makes is run once and read from the cache file after:
+    a stand-in vcvars64.bat counts its runs. Windows only (it is a batch file)."""
+    import tempfile
+    from unittest import mock
+
+    if not IS_WINDOWS:
+        return 0
+    wrong: list[str] = []
+    checks = 0
+
+    def check(what: str, got, expected) -> None:
+        nonlocal checks
+        checks += 1
+        if got != expected:
+            wrong.append(f"  {what}: got {got!r}, expected {expected!r}")
+
+    with tempfile.TemporaryDirectory(prefix="cone-vcvars-selftest-") as tmp:
+        root = Path(tmp)
+        runs = root / "runs.txt"
+        fake = root / "vcvars64.bat"
+        fake.write_text(f'@echo off\r\necho x>>"{runs}"\r\nset "PATH=C:\\fake-vs;%PATH%"\r\n'
+                        'set "CONE_FAKE_VS=1"\r\n', encoding="utf-8")
+        hung = root / "hung.bat"
+        hung.write_text("@echo off\r\nping -n 60 127.0.0.1 >nul\r\n", encoding="utf-8")
+
+        def count() -> int:
+            return len(runs.read_text().split()) if runs.exists() else 0
+
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(root / "local"), "PATH": "C:\\mine"}):
+            os.environ.pop("CONE_VCVARS_NOCACHE", None)
+            first = vcvars_environment(str(fake))
+            check("first call", (VCVARS_SOURCE[0], count()), ("run", 1))
+            check("first call's PATH", (first or {}).get("PATH", "").startswith("C:\\fake-vs;C:\\mine"), True)
+            os.environ["PATH"] = "C:\\other"
+            second = vcvars_environment(str(fake))
+            check("second call", (VCVARS_SOURCE[0], count()), ("cache", 1))
+            check("the caller's own PATH kept", (second or {}).get("PATH"), "C:\\fake-vs;C:\\other")
+            check("a variable it sets", (second or {}).get("CONE_FAKE_VS"), "1")
+            with mock.patch.dict(os.environ, {"CONE_VCVARS_NOCACHE": "1"}):
+                vcvars_environment(str(fake))
+            check("CONE_VCVARS_NOCACHE=1", (VCVARS_SOURCE[0], count()), ("run", 2))
+            vcvars_cache_path().write_text("{ not json", encoding="utf-8")
+            vcvars_environment(str(fake))
+            check("a corrupt file", (VCVARS_SOURCE[0], count()), ("run", 3))
+            vcvars_environment(str(fake))
+            check("rebuilt, read again", (VCVARS_SOURCE[0], count()), ("cache", 3))
+            os.utime(fake, (1_000_000_000, 1_000_000_000))
+            vcvars_environment(str(fake))
+            check("a changed modification time", (VCVARS_SOURCE[0], count()), ("run", 4))
+            vcvars_cache_path().unlink()
+            with mock.patch.dict(os.environ, {"CONGO_VCVARS_TIMEOUT": "2"}):
+                started = time.monotonic()
+                check("a hung run fails", vcvars_environment(str(hung)), None)
+                check("and is stopped at the limit", time.monotonic() - started < 40, True)
+            check("a failed run writes no file", vcvars_cache_path().exists(), False)
+    if wrong:
+        raise SuiteError("vcvars cache selftest failed:\n" + "\n".join(wrong))
+    return checks
+
+
 def linker_selftest() -> int:
     """The linker probe retries a timeout and nothing else, and a run that
     could not link does not exit 0. A Python script stands in for link.exe.
@@ -4821,6 +5060,7 @@ def main(argv: list[str]) -> int:
             print(f"check 'matches': {matches_checks} checks of the count and its refusals hold")
             print(f"linker recognition: {linker_checks} checks hold")
             print(f"scenario timeout: {timeout_checks} checks of the key and the limit it chooses hold")
+            print(f"vcvars cache: {vcvars_cache_selftest()} checks of its one run, reads, rebuilds and limit hold")
             print(f"linker probe: {linker_selftest()} checks of its retry and exit status hold")
             return 0
         codes = parse_error_codes(ERROR_H)
@@ -4924,6 +5164,9 @@ def main(argv: list[str]) -> int:
         # And so does the SPIR-V a package's test carries, compiled by this
         # compiler from kernels the same file holds
         if not args.selectors and found is None and check_embedded_kernels(args.conec) != 0:
+            status = status or 1
+        # and the examples in the texts of conec --explain
+        if not args.selectors and found is None and explain_main(["--conec", str(args.conec)]) != 0:
             status = status or 1
     print(f"finished in {time.monotonic() - started:.1f}s")
     return no_link_status(results, args.allow_no_link, status)

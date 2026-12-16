@@ -22,35 +22,52 @@
 // Layout depends on fonts and the document, never on the GPU or the atlas: the renderer asks the atlas
 // for glyph quads when it draws. Positions are in pixels, x right, y DOWN, the page's top left being 0.
 
+/// A glyph flag: draw an underline under it (set for underlined text and for links).
 pub const GF_UNDERLINE = 1u32;
+/// A glyph flag: it belongs to a link.
 pub const GF_LINK = 2u32;
+/// A glyph flag: it is a space (or tab), which can hang at the end of a line.
 pub const GF_SPACE = 4u32;
-pub const GF_OBJECT = 8u32;     // an image's anchor character: no glyph
+/// A glyph flag: it is an image's anchor character, which has no glyph to draw.
+pub const GF_OBJECT = 8u32;
 
+/// The fonts a document is shown in: the regular face and up to three more for bold, italic and
+/// bold italic. A style picks one with `pick`; a face that was not set falls back to the regular one
+/// (there is no synthetic bold or slant).
 pub struct Faces {
+  /// All the fonts, in the order they were added.
   pub fonts: List[Font];
-  pub slot0: u32 = 0u32;          // regular
-  pub slot1: u32 = 0u32;          // bold
-  pub slot2: u32 = 0u32;          // italic
-  pub slot3: u32 = 0u32;          // bold italic
+  /// The index in `fonts` of the regular face.
+  pub slot0: u32 = 0u32;
+  /// The index of the bold face (0 if none).
+  pub slot1: u32 = 0u32;
+  /// The index of the italic face (0 if none).
+  pub slot2: u32 = 0u32;
+  /// The index of the bold italic face (0 if none).
+  pub slot3: u32 = 0u32;
+  /// True once a bold face was set.
   pub hasBold: bool = false;
+  /// True once an italic face was set.
   pub hasItalic: bool = false;
 
-  // A family of one font; add the others with 'setBold', 'setItalic', 'setBoldItalic'
+  /// A family of one font; add the others with `setBold`, `setItalic`, `setBoldItalic`.
   pub fn make(regular: Font) Faces {
     var f = Faces(List[Font]());
     f.fonts.push(regular);
     f
   }
 
+  /// Sets the bold face.
   pub fn setBold(self: &mut, font: Font) { fonts.push(font); slot1 = u32.from(fonts.len() - 1usize); hasBold = true; }
+  /// Sets the italic face.
   pub fn setItalic(self: &mut, font: Font) { fonts.push(font); slot2 = u32.from(fonts.len() - 1usize); hasItalic = true; }
+  /// Sets the bold italic face.
   pub fn setBoldItalic(self: &mut, font: Font) {
     fonts.push(font);
     slot3 = u32.from(fonts.len() - 1usize);
   }
 
-  // The face for a style: bold-italic falls back to bold, then italic, then regular
+  /// The face (an index for `font`) for a style: bold-italic falls back to bold, then italic, then regular.
   pub fn pick(self: &, bold: bool, italic: bool) u32 {
     if bold && italic {
       if slot3 != 0u32 { return slot3; }
@@ -62,104 +79,183 @@ pub struct Faces {
     slot0
   }
 
+  /// The font with this face index (as `pick` answers).
   pub fn font(self: &, face: u32) &Font { &fonts[usize.from(face)] }
+  /// The number of fonts held.
   pub fn count(self: &) usize { fonts.len() }
 }
 
+/// How a document is laid out: the page, the text sizes and the colours. `standard` gives a
+/// starting point to change. Lengths are in pixels.
 pub struct LayoutConfig {
-  pub width: f32;                 // the page's width
-  pub margin: f32;                // left and right
+  /// The page's width.
+  pub width: f32;
+  /// The margin at the left and right of the page.
+  pub margin: f32;
+  /// The margin at the top and bottom of the page.
   pub marginTop: f32;
-  pub baseSize: f32;              // body text, pixels of em
-  pub lineHeight: f32;            // times the font's ascent + descent
-  pub paraGap: f32;               // between paragraphs, times baseSize
-  pub listIndent: f32;            // per list level
-  pub floatGap: f32;              // between a float and the text beside it
-  pub textColor: u32;             // 0xRRGGBBAA
+  /// The size of body text, in pixels of em; headings are scaled from it.
+  pub baseSize: f32;
+  /// The line's height as a multiple of the font's ascent plus descent.
+  pub lineHeight: f32;
+  /// The space between paragraphs, as a multiple of `baseSize`.
+  pub paraGap: f32;
+  /// How far each list level is indented.
+  pub listIndent: f32;
+  /// The space between a floated image and the text beside it.
+  pub floatGap: f32;
+  /// The text colour as 0xRRGGBBAA, for runs whose style has no colour.
+  pub textColor: u32;
+  /// The colour of links whose style has no colour.
   pub linkColor: u32;
-  pub align: u32;                 // the default for a block whose align is AL_LEFT
+  /// The alignment of a block whose own `align` is `AL_LEFT`.
+  pub align: u32;
 
+  /// A configuration for a page of this width: margins 40 (36 at the top), 18-pixel body text, line
+  /// height 1.25, paragraph gap 0.55, list indent 28, float gap 14, dark grey text, blue links, left
+  /// aligned.
   pub fn standard(width: f32) LayoutConfig {
     LayoutConfig(width, 40.0, 36.0, 18.0, 1.25, 0.55, 28.0, 14.0, 0x202124ffu32, 0x1a5fb4ffu32, AL_LEFT)
   }
 }
 
-// One character placed (a space, a letter, an anchor). 'x' is the pen, 'y' the baseline
+/// One character placed on a line (a space, a letter, an anchor). `x` is the pen, `y` the baseline.
 pub struct GlyphP {
+  /// The pen position: the left of the glyph's advance.
   pub x: f32;
+  /// The baseline.
   pub y: f32;
+  /// The advance: how far the pen moves (a justified space is wider).
   pub adv: f32;
+  /// The size in pixels of an em.
   pub size: f32;
+  /// The face, an index for `Faces.font`.
   pub face: u32;
+  /// The font's glyph index.
   pub glyph: u32;
+  /// The colour as 0xRRGGBBAA.
   pub color: u32;
+  /// A combination of the `GF_` flags.
   pub flags: u32;
+  /// The number of the block it belongs to.
   pub block: u32;
-  pub off: u32;                   // byte offset in the block's text
-  pub len: u32;                   // bytes of the character
-  pub link: u32 = 0u32;           // the link it belongs to (0: none)
-}
-
-pub struct LineP {
-  pub block: u32;
-  pub start: u32;                 // the bytes this line shows: start..end
-  pub end: u32;
-  pub inkEnd: u32;                // where trailing spaces begin
-  pub top: f32;
-  pub height: f32;
-  pub baseline: f32;
-  pub x0: f32;                    // the content's left and right
-  pub x1: f32;
-  pub g0: u32;                    // its glyphs: g0..g0+gn
-  pub gn: u32;
-  pub last: bool;                 // the block's last line
-}
-
-// An image placed
-pub struct BoxP {
-  pub x: f32;
-  pub y: f32;
-  pub w: f32;
-  pub h: f32;
-  pub image: u32;                 // number + 1
-  pub block: u32;
+  /// The byte offset of the character in the block's text.
   pub off: u32;
+  /// The length of the character in bytes.
+  pub len: u32;
+  /// The link it belongs to (0: none).
+  pub link: u32 = 0u32;
+}
+
+/// One line of a block as laid out.
+pub struct LineP {
+  /// The number of the block it belongs to.
+  pub block: u32;
+  /// The first byte of the block's text this line shows.
+  pub start: u32;
+  /// One past the last byte this line shows (the line shows `start..end`).
+  pub end: u32;
+  /// Where the trailing spaces begin (the line's ink ends here); equals `end` when there are none.
+  pub inkEnd: u32;
+  /// The top of the line.
+  pub top: f32;
+  /// The line's height.
+  pub height: f32;
+  /// The baseline.
+  pub baseline: f32;
+  /// The left of the line's content.
+  pub x0: f32;
+  /// The right of the line's content.
+  pub x1: f32;
+  /// The index in `RichLayout.glyphs` of the line's first glyph.
+  pub g0: u32;
+  /// The number of glyphs on the line (they are `g0..g0+gn`).
+  pub gn: u32;
+  /// True for the last line of its block.
+  pub last: bool;
+}
+
+/// An image placed.
+pub struct BoxP {
+  /// The left edge.
+  pub x: f32;
+  /// The top edge.
+  pub y: f32;
+  /// The width.
+  pub w: f32;
+  /// The height.
+  pub h: f32;
+  /// The image's number plus 1 (as `Style.image`).
+  pub image: u32;
+  /// The number of the block holding the image's anchor character.
+  pub block: u32;
+  /// The byte offset of the anchor character in the block's text.
+  pub off: u32;
+  /// True for a floated image, false for one in the line.
   pub floating: bool;
 }
 
+/// A rectangle's kind: an underline.
 pub const RK_UNDERLINE = 0u32;
 
+/// A coloured rectangle to draw: an underline in a layout, or (kind 1, from `selectionRects`) part
+/// of a selection.
 pub struct RectP {
+  /// The left edge.
   pub x: f32;
+  /// The top edge.
   pub y: f32;
+  /// The width.
   pub w: f32;
+  /// The height.
   pub h: f32;
+  /// The colour as 0xRRGGBBAA (0 for a selection rectangle: the host chooses it).
   pub color: u32;
+  /// What it is: `RK_UNDERLINE` for an underline, 1 for a selection rectangle.
   pub kind: u32;
 }
 
+/// A laid-out document: what to draw and where. Positions are in pixels, x to the right and y
+/// down, the page's top left being 0. The glyphs, lines and boxes are in document order. The
+/// `block...` lists and `endY` are what an incremental layout needs; a reader can ignore them.
 pub struct RichLayout {
+  /// Every character placed, line by line.
   pub glyphs: List[GlyphP];
-  pub markers: List[GlyphP];      // list bullets and numbers
+  /// The bullets and numbers of list items, each positioned beside its item's first line.
+  pub markers: List[GlyphP];
+  /// The lines of all blocks.
   pub lines: List[LineP];
+  /// The images placed, inline and floated.
   pub boxes: List[BoxP];
-  pub rects: List[RectP];         // underlines
-  pub floats: List[FloatBox];     // the space the floats take
-  // For each block, where its items start in each list, and the y it started at (before the gap above it):
-  // what an incremental layout needs to start in the middle
+  /// The rectangles to draw: underlines.
+  pub rects: List[RectP];
+  /// The space the floated images take, which text wraps around.
+  pub floats: List[FloatBox];
+  /// For each block, the index in `lines` where its lines start.
   pub blockLine: List[u32];
+  /// For each block, the index in `glyphs` where its glyphs start.
   pub blockGlyph: List[u32];
+  /// For each block, the index in `boxes` where its images start.
   pub blockBox: List[u32];
+  /// For each block, the index in `rects` where its rectangles start.
   pub blockRect: List[u32];
+  /// For each block, the index in `markers` where its marker starts.
   pub blockMarker: List[u32];
+  /// For each block, the index in `floats` where its floats start.
   pub blockFloat: List[u32];
+  /// For each block, the y it started at (before the gap above it).
   pub blockY: List[f32];
-  pub endY: f32 = 0.0;            // y after the last block
+  /// The y after the last block.
+  pub endY: f32 = 0.0;
+  /// The page's width.
   pub width: f32;
+  /// The page's height: below the last block or the lowest float, plus the margin.
   pub height: f32;
-  pub reused: u32 = 0u32;         // blocks an incremental layout took from the previous layout (prefix + tail)
+  /// How many blocks an incremental layout took from the previous layout (the front and the tail).
+  pub reused: u32 = 0u32;
 }
 
+/// A layout with nothing in it, for a page of this width.
 pub fn emptyLayout(width: f32) RichLayout {
   RichLayout(List[GlyphP](), List[GlyphP](), List[LineP](), List[BoxP](), List[RectP](),
     List[FloatBox](), List[u32](), List[u32](), List[u32](), List[u32](), List[u32](),
@@ -186,10 +282,15 @@ struct Item {
   link: u32 = 0u32;
 }
 
+/// The space a floated image takes, with its gap: text lines that meet it are narrower.
 pub struct FloatBox {
+  /// The left edge.
   pub x0: f32;
+  /// The right edge.
   pub x1: f32;
+  /// The top edge.
   pub y0: f32;
+  /// The bottom edge.
   pub y1: f32;
 }
 
@@ -456,18 +557,25 @@ fn spliceTail(b: &mut Builder, p: &RichLayout, oldIdx: usize, bi: usize) {
   b.out.reused = b.out.reused + u32.from(p.blockLine.len() - oldIdx);
 }
 
+/// Lays out the whole document: every block broken into lines and placed on the page. Needs one
+/// `ImageInfo` in `images` for each image the blocks refer to. Cost is proportional to the document;
+/// after an edit `RichEditor.relayout` does less.
 pub fn layoutRich(blocks: &List[Block], images: &List[ImageInfo], faces: &Faces, cfg: &LayoutConfig) RichLayout {
   let none = emptyLayout(cfg.width);
   layoutRichFrom(blocks, images, faces, cfg, &none, 0usize, blocks.len(), 0usize, false)
 }
 
-// The layout of the document after an edit that replaced blocks lo..hi (counted now) which were lo..oldHi in
-// 'prev', the layout before the edit, made with the same fonts and configuration. The blocks before lo are taken from
-// 'prev' as they are. The blocks from hi on are taken too, moved by the change in y, from the first one where that is
-// safe: a block that is not in a list (so numbering does not carry in), with no float from either layout reaching
-// down to it (so nothing above can wrap around into it). A list continues to be laid out until such a block is
-// reached; a float reaching far down makes the layout go on. The result is the same as 'layoutRich''s (the test
-// compares them field by field).
+/// The layout of the document after an edit that replaced blocks lo..hi (counted now) which were
+/// lo..oldHi in `prev`, the layout before the edit, made with the same fonts and configuration.
+/// With `usePrev` false it lays out everything, as `layoutRich` does.
+///
+/// The blocks before `lo` are taken from `prev` as they are. The blocks from `hi` on are taken too,
+/// moved by the change in y, from the first one where that is safe: a block that is not in a list
+/// (so numbering does not carry in), with no float from either layout reaching down to it (so
+/// nothing above can wrap around into it). A list continues to be laid out until such a block is
+/// reached; a float reaching far down makes the layout go on. The result is the same as
+/// `layoutRich`'s; `RichLayout.reused` says how many blocks were taken. `RichEditor.relayout` calls
+/// this with the right numbers.
 pub fn layoutRichFrom(blocks: &List[Block], images: &List[ImageInfo], faces: &Faces, cfg: &LayoutConfig, prev: &RichLayout, lo: usize,
     hi: usize, oldHi: usize, usePrev: bool) RichLayout {
   var b = Builder(emptyLayout(cfg.width), List[FloatBox](), cfg.marginTop, List[u32]());
@@ -795,8 +903,8 @@ fn layoutBlock(bd: &mut Builder, bi: usize, blk: &Block, number: u32, images: &L
 
 // ---- asking the layout ----
 
-// The index of the line a position is on: the first whose range holds the offset; the last line of a
-// block also holds its end
+/// The index of the line a position is on: the first whose range holds the offset; the last line of a
+/// block also holds its end. The position's block must be in the layout.
 pub fn lineOf(l: &RichLayout, p: Pos) usize {
   var i = usize.from(*l.blockLine[p.block]);
   while i < l.lines.len() {
@@ -808,7 +916,8 @@ pub fn lineOf(l: &RichLayout, p: Pos) usize {
   if i > 0usize { i - 1usize } else { 0usize }
 }
 
-// The x of a position on its line
+/// The x of a position on the line (an index in `l.lines`, as `lineOf` answers): the left of the
+/// character at the position, or the line's right end if the position is past its last character.
 pub fn xOf(l: &RichLayout, line: usize, p: Pos) f32 {
   let ln = l.lines[line];
   var g = usize.from(ln.g0);
@@ -821,20 +930,25 @@ pub fn xOf(l: &RichLayout, line: usize, p: Pos) f32 {
   ln.x1
 }
 
-// The caret rectangle: x, top, height
+/// The caret rectangle: x, top, height. The caret is a line this tall, drawn at `x`.
 pub struct CaretRect {
+  /// The x of the caret.
   pub x: f32;
+  /// The top of the caret, the top of its line.
   pub y: f32;
+  /// The height of the caret, the height of its line.
   pub h: f32;
 }
 
+/// Where to draw the caret for a position.
 pub fn caretRect(l: &RichLayout, p: Pos) CaretRect {
   let li = lineOf(l, p);
   let ln = l.lines[li];
   CaretRect(xOf(l, li, p), ln.top, ln.height)
 }
 
-// The position nearest to a point
+/// The position nearest to a point (a click): on the line holding `y`, or the nearest line, at the
+/// character boundary nearest `x`.
 pub fn posAt(l: &RichLayout, x: f32, y: f32) Pos {
   if l.lines.len() == 0usize { return pos(0usize, 0usize); }
   // the line: the one holding y, else the nearest
@@ -851,6 +965,8 @@ pub fn posAt(l: &RichLayout, x: f32, y: f32) Pos {
   posOnLine(l, best, x)
 }
 
+/// The position on a line (an index in `l.lines`) nearest to `x`. It is never inside the line's
+/// trailing spaces, except on a block's last line.
 pub fn posOnLine(l: &RichLayout, line: usize, x: f32) Pos {
   let ln = l.lines[line];
   var g = usize.from(ln.g0);
@@ -866,18 +982,22 @@ pub fn posOnLine(l: &RichLayout, line: usize, x: f32) Pos {
   if ln.last { pos(usize.from(ln.block), usize.from(ln.end)) } else { pos(usize.from(ln.block), usize.from(ln.inkEnd)) }
 }
 
-// The start and end of the line a position is on
+/// The start of the line a position is on (the Home key).
 pub fn lineStartPos(l: &RichLayout, p: Pos) Pos {
   let ln = l.lines[lineOf(l, p)];
   pos(usize.from(ln.block), usize.from(ln.start))
 }
 
+/// The end of the line a position is on (the End key): before the trailing spaces of a wrapped
+/// line, at the end of the text on a block's last line.
 pub fn lineEndPos(l: &RichLayout, p: Pos) Pos {
   let ln = l.lines[lineOf(l, p)];
   pos(usize.from(ln.block), usize.from(if ln.last { ln.end } else { ln.inkEnd }))
 }
 
-// One line up (dir -1) or down (+1) keeping to x
+/// The position one line up (`dir` below 0) or down from `p`, keeping to `x` (the caret's x when
+/// the movement began). Up from the first line goes to the start of the document, down from the
+/// last to the end of its text.
 pub fn moveLine(l: &RichLayout, p: Pos, dir: i32, x: f32) Pos {
   let li = lineOf(l, p);
   if dir < 0i32 {
@@ -891,7 +1011,8 @@ pub fn moveLine(l: &RichLayout, p: Pos, dir: i32, x: f32) Pos {
   posOnLine(l, li + 1usize, x)
 }
 
-// Rectangles covering the selection lo..hi, one a line
+/// Rectangles covering the selection `lo..hi`, one a line (kind 1, colour 0: the host picks the
+/// colour). A line break inside the selection is shown by a little extra width at the line's end.
 pub fn selectionRects(l: &RichLayout, lo: Pos, hi: Pos) List[RectP] {
   var out = List[RectP]();
   if lo.same(&hi) { return out; }
@@ -911,7 +1032,8 @@ pub fn selectionRects(l: &RichLayout, lo: Pos, hi: Pos) List[RectP] {
   out
 }
 
-// The image box (if any) under a point
+/// The index in `l.boxes` of the image under a point (the topmost, the last placed), or -1 if there
+/// is none.
 pub fn boxAt(l: &RichLayout, x: f32, y: f32) i32 {
   var i = l.boxes.len();
   while i > 0usize {
@@ -922,7 +1044,8 @@ pub fn boxAt(l: &RichLayout, x: f32, y: f32) i32 {
   -1i32
 }
 
-// The link under a point: the number of the link whose glyph's box holds it, or 0
+/// The number of the link under a point (the link of the glyph whose box holds it), or 0 if there
+/// is none.
 pub fn linkAt(l: &RichLayout, x: f32, y: f32) u32 {
   let p = posAt(l, x, y);
   let li = lineOf(l, p);

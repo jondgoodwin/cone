@@ -653,6 +653,28 @@ def scan_header(path: Path) -> Header:
     return Header(mod, imports, extends, c_named)
 
 
+def tree_shape(module: Module):
+    """What a description is written from: a module's name, files, imports,
+    extends and, in turn, its children's."""
+    return (module.name, [str(f) for f in module.files], [i.written for i in module.imports],
+            module.extends.written if module.extends else None,
+            [tree_shape(c) for c in module.children])
+
+
+def check_scan_current(pkg: Package, tree: Module) -> None:
+    """Refuse a package whose source has changed since Congo scanned it. A build
+    scans every package first and compiles them in turn; a long one reading its
+    packages from a folder a merge updates meanwhile (row 1537: a build of
+    pegasusserver begun before env gained 'import path') would otherwise write
+    a description from the old scan and fail in the compiler with 'the build
+    description provides nothing for import path', which names no cause."""
+    if tree_shape(scan_package(pkg)) != tree_shape(tree):
+        raise CongoError(f"package {pkg.name}: its source ({shown(pkg.root)}) has changed"
+                         f" since Congo read it at the start of this build, so the build"
+                         f" description Congo wrote from it would not match the source;"
+                         f" something updated the package while the build ran. Build again")
+
+
 def holds_kernel(path: Path) -> bool:
     """Whether a source file declares a compute entry point, 'fn @compute':
     read to its end with the header scan's tokens, so that one written in a
@@ -1617,6 +1639,13 @@ def utf8_text(data: bytes) -> str:
     return newlines(data.decode("utf-8", "replace"))
 
 
+def vcvars_timeout() -> int:
+    """Seconds a run of vcvars64.bat may take: CONGO_VCVARS_TIMEOUT (a positive
+    whole number), else 120. A hung run fails plainly instead of holding a lane."""
+    raw = os.environ.get("CONGO_VCVARS_TIMEOUT", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else 120
+
+
 def console_text(data: bytes) -> str:
     """What a console program Congo starts printed, link.exe and cmd among
     them: text in the code page of the console it shares with Congo, or, when
@@ -1857,7 +1886,9 @@ class MsvcEnvironment:
                     ) -> tuple[dict[str, str], tuple[str, str] | None, bool]:
         """vcvars64.bat's environment over base: (the environment, the run of
         vcvars64.bat where there was one, whether it came from the file).
-        'fresh' captures it again whatever the file holds."""
+        'fresh' captures it again whatever the file holds; so does
+        CONE_VCVARS_NOCACHE=1 in the environment."""
+        fresh = fresh or os.environ.get("CONE_VCVARS_NOCACHE") == "1"
         if not fresh:
             vcvars = MsvcEnvironment.recorded_vcvars()
             if vcvars is not None:
@@ -1984,8 +2015,21 @@ class Linker:
         # the environment, which 'cmd /u' prints in UTF-16 so that every value
         # arrives whole.
         marker = "--congo: vcvars64.bat's environment--"
-        result = subprocess.run(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
-                                env=base, capture_output=True)
+        limit = vcvars_timeout()
+        proc = subprocess.Popen(f'cmd /c ""{vcvars}" && echo {marker}&& cmd /u /c set"',
+                                env=base, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err_bytes = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            # Our own child and what it started, by the id Popen gave
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise CongoError(f"{vcvars} did not finish in {limit} s and was stopped "
+                             "(CONGO_VCVARS_TIMEOUT sets the limit, in seconds)")
+        result = subprocess.CompletedProcess(proc.args, proc.returncode, out, err_bytes)
         before, found, after = result.stdout.partition(marker.encode())
         printed = console_text(before)
         variables = ""
@@ -2096,19 +2140,73 @@ def find_runtime(name: str, pkg: Package, folders: list[Path], paths: list[Path]
                      f" then the folders LIB lists, then the folders PATH lists")
 
 
+def dll_store_root() -> Path:
+    """Where the one stored copy of each runtime DLL lives: CONGO_DLL_STORE,
+    else C:/src/zz-dll-store. A program's DLL is a hard link to the stored copy,
+    so worktrees share the bytes on disk instead of each holding its own."""
+    return Path(os.environ.get("CONGO_DLL_STORE") or "C:/src/zz-dll-store")
+
+
+def remove_target(target: Path) -> None:
+    """Delete a file before it is replaced. Never write into a target in place:
+    it may be a hard link, and a write goes through to every name it has."""
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def stored_copy(source: Path, name: str) -> Path | None:
+    """The store's copy of source's content, <store>/<sha256>/<name>, added once;
+    None when the store cannot be made (the caller then copies as before)."""
+    try:
+        root = dll_store_root()
+        if not root.parent.is_dir():
+            return None
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        stored = root / digest / name
+        if not stored.is_file():
+            stored.parent.mkdir(parents=True, exist_ok=True)
+            partial = stored.with_name(f"{name}.{os.getpid()}.part")
+            shutil.copyfile(source, partial)
+            os.replace(partial, stored)
+        return stored
+    except OSError:
+        return None
+
+
+def same_bytes(source: Path, target: Path) -> bool:
+    return (target.is_file() and target.stat().st_size == source.stat().st_size
+            and target.read_bytes() == source.read_bytes())
+
+
 def copy_runtime(source: Path, into: Path, name: str) -> bool:
-    """Copy a runtime DLL into a program's folder, unless the copy there is the
-    same already, byte for byte; whether it copied."""
-    return copy_if_changed(source, into / f"{name}.dll")
+    """Put a runtime DLL beside a program, unless the file there is the same
+    already, byte for byte; whether it did. It is a hard link to the store's
+    one copy of that content; where linking fails (another volume, a FAT
+    drive), a copy as before. The old file is deleted first, never written."""
+    target = into / f"{name}.dll"
+    if same_bytes(source, target):
+        return False
+    remove_target(target)
+    stored = stored_copy(source, f"{name}.dll")
+    if stored is not None:
+        try:
+            os.link(stored, target)
+            return True
+        except OSError:
+            pass
+    return copy_if_changed(source, target)
 
 
 def copy_if_changed(source: Path, target: Path) -> bool:
     """Copy a file, unless the copy at target is the same already, byte for
-    byte; whether it copied."""
-    if (target.is_file() and target.stat().st_size == source.stat().st_size
-            and target.read_bytes() == source.read_bytes()):
+    byte; whether it copied. The target is deleted first, so a hard link
+    there is unlinked, not written through."""
+    if same_bytes(source, target):
         return False
     try:
+        remove_target(target)
         shutil.copyfile(source, target)
     except OSError as exc:
         raise CongoError(f"cannot copy {source} to {target}: {exc}") from None
@@ -2332,12 +2430,22 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
     compiled into a shared folder is skipped, or its failure not repeated,
     for any later package whose key is the same (RUN_BUILT, RUN_FAILED)."""
     output = unit.pkg.output if top else "library"
+    check_scan_current(unit.pkg, unit.tree)
     desc = out / f"{unit.pkg.name}.conebuild"
     desc.write_text(description(unit, mode, output, includes or out, packages, homes),
                     encoding="utf-8")
     obj = out / f"{unit.pkg.name}{LTO_EXT if LTO[0] else OBJ_EXT}"
     include = include_for(unit.pkg, out)
     outputs = [obj, include] if output == "library" else [obj]
+    if check and DOCS_OUT[0] is not None:
+        # 'congo doc': conec parses the package and prints its documentation
+        # as JSON on stdout (compiler/c/doc/phases/docs.md); nothing is built
+        if announce:
+            say("Documenting", f"{unit.pkg.label()} ({unit.pkg.root})")
+        if not run_conec_docs(conec_command([str(conec), "--docs", "-o", str(out), str(desc)]),
+                              env, DOCS_OUT[0]):
+            raise CongoError(f"could not read the documentation of {unit.pkg.name} (build description: {desc})")
+        return obj
     if check:
         if announce:
             say("Checking", f"{unit.pkg.label()} ({unit.pkg.root})")
@@ -2388,6 +2496,25 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
         record_key(key_file, key, inputs, outputs)
         RUN_BUILT[str(key_file)] = key
     return obj
+
+
+# Where 'congo doc' has conec's --docs JSON written; None for every other command
+DOCS_OUT: list = [None]
+
+
+def run_conec_docs(command: list[str], env: dict[str, str], target: Path) -> bool:
+    """Run conec --docs: its stdout, the JSON document, is written to target;
+    what it said on stderr (warnings, errors) is shown."""
+    result = subprocess.run(command, env=env, capture_output=True)
+    said = utf8_text(result.stderr)
+    chatter = [line for line in said.splitlines()
+               if line.strip() and not line.startswith("Compile finished")]
+    if chatter:
+        print("\n".join(chatter), flush=True)
+    if result.returncode == 0:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(result.stdout)
+    return result.returncode == 0
 
 
 def run_conec(command: list[str], env: dict[str, str]) -> bool:
@@ -3075,6 +3202,44 @@ def cmd_layout(args: argparse.Namespace) -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     check_package(current_package(), "release" if args.release else "debug")
+    return 0
+
+
+def doc_package(pkg: Package) -> Path:
+    """'congo doc' for one package: conec --docs on its sources writes
+    build/doc/<name>.json, tools/library/build_docs.py its page beside it, and
+    the missing-docs summary is printed. Returns the page."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "library"))
+    import build_docs
+    folder = pkg.root / "build" / "doc"
+    target = folder / f"{pkg.name}.json"
+    DOCS_OUT[0] = target
+    try:
+        check_package(pkg, "debug")
+    finally:
+        DOCS_OUT[0] = None
+    data = json.loads(target.read_text(encoding="utf-8"))
+    page = folder / f"{pkg.name}.html"
+    css = Path(__file__).resolve().parents[2] / "doc" / "manual" / "standard.css"
+    if css.is_file():
+        shutil.copyfile(css, folder / "standard.css")
+    page.write_text(build_docs.render(data), encoding="utf-8")
+    say("Wrote", f"{target}")
+    say("Wrote", f"{page}")
+    print(build_docs.summary_text(data))
+    return page
+
+
+def cmd_doc(args: argparse.Namespace) -> int:
+    if args.all:
+        folder = Path(__file__).resolve().parents[2] / "packages"
+        pages = [doc_package(read_manifest(m)) for m in sorted(folder.glob(f"*/{MANIFEST}"))]
+        page = pages[0] if pages else None
+    else:
+        page = doc_package(current_package())
+    if args.open and page is not None:
+        import webbrowser
+        webbrowser.open(page.as_uri())
     return 0
 
 
@@ -5211,6 +5376,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     add_define_argument(check)
     add_cache_argument(check)
     check.set_defaults(func=cmd_check)
+    doc = sub.add_parser("doc", help="write this package's documentation: build/doc/<name>.json from"
+                                     " conec --docs, and <name>.html (what its '///' and '//!' say)")
+    doc.add_argument("--open", action="store_true", help="open the page when it is written")
+    doc.add_argument("--all", action="store_true", help="document every package under packages/")
+    add_define_argument(doc)
+    add_cache_argument(doc)
+    doc.set_defaults(func=cmd_doc)
     test = sub.add_parser("test", help="build this package, run its tests and build its"
                                        " examples")
     test.add_argument("name", nargs="?",

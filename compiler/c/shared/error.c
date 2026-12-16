@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <string.h>
 
 int errors = 0;
 int errorsPassedOver = 0;
@@ -99,6 +100,44 @@ void errorExit(int exitcode, const char *msg, ...) {
     exit(exitcode);
 }
 
+const ExplainEntry *explainFind(int code) {
+    for (int i = 0; i < explainCount; ++i)
+        if (explainTable[i].code == code)
+            return &explainTable[i];
+    return NULL;
+}
+
+int explainPrint(int code) {
+    const ExplainEntry *e = explainFind(code);
+    if (!e) {
+        printf("No diagnostic has the code %d.\n", code);
+        return ExitOpts;
+    }
+    if (e->text) {
+        fputs(e->text, stdout);
+        return 0;
+    }
+    printf("%s %d (%s): %s\n", code < WarnCode ? "Error" : "Warning", code, e->name, e->brief);
+    printf("No explanation is written yet.\n");
+    return 0;
+}
+
+// The first time a code that has an explanation is reported in a run, point at it
+static uint8_t *errorHinted = NULL;
+static void errorHint(int code) {
+    if (errorSilent || code == Uncounted)
+        return;
+    const ExplainEntry *e = explainFind(code);
+    if (!e || !e->text)
+        return;
+    if (!errorHinted)
+        errorHinted = (uint8_t*)calloc(Uncounted + 1, 1);
+    if (!errorHinted || errorHinted[code])
+        return;
+    errorHinted[code] = 1;
+    fprintf(stderr, "  (conec --explain %d for more)\n", code);
+}
+
 // Send an error message to stderr
 void errorOut(int code, const char *msg, va_list args) {
     // Prefix for error message
@@ -122,6 +161,99 @@ void errorOut(int code, const char *msg, va_list args) {
     // Do a formatted output of message, passing along all args
     vfprintf(stderr, msg, args);
     fputs("\n", stderr);
+}
+
+// Duplicate suppression. A diagnostic with the same code, source position (and the
+// instantiation and '#each' pass it was made in) and message text as one already
+// reported is dropped, with the notes that follow it. A later walk over a function
+// (the flow walk made again at the end of type check, for a verdict it withheld)
+// reports what the first did not, and must not report twice what both do. Silent
+// trial diagnostics are neither recorded nor dropped: they are counted.
+static uint64_t *errorSeen = NULL;
+static size_t errorSeenCap = 0;
+static size_t errorSeenUsed = 0;
+// The last counted diagnostic was a duplicate: the notes after it are dropped too
+static int errorDupLast = 0;
+
+static uint64_t errorHashMix(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+// Whether this error was reported before; records it if not
+static int errorIsDup(int code, const char *url, uint32_t line, uint32_t col, const void *inst, const char *msg, va_list args) {
+    va_list copy;
+    va_copy(copy, args);
+    char small[512];
+    int n = vsnprintf(small, sizeof(small), msg, copy);
+    va_end(copy);
+    char *text = small;
+    char *big = NULL;
+    if (n >= (int)sizeof(small)) {
+        big = (char *)malloc((size_t)n + 1);
+        if (big) {
+            va_copy(copy, args);
+            vsnprintf(big, (size_t)n + 1, msg, copy);
+            va_end(copy);
+            text = big;
+        }
+    }
+    uint64_t h = 1469598103934665603ULL;
+    h = errorHashMix(h, (uint64_t)code);
+    h = errorHashMix(h, ((uint64_t)line << 20) ^ (uint64_t)col);
+    for (const char *u = url; u && *u; ++u)
+        h = errorHashMix(h, (uint64_t)(unsigned char)*u);
+    h = errorHashMix(h, (uint64_t)(uintptr_t)inst);
+    for (EachPass *pass = errorEachPass; pass; pass = pass->outer) {
+        h = errorHashMix(h, (uint64_t)(uintptr_t)pass->loop);
+        h = errorHashMix(h, (uint64_t)pass->pass);
+    }
+    for (char *c = text; *c; ++c)
+        h = errorHashMix(h, (uint64_t)(unsigned char)*c);
+    free(big);
+    if (h == 0)
+        h = 1;
+    if ((errorSeenUsed + 1) * 2 > errorSeenCap) {
+        size_t ncap = errorSeenCap ? errorSeenCap * 2 : 256;
+        uint64_t *nseen = (uint64_t *)calloc(ncap, sizeof(uint64_t));
+        if (nseen == NULL)
+            errorExit(ExitMem, "Out of memory");
+        for (size_t i = 0; i < errorSeenCap; ++i) {
+            if (errorSeen[i]) {
+                size_t j = errorSeen[i] & (ncap - 1);
+                while (nseen[j])
+                    j = (j + 1) & (ncap - 1);
+                nseen[j] = errorSeen[i];
+            }
+        }
+        free(errorSeen);
+        errorSeen = nseen;
+        errorSeenCap = ncap;
+    }
+    size_t i = h & (errorSeenCap - 1);
+    while (errorSeen[i]) {
+        if (errorSeen[i] == h)
+            return 1;
+        i = (i + 1) & (errorSeenCap - 1);
+    }
+    errorSeen[i] = h;
+    ++errorSeenUsed;
+    return 0;
+}
+
+// Whether to drop a diagnostic or a note: a note follows its error's fate
+static int errorDrop(int code, const char *url, uint32_t line, uint32_t col, const void *inst, const char *msg, va_list args) {
+    if (errorSilent)
+        return 0;
+    if (code >= Uncounted)
+        return errorDupLast;
+    if (code >= WarnCode) {
+        errorDupLast = 0;
+        return 0;
+    }
+    errorDupLast = errorIsDup(code, url, line, col, inst, msg, args);
+    return errorDupLast;
 }
 
 // Send an error message plus code context to stderr
@@ -156,6 +288,7 @@ void errorOutCode(char *tokp, uint32_t linenbr, char *linep, char *url, int code
         ++pos;
     }
     fprintf(stderr, "^--- %s:%d:%d\n", url, linenbr, pos);
+    errorHint(code);
 }
 
 // How many frames of an instantiation trace are worth printing.
@@ -198,6 +331,8 @@ static void errorOutGen(Lexer *lexer, char *tokp, char *linep, int code, const c
 }
 
 static void errorOutNode(INode *node, int code, const char *msg, va_list args) {
+    if (errorDrop(code, node->lexer->url, node->linenbr, (uint32_t)(node->srcp - node->linep), node->instnode, msg, args))
+        return;
     if (node->lexer && node->lexer->genat)
         errorOutGen(node->lexer, node->srcp, node->linep, code, msg, args);
     else
@@ -253,6 +388,10 @@ void errorMsgNode(INode *node, int code, const char *msg, ...) {
 void errorMsgLexAfter(int code, const char *msg, ...) {
     va_list argptr;
     va_start(argptr, msg);
+    if (errorDrop(code, lex->url, lex->prevlinenbr, (uint32_t)(lex->prevend - lex->prevlinep), NULL, msg, argptr)) {
+        va_end(argptr);
+        return;
+    }
     if (lex->genat)
         errorOutGen(lex, lex->prevend, lex->prevlinep, code, msg, argptr);
     else
@@ -261,10 +400,33 @@ void errorMsgLexAfter(int code, const char *msg, ...) {
     errorEachNote(code);
 }
 
+// Report at a place in the source text of the lexer's file ('pos' is into lexer->source)
+void errorMsgPos(Lexer *lexer, char *pos, int code, const char *msg, ...) {
+    uint32_t line = 1;
+    char *linep = lexer->source;
+    for (char *p = lexer->source; p < pos && *p; ++p)
+        if (*p == '\n') {
+            ++line;
+            linep = p + 1;
+        }
+    va_list argptr;
+    va_start(argptr, msg);
+    if (errorDrop(code, lexer->url, line, (uint32_t)(pos - linep), NULL, msg, argptr)) {
+        va_end(argptr);
+        return;
+    }
+    errorOutCode(pos, line, linep, lexer->url, code, msg, argptr);
+    va_end(argptr);
+}
+
 // Send an error message to stderr
 void errorMsgLex(int code, const char *msg, ...) {
     va_list argptr;
     va_start(argptr, msg);
+    if (errorDrop(code, lex->url, lex->linenbr, (uint32_t)(lex->tokp - lex->linep), NULL, msg, argptr)) {
+        va_end(argptr);
+        return;
+    }
     if (lex->genat)
         errorOutGen(lex, lex->tokp, lex->linep, code, msg, argptr);
     else
@@ -277,7 +439,12 @@ void errorMsgLex(int code, const char *msg, ...) {
 void errorMsg(int code, const char *msg, ...) {
     va_list argptr;
     va_start(argptr, msg);
+    if (errorDrop(code, NULL, 0, 0, NULL, msg, argptr)) {
+        va_end(argptr);
+        return;
+    }
     errorOut(code, msg, argptr);
+    errorHint(code);
     va_end(argptr);
 }
 
