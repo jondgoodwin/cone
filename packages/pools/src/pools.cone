@@ -206,7 +206,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   // The block gets room for more cells: twice as many, at least 16
-  fn grow(self: &mut) {
+  fn grow(self: &uni) {
     if cap >= 0xFFFFFFF0u32 {poolTooMany();}
     let want = if cap == 0u32 {16usize} else {usize.from(cap) * 2usize};
     let size = mem.sizeof[Cell[T]]();
@@ -225,7 +225,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// v moved into a free cell: its Handle
-  pub fn add(self: &mut, v: T) Handle inline {
+  pub fn add(self: &uni, v: T) Handle inline {
     var i = freeHead;
     if i != noCell {
       freeHead = (*(cells + usize.from(i))).next;
@@ -286,7 +286,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// Some mutable borrow of the entry `h` names, or None if `h` is stale or none.
-  pub fn borrowMut(self: &mut, h: Handle) Option[&mut T] {
+  pub fn borrowMut(self: &uni, h: Handle) Option[&mut T] {
     let p = self.peek(h);
     if p as usize == 0usize {return None;}
     Some[&mut T](p as &mut T)
@@ -300,7 +300,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// Some mutable borrow of the live entry in cell `i`, or None if the cell is not live or is past the pool.
-  pub fn borrowMutAt(self: &mut, i: u32) Option[&mut T] {
+  pub fn borrowMutAt(self: &uni, i: u32) Option[&mut T] {
     let p = self.peekAt(i);
     if p as usize == 0usize {return None;}
     Some[&mut T](p as &mut T)
@@ -369,7 +369,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   // A cell has been emptied of its entry (already finalized or moved out): give
   // it a new generation and free it, or retire it for good if the generation is
   // used up
-  fn release(self: &mut, i: u32, c: *Cell[T]) inline {
+  fn release(self: &uni, i: u32, c: *Cell[T]) inline {
     if (*c).gen == 0xFFFFFFFFu32 {
       (*c).next = deadMark;
       return;
@@ -380,7 +380,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// Finalize the entry in cell i and free the cell: true if there was one
-  pub fn removeAt(self: &mut, i: u32) bool inline {
+  pub fn removeAt(self: &uni, i: u32) bool inline {
     if i >= top {return false;}
     let c = cells + usize.from(i);
     if (*c).next != liveMark {return false;}
@@ -389,7 +389,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// Finalizes the entry `h` names and frees its cell, returning true; returns false if `h` is stale.
-  pub fn remove(self: &mut, h: Handle) bool inline {
+  pub fn remove(self: &uni, h: Handle) bool inline {
     if h.index >= top {return false;}
     let c = cells + usize.from(h.index);
     if (*c).next != liveMark || (*c).gen != h.gen {return false;}
@@ -398,7 +398,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   // The live entry in cell i, c its cell: finalized and freed
-  fn dropCell(self: &mut, i: u32, c: *Cell[T]) inline {
+  fn dropCell(self: &uni, i: u32, c: *Cell[T]) inline {
     mem.finalize[T](&(*c).value as *T);
     live = live - 1u32;
     self.release(i, c);
@@ -407,7 +407,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
 
   /// The live entry in cell i is dead to every handle, not finalized, and its
   /// cell is kept: true if there was one
-  pub fn retireAt(self: &mut, i: u32) bool {
+  pub fn retireAt(self: &uni, i: u32) bool {
     if i >= top {return false;}
     let c = cells + usize.from(i);
     if (*c).next != liveMark {return false;}
@@ -418,14 +418,14 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// Makes the entry `h` names dead to every handle without finalizing it or reusing its cell, returning true; returns false if `h` is stale.
-  pub fn retire(self: &mut, h: Handle) bool {
+  pub fn retire(self: &uni, h: Handle) bool {
     if h.index >= top {return false;}
     if (*(cells + usize.from(h.index))).gen != h.gen {return false;}
     self.retireAt(h.index)
   }
 
   /// Finalize the retired entry in cell i and free the cell: true if there was one
-  pub fn freeAt(self: &mut, i: u32) bool {
+  pub fn freeAt(self: &uni, i: u32) bool {
     if i >= top {return false;}
     let c = cells + usize.from(i);
     if (*c).next != retiredMark {return false;}
@@ -435,7 +435,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// Finalize the entry h named, which must have been retired, and free its cell
-  pub fn free(self: &mut, h: Handle) bool {
+  pub fn free(self: &uni, h: Handle) bool {
     if h.index >= top {return false;}
     if (*(cells + usize.from(h.index))).gen != h.gen {return false;}
     self.freeAt(h.index)
@@ -443,7 +443,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
 
   /// Move the entry h names out of the pool, by value, and free its cell: the
   /// value is the caller's now, so nothing is finalized
-  pub fn take(self: &mut, h: Handle) Option[T] {
+  pub fn take(self: &uni, h: Handle) Option[T] {
     if h.index >= top {return None;}
     let c = cells + usize.from(h.index);
     if (*c).next != liveMark || (*c).gen != h.gen {return None;}
@@ -475,11 +475,11 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   /// How a collector reaches what the pool holds, in its block: a writable
   /// reference to the value of each cell that holds one (a live cell, or a
   /// retired one, which keeps its value until the pool dies), in index order
-  pub fn gcTraceElements(self: &mut) PoolGcTraceItems[T] {PoolGcTraceItems[T](self, 0u32)}
+  pub fn gcTraceElements(self: &uni) PoolGcTraceItems[T] {PoolGcTraceItems[T](self, 0u32)}
 
   /// FOR TESTS, NOT AN API: set the generation of the free cell i (to start it
   /// near the top). Does nothing if the cell is not free.
-  pub fn setGenForTests(self: &mut, i: u32, g: u32) {
+  pub fn setGenForTests(self: &uni, i: u32, g: u32) {
     let c = self.cellOrNull(i);
     if c as usize == 0usize {return;}
     if (*c).next >= deadMark && (*c).next != noCell {return;}
@@ -600,11 +600,11 @@ struct RowBlock[T] is Move, GcTraceElements {
   // each, in row order. A DensePool is traced by its fields, this block among
   // them (the sparse index holds only numbers), so the pool declares nothing of
   // its own; one cursor each would trace every value twice
-  fn gcTraceElements(self: &mut) RowGcTraceItems[T] {RowGcTraceItems[T](self, 0usize)}
+  fn gcTraceElements(self: &uni) RowGcTraceItems[T] {RowGcTraceItems[T](self, 0usize)}
 
   fn make(region: *MemRegion) RowBlock[T] {RowBlock[T](nullOf[T](), nullOf[u32](), 0usize, 0usize, region)}
 
-  fn grow(self: &mut) {
+  fn grow(self: &uni) {
     let nc = if cap == 0usize {8usize} else {cap * 2usize};
     let r = region as &MemRegion;
     #if #defined("MEMSTATS") { msAsk(8u32, mem.sizeof[T]()); }
@@ -624,12 +624,12 @@ struct RowBlock[T] is Move, GcTraceElements {
   }
 
   // Room for at least n rows
-  fn reserve(self: &mut, n: usize) {
+  fn reserve(self: &uni, n: usize) {
     while cap < n {self.grow();}
   }
 
   // v moved in as the last row, naming sparse cell c
-  fn push(self: &mut, v: T, c: u32) {
+  fn push(self: &uni, v: T, c: u32) {
     if n == cap {self.grow();}
     mem.writeRaw[T](vals + n, v);
     *(cells + n) = c;
@@ -645,7 +645,7 @@ struct RowBlock[T] is Move, GcTraceElements {
   }
 
   // Row r leaves (finalized if 'fin') and the last row moves into its place
-  fn dropRow(self: &mut, r: usize, fin: bool) {
+  fn dropRow(self: &uni, r: usize, fin: bool) {
     if fin {mem.finalize[T](vals + r);}
     let last = n - 1usize;
     if r != last {
@@ -695,7 +695,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   pub fn len(self: &) usize {block.n}
 
   /// v moved into a new last row: its Handle
-  pub fn add(self: &mut, v: T) Handle {
+  pub fn add(self: &uni, v: T) Handle {
     let h = index.add(u32.from(block.n));
     block.push(v, h.index);
     denseTake.emit(u64.from(mem.sizeof[T]()), u64.from(block.n), u64.from(&block as usize), u64.from(block.cap));
@@ -728,7 +728,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   /// Some mutable borrow of the entry `h` names, or None if it is gone.
-  pub fn borrowMut(self: &mut, h: Handle) Option[&mut T] {
+  pub fn borrowMut(self: &uni, h: Handle) Option[&mut T] {
     let p = self.get(h);
     if p as usize == 0usize {return None;}
     Some[&mut T](p as &mut T)
@@ -747,7 +747,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   /// Some mutable borrow of the entry in row `r`, or None.
-  pub fn borrowMutAt(self: &mut, r: u32) Option[&mut T] {
+  pub fn borrowMutAt(self: &uni, r: u32) Option[&mut T] {
     if usize.from(r) >= block.n {return None;}
     Some[&mut T]((block.vals + usize.from(r)) as &mut T)
   }
@@ -755,7 +755,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   /// The rows as a slice, in row order. The pool may not change while it is held
   pub fn rows(self: &) &Array[T] {mem.sliceFromParts(block.vals, block.n)}
   /// The rows as a mutable slice, in row order. The pool may not change while it is held.
-  pub fn rowsMut(self: &mut) &mut Array[T] {mem.sliceFromPartsMut(block.vals, block.n)}
+  pub fn rowsMut(self: &uni) &mut Array[T] {mem.sliceFromPartsMut(block.vals, block.n)}
   /// The rows as a `&uni` slice, in row order. The pool may not change while it is held.
   pub fn rowsUni(self: &uni) &uni Array[T] {mem.sliceFromPartsUni(block.vals, block.n)}
 
@@ -801,7 +801,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   // The row leaves, the last row takes its place, and the sparse index follows
-  fn dropAt(self: &mut, h: Handle, r: usize, fin: bool) {
+  fn dropAt(self: &uni, h: Handle, r: usize, fin: bool) {
     block.dropRow(r, fin);
     if r < block.n {
       let moved = index.peekAt(*(block.cells + r));
@@ -812,7 +812,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   /// Finalize the entry h names and take it out: true if there was one
-  pub fn remove(self: &mut, h: Handle) bool {
+  pub fn remove(self: &uni, h: Handle) bool {
     let p = index.peek(h);
     if p as usize == 0usize {return false;}
     self.dropAt(h, usize.from(*p), true);
@@ -820,7 +820,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   /// Move the entry out by value; nothing is finalized
-  pub fn take(self: &mut, h: Handle) Option[T] {
+  pub fn take(self: &uni, h: Handle) Option[T] {
     let p = index.peek(h);
     if p as usize == 0usize {return None;}
     let r = usize.from(*p);
@@ -831,7 +831,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
 
   /// Remove every entry (finalized, last row first). Every handle becomes stale,
   /// each cell's generation moving on
-  pub fn clear(self: &mut) {
+  pub fn clear(self: &uni) {
     while block.n > 0usize {
       let r = block.n - 1usize;
       let c = *(block.cells + r);
@@ -846,7 +846,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
 
   /// FOR TESTS, NOT AN API: set the generation of the free sparse cell c (to
   /// start it near the top). Does nothing if the cell is not free.
-  pub fn setGenForTests(self: &mut, c: u32, g: u32) {
+  pub fn setGenForTests(self: &uni, c: u32, g: u32) {
     index.setGenForTests(c, g);
   }
 }
