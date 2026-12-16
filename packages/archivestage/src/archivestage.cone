@@ -1,45 +1,98 @@
-// A zip archive read as a stream between actors, split into its entries. 'zipEntries' takes a stream of the
-// archive's bytes (a PieceGen: a file, a socket, a fetch's body) and gives a generator of entries, each a
-// header (zipfile.Local) and a PieceGen of its own data, in the archive's order, and a Future of the
-// archive's one answer:
-//
-//   let entries, answer = zipEntries(source);
-//   while true {
-//     let step = await entries.next();
-//     match step {
-//       case var Some(item) {
-//         match item {
-//           case var Ok(part) { ...walk part.body, handing each buffer back; part.head.name names it... }
-//           case let Err(e) { ...the archive failed... }
-//         }
-//       }
-//       case is None { break; }
-//     }
-//   }
-//   let n = await answer;                      // Ok(n): n entries, and the archive agreed with itself
-//
-// It is stages' splitStream (split.cone) over zipfile's ArchiveStream, whose header is the account of how entries
-// are given out, how much is kept for an entry nobody is reading, and what a walker of a discarded entry gets
-// (an Err holding stages.SubstreamSkipped). An entry's body may be walked by another actor; entries may be walked in any
-// order within the split's bound.
-//
-// THE ENTRIES. An entry's body gives its data, then ends (None) when the entry is complete and matches its own
-// local header. An entry with no data (a folder) has an empty body. A failed archive ends the open entry's body
-// with an Err.
-//
-// THE END. A body's end means that entry is whole and matches its own header, never that the central directory
-// (which is last) agrees with it: a hidden entry, or one the directory lists differently, shows only at the end
-// of the archive, after the entries were given. So the answer comes once, separately: Ok(entries) when the
-// archive is complete and its directory agrees with every entry, Err(why) for anything else. A caller that
-// cannot act on an entry the directory might disown waits for the answer.
-//
-// THE LIMITS. An entry that declares no size is bounded by 'entryLimit' (1 GiB at first) and the central
-// directory by 'maxDirectory' (16 MiB at first), as ArchiveStream's own setEntryLimit and setMaxDirectory.
-//
-// THE OTHER WAY, an archive written from an actor, is in zipsource.cone: saveTo, which walks a generator over a
-// zipfile.ZipWriter, run ahead (stages.ahead), into a file through stageio's fileSink. An archive in memory
-// extracted to a folder from an actor is in extractor.cone: extract, over zipfile.planExtract, a fileSink walking
-// a generator over each large entry, run ahead likewise.
+//! A zip archive read, written or extracted as a stream between actors, so that no worker waits for the disk.
+//!
+//! There are three calls. [`zipEntries`] splits an archive arriving as a stream into its entries. [`saveTo`] writes a
+//! `zipfile.ZipWriter`'s archive to a file. [`extract`] writes the entries of an archive held in memory under a folder.
+//! Each answers once, through a `Future` or a `Oneshot`, with its result or its error.
+//!
+//! ## Reading an archive as a stream: `zipEntries`
+//!
+//! `zipEntries` takes a stream of the archive's bytes (a `PieceGen`: a file, a socket, a fetch's body) and gives a
+//! generator of entries, each a header (`zipfile.Local`) and a `PieceGen` of its own data, in the archive's order, and a
+//! `Future` of the archive's one answer:
+//!
+//! ```cone
+//! mod app;
+//!
+//! import actors;
+//! import stages use PieceGen;
+//! import archivestage use zipEntries;
+//!
+//! actor Lister {
+//!   pub async fn run(self, input: PieceGen) {
+//!     var entries, answer = zipEntries(input);
+//!     while true {
+//!       let step = await entries.next();
+//!       match step {
+//!         case var Some(item) {
+//!           match item {
+//!             case var Ok(part) { /* walk part.body, handing each buffer back; part.head.name names it */ }
+//!             case let Err(e) { /* the archive failed */ }
+//!           }
+//!         }
+//!         case is None { break; }
+//!       }
+//!     }
+//!     let n = await answer;   // Ok(n): n entries, and the archive agreed with itself
+//!   }
+//! }
+//! ```
+//!
+//! How entries are given out, how much is kept for an entry nobody is reading, and what a walker of a discarded entry gets
+//! (an `Err` holding `stages.SubstreamSkipped`) are those of `zipfile.ArchiveStream` under `stages.splitStream`. An entry's
+//! body may be walked by another actor; entries may be walked in any order within the split's bound.
+//!
+//! **The entries.** An entry's body gives its data, then ends (`None`) when the entry is complete and matches its own local
+//! header. An entry with no data (a folder) has an empty body. A failed archive ends the open entry's body with an `Err`.
+//!
+//! **The end.** A body's end means that entry is whole and matches its own header, never that the central directory (which
+//! is last) agrees with it: a hidden entry, or one the directory lists differently, shows only at the end of the archive,
+//! after the entries were given. So the answer comes once, separately: `Ok(entries)` when the archive is complete and its
+//! directory agrees with every entry, `Err(why)` for anything else. A caller that cannot act on an entry the directory
+//! might disown waits for the answer.
+//!
+//! **The limits.** An entry that declares no size is bounded by `entryLimit` (1 GiB at first) and the central directory by
+//! `maxDirectory` (16 MiB at first).
+//!
+//! ## Writing an archive: `saveTo`
+//!
+//! [`saveTo`] walks a generator over a `zipfile.ZipWriter`, run ahead, into a file through `stageio`'s `fileSink`, and
+//! answers `Ok(bytes written)`, or `Err(why)` with no file of ours left.
+//!
+//! ## Extracting an archive: `extract`
+//!
+//! [`extract`] writes the entries of a zip archive (its bytes in memory, moved in) under a folder, the files' data through
+//! `fileSink`:
+//!
+//! ```cone
+//! mod app;
+//!
+//! import collections use AnyError, List, String;
+//! import sync use Oneshot, OneshotSender, OneshotReceiver;
+//! import zipfile;
+//! import archivestage use extract;
+//!
+//! fn unpack(bytes: List[u8]) {
+//!   var tx: OneshotSender[Result[zipfile.Extracted, AnyError]];
+//!   var rx: OneshotReceiver[Result[zipfile.Extracted, AnyError]];
+//!   tx, rx = Oneshot[Result[zipfile.Extracted, AnyError]].make();
+//!   match zipfile.Archive.open(bytes.view()) {
+//!     case let Ok(ar) { extract(ar, bytes, String.from("out"), zipfile.ExtractOptions.safe(), tx); }
+//!     case let Err(e) { }
+//!   }
+//!   rx.recv();   // Some(Ok(got)): every entry is under out/
+//! }
+//! ```
+//!
+//! Every rule of what may be extracted lives in `zipfile`, once: `zipfile.planExtract` looks at every name, kind, method
+//! and limit and refuses it all before a byte is written, and `zipfile`'s synchronous `extractAll` runs the same plan. The
+//! plan is made on the caller's thread, and a refusal comes through the answer all the same, with nothing made.
+//!
+//! Entries are written one file at a time, in the archive's order. A failure ends the extraction at that entry: the files
+//! before it stay, and so do the folders as made, as the synchronous extract leaves them. A file whose entry comes out
+//! wrong (a bad CRC, data that does not inflate, a failed write, a cancel) is removed before the answer is given. `extract`
+//! works in the cancel group of the caller: cancel that group and the open entry ends with the cut's `Err` (holding
+//! `cancelgroups.Cancelled`), its file is removed, and the answer is `Err`. The answer is given once, after the last file is
+//! closed.
 
 mod archivestage;
 
@@ -60,11 +113,15 @@ import zipfile;
 struct ZipSplitter is StreamSplitter[zipfile.Local], Move {
   arch: zipfile.ArchiveStream;
 
-  pub fn feed(self: &mut, input: &Array[u8]) { arch.feed(input); }
+  /// Gives the archive's next bytes to the reader
+  pub fn feed(self: &uni, input: &Array[u8]) { arch.feed(input); }
 
-  pub fn finish(self: &mut) { arch.finish(); }
+  /// Says the archive's bytes have all been given
+  pub fn finish(self: &uni) { arch.finish(); }
 
-  pub fn pull(self: &mut, out: &mut IoBuf) StreamSplitStep {
+  /// The next step of the split (an entry begins, data of it, it ends, the archive is done, more input is needed, or
+  /// failure), with any data written into `out`
+  pub fn pull(self: &uni, out: &uni IoBuf) StreamSplitStep {
     let s = arch.pull(out);
     if s == zipfile.Step.Begin { return StreamSplitStep.Begin; }
     if s == zipfile.Step.Data { return StreamSplitStep.Data; }
@@ -74,12 +131,13 @@ struct ZipSplitter is StreamSplitter[zipfile.Local], Move {
     StreamSplitStep.Failed
   }
 
-  // A copy of the entry's local header: it goes to arbitrary code and may not borrow into the stream
+  /// A copy of the entry's local header: it goes to arbitrary code and may not borrow into the stream
   pub fn head(self: &) zipfile.Local {
     let l = arch.current();
     zipfile.Local(l.name.clone(), l.rawName.clone(), l.method, l.flags, l.crc, l.compressedSize, l.size, l.offset, l.zip64)
   }
 
+  /// Why the archive failed, as an `AnyError`, or `None` if it has not
   pub fn failure(self: &) Option[AnyError] {
     match arch.error() {
       case let Some(e) { Some[AnyError](AnyError.from(e)) }
@@ -87,11 +145,12 @@ struct ZipSplitter is StreamSplitter[zipfile.Local], Move {
     }
   }
 
+  /// How many entries have been completed
   pub fn count(self: &) usize { arch.entriesDone() }
 }
 
-// The archive in 'input' as its entries, and a Future of the archive's one answer. 'entryLimit' bounds an entry
-// that declares no size, 'maxDirectory' the central directory, 'cap' what is kept for an entry nobody is reading
+/// The archive in `input` as its entries, and a Future of the archive's one answer. `entryLimit` bounds an entry
+/// that declares no size, `maxDirectory` the central directory, `cap` what is kept for an entry nobody is reading
 pub fn zipEntries(input: PieceGen, entryLimit: u64 = 1073741824u64, maxDirectory: usize = 16777216usize,
     cap: usize = substreamCap, pool: Option[ChunkPool] = None[ChunkPool])
     Uni[actors.AsyncIterator[Result[Substream[zipfile.Local], AnyError]] + Sendable], actors.Future[Result[u64, AnyError]] {

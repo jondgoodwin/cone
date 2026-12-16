@@ -1,246 +1,250 @@
-// The calendar package: the civil calendar over the time package's
-// Timestamp. A Timestamp read as the calendar reads it is a DateTime, a Date
-// and a TimeOfDay in UTC; and RFC 3339's dates and HTTP's are written and
-// read. A DateTime is UTC, and a written offset ('+05:30') is only read, into
-// UTC; a Zone, read from a TZif file's bytes, says what offset a place has at
-// an instant, and turns an instant into the place's wall clock and a wall
-// clock into its instant or instants (none, or two, across a change).
-//
-//   mod when;
-//   import time use Timestamp;
-//   import calendar use Date, DateTime;
-//
-//   fn main() i32 {
-//     imm now = DateTime.fromTimestamp(Timestamp.now());
-//     imm today = now.date();                   // a Date: today.year(), ...
-//     imm text = now.rfc3339();                 // '2026-10-03T14:05:09.25Z'
-//     match Date.fromYmd(2026, 12, 25) {
-//       case imm d Some { ... d.daysSince(today) ... }
-//       case is None { ... }                    // no such date
-//     }
-//     match calendar.parseHttpDate("Sun, 06 Nov 1994 08:49:37 GMT") {
-//       case imm ok Ok { ... ok ... }           // a Timestamp
-//       case imm e Err { ... String() <- e ... }
-//     }
-//     0i32;
-//   }
-//
-//   Date         a year, a month and a day                       (DATE)
-//   Weekday      Monday to Sunday                                (DATE)
-//   TimeOfDay    an hour, a minute, a second, a nanosecond       (TIME OF DAY)
-//   DateTime     a Date and a TimeOfDay, in UTC                  (DATETIME)
-//   TimeError    why a text is not a date or a time              (FORMATS)
-//   Zone         the rules of one place, from a TZif file        (ZONES)
-//   Offset       the offset from UTC at an instant               (ZONES)
-//   LocalResult  what a wall clock reading is: one instant, none or two (ZONES)
-//   OffsetDateTime  a wall clock DateTime and the Offset that applied (PATTERNS)
-//
-// WHY A PACKAGE OF ITS OWN. The time package is a foundation that sync,
-// thread, fs and process import, and it needs nothing but libc. The calendar
-// writes its text into a collections String, so it sits a layer above, and
-// a program that only measures time or sleeps does not take it in.
-//
-// THE CALENDAR. The proleptic Gregorian calendar: its leap-year rule run
-// back before 1582, when it was adopted, and on past 9999, years counted
-// astronomically (year 0 is 1 BC, -1 is 2 BC), as ISO 8601 counts them.
-// Every day is 86400 seconds, as a Timestamp's is: no leap second. No names
-// of months or days but English ones, and no pattern language beyond
-// strftime's subset (PATTERNS): each fixed format is a function of its own. All of it is
-// arithmetic, no OS's. A part out of its range is never wrapped or carried
-// into a value: construction answers an Option, None for a date or a time
-// that does not exist, and reading a text a core Result.
-//
-// DATE. A year (an i32), a month (1 to 12) and a day of the month, made
-// only when the day exists. The days since 1970-01-01 are Howard Hinnant's
-// days_from_civil and civil_from_days, exact for every year a Date holds.
-//
-//   Date.fromYmd(y, m, d)           Some Date, or None: Date.fromYmd(2026,
-//                                   2, 29) is None
-//   Date.fromUnixDays(n)            the date n days after 1970-01-01
-//   d.unixDays()                    the days since 1970-01-01, negative
-//                                   before it
-//   d.year() d.month() d.day()      an i32, an i8, an i8
-//   d.weekday()                     a Weekday: Weekday.Monday to Sunday
-//   d.isoWeekday()                  ISO 8601's number for it, 1 (Monday) to 7
-//   d.dayOfYear()                   1 to 365, or 366
-//   d.isLeapYear()  d.daysInMonth()  d.daysInYear()
-//   d.addDays(n)  d.subDays(n)      n days later, or earlier
-//   d.daysSince(e)                  the days from e to d, negative when e is
-//                                   later
-//   ==  !=  <  <=  >  >=            earlier is less
-//   calendar.isLeapYear(y)          the same rules, for a year alone
-//   calendar.daysInMonth(y, m)      (0 for a month not 1 to 12)
-//
-// 'Date()' is 1970-01-01, the spelling a field's default takes. A year
-// that arithmetic carries past i32's range (about two billion years) wraps,
-// as the time package's overflow does.
-//
-// TIME OF DAY. An hour (0 to 23), a minute and a second (0 to 59) and a
-// nanosecond (0 to 999999999).
-//
-//   TimeOfDay.fromHms(h, m, s)      Some TimeOfDay, or None; a fourth
-//   TimeOfDay.fromHms(h, m, s, ns)  argument, the nanoseconds, defaults to 0
-//   tod.hour() tod.minute()         i8s
-//   tod.second()
-//   tod.nanosecond()                an i32
-//   tod.sinceMidnight()             a Duration
-//   ==  !=  <  <=  >  >=            earlier is less
-//
-// 'TimeOfDay()' is midnight.
-//
-// DATETIME. A Date and a TimeOfDay, in UTC: the calendar's reading of a
-// Timestamp, over any year a Date holds, where a Timestamp holds only 1677
-// to 2262.
-//
-//   DateTime.fromParts(date, tod)
-//   DateTime.fromYmdHms(y, mo, d, h, mi, s)       Some DateTime, or None;
-//   DateTime.fromYmdHms(y, mo, d, h, mi, s, ns)   ns defaults to 0
-//   DateTime.fromTimestamp(t)       every Timestamp has one
-//   dt.toTimestamp()                Some Timestamp, or None outside
-//                                   1677-09-21T00:12:43.145224192Z to
-//                                   2262-04-11T23:47:16.854775807Z
-//   dt.date()  dt.time()
-//   dt + d   dt - d                 a Duration later or earlier, carried
-//                                   across days, months and years
-//   dt - e                          the Duration from e to dt (wrapping past
-//                                   292 years, as a Duration does)
-//   ==  !=  <  <=  >  >=            earlier is less
-//
-// 'DateTime()' is 1970-01-01T00:00:00Z, the epoch.
-//
-// FORMATS. Each is written exactly and read strictly: the whole text, the
-// format and nothing else, every part in its range; anything else is
-// refused, never read as some other moment. A refusal is a core Result's
-// Err holding a TimeError: the byte it stopped at (from 0) and the reason,
-// and 'String() <- e' the line to show a person, 'at byte 5: the month is
-// 13, outside 01 to 12'. Cone has no '?' yet, so a caller matches it (as
-// above). What is written is a collections String. A Timestamp is written
-// and read by the package's own functions, since it is the time package's
-// type: calendar.rfc3339(t), calendar.httpDate(t) and their parsers.
-//
-// RFC 3339, in UTC: '2026-10-03T14:05:09Z'.
-//
-//   d.rfc3339()                     '2026-10-03', a full-date
-//   tod.rfc3339()                   '14:05:09', a partial-time
-//   dt.rfc3339()                    '2026-10-03T14:05:09Z'
-//   calendar.rfc3339(t)             the same, of a Timestamp
-//   out <- d, $"{dt}"               Date, TimeOfDay, DateTime write that same text by toText
-//                                   (and toDebug); Weekday writes 'Monday'
-//   out <- offset, odt              Offset '-03:00' ('+00:00' for zero, never 'Z'; leftover
-//                                   seconds '-04:56:02', which RFC 3339 cannot express);
-//                                   OffsetDateTime '2026-10-03T11:05:09-03:00'
-//   Date.parseRfc3339(text)         each reads what its type writes
-//   TimeOfDay.parseRfc3339(text)
-//   DateTime.parseRfc3339(text)
-//   calendar.parseRfc3339(text)     a Timestamp
-//
-// A fraction of a second is written only when there is one, in as few
-// digits as hold it exactly ('14:05:09.5', '14:05:09.000000001'), and read
-// in one to nine digits; more than nine is refused, not rounded. A
-// date-time is read with its offset, which RFC 3339 requires: 'Z', or
-// '+hh:mm' or '-hh:mm', converted to UTC ('-00:00' is UTC too); 't' and 'z'
-// may be lower case, as RFC 3339 allows; a space for the 'T' is refused. A
-// second of 60, a leap second, is refused, since a Timestamp does not count
-// them. RFC 3339's years are 0000 to 9999; a year outside them is written,
-// and read, in ISO 8601's expanded form, a sign and at least six digits
-// ('+010000-01-01', '-000044-03-15'), so that every DateTime is written and
-// read back. A Timestamp's text outside its range is refused, by
-// calendar.parseRfc3339, with the range.
-//
-// HTTP's dates (RFC 9110, section 5.6.7), of a Timestamp only:
-//
-//   calendar.httpDate(t)            IMF-fixdate, 'Sun, 06 Nov 1994 08:49:37
-//                                   GMT', the fraction of a second dropped
-//                                   toward the past
-//   calendar.parseHttpDate(text)    any of the three forms
-//   calendar.parseHttpDateAsOf(text, now)
-//
-// A recipient must read all three forms, RFC 9110 says, and these do:
-// IMF-fixdate, RFC 850's ('Sunday, 06-Nov-94 08:49:37 GMT') and asctime's
-// ('Sun Nov  6 08:49:37 1994'), every name case-sensitive, as HTTP-date
-// is. RFC 850's two-digit year is the latest year ending in those digits
-// that is not more than 50 years after now, as RFC 9110 rules: 'now' is
-// Timestamp.now() for parseHttpDate, and the Timestamp given to
-// parseHttpDateAsOf, for a test or a replay. The day's name must be the
-// date's: 'Mon, 06 Nov 1994' is refused, since 6 November 1994 was a
-// Sunday. A leap second is refused, as in RFC 3339.
-//
-// ZONES. A Zone is the rules of one place, made from the bytes of a TZif file
-// (RFC 8536) that the caller has read: this package reads no file. Version 2
-// and later only; a version 1 file is refused. 'fat' and 'slim' files are read
-// alike. The reading and its rules are in zone.cone's header.
-//
-//   Zone.fromTzif(bytes)            Result[Zone, TimeError]: the byte it
-//                                   stopped at and why
-//   z.offsetAt(t)                   an Offset, for any Timestamp
-//   o.seconds                       an i32, east of UTC (-10800 is UTC-03:00)
-//   o.abbr                          &str, the zone's own name for it: 'BRT',
-//                                   '-03', borrowed from the Zone
-//   o.isDst                         whether it is daylight saving time
-//
-// At the instant of a transition the new offset applies, a nanosecond before
-// it the old one; before the first listed transition the file's first time
-// type does.
-//
-// PATTERNS. A strftime subset writes and reads a date-time in any layout;
-// the directives (%Y %m %d %e %j %H %M %S %f %a %A %b %B %z %Z %%) and the
-// rules are in pattern.cone's header.
-//
-//   dt.format(pattern)          Result[String, TimeError]; this being
-//                                   UTC, %z is '+0000' and %Z 'UTC'
-//   DateTime.parse(pattern, text)  Result[DateTime, TimeError]; a %z read
-//                                   moves the result to UTC
-//   z.toOffsetDateTime(t)           an OffsetDateTime: the wall clock at t
-//                                   (.dt) and the Offset that applied (.offset)
-//   odt.format(pattern)         %z and %Z from the offset ('-0400 EDT')
-//   OffsetDateTime.parse(pattern, text)   keeps the text's wall clock and
-//                                   offset; the pattern must have a %z
-//
-// DATE STYLES. For a person, in English unless the writer's maker chose a locale
-// (the locale package's locale.set), day-month-year:
-//
-//   d.styled(DateStyle.medium)      '3 Oct 2026'
-//   d.styled(DateStyle.long)        '3 October 2026'
-//   d.styled(DateStyle.full)        'Saturday, 3 October 2026'
-//   d.styled(DateStyle.short)       '2026-10-03' ('03.10.2026' in a de writer)
-//
-// en's short form follows invariant (ISO) until en-US and en-GB are separate
-// locale ids, and will change then (m/d/y and d/m/y).
-//
-// styled is on Date, DateTime and OffsetDateTime and returns a StyledDate,
-// written by `<-` and in `$"..."`. With a time: '14:05:09' (medium and short),
-// '14:05:09 UTC' (long and full); an OffsetDateTime writes its offset
-// ('+05:30') in place of 'UTC'. In a de writer: '3. Oktober 2026',
-// 'Samstag, 3. Oktober 2026'. short is a locale's own numeric form where it has
-// one that reads one way, and ISO's elsewhere.
-//
-// LOCAL TIME. A DateTime is UTC everywhere else; here it is also read as a
-// place's wall clock, and the call says which.
-//
-//   z.toLocal(t)                    the DateTime on the wall clock at the
-//                                   Timestamp t. Every instant has one
-//   z.fromLocal(wall)               Option[LocalResult], for a wall clock
-//                                   reading given as a DateTime (its parts
-//                                   are the clock's), with the instants as
-//                                   Timestamps; None when one of its
-//                                   candidate instants is outside a
-//                                   Timestamp's range (as DateTime.toTimestamp
-//                                   says None). Otherwise:
-//     Single(t)                     the one instant
-//     Gap(before, after)            the clock skipped it (spring forward): the
-//                                   reading taken with the offset after the
-//                                   change, an instant before it, and taken
-//                                   with the offset before the change, one
-//                                   after it
-//     Ambiguous(earlier, later)     the clock read it twice (fall back): the
-//                                   first instant and the second
-//
-// Nothing is chosen for the caller: 02:30 on the night clocks go forward is a
-// Gap, never a guess. The sub-second part is kept. toLocal is total, and
-// fromLocal is right however close the zone's changes are to each other. It
-// is None for a wall clock near or beyond a Timestamp's range (1677-09-21 to
-// 2262-04-11), when any instant it tried, each offset in force within 27
-// hours of it, is outside: it never answers with a candidate missing.
+//! The civil calendar over the time package's Timestamp: dates, times of day, RFC 3339 and HTTP's dates, patterns and time zones.
+//!
+//! A Timestamp read as the calendar reads it is a [`DateTime`], a [`Date`] and a [`TimeOfDay`] in UTC;
+//! and RFC 3339's dates and HTTP's are written and read. A DateTime is UTC, and a written offset
+//! (`+05:30`) is only read, into UTC. A [`Zone`], read from a TZif file's bytes, says what offset a
+//! place has at an instant, and turns an instant into the place's wall clock and a wall clock into its
+//! instant or instants (none, or two, across a change).
+//!
+//! ```cone
+//! mod when;
+//! import time use Timestamp;
+//! import calendar use Date, DateTime;
+//!
+//! fn main() i32 {
+//!   let now = DateTime.fromTimestamp(Timestamp.now());
+//!   let today = now.date();                   // a Date: today.year(), ...
+//!   let text = now.rfc3339();                 // "2026-10-03T14:05:09.25Z"
+//!   match Date.fromYmd(2026, 12, 25) {
+//!     case let Some(d) { let n = d.daysSince(today); }
+//!     case is None { }                        // no such date
+//!   }
+//!   match calendar.parseHttpDate("Sun, 06 Nov 1994 08:49:37 GMT") {
+//!     case let Ok(ok) { let t = ok; }         // a Timestamp
+//!     case let Err(e) { let m = String() <- e; }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`Date`]: a year, a month and a day.
+//! - [`Weekday`]: Monday to Sunday.
+//! - [`TimeOfDay`]: an hour, a minute, a second, a nanosecond.
+//! - [`DateTime`]: a Date and a TimeOfDay, in UTC.
+//! - [`TimeError`]: why a text is not a date or a time.
+//! - [`Zone`]: the rules of one place, from a TZif file.
+//! - [`Offset`]: the offset from UTC at an instant.
+//! - [`LocalResult`]: what a wall clock reading is: one instant, none or two.
+//! - [`OffsetDateTime`]: a wall clock DateTime and the Offset that applied.
+//! - [`StyledDate`] and [`DateStyle`]: dates written for a person.
+//! - [`rfc3339`], [`parseRfc3339`], [`httpDate`], [`parseHttpDate`] and [`parseHttpDateAsOf`]: a
+//!   Timestamp written and read.
+//!
+//! The time package is a foundation that sync, thread, fs and process import, and it needs nothing but
+//! libc. The calendar writes its text into a collections String, so it sits a layer above, and a
+//! program that only measures time or sleeps does not take it in.
+//!
+//! # The calendar
+//!
+//! The proleptic Gregorian calendar: its leap-year rule run back before 1582, when it was adopted, and
+//! on past 9999, years counted astronomically (year 0 is 1 BC, -1 is 2 BC), as ISO 8601 counts them.
+//! Every day is 86400 seconds, as a Timestamp's is: no leap second. There are no names of months or days
+//! but English ones (a locale's, when the writer has one, in date styles), and no pattern language
+//! beyond strftime's subset: each fixed format is a function of its own. All of it is arithmetic, no
+//! OS's. A part out of its range is never wrapped or carried into a value: construction answers an
+//! Option, None for a date or a time that does not exist, and reading a text a core Result.
+//! `calendar.isLeapYear(y)` and `calendar.daysInMonth(y, m)` (0 for a month not 1 to 12) are the rules
+//! for a year or month alone.
+//!
+//! # Date and Weekday
+//!
+//! A year (an i32), a month (1 to 12) and a day of the month, made only when the day exists.
+//!
+//! - `Date.fromYmd(y, m, d)` is `Some` Date, or None: `Date.fromYmd(2026, 2, 29)` is None.
+//! - `Date.fromUnixDays(n)` is the date n days after 1970-01-01; `d.unixDays()` the days since, negative
+//!   before it.
+//! - `d.year()`, `d.month()` and `d.day()` are an i32, an i8 and an i8.
+//! - `d.weekday()` is a Weekday, `Weekday.Monday` to `Sunday`; `d.isoWeekday()` is ISO 8601's number
+//!   for it, 1 (Monday) to 7; `d.dayOfYear()` is 1 to 365, or 366.
+//! - `d.isLeapYear()`, `d.daysInMonth()` and `d.daysInYear()`.
+//! - `d.addDays(n)` and `d.subDays(n)` are n days later, or earlier; `d.daysSince(e)` is the days from
+//!   e to d, negative when e is later. The comparisons put earlier as less.
+//!
+//! `Date()` is 1970-01-01, the spelling a field's default takes. A year that arithmetic carries past
+//! i32's range (about two billion years) wraps, as the time package's overflow does.
+//!
+//! # TimeOfDay
+//!
+//! An hour (0 to 23), a minute and a second (0 to 59) and a nanosecond (0 to 999999999).
+//! `TimeOfDay.fromHms(h, m, s)` and `TimeOfDay.fromHms(h, m, s, ns)` give `Some` TimeOfDay, or None;
+//! the nanoseconds default to 0. `tod.hour()`, `minute()` and `second()` are i8s, `tod.nanosecond()` an
+//! i32, and `tod.sinceMidnight()` a Duration. `TimeOfDay()` is midnight.
+//!
+//! # DateTime
+//!
+//! A Date and a TimeOfDay, in UTC: the calendar's reading of a Timestamp, over any year a Date holds,
+//! where a Timestamp holds only 1677 to 2262.
+//!
+//! - `DateTime.fromParts(date, tod)`; `DateTime.fromYmdHms(y, mo, d, h, mi, s)` and the same with a
+//!   seventh argument, the nanoseconds (default 0), give `Some` DateTime, or None.
+//! - `DateTime.fromTimestamp(t)`: every Timestamp has one. `dt.toTimestamp()` is `Some` Timestamp, or
+//!   None outside 1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z.
+//! - `dt.date()` and `dt.time()`.
+//! - `dt + d` and `dt - d` are a Duration later or earlier, carried across days, months and years;
+//!   `dt - e` is the Duration from e to dt (wrapping past 292 years, as a Duration does).
+//!
+//! `DateTime()` is 1970-01-01T00:00:00Z, the epoch.
+//!
+//! # Formats and TimeError
+//!
+//! Each format is written exactly and read strictly: the whole text, the format and nothing else, every
+//! part in its range; anything else is refused, never read as some other moment. A refusal is a core
+//! Result's Err holding a [`TimeError`]: its public fields `at`, the byte it stopped at (from 0), and
+//! `reason`, a String; and `String() <- e` is the line to show a person, `at byte 5: the month is 13,
+//! outside 01 to 12`. Cone has no `?` yet, so a caller matches it (as above). What is written is a
+//! collections String. A Timestamp is written and read by the package's own functions, since it is the
+//! time package's type: `calendar.rfc3339(t)`, `calendar.httpDate(t)` and their parsers.
+//!
+//! # RFC 3339
+//!
+//! In UTC: `2026-10-03T14:05:09Z`.
+//!
+//! - `d.rfc3339()` is a full-date, `2026-10-03`; `tod.rfc3339()` a partial-time, `14:05:09`;
+//!   `dt.rfc3339()` is `2026-10-03T14:05:09Z`; `calendar.rfc3339(t)` the same, of a Timestamp.
+//! - `out <- d`, and `$"{dt}"`: Date, TimeOfDay and DateTime write that same text by `toText` (and
+//!   `toDebug`); Weekday writes `Monday`. An Offset writes `-03:00` (`+00:00` for zero, never `Z`;
+//!   leftover seconds `-04:56:02`, which RFC 3339 cannot express); an OffsetDateTime
+//!   `2026-10-03T11:05:09-03:00`.
+//! - `Date.parseRfc3339(text)`, `TimeOfDay.parseRfc3339(text)`, `DateTime.parseRfc3339(text)` and
+//!   `calendar.parseRfc3339(text)` (a Timestamp): each reads what its type writes.
+//!
+//! A fraction of a second is written only when there is one, in as few digits as hold it exactly
+//! (`14:05:09.5`, `14:05:09.000000001`), and read in one to nine digits; more than nine is refused, not
+//! rounded. A date-time is read with its offset, which RFC 3339 requires: `Z`, or `+hh:mm` or `-hh:mm`,
+//! converted to UTC (`-00:00` is UTC too); `t` and `z` may be lower case, as RFC 3339 allows; a space
+//! for the `T` is refused. A second of 60, a leap second, is refused, since a Timestamp does not count
+//! them. RFC 3339's years are 0000 to 9999; a year outside them is written, and read, in ISO 8601's
+//! expanded form, a sign and at least six digits (`+010000-01-01`, `-000044-03-15`), so that every
+//! DateTime is written and read back. A Timestamp's text outside its range is refused, by
+//! `calendar.parseRfc3339`, with the range.
+//!
+//! # HTTP dates
+//!
+//! RFC 9110, section 5.6.7, of a Timestamp only:
+//!
+//! - `calendar.httpDate(t)` is IMF-fixdate, `Sun, 06 Nov 1994 08:49:37 GMT`, the fraction of a second
+//!   dropped toward the past.
+//! - `calendar.parseHttpDate(text)` reads any of the three forms; `calendar.parseHttpDateAsOf(text,
+//!   now)` reads them against a `now` you give.
+//!
+//! A recipient must read all three forms, RFC 9110 says, and these do: IMF-fixdate, RFC 850's
+//! (`Sunday, 06-Nov-94 08:49:37 GMT`) and asctime's (`Sun Nov  6 08:49:37 1994`), every name
+//! case-sensitive, as HTTP-date is. RFC 850's two-digit year is the latest year ending in those digits
+//! that is not more than 50 years after now, as RFC 9110 rules: `now` is `Timestamp.now()` for
+//! `parseHttpDate`, and the Timestamp given to `parseHttpDateAsOf`, for a test or a replay. The day's
+//! name must be the date's: `Mon, 06 Nov 1994` is refused, since 6 November 1994 was a Sunday. A leap
+//! second is refused, as in RFC 3339.
+//!
+//! # Zones
+//!
+//! A Zone is the rules of one place, made from the bytes of a TZif file (RFC 8536) that the caller has
+//! read: this package reads no file. Version 2 and later only; a version 1 file is refused. `fat` and
+//! `slim` files are read alike.
+//!
+//! - `Zone.fromTzif(bytes)` is a `Result[Zone, TimeError]`: the byte it stopped at and why.
+//! - `z.offsetAt(t)` is an Offset, for any Timestamp. `o.seconds` is an i32, east of UTC (-10800 is
+//!   UTC-03:00); `o.abbr` is a `&str`, the zone's own name for it (`BRT`, `-03`), borrowed from the Zone;
+//!   `o.isDst` says whether it is daylight saving time.
+//!
+//! At the instant of a transition the new offset applies, a nanosecond before it the old one; before
+//! the first listed transition the file's first time type does. For an instant, a Zone answers the time
+//! type in force: before the first listed transition, the first time type; from one listed transition
+//! to the next, the type that transition names; from the last one on, the rule in the file's footer (a
+//! POSIX TZ string), or, when the footer is empty, the last transition's type for ever; with no
+//! transition at all, the footer's rule, or the first type.
+//!
+//! The footer's rule is `std offset [dst [offset] ,start[/time] ,end[/time]]`: the zone's standard name
+//! and offset (hours west of UTC, so `EST5` is UTC-5), and, for a zone with daylight saving time, its
+//! name, its offset (one hour east of standard when it is left out) and the rules for the day it starts
+//! and the day it ends, each `Mm.w.d` (month, week 1 to 5 with 5 the last, weekday 0 for Sunday), `Jn`
+//! (day of the year 1 to 365, counting no 29 February) or `n` (0 to 365, counting it), at a time of day
+//! (default 02:00, a signed `hh[:mm[:ss]]` up to 167 hours) in the offset in force before it. A refusal
+//! is a [`TimeError`]: the byte of the file it stopped at, from 0, and the reason.
+//!
+//! # Patterns
+//!
+//! A strftime subset writes and reads a date-time in any layout. A pattern is text with directives in
+//! it: `%Y-%m-%d %H:%M` writes `2026-10-03 14:05`. Every byte but `%` stands for itself; `%` and a
+//! letter is a directive, and `%%` is a `%`. The directives are these, and no others:
+//!
+//! - `%Y`: the year: four digits, or outside 0000 to 9999 ISO 8601's expanded form, a sign and at least
+//!   six digits (`+010000`, `-000044`).
+//! - `%m`: the month, 01 to 12. `%d`: the day of the month, 01 to 31. `%e`: the day of the month,
+//!   space-padded to two characters (` 6`). `%j`: the day of the year, 001 to 366.
+//! - `%H`: the hour, 00 to 23. `%M`: the minute, 00 to 59. `%S`: the second, 00 to 59.
+//! - `%f`: the nanosecond, nine digits (000000000 to 999999999).
+//! - `%a`: the day's name, three letters (`Sun`). `%A`: the whole name (`Sunday`).
+//! - `%b`: the month's name, three letters (`Nov`). `%B`: the whole name (`November`).
+//! - `%z`: the offset from UTC: `+hhmm` or `-hhmm` (`+0530`); written `+hhmmss` when it has seconds.
+//!   Read as `Z`, `+hhmm`, `+hh:mm`, `+hhmmss` or `+hh:mm:ss`, so that what is written is read back.
+//! - `%Z`: the offset's name, `BRT`: written only, never read, since a name such as `IST` is the name
+//!   of several zones.
+//!
+//! Names are English, as the HTTP dates' are, and are read case-sensitively. Anything else is refused,
+//! by the byte of the pattern it stopped at: an unknown directive (no `%-d`, `%E`, `%c`), a `%` at the
+//! end, and, for a pattern that is read, a directive that is named twice, a pattern with no year or no
+//! day, or one that gives both a day of the year and a month or a day of the month. What is read is
+//! read strictly, as the RFC 3339 reader's is: every digit the directive says, every part in its range,
+//! the whole text and nothing after it. A time part the pattern does not name is zero. A day's name,
+//! when the pattern has one, must be the date's.
+//!
+//! - `dt.format(pattern)` is a `Result[String, TimeError]`; this being UTC, `%z` is `+0000` and `%Z`
+//!   `UTC`.
+//! - `DateTime.parse(pattern, text)` is a `Result[DateTime, TimeError]`; a `%z` read moves the result to
+//!   UTC.
+//! - `z.toOffsetDateTime(t)` is an OffsetDateTime: the wall clock at t (`.dt`) and the Offset that
+//!   applied (`.offset`). `odt.format(pattern)` writes `%z` and `%Z` from the offset (`-0400 EDT`).
+//!   `OffsetDateTime.parse(pattern, text)` keeps the text's wall clock and offset; the pattern must
+//!   have a `%z`.
+//!
+//! # Date styles
+//!
+//! For a person, in English unless the writer's maker chose a locale (the locale package's
+//! `locale.set`), day-month-year:
+//!
+//! - `d.styled(DateStyle.medium)`: `3 Oct 2026`. `DateStyle.long`: `3 October 2026`. `DateStyle.full`:
+//!   `Saturday, 3 October 2026`. `DateStyle.short`: `2026-10-03` (`03.10.2026` in a de writer).
+//!
+//! en's short form follows invariant (ISO) until en-US and en-GB are separate locale ids, and will
+//! change then (m/d/y and d/m/y).
+//!
+//! `styled` is on Date, DateTime and OffsetDateTime and returns a StyledDate, written by `<-` and in
+//! `$"..."`. With a time: `14:05:09` (medium and short), `14:05:09 UTC` (long and full); an
+//! OffsetDateTime writes its offset (`+05:30`) in place of `UTC`. In a de writer: `3. Oktober 2026`,
+//! `Samstag, 3. Oktober 2026`. `short` is a locale's own numeric form where it has one that reads one
+//! way, and ISO's elsewhere.
+//!
+//! # Local time
+//!
+//! A DateTime is UTC everywhere else; here it is also read as a place's wall clock, and the call says
+//! which.
+//!
+//! - `z.toLocal(t)` is the DateTime on the wall clock at the Timestamp t. Every instant has one.
+//! - `z.fromLocal(wall)` is an `Option[LocalResult]`, for a wall clock reading given as a DateTime (its
+//!   parts are the clock's), with the instants as Timestamps; None when one of its candidate instants
+//!   is outside a Timestamp's range (as `DateTime.toTimestamp` says None). Otherwise, a [`LocalResult`]:
+//!   `Single(t)` is the one instant; `Gap(before, after)` means the clock skipped it (spring forward),
+//!   the reading taken with the offset after the change, an instant before it, and taken with the offset
+//!   before the change, one after it; `Ambiguous(earlier, later)` means the clock read it twice (fall
+//!   back), the first instant and the second.
+//!
+//! Nothing is chosen for the caller: 02:30 on the night clocks go forward is a Gap, never a guess. The
+//! sub-second part is kept. `toLocal` is total, and `fromLocal` is right however close the zone's
+//! changes are to each other. It is None for a wall clock near or beyond a Timestamp's range
+//! (1677-09-21 to 2262-04-11), when any instant it tried, each offset in force within 27 hours of it,
+//! is outside: it never answers with a candidate missing.
 
 mod calendar;
 
@@ -254,20 +258,20 @@ const nsPerSecond = 1000000000i64;
 // A Timestamp written and read
 // ---------------------------------------------------------------------------
 
-// RFC 3339 in UTC, as DateTime's: '2026-10-03T14:05:09.25Z'
+/// RFC 3339 in UTC, as DateTime's: '2026-10-03T14:05:09.25Z'
 pub fn rfc3339(t: Timestamp) String { DateTime.fromTimestamp(t).rfc3339() }
 
-// An RFC 3339 date-time, converted to UTC by its offset, as a Timestamp, or
-// why not
+/// An RFC 3339 date-time, converted to UTC by its offset, as a Timestamp, or
+/// why not
 pub fn parseRfc3339(text: &str) Result[Timestamp, TimeError] { parseTimestamp(text) }
 
-// HTTP's IMF-fixdate, 'Sun, 06 Nov 1994 08:49:37 GMT', the fraction of a
-// second dropped
+/// HTTP's IMF-fixdate, 'Sun, 06 Nov 1994 08:49:37 GMT', the fraction of a
+/// second dropped
 pub fn httpDate(t: Timestamp) String { httpDateOf(t) }
 
-// An HTTP date in any of its three forms, or why not; RFC 850's two-digit
-// year read against Timestamp.now()
+/// An HTTP date in any of its three forms, or why not; RFC 850's two-digit
+/// year read against Timestamp.now()
 pub fn parseHttpDate(text: &str) Result[Timestamp, TimeError] { parseHttp(text, Timestamp.now()) }
 
-// The same, RFC 850's two-digit year read against now
+/// The same, RFC 850's two-digit year read against now
 pub fn parseHttpDateAsOf(text: &str, now: Timestamp) Result[Timestamp, TimeError] { parseHttp(text, now) }

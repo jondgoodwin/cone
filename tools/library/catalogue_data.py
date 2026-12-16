@@ -138,6 +138,7 @@ DOMAINS = [
   ("The program and its machine", [
    ("env", "The process's environment: its arguments and environment variables, read, set and removed."),
    ("args", "A program's command line: a declared parser (options, typed values, defaults, generated help and errors) over a small lexer."),
+   ("config", "Layered settings for a server: defaults, a TOML file, environment variables and the command line, with typed reads whose errors name the key and the layer."),
    ("process", "Run another program and wait for it with its output captured; this program's own arguments and path."),
    ("signals", "Ctrl-C and terminate as a flag the program looks at, or as a request to shut down, so it can end cleanly."),
   ]),
@@ -155,6 +156,7 @@ DOMAINS = [
    ("sync", "What threads share safely: Arc, the futex, Mutex, Rwlock, Condvar, Semaphore and Once."),
    ("actors", "The runtime Cone's actors run on: mailboxes, behaviours and worker threads."),
    ("cancelgroups", "The one carrier of \"stop this work\" for all of Cone's concurrency."),
+   ("retry", "Backoff policies with jitter, and a retry helper with a deadline, for calls that fail now and then."),
   ]),
  ]),
  ("streaming", "Networking and streaming", "Streams first, then what is streamed: the asynchronous I/O runtime, HTTP, files, archives, compression and messages.", [

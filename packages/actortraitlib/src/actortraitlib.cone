@@ -1,57 +1,101 @@
-// The actortraitlib package: an actor trait that other packages' actors conform
-// to. An actor trait is declared whole in the package's include file, and an
-// importer makes its handle, its virtual trait and its conversion again from
-// it, as it does an actor's. This package is the sample of that, and what the
-// tests of this package check from a program that imports it: the trait,
-// 'ChunkSink'; an actor of the package that conforms, 'Counter', and says so
-// ('is ChunkSink', which an importer's compile checks again from the include file); and
-// 'feed', which sends through a handle of the trait whatever actor it holds.
+//! The actortraitlib package: an actor trait that other packages' actors conform
+//! to. An actor trait is declared whole in the package's include file, and an
+//! importer makes its handle, its virtual trait and its conversion again from
+//! it, as it does an actor's. This package is the sample of that, and what the
+//! tests of this package check from a program that imports it: the trait,
+//! `ChunkSink`; an actor of the package that conforms, `Counter`, and says so
+//! (`is ChunkSink`, which an importer's compile checks again from the include file); and
+//! `feed`, which sends through a handle of the trait whatever actor it holds.
+//!
+//! ## Example
+//!
+//! A program makes a `Counter`, sends it chunks (one through `feed`, which takes any actor that is a `ChunkSink`),
+//! and has another actor await the total:
+//!
+//! ```cone
+//! import stdio use *;
+//! import actors;
+//! import actortraitlib use *;
+//!
+//! actor Reader {
+//!   pub async fn show(self, c: Counter) {
+//!     let t = await c.total();
+//!     printStr("total "); printUInt(t); printStr("\n");
+//!   }
+//! }
+//!
+//! fn main() {
+//!   initAll();
+//!   {
+//!     let c = Counter();
+//!     c.accept(Chunk(3u64));
+//!     c.accept(Chunk(4u64));
+//!     feed(c, 10u64);
+//!     let r = Reader();
+//!     r.show(c);
+//!   }
+//!   finalAll();
+//! }
+//! ```
+//!
+//! It prints `total 17`.
 
 mod actortraitlib;
 
 import actors;
 
+/// A piece of data a [`ChunkSink`] accepts: here, a count.
 pub struct Chunk is Sendable {
+  /// The chunk's size.
   pub n: u64;
 }
 
+/// An actor trait for what accepts [`Chunk`]s and reports the total taken.
 pub actor trait ChunkSink {
+  /// Hands the sink a chunk, to be added to its total.
   pub async fn accept(self, c: Chunk);
+  /// Answers the sum of the sizes of the chunks accepted so far.
   pub async fn total(self) u64;
 }
 
+/// An actor that implements [`ChunkSink`] by summing the sizes of the chunks it is given.
 pub actor Counter is ChunkSink {
   sum: u64;
 
+  /// Makes a counter whose total is 0.
   pub fn init(self: &new) {
     *self = Self(sum: 0u64);
   }
 
+  /// Adds the chunk's size to the total.
   pub async fn accept(self, c: Chunk) {
     sum = sum + c.n;
   }
 
+  /// Answers the total so far.
   pub async fn total(self) u64 {
     sum
   }
 }
 
-// One chunk of n, sent to whatever actor the handle holds
+/// One chunk of n, sent to whatever actor the handle holds
 pub fn feed(s: ChunkSink, n: u64) {
   s.accept(Chunk(n));
 }
 
-// The same, to whatever actor conforms, called directly: a bound on the trait
-// makes no handle and no table
+/// The same, to whatever actor conforms, called directly: a bound on the trait
+/// makes no handle and no table
 pub fn feedBound[S: ChunkSink](s: S, n: u64) {
   s.accept(Chunk(n));
 }
 
-// A generic actor trait, instanced by its users at the types they send
+/// A generic actor trait, instanced by its users at the types they send
 pub actor trait Subscriber[Event] {
+  /// Delivers an event to the subscriber.
   pub async fn hear(self, e: Event);
 }
 
+/// Delivers an event to a subscriber, whatever actor type it is.
 pub fn announce[Event](s: Subscriber[Event], e: Event) {
   s.hear(e);
 }

@@ -37,8 +37,8 @@ fn syntaxReason(kind: ErrorKind) &'static str {
   }
 }
 
-// A JsonError as a DataError: Syntax, with the reason of its kind and the offset (the line and
-// column stay in the JsonError)
+/// A JsonError as a DataError: Syntax, with the reason of its kind and the offset (the line and
+/// column stay in the JsonError)
 pub fn toDataError(e: JsonError) DataError {
   var d = DataError.syntax(syntaxReason(e.kind));
   d.offset = e.offset;
@@ -49,19 +49,23 @@ pub fn toDataError(e: JsonError) DataError {
 // Writing
 // ---------------------------------------------------------------------------
 
-// The writing side. One value, then 'finish' for the text or the first failure.
+/// The writing side. One value, then `finish` for the text or the first failure.
+///
+/// It is core's `Serializer` over a `Writer`: `toJson` makes one, so a program rarely does. A
+/// map's key must be text; any other kind of key is a `Shape` error from `finish`.
 pub struct JsonSerializer is Serializer {
   w: Writer;
   keyNext: bool;      // a map's key is to come: the next text is a name
   bad: bool;          // a map's key was not text
   wrapped: List[u8];  // each open variant: 0 its value follows its name, 1 its fields went in an array, 2 it stood for a map's key and opened nothing
 
+  /// Makes a serializer that writes with options `opts`.
   pub fn init(self: &new, opts: WriteOptions) {
     *self = JsonSerializer(Writer(opts), false, false, List[u8]());
   }
 
   // True when a value of another kind than text came where a map's key belongs
-  fn notKey(self: &mut) bool {
+  fn notKey(self: &uni) bool {
     if self.keyNext {
       self.keyNext = false;
       self.bad = true;
@@ -70,7 +74,7 @@ pub struct JsonSerializer is Serializer {
     false
   }
 
-  // The text, or the first failure. The serializer is given up.
+  /// The text, or the first failure. The serializer is given up.
   pub fn finish(self) Result[String, JsonError] {
     var me = self;
     if me.bad {
@@ -80,11 +84,16 @@ pub struct JsonSerializer is Serializer {
     w.finish()
   }
 
-  pub fn boolean(self: &mut, b: bool) { if self.notKey() { return; } self.w.boolean(b); }
-  pub fn int(self: &mut, n: i64) { if self.notKey() { return; } self.w.int(n); }
-  pub fn uint(self: &mut, n: u64) { if self.notKey() { return; } self.w.uint(n); }
-  pub fn float(self: &mut, x: f64) { if self.notKey() { return; } self.w.float(x); }
-  pub fn text(self: &mut, s: &str) {
+  /// Writes a boolean as `true` or `false`.
+  pub fn boolean(self: &uni, b: bool) { if self.notKey() { return; } self.w.boolean(b); }
+  /// Writes a signed integer as a number.
+  pub fn int(self: &uni, n: i64) { if self.notKey() { return; } self.w.int(n); }
+  /// Writes an unsigned integer as a number.
+  pub fn uint(self: &uni, n: u64) { if self.notKey() { return; } self.w.uint(n); }
+  /// Writes a float as a number; NaN and infinity make `finish` fail.
+  pub fn float(self: &uni, x: f64) { if self.notKey() { return; } self.w.float(x); }
+  /// Writes text as a string, or, where a map's key belongs, as the member's name.
+  pub fn text(self: &uni, s: &str) {
     if self.keyNext {
       self.keyNext = false;
       self.w.key(s);
@@ -92,7 +101,8 @@ pub struct JsonSerializer is Serializer {
     }
     self.w.string(s);
   }
-  pub fn bytes(self: &mut, b: &Array[u8]) {
+  /// Writes bytes as an array of numbers.
+  pub fn bytes(self: &uni, b: &Array[u8]) {
     if self.notKey() { return; }
     self.w.beginArray();
     var i = 0usize;
@@ -102,17 +112,28 @@ pub struct JsonSerializer is Serializer {
     }
     self.w.endArray();
   }
-  pub fn none(self: &mut) { if self.notKey() { return; } self.w.nullValue(); }
-  pub fn beginSeq(self: &mut, len: usize) { if self.notKey() { return; } self.w.beginArray(); }
-  pub fn endSeq(self: &mut) { self.w.endArray(); }
-  pub fn beginMap(self: &mut, len: usize) { if self.notKey() { return; } self.w.beginObject(); }
-  pub fn mapKey(self: &mut) { self.keyNext = true; }
-  pub fn mapValue(self: &mut) { }
-  pub fn endMap(self: &mut) { self.w.endObject(); }
-  pub fn beginRecord(self: &mut, typeName: &str, len: usize) { if self.notKey() { return; } self.w.beginObject(); }
-  pub fn field(self: &mut, name: &str, index: usize) { self.w.key(name); }
-  pub fn endRecord(self: &mut) { self.w.endObject(); }
-  pub fn unitVariant(self: &mut, enumName: &str, index: u32, name: &str) {
+  /// Writes an absent value as `null`.
+  pub fn none(self: &uni) { if self.notKey() { return; } self.w.nullValue(); }
+  /// Opens a sequence as an array.
+  pub fn beginSeq(self: &uni, len: usize) { if self.notKey() { return; } self.w.beginArray(); }
+  /// Closes the sequence.
+  pub fn endSeq(self: &uni) { self.w.endArray(); }
+  /// Opens a map as an object.
+  pub fn beginMap(self: &uni, len: usize) { if self.notKey() { return; } self.w.beginObject(); }
+  /// Says the next value is a map entry's key, which must be text.
+  pub fn mapKey(self: &uni) { self.keyNext = true; }
+  /// Says the next value is a map entry's value.
+  pub fn mapValue(self: &uni) { }
+  /// Closes the map.
+  pub fn endMap(self: &uni) { self.w.endObject(); }
+  /// Opens a record (a struct) as an object.
+  pub fn beginRecord(self: &uni, typeName: &str, len: usize) { if self.notKey() { return; } self.w.beginObject(); }
+  /// Writes a record's field name as the member's name; its value follows.
+  pub fn field(self: &uni, name: &str, index: usize) { self.w.key(name); }
+  /// Closes the record.
+  pub fn endRecord(self: &uni) { self.w.endObject(); }
+  /// Writes a variant that holds nothing as a string of its name.
+  pub fn unitVariant(self: &uni, enumName: &str, index: u32, name: &str) {
     if self.keyNext {
       self.keyNext = false;
       self.w.key(name);
@@ -120,7 +141,9 @@ pub struct JsonSerializer is Serializer {
     }
     self.w.string(name);
   }
-  pub fn beginVariant(self: &mut, enumName: &str, index: u32, name: &str, len: usize) {
+  /// Opens a variant that holds data: an object of one member named for the variant (its value
+  /// an array of the fields when there are other than one).
+  pub fn beginVariant(self: &uni, enumName: &str, index: u32, name: &str, len: usize) {
     // A variant standing for a map's key opens nothing; the 2 keeps its endVariant from closing the
     // variant around it. The key path never reaches the Writer: finish() reports `bad` first.
     if self.notKey() { self.wrapped.push(2u8); return; }
@@ -130,7 +153,8 @@ pub struct JsonSerializer is Serializer {
     if inArray { self.w.beginArray(); }
     self.wrapped.push(if inArray { 1u8 } else { 0u8 });
   }
-  pub fn endVariant(self: &mut) {
+  /// Closes the variant opened by `beginVariant`.
+  pub fn endVariant(self: &uni) {
     if self.wrapped.len() == 0usize { return; }
     let how = *self.wrapped[self.wrapped.len() - 1usize];
     self.wrapped.pop();
@@ -140,18 +164,18 @@ pub struct JsonSerializer is Serializer {
   }
 }
 
-// The compact JSON text of a value of a type that is Serialize: a number, a bool, a String, or a
-// type that declares 'is Serialize' (a struct that writes nothing more is walked field by field).
-// Any other type is refused at the call, naming it.
+/// The compact JSON text of a value of a type that is Serialize: a number, a bool, a String, or a
+/// type that declares `is Serialize` (a struct that writes nothing more is walked field by field).
+/// Any other type is refused at the call, naming it.
 pub fn toJson[T](v: &T) Result[String, JsonError] where T is Serialize {
   let opts = WriteOptions.standard();
   toJsonWith(v, &opts)
 }
 
-// The same with the writer's options: 'WriteOptions(2usize, false)' indents by two spaces
+/// The same with the writer's options: `WriteOptions(2usize, false)` indents by two spaces
 pub fn toJsonWith[T](v: &T, opts: &WriteOptions) Result[String, JsonError] where T is Serialize {
   var s = JsonSerializer(*opts);
-  serializeValue[T](v, &mut s);
+  serializeValue[T](v, &uni s);
   s.finish()
 }
 
@@ -159,17 +183,17 @@ pub fn toJsonWith[T](v: &T, opts: &WriteOptions) Result[String, JsonError] where
 // Reading
 // ---------------------------------------------------------------------------
 
-// The reading side, over a Reader. Take one from 'jsonDeserializer(text)'.
+/// The reading side, over a Reader. Take one from `jsonDeserializer(text)`.
 pub struct JsonDeserializer['a] is Deserializer {
   reader: Reader['a];
   has: bool;          // an event is peeked and not yet taken
   ev: Event;
   objects: List[bool];  // each open variant: written as an object (it holds a value), not a bare name
 
-  // Where the last token read starts, in bytes
+  /// Where the last token read starts, in bytes
   pub fn offset(self: &) usize { self.reader.offset() }
 
-  // A DataError placed at the last token read, unless it already has a place
+  /// A DataError placed at the last token read, unless it already has a place
   pub fn located(self: &, e: DataError) DataError {
     var d = e;
     if d.offset == 0usize { d.offset = self.reader.offset(); }
@@ -177,20 +201,20 @@ pub struct JsonDeserializer['a] is Deserializer {
   }
 
   // The next event from the Reader
-  fn pull(self: &mut) Result[Event, DataError] {
+  fn pull(self: &uni) Result[Event, DataError] {
     match self.reader.next() {
       case let Ok(ev) { Ok[Event, DataError](ev) }
       case let Err(e) { Err[Event, DataError](toDataError(e)) }
     }
   }
-  fn take(self: &mut) Result[Event, DataError] {
+  fn take(self: &uni) Result[Event, DataError] {
     if self.has {
       self.has = false;
       return Ok[Event, DataError](self.ev);
     }
     self.pull()
   }
-  fn look(self: &mut) Result[Event, DataError] {
+  fn look(self: &uni) Result[Event, DataError] {
     if !self.has {
       self.ev = self.pull()?;
       self.has = true;
@@ -211,14 +235,16 @@ pub struct JsonDeserializer['a] is Deserializer {
     }
   }
 
-  pub fn readBool(self: &mut) Result[bool, DataError] {
+  /// Reads `true` or `false`.
+  pub fn readBool(self: &uni) Result[bool, DataError] {
     match self.take()? {
       case is True { Ok[bool, DataError](true) }
       case is False { Ok[bool, DataError](false) }
       else { Err[bool, DataError](self.wrong("expected true or false")) }
     }
   }
-  pub fn readInt(self: &mut) Result[i64, DataError] {
+  /// Reads a number that is a whole value in i64's range.
+  pub fn readInt(self: &uni) Result[i64, DataError] {
     match self.take()? {
       case is Number {
         match numberI64(self.reader.text()) {
@@ -229,7 +255,8 @@ pub struct JsonDeserializer['a] is Deserializer {
       else { Err[i64, DataError](self.wrong("expected a number")) }
     }
   }
-  pub fn readUInt(self: &mut) Result[u64, DataError] {
+  /// Reads a number that is a whole value in u64's range.
+  pub fn readUInt(self: &uni) Result[u64, DataError] {
     match self.take()? {
       case is Number {
         match numberU64(self.reader.text()) {
@@ -240,7 +267,8 @@ pub struct JsonDeserializer['a] is Deserializer {
       else { Err[u64, DataError](self.wrong("expected a number")) }
     }
   }
-  pub fn readFloat(self: &mut) Result[f64, DataError] {
+  /// Reads any number, as the nearest f64.
+  pub fn readFloat(self: &uni) Result[f64, DataError] {
     match self.take()? {
       case is Number {
         match numberF64(self.reader.text()) {
@@ -251,12 +279,15 @@ pub struct JsonDeserializer['a] is Deserializer {
       else { Err[f64, DataError](self.wrong("expected a number")) }
     }
   }
-  pub fn readTextInto(self: &mut, out: &uni TextOut) Result[void, DataError] {
+  /// Reads a string (or a member's name) and writes its decoded text into `out`.
+  pub fn readTextInto(self: &uni, out: &uni TextOut) Result[void, DataError] {
     let ev = self.take()?;
     if ev == Event.Text || ev == Event.Key { out <- self.reader.text(); return Ok[void, DataError](nil); }
     Err[void, DataError](self.wrong("expected a string"))
   }
-  pub fn matchField(self: &mut, names: &<FieldNames) Result[usize, DataError] {
+  /// Reads a member's name and answers which of `names` it is, or the count of names when the
+  /// type has no such field (the caller then skips the value).
+  pub fn matchField(self: &uni, names: &<FieldNames) Result[usize, DataError] {
     let ev = self.take()?;
     if ev != Event.Key { return Err[usize, DataError](self.wrong("expected a member name")); }
     let n = names.count();
@@ -268,40 +299,48 @@ pub struct JsonDeserializer['a] is Deserializer {
     }
     Ok[usize, DataError](found)
   }
-  pub fn readNone(self: &mut) Result[bool, DataError] {
+  /// Answers whether the next value is `null`, taking it if so.
+  pub fn readNone(self: &uni) Result[bool, DataError] {
     if self.look()? == Event.Null {
       self.has = false;
       return Ok[bool, DataError](true);
     }
     Ok[bool, DataError](false)
   }
-  pub fn beginSeq(self: &mut) Result[void, DataError] {
+  /// Reads the `[` that opens a sequence.
+  pub fn beginSeq(self: &uni) Result[void, DataError] {
     if self.take()? != Event.StartArray { return Err[void, DataError](self.wrong("expected an array")); }
     Ok[void, DataError](nil)
   }
-  pub fn nextElement(self: &mut) Result[bool, DataError] {
+  /// Answers whether another element follows; false, taking the `]`, at the end.
+  pub fn nextElement(self: &uni) Result[bool, DataError] {
     if self.look()? == Event.EndArray {
       self.has = false;
       return Ok[bool, DataError](false);
     }
     Ok[bool, DataError](true)
   }
-  pub fn beginMap(self: &mut) Result[void, DataError] {
+  /// Reads the `{` that opens a map.
+  pub fn beginMap(self: &uni) Result[void, DataError] {
     if self.take()? != Event.StartObject { return Err[void, DataError](self.wrong("expected an object")); }
     Ok[void, DataError](nil)
   }
-  pub fn nextEntry(self: &mut) Result[bool, DataError] {
+  /// Answers whether another map entry follows; false, taking the `}`, at the end.
+  pub fn nextEntry(self: &uni) Result[bool, DataError] {
     if self.look()? == Event.EndObject {
       self.has = false;
       return Ok[bool, DataError](false);
     }
     Ok[bool, DataError](true)
   }
-  pub fn beginRecord(self: &mut, typeName: &str) Result[void, DataError] {
+  /// Reads the `{` that opens a record (a struct).
+  pub fn beginRecord(self: &uni, typeName: &str) Result[void, DataError] {
     if self.take()? != Event.StartObject { return Err[void, DataError](self.wrong("expected an object")); }
     Ok[void, DataError](nil)
   }
-  pub fn nextField(self: &mut) Result[FieldKey, DataError] {
+  /// Answers `FieldKey.Name` when another member follows (its name is still to be matched), or
+  /// `FieldKey.End`, taking the `}`, at the end.
+  pub fn nextField(self: &uni) Result[FieldKey, DataError] {
     let ev = self.look()?;
     if ev == Event.EndObject {
       self.has = false;
@@ -310,9 +349,9 @@ pub struct JsonDeserializer['a] is Deserializer {
     // The name stays peeked: 'matchField' or 'readTextInto' takes it
     Ok[FieldKey, DataError](FieldKey.Name)
   }
-  // A variant is a bare string (a variant that holds nothing) or an object of one member named for it,
-  // whose value is what it holds. Which one is seen is kept for 'matchVariant' and 'endVariant'
-  pub fn beginVariant(self: &mut) Result[FieldKey, DataError] {
+  /// A variant is a bare string (a variant that holds nothing) or an object of one member named for it,
+  /// whose value is what it holds. Which one is seen is kept for `matchVariant` and `endVariant`
+  pub fn beginVariant(self: &uni) Result[FieldKey, DataError] {
     let ev = self.look()?;
     if ev == Event.Text {
       self.objects.push(false);
@@ -326,7 +365,10 @@ pub struct JsonDeserializer['a] is Deserializer {
     self.take()?;
     Err[FieldKey, DataError](self.wrong("expected a variant: a name or an object of one member"))
   }
-  pub fn matchVariant(self: &mut, names: &<VariantNames) Result[usize, DataError] {
+  /// Reads the variant's name and answers which of `names` it is. A name the enum does not have
+  /// is an `Unknown` error at the name's byte, and a name that holds (or lacks) a value against
+  /// what was written is a type error.
+  pub fn matchVariant(self: &uni, names: &<VariantNames) Result[usize, DataError] {
     let ev = self.take()?;
     let object = self.objects.len() != 0usize && *self.objects[self.objects.len() - 1usize];
     let want = if object { Event.Key } else { Event.Text };
@@ -347,7 +389,8 @@ pub struct JsonDeserializer['a] is Deserializer {
     }
     Err[usize, DataError](self.located(DataError(DataErrorKind.Unknown, "unknown variant", names.enumName(), "", 0usize)))
   }
-  pub fn endVariant(self: &mut) Result[void, DataError] {
+  /// Reads the end of the variant begun by `beginVariant`.
+  pub fn endVariant(self: &uni) Result[void, DataError] {
     if self.objects.len() == 0usize { return Ok[void, DataError](nil); }
     let object = *self.objects[self.objects.len() - 1usize];
     self.objects.pop();
@@ -356,7 +399,8 @@ pub struct JsonDeserializer['a] is Deserializer {
     }
     Ok[void, DataError](nil)
   }
-  pub fn skipValue(self: &mut) Result[void, DataError] {
+  /// Skips the next value, all of it (an array or object with its contents).
+  pub fn skipValue(self: &uni) Result[void, DataError] {
     var depth = 0usize;
     while true {
       let ev = self.take()?;
@@ -370,30 +414,33 @@ pub struct JsonDeserializer['a] is Deserializer {
     Ok[void, DataError](nil)
   }
 
-  // After the value: nothing but white space may follow
-  pub fn finish(self: &mut) Result[void, DataError] {
+  /// After the value: nothing but white space may follow
+  pub fn finish(self: &uni) Result[void, DataError] {
     let ev = self.take()?;
     if ev != Event.Done { return Err[void, DataError](self.wrong("text after the JSON value")); }
     Ok[void, DataError](nil)
   }
 }
 
+/// A deserializer over `text`, which it borrows: what `fromJson` makes and walks.
 pub fn jsonDeserializer(text: &'a Array[u8]) JsonDeserializer['a] {
   JsonDeserializer(reader(text), false, Event.Done, List[bool]())
 }
 
-// A value of type T read from JSON text, built on the heap: 'fromJson[Person](text)'. A failure is a
-// DataError: Syntax for text that is not JSON, Type for a value of the wrong kind, Range for a
-// number that does not fit, Missing for a member that is not there, with the field's name. Its
-// 'offset' is the byte of the text where it was found.
+/// A value of type T read from JSON text, built on the heap: `fromJson[Person](text)`.
+///
+/// A failure is a
+/// DataError: Syntax for text that is not JSON, Type for a value of the wrong kind, Range for a
+/// number that does not fit, Missing for a member that is not there, with the field's name. Its
+/// `offset` is the byte of the text where it was found.
 pub fn fromJson[T](text: &Array[u8]) Result[T, DataError] where T is Deserialize[T] {
   fromJsonIn[T](text, heapRegion())
 }
 
-// The same, built in 'region' (a String's block): 'fromJsonIn[Person](text, arena.region)'
+/// The same, built in `region` (a String's block): `fromJsonIn[Person](text, arena.region)`
 pub fn fromJsonIn[T](text: &Array[u8], region: *MemRegion) Result[T, DataError] where T is Deserialize[T] {
   var d = jsonDeserializer(text);
-  match deserializeValue[T](&mut d, region) {
+  match deserializeValue[T](&uni d, region) {
     case let Ok(v) {
       match d.finish() {
         case is Ok { Ok[T, DataError](v) }

@@ -30,6 +30,10 @@
 // The model is the linear stack every editor uses (a new command after an undo throws the redo
 // branch away); an undo TREE (Emacs undo-tree, Vim) is not built.
 
+/// An undo and redo history of the commands of any editor, where `C` is the editor's own command type.
+///
+/// The editor changes its document itself, then records the change with `push`; the history
+/// only stores, groups and replays. See the notes at the top of the file for groups and merging.
 pub struct History[C] {
   cmds: List[C];                 // every recorded command, oldest first
   ends: List[usize];             // for each group, the index in cmds just after its last command
@@ -40,6 +44,7 @@ pub struct History[C] {
   mergeOk: bool = false;         // the last group may take another command by merging
   saved: i64 = 0i64;             // the value of 'top' at the save point, or -1 when it is out of reach
 
+  /// An empty history, with its save point at the start.
   pub fn make() History[C] {
     History[C](List[C](), List[usize](), List[u32]())
   }
@@ -62,7 +67,7 @@ pub struct History[C] {
 
   // ---- recording ----
 
-  // Begins a group; commands pushed until the matching 'close' undo and redo together
+  /// Begins a group; commands pushed until the matching `close` undo and redo together
   pub fn open(self: &mut, tag: u32) {
     if depth == 0u32 {
       dropRedo();
@@ -72,7 +77,7 @@ pub struct History[C] {
     depth = depth + 1u32;
   }
 
-  // Ends a group. An empty group leaves no step behind
+  /// Ends a group. An empty group leaves no step behind
   pub fn close(self: &mut) {
     if depth == 0u32 {return;}
     depth = depth - 1u32;
@@ -86,7 +91,7 @@ pub struct History[C] {
     }
   }
 
-  // Records a command that has ALREADY been applied. Outside a group it is a group of one
+  /// Records a command that has ALREADY been applied. Outside a group it is a group of one
   pub fn push(self: &mut, cmd: C, tag: u32) {
     if depth > 0u32 {
       cmds.push(cmd);
@@ -100,8 +105,8 @@ pub struct History[C] {
     mergeOk = true;
   }
 
-  // Like 'push', but offers the command to the previous step first: merge(prev, next) changes prev to
-  // include next and answers true, or answers false and nothing changes
+  /// Like `push`, but offers the command to the previous step first: merge(prev, next) changes prev to
+  /// include next and answers true, or answers false and nothing changes
   pub fn pushMerging[M: fn(prev: &mut C, next: &C) bool](self: &mut, cmd: C, tag: u32, merge: &M) {
     if depth == 0u32 && mergeOk && top > 0usize && top == ends.len() && *tags[top - 1usize] == tag
         && startOf(top - 1usize) + 1usize == *ends[top - 1usize] {
@@ -111,19 +116,24 @@ pub struct History[C] {
     push(cmd, tag);
   }
 
-  // The next 'pushMerging' starts a new step
+  /// The next `pushMerging` starts a new step
   pub fn breakMerge(self: &mut) {mergeOk = false;}
 
   // ---- replay ----
 
+  /// Whether there is a step to undo.
   pub fn canUndo(self: &) bool {top > 0usize}
+  /// Whether there is an undone step to redo.
   pub fn canRedo(self: &) bool {top < ends.len()}
+  /// How many steps can be undone.
   pub fn undoCount(self: &) usize {top}
+  /// How many steps can be redone.
   pub fn redoCount(self: &) usize {ends.len() - top}
+  /// How many commands are stored, in all steps.
   pub fn commandCount(self: &) usize {cmds.len()}
 
-  // Undoes the latest step: apply(target, command, true) for each command of it, last to first.
-  // False when there is nothing to undo
+  /// Undoes the latest step: apply(target, command, true) for each command of it, last to first.
+  /// False when there is nothing to undo
   pub fn undo[T, F: fn(target: &mut T, c: &C, undoing: bool)](self: &mut, target: &mut T, apply: &F) bool {
     if depth > 0u32 || top == 0usize {return false;}
     let lo = startOf(top - 1usize);
@@ -137,7 +147,7 @@ pub struct History[C] {
     true
   }
 
-  // Redoes the step undone last: apply(target, command, false) for each command, first to last
+  /// Redoes the step undone last: apply(target, command, false) for each command, first to last
   pub fn redo[T, F: fn(target: &mut T, c: &C, undoing: bool)](self: &mut, target: &mut T, apply: &F) bool {
     if depth > 0u32 || top >= ends.len() {return false;}
     let lo = startOf(top);
@@ -152,19 +162,21 @@ pub struct History[C] {
     true
   }
 
-  // The tag of the step undo would undo (0 when there is none)
+  /// The tag of the step undo would undo (0 when there is none)
   pub fn undoTag(self: &) u32 {if top > 0usize {*tags[top - 1usize]} else {0u32}}
 
   // ---- the save point ----
 
+  /// Remembers that the document is saved now, and stops merging into the last step.
   pub fn markSaved(self: &mut) {
     saved = i64.from(top);
     mergeOk = false;
   }
 
+  /// Whether the history stands anywhere but at the save point.
   pub fn isDirty(self: &) bool {saved != i64.from(top)}
 
-  // Forgets all steps (a document was reloaded)
+  /// Forgets all steps (a document was reloaded)
   pub fn clear(self: &mut) {
     cmds.clear();
     ends.clear();

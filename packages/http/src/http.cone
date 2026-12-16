@@ -1,118 +1,237 @@
-// The http package: HTTP's messages as data, the same for every version of
-// the protocol. A request is a method, a target, an authority and header
-// fields; a response is a status and header fields; and each may have a
-// body, whose length is known, unknown, or nothing. What travels on the wire
-// is each version's own business -- HTTP/1.1's lines of text (the http1
-// package), HTTP/2's and HTTP/3's binary frames (packages to come) -- and
-// none of it is here, so the three cores take and give these same types and
-// a client above them never asks which version carried a message.
-//
-//   mod fetch;
-//   import http use *;
-//
-//   fn main() {
-//     mut req = RequestHead.make("GET", "/tiles/7/12.bin", "example.com");
-//     req.headers.add("Accept", "application/octet-stream");
-//     req.headers.add("Range", "bytes=0-65535");
-//     ...                                       // handed to a core to send
-//     match resp.headers.get("content-type") {  // names compare ignoring case
-//       case imm v Some { ... v ... }           // the first field's value
-//       case is None[&Array[u8]] { ... }
-//     }
-//     if http.isSuccess(resp.status) { ... }
-//   }
-//
-//   Method  methodOf(token)  methodToken(m)  isSafe(m)  isIdempotent(m)  (METHODS)
-//   Version: Http10, Http11, Http2, Http3
-//   reasonPhrase(code)  isInformational(code) ... isServerError(code)    (STATUS)
-//   responseHasBody(method, code)
-//   HttpHeaders  h.add(name, value)  h.set  h.remove  h.get  h.count  h.has  (FIELDS)
-//     h.hasToken(name, token)  h.joined(name)  h.len()  h.nameAt(i)  h.valueAt(i)
-//     h.clone()  h.clear()
-//   isToken(s)  checkFieldName(s)  checkFieldValue(s)  trimOws(s)
-//   RequestHead.make(method, target, authority)  RequestHead()     (HEADS)
-//     r.method  r.methodName()  r.target  r.authority  r.scheme  r.version  r.headers
-//   ResponseHead.make(status)  ResponseHead()
-//     r.status  r.version  r.headers
-//   BodyLength()  .sized(n)  .unsized()  b.kind  b.length          (BODIES)
-//   HttpError: e.kind  e.status  e.noResponse  e.detail  String() <- e     (ERRORS)
-//     e.code  e.scope  e.isRetrySafe()  HttpError.coded(kind, code, scope, detail)
-//   ErrorKind: Malformed TooLarge Unsupported Closed TimedOut Refused Reset Overloaded
-//   ErrorScope: Stream Connection
-//
-// METHODS. A method is a token, compared case-sensitively ('get' is not
-// GET). The nine RFC 9110 and RFC 5789 define are variants of Method; any
-// other token is Method.Other, and a request head keeps its spelling.
-// 'isSafe' (GET, HEAD, OPTIONS, TRACE) and 'isIdempotent' (those, PUT and
-// DELETE) are RFC 9110's section 9.2: a request may be retried
-// automatically only when its method is idempotent (the client layer's rule,
-// not a core's).
-//
-// STATUS. A status is its three-digit code, a u16. 'reasonPhrase' is the
-// RFC's phrase for the codes it registers (RFC 9110, and 103, 428, 429, 431
-// and 511 from the RFCs that added them), "" for any other. A version that
-// writes a phrase (HTTP/1.1) writes this one; a phrase received is dropped,
-// since RFC 9110 says a client should ignore it and HTTP/2 and HTTP/3 have
-// none. 'responseHasBody' is the rule every version shares: a response to
-// HEAD, and a 1xx, 204 or 304, has no body, whatever its fields say.
-//
-// FIELDS. HttpHeaders is a message's header (or trailer) fields in the order
-// they came or were added, a name repeated as often as it was: RFC 9110
-// lets a recipient join a repeated field's values with commas, but not
-// Set-Cookie's, so nothing is joined unless 'joined' is asked. Names are
-// compared ignoring ASCII case and kept as written; HTTP/2 and HTTP/3 write
-// them in lower case themselves. 'add' checks a field against RFC 9110's
-// section 5: the name a token, the value visible characters (and bytes 0x80
-// and above, obs-text) with spaces and tabs only inside it, never CR, LF or
-// NUL; a value's spaces and tabs at either end are dropped first, as they
-// are no part of it. A field that fails is not added, and 'add' says false:
-// so a HttpHeaders holds only fields any version may send. 'checkFieldName' and
-// 'checkFieldValue' say why one fails ("" when it does not), for a parser's
-// error. 'hasToken' asks whether a comma-separated list field (Connection,
-// Transfer-Encoding, Expect) has a member, ignoring case. Names, methods,
-// reason phrases and error details are text, a '&str'; a field's value is
-// bytes, a '&Array[u8]', since it may hold obs-text, which is not UTF-8.
-//
-// HEADS. A RequestHead is the request's method, its target (the path and
-// query, '/a/b?c'), its authority ('example.com:8080': HTTP/1.1 writes it as
-// Host, HTTP/2 and HTTP/3 as ':authority'), its scheme ('http' or 'https',
-// which only HTTP/2 and HTTP/3 send) and its version (the one it travelled
-// by: a core sets it), with the header fields beside them. Host is never
-// one of its fields: a core moves it into the authority as it reads it. A
-// ResponseHead is a status and fields. Framing fields (Content-Length,
-// Transfer-Encoding) are a core's to read and write, not the program's: a
-// body's length is said with a BodyLength.
-//
-// BODIES. What a core knows of a body when its head arrives, or is told of
-// one it is to send: there is none (Empty); exactly n bytes (Sized); or
-// bytes until the stream ends (Unsized: HTTP/1.1's chunked coding or a
-// connection's close, HTTP/2's and HTTP/3's end of stream).
-//
-// ERRORS. Why an exchange or a connection failed: the kind, a closed set
-// every version can say -- Malformed (the peer broke the protocol), TooLarge
-// (a configured bound was passed), Unsupported (something this
-// implementation does not do), Closed (the connection ended mid-message),
-// TimedOut (a deadline passed), Refused (the peer did not process the
-// request: HTTP/2's REFUSED_STREAM or HTTP/3's H3_REQUEST_REJECTED, a
-// request above a GOAWAY's last stream, or one never sent; safe to retry on
-// another connection whatever its method, RFC 9113 section 8.7), Reset (the
-// peer, or this end, reset the one stream: HTTP/2's RST_STREAM, HTTP/3's
-// RESET_STREAM), Overloaded (the buffer pool would not give room for the
-// bytes, iobuf's tryMake refusing: not a message too big, a moment that is
-// not right, so a caller may come back later); the status a server would answer it with (400, 408, 431,
-// 501, 505; 0 for none); 'noResponse', whether no byte of the response had
-// arrived, which, with an idempotent method, is when a client may retry on
-// a fresh connection (the client layer's decision); 'code', the protocol's
-// own error code where it named one (HTTP/2's u32, HTTP/3's up to 2^62-1;
-// None for HTTP/1.1, which has none); 'scope', what the failure ended: one
-// Stream of a multiplexed connection, or the whole Connection (every
-// HTTP/1.1 failure is the connection's); and one line saying what was
-// wrong.
-//
-// URLs are the url package's, and the request and response with their
-// bodies the client layer's (httpclient). Not here yet: typed accessors for
-// particular fields (content types, ranges, caching); cookies; a body's
-// content codings.
+//! The http package: HTTP's messages as data, the same for every version of
+//! the protocol. A request is a method, a target, an authority and header
+//! fields; a response is a status and header fields; and each may have a
+//! body, whose length is known, unknown, or nothing. What travels on the wire
+//! is each version's own business -- HTTP/1.1's lines of text (the http1
+//! package), HTTP/2's and HTTP/3's binary frames (packages to come) -- and
+//! none of it is here, so the three cores take and give these same types and
+//! a client above them never asks which version carried a message.
+//!
+//! ```cone
+//! mod fetch;
+//! import http use *;
+//!
+//! fn main() {
+//!   var req = RequestHead.make("GET", "/tiles/7/12.bin", "example.com");
+//!   req.headers.add("Accept", "application/octet-stream");
+//!   req.headers.add("Range", "bytes=0-65535");
+//!   let resp = ResponseHead.make(200u16);      // as a core would hand it back
+//!   match resp.headers.get("content-type") {   // names compare ignoring case
+//!     case let Some(v) {}                      // the first field's value
+//!     case is None[&Array[u8]] {}
+//!   }
+//!   if isSuccess(resp.status) {}
+//! }
+//! ```
+//!
+//! The names, by file:
+//!
+//! ```text
+//! Method methodOf(token)  methodToken(m)  isSafe(m)  isIdempotent(m)  (METHODS)
+//! Version: Http10, Http11, Http2, Http3
+//! reasonPhrase(code)  isInformational(code) ... isServerError(code)    (STATUS)
+//! responseHasBody(method, code)
+//! HttpHeaders  h.add(name, value)  h.set  h.remove  h.get  h.count  h.has  (FIELDS)
+//!   h.hasToken(name, token)  h.joined(name)  h.len()  h.nameAt(i)  h.valueAt(i)
+//!   h.clone()  h.clear()
+//! isToken(s)  checkFieldName(s)  checkFieldValue(s)  trimOws(s)
+//! RequestHead.make(method, target, authority)  RequestHead()     (HEADS)
+//!   r.method  r.methodName()  r.target  r.authority  r.scheme  r.version  r.headers
+//! ResponseHead.make(status)  ResponseHead()
+//!   r.status  r.version  r.headers
+//! BodyLength()  .sized(n)  .unsized()  b.kind  b.length          (BODIES)
+//! HttpError: e.kind  e.status  e.noResponse  e.detail  String() <- e     (ERRORS)
+//!   e.code  e.scope  e.isRetrySafe()  HttpError.coded(kind, code, scope, detail)
+//! ErrorKind: Malformed TooLarge Unsupported Closed TimedOut Refused Reset Overloaded
+//! ErrorScope: Stream Connection
+//! ```
+//!
+//! ## Methods
+//!
+//! A method is a token, compared case-sensitively (`get` is not
+//! GET). The nine RFC 9110 and RFC 5789 define are variants of Method; any
+//! other token is Method.Other, and a request head keeps its spelling.
+//! `isSafe` (GET, HEAD, OPTIONS, TRACE) and `isIdempotent` (those, PUT and
+//! DELETE) are RFC 9110's section 9.2: a request may be retried
+//! automatically only when its method is idempotent (the client layer's rule,
+//! not a core's).
+//!
+//! ## Status
+//!
+//! A status is its three-digit code, a u16. `reasonPhrase` is the
+//! RFC's phrase for the codes it registers (RFC 9110, and 103, 428, 429, 431
+//! and 511 from the RFCs that added them), "" for any other. A version that
+//! writes a phrase (HTTP/1.1) writes this one; a phrase received is dropped,
+//! since RFC 9110 says a client should ignore it and HTTP/2 and HTTP/3 have
+//! none. `responseHasBody` is the rule every version shares: a response to
+//! HEAD, and a 1xx, 204 or 304, has no body, whatever its fields say.
+//!
+//! ## Fields
+//!
+//! HttpHeaders is a message's header (or trailer) fields in the order
+//! they came or were added, a name repeated as often as it was: RFC 9110
+//! lets a recipient join a repeated field's values with commas, but not
+//! Set-Cookie's, so nothing is joined unless `joined` is asked. Names are
+//! compared ignoring ASCII case and kept as written; HTTP/2 and HTTP/3 write
+//! them in lower case themselves. `add` checks a field against RFC 9110's
+//! section 5: the name a token, the value visible characters (and bytes 0x80
+//! and above, obs-text) with spaces and tabs only inside it, never CR, LF or
+//! NUL; a value's spaces and tabs at either end are dropped first, as they
+//! are no part of it. A field that fails is not added, and `add` says false:
+//! so a HttpHeaders holds only fields any version may send. `checkFieldName` and
+//! `checkFieldValue` say why one fails ("" when it does not), for a parser's
+//! error. `hasToken` asks whether a comma-separated list field (Connection,
+//! Transfer-Encoding, Expect) has a member, ignoring case. Names, methods,
+//! reason phrases and error details are text, a `&str`; a field's value is
+//! bytes, a `&Array[u8]`, since it may hold obs-text, which is not UTF-8.
+//!
+//! ## Heads
+//!
+//! A RequestHead is the request's method, its target (the path and
+//! query, `/a/b?c`), its authority (`example.com:8080`: HTTP/1.1 writes it as
+//! Host, HTTP/2 and HTTP/3 as `:authority`), its scheme (`http` or `https`,
+//! which only HTTP/2 and HTTP/3 send) and its version (the one it travelled
+//! by: a core sets it), with the header fields beside them. Host is never
+//! one of its fields: a core moves it into the authority as it reads it. A
+//! ResponseHead is a status and fields. Framing fields (Content-Length,
+//! Transfer-Encoding) are a core's to read and write, not the program's: a
+//! body's length is said with a BodyLength.
+//!
+//! ## Bodies
+//!
+//! What a core knows of a body when its head arrives, or is told of
+//! one it is to send: there is none (Empty); exactly n bytes (Sized); or
+//! bytes until the stream ends (Unsized: HTTP/1.1's chunked coding or a
+//! connection's close, HTTP/2's and HTTP/3's end of stream).
+//!
+//! ## Errors
+//!
+//! Why an exchange or a connection failed: the kind, a closed set
+//! every version can say -- Malformed (the peer broke the protocol), TooLarge
+//! (a configured bound was passed), Unsupported (something this
+//! implementation does not do), Closed (the connection ended mid-message),
+//! TimedOut (a deadline passed), Refused (the peer did not process the
+//! request: HTTP/2's REFUSED_STREAM or HTTP/3's H3_REQUEST_REJECTED, a
+//! request above a GOAWAY's last stream, or one never sent; safe to retry on
+//! another connection whatever its method, RFC 9113 section 8.7), Reset (the
+//! peer, or this end, reset the one stream: HTTP/2's RST_STREAM, HTTP/3's
+//! RESET_STREAM), Overloaded (the buffer pool would not give room for the
+//! bytes, iobuf's tryMake refusing: not a message too big, a moment that is
+//! not right, so a caller may come back later); the status a server would answer it with (400, 408, 431,
+//! 501, 505; 0 for none); `noResponse`, whether no byte of the response had
+//! arrived, which, with an idempotent method, is when a client may retry on
+//! a fresh connection (the client layer's decision); `code`, the protocol's
+//! own error code where it named one (HTTP/2's u32, HTTP/3's up to 2^62-1;
+//! None for HTTP/1.1, which has none); `scope`, what the failure ended: one
+//! Stream of a multiplexed connection, or the whole Connection (every
+//! HTTP/1.1 failure is the connection's); and one line saying what was
+//! wrong.
+//!
+//! ## Working with fields
+//! `add` is the way in, and `addUInt(name, n)` adds a number as its decimal text. `set(name, value)` replaces every field of that name with one; `remove(name)` removes them all and says how many it removed. `get(name)` is an `Option[&Array[u8]]`, the first value. `len()`, `nameAt(i)` and `valueAt(i)` walk the fields in order, and `isEmpty()` and `clear()` do what they say. A `Version` is `Http10`, `Http11`, `Http2` or `Http3`. A BodyLength's `isEmpty()`, `isSized()` and `isUnsized()` ask which kind it is; `kind` and `length` are public. The bytes of a body travel separately, in buffers.
+//!
+//! ## A worked example
+//! This program builds a request, shows the rules for fields, methods, statuses and bodies, and prints an error. Then comes what it prints.
+//!
+//! ```text
+//! mod msgs;
+//!
+//! import stdio use *;
+//! import collections use String;
+//! import http use *;
+//!
+//! fn main() {
+//!   // A request: method, target, authority; fields beside them
+//!   var req = RequestHead.make("GET", "/tiles/7/12.bin", "example.com");
+//!   req.headers.add("Accept", "application/octet-stream");
+//!   req.headers.add("Range", "bytes=0-65535");
+//!   printStr(req.methodName());
+//!   printStr(" ");
+//!   printStr(req.target.view());
+//!   printStr(" to ");
+//!   printStr(req.authority.view());
+//!   printStr(", ");
+//!   printUInt(u64.from(req.headers.len()));
+//!   printStr(" fields\n");
+//!
+//!   // Names compare ignoring case; the first value comes back
+//!   match req.headers.get("RANGE") {
+//!     case let Some(v) {
+//!       printStr("Range is ");
+//!       printStr(v as &str);
+//!       printStr("\n");
+//!     }
+//!     case is None[&Array[u8]] {printStr("no Range\n");}
+//!   }
+//!
+//!   // A field that is not allowed is refused, and nothing is added
+//!   let ok = req.headers.add("Bad Name", "x");
+//!   printStr(if ok {"added\n"} else {"refused: "});
+//!   printStr(checkFieldName("Bad Name"));
+//!   printStr("\n");
+//!   printStr(if req.headers.add("X-Note", "two\nlines") {"added\n"} else {"refused a value with a newline\n"});
+//!
+//!   // A repeated field is kept as often as it came; joined only when asked
+//!   var h = HttpHeaders();
+//!   h.add("Set-Cookie", "a=1");
+//!   h.add("Set-Cookie", "b=2");
+//!   h.add("Connection", "keep-alive, Upgrade");
+//!   printUInt(u64.from(h.count("set-cookie")));
+//!   printStr(" cookies; joined: ");
+//!   printStr(h.joined("Set-Cookie").view());
+//!   printStr("\n");
+//!   printStr(if h.hasToken("connection", "upgrade") {"Connection lists upgrade\n"} else {"no upgrade\n"});
+//!   h.set("Set-Cookie", "c=3");
+//!   printUInt(u64.from(h.count("Set-Cookie")));
+//!   printStr(" cookie after set\n");
+//!
+//!   // Methods, statuses, bodies
+//!   let m = methodOf("PUT");
+//!   printStr(if isIdempotent(m) && !isSafe(m) {"PUT is idempotent, not safe\n"} else {"?\n"});
+//!   printStr(if methodOf("get") == Method.Other {"'get' is not GET\n"} else {"?\n"});
+//!   printStr(reasonPhrase(404u16));
+//!   printStr("; ");
+//!   printStr(if isRedirect(302u16) {"302 is a redirect; "} else {"?; "});
+//!   printStr(if responseHasBody(Method.Head, 200u16) {"HEAD has a body\n"} else {"a response to HEAD has no body\n"});
+//!
+//!   var resp = ResponseHead.make(200u16);
+//!   resp.headers.addUInt("X-Count", 42u64);
+//!   match resp.headers.get("x-count") {
+//!     case let Some(v) {printStr(v as &str);}
+//!     case is None[&Array[u8]] {}
+//!   }
+//!   printStr("\n");
+//!   let body = BodyLength.sized(1024u64);
+//!   printStr(if body.isSized() && !body.isUnsized() {"sized\n"} else {"?\n"});
+//!
+//!   let err = HttpError.make(ErrorKind.Malformed, 400u16, "a header field's name has a space before its colon");
+//!   print <- err;
+//!   printStr("\n");
+//! }
+//! ```
+//!
+//! It prints:
+//!
+//! ```text
+//! GET /tiles/7/12.bin to example.com, 2 fields
+//! Range is bytes=0-65535
+//! refused: a field's name has a space or a tab in it, or before its colon
+//! refused a value with a newline
+//! 2 cookies; joined: a=1, b=2
+//! Connection lists upgrade
+//! 1 cookie after set
+//! PUT is idempotent, not safe
+//! 'get' is not GET
+//! Not Found; 302 is a redirect; a response to HEAD has no body
+//! 42
+//! sized
+//! malformed: a header field's name has a space before its colon
+//! ```
+//!
+//! URLs are the url package's, and the request and response with their
+//! bodies the client layer's (httpclient). Not here yet: typed accessors for
+//! particular fields (content types, ranges, caching); cookies; a body's
+//! content codings.
 
 mod http;
 
@@ -122,12 +241,13 @@ import collections use List, String;
 // Methods
 // ---------------------------------------------------------------------------
 
-// A request method: one of the nine registered ones, or another token
+/// A request method: one of the nine registered ones, or another token.
 pub enum Method is Serialize, Deserialize[Method] {
+  /// The nine registered methods (GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH), then Other for any token not among them.
   Get, Head, Post, Put, Delete, Connect, Options, Trace, Patch, Other
 }
 
-// The Method a token names, case-sensitively; Method.Other for any other
+/// The Method a token names, case-sensitively; Method.Other for any other.
 pub fn methodOf(token: &str) Method {
   if token == "GET" {Method.Get}
   else if token == "HEAD" {Method.Head}
@@ -141,8 +261,8 @@ pub fn methodOf(token: &str) Method {
   else {Method.Other}
 }
 
-// A registered method's token; "" for Method.Other, whose spelling a
-// RequestHead keeps
+/// A registered method's token; "" for Method.Other, whose spelling a
+/// RequestHead keeps.
 pub fn methodToken(m: Method) &str {
   if m == Method.Get {"GET"}
   else if m == Method.Head {"HEAD"}
@@ -156,13 +276,13 @@ pub fn methodToken(m: Method) &str {
   else {""}
 }
 
-// Whether the method asks only to read (RFC 9110, 9.2.1)
+/// Whether the method asks only to read (RFC 9110, 9.2.1)
 pub fn isSafe(m: Method) bool {
   m == Method.Get || m == Method.Head || m == Method.Options || m == Method.Trace
 }
 
-// Whether sending the request twice does what sending it once does (RFC
-// 9110, 9.2.2): the condition for retrying it automatically
+/// Whether sending the request twice does what sending it once does (RFC
+/// 9110, 9.2.2): the condition for retrying it automatically.
 pub fn isIdempotent(m: Method) bool {
   isSafe(m) || m == Method.Put || m == Method.Delete
 }
@@ -171,8 +291,9 @@ pub fn isIdempotent(m: Method) bool {
 // Versions
 // ---------------------------------------------------------------------------
 
-// The version a message travelled by
+/// The version a message travelled by.
 pub enum Version is Serialize, Deserialize[Version] {
+  /// HTTP/1.0, HTTP/1.1, HTTP/2 and HTTP/3, in that order.
   Http10, Http11, Http2, Http3
 }
 
@@ -180,20 +301,25 @@ pub enum Version is Serialize, Deserialize[Version] {
 // Status codes
 // ---------------------------------------------------------------------------
 
+/// Whether it is informational.
 pub fn isInformational(code: u16) bool {code >= 100u16 && code < 200u16}
+/// Whether it is success.
 pub fn isSuccess(code: u16) bool {code >= 200u16 && code < 300u16}
+/// Whether it is redirect.
 pub fn isRedirect(code: u16) bool {code >= 300u16 && code < 400u16}
+/// Whether it is client error.
 pub fn isClientError(code: u16) bool {code >= 400u16 && code < 500u16}
+/// Whether it is server error.
 pub fn isServerError(code: u16) bool {code >= 500u16 && code < 600u16}
 
-// Whether a response with this status, to a request with this method, has
-// a body at all: not to HEAD, and not a 1xx, 204 or 304 (RFC 9110, 6.4.1)
+/// Whether a response with this status, to a request with this method, has
+/// a body at all: not to HEAD, and not a 1xx, 204 or 304 (RFC 9110, 6.4.1)
 pub fn responseHasBody(method: Method, code: u16) bool {
   if method == Method.Head {return false;}
   !(isInformational(code) || code == 204u16 || code == 304u16)
 }
 
-// The registered reason phrase for a status code, or ""
+/// The registered reason phrase for a status code, or ""
 pub fn reasonPhrase(code: u16) &str {
   match code {
     case 100u16 {"Continue"}
@@ -253,21 +379,31 @@ pub fn reasonPhrase(code: u16) &str {
 // Bodies
 // ---------------------------------------------------------------------------
 
-// What is known of a body's length (see the package's header, BODIES)
+/// What is known of a body's length (see the package guide, BODIES)
 pub enum BodyKind is Serialize, Deserialize[BodyKind] {
+  /// Empty: no body at all. Sized: a body of known byte length (BodyLength.length). Unsized: a body whose length is not known in advance.
   Empty, Sized, Unsized
 }
 
+/// What is known of a body's length: none (empty), an exact byte count, or unknown.
 pub struct BodyLength is Default {
+  /// Whether the body is empty, of a known length, or of an unknown one.
   pub kind: BodyKind;
-  pub length: u64;          // Sized's byte count; 0 otherwise
+  /// Sized's byte count; 0 otherwise.
+  pub length: u64;
 
+  /// Inits.
   pub fn init(self: &new) {*self = BodyLength(BodyKind.Empty, 0u64);}
+  /// Sized.
   pub fn sized(n: u64) BodyLength {BodyLength(BodyKind.Sized, n)}
+  /// Unsized.
   pub fn unsized() BodyLength {BodyLength(BodyKind.Unsized, 0u64)}
 
+  /// Whether it is empty.
   pub fn isEmpty(self: &) bool {kind == BodyKind.Empty}
+  /// Whether it is sized.
   pub fn isSized(self: &) bool {kind == BodyKind.Sized}
+  /// Whether it is unsized.
   pub fn isUnsized(self: &) bool {kind == BodyKind.Unsized}
 }
 
@@ -275,11 +411,12 @@ pub struct BodyLength is Default {
 // Errors
 // ---------------------------------------------------------------------------
 
-// What kind of failure (see the package's header, ERRORS)
+/// What kind of failure (see the package guide, ERRORS)
 pub enum ErrorKind is Serialize, Deserialize[ErrorKind] {
+  /// Malformed: the peer broke the protocol. TooLarge: a configured bound was passed. Unsupported: something this implementation does not do. Closed: the connection ended mid-message. TimedOut: a deadline passed. Refused: the peer did not process the request, so it is safe to retry elsewhere. Reset: one stream was reset. Overloaded: the buffer pool would not give room; a caller may come back later.
   Malformed, TooLarge, Unsupported, Closed, TimedOut, Refused, Reset, Overloaded;
 
-  // The kind's name, in lower case: 'too large'
+  /// The kind's name, in lower case: `too large`
   pub fn toText(self: &, out: &uni TextOut) {
     let k = *self;
     out <- if k == ErrorKind.Malformed {"malformed"}
@@ -293,41 +430,48 @@ pub enum ErrorKind is Serialize, Deserialize[ErrorKind] {
   }
 }
 
-// What a failure ended: one stream of a multiplexed connection (HTTP/2,
-// HTTP/3), or the whole connection
+/// What a failure ended: one stream of a multiplexed connection (HTTP/2,
+/// HTTP/3), or the whole connection.
 pub enum ErrorScope is Serialize, Deserialize[ErrorScope] {
+  /// Stream: one stream of a multiplexed connection ended. Connection: the whole connection did.
   Stream, Connection
 }
 
-// Why an exchange or a connection failed
+/// Why an exchange or a connection failed.
 pub struct HttpError is Default, Error {
+  /// What sort of failure this is.
   pub kind: ErrorKind;
-  pub status: u16;          // what a server answers it with, or 0
-  pub noResponse: bool;     // no byte of a response had arrived
-  pub detail: String;       // what was wrong, one line
-  pub code: Option[u64];    // the protocol's error code, where it named one
-  pub scope: ErrorScope;    // what it ended
+  /// What a server answers it with, or 0.
+  pub status: u16;
+  /// No byte of a response had arrived.
+  pub noResponse: bool;
+  /// What was wrong, one line.
+  pub detail: String;
+  /// The protocol's error code, where it named one.
+  pub code: Option[u64];
+  /// What it ended.
+  pub scope: ErrorScope;
 
-  // A failure of the whole connection, with no protocol code
+  /// A failure of the whole connection, with no protocol code.
   pub fn make(kind: ErrorKind, status: u16, detail: &str) HttpError {
     HttpError(kind, status, false, String.from(detail), None[u64], ErrorScope.Connection)
   }
 
-  // A failure the protocol named with its own error code, of one stream or
-  // the whole connection
+  /// A failure the protocol named with its own error code, of one stream or
+  /// the whole connection.
   pub fn coded(kind: ErrorKind, code: u64, scope: ErrorScope, detail: &str) HttpError {
     HttpError(kind, 0u16, false, String.from(detail), Some[u64](code), scope)
   }
 
-  // Nothing yet: an error to swap another out with
+  /// Nothing yet: an error to swap another out with.
   pub fn init(self: &new) {*self = HttpError(ErrorKind.Malformed, 0u16, false, String(), None[u64], ErrorScope.Connection);}
 
-  // Whether the peer is known not to have processed the request, so it may
-  // be sent again on another connection whatever its method (RFC 9113,
-  // section 8.7): the kind is Refused
+  /// Whether the peer is known not to have processed the request, so it may
+  /// be sent again on another connection whatever its method (RFC 9113,
+  /// section 8.7): the kind is Refused.
   pub fn isRetrySafe(self: &) bool {kind == ErrorKind.Refused}
 
-  // 'malformed: a header field's name has a space before its colon'
+  /// 'malformed: a header field's name has a space before its colon'.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- kind, ": ", detail.view();
   }
