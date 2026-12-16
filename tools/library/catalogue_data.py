@@ -170,6 +170,7 @@ DOMAINS = [
    ("ioerror", "What went wrong with I/O, the same on every system."),
    ("timewheel", "The timers of the async I/O runtime, cheap to arm and to cancel."),
    ("diag", "The async I/O runtime's diagnostics records: where the time went."),
+   ("metrics", "Lock-free counters, gauges and histograms with labels, and a Prometheus text exposition for scraping."),
   ]),
   ("HTTP and its clients", [
    ("http", "HTTP's messages as data, the same for every version of the protocol."),
