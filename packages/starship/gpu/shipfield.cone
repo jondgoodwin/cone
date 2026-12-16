@@ -54,6 +54,7 @@ pub const SEGMENTS = 40;
 pub const RIBS_N = 80;
 /// The dorsal blades' copies.
 pub const BLADES_N = 70;
+/// The seed of the ship's noise and jitter.
 pub const SEED = 1977u32;
 /// The membrane's half-thickness.
 pub const MEMBRANE: f32 = 0.035;
@@ -70,27 +71,48 @@ pub const STRETCH: f32 = 0.4;
 
 /// The parts, one bit each, so any can be left out
 pub const GESTURE = 1u32;
+/// The core.
 pub const CORE = 2u32;
+/// The ribbing.
 pub const RIBS = 4u32;
+/// The keel.
 pub const KEEL = 8u32;
+/// The dorsal blades.
 pub const BLADES = 16u32;
+/// The spars of the wings.
 pub const SPARS = 32u32;
+/// The wing membranes.
 pub const SKIN = 64u32;
+/// The underside spikes.
 pub const SPIKES = 128u32;
+/// The shoulders.
 pub const SHOULDER = 256u32;
+/// The comb.
 pub const COMB = 512u32;
+/// The lance.
 pub const LANCE = 1024u32;
+/// The head.
 pub const HEAD = 2048u32;
+/// The maw.
 pub const MAW = 4096u32;
+/// The lights.
 pub const LIGHTS = 8192u32;
+/// The muscles.
 pub const MUSCLES = 16384u32;
+/// The surface texture.
 pub const TEXTURE = 32768u32;
+/// Every part.
 pub const ALL = 65535u32;
 
+/// A vector from its parts.
 pub fn v(x: f32, y: f32, z: f32) Vec3 { Vec3(x, y, z) }
+/// The lesser of two numbers.
 pub fn minf(a: f32, b: f32) f32 { if a < b { a } else { b } }
+/// The greater of two numbers.
 pub fn maxf(a: f32, b: f32) f32 { if a > b { a } else { b } }
+/// A number held between `lo` and `hi`.
 pub fn clampf(a: f32, lo: f32, hi: f32) f32 { minf(maxf(a, lo), hi) }
+/// A repeatable number in -1 to 1 for an index, varied by `salt`.
 pub fn jitter(i: i32, salt: u32) f32 { noise.toSigned(noise.hash1(i, SEED + salt)) }
 
 // Whether a part held by the ball 'r' about 'c' can change 'd' by a smooth
@@ -152,6 +174,7 @@ pub fn farWing(w: Vec3) Vec3 {
 
 // ---- The head's frame: along the snout, rolled toward the viewer ----
 
+/// The head's frame: where it is and its three axes.
 pub struct HeadFrame {
   /// The head's centre (control point 1).
   pub o: Vec3;
@@ -167,11 +190,13 @@ pub struct HeadFrame {
     let d = p - o;
     v(d.dot(x), d.dot(y), d.dot(z).abs())
   }
+  /// A point given in head space, placed in the world.
   pub fn world(self: &, l: Vec3) Vec3 { o + (x * l.x + y * l.y + z * l.z) * HEAD_SCALE }
 }
 
 // ---- The ship's description: one buffer ----
 
+/// Everything the ship's distance reads, in one fixed-size struct that is also the GPU's storage buffer.
 pub struct ShipData {
   /// The body's polyline, head to lance.
   pub spine: Array[Vec3, 41];
@@ -189,10 +214,13 @@ pub struct ShipData {
   pub bladeFrames: Array[CurveFrame, 70];
   /// The core's radius at each blade.
   pub bladeR: Array[f32, 70];
+  /// The head's frame.
   pub head: HeadFrame;
   /// Control points 9, 10 and 11: the lance.
   pub lanceA: Vec3;
+  /// The lance's middle point.
   pub lanceB: Vec3;
+  /// The lance's tip.
   pub lanceC: Vec3;
   /// +1 or -1: which way the frames' up axis points from the back.
   pub up: f32;
@@ -203,6 +231,7 @@ pub struct ShipData {
   /// 1: the membranes alone; 0: everything else.
   pub skinOnly: u32;
 
+  /// True when the part's bit is set in `has`.
   pub fn on(self: &, part: u32) bool { (has & part) != 0u32 }
 
   /// The core along the spine, and the keel below the chest. Each is the
@@ -445,8 +474,10 @@ pub struct ShipData {
 // In each copy's frame: 'side' out to the side, 'up' up, z along (to the
 // tail); sdf's Repeated, over the ship's ribbing cells
 struct Ribbing['a] {
+  /// The ship the ribbing is cut from.
   pub ship: &'a ShipData;
 
+  /// The distance to one copy of the ribbing, in its own frame.
   pub fn repeatedDistance(self: &, q: Vec3, index: i32, u: f32) f32 {
     let r = ship.ribR[usize.from(index)];
     let k = ship.ribK[usize.from(index)];
@@ -471,6 +502,7 @@ struct Ribbing['a] {
     d
   }
 
+  /// How far the copy at `index` can reach, so the repeat can skip it when farther.
   pub fn bound(self: &, index: i32, u: f32) f32 {
     ship.ribR[usize.from(index)] + ship.ribK[usize.from(index)] + 0.45
   }
@@ -479,6 +511,7 @@ struct Ribbing['a] {
 // ---- Along the spine: the dorsal blades ----
 
 struct Blades['a] {
+  /// The ship the blades are cut from.
   pub ship: &'a ShipData;
 
   /// The blade's height at u: short on the head, longest on the neck, the
@@ -501,6 +534,7 @@ struct Blades['a] {
     foldedBlade(p, a, m, b, tip, 0.012, rib)
   }
 
+  /// The distance to one blade, in its own frame.
   pub fn repeatedDistance(self: &, q: Vec3, index: i32, u: f32) f32 {
     let has = ship.has;
     if (has & BLADES) == 0u32 || u > 0.995 { return 3.4028235e38; }
@@ -521,6 +555,7 @@ struct Blades['a] {
     d
   }
 
+  /// How far the blade at `index` can reach, so the repeat can skip it when farther.
   pub fn bound(self: &, index: i32, u: f32) f32 {
     ship.bladeR[usize.from(index)] + 1.4
   }
