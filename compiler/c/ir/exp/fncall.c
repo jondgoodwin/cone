@@ -1741,6 +1741,9 @@ static FnDclNode *fnCallBorrowReceiver(TypeCheckState *pstate, FnCallNode *calln
 //   through a method that only reads it;
 // - some do: mutable where the receiver may be written, read-only otherwise,
 //   so an entry whose method needs the write is the one refused.
+// - every writing '<-' takes 'self: &uni' (none a shared '&mut' or by value), and the place lends
+//   '&uni' (borrowLocalLendsUni: a 'var' local or part of one): unique, so each entry's method is
+//   handed '&uni'; a place that cannot lend it gets the cases above.
 // A '<-' whose signature is not a method's of known 'self' counts as mutable.
 PermNode *fnCallAppendBorrowPerm(INode *lval, INode *colltype) {
     INode *found = isMethodType(colltype) ? iNsTypeFindFnField((INsTypeNode*)colltype, lessDashName) : NULL;
@@ -1778,8 +1781,7 @@ PermNode *fnCallAppendBorrowPerm(INode *lval, INode *colltype) {
     INode *lvalperm = (INode*)immPerm;
     uint16_t scope = 0;
     iexpGetLvalInfo(lval,&lvalperm, &scope);
-    // Every writing '<-' has 'self: &uni': the writer is lent '&uni' where its place may lend it
-    // (a 'var' local, as '&uni x' does), and '&mut' elsewhere, as before
+    // No writing '<-' needs a shared '&mut': lend '&uni' where the place may (as '&uni x' does)
     if (wantsmut && !wantsshared && borrowLocalLendsUni(lval, lvalperm, scope, (INode*)uniPerm))
         return uniPerm;
     if (wantsmut && !wantsro)
