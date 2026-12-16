@@ -915,7 +915,7 @@ pub struct Renderer {
 
   // Put 'version' into the slot of 'h' not being drawn, to be swapped in
   fn stage(self: &uni, device: &uni Device, h: MeshHandle, version: GpuMesh) {
-    var slot = &uni meshes[h.slot];
+    var slot = &uni meshes.viewUni()[h.slot];
     // A replacement not yet swapped in is replaced itself: it was never drawn
     if slot.active == 0u32 {
       slot.b.release(&uni device.queue);
@@ -934,7 +934,7 @@ pub struct Renderer {
   pub fn removeMesh(self: &uni, device: &uni Device, h: MeshHandle) bool {
     if !meshes.alive(h.slot) { return false; }
     {
-      var slot = &uni meshes[h.slot];
+      var slot = &uni meshes.viewUni()[h.slot];
       slot.a.release(&uni device.queue);
       slot.b.release(&uni device.queue);
     }
@@ -973,7 +973,7 @@ pub struct Renderer {
         return false;
       }
     }
-    var slot = &uni meshes[h.slot];
+    var slot = &uni meshes.viewUni()[h.slot];
     if n == 0usize || m.indices.len() == 0usize {
       slot.a.indexCount = 0u32;
       return true;
@@ -1063,7 +1063,7 @@ pub struct Renderer {
     while i < pending.len() {
       let h = *pending[i];
       if meshes.alive(h.slot) {
-        var slot = &uni meshes[h.slot];
+        var slot = &uni meshes.viewUni()[h.slot];
         if slot.pending && device.frameNumber > slot.pendingFrame {
           if slot.active == 0u32 {
             slot.a.release(&uni device.queue);
@@ -1209,7 +1209,7 @@ pub struct Renderer {
   pub fn removeTexture(self: &uni, device: &uni Device, h: TextureHandle) bool {
     if !textures.alive(h.slot) || h.slot == white.slot { return false; }
     {
-      var slot = &uni textures[h.slot];
+      var slot = &uni textures.viewUni()[h.slot];
       device.queue.releaseTexture(&uni slot.texture);
     }
     textures.remove(h.slot)
@@ -1223,7 +1223,7 @@ pub struct Renderer {
   pub fn removeMaterial(self: &uni, device: &uni Device, h: MaterialHandle) bool {
     if !materials.alive(h.slot) { return false; }
     {
-      var slot = &uni materials[h.slot];
+      var slot = &uni materials.viewUni()[h.slot];
       device.queue.releaseBuffer(&uni slot.uniforms);
       device.queue.releaseBindGroup(&uni slot.group);
     }
@@ -1274,7 +1274,7 @@ pub struct Renderer {
     if material.isExtended() { self.ensureExtended(device); }
     let bound = materials[h.slot].pbr;
     let params = pbrParams(material, self.mapNormalScale(&bound, material), self.mapOcclusionStrength(&bound, material));
-    var slot = &uni materials[h.slot];
+    var slot = &uni materials.viewUni()[h.slot];
     if slot.kind != MATERIAL_PBR { return false; }
     device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, PBR_BYTES);
     slot.pbr = *material;
@@ -1328,7 +1328,7 @@ pub struct Renderer {
     reflections = *s;
     var k = 0usize;
     while k < ext.len() {
-      var e = &uni ext[k];
+      var e = &uni ext.viewUni()[k];
       e.settings = *s;
       k = k + 1usize;
     }
@@ -1342,7 +1342,7 @@ pub struct Renderer {
     causticVolume = *v;
     var k = 0usize;
     while k < ext.len() {
-      var e = &uni ext[k];
+      var e = &uni ext.viewUni()[k];
       e.setCaustics(device, v);
       k = k + 1usize;
     }
@@ -1354,7 +1354,7 @@ pub struct Renderer {
     if on { self.ensureExtended(device); }
     var k = 0usize;
     while k < ext.len() {
-      var e = &uni ext[k];
+      var e = &uni ext.viewUni()[k];
       e.forceAll = on;
       k = k + 1usize;
     }
@@ -1379,7 +1379,7 @@ pub struct Renderer {
   pub fn setMaterial(self: &uni, device: &uni Device, h: MaterialHandle, material: &Material) bool {
     if !materials.alive(h.slot) { return false; }
     let params = materialParams(material);
-    var slot = &uni materials[h.slot];
+    var slot = &uni materials.viewUni()[h.slot];
     if slot.kind != MATERIAL_BLINN_PHONG { return false; }
     device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, MATERIAL_BYTES);
     slot.params.baseColor = material.baseColor;
@@ -1742,7 +1742,7 @@ pub struct Renderer {
     self.writeInstances(device, drawList, occluding);
     self.writeBones(device, drawList);
     if occluding && hiz[0usize].candidateCount > 0u32 {
-      var hz = &uni hiz[0usize];
+      var hz = &uni hiz.viewUni()[0usize];
       hz.upload(device, &instances, &boneBases, instanceCapacity, &viewProjection);
     }
 
@@ -1766,12 +1766,12 @@ pub struct Renderer {
     let mainEnd = vis.sets[0usize].end;
     let proj = camera.projectionMatrix(aspect);
     if ext.len() > 0usize && self.drawsPbr(drawList) {
-      var e = &uni ext[extActive];
+      var e = &uni ext.viewUni()[extActive];
       e.bake(encoder);
     }
     // The structure rays are cast into, built from the draw list (raytrace.cone)
     if extActive == 1usize && !(rtShare == EyeShare.Reuse && rtKept) {
-      var r = &uni rt[0usize];
+      var r = &uni rt.viewUni()[0usize];
       r.update(device, encoder, &uni meshes, &materials, &drawList.items, mainItems);
       rtKept = rtShare == EyeShare.Build;
     }
@@ -2022,13 +2022,13 @@ pub struct Renderer {
     pass.end();
     if occActive && phase == 0u32 {
       // The pyramid of what the first pass drew, and the second set of survivors
-      var hz = &uni hiz[0usize];
+      var hz = &uni hiz.viewUni()[0usize];
       hz.recordSecond(device, encoder, &depth, target.width, target.height);
     }
     phase = phase + 1u32;
     }
     if occActive {
-      var hz = &uni hiz[0usize];
+      var hz = &uni hiz.viewUni()[0usize];
       hz.finishFrame(&viewProjection);
       if vis.settings.occlusionStats { hz.copyStats(device, encoder); }
     }
@@ -2056,7 +2056,7 @@ pub struct Renderer {
   // Capture the target and the depth as drawn so far, for the extended material to read
   fn captureFrame(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, target: &TextureView, depth: &TextureView,
       proj: &Mat4) {
-    var e = &uni ext[extActive];
+    var e = &uni ext.viewUni()[extActive];
     e.capture(device, encoder, target, depth, target.width, target.height, proj.m[10], proj.m[14], frameNumber);
   }
 
@@ -2349,7 +2349,7 @@ pub struct Renderer {
       // The culled batches: two places each after the rest, a candidate for each copy
       var place0 = plain;
       var place1 = plain + occTotal;
-      var hz = &uni hiz[0usize];
+      var hz = &uni hiz.viewUni()[0usize];
       hz.beginFrame();
       b = 0usize;
       while b < batches.len() {
