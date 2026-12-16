@@ -2040,7 +2040,7 @@ static void fnCallPrivateVtable(FnCallNode *callnode, INode *member, INode *trai
             &name->namestr, &traitname->namestr, &traitname->namestr);
 }
 
-// An integer's or bool's 'hash(self, h &mut Hasher)', which core's Hash requires
+// An integer's or bool's 'hash(self, h &uni Hasher)', which core's Hash requires
 // of every type that is Hash (corenumber.c, nbrAddHashMethods). It is no function:
 // the call becomes core's 'h.writeU64(bits)', the value converted to a u64, the
 // sign extended for a signed integer. The receiver is the value, already

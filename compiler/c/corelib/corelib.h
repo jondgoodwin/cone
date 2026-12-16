@@ -172,7 +172,7 @@ void keywordInit();
 void stdNbrInit(int ptrsize);
 
 // Give every integer type and bool the method core's Hash requires of them,
-// 'hash(self, h &mut Hasher)', once core's Hasher is name resolved
+// 'hash(self, h &uni Hasher)', once core's Hasher is name resolved
 void nbrAddHashMethods(StructNode *hasher);
 
 // Give every number type, bool and char the method a value writes its text

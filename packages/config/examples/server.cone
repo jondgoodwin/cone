@@ -1,0 +1,41 @@
+// Settings for a server, joined from defaults, a file, the environment and the command line.
+mod server;
+
+import stdio use *;
+import collections use String, List;
+import toml;
+import args use Spec, Opt, Kind, ArgReader;
+import config use Settings;
+
+fn main() i32 {
+  var spec = Spec.from("server", "A server whose settings come from four layers.");
+  spec.add(Opt(name: "server.port", kind: Kind.Uint, help: "port to listen on"));
+  var rd = ArgReader.fromEnv();
+  match spec.parse(&uni rd) {
+    case let Err(e) { print <- toText(&e); print <- "\n"; return 2i32; }
+    case let Ok(m) {
+      var s = Settings();                                      // lowest: defaults in code
+      s.setDefault("server.port", "8080");
+      s.setDefault("db.password", "");
+      match toml.parse("[server]\nport = 9000\n") {            // then a file (a literal here)
+        case let Ok(doc) { s = s.merge(&Settings.fromToml(&doc)); }
+        case is Err { return 1i32; }
+      }
+      var keys = List[String]();
+      keys.push(String.from("server.port"));
+      keys.push(String.from("db.password"));
+      s = s.merge(&Settings.fromEnv("APP", &keys));            // then APP_SERVER_PORT, APP_DB_PASSWORD
+      var given = List[String]();
+      given.push(String.from("server.port"));
+      s = s.merge(&Settings.fromMatches(&m, &given));          // highest: --server.port=N
+      var secret = List[String]();
+      secret.push(String.from("db.password"));
+      print <- s.dump(&secret).view();                         // a startup log, password hidden
+      match s.requireUInt("server.port") {
+        case let Ok(port) { print <- "listening on "; print <- port; print <- "\n"; }
+        case let Err(e) { print <- toText(&e); print <- "\n"; return 1i32; }
+      }
+    }
+  }
+  0i32
+}
