@@ -676,11 +676,14 @@ static int insideHolds(InsideSet *set, INode *type) {
         int holds = 0;
         INode **nodesp;
         uint32_t cnt;
-        // Asked of owned storage, a closure's capture slot is no way in: only
-        // the compiler fills it, with a borrow of the variable the literal
-        // names (typeLitNewClosure), and the body cannot assign it, so what is
-        // asked is the referent. A state entry is a field as any other is
-        ClosureInfo *clo = set->owned ? closureOfStruct(type) : NULL;
+        // A closure's capture slot is no way in, asked of owned storage or of a
+        // borrow lent beside it: only the compiler fills it, with a borrow of
+        // the variable the literal names (typeLitNewClosure), and the body
+        // cannot assign it, so what is asked is the referent. A '&mut u32'
+        // capture is no place for a borrow of a 'u32' the lent value reaches;
+        // a 'List[&str]' it points at is. A state entry is a field as any
+        // other is
+        ClosureInfo *clo = closureOfStruct(type);
         for (nodelistFor(&st->fields, cnt, nodesp)) {
             ClosureCap *cap = NULL;
             for (uint32_t i = 0; clo && i < clo->ncaps; ++i) {
