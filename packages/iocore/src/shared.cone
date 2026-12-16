@@ -221,12 +221,15 @@
 //   so the completion never unlists a record before it is on the list. Nothing is ever listed that has
 //   been answered: the listing happens only on the winning swap, under the lock.
 
-// What 'issue' did
+/// What `issue` did.
 pub const issueNot = 0u32;       // nothing: the record goes the Loop's way, as if never tried
-pub const issueDone = 1u32;      // answered here: the record is the caller's, its outcome in it
-pub const issuePending = 2u32;   // in flight: the caller hands it to the Loop (lp.start)
-pub const issueStarted = 3u32;   // Windows, a worker-side datagram started under the SHARED lock, and pending: the kernel holds
-                                 // it, not yet listed; the caller lets go of the lock and calls 'listStarted' (below)
+/// Answered here: the record is the caller's, its outcome in it.
+pub const issueDone = 1u32;
+/// In flight: the caller hands it to the Loop (lp.start)
+pub const issuePending = 2u32;
+/// Windows, a worker-side datagram started under the SHARED lock, and pending: the kernel holds
+/// it, not yet listed; the caller lets go of the lock and calls `listStarted` (below)
+pub const issueStarted = 3u32;
 
 // A record's 'ustate' (STARTED UNDER THE SHARED LOCK): who answers it, decided by compare-and-swap on the record
 const usNone = 0u32;         // not started that way (every record's state but for the window below)
@@ -254,10 +257,12 @@ const ownCaller = 0u8;       // its registrant's
 const ownLoop = 1u8;         // the Loop's: unpublish and retire refuse it
 const ownMade = 2u8;         // no Loop's (accept's, connect's, or one it let go): closeSocket or closeMade closes it
 
-// What 'claimWatch' answers (CANCEL WATCHES)
+/// What `claimWatch` answers (CANCEL WATCHES)
 pub const watchCovered = 0u32;   // nothing to register: the group's watch of the side is there, or nothing waits
-pub const watchSide = 1u32;      // the caller registers a watch of the handle's side, with the number answered
-pub const watchRecord = 2u32;    // the caller registers a watch of this record alone
+/// The caller registers a watch of the handle's side, with the number answered.
+pub const watchSide = 1u32;
+/// The caller registers a watch of this record alone.
+pub const watchRecord = 2u32;
 
 // An entry's 'bits'. THE READ HINT (Linux, a worker-side stream): readiness is edge-triggered, so an edge that
 // finds no read waiting would be lost, and a read that did not look would never come. 'bitData' says bytes may be
@@ -339,28 +344,30 @@ let sharedLive: Atomic[u32];
 let stripeNext: Atomic[u32];
 var @threadlocal stripeAt = 0u32;
 
+/// Shared tables.
 pub fn sharedTables() u32 {sharedLive.load()}
 
-// TEST-ONLY, not for programs: index i, free (retired and given back), made to
-// look as though its latest use was generation 'gen', for a test of the last one
+/// TEST-ONLY, not for programs: index i, free (retired and given back), made to
+/// look as though its latest use was generation `gen`, for a test of the last one.
 pub fn testSetGeneration(sh: &Shared, i: u32, gen: u32) {
   let e = sh.entry(i);
   if e as usize != 0usize {(*e).seq = gen;}
 }
 
-// A Loop's shared table, as any thread holds it: Sendable, one holder each, a
-// 'clone' for another (WORKER-SIDE ISSUE). The last holder to let go frees it
+/// A Loop's shared table, as any thread holds it: Sendable, one holder each, a
+/// `clone` for another (WORKER-SIDE ISSUE). The last holder to let go frees it.
 pub struct Shared is Move, Sendable {
   at: usize;               // the Slab, or 0: none
 
-  // No table: nothing is ever issued through it
+  /// No table: nothing is ever issued through it.
   pub fn none() Shared {Shared(0usize)}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {at == 0usize}
 
-  // A table of its own, with no Loop, joined to 'port' (the worker port): for a runtime that issues every
-  // operation from its own threads (aio). Handles are made in it by the caller* functions and closed by
-  // 'closeSocket' or 'closeMade'. none() for no port or no memory
+  /// A table of its own, with no Loop, joined to `port` (the worker port): for a runtime that issues every
+  /// operation from its own threads (aio). Handles are made in it by the caller* functions and closed by
+  /// `closeSocket` or `closeMade`. none() for no port or no memory.
   pub fn make(port: usize) Shared {
     if port == 0usize {return Shared.none();}
     var s = makeShared();
@@ -368,10 +375,12 @@ pub struct Shared is Move, Sendable {
     s
   }
 
-  // The caller's cancel of h's reads (or writes), with no Loop: the epoch counted under the entry's lock, and
-  // what waits asked to end. Records answered here (Linux: all that waited; Windows: a child's wait whose
-  // packet was taken back) are pushed on 'out', outcome Cancelled; the rest are answered when their aborts
-  // reach the port. How many were asked; 0 for a handle that names nothing
+  /// The caller's cancel of h's reads (or writes), with no Loop: the epoch counted under the entry's lock, and
+  /// what waits asked to end.
+  ///
+  /// Records answered here (Linux: all that waited; Windows: a child's wait whose
+  /// packet was taken back) are pushed on `out`, outcome Cancelled; the rest are answered when their aborts
+  /// reach the port. How many were asked; 0 for a handle that names nothing.
   pub fn cancelSide(self: &, h: Handle, write: bool, out: &uni List[*OpCore]) usize {
     if !self.lock(h) {return 0usize;}
     let epoch = self.askCancelEpoch(h, write);
@@ -388,7 +397,7 @@ pub struct Shared is Move, Sendable {
     n
   }
 
-  // Another holder of the same table
+  /// Another holder of the same table.
   pub fn clone(self: &) Shared {
     if at != 0usize {
       mem.atomicAdd[u64](&(*(at as *Slab)).holders as *u64, 1u64, MemOrder.Relaxed);
@@ -415,8 +424,8 @@ pub struct Shared is Move, Sendable {
     sharedLive.sub(1u32);
   }
 
-  // The lock acquisitions that had to wait for the lock, since the table was
-  // made: the sum of every thread's stripe
+  /// The lock acquisitions that had to wait for the lock, since the table was
+  /// made: the sum of every thread's stripe.
   pub fn contended(self: &) u64 {
     if at == 0usize {return 0u64;}
     let c = (*(at as *Slab)).cont;
@@ -449,11 +458,13 @@ pub struct Shared is Move, Sendable {
   // Registering and retiring (INDICES)
   // -------------------------------------------------------------------------
 
-  // A new handle for the OS handle raw, from any thread: an index taken, its
-  // entry filled and published. 'kind' is hSocket, ...; 'family' a socket's
-  // address family, else 0; 'skip', Windows: its completions skip the port on
-  // success; 'worker': its waits are a worker port's. Handle.none() when
-  // there is no table, no index or no memory; raw is then the caller's still
+  /// A new handle for the OS handle raw, from any thread: an index taken, its
+  /// entry filled and published.
+  ///
+  /// `kind` is hSocket, ...; `family` a socket's
+  /// address family, else 0; `skip`, Windows: its completions skip the port on
+  /// success; `worker`: its waits are a worker port's. Handle.none() when
+  /// there is no table, no index or no memory; raw is then the caller's still.
   pub fn register(self: &, raw: usize, kind: u32, family: u16, skip: bool, worker: bool) Handle {
     self.registerAs(raw, kind, family, skip, worker, ownCaller)
   }
@@ -486,13 +497,15 @@ pub struct Shared is Move, Sendable {
     Handle(i, gen)
   }
 
-  // h unpublished: from now on it names nothing here and nothing is issued on
-  // it. h is locked by this thread, which unlocks it as ever ('unlock').
-  // What waits worker-side on it leaves it: Linux answers each Cancelled,
-  // appended to out; Windows, the kernel holds them, and the caller's close
-  // aborts them, their completions answered by 'udpCompleted'. False if h is
-  // not published, or is the Loop's (WHOSE A HANDLE IS). The caller then
-  // closes the OS handle and retires h
+  /// h unpublished: from now on it names nothing here and nothing is issued on
+  /// it.
+  ///
+  /// h is locked by this thread, which unlocks it as ever (`unlock`).
+  /// What waits worker-side on it leaves it: Linux answers each Cancelled,
+  /// appended to out; Windows, the kernel holds them, and the caller's close
+  /// aborts them, their completions answered by `udpCompleted`. False if h is
+  /// not published, or is the Loop's (WHOSE A HANDLE IS). The caller then
+  /// closes the OS handle and retires h.
   pub fn unpublish(self: &, h: Handle, out: &mut List[*OpCore]) bool {
     let e = self.entry(h.index);
     if h.isNone() || e as usize == 0usize {return false;}
@@ -511,11 +524,13 @@ pub struct Shared is Move, Sendable {
     true
   }
 
-  // h's index given back, to be taken again with another generation: now, or,
-  // while the kernel holds records that name it (Windows), when 'udpCompleted'
-  // takes the last of them. h is locked by this thread and already
-  // unpublished. False, and nothing done, if it is still published, retired
-  // already, its index has been taken since, or it is the Loop's
+  /// h's index given back, to be taken again with another generation: now, or,
+  /// while the kernel holds records that name it (Windows), when `udpCompleted`
+  /// takes the last of them.
+  ///
+  /// h is locked by this thread and already
+  /// unpublished. False, and nothing done, if it is still published, retired
+  /// already, its index has been taken since, or it is the Loop's.
   pub fn retire(self: &, h: Handle) bool {
     let e = self.entry(h.index);
     if h.isNone() || e as usize == 0usize {return false;}
@@ -540,14 +555,16 @@ pub struct Shared is Move, Sendable {
     true
   }
 
-  // h's socket joined to the worker port 'port', from any thread, h registered
-  // worker-side: Linux, added to the epoll instance, edge-triggered for
-  // reading and writing, its datum h's index and generation; Windows,
-  // associated with the completion port, its completions skipping the port on
-  // success (a socket that cannot skip is not joined); a file is joined with its completions
-  // NOT skipping the port (FILES ON THE WORKER PORT). 0; or the system's
-  // error number, nothing joined; noSuchHandle() for a handle not published,
-  // or closing. Takes the entry exclusive
+  /// h's socket joined to the worker port `port`, from any thread, h registered
+  /// worker-side: Linux, added to the epoll instance, edge-triggered for
+  /// reading and writing, its datum h's index and generation; Windows,
+  /// associated with the completion port, its completions skipping the port on
+  /// success (a socket that cannot skip is not joined); a file is joined with its completions
+  /// NOT skipping the port (FILES ON THE WORKER PORT).
+  ///
+  /// 0; or the system's
+  /// error number, nothing joined; noSuchHandle() for a handle not published,
+  /// or closing. Takes the entry exclusive.
   pub fn joinPort(self: &, h: Handle, port: usize) u32 {
     if !self.lock(h) {return noSuchHandle();}
     let e = self.entry(h.index);
@@ -579,12 +596,14 @@ pub struct Shared is Move, Sendable {
   // Closing (CLOSE AND RESET ON THE CLOSING THREAD)
   // -------------------------------------------------------------------------
 
-  // h, a worker-side socket no Loop holds, closed on this thread, abortively
-  // if 'abort' (a listener or datagram socket has no connection to abort, and
-  // is closed as usual). What waits on it: Linux, answered Cancelled and
-  // appended to out; Windows, aborted and answered by 'udpCompleted'. False,
-  // nothing done, for a handle not published, not worker-side, or the Loop's.
-  // Any thread; takes the entry exclusive
+  /// h, a worker-side socket no Loop holds, closed on this thread, abortively
+  /// if `abort` (a listener or datagram socket has no connection to abort, and
+  /// is closed as usual).
+  ///
+  /// What waits on it: Linux, answered Cancelled and
+  /// appended to out; Windows, aborted and answered by `udpCompleted`. False,
+  /// nothing done, for a handle not published, not worker-side, or the Loop's.
+  /// Any thread; takes the entry exclusive.
   pub fn closeSocket(self: &, h: Handle, abort: bool, out: &mut List[*OpCore]) bool {
     if !self.lock(h) {return false;}
     let e = self.entry(h.index);
@@ -622,10 +641,12 @@ pub struct Shared is Move, Sendable {
     self.retireIndex(h);
   }
 
-  // Every socket no Loop holds that nobody has closed, closed and retired: for
-  // a program's end, when whoever would have closed them will not. What waits
-  // on one: Linux, answered Cancelled and appended to out; Windows, aborted by
-  // the close and answered by 'udpCompleted'. Any thread
+  /// Every socket no Loop holds that nobody has closed, closed and retired: for
+  /// a program's end, when whoever would have closed them will not.
+  ///
+  /// What waits
+  /// on one: Linux, answered Cancelled and appended to out; Windows, aborted by
+  /// the close and answered by `udpCompleted`. Any thread.
   pub fn closeMade(self: &, out: &mut List[*OpCore]) {
     if at == 0usize {return;}
     let s = at as *Slab;
@@ -670,14 +691,16 @@ pub struct Shared is Move, Sendable {
     self.retireIndex(h);
   }
 
-  // Record p, a Connect (its address from 'setPeer'), connected on this thread
-  // (ACCEPT AND CONNECT). issueDone: answered here, Done with the socket in
-  // 'newHandle', or Failed, Cancelled or TimedOut with no socket left.
-  // issuePending: waiting in the new socket's entry, answered by 'udpReady' /
-  // 'udpCompleted' or ended by 'endWaiting' with the Handle answered here
-  // (also 'r.handle'; nothing of p is touched after: another thread may
-  // answer it). issueNot: nothing done, for want of a table or a worker port,
-  // or (Windows) a socket whose completions cannot skip the port
+  /// Record p, a Connect (its address from `setPeer`), connected on this thread
+  /// (ACCEPT AND CONNECT).
+  ///
+  /// issueDone: answered here, Done with the socket in
+  /// `newHandle`, or Failed, Cancelled or TimedOut with no socket left.
+  /// issuePending: waiting in the new socket's entry, answered by `udpReady` /
+  /// `udpCompleted` or ended by `endWaiting` with the Handle answered here
+  /// (also `r.handle`; nothing of p is touched after: another thread may
+  /// answer it). issueNot: nothing done, for want of a table or a worker port,
+  /// or (Windows) a socket whose completions cannot skip the port.
   pub fn connect(self: &, p: *OpCore) u32, Handle {
     let r = p as &mut OpCore;
     let port = self.tablePort();
@@ -1059,8 +1082,8 @@ pub struct Shared is Move, Sendable {
     self.release(e);
   }
 
-  // How many indices are taken and not yet given back: every handle published,
-  // and every one retired whose index the kernel's records still keep
+  /// How many indices are taken and not yet given back: every handle published,
+  /// and every one retired whose index the kernel's records still keep.
   pub fn live(self: &) u32 {
     if at == 0usize {return 0u32;}
     mem.atomicLoad[u32](&(*(at as *Slab)).live as *u32, MemOrder.Relaxed)
@@ -1117,9 +1140,9 @@ pub struct Shared is Move, Sendable {
     }
   }
 
-  // h's entry locked EXCLUSIVE, from any thread: true if h is published (its
-  // entry then held until unlock); false, and nothing held, if it names
-  // nothing here
+  /// h's entry locked EXCLUSIVE, from any thread: true if h is published (its
+  /// entry then held until unlock); false, and nothing held, if it names
+  /// nothing here.
   pub fn lock(self: &, h: Handle) bool {
     if at == 0usize || h.isNone() {return false;}
     let e = self.entry(h.index);
@@ -1133,10 +1156,12 @@ pub struct Shared is Move, Sendable {
     true
   }
 
-  // THE READ HINT (bits): whether a receive on h's worker-side stream should look at the socket now. False
-  // (Linux only) when the last receive would block or took all there was, and no edge has come since: the read
-  // then lists itself and waits for the edge, with no receive call and no buffer taken. True on Windows and for
-  // a handle that names nothing here (its start answers the failure). The caller holds no lock
+  /// THE READ HINT (bits): whether a receive on h's worker-side stream should look at the socket now.
+  ///
+  /// False
+  /// (Linux only) when the last receive would block or took all there was, and no edge has come since: the read
+  /// then lists itself and waits for the edge, with no receive call and no buffer taken. True on Windows and for
+  /// a handle that names nothing here (its start answers the failure). The caller holds no lock.
   pub fn readHint(self: &, h: Handle) bool {
     #if #os == .windows {return true;} #else {
     if !self.lock(h) {return true;}
@@ -1147,17 +1172,19 @@ pub struct Shared is Move, Sendable {
     }
   }
 
-  // h's entry let go: h was locked by this thread (whether or not it has
-  // unpublished or retired h since)
+  /// h's entry let go: h was locked by this thread (whether or not it has
+  /// unpublished or retired h since)
   pub fn unlock(self: &, h: Handle) {
     self.release(self.entry(h.index));
   }
 
-  // h's entry locked SHARED, for a datagram's issue (RecvFrom, SendTo or
-  // RecvMany on a UDP handle): it reads the entry and makes one system call on
-  // its OS handle, and any number of threads may do so at once; no exclusive
-  // taker is in while one is. As 'lock' otherwise: false, and nothing held, if
-  // h names nothing here
+  /// h's entry locked SHARED, for a datagram's issue (RecvFrom, SendTo or
+  /// RecvMany on a UDP handle): it reads the entry and makes one system call on
+  /// its OS handle, and any number of threads may do so at once; no exclusive
+  /// taker is in while one is.
+  ///
+  /// As `lock` otherwise: false, and nothing held, if
+  /// h names nothing here.
   pub fn lockShared(self: &, h: Handle) bool {
     if at == 0usize || h.isNone() {return false;}
     let e = self.entry(h.index);
@@ -1171,15 +1198,17 @@ pub struct Shared is Move, Sendable {
     true
   }
 
-  // h's entry let go: h was locked shared by this thread
+  /// h's entry let go: h was locked shared by this thread.
   pub fn unlockShared(self: &, h: Handle) {
     self.releaseShared(self.entry(h.index));
   }
 
-  // Linux: a duplicate descriptor of the worker-side file h names (FILES ON LINUX), made under the entry's
-  // shared lock so a close cannot slip between the lookup and the dup; the caller owns the duplicate. The
-  // number is the system's (0 and the fd on success); noSuchHandle() for a handle that is not a published,
-  // worker-side, unclosing file. Any thread
+  /// Linux: a duplicate descriptor of the worker-side file h names (FILES ON LINUX), made under the entry's
+  /// shared lock so a close cannot slip between the lookup and the dup; the caller owns the duplicate.
+  ///
+  /// The
+  /// number is the system's (0 and the fd on success); noSuchHandle() for a handle that is not a published,
+  /// worker-side, unclosing file. Any thread.
   pub fn fileDup(self: &, h: Handle) u32, i32 {
     #if #os == .windows {noSuchHandle(), -1i32} #else {
     if !self.lockShared(h) {return noSuchHandle(), -1i32;}
@@ -1195,8 +1224,8 @@ pub struct Shared is Move, Sendable {
     }
   }
 
-  // h's close has been asked: nothing is issued on it from now on. h is
-  // locked by this thread
+  /// h's close has been asked: nothing is issued on it from now on. h is
+  /// locked by this thread.
   pub fn markClosing(self: &, h: Handle) {
     (*self.entry(h.index)).closing = 1u8;
   }
@@ -1217,26 +1246,26 @@ pub struct Shared is Move, Sendable {
     (*e).raw
   }
 
-  // h's sending side finished (Loop.shutdown's work): 0, or the system's
-  // number; noSuchHandle() for an entry closing or not a connected socket.
-  // h is locked by this thread (CONTROLS)
+  /// h's sending side finished (Loop.shutdown's work): 0, or the system's
+  /// number; noSuchHandle() for an entry closing or not a connected socket.
+  /// h is locked by this thread (CONTROLS)
   pub fn shutdownSend(self: &, h: Handle) u32 {
     let raw = self.socketRaw(h);
     if raw == invalidHandle {return noSuchHandle();}
     rawShutdownSend(raw)
   }
 
-  // h's peer (Loop.peerAddr's work); as shutdownSend for a handle that is not
-  // a usable connected socket
+  /// h's peer (Loop.peerAddr's work); as shutdownSend for a handle that is not
+  /// a usable connected socket.
   pub fn peerAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
     let raw = self.socketRaw(h);
     if raw == invalidHandle {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
     rawPeerAddr(raw)
   }
 
-  // The address h is bound to (Loop.localAddr's work), a socket, a listener or a
-  // bound UDP socket; as shutdownSend for a handle that is none of them, or one
-  // whose close has been asked
+  /// The address h is bound to (Loop.localAddr's work), a socket, a listener or a
+  /// bound UDP socket; as shutdownSend for a handle that is none of them, or one
+  /// whose close has been asked.
   pub fn localAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
     let e = self.entry(h.index);
     if e as usize == 0usize || (*e).closing != 0u8 || ((*e).kind != hSocket && (*e).kind != hListener && (*e).kind != hDatagram) {
@@ -1245,16 +1274,16 @@ pub struct Shared is Move, Sendable {
     rawLocalAddr((*e).raw)
   }
 
-  // TCP keepalive set on h (Loop.setKeepAlive's work): 0, or the system's
-  // number; as shutdownSend for a handle that is not a usable connected socket
+  /// TCP keepalive set on h (Loop.setKeepAlive's work): 0, or the system's
+  /// number; as shutdownSend for a handle that is not a usable connected socket.
   pub fn setKeepAlive(self: &, h: Handle, ka: KeepAlive) u32 {
     let raw = self.socketRaw(h);
     if raw == invalidHandle {return noSuchHandle();}
     rawSetKeepAlive(raw, ka)
   }
 
-  // h's TCP keepalive as the system reads it back (Loop.keepAlive's work);
-  // as shutdownSend for a handle that is not a usable connected socket
+  /// h's TCP keepalive as the system reads it back (Loop.keepAlive's work);
+  /// as shutdownSend for a handle that is not a usable connected socket.
   pub fn keepAlive(self: &, h: Handle) Result[KeepAlive, IoError] {
     let raw = self.socketRaw(h);
     if raw == invalidHandle {return Err[KeepAlive, IoError](IoError(noSuchHandle()));}
@@ -1334,33 +1363,39 @@ pub struct Shared is Move, Sendable {
     mem.atomicSub[u32](&(*e).lock as *u32, 1u32, MemOrder.Release);
   }
 
-  // Try record p's receive or send here (ISSUE above). The entry of p's
-  // handle is locked by this thread. issueNot, issueDone, issuePending or
-  // issueStarted. It never answers issuePending for a worker-side socket (UDP
-  // ON THE WORKER PORT): a datagram is never partial, so on Linux it is answered
-  // or issueNot; on Windows a datagram operation is answered, or issueStarted
-  // (the kernel holds it: STARTED UNDER THE SHARED LOCK, whose caller then calls
-  // 'listStarted' with no lock held); 'issueWaiting' lists what 'issue' leaves
-  // (issueNot), and so answers issuePending itself
+  /// Try record p's receive or send here (ISSUE above).
+  ///
+  /// The entry of p's
+  /// handle is locked by this thread. issueNot, issueDone, issuePending or
+  /// issueStarted. It never answers issuePending for a worker-side socket (UDP
+  /// ON THE WORKER PORT): a datagram is never partial, so on Linux it is answered
+  /// or issueNot; on Windows a datagram operation is answered, or issueStarted
+  /// (the kernel holds it: STARTED UNDER THE SHARED LOCK, whose caller then calls
+  /// `listStarted` with no lock held); `issueWaiting` lists what `issue` leaves
+  /// (issueNot), and so answers issuePending itself.
   pub fn issue(self: &, p: *OpCore) u32 {self.issueAt(p, tryPublic)}
 
-  // THE CANCEL EPOCH. Record p, an operation about to be started on its handle's worker-side entry, takes
-  // the entry's count of cancels of its direction: the cancels asked before it. The caller holds the entry's
-  // lock, shared or exclusive (aio's startRec, before 'issue'), and calls this ONCE per operation, at its
-  // start, whichever way it then goes (tried, listed by issueWaiting, started under the shared lock): a
-  // cancel that was asked after this reaches the operation, however late it is handled, and one
-  // asked before never does
+  /// THE CANCEL EPOCH.
+  ///
+  /// Record p, an operation about to be started on its handle's worker-side entry, takes
+  /// the entry's count of cancels of its direction: the cancels asked before it. The caller holds the entry's
+  /// lock, shared or exclusive (aio's startRec, before `issue`), and calls this ONCE per operation, at its
+  /// start, whichever way it then goes (tried, listed by issueWaiting, started under the shared lock): a
+  /// cancel that was asked after this reaches the operation, however late it is handled, and one
+  /// asked before never does.
   pub fn noteStart(self: &, p: *OpCore) {
     let r = p as &mut OpCore;
     let e = self.entry(r.handle.index);
     if e as usize != 0usize {noteCancels(e, r);}
   }
 
-  // THE CANCEL EPOCH. A cancel of h's reads (or writes) asked, now, by the thread that calls (aio's cancelSide,
-  // with the entry locked exclusive): the entry's count moves, and the new count is the cancel's epoch, which
-  // goes to 'lp.cancelHandleUpTo' (or cancelSide's own walk) when the cancel is handled. An operation started before
-  // this call holds a smaller count (noteStart), one started after holds the new count or more. 0: h names
-  // nothing
+  /// THE CANCEL EPOCH.
+  ///
+  /// A cancel of h's reads (or writes) asked, now, by the thread that calls (aio's cancelSide,
+  /// with the entry locked exclusive): the entry's count moves, and the new count is the cancel's epoch, which
+  /// goes to `lp.cancelHandleUpTo` (or cancelSide's own walk) when the cancel is handled. An operation started before
+  /// this call holds a smaller count (noteStart), one started after holds the new count or more. 0: h names
+  /// nothing.
   pub fn askCancelEpoch(self: &, h: Handle, write: bool) u32 {
     let e = self.entry(h.index);
     if e as usize == 0usize {return 0u32;}
@@ -1526,20 +1561,22 @@ pub struct Shared is Move, Sendable {
     } #else {issueNot}
   }
 
-  // UDP ON THE WORKER PORT. A datagram operation on a socket bound with the
-  // Loop's worker port switched on (lp.setWorkerPort) never waits on the
-  // Loop: the Loop answers it Failed, invalid handle. A try that finds nothing
-  // to do (a receive with no datagram, a send the socket will not take) is
-  // given to 'issueWaiting', with no lock held. It takes the entry EXCLUSIVE
-  // (the wait lists change only then), tries once more (an edge that came
-  // between is not missed), and lists the record: issuePending, the record is
-  // the table's, and one of 'udpReady' (Linux: readiness), 'udpCompleted'
-  // (Windows: the kernel's completion) or 'endWaiting' answers it, once, into
-  // the list its caller gives. Anything it can answer at once is answered
-  // there (issueDone: a handle that names nothing or is closing, no room for
-  // a receive, a group cancelled, a deadline past, or the second try's own
-  // datagram). issueNot: not a datagram operation, or no worker-side socket:
-  // the Loop's way. The caller holds neither lock
+  /// UDP ON THE WORKER PORT.
+  ///
+  /// A datagram operation on a socket bound with the
+  /// Loop's worker port switched on (lp.setWorkerPort) never waits on the
+  /// Loop: the Loop answers it Failed, invalid handle. A try that finds nothing
+  /// to do (a receive with no datagram, a send the socket will not take) is
+  /// given to `issueWaiting`, with no lock held. It takes the entry EXCLUSIVE
+  /// (the wait lists change only then), tries once more (an edge that came
+  /// between is not missed), and lists the record: issuePending, the record is
+  /// the table's, and one of `udpReady` (Linux: readiness), `udpCompleted`
+  /// (Windows: the kernel's completion) or `endWaiting` answers it, once, into
+  /// the list its caller gives. Anything it can answer at once is answered
+  /// there (issueDone: a handle that names nothing or is closing, no room for
+  /// a receive, a group cancelled, a deadline past, or the second try's own
+  /// datagram). issueNot: not a datagram operation, or no worker-side socket:
+  /// the Loop's way. The caller holds neither lock.
   pub fn issueWaiting(self: &, p: *OpCore) u32 {
     let r = p as &mut OpCore;
     let k = r.kind;
@@ -1614,10 +1651,12 @@ pub struct Shared is Move, Sendable {
     got
   }
 
-  // For tests, Linux only (a no-op on Windows): while 'on', every datagram
-  // send on h's worker-side socket answers as a send the socket would not take
-  // (EAGAIN), so a send can be held waiting on a loopback socket that never
-  // would. The sends it held go on at the next 'udpReady' with the EPOLLOUT bit
+  /// For tests, Linux only (a no-op on Windows): while `on`, every datagram
+  /// send on h's worker-side socket answers as a send the socket would not take
+  /// (EAGAIN), so a send can be held waiting on a loopback socket that never
+  /// would.
+  ///
+  /// The sends it held go on at the next `udpReady` with the EPOLLOUT bit.
   pub fn holdSends(self: &, h: Handle, on: bool) {
     #if #os == .windows {return;} #else {
     if !self.lock(h) {return;}
@@ -1627,13 +1666,15 @@ pub struct Shared is Move, Sendable {
     }
   }
 
-  // Linux: the worker port's epoll reported 'events' for the entry and
-  // generation its datum held. The receives waiting on it try again, in order
-  // while they take a datagram, and so do the sends, in order while the
-  // socket takes them (readiness is edge-triggered: each list is tried until
-  // it would block). Every record answered is appended to out, to be answered
-  // on by the caller; the others stay listed. A stale datum (the handle is
-  // gone) does nothing. Any thread; takes the entry exclusive. A no-op on Windows
+  /// Linux: the worker port's epoll reported `events` for the entry and
+  /// generation its datum held.
+  ///
+  /// The receives waiting on it try again, in order
+  /// while they take a datagram, and so do the sends, in order while the
+  /// socket takes them (readiness is edge-triggered: each list is tried until
+  /// it would block). Every record answered is appended to out, to be answered
+  /// on by the caller; the others stay listed. A stale datum (the handle is
+  /// gone) does nothing. Any thread; takes the entry exclusive. A no-op on Windows.
   pub fn udpReady(self: &, index: u32, gen: u32, events: u32, out: &mut List[*OpCore]) {
     #if #os == .windows {return;} #else {
     let h = Handle(index, gen);
@@ -1683,15 +1724,17 @@ pub struct Shared is Move, Sendable {
     }
   }
 
-  // Windows: the worker port's completion for record p (its OVERLAPPED is the
-  // record, the port's key is the socket's), with the bytes it moved. The
-  // record leaves its entry's list (a handle already closed has none) and is
-  // answered, as the Loop answers a completion: a deadline's or a cancel's
-  // abort completion is TimedOut or Cancelled, the record whole with its
-  // buffer and its batch; a completion that came first is Done. Appended to
-  // out. A record started under the shared lock and not yet listed
-  // (STARTED UNDER THE SHARED LOCK) is not answered here when this completion
-  // wins its word: 'listStarted' answers it. A no-op on Linux
+  /// Windows: the worker port's completion for record p (its OVERLAPPED is the
+  /// record, the port's key is the socket's), with the bytes it moved.
+  ///
+  /// The
+  /// record leaves its entry's list (a handle already closed has none) and is
+  /// answered, as the Loop answers a completion: a deadline's or a cancel's
+  /// abort completion is TimedOut or Cancelled, the record whole with its
+  /// buffer and its batch; a completion that came first is Done. Appended to
+  /// out. A record started under the shared lock and not yet listed
+  /// (STARTED UNDER THE SHARED LOCK) is not answered here when this completion
+  /// wins its word: `listStarted` answers it. A no-op on Linux.
   pub fn udpCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
@@ -1741,12 +1784,14 @@ pub struct Shared is Move, Sendable {
     } #else {}
   }
 
-  // Windows: record p, started under the shared lock and left pending (issueStarted), listed or answered, by its
-  // issuer, with no lock held (STARTED UNDER THE SHARED LOCK). issuePending: the record is the table's, and
-  // its completion answers it, exactly once (a cancel, or a deadline, reached in the gap is asked here); or
-  // issueDone: its completion came first, and the record is answered here, from what it stored, as that
-  // completion would have answered it (the caller answers it on, as for issueWaiting's issueDone); or
-  // issueNot: it was not started so. A no-op on Linux (issueNot)
+  /// Windows: record p, started under the shared lock and left pending (issueStarted), listed or answered, by its
+  /// issuer, with no lock held (STARTED UNDER THE SHARED LOCK).
+  ///
+  /// issuePending: the record is the table's, and
+  /// its completion answers it, exactly once (a cancel, or a deadline, reached in the gap is asked here); or
+  /// issueDone: its completion came first, and the record is answered here, from what it stored, as that
+  /// completion would have answered it (the caller answers it on, as for issueWaiting's issueDone); or
+  /// issueNot: it was not started so. A no-op on Linux (issueNot)
   pub fn listStarted(self: &, p: *OpCore) u32 {
     #if #os == .windows {
     let r = p as &mut OpCore;
@@ -1800,10 +1845,12 @@ pub struct Shared is Move, Sendable {
     } #else {issueNot}
   }
 
-  // For tests (Windows; issueNot on Linux): the start of a datagram operation under the SHARED lock, which the caller
-  // holds, as 'issue' makes it for a send, whatever its kind: a receive with nothing to take answers issueStarted
-  // here, which loopback never does for a send. The caller then does what other threads do in the gap, and
-  // calls 'listStarted' (iocore's startedsend test)
+  /// For tests (Windows; issueNot on Linux): the start of a datagram operation under the SHARED lock, which the caller
+  /// holds, as `issue` makes it for a send, whatever its kind: a receive with nothing to take answers issueStarted
+  /// here, which loopback never does for a send.
+  ///
+  /// The caller then does what other threads do in the gap, and
+  /// calls `listStarted` (iocore's startedsend test)
   pub fn startedForTest(self: &, p: *OpCore) u32 {
     #if #os == .windows {
     let r = p as &mut OpCore;
@@ -1814,10 +1861,12 @@ pub struct Shared is Move, Sendable {
     } #else {issueNot}
   }
 
-  // For tests (Windows; nothing on Linux): record p, which the kernel was never given, answered as a completion
-  // with NT status 'status' (0xC0000120 is cancelled) and 'bytes' moved is, with its 'asked' set to the given
-  // value (0: no cancel asked for it here, 1: a cancel did). Pins the rule that a cancelled completion no
-  // cancel asked for, which moved bytes, is Done with them (iocore's cancelwindow test)
+  /// For tests (Windows; nothing on Linux): record p, which the kernel was never given, answered as a completion
+  /// with NT status `status` (0xC0000120 is cancelled) and `bytes` moved is, with its `asked` set to the given
+  /// value (0: no cancel asked for it here, 1: a cancel did).
+  ///
+  /// Pins the rule that a cancelled completion no
+  /// cancel asked for, which moved bytes, is Done with them (iocore's cancelwindow test)
   pub fn completedForTest(self: &, p: *OpCore, status: usize, bytes: u32, asked: u32) {
     #if #os == .windows {
     let r = p as &mut OpCore;
@@ -1865,15 +1914,17 @@ pub struct Shared is Move, Sendable {
     } #else {}
   }
 
-  // End record p, which waits on h's worker-side socket and has the id 'id'
-  // (its core's), because its deadline came (why = diag.outcomeTimedOut, or its
-  // group ended by its deadline) or it was cancelled (anything else): false if it is no longer waiting there,
-  // answered or its handle gone. Linux: it leaves the list and is answered at
-  // once, with its buffer and batch, appended to out. Windows: the kernel is
-  // asked to abort it (CancelIoEx on this operation alone) and true is
-  // answered; the abort's completion comes to the worker port, and
-  // 'udpCompleted' answers it then, so the batch always comes back (a
-  // completion that beat the abort is Done). Any thread; takes the entry exclusive
+  /// End record p, which waits on h's worker-side socket and has the id `id`
+  /// (its core's), because its deadline came (why = diag.outcomeTimedOut, or its
+  /// group ended by its deadline) or it was cancelled (anything else): false if it is no longer waiting there,
+  /// answered or its handle gone.
+  ///
+  /// Linux: it leaves the list and is answered at
+  /// once, with its buffer and batch, appended to out. Windows: the kernel is
+  /// asked to abort it (CancelIoEx on this operation alone) and true is
+  /// answered; the abort's completion comes to the worker port, and
+  /// `udpCompleted` answers it then, so the batch always comes back (a
+  /// completion that beat the abort is Done). Any thread; takes the entry exclusive.
   pub fn endWaiting(self: &, h: Handle, p: *OpCore, id: OpId, why: u32, out: &mut List[*OpCore]) bool {
     if !self.lock(h) {return false;}
     let e = self.entry(h.index);
@@ -1884,9 +1935,9 @@ pub struct Shared is Move, Sendable {
     waiting
   }
 
-  // End every record waiting on one side of h (its writes, or its reads) whose group is cancelled, as
-  // 'endWaiting' ends one: by its group's own cancel or deadline, or an ancestor's up to a shield. A record
-  // with no group, or a live one, is left. Any thread; takes the entry exclusive; nothing for a handle gone
+  /// End every record waiting on one side of h (its writes, or its reads) whose group is cancelled, as
+  /// `endWaiting` ends one: by its group's own cancel or deadline, or an ancestor's up to a shield. A record
+  /// with no group, or a live one, is left. Any thread; takes the entry exclusive; nothing for a handle gone.
   pub fn endCancelled(self: &, h: Handle, write: bool, out: &mut List[*OpCore]) {
     if !self.lock(h) {return;}
     let e = self.entry(h.index);
@@ -1906,22 +1957,24 @@ pub struct Shared is Move, Sendable {
     self.unlock(h);
   }
 
-  // CANCEL WATCHES (aio's udpWatch). A record that waits in its entry is ended by its cancel group, which has
-  // to be told of it. Not once for each record, which would take the group's lock for every read of every
-  // socket in it: once for each handle and side. The entry keeps the id of the group that watches each side's
-  // list, and a later wait under that group registers nothing: when the group (or one above it) is cancelled,
-  // the watch walks the list ('endCancelled'). Called by the thread that listed p, after it listed it and with
-  // no lock held; 'gid' is p's group's id, 'write' p's side ('onWriteSide'). The answers:
-  //   watchCovered: nothing to register;
-  //   watchSide: the entry now names gid. The caller registers a watch of the side, in the group and above,
-  //     carrying the number answered, then reads whether the group is cancelled and, if it is, calls
-  //     'endCancelled' (which also ends a record that found itself covered before the registration was made).
-  //     'watchedBy' says whether a registration is still the current one, so that groups drop those that are not;
-  //   watchRecord: others wait on this side under what may be another group's watch, which has to stay: p is
-  //     watched by itself.
-  // A SIDE'S WATCH MOVES TO ANOTHER GROUP ONLY WHILE p WAITS ALONE ON THE SIDE, so no waiting record loses
-  // the watch it was told it had: one listed before the move is on the list and stops it, and one listed after
-  // reads the entry after it. A record listed again (a read with no buffer taking its bytes) asks again
+  /// CANCEL WATCHES (aio's udpWatch).
+  ///
+  /// A record that waits in its entry is ended by its cancel group, which has
+  /// to be told of it. Not once for each record, which would take the group's lock for every read of every
+  /// socket in it: once for each handle and side. The entry keeps the id of the group that watches each side's
+  /// list, and a later wait under that group registers nothing: when the group (or one above it) is cancelled,
+  /// the watch walks the list (`endCancelled`). Called by the thread that listed p, after it listed it and with
+  /// no lock held; `gid` is p's group's id, `write` p's side (`onWriteSide`). The answers:
+  ///   watchCovered: nothing to register;
+  ///   watchSide: the entry now names gid. The caller registers a watch of the side, in the group and above,
+  ///     carrying the number answered, then reads whether the group is cancelled and, if it is, calls
+  ///     `endCancelled` (which also ends a record that found itself covered before the registration was made).
+  ///     `watchedBy` says whether a registration is still the current one, so that groups drop those that are not;
+  ///   watchRecord: others wait on this side under what may be another group's watch, which has to stay: p is
+  ///     watched by itself.
+  /// A SIDE'S WATCH MOVES TO ANOTHER GROUP ONLY WHILE p WAITS ALONE ON THE SIDE, so no waiting record loses
+  /// the watch it was told it had: one listed before the move is on the list and stops it, and one listed after
+  /// reads the entry after it. A record listed again (a read with no buffer taking its bytes) asks again.
   pub fn claimWatch(self: &, h: Handle, write: bool, gid: u64, p: *OpCore, id: OpId) (u32, u32) {
     let seen = self.entry(h.index);
     if h.isNone() || seen as usize == 0usize {return watchCovered, 0u32;}
@@ -1946,8 +1999,8 @@ pub struct Shared is Move, Sendable {
     return how, number;
   }
 
-  // Whether registration 'number' of the watch of h's side is the current one (CANCEL WATCHES): false once the
-  // handle has gone or a later registration was made. Two atomic loads, no lock: a group asks it under its own
+  /// Whether registration `number` of the watch of h's side is the current one (CANCEL WATCHES): false once the
+  /// handle has gone or a later registration was made. Two atomic loads, no lock: a group asks it under its own.
   pub fn watchedBy(self: &, h: Handle, write: bool, number: u32) bool {
     let e = self.entry(h.index);
     if h.isNone() || e as usize == 0usize {return false;}
@@ -1988,8 +2041,8 @@ pub struct Shared is Move, Sendable {
   }
 }
 
-// Whether an operation of kind 'kind' waits with its handle's writes: an accept waits with the reads, a
-// connect, a file's write and a pipe's write with the writes
+/// Whether an operation of kind `kind` waits with its handle's writes: an accept waits with the reads, a
+/// connect, a file's write and a pipe's write with the writes.
 pub fn onWriteSide(kind: u32) bool {
   kind == diag.kindSendTo || kind == diag.kindSend || kind == diag.kindConnect
       || kind == diag.kindWriteAt || kind == diag.kindPipeWrite
@@ -2256,14 +2309,16 @@ fn takeDown(e: *SEntry) *OpCore {
 let takeDownHoldMs: Atomic[u32];
 let takeDownsHeld: Atomic[u32];
 
-// TEST-ONLY, not for programs: in a debug build, from now on, every close or
-// unpublish of a handle that records wait on pauses 'ms' milliseconds, holding
-// the entry, between the handle ceasing to name anything and the records being
-// taken off its lists, so that a test can take a completion in that gap; 0
-// turns it off. A release build compiles the pause away
+/// TEST-ONLY, not for programs: in a debug build, from now on, every close or
+/// unpublish of a handle that records wait on pauses `ms` milliseconds, holding
+/// the entry, between the handle ceasing to name anything and the records being
+/// taken off its lists, so that a test can take a completion in that gap; 0
+/// turns it off.
+///
+/// A release build compiles the pause away.
 pub fn testHoldTakeDown(ms: u32) {takeDownHoldMs.store(ms);}
 
-// TEST-ONLY: how many pauses testHoldTakeDown has begun, for a test to wait on
+/// TEST-ONLY: how many pauses testHoldTakeDown has begun, for a test to wait on.
 pub fn testTakeDownsHeld() u32 {takeDownsHeld.load()}
 
 fn holdTakeDown(e: *SEntry) {

@@ -4775,7 +4775,9 @@ class BuildCache(unittest.TestCase):
             write(script, f"""
                 @echo off
                 "{self.conec}" %*
-                if not defined CONGO_TEST_CLOBBER exit /b %errorlevel%
+                set status=%errorlevel%
+                if defined CONGO_TEST_EDIT copy /y "%CONGO_TEST_EDIT_FROM%" "%CONGO_TEST_EDIT%" >nul
+                if not defined CONGO_TEST_CLOBBER exit /b %status%
                 echo half-written> "%CONGO_TEST_CLOBBER%"
                 if not defined CONGO_TEST_HANG exit /b 1
                 echo started> "%CONGO_TEST_HANG%\\started"
@@ -4793,6 +4795,7 @@ class BuildCache(unittest.TestCase):
                 #!/bin/sh
                 "{self.conec}" "$@"
                 status=$?
+                [ -n "$CONGO_TEST_EDIT" ] && cp "$CONGO_TEST_EDIT_FROM" "$CONGO_TEST_EDIT"
                 [ -z "$CONGO_TEST_CLOBBER" ] && exit $status
                 echo half-written > "$CONGO_TEST_CLOBBER"
                 [ -z "$CONGO_TEST_HANG" ] && exit 1
@@ -4803,6 +4806,62 @@ class BuildCache(unittest.TestCase):
                 """)
             script.chmod(0o755)
         return script
+
+    def test_a_package_changed_during_the_build_is_refused_by_name(self):
+        """The source of app changes while the build compiles what it needs
+        (a merge into the folder a long build reads): app's description would
+        be written from the scan before the change, so Congo refuses, naming
+        the cause (row 1544, as row 1537 for congo.py)."""
+        app = self.chain()
+        self.env["CONEC"] = str(self.wrapper())
+        self.env["CONESTD"] = str(congo.conestd_path(self.conec))
+        later = self.root / "app-later.cone"
+        write(later, """
+            mod app;
+
+            import stdio;
+            import mid;
+            import libc;
+
+            fn main() i32 {
+              stdio.print <- mid.twice();
+              stdio.print <- "\\n";
+              0i32
+            }
+            """)
+        self.env["CONGO_TEST_EDIT"] = str(app / "src" / "app.cone")
+        self.env["CONGO_TEST_EDIT_FROM"] = str(later)
+        run = self.congo("run", cwd=app, ok=False)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("changed since Congo read it", run.stderr)
+        self.assertIn("package app", run.stderr)
+
+    def test_a_nested_module_changed_during_the_build_is_refused(self):
+        """The same, where the file that changes belongs to a module two levels
+        down (app > sub > deep): the comparison sees nesting, so Congo
+        refuses."""
+        app = self.chain()
+        self.env["CONEC"] = str(self.wrapper())
+        self.env["CONESTD"] = str(congo.conestd_path(self.conec))
+        write(app / "src" / "sub" / "sub.cone", """
+            mod sub;
+            """)
+        deep = app / "src" / "sub" / "deep.cone"
+        write(deep, """
+            mod deep;
+            """)
+        later = self.root / "deep-later.cone"
+        write(later, """
+            mod deep;
+
+            import libc;
+            """)
+        self.env["CONGO_TEST_EDIT"] = str(deep)
+        self.env["CONGO_TEST_EDIT_FROM"] = str(later)
+        run = self.congo("run", cwd=app, ok=False)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("changed since Congo read it", run.stderr)
+        self.assertIn("package app", run.stderr)
 
     def test_a_compile_that_fails_or_is_killed_leaves_no_key(self):
         app = self.chain()
@@ -5034,7 +5093,7 @@ def clean_environment() -> dict[str, str]:
             "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
             "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
             "CommonProgramFiles", "CommonProgramFiles(x86)", "NUMBER_OF_PROCESSORS",
-            "PROCESSOR_ARCHITECTURE", "OS")
+            "PROCESSOR_ARCHITECTURE", "OS", "CONGO_VCVARS_TIMEOUT")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     root = env.get("SystemRoot", r"C:\Windows")
     env["PATH"] = ";".join([str(Path(sys.executable).parent), rf"{root}\System32", root,
@@ -5187,6 +5246,11 @@ class MsvcEnvironmentCache(unittest.TestCase):
         self.home = self.root / "home"
         self.saved = os.environ.get("CONGO_HOME")
         os.environ["CONGO_HOME"] = str(self.home)
+        # The real vcvars64.bat takes minutes on a loaded machine: these tests
+        # are about the cache, so the limit is the loose one (the timeout tests
+        # set their own)
+        self.saved_limit = os.environ.get("CONGO_VCVARS_TIMEOUT")
+        os.environ["CONGO_VCVARS_TIMEOUT"] = "900"
         self.runs = 0
         real = congo.Linker.run_vcvars
 
@@ -5200,6 +5264,10 @@ class MsvcEnvironmentCache(unittest.TestCase):
     def tearDown(self):
         congo.Linker.run_vcvars = staticmethod(self.real)
         congo.USE_CACHE[0] = True
+        if self.saved_limit is None:
+            os.environ.pop("CONGO_VCVARS_TIMEOUT", None)
+        else:
+            os.environ["CONGO_VCVARS_TIMEOUT"] = self.saved_limit
         if self.saved is None:
             os.environ.pop("CONGO_HOME", None)
         else:
@@ -5459,6 +5527,43 @@ class ConeCongoMsvcEnvironment(unittest.TestCase):
     edit = MsvcEnvironmentCache.edit
     test_a_link_that_fails_for_the_environment_captures_it_again = (
         MsvcEnvironmentCache.test_a_link_that_fails_for_the_environment_captures_it_again)
+
+    def test_the_time_limit_and_the_no_cache_switch(self):
+        hello = self.root / "hello"
+        write(hello / "congo.toml",
+              '[package]\nname = "hello"\nversion = "0.1.0"\noutput = "executable"\n')
+        write(hello / "src" / "hello.cone", """
+            mod hello;
+
+            import stdio;
+
+            fn main() i32 {
+              stdio.print <- "hello\\n";
+              0i32
+            }
+            """)
+        env = {**clean_environment(), "CONGO_HOME": str(self.home)}
+
+        def run(**more) -> subprocess.CompletedProcess:
+            return subprocess.run([*CONGO, "run"], cwd=hello, env={**env, **more},
+                                  capture_output=True, text=True)
+
+        file = congo.MsvcEnvironment.path()
+        # No file, and a one-second limit: the real call (seconds long) is
+        # stopped and says so, and nothing is kept
+        stopped = run(CONGO_VCVARS_TIMEOUT="1")
+        self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        self.assertIn("CONGO_VCVARS_TIMEOUT", stopped.stdout + stopped.stderr)
+        self.assertFalse(file.is_file())
+        # Captured once, read the next time (the file is not written again)
+        done = run()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        stamp = file.stat().st_mtime_ns
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(file.stat().st_mtime_ns, stamp)
+        # CONE_VCVARS_NOCACHE=1: captured again
+        self.assertEqual(run(CONE_VCVARS_NOCACHE="1").returncode, 0)
+        self.assertNotEqual(file.stat().st_mtime_ns, stamp)
 
 
 @unittest.skipUnless(shutil.which("git"), "Congo fetches packages with git")

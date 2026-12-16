@@ -1,69 +1,97 @@
-// The sse package: server-sent events (the WHATWG HTML standard, section
-// 9.2, "text/event-stream"), as bytes, sans-IO: a Reader is fed the bytes of
-// an event stream as they arrive, in pieces of any size, and gives the
-// events they hold; an Event writes itself as the bytes a server sends. It
-// opens no connection and reads no clock: httpclient's and actorhttp's
-// responses carry the bytes in, and actorhttp's server writes them out.
-//
-//   mod watch;
-//   import collections use List;
-//   import sse use Event, Reader;
-//
-//   fn main() {
-//     mut reader = Reader.make();
-//     mut events = List[Event]();
-//     // for each piece of the response body that arrives:
-//     imm piece = "event: tick\ndata: 1\n\n: a comment\nid: 7\ndata: two\ndata: lines\n\n";
-//     reader.feed(piece, &mut events);
-//     // events[0].name "tick", .data "1"; events[1].name "" (a message), .data "two\nlines", .id "7"
-//     imm text = Event.named("tick", "3").encode();     // "event: tick\ndata: 3\n\n"
-//   }
-//
-//   Event.message(data)  Event.named(name, data)  e.name e.data e.id e.retry   (EVENTS)
-//     e.withId(id)  e.withRetry(ms)  e.kind()  e.encode()  e.encodeInto(out)
-//   comment(text)                                                      (COMMENTS)
-//   Reader.make()  Reader.withLimit(bytes)  r.feed(bytes, out)         (READING)
-//     r.lastId()  r.retryMillis()  r.overflowed()  r.pending()
-//
-// EVENTS. An event is what the standard dispatches: its type ('name', empty
-// for the default type "message"), its data (the 'data' lines joined with a
-// line feed, the last one's line feed dropped), and the stream's last event id
-// as it stood ('id', empty before any was seen). 'retry' is the reconnection
-// time in milliseconds this event's block set, or -1 when it set none; the
-// stream's current value is the Reader's 'retryMillis()'.
-//
-// READING. The Reader follows the standard's parsing rules: a line ends in a
-// line feed, a carriage return or both (a CR at the end of one piece and the
-// LF at the start of the next are one ending); a UTF-8 byte order mark at the
-// start of the stream is dropped; a line starting with a colon is a comment
-// and is ignored; a line is a field name, then a colon and a value (one space
-// after the colon is dropped), or a name alone with an empty value; the fields
-// are 'event', 'data', 'id' (ignored if its value holds a NUL) and 'retry'
-// (ignored unless all digits); any other field is ignored; and an empty line
-// dispatches the event gathered, unless no 'data' line was seen (the block's
-// event type is then forgotten, and 'id' and 'retry' have still taken effect).
-// A stream that ends in the middle of an event discards it, as the standard
-// says: the Reader has nothing to do at the end. Bytes are kept as they
-// arrived: nothing checks they are UTF-8 (the standard decodes with
-// replacement characters; here the program that wants text decides).
-//
-// A BOUND (invariant I9). A Reader holds one line and the data gathered for
-// one event; past 'limit' bytes of both (1 MiB by default, 'withLimit') it
-// stops, 'overflowed()' says so, and it takes no more: a hostile stream costs
-// that much memory, never more. 'pending()' is the bytes it holds now.
-//
-// WRITING. 'encode' writes the event as a server sends it: an 'event' line
-// when the name is not empty, an 'id' line when there is one, a 'retry' line
-// when 'retry' is not -1, a 'data' line for each line of the data (split at
-// LF, CR or CRLF; an empty data is one empty 'data' line, so that it
-// dispatches), then the empty line. A name or an id holding a CR or an LF
-// would end its line and let the program that wrote it inject fields: they
-// are dropped from it (and an id's NULs too). 'comment(text)' is a comment
-// block, one ':' line for each line of text and an empty line after: the
-// heartbeat a server sends to keep a connection from idling out.
-//
-// Not here: the client that reconnects with a Last-Event-ID (the program
-// reads 'lastId()' and 'retryMillis()' and decides); UTF-8 checking.
+//! The sse package: server-sent events (the WHATWG HTML standard, section
+//! 9.2, "text/event-stream"), as bytes, sans-IO: a Reader is fed the bytes of
+//! an event stream as they arrive, in pieces of any size, and gives the
+//! events they hold; an Event writes itself as the bytes a server sends. It
+//! opens no connection and reads no clock: httpclient's and actorhttp's
+//! responses carry the bytes in, and actorhttp's server writes them out.
+//!
+//! ```cone
+//! mod watch;
+//! import collections use List;
+//! import sse use Event, Reader;
+//!
+//! fn main() {
+//!   var reader = Reader.make();
+//!   var events = List[Event]();
+//!   // for each piece of the response body that arrives:
+//!   let piece = "event: tick\ndata: 1\n\n: a comment\nid: 7\ndata: two\ndata: lines\n\n";
+//!   reader.feed(piece, &mut events);
+//!   // events[0].name "tick", .data "1"; events[1].name "" (a message), .data "two\nlines", .id "7"
+//!   let text =Event.named("tick", "3").encode();     // "event: tick\ndata: 3\n\n"
+//! }
+//! ```
+//!
+//! ## Reference
+//!
+//! ```text
+//! Event.message(data)  Event.named(name, data)  e.name e.data e.id e.retry   (EVENTS)
+//!   e.withId(id)  e.withRetry(ms)  e.kind()  e.encode()  e.encodeInto(out)
+//! comment(text)                                                      (COMMENTS)
+//! Reader.make()  Reader.withLimit(bytes)  r.feed(bytes, out)         (READING)
+//!   r.lastId()  r.retryMillis()  r.overflowed()  r.pending()
+//! ```
+//!
+//! ## Events
+//!
+//! An event is what the standard dispatches: its type (`name`, empty
+//! for the default type "message"), its data (the `data` lines joined with a
+//! line feed, the last one's line feed dropped), and the stream's last event id
+//! as it stood (`id`, empty before any was seen). `retry` is the reconnection
+//! time in milliseconds this event's block set, or -1 when it set none; the
+//! stream's current value is the Reader's `retryMillis()`.
+//!
+//! ## Reading
+//!
+//! The Reader follows the standard's parsing rules: a line ends in a
+//! line feed, a carriage return or both (a CR at the end of one piece and the
+//! LF at the start of the next are one ending); a UTF-8 byte order mark at the
+//! start of the stream is dropped; a line starting with a colon is a comment
+//! and is ignored; a line is a field name, then a colon and a value (one space
+//! after the colon is dropped), or a name alone with an empty value; the fields
+//! are `event`, `data`, `id` (ignored if its value holds a NUL) and `retry`
+//! (ignored unless all digits); any other field is ignored; and an empty line
+//! dispatches the event gathered, unless no `data` line was seen (the block's
+//! event type is then forgotten, and `id` and `retry` have still taken effect).
+//! A stream that ends in the middle of an event discards it, as the standard
+//! says: the Reader has nothing to do at the end. Bytes are kept as they
+//! arrived: nothing checks they are UTF-8 (the standard decodes with
+//! replacement characters; here the program that wants text decides).
+//!
+//! A BOUND (invariant I9). A Reader holds one line and the data gathered for
+//! one event; past `limit` bytes of both (1 MiB by default, `withLimit`) it
+//! stops, `overflowed()` says so, and it takes no more: a hostile stream costs
+//! that much memory, never more. `pending()` is the bytes it holds now.
+//!
+//! ## Writing
+//!
+//! `encode` writes the event as a server sends it: an `event` line
+//! when the name is not empty, an `id` line when there is one, a `retry` line
+//! when `retry` is not -1, a `data` line for each line of the data (split at
+//! LF, CR or CRLF; an empty data is one empty `data` line, so that it
+//! dispatches), then the empty line. A name or an id holding a CR or an LF
+//! would end its line and let the program that wrote it inject fields: they
+//! are dropped from it (and an id's NULs too). `comment(text)` is a comment
+//! block, one `:` line for each line of text and an empty line after: the
+//! heartbeat a server sends to keep a connection from idling out.
+//!
+//! Not here: the client that reconnects with a Last-Event-ID (the program
+//! reads `lastId()` and `retryMillis()` and decides); UTF-8 checking.
+//!
+//! ## Serving and reading events from an actor
+//!
+//! Server-sent events (`Content-Type: text/event-stream`) are a response that
+//! never needs to end: the server writes events as lines of text, and the
+//! client reads them as they come.
+//!
+//! An actor serves events with `actorhttp`'s streamed response: a
+//! `Content-Type: text/event-stream` head, and a body generator that yields
+//! `event.encode()` (and `sse.comment(text)`) as an `IoBuf` a piece at a time
+//! (`HttpResponse.stream(head, pieces)`). The generator's end ends the stream,
+//! and a client that leaves drops it.
+//!
+//! An actor reads them with its client: `await client.events(request)`, then
+//! `await stream.events.next()`. A program using `httpclient` directly feeds a
+//! Reader each `Data` event's bytes.
 
 mod sse;
 
@@ -72,50 +100,54 @@ import collections use List, String;
 const lf = 10u8;
 const cr = 13u8;
 
-// What a stream holds by default
+/// What a stream holds by default.
 pub const defaultLimit = 1048576usize;
 
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
 
-// An event (see the package's header, EVENTS)
+/// An event (see the package guide, EVENTS)
 pub struct Event {
-  pub name: String;      // the event type; empty is "message"
+  /// The event type; empty is "message".
+  pub name: String;
+  /// The event's payload text; it is sent as one `data:` line per line of text.
   pub data: String;
-  pub id: String;        // the stream's last event id when it was dispatched; empty if none
-  pub retry: i64;        // the reconnection time this event's block set, in milliseconds; -1 for none
+  /// The stream's last event id when it was dispatched; empty if none.
+  pub id: String;
+  /// The reconnection time this event's block set, in milliseconds; -1 for none.
+  pub retry: i64;
 
-  // An event of the default type
+  /// An event of the default type.
   pub fn message(data: &str) Event {
     Event(String(), String.from(data), String(), -1i64)
   }
 
-  // An event of a type
+  /// An event of a type.
   pub fn named(name: &str, data: &str) Event {
     Event(String.from(name), String.from(data), String(), -1i64)
   }
 
-  // The same with an id
+  /// A copy of this event whose `id` is `id`.
   pub fn withId(self, id: &str) Event {
     var e = self;
     e.id = String.from(id);
     e
   }
 
-  // The same telling the client to reconnect after ms milliseconds
+  /// The same telling the client to reconnect after ms milliseconds.
   pub fn withRetry(self, ms: i64) Event {
     var e = self;
     e.retry = ms;
     e
   }
 
-  // Its type, "message" for the default
+  /// Its type, "message" for the default.
   pub fn kind(self: &) &str {
     if name.len() == 0usize {"message"} else {name.view()}
   }
 
-  // The bytes a server sends for it
+  /// The event as the text a server sends: its fields as lines, ending with a blank line.
   pub fn encode(self: &) String {
     var out = String.withCapacity(self.encodedSize());
     self.encodeFields(&mut out);
@@ -139,7 +171,7 @@ pub struct Event {
     n + linesSize(4usize, data.view() as &Array[u8])
   }
 
-  // The same, appended to out
+  /// The same, appended to out.
   pub fn encodeInto(self: &, out: &mut String) {
     self.encodeFields(out);
     // out may be, for all the checker knows, the very String the data is in, so the lines are made apart
@@ -244,7 +276,7 @@ fn appendLines(out: &mut String, field: &str, text: &Array[u8]) {
   }
 }
 
-// A comment block (see the package's header, COMMENTS): ':' lines and an empty line
+/// A comment block (see the package guide, COMMENTS): `:` lines and an empty line.
 pub fn comment(text: &str) String {
   var out = linesOf("", text);
   out.appendByte(lf);
@@ -255,7 +287,7 @@ pub fn comment(text: &str) String {
 // The Reader
 // ---------------------------------------------------------------------------
 
-// Reads an event stream a piece at a time (see the package's header, READING)
+/// Reads an event stream a piece at a time (see the package guide, READING)
 pub struct Reader {
   line: String;           // the line being read
   eventType: String;      // the block's event field
@@ -269,28 +301,28 @@ pub struct Reader {
   limit: usize;
   over: bool;
 
-  // A Reader with the default bound
+  /// A Reader with the default bound.
   pub fn make() Reader {Reader.withLimit(defaultLimit)}
 
-  // A Reader holding at most limit bytes of line and gathered data
+  /// A Reader holding at most limit bytes of line and gathered data.
   pub fn withLimit(limit: usize) Reader {
     Reader(String(), String(), String(), false, String(), -1i64, -1i64, false, true,
       limit, false)
   }
 
-  // The id of the last event the stream set (empty if none)
+  /// The id of the last event the stream set (empty if none)
   pub fn lastId(self: &) &str {seenId.view()}
 
-  // The reconnection time the stream set, in milliseconds; -1 if it set none
+  /// The reconnection time the stream set, in milliseconds; -1 if it set none.
   pub fn retryMillis(self: &) i64 {reconnect}
 
-  // Whether the stream passed the bound: the Reader takes no more
+  /// Whether the stream passed the bound: the Reader takes no more.
   pub fn overflowed(self: &) bool {over}
 
-  // The bytes held now: a partial line and the data gathered
+  /// The bytes held now: a partial line and the data gathered.
   pub fn pending(self: &) usize {line.len() + dataBuf.len()}
 
-  // Take the next bytes of the stream; the events they complete are appended to out
+  /// Take the next bytes of the stream; the events they complete are appended to out.
   pub fn feed(self: &mut, bytes: &Array[u8], out: &mut List[Event]) {
     var i = 0usize;
     while i < bytes.len {

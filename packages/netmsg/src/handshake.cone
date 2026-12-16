@@ -25,32 +25,38 @@
 // place for it is here: the Accept and each payload packet are where a key
 // agreed in the handshake would be used.
 
-// The least size of a Request or a Response
+/// The least size of a Request or a Response.
 pub const handshakeSize = 1200usize;
 
 const epochNs = 10000000000i64;
 const msNs2 = 1000000i64;
 
-// A fresh 64-bit number from a generator seeded from the OS: client salts
+/// A fresh 64-bit number from a generator seeded from the OS: client salts.
 pub fn freshSeed() u64 {
   processSeed() ^ u64.from(Instant.now().nanos())
 }
 
-// What the ChallengeGate decided about a datagram from an address it knows nothing
-// about yet
+/// What the ChallengeGate decided about a datagram from an address it knows nothing
+/// about yet.
 pub enum GateVerdict {
-  Ignore;                                  // not for it
-  Reply;                                   // send the reply it wrote back to the address
-  pub struct Accept {pub session: u64;}     // a client proved its address: here is its session; the reply is its Accept
+  /// Not for it.
+  Ignore;
+  /// Send the reply it wrote back to the address.
+  Reply;
+  /// A client proved its address: here is its session; the reply is its Accept.
+  pub struct Accept {
+    /// The session the new connection's packets will carry: the client's salt xor the cookie.
+    pub session: u64;
+  }
 }
 
-// The server's side of the handshake, holding one secret key
+/// The server's side of the handshake, holding one secret key.
 pub struct ChallengeGate {
   k0: u64;
   k1: u64;
 
-  // A gate with a key made from 'seed': the key a test passes in. A seed is 64
-  // bits, so a server's gate comes from 'fromOs'
+  /// A gate with a key made from `seed`: the key a test passes in. A seed is 64
+  /// bits, so a server's gate comes from `fromOs`
   pub fn make(seed: u64) ChallengeGate {
     var rng = Rng.make(seed);
     ChallengeGate(rng.next(), rng.next())
@@ -95,10 +101,12 @@ pub struct ChallengeGate {
     Some[u8](kind)
   }
 
-  // Look at a datagram that came from 'addr' (its address as text) and is
-  // not part of a connection. For Reply and Accept, 'reply' has the datagram
-  // to send back put into it (a fresh Writer for each call); for Ignore it
-  // is untouched.
+  /// Look at a datagram that came from `addr` (its address as text) and is
+  /// not part of a connection.
+  ///
+  /// For Reply and Accept, `reply` has the datagram
+  /// to send back put into it (a fresh Writer for each call); for Ignore it
+  /// is untouched.
   pub fn handle(self: &, addr: &str, data: &Array[u8], now: Instant, reply: &mut streams.Writer) GateVerdict {
     var c = streams.ByteCursor.over(data);
     let Some(kind) = ChallengeGate.kindOf(&mut c) else {return GateVerdict.Ignore;};
@@ -125,8 +133,8 @@ pub struct ChallengeGate {
     GateVerdict.Ignore
   }
 
-  // The datagram that tells a client its connection was refused (the server
-  // is full)
+  /// The datagram that tells a client its connection was refused (the server
+  /// is full)
   pub fn denied(salt: u64) IoBuf {
     var p = streams.Writer.make(13usize);
     p.putBE[u32](protocolId);
@@ -135,11 +143,13 @@ pub struct ChallengeGate {
     p.intoBuf()
   }
 
-  // The application's bytes a Request or a Response carries: after the salt
-  // (and the cookie, in a Response) a length of 2 bytes and that many bytes. A
-  // handshake with none has zeros there (the padding), which read as a length
-  // of 0, so the wire of a connection with no application is as it was. None
-  // when the length runs past the datagram, or it is neither kind
+  /// The application's bytes a Request or a Response carries: after the salt
+  /// (and the cookie, in a Response) a length of 2 bytes and that many bytes.
+  ///
+  /// A
+  /// handshake with none has zeros there (the padding), which read as a length
+  /// of 0, so the wire of a connection with no application is as it was. None
+  /// when the length runs past the datagram, or it is neither kind.
   pub fn helloOf(data: &Array[u8]) Option[List[u8]] {
     var c = streams.ByteCursor.over(data);
     let kind = ChallengeGate.kindOf(&mut c)?;
@@ -155,8 +165,8 @@ pub struct ChallengeGate {
     Some[List[u8]](out)
   }
 
-  // The datagram that tells a client its handshake is accepted: the session, and
-  // the application's reply bytes if it has any (the same 13 bytes as ever with none)
+  /// The datagram that tells a client its handshake is accepted: the session, and
+  /// the application's reply bytes if it has any (the same 13 bytes as ever with none)
   pub fn acceptWith(session: u64, reply: &Array[u8]) IoBuf {
     var p = streams.Writer.make(15usize + reply.len);
     p.putBE[u32](protocolId);
@@ -169,7 +179,7 @@ pub struct ChallengeGate {
     p.intoBuf()
   }
 
-  // The client salt in a Response datagram, or 0 if it is not one
+  /// The client salt in a Response datagram, or 0 if it is not one.
   pub fn saltOf(data: &Array[u8]) u64 {
     var c = streams.ByteCursor.over(data);
     let Some(kind) = ChallengeGate.kindOf(&mut c) else {return 0u64;};
@@ -178,22 +188,26 @@ pub struct ChallengeGate {
   }
 }
 
-// Where a client's connection attempt stands
+/// Where a client's connection attempt stands.
 pub enum HandshakeState {
-  Requesting,     // sending Requests, waiting for the Challenge
+  /// Sending Requests, waiting for the Challenge.
+  Requesting,
   Responding,     // sending Responses, waiting for the Accept
   Connected,
   Failed
 }
 
-// What a datagram told the client
+/// What a datagram told the client.
 pub enum HandshakeEvent {
+  /// The datagram changed nothing the application needs to act on.
   Nothing,
+  /// The attempt succeeded.
   Connected,
+  /// The server refused the attempt.
   Refused
 }
 
-// The client's side of the handshake
+/// The client's side of the handshake.
 pub struct ClientHandshake {
   cfg: NetConfig;
   salt: u64;
@@ -206,15 +220,15 @@ pub struct ClientHandshake {
   hello: List[u8];            // the application's bytes, repeated in every Request and Response; empty: none
   reply: List[u8];            // the application's bytes of the Accept
 
-  // A connection attempt that begins now, under 'salt' (freshSeed())
+  /// A connection attempt that begins now, under `salt` (freshSeed())
   pub fn make(cfg: NetConfig, salt: u64, now: Instant) ClientHandshake {
     ClientHandshake(cfg, salt, 0u64, 0u64, HandshakeState.Requesting, now.nanos(), now.nanos() - cfg.connectRetryMs * msNs2, false,
       List[u8](), List[u8]())
   }
 
-  // The application's bytes that every Request and Response carries (a key
-  // agreement's first message). False when they do not fit in the 1200 bytes a
-  // Request is padded to; nothing is changed then
+  /// The application's bytes that every Request and Response carries (a key
+  /// agreement's first message). False when they do not fit in the 1200 bytes a
+  /// Request is padded to; nothing is changed then.
   pub fn setHello(self: &mut, bytes: &Array[u8]) bool {
     if bytes.len > handshakeSize - 23usize {return false;}
     hello.clear();
@@ -222,17 +236,22 @@ pub struct ClientHandshake {
     true
   }
 
-  // The application's bytes the Accept carried (empty before it, or if it had none)
+  /// The application's bytes the Accept carried (empty before it, or if it had none)
   pub fn acceptReply(self: &) &Array[u8] {reply.view()}
 
+  /// Handshake state.
   pub fn handshakeState(self: &) HandshakeState {state}
+  /// Whether it is connected.
   pub fn isConnected(self: &) bool {state == HandshakeState.Connected}
+  /// Whether it is failed.
   pub fn isFailed(self: &) bool {state == HandshakeState.Failed}
+  /// Whether it was refused.
   pub fn wasRefused(self: &) bool {refused}
+  /// Session id.
   pub fn sessionId(self: &) u64 {session}
 
-  // When to call poll next: the next Request or Response is due, or the
-  // attempt times out
+  /// When to call poll next: the next Request or Response is due, or the
+  /// attempt times out.
   pub fn nextDeadline(self: &) Instant {
     var at = startedAt + cfg.connectTimeoutMs * msNs2;
     if state == HandshakeState.Requesting || state == HandshakeState.Responding {
@@ -242,9 +261,9 @@ pub struct ClientHandshake {
     Instant.fromNanos(at)
   }
 
-  // Append the datagram due, if any: a Request or a Response (each repeated
-  // every connectRetryMs until answered). The attempt fails when
-  // connectTimeoutMs pass with no Accept.
+  /// Append the datagram due, if any: a Request or a Response (each repeated
+  /// every connectRetryMs until answered). The attempt fails when
+  /// connectTimeoutMs pass with no Accept.
   pub fn poll(self: &mut, now: Instant, out: &mut Packets) {
     let t = now.nanos();
     if state != HandshakeState.Requesting && state != HandshakeState.Responding {return;}
@@ -272,10 +291,12 @@ pub struct ClientHandshake {
     out.push(p.intoBuf());
   }
 
-  // A datagram from the server. A Challenge moves on to the Responses; an
-  // Accept connects; a Denied is a refusal. A payload packet of the right
-  // session also connects (the Accept may have been lost): the caller gives
-  // that packet to the connection, too.
+  /// A datagram from the server.
+  ///
+  /// A Challenge moves on to the Responses; an
+  /// Accept connects; a Denied is a refusal. A payload packet of the right
+  /// session also connects (the Accept may have been lost): the caller gives
+  /// that packet to the connection, too.
   pub fn receive(self: &mut, data: &Array[u8]) HandshakeEvent {
     if state != HandshakeState.Requesting && state != HandshakeState.Responding {return HandshakeEvent.Nothing;}
     var c = streams.ByteCursor.over(data);

@@ -1,819 +1,864 @@
-// The iocore package: the completion loop of the async I/O runtime. A
-// program hands a Loop a job -- receive into this buffer, send these bytes,
-// accept a connection, read a file at this offset, wake me at this time --
-// and later gets exactly one answer for it, carrying the buffer back. The
-// one place anything waits is 'poll', which waits in the kernel until an
-// answer arrives, a timer is due, another thread wakes it, or the time it
-// was given comes. On Windows the loop is an I/O completion port; on Linux
-// it is epoll (windows.cone and linux.cone are everything beneath the
-// interface; the interface and its answers are the same).
-//
-//   mod echo;
-//   import collections use List;
-//   import time use Instant, Duration;
-//   import iobuf use *;
-//   import iocore use *;
-//
-//   fn main() {
-//     mut lp = Loop.mustMake();
-//     imm listener = lp.mustListen(SocketAddr.localhost(0u16));
-//     lp.submit(Op.Accept(listener), Target.Here(1u64));
-//     mut out = List[Completion]();
-//     while true {
-//       lp.poll(forever(), &mut out);             // waits here, and only here
-//       each c in out.drain() {                   // each answer, owned
-//         if c.token == 1u64 and c.isDone() {     // a connection: read from it
-//           lp.submit(Op.Recv(c.handle, IoBuf(4096usize)), Target.Here(2u64));
-//         }
-//         else if c.token == 2u64 and c.count() > 0usize {
-//           imm h, b = c.(handle, buf);           // the buffer, back from the kernel
-//           lp.submit(Op.Send(h, b), Target.Here(3u64));   // echo it
-//         }
-//       }                                         // what is left dies: buffers go home
-//     }
-//   }
-//
-//   Loop.make()  Loop.mustMake()        a loop, for the thread that drives it  (THE LOOP)
-//   lp.submit(op, to)                   start an operation: its OpId
-//   lp.submitBy(op, to, deadline)       ...that answers TimedOut at deadline  (DEADLINES)
-//   lp.submitIn(op, to, group, deadline) ...in a cancel group           (CANCEL GROUPS)
-//   lp.after(at, to)  lp.afterIn(at, to, group)   a timer: answers Done at 'at'
-//   lp.cancel(id)                       ask an operation to end           (CANCEL)
-//   lp.request(id)                      a Request: its death cancels    (REQUESTS)
-//   lp.setGrace(d)                      how long a deadline waits for the buffer
-//   lp.external(to, buf)  lp.externalIn(to, buf, group, deadline)
-//                                       an operation a Completer ends  (EXTERNAL OPERATIONS)
-//   lp.poll(until, out)                 wait for answers, append them to out (POLL)
-//   lp.waker()                          a Waker another thread wakes poll with
-//   lp.listen(addr) lp.mustListen(addr) a listening TCP socket     (HANDLES)
-//   lp.bindUdp(addr) lp.mustBindUdp(addr) a UDP socket bound to addr (DATAGRAMS)
-//   lp.openFile(path, access)           a file for ReadAt and WriteAt
-//   lp.close(h)  lp.localAddr(h)  lp.peerAddr(h)  lp.isOpen(h)
-//   lp.shutdown(h)  lp.reset(h)         a socket half-closed; closed with a reset
-//   lp.setKeepAlive(h, ka)  lp.keepAlive(h)   TCP keepalive set, and read back (KeepAlive)
-//   lp.counters()  lp.subscribe(s)  lp.id()  lp.inFlight()  lp.records()  lp.recordsMade()
-//   recordPools()                       (DIAGNOSTICS)
-//   lp.cancelHandle(h, write)           end every read (or write) in flight on h  (CANCEL)
-//   lp.hint(h)  lp.setHint(h, v)        a handle's hint word                      (HANDLES)
-//   OpPool[A].make(): pool.take(ask) pool.takeHere(ask) pool.dissolve(p) pool.dissolveHere(p)
-//     pool.flushHere() pool.at(i) pool.inUse() pool.size()    an asker's records  (RECORDS)
-//   OpRec[A] {core, ask}  OpCore: core.kind .handle .at .deadline .buf .bytes .group .lane .work
-//     .setPeer(a) .qnext; .status .n .code .newHandle .submitted .dequeued .peer() .outcome()
-//     .count() .isDone() .isEarly() .isLate() .isLetGo() .id()
-//   holdsOp(core, id)                   whether a record not held is still that operation's  (RECORDS)
-//   lp.start(core)  lp.takeDone(out)    an asker's record started; those answered  (RECORDS)
-//   forever()                           an 'until' that never comes
-//   threadTimes()                       the calling thread's user and kernel nanoseconds (DIAGNOSTICS)
-//   lp.share()  Shared: sh.lock(h) sh.issue(p) sh.unlock(h) sh.markClosing(h) sh.contended() sh.isNone() sh.clone()
-//     sh.lockShared(h) sh.unlockShared(h)     the entry shared, for a datagram's issue
-//     sh.shutdownSend(h) sh.peerAddr(h) sh.setKeepAlive(h, ka) sh.keepAlive(h)
-//                      a connected socket's controls, h locked (shared.cone, CONTROLS)
-//     sharedTables()   tables made and not yet freed
-//     Shared.none()  issueNot issueDone issuePending issueStarted   a receive or send issued off the loop's thread
-//     sh.register(raw, kind, family, skip, worker) sh.joinPort(h, port) sh.unpublish(h, out) sh.retire(h)
-//     sh.live()  hSocket hListener hFile hDatagram hPipe hChild
-//                      a handle made and retired by any thread (HANDLES MADE OFF THE LOOP)
-//     core.isIssued()                                    (WORKER-SIDE ISSUE)//
-//   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp, openFile, adoptChild; sh.connect) wait on the
-//                                       caller's port  (UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
-//   lp.listen(addr, backlog)  lp.bindUdp(addr)  lp.mustBindUdp(addr)
-//   lp.release(h)                       a worker-side socket the Loop made, let go to the shared table  (TCP ON THE WORKER PORT)
-//     sh.closeSocket(h, abort, out)  sh.closeMade(out)
-//                      a socket no Loop holds, closed or reset on the calling thread
-//     sh.issueWaiting(p)  sh.udpReady(index, gen, events, out)  sh.udpCompleted(p, bytes, out)
-//     sh.endWaiting(h, p, id, why, out)  sh.holdSends(h, on)
-//     sh.listStarted(p)  sh.startedForTest(p)   Windows: a datagram started under the shared lock, listed (or answered) after it
-//   testHoldTakeDown(ms)  testTakeDownsHeld()     TEST-ONLY: debug builds, a close paused with its records still listed
-//   testSetGeneration(sh, slot, gen)             TEST-ONLY: a free index made to look last used at 'gen'
-//   Op.Connect(addr)  Op.Accept(listener)                   (OPERATIONS)
-//   Op.Recv(sock, buf)  Op.RecvReady(sock)  Op.Send(sock, buf)  Op.SendBytes(sock, bytes)
-//   Op.SendChain(sock, bufs)            several buffers, one send (a gather)
-//   Op.ReadAt(file, at, buf)  Op.WriteAt(file, at, buf)
-//   Op.RecvFrom(sock, buf)  Op.SendTo(sock, addr, buf)      one datagram each  (DATAGRAMS)
-//   Op.WaitChild(child)  lp.adoptChild(raw)                 a child process's end  (CHILDREN)
-//   Op.PipeRead(pipe, buf)  Op.PipeWrite(pipe, buf)  lp.adoptPipe(raw)   a pipe's end  (PIPES)
-//   Op.Call(lane, work, arg, buf)       work run on the blocking pool (THE BLOCKING POOL)
-//   resolveOp(host, port, buf)  statOp(path, lane, buf)  readFileOp(path, at, lane, buf)
-//   addressesIn(&buf)  fileStatIn(&buf)  Lane.general()  Lane.dns()  addLane(cfg)  l.stats()
-//   Target.Here(token)  Target.Post(token, waker)           (TARGETS)
-//   Target.Chan(token, tx)  Target.Once(token, oneshotTx)  Target.Status(token, board, slot)
-//   Target.Hook(token, sink)  Sink.make(deliver)       deliver: a Uni[fn(c Completion) + Sendable]
-//   StatusArray.make(n): s.isReady(i) s.isFree(i) s.take(i, out) s.len()
-//   CancelGroup.make()  .until(deadline): g.child() g.childUntil(d) g.shield(d)
-//     g.cancel() g.cancelWith(cause) g.isCancelled() g.cause() g.deadline() g.id()
-//     (the cancelgroups package's, re-exported here, with Cause)
-//   Request: r.cancel() r.detach() r.id()
-//   Completer: c.done(n) c.fail(code) c.cancelled() c.end(outcome) c.buf()
-//     c.isCancelRequested() c.isLive() c.id()
-//   Completion: c.id c.token c.kind c.status c.n c.code c.buf c.bufs c.handle c.peer, the stamps,
-//     c.outcome() c.isDone() c.count() c.bufLen() c.chainBack() c.record()   (ANSWERS)
-//   Outcome.Done(n)  Outcome.Failed(code)  Outcome.Cancelled  Outcome.TimedOut
-//   SocketAddr.v4(a, b, c, d, port)  .localhost(port)  .v6(bytes, port)  .v6Localhost(port)
-//     addr.text()  addr.toText(out)     the written form, as a String / sent to a '$"..."' or a print
-//   IoError: e.kind() (the ioerror package's IoErrorKind: NotFound, ConnectionRefused, ...,
-//     Cancelled, TimedOut, Truncated, Other), e.code (the system's own number), String() <- e,
-//     e.isCancelled() e.isTimedOut() e.isTruncated()                       (ERRORS)
-//     IoError(code)  IoError.cancelled()  IoError.timedOut()  IoError.truncated()  IoError.aborted()
-//     IoError.ofKind(kind)  e.describe()
-//   c.error()  answerError(kind, status, code)   an answer that is not Done, as an IoError
-//
-// THE LOOP. A Loop is driven by one thread: that thread submits to it and
-// polls it. It is a resource: when it dies it cancels every operation still
-// in flight, closes every handle it holds, and waits for the kernel to give
-// each buffer back before it frees anything (I18). Answers it owed to its own
-// thread are dropped then, their buffers going home to their pools; answers
-// owed to another loop or thread are still delivered there. A job running
-// on the pool (or an external operation's Completer not yet ended) is not
-// waited for: the old API's is answered Cancelled at the death, without its
-// buffer, which the job still holds; the record stays the job's, and when its
-// thread finds the loop gone it dissolves it there, the buffer going home (THE
-// BLOCKING POOL). The loop lets go of its records at the end of its death, in
-// one step under its port's lock with any job's post home, then takes what was
-// posted before: so no job's record lands in the port after that, and a job
-// whose answer goes back to its own loop (Target.Post) cannot hold the port
-// alive from inside it. A job's post that Windows refuses while its loop
-// still lives (no room for the packet) is tried again every millisecond,
-// since that loop still holds the record. Loops on other threads are other
-// Loops: one per driving thread. One exception to "one thread": a receive or
-// a send may be ISSUED on another thread through the loop's shared table and
-// handed to it in flight (WORKER-SIDE ISSUE).
-//
-// OPERATIONS. Each data-carrying operation takes an OWNER of its bytes, never
-// a borrow: an IoBuf moved in, which the kernel writes into (Recv, ReadAt, at
-// the end of what it holds, into its room) or reads from (Send, WriteAt, all
-// it holds), and which the answer hands back; or Bytes, shared and read-only,
-// for a send fanned out to many sockets. The caller no longer holds the
-// buffer while the kernel does, so nothing can touch it, and a borrowed
-// slice cannot be submitted at all: an Op's fields are IoBuf and Bytes, and a
-// '&Array[u8]' or '&mut IoBuf' is neither (test/cases/concurrency/
-// concurrency_iocore_submit.cone pins the refusals).
-//
-// - Connect(addr): a new TCP socket connected to addr; its Handle comes back
-//   in the answer ('c.handle'). Accept(listener): the next connection on a
-//   listening socket, likewise. Every socket iocore makes has Nagle's
-//   algorithm off (TCP_NODELAY), as Go's do: a small send goes at once.
-//   TCP keepalive is the asker's to set, on a socket once connected
-//   ('setKeepAlive', a KeepAlive: httpconn sets its Config's).
-// - Recv(sock, buf): up to buf's room; Done(n), the n bytes added to its
-//   length; Done(0) is the end of the stream. A buffer with no room is
-//   refused (Failed, ERROR_INSUFFICIENT_BUFFER; Linux's EINVAL: the kind
-//   InvalidInput), since a zero-byte receive
-//   means something else:
-// - RecvReady(sock): a zero-byte receive, holding no buffer at all: Done(0)
-//   once data has arrived (or the stream has ended), for an idle connection,
-//   so that thousands of them pin no memory. Then a Recv takes what came.
-// - Send(sock, buf), SendBytes(sock, bytes): all of it; Done(n), n the bytes
-//   sent.
-// - SendChain(sock, bufs): every unconsumed byte of an iobuf Chain, its
-//   segments in order, in ONE operation (a gather write: one kernel call
-//   where the socket takes it all, not one per buffer); Done(n), n the
-//   bytes sent. The answer gives the whole chain back ('c.bufs', or
-//   'c.chainBack()'), every segment in it, however it ended. Windows hands
-//   the segments to one WSASend as an array of WSABUFs (Winsock captures the
-//   array at the call, so it is built on the stack, or for more than 16
-//   segments in a block freed at once); Linux sends them with sendmsg over an
-//   iovec of at most 64 segments a call, and a send the socket takes only in
-//   part goes on from the byte it reached, across segment boundaries, as
-//   Send's does. An empty chain is Done(0). The record holds the chain out of
-//   line, 'bufs', an Option of an owning pointer (8 bytes, None for every
-//   other operation), so no other operation's record is larger for it.
-// - ReadAt(file, at, buf), WriteAt(file, at, buf): at the byte offset 'at',
-//   with no cursor shared between operations; reading past the end is
-//   Done(0).
-//
-// CHILDREN. 'lp.adoptChild(raw)' gives the loop a child process, a Handle of
-// its own kind, for WaitChild. What 'raw' is, and what the loop owns, differ by
-// system. Windows: raw is the process HANDLE (SYNCHRONIZE and
-// PROCESS_QUERY_LIMITED_INFORMATION), and the loop OWNS it from the call,
-// whatever the result; 'close' closes it. Linux: raw is the process id, and the
-// loop owns only the pidfd it opens for it (pidfd_open, Linux 5.3 and later);
-// the pid stays the caller's. WaitChild(child) answers when the process has
-// ended, with no thread waiting for it: Done(n), n the exit code, and on Linux,
-// for a process a signal ended, n = 0 and 'c.code' the signal's number (code is
-// 0 in every other Done). The child is waited for once, on both systems: the
-// WaitChild that answers Done is the only one that does, and a second on the
-// same handle fails (Linux: ECHILD, the first reaped the child; Windows: the
-// handle keeps a 'waited' flag, and the failure is ERROR_WAIT_NO_CHILDREN, 128).
-// A cancelled or timed out wait has answered for nothing. Linux: a child never
-// waited for stays a zombie until its parent reaps it. A WaitChild can be cancelled,
-// can have a deadline, and is cancelled by closing the handle, like any other
-// operation.
-//
-// CHILDREN ON THE WORKER PORT. 'lp.adoptChild(raw)', with the worker port given (setWorkerPort), makes
-// the child worker-side on both systems, as a file or a UDP socket is: it is the shared table's, its waits
-// are the worker threads' and its close is the caller's, none of them the Loop's, and the Loop refuses a
-// WaitChild on it (a Failed answer, as for any worker-side handle). Windows: each wait has a wait
-// completion packet of its own, associated with the process handle, which posts to the worker port when
-// the process ends; a cancel, a deadline or a close takes the packet back (NtCancelWaitCompletionPacket:
-// only STATUS_SUCCESS means no completion will come; STATUS_CANCELLED is an idle packet, whose completion
-// a worker already holds, and that completion answers the wait) and answers the wait Cancelled or TimedOut
-// here, once. Linux: the pidfd is on the worker port's epoll, and the worker that takes the wake reaps
-// the child (waitid). The first wait to ask answers Done and the later ones fail as above, on both systems.
-//
-// PIPES. 'lp.adoptPipe(raw)' gives the loop one end of a pipe -- on Windows a
-// HANDLE opened FILE_FLAG_OVERLAPPED (a named pipe's end), on Linux a
-// descriptor, made non-blocking -- as a Handle of its own kind, owned by the
-// loop from then on ('close' closes it; a failed adopt has). From the first
-// adopted pipe, SIGPIPE is ignored process-wide; a write to a closed reader
-// fails with an error instead (EPIPE; Windows has no such signal: its error
-// is ERROR_NO_DATA or ERROR_BROKEN_PIPE).
-// - PipeRead(pipe, buf): what the pipe holds, at most buf's room, added to
-//   its length; Done(n). Done(0) is the end of the stream: the other end is
-//   closed and everything it wrote is read. A buffer with no room is refused,
-//   as Recv's is. The pipe's own capacity is the back-pressure: a writer
-//   blocks (or its write waits, here) while nobody reads.
-// - PipeWrite(pipe, buf): all of buf's bytes, across as many writes as the
-//   pipe takes, Done(len); the answer comes when the last is taken.
-// A pipe operation can be cancelled, can have a deadline and belongs to a
-// cancel group like any other; a cancelled read has taken nothing.
-// PIPES ON THE WORKER PORT: 'callerAdoptPipe(sh, port, raw)' does the same adopt from any thread through the shared
-// table, with the worker port on: the end is worker-side (kind hPipe), joined to the port, and its PipeRead and
-// PipeWrite are issued, listed and answered there as a stream's are, never on the Loop (shared.cone's header).
-//
-// DATAGRAMS. 'lp.bindUdp(addr)' is a UDP socket bound to addr (port 0 has the
-// OS choose one; 'localAddr' tells it), a Handle of its own kind: the stream
-// operations fail on it as on a handle that names nothing (ERROR_INVALID_HANDLE,
-// EBADF: InvalidInput), as the datagram ones do on a TCP socket. It is not connected; each datagram names its other end.
-// RecvFrom and SendTo can also be issued on another thread through the shared
-// table (WORKER-SIDE ISSUE): a datagram waiting, or a send the socket takes,
-// is answered there with the same answers as below.
-// - RecvFrom(sock, buf): ONE datagram, into buf's room (a buffer with no room
-//   is refused, as Recv's is); Done(n), the n bytes added to its length, and
-//   the sender in the answer's 'c.peer', a SocketAddr. A datagram of no bytes
-//   is Done(0): unlike a stream's, it is not an end. A datagram longer than
-//   the room is cut: Failed with the system's number for it (WSAEMSGSIZE,
-//   10040; Linux's EMSGSIZE, 90), which 'c.error()' reads as the kind
-//   Truncated, the room filled with its first bytes (the length says so), the
-//   sender named, the rest of that datagram lost; the next one is whole. An
-//   operation that took no datagram names no sender (an address of size 0, its
-//   port 0).
-// - SendTo(sock, addr, buf): all of buf as ONE datagram to addr; Done(n), n its
-//   bytes; 'c.peer' is addr. A datagram too large for the network is Failed
-//   with the same number, of the kind Other (nothing was cut on receipt). UDP promises nothing about delivery: Done says the
-//   system took the datagram.
-// - Deadlines, cancel groups, Requests and handle close work as for TCP, the
-//   answer carrying the buffer back; a receive no datagram has met is the
-//   operation that waits (Linux: in the socket's queue; Windows: in the
-//   kernel). One receive at a time per socket is the supported use: the order
-//   in which several outstanding receives are filled is not promised. The
-//   datagrams that arrive while none is outstanding wait in the socket's
-//   buffer, which the OS bounds (further ones are lost, as UDP's are).
-// - Windows' habit of failing a socket's next receive when an earlier datagram
-//   it sent met a closed port (the ICMP port-unreachable, SIO_UDP_CONNRESET) is
-//   turned off, so the sender's receive just goes on waiting, as Linux's does.
-// - RecvMany (a record's kind alone: diag.kindRecvMany; no Op, no Completion): the
-//   datagrams already waiting, in one call. The record carries the asker's
-//   DatagramBatch (record.cone), kept by the asker for life and lent to each
-//   receive, in 'batch', a Uni[DatagramBatch] (8 bytes in every record, None for
-//   the rest): its slots' buffers, each one's room where a datagram goes, with
-//   nothing counted yet (the asker clears it). It waits for ONE datagram and takes every
-//   other one already waiting, up to the slots (at most 64: the width of the cut
-//   bits); it never waits for a second. Done(n), n at least 1: the first n slots each
-//   hold one datagram appended to the slot's buffer, its sender in the slot, in
-//   arrival order, and the batch's cut bit k is set when that datagram was longer than its
-//   buffer's room (cut to it: Done, not the error RecvFrom answers); the other
-//   slots are untouched. A used slot with no room refuses the whole batch, as
-//   RecvFrom's buffer with none is (a forgotten refill cannot cut datagrams to
-//   nothing). Linux: one recvmmsg over up to 64 mmsghdrs from
-//   the stack (linux.cone, lxRecvMany), the Loop's and the worker-side issue's
-//   both. Windows has no recvmmsg: a batch of ONE, a WSARecvFrom into the first
-//   slot's buffer, so Done(1) always (the same record, the same answer). Deadlines,
-//   cancel groups and close are as for RecvFrom; the batch is in the record
-//   (dissolved, its asker takes it back) whatever the answer, except in the one
-//   bad case below, where the kernel still holds it.
-// 'c.peer' is also Connect's address in a Connect's answer; for every other
-// operation it is of size 0. Several datagrams per send (sendmmsg) is not here.
-//
-// TARGETS. Where an operation's one answer goes. Target.Here(token): to this
-// loop's own 'poll'. Target.Post(token, waker): to ANOTHER loop, the one the
-// waker wakes, posted into its port, so that a thread idle in its own poll
-// wakes the instant the answer exists -- how a frame loop learns of a read a
-// service thread finished. The token is plain data the loop hands back and
-// never reads (I11): the driver decides what it means. Three targets hand
-// the answer to another thread with no loop of its own:
-//
-// - Target.Chan(token, tx): sent on a sync channel (a Sender[Completion]);
-//   the receiving thread recv's it. The loop never waits on the channel: a
-//   bounded one that is full has the answer held by the loop and tried
-//   again every pass of poll (poll waits at most a millisecond while any is
-//   held), so it is never lost or sent twice; a channel whose receiver has
-//   gone drops the answer, its buffer going home (counted).
-// - Target.Once(token, tx): sent on a sync one-shot (a OneshotSender) a
-//   thread waits on: a synchronous call, the caller blocking on its
-//   OneshotReceiver while the loop's thread does the operation.
-// - Target.Status(token, board, slot): left in slot 'slot' of a StatusArray,
-//   which a thread looks at when it chooses and never waits on (DirectStorage's
-//   status arrays): 'isReady(i)', then 'take(i, out)'. The slot is claimed
-//   at submit and free again once taken; a slot given a second operation
-//   while it holds one, or out of range, is a panic at the caller's line.
-//
-// The last hands the answer to another runtime, which the loop knows nothing
-// of (I11): Target.Hook(token, sink), where a Sink is a closure of that
-// runtime's own, a Uni[fn(c Completion) + Sendable] holding what it needs. The
-// loop calls it with the answer on its own thread, once, where it would have
-// sent the answer; a Sink that dies without delivering (its loop gone before
-// the operation was started, say) finalizes the closure instead, and what the
-// closure holds is finalized with it. The closure runs inside poll, or inside
-// the loop's death, so it hands the answer on and never calls back into the
-// loop. No package of the runtime uses it now: the aio
-// package keeps records of its own, starts them itself and takes
-// them back answered (RECORDS), with no Completion and no closure between.
-//
-// Each of these answers is stamped delivered when the loop hands it over,
-// and a loop whose answers all go elsewhere still sees its poll return as
-// each goes.
-//
-// ANSWERS. Every operation gets exactly one terminal answer, a Completion
-// (I1): its OpId, its token, its kind (diag's kind numbers), its outcome --
-// Done with a count, Failed with the system's own error number (Windows'
-// on Windows, the errno on Linux; 'c.error()' is it as an IoError, ERRORS),
-// Cancelled, or TimedOut -- the buffer back ('c.buf', IoBuf() when it
-// had none; a SendChain's chain in 'c.bufs', None for every other operation), the
-// handle Connect or Accept made, and three instants: submitted, dequeued
-// (when the loop took it from the kernel's queue: IOCP does not say when the
-// kernel finished, so this is the earliest the loop can know; on Linux, when
-// the loop tried the operation and it was done or failed) and delivered
-// (when poll handed it over, or the loop it was posted to took it). The
-// outcome is in plain fields ('c.status', a diag outcome number, 'c.n',
-// 'c.code'), and 'c.outcome()' gives it as the Outcome enum, to match on. A
-// buffer comes out of a Completion the code owns by a field list, 'let buf =
-// c.(buf)' (the rest of the answer goes at the end of the statement), or
-// 'let h, buf = c.(handle, buf)' for more than one; one left in dies with
-// it, home to its pool. A Completion is Sendable: it may go to another thread.
-//
-// ERRORS. An IoError says what went wrong in two ways. Its kind, an
-// IoErrorKind of the ioerror package (a leaf the fs package shares), is the
-// same on every system: NotFound, PermissionDenied, ConnectionRefused,
-// ConnectionReset, AddressInUse, TimedOut, ... (Rust's io::ErrorKind, trimmed
-// to what the two systems give here), and Other for a number no kind names;
-// a caller matches on it ('e.kind() == IoErrorKind.ConnectionRefused', with
-// 'import ioerror use IoErrorKind'). Its code is the system's own number, kept
-// for diagnostics and the message: Windows' error number on Windows, the
-// errno on Linux, so the same failure has a different number on each (a
-// refused connection: 1225 and 111). ioerror sorts each system's numbers into
-// kinds by a table of its own (osKind). Cancelled and TimedOut from a cancel
-// or a deadline carry code 0 (the system aborting an operation,
-// ERROR_OPERATION_ABORTED or ECANCELED, is Cancelled too, with its number);
-// Truncated, a datagram cut to the room, carries the system's number for a
-// datagram too long. 'c.error()' (or 'answerError') turns an answer that is
-// not Done into its IoError; 'IoError(code)' is the system's error of a
-// number got elsewhere (the process package's, say). IoError stays here, not
-// in ioerror, because its words are the loop's system calls' (FormatMessageW,
-// strerror, gai_strerror).
-//
-// CANCEL. 'lp.cancel(id)' asks an operation to end. It is a request: the
-// operation still answers exactly once, and its answer says how it ended --
-// Cancelled if the cancel caught it, or Done (or Failed) if it had finished
-// first; the buffer comes back either way. It is idempotent: true while the
-// operation's answer is still to come (asking twice does nothing more), false
-// once its answer is decided or for an id that names nothing. A timer
-// cancelled answers Cancelled, decided there and then (so a second cancel
-// of it says false). Closing a handle cancels everything in flight
-// on it; 'lp.cancelHandle(h, write)' asks every operation in flight on h in
-// one direction to end, the old API's and an asker's records alike (on a worker-side handle the cancel is
-// counted when it is asked, 'sh.askCancelEpoch', and handled by 'lp.cancelHandleUpTo': it reaches only the
-// operations that started before it was asked ('sh.noteStart'); on Windows, where the kernel aborts every
-// receive pending on a socket when one is cancelled, whoever takes the completion starts again each aborted operation no
-// cancel asked for): its reads
-// (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
-// Linux's connect; Windows' connect has no handle until it has connected),
-// each answering as a cancel's does, and says how many it asked (one asked
-// already is not asked again). A job queued on the blocking pool is taken out of its queue and
-// answered Cancelled at once, its buffer back; one running cannot be
-// stopped, and answers how it ended when it returns (one answered early, by a
-// deadline, leaves its record to the job until then). An external operation's
-// Completer is told (EXTERNAL OPERATIONS). Cancel does not abandon anything:
-// what is still the kernel's stays in its record until it is not.
-//
-// DEADLINES. A deadline is an absolute Instant, never a duration (I6):
-// 'submitBy', or the deadline of 'submitIn', whichever is tighter with the
-// group's. An operation whose deadline has already passed is answered
-// TimedOut at submit and never started. At the deadline the loop asks the
-// operation's cancel, and the answer says TimedOut. Then the kernel (or the
-// pool's thread) has the loop's grace -- 1 ms unless 'setGrace' says
-// otherwise -- to give the buffer back: a socket's or a local file's cancel
-// is answered in microseconds, and the TimedOut comes with its buffer. Past
-// the grace the loop answers TimedOut at once WITHOUT the buffer, promptly,
-// as a frame loop needs even when a read on a hung share is stuck; the
-// buffer goes home to its pool when the kernel or the job lets it go (a
-// late return, counted), and the record waits for it (RECORDS: for an
-// asker's record this is the one bad case). After such a prompt TimedOut the operation's effect is unknown: a
-// receive may have taken bytes, a send may have sent. If the kernel answers
-// between the loop's decision and its delivery, the kernel's own outcome is
-// the answer, buffer and all. A job still queued at its deadline is taken
-// out of its queue and answered TimedOut with its buffer, never run.
-//
-// CANCEL GROUPS. A CancelGroup is a value -- copied, handed to many
-// operations, on any loops, passed between threads (Sendable) -- whose one
-// 'cancel()' asks every operation in it to end: the browser's AbortSignal,
-// tokio's cancellation token. Each operation still answers exactly once,
-// saying how it ended. Cancelled is a state, not an event (I7): from the
-// cancel on, 'isCancelled()' is true, and an operation submitted in the
-// group is answered Cancelled at once, its buffer back, never started.
-// 'cancel' is idempotent: true the first time. 'g.child()' is cancelled
-// with g, and by its own cancel, which does not reach g; 'g.childUntil(d)'
-// is a child whose deadline is the tighter of g's and d -- deadlines are
-// inherited as the tighter, all the way down. 'CancelGroup.until(d)' is a
-// group with a deadline: every operation in it answers TimedOut by d, and a
-// timer (afterIn) due after d answers TimedOut at d, one due before it Done. A
-// shield, 'g.shield(d)', is for cleanup after a cancel: g's cancel and
-// deadline do not reach it, its own deadline d bounds it, and its own
-// cancel still ends it. A group cancelled from another thread posts a
-// packet to each loop with operations in it, so a loop asleep in poll wakes
-// at once; the loop then asks the cancel of each of its operations in a
-// cancelled group. The group itself is the cancelgroups package's (iocore
-// re-exports it), which actors and 'parallel each' reach as well: its header
-// says how it is built, and why 'isCancelled()' is a flag load per level of
-// ancestry with no count touched. A group with a deadline of its own also
-// arms a timer that cancels it with the cause TimedOut ('g.cause()' says
-// why a group ended); the loop does not treat that as a cancel, and answers
-// its operations TimedOut from their deadlines, as it always did.
-//
-// REQUESTS. 'lp.request(id)' is a Request: a handle on operation id that
-// asks its cancel when it dies -- dropping it sends a cancel and abandons
-// nothing; the operation still answers, to its target. It is Sendable: a
-// thread that is not the loop's holds it, and its 'cancel()' (idempotent)
-// or its death posts the cancel to the loop, which acts on it at its next
-// poll, waking if it sleeps. 'detach()' lets it go without cancelling; a
-// Request that dies after its operation's answer posts a cancel the loop
-// finds names nothing, so a holder that knows the answer has come detaches.
-//
-// THE BLOCKING POOL. Work with no completion form -- a file's metadata, a
-// name looked up (getaddrinfo), a file opened and read where no overlapped
-// form will do -- runs on the pool's threads and is answered into the loop
-// that asked, like the kernel's answers, under the same contract:
-// Op.Call(lane, work, arg, buf), 'work' a plain function '&fn(arg u64, buf
-// &mut IoBuf) Outcome' run on one of the lane's threads with the buffer
-// moved to it, its Outcome the answer (Done with a count, or Failed). One
-// pool, in lanes: each lane its own bounded queue and its own threads
-// (between a least and a most, started as jobs wait and leaving after an
-// idle time), so a slow resolver holds up only other look-ups, never the
-// disk. Lane.general() (4 threads, 1,024 queued) and Lane.dns() (2 threads,
-// 256 queued) every process has; 'addLane(LaneConfig(name: ...,
-// minThreads: ..., maxThreads: ..., queueBound: ..., idleMillis: ...))' makes
-// more (64 in all), one per storage device for the file service to come. A
-// submit past a lane's bound is answered at once, Failed with ERROR_BUSY
-// (Linux's EBUSY: ResourceBusy), its buffer back (I9); a lane made with 'waitWhenFull' (the DNS lane is) keeps it
-// in a waiting list instead, holding no thread, until the queue has room, or its
-// cancel or deadline takes it out ('stats().waiting' counts them). 'l.stats()' counts its queue depth now and at most,
-// threads, jobs run, cancelled out of the queue and refused, and the time
-// jobs waited queued. The pool comes with three kinds of work, each an Op
-// built by a function: 'resolveOp(host, port, buf)' (DNS lane; Done(n), the
-// buffer holding n addresses for 'addressesIn'), 'statOp(path, lane, buf)'
-// (Done; 'fileStatIn(&buf)' gives size, attributes and modified time) and
-// 'readFileOp(path, at, lane, buf)' (Done(n), the bytes from 'at'); each path
-// is a '&Path' (a string literal where one is wanted is made one), as is
-// 'lp.openFile''s. The
-// lanes and their threads live as long as the process.
-//
-// A pool job need not be answered by a loop: a client with a hook of its own
-// ('setDirectHook') starts a record with 'startDirect', and the thread that ends
-// the job answers its asker itself, through the hook (pool.cone, a job answered
-// directly: an arbitration word settles who answers; a job still queued is taken
-// back by 'takeBackDirect', one running is answered early by 'answerEarlyDirect').
-// aio does so with its worker port on.
-//
-// A job is its RECORD (RECORDS), and nothing is allocated for it: the record is
-// queued on its lane, and the lane's thread is handed its address, runs the
-// work on the record's own buffer where it lies, writes the outcome into the
-// record and posts its address home, as the kernel does an operation's. The
-// rule while it is AWAY, a promise the package keeps on trust (no type says
-// it): from the moment a record is queued on a lane until it is posted home,
-// the pool's thread owns the record's job part (its outcome, its waker, Linux's
-// descriptor) and its buffer, and reads its request ('work', 'at', 'lane',
-// 'kind'), which nobody changes then; the loop touches only the record's
-// cancel flag (to ask a cancel) and, under the lane's lock, its queue links and
-// job state (to take a job still queued back). An external operation's record
-// is away the same way from its start, its Completer the owner. The rest of the
-// record (its promise, its lists, its timer) stays the loop's. A record away
-// keeps its POOL alive: a pool dies when its owner has let it go and its last
-// record away is home (one count, the pool's holds), so a loop that dies with
-// a job running lets its record go, the job's thread finding the loop gone
-// dissolves it where it is, its answer abandoned and its buffer home, and the
-// last one home frees the pool.
-//
-// EXTERNAL OPERATIONS. An operation whose answer comes from outside the
-// kernel and the pool -- another thread, a GPU fence's watcher, a library
-// with callbacks of its own -- is made by 'lp.external(to, buf)' (or
-// 'externalIn', with a group and a deadline), which answers a Completer.
-// The Completer is Sendable: whoever holds it ends the operation once, from
-// any thread, with 'done(n)' (n any count: bytes, a fence's value), 'fail(code)'
-// or 'cancelled()', having written into 'buf()' if it was lent one; the
-// answer is delivered into the loop, to the operation's target, waking a
-// poll that sleeps. Everything else holds as for any operation: its cancel
-// (by lp.cancel, a Request, its group) is told to the Completer
-// ('isCancelRequested()'), which gives the answer; its deadline gives a
-// prompt TimedOut past the grace, and a later ending is dropped, the buffer
-// going home; a Completer that dies without an ending ends its operation
-// Failed with ERROR_OPERATION_ABORTED (Linux's ECANCELED: 'IoError.aborted()',
-// of the kind Cancelled), so it still answers exactly once. The
-// Completer holds the operation's record while it is away (THE BLOCKING POOL):
-// one that outlives its loop (answered Cancelled at the death, its cancel
-// asked) still writes into 'buf()', and its ending, false then, dissolves the
-// record on its own thread.
-//
-// RECORDS. Every operation is ONE RECORD, which the loop owns while it works on
-// it: an OpRec[A], the loop's OpCore first (the request, what the operation
-// owns, the promise, the answer) and the asker's own A after it. The calls
-// above take records from the loop's own pool, their A the target and the
-// token, and answer each with a Completion. A layer with answers of its own
-// (the aio package) keeps a pool of its own, an OpPool[A], and starts its
-// records itself:
-//
-// - The record is the carrier. The asker takes one ('pool.take(ask)', from any
-//   thread: the pointer to a record holding ask and an OpCore with nothing in
-//   it) and fills its request: 'kind' (diag.kindRecv, ...), 'handle', 'buf',
-//   'bytes' or 'bufs' (Options: None is nothing here; 'bufs', a Uni[Chain],
-//   makes a kindSend a gather, as SendChain is; 'batch', a Uni[DatagramBatch], is a
-//   diag.kindRecvMany's batch), 'at', 'deadline' (forever()
-//   for none; a timer's own time for diag.kindTimer), 'group', 'lane' and
-//   'work' for a Call, 'setPeer(addr)' for SendTo and Connect. Only its
-//   address crosses to the loop's thread; 'qnext' is the asker's link for
-//   queueing it there.
-// - 'lp.start(core)', on the loop's thread, starts it as 'submitIn' starts an
-//   operation (its deadline the tighter of its own and its group's, cancelled
-//   at once in a cancelled group). Its answer is no Completion: the record goes
-//   on the loop's done list, and after poll 'lp.takeDone(out)' hands over each
-//   record answered since (an 8-byte pointer each). Its answer is in it, as a
-//   Completion's fields: 'status', 'n', 'code', 'newHandle', 'peer()',
-//   'outcome()', and the buffer, back in 'buf'.
-// - The asker then starts it again (a read's second stage: a buffer put in by
-//   assignment over None) or DISSOLVES it: 'pool.dissolve(p)' reads the record
-//   out whole and frees its cell, and field lists take the value apart --
-//   'let core, ask = rec.(core, ask)', 'let buf = core.(buf)' -- each piece
-//   going where the ending says. A record is dissolved once, at one moment;
-//   no piece is taken out of a record that stays alive.
-// - The one bad case: a deadline's grace runs out while the kernel still holds
-//   the record and its buffer (Windows; a Linux loop holds no socket
-//   operation's buffer in the kernel). The record is on the done list
-//   answered TimedOut and 'isEarly()': the asker answers its own then, and
-//   LEAVES the record. When the kernel gives it back it is on the done list
-//   again, 'isLate()', and the asker dissolves it, the buffer going home. Its
-//   outcome then is what the kernel really did: a receive, read or send that
-//   finished after all is Done with its count, the bytes in its buffer (so an
-//   asker whose own deadline it was, having answered nobody, keeps them:
-//   aio's quiet read); anything else stays TimedOut.
-// - A record LET GO. A record handed over by takeDone, neither early nor late,
-//   is held by nothing of the loop's: it is off its handle's in-flight list
-//   (what 'cancelHandle' and a close walk), off the grouped list and the done
-//   list, its timer cancelled, no job away. A trust claim, which an asker may
-//   rely on to hand the record to another thread, which alone touches it from
-//   then on (aio's answer lent from its record, dissolved on the awaiting
-//   actor's worker); 'core.isLetGo()' checks it, and aio asks it at that point.
-//   An early record is not let go: the kernel and the loop still hold it.
-// - A loop that dies dissolves every asker's record it still holds into its
-//   pool, after cancelling and draining it: the record's asker part dies
-//   there, so an answer it owed is abandoned. Records the asker holds (taken
-//   and not started, or handed back by takeDone) are the asker's. A record
-//   away with its job (THE BLOCKING POOL) is its job's: it is dissolved, its
-//   answer abandoned, when it comes home.
-//
-// The pool keeps its records in chunks of 64 that never move, found by
-// index through a fixed directory. THE CEILING: a pool admits 262,144 records
-// in use at once, or fewer by 'pool.setCeiling(n)'. One taken past that is still
-// handed out, marked ('core.isRefused()', counted by 'pool.refused()'), so the
-// operation has somewhere to put its answer: it is Failed with
-// 'recordsFullCode()' and never started. 'lp.start', 'submit', the timers and
-// 'external' do that themselves; an asker that issues in place asks first. The
-// Loop's own pool has the same ceiling, set by 'lp.setCeiling(n)'. A
-// marked record lasts until its answer is taken; the directory has room for
-// 262,144 of them past the ceiling, and holding more than that is a panic.
-// 'take' and 'dissolve' work from any thread, under the pool's one lock; the
-// pool's owner thread, which dissolves many records in one pass, uses
-// 'dissolveHere' (no lock) and pushes those back under one lock with
-// 'flushHere', and 'takeHere' takes them first. A record's index and
-// generation are its OpId ('core.id()'); the generation moves on as it is
-// dissolved, and as an early answer goes. One who keeps a record's address and
-// id past its operation (aio's watch in a cancel group) asks 'holdsOp(core,
-// id)' whether it is still that operation's, never 'core.id()': the record may
-// be being filled again on another thread. An OpPool is Sendable, on trust:
-// share it through an Arc, or keep it for the life of the process. Its owner
-// keeps it while a live loop holds a record of it; a record away keeps it
-// itself (THE BLOCKING POOL), so a pool let go of with records away is freed
-// when the last of them is home.
-//
-// POLL. 'lp.poll(until, out)' is the only place the loop waits. It appends
-// to out every answer ready for this loop, at most a batch of 128 completions
-// taken from the kernel per wait (a budget, I16), and returns how many it
-// appended; it returns as well, without waiting, while an asker's records
-// are on the done list (RECORDS). It waits in the kernel while nothing is ready, at most until
-// 'until', an Instant: 'poll(forever(), out)' waits as long as it takes,
-// 'poll(Instant.now(), out)' never waits (a frame's drain). It returns early,
-// with nothing, when a waker wakes it, or when it has posted answers to
-// another loop and appended none (so a service thread whose answers all go
-// elsewhere still sees its work being done). Timers and deadlines are a
-// timewheel.Wheel inside the loop (a millisecond wheel, and a precise set for
-// what must be on time); the loop's wait ends at the nearer of 'until' and
-// the wheel's next expiry. Windows' own wait is only as fine as its timer
-// tick, 15.6 ms by default, so the loop arms a high-resolution waitable timer
-// for that instant and has the kernel deliver its expiry to the port as a
-// completion (a wait completion packet, NtAssociateWaitCompletionPacket):
-// the wait ends on time without raising the whole system's timer resolution.
-// On Linux the same is a timerfd, armed for that instant and watched by the
-// epoll instance, which ends the wait on time to the nanosecond.
-//
-// WAKERS. 'lp.waker()' is a Waker: Sendable, copied to share, and 'wake()'
-// from any thread ends the loop's current or next poll; wakes asked while
-// one waits to be taken end it once, and what the posters made before waking
-// is there when the poll returns (on both systems the loop takes the wake
-// before it looks). It is also how Target.Post reaches its loop. A waker keeps its loop's port open (not the
-// loop): one woken or posted to after its loop has died says so (false), and
-// a posted answer's buffer goes home. A waker also carries STANDING ASIDE
-// (raiseAside, waitAside, lowerAside, isAside, endAside: at Waker), where a
-// loop's owner waits while other threads take turns polling its loop.
-//
-// HANDLES. A Handle names a socket or a file the loop holds: an entry of the
-// loop's handle table (its shared table, WORKER-SIDE ISSUE) and the entry's
-// generation, plain data, copied freely. A handle closed (by 'close', or the loop's death) is never reached through
-// again: an operation submitted on it fails (Failed, ERROR_INVALID_HANDLE,
-// Linux's EBADF: InvalidInput) even when the system has given its number to
-// something new. The loop owns
-// what its handles name, and closes them all when it dies. A connected
-// socket's two directions end apart: 'shutdown(h)' finishes its sending side
-// (TCP's FIN after what was sent), so the peer's receive ends, Done(0),
-// while this side still receives -- a half-close; 'close(h)' finishes both
-// (Windows resets the connection instead when received bytes were left
-// unread); 'reset(h)' closes it abortively, the peer seeing the connection
-// reset and what was not yet sent dropped. Each handle has a HINT WORD, a u32
-// the loop keeps for the layer that opened it and reads nothing of
-// ('lp.hint(h)', 'lp.setHint(h, v)'; 0 when it is opened, and for a handle
-// that names nothing): aio keeps a socket's read hint there. On Windows a
-// socket's completions SKIP THE PORT when an operation finishes at once
-// (SetFileCompletionNotificationModes, where its provider hands out real
-// handles): its start then answers it there, and no packet comes.
-//
-// WORKER-SIDE ISSUE (shared.cone). 'lp.share()' is the loop's SHARED TABLE, a
-// Shared: Sendable and Move, one holder each ('sh.clone()' for another); the
-// loop's handles as any thread sees them, found with a load and a generation
-// check, each entry with a lock. On another
-// thread, 'sh.lock(h)' (false: h names nothing there), then 'sh.issue(p)' tries
-// record p's receive or send (Recv into a buffer, a Send of one buffer or a gather of a
-// chain's segments; RecvFrom and SendTo on a UDP handle, one datagram each, a cut datagram
-// answered Failed with the cut number as the Loop's own start answers it; a RecvMany on a
-// UDP handle, Linux's recvmmsg or Windows' one datagram) on
-// that thread: issueDone, answered there, its outcome in the record (state done,
-// let go: the loop never sees it, and its counters do not count it);
-// issuePending, in flight, which the caller hands to the loop's thread, whose
-// 'lp.start(p)' LINKS it (counted, on its handle's list, in its group, its
-// deadline armed) -- the kernel's completion may come first, and is kept until
-// the record is linked, so it is answered once; or issueNot, nothing done, the
-// record started on the loop as ever; or, Windows, a datagram on a worker-side socket
-// issued under the shared lock that the kernel keeps: issueStarted (UDP ON THE WORKER
-// PORT, below). Then 'sh.unlock(h)'. A RecvFrom, SendTo or
-// RecvMany on a UDP handle may be issued under 'sh.lockShared(h)' instead (then
-// 'sh.unlockShared(h)'): any number of threads issue on one UDP socket at once,
-// and every exclusive taker below waits for them. Windows issues only
-// on a socket that skips the port on success; Linux tries the non-blocking
-// recv/send, and one that would block before moving a byte is issueNot, a send
-// that moved part of its bytes is issuePending and goes on from them. A cancel
-// or a close of h queued under the lock is ordered against an issue under it;
-// 'sh.markClosing(h)' (under the lock) stops any issue on h after it, so an
-// operation awaited behind a close fails as it does without the table. The
-// loop unpublishes a handle, under its lock, before it closes it. A lock that has
-// to be waited for spins a while and then yields; 'sh.contended()' counts those. The table
-// outlives its loop for as long as a Shared is held (a thread that looks after
-// the loop died finds every entry the loop published unpublished), and the last
-// holder to let go frees it; 'sharedTables()' is how many are made and not yet freed.
-//
-// HANDLES MADE OFF THE LOOP (shared.cone, INDICES). The table owns the handle
-// indices, the loop's own included, and any thread may make and retire a handle
-// in it: 'sh.register(raw, kind, family, skip, worker)' (kind: hSocket,
-// hListener, hFile, hDatagram, hPipe, hChild; Handle.none() when there is no
-// room: the table holds 1,048,576, and an operation of the loop's that needs one
-// of a full table fails with ERROR_TOO_MANY_OPEN_FILES, EMFILE on Linux, the OS
-// handle just made closed), 'sh.joinPort(h, port)' (its socket joined to a worker port: 0 or the
-// error), and, with h locked, 'sh.unpublish(h, out)', the OS handle closed by
-// the caller, then 'sh.retire(h)' and 'sh.unlock(h)'. The index is given back
-// once nothing the kernel holds still names it, so a late completion never
-// finds a reused entry; 'sh.live()' counts those taken. Such a handle is not
-// the loop's: the loop's calls say it names nothing. A handle the loop holds
-// is not unpublished or retired this way: both refuse it.
-//
-// UDP ON THE WORKER PORT (shared.cone), behind a switch that is off. 'lp.setWorkerPort(port)'
-// names a port that is the caller's: Linux, an epoll descriptor; Windows, a completion port.
-// A UDP socket bound afterwards (Windows: one that skips the port on success; any
-// other is bound as ever; on a Loop without a worker port it is the Loop's) is registered there and not with the Loop's, and every datagram operation
-// on it goes through the shared table: the Loop answers one it is asked to start Failed,
-// InvalidInput, as for a handle that names nothing. A receive or send the socket will not
-// take at once is not given to the Loop: 'sh.issueWaiting(p)', with no lock held, takes the
-// entry exclusive, tries once more and lists the record in the entry (receives and sends
-// each in order of arrival; the lists change only under the exclusive lock). The shared try
-// 'sh.issue' already answers anything it can do on a worker-side socket; on Windows a datagram
-// operation the kernel keeps answers issueStarted, with the entry held SHARED: its caller lets go
-// and calls 'sh.listStarted(p)', which lists it, or answers it if its completion came first
-// (shared.cone, STARTED UNDER THE SHARED LOCK); on Linux a new send is not
-// tried while sends are waiting on the socket, so a send never overtakes the one the socket
-// would not take. issueWaiting answers issueDone (the record is answered, in it), issuePending
-// (listed: the table's, until one of the calls below answers it, exactly once), or issueNot
-// (not a datagram operation on a worker-side socket: the Loop's way). Whoever waits on the
-// port gives what it takes to the table, and receives the records answered in 'out', a list
-// of the caller's (each in the state done, its buffer and batch in it, to be answered on):
-// Linux, 'sh.udpReady(index, gen, events, out)' for an epoll event (its datum is the entry
-// and generation in its two words) tries the waiting receives and sends in order, while each
-// takes; Windows, 'sh.udpCompleted(p, bytes, out)' for a completion (its OVERLAPPED is the
-// record) answers it from its status, as the Loop answers a completion. 'sh.endWaiting(h, p,
-// id, why, out)' ends a record on its deadline (why = diag.outcomeTimedOut) or a cancel: Linux
-// answers it at once; Windows asks the kernel to abort it, and the abort's completion
-// answers it, with no grace and no abandoning, so the batch comes back on every path.
-// 'lp.close(h)' answers what still waits on h Cancelled (Linux, on the Loop; Windows, the
-// aborted completions come to the port). 'sh.holdSends(h, on)' is for tests (Linux).
-// 'lp.cancelHandle(h, write)' ends what waits on a worker-side socket too (Linux: answered Cancelled
-// on the Loop; Windows: the kernel asked, the completion answering at the port), and a group that
-// ended by its deadline ends a record 'endWaiting' ends TimedOut. aio uses all of it (its package
-// header, UDP ON THE WORKER PORT).
-//
-// TCP ON THE WORKER PORT (shared.cone). With a worker port given, 'lp.listen(addr, backlog)'
-// makes a worker-side listener (joined to the port as 'sh.joinPort' joins). Its accept is issued as a
-// receive is: 'sh.issue' tries it and 'sh.issueWaiting' lists it (a record of kind Accept), the port's
-// events answer it as below, and the Loop refuses one on it (Failed, invalid handle). A connect is
-// 'sh.connect(p)' (p of kind Connect, its address from 'setPeer'): issueDone, issuePending with the new
-// socket's Handle (also p's 'handle', for 'sh.endWaiting'), or issueNot (no port: the Loop's way).
-// The sockets both make are worker-side, registered and joined on the thread that made them, and named
-// in the answer's 'newHandle'. They are the table's, as is a listener or datagram socket the Loop made
-// worker-side and let go ('lp.release(h)'): whoever has one closes or resets it on its own thread
-// ('sh.closeSocket'), or calls 'sh.closeMade(out)' at a program's end for those left, and
-// 'lp.cancelHandle' and 'lp.localAddr' reach it. The Loop's own Connect and accepts make sockets the
-// Loop holds. 'sh.unpublish', 'sh.retire' and 'sh.closeSocket' refuse a handle the Loop holds. On a
-// worker-side stream a Recv, RecvReady or Send (one buffer or a gather) is tried by 'sh.issue' and
-// listed by 'sh.issueWaiting' exactly as a datagram operation is, and the Loop answers one it is asked
-// to start Failed, invalid handle. A stream's receives and its sends each keep their order.
-//
-// DIAGNOSTICS. 'lp.counters()' copies the loop's counts out, a
-// diag.Counters; submitted = delivered + in flight at every moment. With
-// 'lp.subscribe(&diag.textSubscriber)' every answer delivered prints a line,
-// its kernel and delivery latencies among it; with none, nothing prints.
-// 'lp.records()' is how many of the loop's own records are taken (in flight,
-// decided, or waiting for the kernel after an early answer), 'lp.recordsMade()'
-// how many its pool has made. 'recordPools()' is how many pools of records the
-// process holds (made, and not yet freed): a pool let go of while a record of it
-// is away is held until that record is home. 'threadTimes()' is the calling
-// thread's own time so far, in nanoseconds, in user mode and in the kernel
-// (zeros where the system cannot say): what a loop's driver reports of itself.
-//
-// MEASURED, release, an i7-13700HX on Windows 11 (examples/echo.cone and
-// examples/tick.cone; numbers vary run to run):
-//
-// - 100,000 echoes of 64 bytes between two threads' loops over 127.0.0.1,
-//   with a 64 MiB file read through the client's same poll: about 1.4 s, a
-//   round trip p50 15 us, p99 28 us. A receive's kernel latency (mostly the
-//   peer) p50 9 us; its delivery latency, the loop's own cost from taking
-//   the completion to handing it over, p50 0.1 us, p99 0.2 us.
-// - Receiving by RecvReady then Recv, as an idle connection would, costs
-//   about 4 us more a round trip (p50 19 us against 15 us).
-// - An answer posted to another loop idle in poll(forever()): the hop
-//   between threads p50 5 us, p99 45 us.
-// - A 1 ms tick through the loop: p50 0.33 to 0.36 ms late, p99 0.8 to
-//   1.0 ms, max usually 1.2 to 1.7 ms (one run in ten saw an outlier of up
-//   to 11 ms, with other work on the machine); a timeout through the wheel
-//   adds up to the wheel's own tick (p50 0.6 to 1.3 ms late); the port's own
-//   1 ms timeout, without the high-resolution timer, is 15 ms late at p50.
-//   The counter waitTimeouts says how often a wait ended on the port's
-//   coarse backstop rather than the timer's packet: 0 to 4 in 4,000. A poll
-//   with nothing ready costs about 0.3 us.
-// - An answer from the loop's taking it to its receiver holding it (5,000
-//   each, examples/cancel.cone): Here 0.1 us p50; Chan, to a thread asleep
-//   in recv, 4.8 us p50, p99 60 to 90 us; Once, to a thread asleep on a
-//   one-shot, 4.6 to 4.8 us p50, p99 40 to 60 us; Status, to a thread
-//   looking without sleeping, 0.3 us p50, p99 0.5 us.
-// - Cancel: lp.cancel on a receive, the call (CancelIoEx) 0.7 us p50, and
-//   0.6 us more to the Cancelled answer; a Request cancelled on another
-//   thread, from being handed over a channel to the answer, 10.7 us p50; a
-//   group of 1,000 receives, cancel() itself 1 us, all 1,000 answered in
-//   1.4 ms; a job taken out of a lane's queue, 39 ns a cancel; a timer
-//   submitted and cancelled 243 ns, 310 ns in a group.
-// - The pool: a job that does nothing, submit to answer with its thread
-//   woken each time, 9.7 us p50, p99 28 us; 10,000 at once on four threads,
-//   1.3 us a job. An external operation ended on another thread, to the
-//   answer in a loop asleep in poll(forever()), 4.8 to 5.6 us p50.
-// - The cancellation contract, raced (tests/race.cone): 500,000 receives
-//   and 500,000 jobs, each racing its completion, a cancel from another
-//   thread and its deadline, all within microseconds: every one answered
-//   exactly once, in 4 to 6 s and 2.6 s.
-//
-// Not here yet: several receives outstanding per socket, UDP's batching
-// (recvmmsg and sendmmsg, WSARecvMsg), skipping the port on synchronous success, unbuffered file I/O,
-// a wait on a Windows handle through the port (an event, a fence exported
-// as one), interrupting a running pool job (CancelSynchronousIo), priority
-// within a lane, IoRing and socket notifications (Windows 11 accelerators,
-// detected at run time behind this interface), and the browser.
-//
-// What depends on the OS: everything beneath the interface. On Windows
-// (windows.cone), kernel32's completion port, overlapped files, waitable timer
-// and file attributes, ntdll's wait completion packet, and Winsock, AcceptEx
-// and ConnectEx reached through WSAIoctl and called through function
-// pointers, GetAddrInfoW, and WSARecvFrom and WSASendTo for datagrams. On Linux
-// (linux.cone), epoll with an eventfd
-// (how other threads wake the loop) and a timerfd, non-blocking sockets and
-// accept4, recvfrom (with MSG_TRUNC, to tell a cut datagram) and sendto,
-// sendmsg for a gather,
-// getaddrinfo and stat on the pool's threads, and a lane of the pool
-// for ReadAt and WriteAt (pread and pwrite). All from Cone with no C between;
-// the pool's threads and locks are the thread and sync packages'. Where the
-// two differ in what a program can see: a Linux loop holds no operation's
-// buffer in the kernel, so a deadline or a cancel of a socket operation is
-// answered with the buffer even when the grace is zero (a Windows loop may
-// answer TimedOut without it: the prompt TimedOut); and the socket calls take
-// the same arguments and make the same answers.
+//! The iocore package: the completion loop of the async I/O runtime. A
+//! program hands a Loop a job -- receive into this buffer, send these bytes,
+//! accept a connection, read a file at this offset, wake me at this time --
+//! and later gets exactly one answer for it, carrying the buffer back. The
+//! one place anything waits is `poll`, which waits in the kernel until an
+//! answer arrives, a timer is due, another thread wakes it, or the time it
+//! was given comes. On Windows the loop is an I/O completion port; on Linux
+//! it is epoll (windows.cone and linux.cone are everything beneath the
+//! interface; the interface and its answers are the same).
+//!
+//! ```cone
+//! mod echo;
+//! import collections use List;
+//! import iobuf use *;
+//! import iocore use *;
+//!
+//! fn main() {
+//!   var lp = Loop.mustMake();
+//!   let listener = lp.mustListen(SocketAddr.localhost(0u16));
+//!   lp.submit(Op.Accept(listener), Target.Here(1u64));
+//!   var out = List[Completion]();
+//!   while true {
+//!     lp.poll(forever(), &mut out);             // waits here, and only here
+//!     each c in out.drain() {                   // each answer, owned
+//!       if c.token == 1u64 && c.isDone() {     // a connection: read from it
+//!         lp.submit(Op.Recv(c.handle, IoBuf(4096usize)), Target.Here(2u64));
+//!       }
+//!       else if c.token == 2u64 && c.count() > 0usize {
+//!         let h, b = c.(handle, buf); // the buffer, back from the kernel
+//!         lp.submit(Op.Send(h, b), Target.Here(3u64));   // echo it
+//!       }
+//!     }                                         // what is left dies: buffers go home
+//!   }
+//! }
+//! ```
+//!
+//! ## Reference
+//!
+//! ```text
+//! Loop.make()  Loop.mustMake()        a loop, for the thread that drives it  (THE LOOP)
+//! lp.submit(op, to)                   start an operation: its OpId
+//! lp.submitBy(op, to, deadline)       ...that answers TimedOut at deadline  (DEADLINES)
+//! lp.submitIn(op, to, group, deadline) ...in a cancel group           (CANCEL GROUPS)
+//! lp.after(at, to)  lp.afterIn(at, to, group)   a timer: answers Done at 'at'
+//! lp.cancel(id)                       ask an operation to end           (CANCEL)
+//! lp.request(id)                      a Request: its death cancels    (REQUESTS)
+//! lp.setGrace(d)                      how long a deadline waits for the buffer
+//! lp.external(to, buf)  lp.externalIn(to, buf, group, deadline)
+//!                                     an operation a Completer ends  (EXTERNAL OPERATIONS)
+//! lp.poll(until, out)                 wait for answers, append them to out (POLL)
+//! lp.waker()                          a Waker another thread wakes poll with
+//! lp.listen(addr) lp.mustListen(addr) a listening TCP socket     (HANDLES)
+//! lp.bindUdp(addr) lp.mustBindUdp(addr) a UDP socket bound to addr (DATAGRAMS)
+//! lp.openFile(path, access)           a file for ReadAt and WriteAt
+//! lp.close(h)  lp.localAddr(h)  lp.peerAddr(h)  lp.isOpen(h)
+//! lp.shutdown(h)  lp.reset(h)         a socket half-closed; closed with a reset
+//! lp.setKeepAlive(h, ka)  lp.keepAlive(h)   TCP keepalive set, and read back (KeepAlive)
+//! lp.counters()  lp.subscribe(s)  lp.id()  lp.inFlight()  lp.records()  lp.recordsMade()
+//! recordPools()                       (DIAGNOSTICS)
+//! lp.cancelHandle(h, write)           end every read (or write) in flight on h  (CANCEL)
+//! lp.hint(h)  lp.setHint(h, v)        a handle's hint word                      (HANDLES)
+//! OpPool[A].make(): pool.take(ask) pool.takeHere(ask) pool.dissolve(p) pool.dissolveHere(p)
+//!   pool.flushHere() pool.at(i) pool.inUse() pool.size()    an asker's records  (RECORDS)
+//! OpRec[A] {core, ask}  OpCore: core.kind .handle .at .deadline .buf .bytes .group .lane .work
+//!   .setPeer(a) .qnext; .status .n .code .newHandle .submitted .dequeued .peer() .outcome()
+//!   .count() .isDone() .isEarly() .isLate() .isLetGo() .id()
+//! holdsOp(core, id)                   whether a record not held is still that operation's  (RECORDS)
+//! lp.start(core)  lp.takeDone(out)    an asker's record started; those answered  (RECORDS)
+//! forever()                           an 'until' that never comes
+//! threadTimes()                       the calling thread's user and kernel nanoseconds (DIAGNOSTICS)
+//! lp.share()  Shared: sh.lock(h) sh.issue(p) sh.unlock(h) sh.markClosing(h) sh.contended() sh.isNone() sh.clone()
+//!   sh.lockShared(h) sh.unlockShared(h)     the entry shared, for a datagram's issue
+//!   sh.shutdownSend(h) sh.peerAddr(h) sh.setKeepAlive(h, ka) sh.keepAlive(h)
+//!                    a connected socket's controls, h locked (shared.cone, CONTROLS)
+//!   sharedTables()   tables made and not yet freed
+//!   Shared.none()  issueNot issueDone issuePending issueStarted   a receive or send issued off the loop's thread
+//!   sh.register(raw, kind, family, skip, worker) sh.joinPort(h, port) sh.unpublish(h, out) sh.retire(h)
+//!   sh.live()  hSocket hListener hFile hDatagram hPipe hChild
+//!                    a handle made and retired by any thread (HANDLES MADE OFF THE LOOP)
+//!   core.isIssued()                                    (WORKER-SIDE ISSUE)//
+//! lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp, openFile, adoptChild; sh.connect) wait on the
+//!                                     caller's port  (UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
+//! lp.listen(addr, backlog)  lp.bindUdp(addr)  lp.mustBindUdp(addr)
+//! lp.release(h)                       a worker-side socket the Loop made, let go to the shared table  (TCP ON THE WORKER PORT)
+//!   sh.closeSocket(h, abort, out)  sh.closeMade(out)
+//!                    a socket no Loop holds, closed or reset on the calling thread
+//!   sh.issueWaiting(p)  sh.udpReady(index, gen, events, out)  sh.udpCompleted(p, bytes, out)
+//!   sh.endWaiting(h, p, id, why, out)  sh.holdSends(h, on)
+//!   sh.listStarted(p)  sh.startedForTest(p)   Windows: a datagram started under the shared lock, listed (or answered) after it
+//! testHoldTakeDown(ms)  testTakeDownsHeld()     TEST-ONLY: debug builds, a close paused with its records still listed
+//! testSetGeneration(sh, slot, gen)             TEST-ONLY: a free index made to look last used at 'gen'
+//! Op.Connect(addr)  Op.Accept(listener)                   (OPERATIONS)
+//! Op.Recv(sock, buf)  Op.RecvReady(sock)  Op.Send(sock, buf)  Op.SendBytes(sock, bytes)
+//! Op.SendChain(sock, bufs)            several buffers, one send (a gather)
+//! Op.ReadAt(file, at, buf)  Op.WriteAt(file, at, buf)
+//! Op.RecvFrom(sock, buf)  Op.SendTo(sock, addr, buf)      one datagram each  (DATAGRAMS)
+//! Op.WaitChild(child)  lp.adoptChild(raw)                 a child process's end  (CHILDREN)
+//! Op.PipeRead(pipe, buf)  Op.PipeWrite(pipe, buf)  lp.adoptPipe(raw)   a pipe's end  (PIPES)
+//! Op.Call(lane, work, arg, buf)       work run on the blocking pool (THE BLOCKING POOL)
+//! resolveOp(host, port, buf)  statOp(path, lane, buf)  readFileOp(path, at, lane, buf)
+//! addressesIn(&buf)  fileStatIn(&buf)  Lane.general()  Lane.dns()  addLane(cfg)  l.stats()
+//! Target.Here(token)  Target.Post(token, waker)           (TARGETS)
+//! Target.Chan(token, tx)  Target.Once(token, oneshotTx)  Target.Status(token, board, slot)
+//! Target.Hook(token, sink)  Sink.make(deliver)       deliver: a Uni[fn(c Completion) + Sendable]
+//! StatusArray.make(n): s.isReady(i) s.isFree(i) s.take(i, out) s.len()
+//! CancelGroup.make()  .until(deadline): g.child() g.childUntil(d) g.shield(d)
+//!   g.cancel() g.cancelWith(cause) g.isCancelled() g.cause() g.deadline() g.id()
+//!   (the cancelgroups package's, re-exported here, with Cause)
+//! Request: r.cancel() r.detach() r.id()
+//! Completer: c.done(n) c.fail(code) c.cancelled() c.end(outcome) c.buf()
+//!   c.isCancelRequested() c.isLive() c.id()
+//! Completion: c.id c.token c.kind c.status c.n c.code c.buf c.bufs c.handle c.peer, the stamps,
+//!   c.outcome() c.isDone() c.count() c.bufLen() c.chainBack() c.record()   (ANSWERS)
+//! Outcome.Done(n)  Outcome.Failed(code)  Outcome.Cancelled  Outcome.TimedOut
+//! SocketAddr.v4(a, b, c, d, port)  .localhost(port)  .v6(bytes, port)  .v6Localhost(port)
+//!   addr.text()  addr.toText(out)     the written form, as a String / sent to a '$"..."' or a print
+//! IoError: e.kind() (the ioerror package's IoErrorKind: NotFound, ConnectionRefused, ...,
+//!   Cancelled, TimedOut, Truncated, Other), e.code (the system's own number), String() <- e,
+//!   e.isCancelled() e.isTimedOut() e.isTruncated()                       (ERRORS)
+//!   IoError(code)  IoError.cancelled()  IoError.timedOut()  IoError.truncated()  IoError.aborted()
+//!   IoError.ofKind(kind)  e.describe()
+//! c.error()  answerError(kind, status, code)   an answer that is not Done, as an IoError
+//! ```
+//!
+//! ## The loop
+//!
+//! A Loop is driven by one thread: that thread submits to it and
+//! polls it. It is a resource: when it dies it cancels every operation still
+//! in flight, closes every handle it holds, and waits for the kernel to give
+//! each buffer back before it frees anything (I18). Answers it owed to its own
+//! thread are dropped then, their buffers going home to their pools; answers
+//! owed to another loop or thread are still delivered there. A job running
+//! on the pool (or an external operation's Completer not yet ended) is not
+//! waited for: the old API's is answered Cancelled at the death, without its
+//! buffer, which the job still holds; the record stays the job's, and when its
+//! thread finds the loop gone it dissolves it there, the buffer going home (THE
+//! BLOCKING POOL). The loop lets go of its records at the end of its death, in
+//! one step under its port's lock with any job's post home, then takes what was
+//! posted before: so no job's record lands in the port after that, and a job
+//! whose answer goes back to its own loop (Target.Post) cannot hold the port
+//! alive from inside it. A job's post that Windows refuses while its loop
+//! still lives (no room for the packet) is tried again every millisecond,
+//! since that loop still holds the record. Loops on other threads are other
+//! Loops: one per driving thread. One exception to "one thread": a receive or
+//! a send may be ISSUED on another thread through the loop's shared table and
+//! handed to it in flight (WORKER-SIDE ISSUE).
+//!
+//! ## Operations
+//!
+//! Each data-carrying operation takes an OWNER of its bytes, never
+//! a borrow: an IoBuf moved in, which the kernel writes into (Recv, ReadAt, at
+//! the end of what it holds, into its room) or reads from (Send, WriteAt, all
+//! it holds), and which the answer hands back; or Bytes, shared and read-only,
+//! for a send fanned out to many sockets. The caller no longer holds the
+//! buffer while the kernel does, so nothing can touch it, and a borrowed
+//! slice cannot be submitted at all: an Op's fields are IoBuf and Bytes, and a
+//! `&Array[u8]` or `&mut IoBuf` is neither (test/cases/concurrency/
+//! concurrency_iocore_submit.cone pins the refusals).
+//!
+//! - Connect(addr): a new TCP socket connected to addr; its Handle comes back
+//!   in the answer ('c.handle'). Accept(listener): the next connection on a
+//!   listening socket, likewise. Every socket iocore makes has Nagle's
+//!   algorithm off (TCP_NODELAY), as Go's do: a small send goes at once.
+//!   TCP keepalive is the asker's to set, on a socket once connected
+//!   ('setKeepAlive', a KeepAlive: httpconn sets its Config's).
+//! - Recv(sock, buf): up to buf's room; Done(n), the n bytes added to its
+//!   length; Done(0) is the end of the stream. A buffer with no room is
+//!   refused (Failed, ERROR_INSUFFICIENT_BUFFER; Linux's EINVAL: the kind
+//!   InvalidInput), since a zero-byte receive
+//!   means something else:
+//! - RecvReady(sock): a zero-byte receive, holding no buffer at all: Done(0)
+//!   once data has arrived (or the stream has ended), for an idle connection,
+//!   so that thousands of them pin no memory. Then a Recv takes what came.
+//! - Send(sock, buf), SendBytes(sock, bytes): all of it; Done(n), n the bytes
+//!   sent.
+//! - SendChain(sock, bufs): every unconsumed byte of an iobuf Chain, its
+//!   segments in order, in ONE operation (a gather write: one kernel call
+//!   where the socket takes it all, not one per buffer); Done(n), n the
+//!   bytes sent. The answer gives the whole chain back ('c.bufs', or
+//!   'c.chainBack()'), every segment in it, however it ended. Windows hands
+//!   the segments to one WSASend as an array of WSABUFs (Winsock captures the
+//!   array at the call, so it is built on the stack, or for more than 16
+//!   segments in a block freed at once); Linux sends them with sendmsg over an
+//!   iovec of at most 64 segments a call, and a send the socket takes only in
+//!   part goes on from the byte it reached, across segment boundaries, as
+//!   Send's does. An empty chain is Done(0). The record holds the chain out of
+//!   line, 'bufs', an Option of an owning pointer (8 bytes, None for every
+//!   other operation), so no other operation's record is larger for it.
+//! - ReadAt(file, at, buf), WriteAt(file, at, buf): at the byte offset `at`,
+//!   with no cursor shared between operations; reading past the end is
+//!   Done(0).
+//!
+//! ## Children
+//!
+//! `lp.adoptChild(raw)` gives the loop a child process, a Handle of
+//! its own kind, for WaitChild. What `raw` is, and what the loop owns, differ by
+//! system. Windows: raw is the process HANDLE (SYNCHRONIZE and
+//! PROCESS_QUERY_LIMITED_INFORMATION), and the loop OWNS it from the call,
+//! whatever the result; `close` closes it. Linux: raw is the process id, and the
+//! loop owns only the pidfd it opens for it (pidfd_open, Linux 5.3 and later);
+//! the pid stays the caller's. WaitChild(child) answers when the process has
+//! ended, with no thread waiting for it: Done(n), n the exit code, and on Linux,
+//! for a process a signal ended, n = 0 and `c.code` the signal's number (code is
+//! 0 in every other Done). The child is waited for once, on both systems: the
+//! WaitChild that answers Done is the only one that does, and a second on the
+//! same handle fails (Linux: ECHILD, the first reaped the child; Windows: the
+//! handle keeps a `waited` flag, and the failure is ERROR_WAIT_NO_CHILDREN, 128).
+//! A cancelled or timed out wait has answered for nothing. Linux: a child never
+//! waited for stays a zombie until its parent reaps it. A WaitChild can be cancelled,
+//! can have a deadline, and is cancelled by closing the handle, like any other
+//! operation.
+//!
+//! ## Children on the worker port
+//!
+//! `lp.adoptChild(raw)`, with the worker port given (setWorkerPort), makes
+//! the child worker-side on both systems, as a file or a UDP socket is: it is the shared table's, its waits
+//! are the worker threads' and its close is the caller's, none of them the Loop's, and the Loop refuses a
+//! WaitChild on it (a Failed answer, as for any worker-side handle). Windows: each wait has a wait
+//! completion packet of its own, associated with the process handle, which posts to the worker port when
+//! the process ends; a cancel, a deadline or a close takes the packet back (NtCancelWaitCompletionPacket:
+//! only STATUS_SUCCESS means no completion will come; STATUS_CANCELLED is an idle packet, whose completion
+//! a worker already holds, and that completion answers the wait) and answers the wait Cancelled or TimedOut
+//! here, once. Linux: the pidfd is on the worker port's epoll, and the worker that takes the wake reaps
+//! the child (waitid). The first wait to ask answers Done and the later ones fail as above, on both systems.
+//!
+//! ## Pipes
+//!
+//! `lp.adoptPipe(raw)` gives the loop one end of a pipe -- on Windows a
+//! HANDLE opened FILE_FLAG_OVERLAPPED (a named pipe's end), on Linux a
+//! descriptor, made non-blocking -- as a Handle of its own kind, owned by the
+//! loop from then on (`close` closes it; a failed adopt has). From the first
+//! adopted pipe, SIGPIPE is ignored process-wide; a write to a closed reader
+//! fails with an error instead (EPIPE; Windows has no such signal: its error
+//! is ERROR_NO_DATA or ERROR_BROKEN_PIPE).
+//! - PipeRead(pipe, buf): what the pipe holds, at most buf's room, added to
+//!   its length; Done(n). Done(0) is the end of the stream: the other end is
+//!   closed and everything it wrote is read. A buffer with no room is refused,
+//!   as Recv's is. The pipe's own capacity is the back-pressure: a writer
+//!   blocks (or its write waits, here) while nobody reads.
+//! - PipeWrite(pipe, buf): all of buf's bytes, across as many writes as the
+//!   pipe takes, Done(len); the answer comes when the last is taken.
+//! A pipe operation can be cancelled, can have a deadline and belongs to a
+//! cancel group like any other; a cancelled read has taken nothing.
+//! PIPES ON THE WORKER PORT: `callerAdoptPipe(sh, port, raw)` does the same adopt from any thread through the shared
+//! table, with the worker port on: the end is worker-side (kind hPipe), joined to the port, and its PipeRead and
+//! PipeWrite are issued, listed and answered there as a stream's are, never on the Loop (shared.cone's header).
+//!
+//! ## Datagrams
+//!
+//! `lp.bindUdp(addr)` is a UDP socket bound to addr (port 0 has the
+//! OS choose one; `localAddr` tells it), a Handle of its own kind: the stream
+//! operations fail on it as on a handle that names nothing (ERROR_INVALID_HANDLE,
+//! EBADF: InvalidInput), as the datagram ones do on a TCP socket. It is not connected; each datagram names its other end.
+//! RecvFrom and SendTo can also be issued on another thread through the shared
+//! table (WORKER-SIDE ISSUE): a datagram waiting, or a send the socket takes,
+//! is answered there with the same answers as below.
+//! - RecvFrom(sock, buf): ONE datagram, into buf's room (a buffer with no room
+//!   is refused, as Recv's is); Done(n), the n bytes added to its length, and
+//!   the sender in the answer's 'c.peer', a SocketAddr. A datagram of no bytes
+//!   is Done(0): unlike a stream's, it is not an end. A datagram longer than
+//!   the room is cut: Failed with the system's number for it (WSAEMSGSIZE,
+//!   10040; Linux's EMSGSIZE, 90), which 'c.error()' reads as the kind
+//!   Truncated, the room filled with its first bytes (the length says so), the
+//!   sender named, the rest of that datagram lost; the next one is whole. An
+//!   operation that took no datagram names no sender (an address of size 0, its
+//!   port 0).
+//! - SendTo(sock, addr, buf): all of buf as ONE datagram to addr; Done(n), n its
+//!   bytes; 'c.peer' is addr. A datagram too large for the network is Failed
+//!   with the same number, of the kind Other (nothing was cut on receipt). UDP promises nothing about delivery: Done says the
+//!   system took the datagram.
+//! - Deadlines, cancel groups, Requests and handle close work as for TCP, the
+//!   answer carrying the buffer back; a receive no datagram has met is the
+//!   operation that waits (Linux: in the socket's queue; Windows: in the
+//!   kernel). One receive at a time per socket is the supported use: the order
+//!   in which several outstanding receives are filled is not promised. The
+//!   datagrams that arrive while none is outstanding wait in the socket's
+//!   buffer, which the OS bounds (further ones are lost, as UDP's are).
+//! - Windows' habit of failing a socket's next receive when an earlier datagram
+//!   it sent met a closed port (the ICMP port-unreachable, SIO_UDP_CONNRESET) is
+//!   turned off, so the sender's receive just goes on waiting, as Linux's does.
+//! - RecvMany (a record's kind alone: diag.kindRecvMany; no Op, no Completion): the
+//!   datagrams already waiting, in one call. The record carries the asker's
+//!   DatagramBatch (record.cone), kept by the asker for life and lent to each
+//!   receive, in 'batch', a Uni[DatagramBatch] (8 bytes in every record, None for
+//!   the rest): its slots' buffers, each one's room where a datagram goes, with
+//!   nothing counted yet (the asker clears it). It waits for ONE datagram and takes every
+//!   other one already waiting, up to the slots (at most 64: the width of the cut
+//!   bits); it never waits for a second. Done(n), n at least 1: the first n slots each
+//!   hold one datagram appended to the slot's buffer, its sender in the slot, in
+//!   arrival order, and the batch's cut bit k is set when that datagram was longer than its
+//!   buffer's room (cut to it: Done, not the error RecvFrom answers); the other
+//!   slots are untouched. A used slot with no room refuses the whole batch, as
+//!   RecvFrom's buffer with none is (a forgotten refill cannot cut datagrams to
+//!   nothing). Linux: one recvmmsg over up to 64 mmsghdrs from
+//!   the stack (linux.cone, lxRecvMany), the Loop's and the worker-side issue's
+//!   both. Windows has no recvmmsg: a batch of ONE, a WSARecvFrom into the first
+//!   slot's buffer, so Done(1) always (the same record, the same answer). Deadlines,
+//!   cancel groups and close are as for RecvFrom; the batch is in the record
+//!   (dissolved, its asker takes it back) whatever the answer, except in the one
+//!   bad case below, where the kernel still holds it.
+//! `c.peer` is also Connect's address in a Connect's answer; for every other
+//! operation it is of size 0. Several datagrams per send (sendmmsg) is not here.
+//!
+//! ## Targets
+//!
+//! Where an operation's one answer goes. Target.Here(token): to this
+//! loop's own `poll`. Target.Post(token, waker): to ANOTHER loop, the one the
+//! waker wakes, posted into its port, so that a thread idle in its own poll
+//! wakes the instant the answer exists -- how a frame loop learns of a read a
+//! service thread finished. The token is plain data the loop hands back and
+//! never reads (I11): the driver decides what it means. Three targets hand
+//! the answer to another thread with no loop of its own:
+//!
+//! - Target.Chan(token, tx): sent on a sync channel (a Sender[Completion]);
+//!   the receiving thread recv's it. The loop never waits on the channel: a
+//!   bounded one that is full has the answer held by the loop and tried
+//!   again every pass of poll (poll waits at most a millisecond while any is
+//!   held), so it is never lost or sent twice; a channel whose receiver has
+//!   gone drops the answer, its buffer going home (counted).
+//! - Target.Once(token, tx): sent on a sync one-shot (a OneshotSender) a
+//!   thread waits on: a synchronous call, the caller blocking on its
+//!   OneshotReceiver while the loop's thread does the operation.
+//! - Target.Status(token, board, slot): left in slot `slot` of a StatusArray,
+//!   which a thread looks at when it chooses and never waits on (DirectStorage's
+//!   status arrays): 'isReady(i)', then 'take(i, out)'. The slot is claimed
+//!   at submit and free again once taken; a slot given a second operation
+//!   while it holds one, or out of range, is a panic at the caller's line.
+//!
+//! The last hands the answer to another runtime, which the loop knows nothing
+//! of (I11): Target.Hook(token, sink), where a Sink is a closure of that
+//! runtime's own, a Uni[fn(c Completion) + Sendable] holding what it needs. The
+//! loop calls it with the answer on its own thread, once, where it would have
+//! sent the answer; a Sink that dies without delivering (its loop gone before
+//! the operation was started, say) finalizes the closure instead, and what the
+//! closure holds is finalized with it. The closure runs inside poll, or inside
+//! the loop's death, so it hands the answer on and never calls back into the
+//! loop. No package of the runtime uses it now: the aio
+//! package keeps records of its own, starts them itself and takes
+//! them back answered (RECORDS), with no Completion and no closure between.
+//!
+//! Each of these answers is stamped delivered when the loop hands it over,
+//! and a loop whose answers all go elsewhere still sees its poll return as
+//! each goes.
+//!
+//! ## Answers
+//!
+//! Every operation gets exactly one terminal answer, a Completion
+//! (I1): its OpId, its token, its kind (diag's kind numbers), its outcome --
+//! Done with a count, Failed with the system's own error number (Windows'
+//! on Windows, the errno on Linux; `c.error()` is it as an IoError, ERRORS),
+//! Cancelled, or TimedOut -- the buffer back (`c.buf`, IoBuf() when it
+//! had none; a SendChain's chain in `c.bufs`, None for every other operation), the
+//! handle Connect or Accept made, and three instants: submitted, dequeued
+//! (when the loop took it from the kernel's queue: IOCP does not say when the
+//! kernel finished, so this is the earliest the loop can know; on Linux, when
+//! the loop tried the operation and it was done or failed) and delivered
+//! (when poll handed it over, or the loop it was posted to took it). The
+//! outcome is in plain fields (`c.status`, a diag outcome number, `c.n`,
+//! `c.code`), and `c.outcome()` gives it as the Outcome enum, to match on. A
+//! buffer comes out of a Completion the code owns by a field list, 'let buf =
+//! c.(buf)' (the rest of the answer goes at the end of the statement), or
+//! `let h, buf = c.(handle, buf)` for more than one; one left in dies with
+//! it, home to its pool. A Completion is Sendable: it may go to another thread.
+//!
+//! ## Errors
+//!
+//! An IoError says what went wrong in two ways. Its kind, an
+//! IoErrorKind of the ioerror package (a leaf the fs package shares), is the
+//! same on every system: NotFound, PermissionDenied, ConnectionRefused,
+//! ConnectionReset, AddressInUse, TimedOut, ... (Rust's io::ErrorKind, trimmed
+//! to what the two systems give here), and Other for a number no kind names;
+//! a caller matches on it (`e.kind() == IoErrorKind.ConnectionRefused`, with
+//! `import ioerror use IoErrorKind`). Its code is the system's own number, kept
+//! for diagnostics and the message: Windows' error number on Windows, the
+//! errno on Linux, so the same failure has a different number on each (a
+//! refused connection: 1225 and 111). ioerror sorts each system's numbers into
+//! kinds by a table of its own (osKind). Cancelled and TimedOut from a cancel
+//! or a deadline carry code 0 (the system aborting an operation,
+//! ERROR_OPERATION_ABORTED or ECANCELED, is Cancelled too, with its number);
+//! Truncated, a datagram cut to the room, carries the system's number for a
+//! datagram too long. `c.error()` (or `answerError`) turns an answer that is
+//! not Done into its IoError; `IoError(code)` is the system's error of a
+//! number got elsewhere (the process package's, say). IoError stays here, not
+//! in ioerror, because its words are the loop's system calls' (FormatMessageW,
+//! strerror, gai_strerror).
+//!
+//! ## Cancel
+//!
+//! `lp.cancel(id)` asks an operation to end. It is a request: the
+//! operation still answers exactly once, and its answer says how it ended --
+//! Cancelled if the cancel caught it, or Done (or Failed) if it had finished
+//! first; the buffer comes back either way. It is idempotent: true while the
+//! operation's answer is still to come (asking twice does nothing more), false
+//! once its answer is decided or for an id that names nothing. A timer
+//! cancelled answers Cancelled, decided there and then (so a second cancel
+//! of it says false). Closing a handle cancels everything in flight
+//! on it; `lp.cancelHandle(h, write)` asks every operation in flight on h in
+//! one direction to end, the old API's and an asker's records alike (on a worker-side handle the cancel is
+//! counted when it is asked, `sh.askCancelEpoch`, and handled by `lp.cancelHandleUpTo`: it reaches only the
+//! operations that started before it was asked (`sh.noteStart`); on Windows, where the kernel aborts every
+//! receive pending on a socket when one is cancelled, whoever takes the completion starts again each aborted operation no
+//! cancel asked for): its reads
+//! (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
+//! Linux's connect; Windows' connect has no handle until it has connected),
+//! each answering as a cancel's does, and says how many it asked (one asked
+//! already is not asked again). A job queued on the blocking pool is taken out of its queue and
+//! answered Cancelled at once, its buffer back; one running cannot be
+//! stopped, and answers how it ended when it returns (one answered early, by a
+//! deadline, leaves its record to the job until then). An external operation's
+//! Completer is told (EXTERNAL OPERATIONS). Cancel does not abandon anything:
+//! what is still the kernel's stays in its record until it is not.
+//!
+//! ## Deadlines
+//!
+//! A deadline is an absolute Instant, never a duration (I6):
+//! `submitBy`, or the deadline of `submitIn`, whichever is tighter with the
+//! group's. An operation whose deadline has already passed is answered
+//! TimedOut at submit and never started. At the deadline the loop asks the
+//! operation's cancel, and the answer says TimedOut. Then the kernel (or the
+//! pool's thread) has the loop's grace -- 1 ms unless `setGrace` says
+//! otherwise -- to give the buffer back: a socket's or a local file's cancel
+//! is answered in microseconds, and the TimedOut comes with its buffer. Past
+//! the grace the loop answers TimedOut at once WITHOUT the buffer, promptly,
+//! as a frame loop needs even when a read on a hung share is stuck; the
+//! buffer goes home to its pool when the kernel or the job lets it go (a
+//! late return, counted), and the record waits for it (RECORDS: for an
+//! asker's record this is the one bad case). After such a prompt TimedOut the operation's effect is unknown: a
+//! receive may have taken bytes, a send may have sent. If the kernel answers
+//! between the loop's decision and its delivery, the kernel's own outcome is
+//! the answer, buffer and all. A job still queued at its deadline is taken
+//! out of its queue and answered TimedOut with its buffer, never run.
+//!
+//! ## Cancel groups
+//!
+//! A CancelGroup is a value -- copied, handed to many
+//! operations, on any loops, passed between threads (Sendable) -- whose one
+//! `cancel()` asks every operation in it to end: the browser's AbortSignal,
+//! tokio's cancellation token. Each operation still answers exactly once,
+//! saying how it ended. Cancelled is a state, not an event (I7): from the
+//! cancel on, `isCancelled()` is true, and an operation submitted in the
+//! group is answered Cancelled at once, its buffer back, never started.
+//! `cancel` is idempotent: true the first time. `g.child()` is cancelled
+//! with g, and by its own cancel, which does not reach g; `g.childUntil(d)`
+//! is a child whose deadline is the tighter of g's and d -- deadlines are
+//! inherited as the tighter, all the way down. `CancelGroup.until(d)` is a
+//! group with a deadline: every operation in it answers TimedOut by d, and a
+//! timer (afterIn) due after d answers TimedOut at d, one due before it Done. A
+//! shield, `g.shield(d)`, is for cleanup after a cancel: g's cancel and
+//! deadline do not reach it, its own deadline d bounds it, and its own
+//! cancel still ends it. A group cancelled from another thread posts a
+//! packet to each loop with operations in it, so a loop asleep in poll wakes
+//! at once; the loop then asks the cancel of each of its operations in a
+//! cancelled group. The group itself is the cancelgroups package's (iocore
+//! re-exports it), which actors and `parallel each` reach as well: its header
+//! says how it is built, and why `isCancelled()` is a flag load per level of
+//! ancestry with no count touched. A group with a deadline of its own also
+//! arms a timer that cancels it with the cause TimedOut (`g.cause()` says
+//! why a group ended); the loop does not treat that as a cancel, and answers
+//! its operations TimedOut from their deadlines, as it always did.
+//!
+//! ## Requests
+//!
+//! `lp.request(id)` is a Request: a handle on operation id that
+//! asks its cancel when it dies -- dropping it sends a cancel and abandons
+//! nothing; the operation still answers, to its target. It is Sendable: a
+//! thread that is not the loop's holds it, and its `cancel()` (idempotent)
+//! or its death posts the cancel to the loop, which acts on it at its next
+//! poll, waking if it sleeps. `detach()` lets it go without cancelling; a
+//! Request that dies after its operation's answer posts a cancel the loop
+//! finds names nothing, so a holder that knows the answer has come detaches.
+//!
+//! ## The blocking pool
+//!
+//! Work with no completion form -- a file's metadata, a
+//! name looked up (getaddrinfo), a file opened and read where no overlapped
+//! form will do -- runs on the pool's threads and is answered into the loop
+//! that asked, like the kernel's answers, under the same contract:
+//! Op.Call(lane, work, arg, buf), `work` a plain function '&fn(arg u64, buf
+//! &mut IoBuf) Outcome' run on one of the lane's threads with the buffer
+//! moved to it, its Outcome the answer (Done with a count, or Failed). One
+//! pool, in lanes: each lane its own bounded queue and its own threads
+//! (between a least and a most, started as jobs wait and leaving after an
+//! idle time), so a slow resolver holds up only other look-ups, never the
+//! disk. Lane.general() (4 threads, 1,024 queued) and Lane.dns() (2 threads,
+//! 256 queued) every process has; 'addLane(LaneConfig(name: ...,
+//! minThreads: ..., maxThreads: ..., queueBound: ..., idleMillis: ...))' makes
+//! more (64 in all), one per storage device for the file service to come. A
+//! submit past a lane's bound is answered at once, Failed with ERROR_BUSY
+//! (Linux's EBUSY: ResourceBusy), its buffer back (I9); a lane made with `waitWhenFull` (the DNS lane is) keeps it
+//! in a waiting list instead, holding no thread, until the queue has room, or its
+//! cancel or deadline takes it out (`stats().waiting` counts them). `l.stats()` counts its queue depth now and at most,
+//! threads, jobs run, cancelled out of the queue and refused, and the time
+//! jobs waited queued. The pool comes with three kinds of work, each an Op
+//! built by a function: `resolveOp(host, port, buf)` (DNS lane; Done(n), the
+//! buffer holding n addresses for `addressesIn`), `statOp(path, lane, buf)`
+//! (Done; `fileStatIn(&buf)` gives size, attributes and modified time) and
+//! `readFileOp(path, at, lane, buf)` (Done(n), the bytes from `at`); each path
+//! is a `&Path` (a string literal where one is wanted is made one), as is
+//! 'lp.openFile''s. The
+//! lanes and their threads live as long as the process.
+//!
+//! A pool job need not be answered by a loop: a client with a hook of its own
+//! (`setDirectHook`) starts a record with `startDirect`, and the thread that ends
+//! the job answers its asker itself, through the hook (pool.cone, a job answered
+//! directly: an arbitration word settles who answers; a job still queued is taken
+//! back by `takeBackDirect`, one running is answered early by `answerEarlyDirect`).
+//! aio does so with its worker port on.
+//!
+//! A job is its RECORD (RECORDS), and nothing is allocated for it: the record is
+//! queued on its lane, and the lane's thread is handed its address, runs the
+//! work on the record's own buffer where it lies, writes the outcome into the
+//! record and posts its address home, as the kernel does an operation's. The
+//! rule while it is AWAY, a promise the package keeps on trust (no type says
+//! it): from the moment a record is queued on a lane until it is posted home,
+//! the pool's thread owns the record's job part (its outcome, its waker, Linux's
+//! descriptor) and its buffer, and reads its request (`work`, `at`, `lane`,
+//! `kind`), which nobody changes then; the loop touches only the record's
+//! cancel flag (to ask a cancel) and, under the lane's lock, its queue links and
+//! job state (to take a job still queued back). An external operation's record
+//! is away the same way from its start, its Completer the owner. The rest of the
+//! record (its promise, its lists, its timer) stays the loop's. A record away
+//! keeps its POOL alive: a pool dies when its owner has let it go and its last
+//! record away is home (one count, the pool's holds), so a loop that dies with
+//! a job running lets its record go, the job's thread finding the loop gone
+//! dissolves it where it is, its answer abandoned and its buffer home, and the
+//! last one home frees the pool.
+//!
+//! ## External operations
+//!
+//! An operation whose answer comes from outside the
+//! kernel and the pool -- another thread, a GPU fence's watcher, a library
+//! with callbacks of its own -- is made by `lp.external(to, buf)` (or
+//! `externalIn`, with a group and a deadline), which answers a Completer.
+//! The Completer is Sendable: whoever holds it ends the operation once, from
+//! any thread, with `done(n)` (n any count: bytes, a fence's value), `fail(code)`
+//! or `cancelled()`, having written into `buf()` if it was lent one; the
+//! answer is delivered into the loop, to the operation's target, waking a
+//! poll that sleeps. Everything else holds as for any operation: its cancel
+//! (by lp.cancel, a Request, its group) is told to the Completer
+//! (`isCancelRequested()`), which gives the answer; its deadline gives a
+//! prompt TimedOut past the grace, and a later ending is dropped, the buffer
+//! going home; a Completer that dies without an ending ends its operation
+//! Failed with ERROR_OPERATION_ABORTED (Linux's ECANCELED: `IoError.aborted()`,
+//! of the kind Cancelled), so it still answers exactly once. The
+//! Completer holds the operation's record while it is away (THE BLOCKING POOL):
+//! one that outlives its loop (answered Cancelled at the death, its cancel
+//! asked) still writes into `buf()`, and its ending, false then, dissolves the
+//! record on its own thread.
+//!
+//! ## Records
+//!
+//! Every operation is ONE RECORD, which the loop owns while it works on
+//! it: an OpRec[A], the loop's OpCore first (the request, what the operation
+//! owns, the promise, the answer) and the asker's own A after it. The calls
+//! above take records from the loop's own pool, their A the target and the
+//! token, and answer each with a Completion. A layer with answers of its own
+//! (the aio package) keeps a pool of its own, an OpPool[A], and starts its
+//! records itself:
+//!
+//! - The record is the carrier. The asker takes one (`pool.take(ask)`, from any
+//!   thread: the pointer to a record holding ask and an OpCore with nothing in
+//!   it) and fills its request: 'kind' (diag.kindRecv, ...), 'handle', 'buf',
+//!   'bytes' or 'bufs' (Options: None is nothing here; 'bufs', a Uni[Chain],
+//!   makes a kindSend a gather, as SendChain is; 'batch', a Uni[DatagramBatch], is a
+//!   diag.kindRecvMany's batch), 'at', 'deadline' (forever()
+//!   for none; a timer's own time for diag.kindTimer), 'group', 'lane' and
+//!   'work' for a Call, 'setPeer(addr)' for SendTo and Connect. Only its
+//!   address crosses to the loop's thread; 'qnext' is the asker's link for
+//!   queueing it there.
+//! - `lp.start(core)`, on the loop's thread, starts it as `submitIn` starts an
+//!   operation (its deadline the tighter of its own and its group's, cancelled
+//!   at once in a cancelled group). Its answer is no Completion: the record goes
+//!   on the loop's done list, and after poll 'lp.takeDone(out)' hands over each
+//!   record answered since (an 8-byte pointer each). Its answer is in it, as a
+//!   Completion's fields: 'status', 'n', 'code', 'newHandle', 'peer()',
+//!   'outcome()', and the buffer, back in 'buf'.
+//! - The asker then starts it again (a read's second stage: a buffer put in by
+//!   assignment over None) or DISSOLVES it: 'pool.dissolve(p)' reads the record
+//!   out whole and frees its cell, and field lists take the value apart --
+//!   'let core, ask = rec.(core, ask)', 'let buf = core.(buf)' -- each piece
+//!   going where the ending says. A record is dissolved once, at one moment;
+//!   no piece is taken out of a record that stays alive.
+//! - The one bad case: a deadline's grace runs out while the kernel still holds
+//!   the record and its buffer (Windows; a Linux loop holds no socket
+//!   operation's buffer in the kernel). The record is on the done list
+//!   answered TimedOut and 'isEarly()': the asker answers its own then, and
+//!   LEAVES the record. When the kernel gives it back it is on the done list
+//!   again, 'isLate()', and the asker dissolves it, the buffer going home. Its
+//!   outcome then is what the kernel really did: a receive, read or send that
+//!   finished after all is Done with its count, the bytes in its buffer (so an
+//!   asker whose own deadline it was, having answered nobody, keeps them:
+//!   aio's quiet read); anything else stays TimedOut.
+//! - A record LET GO. A record handed over by takeDone, neither early nor late,
+//!   is held by nothing of the loop's: it is off its handle's in-flight list
+//!   (what 'cancelHandle' and a close walk), off the grouped list and the done
+//!   list, its timer cancelled, no job away. A trust claim, which an asker may
+//!   rely on to hand the record to another thread, which alone touches it from
+//!   then on (aio's answer lent from its record, dissolved on the awaiting
+//!   actor's worker); 'core.isLetGo()' checks it, and aio asks it at that point.
+//!   An early record is not let go: the kernel and the loop still hold it.
+//! - A loop that dies dissolves every asker's record it still holds into its
+//!   pool, after cancelling and draining it: the record's asker part dies
+//!   there, so an answer it owed is abandoned. Records the asker holds (taken
+//!   and not started, or handed back by takeDone) are the asker's. A record
+//!   away with its job (THE BLOCKING POOL) is its job's: it is dissolved, its
+//!   answer abandoned, when it comes home.
+//!
+//! The pool keeps its records in chunks of 64 that never move, found by
+//! index through a fixed directory. THE CEILING: a pool admits 262,144 records
+//! in use at once, or fewer by `pool.setCeiling(n)`. One taken past that is still
+//! handed out, marked (`core.isRefused()`, counted by `pool.refused()`), so the
+//! operation has somewhere to put its answer: it is Failed with
+//! `recordsFullCode()` and never started. `lp.start`, `submit`, the timers and
+//! `external` do that themselves; an asker that issues in place asks first. The
+//! Loop's own pool has the same ceiling, set by `lp.setCeiling(n)`. A
+//! marked record lasts until its answer is taken; the directory has room for
+//! 262,144 of them past the ceiling, and holding more than that is a panic.
+//! `take` and `dissolve` work from any thread, under the pool's one lock; the
+//! pool's owner thread, which dissolves many records in one pass, uses
+//! `dissolveHere` (no lock) and pushes those back under one lock with
+//! `flushHere`, and `takeHere` takes them first. A record's index and
+//! generation are its OpId (`core.id()`); the generation moves on as it is
+//! dissolved, and as an early answer goes. One who keeps a record's address and
+//! id past its operation (aio's watch in a cancel group) asks 'holdsOp(core,
+//! id)' whether it is still that operation's, never `core.id()`: the record may
+//! be being filled again on another thread. An OpPool is Sendable, on trust:
+//! share it through an Arc, or keep it for the life of the process. Its owner
+//! keeps it while a live loop holds a record of it; a record away keeps it
+//! itself (THE BLOCKING POOL), so a pool let go of with records away is freed
+//! when the last of them is home.
+//!
+//! ## Poll
+//!
+//! `lp.poll(until, out)` is the only place the loop waits. It appends
+//! to out every answer ready for this loop, at most a batch of 128 completions
+//! taken from the kernel per wait (a budget, I16), and returns how many it
+//! appended; it returns as well, without waiting, while an asker's records
+//! are on the done list (RECORDS). It waits in the kernel while nothing is ready, at most until
+//! `until`, an Instant: `poll(forever(), out)` waits as long as it takes,
+//! `poll(Instant.now(), out)` never waits (a frame's drain). It returns early,
+//! with nothing, when a waker wakes it, or when it has posted answers to
+//! another loop and appended none (so a service thread whose answers all go
+//! elsewhere still sees its work being done). Timers and deadlines are a
+//! timewheel.Wheel inside the loop (a millisecond wheel, and a precise set for
+//! what must be on time); the loop's wait ends at the nearer of `until` and
+//! the wheel's next expiry. Windows' own wait is only as fine as its timer
+//! tick, 15.6 ms by default, so the loop arms a high-resolution waitable timer
+//! for that instant and has the kernel deliver its expiry to the port as a
+//! completion (a wait completion packet, NtAssociateWaitCompletionPacket):
+//! the wait ends on time without raising the whole system's timer resolution.
+//! On Linux the same is a timerfd, armed for that instant and watched by the
+//! epoll instance, which ends the wait on time to the nanosecond.
+//!
+//! ## Wakers
+//!
+//! `lp.waker()` is a Waker: Sendable, copied to share, and `wake()`
+//! from any thread ends the loop's current or next poll; wakes asked while
+//! one waits to be taken end it once, and what the posters made before waking
+//! is there when the poll returns (on both systems the loop takes the wake
+//! before it looks). It is also how Target.Post reaches its loop. A waker keeps its loop's port open (not the
+//! loop): one woken or posted to after its loop has died says so (false), and
+//! a posted answer's buffer goes home. A waker also carries STANDING ASIDE
+//! (raiseAside, waitAside, lowerAside, isAside, endAside: at Waker), where a
+//! loop's owner waits while other threads take turns polling its loop.
+//!
+//! ## Handles
+//!
+//! A Handle names a socket or a file the loop holds: an entry of the
+//! loop's handle table (its shared table, WORKER-SIDE ISSUE) and the entry's
+//! generation, plain data, copied freely. A handle closed (by `close`, or the loop's death) is never reached through
+//! again: an operation submitted on it fails (Failed, ERROR_INVALID_HANDLE,
+//! Linux's EBADF: InvalidInput) even when the system has given its number to
+//! something new. The loop owns
+//! what its handles name, and closes them all when it dies. A connected
+//! socket's two directions end apart: `shutdown(h)` finishes its sending side
+//! (TCP's FIN after what was sent), so the peer's receive ends, Done(0),
+//! while this side still receives -- a half-close; `close(h)` finishes both
+//! (Windows resets the connection instead when received bytes were left
+//! unread); `reset(h)` closes it abortively, the peer seeing the connection
+//! reset and what was not yet sent dropped. Each handle has a HINT WORD, a u32
+//! the loop keeps for the layer that opened it and reads nothing of
+//! (`lp.hint(h)`, `lp.setHint(h, v)`; 0 when it is opened, and for a handle
+//! that names nothing): aio keeps a socket's read hint there. On Windows a
+//! socket's completions SKIP THE PORT when an operation finishes at once
+//! (SetFileCompletionNotificationModes, where its provider hands out real
+//! handles): its start then answers it there, and no packet comes.
+//!
+//! WORKER-SIDE ISSUE (shared.cone). `lp.share()` is the loop's SHARED TABLE, a
+//! Shared: Sendable and Move, one holder each (`sh.clone()` for another); the
+//! loop's handles as any thread sees them, found with a load and a generation
+//! check, each entry with a lock. On another
+//! thread, `sh.lock(h)` (false: h names nothing there), then `sh.issue(p)` tries
+//! record p's receive or send (Recv into a buffer, a Send of one buffer or a gather of a
+//! chain's segments; RecvFrom and SendTo on a UDP handle, one datagram each, a cut datagram
+//! answered Failed with the cut number as the Loop's own start answers it; a RecvMany on a
+//! UDP handle, Linux's recvmmsg or Windows' one datagram) on
+//! that thread: issueDone, answered there, its outcome in the record (state done,
+//! let go: the loop never sees it, and its counters do not count it);
+//! issuePending, in flight, which the caller hands to the loop's thread, whose
+//! `lp.start(p)` LINKS it (counted, on its handle's list, in its group, its
+//! deadline armed) -- the kernel's completion may come first, and is kept until
+//! the record is linked, so it is answered once; or issueNot, nothing done, the
+//! record started on the loop as ever; or, Windows, a datagram on a worker-side socket
+//! issued under the shared lock that the kernel keeps: issueStarted (UDP ON THE WORKER
+//! PORT, below). Then `sh.unlock(h)`. A RecvFrom, SendTo or
+//! RecvMany on a UDP handle may be issued under `sh.lockShared(h)` instead (then
+//! `sh.unlockShared(h)`): any number of threads issue on one UDP socket at once,
+//! and every exclusive taker below waits for them. Windows issues only
+//! on a socket that skips the port on success; Linux tries the non-blocking
+//! recv/send, and one that would block before moving a byte is issueNot, a send
+//! that moved part of its bytes is issuePending and goes on from them. A cancel
+//! or a close of h queued under the lock is ordered against an issue under it;
+//! `sh.markClosing(h)` (under the lock) stops any issue on h after it, so an
+//! operation awaited behind a close fails as it does without the table. The
+//! loop unpublishes a handle, under its lock, before it closes it. A lock that has
+//! to be waited for spins a while and then yields; `sh.contended()` counts those. The table
+//! outlives its loop for as long as a Shared is held (a thread that looks after
+//! the loop died finds every entry the loop published unpublished), and the last
+//! holder to let go frees it; `sharedTables()` is how many are made and not yet freed.
+//!
+//! HANDLES MADE OFF THE LOOP (shared.cone, INDICES). The table owns the handle
+//! indices, the loop's own included, and any thread may make and retire a handle
+//! in it: `sh.register(raw, kind, family, skip, worker)` (kind: hSocket,
+//! hListener, hFile, hDatagram, hPipe, hChild; Handle.none() when there is no
+//! room: the table holds 1,048,576, and an operation of the loop's that needs one
+//! of a full table fails with ERROR_TOO_MANY_OPEN_FILES, EMFILE on Linux, the OS
+//! handle just made closed), `sh.joinPort(h, port)` (its socket joined to a worker port: 0 or the
+//! error), and, with h locked, `sh.unpublish(h, out)`, the OS handle closed by
+//! the caller, then `sh.retire(h)` and `sh.unlock(h)`. The index is given back
+//! once nothing the kernel holds still names it, so a late completion never
+//! finds a reused entry; `sh.live()` counts those taken. Such a handle is not
+//! the loop's: the loop's calls say it names nothing. A handle the loop holds
+//! is not unpublished or retired this way: both refuse it.
+//!
+//! UDP ON THE WORKER PORT (shared.cone), behind a switch that is off. `lp.setWorkerPort(port)`
+//! names a port that is the caller's: Linux, an epoll descriptor; Windows, a completion port.
+//! A UDP socket bound afterwards (Windows: one that skips the port on success; any
+//! other is bound as ever; on a Loop without a worker port it is the Loop's) is registered there and not with the Loop's, and every datagram operation
+//! on it goes through the shared table: the Loop answers one it is asked to start Failed,
+//! InvalidInput, as for a handle that names nothing. A receive or send the socket will not
+//! take at once is not given to the Loop: `sh.issueWaiting(p)`, with no lock held, takes the
+//! entry exclusive, tries once more and lists the record in the entry (receives and sends
+//! each in order of arrival; the lists change only under the exclusive lock). The shared try
+//! `sh.issue` already answers anything it can do on a worker-side socket; on Windows a datagram
+//! operation the kernel keeps answers issueStarted, with the entry held SHARED: its caller lets go
+//! and calls `sh.listStarted(p)`, which lists it, or answers it if its completion came first
+//! (shared.cone, STARTED UNDER THE SHARED LOCK); on Linux a new send is not
+//! tried while sends are waiting on the socket, so a send never overtakes the one the socket
+//! would not take. issueWaiting answers issueDone (the record is answered, in it), issuePending
+//! (listed: the table's, until one of the calls below answers it, exactly once), or issueNot
+//! (not a datagram operation on a worker-side socket: the Loop's way). Whoever waits on the
+//! port gives what it takes to the table, and receives the records answered in `out`, a list
+//! of the caller's (each in the state done, its buffer and batch in it, to be answered on):
+//! Linux, `sh.udpReady(index, gen, events, out)` for an epoll event (its datum is the entry
+//! and generation in its two words) tries the waiting receives and sends in order, while each
+//! takes; Windows, `sh.udpCompleted(p, bytes, out)` for a completion (its OVERLAPPED is the
+//! record) answers it from its status, as the Loop answers a completion. 'sh.endWaiting(h, p,
+//! id, why, out)' ends a record on its deadline (why = diag.outcomeTimedOut) or a cancel: Linux
+//! answers it at once; Windows asks the kernel to abort it, and the abort's completion
+//! answers it, with no grace and no abandoning, so the batch comes back on every path.
+//! `lp.close(h)` answers what still waits on h Cancelled (Linux, on the Loop; Windows, the
+//! aborted completions come to the port). `sh.holdSends(h, on)` is for tests (Linux).
+//! `lp.cancelHandle(h, write)` ends what waits on a worker-side socket too (Linux: answered Cancelled
+//! on the Loop; Windows: the kernel asked, the completion answering at the port), and a group that
+//! ended by its deadline ends a record `endWaiting` ends TimedOut. aio uses all of it (its package
+//! header, UDP ON THE WORKER PORT).
+//!
+//! TCP ON THE WORKER PORT (shared.cone). With a worker port given, `lp.listen(addr, backlog)`
+//! makes a worker-side listener (joined to the port as `sh.joinPort` joins). Its accept is issued as a
+//! receive is: `sh.issue` tries it and `sh.issueWaiting` lists it (a record of kind Accept), the port's
+//! events answer it as below, and the Loop refuses one on it (Failed, invalid handle). A connect is
+//! `sh.connect(p)` (p of kind Connect, its address from `setPeer`): issueDone, issuePending with the new
+//! socket's Handle (also p's `handle`, for `sh.endWaiting`), or issueNot (no port: the Loop's way).
+//! The sockets both make are worker-side, registered and joined on the thread that made them, and named
+//! in the answer's `newHandle`. They are the table's, as is a listener or datagram socket the Loop made
+//! worker-side and let go (`lp.release(h)`): whoever has one closes or resets it on its own thread
+//! (`sh.closeSocket`), or calls `sh.closeMade(out)` at a program's end for those left, and
+//! `lp.cancelHandle` and `lp.localAddr` reach it. The Loop's own Connect and accepts make sockets the
+//! Loop holds. `sh.unpublish`, `sh.retire` and `sh.closeSocket` refuse a handle the Loop holds. On a
+//! worker-side stream a Recv, RecvReady or Send (one buffer or a gather) is tried by `sh.issue` and
+//! listed by `sh.issueWaiting` exactly as a datagram operation is, and the Loop answers one it is asked
+//! to start Failed, invalid handle. A stream's receives and its sends each keep their order.
+//!
+//! ## Diagnostics
+//!
+//! `lp.counters()` copies the loop's counts out, a
+//! diag.Counters; submitted = delivered + in flight at every moment. With
+//! `lp.subscribe(&diag.textSubscriber)` every answer delivered prints a line,
+//! its kernel and delivery latencies among it; with none, nothing prints.
+//! `lp.records()` is how many of the loop's own records are taken (in flight,
+//! decided, or waiting for the kernel after an early answer), `lp.recordsMade()`
+//! how many its pool has made. `recordPools()` is how many pools of records the
+//! process holds (made, and not yet freed): a pool let go of while a record of it
+//! is away is held until that record is home. `threadTimes()` is the calling
+//! thread's own time so far, in nanoseconds, in user mode and in the kernel
+//! (zeros where the system cannot say): what a loop's driver reports of itself.
+//!
+//! MEASURED, release, an i7-13700HX on Windows 11 (examples/echo.cone and
+//! examples/tick.cone; numbers vary run to run):
+//!
+//! - 100,000 echoes of 64 bytes between two threads' loops over 127.0.0.1,
+//!   with a 64 MiB file read through the client's same poll: about 1.4 s, a
+//!   round trip p50 15 us, p99 28 us. A receive's kernel latency (mostly the
+//!   peer) p50 9 us; its delivery latency, the loop's own cost from taking
+//!   the completion to handing it over, p50 0.1 us, p99 0.2 us.
+//! - Receiving by RecvReady then Recv, as an idle connection would, costs
+//!   about 4 us more a round trip (p50 19 us against 15 us).
+//! - An answer posted to another loop idle in poll(forever()): the hop
+//!   between threads p50 5 us, p99 45 us.
+//! - A 1 ms tick through the loop: p50 0.33 to 0.36 ms late, p99 0.8 to
+//!   1.0 ms, max usually 1.2 to 1.7 ms (one run in ten saw an outlier of up
+//!   to 11 ms, with other work on the machine); a timeout through the wheel
+//!   adds up to the wheel's own tick (p50 0.6 to 1.3 ms late); the port's own
+//!   1 ms timeout, without the high-resolution timer, is 15 ms late at p50.
+//!   The counter waitTimeouts says how often a wait ended on the port's
+//!   coarse backstop rather than the timer's packet: 0 to 4 in 4,000. A poll
+//!   with nothing ready costs about 0.3 us.
+//! - An answer from the loop's taking it to its receiver holding it (5,000
+//!   each, examples/cancel.cone): Here 0.1 us p50; Chan, to a thread asleep
+//!   in recv, 4.8 us p50, p99 60 to 90 us; Once, to a thread asleep on a
+//!   one-shot, 4.6 to 4.8 us p50, p99 40 to 60 us; Status, to a thread
+//!   looking without sleeping, 0.3 us p50, p99 0.5 us.
+//! - Cancel: lp.cancel on a receive, the call (CancelIoEx) 0.7 us p50, and
+//!   0.6 us more to the Cancelled answer; a Request cancelled on another
+//!   thread, from being handed over a channel to the answer, 10.7 us p50; a
+//!   group of 1,000 receives, cancel() itself 1 us, all 1,000 answered in
+//!   1.4 ms; a job taken out of a lane's queue, 39 ns a cancel; a timer
+//!   submitted and cancelled 243 ns, 310 ns in a group.
+//! - The pool: a job that does nothing, submit to answer with its thread
+//!   woken each time, 9.7 us p50, p99 28 us; 10,000 at once on four threads,
+//!   1.3 us a job. An external operation ended on another thread, to the
+//!   answer in a loop asleep in poll(forever()), 4.8 to 5.6 us p50.
+//! - The cancellation contract, raced (tests/race.cone): 500,000 receives
+//!   and 500,000 jobs, each racing its completion, a cancel from another
+//!   thread and its deadline, all within microseconds: every one answered
+//!   exactly once, in 4 to 6 s and 2.6 s.
+//!
+//! Not here yet: several receives outstanding per socket, UDP's batching
+//! (recvmmsg and sendmmsg, WSARecvMsg), skipping the port on synchronous success, unbuffered file I/O,
+//! a wait on a Windows handle through the port (an event, a fence exported
+//! as one), interrupting a running pool job (CancelSynchronousIo), priority
+//! within a lane, IoRing and socket notifications (Windows 11 accelerators,
+//! detected at run time behind this interface), and the browser.
+//!
+//! What depends on the OS: everything beneath the interface. On Windows
+//! (windows.cone), kernel32's completion port, overlapped files, waitable timer
+//! and file attributes, ntdll's wait completion packet, and Winsock, AcceptEx
+//! and ConnectEx reached through WSAIoctl and called through function
+//! pointers, GetAddrInfoW, and WSARecvFrom and WSASendTo for datagrams. On Linux
+//! (linux.cone), epoll with an eventfd
+//! (how other threads wake the loop) and a timerfd, non-blocking sockets and
+//! accept4, recvfrom (with MSG_TRUNC, to tell a cut datagram) and sendto,
+//! sendmsg for a gather,
+//! getaddrinfo and stat on the pool's threads, and a lane of the pool
+//! for ReadAt and WriteAt (pread and pwrite). All from Cone with no C between;
+//! the pool's threads and locks are the thread and sync packages'. Where the
+//! two differ in what a program can see: a Linux loop holds no operation's
+//! buffer in the kernel, so a deadline or a cancel of a socket operation is
+//! answered with the buffer even when the grace is zero (a Windows loop may
+//! answer TimedOut without it: the prompt TimedOut); and the socket calls take
+//! the same arguments and make the same answers.
 
 mod iocore;
 
@@ -828,8 +873,8 @@ import timewheel use Wheel, TimerId, Expiry;
 import diag;
 import ioerror use IoErrorKind, osKind, gaiNumber, gaiOf, gaiFloor;
 
-// The cancel group is the cancelgroups package's, which actors and 'parallel
-// each' reach as well; iocore's own names for it stay
+/// The cancel group is the cancelgroups package's, which actors and 'parallel
+/// each' reach as well; iocore's own names for it stay
 pub import cancelgroups use CancelGroup, Cause;
 
 // What a cancel group tells a loop with: a packet carrying keyGroup, posted to
@@ -837,7 +882,9 @@ pub import cancelgroups use CancelGroup, Cause;
 struct GroupWaker is Sendable {
   w: Waker;
 
+  /// Signal.
   pub fn signal(self: &) bool {w.signal(keyGroup)}
+  /// Whether it is gone.
   pub fn isGone(self: &) bool {w.isGone()}
 }
 
@@ -887,11 +934,11 @@ fn @initpure init() {
   makeDefaultLanes();
 }
 
-// An instant that never comes, for 'poll(forever(), out)'
+/// An instant that never comes, for `poll(forever(), out)`
 pub fn forever() Instant {Instant.fromNanos(0x7FFFFFFFFFFFFFFFi64)}
 
-// The calling thread's time so far, in nanoseconds: in user mode, then in the
-// kernel (DIAGNOSTICS)
+/// The calling thread's time so far, in nanoseconds: in user mode, then in the
+/// kernel (DIAGNOSTICS)
 pub fn threadTimes() u64, u64 {
   #if #os == .windows {
     winThreadTimes()
@@ -906,41 +953,51 @@ pub fn threadTimes() u64, u64 {
 
 const noEntry = 4294967295u32;
 
-// An operation: its record's index in its pool, and which of the record's
-// occupants it was (a generation), so an id kept after its answer names
-// nothing
+/// An operation: its record's index in its pool, and which of the record's
+/// occupants it was (a generation), so an id kept after its answer names
+/// nothing.
 pub struct OpId is Eq {
   index: u32;
   gen: u32;
 
+  /// None.
   pub fn none() OpId {OpId(noEntry, 0u32)}
+  /// Whether it is none.
   pub fn isNone(self) bool {gen == 0u32}
-  // As one number, for diagnostics: the generation above the entry
+  /// As one number, for diagnostics: the generation above the entry.
   pub fn number(self) u64 {(u64.from(gen) << 32u64) | u64.from(index)}
+  /// ==.
   pub fn `==`(self: &, o: &OpId) bool {index == o.index && gen == o.gen}
+  /// !=.
   pub fn `!=`(self, o: OpId) bool {index != o.index || gen != o.gen}
 }
 
-// A socket or a file a loop holds (see the package's header, HANDLES)
+/// A socket or a file a loop holds (see the package guide, HANDLES)
 pub struct Handle is Eq {
   index: u32;
   gen: u32;
 
+  /// None.
   pub fn none() Handle {Handle(noEntry, 0u32)}
+  /// Whether it is none.
   pub fn isNone(self) bool {gen == 0u32}
-  // The loop's table slot this handle names, and the generation of that slot's
-  // use: a small dense number and a count that tells a later socket in the
-  // same slot apart, for a table of the caller's own kept beside the loop's
-  // (aio's read hints)
+  /// The loop's table slot this handle names, and the generation of that slot's
+  /// use: a small dense number and a count that tells a later socket in the
+  /// same slot apart, for a table of the caller's own kept beside the loop's
+  /// (aio's read hints)
   pub fn slot(self) u32 {index}
+  /// Generation.
   pub fn generation(self) u32 {gen}
+  /// ==.
   pub fn `==`(self: &, o: &Handle) bool {index == o.index && gen == o.gen}
+  /// !=.
   pub fn `!=`(self, o: Handle) bool {index != o.index || gen != o.gen}
 }
 
 // Where an IoError came from: the system (its kind read from its number), or
 // iocore's own ending of an operation
 enum ErrorSource {
+  /// A system number: the kind is read from `code`.
   System,
   Cancel,
   Deadline,
@@ -948,42 +1005,46 @@ enum ErrorSource {
   Made
 }
 
-// Why something could not be done: its kind, the same on every system, and
-// 'code', the system's own number for it, kept for diagnostics: Windows'
-// error number on Windows (GetLastError's, Winsock's, or an NTSTATUS turned
-// into one), the errno on Linux (a getaddrinfo failure is its EAI_ number,
-// below 0, as a u32). 'IoError(code)' is the system's error of that number,
-// its kind read from the number when asked. A cancel's and a deadline's
-// error is no system's failure: its code is 0, and so is the code of an error
-// made of a kind ('IoError.ofKind', Rust's io::Error::from(ErrorKind)). A
-// Truncated error carries the system's number for a datagram too long
-// (WSAEMSGSIZE, EMSGSIZE)
+/// Why something could not be done: its kind, the same on every system, and
+/// `code`, the system's own number for it, kept for diagnostics: Windows'
+/// error number on Windows (GetLastError's, Winsock's, or an NTSTATUS turned
+/// into one), the errno on Linux (a getaddrinfo failure is its EAI_ number,
+/// below 0, as a u32).
+///
+/// `IoError(code)` is the system's error of that number,
+/// its kind read from the number when asked. A cancel's and a deadline's
+/// error is no system's failure: its code is 0, and so is the code of an error
+/// made of a kind (`IoError.ofKind`, Rust's io::Error::from(ErrorKind)). A
+/// Truncated error carries the system's number for a datagram too long
+/// (WSAEMSGSIZE, EMSGSIZE)
 pub struct IoError is Error, Sendable {
+  /// The system's own error number (Windows' on Windows, the errno on Linux, a getaddrinfo failure
+  /// as its EAI_ number); 0 for a cancel's, a deadline's, or one made of a kind.
   pub code: u32;
   origin: ErrorSource = ErrorSource.System;
   made: IoErrorKind = IoErrorKind.Other;
 
-  // A failure that is a library's own, not the system's: of that kind, with
-  // no system number (code 0). For a handle that names nothing, say, or an
-  // operation that never answered
+  /// A failure that is a library's own, not the system's: of that kind, with
+  /// no system number (code 0). For a handle that names nothing, say, or an
+  /// operation that never answered.
   pub fn ofKind(k: IoErrorKind) IoError {IoError(0u32, ErrorSource.Made, k)}
 
-  // A received datagram cut to its buffer's room
+  /// A received datagram cut to its buffer's room.
   pub fn truncated() IoError {IoError(datagramCut(), ErrorSource.Cut)}
 
-  // An operation ended by a cancel
+  /// An operation ended by a cancel.
   pub fn cancelled() IoError {IoError(0u32, ErrorSource.Cancel)}
 
-  // An operation ended by its deadline
+  /// An operation ended by its deadline.
   pub fn timedOut() IoError {IoError(0u32, ErrorSource.Deadline)}
 
-  // An operation that was given up before it could answer (a pool job's
-  // Completer that died unended, say): ERROR_OPERATION_ABORTED, ECANCELED,
-  // which are Cancelled, as iocore's own cancel is
+  /// An operation that was given up before it could answer (a pool job's
+  /// Completer that died unended, say): ERROR_OPERATION_ABORTED, ECANCELED,
+  /// which are Cancelled, as iocore's own cancel is.
   pub fn aborted() IoError {IoError(abandoned())}
 
-  // What went wrong: the ioerror package's kind, the system's number read by
-  // its osKind
+  /// What went wrong: the ioerror package's kind, the system's number read by
+  /// its osKind.
   pub fn kind(self: &) IoErrorKind {
     if origin == ErrorSource.Cancel {return IoErrorKind.Cancelled;}
     if origin == ErrorSource.Deadline {return IoErrorKind.TimedOut;}
@@ -992,20 +1053,20 @@ pub struct IoError is Error, Sendable {
     osKind(code)
   }
 
-  // Ended by a cancel, or aborted by the system (ERROR_OPERATION_ABORTED,
-  // ECANCELED)
+  /// Ended by a cancel, or aborted by the system (ERROR_OPERATION_ABORTED,
+  /// ECANCELED)
   pub fn isCancelled(self: &) bool {self.kind() == IoErrorKind.Cancelled}
 
-  // Ended by its deadline (code 0), or timed out by the system
+  /// Ended by its deadline (code 0), or timed out by the system.
   pub fn isTimedOut(self: &) bool {self.kind() == IoErrorKind.TimedOut}
 
-  // A datagram longer than the room that took it
+  /// A datagram longer than the room that took it.
   pub fn isTruncated(self: &) bool {self.kind() == IoErrorKind.Truncated}
 
-  // The OS's text for it: Windows' in English where the system has it, the
-  // C library's (strerror, gai_strerror) on Linux; a cancel's and a
-  // deadline's error says so; a number the system has no text for, its
-  // 'describe'
+  /// The OS's text for it: Windows' in English where the system has it, the
+  /// C library's (strerror, gai_strerror) on Linux; a cancel's and a
+  /// deadline's error says so; a number the system has no text for, its
+  /// `describe`
   pub fn toText(self: &, out: &uni TextOut) {
     if origin == ErrorSource.Cancel { out <- "cancelled"; return; }
     if origin == ErrorSource.Deadline { out <- "deadline passed"; return; }
@@ -1019,13 +1080,15 @@ pub struct IoError is Error, Sendable {
     out <- text.view();
   }
 
-  // The kind in words, then the system's number and its text when it gave
-  // one, for a log: 'connection refused, OS error 10061: No connection could
-  // be made because the target machine actively refused it'. A getaddrinfo
-  // failure's number is shown as the EAI_ number it is, below 0. An error
-  // with no system number (a cancel's, a deadline's, one made of a kind)
-  // says its kind alone, and one the system has no text for says its number
-  // alone: 'other, OS error 12345'
+  /// The kind in words, then the system's number and its text when it gave
+  /// one, for a log: 'connection refused, OS error 10061: No connection could
+  /// be made because the target machine actively refused it'.
+  ///
+  /// A getaddrinfo
+  /// failure's number is shown as the EAI_ number it is, below 0. An error
+  /// with no system number (a cancel's, a deadline's, one made of a kind)
+  /// says its kind alone, and one the system has no text for says its number
+  /// alone: `other, OS error 12345`
   pub fn describe(self: &) String {
     let kindNow = self.kind();
     var out = String() <- kindNow;
@@ -1041,10 +1104,10 @@ pub struct IoError is Error, Sendable {
   }
 }
 
-// The IoError an operation's answer stands for when it is not Done (kind,
-// status and code as a Completion or a record holds them): Cancelled,
-// TimedOut, a RecvFrom's datagram cut to the room (Truncated), or the
-// system's failure of that number
+/// The IoError an operation's answer stands for when it is not Done (kind,
+/// status and code as a Completion or a record holds them): Cancelled,
+/// TimedOut, a RecvFrom's datagram cut to the room (Truncated), or the
+/// system's failure of that number.
 pub fn answerError(kind: u32, status: u32, code: u32) IoError {
   if status == diag.outcomeCancelled {return IoError.cancelled();}
   if status == diag.outcomeTimedOut {return IoError.timedOut();}
@@ -1064,22 +1127,24 @@ fn recordsFull() u32 {#if #os == .windows {10055u32} #else {105u32}}            
 fn abandoned() u32 {#if #os == .windows {errorOperationAborted} #else {125u32}}        // ECANCELED
 fn datagramCut() u32 {#if #os == .windows {errorMsgSize} #else {90u32}}                // EMSGSIZE
 
-// Two of those numbers, for a package that sets an answer's code itself (aio's records), so that it
-// repeats neither: the code of an operation on a handle that names nothing, and of one that found no memory
+/// Two of those numbers, for a package that sets an answer's code itself (aio's records), so that it
+/// repeats neither: the code of an operation on a handle that names nothing, and of one that found no memory.
 pub fn noSuchHandleCode() u32 {noSuchHandle()}
+/// No memory code.
 pub fn noMemoryCode() u32 {noMemory()}
 
-// The code of an operation refused because its pool of records is at its ceiling
-// (RECORDS): WSAENOBUFS, Linux's ENOBUFS
+/// The code of an operation refused because its pool of records is at its ceiling
+/// (RECORDS): WSAENOBUFS, Linux's ENOBUFS.
 pub fn recordsFullCode() u32 {recordsFull()}
 
-// The code of an operation the worker port cannot carry and no Loop stands behind (a connect where Windows has no
-// ConnectEx, or a socket that cannot skip the port on success)
+/// The code of an operation the worker port cannot carry and no Loop stands behind (a connect where Windows has no
+/// ConnectEx, or a socket that cannot skip the port on success)
 pub fn refusedCode() u32 {badParameter()}
 
-// How a file is opened
+/// How a file is opened.
 pub enum Access {
-  Read,       // an existing file, to read
+  /// An existing file, to read.
+  Read,
   Create,     // a new file, or an existing one emptied, to read and write
   Update     // an existing file, or a new one, its bytes kept, to read and write
 }
@@ -1092,12 +1157,12 @@ pub enum Access {
 // (AF_INET is 2 on both)
 fn afInet6Tag() u8 {#if #os == .windows {23u8} #else {10u8}}
 
-// An IPv4 or IPv6 address and a port, as the OS's sockaddr holds them
+/// An IPv4 or IPv6 address and a port, as the OS's sockaddr holds them.
 pub struct SocketAddr is Eq, Hash {
   raw: Array[u8, 28];
   size: i32;
 
-  // a.b.c.d:port
+  /// a.b.c.d:port.
   pub fn v4(a: u8, b: u8, c: u8, d: u8, port: u16) SocketAddr {
     var s = SocketAddr(Array[u8, 28]() <- fill 0u8, 16i32);
     s.raw[0usize] = 2u8;
@@ -1109,11 +1174,11 @@ pub struct SocketAddr is Eq, Hash {
     s
   }
 
-  // 127.0.0.1:port, this machine only: a server bound here takes no
-  // connection from outside it, and asks the firewall nothing
+  /// 127.0.0.1:port, this machine only: a server bound here takes no
+  /// connection from outside it, and asks the firewall nothing.
   pub fn localhost(port: u16) SocketAddr {SocketAddr.v4(127u8, 0u8, 0u8, 1u8, port)}
 
-  // [addr]:port, addr its 16 bytes
+  /// [addr]:port, addr its 16 bytes.
   pub fn v6(addr: &Array[u8], port: u16) SocketAddr {
     var s = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
     s.raw[0usize] = afInet6Tag();
@@ -1126,9 +1191,9 @@ pub struct SocketAddr is Eq, Hash {
     s
   }
 
-  // [addr%scope]:port: an IPv6 address with its scope id (the interface a
-  // link-local address is on), as the OS's sockaddr_in6 holds it, in the
-  // machine's byte order (little-endian on every system Cone runs on)
+  /// [addr%scope]:port: an IPv6 address with its scope id (the interface a
+  /// link-local address is on), as the OS's sockaddr_in6 holds it, in the
+  /// machine's byte order (little-endian on every system Cone runs on)
   pub fn v6Scoped(addr: &Array[u8], port: u16, scope: u32) SocketAddr {
     var s = SocketAddr.v6(addr, port);
     s.raw[24usize] = u8.from(scope & 255u32);
@@ -1138,7 +1203,7 @@ pub struct SocketAddr is Eq, Hash {
     s
   }
 
-  // [::1]:port
+  /// [::1]:port.
   pub fn v6Localhost(port: u16) SocketAddr {
     var s = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
     s.raw[0usize] = afInet6Tag();
@@ -1147,12 +1212,15 @@ pub struct SocketAddr is Eq, Hash {
     s
   }
 
+  /// Port.
   pub fn port(self: &) u16 {(u16.from(raw[2usize]) << 8u16) | u16.from(raw[3usize])}
+  /// Whether it is v6.
   pub fn isV6(self: &) bool {raw[0usize] == afInet6Tag()}
+  /// Family.
   pub fn family(self: &) u16 {u16.from(raw[0usize])}
 
-  // Whether this is a loopback address: any of IPv4's 127.0.0.0/8, or IPv6's
-  // ::1 (an IPv4-mapped IPv6 address is not recognized)
+  /// Whether this is a loopback address: any of IPv4's 127.0.0.0/8, or IPv6's
+  /// ::1 (an IPv4-mapped IPv6 address is not recognized)
   pub fn isLoopback(self: &) bool {
     if !self.isV6() {
       return raw[0usize] == 2u8 && raw[4usize] == 127u8;
@@ -1165,15 +1233,17 @@ pub struct SocketAddr is Eq, Hash {
     raw[23usize] == 1u8
   }
 
-  // Two addresses are equal when they have the same family, the same port and
-  // the same address bytes: for IPv4 the four of the address; for IPv6 the
-  // sixteen of the address and the scope id. The rest of the sockaddr (IPv4's
-  // sin_zero, IPv6's flow info, and the size) is not identity. So equal
-  // addresses have equal 'text()', except two IPv6 addresses that differ only
-  // in scope id, which 'text()' does not show
-  //
-  // The family is read from raw[0] only, here and in 'hash': right for Windows
-  // and Linux. A BSD or macOS port, where sa_len comes first, must revisit it.
+  /// Two addresses are equal when they have the same family, the same port and
+  /// the same address bytes: for IPv4 the four of the address; for IPv6 the
+  /// sixteen of the address and the scope id.
+  ///
+  /// The rest of the sockaddr (IPv4's
+  /// sin_zero, IPv6's flow info, and the size) is not identity. So equal
+  /// addresses have equal `text()`, except two IPv6 addresses that differ only
+  /// in scope id, which `text()` does not show
+  ///
+  /// The family is read from raw[0] only, here and in `hash`: right for Windows
+  /// and Linux. A BSD or macOS port, where sa_len comes first, must revisit it.
   pub fn `==`(self: &, o: &SocketAddr) bool {
     if raw[0usize] != o.raw[0usize] || raw[2usize] != o.raw[2usize] || raw[3usize] != o.raw[3usize] {return false;}
     if self.isV6() {
@@ -1194,8 +1264,8 @@ pub struct SocketAddr is Eq, Hash {
     true
   }
 
-  // Feeds the same fields '==' compares, never the raw bytes
-  pub fn hash(self: &, h: &mut Hasher) {
+  /// Feeds the same fields `==` compares, never the raw bytes.
+  pub fn hash(self: &, h: &uni Hasher) {
     h.writeU8(raw[0usize]);
     h.writeU16(self.port());
     if self.isV6() {
@@ -1225,10 +1295,11 @@ pub struct SocketAddr is Eq, Hash {
     s
   }
 
-  // As text: '127.0.0.1:8080', '[2001:db8:0:0:0:0:0:1]:8080' (each group
-  // in hexadecimal without leading zeros; no '::' shortening). 'toText' sends
-  // the same text, so '$"{addr}"' and 'print <- addr' take the address
+  /// As text: `127.0.0.1:8080`, `[2001:db8:0:0:0:0:0:1]:8080` (each group
+  /// in hexadecimal without leading zeros; no `::` shortening). `toText` sends
+  /// the same text, so `$"{addr}"` and `print <- addr` take the address.
   pub fn toText(self: &, out: &uni TextOut) { out <- self.text().view(); }
+  /// Text.
   pub fn text(self: &) String {
     var out = String();
     if self.isV6() {
@@ -1258,22 +1329,30 @@ pub struct SocketAddr is Eq, Hash {
   }
 }
 
-// TCP keepalive, as Loop.setKeepAlive sets it on a connected socket: after
-// 'idle' with nothing received a probe goes, then one every 'interval', and
-// 'probes' unanswered end the connection, so a peer that vanished is found
-// in idle + probes x interval. 'userTimeout' is Linux's TCP_USER_TIMEOUT:
-// the longest sent bytes may wait unacknowledged before the connection
-// ends (Windows has no such option). Times go to the OS in whole seconds
-// (at least one), userTimeout in milliseconds; 0 probes is keepalive off
+/// TCP keepalive, as Loop.setKeepAlive sets it on a connected socket: after
+/// `idle` with nothing received a probe goes, then one every `interval`, and
+/// `probes` unanswered end the connection, so a peer that vanished is found
+/// in idle + probes x interval.
+///
+/// `userTimeout` is Linux's TCP_USER_TIMEOUT:
+/// the longest sent bytes may wait unacknowledged before the connection
+/// ends (Windows has no such option). Times go to the OS in whole seconds
+/// (at least one), userTimeout in milliseconds; 0 probes is keepalive off.
 pub struct KeepAlive {
+  /// How long a connection is idle (nothing received) before the first probe goes.
   pub idle: Duration;
+  /// How long between probes once they have begun.
   pub interval: Duration;
+  /// How many unanswered probes end the connection; 0 is keepalive off.
   pub probes: u32;
+  /// Linux's TCP_USER_TIMEOUT: the longest sent bytes may wait unacknowledged before the connection
+  /// ends. Windows has no such option.
   pub userTimeout: Duration;
 
-  // No keepalive
+  /// No keepalive.
   pub fn off() KeepAlive {KeepAlive(Duration.zero(), Duration.zero(), 0u32, Duration.zero())}
 
+  /// Whether it is off.
   pub fn isOff(self: &) bool {probes == 0u32}
 }
 
@@ -1287,54 +1366,180 @@ fn keepSeconds(d: Duration) i32 {
 // Operations, targets, answers
 // ---------------------------------------------------------------------------
 
-// A job for the kernel (see the package's header, OPERATIONS). Every variant
-// that carries bytes takes an owner of them, never a borrow (I2, I3)
+/// A job for the kernel (see the package guide, OPERATIONS). Every variant
+/// that carries bytes takes an owner of them, never a borrow (I2, I3)
 pub enum Op {
-  pub struct Connect {pub addr: SocketAddr;}
-  pub struct Accept {pub listener: Handle;}
-  pub struct Recv {pub sock: Handle; pub buf: IoBuf;}
-  pub struct RecvReady {pub sock: Handle;}
-  pub struct Send {pub sock: Handle; pub buf: IoBuf;}
-  pub struct SendBytes {pub sock: Handle; pub bytes: Bytes;}
-  pub struct SendChain {pub sock: Handle; pub bufs: Chain;}
-  pub struct ReadAt {pub file: Handle; pub at: u64; pub buf: IoBuf;}
-  pub struct WriteAt {pub file: Handle; pub at: u64; pub buf: IoBuf;}
-  pub struct Call {pub lane: Lane; pub work: WorkFn; pub arg: u64; pub buf: IoBuf;}
-  pub struct RecvFrom {pub sock: Handle; pub buf: IoBuf;}
-  pub struct SendTo {pub sock: Handle; pub addr: SocketAddr; pub buf: IoBuf;}
-  pub struct WaitChild {pub child: Handle;}
-  pub struct PipeRead {pub pipe: Handle; pub buf: IoBuf;}
-  pub struct PipeWrite {pub pipe: Handle; pub buf: IoBuf;}
+  /// Connects a new TCP socket to an address; the answer carries the socket's Handle.
+  pub struct Connect {
+    /// The address to connect to.
+    pub addr: SocketAddr;
+  }
+  /// Takes the next connection from a listening socket; the answer carries the new socket's Handle.
+  pub struct Accept {
+    /// The listening socket (from `listen`) to take the connection from.
+    pub listener: Handle;
+  }
+  /// Receives up to the buffer's room from a stream socket: Done(n) adds n bytes, Done(0) is the
+  /// end of the stream.
+  pub struct Recv {
+    /// The connected socket to receive from.
+    pub sock: Handle;
+    /// The buffer received into; it comes back in the answer.
+    pub buf: IoBuf;
+  }
+  /// A zero-byte receive that holds no buffer: Done(0) once data has arrived or the stream has
+  /// ended.
+  pub struct RecvReady {
+    /// The connected socket to wait on.
+    pub sock: Handle;
+  }
+  /// Sends all of a buffer's bytes on a stream socket; Done(n) is the bytes sent.
+  pub struct Send {
+    /// The connected socket to send on.
+    pub sock: Handle;
+    /// The bytes to send; the buffer comes back in the answer.
+    pub buf: IoBuf;
+  }
+  /// Sends all of an immutable Bytes on a stream socket; Done(n) is the bytes sent.
+  pub struct SendBytes {
+    /// The connected socket to send on.
+    pub sock: Handle;
+    /// The bytes to send; the operation owns them until it answers.
+    pub bytes: Bytes;
+  }
+  /// Sends every unconsumed byte of a Chain, its segments in order, as one operation; Done(n) is
+  /// the bytes sent.
+  pub struct SendChain {
+    /// The connected socket to send on.
+    pub sock: Handle;
+    /// The chain to send; it comes back whole in the answer (`Completion.bufs`).
+    pub bufs: Chain;
+  }
+  /// Reads from a file at a byte offset, with no cursor shared between operations; reading past the
+  /// end is Done(0).
+  pub struct ReadAt {
+    /// The file (from `openFile`) to read.
+    pub file: Handle;
+    /// The byte offset in the file to read from.
+    pub at: u64;
+    /// The buffer read into; it comes back in the answer.
+    pub buf: IoBuf;
+  }
+  /// Writes all of a buffer's bytes to a file at a byte offset, with no cursor shared between
+  /// operations.
+  pub struct WriteAt {
+    /// The file (from `openFile`) to write.
+    pub file: Handle;
+    /// The byte offset in the file to write at.
+    pub at: u64;
+    /// The bytes to write; the buffer comes back in the answer.
+    pub buf: IoBuf;
+  }
+  /// Runs a function on a thread of a blocking-pool lane; its Outcome is the answer.
+  pub struct Call {
+    /// The lane whose threads may run the work.
+    pub lane: Lane;
+    /// The function to run, `fn(arg u64, buf &mut IoBuf) Outcome`.
+    pub work: WorkFn;
+    /// The number passed to `work`.
+    pub arg: u64;
+    /// The buffer moved to the work's thread and back in the answer.
+    pub buf: IoBuf;
+  }
+  /// Receives ONE datagram into the buffer's room; the sender is in the answer's `peer`.
+  pub struct RecvFrom {
+    /// The bound UDP socket (from `bindUdp`) to receive on.
+    pub sock: Handle;
+    /// The buffer received into; it comes back in the answer.
+    pub buf: IoBuf;
+  }
+  /// Sends all of a buffer as ONE datagram to an address; Done(n) is its bytes.
+  pub struct SendTo {
+    /// The bound UDP socket to send from.
+    pub sock: Handle;
+    /// The destination address.
+    pub addr: SocketAddr;
+    /// The datagram's bytes; the buffer comes back in the answer.
+    pub buf: IoBuf;
+  }
+  /// Answers when a child process has ended: Done(n), n the exit code.
+  pub struct WaitChild {
+    /// The child (from `adoptChild`) to wait for.
+    pub child: Handle;
+  }
+  /// Reads what a pipe holds, at most the buffer's room; Done(0) is the end of the stream.
+  pub struct PipeRead {
+    /// The pipe end (from `adoptPipe`) to read.
+    pub pipe: Handle;
+    /// The buffer read into; it comes back in the answer.
+    pub buf: IoBuf;
+  }
+  /// Writes all of a buffer's bytes to a pipe; the answer comes when the last is taken.
+  pub struct PipeWrite {
+    /// The pipe end (from `adoptPipe`) to write.
+    pub pipe: Handle;
+    /// The bytes to write; the buffer comes back in the answer.
+    pub buf: IoBuf;
+  }
 }
 
-// Where an operation's answer goes, and the token it carries back (see the
-// package's header, TARGETS)
+/// Where an operation's answer goes, and the token it carries back (see the
+/// package guide, TARGETS)
 pub enum Target {
+  /// The number the loop hands back in the answer, unread: what it means is the driver's own.
   pub token: u64;
+  /// The answer goes to this loop's own `poll`.
   pub struct Here {}
-  pub struct Post {pub waker: Waker;}
-  pub struct Chan {pub tx: Sender[Completion];}
-  pub struct Once {pub tx: OneshotSender[Completion];}
-  pub struct Status {pub board: StatusArray; pub slot: u32;}
-  pub struct Hook {pub sink: Sink;}
+  /// The answer is posted to another loop, which a thread idle in its own `poll` wakes to take.
+  pub struct Post {
+    /// Wakes the loop the answer goes to.
+    pub waker: Waker;
+  }
+  /// The answer is sent on a sync channel; a bounded one that is full has it held and tried again.
+  pub struct Chan {
+    /// The sending end of the channel the answer goes on.
+    pub tx: Sender[Completion];
+  }
+  /// The answer is sent on a sync one-shot, for a caller that blocks on its receiver.
+  pub struct Once {
+    /// The sending end of the one-shot the answer goes on.
+    pub tx: OneshotSender[Completion];
+  }
+  /// The answer is left in a slot of a StatusArray, which a thread looks at when it chooses and
+  /// never waits on.
+  pub struct Status {
+    /// The status array the answer is left in.
+    pub board: StatusArray;
+    /// The slot of `board` the answer is left in; a slot already holding an operation, or out of
+    /// range, is a panic.
+    pub slot: u32;
+  }
+  /// The answer is handed to a closure of another runtime, which the loop calls on its own thread.
+  pub struct Hook {
+    /// The closure the answer is handed to.
+    pub sink: Sink;
+  }
 }
 
-// Where a Target.Hook's answer goes: code of another runtime's (an actor
-// runtime's, a green-thread runtime's), which the loop calls on its own
-// thread with the answer, and which must only hand it on (see the package's
-// header, TARGETS). The loop knows nothing of that runtime: a Sink is a
-// closure of the runtime's, an owner of a 'fn(c Completion)', which holds
-// whatever the runtime needs to hand the answer on. The loop calls it with the
-// answer, once. A Sink that dies without having delivered one (its loop gone
-// before the operation was started, say) finalizes the closure, and with it
-// what the closure holds: the runtime's way to learn that no answer is coming
-// is the 'final' of a value it keeps in the closure's state, and a closure that
-// has delivered leaves that state spent (nothing left for 'final' to do).
-// Sendable, so what the closure holds may be handed on and dropped on any
-// thread
+/// Where a Target.Hook's answer goes: code of another runtime's (an actor
+/// runtime's, a green-thread runtime's), which the loop calls on its own
+/// thread with the answer, and which must only hand it on (see the package's
+/// header, TARGETS).
+///
+/// The loop knows nothing of that runtime: a Sink is a
+/// closure of the runtime's, an owner of a `fn(c Completion)`, which holds
+/// whatever the runtime needs to hand the answer on. The loop calls it with the
+/// answer, once. A Sink that dies without having delivered one (its loop gone
+/// before the operation was started, say) finalizes the closure, and with it
+/// what the closure holds: the runtime's way to learn that no answer is coming
+/// is the `final` of a value it keeps in the closure's state, and a closure that
+/// has delivered leaves that state spent (nothing left for `final` to do).
+/// Sendable, so what the closure holds may be handed on and dropped on any
+/// thread.
 pub struct Sink is Move {
   deliver: Uni[fn(c: Completion) + Sendable];
 
+  /// Makes a new Sink.
   pub fn make(deliver: Uni[fn(c: Completion) + Sendable]) Sink {
     Sink(deliver)
   }
@@ -1345,35 +1550,61 @@ pub struct Sink is Move {
   }
 }
 
-// How an operation ended: its one terminal reply (I1)
+/// How an operation ended: its one terminal reply (I1)
 pub enum Outcome {
-  pub struct Done {pub n: usize;}
-  pub struct Failed {pub code: u32;}
+  /// The operation finished.
+  pub struct Done {
+    /// The count the operation reports: the bytes moved, or a WaitChild's exit code.
+    pub n: usize;
+  }
+  /// The operation failed.
+  pub struct Failed {
+    /// The system's own error number (see IoError).
+    pub code: u32;
+  }
+  /// The operation was ended by a cancel before it finished.
   pub struct Cancelled {}
+  /// The operation's deadline passed before it finished.
   pub struct TimedOut {}
 }
 
-// An operation's one answer (see the package's header, ANSWERS)
+/// An operation's one answer (see the package guide, ANSWERS)
 pub struct Completion {
-  pub loop: u64;           // the id of the loop it was submitted to
+  /// The id of the loop it was submitted to.
+  pub loop: u64;
+  /// The operation the answer is for.
   pub id: OpId;
+  /// The token the operation was submitted with, handed back unread.
   pub token: u64;
-  pub kind: u32;           // diag.kindRecv, ...
-  pub status: u32;         // diag.outcomeDone, ...
-  pub n: usize;            // Done's count of bytes
-  pub code: u32;           // Failed's error number, the system's own (see IoError)
-  pub buf: IoBuf;          // the loan back, or IoBuf()
-  pub bufs: Option[Uni[Chain]];  // a SendChain's chain back, every segment; None for any other operation
-  pub handle: Handle;      // the socket Connect or Accept made, or Handle.none()
-  pub peer: SocketAddr;    // RecvFrom's sender, SendTo's destination, Connect's address; else size 0
+  /// Diag.kindRecv, ...
+  pub kind: u32;
+  /// Diag.outcomeDone, ...
+  pub status: u32;
+  /// Done's count of bytes.
+  pub n: usize;
+  /// Failed's error number, the system's own (see IoError)
+  pub code: u32;
+  /// The loan back, or IoBuf()
+  pub buf: IoBuf;
+  /// A SendChain's chain back, every segment; None for any other operation.
+  pub bufs: Option[Uni[Chain]];
+  /// The socket Connect or Accept made, or Handle.none()
+  pub handle: Handle;
+  /// RecvFrom's sender, SendTo's destination, Connect's address; else size 0.
+  pub peer: SocketAddr;
+  /// When the operation was submitted.
   pub submitted: Instant;
+  /// When the loop took the answer from the kernel (see the package guide, ANSWERS).
   pub dequeued: Instant;
+  /// When `poll` handed the answer over, or the loop it was posted to took it.
   pub delivered: Instant;
 
+  /// Whether it is done.
   pub fn isDone(self: &) bool {status == diag.outcomeDone}
-  // Done's count, or 0
+  /// Done's count, or 0.
   pub fn count(self: &) usize {if status == diag.outcomeDone {n} else {0usize}}
 
+  /// Outcome.
   pub fn outcome(self: &) Outcome {
     if status == diag.outcomeDone {Outcome.Done(n)}
     else if status == diag.outcomeFailed {Outcome.Failed(code)}
@@ -1381,12 +1612,12 @@ pub struct Completion {
     else {Outcome.TimedOut}
   }
 
-  // The IoError it stands for when it is not Done (answerError): its kind
-  // is what a caller matches on
+  /// The IoError it stands for when it is not Done (answerError): its kind
+  /// is what a caller matches on.
   pub fn error(self: &) IoError {answerError(kind, status, code)}
 
-  // The bytes the buffers it carries back hold: a SendChain's chain's, or
-  // its buffer's. A send whose Done count is this sent all of it
+  /// The bytes the buffers it carries back hold: a SendChain's chain's, or
+  /// its buffer's. A send whose Done count is this sent all of it.
   pub fn bufLen(self: &) usize {
     match &bufs {
       case let &Some(c) {c.len()}
@@ -1394,8 +1625,8 @@ pub struct Completion {
     }
   }
 
-  // The answer read out for a SendChain's chain, every segment in it; an
-  // empty chain for any other operation. The rest of the answer dies here
+  /// The answer read out for a SendChain's chain, every segment in it; an
+  /// empty chain for any other operation. The rest of the answer dies here.
   pub fn chainBack(self) Chain {
     let b = self.(bufs);
     match b {
@@ -1404,7 +1635,7 @@ pub struct Completion {
     }
   }
 
-  // Its diagnostics record
+  /// Its diagnostics record.
   pub fn record(self: &) diag.OpRecord {
     diag.OpRecord(loop, id.number(), kind, status, code, u64.from(n), token,
       submitted, dequeued, delivered)
@@ -1420,9 +1651,10 @@ pub struct Completion {
 // Sendable, a promise taken on trust: the port's handle is safe to use from
 // any thread, which is what a port is for
 let dropWake: Atomic[u32];
-// DEBUG HOOK (row 1190, for aio's lostwake test): the next wake post that would reach the system is counted but not
-// made, as row 1190's dump shows a lost one (the word raised, the post counted, nothing in the port). The loop's
-// next wakes are then swallowed by the raised word until Loop.healWake lowers it
+// Row 1190: the dump of a lost wake showed the word raised, the post counted, nothing in the port
+/// DEBUG HOOK, for aio's lostwake test: the next wake post that would reach the system is counted but not
+/// made, as if it were lost. The loop's next wakes are then swallowed by the raised word until
+/// Loop.healWake lowers it.
 pub fn dbgDropNextWake() {dropWake.store(1u32);}
 
 struct Port is Sendable {
@@ -1697,43 +1929,47 @@ struct Packet {
   next: *Packet;
 }
 
-// What wakes a loop's poll from any thread, and what Target.Post delivers
-// through (see the package's header, WAKERS). Copying it makes another
+/// What wakes a loop's poll from any thread, and what Target.Post delivers
+/// through (see the package guide, WAKERS). Copying it makes another.
 pub struct Waker {
   port: Arc[imm, Port];
 
-  // End the loop's current or next poll: false if the loop has gone
+  /// End the loop's current or next poll: false if the loop has gone.
   pub fn wake(self: &) bool {
     if port.closed.load() {return false;}
     port.send(keyWake, null)
   }
 
-  // STANDING ASIDE, substrate for aio and not for programs. A blocked wait in the port takes every completion the
-  // moment the kernel raises it, so a thread waiting there is woken for each
-  // one even when another thread could have taken it without a switch: the
-  // completions a sending thread raises inside its own send (loopback TCP),
-  // which it would find by polling just after. So the thread that owns a Loop
-  // may stand aside: it leaves the port for a word of its own while other
-  // threads, by the owner's arrangement, have the Loop in turn and poll it
-  // (aio's THE I/O THREAD). The Loop stays one thread's at a time: this is
-  // only where its owner waits. Anything posted to the port ends the wait, as
-  // it would have ended the port's, so nothing posted waits for a poller, and
-  // only the kernel's own completions are left to them.
-  //
-  // raiseAside, then a look at the port that does not wait, then waitAside
-  // until it answers false; lowerAside, then a look again, before waiting in
-  // the port. A poster sees the word raised, or its packet is before that look
+  /// STANDING ASIDE, substrate for aio and not for programs.
+  ///
+  /// A blocked wait in the port takes every completion the
+  /// moment the kernel raises it, so a thread waiting there is woken for each
+  /// one even when another thread could have taken it without a switch: the
+  /// completions a sending thread raises inside its own send (loopback TCP),
+  /// which it would find by polling just after. So the thread that owns a Loop
+  /// may stand aside: it leaves the port for a word of its own while other
+  /// threads, by the owner's arrangement, have the Loop in turn and poll it
+  /// (aio's THE I/O THREAD). The Loop stays one thread's at a time: this is
+  /// only where its owner waits. Anything posted to the port ends the wait, as
+  /// it would have ended the port's, so nothing posted waits for a poller, and
+  /// only the kernel's own completions are left to them.
+  ///
+  /// raiseAside, then a look at the port that does not wait, then waitAside
+  /// until it answers false; lowerAside, then a look again, before waiting in
+  /// the port. A poster sees the word raised, or its packet is before that look.
   pub fn raiseAside(self: &) {port.raiseAside();}
+  /// Lower aside.
   pub fn lowerAside(self: &) {port.aside.store(0u32);}
+  /// Whether it is aside.
   pub fn isAside(self: &) bool {port.aside.load() != 0u32}
 
-  // The thread standing aside told to come back, with nothing posted
+  /// The thread standing aside told to come back, with nothing posted.
   pub fn endAside(self: &) {port.endAside();}
 
-  // Wait for at most d, in real time (on Windows a high-resolution timer of its
-  // own, and no process-wide timer resolution; on Linux the timed futex keeps
-  // it already), anything posted ending it at once: whether the word is still
-  // raised
+  /// Wait for at most d, in real time (on Windows a high-resolution timer of its
+  /// own, and no process-wide timer resolution; on Linux the timed futex keeps
+  /// it already), anything posted ending it at once: whether the word is still
+  /// raised.
   pub fn waitAside(self: &, d: Duration) bool {
     port.waitAside(d);
     port.aside.load() != 0u32
@@ -1774,28 +2010,28 @@ pub struct Waker {
   fn postJob(self: &, p: *OpCore) bool {port.sendJob(p)}
 }
 
-// A handle on an operation that cancels it when the handle dies (see the
-// package's header, REQUESTS). Sendable: it may be held on another thread,
-// whose cancel is posted to the operation's loop
+/// A handle on an operation that cancels it when the handle dies (see the
+/// package guide, REQUESTS). Sendable: it may be held on another thread,
+/// whose cancel is posted to the operation's loop.
 pub struct Request is Move {
   waker: Waker;
   op: OpId;
   armed: bool;             // its death still cancels: neither cancelled nor detached
 
-  // The operation it names
+  /// The operation it names.
   pub fn id(self: &) OpId {op}
 
-  // Ask the operation to end, from any thread: the loop cancels it at its
-  // next poll, as 'lp.cancel(id)' would. True once asked; false if the loop
-  // has gone. Idempotent
+  /// Ask the operation to end, from any thread: the loop cancels it at its
+  /// next poll, as `lp.cancel(id)` would. True once asked; false if the loop
+  /// has gone. Idempotent.
   pub fn cancel(self: &mut) bool {
     if !armed {return !waker.isGone();}
     armed = false;
     waker.postCancel(op)
   }
 
-  // Let the handle go without cancelling: its death does nothing. For when
-  // the answer has come
+  /// Let the handle go without cancelling: its death does nothing. For when
+  /// the answer has come.
   pub fn detach(self: &mut) {armed = false;}
 
   fn final(self: &uni) {
