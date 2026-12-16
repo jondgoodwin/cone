@@ -1,27 +1,30 @@
-# Lane 4642 (row 1557, part D) handover
+# Lane 4642 -> 4653 -> successor (row 1557, part D) handover
 
-Branch lane4642-uni-d from origin/lane4629-uni-c (c31e1b17f). Head 836743b38 = wip commit: 38 http-chain fns to &uni
-(iocore, httpconn, httpclient, h3driver, actorhttp, src only; `congo check` exit 0 for those 5, d3-r22.log).
-Compiler built in build\x64-release (this branch's compiler). Scratch/tools: C:\src\zz-lane4642-s
-(uniloop.py = signature loop with callee-arity revert; conv.py + loop2.py = `match &mut` blocks; targets.py; check.ps1; deps.py).
-Logs: d3.out, d3-rN.log, reverted-d3.txt (line-level: fn, error, blamed callee), fallback-d2.patch (older, 39 fns).
+Worktree C:\src\cone-wt-4642, branch lane4642-uni-d, from origin/lane4629-uni-c (c31e1b17f, #2385 head). Pushed? NO (push at the end).
+Compiler: build\x64-release (this branch's compiler, no compiler change). Scratch/tools: C:\src\zz-lane4642-s.
+Baseline worktree (= #2385 head, same compiler via one.ps1): C:\src\cone-wt-4653b (remove with `git worktree remove` at the end).
+Lane label for loaded-run: use your own lane number.
 
-## Learned
-- Worktree files are CRLF; the tools keep '\r'. Git compare must rstrip('\r').
-- 252 sig lines tried in src of 5 packages; 38 kept. 14 direct blockers (reverted-d3.txt lines without "callee"): leaf helpers
-  that take `&mut` of a value the caller only has as `&mut`: iocore dueOutcome/swapState (OpCore reached through raw pointer *OpCore:
-  compiler row 6), httpconn coreInput/coreAbort/coreHandleTimeout (Conn from `self.conns.borrowMutAt(i)`, an `&mut` accessor with no
-  &uni twin in iocore/httpconn pools), removeValue/dropWaiting/copySink (`&mut c.flushing`, `&mut e.sink` field of an `&mut` loan),
-  h3driver pushFilled/takeUpTo/dropInbound (`&mut s.inbound`), actorhttp dropValue(&mut bodying). 138+57+5 more fell as cascade
-  (the callee, by name+arity of the failing call). Layer trait already mostly &uni; only callDone/callAnswered stay &mut.
-- Error 1013 at h3driver plugin.cone:129 (Uni[Plugin] as Http3) appeared in d2 when trait/impl differed: fix by hand if trait methods convert.
-- A d4 attempt (conv.py on all match &mut + loop2.py d4) gave 114 converted lines, round 1: 35 errors, 6 reverted; I discarded it
-  (git checkout) to hand over. Rerun: from zz-lane4642-s: `python conv.py <globs of 5 pkgs src>` then `python loop2.py d4 iocore httpconn httpclient h3driver actorhttp` (~2-3 min a round).
+## Done (head = see `git log`; 3 wip commits on top of c31e1b17f)
+- 38 http-chain signatures to &uni (iocore, httpconn, httpclient, h3driver, actorhttp, src only), d3.
+- d4: all 54+ `match &mut` blocks tried; 114 converted then loop2.py reverted nearly all (only iocore linux.cone's 2 lines stayed): `git diff c31e1b17f --stat` shows 7 files, +41/-41. The blocks stay &mut because the callee (`h.xBodyDrop(a, ..)` etc., a `self: &mut` method) needs &mut. Lines in reverted-d4.txt (56).
+- Dependents check: 22 pkgs in pkgs.txt, `congo check` all exit 0 (d5.log).
+- Test callers fixed: iocore tests/completeclose.cone (`closeMade(&uni *to)`), h3driver tests h3endpointretry + listenerbusy (`poll(.., &uni ..)`); doc comment iocore/src/iocore.cone:23 (`lp.poll(forever(), &uni out)`). No pegasus3d (non-build) caller of a changed pub fn uses `&mut` (grep).
+- Tests (t1.log, one full `congo test` per package, via test.ps1, run beside other loads):
+  - iocore: only completeclose failed (compile, fixed; rerun the whole iocore test again to show on head).
+  - httpconn: exit 0. httpclient: uppergen FAILED in full run, PASSES alone on head and base (u-head.log, u-base.log): load.
+  - h3driver: blockjoin, h3endpointflood failed in the full run, pass alone on head (h-blockjoin-head.log, h-flood-head2/3.log; flood also ok on base); retry/listenerbusy compile errors fixed, pass (h-*-head2.log); bodypiecesh3 fails on #2385 head too (b-bodypiecesh3-base.log: Error 1034 stages piecegenend.cone:364 `d.feed(piece.view())` inside `match &out`, via cryptohash's Digester.feed(self: &uni)): part C's, not mine; report it.
+  - actorhttp: t1.log was still running at handover (nohup, may be killed). bodypieces FAILED the same way as bodypiecesh3 (compile 1034, tests/bodypieces.cone:292): check it fails on base too (`one.ps1 C:/src/cone-wt-4653b actorhttp bodypieces <log> mine`). Read the rest of t1.log after "=== actorhttp" for other FAILED lines; run each alone on head and base.
 
 ## Left
-1. d4 (match &mut) then commit.
-2. Tests/examples dirs not in targets (`targets.py tests`): impl fakes (actorhttp tests h3owed, h3endpointfake...) must match traits that converted; run `congo check`-equivalent + `congo test` per touched package.
-3. Dependents check: aio archivestage chatapi gpuwork http1 httpdecode netmsg pools process quic stageio stages tls http2 http3 sse http (pkgs.txt), and pegasus3d against head; fix or revert callers.
-4. Tests on head for touched packages (check.ps1 -> test.ps1, with LIB incl openssl, ngtcp2, SDL3); a failing test run alone on head and master.
-5. The log for the PR: every remaining `&mut`, who else holds it or "one holder, waits on <sig>" (build from reverted-d3.txt + grep of remaining `: &mut`; group by the 14 roots above; real second holders: none found so far — all are one-holder-waits-on-accessor/raw-pointer).
-6. Wait for #2385 merge, merge master, then PR so the diff is part D only. Manual/compiler docs naming changed signatures if any.
+1. Finish actorhttp test result (above). Re-run the full test of iocore and h3driver on the final head (after any fix) so the checks table has an unflaky "on head" line; or per-test alone runs for the flaky ones as above.
+2. pegasus3d against head: build files in C:\src\pegasus3d use the packages; do `congo check` of browser/accountservice-like packages with CONEC of this branch if a quick way exists (pegasus3d is built from its own checkout against C:\src\cone, see zz-pegasus-check). No &mut callers of the changed pub fns were found by grep.
+3. The log for the PR (per brief): every remaining `&mut`, who else holds it, or "one holder, waits on <signature>". Counts of `self: &mut`: iocore loop 92, record 10, external 5, iocore.cone 4; httpconn driver 50, serverconn 30, protos 25, clientconn 20, httpconn 6; httpclient core 66, client 30, h3 21; h3driver h3proto 35, driver 23, h3conn 22, plugin 12; actorhttp serverexchanges 53, h3adapt 31, clientactor 27, bodybuffer 6, responder 1. Reasons (roots, reverted-d3.txt): iocore dueOutcome/swapState (OpCore reached through raw pointer *OpCore: compiler row 6), httpconn coreInput/coreAbort/coreHandleTimeout (Conn from `self.conns.borrowMutAt(i)`, an &mut accessor with no &uni twin), removeValue/dropWaiting/copySink (`&mut c.flushing` / `&mut e.sink`, field of an &mut loan), h3driver pushFilled/takeUpTo/dropInbound (`&mut s.inbound`), actorhttp dropValue(&mut bodying); everything else cascades from these (callee by name+arity). Real second holders: none found; all are "one holder, waits on <accessor/raw-pointer/field-of-loan>". roots.py (line numbers shift between rounds, partial). Write the log as the PR text and as a file in the vault Ruminations if short.
+4. Wait for #2385 merge (`gh pr view 2385 --json state`), `git merge origin/master`, rerun `congo check` on the 5 pkgs, push, open the PR (base master, ends with the Claude Code line), commit messages end with the Co-Authored-By line. Don't open before #2385 merges; if the train sends it back, say so.
+5. Docs: no manual/compiler doc names these signatures except the iocore.cone header comment (done). grep `doc/` for `lp.poll(` if you want to be sure.
+6. result.json in C:\src\zz-lanes\<lane>\ with `checks` rows (check, on, command, log, result).
+
+## Learned
+- Worktree files are CRLF; tools keep '\r'. `sed -i` is blocked by a hook: use Edit.
+- `glob` with `**` needs recursive=True; the src dirs are flat so use `src/*.cone`.
+- The full `congo test` of the http packages takes 30-60 min under load; whole-run failures from timing (uppergen, blockjoin, h3endpointflood) pass alone.
