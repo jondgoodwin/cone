@@ -1,79 +1,142 @@
-// llmkernels: the GPU compute kernels for running a small open language model (a Llama-family transformer) on a
-// local GPU, each checked against a CPU twin. Eleven kernels, written in Slang, compiled ahead of time to SPIR-V,
-// embedded in this package's source, and run through gpuwork:
-//
-//   matvec     y = W x, a weight matrix of any of five types, dequantised as it is read (the decode step). Q4_K,
-//              Q6_K, Q8_0 and F16 matrices run on four more pipelines (matvecq4k.slang, matvecfast.slang) that read
-//              at 70 to 95 per cent of the GPU's memory bandwidth, where the device's subgroups allow (see MATVEC)
-//   matmul     Y = X W^T for a batch of input rows, the same five types (the prefill)
-//   rmsnorm    y = x / sqrt(mean(x^2) + eps) * w, per row
-//   rope       rotary position embedding, in place, both pair orders, all of a head or part of it
-//   softmax    per row, the stable way
-//   attention  causal attention of new tokens over a KV cache, one sequence, grouped-query heads
-//   kvAppend   new keys or values into the KV cache
-//   silu, gelu, add, mul   elementwise
-//
-// The CPU twins, the block layouts and the synthetic test data are in the package this stands on,
-// llmreference, which needs no GPU and so builds and tests on Linux; this package needs the GPU packages
-// (Windows alone, for now) and a Vulkan 1.3 device.
-//
-//   imm kernels = Kernels.make(&device);                          // the pipelines, made once
-//   mut job = Job.make(&uni device);
-//   imm w = job.give(upload(&uni device, m.words().view()));       // a QMatrix's bytes, as words
-//   imm x = job.give(upload(&uni device, floatWords(input.view()).view()));
-//   imm y = job.give(zeroed(&uni device, rows));
-//   kernels.matvec(&uni job, &uni device, w, x, y, QTYPE_Q4_K, rows, cols);     // one dispatch recorded
-//   imm back = job.readback(&uni device, y);
-//   imm ticket = works.submit(&uni device, job, Target.Here(1u64));
-//   works.waitFor(&uni device, ticket, &uni done);                // then wordFloats(done[0].words(back))
-//
-// examples/tour.cone is that, whole, checked against the CPU twin; examples/bench.cone times every kernel.
-//
-// Every method of Kernels records ONE dispatch into a gpuwork Job over buffers the caller has given it (slot
-// numbers from 'job.give'), making the kernel's small parameter struct itself (a buffer of its own given to
-// the job; or, if the job has a parameter slab, 'job.slab', packed into the slab and bound by its range: one
-// upload for all of a job's dispatches), and answers whether it recorded. A request the kernel cannot run (an unknown type, columns that are not whole blocks, a zero size,
-// sizes or byte offsets that do not fit 32 bits, a dispatch wider than 65535 workgroups where the kernel has one
-// workgroup for each row) records nothing and answers false. A dispatch binds each buffer once: a kernel
-// writes a buffer of its own (RoPE rotates its buffer in place, and the append writes into the cache).
-//
-// WHAT THE KERNELS TAKE
-//
-// Weights are bytes in the tensor's own layout (GGUF's), packed into 32-bit words (llmreference's
-// 'packWords'), in a storage buffer: the F16 bytes, the 34-byte Q8_0 blocks, the 144- and 210-byte K-quant
-// super-blocks are read by byte offset out of those words, so no 8-bit or 16-bit storage feature of the
-// device is needed. The half-precision scales are unpacked with integer arithmetic (not 'f16tof32', which
-// slangc compiles through a 16-bit float type and declares the Int16 and Float16 capabilities: the kernels
-// declare 'Shader' and nothing else, checked with spirv-dis). Activations are f32. A matrix is rows of 'cols'
-// elements, each row a whole number of blocks (a multiple of 32 for Q8_0, of 256 for Q4_K and Q6_K, any for
-// F32 and F16), the rows one after another; 'matvecAt' and 'matmulAt' take a byte offset of row 0, an element
-// offset into x (or X) and one into y (or Y). Layouts of the activations (all f32):
-//
-//   x, y            vector: n floats; X, Y: a batch of vectors, one row each (token-major)
-//   rope's x        [token][head][d]
-//   attention q, out [token][head][d];   kCache, vCache [position][kvHead][d], room for maxSeq positions
-//   attention scores scratch the kernel writes, nTokens * nHeads * maxSeq floats
-//
-// BLOCK LAYOUTS (GGUF's, as in ggml; little-endian; "half" an IEEE binary16)
-//
-//   F32   4 bytes an element              F16   2 bytes an element
-//   Q8_0  34 bytes, 32 elements: half d; int8 qs[32].                                     x = d * qs[j]
-//   Q4_K  144 bytes, 256 elements: half d; half dmin; uint8 scales[12]; uint8 qs[128].
-//         Eight sub-blocks of 32, each with a 6-bit scale and a 6-bit minimum packed in scales[12]
-//         (ggml's get_scale_min_k4); the low nibbles of qs[32 g .. 32 g + 32) are sub-block 2 g, the high
-//         nibbles sub-block 2 g + 1.                                                       x = d sc q - dmin m
-//   Q6_K  210 bytes, 256 elements: uint8 ql[128]; uint8 qh[64]; int8 scales[16]; half d.
-//         A 6-bit value is 4 bits of ql and 2 of qh; sixteen sub-blocks of 16, a signed scale each.
-//                                                                                          x = d sc (q - 32)
-//   The type numbers are GGUF's ggml_type: QTYPE_F32 0, QTYPE_F16 1, QTYPE_Q8_0 8, QTYPE_Q4_K 12, QTYPE_Q6_K 14.
-//   The decoders are llmreference's blocks.cone (the CPU), llmcommon.slang (the GPU) and, regrouped for speed,
-//   matvecq4k.slang and matvecfast.slang; they are separate transcriptions, and the tests check them against each other and, on one block of each type, against
-//   numbers worked out by hand.
-//
-// THE LAYOUTS ARE CHECKED AGAINST REAL FILES (20 Oct 2026, the llmrun package). Q4_K and Q6_K blocks written
-// by ggml's own llama-quantize decode within the quantisation error of the Q8_0 values they were made from,
-// and gguf and llmreference decode them identically. End to end, greedy decoding of Qwen3-1.7B Q8_0 and
-// Qwen3-8B Q4_K_M with these kernels gives llama.cpp's tokens (b11748), or differs only at a near-tie.
+//! llmkernels: the GPU compute kernels for running a small open language model (a Llama-family transformer) on a
+//! local GPU, each checked against a CPU twin. Eleven kernels, written in Slang, compiled ahead of time to SPIR-V,
+//! embedded in this package's source, and run through gpuwork:
+//!
+//! ```text
+//! matvec     y = W x, a weight matrix of any of five types, dequantised as it is read (the decode step). Q4_K,
+//!            Q6_K, Q8_0 and F16 matrices run on four more pipelines (matvecq4k.slang, matvecfast.slang) that read
+//!            at 70 to 95 per cent of the GPU's memory bandwidth, where the device's subgroups allow (see MATVEC)
+//! matmul     Y = X W^T for a batch of input rows, the same five types (the prefill)
+//! rmsnorm    y = x / sqrt(mean(x^2) + eps) * w, per row
+//! rope       rotary position embedding, in place, both pair orders, all of a head or part of it
+//! softmax    per row, the stable way
+//! attention  causal attention of new tokens over a KV cache, one sequence, grouped-query heads
+//! kvAppend   new keys or values into the KV cache
+//! silu, gelu, add, mul   elementwise
+//! ```
+//! The CPU twins, the block layouts and the synthetic test data are in the package this stands on,
+//! llmreference, which needs no GPU and so builds and tests on Linux; this package needs the GPU packages
+//! (Windows alone, for now) and a Vulkan 1.3 device.
+//!
+//! ```cone
+//! mod tour;
+//!
+//! import stdio use *;
+//! import libc;
+//! import collections use List;
+//! import random;
+//! import gpu use *;
+//! import gpuwork use *;
+//! import llmreference use *;
+//! import llmkernels use *;
+//!
+//! fn main() i32 {
+//!   var instance = Instance.create("llmkernels tour");
+//!   var none = Surface.none();
+//!   var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//!   var device = adapter.requestDevice();
+//!   if !device.isValid() {
+//!     printStr("no device\n");
+//!     return 1i32;
+//!   }
+//!   let kernels = Kernels.make(&device);                          // the pipelines, made once
+//!   var works = Works.make();
+//!
+//!   // a 64 x 256 Q4_K matrix (random blocks, seeded) and an input vector
+//!   var rng = random.Rng.fromSeed(1u64);
+//!   match syntheticMatrix(&uni rng, QTYPE_Q4_K, 64usize, 256usize) {
+//!     case let Some(m) {
+//!       let x = syntheticFloats(&uni rng, 256usize, 1.0);
+//!       var job = Job.make(&uni device);
+//!       let w = job.give(upload(&uni device, m.words().view()));     // the weights' bytes, as words
+//!       let xb = job.give(upload(&uni device, floatWords(x.view()).view()));
+//!       let yb = job.give(zeroed(&uni device, 64usize));
+//!       kernels.matvec(&uni job, &uni device, w, xb, yb, QTYPE_Q4_K, 64usize, 256usize);
+//!       let back = job.readback(&uni device, yb);
+//!       let ticket = works.submit(&uni device, job, Target.Here(1u64));
+//!       var done = List[Completion]();
+//!       works.waitFor(&uni device, ticket, &uni done);
+//!       let y = wordFloats(done[0usize].words(back).view());         // 64 f32s
+//!
+//!       // the CPU's answer
+//!       var want = List[f32].withCapacity(64usize);
+//!       var i = 0usize;
+//!       while i < 64usize { want.push(0.0); i = i + 1usize; }
+//!       matvecCpu(&m, x.view(), want.viewUni());
+//!       var worst = 0.0;
+//!       i = 0usize;
+//!       while i < 64usize {
+//!         let e = libc.fabs(f64.from(*y[i]) - f64.from(*want[i]));
+//!         if e > worst { worst = e; }
+//!         i = i + 1usize;
+//!       }
+//!       printStr("y[0] = "); printFloat(f64.from(*y[0usize])); printStr(" on the GPU, ");
+//!       printFloat(f64.from(*want[0usize])); printStr(" on the CPU; the largest difference over 64 rows is ");
+//!       printFloat(worst); printStr("\n");
+//!     }
+//!     case is None { printStr("not a whole number of blocks\n"); return 1i32; }
+//!   }
+//!   device.endFrame();
+//!   device.waitIdle();
+//!   0i32
+//! }
+//! ```
+//!
+//! That is `examples/tour.cone`: one matvec, checked against the CPU twin. `examples/bench.cone` times every kernel.
+//!
+//! Every method of Kernels records ONE dispatch into a gpuwork Job over buffers the caller has given it (slot
+//! numbers from `job.give`), making the kernel's small parameter struct itself (a buffer of its own given to
+//! the job; or, if the job has a parameter slab, `job.slab`, packed into the slab and bound by its range: one
+//! upload for all of a job's dispatches), and answers whether it recorded. A request the kernel cannot run (an unknown type, columns that are not whole blocks, a zero size,
+//! sizes or byte offsets that do not fit 32 bits, a dispatch wider than 65535 workgroups where the kernel has one
+//! workgroup for each row) records nothing and answers false. A dispatch binds each buffer once: a kernel
+//! writes a buffer of its own (RoPE rotates its buffer in place, and the append writes into the cache).
+//!
+//! ## What the kernels take
+//!
+//! Weights are bytes in the tensor's own layout (GGUF's), packed into 32-bit words (llmreference's
+//! `packWords`), in a storage buffer: the F16 bytes, the 34-byte Q8_0 blocks, the 144- and 210-byte K-quant
+//! super-blocks are read by byte offset out of those words, so no 8-bit or 16-bit storage feature of the
+//! device is needed. The half-precision scales are unpacked with integer arithmetic (not `f16tof32`, which
+//! slangc compiles through a 16-bit float type and declares the Int16 and Float16 capabilities: the kernels
+//! declare `Shader` and nothing else, checked with spirv-dis). Activations are f32. A matrix is rows of `cols`
+//! elements, each row a whole number of blocks (a multiple of 32 for Q8_0, of 256 for Q4_K and Q6_K, any for
+//! F32 and F16), the rows one after another; `matvecAt` and `matmulAt` take a byte offset of row 0, an element
+//! offset into x (or X) and one into y (or Y). Layouts of the activations (all f32):
+//!
+//! ```text
+//! x, y            vector: n floats; X, Y: a batch of vectors, one row each (token-major)
+//! rope's x        [token][head][d]
+//! attention q, out [token][head][d];   kCache, vCache [position][kvHead][d], room for maxSeq positions
+//! attention scores scratch the kernel writes, nTokens * nHeads * maxSeq floats
+//! ```
+//! ## Block layouts
+//!
+//! GGUF's, as in ggml; little-endian; "half" an IEEE binary16.
+//!
+//! ```text
+//! F32   4 bytes an element              F16   2 bytes an element
+//! Q8_0  34 bytes, 32 elements: half d; int8 qs[32].                                     x = d * qs[j]
+//! Q4_K  144 bytes, 256 elements: half d; half dmin; uint8 scales[12]; uint8 qs[128].
+//!       Eight sub-blocks of 32, each with a 6-bit scale and a 6-bit minimum packed in scales[12]
+//!       (ggml's get_scale_min_k4); the low nibbles of qs[32 g .. 32 g + 32) are sub-block 2 g, the high
+//!       nibbles sub-block 2 g + 1.                                                       x = d sc q - dmin m
+//! Q6_K  210 bytes, 256 elements: uint8 ql[128]; uint8 qh[64]; int8 scales[16]; half d.
+//!       A 6-bit value is 4 bits of ql and 2 of qh; sixteen sub-blocks of 16, a signed scale each.
+//!                                                                                        x = d sc (q - 32)
+//! ```
+//!
+//! The type numbers are GGUF's ggml_type: QTYPE_F32 0, QTYPE_F16 1, QTYPE_Q8_0 8, QTYPE_Q4_K 12, QTYPE_Q6_K 14.
+//! The decoders are llmreference's blocks.cone (the CPU), llmcommon.slang (the GPU) and, regrouped for speed,
+//! matvecq4k.slang and matvecfast.slang; they are separate transcriptions, and the tests check them against each other and, on one block of each type, against
+//! numbers worked out by hand.
+//!
+//! ## The layouts are checked against real files
+//!
+//! Checked on 20 Oct 2026, with the llmrun package. Q4_K and Q6_K blocks written
+//! by ggml's own llama-quantize decode within the quantisation error of the Q8_0 values they were made from,
+//! and gguf and llmreference decode them identically. End to end, greedy decoding of Qwen3-1.7B Q8_0 and
+//! Qwen3-8B Q4_K_M with these kernels gives llama.cpp's tokens (b11748), or differs only at a near-tie.
 //
 // METHOD CHOICES. These are defaults a later design may revisit. Each says what was chosen and what was left out.
 //

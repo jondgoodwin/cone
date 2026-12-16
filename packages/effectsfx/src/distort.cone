@@ -5,45 +5,71 @@
 // A ring (DISTORT_RING) is a shock front sweeping out from its centre; haze (DISTORT_HAZE) is a
 // rising shimmer. Nothing is drawn, and nothing copied, while none is live.
 
+/// Distortion kind: an expanding ring, a shock wave.
 pub const DISTORT_RING = 0u32;
+/// Distortion kind: a rising column of heat haze.
 pub const DISTORT_HAZE = 1u32;
 
 const SPRITE_BYTES = 48u64;
 const MAX_SPRITES = 96usize;
 const DISTORT_FRAME_BYTES = 48u64;
 
+/// One screen-space distortion (a ring or a haze column) playing at a point.
 pub struct DistortionSprite {
+  /// World position.
   pub center: Vec3;
-  pub radius: f32;                  // metres (a haze column is twice this tall)
+  /// metres (a haze column is twice this tall)
+  pub radius: f32;
+  /// The clock time it starts.
   pub start: f32;
+  /// Seconds it lasts.
   pub duration: f32;
+  /// `DISTORT_RING` or `DISTORT_HAZE`.
   pub kind: u32;
-  pub strength: f32;                // the displacement, as a share of the radius (0.05 is a lens, 0.15 a violent one)
-  pub width: f32;                   // a ring's front, as a share of the radius
-  pub rise: f32;                    // a haze's upward drift (columns of its own height per second)
+  /// the displacement, as a share of the radius (0.05 is a lens, 0.15 a violent one)
+  pub strength: f32;
+  /// a ring's front, as a share of the radius
+  pub width: f32;
+  /// a haze's upward drift (columns of its own height per second)
+  pub rise: f32;
+  /// Seed of its noise.
   pub seed: u32;
 }
 
+/// Draws distortion sprites by bending a copy of the frame behind them.
 pub struct DistortionSystem {
+  /// The shader module.
   pub shader: ShaderModule;
+  /// The bind-group layout.
   pub layout: BindGroupLayout;
+  /// The pipeline layout.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that copies the frame.
   pub copyPipeline: RenderPipeline;
+  /// The pipeline that draws the sprites.
   pub spritePipeline: RenderPipeline;
+  /// The sampler for the copy.
   pub sampler: Sampler;
+  /// The per-frame constants.
   pub frameBuffer: Buffer;
+  /// The sprites' data.
   pub spriteBuffer: Buffer;
+  /// The copy of the frame.
   pub scratch: Texture;
   tinyFx: Buffer;
   tinyDepth: Texture;
   copyGroup: BindGroup;
   spriteGroup: BindGroup;
+  /// The sprites to draw.
   pub sprites: List[DistortionSprite];
   boundW: u32;
   boundH: u32;
+  /// Sprites drawn last frame.
   pub drawn: u32;
-  pub copies: u32;                  // frames that paid for the copy
+  /// frames that paid for the copy
+  pub copies: u32;
 
+  /// A system for a frame of `colorFormat` on `device`.
   pub fn create(device: &uni Device, colorFormat: u32) DistortionSystem {
     var shader = device.createShaderModule(&DISTORT_SPIRV);
     let both = SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT;
@@ -92,18 +118,21 @@ pub struct DistortionSystem {
       scratch, tinyFx, tinyDepth, copyGroup, spriteGroup, List[DistortionSprite](), 0u32, 0u32, 0u32, 0u32)
   }
 
-  // Make the bind groups again at the next frame (after ImageFx's 'configure')
+  /// Make the bind groups again at the next frame (after ImageFx's 'configure')
   pub fn rebind(self: &uni) { boundW = 0u32; }
 
+  /// Whether its GPU objects were made.
   pub fn isValid(self: &) bool {
     copyPipeline.isValid() && spritePipeline.isValid() && sampler.isValid() && frameBuffer.isValid() && spriteBuffer.isValid()
   }
 
+  /// Queue a sprite.
   pub fn add(self: &mut, s: DistortionSprite) {
     if sprites.len() >= MAX_SPRITES { return; }
     sprites.push(s);
   }
 
+  /// Drop the sprites that have finished by the clock time `now`.
   pub fn retire(self: &mut, now: f32) {
     var kept = List[DistortionSprite].withCapacity(sprites.len());
     var i = 0usize;
@@ -138,7 +167,7 @@ pub struct DistortionSystem {
     boundH = target.height;
   }
 
-  // Copy the frame and draw the live distortions over it. 'target' is the HDR frame (kept).
+  /// Copy the frame and draw the live distortions over it. 'target' is the HDR frame (kept).
   pub fn render(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, target: &Texture,
       camera: &Camera, now: f32) {
     drawn = 0u32;

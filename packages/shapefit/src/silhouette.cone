@@ -17,12 +17,16 @@
 // Both are in the grid's resolution: choose it for the accuracy wanted (one cell
 // is the window's longest side over the resolution).
 
+/// A direction to look at a mesh from: the page's two axes and the way the viewer looks.
 pub struct View {
-  pub right: DVec3;      // the view plane's axes (unit, perpendicular)
+  /// The view plane's axes (unit, perpendicular).
+  pub right: DVec3;
+  /// The page's vertical axis, unit and perpendicular to `right`.
   pub up: DVec3;
-  pub forward: DVec3;    // the direction the viewer looks along, into the scene
+  /// The direction the viewer looks along, into the scene.
+  pub forward: DVec3;
 
-  // The view looking along 'forward', 'up' as high as it can be on the page
+  /// The view looking along `forward`, `up` as high as it can be on the page
   pub fn look(forward: Vec3, up: Vec3) View {
     let f = unitd(DVec3.from(forward));
     var r = unitd(crossd(f, DVec3.from(up)));
@@ -30,12 +34,12 @@ pub struct View {
     View(r, crossd(r, f), f)
   }
 
-  // The 2-D point of a 3-D point in this view
+  /// The 2-D point of a 3-D point in this view
   pub fn project(self: &, p: DVec3) DVec3 { DVec3(p.dot(right), p.dot(up), p.dot(forward)) }
 }
 
-// Front, back, left, right, top and bottom, for a model facing -z with y up (the
-// front view looks along +z at the face)
+/// Front, back, left, right, top and bottom, for a model facing -z with y up (the
+/// front view looks along +z at the face)
 pub fn standardViews() List[View] {
   var out = List[View]();
   out.push(View.look(Vec3(0., 0., 1.), Vec3(0., 1., 0.)));
@@ -47,7 +51,7 @@ pub fn standardViews() List[View] {
   out
 }
 
-// n views from around the y axis, evenly, the first looking along +z
+/// n views from around the y axis, evenly, the first looking along +z
 pub fn turntableViews(n: usize) List[View] {
   var out = List[View]();
   var i = 0usize;
@@ -59,18 +63,24 @@ pub fn turntableViews(n: usize) List[View] {
   out
 }
 
-// The grid: world (x, y) in the view plane to cell (x - x0) * scale, (y - y0) * scale
+/// The grid: world (x, y) in the view plane to cell (x - x0) * scale, (y - y0) * scale
 pub struct Window {
+  /// The world x of the grid's left edge.
   pub x0: f64;
+  /// The world y of the grid's lower edge.
   pub y0: f64;
-  pub scale: f64;      // cells per unit
+  /// Cells per unit.
+  pub scale: f64;
+  /// The grid's width in cells.
   pub w: usize;
+  /// The grid's height in cells.
   pub h: usize;
 
+  /// The side of one cell, in world units.
   pub fn cell(self: &) f64 { 1.0 / scale }
 }
 
-// A window that holds both meshes in the view, the longer side 'res' cells, with a margin
+/// A window that holds both meshes in the view, the longer side `res` cells, with a margin
 pub fn windowFor(a: &PolyMesh, b: &PolyMesh, v: &View, res: usize) Window {
   var lox = 1.0e30; var loy = 1.0e30; var hix = -1.0e30; var hiy = -1.0e30;
   var pass = 0;
@@ -95,10 +105,10 @@ pub fn windowFor(a: &PolyMesh, b: &PolyMesh, v: &View, res: usize) Window {
   Window(cx - 0.5 * f64.from(w) / sc, cy - 0.5 * f64.from(h) / sc, sc, w, h)
 }
 
-// A coverage grid: one flag per cell, row by row, true where the cell is covered
+/// A coverage grid: one flag per cell, row by row, true where the cell is covered
 pub alias Cells = List[bool];
 
-// The covered cells (true) and uncovered (false) of the mesh in the view, row by row from y = y0
+/// The covered cells (true) and uncovered (false) of the mesh in the view, row by row from y = y0
 pub fn rasterize(m: &PolyMesh, v: &View, win: &Window) Cells {
   var cells = Cells.withCapacity(win.w * win.h);
   var i = 0usize;
@@ -142,6 +152,7 @@ pub fn rasterize(m: &PolyMesh, v: &View, win: &Window) Cells {
   cells
 }
 
+/// How many cells are covered.
 pub fn coveredCells(cells: &Cells) usize {
   var n = 0usize;
   var i = 0usize;
@@ -149,7 +160,7 @@ pub fn coveredCells(cells: &Cells) usize {
   n
 }
 
-// Area overlap of two coverages on one grid: cells in both over cells in either
+/// Area overlap of two coverages on one grid: cells in both over cells in either
 pub fn iou(a: &Cells, b: &Cells) f32 {
   var both = 0usize;
   var either = 0usize;
@@ -168,7 +179,7 @@ fn filled(cells: &Cells, w: usize, h: usize, x: i64, y: i64) bool {
   if x < 0 || y < 0 || x >= i64.from(w) || y >= i64.from(h) { false } else { *cells[usize.from(y) * w + usize.from(x)] }
 }
 
-// The outline of the covered cells as closed loops in the window's world units (see the top)
+/// The outline of the covered cells as closed loops in the window's world units (see the top)
 pub fn traceOutline(cells: &Cells, win: &Window) List[List[Vec2]] {
   let w = win.w;
   let h = win.h;
@@ -286,7 +297,7 @@ fn simplifyLoop(pts: &List[Vec2], tol: f64) List[Vec2] {
   out
 }
 
-// The area enclosed by the loops (outer boundaries add, holes subtract)
+/// The area enclosed by the loops (outer boundaries add, holes subtract)
 pub fn loopsArea(loops: &List[List[Vec2]]) f32 {
   var a = 0.0;
   var i = 0usize;
@@ -341,19 +352,24 @@ fn directedHausdorff(a: &List[List[Vec2]], b: &List[List[Vec2]], step: f64) f64 
   worst
 }
 
-// The Hausdorff distance between two outlines (the larger of the two directed distances)
+/// The Hausdorff distance between two outlines (the larger of the two directed distances)
 pub fn outlineHausdorff(a: &List[List[Vec2]], b: &List[List[Vec2]], step: f32) f32 {
   f32.from(maxd(directedHausdorff(a, b, f64.from(step)), directedHausdorff(b, a, f64.from(step))))
 }
 
+/// How well two silhouettes agree: their overlap, their farthest disagreement and their areas.
 pub struct SilhouetteScore {
-  pub iou: f32;             // area overlap, 0 to 1
-  pub hausdorff: f32;       // between the outlines, in the meshes' units
-  pub areaA: f32;           // the covered area of each, in squared units
+  /// Area overlap, 0 to 1.
+  pub iou: f32;
+  /// Between the outlines, in the meshes' units.
+  pub hausdorff: f32;
+  /// The covered area of each, in squared units.
+  pub areaA: f32;
+  /// The second silhouette's covered area.
   pub areaB: f32;
 }
 
-// Compare two meshes (already in the same frame) from each view
+/// Compare two meshes (already in the same frame) from each view
 pub fn compareSilhouettes(a: &PolyMesh, b: &PolyMesh, views: &List[View], res: usize) List[SilhouetteScore] {
   var out = List[SilhouetteScore]();
   var i = 0usize;

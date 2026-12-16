@@ -8,39 +8,61 @@
 // current transform before they are flattened, so a stroke's width is scaled
 // by the transform's mean scale.
 
+/// Text lines aligned to the left of their block.
 pub const TEXT_LEFT = 0u32;
+/// Text lines centred in their block.
 pub const TEXT_CENTER = 1u32;
+/// Text lines aligned to the right of their block.
 pub const TEXT_RIGHT = 2u32;
 
-// A string to draw: its anchor (the fraction ax across and ay down the text
-// block is put at x, y), size (pixels of em), colour and wrap width (0: none)
+/// A string to draw: its anchor (the fraction ax across and ay down the text
+/// block is put at x, y), size (pixels of em), colour and wrap width (0: none)
 pub struct TextOp {
+  /// The string.
   pub text: String;
+  /// Where the anchor goes, across, in pixels.
   pub x: f32;
+  /// Where the anchor goes, down, in pixels.
   pub y: f32;
+  /// The anchor's place across the text block, from 0 (left) to 1 (right).
   pub ax: f32;
+  /// The anchor's place down the text block, from 0 (top) to 1 (bottom).
   pub ay: f32;
+  /// The size of an em, in pixels.
   pub size: f32;
+  /// The text colour.
   pub color: Color;
+  /// The width at which lines wrap; 0 for no wrapping.
   pub maxWidth: f32;
+  /// The alignment of lines in the block: `TEXT_LEFT`, `TEXT_CENTER` or `TEXT_RIGHT`.
   pub align: u32;
+  /// The halo colour.
   pub outlineColor: Color;
+  /// The halo width in pixels; 0 for none.
   pub outlineWidth: f32;
 }
 
+/// A drawing surface: fill and stroke paths, shapes, lines and text through a transform, collected as triangles in a `Batch` and text to draw.
 pub struct Canvas {
+  /// The surface's width in pixels.
   pub width: f32;
+  /// The surface's height in pixels.
   pub height: f32;
+  /// The triangles drawn so far.
   pub batch: Batch;
+  /// The text drawn so far, which the caller draws with its own text renderer.
   pub texts: List[TextOp];
-  pub tolerance: f32;                 // flattening, in pixels
+  /// Flattening, in pixels.
+  pub tolerance: f32;
   ctm: Mat2D;
   stack: List[Mat2D];
 
+  /// A canvas of the given size with nothing drawn and no transform.
   pub fn make(width: f32, height: f32) Canvas {
     Canvas(width, height, Batch.make(), List[TextOp](), 0.1, Mat2D.identity(), List[Mat2D]())
   }
 
+  /// Forgets everything drawn and resets the transform.
   pub fn clear(self: &mut) {
     batch.clear();
     texts.clear();
@@ -48,17 +70,25 @@ pub struct Canvas {
     stack.clear();
   }
 
+  /// Changes the size, keeping what was drawn.
   pub fn resize(self: &mut, w: f32, h: f32) { width = w; height = h; }
 
   // ---- transform ----
+  /// Pushes the current transform, for `restore`.
   pub fn save(self: &mut) { stack.push(ctm); }
+  /// Pops the transform `save` pushed; does nothing when none is saved.
   pub fn restore(self: &mut) {
     if stack.len() > 0usize { ctm = *stack[stack.len() - 1usize]; stack.pop(); }
   }
+  /// Applies the matrix before the current transform, so it acts first on later shapes.
   pub fn transform(self: &mut, m: Mat2D) { ctm = ctm.then(m); }
+  /// Moves later drawing by (x, y).
   pub fn translate(self: &mut, x: f32, y: f32) { ctm = ctm.then(Mat2D.translation(x, y)); }
+  /// Scales later drawing by `x` across and `y` down.
   pub fn scale(self: &mut, x: f32, y: f32) { ctm = ctm.then(Mat2D.scaling(x, y)); }
+  /// Turns later drawing by `angle` radians (clockwise on a y-down screen).
   pub fn rotate(self: &mut, angle: f32) { ctm = ctm.then(Mat2D.rotation(angle)); }
+  /// The current transform.
   pub fn current(self: &) Mat2D { ctm }
 
   // The paint with its gradient points taken to pixel space
@@ -68,6 +98,7 @@ pub struct Canvas {
   }
 
   // ---- fill ----
+  /// Fills the inside of the path with the paint.
   pub fn fill(self: &mut, path: &VectorPath, paint: &Paint) {
     let pp = self.paintPx(paint);
     let contours = flatten(path, ctm, tolerance);
@@ -79,12 +110,13 @@ pub struct Canvas {
   }
 
   // ---- stroke ----
+  /// Draws the path's outline with the paint, in the style (width, ends, corners, dashes).
   pub fn stroke(self: &mut, path: &VectorPath, paint: &Paint, style: &StrokeStyle) {
     self.strokeArrows(path, paint, style, &ArrowStyle.none(), &ArrowStyle.none());
   }
 
-  // Stroke 'path'; each open subpath gets 'startArrow' at its first point and
-  // 'endArrow' at its last, the line shortened to meet the head
+  /// Stroke `path`; each open subpath gets `startArrow` at its first point and
+  /// `endArrow` at its last, the line shortened to meet the head
   pub fn strokeArrows(self: &mut, path: &VectorPath, paint: &Paint, style: &StrokeStyle, startArrow: &ArrowStyle, endArrow: &ArrowStyle) {
     let pp = self.paintPx(paint);
     let scale = ctm.meanScale();
@@ -132,36 +164,42 @@ pub struct Canvas {
   }
 
   // ---- shapes ----
+  /// Fills a rectangle with its corner at (x, y), `w` wide and `h` high, with one colour.
   pub fn fillRect(self: &mut, x: f32, y: f32, w: f32, h: f32, color: Color) {
     var p = VectorPath.make();
     p.rect(x, y, w, h);
     self.fill(&p, &Paint.solid(color));
   }
 
+  /// Fills a rectangle whose corners are rounded with radius `r`.
   pub fn fillRoundRect(self: &mut, x: f32, y: f32, w: f32, h: f32, r: f32, paint: &Paint) {
     var p = VectorPath.make();
     p.roundRect(x, y, w, h, r);
     self.fill(&p, paint);
   }
 
+  /// Outlines a rectangle whose corners are rounded with radius `r`.
   pub fn strokeRoundRect(self: &mut, x: f32, y: f32, w: f32, h: f32, r: f32, paint: &Paint, style: &StrokeStyle) {
     var p = VectorPath.make();
     p.roundRect(x, y, w, h, r);
     self.stroke(&p, paint, style);
   }
 
+  /// Fills an ellipse about (cx, cy) with radii `rx` and `ry`.
   pub fn fillEllipse(self: &mut, cx: f32, cy: f32, rx: f32, ry: f32, paint: &Paint) {
     var p = VectorPath.make();
     p.ellipse(cx, cy, rx, ry);
     self.fill(&p, paint);
   }
 
+  /// Outlines an ellipse about (cx, cy) with radii `rx` and `ry`.
   pub fn strokeEllipse(self: &mut, cx: f32, cy: f32, rx: f32, ry: f32, paint: &Paint, style: &StrokeStyle) {
     var p = VectorPath.make();
     p.ellipse(cx, cy, rx, ry);
     self.stroke(&p, paint, style);
   }
 
+  /// Strokes a straight line from (x0, y0) to (x1, y1).
   pub fn line(self: &mut, x0: f32, y0: f32, x1: f32, y1: f32, paint: &Paint, style: &StrokeStyle) {
     var p = VectorPath.make();
     p.moveTo(x0, y0);
@@ -170,25 +208,27 @@ pub struct Canvas {
   }
 
   // ---- text ----
-  // Text with the point (ax, ay) of its block (fractions across and down) at (x, y)
+  /// Text with the point (ax, ay) of its block (fractions across and down) at (x, y)
   pub fn text(self: &mut, s: &str, x: f32, y: f32, ax: f32, ay: f32, size: f32, color: Color) {
     let p = ctm.apply(Vec2(x, y));
     texts.push(TextOp(String.from(s), p.x, p.y, ax, ay, size * ctm.meanScale(), color, 0., TEXT_LEFT,
       Color(0., 0., 0., 0.), 0.));
   }
 
+  /// Text wrapped at `maxWidth` and aligned by `align`, with the anchor (ax, ay) of its block at (x, y).
   pub fn textBlock(self: &mut, s: &str, x: f32, y: f32, ax: f32, ay: f32, size: f32, color: Color, maxWidth: f32, align: u32) {
     let p = ctm.apply(Vec2(x, y));
     texts.push(TextOp(String.from(s), p.x, p.y, ax, ay, size * ctm.meanScale(), color, maxWidth * ctm.meanScale(), align,
       Color(0., 0., 0., 0.), 0.));
   }
 
-  // The same with a coloured outline (a halo, so a label reads over lines)
+  /// The same with a coloured outline (a halo, so a label reads over lines)
   pub fn textHalo(self: &mut, s: &str, x: f32, y: f32, ax: f32, ay: f32, size: f32, color: Color, halo: Color, haloWidth: f32) {
     let p = ctm.apply(Vec2(x, y));
     texts.push(TextOp(String.from(s), p.x, p.y, ax, ay, size * ctm.meanScale(), color, 0., TEXT_LEFT, halo, haloWidth));
   }
 
+  /// The triangles drawn so far.
   pub fn triangleCount(self: &) usize { batch.triangleCount() }
 }
 

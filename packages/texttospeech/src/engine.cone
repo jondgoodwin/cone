@@ -38,18 +38,23 @@ fn newSt(ws: u32) St {
   St(true, ws, List[String](), List[u32](), List[u32](), List[usize](), List[bool]())
 }
 
-// One of the intermediate tensors of a synthesis, read back for a test
+/// One of the intermediate tensors of a synthesis, read back for a test
 pub struct Probe {
+  /// The tensor's name.
   pub name: String;
+  /// Its values.
   pub data: List[f32];
 }
 
-// What a synthesis gives
+/// What a synthesis gives
 pub struct Spoken {
+  /// The speech, mono f32 samples at `SAMPLE_RATE`.
   pub audio: List[f32];
-  // the duration of each phoneme (with the two padding tokens), in frames of 600 samples
+  /// the duration of each phoneme (with the two padding tokens), in frames of 600 samples
   pub durations: List[u32];
+  /// The pitch contour the source was made from.
   pub f0: List[f32];
+  /// The intermediate tensors, kept only when `Engine.debug` is on.
   pub probes: List[Probe];
 }
 
@@ -75,22 +80,26 @@ fn name3(a: &str, n: usize, b: &str) String {
   s
 }
 
-// Why a model, voice or text could not be loaded or said: the whole line, "texttospeech: " first
+/// Why a model, voice or text could not be loaded or said: the whole line, "texttospeech: " first
 pub struct TextToSpeechError is Error, Sendable {
+  /// The whole line, "texttospeech: " first.
   pub reason: String;
 
+  /// Write the reason as text.
   pub fn toText(self: &, out: &uni TextOut) { out <- reason.view(); }
 
-  // What '?' makes of a model file that could not be read ("texttospeech: " in front), or of the lexicons failing to
-  // load (their own line, "englishphonemes: ...")
+  /// What '?' makes of a model file that could not be read ("texttospeech: " in front), or of the lexicons failing to
+  /// load (their own line, "englishphonemes: ...")
   pub fn fromSafetensors overload from(e: SafetensorsError) TextToSpeechError {
     var m = String.from("texttospeech: ");
     m <- (String() <- e).view();
     TextToSpeechError(m)
   }
+  /// What `?` makes of a failure of the phoneme conversion.
   pub fn fromPhonemes overload from(e: PhonemesError) TextToSpeechError { TextToSpeechError(String() <- e) }
 }
 
+/// The speech model on the GPU: its weights, kernels and timing counters. `Speaker` is the usual way to use it.
 pub struct Engine {
   kernels: Kernels;
   llm: llmkernels.Kernels;
@@ -99,18 +108,20 @@ pub struct Engine {
   // the weights' buffer between jobs (none while a job holds it)
   held: List[Buffer];
   vocab: Dict[String, u32];
-  // wall time over syntheses (nanoseconds): each stage's recording on the CPU, its wait for the GPU, the CPU steps
+  /// wall time over syntheses (nanoseconds): each stage's recording on the CPU, its wait for the GPU, the CPU steps
   pub recordNanos: i64;
+  /// Wall time over syntheses spent waiting for the GPU, nanoseconds.
   pub gpuNanos: i64;
+  /// Wall time over syntheses spent in CPU steps, nanoseconds.
   pub cpuNanos: i64;
-  // keep the intermediate tensors in 'Spoken.probes' (for the tests)
+  /// keep the intermediate tensors in 'Spoken.probes' (for the tests)
   pub debug: bool;
-  // for the tests: a pitch curve for the source to use in place of the one the predictor made (the source's phase is
-  // a running sum of F0 times 2 pi times 300, so rounding in F0 is amplified a hundred thousand times; a test that
-  // checks the layers after the source gives it PyTorch's F0). Empty: the predictor's.
+  /// for the tests: a pitch curve for the source to use in place of the one the predictor made (the source's phase is
+  /// a running sum of F0 times 2 pi times 300, so rounding in F0 is amplified a hundred thousand times; a test that
+  /// checks the layers after the source gives it PyTorch's F0). Empty: the predictor's.
   pub f0ForSource: List[f32];
 
-  // Load the model and its tables from 'dir' (the folder that holds kokoro-v1_0.safetensors and vocab.tsv)
+  /// Load the model and its tables from 'dir' (the folder that holds kokoro-v1_0.safetensors and vocab.tsv)
   pub fn open(device: &uni Device, dir: &str) Result[Engine, TextToSpeechError] {
     let loaded = Weights.load(device, dir)?;
     let weights, buf = loaded;
@@ -148,8 +159,8 @@ pub struct Engine {
     Ok[Engine, TextToSpeechError](Engine(kernels, llm, Works.make(), weights, held, vocab, 0i64, 0i64, 0i64, false, List[f32]()))
   }
 
-  // The ids of the model's tokens for a phoneme string (characters it has no id for are left out), with the two
-  // padding tokens at the ends
+  /// The ids of the model's tokens for a phoneme string (characters it has no id for are left out), with the two
+  /// padding tokens at the ends
   pub fn tokens(self: &, phonemes: &str) List[u32] {
     var ids = List[u32]();
     ids.push(0u32);
@@ -708,8 +719,8 @@ pub struct Engine {
     held.pop() || zeroed(device, 1usize)
   }
 
-  // Say a string of phonemes in a voice's style (256 floats) at a speed (1.0 normal, more is faster). 'noise' is the
-  // source generator's randomness; none: drawn from 'rng'.
+  /// Say a string of phonemes in a voice's style (256 floats) at a speed (1.0 normal, more is faster). 'noise' is the
+  /// source generator's randomness; none: drawn from 'rng'.
   pub fn synthesize(self: &uni, device: &uni Device, phonemes: &str, style: &Array[f32], speed: f32, rng: &uni Rng,
       noise: Option[SourceNoise]) Result[Spoken, TextToSpeechError] {
     let t0 = Instant.now();
