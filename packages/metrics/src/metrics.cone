@@ -24,14 +24,14 @@
 //   other memory, which is what 'relaxed' means; a scrape may therefore see
 //   one thread's update to a histogram's bucket before its sum, and the next
 //   scrape sees both (the same as Prometheus's own clients).
-// - THE ONLY LOCKS are a family's, taken by 'with' to find or make a child, and
+// - THE ONLY LOCKS are a family's, taken by 'labels' to find or make a child, and
 //   the registry's, taken by a registration and by 'render'. A family's
 //   children, once handed out, are used lock-free. The family lock is also
 //   taken by 'render' while it copies that family's numbers out.
 // - A LABEL SET is a fixed list of label names, set at registration, and one
 //   child metric for each list of values. A family holds at most 'labelCap'
 //   children (10,000 unless 'Registry.makeWithCap' says otherwise). One more
-//   is not made: 'with' answers a child that belongs to no family (it takes
+//   is not made: 'labels' answers a child that belongs to no family (it takes
 //   updates and is never rendered) and adds one to 'metrics_dropped_total',
 //   which every registry registers first. The same happens when the number of
 //   values is not the number of names. Memory therefore cannot grow without
@@ -316,7 +316,7 @@ fn histogramOf(f: &Family) Histogram {
   }
 }
 
-// Whether 'with' may make a child for these values; counts a refusal
+// Whether 'labels' may make a child for these values; counts a refusal
 fn noStrs() Array[&str, 0] {
   let a = Array[&str, 0]() <- fill "";
   a
@@ -335,7 +335,7 @@ fn mayMake(f: &Family, ch: &Children, values: &Array[&str]) bool {
   true
 }
 
-/// A counter for each list of label values. 'with' finds the child or makes it
+/// A counter for each list of label values. 'labels' finds the child or makes it
 /// under a short lock; hold the child and update it lock-free.
 pub struct CounterFamily {
   fam: Arc[imm, Family];
@@ -367,7 +367,7 @@ pub struct CounterFamily {
 pub struct GaugeFamily {
   fam: Arc[imm, Family];
 
-  /// The child for these values; see CounterFamily.with
+  /// The child for these values; see CounterFamily.labels
   pub fn labels(self: &, values: &Array[&str]) Arc[imm, Gauge] {
     let f = &*fam;
     let ch = &uni *f.state;
@@ -392,7 +392,7 @@ pub struct GaugeFamily {
 pub struct HistogramFamily {
   fam: Arc[imm, Family];
 
-  /// The child for these values; see CounterFamily.with
+  /// The child for these values; see CounterFamily.labels
   pub fn labels(self: &, values: &Array[&str]) Arc[imm, Histogram] {
     let f = &*fam;
     let ch = &uni *f.state;
