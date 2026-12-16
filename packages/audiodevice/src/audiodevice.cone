@@ -1,38 +1,65 @@
-// The audiodevice package: audiomixer's output to the
-// speakers, over SDL3's audio streams. A program reaches it with 'import
-// audiodevice' and gets `Device.start`, which opens the system's default
-// playback device (or whichever SDL_AUDIODRIVER names; "dummy" plays
-// nothing) and starts a feeder thread that runs audiomixer's `Engine`.
-//
-// The model, and why: SDL3 offers a callback or a push stream. A callback is
+//! Plays audiomixer's output through the speakers, over SDL3's audio streams.
+//!
+//! [`Device.start`] opens the system's default playback device (or whichever `SDL_AUDIODRIVER` names; `dummy` plays
+//! nothing) and starts a feeder thread that runs audiomixer's `Engine`. It answers a [`Started`]: the [`Device`], and the
+//! `Control` with which the game thread tells the mixer what to play. The `Control` belongs to the game thread. Stop the
+//! device with [`Device.stop`] before dropping the `Control`, since the mixer reads the sounds the `Control` owns.
+//!
+//! ```cone
+//! mod app;
+//!
+//! import thread;
+//! import time use Duration;
+//! import audiomixer use *;
+//! import audiodevice use *;
+//!
+//! fn main() i32 {
+//!   match Device.start(48000u32, 32u32, 40u32) {
+//!     case var Ok(s) {
+//!       s.control.setBusGain(BUS_MASTER, 0.6, 0.);
+//!       s.control.playSynth(SYNTH_WIND, 1u32, BUS_AMBIENCE, 0.6, 0.35, 0., 0i32);
+//!       thread.sleep(Duration.fromMillis(2000));
+//!       let device, var control = s.(device, control);
+//!       device.stop(&uni control)
+//!     }
+//!     case is Err { 1i32 }
+//!   }
+//! }
+//! ```
+//!
+//! ## Latency
+//!
+//! `start` takes the device's rate, the number of voices of the mixer and `aheadMs`, how many milliseconds of sound to keep
+//! queued ahead of the speakers. The price of a longer `aheadMs` is latency: 40 ms is fair, and one rendered block is 10 ms,
+//! plus the device's own buffer. Too short a lead shows as underruns (below).
+//!
+//! ## Which device
+//!
+//! `Device.start` opens the default one. [`Device.startOn`] takes a list of substrings and opens the first playback device
+//! (in SDL's order) whose name contains any of them, ignoring case. It falls back to the default when none does, or when
+//! the one that did would not open. [`Started.deviceName`] says which opened: `None` for the default, which is not looked
+//! up. [`playbackNames`] lists the names. The choice is made on the calling thread.
+//!
+//! ## Counters
+//!
+//! The feeder counts as it goes, and any thread reads the counts through the `Device`: [`Device.blocksPut`],
+//! [`Device.underruns`] and [`Device.worstWakeLateUs`]. An underrun is the stream found empty when the feeder woke to refill
+//! it, after the first block has been put (the start-up fill is not one): SDL's thread had nothing left to play. The worst
+//! wake lateness is how much longer than its 2 ms a sleep of the feeder took, the largest so far, in microseconds.
+
+// How it is built, and why: SDL3 offers a callback or a push stream. A callback is
 // a C function pointer that SDL calls from its own audio thread; Cone has
 // no way to hand one over yet, and would put Cone code on a thread the
 // runtime does not know. The push stream needs none: the feeder thread, a
 // Cone thread, asks `GetAudioStreamQueued` how many bytes wait in the
 // stream, and while fewer than 'ahead' milliseconds' worth do, drains the
 // command queue, renders a block of the mixer and `PutAudioStreamData`s it.
-// SDL's own audio thread copies from the stream to the device. The price is
-// latency: 'ahead' (40 ms is fair, one block is 10 ms) plus the device's
-// buffer. The mixer's render never allocates; this loop allocates its block
-// buffer once. It sleeps (2 ms) when the stream is full enough, which is
-// also what lets a build run it as a test with the dummy driver.
-//
-// Which device: `Device.start` opens the default one. `Device.startOn` takes a
-// list of substrings and opens the first playback device (in SDL's order)
-// whose name contains any of them, ignoring case, and falls back to the
-// default when none does, or when the one that did would not open; `Started.deviceName` says which opened (None for
-// the default, which is not looked up). `playbackNames` lists the names. The choice is made on the
-// calling thread and the feeder is handed the device id.
-//
-// The Control that talks to the mixer is returned by `start` and belongs to
-// the game thread. Stop the device with `Device.stop` before dropping the
-// Control, since the mixer reads the sounds the Control owns.
-//
-// COUNTERS. The feeder writes three counts as it goes, and any thread reads them through the Device
-// (`blocksPut`, `underruns`, `worstWakeLateUs`). An underrun is the stream found empty when the feeder woke to
-// refill it, after the first block has been put (the start-up fill is not one): SDL's thread had nothing left to
-// play. The worst wake lateness is how much longer than its 2 ms a sleep of the feeder took, the largest so far, in
-// microseconds. None of this runs on SDL's thread: the feeder only reads `GetAudioStreamQueued`, as it already did.
+// SDL's own audio thread copies from the stream to the device. The mixer's
+// render never allocates; this loop allocates its block buffer once. It
+// sleeps (2 ms) when the stream is full enough, which is also what lets a
+// build run it as a test with the dummy driver. The device is chosen on the
+// calling thread and the feeder is handed the device id. The feeder only reads
+// `GetAudioStreamQueued` for the counters; none of it runs on SDL's thread.
 
 mod audiodevice;
 
@@ -47,10 +74,12 @@ import audiomixer use *;
 // Frames the feeder renders at a time: 10 ms at 48 kHz
 const BLOCK_FRAMES = 480usize;
 
-// Why a device did not start
+/// Why a device did not start
 pub struct DeviceError is Error {
-  pub reason: i32;      // 1: SDL's audio would not start, 2: the stream would not open, 3: the feeder died
+  /// 1: SDL's audio would not start, 2: the stream would not open, 3: the feeder died
+  pub reason: i32;
 
+  /// Writes the reason in words
   pub fn toText(self: &, out: &uni TextOut) {
     if reason == 1i32 { out <- "SDL's audio would not start"; return; }
     if reason == 2i32 { out <- "the audio stream would not open"; return; }
@@ -120,11 +149,14 @@ fn feeder(init: Feed) i32 {
   0i32
 }
 
-// A running device and the game thread's way to drive it
+/// A running device and the game thread's way to drive it
 pub struct Started {
+  /// The device, to read its counters and to stop
   pub device: Device;
+  /// The game thread's way to tell the mixer what to play
   pub control: Control;
-  pub deviceName: Option[String];   // the playback device's name when 'startOn' matched one; None for the default device
+  /// The playback device's name when `startOn` matched one; `None` for the default device
+  pub deviceName: Option[String];
 }
 
 // A byte's lower case (ASCII only)
@@ -188,7 +220,7 @@ fn playbackDevices(ids: &uni List[u32], names: &uni List[String]) {
   sdl.QuitSubSystem(sdl.INIT_AUDIO);
 }
 
-// The names of the system's playback devices (what SDL3 hears of; silent)
+/// The names of the system's playback devices (what SDL3 hears of; silent)
 pub fn playbackNames() List[String] {
   var ids = List[u32]();
   var names = List[String]();
@@ -196,28 +228,32 @@ pub fn playbackNames() List[String] {
   names
 }
 
+/// An open playback device and the feeder thread that fills it from the mixer.
+///
+/// Get one from [`Device.start`] or [`Device.startOn`]; the counters may be read from any thread.
 pub struct Device {
   worker: Option[thread.Thread[i32]];
+  /// The sample rate in Hz the device was opened at
   pub rate: u32;
   counts: Arc[imm, Counts];
 
-  // Blocks (10 ms each) the feeder has put in the stream
+  /// Blocks (10 ms each) the feeder has put in the stream
   pub fn blocksPut(self: &) u64 { counts.blocksPut.load() }
-  // Times the feeder found the stream empty when it woke, after the first block: the device ran dry
+  /// Times the feeder found the stream empty when it woke, after the first block: the device ran dry
   pub fn underruns(self: &) u64 { counts.underruns.load() }
-  // The longest a 2 ms sleep of the feeder has overrun, in microseconds
+  /// The longest a 2 ms sleep of the feeder has overrun, in microseconds
   pub fn worstWakeLateUs(self: &) u64 { counts.worstWakeLateUs.load() }
 
-  // Open the default playback device at 'rate' Hz stereo and start feeding
-  // it from a mixer of 'voices' voices, keeping 'aheadMs' of sound queued.
-  // Answers the device and the game thread's Control, or why not.
+  /// Open the default playback device at `rate` Hz stereo and start feeding
+  /// it from a mixer of `voices` voices, keeping `aheadMs` of sound queued.
+  /// Answers the device and the game thread's Control, or why not.
   pub fn start(rate: u32, voices: u32, aheadMs: u32) Result[Started, DeviceError] {
     Device.open(sdl.AUDIO_DEVICE_DEFAULT_PLAYBACK, None[String], rate, voices, aheadMs)
   }
 
-  // As 'start', but on the first playback device whose name contains any of
-  // 'wants' (case-insensitive); with none matching (or none listed) it opens the
-  // default, and the Started's 'deviceName' is None.
+  /// As `start`, but on the first playback device whose name contains any of
+  /// `wants` (case-insensitive); with none matching (or none listed) it opens the
+  /// default, and the Started's `deviceName` is None.
   pub fn startOn(wants: &List[String], rate: u32, voices: u32, aheadMs: u32) Result[Started, DeviceError] {
     // Device ids belong to the audio subsystem's run: SDL numbers them afresh each time it starts, so an
     // id listed under one run is "Invalid audio device instance ID" under the next. This call holds its
@@ -268,8 +304,8 @@ pub struct Device {
     Ok[Started, DeviceError](Started(Device(Some(worker), rate, counts), c, name))
   }
 
-  // Stop feeding, close the device and wait for the feeder to end. 'control'
-  // must be the one `start` gave; its sounds may be dropped afterwards. The device is given up.
+  /// Stop feeding, close the device and wait for the feeder to end. `control`
+  /// must be the one `start` gave; its sounds may be dropped afterwards. The device is given up.
   pub fn stop(self, control: &uni Control) i32 {
     var sent = false;
     while !sent {
