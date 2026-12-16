@@ -1,0 +1,102 @@
+// The order in which a GenPool's entries die, and what dies with them. Each Fin records its death by appending
+// its digit to 'log', so a log of 312 says 3 died, then 1, then 2. Every expected log is worked out by hand:
+// - 'remove' finalizes its entry at once, exactly once: the entry's 'final', then the owners its fields hold;
+// - an entry already removed is not finalized again, by a second 'remove' or by the pool's death;
+// - the pool's death finalizes every entry still in it in cell order (not the order they were added);
+// - the block growing moves entries without finalizing any;
+// - a pool inside a pool: removing the inner pool is its death, which finalizes its entries.
+// (The same checks the retired package 'pool' made in its finalize test.)
+
+mod finalizeorder;
+
+import testing use *;
+import pools use *;
+
+var @threadlocal log = 0i64;
+fn note(d: i64) { log = log * 10i64 + d; }
+
+struct Fin {
+  pub n: i64;
+  fn final(self: &uni) { note(n); }
+}
+
+fn removeOnce() {
+  var p = GenPool[Fin]();
+  let a = p.add(Fin(1));
+  let b = p.add(Fin(2));
+  let c = p.add(Fin(3));
+  p.remove(b);
+  expectInt(log, 2, "remove finalizes its entry at once");
+  p.remove(b);
+  expectInt(log, 2, "and a second remove does not again");
+}
+
+// Cell 0 is removed and taken by 4, so cell order is 4, 2, 3
+fn cellOrder() {
+  var p = GenPool[Fin]();
+  let a = p.add(Fin(1));
+  p.add(Fin(2));
+  p.add(Fin(3));
+  p.remove(a);
+  p.add(Fin(4));
+  log = 0;
+}
+
+var @threadlocal counted = 0i64;
+struct Count {
+  pub n: i64;
+  fn final(self: &uni) { counted = counted + 1i64; }
+}
+
+// Twenty entries grow the first block of 16 once, moving them
+fn growsThenDies() {
+  var p = GenPool[Count]();
+  var i = 1i64;
+  while i <= 20i64 { p.add(Count(i)); i = i + 1i64; }
+  expectInt(counted, 0, "growing finalizes nothing");
+}
+
+// An entry with an owning field: removing it releases what the field holds
+struct HoldsUni { pub n: i64; pub o: Uni[Fin]; fn final(self: &uni) { note(n); } }
+
+fn owners() {
+  var p = GenPool[HoldsUni]();
+  let a = p.add(HoldsUni(1, Uni[Fin](2)));
+  p.add(HoldsUni(3, Uni[Fin](4)));
+  p.remove(a);
+  expectInt(log, 12, "the entry, then the owner its field held");
+  log = 0;
+}
+
+fn nested() {
+  var outer = GenPool[GenPool[Fin]]();
+  var one = GenPool[Fin]();
+  one.add(Fin(1));
+  one.add(Fin(2));
+  var two = GenPool[Fin]();
+  two.add(Fin(3));
+  let h1 = outer.add(one);
+  let h2 = outer.add(two);
+  expectInt(log, 0, "moving pools in finalizes nothing");
+  outer.remove(h1);
+  expectInt(log, 12, "an inner pool removed: its entries die");
+  log = 0;
+}
+
+fn main() i32 {
+  removeOnce();
+  expectInt(log, 213, "the pool's death: 1 and 3 in cell order; 2 not again");
+  log = 0;
+  cellOrder();
+  expectInt(log, 423, "in cell order, not the order they were added");
+  log = 0;
+  growsThenDies();
+  expectInt(counted, 20, "each entry once, after the moves");
+  owners();
+  expectInt(log, 34, "the pool's death releases the owners its entries hold");
+  log = 0;
+  nested();
+  expectInt(log, 3, "the outer pool's death: the inner pool left, and its entry");
+  log = 0;
+  done()
+}

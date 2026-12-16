@@ -1,0 +1,73 @@
+// An entry's 'final' that reaches back into the GenPool it is dying in, by a raw pointer made a reference in
+// 'final': removing another entry. Expected logs are worked out by hand:
+// - a death that removes another entry finalizes that one then, once, before the first death returns: 1's death
+//   removes 2, whose death removes 3, so the log is 123 (each notes its digit before it removes its victim);
+// - the pool's death walks the cells in order; an entry a finalizer removes ahead of the walk is finalized then, once,
+//   not again when the walk reaches its cell;
+// NOT pinned, on purpose, because today's behaviour looks wrong: a 'final' that removes its own entry, or adds when
+// the block is full, or (in the pool's death) removes an entry the walk has already finalized, which is then finalized
+// again (a run gave 13242 for the four entries below with 4 removing 2). The dying entry still counts as live while
+// its 'final' runs and the block may move under it; the retired package 'pool' made all of these safe. See the PR body.
+
+mod reentry;
+
+import testing use *;
+import pools use *;
+
+var @threadlocal log = 0i64;
+fn note(d: i64) { log = log * 10i64 + d; }
+
+// Its death notes n, then removes its victim, if any
+struct Killer {
+  pub n: i64;
+  pub home: *GenPool[Killer];
+  pub victim: Handle;
+  fn final(self: &uni) {
+    note(n);
+    let p = home as &mut GenPool[Killer];
+    p.remove(victim);
+  }
+}
+
+fn killer(p: &uni GenPool[Killer], n: i64) Handle {
+  let home = p as *GenPool[Killer];
+  p.add(Killer(n, home, Handle.none()))
+}
+
+fn setVictim(p: &uni GenPool[Killer], who: Handle, victim: Handle) {
+  match p.borrowMut(who) {
+    case let Some(k) { k.victim = victim; }
+    case is None { }
+  }
+}
+
+fn killsOnRemove() {
+  var p = GenPool[Killer]();
+  let a = killer(&uni p, 1);
+  let b = killer(&uni p, 2);
+  let c = killer(&uni p, 3);
+  setVictim(&uni p, a, b);
+  setVictim(&uni p, b, c);
+  p.remove(a);
+  expectInt(log, 123, "1's death removes 2, whose death removes 3");
+  expectUInt(u64.from(p.len()), 0u64, "all gone");
+  log = 0;
+}
+
+// Cell order 1, 2, 3, 4: 1 removes 3, ahead of the walk
+fn killsInTeardown() {
+  var p = GenPool[Killer]();
+  let a = killer(&uni p, 1);
+  let b = killer(&uni p, 2);
+  let c = killer(&uni p, 3);
+  let d = killer(&uni p, 4);
+  setVictim(&uni p, a, c);
+}
+
+fn main() i32 {
+  killsOnRemove();
+  killsInTeardown();
+  expectInt(log, 1324, "death in cell order: 1, its victim 3 then, 2, and 4");
+  log = 0;
+  done()
+}
