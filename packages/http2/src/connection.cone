@@ -294,7 +294,7 @@ struct Budget {
 }
 
 // One more event: whether that passes the budget
-fn spend(b: &mut Budget, now: Instant, interval: Duration, max: u32) bool {
+fn spend(b: &uni Budget, now: Instant, interval: Duration, max: u32) bool {
   if now - b.since >= interval {
     b.count = 0u32;
     b.since = now;
@@ -478,7 +478,7 @@ pub struct Connection is Move {
   /// Bytes that arrived, at `at`: every whole frame among them is acted on
   /// now. An empty buffer says the peer has finished sending. More than
   /// readCredit() is a program error.
-  pub fn handleInput(self: &mut, buf: IoBuf, at: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn handleInput(self: &uni, buf: IoBuf, at: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     now = at;
     let n = buf.len();
     if n == 0usize {
@@ -501,7 +501,7 @@ pub struct Connection is Move {
   /// Body frames are cut here, a frame at a time from each
   /// stream in turn, as the windows allow. Take again only once the last send
   /// is done: the control-frame flood bound counts what is taken in between.
-  pub fn pollTransmit(self: &mut, at: Instant) Chain {
+  pub fn pollTransmit(self: &uni, at: Instant) Chain {
     now = at;
     if noBuffer || writer.isStarved() {return self.overloaded();}
     self.schedule();
@@ -539,7 +539,7 @@ pub struct Connection is Move {
   }
 
   /// The driver woke at `at`: a deadline passed is acted on.
-  pub fn handleTimeout(self: &mut, at: Instant) {
+  pub fn handleTimeout(self: &uni, at: Instant) {
     now = at;
     if failed || closed {return;}
     if settingsOut > 0u32 && at >= settingsAt {
@@ -548,7 +548,7 @@ pub struct Connection is Move {
   }
 
   /// The next event (see the package guide, EVENTS)
-  pub fn pollEvent(self: &mut) Event {
+  pub fn pollEvent(self: &uni) Event {
     // Reading stopped at blockLimit: on again once the program has released enough
     if stalled && blockHeld < blockLimit {self.process();}
     match events.popFront() {
@@ -580,10 +580,10 @@ pub struct Connection is Move {
   /// The program is done with n bytes of a stream's body, handed out in Data
   /// events: the stream's window gets them back (the connection's got them
   /// back as they arrived)
-  pub fn release(self: &mut, stream: u32, n: usize) {
+  pub fn release(self: &uni, stream: u32, n: usize) {
     let slot = self.slotOf(stream);
     if slot.isNone() {return;}
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let k = if n > s.outstanding {s.outstanding} else {n};
     // The blocks' capacity charged for them goes back in proportion (all of it with the last byte)
     if s.held > 0usize {
@@ -624,7 +624,7 @@ pub struct Connection is Move {
   // abandoned) holds credit only for the bytes its owner has not yet
   // released (never under the floor): the rest of what it drew goes back to
   // the spare
-  fn shrink(self: &mut, s: &mut Stream) {
+  fn shrink(self: &uni, s: &uni Stream) {
     let held = u64.from(s.outstanding);
     let keep = if held > u64.from(floor) {held - u64.from(floor)} else {0u64};
     if s.drawn > keep {
@@ -638,7 +638,7 @@ pub struct Connection is Move {
   // release (so a connection of stalled streams cannot spend what a reading
   // stream grows by). With the spare spent, or no room to say so, it keeps
   // its floor
-  fn firstGrant(self: &mut, s: &mut Stream) {
+  fn firstGrant(self: &uni, s: &uni Stream) {
     if s.recvDone || s.headRequest || failed || closed {return;}
     let first = if firstWindow < u64.from(cfg.streamWindow) {firstWindow} else {u64.from(cfg.streamWindow)};
     var grant = if first > u64.from(floor) {first - u64.from(floor)} else {0u64};
@@ -763,7 +763,7 @@ pub struct Connection is Move {
   /// queued meanwhile. Anything but canSendRequest() is a program error, and
   /// so are CONNECT, an empty scheme, target or authority, and a field the
   /// core writes itself or HTTP/2 does not have.
-  pub fn sendRequest(self: &mut, head: RequestHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32 {
+  pub fn sendRequest(self: &uni, head: RequestHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32 {
     if !clientRole {panic("http2: sendRequest on a server's connection", file, line);}
     if !self.canSendRequest() {panic("http2: sendRequest when canSendRequest() is false", file, line);}
     var f = List[HeaderField]();
@@ -772,7 +772,7 @@ pub struct Connection is Move {
     nextLocal = nextLocal + 2u32;
     let slot = streams.add(newStream(id, true, peerWindow, i64.from(floor), self.takeLists()));
     byId.insert(id, slot);
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     s.fields = f;
     s.announced = true;
     s.headRequest = head.method == Method.Head;
@@ -790,17 +790,17 @@ pub struct Connection is Move {
   /// A server's response to a stream's request: its head now, its body (if
   /// any) by sendData and finish. A stream that has ended meanwhile (reset)
   /// drops it; one not a request's, or answered already, is a program error.
-  pub fn sendResponse(self: &mut, stream: u32, head: ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn sendResponse(self: &uni, stream: u32, head: ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.respondWith(stream, &head, body, file, line);
   }
 
   /// The same, the head only read: its owner keeps it (and refills it for the next response)
-  pub fn respondWith(self: &mut, stream: u32, head: &ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn respondWith(self: &uni, stream: u32, head: &ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http2: sendResponse on a client's connection", file, line);}
     if failed || closed {return;}
     let slot = self.slotOf(stream);
     if slot.isNone() {return;}
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.sendDone {return;}
     if s.responded {panic("http2: sendResponse on a stream already answered", file, line);}
     let status = head.status;
@@ -808,7 +808,7 @@ pub struct Connection is Move {
     let noBody = s.headRequest || status == 204u16 || status == 304u16;
     let length = if body.isSized() && status != 204u16 && status != 304u16 {Some[u64](body.length)} else {None[u64]};
     fields.clear();
-    responseFields(head, length, &mut fields, file, line);
+    responseFields(head, length, &uni fields, file, line);
     let end = noBody || body.isEmpty() || (body.isSized() && body.length == 0u64);
     self.writeBlock(stream, end);
     s.responded = true;
@@ -823,17 +823,17 @@ pub struct Connection is Move {
   }
 
   /// A server's interim response, a 1xx other than 101, before its final one.
-  pub fn sendInterim(self: &mut, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn sendInterim(self: &uni, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http2: sendInterim on a client's connection", file, line);}
     if failed || closed {return;}
     if head.status < 100u16 || head.status > 199u16 || head.status == 101u16 {panic("http2: sendInterim takes a 1xx other than 101", file, line);}
     let slot = self.slotOf(stream);
     if slot.isNone() {return;}
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.sendDone {return;}
     if s.responded {panic("http2: sendInterim after the final response", file, line);}
     fields.clear();
-    responseFields(&head, None, &mut fields, file, line);
+    responseFields(&head, None, &uni fields, file, line);
     self.writeBlock(stream, false);
   }
 
@@ -848,11 +848,11 @@ pub struct Connection is Move {
   /// or past a Content-Length, is a program error. A buffer no longer than
   /// the peer's SETTINGS_MAX_FRAME_SIZE, sent with window to spare, goes out
   /// as one frame's payload without a copy; a longer one is cut, copying.
-  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if failed || closed {return None;}
     let slot = self.slotOf(stream);
     if slot.isNone() {return None;}
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.sendDone {return None;}
     if !s.bodyFollows || s.finishing {panic("http2: sendData with no body being sent", file, line);}
     let n = buf.len();
@@ -867,7 +867,7 @@ pub struct Connection is Move {
     // 8-byte writes would hold 512 times that
     var joined = false;
     if s.outQ.len() > 0usize {
-      let tail = &mut s.outQ[s.outQ.len() - 1usize];
+      let tail = &uni s.outQ[s.outQ.len() - 1usize];
       if tail.room() >= n {
         let k = tail.append(buf.view());
         joined = true;
@@ -882,20 +882,20 @@ pub struct Connection is Move {
   /// A stream's body is whole: END_STREAM once its queue is sent. Nothing to
   /// do (ended, finished) does nothing; short of a Content-Length is a
   /// program error.
-  pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.finishWith(stream, HttpHeaders(), file, line);
   }
 
   /// The body is whole, and these trailer fields follow it.
-  pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finishWith(self: &uni, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if failed || closed {return;}
     let slot = self.slotOf(stream);
     if slot.isNone() {return;}
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.sendDone || !s.bodyFollows || s.finishing {return;}
     if s.sized && s.left != 0u64 {panic("http2: finish short of the body's Content-Length", file, line);}
     if !trailers.isEmpty() {
-      putRegular(&trailers, &mut s.trailerFields, file, line);
+      putRegular(&trailers, &uni s.trailerFields, file, line);
       s.hasTrailers = true;
     }
     s.finishing = true;
@@ -913,11 +913,11 @@ pub struct Connection is Move {
   /// NO_ERROR on a server stream whose `finish` was called but whose last
   /// frame is still queued waits for that frame, then resets (the answer is
   /// not dropped)
-  pub fn reset(self: &mut, stream: u32, code: ErrorCode) {
+  pub fn reset(self: &uni, stream: u32, code: ErrorCode) {
     if failed || closed {return;}
     let slot = self.slotOf(stream);
     if slot.isNone() {return;}
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.sendDone && s.recvDone {return;}
     if code.value() == 0u32 && !s.ours && !s.sendDone && s.finishing {
       s.stopAfter = true;
@@ -934,11 +934,11 @@ pub struct Connection is Move {
   }
 
   /// reset with CANCEL: the program no longer wants the stream.
-  pub fn cancel(self: &mut, stream: u32) {self.reset(stream, ErrorCode.Cancel);}
+  pub fn cancel(self: &uni, stream: u32) {self.reset(stream, ErrorCode.Cancel);}
 
   /// A PING with these eight bytes; its answer comes as a Pong event. False
   /// when control frames are past their bound, untaken.
-  pub fn ping(self: &mut, data: u64) bool {
+  pub fn ping(self: &uni, data: u64) bool {
     if failed || closed {return false;}
     if !writer.ping(data, false) {return false;}
     pingsOut = pingsOut + 1u32;
@@ -952,7 +952,7 @@ pub struct Connection is Move {
   /// when the PING comes back (a round trip, so whatever the client sent
   /// before it has arrived) a second GOAWAY naming the last stream it took;
   /// a client sends GOAWAY at once, and its waiting requests are refused.
-  pub fn shutdown(self: &mut) {
+  pub fn shutdown(self: &uni) {
     if failed || closed || goAwaySent {return;}
     goAwaySent = true;
     if clientRole {
@@ -980,7 +980,7 @@ pub struct Connection is Move {
   pub fn shouldClose(self: &) bool {(failed || closed) && writer.queuedBytes() == 0usize}
 
   /// End the connection now, dropping whatever was not yet sent.
-  pub fn abort(self: &mut) {
+  pub fn abort(self: &uni) {
     closed = true;
     let dropped = writer.take();
     ready.clear();
@@ -1014,7 +1014,7 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- reading, inside
 
-  fn process(self: &mut) {
+  fn process(self: &uni) {
     // A server reads the client's preface first (section 3.4)
     if prefaceLeft > 0usize {
       let want = clientPreface();
@@ -1037,7 +1037,7 @@ pub struct Connection is Move {
         stalled = true;
         return;
       }
-      match reader.next(&mut input) {
+      match reader.next(&uni input) {
         case is NeedData {
           if eofPending {
             eofPending = false;
@@ -1051,7 +1051,7 @@ pub struct Connection is Move {
     }
   }
 
-  fn onFrame(self: &mut, f: Frame) {
+  fn onFrame(self: &uni, f: Frame) {
     if !sawSettings {
       // The peer's first frame is its SETTINGS (section 3.4)
       let first = match &f {
@@ -1086,7 +1086,7 @@ pub struct Connection is Move {
   // A frame the frame layer refused: a connection error ends the
   // connection; a stream error resets the one stream, a DATA frame's length
   // counted against the connection's window all the same
-  fn onFrameError(self: &mut, e: FrameError) {
+  fn onFrameError(self: &uni, e: FrameError) {
     if e.isConnectionError() {
       self.connError(e.code, e.detail);
       return;
@@ -1104,7 +1104,7 @@ pub struct Connection is Move {
   // The connection's receive window takes n bytes of DATA (section 6.9.1),
   // its credit given back at once: false, and the connection failed, when
   // the peer has sent past it
-  fn takeConnection(self: &mut, n: usize) bool {
+  fn takeConnection(self: &uni, n: usize) bool {
     if i64.from(n) > connRecv {
       self.connError(ErrorCode.FlowControlError, "DATA past the connection's window");
       return false;
@@ -1126,8 +1126,8 @@ pub struct Connection is Move {
   // with it as many bytes more as the budget's spare allows, up to the
   // stream window: a stream that keeps reading doubles its window with each
   // window's worth, one that has stopped keeps what it holds (CREDIT)
-  fn creditStream(self: &mut, slot: Handle) {
-    let s = match streams.borrowMut(slot) {
+  fn creditStream(self: &uni, slot: Handle) {
+    let s = match streams.borrowUni(slot) {
       case let Some(v) {v}
       case is None {return;}
     };
@@ -1148,7 +1148,7 @@ pub struct Connection is Move {
     s.unacked = 0usize;
   }
 
-  fn onData(self: &mut, id: u32, endStream: bool, data: IoBuf, flow: usize) {
+  fn onData(self: &uni, id: u32, endStream: bool, data: IoBuf, flow: usize) {
     if !self.takeConnection(flow) {return;}
     let slot = self.slotOf(id);
     if slot.isNone() {
@@ -1156,7 +1156,7 @@ pub struct Connection is Move {
       else {self.onClosed(id, "DATA on a closed stream");}
       return;
     }
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !s.opened {
       self.connError(ErrorCode.ProtocolError, "DATA on a stream not yet opened");
       return;
@@ -1208,12 +1208,12 @@ pub struct Connection is Move {
     self.creditStream(slot);
   }
 
-  fn onHeaders(self: &mut, id: u32, endStream: bool, block: List[u8], frameError: Option[FrameError]) {
+  fn onHeaders(self: &uni, id: u32, endStream: bool, block: List[u8], frameError: Option[FrameError]) {
     // The block is decoded first, whatever becomes of it: the peer's HPACK
     // table and ours must stay in step (section 4.3)
     fields.clear();
     var tooLarge = false;
-    if let Err(e) = decoder.decode(block.view(), &mut fields) {
+    if let Err(e) = decoder.decode(block.view(), &uni fields) {
       if e.kind == HpackErrorKind.Abandoned {
         self.connError(ErrorCode.EnhanceYourCalm, "a header list past headerListAbortSize");
         return;
@@ -1226,7 +1226,7 @@ pub struct Connection is Move {
     }
     let slot = self.slotOf(id);
     if !slot.isNone() {
-      let s = streams.borrowMut(slot).unwrap();
+      let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if !s.opened {
         self.connError(ErrorCode.ProtocolError, "HEADERS on a stream not yet opened");
         return;
@@ -1311,7 +1311,7 @@ pub struct Connection is Move {
         byId.insert(id, slot2);
         peerLive = peerLive + 1u32;
         streamsOpened = streamsOpened + 1u64;
-        let s = streams.borrowMut(slot2).unwrap();
+        let s = match streams.borrowUni(slot2) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         s.opened = true;
         s.announced = true;
         s.finalSeen = true;
@@ -1331,8 +1331,8 @@ pub struct Connection is Move {
   }
 
   // A client's response head, or an interim one (section 8.1)
-  fn onResponseHead(self: &mut, slot: Handle, endStream: bool) {
-    let s = match streams.borrowMut(slot) {
+  fn onResponseHead(self: &uni, slot: Handle, endStream: bool) {
+    let s = match streams.borrowUni(slot) {
       case let Some(v) {v}
       case is None {return;}
     };
@@ -1373,8 +1373,8 @@ pub struct Connection is Move {
 
   // A field block after the head: the trailers, which end the stream
   // (section 8.1)
-  fn onTrailers(self: &mut, slot: Handle, endStream: bool) {
-    let s = match streams.borrowMut(slot) {
+  fn onTrailers(self: &uni, slot: Handle, endStream: bool) {
+    let s = match streams.borrowUni(slot) {
       case let Some(v) {v}
       case is None {return;}
     };
@@ -1400,7 +1400,7 @@ pub struct Connection is Move {
 
   // A head past maxHeaderListSize on a stream under way: a server answers
   // 431 (if it has not answered), a client gives up the stream
-  fn refuseLarge(self: &mut, slot: Handle) {
+  fn refuseLarge(self: &uni, slot: Handle) {
     let id = match streams.borrow(slot) {
       case let Some(s) {s.id}
       case is None {return;}
@@ -1410,9 +1410,9 @@ pub struct Connection is Move {
       fields.clear();
       fields.push(HeaderField.make(":status", "431"));
       self.writeBlock(id, true);
-      streams.borrowMut(slot).unwrap().responded = true;
+      (match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}}).responded = true;
     }
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     var e = HttpError.coded(ErrorKind.TooLarge, u64.from(ErrorCode.Cancel.value()), ErrorScope.Stream, "a header list past maxHeaderListSize");
     e.status = 431u16;
     e.noResponse = clientRole && !s.finalSeen;
@@ -1429,7 +1429,7 @@ pub struct Connection is Move {
   // seeing it: 431 for a head past maxHeaderListSize, 501 for CONNECT. A
   // request still sending its body is then reset with NO_ERROR (section
   // 8.1)
-  fn answer(self: &mut, id: u32, status: u16, requestEnded: bool) {
+  fn answer(self: &uni, id: u32, status: u16, requestEnded: bool) {
     if !self.spendLocal() {return;}
     fields.clear();
     var s = String();
@@ -1445,20 +1445,20 @@ pub struct Connection is Move {
     self.pushGone(id, true);
   }
 
-  fn onRst(self: &mut, id: u32, code: ErrorCode) {
+  fn onRst(self: &uni, id: u32, code: ErrorCode) {
     let slot = self.slotOf(id);
     if slot.isNone() {
       if self.isIdle(id) {self.connError(ErrorCode.ProtocolError, "RST_STREAM on an idle stream");}
       return;
     }
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !s.opened {
       self.connError(ErrorCode.ProtocolError, "RST_STREAM on a stream not yet opened");
       return;
     }
     if s.sendDone && s.recvDone {return;}
     // Rapid reset (CVE-2023-44487): the peer's streams it resets are counted
-    if !s.ours && spend(&mut peerResets, now, cfg.resetInterval, cfg.maxPeerResets) {
+    if !s.ours && spend(&uni peerResets, now, cfg.resetInterval, cfg.maxPeerResets) {
       self.connError(ErrorCode.EnhanceYourCalm, "more streams reset by the peer than maxPeerResets in resetInterval");
       return;
     }
@@ -1478,7 +1478,7 @@ pub struct Connection is Move {
     self.settle(slot);
   }
 
-  fn onWindowUpdate(self: &mut, id: u32, inc: u32) {
+  fn onWindowUpdate(self: &uni, id: u32, inc: u32) {
     var block: u32 = windowBlock;
     #if #defined("MUT_SHARE_TRICKLE_COUNTS") {block = 1u32;}   // mutant: a one-byte WINDOW_UPDATE counts as progress
     if id == 0u32 {
@@ -1494,7 +1494,7 @@ pub struct Connection is Move {
       if self.isIdle(id) {self.connError(ErrorCode.ProtocolError, "WINDOW_UPDATE on an idle stream");}
       return;
     }
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !s.opened {
       self.connError(ErrorCode.ProtocolError, "WINDOW_UPDATE on a stream not yet opened");
       return;
@@ -1514,7 +1514,7 @@ pub struct Connection is Move {
   /// sends these; a one-byte trickle never does
   pub fn creditOpened(self: &) u64 {windowOpened}
 
-  fn onSettings(self: &mut, ack: bool, values: &Array[Setting]) {
+  fn onSettings(self: &uni, ack: bool, values: &Array[Setting]) {
     if ack {
       if settingsOut > 0u32 {
         settingsOut = settingsOut - 1u32;
@@ -1552,11 +1552,11 @@ pub struct Connection is Move {
 
   // Every stream's send window moved by delta: false, and the connection
   // failed, when one passes 2^31-1
-  fn shiftWindows(self: &mut, delta: i64) bool {
+  fn shiftWindows(self: &uni, delta: i64) bool {
     var i = 0u32;
     while usize.from(i) < streams.bound() {
       if streams.isLive(i) {
-        let s = streams.borrowMutAt(i).unwrap();
+        let s = match streams.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         s.sendWindow = s.sendWindow + delta;
         if s.sendWindow > i64.from(maxWindowSize) {
           self.connError(ErrorCode.FlowControlError, "SETTINGS_INITIAL_WINDOW_SIZE takes a stream's window past 2^31-1");
@@ -1569,7 +1569,7 @@ pub struct Connection is Move {
     true
   }
 
-  fn onPing(self: &mut, ack: bool, data: u64) {
+  fn onPing(self: &uni, ack: bool, data: u64) {
     if ack {
       if shutdownPinged && data == shutdownPing {
         // A round trip since our first GOAWAY: the second names the last
@@ -1593,13 +1593,13 @@ pub struct Connection is Move {
   // The peer is going away (section 6.8): every request of ours above its
   // last stream was not processed, refused (safe to retry elsewhere), and
   // so is every one still waiting; those at or below it go on
-  fn onGoAway(self: &mut, last: u32, code: ErrorCode, debug: &Array[u8]) {
+  fn onGoAway(self: &uni, last: u32, code: ErrorCode, debug: &Array[u8]) {
     if !peerGoAway || last < peerLast {peerLast = last;}
     peerGoAway = true;
     var i = 0u32;
     while usize.from(i) < streams.bound() {
       if streams.isLive(i) {
-        let s = streams.borrowMutAt(i).unwrap();
+        let s = match streams.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         if s.ours && !(s.sendDone && s.recvDone) && (!s.opened || s.id > peerLast) {
           var e = HttpError.coded(ErrorKind.Refused, u64.from(code.value()), ErrorScope.Connection,
             "above the peer's GOAWAY last stream, or never sent: not processed");
@@ -1618,7 +1618,7 @@ pub struct Connection is Move {
 
   // The peer finished sending: a clean end with nothing under way, else a
   // failure every stream under way hears of
-  fn onEof(self: &mut) {
+  fn onEof(self: &uni) {
     if eof {return;}
     eof = true;
     if failed || closed {return;}
@@ -1634,7 +1634,7 @@ pub struct Connection is Move {
   // A frame on a stream no longer in the table but not idle: ignored when
   // this end reset it (section 5.4.2: frames in flight), else
   // STREAM_CLOSED for that stream (section 5.1)
-  fn onClosed(self: &mut, id: u32, why: &'static str) {
+  fn onClosed(self: &uni, id: u32, why: &'static str) {
     if self.goneOf(id) == 1u32 {return;}
     self.streamError(id, ErrorCode.StreamClosed, why);
   }
@@ -1643,7 +1643,7 @@ pub struct Connection is Move {
 
   // A stream error of the peer's (section 5.4.2): RST_STREAM, the stream
   // ended, the program told if it knew of it. Counted (MadeYouReset)
-  fn streamError(self: &mut, id: u32, code: ErrorCode, why: &str) {
+  fn streamError(self: &uni, id: u32, code: ErrorCode, why: &str) {
     if !self.spendLocal() {return;}
     if !writer.rstStream(id, code) {
       self.connError(ErrorCode.EnhanceYourCalm, "control frames past maxQueuedControlFrames, untaken");
@@ -1654,7 +1654,7 @@ pub struct Connection is Move {
       self.pushGone(id, true);
       return;
     }
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.announced {
       var e = HttpError.coded(kindOfCode(code), u64.from(code.value()), ErrorScope.Stream, why);
       e.noResponse = s.ours && !s.finalSeen;
@@ -1667,8 +1667,8 @@ pub struct Connection is Move {
   // One more stream reset for the peer's fault: false, and the connection
   // failed, past maxLocalResets in resetInterval (MadeYouReset,
   // CVE-2025-8671)
-  fn spendLocal(self: &mut) bool {
-    if spend(&mut localResets, now, cfg.resetInterval, cfg.maxLocalResets) {
+  fn spendLocal(self: &uni) bool {
+    if spend(&uni localResets, now, cfg.resetInterval, cfg.maxLocalResets) {
       self.connError(ErrorCode.EnhanceYourCalm, "more streams reset for the peer's faults than maxLocalResets in resetInterval");
       return false;
     }
@@ -1677,7 +1677,7 @@ pub struct Connection is Move {
 
   // A connection error (section 5.4.1): GOAWAY with the last stream taken,
   // every stream under way told, then Failed and Closed
-  fn connError(self: &mut, code: ErrorCode, why: &str) {
+  fn connError(self: &uni, code: ErrorCode, why: &str) {
     if failed || closed {return;}
     writer.goAway(lastPeer, code, why);
     failed = true;
@@ -1691,7 +1691,7 @@ pub struct Connection is Move {
   // dropped, as the peer cannot be told (no GOAWAY, which needs a buffer too),
   // every stream under way is ended Overloaded, and Failed and Closed follow.
   // Returns nothing to send
-  fn overloaded(self: &mut) Chain {
+  fn overloaded(self: &uni) Chain {
     noBuffer = true;
     let dropped = writer.take();
     if !failed && !closed {
@@ -1707,12 +1707,12 @@ pub struct Connection is Move {
   // Every stream under way ended with the connection: told, as a Reset of
   // the connection's scope (Refused for a request never sent or above the
   // peer's GOAWAY, which was not processed). How many there were
-  fn endAll(self: &mut, kind: ErrorKind, code: Option[u64], why: &str) usize {
+  fn endAll(self: &uni, kind: ErrorKind, code: Option[u64], why: &str) usize {
     var n = 0usize;
     var i = 0u32;
     while usize.from(i) < streams.bound() {
       if streams.isLive(i) {
-        let s = streams.borrowMutAt(i).unwrap();
+        let s = match streams.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         if !(s.sendDone && s.recvDone) {
           n = n + 1usize;
           if s.announced {
@@ -1763,7 +1763,7 @@ pub struct Connection is Move {
     0u32
   }
 
-  fn pushGone(self: &mut, id: u32, byUs: bool) {
+  fn pushGone(self: &uni, id: u32, byUs: bool) {
     gone.push(Gone(id, byUs));
     if gone.len() > goneMax {
       let oldest = gone.popFront();
@@ -1797,13 +1797,13 @@ pub struct Connection is Move {
   // program that polls each Data and holds it until End, from a peer whose
   // frames are under 1 KiB, can reach the limit, and reading then waits on its
   // releases (until the request's timeout)
-  fn emitData(self: &mut, s: &mut Stream, id: u32, data: IoBuf) {
+  fn emitData(self: &uni, s: &uni Stream, id: u32, data: IoBuf) {
     let n = data.len();
     var joined = false;
     if s.hasData && s.lastData >= popped {
       let k = usize.from(s.lastData - popped);
       if k < events.len() {
-        match &mut events[k] {
+        match &uni events[k] {
           case let &mut Data(d) {
             if d.stream == id && d.buf.room() >= n {
               let m = d.buf.append(data.view());
@@ -1824,23 +1824,23 @@ pub struct Connection is Move {
     }
   }
 
-  fn emit(self: &mut, s: &mut Stream, e: Event) {
+  fn emit(self: &uni, s: &uni Stream, e: Event) {
     s.events = s.events + 1usize;
     events.push(e);
   }
 
   // An event of a stream's was polled: once the stream is closed and its
   // events all taken, it leaves the table
-  fn eventTaken(self: &mut, id: u32) {
+  fn eventTaken(self: &uni, id: u32) {
     let slot = self.slotOf(id);
     if slot.isNone() {return;}
-    let s = streams.borrowMut(slot).unwrap();
+    let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     s.events = s.events - 1usize;
     if s.wireClosed && s.events == 0usize {self.reap(id);}
   }
 
   // Nothing more goes out or comes in on s: what it had to send is dropped
-  fn abandon(self: &mut, s: &mut Stream, byUs: bool) {
+  fn abandon(self: &uni, s: &uni Stream, byUs: bool) {
     s.sendDone = true;
     s.recvDone = true;
     self.shrink(s);
@@ -1852,8 +1852,8 @@ pub struct Connection is Move {
 
   // s's last frame has been queued. A NO_ERROR reset asked for before (reset, above) goes now, if the
   // request is still open: the answer stands, the stream is closed, and no event follows
-  fn sentAll(self: &mut, slot: Handle) {
-    let s = match streams.borrowMut(slot) {
+  fn sentAll(self: &uni, slot: Handle) {
+    let s = match streams.borrowUni(slot) {
       case let Some(v) {v}
       case is None {return;}
     };
@@ -1872,13 +1872,13 @@ pub struct Connection is Move {
   // wire (its slot under the peer's limit freed, a waiting request opened),
   // and once its events are all taken too, it leaves the table. The last
   // use of s by the caller
-  fn settle(self: &mut, slot: Handle) {
+  fn settle(self: &uni, slot: Handle) {
     var id = 0u32;
     var opened = false;
     var ours = false;
     var resetByUs = false;
     var closing = false;
-    match streams.borrowMut(slot) {
+    match streams.borrowUni(slot) {
       case let Some(s) {
         if !(s.sendDone && s.recvDone) {return;}
         id = s.id;
@@ -1909,7 +1909,7 @@ pub struct Connection is Move {
   }
 
   // A closed stream with no events left leaves the table, taken apart once
-  fn reap(self: &mut, id: u32) {
+  fn reap(self: &uni, id: u32) {
     match streams.take(self.slotOf(id)) {
       case let Some(s) {
         let ours, drawn, held, fields, trailerFields, outQ = s.(ours, drawn, held, fields, trailerFields, outQ);
@@ -1929,7 +1929,7 @@ pub struct Connection is Move {
   }
 
   // The lists of a stream that left the table, or new ones
-  fn takeLists(self: &mut) StreamLists {
+  fn takeLists(self: &uni) StreamLists {
     match kept.pop() {
       case let Some(l) {l}
       case is None[StreamLists] {StreamLists(List[HeaderField](), List[HeaderField](), Deque[IoBuf]())}
@@ -1943,13 +1943,13 @@ pub struct Connection is Move {
   }
 
   // Waiting requests opened while the peer's limit has room
-  fn openWaiting(self: &mut) {
+  fn openWaiting(self: &uni) {
     while waiting.len() > 0usize && localOpen < peerMaxStreams && !failed && !closed && !peerGoAway && !goAwaySent {
       match waiting.popFront() {
         case let Some(id) {
           let slot = self.slotOf(id);
           if !slot.isNone() {
-            let s = streams.borrowMut(slot).unwrap();
+            let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             if !(s.sendDone && s.recvDone) {self.openStream(s);}
           }
         }
@@ -1959,13 +1959,13 @@ pub struct Connection is Move {
   }
 
   // A client's waiting requests refused, never sent
-  fn refuseWaiting(self: &mut, why: &str, code: ErrorCode) {
+  fn refuseWaiting(self: &uni, why: &str, code: ErrorCode) {
     while waiting.len() > 0usize {
       match waiting.popFront() {
         case let Some(id) {
           let slot = self.slotOf(id);
           if !slot.isNone() {
-            let s = streams.borrowMut(slot).unwrap();
+            let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             if !(s.sendDone && s.recvDone) {
               var e = HttpError.coded(ErrorKind.Refused, u64.from(code.value()), ErrorScope.Connection, why);
               e.noResponse = true;
@@ -1982,7 +1982,7 @@ pub struct Connection is Move {
 
   // A client's request goes on the wire: its HEADERS, encoded now, so the
   // HPACK tables see blocks in the order they travel
-  fn openStream(self: &mut, s: &mut Stream) {
+  fn openStream(self: &uni, s: &uni Stream) {
     s.opened = true;
     s.counted = true;
     localOpen = localOpen + 1u32;
@@ -2003,7 +2003,7 @@ pub struct Connection is Move {
 
   // The fields in 'fields', encoded and sent as one HEADERS (and its
   // CONTINUATIONs)
-  fn writeBlock(self: &mut, id: u32, endStream: bool) {
+  fn writeBlock(self: &uni, id: u32, endStream: bool) {
     var tmpb = List[u8]();
     tmpb <-> block;
     tmpb.clear();
@@ -2012,7 +2012,7 @@ pub struct Connection is Move {
     writer.headers(id, block.view(), endStream);
   }
 
-  fn makeReady(self: &mut, s: &mut Stream) {
+  fn makeReady(self: &uni, s: &uni Stream) {
     if s.ready {return;}
     s.ready = true;
     ready.push(s.id);
@@ -2022,7 +2022,7 @@ pub struct Connection is Move {
 
   // Body frames cut from the ready streams, one frame from each in turn
   // (section 5.2: the windows allowing), until none can go on
-  fn schedule(self: &mut) {
+  fn schedule(self: &uni) {
     if failed || closed {return;}
     var stalled = 0usize;
     while ready.len() > 0usize && stalled < ready.len() {
@@ -2051,8 +2051,8 @@ pub struct Connection is Move {
   // its window opens or it has more), 1 a frame sent and more to come, 2 a
   // frame sent and nothing more for now, 3 waiting on the connection's
   // window
-  fn sendSome(self: &mut, slot: Handle) u32 {
-    let s = match streams.borrowMut(slot) {
+  fn sendSome(self: &uni, slot: Handle) u32 {
+    let s = match streams.borrowUni(slot) {
       case let Some(v) {v}
       case is None {return 0u32;}
     };
@@ -2112,7 +2112,7 @@ pub struct Connection is Move {
 
   // The next 'room' bytes (at most) of s's queue as one buffer: the first
   // buffer itself, moved, when it fits whole; else a copy of its part
-  fn chunk(self: &mut, s: &mut Stream, room: usize) IoBuf {
+  fn chunk(self: &uni, s: &uni Stream, room: usize) IoBuf {
     let have = s.outQ[0usize].len() - s.outOff;
     if s.outOff == 0usize && have <= room {
       match s.outQ.popFront() {

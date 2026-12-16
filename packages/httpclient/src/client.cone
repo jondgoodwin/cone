@@ -383,14 +383,14 @@ pub struct Client {
 
   fn newFetch(self: &uni) u32 {cc.newFetch()}
 
-  fn freeFetchRec(self: &mut, i: u32) {cc.freeFetchRec(i);}
+  fn freeFetchRec(self: &uni, i: u32) {cc.freeFetchRec(i);}
 
-  fn newConn(self: &mut) u32 {cc.newConn()}
+  fn newConn(self: &uni) u32 {cc.newConn()}
 
-  fn freeConnRec(self: &mut, i: u32) {cc.freeConnRec(i);}
+  fn freeConnRec(self: &uni, i: u32) {cc.freeConnRec(i);}
 
   // The client's scheduler is to look at origin oi again
-  fn touch(self: &mut, oi: u32) {
+  fn touch(self: &uni, oi: u32) {
     cc.markDirty(oi);
     cc.wantSchedule = true;
   }
@@ -465,10 +465,10 @@ pub struct Client {
   }
 
   /// A streamed fetch's body is whole. Short of a sized body's length is a program error.
-  pub fn endBody(self: &mut, lp: &mut Loop, id: FetchId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn endBody(self: &uni, lp: &uni Loop, id: FetchId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
-    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if f.upGone {return;}
     if !f.streamed {panic("httpclient: endBody on a fetch that was not made by sendUpload", file, line);}
     if f.upEnded {return;}
@@ -483,10 +483,10 @@ pub struct Client {
 
   /// The program is done with n bytes of a fetch's body that Data events to
   /// this thread handed it: credit back to its connection, which reads again.
-  pub fn release(self: &mut, id: FetchId, n: usize) {
+  pub fn release(self: &uni, id: FetchId, n: usize) {
     let fi = self.fetchIndex(id);
     if fi == noEntry || n == 0usize {return;}
-    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let m = if n < f.held {n} else {f.held};
     if m == 0usize {return;}
     f.held = f.held - m;
@@ -495,7 +495,7 @@ pub struct Client {
 
   // n body bytes of a request released to what carries it: the HTTP/3
   // plug-in's request when qreq names one, else the driver's
-  fn creditReq(self: &mut, req: httpconn.ReqId, qreq: H3Req, n: usize) {
+  fn creditReq(self: &uni, req: httpconn.ReqId, qreq: H3Req, n: usize) {
     if qreq.isNone() {
       wire.drv.release(req, n);
       return;
@@ -504,7 +504,7 @@ pub struct Client {
   }
 
   // Fetch fi's request under way, given up (Cancelled comes)
-  fn cancelReq(self: &mut, lp: &mut Loop, fi: u32) {
+  fn cancelReq(self: &uni, lp: &uni Loop, fi: u32) {
     let f = self.cc.fetches.borrowAt(fi).unwrap();
     let req = f.req;
     let qreq = f.qreq;
@@ -517,7 +517,7 @@ pub struct Client {
 
   /// Ask a fetch to end (see the package guide, CANCEL AND DEADLINES):
   /// true while its answer is still to come.
-  pub fn cancel(self: &mut, lp: &mut Loop, id: FetchId) bool {
+  pub fn cancel(self: &uni, lp: &uni Loop, id: FetchId) bool {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return false;}
     self.cancelFetch(lp, fi, endCancelled);
@@ -601,7 +601,7 @@ pub struct Client {
   // ---------------------------------------------------------------------------
 
   // Hand e to its sink: the events for this thread, until pump hands them over
-  fn emit(self: &mut, e: Event) {
+  fn emit(self: &uni, e: Event) {
     cc.st.events = cc.st.events + 1u64;
     ready.push(e);
   }
@@ -668,7 +668,7 @@ pub struct Client {
 
   /// A completion from the loop: true if it was this client's (its driver's,
   /// or one of its own timers), which takes what it needs from it.
-  pub fn complete(self: &mut, lp: &mut Loop, comp: &mut Completion) bool {
+  pub fn complete(self: &uni, lp: &uni Loop, comp: &uni Completion) bool {
     if wire.drv.complete(lp, comp) {return true;}
     if wire.h3.complete(lp, comp) {return true;}
     if !wire.drv.isUpperToken(comp.token) {return false;}
@@ -680,7 +680,7 @@ pub struct Client {
     let fi = u32.from(n & u64.from(genMask));
     let gen = u32.from((n >> 24u64) & u64.from(watchGenMask));
     if !self.fetchLive(fi) {return true;}
-    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if (f.gen & watchGenMask) != gen || f.watch != comp.id {return true;}
     f.watch = OpId.none();
     self.cancelFetch(lp, fi, if comp.status == diag.outcomeDone {endTimedOut} else {endCancelled});
@@ -738,7 +738,7 @@ pub struct Client {
   // ---------------------------------------------------------------------------
 
   // The commands an event left queued in the pool, carried out in order
-  fn drain(self: &mut, lp: &mut Loop) {
+  fn drain(self: &uni, lp: &uni Loop) {
     while true {
       match cc.take() {
         case let Some(c) {self.exec(lp, c);}
@@ -764,7 +764,7 @@ pub struct Client {
   }
 
   // One command carried out: true when it sent a request or began a connection
-  fn exec(self: &mut, lp: &mut Loop, command: Command) bool {
+  fn exec(self: &uni, lp: &uni Loop, command: Command) bool {
     var c = command;
     let k = c.kind;
     if k == CommandKind.Answer {
@@ -881,7 +881,7 @@ pub struct Client {
   }
 
   // Connection pc leaves the pool (closed now, politely, when 'close'): its Close carried out
-  fn retire(self: &mut, lp: &uni Loop, pc: u32, close: bool) {
+  fn retire(self: &uni, lp: &uni Loop, pc: u32, close: bool) {
     cc.retire(pc, close);
     self.drain(lp);
   }
@@ -893,7 +893,7 @@ pub struct Client {
   }
 
   // Fetch fi is cancelled (how: endCancelled, endTimedOut, endLimit)
-  fn cancelFetch(self: &mut, lp: &mut Loop, fi: u32, how: u32) {
+  fn cancelFetch(self: &uni, lp: &uni Loop, fi: u32, how: u32) {
     cc.cancelFetch(fi, how);
     self.drain(lp);
   }
@@ -910,14 +910,14 @@ pub struct Client {
   // alternative for the fetch's origin cached with its max-age, or a 'clear'
   // taken. Read only when there is a plug-in to use it
   // (the core's: the client actor learns from it as well)
-  fn learnAltSvc(self: &mut, fi: u32, headers: &HttpHeaders) {
+  fn learnAltSvc(self: &uni, fi: u32, headers: &HttpHeaders) {
     self.cc.learnAltSvcOf(fi, headers);
   }
 
   // An HTTP/3 attempt for origin oi: its host looked up (bounded by the
   // attempt's deadline), then the plug-in's connect to its first IPv4
   // address, on the Alt-Svc's port. The record and the counts are the core's (beginH3)
-  fn openH3(self: &mut, lp: &mut Loop, oi: u32) {
+  fn openH3(self: &uni, lp: &uni Loop, oi: u32) {
     let pc = self.cc.beginH3(oi).pc;
     let p = self.cc.pconns.borrowAt(pc).unwrap();
     let pgen = p.gen;
@@ -927,16 +927,16 @@ pub struct Client {
     let h3Port = og.h3Port;
     let tok = wire.drv.upperToken(lp, kWatch, resolveBit | (u64.from(pgen & watchGenMask) << 24u64) | u64.from(pc));
     let op = lp.submitBy(resolveOp(host.view(), h3Port, IoBuf(resolveSize)), Target.Here(tok), limit);
-    self.cc.pconns.borrowMutAt(pc).unwrap().lookup = op;
+    (match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}}).lookup = op;
   }
 
   // An HTTP/3 attempt's lookup has answered: the connect, or the fallback
-  fn looked(self: &mut, lp: &mut Loop, comp: &mut Completion) {
+  fn looked(self: &uni, lp: &uni Loop, comp: &uni Completion) {
     let n = comp.token & 0xFFFFFFFFFFu64;
     let pc = u32.from(n & u64.from(genMask));
     let gen = u32.from((n >> 24u64) & u64.from(watchGenMask));
     if !self.pconnLive(pc) {return;}
-    let p = self.cc.pconns.borrowMutAt(pc).unwrap();
+    let p = match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if (p.gen & watchGenMask) != gen || p.state != pConnecting || !p.quic || p.lookup != comp.id {return;}
     p.lookup = OpId.none();
     self.touch(p.origin);
@@ -962,7 +962,7 @@ pub struct Client {
     let token = tokConn | (u64.from(p.gen & genMask) << 32u64) | u64.from(pc);
     let res = wire.h3.connect(lp, addr, host.view(), token);
     match res {
-      case let Ok(q) {self.cc.pconns.borrowMutAt(pc).unwrap().qid = q;}
+      case let Ok(q) {(match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}}).qid = q;}
       case let Err(x) {self.dropAttempt(lp, pc, true);}
     }
   }
@@ -970,10 +970,10 @@ pub struct Client {
   // An HTTP/3 attempt given up: its lookup cancelled, or its connection
   // aborted (its Closed frees the record); when it fell back, the origin's
   // HTTP/3 is not tried again for h3BrokenFor, and its fetches take TCP
-  fn dropAttempt(self: &mut, lp: &mut Loop, pc: u32, fellBack: bool) {
+  fn dropAttempt(self: &uni, lp: &uni Loop, pc: u32, fellBack: bool) {
     // (the pool's part, and the back-off, are the core's: the client actor's attempts end there too)
     cc.dropH3Attempt(pc, fellBack);
-    let p = self.cc.pconns.borrowMutAt(pc).unwrap();
+    let p = match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !p.lookup.isNone() {
       lp.cancel(p.lookup);
       p.lookup = OpId.none();
@@ -1051,19 +1051,19 @@ pub struct Client {
 
   // A streamed fetch's queued pieces, as many as its connection takes now; then, the body being
   // all pushed, the connection is told it is whole, else the pusher is told there is room
-  fn feedUpload(self: &mut, lp: &mut Loop, fi: u32) {
-    let f0 = self.cc.fetches.borrowMutAt(fi).unwrap();
+  fn feedUpload(self: &uni, lp: &uni Loop, fi: u32) {
+    let f0 = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     f0.upWritable = true;
     if f0.upGone || f0.upFinished {return;}
     while true {
-      var b = match self.cc.fetches.borrowMutAt(fi).unwrap().upq.popFront() {
+      var b = match (match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}}).upq.popFront() {
         case var Some(got) {got}
         else {break;}
       };
       match self.offerPiece(fi, b) {
         case var Some(back) {
           // refused: kept at the front; Writable comes when there is room
-          let f1 = self.cc.fetches.borrowMutAt(fi).unwrap();
+          let f1 = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           f1.upq.pushFront(back);
           f1.upWritable = false;
           return;
@@ -1071,7 +1071,7 @@ pub struct Client {
         else {}
       }
     }
-    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if f.upEnded {
       f.upFinished = true;
       let qreq = f.qreq;
@@ -1089,7 +1089,7 @@ pub struct Client {
   }
 
   // As much of fetch fi's body as its connection takes now
-  fn sendBody(self: &mut, lp: &mut Loop, fi: u32) {
+  fn sendBody(self: &uni, lp: &uni Loop, fi: u32) {
     if self.cc.fetches.borrowAt(fi).unwrap().streamed {
       self.feedUpload(lp, fi);
       return;
@@ -1109,7 +1109,7 @@ pub struct Client {
       var b = match IoBuf.tryMake(n) {
         case var Some(got) {got}
         else {
-          let h = self.cc.fetches.borrowMutAt(fi).unwrap();
+          let h = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           if h.ending == endNone {h.ending = endFailed;}
           self.cancelReq(lp, fi);
           return;
@@ -1120,7 +1120,7 @@ pub struct Client {
       let all = self.cc.fetches.borrowAt(fi).unwrap().body.view() as &Array[u8];
       b.append(&all[sent ..< sent + n]);
       if self.sendPiece(fi, b) {
-        self.cc.fetches.borrowMutAt(fi).unwrap().sent = sent + n;
+        (match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}}).sent = sent + n;
       } else {
         return;      // refused: Writable comes when there is room
       }
@@ -1136,7 +1136,7 @@ pub struct Client {
   }
 
   // A piece of fetch fi's body to what carries its request: whether it was taken
-  fn sendPiece(self: &mut, fi: u32, b: IoBuf) bool {
+  fn sendPiece(self: &uni, fi: u32, b: IoBuf) bool {
     match self.offerPiece(fi, b) {
       case is None[IoBuf] {true}
       else {false}
@@ -1144,7 +1144,7 @@ pub struct Client {
   }
 
   // The same, the piece handed back when the connection refused it
-  fn offerPiece(self: &mut, fi: u32, b: IoBuf) Option[IoBuf] {
+  fn offerPiece(self: &uni, fi: u32, b: IoBuf) Option[IoBuf] {
     let f = self.cc.fetches.borrowAt(fi).unwrap();
     let req = f.req;
     let qreq = f.qreq;
@@ -1158,7 +1158,7 @@ pub struct Client {
 
   // An event of fetch fi's request on the driver, taken by value: what it
   // carries goes on whole into the fetch's own event
-  fn onRequest(self: &mut, lp: &uni Loop, fi: u32, e: httpconn.Event) {
+  fn onRequest(self: &uni, lp: &uni Loop, fi: u32, e: httpconn.Event) {
     let k = e.kind;
     if k == httpconn.EventKind.Response {
       self.learnAltSvc(fi, &e.response.headers);
@@ -1202,8 +1202,8 @@ pub struct Client {
 
   // Fetch fi's response head: a redirect to follow is kept to itself, else
   // it goes to the fetch's sink
-  fn reqResponse(self: &mut, fi: u32, response: ResponseHead, body: BodyLength) {
-    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
+  fn reqResponse(self: &uni, fi: u32, response: ResponseHead, body: BodyLength) {
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     f.timing.firstByte = Instant.now();
     // The body not all sent, and wanted no more: whatever the response is, it ends the body (a redirect
     // that follows as a GET drops it; any other is the answer, a streamed body being sent once)
@@ -1222,7 +1222,7 @@ pub struct Client {
   }
 
   // Body bytes of fetch fi's response: a redirect's dropped, else to its sink
-  fn reqData(self: &mut, lp: &uni Loop, fi: u32, buf: IoBuf) {
+  fn reqData(self: &uni, lp: &uni Loop, fi: u32, buf: IoBuf) {
     let n = buf.len();
     let r = cc.redirectBody(fi, n);
     if r != 0u32 {
@@ -1234,7 +1234,7 @@ pub struct Client {
       if r == 2u32 {self.cancelReq(lp, fi);}
       return;
     }
-    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     var ev = Event.make(EventKind.Data, f.sink.token, self.idOf(fi));
     ev.buf = buf;
     f.held = f.held + n;
@@ -1242,8 +1242,8 @@ pub struct Client {
   }
 
   // Fetch fi's response is whole
-  fn reqEnd(self: &mut, fi: u32, trailers: HttpHeaders) {
-    let f = self.cc.fetches.borrowMutAt(fi).unwrap();
+  fn reqEnd(self: &uni, fi: u32, trailers: HttpHeaders) {
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if f.following {return;}
     var ev = Event.make(EventKind.End, f.sink.token, self.idOf(fi));
     ev.trailers = trailers;
@@ -1252,19 +1252,19 @@ pub struct Client {
 
   // Fetch fi's exchange ended well: its connection is free again (or carries
   // on), and the fetch is Done, or follows its redirect
-  fn reqDone(self: &mut, lp: &uni Loop, fi: u32) {
+  fn reqDone(self: &uni, lp: &uni Loop, fi: u32) {
     cc.requestDone(fi, &wire);
     self.drain(lp);
   }
 
   // Fetch fi's exchange failed with fl: retried when that is safe, else Failed
-  fn reqFailed(self: &mut, lp: &uni Loop, fi: u32, fl: Failure) {
+  fn reqFailed(self: &uni, lp: &uni Loop, fi: u32, fl: Failure) {
     cc.requestFailed(fi, fl, &wire);
     self.drain(lp);
   }
 
   // Fetch fi's exchange was cancelled, or timed out (the driver's own timeout)
-  fn reqStopped(self: &mut, lp: &uni Loop, fi: u32, timedOut: bool) {
+  fn reqStopped(self: &uni, lp: &uni Loop, fi: u32, timedOut: bool) {
     cc.requestStopped(fi, timedOut, &wire);
     self.drain(lp);
   }

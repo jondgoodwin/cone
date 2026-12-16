@@ -161,7 +161,7 @@ pub enum WireStatus {
 /// Malformed past 62 bits (which also bounds how many
 /// continuation bytes are read); Short if the input ends first, *pos then
 /// unspecified. Writing one is http2's encodeInteger, which takes 64 bits.
-pub fn decodeInteger(src: &Array[u8], pos: &mut usize, prefixBits: u32, value: &mut u64) WireStatus {
+pub fn decodeInteger(src: &Array[u8], pos: &uni usize, prefixBits: u32, value: &uni u64) WireStatus {
   if *pos >= src.len {return WireStatus.Short;}
   let max = (1u64 << u64.from(prefixBits)) - 1u64;
   var v = u64.from(src[*pos]) & max;
@@ -195,7 +195,7 @@ pub fn decodeInteger(src: &Array[u8], pos: &mut usize, prefixBits: u32, value: &
 /// Huffman flag is the bit above it, under `flags` (the representation's own
 /// high bits): Huffman-coded when `huffman` is asked and that is no longer,
 /// raw otherwise and when s is empty.
-pub fn encodeString(out: &mut List[u8], flags: u8, prefixBits: u32, s: &Array[u8], huffman: bool) {
+pub fn encodeString(out: &uni List[u8], flags: u8, prefixBits: u32, s: &Array[u8], huffman: bool) {
   if huffman && s.len > 0usize {
     let n = huffmanEncodedLen(s);
     if n <= s.len {
@@ -226,11 +226,11 @@ fn huffmanLeast(n: u64) u64 {if n == 0u64 {0u64} else {(n * 8u64 - 7u64) / 30u64
 /// of it is read or waited for: a raw string longer than limit, or a Huffman
 /// string too long to decode to limit or less, is TooLong at once. Short if
 /// the input ends inside it. `why` is set when it is Malformed.
-pub fn decodeString(src: &Array[u8], pos: &'p mut usize, prefixBits: u32, limit: usize, out: &mut List[u8], why: &'w mut &'v str) WireStatus {
+pub fn decodeString(src: &Array[u8], pos: &'p mut usize, prefixBits: u32, limit: usize, out: &uni List[u8], why: &'w mut &'v str) WireStatus {
   if *pos >= src.len {return WireStatus.Short;}
   let huff = (src[*pos] & huffmanBit(prefixBits)) != 0u8;
   var len = 0u64;
-  let st = decodeInteger(src, pos, prefixBits, &mut len);
+  let st = decodeInteger(src, pos, prefixBits, &uni len);
   if st != WireStatus.Done {
     if st == WireStatus.Malformed {*why = "a string's length is past 62 bits";}
     return st;
@@ -258,11 +258,11 @@ pub fn decodeString(src: &Array[u8], pos: &'p mut usize, prefixBits: u32, limit:
 
 // Move *pos past the string literal at src[*pos] without decoding it, with
 // decodeString's checks of its declared length: Done when it is all there
-fn skipString(src: &Array[u8], pos: &mut usize, prefixBits: u32, limit: usize) WireStatus {
+fn skipString(src: &Array[u8], pos: &uni usize, prefixBits: u32, limit: usize) WireStatus {
   if *pos >= src.len {return WireStatus.Short;}
   let huff = (src[*pos] & huffmanBit(prefixBits)) != 0u8;
   var len = 0u64;
-  let st = decodeInteger(src, pos, prefixBits, &mut len);
+  let st = decodeInteger(src, pos, prefixBits, &uni len);
   if st != WireStatus.Done {return st;}
   if huff {if huffmanLeast(len) > u64.from(limit) {return WireStatus.TooLong;}}
   else {if len > u64.from(limit) {return WireStatus.TooLong;}}
@@ -303,9 +303,9 @@ pub fn decodeRequiredInsertCount(encoded: u64, maxEntries: u64, insertCount: u64
 /// Read a section's prefix at section[*pos], moving *pos past it: its
 /// Required Insert Count and Base, given the decoder's maxEntries and its
 /// table's insert count. "" or why it is malformed.
-pub fn readPrefix(section: &Array[u8], pos: &mut usize, ric: &mut u64, base: &mut u64, maxEntries: u64, insertCount: u64) &str {
+pub fn readPrefix(section: &Array[u8], pos: &uni usize, ric: &uni u64, base: &uni u64, maxEntries: u64, insertCount: u64) &str {
   var enc = 0u64;
-  if decodeInteger(section, pos, 8u32, &mut enc) != WireStatus.Done {return "a section's prefix is cut off or past 62 bits";}
+  if decodeInteger(section, pos, 8u32, &uni enc) != WireStatus.Done {return "a section's prefix is cut off or past 62 bits";}
   match decodeRequiredInsertCount(enc, maxEntries, insertCount) {
     case let Ok(r) {*ric = r;}
     case let Err(e) {return e;}
@@ -313,7 +313,7 @@ pub fn readPrefix(section: &Array[u8], pos: &mut usize, ric: &mut u64, base: &mu
   if *pos >= section.len {return "a section's prefix is cut off";}
   let negative = (section[*pos] & 0x80u8) != 0u8;
   var delta = 0u64;
-  if decodeInteger(section, pos, 7u32, &mut delta) != WireStatus.Done {return "a section's prefix is cut off or past 62 bits";}
+  if decodeInteger(section, pos, 7u32, &uni delta) != WireStatus.Done {return "a section's prefix is cut off or past 62 bits";}
   if negative {
     if delta >= *ric {return "a Base below 0";}
     *base = *ric - delta - 1u64;
@@ -484,14 +484,14 @@ pub struct QpackTable {
   }
 
   // A new capacity, evicting the oldest entries until they fit
-  fn setCapacity(self: &mut, n: usize) {
+  fn setCapacity(self: &uni, n: usize) {
     while used > n {self.evictOldest();}
     cap = n;
   }
 
   // Add an entry, evicting the oldest to make room: false, and nothing
   // changed, when it is larger than the capacity
-  fn add(self: &mut, name: String, value: String) bool {
+  fn add(self: &uni, name: String, value: String) bool {
     let size = name.len() + value.len() + entryOverhead;
     if size > cap {return false;}
     while used + size > cap {self.evictOldest();}
@@ -501,7 +501,7 @@ pub struct QpackTable {
     true
   }
 
-  fn evictOldest(self: &mut) {
+  fn evictOldest(self: &uni) {
     match entries.popFront() {
       case let Some(e) {
         used = used - (e.name.len() + e.value.len() + entryOverhead);
@@ -514,7 +514,7 @@ pub struct QpackTable {
 
 // Take the bytes before 'from' off the front of a stream's buffer, keeping
 // the part of an instruction not yet whole
-fn consume(buf: &mut List[u8], from: usize) {
+fn consume(buf: &uni List[u8], from: usize) {
   let rest = buf.len() - from;
   var i = 0usize;
   while i < rest {
@@ -586,14 +586,14 @@ pub struct QpackEncoder {
   /// The table takes
   /// the smaller of that capacity and encoderTableCapacity, and the encoder
   /// stream says so. SETTINGS come once: a later call changes nothing.
-  pub fn peerSettings(self: &mut, maxTableCapacity: usize, blockedStreams: usize) {
+  pub fn peerSettings(self: &uni, maxTableCapacity: usize, blockedStreams: usize) {
     if settled {return;}
     settled = true;
     peerMax = maxTableCapacity;
     peerBlocked = blockedStreams;
     let c = if want < peerMax {want} else {peerMax};
     if c > 0usize {
-      encodeInteger(&mut toSend, 0x20u8, 5u32, u64.from(c));
+      encodeInteger(&uni toSend, 0x20u8, 5u32, u64.from(c));
       table.setCapacity(c);
     }
   }
@@ -628,14 +628,14 @@ pub struct QpackEncoder {
   /// The inserts it made stay: they went out on the encoder stream. `before` is
   /// unacknowledgedSections() from before the encode: if unchanged, no section was made (it named nothing
   /// dynamic) and nothing is forgotten.
-  pub fn forgetNewest(self: &mut, streamId: u64, before: usize) {
+  pub fn forgetNewest(self: &uni, streamId: u64, before: usize) {
     if sections.len() > before && sections[sections.len() - 1usize].streamId == streamId {
       sections.truncate(sections.len() - 1usize);
     }
   }
 
   /// Append the encoder-stream bytes not yet taken to out.
-  pub fn pollTransmit(self: &mut, out: &mut List[u8]) {
+  pub fn pollTransmit(self: &uni, out: &uni List[u8]) {
     var i = 0usize;
     while i < toSend.len() {
       out.push(*toSend[i]);
@@ -654,7 +654,7 @@ pub struct QpackEncoder {
   /// otherwise sent as a literal naming a table's entry for the name where
   /// there is one. A sensitive field (by its flag or its name) is a literal
   /// never indexed, and is never inserted.
-  pub fn encode(self: &mut, streamId: u64, fields: &Array[HeaderField], out: &uni List[u8]) {
+  pub fn encode(self: &uni, streamId: u64, fields: &Array[HeaderField], out: &uni List[u8]) {
     plan.clear();
     // Past maxUnacknowledgedSections the peer is not acknowledging what it
     // reads: name only the static table, so no more sections are held
@@ -749,7 +749,7 @@ pub struct QpackEncoder {
   // (which the table's add does), none of them at or past 'refMin' (the
   // section being built refers to it) nor one an unacknowledged section
   // refers to (section 2.1.1)
-  fn makeRoom(self: &mut, size: usize, refMin: u64) bool {
+  fn makeRoom(self: &uni, size: usize, refMin: u64) bool {
     if size > table.capacity() {return false;}
     var held = refMin;
     var i = 0usize;
@@ -771,18 +771,18 @@ pub struct QpackEncoder {
   // Insert a field, naming the static table's entry for its name, else the
   // dynamic table's, else giving its name: whether there was room (see
   // makeRoom). The table evicts as it adds, as the peer's does
-  fn insertField(self: &mut, name: &Array[u8], value: &Array[u8], s: TableHit, refMin: u64) bool {
+  fn insertField(self: &uni, name: &Array[u8], value: &Array[u8], s: TableHit, refMin: u64) bool {
     if !self.makeRoom(sizeOf(name, value), refMin) {return false;}
     let d = table.find(name, value, table.insertCount());
     if s.found {
-      encodeInteger(&mut toSend, 0xC0u8, 6u32, s.index);
-      encodeString(&mut toSend, 0u8, 7u32, value, huffman);
+      encodeInteger(&uni toSend, 0xC0u8, 6u32, s.index);
+      encodeString(&uni toSend, 0u8, 7u32, value, huffman);
     } else if d.found {
-      encodeInteger(&mut toSend, 0x80u8, 6u32, table.insertCount() - 1u64 - d.index);
-      encodeString(&mut toSend, 0u8, 7u32, value, huffman);
+      encodeInteger(&uni toSend, 0x80u8, 6u32, table.insertCount() - 1u64 - d.index);
+      encodeString(&uni toSend, 0u8, 7u32, value, huffman);
     } else {
-      encodeString(&mut toSend, 0x40u8, 5u32, name, huffman);
-      encodeString(&mut toSend, 0u8, 7u32, value, huffman);
+      encodeString(&uni toSend, 0x40u8, 5u32, name, huffman);
+      encodeString(&uni toSend, 0u8, 7u32, value, huffman);
     }
     table.add(String.fromBytes(name), String.fromBytes(value))
   }
@@ -810,7 +810,7 @@ pub struct QpackEncoder {
   /// Decoder-stream bytes arrived: apply each whole instruction (an
   /// instruction cut off waits for the rest). Ok with the Known Received
   /// Count, or why the stream is broken: a connection error.
-  pub fn decoderInput(self: &mut, bytes: &Array[u8]) Result[u64, QpackError] {
+  pub fn decoderInput(self: &uni, bytes: &Array[u8]) Result[u64, QpackError] {
     if failed {return Err[u64, QpackError](QpackError.make(QpackErrorKind.DecoderStream, "an earlier instruction failed"));}
     var i = 0usize;
     while i < bytes.len {
@@ -823,7 +823,7 @@ pub struct QpackEncoder {
       let b = src[pos];
       var at = pos;
       var v = 0u64;
-      let st = decodeInteger(src, &mut at, if (b & 0x80u8) != 0u8 {7u32} else {6u32}, &mut v);
+      let st = decodeInteger(src, &uni at, if (b & 0x80u8) != 0u8 {7u32} else {6u32}, &uni v);
       if st == WireStatus.Short {break;}
       if st == WireStatus.Malformed {return self.fail("an integer past 62 bits");}
       pos = at;
@@ -844,19 +844,19 @@ pub struct QpackEncoder {
         known = known + v;
       }
     }
-    consume(&mut pending, pos);
+    consume(&uni pending, pos);
     Ok[u64, QpackError](known)
   }
 
   /// The decoder stream ended, which it must not before the connection does
   /// (section 4.2): the error to close the connection with.
-  pub fn decoderStreamClosed(self: &mut) QpackError {
+  pub fn decoderStreamClosed(self: &uni) QpackError {
     failed = true;
     QpackError.make(QpackErrorKind.StreamClosed, "the decoder stream closed")
   }
 
   // Forget streamId's oldest outstanding section ('one'), or all of them
-  fn dropSections(self: &mut, streamId: u64, one: bool) {
+  fn dropSections(self: &uni, streamId: u64, one: bool) {
     var kept = 0usize;
     var gone = false;
     var i = 0usize;
@@ -872,7 +872,7 @@ pub struct QpackEncoder {
     sections.truncate(kept);
   }
 
-  fn fail(self: &mut, why: &str) Result[u64, QpackError] {
+  fn fail(self: &uni, why: &str) Result[u64, QpackError] {
     failed = true;
     Err[u64, QpackError](QpackError.make(QpackErrorKind.DecoderStream, why))
   }
@@ -948,9 +948,9 @@ pub struct QpackDecoder {
   /// Append the decoder-stream bytes not yet taken to out: the Section
   /// Acknowledgments and Stream Cancellations so far, in order, then an
   /// Insert Count Increment for inserts no acknowledgment has told of.
-  pub fn pollTransmit(self: &mut, out: &mut List[u8]) {
+  pub fn pollTransmit(self: &uni, out: &uni List[u8]) {
     if table.insertCount() > acked {
-      encodeInteger(&mut toSend, 0u8, 6u32, table.insertCount() - acked);
+      encodeInteger(&uni toSend, 0u8, 6u32, table.insertCount() - acked);
       acked = table.insertCount();
     }
     var i = 0usize;
@@ -968,12 +968,12 @@ pub struct QpackDecoder {
   ///
   /// On an error, out is
   /// as it was. A section behind a blocked one on the same stream waits too.
-  pub fn decode(self: &mut, streamId: u64, section: &Array[u8], out: &mut List[HeaderField]) Result[Decoded, QpackError] {
+  pub fn decode(self: &uni, streamId: u64, section: &Array[u8], out: &uni List[HeaderField]) Result[Decoded, QpackError] {
     if failed {return Err[Decoded, QpackError](self.lost());}
     var pos = 0usize;
     var ric = 0u64;
     var base = 0u64;
-    let why = readPrefix(section, &mut pos, &mut ric, &mut base, u64.from(cfg.maxTableCapacity / entryOverhead), table.insertCount());
+    let why = readPrefix(section, &uni pos, &uni ric, &uni base, u64.from(cfg.maxTableCapacity / entryOverhead), table.insertCount());
     if why.len() > 0usize {return Err[Decoded, QpackError](self.fail(QpackErrorKind.Decompression, why));}
     let behind = self.waitingBefore(streamId, waiting.len());
     if ric > table.insertCount() || behind {
@@ -1013,7 +1013,7 @@ pub struct QpackDecoder {
   /// Call it after
   /// encoderInput until it gives None. A stream's sections come back in the
   /// order they arrived.
-  pub fn pollUnblocked(self: &mut, out: &mut List[HeaderField]) Option[Unblocked] {
+  pub fn pollUnblocked(self: &uni, out: &uni List[HeaderField]) Option[Unblocked] {
     if failed {return None;}
     var i = 0usize;
     while i < waiting.len() {
@@ -1026,7 +1026,7 @@ pub struct QpackDecoder {
   }
 
   // Take the i-th waiting section out, keeping the others in order, and decode it
-  fn resume(self: &mut, i: usize, out: &mut List[HeaderField]) Unblocked {
+  fn resume(self: &uni, i: usize, out: &uni List[HeaderField]) Unblocked {
     let n = waiting.len();
     var k = 0usize;
     var taken: Option[Waiting] = None;
@@ -1054,7 +1054,7 @@ pub struct QpackDecoder {
   /// sections are dropped, and the encoder is told, so it stops holding the
   /// entries they name (section 4.4.2; skipped while our table's capacity is
   /// 0, since then the encoder can have named none)
-  pub fn cancelStream(self: &mut, streamId: u64) {
+  pub fn cancelStream(self: &uni, streamId: u64) {
     let n = waiting.len();
     var k = 0usize;
     while k < n {
@@ -1067,7 +1067,7 @@ pub struct QpackDecoder {
       }
       k = k + 1usize;
     }
-    if cfg.maxTableCapacity > 0usize {encodeInteger(&mut toSend, 0x40u8, 6u32, streamId);}
+    if cfg.maxTableCapacity > 0usize {encodeInteger(&uni toSend, 0x40u8, 6u32, streamId);}
   }
 
   /// Encoder-stream bytes arrived: apply each whole instruction (an
@@ -1077,7 +1077,7 @@ pub struct QpackDecoder {
   /// Ok with the table's insert count, or why the stream is broken:
   /// a connection error. Blocked sections the inserts free come from
   /// pollUnblocked.
-  pub fn encoderInput(self: &mut, bytes: &Array[u8]) Result[u64, QpackError] {
+  pub fn encoderInput(self: &uni, bytes: &Array[u8]) Result[u64, QpackError] {
     if failed {return Err[u64, QpackError](self.lost());}
     var i = 0usize;
     while i < bytes.len {
@@ -1087,7 +1087,7 @@ pub struct QpackDecoder {
     var pos = 0usize;
     while pos < pending.len() {
       var end = pos;
-      let st = self.measure(pending.view(), &mut end);
+      let st = self.measure(pending.view(), &uni end);
       if st == WireStatus.Short {break;}
       if st == WireStatus.TooLong {return Err[u64, QpackError](self.fail(QpackErrorKind.EncoderStream, "an entry larger than the table's capacity"));}
       if st == WireStatus.Malformed {return Err[u64, QpackError](self.fail(QpackErrorKind.EncoderStream, "an integer past 62 bits"));}
@@ -1099,13 +1099,13 @@ pub struct QpackDecoder {
       }
       pos = end;
     }
-    consume(&mut pending, pos);
+    consume(&uni pending, pos);
     Ok[u64, QpackError](table.insertCount())
   }
 
   /// The encoder stream ended, which it must not before the connection does
   /// (section 4.2): the error to close the connection with.
-  pub fn encoderStreamClosed(self: &mut) QpackError {
+  pub fn encoderStreamClosed(self: &uni) QpackError {
     failed = true;
     QpackError.make(QpackErrorKind.StreamClosed, "the encoder stream closed")
   }
@@ -1114,12 +1114,12 @@ pub struct QpackDecoder {
   // its integers and its strings' declared lengths, read without decoding,
   // so an instruction arriving a byte at a time costs no more than once.
   // TooLong for a string that cannot fit the table's capacity
-  fn measure(self: &, src: &Array[u8], pos: &mut usize) WireStatus {
+  fn measure(self: &, src: &Array[u8], pos: &uni usize) WireStatus {
     let b = src[*pos];
     let room = if table.capacity() > entryOverhead {table.capacity() - entryOverhead} else {0usize};
     var v = 0u64;
     if (b & 0x80u8) != 0u8 {
-      let st = decodeInteger(src, pos, 6u32, &mut v);
+      let st = decodeInteger(src, pos, 6u32, &uni v);
       if st != WireStatus.Done {return st;}
       return skipString(src, pos, 7u32, room);
     }
@@ -1128,11 +1128,11 @@ pub struct QpackDecoder {
       if st != WireStatus.Done {return st;}
       return skipString(src, pos, 7u32, room);
     }
-    decodeInteger(src, pos, 5u32, &mut v)
+    decodeInteger(src, pos, 5u32, &uni v)
   }
 
   // Apply the whole instruction at pending[pos]: "" or why it is refused
-  fn apply(self: &mut, at: usize) &str {
+  fn apply(self: &uni, at: usize) &str {
     let src = pending.view();
     var pos = at;
     let b = src[pos];
@@ -1140,7 +1140,7 @@ pub struct QpackDecoder {
     var why = "";
     if (b & 0x20u8) != 0u8 && (b & 0xC0u8) == 0u8 {
       // Set Dynamic Table Capacity
-      decodeInteger(src, &mut pos, 5u32, &mut v);
+      decodeInteger(src, &uni pos, 5u32, &uni v);
       if v > u64.from(cfg.maxTableCapacity) {return "a table capacity past SETTINGS_QPACK_MAX_TABLE_CAPACITY";}
       table.setCapacity(usize.from(v));
       return "";
@@ -1150,7 +1150,7 @@ pub struct QpackDecoder {
     value.clear();
     if (b & 0xC0u8) == 0u8 {
       // Duplicate
-      decodeInteger(src, &mut pos, 5u32, &mut v);
+      decodeInteger(src, &uni pos, 5u32, &uni v);
       if v >= table.insertCount() {return "a Duplicate's index past the insert count";}
       let abs = table.insertCount() - 1u64 - v;
       if !table.has(abs) {return "a Duplicate of an evicted entry";}
@@ -1162,7 +1162,7 @@ pub struct QpackDecoder {
     let room = if table.capacity() > entryOverhead {table.capacity() - entryOverhead} else {0usize};
     if (b & 0x80u8) != 0u8 {
       // Insert with Name Reference
-      decodeInteger(src, &mut pos, 6u32, &mut v);
+      decodeInteger(src, &uni pos, 6u32, &uni v);
       if (b & 0x40u8) != 0u8 {
         if v >= u64.from(staticTableLen) {return "a static index past the table's 99 entries";}
         name.appendSlice(staticName(usize.from(v)));
@@ -1174,12 +1174,12 @@ pub struct QpackDecoder {
       }
     } else {
       // Insert with Literal Name
-      if decodeString(src, &mut pos, 5u32, room, &mut name, &mut why) != WireStatus.Done {
+      if decodeString(src, &uni pos, 5u32, room, &uni name, &uni why) != WireStatus.Done {
         return if why.len() > 0usize {why} else {"an entry larger than the table's capacity"};
       }
     }
     if name.len() > room {return "an entry larger than the table's capacity";}
-    if decodeString(src, &mut pos, 7u32, room - name.len(), &mut value, &mut why) != WireStatus.Done {
+    if decodeString(src, &uni pos, 7u32, room - name.len(), &uni value, &uni why) != WireStatus.Done {
       return if why.len() > 0usize {why} else {"an entry larger than the table's capacity"};
     }
     if !table.add(String.fromBytes(name.view()), String.fromBytes(value.view())) {
@@ -1191,7 +1191,7 @@ pub struct QpackDecoder {
   // Decode a section's field lines, from pos on, the prefix read: Ok with
   // the list's size, or why not. A section with a nonzero Required Insert
   // Count is acknowledged once read, refused for its size or not
-  fn lines(self: &mut, streamId: u64, section: &Array[u8], at: usize, ric: u64, base: u64, out: &mut List[HeaderField]) Result[usize, QpackError] {
+  fn lines(self: &uni, streamId: u64, section: &Array[u8], at: usize, ric: u64, base: u64, out: &uni List[HeaderField]) Result[usize, QpackError] {
     let start = out.len();
     var pos = at;
     var total = 0usize;       // the list's size so far
@@ -1208,7 +1208,7 @@ pub struct QpackDecoder {
       if (b & 0x80u8) != 0u8 {
         // Indexed Field Line
         indexed = true;
-        if decodeInteger(section, &mut pos, 6u32, &mut v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
+        if decodeInteger(section, &uni pos, 6u32, &uni v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
         if (b & 0x40u8) != 0u8 {stat = v;}
         else {
           if v >= base {return self.malformed(out, start, "a relative index at or past Base");}
@@ -1217,7 +1217,7 @@ pub struct QpackDecoder {
       } else if (b & 0xC0u8) == 0x40u8 {
         // Literal Field Line with Name Reference
         never = (b & 0x20u8) != 0u8;
-        if decodeInteger(section, &mut pos, 4u32, &mut v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
+        if decodeInteger(section, &uni pos, 4u32, &uni v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
         if (b & 0x10u8) != 0u8 {stat = v;}
         else {
           if v >= base {return self.malformed(out, start, "a relative index at or past Base");}
@@ -1230,12 +1230,12 @@ pub struct QpackDecoder {
       } else if (b & 0xF0u8) == 0x10u8 {
         // Indexed Field Line with Post-Base Index
         indexed = true;
-        if decodeInteger(section, &mut pos, 4u32, &mut v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
+        if decodeInteger(section, &uni pos, 4u32, &uni v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
         abs = base + v;
       } else {
         // Literal Field Line with Post-Base Name Reference
         never = (b & 0x08u8) != 0u8;
-        if decodeInteger(section, &mut pos, 3u32, &mut v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
+        if decodeInteger(section, &uni pos, 3u32, &uni v) != WireStatus.Done {return self.malformed(out, start, "a field line is cut off or past 62 bits");}
         abs = base + v;
       }
       if stat != noRef && stat >= u64.from(staticTableLen) {return self.malformed(out, start, "a static index past the table's 99 entries");}
@@ -1256,13 +1256,13 @@ pub struct QpackDecoder {
       name.clear();
       value.clear();
       if literalName {
-        let st = decodeString(section, &mut pos, 3u32, self.budget(total), &mut name, &mut why);
+        let st = decodeString(section, &uni pos, 3u32, self.budget(total), &uni name, &uni why);
         if st == WireStatus.TooLong {return self.tooLarge(streamId, ric, out, start);}
         if st == WireStatus.Short {return self.malformed(out, start, "a string runs past the section's end");}
         if st == WireStatus.Malformed {return self.malformed(out, start, why);}
       } else if stat != noRef {name.appendSlice(staticName(usize.from(stat)));}
       else {name.appendSlice(table.name(abs));}
-      let st = decodeString(section, &mut pos, 7u32, self.budget(total + name.len()), &mut value, &mut why);
+      let st = decodeString(section, &uni pos, 7u32, self.budget(total + name.len()), &uni value, &uni why);
       if st == WireStatus.TooLong {return self.tooLarge(streamId, ric, out, start);}
       if st == WireStatus.Short {return self.malformed(out, start, "a string runs past the section's end");}
       if st == WireStatus.Malformed {return self.malformed(out, start, why);}
@@ -1285,9 +1285,9 @@ pub struct QpackDecoder {
   // A section read (or given up for its size) with a nonzero Required
   // Insert Count is acknowledged, which also tells the encoder we have
   // those inserts (section 4.4.1)
-  fn acknowledge(self: &mut, streamId: u64, ric: u64) {
+  fn acknowledge(self: &uni, streamId: u64, ric: u64) {
     if ric == 0u64 {return;}
-    encodeInteger(&mut toSend, 0x80u8, 7u32, streamId);
+    encodeInteger(&uni toSend, 0x80u8, 7u32, streamId);
     if ric > acked {acked = ric;}
   }
 
@@ -1304,18 +1304,18 @@ pub struct QpackDecoder {
   // Refuse the section for its size: the stream's message, not the
   // connection. Decoding stopped where the size was passed: the section
   // changes no table, so nothing is out of step
-  fn tooLarge(self: &mut, streamId: u64, ric: u64, out: &mut List[HeaderField], start: usize) Result[usize, QpackError] {
+  fn tooLarge(self: &uni, streamId: u64, ric: u64, out: &uni List[HeaderField], start: usize) Result[usize, QpackError] {
     out.truncate(start);
     self.acknowledge(streamId, ric);
     Err[usize, QpackError](QpackError.make(QpackErrorKind.TooLarge, "the field section is past maxFieldSectionSize"))
   }
 
-  fn malformed(self: &mut, out: &mut List[HeaderField], start: usize, why: &str) Result[usize, QpackError] {
+  fn malformed(self: &uni, out: &uni List[HeaderField], start: usize, why: &str) Result[usize, QpackError] {
     out.truncate(start);
     Err[usize, QpackError](self.fail(QpackErrorKind.Decompression, why))
   }
 
-  fn fail(self: &mut, kind: QpackErrorKind, why: &str) QpackError {
+  fn fail(self: &uni, kind: QpackErrorKind, why: &str) QpackError {
     failed = true;
     QpackError.make(kind, why)
   }

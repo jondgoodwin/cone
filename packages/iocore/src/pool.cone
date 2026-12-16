@@ -37,9 +37,9 @@
 /// Work for the pool: run on one of a lane's threads, given the operation's
 /// argument and its buffer, answering how it went (Done with a count, or
 /// Failed with an error number)
-pub alias WorkFn = &fn(arg: u64, buf: &mut IoBuf) Outcome;
+pub alias WorkFn = &fn(arg: u64, buf: &uni IoBuf) Outcome;
 
-fn noWork(arg: u64, buf: &mut IoBuf) Outcome {Outcome.Done(0usize)}
+fn noWork(arg: u64, buf: &uni IoBuf) Outcome {Outcome.Done(0usize)}
 
 // Whether an operation of kind k is a job: a pool job, or an external
 // operation; on Linux a file operation too, which is a job of the pool
@@ -53,7 +53,7 @@ fn jobKind(k: u32) bool {
 // with, and holds its pool (record.cone) until it is home. For an external
 // operation, whose Completer holds it from now on
 fn sendAway(p: *OpCore, w: Waker, state: u32) {
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   r.waker = Some[Waker](w);
   r.jstatus = 0u32;
   r.jn = 0usize;
@@ -67,7 +67,7 @@ fn sendAway(p: *OpCore, w: Waker, state: u32) {
 // by it): its waker, if it still has one, goes, a Linux file job's descriptor
 // is closed, and its hold on its pool goes. On the loop's thread
 fn bringHome(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   homeState(p);
   releasePool(r.home);
 }
@@ -76,7 +76,7 @@ fn bringHome(p: *OpCore) {
 // bringHome does but for the release (a job answered directly lets go of the
 // hold after its answer is made, so the pool lives until then)
 fn homeState(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   r.jstate.store(jobHome);
   r.waker = None;
   if (#if #os != .windows {r.jfd >= 0i32} #else {false}) {
@@ -104,7 +104,7 @@ pub struct Lane is Eq, Hash {
   pub fn stats(self) LaneStats {
     let l = laneAt(id);
     if l as usize == 0usize {return LaneStats.zero();}
-    let s = l as &mut LaneState;
+    let s = uniOf(l);
     s.lock.lock();
     let st = LaneStats(s.queued, s.maxQueued, s.running, s.threads, s.maxThreads,
       s.started, s.ran, s.cancelled, s.refused, s.waitNs, s.maxWaitNs, s.waiting);
@@ -260,7 +260,7 @@ fn addLaneLocked(cfg: LaneConfig) Lane {
   *(laneTable.load() + usize.from(id)) = p as usize;
   laneCount.store(id + 1u32);
   // The threads it keeps even when idle
-  let s = p as &mut LaneState;
+  let s = uniOf(p);
   var started = 0u32;
   while started < s.minThreads && started < s.maxThreads {
     s.threads = s.threads + 1u32;
@@ -284,7 +284,7 @@ struct WorkerArg is Sendable {
 }
 
 fn startWorker(l: *LaneState) {
-  let s = l as &mut LaneState;
+  let s = uniOf(l);
   let t = thread.startWith(thread.Options(name: &s.name[0usize ..< s.nameLen] as &str),
     WorkerArg(l), &worker);
   t.detach();
@@ -294,7 +294,7 @@ fn startWorker(l: *LaneState) {
 // home; wait while there is none, and leave after the lane's idle time if
 // it has more threads than its least
 fn worker(a: WorkerArg) {
-  let s = a.lane as &mut LaneState;
+  let s = uniOf(a.lane);
   s.lock.lock();
   while true {
     if s.head as usize == 0usize {
@@ -336,7 +336,7 @@ fn worker(a: WorkerArg) {
 
 // Run record p's job on the record, in place, and post it home
 fn runJob(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   if (#if #os != .windows {r.jfd >= 0i32} #else {false}) {
     settleJob(p, lxFileJob(r));
     return;
@@ -347,8 +347,8 @@ fn runJob(p: *OpCore) {
     else {}
   }
   var o = Outcome.Failed(badParameter());
-  match &mut r.buf {
-    case var &mut Some(buf) {o = (r.work)(r.at, buf);}
+  match &uni r.buf {
+    case var &uni Some(buf) {o = (r.work)(r.at, buf);}
     else {}
   }
   settleJob(p, o);
@@ -360,7 +360,7 @@ fn runJob(p: *OpCore) {
 // it is posted, so that in the port's queue it holds no owner of the port; the
 // copy kept to post with goes after
 fn settleJob(p: *OpCore, o: Outcome) {
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   match o {
     case let Done(d) {r.jstatus = diag.outcomeDone; r.jn = d.n;}
     case let Failed(f) {r.jstatus = diag.outcomeFailed; r.jcode = f.code;}
@@ -391,7 +391,7 @@ fn settleJob(p: *OpCore, o: Outcome) {
 }
 
 // Take record p out of its lane's queue: its lock is held
-fn unlinkJob(s: &mut LaneState, p: *OpCore) {
+fn unlinkJob(s: &uni LaneState, p: *OpCore) {
   let prev = (*p).jprev;
   let next = (*p).jnext;
   if prev as usize == 0usize {s.head = next;} else {(*prev).jnext = next;}
@@ -402,7 +402,7 @@ fn unlinkJob(s: &mut LaneState, p: *OpCore) {
 }
 
 // Take record p out of its lane's waiting list: its lock is held
-fn unlinkWaiting(s: &mut LaneState, p: *OpCore) {
+fn unlinkWaiting(s: &uni LaneState, p: *OpCore) {
   let prev = (*p).jprev;
   let next = (*p).jnext;
   if prev as usize == 0usize {s.wHead = next;} else {(*prev).jnext = next;}
@@ -415,7 +415,7 @@ fn unlinkWaiting(s: &mut LaneState, p: *OpCore) {
 // The queue has room (a job left it) and the waiting list holds records: the
 // oldest go to the queue's end, queued as if offered now. Lock held. No thread
 // is added: the one that took a job is there to take the next
-fn promoteWaiting(s: &mut LaneState) {
+fn promoteWaiting(s: &uni LaneState) {
   while s.wHead as usize != 0usize && s.queued < s.bound {
     let w = s.wHead;
     unlinkWaiting(s, w);
@@ -426,7 +426,7 @@ fn promoteWaiting(s: &mut LaneState) {
 }
 
 // Record p at the queue's end: the lock is held and the bound has room
-fn pushJob(s: &mut LaneState, p: *OpCore) {
+fn pushJob(s: &uni LaneState, p: *OpCore) {
   (*p).jprev = s.tail;
   (*p).jnext = null;
   if s.tail as usize == 0usize {s.head = p;} else {(*s.tail).jnext = p;}
@@ -439,7 +439,7 @@ fn pushJob(s: &mut LaneState, p: *OpCore) {
 // wait (counted). A lane that waits keeps the record in its waiting list and
 // answers true: the record is away, and holds no thread
 fn enqueueJob(p: *OpCore, l: *LaneState) bool {
-  let s = l as &mut LaneState;
+  let s = uniOf(l);
   s.lock.lock();
   if s.queued >= s.bound {
     if s.waits {
@@ -478,7 +478,7 @@ fn removeJob(p: *OpCore) bool {
   if (*p).kind == diag.kindExternal {return false;}
   let l = laneAt((*p).lane.id);
   if l as usize == 0usize {return false;}
-  let s = l as &mut LaneState;
+  let s = uniOf(l);
   s.lock.lock();
   let st = (*p).jstate.load();
   var taken = false;
@@ -555,7 +555,7 @@ pub fn setDirectHook(f: &fn(p: *OpCore, how: u32)) {
 }
 
 fn callDirectHook(p: *OpCore, how: u32) {
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   if how == directDone || how == directBack {
     // How the job went, as the record's answer: a count only for Done, a code only for Failed
     r.status = r.jstatus;
@@ -576,7 +576,7 @@ fn callDirectHook(p: *OpCore, how: u32) {
 /// pool's: the caller touches it by its id only.
 pub fn startDirect(p: *OpCore) u32 {
   if directHookAt.load() == 0usize {return badParameter();}
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   let l = laneAt(r.lane.id);
   if l as usize == 0usize {return badParameter();}
   r.jdirect = true;
@@ -610,7 +610,7 @@ pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
   let lid = (*p).lane.id;
   let l = laneAt(lid);
   if l as usize == 0usize {return false;}
-  let s = l as &mut LaneState;
+  let s = uniOf(l);
   s.lock.lock();
   // Under the lane's lock: the record is still the same job (a stale id's record may have been refilled)
   let st = (*p).jstate.load();
@@ -632,7 +632,7 @@ pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
   }
   s.cancelled = s.cancelled + 1u64;
   s.lock.unlock();
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   let h = r.home;
   homeState(p);
   r.jstatus = why;
@@ -669,7 +669,7 @@ pub fn answerEarlyDirect(p: *OpCore, id: OpId) bool {
 // A direct job's thread has ended it, its outcome in jstatus, jn and jcode:
 // the arbitration word says who answers
 fn settleDirect(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = uniOf(p);
   let h = r.home;
   while true {
     let v = r.jfin.load();
@@ -728,15 +728,15 @@ pub fn addressesIn(buf: &IoBuf) List[SocketAddr] {
 /// The lookup itself, as resolveOp's lane thread runs it: buf holds the name
 /// and is left holding the addresses, each with port `arg`. For work of a
 /// caller's own that wraps the lookup (aio's cache of names)
-pub fn resolveWork(arg: u64, buf: &mut IoBuf) Outcome {
+pub fn resolveWork(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {
     var wide = Array[u16, 520]() <- fill 0u16;
-    let w = widenIn(buf.view(), &uni wide as *u16, 520usize);
+    let w = widenIn(buf.view(), &mut wide as *u16, 520usize);
     if w as usize == 0usize {return Outcome.Failed(errorNoUnicodeTranslation);}
     var hints = AddrInfo(0i32, 0i32, sockStream, ipprotoTcp, 0usize, null, null, null);
     var res = null as *AddrInfo;
-    let rc = GetAddrInfoW(w, null, &uni hints as *AddrInfo, &uni res);
-    unwiden(w, &uni wide as *u16);
+    let rc = GetAddrInfoW(w, null, &mut hints as *AddrInfo, &uni res);
+    unwiden(w, &mut wide as *u16);
     if rc != 0i32 {return Outcome.Failed(u32.from(rc));}
     buf.clear();
     var count = 0usize;
@@ -745,9 +745,9 @@ pub fn resolveWork(arg: u64, buf: &mut IoBuf) Outcome {
     while a as usize != 0usize {
       if (*a).addrlen <= 28usize && buf.room() >= recSize {
         var s = SocketAddr(Array[u8, 28]() <- fill 0u8, i32.from((*a).addrlen));
-        libc.memcpy(&uni s.raw as *u8, (*a).addr, (*a).addrlen);
+        libc.memcpy(&mut s.raw as *u8, (*a).addr, (*a).addrlen);
         s.setPort(u16.from(arg));
-        buf.append(mem.sliceFromParts(&uni s as *u8, recSize));
+        buf.append(mem.sliceFromParts(&mut s as *u8, recSize));
         count = count + 1usize;
       }
       a = (*a).next;
@@ -796,7 +796,7 @@ pub fn fileStatIn(buf: &IoBuf) FileStat {
   FileStat(size, *p, Timestamp.fromUnixNanos(unix100 * 100i64))
 }
 
-fn statWork(arg: u64, buf: &mut IoBuf) Outcome {
+fn statWork(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {
     var wide = Array[u16, 520]() <- fill 0u16;
     let w = widenIn(buf.view(), &mut wide as *u16, 520usize);
@@ -828,7 +828,7 @@ pub fn readFileOp(path: &Path, at: u64, lane: Lane, buf: IoBuf) Op {
   Op.Call(lane, &readFileWork, at, b)
 }
 
-fn readFileWork(arg: u64, buf: &mut IoBuf) Outcome {
+fn readFileWork(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {
     var wide = Array[u16, 520]() <- fill 0u16;
     let w = widenIn(buf.view(), &mut wide as *u16, 520usize);

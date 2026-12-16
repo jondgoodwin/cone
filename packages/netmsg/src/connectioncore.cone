@@ -313,7 +313,7 @@ struct StreamIn {
 // connection id). The kind, or None when the packet is too short, or is of
 // another protocol, session or id, or its kind byte is not the sort this
 // connection's packets have (the guard bit set when guarded, and clear when not)
-fn readPrefix(c: &mut streams.ByteCursor, protocol: u32, session: u64, guarded: bool) Option[u8] {
+fn readPrefix(c: &uni streams.ByteCursor, protocol: u32, session: u64, guarded: bool) Option[u8] {
   let magic = c.getBE[u32]()?;
   let kind = c.getByte()?;
   let sess = c.getBE[u64]()?;
@@ -338,11 +338,11 @@ fn relLen(s: &RelSlot) usize {
   if s.parked {s.heap.len()} else {lenOf(&s.data)}
 }
 
-fn relPut(p: &mut streams.Writer, s: &RelSlot) {
+fn relPut(p: &uni streams.Writer, s: &RelSlot) {
   if s.parked {p.put(s.heap.view());} else {putData(p, &s.data);}
 }
 
-fn putData(p: &mut streams.Writer, d: &Option[Bytes]) {
+fn putData(p: &uni streams.Writer, d: &Option[Bytes]) {
   match d {
     // (a handle of its own: 'd' is a view the checker cannot tell apart from what 'p'
     // writes into)
@@ -356,7 +356,7 @@ fn putData(p: &mut streams.Writer, d: &Option[Bytes]) {
 // messages or values. 'pk' is the core's own, kept from packet to packet: its
 // two lists are cleared here and refilled, and keep their room, so a packet
 // costs no allocation once the lists have held a packet's most (255 each)
-fn parseBody(c: &mut streams.ByteCursor, dg: &Bytes, pk: &'p mut Parsed) bool {
+fn parseBody(c: &uni streams.ByteCursor, dg: &Bytes, pk: &'p mut Parsed) bool {
   pk.rel.clear();
   pk.lat.clear();
   if !parseInto(c, dg, pk) {
@@ -605,8 +605,8 @@ pub struct ConnectionCore {
   pub fn guardRefusals(self: &) u64 {guardRefused}
 
   // A packet of 'p' whose first 'hlen' bytes are its header, sealed
-  fn sealed(self: &mut, p: IoBuf, hlen: usize) IoBuf {
-    match &mut guard {
+  fn sealed(self: &uni, p: IoBuf, hlen: usize) IoBuf {
+    match &uni guard {
       case let &mut Some[Guard](g) {
         let all = p.view();
         let body = g.seal(&all[0usize ..< hlen], &all[hlen ..< all.len]);
@@ -644,14 +644,14 @@ pub struct ConnectionCore {
   /// reliableWindow() messages are already waiting: the application decides
   /// what to do about a peer that is not keeping up. A message of no bytes is
   /// a message.
-  pub fn sendReliable(self: &mut, data: Bytes) bool {
+  pub fn sendReliable(self: &uni, data: Bytes) bool {
     if state != CoreState.Active || data.len() > self.maxReliable() {return false;}
     let waiting = usize.from(relNext - relOldest);
     if waiting >= reliableWindow {return false;}
     // The ids waiting are relOldest to relNext, each in its own slot; this
     // one's slot is free only while fewer than the ring's size wait
     if waiting >= rel.len() {self.growRel(ringTarget(rel.len(), waiting));}
-    let s = &mut rel[slotIn(relNext, rel.len())];
+    let s = &uni rel[slotIn(relNext, rel.len())];
     s.id = relNext;
     s.used = true;
     s.acked = false;
@@ -870,7 +870,7 @@ pub struct ConnectionCore {
   }
 
   // The connection has ended: its cells' readers are let go
-  fn dropCells(self: &mut) {
+  fn dropCells(self: &uni) {
     var i = 0usize;
     while i < nOuts {
       outs[i].cell = None[LatestReader];
@@ -922,7 +922,7 @@ pub struct ConnectionCore {
 
   /// Ask for the connection to end: the next poll sends the disconnect packets
   /// and gives the Closed event.
-  pub fn close(self: &mut) {
+  pub fn close(self: &uni) {
     if state == CoreState.Active {
       state = CoreState.Closing;
     }
@@ -1150,7 +1150,7 @@ pub struct ConnectionCore {
 
   // One payload packet: reliable messages that are due, then the latest-wins
   // values in order of priority, as many as fit
-  fn buildPacket(self: &mut, t: i64) IoBuf {
+  fn buildPacket(self: &uni, t: i64) IoBuf {
     // One buffer holds the packet: the budget below keeps it within maxPacket
     var p = streams.Writer.make(cfg.maxPacket);
     let seq = nextSeq;
@@ -1174,7 +1174,7 @@ pub struct ConnectionCore {
       // Nothing came back for a packet a whole ring ago: count it lost
       self.noteFate(true);
     }
-    let slot = &mut sent[slotIn(seq, sent.len())];
+    let slot = &uni sent[slotIn(seq, sent.len())];
     slot.seq = seq;
     slot.used = true;
     slot.acked = false;
@@ -1187,13 +1187,13 @@ pub struct ConnectionCore {
     let delay = self.resendDelay();
     var id = relOldest;
     while id != relNext && nRel < 255u8 {
-      let s = &mut rel[slotIn(id, rel.len())];
+      let s = &uni rel[slotIn(id, rel.len())];
       if s.used && !s.acked && (s.lastSent < 0i64 || t - s.lastSent >= delay) {
         let need = reliableOverhead + relLen(s);
         if need > budget {break;}
         p.putBE[u16](id);
         p.putBE[u16](u16.from(relLen(s)));
-        relPut(&mut p, s);
+        relPut(&uni p, s);
         budget = budget - need;
         if s.lastSent >= 0i64 {st.reliableResent = st.reliableResent + 1u64;}
         s.lastSent = t;
@@ -1229,7 +1229,7 @@ pub struct ConnectionCore {
       var i = 0usize;
       while i < nOuts {
         let live = outs[i].pending || self.cellNewer(i);
-        let s = &mut outs[i];
+        let s = &uni outs[i];
         if live {
           s.acc = s.acc + s.weight;
           // Insertion sort, after the equal ones already placed (stable)
@@ -1246,7 +1246,7 @@ pub struct ConnectionCore {
       var m = 0usize;
       while m < n && nLat < 255u8 {
         let si = order[m];
-        let s = &mut outs[si];
+        let s = &uni outs[si];
         m = m + 1usize;
         if !s.pending {
           if latestOverhead > budget {
@@ -1296,7 +1296,7 @@ pub struct ConnectionCore {
         p.putBE[u16](s.key);
         p.putBE[u16](s.nextSeq);
         p.putBE[u16](u16.from(lenOf(&s.data)));
-        putData(&mut p, &s.data);
+        putData(&uni p, &s.data);
         budget = budget - (latestOverhead + lenOf(&s.data));
         s.nextSeq = s.nextSeq + 1u16;
         s.pending = false;
@@ -1323,7 +1323,7 @@ pub struct ConnectionCore {
   /// packet of this session, malformed. A good one is acted on: its
   /// acknowledgements, its reliable messages (given to `events` in order) and
   /// its latest-wins values (given if newer than any delivered)
-  pub fn receive(self: &mut, dg: &Bytes, now: Instant, events: &mut List[CoreEvent]) bool {
+  pub fn receive(self: &uni, dg: &Bytes, now: Instant, events: &uni List[CoreEvent]) bool {
     if state != CoreState.Active {return false;}
     if guarded {
       // Open it first: nothing of the packet is believed, or answered, until
@@ -1331,7 +1331,7 @@ pub struct ConnectionCore {
       // is read as a plain packet, the header in front of the opened body
       let data = dg.view();
       var c = streams.ByteCursor.over(data);
-      let Some(kind) = readPrefix(&mut c, protocolId, wireId, true) else {
+      let Some(kind) = readPrefix(&uni c, protocolId, wireId, true) else {
         st.packetsInvalid = st.packetsInvalid + 1u64;
         return false;
       };
@@ -1341,7 +1341,7 @@ pub struct ConnectionCore {
         return false;
       }
       var opened: Option[List[u8]] = None[List[u8]];
-      match &mut guard {
+      match &uni guard {
         case let &mut Some[Guard](g) {
           opened = g.open(&data[0usize ..< hlen], &data[hlen ..< data.len]);
         }
@@ -1377,10 +1377,10 @@ pub struct ConnectionCore {
   }
 
   // 'receive' for a packet in the clear (a guard's opened packet, or no guard)
-  fn receivePlain(self: &mut, dg: &Bytes, now: Instant, events: &mut List[CoreEvent]) bool {
+  fn receivePlain(self: &uni, dg: &Bytes, now: Instant, events: &uni List[CoreEvent]) bool {
     let data = dg.view();
     var c = streams.ByteCursor.over(data);
-    let kind = match readPrefix(&mut c, protocolId, wireId, guarded) {
+    let kind = match readPrefix(&uni c, protocolId, wireId, guarded) {
       case let Some(k) {k}
       else {
         st.packetsInvalid = st.packetsInvalid + 1u64;
@@ -1403,7 +1403,7 @@ pub struct ConnectionCore {
       events.push(CoreEvent.Closed(CloseReason.Remote));
       return true;
     }
-    if !parseBody(&mut c, dg, &mut parsed) {
+    if !parseBody(&uni c, dg, &uni parsed) {
       st.packetsInvalid = st.packetsInvalid + 1u64;
       return false;
     }
@@ -1478,7 +1478,7 @@ pub struct ConnectionCore {
   // on the heap: a slice would keep its whole datagram (a pool buffer of 4 KiB
   // at least) until the gap is filled, 256 of them 1 MiB, and an IoBuf copy
   // would be 4 KiB as well. It is copied into a buffer again when delivered.
-  fn takeReliable(self: &mut, id: u16, data: Bytes, events: &mut List[CoreEvent]) {
+  fn takeReliable(self: &uni, id: u16, data: Bytes, events: &uni List[CoreEvent]) {
     let ahead = usize.from(id - relDeliver);
     if ahead >= reliableWindow {return;}
     if id == relDeliver {
@@ -1491,7 +1491,7 @@ pub struct ConnectionCore {
       // that is taken is this id's own copy, already kept
       // (the ring grows first if this id is as far ahead as it has slots)
       if ahead >= recv.len() {self.growRecv(ringTarget(recv.len(), ahead));}
-      let slot = &mut recv[slotIn(id, recv.len())];
+      let slot = &uni recv[slotIn(id, recv.len())];
       match slot {
         case is None { *slot = Some[List[u8]](copyBytes(data.view())); }
         else {}
@@ -1500,7 +1500,7 @@ pub struct ConnectionCore {
   }
 
   // Give the application every reliable message that is next in order
-  fn deliverReliable(self: &mut, events: &mut List[CoreEvent]) {
+  fn deliverReliable(self: &uni, events: &uni List[CoreEvent]) {
     while true {
       match recv[slotIn(relDeliver, recv.len())].take() {
         case let Some(d) {
@@ -1515,7 +1515,7 @@ pub struct ConnectionCore {
 
   // Let go of what a packet that is not acted on carried: its lists hold slices
   // of its datagram, which would keep the buffer until the next packet
-  fn dropParsed(self: &mut) {
+  fn dropParsed(self: &uni) {
     parsed.rel.clear();
     parsed.lat.clear();
   }
@@ -1523,7 +1523,7 @@ pub struct ConnectionCore {
   // The peer says it has received packet 'ack' and those 'bits' selects
   // before it: mark them, take round trip samples, and let go of the reliable
   // messages they carried
-  fn acknowledge(self: &mut, ack: u16, bits: u32, t: i64) {
+  fn acknowledge(self: &uni, ack: u16, bits: u32, t: i64) {
     self.ackOne(ack, t);
     var i = 0u32;
     while i < 32u32 {
@@ -1539,7 +1539,7 @@ pub struct ConnectionCore {
     self.resolve();
     // Release the acknowledged messages at the front of the queue
     while relOldest != relNext {
-      let s = &mut rel[slotIn(relOldest, rel.len())];
+      let s = &uni rel[slotIn(relOldest, rel.len())];
       if !s.acked {break;}
       s.used = false;
       s.data = None[Bytes];
@@ -1549,8 +1549,8 @@ pub struct ConnectionCore {
     }
   }
 
-  fn ackOne(self: &mut, seq: u16, t: i64) {
-    let slot = &mut sent[slotIn(seq, sent.len())];
+  fn ackOne(self: &uni, seq: u16, t: i64) {
+    let slot = &uni sent[slotIn(seq, sent.len())];
     if !slot.used || slot.seq != seq || slot.acked {return;}
     slot.acked = true;
     let sentAt = slot.sentAt;
@@ -1560,7 +1560,7 @@ pub struct ConnectionCore {
       // The message is still queued (a later ack of an old packet may name
       // one already released and its slot reused)
       if usize.from(id - relOldest) < usize.from(relNext - relOldest) {
-        let m = &mut rel[slotIn(id, rel.len())];
+        let m = &uni rel[slotIn(id, rel.len())];
         if m.used && m.id == id {m.acked = true;}
       }
       k = k + 1usize;
@@ -1569,7 +1569,7 @@ pub struct ConnectionCore {
   }
 
   // RFC 6298's smoothing of round trip samples
-  fn sampleRtt(self: &mut, sample: i64) {
+  fn sampleRtt(self: &uni, sample: i64) {
     var s = sample;
     if s < 0i64 {s = 0i64;}
     if !hasRtt {
@@ -1586,7 +1586,7 @@ pub struct ConnectionCore {
 
   // Decide the fate of the oldest sent packets: acknowledged, or so far behind
   // the newest ack (more than the 33 an ack covers) that no ack can come
-  fn resolve(self: &mut) {
+  fn resolve(self: &uni) {
     while scan != nextSeq {
       let slot = &sent[slotIn(scan, sent.len())];
       if slot.used && slot.seq == scan {
@@ -1605,7 +1605,7 @@ pub struct ConnectionCore {
   }
 
   // One packet's fate into the loss measure (a moving average over about 64)
-  fn noteFate(self: &mut, lost: bool) {
+  fn noteFate(self: &uni, lost: bool) {
     let x = if lost {65536i64} else {0i64};
     lossFx = lossFx + (x - lossFx) / 64i64;
   }
@@ -1625,7 +1625,7 @@ pub struct ConnectionCore {
   //   recv   a message parked, fewer ahead of relDeliver than the ring has slots
   // At ringSize each ring is as before this growth: a slot's holder is replaced.
 
-  fn growSent(self: &mut, m: usize) {
+  fn growSent(self: &uni, m: usize) {
     let n = sent.len();
     sent.reserve(m - n);
     var i = n;
@@ -1643,7 +1643,7 @@ pub struct ConnectionCore {
     }
   }
 
-  fn growSeen(self: &mut, m: usize) {
+  fn growSeen(self: &uni, m: usize) {
     let n = seen.len();
     seen.reserve(m - n);
     var i = n;
@@ -1665,7 +1665,7 @@ pub struct ConnectionCore {
   // Before packet 'pseq' is recorded, with 'newest' the newest packet received
   // counting it: grow while its slot holds an entry of the history (one at most
   // ringSize behind 'newest'); an older entry is simply replaced, as it is at ringSize
-  fn fitSeen(self: &mut, pseq: u16, newest: u16) {
+  fn fitSeen(self: &uni, pseq: u16, newest: u16) {
     while seen.len() < ringSize {
       let v = seen[slotIn(pseq, seen.len())];
       if v == 0u32 || (newest - u16.from(v - 1u32)) >= u16.from(ringSize) {return;}
@@ -1675,7 +1675,7 @@ pub struct ConnectionCore {
 
   // The messages waiting are the ids from relOldest to relNext, all in
   // distinct slots (there are at most as many as slots)
-  fn growRel(self: &mut, m: usize) {
+  fn growRel(self: &uni, m: usize) {
     let n = rel.len();
     rel.reserve(m - n);
     var i = n;
@@ -1695,7 +1695,7 @@ pub struct ConnectionCore {
   // A slot holds no id: the id of what it holds is the one of the ids from
   // relDeliver (the next in order, never parked) to relDeliver + n - 1 whose
   // slot it is. Every one of those ids is moved, empty slots included
-  fn growRecv(self: &mut, m: usize) {
+  fn growRecv(self: &uni, m: usize) {
     let n = recv.len();
     recv.reserve(m - n);
     var i = n;

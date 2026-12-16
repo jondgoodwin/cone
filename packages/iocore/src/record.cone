@@ -234,7 +234,7 @@ pub struct OpCore {
   }
 
   /// SendTo's destination, Connect's address.
-  pub fn setPeer(self: &mut, a: SocketAddr) {
+  pub fn setPeer(self: &uni, a: SocketAddr) {
     *(&mut addr as *SocketAddr) = a;
   }
 
@@ -286,11 +286,11 @@ pub struct OpCore {
   }
 
   // n bytes the kernel wrote into the buffer's room are now its own
-  fn bufGrow(self: &mut, n: usize) {
-    match &mut buf {
+  fn bufGrow(self: &uni, n: usize) {
+    match &uni buf {
       case var &mut Some(b) {b.setLen(b.len() + n);}
       else {
-        match &mut batch {
+        match &uni batch {
           case var &mut Some(t) {
             if t.used > 0u32 {
               let b = &mut t.slots[0usize].buf;
@@ -307,9 +307,9 @@ pub struct OpCore {
   // batch's used slots, in order, as spans into 'out'; how many. A used slot
   // with no room refuses the whole batch (none are offered), so a buffer left
   // empty by mistake cannot cut datagrams to nothing unseen
-  fn batchSpans(self: &mut, out: *Span, max: usize) usize {
+  fn batchSpans(self: &uni, out: *Span, max: usize) usize {
     var filled = 0usize;
-    match &mut batch {
+    match &uni batch {
       case var &mut Some(t) {
         let total = usize.from(t.used);
         var k = 0usize;
@@ -330,8 +330,8 @@ pub struct OpCore {
   // Datagram k arrived: n of its bytes are now slot k's buffer's own, its sender is
   // 'from', and 'cut' says it was longer than the room it had (n is then the
   // room, all of it). Datagrams are put in order, so the count becomes k + 1
-  fn batchPut(self: &mut, k: usize, n: usize, cut: bool, from: SocketAddr) {
-    match &mut batch {
+  fn batchPut(self: &uni, k: usize, n: usize, cut: bool, from: SocketAddr) {
+    match &uni batch {
       case var &mut Some(t) {
         let b = &mut t.slots[k].buf;
         b.setLen(b.len() + n);
@@ -345,7 +345,7 @@ pub struct OpCore {
 
   // The one datagram a one-datagram receive (Windows') took into the first
   // buffer, its sender in the address area: put in the batch
-  fn batchOne(self: &mut, cut: bool) {
+  fn batchOne(self: &uni, cut: bool) {
     let from = *(&addr as *SocketAddr);
     self.batchPut(0usize, 0usize, cut, from);
   }
@@ -353,13 +353,13 @@ pub struct OpCore {
   // A RecvMany's one datagram the system refused at once as too long
   // (WSAEMSGSIZE): the room is filled and the datagram counts, cut, as the
   // completion path answers it
-  fn batchCutAtOnce(self: &mut) {
+  fn batchCutAtOnce(self: &uni) {
     self.bufGrow(self.bufRoom());
     self.batchOne(true);
   }
 
   // The SocketAddr at the address area's start
-  fn sockAddr(self: &mut) *SocketAddr {&mut addr as *SocketAddr}
+  fn sockAddr(self: &uni) *SocketAddr {&mut addr as *SocketAddr}
 
   // Whether it is a gather: a send of a chain's segments
   fn isGather(self: &) bool {
@@ -390,9 +390,9 @@ pub struct OpCore {
   // chain's front and back onto its end, in turn, and the chain is as it was
   // after one round: same segments, same order, and no block moves (an
   // IoBuf's bytes stay where they are as the IoBuf moves)
-  fn gatherSpans(self: &mut, from: usize, out: *Span, max: usize) usize {
+  fn gatherSpans(self: &uni, from: usize, out: *Span, max: usize) usize {
     var filled = 0usize;
-    match &mut bufs {
+    match &uni bufs {
       case var &mut Some(c) {
         let segs = c.segments();
         var skip = from;
@@ -502,7 +502,7 @@ pub struct DatagramBatch is Sendable {
   }
 
   /// A new receive begins: nothing is put yet.
-  pub fn clear(self: &mut) {
+  pub fn clear(self: &uni) {
     filled = 0u32;
     cuts = 0u64;
   }
@@ -647,7 +647,7 @@ fn copyAround(dst: *u8, src: *u8, size: usize, a: usize, b: usize) {
 // A chunk of free records, chained in index order onto the free list: the
 // lock is held
 fn growPool(h: *PoolHome) {
-  let st = h as &mut PoolHome;
+  let st = uniOf(h);
   let c = st.chunks.load();
   if c >= maxChunks {panic("iocore: more than 524,288 records held in one pool");}
   let block = libc.malloc(usize.from(recsPerChunk) * st.stride);
@@ -723,7 +723,7 @@ fn releasePool(h: *PoolHome) {
 // is taken any more (its owner finalized what it held; the records away
 // dissolved themselves before letting go)
 fn freePool(h: *PoolHome) {
-  let st = h as &mut PoolHome;
+  let st = uniOf(h);
   let made = st.chunks.load();
   var c = 0u32;
   while c < made {
@@ -885,7 +885,7 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   // home; then the owner's hold goes, and the pool is freed by whoever lets go
   // of the last hold, here or as the last record away comes home
   fn final(self: &uni) {
-    let st = home as &mut PoolHome;
+    let st = uniOf(home);
     let made = st.chunks.load();
     var c = 0u32;
     while c < made {

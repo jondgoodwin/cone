@@ -890,7 +890,7 @@ struct GroupWaker is Sendable {
 
 // Record r is about to answer TimedOut: its group is marked first, so that whoever
 // receives the answer reads it cancelled (cancelgroups, A TimedOut ANSWER MARKS FIRST)
-fn lapseGroup(r: &mut OpCore) {
+fn lapseGroup(r: &uni OpCore) {
   match r.group {
     case let Some(g) {g.lapse();}
     else {}
@@ -935,6 +935,10 @@ fn @initpure init() {
 }
 
 /// An instant that never comes, for `poll(forever(), out)`
+// The one holder of a raw pointer's target, lent uniquely: a cast consumes its operand, so it is
+// made here and the caller keeps its pointer
+fn uniOf[T](p: *T) &uni T {p as &uni T}
+
 pub fn forever() Instant {Instant.fromNanos(0x7FFFFFFFFFFFFFFFi64)}
 
 /// The calling thread's time so far, in nanoseconds: in user mode, then in the
@@ -1545,7 +1549,7 @@ pub struct Sink is Move {
   }
 
   // Hand the answer on
-  fn give(self: &mut, c: Completion) {
+  fn give(self: &uni, c: Completion) {
     deliver(c);
   }
 }
@@ -1743,7 +1747,7 @@ struct Port is Sendable {
         var due = 0i64 - (d.nanos() + 99i64) / 100i64;
         if SetWaitableTimer(asideTimer, &due, 0i32, null, null, 0i32) != 0i32 {n = 2u32;}
       }
-      WaitForMultipleObjects(n, &uni hs as *AsideHandles as *u8, 0i32,
+      WaitForMultipleObjects(n, &mut hs as *AsideHandles as *u8, 0i32,
         u32.from((d.nanos() + 999999i64) / 1000000i64 + 1i64));
     } #else {
       sync.futexWaitTimeout(&aside, 1u32, d);
@@ -1787,7 +1791,7 @@ struct Port is Sendable {
           posts.addOrdered(1u64, MemOrder.Relaxed);
           if dropWake.swap(0u32) != 0u32 {return true;}    // the debug hook: the write is not made
           var one = 1u64;
-          sysWrite(fdOf(handle), &uni one as *u8, 8usize);
+          sysWrite(fdOf(handle), &mut one as *u8, 8usize);
         }
         return true;
       }
@@ -1805,7 +1809,7 @@ struct Port is Sendable {
       if pending.swap(1u32) == 0u32 {
         posts.addOrdered(1u64, MemOrder.Relaxed);
         var one = 1u64;
-        sysWrite(fdOf(handle), &uni one as *u8, 8usize);
+        sysWrite(fdOf(handle), &mut one as *u8, 8usize);
       }
       true
     }
@@ -1835,7 +1839,7 @@ struct Port is Sendable {
       if pending.swap(1u32) == 0u32 {
         posts.addOrdered(1u64, MemOrder.Relaxed);
         var one = 1u64;
-        sysWrite(fdOf(handle), &uni one as *u8, 8usize);
+        sysWrite(fdOf(handle), &mut one as *u8, 8usize);
       }
     }
     st.lock.unlock();
@@ -2024,7 +2028,7 @@ pub struct Request is Move {
   /// Ask the operation to end, from any thread: the loop cancels it at its
   /// next poll, as `lp.cancel(id)` would. True once asked; false if the loop
   /// has gone. Idempotent.
-  pub fn cancel(self: &mut) bool {
+  pub fn cancel(self: &uni) bool {
     if !armed {return !waker.isGone();}
     armed = false;
     waker.postCancel(op)

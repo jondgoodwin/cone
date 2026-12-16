@@ -137,7 +137,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // The bytes the layer has for the protocol, and the end of the stream
-  fn feed(self: &mut, now: Instant) {
+  fn feed(self: &uni, now: Instant) {
     self.decide(now);
     var hasLayer = false;
     match &layer {
@@ -191,7 +191,7 @@ pub struct ClientConn is Move, ClientProto {
   /// Each receive's buffer for this connection: `recvSize` within what its protocol core can hold (Config.recvFor)
   pub fn recvSize(self: &) usize {cfg.recvFor(isH2)}
 
-  fn layerFailed(self: &mut) {
+  fn layerFailed(self: &uni) {
     if failure is Some {return;}
     var text = String();
     var code = 0u32;
@@ -217,7 +217,7 @@ pub struct ClientConn is Move, ClientProto {
   // The protocol, chosen once the layer is open: what its handshake chose by
   // ALPN ("h2" is HTTP/2; "http/1.1", or none, HTTP/1.1), or, for a layer with
   // no handshake, HTTP/2 by prior knowledge when the config says so
-  fn decide(self: &mut, now: Instant) {
+  fn decide(self: &uni, now: Instant) {
     if decided || !self.layerOpen() {return;}
     decided = true;
     var p = String();
@@ -256,9 +256,9 @@ pub struct ClientConn is Move, ClientProto {
   // The protocol, whichever it is
   // ---------------------------------------------------------------------------
 
-  fn pInput(self: &mut, buf: IoBuf, now: Instant) {
+  fn pInput(self: &uni, buf: IoBuf, now: Instant) {
     if isH2 {
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {h.handleInput(buf, now);}
         else {}
       }
@@ -297,9 +297,9 @@ pub struct ClientConn is Move, ClientProto {
     core.shouldClose()
   }
 
-  fn pAbort(self: &mut) {
+  fn pAbort(self: &uni) {
     if isH2 {
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {h.abort();}
         else {}
       }
@@ -333,7 +333,7 @@ pub struct ClientConn is Move, ClientProto {
   /// A request begun: its stream (0 on HTTP/1.1). The body, if any, goes by sendData and
   /// finish; a request with no body (body.isEmpty()) is whole. A call when room() is 0 is a
   /// program error.
-  pub fn request(self: &mut, head: RequestHead, body: BodyLength, now: Instant,
+  pub fn request(self: &uni, head: RequestHead, body: BodyLength, now: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32 {
     if self.room() == 0usize {panic("httpconn: ClientConn.request with no room", file, line);}
     if isH2 {
@@ -342,7 +342,7 @@ pub struct ClientConn is Move, ClientProto {
       stripForH2(&uni hd.headers);
       lastActive = now;
       var stream = 0u32;
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {stream = h.sendRequest(hd, body, file, line);}
         else {}
       }
@@ -356,10 +356,10 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   /// Request body bytes: None once queued; Some(buf) back, refused, at the write watermark.
-  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     var back: Option[IoBuf] = None;
     if isH2 {
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {back = h.sendData(stream, buf, file, line);}
         else {}
       }
@@ -382,9 +382,9 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   /// The request's body is whole.
-  pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {h.finish(stream, file, line);}
         else {}
       }
@@ -395,9 +395,9 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   /// The program is done with n bytes of response body that Data events handed it.
-  pub fn release(self: &mut, stream: u32, n: usize) {
+  pub fn release(self: &uni, stream: u32, n: usize) {
     if isH2 {
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {h.release(stream, n);}
         else {}
       }
@@ -409,9 +409,9 @@ pub struct ClientConn is Move, ClientProto {
   /// A request given up: an HTTP/2 stream is reset (CANCEL); HTTP/1.1 has no way to stop one
   /// exchange but ending the connection, so it is aborted. The stream's later events are
   /// dropped by the caller.
-  pub fn cancel(self: &mut, stream: u32) {
+  pub fn cancel(self: &uni, stream: u32) {
     if isH2 {
-      match &mut h2 {
+      match &uni h2 {
         case var &mut Some(h) {h.cancel(stream);}
         else {}
       }
@@ -427,20 +427,20 @@ pub struct ClientConn is Move, ClientProto {
   // ---------------------------------------------------------------------------
 
   /// The next thing that happened, at `now` (Nothing when none)
-  pub fn next(self: &mut, now: Instant) ClientEvent {
+  pub fn next(self: &uni, now: Instant) ClientEvent {
     self.feed(now);
     let ev = if isH2 {self.next2(now)} else {self.next1()};
     self.updatePause();
     ev
   }
 
-  fn closedEvent(self: &mut) ClientEvent {
+  fn closedEvent(self: &uni) ClientEvent {
     if closedGiven {return ClientEvent.Nothing;}
     closedGiven = true;
     ClientEvent.Closed(failure.take())
   }
 
-  fn next1(self: &mut) ClientEvent {
+  fn next1(self: &uni) ClientEvent {
     while true {
       match core.pollEvent() {
         case is NeedData {return ClientEvent.Nothing;}
@@ -465,9 +465,9 @@ pub struct ClientConn is Move, ClientProto {
     ClientEvent.Nothing
   }
 
-  fn next2(self: &mut, now: Instant) ClientEvent {
+  fn next2(self: &uni, now: Instant) ClientEvent {
     while true {
-      let ev = match &mut h2 {
+      let ev = match &uni h2 {
         case var &mut Some(h) {h.pollEvent()}
         else {return ClientEvent.Nothing;}
       };
@@ -638,7 +638,7 @@ pub struct ClientConn is Move, ClientProto {
   // client stopped from reading while its request body goes out never sees the
   // response that says to stop (an early 413), and deadlocks against a server
   // that does not read until its own response is taken (an echo)
-  fn updatePause(self: &mut) {
+  fn updatePause(self: &uni) {
     var h1 = !isH2;
     #if #defined("MUT_CLIENT_H1_PAUSES") {h1 = false;}
     if h1 {
@@ -704,10 +704,10 @@ pub struct ClientConn is Move, ClientProto {
 
   /// Close once what is under way is done: HTTP/1.1 finishes the exchange in
   /// hand and ends; HTTP/2 sends GOAWAY and lets its open streams finish.
-  pub fn shutdown(self: &mut) {closeAsked = true;}
+  pub fn shutdown(self: &uni) {closeAsked = true;}
 
   /// End the connection now, dropping what was not yet sent.
-  pub fn abort(self: &mut) {
+  pub fn abort(self: &uni) {
     if failure is None {
       var af = Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was aborted");
       if !decided {
@@ -823,7 +823,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   /// Calls done.
-  pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {
+  pub fn callDone(self: &uni, c: &uni Completion, now: Instant) {
     match layer.take() {
       case var Some(l) {
         l.callDone(c, now);
@@ -835,7 +835,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   /// The same, answered as values (the work run by aio.onPool, with no Completion)
-  pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {
+  pub fn callAnswered(self: &uni, buf: &IoBuf, failed: Option[IoError], now: Instant) {
     match layer.take() {
       case var Some(l) {
         l.callAnswered(buf, failed, now);
@@ -881,7 +881,7 @@ pub struct ClientConn is Move, ClientProto {
     }
   }
 
-  fn lPlainOut(self: &mut) IoBuf {
+  fn lPlainOut(self: &uni) IoBuf {
     var b = IoBuf();
     match layer.take() {
       case var Some(l) {

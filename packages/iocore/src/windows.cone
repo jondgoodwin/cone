@@ -70,7 +70,7 @@ extern {
       removed: &mut u32, ms: u32, alertable: i32) i32;
   fn @c(system) PostQueuedCompletionStatus(port: usize, bytes: u32, key: usize, ov: *u8) i32;
   fn @c(system) CloseHandle(h: usize) i32;
-  fn @c(system) GetExitCodeProcess(h: usize, code: &mut u32) i32;
+  fn @c(system) GetExitCodeProcess(h: usize, code: &uni u32) i32;
   fn @c(system) GetLastError() u32;
   fn @c(system) CancelIoEx(h: usize, ov: *u8) i32;
   fn @c(system) SetFileCompletionNotificationModes(h: usize, flags: u8) i32;
@@ -94,7 +94,7 @@ extern {
   fn @c(system) GetFileAttributesExW(name: *u16, level: i32, info: *u8) i32;
 
   // ntdll: the wait completion packet (Windows 8 and later), and NTSTATUS
-  fn @c(system) NtCreateWaitCompletionPacket(out: &mut usize, access: u32, attrs: *u8) i32;
+  fn @c(system) NtCreateWaitCompletionPacket(out: &uni usize, access: u32, attrs: *u8) i32;
   fn @c(system) NtAssociateWaitCompletionPacket(packet: usize, port: usize, target: usize,
       keyContext: *u8, apcContext: *u8, status: i32, info: usize, already: *u8) i32;
   fn @c(system) NtCancelWaitCompletionPacket(packet: usize, removeSignaled: u8) i32;
@@ -106,11 +106,11 @@ extern {
   fn @c(system) @initpure WSAGetLastError() i32;
   fn @c(system) @initpure WSAIoctl(s: usize, code: u32, inBuf: *u8, inLen: u32, outBuf: *u8, outLen: u32,
       returned: &mut u32, ov: *u8, completion: *u8) i32;
-  fn @c(system) WSARecv(s: usize, bufs: *WsaBuf, count: u32, received: *u32, flags: &mut u32,
+  fn @c(system) WSARecv(s: usize, bufs: *WsaBuf, count: u32, received: *u32, flags: &uni u32,
       ov: *u8, completion: *u8) i32;
   fn @c(system) WSASend(s: usize, bufs: *WsaBuf, count: u32, sent: *u32, flags: u32,
       ov: *u8, completion: *u8) i32;
-  fn @c(system) WSARecvFrom(s: usize, bufs: *WsaBuf, count: u32, received: *u32, flags: &mut u32,
+  fn @c(system) WSARecvFrom(s: usize, bufs: *WsaBuf, count: u32, received: *u32, flags: &uni u32,
       from: *u8, fromLen: &mut i32, ov: *u8, completion: *u8) i32;
   fn @c(system) WSASendTo(s: usize, bufs: *WsaBuf, count: u32, sent: *u32, flags: u32,
       to: *u8, toLen: i32, ov: *u8, completion: *u8) i32;
@@ -277,7 +277,7 @@ let startError: u32;
 fn startWinsock() WinsockStart {
   #if #os == .windows {
     var data = Array[u64, 64]() <- fill 0u64;     // WSADATA, 512 bytes
-    let r = WSAStartup(0x0202u16, &uni data as *u8);
+    let r = WSAStartup(0x0202u16, &mut data as *u8);
     if r != 0i32 {
       return WinsockStart(0usize, 0usize, u32.from(r));
     }
@@ -295,9 +295,9 @@ fn startWinsock() WinsockStart {
     var got = 0u32;
     var fa = 0usize;
     var fc = 0usize;
-    let ra = WSAIoctl(s, sioGetExtensionFunctionPointer, &uni accept as *u8, 16u32,
+    let ra = WSAIoctl(s, sioGetExtensionFunctionPointer, &mut accept as *u8, 16u32,
       &mut fa as *u8, 8u32, &uni got, null, null);
-    let rc = WSAIoctl(s, sioGetExtensionFunctionPointer, &uni connect as *u8, 16u32,
+    let rc = WSAIoctl(s, sioGetExtensionFunctionPointer, &mut connect as *u8, 16u32,
       &mut fc as *u8, 8u32, &uni got, null, null);
     var err = 0u32;
     if ra != 0i32 || rc != 0i32 {
@@ -382,8 +382,8 @@ fn udpSocket(family: u16) usize {
 fn skipOnSuccess(s: usize) bool {
   var info = Array[u8, 628]() <- fill 0u8;
   var len = 628i32;
-  if getsockopt(s, solSocket, soProtocolInfoW, &uni info as *u8, &uni len) != 0i32 {return false;}
-  if (*(&uni info as *u8 as *u32) & xp1IfsHandles) == 0u32 {return false;}
+  if getsockopt(s, solSocket, soProtocolInfoW, &mut info as *u8, &uni len) != 0i32 {return false;}
+  if (*(&mut info as *u8 as *u32) & xp1IfsHandles) == 0u32 {return false;}
   SetFileCompletionNotificationModes(s, 3u8) != 0i32
 }
 }
@@ -393,7 +393,7 @@ const xp1IfsHandles = 0x20000u32;              // XP1_IFS_HANDLES
 
 fn noDelay(s: usize) {
   var one = 1i32;
-  setsockopt(s, ipprotoTcp, tcpNoDelay, &uni one as *u8, 4i32);
+  setsockopt(s, ipprotoTcp, tcpNoDelay, &mut one as *u8, 4i32);
 }
 
 // LINGER: on, with a time of 0, makes closesocket abortive: the connection
@@ -410,11 +410,11 @@ struct Linger {
 fn resetSocket(s: usize) {
   #if #os == .windows {
     var l = Linger(1u16, 0u16);
-    setsockopt(s, solSocket, soLinger, &uni l as *u8, 4i32);
+    setsockopt(s, solSocket, soLinger, &mut l as *u8, 4i32);
     closesocket(s);
   } #else {
     var l = LingerLx(1i32, 0i32);
-    setsockopt(s, solSocketLx, soLingerLx, &uni l as *u8, 8i32);
+    setsockopt(s, solSocketLx, soLingerLx, &mut l as *u8, 8i32);
     sysClose(fdOf(s));
   }
 }
