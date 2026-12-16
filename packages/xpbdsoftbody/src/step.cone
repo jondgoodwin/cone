@@ -63,7 +63,7 @@ fn bodyInvMassAround(c: &Coupled, r: Vec3) f32 {
 }
 
 // The raw pointers the loops use, for the lists as they are now
-fn viewOf(b: &uni SoftBody) StepView {
+fn viewOf(b: &mut SoftBody) StepView {
   let pos = b.pos.viewMut() as *Vec3;
   let prev = b.prev.viewMut() as *Vec3;
   let vel = b.vel.viewMut() as *Vec3;
@@ -84,7 +84,7 @@ fn viewOf(b: &uni SoftBody) StepView {
 }
 
 // Cross-flow drag on a rope's segments, added to the particles' forces
-fn ropeWind(b: &uni SoftBody, wind: Vec3) {
+fn ropeWind(b: &mut SoftBody, wind: Vec3) {
   let rho = b.airDensity;
   var k = 0usize;
   while k + 1usize < b.ropeSegments.len() {
@@ -114,7 +114,7 @@ fn ropeWind(b: &uni SoftBody, wind: Vec3) {
 }
 
 // Run the colour batches of one kind: each batch to completion before the next
-fn runBatches(workers: &uni Workers, parallel: bool, v: &StepView, kind: u32, starts: &Array[u32]) {
+fn runBatches(workers: &mut Workers, parallel: bool, v: &StepView, kind: u32, starts: &Array[u32]) {
   var c = 0usize;
   while c + 1usize < starts.len {
     let lo = usize.from(starts[c]);
@@ -132,7 +132,7 @@ fn runBatches(workers: &uni Workers, parallel: bool, v: &StepView, kind: u32, st
 // the solve and bound the stretch that a small number of Gauss-Seidel iterations leaves in a loaded
 // cloth or rope (a correction travels a batch's neighbours in a pass, so a long chain needs
 // passes in proportion to the load's reach).
-fn limitBatches(workers: &uni Workers, parallel: bool, v: &StepView, passes: u32, starts: &Array[u32]) {
+fn limitBatches(workers: &mut Workers, parallel: bool, v: &StepView, passes: u32, starts: &Array[u32]) {
   var p = 0u32;
   while p < passes {
     runBatches(workers, parallel, v, R_LIMIT, starts);
@@ -143,7 +143,7 @@ fn limitBatches(workers: &uni Workers, parallel: bool, v: &StepView, passes: u32
 // ---- rigid bodies ----
 
 // Count, for each body, the particles held to it
-fn countAnchors(b: &uni SoftBody) {
+fn countAnchors(b: &mut SoftBody) {
   var i = 0usize;
   while i < b.bodies.len() {
     b.bodies[i].anchored = 0u32;
@@ -159,7 +159,7 @@ fn countAnchors(b: &uni SoftBody) {
 
 
 // The held particles become the bodies' points, with the bodies' mass
-fn setBodyProxies(b: &uni SoftBody, h: f32) {
+fn setBodyProxies(b: &mut SoftBody, h: f32) {
   var k = 0usize;
   while k < b.bodyAnchors.len() {
     let a = *b.bodyAnchors[k];
@@ -179,7 +179,7 @@ fn setBodyProxies(b: &uni SoftBody, h: f32) {
 
 // What the held particles were moved by is the impulse their bodies are given;
 // one pulled harder than its break force is let go
-fn finishBodyProxies(b: &uni SoftBody, h: f32) {
+fn finishBodyProxies(b: &mut SoftBody, h: f32) {
   var k = 0usize;
   while k < b.bodyAnchors.len() {
     let a = *b.bodyAnchors[k];
@@ -216,7 +216,7 @@ fn finishBodyProxies(b: &uni SoftBody, h: f32) {
 // ---- breaking ----
 
 // Remove every stretch constraint pulled past its break force this substep
-fn checkBreaks(b: &uni SoftBody, h: f32) {
+fn checkBreaks(b: &mut SoftBody, h: f32) {
   let inv = 1. / (h * h);
   let blend = h / (b.breakWindow + h);
   var k = 0usize;
@@ -237,7 +237,7 @@ fn checkBreaks(b: &uni SoftBody, h: f32) {
 }
 
 // An edge is gone: bending across it, and the triangles on it, go too
-fn dropAcross(b: &uni SoftBody, pa: u32, pb: u32) {
+fn dropAcross(b: &mut SoftBody, pa: u32, pb: u32) {
   var k = 0usize;
   while k < b.bend.len() {
     let c = *b.bend[k];
@@ -265,7 +265,7 @@ fn dropAcross(b: &uni SoftBody, pa: u32, pb: u32) {
   }
 }
 
-fn removeTriangle(b: &uni SoftBody, t: usize) {
+fn removeTriangle(b: &mut SoftBody, t: usize) {
   let last = b.tris.len() - 3usize;
   let same = b.vertexTris.len() == b.tris.len();
   var e = 0usize;
@@ -280,7 +280,7 @@ fn removeTriangle(b: &uni SoftBody, t: usize) {
 
 // ---- the step ----
 
-pub fn beginStep(b: &uni SoftBody, dt: f32, wind: Vec3, workers: &uni Workers) {
+pub fn beginStep(b: &mut SoftBody, dt: f32, wind: Vec3, workers: &mut Workers) {
   let n = b.pos.len();
   b.stepSubs = if b.substeps < 1u32 {1u32} else {b.substeps};
   b.stepH = dt / f32.from(b.stepSubs);
@@ -298,14 +298,13 @@ pub fn beginStep(b: &uni SoftBody, dt: f32, wind: Vec3, workers: &uni Workers) {
   if b.airDensity > 0. && b.ropeRadius > 0. { ropeWind(b, wind); }
 }
 
-pub fn substep(b: &uni SoftBody, workers: &uni Workers, field: &<fn(p: Vec3) Vec4, hasField: bool) {
+pub fn substep(b: &mut SoftBody, workers: &mut Workers, field: &<fn(p: Vec3) Vec4, hasField: bool) {
   if b.stepIndex >= b.stepSubs { return; }
   let n = b.pos.len();
   ensureBatches(b);
   let h = b.stepH;
   let s = b.stepIndex;
-  let frac = f32.from(s + 1u32) / f32.from(b.stepSubs);
-  moveAttached(b, frac, h);
+  moveAttached(b, f32.from(s + 1u32) / f32.from(b.stepSubs), h);
   let anyBody = b.bodies.len() > 0usize;
   if anyBody { countAnchors(b); }
   var v = viewOf(b);
@@ -337,7 +336,7 @@ pub fn substep(b: &uni SoftBody, workers: &uni Workers, field: &<fn(p: Vec3) Vec
   while it < b.iterations {
     v.first = it == 0u32;
     if anyContact { collideAll(b, field); }
-    projectPressure(b, h, &uni grad);
+    projectPressure(b, h, &mut grad);
     if bendNow && b.bend.len() > 0usize {
       runBatches(workers, parallel, &v, if b.bendModel == BEND_CURVATURE {R_BEND_CURV} else {R_BEND}, b.bendBatch.view());
     }
@@ -357,11 +356,11 @@ pub fn substep(b: &uni SoftBody, workers: &uni Workers, field: &<fn(p: Vec3) Vec
   b.stepIndex = s + 1u32;
 }
 
-pub fn endStep(b: &uni SoftBody) {
+pub fn endStep(b: &mut SoftBody) {
   b.frameFrom = b.frameTo;
 }
 
-fn runStep(b: &uni SoftBody, dt: f32, wind: Vec3, field: &<fn(p: Vec3) Vec4, hasField: bool, workers: &uni Workers) {
+fn runStep(b: &mut SoftBody, dt: f32, wind: Vec3, field: &<fn(p: Vec3) Vec4, hasField: bool, workers: &mut Workers) {
   beginStep(b, dt, wind, workers);
   while b.stepIndex < b.stepSubs { substep(b, workers, field, hasField); }
   endStep(b);

@@ -111,7 +111,7 @@ pub struct Completion {
   // for it and kept in place of the old. The parameter slab ('job.slab') carries over, empty.
   // The jobs run one after another, each this Completion's job's successor: the groups of the job
   // before are not touched while it is in flight (they are in this Completion only once it is done).
-  pub fn again(self, device: &uni Device, keep: u32) Job {
+  pub fn again(self, device: &mut Device, keep: u32) Job {
     var job = Job.make(device);
     var buffers, line = self.(buffers, line);
     var i = 0u32;
@@ -289,7 +289,7 @@ fn settle(w: Watch, state: Arc[imm, WatchState]) {
   state.watched.add(1u64);
   state.tick.add(1u32);
   sync.futexWakeAll(&state.tick);
-  match &uni to {
+  match &mut to {
     case var &mut Loop(l) {
       if !ran {
         l.completer.fail(faultCode(JobFault.Refused));
@@ -346,7 +346,7 @@ pub struct Works {
   // when the GPU has finished it, with no wait for its frame to end; one
   // whose iocore operation was answered already (its group cancelled, its
   // deadline past) is not run either.
-  pub fn submit(self: &uni, device: &uni Device, job: Job, to: Target) Ticket {
+  pub fn submit(self: &mut, device: &mut Device, job: Job, to: Target) Ticket {
     var j = job;
     lastId = lastId + 1u64;
     let ticket = Ticket(lastId);
@@ -374,9 +374,9 @@ pub struct Works {
     if isLoop {
       if answered { ok = false; }
       var fence = device.createFence();
-      if ok { ok = device.queue.submitSignalling(j.encoder.finish(), &uni fence); }
+      if ok { ok = device.queue.submitSignalling(j.encoder.finish(), &mut fence); }
       // Not run: the fence still waits for its frame's uploads so far
-      if !ok { device.queue.signal(&uni fence); }
+      if !ok { device.queue.signal(&mut fence); }
       seq = sent;
       sent = sent + 1u64;
       var errorWords = List[usize]();
@@ -396,7 +396,7 @@ pub struct Works {
 
   // Hand 'w' to the watcher, starting it (and making its channel) with the
   // first
-  fn toWatcher(self: &uni, w: Watch) {
+  fn toWatcher(self: &mut, w: Watch) {
     match &tx {
       case let &Some[Sender[Watch]](s) {
         (*s).send(w);
@@ -428,7 +428,7 @@ pub struct Works {
   // Here job) was recorded in it, so that the GPU finishes it: for a
   // program with no swapchain, whose frames nothing else ends. (A program
   // that presents leaves this to 'present'; a Loop job needs no frame end.)
-  pub fn flush(self: &uni, device: &uni Device) {
+  pub fn flush(self: &mut, device: &uni Device) {
     var k = 0usize;
     while k < jobs.len() {
       if !jobs[k].watched && jobs[k].frame == device.frameNumber {
@@ -442,7 +442,7 @@ pub struct Works {
   // Append to 'out' the Completion of every job the GPU has finished, in
   // the order submitted, and answer how many. Never waits: for a frame loop,
   // once a frame (and when a Loop job's iocore answer wakes it).
-  pub fn poll(self: &uni, device: &Device, out: &uni List[Completion]) usize {
+  pub fn poll(self: &mut, device: &Device, out: &mut List[Completion]) usize {
     let now = Instant.now();
     var n = 0usize;
     // The jobs not finished, in the order submitted, become the jobs in flight
@@ -458,7 +458,7 @@ pub struct Works {
           if ok {
             var c = 0usize;
             while c < checks.len() {
-              readFailure(&checks[c], &uni failures);
+              readFailure(&checks[c], &mut failures);
               c = c + 1usize;
             }
           }
@@ -482,7 +482,7 @@ pub struct Works {
   // was recorded in the current one and waits for it), then poll: append to
   // 'out' every Completion ready, its own among them, and answer how many.
   // For tools and tests; a frame loop polls.
-  pub fn waitFor(self: &uni, device: &uni Device, ticket: Ticket, out: &uni List[Completion]) usize {
+  pub fn waitFor(self: &mut, device: &mut Device, ticket: Ticket, out: &mut List[Completion]) usize {
     var k = 0usize;
     while k < jobs.len() {
       if jobs[k].ticket == ticket {
@@ -500,7 +500,7 @@ pub struct Works {
   }
 
   // Wait until every job in flight is finished, and poll
-  pub fn waitAll(self: &uni, device: &uni Device, out: &uni List[Completion]) usize {
+  pub fn waitAll(self: &mut, device: &uni Device, out: &uni List[Completion]) usize {
     self.flush(device);
     var k = 0usize;
     while k < jobs.len() {
