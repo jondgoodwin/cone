@@ -268,6 +268,7 @@ void nametblInit() {
     allocRegionMethodName = nametblFind("allocRegion", 11);
     initMethodName = nametblFind("init", 4);
     aliasRefMethodName = nametblFind("aliasRef", 8);
+    aliasCheckMethodName = nametblFind("aliasCheck", 10);
     dealiasRefMethodName = nametblFind("dealiasRef", 10);
     freeMethodName = nametblFind("free", 4);
     markMethodName = nametblFind("mark", 4);
