@@ -11,9 +11,13 @@
 /// make new elements (a new side, a new edge inside a face) give them their
 /// own values, 0 or derived, as each says.
 pub struct Channel[T] {
+  /// The channel's name, which with its domain finds it.
   pub name: String;
+  /// The elements it has a value for: vertices, edges, faces or corners.
   pub domain: u32;
+  /// One value per element of the domain.
   pub values: List[T];
+  /// The value an element gets when a merge adds it to a mesh that lacked the channel.
   pub fill: T;
 }
 
@@ -36,8 +40,11 @@ pub struct PolyMesh is Default {
   pub hFace: List[u32];
   /// Per face: the half-edge ending at its first vertex.
   pub fHalfedge: List[u32];
+  /// The channels of one number per element.
   pub floats: List[Channel[f32]];
+  /// The channels of one 2-D vector per element.
   pub vec2s: List[Channel[Vec2]];
+  /// The channels of one 3-D vector per element.
   pub vec3s: List[Channel[Vec3]];
 
   /// A copy: the same positions, links and channels, sharing nothing with this one
@@ -227,26 +234,41 @@ pub struct PolyMesh is Default {
 
   // -------- counts --------
 
+  /// How many vertices the mesh has.
   pub fn vertexCount(self: &) usize {positions.len()}
+  /// How many half-edges it has: two to an edge.
   pub fn halfedgeCount(self: &) usize {hVertex.len()}
+  /// How many edges it has.
   pub fn edgeCount(self: &) usize {hVertex.len() / 2usize}
+  /// How many faces it has.
   pub fn faceCount(self: &) usize {fHalfedge.len()}
 
   // -------- stepping between elements --------
 
+  /// The half-edge after `h` round its face.
   pub fn next(self: &, h: u32) u32 {*hNext[usize.from(h)]}
+  /// The half-edge before `h` round its face.
   pub fn prev(self: &, h: u32) u32 {*hPrev[usize.from(h)]}
+  /// The half-edge on the other side of `h`'s edge, running the other way.
   pub fn twin(self: &, h: u32) u32 {twinOf(h)}
+  /// The vertex `h` ends at.
   pub fn toVertex(self: &, h: u32) u32 {*hVertex[usize.from(h)]}
+  /// The vertex `h` starts from.
   pub fn fromVertex(self: &, h: u32) u32 {*hVertex[usize.from(twinOf(h))]}
+  /// The face `h` borders, or `NoIndex` on the boundary.
   pub fn face(self: &, h: u32) u32 {*hFace[usize.from(h)]}
+  /// The edge `h` is one side of.
   pub fn edge(self: &, h: u32) u32 {h / 2u32}
   /// Half-edge 0 or 1 of edge e
   pub fn edgeHalfedge(self: &, e: u32, side: u32) u32 {2u32 * e + side}
+  /// One half-edge of face `f`.
   pub fn faceHalfedge(self: &, f: u32) u32 {*fHalfedge[usize.from(f)]}
+  /// A half-edge ending at vertex `v`, or `NoIndex` when the vertex has none.
   pub fn vertexHalfedge(self: &, v: u32) u32 {*vHalfedge[usize.from(v)]}
 
+  /// True when `h` has no face.
   pub fn isBoundaryHalfedge(self: &, h: u32) bool {*hFace[usize.from(h)] == NoIndex}
+  /// True when either side of edge `e` has no face.
   pub fn isBoundaryEdge(self: &, e: u32) bool {
     *hFace[usize.from(2u32 * e)] == NoIndex || *hFace[usize.from(2u32 * e + 1u32)] == NoIndex
   }
@@ -255,6 +277,7 @@ pub struct PolyMesh is Default {
     let h = *vHalfedge[usize.from(v)];
     h != NoIndex && *hFace[usize.from(h)] == NoIndex
   }
+  /// True when vertex `v` has no edges.
   pub fn isIsolated(self: &, v: u32) bool {*vHalfedge[usize.from(v)] == NoIndex}
 
   /// A face's half-edges in order, starting with the one ending at its first
@@ -422,6 +445,7 @@ pub struct PolyMesh is Default {
     floats.push(Channel[f32](String.from(name), domain, values, fill));
     u32.from(floats.len() - 1usize)
   }
+  /// The number channel named `name` of `domain`, or `NoIndex` when there is none.
   pub fn findFloatChannel(self: &, domain: u32, name: &str) u32 {
     var i = 0usize;
     while i < floats.len() {
@@ -430,7 +454,9 @@ pub struct PolyMesh is Default {
     }
     NoIndex
   }
+  /// The value of number channel `channel` at `element`.
   pub fn float(self: &, channel: u32, element: u32) f32 {*floats[usize.from(channel)].values[usize.from(element)]}
+  /// Sets the value of number channel `channel` at `element`.
   pub fn setFloat(self: &mut, channel: u32, element: u32, value: f32) {
     let c = &mut floats[usize.from(channel)];
     c.values.set(usize.from(element), value);
@@ -447,6 +473,7 @@ pub struct PolyMesh is Default {
     vec2s.push(Channel[Vec2](String.from(name), domain, values, fill));
     u32.from(vec2s.len() - 1usize)
   }
+  /// The 2-D vector channel named `name` of `domain`, or `NoIndex` when there is none.
   pub fn findVec2Channel(self: &, domain: u32, name: &str) u32 {
     var i = 0usize;
     while i < vec2s.len() {
@@ -455,7 +482,9 @@ pub struct PolyMesh is Default {
     }
     NoIndex
   }
+  /// The value of 2-D vector channel `channel` at `element`.
   pub fn vec2(self: &, channel: u32, element: u32) Vec2 {*vec2s[usize.from(channel)].values[usize.from(element)]}
+  /// Sets the value of 2-D vector channel `channel` at `element`.
   pub fn setVec2(self: &uni, channel: u32, element: u32, value: Vec2) {
     let c = &uni vec2s[usize.from(channel)];
     c.values.set(usize.from(element), value);
@@ -472,6 +501,7 @@ pub struct PolyMesh is Default {
     vec3s.push(Channel[Vec3](String.from(name), domain, values, fill));
     u32.from(vec3s.len() - 1usize)
   }
+  /// The 3-D vector channel named `name` of `domain`, or `NoIndex` when there is none.
   pub fn findVec3Channel(self: &, domain: u32, name: &str) u32 {
     var i = 0usize;
     while i < vec3s.len() {
@@ -480,7 +510,9 @@ pub struct PolyMesh is Default {
     }
     NoIndex
   }
+  /// The value of 3-D vector channel `channel` at `element`.
   pub fn vec3(self: &, channel: u32, element: u32) Vec3 {*vec3s[usize.from(channel)].values[usize.from(element)]}
+  /// Sets the value of 3-D vector channel `channel` at `element`.
   pub fn setVec3(self: &uni, channel: u32, element: u32, value: Vec3) {
     let c = &uni vec3s[usize.from(channel)];
     c.values.set(usize.from(element), value);
