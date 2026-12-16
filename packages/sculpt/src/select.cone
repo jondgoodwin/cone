@@ -38,33 +38,42 @@
 // true surface distance on a sampled sphere or plane. No distance beyond a
 // limit is found.
 
-// The distance of a vertex that was not reached
+/// The distance of a vertex that was not reached
 pub const SurfaceFar = 3.0e38f;
 
-// How a soft selection measures distance
+/// How a soft selection measures distance
 pub const SoftEuclidean = 0u32;   // straight line to the nearest selected vertex
-pub const SoftSurface = 1u32;     // along the surface from the selection
+/// along the surface from the selection
+pub const SoftSurface = 1u32;
 
 // -------- a spatial hash over points --------
 
-// A uniform grid hash over a list of points, for finding the points near a
-// place without looking at them all (Teschner et al., "Optimized spatial
-// hashing for collision detection of deformable objects", 2003). A cell is
-// 'size' wide; a query reaches every cell its radius touches, so choose a
-// size about the radius you will ask for. It keeps a copy of the points: a
-// grid built before a stroke moved the mesh answers for the mesh as it was,
-// unless each move is given to it ('update').
+/// A uniform grid hash over a list of points, for finding the points near a
+/// place without looking at them all (Teschner et al., "Optimized spatial
+/// hashing for collision detection of deformable objects", 2003). A cell is
+/// 'size' wide; a query reaches every cell its radius touches, so choose a
+/// size about the radius you will ask for. It keeps a copy of the points: a
+/// grid built before a stroke moved the mesh answers for the mesh as it was,
+/// unless each move is given to it ('update').
 pub struct PointGrid {
+  /// The cell width.
   pub size: f32;
+  /// The points the grid holds, a copy.
   pub pts: List[Vec3];
+  /// Per hash slot: the first point in it.
   pub head: List[u32];
+  /// Per point: the next point in its slot.
   pub next: List[u32];
+  /// Per point: its cell's x number.
   pub cx: List[i32];
+  /// Per point: its cell's y number.
   pub cy: List[i32];
+  /// Per point: its cell's z number.
   pub cz: List[i32];
+  /// The hash table's size less one.
   pub mask: u32;
 
-  // The grid over 'pts', cells 'size' wide (a size of 0 or less is taken as 1)
+  /// The grid over 'pts', cells 'size' wide (a size of 0 or less is taken as 1)
   pub fn build(pts: &List[Vec3], size: f32) PointGrid {
     let n = pts.len();
     let cell = if size > 0. {size} else {1.};
@@ -94,10 +103,10 @@ pub struct PointGrid {
     g
   }
 
-  // Point i is now at p: the grid answers for it there from now on. A point
-  // that stays in its cell only has its place written; one that leaves is
-  // taken out of its old cell's chain and put at the head of its new one's
-  // (the chain order does not show: 'within' sorts what it finds).
+  /// Point i is now at p: the grid answers for it there from now on. A point
+  /// that stays in its cell only has its place written; one that leaves is
+  /// taken out of its old cell's chain and put at the head of its new one's
+  /// (the chain order does not show: 'within' sorts what it finds).
   pub fn update(self: &uni, i: u32, p: Vec3) {
     let iu = usize.from(i);
     pts.set(iu, p);
@@ -121,8 +130,8 @@ pub struct PointGrid {
     head.set(s, i);
   }
 
-  // The points within 'radius' of 'centre' (their distance at most it), in
-  // ascending order
+  /// The points within 'radius' of 'centre' (their distance at most it), in
+  /// ascending order
   pub fn within(self: &, centre: Vec3, radius: f32) List[u32] {
     var out = List[u32]();
     if radius < 0. || pts.len() == 0usize { return out; }
@@ -170,8 +179,8 @@ pub struct PointGrid {
     out
   }
 
-  // The nearest point to 'centre' within 'radius' (the lowest-numbered of
-  // equals), or NoIndex when there is none
+  /// The nearest point to 'centre' within 'radius' (the lowest-numbered of
+  /// equals), or NoIndex when there is none
   pub fn nearestWithin(self: &, centre: Vec3, radius: f32) u32 {
     let near = self.within(centre, radius);
     var best = NoIndex;
@@ -204,9 +213,9 @@ fn masked(m: &PolyMesh, ch: u32, v: usize, w: f32) f32 {
   w * (1. - m.float(ch, u32.from(v)).clamp(0., 1.))
 }
 
-// Each vertex's weight for a dab at 'centre': falloff(distance / radius),
-// times 1 minus the vertex float channel 'mask' ("" for none). A radius of 0
-// or less gives every vertex 0.
+/// Each vertex's weight for a dab at 'centre': falloff(distance / radius),
+/// times 1 minus the vertex float channel 'mask' ("" for none). A radius of 0
+/// or less gives every vertex 0.
 pub fn brushWeights(m: &PolyMesh, centre: Vec3, radius: f32, f: &Falloff, mask: &str) List[f32] {
   let nv = m.positions.len();
   let ch = maskChannelOf(m, mask);
@@ -224,16 +233,18 @@ pub fn brushWeights(m: &PolyMesh, centre: Vec3, radius: f32, f: &Falloff, mask: 
   out
 }
 
-// The vertices a dab gives weight to, and the weights
+/// The vertices a dab gives weight to, and the weights
 pub struct Dab {
-  pub vertices: List[u32];    // ascending
-  pub weights: List[f32];     // each above 0
+  /// ascending
+  pub vertices: List[u32];
+  /// each above 0
+  pub weights: List[f32];
 }
 
-// The same sparse: only the vertices within the radius whose weight is above
-// 0, found through a grid built over the mesh's positions. For a stroke of
-// many dabs, build the grid once (PointGrid.build(&m.positions, radius)) and
-// call this for each.
+/// The same sparse: only the vertices within the radius whose weight is above
+/// 0, found through a grid built over the mesh's positions. For a stroke of
+/// many dabs, build the grid once (PointGrid.build(&m.positions, radius)) and
+/// call this for each.
 pub fn brushDab(m: &PolyMesh, grid: &PointGrid, centre: Vec3, radius: f32, f: &Falloff, mask: &str) Dab {
   let ch = maskChannelOf(m, mask);
   var out = Dab(List[u32](), List[f32]());
@@ -257,12 +268,15 @@ pub fn brushDab(m: &PolyMesh, grid: &PointGrid, centre: Vec3, radius: f32, f: &F
 
 // -------- distance along the surface --------
 
-// A vertex with its distance: the order the surface search settles them in,
-// nearest first, ties by vertex
+/// A vertex with its distance: the order the surface search settles them in,
+/// nearest first, ties by vertex
 pub struct Reach is Ordered {
+  /// The distance.
   pub key: f32;
+  /// The vertex.
   pub vert: u32;
 
+  /// Orders two reaches nearest first, ties by vertex.
   pub fn cmp overload `<=>`(self: &, o: &Reach) i32 {
     if key < o.key { -1i32 } else if key > o.key { 1i32 } else { vert <=> o.vert }
   }
@@ -316,10 +330,10 @@ fn triangleUpdate(ta: f32, tb: f32, a: Vec3, b: Vec3, c: Vec3) f32 {
   if through < best { through } else { best }
 }
 
-// Each vertex's distance along the surface from the nearest seed, found up
-// to 'limit' (SurfaceFar for a vertex farther, or not connected). Seed i
-// starts at distance offsets[i] (0 if 'offsets' has no ith), so a centre
-// between vertices can seed the ones round it by their own distances to it.
+/// Each vertex's distance along the surface from the nearest seed, found up
+/// to 'limit' (SurfaceFar for a vertex farther, or not connected). Seed i
+/// starts at distance offsets[i] (0 if 'offsets' has no ith), so a centre
+/// between vertices can seed the ones round it by their own distances to it.
 pub fn surfaceDistances(m: &PolyMesh, seeds: &List[u32], offsets: &List[f32], limit: f32) List[f32] {
   let nv = m.positions.len();
   var dist = List[f32].withCapacity(nv);
@@ -418,9 +432,9 @@ fn relaxFace(m: &PolyMesh, f: u32, v: u32, tv: f32, dist: &uni List[f32], done: 
   }
 }
 
-// Each vertex's weight for a dab by distance along the surface from 'seeds'
-// (with their starting distances 'offsets', see 'surfaceDistances'):
-// falloff(distance / radius) times 1 minus the mask.
+/// Each vertex's weight for a dab by distance along the surface from 'seeds'
+/// (with their starting distances 'offsets', see 'surfaceDistances'):
+/// falloff(distance / radius) times 1 minus the mask.
 pub fn surfaceBrushWeights(m: &PolyMesh, seeds: &List[u32], offsets: &List[f32], radius: f32, f: &Falloff,
     mask: &str) List[f32] {
   let ch = maskChannelOf(m, mask);
@@ -444,9 +458,9 @@ pub fn surfaceBrushWeights(m: &PolyMesh, seeds: &List[u32], offsets: &List[f32],
   out
 }
 
-// The same for a dab at a point 'centre' on or near the surface: the
-// nearest vertex and its neighbours seed the sweep, each at its straight-line
-// distance from the centre. A mesh with no vertices gives an empty list.
+/// The same for a dab at a point 'centre' on or near the surface: the
+/// nearest vertex and its neighbours seed the sweep, each at its straight-line
+/// distance from the centre. A mesh with no vertices gives an empty list.
 pub fn surfaceBrushWeightsAt(m: &PolyMesh, centre: Vec3, radius: f32, f: &Falloff, mask: &str) List[f32] {
   var seeds = List[u32]();
   var offsets = List[f32]();
@@ -479,16 +493,16 @@ pub fn surfaceBrushWeightsAt(m: &PolyMesh, centre: Vec3, radius: f32, f: &Fallof
 
 // -------- soft selection --------
 
-// Proportional editing's weights: the selected vertices (a list of vertex
-// numbers) weigh 1; every other vertex falloff(distance / radius), the
-// distance to the nearest selected vertex, straight-line (SoftEuclidean) or
-// along the surface (SoftSurface), 0 beyond the radius.
+/// Proportional editing's weights: the selected vertices (a list of vertex
+/// numbers) weigh 1; every other vertex falloff(distance / radius), the
+/// distance to the nearest selected vertex, straight-line (SoftEuclidean) or
+/// along the surface (SoftSurface), 0 beyond the radius.
 pub fn softSelect(m: &PolyMesh, selected: &List[u32], radius: f32, f: &Falloff, mode: u32) List[f32] {
   softSelectWith(m, selected, radius, f, mode, "")
 }
 
-// The same, times 1 minus the vertex channel 'mask' ("" for none). A masked
-// vertex that is selected gets 0 as well.
+/// The same, times 1 minus the vertex channel 'mask' ("" for none). A masked
+/// vertex that is selected gets 0 as well.
 pub fn softSelectWith(m: &PolyMesh, selected: &List[u32], radius: f32, f: &Falloff, mode: u32,
     mask: &str) List[f32] {
   let nv = m.positions.len();
@@ -562,9 +576,9 @@ fn withVertexChannel(m: &PolyMesh, name: &str, fill: f32, values: &List[f32]) Po
   out
 }
 
-// The soft selection's weights as a vertex channel named 'name' on a copy of
-// the mesh, for the operators that read a weight channel ('smoothWith', the
-// decimator's weight)
+/// The soft selection's weights as a vertex channel named 'name' on a copy of
+/// the mesh, for the operators that read a weight channel ('smoothWith', the
+/// decimator's weight)
 pub fn withSoftSelection(m: &PolyMesh, selected: &List[u32], radius: f32, f: &Falloff, mode: u32,
     name: &str) PolyMesh {
   let w = softSelect(m, selected, radius, f, mode);
