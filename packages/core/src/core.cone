@@ -266,7 +266,7 @@ pub enum Option[T] is Hash if T is Eq && T is Hash, Serialize if T is Serialize,
   }
 }
 
-/// `@mustUse`: a statement that drops a Result unread is warned (WarnDiscard)
+/// Either a value or an error: what a function answers when it can fail. It is `@mustUse`, so a statement that drops a Result unread is warned (WarnDiscard).
 pub enum @mustUse Result[T,E] is Hash if T is Eq && T is Hash && E is Eq && E is Hash {
   /// The success, holding the value.
   Ok(T);
@@ -568,13 +568,13 @@ pub struct @opaque str {
     &b[start..<end] as &str
   }
 
-  /// `&s[start..]`
+  /// The text from byte `start` to the end: `&s[start..]`.
   pub fn sliceFrom(self: &, start: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &str inline {
     let b: &Array[u8] = self;
     self.slice(start, b.len, file, line)
   }
 
-  /// `&s[start..=last]`, the byte at last included
+  /// The text from byte `start` through byte `last`, which is included: `&s[start..=last]`.
   pub fn sliceThrough(self: &, start: usize, last: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &str inline {
     self.slice(start, last + 1usize, file, line)
   }
@@ -658,7 +658,7 @@ pub struct @opaque str {
   /// an index.
   pub fn splitOn(self: &, sep: &str) StrSplit inline { StrSplit(self, sep, 0usize, false, false) }
 
-  /// The same, cut at each occurrence of the character
+  /// The pieces of the text between each occurrence of the character.
   pub fn splitOnChar(self: &, c: char) StrSplitChar inline { StrSplitChar(self, c, 0usize, false) }
 
   /// The text before the first `sep` and the text after it, or None if there is
@@ -705,7 +705,7 @@ pub struct @opaque str {
     if a.len < b.len { -1i32 } else if a.len > b.len { 1i32 } else { 0i32 }
   }
 
-  /// The same bytes
+  /// Whether the two texts hold the same bytes.
   pub fn eq overload `==`(self: &, o: &str) bool inline {
     let a: &Array[u8] = self;
     let b: &Array[u8] = o;
@@ -2514,7 +2514,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     mem.sliceFromParts[Array[T, N]](q, self.len / N)
   }
 
-  /// `asArrays` for changing in place, a `&mut` slice (a method cannot be told apart by its
+  /// The elements as rows of N, for changing in place: `asArrays` as a `&mut` slice (a method cannot be told apart by its
   /// receiver's permission, so it has a name of its own, as `mutChunks` has beside `chunks`):
   /// writing through `rows[i][k]` changes element `i * N + k` of the original
   pub fn mutArrays[N: usize](self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut Array[Array[T, N]] {
@@ -2675,7 +2675,7 @@ pub struct ChunksIndexed['a, T] is Iterator[(usize, &Array[T])] {
   pub fn parallel(self) ChunksIndexed['a, T] { self }
 }
 
-/// The same for changing: `mutChunks` gives it, and each run is a `&mut` slice
+/// A cursor over runs of a slice for changing, which `mutChunks` gives: each run is a `&mut` slice.
 pub struct ArrayMutChunks['a, T] is Iterator[&mut Array[T]] {
   /// The slice being walked.
   pub items: &'a mut Array[T];
@@ -2881,7 +2881,7 @@ pub struct ArrayMutItems['a, T] is Iterator[&mut T] {
     &mut *((items as *T) + (pos + k))
   }
 
-  /// The same with the positions: the item is a `&mut` too
+  /// The items with their positions: the item is a `&mut` too.
   pub fn indexed(self) MutItemsIndexed['a, T] { MutItemsIndexed[T](items, pos) }
 
   /// Walked side by side with another cursor: the pairs of a `&mut` element and what the other gives, ending with the shorter.
@@ -2910,7 +2910,7 @@ pub struct MutItemsIndexed['a, T] is Iterator[(usize, &mut T)] {
   /// How many elements are left.
   pub fn len(self: &) usize { items.len - pos }
 
-  /// As `ArrayMutItems.at`: the `&mut` is lent through the raw pointer
+  /// Item k of the walk with its position, a `&mut` lent through the raw pointer as `ArrayMutItems.at` lends it.
   pub fn at(self: &, k: usize) (usize, &'a mut T) {
     let i = pos + k;
     if i >= items.len {
@@ -2939,7 +2939,7 @@ pub struct ArrayUniItems['a, T] {
   }
 }
 
-/// The same by runs, which `uniChunks` gives: each item is a `&uni` slice
+/// A cursor over runs of a slice, which `uniChunks` gives: each item is a `&uni` slice.
 pub struct ArrayUniChunks['a, T] {
   items: &'a uni Array[T];
   size: usize;
@@ -3173,8 +3173,7 @@ pub fn zip[A, C: Iterable[A], B, D: Iterable[B]](xs: &C, ys: &D) Zip[A, B, C.Cur
 /// (`extern fn puts(s: cstr) i32`).
 ///
 /// Its length is found by scanning for the NUL.
-/// The compiler makes the type (corelib.c), so the C-named modules can name it;
-/// this is its field and its methods.
+/// This is the type's field and its methods.
 ///
 /// What reaches C as one: a literal, which converts where a `cstr` is wanted
 /// (`fromLiteral`; the compiler refuses a literal holding a NUL byte, which C
@@ -3565,7 +3564,7 @@ pub trait Iterator[T] {
   // The terminal methods walk the chain once, from where the cursor is, and leave it
   // advanced (a cursor held in a variable carries on from there, as 'each' leaves it)
 
-  /// `init`, then `f` given the result so far and each item in turn
+  /// Folds the items into one value: it starts at `init`, then `f` is given the result so far and each item in turn.
   pub fn fold[A, F: fn(acc: A, x: T) A](self: &mut, init: A, f: F) A inline {
     var g = f;
     var acc = init;
@@ -4049,7 +4048,7 @@ pub fn unreachable(msg: &str ="reached code marked unreachable", file: &Array[u8
   panic(msg, file, line)
 }
 
-/// Code not written yet
+/// Marks code not written yet: it panics with `msg`.
 pub fn todo(msg: &str ="not yet implemented", file: &Array[u8] = srcFile(),
     line: u32 = srcLine()) Never inline {
   panic(msg, file, line)
@@ -4104,6 +4103,8 @@ pub extern {
   fn @c("cone_clearBarrierHook") clearBarrierHook();
 }
 
+// The functions are conestd's rawblocks.cone, and the panic on a failed request is its. The null
+// a caller once took for a block was Bug 80.
 /// The raw blocks layer: where the runtime gets the bytes that hold a program's
 /// values, and gives them back.
 ///
@@ -4112,7 +4113,7 @@ pub extern {
 /// references, a collection's block, an arena's blocks, an actor's chunks and
 /// large objects), and is the one place that names where those bytes come from.
 /// Today each function is the C library's `malloc`, `realloc` and `free` and
-/// nothing more (conestd's rawblocks.cone): no size classes, no caching, no
+/// nothing more: no size classes, no caching, no
 /// configuration. A block is untyped; the layer knows no region and no type.
 ///
 ///   alloc(bytes, align)              a block of at least `bytes` bytes, never
@@ -4144,8 +4145,8 @@ pub extern {
 /// block. A block goes back to this layer, never to the C library directly.
 ///
 /// A request the C library cannot meet panics ("out of memory allocating N
-/// bytes", conestd's rawblocks.cone), so no caller is handed a null it would take
-/// for a block (Bug 80). A caller that can go without the block (the arena's, the
+/// bytes"), so no caller is handed a null it would take
+/// for a block. A caller that can go without the block (the arena's, the
 /// actors' collector's) still tests for null, which now never comes.
 pub struct @opaque RawBlocks {
   // (A MEMSTATS build's 'alloc' is not '@noalias': its value must be the call itself
@@ -4324,6 +4325,8 @@ pub struct Rwcell is LockPermission {
   fn releaseRead(self: &uni Rwcell) inline {borrows = borrows - 1isize;}
 }
 
+// The collection rule's record query (shapeinfer.c, siRunsRecordKey) reads a call through a hook
+// as running nothing an include file records, and relies on that refusal (ErrorRegionHook).
 /// A region at run time: where a growable collection gets, grows and gives back
 /// the block its values sit in.
 ///
@@ -4379,9 +4382,8 @@ pub struct Rwcell is LockPermission {
 /// CarriesRegion, made there, is handed when its construction names none. An
 /// arena's is a pointer to an object of its own (the arena package), so the region
 /// stays put when the arena value is moved.
-/// The four hooks are installed by user code (arenas, actors, tests). The collection rule's record query
-/// (shapeinfer.c, siRunsRecordKey) reads a call through one as running nothing an include file records,
-/// and relies on the compiler refusing (ErrorRegionHook) a function that does, stored into one.
+/// The four hooks are installed by user code (arenas, actors, tests). A function stored into one
+/// must not run anything an include file records: the compiler refuses one that does.
 pub struct MemRegion {
   /// The function that allocates `bytes` at `align` from region `r`.
   pub allocFn: &fn(r: *MemRegion, bytes: usize, align: usize) *u8;
@@ -4443,8 +4445,9 @@ pub struct MemRegion {
 // through the pointer 'heapRegion' gives.
 extern let cone_heapRegion: MemRegion;
 
+// The compiler calls this by name (typelit.c).
 /// The heap's region, which a construction of a CarriesRegion type that names no
-/// region is handed (the compiler calls this by name, typelit.c)
+/// region is handed.
 pub fn heapRegion() *MemRegion inline {&cone_heapRegion as *MemRegion}
 
 /// A type's record: what only the compiler knows about a value's type, for a
@@ -4510,6 +4513,9 @@ pub enum MemOrder: u8 {
   Relaxed, Acquire, Release, AcqRel, SeqCst
 }
 
+// `conec --intrinsic-fallback` runs a body in place of the lowering, so the two can be tested
+// against each other. A submodule cannot be reached because a direct compile reads only
+// core/src/core.cone, and core's include file writes a submodule as a private block.
 /// `mem`: what only the compiler knows about a type's memory, and the raw moves
 /// in and out of it that a collection builds on, each named through it:
 /// `mem.sizeof[T]()`.
@@ -4520,16 +4526,13 @@ pub enum MemOrder: u8 {
 /// `@intrinsic` is allowed only in the core package, and each declaration must
 /// say what the registry says. None has a symbol: every call is expanded where it
 /// is made. A body, where the registry allows one, is the fallback a back end
-/// with no lowering of its own uses, and what `conec --intrinsic-fallback` runs
-/// in place of the lowering, so the two can be tested against each other.
+/// with no lowering of its own uses.
 ///
 /// It stands in for a submodule, `core.mem`, which is what it is meant to be:
 /// one name, `mem`, is folded into every module, rather than each of its
 /// functions', so a module may declare its own `finalize` or `sizeof`. A
-/// submodule of core cannot be reached today -- a direct compile reads only
-/// core/src/core.cone, and core's include file writes a submodule as a private
-/// block -- so it is an opaque struct, which holds no value, whose functions are
-/// reached by the same path a submodule's would be.
+/// submodule of core cannot be reached today, so it is an opaque struct, which
+/// holds no value, whose functions are reached by the same path a submodule's would be.
 pub struct @opaque mem {
   /// The size and the alignment of a T, in bytes, for the target: constants
   pub fn @intrinsic sizeof[T]() usize;
@@ -4554,7 +4557,7 @@ pub struct @opaque mem {
   pub fn @intrinsic sliceFromParts[T](p: *T, len: usize) &Array[T];
   /// A `&mut` slice of the `len` values starting at `p`.
   pub fn @intrinsic sliceFromPartsMut[T](p: *T, len: usize) &mut Array[T];
-  /// The same slice, `uni`: the only way to reach those values while it is used
+  /// A `uni` slice of the len values starting at p: the only way to reach those values while it is used
   /// (what a `parallel each` over a list's items needs; collections' `viewUni`)
   pub fn @intrinsic sliceFromPartsUni[T](p: *T, len: usize) &uni Array[T];
   /// Makes the owner of `n` elements at `p`, which the caller allocated and gives
@@ -4648,7 +4651,7 @@ pub struct @opaque mem {
       }
     }
   }
-  /// moveRaw into another container than the one the values came from: the same move, then
+  /// Moves values into another container than the one they came from: the same move as moveRaw, then
   /// each value now at `to` is handed to the write barrier of the region it refers into, as
   /// a writeRaw does, where that region has one (a collector marking while the program runs
   /// may have finished with the container `to` is in).
@@ -4694,8 +4697,8 @@ pub struct @opaque mem {
   pub fn @intrinsic atomicXor[T](p: *T, value: T, order: MemOrder) T {
     let old = *p; *p = old ^ value; old
   }
-  /// The lesser and the greater of the two, compared as T is: signed for a
-  /// signed T
+  /// Store the lesser of `value` and the value at `p`, answering the value it held; compared as T is: signed for a
+  /// signed T.
   pub fn @intrinsic atomicMin[T](p: *T, value: T, order: MemOrder) T {
     let old = *p; if value < old {*p = value;} old
   }
@@ -4754,7 +4757,7 @@ pub struct @opaque mem {
     }
     n
   }
-  /// The bits rotated in are shifted logically, a signed T's sign copies masked off
+  /// The bits of x turned left by n places, the ones that leave coming back in at the right. The bits rotated in are shifted logically, a signed T's sign copies masked off.
   pub fn @intrinsic rotateLeft[T](x: T, n: u32) T {
     let width = u32.from(mem.sizeof[T]()) * 8u32;
     let k = n % width;
@@ -5112,8 +5115,9 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
 
+  /// Store `desired` if the value is `expected`, with the ordering `success`; answers the value it held, and whether the store was made.
   /// `failure` is the ordering when d is not stored, which is a load: it may
-  /// be Relaxed, Acquire or SeqCst, and no stronger than `success`
+  /// be Relaxed, Acquire or SeqCst, and no stronger than `success`.
   pub fn compareSwapOrdered(self: &opaq, expected: T, desired: T,
       success: MemOrder, failure: MemOrder) T, bool {
     let p = self as *T;
@@ -5155,6 +5159,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
   }
 }
 
+// The compiler's check of Hash is structHashCheck, in compiler/c/ir/types/struct.c.
 /// HASHING: what a value feeds a hasher (Hash), and the algorithm that turns what
 /// it fed into a number (Hasher), kept apart as Rust's Hash and Hasher are and as
 /// Swift's `hash(into:)` is.
@@ -5183,8 +5188,8 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
 /// `List` whose element is Eq and Hash (its length, then each element in order). So are
 /// `Option` and `Result` where their elements are (a tag word, then the value).
 ///
-/// The compiler knows this trait and the Hasher by their names and this package
-/// (compiler/c/ir/types/struct.c, structHashCheck), as it knows TypeRecord.
+/// The compiler knows this trait and the Hasher by their names and this package,
+/// as it knows TypeRecord.
 pub trait Hash {
   /// Feed the value to the hasher.
   pub fn hash(self: &, h: &mut Hasher);
@@ -5324,7 +5329,7 @@ pub struct Hasher {
     mem.mulFold(state ^ 0x4b33a62ed433d4a3u64, 0x4d5a2da51de1aa47u64)
   }
 
-  /// wyhash, final version 4.3 (Wang Yi, public domain), its default secret, of
+  /// The wyhash of the bytes with this seed: final version 4.3 (Wang Yi, public domain), its default secret,
   /// the bytes with this seed: the published function itself, whose own numbers
   /// are its tests.
   ///
@@ -5409,7 +5414,7 @@ pub struct Hasher {
 /// sign and at least two digits ("1e+16", "1.5e-05", "5e-324",
 /// "1.7976931348623157e+308"); and "inf", "-inf", "nan" (every NaN). The same
 /// text on every OS, at most 24 bytes. A String's `<-` of an f64 and a trace
-/// message's write it. The digits are conestd's (floatfmt.cone, Ryu's method).
+/// message's write it. The digits are found by Ryu's method.
 ///
 ///   FloatText(0.1).text()              "0.1"
 ///   FloatText.ofF32(0.1f32).text()     "0.1", the shortest that reads back as that f32
@@ -5454,7 +5459,7 @@ pub struct FloatText {
     FloatDigits(digits: dg, exponent: i32.from(e), negative: negative)
   }
 
-  /// The same for the shortest text that reads back as that f32
+  /// The digits and exponent of the shortest text that reads back as that f32.
   pub fn shortestF32(x: f32) FloatDigits inline {
     let bits = u64.from(x.bits());
     let negative = (bits >> 31u64) != 0u64;
@@ -5623,7 +5628,7 @@ pub struct TextOut {
   /// Whether styles (format's red, bold, ...) write their escape bytes here: off
   /// unless the writer's maker turned it on, since only a terminal wants them
   pub fn colorOn(self: &) bool inline {(mode & 4u32) != 0u32}
-  /// The maker's: color on or off for this writer
+  /// Turns color on or off for this writer; only its maker calls it.
   pub fn setColor(self: &uni, on: bool) inline {
     mode = if on {mode | 4u32} else {mode & 0xFFFFFFFBu32};
   }
@@ -5647,20 +5652,20 @@ pub struct TextOut {
     mode = (mode & 0xFFFF00FFu32) | (u32.from(id) << 8u32);
   }
 
-  /// The maker's: the tag, and the thing the record was made for
+  /// The tag the maker gave the record; the maker's own to read.
   pub fn tagOf(self: &) u32 inline {tag}
   /// The maker's thing the record was made for.
   pub fn ownerOf(self: &) *u8 inline {owner}
   /// How many bytes the current bytes hold: for a window, all it has written
   pub fn used(self: &) usize inline {len}
 
-  /// After a lender's spill has made room, where the window now is
+  /// Sets where the window now is, after a lender's spill has made room.
   pub fn setBuffer(self: &uni, base: *u8, cap: usize) inline {
     self.base = base;
     self.cap = cap;
   }
 
-  /// Where the next byte goes' buffer starts
+  /// Where the buffer the next byte goes into starts.
   pub fn dest(self: &uni) *u8 inline {
     if base == null {&uni store as *u8} else {base}
   }
@@ -5672,7 +5677,7 @@ pub struct TextOut {
     textGrow(self, need)
   }
 
-  /// These bytes, written whole or cut at the end of a window
+  /// Writes these bytes, whole or cut at the end of a window.
   pub fn writeBytes(self: &uni, p: *u8, n: usize) inline {
     var count = n;
     if !self.room(n) {
@@ -5701,7 +5706,7 @@ pub struct TextOut {
     len = len + 1usize;
   }
 
-  /// n in decimal
+  /// Writes n in decimal.
   pub fn putU64(self: &uni, n: u64) inline {
     var count = 1usize;
     var t = n;
@@ -5721,7 +5726,7 @@ pub struct TextOut {
     len = len + count;
   }
 
-  /// n in decimal, a `-` before a negative one
+  /// Writes n in decimal, with a `-` before a negative one.
   pub fn putI64(self: &uni, n: i64) inline {
     if n < 0i64 {
       self.putByte('-');
@@ -5733,12 +5738,12 @@ pub struct TextOut {
     }
   }
 
-  /// The shortest text that reads back as x (FloatText)
+  /// Writes the shortest text that reads back as x (FloatText).
   pub fn putF64(self: &uni, x: f64) inline {
     self.writeStr(FloatText(x).text());
   }
 
-  /// The shortest text that reads back as that f32 (FloatText.ofF32): 0.1f32 is "0.1"
+  /// Writes the shortest text that reads back as that f32 (FloatText.ofF32): 0.1f32 is "0.1".
   pub fn putF32(self: &uni, x: f32) inline {
     self.writeStr(FloatText.ofF32(x).text());
   }
@@ -5827,7 +5832,7 @@ pub struct TextOut {
     }
   }
 
-  /// A text in quotes, escaped (str's toDebug)
+  /// Writes a text in quotes, escaped (str's toDebug).
   pub fn putDebugStr(self: &uni, s: &str) inline {
     let b: &Array[u8] = s;
     self.putByte('"');
@@ -5839,7 +5844,7 @@ pub struct TextOut {
     self.putByte('"');
   }
 
-  /// A char in single quotes, escaped (char's toDebug)
+  /// Writes a char in single quotes, escaped (char's toDebug).
   pub fn putDebugChar(self: &uni, c: char) inline {
     self.putByte('\'');
     if u64.from(c) < 128u64 {
@@ -5964,7 +5969,7 @@ pub trait Error {
   /// The error that caused this one, or None (the default).
   pub fn source(self: &) Option[&<Error] { None }
 
-  /// `toText`, then `caused by:` and each cause's text, down the chain
+  /// Writes the error's `toText`, then `caused by:` and each cause's text, down the chain.
   pub fn report(self: &, out: &uni TextOut) {
     self.toText(out);
     var cur = self.source();
@@ -6031,7 +6036,7 @@ pub enum NumberConvError[T] is Error, Sendable {
   /// A NaN was asked for as an integer.
   NotANumber;     // a NaN, asked for as an integer
 
-  /// `self: &`, so each variant has it and meets Error: one written over the whole enum would not
+  /// Writes the message for the variant. It is written once for the enum, so each variant has it and meets Error.
   pub fn toText(self: &, out: &uni TextOut) inline { self.write(out); }
   fn write(self: &NumberConvError[T], out: &uni TextOut) inline {
     match self {
@@ -6366,9 +6371,9 @@ pub trait Serializer {
   pub fn mapValue(self: &mut);
   /// End the map.
   pub fn endMap(self: &mut);
-  /// `typeName` is "" until a format needs the type's name; `len` counts the fields
+  /// Begins a record of `len` fields; `typeName` is "" until a format needs the type's name.
   pub fn beginRecord(self: &mut, typeName: &str, len: usize);
-  /// Before each field's value; `index` counts from 0
+  /// Names the field whose value comes next; `index` counts from 0.
   pub fn field(self: &mut, name: &str, index: usize);
   /// End the record.
   pub fn endRecord(self: &mut);
@@ -6406,12 +6411,13 @@ struct FieldNamesOf[T] is FieldNames {
   }
 }
 
+// The table is written by parseEnumSupply, in parsetype.c.
 /// The variant names of an enum, in declaration order, for `Deserializer.matchVariant`.
 ///
 /// `hasPayload`
 /// says whether a variant holds a value (a unit variant does not), so a reader can tell a bare name
 /// from one that carries data. The compiler writes the table with the enum's `deserialize`
-/// (parsetype.c, parseEnumSupply) as a `VariantTable`.
+/// as a `VariantTable`.
 pub trait VariantNames {
   /// The enum's own name: what an unknown variant is reported against
   pub fn enumName(self: &) &'static str;
@@ -6486,7 +6492,7 @@ pub struct VariantTable is VariantNames {
 pub trait Deserializer {
   /// Read a bool.
   pub fn readBool(self: &mut) Result[bool, DataError];
-  /// A float where an integer is asked is a Type error; a number too big is a Range error
+  /// Reads a signed integer. A float where an integer is asked is a Type error; a number too big is a Range error.
   pub fn readInt(self: &mut) Result[i64, DataError];
   /// Read an unsigned integer.
   pub fn readUInt(self: &mut) Result[u64, DataError];
@@ -6503,15 +6509,15 @@ pub trait Deserializer {
   /// A key
   /// that is not text keeps the reader's own error. Nothing is copied and no view of the key escapes.
   pub fn matchField(self: &mut, names: &<FieldNames) Result[usize, DataError];
-  /// true: the value was the none, now consumed; false: a value is there, unread
+  /// Answers true when the value was the none, now consumed; false when a value is there, unread.
   pub fn readNone(self: &mut) Result[bool, DataError];
   /// Begin reading a sequence.
   pub fn beginSeq(self: &mut) Result[void, DataError];
-  /// true: an element follows; false: the sequence ended (and is consumed)
+  /// Answers true when an element follows; false when the sequence ended (and is consumed).
   pub fn nextElement(self: &mut) Result[bool, DataError];
   /// Begin reading a map.
   pub fn beginMap(self: &mut) Result[void, DataError];
-  /// true: a key then a value follow, each read as a value; false: the map ended
+  /// Answers true when a key then a value follow, each read as a value; false when the map ended.
   pub fn nextEntry(self: &mut) Result[bool, DataError];
   /// Begin reading a record of type `typeName`.
   pub fn beginRecord(self: &mut, typeName: &str) Result[void, DataError];
@@ -6533,6 +6539,7 @@ pub trait Deserializer {
   pub fn skipValue(self: &mut) Result[void, DataError];
 }
 
+// The compiler's check of Serialize is coreIsSerializeTrait, in compiler/c/ir/stmt/intrinsic.c.
 /// A type's own shape, written once for every format.
 ///
 /// Serialization is opt-in, as Eq, Hash
@@ -6544,7 +6551,7 @@ pub trait Deserializer {
 /// floats included, by the compiler's grant (as every integer and bool is Hash): their bodies
 /// are serializeValue's number branches, so `x.serialize(s)` is not a call on a number, `serializeValue`
 /// is. String writes its own. A generic type says `is Serialize if T is Serialize`. The compiler
-/// knows the trait by its name and this package (compiler/c/ir/stmt/intrinsic.c, coreIsSerializeTrait).
+/// knows the trait by its name and this package.
 pub trait Serialize {
   /// Writes the value into the serializer.
   pub fn serialize(self: &, s: &<mut Serializer + ShapeKeeping);
