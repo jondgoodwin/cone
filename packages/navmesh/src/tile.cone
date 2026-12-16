@@ -23,81 +23,130 @@
 // page), counterclockwise; the outward normal of an edge from a to b is
 // (-(b.z - a.z), (b.x - a.x)) in x and z.
 
+/// The reference that names no polygon.
 pub const NoRef: u64 = 0u64;
 
+/// A connection from a polygon to the polygon beyond one of its edges.
 pub struct Link {
-  pub to: u64;          // the polygon beyond
-  pub edge: i32;        // the edge of this polygon it is through
-  pub side: i32;        // -1 inside the tile; else the side of the tile it crosses
-  pub tmin: f32;        // across a portal: the part of the edge (0 to 1 from its first vertex) that overlaps
+  /// The polygon beyond.
+  pub to: u64;
+  /// The edge of this polygon the link goes through.
+  pub edge: i32;
+  /// -1 for a link inside the tile; else the side of the tile it crosses.
+  pub side: i32;
+  /// Across a portal: where the overlap with the neighbour begins along the edge, from 0 at its first vertex to 1 at its last.
+  pub tmin: f32;
+  /// Across a portal: where the overlap ends along the edge.
   pub tmax: f32;
 }
 
+/// One square of the mesh: convex polygons, their neighbours and links. Rebuilding a tile gives it a new `salt`, so a reference into the old one is seen to be stale.
 pub struct Tile {
+  /// The tile's column in the mesh.
   pub tx: i32;
+  /// The tile's row in the mesh.
   pub tz: i32;
+  /// Changes each time the tile is rebuilt; part of every reference into it.
   pub salt: u32;
+  /// Whether the tile has been built.
   pub built: bool;
+  /// The vertices, in world metres.
   pub verts: List[Vec3];
-  pub pverts: List[i32];      // MaxVerts a polygon, -1 after the last
-  pub pnei: List[i32];        // MaxVerts a polygon: neighbour polygon, -1, or PortalFlag | side
+  /// `MaxVerts` vertex numbers a polygon, -1 after the last.
+  pub pverts: List[i32];
+  /// `MaxVerts` neighbours a polygon: the polygon beyond the edge, -1 for none, or `PortalFlag` plus the side where the edge leaves the tile.
+  pub pnei: List[i32];
+  /// The number of vertices of each polygon.
   pub pcount: List[i32];
+  /// The area of each polygon.
   pub parea: AreaIds;
+  /// The lowest corner of each polygon's bounding box.
   pub pbmin: List[Vec3];
+  /// The highest corner of each polygon's bounding box.
   pub pbmax: List[Vec3];
-  pub linkStart: List[i32];   // polyCount + 1 offsets into 'links'
+  /// The polygons' links: for polygon `p`, `links` from `linkStart[p]` up to `linkStart[p + 1]`. One entry more than there are polygons.
+  pub linkStart: List[i32];
+  /// The links of all the polygons.
   pub links: List[Link];
 
+  /// An unbuilt tile at (`tx`, `tz`).
   pub fn empty(tx: i32, tz: i32) Tile {
     Tile(tx, tz, 0u32, false, List[Vec3](), List[i32](), List[i32](), List[i32](),
       AreaIds(), List[Vec3](), List[Vec3](), List[i32](), List[Link]())
   }
 
+  /// The number of polygons.
   pub fn polyCount(self: &) usize { pcount.len() }
+  /// Vertex `k` of polygon `p`.
   pub fn vertOf(self: &, p: usize, k: usize) Vec3 { *verts[usize.from(*pverts[p * 6usize + k])] }
 }
 
+/// An off-mesh connection in the mesh, from `addOffMesh`, with the polygons its ends joined.
 pub struct OffMeshConn {
+  /// Its number.
   pub id: u32;
+  /// The start point.
   pub a: Vec3;
+  /// The end point.
   pub b: Vec3;
+  /// How near the mesh each end must be.
   pub radius: f32;
+  /// Whether it can be crossed both ways.
   pub bidirectional: bool;
+  /// Its area.
   pub area: AreaId;
+  /// Whether it is open.
   pub enabled: bool;
-  pub refA: u64;        // the polygons nearest its ends, NoRef when there is none
+  /// The polygon nearest the start, or `NoRef` when there is none.
+  pub refA: u64;
+  /// The polygon nearest the end, or `NoRef`.
   pub refB: u64;
-  pub posA: Vec3;       // the points on the mesh its ends meet
+  /// The point on the mesh where the start joins.
+  pub posA: Vec3;
+  /// The point on the mesh where the end joins.
   pub posB: Vec3;
 }
 
+/// The navigation mesh: a grid of tiles and the off-mesh connections, built with `buildNavMesh` and queried with `findRoute`, `findPath`, `raycast` and the rest. A polygon is named by a `u64` reference (its tile's salt, tile and number).
 pub struct NavMesh {
+  /// The parameters it was built with.
   pub params: NavParams;
-  pub origin: Vec3;       // the corner of tile (0, 0): lowest x, y and z of the input
+  /// The corner of tile (0, 0): the lowest x, y and z of the input.
+  pub origin: Vec3;
+  /// The height of the input, in metres, above the origin.
   pub yRange: f32;
+  /// The number of tile columns.
   pub tilesW: i32;
+  /// The number of tile rows.
   pub tilesH: i32;
+  /// The tiles, row by row.
   pub tiles: List[Tile];
+  /// The off-mesh connections.
   pub off: List[OffMeshConn];
+  /// The number the next connection will take.
   pub nextOffId: u32;
 
+  /// The width of a tile in metres.
   pub fn tileWorld(self: &) f32 { f32.from(params.tileSize) * params.cellSize }
 
+  /// The index of tile (`tx`, `tz`) in `tiles`, or -1 when it is outside the mesh.
   pub fn tileIndex(self: &, tx: i32, tz: i32) i32 {
     if tx < 0i32 || tz < 0i32 || tx >= tilesW || tz >= tilesH { return -1i32; }
     tz * tilesW + tx
   }
 
-  // The reference of polygon p of tile index t
+  /// The reference of polygon p of tile index t
   pub fn makeRef(self: &, t: i32, p: usize) u64 {
     let tile = &tiles[usize.from(t)];
     (u64.from(tile.salt) << 32u64) | (u64.from(t) << 16u64) | u64.from(p)
   }
 
+  /// The index of the tile a reference names.
   pub fn refTile(self: &, r: u64) i32 { i32.from((r >> 16u64) & 65535u64) }
+  /// The polygon number within its tile a reference names.
   pub fn refPoly(self: &, r: u64) usize { usize.from(r & 65535u64) }
 
-  // Whether 'r' names a polygon that still exists
+  /// Whether `r` names a polygon that still exists
   pub fn isValid(self: &, r: u64) bool {
     if r == NoRef { return false; }
     let t = self.refTile(r);
@@ -107,18 +156,22 @@ pub struct NavMesh {
     self.refPoly(r) < tile.polyCount()
   }
 
+  /// The area of the polygon `r`.
   pub fn polyArea(self: &, r: u64) AreaId {
     (*tiles[usize.from(self.refTile(r))].parea[self.refPoly(r)])
   }
 
+  /// The number of vertices of the polygon `r`.
   pub fn polyVertCount(self: &, r: u64) usize {
     usize.from(*tiles[usize.from(self.refTile(r))].pcount[self.refPoly(r)])
   }
 
+  /// Vertex `k` of the polygon `r`.
   pub fn polyVert(self: &, r: u64, k: usize) Vec3 {
     tiles[usize.from(self.refTile(r))].vertOf(self.refPoly(r), k)
   }
 
+  /// The number of polygons in the whole mesh.
   pub fn polyCount(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -126,6 +179,7 @@ pub struct NavMesh {
     n
   }
 
+  /// The tile column and row (as floats) that the world point (`x`, `z`) falls in; outside the mesh they may be negative or too large.
   pub fn tileCoordOf(self: &, x: f32, z: f32) Vec2 {
     let tw = self.tileWorld();
     Vec2(((x - origin.x) / tw).floor(), ((z - origin.z) / tw).floor())
@@ -143,7 +197,7 @@ fn triNormalY(a: Vec3, b: Vec3, c: Vec3) f32 {
   n.y / l
 }
 
-// Build, from 'input', the tile (tx, tz) into a Tile (not yet linked)
+/// Build, from `input`, the tile (tx, tz) into a Tile (not yet linked)
 pub fn buildTile(nav: &NavMesh, input: &NavInput, tx: i32, tz: i32) Tile {
   let p = nav.params;
   let bs = p.borderSize();
@@ -243,7 +297,7 @@ fn tileFromMesh(nav: &NavMesh, pm: &PolyMesh, tx: i32, tz: i32) Tile {
   tile
 }
 
-// The tile's links, recomputed from the tile and its built neighbours
+/// The tile's links, recomputed from the tile and its built neighbours
 pub fn connectTile(nav: &uni NavMesh, t: i32) {
   let ti = usize.from(t);
   let np = nav.tiles[ti].polyCount();

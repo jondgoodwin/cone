@@ -10,64 +10,96 @@
 // than the agent's 'maxSlope' is not walkable, but is still solid: it blocks.
 // An area of 0 (AreaNull) is solid and never walkable (a wall, a ceiling).
 
-// Areas, 0 to 15. The number is also the bit of a polygon's flags, 1 << area,
-// which a query filter includes or excludes. 1 to 4 are named for the
-// examples; the rest are the caller's
-// An area's number (an open set: a named constant, or any 0 to 15 the caller picks)
+/// An area: a kind of ground, numbered 0 to 15. The number is also the bit `1 << area` in the flags a `QueryFilter` includes or excludes. `AreaNull` is solid and never walkable; 1 to 4 have names (`AreaGround` to `AreaDoor`); the rest are the program's own.
 pub struct AreaId {
+  /// The area's number, 0 to 15.
   pub index: u8;
 }
 
+/// A list of areas, one for each triangle or polygon.
 pub alias AreaIds = List[AreaId];
 
+/// Not walkable: a wall, a ceiling. A triangle of this area blocks.
 pub const AreaNull: AreaId = AreaId(0u8);
+/// Ordinary ground.
 pub const AreaGround: AreaId = AreaId(1u8);
+/// Water.
 pub const AreaWater: AreaId = AreaId(2u8);
+/// Mud.
 pub const AreaMud: AreaId = AreaId(3u8);
+/// A doorway: ground a `QueryFilter` can shut without a rebuild.
 pub const AreaDoor: AreaId = AreaId(4u8);
 
+/// An obstacle's `kind`: a vertical circle, `cx`, `cz` and a radius in `hx`.
 pub const ObstacleCircle: u8 = 0u8;
+/// An obstacle's `kind`: a box turned by `yaw`, half extents `hx` and `hz`.
 pub const ObstacleBox: u8 = 1u8;
 
-// The agent and the build's resolution. Lengths in metres
+/// The agent and the build's resolution. Lengths in metres
 pub struct NavParams {
-  pub cellSize: f32;         // width of a voxel in x and z
-  pub cellHeight: f32;       // height of a voxel in y
+  /// The width of a voxel in x and z, in metres.
+  pub cellSize: f32;
+  /// The height of a voxel in y, in metres.
+  pub cellHeight: f32;
+  /// The agent's radius, in metres. The mesh keeps this far from walls.
   pub agentRadius: f32;
+  /// The agent's height, in metres. Space with less above it is not walkable.
   pub agentHeight: f32;
-  pub agentMaxClimb: f32;    // the highest step the agent can climb
-  pub agentMaxSlope: f32;    // radians from horizontal; a steeper triangle is not walkable
-  pub tileSize: i32;         // tile width in cells (of the interior, without its border)
-  pub maxSimplifyError: f32; // contour simplification, in cells
-  pub maxEdgeLen: f32;       // longest contour edge on a wall, in cells (0: no limit)
-  pub minRegionArea: i32;    // an island of fewer spans than this is dropped
+  /// The highest step the agent can climb, in metres.
+  pub agentMaxClimb: f32;
+  /// The steepest slope the agent can walk, in radians from horizontal. A steeper triangle is not walkable, but still blocks.
+  pub agentMaxSlope: f32;
+  /// The width of a tile in cells, not counting its border.
+  pub tileSize: i32;
+  /// How far a region's outline may stray from the cells it follows when it is simplified, in cells.
+  pub maxSimplifyError: f32;
+  /// The longest outline edge along a wall, in cells; 0 for no limit.
+  pub maxEdgeLen: f32;
+  /// An island of fewer open spans than this is dropped.
+  pub minRegionArea: i32;
 
+  /// The default parameters: cells 0.3 m wide and 0.2 m high, an agent 0.4 m in radius and 1.8 m tall that climbs 0.5 m and walks slopes up to 45 degrees, tiles of 64 cells.
   pub fn standard() NavParams {
     NavParams(0.3, 0.2, 0.4, 1.8, 0.5, 0.7853982, 64i32, 1.3, 12., 8i32)
   }
 
+  /// The agent's height in cells, rounded up.
   pub fn walkableHeight(self: &) i32 { i32.from((agentHeight / cellHeight).ceil()) }
+  /// The highest climb in cells, rounded down.
   pub fn walkableClimb(self: &) i32 { i32.from((agentMaxClimb / cellHeight).floor()) }
+  /// The agent's radius in cells, rounded up.
   pub fn walkableRadius(self: &) i32 { i32.from((agentRadius / cellSize).ceil()) }
-  // The cells added round a tile so that what is near its edge is
-  // eroded and connected as it would be in one piece
+  /// The cells added round a tile so that what is near its edge is
+  /// eroded and connected as it would be in one piece
   pub fn borderSize(self: &) i32 { self.walkableRadius() + 3i32 }
 }
 
+/// A solid or area-marking shape standing in the world: a vertical circle or a box with a yaw, between two heights. It is what a door, a pillar or a patch of mud is made of. Add one with `NavInput.addCircleObstacle` or `addBoxObstacle`.
 pub struct Obstacle {
+  /// The number `NavInput` gave it, to switch or move it by.
   pub id: u32;
+  /// `ObstacleCircle` or `ObstacleBox`.
   pub kind: u8;
-  pub cx: f32;       // centre in x and z
+  /// The centre's x.
+  pub cx: f32;
+  /// The centre's z.
   pub cz: f32;
-  pub hx: f32;       // box half extent along its own x; a circle's radius
-  pub hz: f32;       // box half extent along its own z
-  pub yaw: f32;      // a box turned this much about y (counterclockwise from above)
+  /// A box's half extent along its own x; a circle's radius.
+  pub hx: f32;
+  /// A box's half extent along its own z.
+  pub hz: f32;
+  /// A box's turn about y, counterclockwise seen from above, in radians.
+  pub yaw: f32;
+  /// The bottom height.
   pub ymin: f32;
+  /// The top height.
   pub ymax: f32;
-  pub area: AreaId;      // AreaNull: solid, blocks; any other: the ground inside takes that area
+  /// `AreaNull`: the obstacle is solid and blocks. Any other area: the ground inside takes that area.
+  pub area: AreaId;
+  /// Whether it counts. A disabled obstacle (an open door) is ignored.
   pub enabled: bool;
 
-  // The x and z extent: min x, min z, max x, max z
+  /// The x and z extent: min x, min z, max x, max z
   pub fn extent(self: &) Vec4 {
     if kind == ObstacleCircle {
       return Vec4(cx - hx, cz - hx, cx + hx, cz + hx);
@@ -79,7 +111,7 @@ pub struct Obstacle {
     Vec4(cx - ex, cz - ez, cx + ex, cz + ez)
   }
 
-  // Whether the point (x, z) is inside the footprint
+  /// Whether the point (x, z) is inside the footprint
   pub fn containsPoint(self: &, x: f32, z: f32) bool {
     if kind == ObstacleCircle {
       let dx = x - cx;
@@ -96,7 +128,7 @@ pub struct Obstacle {
     lx.abs() <= hx && lz.abs() <= hz
   }
 
-  // Whether the axis-aligned square of side 's' centred at (x, z) touches the footprint
+  /// Whether the axis-aligned square of side `s` centred at (x, z) touches the footprint
   pub fn touchesSquare(self: &, x: f32, z: f32, s: f32) bool {
     let half = s * 0.5;
     if kind == ObstacleCircle {
@@ -126,39 +158,60 @@ pub struct Obstacle {
   }
 }
 
+/// A connection between two points that the mesh itself does not join: a door, a ladder, a jump. Give it to `addOffMesh` with the ends to join.
 pub struct OffMeshLink {
+  /// Its number.
   pub id: u32;
+  /// The start point.
   pub a: Vec3;
+  /// The end point.
   pub b: Vec3;
-  pub radius: f32;      // how near the mesh each end must be
+  /// How near the mesh each end must be to join it.
+  pub radius: f32;
+  /// Whether it can be crossed from the end back to the start.
   pub bidirectional: bool;
+  /// Its area, which sets its cost and whether a filter lets it through.
   pub area: AreaId;
+  /// Whether it is open.
   pub enabled: bool;
 }
 
-// A box of x and z that something changed: tiles overlapping it are stale
+/// A box of x and z that something changed: tiles overlapping it are stale
 pub struct DirtyBox {
+  /// The lowest x of the box.
   pub x0: f32;
+  /// The lowest z.
   pub z0: f32;
+  /// The highest x.
   pub x1: f32;
+  /// The highest z.
   pub z1: f32;
 }
 
+/// Everything a mesh is built from: the walkable triangles, the obstacles, and a record of what has changed since the last build. Fill it with the `add` calls, build with `buildNavMesh`, and after a change (a door switched, a solid moved) call `rebuildDirty`.
 pub struct NavInput is Default {
+  /// The vertices of the triangles.
   pub verts: List[Vec3];
-  pub tris: List[u32];       // three vertex numbers a triangle
+  /// The triangles: three vertex numbers each, counterclockwise seen from above.
+  pub tris: List[u32];
+  /// The area of each triangle.
   pub triArea: AreaIds;
+  /// The obstacles.
   pub obstacles: List[Obstacle];
+  /// The boxes of x and z that something has changed in since the last rebuild; the tiles they touch are stale.
   pub dirty: List[DirtyBox];
+  /// The number the next obstacle will take.
   pub nextId: u32;
 
+  /// An empty input.
   pub fn init(self: &new) {
     *self = NavInput(List[Vec3](), List[u32](), AreaIds(), List[Obstacle](), List[DirtyBox](), 1u32);
   }
 
+  /// The number of triangles.
   pub fn triangleCount(self: &) usize { tris.len() / 3usize }
 
-  // One triangle, counterclockwise seen from above
+  /// One triangle, counterclockwise seen from above
   pub fn addTriangle(self: &uni, a: Vec3, b: Vec3, c: Vec3, area: AreaId) {
     let n = u32.from(verts.len());
     verts.push(a); verts.push(b); verts.push(c);
@@ -167,7 +220,7 @@ pub struct NavInput is Default {
     self.touch(a.min(b).min(c), a.max(b).max(c));
   }
 
-  // An indexed mesh, every triangle of the given area
+  /// An indexed mesh, every triangle of the given area
   pub fn addMesh(self: &uni, vs: &Array[Vec3], indices: &Array[u32], area: AreaId) {
     let base = u32.from(verts.len());
     var i = 0usize;
@@ -186,9 +239,9 @@ pub struct NavInput is Default {
     self.touch(lo, hi);
   }
 
-  // A grid of heights, 'nx' by 'nz' sample points 'step' apart from (ox, oz),
-  // heights in x-major rows (sample (i, j) at j * nx + i), made into two
-  // triangles a cell
+  /// A grid of heights, `nx` by `nz` sample points `step` apart from (ox, oz),
+  /// heights in x-major rows (sample (i, j) at j * nx + i), made into two
+  /// triangles a cell
   pub fn addHeightfield(self: &uni, ox: f32, oz: f32, step: f32, nx: i32, nz: i32, heights: &Array[f32], area: AreaId) {
     let base = u32.from(verts.len());
     var lo = Vec3(3.4e38, 3.4e38, 3.4e38);
@@ -225,9 +278,7 @@ pub struct NavInput is Default {
     self.touch(lo, hi);
   }
 
-  // A box of 'sx' by 'sz' and from 'y0' to 'y1', as walls round and a floor
-  // and a roof: solid geometry (area 0) that blocks. 'area' of its top face
-  // is the ground's (a platform) when > 0
+  /// A box of half extents `hx` and `hz` centred at (`cx`, `cz`) from `y0` to `y1`, as walls and a roof: solid geometry that blocks. When `topArea` is not `AreaNull` the box's top is walkable ground of that area (a platform).
   pub fn addSolidBox(self: &uni, cx: f32, cz: f32, hx: f32, hz: f32, y0: f32, y1: f32, topArea: AreaId) {
     let p000 = Vec3(cx - hx, y0, cz - hz);
     let p100 = Vec3(cx + hx, y0, cz - hz);
@@ -257,6 +308,7 @@ pub struct NavInput is Default {
 
   // ---- obstacles ----
 
+  /// A vertical circle of `radius` centred at (`cx`, `cz`) between `ymin` and `ymax`. Give `AreaNull` for a solid pillar that blocks, or another area to mark the ground inside. The obstacle's number is returned.
   pub fn addCircleObstacle(self: &uni, cx: f32, cz: f32, radius: f32, ymin: f32, ymax: f32, area: AreaId) u32 {
     let id = nextId;
     nextId = nextId + 1u32;
@@ -265,8 +317,8 @@ pub struct NavInput is Default {
     id
   }
 
-  // A box turned 'yaw' about y (counterclockwise seen from above), half extents
-  // 'hx' along its own x and 'hz' along its own z
+  /// A box turned `yaw` about y (counterclockwise seen from above), half extents
+  /// `hx` along its own x and `hz` along its own z
   pub fn addBoxObstacle(self: &uni, cx: f32, cz: f32, hx: f32, hz: f32, yaw: f32, ymin: f32, ymax: f32, area: AreaId) u32 {
     let id = nextId;
     nextId = nextId + 1u32;
@@ -289,8 +341,7 @@ pub struct NavInput is Default {
     -1i32
   }
 
-  // An obstacle switched on or off (a door closing, opening). The tiles it
-  // touches become stale; 'NavMesh.rebuildDirty' rebuilds them
+  /// Switch an obstacle on or off (a door closing or opening). The tiles it touches become stale; `rebuildDirty` rebuilds them.
   pub fn setObstacleEnabled(self: &uni, id: u32, enabled: bool) {
     let k = self.findObstacle(id);
     if k < 0i32 { return; }
@@ -300,8 +351,8 @@ pub struct NavInput is Default {
     self.touchObstacle(usize.from(k));
   }
 
-  // An obstacle moved to a new place and yaw (a sliding or swinging door
-  // that is solid where it now is)
+  /// An obstacle moved to a new place and yaw (a sliding or swinging door
+  /// that is solid where it now is)
   pub fn moveObstacle(self: &uni, id: u32, cx: f32, cz: f32, yaw: f32) {
     let k = self.findObstacle(id);
     if k < 0i32 { return; }
@@ -311,7 +362,7 @@ pub struct NavInput is Default {
     self.touchObstacle(usize.from(k));
   }
 
-  // The box round everything the input holds, with obstacles
+  /// The box round everything the input holds, with obstacles
   pub fn bounds(self: &) Aabb3 {
     var lo = Vec3(3.4e38, 3.4e38, 3.4e38);
     var hi = Vec3(-3.4e38, -3.4e38, -3.4e38);

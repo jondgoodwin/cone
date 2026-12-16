@@ -17,39 +17,60 @@
 // but is slower and needs the distance field). Small unconnected islands
 // are dropped.
 
+/// The `con` value that means a side has no neighbour (the layer is 63, the largest six bits hold).
 pub const NotConnected: i32 = 63i32;
-pub const BorderReg: i32 = 32768i32;      // 0x8000: set on the id of a region in a tile's border
+/// Set on the region id of a span in a tile's border (`0x8000`); such a span only helps the tile's own regions to be made and is dropped from the result.
+pub const BorderReg: i32 = 32768i32;
 
+/// The open space of a tile, after the voxels are filtered: each walkable floor span with the clearance above it, joined to its four neighbours. It is what erosion, area painting and region partitioning work on.
 pub struct CompactHF {
+  /// Width in cells, border included.
   pub w: i32;
+  /// Depth (along z) in cells, border included.
   pub h: i32;
+  /// The corner of the first cell, in world metres.
   pub bmin: Vec3;
+  /// The cell width in x and z, in metres.
   pub cs: f32;
+  /// The cell height in y, in metres.
   pub ch: f32;
+  /// The agent's height in cells.
   pub walkableHeight: i32;
+  /// The highest step the agent can climb, in cells.
   pub walkableClimb: i32;
+  /// The cells added round the tile (see `NavParams.borderSize`).
   pub borderSize: i32;
-  pub cellIndex: List[i32];   // the first span of each column
+  /// The number of the first span of each column (`w * h` columns).
+  pub cellIndex: List[i32];
+  /// The number of spans in each column.
   pub cellCount: List[i32];
-  pub y: List[i32];           // floor height
-  pub clear: List[i32];       // clearance above it
+  /// The floor height of each span, in cells.
+  pub y: List[i32];
+  /// The clearance above each span's floor, in cells.
+  pub clear: List[i32];
+  /// The region each span belongs to; 0 for none.
   pub reg: List[i32];
-  pub con: List[u32];         // six bits a side: the layer of the neighbour, 63 none
+  /// The sides each span connects through, six bits a side (see `getCon`): the layer of the neighbouring column's span, or `NotConnected`.
+  pub con: List[u32];
+  /// The area of each span.
   pub area: AreaIds;
 
+  /// The number of open spans.
   pub fn spanCount(self: &) usize { y.len() }
 
+  /// The connection of span `i` through side `dir` (0 is -x, 1 is +z, 2 is +x, 3 is -z): the layer of the span in the neighbouring column, or `NotConnected`.
   pub fn getCon(self: &, i: usize, dir: i32) i32 inline {
     i32.from((*con[i] >> u32.from(dir * 6i32)) & 63u32)
   }
 
+  /// Set the connection of span `i` through side `dir` to the layer `layer` of the neighbouring column (`NotConnected` for none).
   pub fn setCon(self: &uni, i: usize, dir: i32, layer: i32) {
     let shift = u32.from(dir * 6i32);
     let cleared = *con[i] & ~(63u32 << shift);
     con.set(i, cleared | (u32.from(layer) << shift));
   }
 
-  // The span a side of span 'i' (in column x, z) leads to; -1 when none
+  /// The span a side of span `i` (in column x, z) leads to; -1 when none
   pub fn neighbour(self: &, i: usize, x: i32, z: i32, dir: i32) i32 {
     let c = self.getCon(i, dir);
     if c == NotConnected { return -1i32; }
@@ -59,7 +80,7 @@ pub struct CompactHF {
   }
 }
 
-// The open spans of a heightfield, joined
+/// The open spans of a heightfield, joined
 pub fn buildCompact(hf: &Heightfield, walkableHeight: i32, walkableClimb: i32, borderSize: i32) CompactHF {
   let w = hf.w;
   let h = hf.h;
@@ -129,10 +150,10 @@ pub fn buildCompact(hf: &Heightfield, walkableHeight: i32, walkableClimb: i32, b
   c
 }
 
-// Spans nearer than 'radius' cells to an edge of the walkable area (a wall,
-// an unwalkable neighbour, the edge of the heightfield) lose their area:
-// a two-pass chamfer distance (Recast's rcErodeWalkableArea), in units of
-// half a cell
+/// Spans nearer than `radius` cells to an edge of the walkable area (a wall,
+/// an unwalkable neighbour, the edge of the heightfield) lose their area:
+/// a two-pass chamfer distance (Recast's rcErodeWalkableArea), in units of
+/// half a cell
 pub fn erodeWalkableArea(c: &uni CompactHF, radius: i32) {
   let w = c.w;
   let h = c.h;
@@ -236,8 +257,8 @@ pub fn erodeWalkableArea(c: &uni CompactHF, radius: i32) {
   }
 }
 
-// An obstacle that marks an area: the spans under its footprint (by the
-// centre of their cell) and between its bottom and top take its area
+/// An obstacle that marks an area: the spans under its footprint (by the
+/// centre of their cell) and between its bottom and top take its area
 pub fn markObstacleArea(c: &uni CompactHF, o: &Obstacle) {
   let e = o.extent();
   let ics = 1. / c.cs;
@@ -295,8 +316,8 @@ fn paintRect(c: &uni CompactHF, minx: i32, maxx: i32, minz: i32, maxz: i32, id: 
   }
 }
 
-// Monotone partitioning of the open spans into regions (ids from 1; a span
-// in the border of a tile has BorderReg set on its id); the number of ids used
+/// Monotone partitioning of the open spans into regions (ids from 1; a span
+/// in the border of a tile has BorderReg set on its id); the number of ids used
 pub fn buildRegionsMonotone(c: &uni CompactHF, minRegionArea: i32) i32 {
   let w = c.w;
   let h = c.h;

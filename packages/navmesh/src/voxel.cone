@@ -11,26 +11,43 @@
 // 'mergeThreshold' (the agent's climb), so a step the agent can climb over does not make the
 // ground unwalkable.
 
+/// The highest position, in cells, a span can reach.
 pub const MaxHeight: i32 = 65535i32;
 
+/// A solid run of voxels in one column, from `smin` up to `smax` (in cells), with the area of its top.
 pub struct Span {
+  /// The bottom, in cells.
   pub smin: i32;
+  /// The top, in cells.
   pub smax: i32;
+  /// The area of the top: `AreaNull` when it is not walkable.
   pub area: AreaId;
-  pub next: i32;      // the next span up this column, -1 none
+  /// The next span up this column, or -1.
+  pub next: i32;
 }
 
+/// The solid space of a tile as columns of spans, made by rasterising the triangles and the obstacles and then filtered.
 pub struct Heightfield {
+  /// Width in cells.
   pub w: i32;
+  /// Depth (along z) in cells.
   pub h: i32;
+  /// The corner of the first cell, in world metres.
   pub bmin: Vec3;
+  /// The cell width in x and z, in metres.
   pub cs: f32;
+  /// The cell height in y, in metres.
   pub ch: f32;
-  pub yRange: f32;    // the height covered, in metres, above bmin.y
+  /// The height covered, in metres above `bmin.y`.
+  pub yRange: f32;
+  /// The lowest span of each column, or -1.
   pub cols: List[i32];
+  /// Every span; the spans of a column are linked by `next`.
   pub spans: List[Span];
+  /// The head of the list of unused span slots.
   pub freeHead: i32;
 
+  /// An empty heightfield of `w` by `h` columns.
   pub fn make(w: i32, h: i32, bmin: Vec3, yRange: f32, cs: f32, ch: f32) Heightfield {
     var hf = Heightfield(w, h, bmin, cs, ch, yRange, List[i32](), List[Span](), -1i32);
     let n = usize.from(w) * usize.from(h);
@@ -51,7 +68,7 @@ pub struct Heightfield {
     i32.from(spans.len() - 1usize)
   }
 
-  // A span added to column (x, z), merging with the ones it overlaps
+  /// A span added to column (x, z), merging with the ones it overlaps
   pub fn addSpan(self: &uni, x: i32, z: i32, smin0: i32, smax0: i32, area0: AreaId, mergeThreshold: i32) {
     let idx = usize.from(z) * usize.from(w) + usize.from(x);
     var smin = smin0;
@@ -93,6 +110,7 @@ pub struct Heightfield {
     }
   }
 
+  /// The number of spans.
   pub fn spanCount(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -155,15 +173,22 @@ fn copyPoly(src: &List[f32], dst: &uni List[f32]) {
   while i < src.len() { dst.push(*src[i]); i = i + 1usize; }
 }
 
-// The buffers the clipping works in, kept between triangles
+/// The buffers the clipping works in, kept between triangles
 pub struct RasterScratch {
+  /// Work buffer: the triangle being rasterised, as x, y, z floats.
   pub tri: List[f32];
+  /// Work buffer: the part of the triangle in one row of cells.
   pub row: List[f32];
+  /// Work buffer: the row clipped to one cell.
   pub inrow: List[f32];
+  /// Work buffer: one half of a polygon being split.
   pub p1: List[f32];
+  /// Work buffer: the other half.
   pub p2: List[f32];
+  /// Work buffer: the polygon left over after a split.
   pub tmp: List[f32];
 
+  /// Empty buffers.
   pub fn make() RasterScratch {
     RasterScratch(List[f32].withCapacity(24usize), List[f32].withCapacity(24usize), List[f32].withCapacity(24usize),
       List[f32].withCapacity(24usize), List[f32].withCapacity(24usize), List[f32].withCapacity(24usize))
@@ -172,7 +197,7 @@ pub struct RasterScratch {
 
 fn pushV(l: &uni List[f32], v: Vec3) { l.push(v.x); l.push(v.y); l.push(v.z); }
 
-// One triangle into the heightfield (Recast's rasterizeTri)
+/// One triangle into the heightfield (Recast's rasterizeTri)
 pub fn rasterizeTriangle(hf: &uni Heightfield, v0: Vec3, v1: Vec3, v2: Vec3, area: AreaId, mergeThr: i32, sc: &uni RasterScratch) {
   let tmin = v0.min(v1).min(v2);
   let tmax = v0.max(v1).max(v2);
@@ -241,8 +266,8 @@ pub fn rasterizeTriangle(hf: &uni Heightfield, v0: Vec3, v1: Vec3, v2: Vec3, are
   }
 }
 
-// A solid obstacle: every column its footprint touches gets a span of
-// area 0 from its bottom to its top
+/// A solid obstacle: every column its footprint touches gets a span of
+/// area 0 from its bottom to its top
 pub fn rasterizeObstacle(hf: &uni Heightfield, o: &Obstacle, mergeThr: i32) {
   let e = o.extent();
   let ics = 1. / hf.cs;
@@ -272,8 +297,8 @@ pub fn rasterizeObstacle(hf: &uni Heightfield, o: &Obstacle, mergeThr: i32) {
 
 // ---- filters (RecastFilter.cpp) ----
 
-// A span that is not walkable but within a climb of a walkable one below it
-// (a kerb, a low box) becomes walkable
+/// A span that is not walkable but within a climb of a walkable one below it
+/// (a kerb, a low box) becomes walkable
 pub fn filterLowHangingObstacles(hf: &uni Heightfield, climb: i32) {
   var c = 0usize;
   while c < hf.cols.len() {
@@ -298,9 +323,9 @@ pub fn filterLowHangingObstacles(hf: &uni Heightfield, climb: i32) {
   }
 }
 
-// A span at a ledge (a drop of more than a climb to a neighbour the agent
-// could step to) or on too steep a slope (neighbours differing by more than a
-// climb) is not walkable. The heightfield's edge counts as a drop
+/// A span at a ledge (a drop of more than a climb to a neighbour the agent
+/// could step to) or on too steep a slope (neighbours differing by more than a
+/// climb) is not walkable. The heightfield's edge counts as a drop
 pub fn filterLedgeSpans(hf: &uni Heightfield, height: i32, climb: i32) {
   let w = hf.w;
   let h = hf.h;
@@ -362,7 +387,7 @@ pub fn filterLedgeSpans(hf: &uni Heightfield, height: i32, climb: i32) {
   }
 }
 
-// A span with less than the agent's height above it is not walkable
+/// A span with less than the agent's height above it is not walkable
 pub fn filterLowHeightSpans(hf: &uni Heightfield, height: i32) {
   var c = 0usize;
   while c < hf.cols.len() {
@@ -379,14 +404,15 @@ pub fn filterLowHeightSpans(hf: &uni Heightfield, height: i32) {
   }
 }
 
-// The four neighbours of a cell, in Recast's order: 0 is -x, 1 is +z,
-// 2 is +x, 3 is -z
+/// The four neighbours of a cell, in Recast's order: 0 is -x, 1 is +z,
+/// 2 is +x, 3 is -z
 pub fn dirX(dir: i32) i32 inline {
   if dir == 0i32 { return -1i32; }
   if dir == 2i32 { return 1i32; }
   0i32
 }
 
+/// The z step of side `dir` (see `dirX`): 1 for +z, -1 for -z, else 0.
 pub fn dirZ(dir: i32) i32 inline {
   if dir == 1i32 { return 1i32; }
   if dir == 3i32 { return -1i32; }
