@@ -1339,7 +1339,7 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 // one before a ',' ends where its variant does, and the last ends with the list
                 char *vstart = mstart;
                 while (lexIsToken(CommaToken)) {
-                    parseSpan(parse, &strnode->spans, NULL, vstart, mkw, SpanMember);
+                    parseSpan(parse, &strnode->spans, NULL, vstart, vstart == mstart ? mkw : vstart, SpanMember);
                     lexNextToken();
                     if (!lexIsToken(IdentToken)) {
                         errorMsgLex(ErrorNoIdent, "Expected the name of the next variant");
@@ -1362,7 +1362,7 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 else
                     parseEndOfMember();
                 if (vstart)
-                    parseSpan(parse, &strnode->spans, NULL, vstart, mkw, SpanMember);
+                    parseSpan(parse, &strnode->spans, NULL, vstart, vstart == mstart ? mkw : vstart, SpanMember);
                 continue;
             }
 

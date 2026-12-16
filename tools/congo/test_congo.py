@@ -761,7 +761,7 @@ class Scenarios(unittest.TestCase):
         self.assertEqual([l for l in lines if l[0] == "all"], [["all", "4", "/", "0"]])
 
     def test_doc_takes_a_doc_on_every_enum_variant(self):
-        # Row 1587: the variants of one comma list each have a '///', and none is
+        # The variants of one comma list each have a '///', and none is
         # warned as stray; a variant with none is counted as missing
         self.congo("new", "app", cwd=self.root)
         pkg = self.root / "app"
