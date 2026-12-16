@@ -11,18 +11,25 @@
 // first, and Gaussian noise added to every sample of every harmonic. 'SourceNoise' holds them; a run draws them with
 // 'drawNoise', a test passes the ones PyTorch drew.
 
+/// Harmonics of the voiced source.
 pub const HARMONICS: usize = 9usize;
-pub const UPSAMPLE: usize = 300usize;         // F0 samples a second to audio samples: 10 * 6 * 5
+/// F0 samples a second to audio samples: 10 * 6 * 5
+pub const UPSAMPLE: usize = 300usize;
+/// Audio samples a second.
 pub const SAMPLE_RATE: u32 = 24000u32;
+/// The inverse transform's size.
 pub const N_FFT: usize = 20usize;
+/// The inverse transform's hop.
 pub const HOP: usize = 5usize;
+/// Frequency bins of the inverse transform.
 pub const BINS: usize = 11usize;
 const PI32: f32 = 3.14159265358979323846f;
 
+/// The random numbers one synthesis draws for its excitation source: the phases and the noise.
 pub struct SourceNoise {
-  // the starting phase of each harmonic (the first is 0)
+  /// the starting phase of each harmonic (the first is 0)
   pub randIni: List[f32];
-  // N(0, 1) draws, one for each sample of each harmonic: [samples, 9]
+  /// N(0, 1) draws, one for each sample of each harmonic: [samples, 9]
   pub normals: List[f32];
 }
 
@@ -34,7 +41,7 @@ fn normal(rng: &uni Rng) f32 {
   f32.from(libc.sqrt(-2.0 * libc.log(u)) * libc.cos(6.283185307179586 * v))
 }
 
-// The random numbers for a source of 'samples' samples
+/// The random numbers for a source of 'samples' samples
 pub fn drawNoise(rng: &uni Rng, samples: usize) SourceNoise {
   var ini = List[f32].withCapacity(HARMONICS);
   var h = 0usize;
@@ -70,8 +77,8 @@ fn lerpAt(src: &Array[f32], n: usize, dst: usize, scale: f32) f32 {
   l0 * src[idx] + l1 * src[idx + off]
 }
 
-// The source signal: from the pitch curve 'f0' (2F values, one for 300 / 2 ... samples: the curve is held for UPSAMPLE
-// samples each) the harmonic mix, UPSAMPLE * f0.len samples. weights/bias: the model's 9 -> 1 mixing layer.
+/// The source signal: from the pitch curve 'f0' (2F values, one for 300 / 2 ... samples: the curve is held for UPSAMPLE
+/// samples each) the harmonic mix, UPSAMPLE * f0.len samples. weights/bias: the model's 9 -> 1 mixing layer.
 pub fn harmonicSource(f0: &Array[f32], noise: &SourceNoise, mixWeights: &Array[f32], mixBias: f32) List[f32] {
   let frames = f0.len;
   let n = frames * UPSAMPLE;
@@ -144,6 +151,7 @@ pub fn harmonicSource(f0: &Array[f32], noise: &SourceNoise, mixWeights: &Array[f
   out
 }
 
+/// The hyperbolic tangent of `v`, in 64 bits.
 pub fn tanhF64(v: f64) f64 {
   if v > 20.0 { return 1.0; }
   if v < -20.0 { return -1.0; }
@@ -154,8 +162,8 @@ pub fn tanhF64(v: f64) f64 {
 // The periodic Hann window of 20: 0.5 - 0.5 cos(2 pi n / 20)
 fn window(n: usize) f64 { 0.5 - 0.5 * libc.cos(6.283185307179586 * f64.from(n) / 20.0) }
 
-// The STFT of the signal (center = True, reflect padding, Hann window of 20, hop 5): [22, frames], the magnitudes of
-// the 11 bins then their phases, frames = 1 + len / 5
+/// The STFT of the signal (center = True, reflect padding, Hann window of 20, hop 5): [22, frames], the magnitudes of
+/// the 11 bins then their phases, frames = 1 + len / 5
 pub fn stft(x: &Array[f32]) List[f32] {
   let len = x.len;
   let frames = 1usize + len / HOP;
@@ -213,8 +221,8 @@ pub fn stft(x: &Array[f32]) List[f32] {
   out
 }
 
-// The inverse STFT of what the generator ends with: x [22, frames], the first 11 rows the logs of the magnitudes and
-// the last 11 the phases' arguments (magnitude = exp(row), phase = sin(row)); the samples, (frames - 1) * 5
+/// The inverse STFT of what the generator ends with: x [22, frames], the first 11 rows the logs of the magnitudes and
+/// the last 11 the phases' arguments (magnitude = exp(row), phase = sin(row)); the samples, (frames - 1) * 5
 pub fn istft(x: &Array[f32], frames: usize) List[f32] {
   let total = (frames - 1usize) * HOP + N_FFT;
   var sum = List[f64].withCapacity(total);
