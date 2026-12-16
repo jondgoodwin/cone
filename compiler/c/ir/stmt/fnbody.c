@@ -78,7 +78,7 @@ static int fnBodyFoundByName(StructNode *template, Name *name) {
     if (!structDeclaresTrait(template, regionRefTrait) && !structDeclaresTrait(template, lockPermTrait))
         return 0;
     return name == initMethodName || name == freeMethodName || name == allocMethodName
-        || name == aliasRefMethodName || name == dealiasRefMethodName || name == markMethodName
+        || name == aliasRefMethodName || name == aliasCheckMethodName || name == dealiasRefMethodName || name == markMethodName
         || name == writeBarrierMethodName || name == visitMethodName
         || name == acquireMutMethodName || name == releaseMutMethodName
         || name == acquireReadMethodName || name == releaseReadMethodName;
@@ -222,7 +222,7 @@ static int fnBodyDefaultOwnerMayWait(StructNode *node) {
 // copied, so these names are made at once whatever the type declares
 static int fnBodyDefaultFoundByName(Name *name) {
     return name != NULL && (name == finalName || name == initMethodName || name == freeMethodName
-        || name == allocMethodName || name == aliasRefMethodName || name == dealiasRefMethodName
+        || name == allocMethodName || name == aliasRefMethodName || name == aliasCheckMethodName || name == dealiasRefMethodName
         || name == markMethodName || name == writeBarrierMethodName || name == visitMethodName
         || name == acquireMutMethodName || name == releaseMutMethodName
         || name == acquireReadMethodName || name == releaseReadMethodName);
