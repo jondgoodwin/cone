@@ -758,7 +758,41 @@ class Scenarios(unittest.TestCase):
         self.assertTrue(generated, "the compiler supplies no items to leave out")
         self.assertTrue(all(i["doc"] == "" for i in generated))
         lines = [l.split() for l in run.stdout.splitlines() if l.startswith("  ")]
-        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "3", "/", "0"]])
+        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "4", "/", "0"]])
+
+    def test_doc_takes_a_doc_on_every_enum_variant(self):
+        # The variants of one comma list each have a '///', and none is
+        # warned as stray; a variant with none is counted as missing
+        self.congo("new", "app", cwd=self.root)
+        pkg = self.root / "app"
+        write(pkg / "src" / "app.cone", """
+            //! A small app.
+
+            mod app;
+
+            /// Which way.
+            pub enum Way: u32 {
+              /// Up.
+              Up = 0,
+              /// Down.
+              Down = 1,
+              Left = 2,
+              /// Right.
+              Right = 3
+            }
+
+            /// Runs the app.
+            pub fn main() i32 {
+              0i32
+            }
+            """)
+        run = self.congo("doc", cwd=pkg)
+        self.assertNotIn("3011", run.stdout + run.stderr)
+        data = json.loads((pkg / "build" / "doc" / "app.json").read_text(encoding="utf-8"))
+        docs = {i["name"]: i["doc"] for i in data["items"] if i["kind"] == "variant"}
+        self.assertEqual(docs, {"Up": "Up.", "Down": "Down.", "Left": "", "Right": "Right."})
+        lines = [l.split() for l in run.stdout.splitlines() if l.startswith("  ")]
+        self.assertEqual([l for l in lines if l[0] == "variant"], [["variant", "3", "/", "1"]])
 
     def test_check_of_a_package_with_a_library_dependency(self):
         shelf = self.root / "reg" / "shelf"
