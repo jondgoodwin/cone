@@ -23,63 +23,82 @@
 // - occlusion: a number 0 to 1 the game sets (0 clear, 1 fully blocked, for
 //   instance from a ray cast), turned into a gain and a low-pass.
 
+/// Attenuation model: gain falls as the inverse of distance.
 pub const ATTEN_INVERSE = 0u32;
+/// Attenuation model: gain falls in a straight line to silence at the maximum distance.
 pub const ATTEN_LINEAR = 1u32;
+/// Attenuation model: gain falls as a power of distance.
 pub const ATTEN_EXPONENT = 2u32;
+/// Attenuation model: gain follows a curve given as eight points.
 pub const ATTEN_CUSTOM = 3u32;
+/// Attenuation model: no fall with distance.
 pub const ATTEN_NONE = 4u32;
 
-// The speed of sound in air at 20 C, metres a second
+/// The speed of sound in air at 20 C, metres a second
 pub const SPEED_OF_SOUND: f32 = 343.3;
 
-// Where the listener is and how it moves: it rides the camera
+/// Where the listener is and how it moves: it rides the camera
 pub struct Listener {
+  /// World position.
   pub position: Vec3;
+  /// World velocity, for Doppler.
   pub velocity: Vec3;
-  pub forward: Vec3;          // the way it faces (unit)
-  pub up: Vec3;               // unit
+  /// the way it faces (unit)
+  pub forward: Vec3;
+  /// unit
+  pub up: Vec3;
 
-  // At the origin, facing -z with y up, at rest (geomath's camera)
+  /// At the origin, facing -z with y up, at rest (geomath's camera)
   pub fn make() Listener {
     Listener(Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., -1.), Vec3(0., 1., 0.))
   }
 
-  // Its right-hand direction: forward x up
+  /// Its right-hand direction: forward x up
   pub fn right(self: &) Vec3 { forward.cross(up).normalize() }
 }
 
-// How a source's loudness falls with distance. A source nearer than
-// 'refDist' is at full gain; the models differ beyond it. 'rolloff' is the
-// steepness (1 is the usual); 'maxDist' ends the fall (the gain stops
-// falling there, or for the linear model reaches 1 - rolloff).
+/// How a source's loudness falls with distance. A source nearer than
+/// 'refDist' is at full gain; the models differ beyond it. 'rolloff' is the
+/// steepness (1 is the usual); 'maxDist' ends the fall (the gain stops
+/// falling there, or for the linear model reaches 1 - rolloff).
 pub struct Attenuation {
+  /// The model, one of the `ATTEN_` constants.
   pub model: u32;
+  /// The distance within which a source is at full gain.
   pub refDist: f32;
+  /// The distance beyond which attenuation stops growing.
   pub maxDist: f32;
+  /// How fast gain falls with distance.
   pub rolloff: f32;
-  pub curve: Array[f32, 8];   // ATTEN_CUSTOM: gains at 0, 1/7, ... 1 of the way from refDist to maxDist
+  /// ATTEN_CUSTOM: gains at 0, 1/7, ... 1 of the way from refDist to maxDist
+  pub curve: Array[f32, 8];
 
+  /// Inverse-distance attenuation.
   pub fn inverse(refDist: f32, maxDist: f32, rolloff: f32) Attenuation {
     Attenuation(ATTEN_INVERSE, refDist, maxDist, rolloff, [1., 1., 1., 1., 1., 1., 1., 1.])
   }
 
+  /// Linear attenuation, silent at `maxDist` (scaled by `rolloff`).
   pub fn linear(refDist: f32, maxDist: f32, rolloff: f32) Attenuation {
     Attenuation(ATTEN_LINEAR, refDist, maxDist, rolloff, [1., 1., 1., 1., 1., 1., 1., 1.])
   }
 
+  /// Exponential attenuation.
   pub fn exponent(refDist: f32, maxDist: f32, rolloff: f32) Attenuation {
     Attenuation(ATTEN_EXPONENT, refDist, maxDist, rolloff, [1., 1., 1., 1., 1., 1., 1., 1.])
   }
 
+  /// Attenuation along `curve`, eight gains spread from `refDist` to `maxDist`.
   pub fn custom(refDist: f32, maxDist: f32, curve: Array[f32, 8]) Attenuation {
     Attenuation(ATTEN_CUSTOM, refDist, maxDist, 1., curve)
   }
 
+  /// No attenuation with distance.
   pub fn none() Attenuation {
     Attenuation(ATTEN_NONE, 1., 1., 1., [1., 1., 1., 1., 1., 1., 1., 1.])
   }
 
-  // The gain at distance 'd' metres (OpenAL 1.1, section 3.4)
+  /// The gain at distance 'd' metres (OpenAL 1.1, section 3.4)
   pub fn gain(self: &, d: f32) f32 {
     if model == ATTEN_NONE { return 1.; }
     var dist = d;
@@ -103,28 +122,28 @@ pub struct Attenuation {
   }
 }
 
-// The constant-power pan law: pan -1 is all left, 0 centre (each ear at
-// cos 45 degrees = 0.7071), +1 all right; left^2 + right^2 is always 1
+/// The constant-power pan law: pan -1 is all left, 0 centre (each ear at
+/// cos 45 degrees = 0.7071), +1 all right; left^2 + right^2 is always 1
 pub fn panGains(pan: f32) Vec2 {
   let p = pan.clamp(-1., 1.);
   let a = (p + 1.) * 0.25 * TAU * 0.5;
   Vec2(a.cos(), a.sin())
 }
 
-// The head-shadow cutoff of an ear: 'side' is the cosine of the angle
-// between the direction to the source and that ear's own side (1: the source
-// right at the ear, -1: on the far side). 20 kHz down to 1.5 kHz, set on a
-// log scale across the far half.
+/// The head-shadow cutoff of an ear: 'side' is the cosine of the angle
+/// between the direction to the source and that ear's own side (1: the source
+/// right at the ear, -1: on the far side). 20 kHz down to 1.5 kHz, set on a
+/// log scale across the far half.
 pub fn headShadowCutoff(side: f32) f32 {
   if side >= 0. { return 20000.; }
   // side in [-1, 0): 20 kHz at 0, 1.5 kHz at -1, geometric between
   (20000.0f32).pow(1. + side) * (1500.0f32).pow(-side)
 }
 
-// The Doppler pitch ratio (the OpenAL 1.1 formula, section 3.5.2, f' = f (c -
-// df vl) / (c - df vs)), 'toListener' the unit vector from the source to the
-// listener, along which both velocities are projected: a source moving
-// towards the listener has positive vs and raises the pitch
+/// The Doppler pitch ratio (the OpenAL 1.1 formula, section 3.5.2, f' = f (c -
+/// df vl) / (c - df vs)), 'toListener' the unit vector from the source to the
+/// listener, along which both velocities are projected: a source moving
+/// towards the listener has positive vs and raises the pitch
 pub fn dopplerPitch(listenerVel: Vec3, sourceVel: Vec3, toListener: Vec3, factor: f32, speed: f32) f32 {
   if factor <= 0. { return 1.; }
   var vl = listenerVel.dot(toListener);
@@ -135,30 +154,37 @@ pub fn dopplerPitch(listenerVel: Vec3, sourceVel: Vec3, toListener: Vec3, factor
   (speed - factor * vl) / (speed - factor * vs)
 }
 
-// The occlusion low-pass cutoff: 20 kHz clear, down to 400 Hz blocked,
-// geometric between
+/// The occlusion low-pass cutoff: 20 kHz clear, down to 400 Hz blocked,
+/// geometric between
 pub fn occlusionCutoff(occlusion: f32) f32 {
   let o = occlusion.clamp(0., 1.);
   (20000.0f32).pow(1. - o) * (400.0f32).pow(o)
 }
 
-// What follows from a listener and a source
+/// What follows from a listener and a source
 pub struct Spatial {
+  /// Distance from the listener to the source.
   pub distance: f32;
-  pub gainL: f32;             // attenuation x pan x occlusion gain
+  /// attenuation x pan x occlusion gain
+  pub gainL: f32;
+  /// The right channel's gain.
   pub gainR: f32;
-  pub cutoffL: f32;           // head shadow, Hz
+  /// head shadow, Hz
+  pub cutoffL: f32;
+  /// The right channel's head-shadow cutoff, Hz.
   pub cutoffR: f32;
-  pub pitch: f32;             // Doppler ratio
-  pub cutoffOcc: f32;         // the occlusion low-pass, Hz
+  /// Doppler ratio
+  pub pitch: f32;
+  /// the occlusion low-pass, Hz
+  pub cutoffOcc: f32;
 }
 
-// How much occlusion also lowers the gain: fully blocked is -12 dB
+/// How much occlusion also lowers the gain: fully blocked is -12 dB
 pub const OCCLUSION_GAIN_DB: f32 = -12.;
 
-// Work out a source's gains, filters and Doppler from the listener. A
-// source at the listener's position is centred. 'head' false drops the head
-// shadow (both ears 20 kHz); 'dopplerFactor' 0 drops the Doppler shift.
+/// Work out a source's gains, filters and Doppler from the listener. A
+/// source at the listener's position is centred. 'head' false drops the head
+/// shadow (both ears 20 kHz); 'dopplerFactor' 0 drops the Doppler shift.
 pub fn spatialize(l: &Listener, pos: Vec3, vel: Vec3, att: &Attenuation, occlusion: f32, dopplerFactor: f32, head: bool) Spatial {
   let rel = pos - l.position;
   let dist = rel.length();

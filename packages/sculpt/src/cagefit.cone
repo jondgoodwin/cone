@@ -62,41 +62,51 @@
 // A vertex with several hits keeps the nearest as its height, one with none
 // has height 0.
 
+/// What fitCage made: the fitted cage, how closely its subdivided surface lies on the target, and the rounds it took.
 pub struct CageFit {
-  pub cage: PolyMesh;           // the start cage with the fitted control points
-  pub rms: f32;                 // pooled over both directions, of the cage returned
-  pub max: f32;                 // the greatest distance in either direction
-  pub rounds: u32;              // rounds kept
-  pub targetRms: f32;           // subdivided vertices to the target
+  /// the start cage with the fitted control points
+  pub cage: PolyMesh;
+  /// pooled over both directions, of the cage returned
+  pub rms: f32;
+  /// the greatest distance in either direction
+  pub max: f32;
+  /// rounds kept
+  pub rounds: u32;
+  /// subdivided vertices to the target
+  pub targetRms: f32;
+  /// The greatest of those distances.
   pub targetMax: f32;
-  pub surfaceRms: f32;          // samples of the target to the subdivided surface
+  /// samples of the target to the subdivided surface
+  pub surfaceRms: f32;
+  /// The greatest of those distances.
   pub surfaceMax: f32;
-  pub history: List[f32];       // pooled rms before the first round and after each
+  /// pooled rms before the first round and after each
+  pub history: List[f32];
 }
 
-// The default weight of the smoothness term (the sum of the squared
-// differences of the step across the cage's edges), relative to the mean
-// diagonal of the normal matrix. The fit's job is a clean base cage (one hit
-// along each normal, little fold, the target reached), not the least rms. On
-// the head patch from a manifold start cage (decimateWithBoundary 0, 27 Nov),
-// 311 points, 4 levels, 40 rounds, free steps: 0.2 gives multi-hit 2.55%,
-// reach 98.4%, patch rms 0.0533; 8 gives multi-hit 0.15%, reach 99.3%, patch
-// rms 0.0741 (Python's cage 0.11%, 99.6%, 0.0838). At 1,019 points, 3 levels,
-// 8 rounds, 8 gives multi-hit 0.08%, reach 99.5%. Earlier (the torn 307-point
-// cage, 3 levels) 0.2 gave the least rms to the target; that is no longer the
-// aim. Normal-only steps give much the same at 8 (lower fold, higher rms).
+/// The default weight of the smoothness term (the sum of the squared
+/// differences of the step across the cage's edges), relative to the mean
+/// diagonal of the normal matrix. The fit's job is a clean base cage (one hit
+/// along each normal, little fold, the target reached), not the least rms. On
+/// the head patch from a manifold start cage (decimateWithBoundary 0, 27 Nov),
+/// 311 points, 4 levels, 40 rounds, free steps: 0.2 gives multi-hit 2.55%,
+/// reach 98.4%, patch rms 0.0533; 8 gives multi-hit 0.15%, reach 99.3%, patch
+/// rms 0.0741 (Python's cage 0.11%, 99.6%, 0.0838). At 1,019 points, 3 levels,
+/// 8 rounds, 8 gives multi-hit 0.08%, reach 99.5%. Earlier (the torn 307-point
+/// cage, 3 levels) 0.2 gave the least rms to the target; that is no longer the
+/// aim. Normal-only steps give much the same at 8 (lower fold, higher rms).
 pub const CageSmoothness = 8.0;
 
-// What 'fitCage' names, with the term's weight and the residual kind given:
-// 'planar' false makes the point-to-point residual (three rows to a pair, one
-// to each axis), the mutant that shows what the plane buys. 'normalOnly' true
-// restricts each control point's move to its own normal (the normal of the
-// subdivided surface at that point, found again after every kept step), as the
-// Python experiment's cages.py does (its step is 0.7 of the height along that
-// normal): the unknown of the least squares is one number a point, not three,
-// solved by the same conjugate gradients on the moves projected onto the
-// normals. The surface then cannot slide toward the target's crisp features
-// sideways, and a tight fit stays a single-valued height over its own normals.
+/// What 'fitCage' names, with the term's weight and the residual kind given:
+/// 'planar' false makes the point-to-point residual (three rows to a pair, one
+/// to each axis), the mutant that shows what the plane buys. 'normalOnly' true
+/// restricts each control point's move to its own normal (the normal of the
+/// subdivided surface at that point, found again after every kept step), as the
+/// Python experiment's cages.py does (its step is 0.7 of the height along that
+/// normal): the unknown of the least squares is one number a point, not three,
+/// solved by the same conjugate gradients on the moves projected onto the
+/// normals. The surface then cannot slide toward the target's crisp features
+/// sideways, and a tight fit stays a single-valued height over its own normals.
 pub fn fitCageWith(target: &PolyMesh, start: &PolyMesh, levels: u32, rounds: u32, smoothness: f32,
     planar: bool, normalOnly: bool, problems: &mut List[String]) CageFit {
   let nc = start.vertexCount();
@@ -192,10 +202,10 @@ pub fn fitCageWith(target: &PolyMesh, start: &PolyMesh, levels: u32, rounds: u32
     f32.from(rmsOf(st.sumB, st.nB)), st.maxB, history)
 }
 
-// The cage's subdivided surface (at 'levels') fitted to the target, 'rounds'
-// rounds of point-to-plane least squares, smoothness 'CageSmoothness'. A start
-// with no faces, a target with none, or levels 0 is a line pushed on
-// 'problems' and the start returned as it was (rms -1).
+/// The cage's subdivided surface (at 'levels') fitted to the target, 'rounds'
+/// rounds of point-to-plane least squares, smoothness 'CageSmoothness'. A start
+/// with no faces, a target with none, or levels 0 is a line pushed on
+/// 'problems' and the start returned as it was (rms -1).
 pub fn fitCage(target: &PolyMesh, start: &PolyMesh, levels: u32, rounds: u32, problems: &mut List[String]) CageFit {
   fitCageWith(target, start, levels, rounds, f32.from(CageSmoothness), true, false, problems)
 }
@@ -801,24 +811,33 @@ fn dotList(a: &List[f64], b: &List[f64]) f64 {
 
 // ======== the height along the normals ========
 
-// What 'heightsAlongNormals' found, a value for each vertex of the base. The
-// areas are the vertices' areas (a third of each triangle round it, a face of
-// n corners cut into a fan), summed by class: valid, several hits, no hit, and
-// folded (one hit, but an incident triangle turned against its base's normal).
+/// What 'heightsAlongNormals' found, a value for each vertex of the base. The
+/// areas are the vertices' areas (a third of each triangle round it, a face of
+/// n corners cut into a fan), summed by class: valid, several hits, no hit, and
+/// folded (one hit, but an incident triangle turned against its base's normal).
 pub struct NormalHeights {
-  pub heights: List[f32];       // the signed distance along the normal of the nearest hit, 0 for none
+  /// the signed distance along the normal of the nearest hit, 0 for none
+  pub heights: List[f32];
+  /// Per vertex: it has exactly one distinct hit and no incident triangle turned against the normal.
   pub valid: List[bool];
+  /// The area of the valid vertices.
   pub validArea: f32;
+  /// The area of the vertices with several hits.
   pub multiHitArea: f32;
+  /// The area of the vertices whose one hit is folded.
   pub foldedArea: f32;
+  /// The area of the vertices with no hit.
   pub noHitArea: f32;
-  pub hits: List[u32];          // the distinct hits on each line (at most 8 counted)
-  pub folded: List[bool];       // one hit, but in a triangle that turns over
+  /// the distinct hits on each line (at most 8 counted)
+  pub hits: List[u32];
+  /// one hit, but in a triangle that turns over
+  pub folded: List[bool];
+  /// Per vertex: its area.
   pub vertexArea: List[f32];
 }
 
-// From each base vertex a line along its normal, both ways, within 'reach',
-// against the target
+/// From each base vertex a line along its normal, both ways, within 'reach',
+/// against the target
 pub fn heightsAlongNormals(base: &PolyMesh, target: &PolyMesh, reach: f32, problems: &mut List[String]) NormalHeights {
   let nv = base.vertexCount();
   var heights = List[f32].withCapacity(nv);
