@@ -1,580 +1,622 @@
-// The aio package: I/O an actor awaits. A behaviour of an actor writes
-//
-//   imm r = await conn.read(buf);
-//
-// and pauses there, as it would awaiting another actor's reply; the read is
-// started on the awaiting actor's worker, and when it has finished, whichever
-// worker the system's report reaches sends the answer to the actor as a
-// message, and the rest of the behaviour runs with it, perhaps on another
-// worker. aio has no thread of its own. Nothing waits on the worker meanwhile:
-// the actor handles its other messages.
-//
-//   mod hello;
-//   import stdio use *;
-//   import iobuf use IoBuf;
-//   import iocore use SocketAddr, IoError;
-//   import actors;
-//   import aio use Socket;
-//
-//   // The Socket an answer holds. A failure is reported and the program stops:
-//   // an empty Socket here would leave the awaits after it waiting for ever
-//   fn socketOf(r: Result[Socket, IoError]) Socket {
-//     var res = r;
-//     var s = Socket.none();
-//     match &uni res {
-//       case var &uni Ok(ok) {s <-> *ok;}
-//       case let &uni Err(e) {panic("socketOf: the operation failed");}
-//     }
-//     s
-//   }
-//
-//   actor Client {
-//     pub async fn send(self, port: u16) {
-//       let conn = socketOf(await aio.connect(SocketAddr.localhost(port)));
-//       var buf = IoBuf(64usize);
-//       buf.append("hello");
-//       let sent = await conn.write(buf);          // pauses until all of it is sent
-//       match sent {
-//         case let Ok(n) {...n bytes were sent...}
-//         case let Err(e) {...e.kind() says what went wrong (IoErrorKind)...}
-//       }
-//     }                                           // conn closes here
-//   }
-//
-// A behaviour paused on I/O does not keep the program open. A main that only
-// starts such an actor returns at once and the program ends with status 0 and
-// no message, the I/O cancelled. Main waits for the work: on a channel the
-// work sends to when it is done (doc/manual/conc-io.html, "Awaiting I/O"), or
-// with actors.waitUntilIdle().
-//
-// (tests/manual.cone, the reference manual's example, is a server and this
-// client, run.)
-//
-// What there is:
-//
-//   aio.listen(addr)        a TCP socket listening at addr       Result[Socket, IoError]
-//   aio.listen(addr, backlog)  the same, with that backlog (an i32; the other has 128)
-//   aio.connect(addr)       a TCP socket connected to addr       Result[Socket, IoError]
-//   aio.connect(addr, opts)  aio.connectIn(addr, opts, lim)   made as opts, a ConnectOptions, says
-//   ConnectOptions(refuseFast)  true: Windows reports a refusal at once, not after about 2 seconds
-//   aio.pump(a, b, idle)  aio.pumpIn(a, b, idle, lim)   a and b copied into each other until
-//                           both directions end, then closed     (THE PUMP)
-//                                              actors.Future[Result[void, IoError]]
-//   s.accept()              the next connection on a listening s  Result[Socket, IoError]
-//   s.acceptFrom()          the same, with the peer's address     Result[Accepted, IoError]
-//   s.read(buf)             what arrives, appended to buf, an IoBuf moved in
-//                                                                Result[IoBuf, IoError]
-//   s.read()                what arrives, in a buffer the I/O side takes: none is
-//                           held while it waits                   Result[IoBuf, IoError]
-//   s.read(room)            the same, the buffer with room for at least 'room' bytes (a usize)
-//                                                                (READS WITH NO BUFFER)
-//   s.write(buf)            all of buf, an IoBuf moved in         Result[usize, IoError]
-//   s.write(chain)          every byte of an iobuf Chain, in order, in one operation (a gather);
-//                           the chain moved in, home once sent; an empty one: Ok(0)
-//                                                                Result[usize, IoError]
-//                           A stream write that ends in any error may have put some or all of its
-//                           bytes on the stream, and how many is not knowable on every system: the
-//                           stream's framing is then unknown, so drop the connection.
-//   s.localAddr()           the address s is bound to            Result[SocketAddr, IoError]
-//   s.reset()               s closed abortively, the Socket consumed: the peer sees a
-//                           reset                                (SOCKET CONTROLS)
-//   s.closeWrite()          the sending side finished (half-close) Result[void, IoError]
-//   s.peerAddr()            the address of the other end        Result[SocketAddr, IoError]
-//   s.setKeepAlive(ka)      TCP keepalive set, iocore's KeepAlive  Result[void, IoError]
-//   s.keepAlive()           the keepalive as the system reads it  Result[KeepAlive, IoError]
-//   aio.openFile(path, access)  a file, opened with iocore's Access   Result[File, IoError]
-//   f.readAt(at, buf)       what is in the file from byte offset at, appended to buf
-//                                                                Result[IoBuf, IoError]
-//   f.writeAt(at, buf)      all of buf, at byte offset at; buf comes back
-//                           (its length is the count)           Result[IoBuf, IoError]
-//   aio.bindUdp(addr)      a UDP socket bound to addr            Result[UdpSocket, IoError]
-//   u.recvFrom(buf)        one datagram, appended to buf, an IoBuf moved in, and its sender
-//                                                                Result[Datagram, IoError]
-//   u.recvMany(batch)      the next datagram and every other already waiting, each appended to
-//                          a slot's buffer of batch (a Uni[DatagramBatch], moved in and back: the
-//                          receiver's own, kept for life, at most 64 slots), with its sender
-//                                          Result[Uni[DatagramBatch], RecvFailed]
-//   u.sendTo(addr, buf)    all of buf as one datagram to addr    Result[usize, IoError]
-//   u.localAddr()          the address u is bound to             Result[SocketAddr, IoError]
-//   u.sender()             a UdpSender: u's sending side, copied to many holders; it never
-//                          closes u, and a send after u is dropped answers InvalidInput
-//   UdpSender              .sendTo(addr, buf)  .sendToIn(addr, buf, lim)  .none()  .isNone()  .handle()
-//   aio.connectIn(addr, lim)  s.acceptIn(lim)  s.readIn(buf, lim)  s.writeIn(buf, lim)
-//   f.readAtIn(at, buf, lim)  f.writeAtIn(at, buf, lim)
-//   u.recvFromIn(buf, lim)  u.sendToIn(addr, buf, lim)  u.recvManyIn(batch, lim)
-//                           the same nine, limited by lim, a IoLimits    (CANCEL AND DEADLINES)
-//   s.readIn(lim)  s.readIn(room, lim)
-//                           the two reads with no buffer, limited by lim
-//   s.cancelRead()  s.cancelWrite()   end every read (accept, receive) or every write (send) in
-//                           flight on the handle (ONE DIRECTION OF A HANDLE); also on a UdpSocket and a File
-//   aio.setRecordCeiling(n) the operations past n records in use are refused (THE RECORD CEILING);
-//                           opStats' 'ceiling' and 'refused' say n and how many have been
-//   aio.opStats()           the records in use and made, the operations cancelRead and cancelWrite
-//                           asked to end, the answers taken on the awaiting actor's worker, the
-//                           records awaits started, those answered on their threads and those handed
-//                           to another (none is: always 0), the handle locks found held, a record's
-//                           size (ONE RECORD PER OPERATION)
-//   aio.testHoldAnswer(ms)  TEST-ONLY, not for programs (Cone has no test-only visibility, so it is
-//                           public): in a debug build, each answer of a record that waited on the
-//                           worker port is held ms milliseconds, just before it is pushed; a release
-//                           build ignores it (UDP ON THE WORKER PORT)
-//   IoLimits.none()  IoLimits.until(deadline)  IoLimits.within(group)  IoLimits(group, deadline)
-//   aio.sleep(d)  aio.sleepUntil(at)   a pause of d (a Duration) / until at (an Instant)
-//                                                                Result[void, IoError]
-//   aio.sleepIn(d, lim)  aio.sleepUntilIn(at, lim)   the same two, limited by lim     (SLEEPING)
-//   aio.resolve(host, port)  a name looked up: its addresses       Result[List[SocketAddr], IoError]
-//   aio.stat(path)         a file's size, attributes, time of last write   Result[FileStat, IoError]
-//   aio.run(args, opts, dir)  a child process run and waited for, its output captured
-//                                                                Result[process.Output, IoError]
-//   aio.runLine(line, opts, dir)  the same for a command line written out by hand
-//   aio.resolveIn(host, port, lim)  aio.statIn(path, lim)  aio.runIn(args, opts, dir, lim)
-//   aio.runLineIn(line, opts, dir, lim)
-//                           the same four, limited by lim                  (THE BLOCKING POOL'S WORK)
-//   aio.onPool(lane, work, arg, buf)  a work function run on a lane of the blocking pool:
-//                           the count it returned and the buffer   Result[CallDone, IoError]
-//   aio.onPoolIn(lane, work, arg, buf, lim)   the same, limited by lim   (THE BLOCKING POOL'S WORK)
-//   aio.isCancelled(e)  aio.isTimedOut(e)  aio.isTruncated(e)
-//                           what an IoError says of how an operation ended
-//   Socket.none()  File.none()  UdpSocket.none()
-//                           a Socket, File or UdpSocket naming nothing: to swap one out of a Result
-//   s.isNone()  s.handle()  f.isNone()  f.handle()  u.isNone()  u.handle()
-//   Datagram {buf, from}    what a recvFrom answers: the datagram's bytes and its sender
-//   DatagramBatch {slots}   what a recvMany is given and answers (iocore's, as SocketAddr and IoError are): a fixed block of
-//                           slots, each a DatagramSlot {buf, from}. DatagramBatch.make(slots, room), .count(),
-//                           .wasCut(k), .from(k), .swapOut(k, fresh), .bufAt(k); at most 64 slots (the width of its cut bits)
-//   RecvFailed {error, batch, slot}
-//                           what a failed recvMany answers: the IoError, the batch back (never None today),
-//                           and for a refusal the first slot with no room
-//                           refusal the first slot with no room
-//
-// Each of the operations (and each sleep) makes an OPERATION, an actors.Awaitable[R], which
-// does nothing until an 'await' in a behaviour starts it; the 'await''s value
-// is its R. Made and never awaited, it is dropped, and nothing is done.
-//
-// WHAT THE SECOND HALF SEES. Each operation declares its own result, a Result:
-// the success, or the operating system's failure, as a synchronous call that
-// can fail answers. 'await' adds nothing to it, and the compiler refuses an
-// 'await' on an operation whose value is not used (it holds the failure). A
-// read's success is the buffer it was given back, the bytes that arrived
-// appended to what it held: its length grows by the count, and does not grow
-// at the clean end of the stream, the peer's close (iocore's Done(0)). The
-// buffer is the read's one output, so it comes back in the answer rather
-// than a count alone; a failed read's buffer goes home to its pool. A write's
-// success is the count written, all of the buffer, which goes home. Accept's,
-// connect's and listen's is the new Socket, which comes out of the Result by
-// matching it: 'case let Ok(s)'.
-//
-// READS WITH NO BUFFER. 's.read()' is a read whose caller holds no buffer, and
-// the connection holds none while it waits for the other end to speak: a
-// thousand idle connections pin no memory, where a thousand 'read(IoBuf(4096))'
-// pin 4 MiB (and the kernel locks the pages). The I/O side takes the buffer,
-// from the pools, when bytes have come: 4 KiB, or the room 's.read(room)' asks
-// for (a layer over aio that reads TLS records asks for 16 KiB; aio itself
-// knows nothing of TLS). It comes back in the answer as a read's does, its
-// length the bytes that arrived; at the clean end of the stream it is empty,
-// and a buffer is never taken for a failed read. A read's bytes are the same
-// either way; only when the buffer is taken differs, and so does the cost.
-//
-// HOW IT WAITS. Linux first tries a receive into a buffer of the room asked, and
-// gives the buffer back if the receive would block, unless iocore's READ HINT says the socket has nothing
-// (its last receive would block, no edge since): then it waits at once, with no call, and the epoll edge
-// answers the wait with no peek (row 1376). Waiting is iocore's
-// Op.RecvReady, a zero-byte receive, on Windows from the start: it ends when
-// bytes are there (or the stream has ended), then a receive with a buffer takes
-// them, on the worker that took the report, with the same record (readAnyNext).
-// No read with no buffer keeps one while it waits. 'read(buf)' differs: the
-// caller's buffer is in flight from the start. A pool that refuses the buffer parks the
-// read until there is room (ROOM). A read ended by a cancel, a deadline (the
-// caller's, or its group's) or its socket's closing is answered as every
-// operation is, exactly once; one still waiting when the program ends is
-// abandoned like any awaited operation (THE PROGRAM'S END). The caller's
-// deadline bounds the whole read, both of its operations.
-//
-// CANCEL AND DEADLINES. An operation is answered exactly once, as in iocore:
-// Done (the Result's success), Failed (its error, of the kind the system's
-// number is: ioerror's IoErrorKind, ConnectionRefused, NotFound, ..., the same
-// on every system, and the number itself in 'code'), Cancelled or TimedOut.
-// The last two are errors too, of the kinds Cancelled and TimedOut, which
-// 'isCancelled' and 'isTimedOut' read; their code is 0. An operation the
-// system aborted (ERROR_OPERATION_ABORTED, ECANCELED) is Cancelled too, and
-// the system's own timeout (a connect that timed out) TimedOut, each with the
-// system's number. (Truncated is a datagram cut to the
-// room, UDP's.) The buffer a
-// read or a write was given goes home to its pool. A stream write that ends in
-// any error may have put some or all of its bytes on the stream, and how many is
-// not knowable on every system: the stream's framing is then unknown, so drop
-// the connection. What limits an operation is
-// a IoLimits, given to the 'In' form of the call: a cancel group (iocore's
-// CancelGroup, a value that is copied, sent to other actors or threads, and
-// whose one 'cancel()' ends every operation in it) and an absolute deadline
-// (an Instant), the tighter of it and the group's (a group made 'until', or a
-// 'childUntil' of one, carries its own). From a group's cancel on, an
-// operation started in it is answered Cancelled at once; a deadline already
-// past answers TimedOut at once. A cancel and a completion that race are
-// settled by iocore: the answer is whichever came first (the Done, if the
-// operation had finished), and there is never a second. A socket dropped
-// while an operation on it is in flight ends it Cancelled, as a cancel does,
-// and so does a close that meets an operation already started, whichever
-// stage it is in (a read with no buffer whose bytes came just before the
-// close is Cancelled too). Only a close that comes before the operation is
-// issued leaves it to fail on the closed handle.
-// The operation is one the 'await' starts, so a cancel from another actor or thread
-// may arrive before it has started: the group's state, not the order of the
-// calls, decides.
-//
-// ONE DIRECTION OF A HANDLE. 's.cancelRead()' and 's.cancelWrite()' (on a
-// Socket, a UdpSocket and a File) end EVERY operation in flight on the
-// handle's read side (accept, receive, a datagram's receive, a file's read),
-// or on its write side (send, a datagram's send, a file's write), and nothing
-// else of the handle's or of any group: each is answered Cancelled, with its
-// buffer given back, as a group's cancel answers it, and a read with no buffer
-// is ended whichever of its two operations it is in. A file's many reads at
-// once, or two reads at once on a socket, are all ended. The cancel is done on
-// the calling thread, under the handle's entry lock (iocore's Shared.cancelSide),
-// and what it ends is answered there or at the port; nothing is allocated for
-// it. It may be called from any thread and is idempotent. It reaches the
-// operations that were STARTED (by their 'await') BEFORE the cancel was asked,
-// and none started after it: the cancel is counted when it is asked, each
-// operation notes the count when it starts. There is nothing yet to end in an
-// operation that has only been made; a group or a deadline reaches those. With
-// no operation in flight a cancel does nothing. A Linux file's read or write,
-// a pool thread's job, is marked, and answers Cancelled when the thread returns,
-// its buffer home: a call already in the kernel is not interrupted.
-// WINDOWS: the kernel aborts every receive (or send) pending on a socket when
-// one is cancelled; each such operation no cancel asked for is started again on
-// the same record, so the rule is the same on every system.
-//
-// SOCKET CONTROLS. A connected Socket's half-close, peer address and keepalive,
-// and its abortive close (localAddr, of any socket, is done as these are):
-//
-// - 's.closeWrite()' finishes the sending side: what was sent goes, then TCP's
-//   FIN, so the peer's read ends at the clean end of the stream while s still
-//   reads; a write after it fails (the system's error). aio does not order it
-//   behind a write in flight: the caller's rule is to await its last write
-//   first, as one write pump does. A write still held then: on Linux the part
-//   the kernel has not taken is refused and the write fails; on Windows a
-//   send is taken whole into the kernel's buffers long before (tests/
-//   halfclose.cone measured it), so the question did not arise. Reads in
-//   flight go on.
-// - 's.peerAddr()', 's.setKeepAlive(ka)' and 's.keepAlive()' are iocore's own.
-//   'KeepAlive' is iocore's:
-//   'import iocore use KeepAlive'. The three and 'closeWrite' are made on the
-//   CALLING WORKER, with the handle's entry in iocore's shared table locked
-//   (Shared.shutdownSend, peerAddr, setKeepAlive, keepAlive): one system call,
-//   the answer given there ('opStats' counts them started and answered here). A
-//   handle already closed, a listening socket or a Socket naming nothing answers
-//   an Err (a stale handle: the system's number for no such handle).
-// - 's.acceptFrom()' is 'accept' answering also the peer's address
-//   ('Accepted {sock, peer}'): iocore reads it from the new socket when it
-//   adopts it (OpCore.peer, an accept's record now names it). 'Accepted.peer'
-//   is empty (size 0, port 0) when the peer reset before the accept completed.
-// - 's.reset()' CONSUMES the Socket: the connection is closed abortively (the
-//   peer's read fails ConnectionReset, and what was not yet sent is dropped),
-//   every operation in flight on it is answered Cancelled. It is done on the
-//   calling thread, as a close is, and done when 'reset' returns. A handle that
-//   is no connected socket (a listener) is closed as usual. No answer. Because
-//   the Socket is consumed, no later call can reach it.
-//
-// THE PUMP. 'aio.pump(a, b, idle)' takes two connected Sockets, which are not
-// given back, and starts copying what each receives to the other, in an actor
-// of its own; the future it answers is the end of that, and both Sockets are
-// closed by then. A pump whose future is dropped runs on to its end. As any
-// I/O, it does not keep the program open.
-// - The clean end of one stream is passed on ('closeWrite') and the other
-//   direction goes on. Both ended: Ok.
-// - 'idle' with no bytes received or sent in either direction: Err TimedOut. A
-//   write counts when it is answered, so a reader taking less than one buffer
-//   (16 KiB) in that time is idle. 'idle' of zero or less: no limit.
-// - A failed read, write or closeWrite ends it with that Err. For a peer that
-//   reset (ConnectionReset, ConnectionAborted, BrokenPipe) both Sockets are
-//   closed abortively, so the other peer sees a reset too.
-// - 'pumpIn' also ends by lim's group (Err Cancelled) or deadline (TimedOut).
-// A reset is seen by the read or write it fails. A peer that has finished
-// sending, or whose bytes are waiting on a slow reader, has no read in flight:
-// its reset is seen at the next write to it, and otherwise at the idle limit.
-//
-// ONE RECORD PER OPERATION. Every awaited operation (a socket's, a datagram
-// socket's and a file's, a connect, a sleep, a lookup, a file's metadata, a
-// child process) is ONE RECORD of iocore's (an OpRec, its OpCore and aio's
-// part after it: the reply, what the record is doing, a read with no buffer's
-// stage, a run's request and answer), taken from aio's pool, which lives as
-// long as the process. aio keeps no record of its own of anything: a Socket,
-// a UdpSocket and a File are a Handle. The record is the carrier:
-//
-// - The call that makes the operation ('conn.read(buf)') takes a record on its
-//   own thread (iocore's 'pool.take', under the pool's lock) and puts in the
-//   request and the buffer. The record is the Awaitable's context
-//   (actors.Awaitable.of: no closure); the 'await' puts the reply in and starts
-//   it there and then (ONE PATH, below). Dropped unawaited, the Awaitable
-//   dissolves the record where it is dropped, its buffer home.
-// - When it is over the reply is SPRUNG: the record is lent to the answer's
-//   'take' (actors.answerLentIn), and 'take' DISSOLVES it -- reads it whole and
-//   takes it apart, once -- and makes the answer from its pieces, the Result
-//   written straight into the awaiting actor's place: Ok(buf), or the error
-//   from the status and the code; a failed read's buffer, or a sent one, goes
-//   home with the rest. Where the awaiting actor's slot holds the answer,
-//   'take' runs on the thread that sprung it, before the answer is pushed; where
-//   it does not (most actors: a slot holds 16 bytes of answer), the answer is
-//   lent and 'take' runs on the awaiting actor's worker as it reaches the reply,
-//   before the behaviour goes on. Either way the record is dissolved under the
-//   pool's lock. Nothing is allocated for an operation: no closure, no hook, no
-//   box for the answer, no record of aio's.
-// - A record is lent only once nothing else holds it: off its handle's entry,
-//   its watches gone, no job away. A trust claim: from the spring on, only
-//   'take' touches the record, on whichever thread runs it, and a cancel, a
-//   close or a group's cancel on the same handle cannot reach it. aio checks it
-//   at the spring ('isLetGo'; a panic if not).
-// - The one bad case: a deadline's grace runs out while a pool thread still
-//   has the record. The actor is answered TimedOut at once, by a value made with
-//   nothing from the record (actors.answerNowIn: the Reply left spent in the
-//   record, which may allocate a box for the answer, on this rare path alone);
-//   the record stays until the thread gives it back, and is then dissolved like
-//   any other, its buffer home, nothing delivered.
-// - Two operations at once on one handle are two records.
-// - A record is reached by a raw pointer, and a store through one does not
-//   finalize the value it replaces (the manual's safe-pointers page): a Move
-//   field of a record (its buffer, its reply, a run's part) is assigned
-//   through a reference ('setBuf'), so that what it held is let go.
-//
-// The calls that make a handle or read one -- listen, bindUdp, localAddr, the
-// socket controls -- are one per handle, not per operation: each is a job block
-// of its own (one allocation), done on the awaiting thread at its 'await'.
-//
-// A SOCKET is a handle on a socket of aio's table (iocore's Shared): plain data,
-// a Handle, which moves (it may be sent in a message, to another actor).
-// Dropping it closes the socket there and then, on the dropping thread, every
-// operation then in flight on it cancelled. A Socket waiting in a paused
-// behaviour's record stays open until the behaviour ends, as any value does.
-//
-// ONE PATH. aio has no thread and no Loop. At its first use on any thread aio
-// makes its table of handles (iocore's Shared.make, with the actors runtime's
-// worker port) and gives the runtime its hooks (firstUse). Every operation then
-// starts on the thread that awaits it, with the handle's entry locked across the
-// issue (shared for a datagram's, so sends on one UdpSocket run in parallel;
-// exclusive for a stream's): done at once (every send that fits the socket, a
-// read whose bytes are there) it is answered there and the actor goes on in the
-// same batch. Otherwise it is listed in the handle's entry and answered by the
-// worker the system's report reaches (the worker port: UDP and TCP ON THE
-// WORKER PORT, below), or it is a pool thread's job, which that thread answers
-// (names, stat, opening a file, onPool, and a Linux file's reads and writes).
-// Cancel, close and reset are done on the calling thread under the entry's lock.
-// A sleep is a timer of the awaiting worker's (SLEEPING). 'opStats().handedOver'
-// counts operations given to another thread to start, and is always 0.
-// A refusal -- a full table, a Windows with no ConnectEx, or a Windows socket
-// that cannot skip the port on success (a known limit: a machine whose layered
-// network provider refuses that gets no aio sockets at all) -- answers Err with
-// the system's number, and so does a handle already closed. A program without
-// actors uses iocore's Loop, not aio.
-//
-// NO HOSTED SERVICES. Another package's code does not run inside aio. A package
-// that drives its own I/O polls a Loop of its own, on a thread of its own.
-//
-// AN ACTOR'S LIFE. An operation in flight holds a count of the actor that
-// awaits it, in its reply's envelope, as a request to another actor does: the
-// actor lives until the answer comes, whether or not anything else holds it.
-// A socket whose peer never answers keeps its reader alive for as long.
-//
-// THE PROGRAM'S END. The package's finalizer, which finalAll() runs before the actors package's,
-// waits until no actor is queued or running (an actor paused on I/O is
-// neither; one with an answer waiting in its mailbox, a lent one among them, is
-// queued, so its 'take' has run, and its record is dissolved, before this goes
-// on), then ends the I/O, in this order: from then on nothing is started (an
-// operation awaited after that is ABANDONED at once, its record dissolved where
-// it is awaited, and a job's block dropped); every socket still open is closed,
-// what waits on it abandoned, and the parked reads too (ROOM); it waits (bounded)
-// until no wait is left in the kernel, no pool job of a Linux file is out and no
-// worker is inside the port's hook, then closes once more and waits again, for
-// any a completion still in the hook made meanwhile. aio's pool is kept for the
-// life of the process. Each paused behaviour is ABANDONED: its reply's envelope
-// is dropped, letting go of the actor's count, and an actor with nothing else
-// holding it dies; its pending table then drops the records still parked, so
-// every value a paused behaviour held is finalized, in the order its 'await'
-// would have had them die, and the rest of the behaviour never runs. Then the
-// actors package's own finalizer waits
-// for quiet again (a finalizer that ran may have sent a message) and stops the
-// workers. A program that wants its actors' awaited I/O finished before it
-// ends calls 'actors.waitUntilIdle()' last in 'main' (an INTERIM call: the
-// actors package's header, WAITING FOR IDLE). Before the I/O ends, aio's final
-// writes the line counting the awaited operations still pending, unless a
-// shutdown was asked for (actors.requestShutdown()).
-//
-// A UDP SOCKET is a UdpSocket, a kind of its own beside Socket and File: a
-// stream operation on it (read, write, accept), or a datagram one on a Socket,
-// does not compile. Like a Socket it is plain data that moves, and dropping it
-// closes the socket (TCP ON THE WORKER PORT), every operation then in flight on
-// it cancelled. 'bindUdp' binds on the awaiting thread
-// (port 0 has the system choose one, which 'localAddr' tells), as
-// 'listen' listens; it has no 'In' form. The socket is not connected: each
-// datagram names its other end. 'recvFrom' is iocore's RecvFrom: ONE datagram,
-// appended to the buffer's room, the answer a Datagram, its 'buf' the buffer
-// given (its length grown by the datagram's) and its 'from' the sender. A
-// datagram of no bytes is a datagram, not an end: the buffer's length does not
-// grow. A buffer with no room fails (InvalidInput), as a read's does. A
-// datagram longer than the room fails with an IoError of the kind Truncated
-// ('aio.isTruncated'; its code the system's, WSAEMSGSIZE or EMSGSIZE): the rest of it is lost, the next
-// one is whole, and the buffer, as a failed read's, goes home to its pool, the
-// bytes that fitted with it. 'recvMany' is iocore's RecvMany: the receiver's own
-// DatagramBatch, a fixed block of up to 64 slots made once and kept for life, moved
-// in (a Uni: the receive ends later on another thread) and moved back, the
-// answer the same batch: its first count() slots each hold a datagram, appended
-// to the slot's buffer, with its sender (from(k)) in arrival order; wasCut(k)
-// when that one was longer than its room and holds its first bytes (it is in the
-// answer, not the error Truncated, and does not end the batch). The owner then
-// takes each filled buffer out with swapOut(k, fresh), leaving a fresh one in the
-// slot; nothing slides and no list is made. It waits for one datagram and takes
-// the others already waiting, never waiting for a second: Linux takes every one
-// waiting in one call (recvmmsg), Windows one a call, behind the same answer.
-// Once a datagram is taken the answer is Ok; a batch with a used slot that has
-// no room (a forgotten refill) is refused, InvalidInput, naming the slot. The
-// batch comes back on every failure too (RecvFailed's 'batch'), so the owner never
-// loses its block. A deadline waits for the aborted receive's completion (UDP ON
-// THE WORKER PORT, below), so 'batch' is never None today. 'sendTo' is iocore's SendTo: all of the buffer as
-// ONE datagram, the buffer going home; the count is its length; UDP promises no
-// delivery, so the answer says the system took the datagram. A datagram too
-// large for the network fails (the same number, of the kind Other). One receive at a time per
-// socket is the supported use, as iocore says; datagrams that arrive while none
-// is outstanding wait in the socket's buffer, which the OS bounds. Both are
-// tried first on the awaiting actor's worker (ONE PATH): a datagram
-// waiting, or a send the socket takes, is answered there.
-//
-// A FILE is the same for a file: plain data that moves, and dropping it closes
-// the file on the dropping thread, every operation then in flight on it
-// cancelled. 'openFile' is a pool thread's job (iocore's open: Access.Read an
-// existing file; Access.Create a new one, or an existing one emptied, to read
-// and write; Access.Update an existing one or a new one, its bytes kept, to read and
-// write) and answers the File, or the system's failure (NotFound for a name
-// that is not there). The path is copied, so the
-// caller's Path is its own. 'readAt' and 'writeAt' are iocore's ReadAt and
-// WriteAt: at the byte offset given, with no cursor shared between operations,
-// so many may be in flight on one file at once. A read appends what is there
-// to its buffer, up to the buffer's room; reading from the end of the file or
-// past it is Done with the buffer as it went, as a socket's end of stream is,
-// and a buffer with no room fails (122), as a socket's does. A write's success
-// is the count written, all of the buffer. The buffer goes home as a
-// socket's does. 'openFile' has no 'In' form: opening is one call to the
-// system, which cannot be cancelled once a thread has taken it; the two
-// operations on a file have their limits. On Windows a file's reads and writes
-// go through the worker port; on Linux each is a pool thread's job.
-//
-// SLEEPING. A sleep made on one of the actors runtime's workers is a timer of
-// that worker's own (actors.timerAwaitable, the runtime's THE WORKERS' TIMERS):
-// the behaviour pauses, and the worker that awaited it answers between its
-// turns when the time comes; a cancel is answered by the thread that cancels.
-// 'd' counts from the 'await'. With no monitor (monitorMicros 0) and several
-// workers a sleep may be late by one long turn when every worker is busy. A
-// sleep awaited on a thread that is not a worker blocks that thread until its
-// time (looking for a cancel every 5 ms). Either way 'at' is absolute, and one
-// already past is answered at once. A sleep awaited after aio's end has begun is
-// abandoned. The success holds nothing (Result[void, IoError]). The 'In'
-// forms take an IoLimits as the other operations do, and honour the group's
-// deadline as iocore's 'afterIn' does: a sleep due after the deadline (lim's,
-// or its group's, the tighter) is answered TimedOut at the deadline, one due
-// at or before it is Done at its time; the group's cancel answers Cancelled,
-// at once if the group is cancelled already (a worker's timer answers a cancel
-// whose cause is TimedOut, the group's deadline, TimedOut). Dropped unawaited, a
-// sleep does nothing.
-//
-// THE BLOCKING POOL'S WORK. 'resolve', 'stat' and 'run' are the three things
-// iocore's blocking pool (its THE BLOCKING POOL) does for work with no
-// completion form, each awaited as the rest: the awaiting thread gives it to a
-// thread of the pool, which does it and answers the actor. The job is answered exactly once, as
-// iocore says: a job still queued for a thread is taken out by a cancel or a
-// deadline (Cancelled, TimedOut, never run); one a thread has taken cannot be
-// stopped, and answers when it ends, except that a deadline answers TimedOut
-// at the deadline (past iocore's 1 ms grace) and the work goes on, its answer
-// dropped. A lane whose queue is full refuses a job at once (ResourceBusy:
-// ERROR_BUSY, EBUSY), but for the DNS lane, which keeps it waiting, holding no
-// thread, until there is room, or its cancel or deadline ends it (iocore's
-// LaneConfig.waitWhenFull). Names looked up by 'resolve' are kept and merged:
-// the lookups in flight for one name and port are one lookup, an answer is kept
-// 30 s (a failure 5 s, at most 1,024 entries, the one used longest ago going
-// first), 'nameCacheStats', 'configureNameCache' and 'clearNameCache' (namecache.cone).
-// The pool's lanes: 'resolve' uses the DNS lane (2 threads), 'stat'
-// and 'run' the general lane (4 threads). 'resolve' and 'stat' take a buffer
-// (IoBuf(n), made for the call) for iocore's op to carry its answer in; it goes
-// home with the answer. A run's request and its answer are in its record,
-// which the pool's thread works on while it is away.
-//
-// 'onPool(lane, work, arg, buf)' is the same for work of the caller's own: iocore's
-// Op.Call, 'work' an '&fn(arg u64, buf &uni IoBuf) Outcome' run on a thread of
-// 'lane' with the buffer moved to it. Done(n) answers Ok(CallDone(n, buf));
-// the work's Failed(code) the error of that system number; the buffer goes home
-// on any Err.
-//
-// 'resolve(host, port)' is iocore's 'resolveOp' (getaddrinfo, the stream socket
-// type): 'host' is a name or an address as text, and every address found is a
-// SocketAddr with 'port' (its default 0): IPv4 and IPv6 as the system gives
-// them, in its order. A name with no address fails NotFound (its code
-// Winsock's WSAHOST_NOT_FOUND, 11001, or getaddrinfo's EAI_NONAME); another
-// failure of the lookup is Other. The list is not empty when the answer is Ok.
-//
-// 'stat(path)' is iocore's 'statOp': the FileStat has the size in bytes, the
-// attributes (Windows' FILE_ATTRIBUTE_ bits, on Linux made from the mode: 0x10
-// a directory, 0x80 a plain file, 0x1 read-only) and the time of last write, a
-// Timestamp; 'isDir()' reads the bit. A path that is not there fails with
-// NotFound. The path is copied; a path that is not UTF-8 fails on Windows
-// (InvalidInput: ERROR_NO_UNICODE_TRANSLATION, 1113). Folders and files are
-// told apart by the attributes; a symbolic link is followed on Linux, as 'stat'
-// does.
-//
-// CHILD PROCESSES. 'run' and 'runLine' are the process package's synchronous
-// 'run' and 'runLine', awaited: the same arguments (the same Options: a
-// 'timeout' that stops the child and everything it started, 'inherit', 'crashReport';
-// the same folder), the same Output (exit code, a signal on POSIX, 'timedOut',
-// standard output and standard error captured apart), and the same rules for
-// the program ('process' says them: how Windows finds it and quotes the
-// arguments, what '/bin/sh -c' is). Only the waiting is different: the child
-// is started by 'process.launch' (or 'launchLine'), its two pipes and the child itself are
-// put in aio's table, each pipe is read to its end by an actor of the package's
-// and the exit is an operation on the child (no thread waits), so any number of
-// children run at once. The actor's behaviour pauses until all have ended. An
-// exit code is an answer (Ok); an
-// Err is a program that could not be started, an IoError of the system's
-// number (the process package's ProcessError code, which is errno on Linux,
-// turned into the Windows number iocore uses for IoError everywhere). The
-// ProcessError's text (the program's name, the folder) is not carried: the
-// caller has them. 'args' and 'dir' are copied.
-//
-// A cancel of the run's group, or a deadline of its IoLimits, ends the run at
-// once: the child and everything it started are stopped, and waited for, and
-// the answer is Cancelled or TimedOut. (The 'timeout' in the Options is the
-// other way: the child is stopped, and the answer is Done with 'timedOut'.)
-// 'crashReport: false' is carried by 'process.launch' too, so it is the same run: no pool thread, no count of
-// children (on Windows the child's debug events are handled by a thread of the process package's, one for the life
-// of each such child).
-//
-// METHOD CHOICES (defaults, not rulings):
-//  - 'run' is 'process.launch' and iocore's pipe and child operations (iocore's
-//    PIPES and CHILDREN), driven by an actor made for the run. The output is
-//    collected in memory, as the process package's is.
-//  - A start failure is an IoError of the number the process package gives,
-//    the system's own (Windows' on Windows, the errno on Linux), its kind read
-//    from it as any IoError's is.
-//  - A read with no buffer ('read()') is two operations, a RecvReady and a Recv,
-//    on one record started twice; the room is 4 KiB (READS WITH NO BUFFER).
-//    Neither was ruled on.
-//  - An operation's record is taken at the call that makes the operation, not
-//    at its 'await': the buffer is in the record from then on, and the
-//    Awaitable, a context word, names it.
-//  - The answer is made by the 'take' the reply is sprung with, which
-//    dissolves the record (ONE RECORD PER OPERATION), so that a lent answer
-//    needs no place of its own: on the awaiting actor's worker when it is
-//    lent, on the thread that sprung it when the slot holds it.
-//  - listen, bindUdp and localAddr are jobs (one per handle). A job is the
-//    Awaitable's context word (Awaitable.of), its block the one allocation.
-//  - 'stat' and 'resolve' make their buffer for the call, not
-//    one the caller passes; 'resolve' has the port as its second parameter
-//    with a default of 0, and gives a List, whole.
-//  - There is no 'readFile' (iocore's 'readFileOp'): a file opened with
-//    'openFile' and read with 'readAt' does what it does, with the buffer the
-//    caller chooses.
-//
-// On Windows and Linux, as iocore is; TCP sockets, UDP sockets and files (a
-// socket does one operation at a time per direction, as iocore's do; a file
-// many at once, at any offsets), names, file metadata and child processes. Not
-// here: 'fileio', the file service with classes and a queue-depth governor (a
-// package of its own, to come), a file's metadata by its handle, a child's
-// pipes while it runs (above).
+//! The aio package: I/O an actor awaits. A behaviour of an actor writes
+//!
+//! ```text
+//! let r = await conn.read(buf);
+//! ```
+//!
+//! and pauses there, as it would awaiting another actor's reply; the read is
+//! started on the awaiting actor's worker, and when it has finished, whichever
+//! worker the system's report reaches sends the answer to the actor as a
+//! message, and the rest of the behaviour runs with it, perhaps on another
+//! worker. aio has no thread of its own. Nothing waits on the worker meanwhile:
+//! the actor handles its other messages.
+//!
+//! ```cone
+//! mod hello;
+//! import stdio use *;
+//! import iobuf use IoBuf;
+//! import iocore use SocketAddr, IoError;
+//! import actors;
+//! import aio use Socket;
+//!
+//! // The Socket an answer holds. A failure is reported and the program stops:
+//! // an empty Socket here would leave the awaits after it waiting for ever
+//! fn socketOf(r: Result[Socket, IoError]) Socket {
+//!   var res = r;
+//!   var s = Socket.none();
+//!   match &uni res {
+//!     case var &uni Ok(ok) {s <-> *ok;}
+//!     case let &uni Err(e) {panic("socketOf: the operation failed");}
+//!   }
+//!   s
+//! }
+//!
+//! actor Client {
+//!   pub async fn send(self, port: u16) {
+//!     let conn = socketOf(await aio.connect(SocketAddr.localhost(port)));
+//!     var buf = IoBuf(64usize);
+//!     buf.append("hello");
+//!     let sent = await conn.write(buf);          // pauses until all of it is sent
+//!     match sent {
+//!       case let Ok(n) {printUInt(u64.from(n));}
+//!       case let Err(e) {printStr("the write failed\n");}   // e.kind() says what (IoErrorKind)
+//!     }
+//!   }                                           // conn closes here
+//! }
+//!
+//! fn main() {
+//!   Client().send(7u16);
+//! }
+//! ```
+//!
+//! A behaviour paused on I/O does not keep the program open. A main that only
+//! starts such an actor returns at once and the program ends with status 0 and
+//! no message, the I/O cancelled. Main waits for the work: on a channel the
+//! work sends to when it is done (doc/manual/conc-io.html, "Awaiting I/O"), or
+//! with actors.waitUntilIdle().
+//!
+//! (tests/manual.cone, the reference manual's example, is a server and this
+//! client, run.)
+//!
+//! What there is:
+//!
+//! ```text
+//! aio.listen(addr)        a TCP socket listening at addr       Result[Socket, IoError]
+//! aio.listen(addr, backlog)  the same, with that backlog (an i32; the other has 128)
+//! aio.connect(addr)       a TCP socket connected to addr       Result[Socket, IoError]
+//! aio.connect(addr, opts)  aio.connectIn(addr, opts, lim)   made as opts, a ConnectOptions, says
+//! ConnectOptions(refuseFast)  true: Windows reports a refusal at once, not after about 2 seconds
+//! aio.pump(a, b, idle)  aio.pumpIn(a, b, idle, lim)   a and b copied into each other until
+//!                         both directions end, then closed     (THE PUMP)
+//!                                            actors.Future[Result[void, IoError]]
+//! s.accept()              the next connection on a listening s  Result[Socket, IoError]
+//! s.acceptFrom()          the same, with the peer's address     Result[Accepted, IoError]
+//! s.read(buf)             what arrives, appended to buf, an IoBuf moved in
+//!                                                              Result[IoBuf, IoError]
+//! s.read()                what arrives, in a buffer the I/O side takes: none is
+//!                         held while it waits                   Result[IoBuf, IoError]
+//! s.read(room)            the same, the buffer with room for at least 'room' bytes (a usize)
+//!                                                              (READS WITH NO BUFFER)
+//! s.write(buf)            all of buf, an IoBuf moved in         Result[usize, IoError]
+//! s.write(chain)          every byte of an iobuf Chain, in order, in one operation (a gather);
+//!                         the chain moved in, home once sent; an empty one: Ok(0)
+//!                                                              Result[usize, IoError]
+//!                         A stream write that ends in any error may have put some or all of its
+//!                         bytes on the stream, and how many is not knowable on every system: the
+//!                         stream's framing is then unknown, so drop the connection.
+//! s.localAddr()           the address s is bound to            Result[SocketAddr, IoError]
+//! s.reset()               s closed abortively, the Socket consumed: the peer sees a
+//!                         reset                                (SOCKET CONTROLS)
+//! s.closeWrite()          the sending side finished (half-close) Result[void, IoError]
+//! s.peerAddr()            the address of the other end        Result[SocketAddr, IoError]
+//! s.setKeepAlive(ka)      TCP keepalive set, iocore's KeepAlive  Result[void, IoError]
+//! s.keepAlive()           the keepalive as the system reads it  Result[KeepAlive, IoError]
+//! aio.openFile(path, access)  a file, opened with iocore's Access   Result[File, IoError]
+//! f.readAt(at, buf)       what is in the file from byte offset at, appended to buf
+//!                                                              Result[IoBuf, IoError]
+//! f.writeAt(at, buf)      all of buf, at byte offset at; buf comes back
+//!                         (its length is the count)           Result[IoBuf, IoError]
+//! aio.bindUdp(addr)      a UDP socket bound to addr            Result[UdpSocket, IoError]
+//! u.recvFrom(buf)        one datagram, appended to buf, an IoBuf moved in, and its sender
+//!                                                              Result[Datagram, IoError]
+//! u.recvMany(batch)      the next datagram and every other already waiting, each appended to
+//!                        a slot's buffer of batch (a Uni[DatagramBatch], moved in and back: the
+//!                        receiver's own, kept for life, at most 64 slots), with its sender
+//!                                        Result[Uni[DatagramBatch], RecvFailed]
+//! u.sendTo(addr, buf)    all of buf as one datagram to addr    Result[usize, IoError]
+//! u.localAddr()          the address u is bound to             Result[SocketAddr, IoError]
+//! u.sender()             a UdpSender: u's sending side, copied to many holders; it never
+//!                        closes u, and a send after u is dropped answers InvalidInput
+//! UdpSender              .sendTo(addr, buf)  .sendToIn(addr, buf, lim)  .none()  .isNone()  .handle()
+//! aio.connectIn(addr, lim)  s.acceptIn(lim)  s.readIn(buf, lim)  s.writeIn(buf, lim)
+//! f.readAtIn(at, buf, lim)  f.writeAtIn(at, buf, lim)
+//! u.recvFromIn(buf, lim)  u.sendToIn(addr, buf, lim)  u.recvManyIn(batch, lim)
+//!                         the same nine, limited by lim, a IoLimits    (CANCEL AND DEADLINES)
+//! s.readIn(lim)  s.readIn(room, lim)
+//!                         the two reads with no buffer, limited by lim
+//! s.cancelRead()  s.cancelWrite()   end every read (accept, receive) or every write (send) in
+//!                         flight on the handle (ONE DIRECTION OF A HANDLE); also on a UdpSocket and a File
+//! aio.setRecordCeiling(n) the operations past n records in use are refused (THE RECORD CEILING);
+//!                         opStats' 'ceiling' and 'refused' say n and how many have been
+//! aio.opStats()           the records in use and made, the operations cancelRead and cancelWrite
+//!                         asked to end, the answers taken on the awaiting actor's worker, the
+//!                         records awaits started, those answered on their threads and those handed
+//!                         to another (none is: always 0), the handle locks found held, a record's
+//!                         size (ONE RECORD PER OPERATION)
+//! aio.testHoldAnswer(ms)  TEST-ONLY, not for programs (Cone has no test-only visibility, so it is
+//!                         public): in a debug build, each answer of a record that waited on the
+//!                         worker port is held ms milliseconds, just before it is pushed; a release
+//!                         build ignores it (UDP ON THE WORKER PORT)
+//! IoLimits.none()  IoLimits.until(deadline)  IoLimits.within(group)  IoLimits(group, deadline)
+//! aio.sleep(d)  aio.sleepUntil(at)   a pause of d (a Duration) / until at (an Instant)
+//!                                                              Result[void, IoError]
+//! aio.sleepIn(d, lim)  aio.sleepUntilIn(at, lim)   the same two, limited by lim     (SLEEPING)
+//! aio.resolve(host, port)  a name looked up: its addresses       Result[List[SocketAddr], IoError]
+//! aio.stat(path)         a file's size, attributes, time of last write   Result[FileStat, IoError]
+//! aio.run(args, opts, dir)  a child process run and waited for, its output captured
+//!                                                              Result[process.Output, IoError]
+//! aio.runLine(line, opts, dir)  the same for a command line written out by hand
+//! aio.resolveIn(host, port, lim)  aio.statIn(path, lim)  aio.runIn(args, opts, dir, lim)
+//! aio.runLineIn(line, opts, dir, lim)
+//!                         the same four, limited by lim                  (THE BLOCKING POOL'S WORK)
+//! aio.onPool(lane, work, arg, buf)  a work function run on a lane of the blocking pool:
+//!                         the count it returned and the buffer   Result[CallDone, IoError]
+//! aio.onPoolIn(lane, work, arg, buf, lim)   the same, limited by lim   (THE BLOCKING POOL'S WORK)
+//! aio.isCancelled(e)  aio.isTimedOut(e)  aio.isTruncated(e)
+//!                         what an IoError says of how an operation ended
+//! Socket.none()  File.none()  UdpSocket.none()
+//!                         a Socket, File or UdpSocket naming nothing: to swap one out of a Result
+//! s.isNone()  s.handle()  f.isNone()  f.handle()  u.isNone()  u.handle()
+//! Datagram {buf, from}    what a recvFrom answers: the datagram's bytes and its sender
+//! DatagramBatch {slots}   what a recvMany is given and answers (iocore's, as SocketAddr and IoError are): a fixed block of
+//!                         slots, each a DatagramSlot {buf, from}. DatagramBatch.make(slots, room), .count(),
+//!                         .wasCut(k), .from(k), .swapOut(k, fresh), .bufAt(k); at most 64 slots (the width of its cut bits)
+//! RecvFailed {error, batch, slot}
+//!                         what a failed recvMany answers: the IoError, the batch back (never None today),
+//!                         and for a refusal the first slot with no room
+//!                         refusal the first slot with no room
+//! ```
+//!
+//! Each of the operations (and each sleep) makes an OPERATION, an actors.Awaitable[R], which
+//! does nothing until an `await` in a behaviour starts it; the 'await''s value
+//! is its R. Made and never awaited, it is dropped, and nothing is done.
+//!
+//! ## What the second half sees
+//!
+//! Each operation declares its own result, a Result:
+//! the success, or the operating system's failure, as a synchronous call that
+//! can fail answers. `await` adds nothing to it, and the compiler refuses an
+//! `await` on an operation whose value is not used (it holds the failure). A
+//! read's success is the buffer it was given back, the bytes that arrived
+//! appended to what it held: its length grows by the count, and does not grow
+//! at the clean end of the stream, the peer's close (iocore's Done(0)). The
+//! buffer is the read's one output, so it comes back in the answer rather
+//! than a count alone; a failed read's buffer goes home to its pool. A write's
+//! success is the count written, all of the buffer, which goes home. Accept's,
+//! connect's and listen's is the new Socket, which comes out of the Result by
+//! matching it: `case let Ok(s)`.
+//!
+//! ## Reads with no buffer
+//!
+//! `s.read()` is a read whose caller holds no buffer, and
+//! the connection holds none while it waits for the other end to speak: a
+//! thousand idle connections pin no memory, where a thousand `read(IoBuf(4096))`
+//! pin 4 MiB (and the kernel locks the pages). The I/O side takes the buffer,
+//! from the pools, when bytes have come: 4 KiB, or the room `s.read(room)` asks
+//! for (a layer over aio that reads TLS records asks for 16 KiB; aio itself
+//! knows nothing of TLS). It comes back in the answer as a read's does, its
+//! length the bytes that arrived; at the clean end of the stream it is empty,
+//! and a buffer is never taken for a failed read. A read's bytes are the same
+//! either way; only when the buffer is taken differs, and so does the cost.
+//!
+//! ## How it waits
+//!
+//! Linux first tries a receive into a buffer of the room asked, and
+//! gives the buffer back if the receive would block, unless iocore's READ HINT says the socket has nothing
+//! (its last receive would block, no edge since): then it waits at once, with no call, and the epoll edge
+//! answers the wait with no peek. Waiting is iocore's
+//! Op.RecvReady, a zero-byte receive, on Windows from the start: it ends when
+//! bytes are there (or the stream has ended), then a receive with a buffer takes
+//! them, on the worker that took the report, with the same record (readAnyNext).
+//! No read with no buffer keeps one while it waits. `read(buf)` differs: the
+//! caller's buffer is in flight from the start. A pool that refuses the buffer parks the
+//! read until there is room (ROOM). A read ended by a cancel, a deadline (the
+//! caller's, or its group's) or its socket's closing is answered as every
+//! operation is, exactly once; one still waiting when the program ends is
+//! abandoned like any awaited operation (THE PROGRAM'S END). The caller's
+//! deadline bounds the whole read, both of its operations.
+//!
+//! ## Cancel and deadlines
+//!
+//! An operation is answered exactly once, as in iocore:
+//! Done (the Result's success), Failed (its error, of the kind the system's
+//! number is: ioerror's IoErrorKind, ConnectionRefused, NotFound, ..., the same
+//! on every system, and the number itself in `code`), Cancelled or TimedOut.
+//! The last two are errors too, of the kinds Cancelled and TimedOut, which
+//! `isCancelled` and `isTimedOut` read; their code is 0. An operation the
+//! system aborted (ERROR_OPERATION_ABORTED, ECANCELED) is Cancelled too, and
+//! the system's own timeout (a connect that timed out) TimedOut, each with the
+//! system's number. (Truncated is a datagram cut to the
+//! room, UDP's.) The buffer a
+//! read or a write was given goes home to its pool. A stream write that ends in
+//! any error may have put some or all of its bytes on the stream, and how many is
+//! not knowable on every system: the stream's framing is then unknown, so drop
+//! the connection. What limits an operation is
+//! a IoLimits, given to the `In` form of the call: a cancel group (iocore's
+//! CancelGroup, a value that is copied, sent to other actors or threads, and
+//! whose one `cancel()` ends every operation in it) and an absolute deadline
+//! (an Instant), the tighter of it and the group's (a group made `until`, or a
+//! `childUntil` of one, carries its own). From a group's cancel on, an
+//! operation started in it is answered Cancelled at once; a deadline already
+//! past answers TimedOut at once. A cancel and a completion that race are
+//! settled by iocore: the answer is whichever came first (the Done, if the
+//! operation had finished), and there is never a second. A socket dropped
+//! while an operation on it is in flight ends it Cancelled, as a cancel does,
+//! and so does a close that meets an operation already started, whichever
+//! stage it is in (a read with no buffer whose bytes came just before the
+//! close is Cancelled too). Only a close that comes before the operation is
+//! issued leaves it to fail on the closed handle.
+//! The operation is one the `await` starts, so a cancel from another actor or thread
+//! may arrive before it has started: the group's state, not the order of the
+//! calls, decides.
+//!
+//! ## One direction of a handle
+//!
+//! `s.cancelRead()` and `s.cancelWrite()` (on a
+//! Socket, a UdpSocket and a File) end EVERY operation in flight on the
+//! handle's read side (accept, receive, a datagram's receive, a file's read),
+//! or on its write side (send, a datagram's send, a file's write), and nothing
+//! else of the handle's or of any group: each is answered Cancelled, with its
+//! buffer given back, as a group's cancel answers it, and a read with no buffer
+//! is ended whichever of its two operations it is in. A file's many reads at
+//! once, or two reads at once on a socket, are all ended. The cancel is done on
+//! the calling thread, under the handle's entry lock (iocore's Shared.cancelSide),
+//! and what it ends is answered there or at the port; nothing is allocated for
+//! it. It may be called from any thread and is idempotent. It reaches the
+//! operations that were STARTED (by their `await`) BEFORE the cancel was asked,
+//! and none started after it: the cancel is counted when it is asked, each
+//! operation notes the count when it starts. There is nothing yet to end in an
+//! operation that has only been made; a group or a deadline reaches those. With
+//! no operation in flight a cancel does nothing. A Linux file's read or write,
+//! a pool thread's job, is marked, and answers Cancelled when the thread returns,
+//! its buffer home: a call already in the kernel is not interrupted.
+//! WINDOWS: the kernel aborts every receive (or send) pending on a socket when
+//! one is cancelled; each such operation no cancel asked for is started again on
+//! the same record, so the rule is the same on every system.
+//!
+//! ## Socket controls
+//!
+//! A connected Socket's half-close, peer address and keepalive,
+//! and its abortive close (localAddr, of any socket, is done as these are):
+//!
+//! - `s.closeWrite()` finishes the sending side: what was sent goes, then TCP's
+//!   FIN, so the peer's read ends at the clean end of the stream while s still
+//!   reads; a write after it fails (the system's error). aio does not order it
+//!   behind a write in flight: the caller's rule is to await its last write
+//!   first, as one write pump does. A write still held then: on Linux the part
+//!   the kernel has not taken is refused and the write fails; on Windows a
+//!   send is taken whole into the kernel's buffers long before (tests/
+//!   halfclose.cone measured it), so the question did not arise. Reads in
+//!   flight go on.
+//! - `s.peerAddr()`, `s.setKeepAlive(ka)` and `s.keepAlive()` are iocore's own.
+//! ```cone
+//! 'KeepAlive' is iocore's:
+//! 'import iocore use KeepAlive'. The three and 'closeWrite' are made on the
+//! CALLING WORKER, with the handle's entry in iocore's shared table locked
+//! (Shared.shutdownSend, peerAddr, setKeepAlive, keepAlive): one system call,
+//! the answer given there ('opStats' counts them started and answered here). A
+//! handle already closed, a listening socket or a Socket naming nothing answers
+//! an Err (a stale handle: the system's number for no such handle).
+//! ```
+//! - `s.acceptFrom()` is `accept` answering also the peer's address
+//!   ('Accepted {sock, peer}'): iocore reads it from the new socket when it
+//!   adopts it (OpCore.peer, an accept's record now names it). 'Accepted.peer'
+//!   is empty (size 0, port 0) when the peer reset before the accept completed.
+//! - `s.reset()` CONSUMES the Socket: the connection is closed abortively (the
+//!   peer's read fails ConnectionReset, and what was not yet sent is dropped),
+//!   every operation in flight on it is answered Cancelled. It is done on the
+//!   calling thread, as a close is, and done when 'reset' returns. A handle that
+//!   is no connected socket (a listener) is closed as usual. No answer. Because
+//!   the Socket is consumed, no later call can reach it.
+//!
+//! ## The pump
+//!
+//! `aio.pump(a, b, idle)` takes two connected Sockets, which are not
+//! given back, and starts copying what each receives to the other, in an actor
+//! of its own; the future it answers is the end of that, and both Sockets are
+//! closed by then. A pump whose future is dropped runs on to its end. As any
+//! I/O, it does not keep the program open.
+//! - The clean end of one stream is passed on (`closeWrite`) and the other
+//!   direction goes on. Both ended: Ok.
+//! - `idle` with no bytes received or sent in either direction: Err TimedOut. A
+//!   write counts when it is answered, so a reader taking less than one buffer
+//!   (16 KiB) in that time is idle. 'idle' of zero or less: no limit.
+//! - A failed read, write or closeWrite ends it with that Err. For a peer that
+//!   reset (ConnectionReset, ConnectionAborted, BrokenPipe) both Sockets are
+//!   closed abortively, so the other peer sees a reset too.
+//! - `pumpIn` also ends by lim's group (Err Cancelled) or deadline (TimedOut).
+//! A reset is seen by the read or write it fails. A peer that has finished
+//! sending, or whose bytes are waiting on a slow reader, has no read in flight:
+//! its reset is seen at the next write to it, and otherwise at the idle limit.
+//!
+//! ## One record per operation
+//!
+//! Every awaited operation (a socket's, a datagram
+//! socket's and a file's, a connect, a sleep, a lookup, a file's metadata, a
+//! child process) is ONE RECORD of iocore's (an OpRec, its OpCore and aio's
+//! part after it: the reply, what the record is doing, a read with no buffer's
+//! stage, a run's request and answer), taken from aio's pool, which lives as
+//! long as the process. aio keeps no record of its own of anything: a Socket,
+//! a UdpSocket and a File are a Handle. The record is the carrier:
+//!
+//! - The call that makes the operation (`conn.read(buf)`) takes a record on its
+//!   own thread (iocore's 'pool.take', under the pool's lock) and puts in the
+//!   request and the buffer. The record is the Awaitable's context
+//!   (actors.Awaitable.of: no closure); the 'await' puts the reply in and starts
+//!   it there and then (ONE PATH, below). Dropped unawaited, the Awaitable
+//!   dissolves the record where it is dropped, its buffer home.
+//! - When it is over the reply is SPRUNG: the record is lent to the answer's
+//!   'take' (actors.answerLentIn), and 'take' DISSOLVES it -- reads it whole and
+//!   takes it apart, once -- and makes the answer from its pieces, the Result
+//!   written straight into the awaiting actor's place: Ok(buf), or the error
+//!   from the status and the code; a failed read's buffer, or a sent one, goes
+//!   home with the rest. Where the awaiting actor's slot holds the answer,
+//!   'take' runs on the thread that sprung it, before the answer is pushed; where
+//!   it does not (most actors: a slot holds 16 bytes of answer), the answer is
+//!   lent and 'take' runs on the awaiting actor's worker as it reaches the reply,
+//!   before the behaviour goes on. Either way the record is dissolved under the
+//!   pool's lock. Nothing is allocated for an operation: no closure, no hook, no
+//!   box for the answer, no record of aio's.
+//! - A record is lent only once nothing else holds it: off its handle's entry,
+//!   its watches gone, no job away. A trust claim: from the spring on, only
+//!   'take' touches the record, on whichever thread runs it, and a cancel, a
+//!   close or a group's cancel on the same handle cannot reach it. aio checks it
+//!   at the spring ('isLetGo'; a panic if not).
+//! - The one bad case: a deadline's grace runs out while a pool thread still
+//!   has the record. The actor is answered TimedOut at once, by a value made with
+//!   nothing from the record (actors.answerNowIn: the Reply left spent in the
+//!   record, which may allocate a box for the answer, on this rare path alone);
+//!   the record stays until the thread gives it back, and is then dissolved like
+//!   any other, its buffer home, nothing delivered.
+//! - Two operations at once on one handle are two records.
+//! - A record is reached by a raw pointer, and a store through one does not
+//!   finalize the value it replaces (the manual's safe-pointers page): a Move
+//!   field of a record (its buffer, its reply, a run's part) is assigned
+//!   through a reference ('setBuf'), so that what it held is let go.
+//!
+//! The calls that make a handle or read one -- listen, bindUdp, localAddr, the
+//! socket controls -- are one per handle, not per operation: each is a job block
+//! of its own (one allocation), done on the awaiting thread at its `await`.
+//!
+//! A SOCKET is a handle on a socket of aio's table (iocore's Shared): plain data,
+//! a Handle, which moves (it may be sent in a message, to another actor).
+//! Dropping it closes the socket there and then, on the dropping thread, every
+//! operation then in flight on it cancelled. A Socket waiting in a paused
+//! behaviour's record stays open until the behaviour ends, as any value does.
+//!
+//! ## One path
+//!
+//! aio has no thread and no Loop. At its first use on any thread aio
+//! makes its table of handles (iocore's Shared.make, with the actors runtime's
+//! worker port) and gives the runtime its hooks (firstUse). Every operation then
+//! starts on the thread that awaits it, with the handle's entry locked across the
+//! issue (shared for a datagram's, so sends on one UdpSocket run in parallel;
+//! exclusive for a stream's): done at once (every send that fits the socket, a
+//! read whose bytes are there) it is answered there and the actor goes on in the
+//! same batch. Otherwise it is listed in the handle's entry and answered by the
+//! worker the system's report reaches (the worker port: UDP and TCP ON THE
+//! WORKER PORT, below), or it is a pool thread's job, which that thread answers
+//! (names, stat, opening a file, onPool, and a Linux file's reads and writes).
+//! Cancel, close and reset are done on the calling thread under the entry's lock.
+//! A sleep is a timer of the awaiting worker's (SLEEPING). `opStats().handedOver`
+//! counts operations given to another thread to start, and is always 0.
+//! A refusal -- a full table, a Windows with no ConnectEx, or a Windows socket
+//! that cannot skip the port on success (a known limit: a machine whose layered
+//! network provider refuses that gets no aio sockets at all) -- answers Err with
+//! the system's number, and so does a handle already closed. A program without
+//! actors uses iocore's Loop, not aio.
+//!
+//! ## No hosted services
+//!
+//! Another package's code does not run inside aio. A package
+//! that drives its own I/O polls a Loop of its own, on a thread of its own.
+//!
+//! ## An actor's life
+//!
+//! An operation in flight holds a count of the actor that
+//! awaits it, in its reply's envelope, as a request to another actor does: the
+//! actor lives until the answer comes, whether or not anything else holds it.
+//! A socket whose peer never answers keeps its reader alive for as long.
+//!
+//! ## The program's end
+//!
+//! The package's finalizer, which finalAll() runs before the actors package's,
+//! waits until no actor is queued or running (an actor paused on I/O is
+//! neither; one with an answer waiting in its mailbox, a lent one among them, is
+//! queued, so its `take` has run, and its record is dissolved, before this goes
+//! on), then ends the I/O, in this order: from then on nothing is started (an
+//! operation awaited after that is ABANDONED at once, its record dissolved where
+//! it is awaited, and a job's block dropped); every socket still open is closed,
+//! what waits on it abandoned, and the parked reads too (ROOM); it waits (bounded)
+//! until no wait is left in the kernel, no pool job of a Linux file is out and no
+//! worker is inside the port's hook, then closes once more and waits again, for
+//! any a completion still in the hook made meanwhile. aio's pool is kept for the
+//! life of the process. Each paused behaviour is ABANDONED: its reply's envelope
+//! is dropped, letting go of the actor's count, and an actor with nothing else
+//! holding it dies; its pending table then drops the records still parked, so
+//! every value a paused behaviour held is finalized, in the order its `await`
+//! would have had them die, and the rest of the behaviour never runs. Then the
+//! actors package's own finalizer waits
+//! for quiet again (a finalizer that ran may have sent a message) and stops the
+//! workers. A program that wants its actors' awaited I/O finished before it
+//! ends calls `actors.waitUntilIdle()` last in `main` (an INTERIM call: the
+//! actors package guide, WAITING FOR IDLE). Before the I/O ends, aio's final
+//! writes the line counting the awaited operations still pending, unless a
+//! shutdown was asked for (actors.requestShutdown()).
+//!
+//! A UDP SOCKET is a UdpSocket, a kind of its own beside Socket and File: a
+//! stream operation on it (read, write, accept), or a datagram one on a Socket,
+//! does not compile. Like a Socket it is plain data that moves, and dropping it
+//! closes the socket (TCP ON THE WORKER PORT), every operation then in flight on
+//! it cancelled. `bindUdp` binds on the awaiting thread
+//! (port 0 has the system choose one, which `localAddr` tells), as
+//! `listen` listens; it has no `In` form. The socket is not connected: each
+//! datagram names its other end. `recvFrom` is iocore's RecvFrom: ONE datagram,
+//! appended to the buffer's room, the answer a Datagram, its `buf` the buffer
+//! given (its length grown by the datagram's) and its `from` the sender. A
+//! datagram of no bytes is a datagram, not an end: the buffer's length does not
+//! grow. A buffer with no room fails (InvalidInput), as a read's does. A
+//! datagram longer than the room fails with an IoError of the kind Truncated
+//! (`aio.isTruncated`; its code the system's, WSAEMSGSIZE or EMSGSIZE): the rest of it is lost, the next
+//! one is whole, and the buffer, as a failed read's, goes home to its pool, the
+//! bytes that fitted with it. `recvMany` is iocore's RecvMany: the receiver's own
+//! DatagramBatch, a fixed block of up to 64 slots made once and kept for life, moved
+//! in (a Uni: the receive ends later on another thread) and moved back, the
+//! answer the same batch: its first count() slots each hold a datagram, appended
+//! to the slot's buffer, with its sender (from(k)) in arrival order; wasCut(k)
+//! when that one was longer than its room and holds its first bytes (it is in the
+//! answer, not the error Truncated, and does not end the batch). The owner then
+//! takes each filled buffer out with swapOut(k, fresh), leaving a fresh one in the
+//! slot; nothing slides and no list is made. It waits for one datagram and takes
+//! the others already waiting, never waiting for a second: Linux takes every one
+//! waiting in one call (recvmmsg), Windows one a call, behind the same answer.
+//! Once a datagram is taken the answer is Ok; a batch with a used slot that has
+//! no room (a forgotten refill) is refused, InvalidInput, naming the slot. The
+//! batch comes back on every failure too (RecvFailed's `batch`), so the owner never
+//! loses its block. A deadline waits for the aborted receive's completion (UDP ON
+//! THE WORKER PORT, below), so `batch` is never None today. `sendTo` is iocore's SendTo: all of the buffer as
+//! ONE datagram, the buffer going home; the count is its length; UDP promises no
+//! delivery, so the answer says the system took the datagram. A datagram too
+//! large for the network fails (the same number, of the kind Other). One receive at a time per
+//! socket is the supported use, as iocore says; datagrams that arrive while none
+//! is outstanding wait in the socket's buffer, which the OS bounds. Both are
+//! tried first on the awaiting actor's worker (ONE PATH): a datagram
+//! waiting, or a send the socket takes, is answered there.
+//!
+//! A FILE is the same for a file: plain data that moves, and dropping it closes
+//! the file on the dropping thread, every operation then in flight on it
+//! cancelled. `openFile` is a pool thread's job (iocore's open: Access.Read an
+//! existing file; Access.Create a new one, or an existing one emptied, to read
+//! and write; Access.Update an existing one or a new one, its bytes kept, to read and
+//! write) and answers the File, or the system's failure (NotFound for a name
+//! that is not there). The path is copied, so the
+//! caller's Path is its own. `readAt` and `writeAt` are iocore's ReadAt and
+//! WriteAt: at the byte offset given, with no cursor shared between operations,
+//! so many may be in flight on one file at once. A read appends what is there
+//! to its buffer, up to the buffer's room; reading from the end of the file or
+//! past it is Done with the buffer as it went, as a socket's end of stream is,
+//! and a buffer with no room fails (122), as a socket's does. A write's success
+//! is the count written, all of the buffer. The buffer goes home as a
+//! socket's does. `openFile` has no `In` form: opening is one call to the
+//! system, which cannot be cancelled once a thread has taken it; the two
+//! operations on a file have their limits. On Windows a file's reads and writes
+//! go through the worker port; on Linux each is a pool thread's job.
+//!
+//! ## Sleeping
+//!
+//! A sleep made on one of the actors runtime's workers is a timer of
+//! that worker's own (actors.timerAwaitable, the runtime's THE WORKERS' TIMERS):
+//! the behaviour pauses, and the worker that awaited it answers between its
+//! turns when the time comes; a cancel is answered by the thread that cancels.
+//! `d` counts from the `await`. With no monitor (monitorMicros 0) and several
+//! workers a sleep may be late by one long turn when every worker is busy. A
+//! sleep awaited on a thread that is not a worker blocks that thread until its
+//! time (looking for a cancel every 5 ms). Either way `at` is absolute, and one
+//! already past is answered at once. A sleep awaited after aio's end has begun is
+//! abandoned. The success holds nothing (Result[void, IoError]). The `In`
+//! forms take an IoLimits as the other operations do, and honour the group's
+//! deadline as iocore's `afterIn` does: a sleep due after the deadline (lim's,
+//! or its group's, the tighter) is answered TimedOut at the deadline, one due
+//! at or before it is Done at its time; the group's cancel answers Cancelled,
+//! at once if the group is cancelled already (a worker's timer answers a cancel
+//! whose cause is TimedOut, the group's deadline, TimedOut). Dropped unawaited, a
+//! sleep does nothing.
+//!
+//! ## The blocking pool's work
+//!
+//! `resolve`, `stat` and `run` are the three things
+//! iocore's blocking pool (its THE BLOCKING POOL) does for work with no
+//! completion form, each awaited as the rest: the awaiting thread gives it to a
+//! thread of the pool, which does it and answers the actor. The job is answered exactly once, as
+//! iocore says: a job still queued for a thread is taken out by a cancel or a
+//! deadline (Cancelled, TimedOut, never run); one a thread has taken cannot be
+//! stopped, and answers when it ends, except that a deadline answers TimedOut
+//! at the deadline (past iocore's 1 ms grace) and the work goes on, its answer
+//! dropped. A lane whose queue is full refuses a job at once (ResourceBusy:
+//! ERROR_BUSY, EBUSY), but for the DNS lane, which keeps it waiting, holding no
+//! thread, until there is room, or its cancel or deadline ends it (iocore's
+//! LaneConfig.waitWhenFull). Names looked up by `resolve` are kept and merged:
+//! the lookups in flight for one name and port are one lookup, an answer is kept
+//! 30 s (a failure 5 s, at most 1,024 entries, the one used longest ago going
+//! first), `nameCacheStats`, `configureNameCache` and `clearNameCache` (namecache.cone).
+//! The pool's lanes: `resolve` uses the DNS lane (2 threads), `stat`
+//! and `run` the general lane (4 threads). `resolve` and `stat` take a buffer
+//! (IoBuf(n), made for the call) for iocore's op to carry its answer in; it goes
+//! home with the answer. A run's request and its answer are in its record,
+//! which the pool's thread works on while it is away.
+//!
+//! `onPool(lane, work, arg, buf)` is the same for work of the caller's own: iocore's
+//! Op.Call, `work` an `&fn(arg u64, buf &uni IoBuf) Outcome` run on a thread of
+//! `lane` with the buffer moved to it. Done(n) answers Ok(CallDone(n, buf));
+//! the work's Failed(code) the error of that system number; the buffer goes home
+//! on any Err.
+//!
+//! `resolve(host, port)` is iocore's `resolveOp` (getaddrinfo, the stream socket
+//! type): `host` is a name or an address as text, and every address found is a
+//! SocketAddr with `port` (its default 0): IPv4 and IPv6 as the system gives
+//! them, in its order. A name with no address fails NotFound (its code
+//! Winsock's WSAHOST_NOT_FOUND, 11001, or getaddrinfo's EAI_NONAME); another
+//! failure of the lookup is Other. The list is not empty when the answer is Ok.
+//!
+//! `stat(path)` is iocore's `statOp`: the FileStat has the size in bytes, the
+//! attributes (Windows' FILE_ATTRIBUTE_ bits, on Linux made from the mode: 0x10
+//! a directory, 0x80 a plain file, 0x1 read-only) and the time of last write, a
+//! Timestamp; `isDir()` reads the bit. A path that is not there fails with
+//! NotFound. The path is copied; a path that is not UTF-8 fails on Windows
+//! (InvalidInput: ERROR_NO_UNICODE_TRANSLATION, 1113). Folders and files are
+//! told apart by the attributes; a symbolic link is followed on Linux, as `stat`
+//! does.
+//!
+//! ## Child processes
+//!
+//! `run` and `runLine` are the process package's synchronous
+//! `run` and `runLine`, awaited: the same arguments (the same Options: a
+//! `timeout` that stops the child and everything it started, `inherit`, `crashReport`;
+//! the same folder), the same Output (exit code, a signal on POSIX, `timedOut`,
+//! standard output and standard error captured apart), and the same rules for
+//! the program (`process` says them: how Windows finds it and quotes the
+//! arguments, what `/bin/sh -c` is). Only the waiting is different: the child
+//! is started by `process.launch` (or `launchLine`), its two pipes and the child itself are
+//! put in aio's table, each pipe is read to its end by an actor of the package's
+//! and the exit is an operation on the child (no thread waits), so any number of
+//! children run at once. The actor's behaviour pauses until all have ended. An
+//! exit code is an answer (Ok); an
+//! Err is a program that could not be started, an IoError of the system's
+//! number (the process package's ProcessError code, which is errno on Linux,
+//! turned into the Windows number iocore uses for IoError everywhere). The
+//! ProcessError's text (the program's name, the folder) is not carried: the
+//! caller has them. `args` and `dir` are copied.
+//!
+//! A cancel of the run's group, or a deadline of its IoLimits, ends the run at
+//! once: the child and everything it started are stopped, and waited for, and
+//! the answer is Cancelled or TimedOut. (The `timeout` in the Options is the
+//! other way: the child is stopped, and the answer is Done with `timedOut`.)
+//! `crashReport: false` is carried by `process.launch` too, so it is the same run: no pool thread, no count of
+//! children (on Windows the child's debug events are handled by a thread of the process package's, one for the life
+//! of each such child).
+//!
+//! METHOD CHOICES (defaults, not rulings):
+//!  - `run` is `process.launch` and iocore's pipe and child operations (iocore's
+//!   PIPES and CHILDREN), driven by an actor made for the run. The output is
+//!   collected in memory, as the process package's is.
+//!  - A start failure is an IoError of the number the process package gives,
+//!   the system's own (Windows' on Windows, the errno on Linux), its kind read
+//!   from it as any IoError's is.
+//!  - A read with no buffer (`read()`) is two operations, a RecvReady and a Recv,
+//!   on one record started twice; the room is 4 KiB (READS WITH NO BUFFER).
+//!   Neither was ruled on.
+//!  - An operation's record is taken at the call that makes the operation, not
+//!   at its 'await': the buffer is in the record from then on, and the
+//!   Awaitable, a context word, names it.
+//!  - The answer is made by the `take` the reply is sprung with, which
+//!   dissolves the record (ONE RECORD PER OPERATION), so that a lent answer
+//!   needs no place of its own: on the awaiting actor's worker when it is
+//!   lent, on the thread that sprung it when the slot holds it.
+//!  - listen, bindUdp and localAddr are jobs (one per handle). A job is the
+//!   Awaitable's context word (Awaitable.of), its block the one allocation.
+//!  - `stat` and `resolve` make their buffer for the call, not
+//!   one the caller passes; 'resolve' has the port as its second parameter
+//!   with a default of 0, and gives a List, whole.
+//!  - There is no `readFile` (iocore's `readFileOp`): a file opened with
+//!   'openFile' and read with 'readAt' does what it does, with the buffer the
+//!   caller chooses.
+//!
+//! On Windows and Linux, as iocore is; TCP sockets, UDP sockets and files (a
+//! socket does one operation at a time per direction, as iocore's do; a file
+//! many at once, at any offsets), names, file metadata and child processes. Not
+//! here: `fileio`, the file service with classes and a queue-depth governor (a
+//! package of its own, to come), a file's metadata by its handle, a child's
+//! pipes while it runs (above).
 
 mod aio;
 
@@ -1285,11 +1327,13 @@ struct RoomWatch is Sendable {
   at: usize;
   id: OpId;
 
+  /// Signal.
   pub fn signal(self: &) bool {
     roomAnswer(roomUnlink(Handle.none(), at, id.number()), true);
     true
   }
 
+  /// Whether it is gone.
   pub fn isGone(self: &) bool {
     !holdsOp(at as *OpCore, id)
   }
@@ -1508,11 +1552,13 @@ struct SideWake is Sendable {
   write: bool;
   number: u32;
 
+  /// Signal.
   pub fn signal(self: &) bool {
     endCancelledSide(h, write);
     true
   }
 
+  /// Whether it is gone.
   pub fn isGone(self: &) bool {
     !sharedNow().watchedBy(h, write, number)
   }
@@ -1533,6 +1579,7 @@ struct UdpWake is Sendable {
   id: OpId;
   h: Handle;
 
+  /// Signal.
   pub fn signal(self: &) bool {
     var out = List[*OpCore]();
     if sharedNow().endWaiting(h, at as *OpCore, id, diag.outcomeCancelled, &uni out) {
@@ -1541,6 +1588,7 @@ struct UdpWake is Sendable {
     true
   }
 
+  /// Whether it is gone.
   pub fn isGone(self: &) bool {
     !holdsOp(at as *OpCore, id)
   }
@@ -1574,6 +1622,7 @@ struct PoolWake is Sendable {
   grace: bool;
   due: i64;
 
+  /// Signal.
   pub fn signal(self: &) bool {
     let p = at as *OpCore;
     if grace {
@@ -1587,6 +1636,7 @@ struct PoolWake is Sendable {
     true
   }
 
+  /// Whether it is gone.
   pub fn isGone(self: &) bool {
     !holdsOp(at as *OpCore, id)
   }
@@ -1976,12 +2026,15 @@ fn dropRec(ctx: *u8) {
 // A job's header, first in its block: the function made for the job's type, which
 // drops the block
 struct JobHead {
+  /// Drops a job's block: made for the job's type, it drops the body and frees the block.
   pub drop: &fn(job: *u8);
 }
 
 // A job: its header, then what it is
 struct Job[J] {
+  /// The job's header, first in its block.
   pub head: JobHead;
+  /// What the job is: its arguments and its reply.
   pub body: J;
 }
 
@@ -2010,10 +2063,12 @@ let udpWaiting: Atomic[u64];
 // milliseconds; read only in a debug build, so a release build never touches it
 let holdAnswerMs: Atomic[i64];
 
-// TEST-ONLY, not for programs (public only because Cone has no test-only visibility). In a debug build,
-// the answer of each record that waited on the worker port is held ms milliseconds in answerRec, as if
-// the worker making it were slow there; 0 turns it off. A release build compiles the hold away: this
-// stores a word nothing reads
+/// TEST-ONLY, not for programs (public only because Cone has no test-only visibility).
+///
+/// In a debug build,
+/// the answer of each record that waited on the worker port is held ms milliseconds in answerRec, as if
+/// the worker making it were slow there; 0 turns it off. A release build compiles the hold away: this
+/// stores a word nothing reads.
 pub fn testHoldAnswer(ms: i64) {
   holdAnswerMs.store(ms);
 }
@@ -2055,9 +2110,9 @@ fn watchKeyOf(kind: u32, number: u64) u64 {
 
 fn watchKey(kind: u32, id: OpId) u64 {watchKeyOf(kind, id.number())}
 
-// A test's way to the key a record's watch is registered under: kind 0 a pool job's, 1 a parked read's,
-// 2 a third kind that nothing registers now (a socket's wait is watched by its handle); 'number' as
-// OpId.number gives it
+/// A test's way to the key a record's watch is registered under: kind 0 a pool job's, 1 a parked read's,
+/// 2 a third kind that nothing registers now (a socket's wait is watched by its handle); `number` as
+/// OpId.number gives it.
 pub fn testWatchKey(kind: u32, number: u64) u64 {watchKeyOf(kind, number)}
 
 fn nullCore() *OpCore {null}
@@ -2151,36 +2206,40 @@ fn dropJobAt(ctx: *u8) {
 // Starting a record, and what comes back
 // ---------------------------------------------------------------------------
 
-// What limits an awaited operation (the package's header, CANCEL AND
-// DEADLINES): a cancel group, one cancel of which ends it, and an absolute
-// deadline, the tighter of it and the group's. Made by 'none', 'until' or
-// 'within', or by hand: 'IoLimits(Some[CancelGroup](g), d)'
+/// What limits an awaited operation (the package guide, CANCEL AND
+/// DEADLINES): a cancel group, one cancel of which ends it, and an absolute
+/// deadline, the tighter of it and the group's.
+///
+/// Made by `none`, `until` or
+/// `within`, or by hand: `IoLimits(Some[CancelGroup](g), d)`
 pub struct IoLimits {
+  /// The cancel group whose cancel ends the operation, or None.
   pub group: Option[CancelGroup];
+  /// The absolute time after which the operation is answered TimedOut; `forever()` for none.
   pub deadline: Instant;
 
-  // Neither: the operation ends when it finishes
+  /// Neither: the operation ends when it finishes.
   pub fn none() IoLimits {IoLimits(None, forever())}
 
-  // Answered TimedOut if not finished by deadline
+  /// Answered TimedOut if not finished by deadline.
   pub fn until(deadline: Instant) IoLimits {IoLimits(None, deadline)}
 
-  // Ended by the group's cancel, and by its deadline if it has one
+  /// Ended by the group's cancel, and by its deadline if it has one.
   pub fn within(group: CancelGroup) IoLimits {IoLimits(Some[CancelGroup](group), forever())}
 
-  // Both: ended by the group's cancel, or answered TimedOut if not finished by deadline, whichever comes first
-  // ('sock.readIn(IoLimits.both(g, soon))')
+  /// Both: ended by the group's cancel, or answered TimedOut if not finished by deadline, whichever comes first
+  /// (`sock.readIn(IoLimits.both(g, soon))`)
   pub fn both(group: CancelGroup, deadline: Instant) IoLimits {IoLimits(Some[CancelGroup](group), deadline)}
 }
 
-// Whether an operation ended because it was cancelled: its group's cancel, or
-// its socket closed
+/// Whether an operation ended because it was cancelled: its group's cancel, or
+/// its socket closed.
 pub fn isCancelled(e: IoError) bool {e.isCancelled()}
 
-// Whether an operation ended because its deadline passed
+/// Whether an operation ended because its deadline passed.
 pub fn isTimedOut(e: IoError) bool {e.isTimedOut()}
 
-// Whether a receive ended because the datagram was longer than the buffer's room
+/// Whether a receive ended because the datagram was longer than the buffer's room.
 pub fn isTruncated(e: IoError) bool {e.isTruncated()}
 
 // The room a read with no buffer of its own is given when it names none: the
@@ -2584,25 +2643,37 @@ fn takeCall(p: *u8, to: *u8) {
   mem.writeRaw[Result[CallDone, IoError]](to as *Result[CallDone, IoError], v);
 }
 
-// What the records have done so far (opStats)
+/// What the records have done so far (opStats)
 pub struct OpStats {
-  pub inUse: u64;          // records taken and not yet dissolved: an operation each, made, in flight or answered and not taken.
-                           // A sleep on a worker is a cell of that worker's timer service (actors, row 483), not a record, so it is
-                           // not counted here (actors.timerStats counts the cells)
-  pub made: u64;           // records the pool has made (chunks of 64), free or taken
-  pub cancelsAsked: u64;   // operations cancelRead and cancelWrite have asked to end
-  pub takenAway: u64;      // answers taken, their records dissolved
-  pub started: u64;        // records an await started: answeredHere + handedOver
-  pub answeredHere: u64;   // ...issued on the awaiting actor's thread (answered there, or left waiting)
-  pub handedOver: u64;     // ...handed to another thread to start: none is, so always 0
-  pub contended: u64;      // handle entry locks that had to be waited for (iocore's Shared.contended)
-  pub recordBytes: u64;    // the size of one record (iocore's OpCore and aio's part)
-  pub handles: u64;        // places taken in the table of handles: a socket or file each, until its close is done
-  pub ceiling: u64;        // records in use past which an operation is refused (setRecordCeiling)
-  pub refused: u64;        // operations refused for it
+  /// Records taken and not yet dissolved: an operation each, made, in flight or answered and not taken.
+  pub inUse: u64;
+  // The timer service is the actors package's (row 483)
+  /// Records the pool has made (in chunks of 64), free or taken. A sleep on a worker is a cell of that
+  /// worker's timer service, not a record, so it is not counted here (actors.timerStats counts the cells).
+  pub made: u64;
+  /// Operations cancelRead and cancelWrite have asked to end.
+  pub cancelsAsked: u64;
+  /// Answers taken, their records dissolved.
+  pub takenAway: u64;
+  /// Records an await started: answeredHere + handedOver.
+  pub started: u64;
+  /// ...issued on the awaiting actor's thread (answered there, or left waiting)
+  pub answeredHere: u64;
+  /// ...handed to another thread to start: none is, so always 0.
+  pub handedOver: u64;
+  /// Handle entry locks that had to be waited for (iocore's Shared.contended)
+  pub contended: u64;
+  /// The size of one record (iocore's OpCore and aio's part)
+  pub recordBytes: u64;
+  /// Places taken in the table of handles: a socket or file each, until its close is done.
+  pub handles: u64;
+  /// Records in use past which an operation is refused (setRecordCeiling)
+  pub ceiling: u64;
+  /// Operations refused for it.
+  pub refused: u64;
 }
 
-// The pool's counts, and the two above: zero before the first record is taken
+/// The pool's counts, and the two above: zero before the first record is taken.
 pub fn opStats() OpStats {
   var started = 0u64;
   var here = 0u64;
@@ -2628,14 +2699,16 @@ pub fn opStats() OpStats {
     started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), handles, u64.from(pl.ceiling()), pl.refused())
 }
 
-// THE RECORD CEILING. Each operation holds a record from the call that makes it
-// until its answer is taken, and a waiting connection holds them while it is
-// idle. With n records in use, the next operation is refused: its answer is
-// Failed with iocore's recordsFullCode() (WSAENOBUFS, ENOBUFS), at once, and
-// nothing is started -- a refused accept leaves the connection in the listener's
-// backlog, so an accept loop waits a moment before asking again. n is 262,144
-// until set, and a greater n is read as that. A sleep on a worker takes no
-// record, so is never refused; closing a socket takes none either
+/// THE RECORD CEILING.
+///
+/// Each operation holds a record from the call that makes it
+/// until its answer is taken, and a waiting connection holds them while it is
+/// idle. With n records in use, the next operation is refused: its answer is
+/// Failed with iocore's recordsFullCode() (WSAENOBUFS, ENOBUFS), at once, and
+/// nothing is started -- a refused accept leaves the connection in the listener's
+/// backlog, so an accept loop waits a moment before asking again. n is 262,144
+/// until set, and a greater n is read as that. A sleep on a worker takes no
+/// record, so is never refused; closing a socket takes none either.
 pub fn setRecordCeiling(n: u32) {
   thePool().setCeiling(n);
 }
@@ -2648,8 +2721,11 @@ pub fn setRecordCeiling(n: u32) {
 
 // A listening socket, made through the shared table (iocore's callerListen)
 struct ListenJob {
+  /// The address to listen on.
   pub addr: SocketAddr;
+  /// The longest queue of connections the system keeps waiting to be accepted.
   pub backlog: i32;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2662,7 +2738,9 @@ struct ListenJob {
 
 // A UDP socket bound, as ListenJob
 struct BindUdpJob {
+  /// The address to bind.
   pub addr: SocketAddr;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2676,7 +2754,9 @@ struct BindUdpJob {
 // A pipe end adopted (PIPES ON THE WORKER PORT). The end's number was given away ('intoRaw') before the job was
 // made, and the table owns it from the adopt, whatever the result
 struct AdoptPipeJob {
+  /// The pipe end's system number (a HANDLE or a descriptor), which the table owns from the adopt.
   pub raw: usize;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2691,7 +2771,9 @@ struct AdoptPipeJob {
 // without being consumed, and only once the table took it: an Err drops it with the job (the child is ended and
 // reaped)
 struct AdoptChildJob {
+  /// The child process to adopt; it is let go once the table has taken it.
   pub proc: process.ChildProcess;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2707,7 +2789,9 @@ struct AdoptChildJob {
 
 // A socket's address
 struct LocalAddrJob {
+  /// The socket whose local address is asked.
   pub h: Handle;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2730,7 +2814,9 @@ fn unitResult(code: u32) Result[void, IoError] {
 
 // A socket's sending side finished
 struct ShutdownJob {
+  /// The socket whose sending side is finished.
   pub h: Handle;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2746,7 +2832,9 @@ struct ShutdownJob {
 
 // A socket's peer
 struct PeerAddrJob {
+  /// The connected socket whose peer address is asked.
   pub h: Handle;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2762,8 +2850,11 @@ struct PeerAddrJob {
 
 // A socket's keepalive set
 struct SetKeepAliveJob {
+  /// The socket the keepalive is set on.
   pub h: Handle;
+  /// The keepalive settings to apply.
   pub ka: KeepAlive;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2779,7 +2870,9 @@ struct SetKeepAliveJob {
 
 // A socket's keepalive read back
 struct KeepAliveJob {
+  /// The socket whose keepalive is read.
   pub h: Handle;
+  /// Where the answer goes.
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
@@ -2897,137 +2990,149 @@ fn resetHandle(h: Handle) {
 // Sockets
 // ---------------------------------------------------------------------------
 
-// What acceptFrom answers: the connection, and the address of its other end
+/// What acceptFrom answers: the connection, and the address of its other end.
 pub struct Accepted {
+  /// The accepted connection.
   pub sock: Socket;
+  /// The address of the connection's other end.
   pub peer: SocketAddr;
 }
 
-// A TCP socket (the package's header, A SOCKET): it moves, and dropping it
-// closes the socket
+/// A TCP socket (the package guide, A SOCKET): it moves, and dropping it
+/// closes the socket.
 pub struct Socket is Move, Sendable {
   h: Handle;
 
-  // A Socket naming nothing, which closes nothing: to swap one out of a
-  // Result, or into a field before one is there
+  /// A Socket naming nothing, which closes nothing: to swap one out of a
+  /// Result, or into a field before one is there.
   pub fn none() Socket {Socket(Handle.none())}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {h.isNone()}
 
-  // The iocore handle it names, in aio's table
+  /// The iocore handle it names, in aio's table.
   pub fn handle(self: &) Handle {h}
 
-  // The next connection on this listening socket
+  /// The next connection on this listening socket.
   pub fn accept(self: &) actors.Awaitable[Result[Socket, IoError]] {
     self.acceptIn(IoLimits.none())
   }
 
-  // The next connection, ended if lim says so (the package's header, CANCEL
-  // AND DEADLINES)
+  /// The next connection, ended if lim says so (the package guide, CANCEL
+  /// AND DEADLINES)
   pub fn acceptIn(self: &, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
     recAwaitable[Result[Socket, IoError]](takeRec(opAccept, diag.kindAccept, h, lim))
   }
 
-  // The next connection and its peer's address, which costs nothing more at
-  // the caller (the package's header, SOCKET CONTROLS)
+  /// The next connection and its peer's address, which costs nothing more at
+  /// the caller (the package guide, SOCKET CONTROLS)
   pub fn acceptFrom(self: &) actors.Awaitable[Result[Accepted, IoError]] {
     self.acceptFromIn(IoLimits.none())
   }
 
-  // The next connection and its peer, ended if lim says so
+  /// The next connection and its peer, ended if lim says so.
   pub fn acceptFromIn(self: &, lim: IoLimits) actors.Awaitable[Result[Accepted, IoError]] {
     recAwaitable[Result[Accepted, IoError]](takeRec(opAcceptFrom, diag.kindAccept, h, lim))
   }
 
-  // What arrives, appended to buf, which is moved in and comes back in the
-  // answer; at the clean end of the stream, buf comes back as it was. A buf
-  // with no room fails (InvalidInput)
+  /// What arrives, appended to buf, which is moved in and comes back in the
+  /// answer; at the clean end of the stream, buf comes back as it was. A buf
+  /// with no room fails (InvalidInput)
   pub fn readBuf overload read(self: &, buf: IoBuf) actors.Awaitable[Result[IoBuf, IoError]] {
     self.readBufIn(buf, IoLimits.none())
   }
 
-  // A read ended if lim says so; then the buffer goes home to its pool
+  /// A read ended if lim says so; then the buffer goes home to its pool.
   pub fn readBufIn overload readIn(self: &, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
     let p = takeRec(opRecv, diag.kindRecv, h, lim);
     setBuf(p as *OpCore, Some[IoBuf](buf));
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
-  // What arrives, in a buffer the I/O side takes: the caller holds none, and
-  // none is held while the read waits for the connection to be heard from
-  // (the package's header, READS WITH NO BUFFER). The buffer is 4 KiB and
-  // comes back in the answer like a read's; at the clean end of the stream it
-  // comes back empty
+  /// What arrives, in a buffer the I/O side takes: the caller holds none, and
+  /// none is held while the read waits for the connection to be heard from
+  /// (the package guide, READS WITH NO BUFFER).
+  ///
+  /// The buffer is 4 KiB and
+  /// comes back in the answer like a read's; at the clean end of the stream it
+  /// comes back empty.
   pub fn readAny overload read(self: &) actors.Awaitable[Result[IoBuf, IoError]] {
     self.readAnyIn(IoLimits.none())
   }
 
-  // A read with no buffer, ended if lim says so
+  /// A read with no buffer, ended if lim says so.
   pub fn readAnyIn overload readIn(self: &, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
     self.readRoomIn(defaultRoom(), lim)
   }
 
-  // A read with no buffer, the buffer made with room for at least 'room'
-  // bytes (the pools' block that fits): for a layer that knows what it wants,
-  // a TLS session's record is 16 KiB
+  /// A read with no buffer, the buffer made with room for at least `room`
+  /// bytes (the pools' block that fits): for a layer that knows what it wants,
+  /// a TLS session's record is 16 KiB.
   pub fn readRoom overload read(self: &, room: usize) actors.Awaitable[Result[IoBuf, IoError]] {
     self.readRoomIn(room, IoLimits.none())
   }
 
+  /// Reads room in.
   pub fn readRoomIn overload readIn(self: &, room: usize, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
     let p = takeRec(opRecvAny, diag.kindRecvReady, h, lim);
     (*p).ask.arg = u64.from(room);
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
-  // All of buf, which is moved in and goes home once sent: the count
+  /// All of buf, which is moved in and goes home once sent: the count.
   pub fn writeBuf overload write(self: &, buf: IoBuf) actors.Awaitable[Result[usize, IoError]] {
     self.writeBufIn(buf, IoLimits.none())
   }
 
-  // A write ended if lim says so, part of buf perhaps sent
+  /// A write ended if lim says so, part of buf perhaps sent.
   pub fn writeBufIn overload writeIn(self: &, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[usize, IoError]] {
     let p = takeRec(opSend, diag.kindSend, h, lim);
     setBuf(p as *OpCore, Some[IoBuf](buf));
     recAwaitable[Result[usize, IoError]](p)
   }
 
-  // Every byte of the chain's segments, in order, in one operation (a gather
-  // send): the count. The chain is moved in and goes home once sent, whatever
-  // the answer, as write's buffer does. An empty chain answers Ok(0). Cancel,
-  // deadline, close and cancelWrite behave as for write. (Name proposed: the
-  // overload write(chain); the alternative is a name of its own, writeChain)
+  /// Every byte of the chain's segments, in order, in one operation (a gather
+  /// send): the count.
+  ///
+  /// The chain is moved in and goes home once sent, whatever
+  /// the answer, as write's buffer does. An empty chain answers Ok(0). Cancel,
+  /// deadline, close and cancelWrite behave as for write. (Name proposed: the
+  /// overload write(chain); the alternative is a name of its own, writeChain)
   pub fn writeChain overload write(self: &, bufs: Chain) actors.Awaitable[Result[usize, IoError]] {
     self.writeChainIn(bufs, IoLimits.none())
   }
 
-  // A gather ended if lim says so, part of the chain perhaps sent
+  /// A gather ended if lim says so, part of the chain perhaps sent.
   pub fn writeChainIn overload writeIn(self: &, bufs: Chain, lim: IoLimits) actors.Awaitable[Result[usize, IoError]] {
     let p = takeRec(opSend, diag.kindSend, h, lim);
     setChain(p as *OpCore, bufs);
     recAwaitable[Result[usize, IoError]](p)
   }
 
-  // Ask every read (and accept) in flight on this socket to end (the package's
-  // header, ONE DIRECTION OF A HANDLE): each is answered Cancelled, as a
-  // group's cancel answers it, with its buffer given back. One made and not
-  // yet started by its 'await' is not affected. From any thread, idempotent
+  /// Ask every read (and accept) in flight on this socket to end (the package's
+  /// header, ONE DIRECTION OF A HANDLE): each is answered Cancelled, as a
+  /// group's cancel answers it, with its buffer given back.
+  ///
+  /// One made and not
+  /// yet started by its `await` is not affected. From any thread, idempotent.
   pub fn cancelRead(self: &) {
     cancelSide(h, false);
   }
 
-  // The same for every write in flight
+  /// The same for every write in flight.
   pub fn cancelWrite(self: &) {
     cancelSide(h, true);
   }
 
-  // Close the connection abortively and consume the Socket: the peer sees the
-  // connection reset, and what was not yet sent is dropped. Every operation in
-  // flight on it is answered Cancelled, as a close's are. Done as a close is
-  // (the package's header, TCP ON THE WORKER PORT). No answer, from any thread;
-  // no later call can reach the socket, the Socket being gone. A listening
-  // socket is closed as usual
-  // (the package's header, SOCKET CONTROLS)
+  /// Close the connection abortively and consume the Socket: the peer sees the
+  /// connection reset, and what was not yet sent is dropped.
+  ///
+  /// Every operation in
+  /// flight on it is answered Cancelled, as a close's are. Done as a close is
+  /// (the package guide, TCP ON THE WORKER PORT). No answer, from any thread;
+  /// no later call can reach the socket, the Socket being gone. A listening
+  /// socket is closed as usual
+  /// (the package guide, SOCKET CONTROLS)
   pub fn reset(self) {
     var me = self;
     let hh = me.h;
@@ -3035,41 +3140,45 @@ pub struct Socket is Move, Sendable {
     resetHandle(hh);
   }
 
-  // The address the socket is bound to: a listening socket's port, where the
-  // system chose it. Err: InvalidInput for a Socket naming nothing, and for one
-  // dropped before the 'await' starts this. Done on the calling worker
+  /// The address the socket is bound to: a listening socket's port, where the
+  /// system chose it. Err: InvalidInput for a Socket naming nothing, and for one
+  /// dropped before the `await` starts this. Done on the calling worker.
   pub fn localAddr(self: &) actors.Awaitable[Result[SocketAddr, IoError]] {
     controlAwaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
   }
 
-  // The sending side finished (a half-close): what was sent goes, then TCP's
-  // FIN, so that the peer's read ends at the clean end of the stream while
-  // this side still reads. Call it once the last write is answered: aio does
-  // not order it behind a write in flight (the package's header, SOCKET
-  // CONTROLS). A later write fails with the system's error. Err: the system's,
-  // InvalidInput for a listening socket or a Socket naming nothing. Done on
-  // the calling worker
+  /// The sending side finished (a half-close): what was sent goes, then TCP's
+  /// FIN, so that the peer's read ends at the clean end of the stream while
+  /// this side still reads.
+  ///
+  /// Call it once the last write is answered: aio does
+  /// not order it behind a write in flight (the package guide, SOCKET
+  /// CONTROLS). A later write fails with the system's error. Err: the system's,
+  /// InvalidInput for a listening socket or a Socket naming nothing. Done on
+  /// the calling worker.
   pub fn closeWrite(self: &) actors.Awaitable[Result[void, IoError]] {
     controlAwaitable[ShutdownJob, Result[void, IoError]](ShutdownJob(h, actors.Reply()))
   }
 
-  // The address of the connected socket's other end. Err: InvalidInput for a
-  // listening socket or a Socket naming nothing; the system's for a peer that
-  // has gone. Done on the calling worker
+  /// The address of the connected socket's other end. Err: InvalidInput for a
+  /// listening socket or a Socket naming nothing; the system's for a peer that
+  /// has gone. Done on the calling worker.
   pub fn peerAddr(self: &) actors.Awaitable[Result[SocketAddr, IoError]] {
     controlAwaitable[PeerAddrJob, Result[SocketAddr, IoError]](PeerAddrJob(h, actors.Reply()))
   }
 
-  // TCP keepalive on the connected socket, as iocore's KeepAlive says (probes
-  // 0, KeepAlive.off(), turns it off). Err: the system's number of the option
-  // refused, InvalidInput for a listening socket or a Socket naming nothing.
-  // Windows has no userTimeout and ignores it. Done on the calling worker
+  /// TCP keepalive on the connected socket, as iocore's KeepAlive says (probes
+  /// 0, KeepAlive.off(), turns it off).
+  ///
+  /// Err: the system's number of the option
+  /// refused, InvalidInput for a listening socket or a Socket naming nothing.
+  /// Windows has no userTimeout and ignores it. Done on the calling worker.
   pub fn setKeepAlive(self: &, ka: KeepAlive) actors.Awaitable[Result[void, IoError]] {
     controlAwaitable[SetKeepAliveJob, Result[void, IoError]](SetKeepAliveJob(h, ka, actors.Reply()))
   }
 
-  // The socket's keepalive as the system reads it back (probes 0 when off).
-  // Errors as setKeepAlive's
+  /// The socket's keepalive as the system reads it back (probes 0 when off).
+  /// Errors as setKeepAlive's.
   pub fn keepAlive(self: &) actors.Awaitable[Result[KeepAlive, IoError]] {
     controlAwaitable[KeepAliveJob, Result[KeepAlive, IoError]](KeepAliveJob(h, actors.Reply()))
   }
@@ -3083,112 +3192,126 @@ pub struct Socket is Move, Sendable {
 // UDP sockets
 // ---------------------------------------------------------------------------
 
-// A datagram received: its bytes, in the buffer the receive was given, and the
-// address it came from
+/// A datagram received: its bytes, in the buffer the receive was given, and the
+/// address it came from.
 pub struct Datagram {
+  /// The received bytes, in the buffer the receive was given.
   pub buf: IoBuf;
+  /// The address the datagram came from.
   pub from: SocketAddr;
 }
 
-// What a failed recvMany answers: why ('error'), and the batch it was given,
-// back with the answer so that its owner never loses its block ('batch': None
-// only in the one bad case, where the kernel still holds it, Windows' alone).
-// 'slot' is, for the refusal of a batch (InvalidInput), its first used slot with
-// no room; u32's maximum otherwise
+/// What a failed recvMany answers: why (`error`), and the batch it was given,
+/// back with the answer so that its owner never loses its block (`batch`: None
+/// only in the one bad case, where the kernel still holds it, Windows' alone).
+///
+/// `slot` is, for the refusal of a batch (InvalidInput), its first used slot with
+/// no room; u32's maximum otherwise.
 pub struct RecvFailed is Sendable {
+  /// Why the receive failed.
   pub error: IoError;
+  /// The batch the receive was given, back for reuse; None only in the one bad case where the
+  /// kernel still holds it (Windows).
   pub batch: Option[Uni[DatagramBatch]];
+  /// For a refused batch, its first used slot with no room; u32's maximum otherwise.
   pub slot: u32;
 }
 
-// A UDP socket of aio's table (the package's header, A UDP SOCKET): a
-// kind of its own beside Socket and File, so that a stream operation on it, or
-// a datagram operation on a TCP socket, does not compile. It moves, and
-// dropping it closes the socket
+/// A UDP socket of aio's table (the package guide, A UDP SOCKET): a
+/// kind of its own beside Socket and File, so that a stream operation on it, or
+/// a datagram operation on a TCP socket, does not compile.
+///
+/// It moves, and
+/// dropping it closes the socket.
 pub struct UdpSocket is Move, Sendable {
   h: Handle;
 
-  // A UdpSocket naming nothing, which closes nothing: to swap one out of a
-  // Result, or into a field before one is there
+  /// A UdpSocket naming nothing, which closes nothing: to swap one out of a
+  /// Result, or into a field before one is there.
   pub fn none() UdpSocket {UdpSocket(Handle.none())}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {h.isNone()}
 
-  // The iocore handle it names, in aio's table
+  /// The iocore handle it names, in aio's table.
   pub fn handle(self: &) Handle {h}
 
-  // The next datagram to arrive, appended to buf, which is moved in and comes
-  // back in the answer with the sender's address. A datagram of no bytes is a
-  // datagram (the buffer's length is unchanged). A datagram longer than buf's
-  // room is the error Truncated, the rest of it lost, and the buffer goes
-  // home to its pool, as a failed read's does. A buf with no room fails
-  // (InvalidInput)
+  /// The next datagram to arrive, appended to buf, which is moved in and comes
+  /// back in the answer with the sender's address.
+  ///
+  /// A datagram of no bytes is a
+  /// datagram (the buffer's length is unchanged). A datagram longer than buf's
+  /// room is the error Truncated, the rest of it lost, and the buffer goes
+  /// home to its pool, as a failed read's does. A buf with no room fails
+  /// (InvalidInput)
   pub fn recvFrom(self: &, buf: IoBuf) actors.Awaitable[Result[Datagram, IoError]] {
     self.recvFromIn(buf, IoLimits.none())
   }
 
-  // A receive ended if lim says so; then the buffer goes home to its pool
+  /// A receive ended if lim says so; then the buffer goes home to its pool.
   pub fn recvFromIn(self: &, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[Datagram, IoError]] {
     let p = takeRec(opRecvFrom, diag.kindRecvFrom, h, lim);
     setBuf(p as *OpCore, Some[IoBuf](buf));
     recAwaitable[Result[Datagram, IoError]](p)
   }
 
-  // The next datagram to arrive and every other one already waiting, up to
-  // the batch's slots (at most 64), each appended to a slot's buffer. The
-  // batch, the receiver's own kept for life, is moved in and comes back, the
-  // same block by pointer: its first count() slots hold one datagram each (in
-  // arrival order, the sender in from(k)); the owner swaps each filled buffer
-  // out (swapOut) and sends it on. It waits for one datagram and never for a
-  // second. A datagram longer than its buffer's room is there cut to it,
-  // wasCut(k) true: it does not end the batch, nor is it an error as
-  // recvFrom's is. A batch with a used slot that has no room fails
-  // (InvalidInput, 'slot' naming it). Once a datagram is taken the answer is
-  // Ok. The batch comes back on failure too (RecvFailed's 'batch'; None only
-  // in the Windows bad case). Made and not awaited, the receive drops the
-  // batch. Windows answers one datagram a call (the same answer type; a
-  // caller's loop is the same on both systems)
+  /// The next datagram to arrive and every other one already waiting, up to
+  /// the batch's slots (at most 64), each appended to a slot's buffer.
+  ///
+  /// The
+  /// batch, the receiver's own kept for life, is moved in and comes back, the
+  /// same block by pointer: its first count() slots hold one datagram each (in
+  /// arrival order, the sender in from(k)); the owner swaps each filled buffer
+  /// out (swapOut) and sends it on. It waits for one datagram and never for a
+  /// second. A datagram longer than its buffer's room is there cut to it,
+  /// wasCut(k) true: it does not end the batch, nor is it an error as
+  /// recvFrom's is. A batch with a used slot that has no room fails
+  /// (InvalidInput, `slot` naming it). Once a datagram is taken the answer is
+  /// Ok. The batch comes back on failure too (RecvFailed's `batch`; None only
+  /// in the Windows bad case). Made and not awaited, the receive drops the
+  /// batch. Windows answers one datagram a call (the same answer type; a
+  /// caller's loop is the same on both systems)
   pub fn recvMany(self: &, batch: Uni[DatagramBatch]) actors.Awaitable[Result[Uni[DatagramBatch], RecvFailed]] {
     self.recvManyIn(batch, IoLimits.none())
   }
 
-  // A receive ended if lim says so; the batch comes back in the answer
+  /// A receive ended if lim says so; the batch comes back in the answer.
   pub fn recvManyIn(self: &, batch: Uni[DatagramBatch], lim: IoLimits) actors.Awaitable[Result[Uni[DatagramBatch], RecvFailed]] {
     let p = takeRec(opRecvMany, diag.kindRecvMany, h, lim);
     setBatch(p as *OpCore, batch);
     recAwaitable[Result[Uni[DatagramBatch], RecvFailed]](p)
   }
 
-  // All of buf as one datagram to addr, buf moved in and going home once sent:
-  // the count, its length. UDP promises no delivery: the answer says the
-  // system took the datagram. One too large for the network fails (Other)
+  /// All of buf as one datagram to addr, buf moved in and going home once sent:
+  /// the count, its length. UDP promises no delivery: the answer says the
+  /// system took the datagram. One too large for the network fails (Other)
   pub fn sendTo(self: &, addr: SocketAddr, buf: IoBuf) actors.Awaitable[Result[usize, IoError]] {
     self.sendToIn(addr, buf, IoLimits.none())
   }
 
-  // A send ended if lim says so
+  /// A send ended if lim says so.
   pub fn sendToIn(self: &, addr: SocketAddr, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[usize, IoError]] {
     sendToOn(h, addr, buf, lim)
   }
 
-  // This socket's sending side, a UdpSender: plain data, copied to as many
-  // holders as want to send. It does not own the socket and never closes it;
-  // this UdpSocket does, when dropped. UdpSender.none() for a UdpSocket.none()
+  /// This socket's sending side, a UdpSender: plain data, copied to as many
+  /// holders as want to send. It does not own the socket and never closes it;
+  /// this UdpSocket does, when dropped. UdpSender.none() for a UdpSocket.none()
   pub fn sender(self: &) UdpSender {UdpSender(h)}
 
-  // Ask every receive in flight on this socket to end, as Socket's cancelRead
+  /// Ask every receive in flight on this socket to end, as Socket's cancelRead.
   pub fn cancelRead(self: &) {
     cancelSide(h, false);
   }
 
-  // The same for every send in flight, those through a UdpSender of this
-  // socket included (they name the same handle)
+  /// The same for every send in flight, those through a UdpSender of this
+  /// socket included (they name the same handle)
   pub fn cancelWrite(self: &) {
     cancelSide(h, true);
   }
 
-  // The address the socket is bound to: its port, where the system chose it. As
-  // Socket's localAddr, done on the calling worker
+  /// The address the socket is bound to: its port, where the system chose it. As
+  /// Socket's localAddr, done on the calling worker.
   pub fn localAddr(self: &) actors.Awaitable[Result[SocketAddr, IoError]] {
     controlAwaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
   }
@@ -3209,27 +3332,30 @@ fn sendToOn(h: Handle, addr: SocketAddr, buf: IoBuf, lim: IoLimits) actors.Await
   recAwaitable[Result[usize, IoError]](p)
 }
 
-// A UdpSocket's sending side, for many holders: plain data, copied freely as a
-// Handle is. It does not own the socket and never closes it; the UdpSocket it
-// came from (u.sender()) does, when dropped. A send after that close answers
-// InvalidInput, whatever else has been bound since
+/// A UdpSocket's sending side, for many holders: plain data, copied freely as a
+/// Handle is.
+///
+/// It does not own the socket and never closes it; the UdpSocket it
+/// came from (u.sender()) does, when dropped. A send after that close answers
+/// InvalidInput, whatever else has been bound since.
 pub struct UdpSender is Sendable {
   h: Handle;
 
-  // A UdpSender naming nothing: every send through it answers InvalidInput
+  /// A UdpSender naming nothing: every send through it answers InvalidInput.
   pub fn none() UdpSender {UdpSender(Handle.none())}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {h.isNone()}
 
-  // The iocore handle it names, as UdpSocket.handle
+  /// The iocore handle it names, as UdpSocket.handle.
   pub fn handle(self: &) Handle {h}
 
-  // All of buf as one datagram to addr, as UdpSocket.sendTo
+  /// All of buf as one datagram to addr, as UdpSocket.sendTo.
   pub fn sendTo(self: &, addr: SocketAddr, buf: IoBuf) actors.Awaitable[Result[usize, IoError]] {
     sendToOn(h, addr, buf, IoLimits.none())
   }
 
-  // A send ended if lim says so
+  /// A send ended if lim says so.
   pub fn sendToIn(self: &, addr: SocketAddr, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[usize, IoError]] {
     sendToOn(h, addr, buf, lim)
   }
@@ -3239,28 +3365,29 @@ pub struct UdpSender is Sendable {
 // Files
 // ---------------------------------------------------------------------------
 
-// A file of aio's table (the package's header, A FILE): it moves, and
-// dropping it closes the file
+/// A file of aio's table (the package guide, A FILE): it moves, and
+/// dropping it closes the file.
 pub struct File is Move, Sendable {
   h: Handle;
 
-  // A File naming nothing, which closes nothing: to swap one out of a
-  // Result, or into a field before one is there
+  /// A File naming nothing, which closes nothing: to swap one out of a
+  /// Result, or into a field before one is there.
   pub fn none() File {File(Handle.none())}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {h.isNone()}
 
-  // The iocore handle it names, in aio's table
+  /// The iocore handle it names, in aio's table.
   pub fn handle(self: &) Handle {h}
 
-  // What is in the file from byte offset 'at', appended to buf, which is moved
-  // in and comes back in the answer; from the end of the file or past it, buf
-  // comes back as it was. A buf with no room fails (InvalidInput)
+  /// What is in the file from byte offset `at`, appended to buf, which is moved
+  /// in and comes back in the answer; from the end of the file or past it, buf
+  /// comes back as it was. A buf with no room fails (InvalidInput)
   pub fn readAt(self: &, at: u64, buf: IoBuf) actors.Awaitable[Result[IoBuf, IoError]] {
     self.readAtIn(at, buf, IoLimits.none())
   }
 
-  // A read ended if lim says so; then the buffer goes home to its pool
+  /// A read ended if lim says so; then the buffer goes home to its pool.
   pub fn readAtIn(self: &, at: u64, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
     let p = takeRec(opReadAt, diag.kindReadAt, h, lim);
     setBuf(p as *OpCore, Some[IoBuf](buf));
@@ -3268,14 +3395,14 @@ pub struct File is Move, Sendable {
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
-  // All of buf, which is moved in, at byte offset 'at'; buf comes back in the
-  // answer once written, its length the count. A failed write's buffer goes
-  // home to its pool, as a failed read's does
+  /// All of buf, which is moved in, at byte offset `at`; buf comes back in the
+  /// answer once written, its length the count. A failed write's buffer goes
+  /// home to its pool, as a failed read's does.
   pub fn writeAt(self: &, at: u64, buf: IoBuf) actors.Awaitable[Result[IoBuf, IoError]] {
     self.writeAtIn(at, buf, IoLimits.none())
   }
 
-  // A write ended if lim says so, part of buf perhaps written; then the buffer goes home
+  /// A write ended if lim says so, part of buf perhaps written; then the buffer goes home.
   pub fn writeAtIn(self: &, at: u64, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
     let p = takeRec(opWriteAt, diag.kindWriteAt, h, lim);
     setBuf(p as *OpCore, Some[IoBuf](buf));
@@ -3283,13 +3410,13 @@ pub struct File is Move, Sendable {
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
-  // Ask every read in flight on this file to end, as Socket's cancelRead (a
-  // file takes many reads at once: each is ended)
+  /// Ask every read in flight on this file to end, as Socket's cancelRead (a
+  /// file takes many reads at once: each is ended)
   pub fn cancelRead(self: &) {
     cancelSide(h, false);
   }
 
-  // The same for every write
+  /// The same for every write.
   pub fn cancelWrite(self: &) {
     cancelSide(h, true);
   }
@@ -3299,49 +3426,52 @@ pub struct File is Move, Sendable {
   }
 }
 
-// One end of a pipe in aio's table (iocore's PIPES): a child's standard output or error, as 'process.launch'
-// hands it back. It moves, and closes when it dies.
+/// One end of a pipe in aio's table (iocore's PIPES): a child's standard output or error, as `process.launch`
+/// hands it back. It moves, and closes when it dies.
 pub struct Pipe is Move, Sendable {
   h: Handle;
 
-  // A Pipe naming nothing, which closes nothing
+  /// A Pipe naming nothing, which closes nothing.
   pub fn none() Pipe {Pipe(Handle.none())}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {h.isNone()}
 
-  // The iocore handle it names, in aio's table
+  /// The iocore handle it names, in aio's table.
   pub fn handle(self: &) Handle {h}
 
-  // What the pipe holds, at most buf's room, appended to buf, which is moved in and comes back in the answer; an
-  // answer whose buffer gained nothing is the end of the stream (the other end closed and all it wrote read). A buf
-  // with no room fails (InvalidInput). The pipe's own capacity is the back-pressure: a writer waits while nobody reads
+  /// What the pipe holds, at most buf's room, appended to buf, which is moved in and comes back in the answer; an
+  /// answer whose buffer gained nothing is the end of the stream (the other end closed and all it wrote read). A buf
+  /// with no room fails (InvalidInput). The pipe's own capacity is the back-pressure: a writer waits while nobody reads.
   pub fn read(self: &, buf: IoBuf) actors.Awaitable[Result[IoBuf, IoError]] {
     self.readIn(buf, IoLimits.none())
   }
 
-  // A read ended if lim says so; then the buffer goes home to its pool
+  /// A read ended if lim says so; then the buffer goes home to its pool.
   pub fn readIn(self: &, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
     let p = takeRec(opPipeRead, diag.kindPipeRead, h, lim);
     setBuf(p as *OpCore, Some[IoBuf](buf));
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
-  // All of buf, which is moved in; buf comes back in the answer once written. A failed write's buffer goes home
+  /// All of buf, which is moved in; buf comes back in the answer once written. A failed write's buffer goes home.
   pub fn write(self: &, buf: IoBuf) actors.Awaitable[Result[IoBuf, IoError]] {
     self.writeIn(buf, IoLimits.none())
   }
 
+  /// Writes in.
   pub fn writeIn(self: &, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
     let p = takeRec(opPipeWrite, diag.kindPipeWrite, h, lim);
     setBuf(p as *OpCore, Some[IoBuf](buf));
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
-  // Ask every read (write) in flight on this pipe to end
+  /// Ask every read (write) in flight on this pipe to end.
   pub fn cancelRead(self: &) {
     cancelSide(h, false);
   }
 
+  /// Cancels write.
   pub fn cancelWrite(self: &) {
     cancelSide(h, true);
   }
@@ -3351,36 +3481,41 @@ pub struct Pipe is Move, Sendable {
   }
 }
 
-// How a child ended: its exit code, and on Linux the signal that ended it (then the code is 0); the signal is 0
-// otherwise and always on Windows
+/// How a child ended: its exit code, and on Linux the signal that ended it (then the code is 0); the signal is 0
+/// otherwise and always on Windows.
 pub struct ChildExit {
+  /// The child's exit code; 0 when a signal ended it (Linux).
   pub code: u32;
+  /// The signal that ended the child (Linux); 0 otherwise, and always on Windows.
   pub signal: u32;
 }
 
-// A child process in aio's table (iocore's CHILDREN): it moves, and closes when it dies.
+/// A child process in aio's table (iocore's CHILDREN): it moves, and closes when it dies.
 pub struct Child is Move, Sendable {
   h: Handle;
 
+  /// None.
   pub fn none() Child {Child(Handle.none())}
 
+  /// Whether it is none.
   pub fn isNone(self: &) bool {h.isNone()}
 
+  /// Handles.
   pub fn handle(self: &) Handle {h}
 
-  // The child's end, 'exited': Done when it has ended, with how. The child is waited for once: a second wait on the same
-  // Child fails (iocore's CHILDREN)
+  /// The child's end, `exited`: Done when it has ended, with how. The child is waited for once: a second wait on the same
+  /// Child fails (iocore's CHILDREN)
   pub fn exited(self: &) actors.Awaitable[Result[ChildExit, IoError]] {
     self.exitedIn(IoLimits.none())
   }
 
-  // A wait ended if lim says so; the child itself goes on
+  /// A wait ended if lim says so; the child itself goes on.
   pub fn exitedIn(self: &, lim: IoLimits) actors.Awaitable[Result[ChildExit, IoError]] {
     let p = takeRec(opWaitChild, diag.kindWaitChild, h, lim);
     recAwaitable[Result[ChildExit, IoError]](p)
   }
 
-  // Ask the wait in flight to end
+  /// Ask the wait in flight to end.
   pub fn cancelWait(self: &) {
     cancelSide(h, false);
   }
@@ -3390,28 +3525,32 @@ pub struct Child is Move, Sendable {
   }
 }
 
-// A pipe end ('process.Child.takeStdout', 'takeStderr' and 'takeStdin': 'adoptStdout', 'adoptStderr', 'adoptStdin') given to
-// aio's table, which owns it from then on; the end gives its number away ('intoRaw') here. Its reads and writes
-// are the worker threads', and it closes on the caller's thread (iocore, PIPES ON THE WORKER PORT)
+/// A pipe end (`process.Child.takeStdout`, `takeStderr` and `takeStdin`: `adoptStdout`, `adoptStderr`, `adoptStdin`) given to
+/// aio's table, which owns it from then on; the end gives its number away (`intoRaw`) here. Its reads and writes
+/// are the worker threads', and it closes on the caller's thread (iocore, PIPES ON THE WORKER PORT)
 pub fn adoptStdout(end: process.ChildStdout) actors.Awaitable[Result[Pipe, IoError]] {
   controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
 }
+/// Adopt stderr.
 pub fn adoptStderr(end: process.ChildStderr) actors.Awaitable[Result[Pipe, IoError]] {
   controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
 }
+/// Adopt stdin.
 pub fn adoptStdin(end: process.ChildStdin) actors.Awaitable[Result[Pipe, IoError]] {
   controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
 }
 
-// A child process ('process.Child.takeProcess') given to aio's table (Windows' HANDLE is the table's from then
-// on, Linux's pid stays the caller's, the table owning a pidfd). If the adopt fails on Linux the ChildProcess
-// drops on the awaiting thread, which ends and reaps the child. Its waits are the worker threads', and it is
-// closed on the caller's thread (CHILDREN ON THE WORKER PORT)
+/// A child process (`process.Child.takeProcess`) given to aio's table (Windows' HANDLE is the table's from then
+/// on, Linux's pid stays the caller's, the table owning a pidfd).
+///
+/// If the adopt fails on Linux the ChildProcess
+/// drops on the awaiting thread, which ends and reaps the child. Its waits are the worker threads', and it is
+/// closed on the caller's thread (CHILDREN ON THE WORKER PORT)
 pub fn adoptChild(proc: process.ChildProcess) actors.Awaitable[Result[Child, IoError]] {
   controlAwaitable[AdoptChildJob, Result[Child, IoError]](AdoptChildJob(proc, actors.Reply()))
 }
 
-// The file at path, opened as access says (the package's header, A FILE)
+/// The file at path, opened as access says (the package guide, A FILE)
 pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoError]] {
   // The open is made by a blocking-pool thread, which registers the file worker-side: a slow open blocks no
   // worker (openWork)
@@ -3430,49 +3569,51 @@ pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoErr
   recAwaitable[Result[File, IoError]](p)
 }
 
-// A TCP socket listening at addr, for accept; port 0 has the system choose
-// one, which localAddr tells. The backlog is 128
+/// A TCP socket listening at addr, for accept; port 0 has the system choose
+/// one, which localAddr tells. The backlog is 128.
 pub fn listenPlain overload listen(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
   listenBacklog(addr, 128i32)
 }
 
-// The same, with room for 'backlog' connections not yet accepted (the system
-// may round or cap it)
+/// The same, with room for `backlog` connections not yet accepted (the system
+/// may round or cap it)
 pub fn listenBacklog overload listen(addr: SocketAddr, backlog: i32) actors.Awaitable[Result[Socket, IoError]] {
   controlAwaitable[ListenJob, Result[Socket, IoError]](ListenJob(addr, backlog, actors.Reply()))
 }
 
-// A UDP socket bound to addr, for recvFrom and sendTo; port 0 has the system
-// choose one, which localAddr tells
+/// A UDP socket bound to addr, for recvFrom and sendTo; port 0 has the system
+/// choose one, which localAddr tells.
 pub fn bindUdp(addr: SocketAddr) actors.Awaitable[Result[UdpSocket, IoError]] {
   controlAwaitable[BindUdpJob, Result[UdpSocket, IoError]](BindUdpJob(addr, actors.Reply()))
 }
 
-// How a connect is made
+/// How a connect is made.
 pub struct ConnectOptions {
-  // Report a refusal at once. Windows otherwise sends the SYN again for about
-  // 2 seconds before it says so; with this it sends one SYN only, so a lost one
-  // fails the connect too. Meant for a near target (loopback, one's own
-  // network). Linux reports a refusal at once either way
+  /// Report a refusal at once.
+  ///
+  /// Windows otherwise sends the SYN again for about
+  /// 2 seconds before it says so; with this it sends one SYN only, so a lost one
+  /// fails the connect too. Meant for a near target (loopback, one's own
+  /// network). Linux reports a refusal at once either way.
   pub refuseFast: bool;
 }
 
-// A TCP socket connected to addr
+/// A TCP socket connected to addr.
 pub fn connectPlain overload connect(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
   connectInPlain(addr, IoLimits.none())
 }
 
-// The same, made as opts says
+/// The same, made as opts says.
 pub fn connectOpts overload connect(addr: SocketAddr, opts: ConnectOptions) actors.Awaitable[Result[Socket, IoError]] {
   connectInOpts(addr, opts, IoLimits.none())
 }
 
-// A TCP socket connected to addr, ended if lim says so
+/// A TCP socket connected to addr, ended if lim says so.
 pub fn connectInPlain overload connectIn(addr: SocketAddr, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
   connectInOpts(addr, ConnectOptions(false), lim)
 }
 
-// The same, made as opts says
+/// The same, made as opts says.
 pub fn connectInOpts overload connectIn(addr: SocketAddr, opts: ConnectOptions, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
   let p = takeRec(opConnect, diag.kindConnect, Handle.none(), lim);
   (*p).core.setPeer(addr);
@@ -3486,15 +3627,17 @@ pub fn connectInOpts overload connectIn(addr: SocketAddr, opts: ConnectOptions, 
 
 const pumpRoom = 16384usize;
 
-// Copies bytes both ways between two connected sockets until both directions
-// have ended, then closes both (the package's header, THE PUMP). The Sockets
-// are moved in and are not given back. 'idle' of zero or less is no idle limit.
-// The pump starts at this call; the future is its end
+/// Copies bytes both ways between two connected sockets until both directions
+/// have ended, then closes both (the package guide, THE PUMP).
+///
+/// The Sockets
+/// are moved in and are not given back. `idle` of zero or less is no idle limit.
+/// The pump starts at this call; the future is its end.
 pub fn pump(a: Socket, b: Socket, idle: Duration) actors.Future[Result[void, IoError]] {
   pumpIn(a, b, idle, IoLimits.none())
 }
 
-// The same, ended also if lim says so
+/// The same, ended also if lim says so.
 pub fn pumpIn(a: Socket, b: Socket, idle: Duration, lim: IoLimits) actors.Future[Result[void, IoError]] {
   let g, d = lim.(group, deadline);
   var group = CancelGroup.until(d);
@@ -3517,6 +3660,7 @@ actor PumpTask {
   failure: Option[IoError];   // the first thing that went wrong
   abrupt: bool;               // that was a peer dropping its connection
 
+  /// Runs.
   pub async fn run(self) Result[void, IoError] {
     let forward = self.copy(true);
     let backward = self.copy(false);
@@ -3543,8 +3687,8 @@ actor PumpTask {
     result
   }
 
-  // One direction: forward is a to b. Each holds at most one buffer, so a slow
-  // reader holds back its sender
+  /// One direction: forward is a to b. Each holds at most one buffer, so a slow
+  /// reader holds back its sender.
   pub async fn copy(self, forward: bool) u32 {
     var going = true;
     while going {
@@ -3575,7 +3719,7 @@ actor PumpTask {
     0u32
   }
 
-  // The idle limit: sleep to where the last movement puts it, and look again
+  /// The idle limit: sleep to where the last movement puts it, and look again.
   pub async fn watch(self) u32 {
     var going = idle > Duration.fromMillis(0i64);
     while going {
@@ -3609,12 +3753,12 @@ actor PumpTask {
   }
 }
 
-// Pauses for d, counted from the 'await': Ok(nil) when it has passed
+/// Pauses for d, counted from the `await`: Ok(nil) when it has passed.
 pub fn sleep(d: Duration) actors.Awaitable[Result[void, IoError]] {
   sleepIn(d, IoLimits.none())
 }
 
-// A sleep ended if lim says so (the package's header, SLEEPING)
+/// A sleep ended if lim says so (the package guide, SLEEPING)
 pub fn sleepIn(d: Duration, lim: IoLimits) actors.Awaitable[Result[void, IoError]] {
   let ns = d.nanos();
   let pause = if ns > 0i64 {ns} else {0i64};
@@ -3641,12 +3785,12 @@ fn answerSleepCell(rp: &uni actors.Reply, outcome: u32) {
   }
 }
 
-// Pauses until the instant 'at' (one already past is Ok at once): Ok(nil)
+/// Pauses until the instant `at` (one already past is Ok at once): Ok(nil)
 pub fn sleepUntil(at: Instant) actors.Awaitable[Result[void, IoError]] {
   sleepUntilIn(at, IoLimits.none())
 }
 
-// A sleepUntil ended if lim says so (the package's header, SLEEPING)
+/// A sleepUntil ended if lim says so (the package guide, SLEEPING)
 pub fn sleepUntilIn(at: Instant, lim: IoLimits) actors.Awaitable[Result[void, IoError]] {
   if !ended.load() {
     match actors.timerAwaitable[Result[void, IoError]](at.nanos(), false, &lim.group, lim.deadline, &answerSleepCell) {
@@ -3685,17 +3829,19 @@ fn fillCall(c: &mut OpCore, op: Op) {
   }
 }
 
-// The addresses host names (a name, or an address as text), each with port,
-// looked up by iocore's 'resolveOp' on the pool's DNS lane (the package's
-// header, THE BLOCKING POOL'S WORK). A name with no address is the system's
-// failure (Winsock's number: 11001, WSAHOST_NOT_FOUND, for a name that is not
-// there)
+/// The addresses host names (a name, or an address as text), each with port,
+/// looked up by iocore's `resolveOp` on the pool's DNS lane (the package's
+/// header, THE BLOCKING POOL'S WORK).
+///
+/// A name with no address is the system's
+/// failure (Winsock's number: 11001, WSAHOST_NOT_FOUND, for a name that is not
+/// there)
 pub fn resolve(host: &str, port: u16 = 0u16) actors.Awaitable[Result[List[SocketAddr], IoError]] {
   resolveIn(host, port, IoLimits.none())
 }
 
-// A lookup ended if lim says so: a deadline past the grace answers TimedOut
-// while the lookup goes on
+/// A lookup ended if lim says so: a deadline past the grace answers TimedOut
+/// while the lookup goes on.
 pub fn resolveIn(host: &str, port: u16, lim: IoLimits) actors.Awaitable[Result[List[SocketAddr], IoError]] {
   let p = takeRec(opResolve, diag.kindCall, Handle.none(), lim);
   fillCall(&mut (*p).core, resolveOp(host, port, IoBuf(roomFor(host))));
@@ -3704,39 +3850,43 @@ pub fn resolveIn(host: &str, port: u16, lim: IoLimits) actors.Awaitable[Result[L
   recAwaitable[Result[List[SocketAddr], IoError]](p)
 }
 
-// A file's size, attributes and time of last write, by iocore's 'statOp' on
-// the pool's general lane; a path that is not there fails with NotFound
+/// A file's size, attributes and time of last write, by iocore's `statOp` on
+/// the pool's general lane; a path that is not there fails with NotFound.
 pub fn stat(path: &Path) actors.Awaitable[Result[FileStat, IoError]] {
   statIn(path, IoLimits.none())
 }
 
-// A query ended if lim says so
+/// A query ended if lim says so.
 pub fn statIn(path: &Path, lim: IoLimits) actors.Awaitable[Result[FileStat, IoError]] {
   let p = takeRec(opStat, diag.kindCall, Handle.none(), lim);
   fillCall(&mut (*p).core, statOp(path, Lane.general(), IoBuf(roomFor(path.view()))));
   recAwaitable[Result[FileStat, IoError]](p)
 }
 
-// What a pool call answers when its work is Done: the count its work returned
-// and the buffer, as the work left it
+/// What a pool call answers when its work is Done: the count its work returned
+/// and the buffer, as the work left it.
 pub struct CallDone {
+  /// The count the work returned.
   pub n: usize;
+  /// The buffer, as the work left it.
   pub buf: IoBuf;
 }
 
-// 'work(arg, &uni buf)' run on a thread of the blocking pool's 'lane' (iocore's
-// Op.Call; the package's header, THE BLOCKING POOL'S WORK), the buffer moved to
-// it and back. Done(n) answers Ok(CallDone(n, buf)); the work's Failed(code) is
-// the error of that system number; a lane whose queue is full answers
-// ResourceBusy at once. On any Err the buffer goes home
+/// `work(arg, &uni buf)` run on a thread of the blocking pool's `lane` (iocore's
+/// Op.Call; the package guide, THE BLOCKING POOL'S WORK), the buffer moved to
+/// it and back.
+///
+/// Done(n) answers Ok(CallDone(n, buf)); the work's Failed(code) is
+/// the error of that system number; a lane whose queue is full answers
+/// ResourceBusy at once. On any Err the buffer goes home.
 pub fn onPool(lane: Lane, work: WorkFn, arg: u64, buf: IoBuf) actors.Awaitable[Result[CallDone, IoError]] {
   onPoolIn(lane, work, arg, buf, IoLimits.none())
 }
 
-// A pool call ended if lim says so: one still queued is taken out by a cancel
-// or a deadline (Cancelled, TimedOut: it never runs); one running cannot be
-// stopped, and a deadline past the grace answers TimedOut while the work goes
-// on, its answer dropped
+/// A pool call ended if lim says so: one still queued is taken out by a cancel
+/// or a deadline (Cancelled, TimedOut: it never runs); one running cannot be
+/// stopped, and a deadline past the grace answers TimedOut while the work goes
+/// on, its answer dropped.
 pub fn onPoolIn(lane: Lane, work: WorkFn, arg: u64, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[CallDone, IoError]] {
   let p = takeRec(opCall, diag.kindCall, Handle.none(), lim);
   fillCall(&mut (*p).core, Op.Call(lane, work, arg, buf));
@@ -3766,6 +3916,7 @@ fn runAwaitable(isLine: bool, line: &str, args: List[String], opts: process.Opti
 
 // Collects one pipe of a run to its end, then hands the text to the driver
 actor RunReader {
+  /// Go.
   pub async fn go(self, p: Pipe, which: u32, boss: RunDriver) {
     var all = String();
     var more = true;
@@ -3799,12 +3950,14 @@ actor RunDriver {
   timedOut: bool;
   proc: Option[process.Child];
 
+  /// Inits.
   pub fn init(self: &new, isLine: bool, line: String, args: List[String], opts: process.Options, dir: Path, lim: IoLimits) {
     *self = Self(isLine: isLine, line: line, args: args, opts: opts, dir: dir, lim: lim,
       reply: None[actors.ReplyOf[Result[process.Output, IoError]]], outText: None[String], errText: None[String],
       exit: None[ChildExit], timedOut: false, proc: None[process.Child]);
   }
 
+  /// Go.
   pub async fn go(self, rp: actors.ReplyOf[Result[process.Output, IoError]]) {
     reply = Some[actors.ReplyOf[Result[process.Output, IoError]]](rp);
     var launched: Result[process.Child, process.ProcessError];
@@ -3921,7 +4074,7 @@ actor RunDriver {
     }
   }
 
-  // A pipe is read to its end
+  /// A pipe is read to its end.
   pub async fn piece(self, which: u32, text: String) {
     if which == 0u32 { outText = Some[String](text); } else { errText = Some[String](text); }
     self.check();
@@ -3970,34 +4123,35 @@ actor RunDriver {
   }
 }
 
-// Runs args[0] with the rest as its arguments, in the folder dir (the current
-// one if empty), and waits for it to end, as the process package's 'run': the
-// Output holds its exit code and what it wrote to its standard output and
-// standard error, apart; a program that could not be started is the Err
-// (NotFound for none of that name; its code the system's number).
-// The behaviour pauses meanwhile, and a thread of the blocking pool waits for
-// the child (the package's header, CHILD PROCESSES). 'opts' is the process
-// package's Options: a 'timeout' stops the child and everything it started;
-// its 'env', 'removeEnv' and 'clearEnv' give the child's environment. Its
-// 'input' is not supported by aio.run yet: a call with one panics, saying so
+/// Runs args[0] with the rest as its arguments, in the folder dir (the current
+/// one if empty), and waits for it to end, as the process package's `run`: the
+/// Output holds its exit code and what it wrote to its standard output and
+/// standard error, apart; a program that could not be started is the Err
+/// (NotFound for none of that name; its code the system's number).
+///
+/// The behaviour pauses meanwhile, and a thread of the blocking pool waits for
+/// the child (the package guide, CHILD PROCESSES). `opts` is the process
+/// package's Options: a `timeout` stops the child and everything it started;
+/// its `env`, `removeEnv` and `clearEnv` give the child's environment. Its
+/// `input` is not supported by aio.run yet: a call with one panics, saying so.
 pub fn run(args: &Array[String], opts: process.Options = process.Options(), dir: &Path = "") actors.Awaitable[Result[process.Output, IoError]] {
   runAwaitable(false, "", copyArgs(args), opts, dir, IoLimits.none())
 }
 
-// A run ended if lim says so: Cancelled or TimedOut at once, the child and
-// everything it started stopped (the package's header, CHILD PROCESSES, for the
-// 'crashReport: false' run, which is queued and not stopped)
+/// A run ended if lim says so: Cancelled or TimedOut at once, the child and
+/// everything it started stopped (the package guide, CHILD PROCESSES, for the
+/// `crashReport: false` run, which is queued and not stopped)
 pub fn runIn(args: &Array[String], opts: process.Options, dir: &Path, lim: IoLimits) actors.Awaitable[Result[process.Output, IoError]] {
   runAwaitable(false, "", copyArgs(args), opts, dir, lim)
 }
 
-// Runs a command line written out by hand, as the process package's 'runLine'
-// ('cmd /c ...' on Windows; the shell's '/bin/sh -c' line on Linux)
+/// Runs a command line written out by hand, as the process package's `runLine`
+/// (`cmd /c ...` on Windows; the shell's `/bin/sh -c` line on Linux)
 pub fn runLine(line: &str, opts: process.Options = process.Options(), dir: &Path = "") actors.Awaitable[Result[process.Output, IoError]] {
   runAwaitable(true, line, List[String](), opts, dir, IoLimits.none())
 }
 
-// A runLine ended if lim says so, as 'runIn'
+/// A runLine ended if lim says so, as `runIn`
 pub fn runLineIn(line: &str, opts: process.Options, dir: &Path, lim: IoLimits) actors.Awaitable[Result[process.Output, IoError]] {
   runAwaitable(true, line, List[String](), opts, dir, lim)
 }

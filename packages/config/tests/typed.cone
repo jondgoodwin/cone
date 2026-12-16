@@ -2,7 +2,7 @@ mod typed;
 
 import testing use *;
 import collections use String, List;
-import config use Settings, ConfigError, ErrorKind;
+import config use Settings, ConfigError, ConfigErrorKind;
 
 fn intText(s: &Settings, key: &str) String {
   match s.requireInt(key) {
@@ -81,7 +81,29 @@ fn main() i32 {
       expectStr(e.key.view(), "word", "error key");
       expectStr(e.value.view(), "abc", "error value");
       expectStr(e.origin.view(), "default", "error source");
-      expect(e.kind == ErrorKind.NotInteger, "error kind");
+      expect(e.kind == ConfigErrorKind.NotInteger, "error kind");
+    }
+  }
+
+  // toText on a missing key says only that it is not set
+  match s.requireInt("nokey") {
+    case is Ok { expect(false, "nokey is not set"); }
+    case let Err(e) {
+      var t = String();
+      e.toText(&uni t);
+      expectStr(t.view(), "nokey: is not set", "toText of a missing key");
+      expect(e.kind == ConfigErrorKind.Missing, "missing kind");
+    }
+  }
+
+  // A word is not a number: the NotNumber kind and its text through toText
+  match s.requireFloat("word") {
+    case is Ok { expect(false, "word is not a float"); }
+    case let Err(e) {
+      expect(e.kind == ConfigErrorKind.NotNumber, "NotNumber kind");
+      var t = String();
+      e.toText(&uni t);
+      expectStr(t.view(), "word: \"abc\" is not a number (from default)", "toText of NotNumber");
     }
   }
 
@@ -129,8 +151,8 @@ fn main() i32 {
   match l.requireList("nokey") { case is Ok { expect(false, "missing list"); } case is Err { expect(true, "missing list is an error"); } }
   var dl = List[String]();
   dl.push(String.from("x"));
-  expectInt(i64.from(l.listOrDefault("nokey", &dl).len()), 1i64, "list default");
-  expectInt(i64.from(l.listOrDefault("csv", &dl).len()), 3i64, "list present");
+  match l.listOrDefault("nokey", &dl) { case let Ok(v) { expectInt(i64.from(v.len()), 1i64, "list default"); } case is Err { expect(false, "listOrDefault absent"); } }
+  match l.listOrDefault("csv", &dl) { case let Ok(v) { expectInt(i64.from(v.len()), 3i64, "list present"); } case is Err { expect(false, "listOrDefault present"); } }
 
   // A default list keeps its items, even ones holding a comma
   var withComma = List[String]();

@@ -1,6 +1,6 @@
 // IN FLIGHT: what a shutdown waits for (GRACEFUL SHUTDOWN, actors.cone).
 //
-// 'waitForShutdown(grace)' waits for the whole runtime to go idle, which a
+// `waitForShutdown(grace)` waits for the whole runtime to go idle, which a
 // program with an operation that never ends (a metrics timer, an accept loop)
 // never does, and which says nothing about work a program counts for itself,
 // such as a connection. An InFlight is that count, with a cancel group over
@@ -15,7 +15,7 @@
 //
 // A job ends when its Ticket is dropped: the behaviour that holds it returns,
 // or the actor that keeps it in a field dies. Its work, if it can be cut,
-// looks at 't.group()' (isCancelled, an IoLimits within it, an
+// looks at `t.group()` (isCancelled, an IoLimits within it, an
 // orCancelledOp). The group is cancelled with Cause.Shutdown only when a
 // wait's grace runs out, never by the request: a request stops sources of new
 // work (each owner awaits shutdownRequested()), and the work already begun
@@ -24,51 +24,53 @@
 // A wait answers true only if every job finished. One cut off by the runtime's
 // stop, its Ticket not dropped before the stop began, did not.
 //
-// A wait blocks 'main' or a plain thread, and does not look at whether the
-// runtime is idle. 'main' then returns as ever, and finalAll ends what is left.
+// A wait blocks `main` or a plain thread, and does not look at whether the
+// runtime is idle. `main` then returns as ever, and finalAll ends what is left.
 // A job that never looks at the group and never ends is left running: after the
 // wait answers false, finalAll still waits for a behaviour that does not
 // return, as it always has.
-
+//
 // How long a wait whose grace has run out waits for the jobs it cancelled to
-// end, so that they can clean up before 'main' returns
+// end, so that they can clean up before `main` returns
 const cutAllowanceMillis = 1000i64;
 
 // How often a wait with no limit looks for the runtime's stop, which wakes no
 // tracker
 const stopLookMillis = 20i64;
 
+/// The shared count behind an [`InFlight`]: the tickets live and the ones dropped after the stop began.
 pub struct InFlightState is Sendable, Move {
   live: Atomic[u32];       // the Tickets not yet dropped; a wait sleeps on it
   late: Atomic[u32];       // the Tickets dropped once the stop had begun
 }
 
-// A count of the work in flight, and the cancel group that cuts it. Copying it
-// makes another handle on the same count
+/// A count of the work in flight, and the cancel group that cuts it. Copying it
+/// makes another handle on the same count
 pub struct InFlight {
   s: Arc[imm, InFlightState];
   stop: CancelGroup;
 
+  /// Makes an [`InFlight`] with nothing in flight and a new cancel group.
   pub fn make() InFlight {
     InFlight(Arc[imm, InFlightState](InFlightState(Atomic[u32].of(0u32), Atomic[u32].of(0u32))),
              CancelGroup.make())
   }
 
-  // One more job in flight, from any actor or thread
+  /// One more job in flight, from any actor or thread
   pub fn begin(self: &) Ticket {
     s.live.add(1u32);
     Ticket(s, stop)
   }
 
-  // The jobs in flight now
+  /// The jobs in flight now
   pub fn count(self: &) u32 {s.live.load()}
 
-  // The group cancelled when a wait's grace runs out
+  /// The group cancelled when a wait's grace runs out
   pub fn group(self: &) CancelGroup {stop}
 
-  // For 'main' or a plain thread: block until the program is asked to end,
-  // then until no job is in flight, however long that is. It returns, too,
-  // when the runtime's stop begins. True if every job finished
+  /// For `main` or a plain thread: block until the program is asked to end,
+  /// then until no job is in flight, however long that is. It returns, too,
+  /// when the runtime's stop begins. True if every job finished
   pub fn waitForShutdown(self: &) bool {
     awaitShutdownRequest();
     while true {
@@ -80,10 +82,11 @@ pub struct InFlight {
     s.late.load() == 0u32
   }
 
-  // The same, waiting at most 'grace' after the request for the jobs to end.
-  // True if every job finished. If the grace runs out, the group is cancelled
-  // (Cause.Shutdown), the jobs get a further second at most to end, and the
-  // answer is false
+  /// The same, waiting at most `grace` after the request for the jobs to end.
+  ///
+  /// True if every job finished. If the grace runs out, the group is cancelled
+  /// (Cause.Shutdown), the jobs get a further second at most to end, and the
+  /// answer is false
   pub fn waitForShutdownFor(self: &, grace: time.Duration) bool {
     awaitShutdownRequest();
     if awaitNone(&s.live, grace) {return s.late.load() == 0u32;}
@@ -93,12 +96,12 @@ pub struct InFlight {
   }
 }
 
-// One job in flight (InFlight.begin): dropping it ends the job
+/// One job in flight (InFlight.begin): dropping it ends the job
 pub struct Ticket is Move {
   s: Arc[imm, InFlightState];
   stop: CancelGroup;
 
-  // The group the job's own work is in, if it can be cut
+  /// The group the job's own work is in, if it can be cut
   pub fn group(self: &) CancelGroup {stop}
 
   fn final(self: &uni) {

@@ -47,19 +47,22 @@ import http2 use HeaderField, isSensitiveName, encodeInteger, huffmanEncode, huf
 // The numbers RFC 9204 and RFC 9114 fix
 // ---------------------------------------------------------------------------
 
-// What an entry costs beyond its name and value (section 3.2.1)
+/// What an entry costs beyond its name and value (section 3.2.1)
 pub const entryOverhead = 32usize;
 
-// How many entries the static table holds (Appendix A)
+/// How many entries the static table holds (Appendix A)
 pub const staticTableLen = 99usize;
 
-// The largest integer QPACK reads: 62 bits (section 4.1.1)
+/// The largest integer QPACK reads: 62 bits (section 4.1.1)
 pub const maxInteger = 0x3FFFFFFFFFFFFFFFu64;
 
-// The error codes (RFC 9204 section 6; RFC 9114 section 8.1)
+/// The error codes (RFC 9204 section 6; RFC 9114 section 8.1)
 pub const h3ClosedCriticalStream = 0x0104u64;
+/// QPACK_DECOMPRESSION_FAILED (0x200): a field section cannot be decoded.
 pub const qpackDecompressionFailed = 0x0200u64;
+/// QPACK_ENCODER_STREAM_ERROR (0x201): the encoder stream carries an invalid instruction.
 pub const qpackEncoderStreamError = 0x0201u64;
+/// QPACK_DECODER_STREAM_ERROR (0x202): the decoder stream carries an invalid instruction.
 pub const qpackDecoderStreamError = 0x0202u64;
 
 const noRef = 0xFFFFFFFFFFFFFFFFu64;       // no dynamic entry referenced yet
@@ -68,17 +71,23 @@ const noRef = 0xFFFFFFFFFFFFFFFFu64;       // no dynamic entry referenced yet
 // Configuration
 // ---------------------------------------------------------------------------
 
-// QPACK's bounds and choices, each a field to change (see the package's
-// header, QPACK BOUNDS)
+/// QPACK's bounds and choices, each a field to change (see the package's
+/// header, QPACK BOUNDS)
 pub struct QpackConfig {
-  pub maxTableCapacity: usize;      // the decoder's table: SETTINGS_QPACK_MAX_TABLE_CAPACITY
-  pub blockedStreams: usize;        // streams the decoder lets wait: SETTINGS_QPACK_BLOCKED_STREAMS
-  pub maxFieldSectionSize: usize;   // a decoded section past this is refused: SETTINGS_MAX_FIELD_SECTION_SIZE
-  pub encoderTableCapacity: usize;  // the most of the peer's table the encoder uses
-  pub maxUnacknowledgedSections: usize;  // past this many, the encoder names only the static table
-  pub huffman: bool;                // Huffman-code a string unless that is longer
+  /// The decoder's table: SETTINGS_QPACK_MAX_TABLE_CAPACITY.
+  pub maxTableCapacity: usize;
+  /// Streams the decoder lets wait: SETTINGS_QPACK_BLOCKED_STREAMS.
+  pub blockedStreams: usize;
+  /// A decoded section past this is refused: SETTINGS_MAX_FIELD_SECTION_SIZE.
+  pub maxFieldSectionSize: usize;
+  /// The most of the peer's table the encoder uses.
+  pub encoderTableCapacity: usize;
+  /// Past this many, the encoder names only the static table.
+  pub maxUnacknowledgedSections: usize;
+  /// Huffman-code a string unless that is longer.
+  pub huffman: bool;
 
-  // The defaults
+  /// A QpackConfig with every bound at its default: no dynamic table in either direction, no blocked streams, a 16384-byte field section limit, 1000 unacknowledged sections, and Huffman coding on.
   pub fn make() QpackConfig {
     QpackConfig(maxTableCapacity: 0usize, blockedStreams: 0usize, maxFieldSectionSize: 16384usize,
       encoderTableCapacity: 0usize, maxUnacknowledgedSections: 1000usize, huffman: true)
@@ -89,28 +98,32 @@ pub struct QpackConfig {
 // Errors
 // ---------------------------------------------------------------------------
 
-// What kind of failure (see the package's header, QPACK ERRORS)
+/// What kind of failure (see the package guide, QPACK ERRORS)
 pub enum QpackErrorKind {
-  Decompression,  // a field section breaks RFC 9204: QPACK_DECOMPRESSION_FAILED
+  /// A field section breaks RFC 9204: QPACK_DECOMPRESSION_FAILED.
+  Decompression,
   EncoderStream,  // the encoder stream does: QPACK_ENCODER_STREAM_ERROR
   DecoderStream,  // the decoder stream does: QPACK_DECODER_STREAM_ERROR
   StreamClosed,   // an instruction stream ended: H3_CLOSED_CRITICAL_STREAM
   TooLarge        // a section past maxFieldSectionSize: the one message is refused
 }
 
-// Why QPACK failed
+/// Why QPACK failed.
 pub struct QpackError is Error {
+  /// Which kind of failure it is; the kind decides the error code and whether the connection must end.
   pub kind: QpackErrorKind;
-  pub detail: String;           // what was wrong, one line
+  /// What was wrong, one line.
+  pub detail: String;
 
+  /// Makes a new QpackError.
   pub fn make(kind: QpackErrorKind, detail: &str) QpackError {QpackError(kind, String.from(detail))}
 
-  // Whether the connection must end. Every kind but TooLarge leaves the
-  // two ends' tables or streams out of step
+  /// Whether the connection must end. Every kind but TooLarge leaves the
+  /// two ends' tables or streams out of step.
   pub fn isConnectionError(self: &) bool {kind != QpackErrorKind.TooLarge}
 
-  // The HTTP/3 error code to close the connection with; None for TooLarge,
-  // which ends one message, as the HTTP/3 layer chooses
+  /// The HTTP/3 error code to close the connection with; None for TooLarge,
+  /// which ends one message, as the HTTP/3 layer chooses.
   pub fn code(self: &) Option[u64] {
     if kind == QpackErrorKind.Decompression {Some[u64](qpackDecompressionFailed)}
     else if kind == QpackErrorKind.EncoderStream {Some[u64](qpackEncoderStreamError)}
@@ -119,7 +132,7 @@ pub struct QpackError is Error {
     else {None}
   }
 
-  // 'encoder stream: an entry larger than the table's capacity'
+  /// 'encoder stream: an entry larger than the table's capacity'.
   pub fn toText(self: &, out: &uni TextOut) {
     if kind == QpackErrorKind.Decompression {out <- "decompression failed";}
     else if kind == QpackErrorKind.EncoderStream {out <- "encoder stream";}
@@ -133,18 +146,21 @@ pub struct QpackError is Error {
 // Integers (section 4.1.1)
 // ---------------------------------------------------------------------------
 
-// How reading an integer or a string ended
+/// How reading an integer or a string ended.
 pub enum WireStatus {
-  Done,         // read
+  /// Read.
+  Done,
   Short,        // the input ends inside it: on a stream, wait for more bytes
   Malformed,    // past 62 bits, or a bad Huffman string
   TooLong       // a string past the limit asked for: nothing read past its length
 }
 
-// Read an integer with an N-bit prefix (1 to 8) at src[*pos] into *value,
-// moving *pos past it. Malformed past 62 bits (which also bounds how many
-// continuation bytes are read); Short if the input ends first, *pos then
-// unspecified. Writing one is http2's encodeInteger, which takes 64 bits
+/// Read an integer with an N-bit prefix (1 to 8) at src[*pos] into *value,
+/// moving *pos past it.
+///
+/// Malformed past 62 bits (which also bounds how many
+/// continuation bytes are read); Short if the input ends first, *pos then
+/// unspecified. Writing one is http2's encodeInteger, which takes 64 bits.
 pub fn decodeInteger(src: &Array[u8], pos: &mut usize, prefixBits: u32, value: &mut u64) WireStatus {
   if *pos >= src.len {return WireStatus.Short;}
   let max = (1u64 << u64.from(prefixBits)) - 1u64;
@@ -175,10 +191,10 @@ pub fn decodeInteger(src: &Array[u8], pos: &mut usize, prefixBits: u32, value: &
 // Strings (section 4.1.2)
 // ---------------------------------------------------------------------------
 
-// Append s as a string literal whose length has an N-bit prefix and whose
-// Huffman flag is the bit above it, under 'flags' (the representation's own
-// high bits): Huffman-coded when 'huffman' is asked and that is no longer,
-// raw otherwise and when s is empty
+/// Append s as a string literal whose length has an N-bit prefix and whose
+/// Huffman flag is the bit above it, under `flags` (the representation's own
+/// high bits): Huffman-coded when `huffman` is asked and that is no longer,
+/// raw otherwise and when s is empty.
 pub fn encodeString(out: &mut List[u8], flags: u8, prefixBits: u32, s: &Array[u8], huffman: bool) {
   if huffman && s.len > 0usize {
     let n = huffmanEncodedLen(s);
@@ -202,12 +218,14 @@ fn huffmanBit(prefixBits: u32) u8 {u8.from(1u64 << u64.from(prefixBits))}
 // most 30 bits, and its padding at most 7
 fn huffmanLeast(n: u64) u64 {if n == 0u64 {0u64} else {(n * 8u64 - 7u64) / 30u64}}
 
-// Read the string literal at src[*pos] (an N-bit length prefix, the Huffman
-// flag above it), moving *pos past it, and append its bytes to out, at most
-// limit of them. Its declared length is checked against limit before a byte
-// of it is read or waited for: a raw string longer than limit, or a Huffman
-// string too long to decode to limit or less, is TooLong at once. Short if
-// the input ends inside it. 'why' is set when it is Malformed
+/// Read the string literal at src[*pos] (an N-bit length prefix, the Huffman
+/// flag above it), moving *pos past it, and append its bytes to out, at most
+/// limit of them.
+///
+/// Its declared length is checked against limit before a byte
+/// of it is read or waited for: a raw string longer than limit, or a Huffman
+/// string too long to decode to limit or less, is TooLong at once. Short if
+/// the input ends inside it. `why` is set when it is Malformed.
 pub fn decodeString(src: &Array[u8], pos: &'p mut usize, prefixBits: u32, limit: usize, out: &mut List[u8], why: &'w mut &'v str) WireStatus {
   if *pos >= src.len {return WireStatus.Short;}
   let huff = (src[*pos] & huffmanBit(prefixBits)) != 0u8;
@@ -257,16 +275,16 @@ fn skipString(src: &Array[u8], pos: &mut usize, prefixBits: u32, limit: usize) W
 // The field section prefix (section 4.5.1)
 // ---------------------------------------------------------------------------
 
-// The Required Insert Count as a section's prefix carries it: 0, or the
-// count modulo twice the most entries the decoder's table can hold, plus 1.
-// maxEntries is the decoder's SETTINGS_QPACK_MAX_TABLE_CAPACITY over 32
+/// The Required Insert Count as a section's prefix carries it: 0, or the
+/// count modulo twice the most entries the decoder's table can hold, plus 1.
+/// maxEntries is the decoder's SETTINGS_QPACK_MAX_TABLE_CAPACITY over 32.
 pub fn encodeRequiredInsertCount(ric: u64, maxEntries: u64) u64 {
   if ric == 0u64 {0u64} else {(ric % (2u64 * maxEntries)) + 1u64}
 }
 
-// The Required Insert Count a prefix's encoded value stands for, given the
-// decoder's maxEntries and its table's insert count: section 4.5.1.1's
-// algorithm, or why the value is impossible
+/// The Required Insert Count a prefix's encoded value stands for, given the
+/// decoder's maxEntries and its table's insert count: section 4.5.1.1's
+/// algorithm, or why the value is impossible.
 pub fn decodeRequiredInsertCount(encoded: u64, maxEntries: u64, insertCount: u64) Result[u64, &str] {
   if encoded == 0u64 {return Ok[u64, &str](0u64);}
   let full = 2u64 * maxEntries;
@@ -282,9 +300,9 @@ pub fn decodeRequiredInsertCount(encoded: u64, maxEntries: u64, insertCount: u64
   Ok[u64, &str](ric)
 }
 
-// Read a section's prefix at section[*pos], moving *pos past it: its
-// Required Insert Count and Base, given the decoder's maxEntries and its
-// table's insert count. "" or why it is malformed
+/// Read a section's prefix at section[*pos], moving *pos past it: its
+/// Required Insert Count and Base, given the decoder's maxEntries and its
+/// table's insert count. "" or why it is malformed.
 pub fn readPrefix(section: &Array[u8], pos: &mut usize, ric: &mut u64, base: &mut u64, maxEntries: u64, insertCount: u64) &str {
   var enc = 0u64;
   if decodeInteger(section, pos, 8u32, &mut enc) != WireStatus.Done {return "a section's prefix is cut off or past 62 bits";}
@@ -351,22 +369,27 @@ let staticValues: Array[&str, 99] = [
   "", "", "prefetch", "", "*", "1",
   "", "", "deny", "sameorigin"];
 
-// The static table's entry at index, 0 to 98: its name and its value
+/// The static table's entry at index, 0 to 98: its name and its value.
 pub fn staticName(index: usize) &str {staticNames[index]}
+/// Static value.
 pub fn staticValue(index: usize) &str {staticValues[index]}
 
-// Where a field was found in a table: 'found' when its name was; 'exact'
-// when its value was too; 'index' the entry's (absolute, in the dynamic table)
+/// Where a field was found in a table: `found` when its name was; `exact`
+/// when its value was too; `index` the entry's (absolute, in the dynamic table)
 pub struct TableHit {
+  /// Whether the table has an entry with the searched name.
   pub found: bool;
+  /// The matching entry's index: into the static table, or an absolute index in the dynamic one. Meaningless when found is false.
   pub index: u64;
+  /// Whether that entry's value matches too; false when only the name did.
   pub exact: bool;
 
+  /// None.
   pub fn none() TableHit {TableHit(false, 0u64, false)}
 }
 
-// The static table's entry holding this name and value, else the first
-// holding this name, else none
+/// The static table's entry holding this name and value, else the first
+/// holding this name, else none.
 pub fn staticFind(name: &Array[u8], value: &Array[u8]) TableHit {
   var named = TableHit.none();
   var i = 0usize;
@@ -401,10 +424,12 @@ struct Entry {
   value: String;
 }
 
-// A dynamic table as both ends hold it: entries by absolute index, the
-// oldest first, the sum of their sizes never past the capacity. Only the
-// encoder stream changes it, so the two ends' copies agree at each point of
-// that stream
+/// A dynamic table as both ends hold it: entries by absolute index, the
+/// oldest first, the sum of their sizes never past the capacity.
+///
+/// Only the
+/// encoder stream changes it, so the two ends' copies agree at each point of
+/// that stream.
 pub struct QpackTable {
   entries: Deque[Entry];    // entries[0] has absolute index 'dropped'
   used: usize;              // the sum of the entries' sizes
@@ -412,27 +437,35 @@ pub struct QpackTable {
   inserted: u64;            // the insert count: every entry ever added
   dropped: u64;             // how many have been evicted
 
+  /// Makes a new QpackTable.
   pub fn make() QpackTable {QpackTable(Deque[Entry](), 0usize, 0usize, 0u64, 0u64)}
 
+  /// Len.
   pub fn len(self: &) usize {entries.len()}
+  /// Size.
   pub fn size(self: &) usize {used}
+  /// Capacity.
   pub fn capacity(self: &) usize {cap}
+  /// Inserts count.
   pub fn insertCount(self: &) u64 {inserted}
+  /// Evicted count.
   pub fn evictedCount(self: &) u64 {dropped}
 
-  // Whether the entry of this absolute index is in the table
+  /// Whether the entry of this absolute index is in the table.
   pub fn has(self: &, abs: u64) bool {abs >= dropped && abs < inserted}
 
-  // The entry of absolute index abs (which 'has'): its name and value
+  /// The entry of absolute index abs (which `has`): its name and value.
   pub fn name(self: &, abs: u64) &str {entries[usize.from(abs - dropped)].name.view()}
+  /// Value.
   pub fn value(self: &, abs: u64) &Array[u8] {entries[usize.from(abs - dropped)].value.view()}
+  /// Entry size.
   pub fn entrySize(self: &, abs: u64) usize {
     let e = &entries[usize.from(abs - dropped)];
     e.name.len() + e.value.len() + entryOverhead
   }
 
-  // Among the entries below absolute index 'below', the newest holding this
-  // name and value, else the newest holding this name, else none
+  /// Among the entries below absolute index `below`, the newest holding this
+  /// name and value, else the newest holding this name, else none.
   pub fn find(self: &, name: &Array[u8], value: &Array[u8], below: u64) TableHit {
     var named = TableHit.none();
     var k = entries.len();
@@ -505,7 +538,8 @@ struct Outstanding {
 
 // How a field line of a section being built refers to the tables
 enum LineKind {
-  Static,           // indexed, static
+  /// Indexed, static.
+  Static,
   Dynamic,          // indexed, dynamic
   LiteralStatic,    // literal, the static table's name
   LiteralDynamic,   // literal, the dynamic table's name
@@ -519,8 +553,8 @@ struct Line {
   never: bool;      // the N bit
 }
 
-// One end of a direction of a connection: field lists in, field sections
-// out, and its encoder stream (see the package's header, THE ENCODER)
+/// One end of a direction of a connection: field lists in, field sections
+/// out, and its encoder stream (see the package guide, THE ENCODER)
 pub struct QpackEncoder {
   huffman: bool;
   want: usize;              // encoderTableCapacity
@@ -536,8 +570,8 @@ pub struct QpackEncoder {
   plan: List[Line];         // the section being built
   failed: bool;             // the decoder stream broke: every later input fails
 
-  // An encoder whose table is empty, of capacity 0, until the peer's
-  // SETTINGS say how large a table it has
+  /// An encoder whose table is empty, of capacity 0, until the peer's
+  /// SETTINGS say how large a table it has.
   pub fn make(cfg: &QpackConfig) QpackEncoder {
     QpackEncoder(huffman: cfg.huffman, want: cfg.encoderTableCapacity,
       maxSections: cfg.maxUnacknowledgedSections, peerMax: 0usize,
@@ -546,10 +580,12 @@ pub struct QpackEncoder {
       plan: List[Line](), failed: false)
   }
 
-  // The peer's SETTINGS arrived: its SETTINGS_QPACK_MAX_TABLE_CAPACITY and
-  // SETTINGS_QPACK_BLOCKED_STREAMS (0 for one it left out). The table takes
-  // the smaller of that capacity and encoderTableCapacity, and the encoder
-  // stream says so. SETTINGS come once: a later call changes nothing
+  /// The peer's SETTINGS arrived: its SETTINGS_QPACK_MAX_TABLE_CAPACITY and
+  /// SETTINGS_QPACK_BLOCKED_STREAMS (0 for one it left out).
+  ///
+  /// The table takes
+  /// the smaller of that capacity and encoderTableCapacity, and the encoder
+  /// stream says so. SETTINGS come once: a later call changes nothing.
   pub fn peerSettings(self: &mut, maxTableCapacity: usize, blockedStreams: usize) {
     if settled {return;}
     settled = true;
@@ -562,14 +598,14 @@ pub struct QpackEncoder {
     }
   }
 
-  // The table, as the peer's decoder holds it once the encoder stream so far
-  // arrives
+  /// The table, as the peer's decoder holds it once the encoder stream so far
+  /// arrives.
   pub fn dynamicTable(self: &) &QpackTable {&table}
 
-  // The Known Received Count: how many inserts the peer has said it has
+  /// The Known Received Count: how many inserts the peer has said it has.
   pub fn knownReceivedCount(self: &) u64 {known}
 
-  // How many streams have a section the peer may still be blocked on
+  /// How many streams have a section the peer may still be blocked on.
   pub fn blockingStreams(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -581,22 +617,24 @@ pub struct QpackEncoder {
     n
   }
 
-  // How many sections wait for the peer's acknowledgment
+  /// How many sections wait for the peer's acknowledgment.
   pub fn unacknowledgedSections(self: &) usize {sections.len()}
 
-  // Forget the section 'encode' just made for streamId, when the stream it was for was reset before a byte of it
-  // went out: its references and its blocked-stream slot are released as a Stream Cancellation would (RFC 9204
-  // 4.4.2), but only that newest section, since an earlier one on the stream may have gone out and will be
-  // acknowledged. The inserts it made stay: they went out on the encoder stream. 'before' is
-  // unacknowledgedSections() from before the encode: if unchanged, no section was made (it named nothing
-  // dynamic) and nothing is forgotten
+  /// Forget the section `encode` just made for streamId, when the stream it was for was reset before a byte of it
+  /// went out: its references and its blocked-stream slot are released as a Stream Cancellation would (RFC 9204
+  /// 4.4.2), but only that newest section, since an earlier one on the stream may have gone out and will be
+  /// acknowledged.
+  ///
+  /// The inserts it made stay: they went out on the encoder stream. `before` is
+  /// unacknowledgedSections() from before the encode: if unchanged, no section was made (it named nothing
+  /// dynamic) and nothing is forgotten.
   pub fn forgetNewest(self: &mut, streamId: u64, before: usize) {
     if sections.len() > before && sections[sections.len() - 1usize].streamId == streamId {
       sections.truncate(sections.len() - 1usize);
     }
   }
 
-  // Append the encoder-stream bytes not yet taken to out
+  /// Append the encoder-stream bytes not yet taken to out.
   pub fn pollTransmit(self: &mut, out: &mut List[u8]) {
     var i = 0usize;
     while i < toSend.len() {
@@ -606,14 +644,16 @@ pub struct QpackEncoder {
     toSend.clear();
   }
 
-  // Encode a whole field list as one field section for stream streamId,
-  // appended to out; any inserts it makes go to the encoder stream. A field
-  // that is an entry of the static table is sent as its index; one that is
-  // an entry of the dynamic table the peer may use is too; any other is
-  // inserted where it fits and referred to if the section may block, and
-  // otherwise sent as a literal naming a table's entry for the name where
-  // there is one. A sensitive field (by its flag or its name) is a literal
-  // never indexed, and is never inserted
+  /// Encode a whole field list as one field section for stream streamId,
+  /// appended to out; any inserts it makes go to the encoder stream.
+  ///
+  /// A field
+  /// that is an entry of the static table is sent as its index; one that is
+  /// an entry of the dynamic table the peer may use is too; any other is
+  /// inserted where it fits and referred to if the section may block, and
+  /// otherwise sent as a literal naming a table's entry for the name where
+  /// there is one. A sensitive field (by its flag or its name) is a literal
+  /// never indexed, and is never inserted.
   pub fn encode(self: &mut, streamId: u64, fields: &Array[HeaderField], out: &uni List[u8]) {
     plan.clear();
     // Past maxUnacknowledgedSections the peer is not acknowledging what it
@@ -685,19 +725,20 @@ pub struct QpackEncoder {
     if ric > 0u64 {sections.push(Outstanding(streamId, ric, refMin));}
   }
 
-  // Insert a field without referring to it (section 2.1.1.2's speculative
-  // insert, warming the table for sections to come): whether it was inserted.
-  // It is not when it is sensitive, already in the table, larger than the
-  // table, or room cannot be made without evicting an entry a section the
-  // peer has not acknowledged refers to
+  /// Insert a field without referring to it (section 2.1.1.2's speculative
+  /// insert, warming the table for sections to come): whether it was inserted.
+  ///
+  /// It is not when it is sensitive, already in the table, larger than the
+  /// table, or room cannot be made without evicting an entry a section the
+  /// peer has not acknowledged refers to.
   pub fn insert(self: &mut, name: &Array[u8], value: &Array[u8]) bool {
     if isSensitiveName(name) || table.find(name, value, table.insertCount()).exact {return false;}
     self.insertField(name, value, staticFind(name, value), noRef)
   }
 
-  // Insert a copy of the entry of absolute index abs as the newest (section
-  // 4.3.4), so sections may go on naming it while the old one ages out:
-  // whether it was inserted, which it is not when room cannot be made
+  /// Insert a copy of the entry of absolute index abs as the newest (section
+  /// 4.3.4), so sections may go on naming it while the old one ages out:
+  /// whether it was inserted, which it is not when room cannot be made.
   pub fn duplicate(self: &mut, abs: u64) bool {
     if !table.has(abs) || !self.makeRoom(table.entrySize(abs), noRef) {return false;}
     encodeInteger(&mut toSend, 0u8, 5u32, table.insertCount() - 1u64 - abs);
@@ -766,9 +807,9 @@ pub struct QpackEncoder {
     false
   }
 
-  // Decoder-stream bytes arrived: apply each whole instruction (an
-  // instruction cut off waits for the rest). Ok with the Known Received
-  // Count, or why the stream is broken: a connection error
+  /// Decoder-stream bytes arrived: apply each whole instruction (an
+  /// instruction cut off waits for the rest). Ok with the Known Received
+  /// Count, or why the stream is broken: a connection error.
   pub fn decoderInput(self: &mut, bytes: &Array[u8]) Result[u64, QpackError] {
     if failed {return Err[u64, QpackError](QpackError.make(QpackErrorKind.DecoderStream, "an earlier instruction failed"));}
     var i = 0usize;
@@ -807,8 +848,8 @@ pub struct QpackEncoder {
     Ok[u64, QpackError](known)
   }
 
-  // The decoder stream ended, which it must not before the connection does
-  // (section 4.2): the error to close the connection with
+  /// The decoder stream ended, which it must not before the connection does
+  /// (section 4.2): the error to close the connection with.
   pub fn decoderStreamClosed(self: &mut) QpackError {
     failed = true;
     QpackError.make(QpackErrorKind.StreamClosed, "the decoder stream closed")
@@ -841,16 +882,23 @@ pub struct QpackEncoder {
 // The decoder
 // ---------------------------------------------------------------------------
 
-// What decoding a section did
+/// What decoding a section did.
 pub enum Decoded {
-  pub struct Done {pub size: usize;}    // its fields were appended; the list's size
-  pub struct Blocked {}                 // it waits for inserts: see pollUnblocked
+  /// Its fields were appended; the list's size.
+  pub struct Done {
+    /// The section's size in bytes, as maxFieldSectionSize counts it.
+    pub size: usize;
+  }
+  /// It waits for inserts: see pollUnblocked.
+  pub struct Blocked {}
 }
 
-// A blocked section decoded once the inserts it waited for arrived
+/// A blocked section decoded once the inserts it waited for arrived.
 pub struct Unblocked {
+  /// The number of the stream whose blocked section this is.
   pub streamId: u64;
-  pub result: Result[usize, QpackError];  // as 'decode' gives, the list's size
+  /// As `decode` gives, the list's size.
+  pub result: Result[usize, QpackError];
 }
 
 // A section waiting for inserts, kept whole, its prefix read
@@ -862,8 +910,8 @@ struct Waiting {
   bytes: List[u8];
 }
 
-// The other end: field sections and the encoder stream in, field lists and
-// the decoder stream out (see the package's header, THE DECODER)
+/// The other end: field sections and the encoder stream in, field lists and
+/// the decoder stream out (see the package guide, THE DECODER)
 pub struct QpackDecoder {
   cfg: QpackConfig;
   table: QpackTable;
@@ -876,16 +924,17 @@ pub struct QpackDecoder {
   name: List[u8];           // a literal's name and value as they are read
   value: List[u8];
 
+  /// Makes a new QpackDecoder.
   pub fn make(cfg: QpackConfig) QpackDecoder {
     QpackDecoder(cfg: cfg, table: QpackTable.make(), pending: List[u8](),
       waiting: Deque[Waiting](), waitingBytes: 0usize, acked: 0u64, toSend: List[u8](), failed: false,
       name: List[u8](), value: List[u8]())
   }
 
-  // The table, as the peer's encoder holds it
+  /// The table, as the peer's encoder holds it.
   pub fn dynamicTable(self: &) &QpackTable {&table}
 
-  // How many streams have a blocked section
+  /// How many streams have a blocked section.
   pub fn blockedStreams(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -896,9 +945,9 @@ pub struct QpackDecoder {
     n
   }
 
-  // Append the decoder-stream bytes not yet taken to out: the Section
-  // Acknowledgments and Stream Cancellations so far, in order, then an
-  // Insert Count Increment for inserts no acknowledgment has told of
+  /// Append the decoder-stream bytes not yet taken to out: the Section
+  /// Acknowledgments and Stream Cancellations so far, in order, then an
+  /// Insert Count Increment for inserts no acknowledgment has told of.
   pub fn pollTransmit(self: &mut, out: &mut List[u8]) {
     if table.insertCount() > acked {
       encodeInteger(&mut toSend, 0u8, 6u32, table.insertCount() - acked);
@@ -912,11 +961,13 @@ pub struct QpackDecoder {
     toSend.clear();
   }
 
-  // Decode a whole field section that arrived on stream streamId, appending
-  // its fields to out: Done with the list's size, Blocked when it needs
-  // inserts not yet arrived (it is kept, and comes back from pollUnblocked),
-  // or why not (see the package's header, QPACK ERRORS). On an error, out is
-  // as it was. A section behind a blocked one on the same stream waits too
+  /// Decode a whole field section that arrived on stream streamId, appending
+  /// its fields to out: Done with the list's size, Blocked when it needs
+  /// inserts not yet arrived (it is kept, and comes back from pollUnblocked),
+  /// or why not (see the package guide, QPACK ERRORS).
+  ///
+  /// On an error, out is
+  /// as it was. A section behind a blocked one on the same stream waits too.
   pub fn decode(self: &mut, streamId: u64, section: &Array[u8], out: &mut List[HeaderField]) Result[Decoded, QpackError] {
     if failed {return Err[Decoded, QpackError](self.lost());}
     var pos = 0usize;
@@ -956,10 +1007,12 @@ pub struct QpackDecoder {
     Ok[Decoded, QpackError](Decoded.Done(size))
   }
 
-  // The next blocked section the inserts so far let decode, decoded, its
-  // fields appended to out; None when there is none. Call it after
-  // encoderInput until it gives None. A stream's sections come back in the
-  // order they arrived
+  /// The next blocked section the inserts so far let decode, decoded, its
+  /// fields appended to out; None when there is none.
+  ///
+  /// Call it after
+  /// encoderInput until it gives None. A stream's sections come back in the
+  /// order they arrived.
   pub fn pollUnblocked(self: &mut, out: &mut List[HeaderField]) Option[Unblocked] {
     if failed {return None;}
     var i = 0usize;
@@ -996,11 +1049,11 @@ pub struct QpackDecoder {
     }
   }
 
-  // The HTTP/3 layer gave up on stream streamId (it was reset, or reading
-  // it was abandoned) before every section on it was decoded: its blocked
-  // sections are dropped, and the encoder is told, so it stops holding the
-  // entries they name (section 4.4.2; skipped while our table's capacity is
-  // 0, since then the encoder can have named none)
+  /// The HTTP/3 layer gave up on stream streamId (it was reset, or reading
+  /// it was abandoned) before every section on it was decoded: its blocked
+  /// sections are dropped, and the encoder is told, so it stops holding the
+  /// entries they name (section 4.4.2; skipped while our table's capacity is
+  /// 0, since then the encoder can have named none)
   pub fn cancelStream(self: &mut, streamId: u64) {
     let n = waiting.len();
     var k = 0usize;
@@ -1017,11 +1070,13 @@ pub struct QpackDecoder {
     if cfg.maxTableCapacity > 0usize {encodeInteger(&mut toSend, 0x40u8, 6u32, streamId);}
   }
 
-  // Encoder-stream bytes arrived: apply each whole instruction (an
-  // instruction cut off waits for the rest, its declared lengths checked
-  // first). Ok with the table's insert count, or why the stream is broken:
-  // a connection error. Blocked sections the inserts free come from
-  // pollUnblocked
+  /// Encoder-stream bytes arrived: apply each whole instruction (an
+  /// instruction cut off waits for the rest, its declared lengths checked
+  /// first).
+  ///
+  /// Ok with the table's insert count, or why the stream is broken:
+  /// a connection error. Blocked sections the inserts free come from
+  /// pollUnblocked.
   pub fn encoderInput(self: &mut, bytes: &Array[u8]) Result[u64, QpackError] {
     if failed {return Err[u64, QpackError](self.lost());}
     var i = 0usize;
@@ -1048,8 +1103,8 @@ pub struct QpackDecoder {
     Ok[u64, QpackError](table.insertCount())
   }
 
-  // The encoder stream ended, which it must not before the connection does
-  // (section 4.2): the error to close the connection with
+  /// The encoder stream ended, which it must not before the connection does
+  /// (section 4.2): the error to close the connection with.
   pub fn encoderStreamClosed(self: &mut) QpackError {
     failed = true;
     QpackError.make(QpackErrorKind.StreamClosed, "the encoder stream closed")

@@ -83,7 +83,7 @@ pub enum Layer {
 // -------- failure --------
 
 /// What was wrong with a read.
-pub enum ErrorKind {
+pub enum ConfigErrorKind {
   Missing;
   NotInteger;
   OutOfRange;
@@ -95,7 +95,7 @@ pub enum ErrorKind {
 /// A read that failed: the key, what was wrong, the text found and where it came from.
 pub struct ConfigError is Error {
   pub key: String;
-  pub kind: ErrorKind;
+  pub kind: ConfigErrorKind;
   /// The text found ("" for Missing)
   pub value: String;
   /// Where it came from, such as "environment APP_SERVER_PORT"; "" for Missing
@@ -150,7 +150,7 @@ fn cloneEntry(e: &Entry) Entry {
   Entry(e.key.clone(), e.value.clone(), cloneItems(&e.items), e.isList, e.layer, e.origin.clone())
 }
 
-fn failure(key: &str, kind: ErrorKind, value: &str, source: &str) ConfigError {
+fn failure(key: &str, kind: ConfigErrorKind, value: &str, source: &str) ConfigError {
   ConfigError(String.from(key), kind, String.from(value), String.from(source))
 }
 
@@ -363,17 +363,17 @@ pub struct Settings {
 
   // -------- typed reads --------
 
-  fn missing(self: &, key: &str) ConfigError { failure(key, ErrorKind.Missing, "", "") }
+  fn missing(self: &, key: &str) ConfigError { failure(key, ConfigErrorKind.Missing, "", "") }
 
-  fn bad(self: &, i: usize, kind: ErrorKind) ConfigError {
+  fn bad(self: &, i: usize, kind: ConfigErrorKind) ConfigError {
     failure(entries[i].key.view(), kind, entries[i].value.view(), entries[i].origin.view())
   }
 
   fn numberFail[T](self: &, i: usize, e: NumberConvError[T]) ConfigError {
     match e {
-      case is TooLarge { self.bad(i, ErrorKind.OutOfRange) }
-      case is TooSmall { self.bad(i, ErrorKind.OutOfRange) }
-      else { self.bad(i, ErrorKind.NotInteger) }
+      case is TooLarge { self.bad(i, ConfigErrorKind.OutOfRange) }
+      case is TooSmall { self.bad(i, ConfigErrorKind.OutOfRange) }
+      else { self.bad(i, ConfigErrorKind.NotInteger) }
     }
   }
 
@@ -417,7 +417,7 @@ pub struct Settings {
       case let Err(e) {
         if t.startsWith("-") {
           match i64.parse(t) {
-            case is Ok { return Err[u64, ConfigError](self.bad(i, ErrorKind.Negative)); }
+            case is Ok { return Err[u64, ConfigError](self.bad(i, ConfigErrorKind.Negative)); }
             case is Err { }
           }
         }
@@ -438,10 +438,10 @@ pub struct Settings {
     if i == entries.len() { return Err[f64, ConfigError](self.missing(key)); }
     match f64.parse(entries[i].value.view().trim()) {
       case let Ok(x) {
-        if x - x != 0.0 { return Err[f64, ConfigError](self.bad(i, ErrorKind.NotNumber)); }
+        if x - x != 0.0 { return Err[f64, ConfigError](self.bad(i, ConfigErrorKind.NotNumber)); }
         Ok[f64, ConfigError](x)
       }
-      case is Err { Err[f64, ConfigError](self.bad(i, ErrorKind.NotNumber)) }
+      case is Err { Err[f64, ConfigError](self.bad(i, ConfigErrorKind.NotNumber)) }
     }
   }
 
@@ -459,7 +459,7 @@ pub struct Settings {
     w.lowerAscii();
     if w.view() == "true" || w.view() == "1" || w.view() == "yes" { return Ok[bool, ConfigError](true); }
     if w.view() == "false" || w.view() == "0" || w.view() == "no" { return Ok[bool, ConfigError](false); }
-    Err[bool, ConfigError](self.bad(i, ErrorKind.NotBool))
+    Err[bool, ConfigError](self.bad(i, ConfigErrorKind.NotBool))
   }
 
   /// As 'requireBool', but 'dflt' when the key is not set
@@ -493,9 +493,8 @@ pub struct Settings {
   }
 
   /// As 'requireList', but 'dflt' when the key is not set
-  pub fn listOrDefault(self: &, key: &str, dflt: &List[String]) List[String] {
-    let i = self.find(key);
-    if i == entries.len() { return cloneItems(dflt); }
-    self.itemsOf(i)
+  pub fn listOrDefault(self: &, key: &str, dflt: &List[String]) Result[List[String], ConfigError] {
+    if self.find(key) == entries.len() { return Ok[List[String], ConfigError](cloneItems(dflt)); }
+    self.requireList(key)
   }
 }

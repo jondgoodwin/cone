@@ -156,6 +156,7 @@ DOMAINS = [
    ("sync", "What threads share safely: Arc, the futex, Mutex, Rwlock, Condvar, Semaphore and Once."),
    ("actors", "The runtime Cone's actors run on: mailboxes, behaviours and worker threads."),
    ("cancelgroups", "The one carrier of \"stop this work\" for all of Cone's concurrency."),
+   ("retry", "Backoff policies with jitter, and a retry helper with a deadline, for calls that fail now and then."),
   ]),
  ]),
  ("streaming", "Networking and streaming", "Streams first, then what is streamed: the asynchronous I/O runtime, HTTP, files, archives, compression and messages.", [

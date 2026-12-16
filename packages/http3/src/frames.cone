@@ -26,10 +26,10 @@ import iobuf use Chain;
 // Variable-length integers (RFC 9000, section 16)
 // ---------------------------------------------------------------------------
 
-// The largest: 2^62 - 1
+/// The largest: 2^62 - 1.
 pub const maxVarint = 0x3FFFFFFFFFFFFFFFu64;
 
-// How many bytes v takes, written in the fewest: 1, 2, 4 or 8
+/// How many bytes v takes, written in the fewest: 1, 2, 4 or 8.
 pub fn varintLen(v: u64) usize {
   if v < 0x40u64 {1usize}
   else if v < 0x4000u64 {2usize}
@@ -37,7 +37,7 @@ pub fn varintLen(v: u64) usize {
   else {8usize}
 }
 
-// Append v in the fewest bytes. Past maxVarint is a program error, a panic
+/// Append v in the fewest bytes. Past maxVarint is a program error, a panic.
 pub fn encodeVarint(out: &mut List[u8], v: u64) {
   if v > maxVarint {panic("http3: a variable-length integer past 2^62-1");}
   let n = varintLen(v);
@@ -50,9 +50,9 @@ pub fn encodeVarint(out: &mut List[u8], v: u64) {
   }
 }
 
-// Read the integer at src[*pos] into *value, moving *pos past it: false,
-// *pos unmoved, when it is cut off. Any length is accepted for any value,
-// as RFC 9000 allows
+/// Read the integer at src[*pos] into *value, moving *pos past it: false,
+/// *pos unmoved, when it is cut off. Any length is accepted for any value,
+/// as RFC 9000 allows.
 pub fn decodeVarint(src: &Array[u8], pos: &mut usize, value: &mut u64) bool {
   if *pos >= src.len {return false;}
   let n = 1usize << usize.from(src[*pos] >> 6u8);
@@ -68,8 +68,8 @@ pub fn decodeVarint(src: &Array[u8], pos: &mut usize, value: &mut u64) bool {
   true
 }
 
-// Read the integer at offset 'at' of a Chain's unconsumed bytes into
-// *value: how many bytes it takes, or 0 when it has not all arrived
+/// Read the integer at offset `at` of a Chain's unconsumed bytes into
+/// *value: how many bytes it takes, or 0 when it has not all arrived.
 pub fn peekVarint(c: &Chain, at: usize, value: &mut u64) usize {
   if at >= c.len() {return 0usize;}
   let first = c.byteAt(at);
@@ -89,68 +89,96 @@ pub fn peekVarint(c: &Chain, at: usize, value: &mut u64) usize {
 // The numbers RFC 9114 fixes
 // ---------------------------------------------------------------------------
 
-// The frame types (section 7.2)
+/// The frame types (section 7.2)
 pub const frameData = 0x0u64;
+/// HEADERS (0x1): carries a field section, a request's or response's header or trailer block, QPACK-encoded.
 pub const frameHeaders = 0x1u64;
+/// CANCEL_PUSH (0x3): withdraws a server push by push ID. Only on the control stream.
 pub const frameCancelPush = 0x3u64;
+/// SETTINGS (0x4): each end's parameters. It must be the first frame on the control stream, sent once.
 pub const frameSettings = 0x4u64;
+/// PUSH_PROMISE (0x5): announces a server push on a request stream.
 pub const framePushPromise = 0x5u64;
+/// GOAWAY (0x7): begins a graceful shutdown; its payload is an ID, and requests from that ID on were not processed. Only on the control stream.
 pub const frameGoAway = 0x7u64;
+/// MAX_PUSH_ID (0xD): the client's limit on push IDs the server may use. Only on the control stream.
 pub const frameMaxPushId = 0xDu64;
 
-// HTTP/2's frame types that HTTP/3 has no use for (section 7.2.8): PRIORITY,
-// PING, WINDOW_UPDATE and CONTINUATION. Receiving one is an error
+/// HTTP/2's frame types that HTTP/3 has no use for (section 7.2.8): PRIORITY,
+/// PING, WINDOW_UPDATE and CONTINUATION. Receiving one is an error.
 pub fn isHttp2FrameType(t: u64) bool {t == 0x2u64 || t == 0x6u64 || t == 0x8u64 || t == 0x9u64}
 
-// The unidirectional stream types (section 6.2; RFC 9204, section 4.2)
+/// The unidirectional stream types (section 6.2; RFC 9204, section 4.2)
 pub const streamControl = 0x0u64;
+/// A push stream (0x1): carries one server push's response, after a push ID.
 pub const streamPush = 0x1u64;
+/// The QPACK encoder stream (0x2): carries the sender's instructions that change the peer's dynamic table.
 pub const streamEncoder = 0x2u64;
+/// The QPACK decoder stream (0x3): carries the receiver's acknowledgements and cancellations back to the encoder.
 pub const streamDecoder = 0x3u64;
 
-// The SETTINGS parameters (section 7.2.4.1; RFC 9204, section 5; RFC 9220,
-// section 3; RFC 9297, section 2.1.1)
+/// The SETTINGS parameters (section 7.2.4.1; RFC 9204, section 5; RFC 9220,
+/// section 3; RFC 9297, section 2.1.1)
 pub const settingQpackMaxTableCapacity = 0x1u64;
+/// SETTINGS_MAX_FIELD_SECTION_SIZE (0x6): the largest field section, in bytes, the sender accepts; unlimited when absent.
 pub const settingMaxFieldSectionSize = 0x6u64;
+/// SETTINGS_QPACK_BLOCKED_STREAMS (0x7): how many request streams the sender lets be blocked on QPACK instructions that have not arrived; 0 when absent.
 pub const settingQpackBlockedStreams = 0x7u64;
+/// SETTINGS_ENABLE_CONNECT_PROTOCOL (0x8): 1 when the sender accepts extended CONNECT (RFC 9220); 0 or absent otherwise.
 pub const settingEnableConnectProtocol = 0x8u64;
+/// SETTINGS_H3_DATAGRAM (0x33): 1 when the sender accepts HTTP datagrams (RFC 9297); 0 or absent otherwise.
 pub const settingH3Datagram = 0x33u64;
 
-// HTTP/2's SETTINGS parameters with no HTTP/3 meaning (section 7.2.4.1):
-// ENABLE_PUSH, MAX_CONCURRENT_STREAMS, INITIAL_WINDOW_SIZE and
-// MAX_FRAME_SIZE. Receiving one is an error
+/// HTTP/2's SETTINGS parameters with no HTTP/3 meaning (section 7.2.4.1):
+/// ENABLE_PUSH, MAX_CONCURRENT_STREAMS, INITIAL_WINDOW_SIZE and
+/// MAX_FRAME_SIZE. Receiving one is an error.
 pub fn isHttp2Setting(id: u64) bool {id >= 0x2u64 && id <= 0x5u64}
 
-// A reserved value (0x1f * N + 0x21): a frame type, stream type, setting or
-// error code that means nothing, sent to keep peers from choking on values
-// they do not know (sections 6.2.3, 7.2.8, 7.2.4.1, 8.1) and ignored on
-// receipt
+/// A reserved value (0x1f * N + 0x21): a frame type, stream type, setting or
+/// error code that means nothing, sent to keep peers from choking on values
+/// they do not know (sections 6.2.3, 7.2.8, 7.2.4.1, 8.1) and ignored on
+/// receipt.
 pub fn isReserved(v: u64) bool {v >= 0x21u64 && (v - 0x21u64) % 0x1Fu64 == 0u64}
 
-// The one reserved value this end sends: N = 1
+/// The one reserved value this end sends: N = 1.
 pub const greaseValue = 0x40u64;
 
-// The error codes (section 8.1). QPACK's, and H3_CLOSED_CRITICAL_STREAM, are
-// qpack's constants
+/// The error codes (section 8.1). QPACK's, and H3_CLOSED_CRITICAL_STREAM, are
+/// qpack's constants.
 pub const h3NoError = 0x100u64;
+/// H3_GENERAL_PROTOCOL_ERROR (0x101): a protocol violation that no more specific code covers.
 pub const h3GeneralProtocolError = 0x101u64;
+/// H3_INTERNAL_ERROR (0x102): the sender failed on its own, not through the peer's fault.
 pub const h3InternalError = 0x102u64;
+/// H3_STREAM_CREATION_ERROR (0x103): the peer opened a stream this end does not allow, such as a second control stream.
 pub const h3StreamCreationError = 0x103u64;
+/// H3_FRAME_UNEXPECTED (0x105): a frame arrived where it is not allowed.
 pub const h3FrameUnexpected = 0x105u64;
+/// H3_FRAME_ERROR (0x106): a frame is malformed or has an impossible length.
 pub const h3FrameError = 0x106u64;
+/// H3_EXCESSIVE_LOAD (0x107): the peer is generating more load than this end will bear.
 pub const h3ExcessiveLoad = 0x107u64;
+/// H3_ID_ERROR (0x108): a stream or push ID is used wrongly, such as one too large or reused.
 pub const h3IdError = 0x108u64;
+/// H3_SETTINGS_ERROR (0x109): the SETTINGS frame is invalid.
 pub const h3SettingsError = 0x109u64;
+/// H3_MISSING_SETTINGS (0x10A): the control stream did not begin with a SETTINGS frame.
 pub const h3MissingSettings = 0x10Au64;
+/// H3_REQUEST_REJECTED (0x10B): the server did not process the request, so the client may retry it.
 pub const h3RequestRejected = 0x10Bu64;
+/// H3_REQUEST_CANCELLED (0x10C): the request or its response is no longer wanted.
 pub const h3RequestCancelled = 0x10Cu64;
+/// H3_REQUEST_INCOMPLETE (0x10D): the stream ended before a complete request or response arrived.
 pub const h3RequestIncomplete = 0x10Du64;
+/// H3_MESSAGE_ERROR (0x10E): an HTTP message is malformed.
 pub const h3MessageError = 0x10Eu64;
+/// H3_CONNECT_ERROR (0x10F): a CONNECT request's connection was reset or closed abnormally.
 pub const h3ConnectError = 0x10Fu64;
+/// H3_VERSION_FALLBACK (0x110): the request needs HTTP/1.1; the client should retry on it.
 pub const h3VersionFallback = 0x110u64;
 
-// An error code's name as the RFCs spell it: 'H3_FRAME_UNEXPECTED'; "" for
-// one they do not define (which means nothing special, section 9)
+/// An error code's name as the RFCs spell it: `H3_FRAME_UNEXPECTED`; "" for
+/// one they do not define (which means nothing special, section 9)
 pub fn errorName(code: u64) &str {
   match code {
     case 0x100u64 {"H3_NO_ERROR"}
@@ -181,15 +209,18 @@ pub fn errorName(code: u64) &str {
 // A frame's head
 // ---------------------------------------------------------------------------
 
-// A frame's type and its payload's length, and how many bytes the two take
+/// A frame's type and its payload's length, and how many bytes the two take.
 pub struct FrameHead {
+  /// The frame's type: one of the frame constants above, or one this end does not know.
   pub kind: u64;
+  /// The payload's length, in bytes, as the frame states it.
   pub length: u64;
+  /// How many bytes the type and the length take together, so the payload starts this far into the frame.
   pub size: usize;
 }
 
-// The head of the frame at the start of a Chain's unconsumed bytes, or None
-// when it has not all arrived
+/// The head of the frame at the start of a Chain's unconsumed bytes, or None
+/// when it has not all arrived.
 pub fn peekFrameHead(c: &Chain) Option[FrameHead] {
   var kind = 0u64;
   let a = peekVarint(c, 0usize, &mut kind);
@@ -200,7 +231,7 @@ pub fn peekFrameHead(c: &Chain) Option[FrameHead] {
   Some[FrameHead](FrameHead(kind, length, a + b))
 }
 
-// Append a frame's head
+/// Append a frame's head.
 pub fn encodeFrameHead(out: &mut List[u8], kind: u64, length: u64) {
   encodeVarint(out, kind);
   encodeVarint(out, length);
@@ -210,36 +241,45 @@ pub fn encodeFrameHead(out: &mut List[u8], kind: u64, length: u64) {
 // The control stream's payloads
 // ---------------------------------------------------------------------------
 
-// A frame the RFC says to refuse: the code to close the connection with,
-// and why. Every error at the frames' level is the connection's
+/// A frame the RFC says to refuse: the code to close the connection with,
+/// and why. Every error at the frames' level is the connection's.
 pub struct FrameError is Error {
+  /// The HTTP/3 error code to close the connection with (an h3 constant).
   pub code: u64;
+  /// A short fixed text saying what was wrong, for logs.
   pub detail: &'static str;
 
-  // 'the frame is cut off (HTTP/3 error code 1037)'
+  /// `the frame is cut off (HTTP/3 error code 1037)`
   pub fn toText(self: &, out: &uni TextOut) {
     out <- detail, " (HTTP/3 error code ", code, ")";
   }
 }
 
-// What a SETTINGS frame says, each parameter at its default (section
-// 7.2.4.1) where the frame leaves it out: 'maxFieldSectionSize' is
-// unlimited then
+/// What a SETTINGS frame says, each parameter at its default (section
+/// 7.2.4.1) where the frame leaves it out: `maxFieldSectionSize` is
+/// unlimited then.
 pub struct Settings {
+  /// SETTINGS_QPACK_MAX_TABLE_CAPACITY: the largest dynamic table, in bytes, the sender lets the peer's encoder use; 0 by default.
   pub qpackMaxTableCapacity: u64;
+  /// SETTINGS_MAX_FIELD_SECTION_SIZE: the largest field section, in bytes, the sender accepts; maxVarint (unlimited) by default.
   pub maxFieldSectionSize: u64;
+  /// SETTINGS_QPACK_BLOCKED_STREAMS: how many streams the sender lets be blocked on QPACK; 0 by default.
   pub qpackBlockedStreams: u64;
+  /// Whether the sender accepts extended CONNECT; false by default.
   pub enableConnectProtocol: bool;
+  /// Whether the sender accepts HTTP datagrams; false by default.
   pub h3Datagram: bool;
-  pub unknown: usize;           // parameters this end does not know, ignored
+  /// Parameters this end does not know, ignored.
+  pub unknown: usize;
 
+  /// Defaults.
   pub fn defaults() Settings {Settings(0u64, maxVarint, 0u64, false, false, 0usize)}
 }
 
-// Read a SETTINGS frame's whole payload into s, each parameter checked: a
-// payload cut off inside a parameter is H3_FRAME_ERROR; HTTP/2's parameters,
-// one given twice, and a 0-or-1 parameter given another value are
-// H3_SETTINGS_ERROR; unknown and reserved ones are ignored
+/// Read a SETTINGS frame's whole payload into s, each parameter checked: a
+/// payload cut off inside a parameter is H3_FRAME_ERROR; HTTP/2's parameters,
+/// one given twice, and a 0-or-1 parameter given another value are
+/// H3_SETTINGS_ERROR; unknown and reserved ones are ignored.
 pub fn parseSettings(p: &Array[u8], s: &mut Settings) Option[FrameError] {
   var seen = List[u64]();
   var pos = 0usize;
@@ -272,7 +312,7 @@ pub fn parseSettings(p: &Array[u8], s: &mut Settings) Option[FrameError] {
   None
 }
 
-// Append a SETTINGS frame of these (id, value) pairs
+/// Append a SETTINGS frame of these (id, value) pairs.
 pub fn encodeSettings(out: &mut List[u8], ids: &Array[u64], values: &Array[u64]) {
   var payload = List[u8]();
   var i = 0usize;
@@ -285,8 +325,8 @@ pub fn encodeSettings(out: &mut List[u8], ids: &Array[u64], values: &Array[u64])
   out.appendSlice(payload.view());
 }
 
-// The one integer a GOAWAY, MAX_PUSH_ID or CANCEL_PUSH payload is (sections
-// 7.2.3, 7.2.6, 7.2.7): None when the payload is not exactly one
+/// The one integer a GOAWAY, MAX_PUSH_ID or CANCEL_PUSH payload is (sections
+/// 7.2.3, 7.2.6, 7.2.7): None when the payload is not exactly one.
 pub fn parseId(p: &Array[u8]) Option[u64] {
   var pos = 0usize;
   var v = 0u64;
@@ -294,8 +334,8 @@ pub fn parseId(p: &Array[u8]) Option[u64] {
   Some[u64](v)
 }
 
-// Append a frame whose payload is one integer: GOAWAY, MAX_PUSH_ID or
-// CANCEL_PUSH
+/// Append a frame whose payload is one integer: GOAWAY, MAX_PUSH_ID or
+/// CANCEL_PUSH.
 pub fn encodeIdFrame(out: &mut List[u8], kind: u64, id: u64) {
   encodeFrameHead(out, kind, u64.from(varintLen(id)));
   encodeVarint(out, id);
