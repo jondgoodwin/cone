@@ -1342,7 +1342,14 @@ struct WakeJob {
 let wakeLock: Mutex;
 let wakeHead: Atomic[usize];      // the posted wakes, newest first, under wakeLock
 
-// Any thread, any lock held: post a wake and kick a worker
+// Any thread, any lock held: post a wake and kick a worker.
+// With no scheduler running (before the first actor, or after the runtime has stopped) the kick does nothing and the
+// node stays on wakeHead: it is not lost, since the hooks (afterTurn, beforePark) stay installed and the first worker
+// of a scheduler started later drains the list before it first parks. No record waits meanwhile, for a record parked
+// in aio belongs to a running scheduler. One window is not closed here: a kick that finds no sleeper does nothing,
+// so a post landing between a worker's last drain and its park waits for that worker's next wake (any message or
+// timer; at most roomBackstopMs while a read is parked). Closing it needs a re-check of the list after the worker
+// is counted asleep, in actors' park: a change to actors, not to this package.
 fn wakePost(kind: u32, at: usize, id: OpId, grace: bool, due: i64) {
   let n = libc.malloc(mem.sizeof[WakeJob]()) as *WakeJob;
   if n as usize == 0usize {
