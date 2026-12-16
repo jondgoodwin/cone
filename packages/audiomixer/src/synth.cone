@@ -16,48 +16,87 @@
 // resonances; a bird as a frequency-swept whistle in syllables. The exact
 // numbers are this package's own, tuned by spectrum (see the recipes example).
 
+/// Synth kind: wind.
 pub const SYNTH_WIND = 0u32;
+/// Synth kind: running water.
 pub const SYNTH_WATER = 1u32;
+/// Synth kind: fire.
 pub const SYNTH_FIRE = 2u32;
+/// Synth kind: a footstep.
 pub const SYNTH_STEP = 3u32;
+/// Synth kind: a bird call.
 pub const SYNTH_BIRD = 4u32;
+/// Synth kind: a vowel-like voice.
 pub const SYNTH_VOICE = 5u32;
 
+/// Footstep surface: grass.
 pub const MATERIAL_GRASS = 0u32;
+/// Footstep surface: wood.
 pub const MATERIAL_WOOD = 1u32;
+/// Footstep surface: stone.
 pub const MATERIAL_STONE = 2u32;
 
 // How many water bubbles ring at once
 const BUBBLES = 8usize;
 
+/// A procedural sound source; its constructors make wind, water, fire, footsteps, birds and voices, and `next` yields samples.
+/// The other fields are the recipe's working state.
 pub struct Synth {
+  /// Which recipe, one of the `SYNTH_` constants.
   pub kind: u32;
+  /// Frames a second.
   pub rate: f32;
+  /// Random source.
   pub rng: Rng;
+  /// Pink-noise source.
   pub pink: PinkNoise;
+  /// Brown-noise source.
   pub brown: BrownNoise;
+  /// Filter A.
   pub fa: Biquad;
+  /// Filter B.
   pub fb: Biquad;
+  /// Filter C.
   pub fc: Biquad;
+  /// Filter D.
   pub fd: Biquad;
-  pub lfo: OnePole;             // slow random modulation
-  pub lfo2: OnePole;            // a faster one
+  /// slow random modulation
+  pub lfo: OnePole;
+  /// a faster one
+  pub lfo2: OnePole;
+  /// Oscillator.
   pub osc: Osc;
-  pub t: f32;                   // seconds since the start
-  pub tick: u32;                // samples, for retuning filters every so often
-  pub p0: f32;                  // parameters: intensity / material / base pitch
+  /// seconds since the start
+  pub t: f32;
+  /// samples, for retuning filters every so often
+  pub tick: u32;
+  /// parameters: intensity / material / base pitch
+  pub p0: f32;
+  /// Recipe parameter 1.
   pub p1: f32;
+  /// Recipe parameter 2.
   pub p2: f32;
-  pub s0: f32;                  // recipe state
+  /// recipe state
+  pub s0: f32;
+  /// Recipe state 1.
   pub s1: f32;
+  /// Recipe state 2.
   pub s2: f32;
+  /// Recipe state 3.
   pub s3: f32;
+  /// Recipe state 4.
   pub s4: f32;
+  /// Recipe state 5.
   pub s5: f32;
+  /// Water bubbles' phases.
   pub bubPhase: Array[f32, 8];
+  /// Water bubbles' frequencies.
   pub bubFreq: Array[f32, 8];
+  /// Water bubbles' amplitudes.
   pub bubAmp: Array[f32, 8];
+  /// Water bubbles' decay rates.
   pub bubDecay: Array[f32, 8];
+  /// Whether a one-shot recipe (a footstep, a call) has finished.
   pub done: bool;
 
   fn base(kind: u32, rate: f32, seed: u32) Synth {
@@ -69,7 +108,7 @@ pub struct Synth {
       [0., 0., 0., 0., 0., 0., 0., 0.], [1., 1., 1., 1., 1., 1., 1., 1.], false)
   }
 
-  // Wind: 'intensity' 0 (a breath) to 1 (a gale)
+  /// Wind: 'intensity' 0 (a breath) to 1 (a gale)
   pub fn wind(rate: f32, seed: u32, intensity: f32) Synth {
     var s = Synth.base(SYNTH_WIND, rate, seed);
     s.p0 = intensity.clamp(0., 1.);
@@ -79,7 +118,7 @@ pub struct Synth {
     s
   }
 
-  // A brook: 'intensity' 0 (a trickle) to 1 (a rushing stream)
+  /// A brook: 'intensity' 0 (a trickle) to 1 (a rushing stream)
   pub fn water(rate: f32, seed: u32, intensity: f32) Synth {
     var s = Synth.base(SYNTH_WATER, rate, seed);
     s.p0 = intensity.clamp(0., 1.);
@@ -89,8 +128,8 @@ pub struct Synth {
     s
   }
 
-  // Fire: 'crackle' 0 to 1 the rate of the pops, 'roar' 0 to 1 the burner's
-  // rush (a balloon burner is roar 1; a campfire roar 0.1)
+  /// Fire: 'crackle' 0 to 1 the rate of the pops, 'roar' 0 to 1 the burner's
+  /// rush (a balloon burner is roar 1; a campfire roar 0.1)
   pub fn fire(rate: f32, seed: u32, crackle: f32, roar: f32) Synth {
     var s = Synth.base(SYNTH_FIRE, rate, seed);
     s.p0 = crackle.clamp(0., 1.);
@@ -104,8 +143,8 @@ pub struct Synth {
     s
   }
 
-  // One footstep on 'material' (MATERIAL_...), 'weight' 0 (light) to 1
-  // (heavy); a different seed is a different step
+  /// One footstep on 'material' (MATERIAL_...), 'weight' 0 (light) to 1
+  /// (heavy); a different seed is a different step
   pub fn step(rate: f32, seed: u32, material: u32, weight: f32) Synth {
     var s = Synth.base(SYNTH_STEP, rate, seed);
     s.p0 = f32.from(material);
@@ -128,8 +167,8 @@ pub struct Synth {
     s
   }
 
-  // A bird's chirp: 'pitch' Hz (a small bird 5000, a thrush 2500), a
-  // random number of syllables of 2 to 4
+  /// A bird's chirp: 'pitch' Hz (a small bird 5000, a thrush 2500), a
+  /// random number of syllables of 2 to 4
   pub fn bird(rate: f32, seed: u32, pitch: f32) Synth {
     var s = Synth.base(SYNTH_BIRD, rate, seed);
     s.p0 = pitch;
@@ -141,9 +180,9 @@ pub struct Synth {
     s
   }
 
-  // A short startled "ah!" (an open /a/ vowel) at base pitch 'pitch' Hz (a man 110, a woman 200): a glottal pulse train whose pitch jumps up
-  // and falls back, through three formant resonators (source-filter synthesis, Fant 1960; the vowel's formants after Peterson and
-  // Barney 1952: F1 730, F2 1090, F3 2440 Hz), with a little breath noise. 0.35 s, ending by itself.
+  /// A short startled "ah!" (an open /a/ vowel) at base pitch 'pitch' Hz (a man 110, a woman 200): a glottal pulse train whose pitch jumps up
+  /// and falls back, through three formant resonators (source-filter synthesis, Fant 1960; the vowel's formants after Peterson and
+  /// Barney 1952: F1 730, F2 1090, F3 2440 Hz), with a little breath noise. 0.35 s, ending by itself.
   pub fn voice(rate: f32, seed: u32, pitch: f32) Synth {
     var s = Synth.base(SYNTH_VOICE, rate, seed);
     s.p0 = pitch;
@@ -156,7 +195,7 @@ pub struct Synth {
     s
   }
 
-  // The next mono sample, 'rate' Hz
+  /// The next mono sample, 'rate' Hz
   pub fn next(self: &mut) f32 {
     let dt = 1. / rate;
     var out = 0.f;
@@ -171,7 +210,7 @@ pub struct Synth {
     out
   }
 
-  // Fill 'out' with 'n' samples
+  /// Fill 'out' with 'n' samples
   pub fn fill(self: &uni, out: &uni Array[f32], n: usize) {
     var i = 0usize;
     while i < n { out[i] = self.next(); i = i + 1usize; }

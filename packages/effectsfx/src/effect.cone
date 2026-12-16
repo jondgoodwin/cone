@@ -19,63 +19,100 @@
 // muzzle flash points, a blast's up, the normal of the surface a spark shower leaves), and the
 // layers' offsets and axes are in it.
 
+/// A particle emission in an effect: a class, a place, and a burst, a steady rate or both.
 pub struct ParticleLayer {
+  /// The kind of particle.
   pub cls: ParticleClass;
-  pub offset: Vec3;                  // where it is born, in the effect's frame
-  pub axis: Vec3;                    // its launch axis, in the effect's frame (unit)
+  /// where it is born, in the effect's frame
+  pub offset: Vec3;
+  /// its launch axis, in the effect's frame (unit)
+  pub axis: Vec3;
+  /// Seconds after the effect starts that it begins.
   pub delay: f32 = 0.;
-  pub burst: u32 = 0u32;             // particles at once at 'delay'
-  pub rate: f32 = 0.;                // and particles a second from 'delay' for 'duration'
+  /// particles at once at 'delay'
+  pub burst: u32 = 0u32;
+  /// and particles a second from 'delay' for 'duration'
+  pub rate: f32 = 0.;
+  /// Seconds the steady `rate` lasts.
   pub duration: f32 = 0.;
 
+  /// A layer of the class `cls` at the effect's origin, launching along its axis.
   pub fn make(cls: &ParticleClass) ParticleLayer {
     ParticleLayer(*cls, Vec3(0., 0., 0.), Vec3(0., 1., 0.))
   }
 }
 
+/// A baked flipbook explosion in an effect, drawn as a billboard.
 pub struct FlipbookLayer {
+  /// The flipbook's description.
   pub desc: FlipbookDesc;
+  /// Colour multiplied into it; its alpha is the opacity.
   pub tint: Color;
+  /// Where it is, from the effect's origin in its own frame.
   pub offset: Vec3;
+  /// Seconds after the effect starts that it plays.
   pub delay: f32 = 0.;
-  pub size: f32 = 2.;                // the billboard's half width, metres
+  /// the billboard's half width, metres
+  pub size: f32 = 2.;
+  /// Seconds it plays for.
   pub duration: f32 = 1.6;
-  pub roll: f32 = 6.2831855;         // a random roll within this many radians, from the seed
+  /// a random roll within this many radians, from the seed
+  pub roll: f32 = 6.2831855;
 
+  /// A layer playing the flipbook described by `desc`.
   pub fn make(desc: &FlipbookDesc) FlipbookLayer {
     FlipbookLayer(*desc, Color(1., 1., 1., 1.), Vec3(0., 0., 0.))
   }
 }
 
+/// A distortion in an effect: a ring or a haze.
 pub struct DistortionLayer {
+  /// `DISTORT_RING` or `DISTORT_HAZE`.
   pub kind: u32;
+  /// Where it is, from the effect's origin in its own frame.
   pub offset: Vec3;
+  /// Seconds after the effect starts that it begins.
   pub delay: f32 = 0.;
+  /// Seconds it lasts.
   pub duration: f32 = 0.8;
+  /// Metres it reaches.
   pub radius: f32 = 3.;
+  /// The displacement, as a share of the radius.
   pub strength: f32 = 0.08;
+  /// A ring's front, as a share of the radius.
   pub width: f32 = 0.22;
+  /// A haze's upward drift, in column heights a second.
   pub rise: f32 = 1.;
 
+  /// A shock-wave ring of `radius` metres lasting `duration` seconds.
   pub fn ring(radius: f32, duration: f32, strength: f32) DistortionLayer {
     DistortionLayer(DISTORT_RING, Vec3(0., 0., 0.), 0., duration, radius, strength)
   }
 
+  /// A heat haze of `radius` metres lasting `duration` seconds.
   pub fn haze(radius: f32, duration: f32, strength: f32) DistortionLayer {
     DistortionLayer(DISTORT_HAZE, Vec3(0., 0., 0.), 0., duration, radius, strength)
   }
 }
 
+/// A set of timed layers (particles, flipbooks, lights, distortions, debris, decals, shakes) that together make one event such as a muzzle flash or an explosion. Play one with `EffectPlayer`.
 pub struct Effect is Default {
+  /// The particle layers.
   pub particles: List[ParticleLayer];
+  /// The flipbook layers.
   pub flipbooks: List[FlipbookLayer];
+  /// The light layers.
   pub lights: List[LightLayer];
+  /// The distortion layers.
   pub distortions: List[DistortionLayer];
+  /// The debris layers.
   pub debris: List[DebrisLayer];
+  /// The decal layers.
   pub decals: List[DecalLayer];
+  /// The camera-shake layers.
   pub shakes: List[ShakeLayer];
 
-  // How long until nothing of it remains (the longest layer's delay and duration, a particle's life)
+  /// How long until nothing of it remains (the longest layer's delay and duration, a particle's life)
   pub fn length(self: &) f32 {
     var t = 0.f;
     var i = 0usize;
@@ -136,9 +173,11 @@ struct Playing {
   fired: Array[bool, 24];            // a particle burst (0..11), a debris throw (12..17) or a shake (18..23) done
 }
 
-// The most layers of each kind an effect may have where the player keeps a per-layer state
+/// The most layers of each kind an effect may have where the player keeps a per-layer state
 pub const MAX_PARTICLE_LAYERS = 12usize;
+/// The most debris layers an effect may have.
 pub const MAX_DEBRIS_LAYERS = 6usize;
+/// The most shake layers an effect may have.
 pub const MAX_SHAKE_LAYERS = 6usize;
 
 struct ActiveDecal {
@@ -149,39 +188,50 @@ struct ActiveDecal {
   roll: f32;
 }
 
+/// Plays effects: owns the particle, flipbook, distortion, light, debris and shake systems and starts and steps effects on the clock.
 pub struct EffectPlayer {
+  /// The particle system.
   pub particles: ParticleSystem;
+  /// The flipbook system.
   pub flipbooks: FlipbookSystem;
+  /// The distortion system.
   pub distortion: DistortionSystem;
+  /// The effects' lights.
   pub lights: EffectLights;
+  /// The debris in flight.
   pub debris: DebrisSet;
+  /// The camera shake the effects add to.
   pub shake: CameraShake;
+  /// The half-resolution layer smoke and flipbooks are drawn into.
   pub lowRes: LowResLayer;
   registered: List[Registered];
   playing: List[Playing];
   decals: List[ActiveDecal];
   counter: u32 = 0u32;
-  pub played: u32 = 0u32;            // effects played so far
-  pub halfResolution: bool = false;  // draw smoke and flipbooks at half the frame's size (a quarter of the fragments)
+  /// effects played so far
+  pub played: u32 = 0u32;
+  /// draw smoke and flipbooks at half the frame's size (a quarter of the fragments)
+  pub halfResolution: bool = false;
 
-  // A player into frames of 'colorFormat' (the HDR frame's), its particle pool 'capacity' strong
+  /// A player into frames of 'colorFormat' (the HDR frame's), its particle pool 'capacity' strong
   pub fn create(device: &uni Device, colorFormat: u32, capacity: u32) EffectPlayer {
     EffectPlayer(ParticleSystem.create(device, colorFormat, capacity), FlipbookSystem.create(device, colorFormat),
       DistortionSystem.create(device, colorFormat), EffectLights.create(), DebrisSet.create(), CameraShake.make(),
       LowResLayer.create(device, colorFormat), List[Registered](), List[Playing](), List[ActiveDecal]())
   }
 
+  /// Whether every GPU object was made.
   pub fn isValid(self: &) bool { particles.isValid() && flipbooks.isValid() && distortion.isValid() }
 
-  // The player's bind groups hold ImageFx's depth and frame uniform; ImageFx may make its depth again when
-  // 'configure' changes its settings, so call this after a 'configure' (a change of the frame's size is noticed on its own)
+  /// The player's bind groups hold ImageFx's depth and frame uniform; ImageFx may make its depth again when
+  /// 'configure' changes its settings, so call this after a 'configure' (a change of the frame's size is noticed on its own)
   pub fn rebind(self: &uni) {
     particles.rebind();
     flipbooks.rebind();
     distortion.rebind();
   }
 
-  // The ground the particles and debris bounce on (a horizontal plane at height 'y')
+  /// The ground the particles and debris bounce on (a horizontal plane at height 'y')
   pub fn setGround(self: &uni, y: f32) {
     particles.groundOn = true;
     particles.groundNormal = Vec3(0., 1., 0.);
@@ -189,9 +239,9 @@ pub struct EffectPlayer {
     debris.groundY = y;
   }
 
-  // Register 'effect': its particle classes join the pool's table and its flipbooks are baked.
-  // Answers its id, what 'play' takes.
-  pub fn register(self: &mut, device: &uni Device, effect: Effect) u32 {
+  /// Register 'effect': its particle classes join the pool's table and its flipbooks are baked.
+  /// Answers its id, what 'play' takes.
+  pub fn register(self: &mut, device: &mut Device, effect: Effect) u32 {
     var classIds = List[u32]();
     var i = 0usize;
     while i < effect.particles.len() {
@@ -215,8 +265,8 @@ pub struct EffectPlayer {
     h.x
   }
 
-  // Play effect 'id' now (clock 'now'): at 'origin', its axis 'axis' (unit), the emitter moving
-  // at 'velocity' (what a class's 'inherit' takes), its random numbers from 'seed'
+  /// Play effect 'id' now (clock 'now'): at 'origin', its axis 'axis' (unit), the emitter moving
+  /// at 'velocity' (what a class's 'inherit' takes), its random numbers from 'seed'
   pub fn play(self: &mut, id: u32, origin: Vec3, axis: Vec3, velocity: Vec3, seed: u32, now: f32) {
     if usize.from(id) >= registered.len() { return; }
     let ri = usize.from(id);
@@ -269,9 +319,9 @@ pub struct EffectPlayer {
     played = played + 1u32;
   }
 
-  // Everything that happens on the CPU before the scene is drawn: layers whose time has come
-  // order their particles and throw their debris, lights are set, debris moves and joins the
-  // draw list, decals join the image passes' list, the camera shake decays
+  /// Everything that happens on the CPU before the scene is drawn: layers whose time has come
+  /// order their particles and throw their debris, lights are set, debris moves and joins the
+  /// draw list, decals join the image passes' list, the camera shake decays
   pub fn beginFrame(self: &mut, renderer: &mut Renderer, fx: &mut ImageFx, list: &mut DrawList, camera: &Camera, now: f32, dt: f32) {
     var p = 0usize;
     while p < playing.len() {
@@ -365,24 +415,24 @@ pub struct EffectPlayer {
     }
   }
 
-  // After the scene is in the HDR frame (ImageFx's 'renderScene'): simulate the particles
-  // against its depth, then add the flipbooks, the particles and the distortions into 'target'
-  pub fn drawEffects(self: &mut, device: &uni Device, encoder: &uni CommandEncoder, fx: &ImageFx, target: &Texture,
+  /// After the scene is in the HDR frame (ImageFx's 'renderScene'): simulate the particles
+  /// against its depth, then add the flipbooks, the particles and the distortions into 'target'
+  pub fn drawEffects(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, target: &Texture,
       camera: &Camera, now: f32, dt: f32) {
     self.simulate(device, encoder, fx, camera, now, dt);
     self.drawLayers(device, encoder, fx, target, camera, now);
     self.distort(device, encoder, fx, target, camera, now);
   }
 
-  // The three steps of 'drawEffects', for a program that times them: the compute pass (the
-  // particles' simulation against the scene's depth)
-  pub fn simulate(self: &mut, device: &uni Device, encoder: &uni CommandEncoder, fx: &ImageFx, camera: &Camera,
+  /// The three steps of 'drawEffects', for a program that times them: the compute pass (the
+  /// particles' simulation against the scene's depth)
+  pub fn simulate(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, camera: &Camera,
       now: f32, dt: f32) {
     particles.simulate(device, encoder, fx, camera, now, dt);
   }
 
-  // the flipbook explosions and the particles added into the frame
-  pub fn drawLayers(self: &mut, device: &uni Device, encoder: &uni CommandEncoder, fx: &ImageFx, target: &Texture,
+  /// the flipbook explosions and the particles added into the frame
+  pub fn drawLayers(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, target: &Texture,
       camera: &Camera, now: f32) {
     if halfResolution && (!particles.idle || flipbooks.boards.len() > 0usize) {
       // Smoke and flipbooks into a layer of half the frame's size, then laid over the frame
@@ -398,12 +448,13 @@ pub struct EffectPlayer {
     particles.render(encoder, target, PARTICLE_SPARK, 1.);
   }
 
-  // and the distortions, over everything else
-  pub fn distort(self: &mut, device: &uni Device, encoder: &uni CommandEncoder, fx: &ImageFx, target: &Texture,
+  /// and the distortions, over everything else
+  pub fn distort(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, target: &Texture,
       camera: &Camera, now: f32) {
     distortion.render(device, encoder, fx, target, camera, now);
   }
 
+  /// Effects still playing.
   pub fn playingCount(self: &) usize {
     var n = 0usize;
     var s = 0usize;

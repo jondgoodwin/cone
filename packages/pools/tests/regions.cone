@@ -1,0 +1,96 @@
+// A GenPool gets its block of cells from the region it points to, grows it there and gives it back there. The
+// region here is a counting one, three functions that call the C library and tally what they were asked:
+// allocations, resizes, releases of a block, and the bytes handed out and not yet given back. A pool is made in it by
+// passing it as the construction's last argument, 'GenPool[i64](region)'. Every expected count is worked out by hand
+// from the growth rules (ported from the retired package 'pool's regions test, whose block started at 4 slots; its grow-while-dying counts are not ported):
+// - a cell of GenPool[i64] is a generation, a free-list link and the value: 16 bytes. The block is first made at 16
+//   cells, from a resize of nothing (256 bytes), then doubles: twenty entries make 16 and 32 cells, two resizes, the
+//   last block 512 bytes;
+// - 'GenPool[i64](10, region)' allocates room for exactly ten cells (160 bytes) at once, and the
+//   eleventh entry doubles it to twenty cells (320 bytes), by a resize;
+// - the pool's death gives its block back, once.
+
+mod regions;
+
+import testing use *;
+import pools use *;
+import libc;
+
+struct Counting {
+  header: MemRegion;
+  allocs: usize;
+  resizes: usize;
+  releases: usize;
+  live: isize;
+}
+
+fn countAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
+  let c = r as *Counting;
+  (*c).allocs = (*c).allocs + 1usize;
+  (*c).live = (*c).live + isize.from(bytes);
+  libc.malloc(bytes)
+}
+
+fn countResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
+  let c = r as *Counting;
+  (*c).resizes = (*c).resizes + 1usize;
+  (*c).live = (*c).live + isize.from(newBytes) - isize.from(oldBytes);
+  libc.realloc(block, newBytes)
+}
+
+fn countRelease(r: *MemRegion, block: *u8, bytes: usize) {
+  if block as usize == 0usize { return; }
+  let c = r as *Counting;
+  (*c).releases = (*c).releases + 1usize;
+  (*c).live = (*c).live - isize.from(bytes);
+  libc.free(block);
+}
+
+fn countSize(r: *MemRegion, bytes: usize, align: usize) usize { bytes }
+
+fn newCounting() Counting {
+  Counting(MemRegion(&countAlloc, &countResize, &countRelease, &countSize), 0usize, 0usize, 0usize, 0isize)
+}
+
+fn regionOf(c: &uni Counting) *MemRegion { (c as *Counting) as *MemRegion }
+
+fn tally(c: &Counting, allocs: u64, resizes: u64, releases: u64, live: i64, label: &Array[u8]) {
+  let ok = u64.from(c.allocs) == allocs && u64.from(c.resizes) == resizes
+    && u64.from(c.releases) == releases && i64.from(c.live) == live;
+  expect(ok, label);
+}
+
+fn grows() {
+  var c = newCounting();
+  {
+    var p = GenPool[i64](regionOf(&uni c));
+    tally(&c, 0, 0, 0, 0, "an empty pool in a region asks it for nothing");
+    var last = Handle.none();
+    var i = 0i64;
+    while i < 20i64 { last = p.add(i * 3i64); i = i + 1i64; }
+    tally(&c, 0, 2, 0, 512, "twenty entries: blocks of 16 and 32 cells, the last 512 bytes");
+    expectInt(*p.borrow(last).unwrap(), 57, "the last entry survived the move");
+    expectUInt(u64.from(p.len()), 20u64, "all twenty are there");
+  }
+  tally(&c, 0, 2, 1, 0, "its death gave the block back");
+}
+
+fn capacity() {
+  var c = newCounting();
+  {
+    var p = GenPool[i64](10usize, regionOf(&uni c));
+    tally(&c, 1, 0, 0, 160, "a starting size allocates the block at once, room for exactly ten");
+    var i = 0i64;
+    while i < 10i64 { p.add(i); i = i + 1i64; }
+    tally(&c, 1, 0, 0, 160, "ten entries fit");
+    p.add(10i64);
+    tally(&c, 1, 1, 0, 320, "the eleventh doubles the block");
+  }
+  tally(&c, 1, 1, 1, 0, "its death gave the block back");
+}
+
+fn main() i32 {
+  grows();
+  capacity();
+  done()
+}

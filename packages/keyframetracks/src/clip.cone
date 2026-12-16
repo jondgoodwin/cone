@@ -30,37 +30,53 @@
 //     * each result says whether the clip's own time was running backward at
 //       that crossing (a ping-pong's return leg, or a backward scrub).
 
+/// Loop mode: play once; a time past the end shows the last value, a time before 0 the first.
 pub const LOOP_ONCE = 0u32;
+/// Loop mode: repeat, the clip's time wrapping back to 0 each `length`.
 pub const LOOP_LOOP = 1u32;
+/// Loop mode: go to the end and back again, with period twice the length.
 pub const LOOP_PINGPONG = 2u32;
 
-// A time in a clip that raises an event when crossed
+/// A time in a clip that raises an event when crossed
 pub struct Marker {
+  /// The marker's time in the clip, in seconds.
   pub time: f32;
+  /// The number that tells the program which marker this is.
   pub id: u32;
+  /// A number the marker carries to whoever receives it.
   pub arg: f32;
 }
 
-// A marker that was crossed: the marker's id and argument, the clip time it
-// is at, the unwrapped time of the crossing, whether the clip's own time was
-// running backward then, and which clip (the index the caller gave)
+/// A marker that was crossed: the marker's id and argument, the clip time it
+/// is at, the unwrapped time of the crossing, whether the clip's own time was
+/// running backward then, and which clip (the index the caller gave)
 pub struct Fired {
+  /// The marker's id.
   pub id: u32;
+  /// The marker's argument.
   pub arg: f32;
+  /// The clip's own time at the crossing (inside `0..length`).
   pub clipTime: f32;
+  /// The unwrapped time of the crossing: the player's clock for that clip, which keeps counting through loops.
   pub at: f64;
+  /// True when the clip's own time was running backward at the crossing (a ping-pong's return leg, or a backward scrub).
   pub backward: bool;
+  /// Which clip: the index the caller passed to [`Clip.crossings`].
   pub clip: u32;
 }
 
+/// One animated property of a clip: the `track` that animates property `prop` of the object with id `target`.
 pub struct Binding {
+  /// The id of the thing animated; a clip holds ids, never references, and the program decides what an id means.
   pub target: u32;
+  /// The property key: one of the `PROP_` constants, or the program's own key from `PROP_FIRST_USER` up.
   pub prop: u32;
+  /// The keys that give the property's value over time.
   pub track: Track;
 }
 
 
-// The clip time for an unwrapped time t (see the header for the modes)
+/// The clip time for an unwrapped time t (see the header for the modes)
 pub fn loopTime64(t: f64, length: f32, mode: u32) f32 {
   if length <= 0. { return 0.; }
   let d = f64.from(length);
@@ -81,19 +97,30 @@ pub fn loopTime64(t: f64, length: f32, mode: u32) f32 {
   f32.from(r)
 }
 
+/// The clip time for a single-precision unwrapped time `t`; see [`loopTime64`].
 pub fn loopTime(t: f32, length: f32, mode: u32) f32 { loopTime64(f64.from(t), length, mode) }
 
+/// A named group of tracks, each addressed by a target id and a property key, with a length, a loop mode and markers.
+///
+/// A clip is a pure function of time: [`Clip.sample`] at any `t` gives the same answer whatever was asked before, so a clip can be scrubbed, run backward or evaluated at two times for a velocity.
 pub struct Clip {
+  /// The clip's name.
   pub name: String;
+  /// The clip's length in seconds; [`Clip.fitLength`] sets it to the last key.
   pub length: f32;
+  /// The loop mode: `LOOP_ONCE`, `LOOP_LOOP` or `LOOP_PINGPONG`.
   pub mode: u32;
+  /// The animated properties, one binding for each (target, property) pair.
   pub bindings: List[Binding];
+  /// The markers, in time order.
   pub markers: List[Marker];
 
+  /// An empty clip with that name and loop mode.
   pub fn make(name: &str, mode: u32) Clip {
     Clip(String.from(name), 0., mode, List[Binding](), List[Marker]())
   }
 
+  /// A copy of the clip that shares nothing with it.
   pub fn clone(self: &) Clip {
     var c = Clip.make(name.view(), mode);
     c.length = length;
@@ -107,7 +134,7 @@ pub struct Clip {
     c
   }
 
-  // The binding of a property, or -1
+  /// The binding of a property, or -1
   pub fn find(self: &, target: u32, prop: u32) i64 {
     var i = 0usize;
     while i < bindings.len() {
@@ -117,8 +144,8 @@ pub struct Clip {
     -1i64
   }
 
-  // Add a track for a property (replacing one already there); the clip's
-  // length grows to hold its last key
+  /// Add a track for a property (replacing one already there); the clip's
+  /// length grows to hold its last key
   pub fn addTrack(self: &uni, target: u32, prop: u32, track: Track) {
     let end = track.endTime();
     let i = self.find(target, prop);
@@ -130,7 +157,7 @@ pub struct Clip {
     if end > length { length = end; }
   }
 
-  // The length set to the last key of any track (or marker)
+  /// The length set to the last key of any track (or marker)
   pub fn fitLength(self: &uni) {
     var end: f32 = 0.;
     var i = 0usize;
@@ -147,7 +174,7 @@ pub struct Clip {
     length = end;
   }
 
-  // A marker at 'time' (kept in time order; equal times keep their order)
+  /// A marker at `time` (kept in time order; equal times keep their order)
   pub fn addMarker(self: &uni, time: f32, id: u32, arg: f32) {
     markers.push(Marker(time, id, arg));
     var k = markers.len() - 1usize;
@@ -158,11 +185,11 @@ pub struct Clip {
     if time > length { length = time; }
   }
 
-  // The clip time for an unwrapped time
+  /// The clip time for an unwrapped time
   pub fn localTime(self: &, t: f64) f32 { loopTime64(t, length, mode) }
 
-  // The properties at a clip time already inside 0..length (no wrapping)
-  pub fn sampleLocal(self: &, lt: f32, out: &uni Sample) {
+  /// The properties at a clip time already inside 0..length (no wrapping)
+  pub fn sampleLocal(self: &, lt: f32, out: &mut Sample) {
     var raw = List[f32]();
     var i = 0usize;
     while i < bindings.len() {
@@ -172,19 +199,19 @@ pub struct Clip {
     }
   }
 
-  // The properties at the unwrapped time t, into 'out' (which keeps other
-  // bindings it has: the properties this clip animates are set)
+  /// The properties at the unwrapped time t, into `out` (which keeps other
+  /// bindings it has: the properties this clip animates are set)
   pub fn sampleInto(self: &, t: f64, out: &uni Sample) { self.sampleLocal(self.localTime(t), out); }
 
-  // The properties at the unwrapped time t
+  /// The properties at the unwrapped time t
   pub fn sample(self: &, t: f32) Sample {
     var s = Sample();
     self.sampleInto(f64.from(t), &uni s);
     s
   }
 
-  // Join 'src' onto a property's track (made if there is none) with src's
-  // time zero at 'offset' (appendTrack's rules); the length grows to hold it
+  /// Join `src` onto a property's track (made if there is none) with src's
+  /// time zero at `offset` (appendTrack's rules); the length grows to hold it
   pub fn mergeTrack(self: &uni, target: u32, prop: u32, src: &Track, offset: f32) {
     let j = self.find(target, prop);
     var work = if j >= 0i64 { bindings[usize.from(j)].track.clone() } else {
@@ -199,10 +226,10 @@ pub struct Clip {
     if offset + src.endTime() > length { length = offset + src.endTime(); }
   }
 
-  // Copy 'src' into this clip, its time zero at 'offset' here. A property
-  // both animate holds this clip's value up to the first key of src's track
-  // and follows src's from there (keys of this track later than that are
-  // dropped). The length grows to hold it; markers are copied.
+  /// Copy `src` into this clip, its time zero at `offset` here. A property
+  /// both animate holds this clip's value up to the first key of src's track
+  /// and follows src's from there (keys of this track later than that are
+  /// dropped). The length grows to hold it; markers are copied.
   pub fn appendClip(self: &uni, src: &Clip, offset: f32) {
     var i = 0usize;
     while i < src.bindings.len() {
@@ -218,8 +245,8 @@ pub struct Clip {
     if offset + src.length > length { length = offset + src.length; }
   }
 
-  // Append to 'out' the markers crossed moving from the unwrapped time a to b,
-  // in the order crossed (see the header). 'clipIndex' is stamped on each
+  /// Append to `out` the markers crossed moving from the unwrapped time a to b,
+  /// in the order crossed (see the guide). `clipIndex` is stamped on each
   pub fn crossings(self: &, a: f64, b: f64, clipIndex: u32, out: &mut List[Fired]) {
     if a == b || length <= 0. { return; }
     let back = b < a;
@@ -273,12 +300,12 @@ pub struct Clip {
   }
 }
 
-// Join 'src' onto the end of 'dst' with src's time zero at 'offset' (see
-// Clip.appendClip): a gap holds dst's last value, an overlap cuts dst's motion
-// where it has got to (a key at the cut with the value it had; an eased
-// segment that is cut is left linear to the cut) and src takes over from
-// there, and src's first key lands after (not over) a dst key at the same
-// time, so a jump between two steps is kept.
+/// Join `src` onto the end of `dst` with src's time zero at `offset` (see
+/// Clip.appendClip): a gap holds dst's last value, an overlap cuts dst's motion
+/// where it has got to (a key at the cut with the value it had; an eased
+/// segment that is cut is left linear to the cut) and src takes over from
+/// there, and src's first key lands after (not over) a dst key at the same
+/// time, so a jump between two steps is kept.
 pub fn appendTrack(dst: &uni Track, src: &Track, offset: f32) {
   if src.len() == 0usize { return; }
   let start = offset + ld(&src.times, 0usize);

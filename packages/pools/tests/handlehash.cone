@@ -1,0 +1,42 @@
+// A Handle is a hash key: it is core's Hash, and feeds a hasher two words, its cell and then its generation (the
+// retired package 'pool' fed its Ref as one word). Worked out against core's Hasher: with the fixed seed 77 the words
+// 3, 5 come to 7465364743702841012 (the figure a run gave, checked below to equal the same two words fed by hand).
+// Two handles hash alike exactly when they are '==' (same cell, same generation), and a removed entry's old handle
+// and the next occupant's of the same cell differ.
+
+mod handlehash;
+
+import testing use *;
+import pools use *;
+
+struct Npc { pub hp: i64; }
+
+fn hashOf[K: Hash](k: &K) u64 {
+  var h = Hasher.withSeed(77u64);
+  k.hash(&uni h);
+  h.finish()
+}
+
+fn main() i32 {
+  let made = Handle(3u32, 5u32);
+  expectUInt(hashOf(&made), 7465364743702841012u64, "cell 3, generation 5, as two words");
+  var one = Hasher.withSeed(77u64);
+  one.writeU64(3u64);
+  one.writeU64(5u64);
+  expectUInt(one.finish(), hashOf(&made), "the same as feeding the cell, then the generation, by hand");
+
+  let same = Handle(3u32, 5u32);
+  expectUInt(hashOf(&made), hashOf(&same), "equal handles hash alike");
+  expect(hashOf(&made) != hashOf(&Handle(5u32, 3u32)), "the halves are not interchangeable");
+  expect(hashOf(&made) != hashOf(&Handle(3u32, 7u32)), "another generation");
+  expect(hashOf(&made) != hashOf(&Handle.none()), "none");
+
+  var p = GenPool[Npc]();
+  let a = p.add(Npc(1));
+  p.remove(a);
+  let b = p.add(Npc(2));
+  expectUInt(u64.from(a.index), u64.from(b.index), "the cell is taken again");
+  expect(a != b, "the old handle is not the new one");
+  expect(hashOf(&a) != hashOf(&b), "and does not hash with it");
+  done()
+}

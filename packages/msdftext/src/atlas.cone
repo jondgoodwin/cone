@@ -7,36 +7,57 @@
 // knows to upload it again. When the image is full a glyph is not made (the
 // text draws without it); a larger 'width' and 'height' is the remedy.
 
-// Atlas settings
+/// Atlas settings
 pub struct AtlasConfig {
-  pub emPx: f64;              // texels to the em
-  pub pxRange: f64;           // the whole width of distances a field holds, in texels
+  /// Texels to the em.
+  pub emPx: f64;
+  /// The whole width of distances a field holds, in texels.
+  pub pxRange: f64;
+  /// The atlas's width in texels.
   pub width: u32;
+  /// The atlas's height in texels.
   pub height: u32;
-  pub cornerAngle: f64;       // radians: a turn beyond this is a corner (msdfgen's default 3)
+  /// Radians: a turn beyond this is a corner (msdfgen's default 3).
+  pub cornerAngle: f64;
 
+  /// The usual settings: 48 texels to the em, a 6-texel range, a 1024 by 1024 atlas and a 3-radian corner angle.
   pub fn standard() AtlasConfig { AtlasConfig(48.0, 6.0, 1024u32, 1024u32, 3.0) }
 }
 
-// Where a glyph is in the atlas and how it is drawn. The quad is in ems from
-// the pen position on the baseline, y up, and holds the glyph with the margin
-// the field's range needs; its uv is the cell.
+/// Where a glyph is in the atlas and how it is drawn. The quad is in ems from
+/// the pen position on the baseline, y up, and holds the glyph with the margin
+/// the field's range needs; its uv is the cell.
 pub struct GlyphEntry {
+  /// The glyph number in the font.
   pub glyph: u32;
-  pub empty: bool;            // no outline (a space): nothing to draw
+  /// No outline (a space): nothing to draw.
+  pub empty: bool;
+  /// The cell's left edge, in texels.
   pub x: u32;
+  /// The cell's top edge, in texels.
   pub y: u32;
+  /// The cell's width in texels.
   pub w: u32;
+  /// The cell's height in texels.
   pub h: u32;
+  /// The cell's left edge as a texture coordinate.
   pub u0: f32;
+  /// The cell's top edge as a texture coordinate.
   pub v0: f32;
+  /// The cell's right edge as a texture coordinate.
   pub u1: f32;
+  /// The cell's bottom edge as a texture coordinate.
   pub v1: f32;
+  /// The quad's left edge, in ems from the pen.
   pub left: f32;
+  /// The quad's bottom edge, in ems above the baseline.
   pub bottom: f32;
+  /// The quad's right edge, in ems from the pen.
   pub right: f32;
+  /// The quad's top edge, in ems above the baseline.
   pub top: f32;
-  pub advance: f32;           // ems
+  /// Ems.
+  pub advance: f32;
 }
 
 struct SkyNode {
@@ -45,14 +66,17 @@ struct SkyNode {
   w: u32;
 }
 
-// A skyline bottom-left packer: Jukka Jylanki's "A Thousand Ways to Pack the
-// Bin" (2010), the skyline bottom-left variant, as in stb_rect_pack.
-// Rectangles are placed where the skyline is lowest.
+/// A skyline bottom-left packer: Jukka Jylanki's "A Thousand Ways to Pack the
+/// Bin" (2010), the skyline bottom-left variant, as in stb_rect_pack.
+/// Rectangles are placed where the skyline is lowest.
 pub struct SkylinePacker {
+  /// The packing area's width in texels.
   pub width: u32;
+  /// The packing area's height in texels.
   pub height: u32;
   nodes: List[SkyNode];
 
+  /// An empty packer for an area of this size.
   pub fn make(width: u32, height: u32) SkylinePacker {
     var nodes = List[SkyNode]();
     nodes.push(SkyNode(0u32, 0u32, width));
@@ -77,8 +101,8 @@ pub struct SkylinePacker {
     y
   }
 
-  // Place a w x h rectangle; false if there is no room. Its corner is left in 'px', 'py'.
-  pub fn pack(self: &mut, w: u32, h: u32, px: &uni u32, py: &uni u32) bool {
+  /// Place a w x h rectangle; false if there is no room. Its corner is left in `px`, `py`.
+  pub fn pack(self: &mut, w: u32, h: u32, px: &mut u32, py: &mut u32) bool {
     var bestI = nodes.len();
     var bestTop = height + 1u32;
     var bestW = width + 1u32;
@@ -136,17 +160,26 @@ pub struct SkylinePacker {
   }
 }
 
+/// The glyph fields of a font packed into one texture: ask for a glyph and it is generated and packed on first use. `pixels` is the texture to upload when `version` changes.
 pub struct Atlas {
+  /// The settings it was made with.
   pub config: AtlasConfig;
-  pub pixels: List[u8];             // RGBA8, width x height, row 0 the top
+  /// RGBA8, width x height, row 0 the top.
+  pub pixels: List[u8];
+  /// The glyphs made so far.
   pub entries: List[GlyphEntry];
   slots: List[i32];                 // by glyph number: index into entries, -1 not made, -2 made but full
   packer: SkylinePacker;
-  pub version: u32;                 // counts changes to 'pixels'
-  pub generated: u32;               // glyph fields generated
-  pub fixedTexels: u32;             // texels error correction replaced
-  pub resolved: u32;                // glyphs whose overlapping contours were resolved to their boundary
+  /// Counts changes to `pixels`.
+  pub version: u32;
+  /// Glyph fields generated.
+  pub generated: u32;
+  /// Texels error correction replaced.
+  pub fixedTexels: u32;
+  /// Glyphs whose overlapping contours were resolved to their boundary.
+  pub resolved: u32;
 
+  /// An empty atlas, with its pixels cleared.
   pub fn create(config: AtlasConfig) Atlas {
     var pixels = List[u8].withCapacity(usize.from(config.width * config.height * 4u32));
     var i = 0usize;
@@ -162,7 +195,7 @@ pub struct Atlas {
       0u32, 0u32, 0u32, 0u32)
   }
 
-  // The entry for 'glyph' of 'font', generated if it is new. -1 if the atlas is full.
+  /// The entry for `glyph` of `font`, generated if it is new. -1 if the atlas is full.
   pub fn ensure(self: &mut, font: &Font, glyph: u32) i32 {
     if slots.len() == 0usize {
       var i = 0u32;
@@ -176,7 +209,7 @@ pub struct Atlas {
     made
   }
 
-  // The entry at index 'i' of a successful ensure
+  /// The entry at index `i` of a successful ensure
   pub fn entry(self: &, i: i32) GlyphEntry { *entries[usize.from(u32.from(i))] }
 
   fn generate(self: &mut, font: &Font, glyph: u32) i32 {

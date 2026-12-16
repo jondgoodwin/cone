@@ -2876,9 +2876,16 @@ int fnCallLowerPtrMethod(FnCallNode *callnode, INsTypeNode *methtype) {
             INode *argtype = iexpGetTypeDcl(*argp);
             if ((argtype->tag == RefTag || argtype->tag == VirtRefTag)
                 && itypeGetTypeDcl(((RefNode*)argtype)->region) != (INode*)borrowRef) {
+                // A lock owner may not be lent read-only (ErrorLockAccess: that borrow takes
+                // the lock), so it is lent under its own lock permission, which reaches no
+                // value and takes no lock: only the pointer is compared
+                INode *lentperm = argtype->tag == RefTag && permIsLock(((RefNode*)argtype)->perm)
+                    ? ((RefNode*)argtype)->perm : newPermUseNode(roPerm);
                 RefNode *lent = newRefNodeFull(argtype->tag, *argp, borrowRef,
-                    newPermUseNode(roPerm), ((RefNode*)argtype)->vtexp);
-                iexpCoerce(argp, (INode*)lent);
+                    lentperm, ((RefNode*)argtype)->vtexp);
+                if (!iexpCoerce(argp, (INode*)lent))
+                    iexpMismatchMsg(*argp, (INode*)lent, ErrorInvType,
+                        "'===' and '!==' could not lend this owner to compare it");
             }
         }
     }

@@ -14,9 +14,13 @@
 
 // What a character is for the pre-tokenizer's runs
 enum CharKind {
+  /// A letter, of the scripts the package's tables list.
   Letter;
+  /// A number, of the scripts the package's tables list.
   Number;
+  /// White space.
   Space;
+  /// Anything else, including a byte that is not UTF-8.
   Other;
 }
 
@@ -99,9 +103,9 @@ fn classify(cp: u32) CharKind {
 
 // -------- a text as characters --------
 
-// A text cut into characters: the code point of each (an invalid byte as
-// 0x110000 plus the byte), its class, and the byte offset it begins at (one
-// more offset than characters: the text's length). Reused from text to text.
+/// A text cut into characters: the code point of each (an invalid byte as
+/// 0x110000 plus the byte), its class, and the byte offset it begins at (one
+/// more offset than characters: the text's length). Reused from text to text.
 pub struct Scan is Default {
   cps: List[u32];
   kinds: CharKinds;
@@ -229,27 +233,27 @@ fn llama3End(cps: &Array[u32], kinds: &Array[CharKind], n: usize, i: usize, digi
 
 // -------- the modes --------
 
-// Which cut a tokenizer uses before it merges
+/// Which cut a tokenizer uses before it merges
 pub enum PreTokenizer {
-  // GPT-2's expression (GPT-2, GPT-J, and the models that took its expression
-  // as it stands); a number is a run of digits, and a word takes the space
-  // before it
+  /// GPT-2's expression (GPT-2, GPT-J, and the models that took its expression
+  /// as it stands); a number is a run of digits, and a word takes the space
+  /// before it
   Gpt2;
-  // Llama 3's expression, cl100k's (GPT-4, GPT-3.5, Llama 3, 3.1 and 3.2, Mistral
-  // NeMo's earlier relatives): contractions in either case, a word may take one
-  // punctuation or space character before it, numbers in pieces of at most
-  // three digits, line breaks kept with the punctuation before them
+  /// Llama 3's expression, cl100k's (GPT-4, GPT-3.5, Llama 3, 3.1 and 3.2, Mistral
+  /// NeMo's earlier relatives): contractions in either case, a word may take one
+  /// punctuation or space character before it, numbers in pieces of at most
+  /// three digits, line breaks kept with the punctuation before them
   Llama3;
-  // Qwen 2's expression: Llama 3's, with numbers one digit to a piece
+  /// Qwen 2's expression: Llama 3's, with numbers one digit to a piece
   Qwen2;
-  // No cut: the whole text between two special tokens is one piece. A piece is
-  // merged as a whole, so this is for a vocabulary whose merges already know
-  // their boundaries, and for tests
+  /// No cut: the whole text between two special tokens is one piece. A piece is
+  /// merged as a whole, so this is for a vocabulary whose merges already know
+  /// their boundaries, and for tests
   Whole;
 
-  // The mode a tokenizer's metadata names (llama.cpp's 'tokenizer.ggml.pre' and
-  // Hugging Face's pre-tokenizer names are spelt in many ways; these are the
-  // ones this package reproduces), or None
+  /// The mode a tokenizer's metadata names (llama.cpp's `tokenizer.ggml.pre` and
+  /// Hugging Face's pre-tokenizer names are spelt in many ways; these are the
+  /// ones this package reproduces), or None
   pub fn fromName(name: &str) Option[PreTokenizer] {
     if name == "gpt2" || name == "gpt-2" || name == "default" { return Some[PreTokenizer](PreTokenizer.Gpt2); }
     if name == "llama3" || name == "llama-3" || name == "llama-bpe" || name == "cl100k" {
@@ -260,6 +264,7 @@ pub enum PreTokenizer {
     None
   }
 
+  /// The name the mode is known by, as `fromName` accepts it: `gpt2`, `llama3`, `qwen2` or `whole`.
   pub fn name(self: &PreTokenizer) &str {
     match self {
       case is Gpt2 { "gpt2" }
@@ -269,6 +274,7 @@ pub enum PreTokenizer {
     }
   }
 
+  /// A copy of the mode.
   pub fn clone(self: &PreTokenizer) PreTokenizer {
     match self {
       case is Gpt2 { PreTokenizer.Gpt2 }
@@ -279,10 +285,10 @@ pub enum PreTokenizer {
   }
 }
 
-// Cuts a text into pieces: appends to 'ends' the byte offset at which each piece
-// ends (the last is the text's length; there are none for an empty text). The
-// pieces are the text between consecutive offsets, and every byte is in one.
-pub fn pieceEndsWith(mode: &PreTokenizer, text: &Array[u8], ends: &uni List[usize], scan: &uni Scan) {
+/// Cuts a text into pieces: appends to `ends` the byte offset at which each piece
+/// ends (the last is the text's length; there are none for an empty text). The
+/// pieces are the text between consecutive offsets, and every byte is in one.
+pub fn pieceEndsWith(mode: &PreTokenizer, text: &Array[u8], ends: &mut List[usize], scan: &mut Scan) {
   if text.len == 0usize { return; }
   match mode {
     case is Whole { ends.push(text.len); return; }
@@ -305,7 +311,7 @@ pub fn pieceEndsWith(mode: &PreTokenizer, text: &Array[u8], ends: &uni List[usiz
   }
 }
 
-// The same with a scan of its own
+/// The same with a scan of its own
 pub fn pieceEnds(mode: &PreTokenizer, text: &Array[u8]) List[usize] {
   var ends = List[usize]();
   var scan = Scan();

@@ -17,24 +17,35 @@
 // primitives here make a hammer, a pin, a cup and a ball of dough, and a
 // program may add a primitive without changing the solver.
 
-pub const PRIM_SPHERE = 0u32;      // radius: p.x
-pub const PRIM_CAPSULE = 1u32;     // radius p.x, half the segment's length p.y, along the primitive's y
-pub const PRIM_BOX = 2u32;         // half extents p
-pub const PRIM_CYLINDER = 3u32;    // radius p.x, half height p.y, along y
-pub const PRIM_TORUS = 4u32;       // the ring's radius p.x, the tube's p.y; the ring in the primitive's xz plane
-pub const PRIM_ELLIPSOID = 5u32;   // radii p
-pub const PRIM_PLANE = 6u32;       // the plane y = 0, solid below it
+/// A sphere: radius `p.x`.
+pub const PRIM_SPHERE = 0u32;
+/// A capsule: radius `p.x`, half the segment's length `p.y`, along the primitive's y.
+pub const PRIM_CAPSULE = 1u32;
+/// A box: half extents `p`.
+pub const PRIM_BOX = 2u32;
+/// A cylinder: radius `p.x`, half height `p.y`, along y.
+pub const PRIM_CYLINDER = 3u32;
+/// A torus: the ring's radius `p.x`, the tube's `p.y`; the ring in the primitive's xz plane.
+pub const PRIM_TORUS = 4u32;
+/// An ellipsoid: radii `p`.
+pub const PRIM_ELLIPSOID = 5u32;
+/// The plane y = 0, solid below it.
+pub const PRIM_PLANE = 6u32;
 
+/// A solid primitive of a prop's surface: its kind (a `PRIM_` number), its placement and its size.
 pub struct Prim {
+  /// which primitive, a `PRIM_` number
   pub kind: u32;
-  pub placement: Transform3;        // the primitive's own space in the prop's
+  /// the primitive's own space in the prop's
+  pub placement: Transform3;
+  /// the size, as the kind's constant says
   pub p: Vec3;
 }
 
 fn maxv(a: f32, b: f32) f32 { if a > b { return a; } b }
 fn minv(a: f32, b: f32) f32 { if a < b { return a; } b }
 
-// A primitive's signed distance at a point in its own space
+/// A primitive of `kind` and size `p`: its signed distance (negative inside) at point `q` in its own space.
 pub fn primDistance(kind: u32, p: Vec3, q: Vec3) f32 {
   if kind == PRIM_SPHERE { return q.length() - p.x; }
   if kind == PRIM_CAPSULE {
@@ -70,48 +81,55 @@ pub fn primDistance(kind: u32, p: Vec3, q: Vec3) f32 {
   q.y
 }
 
+/// A prop's surface as the union of primitives, answering a signed distance and a normal. Build it with `sphere`, `cylinder`, `box` and the others.
 pub struct PropSurface is Default {
+  /// the primitives, each with its placement in the prop's space
   pub prims: List[Prim];
 
+  /// Add a primitive of `kind` and size `p`, placed in the prop's space by `placement`.
   pub fn add(self: &uni, kind: u32, placement: Transform3, p: Vec3) { prims.push(Prim(kind, placement, p)); }
 
+  /// Add a sphere at `centre`.
   pub fn sphere(self: &uni, centre: Vec3, radius: f32) {
     self.add(PRIM_SPHERE, Transform3(centre, Quat.identity(), Vec3(1., 1., 1.)), Vec3(radius, 0., 0.));
   }
 
-  // A cylinder along the segment 'a' to 'b'
+  /// Add a cylinder along the segment `a` to `b`.
   pub fn cylinder(self: &uni, a: Vec3, b: Vec3, radius: f32) {
     let axis = b - a;
     let q = Quat.fromVectors(Vec3(0., 1., 0.), axis);
     self.add(PRIM_CYLINDER, Transform3((a + b) * 0.5, q, Vec3(1., 1., 1.)), Vec3(radius, axis.length() * 0.5, 0.));
   }
 
+  /// Add a capsule along the segment `a` to `b`.
   pub fn capsule(self: &uni, a: Vec3, b: Vec3, radius: f32) {
     let axis = b - a;
     let q = Quat.fromVectors(Vec3(0., 1., 0.), axis);
     self.add(PRIM_CAPSULE, Transform3((a + b) * 0.5, q, Vec3(1., 1., 1.)), Vec3(radius, axis.length() * 0.5, 0.));
   }
 
+  /// Add a box at `centre` turned by `rot`, of half extents `half`.
   pub fn box(self: &uni, centre: Vec3, rot: Quat, half: Vec3) {
     self.add(PRIM_BOX, Transform3(centre, rot, Vec3(1., 1., 1.)), half);
   }
 
-  // A ring of radius 'major' with tube radius 'minor', its axis along 'axis'
+  /// Add a ring of radius `major` with tube radius `minor`, its axis along `axis`.
   pub fn torus(self: &uni, centre: Vec3, axis: Vec3, major: f32, minor: f32) {
     let q = Quat.fromVectors(Vec3(0., 1., 0.), axis);
     self.add(PRIM_TORUS, Transform3(centre, q, Vec3(1., 1., 1.)), Vec3(major, minor, 0.));
   }
 
+  /// Add an ellipsoid at `centre` turned by `rot`, of the given radii.
   pub fn ellipsoid(self: &uni, centre: Vec3, rot: Quat, radii: Vec3) {
     self.add(PRIM_ELLIPSOID, Transform3(centre, rot, Vec3(1., 1., 1.)), radii);
   }
 
-  // The plane through 'point' with outward normal 'n', solid behind it
+  /// Add the plane through `point` with outward normal `n`, solid behind it.
   pub fn plane(self: &uni, point: Vec3, n: Vec3) {
     self.add(PRIM_PLANE, Transform3(point, Quat.fromVectors(Vec3(0., 1., 0.), n), Vec3(1., 1., 1.)), Vec3(0., 0., 0.));
   }
 
-  // The signed distance to the surface at 'p' (the prop's space)
+  /// The signed distance to the surface at `p` (the prop's space)
   pub fn distance(self: &, p: Vec3) f32 {
     var best = 1000000.f;
     var i = 0usize;
@@ -125,7 +143,7 @@ pub struct PropSurface is Default {
     best
   }
 
-  // The surface moved by a placement: every primitive placed by 'xf' after its own
+  /// The surface moved by a placement: every primitive placed by `xf` after its own
   pub fn placed(self: &, xf: Transform3) PropSurface {
     var out = PropSurface();
     var i = 0usize;
@@ -137,7 +155,7 @@ pub struct PropSurface is Default {
     out
   }
 
-  // The surface's gradient (an outward direction) at 'p', by central differences
+  /// The surface's gradient (an outward direction) at `p`, by central differences
   pub fn normal(self: &, p: Vec3) Vec3 {
     let e = 0.0005f;
     let dx = self.distance(p + Vec3(e, 0., 0.)) - self.distance(p - Vec3(e, 0., 0.));

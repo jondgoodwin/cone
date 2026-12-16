@@ -28,12 +28,14 @@
 //     boundary as a partition of unity (at an edge shared by weights 1 and 1 the result is the mean of the heights),
 //     rather than both pushing. Weights under 1 are not raised: the rest is the base. A weight that is not above 0
 //     (or not a number) is 0.
-//   - REFINEMENT is displaceRegion's, one driver (dsRun in heightpatch.cone): the region is the faces that have a
-//     vertex with a weight; every edge of it whose length AFTER displacement is over 'maxEdge' is split at its
-//     middle, up to 'maxPasses' passes; the ring of faces beside a split edge is split to match. A new vertex
-//     takes the normalised average of its ends' normals, its weights FROM THE FOOTPRINTS at its own place, and
-//     the height CAST AGAIN there (not interpolated: an interpolated height gave a moire in the experiment, the
-//     steep test here records what it does). Channels are carried as displaceRegion carries them.
+//   - REFINEMENT: the region (the faces that have a vertex with a weight) is split wherever an edge is longer than
+//     'maxEdge' after displacement, for up to 'maxPasses' passes, so the displaced surface stays smooth. A new
+//     vertex takes its height cast again at its own place. Channels are carried as displaceRegion carries them.
+//   (How it works: displaceRegion's one driver, dsRun in heightpatch.cone, splits at its middle every region edge
+//   whose length after displacement is over 'maxEdge', and the ring of faces beside it to match. A new vertex takes
+//   the normalised average of its ends' normals and its weights from the footprints at its own place. The height is
+//   cast again there, not interpolated: an interpolated height gave a moire in the experiment, and the steep test
+//   here records what it does.)
 //   - Every vertex whose weights are all 0, every face outside the region and its ring, is bit for bit the input.
 //   - A REFUSAL is a problem line and an unchanged copy: 'targets', 'footprints' and 'reaches' of different lengths;
 //     a footprint with fewer than 2 boundary points (3 if closed) or a width below 0; a reach or 'maxEdge' at or
@@ -43,21 +45,25 @@
 //     distinct hit", "N vertices had weights over 1 and were normalised", and displaceRegion's cap line. A cast is
 //     one vertex and one target with weight over 0, every vertex counted once (new ones as they are made).
 //
-// Footprint: a polyline lying on the base ('closed' joins its last point to its first), and two widths. The weight at
-// a point p whose base normal is n is the smoothstep of the signed distance s from p to the polyline,
-// smoothstep((s + outward) / (inward + outward)) clamped to 0..1: 1 from 'inward' inside, 0 from 'outward' outside.
-// s is the straight distance to the nearest point q of the polyline, positive on the INSIDE: the left of the
-// polyline's travel seen from the side n points to (n x tangent, dotted with p - q; at a vertex of the polyline,
-// where the nearest point is an end, the two segments' lefts are averaged; a point on the line is inside).
-// So inward 0.3, outward 0 is the assembled head's feather (0 on the edge, 1 from 0.3 in: the piece meets the base at
-// its free edge with no step), inward 0, outward 0.5 grows the footprint into the neighbour, and with both 0 the weight
-// is 1 inside and 0 outside. The distance is the straight line, not along the surface: the polyline should lie on
-// the base and the widths be small against its curvature. An open polyline divides the surface locally only: use it
-// when the footprint runs off the base's border.
+/// Footprint: a polyline lying on the base ('closed' joins its last point to its first), and two widths. The weight at
+/// a point p whose base normal is n is the smoothstep of the signed distance s from p to the polyline,
+/// smoothstep((s + outward) / (inward + outward)) clamped to 0..1: 1 from 'inward' inside, 0 from 'outward' outside.
+/// s is the straight distance to the nearest point q of the polyline, positive on the INSIDE: the left of the
+/// polyline's travel seen from the side n points to (n x tangent, dotted with p - q; at a vertex of the polyline,
+/// where the nearest point is an end, the two segments' lefts are averaged; a point on the line is inside).
+/// So inward 0.3, outward 0 is the assembled head's feather (0 on the edge, 1 from 0.3 in: the piece meets the base at
+/// its free edge with no step), inward 0, outward 0.5 grows the footprint into the neighbour, and with both 0 the weight
+/// is 1 inside and 0 outside. The distance is the straight line, not along the surface: the polyline should lie on
+/// the base and the widths be small against its curvature. An open polyline divides the surface locally only: use it
+/// when the footprint runs off the base's border.
 pub struct Footprint {
+  /// The points of the polyline, on the base.
   pub boundary: List[Vec3];
+  /// True when the polyline's last point joins its first.
   pub closed: bool;
+  /// How far inside the polyline the weight reaches 1.
   pub inward: f32;
+  /// How far outside the polyline the weight reaches 0.
   pub outward: f32;
 }
 
@@ -265,11 +271,13 @@ fn dsLine(problems: &uni List[String], n: u32, what: &str) {
 }
 
 
-// What a cast does when it meets more than one distinct hit (a fold, a second sheet): the height is 0, or the nearest
-// hit's. Either way the cast is counted.
+/// What a cast does when it meets more than one distinct hit (a fold, a second sheet): the height is 0, or the nearest
+/// hit's. Either way the cast is counted.
 pub const AmbiguousZero = 0u32;
+/// A cast with several hits takes the nearest hit's height.
 pub const AmbiguousNearest = 1u32;
 
+/// The base mesh with each footprint's area displaced onto its target, each cast no further than its reach.
 pub fn displaceOnto(base: &PolyMesh, targets: &List[PolyMesh], footprints: &List[Footprint], reaches: &List[f32],
     ambiguous: u32, maxEdge: f32, maxPasses: u32, problems: &uni List[String]) PolyMesh {
   let who = "displaceOnto";

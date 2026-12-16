@@ -14,17 +14,25 @@
 // matching points rather than offsets (placed at 0); GPOS device and variation
 // tables; GSUB (ligatures and other substitutions are shaping).
 
-// Why a font was refused
+/// Why a font was refused
 pub const FONT_OK = 0u32;
+/// The file is too short to be a font.
 pub const FONT_TOO_SHORT = 1u32;
-pub const FONT_NOT_TRUETYPE = 2u32;       // not a TrueType or TrueType collection file
-pub const FONT_CFF = 3u32;                // CFF outlines: cubic splines, not read yet
-pub const FONT_MISSING_TABLE = 4u32;      // head, maxp, hhea, hmtx, loca, glyf or cmap is not there
-pub const FONT_NO_CMAP = 5u32;            // no cmap subtable of a format read
+/// Not a TrueType or TrueType collection file.
+pub const FONT_NOT_TRUETYPE = 2u32;
+/// CFF outlines: cubic splines, not read yet.
+pub const FONT_CFF = 3u32;
+/// Head, maxp, hhea, hmtx, loca, glyf or cmap is not there.
+pub const FONT_MISSING_TABLE = 4u32;
+/// No cmap subtable of a format read.
+pub const FONT_NO_CMAP = 5u32;
 
+/// Why a font file was refused.
 pub struct FontError is Error {
+  /// One of the `FONT_` codes.
   pub code: u32;
 
+  /// Writes a one-line reason.
   pub fn toText(self: &, out: &uni TextOut) {
     if code == FONT_TOO_SHORT { out <- "the file is too short"; return; }
     if code == FONT_NOT_TRUETYPE { out <- "not a TrueType font"; return; }
@@ -35,21 +43,23 @@ pub struct FontError is Error {
   }
 }
 
-// Big-endian reads from font bytes; beyond the end, 0
+/// Big-endian reads from font bytes; beyond the end, 0
 pub fn rdU8(d: &Array[u8], o: usize) u32 {
   if o >= d.len { return 0u32; }
   u32.from(d[o])
 }
 
+/// The big-endian 16-bit value at offset `o`.
 pub fn rdU16(d: &Array[u8], o: usize) u32 {
   (rdU8(d, o) << 8u32) | rdU8(d, o + 1usize)
 }
 
+/// The big-endian 32-bit value at offset `o`.
 pub fn rdU32(d: &Array[u8], o: usize) u32 {
   (rdU16(d, o) << 16u32) | rdU16(d, o + 2usize)
 }
 
-// A 16-bit two's complement number
+/// A 16-bit two's complement number
 pub fn rdI16(d: &Array[u8], o: usize) i32 {
   let v = i32.from(rdU16(d, o));
   if v >= 32768i32 { return v - 65536i32; }
@@ -60,32 +70,48 @@ fn tagOf(a: u8, b: u8, c: u8, e: u8) u32 {
   (u32.from(a) << 24u32) | (u32.from(b) << 16u32) | (u32.from(c) << 8u32) | u32.from(e)
 }
 
-// The bounding box of a glyph, in font units
+/// The bounding box of a glyph, in font units
 pub struct GlyphBox {
+  /// The left edge.
   pub xMin: i32;
+  /// The bottom edge.
   pub yMin: i32;
+  /// The right edge.
   pub xMax: i32;
+  /// The top edge.
   pub yMax: i32;
 }
 
-// A glyph's points as the glyf table gives them, in font units (y up):
-// 'ends' holds the index of each contour's last point
+/// A glyph's points as the glyf table gives them, in font units (y up):
+/// `ends` holds the index of each contour's last point
 pub struct Outline is Default {
+  /// The x of each point.
   pub xs: List[f64];
+  /// The y of each point.
   pub ys: List[f64];
+  /// Whether each point is on the curve; false for a quadratic's control point.
   pub on: List[bool];
+  /// The index of each contour's last point.
   pub ends: List[u32];
 
+  /// The number of contours.
   pub fn contourCount(self: &) usize { ends.len() }
+  /// The number of points.
   pub fn pointCount(self: &) usize { xs.len() }
 }
 
+/// A TrueType font read from its bytes: its metrics, character map, kerning and glyph outlines.
 pub struct Font {
   data: List[u8];
+  /// The font units in one em.
   pub unitsPerEm: u32;
+  /// The number of glyphs.
   pub glyphCount: u32;
-  pub ascent: i32;                // hhea, font units, above the baseline
-  pub descent: i32;               // below it, negative
+  /// Hhea, font units, above the baseline.
+  pub ascent: i32;
+  /// Below it, negative.
+  pub descent: i32;
+  /// The extra space between lines, in font units.
   pub lineGap: i32;
   locaFormat: u32;                // 0: short offsets (halved), 1: long
   numHMetrics: u32;
@@ -111,7 +137,7 @@ pub struct Font {
     0u32
   }
 
-  // A font from the bytes of a .ttf (or the first font of a .ttc), copied.
+  /// A font from the bytes of a .ttf (or the first font of a .ttc), copied.
   pub fn load(bytes: &Array[u8]) Result[Font, FontError] {
     if bytes.len < 12usize { return Err[Font, FontError](FontError(FONT_TOO_SHORT)); }
     var base = 0usize;
@@ -180,7 +206,7 @@ pub struct Font {
     true
   }
 
-  // The glyph for a Unicode code point; 0, the missing glyph, if there is none
+  /// The glyph for a Unicode code point; 0, the missing glyph, if there is none
   pub fn glyphOf(self: &, cp: u32) u32 {
     let d = data.view();
     let t = usize.from(cmapOffset);
@@ -234,7 +260,7 @@ pub struct Font {
     0u32
   }
 
-  // A glyph's advance width, in font units
+  /// A glyph's advance width, in font units
   pub fn advance(self: &, glyph: u32) u32 {
     let d = data.view();
     var g = glyph;
@@ -242,7 +268,7 @@ pub struct Font {
     rdU16(d, usize.from(tHmtx) + usize.from(g) * 4usize)
   }
 
-  // A glyph's left side bearing, in font units
+  /// A glyph's left side bearing, in font units
   pub fn leftBearing(self: &, glyph: u32) i32 {
     let d = data.view();
     if glyph < numHMetrics { return rdI16(d, usize.from(tHmtx) + usize.from(glyph) * 4usize + 2usize); }
@@ -267,7 +293,7 @@ pub struct Font {
     usize.from(b - a)
   }
 
-  // A glyph's bounding box from its header; all 0 for a glyph with no outline
+  /// A glyph's bounding box from its header; all 0 for a glyph with no outline
   pub fn glyphBox(self: &, glyph: u32) GlyphBox {
     var s = 0usize;
     if self.glyphRange(glyph, &uni s) == 0usize { return GlyphBox(0i32, 0i32, 0i32, 0i32); }
@@ -403,7 +429,7 @@ pub struct Font {
     }
   }
 
-  // The outline of 'glyph' in font units, composites resolved
+  /// The outline of `glyph` in font units, composites resolved
   pub fn outline(self: &, glyph: u32) Outline {
     var out = Outline();
     self.addGlyph(glyph, &uni out, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0u32);
@@ -558,9 +584,9 @@ pub struct Font {
     0i32
   }
 
-  // The horizontal adjustment to add to the advance of 'left' when 'right'
-  // follows, in font units (negative closes the gap): the GPOS 'kern' feature
-  // where the font has one, else the 'kern' table
+  /// The horizontal adjustment to add to the advance of `left` when `right`
+  /// follows, in font units (negative closes the gap): the GPOS `kern` feature
+  /// where the font has one, else the `kern` table
   pub fn kerning(self: &, left: u32, right: u32) i32 {
     let d = data.view();
     if kernLookups.len() > 0usize {
@@ -623,8 +649,8 @@ pub struct Font {
 
   // ---- Names ----
 
-  // The English name record 'id' (1 family, 2 style, 13 licence, 14 licence URL)
-  // as text, non-ASCII characters replaced by '?'; empty if there is none
+  /// The English name record `id` (1 family, 2 style, 13 licence, 14 licence URL)
+  /// as text, non-ASCII characters replaced by `?`; empty if there is none
   pub fn nameOf(self: &, id: u32) String {
     var out = String();
     if tName == 0u32 { return out; }

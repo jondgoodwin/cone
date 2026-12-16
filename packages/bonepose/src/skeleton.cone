@@ -1,39 +1,46 @@
 // Bone, Socket, Skeleton and Pose, and the forward kinematics.
 
-// A bone: its parent's number (-1: the root, whose parent is the model
-// origin) and its rest transform relative to the parent
+/// A bone: its parent's number (-1: the root, whose parent is the model
+/// origin) and its rest transform relative to the parent
 pub struct Bone {
+  /// the parent's bone number, -1 for the root
   pub parent: i32;
+  /// the bone's rest transform, relative to its parent
   pub rest: Transform3;
 }
 
-// A socket: a named place on a bone, by number, with an offset in the bone's frame
+/// A socket: a named place on a bone, by number, with an offset in the bone's frame
 pub struct Socket {
+  /// the bone the socket is on
   pub bone: usize;
+  /// the socket's place in its bone's frame
   pub offset: Transform3;
 }
 
-// A pose: one local transform per bone, relative to its parent
+/// A pose: one local transform per bone, relative to its parent
 pub struct Pose is Default {
+  /// one local transform per bone, in the skeleton's bone order
   pub locals: List[Transform3];
 
+  /// How many bones the pose has
   pub fn count(self: &) usize { locals.len() }
 
-  // Bone 'i''s local rotation
+  /// Bone `i`'s local rotation
   pub fn rotation(self: &, i: usize) Quat { (*locals[i]).rotation }
 
-  // Bone 'i''s local rotation replaced (its translation kept)
+  /// Bone `i`'s local rotation replaced (its translation kept)
   pub fn setRotation(self: &mut, i: usize, q: Quat) {
     let t = *locals[i];
     locals.set(i, Transform3(t.translation, q, t.scale));
   }
 
-  // Bone 'i''s local translation replaced (its rotation kept)
+  /// Bone `i`'s local translation replaced (its rotation kept)
   pub fn setTranslation(self: &mut, i: usize, p: Vec3) {
     let t = *locals[i];
     locals.set(i, Transform3(p, t.rotation, t.scale));
   }
 
+  /// A copy of the pose
   pub fn clone(self: &) Pose {
     var out = Pose();
     var i = 0usize;
@@ -42,33 +49,38 @@ pub struct Pose is Default {
   }
 }
 
+/// A skeleton: bones in an order where a parent comes before its child, each with its rest transform relative to its parent, and sockets, named attachment points on the bones.
 pub struct Skeleton is Default {
+  /// the bones, a parent before its children
   pub bones: List[Bone];
+  /// the sockets
   pub sockets: List[Socket];
 
+  /// How many bones there are
   pub fn boneCount(self: &) usize { bones.len() }
+  /// How many sockets there are
   pub fn socketCount(self: &) usize { sockets.len() }
 
-  // A bone added under 'parent' (-1: the root), which must already exist:
-  // its number
+  /// A bone added under `parent` (-1: the root), which must already exist:
+  /// its number
   pub fn addBone(self: &mut, parent: i32, rest: Transform3) usize {
     bones.push(Bone(parent, rest));
     bones.len() - 1usize
   }
 
-  // A socket added on 'bone', at 'offset' in its frame: its number
+  /// A socket added on `bone`, at `offset` in its frame: its number
   pub fn addSocket(self: &uni, bone: usize, offset: Transform3) usize {
     sockets.push(Socket(bone, offset));
     sockets.len() - 1usize
   }
 
-  // The parent of bone 'i' (-1 for the root)
+  /// The parent of bone `i` (-1 for the root)
   pub fn parentOf(self: &, i: usize) i32 { (*bones[i]).parent }
 
-  // Bone 'i''s rest transform relative to its parent
+  /// Bone `i`'s rest transform relative to its parent
   pub fn restOf(self: &, i: usize) Transform3 { (*bones[i]).rest }
 
-  // The first bone whose parent is 'i', or -1: a limb's next segment
+  /// The first bone whose parent is `i`, or -1: a limb's next segment
   pub fn childOf(self: &, i: usize) i32 {
     var k = 0usize;
     while k < bones.len() {
@@ -78,7 +90,7 @@ pub struct Skeleton is Default {
     -1i32
   }
 
-  // The rest pose
+  /// The rest pose
   pub fn restPose(self: &) Pose {
     var p = Pose();
     var i = 0usize;
@@ -86,8 +98,8 @@ pub struct Skeleton is Default {
     p
   }
 
-  // Forward kinematics: 'pose' composed down the tree, each bone's
-  // transform in model space (parent's times its own), into 'out'
+  /// Forward kinematics: `pose` composed down the tree, each bone's
+  /// transform in model space (parent's times its own), into `out`
   pub fn modelTransforms(self: &, pose: &Pose, out: &mut List[Transform3]) {
     out.clear();
     var i = 0usize;
@@ -99,9 +111,9 @@ pub struct Skeleton is Default {
     }
   }
 
-  // Bone 'i''s transform in model space again after its local or a
-  // parent's changed: bone 'i' and every bone after it are recomposed
-  // ('from' the first changed bone; parents come before children)
+  /// Bone 'i''s transform in model space again after its local or a
+  /// parent's changed: bone `i` and every bone after it are recomposed
+  /// (`from` the first changed bone; parents come before children)
   pub fn recompose(self: &, pose: &Pose, out: &mut List[Transform3], from: usize) {
     var i = from;
     while i < bones.len() {
@@ -112,14 +124,14 @@ pub struct Skeleton is Default {
     }
   }
 
-  // Socket 's' in model space, given the bones' model transforms
+  /// Socket `s` in model space, given the bones' model transforms
   pub fn socketModel(self: &, models: &List[Transform3], s: usize) Transform3 {
     let sk = *sockets[s];
     (*models[sk.bone]) * sk.offset
   }
 
-  // Bone 'i' turned so its model-space rotation is 'q' (its position as
-  // its parent leaves it): its local rotation set; 'models' is not updated
+  /// Bone `i` turned so its model-space rotation is `q` (its position as
+  /// its parent leaves it): its local rotation set; `models` is not updated
   pub fn setModelRotation(self: &, pose: &mut Pose, models: &List[Transform3], i: usize, q: Quat) {
     let p = (*bones[i]).parent;
     if p < 0i32 { pose.setRotation(i, q); return; }

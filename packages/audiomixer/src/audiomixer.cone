@@ -1,24 +1,53 @@
-// The audiomixer package (a working name): sound for a 3-D world, with no
-// device and no C: a real-time mixer, positional audio and procedural
-// synthesis. A program reaches it with 'import audiomixer', and gets:
-//
-// - Mixer: voices (gain, pitch, pan; fades) playing sounds or procedural
-//   synths into three buses and a master, voice stealing by priority,
-//   `render` into an interleaved stereo f32 buffer without allocating or
-//   locking; Cmd, the plain-data commands it is driven by.
-// - Control and Engine, with `commandQueue`: the game thread's handle (plays,
-//   stops, moves, answers a voice id at once) and the audio thread's engine
-//   (drains the lock-free ring at each block, then renders). The device that
-//   feeds the speakers is the package `audiodevice`.
-// - Spatial: Listener, the Attenuation models (inverse, linear, exponent and
-//   custom curve), panGains, head shadow, Doppler and the occlusion hook.
-// - Synth: wind, a brook, fire (campfire to balloon burner), footsteps on
-//   grass, wood and stone, and a bird's chirp, made of noise, oscillators and
-//   filters, not of recordings.
-// - The parts: Rng, PinkNoise, BrownNoise, Osc (PolyBLEP), Biquad, OnePole,
-//   Adsr and Ramp (dsp.cone); decodeWav and encodeWav, and Sound (wav.cone);
-//   rms, zeroCrossingFreq, fft, spectrum and friends (analysis.cone), which
-//   the tests and the recipes example judge sound by.
+//! Sound for a 3-D world with no device and no C: a real-time mixer, positional audio and procedural synthesis.
+//!
+//! A game thread holds a [`Control`] and asks for sounds to play, move and stop; the audio thread owns an
+//! [`Engine`] that drains those commands at each block and renders the mix into an interleaved stereo f32
+//! buffer, without allocating or locking. The device that feeds the speakers is the package `audiodevice`.
+//! Samples are f32 in -1..1, time is in seconds, distance in metres, and space is `geomath`'s right-handed
+//! y-up space (the listener faces -z at rest).
+//!
+//! ```cone
+//! mod hello;
+//! import collections use *;
+//! import sync use Receiver;
+//! import audiomixer use *;
+//!
+//! fn main() i32 {
+//!   var control: Control;
+//!   var rx: Receiver[Cmd];
+//!   control, rx = commandQueue(64u64);            // the game thread's end, the audio thread's end
+//!   var engine = Engine.make(48000., 16usize, rx);
+//!   // wind, made of noise and filters, on the ambience bus
+//!   let wind =control.playSynth(SYNTH_WIND, 5u32, BUS_AMBIENCE, 1., 0.5, 0., 0i32);
+//!   control.setBusGain(BUS_MASTER, 0.5, 0.);
+//!   var block = List[f32]();
+//!   var i = 0usize;
+//!   while i < 2048usize { block.push(0.); i = i + 1usize; }     // 1024 frames, left and right
+//!   engine.render(block.viewMut(), 1024usize);    // the audio thread does this once a block
+//!   if wind == 0u32 { return 1i32; }              // 0 means no voice
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`Mixer`]: voices (gain, pitch, pan, fades) playing a [`Sound`] or a procedural synth into three buses
+//!   ([`BUS_MUSIC`], [`BUS_EFFECTS`], [`BUS_AMBIENCE`]) and the master ([`BUS_MASTER`]); when voices run out the
+//!   lowest priority is stolen. [`Cmd`] is the plain-data command it is driven by.
+//! - [`Control`] and [`Engine`], joined by [`commandQueue`]: the game thread's handle (plays, stops, moves;
+//!   a voice id comes back at once) and the audio thread's engine.
+//! - Spatial audio: [`Listener`], the [`Attenuation`] models (inverse, linear, exponent and a custom curve),
+//!   [`panGains`], head shadow, Doppler and an occlusion hook.
+//! - Synths: wind, a brook, fire (campfire to balloon burner), footsteps on grass, wood and stone, and a
+//!   bird's chirp, made of noise, oscillators and filters rather than recordings ([`Synth`], `SYNTH_*`).
+//! - The parts: [`Rng`], [`PinkNoise`], [`BrownNoise`], [`Osc`] (PolyBLEP), [`Biquad`], [`OnePole`], [`Adsr`]
+//!   and [`Ramp`]; [`decodeWav`], [`encodeWav`] and [`Sound`]; and [`rms`], [`zeroCrossingFreq`], [`fft`],
+//!   [`spectrum`] and friends, by which a rendered buffer can be judged without listening.
+//!
+//! `examples/recipes.cone` renders every recipe to a WAV file and prints what each sounds like, from its numbers.
+//! The package's README holds the model, what was measured and the browser notes.
+
+// The files:
 //
 //   audiomixer.cone  this overview and the scalar helpers
 //   dsp.cone         random numbers, oscillators, biquad filters, envelopes
@@ -28,11 +57,6 @@
 //   synth.cone       the procedural recipes
 //   mixer.cone       voices, buses, the block renderer, commands
 //   engine.cone      Control, Engine and the command queue
-//
-// Conventions: f32 samples in -1..1, interleaved stereo in the mixer's output,
-// seconds and metres, geomath's right-handed y-up space (the listener faces -z
-// at rest). The README holds the model, what was measured and the browser
-// notes.
 
 mod audiomixer;
 
@@ -41,16 +65,17 @@ import collections use *;
 import geomath use *;
 import sync use Channel, SoloSender, Receiver;
 
+/// A full turn in radians, 2 pi.
 pub const TAU: f32 = 6.28318530717958647692;
 
-// Decibels to a linear amplitude: 10^(db / 20)
+/// Decibels to a linear amplitude: 10^(db / 20)
 pub fn dbToGain(db: f32) f32 { (10.0f32).pow(db / 20.) }
 
-// A linear amplitude to decibels (a zero amplitude is -200 dB)
+/// A linear amplitude to decibels (a zero amplitude is -200 dB)
 pub fn gainToDb(g: f32) f32 {
   if g <= 0.0000000001 { return -200.; }
   20. * g.ln() / (10.0f32).ln()
 }
 
-// Semitones to a frequency ratio: 2^(semitones / 12)
+/// Semitones to a frequency ratio: 2^(semitones / 12)
 pub fn semitones(n: f32) f32 { (2.0f32).pow(n / 12.) }

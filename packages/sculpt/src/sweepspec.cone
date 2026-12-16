@@ -81,20 +81,21 @@ fn curveRule(vals: &Array[f32], t: f32) f32 {
   0.
 }
 
-// A function of the run fraction t in [0, 1], stored by how much it varies
+/// A function of the run fraction t in [0, 1], stored by how much it varies
 pub struct RunCurve {
+  /// The curve's values, evenly spaced along the run.
   pub values: List[f32];
-  // Run fractions in (0, 1), rising, where the curve may change slope (not position). Empty: one smooth curve
+  /// Run fractions in (0, 1), rising, where the curve may change slope (not position). Empty: one smooth curve
   pub kinks: List[f32];
-  // One value count per piece (kinks + 1 pieces), each 0, 1, 2 or at least 4, summing to 'values'; empty when
-  // 'kinks' is empty
+  /// One value count per piece (kinks + 1 pieces), each 0, 1, 2 or at least 4, summing to 'values'; empty when
+  /// 'kinks' is empty
   pub pieces: List[u32];
 
-  // A curve of these values with no kink
+  /// A curve of these values with no kink
   pub fn of(values: List[f32]) RunCurve { RunCurve(values, List[f32](), List[u32]()) }
 
-  // The value at t (held to [0, 1]). 0 for no values and for 3 (refused by SweepSpec). With kinks, each piece is
-  // the rule over its own sub-range of t, and at a kink the piece after it
+  /// The value at t (held to [0, 1]). 0 for no values and for 3 (refused by SweepSpec). With kinks, each piece is
+  /// the rule over its own sub-range of t, and at a kink the piece after it
   pub fn at(self: &, t: f32) f32 {
     if kinks.len() == 0usize { return curveRule(values.view(), t); }
     var u = t;
@@ -185,18 +186,20 @@ pub struct RunCurve {
   }
 }
 
+/// A list of run curves.
 pub alias RunCurves = List[RunCurve];
 
-// One point of the section, as functions of the run
+/// One point of the section, as functions of the run
 pub struct SweepTrack {
-  // The point on the section frame's normal
+  /// The point on the section frame's normal
   pub x: RunCurve;
-  // On its binormal; no values is on y = 0
+  /// On its binormal; no values is on y = 0
   pub y: RunCurve;
-  // The "crease" sharpness of this track's column; no values is smooth
+  /// The "crease" sharpness of this track's column; no values is smooth
   pub crease: RunCurve;
 }
 
+/// A list of sweep tracks.
 pub alias SweepTracks = List[SweepTrack];
 
 // Add v to a rising list, once (within 1e-6 of one already there is the same)
@@ -226,30 +229,35 @@ fn addKinksOf(c: &RunCurve, out: &uni List[f32]) {
   }
 }
 
+/// A sweep described by functions of the run: the spine, the up direction, the section's tracks and its ends (see 'sweepSpec').
 pub struct SweepSpec {
-  // x, y and z of the path
+  /// x, y and z of the path
   pub spine: RunCurves;
+  /// The up direction that steers the first frame.
   pub up: Vec3;
-  // The section is a closed ring (counterclockwise) for t >= closedFrom and an open half before; 0 is closed all
-  // along, 1 open all along
+  /// The section is a closed ring (counterclockwise) for t >= closedFrom and an open half before; 0 is closed all
+  /// along, 1 open all along
   pub closedFrom: f32;
+  /// The section's points, each as functions of the run.
   pub tracks: SweepTracks;
-  // The normal of each section's plane along the run: empty, the planes are square to the path (today's); else 3
-  // curves, x, y and z, read at t and made unit length. See "Frames and curve ends" above.
+  /// The normal of each section's plane along the run: empty, the planes are square to the path (today's); else 3
+  /// curves, x, y and z, read at t and made unit length. See "Frames and curve ends" above.
   pub normal: RunCurves;
-  // When given, the first (last) ring is this curve
+  /// When given, the first (last) ring is this curve
   pub startCurve: Option[TaggedCurve];
+  /// When given, the last ring is this curve.
   pub endCurve: Option[TaggedCurve];
-  // Rails: empty, or 6 curves, the x, y and z of a front rail then of a back rail. Each ring's plane passes through
-  // both rails' points at the ring's t and contains 'up'. Not given together with 'normal'.
+  /// Rails: empty, or 6 curves, the x, y and z of a front rail then of a back rail. Each ring's plane passes through
+  /// both rails' points at the ring's t and contains 'up'. Not given together with 'normal'.
   pub rails: RunCurves;
-  // Ghost sections for the slope at the first and last rings (made by the neighbouring part's 'ghostAt'); see "Ghosts"
+  /// Ghost sections for the slope at the first and last rings (made by the neighbouring part's 'ghostAt'); see "Ghosts"
   pub beforeStart: Option[Ghost];
+  /// When given, the ghost section for the slope at the last ring.
   pub afterEnd: Option[Ghost];
 
-  // The ghost section this spec offers a neighbour: the section at t and its frame (see "Ghosts" above). None, with a
-  // problem line, when a normal or rails make no plane at t
-  pub fn ghostAt(self: &, t: f32, problems: &uni List[String]) Option[Ghost] {
+  /// The ghost section this spec offers a neighbour: the section at t and its frame (see "Ghosts" above). None, with a
+  /// problem line, when a normal or rails make no plane at t
+  pub fn ghostAt(self: &, t: f32, problems: &mut List[String]) Option[Ghost] {
     var frame = Frame(Vec3(0., 0., 0.), Vec3(1., 0., 0.), Vec3(0., 1., 0.), Vec3(0., 0., 1.));
     if !(t >= 0. && t <= 1.) || spine.len() != 3usize {
       problems.push(String.from("SweepSpec: a ghost's t is outside [0, 1], or the spine is not 3 curves"));
@@ -319,8 +327,8 @@ pub struct SweepSpec {
     Frame(origin, nrm, b0.cross(nrm), b0)
   }
 
-  // The path: the spine at 'samples' points, evenly in t, open. An empty path when the spine is not 3 curves or
-  // 'samples' is below 2
+  /// The path: the spine at 'samples' points, evenly in t, open. An empty path when the spine is not 3 curves or
+  /// 'samples' is below 2
   pub fn path(self: &, samples: u32) Path {
     var ts = List[f32].withCapacity(usize.from(samples));
     if samples >= 2u32 {
@@ -352,7 +360,7 @@ pub struct SweepSpec {
   // Whether the section at t is a closed ring
   fn closedAt(self: &, t: f32) bool { closedFrom < 1. && t >= closedFrom }
 
-  // The section at run fraction t: every track a tag, the creases from the tracks
+  /// The section at run fraction t: every track a tag, the creases from the tracks
   pub fn sectionAt(self: &, t: f32) TaggedProfile { sectionOf(t, closedAt(t)) }
 
   // The section at t, as a closed ring or as an open path
@@ -457,7 +465,7 @@ pub struct SweepSpec {
     String.from("")
   }
 
-  // The tagged loft through 'rings' sections evenly in t (see the top of this file), 'between' rings in each band
+  /// The tagged loft through 'rings' sections evenly in t (see the top of this file), 'between' rings in each band
   pub fn mesh(self: &, rings: u32, between: u32, uvByLength: bool, caps: bool, problems: &mut List[String]) PolyMesh {
     let why = refusal(rings);
     if why.len() > 0usize {
@@ -633,7 +641,7 @@ pub struct SweepSpec {
     weld(&both, 0.)
   }
 
-  // Every stored number
+  /// Every stored number
   pub fn numbers(self: &) u32 {
     var total = 3usize;
     if closedFrom > 0. && closedFrom < 1. { total = total + 1usize; }
