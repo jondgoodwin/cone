@@ -915,7 +915,7 @@ pub struct Renderer {
 
   // Put 'version' into the slot of 'h' not being drawn, to be swapped in
   fn stage(self: &uni, device: &uni Device, h: MeshHandle, version: GpuMesh) {
-    var slot = &uni meshes.viewUni()[h.slot];
+    var slot = &mut meshes[h.slot] as *MeshSlot as &uni MeshSlot;
     // A replacement not yet swapped in is replaced itself: it was never drawn
     if slot.active == 0u32 {
       slot.b.release(&uni device.queue);
@@ -934,7 +934,7 @@ pub struct Renderer {
   pub fn removeMesh(self: &uni, device: &uni Device, h: MeshHandle) bool {
     if !meshes.alive(h.slot) { return false; }
     {
-      var slot = &uni meshes.viewUni()[h.slot];
+      var slot = &mut meshes[h.slot] as *MeshSlot as &uni MeshSlot;
       slot.a.release(&uni device.queue);
       slot.b.release(&uni device.queue);
     }
@@ -973,7 +973,7 @@ pub struct Renderer {
         return false;
       }
     }
-    var slot = &uni meshes.viewUni()[h.slot];
+    var slot = &mut meshes[h.slot] as *MeshSlot as &uni MeshSlot;
     if n == 0usize || m.indices.len() == 0usize {
       slot.a.indexCount = 0u32;
       return true;
@@ -1063,7 +1063,7 @@ pub struct Renderer {
     while i < pending.len() {
       let h = *pending[i];
       if meshes.alive(h.slot) {
-        var slot = &uni meshes.viewUni()[h.slot];
+        var slot = &mut meshes[h.slot] as *MeshSlot as &uni MeshSlot;
         if slot.pending && device.frameNumber > slot.pendingFrame {
           if slot.active == 0u32 {
             slot.a.release(&uni device.queue);
@@ -1209,7 +1209,7 @@ pub struct Renderer {
   pub fn removeTexture(self: &uni, device: &uni Device, h: TextureHandle) bool {
     if !textures.alive(h.slot) || h.slot == white.slot { return false; }
     {
-      var slot = &uni textures.viewUni()[h.slot];
+      var slot = &mut textures[h.slot] as *TextureSlot as &uni TextureSlot;
       device.queue.releaseTexture(&uni slot.texture);
     }
     textures.remove(h.slot)
@@ -1223,7 +1223,7 @@ pub struct Renderer {
   pub fn removeMaterial(self: &uni, device: &uni Device, h: MaterialHandle) bool {
     if !materials.alive(h.slot) { return false; }
     {
-      var slot = &uni materials.viewUni()[h.slot];
+      var slot = &mut materials[h.slot] as *MaterialSlot as &uni MaterialSlot;
       device.queue.releaseBuffer(&uni slot.uniforms);
       device.queue.releaseBindGroup(&uni slot.group);
     }
@@ -1274,7 +1274,7 @@ pub struct Renderer {
     if material.isExtended() { self.ensureExtended(device); }
     let bound = materials[h.slot].pbr;
     let params = pbrParams(material, self.mapNormalScale(&bound, material), self.mapOcclusionStrength(&bound, material));
-    var slot = &uni materials.viewUni()[h.slot];
+    var slot = &mut materials[h.slot] as *MaterialSlot as &uni MaterialSlot;
     if slot.kind != MATERIAL_PBR { return false; }
     device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, PBR_BYTES);
     slot.pbr = *material;
@@ -1379,7 +1379,7 @@ pub struct Renderer {
   pub fn setMaterial(self: &uni, device: &uni Device, h: MaterialHandle, material: &Material) bool {
     if !materials.alive(h.slot) { return false; }
     let params = materialParams(material);
-    var slot = &uni materials.viewUni()[h.slot];
+    var slot = &mut materials[h.slot] as *MaterialSlot as &uni MaterialSlot;
     if slot.kind != MATERIAL_BLINN_PHONG { return false; }
     device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, MATERIAL_BYTES);
     slot.params.baseColor = material.baseColor;
@@ -1725,7 +1725,7 @@ pub struct Renderer {
     let occluding = sceneOn && vis.settings.occlusion && vis.depthSampled;
     if occluding {
       if hiz.len() == 0usize { hiz.push(HiZ.create(device, &instances, &boneBases, target.width, target.height)); }
-      hiz[0usize].ensurePyramid(device, target.width, target.height);
+      hiz.viewUni()[0usize].ensurePyramid(device, target.width, target.height);
     }
     self.gatherSet(drawList, 0usize, mainItems, eye, false, occluding);
     vis.sets.push(SetRange(0usize, batches.len()));
@@ -1779,7 +1779,7 @@ pub struct Renderer {
     // pyramid built between them (hiz.cone); otherwise in one
     let occActive = occluding && hiz[0usize].candidateCount > 0u32;
     let phases = if occActive { 2u32 } else { 1u32 };
-    if occActive { hiz[0usize].recordFirst(encoder); }
+    if occActive { hiz.viewUni()[0usize].recordFirst(encoder); }
     var phase = 0u32;
     while phase < phases {
     let lastPhase = phase + 1u32 == phases;
