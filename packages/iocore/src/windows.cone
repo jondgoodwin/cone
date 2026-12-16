@@ -356,8 +356,21 @@ const xp1IfsHandles = 0x20000u32;              // XP1_IFS_HANDLES
 fn noDelay(s: usize) {
   var one = 1i32;
   setsockopt(s, ipprotoTcp, tcpNoDelay, &mut one as *u8, 4i32);
-  var sb = 1048576i32;
-  setsockopt(s, solSocket, 0x1001i32, &mut sb as *u8, 4i32);  // SO_SNDBUF
+}
+
+// The send buffer of a socket the program dials (an upload goes out on it). A
+// 256 KiB send is larger than Windows' default buffer, so it completes only
+// when its tail is acknowledged, and the receiver delays that ACK by about
+// 15 ms: a 64 MiB HTTP/1.1 upload took 600 ms instead of 65. This size lets
+// such a send complete at once. It is not set on accepted sockets, so a server
+// holds no more kernel memory for each slow reader (Windows only).
+const dialSendBuf = 1048576i32;
+
+fn dialSendBuffer(s: usize) {
+  #if #os == .windows {
+    var sb = dialSendBuf;
+    setsockopt(s, solSocket, 0x1001i32, &mut sb as *u8, 4i32);  // SO_SNDBUF
+  }
 }
 
 // LINGER: on, with a time of 0, makes closesocket abortive: the connection
