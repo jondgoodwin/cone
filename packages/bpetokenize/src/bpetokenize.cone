@@ -1,66 +1,92 @@
-// The bpetokenize package: byte-level byte-pair-encoding tokenization, the
-// tokenizer of the GPT-2 and Llama 3 families of language models. A text is cut
-// into words, each word's bytes are merged pair by pair into the vocabulary's
-// tokens, and the tokens are numbered; decoding numbers back to the bytes.
-// Written in Cone, with no C library and no call to the OS.
-//
-// The vocabulary and the merges come in as plain values (arrays of Strings), the
-// forms a GGUF file and a Hugging Face 'vocab.json' and 'merges.txt' hold them
-// in, so this package depends on no file format.
-//
-//   mod hello;
-//   import stdio use *;
-//   import collections use *;
-//   import bpetokenize;
-//
-//   fn main() i32 {
-//     // 256 byte tokens, then the tokens that merges make, then a special token
-//     mut tokens = List[String]();
-//     mut b = 0u32;
-//     while b < 256u32 {
-//       mut one = List[u8](); one.push(u8.from(b));
-//       tokens.push(bpetokenize.toByteLevel(one.view()));
-//       b = b + 1u32;
-//     }
-//     tokens.push("he");                    // 256
-//     tokens.push("ll");                    // 257
-//     tokens.push("hell");                  // 258
-//     tokens.push("<|end|>");               // 259: special
-//     mut merges = List[String]();    // best merge first
-//     merges.push("h e"); merges.push("l l"); merges.push("he ll");
-//     mut special = List[String]();
-//     special.push("<|end|>");
-//     match bpetokenize.Tokenizer.build(tokens.view(), merges.view(), special.view(),
-//                                       bpetokenize.PreTokenizer.Gpt2) {
-//       case imm tok Ok {
-//         imm ids = tok.encode("hello<|end|>");     // 258 111 259: hell, o, <|end|>
-//         printInt(i64.from(ids.len()));
-//         match tok.decode(ids.view()) {            // the bytes back
-//           case imm bytes Ok { printStr(bytes.view() as &str); }
-//           case is Err { }
-//         }
-//       }
-//       case imm e Err { imm m = String() <- e; printStr(m.view()); return 1i32; }
-//     }
-//     0i32;
-//   }
-//
-// The API. 'Tokenizer.build(tokens, merges, special, preTokenizer)' makes a
-// tokenizer, or says what is wrong with the inputs (a BuildError). Its 'tokens'
-// are the vocabulary in id order (token i has id i), each spelt as a byte-level
-// vocabulary spells it ('toByteLevel' makes the spelling of any bytes); its
-// 'merges' are the merge rules, best first, each as the text 'left right' (a
-// GPT-2 'merges.txt' line, a GGUF 'tokenizer.ggml.merges' entry), or as
-// 'MergePair' values with 'buildPairs'; its 'special' are the texts of the
-// tokens that are matched whole in an input and decoded as themselves. Then
-// 'encode(bytes)' answers a List[u32] of ids and 'decode(ids)' the bytes
-// (a Result: an id outside the vocabulary is an error). 'encodeWith' appends
-// to a List the caller owns and chooses whether special tokens are recognised;
-// 'encodePlain' never recognises them; 'decodeInto' appends, and can leave the
-// special tokens out. 'pieceEnds' shows where a pre-tokenizer cuts. The inputs
-// are '&Array[u8]', which a '&str' or a String's 'view()' is as well, and may
-// hold any bytes: a text that is not UTF-8 encodes and decodes to itself.
-//
+//! The bpetokenize package: byte-level byte-pair-encoding tokenization, the
+//! tokenizer of the GPT-2 and Llama 3 families of language models. A text is cut
+//! into words, each word's bytes are merged pair by pair into the vocabulary's
+//! tokens, and the tokens are numbered; decoding numbers back to the bytes.
+//! Written in Cone, with no C library and no call to the OS.
+//!
+//! The vocabulary and the merges come in as plain values (arrays of Strings), the
+//! forms a GGUF file and a Hugging Face `vocab.json` and `merges.txt` hold them
+//! in, so this package depends on no file format.
+//!
+//! ```cone
+//! mod hello;
+//! import stdio use *;
+//! import collections use *;
+//! import bpetokenize;
+//!
+//! fn main() i32 {
+//!   // 256 byte tokens, then the tokens that merges make, then a special token
+//!   var tokens = List[String]();
+//!   var b = 0u32;
+//!   while b < 256u32 {
+//!     var one = List[u8]();
+//!     one.push(u8.from(b));
+//!     tokens.push(bpetokenize.toByteLevel(one.view()));
+//!     b = b + 1u32;
+//!   }
+//!   tokens.push("he");                    // 256
+//!   tokens.push("ll");                    // 257
+//!   tokens.push("hell");                  // 258
+//!   tokens.push("<|end|>");               // 259: special
+//!   var merges = List[String]();          // best merge first
+//!   merges.push("h e");
+//!   merges.push("l l");
+//!   merges.push("he ll");
+//!   var special = List[String]();
+//!   special.push("<|end|>");
+//!   match bpetokenize.Tokenizer.build(tokens.view(), merges.view(), special.view(),
+//!                                     bpetokenize.PreTokenizer.Gpt2) {
+//!     case let Ok(tok) {
+//!       let ids = tok.encode("hello<|end|>");     // 258 111 259: hell, o, <|end|>
+//!       printInt(i64.from(ids.len()));
+//!       printStr("\n");
+//!       match tok.decode(ids.view()) {            // the bytes back
+//!         case let Ok(bytes) { printStr(bytes.view() as &str); printStr("\n"); }
+//!         case let Err(e) { let m = String() <- e; printStr(m.view()); printStr("\n"); }
+//!       }
+//!     }
+//!     case let Err(e) {
+//!       let m = String() <- e;
+//!       printStr(m.view());
+//!       return 1i32;
+//!     }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! The API. `Tokenizer.build(tokens, merges, special, preTokenizer)` makes a
+//! tokenizer, or says what is wrong with the inputs (a BuildError). Its `tokens`
+//! are the vocabulary in id order (token i has id i), each spelt as a byte-level
+//! vocabulary spells it (`toByteLevel` makes the spelling of any bytes); its
+//! `merges` are the merge rules, best first, each as the text `left right` (a
+//! GPT-2 `merges.txt` line, a GGUF `tokenizer.ggml.merges` entry), or as
+//! `MergePair` values with `buildPairs`; its `special` are the texts of the
+//! tokens that are matched whole in an input and decoded as themselves. Then
+//! `encode(bytes)` answers a List[u32] of ids and `decode(ids)` the bytes
+//! (a Result: an id outside the vocabulary is an error). `encodeWith` appends
+//! to a List the caller owns and chooses whether special tokens are recognised;
+//! `encodePlain` never recognises them; `decodeInto` appends, and can leave the
+//! special tokens out. `pieceEnds` shows where a pre-tokenizer cuts. The inputs
+//! are `&Array[u8]`, which a `&str` or a String's `view()` is as well, and may
+//! hold any bytes: a text that is not UTF-8 encodes and decodes to itself.
+//!
+//! The cut made before merging is a `PreTokenizer`: `Gpt2`, `Llama3` (cl100k's
+//! expression, which GPT-4 and Llama 3, 3.1 and 3.2 use), `Qwen2` (Llama 3's with one
+//! digit to a piece) or `Whole` (no cut). It is hand-written, with no regular-expression
+//! engine, and matches the published expressions on the scripts it lists (Latin, Greek,
+//! Cyrillic, Armenian, Hebrew, Arabic, Devanagari, Thai, Georgian, Hangul, Hiragana,
+//! Katakana and the CJK ideographs); another script is cut as symbols. The 256
+//! single-byte tokens must be in the vocabulary, and every merge must name tokens that
+//! are, or the build is refused with a `BuildError` that says which. Merging is
+//! rank-priority merging, O(n log n) in the length of a word.
+//!
+//! Not covered: SentencePiece and Unigram tokenizers, byte-fallback vocabularies,
+//! normalisers, other families' cuts (GPT-4o, DeepSeek, Falcon, StarCoder), and a
+//! trainer. The example above prints `3` (the ids `258 111 259`: `hell` is one token,
+//! the `o` is the byte 111, and the special token is matched whole) and then the text
+//! back.
+
 // METHOD CHOICES. These are defaults a later design may revisit. Each says
 // what was chosen and what was left out.
 //
@@ -153,23 +179,24 @@ import collections use String, List, Dict, PriorityQueue;
 
 // -------- failure --------
 
-// What was wrong with the inputs of a build
+/// What was wrong with the inputs of a build
 pub enum BuildErrorKind {
-  // A vocabulary entry for one of the 256 bytes is missing ('index' is the byte)
+  /// A vocabulary entry for one of the 256 bytes is missing (`index` is the byte)
   MissingByteToken;
-  // A merge that is not 'left right' ('index' is its place in the list)
+  /// A merge that is not `left right` (`index` is its place in the list)
   BadMerge;
-  // A merge whose left or right part is not in the vocabulary
+  /// A merge whose left or right part is not in the vocabulary
   UnknownMergePart;
-  // A merge whose result, left and right joined, is not in the vocabulary
+  /// A merge whose result, left and right joined, is not in the vocabulary
   MissingMergeResult;
-  // A special token whose text is not in the vocabulary ('index' is its place)
+  /// A special token whose text is not in the vocabulary (`index` is its place)
   UnknownSpecial;
-  // A special token with no text, which would match everywhere
+  /// A special token with no text, which would match everywhere
   EmptySpecial;
-  // More tokens than ids of 32 bits can number
+  /// More tokens than ids of 32 bits can number
   TooManyTokens;
 
+  /// A copy of the kind.
   pub fn clone(self: &BuildErrorKind) BuildErrorKind {
     match self {
       case is MissingByteToken { BuildErrorKind.MissingByteToken }
@@ -183,41 +210,49 @@ pub enum BuildErrorKind {
   }
 }
 
-// Why a tokenizer could not be built
+/// Why a tokenizer could not be built
 pub struct BuildError is Error {
+  /// Which input was wrong.
   pub kind: BuildErrorKind;
-  // Which byte, merge or special token: see each kind
+  /// Which byte, merge or special token: see each kind
   pub index: usize;
+  /// The same, as a sentence for a person.
   pub reason: String;
 
-  // One line for a person: 'bpetokenize: merge 3 ("he llo") names a token that is not in the vocabulary'
+  /// One line for a person: `bpetokenize: merge 3 ("he llo") names a token that is not in the vocabulary`
   pub fn toText(self: &, out: &uni TextOut) { out <- "bpetokenize: ", reason.view(); }
 
+  /// A copy of the error.
   pub fn clone(self: &) BuildError {
     BuildError(kind.clone(), index, reason.clone())
   }
 }
 
-// Why ids could not be decoded
+/// Why ids could not be decoded
 pub struct DecodeError is Error {
-  // The place in the ids of the one at fault
+  /// The place in the ids of the one at fault
   pub position: usize;
+  /// The id that is not in the vocabulary.
   pub id: u32;
-  // How many tokens the vocabulary has
+  /// How many tokens the vocabulary has
   pub vocabSize: usize;
 
+  /// Writes one line for a person, naming the id and its position.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "bpetokenize: token id ", id, " at position ", position, " is not in the vocabulary, which has ", vocabSize, " tokens";
   }
 
+  /// A copy of the error.
   pub fn clone(self: &) DecodeError {
     DecodeError(position, id, vocabSize)
   }
 }
 
-// One merge rule: the two tokens that join (as vocabulary text) and nothing else
+/// One merge rule: the two tokens that join (as vocabulary text) and nothing else
 pub struct MergePair {
+  /// The merge's left part, as vocabulary text.
   pub left: String;
+  /// The merge's right part, as vocabulary text.
   pub right: String;
 }
 
@@ -237,7 +272,7 @@ struct Work is Default {
   heap: PriorityQueue[Candidate, Nothing];
 }
 
-// A vocabulary and its merges, ready to encode and decode
+/// A vocabulary and its merges, ready to encode and decode
 pub struct Tokenizer {
   // token text -> id (the first id, for a text listed twice)
   vocab: Dict[String, u32];
@@ -409,9 +444,9 @@ pub struct Tokenizer {
     BuildError(kind, index, why)
   }
 
-  // Make a tokenizer from the vocabulary (token i has id i), the merges as
-  // 'left right' text, best first, the special tokens' texts, and the cut
-  // made before merging
+  /// Make a tokenizer from the vocabulary (token i has id i), the merges as
+  /// `left right` text, best first, the special tokens' texts, and the cut
+  /// made before merging
   pub fn build(tokens: &Array[String], merges: &Array[String], special: &Array[String], pre: PreTokenizer)
       Result[Tokenizer, BuildError] {
     var t = Tokenizer.blank(pre);
@@ -443,7 +478,7 @@ pub struct Tokenizer {
     Ok[Tokenizer, BuildError](t)
   }
 
-  // The same, with the merges as pairs of tokens
+  /// The same, with the merges as pairs of tokens
   pub fn buildPairs(tokens: &Array[String], merges: &Array[MergePair], special: &Array[String], pre: PreTokenizer)
       Result[Tokenizer, BuildError] {
     var t = Tokenizer.blank(pre);
@@ -464,52 +499,53 @@ pub struct Tokenizer {
 
   // -------- asking --------
 
-  // How many tokens (ids 0 up to, not including, this)
+  /// How many tokens (ids 0 up to, not including, this)
   pub fn vocabSize(self: &) usize { isSpecial.len() }
 
-  // How many distinct merge rules the tokenizer applies
+  /// How many distinct merge rules the tokenizer applies
   pub fn mergeCount(self: &) usize { merges.len() }
 
+  /// The pre-tokenizer this tokenizer was built with.
   pub fn preTokenizer(self: &) &PreTokenizer { &pre }
 
-  // The id of the token with this vocabulary text (in the vocabulary's own
-  // spelling: 'toByteLevel' of its bytes), or None
+  /// The id of the token with this vocabulary text (in the vocabulary's own
+  /// spelling: `toByteLevel` of its bytes), or None
   pub fn tokenId(self: &, text: &str) Option[u32] { vocab.getCopy(text) }
 
-  // The bytes an id decodes to, or None for an id outside the vocabulary
+  /// The bytes an id decodes to, or None for an id outside the vocabulary
   pub fn tokenBytes(self: &, id: u32) Option[&Array[u8]] {
     if usize.from(id) >= isSpecial.len() { return None; }
     let from = self.startOf(usize.from(id));
     Some[&Array[u8]](&pool.view()[from..<from + self.lengthOf(usize.from(id))])
   }
 
-  // Whether the id is a special token (false outside the vocabulary)
+  /// Whether the id is a special token (false outside the vocabulary)
   pub fn isSpecialToken(self: &, id: u32) bool {
     if usize.from(id) >= isSpecial.len() { return false; }
     self.special(usize.from(id))
   }
 
-  // The id of a single byte's token
+  /// The id of a single byte's token
   pub fn byteToken(self: &, b: u8) u32 { byteIds.view()[usize.from(b)] }
 
   // -------- encoding --------
 
-  // The ids of a text, special tokens recognised
+  /// The ids of a text, special tokens recognised
   pub fn encode(self: &, text: &Array[u8]) List[u32] {
     var out = List[u32]();
     self.encodeWith(text, true, &uni out);
     out
   }
 
-  // The ids of a text, with a special token's text encoded like any other text
+  /// The ids of a text, with a special token's text encoded like any other text
   pub fn encodePlain(self: &, text: &Array[u8]) List[u32] {
     var out = List[u32]();
     self.encodeWith(text, false, &uni out);
     out
   }
 
-  // Append the ids of a text to out; 'parseSpecial' says whether a special
-  // token's text in the input is its token
+  /// Append the ids of a text to out; `parseSpecial` says whether a special
+  /// token's text in the input is its token
   pub fn encodeWith(self: &, text: &Array[u8], parseSpecial: bool, out: &mut List[u32]) {
     var work = Work();
     var segment = 0usize;
@@ -631,9 +667,9 @@ pub struct Tokenizer {
 
   // -------- decoding --------
 
-  // Append the bytes of the ids to out and answer how many bytes that is; with
-  // 'skipSpecial', the special tokens add nothing. An id outside the vocabulary
-  // is an error and leaves out as it was.
+  /// Append the bytes of the ids to out and answer how many bytes that is; with
+  /// `skipSpecial`, the special tokens add nothing. An id outside the vocabulary
+  /// is an error and leaves out as it was.
   pub fn decodeInto(self: &, ids: &Array[u32], skipSpecial: bool, out: &uni List[u8]) Result[usize, DecodeError] {
     let size = isSpecial.len();
     var i = 0usize;
@@ -657,7 +693,7 @@ pub struct Tokenizer {
     Ok[usize, DecodeError](out.len() - before)
   }
 
-  // The bytes of the ids
+  /// The bytes of the ids
   pub fn decode(self: &, ids: &Array[u32]) Result[List[u8], DecodeError] {
     var out = List[u8]();
     self.decodeInto(ids, false, &uni out)?;
@@ -672,12 +708,15 @@ fn pushAll(out: &uni List[u8], b: &Array[u8]) {
 
 // -------- the candidate merges --------
 
-// A pair waiting to merge: the rank of its rule, then the position of its left
-// symbol. The least goes first: the earliest rule, leftmost among equals.
+/// A pair waiting to merge: the rank of its rule, then the position of its left
+/// symbol. The least goes first: the earliest rule, leftmost among equals.
 pub struct Candidate is Ordered {
+  /// The rank of the rule that merges the pair; a lower rank merges first.
   pub rank: u32;
+  /// The position of the pair's left symbol in the word.
   pub left: usize;
 
+  /// Orders candidates by rank, then by position, so the earliest rule and the leftmost pair come first.
   pub fn cmp overload `<=>`(self: &, o: &Candidate) i32 {
     if rank < o.rank { -1i32 } else if rank > o.rank { 1i32 } else { left <=> o.left }
   }
@@ -696,12 +735,14 @@ fn heapPop(h: &mut PriorityQueue[Candidate, Nothing]) Candidate {
 
 // -------- UTF-8 across tokens --------
 
-// How many leading bytes of b are whole: all of them, unless b ends in the
-// start of a well-formed multi-byte character that has not all arrived (a
-// token boundary fell inside a character), in which case the length without
-// that start. A program that prints text as ids are generated prints this
-// many bytes of what it has decoded so far and keeps the rest for the next
-// token. Bytes that are not UTF-8 are counted whole.
+/// How many leading bytes of b are whole: all of them, unless b ends in the
+/// start of a well-formed multi-byte character that has not all arrived (a
+/// token boundary fell inside a character), in which case the length without
+/// that start.
+///
+/// A program that prints text as ids are generated prints this
+/// many bytes of what it has decoded so far and keeps the rest for the next
+/// token. Bytes that are not UTF-8 are counted whole.
 pub fn utf8Complete(b: &Array[u8]) usize {
   var back = 1usize;
   while back <= 3usize && back <= b.len && (b[b.len - back] & 0xC0u8) == 0x80u8 { back = back + 1usize; }
