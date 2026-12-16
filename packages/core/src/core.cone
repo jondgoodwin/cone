@@ -613,6 +613,25 @@ pub struct @opaque str {
     None
   }
 
+  /// Where needle last starts, as a byte index, or None. An empty needle is
+  /// found at the text's length (Rust's `rfind`).
+  pub fn rfind(self: &, needle: &str) Option[usize] inline {
+    let b: &Array[u8] = self;
+    let n: &Array[u8] = needle;
+    if n.len > b.len { return None; }
+    var i = b.len - n.len + 1usize;
+    while i > 0usize {
+      i = i - 1usize;
+      if strBytesAt(b, i, n) { return Some[usize](i); }
+    }
+    None
+  }
+
+  /// Every place needle starts, left to right, as byte indexes: a cursor whose
+  /// `next` gives each. Matches do not overlap ("aaaa" with "aa" starts at 0 and
+  /// 2), and an empty needle matches nowhere. Rust's `match_indices`, indexes only.
+  pub fn findAll(self: &, needle: &str) StrFinds inline { StrFinds(self, needle, 0usize) }
+
   /// Whether `needle` occurs in the text; an empty needle always does.
   pub fn contains(self: &, needle: &str) bool inline {
     match self.findFrom(needle, 0usize) {
@@ -1064,6 +1083,37 @@ pub struct @opaque Array[T] is GcTraceElements {
       i = i + 1usize;
     }
     true
+  }
+
+  /// Gives where the elements of needle first start in these, or None; an empty needle is
+  /// at 0. The byte-slice counterpart of str's `find`. Only where T is Eq.
+  pub fn findSlice(self: &, needle: &Array[T]) Option[usize] where T is Eq {
+    if needle.len > self.len { return None; }
+    let p = self as *T;
+    let q = needle as *T;
+    var i = 0usize;
+    while i + needle.len <= self.len {
+      var j = 0usize;
+      while j < needle.len && ((p + i + j) as &T) == ((q + j) as &T) { j = j + 1usize; }
+      if j == needle.len { return Some[usize](i); }
+      i = i + 1usize;
+    }
+    None
+  }
+
+  /// Gives where the elements of needle last start, or None; an empty needle is at the length.
+  pub fn rfindSlice(self: &, needle: &Array[T]) Option[usize] where T is Eq {
+    if needle.len > self.len { return None; }
+    let p = self as *T;
+    let q = needle as *T;
+    var i = self.len - needle.len + 1usize;
+    while i > 0usize {
+      i = i - 1usize;
+      var j = 0usize;
+      while j < needle.len && ((p + i + j) as &T) == ((q + j) as &T) { j = j + 1usize; }
+      if j == needle.len { return Some[usize](i); }
+    }
+    None
   }
 
   /// Gives the place of the first element `pred(x)` is true of, or None.
@@ -3415,6 +3465,25 @@ pub struct StrSplitChar['a] is Iterator[&str] {
     }
     done = true;
     Some[&str](&b[pos..] as &str)
+  }
+}
+
+/// The places a needle starts in a text (findAll), left to right, not overlapping.
+pub struct StrFinds['a] is Iterator[usize] {
+  text: &'a str;
+  needle: &'a str;
+  pos: usize;
+
+  pub fn next(self: &mut) Option[usize] inline {
+    let n: &Array[u8] = needle;
+    if n.len == 0usize { return None; }
+    match text.findFrom(needle, pos) {
+      case let Some(i) {
+        pos = i + n.len;
+        Some[usize](i)
+      }
+      case is None[usize] { None }
+    }
   }
 }
 
