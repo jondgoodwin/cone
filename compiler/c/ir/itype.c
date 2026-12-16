@@ -568,13 +568,25 @@ static int insideHolds(InsideSet *set, INode *type);
 // Can what a closure's capture borrows be stored into? 'type' is the capture
 // field's, a borrow: the borrow itself is never replaced, so only a referent
 // that carries borrows, or hides what it holds, is a way in
-static int insideHoldsCapture(InsideSet *set, INode *type) {
+static int insideHoldsCapture(InsideSet *set, INode *type, VarDclNode *var) {
     INode *ref = itypeGetTypeDcl(type);
     if (ref == NULL || (ref->tag != RefTag && ref->tag != ArrayRefTag))
         return insideHolds(set, type);
     INode *referent = ((RefNode *)ref)->vtexp;
     if (!isTypeNode(referent))
         return 1;
+    // A variable that cannot be assigned (a parameter, a 'let') and holds a
+    // reference is not replaced by the body: only what is written through that
+    // reference is a way in, and nothing is through a read-only one
+    INode *rdcl = itypeGetTypeDcl(referent);
+    INode *vperm = var && var->perm ? itypeGetTypeDcl(var->perm) : NULL;
+    if (rdcl != NULL && (rdcl->tag == RefTag || rdcl->tag == ArrayRefTag) && vperm != NULL
+        && vperm->tag == PermTag && !(permGetFlags(vperm) & MayWrite)) {
+        RefNode *r = (RefNode *)rdcl;
+        if (!(permGetFlags(r->perm) & MayWrite) && !permIsLock(r->perm))
+            return 0;
+        return insideHoldsCapture(set, referent, NULL);
+    }
     INode *refdcl = itypeGetTypeDcl(referent);
     if (refdcl != NULL && !itypeIsArena(refdcl) && !itypeCarriesBorrow(refdcl))
         return 0;
@@ -691,7 +703,7 @@ static int insideHolds(InsideSet *set, INode *type) {
                     cap = &clo->caps[i];
             }
             INode *vtype = ((IExpNode *)*nodesp)->vtype;
-            if (cap && !cap->state ? insideHoldsCapture(set, vtype) : insideHolds(set, vtype)) {
+            if (cap && !cap->state ? insideHoldsCapture(set, vtype, cap->dcl) : insideHolds(set, vtype)) {
                 holds = 1;
                 if (cap) {
                     set->byclo = clo;
