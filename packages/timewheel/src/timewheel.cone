@@ -478,7 +478,7 @@ pub struct Wheel is Sendable {
 
   /// Arm a timer for `at` in a lane, which may make it fire later by up to
   /// the lane's slop
-  pub fn insertIn(self: &uni, lane: u32, at: Instant, token: u64) TimerId {
+  pub fn insertIn(self: &mut, lane: u32, at: Instant, token: u64) TimerId {
     assert(lane < lanes, "a lane is below timewheel.lanes");
     let ns = at.nanos();
     if ns - nowNs < tickNanos { return self.insertPrecise(at, token); }
@@ -496,7 +496,7 @@ pub struct Wheel is Sendable {
 
   /// Arm a timer that fires on time, however far off: it goes in the precise
   /// set, which the loop drives by the high-resolution timer
-  pub fn insertPrecise(self: &uni, at: Instant, token: u64) TimerId {
+  pub fn insertPrecise(self: &mut, at: Instant, token: u64) TimerId {
     let i = self.alloc(at.nanos(), token);
     self.heapPush(i);
     armed = armed + 1u64;
@@ -624,7 +624,7 @@ pub struct Wheel is Sendable {
   }
 
   // A fresh entry, out of the free list or the block's end
-  fn alloc(self: &uni, at: i64, token: u64) u32 {
+  fn alloc(self: &mut, at: i64, token: u64) u32 {
     var i = free;
     if i != noEntry {
       free = ((ents + usize.from(i)) as &Entry).next;
@@ -648,7 +648,7 @@ pub struct Wheel is Sendable {
 
   // An entry back on the free list, its generation moved on so that no id
   // of the timer it held names it again
-  fn release(self: &uni, i: u32) {
+  fn release(self: &mut, i: u32) {
     let p = (ents + usize.from(i)) as &uni Entry;
     p.gen = if p.gen == 4294967295u32 {1u32} else {p.gen + 1u32};
     if p.gen > maxGen { maxGen = p.gen; }
@@ -661,7 +661,7 @@ pub struct Wheel is Sendable {
   // A wheel that has emptied gives its blocks back (a big one: a small one
   // is not worth the allocation again). The entries' generations go on from
   // above every one given, so an id from before names nothing after it
-  fn shrinkIfEmpty(self: &uni) {
+  fn shrinkIfEmpty(self: &mut) {
     if live != 0u32 || cap <= shrinkAbove { return; }
     libc.free(ents as *u8);
     libc.free(heap as *u8);
@@ -681,7 +681,7 @@ pub struct Wheel is Sendable {
     epoch = if maxGen == 4294967295u32 {1u32} else {maxGen + 1u32};
   }
 
-  fn grow(self: &uni) {
+  fn grow(self: &mut) {
     let want = if cap == 0u32 {64u32} else {cap * 2u32};
     let fresh = libc.realloc(ents as *u8, usize.from(want) * mem.sizeof[Entry]());
     if fresh as usize == 0usize { panic("timewheel: out of memory"); }
@@ -690,7 +690,7 @@ pub struct Wheel is Sendable {
   }
 
   // Put entry i, whose fire tick is after elapsed, in its slot
-  fn place(self: &uni, i: u32) {
+  fn place(self: &mut, i: u32) {
     let p = (ents + usize.from(i)) as &uni Entry;
     let lvl = levelFor(elapsed, p.fire);
     let slot = (p.fire >> (slotBits * lvl)) & slotMask;
@@ -706,7 +706,7 @@ pub struct Wheel is Sendable {
   }
 
   // Take entry i out of its slot's list
-  fn unlink(self: &uni, i: u32) {
+  fn unlink(self: &mut, i: u32) {
     let p = (ents + usize.from(i)) as &Entry;
     let k = usize.from(p.pos);
     if p.prev != noEntry {
@@ -759,7 +759,7 @@ pub struct Wheel is Sendable {
 
   // The wheel reaches tick d, a slot's start at level lvl: each of the
   // slot's timers due by d fires, and the rest move down a level
-  fn process(self: &uni, lvl: u64, d: u64) {
+  fn process(self: &mut, lvl: u64, d: u64) {
     let slot = (d >> (slotBits * lvl)) & slotMask;
     let k = usize.from(lvl * 64u64 + slot);
     var i = heads[k];
@@ -781,7 +781,7 @@ pub struct Wheel is Sendable {
   }
 
   // Entry i fires: into the batch, and back to the free list
-  fn deliver(self: &uni, i: u32) {
+  fn deliver(self: &mut, i: u32) {
     let p = (ents + usize.from(i)) as &Entry;
     if batchLen == batchCap {
       let want = if batchCap == 0u32 {64u32} else {batchCap * 2u32};
@@ -806,13 +806,13 @@ pub struct Wheel is Sendable {
     pa.at < pb.at || (pa.at == pb.at && pa.seq < pb.seq)
   }
 
-  fn heapSet(self: &uni, pos: u32, i: u32) {
+  fn heapSet(self: &mut, pos: u32, i: u32) {
     *(heap + usize.from(pos)) = i;
     let p = (ents + usize.from(i)) as &uni Entry;
     p.pos = pos;
   }
 
-  fn heapPush(self: &uni, i: u32) {
+  fn heapPush(self: &mut, i: u32) {
     if heapLen == heapCap {
       let want = if heapCap == 0u32 {16u32} else {heapCap * 2u32};
       let fresh = libc.realloc(heap as *u8, usize.from(want) * 4usize);
@@ -827,7 +827,7 @@ pub struct Wheel is Sendable {
   }
 
   // Take the entry at pos out of the heap
-  fn heapRemove(self: &uni, pos: u32) {
+  fn heapRemove(self: &mut, pos: u32) {
     heapLen = heapLen - 1u32;
     if pos == heapLen { return; }
     let last = *(heap + usize.from(heapLen));
@@ -836,7 +836,7 @@ pub struct Wheel is Sendable {
     self.siftUp(pos);
   }
 
-  fn siftUp(self: &uni, from: u32) {
+  fn siftUp(self: &mut, from: u32) {
     var pos = from;
     let i = *(heap + usize.from(pos));
     while pos > 0u32 {
@@ -849,7 +849,7 @@ pub struct Wheel is Sendable {
     self.heapSet(pos, i);
   }
 
-  fn siftDown(self: &uni, from: u32) {
+  fn siftDown(self: &mut, from: u32) {
     var pos = from;
     let i = *(heap + usize.from(pos));
     while true {
