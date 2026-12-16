@@ -19,18 +19,70 @@
 //! (Windows alone, for now) and a Vulkan 1.3 device.
 //!
 //! ```cone
-//! let kernels = Kernels.make(&device);                          // the pipelines, made once
-//! var job = Job.make(&uni device);
-//! let w = job.give(upload(&uni device, m.words().view()));      // a QMatrix's bytes, as words
-//! let x = job.give(upload(&uni device, floatWords(input.view()).view()));
-//! let y = job.give(zeroed(&uni device, rows));
-//! kernels.matvec(&uni job, &uni device, w, x, y, QTYPE_Q4_K, rows, cols);     // one dispatch recorded
-//! let back = job.readback(&uni device, y);
-//! let ticket = works.submit(&uni device, job, Target.Here(1u64));
-//! works.waitFor(&uni device, ticket, &uni done);                // then wordFloats(done[0].words(back))
+//! mod tour;
+//!
+//! import stdio use *;
+//! import libc;
+//! import collections use List;
+//! import random;
+//! import gpu use *;
+//! import gpuwork use *;
+//! import llmreference use *;
+//! import llmkernels use *;
+//!
+//! fn main() i32 {
+//!   var instance = Instance.create("llmkernels tour");
+//!   var none = Surface.none();
+//!   var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//!   var device = adapter.requestDevice();
+//!   if !device.isValid() {
+//!     printStr("no device\n");
+//!     return 1i32;
+//!   }
+//!   let kernels = Kernels.make(&device);                          // the pipelines, made once
+//!   var works = Works.make();
+//!
+//!   // a 64 x 256 Q4_K matrix (random blocks, seeded) and an input vector
+//!   var rng = random.Rng.fromSeed(1u64);
+//!   match syntheticMatrix(&uni rng, QTYPE_Q4_K, 64usize, 256usize) {
+//!     case let Some(m) {
+//!       let x = syntheticFloats(&uni rng, 256usize, 1.0);
+//!       var job = Job.make(&uni device);
+//!       let w = job.give(upload(&uni device, m.words().view()));     // the weights' bytes, as words
+//!       let xb = job.give(upload(&uni device, floatWords(x.view()).view()));
+//!       let yb = job.give(zeroed(&uni device, 64usize));
+//!       kernels.matvec(&uni job, &uni device, w, xb, yb, QTYPE_Q4_K, 64usize, 256usize);
+//!       let back = job.readback(&uni device, yb);
+//!       let ticket = works.submit(&uni device, job, Target.Here(1u64));
+//!       var done = List[Completion]();
+//!       works.waitFor(&uni device, ticket, &uni done);
+//!       let y = wordFloats(done[0usize].words(back).view());         // 64 f32s
+//!
+//!       // the CPU's answer
+//!       var want = List[f32].withCapacity(64usize);
+//!       var i = 0usize;
+//!       while i < 64usize { want.push(0.0); i = i + 1usize; }
+//!       matvecCpu(&m, x.view(), want.viewUni());
+//!       var worst = 0.0;
+//!       i = 0usize;
+//!       while i < 64usize {
+//!         let e = libc.fabs(f64.from(*y[i]) - f64.from(*want[i]));
+//!         if e > worst { worst = e; }
+//!         i = i + 1usize;
+//!       }
+//!       printStr("y[0] = "); printFloat(f64.from(*y[0usize])); printStr(" on the GPU, ");
+//!       printFloat(f64.from(*want[0usize])); printStr(" on the CPU; the largest difference over 64 rows is ");
+//!       printFloat(worst); printStr("\n");
+//!     }
+//!     case is None { printStr("not a whole number of blocks\n"); return 1i32; }
+//!   }
+//!   device.endFrame();
+//!   device.waitIdle();
+//!   0i32
+//! }
 //! ```
 //!
-//! `examples/tour.cone` is that, whole, checked against the CPU twin; `examples/bench.cone` times every kernel.
+//! That is `examples/tour.cone`: one matvec, checked against the CPU twin. `examples/bench.cone` times every kernel.
 //!
 //! Every method of Kernels records ONE dispatch into a gpuwork Job over buffers the caller has given it (slot
 //! numbers from `job.give`), making the kernel's small parameter struct itself (a buffer of its own given to
