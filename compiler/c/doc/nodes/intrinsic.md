@@ -86,7 +86,7 @@ like Option's and Result's, when the number types' operators do.
 
 **An integer's and bool's `hash` is a method with no function behind it.**
 `nbrAddHashMethods` (`corenumber.c`), called when name resolution reaches core's
-`Hasher`, gives `bool` and every integer type `hash(self, h &mut Hasher)`, the
+`Hasher`, gives `bool` and every integer type `hash(self, h &uni Hasher)`, the
 method core's `Hash` trait requires, whose value is a `HashNbrIntrinsic` node
 (a kind built in C, below `FirstDeclaredIntrinsic`). It is never generated: type
 check, once the method is selected (`fnCallLowerMethod`), rewrites the call to
