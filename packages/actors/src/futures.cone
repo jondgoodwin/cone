@@ -14,7 +14,7 @@
 // Two kinds of reference count toward the one count, and the future lives
 // while either does:
 //
-// - the PRODUCER'S: a Reply whose 'cell' is the future, made when the
+// - the PRODUCER'S: a Reply whose `cell` is the future, made when the
 //   request is sent (futureReply) and carried in the message, invisible in
 //   the source, as an awaited request's envelope is. The behaviour answering
 //   writes its value into the future through it, once, and lets it go
@@ -33,10 +33,10 @@
 // then stores the state with Release; a reader loads it with Acquire before
 // it reads the value.
 //
-// Its WAITERS are the continuations parked on it: each 'await' on a future
+// Its WAITERS are the continuations parked on it: each `await` on a future
 // still Pending parks its behaviour as an awaited request's does, its record
 // in its actor's pending table, and a Waiter is allocated (futureRegister)
-// holding the consumer's reference the 'await' took, a link to the next
+// holding the consumer's reference the `await` took, a link to the next
 // waiter, the actor to resume, and its resume function and record id. The
 // future holds the list's head. The Waiter is the one allocation an await
 // makes, and only when the future has not arrived (an await on one that has
@@ -51,23 +51,23 @@
 // envelope is dropped unanswered -- its record dropped when its actor dies,
 // its values finalized in the order its scope gives, its second half never
 // run -- so that the program's end, which cancels and abandons what is
-// outstanding, ends 'imm f = s.next(); await f' as it ends 'await s.next()'.
-// An 'await' that finds the future abandoned already panics at its line
-// (futureOpen): a bare 'await' assumes the value arrives.
+// outstanding, ends `imm f = s.next(); await f` as it ends `await s.next()`.
+// An `await` that finds the future abandoned already panics at its line
+// (futureOpen): a bare `await` assumes the value arrives.
 //
 // REGISTERING AND SEEING IT ARRIVE are one atomic step: a waiter joins the
 // list with a compare-and-swap of its head, which fails once the producer has
 // closed it, and then it does not park: the behaviour goes on at once, as an
-// 'await' does on a future already arrived, with no seam at all
+// `await` does on a future already arrived, with no seam at all
 // (futureReady, futureRegister).
 //
 // Nobody awaiting a future is no special case: the producer still writes the
 // value, the last reference to go frees the future, and a value never taken
 // is finalized then (FutureCell's final). Every function the compiler's code
-// calls here takes where a Future lies, as '*u8': every Future[T] is laid out
+// calls here takes where a Future lies, as `*u8`: every Future[T] is laid out
 // alike, one pointer to its payload, and every payload's fields come before
 // its value, so these are compiled here once.
-
+//
 // The futures region: before each future, one atomic count, which both kinds
 // of reference to the future hold. Arc's count, written again: so that the
 // region is the futures' alone, and is allocated only here
@@ -106,6 +106,7 @@ let futuresLive: Atomic[usize];
 // The number given the next future's request, for 'owes': an atomic too
 let futuresMade: Atomic[u64];
 
+/// How many futures have been made and not yet freed, for tests and for finding leaks.
 pub fn liveFutures() usize {
   futuresLive.loadOrdered(MemOrder.Acquire)
 }
@@ -127,12 +128,18 @@ const waitersClosed = 1usize;
 // its word, where T is (an instance is Sendable only where its type
 // arguments are)
 struct FutureCell[T] is Sendable {
-  pub state: u32;            // atomic
-  pub waiters: *Waiter;      // atomic: the parked continuations, or waitersClosed
-  pub value: *u8;            // where the value is
-  pub owesActor: usize;      // the actor that owes it, its address: for diagnostics only
-  pub owesId: u64;           // and the request's number
-  pub release: &fn(c: *u8);   // futureRelease[T]: lets go of one count, without naming T
+  /// atomic
+  pub state: u32;
+  /// atomic: the parked continuations, or waitersClosed
+  pub waiters: *Waiter;
+  /// where the value is
+  pub value: *u8;
+  /// the actor that owes it, its address: for diagnostics only
+  pub owesActor: usize;
+  /// and the request's number
+  pub owesId: u64;
+  /// futureRelease[T]: lets go of one count, without naming T
+  pub release: &fn(c: *u8);
 
   fn final(self: &uni) {
     if state == futArrived {
@@ -146,19 +153,28 @@ struct FutureCell[T] is Sendable {
 // allocation an await makes, and only for a future that has not arrived: an
 // await on a future that has, or on a reply, makes none
 struct Waiter {
-  pub fut: *u8;              // the consumer's reference the 'await' took
+  /// the consumer's reference the `await` took
+  pub fut: *u8;
+  /// The next waiter on the same future.
   pub next: *Waiter;
-  pub to: *Header;           // the actor that awaits, of which the reply holds a count
-  pub run: *u8;              // its resume function
-  pub id: u64;               // and the record's id, where it has one
+  /// the actor that awaits, of which the reply holds a count
+  pub to: *Header;
+  /// its resume function
+  pub run: *u8;
+  /// and the record's id, where it has one
+  pub id: u64;
+  /// Whether the awaiting behaviour was resumed with an id.
   pub hasId: bool;
-  pub keep: bool;            // a FutureSet's member (futureset.cone): resumed even if the future is abandoned, for the set to say so
+  /// a FutureSet's member (futureset.cone): resumed even if the future is abandoned, for the set to say so
+  pub keep: bool;
 }
 
-// The consumer's reference to a future whose value is a T: what a call of a
-// behaviour returning a T gives, 'imm fut = peer.count()', for an 'await'
-// to wait for, now or later, here or in another actor. It moves when T
-// moves and copies when T copies; each copy is counted
+/// The consumer's reference to a future whose value is a T: what a call of a
+/// behaviour returning a T gives, `imm fut = peer.count()`, for an `await`
+/// to wait for, now or later, here or in another actor.
+///
+/// It moves when T
+/// moves and copies when T copies; each copy is counted
 pub struct Future[T] is Move if T is Move {
   cell: Futures[opaq, FutureCell[T]];
 }
@@ -168,8 +184,8 @@ fn cellOffset[T]() usize {
   roundUp(mem.sizeof[Futures](), mem.alignof[FutureCell[T]]())
 }
 
-// A new future, Pending, owed by the actor whose Mailbox mb is: its one
-// count the consumer's reference this answers
+/// A new future, Pending, owed by the actor whose Mailbox mb is: its one
+/// count the consumer's reference this answers
 pub fn futureFor[T, M: Sendable](mb: &opaq Mailbox[M]) Future[T] {
   futureOwedBy[T](mb as *Header)
 }
@@ -197,8 +213,8 @@ fn futureOwedBy[T](h: *Header) Future[T] {
   Future[T]((block as usize + off) as Futures[opaq, FutureCell[T]])
 }
 
-// The producer's reference to future f, counted: the envelope its request
-// carries, into which the behaviour answering writes its value
+/// The producer's reference to future f, counted: the envelope its request
+/// carries, into which the behaviour answering writes its value
 pub fn futureReply[T](f: &Future[T]) Reply {
   let c = *(f as *Future[T] as **u8);
   mem.atomicAdd[usize]((c - cellOffset[T]()) as *usize, 1usize, MemOrder.Relaxed);
@@ -209,7 +225,7 @@ pub fn futureReply[T](f: &Future[T]) Reply {
 // from the address, uncounted, and dropped
 fn futureRelease[T](c: *u8) {
   var slot = c;
-  let f = mem.readRaw[Futures[opaq, FutureCell[T]]](&mut slot as *(Futures[opaq, FutureCell[T]]));
+  let f = mem.readRaw[Futures[opaq, FutureCell[T]]](&uni slot as *(Futures[opaq, FutureCell[T]]));
 }
 
 // The future whose payload is at c has its ending, s: Arrived, its value
@@ -290,18 +306,20 @@ fn cellAt(fut: *u8) *FutureCell[u8] {
   *(fut as **FutureCell[u8])
 }
 
-// Whether the future lying at fut has its ending, so that an 'await' on it
-// need not park: its value arrived, or it never will
+/// Whether the future lying at fut has its ending, so that an `await` on it
+/// need not park: its value arrived, or it never will
 pub fn futureReady(fut: *u8) bool {
   mem.atomicLoad[u32](&(*cellAt(fut)).state as *u32, MemOrder.Acquire) != futPending
 }
 
-// Park a continuation on the future lying at fut: rp is the envelope its
-// 'await' made. Whether it parked: if the future has its ending by now, it
-// does not, and rp is dropped, its count let go, the future left where it
-// lay. If it parked, a Waiter was allocated, the future's reference has moved
-// into it, and the resume is published to the awaiting actor's ring when the
-// future has its ending
+/// Park a continuation on the future lying at fut: rp is the envelope its
+/// `await` made.
+///
+/// Whether it parked: if the future has its ending by now, it
+/// does not, and rp is dropped, its count let go, the future left where it
+/// lay. If it parked, a Waiter was allocated, the future's reference has moved
+/// into it, and the resume is published to the awaiting actor's ring when the
+/// future has its ending
 pub fn futureRegister(fut: *u8, rp: Reply) bool {
   let c = cellAt(fut);
   let wp = &(*c).waiters as **Waiter;
@@ -338,9 +356,9 @@ pub fn futureRegister(fut: *u8, rp: Reply) bool {
   false
 }
 
-// Where the value is in the future lying at fut, which has its ending, for
-// the 'await' at file and line to read it out. A panic there if it never
-// arrived
+/// Where the value is in the future lying at fut, which has its ending, for
+/// the `await` at file and line to read it out. A panic there if it never
+/// arrived
 pub fn futureOpen(fut: *u8, file: &str, line: u32) *u8 {
   let c = cellAt(fut);
   let s = mem.atomicLoad[u32](&(*c).state as *u32, MemOrder.Acquire);
@@ -357,8 +375,8 @@ pub fn futureOpen(fut: *u8, file: &str, line: u32) *u8 {
   dieOwed("actors: an awaited future has not arrived (request ", (*c).owesId, ")", file, line)
 }
 
-// A move value read out of the future lying at fut: it is Taken, so that it
-// is not finalized again when the future goes
+/// A move value read out of the future lying at fut: it is Taken, so that it
+/// is not finalized again when the future goes
 pub fn futureTaken(fut: *u8) {
   mem.atomicStore[u32](&(*cellAt(fut)).state as *u32, futTaken, MemOrder.Relaxed);
 }

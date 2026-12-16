@@ -6,8 +6,8 @@
 //     case let Err(c) { ... }            // Cancelled(cause): the group was cancelled first
 //   }
 //
-// A plain 'await' keeps the real answer whatever its type and always resumes;
-// this is the one opt-in that wakes at the cancel itself. 'actors.orCancelled'
+// A plain `await` keeps the real answer whatever its type and always resumes;
+// this is the one opt-in that wakes at the cancel itself. `actors.orCancelled`
 // takes a Future[T] (what a call whose value is kept gives) or, for an
 // operation started at the seam, an Awaitable[R]; each gives an
 // Awaitable[Result[T, Cancelled]].
@@ -53,12 +53,13 @@
 // Awaitable's operation is then not started (nothing has begun, so nothing
 // can be left running, and a late answer need not be disposed of); a Future's
 // request is out already, so its answer, when it comes, is the late one.
-
+//
 // How many answers are still owed to awaits that woke at the cancel: the
 // callee has neither answered nor ended without answering. For tests and for
 // finding callees that hold what their awaiters let go
 let lateOwed: Atomic[usize];       // set in init
 
+/// How many answers have been owed to awaiters that had already gone, for tests.
 pub fn lateAnswersOwed() usize {
   lateOwed.loadOrdered(MemOrder.Acquire)
 }
@@ -174,9 +175,9 @@ struct OrCell is Sendable {
 struct OrWake[R] is Sendable {
   cell: Arc[imm, OrCell];
 
-  // Run by the cancel, under the group's lock, on any thread: it takes the
-  // envelope if the callee's answer has not, and answers it with
-  // Err(Cancelled); the answer is dispatched to the awaiting actor
+  /// Run by the cancel, under the group's lock, on any thread: it takes the
+  /// envelope if the callee's answer has not, and answers it with
+  /// Err(Cancelled); the answer is dispatched to the awaiting actor
   pub fn signal(self: &) bool {
     // A cancel after the runtime has stopped has no behaviour to wake: the
     // parked ones were abandoned at the end. Once the stop has begun (THE STOP'S GATE) the same holds, and
@@ -196,8 +197,8 @@ struct OrWake[R] is Sendable {
     true
   }
 
-  // Gone from the group's registry once nothing more will come of it: the callee
-  // answered, or the cancel's answer was made
+  /// Gone from the group's registry once nothing more will come of it: the callee
+  /// answered, or the cancel's answer was made
   pub fn isGone(self: &) bool {
     let s = self.cell.state.load();
     s == orCallee || s == orAnswered
@@ -218,7 +219,7 @@ fn orAnswerErr[R](rp: Reply) {
     }
     case is None {}
   }
-  answerNowIn[Result[R, Cancelled]](&mut r, Err[R, Cancelled](Cancelled(why)));
+  answerNowIn[Result[R, Cancelled]](&uni r, Err[R, Cancelled](Cancelled(why)));
 }
 
 // A copy of the group noted for the actor h under the id word w (the node's
@@ -274,14 +275,14 @@ fn orWordOf(cell: &Arc[imm, OrCell]) u64 {
     die("actors: an Arc is not one word");
   }
   var a = *cell;
-  let w = mem.readRaw[u64](&mut a as *u64);
+  let w = mem.readRaw[u64](&uni a as *u64);
   mem.forget[Arc[imm, OrCell]](a);
   w
 }
 
 fn orArcOf(w: u64) Arc[imm, OrCell] {
   var x = w;
-  mem.readRaw[Arc[imm, OrCell]](&mut x as *(Arc[imm, OrCell]))
+  mem.readRaw[Arc[imm, OrCell]](&uni x as *(Arc[imm, OrCell]))
 }
 
 // The actor whose ring the waiter on the callee's future resumes in: the one
@@ -352,7 +353,7 @@ fn orDeliver[R](cell: &Arc[imm, OrCell], at: *u8) {
       }
       release(payload);
       var rp = cell.takeReply();
-      answerNowIn[Result[R, Cancelled]](&mut rp, Ok[R, Cancelled](v));
+      answerNowIn[Result[R, Cancelled]](&uni rp, Ok[R, Cancelled](v));
     } else {
       lateSub();
       release(payload);
@@ -377,11 +378,11 @@ fn orArrive[R](st: *u8, id: u64, data: *u8) {
 // orPrepare took): parked on a Waiter, or, if the future has its ending, at once
 fn orJoin[R](cell: Arc[imm, OrCell], f: Future[R]) {
   var fut = f;
-  let at = &mut fut as *Future[R] as *u8;
+  let at = &uni fut as *Future[R] as *u8;
   let h = orAwaiter(cell.to);
   if !futureReady(at) {
     var rf = &orArrive[R];
-    let run = mem.readRaw[*u8](&mut rf as *(*u8));
+    let run = mem.readRaw[*u8](&uni rf as *(*u8));
     let word = orWordOf(&cell);
     if futureJoin(at, h, run, word) {
       mem.forget[Future[R]](fut);
@@ -468,10 +469,12 @@ fn orDropAwaitable[R](ctx: *u8) {
   libc.free(ctx);
 }
 
-// A future, awaited so that it wakes at the cancel of the group the await is
-// made in: 'await actors.orCancelled(fut)'. Ok(the value), or Err(Cancelled(cause))
-// if the group was cancelled first, whichever comes first, exactly once. A plain
-// 'await fut' always waits for the value
+/// A future, awaited so that it wakes at the cancel of the group the await is
+/// made in: `await actors.orCancelled(fut)`.
+///
+/// Ok(the value), or Err(Cancelled(cause))
+/// if the group was cancelled first, whichever comes first, exactly once. A plain
+/// `await fut` always waits for the value
 pub fn orCancelled[R](f: Future[R]) Awaitable[Result[R, Cancelled]] {
   let b = libc.malloc(mem.sizeof[Future[R]]());
   if b as usize == 0usize {
@@ -481,13 +484,15 @@ pub fn orCancelled[R](f: Future[R]) Awaitable[Result[R, Cancelled]] {
   Awaitable[Result[R, Cancelled]].of(b, &orRunFuture[R], &orDropFuture[R])
 }
 
-// An operation (an Awaitable[R]), awaited so that it wakes at the cancel of the
-// group the await is made in: 'await actors.orCancelledOp(op)'. Both forms are free
-// functions, with two names because a generic function cannot join an overload
-// set. A method of Awaitable[R] that gives an Awaitable[Result[R, Cancelled]]
-// makes the compiler instantiate the type without end (each instance has the
-// method, whose result is a new instance), and a method of Future[T] is
-// instantiated for every T, including those that cannot be sent to a group
+/// An operation (an Awaitable[R]), awaited so that it wakes at the cancel of the
+/// group the await is made in: `await actors.orCancelledOp(op)`.
+///
+/// Both forms are free
+/// functions, with two names because a generic function cannot join an overload
+/// set. A method of Awaitable[R] that gives an Awaitable[Result[R, Cancelled]]
+/// makes the compiler instantiate the type without end (each instance has the
+/// method, whose result is a new instance), and a method of Future[T] is
+/// instantiated for every T, including those that cannot be sent to a group
 pub fn orCancelledOp[R](a: Awaitable[R]) Awaitable[Result[R, Cancelled]] {
   let b = libc.malloc(mem.sizeof[Awaitable[R]]());
   if b as usize == 0usize {

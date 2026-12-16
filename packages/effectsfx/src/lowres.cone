@@ -8,19 +8,29 @@
 // What it gives up is an edge finer than a half-resolution pixel: a thin object in front of a puff shows
 // a fringe of it (nearest-depth upsampling would cure that and is not done).
 
+/// A texture of half the frame's size that smoke and flipbooks are drawn into, then laid over the frame in one pass: a quarter of the fragments.
 pub struct LowResLayer {
+  /// The shader module.
   pub shader: ShaderModule;
+  /// The bind-group layout.
   pub layout: BindGroupLayout;
+  /// The pipeline layout.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that lays it over the frame.
   pub pipeline: RenderPipeline;
+  /// The sampler.
   pub sampler: Sampler;
+  /// The half-size target.
   pub texture: Texture;
   group: BindGroup;
+  /// Width of the target, pixels.
   pub width: u32 = 0u32;
+  /// Height of the target, pixels.
   pub height: u32 = 0u32;
   colorFormat: u32 = 0u32;
 
-  pub fn create(device: &mut Device, colorFormat: u32) LowResLayer {
+  /// A layer for a frame of `colorFormat` on `device`.
+  pub fn create(device: &uni Device, colorFormat: u32) LowResLayer {
     var shader = device.createShaderModule(&COMPOSITE_SPIRV);
     let entries = [
       BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
@@ -46,9 +56,10 @@ pub struct LowResLayer {
     LowResLayer(shader, layout, pipelineLayout, pipeline, sampler, texture, group, colorFormat: colorFormat)
   }
 
+  /// Whether its GPU objects were made.
   pub fn isValid(self: &) bool { pipeline.isValid() && sampler.isValid() && texture.isValid() }
 
-  // A layer for a frame of 'frameWidth' x 'frameHeight': half of each (made again when the frame's size changes)
+  /// A layer for a frame of 'frameWidth' x 'frameHeight': half of each (made again when the frame's size changes)
   pub fn ensure(self: &mut, device: &mut Device, frameWidth: u32, frameHeight: u32) {
     let w = (frameWidth + 1u32) / 2u32;
     let h = (frameHeight + 1u32) / 2u32;
@@ -64,7 +75,7 @@ pub struct LowResLayer {
     height = h;
   }
 
-  // Clear the layer to nothing (transparent black)
+  /// Clear the layer to nothing (transparent black)
   pub fn clear(self: &mut, encoder: &mut CommandEncoder) {
     let color = RenderPassColorAttachment(view: texture.createView(), loadOp: LOAD_OP_CLEAR,
       clearValue: Color(0., 0., 0., 0.));
@@ -72,7 +83,7 @@ pub struct LowResLayer {
     pass.end();
   }
 
-  // Lay the layer over 'target' (the frame it is half the size of, its contents kept)
+  /// Lay the layer over 'target' (the frame it is half the size of, its contents kept)
   pub fn composite(self: &mut, encoder: &mut CommandEncoder, target: &Texture) {
     let color = RenderPassColorAttachment(view: target.createView(), loadOp: LOAD_OP_LOAD,
       clearValue: Color(0., 0., 0., 0.));

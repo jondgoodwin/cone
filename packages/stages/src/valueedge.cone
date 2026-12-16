@@ -42,16 +42,23 @@
 //
 // The ring holds the larger of `ringBlocks` and `window` items (rounded up to a power of two), so in the
 // into-thread direction the walk's window alone keeps it from filling.
-
+//
 // What the thread and its attendant share
 struct EdgeState is Sendable {
-  pub awake: Atomic[u32];          // out: 1 while a `ready` is in flight
-  pub sent: Atomic[u64];           // out: items the thread pushed on the ring
-  pub passed: Atomic[u64];         // out: items the attendant passed on
-  pub dropped: Atomic[u64];        // out: items lost (the newest at the ring, the oldest at the attendant)
-  pub lostOldest: Atomic[u64];     // out: the part of `dropped` that came off the ring at the attendant
-  pub markers: Atomic[u64];        // out: discontinuity markers sent
-  pub ended: Atomic[u32];          // in: 1 once the end has come and every item is on the ring
+  /// out: 1 while a `ready` is in flight
+  pub awake: Atomic[u32];
+  /// out: items the thread pushed on the ring
+  pub sent: Atomic[u64];
+  /// out: items the attendant passed on
+  pub passed: Atomic[u64];
+  /// out: items lost (the newest at the ring, the oldest at the attendant)
+  pub dropped: Atomic[u64];
+  /// out: the part of `dropped` that came off the ring at the attendant
+  pub lostOldest: Atomic[u64];
+  /// out: discontinuity markers sent
+  pub markers: Atomic[u64];
+  /// in: 1 once the end has come and every item is on the ring
+  pub ended: Atomic[u32];
 }
 
 fn newState() Arc[imm, EdgeState] {
@@ -59,7 +66,7 @@ fn newState() Arc[imm, EdgeState] {
     Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u32].of(0u32)))
 }
 
-// ---- into a thread: the attendant walks a generator into the ring ----
+/// ---- into a thread: the attendant walks a generator into the ring ----
 pub actor EdgeIn[T: Sendable] {
   src: Option[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]];
   credits: u32;                    // steps the walk may still take: the window, less what the thread has not returned
@@ -70,12 +77,13 @@ pub actor EdgeIn[T: Sendable] {
   halt: bool;                      // the edge was dropped
   state: Arc[imm, EdgeState];
 
+  /// Makes the entry of an edge: `window` pieces may be in flight, fed into `tx`, with the edge's shared `state`.
   pub fn init(self: &new, window: u32, tx: SoloSender[T], state: Arc[imm, EdgeState]) {
     *self = Self(src: None[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]], credits: window, tx: tx,
       fed: false, pumping: false, over: false, halt: false, state: state);
   }
 
-  // Walks `g` into the ring. Once per edge: a second generator is dropped
+  /// Walks `g` into the ring. Once per edge: a second generator is dropped
   pub async fn feed(self, g: Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]) {
     if over || fed { return; }
     fed = true;
@@ -84,7 +92,7 @@ pub actor EdgeIn[T: Sendable] {
     me.pump();
   }
 
-  // The thread took n items: the walk may go n further
+  /// The thread took n items: the walk may go n further
   pub async fn returned(self, n: u32) {
     credits = credits + n;
     if !pumping && !over {
@@ -93,7 +101,7 @@ pub actor EdgeIn[T: Sendable] {
     }
   }
 
-  // The edge was dropped: the walk stops (a step in hand is seen when it answers)
+  /// The edge was dropped: the walk stops (a step in hand is seen when it answers)
   pub async fn letGo(self) {
     if over || halt { return; }
     halt = true;
@@ -178,12 +186,13 @@ actor EdgeOut[T: Sendable] {
   waiting: Option[actors.ReplyOf[Option[T]]];   // the one outstanding request
   held: Option[T];                 // the item that came behind a marker
 
+  /// Makes the exit of an edge: pieces are taken from `rx`, at most `keep` held; `marker` makes the item that stands for the pieces lost.
   pub fn init(self: &new, rx: Receiver[T], state: Arc[imm, EdgeState], keep: u32, marker: &fn(lost: u64) T) {
     *self = Self(rx: rx, state: state, keep: i64.from(keep), marker: marker, lost: 0u64, finishing: false,
       over: false, waiting: None[actors.ReplyOf[Option[T]]], held: None[T]);
   }
 
-  // The generator's next item
+  /// The generator's next item
   pub async fn pull(self) Option[T] {
     let me = selfactor;
     await actors.Awaitable[Option[T]].make(fn(rp: actors.ReplyOf[Option[T]]) [me] { me.want(rp); })
@@ -194,7 +203,7 @@ actor EdgeOut[T: Sendable] {
     self.drain();
   }
 
-  // The generator was dropped before its end: from here the thread's items are dropped, counted
+  /// The generator was dropped before its end: from here the thread's items are dropped, counted
   pub async fn letGo(self) {
     if over { return; }
     over = true;
@@ -203,13 +212,13 @@ actor EdgeOut[T: Sendable] {
     self.discard();
   }
 
-  // The thread pushed something (its flag is cleared first, so a later push wakes this again)
+  /// The thread pushed something (its flag is cleared first, so a later push wakes this again)
   pub async fn ready(self) {
     state.awake.store(0u32);
     self.drain();
   }
 
-  // The thread will push no more
+  /// The thread will push no more
   pub async fn done(self) {
     state.awake.store(0u32);
     finishing = true;
@@ -315,7 +324,7 @@ async fn walkEdge[T: Sendable](box: EdgeOut[T], var guard: EdgeGuard[T]) yields 
   }
 }
 
-// The thread's side of an edge, and the constructor of both directions
+/// The thread's side of an edge, and the constructor of both directions
 pub struct ValueEdge[T: Sendable] is Move {
   state: Arc[imm, EdgeState];
   rx: Receiver[T];                 // into a thread: the thread's end of the ring
@@ -333,8 +342,8 @@ pub struct ValueEdge[T: Sendable] is Move {
     }
   }
 
-  // An edge INTO a thread: the ring holds the larger of ringBlocks and window items; the walk may be `window`
-  // items ahead of the thread
+  /// An edge INTO a thread: the ring holds the larger of ringBlocks and window items; the walk may be `window`
+  /// items ahead of the thread
   pub fn toThread(ringBlocks: u32, window: u32) ValueEdge[T] {
     var cap = ringBlocks;
     if window > cap { cap = window; }
@@ -349,8 +358,8 @@ pub struct ValueEdge[T: Sendable] is Move {
     ValueEdge[T](state, rx, dtx, Some[EdgeIn[T]](a), None[EdgeOut[T]], 0u32, None[T])
   }
 
-  // An edge OUT OF a thread: a ring of ringBlocks items; the attendant keeps `keep` when no request waits, and
-  // `marker(lost)` makes the control item that tells the consumer how many were lost before the next
+  /// An edge OUT OF a thread: a ring of ringBlocks items; the attendant keeps `keep` when no request waits, and
+  /// `marker(lost)` makes the control item that tells the consumer how many were lost before the next
   pub fn fromThread(ringBlocks: u32, keep: u32, marker: &fn(lost: u64) T) ValueEdge[T] {
     let state = newState();
     var tx: SoloSender[T];
@@ -363,7 +372,7 @@ pub struct ValueEdge[T: Sendable] is Move {
     ValueEdge[T](state, drx, tx, None[EdgeIn[T]], Some[EdgeOut[T]](a), 0u32, None[T])
   }
 
-  // OUT OF a thread: the generator of what the thread pushes (one consumer; call it once)
+  /// OUT OF a thread: the generator of what the thread pushes (one consumer; call it once)
   pub fn values(self: &) Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable] {
     match &toOut {
       case let &Some(a) { Uni(walkEdge[T](a.clone(), EdgeGuard[T](a.clone(), false))) }
@@ -371,7 +380,7 @@ pub struct ValueEdge[T: Sendable] is Move {
     }
   }
 
-  // INTO a thread: walk `g` into the ring, at most `window` items ahead of the thread
+  /// INTO a thread: walk `g` into the ring, at most `window` items ahead of the thread
   pub fn feed(self: &, g: Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]) {
     match &toIn {
       case let &Some(a) { a.feed(g); }
@@ -379,7 +388,7 @@ pub struct ValueEdge[T: Sendable] is Move {
     }
   }
 
-  // INTO a thread: a handle to the attendant, for a caller that feeds after the edge has gone to its thread
+  /// INTO a thread: a handle to the attendant, for a caller that feeds after the edge has gone to its thread
   pub fn feeder(self: &) EdgeIn[T] {
     match &toIn {
       case let &Some(a) { a.clone() }
@@ -387,8 +396,8 @@ pub struct ValueEdge[T: Sendable] is Move {
     }
   }
 
-  // INTO a thread: the next item, or None at once if nothing has come
-  pub fn tryRecv(self: &mut) Option[T] {
+  /// INTO a thread: the next item, or None at once if nothing has come
+  pub fn tryRecv(self: &uni) Option[T] {
     // an item `finished` found on the ring is kept here and comes first
     var v: Option[T] = None[T];
     v <-> held;
@@ -403,9 +412,9 @@ pub struct ValueEdge[T: Sendable] is Move {
     v
   }
 
-  // INTO a thread: tell the attendant how many items were taken since the last call, so the walk goes on that much
-  // further. One message per call; nothing is sent when nothing was taken
-  pub fn drained(self: &mut) {
+  /// INTO a thread: tell the attendant how many items were taken since the last call, so the walk goes on that much
+  /// further. One message per call; nothing is sent when nothing was taken
+  pub fn drained(self: &uni) {
     if pending == 0u32 { return; }
     match &toIn {
       case let &Some(a) { a.returned(pending); }
@@ -414,8 +423,8 @@ pub struct ValueEdge[T: Sendable] is Move {
     pending = 0u32;
   }
 
-  // INTO a thread: true once the stream has ended and every item has been taken
-  pub fn finished(self: &mut) bool {
+  /// INTO a thread: true once the stream has ended and every item has been taken
+  pub fn finished(self: &uni) bool {
     // read the end FIRST: it is set only after the last item is on the ring
     let ended = state.ended.load() == 1u32;
     if !ended { return false; }
@@ -430,8 +439,8 @@ pub struct ValueEdge[T: Sendable] is Move {
     }
   }
 
-  // OUT OF a thread: push an item; false if the ring was full and the item was dropped (counted)
-  pub fn trySend(self: &mut, v: T) bool {
+  /// OUT OF a thread: push an item; false if the ring was full and the item was dropped (counted)
+  pub fn trySend(self: &uni, v: T) bool {
     match tx.trySend(v) {
       case let Some(back) {
         state.dropped.add(1u64);
@@ -450,20 +459,20 @@ pub struct ValueEdge[T: Sendable] is Move {
     }
   }
 
-  // OUT OF a thread: no more items; the attendant ends the stream once the last has been passed on
-  pub fn finish(self: &mut) {
+  /// OUT OF a thread: no more items; the attendant ends the stream once the last has been passed on
+  pub fn finish(self: &uni) {
     match &toOut {
       case let &Some(a) { a.done(); }
       else {}
     }
   }
 
-  // Items lost so far (out of a thread)
+  /// Items lost so far (out of a thread)
   pub fn dropped(self: &) u64 { state.dropped.load() }
-  // Items the attendant passed on (out of a thread)
+  /// Items the attendant passed on (out of a thread)
   pub fn passed(self: &) u64 { state.passed.load() }
-  // Items the thread pushed on the ring (out of a thread)
+  /// Items the thread pushed on the ring (out of a thread)
   pub fn sent(self: &) u64 { state.sent.load() }
-  // Discontinuity markers sent (out of a thread)
+  /// Discontinuity markers sent (out of a thread)
   pub fn markers(self: &) u64 { state.markers.load() }
 }

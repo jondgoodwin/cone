@@ -119,6 +119,43 @@ fn crowdCheck(rx: &uni Receiver[u64], n: u64, what: &str) {
   expect(done == n, label.view());
 }
 
+// Takes the end times (ms since the crowd's start) of 'n' children of 2 s and checks that some 1.9 s window holds more
+// than four of them. A cap of four makes each slot's ends at least 2 s apart, so no 1.9 s window holds a fifth; no cap
+// lets them all end together, and a loaded machine's slow starts spread them but still leave five close together. (A bound
+// on the total time failed under load: 36 of 50 runs beside 24 burners; a window from the first end failed 2 of 5 in a
+// round when the first child was early and the rest slow to start.)
+fn together(ends: &uni Receiver[u64], n: u64, what: &str) {
+  var at: Array[u64, 12] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+  var k = 0u64;
+  while k < n {
+    let e = take(ends);
+    at[k] = e;
+    k = k + 1u64;
+  }
+  var best = 0u64;
+  k = 0u64;
+  while k < n {
+    var near = 0u64;
+    var j = 0u64;
+    while j < n {
+      if at[j] >= at[k] {
+        if at[j] < at[k] + 1900u64 {near = near + 1u64;}
+      }
+      j = j + 1u64;
+    }
+    if near > best {best = near;}
+    k = k + 1u64;
+  }
+  var label = String();
+  label.append(what);
+  label.append(" [most ending within 1.9 s: ");
+  label.appendUInt(best);
+  label.append(" of ");
+  label.appendUInt(n);
+  label.append("]");
+  expect(best > 4u64, label.view());
+}
+
 // 1 for a failure of the kind NotFound, else 0
 fn notFoundOf(r: &Result[process.Output, IoError]) u64 {
   match r {
@@ -274,24 +311,27 @@ actor Big {
 // A child of about two seconds, one of many at once (two seconds, so that the
 // budget below holds under load: Bug 9, aio child)
 actor Crowd {
-  pub async fn go(self, out: Sender[u64]) {
+  pub async fn go(self, out: Sender[u64], ends: Sender[u64], t0: Instant) {
     let r = await aio.runLine(slowLine(2u64).view());
+    ends.send(ms(t0));
     crowdReport(&out, r);
   }
 }
 
 // A 'crashReport: false' child of about two seconds, one of many at once
 actor QuietCrowd {
-  pub async fn go(self, out: Sender[u64]) {
+  pub async fn go(self, out: Sender[u64], ends: Sender[u64], t0: Instant) {
     let r = await aio.runLine(slowLine(2u64).view(), process.Options(crashReport: false));
+    ends.send(ms(t0));
     crowdReport(&out, r);
   }
 }
 
-// A 'crashReport: false' child that runs for a second, then is stopped by its timeout
+// A 'crashReport: false' child stopped by its timeout after three seconds (long enough that a stalled main still
+// cancels the fifth child first: with a one-second timeout, 2 of 100 loaded runs saw a Holder end first)
 actor Holder {
   pub async fn go(self, out: Sender[u64]) {
-    let r = await aio.runLine(slowLine(5u64).view(), process.Options(timeout: Duration.fromMillis(1000i64), crashReport: false));
+    let r = await aio.runLine(slowLine(5u64).view(), process.Options(timeout: Duration.fromMillis(3000i64), crashReport: false));
     let how = endedBy(&r);
     let o = outputOf(r);
     out.send(b(how == 1u64 && o.timedOut));
@@ -361,30 +401,21 @@ fn main() i32 {
   expectUInt(take(&uni rx), 1u64, "...timedOut");
   expectUInt(take(&uni rx), 1u64, "...stopped in time, not after thirty seconds");
 
-  // One child of 2 s alone first: what the machine takes for a child's spawn, run and answer, so the two checks of twelve
-  // at once below read "together" as under 2.4 times it (never under 5 s). Four at a time the twelve take three rounds of
-  // it, 3 times; under 24 burners one took 2.6 s and twelve together 3.0 to 5.1 s, where the fixed 5 s failed 3 of 20 runs
-  var lone = 0u64;
-  {
-    let t1 = Instant.now();
-    let c1 = Crowd();
-    c1.go(tx.clone());
-    crowdCheck(&uni rx, 1u64, "one child alone: Done");
-    lone = ms(t1);
-  }
-  let together = if lone * 12u64 / 5u64 > 5000u64 {lone * 12u64 / 5u64} else {5000u64};
+  var etx: Sender[u64];
+  var erx: Receiver[u64];
+  etx, erx = Channel[u64].make();
 
-  // Twelve children of a second at once: more than four run together
+  // Twelve children of two seconds at once: more than four run together
   {
     let t = Instant.now();
     var k = 0u64;
     while k < 12u64 {
       let c = Crowd();
-      c.go(tx.clone());
+      c.go(tx.clone(), etx.clone(), t);
       k = k + 1u64;
     }
     crowdCheck(&uni rx, 12u64, "twelve children at once: each Done");
-    expect(ms(t) < together, "...together, not four at a time (about 2 s together; 6 s or more four at a time; under 2.4 times one alone)");
+    together(&uni erx, 12u64, "...together, not four at a time (more than four end within 1.9 s)");
   }
 
   // 1 MiB on each stream
@@ -442,11 +473,11 @@ fn main() i32 {
     var k = 0u64;
     while k < 12u64 {
       let c = QuietCrowd();
-      c.go(tx.clone());
+      c.go(tx.clone(), etx.clone(), t);
       k = k + 1u64;
     }
     crowdCheck(&uni rx, 12u64, "twelve crashReport:false children at once: each Done");
-    expect(ms(t) < together, "...together, not four at a time (about 2 s together; 6 s or more four at a time; under 2.4 times one alone)");
+    together(&uni erx, 12u64, "...together, not four at a time (more than four end within 1.9 s)");
   }
 
   // Four 'crashReport: false' children stopped by their timeouts, and a fifth running in a group main cancels

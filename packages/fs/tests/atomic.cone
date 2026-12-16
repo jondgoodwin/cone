@@ -1,0 +1,189 @@
+// writeAtomic, File.syncAll and File.syncData.
+//
+//   - writeAtomic over an existing file replaces it whole, over a missing one makes it, with an empty
+//     buffer leaves an empty file, and leaves no temporary file in the folder;
+//   - into a missing folder it fails (NotFound) and leaves nothing behind;
+//   - over a folder it fails and leaves the folder and no temporary file;
+//   - syncAll and syncData answer Ok on a written file and EBADF on a closed one;
+//   - a crash: a child rewrites one file in a loop with writeAtomic, each version a different
+//     letter repeated 20000 times; the parent kills it mid-loop, and the file holds one complete
+//     version, never a mix, however many rounds it is killed in.
+
+mod atomic;
+
+import testing use *;
+import collections use *;
+import ioerror use IoErrorKind;
+import posix;
+import path use Path;
+import time use Duration, Instant;
+import thread;
+import process;
+import fs;
+
+const versionLen = 20000usize;
+
+fn version(n: usize) String {
+  let b = 65u8 + u8.from(n % 26usize);
+  var s = String();
+  var i = 0usize;
+  while i < versionLen {
+    s.appendBytes(mem.sliceFromParts(&b as *u8, 1usize));
+    i = i + 1usize;
+  }
+  s
+}
+
+fn bytesOf(p: &Path) String {
+  match fs.readFile(p) {
+    case let Ok(s) { s }
+    case is Err { String.from("<unreadable>") }
+  }
+}
+
+// How many names a folder holds
+fn countIn(dir: &Path) usize {
+  match fs.readDir(dir) {
+    case let Ok(l) { l.len() }
+    case is Err { 9999usize }
+  }
+}
+
+// Whether every byte is the first one, and the length is a whole version
+fn whole(s: &String) bool {
+  let v: &Array[u8] = s.view();
+  if v.len != versionLen { return false; }
+  var i = 1usize;
+  while i < v.len {
+    if v[i] != v[0usize] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// The child: write versions of the file at args[2] for as long as it lives
+fn child(target: &Path) i32 {
+  var n = 0usize;
+  while true {
+    let v = version(n);
+    if fs.writeAtomic(target, v.view()) is Err { return 3i32; }
+    n = n + 1usize;
+  }
+  0i32
+}
+
+fn killedRound(exe: &String, target: &Path, waitMs: i64) bool {
+  var c = List[String]();
+  c.push(String.from(exe.view()));
+  c.push(String.from("--child"));
+  c.push(String.from(target.view()));
+  match process.launch(c.view()) {
+    case let Ok(ch) {
+      thread.sleep(Duration.fromMillis(waitMs));
+      ch.kill();
+    }
+    case is Err { return false; }
+  }
+  // the killed child may leave a temporary file; the target must be whole
+  let s = bytesOf(target);
+  whole(&s)
+}
+
+fn main() i32 {
+  let a = process.args();
+  if a.len() >= 3usize && a[1usize].equals("--child") {
+    return child(&Path.from(a[2usize].view()));
+  }
+  match fs.tempDir() {
+    case let Err(e) { expect(false, "tempDir makes a folder"); }
+    case let Ok(t) {
+      let dir = t.path();
+
+      // over a missing file
+      let f = dir.join("state.txt");
+      expect(fs.writeAtomic(&f, "first") is Ok, "writeAtomic makes a missing file");
+      expect(bytesOf(&f).view() == "first", "it holds the bytes");
+      expect(countIn(dir) == 1usize, "and no temporary file is left");
+
+      // over an existing one
+      expect(fs.writeAtomic(&f, "second, longer") is Ok, "writeAtomic over an existing file");
+      expect(bytesOf(&f).view() == "second, longer", "it holds the new bytes only");
+      expect(fs.writeAtomic(&f, "x") is Ok, "writeAtomic over a longer file");
+      expect(bytesOf(&f).view() == "x", "it holds the shorter bytes only, none of the old");
+      expect(countIn(dir) == 1usize, "still one name in the folder");
+
+      // an empty buffer
+      expect(fs.writeAtomic(&f, "") is Ok, "writeAtomic with an empty buffer");
+      match fs.stat(&f) {
+        case let Ok(i) { expect(i.isFile && i.size == 0i64, "it leaves an empty file"); }
+        case is Err { expect(false, "the empty file is there"); }
+      }
+      let g = dir.join("fresh.txt");
+      expect(fs.writeAtomic(&g, "") is Ok, "an empty buffer into a missing file");
+      expect(fs.isFile(&g), "makes it");
+
+      // a missing folder
+      let before = countIn(dir);
+      match fs.writeAtomic(&dir.join("no/such/f"), "x") {
+        case let Err(e) {
+          expect(e.kind() == IoErrorKind.NotFound, "into a missing folder: NotFound");
+          expect(e.op.view() == "writeAtomic", "naming writeAtomic");
+        }
+        case is Ok { expect(false, "into a missing folder fails"); }
+      }
+      expect(countIn(dir) == before && !fs.exists(&dir.join("no")), "and nothing is left behind");
+
+      // over a folder
+      let d = dir.join("adir");
+      expect(fs.makeDir(&d) is Ok, "make a folder");
+      expect(fs.writeAtomic(&d, "x") is Err, "writeAtomic over a folder fails");
+      expect(fs.isDir(&d), "the folder is still a folder");
+      expect(countIn(dir) == before + 1usize, "and no temporary file is left");
+
+      // a NUL in the path
+      match fs.writeAtomic("bad\x00name", "x") {
+        case let Err(e) { expect(e.code == posix.EINVAL, "a NUL in the path: EINVAL"); }
+        case is Ok { expect(false, "a NUL in the path fails"); }
+      }
+
+      // a large buffer, in several system calls
+      let big = version(1usize);
+      expect(fs.writeAtomic(&f, big.view()) is Ok, "writeAtomic of one version");
+      let got = bytesOf(&f);
+      expect(whole(&got) && got.view() == big.view(), "it is whole");
+
+      // syncAll and syncData
+      match fs.create(&dir.join("synced")) {
+        case let Err(e) { expect(false, "create"); }
+        case let Ok(f) {
+          var file = f;
+          expect(file.write("abc") is Ok, "write");
+          expect(file.syncAll() is Ok, "syncAll on a written file");
+          expect(file.syncData() is Ok, "syncData on a written file");
+          expect(file.close() is Ok, "close");
+          match file.syncAll() {
+            case let Err(e) { expect(e.code == posix.EBADF, "syncAll on a closed file: EBADF"); }
+            case is Ok { expect(false, "syncAll on a closed file fails"); }
+          }
+          match file.syncData() {
+            case let Err(e) { expect(e.code == posix.EBADF, "syncData on a closed file: EBADF"); }
+            case is Ok { expect(false, "syncData on a closed file fails"); }
+          }
+        }
+      }
+
+      // a crash: kill the child at three different moments
+      var exe = String();
+      match process.currentExe() {
+        case let Ok(e) { exe = String.from(e.view()); }
+        case is Err { require(false, "currentExe"); }
+      }
+      let target = dir.join("crash.txt");
+      expect(fs.writeAtomic(&target, version(0usize).view()) is Ok, "a first version to be replaced");
+      expect(killedRound(&exe, &target, 400i64), "killed mid-loop: the file is one whole version");
+      expect(killedRound(&exe, &target, 700i64), "killed again: still one whole version");
+      expect(killedRound(&exe, &target, 1100i64), "killed a third time: still one whole version");
+    }
+  }
+  done()
+}

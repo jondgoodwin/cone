@@ -16,14 +16,19 @@
 // Crowd avoidance between agents is not here; 'localWalls' gives the walls near an
 // agent (Detour's local boundary) to avoid with.
 
+/// The polygons an agent will walk, as a sliding window along a path: its position, its target and the polygons between. The agent moves it along with `movePosition`, reads the next corners with `corners`, and checks it with `isValid` after the mesh changes.
 pub struct Corridor is Default {
+  /// The agent's position.
   pub pos: Vec3;
+  /// Where the agent is going.
   pub target: Vec3;
+  /// The polygons from the position's to the target's.
   pub path: List[u64];
 
+  /// An empty corridor.
   pub fn init(self: &new) { *self = Corridor(Vec3(0., 0., 0.), Vec3(0., 0., 0.), List[u64]()); }
 
-  // A corridor of one polygon, the position and target at 'pos'
+  /// A corridor of one polygon, the position and target at `pos`
   pub fn reset(self: &uni, ref: u64, p: Vec3) {
     path.clear();
     path.push(ref);
@@ -31,7 +36,7 @@ pub struct Corridor is Default {
     target = p;
   }
 
-  // The corridor set to a path of polygons to 'tgt'
+  /// The corridor set to a path of polygons to `tgt`
   pub fn setPath(self: &uni, tgt: Vec3, polys: &List[u64]) {
     path.clear();
     var i = 0usize;
@@ -39,12 +44,14 @@ pub struct Corridor is Default {
     target = tgt;
   }
 
+  /// The polygon the position is in, or `NoRef` when the corridor is empty.
   pub fn firstPoly(self: &) u64 { if path.len() == 0usize { return NoRef; } *path[0usize] }
+  /// The polygon the target is in, or `NoRef` when the corridor is empty.
   pub fn lastPoly(self: &) u64 { if path.len() == 0usize { return NoRef; } *path[path.len() - 1usize] }
 
-  // The corners ahead, at most 'maxCorners', the way the agent has to bend:
-  // the funnel path of the corridor from the position to the target with the
-  // points on top of the position dropped (and nothing after an off-mesh connection)
+  /// The corners ahead, at most `maxCorners`, the way the agent has to bend:
+  /// the funnel path of the corridor from the position to the target with the
+  /// points on top of the position dropped (and nothing after an off-mesh connection)
   pub fn corners(self: &, nav: &NavMesh, maxCorners: usize) List[StraightPoint] {
     var out = List[StraightPoint]();
     if path.len() == 0usize { return out; }
@@ -65,8 +72,8 @@ pub struct Corridor is Default {
     out
   }
 
-  // The position moved towards 'npos' along the mesh: the position it reaches
-  // is kept, and the corridor's start rewritten to the polygons passed
+  /// The position moved towards `npos` along the mesh: the position it reaches
+  /// is kept, and the corridor's start rewritten to the polygons passed
   pub fn movePosition(self: &uni, nav: &NavMesh, npos: Vec3, filter: &QueryFilter) bool {
     if path.len() == 0usize { return false; }
     let mv = moveAlongSurface(nav, *path[0usize], pos, npos, filter, 16usize);
@@ -76,7 +83,7 @@ pub struct Corridor is Default {
     true
   }
 
-  // The target moved along the mesh: the end of the corridor rewritten the same way
+  /// The target moved along the mesh: the end of the corridor rewritten the same way
   pub fn moveTarget(self: &uni, nav: &NavMesh, npos: Vec3, filter: &QueryFilter) bool {
     if path.len() == 0usize { return false; }
     let mv = moveAlongSurface(nav, *path[path.len() - 1usize], target, npos, filter, 16usize);
@@ -86,9 +93,9 @@ pub struct Corridor is Default {
     true
   }
 
-  // Try a shortcut: a straight line from the position towards 'next' (a
-  // corner ahead), no longer than 'range', and if it stays on the mesh the
-  // polygons it passes replace the start of the corridor
+  /// Try a shortcut: a straight line from the position towards `next` (a
+  /// corner ahead), no longer than `range`, and if it stays on the mesh the
+  /// polygons it passes replace the start of the corridor
   pub fn optimizeVisibility(self: &uni, nav: &NavMesh, next: Vec3, range: f32, filter: &QueryFilter) {
     if path.len() == 0usize { return; }
     var d = dist2D(pos, next);
@@ -101,8 +108,8 @@ pub struct Corridor is Default {
     }
   }
 
-  // Whether the first 'maxLookAhead' polygons still exist, pass the filter
-  // and join each other
+  /// Whether the first `maxLookAhead` polygons still exist, pass the filter
+  /// and join each other
   pub fn isValid(self: &, nav: &NavMesh, maxLookAhead: usize, filter: &QueryFilter) bool {
     let n = if path.len() < maxLookAhead { path.len() } else { maxLookAhead };
     var i = 0usize;
@@ -115,8 +122,8 @@ pub struct Corridor is Default {
     true
   }
 
-  // The start of the corridor put back on the mesh at 'safeRef', 'safePos':
-  // for an agent whose polygon vanished (a rebuilt tile)
+  /// The start of the corridor put back on the mesh at `safeRef`, `safePos`:
+  /// for an agent whose polygon vanished (a rebuilt tile)
   pub fn fixStart(self: &uni, safeRef: u64, safePos: Vec3) {
     pos = safePos;
     if path.len() == 0usize { path.push(safeRef); return; }
@@ -219,16 +226,21 @@ fn mergeStartShortcut(path: &uni List[u64], visited: &List[u64]) {
 
 // ---- steering ----
 
+/// What `lookAhead` found.
 pub struct SteerTarget {
+  /// Whether there is a point to head for.
   pub found: bool;
+  /// The point.
   pub point: Vec3;
-  pub offMesh: bool;     // the point is the start of an off-mesh connection
-  pub last: bool;        // it is the end of the path
+  /// True when the point is the start of an off-mesh connection.
+  pub offMesh: bool;
+  /// True when the point is the end of the path.
+  pub last: bool;
 }
 
-// The point to head for: the first corner ahead farther than 'minDist' from
-// the position (so the agent does not stall on a corner it is already at), or the
-// start of an off-mesh connection, or the end
+/// The point to head for: the first corner ahead farther than `minDist` from
+/// the position (so the agent does not stall on a corner it is already at), or the
+/// start of an off-mesh connection, or the end
 pub fn lookAhead(nav: &NavMesh, c: &Corridor, minDist: f32) SteerTarget {
   let cs = c.corners(nav, 3usize);
   var i = 0usize;
@@ -244,9 +256,9 @@ pub fn lookAhead(nav: &NavMesh, c: &Corridor, minDist: f32) SteerTarget {
   SteerTarget(false, c.pos, false, false)
 }
 
-// The velocity that arrives at 'target' (Reynolds, "Steering Behaviors for
-// Autonomous Characters", 1999): towards it at 'maxSpeed' beyond 'slowRadius',
-// slower in proportion within it, none within 'stopRadius'. In x and z
+/// The velocity that arrives at `target` (Reynolds, "Steering Behaviors for
+/// Autonomous Characters", 1999): towards it at `maxSpeed` beyond `slowRadius`,
+/// slower in proportion within it, none within `stopRadius`. In x and z
 pub fn arrive(pos: Vec3, target: Vec3, maxSpeed: f32, slowRadius: f32, stopRadius: f32) Vec3 {
   let dx = target.x - pos.x;
   let dz = target.z - pos.z;
@@ -257,36 +269,45 @@ pub fn arrive(pos: Vec3, target: Vec3, maxSpeed: f32, slowRadius: f32, stopRadiu
   Vec3(dx / d * speed, 0., dz / d * speed)
 }
 
-// The velocity that seeks 'target' at 'maxSpeed'
+/// The velocity that seeks `target` at `maxSpeed`
 pub fn seek(pos: Vec3, target: Vec3, maxSpeed: f32) Vec3 {
   arrive(pos, target, maxSpeed, 0., 0.)
 }
 
-// An agent walking a path: a corridor and a speed. 'step' moves it for 'dt'
-// seconds: look ahead, arrive at the look-ahead point (the path's end
-// arrived at gently), slide along the mesh, shortcut when the line ahead is clear.
-// It is for one character; between characters, 'localWalls' and the
-// positions of the others are what an avoidance layer works from
+/// An agent walking a path: a corridor and a speed. `step` moves it for `dt`
+/// seconds: look ahead, arrive at the look-ahead point (the path's end
+/// arrived at gently), slide along the mesh, shortcut when the line ahead is clear.
+///
+/// It is for one character; between characters, `localWalls` and the
+/// positions of the others are what an avoidance layer works from
 pub struct Follower {
+  /// The path being walked.
   pub corridor: Corridor;
+  /// The fastest the agent goes.
   pub maxSpeed: f32;
+  /// Within this distance of the target the agent slows down.
   pub slowRadius: f32;
+  /// Within this distance of the target the agent stops and `arrived` is set.
   pub stopRadius: f32;
+  /// True once the agent has reached the end of the path.
   pub arrived: bool;
+  /// The velocity of the last `step`.
   pub velocity: Vec3;
 
+  /// A follower that goes at most `maxSpeed`.
   pub fn make(maxSpeed: f32) Follower {
     Follower(Corridor(), maxSpeed, 1.2, 0.05, false, Vec3(0., 0., 0.))
   }
 
-  // Start along a route from 'start' (the polygon 'startRef') to 'goal'
-  // by the path of polygons 'polys'
+  /// Start along a route from `start` (the polygon `startRef`) to `goal`
+  /// by the path of polygons `polys`
   pub fn begin(self: &uni, startRef: u64, start: Vec3, goal: Vec3, polys: &List[u64]) {
     corridor.reset(startRef, start);
     corridor.setPath(goal, polys);
     arrived = false;
   }
 
+  /// Move the agent for `dt` seconds along its path.
   pub fn step(self: &uni, nav: &NavMesh, filter: &QueryFilter, dt: f32) {
     if arrived || corridor.path.len() == 0usize { return; }
     let st = lookAhead(nav, &corridor, 0.3);
@@ -311,14 +332,15 @@ pub struct Follower {
 
 // ---- the walls near a point (Detour's local boundary) ----
 
+/// A wall segment near an agent, for an avoidance layer.
 pub struct WallSeg {
+  /// One end.
   pub a: Vec3;
+  /// The other end.
   pub b: Vec3;
 }
 
-// The wall segments of the polygons within 'radius' of 'pos': polygon edges
-// that no passable polygon lies beyond, clipped to nothing: whole edges,
-// those within the radius of the position
+/// The wall segments of the polygons within `radius` of `pos`: polygon edges that no passable polygon lies beyond. Whole edges are returned, not clipped to the radius.
 pub fn localWalls(nav: &NavMesh, startRef: u64, pos: Vec3, radius: f32, filter: &QueryFilter) List[WallSeg] {
   var out = List[WallSeg]();
   if !nav.isValid(startRef) { return out; }

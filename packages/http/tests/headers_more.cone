@@ -1,0 +1,202 @@
+// Cookies, Authorization, media types and Accept negotiation.
+
+mod headers_more;
+
+import collections use List, String;
+import testing use *;
+import http use *;
+
+// The SetCookie's header text, or "ERR: why"
+fn setText(c: &SetCookie) String {
+  match c.toHeader() {
+    case let Ok(s) {s}
+    case let Err(e) {
+      var out = String.from("ERR: ");
+      out.append(e.why.view());
+      out
+    }
+  }
+}
+
+// A one-line summary of what 'parseAuthorization' read, or "ERR: why"
+fn authText(v: &str) String {
+  match parseAuthorization(v) {
+    case let Ok(c) {
+      var out = String();
+      if c.kind == AuthScheme.Basic {out.append("basic "); out.append(c.user.view()); out.append("|"); out.append(c.password.view());}
+      else if c.kind == AuthScheme.Bearer {out.append("bearer "); out.append(c.token.view());}
+      else {out.append("other "); out.append(c.scheme.view()); out.append("|"); out.append(c.rest.view());}
+      out
+    }
+    case let Err(e) {
+      var out = String.from("ERR: ");
+      out.append(e.why.view());
+      out
+    }
+  }
+}
+
+// A media type written by toText
+fn mtOut(m: &MediaType) String {
+  var line = String();
+  {
+    var w = line.textOut();
+    m.toText(&uni w);
+  }
+  line
+}
+
+// What MediaType.parse made, written back, or "ERR"
+fn mtText(v: &str) String {
+  match MediaType.parse(v) {
+    case let Ok(m) {mtOut(&m)}
+    case let Err(e) {String.from("ERR")}
+  }
+}
+
+fn orElse(o: Option[String]) String {
+  match o {
+    case let Some(s) {s}
+    case is None {String.from("<none>")}
+  }
+}
+
+fn offer(a: &str, b: &str) MediaType {MediaType.make(a, b)}
+
+// The index negotiate chose among the offered, or 99 for none
+fn pick(accept: &str, offered: &List[MediaType]) usize {
+  let a = parseAccept(accept);
+  match negotiate(&a, offered) {
+    case let Some(i) {i}
+    case is None {99usize}
+  }
+}
+
+fn main() i32 {
+  // ---- Cookie header ----
+  let c1 = parseCookieHeader("a=1; b=2;c=3");
+  expectUInt(u64.from(c1.cookies.len()), 3u64, "three cookies, no space after ;");
+  expect(orElse(c1.get("c")).view() == "3", "c=3");
+  let c2 = parseCookieHeader("tok=abc=def==; e=");
+  expect(orElse(c2.get("tok")).view() == "abc=def==", "'=' inside a value");
+  expect(orElse(c2.get("e")).view() == "", "empty value");
+  let c3 = parseCookieHeader("a=1; a=2; b=\"q v\"x; ;; c");
+  expectUInt(u64.from(c3.count("a")), 2u64, "duplicate names kept");
+  expectUInt(u64.from(c3.skipped), 2u64, "bad quoted value and 'c' skipped");
+  expect(orElse(c3.get("a")).view() == "1", "get gives the first");
+  let c4 = parseCookieHeader("  q = \"hi\" ;x=y");
+  expect(orElse(c4.get("q")).view() == "hi", "spaces and quotes");
+  expectUInt(u64.from(parseCookieHeader("bad name=1; =2; ok=3").skipped), 2u64, "bad names skipped");
+  var big = String();
+  var bi = 0usize;
+  while bi < 400usize {big.append("name"); big.appendUInt(u64.from(bi)); big.append("=0123456;"); bi = bi + 1usize;}
+  expect(big.len() > 4096usize, "the big header is over 4 KB");
+  let c5 = parseCookieHeader(big.view());
+  expectUInt(u64.from(c5.cookies.len()), 400u64, "4 KB header: 400 cookies");
+  expect(orElse(c5.get("name399")).view() == "0123456", "...the last one");
+
+  // ---- Set-Cookie ----
+  var sc = SetCookie.make("sid", "abc");
+  expectStr(setText(&sc).view(), "sid=abc", "plain");
+  sc.path = String.from("/");
+  sc.domain = String.from("example.com");
+  sc.hasMaxAge = true;
+  sc.maxAge = 3600i64;
+  sc.expires = String.from("Wed, 21 Oct 2026 07:28:00 GMT");
+  sc.secure = true;
+  sc.httpOnly = true;
+  sc.sameSite = SameSite.Strict;
+  expectStr(setText(&sc).view(),
+    "sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Max-Age=3600; Domain=example.com; Path=/; Secure; HttpOnly; SameSite=Strict",
+    "every attribute");
+  var sn = SetCookie.make("a", "b");
+  sn.sameSite = SameSite.None;
+  expectStr(setText(&sn).view(), "ERR: SameSite=None needs Secure", "SameSite=None without Secure");
+  sn.secure = true;
+  expectStr(setText(&sn).view(), "a=b; Secure; SameSite=None", "SameSite=None with Secure");
+  var sl = SetCookie.make("a", "b");
+  sl.sameSite = SameSite.Lax;
+  sl.hasMaxAge = true;
+  sl.maxAge = 0i64 - 1i64;
+  expectStr(setText(&sl).view(), "a=b; Max-Age=-1; SameSite=Lax", "Lax, negative Max-Age");
+  expect(setText(&SetCookie.make("a", "two words")).view().startsWith("ERR"), "a value needing quotes is refused");
+  expect(setText(&SetCookie.make("a", "x;y")).view().startsWith("ERR"), "a ; in a value is refused");
+  expect(setText(&SetCookie.make("a", "\"quoted\"")).view() == "a=\"quoted\"", "a value already in quotes is fine");
+  expect(setText(&SetCookie.make("a b", "x")).view().startsWith("ERR"), "a name with a space is refused");
+  expect(setText(&SetCookie.make("", "x")).view().startsWith("ERR"), "an empty name is refused");
+  var sp = SetCookie.make("a", "b");
+  sp.path = String.from("/x;Secure");
+  expect(setText(&sp).view().startsWith("ERR"), "a ; in the path is refused");
+
+  // ---- Authorization ----
+  // base64 of "al:pa:ss" is YWw6cGE6c3M=
+  expectStr(authText("Basic YWw6cGE6c3M=").view(), "basic al|pa:ss", "colon in the password");
+  // "e:\xff" is ZTr/
+  expectStr(authText("Basic ZTr/").view(), "ERR: the Basic credentials are not UTF-8", "non-UTF-8 after decoding");
+  expectStr(authText("Basic !!!").view(), "ERR: the Basic credentials are not base64", "bad base64");
+  // "nocolon" is bm9jb2xvbg==
+  expectStr(authText("Basic bm9jb2xvbg==").view(), "ERR: the Basic credentials have no ':'", "no colon");
+  expectStr(authText("BEARER abc.def").view(), "bearer abc.def", "Bearer, any case");
+  expectStr(authText("bearer   tok  ").view(), "bearer tok", "Bearer, spaces trimmed");
+  expectStr(authText("Bearer").view(), "ERR: the Bearer token is empty", "Bearer with no token");
+  expectStr(authText("Digest realm=\"x\", nonce=\"y\"").view(), "other Digest|realm=\"x\", nonce=\"y\"", "another scheme");
+  expectStr(authText("").view(), "ERR: no scheme", "empty");
+  // "al:" is YWw6
+  expectStr(authText("basic YWw6").view(), "basic al|", "empty password");
+
+  // ---- Media types ----
+  expectStr(mtText("Application/JSON; Charset=UTF-8").view(), "application/json; charset=UTF-8", "case rules");
+  expectStr(mtText("multipart/form-data; boundary=\"a;b c\"; x=1").view(), "multipart/form-data; boundary=\"a;b c\"; x=1", "quoted parameter holding ;");
+  match MediaType.parse("multipart/form-data; boundary=\"a;b c\"") {
+    case let Ok(m) {
+      expectUInt(u64.from(m.params.len()), 1u64, "the ; inside quotes does not split");
+      expect(orElse(m.param("BOUNDARY")).view() == "a;b c", "param by name, any case");
+      expectStr(m.essence().view(), "multipart/form-data", "essence");
+    }
+    case let Err(e) {expect(false, "multipart parses");}
+  }
+  expectStr(mtText("*/*").view(), "*/*", "wildcard");
+  expectStr(mtText("text/html;").view(), "text/html", "trailing ;");
+  expectStr(mtText("texthtml").view(), "ERR", "no slash");
+  expectStr(mtText("text/html; charset").view(), "ERR", "parameter with no =");
+  expectStr(mtText("text/html; a=\"open").view(), "ERR", "unclosed quote");
+  expectStr(mtText("te xt/html").view(), "ERR", "space in a type");
+  expectStr(mtOut(&MediaType.forExtension("json")).view(), "application/json", "json");
+  expectStr(mtOut(&MediaType.forExtension(".PNG")).view(), "image/png", ".PNG");
+  expectStr(mtOut(&MediaType.forExtension("woff2")).view(), "font/woff2", "woff2");
+  expectStr(mtOut(&MediaType.forExtension("xyz")).view(), "application/octet-stream", "unknown");
+  expectStr(mtOut(&MediaType.forExtension("")).view(), "application/octet-stream", "empty extension");
+
+  // ---- Accept ----
+  let a = parseAccept("text/*;q=0.5, */*;q=0.1, text/html, application/json;q=0.9");
+  expectUInt(u64.from(a.len()), 4u64, "four members");
+  expectStr(a[0].subtype.view(), "html", "html first (q 1)");
+  expectStr(a[1].subtype.view(), "json", "json second (q 0.9)");
+  expectUInt(u64.from(a[2].q), 500u64, "text/* q 500");
+  expectUInt(u64.from(a[3].q), 100u64, "*/* q 100");
+  expectUInt(u64.from(parseAccept("a/b;q=1.000")[0].q), 1000u64, "q=1.000");
+  expectUInt(u64.from(parseAccept("a/b;q=1.5")[0].q), 1000u64, "q=1.5 is clamped to 1");
+  expectUInt(u64.from(parseAccept("a/b;q=0")[0].q), 0u64, "q=0");
+  expectUInt(u64.from(parseAccept("a/b;q=x, c/d").len()), 1u64, "a bad q skips the member");
+  expectUInt(u64.from(parseAccept("a/b, nonsense, c/d").len()), 2u64, "a bad member is skipped");
+  // specificity breaks a q tie: */* written first still sorts last
+  let t = parseAccept("*/*, text/*, text/html");
+  expectStr(t[0].subtype.view(), "html", "specific first on equal q");
+  expectStr(t[2].type.view(), "*", "*/* last");
+
+  var offered = List[MediaType]();
+  offered.push(offer("application", "json"));
+  offered.push(offer("text", "html"));
+  offered.push(offer("text", "plain"));
+  expectUInt(u64.from(pick("text/html", &offered)), 1u64, "html chosen");
+  expectUInt(u64.from(pick("text/html;q=0.5, application/json", &offered)), 0u64, "json beats html on q");
+  expectUInt(u64.from(pick("*/*", &offered)), 0u64, "tie broken by the order offered");
+  expectUInt(u64.from(pick("text/*", &offered)), 1u64, "text/* : html, offered first of the text types");
+  expectUInt(u64.from(pick("image/png", &offered)), 99u64, "nothing acceptable");
+  expectUInt(u64.from(pick("*/*, application/json;q=0", &offered)), 1u64, "q=0 refuses json, which */* would accept");
+  expectUInt(u64.from(pick("text/html;q=0, text/*", &offered)), 2u64, "q=0 on the specific one beats text/*");
+  expectUInt(u64.from(pick("", &offered)), 0u64, "no Accept accepts the first");
+  expectUInt(u64.from(pick("text/plain;q=0.2, text/html;q=0.1", &offered)), 2u64, "q decides");
+
+  done()
+}

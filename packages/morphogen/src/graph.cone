@@ -1,27 +1,32 @@
 // ======== Branch graphs: the skeleton a growth leaves ========
 
-// The parent of a root: none
+/// The parent of a root: none
 pub const NoParent = 0xFFFFFFFFu32;
 
-// A forest of branching strands: node i is the point 'position[i]', joined
-// to 'parent[i]' (NoParent for a root), grown in step 'birth[i]' (0 for a
-// root), its radius 'radius[i]' (0 until 'pipeRadii' gives it one). A
-// parent is always numbered before its children, so walking the nodes
-// backwards visits every child before its parent. Each node but a root is
-// the far end of one segment, from its parent to it.
+/// A forest of branching strands: node i is the point `position[i]`, joined
+/// to `parent[i]` (NoParent for a root), grown in step `birth[i]` (0 for a
+/// root), its radius `radius[i]` (0 until `pipeRadii` gives it one). A
+/// parent is always numbered before its children, so walking the nodes
+/// backwards visits every child before its parent. Each node but a root is
+/// the far end of one segment, from its parent to it.
 pub struct BranchGraph is Default {
+  /// Each node's point.
   pub position: List[Vec3];
+  /// Each node's parent, or `NoParent` for a root.
   pub parent: List[u32];
+  /// The growth step each node was made in; 0 for a root.
   pub birth: List[u32];
+  /// Each node's radius; 0 until `pipeRadii` gives it one.
   pub radius: List[f32];
 
+  /// How many nodes the graph has.
   pub fn count(self: &) usize { position.len() }
 
-  // A new root at p; its number
+  /// A new root at p; its number
   pub fn addRoot(self: &uni, p: Vec3) u32 { self.add(p, NoParent, 0u32) }
 
-  // A new node at p, the child of 'parent' (NoParent for a root, otherwise
-  // a node already in the graph), grown in step 'birth'; its number
+  /// A new node at p, the child of `parent` (NoParent for a root, otherwise
+  /// a node already in the graph), grown in step `birth`; its number
   pub fn add(self: &uni, p: Vec3, parent: u32, birth: u32) u32 {
     let n = u32.from(self.position.len());
     self.position.push(p);
@@ -31,7 +36,7 @@ pub struct BranchGraph is Default {
     n
   }
 
-  // How many children each node has (a tip none, a fork two or more)
+  /// How many children each node has (a tip none, a fork two or more)
   pub fn childCounts(self: &) List[u32] {
     let n = self.position.len();
     var c = List[u32].withCapacity(n);
@@ -49,13 +54,13 @@ pub struct BranchGraph is Default {
     c
   }
 
-  // The graph cut into strands, each a path to be drawn as one tube: from
-  // a root, or from the fork a side branch leaves, along each node's main
-  // child (the one carrying the most nodes; of equal ones, the first) to a
-  // tip. A strand
-  // leaving a fork starts with the fork's node, so consecutive nodes of a
-  // strand are always a segment, and every segment is in exactly one
-  // strand. Strands come in the order of their first new node
+  /// The graph cut into strands, each a path to be drawn as one tube: from
+  /// a root, or from the fork a side branch leaves, along each node's main
+  /// child (the one carrying the most nodes; of equal ones, the first) to a
+  /// tip. A strand
+  /// leaving a fork starts with the fork's node, so consecutive nodes of a
+  /// strand are always a segment, and every segment is in exactly one
+  /// strand. Strands come in the order of their first new node
   pub fn strands(self: &) Strands {
     let n = self.position.len();
     let main = mainChildren(self);
@@ -79,7 +84,7 @@ pub struct BranchGraph is Default {
     Strands(nodes, starts)
   }
 
-  // How many tips (nodes with no children) the graph has
+  /// How many tips (nodes with no children) the graph has
   pub fn tipCount(self: &) usize {
     let c = self.childCounts();
     var t = 0usize;
@@ -92,22 +97,25 @@ pub struct BranchGraph is Default {
   }
 }
 
-// A graph's strands ('BranchGraph.strands'): strand s is the nodes from
-// nodes[starts[s]] up to nodes[starts[s + 1]]
+/// A graph's strands (`BranchGraph.strands`): strand s is the nodes from
+/// nodes[starts[s]] up to nodes[starts[s + 1]]
 pub struct Strands {
+  /// The nodes of all the strands, one strand after another.
   pub nodes: List[u32];
+  /// Where each strand starts in `nodes`, and one more entry at the end.
   pub starts: List[u32];
 
+  /// How many strands there are.
   pub fn count(self: &) usize { starts.len() - 1usize }
 }
 
-// Each node's radius by the pipe model (Shinozaki, Yoda, Hozumi and Kira,
-// 1964; da Vinci's rule when 'exponent' is 2, Murray's law when 3): every
-// tip has radius 'tip', and a node with children has radius
-// (sum of its children's radius^exponent)^(1 / exponent), so a strand
-// thickens toward its root by as much as it carries. A node with one child
-// has that child's radius: the taper happens at the forks. The exponent's
-// powers go through libc's powf
+/// Each node's radius by the pipe model (Shinozaki, Yoda, Hozumi and Kira,
+/// 1964; da Vinci's rule when `exponent` is 2, Murray's law when 3): every
+/// tip has radius `tip`, and a node with children has radius
+/// (sum of its children's radius^exponent)^(1 / exponent), so a strand
+/// thickens toward its root by as much as it carries. A node with one child
+/// has that child's radius: the taper happens at the forks. The exponent's
+/// powers go through libc's powf
 pub fn pipeRadii(graph: &uni BranchGraph, tip: f32, exponent: f32) {
   let n = graph.position.len();
   if n == 0usize { return; }
@@ -163,15 +171,15 @@ fn mainChildren(graph: &BranchGraph) List[u32] {
   main
 }
 
-// Twigs pruned: a twig is the unbranched run of nodes from a fork out to a
-// tip, and each one shorter than 'length' (along its segments, from the
-// fork) is removed, unless it is the fork's main child (as 'strands'
-// chooses it), so a strand is never shortened. One pass: a fork left with
-// one child is not pruned again. The nodes left keep their order, so
-// parents still come before children; radii are kept, so call
-// 'pipeRadii' again for the forks that lost a branch. The number of nodes
-// removed. Space colonization grows a twig to each stray attractor near a
-// strand; this takes them off
+/// Twigs pruned: a twig is the unbranched run of nodes from a fork out to a
+/// tip, and each one shorter than `length` (along its segments, from the
+/// fork) is removed, unless it is the fork's main child (as `strands`
+/// chooses it), so a strand is never shortened. One pass: a fork left with
+/// one child is not pruned again. The nodes left keep their order, so
+/// parents still come before children; radii are kept, so call
+/// `pipeRadii` again for the forks that lost a branch. The number of nodes
+/// removed. Space colonization grows a twig to each stray attractor near a
+/// strand; this takes them off
 pub fn pruneTwigs(graph: &uni BranchGraph, length: f32) usize {
   let n = graph.position.len();
   let counts = graph.childCounts();
@@ -228,11 +236,11 @@ pub fn pruneTwigs(graph: &uni BranchGraph, length: f32) usize {
   removed
 }
 
-// The kinks of growth smoothed out of each strand: 'rounds' times, every
-// node with a parent and exactly one child moves the fraction 'amount' of
-// the way to the midpoint of its parent and its child (Laplacian
-// smoothing, every node moved from the positions before the round). Roots,
-// tips and forks stay where they are, so the branching keeps its shape
+/// The kinks of growth smoothed out of each strand: `rounds` times, every
+/// node with a parent and exactly one child moves the fraction `amount` of
+/// the way to the midpoint of its parent and its child (Laplacian
+/// smoothing, every node moved from the positions before the round). Roots,
+/// tips and forks stay where they are, so the branching keeps its shape
 pub fn smoothBranches(graph: &uni BranchGraph, rounds: u32, amount: f32) {
   let n = graph.position.len();
   let counts = graph.childCounts();

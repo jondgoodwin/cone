@@ -1,50 +1,57 @@
-// The keyframetracks package: property animation. Values that change over
-// time as keyframes with easing, grouped into clips, played with cross-fades,
-// layers and events, and built one-off with a fluent tween. A program
-// reaches it with 'import keyframetracks'. It is Godot's AnimationPlayer and
-// Tween, glTF's animation model and Manim's animation algebra, over
-// geomath's values.
-//
-// The one invariant: **a track is a value as a pure function of time.**
-// Nothing here steps a simulation. A Track, a Clip and a Tween's built Clip
-// answer 'what is the value at t' for any t, in any order, forward or
-// backward, so a clip can be scrubbed, seeked, run in reverse, evaluated at
-// two times for a velocity, or sampled on a server and a client and agree. A
-// Player holds the only state (its clocks, a fade, a queue) and its
-// 'evaluate' is again a pure function of that state. Clips hold ids, not
-// references: a binding is a target id and a property key, and a consumer
-// reads a Sample (get a Vec3 for door 7's position) and applies it however
-// it likes, so the package knows nothing of the scene, the renderer, the
-// skeleton or the physics.
-//
-// - easing.cone     Penner's easing equations (quad, cubic, quart, quint,
-//                   sine, expo, circ, back, elastic, bounce; in, out,
-//                   in-out), smoothstep, CSS cubic-bezier easing solved by
-//                   Newton with a bisection fallback, and closed-form damped
-//                   harmonic (spring) motion
-// - colorspace.cone linear sRGB <-> OKLab (Ottosson 2020), so a colour track
-//                   can be mixed in perceptual or in linear light
-// - track.cone      Track: keys with a time, a value (f32, Vec2, Vec3, Quat,
-//                   Color, bool, integer, transform, vector of n) and an
-//                   interpolation per key (step, linear + easing, bezier,
-//                   Catmull-Rom, Hermite = glTF cubic spline); quaternions by
-//                   exact slerp; trackFromGltf maps a glTF sampler on
-// - sample.cone     Sample: the properties at one instant, with weighted
-//                   blends and additive layers
-// - clip.cone       Clip: tracks addressed by (target id, property key), a
-//                   length, a loop mode (once, loop, ping-pong) and markers,
-//                   with the exact rule for which markers a move crosses
-// - player.cone     Player: play, pause, seek, scrub, rate, a queue, cross
-//                   fades, additive layers, events
-// - tween.cone      Tween: a fluent builder (sequence, alongside, lagged,
-//                   delays, per-step easing) that builds a Clip; and
-//                   clipSequence, clipGroup, clipLagged
-// - codec.cone      a compact binary form for tracks and clips
-//
-// Conventions are geomath's: right-handed, f32, quaternions x y z w, colours
-// linear sRGB. Times are seconds. Property keys are u32; the PROP_ constants
-// below are the transform parts glTF animates, and the program's own keys
-// should start at PROP_FIRST_USER.
+//! The keyframetracks package: property animation. Values that change over time are kept as keyframes with easing, grouped into clips, played with cross-fades, layers and events, and built one-off with a fluent tween. A program reaches it with `import keyframetracks`.
+//!
+//! It is Godot's AnimationPlayer and Tween, glTF's animation model and Manim's animation algebra, over geomath's values.
+//!
+//! **The one rule: a track is a value as a pure function of time.** Nothing here steps a simulation. A [`Track`], a [`Clip`] and a [`Tween`]'s built clip answer "what is the value at `t`" for any `t`, in any order, forward or backward. So a clip can be scrubbed, seeked, run in reverse, evaluated at two times for a velocity, or sampled on a server and a client with the same result. A [`Player`] holds the only state (its clocks, a fade, a queue), and its `evaluate` is again a pure function of that state.
+//!
+//! Clips hold ids, not references: a binding is a target id and a property key. A consumer reads a [`Sample`] (the Vec3 for door 7's position) and applies it however it likes, so the package knows nothing of the scene, the renderer, the skeleton or the physics.
+//!
+//! ## The parts
+//!
+//! - **Easing** (`ease`, `bezierEase`, `springEase`): Penner's easing equations (quad, cubic, quart, quint, sine, expo, circ, back, elastic, bounce, each in, out and in-out), smoothstep and smootherstep, CSS cubic-bezier easing, and closed-form damped spring motion. An easing id is `family * 3 + mode` ([`easeId`]), so 3 to 32; 0 is linear, 33 and 34 are smoothstep and smootherstep, 35 is the spring. A back ease reads its overshoot from `p0` (0 means 1.70158); a spring reads its damping ratio from `p0` and its angular frequency from `p1`, and [`springOmega`] picks the frequency that leaves the motion settled to a given residue.
+//! - **Colour** (`mixColor`): linear sRGB and OKLab (Ottosson 2020), so a colour track can be mixed in perceptual space (`SPACE_OKLAB`, the default: equal steps look about equal) or in linear light (`SPACE_LINEAR`: physically right for light, but red to green passes through a dull olive, and right for a glow that goes past white). A [`Color`] here is linear sRGB.
+//! - **[`Track`]**: keys with a time, a value and an interpolation per key. A value is a float, [`Vec2`], [`Vec3`], quaternion, colour, bool, integer, transform, or a vector of any length (morph weights). Interpolation for the segment from a key to the next is step, linear (with an optional easing), bezier, Catmull-Rom (through the neighbouring keys, tangents by central difference over the actual key times) or Hermite (tangents per key; glTF's CUBICSPLINE is this form, `INTERP_CUBICSPLINE`). Quaternions blend by exact slerp along the shortest arc. Before the first key a track holds the first value; after the last it holds the last. [`trackFromGltf`] maps a glTF animation sampler on.
+//! - **[`Sample`]**: the properties at one instant, one binding for each (target, property). `accumulate` mixes samples at weights (a property only some of them animate is normalised over those); `addOnto` lays a clip's difference from a rest pose on a base, for additive layers.
+//! - **[`Clip`]**: tracks addressed by (target id, property key), a length, a loop mode and markers. `LOOP_ONCE` clamps `t` into `0..length`. `LOOP_LOOP` wraps with period `length`, so at `t = length` it is back at the first value (a loop whose last key equals its first shows no seam). `LOOP_PINGPONG` goes there and back with period `2 * length`.
+//! - **Markers**: a marker is a time, an id and a number. [`Clip.crossings`] answers which markers were passed between two unwrapped times, with the same rule for every mode and both directions: moving from `a` to `b` fires every occurrence `u` of a marker with `min < u <= max`, where `min` and `max` are the smaller and larger of `a` and `b`. So an occurrence at the start of a forward move does not fire again, one at its end does, and a backward move fires the same occurrences in reverse order; each fires once per crossing, whichever way you scrub across it. Each result says whether the clip's own time was running backward at that crossing.
+//! - **[`Player`]**: `play` replaces whatever was playing; `crossFade` starts another clip over a duration while the old ones carry on, the weights always summing to 1 (a fade begun during a fade nests properly); `enqueue` lines a clip up behind the current one-shot clip, beginning early by its fade so the cross-fade ends as the current clip does. `seek(t)` puts the newest play at a clip time without raising markers, `scrub(t)` raises every marker crossed on the way, and `evaluate` after either is exactly the clip sampled at `t`. `addLayer` adds a clip on top of the blended result at a weight, as its difference from its own first value. `update(dt)` moves the clocks on by `dt` seconds times the player's rate (negative runs backward; paused does not move) and collects the markers crossed, plus an `EVENT_FINISHED` event for a one-shot clip that reached its end; `takeEvents` hands them over and `dispatch` calls a function with each.
+//! - **[`Tween`]**: a fluent builder that ends in a [`Clip`]. A step animates one property from a value to a value over a duration; the `from` is explicit, because a tween holds no world to read from. A step normally starts when everything so far has ended; `alongside()` starts it when the previous one started, `after(d)` delays it, `at(t)` starts it at an absolute time, `gap(d)` lets time pass. `ease`, `spring`, `bezier` and `linear` set the easing for the steps that follow. `then`, `join` and `lagged` add built clips; [`clipSequence`], [`clipGroup`] and [`clipLagged`] do the same to a list of clips; `callback(id, arg)` puts a marker at the next step's start.
+//! - **Codec** (`encodeTrack`, `decodeTrack`, `encodeClip`, `decodeClip`): a compact binary form for tracks and clips; a decode returns `None` if the bytes run out or are not a clip.
+//!
+//! Conventions are geomath's: right-handed, `f32`, quaternions `x y z w`, colours linear sRGB. Times are seconds. Property keys are `u32`; the `PROP_` constants are the transform parts glTF animates, and a program's own keys start at `PROP_FIRST_USER`.
+//!
+//! ## Cost
+//!
+//! Evaluating a scalar, Vec3 or quaternion allocates one short list for its result (and two more for a spline's tangents); a clip's `sample` allocates its [`Sample`]. That is the number to watch if a scene animates thousands of properties a frame.
+//!
+//! ## Example
+//!
+//! A door that swings open on a spring and closes, played with an event at the half-way point:
+//!
+//! ```cone
+//! import collections use *;
+//! import keyframetracks use *;
+//!
+//! const DOOR = 7u32;
+//! const ANGLE = PROP_FIRST_USER;
+//!
+//! fn main() i32 {
+//!   let clip = Tween.make("open")
+//!     .spring(0.55, 14.).toF32(DOOR, ANGLE, 0., 95., 1.4)   // swing open, ringing
+//!     .gap(1.)                                            // hold
+//!     .ease(EASE_IN_OUT_CUBIC).toF32(DOOR, ANGLE, 95., 0., 0.9)   // then close
+//!     .build();
+//!
+//!   var player = Player.make();
+//!   let id = player.addClip(clip);
+//!   player.play(id);
+//!   player.update(0.7);
+//!   let angle = player.evaluate().getF32(DOOR, ANGLE, 0.);
+//!   if angle > 0. { 0 } else { 1 }
+//! }
+//! ```
+//!
+//! The same clip, `clip.sample(0.7)`, gives the same angle without a player, because a clip needs no state.
 
 mod keyframetracks;
 
@@ -55,9 +62,15 @@ import streams;
 import iobuf use Chain;
 
 // Property keys the glTF animation model names
+/// Property key for a target's translation (glTF's `translation`).
 pub const PROP_TRANSLATION = 1u32;
+/// Property key for a target's rotation, a quaternion (glTF's `rotation`).
 pub const PROP_ROTATION = 2u32;
+/// Property key for a target's scale (glTF's `scale`).
 pub const PROP_SCALE = 3u32;
+/// Property key for a mesh's morph-target weights (glTF's `weights`), a vector of floats.
 pub const PROP_WEIGHTS = 4u32;
+/// Property key for a whole transform (translation, rotation, scale) animated as one value.
 pub const PROP_TRANSFORM = 5u32;
+/// The first property key left to the program: a program's own keys start here and above, clear of the glTF keys.
 pub const PROP_FIRST_USER = 1024u32;

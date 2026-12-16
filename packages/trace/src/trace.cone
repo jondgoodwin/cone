@@ -1,138 +1,155 @@
-// The trace package: the facade every package that logs or traces depends on,
-// and nothing more. A package declares its kinds of event once, as globals,
-// and emits through macros that cost one relaxed load and a compare when
-// nothing wants the event, and whose arguments are then never evaluated. A
-// program installs one sink, or two (a file, ETW, text on the console: other
-// packages), and says which targets it wants, at which level, from code or
-// from the CONE_TRACE environment variable. Logging and tracing are one pipeline: a
-// log message is an event with a level and a text.
-//
-//   mod fetcher;                                // a package that does loggable work
-//   import trace use Level, Kind1, Kind2, Nanos;
-//
-//   let fetched: Kind2[u64, Nanos];             // a kind: declared once, a global
-//   let failed: Kind1[i64];
-//   let request: Kind1[&str];                   // an interval: begin and end
-//   fn @initpure init() {
-//     fetched = Kind2[u64, Nanos].make("fetched", "fetcher", Level.Debug, "bytes", "took");
-//     failed = Kind1[i64].make("failed", "fetcher", Level.Warn, "code");
-//     request = Kind1[&str].make("request", "fetcher", Level.Info, "url");
-//   }
-//
-//   fn fetch(url: &str) {
-//     let span = request.begin(url);            // 0 when the kind is off
-//     ...
-//     fetched.emit(body.len, Nanos(took));      // an event: values only
-//     failed.logMessage(code, (trace.Message() <- "server said ", code));   // with a message
-//     request.end(span);                        // after an 'await', on another worker: fine
-//   }
-//
-//   // and the program:
-//   trace.install(Uni[MySink](...));            // errors and warnings, by default
-//   trace.setLevel("fetcher", Level.Info);      // CONE_TRACE wins where it names fetcher
-//
-// WHAT IT HAS
-//
-//   Level                    Off, Error, Warn, Info, Debug, Trace (Rust's five, and Off)
-//   Kind0 .. Kind4           a kind of event with 0 to 4 typed fields: its name, its
-//                            target, its level, and its fields' names; the field
-//                            types are the kind's type arguments. Made by 'make' in
-//                            the declaring module's init, and kept in a global
-//   k.emit(a, b)             MACROS on a kind, one argument per field: an event;
-//   k.log(a, b, msg)         an event with a message, a '&str';
-//   k.logMessage(a, b, msg)  one with a Message (one overloaded 'log' once macros overload);
-//   k.begin(a, b)            an interval's start, answering its id (0 when off);
-//   k.end(id)                its end. Off, none of them evaluates its arguments
-//   Info                     what every kind holds, and what a sink is shown
-//   Type, Value              the field types and their values (below)
-//   Nanos, Ticks             a duration field's value, a time field's value
-//   Event, Phase, Context    what a sink records: a borrowed view
-//   Sink                     the trait a sink meets: enabled, record, flush
-//   install(sink)            the one sink, once; with none, every event is off
-//   installPair(a, b)        or two, both receiving: the fan-out
-//   setLevel(target, level)  a target's most detailed level
-//   setDefaultLevel(level)   the level of every target not named (Warn until set)
-//   filter(spec)             all the program's levels, in CONE_TRACE's grammar
-//   levelOf(target)          the level a target has now
-//   refresh()                every kind's state worked out again
-//   setContextProvider(f)    the runtime's: who is running, and why
-//   flush()                  the sinks' flush
-//   (Message() <- a, b, ..)  a message formatted in place, with no allocation
-//   ticks(), clockFrequency()  the clock events are stamped with
-//
-// LEVELS AND TARGETS. A kind has one level; a target, a name such as "actors"
-// or "httpclient", has a most detailed level wanted, by default the default
-// level, which is Warn until set: a program that installs a sink sees its
-// errors and warnings. A kind is on when a sink is installed (with none,
-// every kind is off), its level is not Off and no more detailed than its
-// target's, and a sink's 'enabled' said yes. That answer is worked out for a kind when it is first emitted, and
-// again for every kind whenever a level, the filter, the sinks or 'refresh'
-// changes it, and kept in the kind as one byte: which sinks want it. So an
-// event of a kind that is off costs one relaxed load of that byte and a
-// compare, and 'enabled' is not asked per event: a sink whose answer changes
-// calls refresh().
-//
-// CONE_TRACE. The operator's override, needing no rebuild: read once, when the
-// sink is installed, into a layer of the filter of its own, which wins over
-// the program's levels for the targets it names, whether the program set them
-// before the install or after. The program's levels hold for every target it
-// does not name. A bare level in it is the default, over the program's
-// default; with none, the program's default holds (Warn until set). So a
-// target's level is CONE_TRACE's for it, else the program's for it, else
-// CONE_TRACE's default, else the program's, else Warn. Its grammar, which
-// 'filter' takes too (filling the program's layer, replacing what the program
-// set before):
-//
-//   spec       = [ directive { "," directive } ]
-//   directive  = level                  the default level, for every target not named
-//              | target "=" level       that target's level
-//              | target                 that target at Trace: everything
-//   level      = off | error | warn | info | debug | trace     (any case)
-//   target     = 1 to 32 bytes, none of them ',', '=' or a space; compared
-//                exactly, so case matters
-//
-// Spaces and tabs around a directive, a target or a level are ignored, and so
-// is an empty directive. A bare word is a level when it is a level's name.
-// A later directive for a target replaces an earlier one. A directive that is
-// none of these (an unknown level, an empty or too long target, a 33rd
-// target) is skipped; 'filter' answers how many were.
-//
-// KINDS. A kind is a global of the module that emits it, made in that
-// module's init and never moved after: the facade keeps its address once it
-// is first emitted. Its field types are among Type's: i64, u64, f64, bool,
-// &str (a text, borrowed for the event only), Nanos (a duration) and Ticks (a
-// time of the facade's clock); anything else is refused where the kind is
-// made, and an argument of another type where it is emitted, by the compiler.
-// A kind has at most four fields; one that needs more is two kinds.
-//
-// THE SINK. A struct declaring 'is trace.Sink'. 'enabled' is asked when a
-// kind's state is worked out, under the facade's lock: it may look at the kind,
-// and may not emit. 'record' gets each event of a kind it wanted, on the
-// thread that made it, possibly many threads at once; the event is borrowed,
-// and a sink that keeps anything copies it. 'flush' is asked by trace.flush()
-// and when the program ends. The sink is installed once and lives as long as
-// the program; a second install is refused (false) and its sinks dropped.
-// THE FAN-OUT: installPair installs two sinks, a file and the console say,
-// each asked 'enabled' for itself and given only the kinds it wanted; the
-// kind's byte holds one bit for each.
-//
-// CONTEXT. Each event carries the time, read once per event that is on
-// (QueryPerformanceCounter on Windows, CLOCK_MONOTONIC on POSIX, in ticks of
-// clockFrequency()), and a Context: the worker running and the cause id, from
-// the provider a runtime registers (the actors package). The facade knows
-// nothing of actors; with no provider the worker is noWorker and the cause 0.
-//
-// INTERVALS. 'begin' answers a fresh id, which 'end' is given. Nothing is held
-// on a stack or by a thread, so the end may come after an 'await', on another
-// worker, or from another actor. A begin of a kind that is off answers 0, and
-// an end given 0 records nothing.
-//
-// MACROS AND LAZY ARGUMENTS. emit, log, begin and end are macros, so that an
-// argument is substituted where it is used, inside the test of the kind's
-// state, and never evaluated when the kind is off. Under typed macros each of
-// their value parameters becomes 'lazy' (the comment on each macro names them).
-//
-// The package imports only core.
+//! The trace package: the facade every package that logs or traces depends on,
+//! and nothing more. A package declares its kinds of event once, as globals,
+//! and emits through macros that cost one relaxed load and a compare when
+//! nothing wants the event, and whose arguments are then never evaluated. A
+//! program installs one sink, or two (a file, ETW, text on the console: other
+//! packages), and says which targets it wants, at which level, from code or
+//! from the CONE_TRACE environment variable. Logging and tracing are one pipeline: a
+//! log message is an event with a level and a text.
+//!
+//! ```cone
+//! mod fetcher;                                // a package that does loggable work
+//! import trace use Level, Kind1, Kind2, Nanos;
+//!
+//! let fetched: Kind2[u64, Nanos];             // a kind: declared once, a global
+//! let failed: Kind1[i64];
+//! let request: Kind1[&str];                   // an interval: begin and end
+//! fn @initpure init() {
+//!   fetched = Kind2[u64, Nanos].make("fetched", "fetcher", Level.Debug, "bytes", "took");
+//!   failed = Kind1[i64].make("failed", "fetcher", Level.Warn, "code");
+//!   request = Kind1[&str].make("request", "fetcher", Level.Info, "url");
+//! }
+//!
+//! fn fetch(url: &str) {
+//!   let span = request.begin(url);            // 0 when the kind is off
+//!   fetched.emit(512u64, Nanos(830000i64));   // an event: values only
+//!   failed.logMessage(503i64, (trace.Message() <- "server said ", 503i64));   // with a message
+//!   request.end(span);                        // after an `await`, on another worker: fine
+//! }
+//!
+//! fn main() {
+//!   // a program installs a sink first (`trace.install(sink)`: errors and warnings by default)
+//!   trace.setLevel("fetcher", Level.Info);    // CONE_TRACE wins where it names fetcher
+//!   fetch("http://x/a b");
+//! }
+//! ```
+//!
+//! ## What it has
+//!
+//! ```text
+//! Level                    Off, Error, Warn, Info, Debug, Trace (Rust's five, and Off)
+//! Kind0 .. Kind4           a kind of event with 0 to 4 typed fields: its name, its
+//!                          target, its level, and its fields' names; the field
+//!                          types are the kind's type arguments. Made by `make` in
+//!                          the declaring module's init, and kept in a global
+//! k.emit(a, b)             MACROS on a kind, one argument per field: an event;
+//! k.log(a, b, msg)         an event with a message, a `&str`;
+//! k.logMessage(a, b, msg)  one with a Message (one overloaded `log` once macros overload);
+//! k.begin(a, b)            an interval's start, answering its id (0 when off);
+//! k.end(id)                its end. Off, none of them evaluates its arguments
+//! Info                     what every kind holds, and what a sink is shown
+//! Type, Value              the field types and their values (below)
+//! Nanos, Ticks             a duration field's value, a time field's value
+//! Event, Phase, Context    what a sink records: a borrowed view
+//! Sink                     the trait a sink meets: enabled, record, flush
+//! install(sink)            the one sink, once; with none, every event is off
+//! installPair(a, b)        or two, both receiving: the fan-out
+//! setLevel(target, level)  a target's most detailed level
+//! setDefaultLevel(level)   the level of every target not named (Warn until set)
+//! filter(spec)             all the program's levels, in CONE_TRACE's grammar
+//! levelOf(target)          the level a target has now
+//! refresh()                every kind's state worked out again
+//! setContextProvider(f)    the runtime's: who is running, and why
+//! flush()                  the sinks' flush
+//! (Message() <- a, b, ..)  a message formatted in place, with no allocation
+//! ticks(), clockFrequency()  the clock events are stamped with
+//! ```
+//!
+//! ## Levels and targets
+//!
+//! A kind has one level; a target, a name such as "actors"
+//! or "httpclient", has a most detailed level wanted, by default the default
+//! level, which is Warn until set: a program that installs a sink sees its
+//! errors and warnings. A kind is on when a sink is installed (with none,
+//! every kind is off), its level is not Off and no more detailed than its
+//! target's, and a sink's `enabled` said yes. That answer is worked out for a kind when it is first emitted, and
+//! again for every kind whenever a level, the filter, the sinks or `refresh`
+//! changes it, and kept in the kind as one byte: which sinks want it. So an
+//! event of a kind that is off costs one relaxed load of that byte and a
+//! compare, and `enabled` is not asked per event: a sink whose answer changes
+//! calls refresh().
+//!
+//! CONE_TRACE. The operator's override, needing no rebuild: read once, when the
+//! sink is installed, into a layer of the filter of its own, which wins over
+//! the program's levels for the targets it names, whether the program set them
+//! before the install or after. The program's levels hold for every target it
+//! does not name. A bare level in it is the default, over the program's
+//! default; with none, the program's default holds (Warn until set). So a
+//! target's level is CONE_TRACE's for it, else the program's for it, else
+//! CONE_TRACE's default, else the program's, else Warn. Its grammar, which
+//! `filter` takes too (filling the program's layer, replacing what the program
+//! set before):
+//!
+//! ```text
+//! spec       = [ directive { "," directive } ]
+//! directive  = level                  the default level, for every target not named
+//!            | target "=" level       that target's level
+//!            | target                 that target at Trace: everything
+//! level      = off | error | warn | info | debug | trace     (any case)
+//! target     = 1 to 32 bytes, none of them `,`, `=` or a space; compared
+//!              exactly, so case matters
+//! ```
+//!
+//! Spaces and tabs around a directive, a target or a level are ignored, and so
+//! is an empty directive. A bare word is a level when it is a level's name.
+//! A later directive for a target replaces an earlier one. A directive that is
+//! none of these (an unknown level, an empty or too long target, a 33rd
+//! target) is skipped; `filter` answers how many were.
+//!
+//! KINDS. A kind is a global of the module that emits it, made in that
+//! module's init and never moved after: the facade keeps its address once it
+//! is first emitted. Its field types are among Type's: i64, u64, f64, bool,
+//! &str (a text, borrowed for the event only), Nanos (a duration) and Ticks (a
+//! time of the facade's clock); anything else is refused where the kind is
+//! made, and an argument of another type where it is emitted, by the compiler.
+//! A kind has at most four fields; one that needs more is two kinds.
+//!
+//! ## The sink
+//!
+//! A struct declaring `is trace.Sink`. `enabled` is asked when a
+//! kind's state is worked out, under the facade's lock: it may look at the kind,
+//! and may not emit. `record` gets each event of a kind it wanted, on the
+//! thread that made it, possibly many threads at once; the event is borrowed,
+//! and a sink that keeps anything copies it. `flush` is asked by trace.flush()
+//! and when the program ends. The sink is installed once and lives as long as
+//! the program; a second install is refused (false) and its sinks dropped.
+//! THE FAN-OUT: installPair installs two sinks, a file and the console say,
+//! each asked `enabled` for itself and given only the kinds it wanted; the
+//! kind's byte holds one bit for each.
+//!
+//! ## Context
+//!
+//! Each event carries the time, read once per event that is on
+//! (QueryPerformanceCounter on Windows, CLOCK_MONOTONIC on POSIX, in ticks of
+//! clockFrequency()), and a Context: the worker running and the cause id, from
+//! the provider a runtime registers (the actors package). The facade knows
+//! nothing of actors; with no provider the worker is noWorker and the cause 0.
+//!
+//! ## Intervals
+//!
+//! `begin` answers a fresh id, which `end` is given. Nothing is held
+//! on a stack or by a thread, so the end may come after an `await`, on another
+//! worker, or from another actor. A begin of a kind that is off answers 0, and
+//! an end given 0 records nothing.
+//!
+//! ## Macros and lazy arguments
+//!
+//! emit, log, begin and end are macros, so that an
+//! argument is substituted where it is used, inside the test of the kind's
+//! state, and never evaluated when the kind is off. Under typed macros each of
+//! their value parameters becomes `lazy` (the comment on each macro names them).
+//!
+//! The package imports only core.
 
 mod trace;
 
@@ -140,12 +157,13 @@ mod trace;
 // Levels
 // ---------------------------------------------------------------------------
 
-// How detailed: an event's, and the most detailed a target wants. Off is
-// wanted by no event and wants none
+/// How detailed: an event's, and the most detailed a target wants. Off is
+/// wanted by no event and wants none
 pub enum Level {
+  /// The levels, from `Off`, which records nothing, through `Error`, `Warn`, `Info` and `Debug` to `Trace`, the most detailed.
   Off, Error, Warn, Info, Debug, Trace;
 
-  // 0 for Off up to 5 for Trace: a more detailed level ranks higher
+  /// 0 for Off up to 5 for Trace: a more detailed level ranks higher
   pub fn rank(self: Level) u8 {
     match self {
       case is Level.Off {0u8}
@@ -157,7 +175,7 @@ pub enum Level {
     }
   }
 
-  // Its name, lower case, as CONE_TRACE spells it
+  /// Its name, lower case, as CONE_TRACE spells it
   pub fn name(self: Level) &str {
     match self {
       case is Level.Off {"off"}
@@ -170,7 +188,7 @@ pub enum Level {
   }
 }
 
-// The level of a rank, 0 to 5 (more is Trace)
+/// The level of a rank, 0 to 5 (more is Trace)
 pub fn levelOfRank(r: u8) Level {
   if r == 0u8 {Level.Off}
   else if r == 1u8 {Level.Error}
@@ -184,20 +202,30 @@ pub fn levelOfRank(r: u8) Level {
 // Field types and values
 // ---------------------------------------------------------------------------
 
-// A field's type, the kind says; a sink reads its values by it
-pub enum Type {I64, U64, F64, Bool, Text, Duration, Time}
+/// A field's type, the kind says; a sink reads its values by it
+/// The types of a field: `I64`, `U64`, `F64`, `Bool`, `Text`, `Duration` and `Time`.
+pub enum Type {
+  /// The types: `I64`, `U64`, `F64`, `Bool`, `Text`, `Duration` and `Time`.
+  I64, U64, F64, Bool, Text, Duration, Time;
+}
 
-// A field's value in an event. Text borrows the emitter's text for the event
-// only
-pub enum Value {I64(i64), U64(u64), F64(f64), Bool(bool), Text(&str), Duration(i64), Time(u64)}
+/// A field's value in an event. Text borrows the emitter's text for the event
+/// only
+/// A field's value, one case for each [`Type`].
+pub enum Value {
+  /// The cases, each holding a value of the matching [`Type`].
+  I64(i64), U64(u64), F64(f64), Bool(bool), Text(&str), Duration(i64), Time(u64);
+}
 
-// A duration field's value: nanoseconds (a time.Duration's 'nanos()')
+/// A duration field's value: nanoseconds (a time.Duration's `nanos()`)
 pub struct Nanos {
+  /// The duration in nanoseconds.
   pub ns: i64;
 }
 
-// A time field's value: a count of the facade's clock (ticks())
+/// A time field's value: a count of the facade's clock (ticks())
 pub struct Ticks {
+  /// The count of clock ticks.
   pub count: u64;
 }
 
@@ -225,6 +253,7 @@ fn tyTicks overload typeOf(p: *Ticks) Type {Type.Time}
 // Kinds
 // ---------------------------------------------------------------------------
 
+/// The most fields one event may carry: 4.
 pub const maxFields = 4usize;
 
 // A kind's state: which sinks want its events, a bit for each (bit 0 the
@@ -232,26 +261,32 @@ pub const maxFields = 4usize;
 const stateOff = 0u8;           // no sink wants the kind's events
 const stateNew = 0x80u8;        // not yet emitted: worked out on first use
 
-// What every kind holds: the metadata a sink is shown. Made by a kind's 'make'
+/// What every kind holds: the metadata a sink is shown. Made by a kind's `make`
 pub struct Info {
+  /// The kind's name.
   pub name: &str;
+  /// The part of the program the kind belongs to; a filter selects by it.
   pub target: &str;
+  /// The kind's level.
   pub level: Level;
-  pub fields: u32;                          // how many fields, 0 to 4
-  pub names: Array[&str, 4];                // the first 'fields' are its fields' names
-  pub types: Array[Type, 4];                // and their types
+  /// how many fields, 0 to 4
+  pub fields: u32;
+  /// the first `fields` are its fields' names
+  pub names: Array[&str, 4];
+  /// and their types
+  pub types: Array[Type, 4];
   anySink: bool;                            // a Log's: on when any sink is installed, whatever 'enabled' says
   state: Atomic[u8];                        // the sinks that want it, or stateNew
   number: Atomic[u32];                      // its number, 1 up, once first emitted
   next: Atomic[usize];                      // the kinds emitted so far, a list (under the lock)
 
-  // Its number, 1 up in the order kinds were first emitted: what a binary sink
-  // may write for it. 0 before its first event (a sink's 'enabled' sees it set)
+  /// Its number, 1 up in the order kinds were first emitted: what a binary sink
+  /// may write for it. 0 before its first event (a sink's `enabled` sees it set)
   pub fn id(self: &) u32 {
     self.number.loadOrdered(MemOrder.Acquire)
   }
 
-  // Whether its events go to a sink now
+  /// Whether its events go to a sink now
   pub fn isOn(self: &) bool {
     let s = self.state.loadOrdered(MemOrder.Acquire);
     s != stateOff && s != stateNew
@@ -279,42 +314,46 @@ fn on(k: &Info) bool inline {
 // checks against its field types, then the message. Under typed macros, every
 // parameter but 'self' becomes 'lazy': each macro's comment names them.
 
-// A kind with no field
+/// A kind with no field
 pub struct Kind0 {
+  /// The kind's name, target and level.
   pub info: Info;
 
+  /// Makes a kind with no field, called `name`, for `target`, at `level`.
   pub fn make(name: &str, target: &str, level: Level) Kind0 {
     Kind0(makeInfo(name, target, level, 0u32, ["", "", "", ""], [Type.U64, Type.U64, Type.U64, Type.U64]))
   }
 
-  // An event. Lazy under typed macros: none (it has no argument)
+  /// An event. Lazy under typed macros: none (it has no argument)
   pub macro emit[self] {
     if on(&self.info) {fireNone(&self.info, "", srcFile(), srcLine())} else {}
   }
-  // An event with a message, a '&str'. LATER: it and logMessage fold back into one
-  // overloaded 'log' when macro overloading is built
+  /// An event with a message, a `&str`. LATER: it and logMessage fold back into one
+  /// overloaded `log` when macro overloading is built
   pub macro log[self, msg: lazy &str] {
     if on(&self.info) {let m = msg; fireNone(&self.info, textOf(&m), srcFile(), srcLine())} else {}
   }
-  // An event with a message built in place, a Message. LATER: folds back into 'log'
-  // when macro overloading is built
+  /// An event with a message built in place, a Message. LATER: folds back into `log`
+  /// when macro overloading is built
   pub macro logMessage[self, msg: lazy Message] {
     if on(&self.info) {let m = msg; fireNone(&self.info, textOf(&m), srcFile(), srcLine())} else {}
   }
-  // An interval's start: its id, 0 when off. Lazy under typed macros: none
+  /// An interval's start: its id, 0 when off. Lazy under typed macros: none
   pub macro begin[self] {
     if on(&self.info) {openNone(&self.info, srcFile(), srcLine())} else {0u64}
   }
-  // An interval's end. Lazy under typed macros: id
+  /// An interval's end. Lazy under typed macros: id
   pub macro end[self, id: lazy u64] {
     if on(&self.info) {closeSpan(&self.info, id, srcFile(), srcLine())} else {}
   }
 }
 
-// A kind with one field, of type A
+/// A kind with one field, of type A
 pub struct Kind1[A] {
+  /// The kind's name, target and level.
   pub info: Info;
 
+  /// Makes a kind with one field named `na`.
   pub fn make(name: &str, target: &str, level: Level, na: &str) Kind1[A] {
     Kind1[A](makeInfo(name, target, level, 1u32, [na, "", "", ""],
       [typeOf(null as *A), Type.U64, Type.U64, Type.U64]))
@@ -325,12 +364,12 @@ pub struct Kind1[A] {
     [val(a)]
   }
 
-  // An event. Lazy under typed macros: a
+  /// An event. Lazy under typed macros: a
   pub macro emit[self, a: lazy A] {
     if on(&self.info) {let v = self.values(a); fire(&self.info, &v, "", srcFile(), srcLine())} else {}
   }
-  // An event with a message, a '&str'. LATER: it and logMessage fold back into one
-  // overloaded 'log' when macro overloading is built
+  /// An event with a message, a `&str`. LATER: it and logMessage fold back into one
+  /// overloaded `log` when macro overloading is built
   pub macro log[self, a: lazy A, msg: lazy &str] {
     if on(&self.info) {
       let v = self.values(a);
@@ -338,8 +377,8 @@ pub struct Kind1[A] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An event with a message built in place, a Message. LATER: folds back into 'log'
-  // when macro overloading is built
+  /// An event with a message built in place, a Message. LATER: folds back into `log`
+  /// when macro overloading is built
   pub macro logMessage[self, a: lazy A, msg: lazy Message] {
     if on(&self.info) {
       let v = self.values(a);
@@ -347,20 +386,22 @@ pub struct Kind1[A] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An interval's start: its id, 0 when off. Lazy under typed macros: a
+  /// An interval's start: its id, 0 when off. Lazy under typed macros: a
   pub macro begin[self, a: lazy A] {
     if on(&self.info) {let v = self.values(a); open(&self.info, &v, srcFile(), srcLine())} else {0u64}
   }
-  // An interval's end. Lazy under typed macros: id
+  /// An interval's end. Lazy under typed macros: id
   pub macro end[self, id: lazy u64] {
     if on(&self.info) {closeSpan(&self.info, id, srcFile(), srcLine())} else {}
   }
 }
 
-// A kind with two fields, of types A and B
+/// A kind with two fields, of types A and B
 pub struct Kind2[A, B] {
+  /// The kind's name, target and level.
   pub info: Info;
 
+  /// Makes a kind with two fields, named `na` and `nb`.
   pub fn make(name: &str, target: &str, level: Level, na: &str, nb: &str) Kind2[A, B] {
     Kind2[A, B](makeInfo(name, target, level, 2u32, [na, nb, "", ""],
       [typeOf(null as *A), typeOf(null as *B), Type.U64, Type.U64]))
@@ -371,12 +412,12 @@ pub struct Kind2[A, B] {
     [val(a), val(b)]
   }
 
-  // An event. Lazy under typed macros: a, b
+  /// An event. Lazy under typed macros: a, b
   pub macro emit[self, a: lazy A, b: lazy B] {
     if on(&self.info) {let v = self.values(a, b); fire(&self.info, &v, "", srcFile(), srcLine())} else {}
   }
-  // An event with a message, a '&str'. LATER: it and logMessage fold back into one
-  // overloaded 'log' when macro overloading is built
+  /// An event with a message, a `&str`. LATER: it and logMessage fold back into one
+  /// overloaded `log` when macro overloading is built
   pub macro log[self, a: lazy A, b: lazy B, msg: lazy &str] {
     if on(&self.info) {
       let v = self.values(a, b);
@@ -384,8 +425,8 @@ pub struct Kind2[A, B] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An event with a message built in place, a Message. LATER: folds back into 'log'
-  // when macro overloading is built
+  /// An event with a message built in place, a Message. LATER: folds back into `log`
+  /// when macro overloading is built
   pub macro logMessage[self, a: lazy A, b: lazy B, msg: lazy Message] {
     if on(&self.info) {
       let v = self.values(a, b);
@@ -393,20 +434,22 @@ pub struct Kind2[A, B] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An interval's start: its id, 0 when off. Lazy under typed macros: a, b
+  /// An interval's start: its id, 0 when off. Lazy under typed macros: a, b
   pub macro begin[self, a: lazy A, b: lazy B] {
     if on(&self.info) {let v = self.values(a, b); open(&self.info, &v, srcFile(), srcLine())} else {0u64}
   }
-  // An interval's end. Lazy under typed macros: id
+  /// An interval's end. Lazy under typed macros: id
   pub macro end[self, id: lazy u64] {
     if on(&self.info) {closeSpan(&self.info, id, srcFile(), srcLine())} else {}
   }
 }
 
-// A kind with three fields, of types A, B and C
+/// A kind with three fields, of types A, B and C
 pub struct Kind3[A, B, C] {
+  /// The kind's name, target and level.
   pub info: Info;
 
+  /// Makes a kind with three fields, named `na`, `nb` and `nc`.
   pub fn make(name: &str, target: &str, level: Level, na: &str, nb: &str, nc: &str) Kind3[A, B, C] {
     Kind3[A, B, C](makeInfo(name, target, level, 3u32, [na, nb, nc, ""],
       [typeOf(null as *A), typeOf(null as *B), typeOf(null as *C), Type.U64]))
@@ -417,12 +460,12 @@ pub struct Kind3[A, B, C] {
     [val(a), val(b), val(c)]
   }
 
-  // An event. Lazy under typed macros: a, b, c
+  /// An event. Lazy under typed macros: a, b, c
   pub macro emit[self, a: lazy A, b: lazy B, c: lazy C] {
     if on(&self.info) {let v = self.values(a, b, c); fire(&self.info, &v, "", srcFile(), srcLine())} else {}
   }
-  // An event with a message, a '&str'. LATER: it and logMessage fold back into one
-  // overloaded 'log' when macro overloading is built
+  /// An event with a message, a `&str`. LATER: it and logMessage fold back into one
+  /// overloaded `log` when macro overloading is built
   pub macro log[self, a: lazy A, b: lazy B, c: lazy C, msg: lazy &str] {
     if on(&self.info) {
       let v = self.values(a, b, c);
@@ -430,8 +473,8 @@ pub struct Kind3[A, B, C] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An event with a message built in place, a Message. LATER: folds back into 'log'
-  // when macro overloading is built
+  /// An event with a message built in place, a Message. LATER: folds back into `log`
+  /// when macro overloading is built
   pub macro logMessage[self, a: lazy A, b: lazy B, c: lazy C, msg: lazy Message] {
     if on(&self.info) {
       let v = self.values(a, b, c);
@@ -439,20 +482,22 @@ pub struct Kind3[A, B, C] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An interval's start: its id, 0 when off. Lazy under typed macros: a, b, c
+  /// An interval's start: its id, 0 when off. Lazy under typed macros: a, b, c
   pub macro begin[self, a: lazy A, b: lazy B, c: lazy C] {
     if on(&self.info) {let v = self.values(a, b, c); open(&self.info, &v, srcFile(), srcLine())} else {0u64}
   }
-  // An interval's end. Lazy under typed macros: id
+  /// An interval's end. Lazy under typed macros: id
   pub macro end[self, id: lazy u64] {
     if on(&self.info) {closeSpan(&self.info, id, srcFile(), srcLine())} else {}
   }
 }
 
-// A kind with four fields, of types A, B, C and D
+/// A kind with four fields, of types A, B, C and D
 pub struct Kind4[A, B, C, D] {
+  /// The kind's name, target and level.
   pub info: Info;
 
+  /// Makes a kind with four fields, named `na`, `nb`, `nc` and `nd`.
   pub fn make(name: &str, target: &str, level: Level, na: &str, nb: &str, nc: &str, nd: &str) Kind4[A, B, C, D] {
     Kind4[A, B, C, D](makeInfo(name, target, level, 4u32, [na, nb, nc, nd],
       [typeOf(null as *A), typeOf(null as *B), typeOf(null as *C), typeOf(null as *D)]))
@@ -463,12 +508,12 @@ pub struct Kind4[A, B, C, D] {
     [val(a), val(b), val(c), val(d)]
   }
 
-  // An event. Lazy under typed macros: a, b, c, d
+  /// An event. Lazy under typed macros: a, b, c, d
   pub macro emit[self, a: lazy A, b: lazy B, c: lazy C, d: lazy D] {
     if on(&self.info) {let v = self.values(a, b, c, d); fire(&self.info, &v, "", srcFile(), srcLine())} else {}
   }
-  // An event with a message, a '&str'. LATER: it and logMessage fold back into one
-  // overloaded 'log' when macro overloading is built
+  /// An event with a message, a `&str`. LATER: it and logMessage fold back into one
+  /// overloaded `log` when macro overloading is built
   pub macro log[self, a: lazy A, b: lazy B, c: lazy C, d: lazy D, msg: lazy &str] {
     if on(&self.info) {
       let v = self.values(a, b, c, d);
@@ -476,8 +521,8 @@ pub struct Kind4[A, B, C, D] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An event with a message built in place, a Message. LATER: folds back into 'log'
-  // when macro overloading is built
+  /// An event with a message built in place, a Message. LATER: folds back into `log`
+  /// when macro overloading is built
   pub macro logMessage[self, a: lazy A, b: lazy B, c: lazy C, d: lazy D, msg: lazy Message] {
     if on(&self.info) {
       let v = self.values(a, b, c, d);
@@ -485,11 +530,11 @@ pub struct Kind4[A, B, C, D] {
       fire(&self.info, &v, textOf(&m), srcFile(), srcLine())
     } else {}
   }
-  // An interval's start: its id, 0 when off. Lazy under typed macros: a, b, c, d
+  /// An interval's start: its id, 0 when off. Lazy under typed macros: a, b, c, d
   pub macro begin[self, a: lazy A, b: lazy B, c: lazy C, d: lazy D] {
     if on(&self.info) {let v = self.values(a, b, c, d); open(&self.info, &v, srcFile(), srcLine())} else {0u64}
   }
-  // An interval's end. Lazy under typed macros: id
+  /// An interval's end. Lazy under typed macros: id
   pub macro end[self, id: lazy u64] {
     if on(&self.info) {closeSpan(&self.info, id, srcFile(), srcLine())} else {}
   }
@@ -531,27 +576,47 @@ fn closeSpan(k: &Info, id: u64, file: &str, line: u32) {
 // Events and context
 // ---------------------------------------------------------------------------
 
-// Which of the three an event is
-pub enum Phase {Event, Begin, End}
-
-pub const noWorker = 0xFFFFFFFFu32;
-
-// Who made the event, from the runtime's provider
-pub struct Context {
-  pub worker: u32 = noWorker;               // the worker running, or noWorker
-  pub cause: u64 = 0u64;                    // the id of what it is running for, or 0
+/// Which of the three an event is
+/// Whether an event is a point, or the beginning or the end of a span.
+pub enum Phase {
+  /// A point event, with no duration.
+  Event;
+  /// The beginning of a span.
+  Begin;
+  /// The end of a span.
+  End;
 }
 
-// What a sink records: a view, borrowed for the call
+/// The worker number of an event made on a thread that is not a worker.
+pub const noWorker = 0xFFFFFFFFu32;
+
+/// Who made the event, from the runtime's provider
+pub struct Context {
+  /// the worker running, or noWorker
+  pub worker: u32 = noWorker;
+  /// the id of what it is running for, or 0
+  pub cause: u64 = 0u64;
+}
+
+/// What a sink records: a view, borrowed for the call
 pub struct Event {
+  /// The kind of the event.
   pub kind: &Info;
+  /// Whether the event is a point, or the beginning or the end of a span.
   pub phase: Phase;
-  pub span: u64;                            // an interval's id (Begin, End); 0 for an event
-  pub values: &Array[Value];                // the kind's fields, in order (none at an End)
-  pub message: &str;                        // "" when there is none
-  pub time: u64;                            // ticks()
-  pub ctx: Context;                         // who made it
-  pub file: &str;                           // where it was emitted
+  /// an interval's id (Begin, End); 0 for an event
+  pub span: u64;
+  /// the kind's fields, in order (none at an End)
+  pub values: &Array[Value];
+  /// "" when there is none
+  pub message: &str;
+  /// ticks()
+  pub time: u64;
+  /// who made it
+  pub ctx: Context;
+  /// where it was emitted
+  pub file: &str;
+  /// The source line the event was made at.
   pub line: u32;
 }
 
@@ -559,17 +624,18 @@ pub struct Event {
 // The sink
 // ---------------------------------------------------------------------------
 
+/// Where events go: it says which kinds it wants, records them, and flushes what it buffers.
 pub trait Sink {
-  // Whether the sink wants a kind's events: asked when the kind's state is
-  // worked out (its first event, or a change of level, filter or sink), under
-  // the facade's lock. It may not emit
+  /// Whether the sink wants a kind's events: asked when the kind's state is
+  /// worked out (its first event, or a change of level, filter or sink), under
+  /// the facade's lock. It may not emit
   pub fn enabled(self: &, k: &Info) bool;
-  // One event of a kind it wanted, on the thread that made it
+  /// One event of a kind it wanted, on the thread that made it
   pub fn record(self: &, e: &Event);
-  // Write out anything held
+  /// Write out anything held
   pub fn flush(self: &) {}
-  // Whether the sink may be shown a value wrapped in 'private(x)'. Off by default; a
-  // value that is private never reaches a sink that was not allowed it
+  /// Whether the sink may be shown a value wrapped in `private(x)`. Off by default; a
+  /// value that is private never reaches a sink that was not allowed it
   pub fn allowsPrivate(self: &) bool {false}
 }
 
@@ -664,9 +730,9 @@ fn sinkAt(st: *State, i: usize) &<Sink {
   mem.readRaw[&<Sink]((&(*st).sinks as *(&<Sink)) + i)
 }
 
-// Install the program's sink: once. Then CONE_TRACE, if set, is read into
-// the operator's layer of the filter, and every kind's state is worked out.
-// False, and the sink dropped, if a sink was installed already
+/// Install the program's sink: once. Then CONE_TRACE, if set, is read into
+/// the operator's layer of the filter, and every kind's state is worked out.
+/// False, and the sink dropped, if a sink was installed already
 pub fn install(sink: Uni[Sink]) bool {
   let st = state();
   lock(st);
@@ -680,9 +746,9 @@ pub fn install(sink: Uni[Sink]) bool {
   true
 }
 
-// Install two sinks, both receiving (the fan-out): each is asked for itself
-// whether it wants a kind, and records only the kinds it wanted. Once, as
-// install: false, and both dropped, if a sink was installed already
+/// Install two sinks, both receiving (the fan-out): each is asked for itself
+/// whether it wants a kind, and records only the kinds it wanted. Once, as
+/// install: false, and both dropped, if a sink was installed already
 pub fn installPair(first: Uni[Sink], second: Uni[Sink]) bool {
   let st = state();
   lock(st);
@@ -702,14 +768,14 @@ pub fn installPair(first: Uni[Sink], second: Uni[Sink]) bool {
 fn installed(st: *State, n: u32) {
   mem.atomicStore[u32](&(*st).installed as *u32, n, MemOrder.Release);
   var spec = Array[u8, 1024]() <- fill 0u8;
-  let len = readEnv(&mut spec);
+  let len = readEnv(&uni spec);
   if len != noEnv {
     applyFilter(&mut (*st).operator, mem.sliceFromParts[u8](&spec as *u8, len));
   }
   refreshLocked(st);
 }
 
-// Ask the installed sinks to write out what they hold
+/// Ask the installed sinks to write out what they hold
 pub fn flush() {
   let st = state();
   var i = 0usize;
@@ -816,8 +882,8 @@ fn refreshLocked(st: *State) {
   }
 }
 
-// Work out every kind's state again: what a sink whose 'enabled' answer has
-// changed calls
+/// Work out every kind's state again: what a sink whose `enabled` answer has
+/// changed calls
 pub fn refresh() {
   let st = state();
   lock(st);
@@ -857,10 +923,12 @@ fn setTarget(ly: *Layer, name: &Array[u8], rank: u8) bool {
   true
 }
 
-// The most detailed level a target wants: its events of a level up to this
-// one are recorded, unless CONE_TRACE names the target, which wins whenever
-// it was read. False if the target's name is empty or longer than 32 bytes,
-// or the program names 32 targets already
+/// The most detailed level a target wants: its events of a level up to this
+/// one are recorded, unless CONE_TRACE names the target, which wins whenever
+/// it was read.
+///
+/// False if the target's name is empty or longer than 32 bytes,
+/// or the program names 32 targets already
 pub fn setLevel(target: &str, level: Level) bool {
   let st = state();
   lock(st);
@@ -870,8 +938,8 @@ pub fn setLevel(target: &str, level: Level) bool {
   ok
 }
 
-// The level of every target not named: Warn until set. A default level in
-// CONE_TRACE wins over it
+/// The level of every target not named: Warn until set. A default level in
+/// CONE_TRACE wins over it
 pub fn setDefaultLevel(level: Level) {
   let st = state();
   lock(st);
@@ -880,7 +948,7 @@ pub fn setDefaultLevel(level: Level) {
   unlock(st);
 }
 
-// The level a target has now (whether or not a sink is installed)
+/// The level a target has now (whether or not a sink is installed)
 pub fn levelOf(target: &str) Level {
   let st = state();
   lock(st);
@@ -999,10 +1067,12 @@ fn applyFilter(ly: *Layer, spec: &Array[u8]) u32 {
   bad
 }
 
-// Replace everything the program set with a spec in CONE_TRACE's grammar (the
-// package's header): the program's levels for the targets named, and its
-// default if the spec has a bare level (else none, so Warn). CONE_TRACE still
-// wins for what it names. How many directives were skipped as malformed
+/// Replace everything the program set with a spec in CONE_TRACE's grammar (the
+/// package's header): the program's levels for the targets named, and its
+/// default if the spec has a bare level (else none, so Warn).
+///
+/// CONE_TRACE still
+/// wins for what it names. How many directives were skipped as malformed
 pub fn filter(spec: &str) u32 {
   let st = state();
   lock(st);
@@ -1025,11 +1095,11 @@ extern fn @c _wgetenv(name: *u16) *u16;
 // set. On Windows it is read from the C runtime's wide environment (where the
 // env package sets variables); a character past ASCII becomes 0xFF, which no
 // directive accepts. What does not fit is cut
-fn readEnv(buf: &mut Array[u8, 1024]) usize {
+fn readEnv(buf: &uni Array[u8, 1024]) usize {
   #if #os == .windows {readEnvWindows(buf)} #else {readEnvPosix(buf)}
 }
 
-fn readEnvWindows(buf: &mut Array[u8, 1024]) usize {
+fn readEnvWindows(buf: &uni Array[u8, 1024]) usize {
   let name = [67u16, 79u16, 78u16, 69u16, 95u16, 84u16, 82u16, 65u16, 67u16, 69u16, 0u16];
   let v = _wgetenv(&name as *u16);
   if v == null {
@@ -1044,7 +1114,7 @@ fn readEnvWindows(buf: &mut Array[u8, 1024]) usize {
   n
 }
 
-fn readEnvPosix(buf: &mut Array[u8, 1024]) usize {
+fn readEnvPosix(buf: &uni Array[u8, 1024]) usize {
   let v = getenv("CONE_TRACE");
   if v == null {
     return noEnv;
@@ -1061,11 +1131,11 @@ fn readEnvPosix(buf: &mut Array[u8, 1024]) usize {
 // Delivering an event
 // ---------------------------------------------------------------------------
 
-// The function that answers the context, registered by a runtime: who is
-// running and why. Its events then carry what it answers
+/// The function that answers the context, registered by a runtime: who is
+/// running and why. Its events then carry what it answers
 pub fn setContextProvider(provider: &fn() Context) {
   var f = provider;
-  mem.atomicStore[usize](&(*state()).provider as *usize, mem.readRaw[usize](&mut f as *usize), MemOrder.Release);
+  mem.atomicStore[usize](&(*state()).provider as *usize, mem.readRaw[usize](&uni f as *usize), MemOrder.Release);
 }
 
 fn contextNow(st: *State) Context {
@@ -1073,7 +1143,7 @@ fn contextNow(st: *State) Context {
   if p == 0usize {
     return Context();
   }
-  let f = mem.readRaw[&fn() Context](&mut p as *(&fn() Context));
+  let f = mem.readRaw[&fn() Context](&uni p as *(&fn() Context));
   f()
 }
 
@@ -1116,28 +1186,28 @@ struct PosixTimespec {
 extern fn @c clock_gettime(clock: i32, ts: *PosixTimespec) i32;
 const clockMonotonic = #if #os == .macos {6i32} #else {1i32};   // CLOCK_MONOTONIC: its number differs by system
 
-// The clock's count now: what an event's time is, in ticks of clockFrequency()
+/// The clock's count now: what an event's time is, in ticks of clockFrequency()
 pub fn ticks() u64 {
   #if #os == .windows {ticksWindows()} #else {ticksPosix()}
 }
 
 fn ticksWindows() u64 {
   var count = 0i64;
-  QueryPerformanceCounter(&mut count as *i64);
+  QueryPerformanceCounter(&uni count as *i64);
   u64.from(count)
 }
 
 fn ticksPosix() u64 {
   var ts = PosixTimespec(0i64, 0i64);
-  clock_gettime(clockMonotonic, &mut ts as *PosixTimespec);
+  clock_gettime(clockMonotonic, &uni ts as *PosixTimespec);
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
 }
 
-// Ticks a second
+/// Ticks a second
 pub fn clockFrequency() u64 {
   #if #os == .windows {
     var f = 0i64;
-    QueryPerformanceFrequency(&mut f as *i64);
+    QueryPerformanceFrequency(&uni f as *i64);
     u64.from(f)
   } #else {
     1000000000u64
@@ -1148,26 +1218,30 @@ pub fn clockFrequency() u64 {
 // Messages
 // ---------------------------------------------------------------------------
 
+/// How many bytes a [`Message`] holds: 240.
 pub const messageBytes = 240usize;
 
-// A log message built in place, with no allocation: '(trace.Message() <-
-// "took ", ms, " ms")', parenthesized as a macro's argument. Texts, integers,
-// floats (core's FloatText) and bools go in as they are; anything else (a char,
-// a type with a 'toText') is written through the message's writer (textOut).
-// What does not fit in 240 bytes is cut. Built only when its kind is on, since
-// it is a macro's argument
+/// A log message built in place, with no allocation: '(trace.Message() <-
+/// "took ", ms, " ms")', parenthesized as a macro's argument.
+///
+/// Texts, integers,
+/// floats (core's FloatText) and bools go in as they are; anything else (a char,
+/// a type with a `toText`) is written through the message's writer (textOut).
+/// What does not fit in 240 bytes is cut. Built only when its kind is on, since
+/// it is a macro's argument
 pub struct Message {
   len: usize;
   buf: Array[u8, 240];
 
-  // An empty message: 'trace.Message()'
+  /// An empty message: `trace.Message()`
   pub fn init(self: &new) {*self = Message(0usize, Array[u8, 240]() <- fill 0u8);}
 
-  // The text so far
+  /// The text so far
   pub fn text(self: &) &str {
     mem.sliceFromParts[u8](&buf as *u8, len) as &str
   }
 
+  /// Appends the text to the message; what does not fit is dropped.
   pub fn appendStr overload `<-`(self: &mut, s: &str) {
     let b: &Array[u8] = s;
     var i = 0usize;
@@ -1178,13 +1252,15 @@ pub struct Message {
     }
   }
 
-  // The numbers and the bool a log line most often holds keep their own '<-',
-  // which writes straight into the bytes: through a writer each of them cost a
-  // message 30% more (measured 3 Nov 2026, a million messages of a text, an
-  // integer, a text and a bool: 27 ms against 35), and a message is on the path
-  // of every log line that is on. (They stay although a number's 'toText'
-  // would serve: removing them cost 30%, against the 5% a change to this path
-  // may cost.)
+  /// The numbers and the bool a log line most often holds keep their own `<-`,
+  /// which writes straight into the bytes: through a writer each of them cost a
+  /// message 30% more (measured 3 Nov 2026, a million messages of a text, an
+  /// integer, a text and a bool: 27 ms against 35), and a message is on the path
+  /// of every log line that is on.
+  ///
+  /// (They stay although a number's `toText`
+  /// would serve: removing them cost 30%, against the 5% a change to this path
+  /// may cost.)
   pub fn appendUInt overload `<-`(self: &mut, n: u64) {
     var digits = Array[u8, 20]() <- fill 0u8;
     var k = 0usize;
@@ -1204,6 +1280,7 @@ pub struct Message {
     }
   }
 
+  /// Appends the integer's text to the message; what does not fit is dropped.
   pub fn appendInt overload `<-`(self: &mut, n: i64) {
     if n < 0i64 {
       self <- "-";
@@ -1214,25 +1291,28 @@ pub struct Message {
     }
   }
 
+  /// Appends `true` or `false` to the message; what does not fit is dropped.
   pub fn appendBool overload `<-`(self: &mut, b: bool) {
     self <- if b {"true"} else {"false"};
   }
 
-  // A float as the shortest text that reads back as it (core's FloatText,
-  // what a String's '<-' writes): "0.1", "1.0", "1e+16"
+  /// A float as the shortest text that reads back as it (core's FloatText,
+  /// what a String's `<-` writes): "0.1", "1.0", "1e+16"
   pub fn appendF64 overload `<-`(self: &mut, x: f64) {
     self <- FloatText(x).text();
   }
 
-  // A writer onto the message's own bytes, which a send of anything else writes
-  // through ('x.toText(&uni m.textOut())': an f32 or a char, any other number
-  // type, and any type with a 'toText'). A fixed window: what does not fit in
-  // 240 bytes is cut. The length is the message's when the writer dies.
+  /// A writer onto the message's own bytes, which a send of anything else writes
+  /// through (`x.toText(&uni m.textOut())`: an f32 or a char, any other number
+  /// type, and any type with a `toText`).
+  ///
+  /// A fixed window: what does not fit in
+  /// 240 bytes is cut. The length is the message's when the writer dies.
   pub fn textOut(self: &mut) TextOut {
     TextOut.over(&mut buf as *u8, len, messageBytes, self as *u8, 0usize, &messageTextDone as usize)
   }
 
-  // An f32 as the shortest text that reads back as that f32
+  /// An f32 as the shortest text that reads back as that f32
   pub fn appendF32(self: &mut, x: f32) {
     self <- FloatText.ofF32(x).text();
   }
@@ -1240,7 +1320,7 @@ pub struct Message {
 
 // A message's writer dies: what it wrote is the message's now
 fn messageTextDone(w: &uni TextOut) {
-  let me = w.ownerOf() as &mut Message;
+  let me = w.ownerOf() as &uni Message;
   me.len = w.used();
 }
 
@@ -1275,28 +1355,31 @@ fn textOfMessage overload textOf(m: &Message) &str {m.text()}
 // as the field's text, and never the value. It protects only a value wrapped at the
 // call: a struct logged whole goes out as its debug text, private fields included.
 
-// A call site's storage, zeroed by the compiler: its kind is made when its first event is on
+/// A call site's storage, zeroed by the compiler: its kind is made when its first event is on
 pub struct Site {
   ready: Atomic[u32];                       // 0 not made, 1 being made, 2 made
   info: Atomic[usize];                      // the kind's Info, made once on the heap, set before ready is 2
 }
 
+/// A log kind for one `target` and `level`, which the logging macros make events of.
 pub struct Log {
+  /// The log's target and level.
   pub info: Info;
 
+  /// Makes a log for `target` at `level`.
   pub fn make(target: &str, level: Level) Log {
     var i = makeInfo("", target, level, 0u32, ["", "", "", ""], [Type.U64, Type.U64, Type.U64, Type.U64]);
     i.anySink = true;
     Log(i)
   }
 
-  // Whether events of this target and level are wanted now: asked by a '<-' before
-  // any piece is made
+  /// Whether events of this target and level are wanted now: asked by a `<-` before
+  /// any piece is made
   pub fn wants(self: &) bool inline {
     on(&self.info)
   }
 
-  // What a '<-' to a Log opens: a record of the call site's event
+  /// What a `<-` to a Log opens: a record of the call site's event
   pub fn open(self: &, site: &mut Site, spec: &str, file: &str, line: u32) LogRecord {
     let st = state();
     var allow = false;
@@ -1314,33 +1397,35 @@ pub struct Log {
   }
 }
 
-// A value that is private: 'private(&x)'
+/// A value that is private: `private(&x)`
 pub struct Private[T] {
   v: &T;
 
-  // Written into a log record, the value goes only to a sink that was allowed it
+  /// Written into a log record, the value goes only to a sink that was allowed it
   pub fn toDebug(self: &, out: &uni TextOut) {
     // Only a log record's writer ends in logTextDone: any other writer's owner is not a record
     if out.done == &logTextDone as usize {
-      let rec = out.ownerOf() as &mut LogRecord;
+      let rec = out.ownerOf() as &uni LogRecord;
       if rec.allow {
         var t = Message();
-        debugInto(&mut t, self.v);
+        debugInto(&uni t, self.v);
         rec.takePrivate(&t.buf as *u8, t.len);
       }
     }
     out.writeStr("<private>");
   }
+  /// Writes a placeholder, never the value.
   pub fn toText(self: &, out: &uni TextOut) {
     self.toDebug(out);
   }
 }
 
 // (a free function: inside Private, 'toDebug' names its own method)
-fn debugInto[T](m: &mut Message, x: &T) {
+fn debugInto[T](m: &uni Message, x: &T) {
   m <- toDebug(x);
 }
 
+/// Wraps a value so that it is written as a placeholder, not its text.
 pub fn private[T](x: &T) Private[T] {
   Private[T](x)
 }
@@ -1355,8 +1440,8 @@ fn textSlice(m: &Message, from: usize, to: usize) &str {
   mem.sliceFromParts[u8](&m.buf as *u8 + from, to - from) as &str
 }
 
-// One event being made from a call site's pieces. The compiler sends the fixed
-// text to 'text', each value to 'value' (overloaded), any value no overload takes by '<-' (debug text)
+/// One event being made from a call site's pieces. The compiler sends the fixed
+/// text to `text`, each value to `value` (overloaded), any value no overload takes by `<-` (debug text)
 pub struct LogRecord is DebugText {
   msg: Message;                             // the message, private values shown as <private>
   full: Message;                            // the message with them, kept once one is seen and allowed
@@ -1376,7 +1461,7 @@ pub struct LogRecord is DebugText {
   line: u32;
   spec: &str;
 
-  // The call's fixed text
+  /// The call's fixed text
   pub fn text(self: &mut, s: &str) {
     msg <- s;
     if hasPriv {
@@ -1384,7 +1469,7 @@ pub struct LogRecord is DebugText {
     }
   }
 
-  // Text sent by hand to a record is fixed text, as the compiler sends it
+  /// Text sent by hand to a record is fixed text, as the compiler sends it
   pub fn appendStr overload `<-`(self: &mut, s: &str) {
     self.text(s);
   }
@@ -1408,7 +1493,7 @@ pub struct LogRecord is DebugText {
     self.slot(v, t);
   }
 
-  // The private value's text, at p for n bytes
+  /// The private value's text, at p for n bytes
   pub fn takePrivate(self: &mut, p: *u8, n: usize) {
     if !hasPriv {
       full <- msg.text();
@@ -1420,47 +1505,52 @@ pub struct LogRecord is DebugText {
     privPending = true;
   }
 
-  // A value of the call, kept typed: the compiler sends each piece to 'value', chosen
-  // by overload; a piece no overload takes is sent by '<-' as its debug text
+  /// A value of the call, kept typed: the compiler sends each piece to `value`, chosen
+  /// by overload; a piece no overload takes is sent by `<-` as its debug text
   pub fn valueI64 overload value(self: &mut, n: i64) {
     let s = msg.len;
     msg <- n;
     self.note(s, Value.I64(n), Type.I64);
   }
+  /// Adds an unsigned integer to the event.
   pub fn valueU64 overload value(self: &mut, n: u64) {
     let s = msg.len;
     msg <- n;
     self.note(s, Value.U64(n), Type.U64);
   }
+  /// Adds a floating-point number to the event.
   pub fn valueF64 overload value(self: &mut, x: f64) {
     let s = msg.len;
     msg <- x;
     self.note(s, Value.F64(x), Type.F64);
   }
+  /// Adds a boolean to the event.
   pub fn valueBool overload value(self: &mut, b: bool) {
     let s = msg.len;
     msg <- b;
     self.note(s, Value.Bool(b), Type.Bool);
   }
-  // The field's text is a view of the message's copy, so a piece's temporary text may die at once
+  /// The field's text is a view of the message's copy, so a piece's temporary text may die at once
   pub fn valueStr overload value(self: &mut, t: &str) {
     let s = msg.len;
     msg <- t;
     self.note(s, Value.Text(rawText(&msg.buf as *u8, s, msg.len)), Type.Text);
   }
+  /// Adds a duration in nanoseconds to the event.
   pub fn valueNanos overload value(self: &mut, d: Nanos) {
     let s = msg.len;
     msg <- d.ns;
     msg <- "ns";
     self.note(s, Value.Duration(d.ns), Type.Duration);
   }
+  /// Adds a count of clock ticks to the event.
   pub fn valueTicks overload value(self: &mut, d: Ticks) {
     let s = msg.len;
     msg <- d.count;
     self.note(s, Value.Time(d.count), Type.Time);
   }
 
-  // A writer onto the message for a value kept as its debug text
+  /// A writer onto the message for a value kept as its debug text
   pub fn textOut(self: &mut) TextOut {
     tstart = msg.len;
     TextOut.over(&mut msg.buf as *u8, msg.len, messageBytes, self as *u8, 0usize, &logTextDone as usize)
@@ -1481,7 +1571,7 @@ pub struct LogRecord is DebugText {
     }
   }
 
-  // The event is made: it goes to each sink that wants its kind
+  /// The event is made: it goes to each sink that wants its kind
   pub fn finish(self: &mut) {
     let site = self.site;
     if mem.atomicLoad[u32](&(*site).ready as *u32, MemOrder.Acquire) != 2u32 {
@@ -1562,7 +1652,7 @@ pub struct LogRecord is DebugText {
 
 // A record's writer dies: what it wrote is the message's, and a field of it
 fn logTextDone(w: &uni TextOut) {
-  let me = w.ownerOf() as &mut LogRecord;
+  let me = w.ownerOf() as &uni LogRecord;
   me.msg.len = w.used();
   me.endText();
 }

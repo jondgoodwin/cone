@@ -1,0 +1,50 @@
+// A loan walk is under way in 'total' when the end of an 'each' body releases a 'Pile'
+// while 'items' is borrowed, and the walk asks what 'Pile''s 'final' does, which was not
+// checked yet (it is declared after 'total'; it writes a global). Reading it checks 'final'
+// on the spot, and its body is walked too (it holds a borrow in a loop). That walk is put
+// off to the end of type check, not made inside the first (row 1448, Error 1075 in pegasus3d's
+// browser: ReplayLog.compact and Dict's 'final'). This reduction does NOT fail on master (the
+// real trigger needs the check order that 'import sendshare' in httpconn gives); it keeps the
+// shape as a regression test.
+
+mod ref_flow_walk_nested_final;
+import stdio use *;
+import collections use *;
+
+fn total(items: &mut List[i32]) i32 {
+  var sum = 0i32;
+  each x in items {
+    var pile = Pile(List[i32](), x);
+    pile.items.push(x);
+    sum = sum + pile.count;
+  }
+  sum
+}
+
+var @threadlocal hits: i32 = 0i32;
+
+struct Pile {
+  items: List[i32];
+  count: i32;
+
+  fn final(self: &uni) {
+    var rest = List[i32]();
+    each x in self.items.drain() {
+      if x > 1i32 { rest.push(x); }
+    }
+    if self.count > 5i32 { eat(rest); }
+    else { self.items = rest; }
+    hits = hits + 1i32;
+  }
+}
+
+fn eat(l: List[i32]) {}
+
+fn main() {
+  var l = List[i32]();
+  l.push(1i32);
+  l.push(2i32);
+  l.push(3i32);
+  printInt(i64.from(total(&mut l)));
+  printInt(i64.from(hits));
+}

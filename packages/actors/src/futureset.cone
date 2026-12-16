@@ -21,67 +21,85 @@
 // handle (FutureSet) moves about; the handle owns one count of it and each
 // member not yet arrived owns one. The counts are plain, not atomic: they are
 // changed only by the owning actor, one message at a time. The core is freed
-// when the handle is gone (dropped, or spent by 'await set') and the last late
+// when the handle is gone (dropped, or spent by `await set`) and the last late
 // member has been dispatched.
 //
-// ONE WAITER PER MEMBER, registered once, at 'add' (futureJoin): a Waiter whose
+// ONE WAITER PER MEMBER, registered once, at `add` (futureJoin): a Waiter whose
 // resume function is setArrive and whose id is the address of the member's
 // record (SetMember: the core and the member's key). Its future's arrival
-// publishes a reply slot in the owning actor's ring as an 'await' parked on the
+// publishes a reply slot in the owning actor's ring as an `await` parked on the
 // future would, so setArrive runs on that actor's thread, at dispatch, and
-// appends the member to the queue; if a 'next()' or an 'await set' is parked
-// for it, it answers that envelope. A member that has arrived before 'add' goes
+// appends the member to the queue; if a `next()` or an `await set` is parked
+// for it, it answers that envelope. A member that has arrived before `add` goes
 // straight to the queue. A member whose producer ended without answering is
 // resumed as well (Waiter.keep) and comes out as Err(Abandoned): in a set that
 // is an error the caller sees, never a panic.
 //
 // DROPPING THE SET cancels its group, a child of the group the set was made in;
-// members started with 'start' send their request in that group, so a
+// members started with `start` send their request in that group, so a
 // cooperative callee sees the cancel (actors.isCancelled, checkCancelled). A
 // future 'add'ed was sent already, in whatever group sent it: dropping the set
 // does not cancel that one, only drops its reply when it comes late.
 
-// What 'add' gives back: the member's number, from 0, in the order added
+/// What `add` gives back: the member's number, from 0, in the order added
 pub struct SetKey {
+  /// The number of members added so far, from 0.
   pub n: u64;
 }
 
-// A member's request ended without an answer: the behaviour owing it ended
-// without answering. 'request' is the request's number, as a panic names it
+/// A member's request ended without an answer: the behaviour owing it ended
+/// without answering. `request` is the request's number, as a panic names it
 pub struct Abandoned {
+  /// The number of the request that ended without an answer.
   pub request: u64;
 }
 
 // A member as it waits: where the set's core is, and which member it is
 struct SetMember {
+  /// The member's future, as the set holds it.
   pub core: *u8;
+  /// The member's key, the number `add` gave it.
   pub key: u64;
 }
 
 // A member arrived, in the queue until 'next()' or 'await set' takes it
 struct SetArrival[T] {
+  /// The key of the member that answered.
   pub key: u64;
+  /// What the member answered, or that it was abandoned.
   pub res: Result[T, Abandoned];
 }
 
 struct SetCore[T] {
-  pub refs: usize;                     // the handle's one, and one for each member not yet arrived
-  pub owner: *Header;                  // the actor the set lives in, once the first member is added
-  pub group: CancelGroup;              // the set's group
+  /// the handle's one, and one for each member not yet arrived
+  pub refs: usize;
+  /// the actor the set lives in, once the first member is added
+  pub owner: *Header;
+  /// the set's group
+  pub group: CancelGroup;
+  /// How many members have been added.
   pub added: u64;
+  /// How many members have answered.
   pub arrived: u64;
-  pub queue: Deque[SetArrival[T]];     // arrived and not yet taken, in order of arrival
-  pub parked: Option[Reply];           // the envelope of the 'next()' or 'await set' waiting
-  pub parkedAll: bool;                 // ... and which it is
-  pub dead: bool;                      // the handle is gone: late arrivals are dropped
-  pub hook: &fn(c: *u8);               // what an arrival does while 'allOk' or 'nextOk' is parked
+  /// arrived and not yet taken, in order of arrival
+  pub queue: Deque[SetArrival[T]];
+  /// the envelope of the `next()` or `await set` waiting
+  pub parked: Option[Reply];
+  /// ... and which it is
+  pub parkedAll: bool;
+  /// the handle is gone: late arrivals are dropped
+  pub dead: bool;
+  /// what an arrival does while `allOk` or `nextOk` is parked
+  pub hook: &fn(c: *u8);
+  /// Whether the set has asked the next member to answer to wake it.
   pub hooked: bool;
 }
 
+/// Waits on several [`Future`]s of one type `T`, handing back each as it arrives.
 pub struct FutureSet[T] is Move {
   core: *u8;
 
-  // An empty set, in the group the caller works in (a child of it)
+  /// An empty set, in the group the caller works in (a child of it)
   pub fn make() FutureSet[T] {
     #if #defined("MEMSTATS") { msAsk(17u32, mem.sizeof[SetCore[T]]()); }
     let core = libc.malloc(mem.sizeof[SetCore[T]]()) as *SetCore[T];
@@ -94,18 +112,20 @@ pub struct FutureSet[T] is Move {
     FutureSet[T](core as *u8)
   }
 
-  // The future joins the set; its result will come out of 'next()' or 'await
-  // set'. The key says which one it is. A future that has arrived already is
-  // queued at once. Reach for 'start' first: a future given to 'add' was sent
-  // already, in whatever group sent it, so dropping the set cannot cancel it;
-  // it can only drop its reply when that comes late
+  /// The future joins the set; its result will come out of `next()` or 'await
+  /// set'.
+  ///
+  /// The key says which one it is. A future that has arrived already is
+  /// queued at once. Reach for `start` first: a future given to `add` was sent
+  /// already, in whatever group sent it, so dropping the set cannot cancel it;
+  /// it can only drop its reply when that comes late
   pub fn add(self: &mut, fut: Future[T]) SetKey {
     let core = self.core as *SetCore[T];
     setOwner[T](core);
     let key = (*core).added;
     (*core).added = key + 1u64;
     var f = fut;
-    let at = &mut f as *Future[T] as *u8;
+    let at = &uni f as *Future[T] as *u8;
     if !futureReady(at) {
       let h = (*core).owner;
       #if #defined("MEMSTATS") { msAsk(17u32, mem.sizeof[SetMember]()); }
@@ -118,7 +138,7 @@ pub struct FutureSet[T] is Move {
       (*m).key = key;
       holdHeader(h);
       var rf = &setArrive[T];
-      let run = mem.readRaw[*u8](&mut rf as *(*u8));
+      let run = mem.readRaw[*u8](&uni rf as *(*u8));
       if futureJoin(at, h, run, u64.from(m as usize)) {
         (*core).refs = (*core).refs + 1usize;
         mem.forget[Future[T]](f);
@@ -134,15 +154,15 @@ pub struct FutureSet[T] is Move {
     SetKey(key)
   }
 
-  // The same, written 'set <- fut'
+  /// The same, written `set <- fut`
   pub fn append overload `<-`(self: &mut, fut: Future[T]) {
     self.add(fut);
   }
 
-  // A request sent in the set's group and added: 'f' makes the request, and runs
-  // with the set's group as the group it sends in, so that dropping the set
-  // cancels it. 'set.start(fn() Future[u64] {peer.count(1u64)})'
-  pub fn start[F: fn() Future[T]](self: &mut, f: F) SetKey {
+  /// A request sent in the set's group and added: `f` makes the request, and runs
+  /// with the set's group as the group it sends in, so that dropping the set
+  /// cancels it. `set.start(fn() Future[u64] {peer.count(1u64)})`
+  pub fn start[F: fn() Future[T]](self: &uni, f: F) SetKey {
     let core = self.core as *SetCore[T];
     let prev = curGroup;
     curGroup = &(*core).group as *CancelGroup as usize;
@@ -151,23 +171,26 @@ pub struct FutureSet[T] is Move {
     self.add(fut)
   }
 
-  // How many members have been added, and how many have arrived (taken or not)
+  /// How many members have been added, and how many have arrived (taken or not)
   pub fn len(self: &) usize {usize.from((*(self.core as *SetCore[T])).added)}
+  /// How many members have not yet answered.
   pub fn pending(self: &) usize {
     let core = self.core as *SetCore[T];
     usize.from((*core).added - (*core).arrived)
   }
 
-  // The next result, in the order the set learned of them, with the member's
-  // key; None once every member has been taken. That is not strict completion
-  // order, since no global completion order exists across actors. A member
-  // whose request went unanswered is an Err
-  pub fn next(self: &mut) Awaitable[Option[(SetKey, Result[T, Abandoned])]] {
+  /// The next result, in the order the set learned of them, with the member's
+  /// key; None once every member has been taken.
+  ///
+  /// That is not strict completion
+  /// order, since no global completion order exists across actors. A member
+  /// whose request went unanswered is an Err
+  pub fn next(self: &uni) Awaitable[Option[(SetKey, Result[T, Abandoned])]] {
     Awaitable[Option[(SetKey, Result[T, Abandoned])]].of(self.core, &nextRun[T], &nextDrop)
   }
 
-  // 'await set': every member is waited for, and the results not yet taken by
-  // 'next()' come out in the order the members were added. The set is used up
+  /// `await set`: every member is waited for, and the results not yet taken by
+  /// `next()` come out in the order the members were added. The set is used up
   pub fn await(self: FutureSet[T]) Awaitable[List[Result[T, Abandoned]]] {
     var me = self;
     let core = me.core;
@@ -412,17 +435,22 @@ fn futureJoin(fut: *u8, h: *Header, run: *u8, id: u64) bool {
 // member's own error, or ended without an answer (Abandoned). A generic error
 // type cannot be assumed to have a place for the second, so it has its own
 pub use SetError;
+/// Why a member of a [`FutureSet`] did not give a value.
 pub enum SetError[E] {
+  /// The member ended in an error `E`.
   MemberFailed(E);
+  /// The member's request ended without an answer.
   MemberGone(Abandoned);
 }
 
-// 'await allOk(set)': every member's value, in the order added, as soon as all
-// have arrived Ok; or, the moment one arrives as an Err (or abandoned), that
-// error, the set dropped as its handle would be: what still runs in the set's
-// group is cancelled and the replies to come are dropped. A member given to
-// 'add' rather than 'start' was sent in another group, so allOk cannot cancel
-// it, only drop its late reply: the same rule as dropping the set. The set is used up
+/// `await allOk(set)`: every member's value, in the order added, as soon as all
+/// have arrived Ok; or, the moment one arrives as an Err (or abandoned), that
+/// error, the set dropped as its handle would be: what still runs in the set's
+/// group is cancelled and the replies to come are dropped.
+///
+/// A member given to
+/// `add` rather than `start` was sent in another group, so allOk cannot cancel
+/// it, only drop its late reply: the same rule as dropping the set. The set is used up
 pub fn allOk[V, E](set: FutureSet[Result[V, E]]) Awaitable[Result[List[V], SetError[E]]] {
   var me = set;
   let core = me.core;
@@ -430,9 +458,9 @@ pub fn allOk[V, E](set: FutureSet[Result[V, E]]) Awaitable[Result[List[V], SetEr
   Awaitable[Result[List[V], SetError[E]]].of(core, &allOkRun[V, E], &allDrop[Result[V, E]])
 }
 
-// 'await nextOk(&mut set)': what 'set.next()' gives, with a member's failure
-// and an abandoned one both on the Err side, as a SetError[E]
-pub fn nextOk[V, E](set: &mut FutureSet[Result[V, E]]) Awaitable[Option[(SetKey, Result[V, SetError[E]])]] {
+/// `await nextOk(&uni set)`: what `set.next()` gives, with a member's failure
+/// and an abandoned one both on the Err side, as a SetError[E]
+pub fn nextOk[V, E](set: &uni FutureSet[Result[V, E]]) Awaitable[Option[(SetKey, Result[V, SetError[E]])]] {
   Awaitable[Option[(SetKey, Result[V, SetError[E]])]].of(set.core, &nextOkRun[V, E], &nextDrop)
 }
 

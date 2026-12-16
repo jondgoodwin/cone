@@ -1,82 +1,102 @@
-// The url package: URLs as data, per RFC 3986 -- read from text, resolved
-// against a base, and written back. A Url is its parts: a scheme, an
-// authority (user information, a host, a port), a path, a query and a
-// fragment, each kept as the text it is on the wire (percent-encoded), with
-// the few normalizations every reader agrees on. It knows nothing of HTTP:
-// httpclient takes a Url's origin, authority and target from it, and a
-// Location header's reference is resolved against the URL it answered.
-//
-//   mod show;
-//   import url use *;
-//
-//   fn main() {
-//     match Url.parse("HTTPS://Example.com:443/a/./b/../c?x=1#top") {
-//       case mut r Ok {
-//         r.text()                // 'https://example.com/a/c?x=1#top'
-//         r.origin()              // 'https://example.com:443'
-//         r.authority()           // 'example.com'   (as Host is written)
-//         r.target()              // '/a/c?x=1'      (as a request's target)
-//         match r.resolve("../d?y") { case mut t Ok { ... 'https://example.com/d?y' } ... }
-//       }
-//       case imm e Err {... String() <- e ...}   // 'url: a port is 0 to 65535 (at 22)'
-//     }
-//   }
-//
-//   Url.parse(text)  u.resolve(ref)  resolveRef(base, ref)               (READING)
-//   u.text()  u.toText(out)  u.origin()  u.authority()  u.target()  u.clone()            (WRITING)
-//   u.scheme  u.userinfo  u.host  u.hostKind  u.port  u.hasPort u.path   (PARTS)
-//     u.query  u.hasQuery  u.fragment  u.hasFragment  u.hasAuthority
-//   u.effectivePort()  u.isHttp()  u.isSecure()  u.sameOrigin(o)  defaultPort(scheme)
-//   HostKind: Empty, Name, Ipv4, Ipv6
-//   UrlError: e.at e.why String() <- e                                     (ERRORS)
-//   encodeComponent(s)  decode(s)  removeDotSegments(path)               (HELPERS)
-//
-// READING. 'Url.parse' takes an absolute URL: a scheme, then what follows
-// it as RFC 3986's generic syntax splits it (its appendix B). Spaces and C0
-// control characters at either end are dropped (as a browser does with
-// what is pasted); one inside is refused, as is anything RFC 3986's grammar
-// cannot hold together: a scheme that is not a letter followed by letters,
-// digits, '+', '-' and '.'; a port that is not decimal, or past 65535; a
-// host holding a character no host may. What is merely untidy is made tidy
-// the way browsers make it: the scheme and a host name are lower-cased;
-// in the path, query and fragment, a space, '"', '<', '>', '\', '^', '`',
-// '{', '|', '}' and every byte from 0x80 up are percent-encoded (a '%'
-// already there is kept as it is, well-formed or not, as browsers keep it);
-// the path's '.' and '..' segments are removed (RFC 3986, 5.2.4); and an
-// http or https URL with an empty path has the path '/'. An http or https
-// URL must have a host. 'u.resolve(ref)' is RFC 3986's reference
-// resolution (5.2): ref may be absolute, network-path ('//host/p'),
-// absolute-path ('/p'), relative-path ('p', '../p'), a query alone ('?q'),
-// a fragment alone ('#f') or empty, and is read with the same rules.
-//
-// HOSTS. A host is a registered name ('example.com', lower-cased), an IPv4
-// address written as one ('127.0.0.1': to RFC 3986 a name too, and kept as
-// written), or an IPv6 address in brackets ('[::1]': kept without its
-// brackets in 'host', lower-cased, and checked as RFC 4291 writes one, an
-// IPv4 tail included). Not read yet, and refused by name: a name holding
-// bytes past ASCII (an internationalized name, which IDNA's Punycode would
-// turn into 'xn--' labels), a percent-encoded name, an IPv6 zone ('%25eth0')
-// and RFC 3986's IPvFuture ('[v1.x]').
-//
-// WRITING. 'text()' writes the URL back: scheme, '//', the authority, the
-// path, '?' and the query, '#' and the fragment, each only if it is there,
-// and the port only when it is not the scheme's default (80 for http, 443
-// for https). 'origin()' is scheme, host and port, the port always written
-// (the default when none was): the key a client pools connections under,
-// and the boundary credentials do not cross. 'authority()' is what HTTP
-// writes as Host: the host (in brackets when IPv6) and its port unless the
-// default. 'target()' is the request target: the path (at least '/') and
-// the query; never the fragment, which stays with the client.
-//
-// HELPERS. 'encodeComponent(s)' percent-encodes every byte that is not
-// unreserved (a letter, a digit, '-', '.', '_', '~'): for a value put into a
-// query or a path segment. 'decode(s)' undoes percent-encoding, None when a
-// '%' is not followed by two hex digits.
-//
-// Not here yet: WHATWG's URL standard where it parts from RFC 3986 (a '\'
-// read as '/' in http URLs, hosts written in decimal or hex as IPv4, its
-// own percent-encode sets per scheme); internationalized names (IDNA);
-// a query's name=value pairs as data (application/x-www-form-urlencoded).
+//! URLs as data, per RFC 3986: read from text, resolved against a base, and written back.
+//!
+//! A [`Url`] is its parts: a scheme, an authority (user information, a host, a port), a path, a query
+//! and a fragment, each kept as the text it is on the wire (percent-encoded), with the few
+//! normalizations every reader agrees on. It knows nothing of HTTP: httpclient takes a Url's origin,
+//! authority and target from it, and a Location header's reference is resolved against the URL it
+//! answered.
+//!
+//! ```cone
+//! mod show;
+//! import collections use String;
+//! import url use *;
+//!
+//! fn main() {
+//!   match Url.parse("HTTPS://Example.com:443/a/./b/../c?x=1#top") {
+//!     case let Ok(u) {
+//!       let a = u.text();               // "https://example.com/a/c?x=1#top"
+//!       let b = u.origin();             // "https://example.com:443"
+//!       let c = u.authority();          // "example.com"   (as Host is written)
+//!       let d = u.target();             // "/a/c?x=1"      (as a request's target)
+//!       match u.resolve("../d?y") {
+//!         case let Ok(t) { let e = t.text(); }   // "https://example.com/d?y"
+//!         case let Err(e) { }
+//!       }
+//!     }
+//!     case let Err(e) { let m = String() <- e; }   // "url: a port is 0 to 65535 (at 22)"
+//!   }
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - Reading: `Url.parse(text)`, `u.resolve(ref)` and [`resolveRef`]`(base, ref)`.
+//! - Writing: `u.text()`, `u.toText(out)`, `u.origin()`, `u.authority()`, `u.target()` and `u.clone()`.
+//! - The parts, public fields: `scheme`, `userinfo`, `host`, `hostKind`, `port`, `hasPort`, `path`,
+//!   `query`, `hasQuery`, `fragment`, `hasFragment` and `hasAuthority`.
+//! - Questions: `u.effectivePort()`, `u.isHttp()`, `u.isSecure()`, `u.sameOrigin(o)` and
+//!   [`defaultPort`]`(scheme)`.
+//! - [`HostKind`]: `Empty`, `Name`, `Ipv4`, `Ipv6`.
+//! - [`UrlError`]: `e.at`, `e.why` and `String() <- e`.
+//! - Helpers: [`encodeComponent`], [`encodePath`], [`encodeQuery`], [`decode`], [`decodeQuery`],
+//!   [`removeDotSegments`], [`queryPairs`], [`queryString`], `u.queryValue(name)`, [`isUnreserved`] and
+//!   [`isSubDelim`]. Hex text of bytes, and back, is format's `hexBytes` and `parseHexBytes`.
+//!
+//! # Reading
+//!
+//! `Url.parse` takes an absolute URL: a scheme, then what follows it as RFC 3986's generic syntax splits
+//! it (its appendix B). Spaces and C0 control characters at either end are dropped (as a browser does
+//! with what is pasted); one inside is refused, as is anything RFC 3986's grammar cannot hold together:
+//! a scheme that is not a letter followed by letters, digits, `+`, `-` and `.`; a port that is not
+//! decimal, or past 65535; a host holding a character no host may. What is merely untidy is made tidy
+//! the way browsers make it: the scheme and a host name are lower-cased; in the path, query and
+//! fragment, a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}` and every byte from 0x80 up are
+//! percent-encoded (a `%` already there is kept as it is, well-formed or not, as browsers keep it); the
+//! path's `.` and `..` segments are removed (RFC 3986, 5.2.4); and an http or https URL with an empty
+//! path has the path `/`. An http or https URL must have a host.
+//!
+//! `u.resolve(ref)` is RFC 3986's reference resolution (5.2), with `u` as the base: `ref` may be
+//! absolute, network-path (`//host/p`), absolute-path (`/p`), relative-path (`p`, `../p`), a query alone
+//! (`?q`), a fragment alone (`#f`) or empty, and is read with the same rules. This is what a Location
+//! header needs.
+//!
+//! # Hosts
+//!
+//! A host is a registered name (`example.com`, lower-cased), an IPv4 address written as one
+//! (`127.0.0.1`: to RFC 3986 a name too, and kept as written), or an IPv6 address in brackets (`[::1]`:
+//! kept without its brackets in `host`, lower-cased, and checked as RFC 4291 writes one, an IPv4 tail
+//! included). Not read yet, and refused by name: a name holding bytes past ASCII (an internationalized
+//! name, which IDNA's Punycode would turn into `xn--` labels), a percent-encoded name, an IPv6 zone
+//! (`%25eth0`) and RFC 3986's IPvFuture (`[v1.x]`).
+//!
+//! # Refusals
+//!
+//! A URL that cannot be read gives a [`UrlError`]: `at`, the byte where it was found (counted after the
+//! ends were trimmed), `why`, and `toText`, which joins them: `url: a port is 0 to 65535 (at 22)`.
+//!
+//! # Writing
+//!
+//! `text()` writes the URL back: scheme, `//`, the authority, the path, `?` and the query, `#` and the
+//! fragment, each only if it is there, and the port only when it is not the scheme's default (80 for
+//! http, 443 for https). `toText(out)` sends the same text, so `$"{u}"` and `print <- u` take a URL.
+//! `origin()` is scheme, host and port, the port always written (the default when none was): the key a
+//! client pools connections under, and the boundary credentials do not cross. `authority()` is what
+//! HTTP writes as Host: the host (in brackets when IPv6) and its port unless the default. `target()` is
+//! the request target: the path (at least `/`) and the query; never the fragment, which stays with the
+//! client.
+//!
+//! # Helpers
+//!
+//! `encodeComponent(s)` percent-encodes every byte that is not unreserved (a letter, a digit, `-`, `.`,
+//! `_`, `~`): for a value put into a query or a path segment. `decode(s)` undoes percent-encoding, None
+//! when a `%` is not followed by two hex digits. `encodePath(s)` keeps what a path may hold (`/`, `:`,
+//! `@`, the sub-delims). A query's names and values are form-encoded (a space is `+`): `encodeQuery(s)`
+//! and `decodeQuery(s)` do one, `queryPairs(query)` reads a whole query into (name, value) pairs,
+//! `queryString(pairs)` writes one (no `?`), and `u.queryValue(name)` gives the first value of a name.
+//!
+//! Not here yet: WHATWG's URL standard where it parts from RFC 3986 (a `\` read as `/` in http URLs,
+//! hosts written in decimal or hex as IPv4, its own percent-encode sets per scheme) and
+//! internationalized names (IDNA).
 
 mod url;
 
@@ -99,10 +119,10 @@ fn hexValue(c: u8) u8 {
 
 fn hexDigit(n: u8) u8 {if n < 10u8 {'0' + n} else {'A' + n - 10u8}}
 
-// RFC 3986's unreserved characters: a letter, a digit, '-', '.', '_', '~'
+/// RFC 3986's unreserved characters: a letter, a digit, '-', '.', `_`, '~'
 pub fn isUnreserved(c: u8) bool {isAlpha(c) || isDigit(c) || c == '-' || c == '.' || c == '_' || c == '~'}
 
-// RFC 3986's sub-delims: ! $ & ' ( ) * + , ; =
+/// RFC 3986's sub-delims: ! $ & ' ( ) * + , ; =
 pub fn isSubDelim(c: u8) bool {
   c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' ||
     c == ',' || c == ';' || c == '='
@@ -117,7 +137,7 @@ fn needsEncoding(c: u8) bool {
     c == '|' || c == '}' || c >= 0x80u8
 }
 
-fn appendEncoded(out: &mut String, c: u8) {
+fn appendEncoded(out: &uni String, c: u8) {
   out.appendByte('%');
   out.appendByte(hexDigit(c >> 4u8));
   out.appendByte(hexDigit(c & 15u8));
@@ -125,7 +145,7 @@ fn appendEncoded(out: &mut String, c: u8) {
 
 // A host as written in an authority: in brackets when IPv6. The host is lent to
 // this, so the caller, whose 'out' is its own String, has shown it is no part of it
-fn appendHost(out: &mut String, host: &str, bracketed: bool) {
+fn appendHost(out: &uni String, host: &str, bracketed: bool) {
   if bracketed {
     out.append("[");
     out.append(host);
@@ -135,21 +155,82 @@ fn appendHost(out: &mut String, host: &str, bracketed: bool) {
   }
 }
 
-// s with every byte that is not unreserved percent-encoded: a value for a
-// query or a path segment
+/// s with every byte that is not unreserved percent-encoded: a value for a
+/// query or a path segment
 pub fn encodeComponent(text: &str) String {
   let s: &Array[u8] = text;
   var out = String.withCapacity(s.len);
   var i = 0usize;
   while i < s.len {
-    if isUnreserved(s[i]) {out.appendByte(s[i]);} else {appendEncoded(&mut out, s[i]);}
+    if isUnreserved(s[i]) {out.appendByte(s[i]);} else {appendEncoded(&uni out, s[i]);}
     i = i + 1usize;
   }
   out
 }
 
-// s with its percent-encoding undone; None when a '%' is not followed by
-// two hex digits
+/// A path with every byte percent-encoded that a path may not hold as it is: the
+/// unreserved characters, the sub-delims, ':', '@' and '/' stay. Whole paths, not segments
+/// (a segment with a '/' in it is encodeComponent's)
+pub fn encodePath(text: &str) String {
+  let s: &Array[u8] = text;
+  var out = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    let c = s[i];
+    if isUnreserved(c) || isSubDelim(c) || c == ':' || c == '@' || c == '/' {out.appendByte(c);}
+    else {appendEncoded(&uni out, c);}
+    i = i + 1usize;
+  }
+  out
+}
+
+/// A name or value for a query string, as an HTML form writes it: the unreserved characters
+/// stay, a space is '+', every other byte is %XX (a literal '+' is %2B)
+pub fn encodeQuery(text: &str) String {
+  let s: &Array[u8] = text;
+  var out = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    if isUnreserved(s[i]) {out.appendByte(s[i]);}
+    else if s[i] == ' ' {out.appendByte('+');}
+    else {appendEncoded(&uni out, s[i]);}
+    i = i + 1usize;
+  }
+  out
+}
+
+/// A query's name or value with its form-encoding undone: '+' is a space and %XX is its
+/// byte; None when a '%' is not followed by two hex digits (queryPairs keeps a bad escape
+/// as written; this refuses it)
+pub fn decodeQuery(text: &str) Option[String] {
+  let s: &Array[u8] = text;
+  var plus = String.withCapacity(s.len);
+  var i = 0usize;
+  while i < s.len {
+    plus.appendByte(if s[i] == '+' {' '} else {s[i]});
+    i = i + 1usize;
+  }
+  decode(plus.view())
+}
+
+/// The query string for these name and value pairs, each encodeQuery'd: [("a","x y"),("b","1")]
+/// is 'a=x+y&b=1'. No pairs is the empty text; no '?' is added. The inverse of queryPairs
+pub fn queryString(pairs: &List[(String, String)]) String {
+  var out = String();
+  var i = 0usize;
+  while i < pairs.len() {
+    if i > 0usize {out.appendByte('&');}
+    out.append(encodeQuery(pairs[i].0.view()).view());
+    out.appendByte('=');
+    out.append(encodeQuery(pairs[i].1.view()).view());
+    i = i + 1usize;
+  }
+  out
+}
+
+/// s with its percent-encoding undone; None when a '%' is not followed by
+/// s with its percent-encoding undone; None when a '%' is not followed by
+/// two hex digits
 pub fn decode(text: &str) Option[String] {
   let s: &Array[u8] = text;
   var out = String.withCapacity(s.len);
@@ -167,9 +248,9 @@ pub fn decode(text: &str) Option[String] {
   Some[String](out)
 }
 
-// A query's text as form fields: 'a=1&b=x%20y' gives ("a","1"), ("b","x y"). '+' is a space
-// and each part is percent-decoded (a bad escape stays as written); a field with no '=' has an
-// empty value; empty fields are skipped
+/// A query's text as form fields: 'a=1&b=x%20y' gives ("a","1"), ("b","x y"). '+' is a space
+/// and each part is percent-decoded (a bad escape stays as written); a field with no '=' has an
+/// empty value; empty fields are skipped
 pub fn queryPairs(query: &str) List[(String, String)] {
   let q: &Array[u8] = query;
   var out = List[(String, String)]();
@@ -206,16 +287,21 @@ fn formText(raw: &Array[u8]) String {
 // Errors
 // ---------------------------------------------------------------------------
 
-// Why a URL could not be read: where, and what was wrong
+/// Why a URL could not be read: where, and what was wrong
 pub struct UrlError is Error {
+  /// The byte offset in the text, counted after the ends were trimmed.
   pub at: usize;           // the byte offset in the text, after the ends were trimmed
+  /// What was wrong there, in a few words.
   pub why: String;
 
+  /// A refusal at byte `at` for the reason `why`.
   pub fn make(at: usize, why: &str) UrlError {UrlError(at, String.from(why))}
+  /// The empty refusal, which stands for "no error" (see `isNone`).
   pub fn none() UrlError {UrlError(0usize, String())}
+  /// Whether this is the empty refusal, with no reason.
   pub fn isNone(self: &) bool {why.len() == 0usize}
 
-  // 'url: a port is 0 to 65535 (at 22)'
+  /// Writes one line for a person: `url: a port is 0 to 65535 (at 22)`.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "url: ", why.view(), " (at ", at, ")";
   }
@@ -225,75 +311,87 @@ pub struct UrlError is Error {
 // The URL
 // ---------------------------------------------------------------------------
 
-// What a host is (see the package's header, HOSTS)
+/// What a host is: see Hosts in the package guide.
 pub enum HostKind {
+  /// No host. The kinds that follow are `Name` (a registered name), `Ipv4` and `Ipv6`.
   Empty, Name, Ipv4, Ipv6
 }
 
-// The default port of a scheme: 80 for http, 443 for https, 0 for any other
+/// The default port of a scheme: 80 for http, 443 for https, 0 for any other
 pub fn defaultPort(scheme: &str) u16 {
   if scheme == "http" {80u16} else if scheme == "https" {443u16} else {0u16}
 }
 
-// A URL, or during resolution a reference, as its parts (see the package's
-// header)
+/// A URL, or during resolution a reference, as its parts (see the package guide).
 pub struct Url is Default {
+  /// The scheme, lower case; empty in a reference that has none.
   pub scheme: String;        // lower case; empty in a reference that has none
+  /// Whether `//` was there.
   pub hasAuthority: bool;    // '//' was there
+  /// The text before `@`, as written (httpclient sends none of it).
   pub userinfo: String;      // before '@', as written (httpclient sends none of it)
+  /// The host, lower case; an IPv6 address without its brackets.
   pub host: String;          // lower case; an IPv6 address without its brackets
+  /// What kind of host `host` is.
   pub hostKind: HostKind;
+  /// The port written; meaningful only when `hasPort`.
   pub port: u16;
+  /// Whether a port was written.
   pub hasPort: bool;         // a port was written
+  /// The path, percent-encoded, with its `.` and `..` segments removed.
   pub path: String;
+  /// The query without its `?`, percent-encoded.
   pub query: String;
+  /// Whether `?` was there (the query may be empty).
   pub hasQuery: bool;        // '?' was there (the query may be empty)
+  /// The fragment without its `#`, percent-encoded.
   pub fragment: String;
+  /// Whether `#` was there.
   pub hasFragment: bool;
 
-  // No parts: a reference that is empty
+  /// No parts: a reference that is empty
   pub fn init(self: &new) {
     *self = Url(scheme: String(), hasAuthority: false, userinfo: String(), host: String(),
       hostKind: HostKind.Empty, port: 0u16, hasPort: false, path: String(), query: String(),
       hasQuery: false, fragment: String(), hasFragment: false);
   }
 
-  // An absolute URL read from text (see the package's header, READING)
+  /// An absolute URL read from text, or why not (see Reading in the package guide).
   pub fn parse(text: &str) Result[Url, UrlError] {
     var u = Url();
     let t = trimEnds(text);
-    let e = parseInto(t, &mut u);
+    let e = parseInto(t, &uni u);
     if !e.isNone() {return Err[Url, UrlError](e);}
     if u.scheme.len() == 0usize {return Err[Url, UrlError](UrlError.make(0usize, "a URL starts with its scheme, as 'https:'"));}
-    let f = finish(&mut u);
+    let f = finish(&uni u);
     if !f.isNone() {return Err[Url, UrlError](f);}
     Ok[Url, UrlError](u)
   }
 
-  // The reference ref resolved against this URL (RFC 3986, 5.2)
+  /// The reference ref resolved against this URL (RFC 3986, 5.2)
   pub fn resolve(self: &, ref: &str) Result[Url, UrlError] {resolveRef(self, ref)}
 
-  // Another Url with the same parts
+  /// Another Url with the same parts
   pub fn clone(self: &) Url {
     Url(scheme: scheme.clone(), hasAuthority: hasAuthority, userinfo: userinfo.clone(), host: host.clone(),
       hostKind: hostKind, port: port, hasPort: hasPort, path: path.clone(), query: query.clone(),
       hasQuery: hasQuery, fragment: fragment.clone(), hasFragment: hasFragment)
   }
 
-  // Whether the scheme is http or https
+  /// Whether the scheme is http or https
   pub fn isHttp(self: &) bool {scheme.view() == "http" || scheme.view() == "https"}
 
-  // Whether the scheme is https
+  /// Whether the scheme is https
   pub fn isSecure(self: &) bool {scheme.view() == "https"}
 
-  // The port written, or the scheme's default
+  /// The port written, or the scheme's default
   pub fn effectivePort(self: &) u16 {if hasPort {port} else {defaultPort(scheme.view())}}
 
-  // Host and port as HTTP writes them in Host: the port only when it is not
-  // the scheme's default
+  /// Host and port as HTTP writes them in Host: the port only when it is not
+  /// the scheme's default
   pub fn authority(self: &) String {
     var out = String();
-    appendHost(&mut out, host.view(), hostKind == HostKind.Ipv6);
+    appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
     if hasPort && port != defaultPort(scheme.view()) {
       out.append(":");
       out.appendUInt(u64.from(port));
@@ -301,19 +399,18 @@ pub struct Url is Default {
     out
   }
 
-  // 'https://example.com:443': scheme, host and port, the port always
-  // written
+  /// 'https://example.com:443': scheme, host and port, the port always
+  /// written
   pub fn origin(self: &) String {
     var out = scheme.clone();
     out.append("://");
-    appendHost(&mut out, host.view(), hostKind == HostKind.Ipv6);
+    appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
     out.append(":");
     out.appendUInt(u64.from(self.effectivePort()));
     out
   }
 
-  // Whether o has the same scheme, host and port
-  // The first query field named 'name' (percent-decoded, '+' a space), None when there is none
+  /// The first query field named `name` (percent-decoded, '+' a space), None when there is none
   pub fn queryValue(self: &, name: &str) Option[String] {
     let pairs = queryPairs(query.view());
     var i = 0usize;
@@ -324,12 +421,13 @@ pub struct Url is Default {
     None
   }
 
+  /// Whether `o` has the same scheme, host and port (the default port counted when none is written).
   pub fn sameOrigin(self: &, o: &Url) bool {
     scheme.view() == o.scheme.view() && host.view() == o.host.view() &&
       self.effectivePort() == o.effectivePort()
   }
 
-  // The request target: the path (at least '/') and the query
+  /// The request target: the path (at least '/') and the query
   pub fn target(self: &) String {
     var out = if path.len() == 0usize {String.from("/")} else {path.clone()};
     if hasQuery {
@@ -339,9 +437,9 @@ pub struct Url is Default {
     out
   }
 
-  // The URL as text (see the package's header, WRITING); 'toText' sends the
-  // same text, so '$"{u}"' and 'print <- u' take the URL
+  /// Sends the URL's text, so `$"{u}"` and `print <- u` take a URL (see Writing in the package guide).
   pub fn toText(self: &, out: &uni TextOut) { out <- self.text().view(); }
+  /// The URL as text, as `toText` writes it.
   pub fn text(self: &) String {
     var out = String();
     if scheme.len() > 0usize {
@@ -396,7 +494,7 @@ fn isScheme(s: &Array[u8]) bool {
 
 // A path, query or fragment's text, made tidy (see READING): its error, or
 // none
-fn tidy(s: &Array[u8], base: usize, out: &mut String) UrlError {
+fn tidy(s: &Array[u8], base: usize, out: &uni String) UrlError {
   var i = 0usize;
   while i < s.len {
     let c = s[i];
@@ -410,7 +508,7 @@ fn tidy(s: &Array[u8], base: usize, out: &mut String) UrlError {
 // A reference's parts, read from t into u by RFC 3986's appendix B: its
 // error, or none. Nothing is required: Url.parse and resolution check what
 // they need
-fn parseInto(t: &Array[u8], u: &mut Url) UrlError {
+fn parseInto(t: &Array[u8], u: &uni Url) UrlError {
   // The scheme: before a ':' that comes before any '/', '?' or '#'
   var i = 0usize;
   while i < t.len && t[i] != ':' && t[i] != '/' && t[i] != '?' && t[i] != '#' {i = i + 1usize;}
@@ -438,7 +536,7 @@ fn parseInto(t: &Array[u8], u: &mut Url) UrlError {
   // The path, up to '?' or '#'
   var end = pos;
   while end < t.len && t[end] != '?' && t[end] != '#' {end = end + 1usize;}
-  let pe = tidy(&t[pos ..< end], pos, &mut u.path);
+  let pe = tidy(&t[pos ..< end], pos, &uni u.path);
   if !pe.isNone() {return pe;}
   pos = end;
   // The query, up to '#'
@@ -446,21 +544,21 @@ fn parseInto(t: &Array[u8], u: &mut Url) UrlError {
     u.hasQuery = true;
     end = pos + 1usize;
     while end < t.len && t[end] != '#' {end = end + 1usize;}
-    let qe = tidy(&t[pos + 1usize ..< end], pos + 1usize, &mut u.query);
+    let qe = tidy(&t[pos + 1usize ..< end], pos + 1usize, &uni u.query);
     if !qe.isNone() {return qe;}
     pos = end;
   }
   // The fragment: the rest
   if pos < t.len && t[pos] == '#' {
     u.hasFragment = true;
-    let fe = tidy(&t[pos + 1usize ..], pos + 1usize, &mut u.fragment);
+    let fe = tidy(&t[pos + 1usize ..], pos + 1usize, &uni u.fragment);
     if !fe.isNone() {return fe;}
   }
   UrlError.none()
 }
 
 // '[userinfo@]host[:port]', a at offset base of the text
-fn parseAuthority(a: &Array[u8], base: usize, u: &mut Url) UrlError {
+fn parseAuthority(a: &Array[u8], base: usize, u: &uni Url) UrlError {
   // The user information: before the last '@'
   var at = a.len;
   var k = 0usize;
@@ -603,7 +701,7 @@ fn isIpv6(s: &Array[u8]) bool {
 
 // The checks and tidying an absolute URL takes once read: its error, or
 // none
-fn finish(u: &mut Url) UrlError {
+fn finish(u: &uni Url) UrlError {
   if u.isHttp() {
     if !u.hasAuthority || u.host.len() == 0usize {return UrlError.make(0usize, "an http or https URL has a host");}
   }
@@ -616,7 +714,7 @@ fn finish(u: &mut Url) UrlError {
 // Resolution (RFC 3986, section 5.2)
 // ---------------------------------------------------------------------------
 
-// path without its '.' and '..' segments (RFC 3986, 5.2.4)
+/// The path without its `.` and `..` segments (RFC 3986, 5.2.4).
 pub fn removeDotSegments(text: &str) String {
   let path: &Array[u8] = text;
   var out = String.withCapacity(path.len);
@@ -679,11 +777,11 @@ fn merge(base: &Url, rel: &str) String {
   out
 }
 
-// The reference ref resolved against base, an absolute URL (RFC 3986,
-// 5.2.2), and checked as Url.parse checks one
+/// The reference ref resolved against base, an absolute URL (RFC 3986,
+/// 5.2.2), and checked as Url.parse checks one
 pub fn resolveRef(base: &Url, ref: &str) Result[Url, UrlError] {
   var r = Url();
-  let e = parseInto(trimEnds(ref), &mut r);
+  let e = parseInto(trimEnds(ref), &uni r);
   if !e.isNone() {return Err[Url, UrlError](e);}
   var t = Url();
   if r.scheme.len() > 0usize {
@@ -731,7 +829,7 @@ pub fn resolveRef(base: &Url, ref: &str) Result[Url, UrlError] {
     t.fragment = fragment;
     t.hasFragment = hasFragment;
   }
-  let f = finish(&mut t);
+  let f = finish(&uni t);
   if !f.isNone() {return Err[Url, UrlError](f);}
   Ok[Url, UrlError](t)
 }

@@ -1151,6 +1151,43 @@ LLVMValueRef genlLockAcquire(GenState *gen, LLVMValueRef ref, RefNode *guardtype
     return ref;
 }
 
+// The guard of a counted copy ('count': flow's counting of the operand), made
+// with both checks run before either store: the count's overflow check, then the
+// lock's own, then the lock's word and the count are stored. A panic from
+// either check sees neither changed, and between its stores and the restoring
+// ones the guard's death makes there is no call, so LLVM may delete both pairs.
+// Whether the count was raised is the guard's death to say, so the order holds
+// only where a wait, or any other code, cannot run between the two: the region
+// is core's 'Rc', whose count is not atomic, and the lock is core's 'Rwcell',
+// whose acquire only tests and sets its own word. A lock a program writes, or
+// one that waits (Mutex, Rwlock), may run code that drops the owner while the
+// count is not yet held, so those take the count first (genlLockAcquire).
+// Returns NULL when this does not apply.
+LLVMValueRef genlLockGuard(GenState *gen, INode *operand, RefNode *guardtype, INode *site) {
+    if (operand->tag != RefCountTag || ((RefCountNode *)operand)->amt != 1 || guardtype->tag != RefTag)
+        return NULL;
+    RefCountNode *count = (RefCountNode *)operand;
+    RefNode *reftype = (RefNode *)iexpGetTypeDcl(operand);
+    INode *perm = itypeGetTypeDcl(guardtype->perm);
+    if (reftype->tag != RefTag || perm->tag != PermTag || !eachIsCore(itypeGetTypeDcl(guardtype->region), "Rc", 2)
+        || !eachIsCore(((PermNode *)perm)->lock, "Rwcell", 6))
+        return NULL;
+    FnDclNode *checkmeth = regionMethod(guardtype->region, aliasCheckMethodName);
+    if (checkmeth == NULL)
+        return NULL;
+    LLVMValueRef ref = genlExpr(gen, count->exp);
+    genlRefTypeSetup(gen, guardtype);
+    LLVMValueRef header = genlOwnerHeader(gen, ref, genlRefPtr(gen, ref, reftype), reftype);
+    LLVMValueRef owners = genlRegionCall(gen, checkmeth, header);
+    LLVMValueRef held = LLVMBuildICmp(gen->builder, LLVMIntNE, owners, LLVMConstInt(LLVMTypeOf(owners), 0, 0), "held");
+    unsigned id = LLVMLookupIntrinsicID("llvm.assume", strlen("llvm.assume"));
+    LLVMValueRef assumefn = LLVMGetIntrinsicDeclaration(gen->module, id, NULL, 0);
+    LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), assumefn, &held, 1, "");
+    genlLockCall(gen, ref, guardtype, 1, site);
+    genlRegionAlias(gen, ref, 1, reftype);
+    return ref;
+}
+
 // A path from a value inwards to a part of it that was moved out: each step is
 // the node that took it -- an element index or a dereference, never a field
 // access -- outermost last, so steps[0] is the first step inside the value.

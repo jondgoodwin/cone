@@ -1,11 +1,11 @@
-// Parallel reductions: 'xs.parallel().sum()', 'fold' and 'findFirst', run on the
+// Parallel reductions: `xs.parallel().sum()`, `fold` and `findFirst`, run on the
 // actors' workers (the package's header, PARALLEL LOOPS, and parallel.cone). The
-// view 'parallel()' gives is core's (ParallelSlice for a slice, an array or a list,
-// and for the runs 'chunks' gives and the cursors 'indexed' and 'zip' give, the cursor
-// itself, which has 'len' and 'at'; a number range has none until the new range syntax); these are
+// view `parallel()` gives is core's (ParallelSlice for a slice, an array or a list,
+// and for the runs `chunks` gives and the cursors `indexed` and `zip` give, the cursor
+// itself, which has `len` and `at`; a number range has none until the new range syntax); these are
 // the functions the compiler calls for the three methods, written as a call on the
-// view ('v.sum()' is 'actors.parSum(v)'), so a module that calls one imports actors,
-// as one that writes a 'parallel each' does.
+// view (`v.sum()` is `actors.parSum(v)`), so a module that calls one imports actors,
+// as one that writes a `parallel each` does.
 //
 //   imm total = xs.parallel().sum();                         // a list of numbers
 //   imm top = xs.parallel().fold(0.0, (m, x) => max(m, *x), (a, b) => max(a, b));
@@ -13,33 +13,33 @@
 //
 //   sum()                      the total of the items (0 for none), for a view of
 //                              numbers (integers, f32, f64) or of borrows of them
-//   fold(init, step, combine)  'step(acc, item)' folds a block of items into an
-//                              accumulator that starts as a copy of 'init', and
-//                              'combine(a, b)' joins the accumulators of two
+//   fold(init, step, combine)  `step(acc, item)` folds a block of items into an
+//                              accumulator that starts as a copy of `init`, and
+//                              `combine(a, b)` joins the accumulators of two
 //                              neighbouring blocks, a before b
-//   findFirst(pred)            the EARLIEST item, by position, that 'pred' (given a
+//   findFirst(pred)            the EARLIEST item, by position, that `pred` (given a
 //                              borrow of the item) answers true for; None if none
 //
 // THE RESULT IS THE SAME ON EVERY RUN AND WITH ANY NUMBER OF WORKERS, a float sum
 // included. The items are cut into blocks by their count alone (reduceBlocks),
 // never by the workers or by who steals what; a block is folded front to back
-// from a copy of 'init'; and the blocks' accumulators are joined by a tree whose
+// from a copy of `init`; and the blocks' accumulators are joined by a tree whose
 // shape is fixed by the block count: the left half of the blocks and the right
-// half are each reduced to one accumulator, in parallel, and 'combine' joins the
+// half are each reduced to one accumulator, in parallel, and `combine` joins the
 // two, the left one first. That is the split tree of the loop, combined pairwise
 // up the tree on the workers, and only the final value reaches the caller. So
-// 'combine' need only be ASSOCIATIVE, not commutative (it may join text, or
-// matrices, in order); and 'init' must be an IDENTITY of 'combine' (joining it to
+// `combine` need only be ASSOCIATIVE, not commutative (it may join text, or
+// matrices, in order); and `init` must be an IDENTITY of `combine` (joining it to
 // an accumulator changes nothing), since each block begins from a copy of it.
 // A float sum is therefore not the serial sum's last bits, and is the same bits
 // whatever the workers.
 //
 // THE CLOSURES run on several workers at once: each must be Shareable, as a
-// 'parallel each' body is (one that changes a variable it borrows, or holds an Rc,
+// `parallel each` body is (one that changes a variable it borrows, or holds an Rc,
 // is refused), and are called with the accumulator by value and the item as the
-// view gives it. 'init' is copied for each block, so its type must have no
+// view gives it. `init` is copied for each block, so its type must have no
 // finalizer: a number, a plain struct (a sum, a box, a bounds); to build a list
-// or text in parallel, use '<- parallel each ... yield'.
+// or text in parallel, use `<- parallel each ... yield`.
 //
 // findFirst's later blocks are given up early: a block that begins after a
 // block already found a match is skipped, and one under way stops at its next
@@ -49,8 +49,8 @@
 // A view of fewer than 128 items is one block, folded at once on the caller's
 // thread with no worker started; a bigger one is cut into blocks of at least
 // 128 items, at most 256 of them.
-
-// The fewest items a block has (the floor a 'parallel each' piece has), and the
+//
+// The fewest items a block has (the floor a `parallel each` piece has), and the
 // most blocks a view is cut into
 const reduceMinBlock = 128usize;
 const reduceMaxBlocks = 256usize;
@@ -68,19 +68,28 @@ fn blockLen(n: usize) usize {
 // What the tree of blocks shares: the callables (lent from the caller's frame,
 // held as addresses), how many items there are, and the length of a block
 struct TreeCtx {
+  /// The leaf callable, as an address lent from the caller's frame.
   pub leaf: *u8;
+  /// The combine callable, as an address lent from the caller's frame.
   pub combine: *u8;
+  /// How many items there are.
   pub n: usize;
+  /// The length of a block of items.
   pub blk: usize;
 }
 
 // The two halves of a node, run as a loop of two: the left (item 0) and the
 // right (item 1) each write their accumulator into a slot of the node's own
 struct Halves {
+  /// What the whole tree shares.
   pub ctx: *TreeCtx;
+  /// The first block of the node.
   pub b0: usize;
+  /// The block the node's right half starts at.
   pub mid: usize;
+  /// One past the last block of the node.
   pub b1: usize;
+  /// The node's slots for the two halves' accumulators.
   pub slots: *u8;
 }
 
@@ -102,7 +111,7 @@ fn reduceNode[A, L: fn(lo: usize, hi: usize) A + Shareable, M: fn(a: A, b: A) A 
     die("actors: out of memory for a parallel reduction");
   }
   var halves = Halves(ctx, b0, mid, b1, slots);
-  rangeRun(0usize, 2usize, 1usize, false,&halvesPiece[A, L, M], &mut halves as *Halves as *u8);
+  rangeRun(0usize, 2usize, 1usize, false,&halvesPiece[A, L, M], &uni halves as *Halves as *u8);
   let left = mem.readRaw[A](slots as *A);
   let right = mem.readRaw[A]((slots as *A) + 1usize);
   libc.free(slots);
@@ -131,7 +140,7 @@ fn reduceBlocks[A, L: fn(lo: usize, hi: usize) A + Shareable, M: fn(a: A, b: A) 
   let blk = blockLen(n);
   let blocks = (n + blk - 1usize) / blk;
   var ctx = TreeCtx(leaf as *L as *u8, combine as *M as *u8, n, blk);
-  reduceNode[A, L, M](&mut ctx as *TreeCtx, 0usize, blocks)
+  reduceNode[A, L, M](&uni ctx as *TreeCtx, 0usize, blocks)
 }
 
 // The accumulator a fold starts each block from: a copy of init, which is only
@@ -141,7 +150,7 @@ fn identityOf[A](init: &A) A {
   mem.readRaw[A](init as *A)
 }
 
-// The total of the numbers a view reads (0 for none)
+/// The total of the numbers a view reads (0 for none)
 pub fn parSum[N, V: ParallelNumberAt[N]](v: V) N where N is Numeric {
   let n = v.len();
   if n == 0usize {
@@ -160,8 +169,8 @@ pub fn parSum[N, V: ParallelNumberAt[N]](v: V) N where N is Numeric {
   reduceBlocks(n, &leaf, &combine)
 }
 
-// 'init', then 'step' given the accumulator so far and each item, a block at a
-// time; the blocks' accumulators joined by 'combine'
+/// `init`, then `step` given the accumulator so far and each item, a block at a
+/// time; the blocks' accumulators joined by `combine`
 pub fn parFold[Item, A, V: RandomAccess[Item], S: fn(acc: A, x: Item) A + Shareable, M: fn(a: A, b: A) A + Shareable](
     v: V, init: A, step: S, combine: M, file: &Array[u8] = srcFile(), line: u32 = srcLine()) A {
   let n = v.len();
@@ -186,7 +195,9 @@ pub fn parFold[Item, A, V: RandomAccess[Item], S: fn(acc: A, x: Item) A + Sharea
 // What the blocks of a findFirst share: the lowest position any block has found a
 // match at (atomic; 'n' while none has) and the scan of one block
 struct FirstCtx {
+  /// The lowest position any block has found a match at; `n` while none has.
   pub best: usize;
+  /// The scan one block runs, as an address.
   pub scan: *u8;
 }
 
@@ -211,13 +222,14 @@ fn firstPiece[Q: fn(b: usize, best: *usize) + Shareable](data: *u8, lo: usize, h
   }
 }
 
-// The first item, by position, that 'pred' is true of (given a borrow of it).
-// A block scans its items front to back and records the position of its first
-// match in 'best' (the lowest of any block's); it stops, and a block that has not
-// begun is not scanned, once 'best' is before the place it is at, since no match
-// it could find would be earlier. A look at 'best' is every 32 items. The
-// answer is the lowest position any block found, so it does not depend on which
-// block finished first
+/// The first item, by position, that `pred` is true of (given a borrow of it).
+///
+/// A block scans its items front to back and records the position of its first
+/// match in `best` (the lowest of any block's); it stops, and a block that has not
+/// begun is not scanned, once `best` is before the place it is at, since no match
+/// it could find would be earlier. A look at `best` is every 32 items. The
+/// answer is the lowest position any block found, so it does not depend on which
+/// block finished first
 pub fn parFindFirst[Item, V: RandomAccess[Item], P: fn(x: &Item) bool + Shareable](v: V, pred: P) Option[Item] {
   let n = v.len();
   if n == 0usize {
@@ -241,7 +253,7 @@ pub fn parFindFirst[Item, V: RandomAccess[Item], P: fn(x: &Item) bool + Shareabl
     }
   };
   var ctx = FirstCtx(n, null);
-  runFirst(blocks, &scan, &mut ctx as *FirstCtx);
+  runFirst(blocks, &scan, &uni ctx as *FirstCtx);
   let at = mem.atomicLoad[usize](&ctx.best as *usize, MemOrder.Acquire);
   if at >= n {
     return None;

@@ -25,17 +25,22 @@
 //
 // `Microphone.pump` stays for callers who want to poll.
 
-// Samples in a block: 20 ms at 16 kHz. A block holds `len` of them (fewer when a rate gives fewer in `chunkMs`)
+/// Samples in a block: 20 ms at 16 kHz. A block holds `len` of them (fewer when a rate gives fewer in `chunkMs`)
 pub const BLOCK_SAMPLES = 320usize;
 
-// A fixed-size run of samples, by value, so that it crosses the ring with no allocation; or, with `lost` > 0 and
-// `len` 0, a discontinuity marker: that many blocks were lost just before the next one
+/// A fixed-size run of samples, by value, so that it crosses the ring with no allocation; or, with `lost` > 0 and
+/// `len` 0, a discontinuity marker: that many blocks were lost just before the next one
 pub struct AudioBlock is Sendable {
+  /// Samples in use, at most 320; 0 marks a gap or a flush point.
   pub len: u32;
+  /// For a gap marker, how many blocks were lost before the next one.
   pub lost: u64;
-  pub gen: u32;               // the playback generation it was made for (SpeakerSink.cutOff): 0 for capture
+  /// the playback generation it was made for (SpeakerSink.cutOff): 0 for capture
+  pub gen: u32;
+  /// The samples; only the first `len` count.
   pub samples: Array[f32, 320];
 
+  /// A block of no samples.
   pub fn empty() AudioBlock {
     AudioBlock(0u32, 0u64, 0u32, [
       0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
@@ -60,7 +65,7 @@ pub struct AudioBlock is Sendable {
       0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.])
   }
 
-  // A block of up to 320 samples of x from index `at`, made for playback generation `gen`
+  /// A block of up to 320 samples of x from index `at`, made for playback generation `gen`
   pub fn of(x: &Array[f32], at: usize, gen: u32) AudioBlock {
     var b = AudioBlock.empty();
     var n = 0usize;
@@ -73,22 +78,22 @@ pub struct AudioBlock is Sendable {
     b
   }
 
-  // A flush point (len 0, lost 0): the end of a sentence. SpeakerSink flushes SDL's converter there, and the block
-  // counts as played when what came before it has (voicewait.cone)
+  /// A flush point (len 0, lost 0): the end of a sentence. SpeakerSink flushes SDL's converter there, and the block
+  /// counts as played when what came before it has
   pub fn flushPoint(gen: u32) AudioBlock {
     var b = AudioBlock.empty();
     b.gen = gen;
     b
   }
 
-  // The marker for `lost` blocks dropped
+  /// The marker for `lost` blocks dropped
   pub fn gap(lost: u64) AudioBlock {
     var b = AudioBlock.empty();
     b.lost = lost;
     b
   }
 
-  // The samples it holds
+  /// The samples it holds
   pub fn view(self: &) &Array[f32] { mem.sliceFromParts(&samples[0usize] as *f32, usize.from(len)) }
 }
 
@@ -153,21 +158,21 @@ fn captureLoop(job: CaptureJob) i32 {
   0i32
 }
 
-// A stream of audio blocks, walked by whoever consumes it (a VadStage, a SpeakerSink's `play`): an Ok is a block, an
-// Err a failure, the end None
+/// A stream of audio blocks, walked by whoever consumes it (a VadStage, a SpeakerSink's `play`): an Ok is a block, an
+/// Err a failure, the end None
 pub alias AudioBlockGen = Uni[actors.AsyncIterator[Result[AudioBlock, AnyError]] + Sendable];
 
-// A microphone as a stream of AudioBlocks. `start` takes the opened Microphone and answers the MicSource and the
-// stream of its blocks (an `AudioBlockGen`, walked by one consumer). `stop` ends the capture thread and closes the
-// microphone.
+/// A microphone as a stream of AudioBlocks. `start` takes the opened Microphone and answers the MicSource and the
+/// stream of its blocks (an `AudioBlockGen`, walked by one consumer). `stop` ends the capture thread and closes the
+/// microphone.
 pub struct MicSource {
   worker: Option[thread.Thread[i32]];
   stopFlag: Arc[imm, Atomic[u32]];
   counts: Arc[imm, MicCounts];
 
-  // chunkMs: the length of a block (20 is the design's; at most 320 samples at the microphone's rate); ringBlocks:
-  // the ring's slots; keep: the blocks the latest-cell keeps while no `next()` waits (1 is the strict cell: only
-  // the newest)
+  /// chunkMs: the length of a block (20 is the design's; at most 320 samples at the microphone's rate); ringBlocks:
+  /// the ring's slots; keep: the blocks the latest-cell keeps while no `next()` waits (1 is the strict cell: only
+  /// the newest)
   pub fn start(mic: Microphone, chunkMs: u32, ringBlocks: u32, keep: u32) MicSource, AudioBlockGen {
     var chunk = usize.from(mic.rate) * usize.from(chunkMs) / 1000usize;
     if chunk > BLOCK_SAMPLES { chunk = BLOCK_SAMPLES; }
@@ -180,8 +185,8 @@ pub struct MicSource {
     MicSource(Some[thread.Thread[i32]](t), stopFlag, counts), g
   }
 
-  // Stop capturing: the thread ends the stream (the attendant sends the sink its end once the last block is
-  // through), closes the microphone, and is joined. Answers the thread's status (0)
+  /// Stop capturing: the thread ends the stream (the attendant sends the sink its end once the last block is
+  /// through), closes the microphone, and is joined. Answers the thread's status (0)
   pub fn stop(self: &uni) i32 {
     stopFlag.store(1u32);
     var w: Option[thread.Thread[i32]] = None;
@@ -194,30 +199,30 @@ pub struct MicSource {
     status
   }
 
-  // Blocks the capture thread pushed on the ring
+  /// Blocks the capture thread pushed on the ring
   pub fn captured(self: &) u64 { counts.captured.load() }
-  // Blocks lost: the newest at a full ring, the oldest at the attendant (as of the capture thread's last look)
+  /// Blocks lost: the newest at a full ring, the oldest at the attendant (as of the capture thread's last look)
   pub fn dropped(self: &) u64 { counts.dropped.load() }
-  // Blocks the attendant passed on
+  /// Blocks the attendant passed on
   pub fn passed(self: &) u64 { counts.passed.load() }
-  // Discontinuity markers sent
+  /// Discontinuity markers sent
   pub fn markers(self: &) u64 { counts.markers.load() }
 }
 
 // ---- VadStage: AudioBlocks in, utterances out ----
 
-// A stream of utterances, walked by one consumer: an Ok is an utterance, an Err a failure, the end None
+/// A stream of utterances, walked by one consumer: an Ok is an utterance, an Err a failure, the end None
 pub alias UtteranceGen = Uni[actors.AsyncIterator[Result[Utterance, AnyError]] + Sendable];
 
-// Walks an AudioBlockGen into a Vad, one block at a time (one `next()` outstanding), and keeps the utterances it finds
-// until the consumer's generator asks. It reads blocks whether or not anyone waits for utterances (the detector's
-// state, published to the probe, must keep up with the microphone), so what the consumer has not taken waits here. A
-// marker (a block with `lost` > 0) ends the utterance in progress, as `Vad.flush`; the next block starts a fresh
-// one. `vadStream` makes it and the utterances' generator; `start` gives it the blocks.
-//
-// A STOP is seen when the step in hand answers: `stop`, or the consumer dropping the utterances' generator, drops the
-// block generator (which tells its producer) then. The generator for the utterances ends with a None once the blocks
-// have, and every utterance found has gone through.
+/// Walks an AudioBlockGen into a Vad, one block at a time (one `next()` outstanding), and keeps the utterances it finds
+/// until the consumer's generator asks. It reads blocks whether or not anyone waits for utterances (the detector's
+/// state, published to the probe, must keep up with the microphone), so what the consumer has not taken waits here. A
+/// marker (a block with `lost` > 0) ends the utterance in progress, as `Vad.flush`; the next block starts a fresh
+/// one. `vadStream` makes it and the utterances' generator; `start` gives it the blocks.
+///
+/// A STOP is seen when the step in hand answers: `stop`, or the consumer dropping the utterances' generator, drops the
+/// block generator (which tells its producer) then. The generator for the utterances ends with a None once the blocks
+/// have, and every utterance found has gone through.
 pub actor VadStage {
   vad: Vad;
   src: Option[AudioBlockGen];
@@ -229,18 +234,19 @@ pub actor VadStage {
   pumping: bool;
   over: bool;                     // stopped, or the consumer let go: no more blocks are taken
 
+  /// Make a stage that detects speech with the settings `cfg`.
   pub fn init(self: &new, cfg: VadConfig) {
     *self = Self(vad: Vad.make(cfg), src: None[AudioBlockGen], probe: None[VadProbe], ready: Deque[Utterance](),
       waiting: None[actors.ReplyOf[Option[Result[Utterance, AnyError]]]], ended: false, failure: None[AnyError],
       pumping: false, over: false);
   }
 
-  // Publish the detector's state after every block into `p`, and take its threshold scale from it (voicewait.cone)
+  /// Publish the detector's state after every block into `p`, and take its threshold scale from it
   pub async fn watch(self, p: VadProbe) {
     probe = Some[VadProbe](p);
   }
 
-  // The blocks to walk
+  /// The blocks to walk
   pub async fn start(self, blocks: AudioBlockGen) {
     if over { return; }
     src = Some[AudioBlockGen](blocks);
@@ -248,8 +254,8 @@ pub actor VadStage {
     me.pump();
   }
 
-  // Stop reading blocks: the utterances found so far are still given, and then the generator's end (None for Finished;
-  // an Err holding the failure)
+  /// Stop reading blocks: the utterances found so far are still given, and then the generator's end (None for Finished;
+  /// an Err holding the failure)
   pub async fn stop(self, why: Ending) {
     if over { return; }
     over = true;
@@ -329,7 +335,7 @@ pub actor VadStage {
     self.serve();
   }
 
-  // The consumer's next utterance
+  /// The consumer's next utterance
   pub async fn pull(self) Option[Result[Utterance, AnyError]] {
     let me = selfactor;
     await actors.Awaitable[Option[Result[Utterance, AnyError]]].make(
@@ -364,7 +370,7 @@ pub actor VadStage {
     }
   }
 
-  // The consumer let the utterances go before their end: no more blocks are taken, and the block generator is dropped
+  /// The consumer let the utterances go before their end: no more blocks are taken, and the block generator is dropped
   pub async fn letGo(self) {
     if over && ended { return; }
     over = true;
@@ -408,8 +414,8 @@ async fn utterances(stage: VadStage, var guard: UtteranceGuard) yields Result[Ut
   }
 }
 
-// A VadStage and the stream of the utterances it finds. Watch it with a VadProbe if you like, then give it the blocks
-// with `start`
+/// A VadStage and the stream of the utterances it finds. Watch it with a VadProbe if you like, then give it the blocks
+/// with `start`
 pub fn vadStream(cfg: VadConfig) VadStage, UtteranceGen {
   let stage = VadStage(cfg);
   let g = Uni(utterances(stage.clone(), UtteranceGuard(stage.clone(), false)));

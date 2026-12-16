@@ -24,71 +24,106 @@
 //    20 21 22 a quaternion spring's progress, rate and angle
 //    23 the goal change count seen
 
+/// How many numbers of state each node of a running animator has.
 pub const SLOT = 24usize;
 
+/// Started for a later moment and not yet begun.
 pub const ST_WAITING = 0u32;
+/// Running.
 pub const ST_RUNNING = 1u32;
+/// Ended and about to be removed.
 pub const ST_DONE = 2u32;
+/// Removed.
 pub const ST_REMOVED = 3u32;
-// ended, pure, and kept (holding its end value) as the field's most recent
-// animator until a later start on the field supersedes it: not in the
-// registry as far as a handle is concerned, but time moving backward before
-// its end brings it back
+/// ended, pure, and kept (holding its end value) as the field's most recent
+/// animator until a later start on the field supersedes it: not in the
+/// registry as far as a handle is concerned, but time moving backward before
+/// its end brings it back
 pub const ST_RETIRED = 4u32;
 
+/// An animator began.
 pub const EV_STARTED = 0u32;
+/// An animator ended; `AnimEvent.reason` says why.
 pub const EV_ENDED = 1u32;
+/// An animator finished an iteration and began another; `count` iterations are done.
 pub const EV_REPEATED = 2u32;
+/// A marker of a clip was crossed.
 pub const EV_MARKER = 3u32;
 
-// Why an animator ended
+/// Why an animator ended
 pub const END_FINISHED = 0u32;
+/// Taken out by `Animators.stop`.
 pub const END_STOPPED = 1u32;
+/// Taken over by a later start on one of its fields.
 pub const END_SUPERSEDED = 2u32;
 
-// Something that happened to a running animator. 'handle' is its handle.
-// A marker carries the marker's id, argument and the clip time it is at; a
-// repeat the number of iterations completed (count); an end its reason.
+/// Something that happened to a running animator. `handle` is its handle.
+/// A marker carries the marker's id, argument and the clip time it is at; a
+/// repeat the number of iterations completed (count); an end its reason.
 pub struct AnimEvent {
+  /// which event: `EV_STARTED`, `EV_ENDED`, `EV_REPEATED` or `EV_MARKER`
   pub kind: u32;
+  /// the animator's handle
   pub handle: u32;
+  /// a marker's id
   pub id: u32;
+  /// a marker's argument
   pub arg: f32;
+  /// the clip time a marker is at
   pub time: f32;
+  /// the iterations completed, for a repeat
   pub count: u32;
+  /// why it ended: `END_FINISHED`, `END_STOPPED` or `END_SUPERSEDED`
   pub reason: u32;
 }
 
+/// An event of `kind` for the animator `handle`, with the rest zero.
 pub fn newEvent(kind: u32, handle: u32) AnimEvent {
   AnimEvent(kind, handle, 0u32, 0., 0., 0u32, 0u32)
 }
 
+/// One animator in the registry: its animation, its clock and state, and the fields it writes.
 pub struct Running {
+  /// its handle
   pub id: u32;
+  /// the animation (a private copy)
   pub root: Anim;
+  /// the registry's time it starts at
   pub startAt: f64;
+  /// its own clock, seconds since it began
   pub clock: f64;
+  /// the clock at the last step
   pub prevClock: f64;
+  /// the speed of the clock
   pub rate: f32;
+  /// true while its clock is held
   pub paused: bool;
+  /// `ST_WAITING`, `ST_RUNNING`, `ST_DONE`, `ST_REMOVED` or `ST_RETIRED`
   pub status: u32;
+  /// `SLOT` numbers of state for each node
   pub state: List[f32];
+  /// the goals the host has set, by slot
   pub goals: List[Value];
+  /// how many goals have been set on each slot
   pub goalSeq: List[u32];
-  // the fields it writes: (target << 32) | property, each once
+  /// the fields it writes: (target << 32) | property, each once
   pub keys: List[u64];
-  // it has taken the fields it writes (when it began)
+  /// it has taken the fields it writes (when it began)
   pub claimed: bool;
-  // when it finished, in the registry's time, and its own clock then: where
-  // it can be put back from if time runs backward
+  /// when it finished, in the registry's time, and its own clock then: where
+  /// it can be put back from if time runs backward
   pub doneAt: f64;
+  /// its clock when it finished
   pub doneClock: f64;
-  // what each of its fields held when it took them (parallel to 'keys'), the
-  // value they go back to if time runs back to before its start
+  /// what each of its fields held when it took them (parallel to `keys`), the
+  /// value they go back to if time runs back to before its start
   pub befores: List[Value];
+  /// whether each field had a value to go back to
   pub befHas: List[bool];
+  /// true once `befores` has been captured
   pub beforeSet: bool;
 
+  /// A running animator for `root`, starting at `startAt` with `status`.
   pub fn make(id: u32, root: &Anim, startAt: f64, status: u32) Running {
     var st = List[f32]();
     var i = 0usize;
@@ -102,6 +137,7 @@ pub struct Running {
   }
 }
 
+/// The key of a field: the target in the upper 32 bits, the property in the lower.
 pub fn keyOf(target: u32, prop: u32) u64 { u64.from(target) * 4294967296u64 + u64.from(prop) }
 
 fn addKey(out: &uni List[u64], k: u64) {
@@ -113,7 +149,7 @@ fn addKey(out: &uni List[u64], k: u64) {
   out.push(k);
 }
 
-// Every field a tree can write
+/// Every field a tree can write
 pub fn gatherKeys(a: &Anim, out: &uni List[u64]) {
   match a {
     case let Group(g) {
@@ -155,6 +191,7 @@ fn toOf(a: &Anim) Value {
 }
 
 
+/// Number `i` of a list, for the state arrays.
 pub fn ldf(l: &List[f32], i: usize) f32 { *l[i] }
 
 fn stValue(r: &Running, o: usize, kind: u32) Value {
@@ -186,13 +223,20 @@ fn goalSeqOf(r: &Running, a: &Anim) f32 { seqOfSlot(r, slotOf(a)) }
 // ---------------------------------------------------------------------------
 // Phase
 
+/// The time is before the node's delay.
 pub const PH_BEFORE = 0u32;
+/// The time is inside the node's iterations.
 pub const PH_ACTIVE = 1u32;
+/// The time is after the node ends.
 pub const PH_AFTER = 2u32;
 
+/// Where a time falls in a node: before, active or after, the time in the node's own iteration, and the progress through it.
 pub struct Phase {
+  /// `PH_BEFORE`, `PH_ACTIVE` or `PH_AFTER`
   pub state: u32;
+  /// the time within the current iteration, seconds
   pub loc: f64;
+  /// the progress through the current iteration, 0 to 1
   pub u: f64;
 }
 
@@ -205,6 +249,7 @@ fn dirMap(dir: u32, k: f64, p: f64, d: f64) f64 {
   p
 }
 
+/// The `Phase` of animator `a` at time `t` in its parent's timeline.
 pub fn phaseOf(a: &Anim, t: f64) Phase {
   let r = a.rateOf();
   let u = (t - f64.from(a.delay)) * r;
@@ -240,8 +285,8 @@ fn kidIndex(a: &Anim, ix: usize, i: usize) usize {
 }
 
 
-// The node has run its course at time t (see the header of animators.cone for
-// the stepped kinds)
+/// The node has run its course at time t (see the package guide for the
+/// stepped kinds)
 pub fn nodeFinished(r: &Running, a: &Anim, ix: usize, t: f64) bool {
   let ph = phaseOf(a, t);
   if ph.state == PH_BEFORE { return false; }
@@ -270,18 +315,25 @@ pub fn nodeFinished(r: &Running, a: &Anim, ix: usize, t: f64) bool {
 // ---------------------------------------------------------------------------
 // What an animator writes
 
-// A value an animator writes to a field at one instant. A run writes its
-// nodes in tree order, so for a field two of its nodes write at once the
-// later wins.
+/// A value an animator writes to a field at one instant. A run writes its
+/// nodes in tree order, so for a field two of its nodes write at once the
+/// later wins.
 pub struct Emit {
+  /// the target written
   pub target: u32;
+  /// the property written
   pub prop: u32;
+  /// the value written
   pub value: Value;
 }
 
+/// Limits what a walk collects to one field.
 pub struct Filter {
+  /// true to collect only the field named; false to collect all
   pub on: bool;
+  /// the field's target
   pub target: u32;
+  /// the field's property
   pub prop: u32;
 }
 
@@ -309,9 +361,9 @@ fn springAt(r: &Running, kind: u32, zeta: f32, omega: f32, o: usize, tl: f32) Va
   v
 }
 
-// Walk a node and push what it writes at time t (in its parent's timeline).
-// 'force' makes an ended node write its end whatever its hold says (the last
-// write of a run is its end).
+/// Walk a node and push what it writes at time t (in its parent's timeline).
+/// `force` makes an ended node write its end whatever its hold says (the last
+/// write of a run is its end).
 pub fn collectNode(r: &Running, a: &Anim, ix: usize, t: f64, force: bool, filt: &Filter, out: &uni List[Emit]) {
   let ph = phaseOf(a, t);
   if ph.state == PH_BEFORE && (a.hold & HOLD_START) == 0u32 { return; }
@@ -382,7 +434,7 @@ pub fn collectNode(r: &Running, a: &Anim, ix: usize, t: f64, force: bool, filt: 
   }
 }
 
-// What the running animator writes now
+/// What the running animator writes now
 pub fn collectRun(r: &Running, force: bool, filt: &Filter, out: &uni List[Emit]) {
   collectNode(r, &r.root,0usize, r.clock, force, filt, out);
 }
@@ -390,24 +442,38 @@ pub fn collectRun(r: &Running, force: bool, filt: &Filter, out: &uni List[Emit])
 // ---------------------------------------------------------------------------
 // Initialisation
 
+/// A pending node that is a transition.
 pub const PK_TRANSITION = 0u32;
+/// A pending node that is a chase.
 pub const PK_CHASE = 1u32;
+/// A pending node that is a spring.
 pub const PK_SPRING = 2u32;
 
-// A node that must capture something when it begins
+/// A node that must capture something when it begins
 pub struct Pend {
+  /// the node's number in the tree
   pub ix: usize;
+  /// `PK_TRANSITION`, `PK_CHASE` or `PK_SPRING`
   pub kind: u32;
+  /// the field's target
   pub target: u32;
+  /// the field's property
   pub prop: u32;
+  /// the type of the value
   pub vkind: u32;
+  /// true when the node has its own start value
   pub hasFrom: bool;
+  /// the start value
   pub from: Value;
+  /// the end value or goal
   pub to: Value;
+  /// true to start with the field's velocity
   pub inheritVel: bool;
+  /// the goal slot
   pub slot: u32;
 }
 
+/// Push the nodes of the tree that must capture a field's value when they begin, at time `t`.
 pub fn findPending(r: &Running, a: &Anim, ix: usize, t: f64, out: &uni List[Pend]) {
   if (a.flags & F_NEEDS_INIT) == 0u32 { return; }
   let ph = phaseOf(a, t);
@@ -439,8 +505,8 @@ pub fn findPending(r: &Running, a: &Anim, ix: usize, t: f64, out: &uni List[Pend
   }
 }
 
-// Set the state of a pending node: 'shown' is what its field shows now (if
-// 'hasShown'), 'vel' how fast it is changing
+/// Set the state of a pending node: `shown` is what its field shows now (if
+/// `hasShown`), `vel` how fast it is changing
 pub fn applyPending(r: &mut Running, p: &Pend, hasShown: bool, shown: Value, vel: Value) {
   let o = p.ix * SLOT;
   var from = p.from;
@@ -465,8 +531,8 @@ pub fn applyPending(r: &mut Running, p: &Pend, hasShown: bool, shown: Value, vel
 // ---------------------------------------------------------------------------
 // Pure or not
 
-// No part of the running animator needs stepping or has been retargeted: its
-// whole output is a function of its start moment and its parameters
+/// No part of the running animator needs stepping or has been retargeted: its
+/// whole output is a function of its start moment and its parameters
 pub fn nodePure(r: &Running, a: &Anim, ix: usize) bool {
   match a {
     case is Chase { false }
@@ -593,8 +659,8 @@ fn retargetSpring(r: &mut Running, kind: u32, zeta: f32, omega: f32, o: usize, c
   stSet(r, o + 17usize, c);
 }
 
-// Advance a node over its parent's time t0 to t1: step the stepped parts
-// forward (if 'step') and raise the markers crossed (if 'markers'), either way
+/// Advance a node over its parent's time t0 to t1: step the stepped parts
+/// forward (if `step`) and raise the markers crossed (if `markers`), either way
 pub fn advanceNode(r: &mut Running, a: &Anim, ix: usize, t0: f64, t1: f64, step: bool, markers: bool, evs: &mut List[AnimEvent]) {
   if (a.flags & (F_STEPPED | F_MARKERS)) == 0u32 { return; }
   let rt = a.rateOf();
@@ -667,9 +733,9 @@ pub fn advanceNode(r: &mut Running, a: &Anim, ix: usize, t0: f64, t1: f64, step:
   }
 }
 
-// The iterations the root completed moving from internal time u0 to u1
-// (forward), for 'repeated' events: the counts, one per iteration boundary
-// crossed that is not the end
+/// The iterations the root completed moving from internal time u0 to u1
+/// (forward), for `repeated` events: the counts, one per iteration boundary
+/// crossed that is not the end
 pub fn repeatsCrossed(a: &Anim, t0: f64, t1: f64, evs: &mut List[AnimEvent], handle: u32) {
   if a.isStepped() { return; }
   let d = f64.from(a.life);

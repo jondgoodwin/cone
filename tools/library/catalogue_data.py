@@ -112,9 +112,8 @@ DOMAINS = [
  ("regions", "Regions and collections", "Where values live and how they are kept: homogeneous collections and pools, and the regions that hold many kinds.", [
   ("Homogeneous: collections, pools and buffers", [
    ("collections", "A growable list, an owned string, dictionaries, a set, a fixed-length bit set, a double-ended queue and a column-per-field SoaList."),
-   ("pool", "A generational pool: values of one type in slots, handed back as Refs that go stale when the slot is reused."),
-   ("pools", "Sets of records that holders elsewhere name by a handle; GenPool[T] is the default kind."),
-   ("slots", "A compatibility shim: SlotTable and Slot are now aliases for pools' GenPool and Handle."),
+   ("pool", "The older generational pool, Pool[T] and Ref[T], still built but going; new code uses pools."),
+   ("pools", "Sets of records that holders elsewhere name by a handle, so a stale handle reaches nothing: GenPool[T] is the default kind, DensePool[T] keeps its rows contiguous for walking, and IdPool is bare u32 ids with no values."),
    ("iobuf", "Owned buffers for I/O, lent to an operation by moving them."),
    ("bufpool", "The buffer pool: a static region of power-of-two buffers."),
   ]),
@@ -139,6 +138,7 @@ DOMAINS = [
   ("The program and its machine", [
    ("env", "The process's environment: its arguments and environment variables, read, set and removed."),
    ("args", "A program's command line: a declared parser (options, typed values, defaults, generated help and errors) over a small lexer."),
+   ("config", "Layered settings for a server: defaults, a TOML file, environment variables and the command line, with typed reads whose errors name the key and the layer."),
    ("process", "Run another program and wait for it with its output captured; this program's own arguments and path."),
    ("signals", "Ctrl-C and terminate as a flag the program looks at, or as a request to shut down, so it can end cleanly."),
   ]),
@@ -156,6 +156,7 @@ DOMAINS = [
    ("sync", "What threads share safely: Arc, the futex, Mutex, Rwlock, Condvar, Semaphore and Once."),
    ("actors", "The runtime Cone's actors run on: mailboxes, behaviours and worker threads."),
    ("cancelgroups", "The one carrier of \"stop this work\" for all of Cone's concurrency."),
+   ("retry", "Backoff policies with jitter, and a retry helper with a deadline, for calls that fail now and then."),
   ]),
  ]),
  ("streaming", "Networking and streaming", "Streams first, then what is streamed: the asynchronous I/O runtime, HTTP, files, archives, compression and messages.", [
@@ -169,6 +170,7 @@ DOMAINS = [
    ("ioerror", "What went wrong with I/O, the same on every system."),
    ("timewheel", "The timers of the async I/O runtime, cheap to arm and to cancel."),
    ("diag", "The async I/O runtime's diagnostics records: where the time went."),
+   ("metrics", "Lock-free counters, gauges and histograms with labels, and a Prometheus text exposition for scraping."),
   ]),
   ("HTTP and its clients", [
    ("http", "HTTP's messages as data, the same for every version of the protocol."),
@@ -178,6 +180,7 @@ DOMAINS = [
    ("quic", "QUIC version 1 (RFC 9000) over ngtcp2, sans-IO."),
    ("h3driver", "HTTP/3 over real UDP: joins quic and http3 to sockets on an iocore Loop."),
    ("httpconn", "HTTP/1.1 and HTTP/2 connections over the completion loop, client and server."),
+   ("sendshare", "One server-wide send share for HTTP/2 and HTTP/3 connections: a floor each, FIFO waiting, stall deadline."),
    ("httpclient", "HTTP fetched by URL in one call, with pooled connections."),
    ("actorhttp", "HTTP and HTTPS an actor awaits."),
    ("httpdecode", "An HTTP body decoded as it arrives (gzip, deflate, zstd, br)."),

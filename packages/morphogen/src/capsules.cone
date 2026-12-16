@@ -15,13 +15,24 @@
 // view, but a point finds them only once the set is built again. Before
 // 'build', or for a set built empty, the view asks every capsule.
 
+/// The owner of a field of many tapered capsules: their ends, radii and chains, and the grid of buckets that finds the ones near a point.
+/// [`CapsuleSet.view`] gives the field itself (an `sdf.Capsules`) to evaluate. `add` starts a chain of one capsule and `extend` continues the last one's.
+/// A chain is hard-unioned, so a strand of segments end to end has no bulge at its joints; chains are smooth-unioned, so forks and crossings fuse.
+/// Call `build` after adding to sort the capsules into buckets: capsules added after it are in the view, but a point finds them only once the set is built again.
 pub struct CapsuleSet {
+  /// Each capsule's first end.
   pub a: List[Vec3];
+  /// Each capsule's second end.
   pub b: List[Vec3];
+  /// The radius at each capsule's first end.
   pub ra: List[f32];
+  /// The radius at each capsule's second end.
   pub rb: List[f32];
-  pub chain: List[u32];   // capsules of one chain are hard-unioned ('extend')
+  /// Capsules of one chain are hard-unioned (`extend`).
+  pub chain: List[u32];
+  /// How far the fillets between chains reach.
   pub blend: f32;
+  /// The margin of the buckets: how far past a capsule a bucket still lists it.
   pub reach: f32;
   // Each capsule's bounding ball, for skipping it
   centre: List[Vec3];
@@ -32,33 +43,34 @@ pub struct CapsuleSet {
   start: List[u32];
   items: List[u32];
 
-  // An empty set, its fillets reaching 'blend', its buckets' margin 'reach'
+  /// An empty set, its fillets reaching `blend`, its buckets' margin `reach`
   pub fn make(blend: f32, reach: f32) CapsuleSet {
     CapsuleSet(List[Vec3](), List[Vec3](), List[f32](), List[f32](), List[u32](),
       blend, reach, List[Vec3](), List[f32](), sdf.CapsuleGrid.none(), List[u32](), List[u32]())
   }
 
+  /// How many capsules the set holds.
   pub fn count(self: &) usize { a.len() }
 
-  // The field: a view of the capsules and the grid as they are now
+  /// The field: a view of the capsules and the grid as they are now
   pub fn view(self: &) sdf.Capsules {
     sdf.Capsules(a.view(), b.view(), ra.view(), rb.view(), chain.view(), centre.view(), radius.view(),
       start.view(), items.view(), grid, blend, reach)
   }
 
-  // The box holding every capsule (empty if there are none)
+  /// The box holding every capsule (empty if there are none)
   pub fn bounds(self: &) Aabb3 { self.view().bounds() }
 
-  // A tapered capsule from 'from' (radius 'fromRadius') to 'to' (radius
-  // 'toRadius'), a chain of its own
+  /// A tapered capsule from `from` (radius `fromRadius`) to `to` (radius
+  /// `toRadius`), a chain of its own
   pub fn add(self: &uni, from: Vec3, to: Vec3, fromRadius: f32, toRadius: f32) {
     let n = self.chain.len();
     self.push(from, to, fromRadius, toRadius, if n == 0usize { 0u32 } else { *self.chain[n - 1usize] + 1u32 });
   }
 
-  // A tapered capsule added to the last one's chain: hard-unioned with it,
-  // so a strand of segments meeting end to end has no bulge at its joints
-  // (the first capsule starts a chain)
+  /// A tapered capsule added to the last one's chain: hard-unioned with it,
+  /// so a strand of segments meeting end to end has no bulge at its joints
+  /// (the first capsule starts a chain)
   pub fn extend(self: &uni, from: Vec3, to: Vec3, fromRadius: f32, toRadius: f32) {
     let n = self.chain.len();
     self.push(from, to, fromRadius, toRadius, if n == 0usize { 0u32 } else { *self.chain[n - 1usize] });
@@ -74,9 +86,9 @@ pub struct CapsuleSet {
     self.radius.push(sdf.capsuleBallRadius(from, to, fromRadius, toRadius));
   }
 
-  // The grid built over the capsules, in buckets 'cell' a side: a bucket
-  // lists, in the order added, every capsule whose box grown by 'reach'
-  // meets it
+  /// The grid built over the capsules, in buckets `cell` a side: a bucket
+  /// lists, in the order added, every capsule whose box grown by `reach`
+  /// meets it
   pub fn build(self: &uni, cell: f32) {
     let n = self.a.len();
     self.grid = sdf.CapsuleGrid.none();
