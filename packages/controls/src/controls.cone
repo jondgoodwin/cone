@@ -1,43 +1,48 @@
-// The controls package: cameras steered by input. A controller reads the
-// input package's actions, never a device, and gives back a Pose: where the
-// camera is and which way it faces. The program applies the pose to what it
-// draws with (render's Camera: 'camera.origin = pose.origin;
-// camera.orientation = pose.orientation'), so the controller owns no camera,
-// and a camera that is one day a part attached to another (through
-// someone's eyes, following someone) changes only who applies the pose, and
-// in whose coordinates: a pose is relative to whatever the program places it
-// in (render's Camera already follows a placement, from an eye).
-//
-// - Orbit: round a target. A drag with the left button turns it, the wheel
-//   zooms (each notch away from the user 10 % nearer), a drag with the
-//   right or middle button pans the target across the view.
-// - Fly: free. W, A, S, D move forward, left, back and right along the
-//   view (by scancode, so they are the same keys on AZERTY), Space rises,
-//   Ctrl sinks, and the mouse looks (in relative mode, which the program
-//   switches on: 'wantsRelativeMouse').
-// - CameraControls: both, and C toggles between them, the new one taking
-//   the view the old one left.
-//
-//   mut ctx = Context();
-//   imm actions = CameraActions.bind(&mut ctx);       // the standard bindings
-//   mut controls = CameraControls.make(actions, Orbit.fromEye(eye, target), &mut ctx);
-//   ... each frame, the events drained into 'input' and 'ctx.update(&input)':
-//   controls.update(&mut ctx, dt);                      // just before the view is built
-//   imm pose = controls.pose();
-//   camera.origin = pose.origin;
-//   camera.orientation = pose.orientation;
-//
-// Look is applied as late as possible: 'update' is meant to be called just
-// before the view matrix is built, after everything else of the frame that
-// does not depend on the camera, so the newest input moves it.
-//
-// Conventions are geomath's: right-handed, y up, a camera looking down its
-// own -z; angles in radians. A yaw of 0 looks down -z (an orbit's eye is on
-// the target's +z side); a yaw turns about +y, counterclockwise seen from
-// above. An orbit's pitch is its eye's height above the target's horizon; a
-// fly camera's pitch is how far it looks up. Each is kept within
-// MAX_PITCH of level, short of straight up or down, where 'lookAt' has no
-// sideways.
+//! Cameras steered by input.
+//!
+//! A controller reads the `input` package's actions, never a device, and gives back a [`Pose`]: where the camera is and
+//! which way it faces. The program applies the pose to what it draws with (render's `Camera`: `camera.origin = pose.origin;
+//! camera.orientation = pose.orientation`), so the controller owns no camera, and a camera that is one day a part attached
+//! to another (through someone's eyes, following someone) changes only who applies the pose, and in whose coordinates: a
+//! pose is relative to whatever the program places it in.
+//!
+//! - [`Orbit`]: round a target. A drag with the left button turns it, the wheel zooms (each notch away from the user 10 %
+//!   nearer), a drag with the right or middle button pans the target across the view.
+//! - [`Fly`]: free. W, A, S, D move forward, left, back and right along the view (by scancode, so they are the same keys
+//!   on AZERTY), Space rises, Ctrl sinks, and the mouse looks (in relative mode, which the program switches on:
+//!   [`CameraControls.wantsRelativeMouse`]).
+//! - [`CameraControls`]: both, and C toggles between them, the new one taking the view the old one left.
+//!
+//! ```cone
+//! mod app;
+//!
+//! import geomath use *;
+//! import input use *;
+//! import controls use *;
+//!
+//! fn main() i32 {
+//!   var input = Input();
+//!   var ctx = Context();
+//!   let actions = CameraActions.bind(&uni ctx);               // the standard bindings
+//!   var cam = CameraControls.make(actions, Orbit.fromEye(Vec3(0., 2., 10.), Vec3(0., 0., 0.)), &uni ctx);
+//!   // each frame: drain the events into `input`, then `ctx.update(&input)`, then
+//!   input.beginFrame();
+//!   ctx.update(&input);
+//!   cam.update(&uni ctx, 0.016);       // just before the view is built
+//!   let pose = cam.pose();             // apply pose.origin and pose.orientation to the camera
+//!   0i32
+//! }
+//! ```
+//!
+//! `update` is meant to be called just before the view matrix is built, after everything else of the frame that does not
+//! depend on the camera, so the newest input moves the camera.
+//!
+//! ## Conventions
+//!
+//! Conventions are geomath's: right-handed, y up, a camera looking down its own -z; angles in radians. A yaw of 0 looks
+//! down -z (an orbit's eye is on the target's +z side); a yaw turns about +y, counterclockwise seen from above. An orbit's
+//! pitch is its eye's height above the target's horizon; a fly camera's pitch is how far it looks up. Each is kept within
+//! [`MAX_PITCH`] of level, short of straight up or down, where `lookAt` has no sideways.
 
 mod controls;
 
@@ -46,7 +51,7 @@ import geomath use *;
 import input use *;
 import sdl;
 
-// How far from level a camera may look, short of a quarter turn
+/// How far from level a camera may look, short of a quarter turn
 pub const MAX_PITCH: f32 = 1.55;
 
 fn clampPitch(p: f32) f32 {
@@ -57,33 +62,35 @@ fn clampPitch(p: f32) f32 {
 
 // ---- The pose ----
 
-// Where a camera is, and which way it faces (its own -z forward, +y up)
+/// Where a camera is, and which way it faces (its own -z forward, +y up)
 pub struct Pose {
+  /// The camera's position
   pub origin: Vec3;
+  /// The camera's turn from looking down -z with +y up
   pub orientation: Quat;
 
-  // At 'origin', turned 'yaw' about +y and then tilted 'pitch' about its own
-  // +x: looking up by 'pitch', with no roll
+  /// At `origin`, turned `yaw` about +y and then tilted `pitch` about its own
+  /// +x: looking up by `pitch`, with no roll
   pub fn look(origin: Vec3, yaw: f32, pitch: f32) Pose {
     Pose(origin, Quat.angleAxis(yaw, Vec3(0., 1., 0.)) * Quat.angleAxis(pitch, Vec3(1., 0., 0.)))
   }
 
-  // The way it faces
+  /// The way it faces
   pub fn forward(self) Vec3 { orientation * Vec3(0., 0., -1.) }
 
-  // Its up
+  /// Its up
   pub fn up(self) Vec3 { orientation * Vec3(0., 1., 0.) }
 
-  // Its right
+  /// Its right
   pub fn right(self) Vec3 { orientation * Vec3(1., 0., 0.) }
 
-  // Its view matrix: world coordinates into the camera's, by geomath's
-  // Mat4.lookAt
+  /// Its view matrix: world coordinates into the camera's, by geomath's
+  /// Mat4.lookAt
   pub fn viewMatrix(self) Mat4 {
     Mat4.lookAt(origin, origin + self.forward(), self.up())
   }
 
-  // Where it is placed: the inverse of its view
+  /// Where it is placed: the inverse of its view
   pub fn placement(self) Mat4 { Mat4.fromTrs(origin, orientation, Vec3(1., 1., 1.)) }
 }
 
@@ -96,26 +103,36 @@ fn samePose(a: Pose, b: Pose) bool {
 
 // ---- Orbit ----
 
+/// A camera that goes round a target: a left-button drag turns it, the wheel zooms and a right or middle drag pans.
 pub struct Orbit {
-  pub target: Vec3;          // what it goes round
-  pub distance: f32;         // how far its eye is from the target
-  pub yaw: f32;              // radians: 0 has the eye on the target's +z side
-  pub pitch: f32;            // radians: the eye's height above the target's horizon
-  pub turnRate: f32;         // radians a window unit of the turn action
-  pub zoomRate: f32;         // the share of the distance a notch of zoom takes off
-  pub panRate: f32;          // the target's movement, a window unit of pan, per unit of distance
+  /// what it goes round
+  pub target: Vec3;
+  /// how far its eye is from the target
+  pub distance: f32;
+  /// radians: 0 has the eye on the target's +z side
+  pub yaw: f32;
+  /// radians: the eye's height above the target's horizon
+  pub pitch: f32;
+  /// radians a window unit of the turn action
+  pub turnRate: f32;
+  /// the share of the distance a notch of zoom takes off
+  pub zoomRate: f32;
+  /// the target's movement, a window unit of pan, per unit of distance
+  pub panRate: f32;
+  /// the nearest the eye may come to the target
   pub minDistance: f32;
+  /// the farthest the eye may go from the target
   pub maxDistance: f32;
 
-  // Round 'target', 'distance' away, at 'yaw' and 'pitch'; turning 0.005
-  // radians a window unit, 10 % nearer a notch, panning 0.0015 of the
-  // distance a unit (the program may fit that to the view: 'fitPan'),
-  // from 0.25 to 500 away
+  /// Round `target`, `distance` away, at `yaw` and `pitch`; turning 0.005
+  /// radians a window unit, 10 % nearer a notch, panning 0.0015 of the
+  /// distance a unit (the program may fit that to the view: `fitPan`),
+  /// from 0.25 to 500 away
   pub fn make(target: Vec3, distance: f32, yaw: f32, pitch: f32) Orbit {
     Orbit(target, distance, yaw, clampPitch(pitch), 0.005, 0.1, 0.0015, 0.25, 500.)
   }
 
-  // With its eye at 'eye', looking at 'target'
+  /// With its eye at `eye`, looking at `target`
   pub fn fromEye(eye: Vec3, target: Vec3) Orbit {
     let offset = eye - target;
     let d = offset.length();
@@ -123,14 +140,14 @@ pub struct Orbit {
     Orbit.make(target, d, atan2(offset.x, offset.z), asin(offset.y / d))
   }
 
-  // Pan so that a point at the target's depth follows the pointer: a view
-  // of vertical field 'fov' (radians), 'height' window units high
+  /// Pan so that a point at the target's depth follows the pointer: a view
+  /// of vertical field `fov` (radians), `height` window units high
   pub fn fitPan(self: &uni, fov: f32, height: f32) {
     if height > 0. { panRate = 2. * tan(fov * 0.5) / height; }
   }
 
-  // Put it at 'yaw', 'pitch' and 'distance' round 'target' (a view chosen
-  // by the program)
+  /// Put it at `yaw`, `pitch` and `distance` round `target` (a view chosen
+  /// by the program)
   pub fn frame(self: &uni, target: Vec3, distance: f32, yaw: f32, pitch: f32) {
     self.target = target;
     self.distance = distance;
@@ -138,66 +155,72 @@ pub struct Orbit {
     self.pitch = clampPitch(pitch);
   }
 
-  // Turn by a drag of ('dx', 'dy') window units: right takes the eye left
-  // round the target (the target turns with the pointer), down takes it up
+  /// Turn by a drag of (`dx`, `dy`) window units: right takes the eye left
+  /// round the target (the target turns with the pointer), down takes it up
   pub fn turn(self: &mut, dx: f32, dy: f32) {
     yaw = yaw - dx * turnRate;
     pitch = clampPitch(pitch + dy * turnRate);
   }
 
-  // Nearer by 'notches' (a notch away from the user is one)
+  /// Nearer by `notches` (a notch away from the user is one)
   pub fn zoom(self: &mut, notches: f32) {
     distance = distance * (1. - zoomRate).pow(notches);
     if distance < minDistance { distance = minDistance; }
     if distance > maxDistance { distance = maxDistance; }
   }
 
-  // Move the target by a drag of ('dx', 'dy') window units: the scene
-  // follows the pointer
+  /// Move the target by a drag of (`dx`, `dy`) window units: the scene
+  /// follows the pointer
   pub fn pan(self: &mut, dx: f32, dy: f32) {
     let p = self.pose();
     let scale = panRate * distance;
     target = target + p.right() * (-dx * scale) + p.up() * (dy * scale);
   }
 
-  // Where its eye is
+  /// Where its eye is
   pub fn eye(self: &) Vec3 {
     let c = cos(pitch);
     target + Vec3(sin(yaw) * c, sin(pitch), cos(yaw) * c) * distance
   }
 
-  // Its pose: at its eye, facing the target
+  /// Its pose: at its eye, facing the target
   pub fn pose(self: &) Pose { Pose.look(self.eye(), yaw, -pitch) }
 
-  // Its view matrix: lookAt from its eye to its target, y up
+  /// Its view matrix: lookAt from its eye to its target, y up
   pub fn viewMatrix(self: &) Mat4 { Mat4.lookAt(self.eye(), target, Vec3(0., 1., 0.)) }
 }
 
 // ---- Fly ----
 
+/// A free camera: W, A, S, D move it along its view, Space rises, Ctrl sinks, and the mouse looks.
 pub struct Fly {
+  /// where it is
   pub position: Vec3;
-  pub yaw: f32;              // radians: 0 looks down -z
-  pub pitch: f32;            // radians: how far it looks up
-  pub speed: f32;            // units a second
-  pub lookRate: f32;         // radians a window unit of look
+  /// radians: 0 looks down -z
+  pub yaw: f32;
+  /// radians: how far it looks up
+  pub pitch: f32;
+  /// units a second
+  pub speed: f32;
+  /// radians a window unit of look
+  pub lookRate: f32;
 
-  // At 'position', looking 'yaw' round and 'pitch' up; 4 units a second,
-  // looking 0.0025 radians a window unit
+  /// At `position`, looking `yaw` round and `pitch` up; 4 units a second,
+  /// looking 0.0025 radians a window unit
   pub fn make(position: Vec3, yaw: f32, pitch: f32) Fly {
     Fly(position, yaw, clampPitch(pitch), 4., 0.0025)
   }
 
-  // Look by a mouse movement of ('dx', 'dy') window units: right turns
-  // right, down looks down
+  /// Look by a mouse movement of (`dx`, `dy`) window units: right turns
+  /// right, down looks down
   pub fn look(self: &mut, dx: f32, dy: f32) {
     yaw = yaw - dx * lookRate;
     pitch = clampPitch(pitch - dy * lookRate);
   }
 
-  // Move for 'dt' seconds: 'strafe' right, 'ahead' forward (along the
-  // view, up or down as it looks), 'rise' up (along +y), each from -1 to
-  // 1; a diagonal no faster than straight
+  /// Move for `dt` seconds: `strafe` right, `ahead` forward (along the
+  /// view, up or down as it looks), `rise` up (along +y), each from -1 to
+  /// 1; a diagonal no faster than straight
   pub fn move(self: &mut, strafe: f32, ahead: f32, rise: f32, dt: f32) {
     let p = self.pose();
     var dir = p.right() * strafe + p.forward() * ahead + Vec3(0., rise, 0.);
@@ -206,9 +229,10 @@ pub struct Fly {
     position = position + dir * (speed * dt);
   }
 
+  /// Where it is and which way it faces
   pub fn pose(self: &) Pose { Pose.look(position, yaw, pitch) }
 
-  // Its view matrix: lookAt from its position along its view, y up
+  /// Its view matrix: lookAt from its position along its view, y up
   pub fn viewMatrix(self: &) Mat4 {
     let p = self.pose();
     Mat4.lookAt(position, position + p.forward(), Vec3(0., 1., 0.))
@@ -217,23 +241,31 @@ pub struct Fly {
 
 // ---- Both, on actions ----
 
-// CameraControls' modes
+/// CameraControls' orbit mode
 pub const ORBIT = 0;
+/// CameraControls' fly mode
 pub const FLY = 1;
 
-// The actions the cameras read
+/// The actions the cameras read
 pub struct CameraActions {
-  pub turn: Action;      // orbit: two axes, window units
-  pub pan: Action;       // orbit: two axes, window units
-  pub zoom: Action;      // orbit: one axis, notches
-  pub move: Action;      // fly: two axes, (right, forward), each -1 to 1
-  pub rise: Action;      // fly: one axis, -1 to 1
-  pub look: Action;      // fly: two axes, window units
-  pub toggle: Action;    // a button: orbit to fly and back
+  /// orbit: two axes, window units
+  pub turn: Action;
+  /// orbit: two axes, window units
+  pub pan: Action;
+  /// orbit: one axis, notches
+  pub zoom: Action;
+  /// fly: two axes, (right, forward), each -1 to 1
+  pub move: Action;
+  /// fly: one axis, -1 to 1
+  pub rise: Action;
+  /// fly: two axes, window units
+  pub look: Action;
+  /// a button: orbit to fly and back
+  pub toggle: Action;
 
-  // Make them in 'ctx', with the standard bindings: turn a left drag, pan a
-  // right or middle drag, zoom the wheel; move W, A, S, D, rise Space and
-  // sink left Ctrl, look the mouse; toggle C. Keys by scancode.
+  /// Make them in `ctx`, with the standard bindings: turn a left drag, pan a
+  /// right or middle drag, zoom the wheel; move W, A, S, D, rise Space and
+  /// sink left Ctrl, look the mouse; toggle C. Keys by scancode.
   pub fn bind(ctx: &uni Context) CameraActions {
     let turn = ctx.action("camera.turn", AXIS2);
     ctx.bind(turn, Binding.pointerDelta(1.).whileHeld(sdl.BUTTON_MASK_LEFT));
@@ -258,15 +290,19 @@ pub struct CameraActions {
   }
 }
 
-// An orbit camera and a fly camera, one of them in use
+/// An orbit camera and a fly camera, one of them in use
 pub struct CameraControls {
-  pub mode: i32;             // ORBIT or FLY
+  /// ORBIT or FLY
+  pub mode: i32;
+  /// the orbit camera
   pub orbit: Orbit;
+  /// the fly camera
   pub fly: Fly;
+  /// the actions both read
   pub actions: CameraActions;
 
-  // Orbiting as 'orbit' is, its actions made by 'CameraActions.bind' in
-  // 'ctx', the fly camera's switched off there
+  /// Orbiting as `orbit` is, its actions made by `CameraActions.bind` in
+  /// `ctx`, the fly camera's switched off there
   pub fn make(actions: CameraActions, orbit: Orbit, ctx: &uni Context) CameraControls {
     let p = orbit.eye();
     var c = CameraControls(ORBIT, orbit, Fly.make(p, orbit.yaw, -orbit.pitch), actions);
@@ -286,9 +322,9 @@ pub struct CameraControls {
     ctx.setEnabled(actions.toggle, true);
   }
 
-  // Change to 'to' (ORBIT or FLY), keeping the view: flying from where the
-  // orbit's eye was, facing as it faced; or orbiting, at the orbit's last
-  // distance, a target that far ahead of where the fly camera was
+  /// Change to `to` (ORBIT or FLY), keeping the view: flying from where the
+  /// orbit's eye was, facing as it faced; or orbiting, at the orbit's last
+  /// distance, a target that far ahead of where the fly camera was
   pub fn setMode(self: &mut, to: i32, ctx: &mut Context) {
     assertDebug(to == ORBIT || to == FLY);
     if to == mode { return; }
@@ -306,12 +342,12 @@ pub struct CameraControls {
     self.enableFor(ctx);
   }
 
-  // Whether the mouse should be in relative mode (the program asks SDL:
-  // sdl.SetWindowRelativeMouseMode): while flying
+  /// Whether the mouse should be in relative mode (the program asks SDL:
+  /// sdl.SetWindowRelativeMouseMode): while flying
   pub fn wantsRelativeMouse(self: &) bool { mode == FLY }
 
-  // Move by this frame's actions, over 'dt' seconds; call it just before
-  // the view is built. Answers whether the pose changed.
+  /// Move by this frame's actions, over `dt` seconds; call it just before
+  /// the view is built. Answers whether the pose changed.
   pub fn update(self: &mut, ctx: &mut Context, dt: f32) bool {
     let before = self.pose();
     if ctx.pressed(actions.toggle) {
@@ -334,12 +370,12 @@ pub struct CameraControls {
     !samePose(self.pose(), before)
   }
 
-  // The pose of the camera in use
+  /// The pose of the camera in use
   pub fn pose(self: &) Pose {
     if mode == ORBIT { orbit.pose() } else { fly.pose() }
   }
 
-  // The view matrix of the camera in use (geomath's Mat4.lookAt)
+  /// The view matrix of the camera in use (geomath's Mat4.lookAt)
   pub fn viewMatrix(self: &) Mat4 {
     if mode == ORBIT { orbit.viewMatrix() } else { fly.viewMatrix() }
   }
