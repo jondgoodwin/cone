@@ -697,7 +697,12 @@ An operator's rewrite (`x += 1`, `v <- (a, b)`) is a block whose temporaries
 live to its end (`FlagKeepTemps`), so `(&mut *p).n += 1` holds the lock
 through the write.
 
-**Generation** takes the lock as the conversion is generated
+**Generation** takes the lock as the conversion is generated. For core's `Rc`
+with core's `Rwcell`, whose acquire only tests and sets its own word, the
+counted copy's overflow check and the lock's check both run before either is
+stored (`genlLockGuard`, `Rc.aliasCheck`), so the guard's count costs nothing
+once LLVM folds the raise into its restore; any other region or lock takes
+the count first
 (`genlLockAcquire`: the header from the value pointer, `genlRegionHeader`;
 the lock its `PermField`; the acquiring method called on it) and gives it back
 first thing in an owner's release when the owner is a guard

@@ -818,7 +818,15 @@ What follows from that:
   (`genlLockAcquire`), and the guard's release calls the giving-back one first
   (`genlRegionDealiasPart`), both reaching it from the value pointer as a region
   method reaches the header ([references](../nodes/references.md), "Lock
-  permissions"). A guard's type lays its permission out as the lock
+  permissions"). **The count of a guard's copy comes after the checks** where
+  nothing can run between them (`genlLockGuard`): the copy's `Rc.aliasCheck`
+  (overflow, answering the count, which is told to LLVM to be at least 1), the
+  lock's acquire, then `aliasRef`, so no store stands before the lock's panic
+  and LLVM deletes the raise and its restore. It applies only to core's `Rc`
+  with core's `Rwcell` (`eachIsCore`): `Arc`, `Mutex`, `Rwlock` and a lock a
+  program writes take the count first, since their acquire may wait or run any
+  code, and that code may drop the owner. A guard's type lays its permission
+  out as the lock
   (`genlType`'s `PermTag` arm), so its header is the lock-managed one's. A
   hidden local guard is released at its borrow's last use by a statement flow
   put there (a `DropFlagNode` flagged `FlagLockGive`, `genlDealiasNode`): the
