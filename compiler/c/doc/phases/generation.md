@@ -825,7 +825,8 @@ What follows from that:
   and LLVM deletes the raise and its restore. It applies only to core's `Rc`
   with core's `Rwcell` (`eachIsCore`): `Arc`, `Mutex`, `Rwlock` and a lock a
   program writes take the count first, since their acquire may wait or run any
-  code, and that code may drop the owner. A guard's type lays its permission out as the lock
+  code, and that code may drop the owner. A guard's type lays its permission
+  out as the lock
   (`genlType`'s `PermTag` arm), so its header is the lock-managed one's. A
   hidden local guard is released at its borrow's last use by a statement flow
   put there (a `DropFlagNode` flagged `FlagLockGive`, `genlDealiasNode`): the

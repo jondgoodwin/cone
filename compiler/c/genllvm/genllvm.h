@@ -546,10 +546,12 @@ LLVMTypeRef genlGpuPointee(LLVMValueRef ptr);
 void genlRefTypeSetup(GenState *gen, RefNode *reftype);
 // Generate code that creates an allocated ref by allocating and initializing
 LLVMValueRef genlallocref(GenState *gen, RefNode *allocatenode);
+// Make the guard of a counted copy of core's Rc through core's Rwcell, with the
+// count raised after both checks; NULL where that does not apply (genlalloc.c)
+LLVMValueRef genlLockGuard(GenState *gen, INode *operand, RefNode *guardtype, INode *site);
 // Take the lock a guard's type names (FlagLockAcquire), in the header of the
 // value 'ref' points at; answer 'ref', the guard. 'site' is the borrow, whose
 // file and line a lock's acquiring method may ask for
-LLVMValueRef genlLockGuard(GenState *gen, INode *operand, RefNode *guardtype, INode *site);
 LLVMValueRef genlLockAcquire(GenState *gen, LLVMValueRef ref, RefNode *guardtype, INode *site);
 // Progressively dealias or drop all declared variables in nodes list
 void genlDealiasNodes(GenState *gen, Nodes *nodes);

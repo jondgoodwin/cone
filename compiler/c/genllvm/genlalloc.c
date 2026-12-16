@@ -1168,8 +1168,9 @@ LLVMValueRef genlLockGuard(GenState *gen, INode *operand, RefNode *guardtype, IN
         return NULL;
     RefCountNode *count = (RefCountNode *)operand;
     RefNode *reftype = (RefNode *)iexpGetTypeDcl(operand);
-    if (reftype->tag != RefTag || !eachIsCore(itypeGetTypeDcl(guardtype->region), "Rc", 2)
-        || !eachIsCore(((PermNode *)itypeGetTypeDcl(guardtype->perm))->lock, "Rwcell", 6))
+    INode *perm = itypeGetTypeDcl(guardtype->perm);
+    if (reftype->tag != RefTag || perm->tag != PermTag || !eachIsCore(itypeGetTypeDcl(guardtype->region), "Rc", 2)
+        || !eachIsCore(((PermNode *)perm)->lock, "Rwcell", 6))
         return NULL;
     FnDclNode *checkmeth = regionMethod(guardtype->region, aliasCheckMethodName);
     if (checkmeth == NULL)
