@@ -1179,7 +1179,7 @@ LLVMValueRef genlLockGuard(GenState *gen, INode *operand, RefNode *guardtype, IN
     LLVMValueRef header = genlOwnerHeader(gen, ref, genlRefPtr(gen, ref, reftype), reftype);
     LLVMValueRef owners = genlRegionCall(gen, checkmeth, header);
     LLVMValueRef held = LLVMBuildICmp(gen->builder, LLVMIntNE, owners, LLVMConstInt(LLVMTypeOf(owners), 0, 0), "held");
-    unsigned id = LLVMLookupIntrinsicID("llvm.assume", 11);
+    unsigned id = LLVMLookupIntrinsicID("llvm.assume", strlen("llvm.assume"));
     LLVMValueRef assumefn = LLVMGetIntrinsicDeclaration(gen->module, id, NULL, 0);
     LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), assumefn, &held, 1, "");
     genlLockCall(gen, ref, guardtype, 1, site);

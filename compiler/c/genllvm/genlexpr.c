@@ -4501,11 +4501,9 @@ static LLVMValueRef genlTerm(GenState *gen, INode *termnode) {
         CastNode *node = (CastNode*)termnode;
         if (node->flags & FlagLockAcquire) {
             LLVMValueRef guard = genlLockGuard(gen, node->exp, (RefNode *)itypeGetTypeDcl(node->vtype), termnode);
-            if (guard)
-                return guard;
+            return guard ? guard
+                : genlLockAcquire(gen, genlExpr(gen, node->exp), (RefNode *)itypeGetTypeDcl(node->vtype), termnode);
         }
-        if (node->flags & FlagLockAcquire)
-            return genlLockAcquire(gen, genlExpr(gen, node->exp), (RefNode *)itypeGetTypeDcl(node->vtype), termnode);
         if (node->flags & FlagConvert)
             return genlConvert(gen, node->exp, node->vtype, (node->flags & FlagTraitBind) != 0);
         return genlRecast(gen, node->exp, node->vtype);
