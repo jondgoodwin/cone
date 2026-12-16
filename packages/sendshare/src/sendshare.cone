@@ -205,7 +205,7 @@ pub struct SendShare {
   /// Freeing bytes only queues a wake (a wake is a token, not a call, so nothing runs inside a connection that may be
   /// borrowed from a pool); each host takes its own between turns, where nothing is borrowed, and acts on them. Costs
   /// one atomic load when nothing is queued.
-  pub fn takeWakes(host: u64, out: &uni List[u64]) {
+  pub fn takeWakes(host: u64, out: &mut List[u64]) {
     if readyCount.load() == 0usize {return;}
     let q = &uni *queue;
     var keep = List[Waiter]();
@@ -311,7 +311,7 @@ pub struct Holder is Move {
   }
 
   // A grant, taken into this holder's reserve
-  fn absorb(self: &uni) {
+  fn absorb(self: &mut) {
     let g = slot.granted.swap(0usize);
     if g > 0usize {
       if res == 0usize {holders.add(1usize);}
@@ -320,7 +320,7 @@ pub struct Holder is Move {
   }
 
   // Give back reserve the level no longer needs
-  fn trim(self: &uni) {
+  fn trim(self: &mut) {
     let want = Holder.reserveOf(level);
     if res > want {
       let freed = res - want;
@@ -348,7 +348,7 @@ pub struct Holder is Move {
   /// Records the bytes held now, after the fact.
   ///
   /// A rise is never refused (the bytes are there); a fall gives reserve back and serves waiters.
-  pub fn setLevel(self: &uni, bytes: usize) {
+  pub fn setLevel(self: &mut, bytes: usize) {
     self.absorb();
     if bytes > level {
       if level == 0usize {last = Instant.now();}
@@ -372,7 +372,7 @@ pub struct Holder is Move {
   /// The wake is `token` for `host`, taken with [`takeWakes`](SendShare), once, when the reserve for them was granted.
   /// Returns true if the retry succeeded: no wake will come, the reserve is this holder's, and `n` may be taken with
   /// `setLevel`.
-  pub fn waitFor(self: &uni, n: usize, host: u64, token: u64) bool {
+  pub fn waitFor(self: &mut, n: usize, host: u64, token: u64) bool {
     self.absorb();
     let need = Holder.reserveOf(level + n);
     if need <= res {return true;}
@@ -404,7 +404,7 @@ pub struct Holder is Move {
   }
 
   /// Ends the connection's claim though its holder lives on: gives back everything and leaves the queue.
-  pub fn leave(self: &uni) {
+  pub fn leave(self: &mut) {
     slot.dead.store(true);
     self.absorb();
     level = 0usize;
@@ -413,7 +413,7 @@ pub struct Holder is Move {
   }
 
   /// Records that the send side moved at `now`, which restarts the deadline.
-  pub fn progress(self: &uni, now: Instant) {last = now;}
+  pub fn progress(self: &mut, now: Instant) {last = now;}
 
   /// The instant the deadline `d` is reached with no more progress, or None while the holder holds nothing.
   pub fn stalledAt(self: &, d: Duration) Option[Instant] {
