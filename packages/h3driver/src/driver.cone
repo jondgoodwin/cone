@@ -172,7 +172,7 @@ pub struct Driver {
     // the share's wakes for HTTP/3 connections are taken and dropped: a connection refused for the share looks again by its
     // own wake step (its grant is its own already), so a wake is no more than the share's count of them
     var woken = List[u64]();
-    SendShare.takeWakes(2u64, &mut woken);
+    SendShare.takeWakes(2u64, &uni woken);
     var d = 0usize;
     while d < dirty.len() {
       let i = *dirty[d];
@@ -186,7 +186,7 @@ pub struct Driver {
       let cell = u32.from(k);
       k = k + 1usize;
       if !conns.isLive(cell) {continue;}
-      let c = conns.borrowMutAt(cell).unwrap();
+      let c = match conns.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if c.core.wantsTurn() {
         self.drive(lp, cell, now, false);
       } else if c.core.wake <= now {
@@ -205,7 +205,7 @@ pub struct Driver {
       let cell = u32.from(k);
       k = k + 1usize;
       if !listeners.isLive(cell) {continue;}
-      let l = listeners.borrowMutAt(cell).unwrap();
+      let l = match listeners.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if l.owed == 0u32 {continue;}
       if !lp.isOpen(l.handle) {
         l.owed = 0u32;
@@ -218,7 +218,7 @@ pub struct Driver {
             let lsock = l1.handle;
             let ltok = self.tok(kRecvL, listeners.slotAt(cell));
             lp.submit(Op.RecvFrom(lsock, b), Target.Here(ltok));
-            let l2 = listeners.borrowMutAt(cell).unwrap();
+            let l2 = match listeners.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             l2.owed = l2.owed - 1u32;
           }
           else {break;}
@@ -526,7 +526,7 @@ pub struct Driver {
       else {}
     }
     if !there {return false;}
-    let p = listeners.borrowMutAt(l.index).unwrap();
+    let p = match listeners.borrowUniAt(l.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     p.accepting = false;
     if p.conns == 0u32 {
       let handle = p.handle;
@@ -564,13 +564,13 @@ pub struct Driver {
       let cell = u32.from(k);
       k = k + 1usize;
       if !conns.isLive(cell) {continue;}
-      let c = conns.borrowMutAt(cell).unwrap();
+      let c = match conns.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if c.core.ended {continue;}
       // Should HTTP/3 have closed already, QUIC's close goes all the same
       c.core.abortNow();
       self.drive(lp, cell, now, false);
       if conns.isLive(cell) {
-        let c2 = conns.borrowMutAt(cell).unwrap();
+        let c2 = match conns.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         if !c2.core.ended {
           // QUIC had not closed (its close went, or nothing could): it ends now
           c2.core.forceEnd(now);
@@ -818,7 +818,7 @@ pub struct Driver {
   // blocking pool, a server's routing keys, and the end of the connection
   fn afterTurn(self: &uni, lp: &uni Loop, i: u32) {
     self.pull(i);
-    let c = conns.borrowMutAt(i).unwrap();
+    let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.core.wantsCall() {
       // (A pool that refuses the job's buffer ends QUIC; the op does nothing)
       let vop = c.core.takeCall();
@@ -826,7 +826,7 @@ pub struct Driver {
       lp.submit(vop, Target.Here(vtok));
     }
     self.refreshIds(i);
-    let c2 = conns.borrowMutAt(i).unwrap();
+    let c2 = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c2.core.ended && !c2.freeing {
       // QUIC and HTTP/3 have both closed: no datagram routes to it any more, and it goes once its sends are answered
       c2.freeing = true;
@@ -1041,10 +1041,10 @@ pub struct Driver {
   // Cancelled, and are dropped), a server's listener loses one connection
   fn free(self: &uni, lp: &uni Loop, i: u32) {
     self.leaveHandshake(i);
-    let c = conns.borrowMutAt(i).unwrap();
+    let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.core.server {
       let lrec = c.listener;
-      match listeners.borrowMut(lrec) {
+      match listeners.borrowUni(lrec) {
         case let Some(l) {
           l.conns = l.conns - 1u32;
           if !l.accepting && l.conns == 0u32 {

@@ -463,7 +463,7 @@ pub struct Driver {
       while k < work.len() {
         let i = *work[k];
         if self.connLive(i) {
-          (self.conns.borrowMutAt(i).unwrap()).dirty = false;
+          ((match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}})).dirty = false;
           self.drive(lp, i);
         }
         k = k + 1usize;
@@ -622,26 +622,26 @@ pub struct Driver {
   // The layer's work for the blocking pool, one at a time (a TLS session's
   // certificate check by the OS): its answer comes back to the layer
   fn layerCall(self: &uni, lp: &uni Loop, i: u32) {
-    let c = self.conns.borrowMutAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.callOp.isNone() || !lay(c).wantsCall() {return;}
     let gen = c.gen;
     var l = self.takeLayer(i);
     let call = l.takeCall();
     self.putLayer(i, l);
     let op = lp.submit(call, Target.Here(self.tok(kCall, i, gen)));
-    self.conns.borrowMutAt(i).unwrap().callOp = op;
+    (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).callOp = op;
   }
 
   // A client's next waiting request, when the connection is free for it
   fn startNext(self: &uni, i: u32, now: Instant) {
-    let c = self.conns.borrowMutAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.server || c.current != noEntry || c.waiting.len() == 0usize || c.failure is Some {return;}
     if !c.core.canSendRequest() {return;}
     let ri, head = match c.waiting.popFront() {
       case var Some(w) {w.(req, head)}
       else {return;}
     };
-    let r = self.reqs.borrowMutAt(ri).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c.core.sendRequest(head, r.body);
     r.state = rActive;
     r.timing.started = now;
@@ -767,18 +767,18 @@ pub struct Driver {
   // (its MAX_CONCURRENT_STREAMS); the rest wait in the driver's queue, which
   // h2MaxWaiting bounds, never in the core's
   fn startStreams(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
-    let c = self.conns.borrowMutAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.server {return;}
     while c.waiting.len() > 0usize && c.failure is None && !c.goAway && !c.shutAsked && room2(c) > 0usize {
       let ri, var head = match c.waiting.popFront() {
         case var Some(w) {w.(req, head)}
         else {return;}
       };
-      let r = self.reqs.borrowMutAt(ri).unwrap();
+      let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if head.scheme.isEmpty() {head.scheme = String.from(if c.cleartext {"http"} else {"https"});}
       stripForH2(&uni head.headers);
       var stream = 0u32;
-      match &mut c.h2 {
+      match &uni c.h2 {
         case var &mut Some(h) {stream = h.sendRequest(head, r.body);}
         else {}
       }
@@ -1067,17 +1067,17 @@ pub struct Driver {
   // only the layer's own bytes go
   fn transmit(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     // The layer's and the loop's calls may reshape the pool, so each use of the entry borrows it afresh
-    self.conns.borrowMutAt(i).unwrap().allTaken = false;
+    (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).allTaken = false;
     if self.conns.borrowAt(i).unwrap().shut {return;}
     while self.conns.borrowAt(i).unwrap().sendsOut < cfg.sendDepth {
-      self.conns.borrowMutAt(i).unwrap().allTaken = false;
+      (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).allTaken = false;
       var wire = Chain.make(noBound);
       while wire.segments() < gatherSegments && wire.len() < gatherBytes {
         var l = self.takeLayer(i);
         let b = l.wireOut(now);
         self.putLayer(i, l);
         if b.len() == 0usize {
-          let c = self.conns.borrowMutAt(i).unwrap();
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           if !c.decided {
             c.allTaken = true;
             break;
@@ -1102,7 +1102,7 @@ pub struct Driver {
         _ = wire.push(b);
       }
       if wire.isEmpty() {break;}
-      let c = self.conns.borrowMutAt(i).unwrap();
+      let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       c.sendSeq = c.sendSeq + 1u64;
       let sock = c.sock;
       let gen = c.gen;
@@ -1114,11 +1114,11 @@ pub struct Driver {
       } else {
         lp.submit(Op.SendChain(sock, wire), Target.Here(self.tok(kSend, i, gen)));
       }
-      let c2 = self.conns.borrowMutAt(i).unwrap();
+      let c2 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       c2.sendsOut = c2.sendsOut + 1u32;
       // A layer's own bytes (a TLS handshake's) are not the request's
       let cur = c2.current;
-      if cur != noEntry && lay(c2).isOpen() {(self.reqs.borrowMutAt(cur).unwrap()).wrote = true;}
+      if cur != noEntry && lay(c2).isOpen() {((match self.reqs.borrowUniAt(cur) {case let Some(v) {v} case is None {panic("unwrap of None")}})).wrote = true;}
     }
   }
 
@@ -1276,7 +1276,7 @@ pub struct Driver {
 
   // A closing connection reads what still comes, and drops it
   fn lingerRecv(self: &uni, lp: &uni Loop, i: u32) {
-    let c = self.conns.borrowMutAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.eof || c.recvOut || c.readyOut {return;}
     let b = match IoBuf.tryMake(lingerSize) {
       case var Some(got) {got}
@@ -1290,7 +1290,7 @@ pub struct Driver {
     let sock = c.sock;
     let gen = c.gen;
     let op = lp.submit(Op.Recv(sock, b), Target.Here(self.tok(kRecv, i, gen)));
-    let c2 = self.conns.borrowMutAt(i).unwrap();
+    let c2 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c2.recvOp = op;
     c2.recvOut = true;
     c2.recvReading = false;

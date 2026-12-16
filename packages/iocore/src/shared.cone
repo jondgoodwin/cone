@@ -386,7 +386,7 @@ pub struct Shared is Move, Sendable {
     let epoch = self.askCancelEpoch(h, write);
     self.unlock(h);
     var n = 0usize;
-    var p = askWaiting(self, h, write, &mut n, epoch, true);
+    var p = askWaiting(self, h, write, &uni n, epoch, true);
     while p as usize != 0usize {
       let next = (*p).hnext;
       (*p).hnext = null;
@@ -604,7 +604,7 @@ pub struct Shared is Move, Sendable {
   /// appended to out; Windows, aborted and answered by `udpCompleted`. False,
   /// nothing done, for a handle not published, not worker-side, or the Loop's.
   /// Any thread; takes the entry exclusive.
-  pub fn closeSocket(self: &, h: Handle, abort: bool, out: &mut List[*OpCore]) bool {
+  pub fn closeSocket(self: &, h: Handle, abort: bool, out: &uni List[*OpCore]) bool {
     if !self.lock(h) {return false;}
     let e = self.entry(h.index);
     let mine = (*e).owner != ownLoop && (*e).worker != 0u8;
@@ -616,7 +616,7 @@ pub struct Shared is Move, Sendable {
   // h's entry e, held exclusive and not the Loop's: unpublished, its socket
   // closed, its index retired. The index goes back now, or (Windows) when the
   // last completion the kernel holds for it is taken
-  fn closeHeld(self: &, e: *SEntry, h: Handle, abort: bool, out: &mut List[*OpCore]) {
+  fn closeHeld(self: &, e: *SEntry, h: Handle, abort: bool, out: &uni List[*OpCore]) {
     let raw = (*e).raw;
     let kind = (*e).kind;
     let stream = kind == hSocket;
@@ -647,7 +647,7 @@ pub struct Shared is Move, Sendable {
   /// What waits
   /// on one: Linux, answered Cancelled and appended to out; Windows, aborted by
   /// the close and answered by `udpCompleted`. Any thread.
-  pub fn closeMade(self: &, out: &mut List[*OpCore]) {
+  pub fn closeMade(self: &, out: &uni List[*OpCore]) {
     if at == 0usize {return;}
     let s = at as *Slab;
     lockList(s);
@@ -917,7 +917,7 @@ pub struct Shared is Move, Sendable {
     let port = self.tablePort();
     if port == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidHandle);}
     var packet = 0usize;
-    if NtCreateWaitCompletionPacket(&mut packet, genericAll, null) != 0i32 {
+    if NtCreateWaitCompletionPacket(&uni packet, genericAll, null) != 0i32 {
       return answeredHere(p, diag.outcomeFailed, 0usize, GetLastError());
     }
     mem.atomicAdd[u32](&(*e).held as *u32, 1u32, MemOrder.Relaxed);
@@ -964,7 +964,7 @@ pub struct Shared is Move, Sendable {
   // ended: its exit code is the count, the first wait to ask answers Done and the rest fail errorNoChildren,
   // as a reaped child's do on Linux. The kernel writes nothing to a wait packet's OVERLAPPED, so
   // finishCompleted is not used
-  fn childCompleted(self: &, p: *OpCore, out: &mut List[*OpCore]) {
+  fn childCompleted(self: &, p: *OpCore, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -979,7 +979,7 @@ pub struct Shared is Move, Sendable {
       var ec = 0u32;
       if (*e).waited != 0u8 {
         answeredHere(p, diag.outcomeFailed, 0usize, errorNoChildren);
-      } else if GetExitCodeProcess((*e).raw, &mut ec) == 0i32 {
+      } else if GetExitCodeProcess((*e).raw, &uni ec) == 0i32 {
         answeredHere(p, diag.outcomeFailed, 0usize, GetLastError());
       } else {
         (*e).waited = 1u8;
@@ -1008,7 +1008,7 @@ pub struct Shared is Move, Sendable {
     let s = r.newSock;
     r.newSock = invalidHandle;
     var listener = r.raw;
-    if setsockopt(s, solSocket, soUpdateAcceptContext, &mut listener as *u8, 8i32) != 0i32 {
+    if setsockopt(s, solSocket, soUpdateAcceptContext, &uni listener as *u8, 8i32) != 0i32 {
       let code = wsaError();
       closesocket(s);
       return answeredHere(p, diag.outcomeFailed, 0usize, code);
@@ -1019,7 +1019,7 @@ pub struct Shared is Move, Sendable {
   }
 
   // Windows: the worker port's completion of an AcceptEx (r.handle its listener)
-  fn acceptCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+  fn acceptCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -1037,7 +1037,7 @@ pub struct Shared is Move, Sendable {
   }
 
   // Windows: the worker port's completion of a ConnectEx (r.handle its socket)
-  fn connectCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+  fn connectCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -1734,7 +1734,7 @@ pub struct Shared is Move, Sendable {
   /// out. A record started under the shared lock and not yet listed
   /// (STARTED UNDER THE SHARED LOCK) is not answered here when this completion
   /// wins its word: `listStarted` answers it. A no-op on Linux.
-  pub fn udpCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+  pub fn udpCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -2147,7 +2147,7 @@ fn unlistWait(e: *SEntry, p: *OpCore) {
 // answers it ('udpCompleted'). A child's wait is the exception: its packet is taken back (winCancelChild),
 // and the ones that came back are answered here, so the chain returned holds them, as on Linux. 'n' is how
 // many were asked. A handle that names nothing: null
-fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize, epoch: u32, asked: bool) *OpCore {
+fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &uni usize, epoch: u32, asked: bool) *OpCore {
   if !sh.lock(h) {return null;}
   let e = sh.entry(h.index);
   var head = if write {(*e).swait} else {(*e).rwait};
@@ -2541,8 +2541,8 @@ fn winIssueGather(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   let segs = r.gatherSegments();
   var spansHere = Array[Span, 16]() <- fill Span(null, 0usize);
   var wsaHere = Array[WsaBuf, 16]() <- fill WsaBuf(0u32, null);
-  var spans = &mut spansHere as *Span;
-  var bufs = &mut wsaHere as *WsaBuf;
+  var spans = &uni spansHere as *Span;
+  var bufs = &uni wsaHere as *WsaBuf;
   let big = segs > 16usize;
   if big {
     spans = libc.malloc(segs * mem.sizeof[Span]()) as *Span;
@@ -2564,7 +2564,7 @@ fn winIssueGather(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   r.raw = raw;
   r.link = if worker {linkNone} else {linkTransit};
   var got = 0u32;
-  let rc = WSASend(raw, bufs, u32.from(n), &mut got as *u32, 0u32, p as *u8, null);
+  let rc = WSASend(raw, bufs, u32.from(n), &uni got as *u32, 0u32, p as *u8, null);
   let code = if rc == 0i32 {0u32} else {wsaError()};
   if big {
     libc.free(spans as *u8);
@@ -2586,11 +2586,11 @@ fn lxConnected(p: *OpCore, raw: usize, now: Instant) u32 {
   let r = p as &mut OpCore;
   var err = 0i32;
   var len = 4i32;
-  if getsockopt(raw, solSocketLx, soError, &mut err as *u8, &mut len) != 0i32 {err = lastErrno();}
+  if getsockopt(raw, solSocketLx, soError, &uni err as *u8, &uni len) != 0i32 {err = lastErrno();}
   if err == 0i32 {
     var a = Array[u8, 28]() <- fill 0u8;
     var alen = 28i32;
-    if getpeername(raw, &mut a as *u8, &mut alen) != 0i32 {
+    if getpeername(raw, &uni a as *u8, &uni alen) != 0i32 {
       if lastErrno() == enotconn {return issueNot;}
       err = lastErrno();
     }
@@ -2616,8 +2616,8 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     // and says how (the Loop's lxTry: siginfo_t's si_code at 8, si_pid at 16, si_status at 24; si_pid
     // stays 0 when nothing has ended yet)
     var si = Array[i32, 32]() <- fill 0i32;
-    var rc = sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);
-    while rc < 0i32 && lastErrno() == eintr {rc = sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);}
+    var rc = sysWaitid(pPidfd, u32.from(fd), &uni si as *u8, wExited | wNoHang);
+    while rc < 0i32 && lastErrno() == eintr {rc = sysWaitid(pPidfd, u32.from(fd), &uni si as *u8, wExited | wNoHang);}
     if rc < 0i32 {
       stampIssued(p, now);
       return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(lastErrno()));
@@ -2631,8 +2631,8 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   if r.kind == diag.kindRecvReady {
     // Data to read, or the end of the stream, without taking either
     var probe = 0u8;
-    var n = sysRecv(fd, &mut probe as *u8, 1usize, msgPeek);
-    while n < 0i64 && lastErrno() == eintr {n = sysRecv(fd, &mut probe as *u8, 1usize, msgPeek);}
+    var n = sysRecv(fd, &uni probe as *u8, 1usize, msgPeek);
+    while n < 0i64 && lastErrno() == eintr {n = sysRecv(fd, &uni probe as *u8, 1usize, msgPeek);}
     if n < 0i64 && lastErrno() == eagain {return issueNot;}
     stampIssued(p, now);
     if n >= 0i64 {return answeredHere(p, diag.outcomeDone, 0usize, 0u32);}
@@ -2741,9 +2741,9 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     var sentg = from0;
     var failedg = 0i32;
     while sentg < glen && failedg == 0i32 {
-      let cnt = r.gatherSpans(sentg, &mut spans as *Span, gatherBatch);
-      var msg = MsgHdrLx(null, 0u32, 0u32, &mut spans as *Span, cnt, null, 0usize, 0i32, 0i32);
-      let n = sysSendmsg(fd, &mut msg as *MsgHdrLx, msgNoSignal);
+      let cnt = r.gatherSpans(sentg, &uni spans as *Span, gatherBatch);
+      var msg = MsgHdrLx(null, 0u32, 0u32, &uni spans as *Span, cnt, null, 0usize, 0i32, 0i32);
+      let n = sysSendmsg(fd, &uni msg as *MsgHdrLx, msgNoSignal);
       if n >= 0i64 {
         sentg = sentg + usize.from(n);
       } else {

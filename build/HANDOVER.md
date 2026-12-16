@@ -1,0 +1,21 @@
+# HANDOVER, lane 4714, row 1597 (M2, network `&uni`), worktree C:\src\cone-wt-4714, branch lane4714-uni-net (from master 273b341b4)
+
+## Tools (scratch C:\src\zz-lane4714; copy them into the worktree's build\ if wanted)
+- `conv.py <pkg>...` whole-package conversion: `x: &mut` params and bare receivers, `&mut x` args, `= &mut`/`match &mut`/`in &mut`, and `.borrowMut(`/`.borrowMutAt(` to `.borrowUni(`/`.borrowUniAt(`. Writes `orig-<pkg>.json` (file -> line -> original text). Run once; DONE for all 19 network packages.
+- `unw.py`, `unw2.py`: `Option[&uni T].unwrap()` is refused (Error 1064, core.cone:182), so `pool.borrowUni(h).unwrap()` was rewritten as a `match ... {case let Some(v) {v} case is None {panic(..)}}` expression. DONE (http2 http3 quic httpconn httpclient h3driver).
+- `chk.sh <pkg> <tag>` = congo check with master's conec; `errs.py <log>` summarises errors; `loop.py <tag> [pkgs]` checks packages bottom-up, blames each error on a converted function (own function, or callee named on the error line) and puts it back (log `reverted-<tag>.txt`). Run through loaded-run -LrBuild (chk.sh does not; loop.py does).
+- Rule for FFI: `fn @c ...` externs in windows.cone/openssl.cone were put back by loop (FN regex handles `@c`).
+
+## State
+- All 19 network packages check clean (loop L4 final: every package "clean"), 453 lines changed in 75 files, NOT yet tested (no `congo test`, no dependents outside the network, no pegasus3d, no crosscheck.py).
+- `fn` lines with `&mut` param, before -> after (command: `grep -rE '\bfn\b.*&mut' <pkg>/src --include=*.cone | grep -vE ':\s*//' | wc -l`): iocore 181->106, aio 14->14, netmsg 75->39, http 6->4, http1 50->47, http2 104->104, http3 110->108, httpclient 119->119, httpconn 153->144, actorhttp 121->116, h3driver 115->113, quic 63->55, tls 49->36, sse 7->6, stageio 1->1; others 0. TOTAL 1068 -> about 891. So about 83% STAY. Brief step "more than a tenth stays: stop before the PR and report reasons by kind".
+- Reasons so far (reverted-L4.txt, 791 reverts): Error 1168 (loan used again) 67 direct; callee-refused 1034/1013/1056 dominate, chained over trait methods (finish, abort, release, callDone, cancel, shutdown, request, callAnswered: the ServerProto/ClientProto/H3*Conn traits in httpconn/httpclient and their impls). Direct `&mut` holders: `borrowMut`-from-pool where pool has no twin; casts `p as &mut T` in iocore/aio (left to row 1589); FFI externs; WorkFn alias in iocore/pool.cone (reverted by hand: `runJob` casts `p as &mut OpCore`).
+
+## Known weakness of loop.py (why the 83% may be too pessimistic)
+Callee blame is by NAME on the error line, so a common name (feed, take, next, abort, finish, shutdown, release) puts back every converted function of that name in the network, including ones that never failed. Fix before trusting the numbers: blame only the callee in the package/file the call resolves to (use the type of the receiver where `x.name(` is seen), or after the fixpoint re-add each reverted group greedily, checking all packages (the check takes 30-60 s per package) and keep it if clean. Trait methods (ServerProto, ClientProto, H3ServerConn, H3ClientConn, Layer, Op.Call, httpclient traits) must change together with their impls: error 1401 shows the mismatch; handle them as one unit across httpconn/httpclient/h3driver/actorhttp/http2/http3.
+
+## Left to do
+1. Re-add precision (above), then fixpoint again. 2. Look at the kinds of the rest and write the log (Briefs\row-1555.md "Log": who else holds the value, or "one holder, waits on <step 3 signature>"). 3. `congo test` in each touched package and dependents (incl. M1 packages that call iocore/aio/http: find by imports), crosscheck.py (Linux cross-compile of all packages), pegasus3d check against the head, list functions only pegasus3d keeps. 4. PR(s) only if at most a tenth stays; otherwise report by kind (outcome report).
+## Judgement calls
+- FFI `@c` extern params left `&mut`; casts `as &mut` not touched (row 1589 owns them); `.unwrap()` on a `&uni` Option rewritten as a match expression (Error 1064 limit of Option.unwrap on a `&uni` payload: worth reporting to design chat).
+- Check compiler: C:\src\cone\build\x64-release\conec.exe (master 273b341b4).
