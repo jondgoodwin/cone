@@ -1,23 +1,71 @@
-// The wingflight package: wings and flight for any rig with wing chains. A program reaches it with
-// 'import wingflight'.
-//
-// - Wings (wings.cone): wings found in a rig by kind; the flap cycle (a downstroke and an upstroke with the joints
-//   lagging), the fold and unfold, the glide dihedral, the twist; feather fans that spread and close; all the
-//   numbers in WingParams.
-// - Surfaces (surfaces.cone): feather fans added to a RigSpec as data and their blades made into a mesh;
-//   membranes stretched between lines of anchors on the bones, made into a mesh; each with skinning weights.
-// - Aerodynamics (aero.cone): lift and drag over every angle of attack (the finite-wing slope below the stall,
-//   Viterna's extrapolation above) and the force on a flapping section.
-// - Flight (flight.cone): the Flier, a point mass driven by the force of its wings, with an autopilot
-//   for takeoff, climb, cruise, glide, banking turns, flare and landing, and the poses to draw it.
-// - Samples (samples.cone): a plain feathered wing and a plain membrane wing, for tests and demos.
-//
-// It sits on creaturerig (the Rig and its chains), bonepose, poseik (pose blending) and mesh. The flight and the wing
-// pose do not depend on the legs: leggedgait's pose may be laid under the flight (see `compose`).
-//
-// Conventions are bonepose's: metres, right handed, y up, a creature faces -z at yaw 0, a positive yaw turns it
-// left, its right is +x. A bank is positive for the right wing down.
-//
+//! Wings and flight for any creature rig that has wing chains: flapping wings that fold and spread, feathers and
+//! membranes as meshes, wing aerodynamics, and a `Flier` with an autopilot that takes off, climbs, cruises, glides,
+//! banks, flares and lands. A program reaches it with `import wingflight`.
+//!
+//! # What is in it
+//!
+//! - **Wings** (`WingParams`, `findWings`, `estimateWing`, `poseWings`): wings are found in a rig by their chain kind. The
+//!   flap cycle (a downstroke and an upstroke, the joints lagging), the fold, the glide dihedral and the twist are all
+//!   numbers in `WingParams`, plain data you can change. `poseWings` writes the wing and feather bones for a `WingMotion`.
+//! - **Surfaces** (`addFeatherFan`, `featherMesh`, `MembraneStrip`, `membraneMesh`): feather fans added to a rig's spec as
+//!   data, and the blades of the feathers or a skin stretched between lines of anchors on the bones made into a `Mesh` with
+//!   skinning weights (`SkinnedMesh`).
+//! - **Aerodynamics** (`Aero`, `coefficients`, `sectionForce`): lift and drag at every angle of attack, and the force on a
+//!   moving section.
+//! - **Flight** (`Flier`, `Goal`, `Commands`, `compose`): a point mass driven by the force of its wings. Its heading, pitch
+//!   and bank follow the pilot's commands; the autopilot makes commands from a `Goal`. `Flier.wingPose` and `compose` give
+//!   the pose to draw.
+//! - **Samples** (`plainFeathers`, `plainMembrane`, `plainMembraneStrips`): a plain feathered wing and a plain membrane wing,
+//!   for tests and demos.
+//!
+//! # How it fits
+//!
+//! The package sits on creaturerig (the `Rig` and its chains), bonepose, poseik and mesh. The flight and the wing pose do
+//! not depend on the legs: leggedgait's pose may be laid under the flight (`compose` takes the legs' pose and tucks them
+//! in proportion to the flier's `tuck`).
+//!
+//! Each wing is one blade element at the effective radius, so lift, drag and thrust all come out of the flap with no
+//! separate engine; the thrust is the forward tilt of the force on the downstroke. The body's attitude is commanded, not
+//! simulated. The model has no stall recovery, gusts, ground effect or hover (it understates the lift of a slow, hard
+//! flap); the gains and angles of the autopilot are choices of this package, not measurements.
+//!
+//! Conventions are bonepose's: metres, right handed, y up, a creature faces -z at yaw 0 and a positive yaw turns it
+//! left; its right is +x. A bank is positive for the right wing down.
+//!
+//! # Example
+//!
+//! A winged creature is made from the plain body, its wings are found and measured, and it flies to a point 400 m away
+//! at 11 m/s and 14 m up, for a minute:
+//!
+//! ```cone
+//! import collections use *;
+//! import geomath use *;
+//! import creaturerig use *;
+//! import wingflight use *;
+//!
+//! fn flat(x: f32, z: f32) f32 { 0. }
+//!
+//! fn main() i32 {
+//!   var spec = plainBody(&BodyParams.winged());
+//!   plainFeathers(&uni spec);
+//!   var b = buildRig(&spec);
+//!   let rig = b.take();
+//!   let wings = findWings(&rig);
+//!   let params = estimateWing(&rig, &wings, 1.f);        // a 1 kg creature
+//!   var flier = Flier.make(params, Vec3(0., 0., 0.), 0., 0.4f, Vec3(0., 0.4f, 0.));
+//!   let goal = Goal.make(Vec3(0., 14., -400.), 11., true);
+//!   var frame = 0;
+//!   while frame < 3600 {
+//!     flier.update(1.f / 60.f, &goal, &flat);
+//!     frame = frame + 1;
+//!   }
+//!   let pose = compose(&flier, &rig, &wings, &TuckPose.legs(), &rig.restPose());
+//!   // `pose` is the flier's pose now, to draw
+//!   0
+//! }
+//! ```
+
+// Files:
 //   wingflight.cone   this overview
 //   aero.cone         Aero, coefficients, sectionForce
 //   wings.cone        WingParams, Wings, WingMotion, poseWings
