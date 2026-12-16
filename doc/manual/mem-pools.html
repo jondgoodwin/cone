@@ -16,31 +16,37 @@
 	<p>A game is full of things of one kind that appear and vanish at any moment: creatures, bullets, sparks. One
 		creature follows another for a while, and then its target dies. A single owner could free the target, but would leave
 		the follower pointing at nothing; a counted owner would keep a dead creature alive for as long as anyone follows it. A
-		<b>pool</b> keeps values of one type in slots, frees one the moment it is removed, and hands out references that check,
-		on each use, whether their value is still there. This page covers the generational <span class="pre">Pool</span> and
-		how its references stay safe. Afterwards you can let values vanish while others still refer to them:</p>
+		<b>pool</b> keeps values of one type in slots, frees one the moment it is removed, and hands out handles that check,
+		on each use, whether their value is still there. This page covers the <span class="pre">pools</span> package:
+		<span class="pre">GenPool</span>, the pool to reach for first, then <span class="pre">DensePool</span> and
+		<span class="pre">IdPool</span>. Afterwards you can let values vanish while others still refer to them:</p>
 
 <pre>
 mod chase;
 
 import stdio use *;
-import pool use *;
+import pools use *;
 
-struct Npc { pub hp: i64; pub target: Ref[Npc]; }
+struct Npc { pub hp: i64; pub target: Handle; }
 
-fn report(world: &amp;Pool[Npc], who: Ref[Npc]) {
-  match world.get(world[who].target) {          // is the target still there?
-    case let Some(t) { print &lt;- "following a target with ", t.hp, " hp\n"; }
-    case is None { print &lt;- "target gone\n"; }
+fn report(world: &amp;GenPool[Npc], who: Handle) {
+  match world.borrow(who) {
+    case let Some(me) {
+      match world.borrow(me.target) {                // is the target still there?
+        case let Some(t) { print &lt;- "following a target with ", t.hp, " hp\n"; }
+        case is None { print &lt;- "target gone\n"; }
+      }
+    }
+    case is None { print &lt;- "nobody here\n"; }
   }
 }
 
 fn main() {
-  var world = Pool[Npc]();
-  let orc = world.add(Npc(10, Ref[Npc].none()));
-  let elf = world.add(Npc(8, orc));         // the elf follows the orc
+  var world = GenPool[Npc]();
+  let orc = world.add(Npc(10, Handle.none()));
+  let elf = world.add(Npc(8, orc));            // the elf follows the orc
   report(&amp;world, elf);
-  world.remove(orc);                            // the orc dies, whoever follows it
+  world.remove(orc);                           // the orc dies, whoever follows it
   report(&amp;world, elf);
 }
 </pre>
@@ -49,9 +55,10 @@ fn main() {
 following a target with 10 hp
 target gone
 </pre>
-	<p><b>Try this:</b> after the orc is removed, read it directly, <span class="pre">print &lt;-
-		world[orc].hp;</span>. The program stops with a panic: <span class="pre">pool: pool[r] of a reference whose value has
-		been removed</span>. Asking with <span class="pre">get</span> first is the safe way.</p>
+	<p><b>Try this:</b> after the orc is removed, read it anyway, with
+		<span class="pre">print &lt;- world.borrow(orc).unwrap().hp;</span>. The program stops with a panic:
+		<span class="pre">unwrap of None</span>. Matching on the <span class="pre">Option</span> that
+		<span class="pre">borrow</span> returns, as <span class="pre">report</span> does, is the safe way.</p>
 
 	<h2 id="pool">How a pool works</h2>
 	<p>A pool's mechanism follows from one constraint: all its values have the same type, and so the same size. It begins
@@ -68,88 +75,256 @@ target gone
 		reference would let the value be freed under the others, or keep it from being freed. So a pool hands out a kind of
 		<a href="mem-weak.html">weak reference</a>: asked each time whether its value is still alive, and giving a borrow of the
 		value if it is. Underneath, a pool can tell in several ways, generational indexing, a variant of counting, or lists
-		of subscribers; Cone's <span class="pre">Pool</span> uses the first.</p>
+		of subscribers; Cone's pools use the first.</p>
 
-	<h2 id="genpool">The generational Pool</h2>
-	<p>The <span class="pre">pool</span> package's <span class="pre">Pool</span> is a generational pool:
-		<span class="pre">var p = Pool[T]()</span>. It is a value, like an arena.</p>
+	<h2 id="genpool">GenPool</h2>
+	<p>A <span class="pre">GenPool[T]</span> is a value, like an arena: <span class="pre">var p = GenPool[T]()</span>, or
+		<span class="pre">GenPool[T](n)</span> with room for <span class="pre">n</span> values to start. It owns its values.
+		Everything else holds a <span class="pre">Handle</span>.</p>
 	<ul>
-		<li><span class="pre">p.add(value)</span> returns a <span class="pre">Ref[T]</span>: a slot and a generation, the
-			count of values that slot has held. A <span class="pre">Ref</span> owns nothing and is copied freely, and
-			<span class="pre">Ref[T].none()</span> is one that refers to nothing.</li>
-		<li><span class="pre">p.get(r)</span> answers <span class="pre">Some</span> borrow of the value, or
-			<span class="pre">None</span> once <span class="pre">p.remove(r)</span> has finalized it, even after another value
-			takes its slot, since the slot's generation has moved on. <span class="pre">p.getMut(r)</span> answers a mutable
+		<li><span class="pre">p.add(value)</span> moves the value in and returns its <span class="pre">Handle</span>: a cell
+			number, <span class="pre">index</span>, and a generation, <span class="pre">gen</span>, counting the values that cell
+			has held. A <span class="pre">Handle</span> owns nothing, is plain data and is copied freely.
+			<span class="pre">Handle.none()</span> is one that names nothing.</li>
+		<li><span class="pre">p.borrow(h)</span> answers <span class="pre">Some</span> borrow of the value, or
+			<span class="pre">None</span> once <span class="pre">p.remove(h)</span> has finalized it, even after another value
+			takes its cell, since the cell's generation has moved on. <span class="pre">p.borrowMut(h)</span> answers a mutable
 			borrow the same way.</li>
-		<li><span class="pre">p[r]</span> and <span class="pre">&amp;mut p[r]</span> borrow the value, ending the program
-			with a panic if it has been removed.</li>
+		<li><span class="pre">p.remove(h)</span> finalizes the value and frees its cell, answering true, or false if
+			<span class="pre">h</span> is stale. <span class="pre">p.take(h)</span> moves the value out instead, to its new
+			owner, with no finalizing. <span class="pre">p.len()</span> counts the live values.</li>
 	</ul>
 <pre>
 mod events;
 
 import stdio use *;
-import pool use *;
+import pools use *;
 
 struct Event {
   pub kind: i64;
-  fn final(self: &amp;uni) { printStr("removed "); printInt(kind); printStr("\n"); }
+  fn final(self: &amp;uni) { print &lt;- "removed ", kind, "\n"; }
 }
 
-fn main() i32 {
-  var p = Pool[Event]();
-  let a = p.add(Event(1));          // a Ref[Event]: a slot and a generation
+fn main() {
+  var p = GenPool[Event]();
+  let a = p.add(Event(1));         // a Handle: a cell and a generation
   let b = p.add(Event(2));
-  let copy = a;                         // a Ref owns nothing and is copied freely
-  printInt(p[a].kind);                  // p[r] borrows the value
-  printStr("\n");
-  p.remove(a);                          // finalizes it
-  p.add(Event(3));                  // takes a's slot again
-  match p.get(copy) {                   // the old Ref still finds nothing
-    case let Some(e) { printStr("alive\n"); }
-    case is None { printStr("gone\n"); }
+  let copy = a;                    // a Handle owns nothing and is copied freely
+  print &lt;- p.borrow(a).unwrap().kind, "\n";
+  p.remove(a);                     // finalizes it
+  let c = p.add(Event(3));         // takes a's cell again
+  print &lt;- "a is cell ", a.index, " generation ", a.gen, "; c is cell ", c.index, " generation ", c.gen, "\n";
+  match p.borrow(copy) {           // the old handle still finds nothing
+    case let Some(e) { print &lt;- "alive\n"; }
+    case is None { print &lt;- "gone\n"; }
   }
-  match p.get(b) {
-    case let Some(e) { printInt(e.kind); printStr("\n"); }
-    case is None { printStr("gone\n"); }
+  match p.borrow(b) {
+    case let Some(e) { print &lt;- e.kind, "\n"; }
+    case is None { print &lt;- "gone\n"; }
   }
-  0i32
+  print &lt;- "live: ", p.len(), "\n";
 }
 </pre>
-	<p>This prints <span class="pre">1</span>, <span class="pre">removed 1</span>, <span class="pre">gone</span> and
-		<span class="pre">2</span>, and when the pool dies, <span class="pre">removed 3</span> and
-		<span class="pre">removed 2</span>.</p>
+	<p>This prints <span class="pre">1</span>, <span class="pre">removed 1</span>, then
+		<span class="pre">a is cell 0 generation 1; c is cell 0 generation 2</span>, <span class="pre">gone</span>,
+		<span class="pre">2</span> and <span class="pre">live: 2</span>, and when the pool dies, <span class="pre">removed 3</span>
+		and <span class="pre">removed 2</span>, the values it still holds finalized in cell order.</p>
 
 	<h3 id="borrows">Borrows of a pool's values</h3>
-	<p>A borrow from <span class="pre">p[r]</span> or <span class="pre">&amp;mut p[r]</span>, or the Option that
-		<span class="pre">p.get(r)</span> or <span class="pre">p.getMut(r)</span> returns, which carries the pool's loan
-		wherever it goes, keeps the pool from being changed while it is used: no <span class="pre">remove</span>, and no
-		<span class="pre">add</span>, which may move every value. Nor may the pool be moved or ended, and no such borrow may be
-		returned or stored where it would outlive the pool:</p>
-<pre>
-var p = Pool[Pt]();
-let r = p.add(Pt(7));
-let o = p.get(r);              // an Option holding a borrow into p
-p.add(Pt(8));              // Error 1168: 'p' is borrowed (by 'get'), and that borrow is used
-match o { case let Some(e) { e.x; } else { 0; } }   //   again below
+	<p>A borrow from <span class="pre">p.borrow(h)</span> or <span class="pre">p.borrowMut(h)</span>, including the Option
+		that carries it wherever it goes, keeps the pool from being changed while it is used: no
+		<span class="pre">remove</span>, and no <span class="pre">add</span>, which may move every value. Nor may the pool be
+		moved or ended, and no such borrow may be returned or stored where it would outlive the pool. The compiler refuses
+		this program (<i>Error 1168: 'p' is borrowed (by 'borrow'), and that borrow is used again</i>, at the
+		<span class="pre">add</span>):</p>
+<pre class="frag">
+mod loan;
+
+import pools use *;
+
+struct Pt { pub x: i64; pub y: i64; }
+
+fn main() {
+  var p = GenPool[Pt]();
+  let h = p.add(Pt(7, 1));
+  let o = p.borrow(h);             // an Option holding a borrow into p
+  p.add(Pt(8, 2));                 // add may move every entry
+  match o { case let Some(e) { e.x; } else { 0; } }
+}
 </pre>
-	<p>A pool reached through a shared path (a <span class="pre">&amp;mut Pool</span> parameter, a field of
+	<p>A pool reached through a shared path (a <span class="pre">&amp;mut GenPool</span> parameter, a field of
 		<span class="pre">self</span>, an <span class="pre">Rc</span> owner) is protected the same way, by the rules for
-		<a href="mem-shape.html">shape-changing values</a>, since a <span class="pre">Pool</span> is one: a
-		<span class="pre">remove</span> through it is refused while such a borrow is used (<i>Error 1339: This call could change
-		the shape of a 'Pool' while 'e' still holds a borrow into it</i>).</p>
-	<p><b>Not built yet:</b> pairing a <span class="pre">Ref</span> with its own pool. Used with another pool of the same
-		type, a Ref is checked there, against that pool's slots and generations, and cannot reach outside that pool's
-		memory.</p>
+		<a href="mem-shape.html">shape-changing values</a>, since a <span class="pre">GenPool</span> is one: a
+		<span class="pre">remove</span> through it is refused while such a borrow is used (<i>Error 1339: This call could
+		change the shape of a 'GenPool' while 'e' still holds a borrow into it</i>):</p>
+<pre class="frag">
+mod shared;
+
+import pools use *;
+
+struct Pt { pub x: i64; pub y: i64; }
+
+fn drop(p: &amp;mut GenPool[Pt], h: Handle) {
+  match p.borrow(h) {
+    case let Some(e) {
+      p.remove(h);
+      e.x;
+    }
+    else { 0; }
+  }
+}
+
+fn main() {
+  var p = GenPool[Pt]();
+  let h = p.add(Pt(7, 1));
+  drop(&amp;mut p, h);
+}
+</pre>
+	<p>The cure is to copy what is needed out of the entry before the call, or to end the borrow first.</p>
+
+	<h3 id="retire">Dead now, finalized later</h3>
+	<p>Sometimes a value must stop being reachable at once but cannot be finalized yet: a GPU resource that frames in
+		flight still use is the case. <span class="pre">p.retire(h)</span> makes the value dead to every handle, without
+		finalizing it or freeing its cell; <span class="pre">p.free(h)</span> finalizes it and frees the cell later.
+		<span class="pre">remove</span> is the two together.</p>
+<pre>
+mod retire;
+
+import stdio use *;
+import pools use *;
+
+struct Sprite { pub id: i64; fn final(self: &amp;uni) { print &lt;- "freed sprite ", id, "\n"; } }
+
+fn reaches(p: &amp;GenPool[Sprite], h: Handle) bool {
+  match p.borrow(h) { case is Some { true } case is None { false } }
+}
+
+fn main() {
+  var p = GenPool[Sprite]();
+  let a = p.add(Sprite(1));
+  p.retire(a);                          // dead to every handle now, not finalized
+  print &lt;- "reaches it: ", reaches(&amp;p, a), ", live: ", p.len(), "\n";
+  let b = p.add(Sprite(2));             // a's cell is not reused yet
+  print &lt;- "b is cell ", b.index, "\n";
+  p.free(a);                            // finalized now, and the cell is free
+  let c = p.add(Sprite(3));
+  print &lt;- "c is cell ", c.index, "\n";
+}
+</pre>
+	<p>It prints <span class="pre">reaches it: false, live: 0</span>, <span class="pre">b is cell 1</span>,
+		<span class="pre">freed sprite 1</span>, <span class="pre">c is cell 0</span>, and at the pool's death
+		<span class="pre">freed sprite 3</span> and <span class="pre">freed sprite 2</span>.</p>
+
+	<h3 id="today">What a program can rely on today</h3>
+	<p>This is how <span class="pre">GenPool</span> behaves now, read from the package and its tests. Some of it may still
+		change, and none of it is promised.</p>
+	<ul>
+		<li><b>Growth and addresses.</b> The cells are one contiguous block, which doubles when it is full (at least 16
+			cells, or the <span class="pre">n</span> you asked for), so values move when the pool grows. No checked function
+			returns a value's address; a borrow is refused while it would be used across an <span class="pre">add</span>,
+			<span class="pre">remove</span>, <span class="pre">retire</span>, <span class="pre">free</span> or
+			<span class="pre">take</span>. The exception is <span class="pre">rawGet</span> and <span class="pre">rawAt</span>,
+			which return a raw pointer, are transitional and exist for one package; leave them alone. Nothing is given back to
+			the region until the pool dies.</li>
+		<li><b>A stale handle</b> is not an error. <span class="pre">borrow</span> and <span class="pre">borrowMut</span> answer
+			<span class="pre">None</span>, <span class="pre">remove</span>, <span class="pre">retire</span> and
+			<span class="pre">free</span> answer false, and <span class="pre">take</span> answers <span class="pre">None</span>.
+			So does <span class="pre">Handle.none()</span>. A cell whose generation would wrap is retired for good and never
+			reused, so a handle never comes back to life.</li>
+		<li><b>Copying an index out.</b> A handle's <span class="pre">index</span> and <span class="pre">gen</span> are public
+			fields, and <span class="pre">borrowAt(i)</span>, <span class="pre">removeAt(i)</span> and the other
+			<span class="pre">At</span> functions take a bare cell number with no generation. Such a number reaches whatever
+			value is in that cell now, so it is only as good as the moment you took it. A handle used with a different pool of
+			the same type is checked there, against that pool's cells and generations, and reaches nothing outside that
+			pool's memory; nothing yet pairs a handle with its own pool.</li>
+		<li><b>Walking.</b> <span class="pre">p.iter()</span> and <span class="pre">p.entries()</span> (each value with its
+			cell number) visit the live values in cell order, and the pool may not change while the cursor is used. A walk scans
+			the cells, so it costs the pool's capacity, not its live count: a pool that is walked while sparse should be a
+			<span class="pre">DensePool</span>.</li>
+		<li><b>Threads.</b> A pool does no locking: one thread or actor at a time adds, removes and looks values up. The
+			package declares <span class="pre">GenPool</span> <span class="pre">Sendable</span>, so a pool may be moved, whole,
+			to another thread or actor (the package tests do so with a pool of numbers); the handles are plain data and travel
+			anywhere, but only the pool's owner uses them on it.</li>
+	</ul>
+
+	<h2 id="densepool">DensePool: when you walk many values in order</h2>
+	<p>A <span class="pre">DensePool[T]</span> is a pool whose values are kept side by side, with no holes, so walking them
+		is a plain loop over contiguous memory, costing the live count. It has the same <span class="pre">Handle</span>,
+		<span class="pre">add</span>, <span class="pre">borrow</span>, <span class="pre">borrowMut</span>,
+		<span class="pre">remove</span>, <span class="pre">take</span>, <span class="pre">len</span> and
+		<span class="pre">iter</span> as a <span class="pre">GenPool</span>, and the same stale-handle behaviour. The price is
+		that removing a value moves the last <i>row</i> into the hole, so a value's row number changes while its handle
+		does not: <span class="pre">p.rowIndex(h)</span> says where it is now, and <span class="pre">p.rows()</span> is the
+		whole block as an array. A particle system that updates every particle each frame is the case; a pool
+		that is mostly looked up one value at a time, and rarely walked, gains nothing and should stay a
+		<span class="pre">GenPool</span>.</p>
+<pre>
+mod dense;
+
+import stdio use *;
+import pools use *;
+
+struct Particle { pub x: f64; pub life: i64; }
+
+fn main() {
+  var p = DensePool[Particle]();
+  let a = p.add(Particle(1.0, 5));
+  let b = p.add(Particle(2.0, 0));
+  let c = p.add(Particle(3.0, 9));
+  p.remove(b);                           // the last row moves into the hole
+  print &lt;- "rows: ", p.len(), ", c is now row ", p.rowIndex(c), "\n";
+  var sum = 0.0;
+  each r in p.rows() { sum = sum + r.x; }  // a plain walk over contiguous rows
+  print &lt;- "sum of x: ", sum, "\n";
+  print &lt;- "b live: ", p.isLive(b), ", a live: ", p.isLive(a), "\n";
+}
+</pre>
+	<p>It prints <span class="pre">rows: 2, c is now row 1</span>, <span class="pre">sum of x: 4.0</span> and
+		<span class="pre">b live: false, a live: true</span>.</p>
+	<p>The borrow rules and the thread rules are those of <span class="pre">GenPool</span>: nothing may be added or removed
+		while a borrow or a walk is in use.</p>
+
+	<h2 id="idpool">IdPool: when you need ids alone</h2>
+	<p>An <span class="pre">IdPool</span> holds no values at all. It hands out bare <span class="pre">u32</span> ids, for a
+		program that keeps its own storage in step with them, such as parallel arrays indexed by id.
+		<span class="pre">IdPool.make()</span> has no limit but the <span class="pre">u32</span> range;
+		<span class="pre">IdPool.makeBounded(n)</span> holds at most <span class="pre">n</span> live ids.
+		<span class="pre">alloc()</span> answers an <span class="pre">Option[u32]</span>: the id freed last, else the next
+		fresh one, and <span class="pre">None</span> only when a bounded pool is full. <span class="pre">free(id)</span>
+		gives one back; <span class="pre">isLive</span>, <span class="pre">len</span>, <span class="pre">bound</span> (ids ever
+		issued, the length your storage needs) and <span class="pre">clear</span> complete it. An id has no generation, so
+		an id kept after it is freed names whichever value gets it next; <span class="pre">free</span> alone checks, and
+		ends the program with a panic, at the caller's line, if the id is not live.</p>
+<pre>
+mod ids;
+
+import stdio use *;
+import pools use *;
+
+fn main() {
+  var ids = IdPool.make();
+  let a = ids.alloc().unwrap();
+  let b = ids.alloc().unwrap();
+  let c = ids.alloc().unwrap();
+  ids.free(b);                           // b comes back first
+  let d = ids.alloc().unwrap();
+  print &lt;- a, " ", b, " ", c, " ", d, "\n";
+  print &lt;- "live: ", ids.len(), ", issued: ", ids.bound(), ", is 1 live: ", ids.isLive(1), "\n";
+  ids.free(1);                           // 1 is live again, so this is fine
+  ids.free(1);                           // not live: a program error
+}
+</pre>
+	<p>It prints <span class="pre">0 1 2 1</span> and <span class="pre">live: 3, issued: 3, is 1 live: true</span>, and
+		then stops with a panic: <span class="pre">pools: IdPool.free of an id that is not live (freed already, or never
+		handed out)</span>.</p>
 
 	<h3 id="countedpool">Pools of counted or single owners</h3>
-	<p><b>Not built yet.</b> The design also has pools whose values are freed by another strategy: an
-		<span class="pre">RcPool</span>, whose references are counted and free a value when the last goes, and an
-		<span class="pre">UniPool</span>, of single owners. How a value is allocated in a dynamic region such as a pool is an
-		open design question; today the packages allocate with <span class="pre">a.alloc(value)</span>,
-		<span class="pre">new a[T](...)</span> and <span class="pre">p.add(value)</span>, and only the generational
-		<span class="pre">Pool</span> exists.</p>
+	<p><b>Not built.</b> An <span class="pre">RcPool</span> and a <span class="pre">UniPool</span> do not exist; only
+		<span class="pre">GenPool</span>, <span class="pre">DensePool</span> and <span class="pre">IdPool</span> do. (The
+		older <span class="pre">pool</span> package, with its <span class="pre">Pool[T]</span> and
+		<span class="pre">Ref[T]</span>, is still built but is going: new code uses <span class="pre">pools</span>.)</p>
 
-	<p>You can now keep many values of one kind, remove any of them at any moment, and hold references that find out
+	<p>You can now keep many values of one kind, remove any of them at any moment, and hold handles that find out
 		safely when their value has gone. One strategy remains, the one that handles any shape of data with no thought at all:
 		garbage collection.</p>
 
