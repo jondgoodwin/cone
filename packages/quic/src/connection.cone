@@ -257,7 +257,7 @@ struct Stream {
 
   // The peer has acknowledged the stream's bytes up to 'upTo': the capacity
   // of the blocks let go
-  fn ackedTo(self: &uni, upTo: u64) u64 {
+  fn ackedTo(self: &mut, upTo: u64) u64 {
     if upTo > acked {acked = upTo;}
     var freed = 0u64;
     while true {
@@ -521,7 +521,7 @@ pub struct Connection is Move {
   /// takes the buffer (spare is None after); nothing to send puts it back, so a loop that polls until
   /// empty allocates once per datagram sent and none for the poll that finds none. A pool that refuses
   /// the buffer (iobuf's tryMake) sends nothing now: wakeAt asks to be called again shortly.
-  pub fn pollTransmitWith(self: &uni, spare: &uni Option[IoBuf], now: Instant) IoBuf {
+  pub fn pollTransmitWith(self: &mut, spare: &mut Option[IoBuf], now: Instant) IoBuf {
     // OpenSSL's error queue is the thread's: another connection's leftovers are not this one's
     ERR_clear_error();
     self.expire(now);
@@ -929,14 +929,14 @@ pub struct Connection is Move {
   }
 
   // Pinning: the server's own key against the pins, now
-  fn checkPins(self: &uni) {
+  fn checkPins(self: &mut) {
     verifyStage = stageRunning;
     self.verified(if pinMatches(ssl, pins.view()) {0u32} else {pinsRefused()});
   }
 
   // The verdict: 0 trusted, else the verifier's own number (tls's). It goes in the callback
   // block for verifyChain, and the handshake goes on from where it stopped
-  fn verified(self: &uni, code: u32) {
+  fn verified(self: &mut, code: u32) {
     if verifyStage != stageRunning {return;}
     verifyStage = stageDone;
     let b = box as *Box;
@@ -975,7 +975,7 @@ pub struct Connection is Move {
 
   // A wake time that has come: ngtcp2's timer run (a retransmission queued,
   // the idle timeout's end)
-  fn expire(self: &uni, now: Instant) {
+  fn expire(self: &mut, now: Instant) {
     if now > lastNow {lastNow = now;}
     if closed {return;}
     let t = ngtcp2_conn_get_expiry(conn);
@@ -995,7 +995,7 @@ pub struct Connection is Move {
   }
 
   // The next packet into dest: its length, 0 for none
-  fn transmitInto(self: &uni, dest: *u8, len: usize, now: Instant) usize {
+  fn transmitInto(self: &mut, dest: *u8, len: usize, now: Instant) usize {
     let ts = tsOf(now);
     var ck = 0u32;
     var code = 0u64;
@@ -1026,14 +1026,14 @@ pub struct Connection is Move {
       k = if k + 1usize < bound {k + 1usize} else {0usize};
       visited = visited + 1usize;
       if !streams.isLive(cell) {continue;}
-      let s = match streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      let s = streams.borrowMutAt(cell).unwrap();
       var going = true;
       while going && s.hasUnsent() {
         let v = s.nextVec();
         let finNow = s.fin && s.offered + u64.from(v.len) == s.queued;
         let flags = writeStreamFlagMore | (if finNow {writeStreamFlagFin} else {0u32});
         var accepted = -1isize;
-        let r = ngtcp2_conn_writev_stream_versioned(conn, null, pktInfoV1, &uni pi, dest, len,
+        let r = ngtcp2_conn_writev_stream_versioned(conn, null, pktInfoV1, &mut pi, dest, len,
           &mut accepted, flags, s.id, &v, if v.len == 0usize {0usize} else {1usize}, ts);
         var progress = false;
         if accepted >= 0isize {
@@ -1077,7 +1077,7 @@ pub struct Connection is Move {
       // streams' data coalesced so far
       var none = -1isize;
       let nothing = NgVec(null, 0usize);
-      written = ngtcp2_conn_writev_stream_versioned(conn, null, pktInfoV1, &uni pi, dest, len, &uni none,
+      written = ngtcp2_conn_writev_stream_versioned(conn, null, pktInfoV1, &mut pi, dest, len, &mut none,
         0u32, -1i64, &nothing, 0usize, ts);
       if written < 0isize {
         self.harvest();
@@ -1090,21 +1090,21 @@ pub struct Connection is Move {
   }
 
   // The CONNECTION_CLOSE asked for, into dest; the connection ends
-  fn writeClose(self: &uni, dest: *u8, len: usize, ck: u32, code: u64, liberr: i32, ts: u64) usize {
+  fn writeClose(self: &mut, dest: *u8, len: usize, ck: u32, code: u64, liberr: i32, ts: u64) usize {
     var cc = CcErr(0i32, 0u64, 0u64, null, 0usize);
-    ngtcp2_ccerr_default(&uni cc);
+    ngtcp2_ccerr_default(&mut cc);
     if ck == closeApp {
-      ngtcp2_ccerr_set_application_error(&uni cc, code, null, 0usize);
+      ngtcp2_ccerr_set_application_error(&mut cc, code, null, 0usize);
     } else if ck == closeAlert {
-      ngtcp2_ccerr_set_tls_alert(&uni cc, u8.from(code & 0xFFu64), null, 0usize);
+      ngtcp2_ccerr_set_tls_alert(&mut cc, u8.from(code & 0xFFu64), null, 0usize);
     } else if liberr == errCrypto {
       // TLS's failure goes to the peer as its alert (CRYPTO_ERROR 0x100 + the alert)
-      ngtcp2_ccerr_set_tls_alert(&uni cc, ngtcp2_conn_get_tls_alert(conn), null, 0usize);
+      ngtcp2_ccerr_set_tls_alert(&mut cc, ngtcp2_conn_get_tls_alert(conn), null, 0usize);
     } else {
-      ngtcp2_ccerr_set_liberr(&uni cc, liberr, null, 0usize);
+      ngtcp2_ccerr_set_liberr(&mut cc, liberr, null, 0usize);
     }
     var pi = PktInfo.none();
-    let n = ngtcp2_conn_write_connection_close_versioned(conn, null, pktInfoV1, &uni pi, dest, len, &cc, ts);
+    let n = ngtcp2_conn_write_connection_close_versioned(conn, null, pktInfoV1, &mut pi, dest, len, &cc, ts);
     self.harvest();
     self.ended(false, ck == closeApp, cc.errorCode, false);
     if n > 0isize {usize.from(n)} else {0usize}
@@ -1112,7 +1112,7 @@ pub struct Connection is Move {
 
   // The connection fails for ngtcp2's error: the next pollTransmit writes
   // the CONNECTION_CLOSE
-  fn closeFor(self: &uni, liberr: i32) {
+  fn closeFor(self: &mut, liberr: i32) {
     match &closing {
       case let Some(c) {return;}
       case is None[CloseWith] {}
@@ -1123,14 +1123,14 @@ pub struct Connection is Move {
   // The buffer pool (iobuf's maxBytes) had no room for a buffer the connection
   // needs: it fails with ngtcp2's NOMEM (QuicError.overloaded) and ends at
   // once, its CONNECTION_CLOSE unsent (that needs a buffer too)
-  fn starve(self: &uni) {
+  fn starve(self: &mut) {
     if closed {return;}
     self.failWith(QuicError(errNomem, 0u32, String.from("the buffer pool is full (iobuf maxBytes): no buffer for the connection")));
     self.ended(false, false, 0u64, false);
   }
 
   // The connection ended: the Closed event, once
-  fn ended(self: &uni, byPeer: bool, app: bool, code: u64, idle: bool) {
+  fn ended(self: &mut, byPeer: bool, app: bool, code: u64, idle: bool) {
     if closed {return;}
     closed = true;
     events.push(Event.Closed(byPeer, app, code, idle));
@@ -1138,7 +1138,7 @@ pub struct Connection is Move {
 
   // A write failed inside ngtcp2: closing, draining, or a failure whose
   // CONNECTION_CLOSE goes out next
-  fn failWrite(self: &uni, e: i32) {
+  fn failWrite(self: &mut, e: i32) {
     if e == errClosing || e == errDraining {
       self.ended(false, false, 0u64, false);
       return;
@@ -1174,7 +1174,7 @@ pub struct Connection is Move {
     self.failWith(QuicError(code, 0u32, d));
   }
 
-  fn failWith(self: &uni, e: QuicError) {
+  fn failWith(self: &mut, e: QuicError) {
     match &err {
       case let Some(x) {return;}
       case is None[QuicError] {}
@@ -1193,7 +1193,7 @@ pub struct Connection is Move {
 
   // The stream in a cell that cellOf gave, for one use at a time: the borrow
   // lasts as long as the statement that asks, and no pool is changed within it
-  fn st(self: &uni, cell: u32) &mut Stream {(match streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}})}
+  fn st(self: &mut, cell: u32) &mut Stream {streams.borrowMutAt(cell).unwrap()}
 
   fn stRef(self: &, cell: u32) &Stream {streams.borrowAt(cell).unwrap()}
 
@@ -1220,7 +1220,7 @@ pub struct Connection is Move {
   // A stream's record goes: ngtcp2 has closed the stream, and its owner has
   // released its bytes. The peer may then open one more stream of its kind
   // (ngtcp2 raises the peer's limit only when told)
-  fn retire(self: &uni, stream: i64) {
+  fn retire(self: &mut, stream: i64) {
     let sp = self.cellOf(stream);
     if sp != noStream {
       self.shrink(sp);
@@ -1249,7 +1249,7 @@ pub struct Connection is Move {
   }
 
   // A stream's sending half is over: its unsent bytes no longer wait for credit
-  fn shutWrite(self: &uni, p: u32) {
+  fn shutWrite(self: &mut, p: u32) {
     let un = self.stRef(p).unsent();
     unsentBytes = unsentBytes - un;
     self.st(p).writeShut = true;
@@ -1257,7 +1257,7 @@ pub struct Connection is Move {
 
   // The pool refused the copy of a bidirectional stream's bytes: the stream is
   // given up both ways with the refusal code, the connection going on
-  fn refuseStream(self: &uni, p: u32, stream: i64) {
+  fn refuseStream(self: &mut, p: u32, stream: i64) {
     refusedCount = refusedCount + 1u64;
     self.st(p).refused = true;
     self.st(p).readShut = true;
@@ -1277,7 +1277,7 @@ pub struct Connection is Move {
   // A stream this end opened: a server's numbers are odd
   fn isLocal(self: &, stream: i64) bool {((stream & 1i64) == 1i64) == server}
 
-  fn addStream(self: &uni, id: i64) {
+  fn addStream(self: &mut, id: i64) {
     match byId.getCopy(&id) {
       case let Some(cell) {return;}
       case is None[u32] {}
@@ -1312,7 +1312,7 @@ pub struct Connection is Move {
   // the last 16 events, so small pieces across harvests hold one block; else
   // queued. A stream sees nothing between its Data events but other streams'
   // events (no Data follows its Reset), so skipping those keeps its order
-  fn queueData(self: &uni, stream: i64, buf: IoBuf, fin: bool) {
+  fn queueData(self: &mut, stream: i64, buf: IoBuf, fin: bool) {
     let n = buf.len();
     var joined = false;
     var k = events.len();
@@ -1320,7 +1320,7 @@ pub struct Connection is Move {
     while n > 0usize && !joined && k > 0usize && steps < 16usize {
       k = k - 1usize;
       steps = steps + 1usize;
-      match &uni events[k] {
+      match &mut events[k] {
         case let &mut Data(d) {
           if d.stream == stream {
             if !d.fin && d.buf.room() >= n {
@@ -1337,7 +1337,7 @@ pub struct Connection is Move {
     if !joined {events.push(Event.Data(stream, buf, fin));}
   }
 
-  fn harvest(self: &uni) {
+  fn harvest(self: &mut) {
     let bx = box as *Box;
     var at = 0usize;
     let len = (*bx).inLen;
@@ -1475,7 +1475,7 @@ pub struct Connection is Move {
   // ngtcp2 says the handshake is done: the protocol both ends agreed on
   // must be the one asked for, or the connection closes with
   // no_application_protocol
-  fn handshakeEnded(self: &uni) {
+  fn handshakeEnded(self: &mut) {
     let got = self.alpn();
     if got.view() != alpnName.view() {
       var d = String.from("the peer agreed on no ALPN protocol, or not on ");

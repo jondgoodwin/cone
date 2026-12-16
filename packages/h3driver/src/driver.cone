@@ -235,7 +235,7 @@ pub struct Driver {
   // started again here; a batched receive (recvmmsg, GRO, URO) would route
   // each of its datagrams in turn at the same two places (route for a
   // listener's, handleInput for a client's) and start one batch again
-  pub fn complete(self: &uni, lp: &uni Loop, comp: &uni Completion) bool {
+  pub fn complete(self: &mut, lp: &uni Loop, comp: &mut Completion) bool {
     if !self.owns(comp.token) {return false;}
     let kind = (comp.token >> kindShift) & 0xFFu64;
     let cell = u32.from(comp.token & indexMask);
@@ -257,7 +257,7 @@ pub struct Driver {
       } else if !cancelled {
         st.recvFailed = st.recvFailed + 1u64;
       }
-      let l = match listeners.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      let l = listeners.borrowMutAt(cell).unwrap();
       if !cancelled && lp.isOpen(l.handle) {
         // A receive serves every connection of the listener, so a pool that
         // refuses its buffer (iobuf's tryMake) ends none of them: the receive
@@ -278,7 +278,7 @@ pub struct Driver {
       return true;
     }
     if !conns.isLive(cell) || (u64.from(conns.slotAt(cell).gen) & genMask) != gen {return true;}
-    let c = match conns.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let c = conns.borrowMutAt(cell).unwrap();
     if kind == kRecvC {
       c.recvsOut = c.recvsOut - 1u32;
       let cancelled = comp.status == diagCancelled();
@@ -538,7 +538,7 @@ pub struct Driver {
 
   // End a connection gracefully: a GOAWAY, what is open finishes, then the
   // close (see CONNECTIONS). False for one that has gone
-  pub fn close(self: &mut, lp: &mut Loop, conn: ConnId) bool {
+  pub fn close(self: &mut, lp: &uni Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
     conns.borrowMutAt(conn.index).unwrap().core.goAway();
     self.markDirty(conn.index);
@@ -547,7 +547,7 @@ pub struct Driver {
 
   // End a connection now: every request on it Failed (Closed), the close
   // sent with H3_NO_ERROR
-  pub fn abort(self: &mut, lp: &mut Loop, conn: ConnId) bool {
+  pub fn abort(self: &mut, lp: &uni Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
     let c = conns.borrowMutAt(conn.index).unwrap();
     c.core.h.abort(http3.h3NoError);
@@ -720,7 +720,7 @@ pub struct Driver {
   // Give a request up: its exchange is reset both ways
   // (H3_REQUEST_CANCELLED), and it is answered Cancelled now. False when it
   // has had its final answer
-  pub fn cancel(self: &mut, lp: &mut Loop, req: ReqId) bool {
+  pub fn cancel(self: &mut, lp: &uni Loop, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
     let ok = conns.borrowMutAt(req.conn.index).unwrap().core.cancelRequest(RecId(req.index, req.gen), Instant.now());
     self.pull(req.conn.index);

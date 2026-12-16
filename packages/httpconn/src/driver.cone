@@ -239,7 +239,7 @@ pub struct Driver {
 
   // Take the driver's generation from its loop, at its first operation
   // (a connect or a listen); later ones keep it
-  fn stamp(self: &mut, lp: &mut Loop) {
+  fn stamp(self: &mut, lp: &uni Loop) {
     if ((tokBase >> dgenShift) & dgenMask) == 0u64 {
       tokBase = tokBase | (lp.nextDriverGen() << dgenShift);
     }
@@ -1033,7 +1033,7 @@ pub struct Driver {
 
   // Answer every request on an HTTP/2 connection i (see answerAll): a
   // server's whose last bytes have gone is Done
-  fn answerAll2(self: &mut, lp: &mut Loop, i: u32, cancelAll: bool) {
+  fn answerAll2(self: &mut, lp: &uni Loop, i: u32, cancelAll: bool) {
     let c = self.conns.borrowMutAt(i).unwrap();
     var all = List[u32]();
     {
@@ -1233,14 +1233,14 @@ pub struct Driver {
   // dropped until it closes too, or the linger passes
   fn maybeClose(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     if !self.connLive(i) {return;}
-    let c = self.conns.borrowMutAt(i).unwrap();
-    if c.state != cOpen {return;}
-    if c.isH2 {
-      // HTTP/2 closes gracefully: GOAWAY once the driver's queue has gone
-      // on as streams, then the core ends once the streams in flight have (a
-      // server's after its GOAWAY's round trip)
-      if c.closeAsked && c.waiting.len() == 0usize {self.shutdown2(i);}
-    } else {
+    let c0 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    if c0.state != cOpen {return;}
+    // HTTP/2 closes gracefully: GOAWAY once the driver's queue has gone on as streams, then the core
+    // ends once the streams in flight have (a server's after its GOAWAY's round trip);
+    // c0's loan ends before the call, and c is borrowed again after it
+    if c0.isH2 && c0.closeAsked && c0.waiting.len() == 0usize {self.shutdown2(i);}
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    if !c.isH2 {
       let idle = c.current == noEntry && c.waiting.len() == 0usize && c.flushing.len() == 0usize;
       if c.closeAsked && idle && !c.core.isClosed() {c.core.abort();}
     }
@@ -1302,7 +1302,7 @@ pub struct Driver {
   // ---------------------------------------------------------------------------
 
   // Request ri's one final answer: sent to its sink, and the request freed
-  fn finishReq(self: &mut, lp: &mut Loop, ri: u32, how: u32, failure: Option[Failure]) {
+  fn finishReq(self: &mut, lp: &uni Loop, ri: u32, how: u32, failure: Option[Failure]) {
     if !self.reqLive(ri) {return;}
     let r = self.reqs.borrowMutAt(ri).unwrap();
     if !r.watch.isNone() {
@@ -1375,7 +1375,7 @@ pub struct Driver {
 
   // Answer every request on connection i: Cancelled when cancelAll; else a
   // server's answered and sent whole is Done, any other Failed
-  fn answerAll(self: &mut, lp: &mut Loop, i: u32, cancelAll: bool) {
+  fn answerAll(self: &mut, lp: &uni Loop, i: u32, cancelAll: bool) {
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.isH2 {
       self.answerAll2(lp, i, cancelAll);
@@ -1426,7 +1426,7 @@ pub struct Driver {
 
   // Connection i ends now: its socket closed (reset, when 'reset'), what is
   // left on it answered, its one Closed sent, its record freed
-  fn closeNow(self: &mut, lp: &mut Loop, i: u32, reset: bool, cancelAll: bool) {
+  fn closeNow(self: &mut, lp: &uni Loop, i: u32, reset: bool, cancelAll: bool) {
     if !self.connLive(i) {return;}
     let c = self.conns.borrowMutAt(i).unwrap();
     if !c.connOp.isNone() {
@@ -1464,7 +1464,7 @@ pub struct Driver {
 
   // A connection that could not be made, or broke: every request on it
   // answered, and it ends
-  fn failConn(self: &mut, lp: &mut Loop, i: u32, stage: Stage, code: u32, kind: ErrorKind, detail: &str) {
+  fn failConn(self: &mut, lp: &uni Loop, i: u32, stage: Stage, code: u32, kind: ErrorKind, detail: &str) {
     if !self.connLive(i) {return;}
     let c = self.conns.borrowMutAt(i).unwrap();
     if c.state == cClosing {
@@ -1505,7 +1505,7 @@ pub struct Driver {
   /// A completion from the loop: true if it was this driver's, which takes
   /// what it needs from it (its buffer); false if it was not (see the
   /// package guide, THE DRIVER)
-  pub fn complete(self: &mut, lp: &mut Loop, comp: &mut Completion) bool {
+  pub fn complete(self: &mut, lp: &uni Loop, comp: &mut Completion) bool {
     let token = comp.token;
     if !self.owns(token) {return false;}
     let kind = (token >> kindShift) & 31u64;
@@ -1665,7 +1665,7 @@ pub struct Driver {
   }
 
   /// A client connection whose bytes pass through layer (see LAYERS)
-  pub fn connectWith(self: &mut, lp: &mut Loop, host: &str, port: u16, layer: Uni[Layer], sink: Sink,
+  pub fn connectWith(self: &mut, lp: &uni Loop, host: &str, port: u16, layer: Uni[Layer], sink: Sink,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) ConnId {
     self.checkRecords(layer.givesRecords(), file, line);
     let now = Instant.now();
@@ -1717,7 +1717,7 @@ pub struct Driver {
 
   // A client connection's record; one past maxConnections is refused at
   // once, its Closed saying so
-  fn openClient(self: &mut, lp: &mut Loop, layer: Uni[Layer], sink: Sink, now: Instant) u32 {
+  fn openClient(self: &mut, lp: &uni Loop, layer: Uni[Layer], sink: Sink, now: Instant) u32 {
     let full = liveConns >= cfg.maxConnections;
     let i = self.newConn(false, layer, sink, now);
     let c = self.conns.borrowMutAt(i).unwrap();
@@ -1732,7 +1732,7 @@ pub struct Driver {
   }
 
   // Connect to the next address to try
-  fn connectNext(self: &mut, lp: &mut Loop, i: u32) {
+  fn connectNext(self: &mut, lp: &uni Loop, i: u32) {
     let c = self.conns.borrowMutAt(i).unwrap();
     let a = *c.addrs[c.nextAddr];
     c.nextAddr = c.nextAddr + 1usize;
@@ -1764,7 +1764,7 @@ pub struct Driver {
     self.ask(lp, conn, head, body, sink, Some[CancelGroup](group), deadline, file, line)
   }
 
-  fn ask(self: &mut, lp: &mut Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
+  fn ask(self: &mut, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, sink: Sink,
       group: Option[CancelGroup], deadline: Instant, file: &Array[u8], line: u32) ReqId {
     checkHead(&head, file, line);
     let now = Instant.now();
@@ -1858,7 +1858,7 @@ pub struct Driver {
   }
 
   // A request that cannot be made is answered Failed at once, never sent
-  fn refuse(self: &mut, lp: &mut Loop, ri: u32, stage: Stage, detail: &str) {
+  fn refuse(self: &mut, lp: &uni Loop, ri: u32, stage: Stage, detail: &str) {
     var f = Failure.make(stage, 0u32, if stage == Stage.Limit {ErrorKind.TooLarge} else {ErrorKind.Closed}, detail);
     f.unsent = true;
     f.error.noResponse = true;
@@ -1930,7 +1930,7 @@ pub struct Driver {
   }
 
   // An accept completed
-  fn accepted(self: &mut, lp: &mut Loop, k: u32, gen: u32, comp: &mut Completion, now: Instant) {
+  fn accepted(self: &mut, lp: &uni Loop, k: u32, gen: u32, comp: &mut Completion, now: Instant) {
     if k >= u32.from(listeners.len()) {return;}
     let e = &mut listeners[usize.from(k)];
     e.acceptsOut = e.acceptsOut - 1u32;
@@ -2112,7 +2112,7 @@ pub struct Driver {
 
   /// Ask a request to end (see the package guide, CANCEL AND DEADLINES):
   /// true while its answer is still to come.
-  pub fn cancel(self: &mut, lp: &mut Loop, req: ReqId) bool {
+  pub fn cancel(self: &mut, lp: &uni Loop, req: ReqId) bool {
     let ri = self.reqIndex(req);
     if ri == noEntry {return false;}
     self.cancelReq(lp, ri, false);
@@ -2120,7 +2120,7 @@ pub struct Driver {
   }
 
   // Request ri is cancelled, or its deadline has come
-  fn cancelReq(self: &mut, lp: &mut Loop, ri: u32, timedOut: bool) {
+  fn cancelReq(self: &mut, lp: &uni Loop, ri: u32, timedOut: bool) {
     if !self.reqLive(ri) {return;}
     let r = self.reqs.borrowMutAt(ri).unwrap();
     let how = if timedOut {endTimedOut} else {endCancelled};
@@ -2166,7 +2166,7 @@ pub struct Driver {
 
   /// Close a connection once what was asked of it is done (see the
   /// package guide, CONNECTIONS): false if it names none.
-  pub fn close(self: &mut, lp: &mut Loop, conn: ConnId) bool {
+  pub fn close(self: &mut, lp: &uni Loop, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
     (self.conns.borrowMutAt(ci).unwrap()).closeAsked = true;
@@ -2175,7 +2175,7 @@ pub struct Driver {
   }
 
   /// Reset a connection now: every request on it answered Cancelled.
-  pub fn abort(self: &mut, lp: &mut Loop, conn: ConnId) bool {
+  pub fn abort(self: &mut, lp: &uni Loop, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
     let c = self.conns.borrowMutAt(ci).unwrap();
