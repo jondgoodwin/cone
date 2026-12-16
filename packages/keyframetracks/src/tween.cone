@@ -30,44 +30,71 @@
 // - 'callback(id, arg)' puts a marker at the next step's start time, so the
 //   player raises an event there.
 
+/// A fluent builder for one-off animations, chained or parallel, that ends in a [`Clip`] by [`Tween.build`].
+///
+/// Building lays keys on tracks and nothing runs, so the result can be scrubbed and seeked like any clip. Settings such as the easing apply to the steps that follow; `alongside`, `after`, `at` and `gap` apply to the next step only.
 pub struct Tween {
+  /// The clip being built.
   pub clip: Clip;
+  /// The end time of everything so far.
   pub end: f32;
+  /// The start time of the last step.
   pub lastStart: f32;
+  /// The delay still owed to the next step.
   pub delay: f32;
+  /// True when the next step starts with the previous one.
   pub parallelNext: bool;
+  /// True when the next step has an absolute start time.
   pub hasAt: bool;
+  /// The next step's absolute start time, when `hasAt`.
   pub atTime: f32;
+  /// True when the steps use the bezier easing in `bz0`..`bz3` rather than `easeId`.
   pub useBezier: bool;
+  /// The easing id for the steps that follow.
   pub easeId: u32;
+  /// The easing's first parameter (a back's overshoot, a spring's damping ratio).
   pub p0: f32;
+  /// The easing's second parameter (a spring's angular frequency).
   pub p1: f32;
+  /// The bezier's x1.
   pub bz0: f32;
+  /// The bezier's y1.
   pub bz1: f32;
+  /// The bezier's x2.
   pub bz2: f32;
+  /// The bezier's y2.
   pub bz3: f32;
 
+  /// A tween of a new clip with that name, which plays once.
   pub fn make(name: &str) Tween {
     Tween(Clip.make(name, LOOP_ONCE), 0., 0., 0., false, false, 0., false, EASE_LINEAR, 0., 0., 0., 0., 0., 0.)
   }
 
   // ---- easing for the steps that follow ----
 
+  /// Ease the steps that follow with easing `id`.
   pub fn ease(var self, id: u32) Tween { easeId = id; p0 = 0.; p1 = 0.; useBezier = false; self }
+  /// Ease the steps that follow with easing `id` and its two parameters `a` and `b`.
   pub fn easeParams(var self, id: u32, a: f32, b: f32) Tween { easeId = id; p0 = a; p1 = b; useBezier = false; self }
+  /// Ease the steps that follow as a spring with damping ratio `zeta` and angular frequency `omega`.
   pub fn spring(var self, zeta: f32, omega: f32) Tween { easeId = EASE_SPRING; p0 = zeta; p1 = omega; useBezier = false; self }
+  /// Make the steps that follow linear.
   pub fn linear(var self) Tween { easeId = EASE_LINEAR; p0 = 0.; p1 = 0.; useBezier = false; self }
+  /// Ease the steps that follow with a CSS cubic-bezier(`x1`, `y1`, `x2`, `y2`).
   pub fn bezier(var self, x1: f32, y1: f32, x2: f32, y2: f32) Tween {
     useBezier = true; bz0 = x1; bz1 = y1; bz2 = x2; bz3 = y2; self
   }
 
   // ---- when the next step starts ----
 
+  /// The next step starts when the previous one started, not when it ended.
   pub fn alongside(var self) Tween { parallelNext = true; self }
+  /// The next step starts `d` seconds later than it otherwise would.
   pub fn after(var self, d: f32) Tween { delay = delay + d; self }
+  /// The next step starts at the absolute time `t`.
   pub fn at(var self, t: f32) Tween { hasAt = true; atTime = t; self }
 
-  // Let time pass: the next sequential step starts d seconds later
+  /// Let time pass: the next sequential step starts d seconds later
   pub fn gap(var self, d: f32) Tween { end = end + d; self }
 
   // The start of the next step (and clear the one-step settings)
@@ -82,7 +109,7 @@ pub struct Tween {
     s
   }
 
-  // A marker at the next step's start
+  /// A marker at the next step's start
   pub fn callback(var self, id: u32, arg: f32) Tween {
     let s = self.takeStart();
     clip.addMarker(s, id, arg);
@@ -124,28 +151,32 @@ pub struct Tween {
     l
   }
 
+  /// Animate a float property from `from` to `to` over `dur` seconds.
   pub fn toF32(var self, target: u32, prop: u32, from: f32, to: f32, dur: f32) Tween {
     let t = Tween.pair(TK_F32, SPACE_OKLAB, 1usize, &Tween.floats4(from, 0., 0., 0.), &Tween.floats4(to, 0., 0., 0.), dur);
     self.step(target, prop, t, dur)
   }
 
+  /// Animate a [`Vec2`] property from `from` to `to` over `dur` seconds.
   pub fn toVec2(var self, target: u32, prop: u32, from: Vec2, to: Vec2, dur: f32) Tween {
     let t = Tween.pair(TK_VEC2, SPACE_OKLAB, 2usize, &Tween.floats4(from.x, from.y, 0., 0.), &Tween.floats4(to.x, to.y, 0., 0.), dur);
     self.step(target, prop, t, dur)
   }
 
+  /// Animate a [`Vec3`] property from `from` to `to` over `dur` seconds.
   pub fn toVec3(var self, target: u32, prop: u32, from: Vec3, to: Vec3, dur: f32) Tween {
     let t = Tween.pair(TK_VEC3, SPACE_OKLAB, 3usize, &Tween.floats4(from.x, from.y, from.z, 0.), &Tween.floats4(to.x, to.y, to.z, 0.), dur);
     self.step(target, prop, t, dur)
   }
 
+  /// Animate a rotation property from `from` to `to` over `dur` seconds, by the shortest arc.
   pub fn toQuat(var self, target: u32, prop: u32, from: Quat, to: Quat, dur: f32) Tween {
     let t = Tween.pair(TK_QUAT, SPACE_OKLAB, 4usize, &Tween.floats4(from.x, from.y, from.z, from.w),
       &Tween.floats4(to.x, to.y, to.z, to.w), dur);
     self.step(target, prop, t, dur)
   }
 
-  // A colour fade in 'space' (SPACE_OKLAB or SPACE_LINEAR)
+  /// A colour fade in `space` (SPACE_OKLAB or SPACE_LINEAR)
   pub fn toColor(var self, target: u32, prop: u32, from: Color, to: Color, space: u32, dur: f32) Tween {
     var probe = Track.makeColor(space);
     var a = List[f32]();
@@ -156,19 +187,21 @@ pub struct Tween {
     self.step(target, prop, t, dur)
   }
 
-  // A value that jumps from 'from' to 'to' at the step's start (it holds
-  // 'from' before: a track has no "not yet set")
+  /// A value that jumps from `from` to `to` at the step's start (it holds
+  /// `from` before: a track has no "not yet set")
   pub fn setF32(var self, target: u32, prop: u32, from: f32, to: f32) Tween {
     let t = Tween.pair(TK_F32, SPACE_OKLAB, 1usize, &Tween.floats4(from, 0., 0., 0.), &Tween.floats4(to, 0., 0., 0.), 0.);
     self.step(target, prop, t, 0.)
   }
 
+  /// A bool that jumps from `from` to `to` at the step's start.
   pub fn setBool(var self, target: u32, prop: u32, from: bool, to: bool) Tween {
     let t = Tween.pair(TK_BOOL, SPACE_OKLAB, 1usize, &Tween.floats4(if from { 1. } else { 0. }, 0., 0., 0.),
       &Tween.floats4(if to { 1. } else { 0. }, 0., 0., 0.), 0.);
     self.step(target, prop, t, 0.)
   }
 
+  /// An integer that jumps from `from` to `to` at the step's start.
   pub fn setInt(var self, target: u32, prop: u32, from: i32, to: i32) Tween {
     let t = Tween.pair(TK_DISCRETE, SPACE_OKLAB, 1usize, &Tween.floats4(f32.from(from), 0., 0., 0.),
       &Tween.floats4(f32.from(to), 0., 0., 0.), 0.);
@@ -177,7 +210,7 @@ pub struct Tween {
 
   // ---- whole clips ----
 
-  // 'c' after everything so far
+  /// `c` after everything so far
   pub fn then(var self, c: &Clip) Tween {
     let s = self.takeStart();
     clip.appendClip(c, s);
@@ -185,14 +218,14 @@ pub struct Tween {
     self
   }
 
-  // 'c' starting when the last step started
+  /// `c` starting when the last step started
   pub fn join(var self, c: &Clip) Tween {
     parallelNext = true;
     self.then(c)
   }
 
-  // Each of 'parts' starting 'lag' seconds after the one before, the first at the
-  // next step's start (Manim's LaggedStart)
+  /// Each of `parts` starting `lag` seconds after the one before, the first at the
+  /// next step's start (Manim's LaggedStart)
   pub fn lagged(var self, parts: &List[Clip], lag: f32) Tween {
     let s = self.takeStart();
     var i = 0usize;
@@ -205,15 +238,15 @@ pub struct Tween {
     self
   }
 
-  // The clip: length is the end of the last step, loop mode ONCE (use
-  // 'withMode' on the Clip for another)
+  /// The clip: length is the end of the last step, loop mode ONCE (use
+  /// `withMode` on the Clip for another)
   pub fn build(var self) Clip {
     if end > clip.length { clip.length = end; }
     self.(clip)
   }
 }
 
-// The clips one after another (Manim's Succession)
+/// The clips one after another (Manim's Succession)
 pub fn clipSequence(name: &str, parts: &List[Clip]) Clip {
   var out = Clip.make(name, LOOP_ONCE);
   var t: f32 = 0.;
@@ -227,7 +260,7 @@ pub fn clipSequence(name: &str, parts: &List[Clip]) Clip {
   out
 }
 
-// The clips together (Manim's AnimationGroup)
+/// The clips together (Manim's AnimationGroup)
 pub fn clipGroup(name: &str, parts: &List[Clip]) Clip {
   var out = Clip.make(name, LOOP_ONCE);
   var len: f32 = 0.;
@@ -241,7 +274,7 @@ pub fn clipGroup(name: &str, parts: &List[Clip]) Clip {
   out
 }
 
-// The clips each started 'lag' seconds after the one before (Manim's LaggedStart)
+/// The clips each started `lag` seconds after the one before (Manim's LaggedStart)
 pub fn clipLagged(name: &str, parts: &List[Clip], lag: f32) Clip {
   var out = Clip.make(name, LOOP_ONCE);
   var len: f32 = 0.;

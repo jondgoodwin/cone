@@ -11,19 +11,26 @@
 // through the polygons it crosses, 'moveAlongSurface' slides a point along
 // walls.
 
+/// `StraightPoint.flags`: the point is the start of the path.
 pub const StraightStart: u8 = 1u8;
+/// `StraightPoint.flags`: the point is the end of the path.
 pub const StraightEnd: u8 = 2u8;
+/// `StraightPoint.flags`: the point is where an off-mesh connection starts.
 pub const StraightOffMesh: u8 = 4u8;
 
-// What a query may walk on and what it costs. An area is walkable when its
-// bit is in 'allow' and not in 'deny'; the cost of walking a distance
-// in an area is the distance times its cost. Toggling a door area here
-// needs no rebuild: the next query sees it
+/// What a query may walk on and what it costs. An area is walkable when its
+/// bit is in `allow` and not in `deny`; the cost of walking a distance
+/// in an area is the distance times its cost. Toggling a door area here
+/// needs no rebuild: the next query sees it
 pub struct QueryFilter {
+  /// Bits of the areas that may be walked, bit `1 << area`.
   pub allow: u32;
+  /// Bits of the areas that may not, which beat `allow`.
   pub deny: u32;
-  pub cost: List[f32];     // sixteen areas
+  /// The cost of walking a metre in each of the sixteen areas.
+  pub cost: List[f32];
 
+  /// A filter that allows every area but `AreaNull` at a cost of 1.
   pub fn standard() QueryFilter {
     var f = QueryFilter(65535u32, 0u32, List[f32].withCapacity(16usize));
     var i = 0usize;
@@ -31,16 +38,19 @@ pub struct QueryFilter {
     f
   }
 
+  /// Whether the area may be walked: it is not `AreaNull`, it is allowed and it is not denied.
   pub fn passable(self: &, area: AreaId) bool {
     if area.index == AreaNull.index { return false; }
     let bit = 1u32 << u32.from(area.index);
     (allow & bit) != 0u32 && (deny & bit) == 0u32
   }
 
+  /// Set the cost of walking a metre in the area.
   pub fn setCost(self: &uni, area: AreaId, c: f32) { cost.set(usize.from(area.index), c); }
+  /// The cost of walking a metre in the area.
   pub fn areaCost(self: &, area: AreaId) f32 { *cost[usize.from(area.index)] }
 
-  // Let queries through an area, or not
+  /// Let queries through an area, or not
   pub fn setPassable(self: &uni, area: AreaId, ok: bool) {
     let bit = 1u32 << u32.from(area.index);
     if ok { deny = deny & ~bit; } else { deny = deny | bit; }
@@ -80,10 +90,11 @@ fn polyPointInside(tile: &Tile, p: usize, pos: Vec3) bool {
   c
 }
 
-// The height of a polygon's surface at (x, z), by the triangle fan from its
-// first vertex; false when (x, z) is in none
+/// The height of a polygon's surface at a point, found by the triangle fan from the polygon's first vertex. `ok` is false when the point is under none of the triangles.
 pub struct HeightHit {
+  /// Whether the point is over the polygon.
   pub ok: bool;
+  /// The surface height at the point.
   pub y: f32;
 }
 
@@ -112,9 +123,12 @@ fn polyHeight(tile: &Tile, p: usize, x: f32, z: f32) HeightHit {
   HeightHit(false, 0.)
 }
 
+/// The closest point of a polygon to a position.
 pub struct ClosestPoint {
+  /// The point itself.
   pub pos: Vec3;
-  pub over: bool;       // the point is above or below the polygon (inside it in x and z)
+  /// True when the position is above or below the polygon (inside it in x and z), so the point is straight above or below it.
+  pub over: bool;
 }
 
 // The closest point of the polygon to 'pos': straight above or below when
@@ -143,14 +157,18 @@ fn closestOnPoly(tile: &Tile, p: usize, pos: Vec3) ClosestPoint {
   ClosestPoint(bp, false)
 }
 
+/// The result of a nearest-polygon query.
 pub struct Nearest {
+  /// Whether a polygon was found.
   pub found: bool;
+  /// The polygon's reference.
   pub ref: u64;
+  /// The closest point of that polygon to the query point.
   pub pos: Vec3;
 }
 
-// The polygon nearest 'center' within the box of half extents (hx, hy, hz)
-// whatever its area
+/// The polygon nearest `center` within the box of half extents (hx, hy, hz)
+/// whatever its area
 pub fn nearestPolyRaw(nav: &NavMesh, center: Vec3, hx: f32, hy: f32, hz: f32) Nearest {
   var best = Nearest(false, NoRef, center);
   var bestD = 3.4e38;
@@ -196,7 +214,7 @@ pub fn nearestPolyRaw(nav: &NavMesh, center: Vec3, hx: f32, hy: f32, hz: f32) Ne
   best
 }
 
-// As above, but only polygons the filter lets through
+/// As above, but only polygons the filter lets through
 pub fn findNearestPoly(nav: &NavMesh, center: Vec3, hx: f32, hy: f32, hz: f32, filter: &QueryFilter) Nearest {
   var best = Nearest(false, NoRef, center);
   var bestD = 3.4e38;
@@ -241,33 +259,42 @@ pub fn findNearestPoly(nav: &NavMesh, center: Vec3, hx: f32, hy: f32, hz: f32, f
   best
 }
 
-// The closest point of polygon 'r' to 'pos'
+/// The closest point of polygon `r` to `pos`
 pub fn closestPointOnPoly(nav: &NavMesh, r: u64, pos: Vec3) ClosestPoint {
   closestOnPoly(&nav.tiles[usize.from(nav.refTile(r))], nav.refPoly(r), pos)
 }
 
-// The point of polygon 'r' straight above or below 'pos' with its height, if it is inside
+/// The point of polygon `r` straight above or below `pos` with its height, if it is inside
 pub fn polyHeightAt(nav: &NavMesh, r: u64, pos: Vec3) HeightHit {
   polyHeight(&nav.tiles[usize.from(nav.refTile(r))], nav.refPoly(r), pos.x, pos.z)
 }
 
 // ---- links ----
 
+/// The gap a path crosses between two polygons: its two ends seen from the first polygon.
 pub struct Portal {
+  /// The left end of the gap.
   pub left: Vec3;
+  /// The right end of the gap.
   pub right: Vec3;
-  pub off: bool;     // the move is through an off-mesh connection: a point
-  pub to: u64;       // the polygon entered
+  /// True when the move goes through an off-mesh connection, so the gap is a point.
+  pub off: bool;
+  /// The polygon entered.
+  pub to: u64;
 }
 
-// Where polygon 'from' joins polygon 'to': the edge's two ends, narrowed to
-// the overlap across a tile's portal. found false when no link joins them
+/// Where the polygon `from` joins the polygon `to`, from `getPortal`: the edge's two ends, narrowed to the overlap where it crosses a tile's portal. `ok` is false when no link joins them.
 pub struct PortalFound {
+  /// Whether a link joins the two polygons.
   pub ok: bool;
+  /// The left end of the gap.
   pub left: Vec3;
+  /// The right end of the gap.
   pub right: Vec3;
+  /// True when the link is an off-mesh connection.
   pub off: bool;
-  pub conn: i32;      // the off-mesh connection used, -1
+  /// The off-mesh connection used, or -1.
+  pub conn: i32;
 }
 
 fn offMeshBetween(nav: &NavMesh, from: u64, to: u64) i32 {
@@ -283,6 +310,7 @@ fn offMeshBetween(nav: &NavMesh, from: u64, to: u64) i32 {
   -1i32
 }
 
+/// Where the polygon `from` joins its neighbour `to`.
 pub fn getPortal(nav: &NavMesh, from: u64, to: u64) PortalFound {
   let tile = &nav.tiles[usize.from(nav.refTile(from))];
   let p = nav.refPoly(from);
@@ -310,12 +338,18 @@ pub fn getPortal(nav: &NavMesh, from: u64, to: u64) PortalFound {
 
 // ---- A* ----
 
+/// The result of `findPath`.
 pub struct PathResult {
-  pub found: bool;          // a path to the end polygon
-  pub partial: bool;        // only as near to the end as the mesh gets
+  /// Whether a path to the end polygon was found.
+  pub found: bool;
+  /// True when the path only goes as near the end as the mesh gets.
+  pub partial: bool;
+  /// The polygons, start to end.
   pub polys: List[u64];
+  /// The path's total cost.
   pub cost: f32;
 
+  /// A `PathResult` that found nothing.
   pub fn none() PathResult { PathResult(false, false, List[u64](), 0.) }
 }
 
@@ -328,9 +362,9 @@ struct Node {
   closed: bool;
 }
 
-// The cheapest path of polygons from the one holding 'startPos' to the one
-// holding 'endPos' (A*, Hart, Nilsson and Raphael 1968). If the end cannot
-// be reached, the path goes as near it as it can, 'partial'
+/// The cheapest path of polygons from the one holding `startPos` to the one
+/// holding `endPos` (A*, Hart, Nilsson and Raphael 1968). If the end cannot
+/// be reached, the path goes as near it as it can, `partial`
 pub fn findPath(nav: &NavMesh, startRef: u64, endRef: u64, startPos: Vec3, endPos: Vec3, filter: &QueryFilter) PathResult {
   var res = PathResult.none();
   if !nav.isValid(startRef) || !nav.isValid(endRef) { return res; }
@@ -454,10 +488,14 @@ pub fn findPath(nav: &NavMesh, startRef: u64, endRef: u64, startPos: Vec3, endPo
 
 // ---- the funnel ----
 
+/// A corner of a straight path.
 pub struct StraightPoint {
+  /// Where it is.
   pub pos: Vec3;
-  pub flags: u8;      // StraightStart, StraightEnd, StraightOffMesh
-  pub ref: u64;       // the polygon the walk enters at this point (the last, for the end)
+  /// `StraightStart`, `StraightEnd` and `StraightOffMesh`, added together.
+  pub flags: u8;
+  /// The polygon the walk enters at this point (`NoRef` for the end).
+  pub ref: u64;
 }
 
 struct FunnelPortal {
@@ -467,9 +505,9 @@ struct FunnelPortal {
   ref: u64;
 }
 
-// The shortest way through the polygons of 'path' from 'start' to 'end',
-// as the corners it bends at (the simple stupid funnel algorithm). The ends
-// are pulled onto the first and last polygon. 'maxPoints' caps the result
+/// The shortest way through the polygons of `path` from `start` to `end`,
+/// as the corners it bends at (the simple stupid funnel algorithm). The ends
+/// are pulled onto the first and last polygon. `maxPoints` caps the result
 pub fn findStraightPath(nav: &NavMesh, start: Vec3, end: Vec3, path: &List[u64], maxPoints: usize) List[StraightPoint] {
   var out = List[StraightPoint]();
   if path.len() == 0usize { return out; }
@@ -566,17 +604,23 @@ fn addStraight(out: &uni List[StraightPoint], pos: Vec3, flags: u8, ref: u64) {
   out.push(StraightPoint(pos, flags, ref));
 }
 
-// The whole thing from two points: nearest polygons, A*, the funnel. The
-// corners from start to end, or none when there is no route; 'partial' is
-// set when the route stops short
+/// The whole thing from two points: nearest polygons, A*, the funnel. The
+/// corners from start to end, or none when there is no route; `partial` is
+/// set when the route stops short
 pub struct Route {
+  /// Whether a route was found.
   pub found: bool;
+  /// True when the route stops short of the end.
   pub partial: bool;
+  /// The corners from start to end.
   pub points: List[StraightPoint];
+  /// The polygons the route passes through.
   pub polys: List[u64];
+  /// The route's cost.
   pub cost: f32;
 }
 
+/// The route from `start` to `end` for an agent: the nearest polygon to each within `halfExtents` is found, then the path and its corners. `found` is false when either end is off the mesh or there is no way.
 pub fn findRoute(nav: &NavMesh, start: Vec3, end: Vec3, halfExtents: Vec3, filter: &QueryFilter) Route {
   var r = Route(false, false, List[StraightPoint](), List[u64](), 0.);
   let s = findNearestPoly(nav, start, halfExtents.x, halfExtents.y, halfExtents.z, filter);
@@ -595,11 +639,16 @@ pub fn findRoute(nav: &NavMesh, start: Vec3, end: Vec3, halfExtents: Vec3, filte
 
 // ---- raycast ----
 
+/// The result of `raycast`.
 pub struct RayHit {
-  pub t: f32;            // the fraction of the segment reached; 3.4e38 when it got to the end unhindered
-  pub normal: Vec3;      // of the wall hit
+  /// How far along the segment the ray got, as a fraction; 3.4e38 when it reached the end unhindered.
+  pub t: f32;
+  /// The normal of the wall it hit.
+  pub normal: Vec3;
+  /// Whether it hit a wall.
   pub hit: bool;
-  pub polys: List[u64];  // the polygons passed through
+  /// The polygons it passed through.
+  pub polys: List[u64];
 }
 
 struct SegPoly {
@@ -653,9 +702,9 @@ fn segmentPoly2D(p: Vec3, q: Vec3, tile: &Tile, poly: usize) SegPoly {
   SegPoly(true, tmin, tmax, segMin, segMax)
 }
 
-// A segment from 'start' (in polygon 'startRef') to 'end' walked through
-// the polygons it crosses until a wall (or an area the filter refuses)
-// stops it. Detour's dtNavMeshQuery::raycast without the cost
+/// A segment from `start` (in polygon `startRef`) to `end` walked through
+/// the polygons it crosses until a wall (or an area the filter refuses)
+/// stops it.
 pub fn raycast(nav: &NavMesh, startRef: u64, start: Vec3, end: Vec3, filter: &QueryFilter) RayHit {
   var hit = RayHit(3.4e38, Vec3(0., 0., 0.), false, List[u64]());
   if !nav.isValid(startRef) { return hit; }
@@ -725,7 +774,7 @@ pub fn raycast(nav: &NavMesh, startRef: u64, start: Vec3, end: Vec3, filter: &Qu
   hit
 }
 
-// Whether the straight segment from a to b stays on walkable mesh
+/// Whether the straight segment from a to b stays on walkable mesh
 pub fn isVisible(nav: &NavMesh, startRef: u64, a: Vec3, b: Vec3, filter: &QueryFilter) bool {
   let h = raycast(nav, startRef, a, b, filter);
   !h.hit
@@ -733,13 +782,16 @@ pub fn isVisible(nav: &NavMesh, startRef: u64, a: Vec3, b: Vec3, filter: &QueryF
 
 // ---- moving along the surface ----
 
+/// The result of `moveAlongSurface`.
 pub struct MoveResult {
+  /// The point reached.
   pub pos: Vec3;
-  pub visited: List[u64];     // polygons passed, from the start to the one the point ends in
+  /// The polygons passed, from the start to the one the point ends in.
+  pub visited: List[u64];
 }
 
-// The point reached by moving from 'startPos' towards 'endPos' along the
-// mesh, sliding along walls, and the polygons passed (Detour's moveAlongSurface)
+/// The point reached by moving from `startPos` towards `endPos` along the
+/// mesh, sliding along walls, and the polygons passed (Detour's moveAlongSurface)
 pub fn moveAlongSurface(nav: &NavMesh, startRef: u64, startPos: Vec3, endPos: Vec3, filter: &QueryFilter, maxVisited: usize) MoveResult {
   var res = MoveResult(startPos, List[u64]());
   if !nav.isValid(startRef) { return res; }
