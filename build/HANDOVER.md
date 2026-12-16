@@ -1,15 +1,6 @@
-# HANDOVER row 1564 (lane 4703) - docs for motion packages
-Branch docs-1564-motion, worktree C:/src/cone-wt-4703. Committed and done (missing docs before -> 0 after, congo doc no warnings, guide example compiled via temp tests/zzguide.cone then removed, package tests ok):
- animlayers 66, bonepose 68, walkgait 63, leggedgait 158.
-LEFT: wingflight (166), handpose (181), tweenstack (342); poseik (141) waits for row 1561 (still building at start) -> if unmerged, add a follow-up row `add-row.ps1 -After 1564 -Deps 1561` (check lane-queue first for an existing row).
-No manual lib-*.html sections exist for these packages (grep found none).
-Tools (scratch C:/src/zz-lane4703): show.sh <pkg> (fresh congo doc + list missing items with proposed docs from existing comments);
- ov_<pkg>.txt lines `Item.path|doc text` (\n = new line; a line starting `~` = plain // note, emitted BEFORE the /// lines);
- conv.py <pkg> apply (needs FRESH build/doc/<pkg>.json: run show.sh first, and again after any git checkout);
- guide.py <rootfile> g_<pkg>.md [r_<pkg>.txt] replaces the leading // header with the //! guide + // remainder;
- ex.py <pkg> writes the guide's first ```cone block as tests/zzguide.cone; run `python C:/src/cone/tools/congo/congo.py test` in the package (fails only "no expected output" = it compiled and ran), then delete the file.
-Run congo directly (loaded-run.ps1 refuses as nested). The shell hook blocks sed -i and inline python/heredoc writes: use Edit/Write tools or script files.
-Cone literal gotcha: use 1.75f / 1.f / 60.f in examples (f64 default fails).
-Group-comment gotcha: a section-header comment (// The flap) directly above the first field gets taken as its doc: override it.
-Report needs: before/after counts per package, disagreements (none found so far), checks table, PR body, left[] for poseik and others.
-wingflight: was reading wings.cone/aero.cone to write ov_wingflight.txt (not written yet).
+# HANDOVER row 1564 (lane 4705, successor of 4703) - docs for motion packages
+Branch docs-1564-motion, worktree C:/src/cone-wt-4703. Done+committed (missing docs -> 0, package tests green): animlayers 66, bonepose 68, walkgait 63, leggedgait 158, wingflight 166, handpose 181 (each with //! guide, example compiled via tests/zzguide.cone then removed).
+tweenstack (342): /// applied from ov_tweenstack.txt (see commit); missing docs 0 expected - verify with congo doc. LEFT for tweenstack: the //! guide only. The root src/tweenstack.cone header (84 lines: the usage snippet, "The invariants" list, file list) must become the //! guide with a compiling example (convert its snippet: the `mut/imm` spellings are old, use `var`/`let`; check tests/ for real usage), via tools in C:/src/zz-lane4703: guide.py <rootfile> g_tweenstack.md [r_tweenstack.txt], ex.py tweenstack (writes tests/zzguide.cone; run `python C:/src/cone/tools/congo/congo.py test` in the package: fails only "no expected output" = compiled; delete the file). Look at g_wingflight.md for the pattern.
+Then: poseik (141) waits for row 1561: check lane-queue.md; merged -> merge master, document it; else add follow-up row: pwsh -NoProfile -File C:\src\factory\dispatcher\add-row.ps1 -After 1564 -Brief 'Briefs\row-1481.md' -Title '[docs] packages document themselves, the rest of row 1564: poseik' -Deps 1561 (after searching lane-queue titles for an existing one).
+Finish: merge origin/master, run tests of all 8 packages + congo doc each (before-counts above; no manual lib-*.html sections exist for these packages), push, gh pr create (title: (row 1564, part; the rest is row N)), quality pass, result.json with left[] for poseik if not done, checks table (congo doc per package, guide examples compile, package tests, full test_congo).
+No disagreements between code and old docs found so far (wingflight: none; handpose: makeTestHand header said bones "described in the header" -> now spelled in the doc).
