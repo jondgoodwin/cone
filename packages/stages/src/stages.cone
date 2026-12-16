@@ -4,15 +4,39 @@
 //! consumer in an actor of its own. The codecs and hashes have no I/O in them: the program makes one and
 //! hands it in.
 //!
-//! ```text
-//! mod squash;
-//! import deflate;
-//! import stages use *;
+//! A source is made by a package of the OS's ends (stageio's `fileSource`), a stage wraps it
+//! (`transformed`, `ahead`, `digested`), and a sink walks the result. This one gzips a file:
 //!
-//! let inflated = transformed(source, deflate.Inflater.make(deflate.Format.Gzip));
+//! ```cone
+//! mod squash;
+//!
+//! import stdio use *;
+//! import collections use *;
+//! import sync use Oneshot, OneshotSender, OneshotReceiver;
+//! import stages use *;
+//! import stageio use *;
+//! import deflate;
+//!
+//! fn main() i32 {
+//!   var tx: OneshotSender[Result[u64, AnyError]];
+//!   var rx: OneshotReceiver[Result[u64, AnyError]];
+//!   tx, rx = Oneshot[Result[u64, AnyError]].make();
+//!   let packed = transformed(fileSource(String.from("in.txt")), deflate.Deflater.make(deflate.Format.Gzip, 6i32));
+//!   fileSink(packed, String.from("out.gz"), tx);
+//!   match rx.recv() {
+//!     case let Some(r) {
+//!       match r {
+//!         case let Ok(n) {print <- "wrote ", n, " bytes\n";}
+//!         case let Err(e) {print <- "failed\n";}
+//!       }
+//!     }
+//!     case is None {print <- "no answer\n";}
+//!   }
+//!   0i32
+//! }
 //! ```
 //!
-//! WHAT IS HERE
+//! ## What is here
 //!
 //! ```text
 //! PieceGen, PieceItem   a stream of bytes: an async two-way generator (piecegen.cone)
@@ -30,6 +54,8 @@
 //! EdgeIn[T], ValueEdge[T]   the thread edge between a thread (SDL's audio) and an actor (valueedge.cone)
 //! Ending         how a stream ended: Finished, or Failed(AnyError)
 //! ```
+//!
+//! ## Generic stages
 //!
 //! The stages are generic: the codec or digester is a type parameter. Layer 3 is here and not in package
 //! streams so that the codecs, which import streams, do not import actors.

@@ -7,17 +7,32 @@
 //! the actors runtime, which these layers (and the codecs that import them) do
 //! not.
 //!
-//! ```text
+//! A Writer builds a message and a ByteCursor reads one back (a Transform is driven with
+//! `runAll(&uni transform, input, &uni output)`):
+//!
+//! ```cone
 //! mod squeeze;
-//! import iobuf use IoBuf;
+//!
+//! import stdio use *;
+//! import collections use *;
 //! import streams use *;
-//! import deflate;
 //!
 //! fn main() {
-//!   var inf = deflate.Inflater.make(deflate.Format.Gzip);   // meets Transform
-//!   var text = Chain.make(maxText);
-//!   // Any transform, fed all of `input`, finished, and pulled to the end: what it makes, in a Chain
-//!   let n = runAll(&uni inf, gzFile.view(), &uni text);    // Ok(bytes made), or Err(why)
+//!   // Build a message: a magic number most significant byte first, then a count least first
+//!   var w = Writer.make(256usize);
+//!   w.putBE[u32](0x434F4E45u32);
+//!   w.putLE[u16](1000u16);
+//!   let chain = w.finish();
+//!   var bytes = List[u8]();
+//!   bytes.resize(chain.len(), 0u8);
+//!   _ = chain.copyOut(0usize, bytes.viewMut());
+//!
+//!   // Read it back; each get answers an Option, so `?` stops at a short message
+//!   var c = ByteCursor.over(bytes.view());
+//!   match c.getBE[u32]() {
+//!     case let Some(magic) {print <- "magic ", u64.from(magic), "\n";}
+//!     case is None[u32] {print <- "short\n";}
+//!   }
 //! }
 //! ```
 //!
