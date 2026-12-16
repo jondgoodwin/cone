@@ -19,3 +19,9 @@ Callee blame is by NAME on the error line, so a common name (feed, take, next, a
 ## Judgement calls
 - FFI `@c` extern params left `&mut`; casts `as &mut` not touched (row 1589 owns them); `.unwrap()` on a `&uni` Option rewritten as a match expression (Error 1064 limit of Option.unwrap on a `&uni` payload: worth reporting to design chat).
 - Check compiler: C:\src\cone\build\x64-release\conec.exe (master 273b341b4).
+
+## Lane 4720 addendum (16 Dec): why the 83% is a cascade, not the count of real obstacles
+- Reverts by reason over all loops (reverted-L1..L4): 1013 "callee" 1013, direct errors 153 (1168 x94, 1034 x41, 1024 x7, 1013 x10, 1588 x1). So about 150 functions are real roots; the rest was reverted because of them.
+- Mechanism: `&uni` param refuses a `&mut` argument (Error 1013 at the call, column on the argument/`self`). A function that must stay `&mut` (a root) forces every callee it passes that value to, to stay `&mut`; the loop then also reverts by NAME (finish, abort, release, cancel...), so unrelated same-named functions go too, and their callers cascade. Checked by hand: http2 frames.cone `data`/`header`/`byte` converted alone gives 1013 only at the callers still `&mut` (lines 995-1115).
+- Next method: for a 1013, change/re-add the enclosing (caller) function first; revert a callee only if the caller cannot convert. Fix the ~150 roots in code (read to a `let` above the call for 1168; 1034 = `&uni room[..]` slices, e.g. http1.cone:1353) rather than reverting. Then re-run bottom-up from applications toward iocore.
+- Not done: tests, dependents, pegasus3d, crosscheck.py, log, PR.
