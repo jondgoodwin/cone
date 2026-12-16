@@ -4,7 +4,7 @@ Finding the way: a navigation mesh built from a 3-D world's walkable ground
 and solids, A* over it, a funnel path, a raycast along it, off-mesh links, and
 the steering helpers to follow a path; and a grid A* with jump point search for
 tile worlds. After Recast and Detour (Mikko Mononen); written again in Cone,
-not ported from the C++. `src/navmesh.cone` has the overview and the file map;
+not ported from the C++. `src/navmesh.cone` has the guide;
 `Design\navmesh.md` the design and where it differs.
 
 ```cone
