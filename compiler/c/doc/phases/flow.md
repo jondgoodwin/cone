@@ -3051,7 +3051,13 @@ struct, where the literal is written ([closure](../nodes/closure.md)), and the b
 the slot. So a callback capturing an `i32` by reference beside a structure holding `i32`s is
 accepted, and a closure lent beside `self` (`take(self, m)`, `self: &uni Ed`, `m` counting in a
 captured `&mut u32`) is accepted whatever types `Ed` reaches; it is refused when a captured
-referent can hold a borrow of what was lent (`kept: List[&str]`). Tests:
+referent can hold a borrow of what was lent (`kept: List[&str]`). Three further rules
+(`closureHoldsNoStoredBorrow`, `itype.c`): a captured parameter that holds a reference (`font: &Font`,
+`atlas: &mut Atlas`) is asked by what is written through it, and a read-only one stores nothing; a
+captured variable that is not assignable and only holds references stores no borrow whatever types are
+lent beside the closure, so a lent value reaching types the compiler has not seen is still accepted;
+and in this ask only, a `*MemRegion` pointee (a `List`'s region pointer, whose hooks are global) is
+not counted as holding a borrow. An assignable captured `var kept: &str` stays refused. Tests:
 `lifetime_closure_lent_*`. A state entry is a field like any
 other, and so is a captured variable whose type holds borrows. Where a capture is the only way a
 call could store, and the result carries no borrow, the loan records it (`loanStoreBy`) and a
