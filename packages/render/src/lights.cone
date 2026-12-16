@@ -128,7 +128,7 @@ pub fn spotFalloff(cosAngle: f32, scale: f32, offset: f32) f32 {
 
 // The ramp's scale and offset for a cone of 'innerAngle' (full light
 // inside it) and 'outerAngle' (none beyond it), half-angles in radians
-pub fn spotRamp(innerAngle: f32, outerAngle: f32, scale: &uni f32, offset: &uni f32) {
+pub fn spotRamp(innerAngle: f32, outerAngle: f32, scale: &mut f32, offset: &mut f32) {
   let cosInner = cos(innerAngle);
   let cosOuter = cos(outerAngle);
   var span = cosInner - cosOuter;
@@ -232,7 +232,7 @@ pub struct LightSet {
   pub shadows: LocalShadows;
 
   // An empty set, its buffers made; check 'isValid'
-  pub fn create(device: &uni Device) LightSet {
+  pub fn create(device: &mut Device) LightSet {
     var rowBuffer = device.createBuffer(u64.from(MAX_LIGHTS) * LIGHT_BYTES, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
     var clusterBuffer = device.createBuffer(u64.from(FIRST_CLUSTER_ENTRIES) * 4u64,
       BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
@@ -259,12 +259,12 @@ pub struct LightSet {
 
   // A new light in a row of the table, a point light unless 'spot'; none if
   // the scene is full
-  fn insert(self: &uni, position: Vec3, color: Color, candela: f32, range: f32, spot: bool, axis: Vec3,
+  fn insert(self: &mut, position: Vec3, color: Color, candela: f32, range: f32, spot: bool, axis: Vec3,
       innerAngle: f32, outerAngle: f32) LightId {
     if lights.len() >= usize.from(MAX_LIGHTS) { return LightId.none(); }
     var scale = 0.f;
     var offset = 0.f;
-    if spot { spotRamp(innerAngle, outerAngle, &uni scale, &uni offset); }
+    if spot { spotRamp(innerAngle, outerAngle, &mut scale, &mut offset); }
     let a = axis.normalize();
     let kind = if spot { 1.f } else { 0. };
     assignDirty = true;
@@ -276,20 +276,20 @@ pub struct LightSet {
 
   // A point light at 'position', of 'color' (linear) and 'candela', reaching
   // 'range' metres. None if the scene already holds MAX_LIGHTS.
-  pub fn addPoint(self: &uni, position: Vec3, color: Color, candela: f32, range: f32) LightId {
+  pub fn addPoint(self: &mut, position: Vec3, color: Color, candela: f32, range: f32) LightId {
     self.insert(position, color, candela, range, false, Vec3(0., 0., -1.), 0., 0.)
   }
 
   // A spot light at 'position' shining along 'direction', full inside
   // 'innerAngle' of its axis and none beyond 'outerAngle' (half-angles in
   // radians, the outer under pi / 2), reaching 'range' metres
-  pub fn addSpot(self: &uni, position: Vec3, direction: Vec3, color: Color, candela: f32, range: f32,
+  pub fn addSpot(self: &mut, position: Vec3, direction: Vec3, color: Color, candela: f32, range: f32,
       innerAngle: f32, outerAngle: f32) LightId {
     self.insert(position, color, candela, range, true, direction, innerAngle, outerAngle)
   }
 
   // Take the light out of the scene (its row is filled by the last light's)
-  pub fn remove(self: &uni, h: LightId) bool {
+  pub fn remove(self: &mut, h: LightId) bool {
     if !lights.remove(h) { return false; }
     assignDirty = true;
     rowsDirty = true;
@@ -297,7 +297,7 @@ pub struct LightSet {
   }
 
   // Take every light out
-  pub fn clear(self: &uni) {
+  pub fn clear(self: &mut) {
     lights.clear();
     assignDirty = true;
     rowsDirty = true;
@@ -306,7 +306,7 @@ pub struct LightSet {
   // Whether the light casts a shadow, if it can (the renderer's
   // 'setLightShadows' gives the budget): a point light's is six views of a
   // map, a spot's one. Off to start.
-  pub fn setCastsShadow(self: &uni, h: LightId, casts: bool) bool {
+  pub fn setCastsShadow(self: &mut, h: LightId, casts: bool) bool {
     let l = match lights.borrowMut(h) {
       case let Some(v) {v}
       case is None {return false;}
@@ -331,7 +331,7 @@ pub struct LightSet {
   }
 
   // Move the light to 'position'
-  pub fn move(self: &uni, h: LightId, position: Vec3) bool {
+  pub fn move(self: &mut, h: LightId, position: Vec3) bool {
     let l = match lights.borrowMut(h) {
       case let Some(v) {v}
       case is None {return false;}
@@ -345,7 +345,7 @@ pub struct LightSet {
   }
 
   // Turn a spot light to shine along 'direction'
-  pub fn aim(self: &uni, h: LightId, direction: Vec3) bool {
+  pub fn aim(self: &mut, h: LightId, direction: Vec3) bool {
     let l = match lights.borrowMut(h) {
       case let Some(v) {v}
       case is None {return false;}
@@ -367,7 +367,7 @@ pub struct LightSet {
 
   // The table's colour times candela of the light made again from the two; 'was'
   // whether it gave light before (the lists change only if that does)
-  fn writeIntensity(self: &uni, l: *LocalLight, was: bool) {
+  fn writeIntensity(self: &mut, l: *LocalLight, was: bool) {
     l.ir = l.cr * l.candela;
     l.ig = l.cg * l.candela;
     l.ib = l.cb * l.candela;
@@ -376,9 +376,9 @@ pub struct LightSet {
   }
 
   // Change the light's colour (linear), keeping its candela
-  pub fn setColor(self: &uni, h: LightId, color: Color) bool {
+  pub fn setColor(self: &mut, h: LightId, color: Color) bool {
     let l = match lights.borrowMut(h) {
-      case let Some(v) {v as *LocalLight as &uni LocalLight}
+      case let Some(v) {v}
       case is None {return false;}
     };
     let was = l.isLit();
@@ -391,9 +391,9 @@ pub struct LightSet {
 
   // Change the light's intensity in candela, keeping its colour (0: dark,
   // and left out of the assignment)
-  pub fn setIntensity(self: &uni, h: LightId, candela: f32) bool {
+  pub fn setIntensity(self: &mut, h: LightId, candela: f32) bool {
     let l = match lights.borrowMut(h) {
-      case let Some(v) {v as *LocalLight as &uni LocalLight}
+      case let Some(v) {v}
       case is None {return false;}
     };
     let was = l.isLit();
@@ -403,9 +403,9 @@ pub struct LightSet {
   }
 
   // Change both at once
-  pub fn setLight(self: &uni, h: LightId, color: Color, candela: f32) bool {
+  pub fn setLight(self: &mut, h: LightId, color: Color, candela: f32) bool {
     let l = match lights.borrowMut(h) {
-      case let Some(v) {v as *LocalLight as &uni LocalLight}
+      case let Some(v) {v}
       case is None {return false;}
     };
     let was = l.isLit();
@@ -418,7 +418,7 @@ pub struct LightSet {
   }
 
   // Change how far the light reaches
-  pub fn setRange(self: &uni, h: LightId, range: f32) bool {
+  pub fn setRange(self: &mut, h: LightId, range: f32) bool {
     let l = match lights.borrowMut(h) {
       case let Some(v) {v}
       case is None {return false;}
@@ -431,7 +431,7 @@ pub struct LightSet {
 
   // The radius of the light's source, a sphere (a bulb: 0.015 m): it softens
   // the nearest falloff and gives the highlight its size
-  pub fn setSourceRadius(self: &uni, h: LightId, radius: f32) bool {
+  pub fn setSourceRadius(self: &mut, h: LightId, radius: f32) bool {
     let l = match lights.borrowMut(h) {
       case let Some(v) {v}
       case is None {return false;}
@@ -442,7 +442,7 @@ pub struct LightSet {
   }
 
   // Change a spot light's cone
-  pub fn setCone(self: &uni, h: LightId, innerAngle: f32, outerAngle: f32) bool {
+  pub fn setCone(self: &mut, h: LightId, innerAngle: f32, outerAngle: f32) bool {
     let l = match lights.borrowMut(h) {
       case let Some(v) {v}
       case is None {return false;}
@@ -451,7 +451,7 @@ pub struct LightSet {
     rowsDirty = true;
     var scale = 0.f;
     var offset = 0.f;
-    spotRamp(innerAngle, outerAngle, &uni scale, &uni offset);
+    spotRamp(innerAngle, outerAngle, &mut scale, &mut offset);
     l.coneScale = scale;
     l.coneOffset = offset;
     l.outer = outerAngle;
@@ -460,7 +460,7 @@ pub struct LightSet {
 
   // The layers the light is on (bits 0 to 23): it reaches the materials that
   // share one
-  pub fn setLayers(self: &uni, h: LightId, mask: u32) bool {
+  pub fn setLayers(self: &mut, h: LightId, mask: u32) bool {
     let l = match lights.borrowMut(h) {
       case let Some(v) {v}
       case is None {return false;}
@@ -549,7 +549,7 @@ pub struct LightSet {
   // cone cut off at its range (Persson): for a half-angle up to 45 degrees,
   // the sphere through the apex and the rim of the base, otherwise the one
   // about the base's middle
-  pub fn lightSphere(self: &, i: usize, center: &uni Vec3, radius: &uni f32) {
+  pub fn lightSphere(self: &, i: usize, center: &mut Vec3, radius: &mut f32) {
     let rs = lights.rows();
     let p = Vec3(rs[i].px, rs[i].py, rs[i].pz);
     let range = rs[i].range;
@@ -574,7 +574,7 @@ pub struct LightSet {
   // Make the froxels' boxes for the projection 'proj' (geomath's matrix),
   // grid depths from 'near' to 'gridFarDepth' and the last slice on to
   // 'farPlane'
-  fn makeBoxes(self: &uni, proj: &Mat4, farPlane: f32) {
+  fn makeBoxes(self: &mut, proj: &Mat4, farPlane: f32) {
     let ortho = proj.m[11] > -0.5;
     boxes.clear();
     var tz = 0usize;
@@ -624,7 +624,7 @@ pub struct LightSet {
   }
 
   // Put light row 'light' into cluster 'cluster', if it has room
-  fn addToCluster(self: &uni, cluster: usize, light: u32) bool {
+  fn addToCluster(self: &mut, cluster: usize, light: u32) bool {
     let n = *counts[cluster];
     if n >= MAX_LIGHTS_PER_CLUSTER {
       overflowed = overflowed + 1u32;
@@ -638,7 +638,7 @@ pub struct LightSet {
 
   // Assign light row 'i', a sphere of 'r' about 'c' (view space), to the
   // froxels it reaches; how many it reached
-  fn assignLight(self: &uni, i: u32, c: Vec3, r: f32, proj: &Mat4, farPlane: f32) u32 {
+  fn assignLight(self: &mut, i: u32, c: Vec3, r: f32, proj: &Mat4, farPlane: f32) u32 {
     let ortho = proj.m[11] > -0.5;
     let zc = 0. - c.z;
     if zc + r < 0. || zc - r > farPlane { return 0u32; }
@@ -719,7 +719,7 @@ pub struct LightSet {
   // The table written to the GPU in the shader's form: each row's range as 1 /
   // range^2, a point light's axis zero, the layers beside the axis, a point
   // light's cone zero
-  fn writeRows(self: &uni, device: &uni Device) {
+  fn writeRows(self: &mut, device: &mut Device) {
     let n = lights.len();
     gpuRows.clear();
     let rs = lights.rows();
@@ -758,7 +758,7 @@ pub struct LightSet {
   // buffer was made larger (so the frame group must be made again). With no
   // light that reaches anything, only the parameters (a count of 0) are
   // written, and the shaders loop over nothing.
-  pub fn prepare(self: &uni, device: &uni Device, camera: &Camera, aspect: f32, width: u32, height: u32) bool {
+  pub fn prepare(self: &mut, device: &mut Device, camera: &Camera, aspect: f32, width: u32, height: u32) bool {
     let view = camera.viewMatrix();
     let proj = camera.projectionMatrix(aspect);
     let place = camera.placement();
@@ -845,7 +845,7 @@ pub struct LightSet {
         if lights.rows()[i].isLit() {
           var center = Vec3(0., 0., 0.);
           var radius = 0.f;
-          self.lightSphere(i, &uni center, &uni radius);
+          self.lightSphere(i, &mut center, &mut radius);
           let viewCenter = view * center;
           let reached = self.assignLight(u32.from(i), viewCenter, radius, &proj, farPlane);
           reachRows.set(i, reached);
@@ -875,7 +875,7 @@ pub struct LightSet {
         if total > clusterCapacity {
           var capacity = clusterCapacity;
           while capacity < total { capacity = capacity * 2u32; }
-          device.queue.releaseBuffer(&uni clusterBuffer);
+          device.queue.releaseBuffer(&mut clusterBuffer);
           clusterBuffer = device.createBuffer(u64.from(capacity) * 4u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
           clusterCapacity = capacity;
           grew = true;

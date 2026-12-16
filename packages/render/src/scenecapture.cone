@@ -153,7 +153,7 @@ pub struct SceneCapture {
   // The pipelines and tables for a renderer of these formats, over its frame, material
   // and environment layouts. Check 'isValid'. With a valid 'rt' (raytrace.cone) the pipelines are those of the
   // ray-traced extended shader (pbrxrt.spv), and group 3 holds the structure and the buffers its hits are read from.
-  pub fn create(device: &uni Device, colorFormat: u32, depthFormat: u32, frameLayout: &BindGroupLayout,
+  pub fn create(device: &mut Device, colorFormat: u32, depthFormat: u32, frameLayout: &BindGroupLayout,
       pbrMaterialLayout: &BindGroupLayout, environmentLayout: &BindGroupLayout, settings: &ReflectionSettings,
       rt: &RtScene) SceneCapture {
     let traced = rt.isValid();
@@ -317,7 +317,7 @@ pub struct SceneCapture {
   }
 
   // The caustic volume: written to both groups' parameters (the stand-in's too: caustics need no capture)
-  pub fn setCaustics(self: &uni, device: &uni Device, v: &CausticVolume) {
+  pub fn setCaustics(self: &mut, device: &mut Device, v: &CausticVolume) {
     var p = Array[f32, 12]() <- fill 0f;
     p[0] = v.boxMin.x;
     p[1] = v.boxMin.y;
@@ -336,7 +336,7 @@ pub struct SceneCapture {
   }
 
   // Bake the two tables into 'encoder', the first time
-  pub fn bake(self: &uni, encoder: &uni CommandEncoder) {
+  pub fn bake(self: &mut, encoder: &mut CommandEncoder) {
     if tablesBaked { return; }
     tablesBaked = true;
     tablePass(encoder, diffusion.createView(), &diffusionPipeline);
@@ -344,14 +344,14 @@ pub struct SceneCapture {
   }
 
   // The pyramid and the depth copy for a frame of 'w' by 'h', made again if they are not of that size
-  fn ensureSize(self: &uni, device: &uni Device, w: u32, h: u32) {
+  fn ensureSize(self: &mut, device: &mut Device, w: u32, h: u32) {
     if w == width && h == height { return; }
-    device.queue.releaseTexture(&uni pyramid);
-    device.queue.releaseTexture(&uni depthCopy);
-    device.queue.releaseBindGroup(&uni group);
+    device.queue.releaseTexture(&mut pyramid);
+    device.queue.releaseTexture(&mut depthCopy);
+    device.queue.releaseBindGroup(&mut group);
     var k = 0usize;
     while k < downGroups.len() {
-      device.queue.releaseBindGroup(&uni downGroups.viewUni()[k]);
+      device.queue.releaseBindGroup(&mut downGroups[k]);
       k = k + 1usize;
     }
     downGroups.clear();
@@ -390,7 +390,7 @@ pub struct SceneCapture {
   // be sampled) into the pyramid's top level and the levels below it, and 'depth' into the depth copy.
   // 'width' and 'height' are the target's; 'projectionA' and 'projectionB' the camera's depth projection
   // (a depth z is B / (z + A) in front of the camera); 'frame' numbers the frame (the march's noise).
-  pub fn capture(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, color: &TextureView, depth: &TextureView,
+  pub fn capture(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, color: &TextureView, depth: &TextureView,
       w: u32, h: u32, projectionA: f32, projectionB: f32, frame: u32) {
     self.ensureSize(device, w, h);
     captures = captures + 1u32;
@@ -420,7 +420,7 @@ pub struct SceneCapture {
       let immediates = CaptureImmediates(0., 0., 0., 0.);
       let top = TextureViewDescriptor(baseMipLevel: 0u32, mipLevelCount: 1u32);
       fxPass(encoder, pyramid.createViewWith(&top), false, &copyPipeline, &g, &immediates as *u8, 16u32);
-      device.queue.releaseBindGroup(&uni g);
+      device.queue.releaseBindGroup(&mut g);
     }
     // Each level from the one above
     var level = 1u32;
@@ -438,7 +438,7 @@ pub struct SceneCapture {
       let entries = [BindGroupEntry.texture(2u32, depth)];
       var g = device.createBindGroup(&depthLayout, &entries);
       fxPass(encoder, depthCopy.createView(), false, &depthPipeline, &g, null, 0u32);
-      device.queue.releaseBindGroup(&uni g);
+      device.queue.releaseBindGroup(&mut g);
     }
   }
 }
@@ -463,7 +463,7 @@ fn sceneGroupEntries(color: &TextureView, depth: &TextureView, diffusion: &Textu
 }
 
 // One full-screen pass into 'view' with no bind group (the table bakes)
-fn tablePass(encoder: &uni CommandEncoder, view: TextureView, pipeline: &RenderPipeline) {
+fn tablePass(encoder: &mut CommandEncoder, view: TextureView, pipeline: &RenderPipeline) {
   let attachment = RenderPassColorAttachment(view: view, clearValue: Color(0., 0., 0., 1.));
   var pass = encoder.beginRenderPass(&attachment);
   pass.setPipeline(pipeline);

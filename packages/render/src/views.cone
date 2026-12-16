@@ -106,7 +106,7 @@ pub struct RenderView {
   // A view of 'width' by 'height' texels: the picture a texture of 'renderer''s
   // colour format (sampled by materials, copied from with COPY_SRC), and a
   // depth texture of its depth format
-  pub fn create(renderer: &uni Renderer, device: &uni Device, width: u32, height: u32) RenderView {
+  pub fn create(renderer: &mut Renderer, device: &mut Device, width: u32, height: u32) RenderView {
     let usage = TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_SRC;
     let desc = TextureDescriptor(width, height, renderer.colorFormat, usage);
     var texture = device.createTexture(&desc);
@@ -137,20 +137,20 @@ pub struct RenderView {
   // picture is removed with 'removeMaterial', which the caller does, as
   // for any texture's materials. The view is not valid afterwards. (A view with
   // fog drops its fog passes, which waits for the device to be idle.)
-  pub fn release(self: &uni, renderer: &uni Renderer, device: &uni Device) {
+  pub fn release(self: &mut, renderer: &mut Renderer, device: &mut Device) {
     renderer.removeTexture(device, color);
-    device.queue.releaseTexture(&uni depth);
+    device.queue.releaseTexture(&mut depth);
     color = TextureHandle.none();
-    device.queue.releaseBuffer(&uni resolved);
-    device.queue.releaseBuffer(&uni readback);
+    device.queue.releaseBuffer(&mut resolved);
+    device.queue.releaseBuffer(&mut readback);
     queries = QuerySet.none();
     fogPass = List[FogPass]();
-    device.queue.releaseBuffer(&uni fogFrame);
+    device.queue.releaseBuffer(&mut fogFrame);
   }
 
   // Time every later picture on the GPU ('gpuNanoseconds'); false if the
   // device keeps no timestamps
-  pub fn enableTiming(self: &uni, device: &uni Device) bool {
+  pub fn enableTiming(self: &mut, device: &mut Device) bool {
     if device.timestampPeriod <= 0. { return false; }
     queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 2u32);
     resolved = device.createBuffer(256u64, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
@@ -162,7 +162,7 @@ pub struct RenderView {
   // (about 12 MB for 1080 lines at the high tier). Every later picture is fogged while
   // 'fog.enabled'. False, and no fog, if the renderer's colour format is not RGBA16_FLOAT
   // (the fog pipelines' format).
-  pub fn enableFog(self: &uni, renderer: &uni Renderer, device: &uni Device) bool {
+  pub fn enableFog(self: &mut, renderer: &mut Renderer, device: &mut Device) bool {
     if renderer.colorFormat != TEXTURE_FORMAT_RGBA16_FLOAT { return false; }
     if fogPass.len() > 0usize { return true; }
     fogFrame = device.createBuffer(FX_FRAME_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
@@ -182,7 +182,7 @@ pub struct RenderView {
 
   // The next picture's fog starts afresh, with none of the last picture's volume (the view's
   // camera has cut to somewhere else)
-  pub fn cutFog(self: &uni) { fogHavePrevious = false; }
+  pub fn cutFog(self: &mut) { fogHavePrevious = false; }
 
   // The GPU time of the last picture drawn, in nanoseconds, once the device
   // is idle ('device.waitIdle()'); 0 if timing is off
@@ -195,7 +195,7 @@ pub struct RenderView {
   // Draw the items of 'list' on this view's layers, seen by 'camera' and lit
   // by 'light', into its picture, in a submission of its own. False, and
   // nothing drawn, if the view sits deeper than 'maxNest' views.
-  pub fn render(self: &uni, renderer: &uni Renderer, device: &uni Device, camera: &Camera, light: &Light,
+  pub fn render(self: &mut, renderer: &mut Renderer, device: &mut Device, camera: &Camera, light: &Light,
       list: &DrawList, maxNest: u32) bool {
     if nest > maxNest || !renderer.textures.alive(color.slot) { return false; }
     let sub = onLayers(list, layerMask);
@@ -212,12 +212,12 @@ pub struct RenderView {
     // The fog reads the picture's depth, so it is kept
     let keptBefore = renderer.keepDepth;
     if fogged { renderer.keepDepth = true; }
-    renderer.renderTo(device, &uni encoder, target, depthView, camera, light, &sub);
+    renderer.renderTo(device, &mut encoder, target, depthView, camera, light, &sub);
     renderer.keepDepth = keptBefore;
     renderer.vis.layerMask = LAYERS_ALL;
     renderer.vis.lodSlot = 0usize;
     renderer.vis.cameraBias = 1.;
-    if fogged { self.recordFog(renderer, device, &uni encoder, camera, light); }
+    if fogged { self.recordFog(renderer, device, &mut encoder, camera, light); }
     if queries.isValid() {
       encoder.writeTimestamp(&queries, 1u32);
       encoder.resolveQuerySet(&queries, 0u32, 2u32, &resolved, 0u64);
@@ -233,13 +233,13 @@ pub struct RenderView {
   // Make the fog's volumes again if 'fog' now asks for another grid (before the picture's
   // commands are recorded: the volumes about to be replaced may be named by commands not yet
   // run, so let them run)
-  fn remakeFog(self: &uni, renderer: &uni Renderer, device: &uni Device) {
+  fn remakeFog(self: &mut, renderer: &mut Renderer, device: &mut Device) {
     if fog.tileSize == fogTile && fog.slices == fogSlices { return; }
     let depthView = depth.createView();
     var flush = device.createCommandEncoder();
     device.queue.submit(flush.finish());
     device.waitIdle();
-    fogPass.viewUni()[0usize].remake(device, true, width, height, &fog, &renderer.shadow, &fogFrame, &depthView);
+    fogPass[0usize].remake(device, true, width, height, &fog, &renderer.shadow, &fogFrame, &depthView);
     fogTile = fog.tileSize;
     fogSlices = fog.slices;
     fogHavePrevious = false;
@@ -248,7 +248,7 @@ pub struct RenderView {
   // The fog over the picture just recorded into 'encoder' (same encoder: the cascades the
   // view's own render drew, and the shadow parameters it wrote for its camera, are what the
   // fog reads). The frame uniform is the camera's own, the eye a reflected camera's reflection.
-  fn recordFog(self: &uni, renderer: &uni Renderer, device: &uni Device, encoder: &uni CommandEncoder, camera: &Camera,
+  fn recordFog(self: &mut, renderer: &mut Renderer, device: &mut Device, encoder: &mut CommandEncoder, camera: &Camera,
       light: &Light) {
     let depthView = depth.createView();
     var base = *camera;
@@ -257,7 +257,7 @@ pub struct RenderView {
     let history = fogHavePrevious;
     let viewProjection = writeFxFrame(device, &fogFrame, &base, f32.from(width) / f32.from(height), width, height,
       fogPrevious, history, 0., 0., 0., 0., light, renderer.exposure, renderer.time, 0.016666668, fogPictures, !history);
-    fogPass.viewUni()[0usize].record(device, encoder, &renderer.shadow, &fogFrame, &depthView, &renderer.textures[color.slot].texture,
+    fogPass[0usize].record(device, encoder, &renderer.shadow, &fogFrame, &depthView, &renderer.textures[color.slot].texture,
       &fog, fogPictures, history);
     fogPrevious = viewProjection;
     fogHavePrevious = true;
@@ -616,7 +616,7 @@ pub struct ViewMaterials {
   pub screen: PipelineHandle;
   pub mirror: PipelineHandle;
 
-  pub fn create(renderer: &uni Renderer, device: &uni Device) ViewMaterials {
+  pub fn create(renderer: &mut Renderer, device: &mut Device) ViewMaterials {
     let sampleTypes = [TEXTURE_SAMPLE_TYPE_FLOAT, TEXTURE_SAMPLE_TYPE_FLOAT];
     let screenDesc = CustomPipeline(spirv: &VIEWMAT_SPIRV, fragmentEntryPoint: "screenFragment", textures: &sampleTypes,
       streams: 3u32, paramBytes: 64u64);
@@ -785,7 +785,7 @@ pub struct ReflectionProbe {
   // Stop the renderer lighting anything with this probe
   pub fn remove(self: &, renderer: &uni Renderer) {
     if self.slot < renderer.probes.len() {
-      var s = &uni renderer.probes[self.slot];
+      var s = &mut renderer.probes[self.slot];
       s.ready = false;
     }
   }
@@ -793,7 +793,7 @@ pub struct ReflectionProbe {
   // Capture the scene 'list' (lit by 'light') again from the probe's
   // position and filter it, in submissions of its own: six faces, then the
   // filtering. Probes are baked, not per frame: call it between frames.
-  pub fn capturePass(self: &uni, renderer: &uni Renderer, device: &uni Device, light: &Light, list: &DrawList) {
+  pub fn capturePass(self: &mut, renderer: &mut Renderer, device: &mut Device, light: &Light, list: &DrawList) {
     var base = Camera.make();
     base.fov = radians(90.);
     base.near = 0.05;
@@ -806,7 +806,7 @@ pub struct ReflectionProbe {
       var encoder = device.createCommandEncoder();
       let colorView = pictureColor.createView();
       let depthView = pictureDepth.createView();
-      renderer.renderTo(device, &uni encoder, colorView, depthView, &camera, light, list);
+      renderer.renderTo(device, &mut encoder, colorView, depthView, &camera, light, list);
       device.queue.submit(encoder.finish());
       // ... mirrored into the cube's face (probe.slang)
       var copy = device.createCommandEncoder();
@@ -825,14 +825,14 @@ pub struct ReflectionProbe {
     // The filtering, with the environment's own pipelines: the mip chain
     // of the capture, the specular cube by roughness, the diffuse cube
     var encoder = device.createCommandEncoder();
-    renderer.environment.bake(&uni encoder);
+    renderer.environment.bake(&mut encoder);
     let env = &renderer.environment;
     var level = 1u32;
     while level < ENVIRONMENT_LEVELS {
       face = 0u32;
       while face < 6u32 {
         let view = faceView(&capture, face, level);
-        bakePass(&uni encoder, view, &env.downsamplePipeline, &levelGroups[usize.from(level - 1u32)], face, 0.,
+        bakePass(&mut encoder, view, &env.downsamplePipeline, &levelGroups[usize.from(level - 1u32)], face, 0.,
           f32.from(PROBE_SIZE >> level), 0u32);
         face = face + 1u32;
       }
@@ -844,7 +844,7 @@ pub struct ReflectionProbe {
       face = 0u32;
       while face < 6u32 {
         let view = faceView(&specular, face, level);
-        bakePass(&uni encoder, view, &env.prefilterPipeline, &wholeGroup, face, roughness,
+        bakePass(&mut encoder, view, &env.prefilterPipeline, &wholeGroup, face, roughness,
           f32.from(SPECULAR_SIZE >> level), PREFILTER_SAMPLES);
         face = face + 1u32;
       }
@@ -853,7 +853,7 @@ pub struct ReflectionProbe {
     face = 0u32;
     while face < 6u32 {
       let view = faceView(&irradiance, face, 0u32);
-      bakePass(&uni encoder, view, &env.irradiancePipeline, &wholeGroup, face, IRRADIANCE_SOURCE_LEVEL,
+      bakePass(&mut encoder, view, &env.irradiancePipeline, &wholeGroup, face, IRRADIANCE_SOURCE_LEVEL,
         f32.from(IRRADIANCE_SIZE), IRRADIANCE_SAMPLES);
       face = face + 1u32;
     }
@@ -942,7 +942,7 @@ pub fn addProbe(renderer: &uni Renderer, device: &uni Device, position: Vec3, bo
     copyPipeline: copyPipeline, copyGroup: copyGroup, wholeGroup: wholeGroup, levelGroups: levelGroups);
   if renderer.colorFormat == TEXTURE_FORMAT_RGBA16_FLOAT && probe.isValid() {
     probe.capturePass(renderer, device, light, list);
-    var s = &uni renderer.probes[slot];
+    var s = &mut renderer.probes[slot];
     s.ready = true;
   }
   probe

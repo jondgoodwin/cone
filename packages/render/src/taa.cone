@@ -85,7 +85,7 @@ pub fn halton(index: u32, b: u32) f32 {
 // The jitter of frame 'frame' in pixels (x right, y down), from -0.5 to 0.5
 // times 'scale': the Halton (2, 3) sequence, 'samples' long, from its second
 // number (the first, index 0, is 0)
-pub fn jitterOf(frame: u32, samples: u32, scale: f32, x: &uni f32, y: &uni f32) {
+pub fn jitterOf(frame: u32, samples: u32, scale: f32, x: &mut f32, y: &mut f32) {
   let index = (frame % samples) + 1u32;
   *x = (halton(index, 2u32) - 0.5) * scale;
   *y = (halton(index, 3u32) - 0.5) * scale;
@@ -104,7 +104,7 @@ pub struct MotionList is Default {
   pub entries: List[MotionEntry];
   pub bones: List[f32];          // previous poses' skinning matrices, as DrawList.bones has them
 
-  pub fn clear(self: &uni) {
+  pub fn clear(self: &mut) {
     entries.clear();
     bones.clear();
   }
@@ -114,13 +114,13 @@ pub struct MotionList is Default {
   // The draw list's item number 'item' (the index it was added at: after
   // 'list.add', that is 'list.len() - 1') was placed by 'previousModel'
   // last frame
-  pub fn add(self: &uni, item: usize, previousModel: Mat4) {
+  pub fn add(self: &mut, item: usize, previousModel: Mat4) {
     entries.push(MotionEntry(u32.from(item), previousModel, NO_BONES));
   }
 
   // The same for a skinned item, posed last frame as 'previousPose' (one
   // skinning matrix a bone, as DrawList.addSkinned takes)
-  pub fn addPosed(self: &uni, item: usize, previousModel: Mat4, previousPose: &Array[Mat4]) {
+  pub fn addPosed(self: &mut, item: usize, previousModel: Mat4, previousPose: &Array[Mat4]) {
     let first = u32.from(bones.len() / BONE_FLOATS);
     var b = 0usize;
     while b < previousPose.len {
@@ -201,7 +201,7 @@ pub struct TaaPass {
   pub drawn: u32;                           // batches the last velocity pass drew
   pub hasVelocity: bool;                    // a velocity pass drew this frame
 
-  pub fn create(device: &uni Device, frameLayout: &BindGroupLayout, materialLayout: &BindGroupLayout,
+  pub fn create(device: &mut Device, frameLayout: &BindGroupLayout, materialLayout: &BindGroupLayout,
       pbrMaterialLayout: &BindGroupLayout, frameBuffer: &Buffer) TaaPass {
     var shader = device.createShaderModule(&TAA_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT),
@@ -284,7 +284,7 @@ pub struct TaaPass {
   // set) and the groups over them. 'current' is the frame to resolve (the
   // renderer's, or the depth of field's); 'depth' the scene's depth. The
   // GPU is waited for. The histories start empty (their counts 0).
-  pub fn remake(self: &uni, device: &uni Device, enabled: bool, width: u32, height: u32, current: &TextureView,
+  pub fn remake(self: &mut, device: &mut Device, enabled: bool, width: u32, height: u32, current: &TextureView,
       depth: &TextureView, frameBuffer: &Buffer, sharpness: f32) {
     resolveGroups = List[BindGroup]();
     sharpenGroups = List[BindGroup]();
@@ -327,7 +327,7 @@ pub struct TaaPass {
   // items the renderer gathered (the draw list's, then the scene's), so those are read, not the list; the
   // scene's items do not move as far as motion goes (the camera's motion is the depth's), and a batch the
   // depth pyramid culls (occlusion) has its copies placed by the GPU, so it has no previous matrices here.
-  pub fn writePrevious(self: &uni, device: &uni Device, frameBuffer: &Buffer, r: &Renderer, list: &DrawList,
+  pub fn writePrevious(self: &mut, device: &mut Device, frameBuffer: &Buffer, r: &Renderer, list: &DrawList,
       motion: &MotionList) bool {
     let items: &List[DrawItem] = if r.frameItemsLive { &r.frameItems } else { &list.items };
     itemEntry.clear();
@@ -385,9 +385,9 @@ pub struct TaaPass {
     if count > instanceCapacity {
       var capacity = instanceCapacity;
       while capacity < count { capacity = capacity * 2u32; }
-      device.queue.releaseBuffer(&uni previousModels);
+      device.queue.releaseBuffer(&mut previousModels);
       previousModels = device.createBuffer(u64.from(capacity) * 64u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
-      device.queue.releaseBuffer(&uni previousBoneBases);
+      device.queue.releaseBuffer(&mut previousBoneBases);
       previousBoneBases = device.createBuffer(u64.from(capacity) * 4u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
       instanceCapacity = capacity;
       grown = true;
@@ -395,7 +395,7 @@ pub struct TaaPass {
     if boneCount > boneCapacity {
       var capacity = boneCapacity;
       while capacity < boneCount { capacity = capacity * 2u32; }
-      device.queue.releaseBuffer(&uni previousBones);
+      device.queue.releaseBuffer(&mut previousBones);
       previousBones = device.createBuffer(u64.from(capacity) * BONE_BYTES, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
       boneCapacity = capacity;
       grown = true;
@@ -419,7 +419,7 @@ pub struct TaaPass {
   // Draw the batches that hold a moving copy into the velocity texture,
   // after the scene, depth tested against the scene's depth ('depth', kept
   // by the main pass)
-  pub fn recordVelocity(self: &uni, encoder: &uni CommandEncoder, r: &Renderer, list: &DrawList, depth: &Texture) {
+  pub fn recordVelocity(self: &mut, encoder: &mut CommandEncoder, r: &Renderer, list: &DrawList, depth: &Texture) {
     drawn = 0u32;
     let attachment = RenderPassColorAttachment(view: velocity.createView(), clearValue: Color(0., 0., 0., 0.));
     let depthAttachment = RenderPassDepthStencilAttachment(view: depth.createView(), depthLoadOp: LOAD_OP_LOAD,
@@ -489,7 +489,7 @@ pub struct TaaPass {
   // Resolve 'current' (the frame, jittered) and the history into the other
   // history, then sharpen it into 'sharp' if 'sharpness' says. The new
   // history is 'latestHistory()'.
-  pub fn recordResolve(self: &uni, encoder: &uni CommandEncoder, s: &TaaSettings, hasVelocity: bool) {
+  pub fn recordResolve(self: &mut, encoder: &mut CommandEncoder, s: &TaaSettings, hasVelocity: bool) {
     let read = latest;
     let write = 1u32 - latest;
     let flags = if hasVelocity { 1u32 } else { 0u32 };
@@ -522,7 +522,7 @@ fn velocityKindOf(r: &Renderer, item: &DrawItem, m: &GpuMesh) u32 {
   if skinned { VELOCITY_OPAQUE_SKINNED } else { VELOCITY_OPAQUE }
 }
 
-fn resolveGroup(device: &uni Device, layout: &BindGroupLayout, frameBuffer: &Buffer, sampler: &Sampler, current: &TextureView,
+fn resolveGroup(device: &mut Device, layout: &BindGroupLayout, frameBuffer: &Buffer, sampler: &Sampler, current: &TextureView,
     history: &TextureView, depth: &TextureView, velocity: &TextureView) BindGroup {
   let entries = [BindGroupEntry.buffer(0u32, frameBuffer), BindGroupEntry.sampler(1u32, sampler),
     BindGroupEntry.texture(2u32, current), BindGroupEntry.texture(3u32, history), BindGroupEntry.texture(4u32, depth),
@@ -535,7 +535,7 @@ fn resolveGroup(device: &uni Device, layout: &BindGroupLayout, frameBuffer: &Buf
 // another shader passes though its depth differs in the last bit: a negative
 // bias is towards the camera) and not written; the velocity texture
 // (rgba16float) written
-fn velocityPipeline(device: &uni Device, layout: &PipelineLayout, shader: &ShaderModule, vertex: &str, fragment: &str,
+fn velocityPipeline(device: &mut Device, layout: &PipelineLayout, shader: &ShaderModule, vertex: &str, fragment: &str,
     buffers: &Array[VertexBufferLayout]) RenderPipeline {
   let desc = RenderPipelineDescriptor(layout: layout, vertexModule: shader, vertexEntryPoint: vertex, buffers: buffers,
     fragmentModule: shader, fragmentEntryPoint: fragment, colorFormat: TEXTURE_FORMAT_RGBA16_FLOAT,

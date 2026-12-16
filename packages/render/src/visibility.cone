@@ -228,7 +228,7 @@ pub struct Visibility {
 
   // Add an item whose mesh has the bounds given (its own coordinates); the
   // Renderer's 'addSceneItem' reads them from the mesh
-  pub fn addItem(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4, tint: Color, boundsCenter: Vec3,
+  pub fn addItem(self: &mut, mesh: MeshHandle, material: MaterialHandle, model: Mat4, tint: Color, boundsCenter: Vec3,
       boundsHalf: Vec3, boundsRadius: f32) SceneHandle {
     let world = worldBox(&model, boundsCenter, boundsHalf);
     let sc = model * boundsCenter;
@@ -253,7 +253,7 @@ pub struct Visibility {
   }
 
   // Take an item out; its handle reaches nothing from now on
-  pub fn remove(self: &uni, h: SceneHandle) bool {
+  pub fn remove(self: &mut, h: SceneHandle) bool {
     if !self.alive(h) { return false; }
     tree.remove(items.borrowAt(h.slot).unwrap().proxy);
     items.removeAt(h.slot);
@@ -261,7 +261,7 @@ pub struct Visibility {
   }
 
   // Remove everything
-  pub fn clear(self: &uni) {
+  pub fn clear(self: &mut) {
     var i = 0u32;
     while usize.from(i) < items.bound() {
       if items.isLive(i) {
@@ -274,19 +274,19 @@ pub struct Visibility {
 
   // Place an item anew: its proxy follows (the tree changes only if the new
   // box leaves the old one's margin)
-  pub fn move(self: &uni, h: SceneHandle, model: Mat4) bool {
+  pub fn move(self: &mut, h: SceneHandle, model: Mat4) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     let oldCenter = it.center;
     it.model = model;
-    self.rebound(&uni it);
+    self.rebound(&mut it);
     tree.move(it.proxy, Aabb3.fromCenter(it.center, it.half), it.center - oldCenter);
     *items.borrowMutAt(h.slot).unwrap() = it;
     true
   }
 
   // Take the item's world bounds from its model and its local bounds
-  fn rebound(self: &, it: &uni SceneItem) {
+  fn rebound(self: &, it: &mut SceneItem) {
     let world = worldBox(&it.model, it.localCenter, it.localHalf);
     it.center = world.center();
     it.half = world.halfExtents();
@@ -296,19 +296,19 @@ pub struct Visibility {
 
   // The item's bounds taken again from a mesh (level 0 of its chain, or its
   // mesh), after the mesh was replaced
-  pub fn setBounds(self: &uni, h: SceneHandle, boundsCenter: Vec3, boundsHalf: Vec3, boundsRadius: f32) bool {
+  pub fn setBounds(self: &mut, h: SceneHandle, boundsCenter: Vec3, boundsHalf: Vec3, boundsRadius: f32) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.localCenter = boundsCenter;
     it.localHalf = boundsHalf;
     it.localRadius = boundsRadius;
-    self.rebound(&uni it);
+    self.rebound(&mut it);
     tree.setBox(it.proxy, Aabb3.fromCenter(it.center, it.half));
     *items.borrowMutAt(h.slot).unwrap() = it;
     true
   }
 
-  pub fn setTint(self: &uni, h: SceneHandle, tint: Color) bool {
+  pub fn setTint(self: &mut, h: SceneHandle, tint: Color) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.tint = tint;
@@ -316,7 +316,7 @@ pub struct Visibility {
     true
   }
 
-  pub fn setMaterial(self: &uni, h: SceneHandle, material: MaterialHandle) bool {
+  pub fn setMaterial(self: &mut, h: SceneHandle, material: MaterialHandle) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.material = material;
@@ -324,7 +324,7 @@ pub struct Visibility {
     true
   }
 
-  pub fn setMesh(self: &uni, h: SceneHandle, mesh: MeshHandle) bool {
+  pub fn setMesh(self: &mut, h: SceneHandle, mesh: MeshHandle) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.mesh = mesh;
@@ -332,7 +332,7 @@ pub struct Visibility {
     true
   }
 
-  pub fn setLayers(self: &uni, h: SceneHandle, layers: u32) bool {
+  pub fn setLayers(self: &mut, h: SceneHandle, layers: u32) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.layers = layers;
@@ -340,7 +340,7 @@ pub struct Visibility {
     true
   }
 
-  pub fn setCastsShadow(self: &uni, h: SceneHandle, casts: bool) bool {
+  pub fn setCastsShadow(self: &mut, h: SceneHandle, casts: bool) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.castsShadow = casts;
@@ -349,7 +349,7 @@ pub struct Visibility {
   }
 
   // Whether the depth pyramid may cull the item (hiz.cone)
-  pub fn setOccludable(self: &uni, h: SceneHandle, occludable: bool) bool {
+  pub fn setOccludable(self: &mut, h: SceneHandle, occludable: bool) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.occludable = occludable;
@@ -359,7 +359,7 @@ pub struct Visibility {
 
   // Visible from 'minDistance' to 'maxDistance' (the camera to the item's
   // bounding sphere's centre; 0 for no limit), each edge fading over 'margin'
-  pub fn setRange(self: &uni, h: SceneHandle, minDistance: f32, maxDistance: f32, margin: f32) bool {
+  pub fn setRange(self: &mut, h: SceneHandle, minDistance: f32, maxDistance: f32, margin: f32) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.rangeMin = minDistance;
@@ -371,7 +371,7 @@ pub struct Visibility {
 
   // Give the item a level-of-detail chain (copied): it then draws the chain's
   // levels, by projected size, and 'chain.levels[0]' is its mesh
-  pub fn setChain(self: &uni, h: SceneHandle, chain: &LodChain) bool {
+  pub fn setChain(self: &mut, h: SceneHandle, chain: &LodChain) bool {
     if !self.alive(h) || chain.levels.len() == 0usize { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     var copy = LodChain.empty(chain.hysteresis);
@@ -397,7 +397,7 @@ pub struct Visibility {
   // wide for each unit high, 'viewHeight' pixels high) draws, appended to
   // 'out' in slot order: after the layer mask, the frustum, the range and the
   // level of detail. An item mid-cross-fade is two entries.
-  pub fn collect(self: &uni, camera: &Camera, aspect: f32, viewHeight: f32, out: &uni List[DrawItem]) {
+  pub fn collect(self: &mut, camera: &Camera, aspect: f32, viewHeight: f32, out: &mut List[DrawItem]) {
     while slotFrames.len() < LOD_SLOTS { slotFrames.push(0u32); }
     if lodSlot >= LOD_SLOTS { lodSlot = 0usize; }
     slotFrames.set(lodSlot, *slotFrames[lodSlot] + 1u32);
@@ -419,7 +419,7 @@ pub struct Visibility {
       let vp = camera.projectionMatrix(aspect) * camera.viewMatrix();
       let fr = Frustum.fromMatrix(vp);
       var visit = fn(h: u32, p: Proxy) bool { mark.set(usize.from(h), true); true };
-      tree.frustum(&fr, &uni visit);
+      tree.frustum(&fr, &mut visit);
     }
     let eye = camera.position();
     let perspective = camera.projection != Orthogonal;
@@ -443,8 +443,8 @@ pub struct Visibility {
 
   // Put item 'i' to draw in the main view: its range's share, its level (or
   // two, fading), appended to 'out'
-  fn emit(self: &uni, i: usize, it: &SceneItem, eye: Vec3, perspective: bool, tanHalf: f32, orthoHeight: f32,
-      viewHeight: f32, bias: f32, step: f32, out: &uni List[DrawItem]) {
+  fn emit(self: &mut, i: usize, it: &SceneItem, eye: Vec3, perspective: bool, tanHalf: f32, orthoHeight: f32,
+      viewHeight: f32, bias: f32, step: f32, out: &mut List[DrawItem]) {
     let d = eye.distance(it.sphereCenter);
     // The range: a share 0 to 1 of the item drawn
     var v = 1.f;
@@ -515,7 +515,7 @@ pub struct Visibility {
   // shadows, on the layers the pass meets, not past their range's end from
   // the main camera at 'eye', at the level the shadow bias makes of the
   // size 'camera' sees them at
-  pub fn collectCasters(self: &uni, volume: &Frustum, camera: &Camera, viewHeight: f32, out: &uni List[DrawItem]) {
+  pub fn collectCasters(self: &mut, volume: &Frustum, camera: &Camera, viewHeight: f32, out: &mut List[DrawItem]) {
     let n = items.bound();
     if n == 0usize { return; }
     stats.casterSets = stats.casterSets + 1u32;
@@ -530,7 +530,7 @@ pub struct Visibility {
     }
     if settings.frustumCulling {
       var visit = fn(h: u32, p: Proxy) bool { mark.set(usize.from(h), true); true };
-      tree.frustum(volume, &uni visit);
+      tree.frustum(volume, &mut visit);
     }
     let eye = camera.position();
     let perspective = camera.projection != Orthogonal;
