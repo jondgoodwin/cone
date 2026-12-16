@@ -10,69 +10,107 @@
 // in 'resident', which the layer records are written in), and takes them back when it is done. A job's own
 // buffers (a kernel's parameters, the logits read back) come after the resident ones.
 
-// A weight matrix in a resident buffer: where it is and what it is
+/// A weight matrix in a resident buffer: where it is and what it is
 pub struct WRef {
+  /// The resident buffer's slot
   pub buf: u32;
+  /// Byte offset of the matrix in that buffer
   pub off: usize;
+  /// The GGUF tensor type of its elements
   pub qtype: u32;
+  /// Rows
   pub rows: usize;
+  /// Columns (elements in a row)
   pub cols: usize;
 
+  /// A copy of the same reference
   pub fn clone(self: &) WRef { WRef(buf, off, qtype, rows, cols) }
 }
 
-// The resident slots of one layer
+/// The resident slots of one layer
 pub struct LayerRefs {
+  /// Slot of the attention norm vector
   pub attnNorm: u32;
+  /// Slot of the query norm vector (Qwen3 only)
   pub qNorm: u32;
+  /// Slot of the key norm vector (Qwen3 only)
   pub kNorm: u32;
+  /// Slot of the feed-forward norm vector
   pub ffnNorm: u32;
+  /// Slot of this layer's key cache
   pub kCache: u32;
+  /// Slot of this layer's value cache
   pub vCache: u32;
+  /// The query projection
   pub wq: WRef;
+  /// The key projection
   pub wk: WRef;
+  /// The value projection
   pub wv: WRef;
+  /// The attention output projection
   pub wo: WRef;
+  /// The feed-forward gate projection
   pub wGate: WRef;
+  /// The feed-forward up projection
   pub wUp: WRef;
+  /// The feed-forward down projection
   pub wDown: WRef;
 
-  // A value of its own: recording a layer lends nothing out of the engine's list of layers while the kernels run
+  /// A value of its own: recording a layer lends nothing out of the engine's list of layers while the kernels run
   pub fn clone(self: &) LayerRefs {
     LayerRefs(attnNorm, qNorm, kNorm, ffnNorm, kCache, vCache, wq.clone(), wk.clone(), wv.clone(), wo.clone(),
       wGate.clone(), wUp.clone(), wDown.clone())
   }
 }
 
-// The resident scratch buffers, each sized for one chunk of tokens
+/// The resident scratch buffers, each sized for one chunk of tokens
 pub struct Scratch {
+  /// Slot of the first residual stream
   pub r0: u32;
+  /// Slot of the second residual stream
   pub r1: u32;
+  /// Slot of the third residual stream
   pub r2: u32;
+  /// Slot of the normed input
   pub xn: u32;
+  /// Slot of the queries
   pub q: u32;
+  /// Slot of the normed queries
   pub qn: u32;
+  /// Slot of the keys
   pub k: u32;
+  /// Slot of the normed keys
   pub kn: u32;
+  /// Slot of the values
   pub v: u32;
+  /// Slot of the attention output
   pub att: u32;
+  /// Slot of the attention output projected
   pub o: u32;
+  /// Slot of the feed-forward gate
   pub gate: u32;
+  /// Slot of the feed-forward up
   pub up: u32;
+  /// Slot of the activated gate
   pub act: u32;
+  /// Slot of the activation times up
   pub prod: u32;
+  /// Slot of the down projection
   pub down: u32;
+  /// Slot of the logits
   pub logits: u32;
+  /// Slot of the attention scores
   pub scores: u32;
+  /// Slot of the rotation frequencies table
   pub freqs: u32;
 }
 
-// What 'Engine.open' is asked for
+/// What `Engine.open` is asked for
 pub struct LoadOptions {
-  // The KV cache's room, in positions (also the longest sequence): 4096 by default in llmchat
+  /// The KV cache's room, in positions (also the longest sequence): 4096 by default in llmchat
   pub ctx: usize;
-  // The most tokens one job runs (a longer prompt is run in chunks of this many). The attention scratch is
-  // chunk * heads * ctx floats; 64 keeps it to 32 MiB at 4096 positions for 8B
+  /// The most tokens one job runs (a longer prompt is run in chunks of this many). The attention scratch is
+  /// chunk * heads * ctx floats; 64 keeps it to 32 MiB at 4096 positions for 8B
   pub chunk: usize;
 }
 
@@ -88,16 +126,22 @@ fn alignUp(n: u64, a: u64) u64 { (n + a - 1u64) / a * a }
 
 // ---- the memory a model needs ----
 
-// What the GPU must hold for the model: bytes of weights, KV cache, activations and attention scratch
+/// What the GPU must hold for the model: bytes of weights, KV cache, activations and attention scratch
 pub struct Budget {
+  /// Bytes of weights
   pub weights: u64;
+  /// Bytes of KV cache
   pub kv: u64;
+  /// Bytes of activation scratch
   pub scratch: u64;
+  /// Bytes of attention scores
   pub scores: u64;
 
+  /// The sum, in bytes
   pub fn total(self: &) u64 { weights + kv + scratch + scores }
 }
 
+/// The budget for a model of this shape holding `weights` bytes, at a context of `ctx` positions and chunks of `chunk` tokens
 pub fn budgetFor(shape: &ModelShape, weights: u64, ctx: usize, chunk: usize) Budget {
   let kv = 2u64 * u64.from(shape.layers) * u64.from(shape.kvDim()) * 4u64 * u64.from(ctx);
   let c = u64.from(chunk);
@@ -249,10 +293,13 @@ struct Plan {
   budget: Budget;
 }
 
-// What a model will take of the GPU, as numbers: for a program that asks before loading, and for tests
+/// What a model will take of the GPU, as numbers: for a program that asks before loading, and for tests
 pub struct PlanSummary {
+  /// Weight buffers to be made
   pub buffers: usize;
+  /// Weight matrices to be placed in them
   pub matrices: usize;
+  /// What the GPU would have to hold
   pub budget: Budget;
 }
 
@@ -291,9 +338,9 @@ fn makePlan(model: &gguf.Model, info: &ModelInfo, options: &LoadOptions, binding
   Ok[Plan, LlmError](Plan(specs, sizes, budget))
 }
 
-// Read a model file's header and say what loading it would take, allocating nothing on the GPU; refuses what
-// 'Engine.open' would refuse. 'bindingSize' is the device's maxStorageBufferBindingSize and 'deviceLocal' its
-// device-local memory (0: do not check the memory).
+/// Read a model file's header and say what loading it would take, allocating nothing on the GPU; refuses what
+/// `Engine.open` would refuse. `bindingSize` is the device's maxStorageBufferBindingSize and `deviceLocal` its
+/// device-local memory (0: do not check the memory).
 pub fn planModel(path: &Path, options: &LoadOptions, bindingSize: u64, deviceLocal: u64) Result[PlanSummary, LlmError] {
   let file = fs.mapFile(path)?;
   let model = gguf.parse(file.view())?;
@@ -354,11 +401,15 @@ fn tooBig(what: &str, b: &Budget, avail: u64, ctx: usize, shape: &ModelShape, ch
 
 // ---- the engine ----
 
+/// A model on the GPU. Make it with `Engine.open`, run tokens with `feed`, and read what the file said from `info`, `shape` and `ggufModel`.
 pub struct Engine {
+  /// What the file's metadata said
   pub info: ModelInfo;
+  /// The KV cache's room, in positions
   pub ctx: usize;
+  /// The most tokens one job runs
   pub chunk: usize;
-  // Positions of the cache in use: the next token goes to this position
+  /// Positions of the cache in use: the next token goes to this position
   pub pos: usize;
   file: fs.MappedFile;
   model: gguf.Model;
@@ -372,20 +423,26 @@ pub struct Engine {
   out: WRef;
   outNorm: u32;
   sc: Scratch;
-  // Wall-clock time over all the jobs run: the embeddings, starting a job and recording its dispatches
-  // (record); submitting it and waiting for the GPU to finish (gpu); reading the logits and freeing the job's
-  // own buffers (cleanup). And the tokens and jobs run, and the bind groups a job reused from the one before.
+  /// Wall-clock time over all the jobs run: the embeddings, starting a job and recording its dispatches
+  /// (record); submitting it and waiting for the GPU to finish (gpu); reading the logits and freeing the job's
+  /// own buffers (cleanup). And the tokens and jobs run, and the bind groups a job reused from the one before.
   pub recordNanos: i64;
+  /// Nanoseconds of waiting for the GPU
   pub gpuNanos: i64;
+  /// Nanoseconds of cleanup
   pub cleanupNanos: i64;
+  /// Tokens run so far
   pub tokensRun: u64;
+  /// Jobs run so far
   pub jobsRun: u64;
+  /// Bind groups reused from earlier jobs, in all
   pub reusedGroups: u64;
+  /// Bind groups reused in the last job
   pub lastReused: u32;          // ...in the last job (of the dispatches it made, 722 for the 36-layer 8B)
 
-  // Open a GGUF file and put the model on the device. The device must be made with 'ComputeRequest.largeBuffers'
-  // (weights are bound in buffers over WebGPU's 128 MiB). Answers why not when the file is not a model this build
-  // runs, a tensor is of a type with no kernel, or the model and its cache would not fit the GPU's memory.
+  /// Open a GGUF file and put the model on the device. The device must be made with `ComputeRequest.largeBuffers`
+  /// (weights are bound in buffers over WebGPU's 128 MiB). Answers why not when the file is not a model this build
+  /// runs, a tensor is of a type with no kernel, or the model and its cache would not fit the GPU's memory.
   pub fn open(device: &uni Device, path: &Path, options: &LoadOptions) Result[Engine, LlmError] {
     if options.ctx == 0usize || options.chunk == 0usize {
       return Err[Engine, LlmError](LlmError(String.from("llmrun: the context and the chunk must be positive")));
@@ -510,20 +567,21 @@ pub struct Engine {
       resident, nres, List[Completion](), layers, outRef, outNorm, sc, 0i64, 0i64, 0i64, 0u64, 0u64, 0u64, 0u32))
   }
 
+  /// The sizes the model runs with
   pub fn shape(self: &) &ModelShape { &info.shape }
 
-  // Start a new sequence: the cache is reused from position 0
+  /// Start a new sequence: the cache is reused from position 0
   pub fn reset(self: &mut) { pos = 0usize; }
 
-  // Go back to an earlier position (the keys and values after it are overwritten by later tokens)
+  /// Go back to an earlier position (the keys and values after it are overwritten by later tokens)
   pub fn rewind(self: &uni, to: usize) { if to < pos { pos = to; } }
 
-  // The parsed file (for the tokenizer)
+  /// The parsed file (for the tokenizer)
   pub fn ggufModel(self: &) &gguf.Model { &model }
 
-  // Run 'tokens' after the ones already run, in chunks, and answer the logits of the last (vocab f32s; none when
-  // 'wantLogits' is false, which skips the output layer). Fails, with the position unchanged, if they would run
-  // past the cache or a token is outside the vocabulary.
+  /// Run `tokens` after the ones already run, in chunks, and answer the logits of the last (vocab f32s; none when
+  /// `wantLogits` is false, which skips the output layer). Fails, with the position unchanged, if they would run
+  /// past the cache or a token is outside the vocabulary.
   pub fn feed(self: &mut, device: &uni Device, tokens: &Array[u32], wantLogits: bool) Result[List[f32], LlmError] {
     if tokens.len == 0usize { return Err[List[f32], LlmError](LlmError(String.from("llmrun: no tokens to run"))); }
     if pos + tokens.len > ctx {
