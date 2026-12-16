@@ -1961,6 +1961,14 @@ fn waitUdpHome() {
   }
 }
 
+// Until no worker is inside the port's hook (portEvents), or 5 s
+fn waitHookIdle() {
+  let limit = Instant.now() + Duration.fromMillis(5000i64);
+  while hookBusy.load() != 0u64 && Instant.now() < limit {
+    thread.sleep(Duration.fromMillis(1i64));
+  }
+}
+
 fn udpBusy() bool {
   #if #os == .windows {
     hookBusy.load() != 0u64 || udpWaiting.load() != 0u64
@@ -2178,6 +2186,10 @@ fn sayPending(n: u64) {
 // after a line on stderr counting the awaits still outstanding, if any and if
 // no shutdown was asked for (a program ending that way cut its work off itself)
 fn final() {
+  actors.waitQuiet();
+  // A worker inside the port's hook is delivering an answer (it may have waited for a close to finish with the
+  // record): that await is answered, not pending. Waited for, and the actor it woke waited for, before the count
+  waitHookIdle();
   actors.waitQuiet();
   if !actors.isShutdownRequested() {
     sayPending(actors.stats().awaitsPending);
