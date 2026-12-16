@@ -1335,14 +1335,20 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 inodeLexCopy((INode*)substruct, (INode*)field);  // the name's position
                 parseVariantItem(parse, strnode, lifeowner, substruct, variantflags, &it->priortag);
                 int listbroke = 0;
+                // Each variant has a span of its own, so that each can carry its '///' doc: the
+                // one before a ',' ends where its variant does, and the last ends with the list
+                char *vstart = mstart;
                 while (lexIsToken(CommaToken)) {
+                    parseSpan(parse, &strnode->spans, NULL, vstart, mkw, SpanMember);
                     lexNextToken();
                     if (!lexIsToken(IdentToken)) {
                         errorMsgLex(ErrorNoIdent, "Expected the name of the next variant");
                         listbroke = 1;
+                        vstart = NULL;
                         break;
                     }
                     // On the name, so this one needs no position copied
+                    vstart = lex->tokp;
                     StructNode *next = newStructNode(lex->val.ident);
                     lexNextToken();
                     parseVariantItem(parse, strnode, lifeowner, next, variantflags, &it->priortag);
@@ -1355,7 +1361,8 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 }
                 else
                     parseEndOfMember();
-                parseSpan(parse, &strnode->spans, NULL, mstart, mkw, SpanMember);
+                if (vstart)
+                    parseSpan(parse, &strnode->spans, NULL, vstart, mkw, SpanMember);
                 continue;
             }
 
