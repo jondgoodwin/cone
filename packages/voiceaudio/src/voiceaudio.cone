@@ -1,34 +1,69 @@
-// The voiceaudio package (a working name): the microphone and speaker of a spoken conversation, over SDL3's audio
-// streams, with voice activity detection. A program reaches it with 'import voiceaudio' and gets:
-//
-// - Microphone: capture of mono f32 at the rate asked (16 kHz for speech recognition). `read` takes what has
-//   arrived, `pump` feeds it to a Vad. `Microphone.open` takes the default device; `Microphone.openOn` takes the
-//   first one whose name contains any of a list of substrings (case-insensitive), falling back to the default,
-//   and `captureNames` lists the names.
-// - Vad and VadConfig: an energy detector with an adaptive noise floor and a hangover of silence that ends an
-//   utterance; its result is the Utterance, the samples with a pre-roll and where the speech began and ended.
-// - Speaker: playback of mono f32 at the rate asked (24 kHz for Kokoro) through a queue that `cutOff` empties at
-//   once (barge-in).
-// - Driver: which SDL audio driver, named by the caller on every open (`disk`, `dummy`, or `system`, the real
-//   devices and the only one that makes a sound); see device.cone.
-// - Interrupt: Ctrl-C for a loop of the program's own (SDL's audio swallows it; see interrupt.cone).
-// - writeRawF32, readRawF32, resampleLinear, loadWavMono: the files the disk driver reads and writes, and WAV
-//   input through audiomixer's decoder.
+//! The microphone and speaker of a spoken conversation, over SDL3's audio streams, with voice activity detection.
+//!
+//! A [`Microphone`] captures mono f32 at the rate asked (16 kHz for speech recognition); `read` takes what has
+//! arrived and `pump` feeds it to a [`Vad`], which answers [`Utterance`]s: the samples of one stretch of speech, with
+//! a little before it, and where it began and ended. A [`Speaker`] plays mono f32 at the rate asked (24 kHz for
+//! Kokoro) through a queue that `cutOff` empties at once, so that speech from the person can interrupt (barge-in).
+//! Nothing here runs a thread: SDL's own audio thread fills and drains the streams, so a program calls `read` or
+//! `pump` from its loop and `queue` from wherever it generates speech, and the stream's lock makes the two safe
+//! together.
+//!
+//! Every open names the [`Driver`]: `disk` (the microphone is a raw f32 file, the speaker is written to one),
+//! `dummy` (silence in, nothing out) or `system`, the real devices and the only one that makes a sound. There is no
+//! default, so a program never makes noise by accident.
+//!
+//! ```cone
+//! mod listen;
+//! import collections use *;
+//! import voiceaudio use *;
+//!
+//! fn main() i32 {
+//!   // 5 s of room noise with 2 s of speech-like voice laid in at 1.5 s, as a microphone would deliver them
+//!   var input = noiseBed(5000u32, 16000u32, 0.002, 1u32);
+//!   addInto(&uni input, 24000usize, speechLike(2000u32, 16000u32, 0.05, 2u32).view());
+//!   var vad = Vad.make(VadConfig.standard(16000u32));
+//!   var heard = List[Utterance]();
+//!   vad.push(input.view(), &uni heard);
+//!   if heard.len() != 1usize { return 1i32; }       // one utterance, found in the middle
+//!   0i32
+//! }
+//! ```
+//!
+//! With a real microphone the loop is `Microphone.open(&driver, 16000u32)`, then `mic.pump(&uni vad, &uni heard)`
+//! each turn; `examples/echo.cone` listens, prints each utterance and plays it back, cutting the playback off when
+//! speech starts over it.
+//!
+//! # What it has
+//!
+//! - [`Microphone`]: capture; `open` takes the default device, `openOn` the first whose name contains any of a list
+//!   of substrings (case-insensitive) and falls back to the default; `captureNames` lists the names.
+//! - [`Vad`] and [`VadConfig`]: an energy detector with an adaptive noise floor and a hangover of silence that ends
+//!   an utterance. `setThresholdScale` raises its thresholds while sound plays, because a laptop's speakers feed its
+//!   microphone.
+//! - [`Speaker`]: playback through a queue; [`SpeakerSink`] plays an [`AudioBlockGen`].
+//! - [`MicSource`], [`AudioBlock`], [`AudioBlockGen`], [`VadStage`], [`UtteranceGen`]: the microphone, and its
+//!   blocks and utterances, as generators for `streams`.
+//! - [`Interrupt`]: Ctrl-C for a loop of the program's own (SDL's audio swallows it).
+//! - [`Bell`], [`VadProbe`], [`Heard`], [`SpeechSource`] (`speechStream`): a loop of one thread beside the streams,
+//!   with no sleep loop.
+//! - [`writeRawF32`], [`readRawF32`], [`resampleLinear`], [`loadWavMono`]: the files the disk driver reads and
+//!   writes, resampling, and WAV input through audiomixer's decoder.
+//! - [`noiseBed`], [`speechLike`], [`toneMs`]: noise, speech-like voice and tone with known edges, for tests.
+//!
+//! The package's README holds the model and what was measured.
+
+// The files:
 //
 //   voiceaudio.cone  this overview and the imports
 //   device.cone      Driver, Microphone, Speaker
 //   vad.cone         VadConfig, Vad, Utterance
 //   interrupt.cone   Interrupt
 //   files.cone       raw and WAV files, resampling
-//   micsource.cone  MicSource, AudioBlock, AudioBlockGen, VadStage, UtteranceGen: the microphone, and its blocks and
-//                   utterances as generators
+//   micsource.cone   MicSource, AudioBlock, AudioBlockGen, VadStage, UtteranceGen: the microphone, and its blocks and
+//                    utterances as generators
 //   speakersink.cone SpeakerSink: plays an AudioBlockGen
-//   voicewait.cone   Bell, VadProbe, Heard, SpeechSource (speechStream): a loop of one thread beside the streams, no sleep loop
+//   voicewait.cone   Bell, VadProbe, Heard, SpeechSource (speechStream)
 //   signals.cone     noise, speech-like voice and tone with known edges, for tests
-//
-// Nothing here runs a thread: SDL's streams are filled and drained by SDL's own audio thread, so a program calls
-// `read` or `pump` from its loop and `queue` from wherever it generates speech, and the stream's lock makes the
-// two safe together. The README holds the model and what was measured.
 
 mod voiceaudio;
 
