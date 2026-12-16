@@ -66,6 +66,199 @@ int errorsOwn(void) {
     return errors - errorsLoud;
 }
 
+// --diag-format json (compiler/c/doc/diagnostics/json-format.md). A diagnostic is held
+// as a record until the next counted diagnostic, the summary or the end of the run, so
+// the notes that follow it in the text form can join it as its 'notes'.
+int errorDiagJson = 0;
+
+typedef struct DiagPos {
+    char *file;                 // NULL: the diagnostic has no source position
+    uint32_t line, col, endLine, endCol;
+} DiagPos;
+typedef struct DiagNote {
+    char *msg;
+    DiagPos pos;
+} DiagNote;
+typedef struct DiagRec {
+    int sev;                    // 0 error, 1 warning, 2 note
+    int code;                   // -1: none
+    char *msg;
+    DiagPos pos;
+    DiagNote *notes;
+    size_t nnotes, notecap;
+} DiagRec;
+static DiagRec diagPend;
+static int diagHave = 0;
+// Where the position of the diagnostic or note just made goes; NULL when none is awaited
+static DiagPos *diagCurPos = NULL;
+// The end of the token an error is reported at, where the caller knows it
+static char *errorEndp = NULL;
+
+typedef struct Buf {
+    char *p;
+    size_t len, cap;
+} Buf;
+
+static void bufPut(Buf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        b->cap = (b->len + n + 1) * 2;
+        b->p = (char *)realloc(b->p, b->cap);
+        if (b->p == NULL)
+            exit(ExitMem);
+    }
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+    b->p[b->len] = '\0';
+}
+
+static void diagString(const char *s) {
+    if (s == NULL) {
+        fputs("null", stderr);
+        return;
+    }
+    fputc('"', stderr);
+    for (; *s; ++s) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\')
+            fprintf(stderr, "\\%c", c);
+        else if (c == '\n')
+            fputs("\\n", stderr);
+        else if (c == '\r')
+            fputs("\\r", stderr);
+        else if (c == '\t')
+            fputs("\\t", stderr);
+        else if (c < 0x20)
+            fprintf(stderr, "\\u%04x", c);
+        else
+            fputc(c, stderr);
+    }
+    fputc('"', stderr);
+}
+
+static void diagNum(const char *key, const DiagPos *pos, uint32_t v) {
+    fprintf(stderr, ",\"%s\":", key);
+    if (pos->file)
+        fprintf(stderr, "%u", v);
+    else
+        fputs("null", stderr);
+}
+
+static void diagPosOut(const DiagPos *pos, int ends) {
+    fputs(",\"file\":", stderr);
+    diagString(pos->file);
+    diagNum("line", pos, pos->line);
+    diagNum("col", pos, pos->col);
+    if (ends) {
+        diagNum("endLine", pos, pos->endLine);
+        diagNum("endCol", pos, pos->endCol);
+    }
+}
+
+static void diagFlush(void) {
+    if (!diagHave)
+        return;
+    diagHave = 0;
+    diagCurPos = NULL;
+    static const char *const sevs[] = {"error", "warning", "note"};
+    fprintf(stderr, "{\"schema\":1,\"severity\":\"%s\",\"code\":", sevs[diagPend.sev]);
+    if (diagPend.code < 0)
+        fputs("null", stderr);
+    else
+        fprintf(stderr, "%d", diagPend.code);
+    fputs(",\"message\":", stderr);
+    diagString(diagPend.msg);
+    diagPosOut(&diagPend.pos, 1);
+    fputs(",\"notes\":[", stderr);
+    for (size_t i = 0; i < diagPend.nnotes; ++i) {
+        fputs(i ? ",{\"message\":" : "{\"message\":", stderr);
+        diagString(diagPend.notes[i].msg);
+        diagPosOut(&diagPend.notes[i].pos, 0);
+        fputc('}', stderr);
+        free(diagPend.notes[i].msg);
+        free(diagPend.notes[i].pos.file);
+    }
+    fputs("]}\n", stderr);
+    free(diagPend.msg);
+    free(diagPend.pos.file);
+    free(diagPend.notes);
+    memset(&diagPend, 0, sizeof(diagPend));
+}
+
+void errorDiagBegin(void) {
+    errorDiagJson = 1;
+    atexit(diagFlush);
+}
+
+// Hold a diagnostic, or a note that joins the one held ('msg' is taken over)
+static void diagAdd(int code, char *msg) {
+    if (code < Uncounted || !diagHave) {
+        diagFlush();
+        diagHave = 1;
+        diagPend.sev = code < WarnCode ? 0 : code < Uncounted ? 1 : 2;
+        diagPend.code = code;
+        diagPend.msg = msg;
+        diagCurPos = &diagPend.pos;
+        return;
+    }
+    if (diagPend.nnotes == diagPend.notecap) {
+        diagPend.notecap = diagPend.notecap ? 2 * diagPend.notecap : 4;
+        diagPend.notes = (DiagNote *)realloc(diagPend.notes, diagPend.notecap * sizeof(DiagNote));
+        if (diagPend.notes == NULL)
+            exit(ExitMem);
+    }
+    DiagNote *note = &diagPend.notes[diagPend.nnotes++];
+    memset(note, 0, sizeof(*note));
+    note->msg = msg;
+    diagCurPos = &note->pos;
+}
+
+static char *diagFormat(const char *msg, va_list args) {
+    va_list copy;
+    va_copy(copy, args);
+    int n = vsnprintf(NULL, 0, msg, copy);
+    va_end(copy);
+    char *text = (char *)malloc((size_t)(n < 0 ? 0 : n) + 1);
+    if (text == NULL)
+        exit(ExitMem);
+    if (n < 0)
+        text[0] = '\0';
+    else
+        vsnprintf(text, (size_t)n + 1, msg, args);
+    return text;
+}
+
+// The position of the diagnostic or note just made. Columns count characters, as the
+// caret line does. The end is 'endp' when it is on the same line, else the start.
+static void diagSetPos(const char *url, uint32_t linenbr, const char *linep, const char *tokp, const char *endp) {
+    if (diagCurPos == NULL)
+        return;
+    uint32_t col = 1;
+    for (const char *s = linep; s < tokp; ++s)
+        if ((*s & 0xC0) != 0x80)
+            ++col;
+    uint32_t endcol = col;
+    if (endp && endp > tokp) {
+        const char *s = tokp;
+        uint32_t n = col;
+        while (s < endp && *s && *s != '\n') {
+            if ((*s & 0xC0) != 0x80)
+                ++n;
+            ++s;
+        }
+        if (s == endp)
+            endcol = n;
+    }
+    size_t len = strlen(url ? url : "");
+    diagCurPos->file = (char *)malloc(len + 1);
+    if (diagCurPos->file == NULL)
+        exit(ExitMem);
+    memcpy(diagCurPos->file, url ? url : "", len + 1);
+    diagCurPos->line = diagCurPos->endLine = linenbr;
+    diagCurPos->col = col;
+    diagCurPos->endCol = endcol;
+    diagCurPos = NULL;
+}
+
 // The source lines errors were reported on, as the lexer's pointer to each
 static char **errorLines = NULL;
 static size_t errorLinesUsed = 0;
@@ -90,6 +283,16 @@ void errorExit(int exitcode, const char *msg, ...) {
     // Do a formatted output, passing along all args
     va_list argptr;
     va_start(argptr, msg);
+    if (errorDiagJson) {
+        // A record, so that every line on stderr stays JSON
+        diagFlush();
+        diagAdd(exitcode ? 0 : Uncounted, diagFormat(msg, argptr));
+        diagPend.code = -1;
+        diagCurPos = NULL;
+        va_end(argptr);
+        diagFlush();
+        exit(exitcode);
+    }
     vfprintf(stderr, msg, argptr);
     va_end(argptr);
     fputs("\n", stderr);
@@ -145,18 +348,22 @@ void errorOut(int code, const char *msg, va_list args) {
         errors++;
         if (!errorSilent && errorLoudDepth)
             errorsLoud++;
-        if (!errorSilent)
+        if (!errorSilent && !errorDiagJson)
             fprintf(stderr, "Error %d: ", code);
     }
     else if (code < Uncounted) {
         warnings++;
         if (!errorSilent && errorLoudDepth)
             warningsLoud++;
-        if (!errorSilent)
+        if (!errorSilent && !errorDiagJson)
             fprintf(stderr, "Warning %d: ", code);
     }
     if (errorSilent)
         return;
+    if (errorDiagJson) {
+        diagAdd(code, diagFormat(msg, args));
+        return;
+    }
 
     // Do a formatted output of message, passing along all args
     vfprintf(stderr, msg, args);
@@ -267,6 +474,10 @@ void errorOutCode(char *tokp, uint32_t linenbr, char *linep, char *url, int code
         return;
     if (code < WarnCode && !errorLoudDepth)
         errorLineKeep(linep);
+    if (errorDiagJson) {
+        diagSetPos(url, linenbr, linep, tokp, errorEndp);
+        return;
+    }
 
     // Reflect the source code line
     fputs(" --> ", stderr);
@@ -308,7 +519,12 @@ static void errorOutGen(Lexer *lexer, char *tokp, char *linep, int code, const c
     errorOutCode(at->srcp, at->linenbr, at->linep, at->lexer->url, code, msg, args);
     if (errorSilent)
         return;
-    fputs("     in the code the compiler generates for it: ", stderr);
+    Buf gen = {NULL, 0, 0};
+    Buf *to = errorDiagJson ? &gen : NULL;
+    if (to)
+        bufPut(to, "in the code the compiler generates for it: ", 43);
+    else
+        fputs("     in the code the compiler generates for it: ", stderr);
     char *srcp = linep;
     while (srcp < tokp && (*srcp == ' ' || *srcp == '\t'))
         ++srcp;
@@ -320,14 +536,24 @@ static void errorOutGen(Lexer *lexer, char *tokp, char *linep, int code, const c
             while (*p >= '0' && *p <= '9')
                 n = n * 10 + (uint32_t)(*p++ - '0');
             if (p > srcp + 2 && *p == '`' && n < lexer->ngennames && lexer->gennames[n]) {
-                fputs(&lexer->gennames[n]->namestr, stderr);
+                if (to)
+                    bufPut(to, &lexer->gennames[n]->namestr, strlen(&lexer->gennames[n]->namestr));
+                else
+                    fputs(&lexer->gennames[n]->namestr, stderr);
                 srcp = p + 1;
                 continue;
             }
         }
-        fputc(*srcp++, stderr);
+        if (to)
+            bufPut(to, srcp, 1);
+        else
+            fputc(*srcp, stderr);
+        ++srcp;
     }
-    fputc('\n', stderr);
+    if (to)
+        diagAdd(Uncounted, gen.p);
+    else
+        fputc('\n', stderr);
 }
 
 static void errorOutNode(INode *node, int code, const char *msg, va_list args) {
@@ -429,8 +655,12 @@ void errorMsgLex(int code, const char *msg, ...) {
     }
     if (lex->genat)
         errorOutGen(lex, lex->tokp, lex->linep, code, msg, argptr);
-    else
+    else {
+        // The lexer has read the token it stands on: its end is where scanning stopped
+        errorEndp = lex->srcp;
         errorOutCode(lex->tokp, lex->linenbr, lex->linep, lex->url, code, msg, argptr);
+        errorEndp = NULL;
+    }
     va_end(argptr);
     errorEachNote(code);
 }
@@ -479,6 +709,13 @@ void errorUnreachable(INode *node, const char *msg) {
 
 // Generate final message for a compile
 void errorSummary() {
+    if (errorDiagJson) {
+        diagFlush();
+        fprintf(stderr, "{\"schema\":1,\"summary\":{\"errors\":%d,\"warnings\":%d}}\n", errors, warnings);
+        if (errors > 0)
+            exit(ExitError);
+        return;
+    }
     if (errors > 0)
         errorExit(ExitError, "Unsuccessful compile: %d errors, %d warnings", errors, warnings);
     fprintf(stderr, "Compile finished in %.6g sec (%zu kb). %d warnings detected\n", timerSummary(), memUsed()/1024, warnings);
