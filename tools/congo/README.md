@@ -1191,8 +1191,10 @@ the `src/` and `gpu/` of each, more than `conec` reads, never less. A build
 whose order holds no `core` (`libc` built on its own) is never skipped, since
 Congo then cannot say where `conec` loads the prelude from.
 
-**`congo test` over a folder of packages shares its libraries (congo.py only;
-the Cone Congo has not been given it yet).** Each package's own build is in
+**`congo test` over a folder of packages shares its libraries (both Congos;
+the Cone Congo's is in `test.cone` and `build.cone`, its `Homes` in
+`order.cone`, and a `--jobs` run builds every package and what its tests import
+in the parent first, then tells each child the folder in `CONGO_SHARED`).** Each package's own build is in
 its `build/<mode>/` as above, but every other package that build reaches
 (`core`, `libc`, `stdio`, `collections`, whatever it imports) is compiled into
 `.congo-shared/<mode>-<hash>/<name>-<hash>/` in the folder tested, once for the
@@ -1376,6 +1378,14 @@ build folder while it runs from it; `congo.py clean` can. Windows only, as its
 
 (`congo update` is in `congo.py` only so far; the Cone port has not got it yet.
 A release carries `congo.py`.)
+
+The hang and crash record (`CONE_HANG_DIR`, see "When a test hangs" and "When a
+test crashes") is in the Cone Congo too, on Windows: `src/crashrec.cone` writes the
+same files (`<label>-<head>-<time>.txt` and `.dmp`, `crash-...`) with every thread's
+stack, walked with dbghelp. It gets the child at the stop through the `process`
+package's `Options.watch` ("Watching a child"). On Linux the Cone Congo does not run
+yet, so the gdb and core-file paths of `crashrec.cone` are written but not used or
+tested.
 
 **It does everything `congo.py` does:** `congo new` (the manifest and the
 template, byte for byte), `congo build` (debug and `--release`, `-D`, a

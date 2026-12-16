@@ -20,13 +20,13 @@
 //
 // (names are placeholders; row 806)
 //
-//   StreamSplitter[H]    the trait a format implements: 'feed', 'pull' (Begin, Data, End, NeedInput, Done, Failed),
-//                  'finish', the 'head' of the part that began, 'failure', and the 'count' of parts so far
+//   StreamSplitter[H]    the trait a format implements: `feed`, `pull` (Begin, Data, End, NeedInput, Done, Failed),
+//                  `finish`, the `head` of the part that began, `failure`, and the `count` of parts so far
 //   StreamSplitStep      what a pull found
 //   Substream[H]        a part: its head, its body, its index
 //   splitStream(...)  the generator of parts (a Uni[actors.AsyncIterator[Result[Substream[H], AnyError]] + Sendable]), and a
 //                  Future of the stream's one final answer
-//   SubstreamSkipped        the error a walker of a discarded part is given: 'e.holds[SubstreamSkipped]()'
+//   SubstreamSkipped        the error a walker of a discarded part is given: `e.holds[SubstreamSkipped]()`
 //   substreamCap, substreamTotalCap   the two caps below
 //
 // THE SPLIT IS AN ACTOR holding the input. A part's body may go to another actor, so it cannot borrow the
@@ -37,7 +37,7 @@
 // is the latest one is given the pieces as they are read, with no copy and no buffering. A walker that asks for
 // the next part before it has read the one in hand, or that walks the parts in another order (reverse, say),
 // makes the split read past the parts before it. What it reads of a part nobody is reading is BUFFERED:
-//   - up to 'cap' bytes for each part (substreamCap, 1 MiB, unless said);
+//   - up to `cap` bytes for each part (substreamCap, 1 MiB, unless said);
 //   - up to substreamTotalCap (8 MiB) for all of them together;
 //   - and within the ChunkPool the split draws from (the default pool, or the one handed in).
 // A part that goes over any of these is DISCARDED: what it held is freed, the rest of its data is read and
@@ -58,60 +58,67 @@
 // ABANDONMENT. The input is dropped when the stream is over, and so is each body's claim on the split when the
 // body is dropped. The input's own frame tells its producer when it is dropped, as everywhere.
 
+/// The most bytes one part of a split stream may buffer: 1 MiB.
 pub const substreamCap = 1048576usize;
+/// The most bytes all the parts of a split stream may buffer together: 8 MiB.
 pub const substreamTotalCap = 8388608usize;
 
-// What a pull found
+/// What a pull found
 pub enum StreamSplitStep {
-  // Everything fed is used: feed more, or 'finish' and pull again
+  /// Everything fed is used: feed more, or `finish` and pull again
   NeedInput;
-  // A part begins: 'head()' describes it
+  /// A part begins: `head()` describes it
   Begin;
-  // The buffer was given data of the part (at least one byte)
+  /// The buffer was given data of the part (at least one byte)
   Data;
-  // The part is complete
+  /// The part is complete
   End;
-  // The stream is complete and agrees with every part
+  /// The stream is complete and agrees with every part
   Done;
-  // The stream is not good: 'failure()' says why
+  /// The stream is not good: `failure()` says why
   Failed;
 }
 
-// A format that is a run of parts, over an input fed in any pieces. Like Transform, it never waits: the input
-// is fed and pulled until it asks for more
+/// A format that is a run of parts, over an input fed in any pieces. Like Transform, it never waits: the input
+/// is fed and pulled until it asks for more
 pub trait StreamSplitter[H] {
-  // Takes more input, split anywhere. The slice is the caller's again on return
+  /// Takes more input, split anywhere. The slice is the caller's again on return
   pub fn feed(self: &uni, input: &Array[u8]);
 
-  // Says that no more input will come
+  /// Says that no more input will come
   pub fn finish(self: &uni);
 
-  // Appends data of the open part to 'out', into its spare room and no further, or says what is next
+  /// Appends data of the open part to `out`, into its spare room and no further, or says what is next
   pub fn pull(self: &uni, out: &uni IoBuf) StreamSplitStep;
 
-  // A copy of the head of the part that began, asked after Begin
+  /// A copy of the head of the part that began, asked after Begin
   pub fn head(self: &) H;
 
-  // Why the stream failed, as an AnyError: None until a pull has answered Failed
+  /// Why the stream failed, as an AnyError: None until a pull has answered Failed
   pub fn failure(self: &) Option[AnyError];
 
-  // How many parts have ended
+  /// How many parts have ended
   pub fn count(self: &) usize;
 }
 
-// The error a walker of a discarded part is given
+/// The error a walker of a discarded part is given
 pub struct SubstreamSkipped is Error, Sendable {
+  /// The place of the discarded part in the stream; the first is 0.
   pub index: usize;
 
+  /// Writes the error as text.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "split: this part was left unread past the split's cap and discarded";
   }
 }
 
-// A part: its head, the generator of its data, and its place in the stream (the first is 0)
+/// A part: its head, the generator of its data, and its place in the stream (the first is 0)
 pub struct Substream[H: Sendable] is Move, Sendable {
+  /// The part's head, as the splitter read it.
   pub head: H;
+  /// The generator of the part's data.
   pub body: PieceGen;
+  /// The part's place in the stream; the first is 0.
   pub index: usize;
 }
 
@@ -163,6 +170,7 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
   told: bool;
   waiter: Option[actors.ReplyOf[Result[u64, AnyError]]];
 
+  /// Makes a hub that splits the stream `input` into parts, using `s` to say where each begins, lending buffers from `pool` and holding at most `cap` bytes.
   pub fn init(self: &new, input: PieceGen, s: S, pool: ChunkPool, cap: usize) {
     *self = Self(src: Some[PieceGen](input), s: s, turns: Turns.make(), pool: pool, cap: cap, slots: List[PartBuf](),
       total: 0usize, inBack: None[IoBuf], inEnded: false, finishing: false, dry: false, over: false,
@@ -186,7 +194,7 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
     }
   }
 
-  // The caller's Future of the answer
+  /// The caller's Future of the answer
   pub async fn result(self) Result[u64, AnyError] {
     let me = selfactor;
     await actors.Awaitable[Result[u64, AnyError]].make(
@@ -202,13 +210,13 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
     }
   }
 
-  // The generator of parts was dropped
+  /// The generator of parts was dropped
   pub async fn abandon(self) {
     abandoned = true;
     self.tell(Err[u64, AnyError](AnyError.msg("split: the parts were dropped before the end of the stream")));
   }
 
-  // A part's body was dropped: what it held is freed and the rest of its data is dropped as it is read
+  /// A part's body was dropped: what it held is freed and the rest of its data is dropped as it is read
   pub async fn drop(self, id: usize) {
     if id < slots.len() { self.discard(id, true); }
   }
@@ -312,8 +320,8 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
     sl.pieces.push(c);
   }
 
-  // A request: the next piece of part 'id', or (where 'parts') the head of the next part, reading the input as far
-  // as that takes. 'back' is a buffer to read into
+  /// A request: the next piece of part `id`, or (where `parts`) the head of the next part, reading the input as far
+  /// as that takes. `back` is a buffer to read into
   pub async fn ask(self, id: usize, parts: bool, back: Option[IoBuf]) Got[H] {
     if turns.mustWait() {
       let me = selfactor;
@@ -543,9 +551,9 @@ async fn walkParts[H: Sendable, S: StreamSplitter[H]](left: Left[H, S]) yields R
   }
 }
 
-// 'input' split into its parts, and a Future of the stream's one answer: Ok(the parts), or the error that
-// ended it. At most 'cap' bytes are kept for a part nobody is reading; the pool is the default unless one is
-// handed in
+/// `input` split into its parts, and a Future of the stream's one answer: Ok(the parts), or the error that
+/// ended it. At most `cap` bytes are kept for a part nobody is reading; the pool is the default unless one is
+/// handed in
 pub fn splitStream[H: Sendable, S: StreamSplitter[H]](input: PieceGen, s: S, cap: usize = substreamCap,
     pool: Option[ChunkPool] = None[ChunkPool])
     Uni[actors.AsyncIterator[Result[Substream[H], AnyError]] + Sendable], actors.Future[Result[u64, AnyError]] {

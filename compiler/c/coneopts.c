@@ -8,8 +8,10 @@
 #include "conec.h"
 #include "coneopts.h"
 #include "shared/options.h"
+#include "shared/error.h"
 #include "shared/memory.h"
 #include "shared/fileio.h"
+#include "shared/error.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -21,6 +23,7 @@ enum
 {
     OPT_VERSION,
     OPT_HELP,
+    OPT_EXPLAIN,
     OPT_DEBUG,
     OPT_BUILDFLAG,
     OPT_STRIP,
@@ -56,6 +59,7 @@ enum
     OPT_REPORT_TRUST,
     OPT_CHECK,
     OPT_SPANS,
+    OPT_DIAG_FORMAT,
     OPT_META_IR,
     OPT_META_STEPS,
     OPT_EXTFUN,
@@ -82,6 +86,7 @@ static opt_arg_t args[] =
 {
     { "version", 'v', OPT_ARG_NONE, OPT_VERSION },
     { "help", 'h', OPT_ARG_NONE, OPT_HELP },
+    { "explain", '\0', OPT_ARG_REQUIRED, OPT_EXPLAIN },
     { "debug", 'd', OPT_ARG_NONE, OPT_DEBUG },
     { "define", 'D', OPT_ARG_REQUIRED, OPT_BUILDFLAG },
     { "strip", 's', OPT_ARG_NONE, OPT_STRIP },
@@ -117,6 +122,7 @@ static opt_arg_t args[] =
     { "report-trust", '\0', OPT_ARG_NONE, OPT_REPORT_TRUST },
     { "check", '\0', OPT_ARG_NONE, OPT_CHECK },
     { "spans", '\0', OPT_ARG_NONE, OPT_SPANS },
+    { "diag-format", '\0', OPT_ARG_REQUIRED, OPT_DIAG_FORMAT },
     { "meta-ir", '\0', OPT_ARG_NONE, OPT_META_IR },
     { "meta-steps", '\0', OPT_ARG_REQUIRED, OPT_META_STEPS },
     { "extfun", '\0', OPT_ARG_NONE, OPT_EXTFUN },
@@ -149,6 +155,7 @@ static void usage()
         "Options:\n"
         "  --version, -v   Print the version of the compiler and exit.\n"
         "  --help, -h      Print this help text and exit.\n"
+        "  --explain N     Explain the error or warning numbered N and exit.\n"
         "  --debug, -d     Don't optimise the output.\n"
         "  --define, -D    Define a constant, which #defined and #define\n"
         "    =name         answer (1), or with =123 that integer.\n"
@@ -204,6 +211,8 @@ static void usage()
         "  --llvmir        Output an LLVM IR file.\n"
         "  --sanitize      Mark every function this compile defines for a sanitizer.\n"
         "    =address|thread|leak   The link needs the matching -fsanitize (congo adds it).\n"
+        "  --diag-format   How diagnostics are written to stderr.\n"
+        "    =text|json    text is the default; json is one JSON record per line.\n"
         "  --trace, -t     Enable parse trace.\n"
         "  --width, -w     Width to target when printing the IR.\n"
         "    =columns      Defaults to the terminal width.\n"
@@ -438,6 +447,16 @@ int coneOptSet(ConeOptions *opt, int *argc, char **argv) {
             usage();
             return 0;
 
+        case OPT_EXPLAIN: {
+            char *end;
+            long code = strtol(s.arg_val, &end, 10);
+            if (*s.arg_val == '\0' || *end != '\0') {
+                printf("--explain takes the number of an error or warning, such as 1013: %s\n", s.arg_val);
+                return -1;
+            }
+            return explainPrint((int)code) == 0 ? 0 : -1;
+        }
+
         case OPT_DEBUG: opt->release = 0; break;
         case OPT_STRIP: opt->strip_debug = 1; break;
         case OPT_OUTPUT: opt->output = s.arg_val; break;
@@ -501,6 +520,14 @@ int coneOptSet(ConeOptions *opt, int *argc, char **argv) {
         case OPT_REPORT_TRUST: opt->report_trust = 1; break;
         case OPT_CHECK: opt->check = 1; opt->verify = 1; break;
         case OPT_SPANS: opt->print_spans = 1; break;
+        case OPT_DIAG_FORMAT:
+            if (strcmp(s.arg_val, "json") == 0)
+                errorDiagBegin();
+            else if (strcmp(s.arg_val, "text") != 0) {
+                printf("--diag-format takes text or json: %s\n", s.arg_val);
+                ok = 0;
+            }
+            break;
         case OPT_META_IR: opt->print_meta = 1; break;
         case OPT_META_STEPS:
             opt->meta_steps = atoi(s.arg_val);

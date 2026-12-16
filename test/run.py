@@ -58,6 +58,11 @@ _notecheck = _importutil.module_from_spec(_nc_spec)
 _nc_spec.loader.exec_module(_notecheck)
 notecheck_main = _notecheck.main
 notecheck_selftest = _notecheck.selftest
+# The examples in conec --explain's texts, checked the same way (test/explain_check.py)
+_ex_spec = _importutil.spec_from_file_location("explain_check", Path(__file__).resolve().with_name("explain_check.py"))
+_explain_check = _importutil.module_from_spec(_ex_spec)
+_ex_spec.loader.exec_module(_explain_check)
+explain_main = _explain_check.main
 CASES = REPO / "test" / "cases"
 CODES_TOML = REPO / "test" / "codes.toml"
 TAGS_TOML = REPO / "test" / "tags.toml"
@@ -3474,6 +3479,8 @@ class Runner:
         compiled = execute(cmd, REPO, out_dir, "conec",
                            self.compile_timeout_for(scenario, spec), self.args.max_output)
         result.compiled = compiled
+        if self.args.diag_json_check and not compiled.killed:
+            self.check_diag_json(result, cmd, compiled, out_dir, scenario)
 
         if compiled.killed:
             result.status = FAIL
@@ -3589,6 +3596,48 @@ class Runner:
         return result
 
     # -- assertions ---------------------------------------------------------
+
+    def check_diag_json(self, result: Result, cmd: list[str], compiled: Completed,
+                        out_dir: Path, scenario: Scenario) -> None:
+        """--diag-json-check: the same compile under --diag-format json reports what text did."""
+        import json
+        jcmd = [cmd[0], "--diag-format", "json", *cmd[1:]]
+        result.commands.append(quote(jcmd))
+        done = execute(jcmd, REPO, out_dir, "conec-json",
+                       self.compile_timeout_for(scenario, result.run), self.args.max_output)
+        problems: list[str] = []
+        if done.killed:
+            problems.append(f"--diag-format json: compiler {done.killed}")
+        else:
+            if done.code != compiled.code:
+                problems.append(f"--diag-format json: exit {done.code}, text mode {compiled.code}")
+            counted = errors = warnings = 0
+            summaries = stops = 0
+            for line in done.stderr.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    problems.append(f"--diag-format json: not JSON: {line[:200]!r}")
+                    continue
+                if "summary" in rec:
+                    summaries += 1
+                elif rec.get("code") is None:
+                    stops += 1      # a stop with no number (errorExit): text mode has no header for it, and no summary follows
+                    continue
+                elif rec.get("severity") == "error":
+                    errors += 1
+                elif rec.get("severity") == "warning":
+                    warnings += 1
+            text = sum(1 for l in compiled.stderr.split("\n") if DIAG_RE.match(l))
+            if not problems and errors + warnings != text:
+                problems.append(f"--diag-format json: {errors + warnings} records, text mode {text} diagnostics")
+            if not problems and summaries != (0 if stops else 1):
+                problems.append(f"--diag-format json: {summaries} summary records")
+        if problems:
+            result.status = FAIL
+            result.problems.extend(problems[:5])
 
     def check_exit(self, result: Result, scenario: Scenario, compiled: Completed) -> None:
         """R1.2. Matched exactly against the taxonomy in error.h. Accepting
@@ -5010,6 +5059,11 @@ def main(argv: list[str]) -> int:
                         help="add --allmethods to every compile: every method of every generic"
                              " type's instance is made, referred to or not, so what only an"
                              " unused method would refuse is refused")
+    parser.add_argument("--diag-json-check", action="store_true",
+                        help="compile every scenario's source a second time with --diag-format json"
+                             " and check that every stderr line parses as JSON, that the records"
+                             " count the diagnostics the text form printed, and that the exit"
+                             " status is the same (row 1477)")
     parser.add_argument("--allow-stale", action="store_true",
                         help="warn instead of refusing when the binary predates a source")
     parser.add_argument("--allow-no-link", action="store_true",
@@ -5156,9 +5210,18 @@ def main(argv: list[str]) -> int:
         # selection does not
         if not args.selectors and found is None and notecheck_main(["--quiet"]) != 0:
             status = status or 1
+        # So is the JSON form of the diagnostics (test/diagjson_check.py)
+        if not args.selectors and found is None:
+            import diagjson_check
+            for problem in diagjson_check.check(args.conec):
+                print(f"--diag-format json: {problem}")
+                status = status or 1
         # And so does the SPIR-V a package's test carries, compiled by this
         # compiler from kernels the same file holds
         if not args.selectors and found is None and check_embedded_kernels(args.conec) != 0:
+            status = status or 1
+        # and the examples in the texts of conec --explain
+        if not args.selectors and found is None and explain_main(["--conec", str(args.conec)]) != 0:
             status = status or 1
     print(f"finished in {time.monotonic() - started:.1f}s")
     return no_link_status(results, args.allow_no_link, status)
