@@ -1355,8 +1355,8 @@ the packages' tests: `congo test` in `packages/` does.
 
 The Cone Congo is the Congo users run; `congo.py` is frozen (see above). A CMake
 build makes it: `cmake --build build/x64-release` builds `conec`, `conestd` and then
-`congo.exe` beside them (`-DCONE_CONGO=OFF` skips it; on by default on Windows, where
-it works), through `tools/congo/bootstrap.cmake`, which keeps its own table of Congo's
+`congo.exe` beside them (`-DCONE_CONGO=OFF` skips it; on by default on Windows and
+Linux), through `tools/congo/bootstrap.cmake`, which keeps its own table of Congo's
 packages: add a package or a source file to the table when Congo imports one
 (`test_congo.py`'s Bootstrap tests catch a missing file or an import out of order). The
 port is a package here, beside `congo.py`: `tools/congo/congo.toml`, its root
