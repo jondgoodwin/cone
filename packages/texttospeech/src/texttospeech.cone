@@ -1,21 +1,57 @@
-// ======== texttospeech: Kokoro text to speech on the GPU ========
-//
-// Kokoro 82M (hexgrad, Apache 2.0): ALBERT for the phonemes' context, a prosody predictor (durations, pitch, energy,
-// conditioned on a voice's style vector), a text encoder, and a decoder with an iSTFTNet generator that ends in an
-// inverse STFT. Here it runs on the GPU through gpuwork: the layers are the kernels of speechkernels (convolutions,
-// LSTMs, layer and adaptive instance norms, attention) and llmkernels' matrix product, with the harmonic source and
-// the STFTs on the CPU. English text becomes phonemes through englishphonemes (misaki's rules, no espeak).
-//
-//   Speaker.open(&mut device, dir, british)    the model, the tables and the lexicons (dir: the converted files)
-//   Voice.load(dir, "af_heart")                a voice; "a:0.7,b:0.3" a blend of voices
-//   speaker.speak(&mut device, text, &voice, speed)   24 kHz mono samples (List[f32])
-//   Engine.synthesize(...)                     one string of up to 510 phonemes, with every stage's tensors for a test
-//
-// The weights are the safetensors the converter (outside the repository) makes from hexgrad's .pth: weight-norm
-// pairs fused and each LSTM's two biases added. See weights.cone. examples/texttospeech.cone writes a WAV file.
-//
-// CHECKED against PyTorch Kokoro (tests/model.cone, tests/source.cone): every stage of three cases, and the audio to a
-// signal-to-noise ratio of 71 to 79 dB when the source is given PyTorch's pitch (see engine.cone, 'f0ForSource').
+//! Kokoro 82M (hexgrad, Apache 2.0) text to speech, on the GPU.
+//!
+//! English text goes in and 24 kHz mono samples come out. [`Speaker`]`.open` loads the model, its tables and the
+//! lexicons from a folder of converted files; [`Voice`]`.load` loads a voice (`"af_heart"`, or a blend such as
+//! `"a:0.7,b:0.3"`); `speak` turns a text into samples (a `List[f32]`). The text becomes phonemes through
+//! `englishphonemes` (misaki's rules, no espeak).
+//!
+//! ```cone
+//! mod say;
+//! import stdio use *;
+//! import gpu use *;
+//! import texttospeech use *;
+//!
+//! fn main() i32 {
+//!   var instance = Instance.createHeadless("say", false);
+//!   var none = Surface.none();
+//!   var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//!   if !adapter.isValid() { return 1i32; }
+//!   var device = adapter.requestComputeDevice(&ComputeRequest(largeBuffers: true));
+//!   if !device.isValid() { return 1i32; }
+//!   let dir = "C:/src/speech-models/kokoro";                    // the converted files
+//!   var speaker = match Speaker.open(&uni device, dir, false) {  // false: American, true: British
+//!     case var Ok(s) { s }
+//!     case let Err(why) { print <- "cannot open the model: ", why, "\n"; return 1i32; }
+//!   };
+//!   let voice = match Voice.load(dir, "af_heart") {
+//!     case let Ok(v) { v }
+//!     case let Err(why) { print <- "no such voice: ", why, "\n"; return 1i32; }
+//!   };
+//!   match speaker.speak(&uni device, "Hello, world.", &voice, 1.0) {
+//!     case let Ok(samples) { print <- samples.len(), " samples at 24 kHz\n"; }
+//!     case let Err(why) { print <- "cannot speak: ", why, "\n"; return 1i32; }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/texttospeech.cone` is a command-line program that writes a WAV file. `Engine.synthesize` takes one
+//! string of up to 510 phonemes and keeps every stage's tensors, which the tests compare with PyTorch's.
+//!
+//! # How it is made
+//!
+//! Kokoro is ALBERT for the phonemes' context, a prosody predictor (durations, pitch, energy, conditioned on a
+//! voice's style vector), a text encoder, and a decoder with an iSTFTNet generator that ends in an inverse STFT.
+//! Here the layers are the kernels of `speechkernels` (convolutions, LSTMs, layer and adaptive instance norms,
+//! attention) and `llmkernels`' matrix product, with the harmonic source and the STFTs on the CPU.
+//!
+//! The weights are the safetensors file that a converter outside the repository makes from hexgrad's `.pth`
+//! (weight-norm pairs fused, each LSTM's two biases added).
+//!
+//! # How it was checked
+//!
+//! Against PyTorch Kokoro (`tests/model.cone`, `tests/source.cone`): every stage of three cases, and the audio to a
+//! signal-to-noise ratio of 71 to 79 dB when the source is given PyTorch's pitch.
 
 mod texttospeech;
 

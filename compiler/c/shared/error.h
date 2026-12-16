@@ -935,6 +935,9 @@ void errorMsgPos(struct Lexer *lexer, char *pos, int code, const char *msg, ...)
 void errorMsg(int code, const char *msg, ...);
 void errorUnreachable(INode *node, const char *msg);
 void errorSummary();
+// --diag-format json: diagnostics go to stderr as JSON Lines (doc/diagnostics/json-format.md)
+extern int errorDiagJson;
+void errorDiagBegin(void);
 
 // The explanations behind 'conec --explain N': one row for every code in this
 // header, built into conec from compiler/c/doc/diagnostics/explain/*.md by

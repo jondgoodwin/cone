@@ -1,0 +1,64 @@
+// '===' and '!==' on two owners with a lock permission (Rc[Rwcell, T], Arc[Mutex, T],
+// Arc[Rwlock, T]) neither take nor copy them (Bug 94 again, in the owners its fix did
+// not reach: a lock owner can't be lent read-only, so the coercion that lent the others
+// did nothing and both owners were moved into the comparison, which drops nothing).
+// The payload's 'final' counts what dies, so the live count after a hundred calls is
+// what leaked. Every line must read 0. The answers are printed once at the end.
+mod ref_identity_lock_owners;
+
+import stdio use *;
+import sync use Arc, Mutex, Rwlock;
+
+var @threadlocal live = 0i64;
+
+struct P {
+  pub n: i64;
+  fn final(self: &uni) { live -= 1; }
+}
+fn mk_rcw() Rc[Rwcell, P] { live += 1; Rc[Rwcell, P](1) }
+fn rcwCopy() bool { let x = mk_rcw(); let y = x; x === y }
+fn rcwCopyNe() bool { let x = mk_rcw(); let y = x; x !== y }
+fn rcwTwo() bool { let x = mk_rcw(); let y = mk_rcw(); x === y }
+fn rcwTwoNe() bool { let x = mk_rcw(); let y = mk_rcw(); x !== y }
+fn rcwSame() bool { let x = mk_rcw(); x === x }
+fn rcwTemps() bool { mk_rcw() === mk_rcw() }
+fn mk_mtx() Arc[Mutex, P] { live += 1; Arc[Mutex, P](1) }
+fn mtxCopy() bool { let x = mk_mtx(); let y = x; x === y }
+fn mtxCopyNe() bool { let x = mk_mtx(); let y = x; x !== y }
+fn mtxTwo() bool { let x = mk_mtx(); let y = mk_mtx(); x === y }
+fn mtxTwoNe() bool { let x = mk_mtx(); let y = mk_mtx(); x !== y }
+fn mtxSame() bool { let x = mk_mtx(); x === x }
+fn mtxTemps() bool { mk_mtx() === mk_mtx() }
+fn mk_rwl() Arc[Rwlock, P] { live += 1; Arc[Rwlock, P](1) }
+fn rwlCopy() bool { let x = mk_rwl(); let y = x; x === y }
+fn rwlCopyNe() bool { let x = mk_rwl(); let y = x; x !== y }
+fn rwlTwo() bool { let x = mk_rwl(); let y = mk_rwl(); x === y }
+fn rwlTwoNe() bool { let x = mk_rwl(); let y = mk_rwl(); x !== y }
+fn rwlSame() bool { let x = mk_rwl(); x === x }
+fn rwlTemps() bool { mk_rwl() === mk_rwl() }
+
+fn check(name: &str, before: i64) { let l = live; print <- name, " ", l - before, "\n"; }
+
+fn main() {
+  var b = live;
+  var i = 0;
+  while i < 100 { rcwCopy(); i += 1; } check("rcwCopy", b); b = live; i = 0;
+  while i < 100 { rcwCopyNe(); i += 1; } check("rcwCopyNe", b); b = live; i = 0;
+  while i < 100 { rcwTwo(); i += 1; } check("rcwTwo", b); b = live; i = 0;
+  while i < 100 { rcwTwoNe(); i += 1; } check("rcwTwoNe", b); b = live; i = 0;
+  while i < 100 { rcwSame(); i += 1; } check("rcwSame", b); b = live; i = 0;
+  while i < 100 { rcwTemps(); i += 1; } check("rcwTemps", b); b = live; i = 0;
+  while i < 100 { mtxCopy(); i += 1; } check("mtxCopy", b); b = live; i = 0;
+  while i < 100 { mtxCopyNe(); i += 1; } check("mtxCopyNe", b); b = live; i = 0;
+  while i < 100 { mtxTwo(); i += 1; } check("mtxTwo", b); b = live; i = 0;
+  while i < 100 { mtxTwoNe(); i += 1; } check("mtxTwoNe", b); b = live; i = 0;
+  while i < 100 { mtxSame(); i += 1; } check("mtxSame", b); b = live; i = 0;
+  while i < 100 { mtxTemps(); i += 1; } check("mtxTemps", b); b = live; i = 0;
+  while i < 100 { rwlCopy(); i += 1; } check("rwlCopy", b); b = live; i = 0;
+  while i < 100 { rwlCopyNe(); i += 1; } check("rwlCopyNe", b); b = live; i = 0;
+  while i < 100 { rwlTwo(); i += 1; } check("rwlTwo", b); b = live; i = 0;
+  while i < 100 { rwlTwoNe(); i += 1; } check("rwlTwoNe", b); b = live; i = 0;
+  while i < 100 { rwlSame(); i += 1; } check("rwlSame", b); b = live; i = 0;
+  while i < 100 { rwlTemps(); i += 1; } check("rwlTemps", b); b = live; i = 0;
+  print <- rcwCopy(), " ", rcwCopyNe(), " ", rcwTwo(), " ", rcwTwoNe(), " ", mtxCopy(), " ", mtxCopyNe(), " ", mtxTwo(), " ", mtxTwoNe(), " ", rwlCopy(), " ", rwlCopyNe(), " ", rwlTwo(), " ", rwlTwoNe(), "\n";
+}

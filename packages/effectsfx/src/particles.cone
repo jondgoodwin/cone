@@ -8,12 +8,17 @@
 // the description of a kind of particle as data; the table of classes is a storage buffer
 // the shaders read.
 
-pub const PARTICLE_SPARK = 0u32;   // additive streak, stretched along its motion
-pub const PARTICLE_SMOKE = 1u32;   // soft lit puff, drawn over what is behind it
+/// additive streak, stretched along its motion
+pub const PARTICLE_SPARK = 0u32;
+/// soft lit puff, drawn over what is behind it
+pub const PARTICLE_SMOKE = 1u32;
 
+/// Emission shape: a point.
 pub const EMIT_POINT = 0u32;
-pub const EMIT_DISC = 1u32;        // a disc about the launch axis
-pub const EMIT_SPHERE = 2u32;      // within a ball
+/// a disc about the launch axis
+pub const EMIT_DISC = 1u32;
+/// within a ball
+pub const EMIT_SPHERE = 2u32;
 
 const POOL_BYTES_EACH = 48u64;     // three float4s
 const CLASS_BYTES = 192u64;        // twelve float4s
@@ -22,38 +27,65 @@ const BATCH_BYTES = 64u64;         // four float4s
 const MAX_BATCHES = 96usize;
 const SIM_FRAME_BYTES = 96u64;
 
-// What a kind of particle is: how it is born, what pushes it, what it does when it meets the
-// scene, and how it looks over its life. Numbers are general; an effect's own are in the effect.
+/// What a kind of particle is: how it is born, what pushes it, what it does when it meets the
+/// scene, and how it looks over its life. Numbers are general; an effect's own are in the effect.
 pub struct ParticleClass {
-  pub gravity: Vec3;                 // m/s^2 (the world's; a negative y falls)
-  pub colors: Array[Color, 4];       // linear HDR; a spark's alpha is its intensity, a smoke's its opacity
-  pub colorAt: Array[f32, 4];        // each key's place in life (0 to 1, rising)
+  /// m/s^2 (the world's; a negative y falls)
+  pub gravity: Vec3;
+  /// linear HDR; a spark's alpha is its intensity, a smoke's its opacity
+  pub colors: Array[Color, 4];
+  /// each key's place in life (0 to 1, rising)
+  pub colorAt: Array[f32, 4];
+  /// `PARTICLE_SPARK` or `PARTICLE_SMOKE`.
   pub style: u32 = PARTICLE_SPARK;
+  /// Where it is born: `EMIT_POINT`, `EMIT_DISC` or `EMIT_SPHERE`.
   pub shape: u32 = EMIT_POINT;
-  pub radius: f32 = 0.;              // of the disc or ball it is born in
-  pub spread: f32 = 0.;              // half angle of the launch cone about the axis, radians
-  pub speed: f32 = 1.;               // launch speed, m/s
-  pub speedJitter: f32 = 0.;         // each within this fraction
-  pub life: f32 = 1.;                // seconds
+  /// of the disc or ball it is born in
+  pub radius: f32 = 0.;
+  /// half angle of the launch cone about the axis, radians
+  pub spread: f32 = 0.;
+  /// launch speed, m/s
+  pub speed: f32 = 1.;
+  /// each within this fraction
+  pub speedJitter: f32 = 0.;
+  /// seconds
+  pub life: f32 = 1.;
+  /// How far its life varies, as a share of the life.
   pub lifeJitter: f32 = 0.;
-  pub drag: f32 = 0.;                // linear, per second
-  pub turbulence: f32 = 0.;          // curl-noise acceleration, m/s^2
-  pub turbulenceScale: f32 = 1.;     // 1 / metres: the eddies' size
-  pub turbulenceSpeed: f32 = 0.5;    // metres a second the field drifts upward
-  pub sizeStart: f32 = 0.1;          // metres, at birth
-  pub sizeEnd: f32 = 0.1;            // at death
+  /// linear, per second
+  pub drag: f32 = 0.;
+  /// curl-noise acceleration, m/s^2
+  pub turbulence: f32 = 0.;
+  /// 1 / metres: the eddies' size
+  pub turbulenceScale: f32 = 1.;
+  /// metres a second the field drifts upward
+  pub turbulenceSpeed: f32 = 0.5;
+  /// metres, at birth
+  pub sizeStart: f32 = 0.1;
+  /// at death
+  pub sizeEnd: f32 = 0.1;
+  /// How far its size varies, as a share of the size.
   pub sizeJitter: f32 = 0.;
-  pub stretch: f32 = 0.;             // a spark spans this many seconds of motion
-  pub fadeIn: f32 = 0.;              // fractions of life
+  /// a spark spans this many seconds of motion
+  pub stretch: f32 = 0.;
+  /// fractions of life
+  pub fadeIn: f32 = 0.;
+  /// The share of its life over which it fades out at the end.
   pub fadeOut: f32 = 0.4;
-  pub collide: bool = false;         // collides with the depth buffer and the ground plane
-  pub restitution: f32 = 0.4;        // the share of the normal speed kept at a bounce
-  pub friction: f32 = 0.2;           // the share of the tangent speed lost at a bounce
-  pub bounceLifeLoss: f32 = 0.;      // the fraction of life each bounce takes
-  pub inherit: f32 = 0.;             // the share of the emitter's velocity a particle starts with
-  pub wind: f32 = 0.;                // how much the wind pushes it
+  /// collides with the depth buffer and the ground plane
+  pub collide: bool = false;
+  /// the share of the normal speed kept at a bounce
+  pub restitution: f32 = 0.4;
+  /// the share of the tangent speed lost at a bounce
+  pub friction: f32 = 0.2;
+  /// the fraction of life each bounce takes
+  pub bounceLifeLoss: f32 = 0.;
+  /// the share of the emitter's velocity a particle starts with
+  pub inherit: f32 = 0.;
+  /// how much the wind pushes it
+  pub wind: f32 = 0.;
 
-  // A short white spark falling under gravity, not colliding
+  /// A short white spark falling under gravity, not colliding
   pub fn make() ParticleClass {
     let white = Color(1., 1., 1., 1.);
     ParticleClass(gravity: Vec3(0., -9.81, 0.), colors: [white, white, white, white], colorAt: [0., 0.33, 0.66, 1.])
@@ -70,24 +102,41 @@ struct Spawn {
   seed: u32;
 }
 
+/// Simulates and draws particles on the GPU in a pool: sparks and smoke, with ground and depth collisions and wind.
 pub struct ParticleSystem {
+  /// The simulation's shader module.
   pub simShader: ShaderModule;
+  /// The drawing's shader module.
   pub drawShader: ShaderModule;
+  /// The simulation's bind-group layout.
   pub computeLayout: BindGroupLayout;
+  /// The drawing's bind-group layout.
   pub drawLayout: BindGroupLayout;
+  /// The simulation's pipeline layout.
   pub computePipelineLayout: PipelineLayout;
+  /// The drawing's pipeline layout.
   pub drawPipelineLayout: PipelineLayout;
+  /// The simulation pass.
   pub simPipeline: ComputePipeline;
+  /// The pipeline that draws sparks.
   pub sparkPipeline: RenderPipeline;
+  /// The pipeline that draws smoke.
   pub smokePipeline: RenderPipeline;
+  /// The particles.
   pub pool: Buffer;
+  /// The registered classes.
   pub classBuffer: Buffer;
+  /// The spawn orders of the frame.
   pub batchBuffer: Buffer;
+  /// The per-frame constants.
   pub simFrame: Buffer;
   tinyFrame: Buffer;                // stand-ins the groups are first made with, until a frame's own exist
   tinyDepth: Texture;
+  /// The simulation's bind group.
   pub computeGroup: BindGroup;
+  /// The drawing's bind group.
   pub drawGroup: BindGroup;
+  /// The most particles alive at once.
   pub capacity: u32;
   classes: List[ParticleClass];
   pending: List[Spawn];
@@ -95,22 +144,32 @@ pub struct ParticleSystem {
   boundW: u32;
   boundH: u32;
   classesDirty: bool;
-  // The scene's ground, for collisions the depth buffer cannot see: a plane (unit normal, offset)
+  /// The scene's ground, for collisions the depth buffer cannot see: a plane (unit normal, offset)
   pub groundOn: bool = false;
+  /// The ground plane's unit normal, when `groundOn`.
   pub groundNormal: Vec3;
+  /// The ground plane's offset along its normal.
   pub groundOffset: f32 = 0.;
+  /// Whether particles collide with the depth buffer.
   pub depthCollision: bool = true;
+  /// The wind that pushes particles, m/s.
   pub wind: Vec3;
-  pub softness: f32 = 0.35;         // metres over which smoke fades into a surface
-  pub spawned: u32 = 0u32;          // particles spawned last frame
-  pub dropped: u32 = 0u32;          // spawn orders dropped for want of room in the frame's list
+  /// metres over which smoke fades into a surface
+  pub softness: f32 = 0.35;
+  /// particles spawned last frame
+  pub spawned: u32 = 0u32;
+  /// spawn orders dropped for want of room in the frame's list
+  pub dropped: u32 = 0u32;
+  /// Frames simulated.
   pub frame: u32 = 0u32;
   longestLife: f32 = 0.;            // the longest any registered class lives
   quietAfter: f32 = -1.;            // after this clock time nothing can be alive until the next order
-  pub idle: bool = true;            // the last frame did no work: no particle could be alive
-  pub used: u32 = 0u32;             // slots the ring has reached so far: only these are simulated and drawn
+  /// the last frame did no work: no particle could be alive
+  pub idle: bool = true;
+  /// slots the ring has reached so far: only these are simulated and drawn
+  pub used: u32 = 0u32;
 
-  // A pool of 'capacity' particles drawing into a frame of 'colorFormat'
+  /// A pool of 'capacity' particles drawing into a frame of 'colorFormat'
   pub fn create(device: &uni Device, colorFormat: u32, capacity: u32) ParticleSystem {
     var simShader = device.createShaderModule(&PARTICLESIM_SPIRV);
     var drawShader = device.createShaderModule(&PARTICLEDRAW_SPIRV);
@@ -177,15 +236,16 @@ pub struct ParticleSystem {
       groundNormal: Vec3(0., 1., 0.), wind: Vec3(0., 0., 0.))
   }
 
-  // Make the bind groups again at the next frame: call it after ImageFx's 'configure' (which may make its depth again)
+  /// Make the bind groups again at the next frame: call it after ImageFx's 'configure' (which may make its depth again)
   pub fn rebind(self: &uni) { boundW = 0u32; }
 
+  /// Whether its GPU objects were made.
   pub fn isValid(self: &) bool {
     simPipeline.isValid() && sparkPipeline.isValid() && smokePipeline.isValid() && pool.isValid()
       && classBuffer.isValid() && batchBuffer.isValid() && simFrame.isValid()
   }
 
-  // Register a class; its number is what 'spawn' takes. At most 48.
+  /// Register a class; its number is what 'spawn' takes. At most 48.
   pub fn addClass(self: &mut, c: &ParticleClass) u32 {
     if classes.len() >= MAX_CLASSES { return 0u32; }
     classes.push(*c);
@@ -195,11 +255,12 @@ pub struct ParticleSystem {
     u32.from(classes.len() - 1usize)
   }
 
+  /// Classes registered.
   pub fn classCount(self: &) usize { classes.len() }
 
-  // Order 'count' particles of class 'cls' born at 'origin', launched about the unit 'axis',
-  // carrying 'inherit' (the emitter's velocity, scaled by the class), all drawn from 'seed'.
-  // Orders are carried out by the next 'simulate'.
+  /// Order 'count' particles of class 'cls' born at 'origin', launched about the unit 'axis',
+  /// carrying 'inherit' (the emitter's velocity, scaled by the class), all drawn from 'seed'.
+  /// Orders are carried out by the next 'simulate'.
   pub fn emit(self: &mut, cls: u32, origin: Vec3, axis: Vec3, inherit: Vec3, count: u32, seed: u32) {
     if count == 0u32 { return; }
     if pending.len() >= MAX_BATCHES {
@@ -236,8 +297,8 @@ pub struct ParticleSystem {
     classesDirty = false;
   }
 
-  // Make (or remake) the bind groups for ImageFx's frame uniform and depth: when the frame's
-  // size changes the depth texture does
+  /// Make (or remake) the bind groups for ImageFx's frame uniform and depth: when the frame's
+  /// size changes the depth texture does
   pub fn bindFrame(self: &mut, device: &mut Device, fx: &ImageFx) {
     if boundW == fx.width && boundH == fx.height && boundW != 0u32 { return; }
     device.queue.releaseBindGroup(&mut computeGroup);
@@ -254,8 +315,8 @@ pub struct ParticleSystem {
     boundH = fx.height;
   }
 
-  // Carry out the frame's spawn orders and move every particle by 'dt' seconds. 'fx' must have
-  // drawn the scene this frame ('renderScene'): its depth is what particles collide with.
+  /// Carry out the frame's spawn orders and move every particle by 'dt' seconds. 'fx' must have
+  /// drawn the scene this frame ('renderScene'): its depth is what particles collide with.
   pub fn simulate(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, camera: &Camera,
       now: f32, dt: f32) {
     // Nothing ordered and nothing left alive: no pass at all
@@ -316,10 +377,10 @@ pub struct ParticleSystem {
     pass.end();
   }
 
-  // Add the pool into 'target' (the HDR frame the scene is in, its contents kept), over what is
-  // there: the particles of one style, PARTICLE_SPARK as light or PARTICLE_SMOKE as soft puffs.
-  // Two calls (smoke, then sparks) let other layers (the flipbooks) go between them.
-  // 'scale' is how many times the scene's depth is larger than 'target' (1, or 2 for a half-resolution layer).
+  /// Add the pool into 'target' (the HDR frame the scene is in, its contents kept), over what is
+  /// there: the particles of one style, PARTICLE_SPARK as light or PARTICLE_SMOKE as soft puffs.
+  /// Two calls (smoke, then sparks) let other layers (the flipbooks) go between them.
+  /// 'scale' is how many times the scene's depth is larger than 'target' (1, or 2 for a half-resolution layer).
   pub fn render(self: &mut, encoder: &mut CommandEncoder, target: &Texture, style: u32, scale: f32) {
     if idle || !drawGroup.isValid() { return; }
     let color = RenderPassColorAttachment(view: target.createView(), loadOp: LOAD_OP_LOAD,

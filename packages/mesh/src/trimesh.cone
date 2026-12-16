@@ -1,40 +1,52 @@
 // ======== Mesh: indexed triangles ========
 
-// A range of a Mesh's indices drawn with one material: 'count' indices from
-// 'start', a whole number of triangles, with the material in slot 'material'
-// (three.js's group, glTF's primitive)
+/// A range of a Mesh's indices drawn with one material: `count` indices from
+/// `start`, a whole number of triangles, with the material in slot `material`
+/// (three.js's group, glTF's primitive)
 pub struct Group {
+  /// The first index of the range.
   pub start: u32;
+  /// How many indices it holds.
   pub count: u32;
+  /// The material slot it is drawn with.
   pub material: u32;
 }
 
-// Triangles over vertices. Every list of vertex data that is not empty has
-// one value per position. 'indices' holds three per triangle, each triangle
-// facing the side from which it runs counterclockwise. 'groups' is empty when
-// the whole mesh is one material, slot 0.
+/// Triangles over vertices. Every list of vertex data that is not empty has
+/// one value per position. `indices` holds three per triangle, each triangle
+/// facing the side from which it runs counterclockwise. `groups` is empty when
+/// the whole mesh is one material, slot 0.
 pub struct Mesh is Default {
+  /// One position per vertex.
   pub positions: List[Vec3];
-  pub normals: List[Vec3];     // unit length, or empty
-  pub uvs: List[Vec2];         // texture coordinates, or empty
-  pub colors: List[Color];     // or empty
-  pub tangents: List[Vec4];    // xyz along u, w the handedness (1 or -1), or empty
+  /// Unit length, or empty.
+  pub normals: List[Vec3];
+  /// Texture coordinates, or empty.
+  pub uvs: List[Vec2];
+  /// Or empty.
+  pub colors: List[Color];
+  /// Xyz along u, w the handedness (1 or -1), or empty.
+  pub tangents: List[Vec4];
+  /// Three vertex numbers per triangle.
   pub indices: List[u32];
+  /// The material ranges of the indices, or none for one material.
   pub groups: List[Group];
 
+  /// How many vertices the mesh has.
   pub fn vertexCount(self: &) usize {positions.len()}
+  /// How many triangles it has.
   pub fn triangleCount(self: &) usize {indices.len() / 3usize}
 
-  // The smallest box holding every position; empty when there are none
+  /// The smallest box holding every position; empty when there are none
   pub fn bounds(self: &) Aabb3 {Aabb3.fromPoints(positions.view())}
 
-  // Add a material group: 'count' indices from 'start', in slot 'material'
+  /// Add a material group: `count` indices from `start`, in slot `material`
   pub fn addGroup(self: &mut, start: u32, count: u32, material: u32) {
     groups.push(Group(start, count, material));
   }
 
-  // The unit normal of triangle t, by the right-hand rule on its corners;
-  // (0, 0, 0) when it has no area
+  /// The unit normal of triangle t, by the right-hand rule on its corners;
+  /// (0, 0, 0) when it has no area
   pub fn triangleNormal(self: &, t: usize) Vec3 {
     let a = *positions[usize.from(*indices[3usize * t])];
     let b = *positions[usize.from(*indices[3usize * t + 1usize])];
@@ -42,11 +54,11 @@ pub struct Mesh is Default {
     unitOrZero((b - a).cross(c - a))
   }
 
-  // Flat shading: every triangle gets three vertices of its own, each with
-  // the triangle's normal. The vertices are split, so no two triangles share
-  // one, and the indices become 0, 1, 2, ... (the vertex count is three per
-  // triangle). Uvs, colors and tangents are carried to the split vertices;
-  // the groups still cover the same triangles.
+  /// Flat shading: every triangle gets three vertices of its own, each with
+  /// the triangle's normal. The vertices are split, so no two triangles share
+  /// one, and the indices become 0, 1, 2, ... (the vertex count is three per
+  /// triangle). Uvs, colors and tangents are carried to the split vertices;
+  /// the groups still cover the same triangles.
   pub fn computeFlatNormals(self: &mut) {
     let nt = indices.len() / 3usize;
     let hasUv = uvs.len() > 0usize;
@@ -82,13 +94,13 @@ pub struct Mesh is Default {
     indices = ni;
   }
 
-  // Smooth shading: each vertex's normal is the sum of the normals of the
-  // triangles using it, each weighted by the triangle's angle at that vertex,
-  // made unit length (Thurmer and Wuthrich's angle weighting, Blender's and
-  // the pmp-library's). Angle weighting, unlike weighting by area, does not
-  // change with how a polygon was cut into triangles. Vertices are not
-  // merged: two vertices at one place (a uv seam) keep their own normals,
-  // each from its own triangles. A vertex no triangle uses gets (0, 0, 0).
+  /// Smooth shading: each vertex's normal is the sum of the normals of the
+  /// triangles using it, each weighted by the triangle's angle at that vertex,
+  /// made unit length (Thurmer and Wuthrich's angle weighting, Blender's and
+  /// the pmp-library's). Angle weighting, unlike weighting by area, does not
+  /// change with how a polygon was cut into triangles. Vertices are not
+  /// merged: two vertices at one place (a uv seam) keep their own normals,
+  /// each from its own triangles. A vertex no triangle uses gets (0, 0, 0).
   pub fn computeSmoothNormals(self: &mut) {
     let n = positions.len();
     var acc = List[Vec3].withCapacity(n);
@@ -122,18 +134,18 @@ pub struct Mesh is Default {
     normals = out;
   }
 
-  // Tangents, per vertex: the direction of increasing u along the surface, the
-  // basis a normal map's tangent space and an anisotropic highlight's grain are
-  // measured in (Lengyel, "Computing Tangent Space Basis Vectors for an
-  // Arbitrary Mesh", Terathon 2001). Each triangle gives the direction its
-  // uvs run in its plane (the solution of its two edges as combinations of du
-  // and dv); a vertex sums its triangles', each weighted by the triangle's angle
-  // there, and the sum is made perpendicular to the vertex's normal (Gram-Schmidt)
-  // and unit. The fourth component is the handedness: -1 if the normal crossed
-  // with the tangent points against increasing v, else 1. Needs normals and uvs
-  // (none, if either is missing: 'tangents' is left empty). A vertex whose
-  // triangles give no direction (a pole, a degenerate uv) gets any direction
-  // perpendicular to its normal.
+  /// Tangents, per vertex: the direction of increasing u along the surface, the
+  /// basis a normal map's tangent space and an anisotropic highlight's grain are
+  /// measured in (Lengyel, "Computing Tangent Space Basis Vectors for an
+  /// Arbitrary Mesh", Terathon 2001). Each triangle gives the direction its
+  /// uvs run in its plane (the solution of its two edges as combinations of du
+  /// and dv); a vertex sums its triangles', each weighted by the triangle's angle
+  /// there, and the sum is made perpendicular to the vertex's normal (Gram-Schmidt)
+  /// and unit. The fourth component is the handedness: -1 if the normal crossed
+  /// with the tangent points against increasing v, else 1. Needs normals and uvs
+  /// (none, if either is missing: `tangents` is left empty). A vertex whose
+  /// triangles give no direction (a pole, a degenerate uv) gets any direction
+  /// perpendicular to its normal.
   pub fn computeTangents(self: &uni) {
     let n = positions.len();
     tangents.clear();
@@ -195,11 +207,11 @@ pub struct Mesh is Default {
     }
   }
 
-  // Add another mesh's vertices and triangles to this one's; its indices are
-  // moved past this mesh's vertices. A list of vertex data only one of the two
-  // has is filled for the other: normals (0, 0, 0), uvs (0, 0), colors white,
-  // tangents (1, 0, 0, 1). When either has groups, both get them, the one
-  // without becoming a single group in slot 0.
+  /// Add another mesh's vertices and triangles to this one's; its indices are
+  /// moved past this mesh's vertices. A list of vertex data only one of the two
+  /// has is filled for the other: normals (0, 0, 0), uvs (0, 0), colors white,
+  /// tangents (1, 0, 0, 1). When either has groups, both get them, the one
+  /// without becoming a single group in slot 0.
   pub fn append(self: &mut, o: &Mesh) {
     let n0 = positions.len();
     let n1 = o.positions.len();
@@ -238,12 +250,12 @@ pub struct Mesh is Default {
     }
   }
 
-  // Carry the mesh by a placement: positions as points, normals by the
-  // normal matrix (the inverse transpose, so a stretch does not lean them)
-  // made unit again, tangents' directions as vectors with their handedness
-  // kept. A placement that mirrors (its determinant is negative) would turn
-  // every triangle inside out, so each triangle's winding is reversed too,
-  // as glTF does.
+  /// Carry the mesh by a placement: positions as points, normals by the
+  /// normal matrix (the inverse transpose, so a stretch does not lean them)
+  /// made unit again, tangents' directions as vectors with their handedness
+  /// kept. A placement that mirrors (its determinant is negative) would turn
+  /// every triangle inside out, so each triangle's winding is reversed too,
+  /// as glTF does.
   pub fn transform(self: &uni, m: Mat4) {
     let nm = Mat3.normalMatrix(m);
     var i = 0usize;
@@ -271,18 +283,18 @@ pub struct Mesh is Default {
     }
   }
 
-  // The same, by a translation, rotation and scale
+  /// The same, by a translation, rotation and scale
   pub fn transformBy(self: &uni, t: Transform3) {self.transform(t.toMat4());}
 
-  // A sphere of 'radius' centred at the origin, by longitude and latitude:
-  // 'nsegments' slices around and as many from pole to pole. The normals point
-  // outwards. The top pole's uv is (0, 1), and u runs once around each circle
-  // of latitude, which ends in a repeat of its first vertex at u = 1, so the
-  // texture's edges meet. A pole, n - 1 circles of n + 1 vertices, a pole:
-  // (n + 1)(n - 1) + 2 vertices; n triangles at each pole and 2n for each of
-  // the n - 2 bands between circles, 2n(n - 1) triangles. Fewer than 3
-  // segments gives an empty mesh. (Pegasus3D's sphere, with its joining of
-  // the circles and its vertex count corrected.)
+  /// A sphere of `radius` centred at the origin, by longitude and latitude:
+  /// `nsegments` slices around and as many from pole to pole. The normals point
+  /// outwards. The top pole's uv is (0, 1), and u runs once around each circle
+  /// of latitude, which ends in a repeat of its first vertex at u = 1, so the
+  /// texture's edges meet. A pole, n - 1 circles of n + 1 vertices, a pole:
+  /// (n + 1)(n - 1) + 2 vertices; n triangles at each pole and 2n for each of
+  /// the n - 2 bands between circles, 2n(n - 1) triangles. Fewer than 3
+  /// segments gives an empty mesh. (Pegasus3D's sphere, with its joining of
+  /// the circles and its vertex count corrected.)
   pub fn sphere(radius: f32, nsegments: i32) Mesh {
     var s = Mesh();
     let n = nsegments;
@@ -359,11 +371,11 @@ pub struct Mesh is Default {
     s
   }
 
-  // A flat square in y = 0 from -1 to 1 in x and z, facing up (+y), cut into
-  // 'nsegments' by 'nsegments' squares of two triangles: (n + 1)^2 vertices,
-  // row by row along x from z = -1. The uv (0, 0) is the corner at (-1, 0, 1),
-  // and 'uvrepeat' is how many times the texture repeats across it. Fewer than
-  // 1 segment gives an empty mesh.
+  /// A flat square in y = 0 from -1 to 1 in x and z, facing up (+y), cut into
+  /// `nsegments` by `nsegments` squares of two triangles: (n + 1)^2 vertices,
+  /// row by row along x from z = -1. The uv (0, 0) is the corner at (-1, 0, 1),
+  /// and `uvrepeat` is how many times the texture repeats across it. Fewer than
+  /// 1 segment gives an empty mesh.
   pub fn plane(nsegments: i32, uvrepeat: f32) Mesh {
     var s = Mesh();
     let n = nsegments;
@@ -404,12 +416,12 @@ pub struct Mesh is Default {
     s
   }
 
-  // A cube centred at the origin, reaching 'size' along each axis each way:
-  // four vertices for each face (top, bottom, back, front, left, right, in
-  // Pegasus3D's order), so each face has its own normal and its own uvs, and
-  // two triangles each. Each face's uvs run from (0, 0) at its lower left to
-  // (1, 1) at its upper right, seen from outside (the top seen with -z up,
-  // the bottom with +z up).
+  /// A cube centred at the origin, reaching `size` along each axis each way:
+  /// four vertices for each face (top, bottom, back, front, left, right, in
+  /// Pegasus3D's order), so each face has its own normal and its own uvs, and
+  /// two triangles each. Each face's uvs run from (0, 0) at its lower left to
+  /// (1, 1) at its upper right, seen from outside (the top seen with -z up,
+  /// the bottom with +z up).
   pub fn cube(size: f32) Mesh {
     var s = Mesh();
     s.positions.reserve(24usize);

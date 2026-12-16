@@ -729,6 +729,37 @@ class Scenarios(unittest.TestCase):
         self.assertIn("<code>n</code>", page)
         self.assertLess(page.index("A small app."), page.index("Runs the app."))
 
+    def test_doc_does_not_count_compiler_generated_items_as_missing(self):
+        # An enum that is Serialize and Deserialize gets serialize and
+        # deserialize from the compiler, with no source line to document
+        self.congo("new", "app", cwd=self.root)
+        pkg = self.root / "app"
+        write(pkg / "src" / "app.cone", """
+            //! A small app.
+
+            mod app;
+
+            /// Which way.
+            pub enum Way is Serialize, Deserialize[Way] {
+              /// Up.
+              Up,
+              /// Down.
+              Down
+            }
+
+            /// Runs the app.
+            pub fn main() i32 {
+              0i32
+            }
+            """)
+        run = self.congo("doc", cwd=pkg)
+        data = json.loads((pkg / "build" / "doc" / "app.json").read_text(encoding="utf-8"))
+        generated = [i for i in data["items"] if i["file"].startswith("<")]
+        self.assertTrue(generated, "the compiler supplies no items to leave out")
+        self.assertTrue(all(i["doc"] == "" for i in generated))
+        lines = [l.split() for l in run.stdout.splitlines() if l.startswith("  ")]
+        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "3", "/", "0"]])
+
     def test_check_of_a_package_with_a_library_dependency(self):
         shelf = self.root / "reg" / "shelf"
         self.congo("new", "shelf", str(shelf), "--lib", cwd=self.root)
@@ -5093,7 +5124,7 @@ def clean_environment() -> dict[str, str]:
             "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
             "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
             "CommonProgramFiles", "CommonProgramFiles(x86)", "NUMBER_OF_PROCESSORS",
-            "PROCESSOR_ARCHITECTURE", "OS")
+            "PROCESSOR_ARCHITECTURE", "OS", "CONGO_VCVARS_TIMEOUT")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     root = env.get("SystemRoot", r"C:\Windows")
     env["PATH"] = ";".join([str(Path(sys.executable).parent), rf"{root}\System32", root,
@@ -5246,6 +5277,11 @@ class MsvcEnvironmentCache(unittest.TestCase):
         self.home = self.root / "home"
         self.saved = os.environ.get("CONGO_HOME")
         os.environ["CONGO_HOME"] = str(self.home)
+        # The real vcvars64.bat takes minutes on a loaded machine: these tests
+        # are about the cache, so the limit is the loose one (the timeout tests
+        # set their own)
+        self.saved_limit = os.environ.get("CONGO_VCVARS_TIMEOUT")
+        os.environ["CONGO_VCVARS_TIMEOUT"] = "900"
         self.runs = 0
         real = congo.Linker.run_vcvars
 
@@ -5259,6 +5295,10 @@ class MsvcEnvironmentCache(unittest.TestCase):
     def tearDown(self):
         congo.Linker.run_vcvars = staticmethod(self.real)
         congo.USE_CACHE[0] = True
+        if self.saved_limit is None:
+            os.environ.pop("CONGO_VCVARS_TIMEOUT", None)
+        else:
+            os.environ["CONGO_VCVARS_TIMEOUT"] = self.saved_limit
         if self.saved is None:
             os.environ.pop("CONGO_HOME", None)
         else:
@@ -5518,6 +5558,43 @@ class ConeCongoMsvcEnvironment(unittest.TestCase):
     edit = MsvcEnvironmentCache.edit
     test_a_link_that_fails_for_the_environment_captures_it_again = (
         MsvcEnvironmentCache.test_a_link_that_fails_for_the_environment_captures_it_again)
+
+    def test_the_time_limit_and_the_no_cache_switch(self):
+        hello = self.root / "hello"
+        write(hello / "congo.toml",
+              '[package]\nname = "hello"\nversion = "0.1.0"\noutput = "executable"\n')
+        write(hello / "src" / "hello.cone", """
+            mod hello;
+
+            import stdio;
+
+            fn main() i32 {
+              stdio.print <- "hello\\n";
+              0i32
+            }
+            """)
+        env = {**clean_environment(), "CONGO_HOME": str(self.home)}
+
+        def run(**more) -> subprocess.CompletedProcess:
+            return subprocess.run([*CONGO, "run"], cwd=hello, env={**env, **more},
+                                  capture_output=True, text=True)
+
+        file = congo.MsvcEnvironment.path()
+        # No file, and a one-second limit: the real call (seconds long) is
+        # stopped and says so, and nothing is kept
+        stopped = run(CONGO_VCVARS_TIMEOUT="1")
+        self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        self.assertIn("CONGO_VCVARS_TIMEOUT", stopped.stdout + stopped.stderr)
+        self.assertFalse(file.is_file())
+        # Captured once, read the next time (the file is not written again)
+        done = run()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        stamp = file.stat().st_mtime_ns
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(file.stat().st_mtime_ns, stamp)
+        # CONE_VCVARS_NOCACHE=1: captured again
+        self.assertEqual(run(CONE_VCVARS_NOCACHE="1").returncode, 0)
+        self.assertNotEqual(file.stat().st_mtime_ns, stamp)
 
 
 @unittest.skipUnless(shutil.which("git"), "Congo fetches packages with git")

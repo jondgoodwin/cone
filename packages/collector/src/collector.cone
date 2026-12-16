@@ -1,146 +1,182 @@
-// The collector package: 'Gc', a garbage-collected region, and its collector.
-// A value allocated in 'Gc' lives until nothing reaches it, and then the
-// collector finalizes it and gives its memory back. Its references copy for
-// free and drop for free: no count, no free at scope end.
+//! The collector package: `Gc`, a garbage-collected region, and its collector.
+//! A value allocated in `Gc` lives until nothing reaches it, and then the
+//! collector finalizes it and gives its memory back. Its references copy for
+//! free and drop for free: no count, no free at scope end.
+//!
+//! STATUS: DISCOURAGED. This collector is single threaded and for code OUTSIDE
+//! actors only, and it is likely to be replaced. Do not build on it. Inside an
+//! actor, use the actors package's `ActorGc` (`import actors;`, then
+//! `new self[T](...)`), each actor's own copying collector, run between its
+//! messages. No other package depends on this one.
+//!
+//! ```cone
+//! import stdio use *;
+//! import collector;          // binds `Gc`, the region, as well as `collector`
+//!
+//! struct LeafValue {
+//!   pub n: i64;
+//!   fn final(self: &uni) { printStr("leaf freed\n"); }
+//! }
+//! alias Leaf = Gc[mut, LeafValue];
+//! struct Pair { pub left: Leaf; pub right: Leaf; }
+//!
+//! fn build() {
+//!   var p = Gc[mut, Pair](Leaf(1i64), Leaf(2i64));
+//!   p.left = Leaf(3i64);         // Leaf 1 is garbage now
+//! }
+//!
+//! fn main() {
+//!   build();
+//!   Gc.collect();                // the pair is garbage too: `final` runs three times
+//! }
+//! ```
+//!
+//! ## One thread
+//!
+//! The collector is single threaded: each thread has a collector of
+//! its own (its lists, counters and settings, and its roots, a chain in
+//! the runtime's, are all thread-local globals), and nothing here is
+//! synchronized. A `Gc` reference is for the thread that made it: held, reached
+//! or dropped on another thread, the object is outside that thread's lists, and
+//! the thread that made it may free it while the reference lives. The compiler
+//! refuses a `Gc` made or held inside an actor or a `parallel each`
+//! (a compile error): an actor has a collector of its own, the actors package's,
+//! and this one is for code outside actors. That check sees only what is written
+//! in the actor or the loop, so the collector also panics, at the first `Gc` a
+//! thread makes, when the thread is an actors worker (a worker is shared by every
+//! actor that runs on it, so a `Gc` made during one actor's turn would be
+//! collected and finalized during others'): a helper an actor calls may not make
+//! one. The main thread and threads from the thread package collect as usual, and
+//! a thread's end finalizes every object still alive,
+//! newest first, and frees the heap, with no call in the thread's code: a thread's
+//! first Gc arms the runtime's thread-exit hook, which
+//! runs the end on that thread once its function has returned. The main thread's
+//! end, the program's, runs nothing;
+//! nothing yet guards a `Gc` handed from one plain thread to another.
+//!
+//! ## The name
+//!
+//! The package is `collector` and its region ref is `Gc`. The `mod`
+//! line below makes `Gc` the package's default fold, so a bare
+//! `import collector;` binds both names, and a program writes 'Gc[mut,
+//! LeafValue](1)' and `Gc.collect()`. `import collector use *;` binds them too.
+//!
+//! ## What a program calls
+//!
+//! ```text
+//! Gc.collect()          a full collection, now: one in progress is finished
+//!                       (or, while it is still marking, given up), and a
+//!                       whole one run, finalizers and all
+//! Gc.step(work)         some collection work now, as an allocation does:
+//!                       at least `work` bytes of objects marked, swept or
+//!                       finalized (0: the least there is, one object),
+//!                       starting a collection if none is running. True if
+//!                       the step finished one. Gc.phase() says where one is
+//! Gc.stop(), start()    turn the automatic work off and on again, the
+//!                       stress mode's included. An allocation that fails
+//!                       still collects (below), and Gc.collect() and
+//!                       Gc.step() still work
+//! Gc.setStress(on)      a step at every allocation, a collection started as
+//!                       soon as one ends, and every object freed scribbled
+//!                       over: a temporary the roots missed, or a store the
+//!                       barrier missed, shows soon. Setting the environment
+//!                       variable CONE_GC_STRESS does the same for a whole
+//!                       run, from its first allocation; CONE_GC_STRESS=full
+//!                       runs a whole collection at every allocation
+//!                       instead, which finds a missed root at once.
+//!                       Gc.stressed() says if either is on
+//! Gc.setGenerational(on) generational running, or incremental, the default
+//!                       (THE GENERATIONS, below); Gc.generational() says
+//!                       which. Setting the environment variable
+//!                       CONE_GC_MODE to `generational` or `incremental`
+//!                       chooses for a whole run
+//! Gc.setLimit(bytes)    no more than this many bytes of `Gc` values (with
+//!                       their headers) at once; 0, the default, is no limit.
+//!                       What exhaustion looks like, on demand
+//! Gc.liveObjects(), Gc.liveBytes(), Gc.collections(), Gc.finalized(),
+//! Gc.freed(), Gc.steps(), Gc.largestStep(), Gc.minorCollections(),
+//! Gc.markedObjects(), Gc.sweptObjects(), Gc.work(), Gc.minorWork(),
+//! Gc.promotedBytes(), Gc.oldBytes()
+//!                       the collector's counts, for tests and tuning
+//! ```
+//!
+//! ## When a value is garbage
+//!
+//! A function's roots are its `Gc` locals and one
+//! birth slot per allocation site; a slot keeps what it holds until its site
+//! runs again or the function returns, and a local until the function returns,
+//! whatever its scope (a little floating garbage, bounded by the sites). So `Gc.collect()` finalizes every value
+//! made in a function only once that function has returned: called in the
+//! making function itself, after a loop of three, it may finalize two.
+//!
+//! ## Out of memory
+//!
+//! An allocation the C library cannot satisfy, or that would
+//! pass the limit, runs an emergency collection -- no finalizers run in it, as
+//! in Acorn and Lua -- and tries once more. If that fails too, `alloc` returns
+//! null: a `trynew Gc` allocation is then None, and a plain `new` one panics, as
+//! every region's failed allocation does, naming the size asked for.
+//!
+//! A complete program using the package: `examples/forest.cone`.
+
+// Implementation notes, not part of the guide.
 //
-// STATUS: DISCOURAGED. This collector is single threaded and for code OUTSIDE
-// actors only, and it is likely to be replaced. Do not build on it. Inside an
-// actor, use the actors package's 'ActorGc' ('import actors;', then
-// 'new self[T](...)'), each actor's own copying collector, run between its
-// messages. Nothing in the repository's packages depends on this package: only
-// its own tests and examples, and the compiler's suite scenarios that exercise
-// a traced region, import it.
+// How it collects
 //
-//   mod scene;
-//   import collector;          // binds 'Gc', the region, as well as 'collector'
-//
-//   struct LeafValue {
-//     pub n i64;
-//     fn final(self: &uni) { ... }
-//   }
-//   alias Leaf = Gc[mut, LeafValue];
-//   struct Pair { pub left Leaf; pub right Leaf; }
-//
-//   fn build() {
-//     mut p = Gc[mut, Pair](Leaf(1), Leaf(2));
-//     p.left = Leaf(3);            // Leaf 1 is garbage now
-//     Gc.collect();                    // Leaf 1's 'final' runs here
-//   }
-//
-// ONE THREAD. The collector is single threaded: each thread has a collector of
-// its own (its lists, counters and settings, and its roots, a chain in
-// conestd's roots.cone, are all thread-local globals), and nothing here is
-// synchronized. A 'Gc' reference is for the thread that made it: held, reached
-// or dropped on another thread, the object is outside that thread's lists, and
-// the thread that made it may free it while the reference lives. The compiler
-// refuses a 'Gc' made or held inside an actor or a 'parallel each'
-// (ErrorGcStopgap): an actor has a collector of its own, the actors package's,
-// and this one is for code outside actors. That check sees only what is written
-// in the actor or the loop, so the collector also panics, at the first 'Gc' a
-// thread makes, when the thread is an actors worker (a worker is shared by every
-// actor that runs on it, so a 'Gc' made during one actor's turn would be
-// collected and finalized during others'): a helper an actor calls may not make
-// one. The main thread and threads from the thread package collect as usual, and
-// a thread's end (Question 57 (a), row 1407) finalizes every object still alive,
-// newest first, and frees the heap, with no call in the thread's code: a thread's
-// first Gc arms conestd's thread-exit slot (threadexit.c, as bufpool does), which
-// runs the end on that thread once its function has returned. The main thread's
-// end, the program's, stays under the 27 Nov rule: nothing is run;
-// nothing yet guards a 'Gc' handed from one plain thread to another.
-//
-// THE NAME. The package is 'collector' and its region ref is 'Gc'. The 'mod'
-// line below makes 'Gc' the package's default fold, so a bare
-// 'import collector;' binds both names, and a program writes 'Gc[mut,
-// LeafValue](1)' and 'Gc.collect()'. 'import collector use *;' binds them too.
-//
-// WHAT A PROGRAM CALLS:
-//   Gc.collect()          a full collection, now: one in progress is finished
-//                         (or, while it is still marking, given up), and a
-//                         whole one run, finalizers and all
-//   Gc.step(work)         some collection work now, as an allocation does:
-//                         at least 'work' bytes of objects marked, swept or
-//                         finalized (0: the least there is, one object),
-//                         starting a collection if none is running. True if
-//                         the step finished one. Gc.phase() says where one is
-//   Gc.stop(), start()    turn the automatic work off and on again, the
-//                         stress mode's included. An allocation that fails
-//                         still collects (below), and Gc.collect() and
-//                         Gc.step() still work
-//   Gc.setStress(on)      a step at every allocation, a collection started as
-//                         soon as one ends, and every object freed scribbled
-//                         over: a temporary the roots missed, or a store the
-//                         barrier missed, shows soon. Setting the environment
-//                         variable CONE_GC_STRESS does the same for a whole
-//                         run, from its first allocation; CONE_GC_STRESS=full
-//                         runs a whole collection at every allocation
-//                         instead, which finds a missed root at once.
-//                         Gc.stressed() says if either is on
-//   Gc.setGenerational(on) generational running, or incremental, the default
-//                         (THE GENERATIONS, below); Gc.generational() says
-//                         which. Setting the environment variable
-//                         CONE_GC_MODE to 'generational' or 'incremental'
-//                         chooses for a whole run
-//   Gc.setLimit(bytes)    no more than this many bytes of 'Gc' values (with
-//                         their headers) at once; 0, the default, is no limit.
-//                         What exhaustion looks like, on demand
-//   Gc.liveObjects(), Gc.liveBytes(), Gc.collections(), Gc.finalized(),
-//   Gc.freed(), Gc.steps(), Gc.largestStep(), Gc.minorCollections(),
-//   Gc.markedObjects(), Gc.sweptObjects(), Gc.work(), Gc.minorWork(),
-//   Gc.promotedBytes(), Gc.oldBytes()
-//                         the collector's counts, for tests and tuning
-//
-// HOW IT COLLECTS: Acorn's collector (acornvm, avm_gc.cpp), incremental, with
+// Acorn's collector (acornvm, avm_gc.cpp), incremental, with
 // Lua's separation of finalizers. Every object carries a header, the region
 // ref: the next object in its list, its link in the gray list, the type
-// record the compiler handed 'alloc', its colour, and how many bytes it takes
+// record the compiler handed `alloc`, its colour, and how many bytes it takes
 // beyond its record's (a body's length). A collection runs a
 // step at a time, in phases:
-// - MARK: every root is handed to 'mark' (mem.traceRoots), which turns a
-//   white object gray and puts it on the gray list; then, a step at a time,
-//   gray objects are taken off, made black, and their record's trace hands
-//   each 'Gc' reference they hold to 'mark' in turn. While it marks, the
-//   program runs between steps and stores references: the WRITE BARRIER
-//   (below) keeps it from hiding a white object in a black one;
+// - MARK: every root is handed to `mark` (mem.traceRoots), which turns a
+//
+// white object gray and puts it on the gray list; then, a step at a time,
+// gray objects are taken off, made black, and their record's trace hands
+// each `Gc` reference they hold to `mark` in turn. While it marks, the
+// program runs between steps and stores references: the WRITE BARRIER
+// (below) keeps it from hiding a white object in a black one;
+//
 // - ATOMIC, the end of marking, in one step: the gray list emptied, the
-//   roots traced again -- the stacks get no barrier, so they are re-read
-//   here, uninterrupted -- and emptied again; then every object that needs
-//   finalizing and is still white is SEPARATED onto the to-be-finalized list,
-//   and it and everything it reaches marked, so all of it lives through this
-//   collection; then the current white is FLIPPED, so every object still
-//   carrying the old one is garbage;
+//
+// roots traced again -- the stacks get no barrier, so they are re-read
+// here, uninterrupted -- and emptied again; then every object that needs
+// finalizing and is still white is SEPARATED onto the to-be-finalized list,
+// and it and everything it reaches marked, so all of it lives through this
+// collection; then the current white is FLIPPED, so every object still
+// carrying the old one is garbage;
+//
 // - SWEEP, a step at a time: each garbage object freed, each survivor made
-//   the new white. An object allocated from here on is born the new white,
-//   and so survives the sweep;
+//
+// the new white. An object allocated from here on is born the new white,
+// and so survives the sweep;
+//
 // - FINALIZE, a step at a time: each separated object is marked finalized
-//   and put back among the ordinary objects, then its record's finalizer runs
-//   -- its 'final', then its fields', then the owners its fields hold are
-//   released ('Rc' counted down, 'Uni' finalized and freed). Newest first.
+//
+// and put back among the ordinary objects, then its record's finalizer runs
+// -- its `final`, then its fields', then the owners its fields hold are
+// released (`Rc` counted down, `Uni` finalized and freed). Newest first.
+//
 // An object is finalized once, and freed by the first collection that finds
-// it unreachable after that: a CYCLE LATE, so a 'final' may read its 'Gc'
-// children, which are still there, possibly finalized, never freed. A 'final'
+// it unreachable after that: a CYCLE LATE, so a `final` may read its `Gc`
+// children, which are still there, possibly finalized, never freed. A `final`
 // may allocate; nothing it does starts collection work.
 //
 // Objects whose type needs no finalizing are never separated, and are freed
 // by the collection that finds them unreachable.
 //
-// WHEN A VALUE IS GARBAGE. A function's roots are its 'Gc' locals and one
-// birth slot per allocation site; a slot keeps what it holds until its site
-// runs again or the function returns, and a local until the function returns,
-// whatever its scope (compiler/c/doc/phases/generation.md, "a little floating
-// garbage, bounded by the sites"). So 'Gc.collect()' finalizes every value
-// made in a function only once that function has returned: called in the
-// making function itself, after a loop of three, it may finalize two.
+// The write barrier
 //
-// THE WRITE BARRIER. The compiler calls 'writeBarrier' after every store of a
-// 'Gc' reference into memory that is not a local -- a field, an element, a
-// dereference, through a 'Gc' reference or a borrow alike -- handing it the
+// The compiler calls `writeBarrier` after every store of a
+// `Gc` reference into memory that is not a local -- a field, an element, a
+// dereference, through a `Gc` reference or a borrow alike -- handing it the
 // header of what was stored. While marking, a white object so stored is made
 // gray: no black object ever points at a white one it could hide (Dijkstra's
 // insertion barrier, Acorn's mem_markChk). It asks nothing of where the
 // reference went, which a store through a borrow could not tell it. Stores
 // into locals get none: the atomic step traces the stacks again. Outside
 // marking it does nothing, unless the collector runs generationally (below).
-// It is 'inline', so the compiler expands it at each store, in the program's
+// It is `inline`, so the compiler expands it at each store, in the program's
 // object: a test of a flag in line, and a call only while it is on.
 //
 // THE GENERATIONS (Acorn's generational mode, which is Lua 5.2's). Most
@@ -153,39 +189,49 @@
 // promoted. The old generation costs it nothing but the roots that point
 // into it.
 // - The barrier stays on between collections, since the old objects are
-//   black. It shades a young object stored into the heap, and that is how an
-//   old object's new young child is found: the shaded object is already
-//   gray when the next collection begins, which keeps the gray list (it
-//   would empty it before a full marking). The barrier cannot tell an old
-//   container from a young one -- it asks only about what was stored, which
-//   is all a store through a borrow can tell it -- so every young object
-//   stored into the heap survives the next minor collection, and is
-//   promoted. Objects born holding their values ('Gc[T](a, b)') are stored
-//   by no barrier, and die young if they are dropped. (Acorn's barrier asks
-//   whether the container is black, so there a young object stored into a
-//   young one is not kept.)
+//
+// black. It shades a young object stored into the heap, and that is how an
+// old object's new young child is found: the shaded object is already
+// gray when the next collection begins, which keeps the gray list (it
+// would empty it before a full marking). The barrier cannot tell an old
+// container from a young one -- it asks only about what was stored, which
+// is all a store through a borrow can tell it -- so every young object
+// stored into the heap survives the next minor collection, and is
+// promoted. Objects born holding their values (`Gc[T](a, b)`) are stored
+// by no barrier, and die young if they are dropped. (Acorn's barrier asks
+// whether the container is black, so there a young object stored into a
+// young one is not kept.)
+//
 // - Once minor collections would have promoted as many bytes as were live
-//   after the last full marking (at least the least trigger, 256 KiB), that
-//   collection's sweep makes every survivor white and young again, and a
-//   full marking starts at once, frees old garbage, and promotes what is live
-//   (Acorn's GCOLDTRIGGER, counted in bytes, and only the minor collections'
-//   promotions). Gc.collect() is always a full collection.
+//
+// after the last full marking (at least the least trigger, 256 KiB), that
+// collection's sweep makes every survivor white and young again, and a
+// full marking starts at once, frees old garbage, and promotes what is live
+// (Acorn's GCOLDTRIGGER, counted in bytes, and only the minor collections'
+// promotions). Gc.collect() is always a full collection.
+//
 // - A minor collection that finds more than half the young generation live
-//   is UNPRODUCTIVE -- a program building a structure, or storing all it
-//   makes -- and its sweep is full too. The collections after it are full
-//   ones, run incrementally, one of them after the first such collection,
-//   twice as many after the next in a row, up to 64; then generational
-//   running is tried again (Lua 5.4's backing off after a 'bad collection').
-//   Without it, a program storing everything it makes would promote it all,
-//   and the heap would grow without bound between full markings.
+//
+// is UNPRODUCTIVE -- a program building a structure, or storing all it
+// makes -- and its sweep is full too. The collections after it are full
+// ones, run incrementally, one of them after the first such collection,
+// twice as many after the next in a row, up to 64; then generational
+// running is tried again (Lua 5.4's backing off after a `bad collection`).
+// Without it, a program storing everything it makes would promote it all,
+// and the heap would grow without bound between full markings.
+//
 // - Pacing: a minor collection starts when the young generation has grown by
-//   what the last full marking allowed the whole heap to grow, not by what
-//   its own estimate, which counts old garbage it cannot see, would allow.
+//
+// what the last full marking allowed the whole heap to grow, not by what
+// its own estimate, which counts old garbage it cannot see, would allow.
+//
 // - Finalizing: a minor collection separates the young unreachable objects
-//   that need finalizing; an old one is found only by a full marking. What
-//   is kept only for a finalizer, and the finalized objects themselves, are
-//   not promoted: made white and young again, they are freed by the next
-//   minor collection that finds them unreachable, a cycle late as ever.
+//
+// that need finalizing; an old one is found only by a full marking. What
+// is kept only for a finalizer, and the finalized objects themselves, are
+// not promoted: made white and young again, they are freed by the next
+// minor collection that finds them unreachable, a cycle late as ever.
+//
 // Incremental running is the default. examples/generations.cone measures
 // both. Where the short-lived objects are born holding their values and die
 // at once, generational running does half the work, a minor collection a
@@ -196,8 +242,8 @@
 // what its tries at generational running cost.
 //
 // WHEN IT WORKS, AND HOW MUCH (pacing in bytes, Lua's). Collection work runs
-// inside allocations (and Gc.collect(), Gc.step()): 'Gc[T](...)' evaluates
-// its value first, then calls 'alloc', so at that moment every 'Gc'
+// inside allocations (and Gc.collect(), Gc.step()): `Gc[T](...)` evaluates
+// its value first, then calls `alloc`, so at that moment every `Gc`
 // reference the program holds is in a stack slot the compiler registered
 // (its roots), and none is only in a register. Between collections, one
 // starts when an allocation would take the heap past the TRIGGER: twice the
@@ -210,20 +256,17 @@
 // An allocation that would pass the limit, where one is set, runs a full
 // collection instead.
 //
-// SAFE POINTS, LATER. 'workWanted' is the whole decision, and the step it
-// asks for is the only work 'alloc' does; the rest is making the object. To
-// move the work to safe points (a frame's push, a loop's back edge), 'alloc'
+// Safe points, later
+//
+// `workWanted` is the whole decision, and the step it
+// asks for is the only work `alloc` does; the rest is making the object. To
+// move the work to safe points (a frame's push, a loop's back edge), `alloc`
 // sets a flag where it now steps, and the safe point runs the step when the
-// flag is set -- every root is in its slot there too. 'alloc' then keeps only
+// flag is set -- every root is in its slot there too. `alloc` then keeps only
 // the full collection for the limit and the emergency one, and the headroom
 // between the trigger and memory's end is what the steps owed may use until
 // the next safe point.
 //
-// OUT OF MEMORY. An allocation the C library cannot satisfy, or that would
-// pass the limit, runs an emergency collection -- no finalizers run in it, as
-// in Acorn and Lua -- and tries once more. If that fails too, 'alloc' returns
-// null: a 'trynew Gc' allocation is then None, and a plain 'new' one panics, as
-// every region's failed allocation does, naming the size asked for.
 
 mod collector use Gc;
 
@@ -341,15 +384,20 @@ var @threadlocal npromoted = 0usize;    // bytes promoted by minor collections
 var @threadlocal nwork = 0usize;        // bytes of work done, by every step and whole collection
 var @threadlocal nminorWork = 0usize;   // of that, the work of minor collections
 
-// The header before every 'Gc' value: the region ref. Its fields are public
-// because a private field is reached only through 'self', and the collector
-// walks lists of headers; a program never holds a header to read them from.
+/// The header before every `Gc` value: the region ref. Its fields are public
+/// because a private field is reached only through `self`, and the collector
+/// walks lists of headers; a program never holds a header to read them from.
 pub struct Gc is RegionRef, Traced {
-  pub next: usize;      // the next object in its list
-  pub gray: usize;      // its link in the gray list
-  pub ty: *TypeRecord;  // the value's type record: size, alignment, finalizer, trace
-  pub marked: u32;      // its colour
-  pub extra: u32;       // the bytes it takes beyond its record's, in eights: a body's elements past the one a record counts
+  /// the next object in its list
+  pub next: usize;
+  /// its link in the gray list
+  pub gray: usize;
+  /// the value's type record: size, alignment, finalizer, trace
+  pub ty: *TypeRecord;
+  /// its colour
+  pub marked: u32;
+  /// the bytes it takes beyond its record's, in eights: a body's elements past the one a record counts
+  pub extra: u32;
 
   // 'Gc[T](...)': the byte count of {header, value}, and T's type record.
   // The value has been evaluated already, so every root is in its slot. A body
@@ -919,15 +967,16 @@ pub struct Gc is RegionRef, Traced {
     stepping = false;
   }
 
-  // A full collection, now. Nothing happens if collection work is running
-  // already (a 'final' asking for one).
+  /// A full collection, now. Nothing happens if collection work is running
+  /// already (a `final` asking for one).
   pub fn collect() {
     fullCollect(false);
   }
-  // At least 'work' bytes of collection work, now: objects marked, swept or
-  // finalized, each costing its bytes (0: one piece, the least there is).
-  // A collection starts if none is running. True if this step finished one.
-  // Nothing happens, and false, if collection work is running already.
+  /// At least `work` bytes of collection work, now: objects marked, swept or
+  /// finalized, each costing its bytes (0: one piece, the least there is).
+  ///
+  /// A collection starts if none is running. True if this step finished one.
+  /// Nothing happens, and false, if collection work is running already.
   pub fn step(work: usize) bool {
     if stepping {
       return false;
@@ -935,50 +984,57 @@ pub struct Gc is RegionRef, Traced {
     runStep(work);
     gcPhase == pausePhase
   }
-  // Where the collection is: 0 none running, 1 marking, 2 sweeping,
-  // 3 finalizing
+  /// Where the collection is: 0 none running, 1 marking, 2 sweeping,
+  /// 3 finalizing
   pub fn phase() u32 { gcPhase }
-  // Turn the automatic work off, and on again
+  /// Turn the automatic work off, and on again
   pub fn stop() { autoOn = false; }
+  /// Turns the automatic collection work on again after [`Gc.stop`].
   pub fn start() { autoOn = true; }
-  // A step at every allocation, or not; and whether it does (either stress)
+  /// A step at every allocation, or not; and whether it does (either stress)
   pub fn setStress(on: bool) { readEnv(); stressOn = on; stressFull = false; }
+  /// Whether the collector is stressing: taking a step at every allocation.
   pub fn stressed() bool { readEnv(); stressOn }
-  // Generational running, or incremental: from the next sweep on (see THE
-  // GENERATIONS); and which is chosen
+  /// Generational running, or incremental: from the next sweep on (see THE
+  /// GENERATIONS); and which is chosen
   pub fn setGenerational(on: bool) { readEnv(); genOn = on; }
+  /// Whether the collector is generational: young objects are collected apart from old.
   pub fn generational() bool { readEnv(); genOn }
-  // No more than 'bytes' of objects at once, headers included; 0 is no limit
+  /// No more than `bytes` of objects at once, headers included; 0 is no limit
   pub fn setLimit(bytes: usize) { maxBytes = bytes; }
 
-  // Objects not yet freed: live ones, and finalized ones awaiting the
-  // collection that frees them
+  /// Objects not yet freed: live ones, and finalized ones awaiting the
+  /// collection that frees them
   pub fn liveObjects() usize { nobjects }
-  // Their bytes, headers included
+  /// Their bytes, headers included
   pub fn liveBytes() usize { totalBytes }
-  // Collections that finished marking, finalizers run, objects freed, and
-  // steps taken (by allocations, and Gc.step()), since the program began
+  /// Collections that finished marking, finalizers run, objects freed, and
+  /// steps taken (by allocations, and Gc.step()), since the program began
   pub fn collections() usize { ncollections }
+  /// How many objects finalizers have run on, since the program began.
   pub fn finalized() usize { nfinalized }
+  /// How many objects have been freed, since the program began.
   pub fn freed() usize { nfreed }
+  /// How many steps the collector has taken, since the program began.
   pub fn steps() usize { nsteps }
-  // The most work an allocation's step has done, in bytes: the longest pause
+  /// The most work an allocation's step has done, in bytes: the longest pause
   pub fn largestStep() usize { maxStep }
-  // Of the collections, the minor ones: a minor marking, and a sweep that
-  // stopped at the old generation
+  /// Of the collections, the minor ones: a minor marking, and a sweep that
+  /// stopped at the old generation
   pub fn minorCollections() usize { nminor }
-  // Objects made black, and objects the sweep freed or kept: the work,
-  // counted in objects
+  /// Objects made black, and objects the sweep freed or kept: the work,
+  /// counted in objects
   pub fn markedObjects() usize { nmarked }
+  /// How many objects the sweeps have gone over, since the program began.
   pub fn sweptObjects() usize { nswept }
-  // Bytes of work done, by every step and whole collection: objects marked,
-  // swept or finalized, each costing its bytes
+  /// Bytes of work done, by every step and whole collection: objects marked,
+  /// swept or finalized, each costing its bytes
   pub fn work() usize { nwork }
-  // Of that, the work of minor collections (and the marking of one whose
-  // sweep turned out full, for a full marking after it)
+  /// Of that, the work of minor collections (and the marking of one whose
+  /// sweep turned out full, for a full marking after it)
   pub fn minorWork() usize { nminorWork }
-  // Bytes promoted to the old generation by minor collections
+  /// Bytes promoted to the old generation by minor collections
   pub fn promotedBytes() usize { npromoted }
-  // Bytes of the old generation now
+  /// Bytes of the old generation now
   pub fn oldBytes() usize { oldGenBytes }
 }

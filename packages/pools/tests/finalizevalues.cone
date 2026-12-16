@@ -1,0 +1,117 @@
+// What dies when a GenPool's values are not plain structs: enum values, owning references, counted references and
+// strings. Each Fin records its death by appending its digit to 'log' (a log of 56 says 5 died, then 6). Expected
+// logs are worked out by hand from the rules in finalizeorder.cone:
+// - an entry typed as an enum dies as the variant it holds, and None, holding nothing, finalizes nothing;
+// - a Uni entry removed is freed and finalized; a counted (Rc) entry removed counts one owner down, and the value
+//   dies with its last owner;
+// - an entry assigned over through '&uni' is finalized as it is replaced;
+// - the pool's death finalizes what is left in cell order.
+// (Ported from the retired package 'pool's finalize test: its enum, Uni, Rc, plain, String and overwrite cases.)
+
+mod finalizevalues;
+
+import testing use *;
+import pools use *;
+import collections use *;
+
+var @threadlocal log = 0i64;
+fn note(d: i64) { log = log * 10i64 + d; }
+
+struct Fin {
+  pub n: i64;
+  fn final(self: &uni) { note(n); }
+}
+
+// Entries typed as an enum: each dies as the variant it holds
+fn enumValues() {
+  var p = GenPool[Option[Fin]]();
+  let v: Option[Fin] = Some[Fin](Fin(5));
+  let a = p.add(v);
+  let w: Option[Fin] = Some[Fin](Fin(6));
+  p.add(w);
+  let n: Option[Fin] = None;
+  p.add(n);
+  p.remove(a);
+  expectInt(log, 5, "the entry removed dies at once, as its variant");
+}
+
+fn uniValues() {
+  var p = GenPool[Uni[Fin]]();
+  let a = p.add(Uni[Fin](1));
+  p.add(Uni[Fin](2));
+  p.remove(a);
+  expectInt(log, 1, "a Uni entry removed is freed and finalized");
+}
+
+fn rcValues() {
+  let shared = Rc[mut, Fin](7);
+  var p = GenPool[Rc[mut, Fin]]();
+  let a = p.add(shared);
+  let b = p.add(shared);
+  p.remove(a);
+  expectInt(log, 0, "an Rc entry removed counts one owner down");
+  p.remove(b);
+  expectInt(log, 0, "and another; the local still holds it");
+  // read last, so the adds above copy: the last read of a counted local is a move
+  let again = &shared;
+}
+
+// An entry that needs no finalizing: nothing is run for it
+fn plain() {
+  var p = GenPool[i64]();
+  let a = p.add(1);
+  p.add(2);
+  p.remove(a);
+  expectUInt(u64.from(p.len()), 1, "one left");
+}
+
+// Strings, whose death frees their own blocks; the new string takes the removed one's cell
+fn strings() {
+  var p = GenPool[String]();
+  let a = p.add(String.from("hello"));
+  let b = p.add(String.from("world"));
+  p.remove(a);
+  let c = p.add(String.from("there"));
+  match (&uni p).borrowUni(b) {
+    case let Some(s) { s.append("!"); }
+    case is None { expectInt(1, 0, "b is live"); }
+  }
+  expectUInt(u64.from(c.index), 0, "the new string took the removed cell");
+  match p.borrow(c) {
+    case let Some(s) { expectStr(s.view(), "there", "the new string in the reused cell"); }
+    case is None { expectInt(1, 0, "c is live"); }
+  }
+  match p.borrow(b) {
+    case let Some(s) { expectStr(s.view(), "world!", "the other, appended to in place"); }
+    case is None { expectInt(1, 0, "b is live"); }
+  }
+}
+
+// An entry assigned over through '&uni' is finalized as it is replaced; its replacement dies with the pool
+fn overwrite() {
+  var p = GenPool[Fin]();
+  let a = p.add(Fin(1));
+  match (&uni p).borrowUni(a) {
+    case let Some(s) { *s = Fin(2); }
+    case is None { expectInt(1, 0, "a is live"); }
+  }
+  expectInt(log, 1, "the entry assigned over, as it is replaced");
+}
+
+fn main() i32 {
+  enumValues();
+  expectInt(log, 56, "the pool's death: the rest, as their variants");
+  log = 0;
+  uniValues();
+  expectInt(log, 12, "the pool's death frees its Uni entries: 1 at the remove, then 2");
+  log = 0;
+  rcValues();
+  expectInt(log, 7, "the value dies with its last owner, the local");
+  log = 0;
+  plain();
+  strings();
+  log = 0;
+  overwrite();
+  expectInt(log, 12, "then its replacement, with the pool");
+  done()
+}

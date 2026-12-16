@@ -36,39 +36,56 @@
 // 'fitGrip' then moves the hand along the approach (out from the handle) until the
 // open hand just clears the prop, so a preshape never starts inside it.
 
+/// A grip as a pair of hand poses: the preshape the hand takes before it closes, and the shape it closes towards.
 pub struct GripShape {
+  /// the grip's name ("power", "pinch", "hook", "flat palm", "claw")
   pub name: String;
+  /// the preshape: the hand as it approaches the prop
   pub open: HandPose;
+  /// the fully closed shape, as far as the fingers go when nothing stops them
   pub closed: HandPose;
 }
 
+/// The power grip: the fingers wrap a handle and the thumb closes round it.
 pub fn shapePower() GripShape { GripShape(String.from("power"), posePowerOpen(), posePowerClosed()) }
+/// The pinch: the thumb and index come together, the other fingers curled out of the way.
 pub fn shapePinch() GripShape { GripShape(String.from("pinch"), posePinchOpen(), posePinchClosed()) }
+/// The hook: the fingers bend at the middle and end joints to hang from a bar or handle.
 pub fn shapeHook() GripShape { GripShape(String.from("hook"), poseHookOpen(), poseHookClosed()) }
+/// The flat palm: the hand is the same, open and flat, before and after, to lie on a surface.
 pub fn shapeFlat() GripShape { GripShape(String.from("flat palm"), poseFlat(), poseFlat()) }
+/// The claw of kneading: from the relaxed hand to the fingers curled at the tips.
 pub fn shapeClaw() GripShape { GripShape(String.from("claw"), poseRelaxed(), poseClaw()) }
 
-// A segment touching a prop
+/// A segment of a finger touching a prop.
 pub struct Contact {
+  /// the finger's number (`THUMB` to `PINKY`)
   pub finger: usize;
+  /// the segment's number in the finger, 0 (nearest the palm) to 2 (the tip)
   pub segment: usize;
-  pub point: Vec3;       // where the flesh meets the surface, in the prop's space
-  pub gap: f32;          // the surface's distance from the flesh: 0 touching, negative pressed in
+  /// where the flesh meets the surface, in the prop's space
+  pub point: Vec3;
+  /// the surface's distance from the flesh: 0 touching, negative pressed in
+  pub gap: f32;
 }
 
+/// What a grip came to: the hand's pose, and where and how hard it touches the prop.
 pub struct GripResult {
+  /// the closed hand's pose
   pub pose: HandPose;
-  pub contacts: List[Contact];     // every segment within a millimetre of the prop, once a finger
-  pub fingersTouching: usize;      // how many fingers have a segment in contact
-  pub deepest: f32;                // the deepest any flesh is pressed into the surface, metres (0 if none)
-  pub palmGap: f32;                // the palm's surface's distance from the prop's (negative inside)
+  /// every segment within a millimetre of the prop, once a finger
+  pub contacts: List[Contact];
+  /// how many fingers have a segment in contact
+  pub fingersTouching: usize;
+  /// the deepest any flesh is pressed into the surface, metres (0 if none)
+  pub deepest: f32;
+  /// the palm's surface's distance from the prop's (negative inside)
+  pub palmGap: f32;
 }
 
 const SAMPLES_PER_SEGMENT = 5usize;
 
-// The flesh's clearance from the surface: the smallest, over the samples of segments 'first' to 2 of finger 'f'
-// in 'pose', of the sample's distance to the surface less the flesh's radius. 'wrist' places the hand frame in the
-// surface's space.
+/// The flesh's clearance from the surface: the smallest, over the samples of segments `first` to 2 of finger `f` in `pose`, of the sample's distance to the surface less the flesh's radius. `wrist` places the hand frame in the surface's space.
 pub fn fingerClearance(spec: &HandSpec, f: usize, pose: &HandPose, wrist: &Transform3, surface: &PropSurface, first: usize) f32 {
   let fs = spec.fingers[f];
   let pts = fingerPoints(spec, f, pose);
@@ -108,7 +125,7 @@ fn segmentClearance(spec: &HandSpec, f: usize, pose: &HandPose, wrist: &Transfor
   best
 }
 
-// The palm's clearance: its surface's centre and four corners
+/// The palm's clearance from the surface: the smallest over its surface's centre and four corners, with the hand frame placed by `wrist`.
 pub fn palmClearance(spec: &HandSpec, wrist: &Transform3, surface: &PropSurface) f32 {
   let c = spec.palmCentre;
   let hy = spec.palmHalf.y * 0.8;
@@ -187,8 +204,7 @@ fn closeFinger(spec: &HandSpec, shape: &GripShape, f: usize, wrist: &Transform3,
   while k < DOF { out.set(f, k, held.get(f, k)); k = k + 1usize; }
 }
 
-// Close the hand's fingers ('fingers' is a bit for each: 1 << f) from the shape's open pose until each meets the
-// surface, which is in the same space as 'wrist' (the hand frame's placement in it). The fingers not named stay open.
+/// Close the hand's fingers (`fingers` is a bit for each: 1 << f) from the shape's open pose until each meets the surface, which is in the same space as `wrist` (the hand frame's placement in it). The fingers not named stay open. `squash` is how far the flesh may be pressed in.
 pub fn closeOn(spec: &HandSpec, shape: &GripShape, wrist: &Transform3, surface: &PropSurface, squash: f32, fingers: u32) GripResult {
   var pose = shape.open.clone();
   var f = 0usize;
@@ -199,7 +215,7 @@ pub fn closeOn(spec: &HandSpec, shape: &GripShape, wrist: &Transform3, surface: 
   measure(spec, &pose, wrist, surface)
 }
 
-// A pose's contacts, how deep it presses, and the palm's gap
+/// A pose's contacts with the surface, how deep it presses, and the palm's gap, with the hand frame placed by `wrist`.
 pub fn measure(spec: &HandSpec, pose: &HandPose, wrist: &Transform3, surface: &PropSurface) GripResult {
   var contacts = List[Contact]();
   var touching = 0usize;
@@ -226,7 +242,7 @@ pub fn measure(spec: &HandSpec, pose: &HandPose, wrist: &Transform3, surface: &P
 
 // ---- placement ----
 
-// The rotation that takes the hand frame's x axis to 'x' and its y axis to 'y' (perpendicular unit vectors)
+/// The rotation that takes the hand frame's x axis to `x` and its y axis to `y` (perpendicular unit vectors).
 pub fn frameFrom(x: Vec3, y: Vec3) Quat {
   let q1 = Quat.fromVectors(Vec3(0., 1., 0.), y);
   let xa = q1 * Vec3(1., 0., 0.);
@@ -242,10 +258,7 @@ fn perpendicularTo(a: Vec3, ref: Vec3) Vec3 {
   p.normalize()
 }
 
-// Where the wrist goes for a hand whose palm lies on the cylinder from 'a' to 'b' (radius 'radius') at
-// 'u' (0 to 1 along it), the palm facing the axis from the side 'roll' radians round it from 'ref'
-// (a reference direction: roll 0 puts the palm on the side of the handle nearest 'ref'), the fingers
-// across the handle (round it), the thumb pointing along it towards 'b' ('thumbToward' +1) or 'a' (-1).
+/// Where the wrist goes for a hand whose palm lies on the cylinder from `a` to `b` (radius `radius`) at `u` (0 to 1 along it), the palm facing the axis from the side `roll` radians round it from `ref` (a reference direction: roll 0 puts the palm on the side of the handle nearest `ref`), the fingers across the handle (round it), the thumb pointing along it towards `b` (`thumbToward` +1) or `a` (-1).
 pub fn cylinderGrip(spec: &HandSpec, a: Vec3, b: Vec3, radius: f32, u: f32, roll: f32, thumbToward: f32, ref: Vec3) Transform3 {
   let axis = (b - a).normalize();
   let e1 = perpendicularTo(axis, ref);
@@ -259,16 +272,15 @@ pub fn cylinderGrip(spec: &HandSpec, a: Vec3, b: Vec3, radius: f32, u: f32, roll
   Transform3(contact - q * spec.gripCentre, q, Vec3(1., 1., 1.))
 }
 
-// The grip's wrist moved out along 'outward' until the open hand (the shape's open pose) and the palm just clear the surface
+/// A grip fitted to a prop: the wrist, moved out along `outward` until the open hand and the palm just clear the surface, and the closed result.
 pub struct GripFit {
+  /// the wrist's placement after fitting
   pub wrist: Transform3;
+  /// the fingers closed on the surface from that wrist
   pub result: GripResult;
 }
 
-// Close the shape's fingers on 'surface' from a hand at 'wrist0'. The hand is first slid along 'outward' (a unit vector,
-// away from the prop) until the open fingers and palm clear the surface by the squash; with 'settle', a hand that
-// started clear is slid back in until the palm's surface touches (within a millimetre) or 'reach' metres have been
-// tried (for a flat prop; a cylinder grip is placed exactly and does not settle).
+/// Close the shape's fingers on `surface` from a hand at `wrist0`. The hand is first slid along `outward` (a unit vector, away from the prop) until the open fingers and palm clear the surface by the squash; with `settle`, a hand that started clear is slid back in until the palm's surface touches (within a millimetre) or `reach` metres have been tried (for a flat prop; a cylinder grip is placed exactly and does not settle).
 pub fn fitGrip(spec: &HandSpec, shape: &GripShape, wrist0: Transform3, outward: Vec3, surface: &PropSurface, squash: f32, reach: f32,
     settle: bool) GripFit {
   var wrist = wrist0;
@@ -289,12 +301,12 @@ pub fn fitGrip(spec: &HandSpec, shape: &GripShape, wrist0: Transform3, outward: 
   GripFit(wrist, closeOn(spec, shape, &wrist, surface, squash, 31u32))
 }
 
-// Whether the open hand's fingers and palm are clear of the surface
+/// Whether the open hand's fingers and palm are clear of the surface, to within `squash`.
 pub fn openClear(spec: &HandSpec, shape: &GripShape, wrist: &Transform3, surface: &PropSurface, squash: f32) bool {
   poseClear(spec, &shape.open, wrist, surface, squash)
 }
 
-// Whether a pose's fingers and the palm are clear of the surface
+/// Whether a pose's fingers and the palm are clear of the surface, to within `squash`.
 pub fn poseClear(spec: &HandSpec, pose: &HandPose, wrist: &Transform3, surface: &PropSurface, squash: f32) bool {
   var f = 0usize;
   while f < FINGERS {
@@ -306,8 +318,7 @@ pub fn poseClear(spec: &HandSpec, pose: &HandPose, wrist: &Transform3, surface: 
 
 // ---- the pinch ----
 
-// A pinch of thumb and index brought together until their tips' flesh is 'gap' apart (or as close as the shape closes). Both
-// close together from the shape's open pose; the fingers not in the pinch take the shape's closed pose.
+/// A pinch of thumb and index brought together until their tips' flesh is `gap` apart (or as close as the shape closes). Both close together from the shape's open pose; the fingers not in the pinch take the shape's closed pose.
 pub fn pinchTips(spec: &HandSpec, shape: &GripShape, gap: f32) HandPose {
   var pose = shape.closed.clone();
   let th = spec.fingers[THUMB];

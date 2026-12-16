@@ -10,75 +10,133 @@
 
 const FLUID_PARAMS_BYTES = 128u64;
 
-// A fire and its smoke, as numbers
+/// A fire and its smoke, as numbers
 pub struct FluidDesc {
-  pub origin: Vec3;                  // the world position of the box's lowest corner
-  pub source: Vec3;                  // the fire's centre, in the world
-  pub soot: Color;                   // the smoke's albedo
-  pub nx: u32 = 36u32;               // cells across
-  pub ny: u32 = 72u32;               // cells up
+  /// the world position of the box's lowest corner
+  pub origin: Vec3;
+  /// the fire's centre, in the world
+  pub source: Vec3;
+  /// the smoke's albedo
+  pub soot: Color;
+  /// cells across
+  pub nx: u32 = 36u32;
+  /// cells up
+  pub ny: u32 = 72u32;
+  /// Cells deep.
   pub nz: u32 = 36u32;
-  pub cell: f32 = 0.09;              // a cell's side, metres
-  pub sourceRadius: f32 = 0.42;      // the soft ball fuel and heat enter by, metres
-  pub temperature: f32 = 1.9;        // heat injected at its centre (0 is ambient, 1 white-hot)
-  pub fuelRate: f32 = 15.;           // fuel (gas density) injected a second at its centre
-  pub cooling: f32 = 1.2;            // the heat's decay a second as it is carried along
-  pub dissipation: f32 = 0.3;        // the gas's thinning a second
-  pub buoyancy: f32 = 5.;            // upward acceleration of gas that is hot (per unit of temperature), m/s^2
-  pub weight: f32 = 0.25;            // the downward pull of the soot (per unit of density)
-  pub vorticity: f32 = 5.;           // how much of the small eddies confinement puts back
-  pub damping: f32 = 0.1;            // the velocity's decay a second
-  pub upSpeed: f32 = 0.9;            // the speed the source gives the gas
-  pub jacobi: u32 = 24u32;           // pressure iterations a step
-  pub brightness: f32 = 14.;         // the fire's HDR brightness
-  pub absorption: f32 = 5.5;         // how dark the gas is, per unit of density and metre
-  pub steps: u32 = 56u32;            // ray-march steps across the box
-  pub shadow: f32 = 3.;              // how strongly the gas shades itself from the sun
-  pub ambient: f32 = 0.32;           // the share of its light the smoke has on its dark side
+  /// a cell's side, metres
+  pub cell: f32 = 0.09;
+  /// the soft ball fuel and heat enter by, metres
+  pub sourceRadius: f32 = 0.42;
+  /// heat injected at its centre (0 is ambient, 1 white-hot)
+  pub temperature: f32 = 1.9;
+  /// fuel (gas density) injected a second at its centre
+  pub fuelRate: f32 = 15.;
+  /// the heat's decay a second as it is carried along
+  pub cooling: f32 = 1.2;
+  /// the gas's thinning a second
+  pub dissipation: f32 = 0.3;
+  /// upward acceleration of gas that is hot (per unit of temperature), m/s^2
+  pub buoyancy: f32 = 5.;
+  /// the downward pull of the soot (per unit of density)
+  pub weight: f32 = 0.25;
+  /// how much of the small eddies confinement puts back
+  pub vorticity: f32 = 5.;
+  /// the velocity's decay a second
+  pub damping: f32 = 0.1;
+  /// the speed the source gives the gas
+  pub upSpeed: f32 = 0.9;
+  /// pressure iterations a step
+  pub jacobi: u32 = 24u32;
+  /// the fire's HDR brightness
+  pub brightness: f32 = 14.;
+  /// how dark the gas is, per unit of density and metre
+  pub absorption: f32 = 5.5;
+  /// ray-march steps across the box
+  pub steps: u32 = 56u32;
+  /// how strongly the gas shades itself from the sun
+  pub shadow: f32 = 3.;
+  /// the share of its light the smoke has on its dark side
+  pub ambient: f32 = 0.32;
+  /// Seed of the noise that stirs the smoke.
   pub seed: u32 = 3u32;
 
+  /// A smoke column rising from `origin` and fed at `source`.
   pub fn make(origin: Vec3, source: Vec3) FluidDesc {
     FluidDesc(origin: origin, source: source, soot: Color(0.2, 0.19, 0.18, 1.))
   }
 }
 
+/// A smoke column simulated on the GPU as a gas on a grid (buoyancy, vorticity, pressure projection, advection) and drawn as a volume.
 pub struct FluidSmoke {
+  /// The solver's shader module.
   pub solveShader: ShaderModule;
+  /// The volume drawing's shader module.
   pub drawShader: ShaderModule;
+  /// The solver's bind-group layout.
   pub solveLayout: BindGroupLayout;
+  /// The drawing's bind-group layout.
   pub drawLayout: BindGroupLayout;
+  /// The solver's pipeline layout.
   pub solvePipelineLayout: PipelineLayout;
+  /// The drawing's pipeline layout.
   pub drawPipelineLayout: PipelineLayout;
+  /// The pass that adds buoyancy and wind.
   pub forcesPipeline: ComputePipeline;
+  /// The pass that finds the curl.
   pub curlPipeline: ComputePipeline;
+  /// The pass that restores small vortices.
   pub confinePipeline: ComputePipeline;
+  /// The pass that finds the divergence.
   pub divergencePipeline: ComputePipeline;
+  /// The pressure solve's iteration.
   pub jacobiPipeline: ComputePipeline;
+  /// The pass that removes the divergence.
   pub projectPipeline: ComputePipeline;
+  /// The pass that moves the gas along the flow.
   pub advectPipeline: ComputePipeline;
+  /// The pipeline that draws the volume.
   pub volumePipeline: RenderPipeline;
+  /// The parameters buffer.
   pub params: Buffer;
+  /// The velocity grid, first of the pair.
   pub vel0: Buffer;
+  /// The velocity grid, second of the pair.
   pub vel1: Buffer;
+  /// The gas grid (density, heat, fuel), first of the pair.
   pub gas0: Buffer;
+  /// The gas grid, second of the pair.
   pub gas1: Buffer;
+  /// The pressure grid, first of the pair.
   pub press0: Buffer;
+  /// The pressure grid, second of the pair.
   pub press1: Buffer;
+  /// Scratch grid for the curl and the divergence.
   pub aux: Buffer;
   tinyFx: Buffer;
   tinyDepth: Texture;
+  /// The solver's bind group.
   pub solveGroup: BindGroup;
+  /// The drawing's bind group.
   pub drawGroup: BindGroup;
+  /// The half-resolution layer it is drawn into.
   pub lowRes: LowResLayer;
+  /// The column's description.
   pub desc: FluidDesc;
-  pub halfResolution: bool = false;  // draw the volume at half the frame's size (a quarter of the fragments)
+  /// draw the volume at half the frame's size (a quarter of the fragments)
+  pub halfResolution: bool = false;
+  /// Which of each pair of grids is current.
   pub parity: u32 = 0u32;
+  /// Frames simulated.
   pub frame: u32 = 0u32;
   boundW: u32 = 0u32;
   boundH: u32 = 0u32;
+  /// Cells in the grid.
   pub cells: u32 = 0u32;
-  pub dispatches: u32 = 0u32;        // compute dispatches in the last step
+  /// compute dispatches in the last step
+  pub dispatches: u32 = 0u32;
 
+  /// A smoke column described by `d`, for a frame of `colorFormat` on `device`.
   pub fn create(device: &uni Device, colorFormat: u32, d: &FluidDesc) FluidSmoke {
     var solveShader = device.createShaderModule(&FLUID_SPIRV);
     var drawShader = device.createShaderModule(&FLUIDVOLUME_SPIRV);
@@ -160,16 +218,17 @@ pub struct FluidSmoke {
       cells: u32.from(n))
   }
 
-  // Make the draw bind group again at the next frame (after ImageFx's 'configure')
+  /// Make the draw bind group again at the next frame (after ImageFx's 'configure')
   pub fn rebind(self: &uni) { boundW = 0u32; }
 
+  /// Whether its GPU objects were made.
   pub fn isValid(self: &) bool {
     forcesPipeline.isValid() && curlPipeline.isValid() && confinePipeline.isValid() && divergencePipeline.isValid()
       && jacobiPipeline.isValid() && projectPipeline.isValid() && advectPipeline.isValid() && volumePipeline.isValid()
       && params.isValid() && solveGroup.isValid() && drawGroup.isValid()
   }
 
-  // Move the fire's centre (a source that moves leaves a trail)
+  /// Move the fire's centre (a source that moves leaves a trail)
   pub fn moveSource(self: &uni, source: Vec3) { desc.source = source; }
 
   fn writeParams(self: &mut, device: &mut Device, dt: f32) {
@@ -188,7 +247,7 @@ pub struct FluidSmoke {
     device.queue.writeBuffer(&params, 0u64, &wv[0] as *u8, FLUID_PARAMS_BYTES);
   }
 
-  // Advance the simulation by 'dt' seconds (one step: the source, forces, confinement, projection, advection)
+  /// Advance the simulation by 'dt' seconds (one step: the source, forces, confinement, projection, advection)
   pub fn step(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, dt: f32) {
     self.writeParams(device, dt);
     let groups = (cells + 63u32) / 64u32;
@@ -250,7 +309,7 @@ pub struct FluidSmoke {
     boundH = fx.height;
   }
 
-  // Add the volume into 'target' (the HDR frame, kept), over the scene: ray marched, depth clipped
+  /// Add the volume into 'target' (the HDR frame, kept), over the scene: ray marched, depth clipped
   pub fn render(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, target: &Texture, camera: &Camera) {
     self.bindFrame(device, fx);
     // The box's bounds on the screen, for the scissor
