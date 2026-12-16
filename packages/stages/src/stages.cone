@@ -1,34 +1,66 @@
-// The stages package: layer 3 of Cone's streaming design, stages between actors.
-// A stream between actors is an async generator its consumer walks (piecegen.cone, whose header is the
-// account): a stream of bytes is a PieceGen, its pieces an IoBuf each; a busy stage runs ahead of its
-// consumer in an actor of its own. The codecs and hashes have no I/O in them: the program makes one and
-// hands it in.
-//
-//   mod squash;
-//   import deflate;
-//   import stages use *;
-//
-//   let inflated = transformed(source, deflate.Inflater.make(deflate.Format.Gzip));
-//
-// WHAT IS HERE
-//
-//   PieceGen, PieceItem   a stream of bytes: an async two-way generator (piecegen.cone)
-//   ahead, transformed, digested   stages over one, each running ahead in an actor of its own
-//   PieceGenWithEnd, aheadEnding, transformedEnding, digestedEnding, Digested   the same for a stream
-//                  with an end value of its own (piecegenend.cone)
-//   cutError       the error of a cut, for a source of another package
-//   StreamSplitter[H], StreamSplitStep, Substream[H], splitStream, SubstreamSkipped, substreamCap, substreamTotalCap
-//                  a stream of parts one after another (an archive's entries) split into a generator of
-//                  parts, each a head and a body generator of its own, with a bound on what is kept for a
-//                  part nobody is reading (split.cone; archivestage.zipEntries is the zip instance)
-//   ChunkPool      the buffers a connection or pipeline may hold, a cap shared by its
-//                  links (chunkpool.cone). A stage made without one draws from the process's
-//                  default pool, which 'defaultPool()' gives (a placeholder name)
-//   EdgeIn[T], ValueEdge[T]   the thread edge between a thread (SDL's audio) and an actor (valueedge.cone)
-//   Ending         how a stream ended: Finished, or Failed(AnyError)
-//
-// The stages are generic: the codec or digester is a type parameter. Layer 3 is here and not in package
-// streams so that the codecs, which import streams, do not import actors.
+//! The stages package: layer 3 of Cone's streaming design, stages between actors.
+//! A stream between actors is an async generator its consumer walks (piecegen.cone, whose header is the
+//! account): a stream of bytes is a PieceGen, its pieces an IoBuf each; a busy stage runs ahead of its
+//! consumer in an actor of its own. The codecs and hashes have no I/O in them: the program makes one and
+//! hands it in.
+//!
+//! A source is made by a package of the OS's ends (stageio's `fileSource`), a stage wraps it
+//! (`transformed`, `ahead`, `digested`), and a sink walks the result. This one gzips a file:
+//!
+//! ```cone
+//! mod squash;
+//!
+//! import stdio use *;
+//! import collections use *;
+//! import sync use Oneshot, OneshotSender, OneshotReceiver;
+//! import stages use *;
+//! import stageio use *;
+//! import deflate;
+//!
+//! fn main() i32 {
+//!   var tx: OneshotSender[Result[u64, AnyError]];
+//!   var rx: OneshotReceiver[Result[u64, AnyError]];
+//!   tx, rx = Oneshot[Result[u64, AnyError]].make();
+//!   let packed = transformed(fileSource(String.from("in.txt")), deflate.Deflater.make(deflate.Format.Gzip, 6i32));
+//!   fileSink(packed, String.from("out.gz"), tx);
+//!   match rx.recv() {
+//!     case let Some(r) {
+//!       match r {
+//!         case let Ok(n) {print <- "wrote ", n, " bytes\n";}
+//!         case let Err(e) {print <- "failed\n";}
+//!       }
+//!     }
+//!     case is None {print <- "no answer\n";}
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! ## What is here
+//!
+//! ```text
+//! PieceGen, PieceItem   a stream of bytes: an async two-way generator (piecegen.cone)
+//! ahead, transformed, digested   stages over one, each running ahead in an actor of its own
+//! PieceGenWithEnd, aheadEnding, transformedEnding, digestedEnding, Digested   the same for a stream
+//!                with an end value of its own (piecegenend.cone)
+//! cutError       the error of a cut, for a source of another package
+//! StreamSplitter[H], StreamSplitStep, Substream[H], splitStream, SubstreamSkipped, substreamCap, substreamTotalCap
+//!                a stream of parts one after another (an archive's entries) split into a generator of
+//!                parts, each a head and a body generator of its own, with a bound on what is kept for a
+//!                part nobody is reading (split.cone; archivestage.zipEntries is the zip instance)
+//! ChunkPool      the buffers a connection or pipeline may hold, a cap shared by its
+//!                links (chunkpool.cone). A stage made without one draws from the process's
+//!                default pool, which `defaultPool()` gives (a placeholder name)
+//! EdgeIn[T], ValueEdge[T]   the thread edge between a thread (SDL's audio) and an actor (valueedge.cone)
+//! Ending         how a stream ended: Finished, or Failed(AnyError)
+//! ```
+//!
+//! ## Generic stages
+//!
+//! The stages are generic: the codec or digester is a type parameter. Layer 3 is here and not in package
+//! streams so that the codecs, which import streams, do not import actors.
+//!
+//! A complete program using the package: `examples/arrival.cone`.
 
 mod stages;
 
@@ -44,15 +76,16 @@ import aio use Socket, File, IoLimits;
 import cancelgroups use Cancelled, Cause;    // piecegen.cone's cut
 import time use Instant;
 
-// How far ahead a stream's link may run by default (its window, in bytes), and the
-// size a stage makes its chunks at most
+/// How far ahead a stream's link may run by default (its window, in bytes), and the
+/// size a stage makes its chunks at most
 pub const linkWindow = 262144usize;
+/// The size in bytes of each piece a stage links its work in.
 pub const linkBytes = 65536usize;
 
-// How a stream ended
+/// How a stream ended
 pub enum Ending {
-  // Every chunk has been sent
+  /// Every chunk has been sent
   Finished;
-  // The stream could not be completed; the error says why
+  /// The stream could not be completed; the error says why
   Failed(AnyError);
 }

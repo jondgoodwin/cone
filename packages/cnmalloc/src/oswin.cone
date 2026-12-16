@@ -7,6 +7,7 @@ import os use Os;
 // settings text, the processor count, and the C runtime's functions that foreign blocks go to. All of them live
 // in kernel32 or ntdll; none calls the C runtime's malloc. 'osplat' forwards to this module on Windows.
 
+/// A timer's callback: the heap instance, a context and the timer itself.
 pub alias TimerCb = &fn @c (inst: usize, ctx: usize, timer: usize);
 
 // On another platform the module is all stubs (never called: osplat forwards only to the module of the platform it is
@@ -34,46 +35,57 @@ extern {
   fn @c(system) GetActiveProcessorCount(group: u16) u32;
 }
 
-pub fn reserve(bytes: usize) usize { VirtualAlloc(0usize, bytes, 0x2000u32, 4u32) }   // MEM_RESERVE, PAGE_READWRITE
-pub fn commit(addr: usize, bytes: usize) bool { VirtualAlloc(addr, bytes, 0x1000u32, 4u32) != 0usize }   // MEM_COMMIT
-pub fn decommit(addr: usize, bytes: usize) { VirtualFree(addr, bytes, 0x4000u32); }   // MEM_DECOMMIT
-pub fn release(addr: usize, bytes: usize) { VirtualFree(addr, 0usize, 0x8000u32); }   // MEM_RELEASE: the length must be 0, so 'bytes' is ignored
+/// MEM_RESERVE, PAGE_READWRITE
+pub fn reserve(bytes: usize) usize { VirtualAlloc(0usize, bytes, 0x2000u32, 4u32) }
+/// MEM_COMMIT
+pub fn commit(addr: usize, bytes: usize) bool { VirtualAlloc(addr, bytes, 0x1000u32, 4u32) != 0usize }
+/// MEM_DECOMMIT
+pub fn decommit(addr: usize, bytes: usize) { VirtualFree(addr, bytes, 0x4000u32); }
+/// MEM_RELEASE: the length must be 0, so `bytes` is ignored
+pub fn release(addr: usize, bytes: usize) { VirtualFree(addr, 0usize, 0x8000u32); }
 
-// Milliseconds since boot (15 ms granularity, plenty for a give-back delay)
+/// Milliseconds since boot (15 ms granularity, plenty for a give-back delay)
 pub fn tick() u64 { GetTickCount64() }
 
+/// Takes the lock `l`, waiting for it.
 pub fn lock(l: usize) { AcquireSRWLockExclusive(l); }
+/// Takes the lock `l` if it is free; false if not.
 pub fn tryLock(l: usize) bool { TryAcquireSRWLockExclusive(l) != 0u8 }
+/// Releases the lock `l`.
 pub fn unlock(l: usize) { ReleaseSRWLockExclusive(l); }
 
-// A one-shot thread-pool timer: created once (ntdll's own heap allocates it, not the C runtime's), armed for
-// 'ms' milliseconds from now. The callback runs on a pool thread.
+/// A one-shot thread-pool timer: created once (ntdll's own heap allocates it, not the C runtime's), armed for
+/// `ms` milliseconds from now. The callback runs on a pool thread.
 pub fn timerCreate(cb: TimerCb, ctx: usize) usize { CreateThreadpoolTimer(cb, ctx, 0usize) }
+/// Arms the timer to fire after `ms` milliseconds.
 pub fn timerArm(timer: usize, ms: u64) {
   var due: i64 = 0i64 - i64.from(ms) * 10000i64;   // negative: relative, in 100 ns
   SetThreadpoolTimer(timer, &uni due, 0u32, 0u32);
 }
+/// Closes the timer.
 pub fn timerClose(timer: usize) {
   SetThreadpoolTimer(timer, null, 0u32, 0u32);   // a null due time cancels
   WaitForThreadpoolTimerCallbacks(timer, 1i32);
   CloseThreadpoolTimer(timer);
 }
 
+/// Writes `n` bytes at `buf` to standard error.
 pub fn writeErr(buf: usize, n: usize) {
   var w: u32 = 0u32;
   WriteFile(GetStdHandle(0xFFFFFFF4u32), buf as *u8, u32.from(n), &uni w, 0usize);
 }
 
+/// Ends the process after a fatal error.
 pub fn fatal() { ExitProcess(3u32); }
 
-// The text of an environment variable into buf (size bytes of scratch): its length, or 0 when it is not set or does not fit
+/// The text of an environment variable into buf (size bytes of scratch): its length, or 0 when it is not set or does not fit
 pub fn getEnv(name: cstr, buf: usize, size: usize) usize {
   let n = usize.from(GetEnvironmentVariableA(name, buf as *u8, u32.from(size)));
   if n >= size { return 0usize; }
   n
 }
 
-// Processors the process may use (all processor groups)
+/// Processors the process may use (all processor groups)
 pub fn processors() usize { usize.from(GetActiveProcessorCount(0xFFFFu16)) }
 
 // The C runtime's functions that a foreign block goes to (the block was made by ucrtbase before the shim took the
@@ -83,35 +95,62 @@ fn ucrtModule() usize {
   if m == 0usize { m = LoadLibraryA("ucrtbase.dll"); }
   m
 }
+/// The address of the C library's `free`.
 pub fn foreignFree() usize { GetProcAddress(ucrtModule(), "free") }
+/// The address of the C library's `realloc`.
 pub fn foreignRealloc() usize { GetProcAddress(ucrtModule(), "realloc") }
+/// The address of the C library's `_msize`.
 pub fn foreignMsize() usize { GetProcAddress(ucrtModule(), "_msize") }
+/// The address of the C library's `_aligned_free`.
 pub fn foreignAFree() usize { GetProcAddress(ucrtModule(), "_aligned_free") }
+/// The address of the C library's `_aligned_realloc`.
 pub fn foreignARealloc() usize { GetProcAddress(ucrtModule(), "_aligned_realloc") }
+/// The address of the C library's `_aligned_msize`.
 pub fn foreignAMsize() usize { GetProcAddress(ucrtModule(), "_aligned_msize") }
 
 } #else {
 
+/// Reserves `bytes` of address space; returns its address, or 0.
 pub fn reserve(bytes: usize) usize { 0usize }
+/// Commits memory in a reserved range; false if the system refuses.
 pub fn commit(addr: usize, bytes: usize) bool { false }
+/// Gives the memory of a committed range back to the system.
 pub fn decommit(addr: usize, bytes: usize) { }
+/// Releases a reserved range.
 pub fn release(addr: usize, bytes: usize) { }
+/// The system's tick count in milliseconds.
 pub fn tick() u64 { 0u64 }
+/// Takes the lock `l`, waiting for it.
 pub fn lock(l: usize) { }
+/// Takes the lock `l` if it is free; false if not.
 pub fn tryLock(l: usize) bool { false }
+/// Releases the lock `l`.
 pub fn unlock(l: usize) { }
+/// Makes a timer that will call `cb` with `ctx`.
 pub fn timerCreate(cb: TimerCb, ctx: usize) usize { 0usize }
+/// Arms the timer to fire after `ms` milliseconds.
 pub fn timerArm(timer: usize, ms: u64) { }
+/// Closes the timer.
 pub fn timerClose(timer: usize) { }
+/// Writes `n` bytes at `buf` to standard error.
 pub fn writeErr(buf: usize, n: usize) { }
+/// Ends the process after a fatal error.
 pub fn fatal() { }
+/// Reads an environment variable into `buf`; the length, or 0 if it is not set.
 pub fn getEnv(name: cstr, buf: usize, size: usize) usize { 0usize }
+/// The number of logical processors.
 pub fn processors() usize { 0usize }
+/// The address of the C library's `free`.
 pub fn foreignFree() usize { 0usize }
+/// The address of the C library's `realloc`.
 pub fn foreignRealloc() usize { 0usize }
+/// The address of the C library's size-of-block function.
 pub fn foreignMsize() usize { 0usize }
+/// The address of the C library's free for aligned blocks.
 pub fn foreignAFree() usize { 0usize }
+/// The address of the C library's realloc for aligned blocks.
 pub fn foreignARealloc() usize { 0usize }
+/// The address of the C library's size-of-block function for aligned blocks.
 pub fn foreignAMsize() usize { 0usize }
 
 }

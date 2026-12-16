@@ -22,8 +22,8 @@
 //
 // THE QUEUE. Nodes are appended to a list under one lock, held only for the
 // append; the owner takes the whole list at once and writes it without the lock.
-// 'queued' counts the bytes of records not yet written and freed. Past
-// 'limit' (64 MB) a sender WAITS (a plain thread blocks; a behaviour blocks its
+// `queued` counts the bytes of records not yet written and freed. Past
+// `limit` (64 MB) a sender WAITS (a plain thread blocks; a behaviour blocks its
 // worker, since a record is delivered by a finalizer, and a finalizer cannot
 // pause): the one place a print waits, and only when the destination has
 // stalled for good measure. Nothing is dropped.
@@ -45,16 +45,16 @@
 // through it, and conestd's atexit flush waits for it.
 //
 // A PANIC'S FLUSH waits for PROGRESS, not for a count of sleeps: the owner bumps
-// an atomic counter ('coDelivered', the records that have reached the operating
+// an atomic counter (`coDelivered`, the records that have reached the operating
 // system) as it writes, and the panic returns as soon as the owner is idle. When
 // that counter has not moved for 500 ms (the owner is starved of the processor,
 // or stuck), a PANIC (op 3) WRITES THE QUEUE ITSELF, so that the lines nearest
-// the failure are not lost: the owner takes 'coWriteLock' before it takes the
+// the failure are not lost: the owner takes `coWriteLock` before it takes the
 // queue and holds it until that batch's last write, so the panic, which takes the
 // same lock (waiting for it up to the ceiling of 10 s in all), can never write
-// beside the owner. It then takes the queue under 'coLock', writes it on its own
+// beside the owner. It then takes the queue under `coLock`, writes it on its own
 // thread, and repeats until the queue is empty; the lock order is always
-// 'coWriteLock', then 'coLock'. It keeps the lock, so the owner writes no more,
+// `coWriteLock`, then `coLock`. It keeps the lock, so the owner writes no more,
 // and wakes a flush blocked in another thread. A panic raised by the owner's own
 // thread takes over nothing (it holds the lock), nor does one while a test holds
 // the destination (holdConsole: the simulated stalled reader). That write can itself
@@ -124,6 +124,7 @@ let coBufRecs: Atomic[u64];         // the records whose bytes are in that buffe
 let coTty: Atomic[bool];
 
 struct OwnerArg is Sendable {
+  /// Unused: the thread's argument must carry something.
   pub unused: usize;
 }
 
@@ -675,54 +676,58 @@ fn consoleOwnerStart() {
   cone_consoleInstall(&consoleTake as usize, &consoleTakeBytes as usize, &consoleControl as usize);
 }
 
-// For a test: the console's owner has been started in this process (it stays
-// up across finalAll)
+/// For a test: the console's owner has been started in this process (it stays
+/// up across finalAll)
 pub fn consoleStarted() bool {
   coStarted.load()
 }
 
-// For a test: the bytes the queue may hold before a sender waits
+/// For a test: the bytes the queue may hold before a sender waits
 pub fn setConsoleLimit(bytes: usize) {
   coLock.lock();
   coLimit.storeOrdered(bytes, MemOrder.Relaxed);
   coLock.unlock();
 }
 
-// For a test: the destination stalls (the owner writes nothing) until
-// releaseConsole
+/// For a test: the destination stalls (the owner writes nothing) until
+/// releaseConsole
 pub fn holdConsole() {
   coHold.store(1u32);
 }
 
+/// Lets the console's owner write again, after a test made it hold.
 pub fn releaseConsole() {
   coHold.store(0u32);
 }
 
-// For a test: the panic's wait gives up after 'stallMs' without progress or
-// 'ceilingMs' in all (0 for the default of either).
-//
-// This exists for tests only and is NOT a supported API: it is public only
-// because a test cannot yet reach a package's private code (testing.cone lists
-// that as not built). It goes away once tests can, and no manual or package
-// documentation names it.
+/// For a test: the panic's wait gives up after `stallMs` without progress or
+/// `ceilingMs` in all (0 for the default of either).
+///
+///
+/// This exists for tests only and is NOT a supported API: it is public only
+/// because a test cannot yet reach a package's private code (testing.cone lists
+/// that as not built). It goes away once tests can, and no manual or package
+/// documentation names it.
 pub fn setPanicWait(stallMs: u32, ceilingMs: u32) {
   coStallMs.store(stallMs);
   coCeilingMs.store(ceilingMs);
 }
 
-// A TEST HOOK, not part of the actors API, on the same terms as setPanicWait:
-// public only because a package's tests can't reach a private function yet, and
-// named in no manual or package documentation. The owner pauses once for 'ms'.
-// Mode 1: before it takes the writer's lock (a starved owner). Mode 2: after the
-// third record of a batch, holding the lock (and 200 ms before each take until then,
-// so that a batch of many gathers). Mode 3: holding the lock before its first
-// write (an owner wedged in a write)
+/// A TEST HOOK, not part of the actors API, on the same terms as setPanicWait:
+/// public only because a package's tests can't reach a private function yet, and
+/// named in no manual or package documentation.
+///
+/// The owner pauses once for `ms`.
+/// Mode 1: before it takes the writer's lock (a starved owner). Mode 2: after the
+/// third record of a batch, holding the lock (and 200 ms before each take until then,
+/// so that a batch of many gathers). Mode 3: holding the lock before its first
+/// write (an owner wedged in a write)
 pub fn setOwnerPause(mode: u32, ms: u32) {
   coPauseMs.store(ms);
   coPauseMode.store(mode);
 }
 
-// For a test: the bytes queued or being written now
+/// For a test: the bytes queued or being written now
 pub fn consoleQueued() usize {
   coLock.lock();
   let q = coQueued.loadOrdered(MemOrder.Relaxed);
