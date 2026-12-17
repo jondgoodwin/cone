@@ -231,9 +231,7 @@ int itypeHoldsNoBorrow(INode *type) {
         return itypeHoldsNoBorrow(((RefNode *)type)->vtexp);
     case PtrTag:
         if (noBorrowRegionOk) {
-            INode *pointee = itypeGetTypeDcl(((StarNode *)type)->vtexp);
-            Name *pname = pointee && pointee->tag == StructTag ? inodeGetName(pointee) : NULL;
-            if (pname && strcmp(&pname->namestr, "MemRegion") == 0)
+            if (coreIsRegion(itypeGetTypeDcl(((StarNode *)type)->vtexp)))
                 return 1;
         }
         return itypeHoldsNoBorrow(((StarNode *)type)->vtexp);
