@@ -66,6 +66,15 @@
 //! finalizes it and frees the cell; `remove` does both. A cell whose generation
 //! would wrap is retired for good and never reused.
 //!
+//! An entry has LEFT THE POOL before its `final` runs, and each entry is finalized exactly once: `remove`, `removeAt`,
+//! `free`, `freeAt`, `set`, `setAt` (and a DensePool's `clear`) move the value out and finish the pool's own
+//! bookkeeping, then finalize the moved value. So a `final` that holds the pool (by a raw pointer, or a shared
+//! reference) may add, which may grow the block, or remove entries, even its own (already gone: false). Two things
+//! follow: an entry a `final` adds may take the cell just freed (its generation is new, so old handles stay stale),
+//! and a `final` sees its value at another address than the one it had in the pool. In the pool's death the entries
+//! leave one by one, a GenPool's in cell order (a cell, once finalized, is dead for good), a DensePool's last row first;
+//! the entries a `final` adds then are finalized too, before the block goes.
+//!
 //! ONE THREAD AT A TIME. A pool does no locking: the thread that owns it adds,
 //! removes and looks entries up. A pool is Sendable where its entry type is, so
 //! it may then be moved, whole, to another thread or actor; the
