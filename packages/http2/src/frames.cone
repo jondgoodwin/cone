@@ -296,7 +296,7 @@ pub struct FrameHeader {
   }
 
   /// Write it into the first nine bytes of out, the reserved bit clear.
-  pub fn write(self: &, out: &mut Array[u8]) {
+  pub fn write(self: &, out: &uni Array[u8]) {
     out[0usize] = u8.from((length >> 16usize) & 0xFFusize);
     out[1usize] = u8.from((length >> 8usize) & 0xFFusize);
     out[2usize] = u8.from(length & 0xFFusize);
@@ -308,7 +308,7 @@ pub struct FrameHeader {
   fn has(self: &, flag: u8) bool {(flags & flag) != 0u8}
 }
 
-fn writeU32(b: &mut Array[u8], at: usize, v: u32) {
+fn writeU32(b: &uni Array[u8], at: usize, v: u32) {
   b[at] = u8.from(v >> 24u32);
   b[at + 1usize] = u8.from((v >> 16u32) & 0xFFu32);
   b[at + 2usize] = u8.from((v >> 8u32) & 0xFFu32);
@@ -645,7 +645,7 @@ pub struct FrameReader {
   ///
   /// The chain must be able to hold
   /// frameHeaderLen + maxFrameSize bytes.
-  pub fn next(self: &mut, input: &mut Chain) Parsed {
+  pub fn next(self: &uni, input: &uni Chain) Parsed {
     match failed {
       case let Some(e) {return Parsed.Failed(e);}
       case is None[FrameError] {}
@@ -760,11 +760,11 @@ pub struct FrameReader {
       // A CONTINUATION's payload is all fragment, copied straight onto the
       // block's
       if h.kind == typeContinuation {
-        match &mut pending {
+        match &uni pending {
           case let Some(b) {
             let old = b.fragments.len();
             b.fragments.resize(old + h.length, 0u8);
-            _ = input.copyOut(0usize, &mut b.fragments.viewMut()[old ..< old + h.length]);
+            _ = input.copyOut(0usize, &uni b.fragments.viewMut()[old ..< old + h.length]);
             b.continuations = b.continuations + 1usize;
           }
           case is None[Block] {}
@@ -821,7 +821,7 @@ pub struct FrameReader {
 
   // A whole DATA frame, its header consumed: the data copied into a buffer
   // of its own, the padding checked and dropped (section 6.1)
-  fn data(self: &mut, input: &mut Chain, h: FrameHeader) Parsed {
+  fn data(self: &uni, input: &uni Chain, h: FrameHeader) Parsed {
     var at = 0usize;
     var pad = 0usize;
     if h.has(flagPadded) {
@@ -847,7 +847,7 @@ pub struct FrameReader {
   // A stream error from the frame's header alone: the header consumed and
   // the payload skipped as it arrives. A DATA frame's length still counts
   // against the connection's window
-  fn refuse(self: &mut, input: &mut Chain, h: FrameHeader, code: ErrorCode, why: &'static str) Parsed {
+  fn refuse(self: &uni, input: &uni Chain, h: FrameHeader, code: ErrorCode, why: &'static str) Parsed {
     input.advance(frameHeaderLen);
     discard = h.length;
     let flow = if h.kind == typeData {h.length} else {0usize};
@@ -855,7 +855,7 @@ pub struct FrameReader {
   }
 
   // A connection error: reading ends, and every later call repeats it
-  fn fail(self: &mut, e: FrameError) Parsed {
+  fn fail(self: &uni, e: FrameError) Parsed {
     failed = Some[FrameError](e);
     Parsed.Failed(e)
   }
@@ -899,7 +899,7 @@ fn copyOutBuf(input: &Chain, at: usize, n: usize) Option[IoBuf] {
     else {return None[IoBuf];}
   };
   let room = buf.spare();
-  let k = input.copyOut(at, &mut room[0usize ..< n]);
+  let k = input.copyOut(at, &uni room[0usize ..< n]);
   buf.setLen(k);
   Some[IoBuf](buf)
 }
@@ -930,7 +930,7 @@ pub struct FrameWriter {
   pub fn isStarved(self: &) bool {w.starved()}
 
   /// The peer's SETTINGS_MAX_FRAME_SIZE arrived (the reader has checked it)
-  pub fn setPeerMaxFrameSize(self: &mut, n: usize) {peerMax = n;}
+  pub fn setPeerMaxFrameSize(self: &uni, n: usize) {peerMax = n;}
   /// Peer max frame size.
   pub fn peerMaxFrameSize(self: &) usize {peerMax}
 
@@ -943,7 +943,7 @@ pub struct FrameWriter {
   /// gather write; an empty Chain when none, and when the pool has refused a
   /// buffer (the frames are not all there: they go back to the pool and the
   /// connection can only end)
-  pub fn take(self: &mut) Chain {
+  pub fn take(self: &uni) Chain {
     control = 0usize;
     match w.tryFinish() {
       case let Some(all) {all}
@@ -958,7 +958,7 @@ pub struct FrameWriter {
   /// it set PADDED. The payload past the peer's SETTINGS_MAX_FRAME_SIZE is a
   /// program error (the connection sizes DATA to the windows and that), a
   /// panic.
-  pub fn data(self: &mut, stream: u32, data: IoBuf, endStream: bool, padding: usize = 0usize) {
+  pub fn data(self: &uni, stream: u32, data: IoBuf, endStream: bool, padding: usize = 0usize) {
     if stream == 0u32 {panic("http2: a DATA frame on stream 0");}
     let over = if padding > 0usize {padding + 1usize} else {0usize};
     if padding > 255usize || data.len() + over > peerMax {panic("http2: a DATA frame past the peer's SETTINGS_MAX_FRAME_SIZE, or padding past 255");}
@@ -973,7 +973,7 @@ pub struct FrameWriter {
   /// A HEADERS frame and as many CONTINUATIONs as the block needs at the
   /// peer's SETTINGS_MAX_FRAME_SIZE, back to back, END_HEADERS on the last.
   /// The block is copied in; `priority` sets PRIORITY, `padding` PADDED.
-  pub fn headers(self: &mut, stream: u32, block: &Array[u8], endStream: bool,
+  pub fn headers(self: &uni, stream: u32, block: &Array[u8], endStream: bool,
       priority: Option[PrioritySpec] = None, padding: usize = 0usize) {
     if stream == 0u32 {panic("http2: a HEADERS frame on stream 0");}
     var flags = if endStream {flagEndStream} else {0u8};
@@ -1042,7 +1042,7 @@ pub struct FrameWriter {
   }
 
   /// Rst stream.
-  pub fn rstStream(self: &mut, stream: u32, code: ErrorCode) bool {
+  pub fn rstStream(self: &uni, stream: u32, code: ErrorCode) bool {
     if !self.controlRoom() {return false;}
     self.header(4usize, typeRstStream, 0u8, stream);
     self.u32be(code.value());
@@ -1064,14 +1064,14 @@ pub struct FrameWriter {
   }
 
   /// Settings ack.
-  pub fn settingsAck(self: &mut) bool {
+  pub fn settingsAck(self: &uni) bool {
     if !self.controlRoom() {return false;}
     self.header(0usize, typeSettings, flagAck, 0u32);
     true
   }
 
   /// Ping.
-  pub fn ping(self: &mut, data: u64, ack: bool) bool {
+  pub fn ping(self: &uni, data: u64, ack: bool) bool {
     if !self.controlRoom() {return false;}
     self.header(8usize, typePing, if ack {flagAck} else {0u8}, 0u32);
     self.u32be(u32.from(data >> 32u64));
@@ -1080,7 +1080,7 @@ pub struct FrameWriter {
   }
 
   /// An increment of 0 or past 2^31-1 is a program error, a panic.
-  pub fn windowUpdate(self: &mut, stream: u32, increment: u32) bool {
+  pub fn windowUpdate(self: &uni, stream: u32, increment: u32) bool {
     if increment == 0u32 || increment > maxWindowSize {panic("http2: a WINDOW_UPDATE increment of 0 or past 2^31-1");}
     if !self.controlRoom() {return false;}
     self.header(4usize, typeWindowUpdate, 0u8, stream);
@@ -1090,7 +1090,7 @@ pub struct FrameWriter {
 
   /// GOAWAY is never refused: it is how a flood is answered. Debug data past
   /// what one frame holds is cut short.
-  pub fn goAway(self: &mut, lastStream: u32, code: ErrorCode, debug: &Array[u8]) {
+  pub fn goAway(self: &uni, lastStream: u32, code: ErrorCode, debug: &Array[u8]) {
     let n = if debug.len + 8usize <= peerMax {debug.len} else {peerMax - 8usize};
     self.header(8usize + n, typeGoAway, 0u8, 0u32);
     self.u32be(lastStream & maxStreamId);
@@ -1101,14 +1101,14 @@ pub struct FrameWriter {
 
   // ---- Packing ----
 
-  fn controlRoom(self: &mut) bool {
+  fn controlRoom(self: &uni) bool {
     if control >= maxControl {return false;}
     control = control + 1usize;
     true
   }
 
   // CONTINUATIONs for block[from..], each as long as the peer allows
-  fn continuations(self: &mut, stream: u32, block: &Array[u8], from: usize) {
+  fn continuations(self: &uni, stream: u32, block: &Array[u8], from: usize) {
     var at = from;
     while at < block.len {
       let n = if block.len - at < peerMax {block.len - at} else {peerMax};
@@ -1118,7 +1118,7 @@ pub struct FrameWriter {
     }
   }
 
-  fn header(self: &mut, length: usize, kind: u8, flags: u8, stream: u32) {
+  fn header(self: &uni, length: usize, kind: u8, flags: u8, stream: u32) {
     // The 24-bit length, the type, the flags, the stream with its reserved bit clear
     w.putUintBE(u64.from(length), 3usize);
     w.putBE[u8](kind);
@@ -1126,14 +1126,14 @@ pub struct FrameWriter {
     w.putBE[u32](stream & maxStreamId);
   }
 
-  fn byte(self: &mut, b: u8) {w.putByte(b);}
+  fn byte(self: &uni, b: u8) {w.putByte(b);}
 
-  fn u32be(self: &mut, v: u32) {w.putBE[u32](v);}
+  fn u32be(self: &uni, v: u32) {w.putBE[u32](v);}
 
-  fn bytes(self: &mut, b: &Array[u8]) {w.put(b);}
+  fn bytes(self: &uni, b: &Array[u8]) {w.put(b);}
 
-  fn zeros(self: &mut, n: usize) {w.repeat(0u8, n);}
+  fn zeros(self: &uni, n: usize) {w.repeat(0u8, n);}
 
   // A buffer of the caller's, a segment of its own after what is packed
-  fn segment(self: &mut, buf: IoBuf) {w.putBuf(buf);}
+  fn segment(self: &uni, buf: IoBuf) {w.putBuf(buf);}
 }
