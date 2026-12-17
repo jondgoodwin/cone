@@ -543,7 +543,7 @@ pub struct ConnectionCore {
 
   /// `setGuard` for a connection the server has given the id `id`: every packet
   /// carries it (and the guard bit) from now on, in place of the session.
-  pub fn setGuardWithId(self: &mut, g: Guard, id: u64) {
+  pub fn setGuardWithId(self: &uni, g: Guard, id: u64) {
     self.setGuard(g);
     wireId = id;
   }
@@ -553,7 +553,7 @@ pub struct ConnectionCore {
 
   /// The key-phase bit of the packets sent from now on (guarded connections only;
   /// the guard sees it in the header it authenticates). Nothing sets it yet.
-  pub fn setKeyPhase(self: &mut, on: bool) {keyPhase = on;}
+  pub fn setKeyPhase(self: &uni, on: bool) {keyPhase = on;}
 
   // The kind byte of a packet this connection sends
   fn kindByte(self: &, kind: u8) u8 {
@@ -564,7 +564,7 @@ pub struct ConnectionCore {
   }
 
   // A path challenge or answer: the 13-byte header, then the 8-byte token, sealed
-  fn pathPacket(self: &mut, kind: u8, token: u64) IoBuf {
+  fn pathPacket(self: &uni, kind: u8, token: u64) IoBuf {
     var w = streams.Writer.make(21usize);
     w.putBE[u32](protocolId);
     w.putByte(self.kindByte(kind));
@@ -575,13 +575,13 @@ pub struct ConnectionCore {
 
   /// A challenge for an address a packet came from: its token and the datagram
   /// to send there. The sender holds the token until it comes back.
-  pub fn pathChallenge(self: &mut) (u64, IoBuf) {
+  pub fn pathChallenge(self: &uni) (u64, IoBuf) {
     let token = pathRng.next();
     (token, self.pathPacket(kindPathChallenge, token))
   }
 
   /// The tokens of the answers received since the last call.
-  pub fn takePathAnswers(self: &mut) List[u64] {
+  pub fn takePathAnswers(self: &uni) List[u64] {
     var r = List[u64]();
     each t in pathAnswered.drain() { r.push(t); }
     r
@@ -592,7 +592,7 @@ pub struct ConnectionCore {
   /// Called when the handshake ends, before the first payload packet is built
   /// or read. The guard's overhead comes off every packet's room, so maxPacket
   /// holds for the whole datagram.
-  pub fn setGuard(self: &mut, g: Guard) {
+  pub fn setGuard(self: &uni, g: Guard) {
     guardOverhead = g.overhead();
     guard = Some[Guard](g);
     guarded = true;
@@ -681,7 +681,7 @@ pub struct ConnectionCore {
   /// False
   /// when the value is bigger than maxLatest() or the connection already has
   /// maxStreams() streams.
-  pub fn sendLatest(self: &mut, stream: u16, data: Bytes) bool {
+  pub fn sendLatest(self: &uni, stream: u16, data: Bytes) bool {
     if state != CoreState.Active || data.len() > self.maxLatest() {return false;}
     var k = self.findOut(stream);
     if k == notFound {
@@ -690,7 +690,7 @@ pub struct ConnectionCore {
       k = nOuts;
       nOuts = nOuts + 1usize;
     }
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     s.data = Some[Bytes](data);
     if !s.pending {
       s.pending = true;
@@ -702,7 +702,7 @@ pub struct ConnectionCore {
   /// How much a stream's waiting value counts when a packet has room for only
   /// some: its priority grows by `weight` with every packet it waits through,
   /// and the highest goes first. 1 for a stream not set.
-  pub fn setStreamWeight(self: &mut, stream: u16, weight: u32) {
+  pub fn setStreamWeight(self: &uni, stream: u16, weight: u32) {
     var k = self.findOut(stream);
     if k == notFound {
       if nOuts >= maxStreams {return;}
@@ -723,7 +723,7 @@ pub struct ConnectionCore {
   /// its wire sequence, so the receiver takes the new cell's first value as
   /// newer than the old one's last. False, and nothing bound, when the cell takes
   /// values longer than maxLatest() or the connection already has maxStreams().
-  pub fn bindLatest(self: &mut, stream: u16, cell: LatestReader, weight: u32) bool {
+  pub fn bindLatest(self: &uni, stream: u16, cell: LatestReader, weight: u32) bool {
     if state != CoreState.Active || cell.capacity() > self.maxLatest() {return false;}
     var k = self.findOut(stream);
     if k == notFound {
@@ -732,7 +732,7 @@ pub struct ConnectionCore {
       k = nOuts;
       nOuts = nOuts + 1usize;
     }
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     if s.pending {
       s.pending = false;
       s.data = None[Bytes];
@@ -753,10 +753,10 @@ pub struct ConnectionCore {
 
   /// Let go of a stream's cell: the stream is sendLatest's again, and what was
   /// last sent stays the receiver's newest. False when it was not bound.
-  pub fn unbindLatest(self: &mut, stream: u16) bool {
+  pub fn unbindLatest(self: &uni, stream: u16) bool {
     let k = self.findOut(stream);
     if k == notFound {return false;}
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     match &s.cell {
       case is Some[LatestReader] {}
       else { return false; }
@@ -792,7 +792,7 @@ pub struct ConnectionCore {
   /// when the stream is not bound to a cell; another call moves the clock to
   /// another stream or the spread to another; unbindLatest of the clock stream
   /// ends it.
-  pub fn followCell(self: &mut, stream: u16, spreadMs: u32) bool {
+  pub fn followCell(self: &uni, stream: u16, spreadMs: u32) bool {
     let k = self.findOut(stream);
     if k == notFound {return false;}
     match &outs[k].cell {
@@ -816,7 +816,7 @@ pub struct ConnectionCore {
   // Where this poll's look at the cells leaves the next one: free-running, an
   // interval from now; or, with a clock stream (followCell), on the lattice of
   // its writes
-  fn nextLook(self: &mut, t: i64) i64 {
+  fn nextLook(self: &uni, t: i64) i64 {
     let iv = self.interval();
     if clockIdx == notFound {return t + iv;}
     var step = lockP;
@@ -1037,7 +1037,7 @@ pub struct ConnectionCore {
   /// Move time on to `now`: appends to `out` the packets to send (none, one,
   /// or the disconnect copies) and to `events` what happened. Call it when
   /// nextDeadline says, after a packet arrives, and after sending.
-  pub fn poll(self: &mut, now: Instant, out: &mut Packets, events: &mut List[CoreEvent]) {
+  pub fn poll(self: &uni, now: Instant, out: &uni Packets, events: &uni List[CoreEvent]) {
     let t = now.nanos();
     if state == CoreState.Closed {return;}
     if pathToAnswer.len() > 0usize {
@@ -1089,7 +1089,7 @@ pub struct ConnectionCore {
   // has stayed under the limit for 'penalty', which doubles (up to a minute)
   // when conditions turn bad again soon after being good, and halves (down to
   // a second) for every ten seconds spent good
-  fn updateMode(self: &mut, t: i64) {
+  fn updateMode(self: &uni, t: i64) {
     if !hasRtt {return;}
     let over = srtt > cfg.badRttMs * msNs;
     if good {
@@ -1126,7 +1126,7 @@ pub struct ConnectionCore {
   // Building a packet
   // ------------------------------------------------------------------
 
-  fn disconnectPacket(self: &mut) IoBuf {
+  fn disconnectPacket(self: &uni) IoBuf {
     var w = streams.Writer.make(13usize);
     w.putBE[u32](protocolId);
     w.putByte(self.kindByte(kindDisconnect));
@@ -1323,7 +1323,7 @@ pub struct ConnectionCore {
   /// packet of this session, malformed. A good one is acted on: its
   /// acknowledgements, its reliable messages (given to `events` in order) and
   /// its latest-wins values (given if newer than any delivered)
-  pub fn receive(self: &mut, dg: &Bytes, now: Instant, events: &mut List[CoreEvent]) bool {
+  pub fn receive(self: &uni, dg: &Bytes, now: Instant, events: &uni List[CoreEvent]) bool {
     if state != CoreState.Active {return false;}
     if guarded {
       // Open it first: nothing of the packet is believed, or answered, until
@@ -1331,7 +1331,7 @@ pub struct ConnectionCore {
       // is read as a plain packet, the header in front of the opened body
       let data = dg.view();
       var c = streams.ByteCursor.over(data);
-      let Some(kind) = readPrefix(&mut c, protocolId, wireId, true) else {
+      let Some(kind) = readPrefix(&uni c, protocolId, wireId, true) else {
         st.packetsInvalid = st.packetsInvalid + 1u64;
         return false;
       };
@@ -1341,7 +1341,7 @@ pub struct ConnectionCore {
         return false;
       }
       var opened: Option[List[u8]] = None[List[u8]];
-      match &mut guard {
+      match &uni guard {
         case let &mut Some[Guard](g) {
           opened = g.open(&data[0usize ..< hlen], &data[hlen ..< data.len]);
         }

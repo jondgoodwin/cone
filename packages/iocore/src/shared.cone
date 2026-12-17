@@ -386,7 +386,7 @@ pub struct Shared is Move, Sendable {
     let epoch = self.askCancelEpoch(h, write);
     self.unlock(h);
     var n = 0usize;
-    var p = askWaiting(self, h, write, &mut n, epoch, true);
+    var p = askWaiting(self, h, write, &uni n, epoch, true);
     while p as usize != 0usize {
       let next = (*p).hnext;
       (*p).hnext = null;
@@ -506,7 +506,7 @@ pub struct Shared is Move, Sendable {
   /// aborts them, their completions answered by `udpCompleted`. False if h is
   /// not published, or is the Loop's (WHOSE A HANDLE IS). The caller then
   /// closes the OS handle and retires h.
-  pub fn unpublish(self: &, h: Handle, out: &mut List[*OpCore]) bool {
+  pub fn unpublish(self: &, h: Handle, out: &uni List[*OpCore]) bool {
     let e = self.entry(h.index);
     if h.isNone() || e as usize == 0usize {return false;}
     if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) != h.gen {return false;}
@@ -604,7 +604,7 @@ pub struct Shared is Move, Sendable {
   /// appended to out; Windows, aborted and answered by `udpCompleted`. False,
   /// nothing done, for a handle not published, not worker-side, or the Loop's.
   /// Any thread; takes the entry exclusive.
-  pub fn closeSocket(self: &, h: Handle, abort: bool, out: &mut List[*OpCore]) bool {
+  pub fn closeSocket(self: &, h: Handle, abort: bool, out: &uni List[*OpCore]) bool {
     if !self.lock(h) {return false;}
     let e = self.entry(h.index);
     let mine = (*e).owner != ownLoop && (*e).worker != 0u8;
@@ -616,7 +616,7 @@ pub struct Shared is Move, Sendable {
   // h's entry e, held exclusive and not the Loop's: unpublished, its socket
   // closed, its index retired. The index goes back now, or (Windows) when the
   // last completion the kernel holds for it is taken
-  fn closeHeld(self: &, e: *SEntry, h: Handle, abort: bool, out: &mut List[*OpCore]) {
+  fn closeHeld(self: &, e: *SEntry, h: Handle, abort: bool, out: &uni List[*OpCore]) {
     let raw = (*e).raw;
     let kind = (*e).kind;
     let stream = kind == hSocket;
@@ -647,7 +647,7 @@ pub struct Shared is Move, Sendable {
   /// What waits
   /// on one: Linux, answered Cancelled and appended to out; Windows, aborted by
   /// the close and answered by `udpCompleted`. Any thread.
-  pub fn closeMade(self: &, out: &mut List[*OpCore]) {
+  pub fn closeMade(self: &, out: &uni List[*OpCore]) {
     if at == 0usize {return;}
     let s = at as *Slab;
     lockList(s);
@@ -733,7 +733,7 @@ pub struct Shared is Move, Sendable {
         // reported at once. A system that refuses the option connects as usual
         var rto = Array[u16, 2]() <- 0xFFFFu16, 0x00FEu16;
         var got = 0u32;
-        WSAIoctl(s, sioTcpInitialRto, &mut rto as *u8, 4u32, null, 0u32, &mut got, null, null);
+        WSAIoctl(s, sioTcpInitialRto, &mut rto as *u8, 4u32, null, 0u32, &uni got, null, null);
       }
       var here = addr.wildcard();
       var failed = 0u32;
@@ -917,7 +917,7 @@ pub struct Shared is Move, Sendable {
     let port = self.tablePort();
     if port == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidHandle);}
     var packet = 0usize;
-    if NtCreateWaitCompletionPacket(&mut packet, genericAll, null) != 0i32 {
+    if NtCreateWaitCompletionPacket(&uni packet, genericAll, null) != 0i32 {
       return answeredHere(p, diag.outcomeFailed, 0usize, GetLastError());
     }
     mem.atomicAdd[u32](&(*e).held as *u32, 1u32, MemOrder.Relaxed);
@@ -964,7 +964,7 @@ pub struct Shared is Move, Sendable {
   // ended: its exit code is the count, the first wait to ask answers Done and the rest fail errorNoChildren,
   // as a reaped child's do on Linux. The kernel writes nothing to a wait packet's OVERLAPPED, so
   // finishCompleted is not used
-  fn childCompleted(self: &, p: *OpCore, out: &mut List[*OpCore]) {
+  fn childCompleted(self: &, p: *OpCore, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -979,7 +979,7 @@ pub struct Shared is Move, Sendable {
       var ec = 0u32;
       if (*e).waited != 0u8 {
         answeredHere(p, diag.outcomeFailed, 0usize, errorNoChildren);
-      } else if GetExitCodeProcess((*e).raw, &mut ec) == 0i32 {
+      } else if GetExitCodeProcess((*e).raw, &uni ec) == 0i32 {
         answeredHere(p, diag.outcomeFailed, 0usize, GetLastError());
       } else {
         (*e).waited = 1u8;
@@ -1019,7 +1019,7 @@ pub struct Shared is Move, Sendable {
   }
 
   // Windows: the worker port's completion of an AcceptEx (r.handle its listener)
-  fn acceptCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+  fn acceptCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -1037,7 +1037,7 @@ pub struct Shared is Move, Sendable {
   }
 
   // Windows: the worker port's completion of a ConnectEx (r.handle its socket)
-  fn connectCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+  fn connectCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -1693,7 +1693,7 @@ pub struct Shared is Move, Sendable {
 
   // Entry e's receives (or sends) tried in order, until one would block; e
   // held exclusive (Linux)
-  fn drainWaits(self: &, e: *SEntry, reads: bool, out: &mut List[*OpCore]) {
+  fn drainWaits(self: &, e: *SEntry, reads: bool, out: &uni List[*OpCore]) {
     while true {
       let p = if reads {(*e).rwait} else {(*e).swait};
       if p as usize == 0usize {break;}
@@ -1734,7 +1734,7 @@ pub struct Shared is Move, Sendable {
   /// out. A record started under the shared lock and not yet listed
   /// (STARTED UNDER THE SHARED LOCK) is not answered here when this completion
   /// wins its word: `listStarted` answers it. A no-op on Linux.
-  pub fn udpCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+  pub fn udpCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
@@ -1820,7 +1820,8 @@ pub struct Shared is Move, Sendable {
     }
     if mem.atomicLoad[u32](&r.ustate as *u32, MemOrder.Acquire) != usCompleted {return issueNot;}
     // A spared operation (see 'udpCompleted') whose abort came before it was listed: listed and started again
-    if isSpared(r, r.stashBytes) {
+    let stashed = r.stashBytes;
+    if isSpared(r, stashed) {
       let e = self.entry(h.index);
       self.acquire(e);
       if r.asked == askedNone && (*e).closing == 0u8
@@ -1937,7 +1938,7 @@ pub struct Shared is Move, Sendable {
   /// End every record waiting on one side of h (its writes, or its reads) whose group is cancelled, as
   /// `endWaiting` ends one: by its group's own cancel or deadline, or an ancestor's up to a shield. A record
   /// with no group, or a live one, is left. Any thread; takes the entry exclusive; nothing for a handle gone.
-  pub fn endCancelled(self: &, h: Handle, write: bool, out: &mut List[*OpCore]) {
+  pub fn endCancelled(self: &, h: Handle, write: bool, out: &uni List[*OpCore]) {
     if !self.lock(h) {return;}
     let e = self.entry(h.index);
     var p = if write {(*e).swait} else {(*e).rwait};
@@ -2009,7 +2010,7 @@ pub struct Shared is Move, Sendable {
 
   // The end of record p, listed in h's entry e, which is held exclusive: what 'endWaiting' does on each
   // system. True when the handle went with it (Linux: a connect's, whose socket was only for it)
-  fn endListed(self: &, e: *SEntry, h: Handle, p: *OpCore, why: u32, out: &mut List[*OpCore]) bool {
+  fn endListed(self: &, e: *SEntry, h: Handle, p: *OpCore, why: u32, out: &uni List[*OpCore]) bool {
     let r = p as &mut OpCore;
     // A group that ended by its deadline ends its operations TimedOut, as the Loop's own timers do
     var byDeadline = why == diag.outcomeTimedOut;
@@ -2147,7 +2148,7 @@ fn unlistWait(e: *SEntry, p: *OpCore) {
 // answers it ('udpCompleted'). A child's wait is the exception: its packet is taken back (winCancelChild),
 // and the ones that came back are answered here, so the chain returned holds them, as on Linux. 'n' is how
 // many were asked. A handle that names nothing: null
-fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize, epoch: u32, asked: bool) *OpCore {
+fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &uni usize, epoch: u32, asked: bool) *OpCore {
   if !sh.lock(h) {return null;}
   let e = sh.entry(h.index);
   var head = if write {(*e).swait} else {(*e).rwait};
@@ -2586,11 +2587,11 @@ fn lxConnected(p: *OpCore, raw: usize, now: Instant) u32 {
   let r = p as &mut OpCore;
   var err = 0i32;
   var len = 4i32;
-  if getsockopt(raw, solSocketLx, soError, &mut err as *u8, &mut len) != 0i32 {err = lastErrno();}
+  if getsockopt(raw, solSocketLx, soError, &mut err as *u8, &uni len) != 0i32 {err = lastErrno();}
   if err == 0i32 {
     var a = Array[u8, 28]() <- fill 0u8;
     var alen = 28i32;
-    if getpeername(raw, &mut a as *u8, &mut alen) != 0i32 {
+    if getpeername(raw, &mut a as *u8, &uni alen) != 0i32 {
       if lastErrno() == enotconn {return issueNot;}
       err = lastErrno();
     }
