@@ -266,7 +266,15 @@ pub fn retokenize(tokens: &List[Tok]) List[Word] {
     tks[lastIdx].ws = token.ws;
     var j = 0usize;
     while j < tks.len() {
-      let tk = &uni tks.viewUni()[j] as *Tok as &uni Tok;
+      // the neighbours are read before `tk` takes the token, so the list is not lent twice
+      let nTks = tks.len();
+      var between = false;
+      if j > 0usize && j + 1usize < nTks && tks[j].text.view() == "2" {
+        let before = lastChar(tks[j - 1usize].text.view());
+        let after = firstChar(tks[j + 1usize].text.view());
+        between = isLetterCp(cp(before.view())) && isLetterCp(cp(after.view()));
+      }
+      let tk = &uni tks.viewUni()[j];
       if tk.hasAlias || tk.hasPs {
         // nothing
       } else if tk.tag.view() == "$" && isCurrencySymbol(tk.text.view()) {
@@ -286,16 +294,12 @@ pub fn retokenize(tokens: &List[Tok]) List[Word] {
       } else if currency.len() > 0usize {
         if tk.tag.view() != "CD" {
           currency = String();
-        } else if j + 1usize == tks.len() && (i + 1usize == tokens.len() || tokens[i + 1usize].tag.view() != "CD") {
+        } else if j + 1usize == nTks && (i + 1usize == tokens.len() || tokens[i + 1usize].tag.view() != "CD") {
           tk.currency = currency.clone();
         }
-      } else if j > 0usize && j + 1usize < tks.len() && tk.text.view() == "2" {
-        let before = lastChar(tks[j - 1usize].text.view());
-        let after = firstChar(tks[j + 1usize].text.view());
-        if isLetterCp(cp(before.view())) && isLetterCp(cp(after.view())) {
-          tk.spoken = String.from("to");
-          tk.hasAlias = true;
-        }
+      } else if between {
+        tk.spoken = String.from("to");
+        tk.hasAlias = true;
       }
       j = j + 1usize;
     }
