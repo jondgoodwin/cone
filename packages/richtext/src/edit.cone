@@ -81,7 +81,7 @@ pub struct RichCore {
 pub const NO_BLOCK = 18446744073709551615usize;
 
 /// A change replaced `rem` blocks at `first` by `ins` blocks: widen the dirty window to hold it.
-pub fn markDirty(core: &uni RichCore, first: usize, rem: usize, ins: usize) {
+pub fn markDirty(core: &mut RichCore, first: usize, rem: usize, ins: usize) {
   if core.dirtyLo == NO_BLOCK {
     core.dirtyLo = first;
     core.dirtyHi = first + ins;
@@ -103,7 +103,7 @@ fn oneBlock(b: Block) List[Block] {
 
 /// Replaces `count` blocks at `first` by copies of the blocks of `repl`. The blocks after them
 /// move by swaps, not copies.
-pub fn spliceBlocks(blocks: &uni List[Block], first: usize, count: usize, repl: List[Block]) {
+pub fn spliceBlocks(blocks: &mut List[Block], first: usize, count: usize, repl: List[Block]) {
   let n = repl.len();
   if n > count {
     let diff = n - count;
@@ -137,15 +137,15 @@ pub fn spliceBlocks(blocks: &uni List[Block], first: usize, count: usize, repl: 
 /// Runs an undo command on the document: forwards (redo), or backwards when `undoing`, putting the
 /// selection back as it was before or after the edit. This is what the editor's `undo` and `redo`
 /// hand to the history.
-pub fn applyBlockEdit(core: &uni RichCore, c: &BlockEdit, undoing: bool) {
+pub fn applyBlockEdit(core: &mut RichCore, c: &BlockEdit, undoing: bool) {
   if undoing {
     markDirty(core, c.first, c.inserted.len(), c.removed.len());
-    spliceBlocks(&uni core.blocks, c.first, c.inserted.len(), cloneBlocks(&c.removed, 0usize, c.removed.len()));
+    spliceBlocks(&mut core.blocks, c.first, c.inserted.len(), cloneBlocks(&c.removed, 0usize, c.removed.len()));
     core.anchor = c.before.anchor;
     core.head = c.before.head;
   } else {
     markDirty(core, c.first, c.removed.len(), c.inserted.len());
-    spliceBlocks(&uni core.blocks, c.first, c.removed.len(), cloneBlocks(&c.inserted, 0usize, c.inserted.len()));
+    spliceBlocks(&mut core.blocks, c.first, c.removed.len(), cloneBlocks(&c.inserted, 0usize, c.inserted.len()));
     core.anchor = c.after.anchor;
     core.head = c.after.head;
   }
@@ -153,7 +153,7 @@ pub fn applyBlockEdit(core: &uni RichCore, c: &BlockEdit, undoing: bool) {
 }
 
 // History's merge: typing continues typing in the same block
-fn mergeBlockEdit(prev: &uni BlockEdit, next: &BlockEdit) bool {
+fn mergeBlockEdit(prev: &mut BlockEdit, next: &BlockEdit) bool {
   if prev.first == next.first && prev.inserted.len() == 1usize && next.removed.len() == 1usize && next.inserted.len() == 1usize
       && prev.removed.len() == 1usize {
     prev.inserted = cloneBlocks(&next.inserted, 0usize, 1usize);
@@ -223,7 +223,7 @@ pub struct RichEditor {
 
   /// Adds an image to the document's table and answers its number plus 1: the value to give
   /// `insertImage` (and `Style.image`).
-  pub fn addImage(self: &uni, info: ImageInfo) u32 {
+  pub fn addImage(self: &mut, info: ImageInfo) u32 {
     core.images.push(info);
     u32.from(core.images.len())
   }
@@ -233,7 +233,7 @@ pub struct RichEditor {
   /// Moves the head to `p` (a character boundary of an existing block), and the anchor too unless
   /// `extend`, which grows the selection. Clears the pending style and ends a run of typing, so the
   /// next typing is its own undo step.
-  pub fn setCaret(self: &uni, p: Pos, extend: bool) {
+  pub fn setCaret(self: &mut, p: Pos, extend: bool) {
     core.head = p;
     if !extend { core.anchor = p; }
     pendingSet = false;
@@ -241,7 +241,7 @@ pub struct RichEditor {
   }
 
   /// Selects the whole document: the anchor at the start, the head at the end.
-  pub fn selectAll(self: &uni) {
+  pub fn selectAll(self: &mut) {
     core.anchor = pos(0usize, 0usize);
     core.head = pos(core.blocks.len() - 1usize, core.blocks[core.blocks.len() - 1usize].text.len());
     pendingSet = false;
@@ -250,7 +250,7 @@ pub struct RichEditor {
   /// Moves the caret left (`dir` below 0) or right by one character, or one word if `byWord`,
   /// across block boundaries; `extend` grows the selection instead of collapsing it. Without
   /// `extend`, a selection collapses to the edge it moves toward.
-  pub fn moveHorizontal(self: &uni, dir: i32, byWord: bool, extend: bool) {
+  pub fn moveHorizontal(self: &mut, dir: i32, byWord: bool, extend: bool) {
     // a selection collapses to the edge it moves toward
     if !extend && hasSelection() {
       let p = if dir < 0i32 { lo() } else { hi() };
@@ -282,9 +282,9 @@ pub struct RichEditor {
   }
 
   // Record the window (now 'newCount' blocks) as one command
-  fn commit(self: &uni, win: EditWindow, newCount: usize, tag: u32, merging: bool) {
+  fn commit(self: &mut, win: EditWindow, newCount: usize, tag: u32, merging: bool) {
     let first, removed, before = win.(first, removed, before);
-    markDirty(&uni core, first, removed.len(), newCount);
+    markDirty(&mut core, first, removed.len(), newCount);
     let cmd = BlockEdit(first, removed, cloneBlocks(&core.blocks, first, newCount), before,
       Sel(core.anchor, core.head));
     core.version = core.version + 1u64;
@@ -293,18 +293,17 @@ pub struct RichEditor {
 
   // Delete the selection inside an open window; leaves the caret where it was. Returns the number of
   // blocks the window now holds
-  fn deleteSelectionRaw(self: &uni) usize {
+  fn deleteSelectionRaw(self: &mut) usize {
     let a = lo();
     let z = hi();
     if a.block == z.block {
-      deleteInBlock(&uni core.blocks.viewUni()[a.block], a.off, z.off);
+      deleteInBlock(&mut core.blocks[a.block], a.off, z.off);
     } else {
       // the front of the first block, the back of the last
-      let tail = splitBlockAt(&uni core.blocks.viewUni()[z.block], z.off);
-      let delLen = core.blocks[a.block].text.len();
-      deleteInBlock(&uni core.blocks.viewUni()[a.block], a.off, delLen);
-      appendBlock(&uni core.blocks.viewUni()[a.block], &tail);
-      spliceBlocks(&uni core.blocks, a.block + 1usize, z.block - a.block, List[Block]());
+      let tail = splitBlockAt(&mut core.blocks[z.block], z.off);
+      deleteInBlock(&mut core.blocks[a.block], a.off, core.blocks[a.block].text.len());
+      appendBlock(&mut core.blocks[a.block], &tail);
+      spliceBlocks(&mut core.blocks, a.block + 1usize, z.block - a.block, List[Block]());
     }
     core.anchor = a;
     core.head = a;
@@ -316,7 +315,7 @@ pub struct RichEditor {
   /// Inserts text at the caret, replacing the selection. Each `\n` in `s` starts a new block. The text
   /// takes the pending style, else the style of the character before the caret. A short typed
   /// character (not a space or a newline) merges into the previous typing as one undo step.
-  pub fn insertText(self: &uni, s: &str) {
+  pub fn insertText(self: &mut, s: &str) {
     if s.len() == 0usize { return; }
     let a = lo();
     let z = hi();
@@ -333,13 +332,13 @@ pub struct RichEditor {
       if i == s.len() || s[i] == 10u8 {
         if i > segStart {
           let seg = s.slice(segStart, i);
-          insertInBlock(&uni core.blocks.viewUni()[p.block], p.off, seg, style);
+          insertInBlock(&mut core.blocks[p.block], p.off, seg, style);
           p.off = p.off + seg.len();
         }
         if i < s.len() {
           // a line break
-          let tail = splitBlockAt(&uni core.blocks.viewUni()[p.block], p.off);
-          spliceBlocks(&uni core.blocks, p.block + 1usize, 0usize, oneBlock(tail));
+          let tail = splitBlockAt(&mut core.blocks[p.block], p.off);
+          spliceBlocks(&mut core.blocks, p.block + 1usize, 0usize, oneBlock(tail));
           count = count + 1usize;
           p = pos(p.block + 1usize, 0usize);
         }
@@ -358,13 +357,13 @@ pub struct RichEditor {
   /// Backspace: deletes the selection, or the character before the caret; at the start of a block
   /// that is not a plain paragraph it makes the block a paragraph; at the start of a paragraph it
   /// joins the block to the one before.
-  pub fn backspace(self: &uni) {
+  pub fn backspace(self: &mut) {
     if hasSelection() { deleteSelection(); return; }
     let p = core.head;
     if p.off > 0usize {
       let win = begin(p.block, 1usize);
       let from = prevCharOff(core.blocks[p.block].text.view(), p.off);
-      deleteInBlock(&uni core.blocks.viewUni()[p.block], from, p.off);
+      deleteInBlock(&mut core.blocks[p.block], from, p.off);
       core.head = pos(p.block, from);
       core.anchor = core.head;
       pendingSet = false;
@@ -378,8 +377,8 @@ pub struct RichEditor {
       let win = begin(p.block - 1usize, 2usize);
       let at = core.blocks[p.block - 1usize].text.len();
       let tail = cloneBlock(&core.blocks[p.block]);
-      appendBlock(&uni core.blocks.viewUni()[p.block - 1usize], &tail);
-      spliceBlocks(&uni core.blocks, p.block, 1usize, List[Block]());
+      appendBlock(&mut core.blocks[p.block - 1usize], &tail);
+      spliceBlocks(&mut core.blocks, p.block, 1usize, List[Block]());
       core.head = pos(p.block - 1usize, at);
       core.anchor = core.head;
       commit(win, 1usize, RT_TAG_OTHER, false);
@@ -388,27 +387,27 @@ pub struct RichEditor {
 
   /// Delete: deletes the selection, or the character after the caret; at the end of a block it
   /// joins the next block to it.
-  pub fn deleteForward(self: &uni) {
+  pub fn deleteForward(self: &mut) {
     if hasSelection() { deleteSelection(); return; }
     let p = core.head;
     let t = core.blocks[p.block].text.len();
     if p.off < t {
       let win = begin(p.block, 1usize);
       let to = nextCharOff(core.blocks[p.block].text.view(), p.off);
-      deleteInBlock(&uni core.blocks.viewUni()[p.block], p.off, to);
+      deleteInBlock(&mut core.blocks[p.block], p.off, to);
       commit(win, 1usize, RT_TAG_DELETE, true);
     } else if p.block + 1usize < core.blocks.len() {
       let win = begin(p.block, 2usize);
       let tail = cloneBlock(&core.blocks[p.block + 1usize]);
-      appendBlock(&uni core.blocks.viewUni()[p.block], &tail);
-      spliceBlocks(&uni core.blocks, p.block + 1usize, 1usize, List[Block]());
+      appendBlock(&mut core.blocks[p.block], &tail);
+      spliceBlocks(&mut core.blocks, p.block + 1usize, 1usize, List[Block]());
       commit(win, 1usize, RT_TAG_OTHER, false);
     }
   }
 
   /// Deletes the selected text, joining the first and last blocks it touches. Does nothing with no
   /// selection.
-  pub fn deleteSelection(self: &uni) {
+  pub fn deleteSelection(self: &mut) {
     if !hasSelection() { return; }
     let a = lo();
     let z = hi();
@@ -421,7 +420,7 @@ pub struct RichEditor {
   /// Enter: replaces the selection by a block break, splitting the block at the caret (the new block
   /// is a paragraph if a heading was split). Enter on an empty list item makes it one level
   /// shallower, or a paragraph at the outermost level.
-  pub fn enter(self: &uni) {
+  pub fn enter(self: &mut) {
     let a = lo();
     let z = hi();
     let win = begin(a.block, z.block - a.block + 1usize);
@@ -434,9 +433,9 @@ pub struct RichEditor {
       else { core.blocks[p.block].kind = BK_PARA; }
     } else {
       let style = if pendingSet { pending } else { styleAt(b, p.off) };
-      var tail = splitBlockAt(&uni core.blocks.viewUni()[p.block], p.off);
+      var tail = splitBlockAt(&mut core.blocks[p.block], p.off);
       if core.blocks[p.block].isHeading() { tail.kind = BK_PARA; }
-      spliceBlocks(&uni core.blocks, p.block + 1usize, 0usize, oneBlock(tail));
+      spliceBlocks(&mut core.blocks, p.block + 1usize, 0usize, oneBlock(tail));
       core.head = pos(p.block + 1usize, 0usize);
       core.anchor = core.head;
       pending = style;
@@ -451,12 +450,12 @@ pub struct RichEditor {
   /// Toggles bold, italic or underline (`kind` is `OP_BOLD`, `OP_ITALIC` or `OP_UNDERLINE`): on over
   /// the selection, or off if all of it has it already. With no selection it sets the pending style
   /// for what is typed next.
-  pub fn toggleStyle(self: &uni, kind: u32) {
+  pub fn toggleStyle(self: &mut, kind: u32) {
     var op = StyleOp(kind, true, 0.0, 0u32);
     if !hasSelection() {
       var s = if pendingSet { pending } else { styleAt(&core.blocks[core.head.block], core.head.off) };
       op.on = !hasOp(&s, &op);
-      applyOp(&uni s, &op);
+      applyOp(&mut s, &op);
       pending = s;
       pendingSet = true;
       return;
@@ -478,10 +477,10 @@ pub struct RichEditor {
 
   /// Sets an attribute (size, colour, link, or any other `StyleOp`) over the selection. With no
   /// selection it sets the pending style for what is typed next.
-  pub fn styleSelection(self: &uni, op: &StyleOp) {
+  pub fn styleSelection(self: &mut, op: &StyleOp) {
     if !hasSelection() {
       var s = if pendingSet { pending } else { styleAt(&core.blocks[core.head.block], core.head.off) };
-      applyOp(&uni s, op);
+      applyOp(&mut s, op);
       pending = s;
       pendingSet = true;
       return;
@@ -493,7 +492,7 @@ pub struct RichEditor {
     while bi <= z.block {
       let from = if bi == a.block { a.off } else { 0usize };
       let to = if bi == z.block { z.off } else { core.blocks[bi].text.len() };
-      styleRange(&uni core.blocks.viewUni()[bi], from, to, op);
+      styleRange(&mut core.blocks[bi], from, to, op);
       bi = bi + 1usize;
     }
     commit(win, z.block - a.block + 1usize, RT_TAG_FORMAT, false);
@@ -502,7 +501,7 @@ pub struct RichEditor {
 
   /// Sets the kind (one of the `BK_` constants) of the blocks the selection touches. A block that
   /// is not a list item goes back to depth 0.
-  pub fn setBlockKind(self: &uni, kind: u32) {
+  pub fn setBlockKind(self: &mut, kind: u32) {
     let a = lo();
     let z = hi();
     let win = begin(a.block, z.block - a.block + 1usize);
@@ -518,7 +517,7 @@ pub struct RichEditor {
 
   /// Makes the blocks the selection touches a list of this kind (`BK_BULLET` or `BK_NUMBER`), or
   /// paragraphs again when they all are one already.
-  pub fn toggleList(self: &uni, kind: u32) {
+  pub fn toggleList(self: &mut, kind: u32) {
     let a = lo();
     let z = hi();
     var all = true;
@@ -532,7 +531,7 @@ pub struct RichEditor {
 
   /// Makes the list items the selection touches deeper (`delta` above 0) or shallower (below 0),
   /// between depth 0 and 5. Blocks that are not list items are left alone.
-  pub fn indent(self: &uni, delta: i32) {
+  pub fn indent(self: &mut, delta: i32) {
     let a = lo();
     let z = hi();
     let win = begin(a.block, z.block - a.block + 1usize);
@@ -551,7 +550,7 @@ pub struct RichEditor {
 
   /// Sets the list depth of the list items the selection touches. Blocks that are not list items
   /// are left alone.
-  pub fn setListDepth(self: &uni, depth: u32) {
+  pub fn setListDepth(self: &mut, depth: u32) {
     let a = lo();
     let z = hi();
     let win = begin(a.block, z.block - a.block + 1usize);
@@ -565,7 +564,7 @@ pub struct RichEditor {
   }
 
   /// Sets the alignment (one of the `AL_` constants) of the blocks the selection touches.
-  pub fn setAlign(self: &uni, align: u32) {
+  pub fn setAlign(self: &mut, align: u32) {
     let a = lo();
     let z = hi();
     let win = begin(a.block, z.block - a.block + 1usize);
@@ -581,7 +580,7 @@ pub struct RichEditor {
   /// Inserts an image at the caret, replacing the selection. `image` is the number `addImage`
   /// answered, so add the image to the document's table first. The image takes one anchor
   /// character (`OBJECT_CHAR_BYTES` bytes) in the text.
-  pub fn insertImage(self: &uni, image: u32) {
+  pub fn insertImage(self: &mut, image: u32) {
     let a = lo();
     let z = hi();
     let win = begin(a.block, z.block - a.block + 1usize);
@@ -594,7 +593,7 @@ pub struct RichEditor {
     anchorChar.appendByte(0xEFu8);
     anchorChar.appendByte(0xBFu8);
     anchorChar.appendByte(0xBCu8);
-    insertInBlock(&uni core.blocks.viewUni()[p.block], p.off, anchorChar.view(), s);
+    insertInBlock(&mut core.blocks[p.block], p.off, anchorChar.view(), s);
     core.head = pos(p.block, p.off + OBJECT_CHAR_BYTES);
     core.anchor = core.head;
     commit(win, 1usize, RT_TAG_OTHER, false);
@@ -604,7 +603,7 @@ pub struct RichEditor {
   // ---- layout, kept up to date ----
 
   /// Lays out the whole document; the editor then counts changes from here, for `relayout`.
-  pub fn fullLayout(self: &uni, faces: &Faces, cfg: &LayoutConfig) RichLayout {
+  pub fn fullLayout(self: &mut, faces: &Faces, cfg: &LayoutConfig) RichLayout {
     let l = layoutRich(&core.blocks, &core.images, faces, cfg);
     core.dirtyLo = NO_BLOCK;
     core.laidOut = core.blocks.len();
@@ -617,7 +616,7 @@ pub struct RichEditor {
   /// The layout after the edits since the last layout, from `prev`, the layout then (made by
   /// `fullLayout` or `relayout` with the same faces and configuration). The blocks the edits did
   /// not touch are taken from `prev`, not laid out again.
-  pub fn relayout(self: &uni, prev: &RichLayout, faces: &Faces, cfg: &LayoutConfig) RichLayout {
+  pub fn relayout(self: &mut, prev: &RichLayout, faces: &Faces, cfg: &LayoutConfig) RichLayout {
     let n = core.blocks.len();
     let lo = if core.dirtyLo == NO_BLOCK { n } else { core.dirtyLo };
     let hi = if core.dirtyLo == NO_BLOCK { n } else { core.dirtyHi };
@@ -631,15 +630,15 @@ pub struct RichEditor {
   // ---- history ----
 
   /// Undoes the last step, putting the selection back. Answers false if there is nothing to undo.
-  pub fn undo(self: &uni) bool {
-    let ok = hist.undo(&uni core, &applyBlockEdit);
+  pub fn undo(self: &mut) bool {
+    let ok = hist.undo(&mut core, &applyBlockEdit);
     pendingSet = false;
     ok
   }
 
   /// Redoes the last undone step. Answers false if there is nothing to redo.
-  pub fn redo(self: &uni) bool {
-    let ok = hist.redo(&uni core, &applyBlockEdit);
+  pub fn redo(self: &mut) bool {
+    let ok = hist.redo(&mut core, &applyBlockEdit);
     pendingSet = false;
     ok
   }
