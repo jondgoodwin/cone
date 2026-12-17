@@ -125,8 +125,6 @@ int borrowOwnerLendRefused(INode *owner, INode *perm) {
     return 1;
 }
 
-static int borrowLocalLendsUni(INode *lval, INode *lvalperm, uint16_t scope, INode *refperm);
-
 // Inject a typed, borrowed node on some node (expected to be an lval)
 void borrowMutRef(INode **nodep, INode* type, INode *perm) {
     INode *node = *nodep;
@@ -694,7 +692,7 @@ uint16_t borrowTempScope(TypeCheckState *pstate) {
 // is not a global, which others may name. A 'let' local promises no change and
 // lends no '&uni'. 'lvalperm' is what the place grants (a local's own 'var');
 // 'refperm' the permission asked.
-static int borrowLocalLendsUni(INode *lval, INode *lvalperm, uint16_t scope, INode *refperm) {
+int borrowLocalLendsUni(INode *lval, INode *lvalperm, uint16_t scope, INode *refperm) {
     if (itypeGetTypeDcl(refperm) != (INode *)uniPerm || itypeGetTypeDcl(lvalperm) != (INode *)mutPerm || scope == 0)
         return 0;
     INode *root = lval;

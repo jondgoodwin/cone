@@ -1,0 +1,194 @@
+// An entry's 'final' that reaches back into the DensePool it is leaving, by a raw pointer made a reference in
+// 'final': the GenPool's reentry test (reentry.cone) for rows. The rule (design chat, 16 Dec): an entry has left the
+// pool before its finalizer runs, and each entry is finalized exactly once. Expected logs are worked out by hand:
+// - 1's death removes 2, whose death removes 3: the log is 123, whatever rows move meanwhile;
+// - an entry whose final removes its own entry finds it gone: finalized once, the second remove is false;
+// - the pool's death removes the rows last first, each out of the pool before its final runs. Rows 1 (victim 3), 2, 3,
+//   4 (victim 2): 4 dies first and removes 2 (the last row 3 moves into 2's row), then 3 dies, then 1, whose victim 3
+//   is gone: the log is 4 2 3 1, each once;
+// - an entry added while one is leaving may grow the block, and nothing moves under the leaving entry, which is no
+//   longer in it. A full block of 8 rows whose entry 1 (row 0) adds 20: the last row (a 3) moves into row 0, so 7 rows
+//   and 20 more make 27, in blocks of 16 then 32 rows;
+// - 'set' puts the new value in the row before the old one's final runs;
+// - the pool's death finalizes the entries its finalizers add, before the blocks go: the seven 3s die first (last row
+//   first), then 1, which adds three, and they die too: the log is 3333333 then 1, and three spawned.
+
+mod reentrydense;
+
+import testing use *;
+import pools use *;
+
+var @threadlocal log = 0i64;
+fn note(d: i64) { log = log * 10i64 + d; }
+
+// Its death notes n, then removes its victim, if any
+struct Killer {
+  pub n: i64;
+  pub home: *DensePool[Killer];
+  pub victim: Handle;
+  fn final(self: &uni) {
+    note(n);
+    let p = home as &mut DensePool[Killer];
+    p.remove(victim);
+  }
+}
+
+fn killer(p: &uni DensePool[Killer], n: i64) Handle {
+  let home = p as *DensePool[Killer];
+  p.add(Killer(n, home, Handle.none()))
+}
+
+fn setVictim(p: &uni DensePool[Killer], who: Handle, victim: Handle) {
+  match p.borrowMut(who) {
+    case let Some(k) { k.victim = victim; }
+    case is None { }
+  }
+}
+
+fn killsOnRemove() {
+  var p = DensePool[Killer]();
+  let a = killer(&uni p, 1);
+  let b = killer(&uni p, 2);
+  let c = killer(&uni p, 3);
+  setVictim(&uni p, a, b);
+  setVictim(&uni p, b, c);
+  p.remove(a);
+  expectInt(log, 123, "1's death removes 2, whose death removes 3");
+  expectUInt(u64.from(p.len()), 0u64, "all gone");
+  log = 0;
+}
+
+// Its own entry is its victim
+fn killsItself() {
+  var p = DensePool[Killer]();
+  let a = killer(&uni p, 1);
+  killer(&uni p, 2);
+  setVictim(&uni p, a, a);
+  expect(p.remove(a), "the entry was there");
+  expectInt(log, 1, "finalized once, though its final removed its own entry");
+  expect(!p.remove(a), "and it is gone");
+  expectUInt(u64.from(p.len()), 1u64, "the other is left");
+}
+
+// Rows 1, 2, 3, 4: 4 removes 2 as it dies first, and 1 removes 3, which has already died
+fn killsInTeardown() {
+  var p = DensePool[Killer]();
+  let a = killer(&uni p, 1);
+  let b = killer(&uni p, 2);
+  let c = killer(&uni p, 3);
+  let d = killer(&uni p, 4);
+  setVictim(&uni p, a, c);
+  setVictim(&uni p, d, b);
+}
+
+// An entry that removes itself in the pool's death (rows 1, 2: 2 dies first)
+fn killsItselfInTeardown() {
+  var p = DensePool[Killer]();
+  let a = killer(&uni p, 1);
+  killer(&uni p, 2);
+  setVictim(&uni p, a, a);
+}
+
+// How many of the spawned kind (n = 2) have died: too many for 'log'
+var @threadlocal spawned = 0i64;
+
+// Its death notes n (or counts it, if it is of the spawned kind), then adds 'count' of the spawned kind
+struct Spawner {
+  pub n: i64;
+  pub home: *DensePool[Spawner];
+  pub count: i64;
+  fn final(self: &uni) {
+    if n == 2i64 { spawned = spawned + 1i64; } else { note(n); }
+    let p = home as &mut DensePool[Spawner];
+    var k = 0i64;
+    while k < count {
+      p.add(Spawner(2, home, 0));
+      k = k + 1i64;
+    }
+  }
+}
+
+fn spawner(p: &uni DensePool[Spawner], n: i64, count: i64) Handle {
+  let home = p as *DensePool[Spawner];
+  p.add(Spawner(n, home, count))
+}
+
+// A full block of 8 rows: 'first' adds 'count' when it leaves; seven 3s fill the rest
+fn fullBlock(p: &uni DensePool[Spawner], first: i64, count: i64) Handle {
+  let a = spawner(p, first, count);
+  var k = 0i64;
+  while k < 7i64 { spawner(p, 3, 0); k = k + 1i64; }
+  a
+}
+
+fn growsWhileDying() {
+  var p = DensePool[Spawner]();
+  let a = fullBlock(&uni p, 1, 20);
+  p.remove(a);
+  expectInt(log, 1, "one death");
+  expectUInt(u64.from(p.len()), 27u64, "seven left and twenty added");
+  expectInt(spawned, 0, "none of the added has died yet");
+}
+
+fn setFive(p: &uni DensePool[Spawner], a: Handle) {
+  let home = p as *DensePool[Spawner];
+  p.set(a, Spawner(5, home, 0));
+}
+
+fn setWhileDying() {
+  var p = DensePool[Spawner]();
+  let a = fullBlock(&uni p, 1, 20);
+  setFive(&uni p, a);
+  expectInt(log, 1, "the old value died");
+  expectUInt(u64.from(p.len()), 28u64, "eight and twenty added");
+  match p.borrow(a) {
+    case let Some(s) { expectInt(s.n, 5, "the new value is in the row, in the block that grew"); }
+    case is None { expect(false, "the entry is live"); }
+  }
+}
+
+// 1 (row 0) adds three at the pool's death, with the block full
+fn spawnsInTeardown() {
+  var p = DensePool[Spawner]();
+  fullBlock(&uni p, 1, 3);
+}
+
+// 1 adds twenty when 'clear' removes it: clear takes them too
+fn clearTakesTheAdded() {
+  var p = DensePool[Spawner]();
+  fullBlock(&uni p, 1, 20);
+  p.clear();
+  expectUInt(u64.from(p.len()), 0u64, "clear left nothing, the added included");
+  expectInt(spawned, 20, "the twenty added died in the clear");
+  expectInt(log, 3333333 * 10 + 1, "the seven 3s, last row first, then 1");
+}
+
+fn main() i32 {
+  killsOnRemove();
+  killsItself();
+  expectInt(log, 12, "1 removed itself, once; 2 died with the pool");
+  log = 0;
+  killsInTeardown();
+  expectInt(log, 4231, "death last row first: 4 and its victim 2, then 3, then 1, whose victim is gone");
+  log = 0;
+  killsItselfInTeardown();
+  expectInt(log, 21, "2 dies first, then 1 removing itself, each once");
+  log = 0;
+  growsWhileDying();
+  expectInt(log, 13333333, "1, then the seven 3s at the pool's death");
+  expectInt(spawned, 20, "and the twenty added, finalized then");
+  log = 0;
+  spawned = 0;
+  setWhileDying();
+  expectInt(spawned, 20, "the twenty added died with the pool");
+  log = 0;
+  spawned = 0;
+  spawnsInTeardown();
+  expectInt(log, 33333331, "the seven 3s, then 1");
+  expectInt(spawned, 3, "and the three 1 added in its death");
+  log = 0;
+  spawned = 0;
+  clearTakesTheAdded();
+  log = 0;
+  done()
+}
