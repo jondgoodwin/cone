@@ -915,18 +915,22 @@ pub struct Renderer {
 
   // Put 'version' into the slot of 'h' not being drawn, to be swapped in
   fn stage(self: &uni, device: &uni Device, h: MeshHandle, version: GpuMesh) {
-    var slot = &mut meshes[h.slot];
-    // A replacement not yet swapped in is replaced itself: it was never drawn
-    if slot.active == 0u32 {
-      slot.b.release(&uni device.queue);
-      slot.b = version;
-    } else {
-      slot.a.release(&uni device.queue);
-      slot.a = version;
+    match meshes.getUni(h.slot) {
+      case let Some(slot) {
+        // A replacement not yet swapped in is replaced itself: it was never drawn
+        if slot.active == 0u32 {
+          slot.b.release(&uni device.queue);
+          slot.b = version;
+        } else {
+          slot.a.release(&uni device.queue);
+          slot.a = version;
+        }
+        if !slot.pending { pending.push(h); }
+        slot.pending = true;
+        slot.pendingFrame = device.frameNumber;
+      }
+      case is None {}
     }
-    if !slot.pending { pending.push(h); }
-    slot.pending = true;
-    slot.pendingFrame = device.frameNumber;
   }
 
   // Take the mesh 'h' away: its buffers are released (destroyed once the
@@ -934,9 +938,13 @@ pub struct Renderer {
   pub fn removeMesh(self: &uni, device: &uni Device, h: MeshHandle) bool {
     if !meshes.alive(h.slot) { return false; }
     {
-      var slot = &mut meshes[h.slot];
-      slot.a.release(&uni device.queue);
-      slot.b.release(&uni device.queue);
+      match meshes.getUni(h.slot) {
+        case let Some(slot) {
+          slot.a.release(&uni device.queue);
+          slot.b.release(&uni device.queue);
+        }
+        case is None {}
+      }
     }
     meshes.remove(h.slot)
   }
@@ -973,44 +981,48 @@ pub struct Renderer {
         return false;
       }
     }
-    var slot = &mut meshes[h.slot];
-    if n == 0usize || m.indices.len() == 0usize {
-      slot.a.indexCount = 0u32;
-      return true;
-    }
-    device.queue.writeBuffer(&slot.a.positions, 0u64, bytesOf[Vec3](&m.positions), u64.from(n) * 12u64);
-    if m.normals.len() == n {
-      device.queue.writeBuffer(&slot.a.normals, 0u64, bytesOf[Vec3](&m.normals), u64.from(n) * 12u64);
-    } else {
-      var withNormals = Mesh();
-      withNormals.append(m);
-      withNormals.computeSmoothNormals();
-      device.queue.writeBuffer(&slot.a.normals, 0u64, bytesOf[Vec3](&withNormals.normals), u64.from(n) * 12u64);
-    }
-    if m.uvs.len() == n {
-      device.queue.writeBuffer(&slot.a.uvs, 0u64, bytesOf[Vec2](&m.uvs), u64.from(n) * 8u64);
-    } else {
-      device.queue.clearBuffer(&slot.a.uvs, 0u64, u64.from(n) * 8u64);
-    }
-    device.queue.writeBuffer(&slot.a.indices, 0u64, bytesOf[u32](&m.indices), u64.from(m.indices.len()) * 4u64);
-    slot.a.vertexCount = u32.from(n);
-    slot.a.indexCount = u32.from(m.indices.len());
-    slot.a.groups.clear();
-    if m.groups.len() == 0usize {
-      slot.a.groups.push(Group(0u32, slot.a.indexCount, 0u32));
-    } else {
-      var i = 0usize;
-      while i < m.groups.len() {
-        slot.a.groups.push(*m.groups[i]);
-        i = i + 1usize;
+    match meshes.getUni(h.slot) {
+      case let Some(slot) {
+        if n == 0usize || m.indices.len() == 0usize {
+          slot.a.indexCount = 0u32;
+          return true;
+        }
+        device.queue.writeBuffer(&slot.a.positions, 0u64, bytesOf[Vec3](&m.positions), u64.from(n) * 12u64);
+        if m.normals.len() == n {
+          device.queue.writeBuffer(&slot.a.normals, 0u64, bytesOf[Vec3](&m.normals), u64.from(n) * 12u64);
+        } else {
+          var withNormals = Mesh();
+          withNormals.append(m);
+          withNormals.computeSmoothNormals();
+          device.queue.writeBuffer(&slot.a.normals, 0u64, bytesOf[Vec3](&withNormals.normals), u64.from(n) * 12u64);
+        }
+        if m.uvs.len() == n {
+          device.queue.writeBuffer(&slot.a.uvs, 0u64, bytesOf[Vec2](&m.uvs), u64.from(n) * 8u64);
+        } else {
+          device.queue.clearBuffer(&slot.a.uvs, 0u64, u64.from(n) * 8u64);
+        }
+        device.queue.writeBuffer(&slot.a.indices, 0u64, bytesOf[u32](&m.indices), u64.from(m.indices.len()) * 4u64);
+        slot.a.vertexCount = u32.from(n);
+        slot.a.indexCount = u32.from(m.indices.len());
+        slot.a.groups.clear();
+        if m.groups.len() == 0usize {
+          slot.a.groups.push(Group(0u32, slot.a.indexCount, 0u32));
+        } else {
+          var i = 0usize;
+          while i < m.groups.len() {
+            slot.a.groups.push(*m.groups[i]);
+            i = i + 1usize;
+          }
+        }
+        boundingSphere(m.positions.view(), &uni slot.a.center, &uni slot.a.radius);
+        slot.a.half = boundingHalf(m.positions.view());
       }
+      case is None {}
     }
-    boundingSphere(m.positions.view(), &uni slot.a.center, &uni slot.a.radius);
-    slot.a.half = boundingHalf(m.positions.view());
     true
   }
 
-  // Whether 'h' names a mesh
+// Whether 'h' names a mesh
   pub fn hasMesh(self: &, h: MeshHandle) bool { meshes.alive(h.slot) }
 
   // How many times the mesh 'h' has had a replacement swapped in
@@ -1063,19 +1075,23 @@ pub struct Renderer {
     while i < pending.len() {
       let h = *pending[i];
       if meshes.alive(h.slot) {
-        var slot = &mut meshes[h.slot];
-        if slot.pending && device.frameNumber > slot.pendingFrame {
-          if slot.active == 0u32 {
-            slot.a.release(&uni device.queue);
-            slot.active = 1u32;
-          } else {
-            slot.b.release(&uni device.queue);
-            slot.active = 0u32;
+        match meshes.getUni(h.slot) {
+          case let Some(slot) {
+            if slot.pending && device.frameNumber > slot.pendingFrame {
+              if slot.active == 0u32 {
+                slot.a.release(&uni device.queue);
+                slot.active = 1u32;
+              } else {
+                slot.b.release(&uni device.queue);
+                slot.active = 0u32;
+              }
+              slot.pending = false;
+              slot.version = slot.version + 1u32;
+            } else if slot.pending {
+              kept.push(h);
+            }
           }
-          slot.pending = false;
-          slot.version = slot.version + 1u32;
-        } else if slot.pending {
-          kept.push(h);
+          case is None {}
         }
       }
       i = i + 1usize;
@@ -1209,8 +1225,12 @@ pub struct Renderer {
   pub fn removeTexture(self: &uni, device: &uni Device, h: TextureHandle) bool {
     if !textures.alive(h.slot) || h.slot == white.slot { return false; }
     {
-      var slot = &mut textures[h.slot];
-      device.queue.releaseTexture(&uni slot.texture);
+      match textures.getUni(h.slot) {
+        case let Some(slot) {
+          device.queue.releaseTexture(&uni slot.texture);
+        }
+        case is None {}
+      }
     }
     textures.remove(h.slot)
   }
@@ -1223,9 +1243,13 @@ pub struct Renderer {
   pub fn removeMaterial(self: &uni, device: &uni Device, h: MaterialHandle) bool {
     if !materials.alive(h.slot) { return false; }
     {
-      var slot = &mut materials[h.slot];
-      device.queue.releaseBuffer(&uni slot.uniforms);
-      device.queue.releaseBindGroup(&uni slot.group);
+      match materials.getUni(h.slot) {
+        case let Some(slot) {
+          device.queue.releaseBuffer(&uni slot.uniforms);
+          device.queue.releaseBindGroup(&uni slot.group);
+        }
+        case is None {}
+      }
     }
     materials.remove(h.slot)
   }
@@ -1274,19 +1298,23 @@ pub struct Renderer {
     if material.isExtended() { self.ensureExtended(device); }
     let bound = materials[h.slot].pbr;
     let params = pbrParams(material, self.mapNormalScale(&bound, material), self.mapOcclusionStrength(&bound, material));
-    var slot = &mut materials[h.slot];
-    if slot.kind != MATERIAL_PBR { return false; }
-    device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, PBR_BYTES);
-    slot.pbr = *material;
-    slot.pbr.texture = bound.texture;
-    slot.pbr.metallicRoughnessTexture = bound.metallicRoughnessTexture;
-    slot.pbr.normalTexture = bound.normalTexture;
-    slot.pbr.occlusionTexture = bound.occlusionTexture;
-    slot.blend = material.alphaMode == ALPHA_BLEND;
+    match materials.getUni(h.slot) {
+      case let Some(slot) {
+        if slot.kind != MATERIAL_PBR { return false; }
+        device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, PBR_BYTES);
+        slot.pbr = *material;
+        slot.pbr.texture = bound.texture;
+        slot.pbr.metallicRoughnessTexture = bound.metallicRoughnessTexture;
+        slot.pbr.normalTexture = bound.normalTexture;
+        slot.pbr.occlusionTexture = bound.occlusionTexture;
+        slot.blend = material.alphaMode == ALPHA_BLEND;
+      }
+      case is None {}
+    }
     true
   }
 
-  // Make the extended material's pipelines, capture passes and tables, if they are not made (scenecapture.cone)
+// Make the extended material's pipelines, capture passes and tables, if they are not made (scenecapture.cone)
   fn ensureExtended(self: &uni, device: &uni Device) {
     if ext.len() > 0usize { return; }
     let noRays = RtScene.none();
@@ -1379,21 +1407,25 @@ pub struct Renderer {
   pub fn setMaterial(self: &uni, device: &uni Device, h: MaterialHandle, material: &Material) bool {
     if !materials.alive(h.slot) { return false; }
     let params = materialParams(material);
-    var slot = &mut materials[h.slot];
-    if slot.kind != MATERIAL_BLINN_PHONG { return false; }
-    device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, MATERIAL_BYTES);
-    slot.params.baseColor = material.baseColor;
-    slot.params.specular = material.specular;
-    slot.params.shininess = material.shininess;
-    slot.params.emissive = material.emissive;
-    slot.params.alphaMode = material.alphaMode;
-    slot.params.alphaCutoff = material.alphaCutoff;
-    slot.params.lightLayers = material.lightLayers;
-    slot.blend = material.alphaMode == ALPHA_BLEND;
+    match materials.getUni(h.slot) {
+      case let Some(slot) {
+        if slot.kind != MATERIAL_BLINN_PHONG { return false; }
+        device.queue.writeBuffer(&slot.uniforms, 0u64, &params as *u8, MATERIAL_BYTES);
+        slot.params.baseColor = material.baseColor;
+        slot.params.specular = material.specular;
+        slot.params.shininess = material.shininess;
+        slot.params.emissive = material.emissive;
+        slot.params.alphaMode = material.alphaMode;
+        slot.params.alphaCutoff = material.alphaCutoff;
+        slot.params.lightLayers = material.lightLayers;
+        slot.blend = material.alphaMode == ALPHA_BLEND;
+      }
+      case is None {}
+    }
     true
   }
 
-  // ---- Custom pipelines (custom.cone) ----
+// ---- Custom pipelines (custom.cone) ----
 
   // A pipeline of the caller's own shaders, which materials made by
   // 'addCustomMaterial' are drawn with (custom.cone has the contract its
