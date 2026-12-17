@@ -1741,6 +1741,9 @@ static FnDclNode *fnCallBorrowReceiver(TypeCheckState *pstate, FnCallNode *calln
 //   through a method that only reads it;
 // - some do: mutable where the receiver may be written, read-only otherwise,
 //   so an entry whose method needs the write is the one refused.
+// - every writing '<-' takes 'self: &uni' (none a shared '&mut' or by value), and the place lends
+//   '&uni' (borrowLocalLendsUni: a 'var' local or part of one): unique, so each entry's method is
+//   handed '&uni'; a place that cannot lend it gets the cases above.
 // A '<-' whose signature is not a method's of known 'self' counts as mutable.
 PermNode *fnCallAppendBorrowPerm(INode *lval, INode *colltype) {
     INode *found = isMethodType(colltype) ? iNsTypeFindFnField((INsTypeNode*)colltype, lessDashName) : NULL;
@@ -1756,29 +1759,35 @@ PermNode *fnCallAppendBorrowPerm(INode *lval, INode *colltype) {
     }
     else if (found->tag != FnDclTag)
         return mutPerm;
-    int wantsmut = 0, wantsro = 0;
+    int wantsmut = 0, wantsro = 0, wantsshared = 0;
     while (ncand--) {
         FnDclNode *cand = (FnDclNode*)*candp++;
         int mut = 1;
+        int uni = 0;
         if (cand->vtype->tag == FnSigTag && ((FnSigNode*)cand->vtype)->parms->used > 0) {
             INode *selftype = ((IExpNode*)nodesGet(((FnSigNode*)cand->vtype)->parms, 0))->vtype;
-            if (selftype->tag == RefTag)
+            if (selftype->tag == RefTag) {
                 mut = (permGetFlags(((RefNode*)selftype)->perm) & MayWrite) != 0;
+                uni = itypeGetTypeDcl(((RefNode*)selftype)->perm) == (INode*)uniPerm;
+            }
         }
         if (mut)
             wantsmut = 1;
         else
             wantsro = 1;
+        if (mut && !uni)
+            wantsshared = 1;
     }
+    INode *lvalperm = (INode*)immPerm;
+    uint16_t scope = 0;
+    iexpGetLvalInfo(lval,&lvalperm, &scope);
+    // No writing '<-' needs a shared '&mut': lend '&uni' where the place may (as '&uni x' does)
+    if (wantsmut && !wantsshared && borrowLocalLendsUni(lval, lvalperm, scope, (INode*)uniPerm))
+        return uniPerm;
     if (wantsmut && !wantsro)
         return mutPerm;
-    if (wantsmut) {
-        INode *lvalperm = (INode*)immPerm;
-        uint16_t scope = 0;
-        iexpGetLvalInfo(lval,&lvalperm, &scope);
-        if (permGetFlags(lvalperm) & MayWrite)
-            return mutPerm;
-    }
+    if (wantsmut && (permGetFlags(lvalperm) & MayWrite))
+        return mutPerm;
     return itypeIsImmutable(colltype) ? immPerm : roPerm;
 }
 
