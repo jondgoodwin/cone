@@ -3044,15 +3044,28 @@ argument as it does where the result carries borrows. A method's argument that i
 receiver, and an argument of a call through a function reference or a closure, are not lent as
 `pwLentArg` lends, only by place (above).
 
-**A closure's capture slot is no way in** (row 990). In `insideHolds`, only when asked of owned
-storage, a closure struct's capture field is asked about what it refers to (`insideHoldsCapture`),
-not the slot: the compiler alone builds the struct, where the literal is written
-([closure](../nodes/closure.md)), and the body cannot assign the slot. So a callback capturing an
-`i32` by reference beside a structure holding `i32`s is accepted. A state entry is a field like any
-other, and so is a captured variable whose type holds borrows. Where a capture is the only way a
-call could store, and the result carries no borrow, the loan records it (`loanStoreBy`) and a
-refusal of it gains a note at the literal naming the capture (`loanStoreNote`). Tests:
-`closure_construct_reject`, `closure_capture_store_note`.
+**A closure's capture slot is no way in** (row 990). In `insideHolds`, in every ask (of
+owned storage, or of a borrow lent beside the closure), a closure struct's capture field is asked
+about what it refers to (`insideHoldsCapture`), not the slot: the compiler alone builds the
+struct, where the literal is written ([closure](../nodes/closure.md)), and the body cannot assign
+the slot. So a callback capturing an `i32` by reference beside a structure holding `i32`s is
+accepted, and a closure lent beside `self` (`take(self, m)`, `self: &uni Ed`, `m` counting in a
+captured `&mut u32`) is accepted whatever types `Ed` reaches; it is refused when a captured
+referent can hold a borrow of what was lent (`kept: List[&str]`). Three further rules
+(`closureHoldsNoStoredBorrow`, `itype.c`): a captured parameter that holds a reference (`font: &Font`,
+`atlas: &mut Atlas`) is asked by what it refers to, read-only or not (a shared owner such as `Rc[mut, Slot]` can be
+copied out of a read-only reference and written through the copy: `lifetime_closure_lent_refuse_rccopy`,
+`_fieldcopy`, `_letrc`, `_rcimm`); a captured variable that is not assignable and holds only
+references to types that hold no borrow stores no borrow whatever types are lent beside the
+closure, so a lent value reaching types the compiler has not seen is still accepted. A reference to
+a function holds no borrow (a function has no environment, and a borrow of one is global), which is
+why a `List`'s `*MemRegion`, four `&fn` fields, counts as none: no exemption by name, and
+`loanStoredApart` gives the same answer. An assignable captured `var kept: &str` stays refused. A state
+entry is a field like any other, and so is a captured variable whose type holds borrows. Where a
+capture is the only way a call could store, and the result carries no borrow, the loan records it
+(`loanStoreBy`) and a refusal of it gains a note at the literal naming the capture
+(`loanStoreNote`). Tests: `lifetime_closure_lent_*`, `closure_construct_reject`,
+`closure_capture_store_note`.
 
 Tests:
 `collection_flow_reshape_stored`, `collection_reshape_stored_success`.
