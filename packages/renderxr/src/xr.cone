@@ -1148,16 +1148,23 @@ pub struct Headset is Default {
   // Write the eye's second timestamp (after its pass), resolve the pair for
   // reading back, and, when 'captureEye' asked for this eye, copy 'color' (the
   // eye's image: the texture 'swapEye' put in the program's hands) out
-  pub fn eyeEnd(self: &uni, encoder: &uni CommandEncoder, eye: usize) {
-    if eye > 1usize { return; }
+  pub fn eyeEnd(self: &uni, encoder: &uni CommandEncoder, eye: usize, color: &Texture) {
+    if self.eyeStamps(encoder, eye) { encoder.copyTextureToBuffer(color, &capture); }
+  }
+
+  // The timestamp half of 'eyeEnd'; true when the eye's image is to be captured (the caller copies it, so
+  // that an eye's own image need not be lent from this headset)
+  fn eyeStamps(self: &uni, encoder: &uni CommandEncoder, eye: usize) bool {
+    if eye > 1usize { return false; }
     let first = u32.from(slot) * 4u32 + u32.from(eye) * 2u32;
     encoder.writeTimestamp(&queries, first + 1u32);
     encoder.resolveQuerySet(&queries, first, 2u32, &resolved, 0u64);
     encoder.copyBufferToBuffer(&resolved, 0u64, &readback, u64.from(slot * 2usize + eye) * 16u64, 16u64);
     if captureEyeIndex == (i64.from(eye)) && capture.isValid() {
-      encoder.copyTextureToBuffer(&colors[heldAt[eye]], &capture);
       captureEyeIndex = -1i64;
+      return true;
     }
+    false
   }
 
   // Note that the eye's commands were submitted, 'cpuSeconds' after recording
@@ -1257,7 +1264,7 @@ pub struct Headset is Default {
     var encoder = device.createCommandEncoder();
     self.eyeStart(&uni encoder, eye);
     renderer.render(device, &uni encoder, &uni colors[heldAt[eye]], &uni depths[eye], camera, light, list);
-    self.eyeEnd(&uni encoder, eye);
+    if self.eyeStamps(&uni encoder, eye) { encoder.copyTextureToBuffer(&colors[heldAt[eye]], &capture); }
     device.queue.submit(encoder.finish());
     self.eyeSubmitted(device, eye, f64.from(Instant.now().nanos() - started) * 1.0e-9);
     if eye == 0usize { self.mirrorEye(device, 0usize); }
