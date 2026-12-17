@@ -398,7 +398,7 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
   }
 
   /// Finalizes the entry `h` names and frees its cell, returning true; returns false if `h` is stale.
-  pub fn remove(self: &uni, h: Handle) bool inline {
+  pub fn remove(self: &mut, h: Handle) bool inline {
     if h.index >= top {return false;}
     let c = cells + usize.from(h.index);
     if (*c).next != liveMark || (*c).gen != h.gen {return false;}
@@ -625,7 +625,7 @@ struct RowBlock[T] is Move, GcTraceElements {
 
   fn make(region: *MemRegion) RowBlock[T] {RowBlock[T](nullOf[T](), nullOf[u32](), 0usize, 0usize, region)}
 
-  fn grow(self: &uni) {
+  fn grow(self: &mut) {
     let nc = if cap == 0usize {8usize} else {cap * 2usize};
     let r = region as &MemRegion;
     #if #defined("MEMSTATS") { msAsk(8u32, mem.sizeof[T]()); }
@@ -645,12 +645,12 @@ struct RowBlock[T] is Move, GcTraceElements {
   }
 
   // Room for at least n rows
-  fn reserve(self: &uni, n: usize) {
+  fn reserve(self: &mut, n: usize) {
     while cap < n {self.grow();}
   }
 
   // v moved in as the last row, naming sparse cell c
-  fn push(self: &uni, v: T, c: u32) {
+  fn push(self: &mut, v: T, c: u32) {
     if n == cap {self.grow();}
     mem.writeRaw[T](vals + n, v);
     *(cells + n) = c;
@@ -666,7 +666,7 @@ struct RowBlock[T] is Move, GcTraceElements {
   }
 
   // Row r leaves and the last row moves into its place: the value that left, for the caller to finalize or keep
-  fn dropRow(self: &uni, r: usize) T {
+  fn dropRow(self: &mut, r: usize) T {
     let v = mem.readRaw[T](vals + r);
     let last = n - 1usize;
     if r != last {
@@ -718,7 +718,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   pub fn len(self: &) usize {block.n}
 
   /// v moved into a new last row: its Handle
-  pub fn add(self: &uni, v: T) Handle {
+  pub fn add(self: &mut, v: T) Handle {
     let h = index.add(u32.from(block.n));
     block.push(v, h.index);
     denseTake.emit(u64.from(mem.sizeof[T]()), u64.from(block.n), u64.from(&block as usize), u64.from(block.cap));
@@ -825,7 +825,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
 
   // The row leaves, the last row takes its place, and the sparse index follows
   // and the value that left is returned, all bookkeeping done, for the caller to finalize or keep
-  fn dropAt(self: &uni, h: Handle, r: usize) T {
+  fn dropAt(self: &mut, h: Handle, r: usize) T {
     let v = block.dropRow(r);
     if r < block.n {
       let moved = index.peekAt(*(block.cells + r));
@@ -837,7 +837,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   /// Finalize the entry h names and take it out: true if there was one. The entry has left the pool when its final runs.
-  pub fn remove(self: &uni, h: Handle) bool {
+  pub fn remove(self: &mut, h: Handle) bool {
     let p = index.peek(h);
     if p as usize == 0usize {return false;}
     let old = self.dropAt(h, usize.from(*p));
@@ -845,7 +845,7 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   /// Move the entry out by value; nothing is finalized
-  pub fn take(self: &uni, h: Handle) Option[T] {
+  pub fn take(self: &mut, h: Handle) Option[T] {
     let p = index.peek(h);
     if p as usize == 0usize {return None;}
     let r = usize.from(*p);
