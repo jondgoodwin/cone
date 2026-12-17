@@ -206,10 +206,6 @@ int itypeMayHoldStoredBorrow(INode *type) {
 #define NoBorrowMaxDepth 16
 static INode *noBorrowAsking[NoBorrowMaxDepth];
 static int noBorrowDepth = 0;
-// Set by closureHoldsNoStoredBorrow: a collection's '*MemRegion' holds hooks
-// installed by user code, which must be global (the region's own note, core),
-// so no borrow of a local is stored through it; it is no borrow to count there
-static int noBorrowRegionOk = 0;
 
 int itypeHoldsNoBorrow(INode *type) {
     if (type == NULL)
@@ -226,14 +222,12 @@ int itypeHoldsNoBorrow(INode *type) {
         return 1;
     case RefTag:
     case ArrayRefTag:
+        // A borrow of a function is global, and a function has no environment
         if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef)
-            return 0;
+            return type->tag == RefTag && isTypeNode(((RefNode *)type)->vtexp)
+                && itypeGetTypeDcl(((RefNode *)type)->vtexp)->tag == FnSigTag;
         return itypeHoldsNoBorrow(((RefNode *)type)->vtexp);
     case PtrTag:
-        if (noBorrowRegionOk) {
-            if (coreIsRegion(itypeGetTypeDcl(((StarNode *)type)->vtexp)))
-                return 1;
-        }
         return itypeHoldsNoBorrow(((StarNode *)type)->vtexp);
     case ArrayTag:
         return itypeHoldsNoBorrow(arrayElemType(type));
@@ -585,14 +579,13 @@ static int insideHoldsCapture(InsideSet *set, INode *type, VarDclNode *var) {
         return 1;
     // A variable that cannot be assigned (a parameter, a 'let') and holds a
     // reference is not replaced by the body: only what is written through that
-    // reference is a way in, and nothing is through a read-only one
+    // reference is a way in. A read-only reference is still followed to what it
+    // refers to, because a shared owner ('Rc[mut, T]') can be copied out of it
+    // and written through the copy
     INode *rdcl = itypeGetTypeDcl(referent);
     INode *vperm = var && var->perm ? itypeGetTypeDcl(var->perm) : NULL;
     if (rdcl != NULL && (rdcl->tag == RefTag || rdcl->tag == ArrayRefTag) && vperm != NULL
         && vperm->tag == PermTag && !(permGetFlags(vperm) & MayWrite)) {
-        RefNode *r = (RefNode *)rdcl;
-        if (!(permGetFlags(r->perm) & MayWrite) && !permIsLock(r->perm))
-            return 0;
         return insideHoldsCapture(set, referent, NULL);
     }
     INode *refdcl = itypeGetTypeDcl(referent);
@@ -743,8 +736,9 @@ static int insideHolds(InsideSet *set, INode *type) {
 // lent type being only partly seen? Each capture is a borrow of a variable the
 // compiler fills, so it is asked as insideHoldsCapture asks it, by what the
 // variable holds and what can be written through it: a variable the body
-// cannot assign, holding a reference, is no slot, and a read-only reference
-// is written through by nothing. Every state entry must hold no borrow
+// cannot assign, holding a reference, is no slot, but what the reference
+// refers to is still asked, read-only or not: a shared owner copied out of a
+// read-only reference is written through. Every state entry must hold no borrow
 static int closureHoldsNoStoredBorrow(INode *holder) {
     INode *dcl = itypeGetTypeDcl(holder);
     ClosureInfo *clo = dcl && dcl->tag == StructTag ? closureOfStruct(dcl) : NULL;
@@ -773,8 +767,6 @@ static int closureHoldsNoStoredBorrow(INode *holder) {
         if (vdcl != NULL && (vdcl->tag == RefTag || vdcl->tag == ArrayRefTag) && vperm != NULL
             && vperm->tag == PermTag && !(permGetFlags(vperm) & MayWrite)) {
             RefNode *r = (RefNode *)vdcl;
-            if (!(permGetFlags(r->perm) & MayWrite) && !permIsLock(r->perm))
-                continue;
             if (!isTypeNode(r->vtexp) || !itypeHoldsNoBorrow(r->vtexp))
                 return 0;
             continue;
@@ -793,10 +785,7 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned, ClosureIn
     if (itypeHoldsNoBorrow(holder))
         return 0;
     if (!owned) {
-        noBorrowRegionOk = 1;
-        int none = closureHoldsNoStoredBorrow(holder);
-        noBorrowRegionOk = 0;
-        if (none)
+        if (closureHoldsNoStoredBorrow(holder))
             return 0;
     }
     InsideSet set;
