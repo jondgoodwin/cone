@@ -320,13 +320,14 @@ pub struct World {
   // Put a body (and everything resting on or joined to it) to sleep now
   pub fn sleep(self: &uni, id: BodyId) {
     if !self.isAlive(id) { return; }
+    let g = nextGroup;            // read before `b` takes the body: b's last use comes before nextGroup is written
     let b = self.bd(usize.from(id.index));
     if b.motion != MotionDynamic || b.asleep { return; }
     b.asleep = true;
     b.linVel = zero3();
     b.angVel = zero3();
-    b.sleepGroup = nextGroup;
-    nextGroup = nextGroup + 1u32;
+    b.sleepGroup = g;
+    nextGroup = g + 1u32;
   }
 
   // ------------------------------------------------------------------ events
@@ -355,14 +356,21 @@ pub struct World {
     let a = self.cellOf(ida);
     let b = self.cellOf(idb);
     if a == NoBody || b == NoBody { return JointId.none(); }
-    let bA = self.bd(usize.from(a));
-    let bB = self.bd(usize.from(b));
     var j = blankJoint(kind, a, b);
-    j.la = bA.rot.conjugate() * (anchor - bA.pos);
-    j.lb = bB.rot.conjugate() * (anchor - bB.pos);
     let f = World.frameOf(axis);
-    j.fa = bA.rot.conjugate() * f;
-    j.fb = bB.rot.conjugate() * f;
+    // a joint may join a body to itself (`b != a` below), so the two bodies are taken one after the other, never both at once
+    {
+      let bA = self.bd(usize.from(a));
+      let rA = bA.rot.conjugate();
+      j.la = rA * (anchor - bA.pos);
+      j.fa = rA * f;
+    }
+    {
+      let bB = self.bd(usize.from(b));
+      let rB = bB.rot.conjugate();
+      j.lb = rB * (anchor - bB.pos);
+      j.fb = rB * f;
+    }
     let h = joints.add(j);
     jointsOf[usize.from(a)].push(h.index);
     if b != a { jointsOf[usize.from(b)].push(h.index); }
@@ -581,8 +589,11 @@ pub struct World {
         activeJoints.truncate(activeJoints.len() - 1usize);
         let ja = jt.a;
         let jb = jt.b;
+        let jla = jt.la;
         let bA = self.bd(usize.from(ja));
-        self.emit(EvJointBroken, ja, jb, bA.pos + bA.rot * jt.la, zero3(), if byForce { load.0 } else { load.1 });
+        let at = bA.pos + bA.rot * jla;        // read here: bA is dead before self is lent to emit
+        let mag = if byForce { load.0 } else { load.1 };
+        self.emit(EvJointBroken, ja, jb, at, zero3(), mag);
         events[events.len() - 1usize].id = joints.slotAt(u32.from(ji));    // the id it had; the cell is freed below
         // unlist it from its bodies (a freed cell may be reused by a joint of other bodies), then free it
         self.unindexJoint(ja, u32.from(ji));
@@ -738,6 +749,7 @@ pub struct World {
         let bB = bodies.borrowAt(u32.from(ib)).unwrap();
         let asleepA = bA.asleep;
         let asleepB = bB.asleep;
+        let sensorA = bA.sensor;      // read here: bA's last use comes before self is lent to wakeAt and emit
         let margin = settings.speculativeDistance + self.velMargin(ia, dt) + self.velMargin(ib, dt);
         let xfA = Rigid(bA.pos - bA.rot * bA.comLocal, bA.rot);
         let xfB = Rigid(bB.pos - bB.rot * bB.comLocal, bB.rot);
@@ -869,10 +881,10 @@ pub struct World {
         // events
         if sensor {
           if anyNewTouching && !anyOldTouching {
-            if bA.sensor { self.emit(EvSensorEnter, a, b, bestPoint, bestNormal, bestDepth); }
+            if sensorA { self.emit(EvSensorEnter, a, b, bestPoint, bestNormal, bestDepth); }
             else { self.emit(EvSensorEnter, b, a, bestPoint, bestNormal, bestDepth); }
           } else if anyOldTouching && !anyNewTouching {
-            if bA.sensor { self.emit(EvSensorExit, a, b, bestPoint, bestNormal, bestDepth); }
+            if sensorA { self.emit(EvSensorExit, a, b, bestPoint, bestNormal, bestDepth); }
             else { self.emit(EvSensorExit, b, a, bestPoint, bestNormal, bestDepth); }
           }
         } else {
@@ -943,19 +955,24 @@ pub struct World {
         if !c.sensor && c.count > 0usize {
           let ia = usize.from(c.a);
           let ib = usize.from(c.b);
+          // the two bodies are read one after the other (the compiler can't know ia != ib), and written by a second lookup by cell
           let pa = self.bd(ia);
-          let pb = self.bd(ib);
           let aw = isAwakeDynamic(pa);
+          let aAsleep = pa.asleep;
+          let aColor = pa.color;
+          let pb = self.bd(ib);
           let bw = isAwakeDynamic(pb);
-          if (aw || bw) && !pa.asleep && !pb.asleep && ((aw && bw) == (pass == 0)) {
+          let bAsleep = pb.asleep;
+          let bColor = pb.color;
+          if (aw || bw) && !aAsleep && !bAsleep && ((aw && bw) == (pass == 0)) {
             var used = 0u64;
-            if aw { used = used | pa.color; }
-            if bw { used = used | pb.color; }
+            if aw { used = used | aColor; }
+            if bw { used = used | bColor; }
             var col = base;
             while col < 63 && (used & (1u64 << u64.from(col))) != 0u64 { col = col + 1; }
             let bit = 1u64 << u64.from(col);
-            if aw { pa.color = pa.color | bit; }
-            if bw { pb.color = pb.color | bit; }
+            if aw { self.bd(ia).color = aColor | bit; }
+            if bw { self.bd(ib).color = bColor | bit; }
             colorOf.set(ci, u8.from(col));
             if col > maxColor { maxColor = col; }
             active.push(u32.from(ci));
@@ -1081,6 +1098,17 @@ pub struct World {
     }
   }
 
+  // sweepContacts over `active`, which is a field of self: a list passed in beside self would lend it twice
+  fn sweepActive(self: &uni, useBias: bool, rev: bool, invH: f32, soft: Softness, softStatic: Softness) {
+    var a = 0usize;
+    while a < active.len() {
+      let ai = if rev { active.len() - 1usize - a } else { a };
+      let ci = usize.from(*active[ai]);
+      solveContact(self, ci, useBias, rev, invH, soft, softStatic);
+      a = a + 1usize;
+    }
+  }
+
   pub fn solve(self: &uni, dt: f32) {
     let substeps = if settings.substeps < 1 { 1 } else { settings.substeps };
     let h = dt / f32.from(substeps);
@@ -1127,7 +1155,7 @@ pub struct World {
       }
       let odd = (s % 2) == 1;
       self.sweepJoints(true, invH, h, jsoft);
-      self.sweepContacts(&active, true, odd, invH, soft, softStatic);
+      self.sweepActive(true, odd, invH, soft, softStatic);
       var rep = 1;
       while rep < sweeps {
         self.sweepJoints(true, invH, h, jsoft);
@@ -1138,7 +1166,7 @@ pub struct World {
       var r = 0;
       while r < settings.relaxIterations {
         self.sweepJoints(false, invH, h, jsoft);
-        self.sweepContacts(&active, false, !odd, invH, soft, softStatic);
+        self.sweepActive(false, !odd, invH, soft, softStatic);
         r = r + 1;
       }
       rep = 1;
@@ -1212,31 +1240,39 @@ pub struct World {
     i = 0usize;
     while i < n {
       if !bodies.isLive(u32.from(i)) { i = i + 1usize; continue; }
+      // `b` and the candidate `o` below are never held together (the compiler can't know oj != i), and neither is held
+      // while self's own fields are read: b's fields are read out first, and b is taken again at the end
       let b = self.bd(i);
-      if isAwakeDynamic(b) && !b.sensor {
-        let now = Rigid(b.pos - b.rot * b.comLocal, b.rot);
-        let disp = now.pos - b.startPos;
+      let moving = isAwakeDynamic(b) && !b.sensor;
+      let now = Rigid(b.pos - b.rot * b.comLocal, b.rot);
+      let startPos = b.startPos;
+      let startRot = b.startRot;
+      let minExtent = b.minExtent;
+      let bShape = usize.from(b.shape);
+      let bMask = b.mask;
+      let bLayer = b.layer;
+      let bBullet = b.bullet;
+      if moving {
+        let disp = now.pos - startPos;
         let dist = disp.length();
         let reach = if *jointed[i] { settings.maxSpeculative } else { 0. };
-        if dist > settings.ccdThreshold * 2. * b.minExtent && dist > 0.0001 && dist > reach {
-          let sh = &shapes[usize.from(b.shape)];
-          let startXf = Rigid(b.startPos, b.startRot);
-          let swept = sh.bounds(startXf).union(sh.bounds(now)).expand(0.01);
+        if dist > settings.ccdThreshold * 2. * minExtent && dist > 0.0001 && dist > reach {
+          let startXf = Rigid(startPos, startRot);
+          let swept = shapes[bShape].bounds(startXf).union(shapes[bShape].bounds(now)).expand(0.01);
           // Bug 93: a method's result lends the whole receiver, so a write to another field (bp) is refused
           // while 'b' is held: the mask is copied out and 'b' taken again after the query
-          let sweepMask = b.mask;
-          bp.queryBox(swept, sweepMask, &uni cands);
-          let b = self.bd(i);
+          bp.queryBox(swept, bMask, &uni cands);
           var bestT = 2.f;
           var k = 0usize;
           while k < cands.len() {
             let oj = usize.from(*cands[k]);
             let o = self.bd(oj);
-            let eligible = oj != i && !o.sensor && (o.layer & b.mask) != 0u32 && (b.layer & o.mask) != 0u32
-              && (o.motion == MotionStatic || b.bullet);
+            let eligible = oj != i && !o.sensor && (o.layer & bMask) != 0u32 && (bLayer & o.mask) != 0u32
+              && (o.motion == MotionStatic || bBullet);
             if eligible {
               let oxf = Rigid(o.pos - o.rot * o.comLocal, o.rot);
-              let hit = shapeCast(sh, startXf, disp, &shapes[usize.from(o.shape)], oxf);
+              let oShape = usize.from(o.shape);
+              let hit = shapeCast(&shapes[bShape], startXf, disp, &shapes[oShape], oxf);
               // a hit counts if the sweep goes into the surface at more than about 6 degrees: one that
               // grazes it is a body sliding along a surface it rests on, which the contacts handle
               if hit.hit && hit.fraction > 0.0001 && hit.fraction < bestT && hit.normal.dot(disp) > 0.1 * dist { bestT = hit.fraction; }
@@ -1245,6 +1281,7 @@ pub struct World {
           }
           if bestT <= 1. {
             let t = (bestT - settings.linearSlop / dist).max(0.);
+            let b = self.bd(i);
             let origin = b.startPos + disp * t;
             let rot = b.startRot.slerp(b.rot, t);
             let newPos = origin + rot * b.comLocal;
@@ -1276,15 +1313,18 @@ pub struct World {
     a = 0usize;
     while a < activeJoints.len() {
       let j = self.jt(usize.from(*activeJoints[a]));
-      if self.bd(usize.from(j.a)).motion == MotionDynamic && self.bd(usize.from(j.b)).motion == MotionDynamic { unionSets(&uni parent, j.a, j.b); }
+      let ja = j.a;
+      let jb = j.b;
+      if self.bd(usize.from(ja)).motion == MotionDynamic && self.bd(usize.from(jb)).motion == MotionDynamic { unionSets(&uni parent, ja, jb); }
       a = a + 1usize;
     }
     i = 0usize;
     while i < n {
       if bodies.isLive(u32.from(i)) && isAwakeDynamic(self.bd(i)) {
+        let sleepSpeed = settings.sleepSpeed;      // read before `b` takes the body
         let b = self.bd(i);
         // Box2D's measure: the faster of its speed and its farthest point's speed from spin
-        let slow = b.linVel.length().max(b.angVel.length() * b.radius) < settings.sleepSpeed;
+        let slow = b.linVel.length().max(b.angVel.length() * b.radius) < sleepSpeed;
         if slow && b.allowSleep { b.sleepTime = b.sleepTime + dt; } else { b.sleepTime = 0.; }
         let r = usize.from(findSet(&uni parent, u32.from(i)));
         minSleep.set(r, (*minSleep[r]).min(if b.allowSleep { b.sleepTime } else { 0. }));
@@ -1295,17 +1335,22 @@ pub struct World {
     a = 0usize;
     while a < active.len() {
       let c = cache[usize.from(*active[a])];
+      // the contact's two bodies are read one after the other, and each written by a second lookup by cell
       let bA = self.bd(usize.from(c.a));
+      let aDyn = bA.motion == MotionDynamic;
+      let aKin = isMovingKinematic(bA);
       let bB = self.bd(usize.from(c.b));
-      if bA.motion == MotionDynamic && isMovingKinematic(bB) {
+      let bDyn = bB.motion == MotionDynamic;
+      let bKin = isMovingKinematic(bB);
+      if aDyn && bKin {
         let r = usize.from(findSet(&uni parent, c.a));
         minSleep.set(r, 0.);
-        bA.sleepTime = 0.;
+        self.bd(usize.from(c.a)).sleepTime = 0.;
       }
-      if bB.motion == MotionDynamic && isMovingKinematic(bA) {
+      if bDyn && aKin {
         let r = usize.from(findSet(&uni parent, c.b));
         minSleep.set(r, 0.);
-        bB.sleepTime = 0.;
+        self.bd(usize.from(c.b)).sleepTime = 0.;
       }
       a = a + 1usize;
     }
@@ -1315,14 +1360,17 @@ pub struct World {
     i = 0usize;
     while i < n {
       if bodies.isLive(u32.from(i)) && isAwakeDynamic(self.bd(i)) {
-        let b = self.bd(i);
         let r = usize.from(findSet(&uni parent, u32.from(i)));
         if *minSleep[r] >= settings.timeToSleep {
           if *groups[r] == 0u32 { groups.set(r, nextGroup); nextGroup = nextGroup + 1u32; }
-          b.asleep = true;
-          b.linVel = zero3();
-          b.angVel = zero3();
-          b.sleepGroup = *groups[r];
+          let grp = *groups[r];
+          {
+            let b = self.bd(i);
+            b.asleep = true;
+            b.linVel = zero3();
+            b.angVel = zero3();
+            b.sleepGroup = grp;
+          }
           self.emit(EvSleep, u32.from(i), NoBody, zero3(), zero3(), 0.);
         }
       }
