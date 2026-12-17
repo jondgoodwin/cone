@@ -702,7 +702,7 @@ pub struct Shared is Move, Sendable {
   /// answer it). issueNot: nothing done, for want of a table or a worker port,
   /// or (Windows) a socket whose completions cannot skip the port.
   pub fn connect(self: &, p: *OpCore) u32, Handle {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let port = self.tablePort();
     if port == 0usize || r.kind != diag.kindConnect {return issueNot, Handle.none();}
     #if #os == .windows {
@@ -810,7 +810,7 @@ pub struct Shared is Move, Sendable {
   // it, or Failed, the socket dropped. e is held exclusive
   fn finishConnect(self: &, p: *OpCore, e: *SEntry) u32 {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     if setsockopt((*e).raw, solSocket, soUpdateConnectContext, null, 0i32) != 0i32 {
       let code = wsaError();
       self.dropMade(e, r.handle);
@@ -826,7 +826,7 @@ pub struct Shared is Move, Sendable {
   // issueNot: it would block, nothing of the record changed; else answered
   fn lxAccept(self: &, e: *SEntry, p: *OpCore, now: Instant) u32 {
     #if #os == .windows {issueNot} #else {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let fd = fdOf((*e).raw);
     var s = sysAccept4(fd, null, null, nonBlock | epollCloexec);
     while s < 0i32 && (lastErrno() == eintr || lastErrno() == econnaborted) {
@@ -849,7 +849,7 @@ pub struct Shared is Move, Sendable {
   // The accepted socket 'sock' registered and joined to the worker port, and
   // the record answered: Done with it, or Failed, the socket closed
   fn adoptAccepted(self: &, p: *OpCore, sock: usize, skip: bool) u32 {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let h = self.registerAs(sock, hSocket, r.family, skip, true, ownMade);
     if h.isNone() {
       closeRaw(hSocket, sock);
@@ -874,7 +874,7 @@ pub struct Shared is Move, Sendable {
   // record listed with no operation would never be answered
   fn winAccept(self: &, e: *SEntry, li: u32, p: *OpCore, now: Instant) u32 {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     stampIssued(p, now);
     if acceptExAddr == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidParameter);}
     let s = tcpSocket((*e).family);
@@ -912,7 +912,7 @@ pub struct Shared is Move, Sendable {
   // then waits for the entry's lock, which is held until the record is listed). Else answered here
   fn winWaitChild(self: &, e: *SEntry, i: u32, p: *OpCore, now: Instant) u32 {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     stampIssued(p, now);
     let port = self.tablePort();
     if port == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidHandle);}
@@ -942,7 +942,7 @@ pub struct Shared is Move, Sendable {
   // p stays listed, and the completion answers it. True: p was answered here
   fn winCancelChild(self: &, e: *SEntry, p: *OpCore, outcome: u32) bool {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     if r.raw == 0usize {return false;}
     let st = NtCancelWaitCompletionPacket(r.raw, 1u8);
     // Probed 2 Dec: STATUS_SUCCESS is a waiting packet cancelled or a queued one removed from the port;
@@ -966,7 +966,7 @@ pub struct Shared is Move, Sendable {
   // finishCompleted is not used
   fn childCompleted(self: &, p: *OpCore, out: &uni List[*OpCore]) {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let h = r.handle;
     let e = self.entry(h.index);
     self.acquire(e);
@@ -1004,7 +1004,7 @@ pub struct Shared is Move, Sendable {
   // registered and joined
   fn finishAccept(self: &, p: *OpCore) u32 {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let s = r.newSock;
     r.newSock = invalidHandle;
     var listener = r.raw;
@@ -1021,7 +1021,7 @@ pub struct Shared is Move, Sendable {
   // Windows: the worker port's completion of an AcceptEx (r.handle its listener)
   fn acceptCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let h = r.handle;
     self.unlistCompleted(h, p);
     self.kernelGave(h.index);
@@ -1039,7 +1039,7 @@ pub struct Shared is Move, Sendable {
   // Windows: the worker port's completion of a ConnectEx (r.handle its socket)
   fn connectCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let h = r.handle;
     let ok = (r.ov.internal & 0xFFFFFFFFusize) == statusSuccess;
     // The entry's lock whether or not h is still published (COMPLETIONS AND A CLOSE)
@@ -1384,7 +1384,7 @@ pub struct Shared is Move, Sendable {
   /// cancel that was asked after this reaches the operation, however late it is handled, and one
   /// asked before never does.
   pub fn noteStart(self: &, p: *OpCore) {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let e = self.entry(r.handle.index);
     if e as usize != 0usize {noteCancels(e, r);}
   }
@@ -1418,7 +1418,7 @@ pub struct Shared is Move, Sendable {
   // exclusive lock, tryWaiting, is for what 'issue' declined (a handle closing,
   // a deadline reached, a socket whose completions do not skip the port)
   fn issueAt(self: &, p: *OpCore, mode: u32) u32 {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let e = self.entry(r.handle.index);
     if e as usize == 0usize || (*e).closing != 0u8 {return issueNot;}
     let k = r.kind;
@@ -1543,7 +1543,7 @@ pub struct Shared is Move, Sendable {
   // holds it again; else answered by the new start itself
   fn respare(self: &, p: *OpCore) u32 {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let h = r.handle;
     let e = self.entry(h.index);
     self.acquire(e);
@@ -1577,7 +1577,7 @@ pub struct Shared is Move, Sendable {
   /// datagram). issueNot: not a datagram operation, or no worker-side socket:
   /// the Loop's way. The caller holds neither lock.
   pub fn issueWaiting(self: &, p: *OpCore) u32 {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let k = r.kind;
     let dgram = k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindSendTo;
     let stream = k == diag.kindRecv || k == diag.kindRecvReady || k == diag.kindSend;
@@ -1697,7 +1697,7 @@ pub struct Shared is Move, Sendable {
     while true {
       let p = if reads {(*e).rwait} else {(*e).swait};
       if p as usize == 0usize {break;}
-      let r = uniOf(p);
+      let r = p as &mut OpCore;
       let sub = r.submitted;
       let now = Instant.now();
       let due = dueOutcome(r, now);
@@ -1736,7 +1736,7 @@ pub struct Shared is Move, Sendable {
   /// wins its word: `listStarted` answers it. A no-op on Linux.
   pub fn udpCompleted(self: &, p: *OpCore, bytes: u32, out: &uni List[*OpCore]) {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let h = r.handle;
     r.dequeued = Instant.now();
     // ACCEPT AND CONNECT
@@ -1793,7 +1793,7 @@ pub struct Shared is Move, Sendable {
   /// issueNot: it was not started so. A no-op on Linux (issueNot)
   pub fn listStarted(self: &, p: *OpCore) u32 {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let h = r.handle;
     if self.lock(h) {
       let e = self.entry(h.index);
@@ -1853,7 +1853,7 @@ pub struct Shared is Move, Sendable {
   /// calls `listStarted` (iocore's startedsend test)
   pub fn startedForTest(self: &, p: *OpCore) u32 {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let e = self.entry(r.handle.index);
     if e as usize == 0usize || (*e).worker == 0u8 || (*e).skip == 0u8 {return issueNot;}
     noteCancels(e, r);
@@ -1869,7 +1869,7 @@ pub struct Shared is Move, Sendable {
   /// cancel asked for, which moved bytes, is Done with them (iocore's cancelwindow test)
   pub fn completedForTest(self: &, p: *OpCore, status: usize, bytes: u32, asked: u32) {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     r.ov.internal = status;
     r.asked = asked;
     self.finishCompleted(p, bytes);
@@ -1880,7 +1880,7 @@ pub struct Shared is Move, Sendable {
   // answers a completion. Windows only
   fn finishCompleted(self: &, p: *OpCore, bytes: u32) {
     #if #os == .windows {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let status = r.ov.internal & 0xFFFFFFFFusize;
     let n = usize.from(bytes);
     if r.kind == diag.kindRecvMany && (status == statusSuccess || status == statusBufferOverflow) {
@@ -1928,7 +1928,7 @@ pub struct Shared is Move, Sendable {
   pub fn endWaiting(self: &, h: Handle, p: *OpCore, id: OpId, why: u32, out: &uni List[*OpCore]) bool {
     if !self.lock(h) {return false;}
     let e = self.entry(h.index);
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     let waiting = inFlightAt(p, id.gen) && r.side != onNone && r.handle == h;
     if waiting {_ = self.endListed(e, h, p, why, out);}
     self.unlock(h);
@@ -1944,7 +1944,7 @@ pub struct Shared is Move, Sendable {
     var p = if write {(*e).swait} else {(*e).rwait};
     while p as usize != 0usize {
       let next = (*p).hnext;
-      let r = uniOf(p);
+      let r = p as &mut OpCore;
       var ended = false;
       match r.group {
         case let Some(g) {ended = g.isCancelled();}
@@ -2011,7 +2011,7 @@ pub struct Shared is Move, Sendable {
   // The end of record p, listed in h's entry e, which is held exclusive: what 'endWaiting' does on each
   // system. True when the handle went with it (Linux: a connect's, whose socket was only for it)
   fn endListed(self: &, e: *SEntry, h: Handle, p: *OpCore, why: u32, out: &uni List[*OpCore]) bool {
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     // A group that ended by its deadline ends its operations TimedOut, as the Loop's own timers do
     var byDeadline = why == diag.outcomeTimedOut;
     match r.group {
@@ -2060,7 +2060,7 @@ fn watchNoAt(e: *SEntry, write: bool) *u32 {
 // What a record's group and deadline say at 'now': diag.outcomeCancelled for a
 // group cancelled, diag.outcomeTimedOut for a deadline (its own or its
 // group's) reached, else 0
-fn dueOutcome(r: &uni OpCore, now: Instant) u32 {
+fn dueOutcome(r: &mut OpCore, now: Instant) u32 {
   var dl = r.deadline;
   var cancelled = false;
   match r.group {
@@ -2079,18 +2079,18 @@ fn dueOutcome(r: &uni OpCore, now: Instant) u32 {
 
 // Record r, about to be started under the shared lock on entry e: how many cancels of its direction the entry
 // has had so far (STARTED UNDER THE SHARED LOCK, a handle-level cancel in the gap)
-fn noteCancels(e: *SEntry, r: &uni OpCore) {
+fn noteCancels(e: *SEntry, r: &mut OpCore) {
   r.cepoch = cancelsOf(e, r);
 }
 
 // Entry e's count of cancels of the direction record r waits in ('onWriteSide')
-fn cancelsOf(e: *SEntry, r: &uni OpCore) u32 {
+fn cancelsOf(e: *SEntry, r: &mut OpCore) u32 {
   if onWriteSide(r.kind) {(*e).wcancels} else {(*e).rcancels}
 }
 
 // Record r's 'ustate' compare-and-swapped from one value to another: true if this call made the change
 // (STARTED UNDER THE SHARED LOCK: the one place two threads decide who answers a record)
-fn swapState(r: &uni OpCore, from: u32, to: u32) bool {
+fn swapState(r: &mut OpCore, from: u32, to: u32) bool {
   let old, ok = mem.atomicCompareSwap[u32](&r.ustate as *u32, from, to, MemOrder.AcqRel, MemOrder.Acquire);
   ok
 }
@@ -2102,7 +2102,7 @@ fn swapState(r: &uni OpCore, from: u32, to: u32) bool {
 // on one entry when the send buffer is full); the last's 'hnext' is null, and
 // every other record's 'hprev' is the record before it
 fn listWait(e: *SEntry, p: *OpCore) {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let reads = !onWriteSide(r.kind);
   r.side = if reads {onReads} else {onWrites};
   r.hnext = null;
@@ -2121,7 +2121,7 @@ fn listWait(e: *SEntry, p: *OpCore) {
 // Record p taken off the list of entry e it is on, if it is on one; e is held
 // exclusive (the list is circular backwards: see listWait)
 fn unlistWait(e: *SEntry, p: *OpCore) {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if r.side == onNone {return;}
   let prev = r.hprev;
   let next = r.hnext;
@@ -2168,7 +2168,7 @@ fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &uni usize, epoch: u32, as
     var chain = null as *OpCore;
     var q = head;
     while q as usize != 0usize {
-      let r = uniOf(q);
+      let r = q as &mut OpCore;
       let next = (*q).hnext;
       if r.asked == askedNone && r.cepoch < upTo {
         r.asked = askedCancel;
@@ -2321,7 +2321,7 @@ fn holdTakeDown(e: *SEntry) {
 // Record p in flight from now, stamped as the Loop's 'stamp' does, but not
 // counted: the Loop counts it if it is handed over (linkIssued)
 fn stampIssued(p: *OpCore, now: Instant) {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   setState(p, stFlight);
   r.asked = askedNone;
   r.hit = false;
@@ -2346,7 +2346,7 @@ fn stampIssued(p: *OpCore, now: Instant) {
 // Windows: a completion the kernel gave record r that no cancel of ours asked for, which moved no bytes: an
 // operation a cancel meant for older ones aborted with them (the kernel aborts every receive, or send, pending
 // on a socket when one is cancelled), a spared one. Sockets' receives and sends only; false elsewhere
-fn isSpared(r: &uni OpCore, bytes: u32) bool {
+fn isSpared(r: &mut OpCore, bytes: u32) bool {
   #if #os == .windows {
     let k = r.kind;
     if bytes != 0u32 || r.asked != askedNone {return false;}
@@ -2357,7 +2357,7 @@ fn isSpared(r: &uni OpCore, bytes: u32) bool {
 }
 
 fn answeredHere(p: *OpCore, status: u32, n: usize, code: u32) u32 {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   r.link = linkNone;
   r.status = status;
   r.n = n;
@@ -2374,7 +2374,7 @@ fn answeredHere(p: *OpCore, status: u32, n: usize, code: u32) u32 {
 // (STARTED UNDER THE SHARED LOCK); a call that answers at once, or fails, leaves it usNone
 #if #os == .windows {
 fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u32 {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt {return winIssueFile(p, raw, now);}
   if r.kind == diag.kindPipeRead || r.kind == diag.kindPipeWrite {return winIssuePipe(p, raw, now);}
   if r.kind == diag.kindSend && r.isGather() {return winIssueGather(p, raw, now, worker);}
@@ -2404,7 +2404,7 @@ fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u
     r.wsa.buf = r.bufBase() + r.bufLen();
     r.flags = 0u32;
     (*from).size = 28i32;
-    rc = WSARecvFrom(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &uni r.flags, from as *u8,
+    rc = WSARecvFrom(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &mut r.flags, from as *u8,
         &mut (*from).size, p as *u8, null);
   } else if r.kind == diag.kindSendTo {
     r.wsa.len = u32.from(r.bufLen());
@@ -2416,13 +2416,13 @@ fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u
     r.wsa.len = 0u32;
     r.wsa.buf = null;
     r.flags = 0u32;
-    rc = WSARecv(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &uni r.flags, p as *u8, null);
+    rc = WSARecv(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &mut r.flags, p as *u8, null);
   } else if r.kind == diag.kindRecv {
     let room = r.bufRoom();
     r.wsa.len = if room > 0xFFFFFFFFusize {0xFFFFFFFFu32} else {u32.from(room)};
     r.wsa.buf = r.bufBase() + r.bufLen();
     r.flags = 0u32;
-    rc = WSARecv(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &uni r.flags, p as *u8, null);
+    rc = WSARecv(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &mut r.flags, p as *u8, null);
   } else {
     r.wsa.len = u32.from(len);
     r.wsa.buf = data;
@@ -2460,7 +2460,7 @@ fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u
 // once) are answered here, no packet either, as the Loop's start answers them
 #if #os == .windows {
 fn winIssueFile(p: *OpCore, raw: usize, now: Instant) u32 {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let write = r.kind == diag.kindWriteAt;
   stampIssued(p, now);
   r.raw = raw;
@@ -2498,7 +2498,7 @@ fn winIssueFile(p: *OpCore, raw: usize, now: Instant) u32 {
 // fails ERROR_BROKEN_PIPE at once (no packet: Done 0), or completes STATUS_PIPE_BROKEN (finishCompleted: Done 0)
 #if #os == .windows {
 fn winIssuePipe(p: *OpCore, raw: usize, now: Instant) u32 {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let write = r.kind == diag.kindPipeWrite;
   stampIssued(p, now);
   r.raw = raw;
@@ -2537,7 +2537,7 @@ fn winIssuePipe(p: *OpCore, raw: usize, now: Instant) u32 {
 // block cannot be had for, is issueNot
 #if #os == .windows {
 fn winIssueGather(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if r.gatherLen() > 0xFFFFFFFFusize {return issueNot;}
   let segs = r.gatherSegments();
   var spansHere = Array[Span, 16]() <- fill Span(null, 0usize);
@@ -2584,7 +2584,7 @@ fn winIssueGather(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
 // answered, Done with the socket or Failed with SO_ERROR's number
 #if #os != .windows {
 fn lxConnected(p: *OpCore, raw: usize, now: Instant) u32 {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   var err = 0i32;
   var len = 4i32;
   if getsockopt(raw, solSocketLx, soError, &mut err as *u8, &uni len) != 0i32 {err = lastErrno();}
@@ -2607,7 +2607,7 @@ fn lxConnected(p: *OpCore, raw: usize, now: Instant) u32 {
 // Linux: the receive or send on the non-blocking descriptor raw
 #if #os != .windows {
 fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let fd = fdOf(raw);
   // A send of a worker-side stream goes on from the byte 'done' reached, once it is in flight (stamped):
   // a try after a partial send, or the edge's retry (TCP ON THE WORKER PORT). The first try starts at 0

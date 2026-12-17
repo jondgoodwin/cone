@@ -417,7 +417,7 @@ const triedDone = 0u32;       // answered (decided), and out of its queue
 const triedWait = 1u32;       // it would block: it stays where it is
 
 // The bytes a send is sending: the owned buffer's, or the shared ones'
-fn sendData(r: &uni OpCore) *u8, usize {
+fn sendData(r: &mut OpCore) *u8, usize {
   match r.bytes {
     case let Some(b) {
       let v = b.view();
@@ -456,7 +456,7 @@ fn lxAdopt(lp: &uni Loop, fd: usize, kind: u32, family: u16, worker: usize = 0us
 // MSG_TRUNC makes each msg_len the datagram's whole length, so a cut one is
 // told from one that fitted exactly. The count taken (at least 1); 0 when no
 // buffer has room; or -1 with errno set (EAGAIN when none is waiting)
-fn lxRecvMany(fd: i32, r: &uni OpCore) i64 {
+fn lxRecvMany(fd: i32, r: &mut OpCore) i64 {
   #if #os == .windows {-1i64} #else {
   var spans = Array[Span, 64]() <- fill Span(null, 0usize);
   var names = Array[SocketAddr, 64]() <- fill SocketAddr(Array[u8, 28]() <- fill 0u8, 0i32);
@@ -497,7 +497,7 @@ fn lxRecvMany(fd: i32, r: &uni OpCore) i64 {
 // Try record p's operation now. The record is the head of its queue
 fn lxTry(lp: &uni Loop, p: *OpCore, at: Instant) u32 {
   #if #os == .windows {triedDone} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let ei = lp.handleIndex(r.handle);
   if ei == noEntry {
     lp.unlinkSide(p);
@@ -816,7 +816,7 @@ fn lxEvent(lp: &uni Loop, ei: u32, gen: u32, events: u32, at: Instant) {
 // its handle's queue if it would block
 fn lxQueue(lp: &uni Loop, p: *OpCore, side: u32) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let ei = lp.handleIndex(r.handle);
   if ei == noEntry {return noSuchHandle();}
   r.done = 0usize;
@@ -831,7 +831,7 @@ fn lxQueue(lp: &uni Loop, p: *OpCore, side: u32) u32 {
 // lxQueue's fresh start); a handle gone meanwhile fails it, as a try does
 fn lxLinkIssued(lp: &uni Loop, p: *OpCore) {
   #if #os == .windows {return;} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let ei = lp.handleIndex(r.handle);
   if ei == noEntry {
     lp.decide(p, diag.outcomeFailed, 0usize, noSuchHandle());
@@ -846,7 +846,7 @@ fn lxLinkIssued(lp: &uni Loop, p: *OpCore) {
 // A Recv or a RecvReady
 fn lxStartRecv(lp: &uni Loop, p: *OpCore, ready: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hSocket) == invalidHandle {return noSuchHandle();}
   if !ready && r.bufRoom() == 0usize {return noRoom();}
   lxQueue(lp, p, onReads)
@@ -856,7 +856,7 @@ fn lxStartRecv(lp: &uni Loop, p: *OpCore, ready: bool) u32 {
 // A Send, a SendBytes or a SendChain
 fn lxStartSend(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hSocket) == invalidHandle {return noSuchHandle();}
   lxQueue(lp, p, onWrites)
   }
@@ -865,7 +865,7 @@ fn lxStartSend(lp: &uni Loop, p: *OpCore) u32 {
 // A WaitChild
 fn lxStartWait(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hChild) == invalidHandle {return noSuchHandle();}
   lxQueue(lp, p, onReads)
   }
@@ -874,7 +874,7 @@ fn lxStartWait(lp: &uni Loop, p: *OpCore) u32 {
 // A PipeRead or a PipeWrite
 fn lxStartPipe(lp: &uni Loop, p: *OpCore, write: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hPipe) == invalidHandle {return noSuchHandle();}
   if !write && r.bufRoom() == 0usize {return noRoom();}
   lxQueue(lp, p, if write {onWrites} else {onReads})
@@ -884,7 +884,7 @@ fn lxStartPipe(lp: &uni Loop, p: *OpCore, write: bool) u32 {
 // A RecvFrom
 fn lxStartRecvFrom(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hDatagram) == invalidHandle {return noSuchHandle();}
   if r.bufRoom() == 0usize {return noRoom();}
   lxQueue(lp, p, onReads)
@@ -894,7 +894,7 @@ fn lxStartRecvFrom(lp: &uni Loop, p: *OpCore) u32 {
 // A SendTo
 fn lxStartSendTo(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hDatagram) == invalidHandle {return noSuchHandle();}
   lxQueue(lp, p, onWrites)
   }
@@ -902,7 +902,7 @@ fn lxStartSendTo(lp: &uni Loop, p: *OpCore) u32 {
 
 fn lxStartAccept(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hListener) == invalidHandle {return noSuchHandle();}
   lxQueue(lp, p, onReads)
   }
@@ -914,7 +914,7 @@ fn lxStartAccept(lp: &uni Loop, p: *OpCore) u32 {
 // writes); it is exposed in the answer if it connects
 fn lxStartConnect(lp: &uni Loop, p: *OpCore, addr: SocketAddr) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   let s = tcpSocket(addr.family());
   if s == invalidHandle {return wsaError();}
   var a = addr;
@@ -949,7 +949,7 @@ fn lxStartConnect(lp: &uni Loop, p: *OpCore, addr: SocketAddr) u32 {
 // socket
 fn lxCancel(lp: &uni Loop, p: *OpCore, outcome: u32) {
   #if #os == .windows {return;} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   lp.unlinkSide(p);
   if r.kind == diag.kindConnect {lp.close(r.handle);}
   r.dequeued = Instant.now();
@@ -966,7 +966,7 @@ fn lxCancel(lp: &uni Loop, p: *OpCore, outcome: u32) {
 // next wait (lxSettleCancels), so that asking again says it is still to answer
 fn lxAskCancel(lp: &uni Loop, p: *OpCore) {
   #if #os == .windows {return;} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if r.side != onNone && r.hprev as usize == 0usize {
     if lxTry(lp, p, Instant.now()) == triedDone {return;}
   }
@@ -986,7 +986,7 @@ fn lxSettleCancels(lp: &uni Loop) {
     let p = lp.cancels[k].p;
     let gen = lp.cancels[k].gen;
     k = k + 1usize;
-    let r = uniOf(p);
+    let r = p as &mut OpCore;
     if !inFlightAt(p, gen) {continue;}
     lxCancel(lp, p, if r.asked == askedDeadline {diag.outcomeTimedOut} else {diag.outcomeCancelled});
   }
@@ -1152,7 +1152,7 @@ fn lxDequeue(lp: &uni Loop, ms: u32, out: &uni List[Completion]) usize {
 /// with the record as it was. After a 0 the record is the pool's.
 pub fn startDirectFile(sh: &Shared, p: *OpCore, write: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   if !write && r.bufRoom() == 0usize {return noRoom();}
   let code, fd = sh.fileDup(r.handle);
   if code != 0u32 {return code;}
@@ -1173,7 +1173,7 @@ pub fn startDirectFile(sh: &Shared, p: *OpCore, write: bool) u32 {
 // buffer in it, and the lane's thread reads or writes it in place (pool.cone)
 fn lxStartFile(lp: &uni Loop, p: *OpCore, write: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
-  let r = uniOf(p);
+  let r = p as &mut OpCore;
   // The descriptor is the Loop's table's, or (FILES ON LINUX) the shared table's, for a file opened worker-side
   let raw = lp.rawOf(r.handle, hFile);
   if raw == invalidHandle && lp.handleIndex(r.handle) != noEntry {return noSuchHandle();}
@@ -1203,7 +1203,7 @@ fn lxStartFile(lp: &uni Loop, p: *OpCore, write: bool) u32 {
 // A file job, run on a thread of the pool on its record: the whole of a
 // write, as much as there is of a read (up to the buffer's room), at the
 // record's offset
-fn lxFileJob(r: &uni OpCore) Outcome {
+fn lxFileJob(r: &mut OpCore) Outcome {
   #if #os == .windows {Outcome.Failed(errorInvalidParameter)} #else {
   let fd = r.jfd;
   let at = r.at;
