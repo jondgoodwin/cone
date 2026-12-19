@@ -16,6 +16,8 @@ import os
 import re
 import subprocess
 import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from _run import LONG, run as run_limited  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "packages", "regex", "tests", "semantics.cone")
@@ -328,8 +330,7 @@ def rust_answers():
     lines = []
     for kind, pat, text, repl in CASES:
         lines.append("\t".join([kind, hexed(pat), hexed(text), hexed(repl)]))
-    out = subprocess.run([EXE, "cases"], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True,
-                         timeout=600)
+    out = run_limited([EXE, "cases"], LONG, input="\n".join(lines) + "\n", capture_output=True, text=True, check=True)
     return [bytes.fromhex(l).decode("utf-8") for l in out.stdout.splitlines()]
 
 

@@ -1,7 +1,7 @@
 # Run a program with a time limit, and kill its whole process tree when the limit expires (row 1499).
 #   . "$PSScriptRoot\..\tools\Invoke-Limited.ps1"        (dot-source it)
-#   $out = Invoke-Limited -Seconds 600 -File '.\bench.exe' -Arguments 'a', 'b'          # stdout+stderr as one string
-#   $out = Invoke-Limited -Seconds 900 -File 'cmd' -Arguments '/c', "$vc >nul && python congo.py run x.cone"
+#   $out = Invoke-Limited -Seconds 1800 -File '.\bench.exe' -Arguments 'a', 'b'          # stdout+stderr as one string
+#   $out = Invoke-Limited -Seconds 1800 -File 'cmd' -Arguments '/c', "$vc >nul && python congo.py run x.cone"
 # On expiry it throws "<command> did not finish in <n> s and was killed (with its children)".
 # `python tools\Invoke-Limited.ps1`-style self-test: pwsh -NoProfile -File tools\Invoke-Limited.ps1 -SelfTest
 param([switch]$SelfTest)

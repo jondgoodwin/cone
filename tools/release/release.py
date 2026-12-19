@@ -54,14 +54,13 @@ import sys
 import tarfile
 import time
 import tomllib
-import urllib.request
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
-from _run import BUILD, SHORT, run as run_limited  # noqa: E402
+from _run import BUILD, SHORT, fetch as fetch_url, run as run_limited  # noqa: E402
 IS_WINDOWS = os.name == "nt"
 SITE = "https://cone.jondgoodwin.com"
 
@@ -622,8 +621,9 @@ def fetch_python(args: argparse.Namespace) -> None:
     dest = Path(args.dest) / Path(pin["url"]).name
     dest.parent.mkdir(parents=True, exist_ok=True)
     say(f"fetching {pin['url']}")
-    with urllib.request.urlopen(pin["url"], timeout=120) as response:
-        data = response.read()
+    buffer = io.BytesIO()
+    fetch_url(pin["url"], buffer)
+    data = buffer.getvalue()
     if hashlib.sha256(data).hexdigest() != pin["sha256"].lower():
         raise ReleaseError("the downloaded file's SHA-256 is not the pinned one: not kept")
     dest.write_bytes(data)

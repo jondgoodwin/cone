@@ -4,6 +4,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _run import LONG, run as run_limited  # noqa: E402
 
 TOOL = Path(__file__).resolve().parent / "package_platforms.py"
 
@@ -19,8 +21,8 @@ def make(root: Path, name: str, os_line: str = "", link: str = "", src: str = ""
 
 
 def run(root: Path, *args):
-    return subprocess.run([sys.executable, "-I", str(TOOL), *args, "--packages", str(root)],
-                          capture_output=True, text=True, timeout=300)
+    return run_limited([sys.executable, "-I", str(TOOL), *args, "--packages", str(root)], LONG,
+                       capture_output=True, text=True)
 
 
 class Platforms(unittest.TestCase):
@@ -150,7 +152,7 @@ class Platforms(unittest.TestCase):
         self.assertEqual(run(self.root, "run", "--lacks", str(lacks)).stdout.split(), ["sculpt"])
 
     def test_the_repo_passes_its_own_static_check(self):
-        out = subprocess.run([sys.executable, "-I", str(TOOL), "static"], capture_output=True, text=True, timeout=300)
+        out = run_limited([sys.executable, "-I", str(TOOL), "static"], LONG, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout)
 
 

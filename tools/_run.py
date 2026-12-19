@@ -88,6 +88,30 @@ def run(cmd, timeout: float, *, check: bool = False, capture_output: bool = Fals
     return subprocess.CompletedProcess(process.args, code, out, err)
 
 
+CONNECT = 30.0    # a connection that is not made in this is not going to be
+TOTAL = 1800.0    # a whole download, the slowest being a release's Python zip (about 10 MB)
+
+
+def fetch(url: str, out, total: float = TOTAL, connect: float = CONNECT) -> int:
+    """Write the body of `url` to the binary file `out`; returns its size.
+
+    `connect` bounds the connection and each wait for the next bytes (urllib's socket timeout); `total`
+    bounds the whole download. Expiry raises TimeoutError (an OSError) naming the url and the limit."""
+    import time
+    import urllib.request
+    deadline = time.monotonic() + total
+    size = 0
+    with urllib.request.urlopen(url, timeout=connect) as response:
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{url} was not downloaded in {total:g} s (connect limit {connect:g} s)")
+            chunk = response.read1(1 << 16)
+            if not chunk:
+                return size
+            out.write(chunk)
+            size += len(chunk)
+
+
 def selftest() -> int:
     """A child sleeping past a 2 s limit is killed with its own child, and the message names both."""
     import tempfile
@@ -116,6 +140,32 @@ def selftest() -> int:
         ok = run([sys.executable, "-c", "print('hi')"], 30, capture_output=True, text=True)
         if ok.stdout.strip() != "hi" or ok.returncode != 0:
             problems.append("a normal run did not return its output")
+        import http.server
+        import threading
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "100000")
+                self.end_headers()
+                for _ in range(100):
+                    self.wfile.write(b"x" * 1000)
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            def log_message(self, *args): pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        started = time.monotonic()
+        try:
+            import io
+            fetch(url, io.BytesIO(), total=2)
+            problems.append("a download slower than its total limit was not stopped")
+        except TimeoutError as expired:
+            if url not in str(expired) or "2 s" not in str(expired):
+                problems.append(f"download message does not name url and limit: {expired}")
+            if time.monotonic() - started > 6:
+                problems.append("the download limit took too long")
+        server.shutdown()
         for p in problems:
             print("FAIL:", p)
         if not problems:
