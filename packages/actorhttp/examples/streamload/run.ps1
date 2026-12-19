@@ -63,7 +63,7 @@ if (-not $env:CONEC -and -not (Test-Path (Join-Path $repo 'build\x64-release\con
 
 # a congo run of one program of this folder, as a process tree of its own; returns the cmd process
 function Start-Congo([string]$prog, [string]$progArgs, [string]$log, [string]$dir = $here) {
-  $line = "`"$vcvars`" >nul && python `"$congo`" run --release `"$dir\$prog`" -- $progArgs"
+  $line = "`"$vcvars`" >nul && python `"$congo`" run --no-cnmalloc --release `"$dir\$prog`" -- $progArgs"
   Start-Process -FilePath cmd -ArgumentList '/c', "`"$line`"" -WorkingDirectory (Join-Path $repo 'packages') `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
 }

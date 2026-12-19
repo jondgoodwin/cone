@@ -13,5 +13,5 @@ $congo = if ($env:CONGO) { $env:CONGO } else { Join-Path $PSScriptRoot '..\..\to
 $env:_LINK_ = '"' + $lib + '"'
 if (-not $env:MEMSTATS_OUT) { $env:MEMSTATS_OUT = Join-Path (Get-Location) 'memstats.jsonl' }
 $verb, $rest = $args
-python $congo $verb -D MEMSTATS @rest
+python $congo $verb --no-cnmalloc -D MEMSTATS @rest
 exit $LASTEXITCODE
