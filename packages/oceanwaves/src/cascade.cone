@@ -38,36 +38,53 @@
 // i k, so eight fields come from four complex FFTs, two real fields packed into one (the transform of
 // a + i b is the sum of the transforms, each of which is real because its spectrum is Hermitian).
 
+/// One tile of the sea: its size, its resolution and the band of wavelengths it carries.
 pub struct CascadeSpec {
-  pub length: f32;       // tile size, metres
-  pub n: usize;          // samples across, a power of two
-  pub kMin: f32;         // the band of wavenumbers, rad/m, [kMin, kMax)
+  /// The tile's size in metres.
+  pub length: f32;
+  /// The samples across, a power of two.
+  pub n: usize;
+  /// The band's lowest wavenumber in rad/m (the band is [`kMin`, `kMax`)).
+  pub kMin: f32;
+  /// The band's end, in rad/m.
   pub kMax: f32;
 }
 
+/// One tile's waves and, after [`Cascade.update`], the eight fields of the surface they make.
 pub struct Cascade {
+  /// The tile it was made for.
   pub spec: CascadeSpec;
   fft: Fft;
   h0re: List[f32];
   h0im: List[f32];
   omega: List[f32];
-  pub height: List[f32];      // after 'update': the surface height, m
-  pub dispX: List[f32];       // the horizontal displacement D (before the choppiness lambda), m
+  /// The surface height in metres, after an update.
+  pub height: List[f32];
+  /// The horizontal displacement along x, before the choppiness, in metres.
+  pub dispX: List[f32];
+  /// The horizontal displacement along z, before the choppiness, in metres.
   pub dispZ: List[f32];
-  pub slopeX: List[f32];      // the surface slope dh/dx
+  /// The surface slope dh/dx.
+  pub slopeX: List[f32];
+  /// The surface slope dh/dz.
   pub slopeZ: List[f32];
-  pub dxx: List[f32];         // dDx/dx, dDz/dz and dDx/dz (before lambda): the displacement's derivatives
+  /// The displacement's derivative dDx/dx, before the choppiness.
+  pub dxx: List[f32];
+  /// The displacement's derivative dDz/dz, before the choppiness.
   pub dzz: List[f32];
+  /// The displacement's derivative dDx/dz, before the choppiness.
   pub dxz: List[f32];
-  pub jacobian: List[f32];    // J at lambda = the last update's choppiness
-  pub foam: List[f32];        // 0 .. 1, persisting from update to update
+  /// The Jacobian of the displacement at the last update's choppiness: low where the surface folds.
+  pub jacobian: List[f32];
+  /// The foam, 0 to 1, persisting from update to update.
+  pub foam: List[f32];
   sr: List[f32];              // scratch
   si: List[f32];
   row: List[f32];
   rowI: List[f32];
   varianceSum: f64;           // the sum over k of the expected variance of each wave (for tests)
 
-  // The tile's waves for 'sea', each wave's random amplitude from 'seed'
+  /// The tile's waves for `sea`, each wave's random amplitude from `seed`.
   pub fn make(spec: CascadeSpec, sea: &SeaState, seed: u32) Cascade {
     let n = spec.n;
     var c = Cascade(spec, Fft.make(n), zeros(n * n), zeros(n * n), zeros(n * n), zeros(n * n), zeros(n * n), zeros(n * n),
@@ -77,8 +94,8 @@ pub struct Cascade {
     c
   }
 
-  // The initial amplitudes and frequencies again, for a new sea state (the same seed: the same random
-  // numbers, so the sea changes character without changing which wave is where)
+  /// Makes the initial amplitudes and frequencies again for a new sea state, with the same seed: the
+  /// same random numbers, so the sea changes character without changing which wave is where.
   pub fn synthesise(self: &uni, sea: &SeaState, seed: u32) {
     let n = spec.n;
     let dk = 6.28318530718 / spec.length;
@@ -118,12 +135,13 @@ pub struct Cascade {
     varianceSum = vsum;
   }
 
-  // The sum of the expected variances of every wave in the band: what the surface's mean square height
-  // is expected to be (m^2), the integral of the spectrum over the band
+  /// The sum of the expected variances of every wave in the band: the surface's expected mean square
+  /// height, in m^2.
   pub fn expectedVariance(self: &) f64 { varianceSum }
 
-  // Replace every wave with the one wave A cos(k . x - w t + phase), k = 2 pi (mx, mz) / L, w the
-  // dispersion relation's at depth 'depth' (for checking the FFT's conventions against the closed form)
+  /// Replaces every wave with the one wave A cos(k . x - w t + phase), k = 2 pi (`mx`, `mz`) / L, w
+  /// the dispersion relation's at depth `depth`, for checking the FFT's conventions against the
+  /// closed form.
   pub fn setSingleWave(self: &uni, mx: i32, mz: i32, amplitude: f32, phase: f32, depth: f32) {
     let n = spec.n;
     var i = 0usize;
@@ -212,16 +230,16 @@ pub struct Cascade {
     }
   }
 
-  // The surface at time t seconds. 'lambda' is the choppiness, 'foamThreshold' the Jacobian below which
-  // foam is made, 'foamGain' how fast, 'foamDecay' the seconds it takes to fade to 1/e, 'dt' the time
-  // since the last update (for the foam's fade)
+  /// Brings the surface to time `t` seconds. `lambda` is the choppiness, `foamThreshold` the Jacobian
+  /// below which foam is made, `foamGain` how fast, `foamDecay` the seconds foam takes to fade to
+  /// 1/e, and `dt` the time since the last update.
   pub fn update(self: &uni, t: f64, lambda: f32, foamThreshold: f32, foamGain: f32, foamDecay: f32, dt: f32) {
     self.updateFields(t, lambda);
     self.updateFoam(foamThreshold, foamGain, foamDecay, dt);
   }
 
-  // The surface's fields at time t (four inverse FFTs), and the Jacobian this cascade's own displacement
-  // has at 'lambda'; the foam is not touched
+  /// Brings the surface's fields to time `t` (four inverse FFTs), and the Jacobian this cascade's own
+  /// displacement has at `lambda`. The foam is not touched.
   pub fn updateFields(self: &uni, t: f64, lambda: f32) {
     let n = spec.n;
     var pack = 0;
@@ -250,8 +268,8 @@ pub struct Cascade {
     }
   }
 
-  // Foam from this cascade's own Jacobian: made where it is under 'foamThreshold' (0 to 1 at 'foamGain' a
-  // unit below it), faded by exp(-dt / foamDecay) where it is not
+  /// Updates the foam from this cascade's own Jacobian: made where it is under `foamThreshold` (0 to
+  /// 1 at `foamGain` a unit below it), faded by exp(-dt / foamDecay) where it is not.
   pub fn updateFoam(self: &uni, foamThreshold: f32, foamGain: f32, foamDecay: f32, dt: f32) {
     var f = 0usize;
     while f < spec.n * spec.n {
@@ -282,7 +300,8 @@ pub struct Cascade {
     top + (bottom - top) * tv
   }
 
-  // 'field' at the rest position (x, z) metres (the tile repeats every L)
+  /// The value of `field` at the rest position (`x`, `z`) in metres; the tile repeats every
+  /// `spec.length`.
   pub fn at(self: &, field: &List[f32], x: f32, z: f32) f32 {
     let s = f32.from(spec.n) / spec.length;
     self.sampleAt(field, x * s, z * s)

@@ -1,0 +1,90 @@
+// A kick made while every worker is busy (WORKER HOOKS, workerKick; row 1426). Nobody sleeps,
+// so notify wakes nobody, and a worker runs its `after` hook only when a turn asked for it:
+// the flag a kick leaves behind asks for it. Two workers, two actors that each keep sending
+// themselves short turns without a pause; main (a plain thread) posts a request and kicks, and
+// the answer must come while they still run, within 2 s. Twenty times.
+
+mod kickbusy;
+
+import testing use *;
+import actors;
+import thread;
+import time;
+
+const rounds = 20u64;
+
+let posted: Atomic[u64];
+let answered: Atomic[u64];
+let turns: Atomic[u64];
+let stop: Atomic[u32];
+
+fn @initpure init() {
+  posted = Atomic[u64].of(0u64);
+  answered = Atomic[u64].of(0u64);
+  turns = Atomic[u64].of(0u64);
+  stop = Atomic[u32].of(0u32);
+}
+
+actor Busy {
+  pub async fn go(self) {
+    turns.add(1u64);
+    if stop.load() == 0u32 {
+      self.go();
+    }
+  }
+}
+
+fn nowNs() u64 {u64.from(time.Instant.now().nanos())}
+
+fn drain() bool {
+  let p = posted.load();
+  if p > answered.load() {
+    answered.store(p);
+    return true;
+  }
+  false
+}
+
+fn after() {
+  _ = drain();
+}
+
+fn idle() bool {
+  drain()
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 2u32));
+  actors.workerHooks(&after, &idle);
+  let a = Busy();
+  let b = Busy();
+  a.go();
+  b.go();
+  var k = 0u64;
+  var busyThroughout = true;
+  while k < rounds {
+    let t0 = turns.load();
+    posted.add(1u64);
+    actors.workerKick();
+    let deadline = nowNs() + 2000000000u64;
+    while answered.load() < posted.load() && nowNs() < deadline {
+      thread.yieldNow();
+    }
+    require(answered.load() >= posted.load(), "the request is answered within 2 s while every worker is busy");
+    // Still running, so no worker went idle to answer it: the turns go on after the answer
+    let until = nowNs() + 2000000000u64;
+    while turns.load() <= t0 && nowNs() < until {
+      thread.yieldNow();
+    }
+    if turns.load() <= t0 {
+      busyThroughout = false;
+    }
+    k = k + 1u64;
+  }
+  stop.store(1u32);
+  finalAll();
+  expectUInt(answered.load(), rounds, "every request answered");
+  expect(busyThroughout, "the workers were still running turns when each was answered");
+  done()
+}

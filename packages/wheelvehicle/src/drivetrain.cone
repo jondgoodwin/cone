@@ -20,17 +20,27 @@
 // as the difference grows). The drive splits between axles by a share (a centre differential with a fixed
 // split: 0 front / 1 rear is rear-wheel drive).
 
+/// The differential kind in which the torque splits equally between the two wheels of an axle.
 pub const DIFF_OPEN = 0;
+/// The differential kind that carries torque between the two wheels of an axle up to a limit, so it acts open at a low torque difference and locks as the difference grows.
 pub const DIFF_LIMITED = 1;
+/// The differential kind in which the two wheels of an axle turn together.
 pub const DIFF_LOCKED = 2;
 
+/// An engine as data: its torque curve, idle, limiter, flywheel and engine braking.
 pub struct EngineSpec {
-  pub curve: List[Vec2];      // (rpm, N m at full throttle), rising in rpm
-  pub idle: f32;              // rpm
-  pub limiter: f32;           // rpm
-  pub inertia: f32;           // kg m^2, the flywheel and crank
-  pub drag: f32;              // N m of engine braking at the limiter with the throttle shut
+  /// The torque at full throttle as points (rpm, N m), rising in rpm, with the torque linear between the points.
+  pub curve: List[Vec2];
+  /// The idle speed, in rpm.
+  pub idle: f32;
+  /// The speed in rpm past which the engine's torque is cut to nothing over 300 rpm.
+  pub limiter: f32;
+  /// The inertia of the flywheel and crank, in kg m^2.
+  pub inertia: f32;
+  /// The engine braking, in N m, at the limiter with the throttle shut; it grows with the speed.
+  pub drag: f32;
 
+  /// Gives the torque in N m the engine delivers at 'rpm' and a throttle of 0 to 1, which is negative (engine braking) when the throttle is mostly shut.
   pub fn torqueAt(self: &, rpm: f32, throttle: f32) f32 {
     var full = 0.f;
     if rpm <= curve[0usize].x { full = curve[0usize].y; }
@@ -50,7 +60,7 @@ pub struct EngineSpec {
     t
   }
 
-  // The torque the curve gives at the speed of peak torque, N m, and the rpm of it
+  /// Gives the highest torque on the curve, in N m (the rpm it occurs at is not given).
   pub fn peakTorque(self: &) f32 {
     var best = 0.f;
     var i = 0usize;
@@ -59,24 +69,41 @@ pub struct EngineSpec {
   }
 }
 
+/// A gearbox as data: the gear ratios, the final drive, the automatic's shift points and the clutch.
 pub struct GearboxSpec {
-  pub ratios: List[f32];      // forward, first gear first
-  pub reverse: f32;           // positive: the magnitude
+  /// The forward gear ratios, first gear first.
+  pub ratios: List[f32];
+  /// The reverse gear ratio, given as a positive number.
+  pub reverse: f32;
+  /// The final drive ratio, which multiplies every gear.
   pub finalDrive: f32;
+  /// The fraction of the torque that reaches the wheels, 0 to 1.
   pub efficiency: f32;
+  /// The speed in rpm, seen from the wheels, above which an automatic shifts up when the driver is on the throttle.
   pub upRpm: f32;
+  /// The speed in rpm, seen from the wheels, below which an automatic shifts down.
   pub downRpm: f32;
-  pub shiftTime: f32;         // s
-  pub clutchRpm: f32;         // the engine's speed below which the clutch slips
-  pub clutchTorque: f32;      // N m it can carry while slipping
+  /// The time a shift takes, in seconds, during which the engine delivers no torque.
+  pub shiftTime: f32;
+  /// The speed in rpm, seen from the wheels, below which the clutch slips instead of being locked.
+  pub clutchRpm: f32;
+  /// The most torque, in N m, the clutch carries while it slips.
+  pub clutchTorque: f32;
 }
 
+/// A differential as data: how the two wheels of an axle share the torque.
 pub struct DiffSpec {
+  /// The kind: [`DIFF_OPEN`], [`DIFF_LIMITED`] or [`DIFF_LOCKED`].
   pub kind: i32;
-  pub preload: f32;           // N m the limited-slip clutch carries before any torque
-  pub bias: f32;              // and the fraction of the axle's torque it carries on top
+  /// For a limited-slip differential, the torque in N m its clutch carries before any torque is given.
+  pub preload: f32;
+  /// For a limited-slip differential, the fraction of the axle's torque its clutch carries on top of the preload.
+  pub bias: f32;
 
+  /// Makes an open differential, which splits the torque equally so the wheel with less grip spins.
   pub fn open() DiffSpec { DiffSpec(DIFF_OPEN, 0., 0.) }
+  /// Makes a limited-slip differential that carries up to 'preload' N m plus 'bias' times the axle's torque between the wheels.
   pub fn limited(preload: f32, bias: f32) DiffSpec { DiffSpec(DIFF_LIMITED, preload, bias) }
+  /// Makes a locked differential, whose two wheels turn together.
   pub fn locked() DiffSpec { DiffSpec(DIFF_LOCKED, 0., 0.) }
 }

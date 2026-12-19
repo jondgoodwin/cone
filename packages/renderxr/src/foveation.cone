@@ -22,11 +22,18 @@
 // The shadows, the captures, the mirrors' pictures, the post-processing, a program's passes after 'render' and the
 // window's mirror are not shaded by it.
 
-// How much of the periphery is shaded coarsely
+/// How much of the periphery is shaded coarsely
 pub enum FoveationLevel {
-  Off, Low, Medium, High;
+  /// No foveation: every pixel is shaded at full rate.
+  Off,
+  /// A little coarse shading: full rate out to 35 degrees off the lens's axis, 2 x 2 blocks beyond.
+  Low,
+  /// Full rate out to 28 degrees off the lens's axis, 2 x 2 blocks out to 52, coarser beyond.
+  Medium,
+  /// The most coarse shading: full rate out to 20 degrees off the lens's axis, 2 x 2 blocks out to 40, coarser beyond.
+  High;
 
-  // The level a name spells ("off", "low", "medium", "high"), or None for anything else
+  /// The level a name spells ("off", "low", "medium", "high"), or None for anything else
   pub fn named(name: &str) Option[FoveationLevel] {
     if name == "off" { return Some[FoveationLevel](FoveationLevel.Off); }
     if name == "low" { return Some[FoveationLevel](FoveationLevel.Low); }
@@ -35,6 +42,7 @@ pub enum FoveationLevel {
     None
   }
 
+  /// The level's name, `"off"`, `"low"`, `"medium"` or `"high"`; the inverse of [`FoveationLevel.named`].
   pub fn name(self: FoveationLevel) &str {
     match self {
       case is FoveationLevel.Low {"low"}
@@ -66,33 +74,43 @@ fn rateCode(w: u32, h: u32) u32 {
   lw * 4u32 + lh
 }
 
-// The shading rate images of the two eyes, and what they cover
+/// The shading rate images of the two eyes, and what they cover
 pub struct Foveation {
   rates: List[Texture];            // eye 0's, then eye 1's, once made
   fovs: List[f32];                 // the four angles each was made from (left, right, up, down), eye 0's then eye 1's
+  /// How much of the periphery is shaded coarsely.
   pub level: FoveationLevel;
+  /// Width in pixels of the tile one texel of a shading rate image covers; 0 until [`Foveation.prepare`] has made the images.
   pub texelWidth: u32 = 0u32;      // the tile of one texel, in pixels
+  /// Height in pixels of the tile one texel of a shading rate image covers; 0 until [`Foveation.prepare`] has made the images.
   pub texelHeight: u32 = 0u32;
+  /// The percentage of the first eye's pixels shaded at full rate.
   pub fullPercent: f32 = 0.;       // of the first eye's pixels, shaded at full rate, at 2 x 2, and coarser
+  /// The percentage of the first eye's pixels shaded in 2 x 2 blocks.
   pub halfPercent: f32 = 0.;
+  /// The percentage of the first eye's pixels shaded in blocks coarser than 2 x 2.
   pub coarsePercent: f32 = 0.;
+  /// Width in pixels of the coarsest fragment used (4 by default).
   pub coarseWidth: u32 = 4u32;     // the coarsest fragment used, in pixels
+  /// Height in pixels of the coarsest fragment used (4 by default).
   pub coarseHeight: u32 = 4u32;
+  /// Set to 2 before `prepare` to make the outer band 2 x 2 too, which shows what 4 x 4 costs or looks like. 4 by default.
   pub coarseLimit: u32 = 4u32;     // 2: the outer band is 2 x 2 too (set before 'prepare': a way to see what 4 x 4 costs or looks like)
 
+  /// A foveation of `level`, with no images made yet.
   pub fn make(level: FoveationLevel) Foveation {
     Foveation(List[Texture](), List[f32](), level)
   }
 
-  // Whether there is a shading rate image for 'eye'
+  /// Whether there is a shading rate image for `eye`
   pub fn ready(self: &, eye: usize) bool { rates.len() > eye }
 
-  // The image of 'eye' (after 'prepare')
+  /// The shading rate image of `eye`, to give to `Renderer.setShadingRate`. Call it only after [`Foveation.ready`] says the image exists.
   pub fn rate(self: &, eye: usize) &Texture { &rates[eye] }
 
-  // Make the images of both eyes for the angles of 'frame's two views, if they are not made yet or the angles have
-  // changed; 'eyeWidth' by 'eyeHeight' is each eye's size in pixels. Answers whether both are ready (they are not
-  // on a device without the feature, or for level off).
+  /// Make the images of both eyes for the angles of 'frame's two views, if they are not made yet or the angles have
+  /// changed; `eyeWidth` by `eyeHeight` is each eye's size in pixels. Answers whether both are ready (they are not
+  /// on a device without the feature, or for level off).
   pub fn prepare(self: &uni, device: &uni Device, frame: &HeadsetFrame, eyeWidth: u32, eyeHeight: u32) bool {
     if level == FoveationLevel.Off || !device.fragmentShadingRate { return false; }
     var e = 0usize;

@@ -47,9 +47,10 @@ import os
 import shutil
 import subprocess
 import sys
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _run import SHORT, fetch as fetch_url, run as run_limited  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent.parent
 IS_WINDOWS = os.name == "nt"
@@ -143,8 +144,8 @@ def matches(path: Path, pin: Pinned) -> bool:
 
 def download(url: str, into: Path) -> None:
     try:
-        with urllib.request.urlopen(url, timeout=60) as response, into.open("wb") as f:
-            shutil.copyfileobj(response, f)
+        with into.open("wb") as f:
+            fetch_url(url, f)
     except OSError as exc:
         into.unlink(missing_ok=True)
         raise FetchError(f"cannot download {url}: {exc}") from None
@@ -162,8 +163,8 @@ def signer_of(path: Path) -> tuple[str, str] | None:
     env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     env["FETCH_FILE"] = str(path)
     try:
-        ran = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                             env=env, capture_output=True, text=True, timeout=120)
+        ran = run_limited(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], SHORT,
+                          env=env, capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError):
         return None
     lines = ran.stdout.splitlines()

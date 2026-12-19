@@ -1,25 +1,31 @@
 // The medium a strand moves in, and the simulation of groups of strands in it.
 
-// Air or water: plain data
+/// Air or water: plain data.
 pub struct Medium {
-  pub flow: WindField;       // the mean flow, its gusts and its swirl
-  pub surge: Vec3;           // an oscillating flow added to it, metres a second at its peak (waves)
+  /// The mean flow, its gusts and its swirl.
+  pub flow: WindField;
+  /// An oscillating flow added to it, metres a second at its peak (waves).
+  pub surge: Vec3;
+  /// How fast the surge oscillates, in cycles a second.
   pub surgeHz: f32;
-  pub surgeWavelength: f32;  // metres along the surge's direction; 0: all of space surges together
-  pub density: f32;          // kg/m3
+  /// Metres along the surge's direction; 0: all of space surges together.
+  pub surgeWavelength: f32;
+  /// The fluid's density, kg/m3.
+  pub density: f32;
+  /// The pull of gravity, metres a second squared (down is -y).
   pub gravity: Vec3;
 
-  // Air with a wind
+  /// Air with a wind.
   pub fn air(wind: WindField) Medium {
     Medium(wind, Vec3(0., 0., 0.), 0., 0., 1.2, Vec3(0., -9.81, 0.))
   }
 
-  // Water with a current and a surge
+  /// Water with a current and a surge.
   pub fn water(current: WindField, surge: Vec3, hz: f32, wavelength: f32) Medium {
     Medium(current, surge, hz, wavelength, 1000., Vec3(0., -9.81, 0.))
   }
 
-  // The fluid's velocity at a place and a time
+  /// The fluid's velocity at a place and a time.
   pub fn velocityAt(self: &, p: Vec3, t: f32) Vec3 {
     var v = flow.velocityAt(p, t);
     if surge.lengthSquared() > 0. {
@@ -31,22 +37,33 @@ pub struct Medium {
   }
 }
 
-// A strand in its group
+/// A strand in its group.
 pub struct Strand {
-  pub first: usize;        // its first particle (the ghost) in the group's body
-  pub count: usize;        // particles, the ghost and the root among them
-  pub normal: Vec3;        // the way a card faces at the root, in the group's frame
+  /// Its first particle (the ghost) in the group's body.
+  pub first: usize;
+  /// Particles, the ghost and the root among them.
+  pub count: usize;
+  /// The way a card faces at the root, in the group's frame.
+  pub normal: Vec3;
+  /// Makes this strand its own: its length, its waves and its width.
   pub seed: u32;
-  pub widthScale: f32;     // this strand's width over the style's
+  /// This strand's width over the style's.
+  pub widthScale: f32;
 }
 
-// The strands of one style that ride one frame
+/// The strands of one style that ride one frame.
 pub struct Group {
-  pub frame: Transform3;         // the frame now; the program sets it
+  /// The frame now; the program sets it.
+  pub frame: Transform3;
+  /// What the group's strands are made of.
   pub style: StrandStyle;
+  /// The soft body that holds the group's particles, a rope of them for each strand.
   pub body: SoftBody;
-  pub goalLocal: List[Vec3];     // for each particle: where it is in the frame in the styled shape
-  pub goalK: List[f32];          // and the style spring there
+  /// For each particle: where it is in the frame in the styled shape.
+  pub goalLocal: List[Vec3];
+  /// And the style spring there.
+  pub goalK: List[f32];
+  /// The strands, in the order they were added.
   pub strands: List[Strand];
 }
 
@@ -54,20 +71,30 @@ fn lerpTransform(a: &Transform3, b: &Transform3, t: f32) Transform3 {
   Transform3(a.translation.lerp(b.translation, t), a.rotation.slerp(b.rotation, t).normalize(), Vec3(1., 1., 1.))
 }
 
+/// The simulation of groups of strands in one medium.
+///
+/// A program makes one with [`StrandSim.make`], adds a group for each style and frame with [`StrandSim.addGroup`], grows strands from roots with [`StrandSim.addStrands`], moves each group's frame and calls [`StrandSim.step`] every frame, and writes the strands as a mesh with [`writeCards`] or [`writeTubes`]. Call [`StrandSim.stop`] when done with it.
 pub struct StrandSim {
+  /// The groups, in the order they were added.
   pub groups: List[Group];
+  /// The air or water the strands move in.
   pub medium: Medium;
+  /// Seconds simulated so far.
   pub time: f32;
+  /// The worker threads the groups' loops run on.
   pub workers: Workers;
+  /// The side, in samples, of the lattice sampled over each group once a step to give the medium's flow.
   pub gridSize: u32 = 4u32;
 
+  /// A simulation in `medium` whose loops use `threads` threads in all (1: this one only).
   pub fn make(medium: Medium, threads: u32) StrandSim {
     StrandSim(List[Group](), medium, 0., Workers.make(threads))
   }
 
+  /// Stops the worker threads.
   pub fn stop(self: &uni) { workers.stop(); }
 
-  // A group of strands of 'style' riding 'frame'; its number
+  /// A group of strands of 'style' riding 'frame'; its number.
   pub fn addGroup(self: &uni, frame: Transform3, style: StrandStyle) usize {
     var body = SoftBody();
     body.frameFrom = frame;
@@ -86,8 +113,10 @@ pub struct StrandSim {
     groups.len() - 1usize
   }
 
+  /// The number of groups.
   pub fn groupCount(self: &) usize { groups.len() }
 
+  /// The number of strands in all the groups.
   pub fn strandCount(self: &) usize {
     var n = 0usize;
     var g = 0usize;
@@ -95,6 +124,7 @@ pub struct StrandSim {
     n
   }
 
+  /// The number of particles in all the groups, ghosts and roots included.
   pub fn particleCount(self: &) usize {
     var n = 0usize;
     var g = 0usize;
@@ -102,7 +132,7 @@ pub struct StrandSim {
     n
   }
 
-  // Grow strands from roots (each names its group). The strands start in their styled shape, at rest.
+  /// Grow strands from roots (each names its group). The strands start in their styled shape, at rest.
   pub fn addStrands(self: &uni, roots: &List[StrandRoot]) {
     var i = 0usize;
     while i < roots.len() {
@@ -156,9 +186,10 @@ pub struct StrandSim {
     groups[g].strands.push(Strand(base, count, root.normal, root.seed, 1. + 0.18 * r.signed()));
   }
 
+  /// Moves group `g`'s frame, which carries its strands' roots, to `frame`. The program sets it each step.
   pub fn setFrame(self: &uni, g: usize, frame: Transform3) { groups[g].frame = frame; }
 
-  // The shapes group 'g''s strands are pushed out of, in the world
+  /// The shapes group 'g''s strands are pushed out of, in the world.
   pub fn setColliders(self: &uni, g: usize, shapes: &List[Collider]) {
     let b = &uni groups.viewUni()[g].body;
     b.colliders.clear();
@@ -166,12 +197,12 @@ pub struct StrandSim {
     while i < shapes.len() { b.colliders.push(*shapes[i]); i = i + 1usize; }
   }
 
-  // The position of particle 'j' of strand 'k' of group 'g' (0: the ghost, 1: the root)
+  /// The position of particle 'j' of strand 'k' of group 'g' (0: the ghost, 1: the root).
   pub fn particle(self: &, g: usize, k: usize, j: usize) Vec3 {
     *groups[g].body.pos[groups[g].strands[k].first + j]
   }
 
-  // Advance 'dt' seconds
+  /// Advance 'dt' seconds.
   pub fn step(self: &uni, dt: f32) {
     var g = 0usize;
     while g < groups.len() {

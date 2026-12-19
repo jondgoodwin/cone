@@ -48,48 +48,75 @@
 //   edge on a solid one;
 // AUTO chooses by the bake's POROSITY: the share of covered texels that touch an uncovered one, averaged
 //   over the frames: about 0.07 for a rock or a house at 128 pixels a frame, about 1 for a crown.
+/// The card drops pixels whose blended coverage is below `alphaCutoff`: crisp edges, right for a solid object, but a sparse one (a crown of leaves) shrinks to its dense core.
 pub const IMPOSTOR_ALPHA_CUT = 0u32;
+/// The card keeps a pixel with the probability of its coverage (alpha hashing): a sparse object keeps its extent and density, at the price of a stippled edge on a solid one.
 pub const IMPOSTOR_ALPHA_HASHED = 1u32;
+/// Choose by the bake's porosity: hashed when it is `hashPorosity` or more, else cut.
 pub const IMPOSTOR_ALPHA_AUTO = 2u32;
 
+/// How an impostor is baked and drawn.
 pub struct ImpostorSettings {
-  pub grid: u32 = 8u32;               // frames a side (grid x grid frames)
-  pub frameSize: u32 = 128u32;        // pixels a side of a frame
-  pub hemisphere: bool = true;        // upper hemisphere only (objects standing on the ground)
-  pub padding: f32 = 0.0625;          // the sphere is framed this much larger than it is
-  pub alphaMode: u32 = IMPOSTOR_ALPHA_AUTO;   // how a pixel of the card is kept or dropped (below)
-  pub hashPorosity: f32 = 0.3;        // AUTO hashes an object whose frames' covered texels are this share or more on an edge
-  pub alphaCutoff: f32 = 0.5;         // CUT: the card drops pixels whose blended coverage is below it
-  pub dilate: u32 = 4u32;             // pixels the edge colour is repeated outward
-  pub environmentLight: bool = false; // light the card by the sky's irradiance cube, not the frame's ambient (a world drawn with physically based materials)
-  pub mipBias: f32 = 0.;              // added to the atlas level the shader reads (positive: blurrier, steadier)
+  /// Frames a side (`grid` x `grid` frames).
+  pub grid: u32 = 8u32;
+  /// Pixels a side of a frame.
+  pub frameSize: u32 = 128u32;
+  /// Whether only the upper hemisphere is baked (objects standing on the ground).
+  pub hemisphere: bool = true;
+  /// The sphere is framed this much larger than it is.
+  pub padding: f32 = 0.0625;
+  /// How a pixel of the card is kept or dropped: one of the `IMPOSTOR_ALPHA_` modes.
+  pub alphaMode: u32 = IMPOSTOR_ALPHA_AUTO;
+  /// With `IMPOSTOR_ALPHA_AUTO`, an object whose frames' covered texels are this share or more on an edge is hashed.
+  pub hashPorosity: f32 = 0.3;
+  /// With `IMPOSTOR_ALPHA_CUT`, the card drops pixels whose blended coverage is below it.
+  pub alphaCutoff: f32 = 0.5;
+  /// Pixels the edge colour is repeated outward.
+  pub dilate: u32 = 4u32;
+  /// Whether to light the card by the sky's irradiance cube, not the frame's ambient (a world drawn with physically based materials).
+  pub environmentLight: bool = false;
+  /// Added to the atlas level the shader reads (positive: blurrier, steadier).
+  pub mipBias: f32 = 0.;
 
-  // The radius the frames are drawn at, for an object of bounding radius 'radius'
+  /// The radius the frames are drawn at, for an object of bounding radius `radius`.
   pub fn framedRadius(self, radius: f32) f32 { radius * (1. + padding) }
 }
 
-// A part to bake: a mesh, its material as Blinn-Phong, and the image its texture
-// was made from (an empty image: no texture)
+/// A part to bake: a mesh, its material as Blinn-Phong, and the image its texture was made from (an empty image: no texture).
 pub struct BakePart {
+  /// The part's mesh.
   pub mesh: Mesh;
+  /// The part's material.
   pub material: Material;
+  /// The image its texture was made from; empty for none.
   pub image: Image;
-  pub thinPieces: bool = false;      // the mesh is a scatter of small pieces (foliage, grass, rubble): its levels draw fewer, larger ones
+  /// Whether the mesh is a scatter of small pieces (foliage, grass, rubble): its levels draw fewer, larger ones.
+  pub thinPieces: bool = false;
 }
 
-// The baked pictures, on the CPU
+/// The baked pictures, on the CPU.
 pub struct ImpostorAtlas {
-  pub albedo: Image;                  // grid x frameSize square, 4 channels: sRGB colour, coverage
-  pub normals: Image;                 // the same: object-space normal * 0.5 + 0.5, depth
+  /// Grid x frameSize square, 4 channels: sRGB colour and coverage.
+  pub albedo: Image;
+  /// The same: object-space normal * 0.5 + 0.5, and depth.
+  pub normals: Image;
+  /// Frames a side.
   pub grid: u32;
+  /// Pixels a side of a frame.
   pub frameSize: u32;
+  /// Whether only the upper hemisphere was baked.
   pub hemisphere: bool;
-  pub center: Vec3;                   // of the object's bounding sphere
-  pub radius: f32;                    // the FRAMED radius (padding included)
-  pub porosity: f32;                  // the share of covered texels on an edge, over all the frames
+  /// The centre of the object's bounding sphere.
+  pub center: Vec3;
+  /// The framed radius (padding included).
+  pub radius: f32;
+  /// The share of covered texels on an edge, over all the frames.
+  pub porosity: f32;
 }
 
+/// Bakes impostors on the GPU: its renderers, targets and read-back buffers, made once for a frame size.
 pub struct ImpostorBaker {
+  /// Pixels a side of a frame.
   pub frameSize: u32;
   albedoRenderer: Renderer;
   normalRenderer: Renderer;
@@ -100,8 +127,7 @@ pub struct ImpostorBaker {
   colourRead: Buffer;
   normalRead: Buffer;
 
-  // A baker for frames of 'frameSize' pixels: its two renderers, targets and
-  // read-back buffers. Make one and bake with it as often as wanted. Check 'isValid'.
+  /// A baker for frames of `frameSize` pixels. Make one and bake with it as often as wanted; check [`ImpostorBaker.isValid`].
   pub fn create(device: &uni Device, frameSize: u32) ImpostorBaker {
     let colourDesc = TextureDescriptor(frameSize, frameSize, TEXTURE_FORMAT_RGBA8_UNORM_SRGB,
       TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
@@ -123,13 +149,12 @@ pub struct ImpostorBaker {
       colourRead, normalRead)
   }
 
+  /// Whether the baker's renderers and pipeline were made.
   pub fn isValid(self: &) bool {
     albedoRenderer.isValid() && normalRenderer.isValid() && normalRenderer.hasPipeline(normalPipeline)
   }
 
-  // Bake 'parts', which together fill a sphere of centre 'center' and radius
-  // 'radius' (object space, not yet padded), with the settings' grid. The
-  // settings' frame size must be this baker's.
+  /// Bake `parts`, which together fill a sphere of centre `center` and radius `radius` (object space, not yet padded), with the settings' grid. The settings' frame size must be this baker's.
   pub fn bake(self: &uni, device: &uni Device, parts: &List[BakePart], center: Vec3, radius: f32, s: &ImpostorSettings) ImpostorAtlas {
     let grid = s.grid;
     let size = usize.from(grid * frameSize);

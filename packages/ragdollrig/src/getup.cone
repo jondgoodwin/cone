@@ -23,12 +23,16 @@
 // clip starts from, and the clip goes on from there. This is the usual transition-by-blend that Unreal's and Unity's
 // ragdoll recovery do, with no search for a closest frame (the clip's lying poses are alike anyway).
 
+/// The way a ragdoll lies when its trunk is standing, sitting or kneeling.
 pub const LIE_UPRIGHT = 0;
+/// The way a ragdoll lies on its back.
 pub const LIE_FACE_UP = 1;
+/// The way a ragdoll lies on its front.
 pub const LIE_FACE_DOWN = 2;
+/// The way a ragdoll lies on its side.
 pub const LIE_SIDE = 3;
 
-// How a body whose pelvis has this orientation (in the world) lies
+/// How a body whose pelvis has this orientation in the world lies: one of the `LIE_` codes.
 pub fn lyingFrom(pelvis: Quat) i32 {
   let up = pelvis * Vec3(0., 1., 0.);
   let front = pelvis * Vec3(0., 0., -1.);
@@ -38,48 +42,77 @@ pub fn lyingFrom(pelvis: Quat) i32 {
   LIE_SIDE
 }
 
-// How the ragdoll lies
+/// How the ragdoll lies: one of the `LIE_` codes, from its pelvis.
 pub fn lying(rig: &Ragdoll, w: &World) i32 {
   lyingFrom(w.rotationOf(rig.bodyOfBone(PELVIS)) * rig.links[0].shapeRot.conjugate())
 }
 
 // ------------------------------------------------------------------ stances
 
-// A pose stated by joint angles in radians, flexions positive in the anatomical sense (a knee flexes, a hip flexes
-// forward, a spine bends forward)
+/// A pose stated by joint angles in radians, with flexions positive in the anatomical sense: a knee flexes, a hip
+/// flexes forward, a spine bends forward.
+///
+/// [`stancePose`] turns it into a [`Pose`].
 pub struct Stance {
-  pub pitch: f32;        // the pelvis turned about x: + tips the trunk's top towards +z (backwards); lying on the back is pi/2
-  pub x: f32;            // the root's place on the floor (the model's origin)
+  /// The turn of the pelvis about x. Positive tips the top of the trunk towards +z (backwards); lying on the back
+  /// is pi/2.
+  pub pitch: f32;
+  /// The root's place on the floor along x, in metres.
+  pub x: f32;
+  /// The root's place on the floor along z, in metres.
   pub z: f32;
+  /// The flexion of the spine joint.
   pub spine: f32;
+  /// The flexion of the chest joint.
   pub chest: f32;
+  /// The flexion of the neck joint.
   pub neck: f32;
+  /// The flexion of the head.
   pub head: f32;
-  pub shoulderL: f32;    // flexion: the arm raised forward
+  /// The flexion of the left shoulder: the arm raised forward.
+  pub shoulderL: f32;
+  /// The flexion of the right shoulder: the arm raised forward.
   pub shoulderR: f32;
-  pub abductL: f32;      // outward from the 15 degrees of the rest pose
+  /// The abduction of the left shoulder, outward from the 15 degrees of the rest pose.
+  pub abductL: f32;
+  /// The abduction of the right shoulder, outward from the 15 degrees of the rest pose.
   pub abductR: f32;
+  /// The flexion of the left elbow.
   pub elbowL: f32;
+  /// The flexion of the right elbow.
   pub elbowR: f32;
+  /// The flexion of the left hip.
   pub hipL: f32;
+  /// The flexion of the right hip.
   pub hipR: f32;
+  /// The abduction of the left hip.
   pub hipAbdL: f32;
+  /// The abduction of the right hip.
   pub hipAbdR: f32;
+  /// The flexion of the left knee.
   pub kneeL: f32;
+  /// The flexion of the right knee.
   pub kneeR: f32;
-  pub ankleL: f32;       // dorsiflexion, unless 'flat'
+  /// The dorsiflexion of the left ankle, unless `flat` is set.
+  pub ankleL: f32;
+  /// The dorsiflexion of the right ankle, unless `flat` is set.
   pub ankleR: f32;
-  pub flat: bool;        // feet flat on the floor whatever the legs do
+  /// Whether the feet are kept flat on the floor whatever the legs do.
+  pub flat: bool;
 
+  /// The stance of the rest pose: every angle 0, the root at the origin and the feet flat.
   pub fn rest() Stance {
     Stance(0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., true)
   }
+  /// Sets the flexion and abduction of both shoulders and the flexion of both elbows.
   pub fn arms(self: &uni, flex: f32, abduct: f32, elbow: f32) {
     shoulderL = flex; shoulderR = flex; abductL = abduct; abductR = abduct; elbowL = elbow; elbowR = elbow;
   }
+  /// Sets the flexion of both hips and of both knees.
   pub fn legs(self: &uni, hip: f32, knee: f32) {
     hipL = hip; hipR = hip; kneeL = knee; kneeR = knee;
   }
+  /// Sets the flexion of the spine, chest, neck and head.
   pub fn trunk(self: &uni, spine: f32, chest: f32, neck: f32, head: f32) {
     self.spine = spine; self.chest = chest; self.neck = neck; self.head = head;
   }
@@ -88,7 +121,9 @@ pub struct Stance {
 fn rx(a: f32) Quat { Quat.angleAxis(a, Vec3(1., 0., 0.)) }
 fn rz(a: f32) Quat { Quat.angleAxis(a, Vec3(0., 0., 1.)) }
 
-// The pose of the humanoid 'skel' for a stance (the root at height 0.53 H until grounded)
+/// The pose of the humanoid `skel` for a stance, with the root at its rest height.
+///
+/// Use [`groundPose`] to lower it to the floor.
 pub fn stancePose(skel: &Skeleton, st: &Stance) Pose {
   var p = skel.restPose();
   let rootT = skel.restOf(PELVIS).translation;
@@ -116,7 +151,7 @@ pub fn stancePose(skel: &Skeleton, st: &Stance) Pose {
   p
 }
 
-// The lowest world y of the body's shapes in 'pose' (model space, the root as it is)
+/// The lowest world y of the body's shapes in `pose` (in model space, the root as it is), for the recipe `spec`.
 pub fn lowestOfPose(skel: &Skeleton, spec: &RigSpec, pose: &Pose) f32 {
   var models = List[Transform3]();
   skel.modelTransforms(pose, &uni models);
@@ -135,7 +170,8 @@ pub fn lowestOfPose(skel: &Skeleton, spec: &RigSpec, pose: &Pose) f32 {
   lowest
 }
 
-// 'pose' with its root moved vertically until the lowest point of the shapes is on the floor (y = 0)
+/// A copy of `pose` with its root moved vertically until the lowest point of the body's shapes is on the floor (y =
+/// 0).
 pub fn groundPose(skel: &Skeleton, spec: &RigSpec, pose: &Pose) Pose {
   var out = pose.clone();
   let lowest = lowestOfPose(skel, spec, pose);
@@ -146,9 +182,15 @@ pub fn groundPose(skel: &Skeleton, spec: &RigSpec, pose: &Pose) Pose {
 
 // ------------------------------------------------------------------ the clips
 
+/// The three get-up clips for a humanoid.
 pub struct GetUpClips {
+  /// The clip for a ragdoll lying face up: knees up, curl and reach, sit, crouch over the feet, rise and stand, in
+  /// 3.4 seconds.
   pub faceUp: Clip;
+  /// The clip for a ragdoll lying face down: push up to a plank, knees in, crouch over the feet, rise and stand, in
+  /// 3.3 seconds.
   pub faceDown: Clip;
+  /// The clip for a ragdoll that is sitting, kneeling or on its feet: crouch, rise and stand, in 1.2 seconds.
   pub upright: Clip;
 }
 
@@ -177,7 +219,9 @@ fn key(clip: &uni Clip, skel: &Skeleton, spec: &RigSpec, t: f32, st: &Stance) {
   clip.addKey(t, &p);
 }
 
-// The three get-up clips for 'skel' (the humanoid) and its recipe
+/// Makes the three get-up clips for `skel` (the humanoid) and its recipe `spec`.
+///
+/// Every frame is lowered to the floor, so the body does not sink into it or float above it.
 pub fn getUpClips(skel: &Skeleton, spec: &RigSpec) GetUpClips {
   // ---- face up
   var up = Clip.make(3.4, false);
@@ -247,23 +291,37 @@ fn bake(clip: &Clip, skel: &Skeleton, spec: &RigSpec) Clip {
 
 // ------------------------------------------------------------------ the get-up in progress
 
+/// A get-up in progress: the clip for the way the ragdoll lay, placed under it, and the blend from the ragdoll's
+/// pose into the clip.
+///
+/// [`beginGetUp`] makes one, [`GetUp.advance`] moves it on and [`GetUp.pose`] gives the pose to show.
 pub struct GetUp {
-  pub kind: i32;            // LIE_*
-  pub clip: i32;            // 0 face up, 1 face down, 2 upright
-  pub start: Pose;          // the ragdoll's pose at the start, in the model space of 'placement'
-  pub placement: Rigid;     // where the clip's model space is in the world
+  /// How the ragdoll lay when the get-up began: one of the `LIE_` codes.
+  pub kind: i32;
+  /// Which clip is played: 0 for face up, 1 for face down, 2 for upright.
+  pub clip: i32;
+  /// The ragdoll's pose at the start, in the model space of `placement`.
+  pub start: Pose;
+  /// Where the clip's model space is in the world.
+  pub placement: Rigid;
+  /// How long in seconds the get-up has been playing.
   pub t: f32;
+  /// How long in seconds the blend from the ragdoll's pose into the clip takes.
   pub matchTime: f32;
 
+  /// The length in seconds of the clip that is played.
   pub fn duration(self: &, clips: &GetUpClips) f32 {
     if clip == 0 { return clips.faceUp.duration; }
     if clip == 1 { return clips.faceDown.duration; }
     clips.upright.duration
   }
+  /// Whether the get-up has played to its end.
   pub fn done(self: &, clips: &GetUpClips) bool { t >= self.duration(clips) }
+  /// Moves the get-up on by `dt` seconds.
   pub fn advance(self: &uni, dt: f32) { t = t + dt; }
 
-  // The pose now, in the model space of 'placement'
+  /// The pose now, in the model space of `placement`: the ragdoll's own pose at the start, eased into the clip over
+  /// `matchTime`, then the clip.
   pub fn pose(self: &, clips: &GetUpClips) Pose {
     let c = if clip == 0 { clips.faceUp.sample(t) } else if clip == 1 { clips.faceDown.sample(t) } else { clips.upright.sample(t) };
     if t >= matchTime { return c; }
@@ -273,8 +331,11 @@ pub struct GetUp {
 
 fn horizontal(v: Vec3) Vec3 { Vec3(v.x, 0., v.z) }
 
-// Begin a get-up from a settled ragdoll: the clip for how it lies, placed under the pelvis on the floor at
-// 'groundY' and turned to the ragdoll's head. 'base' is a pose giving the bones' local translations (the rest pose).
+/// Begins a get-up from a settled ragdoll: the clip for the way it lies, placed under its pelvis on the floor at
+/// height `groundY` and turned to the ragdoll's head.
+///
+/// `base` is a pose giving the bones' local translations (the rest pose), and `matchTime` is how long in seconds
+/// the ragdoll's pose takes to ease into the clip; 0.3 is good.
 pub fn beginGetUp(rig: &Ragdoll, w: &World, skel: &Skeleton, base: &Pose, groundY: f32, matchTime: f32) GetUp {
   let pelvisId = rig.bodyOfBone(PELVIS);
   let pelvisRot = w.rotationOf(pelvisId) * rig.links[0].shapeRot.conjugate();

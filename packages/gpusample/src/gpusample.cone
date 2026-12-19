@@ -1,50 +1,69 @@
-// gpusample: a package of Cone kernels, the sample of a package marked for
-// the GPU (targets = ["native", "gpu"] in its congo.toml). Congo compiles it
-// twice: for the CPU, where 'shade' is an ordinary function, the kernel's
-// twin, which a program calls once for each invocation; and for the GPU,
-// into build/<mode>/gpusample.spv, a SPIR-V module whose kernel 'shade' is
-// the compute entry point below, compiled with geomath and libc, which it
-// imports, from their source. Every package it imports must be marked for
-// the GPU too, or Congo refuses the build. A program that imports gpusample
-// gets gpusample.spv beside it, and loads it through gpuwork:
-//
-//   imm spirv = readSpirv("gpusample.spv");
-//   mut kernel = Kernel.make(&device, spirv.view(), "shade", &[READ, READ, READ_WRITE]);
-//
-// Its bindings: 0 the Light, 1 the normals, 2 what it writes, and 3 the
-// kernel's error buffer, eight words, zero before the dispatch
-// (doc/manual/conc-gpu.html), which gpuwork gives each dispatch and reads
-// itself. tests/dispatch.cone runs it on the GPU and
-// on the CPU and compares the two. loops.cone, beside this file, holds three
-// kernels more, loops inside a branch, which tests/loops.cone runs on both
-// and compares bit for bit: the GPU's control flow as conec structures it.
-// intops.cone holds one kernel more, signed division and remainder, which
-// tests/intops.cone checks on the GPU against values worked out by hand.
-// closures.cone holds six kernels more, closures given to a generic bound by a
-// signature, which tests/closures.cone runs on both, bit for bit, and checks
-// against values worked out by hand.
+//! The sample of a package of Cone kernels, marked for the GPU.
+//!
+//! A package marked `targets = ["native", "gpu"]` in its `congo.toml` is compiled twice. For
+//! the CPU, a kernel such as [`shade`] is an ordinary function, its twin, which a program
+//! calls once for each invocation. For the GPU it goes into `build/<mode>/gpusample.spv`, a
+//! SPIR-V module whose kernel is the compute entry point. Every package it imports must be
+//! marked for the GPU too, or Congo refuses the build. A program that imports `gpusample` gets
+//! `gpusample.spv` beside it and loads it through `gpuwork`.
+//!
+//! [`shade`] is given a [`Light`] by value, a buffer of normals and a buffer to write, and
+//! writes each normal's [`lambert`] brightness. Its bindings are 0 the `Light`, 1 the
+//! normals, 2 what it writes, and 3 the kernel's error buffer, eight words, zero before the
+//! dispatch, which `gpuwork` gives each dispatch and reads itself.
+//!
+//! Beside it are more kernels the package's tests run on both sides and compare: loops inside
+//! a branch ([`sumInBranch`], [`sumIfInLoop`], [`sumCallInLoop`]), signed division and
+//! remainder ([`signedDivRem`]), and closures given to a generic bound by a signature
+//! ([`shadeWith`], [`closureLocal`] and the others).
+//!
+//! ```cone
+//! mod litnormals;
+//! import geomath use *;
+//! import gpusample use *;
+//!
+//! fn main() i32 {
+//!   let light = Light(Quat.identity(), Vec3(0., 1., 0.), 2., 0.25);
+//!   let up = lambert(Vec3(0., 1., 0.), light);       // facing the light: 0.25 + 2 x 1
+//!   let away = lambert(Vec3(0., -1., 0.), light);    // facing away: the ambient light only
+//!   if (up - 2.25).abs() > 0.0001 || (away - 0.25).abs() > 0.0001 { return 1i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! On the GPU the same kernel is loaded and run through `gpuwork`:
+//!
+//! ```text
+//! imm spirv = readSpirv("gpusample.spv");
+//! mut kernel = Kernel.make(&device, spirv.view(), "shade", &[READ, READ, READ_WRITE]);
+//! ```
 
 mod gpusample;
 
 import geomath use *;
 
 // What 'shade' is given by value: where the light is, and how strong
+/// What `shade` is given by value: where the light is, and how strong.
 pub struct Light {
-  pub turn: Quat;      // turns each normal before it is lit (a unit quaternion)
-  pub dir: Vec3;       // toward the light (a unit vector)
+  /// Turns each normal before it is lit (a unit quaternion).
+  pub turn: Quat;
+  /// The direction toward the light (a unit vector).
+  pub dir: Vec3;
+  /// How strongly the light lights a surface that faces it.
   pub gain: f32;
+  /// The brightness of a surface that faces away.
   pub ambient: f32;
 }
 
-// One point's brightness: its normal turned, made a unit vector, and lit by
-// Lambert's law, plus the ambient light
+/// One point's brightness: its normal turned by the light's `turn`, made a unit vector and lit
+/// by Lambert's law, plus the ambient light.
 pub fn lambert(normal: Vec3, light: Light) f32 {
   let n = (light.turn * normal).normalize();
   let facing = n.dot(light.dir);
   light.ambient + light.gain * (if facing > 0. {facing} else {0.})
 }
 
-// Each normal's brightness, one invocation each, 64 a workgroup
+/// The kernel: each normal's brightness written to `out`, one invocation each, 64 a workgroup.
 pub fn @compute(64) shade(inv: Invocation, light: Light, normals: &Array[Vec3], out: &mut Array[f32]) {
   let i = usize.from(inv.globalId[0usize]);
   if i < out.len && i < normals.len {

@@ -27,7 +27,7 @@ function Start-Congo([string]$a, [string]$log, [string]$role = 'srv') {
   if ($Memstats -and $role -eq 'srv') {
     # the server's allocations, counted by packages\memstats (never timed: a tag changes the layout and the scheduling)
     $lib = "$repo\packages\memstats\shim\out\memstats.lib"
-    if (-not (Test-Path $lib)) { & "$repo\packages\memstats\shim\build.ps1" }
+    if (-not (Test-Path $lib)) { . "$PSScriptRoot\..\Invoke-Limited.ps1"; Invoke-Limited -Seconds 1800 -File pwsh -Arguments '-NoProfile', '-File', "$repo\packages\memstats\shim\build.ps1" }
     New-Item -ItemType Directory -Force "$out\ms" | Out-Null
     $line = "`"$vcvars`" >nul && set _LINK_=`"$lib`"&& set MEMSTATS_OUT=$out\ms&& python `"$congo`" run --no-cnmalloc -D MEMSTATS --release `"$prog`" -- $a"
   }

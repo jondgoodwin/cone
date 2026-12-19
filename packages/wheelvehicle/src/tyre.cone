@@ -32,31 +32,43 @@
 // FORCE DIRECTIONS: slip ratio positive (the wheel faster than the ground) pushes the car forward; the
 // lateral force opposes the sideways slip.
 
+/// A tyre as data: its grip, how the grip depends on load, and where in slip it peaks.
 pub struct TyreSpec {
-  pub mu: f32;                // peak friction coefficient at the nominal load
-  pub nominalLoad: f32;       // N: the load mu is given at
-  pub loadSensitivity: f32;   // mu falls by this fraction per 100 percent of extra load
-  pub kappaPeak: f32;         // the slip ratio at which the force peaks
-  pub alphaPeak: f32;         // tan of the slip angle at which it peaks
-  pub shape: f32;             // C: the sine's argument: 1.4 falls to 0.81 of the peak when sliding
-  pub lowSpeed: f32;          // m/s: the slip's denominator floor
-  pub rolling: f32;           // rolling resistance coefficient (force / load)
+  /// The peak friction coefficient at the nominal load.
+  pub mu: f32;
+  /// The load in N that 'mu' is given at.
+  pub nominalLoad: f32;
+  /// The fraction by which 'mu' falls per 100 percent of extra load.
+  pub loadSensitivity: f32;
+  /// The slip ratio at which the force peaks.
+  pub kappaPeak: f32;
+  /// The tangent of the slip angle at which the force peaks.
+  pub alphaPeak: f32;
+  /// The shape factor C of the curve: with 1.4 the force falls to 0.81 of the peak when the tyre slides.
+  pub shape: f32;
+  /// The speed in m/s below which the tyre acts as a damper, so that it does not hold a stopped vehicle still.
+  pub lowSpeed: f32;
+  /// The rolling resistance coefficient, the force as a fraction of the load.
+  pub rolling: f32;
 
-  // A road tyre: mu 1.1 at 3,000 N, peak at 12 percent slip ratio and 8.5 degrees of slip angle (tan 0.15),
-  // 25 percent less grip per doubling of the load... as a fraction per 100 percent extra load: 0.2
+  // The road tyre's load sensitivity is 0.2: 20 percent less grip per 100 percent of extra load.
+  /// Makes a road tyre: mu 1.1 at 3,000 N, peaking at 12 percent slip ratio and at a slip angle of 8.5 degrees (tangent 0.15).
   pub fn road() TyreSpec { TyreSpec(1.1, 3000., 0.2, 0.12, 0.15, 1.4, 3., 0.012) }
-  // A soft off-road tyre on loose ground: less grip, a wider peak
+  /// Makes a soft off-road tyre for loose ground, with less grip than a road tyre and a wider peak.
   pub fn offroad() TyreSpec { TyreSpec(0.9, 3500., 0.15, 0.18, 0.2, 1.3, 3., 0.025) }
 }
 
-// The force the tyre makes in the wheel's frame: forward and lateral (to the right), newtons
+/// The force a tyre makes, in the wheel's frame.
 pub struct TyreForce {
+  /// The force along the wheel, in N, positive forward.
   pub fx: f32;
+  /// The force across the wheel, in N, positive to the right.
   pub fy: f32;
-  pub mu: f32;            // the grip used (after load sensitivity and the surface)
+  /// The grip used, after the load's effect and the surface are applied.
+  pub mu: f32;
 }
 
-// The normalised Magic Formula
+/// Gives the normalised Magic Formula, sin(C atan(B x)), for a slip 'x' scaled so the peak is at 1, with 'shape' as C; it is odd in 'x' and peaks at 1.
 pub fn magic(x: f32, shape: f32) f32 {
   let b = (3.14159265 / (2. * shape)).tan();
   let ax = libc.fabsf(x);
@@ -64,8 +76,7 @@ pub fn magic(x: f32, shape: f32) f32 {
   if x < 0. { -f } else { f }
 }
 
-// The tyre's force at load 'fz' (N), slip ratio 'kappa', slip angle tangent 'tanAlpha', and a surface grip
-// factor 'grip' (1: dry tarmac, 0.3: wet, 0.1: ice)
+/// Gives the force tyre 't' makes at load 'fz' (N), slip ratio 'kappa', slip angle tangent 'tanAlpha' and surface grip factor 'grip' (1 for dry tarmac, 0.3 wet, 0.1 ice), with no force at zero load.
 pub fn tyreForce(t: &TyreSpec, fz: f32, kappa: f32, tanAlpha: f32, grip: f32) TyreForce {
   if fz <= 0. { return TyreForce(0., 0., 0.); }
   var mu = t.mu * (1. - t.loadSensitivity * (fz / t.nominalLoad - 1.));

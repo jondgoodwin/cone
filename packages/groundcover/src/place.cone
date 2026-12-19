@@ -30,19 +30,31 @@
 
 const TAU: f32 = 6.28318530717958647692;
 
-// An instance placed: what the shaders draw
+/// An instance placed: what the shaders draw.
 pub struct Placed {
-  pub x: f32;                       // where it stands (the ground's height at it is 'y')
+  /// Where it stands (the ground's height at it is `y`).
+  pub x: f32;
+  /// The ground's height at the instance.
   pub y: f32;
+  /// World z of the instance.
   pub z: f32;
-  pub height: f32;                  // its size (metres)
-  pub yaw: f32;                     // radians
-  pub width: f32;                   // metres, ring-scaled
-  pub lean: f32;                    // radians from upright
-  pub tint: f32;                    // a slow noise, 0 to 1: dry and lush patches (colour)
-  pub seed: u32;                    // for everything else about it
-  pub nx: f32;                      // the ground's normal, x and z (y follows)
+  /// Its size (metres).
+  pub height: f32;
+  /// Radians.
+  pub yaw: f32;
+  /// Metres, ring-scaled.
+  pub width: f32;
+  /// Radians from upright.
+  pub lean: f32;
+  /// A slow noise, 0 to 1: dry and lush patches (colour).
+  pub tint: f32;
+  /// For everything else about it.
+  pub seed: u32;
+  /// The ground's normal, x and z (y follows).
+  pub nx: f32;
+  /// The ground normal's z.
   pub nz: f32;
+  /// The sun exposure of the ground there, 0 to 1.
   pub exposure: f32;
 }
 
@@ -50,12 +62,12 @@ pub struct Placed {
 
 fn asU32(v: i32) u32 { u32.from(v) }
 
-// Four words from a cell and two more
+/// Four words from a cell and two more.
 pub fn cellHash(cx: i32, cz: i32, a: u32, b: u32) UVec4 { pcg4d(UVec4(asU32(cx), asU32(cz), a, b)) }
 
 fn fade(t: f32) f32 { t * t * t * (t * (t * 6. - 15.) + 10.) }
 
-// Value noise on a lattice, quintic-faded, 0 to 1
+/// Value noise on a lattice, quintic-faded, 0 to 1.
 pub fn valueNoise(x: f32, z: f32, seed: u32) f32 {
   let fx = libc.floorf(x);
   let fz = libc.floorf(z);
@@ -72,18 +84,19 @@ pub fn valueNoise(x: f32, z: f32, seed: u32) f32 {
   top + (bottom - top) * v
 }
 
-// Two octaves of value noise, 0 to 1
+/// Two octaves of value noise, 0 to 1.
 pub fn fbm2(x: f32, z: f32, seed: u32) f32 {
   valueNoise(x, z, seed) * 0.66666667 + valueNoise(x * 2.03 + 17.1, z * 2.03 - 9.7, seed + 1u32) * 0.33333333
 }
 
+/// 0 below `e0`, 1 above `e1`, and a smooth rise between.
 pub fn smoothstep(e0: f32, e1: f32, x: f32) f32 {
   if e1 <= e0 { if x >= e0 { return 1.; } return 0.; }
   let t = fclamp((x - e0) / (e1 - e0), 0., 1.);
   t * t * (3. - 2. * t)
 }
 
-// A window's value at x
+/// A window's value at x.
 pub fn windowValue(w: &Window, x: f32) f32 {
   if x < w.a || x >= w.d { return 0.; }
   if x < w.b { return smoothstep(w.a, w.b, x); }
@@ -91,17 +104,17 @@ pub fn windowValue(w: &Window, x: f32) f32 {
   1. - smoothstep(w.c, w.d, x)
 }
 
-// The seed of type 'index'
+/// The seed of type `index`.
 pub fn typeSeed(t: &CoverType, index: usize) u32 { pcg(t.seed + 977u32 * u32.from(index)) }
 
-// The patch noise of 't' at (x, z), 0 to 1 (1 where the type has no gate)
+/// The patch noise of `t` at (x, z), 0 to 1 (1 where the type has no gate).
 pub fn patchAt(t: &CoverType, index: usize, x: f32, z: f32) f32 {
   if t.patchScale <= 0. { return 1.; }
   let n = fbm2(x / t.patchScale, z / t.patchScale, typeSeed(t, index) + 4242u32);
   smoothstep(t.patchThreshold - t.patchSoftness, t.patchThreshold + t.patchSoftness, n)
 }
 
-// The score of 't' from its windows and its gate alone, no interactions
+/// The score of `t` from its windows and its gate alone, no interactions.
 pub fn baseScore(t: &CoverType, index: usize, signals: &Array[f32, 8], x: f32, z: f32) f32 {
   var s = 1f32;
   var k = 0usize;
@@ -117,8 +130,8 @@ pub fn baseScore(t: &CoverType, index: usize, signals: &Array[f32, 8], x: f32, z
   s
 }
 
-// Which types' scores a type's SHARE interactions need, transitively, as a
-// bit mask (bit i: type i), the type itself included
+/// Which types' scores a type's SHARE interactions need, transitively, as a
+/// bit mask (bit i: type i), the type itself included.
 pub fn needMask(types: &List[CoverType], index: usize) u32 {
   var mask = 1u32 << u32.from(index);
   var changed = true;
@@ -144,13 +157,13 @@ pub fn needMask(types: &List[CoverType], index: usize) u32 {
   mask
 }
 
-// The ring a type's lattice and hashes are those of: its own for cover that thins
-// by distance (each ring a coarser lattice of bigger, fewer tufts), but ring 0 for a MESH
-// type, whose rings are levels of detail of the same instances: an object does not move
-// as the camera comes near, it changes mesh
+/// The ring a type's lattice and hashes are those of: its own for cover that thins
+/// by distance (each ring a coarser lattice of bigger, fewer tufts), but ring 0 for a MESH
+/// type, whose rings are levels of detail of the same instances: an object does not move
+/// as the camera comes near, it changes mesh.
 pub fn latticeRing(t: &CoverType, ring: u32) u32 { if t.kind == KIND_MESH { 0u32 } else { ring } }
 
-// The ring k lattice cell of a type
+/// The ring k lattice cell of a type.
 pub fn ringCell(t: &CoverType, ring: u32) f32 {
   var c = t.cellSize();
   var k = 0u32;
@@ -167,9 +180,9 @@ fn centreOf(t: &CoverType, index: usize, ring: u32, cx: i32, cz: i32, cell: f32,
   Vec2((f32.from(cx) + toUnit(h.x)) * cell, (f32.from(cz) + toUnit(h.y)) * cell)
 }
 
-// How much type 'other' (a NEAR source: one ring, no interactions) stands in
-// the way at (x, z): 1 at an instance, falling to 0 at 'radius', the largest
-// of the neighbouring cells' clusters (their centres)
+/// How much type `other` (a NEAR source: one ring, no interactions) stands in
+/// the way at (x, z): 1 at an instance, falling to 0 at `radius`, the largest
+/// of the neighbouring cells' clusters (their centres).
 pub fn nearOccupancy(types: &List[CoverType], other: usize, maps: &GroundMaps, x: f32, z: f32, radius: f32) f32 {
   let src = &types[other];
   let cell = ringCell(src, 0u32);
@@ -201,9 +214,9 @@ pub fn nearOccupancy(types: &List[CoverType], other: usize, maps: &GroundMaps, x
   best
 }
 
-// The full score of type 'index' at (x, z) whose signals are 'signals': its
-// base score times the way it gives to the types it names. 'scores' holds the
-// full scores of the earlier types it needs (needMask), filled in as it goes.
+/// The full score of type `index` at (x, z) whose signals are `signals`: its
+/// base score times the way it gives to the types it names. `scores` holds the
+/// full scores of the earlier types it needs (needMask), filled in as it goes.
 pub fn fullScore(types: &List[CoverType], index: usize, maps: &GroundMaps, signals: &Array[f32, 8], x: f32, z: f32,
     scores: &uni Array[f32, 12]) f32 {
   let mask = needMask(types, index);
@@ -231,13 +244,14 @@ pub fn fullScore(types: &List[CoverType], index: usize, maps: &GroundMaps, signa
 
 // ---- Distance: the ring a point belongs to, and how much of it is kept ----
 
-// Where ring k's outer edge is centred and its half-width: an inner ring's
-// 15% either side of its radius; the last ring fades out between 'fadeStart' and 'range'
+/// Where ring k's outer edge is centred and its half-width: an inner ring's
+/// 15% either side of its radius; the last ring fades out between `fadeStart` and `range`.
 pub fn edgeCentre(t: &CoverType, k: u32) f32 {
   if k + 1u32 >= t.rings { return (t.range + t.fadeStart) * 0.5; }
   t.ringEnd[usize.from(k)]
 }
 
+/// The half-width of the band where ring `k`'s instances fade out.
 pub fn edgeHalf(t: &CoverType, k: u32) f32 {
   if k + 1u32 >= t.rings { return (t.range - t.fadeStart) * 0.5; }
   // a MESH type's levels of detail switch at a hard edge: the same instance, another mesh
@@ -245,8 +259,8 @@ pub fn edgeHalf(t: &CoverType, k: u32) f32 {
   t.ringEnd[usize.from(k)] * 0.15
 }
 
-// The share of ring k's instances kept at horizontal distance d from the
-// camera: a rise across the previous ring's edge and a fall across its own
+/// The share of ring k's instances kept at horizontal distance d from the
+/// camera: a rise across the previous ring's edge and a fall across its own.
 pub fn ringKeep(t: &CoverType, k: u32, d: f32) f32 {
   var keep = 1f32;
   if k > 0u32 {
@@ -259,7 +273,7 @@ pub fn ringKeep(t: &CoverType, k: u32, d: f32) f32 {
   keep * (1. - smoothstep(c2 - h2, c2 + h2, d))
 }
 
-// The nearest and farthest distances at which ring k can keep anything
+/// The nearest and farthest distances at which ring k can keep anything.
 pub fn ringSpan(t: &CoverType, k: u32, near: &uni f32, far: &uni f32) {
   *near = 0.;
   if k > 0u32 { *near = edgeCentre(t, k - 1u32) - edgeHalf(t, k - 1u32); }
@@ -268,8 +282,8 @@ pub fn ringSpan(t: &CoverType, k: u32, near: &uni f32, far: &uni f32) {
 
 // ---- The instances of one cell ----
 
-// Place the instances of cell (cx, cz) of type 'index' in 'ring' for a camera
-// at (camX, camZ) onto 'out'. 'scores' is scratch.
+/// Place the instances of cell (cx, cz) of type `index` in `ring` for a camera
+/// at (camX, camZ) onto `out`. `scores` is scratch.
 pub fn placeCell(types: &List[CoverType], index: usize, ring: u32, maps: &GroundMaps, cx: i32, cz: i32, camX: f32, camZ: f32,
     out: &uni List[Placed]) {
   let t = &types[index];
@@ -327,16 +341,21 @@ pub fn placeCell(types: &List[CoverType], index: usize, ring: u32, maps: &Ground
   }
 }
 
-// The square of lattice cells a camera at (camX, camZ) needs placed for type
-// 'index' in 'ring': every cell whose centre can lie within the ring's span plus
-// the cluster's reach. The first cell and the cells across; the compute
-// dispatch and the CPU's loop use the same.
+/// The square of lattice cells a camera at (camX, camZ) needs placed for type
+/// `index` in `ring`: every cell whose centre can lie within the ring's span plus
+/// the cluster's reach.
+///
+/// The first cell and the cells across; the compute dispatch and the CPU's loop use the same.
 pub struct CellSquare {
+  /// The lattice column of the first cell.
   pub x0: i32;
+  /// The lattice row of the first cell.
   pub z0: i32;
+  /// How many cells across, in both directions.
   pub across: u32;
 }
 
+/// Metres from the camera, each way, that ring `ring`'s cells must cover.
 pub fn ringHalf(t: &CoverType, ring: u32) f32 {
   let cell = ringCell(t, ring);
   var near = 0f32;
@@ -345,7 +364,7 @@ pub fn ringHalf(t: &CoverType, ring: u32) f32 {
   far + t.clusterRadius + cell * 1.5
 }
 
-// The square of cells of size 'cell' reaching 'half' metres every way from (camX, camZ)
+/// The square of cells of size `cell` reaching `half` metres every way from (camX, camZ).
 pub fn squareOf(cell: f32, half: f32, camX: f32, camZ: f32) CellSquare {
   let x0 = i32.from(libc.floorf((camX - half) / cell));
   let z0 = i32.from(libc.floorf((camZ - half) / cell));
@@ -353,11 +372,12 @@ pub fn squareOf(cell: f32, half: f32, camX: f32, camZ: f32) CellSquare {
   CellSquare(x0, z0, u32.from(x1 - x0 + 1i32))
 }
 
+/// The square of cells type `t` needs placed in `ring` for a camera at (camX, camZ).
 pub fn ringSquare(t: &CoverType, ring: u32, camX: f32, camZ: f32) CellSquare {
   squareOf(ringCell(t, ring), ringHalf(t, ring), camX, camZ)
 }
 
-// All the instances of type 'index' in 'ring' for a camera at (camX, camZ), in row order
+/// All the instances of type `index` in `ring` for a camera at (camX, camZ), in row order.
 pub fn placeRing(types: &List[CoverType], index: usize, ring: u32, maps: &GroundMaps, camX: f32, camZ: f32,
     out: &uni List[Placed]) {
   let sq = ringSquare(&types[index], ring, camX, camZ);
@@ -374,11 +394,12 @@ pub fn placeRing(types: &List[CoverType], index: usize, ring: u32, maps: &Ground
 
 // ---- The far field ----
 
-// Bake the far-field colour: what the ground adds up to, as RGBA8 (sRGB),
-// from the rules at each texel. Ground colour 'ground', bare earth 'pathColor'
-// at the footpath (the transition over 'pathSoft' metres from the path's
-// edge), then each type in order laying its colour over it by its coverage,
-// its score times its 'farWeight'.
+/// Bake the far-field colour: what the ground adds up to, as RGBA8 (sRGB),
+/// from the rules at each texel.
+///
+/// Ground colour `ground`, bare earth `pathColor` at the footpath (the transition over `pathSoft`
+/// metres from the path's edge), then each type in order laying its colour over it by its coverage,
+/// its score times its `farWeight`.
 pub fn bakeFarField(types: &List[CoverType], maps: &uni GroundMaps, ground: Color, pathColor: Color, pathSoft: f32) {
   let n = usize.from(maps.res) * usize.from(maps.res) * 4usize;
   maps.farField.clear();

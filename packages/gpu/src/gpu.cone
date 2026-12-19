@@ -1,194 +1,282 @@
-// The gpu package: Cone's own thin GPU layer, shaped like WebGPU's objects,
-// the common subset of Vulkan, Direct3D 12 and Metal, with Vulkan (the vulkan
-// package) as its first and only backend. Nothing of Vulkan's appears in what
-// it offers: a program uses these objects, and a later backend puts another
-// API under the same ones, as Godot's RenderingDevice puts Vulkan, Direct3D 12
-// and Metal under one interface.
-//
-//   mut win = Window.openVulkan("triangle");            // the window package
-//   mut instance = gpuwindow.createWindowed("triangle", true);        // the gpuwindow package
-//   mut surface = gpuwindow.createSurface(&instance, win.sdlHandle());
-//   mut adapter = instance.requestAdapter(&surface, POWER_PREFERENCE_HIGH_PERFORMANCE);
-//   mut device = adapter.requestDevice();
-//   imm size = win.size();
-//   mut swapchain = device.createSwapChain(&surface, u32.from(size.w), u32.from(size.h), TEXTURE_FORMAT_UNDEFINED);
-//   mut shader = device.createShaderModule(&TRIANGLE_SPIRV);   // SPIR-V, embedded
-//   mut layout = device.createEmptyPipelineLayout(0u32);
-//   imm attributes = [VertexAttribute(VERTEX_FORMAT_FLOAT32X2, 0u64, 0u32),
-//     VertexAttribute(VERTEX_FORMAT_FLOAT32X3, 8u64, 1u32)];
-//   imm buffers = [VertexBufferLayout(arrayStride: 20u64, attributes: &attributes)];
-//   mut pipeline = device.createRenderPipeline(&RenderPipelineDescriptor(layout: &layout,
-//     vertexModule: &shader, buffers: &buffers, fragmentModule: &shader, colorFormat: swapchain.format));
-//   mut vertices = device.createBuffer(60u64, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
-//   device.queue.writeBuffer(&vertices, 0u64, &data as *u8, 60u64);
-//   while win.running {
-//     win.pollEvents();
-//     imm frame = swapchain.getCurrentTexture(&mut device);
-//     if frame.ok() {
-//       mut encoder = device.createCommandEncoder();
-//       imm attachment = RenderPassColorAttachment(view: frame.texture.createView(),
-//         clearValue: Color(0.1, 0.2, 0.4, 1.));
-//       mut pass = encoder.beginRenderPass(&attachment);
-//       pass.setPipeline(&pipeline);
-//       pass.setVertexBuffer(0u32, &vertices, 0u64);
-//       pass.draw(3u32, 1u32, 0u32, 0u32);
-//       pass.end();
-//       device.queue.submit(encoder.finish());
-//       swapchain.present(&mut device);
-//     }
-//   }
-//
-// The objects are WebGPU's: an Instance finds Adapters (GPUs), an Adapter
-// makes a Device, which has a CommandQueue; a Surface is a window's, and a SwapChain
-// hands out its Textures to draw into, one a frame. A Device makes Buffers,
-// Textures (to draw into, for shaders to sample, filled by
-// 'queue.writeTexture', or both; storage textures compute shaders read and
-// write; 8-bit or half-float colour, r32float or r32uint, 2-D of mip levels
-// and layers or 3-D) and their views (2-D, a 2-D array, a cube, 3-D),
-// Samplers, ShaderModules (from SPIR-V), BindGroupLayouts, PipelineLayouts,
-// RenderPipelines, ComputePipelines, BindGroups (of uniform and storage
-// buffers, textures, storage textures and samplers) and QuerySets (GPU
-// timestamps). Commands are recorded with a CommandEncoder, drawing inside a
-// RenderPass that clears or keeps each attachment, computing inside a
-// ComputePassEncoder, and finished into a CommandBuffer the CommandQueue submits.
-//
-// Compute, WebGPU's way:
-//
-//   mut pipeline = device.createComputePipeline(&ComputePipelineDescriptor(layout: &layout,
-//     module: &shader, entryPoint: "bakeMain"));
-//   mut encoder = device.createCommandEncoder();
-//   mut pass = encoder.beginComputePass();
-//   pass.setPipeline(&pipeline);
-//   pass.setBindGroup(0u32, &group);            // storage buffers and textures
-//   pass.dispatchWorkgroups(16u32, 16u32, 16u32);
-//   pass.end();
-//   device.queue.submit(encoder.finish());
-//
-// The layer holds programs to WebGPU's default limits (constants.cone lists
-// them and what checks each), so that what runs here runs in a browser too:
-// a workgroup of at most 256 invocations, 8 storage buffers and 4 storage
-// textures a stage. 'dispatchWorkgroupsIndirect', 'drawIndirect' and
-// 'drawIndexedIndirect' read their arguments from a buffer the GPU wrote.
-//
-// Compute that moves a lot of numbers (a language model's quantised weights)
-// needs what a browser's GPU layer does not give: 16-bit floats, 8-bit
-// storage, the integer dot product, subgroup operations, and buffers of
-// gigabytes. 'adapter.computeCapabilities()' answers what a GPU offers as a
-// plain value; 'adapter.requestComputeDevice(&request)' enables what is asked
-// for and present, and with 'largeBuffers' lifts the 128 MiB binding and
-// 8-buffer limits to the GPU's own; 'device.compute' says what the device has.
-// A drawing device ('requestDevice') is unchanged and enables none of it. See
-// features.cone for what is queried, what is enabled and when, and what is
-// left out.
-//
-// Where WebGPU's shape and Vulkan's differ, this follows WebGPU's names and says so:
-//
-// - The swapchain is its own object, made by the Device from a Surface
-//   (WebGPU's 'device.createSwapChain', before 2023 moved it onto the
-//   surface), so that it is made after the device and ends before it: each
-//   object here is ended by its finalizer, in the reverse of the order it was
-//   declared, which is the order Vulkan's objects must be destroyed in. It
-//   also makes the depth texture drawing with depth needs, at its own size,
-//   made again with it.
-// - 'getCurrentTexture' and 'present' are handed the Device, which owns the
-//   frames in flight their synchronization belongs to.
-// - A render pipeline's descriptor is one flat struct, WebGPU's 'primitive',
-//   'depthStencil' and 'fragment' members' fields in it, since a Cone field
-//   cannot default to a struct literal; it has one color target.
-// - Push constants are WebGPU's "immediates": a pipeline layout's
-//   'immediateSize' bytes (at most MAX_IMMEDIATE_SIZE, 128), seen by the
-//   vertex and the fragment stage, set by 'pass.setImmediates'.
-// - A view of some levels and layers of a texture ('createViewWith', WebGPU's
-//   'createView' with a descriptor) is kept by the texture and ends with it:
-//   asked for again, the same view is answered. A texture of six square
-//   layers (or a multiple of six) may be viewed as a cube, as WebGPU's may;
-//   Vulkan must be told when the texture is made, so it always is.
-// - Immediates are seen by the compute stage too: one layout serves a
-//   render or a compute pipeline.
-// - 'encoder.writeTimestamp' writes a timestamp between passes (WebGPU moved
-//   timestamps into a pass descriptor's 'timestampWrites'; a WebGPU backend
-//   would write them round an empty pass). A resolved timestamp is in ticks
-//   of 'device.timestampPeriod' nanoseconds; WebGPU's are nanoseconds.
-// - A depth texture may be sampled as well as drawn into (shadow maps): usage
-//   RENDER_ATTACHMENT | TEXTURE_BINDING, a layer drawn by 'beginDepthPass'
-//   (WebGPU's render pass with no colour attachment), a comparison
-//   'SamplerDescriptor.compare', a pipeline with 'colorFormat' UNDEFINED, and
-//   the rasterizer's 'depthBiasConstant' and 'depthBiasSlopeScale'. WebGPU's
-//   depth bias is in its depthStencil state; here it is flat, like the rest.
-// - 'copyTextureToBuffer' packs rows with no gap; WebGPU pads each to 256
-//   bytes.
-// - 'queue.clearBuffer' zeroes a buffer's bytes on the GPU ahead of the next
-//   submission, as 'writeBuffer' writes; WebGPU's 'clearBuffer' is the
-//   command encoder's (a WebGPU backend would record it into one of its own).
-//
-// Coordinates are WebGPU's, whatever the backend's: clip space has y up and
-// depth from 0 to 1, and a texture's first row is its top. On Vulkan, whose
-// clip space has y down, the viewport is flipped (a negative height, as wgpu
-// and most engines do), so a triangle counterclockwise in clip space is
-// counterclockwise on the screen, and FRONT_FACE_CCW means what it says.
-//
-// A headset's runtime makes the Vulkan instance and device itself (OpenXR's
-// XR_KHR_vulkan_enable2: xrCreateVulkanInstanceKHR, xrCreateVulkanDeviceKHR on
-// the physical device the runtime names) and hands over its swapchain images:
-// the one place this layer's API names Vulkan's types. 'Instance.createWith'
-// takes a maker (InstanceMaker) that calls the runtime with the create-info the
-// layer assembled, and makes no window's surface; 'instance.requestAdapterFor'
-// takes the GPU the runtime chose; 'adapter.requestDeviceVia' takes a maker
-// (DeviceMaker) the same way; 'vulkanHandle' and the like say the handles the
-// runtime is told; and 'device.wrapImage' makes a texture of an image
-// something else owns, which a render pass draws into like any other and which
-// the owner takes back. Every object made so is as valid as one made the
-// window's way, and ends as it does. Nothing else of the layer changes.
-//
-// A headset program may also show a window, a mirror of one eye. A runtime
-// lets the program add its own extensions to the instance and device it makes,
-// so the gpuwindow package's 'createWithWindow' adds the extensions a window's surface needs
-// (through 'Instance.createWithExtensions', and starts SDL's video subsystem), 'gpuwindow.createSurfaceOf'
-// makes the window's surface (this package wraps it: 'instance.wrapSurface'), 'instance.requestAdapterForSurface' takes the runtime's GPU
-// only if a queue of it presents to that surface, 'adapter.requestDeviceVia' (window: true)
-// enables VK_KHR_swapchain beside the runtime's extensions, and
-// 'device.createMirrorSwapChain' makes a swapchain that never holds the
-// program to the display's refresh or waits for an image. The eye's picture is
-// put into the swapchain's texture by 'encoder.blitTexture', which scales a box
-// of one texture into all of another and converts the format. A window that
-// shows its own pictures (every program that does not mirror) is made as it
-// always was.
-//
-// This package does not use SDL. A program with no window makes its instance with 'Instance.create(name)':
-// made directly, no surface extensions, and the Khronos validation layer on. A program that runs for its
-// results (a compute program: a language model's chat) makes it with 'Instance.createHeadless(name,
-// validation)', the layer on only if asked for: with it every Vulkan call is several times as dear
-// (llmrun's 722 dispatches a token: 11 ms to record with it, 1 to 3 ms without), which a test wants and
-// a program that runs for its results does not. A device made on such an instance does not enable
-// VK_KHR_swapchain (the validation layer finds fault with it where there is no VK_KHR_surface).
-// A program with a window makes its instance with the gpuwindow package's 'createWindowed(name,
-// validation)', which names the extensions SDL says a surface needs.
-//
-// Frames in flight. The CPU records frame N+1 while the GPU draws frame N:
-// there are FRAMES_IN_FLIGHT (2) sets of per-frame state, each a fence the
-// frame's last submission signals, the command pools its commands are
-// recorded from, the staging memory its uploads are copied from, and the
-// semaphore its swapchain image is acquired with. A frame begins
-// (implicitly, with its first 'getCurrentTexture', 'createCommandEncoder',
-// 'writeBuffer' or 'createTexture') by waiting for the fence of the frame two
-// back and resetting that frame's pools and staging memory, so nothing still
-// in use is reused. 'present' ends it: a submission that waits for the image
-// to be acquired, if no submission did yet, signals the image's
-// render-finished semaphore and the frame's fence, and the image is
-// presented once the semaphore is. One render-finished semaphore per
-// swapchain image, not per frame, is what the Vulkan guide recommends, since
-// presentation holds it longer than a frame. A program with no swapchain
-// ends each frame with 'device.endFrame()'. 'device.frameDone(n)' says,
-// without waiting, whether the GPU has finished frame n (a 'frameNumber'),
-// and 'device.waitFrame(n)' waits for that frame alone. A frame's fence is
-// reset when its state comes round, so no other thread may wait on it; a
-// submission another thread waits for signals a Fence of its own
-// ('device.createFence', then 'queue.submitSignalling' or 'queue.signal';
-// 'fence.waitSignalled'), Sendable and never reset.
-//
-// A swapchain that is out of date or suboptimal (the window was resized) is
-// made again, after the device is idle; so is one after 'resize'. A window
-// with no area (minimized) gives no texture: its status is SKIPPED.
+//! The gpu package: Cone's own thin GPU layer, shaped like WebGPU's objects.
+//!
+//! It is the common subset of Vulkan, Direct3D 12 and Metal, with Vulkan (the vulkan package) as its first and only backend. Nothing of Vulkan's appears in what it offers: a program uses these objects, and a later backend puts another API under the same ones, as Godot's RenderingDevice puts Vulkan, Direct3D 12 and Metal under one interface. Use it to draw to a window, to draw offscreen, or to run compute shaders.
+//!
+//! # A first program
+//!
+//! This program makes an instance, picks a GPU, makes a device and submits one empty frame. It needs no window, and checks `isValid` at each step, so that on a machine with no Vulkan 1.3 driver it says so and stops.
+//!
+//! ```cone
+//! mod gpuprobe;
+//! import stdio use *;
+//! import gpu use *;
+//!
+//! fn main() i32 {
+//!   var instance = Instance.create("gpuprobe");
+//!   if !instance.isValid() {
+//!     eprintStr("no Vulkan 1.3 instance\n");
+//!     return 1i32;
+//!   }
+//!   var none = Surface.none();
+//!   var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//!   if !adapter.isValid() {
+//!     eprintStr("no GPU\n");
+//!     return 1i32;
+//!   }
+//!   printStr(adapter.name.view());
+//!   printStr("\n");
+//!   var device = adapter.requestDevice();
+//!   if !device.isValid() { return 1i32; }
+//!   var encoder = device.createCommandEncoder();
+//!   let submitted = device.queue.submit(encoder.finish());
+//!   device.endFrame();
+//!   if !submitted { return 1i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! A program with a window draws like this, with the window and gpuwindow packages (an excerpt, not a whole program):
+//!
+//! ```text
+//! var win = Window.openVulkan("triangle");            // the window package
+//! var instance = gpuwindow.createWindowed("triangle", true);        // the gpuwindow package
+//! var surface = gpuwindow.createSurface(&instance, win.sdlHandle());
+//! var adapter = instance.requestAdapter(&surface, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//! var device = adapter.requestDevice();
+//! let size = win.size();
+//! var swapchain = device.createSwapChain(&surface, u32.from(size.w), u32.from(size.h), TEXTURE_FORMAT_UNDEFINED);
+//! var shader = device.createShaderModule(&TRIANGLE_SPIRV);   // SPIR-V, embedded
+//! var layout = device.createEmptyPipelineLayout(0u32);
+//! let attributes = [VertexAttribute(VERTEX_FORMAT_FLOAT32X2, 0u64, 0u32),
+//!   VertexAttribute(VERTEX_FORMAT_FLOAT32X3, 8u64, 1u32)];
+//! let buffers = [VertexBufferLayout(arrayStride: 20u64, attributes: &attributes)];
+//! var pipeline = device.createRenderPipeline(&RenderPipelineDescriptor(layout: &layout,
+//!   vertexModule: &shader, buffers: &buffers, fragmentModule: &shader, colorFormat: swapchain.format));
+//! var vertices = device.createBuffer(60u64, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
+//! device.queue.writeBuffer(&vertices, 0u64, &data as *u8, 60u64);
+//! while win.running {
+//!   win.pollEvents();
+//!   let frame = swapchain.getCurrentTexture(&mut device);
+//!   if frame.ok() {
+//!     var encoder = device.createCommandEncoder();
+//!     let attachment = RenderPassColorAttachment(view: frame.texture.createView(),
+//!       clearValue: Color(0.1, 0.2, 0.4, 1.));
+//!     var pass = encoder.beginRenderPass(&attachment);
+//!     pass.setPipeline(&pipeline);
+//!     pass.setVertexBuffer(0u32, &vertices, 0u64);
+//!     pass.draw(3u32, 1u32, 0u32, 0u32);
+//!     pass.end();
+//!     device.queue.submit(encoder.finish());
+//!     swapchain.present(&mut device);
+//!   }
+//! }
+//! ```
+//!
+//! # The objects
+//!
+//! The objects are WebGPU's: an Instance finds Adapters (GPUs), an Adapter
+//! makes a Device, which has a CommandQueue; a Surface is a window's, and a SwapChain
+//! hands out its Textures to draw into, one a frame. A Device makes Buffers,
+//! Textures (to draw into, for shaders to sample, filled by
+//! `queue.writeTexture`, or both; storage textures compute shaders read and
+//! write; 8-bit or half-float colour, r32float or r32uint, 2-D of mip levels
+//! and layers or 3-D) and their views (2-D, a 2-D array, a cube, 3-D),
+//! Samplers, ShaderModules (from SPIR-V), BindGroupLayouts, PipelineLayouts,
+//! RenderPipelines, ComputePipelines, BindGroups (of uniform and storage
+//! buffers, textures, storage textures and samplers) and QuerySets (GPU
+//! timestamps). Commands are recorded with a CommandEncoder, drawing inside a
+//! RenderPass that clears or keeps each attachment, computing inside a
+//! ComputePassEncoder, and finished into a CommandBuffer the CommandQueue submits.
+//!
+//! Compute, WebGPU's way:
+//!
+//! ```text
+//! var pipeline = device.createComputePipeline(&ComputePipelineDescriptor(layout: &layout,
+//!   module: &shader, entryPoint: "bakeMain"));
+//! var encoder = device.createCommandEncoder();
+//! var pass = encoder.beginComputePass();
+//! pass.setPipeline(&pipeline);
+//! pass.setBindGroup(0u32, &group);            // storage buffers and textures
+//! pass.dispatchWorkgroups(16u32, 16u32, 16u32);
+//! pass.end();
+//! device.queue.submit(encoder.finish());
+//! ```
+//!
+//! # Limits
+//!
+//! The layer holds programs to WebGPU's default limits (the `MAX_` constants list
+//! them, and what checks each is said there), so that what runs here runs in a browser too:
+//! a workgroup of at most 256 invocations, 8 storage buffers and 4 storage
+//! textures a stage. `dispatchWorkgroupsIndirect`, `drawIndirect` and
+//! `drawIndexedIndirect` read their arguments from a buffer the GPU wrote.
+//!
+//! # Compute devices
+//!
+//! Compute that moves a lot of numbers (a language model's quantised weights)
+//! needs what a browser's GPU layer does not give: 16-bit floats, 8-bit
+//! storage, the integer dot product, subgroup operations, and buffers of
+//! gigabytes. `adapter.computeCapabilities()` answers what a GPU offers as a
+//! plain value; `adapter.requestComputeDevice(&request)` enables what is asked
+//! for and present, and with `largeBuffers` lifts the 128 MiB binding and
+//! 8-buffer limits to the GPU's own; `device.compute` says what the device has.
+//! A drawing device (`requestDevice`) is unchanged and enables none of it. See
+//! [`ComputeCapabilities`] and [`ComputeRequest`] for what is queried, what is enabled
+//! and when, and what is left out.
+//!
+//! # Where it differs from WebGPU
+//!
+//! Where WebGPU's shape and Vulkan's differ, this follows WebGPU's names and says so:
+//!
+//! - The swapchain is its own object, made by the Device from a Surface
+//!   (WebGPU's `device.createSwapChain`, before 2023 moved it onto the
+//!   surface), so that it is made after the device and ends before it: each
+//!   object here is ended by its finalizer, in the reverse of the order it was
+//!   declared, which is the order Vulkan's objects must be destroyed in. It
+//!   also makes the depth texture drawing with depth needs, at its own size,
+//!   made again with it.
+//! - `getCurrentTexture` and `present` are handed the Device, which owns the
+//!   frames in flight their synchronization belongs to.
+//! - A render pipeline's descriptor is one flat struct, WebGPU's `primitive`,
+//!   `depthStencil` and `fragment` members' fields in it, since a Cone field
+//!   cannot default to a struct literal; it has one color target.
+//! - Push constants are WebGPU's "immediates": a pipeline layout's
+//!   `immediateSize` bytes (at most MAX_IMMEDIATE_SIZE, 128), seen by the
+//!   vertex and the fragment stage, set by `pass.setImmediates`.
+//! - A view of some levels and layers of a texture (`createViewWith`, WebGPU's
+//!   `createView` with a descriptor) is kept by the texture and ends with it:
+//!   asked for again, the same view is answered. A texture of six square
+//!   layers (or a multiple of six) may be viewed as a cube, as WebGPU's may;
+//!   Vulkan must be told when the texture is made, so it always is.
+//! - Immediates are seen by the compute stage too: one layout serves a
+//!   render or a compute pipeline.
+//! - `encoder.writeTimestamp` writes a timestamp between passes (WebGPU moved
+//!   timestamps into a pass descriptor's `timestampWrites`; a WebGPU backend
+//!   would write them round an empty pass). A resolved timestamp is in ticks
+//!   of `device.timestampPeriod` nanoseconds; WebGPU's are nanoseconds.
+//! - A depth texture may be sampled as well as drawn into (shadow maps): usage
+//!   RENDER_ATTACHMENT | TEXTURE_BINDING, a layer drawn by `beginDepthPass`
+//!   (WebGPU's render pass with no colour attachment), a comparison
+//!   `SamplerDescriptor.compare`, a pipeline with `colorFormat` UNDEFINED, and
+//!   the rasterizer's `depthBiasConstant` and `depthBiasSlopeScale`. WebGPU's
+//!   depth bias is in its depthStencil state; here it is flat, like the rest.
+//! - `copyTextureToBuffer` packs rows with no gap; WebGPU pads each to 256
+//!   bytes.
+//! - `queue.clearBuffer` zeroes a buffer's bytes on the GPU ahead of the next
+//!   submission, as `writeBuffer` writes; WebGPU's `clearBuffer` is the
+//!   command encoder's (a WebGPU backend would record it into one of its own).
+//!
+//! # Coordinates
+//!
+//! Coordinates are WebGPU's, whatever the backend's: clip space has y up and
+//! depth from 0 to 1, and a texture's first row is its top. On Vulkan, whose
+//! clip space has y down, the viewport is flipped (a negative height, as wgpu
+//! and most engines do), so a triangle counterclockwise in clip space is
+//! counterclockwise on the screen, and FRONT_FACE_CCW means what it says.
+//!
+//! # Headsets
+//!
+//! A headset's runtime makes the Vulkan instance and device itself (OpenXR's
+//! XR_KHR_vulkan_enable2: xrCreateVulkanInstanceKHR, xrCreateVulkanDeviceKHR on
+//! the physical device the runtime names) and hands over its swapchain images:
+//! the one place this layer's API names Vulkan's types. `Instance.createWith`
+//! takes a maker (InstanceMaker) that calls the runtime with the create-info the
+//! layer assembled, and makes no window's surface; `instance.requestAdapterFor`
+//! takes the GPU the runtime chose; `adapter.requestDeviceVia` takes a maker
+//! (DeviceMaker) the same way; `vulkanHandle` and the like say the handles the
+//! runtime is told; and `device.wrapImage` makes a texture of an image
+//! something else owns, which a render pass draws into like any other and which
+//! the owner takes back. Every object made so is as valid as one made the
+//! window's way, and ends as it does. Nothing else of the layer changes.
+//!
+//! A headset program may also show a window, a mirror of one eye. A runtime
+//! lets the program add its own extensions to the instance and device it makes,
+//! so the gpuwindow package's `createWithWindow` adds the extensions a window's surface needs
+//! (through `Instance.createWithExtensions`, and starts SDL's video subsystem), `gpuwindow.createSurfaceOf`
+//! makes the window's surface (this package wraps it: `instance.wrapSurface`), `instance.requestAdapterForSurface` takes the runtime's GPU
+//! only if a queue of it presents to that surface, `adapter.requestDeviceVia` (window: true)
+//! enables VK_KHR_swapchain beside the runtime's extensions, and
+//! `device.createMirrorSwapChain` makes a swapchain that never holds the
+//! program to the display's refresh or waits for an image. The eye's picture is
+//! put into the swapchain's texture by `encoder.blitTexture`, which scales a box
+//! of one texture into all of another and converts the format. A window that
+//! shows its own pictures (every program that does not mirror) is made as it
+//! always was.
+//!
+//! # Instances
+//!
+//! This package does not use SDL. A program with no window makes its instance with `Instance.create(name)`:
+//! made directly, no surface extensions, and the Khronos validation layer on. A program that runs for its
+//! results (a compute program: a language model's chat) makes it with 'Instance.createHeadless(name,
+//! validation)', the layer on only if asked for: with it every Vulkan call is several times as dear
+//! (llmrun's 722 dispatches a token: 11 ms to record with it, 1 to 3 ms without), which a test wants and
+//! a program that runs for its results does not. A device made on such an instance does not enable
+//! VK_KHR_swapchain (the validation layer finds fault with it where there is no VK_KHR_surface).
+//! A program with a window makes its instance with the gpuwindow package's 'createWindowed(name,
+//! validation)', which names the extensions SDL says a surface needs.
+//!
+//! # Frames in flight
+//!
+//! The CPU records frame N+1 while the GPU draws frame N:
+//! there are FRAMES_IN_FLIGHT (2) sets of per-frame state, each a fence the
+//! frame's last submission signals, the command pools its commands are
+//! recorded from, the staging memory its uploads are copied from, and the
+//! semaphore its swapchain image is acquired with. A frame begins
+//! (implicitly, with its first `getCurrentTexture`, `createCommandEncoder`,
+//! `writeBuffer` or `createTexture`) by waiting for the fence of the frame two
+//! back and resetting that frame's pools and staging memory, so nothing still
+//! in use is reused. `present` ends it: a submission that waits for the image
+//! to be acquired, if no submission did yet, signals the image's
+//! render-finished semaphore and the frame's fence, and the image is
+//! presented once the semaphore is. One render-finished semaphore per
+//! swapchain image, not per frame, is what the Vulkan guide recommends, since
+//! presentation holds it longer than a frame. A program with no swapchain
+//! ends each frame with `device.endFrame()`. `device.frameDone(n)` says,
+//! without waiting, whether the GPU has finished frame n (a `frameNumber`),
+//! and `device.waitFrame(n)` waits for that frame alone. A frame's fence is
+//! reset when its state comes round, so no other thread may wait on it; a
+//! submission another thread waits for signals a Fence of its own
+//! (`device.createFence`, then `queue.submitSignalling` or `queue.signal`;
+//! `fence.waitSignalled`), Sendable and never reset.
+//!
+//! A swapchain that is out of date or suboptimal (the window was resized) is
+//! made again, after the device is idle; so is one after `resize`. A window
+//! with no area (minimized) gives no texture: its status is SKIPPED.
+//!
+//! # Lifetimes
+//!
+//! An object's finalizer destroys it once the device is idle, so
+//! one dropped while a frame in flight may still use it is safe; this waits,
+//! which dropping objects in a frame loop would feel. A buffer given to
+//! `queue.releaseBuffer` (WebGPU's `buffer.destroy()`), a texture given to
+//! `queue.releaseTexture` or a bind group given to `queue.releaseBindGroup` is
+//! instead retired to the frame in flight, and destroyed when that frame comes
+//! round again, its fence waited on: the deletion queue, for replacing what is
+//! drawn frame by frame, or giving back a whole world's, without a stall. The
+//! other objects' retiring the same way is the refinement.
+//!
+//! # Errors
+//!
+//! Every Vulkan call that answers a VkResult is checked; a failure is
+//! written to stderr with the result's name ("gpu: vkQueuePresentKHR failed:
+//! ERROR_DEVICE_LOST") and counted, and `failures()` answers how many. When
+//! the Khronos validation layer (VK_LAYER_KHRONOS_validation, from the Vulkan
+//! SDK) is installed, the instance enables it, with its synchronization
+//! validation where the layer takes settings (VK_EXT_layer_settings); and when
+//! the loader offers VK_EXT_debug_utils, the layer's warnings and errors go to
+//! stderr and are counted by `validationMessages()`. Without them, they are
+//! off, and say so.
+//!
+//! # Shaders
+//!
+//! Shaders are SPIR-V, compiled ahead of time from Slang by
+//! tools/shaders/shaders.py and embedded in the Cone source that uses them as
+//! arrays of 32-bit words; that tool's header is the guide. A storage
+//! texture in Slang names its format (`[format("r32f")] WTexture3D<float>`),
+//! as WGSL must, so no storage-without-format feature is needed.
+
+mod gpu;
+
+// How the package works, for whoever changes it: its design notes and the layout of its files.
 //
 // Threads. Command recording is why this layer exists instead of WebGPU's
 // own: Vulkan, Direct3D 12 and Metal record commands on many threads at once,
@@ -270,32 +358,6 @@
 // the refinement for when there are hundreds of them: Vulkan guarantees only
 // 4096 allocations.
 //
-// Lifetimes. An object's finalizer destroys it once the device is idle, so
-// one dropped while a frame in flight may still use it is safe; this waits,
-// which dropping objects in a frame loop would feel. A buffer given to
-// 'queue.releaseBuffer' (WebGPU's 'buffer.destroy()'), a texture given to
-// 'queue.releaseTexture' or a bind group given to 'queue.releaseBindGroup' is
-// instead retired to the frame in flight, and destroyed when that frame comes
-// round again, its fence waited on: the deletion queue, for replacing what is
-// drawn frame by frame, or giving back a whole world's, without a stall. The
-// other objects' retiring the same way is the refinement.
-//
-// Errors. Every Vulkan call that answers a VkResult is checked; a failure is
-// written to stderr with the result's name ("gpu: vkQueuePresentKHR failed:
-// ERROR_DEVICE_LOST") and counted, and 'failures()' answers how many. When
-// the Khronos validation layer (VK_LAYER_KHRONOS_validation, from the Vulkan
-// SDK) is installed, the instance enables it, with its synchronization
-// validation where the layer takes settings (VK_EXT_layer_settings); and when
-// the loader offers VK_EXT_debug_utils, the layer's warnings and errors go to
-// stderr and are counted by 'validationMessages()'. Without them, they are
-// off, and say so.
-//
-// Shaders are SPIR-V, compiled ahead of time from Slang by
-// tools/shaders/shaders.py and embedded in the Cone source that uses them as
-// arrays of 32-bit words; that tool's header is the guide. A storage
-// texture in Slang names its format ('[format("r32f")] WTexture3D<float>'),
-// as WGSL must, so no storage-without-format feature is needed.
-//
 // Its files are one module, and only this one, the root, imports:
 //
 //   constants.cone  the constants: formats, usages, modes, limits, statuses
@@ -315,8 +377,6 @@
 //   features.cone   what a GPU offers for compute (ComputeCapabilities), what
 //                   a program asks for (ComputeRequest), and the check of a
 //                   shader's SPIR-V capabilities against what was enabled
-
-mod gpu;
 
 import libc;
 import stdio;

@@ -28,7 +28,7 @@
 //
 // Apply the drive once before each World step (stepRagdoll does).
 
-// The rotation vector (axis times angle) of a unit quaternion, the shorter way round
+/// The rotation vector of a unit quaternion (its axis times its angle), for the shorter way round.
 pub fn rotVec(q0: Quat) Vec3 {
   var q = q0;
   if q.w < 0. { q = Quat(-q.x, -q.y, -q.z, -q.w); }
@@ -37,7 +37,10 @@ pub fn rotVec(q0: Quat) Vec3 {
   Vec3(q.x, q.y, q.z) * (2. * atan2(s, q.w) / s)
 }
 
-// Set the pose the joints are driven towards: 'pose' in the model space placed at 'placement'
+/// Sets the pose the joints are driven towards: `pose` in the model space placed at `placement`.
+///
+/// How strongly the joints follow it is `Ragdoll.blend`, from 0 (limp) to 1 (fully driven). `placement` sets the
+/// world orientation the pelvis is held to when `rootHertz` is above 0.
 pub fn setTarget(rig: &uni Ragdoll, skel: &Skeleton, pose: &Pose, placement: Rigid) {
   var models = List[Transform3]();
   skel.modelTransforms(pose, &uni models);
@@ -55,27 +58,27 @@ pub fn setTarget(rig: &uni Ragdoll, skel: &Skeleton, pose: &Pose, placement: Rig
   }
 }
 
-// The rotation of link k's body relative to its parent's that the target pose says
+/// The rotation of link `k`'s body relative to its parent's body that the target pose says.
 pub fn targetBodyRelative(rig: &Ragdoll, k: usize) Quat {
   let l = rig.links[k];
   let pl = rig.links[usize.from(l.parent)];
   (pl.shapeRot.conjugate() * l.targetRel * l.shapeRot).normalize()
 }
 
-// The target orientation of link k's body in the world, from the parent's actual orientation
+/// The target orientation of link `k`'s body in the world, from the parent's actual orientation.
 pub fn targetRotation(rig: &Ragdoll, w: &World, k: usize) Quat {
   let l = rig.links[k];
   let pl = rig.links[usize.from(l.parent)];
   (w.rotationOf(pl.body) * targetBodyRelative(rig, k)).normalize()
 }
 
-// How far link k's joint is from the target, radians (0 for the root)
+/// How far link `k`'s joint is from the target, in radians (0 for the root).
 pub fn driveError(rig: &Ragdoll, w: &World, k: usize) f32 {
   if rig.links[k].parent < 0i32 { return 0.; }
   rotVec(targetRotation(rig, w, k) * w.rotationOf(rig.links[k].body).conjugate()).length()
 }
 
-// The largest drive error over the joints
+/// The largest drive error over the joints, in radians.
 pub fn maxDriveError(rig: &Ragdoll, w: &World) f32 {
   var m = 0.f;
   var k = 0usize;
@@ -83,8 +86,8 @@ pub fn maxDriveError(rig: &Ragdoll, w: &World) f32 {
   m
 }
 
-// The inertia (kg m^2, a scalar: a third of the trace plus mass times distance squared) of link k's body and
-// every body below it, about link k's joint
+// A third of the trace of each body's inertia plus its mass times its distance squared.
+/// The inertia in kg m^2 of link `k`'s body and every body below it, about link `k`'s joint, as a single number.
 pub fn subtreeInertia(rig: &Ragdoll, w: &World, k: usize) f32 {
   let l = rig.links[k];
   let anchor = w.transformOf(l.body).pos - w.rotationOf(l.body) * l.center;
@@ -107,7 +110,11 @@ pub fn subtreeInertia(rig: &Ragdoll, w: &World, k: usize) f32 {
   total
 }
 
-// Configure the solver's drive rows from the blend and the target, and apply the light passive damping
+/// Sets the drive of the joints from `blend` and the target pose, and applies the light passive damping to a limp
+/// joint.
+///
+/// When `rootHertz` is above 0 it also turns the whole ragdoll towards the target pelvis orientation. Call it once
+/// before each step of the World; [`stepRagdoll`] does.
 pub fn driveJoints(rig: &uni Ragdoll, w: &uni World, dt: f32) {
   let bl = rig.blend.clamp(0., 1.);
   var k = 0usize;

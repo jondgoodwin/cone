@@ -7,6 +7,7 @@
 // stack walk over boxes. 'refit' recomputes the boxes bottom-up after the
 // vertices move (a deforming mesh), keeping the tree.
 
+/// The most triangles a leaf of a mesh's bounding volume hierarchy holds.
 pub const BvhLeafSize = 4usize;
 const BvhBins = 12usize;
 
@@ -21,9 +22,10 @@ fn area(b: Aabb3) f32 {
   2. * (d.x * d.y + d.y * d.z + d.z * d.x)
 }
 
-// An edge is flat, so inactive, if the triangle across it faces within about
-// 5 degrees of this one (Jolt's active edges): a shape touching it is touching
-// the neighbour too, and the contact there is a ghost unless it points along the face
+// Jolt's active edges: a shape touching a flat edge is touching the neighbour too, and the contact there is a ghost unless it points along the face.
+/// Returns whether the edge that triangle t shares with triangle nb is active.
+///
+/// An edge is inactive when the triangle across it faces within about 5 degrees of t, as on a flat patch of a mesh or heightfield. Contacts that are not along the face and lie only on inactive edges are dropped as ghosts.
 pub fn edgeIsActive(t: Tri, nb: Tri) bool {
   let n1 = (t.b - t.a).cross(t.c - t.a).normalize();
   let n2 = (nb.b - nb.a).cross(nb.c - nb.a).normalize();
@@ -76,8 +78,9 @@ struct Job {
   isRight: bool;
 }
 
-// A mesh from vertices and triangle indices (three a triangle, counterclockwise
-// seen from outside)
+/// Returns a triangle mesh prim built from vertices and triangle indices, with a bounding volume hierarchy for it.
+///
+/// The indices are three to a triangle, counterclockwise seen from outside. The triangles are numbered in the order given; those numbers are what `sub` reports in hits and manifolds.
 pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
   var p = Prim.blank(KMesh);
   let nt = indices.len() / 3usize;
@@ -200,7 +203,7 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
   p
 }
 
-// Triangle number k (in BVH order) of a mesh
+/// Returns triangle k of the mesh, counted in the order of the hierarchy, not the order the mesh was built from.
 pub fn meshTriangle(p: &Prim, k: usize) Tri {
   Tri(*p.verts[usize.from(*p.tris[3usize * k])], *p.verts[usize.from(*p.tris[3usize * k + 1usize])],
     *p.verts[usize.from(*p.tris[3usize * k + 2usize])])
@@ -210,8 +213,9 @@ fn boxesOverlap(lo: Vec3, hi: Vec3, b: Aabb3) bool {
   lo.x <= b.max.x && hi.x >= b.min.x && lo.y <= b.max.y && hi.y >= b.min.y && lo.z <= b.max.z && hi.z >= b.min.z
 }
 
-// The mesh triangles (their original numbers and corners, in the mesh's own
-// space) whose boxes meet 'lb'
+/// Appends the triangles of a mesh whose boxes meet the box lb, which is given in the mesh's own space.
+///
+/// For each such triangle, `ids` gets its original number, `tris` its corners and `flags` its active edges, all in the same order.
 pub fn meshTrianglesIn(p: &Prim, lb: Aabb3, ids: &uni List[u32], tris: &uni List[Tri], flags: &uni EdgeMasks) {
   if p.bvh.len() == 0usize { return; }
   var stack = List[usize]();
@@ -237,7 +241,9 @@ pub fn meshTrianglesIn(p: &Prim, lb: Aabb3, ids: &uni List[u32], tris: &uni List
   }
 }
 
-// Recompute every node's box after the vertices moved
+/// Recomputes the boxes of a mesh's hierarchy after its vertices have moved, keeping the tree.
+///
+/// Use it on a deforming mesh; it is much cheaper than building the mesh again.
 pub fn refitMesh(p: &uni Prim) {
   var i = p.bvh.len();
   while i > 0usize {
@@ -265,11 +271,14 @@ pub fn refitMesh(p: &uni Prim) {
 // ---------------------------------------------------------------------------
 // Heightfield
 
+/// Returns the height of sample (i, j) of a heightfield, with the origin's y added.
 pub fn heightSample(p: &Prim, i: usize, j: usize) f32 {
   *p.heights[j * usize.from(p.cols) + i] + p.origin.y
 }
 
-// The two triangles of cell (i, j), numbered 2 * (j * (cols - 1) + i) and +1
+/// Returns one of the two triangles of cell (i, j) of a heightfield, the second if `second` is true.
+///
+/// The triangles are numbered 2 * (j * (cols - 1) + i) and that plus 1.
 pub fn heightCellTriangle(p: &Prim, i: usize, j: usize, second: bool) Tri {
   let x0 = p.origin.x + f32.from(i) * p.spacing.x;
   let x1 = x0 + p.spacing.x;
@@ -302,6 +311,9 @@ fn heightEdgeFlags(p: &Prim, i: usize, j: usize, second: bool) EdgeMask {
   f
 }
 
+/// Appends the triangles of a heightfield whose cells meet the box lb, which is given in the heightfield's own space.
+///
+/// The outputs are as for [`meshTrianglesIn`], with the triangle numbers as given for [`heightCellTriangle`].
 pub fn heightTrianglesIn(p: &Prim, lb: Aabb3, ids: &uni List[u32], tris: &uni List[Tri], flags: &uni EdgeMasks) {
   if p.cols < 2u32 || p.rows < 2u32 { return; }
   let fx0 = (lb.min.x - p.origin.x) / p.spacing.x;
@@ -333,12 +345,16 @@ pub fn heightTrianglesIn(p: &Prim, lb: Aabb3, ids: &uni List[u32], tris: &uni Li
   }
 }
 
-// The mesh or heightfield triangles meeting a box (in the shape's own space)
+/// Appends the triangles of a mesh or heightfield that meet the box lb, which is given in the shape's own space.
+///
+/// The outputs are as for [`meshTrianglesIn`].
 pub fn concaveTriangles(p: &Prim, lb: Aabb3, ids: &uni List[u32], tris: &uni List[Tri], flags: &uni EdgeMasks) {
   if p.kind == KMesh { meshTrianglesIn(p, lb, ids, tris, flags); } else { heightTrianglesIn(p, lb, ids, tris, flags); }
 }
 
-// A triangle of a mesh (by its original number) or heightfield (by cell number), in the shape's space
+/// Returns the triangle of a mesh (by its original number) or heightfield (by triangle number), in the shape's own space.
+///
+/// A number a mesh does not have gives a triangle with all corners at the origin.
 pub fn concaveTriangle(p: &Prim, id: u32) Tri {
   if p.kind == KHeightfield {
     let cell = usize.from(id / 2u32);

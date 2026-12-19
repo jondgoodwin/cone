@@ -338,7 +338,7 @@ fn nextSet(ts: *TimerStore) {
 fn cellFree(ts: *TimerStore, c: *TimerCell) {
   wheelLock(ts);
   if !(*c).entry.isNone() {
-    let wh = &mut (*ts).wheel;
+    let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
     wh.cancel((*c).entry);
     (*c).entry = TimerId.none();
   }
@@ -618,10 +618,10 @@ fn timerStart(ctx: *u8, rp: Reply) {
   (*ts).armed.add(1u64);
   (*c).word.store(armedWord);
   wheelLock(ts);
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   if wh.isEmpty() {
     // Its now brought up to date, so that "within a tick" is judged from here
-    wh.expired(time.Instant.fromNanos(now), &mut (*ts).expiries);
+    wh.expired(time.Instant.fromNanos(now), &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
     (*ts).expiries.clear();
   }
   (*c).entry = wh.insert(time.Instant.fromNanos(due), u64.from(c as usize));
@@ -717,9 +717,9 @@ fn timersDrain(ts: *TimerStore) {
 // a deadline before its time, TimedOut. One a cancel took first is left to the
 // retire stack
 fn timersFire(ts: *TimerStore, now: time.Instant) bool {
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   wheelLock(ts);
-  wh.expired(now, &mut (*ts).expiries);
+  wh.expired(now, &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
   wheelUnlock(ts);
   var any = false;
   var k = 0usize;
@@ -771,7 +771,7 @@ fn timersFire(ts: *TimerStore, now: time.Instant) bool {
 // as work found. Not for a stopped runtime, a worker whose 'due' says the other
 // case, or a wheel the owner holds this instant (the owner is running and will
 // fire what is due; the deputy looks again at its next beat)
-fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &mut DeputyScratch, parked: bool) u64 {
+fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &uni DeputyScratch, parked: bool) u64 {
   if timersStopped.load() != 0u32 || ((*ts).due.load() != 0i64) != parked {
     return 0u64;
   }
@@ -785,8 +785,8 @@ fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &mut DeputyScratch, park
   sc.expiries.clear();
   sc.won.clear();
   sc.held.clear();
-  let wh = &mut (*ts).wheel;
-  wh.expired(now, &mut sc.expiries);
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
+  wh.expired(now, &uni sc.expiries);
   var k = 0usize;
   while k < sc.expiries.len() {
     let tok = sc.expiries[k].token;
@@ -1206,9 +1206,9 @@ fn heldRelease(c: *TimerCell) {
 // uses the owner's scratch). Under THE WHEEL WORD: the deputy refiles here too
 fn heldInsert(ts: *TimerStore, c: *TimerCell, at: i64, gen: u64, fresh: bool) u64 {
   wheelLock(ts);
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   if fresh && wh.isEmpty() {
-    wh.expired(time.Instant.now(), &mut (*ts).expiries);
+    wh.expired(time.Instant.now(), &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
     (*ts).expiries.clear();
   }
   let id = wh.insert(time.Instant.fromNanos(at), u64.from(c as usize) | (gen << 48u64) | heldBit);
@@ -1226,7 +1226,7 @@ fn heldInsert(ts: *TimerStore, c: *TimerCell, at: i64, gen: u64, fresh: bool) u6
 // A held entry cancelled in this wheel (under THE WHEEL WORD)
 fn heldCancelIn(ts: *TimerStore, idw: u64) {
   wheelLock(ts);
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   let out = wh.cancel(idOfWord(idw));
   wheelUnlock(ts);
   if out {
@@ -1282,7 +1282,7 @@ fn heldCancelsTake(ts: *TimerStore) {
   }
   wheelLock(ts);
   var gone = 0u64;
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   while n as usize != 0usize {
     let nx = (*n).next;
     if wh.cancel(idOfWord((*n).idw)) {
