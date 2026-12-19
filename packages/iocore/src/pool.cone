@@ -645,6 +645,33 @@ pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
   true
 }
 
+/// Note that the direct job of record p, named by id, was asked to cancel while its thread runs it (takeBackDirect
+/// said no): the job goes on and its thread answers it when it returns. The note is the record's 'jasked', which
+/// `takeAskedDirect` reads from the hook when the job ends, so the program's end can wait for such an answer. True
+/// when the note stays for the hook to take; false when the id is stale or the job has ended (the caller then has
+/// nothing to wait for). Safe from any thread.
+pub fn markAskedDirect(p: *OpCore, id: OpId) bool {
+  if !holdsOp(p, id) {return false;}
+  let open = (u64.from(id.gen) << 3u64) | finOpen;
+  if (*p).jfin.load() != open {return false;}
+  let seen, ok = (*p).jasked.compareSwap(0u32, 1u32);
+  if !ok {return false;}
+  // The job may have settled between the look and the note, its hook having read the note before it was made:
+  // then the note is taken back here, or, when the hook took it first, the hook's answer stands for it
+  if (*p).jfin.load() != open {
+    let seen2, back = (*p).jasked.compareSwap(1u32, 0u32);
+    return !back;
+  }
+  true
+}
+
+/// From the direct hook, at the end of the job's own thread (directDone, directLate), before the record is
+/// touched for any answer: whether `markAskedDirect` left its note, which is taken.
+pub fn takeAskedDirect(p: *OpCore) bool {
+  let seen, ok = (*p).jasked.compareSwap(1u32, 0u32);
+  ok
+}
+
 /// Answer the direct job of record p, named by id, TimedOut now, when it has not
 /// been answered: true when it was (the hook's directEarly made the answer; the
 /// record stays for the pool thread to dissolve, or is dissolved here when the
