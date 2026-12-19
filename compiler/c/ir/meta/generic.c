@@ -1160,6 +1160,19 @@ static void genericInferFromBoundsDepth(Nodes *genparms, Nodes *where, FnCallNod
     }
 }
 
+// The method of an argument type that meets a trait's method, or NULL (lifeInstanceLend)
+FnDclNode *genericTraitMethodOf(INode *argtype, FnDclNode *traitmeth) {
+    INode *dcl = itypeGetTypeDcl(argtype);
+    if (dcl == NULL || dcl->tag != StructTag)
+        return NULL;
+    return genericMatchMethod(namespaceFind(&((StructNode*)dcl)->namespace, traitmeth->namesym), traitmeth);
+}
+
+// The one candidate of a binding taking this many parameters, or NULL (lifeInstanceLend)
+FnDclNode *genericArityMethodOf(INode *binding, uint32_t wanted) {
+    return genericMatchMethodArity(binding, wanted);
+}
+
 // Each method a trait requires, matched with the type's method of the name (the
 // one candidate with as many parameters): every parameter after the receiver,
 // then the return type, captures what the trait's own parameters are there, into
@@ -4183,6 +4196,15 @@ INode *genericInstantiate(TypeCheckState *pstate, FnCallNode *srcgencall, INode 
     INode *shell = nodetoclone->tag == StructTag ? genericReserve(nodetoclone) : NULL;
     INode *instance = genericClone(pstate, srcgencall, nodetoclone, genericinfo, shell, absent, late);
     cloneDclPop(dclpos);
+    // What bounds it is held to, for the lifetimes its signatures name (lifeInstanceLend)
+    if (instance->tag == StructTag) {
+        ((StructNode*)instance)->instgeneric = nodetoclone;
+        ((StructNode*)instance)->instargs = srcgencall->args;
+    }
+    else if (instance->tag == FnDclTag) {
+        ((FnDclNode*)instance)->instgeneric = nodetoclone;
+        ((FnDclNode*)instance)->instargs = srcgencall->args;
+    }
 
     // Type check the instanced declaration. A generic method's instance is
     // checked as a method of the type that owns it, whatever type the call

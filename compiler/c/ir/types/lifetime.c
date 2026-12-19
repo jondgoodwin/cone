@@ -1433,6 +1433,147 @@ void lifeBoundsNameRes(FnDclNode *fndcl, INode *owner) {
     lifeBoundOuter = NULL;
 }
 
+
+// ---- Row 1409, ruling 1b: whether an item also borrows the cursor ----------
+//
+// A trait bound ties 'I' to the trait's arguments and nothing else. Whether an
+// item also borrows the cursor is a fact of the type argument, asked once per
+// instance: the method of the argument that meets each requirement of the trait
+// either lends by its receiver's own reference to its result, or does not. When
+// it does (a lending cursor, or a chain over one), the instance's order says
+// the unnamed lifetime outlasts what the trait's arguments hold. An argument
+// whose signature cannot be read is taken to lend: today's tie.
+static int lifeArgLends(INode *arg, StructNode *trait) {
+    INode *dcl = isTypeNode(arg) ? itypeGetTypeDcl(arg) : NULL;
+    if (dcl == NULL || dcl->tag != StructTag)
+        return 1;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
+        if ((*nodesp)->tag != FnDclTag || !((*nodesp)->flags & FlagMethFld) || ((FnDclNode *)*nodesp)->value != NULL)
+            continue;
+        FnDclNode *meth = genericTraitMethodOf(arg, (FnDclNode *)*nodesp);
+        if (meth == NULL)
+            return 1;
+        FnSigNode *msig = (FnSigNode *)itypeGetTypeDcl(meth->vtype);
+        if (msig == NULL || msig->tag != FnSigTag || msig->parms == NULL || msig->parms->used == 0)
+            return 1;
+        INode *self = nodesGet(msig->parms, 0);
+        INode *selftype = ((IExpNode *)self)->vtype;
+        if (selftype == NULL || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
+            continue;
+        if (lifePartFlows(msig, self, LifePartOwn, msig->rettype))
+            return 1;
+    }
+    return 0;
+}
+
+// Does a callable argument's own '()' lend, by its receiver, to its result?
+// Its captures count as well as the closure itself (row 1409, ruling 1c). A
+// function reference holds no captures, and lends nothing.
+static int lifeCallableLends(INode *arg, uint32_t wanted) {
+    INode *dcl = isTypeNode(arg) ? itypeGetTypeDcl(arg) : NULL;
+    if (dcl == NULL || dcl->tag != StructTag)
+        return 0;
+    FnDclNode *meth = genericArityMethodOf(namespaceFind(&((StructNode *)dcl)->namespace, parensName), wanted);
+    if (meth == NULL)
+        return 0;
+    FnSigNode *msig = (FnSigNode *)itypeGetTypeDcl(meth->vtype);
+    if (msig == NULL || msig->tag != FnSigTag || msig->parms == NULL || msig->parms->used == 0)
+        return 1;
+    return lifePartFlows(msig, nodesGet(msig->parms, 0), LifePartOwn, msig->rettype);
+}
+
+static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, LifeOrder **order) {
+    if (info == NULL || where == NULL || args == NULL || info->parms == NULL)
+        return;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(where, cnt, nodesp)) {
+        if ((*nodesp)->tag != IsTag)
+            continue;
+        CastNode *is = (CastNode *)*nodesp;
+        if (is->typ == NULL || (is->typ->tag != FnCallTag && is->typ->tag != FnSigTag)
+            || !nameUseNames(is->exp, GenVarDclTag))
+            continue;
+        if (is->typ->tag == FnSigTag) {
+            // 'F: fn(x: T) U': where F's own '()' lends to its result, the
+            // unnamed lifetime outlasts what the result holds
+            Name *fparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)is->exp))->namesym;
+            uint32_t fidx = 0;
+            INode **fp;
+            uint32_t fcnt;
+            for (nodesFor(info->parms, fcnt, fp)) {
+                if (((GenVarDclNode *)*fp)->namesym == fparm)
+                    break;
+                ++fidx;
+            }
+            FnSigNode *bound = (FnSigNode *)is->typ;
+            LifeBoundHeld out;
+            memset(&out, 0, sizeof(out));
+            lifeBoundHeldOf(info, bound->rettype, &out);
+            if (fidx >= info->parms->used || fidx >= args->used || out.nnames == 0
+                || !lifeCallableLends(nodesGet(args, fidx), bound->parms->used + 1))
+                continue;
+            for (uint32_t i = 0; i < out.nnames; ++i)
+                lifeBoundPairAdd(order, NULL, out.names[i], is->exp);
+            continue;
+        }
+        Name *tparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)is->exp))->namesym;
+        uint32_t idx = 0;
+        INode **pp;
+        uint32_t pcnt;
+        int found = 0;
+        for (nodesFor(info->parms, pcnt, pp)) {
+            if (((GenVarDclNode *)*pp)->namesym == tparm) {
+                found = 1;
+                break;
+            }
+            ++idx;
+        }
+        INode *objfn = ((FnCallNode *)is->typ)->objfn;
+        INode *tdcl = objfn && isNameUseNode(objfn) ? nameUseGetDcl((NameUseNode *)objfn) : NULL;
+        if (!found || idx >= args->used || tdcl == NULL || tdcl->tag != StructTag || !(tdcl->flags & TraitType)
+            || ((StructNode *)tdcl)->genericinfo == NULL)
+            continue;
+        LifeBoundHeld held;
+        memset(&held, 0, sizeof(held));
+        lifeBoundHeldOf(info, is->typ, &held);
+        if (held.nnames == 0 || !lifeArgLends(nodesGet(args, idx), (StructNode *)tdcl))
+            continue;
+        for (uint32_t i = 0; i < held.nnames; ++i)
+            lifeBoundPairAdd(order, NULL, held.names[i], is->exp);
+    }
+}
+
+void lifeInstanceLend(FnDclNode *fn) {
+    FnSigNode *sig = (FnSigNode *)fn->vtype;
+    if (sig == NULL || sig->tag != FnSigTag)
+        return;
+    INode *owner = inodeGetOwner((INode *)fn);
+    StructNode *ownerinst = owner && owner->tag == StructTag && ((StructNode *)owner)->instgeneric ? (StructNode *)owner : NULL;
+    if (ownerinst == NULL && fn->instgeneric == NULL)
+        return;
+    // A copy: the order may be shared with the generic's, and with other instances
+    LifeOrder *work = newLifeOrder();
+    if (sig->lifeorder) {
+        for (uint32_t i = 0; i < sig->lifeorder->count; ++i)
+            lifeOrderAdd(work, sig->lifeorder->pairs[2 * i], sig->lifeorder->pairs[2 * i + 1], sig->lifeorder->at[i]);
+    }
+    uint32_t before = work->count;
+    GenericInfo *ownerinfo = ownerinst ? ((StructNode *)ownerinst->instgeneric)->genericinfo : NULL;
+    GenericInfo *fninfo = fn->instgeneric ? ((FnDclNode *)fn->instgeneric)->genericinfo : NULL;
+    lifeBoundOuter = fninfo;
+    if (ownerinfo)
+        lifeLendWhere(ownerinfo, ownerinfo->where, ownerinst->instargs, &work);
+    lifeBoundOuter = ownerinfo;
+    if (fninfo)
+        lifeLendWhere(fninfo, ((FnDclNode *)fn->instgeneric)->where, fn->instargs, &work);
+    lifeBoundOuter = NULL;
+    if (work->count != before)
+        sig->lifeorder = work;
+}
+
 int lifePartStatic(FnSigNode *sig, INode *parm, uint32_t part) {
     if (sig == NULL || !sig->lifestatic)
         return 0;

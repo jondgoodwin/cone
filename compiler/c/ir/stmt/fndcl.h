@@ -33,6 +33,8 @@ typedef struct FnDclNode {
     INode *generatedFor;          // The type a function the compiler generated is part of (structSeesPrivate), else NULL
     struct GenName *gen;          // Written in a '#each #f in #fields(T)' in a generic struct's braces, under a name made of the described field's (meta/fields.h): the instance has one of this per field of T. NULL on any other function
     FnBodyLater *later;           // A generic type instance's method whose body is not made: 'value' is still the template's, which nothing may read (fnbody.h). NULL once made, and on every other function
+    INode *instgeneric;           // A generic function's instance: the generic it was made from, else NULL (row 1409)
+    Nodes *instargs;              // A generic function's instance: the type arguments it was made at
     uint8_t sigdeferred;          // A generic method of an instance whose signature is not copied yet: 'vtype' is NULL until fnSigFill (fnbody.h). 0 on every other function
     uint32_t reachmark;           // fnBodyDemandReach's traversal that last reached this function
     uint8_t reachdone;            // Everything it reaches is made and has been read

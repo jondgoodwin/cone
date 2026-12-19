@@ -309,6 +309,9 @@ INode *lifeRenamed(INode *type, Name *to);
 // Does the generic function 'generic' bound its type parameter 'tparm'?
 int lifeParmBounded(INode *generic, Name *tparm);
 
+// An instance method's order, given what its type arguments lend (row 1409, ruling 1b)
+void lifeInstanceLend(struct FnDclNode *fn);
+
 // Does it bound it by ''static' ('[T + 'static]'): every borrow its argument
 // holds is global, which each call is checked to hand it?
 int lifeParmStaticBounded(INode *generic, Name *tparm);
