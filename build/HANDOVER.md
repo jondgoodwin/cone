@@ -1,28 +1,17 @@
-# HANDOVER, row 1609 (lane 4823): [docs] spatialindex, groundcover, terraingen, gpuwork
+# HANDOVER, row 1609 (lane 4828 -> next): [docs] spatialindex, groundcover, terraingen, gpuwork
 
-Brief `Briefs\row-1481.md` (read it and `row-1457` pilot report first). Worktree `C:\src\cone-wt-4823`, branch `docs-1609`, commit 72ac24f25 (WIP).
-Scratch `C:\src\zz-lane4823` (logs/, tools/, guide/, docs-*.txt, missing-*.json).
+Brief `Briefs\row-1481.md`. Worktree `C:\src\cone-wt-4823`, branch `docs-1609`. Scratch `C:\src\zz-lane4823` (logs/, tools/, guide/, docs-*.txt).
+Recipe/tools: see the previous version of this note (git show d622ee948:build/HANDOVER.md): run congo as `cd packages/<p>; export CONEC=C:/src/cone/build/x64-release/conec.exe; python ../../tools/congo/congo.py doc|test|run`; loaded-run.ps1 refuses nesting, so run direct and say so. Hooks block `sed -i` and `python -c`: use Edit/Write. Files are CRLF: keep them so (a new head written with a heredoc is LF: convert with `sed 's/$/\r/'` into /tmp then cp). `tools/listmiss.py <abs pkgdir>` lists public items without doc (needs fresh json from `congo doc`).
 
-## How to run congo (loaded-run.ps1 refuses "nested 4 deep" from the lane shell, same as the pilot)
-`cd packages/<p>; export CONEC=C:/src/cone/build/x64-release/conec.exe; python ../../tools/congo/congo.py doc` (and `... test`, `... run examples/x.cone`). Use the `-LrLane 4823` wrapper first; fall back to direct if refused, and say so in the report.
-The bash hook blocks `sed -i` and `python -c` with open(...,'w'): edit with Edit/Write tools; run my scripts as files.
+## Done (committed)
+- spatialindex: doc 99/0 (before 0/99), guide compiled+run. NOT yet: `congo test` in packages/spatialindex, and a final doc rerun on head.
+- terraingen: doc 226/0 (before 0/226), guide compiled and run (rc 0, logs/tg-guide.log), `congo test` 6/6 (logs/test-terraingen.log). Disagreements: old header example used `imm` declarations (refused now: `let`) and named `buildLandscapeOn`/`generateGpu` (live in terraingengpu); stray `///` on ShapeParams.detailAmplitude fixed (the "amplitudes' own range" sentence belongs to `contrast`).
+- gpuwork: doc 136/0 (before 0/136), guide compiled (rc 0; example returns 0 early without a GPU / scale.spv: compile proof only, logs/gw-guide.log), `congo test` 8/8 (logs/test-gpuwork.log). Old header's example used `mut`/`imm` declarations (refused) and was replaced.
+- groundcover: doc 220/0 reached (conv + fix + 73 docs applied; logs/gc-doc3.log) but NOT yet committed beyond the last WIP commit: commit first. Docs I wrote: logs of docs in docs-groundcover.txt.
 
-## Tools (C:\src\zz-lane4823\tools)
-- `conv.py <abs pkgdir>`: needs a FRESH `build/doc/<pkg>.json` from `congo doc` on the unconverted files; turns the `//` block above, or the trailing `//`, of each undocumented pub item into `///`; writes `missing-<pkg>.json`. Run once only per state of the files (it uses the json's line numbers); `git checkout` the package first if run twice.
-- `fix.py <abs pkgdir>`: capitalises first word and ends each `///` run with a period (skips runs with code fences).
-- `apply.py <abs pkgdir> docs.txt`: docs.txt has `@ item.path` (as in the json `path`, e.g. `spatialindex.Bvh.len`) then doc lines; inserts them above the item. Needs a fresh json (run `congo doc` after conv/fix). See `docs-spatialindex.txt`.
-
-## Done
-- **spatialindex**: finished. `congo doc` 99 items, 0 missing, no warnings (logs/doc-after-spatialindex.log; before 0/99). Guide in `src/spatialindex.cone` (`//!`); its example is `guide/spatialindex.txt`, compiled and run OK (copy into `examples/zzguide.cone`, `congo run`, delete after). TODO: `congo test` in spatialindex (tests/*.cone) and a rerun of doc on the final head.
-  Disagreement: the old header said a visitor is passed as `&mut visitor`; the code takes `&uni F`; guide follows the code.
-- **terraingen**: mechanical conversion done and committed (conv + fix). Still missing 118 (list was printed: ErosionPlan*, ErosionResult fields, Heightfield fields and fns, NO_CELL, Level, Hydrology fields/maxAccum, RiverSpec.maxDepth/standard, TerrainSpec fields, Landscape + fields/methods, gridOf, buildLandscape, FAR, Biome fields/make/water/nearWater, MaskSpec, BiomeId.index, BiomeIds, MaskSet fields, GroundSignals fields, groundSignals, erosion.ErosionParams (+w,h), shape.MAX_LAYERS, Layer.octaves/off/fbm/ridged/billow, ShapeParams.seed/layers/warpOctaves/centerX/centerZ/flat, Grid fields). Write them into `docs-terraingen.txt` and `apply.py`. Get the exact list from a fresh `congo doc` json (items with visibility pub and empty doc).
-  Also: write the `//!` guide from the `terraingen.cone` header (keep file list/"how" parts as `//`; the header example uses `alpine`, `buildLandscape`, `cutTile`, `groundSignals`: all exist; `buildLandscapeOn`, `generateGpu` are NOT in this package (terraingengpu) so the guide must not name them as here: a disagreement to report). Compile the guide example. A stray/misplaced `///` in `gpu/shape.cone` on `ShapeParams.detailAmplitude`: "The amplitudes' own range, 2 or 3 fills [0, 1]..." (it continues `contrast`, the real doc for detailAmplitude is the trailing comment "metres of fBm added after the shaping, so a terrace's flat is not glass"): fix and list. Secondary-file headers keep plain `//`.
-  Before counts: 0/226.
-- **gpuwork** (before 0/136; src has gpuwork.cone root + job, kernel, twin, works) and **groundcover** (before 0/220; renderer.cone is 10,320 lines: check it is mostly shader text/data) NOT started. Same recipe: `congo doc` (json) -> conv -> fix -> `congo doc` -> apply docs -> guide -> compile guide example -> `congo test`.
-- No `lib-*.html` manual section exists for these four packages (grep found none): nothing to repoint.
-
-## Left to prove (result.json `checks`, each with command and log)
-doc for each of the four (after), guide example of each compiled, `congo test` for each (name any that cannot run), full test_congo left to the gate. Logs so far: `C:/src/zz-lane4823/logs/doc-before-*.log`.
-Check: strip `//`-only lines from before and after and diff = empty (no code change); `git diff -U0 | grep '^[-+]' | grep -v '//'` should show only blank lines.
-Final: merge origin/master, push, PR "(row 1609)", result.json with `left` for anything not done (add a row with `add-row.ps1` for packages not finished; see the brief's "When you can't finish").
-Judgement call so far: a long `///` first paragraph is split after the first sentence and re-wrapped (conv.py).
+## Left
+1. groundcover: `//!` guide at the top of `src/groundcover.cone` (what it is: CoverType, GroundMaps, CoverRenderer, determinism; old header text at top of that file has the content; keep file list/shader/determinism "how" parts as `//`). Its example must compile: the header's frame sketch uses `mut`/`imm` declarations (refused: use `let`/`var`); needs a GPU device, so compile-only (return 0 early if no device) as for gpuwork; see packages/gpupart/src/main.cone for a real device set-up. Check `CoverRenderer.create/addMesh/build/render` signatures in renderer.cone. Note types.cone has a long header (full account) that stays `//`. Then `congo doc` (expect 220/0, no warnings), `congo test` (name any that cannot run).
+2. spatialindex `congo test`; rerun `congo doc` for all four on the final head.
+3. Check no code change: strip `//`-only lines of before/after and diff (or `git diff -U0 | grep '^[-+]' | grep -v '//'` shows only blank/doc-moving lines; the one non-comment edits are the `Words`-free ones: shape.cone struct/field split of detailAmplitude doc, works.cone `pub struct Loop {...}` one-liner split to three lines).
+4. Merge origin/master, push, PR "[docs] spatialindex, groundcover, terraingen, gpuwork document themselves (row 1609)" with before/after counts (spatialindex 0/99 -> 99/0; terraingen 0/226 -> 226/0; gpuwork 0/136 -> 136/0; groundcover 0/220 -> 220/0), disagreements above, the full test_congo left to the gate. result.json `checks` rows per package: doc, guide example, test. `left: []` if all done. No `lib-*.html` section exists for these four: nothing to repoint (grep found none).
+Judgement calls: long `///` first paragraph split after first sentence and re-wrapped (conv.py); a trailing `//` on enum variants (JobFault) stays beside the new `///` doc.
