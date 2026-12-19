@@ -432,7 +432,9 @@
 //! ends calls `actors.waitUntilIdle()` last in `main` (an INTERIM call: the
 //! actors package guide, WAITING FOR IDLE). Before the I/O ends, aio's final
 //! writes the line counting the awaited operations still pending, unless a
-//! shutdown was asked for (actors.requestShutdown()).
+//! shutdown was asked for (actors.requestShutdown()). To make that number right, the end waits for a
+//! cancelled pool job whose thread still runs it to its answer, at most 500 ms, and not at all when a shutdown
+//! was asked for: a program that cancels a slow job and ends is not held for it.
 //!
 //! A UDP SOCKET is a UdpSocket, a kind of its own beside Socket and File: a
 //! stream operation on it (read, write, accept), or a datagram one on a Socket,
@@ -628,7 +630,7 @@ import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
 import ioerror use IoErrorKind;
-import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
+import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, markAskedDirect, takeAskedDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
 import path use Path;
 import process;
 import actors;
@@ -639,6 +641,9 @@ import bufpool;
 #if #defined("MEMSTATS") {
   extern fn @c("memstats_asking") msAsk(kind: u32, elem: usize);
 }
+
+// The one holder of a raw pointer's target, lent uniquely: a cast consumes its operand, so it is
+// made here and the caller keeps its pointer
 
 fn @initpure init() {
   initLock = Mutex.make();
@@ -656,6 +661,7 @@ fn @initpure init() {
   udpWaiting = Atomic[u64].of(0u64);
   holdAnswerMs = Atomic[i64].of(0i64);
   hookBusy = Atomic[u64].of(0u64);
+  askedOut = Atomic[u64].of(0u64);
   nameCacheAt = Atomic[usize].of(0usize);
   roomLock = Mutex.make();
   roomHead = Atomic[usize].of(0usize);
@@ -1631,7 +1637,12 @@ struct PoolWake is Sendable {
       }
     } else {
       let why = if due != 0x7FFFFFFFFFFFFFFFi64 && Instant.now().nanos() >= due {diag.outcomeTimedOut} else {diag.outcomeCancelled};
-      _ = takeBackDirect(p, id, why);
+      if !takeBackDirect(p, id, why) {
+        // A job its thread runs is left (its thread answers it when it returns): counted until then. Counted
+        // before it is marked, so that the end's wait cannot miss it; taken back if the job ended meanwhile.
+        askedOut.add(1u64);
+        if !markAskedDirect(p, id) {askedOut.sub(1u64);}
+      }
     }
     true
   }
@@ -1795,8 +1806,19 @@ fn poolHere(rp: *OpRec[Ask]) bool {
 
 // iocore's hook: the answer of record p's direct job is made here, on the thread that ended, took back or
 // timed it (how: iocore's directDone, directBack, directEarly, directLate)
+//
+// The answer is counted in 'hookBusy' while it is made (the pool's thread is in no actor's turn), so the program's end
+// does not count an await whose answer is on its way
 fn directAnswer(p: *OpCore, how: u32) {
+  hookBusy.add(1u64);
+  directAnswerRun(p, how);
+  hookBusy.sub(1u64);
+}
+
+fn directAnswerRun(p: *OpCore, how: u32) {
   let rp = p as *OpRec[Ask];
+  // A job whose cancel came while its thread ran it: its answer, below, ends the count the program's end waits for
+  let asked = how != directEarly && takeAskedDirect(p);
   // A file's job that has ended leaves the list; its count ends after the last touch of the record
   let file = how != directEarly && fileJob((*rp).ask.what);
   var marked = false;
@@ -1805,6 +1827,7 @@ fn directAnswer(p: *OpCore, how: u32) {
     // Answered early, and now the job has ended: the record dissolved, its buffer home, the spent reply dropped
     let gone = dissolveAt(p as *u8);
     if file {filesOut.sub(1u64);}
+    if asked {askedOut.sub(1u64);}
     return;
   }
   if how == directEarly {
@@ -1842,6 +1865,7 @@ fn directAnswer(p: *OpCore, how: u32) {
     answerRec(rp);
   }
   if file {filesOut.sub(1u64);}
+  if asked {askedOut.sub(1u64);}
 }
 
 // The port's entry for a UDP socket, taken by the worker that waited in it (actors' workerEvents; under
@@ -1946,6 +1970,11 @@ fn udpEnded(rp: *OpRec[Ask]) {
 // the last answer pushed or record dropped: an atomic held by a 'let' global, set in 'init'
 let hookBusy: Atomic[u64];
 
+// The direct pool jobs (POOL JOBS ANSWERED BY THEIR THREAD) whose cancel came while their thread ran them, not yet
+// answered: that answer is made by the pool's thread, outside any actor's turn, so the runtime's quiet does not wait
+// for it. An atomic held by a 'let' global, set in 'init'
+let askedOut: Atomic[u64];
+
 // aio's end, on every system: wait until no worker is inside the hook (portEvents), until, on Windows, every
 // wait is over (the close of every socket aborted what waited on it, and the poller takes the aborted
 // completions, each record answered abandoned, so that no record or buffer is the kernel's when the program
@@ -1957,6 +1986,22 @@ let hookBusy: Atomic[u64];
 fn waitUdpHome() {
   let limit = Instant.now() + Duration.fromMillis(5000i64);
   while udpBusy() && Instant.now() < limit {
+    thread.sleep(Duration.fromMillis(1i64));
+  }
+}
+
+// Until no worker is inside the port's hook (portEvents), or 5 s; and, when 'countAsked', until no cancelled pool job
+// still runs to its answer, or 500 ms: a slow job must not hold the program's end, and what the wait buys is the
+// right number in the line on stderr, which is said only when no shutdown was asked for
+fn waitHookIdle(countAsked: bool) {
+  let start = Instant.now();
+  let limit = start + Duration.fromMillis(5000i64);
+  let askedLimit = start + Duration.fromMillis(500i64);
+  while true {
+    let now = Instant.now();
+    let hookOn = hookBusy.load() != 0u64 && now < limit;
+    let askedOn = countAsked && askedOut.load() != 0u64 && now < askedLimit;
+    if !hookOn && !askedOn {break;}
     thread.sleep(Duration.fromMillis(1i64));
   }
 }
@@ -2178,6 +2223,10 @@ fn sayPending(n: u64) {
 // after a line on stderr counting the awaits still outstanding, if any and if
 // no shutdown was asked for (a program ending that way cut its work off itself)
 fn final() {
+  actors.waitQuiet();
+  // A worker inside the port's hook is delivering an answer (it may have waited for a close to finish with the
+  // record): that await is answered, not pending. Waited for, and the actor it woke waited for, before the count
+  waitHookIdle(!actors.isShutdownRequested());
   actors.waitQuiet();
   if !actors.isShutdownRequested() {
     sayPending(actors.stats().awaitsPending);
@@ -2609,7 +2658,7 @@ fn takeOpen(p: *u8, to: *u8) {
 // The work of an open on the pool (Windows, worker port on): the path is in the buffer, 'arg' is the access
 // (0 read, 1 create, 2 update). The handle is made, registered worker-side and joined to the worker port on this pool
 // thread, whose answer then goes to the asker as any pool call's does. A slow open blocks this thread only
-fn openWork(arg: u64, buf: &mut IoBuf) Outcome {
+fn openWork(arg: u64, buf: &uni IoBuf) Outcome {
   // TEST KNOB (row 938's slow-open test): with CONE_AIO_SLOW_OPEN set the open waits 200 ms first, as a slow disk
   // or a network share would, so the test can see that only this pool thread waits
   // (env.get, not libc.getenv, so that a test's own 'env.set' is seen: the C runtime's narrow copy is not changed by it)

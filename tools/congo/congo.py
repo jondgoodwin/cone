@@ -272,6 +272,8 @@ class Package:
     quiet: list[str] = field(default_factory=list)       # [package] quiet: tests run alone, last
     os: list[str] = field(default_factory=lambda: list(DEFAULT_OS))  # [package] os: the systems it claims
     reaches: list[str] = field(default_factory=list)  # [package] reaches: the heavy packages its library may reach
+    cnmalloc: bool = True   # [build] cnmalloc = false: no program of the package links cnmalloc on Windows
+    no_cnmalloc: list[str] = field(default_factory=list)  # [build] nocnmalloc: tests (and examples) that link without it
 
     @property
     def hand_include(self) -> Path:
@@ -401,11 +403,11 @@ def read_manifest(path: Path) -> Package:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise CongoError(f"{path}: cannot read the manifest: {exc}") from None
     for key in data:
-        if key not in ("package", "link"):
+        if key not in ("package", "link", "build"):
             extra = (" There is no dependencies section: a package's imports are its"
                      " dependencies." if key == "dependencies" else "")
             raise CongoError(f"{path}: [{key}] is not part of a Congo manifest, which"
-                             f" holds [package] and [link].{extra}")
+                             f" holds [package], [link] and [build].{extra}")
     table = data.get("package")
     if not isinstance(table, dict):
         raise CongoError(f"{path}: the manifest needs a [package] table with name,"
@@ -442,10 +444,25 @@ def read_manifest(path: Path) -> Package:
                          " [\"sdl\"]")
     libraries, link_paths, runtime = (read_link(path, data["link"]) if "link" in data
                                       else ([], [], []))
+    build_table = data.get("build", {})
+    if not isinstance(build_table, dict):
+        raise CongoError(f"{path}: [build] must be a table")
+    for key in build_table:
+        if key not in ("cnmalloc", "nocnmalloc"):
+            raise CongoError(f"{path}: '{key}' is not a [build] key; the keys are cnmalloc"
+                             " and nocnmalloc")
+    use_cn = build_table.get("cnmalloc", True)
+    if not isinstance(use_cn, bool):
+        raise CongoError(f"{path}: [build] cnmalloc must be true or false")
+    no_cn = build_table.get("nocnmalloc", [])
+    if not isinstance(no_cn, list) or not all(isinstance(q, str) for q in no_cn):
+        raise CongoError(f"{path}: [build] nocnmalloc must be a list of test names, such as"
+                         " [\"alloc\"]")
     root = path.parent.resolve()
     return Package(name, version, output, root, root / "src" / f"{name}.cone",
                    libraries=libraries, link_paths=link_paths, runtime=runtime, gpu=gpu,
-                   quiet=list(quiet), os=list(systems), reaches=list(reaches))
+                   quiet=list(quiet), os=list(systems), reaches=list(reaches),
+                   cnmalloc=use_cn, no_cnmalloc=list(no_cn))
 
 
 def read_targets(path: Path, targets: object, output: str) -> bool:
@@ -1573,6 +1590,106 @@ def find_conestd(conec: Path) -> Path:
     return path
 
 
+# cnmalloc is every Windows program's allocator (row 1459): cn.lib, built once per conec
+# build beside conestd, goes at the end of the link line, where _LINK_ would put it.
+# --no-cnmalloc, [build] cnmalloc = false and [build] nocnmalloc = [tests] turn it off.
+CNMALLOC = [True]
+_CN_LOCK = threading.Lock()
+_CN_STATE: dict[str, Path] = {}
+_CN_SAID: set[str] = set()
+
+
+def say_once(key: str, text: str) -> None:
+    if key not in _CN_SAID:
+        _CN_SAID.add(key)
+        print(text, file=sys.stderr, flush=True)
+
+
+def cnmalloc_sources() -> list[Path]:
+    pkg = REPO / "packages" / "cnmalloc"
+    found = [p for folder, pattern in ((pkg / "src", "*.cone"), (pkg / "shim", "*"))
+             for p in folder.glob(pattern) if p.is_file()]
+    return found + [pkg / "congo.toml"]
+
+
+def cnmalloc_lib(conec: Path) -> Path | None:
+    """cn.lib, built (by packages/cnmalloc/shim/build-cn.ps1) the first time it is wanted after
+    conec, conestd or cnmalloc changed, and kept in a folder beside conestd; None when it cannot
+    be had (no shim sources: an installed Congo), said once. Processes serialise on a lock
+    folder, so a parallel package run builds it once."""
+    script = REPO / "packages" / "cnmalloc" / "shim" / "build-cn.ps1"
+    if not script.is_file():
+        say_once("nosrc", "congo: warning: cnmalloc's shim sources are not here; programs link the"
+                          " C runtime's heap")
+        return None
+    folder = conestd_path(conec).parent / "cnmalloc"
+    lib = folder / "cn.lib"
+    stamps = [t.stat().st_mtime for t in (*cnmalloc_sources(), conec, conestd_path(conec))
+              if t.is_file()]
+    newest = max(stamps, default=0.0)
+
+    def fresh() -> bool:
+        return lib.is_file() and lib.stat().st_mtime >= newest
+
+    with _CN_LOCK:
+        if "lib" in _CN_STATE and fresh():
+            return _CN_STATE["lib"]
+        folder.mkdir(parents=True, exist_ok=True)
+        lock = folder / "build.lock"
+        while not fresh():
+            try:
+                lock.mkdir()
+            except FileExistsError:
+                # another process is building it; a lock older than 20 minutes is dead
+                try:
+                    if time.time() - lock.stat().st_mtime > 1200:
+                        lock.rmdir()
+                        continue
+                except OSError:
+                    pass
+                time.sleep(1.0)
+                continue
+            try:
+                if fresh():
+                    break
+                say("Building", f"cn.lib (cnmalloc) in {shown(folder)}")
+                out = folder / f"out-{os.getpid()}"
+                shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+                env = dict(os.environ)
+                env["CONEC"] = str(conec)
+                env["CONESTD"] = str(conestd_path(conec))
+                result = subprocess.run(
+                    [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                     "-Out", str(out)], env=env, capture_output=True)
+                if result.returncode != 0 or not (out / "cn.lib").is_file():
+                    raise CongoError("building cn.lib (cnmalloc/shim/build-cn.ps1) failed; build"
+                                     " with --no-cnmalloc to skip it:\n"
+                                     + console_text(result.stdout) + console_text(result.stderr))
+                os.replace(out / "cn.lib", lib)
+                shutil.rmtree(out, ignore_errors=True)
+            finally:
+                try:
+                    lock.rmdir()
+                except OSError:
+                    pass
+        _CN_STATE["lib"] = lib
+        return lib
+
+
+def cnmalloc_wanted(pkg: Package | None, test: str | None = None) -> bool:
+    """Whether a program of pkg (the test or example named 'test', if any) links cnmalloc."""
+    if not IS_WINDOWS or not CNMALLOC[0]:
+        return False
+    if pkg is not None and (not pkg.cnmalloc or (test is not None and test in pkg.no_cnmalloc)):
+        return False
+    return True
+
+
+def link_env_has_cnmalloc() -> bool:
+    return any(Path(w.strip('"')).name.lower() in ("cn.lib", "cnd.lib")
+               for w in shlex.split(os.environ.get("_LINK_", ""), posix=False))
+
+
 def sanitize_cc(default: str) -> str:
     """The C compiler and linker driver of a sanitized build: CONGO_SANITIZE_CC,
     else clang-23 or clang (the sanitizer runtime has to be the one of the
@@ -2044,7 +2161,7 @@ class Linker:
 
     def command(self, objs: list[Path], exe: Path, libraries: list[str] = (),
                 paths: list[Path] = (), release: bool = False,
-                strip: bool = False) -> list[str]:
+                strip: bool = False, extra: list[str] = ()) -> list[str]:
         """The link line: the objects, conestd, then the C libraries the packages'
         [link] tables name, each searched for first in their [link] paths. A
         release link folds identical functions (/OPT:ICF), the net under the
@@ -2069,7 +2186,7 @@ class Linker:
                     f"/OUT:{exe}", "/SUBSYSTEM:CONSOLE", "msvcrt.lib",
                     "legacy_stdio_definitions.lib", "/INCREMENTAL:NO",
                     *(["/OPT:REF,ICF"] if release else []),
-                    *(["/DEBUG"] if not strip else [])]
+                    *(["/DEBUG"] if not strip else []), *extra]
         # Linux only (cnmalloc, row 550): CONGO_LINK_EXTRA names files (objects, archives; split like a shell line) that go on
         # the link line after the program's objects, as Windows' _LINK_ does; a program that links cnmalloc's shim names
         # its object there. The shim is a plain object, never an archive member or a shared library (its names have to win
@@ -2952,7 +3069,7 @@ class Session:
         return [folder / f"{i}{OBJ_EXT}" for i in range(len(bitcode))]
 
     def link(self, order: list[Unit], objs: list[Path], exe: Path,
-             announce: bool = True) -> None:
+             announce: bool = True, cnmalloc: bool = True) -> None:
         if self._linker is None:
             # Captures Visual Studio's environment, cached in a file: once at a time
             with LINKER_LOCK:
@@ -2990,6 +3107,17 @@ class Session:
                     raise MissingLibrary(str(exc), f"needs {u.pkg.name}: {name}.dll is not"
                                          " found") from None
                 raise
+        extra: list[str] = []
+        if cnmalloc and cnmalloc_wanted(None):
+            if link_env_has_cnmalloc():
+                say_once("linkenv", "congo: _LINK_ already names cn.lib, so cnmalloc is not added"
+                                    " a second time")
+            else:
+                cn = cnmalloc_lib(self.conec)
+                if cn is not None:
+                    # at the end of the line, where _LINK_ puts it: after the objects and conestd,
+                    # before the default libraries
+                    extra.append(str(cn))
         linked = [objs[-1], *reversed(objs[:-1])]
         if LTO[0]:
             linked = self.lto_link(linked, exe, announce)
@@ -3004,7 +3132,7 @@ class Session:
 
         def run_link() -> tuple[list[str], int | None, str]:
             command = linker.command(linked, exe, libraries, paths, release=self.mode == "release",
-                                     strip=STRIP_DEBUG[0])
+                                     strip=STRIP_DEBUG[0], extra=extra)
             try:
                 result = subprocess.run(command, env=linker.env, capture_output=True)
             except OSError as exc:
@@ -3061,7 +3189,7 @@ def build(pkg: Package, mode: str, session: Session | None = None) -> Path:
         say("Finished", f"{mode} library object {shown(objs[-1])}{kernels}")
         return objs[-1]
     exe = session.out / f"{pkg.name}{EXE_EXT}"
-    session.link(order, objs, exe)
+    session.link(order, objs, exe, cnmalloc=cnmalloc_wanted(pkg))
     say("Finished", f"{mode} {shown(exe)}")
     return exe
 
@@ -4059,7 +4187,7 @@ def programs(folder: Path, name_filter: str | None) -> list[Path]:
     return [p for p in found if name_filter is None or name_filter in p.stem]
 
 
-def build_program(session: Session, file: Path, into: Path) -> Path:
+def build_program(session: Session, file: Path, into: Path, owner: Package | None = None) -> Path:
     """A test or example program, built as a lone file of its own that imports
     the package by name: its imports resolved through the session's registry,
     where the package under test is found first; the packages it imports
@@ -4070,7 +4198,7 @@ def build_program(session: Session, file: Path, into: Path) -> Path:
     order = build_order(pkg, session.registry)
     objs = session.compile(order, pkg, top_out=into, announce=False)
     exe = into / f"{pkg.name}{EXE_EXT}"
-    session.link(order, objs, exe, announce=False)
+    session.link(order, objs, exe, announce=False, cnmalloc=cnmalloc_wanted(owner, file.stem))
     return exe
 
 
@@ -4728,7 +4856,7 @@ def run_test(session: Session, file: Path, bless: bool, pkg: Package | None = No
     """Build, run and compare one test program: (passed, what to show)."""
     into = session.out / TESTS / file.stem
     try:
-        exe = build_program(session, file, into)
+        exe = build_program(session, file, into, pkg)
     except MissingLibrary as exc:
         return None, exc.needs
     # Run in its own build folder, so a file it writes by a relative name
@@ -4843,7 +4971,7 @@ def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: b
     if NO_RUN[0]:
         # --no-run: built as a run builds it, never run
         try:
-            build_program(session, file, session.out / TESTS / file.stem)
+            build_program(session, file, session.out / TESTS / file.stem, pkg)
             passed, detail = True, ""
         except MissingLibrary as exc:
             print(f"        test {file.stem} ... skipped ({exc.needs})", flush=True)
@@ -4984,7 +5112,7 @@ def run_package(pkg: Package, session: Session, mode: str, name_filter: str | No
             run_one_test(pkg, session, file, mode, bless, tally)
     for file in examples:
         try:
-            build_program(session, file, session.out / EXAMPLES / file.stem)
+            build_program(session, file, session.out / EXAMPLES / file.stem, pkg)
             passed, detail = True, ""
         except MissingLibrary as exc:
             print(f"     example {file.stem} ... skipped ({exc.needs})", flush=True)
@@ -5255,7 +5383,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             say("Benching", file.stem)
             into = session.out / BENCH / file.stem
             try:
-                exe = build_program(session, file, into)
+                exe = build_program(session, file, into, pkg)
             except CongoError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 failed.append(f"{file.stem}: does not build")
@@ -5335,6 +5463,9 @@ def add_cache_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-cache", action="store_true",
                         help="compile everything, whatever an earlier build left, and"
                              " capture Visual Studio's environment again")
+    parser.add_argument("--no-cnmalloc", action="store_true",
+                        help="Windows: link the C runtime's heap, not cnmalloc (the default;"
+                             " [build] cnmalloc = false in congo.toml does it for a package)")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -5481,6 +5612,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     DEFINES[:] = getattr(args, "define", [])
     USE_CACHE[0] = not getattr(args, "no_cache", False)
+    CNMALLOC[0] = not getattr(args, "no_cnmalloc", False)
     STRIP_DEBUG[0] = getattr(args, "strip", False)
     LTO[0] = getattr(args, "lto", False)
     ALL_METHODS[0] = getattr(args, "allmethods", False)

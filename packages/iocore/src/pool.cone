@@ -37,9 +37,9 @@
 /// Work for the pool: run on one of a lane's threads, given the operation's
 /// argument and its buffer, answering how it went (Done with a count, or
 /// Failed with an error number)
-pub alias WorkFn = &fn(arg: u64, buf: &mut IoBuf) Outcome;
+pub alias WorkFn = &fn(arg: u64, buf: &uni IoBuf) Outcome;
 
-fn noWork(arg: u64, buf: &mut IoBuf) Outcome {Outcome.Done(0usize)}
+fn noWork(arg: u64, buf: &uni IoBuf) Outcome {Outcome.Done(0usize)}
 
 // Whether an operation of kind k is a job: a pool job, or an external
 // operation; on Linux a file operation too, which is a job of the pool
@@ -347,8 +347,10 @@ fn runJob(p: *OpCore) {
     else {}
   }
   var o = Outcome.Failed(badParameter());
-  match &mut r.buf {
-    case var &mut Some(buf) {o = (r.work)(r.at, buf);}
+  // One holder: while the record is away the pool's thread owns 'buf' (record.cone, A job's part), and
+  // nothing else reaches it here; the job's callback takes it as &uni
+  match &mut r.buf as *Option[IoBuf] as &uni Option[IoBuf] {
+    case var &uni Some(buf) {o = (r.work)(r.at, buf);}
     else {}
   }
   settleJob(p, o);
@@ -643,6 +645,33 @@ pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
   true
 }
 
+/// Note that the direct job of record p, named by id, was asked to cancel while its thread runs it (takeBackDirect
+/// said no): the job goes on and its thread answers it when it returns. The note is the record's 'jasked', which
+/// `takeAskedDirect` reads from the hook when the job ends, so the program's end can wait for such an answer. True
+/// when the note stays for the hook to take; false when the id is stale or the job has ended (the caller then has
+/// nothing to wait for). Safe from any thread.
+pub fn markAskedDirect(p: *OpCore, id: OpId) bool {
+  if !holdsOp(p, id) {return false;}
+  let open = (u64.from(id.gen) << 3u64) | finOpen;
+  if (*p).jfin.load() != open {return false;}
+  let seen, ok = (*p).jasked.compareSwap(0u32, 1u32);
+  if !ok {return false;}
+  // The job may have settled between the look and the note, its hook having read the note before it was made:
+  // then the note is taken back here, or, when the hook took it first, the hook's answer stands for it
+  if (*p).jfin.load() != open {
+    let seen2, back = (*p).jasked.compareSwap(1u32, 0u32);
+    return !back;
+  }
+  true
+}
+
+/// From the direct hook, at the end of the job's own thread (directDone, directLate), before the record is
+/// touched for any answer: whether `markAskedDirect` left its note, which is taken.
+pub fn takeAskedDirect(p: *OpCore) bool {
+  let seen, ok = (*p).jasked.compareSwap(1u32, 0u32);
+  ok
+}
+
 /// Answer the direct job of record p, named by id, TimedOut now, when it has not
 /// been answered: true when it was (the hook's directEarly made the answer; the
 /// record stays for the pool thread to dissolve, or is dissolved here when the
@@ -728,14 +757,14 @@ pub fn addressesIn(buf: &IoBuf) List[SocketAddr] {
 /// The lookup itself, as resolveOp's lane thread runs it: buf holds the name
 /// and is left holding the addresses, each with port `arg`. For work of a
 /// caller's own that wraps the lookup (aio's cache of names)
-pub fn resolveWork(arg: u64, buf: &mut IoBuf) Outcome {
+pub fn resolveWork(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {
     var wide = Array[u16, 520]() <- fill 0u16;
     let w = widenIn(buf.view(), &mut wide as *u16, 520usize);
     if w as usize == 0usize {return Outcome.Failed(errorNoUnicodeTranslation);}
     var hints = AddrInfo(0i32, 0i32, sockStream, ipprotoTcp, 0usize, null, null, null);
     var res = null as *AddrInfo;
-    let rc = GetAddrInfoW(w, null, &mut hints as *AddrInfo, &mut res);
+    let rc = GetAddrInfoW(w, null, &mut hints as *AddrInfo, &uni res);
     unwiden(w, &mut wide as *u16);
     if rc != 0i32 {return Outcome.Failed(u32.from(rc));}
     buf.clear();
@@ -796,7 +825,7 @@ pub fn fileStatIn(buf: &IoBuf) FileStat {
   FileStat(size, *p, Timestamp.fromUnixNanos(unix100 * 100i64))
 }
 
-fn statWork(arg: u64, buf: &mut IoBuf) Outcome {
+fn statWork(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {
     var wide = Array[u16, 520]() <- fill 0u16;
     let w = widenIn(buf.view(), &mut wide as *u16, 520usize);
@@ -828,7 +857,7 @@ pub fn readFileOp(path: &Path, at: u64, lane: Lane, buf: IoBuf) Op {
   Op.Call(lane, &readFileWork, at, b)
 }
 
-fn readFileWork(arg: u64, buf: &mut IoBuf) Outcome {
+fn readFileWork(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {
     var wide = Array[u16, 520]() <- fill 0u16;
     let w = widenIn(buf.view(), &mut wide as *u16, 520usize);
