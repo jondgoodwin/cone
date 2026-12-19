@@ -52,7 +52,7 @@ pub struct SwapChain {
   // Ask for textures of this size from the next frame on (the window was
   // resized). A swapchain found out of date is made again anyway; this makes
   // it so before the first failure, as a resize event can.
-  pub fn resize(self: &mut, width: u32, height: u32) {
+  pub fn resize(self: &uni, width: u32, height: u32) {
     backend.wantWidth = width;
     backend.wantHeight = height;
     backend.stale = true;
@@ -61,7 +61,7 @@ pub struct SwapChain {
   // The texture to draw into this frame, and the depth texture, beginning
   // the device's frame if it is not begun. Check 'ok()' on what it answers:
   // a minimized window has none (SKIPPED), and draws nothing.
-  pub fn getCurrentTexture(self: &mut, device: &mut Device) SurfaceTexture {
+  pub fn getCurrentTexture(self: &uni, device: &uni Device) SurfaceTexture {
     var result = SurfaceTexture(noTexture(), noTexture(), SURFACE_TEXTURE_ERROR);
     if (backend.device as *u8 as usize) == 0usize { return result; }
     if backend.hasImage {
@@ -78,14 +78,14 @@ pub struct SwapChain {
       result.status = SURFACE_TEXTURE_SKIPPED;
       return result;
     }
-    beginQueueFrame(&mut device.queue);
+    beginQueueFrame(&uni device.queue);
     let slot = usize.from(device.queue.backend.frameIndex);
     var index = 0u32;
     // A mirror takes an image only if one is free this instant (the headset it
     // mirrors must never wait for a window): none, and the frame is skipped
     let timeout = if backend.mirror { 0u64 } else { NO_TIMEOUT };
     var r = backend.fns.acquireNextImageKHR(backend.device, backend.swapchain, timeout, backend.acquire[slot],
-      vulkan.Fence(0u64), &mut index);
+      vulkan.Fence(0u64), &uni index);
     if r == vulkan.NOT_READY && backend.mirror {
       result.status = SURFACE_TEXTURE_SKIPPED;
       return result;
@@ -97,7 +97,7 @@ pub struct SwapChain {
         return result;
       }
       r = backend.fns.acquireNextImageKHR(backend.device, backend.swapchain, timeout, backend.acquire[slot],
-        vulkan.Fence(0u64), &mut index);
+        vulkan.Fence(0u64), &uni index);
       if r == vulkan.NOT_READY && backend.mirror {
         result.status = SURFACE_TEXTURE_SKIPPED;
         return result;
@@ -124,14 +124,14 @@ pub struct SwapChain {
     // the one kept between commands (this submission waits for the acquire)
     let i = usize.from(index);
     if !backend.initialized[i] {
-      let cmd = nextCommandBuffer(&mut device.queue);
+      let cmd = nextCommandBuffer(&uni device.queue);
       if !isNull(cmd) {
         transition(&device.queue.fns, cmd, backend.images[i], vulkan.IMAGE_ASPECT_COLOR_BIT,
           vulkan.IMAGE_LAYOUT_UNDEFINED, vulkan.IMAGE_LAYOUT_PRESENT_SRC_KHR,
           vulkan.PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vulkan.ACCESS_2_NONE,
           vulkan.PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vulkan.ACCESS_2_NONE);
         check(device.queue.fns.endCommandBuffer(cmd), "vkEndCommandBuffer");
-        submitCommands(&mut device.queue, cmd, vulkan.Fence(0u64), 0u32, null);
+        submitCommands(&uni device.queue, cmd, vulkan.Fence(0u64), 0u32, null);
         backend.initialized[i] = true;
       }
     }
@@ -141,7 +141,7 @@ pub struct SwapChain {
     // The depth texture, moved to its attachment layout when it is new
     if backend.depthView.h != 0u64 {
       if !backend.depthReady {
-        let cmd = uploadCommands(&mut device.queue);
+        let cmd = uploadCommands(&uni device.queue);
         if !isNull(cmd) { firstLayout(&backend.fns, cmd, backend.depthImage, KIND_DEPTH); }
         backend.depthReady = true;
       }
@@ -154,7 +154,7 @@ pub struct SwapChain {
   // Show the texture drawn this frame, ending the device's frame. Answers
   // whether it was presented; one that is not is out of date, and the
   // swapchain is made again before the next frame.
-  pub fn present(self: &mut, device: &mut Device) bool {
+  pub fn present(self: &uni, device: &uni Device) bool {
     if !backend.hasImage { return false; }
     backend.hasImage = false;
     let i = usize.from(backend.current);
@@ -187,11 +187,11 @@ pub struct SwapChain {
   // nothing to make: the window has no area, or it failed.
   // 'getCurrentTexture' does this itself when the swapchain is out of date
   // or was resized.
-  pub fn configure(self: &mut) bool {
+  pub fn configure(self: &uni) bool {
     let device = backend.device;
     let fns = backend.fns;
     var caps = zeroed[vulkan.SurfaceCapabilitiesKHR]();
-    if !check(backend.ifns.getPhysicalDeviceSurfaceCapabilitiesKHR(backend.physical, backend.surface, &mut caps),
+    if !check(backend.ifns.getPhysicalDeviceSurfaceCapabilitiesKHR(backend.physical, backend.surface, &uni caps),
         "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") {
       return false;
     }
@@ -207,11 +207,11 @@ pub struct SwapChain {
     if backend.format == vulkan.FORMAT_UNDEFINED {
       // How many formats, asked first, then all of them
       var n = 0u32;
-      check(backend.ifns.getPhysicalDeviceSurfaceFormatsKHR(backend.physical, backend.surface, &mut n,
+      check(backend.ifns.getPhysicalDeviceSurfaceFormatsKHR(backend.physical, backend.surface, &uni n,
         null), "vkGetPhysicalDeviceSurfaceFormatsKHR");
       var formats = List[vulkan.SurfaceFormatKHR]();
       formats.resize(usize.from(n), vulkan.SurfaceFormatKHR(0u32, 0u32));
-      let r = backend.ifns.getPhysicalDeviceSurfaceFormatsKHR(backend.physical, backend.surface, &mut n,
+      let r = backend.ifns.getPhysicalDeviceSurfaceFormatsKHR(backend.physical, backend.surface, &uni n,
         formats.viewMut() as *vulkan.SurfaceFormatKHR);
       if r != vulkan.INCOMPLETE { check(r, "vkGetPhysicalDeviceSurfaceFormatsKHR"); }
       formats.truncate(usize.from(n));
@@ -260,7 +260,7 @@ pub struct SwapChain {
       imageUsage: backend.usage, pQueueFamilyIndices: null, preTransform: caps.currentTransform,
       presentMode: mode, oldSwapchain: old);
     var sc = vulkan.SwapchainKHR(0u64);
-    let made = check(fns.createSwapchainKHR(device, &ci, nullp(), &mut sc), "vkCreateSwapchainKHR");
+    let made = check(fns.createSwapchainKHR(device, &ci, nullp(), &uni sc), "vkCreateSwapchainKHR");
     self.release();
     if old.h != 0u64 { fns.destroySwapchainKHR(device, old, nullp()); }
     backend.swapchain = sc;
@@ -269,10 +269,10 @@ pub struct SwapChain {
     // How many images, asked first. The driver may make more than 'count';
     // 'backend' keeps at most MAX_SWAPCHAIN_IMAGES of them
     var n = 0u32;
-    check(fns.getSwapchainImagesKHR(device, sc, &mut n, null), "vkGetSwapchainImagesKHR");
+    check(fns.getSwapchainImagesKHR(device, sc, &uni n, null), "vkGetSwapchainImagesKHR");
     var found = List[vulkan.Image]();
     found.resize(usize.from(n), vulkan.Image(0u64));
-    check(fns.getSwapchainImagesKHR(device, sc, &mut n, found.viewMut() as *vulkan.Image), "vkGetSwapchainImagesKHR");
+    check(fns.getSwapchainImagesKHR(device, sc, &uni n, found.viewMut() as *vulkan.Image), "vkGetSwapchainImagesKHR");
     found.truncate(usize.from(n));
     if n > MAX_SWAPCHAIN_IMAGES { n = MAX_SWAPCHAIN_IMAGES; }
     var k = 0usize;
@@ -287,10 +287,10 @@ pub struct SwapChain {
       let vci = vulkan.ImageViewCreateInfo(image: backend.images[i], format: backend.format,
         components: vulkan.ComponentMapping(), subresourceRange: vulkan.ImageSubresourceRange());
       var view = vulkan.ImageView(0u64);
-      check(fns.createImageView(device, &vci, nullp(), &mut view), "vkCreateImageView");
+      check(fns.createImageView(device, &vci, nullp(), &uni view), "vkCreateImageView");
       backend.views[i] = view;
       var sem = vulkan.Semaphore(0u64);
-      check(fns.createSemaphore(device, &sci, nullp(), &mut sem), "vkCreateSemaphore");
+      check(fns.createSemaphore(device, &sci, nullp(), &uni sem), "vkCreateSemaphore");
       backend.renderDone[i] = sem;
       backend.initialized[i] = false;
       i = i + 1usize;
@@ -302,7 +302,7 @@ pub struct SwapChain {
       var memory = vulkan.DeviceMemory(0u64);
       var view = vulkan.ImageView(0u64);
       makeImage(&fns, device, &backend.memory, w, h, backend.depthFormat, vulkan.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-        &mut image, &mut memory, &mut view);
+        &uni image, &uni memory, &uni view);
       backend.depthImage = image;
       backend.depthMemory = memory;
       backend.depthView = view;
@@ -317,7 +317,7 @@ pub struct SwapChain {
 
   // Destroy the images' views and semaphores (the swapchain owns the
   // images), and the depth texture
-  fn release(self: &mut) {
+  fn release(self: &uni) {
     var i = 0usize;
     while i < usize.from(backend.count) {
       backend.fns.destroyImageView(backend.device, backend.views[i], nullp());
@@ -361,10 +361,10 @@ pub struct SwapChain {
 // image is free)
 fn mirrorPresentMode(ifns: &InstFns, physical: vulkan.PhysicalDevice, surface: vulkan.SurfaceKHR) u32 {
   var n = 0u32;
-  check(ifns.getPhysicalDeviceSurfacePresentModesKHR(physical, surface, &mut n, null), "vkGetPhysicalDeviceSurfacePresentModesKHR");
+  check(ifns.getPhysicalDeviceSurfacePresentModesKHR(physical, surface, &uni n, null), "vkGetPhysicalDeviceSurfacePresentModesKHR");
   var modes = List[u32]();
   modes.resize(usize.from(n), 0u32);
-  let r = ifns.getPhysicalDeviceSurfacePresentModesKHR(physical, surface, &mut n, modes.viewMut() as *u32);
+  let r = ifns.getPhysicalDeviceSurfacePresentModesKHR(physical, surface, &uni n, modes.viewMut() as *u32);
   if r != vulkan.INCOMPLETE { check(r, "vkGetPhysicalDeviceSurfacePresentModesKHR"); }
   modes.truncate(usize.from(n));
   var mailbox = false;
