@@ -540,6 +540,14 @@ carries its operand's owner** (`Uni[App]` from a `Uni[Spinner]`), adding a vtabl
 to the one owner, so these walks, and `blockResultMove` and the path walk's
 `pwValue`, look through it as through a recast (`flowCastCarries`).
 
+`flowMoveSource` (so `flowHandleMove`) stops at a recast whose operand is a number
+or a raw pointer (`usize as *T as &uni T`, `*T as &uni T`): the operand is a plain
+value that is copied, and the one-holder claim begins at the cast, so a global
+`usize` is not "moved out of" and a local one is still readable. Only that walk
+stops; the other `flowCastCarries` callers answer as before (checked: none of them
+reaches a number's or pointer's variable for such a cast with a wrong effect that
+the program shows; see the lane report).
+
 **A match's binding is the matched value.** `case let Circle(c)` desugars to a
 variable initialized with the matched value converted to its variant (a
 `CastTag` carrying `FlagMatchBind`), and the matched value is held in a variable
