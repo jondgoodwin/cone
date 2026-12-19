@@ -111,7 +111,7 @@ CONGO_LINK_EXTRA="<dir>/cn_shim.o <dir>/libcnpkg.a" python3 tools/congo/congo.py
 | `collisions=<n>` | `64` | `design=lockfree`: lost compare-and-swaps on a class, since its slot count last changed, that add a slot (up to `slots`). It bounds how fast the slot count grows. |
 | `relist=<k>` | `8` | Row 603. `design=lockfree`: a page that is neither attached nor listed is listed again when a free brings some word of its bits to `min(k, the word's valid bits / q)` free cells (at least 1; `q` is `relistq`; k from 1 to 64). `relist=1` is the rule of one free cell (a free into a full page lists it), which a live set spanning many pages turns into two class-lock takes per operation (about 0.95 takes per operation at 640 bytes and 3000 live cells, against about 0.14 at the default). The cost is hidden cells: fewer than the threshold in each word of a page that is neither attached nor listed (below). It is a setting string, not an API. |
 | `relistq=<q>` | `4` | Row 603. `design=lockfree`: the divisor of a word's valid bits in the threshold above (1 to 64): a 64-cell word has the threshold `min(k, 64 / q)`, a 32-cell page `min(k, 32 / q)`. |
-| `cache=<n>` | `0` (off) | Row 426: blocks per size class that a worker thread may keep in its own cache (see below). 0 touches no thread-local. The worker cache with the lock-free design is untimed: a smoke check (not a timing) read it about 10x slower than the lock design at 16 threads with `cache=1024`. |
+| `cache=<n>` | `32` | Row 426: blocks per size class that a worker thread may keep in its own cache (see below). `cache=0` turns it off and touches no thread-local. Row 1472 made 32 the default: on Windows (3 rounds, medians) the shared-map write benchmark ran 2120 ms against 2600 ms at 0, actors fan-in 72.2 against 77.4 ns/msg, and the HTTP server 372k against 381k req/s (2.3%, within the run-to-run noise); it costs about 20 MiB more peak working set on the HTTP benchmark (263 against 243 MiB), nothing measurable on the other two, and at most about 1.1 MiB per worker (below). The worker cache with the lock-free design is untimed: a smoke check (not a timing) read it about 10x slower than the lock design at 16 threads with `cache=1024`. |
 | `cache_max=<bytes>` | `1024` | Only requests up to this size, and their classes, are cached (at most 32768). |
 
 `CONE_HEAP_CLASS_SIZE=1`, a separate environment variable and not one of the `CNMALLOC` settings, is read by conestd's
@@ -150,7 +150,7 @@ under the lock design nothing here is reached.
 **What it costs and buys** (Windows, 24-thread x64 machine, row 533's run, 23 Nov 2026): against the lock design, faster
 or level on every row measured but one, and 4.5 to 10 times faster once several pairs of threads free each other's
 blocks; a single producer-consumer pair of threads pays about 10 ns more for each cross-thread free (a C program on the
-shim, or Cone actors, whose workers cache nothing at the default `cache=0`). Peak memory was between 0.2 MiB lower
+shim, or Cone actors, whose workers cache nothing at `cache=0`, the default before row 1472). Peak memory was between 0.2 MiB lower
 and 1.4 MiB higher.
 One shared heap, the same 64 KiB pages, size classes, large blocks, page pool and give-back; the lock per class stays, for the slow
 paths only.
