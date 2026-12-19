@@ -27,38 +27,51 @@
 // "none near" (64 m, 0, 64 m) for the world to fill. So there is one set of signals and terraingen
 // supplies the land's share of it; nothing here competes with groundcover's.
 
+/// The distance, in metres, that `waterDistance` stops at.
 pub const FAR = 64f32;
 
+/// A kind of ground, as data: a soft window on slope, height and moisture, and a rule about water.
 pub struct Biome {
+  /// The biome's name.
   pub name: String;
   /// Degrees.
   pub slopeLo: f32;
+  /// Steepest slope of the window, in degrees.
   pub slopeHi: f32;
+  /// Degrees over which the slope window's edges fade.
   pub slopeSoft: f32;
   /// Metres.
   pub heightLo: f32;
+  /// Highest ground of the window, in metres.
   pub heightHi: f32;
+  /// Metres over which the height window's edges fade.
   pub heightSoft: f32;
   /// 0..1.
   pub moistLo: f32;
+  /// Wettest ground of the window, 0 to 1.
   pub moistHi: f32;
+  /// How much moisture the window's edges fade over.
   pub moistSoft: f32;
   /// 0 ignore water, 1 only where there is water, 2 within `waterNear` metres of it.
   pub waterRule: i32;
+  /// Metres from water for the "near water" rule.
   pub waterNear: f32;
   /// Multiplies the fit, so a rare biome can win ties.
   pub priority: f32;
   /// The ground's albedo here (linear), for baking a colour map.
   pub color: Color;
 
+  /// A land biome with the given windows on slope, height and moisture and a default softness, ignoring water.
   pub fn make(name: &str, slopeLo: f32, slopeHi: f32, heightLo: f32, heightHi: f32, moistLo: f32, moistHi: f32, color: Color) Biome {
     Biome(String.from(name), slopeLo, slopeHi, 4., heightLo, heightHi, 40., moistLo, moistHi, 0.15, 0, 0., 1., color)
   }
 
+  /// A biome for open water: wherever a river or lake is, at any slope, height and moisture.
   pub fn water(name: &str, color: Color) Biome {
     Biome(String.from(name), 0., 90., 4., -10000., 10000., 40., 0., 1., 0.15, 1, 0., 2., color)
   }
 
+  /// A biome for the ground within `metres` of water, up to `slopeHi` degrees steep.
   pub fn nearWater(name: &str, metres: f32, slopeHi: f32, color: Color) Biome {
     Biome(String.from(name), 0., slopeHi, 4., -10000., 10000., 40., 0., 1., 0.15, 2, metres, 1.5, color)
   }
@@ -71,6 +84,7 @@ fn window(x: f32, lo: f32, hi: f32, soft: f32) f32 {
   a * b
 }
 
+/// How the masks are made: the humidity, the reach of water's wetting, and the sun for exposure.
 pub struct MaskSpec {
   /// 0..1 baseline wetness at sea level.
   pub humidity: f32;
@@ -81,6 +95,7 @@ pub struct MaskSpec {
   /// Metres the horizon march goes.
   pub shadowReach: f32;
 
+  /// Moderate humidity, a late-morning sun and a long shadow reach.
   pub fn standard() MaskSpec {
     MaskSpec(0.45, 60., Vec3(0.5, 0.7, 0.3).normalize(), 1500.)
   }
@@ -88,29 +103,48 @@ pub struct MaskSpec {
 
 /// A biome's place in the `biomes` table (the table is data, so the ids are an open set).
 pub struct BiomeId {
+  /// The biome's position in the biome table.
   pub index: u8;
 }
 
+/// One biome id per sample.
 pub alias BiomeIds = List[BiomeId];
 
+/// The rasters that say what the ground is like at each sample, on the heightfield's own grid.
 pub struct MaskSet {
+  /// Samples across.
   pub w: usize;
+  /// Samples down.
   pub h: usize;
+  /// Metres between samples.
   pub cell: f32;
+  /// World x of the first sample.
   pub originX: f32;
+  /// World z of the first sample.
   pub originZ: f32;
+  /// Degrees from flat.
   pub slope: List[f32];
+  /// 0 dry to 1 wet.
   pub moisture: List[f32];
+  /// 0 to 1: the sun's light compared with flat ground, 0 in the terrain's own shadow.
   pub exposure: List[f32];
+  /// 0 to 1: where water gathers.
   pub flow: List[f32];
+  /// 0 to 1: 1 in a river channel, falling across the bank.
   pub river: List[f32];
+  /// Metres of lake depth.
   pub lake: List[f32];
+  /// Metres to the nearest water, at most `FAR`.
   pub waterDistance: List[f32];
+  /// The Laplacian of the heights per metre: positive in hollows, negative on crests.
   pub curvature: List[f32];
+  /// The id of the best-fitting biome at each sample.
   pub biome: BiomeIds;
   /// biomeCount per sample.
   pub weights: List[f32];
+  /// How many biomes the table holds.
   pub biomeCount: usize;
+  /// The biomes' names, in table order.
   pub biomeNames: List[String];
 
   /// Biome weight b at sample (ix, iz).
@@ -331,10 +365,15 @@ pub fn computeMasks(hf: &Heightfield, hy: &Hydrology, rm: &RiverMaps, spec: &Mas
 /// units: 0 height (m), 1 slope (degrees), 2 moisture, 3 exposure, 4 path distance, 5 water distance,
 /// 6 canopy, 7 object distance.
 pub struct GroundSignals {
+  /// Texels across the window, and down.
   pub res: u32;
+  /// World x of the window's corner.
   pub originX: f32;
+  /// World z of the window's corner.
   pub originZ: f32;
+  /// Metres across the window.
   pub size: f32;
+  /// The eight rasters, in groundcover's order.
   pub channels: List[List[f32]];
 }
 
@@ -354,6 +393,7 @@ fn bilinear(data: &List[f32], w: usize, h: usize, cell: f32, ox: f32, oz: f32, x
   top + (bottom - top) * tz
 }
 
+/// Resamples the land's masks into the eight signals groundcover reads, over a square window of `size` metres at `res` x `res` texels.
 pub fn groundSignals(hf: &Heightfield, m: &MaskSet, originX: f32, originZ: f32, size: f32, res: u32) GroundSignals {
   let n = usize.from(res) * usize.from(res);
   var ch = List[List[f32]]();
