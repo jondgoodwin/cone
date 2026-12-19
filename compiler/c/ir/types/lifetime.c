@@ -309,6 +309,55 @@ Name *lifeSlotName(INode *use, uint32_t k) {
 
 static void lifeGather(INode *type, int anon, LifeSet *set);
 
+// Does a type, as a generic struct's field writes it, write a borrowed reference with no
+// name? A generic's template is not yet checked: a reference there is still the '&' operator
+// node. A type parameter writes none, whatever it is later made to be; a struct
+// that is no template answers for itself.
+static int lifeWritesUnnamed(INode *type) {
+    if (type == NULL)
+        return 0;
+    switch (type->tag) {
+    case BorrowTag:
+    case ArrayBorrowTag:
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (ref->tag != VirtRefTag && itypeGetTypeDcl(ref->region) == borrowRef && ref->lifename == NULL
+            && !(ref->vtexp && isTypeNode(ref->vtexp) && itypeGetTypeDcl(ref->vtexp)->tag == FnSigTag))
+            return 1;
+        return lifeWritesUnnamed(ref->vtexp);
+    }
+    case PtrTag:
+        return lifeWritesUnnamed(((StarNode *)type)->vtexp);
+    case ArrayTag:
+        return lifeWritesUnnamed(arrayElemType(type));
+    case TTupleTag:
+    {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (lifeWritesUnnamed(*nodesp))
+                return 1;
+        }
+        return 0;
+    }
+    default:
+        return itypeCarriesEndingBorrow(type);
+    }
+}
+
+static int lifeStructWritesUnnamed(StructNode *generic) {
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&generic->fields, cnt, nodesp)) {
+        if (lifeWritesUnnamed(((IExpNode *)*nodesp)->vtype))
+            return 1;
+    }
+    return 0;
+}
+
 // A use of a type: a struct declaring lifetimes holds, where it holds a borrow
 // at all, one per slot, as the use names it; a generic instance whose type
 // arguments are kept holds what they hold; any other type holding a borrow
@@ -339,6 +388,12 @@ static void lifeGatherUse(NameUseNode *use, int anon, LifeSet *set) {
     else if (!(lifeuse && lifeuse->typeargs) && itypeCarriesEndingBorrow(dcl))
         lifeSetAdd(set, NULL);
     if (lifeuse && lifeuse->typeargs) {
+        // The borrow the struct writes itself, with no name (a field 'v: &T'), is the unnamed
+        // one beside the type arguments' own: asked of the struct as declared, where a field
+        // 'p: T' writes none, and not of the instance, where T = &str makes it a reference
+        // (row 1409, ruling 6)
+        if (strnode->instgeneric && !strnode->lifeparms && lifeStructWritesUnnamed((StructNode *)strnode->instgeneric))
+            lifeSetAdd(set, NULL);
         INode **nodesp;
         uint32_t cnt;
         for (nodesFor(lifeuse->typeargs, cnt, nodesp))
