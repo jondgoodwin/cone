@@ -19,41 +19,48 @@
 // surface behind it is; fog does not scatter the clustered point lights (a
 // light list is the follow-up).
 
-// How the fog is made and lit
+/// How the fog is made and lit.
 pub struct FogSettings {
+  /// Whether the fog is drawn. It is off by default.
   pub enabled: bool = false;
-  // The medium: a uniform extinction (per metre), and a fog whose extinction
-  // at 'baseHeight' is 'heightDensity' and falls off exponentially above it,
-  // by 'heightFalloff' per metre
+  /// The medium: a uniform extinction (per metre), and a fog whose extinction
+  /// at `baseHeight` is `heightDensity` and falls off exponentially above it,
+  /// by `heightFalloff` per metre.
   pub density: f32 = 0.004;
+  /// The extinction at `baseHeight` of the height fog, per metre; 0 gives none.
   pub heightDensity: f32 = 0.;
+  /// How fast the height fog's extinction falls off above `baseHeight`, per metre.
   pub heightFalloff: f32 = 0.1;
+  /// The height, in metres, at which the height fog's extinction is `heightDensity`.
   pub baseHeight: f32 = 0.;
-  // The share of the extinction that scatters (the rest absorbs), as a colour
+  /// The share of the extinction that scatters (the rest absorbs), as a colour.
   pub albedo: Color = Color(1., 1., 1., 1.);
-  // Henyey-Greenstein's g: 0 scatters evenly, towards 1 more forward (towards
-  // the sun, when it is in front of the camera)
+  /// Henyey-Greenstein's g: 0 scatters evenly, towards 1 more forward (towards
+  /// the sun, when it is in front of the camera).
   pub anisotropy: f32 = 0.5;
-  // Multipliers on the sun's light and on the ambient's
+  /// Multipliers on the sun's light and on the ambient's.
   pub sunScattering: f32 = 1.;
+  /// The multiplier on the ambient light the fog scatters.
   pub ambientScattering: f32 = 1.;
-  // The volume reaches from 'nearDistance' to 'maxDistance' metres in front of the camera
+  /// The volume reaches from `nearDistance` to `maxDistance` metres in front of the camera.
   pub nearDistance: f32 = 0.5;
+  /// How far in front of the camera the volume reaches, in metres.
   pub maxDistance: f32 = 120.;
-  // The froxel grid: a cell is 'tileSize' pixels across, 'slices' deep (exponentially spaced)
+  /// The froxel grid: a cell is `tileSize` pixels across, `slices` deep (exponentially spaced).
   pub tileSize: u32 = 16u32;
+  /// How many slices deep the froxel grid is (spaced exponentially).
   pub slices: u32 = 64u32;
-  // Shadow taps a froxel takes (1 to 8)
+  /// Shadow taps a froxel takes (1 to 8).
   pub shadowTaps: u32 = 4u32;
-  // The share of this frame's volume in the one shown, the rest being last
-  // frame's reprojected (it smooths the froxels' noise and banding); 1 uses no history
+  /// The share of this frame's volume in the one shown, the rest being last
+  /// frame's reprojected (it smooths the froxels' noise and banding); 1 uses no history.
   pub temporal: f32 = 0.15;
 
-  // A grid of 16-pixel cells and 64 slices, 4 shadow taps: for a discrete GPU
+  /// A grid of 16-pixel cells and 64 slices, 4 shadow taps: for a discrete GPU.
   pub fn high() FogSettings { FogSettings(enabled: true) }
-  // 16-pixel cells, 48 slices, 3 taps
+  /// 16-pixel cells, 48 slices, 3 taps.
   pub fn medium() FogSettings { FogSettings(enabled: true, slices: 48u32, shadowTaps: 3u32) }
-  // 32-pixel cells, 32 slices, 2 taps, a nearer limit: for an integrated GPU
+  /// 32-pixel cells, 32 slices, 2 taps, a nearer limit: for an integrated GPU.
   pub fn low() FogSettings {
     FogSettings(enabled: true, tileSize: 32u32, slices: 32u32, shadowTaps: 2u32, maxDistance: 90.)
   }
@@ -80,31 +87,56 @@ struct FogImmediates {
   pad: f32;
 }
 
+/// The volumetric fog pass: it fills a grid of the view with the fog's light, then applies it to the picture.
 pub struct FogPass {
+  /// The compiled shader module of the pass.
   pub shader: ShaderModule;
+  /// The bind group layout of the compute stages.
   pub computeLayout: BindGroupLayout;
+  /// The pipeline layout of the compute stages.
   pub computePipelineLayout: PipelineLayout;
+  /// The compute pipeline that lights each cell of the grid.
   pub injectPipeline: ComputePipeline;
+  /// The compute pipeline that accumulates the cells along each view ray.
   pub integratePipeline: ComputePipeline;
+  /// The bind group layout of the stage that applies the fog.
   pub applyLayout: BindGroupLayout;
+  /// The pipeline layout of the stage that applies the fog.
   pub applyPipelineLayout: PipelineLayout;
+  /// The pipeline that applies the integrated fog to the picture.
   pub applyPipeline: RenderPipeline;
-  pub sampler: Sampler;                     // linear, clamped
-  pub shadowSampler: Sampler;               // the renderer's comparison sampler is used for the map: this is the volume's
-  pub vol0: Texture;                        // the injected light, twice (this frame's and last's)
+  /// linear, clamped.
+  pub sampler: Sampler;
+  /// The renderer's comparison sampler is used for the map: this is the volume's.
+  pub shadowSampler: Sampler;
+  /// The injected light, twice (this frame's and last's).
+  pub vol0: Texture;
+  /// The injected light's second volume: this frame's and the last frame's alternate between `vol0` and this one.
   pub vol1: Texture;
+  /// The volume the light is accumulated into along each ray, which the apply stage reads.
   pub integrated: Texture;
-  pub injectGroups: List[BindGroup];        // [k]: reads vol 1 - k (the history), writes vol k
-  pub integrateGroups: List[BindGroup];     // [k]: reads vol k, writes the integrated volume
+  /// [k]: reads vol 1 - k (the history), writes vol k.
+  pub injectGroups: List[BindGroup];
+  /// [k]: reads vol k, writes the integrated volume.
+  pub integrateGroups: List[BindGroup];
+  /// The bind group of the stage that applies the fog.
   pub applyGroup: BindGroup;
-  pub current: u32;                         // the volume this frame writes
+  /// The volume this frame writes.
+  pub current: u32;
+  /// How many cells the froxel grid has across the picture.
   pub gridX: u32;
+  /// How many cells the froxel grid has down the picture.
   pub gridY: u32;
+  /// How many slices the froxel grid has in depth.
   pub slices: u32;
-  pub shadowKey: u32;                       // the shadow map the groups were made for (its size and layers)
-  pub frames: u32;                          // frames the volume has been made for since it began
+  /// The shadow map the groups were made for (its size and layers).
+  pub shadowKey: u32;
+  /// Frames the volume has been made for since it began.
+  pub frames: u32;
+  /// Whether the volume was made in the last frame.
   pub drawn: bool;
 
+  /// Make the pass on `device`, reading the sun's shadows, the frame's uniforms and the scene's depth. Check `isValid`.
   pub fn create(device: &uni Device, shadow: &ShadowState, frameBuffer: &Buffer, depth: &TextureView) FogPass {
     var shader = device.createShaderModule(&FOG_SPIRV);
     let computeEntries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_COMPUTE),
@@ -154,13 +186,14 @@ pub struct FogPass {
     fog
   }
 
+  /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool {
     injectPipeline.isValid() && integratePipeline.isValid() && applyPipeline.isValid() && vol0.isValid()
       && applyGroup.isValid()
   }
 
-  // The volumes for a frame of 'width' by 'height' (tiny when not 'enabled'),
-  // by the grid 's' says, and the groups over them
+  /// The volumes for a frame of `width` by `height` (tiny when not `enabled`),
+  /// by the grid `s` says, and the groups over them.
   pub fn remake(self: &uni, device: &uni Device, enabled: bool, width: u32, height: u32, s: &FogSettings, shadow: &ShadowState,
       frameBuffer: &Buffer, depth: &TextureView) {
     let tile = if s.tileSize < 4u32 { 4u32 } else { s.tileSize };
@@ -201,8 +234,8 @@ pub struct FogPass {
     device.createBindGroup(&computeLayout, &entries)
   }
 
-  // Make the volume of this frame and draw it over 'hdr'. 'history' says the
-  // last frame's volume may be blended in.
+  /// Make the volume of this frame and draw it over `hdr`. `history` says the
+  /// last frame's volume may be blended in.
   pub fn record(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, shadow: &ShadowState, frameBuffer: &Buffer,
       depth: &TextureView, hdr: &Texture, s: &FogSettings, frame: u32, history: bool) {
     // The shadow map may have been made again (the settings, the tier)

@@ -28,39 +28,55 @@
 // bind pose's made larger by SKINNED_BOUNDS_SCALE, since a posed vertex may
 // leave the bind pose's sphere.
 
+/// A mesh in GPU memory.
 pub struct GpuMesh {
+  /// The buffer of the vertices' positions.
   pub positions: Buffer;
-  pub normals: Buffer;              // none for lines
-  pub uvs: Buffer;                  // none for lines
+  /// None for lines.
+  pub normals: Buffer;
+  /// None for lines.
+  pub uvs: Buffer;
+  /// The buffer of the triangles' vertex indices.
   pub indices: Buffer;
+  /// How many vertices the mesh has.
   pub vertexCount: u32;
+  /// How many indices the mesh has: three a triangle.
   pub indexCount: u32;
-  pub groups: List[Group];          // index ranges, one draw each
-  pub topology: u32;                // PRIMITIVE_TOPOLOGY_TRIANGLE_LIST or _LINE_LIST
-  pub center: Vec3;                 // its bounding sphere, in its own coordinates
+  /// Index ranges, one draw each.
+  pub groups: List[Group];
+  /// PRIMITIVE_TOPOLOGY_TRIANGLE_LIST or _LINE_LIST.
+  pub topology: u32;
+  /// Its bounding sphere, in its own coordinates.
+  pub center: Vec3;
+  /// The radius of a sphere about the origin that holds every vertex.
   pub radius: f32;
-  pub joints: Buffer;               // a skinned mesh's joints, four bytes a vertex; none otherwise
-  pub weights: Buffer;              // and their weights
-  pub sway: Buffer;                 // a mesh with colors: them, as flutter's per-leaf data; none otherwise
-  pub tangents: Buffer;             // a mesh with tangents: each a float4 (xyz along u, w the handedness), the extended
+  /// A skinned mesh's joints, four bytes a vertex; none otherwise.
+  pub joints: Buffer;
+  /// And their weights.
+  pub weights: Buffer;
+  /// A mesh with colors: them, as flutter's per-leaf data; none otherwise.
+  pub sway: Buffer;
+  /// A mesh with tangents: each a float4 (xyz along u, w the handedness), the extended.
+  pub tangents: Buffer;
                                    // material's anisotropy follows them; none otherwise
-  // Half the size of its bounding box along each axis, about 'center'
-  // (visibility.cone culls by the box, which is tighter than the sphere)
+  /// Half the size of its bounding box along each axis, about `center`
+  /// (visibility.cone culls by the box, which is tighter than the sphere).
   pub half: Vec3;
 
-  // No mesh: what a slot's spare version holds (not valid)
+  /// No mesh: what a slot's spare version holds (not valid).
   pub fn none() GpuMesh {
     GpuMesh(Buffer.none(), Buffer.none(), Buffer.none(), Buffer.none(), 0u32, 0u32, List[Group](),
       PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, Vec3(0., 0., 0.), 0., Buffer.none(), Buffer.none(), Buffer.none(),
       Buffer.none(), Vec3(0., 0., 0.))
   }
 
+  /// Whether the mesh's buffers were made and it has triangles.
   pub fn isValid(self: &) bool { positions.isValid() && indices.isValid() && indexCount > 0u32 }
 
-  // Whether it is skinned: drawn by its bones
+  /// Whether it is skinned: drawn by its bones.
   pub fn isSkinned(self: &) bool { joints.isValid() && weights.isValid() }
 
-  // The bytes of the buffers it holds
+  /// The bytes of the buffers it holds.
   pub fn bufferBytes(self: &) u64 {
     var n = 0u64;
     if positions.isValid() { n = n + positions.size; }
@@ -74,8 +90,8 @@ pub struct GpuMesh {
     n
   }
 
-  // Give its buffers back: they are destroyed once the GPU has finished the
-  // frames that may use them, and it holds nothing
+  /// Give its buffers back: they are destroyed once the GPU has finished the
+  /// frames that may use them, and it holds nothing.
   pub fn release(self: &uni, queue: &uni CommandQueue) {
     queue.releaseBuffer(&uni positions);
     queue.releaseBuffer(&uni normals);
@@ -187,7 +203,7 @@ fn uploadTriangles(device: &uni Device, m: &Mesh) GpuMesh {
   g
 }
 
-// How much larger a skinned mesh's bounding sphere is than its bind pose's
+/// How much larger a skinned mesh's bounding sphere is than its bind pose's.
 pub const SKINNED_BOUNDS_SCALE: f32 = 1.5;
 
 // A skinned mesh uploaded: the triangles as 'uploadTriangles' makes them,
@@ -219,8 +235,8 @@ fn uploadLines(device: &uni Device, positions: &Array[Vec3], indices: &Array[u32
   g
 }
 
-// The indices of a PolyMesh's edges, two an edge, into its positions: its
-// wireframe, as the faces are (quads stay quads), for 'addLines'
+/// The indices of a PolyMesh's edges, two an edge, into its positions: its
+/// wireframe, as the faces are (quads stay quads), for `addLines`.
 pub fn polyEdges(pm: &PolyMesh) List[u32] {
   let n = pm.edgeCount();
   var out = List[u32].withCapacity(n * 2usize);
@@ -234,7 +250,7 @@ pub fn polyEdges(pm: &PolyMesh) List[u32] {
   out
 }
 
-// A mesh in the renderer: the version drawn, and a replacement waiting
+/// A mesh in the renderer: the version drawn, and a replacement waiting.
 pub struct MeshSlot {
   a: GpuMesh;
   b: GpuMesh;
@@ -249,73 +265,82 @@ pub struct MeshSlot {
   // rays at the mesh, so a renderer with ray tracing off pays one word per mesh
   rt: Option[Uni[RtMesh]] = None;
 
-  // The version drawn
+  /// The version drawn.
   pub fn current(self: &) &GpuMesh {
     if active == 0u32 { return &a; }
     &b
   }
 }
 
-// A mesh the renderer holds (a slot and a generation: a handle to one
-// removed reaches nothing)
+/// A mesh the renderer holds (a slot and a generation: a handle to one
+/// removed reaches nothing).
 pub struct MeshHandle {
+  /// The slot in the renderer's mesh table.
   pub slot: Ref[MeshSlot];
 
+  /// A handle that names no mesh.
   pub fn none() MeshHandle { MeshHandle(Ref[MeshSlot].none()) }
+  /// Whether this is the `none` handle.
   pub fn isNone(self) bool { slot.isNone() }
 }
 
-// The levels of detail of one object: meshes the renderer holds, LOD 0 the
-// most detailed first (as Unreal, Unity and Godot number them), each with the
-// least size, in pixels, its object must be drawn at to be chosen (its
-// projected diameter: Camera's 'projectedSize'). 'select' chooses by index;
-// 'selectBySize' by the size, moving to a finer level only once the size is
-// past its threshold by the fraction 'hysteresis', and to a coarser one only
-// once it is short of its own threshold by that fraction, so an object
-// resting near a threshold does not flicker between two.
-//
-// A level may carry a MATERIAL of its own ('addWithMaterial', 'materials'): the
-// scene (visibility.cone) then draws the level with it instead of the item's.
-// A level that is not a lesser copy of the mesh but another kind of thing, an
-// octahedral impostor card (autolod), needs another shader. A level with no
-// material of its own holds MaterialHandle.none() and uses the item's.
+/// The levels of detail of one object: meshes the renderer holds, LOD 0 the
+/// most detailed first (as Unreal, Unity and Godot number them), each with the
+/// least size, in pixels, its object must be drawn at to be chosen (its
+/// projected diameter: Camera's `projectedSize`). `select` chooses by index;
+/// `selectBySize` by the size, moving to a finer level only once the size is
+/// past its threshold by the fraction `hysteresis`, and to a coarser one only
+/// once it is short of its own threshold by that fraction, so an object
+/// resting near a threshold does not flicker between two.
+///
+/// A level may carry a MATERIAL of its own (`addWithMaterial`, `materials`): the
+/// scene (visibility.cone) then draws the level with it instead of the item's.
+/// A level that is not a lesser copy of the mesh but another kind of thing, an
+/// octahedral impostor card (autolod), needs another shader. A level with no
+/// material of its own holds MaterialHandle.none() and uses the item's.
 pub struct LodChain {
+  /// The meshes, from the most detailed to the least.
   pub levels: List[MeshHandle];
+  /// For each level, the smallest projected size at which it is still used.
   pub minSizes: List[f32];
+  /// How much the size must pass a level's limit by before the chain changes level, so that it does not flicker.
   pub hysteresis: f32;
+  /// The level in use.
   pub current: usize;
-  pub materials: List[MaterialHandle];   // one a level, parallel to 'levels'; none: the item's
+  /// One a level, parallel to `levels`; none: the item's.
+  pub materials: List[MaterialHandle];
 
+  /// A chain with no levels, changing level with the given hysteresis.
   pub fn empty(hysteresis: f32) LodChain {
     LodChain(List[MeshHandle](), List[f32](), hysteresis, 0usize, List[MaterialHandle]())
   }
 
-  // Add the next, coarser, level: drawn while the object is at least
-  // 'minSize' pixels (the last level's is never consulted: it is drawn at
-  // any size below the one before)
+  /// Add the next, coarser, level: drawn while the object is at least
+  /// `minSize` pixels (the last level's is never consulted: it is drawn at
+  /// any size below the one before).
   pub fn add(self: &uni, mesh: MeshHandle, minSize: f32) {
     levels.push(mesh);
     minSizes.push(minSize);
     materials.push(MaterialHandle.none());
   }
 
-  // The same, the level drawn with 'material' instead of the item's (an
-  // impostor card's own, say)
+  /// The same, the level drawn with `material` instead of the item's (an
+  /// impostor card's own, say).
   pub fn addWithMaterial(self: &uni, mesh: MeshHandle, material: MaterialHandle, minSize: f32) {
     levels.push(mesh);
     minSizes.push(minSize);
     materials.push(material);
   }
 
-  // The material of level 'index': its own, or none (the item's)
+  /// The material of level `index`: its own, or none (the item's).
   pub fn materialOf(self: &, index: usize) MaterialHandle {
     if index < materials.len() { return *materials[index]; }
     MaterialHandle.none()
   }
 
-  // The last level, from 'from' towards the finest, that has no material of
-  // its own: what a shadow pass draws when the level chosen has one (a card
-  // casts no shadow)
+  /// The last level, from `from` towards the finest, that has no material of
+  /// its own: what a shadow pass draws when the level chosen has one (a card
+  /// casts no shadow).
   pub fn lastPlainLevel(self: &, from: usize) usize {
     var k = from;
     if k >= levels.len() { k = levels.len() - 1usize; }
@@ -325,15 +350,16 @@ pub struct LodChain {
     k
   }
 
+  /// How many levels the chain has.
   pub fn len(self: &) usize { levels.len() }
 
-  // Draw level 'index' (the last, if it is past the end)
+  /// Draw level `index` (the last, if it is past the end).
   pub fn select(self: &uni, index: usize) {
     if levels.len() == 0usize { return; }
     current = if index < levels.len() {index} else {levels.len() - 1usize};
   }
 
-  // Choose the level for an object drawn 'size' pixels across, answering it
+  /// Choose the level for an object drawn `size` pixels across, answering it.
   pub fn selectBySize(self: &uni, size: f32) usize {
     let n = levels.len();
     if n == 0usize { return 0usize; }
@@ -349,7 +375,7 @@ pub struct LodChain {
     current
   }
 
-  // The mesh of the level chosen
+  /// The mesh of the level chosen.
   pub fn mesh(self: &) MeshHandle {
     if levels.len() == 0usize { return MeshHandle.none(); }
     *levels[current]

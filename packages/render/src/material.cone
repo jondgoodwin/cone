@@ -21,49 +21,57 @@
 // emissive color (KHR_materials_emissive_strength's, its emissive map to
 // come).
 
-// How a material's alpha (its base colour's, times its texture's, times the
-// draw's tint's) is used, as glTF 2.0's 'alphaMode' names them:
-// - ALPHA_OPAQUE: not at all; the surface hides what is behind it;
-// - ALPHA_MASK: cut out: a fragment whose alpha is below the material's
-//   'alphaCutoff' is discarded, the rest drawn opaque (a leaf card, a fence);
-// - ALPHA_BLEND: see-through: drawn after everything opaque, back to front,
-//   depth tested but not written, blended over what is behind it with
-//   premultiplied alpha (the target becomes src + (1 - src alpha) x dst).
-//   The diffuse light the surface reflects is multiplied by its alpha, the
-//   share of what is behind it the surface covers; its highlight (and the
-//   physically based material's reflection of the environment) and its glow
-//   are added whole, as Filament's "transparent" blending keeps them, so a
-//   clear pane still reflects and a glowing pane still glows. An alpha of 0
-//   with a glow is pure addition: light painted on.
+/// How a material's alpha (its base colour's, times its texture's, times the
+/// draw's tint's) is used, as glTF 2.0's `alphaMode` names them:
+/// - ALPHA_OPAQUE: not at all; the surface hides what is behind it;
+/// - ALPHA_MASK: cut out: a fragment whose alpha is below the material's
+///   `alphaCutoff` is discarded, the rest drawn opaque (a leaf card, a fence);
+/// - ALPHA_BLEND: see-through: drawn after everything opaque, back to front,
+///   depth tested but not written, blended over what is behind it with
+///   premultiplied alpha (the target becomes src + (1 - src alpha) x dst).
+///   The diffuse light the surface reflects is multiplied by its alpha, the
+///   share of what is behind it the surface covers; its highlight (and the
+///   physically based material's reflection of the environment) and its glow
+///   are added whole, as Filament's "transparent" blending keeps them, so a
+///   clear pane still reflects and a glowing pane still glows. An alpha of 0
+///   with a glow is pure addition: light painted on.
 pub const ALPHA_OPAQUE = 0u32;
+/// Alpha mode: a fragment is drawn or discarded by comparing its alpha with the cutoff.
 pub const ALPHA_MASK = 1u32;
+/// Alpha mode: the material is see-through, blended over what is behind it.
 pub const ALPHA_BLEND = 2u32;
 
-// What a surface is drawn like
+/// What a surface is drawn like.
 pub struct Material {
-  pub baseColor: Color;             // linear
-  pub specular: Color;              // the highlight's color (rgb); black: none
-  pub shininess: f32;               // the highlight's exponent: higher is smaller and sharper
-  pub texture: TextureHandle;       // multiplies the base color; none: white
-  // What it gives off, unlit: a radiance, linear rgb (nits in a scene in
-  // physical units), which bloom makes glow; black: nothing
+  /// Linear.
+  pub baseColor: Color;
+  /// The highlight's color (rgb); black: none.
+  pub specular: Color;
+  /// The highlight's exponent: higher is smaller and sharper.
+  pub shininess: f32;
+  /// Multiplies the base color; none: white.
+  pub texture: TextureHandle;
+  /// What it gives off, unlit: a radiance, linear rgb (nits in a scene in
+  /// physical units), which bloom makes glow; black: nothing.
   pub emissive: Color = Color(0., 0., 0., 1.);
-  pub alphaMode: u32 = ALPHA_OPAQUE;   // ALPHA_OPAQUE, ALPHA_MASK or ALPHA_BLEND
-  pub alphaCutoff: f32 = 0.5;          // ALPHA_MASK's: an alpha below it is cut out
-  // The light layers it is on (bits 0 to 23): a point or spot light reaches
-  // it only if they share a bit (lights.cone). Layer 0 alone, as every light
-  // starts.
+  /// ALPHA_OPAQUE, ALPHA_MASK or ALPHA_BLEND.
+  pub alphaMode: u32 = ALPHA_OPAQUE;
+  /// ALPHA_MASK's: an alpha below it is cut out.
+  pub alphaCutoff: f32 = 0.5;
+  /// The light layers it is on (bits 0 to 23): a point or spot light reaches
+  /// it only if they share a bit (lights.cone). Layer 0 alone, as every light
+  /// starts.
   pub lightLayers: u32 = 1u32;
 
-  // The same material, giving off 'color' times 'strength' (a radiance)
+  /// The same material, giving off `color` times `strength` (a radiance).
   pub fn glowing(self, color: Color, strength: f32) Material {
     var m = self;
     m.emissive = Color(color.red * strength, color.green * strength, color.blue * strength, 1.);
     m
   }
 
-  // The same material, see-through (ALPHA_BLEND), its base colour's alpha
-  // 'alpha': the share of what is behind it its diffuse surface covers
+  /// The same material, see-through (ALPHA_BLEND), its base colour's alpha
+  /// `alpha`: the share of what is behind it its diffuse surface covers.
   pub fn translucent(self, alpha: f32) Material {
     var m = self;
     m.baseColor.alpha = alpha;
@@ -71,7 +79,7 @@ pub struct Material {
     m
   }
 
-  // The same material, cut out (ALPHA_MASK) where its alpha is below 'cutoff'
+  /// The same material, cut out (ALPHA_MASK) where its alpha is below `cutoff`.
   pub fn cutOut(self, cutoff: f32) Material {
     var m = self;
     m.alphaMode = ALPHA_MASK;
@@ -79,25 +87,25 @@ pub struct Material {
     m
   }
 
-  // A color alone: no highlight, no texture
+  /// A color alone: no highlight, no texture.
   pub fn plain(baseColor: Color) Material {
     Material(baseColor, Color(0., 0., 0., 1.), 32., TextureHandle.none())
   }
 
-  // A color with a white highlight of 'strength' (0 to 1) and 'shininess'
+  /// A color with a white highlight of `strength` (0 to 1) and `shininess`.
   pub fn shiny(baseColor: Color, strength: f32, shininess: f32) Material {
     Material(baseColor, Color(strength, strength, strength, 1.), shininess, TextureHandle.none())
   }
 
-  // A texture, times 'baseColor'
+  /// A texture, times `baseColor`.
   pub fn textured(baseColor: Color, texture: TextureHandle) Material {
     Material(baseColor, Color(0., 0., 0., 1.), 32., texture)
   }
 }
 
-// A material in the renderer: its parameters, their uniform buffer, and the
-// bind group of that, its texture and the sampler; which kind it is, and a
-// physically based one's parameters
+/// A material in the renderer: its parameters, their uniform buffer, and the
+/// bind group of that, its texture and the sampler; which kind it is, and a
+/// physically based one's parameters.
 pub struct MaterialSlot {
   params: Material;
   uniforms: Buffer;
@@ -108,22 +116,30 @@ pub struct MaterialSlot {
   blend: bool = false;          // see-through: drawn after the opaque draws, back to front (ALPHA_BLEND)
 }
 
+/// A material, as the renderer names it.
 pub struct MaterialHandle {
+  /// The slot in the renderer's material table.
   pub slot: Ref[MaterialSlot];
 
+  /// A handle that names no material.
   pub fn none() MaterialHandle { MaterialHandle(Ref[MaterialSlot].none()) }
+  /// Whether this is the `none` handle.
   pub fn isNone(self) bool { slot.isNone() }
 }
 
-// A texture in the renderer
+/// A texture in the renderer.
 pub struct TextureSlot {
   texture: Texture;
 }
 
+/// A texture, as the renderer names it.
 pub struct TextureHandle {
+  /// The slot in the renderer's texture table.
   pub slot: Ref[TextureSlot];
 
+  /// A handle that names no texture.
   pub fn none() TextureHandle { TextureHandle(Ref[TextureSlot].none()) }
+  /// Whether this is the `none` handle.
   pub fn isNone(self) bool { slot.isNone() }
 }
 

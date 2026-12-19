@@ -339,15 +339,21 @@ const LAYER_OPAQUE = 0u32;
 const LAYER_LINES = 1u32;
 const LAYER_BLEND = 2u32;
 
-// What a renderer holds ('Renderer.resourceUse'): the counts of each kind of
-// resource it hands out handles to, and the bytes of mesh buffers and texture
-// levels
+/// What a renderer holds (`Renderer.resourceUse`): the counts of each kind of
+/// resource it hands out handles to, and the bytes of mesh buffers and texture
+/// levels.
 pub struct ResourceUse {
+  /// How many meshes are alive.
   pub meshes: usize;
+  /// The bytes of GPU memory they hold.
   pub meshBytes: u64;
+  /// How many textures are alive.
   pub textures: usize;
+  /// The bytes of GPU memory they hold.
   pub textureBytes: u64;
+  /// How many materials are alive.
   pub materials: usize;
+  /// How many custom pipelines are alive.
   pub pipelines: usize;
 }
 
@@ -367,139 +373,193 @@ fn textureBytes(t: &Texture) u64 {
   total
 }
 
-// How a headset's two eyes' renders share work that is the same for both (the ray-traced structure: 'rtShare')
+/// How a headset's two eyes' renders share work that is the same for both (the ray-traced structure: `rtShare`).
 pub enum EyeShare {
-  Own, Build, Reuse;   // each eye's render does its own; the left eye's builds it and keeps it; the right eye's reuses it
+  /// Each eye's render builds its own.
+  Own,
+  /// This eye's render builds the structure and keeps it for the other eye (the left eye's).
+  Build,
+  /// This eye's render reuses the structure the other eye built (the right eye's).
+  Reuse;
 }
 
-// What each render pass draws with: the renderer's pipelines, bind groups and
-// the resources it hands out handles to
+/// What each render pass draws with: the renderer's pipelines, bind groups and
+/// the resources it hands out handles to.
 pub struct Renderer {
-  pub colorFormat: u32;             // the targets it draws into (TEXTURE_FORMAT_...)
+  /// The targets it draws into (TEXTURE_FORMAT_...)
+  pub colorFormat: u32;
+  /// The format of the depth textures the renderer draws with.
   pub depthFormat: u32;
+  /// The shader module of the lit materials.
   pub litShader: ShaderModule;
+  /// The shader module of the line drawing.
   pub linesShader: ShaderModule;
+  /// The layout of group 0, the frame's own uniforms and instances.
   pub frameLayout: BindGroupLayout;
+  /// The layout of group 1, a material's parameters and textures.
   pub materialLayout: BindGroupLayout;
+  /// The pipeline layout the lit and lines pipelines share.
   pub layout: PipelineLayout;
+  /// The pipeline that draws lit materials.
   pub litPipeline: RenderPipeline;
+  /// The pipeline that draws lines.
   pub linesPipeline: RenderPipeline;
+  /// The uniform buffer the frame's camera and light are written to.
   pub frameUniforms: Buffer;
+  /// The bind group of the frame's uniforms and instances.
   pub frameGroup: BindGroup;
+  /// The sampler materials read their textures with.
   pub sampler: Sampler;
+  /// The meshes uploaded, by slot.
   pub meshes: Pool[MeshSlot];
+  /// The textures uploaded, by slot.
   pub textures: Pool[TextureSlot];
+  /// The materials made, by slot.
   pub materials: Pool[MaterialSlot];
-  pub white: TextureHandle;         // 1 x 1, white: a material's texture when it has none
-  pub pending: List[MeshHandle];    // meshes replaced, to be swapped in at a frame's start
-  pub drawCalls: u32;               // how many draws the last render made
-  pub triangles: u64;               // and how many triangles (or lines) they drew
+  /// 1 x 1, white: a material's texture when it has none.
+  pub white: TextureHandle;
+  /// Meshes replaced, to be swapped in at a frame's start.
+  pub pending: List[MeshHandle];
+  /// How many draws the last render made.
+  pub drawCalls: u32;
+  /// And how many triangles (or lines) they drew.
+  pub triangles: u64;
+  /// The shader module of the PBR materials.
   pub pbrShader: ShaderModule;
+  /// The layout of group 2, the environment's sky and cubes.
   pub environmentLayout: BindGroupLayout;
-  pub pbrLayout: PipelineLayout;    // the frame, a material, the environment; the immediates
+  /// The frame, a material, the environment; the immediates.
+  pub pbrLayout: PipelineLayout;
+  /// The pipeline that draws PBR materials.
   pub pbrPipeline: RenderPipeline;
-  pub skyPipeline: RenderPipeline;  // the sky behind the scene
-  pub environment: Environment;     // the image-based lighting made from the sky
-  pub drawSky: bool;                // draw the sky behind the scene ('setSky')
-  pub time: f32;                    // seconds: what the physically based material's film drifts by
-  pub environmentStrength: f32;     // how strongly the environment lights (1: as the sky is)
-  pub pbrMaterialLayout: BindGroupLayout;   // a physically based material's group: materialLayout's, then its three maps
-  pub instances: Buffer;            // every copy a render draws: its model matrix and tint (renderframe.slang's Instance)
-  pub instanceCapacity: u32;        // how many the buffer holds; grown by doubling
-  pub instanceData: List[f32];      // the copies' bytes, gathered on the CPU before one write
-  pub keys: List[DrawKey];          // the draw list's items sorted into batches
-  pub batches: List[DrawBatch];     // and the batches, in the order they are drawn
-  pub instancesDrawn: u32;          // how many copies the last render drew
-  pub pipelines: Pool[PipelineSlot];   // custom pipelines (custom.cone)
-  pub litSkinnedPipeline: RenderPipeline;   // the lit material, for a skinned mesh (lit.slang's vertexSkinned)
-  pub pbrSkinnedPipeline: RenderPipeline;   // and the physically based one (pbr.slang's)
-  pub bones: Buffer;                // every skinned copy's skinning matrices (skinning.slang's BoneXform)
-  pub boneCapacity: u32;            // how many it holds; grown by doubling
-  pub boneBases: Buffer;            // each instance's first bone, or NO_BONES; as many as the instances
-  pub boneBaseData: List[u32];      // gathered on the CPU before one write
-  pub bonesDrawn: u32;              // how many bones the last render wrote
-  // The see-through (ALPHA_BLEND) variants of the lit and physically based
-  // pipelines and of their skinned ones: blended with premultiplied alpha,
-  // the depth tested, not written
+  /// The sky behind the scene.
+  pub skyPipeline: RenderPipeline;
+  /// The image-based lighting made from the sky.
+  pub environment: Environment;
+  /// Draw the sky behind the scene (`setSky`).
+  pub drawSky: bool;
+  /// seconds: what the physically based material's film drifts by.
+  pub time: f32;
+  /// How strongly the environment lights (1: as the sky is).
+  pub environmentStrength: f32;
+  /// A physically based material's group: materialLayout's, then its three maps.
+  pub pbrMaterialLayout: BindGroupLayout;
+  /// Every copy a render draws: its model matrix and tint (renderframe.slang's Instance).
+  pub instances: Buffer;
+  /// How many the buffer holds; grown by doubling.
+  pub instanceCapacity: u32;
+  /// The copies' bytes, gathered on the CPU before one write.
+  pub instanceData: List[f32];
+  /// The draw list's items sorted into batches.
+  pub keys: List[DrawKey];
+  /// And the batches, in the order they are drawn.
+  pub batches: List[DrawBatch];
+  /// How many copies the last render drew.
+  pub instancesDrawn: u32;
+  /// Custom pipelines (custom.cone).
+  pub pipelines: Pool[PipelineSlot];
+  /// The lit material, for a skinned mesh (lit.slang's vertexSkinned).
+  pub litSkinnedPipeline: RenderPipeline;
+  /// And the physically based one (pbr.slang's).
+  pub pbrSkinnedPipeline: RenderPipeline;
+  /// Every skinned copy's skinning matrices (skinning.slang's BoneXform).
+  pub bones: Buffer;
+  /// How many it holds; grown by doubling.
+  pub boneCapacity: u32;
+  /// Each instance's first bone, or NO_BONES; as many as the instances.
+  pub boneBases: Buffer;
+  /// Gathered on the CPU before one write.
+  pub boneBaseData: List[u32];
+  /// How many bones the last render wrote.
+  pub bonesDrawn: u32;
+  /// The see-through (ALPHA_BLEND) variants of the lit and physically based
+  /// pipelines and of their skinned ones: blended with premultiplied alpha,
+  /// the depth tested, not written.
   pub litBlendPipeline: RenderPipeline;
+  /// The pipeline that draws see-through PBR materials.
   pub pbrBlendPipeline: RenderPipeline;
+  /// The pipeline that draws see-through lit materials on skinned meshes.
   pub litSkinnedBlendPipeline: RenderPipeline;
+  /// The pipeline that draws see-through PBR materials on skinned meshes.
   pub pbrSkinnedBlendPipeline: RenderPipeline;
-  pub blendedDrawn: u32;            // how many see-through copies the last render drew
-  // The physically based pipeline for a mesh with a SWAY stream (gpumesh.cone)
-  // drawn with a flutter material: a fourth vertex buffer, the colors
+  /// How many see-through copies the last render drew.
+  pub blendedDrawn: u32;
+  /// The physically based pipeline for a mesh with a SWAY stream (gpumesh.cone)
+  /// drawn with a flutter material: a fourth vertex buffer, the colors.
   pub pbrSwayPipeline: RenderPipeline;
-  // The sun's shadows (shadow.cone): off until 'setShadows'
+  /// The sun's shadows (shadow.cone): off until `setShadows`.
   pub shadow: ShadowState;
-  // The point and spot lights (lights.cone): none until some are added
+  /// The point and spot lights (lights.cone): none until some are added.
   pub lights: LightSet;
-  // The reflection probes ('addProbe', views.cone): a physically based copy
-  // inside a probe's box is lit by that probe's cubes instead of the sky's
+  /// The reflection probes (`addProbe`, views.cone): a physically based copy
+  /// inside a probe's box is lit by that probe's cubes instead of the sky's.
   pub probes: List[ProbeSlot];
-  // The scene: things that stay, culled for each camera and drawn at a level
-  // of detail chosen by their size (visibility.cone)
+  /// The scene: things that stay, culled for each camera and drawn at a level
+  /// of detail chosen by their size (visibility.cone).
   pub vis: Visibility;
-  // The depth pyramid that culls it (hiz.cone): none until occlusion is first on
+  /// The depth pyramid that culls it (hiz.cone): none until occlusion is first on.
   pub hiz: List[HiZ];
-  // The items the last render drew from, when it had a scene: the draw list's, then the scene's survivors
-  // (a batch's keys name items by their place here). The passes after render that go by the batches
-  // (temporal AA's motion, in fx.cone and taa.cone) read items from it, not from the draw list, whose
-  // length the scene's items go past. 'frameItemsLive' is false when the last render had no scene (the
-  // batches' keys then name the draw list's own items).
+  /// The items the last render drew from, when it had a scene: the draw list's, then the scene's survivors
+  /// (a batch's keys name items by their place here). The passes after render that go by the batches
+  /// (temporal AA's motion, in fx.cone and taa.cone) read items from it, not from the draw list, whose
+  /// length the scene's items go past. `frameItemsLive` is false when the last render had no scene (the
+  /// batches' keys then name the draw list's own items).
   pub frameItems: List[DrawItem];
-  // The extended material's machinery (scenecapture.cone): one, once a material that needs it (sheen,
-  // anisotropy, subsurface, glass, reflections) was added; none before
+  /// The extended material's machinery (scenecapture.cone): one, once a material that needs it (sheen,
+  /// anisotropy, subsurface, glass, reflections) was added; none before.
   pub ext: List[SceneCapture];
-  // How hard screen-space reflections try ('setReflections')
+  /// How hard screen-space reflections try (`setReflections`).
   pub reflections: ReflectionSettings;
-  // The ray-traced scene (raytrace.cone): one, once ray tracing was asked for on a device that has it ('setRayTracing');
-  // with it, 'ext' holds a second set of extended pipelines (ext[1]) that cast rays into it. None on a card without.
+  /// The ray-traced scene (raytrace.cone): one, once ray tracing was asked for on a device that has it (`setRayTracing`);
+  /// with it, `ext` holds a second set of extended pipelines (ext[1]) that cast rays into it. None on a card without.
   pub rt: List[RtScene];
-  // The caustic volume 'setCaustics' last gave, for the extended pipelines made after it
+  /// The caustic volume `setCaustics` last gave, for the extended pipelines made after it.
   pub causticVolume: CausticVolume;
   // The fragment shading rate image the view's main lit pass is shaded by ('setShadingRate': foveation.cone), none
   // (empty) unless a program sets one for the one 'render' it is about to call. Empty, the pass is the plain one.
   rateViews: List[TextureView];
-  // Whether the extended material is ray-traced where it can be: set by 'setRayTracing'; and which of 'ext'
-  // the render in progress draws with (0 raster, 1 ray-traced)
+  /// Whether the extended material is ray-traced where it can be: set by `setRayTracing`; and which of `ext`
+  /// the render in progress draws with (0 raster, 1 ray-traced).
   pub rayTracing: bool = false;
+  /// How many of the scene's items the last render found alive and in the camera's view.
   pub extActive: usize = 0usize;
-  // Sharing the ray-traced structure between renders (a headset's two eyes): Own, each render builds its own; Build,
-  // this render builds it and keeps it; Reuse, this render uses the one a render with Build kept, if no other render
-  // has built one since (else it builds its own). Set by the caller before each 'render'.
+  /// Sharing the ray-traced structure between renders (a headset's two eyes): Own, each render builds its own; Build,
+  /// this render builds it and keeps it; Reuse, this render uses the one a render with Build kept, if no other render
+  /// has built one since (else it builds its own). Set by the caller before each `render`.
   pub rtShare: EyeShare = EyeShare.Own;
   rtKept: bool = false;
-  // Sharing the sun's shadow maps between renders (a headset's two eyes), as 'rtShare' does the ray-traced structure: Build
-  // draws them, its cascades grown by 'shadow.settings.grow' metres (the eyes' distance apart), and keeps them; Reuse
-  // draws none and reads the ones a Build render kept, if no other render has drawn shadows since (else it draws its
-  // own). Set by the caller before each 'render'.
+  /// Sharing the sun's shadow maps between renders (a headset's two eyes), as `rtShare` does the ray-traced structure: Build
+  /// draws them, its cascades grown by `shadow.settings.grow` metres (the eyes' distance apart), and keeps them; Reuse
+  /// draws none and reads the ones a Build render kept, if no other render has drawn shadows since (else it draws its
+  /// own). Set by the caller before each `render`.
   pub shadowShare: EyeShare = EyeShare.Own;
   shadowKept: bool = false;
+  /// Whether the last render had a scene to draw.
   pub frameItemsLive: bool = false;
-  // Store the depth buffer at the end of 'render' (it is discarded
-  // otherwise), so that a later pass into the same target -- glowing
-  // particles drawn additively, say -- is depth tested against the scene
+  /// Store the depth buffer at the end of `render` (it is discarded
+  /// otherwise), so that a later pass into the same target -- glowing
+  /// particles drawn additively, say -- is depth tested against the scene.
   pub keepDepth: bool = false;
-  // What every material's output, the sky's and the background's are
-  // multiplied by before they are written (pre-exposure: the frame then
-  // holds numbers near 1 however bright the scene's units). 1 for a scene
-  // lit in display units; 'exposureFromEv100' for one in physical units
-  // (the light in lux, ambient, sky and emissive in nits).
+  /// What every material's output, the sky's and the background's are
+  /// multiplied by before they are written (pre-exposure: the frame then
+  /// holds numbers near 1 however bright the scene's units). 1 for a scene
+  /// lit in display units; `exposureFromEv100` for one in physical units
+  /// (the light in lux, ambient, sky and emissive in nits).
   pub exposure: f32 = 1.;
-  // A set of more keys than this is grouped by hash, not sorted (gatherSet): the
-  // same batches, their copies in list order instead of nearest first
+  /// A set of more keys than this is grouped by hash, not sorted (gatherSet): the
+  /// same batches, their copies in list order instead of nearest first.
   pub bucketMin: usize = 2048usize;
-  // Whether the render in progress can capture its target (set by 'render' for the targets it can sample)
+  /// Whether the render in progress can capture its target (set by `render` for the targets it can sample).
   pub captureReady: bool = false;
-  // The frames rendered so far, which the reflection march's noise turns with
+  /// The frames rendered so far, which the reflection march's noise turns with.
   pub frameNumber: u32 = 0u32;
   rateTexelWidth: u32 = 0u32;
   rateTexelHeight: u32 = 0u32;
 
-  // A renderer drawing into targets of 'colorFormat', with a depth texture
-  // of 'depthFormat' (TEXTURE_FORMAT_DEPTH32_FLOAT). For physically based
-  // lighting, 'colorFormat' is TEXTURE_FORMAT_RGBA16_FLOAT and the target a
-  // Post's frame, which tone-maps it to the display. Check 'isValid'.
+  /// A renderer drawing into targets of `colorFormat`, with a depth texture
+  /// of `depthFormat` (TEXTURE_FORMAT_DEPTH32_FLOAT). For physically based
+  /// lighting, `colorFormat` is TEXTURE_FORMAT_RGBA16_FLOAT and the target a
+  /// Post's frame, which tone-maps it to the display. Check `isValid`.
   pub fn create(device: &uni Device, colorFormat: u32, depthFormat: u32) Renderer {
     var litShader = device.createShaderModule(&LIT_SPIRV);
     var linesShader = device.createShaderModule(&LINES_SPIRV);
@@ -690,7 +750,7 @@ pub struct Renderer {
     r
   }
 
-  // Whether everything it draws with was made
+  /// Whether everything it draws with was made.
   pub fn isValid(self: &) bool {
     litPipeline.isValid() && linesPipeline.isValid() && frameGroup.isValid() && sampler.isValid()
       && frameUniforms.isValid() && pbrPipeline.isValid() && skyPipeline.isValid() && environment.isValid()
@@ -714,13 +774,13 @@ pub struct Renderer {
     shadow.remakeCasterGroup(device, &frameUniforms, &instances, &bones, &boneBases);
   }
 
-  // Cast the sun's shadows as 's' says (shadow.cone): off, or 1 to 4
-  // cascades of the sun's shadow map of the size given, and a filter. The
-  // map is made again when its size or its cascades change (the GPU is
-  // waited for: set the tier at start-up or in a menu, not every frame); a
-  // renderer starts with shadows off. Every lit and physically based
-  // material receives them, and every opaque or cut-out mesh draw casts
-  // them (a draw item marked 'dontCastShadow' does not).
+  /// Cast the sun's shadows as `s` says (shadow.cone): off, or 1 to 4
+  /// cascades of the sun's shadow map of the size given, and a filter. The
+  /// map is made again when its size or its cascades change (the GPU is
+  /// waited for: set the tier at start-up or in a menu, not every frame); a
+  /// renderer starts with shadows off. Every lit and physically based
+  /// material receives them, and every opaque or cut-out mesh draw casts
+  /// them (a draw item marked `dontCastShadow` does not).
   pub fn setShadows(self: &uni, device: &uni Device, s: &ShadowSettings) {
     let wanted = clampShadowSettings(s);
     let layers = if wanted.enabled { wanted.cascades } else { 0u32 };
@@ -739,12 +799,12 @@ pub struct Renderer {
     shadow.settings = wanted;
   }
 
-  // Cast the point and spot lights' shadows as 's' says (lightshadow.cone): off,
-  // or a map of 'maxViews' layers of 'tileSize' square, a spot light's view one
-  // layer and a point light's six. Only a light marked 'lights.setCastsShadow'
-  // casts, and the best ranked of those while layers last. The map is made
-  // again when its size or layers change (the GPU is waited for: set the
-  // tier at start-up or in a menu, not every frame).
+  /// Cast the point and spot lights' shadows as `s` says (lightshadow.cone): off,
+  /// or a map of `maxViews` layers of `tileSize` square, a spot light's view one
+  /// layer and a point light's six. Only a light marked `lights.setCastsShadow`
+  /// casts, and the best ranked of those while layers last. The map is made
+  /// again when its size or layers change (the GPU is waited for: set the
+  /// tier at start-up or in a menu, not every frame).
   pub fn setLightShadows(self: &uni, device: &uni Device, s: &LightShadowSettings) {
     let wanted = clampLightShadowSettings(s);
     let layers = if wanted.enabled { wanted.maxViews } else { 0u32 };
@@ -759,16 +819,16 @@ pub struct Renderer {
     lights.rowsDirty = true;
   }
 
-  // The point and spot lights' shadows off again (the map is freed, the
-  // one-texel stand-in kept)
+  /// The point and spot lights' shadows off again (the map is freed, the
+  /// one-texel stand-in kept).
   pub fn disableLightShadows(self: &uni, device: &uni Device) {
     let off = LightShadowSettings.off();
     self.setLightShadows(device, &off);
   }
 
-  // Draw 'sky' behind the scene from the next render on, and light the
-  // physically based material by it: its environment is made again, on the
-  // GPU, at the start of that render
+  /// Draw `sky` behind the scene from the next render on, and light the
+  /// physically based material by it: its environment is made again, on the
+  /// GPU, at the start of that render.
   pub fn setSky(self: &uni, device: &uni Device, sky: &Sky) {
     environment.setSky(device, sky);
     drawSky = true;
@@ -776,36 +836,36 @@ pub struct Renderer {
 
   // ---- Meshes ----
 
-  // A mesh of triangles to draw: its vertex streams and indices uploaded
-  // now, and kept. Normals it lacks are made smooth; uvs it lacks are 0.
+  /// A mesh of triangles to draw: its vertex streams and indices uploaded
+  /// now, and kept. Normals it lacks are made smooth; uvs it lacks are 0.
   pub fn addMesh(self: &uni, device: &uni Device, m: &Mesh) MeshHandle {
     let version = uploadTriangles(device, m);
     MeshHandle(meshes.add(MeshSlot(version, GpuMesh.none(), 0u32, false, 0u64, 0u32)))
   }
 
-  // A skinned mesh to draw (skin.cone): 'm' as 'addMesh' takes it, and
-  // 'skin', its vertices' joints and weights, one entry a vertex in 'm''s
-  // order. Drawn by 'DrawList.addSkinned' with its bones; drawn as modelled
-  // by 'add'. A skin of the wrong length leaves it an unskinned mesh.
+  /// A skinned mesh to draw (skin.cone): `m` as `addMesh` takes it, and
+  /// `skin`, its vertices' joints and weights, one entry a vertex in `m`'s
+  /// order. Drawn by `DrawList.addSkinned` with its bones; drawn as modelled
+  /// by `add`. A skin of the wrong length leaves it an unskinned mesh.
   pub fn addSkinnedMesh(self: &uni, device: &uni Device, m: &Mesh, skin: &Skin) MeshHandle {
     let version = uploadSkinned(device, m, skin);
     MeshHandle(meshes.add(MeshSlot(version, GpuMesh.none(), 0u32, false, 0u64, 0u32)))
   }
 
-  // Whether 'h' names a skinned mesh
+  /// Whether `h` names a skinned mesh.
   pub fn isSkinned(self: &, h: MeshHandle) bool {
     meshes.alive(h.slot) && meshes[h.slot].current().isSkinned()
   }
 
-  // Shadows off again (the map is freed, the one-texel stand-in kept)
+  /// Shadows off again (the map is freed, the one-texel stand-in kept).
   pub fn disableShadows(self: &uni, device: &uni Device) {
     let off = ShadowSettings.off();
     self.setShadows(device, &off);
   }
 
-  // The bounding sphere of the mesh 'h' as drawn, in its own coordinates
-  // (a skinned mesh's made larger: SKINNED_BOUNDS_SCALE); a radius of 0 if
-  // 'h' names none
+  /// The bounding sphere of the mesh `h` as drawn, in its own coordinates
+  /// (a skinned mesh's made larger: SKINNED_BOUNDS_SCALE); a radius of 0 if
+  /// `h` names none.
   pub fn meshBounds(self: &, h: MeshHandle, center: &uni Vec3, radius: &uni f32) {
     if !meshes.alive(h.slot) {
       *center = Vec3(0., 0., 0.);
@@ -819,10 +879,10 @@ pub struct Renderer {
 
   // ---- The scene (visibility.cone) ----
 
-  // Add a thing to the scene: 'mesh' drawn with 'material' placed by 'model',
-  // its color multiplied by 'tint'. Its bounds are the mesh's, now. A
-  // SceneHandle names it from then on; it is drawn, culled and levelled by
-  // every camera that renders. None for a mesh that is gone, skinned or lines.
+  /// Add a thing to the scene: `mesh` drawn with `material` placed by `model`,
+  /// its color multiplied by `tint`. Its bounds are the mesh's, now. A
+  /// SceneHandle names it from then on; it is drawn, culled and levelled by
+  /// every camera that renders. None for a mesh that is gone, skinned or lines.
   pub fn addSceneItem(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4, tint: Color) SceneHandle {
     if !meshes.alive(mesh.slot) { return SceneHandle.none(); }
     let m = meshes[mesh.slot].current();
@@ -833,15 +893,17 @@ pub struct Renderer {
     vis.addItem(mesh, material, model, tint, c, h, r)
   }
 
-  // Place a scene item anew (its proxy in the hierarchy follows)
+  /// Place a scene item anew (its proxy in the hierarchy follows).
   pub fn moveSceneItem(self: &uni, h: SceneHandle, model: Mat4) bool { vis.move(h, model) }
 
+  /// Remove an item from the scene; false if the handle is stale.
   pub fn removeSceneItem(self: &uni, h: SceneHandle) bool { vis.remove(h) }
 
+  /// Remove every item from the scene.
   pub fn clearScene(self: &uni) { vis.clear(); }
 
-  // Give a scene item the levels of 'chain' (the LodChain is copied; its
-  // level 0 is the item's mesh and sets its bounds)
+  /// Give a scene item the levels of `chain` (the LodChain is copied; its
+  /// level 0 is the item's mesh and sets its bounds).
   pub fn setSceneLod(self: &uni, h: SceneHandle, chain: &LodChain) bool {
     if chain.levels.len() == 0usize || !meshes.alive(chain.levels[0usize].slot) { return false; }
     let m = meshes[chain.levels[0usize].slot].current();
@@ -852,7 +914,7 @@ pub struct Renderer {
     vis.setBounds(h, c, half, r)
   }
 
-  // The bounds of an item's mesh taken again (after 'replaceMesh' gave it other bounds)
+  /// The bounds of an item's mesh taken again (after `replaceMesh` gave it other bounds).
   pub fn refreshSceneItem(self: &uni, h: SceneHandle) bool {
     if !vis.alive(h) { return false; }
     let it = *vis.items.borrowAt(h.slot).unwrap();
@@ -865,30 +927,35 @@ pub struct Renderer {
     vis.setBounds(h, c, half, r)
   }
 
-  // Visible from 'minDistance' to 'maxDistance' from the camera (0: no limit),
-  // each edge fading by dither over 'margin'
+  /// Visible from `minDistance` to `maxDistance` from the camera (0: no limit),
+  /// each edge fading by dither over `margin`.
   pub fn setSceneRange(self: &uni, h: SceneHandle, minDistance: f32, maxDistance: f32, margin: f32) bool {
     vis.setRange(h, minDistance, maxDistance, margin)
   }
 
+  /// Set the layers of a scene item (a bit mask a light and a camera select by); false if the handle is stale.
   pub fn setSceneLayers(self: &uni, h: SceneHandle, layers: u32) bool { vis.setLayers(h, layers) }
+  /// Set whether a scene item casts shadows; false if the handle is stale.
   pub fn setSceneCastsShadow(self: &uni, h: SceneHandle, casts: bool) bool { vis.setCastsShadow(h, casts) }
+  /// Set a scene item's tint; false if the handle is stale.
   pub fn setSceneTint(self: &uni, h: SceneHandle, tint: Color) bool { vis.setTint(h, tint) }
+  /// Give a scene item another material; false if the handle is stale.
   pub fn setSceneMaterial(self: &uni, h: SceneHandle, material: MaterialHandle) bool { vis.setMaterial(h, material) }
+  /// Set whether a scene item may be hidden by what is in front of it; false if the handle is stale.
   pub fn setSceneOccludable(self: &uni, h: SceneHandle, occludable: bool) bool { vis.setOccludable(h, occludable) }
 
-  // Lines to draw: 'positions', and 'indices' two to a line (a wireframe:
-  // 'polyEdges' makes them of a PolyMesh's edges)
+  /// Lines to draw: `positions`, and `indices` two to a line (a wireframe:
+  /// `polyEdges` makes them of a PolyMesh's edges).
   pub fn addLines(self: &uni, device: &uni Device, positions: &Array[Vec3], indices: &Array[u32]) MeshHandle {
     let version = uploadLines(device, positions, indices);
     MeshHandle(meshes.add(MeshSlot(version, GpuMesh.none(), 0u32, false, 0u64, 0u32)))
   }
 
-  // Replace what the mesh 'h' holds with 'm', under the same handle: 'm' is
-  // uploaded now, and drawn from the next frame on (a frame's draws all see
-  // one version); the old version's buffers are released then, and
-  // destroyed once the GPU has finished the frames that drew them. Answers
-  // false if 'h' names no mesh.
+  /// Replace what the mesh `h` holds with `m`, under the same handle: `m` is
+  /// uploaded now, and drawn from the next frame on (a frame's draws all see
+  /// one version); the old version's buffers are released then, and
+  /// destroyed once the GPU has finished the frames that drew them. Answers
+  /// false if `h` names no mesh.
   pub fn replaceMesh(self: &uni, device: &uni Device, h: MeshHandle, m: &Mesh) bool {
     if !meshes.alive(h.slot) || meshes[h.slot].dynamicVertices > 0u32 { return false; }
     let version = uploadTriangles(device, m);
@@ -896,7 +963,7 @@ pub struct Renderer {
     true
   }
 
-  // The same for a skinned mesh, with its skin
+  /// The same for a skinned mesh, with its skin.
   pub fn replaceSkinnedMesh(self: &uni, device: &uni Device, h: MeshHandle, m: &Mesh, skin: &Skin) bool {
     if !meshes.alive(h.slot) || meshes[h.slot].dynamicVertices > 0u32 { return false; }
     let version = uploadSkinned(device, m, skin);
@@ -904,7 +971,7 @@ pub struct Renderer {
     true
   }
 
-  // The same for lines
+  /// The same for lines.
   pub fn replaceLines(self: &uni, device: &uni Device, h: MeshHandle, positions: &Array[Vec3],
       indices: &Array[u32]) bool {
     if !meshes.alive(h.slot) { return false; }
@@ -933,8 +1000,8 @@ pub struct Renderer {
     }
   }
 
-  // Take the mesh 'h' away: its buffers are released (destroyed once the
-  // GPU has finished with them), and the handle reaches nothing
+  /// Take the mesh `h` away: its buffers are released (destroyed once the
+  /// GPU has finished with them), and the handle reaches nothing.
   pub fn removeMesh(self: &uni, device: &uni Device, h: MeshHandle) bool {
     if !meshes.alive(h.slot) { return false; }
     {
@@ -949,12 +1016,12 @@ pub struct Renderer {
     meshes.remove(h.slot)
   }
 
-  // A dynamic mesh: room for 'maxVertices' vertices and 'maxIndices'
-  // indices, filled frame by frame by 'writeDynamicMesh' (a flock's birds,
-  // water's waves made on the CPU). Its buffers are written in place by
-  // 'queue.writeBuffer', which the GPU runs after everything submitted
-  // before it, so a write never lands under a frame still drawing the last
-  // contents; it is drawn only once written.
+  /// A dynamic mesh: room for `maxVertices` vertices and `maxIndices`
+  /// indices, filled frame by frame by `writeDynamicMesh` (a flock's birds,
+  /// water's waves made on the CPU). Its buffers are written in place by
+  /// `queue.writeBuffer`, which the GPU runs after everything submitted
+  /// before it, so a write never lands under a frame still drawing the last
+  /// contents; it is drawn only once written.
   pub fn addDynamicMesh(self: &uni, device: &uni Device, maxVertices: u32, maxIndices: u32) MeshHandle {
     var g = GpuMesh.none();
     let usage = BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC;
@@ -967,10 +1034,10 @@ pub struct Renderer {
       version: 0u32, dynamicVertices: maxVertices, dynamicIndices: maxIndices)))
   }
 
-  // Fill the dynamic mesh 'h' with 'm' (normals made smooth if it has none,
-  // uvs 0 if it has none), drawn by every render recorded after: write it
-  // before the render that draws it, once a frame. False if 'h' is not a
-  // dynamic mesh or 'm' does not fit its room.
+  /// Fill the dynamic mesh `h` with `m` (normals made smooth if it has none,
+  /// uvs 0 if it has none), drawn by every render recorded after: write it
+  /// before the render that draws it, once a frame. False if `h` is not a
+  /// dynamic mesh or `m` does not fit its room.
   pub fn writeDynamicMesh(self: &uni, device: &uni Device, h: MeshHandle, m: &Mesh) bool {
     if !meshes.alive(h.slot) { return false; }
     let n = m.positions.len();
@@ -1023,17 +1090,18 @@ pub struct Renderer {
   }
 
 // Whether 'h' names a mesh
+  /// Whether the mesh handle names a mesh that is alive.
   pub fn hasMesh(self: &, h: MeshHandle) bool { meshes.alive(h.slot) }
 
-  // How many times the mesh 'h' has had a replacement swapped in
+  /// How many times the mesh `h` has had a replacement swapped in.
   pub fn meshVersion(self: &, h: MeshHandle) u32 {
     if !meshes.alive(h.slot) { return 0u32; }
     meshes[h.slot].version
   }
 
-  // What the renderer holds right now, counted from its pools: how many
-  // meshes, textures, materials and custom pipelines, and the bytes of the
-  // mesh buffers and of the textures (every mip level of each)
+  /// What the renderer holds right now, counted from its pools: how many
+  /// meshes, textures, materials and custom pipelines, and the bytes of the
+  /// mesh buffers and of the textures (every mip level of each).
   pub fn resourceUse(self: &uni) ResourceUse {
     var held = ResourceUse(0usize, 0u64, 0usize, 0u64, 0usize, 0usize);
     {
@@ -1067,8 +1135,8 @@ pub struct Renderer {
     held
   }
 
-  // Swap in the replacements made in an earlier frame, releasing what they
-  // replace. 'render' does this first; a program drawing no frame need not.
+  /// Swap in the replacements made in an earlier frame, releasing what they
+  /// replace. `render` does this first; a program drawing no frame need not.
   pub fn update(self: &uni, device: &uni Device) {
     var i = 0usize;
     var kept = List[MeshHandle]();
@@ -1101,40 +1169,40 @@ pub struct Renderer {
 
   // ---- Textures and materials ----
 
-  // An image for materials to sample, handed to the GPU now: sRGB, four
-  // channels (an RGB image's alpha opaque), its rows as the image has them,
-  // bottom first, so a uv's v of 0 is its bottom row (mesh's uvs, v up)
-  //
-  // Every texture added here has its whole mip chain (mips.cone), made now,
-  // so a surface seen small or at a slant is filtered, not aliased: colour
-  // averaged in linear light.
+  /// An image for materials to sample, handed to the GPU now: sRGB, four
+  /// channels (an RGB image's alpha opaque), its rows as the image has them,
+  /// bottom first, so a uv's v of 0 is its bottom row (mesh's uvs, v up)
+  ///
+  /// Every texture added here has its whole mip chain (mips.cone), made now,
+  /// so a surface seen small or at a slant is filtered, not aliased: colour
+  /// averaged in linear light.
   pub fn addTexture(self: &uni, device: &uni Device, img: &Image) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, MIP_COLOUR, 0.5)
   }
 
-  // The same for a card a material cuts out below 'cutoff' of its alpha (a
-  // needle tuft, a leaf, a fence; ALPHA_MASK): the colour of each level is
-  // averaged weighted by the alpha, and the alpha of each is raised until the
-  // same share of its texels passes 'cutoff' as the base level's do, so the
-  // card does not thin to nothing as it is seen from farther off (mips.cone)
+  /// The same for a card a material cuts out below `cutoff` of its alpha (a
+  /// needle tuft, a leaf, a fence; ALPHA_MASK): the colour of each level is
+  /// averaged weighted by the alpha, and the alpha of each is raised until the
+  /// same share of its texels passes `cutoff` as the base level's do, so the
+  /// card does not thin to nothing as it is seen from farther off (mips.cone).
   pub fn addCutoutTexture(self: &uni, device: &uni Device, img: &Image, cutoff: f32) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, MIP_CUTOUT, cutoff)
   }
 
-  // The same, its bytes read as they are, not decoded from sRGB: for maps
-  // that hold numbers rather than colours (glTF's metallic-roughness and
-  // occlusion maps); each level averages the numbers. A normal map is
-  // 'addNormalTexture'. The chain is built inside this call, which for a big
-  // image (1025 x 1025) stalls the frame loop for tens of milliseconds: build
-  // it elsewhere with 'buildMips' (mips.cone, kind MIP_LINEAR) and hand it
-  // to 'addPrebuiltTexture', which builds nothing.
+  /// The same, its bytes read as they are, not decoded from sRGB: for maps
+  /// that hold numbers rather than colours (glTF's metallic-roughness and
+  /// occlusion maps); each level averages the numbers. A normal map is
+  /// `addNormalTexture`. The chain is built inside this call, which for a big
+  /// image (1025 x 1025) stalls the frame loop for tens of milliseconds: build
+  /// it elsewhere with `buildMips` (mips.cone, kind MIP_LINEAR) and hand it
+  /// to `addPrebuiltTexture`, which builds nothing.
   pub fn addLinearTexture(self: &uni, device: &uni Device, img: &Image) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM, MIP_LINEAR, 0.5)
   }
 
-  // A tangent-space normal map, read as it is like 'addLinearTexture', but
-  // each level's vectors averaged and made unit length again, which
-  // averaging the bytes would not do
+  /// A tangent-space normal map, read as it is like `addLinearTexture`, but
+  /// each level's vectors averaged and made unit length again, which
+  /// averaging the bytes would not do.
   pub fn addNormalTexture(self: &uni, device: &uni Device, img: &Image) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM, MIP_NORMAL, 0.5)
   }
@@ -1160,18 +1228,18 @@ pub struct Renderer {
     self.uploadMips(device, w, h, format, &rgba)
   }
 
-  // A texture whose chain the caller built (with 'buildMips' or
-  // 'buildMipsCut', mips.cone, from the image's RGBA bytes, say off the frame
-  // loop on another thread), handed in as it is: 'chain' holds every level,
-  // tightly packed, the 'width' x 'height' base first, as those return it.
-  // Nothing is built here, only created and written, so the call costs the
-  // upload and no more. 'kind' is the MIP_* the chain was built with, and
-  // picks the format as the calls above do: MIP_COLOUR ('addTexture') and
-  // MIP_CUTOUT ('addCutoutTexture') decode sRGB; MIP_LINEAR
-  // ('addLinearTexture') and MIP_NORMAL ('addNormalTexture') read the bytes
-  // as they are. A chain shorter than its levels need gives the white
-  // texture, writes nothing, and says so in one line on stderr, with the
-  // bytes needed and the bytes given.
+  /// A texture whose chain the caller built (with `buildMips` or
+  /// `buildMipsCut`, mips.cone, from the image's RGBA bytes, say off the frame
+  /// loop on another thread), handed in as it is: `chain` holds every level,
+  /// tightly packed, the `width` x `height` base first, as those return it.
+  /// Nothing is built here, only created and written, so the call costs the
+  /// upload and no more. `kind` is the MIP_* the chain was built with, and
+  /// picks the format as the calls above do: MIP_COLOUR (`addTexture`) and
+  /// MIP_CUTOUT (`addCutoutTexture`) decode sRGB; MIP_LINEAR
+  /// (`addLinearTexture`) and MIP_NORMAL (`addNormalTexture`) read the bytes
+  /// as they are. A chain shorter than its levels need gives the white
+  /// texture, writes nothing, and says so in one line on stderr, with the
+  /// bytes needed and the bytes given.
   pub fn addPrebuiltTexture(self: &uni, device: &uni Device, width: u32, height: u32, chain: &List[u8], kind: u32) TextureHandle {
     let colour = kind == MIP_COLOUR || kind == MIP_CUTOUT;
     let format = if colour { TEXTURE_FORMAT_RGBA8_UNORM_SRGB } else { TEXTURE_FORMAT_RGBA8_UNORM };
@@ -1216,12 +1284,12 @@ pub struct Renderer {
     TextureHandle(textures.add(TextureSlot(texture)))
   }
 
-  // Take the texture 'h' away, as 'removeMesh' does a mesh: its image and
-  // memory are destroyed once the GPU has finished with the frames that may
-  // have sampled it (no stall), and the handle reaches nothing. A material
-  // made with it is not changed: remove those materials too
-  // ('removeMaterial'), before they are drawn again. False for a handle that
-  // reaches nothing, and for the white texture, which the renderer keeps.
+  /// Take the texture `h` away, as `removeMesh` does a mesh: its image and
+  /// memory are destroyed once the GPU has finished with the frames that may
+  /// have sampled it (no stall), and the handle reaches nothing. A material
+  /// made with it is not changed: remove those materials too
+  /// (`removeMaterial`), before they are drawn again. False for a handle that
+  /// reaches nothing, and for the white texture, which the renderer keeps.
   pub fn removeTexture(self: &uni, device: &uni Device, h: TextureHandle) bool {
     if !textures.alive(h.slot) || h.slot == white.slot { return false; }
     {
@@ -1235,11 +1303,11 @@ pub struct Renderer {
     textures.remove(h.slot)
   }
 
-  // Take the material 'h' away, whatever its kind: its uniform buffer and
-  // bind group are destroyed once the GPU has finished with the frames that
-  // may have drawn with it (no stall), and the handle reaches nothing. A
-  // draw or scene item that still names it is skipped. The textures it was
-  // made with stay: remove each with 'removeTexture'.
+  /// Take the material `h` away, whatever its kind: its uniform buffer and
+  /// bind group are destroyed once the GPU has finished with the frames that
+  /// may have drawn with it (no stall), and the handle reaches nothing. A
+  /// draw or scene item that still names it is skipped. The textures it was
+  /// made with stay: remove each with `removeTexture`.
   pub fn removeMaterial(self: &uni, device: &uni Device, h: MaterialHandle) bool {
     if !materials.alive(h.slot) { return false; }
     {
@@ -1254,8 +1322,8 @@ pub struct Renderer {
     materials.remove(h.slot)
   }
 
-  // A material to draw with: its parameters in a uniform buffer of its own,
-  // bound with its texture (the white one if it has none) and the sampler
+  /// A material to draw with: its parameters in a uniform buffer of its own,
+  /// bound with its texture (the white one if it has none) and the sampler.
   pub fn addMaterial(self: &uni, device: &uni Device, material: &Material) MaterialHandle {
     var uniforms = device.createBuffer(MATERIAL_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
     let params = materialParams(material);
@@ -1271,8 +1339,8 @@ pub struct Renderer {
       PipelineHandle.none(), material.alphaMode == ALPHA_BLEND)))
   }
 
-  // A physically based material to draw with (pbr.slang), lit by the
-  // directional light and the environment made from the sky
+  /// A physically based material to draw with (pbr.slang), lit by the
+  /// directional light and the environment made from the sky.
   pub fn addPbrMaterial(self: &uni, device: &uni Device, material: &PbrMaterial) MaterialHandle {
     if material.isExtended() { self.ensureExtended(device); }
     var uniforms = device.createBuffer(PBR_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
@@ -1291,8 +1359,8 @@ pub struct Renderer {
       PipelineHandle.none(), material.alphaMode == ALPHA_BLEND)))
   }
 
-  // Change a physically based material's parameters (not its textures,
-  // which stay those it was added with), from the next submission on
+  /// Change a physically based material's parameters (not its textures,
+  /// which stay those it was added with), from the next submission on.
   pub fn setPbrMaterial(self: &uni, device: &uni Device, h: MaterialHandle, material: &PbrMaterial) bool {
     if !materials.alive(h.slot) { return false; }
     if material.isExtended() { self.ensureExtended(device); }
@@ -1322,13 +1390,13 @@ pub struct Renderer {
       &reflections, &noRays));
   }
 
-  // Cast rays where the card can (ray-traced glass, soap film, reflections of what is off the screen, glass-tinted
-  // sunlight: raytrace.cone, rtglass.slang), or not. Chosen at run time: with 'on' and a device that has ray
-  // tracing ('device.rayTracing'), the extended material is drawn by a second set of pipelines over an
-  // acceleration structure the renderer builds each frame from the draw list; the material description is
-  // the same, and 'setRayTracing(device, false)' returns to the raster path (glass refracting the captured
-  // frame, screen-space reflections). On a card without ray tracing it does nothing and answers false: the
-  // raster path draws exactly as it always did. Answers whether the next render ray traces.
+  /// Cast rays where the card can (ray-traced glass, soap film, reflections of what is off the screen, glass-tinted
+  /// sunlight: raytrace.cone, rtglass.slang), or not. Chosen at run time: with `on` and a device that has ray
+  /// tracing (`device.rayTracing`), the extended material is drawn by a second set of pipelines over an
+  /// acceleration structure the renderer builds each frame from the draw list; the material description is
+  /// the same, and `setRayTracing(device, false)` returns to the raster path (glass refracting the captured
+  /// frame, screen-space reflections). On a card without ray tracing it does nothing and answers false: the
+  /// raster path draws exactly as it always did. Answers whether the next render ray traces.
   pub fn setRayTracing(self: &uni, device: &uni Device, on: bool) bool {
     rayTracing = false;
     if !on || !device.rayTracing { return false; }
@@ -1347,11 +1415,11 @@ pub struct Renderer {
     true
   }
 
-  // Whether the next render casts rays (ray tracing was asked for and the card has it)
+  /// Whether the next render casts rays (ray tracing was asked for and the card has it).
   pub fn isRayTracing(self: &) bool { rayTracing && ext.len() > 1usize }
 
-  // Screen-space reflections ray-marched as 's' says, from the next render on (a quality tier:
-  // 'ReflectionSettings.high()', 'medium()', 'low()'; scenecapture.cone)
+  /// Screen-space reflections ray-marched as `s` says, from the next render on (a quality tier:
+  /// `ReflectionSettings.high()`, `medium()`, `low()`; scenecapture.cone).
   pub fn setReflections(self: &uni, s: &ReflectionSettings) {
     reflections = *s;
     var k = 0usize;
@@ -1362,9 +1430,9 @@ pub struct Renderer {
     }
   }
 
-  // Caustics beneath a rippled surface, as 'v' says (scenecapture.cone): the sun's light focused on the
-  // materials that receive it ('PbrMaterial.causticReceiver') inside the volume. 'CausticVolume.none()'
-  // turns it off.
+  /// Caustics beneath a rippled surface, as `v` says (scenecapture.cone): the sun's light focused on the
+  /// materials that receive it (`PbrMaterial.causticReceiver`) inside the volume. `CausticVolume.none()`
+  /// turns it off.
   pub fn setCaustics(self: &uni, device: &uni Device, v: &CausticVolume) {
     self.ensureExtended(device);
     causticVolume = *v;
@@ -1376,8 +1444,8 @@ pub struct Renderer {
     }
   }
 
-  // Draw every physically based material with the extended pipelines, whether or not it needs them (a
-  // test: the extended pipelines with all the lobes off must draw what the base ones do)
+  /// Draw every physically based material with the extended pipelines, whether or not it needs them (a
+  /// test: the extended pipelines with all the lobes off must draw what the base ones do).
   pub fn forceExtended(self: &uni, device: &uni Device, on: bool) {
     if on { self.ensureExtended(device); }
     var k = 0usize;
@@ -1402,8 +1470,8 @@ pub struct Renderer {
     if textures.alive(bound.occlusionTexture.slot) { m.occlusionStrength } else { 0. }
   }
 
-  // Change a material's color, shine, glow and alpha mode (not its
-  // texture), from the next submission on
+  /// Change a material's color, shine, glow and alpha mode (not its
+  /// texture), from the next submission on.
   pub fn setMaterial(self: &uni, device: &uni Device, h: MaterialHandle, material: &Material) bool {
     if !materials.alive(h.slot) { return false; }
     let params = materialParams(material);
@@ -1427,9 +1495,9 @@ pub struct Renderer {
 
 // ---- Custom pipelines (custom.cone) ----
 
-  // A pipeline of the caller's own shaders, which materials made by
-  // 'addCustomMaterial' are drawn with (custom.cone has the contract its
-  // shaders keep). 'hasPipeline' says whether it was made.
+  /// A pipeline of the caller's own shaders, which materials made by
+  /// `addCustomMaterial` are drawn with (custom.cone has the contract its
+  /// shaders keep). `hasPipeline` says whether it was made.
   pub fn addPipeline(self: &uni, device: &uni Device, desc: &CustomPipeline) PipelineHandle {
     var shader = device.createShaderModule(desc.spirv);
     let stages = SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT;
@@ -1471,15 +1539,15 @@ pub struct Renderer {
       desc.paramBytes, desc.environment, blend)))
   }
 
-  // Whether 'h' names a pipeline that was made
+  /// Whether `h` names a pipeline that was made.
   pub fn hasPipeline(self: &, h: PipelineHandle) bool {
     pipelines.alive(h.slot) && pipelines[h.slot].pipeline.isValid()
   }
 
-  // A material drawn with the custom pipeline 'pipeline': its parameters
-  // 'params' (at most the pipeline's paramBytes; the rest 0) in a uniform
-  // buffer of its own, and 'maps', its textures, as many as the pipeline binds (a
-  // missing one is the white texture). None if 'pipeline' was not made.
+  /// A material drawn with the custom pipeline `pipeline`: its parameters
+  /// `params` (at most the pipeline's paramBytes; the rest 0) in a uniform
+  /// buffer of its own, and `maps`, its textures, as many as the pipeline binds (a
+  /// missing one is the white texture). None if `pipeline` was not made.
   pub fn addCustomMaterial(self: &uni, device: &uni Device, pipeline: PipelineHandle, params: &Array[f32],
       maps: &Array[TextureHandle]) MaterialHandle {
     if !self.hasPipeline(pipeline) { return MaterialHandle.none(); }
@@ -1510,8 +1578,8 @@ pub struct Renderer {
     MaterialHandle(materials.add(MaterialSlot(plain, uniforms, group, MATERIAL_CUSTOM, pbr, pipeline, blend)))
   }
 
-  // Change a custom material's parameters, from the next submission on
-  // (its textures stay those it was made with): a water's time, say
+  /// Change a custom material's parameters, from the next submission on
+  /// (its textures stay those it was made with): a water's time, say.
   pub fn setCustomParams(self: &uni, device: &uni Device, h: MaterialHandle, params: &Array[f32]) bool {
     if !materials.alive(h.slot) { return false; }
     let slot = &materials[h.slot];
@@ -1535,11 +1603,11 @@ pub struct Renderer {
     }
   }
 
-  // A field for a custom material to read: 'width' by 'height' numbers, one
-  // f32 a texel (r32float), row by row from its first, handed to the GPU
-  // now. Not every GPU filters r32float, so a shader reads it texel by
-  // texel ('Load'), and its pipeline binds it as
-  // TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT. A heightfield, say.
+  /// A field for a custom material to read: `width` by `height` numbers, one
+  /// f32 a texel (r32float), row by row from its first, handed to the GPU
+  /// now. Not every GPU filters r32float, so a shader reads it texel by
+  /// texel (`Load`), and its pipeline binds it as
+  /// TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT. A heightfield, say.
   pub fn addFieldTexture(self: &uni, device: &uni Device, width: u32, height: u32, values: &Array[f32]) TextureHandle {
     let desc = TextureDescriptor(width, height, TEXTURE_FORMAT_R32_FLOAT,
       TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST);
@@ -1550,8 +1618,8 @@ pub struct Renderer {
     TextureHandle(textures.add(TextureSlot(texture)))
   }
 
-  // Write all of the field 'h' again from 'values' (as many as it has),
-  // ahead of the next submission: a field that changes frame by frame
+  /// Write all of the field `h` again from `values` (as many as it has),
+  /// ahead of the next submission: a field that changes frame by frame.
   pub fn writeFieldTexture(self: &uni, device: &uni Device, h: TextureHandle, values: &Array[f32]) bool {
     if !textures.alive(h.slot) { return false; }
     let slot = &textures[h.slot];
@@ -1563,13 +1631,13 @@ pub struct Renderer {
     true
   }
 
-  // Write the 'width' x 'height' numbers 'values' (row by row from the first)
-  // into the field 'h' at ('x', 'y'), ahead of the next submission, keeping
-  // the rest of it: an atlas of patches filled as they are wanted
-  // ('queue.writeTextureRegion'; the field must have been written whole once,
-  // by 'addFieldTexture' with all its values or 'writeFieldTexture'). False
-  // for a handle that reaches nothing, a texture that is not a field, a
-  // region outside it or too few values.
+  /// Write the `width` x `height` numbers `values` (row by row from the first)
+  /// into the field `h` at (`x`, `y`), ahead of the next submission, keeping
+  /// the rest of it: an atlas of patches filled as they are wanted
+  /// (`queue.writeTextureRegion`; the field must have been written whole once,
+  /// by `addFieldTexture` with all its values or `writeFieldTexture`). False
+  /// for a handle that reaches nothing, a texture that is not a field, a
+  /// region outside it or too few values.
   pub fn writeFieldRegion(self: &uni, device: &uni Device, h: TextureHandle, x: u32, y: u32, width: u32, height: u32,
       values: &Array[f32]) bool {
     if !textures.alive(h.slot) { return false; }
@@ -1584,22 +1652,22 @@ pub struct Renderer {
 
   // ---- Drawing ----
 
-  // Record one render pass drawing 'list' into 'target' (a texture of the
-  // renderer's color format: a swapchain's, one the device made, or a
-  // Post's frame), with 'depth' (the renderer's depth format, of the
-  // target's size) cleared first, seen by 'camera' and lit by 'light'. The
-  // target is cleared to the camera's background, and the sky drawn behind
-  // the scene if one is set ('setSky'). Replacements made in an earlier
-  // frame are swapped in first; the environment is made again first if the
-  // sky has changed and something needs it. A draw whose mesh has been
-  // removed is skipped. The frame's uniforms are one buffer, written by
-  // 'queue.writeBuffer' ahead of the frame's next submission, so the passes
-  // of one submission share one camera and light (a buffer a view is the
-  // step when there are views).
-  // The next 'render' or 'renderTo' shades its main lit pass at the rates of 'rate' (a texture made with
-  // TEXTURE_USAGE_SHADING_RATE, one texel for each 'texelWidth' by 'texelHeight' pixels of the target: foveation.cone),
-  // until 'clearShadingRate'. Only that pass: not the shadows', the captures', the sky's or any other pass of a
-  // program's. On a device without the feature it does nothing.
+  /// Record one render pass drawing `list` into `target` (a texture of the
+  /// renderer's color format: a swapchain's, one the device made, or a
+  /// Post's frame), with `depth` (the renderer's depth format, of the
+  /// target's size) cleared first, seen by `camera` and lit by `light`. The
+  /// target is cleared to the camera's background, and the sky drawn behind
+  /// the scene if one is set (`setSky`). Replacements made in an earlier
+  /// frame are swapped in first; the environment is made again first if the
+  /// sky has changed and something needs it. A draw whose mesh has been
+  /// removed is skipped. The frame's uniforms are one buffer, written by
+  /// `queue.writeBuffer` ahead of the frame's next submission, so the passes
+  /// of one submission share one camera and light (a buffer a view is the
+  /// step when there are views).
+  /// The next `render` or `renderTo` shades its main lit pass at the rates of `rate` (a texture made with
+  /// TEXTURE_USAGE_SHADING_RATE, one texel for each `texelWidth` by `texelHeight` pixels of the target: foveation.cone),
+  /// until `clearShadingRate`. Only that pass: not the shadows`, the captures`, the sky's or any other pass of a
+  /// program's. On a device without the feature it does nothing.
   pub fn setShadingRate(self: &uni, device: &Device, rate: &Texture, texelWidth: u32, texelHeight: u32) {
     rateViews.clear();
     if !device.fragmentShadingRate || !rate.isValid() { return; }
@@ -1608,9 +1676,10 @@ pub struct Renderer {
     rateTexelHeight = texelHeight;
   }
 
-  // Back to the plain pass
+  /// Back to the plain pass.
   pub fn clearShadingRate(self: &uni) { rateViews.clear(); }
 
+  /// Draw the frame into `target`, with `depth` cleared first, seen by `camera` and lit by `light`.
   pub fn render(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, target: &Texture, depth: &Texture,
       camera: &Camera, light: &Light, list: &DrawList) {
     let targetView = target.createView();
@@ -1624,8 +1693,8 @@ pub struct Renderer {
     vis.depthSampled = false;
   }
 
-  // The same into views of the target and its depth (a view of a texture
-  // the renderer itself holds a handle to, say: views.cone)
+  /// The same into views of the target and its depth (a view of a texture
+  /// the renderer itself holds a handle to, say: views.cone).
   pub fn renderTo(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, target: TextureView,
       depth: TextureView, camera: &Camera, light: &Light, list: &DrawList) {
     self.update(device);
@@ -2448,7 +2517,7 @@ pub struct Renderer {
   }
 }
 
-// An item of the draw list, as batching sorts it
+/// An item of the draw list, as batching sorts it.
 pub struct DrawKey {
   layer: u32;                   // LAYER_OPAQUE, LAYER_LINES (each alone) or LAYER_BLEND
   material: u32;                // its material's slot (a line: its own index, so it batches with nothing)
@@ -2465,8 +2534,8 @@ pub struct DrawKey {
   late: u32 = 0u32;
 }
 
-// One instanced draw: 'count' keys from 'first', drawn as the instances
-// from 'firstInstance' in the instance buffer
+/// One instanced draw: `count` keys from `first`, drawn as the instances
+/// from `firstInstance` in the instance buffer.
 pub struct DrawBatch {
   first: u32;
   count: u32;
@@ -2520,53 +2589,63 @@ fn materialParams(material: &Material) Array[f32, 16] {
     f32.from(material.alphaMode), material.alphaCutoff, f32.from(material.lightLayers & 16777215u32), 0.]
 }
 
-// What a draw list holds: a mesh, the material it is drawn with (not used
-// by lines), where it is ('model', its coordinates into the world's), and a
-// tint its color is multiplied by (the color of lines); and, for a skinned
-// copy, its first bone in the list's 'bones' (NO_BONES for none)
+/// What a draw list holds: a mesh, the material it is drawn with (not used
+/// by lines), where it is (`model`, its coordinates into the world's), and a
+/// tint its color is multiplied by (the color of lines); and, for a skinned
+/// copy, its first bone in the list's `bones` (NO_BONES for none).
 pub struct DrawItem {
+  /// The mesh to draw.
   pub mesh: MeshHandle;
+  /// The material to draw it with.
   pub material: MaterialHandle;
+  /// Where the copy is: its model matrix.
   pub model: Mat4;
+  /// The colour the copy's material colour is multiplied by.
   pub tint: Color;
+  /// The copy's first bone in the list's `bones`, or `NO_BONES` when it is not skinned.
   pub bones: u32 = NO_BONES;
-  pub layers: u32 = 1u32;       // the layers it is on: a view draws the items its layer mask meets (views.cone)
-  // Whether it casts the sun's shadow (shadow.cone), if it is the kind that
-  // does: an opaque or cut-out lit or physically based mesh
+  /// The layers it is on: a view draws the items its layer mask meets (views.cone).
+  pub layers: u32 = 1u32;
+  /// Whether it casts the sun's shadow (shadow.cone), if it is the kind that
+  /// does: an opaque or cut-out lit or physically based mesh.
   pub castsShadow: bool = true;
-  // How much of it is drawn, by dither (fade.slang): 0 whole; above 0 fading
-  // out by that share; below 0 fading in to that share. Visibility sets it
-  // for a cross-fade between levels and a visibility range's edge; it rides
-  // in the instance's per-instance word, so it is for an unskinned copy.
+  /// How much of it is drawn, by dither (fade.slang): 0 whole; above 0 fading
+  /// out by that share; below 0 fading in to that share. Visibility sets it
+  /// for a cross-fade between levels and a visibility range's edge; it rides
+  /// in the instance's per-instance word, so it is for an unskinned copy.
   pub fade: f32 = 0.;
-  // Whether the depth pyramid may cull it (hiz.cone)
+  /// Whether the depth pyramid may cull it (hiz.cone).
   pub occludable: bool = false;
 }
 
-// What a render pass draws: its items, and the skinned ones' bones, each
-// bone a skinning matrix as the bone buffer holds it (skin.cone's
-// 'boneRows', BONE_FLOATS floats), each item's run side by side
+/// What a render pass draws: its items, and the skinned ones' bones, each
+/// bone a skinning matrix as the bone buffer holds it (skin.cone's
+/// `boneRows`, BONE_FLOATS floats), each item's run side by side.
 pub struct DrawList is Default {
+  /// The copies to draw, in the order they were added.
   pub items: List[DrawItem];
+  /// The skinning matrices of the skinned copies, twelve floats a bone.
   pub bones: List[f32];
 
+  /// Remove every copy and every bone.
   pub fn clear(self: &uni) {
     items.clear();
     bones.clear();
   }
+  /// How many copies the list holds.
   pub fn len(self: &) usize { items.len() }
 
-  // How many bones it holds
+  /// How many bones it holds.
   pub fn boneCount(self: &) usize { bones.len() / BONE_FLOATS }
 
-  // Draw the skinned mesh 'mesh' ('Renderer.addSkinnedMesh') with
-  // 'material', placed by 'model', posed by 'pose': its skinning matrices,
-  // one a bone of its skin's skeleton, in the model's coordinates (skin.cone)
+  /// Draw the skinned mesh `mesh` (`Renderer.addSkinnedMesh`) with
+  /// `material`, placed by `model`, posed by `pose`: its skinning matrices,
+  /// one a bone of its skin's skeleton, in the model's coordinates (skin.cone).
   pub fn addSkinned(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4, pose: &Array[Mat4]) {
     self.addSkinnedTinted(mesh, material, model, Color(1., 1., 1., 1.), pose);
   }
 
-  // The same, its color multiplied by 'tint'
+  /// The same, its color multiplied by `tint`.
   pub fn addSkinnedTinted(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4, tint: Color, pose: &Array[Mat4]) {
     let first = u32.from(bones.len() / BONE_FLOATS);
     var b = 0usize;
@@ -2582,8 +2661,8 @@ pub struct DrawList is Default {
     items.push(DrawItem(mesh, material, model, tint, first));
   }
 
-  // Put the items from index 'from' on (those just added) on the layers
-  // 'mask' (a bit a layer; items start on layer bit 0)
+  /// Put the items from index `from` on (those just added) on the layers
+  /// `mask` (a bit a layer; items start on layer bit 0).
   pub fn setLayers(self: &uni, from: usize, mask: u32) {
     var i = from;
     while i < items.len() {
@@ -2594,8 +2673,8 @@ pub struct DrawList is Default {
     }
   }
 
-  // The last item added casts no shadow (a ground that only receives them,
-  // a skybox, a mesh far from the sun's use)
+  /// The last item added casts no shadow (a ground that only receives them,
+  /// a skybox, a mesh far from the sun's use).
   pub fn dontCastShadow(self: &uni) {
     if items.len() == 0usize { return; }
     var last = *items[items.len() - 1usize];
@@ -2603,17 +2682,17 @@ pub struct DrawList is Default {
     items.set(items.len() - 1usize, last);
   }
 
-  // Draw 'mesh' with 'material', placed by 'model'
+  /// Draw `mesh` with `material`, placed by `model`.
   pub fn add(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4) {
     items.push(DrawItem(mesh, material, model, Color(1., 1., 1., 1.)));
   }
 
-  // The same, its color multiplied by 'tint'
+  /// The same, its color multiplied by `tint`.
   pub fn addTinted(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4, tint: Color) {
     items.push(DrawItem(mesh, material, model, tint));
   }
 
-  // Draw the lines 'mesh' in 'color', placed by 'model'
+  /// Draw the lines `mesh` in `color`, placed by `model`.
   pub fn addLines(self: &uni, mesh: MeshHandle, model: Mat4, color: Color) {
     items.push(DrawItem(mesh, MaterialHandle.none(), model, color));
   }
