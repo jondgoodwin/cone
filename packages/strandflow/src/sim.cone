@@ -112,7 +112,7 @@ pub struct StrandSim {
     // each group's wind lattice
     var g = 0usize;
     while g < groups.len() {
-      let b = &mut groups[g].body;
+      let b = &uni groups.viewUni()[g].body;
       if b.windGrid.len() == 0usize {
         b.setWindGrid(Vec3(0., 0., 0.), 1., gridSize, gridSize, gridSize);
       }
@@ -141,10 +141,10 @@ pub struct StrandSim {
       c = c + 1usize;
     }
     let count = strandBody.pos.len();
-    let base = usize.from(groups[g].body.merge(strandBody));
+    let base = usize.from(groups.viewUni()[g].body.merge(strandBody));
     // the ghost and the root ride the frame
-    groups[g].body.attachAt(u32.from(base), *shape[0usize]);
-    groups[g].body.attachAt(u32.from(base + 1usize), *shape[1usize]);
+    groups.viewUni()[g].body.attachAt(u32.from(base), *shape[0usize]);
+    groups.viewUni()[g].body.attachAt(u32.from(base + 1usize), *shape[1usize]);
     var j = 0usize;
     while j < count {
       groups[g].goalLocal.push(*shape[j]);
@@ -160,7 +160,7 @@ pub struct StrandSim {
 
   // The shapes group 'g''s strands are pushed out of, in the world
   pub fn setColliders(self: &uni, g: usize, shapes: &List[Collider]) {
-    let b = &mut groups[g].body;
+    let b = &uni groups.viewUni()[g].body;
     b.colliders.clear();
     var i = 0usize;
     while i < shapes.len() { b.colliders.push(*shapes[i]); i = i + 1usize; }
@@ -182,7 +182,7 @@ pub struct StrandSim {
   }
 
   fn fillFlow(self: &uni, g: usize) {
-    let b = &mut groups[g].body;
+    let b = &uni groups.viewUni()[g].body;
     let box = b.bounds();
     let lo = box.0 - Vec3(0.05, 0.05, 0.05);
     let span = (box.1 + Vec3(0.05, 0.05, 0.05)) - lo;
@@ -217,14 +217,15 @@ pub struct StrandSim {
     let want = dt * 60. * f32.from(groups[g].style.substeps);
     let count = i32.from(libc.ceilf(want - 0.001));
     groups[g].body.substeps = if count < 1 { 1u32 } else { u32.from(count) };
-    groups[g].body.moveAnchors(groups[g].frame);
-    groups[g].body.beginSteps(&uni workers, dt, Vec3(0., 0., 0.));
-    while groups[g].body.substepsLeft() > 0u32 {
-      groups[g].body.nextSubstep(&uni workers);
+    let gf = groups[g].frame;
+    groups.viewUni()[g].body.moveAnchors(gf);
+    groups.viewUni()[g].body.beginSteps(&uni workers, dt, Vec3(0., 0., 0.));
+    while groups.viewUni()[g].body.substepsLeft() > 0u32 {
+      groups.viewUni()[g].body.nextSubstep(&uni workers);
       self.followTheLeader(g);
       self.relax(g);
     }
-    groups[g].body.endSteps();
+    groups.viewUni()[g].body.endSteps();
   }
 
   // After each substep, FOLLOW THE LEADER (Muller, Kim, Chentanez, Mukherjee, Gross and Pettre 2012, "Simulation of Hair: Dynamic
@@ -234,14 +235,15 @@ pub struct StrandSim {
   // and in order, which a pass of the solver cannot do along a chain. The position change is not given to the velocity (the
   // solver has made it already), so it only removes error and puts no energy in.
   fn followTheLeader(self: &uni, g: usize) {
-    let b = &mut groups[g].body;
+    let grp = &uni groups.viewUni()[g];
+    let b = &uni grp.body;
     var s = 0usize;
-    while s < groups[g].strands.len() {
-      let st = groups[g].strands[s];
+    while s < grp.strands.len() {
+      let st = grp.strands[s];
       var j = 2usize;
       while j < st.count {
         let i = st.first + j;
-        let rest = (*groups[g].goalLocal[i] - *groups[g].goalLocal[i - 1usize]).length();
+        let rest = (*grp.goalLocal[i] - *grp.goalLocal[i - 1usize]).length();
         let lead = *b.pos[i - 1usize];
         let d = *b.pos[i] - lead;
         let len = d.length();
@@ -254,8 +256,9 @@ pub struct StrandSim {
 
   // After each substep: the fluid's drag on every free particle, and the style spring (impulses on the velocities)
   fn relax(self: &uni, g: usize) {
-    let b = &mut groups[g].body;
-    let style = groups[g].style;
+    let grp = &uni groups.viewUni()[g];
+    let b = &uni grp.body;
+    let style = grp.style;
     let h = b.substepSeconds();
     let fraction = f32.from(b.stepIndex) / f32.from(b.stepSubs);
     let frame = lerpTransform(&b.frameFrom, &b.frameTo, fraction);
@@ -264,8 +267,8 @@ pub struct StrandSim {
     let rho = medium.density;
     let width = 2. * style.dragRadius;
     var s = 0usize;
-    while s < groups[g].strands.len() {
-      let st = groups[g].strands[s];
+    while s < grp.strands.len() {
+      let st = grp.strands[s];
       var j = 2usize;
       while j < st.count {
         let i = st.first + j;
@@ -288,8 +291,8 @@ pub struct StrandSim {
         let kt = 0.04 * 0.5 * rho * style.dragCd * width * ell * along.length() / m;
         var dv = vperp * (1. - (-kappa * h).exp()) + along * (1. - (-kt * h).exp());
         // the style spring
-        let goal = frame.transformPoint(*groups[g].goalLocal[i]);
-        dv = dv + (goal - p) * (*groups[g].goalK[i] * h);
+        let goal = frame.transformPoint(*grp.goalLocal[i]);
+        dv = dv + (goal - p) * (*grp.goalK[i] * h);
         b.vel.set(i, v + dv);
         j = j + 1usize;
       }
