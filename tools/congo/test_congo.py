@@ -5563,11 +5563,12 @@ def built_cone_congo() -> Path:
         raise unittest.SkipTest(f"no conec at {congo.REPO_CONEC}: python test/run.py --build")
     if not _CONE_CONGO:
         # Built from a copy of the package in a folder of this process's own
-        # (row 1489): tools/congo/build/debug is the folder of every run in this
+        # (row 1489): tools/congo/build/debug is shared by every run in this
         # worktree, so two runs at once, or a run beside someone's own
-        # 'congo build', would write one congo.exe and its .old together
-        # inside the repository's git-ignored build/, because the Cone Congo finds
-        # its repository (conec, packages/) above its own executable
+        # 'congo build', would write the same congo.exe and .old. The folder
+        # sits in the git-ignored build/ of the repository, not in %TEMP%,
+        # because the Cone Congo finds its repository (conec, packages/)
+        # above its own executable.
         (congo.REPO / "build").mkdir(exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix="congo-cone-congo-", dir=congo.REPO / "build")).resolve()
         atexit.register(shutil.rmtree, work, ignore_errors=True)

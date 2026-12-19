@@ -1313,11 +1313,11 @@ python tools/congo/test_congo.py
 ```
 
 Each run is isolated, so several can run at once, in different worktrees or in
-one: it sets `CONGO_HOME` to a fresh temporary folder (removed at exit) before
+one. It sets `CONGO_HOME` to a fresh temporary folder (removed at exit) before
 any test, so `~/.congo` (`msvc-env.json`, `config.toml`, the caches) is neither
-read nor written, and the Cone Congo that two classes drive is built from a
-copy of `tools/congo` into a folder of its own under `build/`, not into the
-shared `tools/congo/build/debug`. `CONGO_HOME=<a fresh folder> python
+read nor written. The Cone Congo that two classes drive is built from a copy
+of `tools/congo` into a folder of its own under `build/`, not into the shared
+`tools/congo/build/debug`. `CONGO_HOME=<a fresh folder> python
 tools/congo/test_congo.py` also checks that the run left that folder as it was.
 
 The suite builds real programs in a temporary folder with the repository's `conec` (build
