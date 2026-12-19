@@ -59,7 +59,7 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
+    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
@@ -81,11 +81,14 @@ struct Closer is Sendable {
 }
 
 fn closeIt(c: Closer) u32 {
-  let to = c.out as *List[*OpCore];
+  // One holder: this thread. closeAcross lent 'byClose' to it as &uni (the address in 'out') and reads it
+  // only after joining this thread (line 116ff)
+  let raw = c.out as *List[*OpCore];
+  let to = raw as &uni List[*OpCore];
   if c.h.isNone() {
-    c.sh.closeMade(&mut *to);
+    c.sh.closeMade(to);
   } else {
-    c.sh.closeSocket(c.h, false, &mut *to);
+    c.sh.closeSocket(c.h, false, to);
   }
   0u32
 }

@@ -62,6 +62,13 @@ struct Session {
   // 'congo check': the top package is only checked, with conec's --check; nothing is
   // written for it, the cache is left alone, and what it imports is built as usual
   pub check: bool;
+  // cnmalloc (Windows): the package's [build] cnmalloc = false, its nocnmalloc
+  // tests, and the test or example program being built now (congo.py's
+  // cnmalloc_wanted)
+  pub cnPkgOff: bool;
+  pub cnSkip: List[String];
+  pub cnProgram: String;
+  pub cnLib: Path;                  // cn.lib, when this link takes it
   // 'congo doc': with check, the top package is read with conec's --docs, whose
   // JSON is written to this file; empty for every other command
   pub docs: String;
@@ -78,8 +85,14 @@ fn newSession(repo: &Path, reg: Registry, out: &Path, mode: &str, defines: &List
     lto: bool) Session {
   Session(repo.clone(), reg, out.clone(), String.from(mode), Dict[String, Path](),
     Dict[String, Path](), List[String](), List[String](), Path.from(""), false, noLinkerYet(),
-    copyStrings(defines), useCache, strip, lto, String(), false, String(),
-    Homes(out.clone(), Path.from(""), false, String()), Dict[String, String](), Dict[String, String]())
+    copyStrings(defines), useCache, strip, lto, String(), false, false, List[String](), String(), Path.from(""),
+    String(), Homes(out.clone(), Path.from(""), false, String()), Dict[String, String](), Dict[String, String]())
+}
+
+// A session builds the programs of pkg: its [build] settings decide cnmalloc
+fn takeCnmalloc(s: &mut Session, pkg: &Package) {
+  s.cnPkgOff = !pkg.cnmalloc;
+  s.cnSkip = copyStrings(&pkg.noCnmalloc);
 }
 
 // What a run remembers across the packages it tests (a Session's built and failed)
@@ -167,6 +180,7 @@ fn buildPackage(repo: &Path, pkg: Package, mode: &str, defines: &List[String], u
   let out = buildFolder(repo, &pkg, folder.view());
   let indexes = registryIndexes();
   var s = newSession(repo, readRegistry(folders, &indexes), &out, mode, defines, useCache, strip, lto);
+  takeCnmalloc(&mut s, &pkg);
   let top = s.reg.add(pkg);
   match build(&mut s, top) {
     case var Ok(ok) {
@@ -277,6 +291,7 @@ fn buildProgram(s: &mut Session, file: &Path, dest: &Path) Result[Path, String] 
     case let Err(e) { return Err[Path, String](e.clone()); }
   }
   let exeName = cat(pkg.name.view(), ".exe");
+  s.cnProgram = String.from(file.stem());
   let top = s.reg.add(pkg);
   match restore(&mut s.reg, top) {
     case is Ok {}
@@ -353,7 +368,8 @@ fn lonePackage(given: &Path) Result[Package, String] {
   }
   let folder = file.parent();
   Ok[Package, String](Package(name, String(), String.from("executable"), folder, file.clone(), true,
-    List[String](), List[Path](), List[String](), false, List[String](), List[String](), List[String]()))
+    List[String](), List[Path](), List[String](), false, List[String](), List[String](), List[String](),
+    true, List[String]()))
 }
 
 // Write the package's build description into out and compile the package
@@ -1131,6 +1147,12 @@ fn link(s: &mut Session, plan: &Plan, objs: &List[Path], exe: &Path, announce: b
   let ilkName = cat(exe.stem(), ".ilk");
   let ilk = exe.parent().join(ilkName.view());
   _ = fs.removeFile(&ilk);
+  var cn = Path.from("");
+  match cnmallocLib(s) {
+    case var Ok(ok) { cn <-> ok; }
+    case let Err(e) { return Err[void, String](e.clone()); }
+  }
+  s.cnLib = cn;
   var attempt = runLink(s, &objOrder, exe, &libraries, &paths);
   var again = String();
   // A link that failed the way a stale Visual Studio environment makes one
@@ -1277,6 +1299,9 @@ fn runLink(s: &mut Session, objOrder: &List[Path], exe: &Path, libraries: &List[
   // Release or debug, unless stripped, the link writes the objects' debug info into
   // a PDB beside the program, which a profiler or debugger reads for names and lines
   if !s.strip { command.push(String.from("/DEBUG")); }
+  // cnmalloc's shim last, where _LINK_ puts one: after the objects and conestd,
+  // before the default libraries
+  if !s.cnLib.isEmpty() { command.push(native(&s.cnLib)); }
   var changes = noChanges();
   s.linker.apply(&mut changes);
   var code = 0u32;

@@ -26,7 +26,8 @@ enum DclSpanKind {
     SpanDcl,          // A declaration: fn, global, type, alias, const, macro, module trait
     SpanExternBlock,  // 'extern { ... }': its items are its members, each a SpanDcl
     SpanMember,       // A member of a type's braces that is not a declaration of its own:
-                      // a field, a line of variants, a sibling 'use'
+                      // a field, one variant of an enum's list (each has its own span, so each
+                      // takes its own '///'), a sibling 'use'
     SpanActor,        // An 'actor': its node is the handle the module binds, its members the
                       // spans of its braces as written
     SpanActorTrait,   // An 'actor trait', the same
