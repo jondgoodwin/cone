@@ -3,42 +3,49 @@
 // It is how the protocol's tests run, and what the in-process pair puts in a
 // connection's path.
 
+/// Two connection cores joined by simulated links, stepped on a clock the caller moves.
 pub struct SimPair {
+  /// The first end.
   pub a: ConnectionCore;
+  /// The second end.
   pub b: ConnectionCore;
-  pub ab: LinkSim;               // a to b
-  pub ba: LinkSim;               // b to a
-  pub eventsA: List[CoreEvent];      // what a has heard, not yet taken
+  /// A to b.
+  pub ab: LinkSim;
+  /// B to a.
+  pub ba: LinkSim;
+  /// What a has heard, not yet taken.
+  pub eventsA: List[CoreEvent];
+  /// What b has heard, not yet taken.
   pub eventsB: List[CoreEvent];
 
-  // Two connections that begin at 'now', on a session both know, joined by
-  // links that do 'toB' to what a sends and 'toA' to what b sends
+  /// Two connections that begin at `now`, on a session both know, joined by
+  /// links that do `toB` to what a sends and `toA` to what b sends.
   pub fn make(cfg: NetConfig, toB: LinkConfig, toA: LinkConfig, seed: u64, now: Instant) SimPair {
     SimPair(ConnectionCore.make(cfg, 0x1122334455667788u64, now), ConnectionCore.make(cfg, 0x1122334455667788u64, now),
       LinkSim.make(toB, seed), LinkSim.make(toA, seed ^ 0xA5A5A5A5A5A5A5A5u64),
       List[CoreEvent](), List[CoreEvent]())
   }
 
-  // Everything that happens at 'now': packets that are due arrive, then each
-  // end is polled and what it sends goes into its link
-  pub fn step(self: &mut, now: Instant) {
+  /// Everything that happens at `now`: packets that are due arrive, then each
+  /// end is polled and what it sends goes into its link.
+  pub fn step(self: &uni, now: Instant) {
     var arrived = Packets();
-    ab.deliver(now, &mut arrived);
+    ab.deliver(now, &uni arrived);
     each p in arrived.drain() {
       let d = p.freeze();
-      b.receive(&d, now, &mut eventsB);
+      b.receive(&d, now, &uni eventsB);
     }
-    ba.deliver(now, &mut arrived);
+    ba.deliver(now, &uni arrived);
     each p in arrived.drain() {
       let d = p.freeze();
-      a.receive(&d, now, &mut eventsA);
+      a.receive(&d, now, &uni eventsA);
     }
     var out = Packets();
-    a.poll(now, &mut out, &mut eventsA);
+    a.poll(now, &uni out, &uni eventsA);
     each p in out.drain() {
       ab.send(now, p);
     }
-    b.poll(now, &mut out, &mut eventsB);
+    b.poll(now, &uni out, &uni eventsB);
     each p in out.drain() {
       ba.send(now, p);
     }

@@ -1,0 +1,78 @@
+// A borrow through 'Rc[Rwcell, T]' makes its guard's count only after both
+// checks (the count's overflow, the lock's), so the count is not stored and
+// restored round every borrow; what the count is for still holds. Each case
+// ends with the value finalized once, at the guard's end, however its owner
+// went:
+//
+// - replaced: the owner is assigned a new cell while a read guard lives; the
+//   old value dies when the guard does, after the last use, not at the assignment
+// - moved: the owner moves to another local while the guard lives
+// - nested: two read-only borrows of one cell at once, a third that may write
+//   after both are done, and the value finalized once
+// - written: a borrow that may write, its owner replaced
+//
+// Worked out by hand, in order:
+//   replaced: 'replaced 1' (the old value, read through the guard after its owner
+//   was replaced), 'final 1' (the guard's end), then 'final 2' (the new cell at
+//   the function's end); moved: 'moved 3', 'final 3'; nested: 'nested 9' (4 + 5),
+//   'nested 14' (after +5 through the writer), 'final 14'; written: 'written 8',
+//   'final 8', 'final 6'.
+
+mod region_lockperm_guard_order;
+
+import stdio use *;
+
+struct Point {
+  pub x: i32;
+  fn final(self: &uni) {
+    printStr("final ");
+    printInt(i64.from(x));
+    printStr("\n");
+  }
+}
+alias Cell = Rc[Rwcell, Point];
+
+fn show(what: &str, n: i32) {
+  printStr(what);
+  printStr(" ");
+  printInt(i64.from(n));
+  printStr("\n");
+}
+
+fn replaced() {
+  var p = Cell(1);
+  let r = &*p;
+  p = Cell(2);
+  show("replaced", r.x);
+}
+
+fn moved() {
+  let p = Cell(3);
+  let r = &*p;
+  let q = p;
+  show("moved", r.x);
+}
+
+fn nested() {
+  let p = Cell(4);
+  let a = &*p;
+  let b = &*p;
+  show("nested", a.x + b.x + 1);
+  (&mut *p).x += 10;
+  show("nested", (&*p).x);
+}
+
+fn written() {
+  var p = Cell(7);
+  let w = &mut *p;
+  w.x += 1;
+  p = Cell(6);
+  show("written", w.x);
+}
+
+fn main() {
+  replaced();
+  moved();
+  nested();
+  written();
+}

@@ -1,33 +1,50 @@
-// The memtrace package: the memory sink. It is a trace.Sink that wants the target "memory" and ADDS EVENTS UP BY
-// KEY in memory; it never writes an event by itself. Every 100 ms (by the clock of the events it is given) it
-// writes one JSON line, a sample, and at the program's end a totals block, to the file MEMTRACE_OUT names.
-// The schema of the kinds it takes is at the top of README.md; the report is tools/report.py.
+//! The memtrace package: the memory sink. It is a trace.Sink that wants the target "memory" and ADDS EVENTS UP BY
+//! KEY in memory; it never writes an event by itself. Every 100 ms (by the clock of the events it is given) it
+//! writes one JSON line, a sample, and at the program's end a totals block, to the file MEMTRACE_OUT names.
+//! The schema of the kinds it takes is at the top of README.md; the report is tools/report.py.
+//!
+//! ```cone
+//! import stdio use *;
+//! import memtrace;
+//!
+//! fn main() {
+//!   // does nothing unless MEMTRACE_OUT is set; CONE_TRACE=memory=trace turns events on
+//!   if memtrace.install() { printStr("installed\n"); } else { printStr("not installed\n"); }
+//! }
+//! ```
+//!
+//! With MEMTRACE_OUT set the package also installs itself when the program starts, so a program need only import it.
+//!
+//! ## The key
+//!
+//! (kind, elem, actor, inst): the kind's id, the event's elem field, the actor the event happened in (the
+//! context's cause, which the actors package sets to the actor's number; 0 outside an actor), and inst, which is
+//! the event's inst field for a kind whose name begins "pool." or "genpool." or "densepool." and 0 for every other
+//! kind (a collection's instances are many and short-lived: their lifetimes come from the make, grow and drop
+//! counts, not from tracking each). Under each key it keeps: count, sum and max of n, sum and max and last of aux
+//! (with the time of the last).
+//!
+//! ## Per thread
+//!
+//! Each thread that records owns a table of 2048 slots, made on its first event and never freed (a
+//! thread's counts outlive it). `record` touches only its own table: no lock, no atomic read-modify-write. A
+//! slot's key is written before its `used` flag is stored (release), so the sampler, which sums every thread's
+//! table into one merged table, never reads a half-made key; counters it reads while the owner adds to them may
+//! be a moment old, which a sample is. A thread's table that fills (above three quarters) folds new keys' actor
+//! into one overflow actor (all ones); one still full counts the event as dropped (the totals say how many).
+
+// Implementation notes, not part of the guide.
 //
-//   import memtrace;
-//   memtrace.install();            // does nothing unless MEMTRACE_OUT is set; CONE_TRACE=memory=trace turns events on
+// Its own storage cannot emit
 //
-// With MEMTRACE_OUT set the package also installs itself when the program starts, so a program need only import it.
-//
-// THE KEY. (kind, elem, actor, inst): the kind's id, the event's elem field, the actor the event happened in (the
-// context's cause, which the actors package sets to the actor's number; 0 outside an actor), and inst, which is
-// the event's inst field for a kind whose name begins "pool." or "genpool." or "densepool." and 0 for every other
-// kind (a collection's instances are many and short-lived: their lifetimes come from the make, grow and drop
-// counts, not from tracking each). Under each key it keeps: count, sum and max of n, sum and max and last of aux
-// (with the time of the last).
-//
-// PER THREAD. Each thread that records owns a table of 2048 slots, made on its first event and never freed (a
-// thread's counts outlive it). 'record' touches only its own table: no lock, no atomic read-modify-write. A
-// slot's key is written before its 'used' flag is stored (release), so the sampler, which sums every thread's
-// table into one merged table, never reads a half-made key; counters it reads while the owner adds to them may
-// be a moment old, which a sample is. A thread's table that fills (above three quarters) folds new keys' actor
-// into one overflow actor (all ones); one still full counts the event as dropped (the totals say how many).
-//
-// ITS OWN STORAGE CANNOT EMIT. Its tables, its merged table and its output buffer are RawBlocks blocks and the C
+// Its tables, its merged table and its output buffer are RawBlocks blocks and the C
 // library's stdio, which are below every region, and trace itself (which it imports, with core and libc) emits
 // nothing in the memory target. So no call it makes can reach a region's emit site. A thread-local flag also
-// stops 'record' being re-entered.
+// stops `record` being re-entered.
 //
-// ONE SAMPLER. The first 'record' that sees its event's time past the next sample's takes the sample lock and
+// One sampler
+//
+// The first `record` that sees its event's time past the next sample's takes the sample lock and
 // writes the sample; the others carry on. A sample holds each key whose count changed since the last. With no
 // events there are no samples; the totals block, at the end, holds every key.
 
@@ -113,9 +130,9 @@ struct State {
 let theState: Atomic[usize];
 let phaseKind: trace.Kind1[&str];
 
-// A phase mark, which a scenario writes where a phase of the run begins ("load", "idle", "second burst"): the
-// sink writes a sample first, so each phase's numbers end at its mark, then the mark; the report cuts by them.
-// Debug level, target "memory".
+/// A phase mark, which a scenario writes where a phase of the run begins ("load", "idle", "second burst"): the
+/// sink writes a sample first, so each phase's numbers end at its mark, then the mark; the report cuts by them.
+/// Debug level, target "memory".
 pub fn phase(text: &str) {
   phaseKind.emit(text);
 }
@@ -176,10 +193,12 @@ fn wantedByEnv() bool {
   readOut(&uni buf) > 0usize
 }
 
-// The sink
+/// The sink
 pub struct MemSink is trace.Sink {
+  /// The record tag the sink writes its events under.
   pub tag: u32;
 
+  /// Whether the sink wants events of the kind.
   pub fn enabled(self: &, k: &trace.Info) bool {
     if k.target != "memory" {
       return false;
@@ -202,6 +221,7 @@ pub struct MemSink is trace.Sink {
     true
   }
 
+  /// Writes the event to the memory trace.
   pub fn record(self: &, e: &trace.Event) {
     if inside {
       return;
@@ -211,6 +231,7 @@ pub struct MemSink is trace.Sink {
     inside = false;
   }
 
+  /// Writes out what the sink has buffered.
   pub fn flush(self: &) {
     inside = true;
     finish();
@@ -324,8 +345,8 @@ fn addrPut(st: *State, at: u64, cap: u64, birth: u64, grows: u64) {
   }
 }
 
-// Opens the file MEMTRACE_OUT names and installs the sink: false when it is not set, the file will not open, or
-// a sink is installed already. It makes no events itself; CONE_TRACE (or trace.setLevel("memory", ..)) turns them on
+/// Opens the file MEMTRACE_OUT names and installs the sink: false when it is not set, the file will not open, or
+/// a sink is installed already. It makes no events itself; CONE_TRACE (or trace.setLevel("memory", ..)) turns them on
 pub fn install() bool {
   var buf = Array[u8, 1024]() <- fill 0u8;
   if readOut(&uni buf) == 0usize {

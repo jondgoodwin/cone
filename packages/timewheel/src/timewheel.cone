@@ -1,165 +1,179 @@
-// The timewheel package: the timers of the async I/O runtime. An I/O loop
-// runs a great many timers and almost none of them fire: every connection
-// has an idle timeout, every request a deadline, and nearly all are
-// cancelled because what they guard happened in time. So arming and
-// cancelling one costs O(1), and firing may be up to a tick (a millisecond)
-// late. The few deadlines that must be on time (frame pacing, a fixed step)
-// are kept apart, in a small precise set the loop drives by the OS's
-// high-resolution timer. A program makes one call, "wake me at this time",
-// and the wheel decides which kind it is: anything due within a tick goes
-// precise by itself. It is pure data: no threads, no waits, no OS. The
-// completion loop (iocore, next) owns one per loop, waits in the OS until
-// nextExpiry, and turns what expired hands it into completions.
-//
-//   mod loop;
-//   import time use Duration, Instant, Clock;
-//   import collections use List;
-//   import timewheel use *;
-//
-//   fn main() {
-//     mut clock = Clock.synth();              // or Clock.real()
-//     mut w = Wheel.make(clock.now());
-//     imm id = w.insert(clock.now() + Duration.fromSeconds(30), 7u64);
-//     ... the operation finished in time ...
-//     w.cancel(id);                           // true: it will never fire
-//     mut out = List[Expiry]();
-//     // the loop: wait until w.nextExpiry(), then
-//     w.expired(clock.now(), &uni out);       // what fired, each once, in order
-//   }
-//
-//   Wheel.make(now)            an empty wheel, its time starting at now
-//   w.insert(at, token)        arm a timer for the Instant 'at', in lane 0:
-//                              a TimerId
-//   w.insertIn(lane, at, token)   the same in a lane, with its slop
-//   w.insertPrecise(at, token) arm one that fires on time, however far off
-//   w.cancel(id)               true if it was pending and now never fires;
-//                              false, doing nothing, if it fired or was
-//                              cancelled already
-//   w.isPending(id)  w.isPrecise(id)
-//   w.nextExpiry()             Some Instant the loop must next wake at, the
-//                              earlier of the two below; None, nothing armed
-//   w.nextPrecise()            Some earliest precise deadline: arm the
-//                              high-resolution timer for it
-//   w.nextTimeout()            Some next tick the wheel needs
-//   w.expired(now, out)        move time on to now and append every timer due
-//                              to out, an Expiry each: how many
-//   w.setSlop(lane, d)  w.slopOf(lane)            (LANES AND SLOP)
-//   w.now()  w.len()  w.isEmpty()  w.stats()
-//   tick(), tickNanos, levels, slotsPerLevel, lanes
-//
-//   TimerId.none()  id.isNone()  ==  !=
-//   Expiry: e.id, e.token, e.deadline (the Instant it was armed for)
-//
-// TWO KINDS OF TIMER. A timeout is a timer in the wheel: it fires at the
-// first tick at or after its deadline, so up to a tick late and never
-// early. A precise timer is in the precise set: it fires when expired is
-// given an instant at or after its deadline, to the nanosecond the loop
-// wakes. insert puts a deadline less than a tick after the wheel's now in
-// the precise set by itself, so one call serves both: what is far off can
-// be late by a tick, what is near cannot. insertPrecise keeps a far
-// deadline precise too, for a timer whose whole point is being on time.
-//
-// TIME. Every time here is a time.Instant, a monotonic count of
-// nanoseconds; deadlines are absolute, never durations (a caller with "5
-// seconds" adds it to now). The wheel's ticks are its start, the instant
-// make was given, plus whole milliseconds. The wheel's now is the latest
-// instant expired was given (or its start), and insert judges "within a
-// tick" against it, so the loop calls expired on every pass, as it would
-// anyway. Time does not go back: an instant before now is taken as now. A
-// deadline already past is precise, and due at the next call. Drive it by
-// time.Clock: the real clock, or a synthetic one for tests, which is how
-// every test here runs, to the nanosecond.
-//
-// THE WHEEL. Tokio's shape (Varghese and Lauck's hierarchical wheel): six
-// levels of 64 slots, a millisecond the bottom level's slot and each level's
-// slot 64 of the one below, so the levels span 64 ms, 4.1 s, 4.4 min, 4.7 h,
-// 12.4 days and 795 days. A timer goes in the level of the highest 6-bit
-// digit in which its tick differs from the wheel's, in the slot that digit
-// names; each level keeps a 64-bit word of which slots hold anything, so the
-// next occupied slot is a shift and a lowest-set-bit. When the wheel reaches
-// a slot above the bottom level, its timers move down (cascade), each at
-// most five times in its life; at the bottom they fire. They cascade rather
-// than expire in place (Linux's way, which lets a timer hours off fire
-// minutes late), so a timer fires within a tick of its deadline at any
-// range. A timer further off than 795 days waits in the top level's slot
-// for its digit, in a turn that is never after it, and is placed again from
-// there. Arming, cancelling and moving a timer down are O(1); a wake costs a
-// look at six words, and then the timers it fires or moves.
-//
-// THE PRECISE SET is a binary heap, by deadline: O(log n) to arm and to
-// cancel. It is meant to be small: frame pacing, a fixed step, and what
-// comes due within a tick.
-//
-// COST, measured by examples/bench.cone (release, an i7-13700HX), per timer:
-// arming about 31 ns; cancelling about 6 ns in the order armed and 34 ns
-// scrambled; firing, each timer 1 to 30 s off and the loop waking every
-// millisecond, about 200 ns with a million pending and 75 ns with 100,000
-// (the difference is cache misses: a timer's entry is touched at each level
-// it passes through, and a million entries are 56 MB); the design's mix,
-// 100,000 armed and 99% cancelled, about 45 ns each, all told; a wake with
-// nothing due about 18 ns; a precise timer armed and cancelled with 1,000 in
-// the set, about 25 ns.
-//
-// WAKING. nextExpiry is what the loop's wait is bounded by: the precise
-// set's earliest deadline, or the next tick the wheel needs, whichever is
-// sooner. The wheel's answer is never later than the timer it is for, but
-// may be earlier: the start of a high-level slot, where its timers move down
-// and none fires (a timer an hour off costs the loop a few such wakes in its
-// life). nextPrecise is what the loop arms the high-resolution waitable
-// timer for, since the OS's ordinary wait is only as fine as its tick (up
-// to 15.6 ms on Windows); nextTimeout is the wheel's alone.
-//
-// FIRING. expired(now, out) delivers every timer due by now exactly once:
-// the precise set's whose deadline is at or before now, and the wheel's
-// whose tick (after its lane's slop) is. Those one call delivers come in
-// deadline order, ties in the order they were armed; across calls, a
-// precise timer may come before a timeout with an earlier deadline whose
-// tick had not come. A delivered timer is gone: its id is no longer pending,
-// and cancelling it does nothing and says so. Nothing is ever delivered
-// twice, and nothing cancelled is ever delivered.
-//
-// LANES AND SLOP. A timer goes in one of 8 lanes (insert uses lane 0). A
-// lane's slop is how much later than its tick its timers may fire, in whole
-// ticks: each is rounded up to the next multiple of the slop on the wheel's
-// grid, so timers within one slop of one another fire in one wake (Pony's
-// slop, and Linux's timer slack). A background lane's idle timeouts can take
-// a generous slop; a lane serving frames none. Every lane starts with none,
-// and a slop under two ticks is none. Changing a lane's slop moves no timer
-// already armed. Slop never makes a timer precise or early, and the precise
-// set has none.
-//
-// IDS. A TimerId names an entry and which of its occupants it was armed as
-// (a generation), so an id of a timer that fired or was cancelled never
-// names the timer armed in its entry later: cancelling it finds nothing. A
-// generation is 32 bits; one entry would have to be reused 2^32 times
-// while an old id was kept for that to go wrong. TimerId.none() names
-// nothing. A token is plain data, a u64 the wheel hands back and never
-// reads: the loop decides what it means (an operation to cancel, a
-// message to send); the wheel knows nothing of actors or operations.
-//
-// Not here yet: repeating timers, with a policy for ticks missed while the
-// loop was busy (a later PR); the high-resolution timer itself and its
-// association with the completion port (iocore's); a timeout on an
-// operation (iocore's: a timer whose token, when it fires, asks for that
-// operation's cancel).
-//
-// What is Windows-only: nothing. It calls no OS; its blocks come from the C
-// allocator.
-//
-// How it is built. Every timer is an entry in one block of entries, reused
-// through a free list and grown by doubling; a TimerId is an entry's index
-// and generation. A slot's timers are a doubly linked list through their
-// entries, by index, so a cancel unlinks one in O(1) and clears its slot's
-// bit if the slot empties. A slot reached is detached whole, and each of
-// its timers fires or is placed again relative to the slot's tick. The
-// precise set's heap is a block of entry indexes, each entry knowing its
-// place in it. What one call of expired fires is gathered in a block the
-// wheel keeps, put in deadline order (one pass when it already is, which is
-// usual; insertion sort of runs of 16, then merging, when not), and copied
-// to out. A word's lowest and highest set bits are found by its
-// trailingZeros and leadingZeros, an instruction each. The Wheel is
-// Sendable on trust, as a List is: it holds raw pointers only to blocks it
-// owns, so it may be made on one thread and handed to the loop's.
+//! The timewheel package: the timers of the async I/O runtime. An I/O loop
+//! runs a great many timers and almost none of them fire: every connection
+//! has an idle timeout, every request a deadline, and nearly all are
+//! cancelled because what they guard happened in time. So arming and
+//! cancelling one costs O(1), and firing may be up to a tick (a millisecond)
+//! late. The few deadlines that must be on time (frame pacing, a fixed step)
+//! are kept apart, in a small precise set the loop drives by the OS's
+//! high-resolution timer. A program makes one call, "wake me at this time",
+//! and the wheel decides which kind it is: anything due within a tick goes
+//! precise by itself. It is pure data: no threads, no waits, no OS. The
+//! completion loop (iocore, next) owns one per loop, waits in the OS until
+//! nextExpiry, and turns what expired hands it into completions.
+//!
+//! ```cone
+//! mod loop;
+//! import stdio use *;
+//! import time use Duration, Instant, Clock;
+//! import collections use List;
+//! import timewheel use *;
+//!
+//! fn main() {
+//!   var clock = Clock.synth();              // or Clock.real()
+//!   var w = Wheel.make(clock.now());
+//!   let id = w.insert(clock.now() + Duration.fromSeconds(30i64), 7u64);
+//!   let id2 = w.insert(clock.now() + Duration.fromSeconds(1i64), 8u64);
+//!   _ = w.cancel(id);                       // true: it will never fire
+//!   var out = List[Expiry]();
+//!   // the loop: wait until w.nextExpiry(), then
+//!   w.expired(clock.now() + Duration.fromSeconds(2i64), &uni out);   // what fired, each once, in order
+//!   printUInt(u64.from(out.len())); printStr(" fired\n");
+//! }
+//! ```
+//!
+//! The calls, with `w` a wheel:
+//!
+//! ```text
+//! Wheel.make(now)            an empty wheel, its time starting at now
+//! w.insert(at, token)        arm a timer for the Instant `at`, in lane 0:
+//!                            a TimerId
+//! w.insertIn(lane, at, token)   the same in a lane, with its slop
+//! w.insertPrecise(at, token) arm one that fires on time, however far off
+//! w.cancel(id)               true if it was pending and now never fires;
+//!                            false, doing nothing, if it fired or was
+//!                            cancelled already
+//! w.isPending(id)  w.isPrecise(id)
+//! w.nextExpiry()             Some Instant the loop must next wake at, the
+//!                            earlier of the two below; None, nothing armed
+//! w.nextPrecise()            Some earliest precise deadline: arm the
+//!                            high-resolution timer for it
+//! w.nextTimeout()            Some next tick the wheel needs
+//! w.expired(now, out)        move time on to now and append every timer due
+//!                            to out, an Expiry each: how many
+//! w.setSlop(lane, d)  w.slopOf(lane)            (LANES AND SLOP)
+//! w.now()  w.len()  w.isEmpty()  w.stats()
+//! tick(), tickNanos, levels, slotsPerLevel, lanes
+//!
+//! TimerId.none()  id.isNone()  ==  !=
+//! Expiry: e.id, e.token, e.deadline (the Instant it was armed for)
+//! ```
+//!
+//! ## Two kinds of timer
+//!
+//! A timeout is a timer in the wheel: it fires at the
+//! first tick at or after its deadline, so up to a tick late and never
+//! early. A precise timer is in the precise set: it fires when expired is
+//! given an instant at or after its deadline, to the nanosecond the loop
+//! wakes. insert puts a deadline less than a tick after the wheel's now in
+//! the precise set by itself, so one call serves both: what is far off can
+//! be late by a tick, what is near cannot. insertPrecise keeps a far
+//! deadline precise too, for a timer whose whole point is being on time.
+//!
+//! TIME. Every time here is a time.Instant, a monotonic count of
+//! nanoseconds; deadlines are absolute, never durations (a caller with "5
+//! seconds" adds it to now). The wheel's ticks are its start, the instant
+//! make was given, plus whole milliseconds. The wheel's now is the latest
+//! instant expired was given (or its start), and insert judges "within a
+//! tick" against it, so the loop calls expired on every pass, as it would
+//! anyway. Time does not go back: an instant before now is taken as now. A
+//! deadline already past is precise, and due at the next call. Drive it by
+//! time.Clock: the real clock, or a synthetic one for tests, which is how
+//! every test here runs, to the nanosecond.
+//!
+//! ## The wheel
+//!
+//! Tokio's shape (Varghese and Lauck's hierarchical wheel): six
+//! levels of 64 slots, a millisecond the bottom level's slot and each level's
+//! slot 64 of the one below, so the levels span 64 ms, 4.1 s, 4.4 min, 4.7 h,
+//! 12.4 days and 795 days. A timer goes in the level of the highest 6-bit
+//! digit in which its tick differs from the wheel's, in the slot that digit
+//! names; each level keeps a 64-bit word of which slots hold anything, so the
+//! next occupied slot is a shift and a lowest-set-bit. When the wheel reaches
+//! a slot above the bottom level, its timers move down (cascade), each at
+//! most five times in its life; at the bottom they fire. They cascade rather
+//! than expire in place (Linux's way, which lets a timer hours off fire
+//! minutes late), so a timer fires within a tick of its deadline at any
+//! range. A timer further off than 795 days waits in the top level's slot
+//! for its digit, in a turn that is never after it, and is placed again from
+//! there. Arming, cancelling and moving a timer down are O(1); a wake costs a
+//! look at six words, and then the timers it fires or moves.
+//!
+//! THE PRECISE SET is a binary heap, by deadline: O(log n) to arm and to
+//! cancel. It is meant to be small: frame pacing, a fixed step, and what
+//! comes due within a tick.
+//!
+//! COST, measured by examples/bench.cone (release, an i7-13700HX), per timer:
+//! arming about 31 ns; cancelling about 6 ns in the order armed and 34 ns
+//! scrambled; firing, each timer 1 to 30 s off and the loop waking every
+//! millisecond, about 200 ns with a million pending and 75 ns with 100,000
+//! (the difference is cache misses: a timer's entry is touched at each level
+//! it passes through, and a million entries are 56 MB); the design's mix,
+//! 100,000 armed and 99% cancelled, about 45 ns each, all told; a wake with
+//! nothing due about 18 ns; a precise timer armed and cancelled with 1,000 in
+//! the set, about 25 ns.
+//!
+//! WAKING. nextExpiry is what the loop's wait is bounded by: the precise
+//! set's earliest deadline, or the next tick the wheel needs, whichever is
+//! sooner. The wheel's answer is never later than the timer it is for, but
+//! may be earlier: the start of a high-level slot, where its timers move down
+//! and none fires (a timer an hour off costs the loop a few such wakes in its
+//! life). nextPrecise is what the loop arms the high-resolution waitable
+//! timer for, since the OS's ordinary wait is only as fine as its tick (up
+//! to 15.6 ms on Windows); nextTimeout is the wheel's alone.
+//!
+//! FIRING. expired(now, out) delivers every timer due by now exactly once:
+//! the precise set's whose deadline is at or before now, and the wheel's
+//! whose tick (after its lane's slop) is. Those one call delivers come in
+//! deadline order, ties in the order they were armed; across calls, a
+//! precise timer may come before a timeout with an earlier deadline whose
+//! tick had not come. A delivered timer is gone: its id is no longer pending,
+//! and cancelling it does nothing and says so. Nothing is ever delivered
+//! twice, and nothing cancelled is ever delivered.
+//!
+//! ## Lanes and slop
+//!
+//! A timer goes in one of 8 lanes (insert uses lane 0). A
+//! lane's slop is how much later than its tick its timers may fire, in whole
+//! ticks: each is rounded up to the next multiple of the slop on the wheel's
+//! grid, so timers within one slop of one another fire in one wake (Pony's
+//! slop, and Linux's timer slack). A background lane's idle timeouts can take
+//! a generous slop; a lane serving frames none. Every lane starts with none,
+//! and a slop under two ticks is none. Changing a lane's slop moves no timer
+//! already armed. Slop never makes a timer precise or early, and the precise
+//! set has none.
+//!
+//! IDS. A TimerId names an entry and which of its occupants it was armed as
+//! (a generation), so an id of a timer that fired or was cancelled never
+//! names the timer armed in its entry later: cancelling it finds nothing. A
+//! generation is 32 bits; one entry would have to be reused 2^32 times
+//! while an old id was kept for that to go wrong. TimerId.none() names
+//! nothing. A token is plain data, a u64 the wheel hands back and never
+//! reads: the loop decides what it means (an operation to cancel, a
+//! message to send); the wheel knows nothing of actors or operations.
+//!
+//! Not here yet: repeating timers, with a policy for ticks missed while the
+//! loop was busy (a later PR); the high-resolution timer itself and its
+//! association with the completion port (iocore's); a timeout on an
+//! operation (iocore's: a timer whose token, when it fires, asks for that
+//! operation's cancel).
+//!
+//! What is Windows-only: nothing. It calls no OS; its blocks come from the C
+//! allocator.
+//!
+//! How it is built. Every timer is an entry in one block of entries, reused
+//! through a free list and grown by doubling; a TimerId is an entry's index
+//! and generation. A slot's timers are a doubly linked list through their
+//! entries, by index, so a cancel unlinks one in O(1) and clears its slot's
+//! bit if the slot empties. A slot reached is detached whole, and each of
+//! its timers fires or is placed again relative to the slot's tick. The
+//! precise set's heap is a block of entry indexes, each entry knowing its
+//! place in it. What one call of expired fires is gathered in a block the
+//! wheel keeps, put in deadline order (one pass when it already is, which is
+//! usual; insertion sort of runs of 16, then merging, when not), and copied
+//! to out. A word's lowest and highest set bits are found by its
+//! trailingZeros and leadingZeros, an instruction each. The Wheel is
+//! Sendable on trust, as a List is: it holds raw pointers only to blocks it
+//! owns, so it may be made on one thread and handed to the loop's.
 
 mod timewheel;
 
@@ -171,14 +185,15 @@ import collections use List;
 // Constants
 // ---------------------------------------------------------------------------
 
-// The wheel's tick, in nanoseconds: one millisecond
+/// The wheel's tick, in nanoseconds: one millisecond
 pub const tickNanos = 1000000i64;
 
-// Levels of the wheel, and slots in each
+/// Levels of the wheel, and slots in each
 pub const levels = 6u32;
+/// How many slots each level of the wheel has.
 pub const slotsPerLevel = 64u32;
 
-// Lanes: each has its own slop
+/// Lanes: each has its own slop
 pub const lanes = 8u32;
 
 const slotBits = 6u64;
@@ -201,7 +216,7 @@ const stFree = 0u32;
 const stWheel = 1u32;
 const stPrecise = 2u32;
 
-// The wheel's tick as a Duration
+/// The wheel's tick as a Duration
 pub fn tick() Duration { Duration.fromNanos(tickNanos) }
 
 // ---------------------------------------------------------------------------
@@ -227,23 +242,29 @@ fn levelFor(elapsed: u64, when: u64) u64 {
 // TimerId, Expiry, Stats
 // ---------------------------------------------------------------------------
 
-// A timer, as the one occupant of an entry it was when it was armed
+/// A timer, as the one occupant of an entry it was when it was armed
 pub struct TimerId is Eq {
   index: u32;
   gen: u32;
 
-  // A timer id naming no timer: cancelling it does nothing
+  /// A timer id naming no timer: cancelling it does nothing
   pub fn none() TimerId { TimerId(noEntry, 0u32) }
+  /// Whether this is the id that names no timer.
   pub fn isNone(self) bool { gen == 0u32 }
 
+  /// Whether the two ids name the same timer.
   pub fn `==`(self: &, o: &TimerId) bool { index == o.index && gen == o.gen }
+  /// Whether the two ids name different timers.
   pub fn `!=`(self, o: TimerId) bool { index != o.index || gen != o.gen }
 }
 
-// A timer that has fired: which, its token, and the deadline it was armed for
+/// A timer that has fired: which, its token, and the deadline it was armed for
 pub struct Expiry {
+  /// The timer that fired.
   pub id: TimerId;
+  /// The token the timer was armed with.
   pub token: u64;
+  /// The deadline the timer was armed for.
   pub deadline: Instant;
   seq: u64;
 }
@@ -315,16 +336,24 @@ fn sortExpiries(p: *Expiry, spare: *Expiry, n: usize) {
   }
 }
 
-// A wheel's counters
+/// A wheel's counters
 pub struct Stats {
-  pub pending: u64;         // timers armed and not yet fired or cancelled
-  pub pendingPrecise: u64;  // of them, in the precise set
-  pub armed: u64;           // timers ever armed
-  pub armedPrecise: u64;    // of them, put in the precise set
-  pub cancelled: u64;       // cancelled before firing
-  pub fired: u64;           // delivered by expired
-  pub cascaded: u64;        // times a timer moved down a level
-  pub wakes: u64;           // calls of expired that delivered at least one
+  /// timers armed and not yet fired or cancelled
+  pub pending: u64;
+  /// of them, in the precise set
+  pub pendingPrecise: u64;
+  /// timers ever armed
+  pub armed: u64;
+  /// of them, put in the precise set
+  pub armedPrecise: u64;
+  /// cancelled before firing
+  pub cancelled: u64;
+  /// delivered by expired
+  pub fired: u64;
+  /// times a timer moved down a level
+  pub cascaded: u64;
+  /// calls of expired that delivered at least one
+  pub wakes: u64;
 }
 
 // ---------------------------------------------------------------------------
@@ -336,14 +365,23 @@ pub struct Stats {
 // its slot (level * 64 + slot) in the wheel, or its index in the precise
 // set's heap. 'gen' counts the occupants the entry has had.
 struct Entry {
-  pub at: i64;      // the deadline, the Instant's nanoseconds
-  pub fire: u64;    // the tick it fires at, in the wheel
+  /// the deadline, the Instant's nanoseconds
+  pub at: i64;
+  /// the tick it fires at, in the wheel
+  pub fire: u64;
+  /// The token the timer was armed with.
   pub token: u64;
-  pub seq: u64;     // the order armed, for ties
+  /// the order armed, for ties
+  pub seq: u64;
+  /// The index of the next entry in the slot's list.
   pub next: u32;
+  /// The index of the previous entry in the slot's list.
   pub prev: u32;
+  /// The entry's generation, which a stale [`TimerId`] fails to match.
   pub gen: u32;
+  /// Whether the entry is free or armed.
   pub state: u32;
+  /// The slot the entry is filed in.
   pub pos: u32;
 }
 
@@ -351,6 +389,7 @@ struct Entry {
 // Wheel
 // ---------------------------------------------------------------------------
 
+/// A hierarchical timing wheel: arms timers with deadlines and says which have expired as time moves on.
 pub struct Wheel is Sendable {
   origin: i64;                  // nanoseconds of tick 0
   nowNs: i64;                   // the latest instant expired was given
@@ -387,7 +426,7 @@ pub struct Wheel is Sendable {
   maxGen: u32;                  // the highest generation any entry has had
   epoch: u32;                   // the generation a new entry starts at: above every one before a shrink
 
-  // An empty wheel whose time starts at now
+  /// An empty wheel whose time starts at now
   pub fn make(now: Instant) Wheel {
     Wheel(now.nanos(), now.nanos(), 0u64,
       null, 0u32, 0u32, noEntry, 0u32,
@@ -401,25 +440,28 @@ pub struct Wheel is Sendable {
       1u32, 1u32)
   }
 
-  // The latest instant expired was given, or the one it was made at
+  /// The latest instant expired was given, or the one it was made at
   pub fn now(self: &) Instant { Instant.fromNanos(nowNs) }
 
-  // How many timers are pending
+  /// How many timers are pending
   pub fn len(self: &) usize { usize.from(live) }
+  /// Whether no timer is armed.
   pub fn isEmpty(self: &) bool { live == 0u32 }
 
+  /// The wheel's counts so far, as a [`Stats`].
   pub fn stats(self: &) Stats {
     Stats(u64.from(live), u64.from(heapLen), armed, armedPrecise, cancelled,
       fired, cascaded, wakes)
   }
 
-  // A lane's slop: a timer in it may fire this much late, so that timers
-  // close together fire in one wake. Whole ticks; less than two is none
+  /// A lane's slop: a timer in it may fire this much late, so that timers
+  /// close together fire in one wake. Whole ticks; less than two is none
   pub fn setSlop(self: &uni, lane: u32, d: Duration) {
     assert(lane < lanes, "a lane is below timewheel.lanes");
     let t = d.nanos() / tickNanos;
     slop[usize.from(lane)] = if t < 0i64 {0u64} else {u64.from(t)};
   }
+  /// How far past its deadline a timer of that level may fire, as the level's slot width.
   pub fn slopOf(self: &, lane: u32) Duration {
     assert(lane < lanes, "a lane is below timewheel.lanes");
     Duration.fromNanos(i64.from(slop[usize.from(lane)]) * tickNanos)
@@ -427,15 +469,15 @@ pub struct Wheel is Sendable {
 
   // ----- Arming and cancelling -----
 
-  // Arm a timer for 'at', in lane 0. It is a timeout in the wheel, firing up
-  // to a tick late, unless 'at' is less than a tick after now, when it goes
-  // in the precise set and fires on time
+  /// Arm a timer for `at`, in lane 0. It is a timeout in the wheel, firing up
+  /// to a tick late, unless `at` is less than a tick after now, when it goes
+  /// in the precise set and fires on time
   pub fn insert(self: &mut, at: Instant, token: u64) TimerId {
     self.insertIn(0u32, at, token)
   }
 
-  // Arm a timer for 'at' in a lane, which may make it fire later by up to
-  // the lane's slop
+  /// Arm a timer for `at` in a lane, which may make it fire later by up to
+  /// the lane's slop
   pub fn insertIn(self: &mut, lane: u32, at: Instant, token: u64) TimerId {
     assert(lane < lanes, "a lane is below timewheel.lanes");
     let ns = at.nanos();
@@ -452,8 +494,8 @@ pub struct Wheel is Sendable {
     self.idOf(i)
   }
 
-  // Arm a timer that fires on time, however far off: it goes in the precise
-  // set, which the loop drives by the high-resolution timer
+  /// Arm a timer that fires on time, however far off: it goes in the precise
+  /// set, which the loop drives by the high-resolution timer
   pub fn insertPrecise(self: &mut, at: Instant, token: u64) TimerId {
     let i = self.alloc(at.nanos(), token);
     self.heapPush(i);
@@ -462,8 +504,8 @@ pub struct Wheel is Sendable {
     self.idOf(i)
   }
 
-  // Cancel a timer: true if it was pending and now never fires; false, and
-  // nothing done, if it has fired or been cancelled already
+  /// Cancel a timer: true if it was pending and now never fires; false, and
+  /// nothing done, if it has fired or been cancelled already
   pub fn cancel(self: &mut, id: TimerId) bool {
     if !self.isPending(id) { return false; }
     let i = id.index;
@@ -475,24 +517,25 @@ pub struct Wheel is Sendable {
     true
   }
 
-  // Whether a timer is armed and has neither fired nor been cancelled
+  /// Whether a timer is armed and has neither fired nor been cancelled
   pub fn isPending(self: &, id: TimerId) bool {
     if id.index >= high { return false; }
     let p = (ents + usize.from(id.index)) as &Entry;
     p.gen == id.gen && p.state != stFree
   }
 
-  // Whether a pending timer is in the precise set
+  /// Whether a pending timer is in the precise set
   pub fn isPrecise(self: &, id: TimerId) bool {
     self.isPending(id) && ((ents + usize.from(id.index)) as &Entry).state == stPrecise
   }
 
   // ----- When to wake -----
 
-  // When the loop must next call expired: the earlier of the next precise
-  // deadline and the next tick the wheel needs, or None with nothing armed.
-  // The wheel's is never later than the timer it is for; it may be earlier,
-  // a tick where a far timer moves down a level and nothing fires
+  /// When the loop must next call expired: the earlier of the next precise
+  /// deadline and the next tick the wheel needs, or None with nothing armed.
+  ///
+  /// The wheel's is never later than the timer it is for; it may be earlier,
+  /// a tick where a far timer moves down a level and nothing fires
   pub fn nextExpiry(self: &) Option[Instant] {
     let d = self.wheelNext();
     if heapLen == 0u32 {
@@ -506,14 +549,14 @@ pub struct Wheel is Sendable {
     Some[Instant](Instant.fromNanos(p))
   }
 
-  // The earliest deadline in the precise set, which the loop arms the
-  // high-resolution timer for; None when the set is empty
+  /// The earliest deadline in the precise set, which the loop arms the
+  /// high-resolution timer for; None when the set is empty
   pub fn nextPrecise(self: &) Option[Instant] {
     if heapLen == 0u32 { return None; }
     Some[Instant](Instant.fromNanos(((ents + usize.from(*(heap))) as &Entry).at))
   }
 
-  // The next tick the wheel needs, None when it holds nothing
+  /// The next tick the wheel needs, None when it holds nothing
   pub fn nextTimeout(self: &) Option[Instant] {
     let d = self.wheelNext();
     if d == noTick { return None; }
@@ -522,11 +565,13 @@ pub struct Wheel is Sendable {
 
   // ----- Firing -----
 
-  // Move time on to now, and append to out every timer due by then, each
-  // exactly once, in deadline order (ties in the order armed): precise
-  // timers whose deadline is at or before now, and timeouts whose tick (and
-  // lane's grid) is. Answers how many. An instant earlier than one already
-  // given is taken as that one: time does not go back
+  /// Move time on to now, and append to out every timer due by then, each
+  /// exactly once, in deadline order (ties in the order armed): precise
+  /// timers whose deadline is at or before now, and timeouts whose tick (and
+  /// lane's grid) is.
+  ///
+  /// Answers how many. An instant earlier than one already
+  /// given is taken as that one: time does not go back
   pub fn expired(self: &mut, now: Instant, out: &mut List[Expiry]) usize {
     if now.nanos() > nowNs { nowNs = now.nanos(); }
     let nowTick = u64.from((nowNs - origin) / tickNanos);

@@ -39,107 +39,157 @@
 // field it animates, directly, and ends. How effects combine is the author's
 // own formula over separate values.
 
+/// A count or length that never ends: use it as a repeat (`Anim.forever` does).
 pub const FOREVER = 1.0e30f;
 
+/// Whether a time or count is `FOREVER` (or as good as).
 pub fn isForever(x: f64) bool { x >= 1.0e29f64 }
 
+/// Each iteration runs forward.
 pub const DIR_NORMAL = 0u32;
+/// Each iteration runs backward.
 pub const DIR_REVERSE = 1u32;
+/// Iterations alternate, forward then backward.
 pub const DIR_ALTERNATE = 2u32;
 
+/// Outside its time an animator writes nothing.
 pub const HOLD_NONE = 0u32;
+/// After it ends an animator keeps writing its end value.
 pub const HOLD_END = 1u32;
+/// Before it begins (during its delay) an animator writes its start value.
 pub const HOLD_START = 2u32;
+/// Both `HOLD_START` and `HOLD_END`.
 pub const HOLD_BOTH = 3u32;
 
-// What a subtree holds, so a pass can skip what it cannot concern
+/// What a subtree holds, so a pass can skip what it cannot concern
 pub const F_STEPPED = 1u32;
+/// Flag of an `Anim`: the subtree holds a clip with markers, which raise events.
 pub const F_MARKERS = 2u32;
+/// Flag of an `Anim`: the subtree holds a node that captures the field's value when it begins (a transition, chase or spring with no `from`).
 pub const F_NEEDS_INIT = 4u32;
 
+/// How near its goal a spring's displacement and velocity must fall for it to count as settled: 0.0005 of the scale of its release.
 pub const SETTLE_EPS = 0.0005f;
 
-// How a chase approaches its goal
+/// How a chase approaches its goal
 pub const CHASE_EXP = 0u32;
+/// A chase that moves at a constant speed and stops on its goal.
 pub const CHASE_SPEED = 1u32;
 
+/// An animator as a value: a transition, keyframe clip, motion along a curve, chase, spring, or a group of other animators, with its timing (delay, repeat, direction, hold, rate). Nothing runs until `Animators.start` is given a copy. Build one with the constructors (`transition`, `keys`, `along`, `chase`, `spring`, `together`, `sequence` ...) and change it with the `with...` methods.
 pub enum Anim {
-  // the field a single-field kind animates, and its type
+  /// the field a single-field kind animates, and its type
   pub target: u32;
+  /// the property of the target the animator writes
   pub prop: u32;
+  /// the type of the value it writes (a `TK_` kind)
   pub vkind: u32;
-  // the length of one iteration; for a group, the end of its last member
+  /// the length of one iteration; for a group, the end of its last member
   pub dur: f32;
-  // how long it is active for: dur, except for a stepped kind (it lives until
-  // it is done, or for its life) and a group holding one
+  /// how long it is active for: dur, except for a stepped kind (it lives until
+  /// it is done, or for its life) and a group holding one
   pub life: f32;
+  /// the easing of progress through one iteration
   pub easing: Easing;
-  // the author named an easing; if not, starting the animator picks the default
-  // (linear if it repeats, cubic in-out if not) once
+  /// the author named an easing; if not, starting the animator picks the default
+  /// (linear if it repeats, cubic in-out if not) once
   pub easingSet: bool;
+  /// the space a colour is mixed in: linear light, or OKLab
   pub space: u32;
-  // timing
+  /// timing
   pub delay: f32;
+  /// the number of iterations (fractions allowed), or `FOREVER`
   pub repeat: f32;
+  /// which way iterations run: `DIR_NORMAL`, `DIR_REVERSE` or `DIR_ALTERNATE`
   pub direction: u32;
+  /// what it writes outside its active time: `HOLD_NONE` to `HOLD_BOTH`
   pub hold: u32;
+  /// the speed of its own clock: 1 normal, 2 twice as fast
   pub rate: f32;
-  // a registry stops the other running animators of the same exclusive group
-  // (0 for none) when this one starts
+  /// a registry stops the other running animators of the same exclusive group
+  /// (0 for none) when this one starts
   pub xgroup: u32;
-  // nodes in this subtree, and what it holds
+  /// nodes in this subtree, and what it holds
   pub size: usize;
+  /// what the subtree holds (`F_STEPPED`, `F_MARKERS`, `F_NEEDS_INIT`)
   pub flags: u32;
 
-  // from 'from' (or the field's value when it starts) to 'to'
+  /// from `from` (or the field's value when it starts) to `to`
   pub struct Transition {
+    /// true when `from` was given; false to start from the field's value
     pub hasFrom: bool;
+    /// the value to start from
     pub from: Value;
+    /// the value to end at
     pub to: Value;
   }
 
+  /// A keyframe clip's tracks, played as an animator.
   pub struct Keys {
+    /// the clip played
     pub clip: Clip;
   }
 
+  /// A point riding a curve, and optionally the rotation that faces its direction of travel.
   pub struct Along {
+    /// the path
     pub curve: Curve3;
+    /// the property that receives the facing rotation (0 for none)
     pub faceProp: u32;
+    /// true to move at one speed along the curve's length, false at the curve's parameter speed
     pub arc: bool;
-    // the heading (radians about +y) at each waypoint, unwound; empty to face
-    // the direction of travel
+    /// the heading (radians about +y) at each waypoint, unwound; empty to face
+    /// the direction of travel
     pub headings: List[f32];
   }
 
+  /// A field approaching a goal the host may move.
   pub struct Chase {
+    /// true when `from` was given
     pub hasFrom: bool;
+    /// the value to start from
     pub from: Value;
+    /// the first goal
     pub to: Value;
+    /// the time constant, seconds (in the time-constant mode)
     pub tau: f32;
+    /// the goal slot the host moves with `Animators.setGoal`
     pub slot: u32;
-    // CHASE_EXP (a time constant, tau) or CHASE_SPEED (a constant speed, 'speed' a second)
+    /// CHASE_EXP (a time constant, tau) or CHASE_SPEED (a constant speed, `speed` a second)
     pub mode: u32;
+    /// the constant speed, in value units a second (in the constant-speed mode)
     pub speed: f32;
-    // a constant-speed chase ends when it reaches its goal (else it stays, ready for a goal that moves)
+    /// a constant-speed chase ends when it reaches its goal (else it stays, ready for a goal that moves)
     pub endOnArrival: bool;
   }
 
+  /// A field moving as a damped spring towards a goal.
   pub struct Spring {
+    /// true when `from` was given
     pub hasFrom: bool;
+    /// the value to start from
     pub from: Value;
+    /// the first goal
     pub to: Value;
+    /// the damping ratio (1 is critical)
     pub zeta: f32;
+    /// the angular frequency, radians a second
     pub omega: f32;
+    /// the goal slot the host moves with `Animators.setGoal`
     pub slot: u32;
+    /// true to start with the velocity the field already had
     pub inheritVel: bool;
   }
 
+  /// Several animators timed together: `kids` and each one's start offset in the group's timeline.
   pub struct Group {
+    /// the members
     pub kids: List[Anim];
+    /// the start of each member in the group's timeline, seconds
     pub offs: List[f32];
   }
 
-  // A deep copy
+  /// A deep copy
   pub fn clone(self: &Anim) Anim {
     match self {
       case let Transition(t) {
@@ -176,21 +226,21 @@ pub enum Anim {
 
   // ---- the kinds ----
 
-  // 'target.prop' going to 'to' over 'dur' seconds, from whatever it holds when this starts
+  /// `target.prop` going to `to` over `dur` seconds, from whatever it holds when this starts
   pub fn transition(target: u32, prop: u32, to: Value, dur: f32) Anim {
     Transition(target, prop, to.kind, dur, dur, Easing.of(EASE_IN_OUT_CUBIC), false, SPACE_LINEAR, 0., 1., DIR_NORMAL,
       HOLD_END, 1., 0u32, 1usize, F_NEEDS_INIT, false, Value.rest(to.kind), to)
   }
 
-  // The same from a given value
+  /// The same from a given value
   pub fn transitionFrom(target: u32, prop: u32, from: Value, to: Value, dur: f32) Anim {
     Transition(target, prop, to.kind, dur, dur, Easing.of(EASE_IN_OUT_CUBIC), false, SPACE_LINEAR, 0., 1., DIR_NORMAL,
       HOLD_END, 1., 0u32, 1usize, 0u32, true, from, to)
   }
 
-  // The clip's tracks, linearly timed (the clip's own loop mode becomes
-  // repeat and direction: LOOP is repeat FOREVER, PINGPONG is repeat FOREVER,
-  // alternate)
+  /// The clip's tracks, linearly timed (the clip's own loop mode becomes
+  /// repeat and direction: LOOP is repeat FOREVER, PINGPONG is repeat FOREVER,
+  /// alternate)
   pub fn keys(clip: &Clip) Anim {
     let rep = if clip.mode == LOOP_LOOP || clip.mode == LOOP_PINGPONG { FOREVER } else { 1. };
     let dir = if clip.mode == LOOP_PINGPONG { DIR_ALTERNATE } else { DIR_NORMAL };
@@ -199,67 +249,67 @@ pub enum Anim {
       0u32, 1usize, fl, clip.clone())
   }
 
-  // One track of a property, as a clip of its own
+  /// One track of a property, as a clip of its own
   pub fn keysTrack(target: u32, prop: u32, track: &Track) Anim {
     var c = Clip.make("", LOOP_ONCE);
     c.addTrack(target, prop, track.clone());
     Anim.keys(&c)
   }
 
-  // A point riding 'curve' (target.prop, a Vec3) over 'dur' seconds. With
-  // 'byArcLength' it moves at one speed along the curve, else at the curve's
-  // parameter speed
+  /// A point riding `curve` (target.prop, a Vec3) over `dur` seconds. With
+  /// `byArcLength` it moves at one speed along the curve, else at the curve's
+  /// parameter speed
   pub fn along(target: u32, prop: u32, curve: &Curve3, dur: f32) Anim {
     Along(target, prop, TK_VEC3, dur, dur, Easing.of(EASE_IN_OUT_CUBIC), false, SPACE_LINEAR, 0., 1., DIR_NORMAL,
       HOLD_END, 1., 0u32, 1usize, 0u32, curve.clone(), 0u32, false, List[f32]())
   }
 
-  // STEPPED: target.prop approaching a goal (first 'goal'; the host moves it
-  // with Animators.setGoal on the animator's slot) within a time constant of
-  // 'tau' seconds: it covers 63% of what is left in every 'tau', whatever
-  // the frame rate. It never ends unless given a life with 'withLife'.
+  /// STEPPED: target.prop approaching a goal (first `goal`; the host moves it
+  /// with Animators.setGoal on the animator's slot) within a time constant of
+  /// `tau` seconds: it covers 63% of what is left in every `tau`, whatever
+  /// the frame rate. It never ends unless given a life with `withLife`.
   pub fn chase(target: u32, prop: u32, goal: Value, tau: f32) Anim {
     Chase(target, prop, goal.kind, FOREVER, FOREVER, Easing.linear(), true, SPACE_LINEAR, 0., 1., DIR_NORMAL, HOLD_END,
       1., 0u32, 1usize, F_STEPPED | F_NEEDS_INIT, false, Value.rest(goal.kind), goal, tau, 0u32, CHASE_EXP, 0., false)
   }
 
-  // The same, spelled by how long it takes to get within 1% of the way: the
-  // facerig way ('settle: 99% per seconds'). The time constant is seconds over
-  // ln 100.
+  /// The same, spelled by how long it takes to get within 1% of the way: the
+  /// facerig way (`settle: 99% per seconds`). The time constant is seconds over
+  /// ln 100.
   pub fn chaseSettle(target: u32, prop: u32, goal: Value, seconds: f32) Anim {
     Anim.chase(target, prop, goal, seconds / 4.6051702)
   }
 
-  // STEPPED: target.prop moving towards its goal at a constant speed, 'amount'
-  // per 'per' seconds, and stopping ON the goal (never past it). The speed is
-  // along the straight line to the goal in the value's own components (the
-  // length of the difference of a Vec2, Vec3 or Color; the angle in radians
-  // for a rotation, which turns along the great circle). A goal that moves is
-  // chased from where it is, at the same speed. It stays registered on its
-  // goal, ready for the goal to move (see 'endsOnArrival' to have it end).
+  /// STEPPED: target.prop moving towards its goal at a constant speed, `amount`
+  /// per `per` seconds, and stopping ON the goal (never past it). The speed is
+  /// along the straight line to the goal in the value's own components (the
+  /// length of the difference of a Vec2, Vec3 or Color; the angle in radians
+  /// for a rotation, which turns along the great circle). A goal that moves is
+  /// chased from where it is, at the same speed. It stays registered on its
+  /// goal, ready for the goal to move (see `endsOnArrival` to have it end).
   pub fn chaseSpeed(target: u32, prop: u32, goal: Value, amount: f32, per: f32) Anim {
     Chase(target, prop, goal.kind, FOREVER, FOREVER, Easing.linear(), true, SPACE_LINEAR, 0., 1., DIR_NORMAL, HOLD_END,
       1., 0u32, 1usize, F_STEPPED | F_NEEDS_INIT, false, Value.rest(goal.kind), goal, 0., 0u32, CHASE_SPEED,
       if per > 0. { amount / per } else { 0. }, false)
   }
 
-  // A damped spring (damping ratio zeta, angular frequency omega in radians a
-  // second) towards 'goal'. It carries the velocity the field had when it
-  // started (see withInheritVelocity), and ends when it has settled.
+  /// A damped spring (damping ratio zeta, angular frequency omega in radians a
+  /// second) towards `goal`. It carries the velocity the field had when it
+  /// started (see withInheritVelocity), and ends when it has settled.
   pub fn spring(target: u32, prop: u32, goal: Value, zeta: f32, omega: f32) Anim {
     Spring(target, prop, goal.kind, springSettle(zeta, omega, SETTLE_EPS), FOREVER, Easing.linear(), true, SPACE_LINEAR,
       0., 1., DIR_NORMAL, HOLD_END, 1., 0u32, 1usize, F_STEPPED | F_NEEDS_INIT, false, Value.rest(goal.kind), goal, zeta,
       omega, 0u32, true)
   }
 
-  // A spring given as a mass on a spring has it
+  /// A spring given as a mass on a spring has it
   pub fn springStiff(target: u32, prop: u32, goal: Value, stiffness: f32, damping: f32, mass: f32) Anim {
     Anim.spring(target, prop, goal, springZeta(stiffness, damping, mass), springOmegaOf(stiffness, mass))
   }
 
   // ---- modifiers: each takes the animator and returns it, for any kind ----
 
-  // Start from this value, not the field's (a transition, chase or spring)
+  /// Start from this value, not the field's (a transition, chase or spring)
   pub fn withFrom(var self: Anim, v: Value) Anim {
     match &uni self {
       case var Transition(t) { t.hasFrom = true; t.from = v; t.flags = t.flags & (F_STEPPED | F_MARKERS); }
@@ -270,28 +320,33 @@ pub enum Anim {
     self
   }
 
-  // An easing named by the author is kept, whatever else is set and in
-  // whatever order. With none named, starting the animator picks linear if it
-  // repeats (a count above one, or forever) and cubic in-out if not.
+  /// An easing named by the author is kept, whatever else is set and in
+  /// whatever order. With none named, starting the animator picks linear if it
+  /// repeats (a count above one, or forever) and cubic in-out if not.
   pub fn withEase(var self: Anim, id: u32) Anim { easing = Easing.of(id); easingSet = true; self }
+  /// Use easing `id` with its two parameters (an elastic's amplitude and period, a back's overshoot ...).
   pub fn withEaseParams(var self: Anim, id: u32, p0: f32, p1: f32) Anim {
     easing = Easing.withParams(id, p0, p1);
     easingSet = true;
     self
   }
+  /// Use this `Easing`.
   pub fn withEasing(var self: Anim, e: Easing) Anim { easing = e; easingSet = true; self }
+  /// Use no easing: progress is time.
   pub fn withLinear(var self: Anim) Anim { easing = Easing.linear(); easingSet = true; self }
+  /// Use a CSS cubic-bezier easing with these control points.
   pub fn withBezier(var self: Anim, x1: f32, y1: f32, x2: f32, y2: f32) Anim {
     easing = Easing.bezier(x1, y1, x2, y2);
     easingSet = true;
     self
   }
+  /// Mix colours in space `s` (`SPACE_LINEAR` or `SPACE_OKLAB`).
   pub fn withSpace(var self: Anim, s: u32) Anim { space = s; self }
 
-  // How long a stepped animator lives, in seconds
+  /// How long a stepped animator lives, in seconds
   pub fn withLife(var self: Anim, seconds: f32) Anim { dur = seconds; life = seconds; self }
 
-  // The goal slot a stepped animator reads setGoal from
+  /// The goal slot a stepped animator reads setGoal from
   pub fn withSlot(var self: Anim, s: u32) Anim {
     match &uni self {
       case var Chase(c) { c.slot = s; }
@@ -301,6 +356,7 @@ pub enum Anim {
     self
   }
 
+  /// A spring starts with the velocity its field had (true) or from rest (false), so a change of goal carries on smoothly.
   pub fn withInheritVelocity(var self: Anim, on: bool) Anim {
     match &uni self {
       case var Spring(sp) { sp.inheritVel = on; }
@@ -309,8 +365,8 @@ pub enum Anim {
     self
   }
 
-  // An along animator also writes the rotation facing the direction of travel
-  // (+Z forward, +Y up) to the property 'faceProp'
+  /// An along animator also writes the rotation facing the direction of travel
+  /// (+Z forward, +Y up) to the property `faceProp`
   pub fn facing(var self: Anim, prop: u32) Anim {
     match &uni self {
       case var Along(a) { a.faceProp = prop; a.headings.clear(); }
@@ -319,15 +375,15 @@ pub enum Anim {
     self
   }
 
-  // An along animator writes to 'prop' the rotation about +y that turns +Z to
-  // a heading of its own, not the direction of travel: 'headings' gives one
-  // (radians about +y, so +Z faces (sin h, cos h)) for each waypoint of the
-  // curve (its points, or every third control point of a Bezier chain). Each
-  // is taken the SHORT way round from the one before ('unwindHeadings'), and
-  // between waypoints the heading is a Catmull-Rom through them along the
-  // span's own parameter, so a rider can look at a view while the path goes
-  // elsewhere. The heading is a second field the same curve position drives,
-  // not a second animator.
+  /// An along animator writes to `prop` the rotation about +y that turns +Z to
+  /// a heading of its own, not the direction of travel: `headings` gives one
+  /// (radians about +y, so +Z faces (sin h, cos h)) for each waypoint of the
+  /// curve (its points, or every third control point of a Bezier chain). Each
+  /// is taken the SHORT way round from the one before (`unwindHeadings`), and
+  /// between waypoints the heading is a Catmull-Rom through them along the
+  /// span's own parameter, so a rider can look at a view while the path goes
+  /// elsewhere. The heading is a second field the same curve position drives,
+  /// not a second animator.
   pub fn facingHeadings(var self: Anim, prop: u32, headings: &List[f32]) Anim {
     match &uni self {
       case var Along(a) { a.faceProp = prop; a.headings = unwindHeadings(headings); }
@@ -336,9 +392,9 @@ pub enum Anim {
     self
   }
 
-  // A chase at constant speed ends when it reaches its goal and is removed,
-  // the field keeping the goal's value; else it stays registered on it. (A
-  // time-constant chase only approaches its goal, so it has nothing to end on.)
+  /// A chase at constant speed ends when it reaches its goal and is removed,
+  /// the field keeping the goal's value; else it stays registered on it. (A
+  /// time-constant chase only approaches its goal, so it has nothing to end on.)
   pub fn endsOnArrival(var self: Anim, on: bool) Anim {
     match &uni self {
       case var Chase(c) { c.endOnArrival = on; }
@@ -347,11 +403,11 @@ pub enum Anim {
     self
   }
 
-  // The speed rises as 1 - cos over the first 'seconds', is steady, and falls
-  // the same way over the last 'seconds' (see Easing.endRamps)
+  /// The speed rises as 1 - cos over the first `seconds`, is steady, and falls
+  /// the same way over the last `seconds` (see Easing.endRamps)
   pub fn withEndRamps(var self: Anim, seconds: f32) Anim { easing = Easing.endRamps(seconds); easingSet = true; self }
 
-  // An along animator moves at one speed along the curve
+  /// An along animator moves at one speed along the curve
   pub fn byArcLength(var self: Anim, on: bool) Anim {
     match &uni self {
       case var Along(a) { a.arc = on; }
@@ -360,20 +416,26 @@ pub enum Anim {
     self
   }
 
+  /// Wait `d` seconds before starting.
   pub fn withDelay(var self: Anim, d: f32) Anim { delay = d; self }
 
-  // The number of iterations (fractions allowed), or forever
+  /// The number of iterations (fractions allowed), or forever
   pub fn withRepeat(var self: Anim, n: f32) Anim { repeat = n; self }
+  /// Repeat without end.
   pub fn forever(var self: Anim) Anim { repeat = FOREVER; self }
+  /// Which way iterations run: `DIR_NORMAL`, `DIR_REVERSE` or `DIR_ALTERNATE`.
   pub fn withDirection(var self: Anim, d: u32) Anim { direction = d; self }
+  /// What to write outside the active time: `HOLD_NONE`, `HOLD_END`, `HOLD_START` or `HOLD_BOTH`.
   pub fn withHold(var self: Anim, h: u32) Anim { hold = h; self }
+  /// Run its clock at `r` times normal.
   pub fn withRate(var self: Anim, r: f32) Anim { rate = r; self }
 
-  // Starting this stops the running animators of the exclusive group 'g'
+  /// Starting this stops the running animators of the exclusive group `g`
   pub fn exclusive(var self: Anim, g: u32) Anim { xgroup = g; self }
 
   // ---- reading ----
 
+  /// Whether the animator (or a member) is stepped by the host: a chase, or a spring whose goal moves.
   pub fn isStepped(self: &Anim) bool {
     match self {
       case is Chase { true }
@@ -382,6 +444,7 @@ pub enum Anim {
     }
   }
 
+  /// Whether the animator is a group.
   pub fn isGroup(self: &Anim) bool {
     match self {
       case is Group { true }
@@ -389,13 +452,14 @@ pub enum Anim {
     }
   }
 
-  // Iterations: a stepped kind has one
+  /// Iterations: a stepped kind has one
   pub fn iterations(self: &Anim) f32 { if self.isStepped() { 1. } else { repeat } }
 
+  /// The clock's rate as a number, held above zero.
   pub fn rateOf(self: &Anim) f64 { if rate < 0.000001 { 0.000001f64 } else { f64.from(rate) } }
 
-  // The time it takes in its parent's timeline: delay, then the iterations at
-  // the rate (FOREVER if it has no end)
+  /// The time it takes in its parent's timeline: delay, then the iterations at
+  /// the rate (FOREVER if it has no end)
   pub fn span(self: &Anim) f64 {
     let d = f64.from(dur);
     let n = f64.from(self.iterations());
@@ -403,8 +467,8 @@ pub enum Anim {
     f64.from(delay) + d * n / self.rateOf()
   }
 
-  // The same, counting a stepped kind by how long it lives rather than how
-  // long it nominally takes
+  /// The same, counting a stepped kind by how long it lives rather than how
+  /// long it nominally takes
   pub fn lifeSpan(self: &Anim) f64 {
     let d = f64.from(life);
     let n = f64.from(self.iterations());
@@ -412,14 +476,14 @@ pub enum Anim {
     f64.from(delay) + d * n / self.rateOf()
   }
 
-  // The animator has no end
+  /// The animator has no end
   pub fn isEndless(self: &Anim) bool { isForever(self.span()) }
 
-  // How many animators the tree holds
+  /// How many animators the tree holds
   pub fn count(self: &Anim) usize { size }
 
-  // Where the i-th member of a group starts in the group's timeline (0 for
-  // an animator that is not a group, or an index past the end)
+  /// Where the i-th member of a group starts in the group's timeline (0 for
+  /// an animator that is not a group, or an index past the end)
   pub fn kidOffset(self: &Anim, i: usize) f32 {
     match self {
       case let Group(g) { if i < g.offs.len() { *g.offs[i] } else { 0. } }
@@ -428,12 +492,12 @@ pub enum Anim {
   }
 }
 
-// Pick the easing of every animator in the tree whose author named none:
-// linear if it repeats (more than one iteration, or forever), cubic in-out if
-// not. Done once, on the copy a registry starts, so it does not depend on the
-// order the author's calls were made in. A member of a repeated group is
-// judged by its own repeat.
-pub fn resolveDefaults(a: &mut Anim) {
+/// Pick the easing of every animator in the tree whose author named none:
+/// linear if it repeats (more than one iteration, or forever), cubic in-out if
+/// not. Done once, on the copy a registry starts, so it does not depend on the
+/// order the author's calls were made in. A member of a repeated group is
+/// judged by its own repeat.
+pub fn resolveDefaults(a: &uni Anim) {
   if !a.easingSet {
     a.easing = if a.repeat > 1. { Easing.linear() } else { Easing.of(EASE_IN_OUT_CUBIC) };
     a.easingSet = true;
@@ -441,7 +505,7 @@ pub fn resolveDefaults(a: &mut Anim) {
   match a {
     case var Group(g) {
       var i = 0usize;
-      while i < g.kids.len() { resolveDefaults(&mut g.kids[i]); i = i + 1usize; }
+      while i < g.kids.len() { resolveDefaults(&uni g.kids.viewUni()[i]); i = i + 1usize; }
     }
     else {}
   }
@@ -481,7 +545,7 @@ fn buildGroup(parts: &List[Anim], offs: &List[f32]) Anim {
     DIR_NORMAL, HOLD_END, 1., 0u32, size, flags, kids, koffs)
 }
 
-// All the parts at once; ends when the last ends
+/// All the parts at once; ends when the last ends
 pub fn together(parts: &List[Anim]) Anim {
   var offs = List[f32]();
   var i = 0usize;
@@ -489,7 +553,7 @@ pub fn together(parts: &List[Anim]) Anim {
   buildGroup(parts, &offs)
 }
 
-// Each part starts when the one before ends
+/// Each part starts when the one before ends
 pub fn sequence(parts: &List[Anim]) Anim {
   var offs = List[f32]();
   var t: f64 = 0.;
@@ -503,7 +567,7 @@ pub fn sequence(parts: &List[Anim]) Anim {
   buildGroup(parts, &offs)
 }
 
-// Each part starts 'lag' seconds after the one before
+/// Each part starts `lag` seconds after the one before
 pub fn stagger(parts: &List[Anim], lag: f32) Anim {
   var offs = List[f32]();
   var i = 0usize;
@@ -511,8 +575,8 @@ pub fn stagger(parts: &List[Anim], lag: f32) Anim {
   buildGroup(parts, &offs)
 }
 
-// Manim's lag ratio: each part starts the fraction 'ratio' of the way
-// through the one before (0 is together, 1 is a sequence)
+/// Manim's lag ratio: each part starts the fraction `ratio` of the way
+/// through the one before (0 is together, 1 is a sequence)
 pub fn lagged(parts: &List[Anim], ratio: f32) Anim {
   var offs = List[f32]();
   var cur: f64 = 0.;
@@ -528,7 +592,7 @@ pub fn lagged(parts: &List[Anim], ratio: f32) Anim {
   buildGroup(parts, &offs)
 }
 
-// Copies of 'parts' that are one exclusive group: starting one stops the others
+/// Copies of `parts` that are one exclusive group: starting one stops the others
 pub fn oneOf(parts: &List[Anim], g: u32) List[Anim] {
   var out = List[Anim]();
   var i = 0usize;
@@ -545,21 +609,30 @@ fn findName(names: &List[String], name: &str) i64 {
   -1i64
 }
 
-// A Timeline lays animators on a line the way GSAP's does: each is placed at
-// the end of what is there so far (add), at a time (addAt), with the last
-// one (addWith), after it (addAfter) or relative to a named label or to the
-// start or end of a named member (addAtLabel, addAtStartOf, addAtEndOf).
-// 'build' makes one group.
+/// A Timeline lays animators on a line the way GSAP's does: each is placed at
+/// the end of what is there so far (add), at a time (addAt), with the last
+/// one (addWith), after it (addAfter) or relative to a named label or to the
+/// start or end of a named member (addAtLabel, addAtStartOf, addAtEndOf).
+/// `build` makes one group.
 pub struct Timeline {
+  /// the animators placed
   pub items: List[Anim];
+  /// the start of each, seconds
   pub offs: List[f32];
+  /// the name of each member ("" for none)
   pub itemNames: List[String];
+  /// the labels' names
   pub labelNames: List[String];
+  /// the labels' times, seconds
   pub labelTimes: List[f32];
+  /// the start of the member added last
   pub lastStart: f64;
+  /// the end of the member added last
   pub lastEnd: f64;
+  /// the end of everything placed so far
   pub end: f64;
 
+  /// An empty timeline.
   pub fn make() Timeline {
     Timeline(List[Anim](), List[f32](), List[String](), List[String](), List[f32](),
       0., 0., 0.)
@@ -576,12 +649,16 @@ pub struct Timeline {
     if self.lastEnd > self.end { self.end = self.lastEnd; }
   }
 
+  /// Place `a` at the end of what is there so far.
   pub fn add(var self, a: &Anim) Timeline { let at = self.end; self.place(a, at); self }
+  /// Place `a` at time `t` seconds.
   pub fn addAt(var self, a: &Anim, t: f32) Timeline { self.place(a, f64.from(t)); self }
+  /// Place `a` `off` seconds after the start of the one added last.
   pub fn addWith(var self, a: &Anim, off: f32) Timeline { let at = self.lastStart + f64.from(off); self.place(a, at); self }
+  /// Place `a` `off` seconds after the end of the one added last.
   pub fn addAfter(var self, a: &Anim, off: f32) Timeline { let at = self.lastEnd + f64.from(off); self.place(a, at); self }
 
-  // At a label's time plus 'off'; an unknown label is time 0
+  /// At a label's time plus `off`; an unknown label is time 0
   pub fn addAtLabel(var self, a: &Anim, name: &str, off: f32) Timeline {
     let i = findName(&self.labelNames, name);
     let base = if i >= 0i64 { f64.from(*self.labelTimes[usize.from(i)]) } else { 0. };
@@ -589,7 +666,7 @@ pub struct Timeline {
     self
   }
 
-  // At the start of the member named 'name' plus 'off'
+  /// At the start of the member named `name` plus `off`
   pub fn addAtStartOf(var self, a: &Anim, name: &str, off: f32) Timeline {
     let i = findName(&self.itemNames, name);
     let base = if i >= 0i64 { f64.from(*self.offs[usize.from(i)]) } else { 0. };
@@ -597,7 +674,7 @@ pub struct Timeline {
     self
   }
 
-  // At the end of the member named 'name' plus 'off'
+  /// At the end of the member named `name` plus `off`
   pub fn addAtEndOf(var self, a: &Anim, name: &str, off: f32) Timeline {
     let i = findName(&self.itemNames, name);
     var base: f64 = 0.;
@@ -606,7 +683,7 @@ pub struct Timeline {
     self
   }
 
-  // Name the member added last
+  /// Name the member added last
   pub fn named(var self, name: &str) Timeline {
     if self.itemNames.len() > 0usize {
       let k = self.itemNames.len() - 1usize;
@@ -615,19 +692,20 @@ pub struct Timeline {
     self
   }
 
-  // A label at a time
+  /// A label at a time
   pub fn label(var self, name: &str, t: f32) Timeline {
     self.labelNames.push(String.from(name));
     self.labelTimes.push(t);
     self
   }
 
-  // A label at the end of what is there so far
+  /// A label at the end of what is there so far
   pub fn labelHere(var self, name: &str) Timeline {
     self.labelNames.push(String.from(name));
     self.labelTimes.push(capTime(self.end));
     self
   }
 
+  /// The timeline as one group animator.
   pub fn build(self: &) Anim { buildGroup(&self.items, &self.offs) }
 }

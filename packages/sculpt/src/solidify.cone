@@ -4,59 +4,59 @@
 // faces fold back on each other moves at most 10 times the thickness
 const EvenCosMin = 0.1f;
 
-// A surface given thickness (Blender's Solidify modifier, Simple mode): the
-// surface and a copy of it offset along the vertex normals, 'thickness'
-// apart, the copy turned over so the pair bounds a solid, and, with 'rim',
-// a quad closing the gap at each side of every open boundary loop. A closed
-// surface gives two nested shells, the inner facing inward, into the hollow.
-//
-// 'offset', from -1 to 1 (held there), places the solid as Blender's does,
-// by the faces' normals: at -1 it lies behind the surface (the surface stays
-// where it is, the copy is 'thickness' behind it, inside a closed mesh), at
-// 0 it is centred on it, and at 1 it lies in front. Vertex v moves along its
-// normal n by thickness (offset + 1) / 2, and its copy by thickness (offset
-// - 1) / 2. A negative thickness puts the copy in front; the shell behind
-// is always the one turned over, so the faces face out of the solid either
-// way. The normals are the mesh's own (PolyMesh.vertexNormals), each face's
-// weighted by its angle at the vertex, so a face cut in two does not pull
-// the normal toward it.
-//
-// With 'evenThickness', each vertex's move is divided by the cosine of the
-// angle between its normal and its faces' normals (the mean of the cosines,
-// weighted as the normal is, held to at least 0.1), so each face's offset
-// plane lies the full thickness from it where faces meet at an angle: the
-// corner of a box moves sqrt 3 times as far, and each face exactly the
-// thickness. Without it, every vertex moves the thickness, and the walls
-// thin where the surface folds.
-//
-// Numbering: vertex v stays v, its copy is V + v (V the vertex count); face f
-// stays f, its copy is F + f, with its corners reversed from the same first
-// corner (as 'mirror' turns its copy over); then the rim quads from 2F,
-// loop by loop round each boundary, each loop from its first side met going
-// through the faces in order, each from its first corner. On a boundary
-// side a -> b of a face (the face on its left), the rim quad is (b, a, a',
-// b'), a' and b' the copies (with a negative thickness, (a, b, b', a')).
-//
-// Channels: a copy vertex takes its vertex's values, a copy face its face's
-// values, and each copy corner the values of the corner it was copied from
-// (so the copy's uv is the surface's, read from behind); both shells' sides
-// keep their edge's values, "crease" too. A rim quad takes the face values
-// of the face whose boundary side it closes, and its corners that face's
-// corner values at a and b (a' and b' as a and b), but for "uv", which on the
-// rim is a strip as 'extrudeFaces''s walls are: u along the boundary loop by
-// length from 0 to 1, v 0 at the inner shell (the one turned over) and 1 at
-// the outer. The rim's sides joining a vertex to its copy are new, 0 in
-// every edge channel.
+/// A surface given thickness (Blender's Solidify modifier, Simple mode): the
+/// surface and a copy of it offset along the vertex normals, 'thickness'
+/// apart, the copy turned over so the pair bounds a solid, and, with 'rim',
+/// a quad closing the gap at each side of every open boundary loop. A closed
+/// surface gives two nested shells, the inner facing inward, into the hollow.
+///
+/// 'offset', from -1 to 1 (held there), places the solid as Blender's does,
+/// by the faces' normals: at -1 it lies behind the surface (the surface stays
+/// where it is, the copy is 'thickness' behind it, inside a closed mesh), at
+/// 0 it is centred on it, and at 1 it lies in front. Vertex v moves along its
+/// normal n by thickness (offset + 1) / 2, and its copy by thickness (offset
+/// - 1) / 2. A negative thickness puts the copy in front; the shell behind
+/// is always the one turned over, so the faces face out of the solid either
+/// way. The normals are the mesh's own (PolyMesh.vertexNormals), each face's
+/// weighted by its angle at the vertex, so a face cut in two does not pull
+/// the normal toward it.
+///
+/// With 'evenThickness', each vertex's move is divided by the cosine of the
+/// angle between its normal and its faces' normals (the mean of the cosines,
+/// weighted as the normal is, held to at least 0.1), so each face's offset
+/// plane lies the full thickness from it where faces meet at an angle: the
+/// corner of a box moves sqrt 3 times as far, and each face exactly the
+/// thickness. Without it, every vertex moves the thickness, and the walls
+/// thin where the surface folds.
+///
+/// Numbering: vertex v stays v, its copy is V + v (V the vertex count); face f
+/// stays f, its copy is F + f, with its corners reversed from the same first
+/// corner (as 'mirror' turns its copy over); then the rim quads from 2F,
+/// loop by loop round each boundary, each loop from its first side met going
+/// through the faces in order, each from its first corner. On a boundary
+/// side a -> b of a face (the face on its left), the rim quad is (b, a, a',
+/// b'), a' and b' the copies (with a negative thickness, (a, b, b', a')).
+///
+/// Channels: a copy vertex takes its vertex's values, a copy face its face's
+/// values, and each copy corner the values of the corner it was copied from
+/// (so the copy's uv is the surface's, read from behind); both shells' sides
+/// keep their edge's values, "crease" too. A rim quad takes the face values
+/// of the face whose boundary side it closes, and its corners that face's
+/// corner values at a and b (a' and b' as a and b), but for "uv", which on the
+/// rim is a strip as 'extrudeFaces''s walls are: u along the boundary loop by
+/// length from 0 to 1, v 0 at the inner shell (the one turned over) and 1 at
+/// the outer. The rim's sides joining a vertex to its copy are new, 0 in
+/// every edge channel.
 pub fn solidify(m: &PolyMesh, thickness: f32, offset: f32, evenThickness: bool, rim: bool) PolyMesh {
   solidifyWith(m, thickness, offset, evenThickness, rim, 0., 0., 0.)
 }
 
-// The same, with creases for subdivision, as Blender's Crease Inner, Outer
-// and Rim: with 'rim', each rim quad's side along the inner shell gets at
-// least 'creaseInner' in the "crease" edge channel, its side along the outer
-// shell at least 'creaseOuter', and its sides joining a vertex to its copy
-// 'creaseRim'. A crease above 0 adds a "crease" edge channel when the mesh
-// has none.
+/// The same, with creases for subdivision, as Blender's Crease Inner, Outer
+/// and Rim: with 'rim', each rim quad's side along the inner shell gets at
+/// least 'creaseInner' in the "crease" edge channel, its side along the outer
+/// shell at least 'creaseOuter', and its sides joining a vertex to its copy
+/// 'creaseRim'. A crease above 0 adds a "crease" edge channel when the mesh
+/// has none.
 pub fn solidifyWith(m: &PolyMesh, thickness: f32, offset: f32, evenThickness: bool, rim: bool, creaseInner: f32,
     creaseOuter: f32, creaseRim: f32) PolyMesh {
   let nv = m.positions.len();

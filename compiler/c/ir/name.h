@@ -172,6 +172,7 @@ extern Name *allocImmMethodName; // "allocImm", the method of a region value tha
 extern Name *allocRegionMethodName; // "allocRegion" [provisional], the method of a value that leads to a region: 'new x[T](...)' allocates in the region it gives
 extern Name *initMethodName;   // "init"
 extern Name *aliasRefMethodName;  // "aliasRef"
+extern Name *aliasCheckMethodName; // "aliasCheck"
 extern Name *dealiasRefMethodName; // "dealiasRef"
 extern Name *freeMethodName;   // "free"
 extern Name *markMethodName;   // "mark", which a traced region's trace calls

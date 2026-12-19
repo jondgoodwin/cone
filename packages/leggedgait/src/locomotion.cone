@@ -43,86 +43,149 @@
 // What is NOT done: the feet's flexibility in stance (no heel strike), a foot's yaw following a turn (it stays square to
 // the body), rider or load, and the ground's slipperiness. A leg wants three bones and a foot of any number.
 
+/// What one leg is doing this frame: planted or swinging, and where its foot is.
 pub struct LegState {
+  /// true while the foot is in swing, false in stance
   pub swinging: bool;
-  pub u: f32;               // 0 to 1 through the swing
-  pub u0: f32;              // how far through it already was when the swing began
-  pub anchor: Vec3;         // the sole's place in stance, world
-  pub lift: Vec3;           // where the swing began
-  pub land: Vec3;           // where it will end
-  pub foot: Vec3;           // the sole now, world
-  pub offset: f32;          // the leg's phase offset as eased, cycles
-  pub phase: f32;           // the leg's phase this frame, 0 to 1
-  pub pitch: f32;           // the foot's pitch about the lateral axis this frame
-  pub reached: bool;        // the leg could reach its ankle's place this frame
-  pub touchdown: bool;      // the foot came down this frame
-  pub liftoff: bool;        // and left the ground this frame
-  pub touchdowns: u32;      // how many steps it has taken
-  pub plantError: f32;      // in stance: how far the sole (from the posed bones) is from its anchor
-  pub timed: bool;          // the swing runs on a timer, not on the phase (a quick step to catch up, or one finished at a stop)
-  pub tdur: f32;            // and how long it takes, seconds
-  pub miss: f32;            // how far the posed tip is from the place the foot was to be this frame (the leg ran out of reach)
+  /// 0 to 1 through the swing
+  pub u: f32;
+  /// how far through the swing it already was when the swing began
+  pub u0: f32;
+  /// the sole's place in stance, world
+  pub anchor: Vec3;
+  /// where the swing began
+  pub lift: Vec3;
+  /// where it will end
+  pub land: Vec3;
+  /// the sole now, world
+  pub foot: Vec3;
+  /// the leg's phase offset as eased, cycles
+  pub offset: f32;
+  /// the leg's phase this frame, 0 to 1
+  pub phase: f32;
+  /// the foot's pitch about the lateral axis this frame
+  pub pitch: f32;
+  /// the leg could reach its ankle's place this frame
+  pub reached: bool;
+  /// the foot came down this frame
+  pub touchdown: bool;
+  /// and left the ground this frame
+  pub liftoff: bool;
+  /// how many steps it has taken
+  pub touchdowns: u32;
+  /// in stance: how far the sole (from the posed bones) is from its anchor
+  pub plantError: f32;
+  /// true: the swing runs on a timer, not on the phase (a quick step to catch up, or one finished at a stop)
+  pub timed: bool;
+  /// how long a timed swing takes, seconds
+  pub tdur: f32;
+  /// how far the posed tip is from the place the foot was to be this frame (the leg ran out of reach)
+  pub miss: f32;
 }
 
+/// The legs of any rig walking, trotting or galloping over ground, from the path the body takes. Each frame the caller says where the creature is and the ground under it; `Locomotion.update` brings the pose back. It does not move the creature: the physics or the AI does, and the feet follow.
 pub struct Locomotion {
+  /// the rig's legs
   pub legs: LegSet;
+  /// the gaits in use
   pub set: GaitSet;
+  /// what each leg is doing, in the `LegSet`'s order
   pub states: List[LegState];
+  /// the pose `update` writes
   pub pose: Pose;
+  /// the bones' model-space transforms for `pose`
   pub models: List[Transform3];
-  pub world: Transform3;          // the model's place in the world: x, z, the body's ground height and the heading
+  /// the model's place in the world: x, z, the body's ground height and the heading
+  pub world: Transform3;
+  /// the number of the gait in force
   pub gaitIndex: usize;
-  pub forced: i32;                // a gait chosen by the caller (-1: by speed)
-  pub cycle: f32;                 // the stride cycle, in cycles (unwrapped)
-  pub speed: f32;                 // m/s, smoothed
-  pub yawRate: f32;               // rad/s, smoothed
+  /// a gait chosen by the caller (-1: by speed)
+  pub forced: i32;
+  /// the stride cycle, in cycles (unwrapped)
+  pub cycle: f32;
+  /// m/s, smoothed
+  pub speed: f32;
+  /// rad/s, smoothed
+  pub yawRate: f32;
+  /// true while the creature counts as moving (see `GaitSet.startSpeed`)
   pub moving: bool;
+  /// true once the first frame has run and the feet are placed
   pub started: bool;
-  pub strideLength: f32;          // metres, this frame's
+  /// metres, this frame's
+  pub strideLength: f32;
+  /// the Froude number now: v^2 / (g h), h the hip height
   pub froude: f32;
-  // The eased gait
+  /// the duty factor in force: the gait's, eased
   pub duty: f32;
+  /// the swing clearance in force, a fraction of the leg's reach: the gait's, eased
   pub stepHeight: f32;
+  /// the stride scale in force: the gait's, eased
   pub strideScale: f32;
+  /// the once-a-stride bounce in force: the gait's, eased
   pub bounce1: f32;
+  /// the twice-a-stride bounce in force: the gait's, eased
   pub bounce2: f32;
+  /// the chain amplitudes in force: the gait's, eased
   pub amps: List[f32];
-  // The body
+  /// the body's height above the ground now, smoothed
   pub bodyY: f32;
+  /// the speed of `bodyY`
   pub bodyYVel: f32;
+  /// the body's pitch now, radians, smoothed
   pub pitch: f32;
+  /// the speed of `pitch`
   pub pitchVel: f32;
+  /// the body's roll now, radians, smoothed
   pub roll: f32;
+  /// the speed of `roll`
   pub rollVel: f32;
+  /// how far the body has been lowered because a stance leg would have had to stretch past its reach
   pub drop: f32;
+  /// the number of the reference leg: the rearmost, on the left where there is a choice
   pub refLeg: usize;
-  // The last frame's input
+  /// the last frame's x
   pub prevX: f32;
+  /// the last frame's z
   pub prevZ: f32;
+  /// the last frame's heading
   pub prevYaw: f32;
+  /// the smoothed velocity along x, m/s
   pub velX: f32;
+  /// the smoothed velocity along z, m/s
   pub velZ: f32;
-  // Tuning
+  /// rad/s of the springs that carry the body (about 10: it settles in 0.4 s)
   pub bodyOmega: f32;             // rad/s of the springs that carry the body (about 10: settles in 0.4 s)
-  pub pitchGain: f32;             // how much of the plane's slope the body takes
+  /// how much of the plane's slope the body takes
+  pub pitchGain: f32;
+  /// how much of the plane's slope across the body the body takes
   pub rollGain: f32;
-  pub maxTilt: f32;               // radians
-  pub swingFlex: f32;             // how far a foot folds in swing, radians
-  pub pushOff: f32;               // how far a forward-pointing foot rolls onto its toe at the end of stance
-  pub maxExcursion: f32;          // a stance foot may travel this fraction of its leg's reach
+  /// radians
+  pub maxTilt: f32;
+  /// how far a foot folds in swing, radians
+  pub swingFlex: f32;
+  /// how far a forward-pointing foot rolls onto its toe at the end of stance
+  pub pushOff: f32;
+  /// a stance foot may travel this fraction of its leg's reach
+  pub maxExcursion: f32;
+  /// the smallest interior angle of a knee, radians
   pub minInterior: f32;
+  /// the largest interior angle of a knee, radians
   pub maxInterior: f32;
-  pub plantErrorMax: f32;         // the largest plantError any stance foot had this frame
-  pub missMax: f32;               // and the largest miss of any foot
+  /// the largest plantError any stance foot had this frame
+  pub plantErrorMax: f32;
+  /// and the largest miss of any foot
+  pub missMax: f32;
+  /// true when every leg reached its ankle's place this frame
   pub reachedAll: bool;
 
-  // A locomotion for the rig's legs, with the standard gaits for that many legs
+  /// A locomotion for the rig's legs, with the standard gaits for that many legs
   pub fn make(rig: &Rig) Locomotion {
     let legs = findLegs(rig);
     let set = standardGaits(&legs);
     Locomotion.withGaits(rig, legs, set)
   }
 
+  /// A locomotion for the rig's legs `legs`, with the gaits `set` instead of the standard ones
   pub fn withGaits(rig: &Rig, legs: LegSet, set: GaitSet) Locomotion {
     var states = List[LegState]();
     let z = Vec3(0., 0., 0.);
@@ -148,17 +211,19 @@ pub struct Locomotion {
       10., 0.85, 0.85, 0.45, 0.8, 0.35, 0.7, 0.35, pi - 0.04, 0., 0., true)
   }
 
-  // Use gait number 'g' whatever the speed (a negative number: by speed again)
+  /// Use gait number `g` whatever the speed (a negative number: by speed again)
   pub fn force(self: &uni, g: i32) { forced = g; }
 
+  /// The name of the gait in force
   pub fn gaitName(self: &) &str { set.gaits[gaitIndex].name.view() }
 
+  /// How many legs there are
   pub fn legCount(self: &) usize { legs.count() }
 
-  // The creature's reference hip height: the legs' mean hip height above the ground at rest
+  /// The creature's reference hip height: the legs' mean hip height above the ground at rest
   pub fn hipHeight(self: &) f32 { legs.hipHeight }
 
-  // How many feet are on the ground now
+  /// How many feet are on the ground now
   pub fn feetDown(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -166,8 +231,8 @@ pub struct Locomotion {
     n
   }
 
-  // Advance by 'dt' seconds with the creature at ground position (x, z) facing 'yaw' (radians, 0 faces -z, positive
-  // turns left) over 'ground'. The result is in 'pose', 'models' and 'world'.
+  /// Advance by `dt` seconds with the creature at ground position (x, z) facing `yaw` (radians, 0 faces -z, positive
+  /// turns left) over `ground`. The result is in `pose`, `models` and `world`.
   pub fn update(self: &uni, rig: &Rig, dt: f32, x: f32, z: f32, yaw: f32, ground: &<fn(x: f32, z: f32) f32) {
     let n = legs.count();
     if n == 0usize { return; }

@@ -1335,14 +1335,20 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 inodeLexCopy((INode*)substruct, (INode*)field);  // the name's position
                 parseVariantItem(parse, strnode, lifeowner, substruct, variantflags, &it->priortag);
                 int listbroke = 0;
+                // Each variant has a span of its own, so that each can carry its '///' doc: the
+                // one before a ',' ends where its variant does, and the last ends with the list
+                char *vstart = mstart;
                 while (lexIsToken(CommaToken)) {
+                    parseSpan(parse, &strnode->spans, NULL, vstart, vstart == mstart ? mkw : vstart, SpanMember);
                     lexNextToken();
                     if (!lexIsToken(IdentToken)) {
                         errorMsgLex(ErrorNoIdent, "Expected the name of the next variant");
                         listbroke = 1;
+                        vstart = NULL;
                         break;
                     }
                     // On the name, so this one needs no position copied
+                    vstart = lex->tokp;
                     StructNode *next = newStructNode(lex->val.ident);
                     lexNextToken();
                     parseVariantItem(parse, strnode, lifeowner, next, variantflags, &it->priortag);
@@ -1355,7 +1361,8 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
                 }
                 else
                     parseEndOfMember();
-                parseSpan(parse, &strnode->spans, NULL, mstart, mkw, SpanMember);
+                if (vstart)
+                    parseSpan(parse, &strnode->spans, NULL, vstart, vstart == mstart ? mkw : vstart, SpanMember);
                 continue;
             }
 
@@ -1597,7 +1604,7 @@ static void parseEnumSupply(ParseState *parse, StructItems *items) {
     supplyTypeArgs(&tn, en);
 
     if (wantser) {
-        supplyAdd(&b, "pub fn serialize(self: &%s, s: &<mut Serializer + ShapeKeeping) inline", tn.text);
+        supplyAdd(&b, "pub fn serialize(self: &%s, s: &<uni Serializer + ShapeKeeping) inline", tn.text);
         supplyWhere(&b, en, "Serialize", 0);
         supplyAdd(&b, " {\n  match self {\n");
         uint32_t index = 0;
@@ -1664,7 +1671,7 @@ static void parseEnumSupply(ParseState *parse, StructItems *items) {
         supplyAdd(&b, "  }\n}\n");
     }
     if (haspayload && wanthash) {
-        supplyAdd(&b, "pub fn hash(self: &%s, h: &mut Hasher)", tn.text);
+        supplyAdd(&b, "pub fn hash(self: &%s, h: &uni Hasher)", tn.text);
         supplyWhere(&b, en, "Hash", 0);
         supplyAdd(&b, " {\n  match self {\n");
         uint32_t index = 0;
@@ -1701,7 +1708,7 @@ static void parseEnumSupply(ParseState *parse, StructItems *items) {
         if (which == 0)
             supplyAdd(&b, "pub fn `==`(self: &%s, o: &%s) bool {\n", tn.text, tn.text);
         else
-            supplyAdd(&b, "pub fn hash(self: &%s, h: &mut Hasher) {\n", tn.text);
+            supplyAdd(&b, "pub fn hash(self: &%s, h: &uni Hasher) {\n", tn.text);
         for (int side = 0; side < (which == 0 ? 2 : 1); ++side) {
             supplyAdd(&b, "  var %s = 0u32;\n  match %s {\n", side ? "b" : "a", side ? "o" : "self");
             uint32_t index = 0;
@@ -1714,7 +1721,7 @@ static void parseEnumSupply(ParseState *parse, StructItems *items) {
     }
 
     if (wantdes) {
-        supplyAdd(&b, "pub fn deserialize(d: &<mut Deserializer + ShapeKeeping, r: *MemRegion) Result[%s, DataError] inline", tn.text);
+        supplyAdd(&b, "pub fn deserialize(d: &<uni Deserializer + ShapeKeeping, r: *MemRegion) Result[%s, DataError] inline", tn.text);
         supplyWhere(&b, en, "Deserialize", 1);
         supplyAdd(&b, " {\n  d.beginVariant()?;\n  let table = VariantTable(\"%s\", \"", ename);
         int first = 1;

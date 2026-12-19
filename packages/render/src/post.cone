@@ -109,7 +109,7 @@ pub struct Post {
 
   // Post-processing into targets of 'outputFormat', its frame 'width' by
   // 'height'. Check 'isValid'.
-  pub fn create(device: &mut Device, outputFormat: u32, width: u32, height: u32) Post {
+  pub fn create(device: &uni Device, outputFormat: u32, width: u32, height: u32) Post {
     var shader = device.createShaderModule(&POST_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
       BindGroupLayoutEntry(binding: 1u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
@@ -156,7 +156,7 @@ pub struct Post {
   // of a strip of 'size' squares, left to right by blue). The table is read
   // with the display-encoded (sRGB) colour as its coordinates and returns
   // one. The GPU is waited for.
-  pub fn setTable(self: &mut, device: &mut Device, size: u32, rgba: &Array[u8]) {
+  pub fn setTable(self: &uni, device: &uni Device, size: u32, rgba: &Array[u8]) {
     if size < 2u32 || rgba.len < usize.from(size * size * size * 4u32) { return; }
     var flush = device.createCommandEncoder();
     device.queue.submit(flush.finish());
@@ -175,7 +175,7 @@ pub struct Post {
   // one square to the next, red along a row, green down it), the form
   // grading tables are most often saved in as pictures. Rows are as
   // 'Image' keeps them, bottom row first.
-  pub fn setTableFromStrip(self: &mut, device: &mut Device, strip: &Image) {
+  pub fn setTableFromStrip(self: &uni, device: &uni Device, strip: &Image) {
     let size = u32.from(strip.height);
     if size < 2u32 || u32.from(strip.width) != size * size { return; }
     var data = List[u8].withCapacity(usize.from(size * size * size * 4u32));
@@ -204,7 +204,7 @@ pub struct Post {
 
   // Make the frame and the chain again at 'width' by 'height', if that is
   // not their size (after the GPU is idle, as their finalizers wait)
-  pub fn resize(self: &mut, device: &mut Device, width: u32, height: u32) {
+  pub fn resize(self: &uni, device: &uni Device, width: u32, height: u32) {
     let w = width.max(2u32);
     let h = height.max(2u32);
     if w == self.width && h == self.height { return; }
@@ -222,7 +222,7 @@ pub struct Post {
   // then each level into the next), up it (level i made of the chain down's
   // level i and the level below), and the tone map (the frame and the top
   // of the chain up)
-  fn makeGroups(self: &mut, device: &mut Device) {
+  fn makeGroups(self: &uni, device: &uni Device) {
     let frame = hdr.createView();
     let tableView = tableView3d(&table);
     var i = 0u32;
@@ -257,7 +257,7 @@ pub struct Post {
   // The two bind groups that read a frame other than 'hdr' (a temporal
   // anti-aliasing resolve's, a depth of field's): the first level of the
   // bloom chain's, and the tone map's. 'applyFrom' takes them.
-  pub fn sourceGroups(self: &mut, device: &mut Device, view: &TextureView) PostSource {
+  pub fn sourceGroups(self: &uni, device: &uni Device, view: &TextureView) PostSource {
     let tableView = tableView3d(&table);
     let top = levelView(&bloomUp, 0u32);
     PostSource(pairGroup(device, &layout, view, view, &sampler, &exposureBuffer, &tableView),
@@ -266,16 +266,18 @@ pub struct Post {
 
   // Record bloom and tone mapping of the frame into 'target' (of the output
   // format; a swapchain's texture, say), all of it drawn
-  pub fn apply(self: &mut, encoder: &mut CommandEncoder, target: &Texture) {
-    self.record(encoder, target, &groups[0usize], &groups[usize.from(levels * 2u32 - 1u32)]);
+  pub fn apply(self: &mut, encoder: &uni CommandEncoder, target: &Texture) {
+    let first = &groups[0usize];
+    let tone = &groups[usize.from(levels * 2u32 - 1u32)];
+    self.record(encoder, target, first, tone);
   }
 
   // The same of the frame 'source' names instead of 'hdr' (sourceGroups)
-  pub fn applyFrom(self: &mut, encoder: &mut CommandEncoder, target: &Texture, source: &PostSource) {
+  pub fn applyFrom(self: &uni, encoder: &uni CommandEncoder, target: &Texture, source: &PostSource) {
     self.record(encoder, target, &source.first, &source.tone);
   }
 
-  fn record(self: &mut, encoder: &mut CommandEncoder, target: &Texture, firstGroup: &BindGroup, toneGroup: &BindGroup) {
+  fn record(self: &mut, encoder: &uni CommandEncoder, target: &Texture, firstGroup: &BindGroup, toneGroup: &BindGroup) {
     // The tone map reads its exposure from the buffer, or from the field
     var flags = 0u32;
     if finish.exposureFromBuffer { flags = flags | FINISH_EXPOSURE; }
@@ -345,7 +347,7 @@ fn tableView3d(table: &Texture) TextureView {
 // The identity grading table of 'size' cubed texels: texel (r, g, b) holds
 // (r, g, b) / (size - 1), so that the table read at coordinate v x (size - 1)
 // / size + 0.5 / size answers v
-fn identityTable(device: &mut Device, size: u32) Texture {
+fn identityTable(device: &uni Device, size: u32) Texture {
   let desc = TextureDescriptor(size, size, TEXTURE_FORMAT_RGBA8_UNORM,
     TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST, depthOrArrayLayers: size, dimension: TEXTURE_DIMENSION_3D);
   var texture = device.createTexture(&desc);
@@ -388,14 +390,14 @@ fn bloomLevels(width: u32, height: u32) u32 {
 // A level's size, from 'size' at level 0
 fn levelSize(size: u32, level: u32) u32 { (size >> level).max(1u32) }
 
-fn frameTexture(device: &mut Device, width: u32, height: u32) Texture {
+fn frameTexture(device: &uni Device, width: u32, height: u32) Texture {
   let desc = TextureDescriptor(width, height, TEXTURE_FORMAT_RGBA16_FLOAT,
     TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING);
   device.createTexture(&desc)
 }
 
 // A chain of 'levels' levels from half of 'width' by 'height'
-fn chainTexture(device: &mut Device, width: u32, height: u32, levels: u32) Texture {
+fn chainTexture(device: &uni Device, width: u32, height: u32, levels: u32) Texture {
   let desc = TextureDescriptor((width / 2u32).max(1u32), (height / 2u32).max(1u32), TEXTURE_FORMAT_RGBA16_FLOAT,
     TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING, levels.max(1u32));
   device.createTexture(&desc)
@@ -406,7 +408,7 @@ fn levelView(texture: &Texture, level: u32) TextureView {
   texture.createViewWith(&desc)
 }
 
-fn pairGroup(device: &mut Device, layout: &BindGroupLayout, first: &TextureView, second: &TextureView, sampler: &Sampler,
+fn pairGroup(device: &uni Device, layout: &BindGroupLayout, first: &TextureView, second: &TextureView, sampler: &Sampler,
     exposureBuffer: &Buffer, table: &TextureView) BindGroup {
   let entries = [BindGroupEntry.texture(0u32, first), BindGroupEntry.texture(1u32, second),
     BindGroupEntry.sampler(2u32, sampler), BindGroupEntry.buffer(3u32, exposureBuffer),
@@ -414,7 +416,7 @@ fn pairGroup(device: &mut Device, layout: &BindGroupLayout, first: &TextureView,
   device.createBindGroup(layout, &entries)
 }
 
-fn postPass(encoder: &mut CommandEncoder, view: TextureView, pipeline: &RenderPipeline, group: &BindGroup,
+fn postPass(encoder: &uni CommandEncoder, view: TextureView, pipeline: &RenderPipeline, group: &BindGroup,
     data: &PostImmediates) {
   let attachment = RenderPassColorAttachment(view: view, clearValue: Color(0., 0., 0., 1.));
   var pass = encoder.beginRenderPass(&attachment);
@@ -425,7 +427,7 @@ fn postPass(encoder: &mut CommandEncoder, view: TextureView, pipeline: &RenderPi
   pass.end();
 }
 
-fn postPipeline(device: &mut Device, layout: &PipelineLayout, shader: &ShaderModule, entry: &str, format: u32)
+fn postPipeline(device: &uni Device, layout: &PipelineLayout, shader: &ShaderModule, entry: &str, format: u32)
     RenderPipeline {
   let attributes = [VertexAttribute(VERTEX_FORMAT_FLOAT32, 0u64, 0u32)];
   let buffers = [VertexBufferLayout(arrayStride: 4u64, attributes: &attributes)];

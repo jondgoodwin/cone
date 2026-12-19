@@ -1,29 +1,76 @@
-// The leggedgait package: procedural locomotion for any number of legs. A program reaches it with
-// 'import leggedgait', makes a 'Locomotion' for a creaturerig 'Rig', and each step calls
-// 'Locomotion.update' with where the creature is and the ground under it; the Pose comes back.
-//
-// - Legs (legs.cone): the legs of a rig found by kind, and read from the rest pose (the neutral foot place, the
-//   way each knee bends, the foot's vector), with each leg's side and rank (how far back).
-// - Gaits (gait.cone): a gait is a footfall pattern (a phase offset per leg and a duty factor) with its step
-//   height, bounce and chain amplitudes; the standard sets are walk, trot, pace, canter, gallop and bound for
-//   four legs, walk, run and hop for two, and ripple and alternating (tripod and tetrapod) patterns for six,
-//   eight or any other number. A set picks a gait from the Froude number with hysteresis.
-// - Locomotion (locomotion.cone): the state and the update: speed and turn from the path, the gait eased in
-//   rather than switched, the stride from the speed, each foot planted or swung, the body's height, pitch and roll
-//   fitted to the feet, the spine, neck and tail moved with the stride, the legs bent by two-bone IK. The header
-//   of that file lists the methods in order, with their sources.
-//
-// It sits on creaturerig (the Rig and its chains), bonepose (the skeleton and pose) and poseik (the two-bone
-// solver). It has no idea what a horse is: the legs, their count and their proportions are the rig's.
-//
-// Conventions are bonepose's: metres, right handed, y up, a creature faces -z at yaw 0 and a positive yaw
-// turns it left. The ground is a height query, `&<fn(x: f32, z: f32) f32`, as in poseik, so physics, a
-// heightfield or a plane all serve.
-//
+//! Procedural locomotion for any number of legs.
+//!
+//! A program reaches it with `import leggedgait`, makes a `Locomotion` for a creaturerig `Rig`, and each step calls
+//! `Locomotion.update` with where the creature is and the ground under it; the pose comes back in `Locomotion.pose`
+//! (and the bones' model transforms in `Locomotion.models`).
+//!
+//! # What it has
+//!
+//! - **Legs** (`LegInfo`, `LegSet`, `findLegs`): the legs of a rig found by kind, and read from the rest pose (the
+//!   neutral foot place, the way each knee bends, the foot's vector), with each leg's side and rank (how far back). A leg
+//!   is a chain of kind `KIND_LEG` with at least three bones: the hip (the bone the leg turns about), the knee, the ankle,
+//!   and then any bones of the foot, the last being the tip, the point that touches the ground (a toe, a hoof's edge, a
+//!   claw).
+//! - **Gaits** (`Gait`, `GaitSet`, `ChainMotion`, `standardGaits`): a gait is a footfall pattern (a phase offset per leg
+//!   and a duty factor) with its step height, bounce and chain amplitudes. The standard sets are walk, trot, pace, canter,
+//!   gallop and bound for four legs, walk, run and hop for two, and ripple and alternating (tripod and tetrapod) patterns
+//!   for six, eight or any other number. A set picks a gait from the Froude number (v^2 / g h, h the hip height) with
+//!   hysteresis, so a small animal changes gait at a lower speed than a large one. `Locomotion.force` names one.
+//! - **Locomotion** (`LegState`, `Locomotion`): the state and the update. Speed and turn come from the path; the gait is
+//!   eased in rather than switched, so no foot jumps; the stride comes from the speed; each foot is planted or swung; the
+//!   body's height, pitch and roll are fitted to the feet; the spine, neck and tail move with the stride; the legs are bent
+//!   by two-bone IK.
+//!
+//! `Locomotion` does not move the creature: the physics or the AI does, and the feet follow, as with poseik's foot placer
+//! and walkgait. It has no idea what a horse is: the legs, their count and their proportions are the rig's. It sits on
+//! creaturerig (the `Rig` and its chains), bonepose (the skeleton and pose) and poseik (the two-bone solver).
+//!
+//! After each `update`, `Locomotion.feetDown`, `gaitName`, and each leg's `LegState` (`touchdown`, `liftoff`, `foot`)
+//! tell what the legs did.
+//!
+//! Conventions are bonepose's: metres, right handed, y up, a creature faces -z at yaw 0 and a positive yaw turns it left.
+//! The ground is a height query, `&<fn(x: f32, z: f32) f32`, as in poseik, so physics, a heightfield or a plane all serve.
+//!
+//! What is not done: the feet's flexibility in stance (no heel strike), a foot's yaw following a turn (it stays square to
+//! the body), rider or load, and the ground's slipperiness.
+//!
+//! # Example
+//!
+//! A four-legged creature walks forward at 1 m/s over flat ground; each frame the caller moves it and `update` places the
+//! feet:
+//!
+//! ```cone
+//! import collections use *;
+//! import geomath use *;
+//! import creaturerig use *;
+//! import leggedgait use *;
+//!
+//! fn flat(x: f32, z: f32) f32 { 0. }
+//!
+//! fn main() i32 {
+//!   var built = buildRig(&plainBody(&BodyParams.quadruped()));
+//!   let rig = built.take();
+//!   var loco = Locomotion.make(&rig);
+//!
+//!   let dt = 1.f / 60.f;
+//!   var z = 0.f;
+//!   var frame = 0;
+//!   while frame < 240 {
+//!     z = z - 1.f * dt;                           // the physics or the AI moves the creature
+//!     loco.update(&rig, dt, 0., z, 0., &flat);    // the feet follow
+//!     frame = frame + 1;
+//!   }
+//!   // loco.pose holds the walk; loco.gaitName() says which gait the speed chose
+//!   if loco.feetDown() < 2usize { return 1; }
+//!   0
+//! }
+//! ```
+
+// Files:
 //   leggedgait.cone   this overview
 //   legs.cone         LegInfo, LegSet, findLegs
 //   gait.cone         Gait, GaitSet, ChainMotion, the patterns, standardGaits
-//   locomotion.cone   LegState, Locomotion
+//   locomotion.cone   LegState, Locomotion (its header lists the methods in order, with their sources)
 
 mod leggedgait;
 

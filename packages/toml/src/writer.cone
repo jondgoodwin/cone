@@ -21,17 +21,26 @@
 // of the text the failing call would have written.
 //
 // A key that needs quotes fails, naming the key: quoted keys come when the
-// reader reads them. Floats and the other value kinds come with the reader.
+// reader reads them. (Floats are written, as 'float'; the other value kinds
+// come with the reader.)
 //
 // Writing what 'parse' read gives the same data but not the same text:
 // comments, spacing and the '_' in integers are not kept.
 
-// How to write: nothing to choose yet; 'standard' is what there is
+/// How to write: nothing to choose yet; `standard` is what there is.
 pub struct WriteOptions {
+  /// The one way of writing there is today.
   pub fn standard() WriteOptions { WriteOptions() }
 }
 
+/// A TOML text built key by key: tell it the tables and keys in order, then take the text from
+/// `finish`.
+///
+/// Make one with `Writer(WriteOptions.standard())`. A call that cannot be written does not stop
+/// the program: the first such failure is remembered, nothing more is written, and `finish`
+/// answers it.
 pub struct Writer {
+  /// How the text is written.
   pub opts: WriteOptions;
   out: String;
   // Lines written so far, each ended by '\n'
@@ -47,6 +56,7 @@ pub struct Writer {
   paths: List[String];
   cur: String;
 
+  /// Makes an empty writer with options `opts`; the constructor behind `Writer(opts)`.
   pub fn init(self: &new, opts: WriteOptions) {
     *self = Writer(opts, String(), 0u32, false, 0u32, String(), List[String](), List[String](), List[String](), String());
   }
@@ -82,8 +92,8 @@ pub struct Writer {
     true
   }
 
-  // A table's header: '[a]' or '[a.b]', each part bare. A name opened before
-  // fails. Keys written after it belong to it.
+  /// A table's header: `[a]` or `[a.b]`, each part bare. A name opened before
+  /// fails. Keys written after it belong to it.
   pub fn table(self: &uni, name: &str) {
     if self.failed { return; }
     // A blank line comes before the header (not at the start of the text),
@@ -216,32 +226,36 @@ pub struct Writer {
     }
   }
 
+  /// A key set to a string, written in double quotes with the escapes it needs. The key must be
+  /// bare and not set before in the open table (or the root, before any `table`).
   pub fn string(self: &uni, key: &str, value: &str) {
     if !self.beginKey(key) { return; }
     if self.quotedValue(value) { self.endLine(); }
   }
 
+  /// A key set to an integer, in decimal.
   pub fn int(self: &uni, key: &str, n: i64) {
     if !self.beginKey(key) { return; }
     self.out.appendInt(n);
     self.endLine();
   }
 
-  // A float, in core's FloatText layout (shortest round trip): '0.1', '100.0',
-  // '1e+16', '-0.0', 'inf', '-inf', 'nan'; all of them TOML floats
+  /// A float, in core's FloatText layout (shortest round trip): `0.1`, `100.0`,
+  /// `1e+16`, `-0.0`, `inf`, `-inf`, `nan`; all of them TOML floats
   pub fn float(self: &uni, key: &str, x: f64) {
     if !self.beginKey(key) { return; }
     self.out.append(FloatText(x).text());
     self.endLine();
   }
 
+  /// A key set to `true` or `false`.
   pub fn boolean(self: &uni, key: &str, b: bool) {
     if !self.beginKey(key) { return; }
     if b { self.out.append("true"); } else { self.out.append("false"); }
     self.endLine();
   }
 
-  // A list of strings on one line: '["a", "b"]', or '[]'
+  /// A list of strings on one line: `["a", "b"]`, or `[]`
   pub fn strings(self: &uni, key: &str, items: &List[String]) {
     if !self.beginKey(key) { return; }
     self.out.appendByte('[');
@@ -257,7 +271,7 @@ pub struct Writer {
     self.endLine();
   }
 
-  // The text written, or the first failure. The writer is given up.
+  /// The text written, or the first failure. The writer is given up.
   pub fn finish(self) Result[String, TomlError] {
     var me = self;
     if me.failed {
@@ -268,7 +282,7 @@ pub struct Writer {
   }
 }
 
-// A document as text: its root's keys, then each table in order
+/// A document as text: its root's keys, then each table in order
 pub fn write(doc: &Document) Result[String, TomlError] {
   var w = Writer(WriteOptions.standard());
   writeTable(&uni w, &doc.root);

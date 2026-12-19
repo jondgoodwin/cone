@@ -1,0 +1,38 @@
+// Row 1598: the closure that keeps the view is captured by another closure. The closure keeps a view of what 'self' lends it; 'self' then grows that text, so the view would point at freed memory: refused, for a String field and for a List field.
+mod lifetime_closure_lent_refuse_nested;
+import stdio use *;
+import collections use *;
+struct EdS {
+  pub text: String;
+  pub fn make() EdS { EdS(text: String.from("abc")) }
+  pub fn feed[M: fn(t: &str) u32](self: &uni, m: &uni M) u32 {
+    let a = give(m);
+    text.append("more text to force a realloc, more text, more text");   //~ ErrorFrozen
+    a
+  }
+  fn give[M: fn(t: &str) u32](self: &uni, m: &uni M) u32 { m(text.view()) }
+}
+struct EdL {
+  pub text: List[u8];
+  pub fn make() EdL { var l = List[u8](); l.push(65u8); EdL(text: l) }
+  pub fn feed[M: fn(t: &Array[u8]) u32](self: &uni, m: &uni M) u32 {
+    let a = give(m);
+    text.push(66u8);   //~ ErrorFrozen
+    a
+  }
+  fn give[M: fn(t: &Array[u8]) u32](self: &uni, m: &uni M) u32 { m(text.view()) }
+}
+
+fn main() i32 {
+  var kept = List[&str]();
+  var inner = fn(t: &str) u32 { kept.push(t); 1u32 };
+  var m = fn(t: &str) u32 { inner(t) };
+  var es = EdS.make();
+  es.feed(&uni m);
+  var keptl = List[&Array[u8]]();
+  var innerl = fn(t: &Array[u8]) u32 { keptl.push(t); 1u32 };
+  var ml = fn(t: &Array[u8]) u32 { innerl(t) };
+  var el = EdL.make();
+  el.feed(&uni ml);
+  0i32
+}

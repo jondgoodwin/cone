@@ -1,120 +1,109 @@
-// The pool package: a generational pool. A Pool[T] holds values of one type,
-// each in a slot of one block, added and removed one at a time, in any order.
-// Adding a value gives back a Ref[T]: the number of its slot, and which
-// occupant of that slot it is (its generation). A Ref owns nothing: copying
-// or dropping one costs nothing, and any number of them may be kept anywhere
-// -- in other values of the same pool, in lists, across frames. When a value
-// is removed, every Ref to it stops reaching anything, even after another
-// value takes its slot.
+//! A generational pool: [`Pool`] holds values of one type in slots, and [`Ref`] names one, safely, for as long as it
+//! lives.
+//!
+//! A `Pool[T]` holds values of one type, each in a slot of one block, added and removed one at a time, in any order.
+//! Adding a value gives back a `Ref[T]`: the number of its slot, and which occupant of that slot it is (its
+//! generation). A `Ref` owns nothing: copying or dropping one costs nothing, and any number of them may be kept
+//! anywhere (in other values of the same pool, in lists, across frames). When a value is removed, every `Ref` to it
+//! stops reaching anything, even after another value takes its slot.
+//!
+//! A `Ref` reaches its value only through the pool, and the pool checks it each time: the slot must be one the pool has
+//! used and must still be at the `Ref`'s generation. So a removed value is never reached, and a `Ref` can never reach
+//! outside the pool's own memory.
+//!
+//! What it has:
+//!
+//! - `pool.add(v)`: moves a value in and returns its `Ref`.
+//! - `pool.get(r)`: Some borrow of the value, or None if it has been removed. `pool.getMut(r)` is the mutable form,
+//!   `pool.getUni(r)` a `&uni`, and `pool.getCopy(r)` a copy.
+//! - `pool.alive(r)`: whether r's value is still there.
+//! - `pool[r]`: a borrow of it; a panic if it has been removed. `&mut pool[r]` is the mutable borrow, likewise.
+//! - `pool.set(r, v)`: puts a new value in place of the one r names, finalizing the old one.
+//! - `pool.remove(r)`: finalizes the value and frees its slot, answering true. A `Ref` whose value has already gone
+//!   does nothing and answers false, so two parts of a program removing the same value is harmless.
+//! - `Ref[T].none()`, `Ref[T].of(slot, generation)`, `r.isNone()`, `r.slot()`, `r.generation()`: making and reading
+//!   references. A `Ref` is `Eq` and `Hash`, so it can key a table.
+//! - `pool.len()`, `pool.capacity()`, `pool.retiredSlots()`: counts.
+//!
+//! ```cone
+//! import pool use *;
+//!
+//! struct Npc { pub hp: i64; pub target: Ref[Npc]; }
+//!
+//! fn main() {
+//!   var world = Pool[Npc]();
+//!   let orc = world.add(Npc(10i64, Ref[Npc].none()));
+//!   let elf = world.add(Npc(8i64, orc));     // the elf targets the orc
+//!   world.remove(orc);                       // the orc dies
+//!   assert(!world.alive(world[elf].target)); // its target is gone
+//! }   // `world` dies: the elf's death, then the block
+//! ```
+//!
+//! # Borrows
+//!
+//! The borrows are ordinary borrows, good for as long as the pool is not changed; nothing about the pool comes with
+//! them. Taking a borrow borrows the pool, and a borrowed pool is frozen: while a borrow from `pool[r]`, or the
+//! Option from `get`, held in a local (or bound by a `match` of it) is still used, a local pool may be read but not
+//! changed (no `remove`, no `add`, which may move every value) nor moved or ended; one from `&mut pool[r]` or `getMut`
+//! freezes it entirely. `Pool` declares `ShapeChanging`, so a borrow from a pool reached through a shared path freezes
+//! that path too.
+//!
+//! A borrow from a pool carries the pool's loan wherever it goes, bare or inside the Option `get` and `getMut` return:
+//! returning it from the function holding the pool, storing it through a parameter or into a global, or keeping it in a
+//! variable past the pool's end and using it there, is refused, and so is a borrow matched out of that Option and
+//! returned. Held in a variable of the function and used before the pool ends, any of them is fine.
+//!
+//! A pool reached through a shared path (a `&mut Pool` parameter, a field of `self`, an `Rc[mut, T]` owner) is not
+//! frozen against reads, but a change of its shape (`remove`, `add`) while a borrow from it is still to be used is
+//! refused (error 1339, the shape-changing rule): through the same name, through another reference that may be the
+//! same pool (a second `&mut Pool` parameter), or by a call whose body, or a callee or global it reaches, changes a
+//! pool.
+//!
+//! # A Ref and another pool
+//!
+//! A `Ref` is not paired with the pool it came from. Used with another pool of the same type it is checked there like
+//! any `Ref`: it reaches nothing, or, where that pool's slot is at the same generation, that pool's value (the wrong
+//! one, but a live value of the right type, never stray memory).
+//!
+//! # How a value dies
+//!
+//! `remove` finalizes the value where it sits: its own `final`, then each field's finalizer, then the owners its fields
+//! hold. When the pool dies it finalizes every value it still holds, in slot order (not the order they were added),
+//! then frees its block. A type needing no finalizing costs nothing at either.
+//!
+//! A value's `final` may reach back into its pool (through a pointer to it it holds): from its first moment the dying
+//! value is gone (its own `Ref` is not alive and cannot remove it again), but its slot is not free until its `final`
+//! returns, so nothing is put where it still lies. It may remove other values, which die at once, and add new ones.
+//! The dying value never moves under its own `final`. At the pool's death, values a `final` adds are finalized too,
+//! before the block goes.
+//!
+//! A value assigned over through `&mut pool[r]` is finalized as it is replaced, as any value stored over is. A value
+//! typed as an enum is finalized as the variant it holds, a tuple element by element, and a fixed-size array in
+//! element order.
+//!
+//! # Memory
+//!
+//! The block is an array of slots, grown by doubling (4, 8, 16, ...) and never shrunk, so `add` may move every value.
+//! It comes from the pool's region (the heap's unless the pool is made in another, `new Pool[Npc](100, r)`). A block
+//! the C library cannot allocate, or a pool of more than 2^32 - 2 slots, is a panic, as `pool[r]` of a removed value
+//! is. A slot serves 2^31 values: a slot whose generation has run out is retired when its value is removed and never
+//! taken again, so no old `Ref` to it can ever come alive. A `Ref` is 8 bytes.
 //
-//   mod game;
-//   import pool use *;
+// How it is laid out. The pool value is small: a pointer to its block, a few counts, and the region the block comes
+// from and goes back to (core's 'MemRegion'; the pool declares 'CarriesRegion', as the collections package's types
+// do). The block is an array of slots, each a generation, a free-list link and the value itself. A generation is odd
+// while its slot holds a value and even while it does not, so one compare checks both that a Ref's value is there and
+// that it is the same one. A slot's first occupant has generation 1; removing moves it to 2, the next occupant takes
+// 3, and so on. A removed slot is the next taken (the free list is last in, first out). A slot whose generation has
+// reached the last, 2^32 - 1, is retired. A Ref is a u32 slot and a u32 generation, always odd; Ref.none() names a
+// slot past any pool's end, so it is never alive, and a Ref made up with 'Ref.of' is given an odd generation, so it
+// can name only a value a pool holds, never a free or retired slot.
 //
-//   struct Npc { pub hp i64; pub target Ref[Npc]; }
+// If an add grows the block while a value is dying, the block is copied rather than moved and the old one kept until
+// the last 'final' running has returned.
 //
-//   fn play() {
-//     mut world = Pool[Npc]();
-//     imm orc = world.add(Npc(10, Ref[Npc].none()));
-//     imm elf = world.add(Npc(8, orc));     // the elf targets the orc
-//     world.remove(orc);                        // the orc dies
-//     match world.get(world[elf].target) {
-//       case imm s Some { ...s.hp... }
-//       case is None { ... }                    // here: its target is gone
-//     }
-//   }   // 'world' dies: the elf's death, then the block
-//
-// A Ref reaches its value only through the pool, and the pool checks it each
-// time: the slot must be one the pool has used and must still be at the Ref's
-// generation. So a removed value is never reached, and a Ref can never reach
-// outside the pool's own memory.
-//
-//   pool.get(r)     Some borrow of the value, or None if it has been removed
-//   pool.getMut(r)  the same, a mutable borrow
-//   pool.alive(r)   whether r's value is still there
-//   pool[r]         a borrow of it; a panic if it has been removed
-//   &mut pool[r]    a mutable borrow of it, likewise
-//   pool.remove(r)  finalize it and free its slot, answering true; a Ref
-//                   whose value has already gone does nothing and answers
-//                   false, so two parts of a program removing the same value
-//                   is harmless
-//
-// The borrows are ordinary borrows, good for as long as the pool is not
-// changed; nothing about the pool comes with them.
-//
-// Taking a borrow borrows the pool, and a borrowed pool is frozen: while a
-// borrow from 'pool[r]', or the Option from 'get', held in a local (or bound
-// by a 'match' of it) is still used, a local pool may be read but not changed
-// -- no 'remove', no 'add' (which may move every value) -- nor moved or
-// ended; one from '&mut pool[r]' or 'getMut' freezes it entirely. Pool
-// declares 'ShapeChanging' (a provisional name): a borrow from a pool reached
-// through a shared path freezes that path too.
-//
-// A borrow from a pool carries the pool's loan wherever it goes, bare or
-// inside the Option 'get' and 'getMut' return: returning it from the
-// function holding the pool, storing it through a parameter or into a
-// global, or keeping it in a variable past the pool's end and using it
-// there, is refused, and so is a borrow matched out of that Option and
-// returned. The compiler's suite pins each route
-// (test/cases/region/region_flow_pool_escape.cone); held in a variable of
-// the function and used before the pool ends, any of them is fine.
-//
-// A pool reached through a shared path -- a '&mut Pool' parameter, a field of
-// 'self', a 'Rc[mut, T]' owner -- is not frozen against reads, but a change of
-// its shape ('remove', 'add') while a borrow from it is still to be used is
-// refused (error 1339, the shape-changing rule): through the same name,
-// through another reference that may be the same pool (a second '&mut Pool'
-// parameter), or by a call whose body, or a callee or global it reaches,
-// changes a pool. test/cases/region/region_flow_pool_twomut.cone pins it.
-//
-// THE HOLE. A Ref is not paired with the pool it came from (the design's
-// invariant lifetimes, key and lock, are not built). Used with another pool of
-// the same type it is checked there like any Ref: it reaches nothing, or,
-// where that pool's slot is at the same generation, that pool's value -- the
-// wrong one, but a live value of the right type, never stray memory.
-// tests/gaps.cone writes it out.
-//
-// How it is laid out. The pool value is small: a pointer to its block, a few
-// counts, and the region the block comes from and goes back to (core's
-// 'MemRegion', the heap's unless the pool is made in another: 'new
-// Pool[Npc](100, r)'; the pool declares 'CarriesRegion', as the collections
-// package's types do). The block is an array of slots, each a generation, a free-list
-// link and the value itself, grown by doubling (4, 8, 16, ...) and never
-// shrunk. A generation is odd while its slot holds a value and even while it
-// does not, so one compare checks both that a Ref's value is there and that
-// it is the same one. A slot's first occupant has generation 1; removing moves
-// it to 2, the next occupant takes 3, and so on. A removed slot is the next
-// taken (the free list is last in, first out). A slot whose generation has
-// reached the last, 2^32 - 1, is retired when its value is removed, never
-// taken again, so no old Ref to it can ever come alive: a slot serves 2^31
-// values. A Ref is 8 bytes, a u32 slot and a u32 generation, always odd;
-// Ref.none() names a slot past any pool's end, so it is never alive, and a Ref
-// made up with 'Ref.of' is given an odd generation, so it can name only a
-// value a pool holds, never a free or retired slot.
-//
-// How a value dies. 'remove' finalizes the value where it sits, with
-// 'mem.finalize': the same death the compiler runs for a T anywhere -- its own
-// 'final', then each field's finalizer, then the owners its fields hold. When
-// the pool dies it finalizes every value it still holds, in slot order (not
-// the order they were added), then frees its block. A type needing no
-// finalizing costs nothing at either.
-//
-// A value's 'final' may reach back into its pool (through a pointer to it it
-// holds): from its first moment the dying value is gone -- its own Ref is not
-// alive and cannot remove it again -- but its slot is not free until its
-// 'final' returns, so nothing is put where it still lies. It may remove other
-// values, which die at once, and add new ones. If an add grows the block while
-// a value is dying, the block is copied rather than moved and the old one kept
-// until the last 'final' running has returned, so the dying value never moves
-// under its own 'final'. At the pool's death, values a 'final' adds are
-// finalized too, before the blocks go.
-//
-// A value assigned over through '&mut pool[r]' is finalized as it is
-// replaced, as any value stored over is. A value typed as an enum is
-// finalized as the variant it holds, a tuple element by element, and a
-// fixed-size array in element order.
-//
-// A block the C library cannot allocate, or a pool of more than 2^32 - 2
-// slots, is a panic, as 'pool[r]' of a removed value is.
+// Where the checks are pinned: test/cases/region/region_flow_pool_escape.cone (each escape route),
+// region_flow_pool_twomut.cone (the shape-changing rule), tests/gaps.cone (the Ref and another pool).
 
 mod pool;
 
@@ -144,16 +133,22 @@ fn @initpure init() {
 // One slot of a pool's block. 'gen' is odd while the slot holds a value and
 // even while it does not; 'next' is the next free slot while it is free.
 struct Slot[T] {
+  /// Odd while the slot holds a value, even while it does not.
   pub gen: u32;
+  /// The next free slot while this one is free.
   pub next: u32;
+  /// The value, while the slot holds one.
   pub value: T;
 }
 
 // A block a re-entrant grow replaced while a value in it was being finalized,
 // kept until no finalizer is running
 struct Stale {
+  /// The stale block kept before this one, or null.
   pub prev: *Stale;
+  /// The replaced block.
   pub block: *u8;
+  /// How long the block is.
   pub bytes: usize;    // how long the block is, to give it back to the pool's region
 }
 
@@ -164,40 +159,46 @@ const noSlot = 4294967295u32;
 // The most slots a block may have, so that no slot is ever numbered noSlot
 const maxSlots = 4294967294u32;
 
-// A reference to the value a pool holds in one slot, as the occupant it was
-// when the reference was made
+/// A reference to the value a pool holds in one slot, as the occupant it was when the reference was made.
+///
+/// It owns nothing and is 8 bytes: copy it freely. It reaches its value only through the pool.
 pub struct Ref[T] is Eq, Hash {
   index: u32;
   gen: u32;
 
-  // A reference to nothing: never alive in any pool
+  /// A reference to nothing: never alive in any pool.
   pub fn none() Ref[T] { Ref[T](noSlot, 0u32) }
 
-  // A reference naming a slot and a generation directly, as 'slot()' and
-  // 'generation()' gave them. A value's generation is always odd, and an even
-  // one is taken as the odd one after it, so a Ref made up this way can only
-  // ever name a value a pool holds, never a free slot.
+  /// A reference naming a slot and a generation directly, as `slot()` and `generation()` gave them.
+  ///
+  /// A value's generation is always odd, and an even one is taken as the odd one after it, so a `Ref` made up this
+  /// way can only ever name a value a pool holds, never a free slot.
   pub fn of(slot: u32, generation: u32) Ref[T] { Ref[T](slot, generation | 1u32) }
 
-  // Whether it is none()
+  /// Whether it is `none()`.
   pub fn isNone(self) bool { gen == 0u32 }
 
-  // The slot it names, and which occupant of that slot
+  /// The slot it names.
   pub fn slot(self) u32 { index }
+  /// Which occupant of its slot it names.
   pub fn generation(self) u32 { gen }
 
-  // Whether two references name the same occupant of the same slot
+  /// Whether two references name the same occupant of the same slot.
   pub fn `==`(self: &, other: &Ref[T]) bool {
     index == other.slot() && gen == other.generation()
   }
 
-  // What identifies it, for a table keyed by references: the slot and the
-  // generation as one 64-bit word, mixed once rather than a word each
-  pub fn hash(self: &, h: &mut Hasher) {
+  /// Feeds what identifies it to `h`, for a table keyed by references.
+  ///
+  /// The slot and the generation go in as one 64-bit word, mixed once rather than a word each.
+  pub fn hash(self: &, h: &uni Hasher) {
     h.writeU64(u64.from(index) | (u64.from(gen) << 32u64));
   }
 }
 
+/// A generational pool of values of one type, each in a slot, named by [`Ref`]s.
+///
+/// See the package guide for what a `Ref` can and cannot reach, and what a borrow from the pool freezes.
 pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   slots: *Slot[T];   // the block, or null before the first value
   cap: u32;          // slots the block has room for
@@ -210,49 +211,52 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   stale: *Stale;     // blocks replaced while one ran, or null
   region: *MemRegion;   // where the block comes from and goes back to
 
-  // An empty pool, 'Pool[Npc]()': no block until the first value arrives. The
-  // last argument of every init is the region the block will come from
-  // (collections' List has the whole of it), which a construction that names
-  // none leaves out and is handed the heap's.
+  /// Makes an empty pool, `Pool[Npc]()`: no block until the first value arrives.
+  ///
+  /// The last argument of every init is the region the block will come from, which a construction that names none
+  /// leaves out and is handed the heap's.
   pub fn initEmpty overload init(self: &new, region: *MemRegion) {
     *self = Pool[T](null, 0u32, 0u32, noSlot, 0u32, 0u32, 4294967295u32, 0u32, null, region);
   }
 
-  // An empty pool whose block has room for n values, 'Pool[Npc](100)'
+  /// Makes an empty pool whose block has room for `n` values, `Pool[Npc](100)`.
   pub fn initCapacity overload init(self: &new, n: usize, region: *MemRegion) {
     var p = Pool[T](null, 0u32, 0u32, noSlot, 0u32, 0u32, 4294967295u32, 0u32, null, region);
     p.reserveSlots(n);
     *self = p;
   }
 
-  // An empty pool whose block already has room for n values
+  /// Makes an empty pool, from the heap, whose block already has room for `n` values.
   pub fn withCapacity(n: usize) Pool[T] {
     var p = Pool[T](null, 0u32, 0u32, noSlot, 0u32, 0u32, 4294967295u32, 0u32, null, heapRegion());
     p.reserveSlots(n);
     p
   }
 
-  // An empty pool whose slots are retired after generation 'last' rather
-  // than after 2^32 - 1: for testing what a pool does when a slot's
-  // generations run out. An even 'last' is taken as the odd number below it,
-  // and 0 as 1.
+  /// Makes an empty pool whose slots are retired after generation `last` rather than after 2^32 - 1.
+  ///
+  /// For testing what a pool does when a slot's generations run out. An even `last` is taken as the odd number below
+  /// it, and 0 as 1.
   pub fn withLastGeneration(last: u32) Pool[T] {
     let odd = if last == 0u32 {1u32} else if (last & 1u32) == 0u32 {last - 1u32} else {last};
     Pool[T](null, 0u32, 0u32, noSlot, 0u32, 0u32, odd, 0u32, null, heapRegion())
   }
 
-  // How many values it holds, how many slots its block has room for, and how
-  // many slots have been retired
+  /// How many values it holds.
   pub fn len(self: &) usize { usize.from(live) }
+  /// How many slots its block has room for.
   pub fn capacity(self: &) usize { usize.from(cap) }
+  /// How many slots have been retired, their generations run out.
   pub fn retiredSlots(self: &) usize { usize.from(retired) }
 
-  // How a collector reaches what the pool holds, in its block: a writable
-  // reference to the value in each occupied slot (a free or retired slot holds
-  // none), in slot order
+  /// Gives a collector what the pool holds: a writable reference to the value in each occupied slot, in slot order.
+  ///
+  /// A free or retired slot holds none.
   pub fn gcTraceElements(self: &mut) PoolGcTraceItems[T] { PoolGcTraceItems[T](self, 0u32) }
 
-  // Move value in, and a reference to it there
+  /// Moves `value` in and returns a reference to it there.
+  ///
+  /// When the block is full it grows by doubling, which may move every value; panics if memory runs out.
   pub fn add(self: &mut, value: T) Ref[T] {
     var i = free;
     if i != noSlot {
@@ -272,39 +276,42 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
     Ref[T].of(i, s.gen)
   }
 
-  // Whether r names a value it holds
+  /// Whether `r` names a value the pool holds.
   pub fn alive(self: &, r: Ref[T]) bool {
     r.slot() < high && ((slots + usize.from(r.slot())) as &Slot[T]).gen == r.generation()
   }
 
-  // Some borrow of the value r names, or None if it has been removed
+  /// Some borrow of the value `r` names, or None if it has been removed.
   pub fn get(self: &, r: Ref[T]) Option[&T] {
     if !self.alive(r) { return None; }
     Some[&T](&slots[usize.from(r.slot())].value)
   }
 
-  // Some mutable borrow of the value r names, or None if it has been removed
+  /// Some mutable borrow of the value `r` names, or None if it has been removed.
   pub fn getMut(self: &mut, r: Ref[T]) Option[&mut T] {
     if !self.alive(r) { return None; }
     Some[&mut T](&mut slots[usize.from(r.slot())].value)
   }
 
-  // Some '&uni' of the value r names, or None, from a pool held '&uni': the pool
-  // stays borrowed while it is used
+  /// Some `&uni` of the value `r` names, or None, from a pool held `&uni`.
+  ///
+  /// The pool stays borrowed while it is used.
   pub fn getUni(self: &uni, r: Ref[T]) Option[&uni T] {
     if !self.alive(r) { return None; }
     Some[&uni T](((&slots[usize.from(r.slot())].value) as *T) as &uni T)
   }
 
-  // A copy of the value r names, or None: the read for a shared path. Only where
-  // T is Clone
+  /// Some copy of the value `r` names, or None: the read for a shared path.
+  ///
+  /// Only where `T` is `Clone`.
   pub fn getCopy(self: &, r: Ref[T]) Option[T] where T is Clone {
     if !self.alive(r) { return None; }
     Some[T]((&slots[usize.from(r.slot())].value).clone())
   }
 
-  // Put value in place of the one r names, finalizing the old one: false (and value
-  // dies) if it has been removed
+  /// Puts `value` in place of the one `r` names, finalizing the old one, and returns true.
+  ///
+  /// Returns false, and `value` dies, if the value `r` names has been removed.
   pub fn set(self: &uni, r: Ref[T], value: T) bool {
     if !self.alive(r) { return false; }
     let p = (&slots[usize.from(r.slot())].value) as *T;
@@ -313,22 +320,25 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
     true
   }
 
-  // 'pool[r]': a borrow of the value r names; a panic if it has been removed,
-  // reported at the line of the caller, which 'file' and 'line' default to
+  /// `pool[r]`: a borrow of the value `r` names.
+  ///
+  /// Panics if it has been removed, reported at the line of the caller, which `file` and `line` default to.
   pub fn `[]`(self: &, r: Ref[T], file: &Array[u8] = srcFile(), line: u32 = srcLine()) &T {
     if !self.alive(r) { deadRef(file, line); }
     &slots[usize.from(r.slot())].value
   }
 
-  // '&mut pool[r]': a mutable borrow of the value r names; a panic if it has
-  // been removed, as for 'pool[r]'
+  /// `&mut pool[r]`: a mutable borrow of the value `r` names.
+  ///
+  /// Panics if it has been removed, as for `pool[r]`.
   pub fn `&[]`(self: &mut, r: Ref[T], file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut T {
     if !self.alive(r) { deadRef(file, line); }
     &mut slots[usize.from(r.slot())].value
   }
 
-  // Remove the value r names, finalizing it where it sits, and answer true;
-  // or, if it has been removed already, do nothing and answer false
+  /// Removes the value `r` names, finalizing it where it sits, and returns true.
+  ///
+  /// If it has been removed already, does nothing and returns false.
   pub fn remove(self: &mut, r: Ref[T]) bool {
     if !self.alive(r) { return false; }
     let i = r.slot();
@@ -439,13 +449,14 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   }
 }
 
-// A cursor over the values a pool holds, in slot order, for a collector to trace
-// them: 'next' gives a writable reference to the value in each occupied slot.
-// It borrows the pool mutably, which may not change while the cursor is used
+/// A cursor over the values a pool holds, in slot order, for a collector to trace them.
+///
+/// It borrows the pool mutably, which may not change while the cursor is used.
 pub struct PoolGcTraceItems['a, T] is Iterator[&mut T] {
   pool: &'a mut Pool[T];
   pos: u32;
 
+  /// A writable reference to the value in the next occupied slot, or None at the end.
   pub fn next(self: &mut) Option[&'a mut T] {
     while pos < pool.high {
       let s = (pool.slots + usize.from(pos)) as &mut Slot[T];

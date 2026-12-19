@@ -1,0 +1,696 @@
+// 'congo doc': a package's documentation page, rendered from the JSON conec's
+// --docs prints (compiler/c/doc/phases/docs.md). A port of tools/library/
+// build_docs.py, which congo.py's 'doc' uses: the same page, byte for byte, and
+// the same summary of what is missing. The package guide (the root module's
+// '//!') comes first, then each public item grouped by kind: its summary line,
+// its signature, then its whole doc. Doc text is Markdown: paragraphs, '#'
+// headings, code fences, inline code, emphasis, lists and links.
+
+struct DocItem {
+  pub kind: String;
+  pub visibility: String;
+  pub path: String;
+  pub name: String;
+  pub signature: String;
+  pub doc: String;
+  // The source file; "<supplied by the compiler>" for an item the compiler writes
+  pub file: String;
+}
+
+// Group order and heading for each kind conec --docs names
+fn kindHeading(i: usize) &str {
+  if i == 0usize { "Structs" }
+  else if i == 1usize { "Enums" }
+  else if i == 2usize { "Traits" }
+  else if i == 3usize { "Actors" }
+  else if i == 4usize { "Actor traits" }
+  else if i == 5usize { "Module traits" }
+  else if i == 6usize { "Type aliases" }
+  else if i == 7usize { "Functions" }
+  else if i == 8usize { "Constants" }
+  else if i == 9usize { "Globals" }
+  else { "Macros" }
+}
+
+fn kindName(i: usize) &str {
+  if i == 0usize { "struct" }
+  else if i == 1usize { "enum" }
+  else if i == 2usize { "trait" }
+  else if i == 3usize { "actor" }
+  else if i == 4usize { "actor-trait" }
+  else if i == 5usize { "mod-trait" }
+  else if i == 6usize { "alias" }
+  else if i == 7usize { "fn" }
+  else if i == 8usize { "const" }
+  else if i == 9usize { "global" }
+  else { "macro" }
+}
+
+// Python's html.escape: '&', '<' and '>', and with quote the two quotes
+fn htmlEscape(s: &str, quote: bool) String {
+  var out = String();
+  var i = 0usize;
+  while i < s.len() {
+    let b = s[i];
+    if b == '&' { out.append("&amp;"); }
+    else if b == '<' { out.append("&lt;"); }
+    else if b == '>' { out.append("&gt;"); }
+    else if quote && b == '"' { out.append("&quot;"); }
+    else if quote && b == '\'' { out.append("&#x27;"); }
+    else { out.appendByte(b); }
+    i = i + 1usize;
+  }
+  out
+}
+
+fn isWordByte(b: u8) bool {
+  (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80u8
+}
+
+fn isSpaceChar(b: u8) bool {
+  b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0Bu8 || b == 0x0Cu8
+}
+
+// [text](url) made <a href="url">text</a>: the text has no ']', the url no ')' or space
+fn linksPass(s: &str) String {
+  var out = String();
+  var i = 0usize;
+  while i < s.len() {
+    var done = false;
+    if s[i] == '[' {
+      var k = i + 1usize;
+      while k < s.len() && s[k] != ']' { k = k + 1usize; }
+      if k > i + 1usize && k + 1usize < s.len() && s[k + 1usize] == '(' {
+        var e = k + 2usize;
+        while e < s.len() && s[e] != ')' && !isSpaceChar(s[e]) { e = e + 1usize; }
+        if e > k + 2usize && e < s.len() && s[e] == ')' {
+          out.append("<a href=\"");
+          out.append(s.slice(k + 2usize, e));
+          out.append("\">");
+          out.append(s.slice(i + 1usize, k));
+          out.append("</a>");
+          i = e + 1usize;
+          done = true;
+        }
+      }
+    }
+    if !done {
+      out.appendByte(s[i]);
+      i = i + 1usize;
+    }
+  }
+  out
+}
+
+// **text** made <strong>text</strong>: the text has no '*'
+fn strongPass(s: &str) String {
+  var out = String();
+  var i = 0usize;
+  while i < s.len() {
+    var done = false;
+    if s[i] == '*' && i + 1usize < s.len() && s[i + 1usize] == '*' {
+      var j = i + 2usize;
+      while j < s.len() && s[j] != '*' { j = j + 1usize; }
+      if j > i + 2usize && j + 1usize < s.len() && s[j + 1usize] == '*' {
+        out.append("<strong>");
+        out.append(s.slice(i + 2usize, j));
+        out.append("</strong>");
+        i = j + 2usize;
+        done = true;
+      }
+    }
+    if !done {
+      out.appendByte(s[i]);
+      i = i + 1usize;
+    }
+  }
+  out
+}
+
+// *text* made <em>text</em>: not after a word character or '*', the text starts
+// with neither '*' nor a space and has no '*', and no word character or '*' follows
+fn emPass(s: &str) String {
+  var out = String();
+  var i = 0usize;
+  while i < s.len() {
+    var done = false;
+    if s[i] == '*' && (i == 0usize || !(isWordByte(s[i - 1usize]) || s[i - 1usize] == '*'))
+        && i + 1usize < s.len() && s[i + 1usize] != '*' && !isSpaceChar(s[i + 1usize]) {
+      var j = i + 1usize;
+      while j < s.len() && s[j] != '*' { j = j + 1usize; }
+      if j < s.len() && (j + 1usize == s.len() || !(isWordByte(s[j + 1usize]) || s[j + 1usize] == '*')) {
+        out.append("<em>");
+        out.append(s.slice(i + 1usize, j));
+        out.append("</em>");
+        i = j + 1usize;
+        done = true;
+      }
+    }
+    if !done {
+      out.appendByte(s[i]);
+      i = i + 1usize;
+    }
+  }
+  out
+}
+
+// Inline Markdown: `code`, **strong**, *emphasis*, [text](url); all else is escaped
+fn inlineMd(text: &str) String {
+  var out = String();
+  var i = 0usize;
+  var start = 0usize;
+  while i < text.len() {
+    var closing = 0usize;
+    if text[i] == '`' && i + 1usize < text.len() && text[i + 1usize] != '`' {
+      var j = i + 1usize;
+      while j < text.len() && text[j] != '`' { j = j + 1usize; }
+      if j < text.len() { closing = j; }
+    }
+    if closing > 0usize {
+      out.append(plainInline(text.slice(start, i)).view());
+      let code = htmlEscape(text.slice(i + 1usize, closing), true);
+      out.append("<code>");
+      out.append(code.view());
+      out.append("</code>");
+      i = closing + 1usize;
+      start = i;
+    }
+    else {
+      i = i + 1usize;
+    }
+  }
+  out.append(plainInline(text.slice(start, text.len())).view());
+  out
+}
+
+fn plainInline(part: &str) String {
+  let escaped = htmlEscape(part, false);
+  let linked = linksPass(escaped.view());
+  let strong = strongPass(linked.view());
+  emPass(strong.view())
+}
+
+// The marker length of a list line ('-', '*' or 'N.', after any spaces, and
+// then a space at least), as its line starts; 0 for no list item. The item's
+// text starts at textAt; ordered says the marker is a number.
+fn listMarker(line: &str, textAt: &mut usize, ordered: &mut bool) bool {
+  var i = 0usize;
+  while i < line.len() && isSpaceChar(line[i]) { i = i + 1usize; }
+  if i >= line.len() { return false; }
+  var after = i;
+  var number = false;
+  if line[i] == '-' || line[i] == '*' { after = i + 1usize; }
+  else if line[i] >= '0' && line[i] <= '9' {
+    while after < line.len() && line[after] >= '0' && line[after] <= '9' { after = after + 1usize; }
+    if after >= line.len() || line[after] != '.' { return false; }
+    after = after + 1usize;
+    number = true;
+  }
+  else { return false; }
+  if after >= line.len() || !isSpaceChar(line[after]) { return false; }
+  while after < line.len() && isSpaceChar(line[after]) { after = after + 1usize; }
+  *textAt = after;
+  *ordered = number;
+  true
+}
+
+// A '#' heading line: its level (1 to 6) and where its text starts; 0 for none
+fn headingLevel(line: &str, textAt: &mut usize) usize {
+  var n = 0usize;
+  while n < line.len() && line[n] == '#' { n = n + 1usize; }
+  if n < 1usize || n > 6usize || n >= line.len() || !isSpaceChar(line[n]) { return 0usize; }
+  var at = n;
+  while at < line.len() && isSpaceChar(line[at]) { at = at + 1usize; }
+  *textAt = at;
+  n
+}
+
+fn flushParagraph(out: &mut List[String], para: &mut List[String]) {
+  if para.len() > 0usize {
+    var joined = String();
+    var k = 0usize;
+    while k < para.len() {
+      if k > 0usize { joined.append(" "); }
+      joined.append(para[k].view().trim());
+      k = k + 1usize;
+    }
+    let body = inlineMd(joined.view());
+    out.push(cat("<p>", body.view(), "</p>"));
+    para.clear();
+  }
+}
+
+// Block Markdown: paragraphs, headings, fenced code, bullet and numbered lists
+fn markdownBlock(text: &str) String {
+  let lines = splitText(text, '\n');
+  var out = List[String]();
+  var para = List[String]();
+  var i = 0usize;
+  while i < lines.len() {
+    let line = lines[i].view();
+    var textAt = 0usize;
+    var ordered = false;
+    if line.trim().startsWith("```") {
+      flushParagraph(&mut out, &mut para);
+      i = i + 1usize;
+      var code = List[String]();
+      while i < lines.len() && !lines[i].view().trim().startsWith("```") {
+        code.push(lines[i].clone());
+        i = i + 1usize;
+      }
+      let joined = String.join(code.view(), "\n");
+      let escaped = htmlEscape(joined.view(), true);
+      out.push(cat("<pre><code>", escaped.view(), "</code></pre>"));
+      i = i + 1usize;
+      continue;
+    }
+    let level = headingLevel(line, &mut textAt);
+    if level > 0usize {
+      flushParagraph(&mut out, &mut para);
+      var shown = level + 2usize;
+      if shown > 6usize { shown = 6usize; }
+      let tag = cat("h", if shown == 3usize {"3"} else if shown == 4usize {"4"} else if shown == 5usize {"5"} else {"6"});
+      let body = inlineMd(line.slice(textAt, line.len()));
+      out.push(cat("<", tag.view(), ">", body.view(), "</", tag.view(), ">"));
+    }
+    else if listMarker(line, &mut textAt, &mut ordered) {
+      flushParagraph(&mut out, &mut para);
+      let tag = if ordered {"ol"} else {"ul"};
+      var items = List[String]();
+      while i < lines.len() {
+        var at2 = 0usize;
+        var ord2 = false;
+        let cur = lines[i].view();
+        if listMarker(cur, &mut at2, &mut ord2) {
+          items.push(String.from(cur.slice(at2, cur.len())));
+        }
+        else if cur.startsWith("  ") && cur.trim().len() > 0usize && items.len() > 0usize {
+          let last = items.len() - 1usize;
+          items[last].append(" ");
+          items[last].append(cur.trim());
+        }
+        else { break; }
+        i = i + 1usize;
+      }
+      var body = String();
+      var k = 0usize;
+      while k < items.len() {
+        let one = inlineMd(items[k].view());
+        body.append("<li>");
+        body.append(one.view());
+        body.append("</li>");
+        k = k + 1usize;
+      }
+      out.push(cat("<", tag, ">", body.view(), "</", tag, ">"));
+      continue;
+    }
+    else if line.trim().len() == 0usize {
+      flushParagraph(&mut out, &mut para);
+    }
+    else {
+      para.push(String.from(line));
+    }
+    i = i + 1usize;
+  }
+  flushParagraph(&mut out, &mut para);
+  String.join(out.view(), "\n")
+}
+
+// The first paragraph of a doc, on one line
+fn docSummary(doc: &str) String {
+  var first = doc.trim();
+  match first.find("\n\n") {
+    case let Some(at) { first = first.slice(0usize, at); }
+    case is None {}
+  }
+  let lines = splitText(first, '\n');
+  var out = String();
+  var k = 0usize;
+  while k < lines.len() {
+    if k > 0usize { out.append(" "); }
+    out.append(lines[k].view().trim());
+    k = k + 1usize;
+  }
+  out
+}
+
+fn anchorOf(path: &str) String {
+  var out = String.from("item-");
+  var i = 0usize;
+  while i < path.len() {
+    let b = path[i];
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' { out.appendByte(b); }
+    else if b >= 0x80u8 && b < 0xC0u8 {}
+    else { out.append("-"); }
+    i = i + 1usize;
+  }
+  out
+}
+
+fn parentOfPath(path: &str) String {
+  var at = path.len();
+  var i = path.len();
+  while i > 0usize {
+    if path[i - 1usize] == '.' { at = i - 1usize; break; }
+    i = i - 1usize;
+  }
+  if at == path.len() { return String.from(path); }
+  String.from(path.slice(0usize, at))
+}
+
+fn jsonText(j: &json.Json, key: &str) String {
+  var out = String();
+  match j.getText(key) {
+    case let Some(v) { out = String.from(v); }
+    case is None {}
+  }
+  out
+}
+
+fn readItems(data: &json.Json, key: &str) List[DocItem] {
+  var items = List[DocItem]();
+  match data.get(key) {
+    case let Some(list) {
+      var i = 0usize;
+      while i < list.len() {
+        match list.at(i) {
+          case let Some(it) {
+            items.push(DocItem(jsonText(it, "kind"), jsonText(it, "visibility"), jsonText(it, "path"),
+              jsonText(it, "name"), jsonText(it, "signature"), jsonText(it, "doc"), jsonText(it, "file")));
+          }
+          case is None {}
+        }
+        i = i + 1usize;
+      }
+    }
+    case is None {}
+  }
+  items
+}
+
+fn isMemberKind(kind: &str) bool { kind == "field" || kind == "variant" }
+
+fn renderItem(it: &DocItem, members: &List[DocItem]) String {
+  var out = List[String]();
+  let anchor = anchorOf(it.path.view());
+  let name = htmlEscape(it.name.view(), true);
+  let sig = htmlEscape(it.signature.view(), true);
+  out.push(cat("<section class=\"item\" id=\"", anchor.view(), "\">"));
+  out.push(cat("<h3><code>", name.view(), "</code></h3>"));
+  out.push(cat("<pre><code>", sig.view(), "</code></pre>"));
+  if it.doc.view().trim().len() > 0usize { out.push(markdownBlock(it.doc.view())); }
+  else { out.push(String.from("<p class=\"undoc\"><em>No documentation.</em></p>")); }
+  let allShown = it.kind.equals("enum") || it.kind.equals("trait") || it.kind.equals("actor-trait") || it.kind.equals("mod-trait");
+  var shown = List[usize]();
+  var k = 0usize;
+  while k < members.len() {
+    if members[k].visibility.equals("pub") || allShown { shown.push(k); }
+    k = k + 1usize;
+  }
+  if shown.len() > 0usize {
+    out.push(String.from("<dl>"));
+    k = 0usize;
+    while k < shown.len() {
+      let m = &members[shown[k]];
+      let msig = htmlEscape(m.signature.view(), true);
+      let msum = docSummary(m.doc.view());
+      let mine = inlineMd(msum.view());
+      out.push(cat("<dt><code>", msig.view(), "</code></dt><dd>", mine.view(), "</dd>"));
+      k = k + 1usize;
+    }
+    out.push(String.from("</dl>"));
+  }
+  out.push(String.from("</section>"));
+  String.join(out.view(), "\n")
+}
+
+// The page for the package whose conec --docs JSON this is
+fn renderPage(data: &json.Json, css: &str) String {
+  let items = readItems(data, "items");
+  let modules = readItems(data, "modules");
+  let package = jsonText(data, "package");
+  var out = List[String]();
+  let title = htmlEscape(package.view(), true);
+  out.push(String.from("<!DOCTYPE html>"));
+  out.push(String.from("<html><head><meta charset=\"utf-8\">"));
+  out.push(cat("<title>", title.view(), "</title>"));
+  out.push(cat("<link rel=\"stylesheet\" href=\"", css, "\"></head><body>"));
+  out.push(cat("<h1>", title.view(), "</h1>"));
+  let rootDoc = if modules.len() > 0usize {modules[0usize].doc.view()} else {""};
+  if rootDoc.trim().len() > 0usize { out.push(markdownBlock(rootDoc)); }
+  else { out.push(String.from("<p class=\"undoc\"><em>This package has no guide yet.</em></p>")); }
+  var m = 1usize;
+  while m < modules.len() {
+    if modules[m].doc.view().trim().len() > 0usize {
+      let path = htmlEscape(modules[m].path.view(), true);
+      out.push(cat("<h2>Module <code>", path.view(), "</code></h2>"));
+      out.push(markdownBlock(modules[m].doc.view()));
+    }
+    m = m + 1usize;
+  }
+  var kind = 0usize;
+  while kind < 11usize {
+    var group = List[usize]();
+    var k = 0usize;
+    while k < items.len() {
+      if items[k].kind.equals(kindName(kind)) && items[k].visibility.equals("pub") { group.push(k); }
+      k = k + 1usize;
+    }
+    if group.len() > 0usize {
+      out.push(cat("<h2>", kindHeading(kind), "</h2>"));
+      var list = String.from("<ul>");
+      k = 0usize;
+      while k < group.len() {
+        let it = &items[group[k]];
+        let anchor = anchorOf(it.path.view());
+        let name = htmlEscape(it.name.view(), true);
+        let sum = docSummary(it.doc.view());
+        let mine = inlineMd(sum.view());
+        list.append(cat("<li><a href=\"#", anchor.view(), "\"><code>", name.view(), "</code></a> ", mine.view(), "</li>").view());
+        k = k + 1usize;
+      }
+      list.append("</ul>");
+      out.push(list);
+      k = 0usize;
+      while k < group.len() {
+        let it = &items[group[k]];
+        var members = List[DocItem]();
+        var j = 0usize;
+        while j < items.len() {
+          let cand = &items[j];
+          let parent = parentOfPath(cand.path.view());
+          if parent.equals(it.path.view()) && (isMemberKind(cand.kind.view()) || cand.kind.equals("fn")) {
+            members.push(DocItem(cand.kind.clone(), cand.visibility.clone(), cand.path.clone(), cand.name.clone(),
+              cand.signature.clone(), cand.doc.clone(), cand.file.clone()));
+          }
+          j = j + 1usize;
+        }
+        out.push(renderItem(it, &members));
+        k = k + 1usize;
+      }
+    }
+    kind = kind + 1usize;
+  }
+  out.push(String.from("</body></html>"));
+  String.join(out.view(), "\n")
+}
+
+// "%-12s %4d / %4d"
+fn summaryLine(label: &str, have: usize, miss: usize) String {
+  var line = String.from("  ");
+  var l = String.from(label);
+  l.padEnd(12usize);
+  line.append(l.view());
+  line.append(" ");
+  var h = String();
+  h.appendUInt(u64.from(have));
+  h.padStart(4usize);
+  line.append(h.view());
+  line.append(" / ");
+  var s = String();
+  s.appendUInt(u64.from(miss));
+  s.padStart(4usize);
+  line.append(s.view());
+  line
+}
+
+// The missing-docs summary: public items with and without a doc, by kind
+// (fields and variants count too), the kinds in name order
+fn summaryText(data: &json.Json) String {
+  let items = readItems(data, "items");
+  var kinds = List[String]();
+  var have = List[usize]();
+  var miss = List[usize]();
+  var i = 0usize;
+  while i < items.len() {
+    let it = &items[i];
+    // Items the compiler supplies have no source line for a doc: not counted
+    if it.visibility.equals("pub") && !it.file.startsWith("<") {
+      var at = kinds.len();
+      var k = 0usize;
+      while k < kinds.len() {
+        if kinds[k].equals(it.kind.view()) { at = k; }
+        k = k + 1usize;
+      }
+      if at == kinds.len() {
+        kinds.push(it.kind.clone());
+        have.push(0usize);
+        miss.push(0usize);
+      }
+      if it.doc.view().trim().len() > 0usize { have[at] = have[at] + 1usize; }
+      else { miss[at] = miss[at] + 1usize; }
+    }
+    i = i + 1usize;
+  }
+  // The kinds sorted by name (a selection sort: there are a dozen)
+  var order = List[usize]();
+  var taken = List[bool]();
+  i = 0usize;
+  while i < kinds.len() { taken.push(false); i = i + 1usize; }
+  var round = 0usize;
+  while round < kinds.len() {
+    var best = kinds.len();
+    var k = 0usize;
+    while k < kinds.len() {
+      if !taken[k] && (best == kinds.len() || kinds[k].view() < kinds[best].view()) { best = k; }
+      k = k + 1usize;
+    }
+    taken[best] = true;
+    order.push(best);
+    round = round + 1usize;
+  }
+  var lines = List[String]();
+  let package = jsonText(data, "package");
+  lines.push(cat("Missing docs, public items of ", package.view(), " (with a doc / without):"));
+  var totalHave = 0usize;
+  var totalMiss = 0usize;
+  i = 0usize;
+  while i < order.len() {
+    let k = order[i];
+    totalHave = totalHave + have[k];
+    totalMiss = totalMiss + miss[k];
+    lines.push(summaryLine(kinds[k].view(), have[k], miss[k]));
+    i = i + 1usize;
+  }
+  lines.push(summaryLine("all", totalHave, totalMiss));
+  String.join(lines.view(), "\n")
+}
+
+// 'congo doc' for one package: conec --docs on its sources writes
+// build/doc/<name>.json, the page beside it, and the missing-docs summary is
+// printed. Answers the page.
+fn docPackage(repo: &Path, pkg: Package) Path {
+  let folder = pkg.root.join("build").join("doc");
+  let target = folder.join(cat(pkg.name.view(), ".json").view());
+  let name = pkg.name.clone();
+  checkPackage(repo, pkg, "debug", &List[String](), true, target.view());
+  var data = json.Json.Null;
+  match fs.readFile(&target) {
+    case let Ok(text) {
+      match json.parse(text.view()) {
+        case var Ok(parsed) { data <-> parsed; }
+        case is Err { fail(cat("the documentation of ", name.view(), " is not JSON: ", target.view())); }
+      }
+    }
+    case let Err(e) { fail(fsMessage(&e)); }
+  }
+  let page = folder.join(cat(name.view(), ".html").view());
+  let css = repo.join("doc").join("manual").join("standard.css");
+  if fs.isFile(&css) {
+    match fs.copyFile(&css, &folder.join("standard.css")) {
+      case is Ok {}
+      case let Err(e) { fail(fsMessage(&e)); }
+    }
+  }
+  var html = renderPage(&data, "standard.css");
+  // As Python's write_text writes the page: a Windows line end for each '\n'
+  if hostSystem() == "windows" { html.replace("\n", "\r\n"); }
+  match fs.writeFile(&page, html.view()) {
+    case is Ok {}
+    case let Err(e) { fail(fsMessage(&e)); }
+  }
+  let wroteJson = native(&target);
+  let wrotePage = native(&page);
+  say("Wrote", wroteJson.view());
+  say("Wrote", wrotePage.view());
+  let summary = summaryText(&data);
+  printStr(summary.view());
+  printStr("\n");
+  page
+}
+
+fn cmdDoc(all: bool, open: bool) i32 {
+  let repo = findRepo();
+  var page = Path.from("");
+  if all {
+    let folder = repo.join("packages");
+    var names = List[String]();
+    match fs.readDir(&folder) {
+      case let Ok(entries) {
+        var i = 0usize;
+        while i < entries.len() {
+          let manifest = folder.join(entries[i].name.view()).join("congo.toml");
+          if fs.isFile(&manifest) { names.push(String.from(entries[i].name.view())); }
+          i = i + 1usize;
+        }
+      }
+      case let Err(e) { fail(fsMessage(&e)); }
+    }
+    // in name order
+    var done = List[bool]();
+    var i = 0usize;
+    while i < names.len() { done.push(false); i = i + 1usize; }
+    var first = true;
+    var round = 0usize;
+    while round < names.len() {
+      var best = names.len();
+      var k = 0usize;
+      while k < names.len() {
+        if !done[k] && (best == names.len() || names[k].view() < names[best].view()) { best = k; }
+        k = k + 1usize;
+      }
+      done[best] = true;
+      let manifest = folder.join(names[best].view()).join("congo.toml");
+      match readManifest(&manifest) {
+        case var Ok(ok) {
+          var pkg = emptyPackage();
+          pkg <-> ok;
+          let one = docPackage(&repo, pkg);
+          if first { page = one.clone(); first = false; }
+        }
+        case let Err(e) { fail(e.clone()); }
+      }
+      round = round + 1usize;
+    }
+  }
+  else {
+    page = docPackage(&repo, currentPackage());
+  }
+  if open && !page.isEmpty() { openPage(&page); }
+  0i32
+}
+
+// Show the page in the browser
+fn openPage(page: &Path) {
+  let shownPage = native(page);
+  var args = List[String]();
+  if hostSystem() == "windows" {
+    args.push(String.from("cmd"));
+    args.push(String.from("/c"));
+    args.push(String.from("start"));
+    args.push(String.from(""));
+    args.push(shownPage.clone());
+  }
+  else if hostSystem() == "macos" {
+    args.push(String.from("open"));
+    args.push(shownPage.clone());
+  }
+  else {
+    args.push(String.from("xdg-open"));
+    args.push(shownPage.clone());
+  }
+  match process.run(args.view()) {
+    case is Ok {}
+    case is Err {}
+  }
+}

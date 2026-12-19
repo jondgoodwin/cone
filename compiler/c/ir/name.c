@@ -119,6 +119,7 @@ Name *allocImmMethodName;
 Name *allocRegionMethodName;
 Name *initMethodName;
 Name *aliasRefMethodName;
+Name *aliasCheckMethodName;
 Name *dealiasRefMethodName;
 Name *freeMethodName;
 Name *markMethodName;

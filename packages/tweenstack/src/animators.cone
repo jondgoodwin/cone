@@ -76,30 +76,46 @@
 // identically there; a stepped one must be streamed or stepped from the same
 // inputs.
 
+/// One field the registry knows: a target's property, its current value, its velocity and which animator writes it.
 pub struct Field {
+  /// the target's id
   pub target: u32;
+  /// the property's key
   pub prop: u32;
+  /// the type of the value (a `TK_` kind)
   pub kind: u32;
+  /// true once the field has a value
   pub hasCur: bool;
+  /// the value as of the last evaluate or set
   pub cur: Value;
+  /// how fast it was changing between the last two evaluations
   pub vel: Value;
-  // the handle of the animator that writes it, or 0
+  /// the handle of the animator that writes it, or 0
   pub owner: u32;
-  // the handle of the animator most recently STARTED on it (by call order):
-  // running, waiting, or ended and kept
+  /// the handle of the animator most recently STARTED on it (by call order):
+  /// running, waiting, or ended and kept
   pub newest: u32;
 }
 
+/// The registry of running animators over many targets. `start` takes a copy of an `Anim` and returns a handle; `tick` moves time and writes the fields; `value...` reads them back; `takeEvents` reports what happened.
 pub struct Animators {
+  /// the registry's time, seconds
   pub now: f64;
+  /// the time of the last evaluate
   pub evalTime: f64;
+  /// the handle the next animator gets
   pub nextId: u32;
+  /// the fields known
   pub fields: List[Field];
+  /// each field's place in `fields`, by (target, property)
   pub index: Dict[u64, usize];
+  /// the animators in the registry
   pub runs: List[Running];
+  /// the events not yet taken
   pub events: List[AnimEvent];
   runIndex: Dict[u32, usize];       // a run's handle to its place in 'runs' (rebuilt when 'compact' moves them)
 
+  /// An empty registry at time 0.
   pub fn make() Animators {
     Animators(0.0f64, 0.0f64, 1u32, List[Field](), Dict[u64, usize](), List[Running](),
       List[AnimEvent](), Dict[u32, usize]())
@@ -115,7 +131,7 @@ pub struct Animators {
     }
   }
 
-  fn ensureField(self: &mut, target: u32, prop: u32, kind: u32) usize {
+  fn ensureField(self: &uni, target: u32, prop: u32, kind: u32) usize {
     let i = self.fieldIx(target, prop);
     if i >= 0i64 { return usize.from(i); }
     self.fields.push(Field(target, prop, kind, false, Value.rest(TK_F32), Value.rest(TK_F32), 0u32, 0u32));
@@ -124,23 +140,28 @@ pub struct Animators {
     k
   }
 
-  // Tell the registry the value a field has now (the host moved the thing, or
-  // this is its first value). A field an animator owns is overwritten by it
-  // at the next evaluate.
-  pub fn set(self: &mut, target: u32, prop: u32, v: Value) {
+  /// Tell the registry the value a field has now (the host moved the thing, or
+  /// this is its first value). A field an animator owns is overwritten by it
+  /// at the next evaluate.
+  pub fn set(self: &uni, target: u32, prop: u32, v: Value) {
     let i = self.ensureField(target, prop, v.kind);
     self.fields[i].kind = v.kind;
     self.fields[i].hasCur = true;
     self.fields[i].cur = v;
   }
 
-  pub fn setF32(self: &mut, target: u32, prop: u32, v: f32) { self.set(target, prop, Value.ofF32(v)); }
+  /// `set` a number.
+  pub fn setF32(self: &uni, target: u32, prop: u32, v: f32) { self.set(target, prop, Value.ofF32(v)); }
+  /// `set` a Vec2.
   pub fn setVec2(self: &uni, target: u32, prop: u32, v: Vec2) { self.set(target, prop, Value.ofVec2(v)); }
+  /// `set` a Vec3.
   pub fn setVec3(self: &uni, target: u32, prop: u32, v: Vec3) { self.set(target, prop, Value.ofVec3(v)); }
+  /// `set` a quaternion.
   pub fn setQuat(self: &uni, target: u32, prop: u32, v: Quat) { self.set(target, prop, Value.ofQuat(v)); }
+  /// `set` a colour.
   pub fn setColor(self: &uni, target: u32, prop: u32, v: Color) { self.set(target, prop, Value.ofColor(v)); }
 
-  // Forget a target's fields (a thing that is gone); animators that owned them are stopped
+  /// Forget a target's fields (a thing that is gone); animators that owned them are stopped
   pub fn forgetTarget(self: &uni, target: u32) {
     var i = 0usize;
     while i < self.fields.len() {
@@ -157,13 +178,14 @@ pub struct Animators {
     }
   }
 
+  /// Whether the field has a value.
   pub fn hasValue(self: &, target: u32, prop: u32) bool {
     let i = self.fieldIx(target, prop);
     if i < 0i64 { return false; }
     self.fields[usize.from(i)].hasCur
   }
 
-  // The field's value as of the last evaluate (or set)
+  /// The field's value as of the last evaluate (or set)
   pub fn value(self: &, target: u32, prop: u32, fallback: Value) Value {
     let i = self.fieldIx(target, prop);
     if i < 0i64 { return fallback; }
@@ -171,39 +193,44 @@ pub struct Animators {
     if f.hasCur { f.cur } else { fallback }
   }
 
+  /// The field's number, or `fallback` if it has none.
   pub fn valueF32(self: &, target: u32, prop: u32, fallback: f32) f32 {
     self.value(target, prop, Value.ofF32(fallback)).asF32()
   }
+  /// The field's Vec2, or `fallback` if it has none.
   pub fn valueVec2(self: &, target: u32, prop: u32, fallback: Vec2) Vec2 {
     self.value(target, prop, Value.ofVec2(fallback)).asVec2()
   }
+  /// The field's Vec3, or `fallback` if it has none.
   pub fn valueVec3(self: &, target: u32, prop: u32, fallback: Vec3) Vec3 {
     self.value(target, prop, Value.ofVec3(fallback)).asVec3()
   }
+  /// The field's quaternion, or `fallback` if it has none.
   pub fn valueQuat(self: &, target: u32, prop: u32, fallback: Quat) Quat {
     self.value(target, prop, Value.ofQuat(fallback)).asQuat()
   }
+  /// The field's colour, or `fallback` if it has none.
   pub fn valueColor(self: &, target: u32, prop: u32, fallback: Color) Color {
     self.value(target, prop, Value.ofColor(fallback)).asColor()
   }
 
-  // The handle of the animator writing the field, or 0
+  /// The handle of the animator writing the field, or 0
   pub fn ownerOf(self: &, target: u32, prop: u32) u32 {
     let i = self.fieldIx(target, prop);
     if i < 0i64 { return 0u32; }
     self.fields[usize.from(i)].owner
   }
 
-  // How fast the field's value was changing between the last two
-  // evaluations (per second; zero for a quaternion)
+  /// How fast the field's value was changing between the last two
+  /// evaluations (per second; zero for a quaternion)
   pub fn velocity(self: &, target: u32, prop: u32) Value {
     let i = self.fieldIx(target, prop);
     if i < 0i64 { return Value.rest(TK_F32); }
     self.fields[usize.from(i)].vel
   }
 
-  // Write every field that has a value into a keyframetracks Sample (so
-  // code that reads a Player's Sample can read these)
+  /// Write every field that has a value into a keyframetracks Sample (so
+  /// code that reads a Player's Sample can read these)
   pub fn writeSample(self: &, out: &uni Sample) {
     var i = 0usize;
     while i < self.fields.len() {
@@ -247,14 +274,14 @@ pub struct Animators {
     }
   }
 
-  // Start 'a' now. Returns its handle
-  pub fn start(self: &mut, a: &Anim) u32 { self.startAt(a, self.now) }
+  /// Start `a` now. Returns its handle
+  pub fn start(self: &uni, a: &Anim) u32 { self.startAt(a, self.now) }
 
-  // Start 'a' at the moment 'at', which may be in the past (see the header).
-  // The call itself takes the fields: every earlier animator on them, running
-  // or waiting, is superseded now, and the new one writes them from its start
-  // moment on.
-  pub fn startAt(self: &mut, a: &Anim, at: f64) u32 {
+  /// Start `a` at the moment `at`, which may be in the past (see the header).
+  /// The call itself takes the fields: every earlier animator on them, running
+  /// or waiting, is superseded now, and the new one writes them from its start
+  /// moment on.
+  pub fn startAt(self: &uni, a: &Anim, at: f64) u32 {
     if a.xgroup != 0u32 { self.stopGroup(a.xgroup); }
     let id = self.nextId;
     self.nextId = self.nextId + 1u32;
@@ -307,7 +334,7 @@ pub struct Animators {
   // Take the fields the animator writes that no later start call has taken
   // (noting what each held, for time running back to before its start); a
   // former owner that holds nothing now is stopped
-  fn claim(self: &mut, ri: usize) {
+  fn claim(self: &uni, ri: usize) {
     self.runs[ri].claimed = true;
     let id = self.runs[ri].id;
     let capture = !self.runs[ri].beforeSet;
@@ -361,7 +388,7 @@ pub struct Animators {
 
   // An animator every field of which a later start has taken is superseded:
   // a live one ends (END_SUPERSEDED), an ended one is simply dropped
-  fn dropIfUnheld(self: &mut, h: u32) {
+  fn dropIfUnheld(self: &uni, h: u32) {
     let i = self.findRunAny(h);
     if i < 0i64 { return; }
     let k = usize.from(i);
@@ -377,7 +404,7 @@ pub struct Animators {
 
   // Time ran back to before the animator started: it is waiting again, and
   // the fields it had taken hold what they held before
-  fn revert(self: &mut, ri: usize) {
+  fn revert(self: &uni, ri: usize) {
     let id = self.runs[ri].id;
     var k = 0usize;
     while k < self.runs[ri].keys.len() {
@@ -405,7 +432,7 @@ pub struct Animators {
   }
 
   // The animator leaves: the fields it owned have no owner (they keep their values)
-  fn release(self: &mut, ri: usize) {
+  fn release(self: &uni, ri: usize) {
     let id = self.runs[ri].id;
     var k = 0usize;
     while k < self.runs[ri].keys.len() {
@@ -416,7 +443,7 @@ pub struct Animators {
     }
   }
 
-  fn stopGroup(self: &mut, g: u32) {
+  fn stopGroup(self: &uni, g: u32) {
     var i = 0usize;
     while i < self.runs.len() {
       if self.runs[i].root.xgroup == g && self.runs[i].status != ST_REMOVED {
@@ -432,8 +459,8 @@ pub struct Animators {
     }
   }
 
-  // Take it out now: it stops writing, and its fields keep what they have
-  pub fn stop(self: &mut, h: u32) bool {
+  /// Take it out now: it stops writing, and its fields keep what they have
+  pub fn stop(self: &uni, h: u32) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
     let k = usize.from(i);
@@ -447,6 +474,7 @@ pub struct Animators {
     true
   }
 
+  /// Hold the animator's clock; false if it is gone.
   pub fn pause(self: &uni, h: u32) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
@@ -454,6 +482,7 @@ pub struct Animators {
     true
   }
 
+  /// Let a paused animator's clock run again; false if it is gone.
   pub fn resume(self: &uni, h: u32) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
@@ -461,7 +490,7 @@ pub struct Animators {
     true
   }
 
-  // The rate its clock runs at (1 normal, 0.5 half speed; negative runs it backward)
+  /// The rate its clock runs at (1 normal, 0.5 half speed; negative runs it backward)
   pub fn setRate(self: &uni, h: u32, r: f32) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
@@ -469,8 +498,8 @@ pub struct Animators {
     true
   }
 
-  // Put its clock at t seconds from its start, raising no events. An animator
-  // that has ended but not yet been removed runs again if moved to before its end
+  /// Put its clock at t seconds from its start, raising no events. An animator
+  /// that has ended but not yet been removed runs again if moved to before its end
   pub fn seek(self: &uni, h: u32, t: f64) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
@@ -484,14 +513,16 @@ pub struct Animators {
     true
   }
 
-  // Put its clock at t, raising the markers crossed on the way
+  /// Put its clock at t, raising the markers crossed on the way
   pub fn scrub(self: &uni, h: u32, t: f64) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
     let k = usize.from(i);
     let c = if t < 0. { 0.0f64 } else { t };
     var evs = List[AnimEvent]();
-    advanceNode(&mut self.runs[k], &self.runs[k].root,0usize, self.runs[k].clock, c, false, true, &mut evs);
+    let rr = &uni self.runs.viewUni()[k];
+    let ck = rr.clock;
+    advanceNode(rr, &rr.root, 0usize, ck, c, false, true, &uni evs);
     self.runs[k].clock = c;
     self.runs[k].prevClock = c;
     if self.runs[k].status == ST_DONE && !nodeFinished(&self.runs[k], &self.runs[k].root,0usize, c) {
@@ -502,8 +533,8 @@ pub struct Animators {
     true
   }
 
-  // Jump to its end: it ends now and writes its end value at the next
-  // evaluate. Not for an animator that has no end
+  /// Jump to its end: it ends now and writes its end value at the next
+  /// evaluate. Not for an animator that has no end
   pub fn complete(self: &uni, h: u32) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
@@ -526,11 +557,11 @@ pub struct Animators {
     true
   }
 
-  // Give the stepped animator its goal for slot 'slot' (a chase's, or a
-  // spring's, which carries its position and velocity to the new goal). A
-  // spring that had settled but is not yet removed wakes. False if the
-  // animator is gone.
-  pub fn setGoal(self: &mut, h: u32, slot: u32, v: Value) bool {
+  /// Give the stepped animator its goal for slot `slot` (a chase's, or a
+  /// spring's, which carries its position and velocity to the new goal). A
+  /// spring that had settled but is not yet removed wakes. False if the
+  /// animator is gone.
+  pub fn setGoal(self: &uni, h: u32, slot: u32, v: Value) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
     let k = usize.from(i);
@@ -549,18 +580,18 @@ pub struct Animators {
 
   // ---- asking ----
 
-  // The animator is in the registry (waiting, running, or ended and not yet removed)
+  /// The animator is in the registry (waiting, running, or ended and not yet removed)
   pub fn exists(self: &, h: u32) bool { self.findRun(h) >= 0i64 }
 
-  // It has been started and has not ended
+  /// It has been started and has not ended
   pub fn isRunning(self: &, h: u32) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
     self.runs[usize.from(i)].status == ST_RUNNING
   }
 
-  // Its output is a function of its start moment and parameters alone (see
-  // the header). False for a handle that is gone
+  /// Its output is a function of its start moment and parameters alone (see
+  /// the header). False for a handle that is gone
   pub fn isPure(self: &, h: u32) bool {
     let i = self.findRun(h);
     if i < 0i64 { return false; }
@@ -568,14 +599,14 @@ pub struct Animators {
     nodePure(&self.runs[k], &self.runs[k].root,0usize)
   }
 
-  // Seconds of its own time since it started
+  /// Seconds of its own time since it started
   pub fn time(self: &, h: u32) f64 {
     let i = self.findRun(h);
     if i < 0i64 { return 0.0f64; }
     self.runs[usize.from(i)].clock
   }
 
-  // How many animators are in the registry
+  /// How many animators are in the registry
   pub fn count(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -586,7 +617,7 @@ pub struct Animators {
     n
   }
 
-  // The events since the last call, in order
+  /// The events since the last call, in order
   pub fn takeEvents(self: &uni) List[AnimEvent] {
     var out = List[AnimEvent]();
     var i = 0usize;
@@ -597,23 +628,23 @@ pub struct Animators {
 
   // ---- the frame ----
 
-  // Move to the moment 'now' and evaluate
-  pub fn tick(self: &mut, now: f64) {
+  /// Move to the moment `now` and evaluate
+  pub fn tick(self: &uni, now: f64) {
     self.step(now);
     self.evaluate();
   }
 
-  // Move time to 'now': animators' clocks advance (by the time since the
-  // last step, times their rate; a pause holds them), those that begin take
-  // their fields and capture what they start from, stepped parts step, and
-  // markers, repeats and ends are raised. Writes no field.
-  pub fn step(self: &mut, now: f64) {
+  /// Move time to `now`: animators' clocks advance (by the time since the
+  /// last step, times their rate; a pause holds them), those that begin take
+  /// their fields and capture what they start from, stepped parts step, and
+  /// markers, repeats and ends are raised. Writes no field.
+  pub fn step(self: &uni, now: f64) {
     let prev = self.now;
     let t = now;
     var evs = List[AnimEvent]();
     var i = 0usize;
     while i < self.runs.len() {
-      if t < prev { self.rewind(i, prev, t); } else { advanceClock(&mut self.runs[i], prev, t, &mut evs); }
+      if t < prev { self.rewind(i, prev, t); } else { advanceClock(&uni self.runs.viewUni()[i], prev, t, &uni evs); }
       i = i + 1usize;
     }
     self.now = t;
@@ -629,7 +660,7 @@ pub struct Animators {
     }
     i = 0usize;
     while i < self.runs.len() {
-      stepRun(&mut self.runs[i], t, &mut evs);
+      stepRun(&uni self.runs.viewUni()[i], t, &uni evs);
       i = i + 1usize;
     }
     var j = 0usize;
@@ -644,7 +675,7 @@ pub struct Animators {
   // time is before its end; one put back before its start waits again. A
   // STEPPED animator (a chase, a retargeted spring) does not run backward: its
   // clock holds, and it goes on from where it is when time next moves forward.
-  fn rewind(self: &mut, i: usize, prev: f64, t: f64) {
+  fn rewind(self: &uni, i: usize, prev: f64, t: f64) {
     let st = self.runs[i].status;
     if st == ST_WAITING || st == ST_REMOVED { return; }
     self.runs[i].prevClock = self.runs[i].clock;
@@ -671,7 +702,7 @@ pub struct Animators {
     self.runs[i].prevClock = c;
   }
 
-  fn compact(self: &mut) {
+  fn compact(self: &uni) {
     var any = false;
     var i = 0usize;
     while i < self.runs.len() {
@@ -695,7 +726,7 @@ pub struct Animators {
   }
 
   // Capture what a node that has just begun needs from the field it animates
-  fn initPass(self: &mut, ri: usize) {
+  fn initPass(self: &uni, ri: usize) {
     var pend = List[Pend]();
     findPending(&self.runs[ri], &self.runs[ri].root,0usize, self.runs[ri].clock, &uni pend);
     var k = 0usize;
@@ -709,7 +740,7 @@ pub struct Animators {
         let fi = self.fieldIx(p.target, p.prop);
         if fi >= 0i64 { vel = self.fields[usize.from(fi)].vel; }
       }
-      applyPending(&mut self.runs[ri], &p, has, cur, vel);
+      applyPending(&uni self.runs.viewUni()[ri], &p, has, cur, vel);
       k = k + 1usize;
     }
   }
@@ -738,9 +769,9 @@ pub struct Animators {
     has
   }
 
-  // Every animator writes the fields it owns; those that have ended write
-  // their end value and leave
-  pub fn evaluate(self: &mut) {
+  /// Every animator writes the fields it owns; those that have ended write
+  /// their end value and leave
+  pub fn evaluate(self: &uni) {
     let dt = self.now - self.evalTime;
     self.evalTime = self.now;
     var oldHas = List[bool]();
@@ -817,7 +848,7 @@ pub struct Animators {
 // ---------------------------------------------------------------------------
 // One running animator's frame
 
-fn advanceClock(r: &mut Running, prev: f64, now: f64, evs: &mut List[AnimEvent]) {
+fn advanceClock(r: &uni Running, prev: f64, now: f64, evs: &uni List[AnimEvent]) {
   if r.status == ST_REMOVED || r.status == ST_RETIRED { return; }
   r.prevClock = r.clock;
   if r.status == ST_WAITING {
@@ -836,12 +867,12 @@ fn advanceClock(r: &mut Running, prev: f64, now: f64, evs: &mut List[AnimEvent])
   r.clock = if nc < 0. { 0.0f64 } else { nc };
 }
 
-fn stepRun(r: &mut Running, now: f64, evs: &mut List[AnimEvent]) {
+fn stepRun(r: &uni Running, now: f64, evs: &uni List[AnimEvent]) {
   if r.status != ST_RUNNING { return; }
   let a = r.prevClock;
   let b = r.clock;
   if b != a {
-    advanceNode(r, &r.root,0usize, a, b, b > a, true, evs);
+    advanceNode(r, &r.root, 0usize, a, b, b > a, true, evs);
     if b > a { repeatsCrossed(&r.root,a, b, evs, r.id); }
   }
   if b >= a && !r.paused && nodeFinished(r, &r.root,0usize, b) {

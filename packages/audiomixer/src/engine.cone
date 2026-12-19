@@ -18,19 +18,23 @@
 // it for its own life. Keep the `Control` alive until the audio thread has
 // stopped.
 
+/// The command queue's default size, in commands.
 pub const DEFAULT_QUEUE = 1024u64;
 
+/// The game thread's handle on an engine: it sends commands that the audio thread applies between blocks.
+/// Keep it alive until the audio thread has stopped.
 pub struct Control {
   tx: SoloSender[Cmd];
   nextId: u32;
   sounds: List[Sound];
-  pub refused: u32;             // commands the full ring turned away
+  /// commands the full ring turned away
+  pub refused: u32;
 
   fn made(tx: SoloSender[Cmd]) Control {
     Control(tx, 0u32, List[Sound](), 0u32)
   }
 
-  // Send one command; false if the ring was full
+  /// Send one command; false if the ring was full
   pub fn send(self: &uni, c: Cmd) bool {
     match tx.trySend(c) {
       case is Some[Cmd] { refused = refused + 1u32; false }
@@ -38,7 +42,7 @@ pub struct Control {
     }
   }
 
-  // Hand a decoded sound over; its table number for `play`
+  /// Hand a decoded sound over; its table number for `play`
   pub fn addSound(self: &uni, s: Sound) u32 {
     let slot = u32.from(sounds.len());
     sounds.push(s);
@@ -51,23 +55,23 @@ pub struct Control {
     nextId
   }
 
-  // Play table sound 'sound' on 'bus' at 'gain' and 'pitch' (1 is the sound's
-  // own), 'pan' -1 to 1; a looping sound plays until stopped; a higher
-  // 'priority' outlasts a lower one when voices run out. The voice's id.
+  /// Play table sound 'sound' on 'bus' at 'gain' and 'pitch' (1 is the sound's
+  /// own), 'pan' -1 to 1; a looping sound plays until stopped; a higher
+  /// 'priority' outlasts a lower one when voices run out. The voice's id.
   pub fn play(self: &uni, sound: u32, bus: u32, gain: f32, pitch: f32, pan: f32, loops: bool, priority: i32) u32 {
     let id = self.fresh();
     self.send(Cmd.play(id, sound, bus, gain, pitch, pan, loops, priority, 0.));
     id
   }
 
-  // The same, fading in over 'fadeIn' seconds
+  /// The same, fading in over 'fadeIn' seconds
   pub fn playFading(self: &uni, sound: u32, bus: u32, gain: f32, pitch: f32, pan: f32, loops: bool, priority: i32, fadeIn: f32) u32 {
     let id = self.fresh();
     self.send(Cmd.play(id, sound, bus, gain, pitch, pan, loops, priority, fadeIn));
     id
   }
 
-  // Play table sound 'sound' as a 3-D source at 'pos' moving at 'vel'
+  /// Play table sound 'sound' as a 3-D source at 'pos' moving at 'vel'
   pub fn playAt(self: &uni, sound: u32, bus: u32, gain: f32, loops: bool, priority: i32, pos: Vec3, vel: Vec3, att: &Attenuation) u32 {
     let id = self.fresh();
     self.send(Cmd.play(id, sound, bus, gain, 1., 0., loops, priority, 0.));
@@ -76,16 +80,16 @@ pub struct Control {
     id
   }
 
-  // A procedural recipe (SYNTH_...): 'p0' and 'p1' are its parameters (wind,
-  // water: intensity; fire: crackle, roar; step: material, weight; bird:
-  // pitch Hz). A one-shot (step, bird) ends by itself.
+  /// A procedural recipe (SYNTH_...): 'p0' and 'p1' are its parameters (wind,
+  /// water: intensity; fire: crackle, roar; step: material, weight; bird:
+  /// pitch Hz). A one-shot (step, bird) ends by itself.
   pub fn playSynth(self: &uni, recipe: u32, seed: u32, bus: u32, gain: f32, p0: f32, p1: f32, priority: i32) u32 {
     let id = self.fresh();
     self.send(Cmd.playSynth(id, recipe, seed, bus, gain, p0, p1, priority));
     id
   }
 
-  // The same as a 3-D source
+  /// The same as a 3-D source
   pub fn playSynthAt(self: &uni, recipe: u32, seed: u32, bus: u32, gain: f32, p0: f32, p1: f32, priority: i32, pos: Vec3, vel: Vec3, att: &Attenuation) u32 {
     let id = self.fresh();
     self.send(Cmd.playSynth(id, recipe, seed, bus, gain, p0, p1, priority));
@@ -94,26 +98,34 @@ pub struct Control {
     id
   }
 
-  // Ask the engine's feeding loop to end (the device does this when stopped)
+  /// Ask the engine's feeding loop to end (the device does this when stopped)
   pub fn quit(self: &uni) bool { self.send(Cmd.of(CMD_QUIT, 0u32)) }
 
+  /// Fade voice `id` out over `fade` seconds, then free it.
   pub fn stop(self: &uni, id: u32, fade: f32) { self.send(Cmd.stop(id, fade)); }
+  /// Fade every voice out over `fade` seconds.
   pub fn stopAll(self: &uni, fade: f32) { self.send(Cmd.stopAll(fade)); }
+  /// Move voice `id`'s gain to `gain` in a straight line over `seconds`.
   pub fn setGain(self: &uni, id: u32, gain: f32, seconds: f32) { self.send(Cmd.gain(id, gain, seconds)); }
+  /// Set voice `id`'s playback speed as a ratio (2 is an octave up).
   pub fn setPitch(self: &uni, id: u32, ratio: f32) { self.send(Cmd.pitch(id, ratio)); }
+  /// Set voice `id`'s pan, -1 (left) to 1 (right).
   pub fn setPan(self: &uni, id: u32, pan: f32) { self.send(Cmd.pan(id, pan)); }
-  // Move a source (call it every frame for a moving one; give the velocity for Doppler)
+  /// Move a source (call it every frame for a moving one; give the velocity for Doppler)
   pub fn setPosition(self: &uni, id: u32, pos: Vec3, vel: Vec3) { self.send(Cmd.spatial(id, pos, vel)); }
+  /// Set how voice `id`'s loudness falls with distance.
   pub fn setAttenuation(self: &uni, id: u32, att: &Attenuation) { self.send(Cmd.attenuation(id, att)); }
-  // The game's occlusion hook: 0 clear to 1 blocked (from a ray cast, say)
+  /// The game's occlusion hook: 0 clear to 1 blocked (from a ray cast, say)
   pub fn setOcclusion(self: &uni, id: u32, amount: f32) { self.send(Cmd.occlusion(id, amount)); }
-  // The listener rides the camera
+  /// The listener rides the camera
   pub fn setListener(self: &uni, l: &Listener) { self.send(Cmd.listener(l)); }
+  /// Move bus `bus`'s gain to `gain` over `seconds`; `bus` is one of the `BUS_` constants.
   pub fn setBusGain(self: &uni, bus: u32, gain: f32, seconds: f32) { self.send(Cmd.busGain(bus, gain, seconds)); }
+  /// Switch the head-shadow filter on or off and set the Doppler factor (1 is natural, 0 is none).
   pub fn setEnvironment(self: &uni, headShadow: bool, dopplerFactor: f32) { self.send(Cmd.environment(headShadow, dopplerFactor)); }
 }
 
-// The queue: the game's end and the audio thread's end
+/// The queue: the game's end and the audio thread's end
 pub fn commandQueue(slots: u64) Control, Receiver[Cmd] {
   var tx: SoloSender[Cmd];
   var rx: Receiver[Cmd];
@@ -125,18 +137,22 @@ pub fn commandQueue(slots: u64) Control, Receiver[Cmd] {
 // the audio thread
 const DRAIN_LIMIT = 512u32;
 
+/// Mixer plus the command queue's receiving end: what the audio callback drives.
 pub struct Engine {
+  /// The mixer the engine renders with.
   pub mixer: Mixer;
   rx: Receiver[Cmd];
 
-  pub quit: bool;             // a CMD_QUIT arrived: the feeding loop should end
+  /// a CMD_QUIT arrived: the feeding loop should end
+  pub quit: bool;
 
+  /// An engine that renders at `rate` frames a second with `maxVoices` voices and takes commands from `rx`.
   pub fn make(rate: f32, maxVoices: usize, rx: Receiver[Cmd]) Engine {
     Engine(Mixer.make(rate, maxVoices), rx, false)
   }
 
-  // Take the waiting commands, then render 'frames' stereo frames into 'out'
-  pub fn render(self: &mut, out: &mut Array[f32], frames: usize) {
+  /// Take the waiting commands, then render 'frames' stereo frames into 'out'
+  pub fn render(self: &uni, out: &mut Array[f32], frames: usize) {
     var more = true;
     var taken = 0u32;
     while more && taken < DRAIN_LIMIT {

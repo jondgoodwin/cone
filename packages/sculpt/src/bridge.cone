@@ -1,10 +1,10 @@
 // ======== Bridge loops: a band of faces between boundary loops ========
 
-// The vertices of the boundary loop through vertex v, in the order the hole
-// runs (its boundary half-edges' order: the faces on the right, so round a
-// hole seen from the side its faces face, clockwise), from v. Empty when v
-// is on no boundary. At a vertex where two boundary loops meet, the one its
-// own half-edge starts.
+/// The vertices of the boundary loop through vertex v, in the order the hole
+/// runs (its boundary half-edges' order: the faces on the right, so round a
+/// hole seen from the side its faces face, clockwise), from v. Empty when v
+/// is on no boundary. At a vertex where two boundary loops meet, the one its
+/// own half-edge starts.
 pub fn boundaryLoop(m: &PolyMesh, v: u32) List[u32] {
   var out = List[u32]();
   let hs = holeHalfedges(m, v);
@@ -113,86 +113,86 @@ struct BridgeRing {
   aSide: List[u32];
 }
 
-// Boundary loops joined in pairs by a band of faces (Blender's Bridge Edge
-// Loops with Loop Pairs): 'loops' names each loop by one vertex on it, and
-// loops 0 and 1 are joined, then 2 and 3, and so on (an odd last one is left
-// alone). A pair is skipped when a vertex is on no boundary, or the two are
-// one loop, or a loop was used before. The mesh is otherwise kept as it is:
-// every vertex, face and channel.
-//
-// Correspondence (as 'loft''s): the first loop runs as its hole does (see
-// 'boundaryLoop', from its named vertex), the second the other way round,
-// which is the only way the band can face as the faces beside it do; the
-// second is started at whichever of its vertices makes it match the first
-// most closely about their centres (point with point when they have one
-// count, otherwise sampled evenly by length; the earliest on a tie). Loops of
-// one count are joined vertex to vertex by quads. Loops of different counts
-// meet by fraction of length: going round both together, a step where both
-// loops' next vertices are at one fraction (within LoftSnap) makes a quad,
-// and a step on only one loop a triangle, so every vertex of both is used.
-//
-// 'cuts' rings are put between the loops, evenly in f = c / (cuts + 1), each
-// with a column at every vertex of both loops (the union of their
-// fractions; vertex to vertex when they have one count), joined by quads,
-// with triangles only where a loop's own vertices skip columns. At
-// smoothness 0 the rings lie on the straight lines between the loops'
-// corresponding points; above 0 on Hermite curves leaving each loop along
-// the surface's own direction out of it, as Blender's Blend Surface does
-// (see 'bridgePoint'; 1 is fully along the surface).
-//
-// Numbering: the mesh's vertices and faces keep their numbers; the rings'
-// vertices follow from V, pair by pair, ring by ring, column by column; the
-// band's faces follow from F, pair by pair, band by band from the first
-// loop, each round from column 0.
-//
-// Channels: a ring vertex's vertex values blend its loops' (along each loop
-// by its fraction, then across by f, linearly at every smoothness). A band
-// face takes the face values of the first loop's face along the stretch it
-// covers; its corners at a loop vertex take that loop's face's corner values
-// there, and its other corners the first loop's face's at the column's side's
-// start; but "uv", which on the band is its own strip, as 'extrudeFaces''s
-// walls: u round the loop by length (each corner's own loop's fraction; a
-// ring's columns', blended between the loops), its closing corners 1, and v
-// from 0 at the first loop to 1 at the second by ring. The band's sides along
-// a loop are that loop's edges and keep their values ("crease" too); every
-// other side of the band is new, 0 in every edge channel.
+/// Boundary loops joined in pairs by a band of faces (Blender's Bridge Edge
+/// Loops with Loop Pairs): 'loops' names each loop by one vertex on it, and
+/// loops 0 and 1 are joined, then 2 and 3, and so on (an odd last one is left
+/// alone). A pair is skipped when a vertex is on no boundary, or the two are
+/// one loop, or a loop was used before. The mesh is otherwise kept as it is:
+/// every vertex, face and channel.
+///
+/// Correspondence (as 'loft''s): the first loop runs as its hole does (see
+/// 'boundaryLoop', from its named vertex), the second the other way round,
+/// which is the only way the band can face as the faces beside it do; the
+/// second is started at whichever of its vertices makes it match the first
+/// most closely about their centres (point with point when they have one
+/// count, otherwise sampled evenly by length; the earliest on a tie). Loops of
+/// one count are joined vertex to vertex by quads. Loops of different counts
+/// meet by fraction of length: going round both together, a step where both
+/// loops' next vertices are at one fraction (within LoftSnap) makes a quad,
+/// and a step on only one loop a triangle, so every vertex of both is used.
+///
+/// 'cuts' rings are put between the loops, evenly in f = c / (cuts + 1), each
+/// with a column at every vertex of both loops (the union of their
+/// fractions; vertex to vertex when they have one count), joined by quads,
+/// with triangles only where a loop's own vertices skip columns. At
+/// smoothness 0 the rings lie on the straight lines between the loops'
+/// corresponding points; above 0 on Hermite curves leaving each loop along
+/// the surface's own direction out of it, as Blender's Blend Surface does
+/// (see 'bridgePoint'; 1 is fully along the surface).
+///
+/// Numbering: the mesh's vertices and faces keep their numbers; the rings'
+/// vertices follow from V, pair by pair, ring by ring, column by column; the
+/// band's faces follow from F, pair by pair, band by band from the first
+/// loop, each round from column 0.
+///
+/// Channels: a ring vertex's vertex values blend its loops' (along each loop
+/// by its fraction, then across by f, linearly at every smoothness). A band
+/// face takes the face values of the first loop's face along the stretch it
+/// covers; its corners at a loop vertex take that loop's face's corner values
+/// there, and its other corners the first loop's face's at the column's side's
+/// start; but "uv", which on the band is its own strip, as 'extrudeFaces''s
+/// walls: u round the loop by length (each corner's own loop's fraction; a
+/// ring's columns', blended between the loops), its closing corners 1, and v
+/// from 0 at the first loop to 1 at the second by ring. The band's sides along
+/// a loop are that loop's edges and keep their values ("crease" too); every
+/// other side of the band is new, 0 in every edge channel.
 pub fn bridgeLoops(m: &PolyMesh, loops: &Array[u32], cuts: u32, smoothness: f32) PolyMesh {
   var none = List[String]();
   bridgeCore(m, loops, &List[u32](), cuts, smoothness, &uni none)
 }
 
-// 'bridgeLoops' with the points of the two loops paired where the caller says
-// (SolidWorks' loft connectors, Fusion's point mapping). 'matches' is a flat
-// list of vertex pairs (a0, b0, a1, b1, ...): each names a vertex on one loop of
-// a bridged pair and one on the other (either way round), and applies to the
-// pair of loops holding both. A pair of loops with no match is bridged exactly
-// as 'bridgeLoops' bridges it, bit for bit.
-//
-// A loop pair with K >= 1 matches: the first loop starts at its first match's
-// vertex (not at its named vertex), the second at that match's partner (this
-// replaces the best-matching start). Each loop's own fractions of length fA and
-// fB are measured from those starts, as above. Match k sits at the shared
-// parameter u_k = (fA + fB) / 2, u_0 = 0 and u_K = 1 closing the loop; a vertex
-// between matches k and k + 1 takes u = u_k + (u_{k+1} - u_k) (f - f_k) /
-// (f_{k+1} - f_k) from its own loop's f, so each loop is stretched piecewise
-// linearly with its matches on the shared u's. The columns are the union of
-// both loops' u's, and everything after is the band of 'bridgeLoops' on u (so a
-// matched pair has one u on both loops, shares a column, and is a quad, never a
-// triangle). Loops of one count too are paired by u, never vertex to vertex.
-// With one match and loops of different counts the result is 'bridgeLoops'' for
-// that start, bit for bit.
-//
-// Refusals are lines in 'problems' beginning "bridgeLoopsMatched: ", and the
-// loop pair concerned is left unbridged (the others are still bridged): a
-// match with a vertex on no loop of the call (the other vertex's pair, if any,
-// is left), the two vertices on loops of different pairs (both left), both on
-// one loop, two matches sharing a vertex (named), and matches that cross (their
-// order round the second loop, in its bridging direction, is not the first
-// loop's; the line names the two matches, counted from 0 in the list). A
-// 'matches' of odd length refuses the whole call: the line, and an unchanged
-// copy of the mesh. A loop pair 'bridgeLoops' would skip (a loop used before,
-// fewer than 3 vertices) is skipped silently, matches or not. Nothing else is
-// reported.
+/// 'bridgeLoops' with the points of the two loops paired where the caller says
+/// (SolidWorks' loft connectors, Fusion's point mapping). 'matches' is a flat
+/// list of vertex pairs (a0, b0, a1, b1, ...): each names a vertex on one loop of
+/// a bridged pair and one on the other (either way round), and applies to the
+/// pair of loops holding both. A pair of loops with no match is bridged exactly
+/// as 'bridgeLoops' bridges it, bit for bit.
+///
+/// A loop pair with K >= 1 matches: the first loop starts at its first match's
+/// vertex (not at its named vertex), the second at that match's partner (this
+/// replaces the best-matching start). Each loop's own fractions of length fA and
+/// fB are measured from those starts, as above. Match k sits at the shared
+/// parameter u_k = (fA + fB) / 2, u_0 = 0 and u_K = 1 closing the loop; a vertex
+/// between matches k and k + 1 takes u = u_k + (u_{k+1} - u_k) (f - f_k) /
+/// (f_{k+1} - f_k) from its own loop's f, so each loop is stretched piecewise
+/// linearly with its matches on the shared u's. The columns are the union of
+/// both loops' u's, and everything after is the band of 'bridgeLoops' on u (so a
+/// matched pair has one u on both loops, shares a column, and is a quad, never a
+/// triangle). Loops of one count too are paired by u, never vertex to vertex.
+/// With one match and loops of different counts the result is 'bridgeLoops'' for
+/// that start, bit for bit.
+///
+/// Refusals are lines in 'problems' beginning "bridgeLoopsMatched: ", and the
+/// loop pair concerned is left unbridged (the others are still bridged): a
+/// match with a vertex on no loop of the call (the other vertex's pair, if any,
+/// is left), the two vertices on loops of different pairs (both left), both on
+/// one loop, two matches sharing a vertex (named), and matches that cross (their
+/// order round the second loop, in its bridging direction, is not the first
+/// loop's; the line names the two matches, counted from 0 in the list). A
+/// 'matches' of odd length refuses the whole call: the line, and an unchanged
+/// copy of the mesh. A loop pair 'bridgeLoops' would skip (a loop used before,
+/// fewer than 3 vertices) is skipped silently, matches or not. Nothing else is
+/// reported.
 pub fn bridgeLoopsMatched(m: &PolyMesh, loops: &Array[u32], matches: &Array[u32], cuts: u32, smoothness: f32,
     problems: &mut List[String]) PolyMesh {
   var flat = List[u32].withCapacity(matches.len);
@@ -415,7 +415,7 @@ fn matchHead(k: usize, a: u32, b: u32) String {
 // per good match: the pair, its vertex on the pair's first loop, its vertex on
 // the second, and the match's number in the list
 fn matchPairs(m: &PolyMesh, loops: &Array[u32], matches: &List[u32], refused: &uni List[bool],
-    quads: &mut List[u32], problems: &mut List[String]) {
+    quads: &uni List[u32], problems: &mut List[String]) {
   let nv = m.positions.len();
   let np = loops.len / 2usize;
   var q = 0usize;

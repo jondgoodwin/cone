@@ -6,9 +6,10 @@
 // Config.http3. So nothing that imports httpclient alone links QUIC's C
 // libraries (ngtcp2, OpenSSL 3.5).
 
-// What an HTTP/3 event says happened: h3driver's kinds, field for field
+/// What an HTTP/3 event says happened: h3driver's kinds, field for field.
 pub enum H3Kind {
-  Connected,     // a client connection's handshake is done: peer
+  /// A client connection's handshake is done: peer.
+  Connected,
   Accepted,      // a server connection's handshake is done: listener, peer
   Closed,        // a connection has ended, its last event: clean, failure
   Request,       // a server's request has arrived: request, body
@@ -22,113 +23,143 @@ pub enum H3Kind {
   Cancelled      // FINAL
 }
 
-// A request on an HTTP/3 plug-in: its connection's number and its own, as
-// the plug-in gave them
+/// A request on an HTTP/3 plug-in: its connection's number and its own, as
+/// the plug-in gave them.
 pub struct H3Req is Eq {
+  /// The plug-in's number for the connection.
   pub conn: u64;
+  /// The plug-in's number for the request on that connection.
   pub req: u64;
 
+  /// None.
   pub fn none() H3Req {H3Req(0u64, 0u64)}
+  /// Whether it is none.
   pub fn isNone(self) bool {conn == 0u64 && req == 0u64}
+  /// ==.
   pub fn `==`(self: &, o: &H3Req) bool {conn == o.conn && req == o.req}
+  /// !=.
   pub fn `!=`(self, o: H3Req) bool {conn != o.conn || req != o.req}
 }
 
-// What happened on an HTTP/3 plug-in: a struct, read in place, the fields
-// its kind does not fill empty
+/// What happened on an HTTP/3 plug-in: a struct, read in place, the fields
+/// its kind does not fill empty.
 pub struct H3Event {
+  /// What happened; it says which of the other fields are filled.
   pub kind: H3Kind;
-  pub token: u64;             // the token its connection, listener or request was given
-  pub conn: u64;              // the connection it is about (the plug-in's number)
-  pub req: H3Req;             // the request it is about, or H3Req.none()
-  pub listener: u64;          // Accepted: the listener
-  pub peer: SocketAddr;       // Connected, Accepted: the other end
-  pub clean: bool;            // Closed: it ended as HTTP/3 meant it to
-  pub failure: Failure;       // Closed when not clean, Failed: why, as a fetch's
-  pub request: RequestHead;   // Request: the head
-  pub response: ResponseHead; // Response, Interim: the head
-  pub body: BodyLength;       // Request, Response: what is known of the body
-  pub buf: IoBuf;             // Data: the bytes, the program's now
-  pub trailers: HttpHeaders;      // End: the trailer fields
+  /// The token its connection, listener or request was given.
+  pub token: u64;
+  /// The connection it is about (the plug-in's number)
+  pub conn: u64;
+  /// The request it is about, or H3Req.none()
+  pub req: H3Req;
+  /// Accepted: the listener.
+  pub listener: u64;
+  /// Connected, Accepted: the other end.
+  pub peer: SocketAddr;
+  /// Closed: it ended as HTTP/3 meant it to.
+  pub clean: bool;
+  /// Closed when not clean, Failed: why, as a fetch's.
+  pub failure: Failure;
+  /// Request: the head.
+  pub request: RequestHead;
+  /// Response, Interim: the head.
+  pub response: ResponseHead;
+  /// Request, Response: what is known of the body.
+  pub body: BodyLength;
+  /// Data: the bytes, the program's now.
+  pub buf: IoBuf;
+  /// End: the trailer fields.
+  pub trailers: HttpHeaders;
 
-  // An event of kind k, every other field empty
+  /// An event of kind k, every other field empty.
   pub fn make(k: H3Kind, token: u64, conn: u64, req: H3Req) H3Event {
     H3Event(kind: k, token: token, conn: conn, req: req, listener: 0u64, peer: SocketAddr.localhost(0u16),
       clean: false, failure: Failure.none(), request: RequestHead(), response: ResponseHead(),
       body: BodyLength(), buf: IoBuf(), trailers: HttpHeaders())
   }
 
-  // Whether it is a request's final answer
+  /// Whether it is a request's final answer.
   pub fn isTerminal(self: &) bool {
     kind == H3Kind.Done || kind == H3Kind.Failed || kind == H3Kind.Cancelled
   }
 }
 
-// A QUIC and HTTP/3 driver as the client and actorhttp's servers drive one,
-// on the same Loop as their own driver (h3driver's Plugin has these methods;
-// its header says what each does). A plug-in is one per client or server,
-// held behind an owning virtual reference.
-//
-// CONTRACT, closing: a plug-in FAILS EVERY OPEN REQUEST of a connection (a
-// Failed event for each, with the connection's reason) BEFORE it sends that
-// connection's Closed event, whether the close is graceful, an abort or the
-// peer's. h1's and h2's closing code relies on the same order, and so does the
-// client's: it treats a request still open at Closed as one the plug-in lost
+/// A QUIC and HTTP/3 driver as the client and actorhttp's servers drive one,
+/// on the same Loop as their own driver (h3driver's Plugin has these methods;
+/// its header says what each does).
+///
+/// A plug-in is one per client or server,
+/// held behind an owning virtual reference.
+///
+/// CONTRACT, closing: a plug-in FAILS EVERY OPEN REQUEST of a connection (a
+/// Failed event for each, with the connection's reason) BEFORE it sends that
+/// connection's Closed event, whether the close is graceful, an abort or the
+/// peer's. h1's and h2's closing code relies on the same order, and so does the
+/// client's: it treats a request still open at Closed as one the plug-in lost.
 pub trait Http3 {
-  // Hosting: its turn, a completion offered (true when its own), the latest
-  // the loop may wait, its end with the loop still alive
+  /// Hosting: its turn, a completion offered (true when its own), the latest
+  /// the loop may wait, its end with the loop still alive.
   pub fn turn(self: &uni, lp: &uni Loop);
-  pub fn complete(self: &mut, lp: &mut Loop, c: &mut Completion) bool;
+  /// Complete.
+  pub fn complete(self: &mut, lp: &uni Loop, c: &mut Completion) bool;
+  /// Wake at.
   pub fn wakeAt(self: &) Instant;
+  /// Ends.
   pub fn end(self: &uni, lp: &uni Loop);
-  // Its events so far, appended to out: how many
+  /// Its events so far, appended to out: how many.
   pub fn takeEvents(self: &uni, out: &uni List[H3Event]) usize;
-  // A client connection to addr, the certificate checked against serverName:
-  // its number, or why it could not be begun
-  pub fn connect(self: &mut, lp: &mut Loop, addr: SocketAddr, serverName: &str, token: u64) Result[u64, Failure];
-  // A server's UDP socket at addr, its certificate and key cfg's: its
-  // listener's number, or why not
+  /// A client connection to addr, the certificate checked against serverName:
+  /// its number, or why it could not be begun.
+  pub fn connect(self: &mut, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[u64, Failure];
+  /// A server's UDP socket at addr, its certificate and key cfg's: its
+  /// listener's number, or why not.
   pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, cfg: &tls.ServerConfig, token: u64) Result[u64, Failure];
-  // The port a listener is bound to (0 for one that has gone)
+  /// The port a listener is bound to (0 for one that has gone)
   pub fn localPort(self: &, lp: &Loop, listener: u64) u16;
+  /// Stops listening.
   pub fn stopListening(self: &uni, lp: &uni Loop, listener: u64) bool;
-  // A connection ended gracefully (GOAWAY, then the close), or now
-  pub fn close(self: &mut, lp: &mut Loop, conn: u64) bool;
-  pub fn abort(self: &mut, lp: &mut Loop, conn: u64) bool;
+  /// A connection ended gracefully (GOAWAY, then the close), or now.
+  pub fn close(self: &mut, lp: &uni Loop, conn: u64) bool;
+  /// Abort.
+  pub fn abort(self: &mut, lp: &uni Loop, conn: u64) bool;
+  /// Abort all.
   pub fn abortAll(self: &uni, lp: &uni Loop);
-  // Whether a client connection is open and takes new requests (no GOAWAY)
+  /// Whether a client connection is open and takes new requests (no GOAWAY)
   pub fn takesRequests(self: &, conn: u64) bool;
-  // ...and whether a request made now goes out at once: none waits for the
-  // peer's stream limit (nor for the handshake)
+  /// ...and whether a request made now goes out at once: none waits for the
+  /// peer's stream limit (nor for the handshake)
   pub fn hasRoom(self: &, conn: u64) bool;
+  /// Peer.
   pub fn peer(self: &, conn: u64) SocketAddr;
-  // Connections it holds
+  /// Connections it holds.
   pub fn live(self: &) usize;
-  // A request on a client connection: its id, or H3Req.none() when it is
-  // Failed at once (its Failed event comes all the same)
-  pub fn request(self: &mut, lp: &mut Loop, conn: u64, head: RequestHead, body: BodyLength, token: u64) H3Req;
-  // A server's response, interim response, body bytes and end
+  /// A request on a client connection: its id, or H3Req.none() when it is
+  /// Failed at once (its Failed event comes all the same)
+  pub fn request(self: &mut, lp: &uni Loop, conn: u64, head: RequestHead, body: BodyLength, token: u64) H3Req;
+  /// A server's response, interim response, body bytes and end.
   pub fn respond(self: &uni, req: H3Req, head: ResponseHead, body: BodyLength) bool;
+  /// Sends interim.
   pub fn sendInterim(self: &uni, req: H3Req, head: ResponseHead) bool;
-  // Body bytes (a client's request or a server's response): None once taken,
-  // the buffer back when the stream holds enough (Writable follows)
+  /// Body bytes (a client's request or a server's response): None once taken,
+  /// the buffer back when the stream holds enough (Writable follows)
   pub fn sendData(self: &uni, req: H3Req, buf: IoBuf) Option[IoBuf];
+  /// Finishes.
   pub fn finish(self: &uni, req: H3Req);
-  // The program is done with n bytes of a request's Data
+  /// The program is done with n bytes of a request's Data.
   pub fn release(self: &uni, req: H3Req, n: usize);
-  // A server's request whose body is no longer wanted: the client is asked to stop sending it
-  // (STOP_SENDING, H3_NO_ERROR). False, and nothing done, for a request it does not know. The default
-  // does nothing and says false, so a plug-in written before this method still builds
+  /// A server's request whose body is no longer wanted: the client is asked to stop sending it
+  /// (STOP_SENDING, H3_NO_ERROR). False, and nothing done, for a request it does not know. The default
+  /// does nothing and says false, so a plug-in written before this method still builds.
   pub fn stopBody(self: &uni, req: H3Req) bool {false}
-  // Give a request up: Cancelled now
-  pub fn cancel(self: &mut, lp: &mut Loop, req: H3Req) bool;
-  // FOR ACTORS (see THE ACTORS' SIDE below): the acceptor of a server whose TLS config is cfg (its certificate
-  // and key), or why it cannot be made; it takes no loop and no socket. The default says no, so a plug-in
-  // written before these methods still builds
+  /// Give a request up: Cancelled now.
+  pub fn cancel(self: &mut, lp: &uni Loop, req: H3Req) bool;
+  /// FOR ACTORS (see THE ACTORS' SIDE below): the acceptor of a server whose TLS config is cfg (its certificate
+  /// and key), or why it cannot be made; it takes no loop and no socket. The default says no, so a plug-in
+  /// written before these methods still builds.
   pub fn acceptor(self: &, cfg: &tls.ServerConfig, maxConnections: usize) Result[Uni[H3Acceptor], Failure] {
     Err[Uni[H3Acceptor], Failure](Failure.make(Stage.Connect, 0u32, ErrorKind.Unsupported, "no HTTP/3 acceptor in this plug-in"))
   }
-  // The connector of a client, its certificate check as the plug-in's maker was given, or why it cannot be made
+  /// The connector of a client, its certificate check as the plug-in's maker was given, or why it cannot be made.
   pub fn connector(self: &) Result[Uni[H3Connector], Failure] {
     Err[Uni[H3Connector], Failure](Failure.make(Stage.Connect, 0u32, ErrorKind.Unsupported, "no HTTP/3 connector in this plug-in"))
   }
@@ -158,17 +189,22 @@ pub trait Http3 {
 // wantsTurn says another turn is owed, and stays true until a startTurn takes it up, so a host that asks wantsTurn
 // calls startTurn before each turn, or it is told to turn again for ever. 'byTimer' says a timer began the turn.
 
-// A connection ID of at most 20 bytes (RFC 9000's most), its bytes packed into three words, and its length: the
-// key a host's routing table holds a connection under
+/// A connection ID of at most 20 bytes (RFC 9000's most), its bytes packed into three words, and its length: the
+/// key a host's routing table holds a connection under.
 pub struct H3Cid is Eq, Hash {
+  /// The first 8 bytes of the ID, packed into a word.
   pub a: u64;
+  /// The next 8 bytes of the ID, packed into a word.
   pub b: u64;
+  /// The last 4 bytes of the ID, packed into a word.
   pub c: u64;
+  /// The ID's length in bytes, 0 to 20.
   pub len: u32;
 
+  /// ==.
   pub fn `==`(self: &, o: &H3Cid) bool {a == o.a && b == o.b && c == o.c && len == o.len}
 
-  // The key of the n bytes at bytes[from], or None when n is past 20 or past the end
+  /// The key of the n bytes at bytes[from], or None when n is past 20 or past the end.
   pub fn of(bytes: &Array[u8], from: usize, n: usize) Option[H3Cid] {
     if n > 20usize || from + n > bytes.len {return None;}
     var w = Array[u64, 3]() <- fill 0u64;
@@ -182,175 +218,269 @@ pub struct H3Cid is Eq, Hash {
   }
 }
 
-// A server connection's value: httpconn.ServerProto's methods, then those below the wire
+/// A server connection's value: httpconn.ServerProto's methods, then those below the wire.
 pub trait H3ServerConn {
+  /// Nexts.
   pub fn next(self: &uni, now: Instant) httpconn.ServerEvent;
+  /// Requests.
   pub fn request(self: &) &RequestHead;
+  /// Takes request.
   pub fn takeRequest(self: &uni) RequestHead;
+  /// Recycle request.
   pub fn recycleRequest(self: &uni, spare: RequestHead);
+  /// Response.
   pub fn response(self: &mut) &mut ResponseHead;
+  /// Responds.
   pub fn respond(self: &uni, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  /// Sends interim.
   pub fn sendInterim(self: &uni, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  /// Sends continue.
   pub fn sendContinue(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  /// Sends data.
   pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf];
+  /// Writes room.
   pub fn writeRoom(self: &, stream: u32) usize;
-  // httpconn.ServerProto's sendCredit. The default: no bound
+  /// httpconn.ServerProto's sendCredit. The default: no bound.
   pub fn sendCredit(self: &, stream: u32) usize {0xFFFFFFFFFFFFFFFFusize}
+  /// Finishes.
   pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  /// Finishes with.
   pub fn finishWith(self: &uni, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  /// Releases.
   pub fn release(self: &uni, stream: u32, n: usize);
+  /// Stops body.
   pub fn stopBody(self: &uni, stream: u32) bool;
-  // processed — true: the application began processing the request (INTERNAL_ERROR); false: it never had it (REFUSED_STREAM / H3_REQUEST_REJECTED)
+  /// processed — true: the application began processing the request (INTERNAL_ERROR); false: it never had it (REFUSED_STREAM / H3_REQUEST_REJECTED)
   pub fn reset(self: &uni, stream: u32, processed: bool);
+  /// Polls timeout.
   pub fn pollTimeout(self: &) Option[Instant];
+  /// Handles timeout.
   pub fn handleTimeout(self: &uni, now: Instant);
+  /// Shutdown.
   pub fn shutdown(self: &mut);
+  /// Abort.
   pub fn abort(self: &mut);
+  /// Done.
   pub fn done(self: &uni, now: Instant) bool;
+  /// Failure of.
   pub fn failureOf(self: &) &Option[httpconn.Failure];
+  /// Whether it is http2.
   pub fn isHttp2(self: &) bool;
+  /// Whether it is open.
   pub fn isOpen(self: &) bool;
+  /// Wants call.
   pub fn wantsCall(self: &) bool;
+  /// Takes call.
   pub fn takeCall(self: &uni) Op;
+  /// Calls done.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant);
-  // Below the wire: one UDP payload from the peer; the start of a turn, taking up an owed one; the next datagram
-  // to send (None when there is none now); what the last call of a turn would do, when the host stops taking
-  // datagrams early; whether another turn is owed; the connection IDs it answers to now, appended to out (how
-  // many), and the count that moves when they change
+  /// Below the wire: one UDP payload from the peer; the start of a turn, taking up an owed one; the next datagram
+  /// to send (None when there is none now); what the last call of a turn would do, when the host stops taking
+  /// datagrams early; whether another turn is owed; the connection IDs it answers to now, appended to out (how
+  /// many), and the count that moves when they change.
   pub fn datagramIn(self: &uni, d: &Array[u8], now: Instant);
+  /// Starts turn.
   pub fn startTurn(self: &uni, byTimer: bool);
+  /// Takes datagram.
   pub fn takeDatagram(self: &uni, now: Instant) Option[IoBuf];
+  /// Finishes turn.
   pub fn finishTurn(self: &uni, now: Instant);
+  /// Wants turn.
   pub fn wantsTurn(self: &) bool;
+  /// Ids.
   pub fn ids(self: &, out: &uni List[H3Cid]) usize;
+  /// Ids epoch.
   pub fn idsEpoch(self: &) u64;
 }
 
-// A client connection's value: httpconn.ClientProto's methods, then those below the wire
+/// A client connection's value: httpconn.ClientProto's methods, then those below the wire.
 pub trait H3ClientConn {
+  /// Room.
   pub fn room(self: &) usize;
+  /// Requests.
   pub fn request(self: &mut, head: RequestHead, body: BodyLength, now: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32;
+  /// Sends data.
   pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf];
+  /// Writes room.
   pub fn writeRoom(self: &, stream: u32) usize;
+  /// Finishes.
   pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  /// Releases.
   pub fn release(self: &uni, stream: u32, n: usize);
+  /// Cancels.
   pub fn cancel(self: &mut, stream: u32);
+  /// Nexts.
   pub fn next(self: &uni, now: Instant) httpconn.ClientEvent;
+  /// Polls timeout.
   pub fn pollTimeout(self: &) Option[Instant];
+  /// Handles timeout.
   pub fn handleTimeout(self: &uni, now: Instant);
+  /// Shutdown.
   pub fn shutdown(self: &mut);
+  /// Abort.
   pub fn abort(self: &mut);
+  /// Done.
   pub fn done(self: &uni, now: Instant) bool;
+  /// Failure of.
   pub fn failureOf(self: &) &Option[httpconn.Failure];
+  /// Whether it is http2.
   pub fn isHttp2(self: &) bool;
+  /// Whether it is open.
   pub fn isOpen(self: &) bool;
+  /// Whether it is idle.
   pub fn isIdle(self: &) bool;
+  /// Live streams.
   pub fn liveStreams(self: &) usize;
+  /// Peer streams.
   pub fn peerStreams(self: &) usize;
+  /// Wants call.
   pub fn wantsCall(self: &) bool;
+  /// Takes call.
   pub fn takeCall(self: &uni) Op;
+  /// Calls done.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant);
+  /// Calls answered.
   pub fn callAnswered(self: &uni, buf: &IoBuf, failed: Option[IoError], now: Instant);
+  /// Datagram in.
   pub fn datagramIn(self: &uni, d: &Array[u8], now: Instant);
+  /// Starts turn.
   pub fn startTurn(self: &uni, byTimer: bool);
+  /// Takes datagram.
   pub fn takeDatagram(self: &uni, now: Instant) Option[IoBuf];
+  /// Finishes turn.
   pub fn finishTurn(self: &uni, now: Instant);
+  /// Wants turn.
   pub fn wantsTurn(self: &) bool;
 }
 
-// The Destination ID of a client's first Initial, as the Retry token of its second one carries it: what the
-// connection's transport parameters must name
+/// The Destination ID of a client's first Initial, as the Retry token of its second one carries it: what the
+/// connection's transport parameters must name.
 pub struct H3OriginalId {
+  /// The ID's bytes, in the first `len` places.
   pub bytes: Array[u8, 20];
+  /// The ID's length in bytes, 0 to 20.
   pub len: usize;
 }
 
-// What an Initial holds by way of a Retry token (H3Acceptor.checkToken)
+/// What an Initial holds by way of a Retry token (H3Acceptor.checkToken)
 pub enum H3TokenCheck {
+  /// The Initial carries no token.
   pub struct NoToken {}
-  pub struct Valid {pub original: H3OriginalId;}     // sealed with this key, for this address and ID, in time
-  pub struct Refused {}                              // any other token: another seal, address or ID, or too old
+  /// Sealed with this key, for this address and ID, in time.
+  pub struct Valid {
+    /// The client's first Destination ID, which the token carries.
+    pub original: H3OriginalId;
+  }
+  /// Any other token: another seal, address or ID, or too old.
+  pub struct Refused {}
 }
 
-// A server socket's acceptor, shared by every actor of the server (Sendable: held behind an Arc[imm], its
-// methods read only what is fixed when it is made: the QUIC context and the bounds). The endpoint reads a
-// datagram's header to route it; a new connection's actor makes the value from the connection's first datagram
+/// A server socket's acceptor, shared by every actor of the server (Sendable: held behind an Arc[imm], its
+/// methods read only what is fixed when it is made: the QUIC context and the bounds). The endpoint reads a
+/// datagram's header to route it; a new connection's actor makes the value from the connection's first datagram.
 pub trait H3Acceptor is Sendable {
-  // The datagram's Destination Connection ID, the routing key (None for one that has none, or not a QUIC packet's)
+  /// The datagram's Destination Connection ID, the routing key (None for one that has none, or not a QUIC packet's)
   pub fn connectionId(self: &, d: &Array[u8]) Option[H3Cid];
-  // Whether the datagram begins a new connection (a QUIC version 1 Initial)
+  /// Whether the datagram begins a new connection (a QUIC version 1 Initial)
   pub fn isInitial(self: &, d: &Array[u8]) bool;
-  // The value for the connection the first datagram begins, the datagram given to it already, or why not
-  // (an address that is not IPv4, a first packet that is not a client's, a limit)
+  /// The value for the connection the first datagram begins, the datagram given to it already, or why not
+  /// (an address that is not IPv4, a first packet that is not a client's, a limit)
   pub fn accept(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, now: Instant)
     Result[Uni[H3ServerConn], Failure];
-  // QUIC RETRY (RFC 9000 section 8.1). The host holds the key and decides when to ask a client to prove its
-  // address; the plug-in seals, opens and writes. The defaults offer none, so a plug-in written before these
-  // methods still builds, and its server sends no Retry.
-  // A fresh random key to seal tokens with, or None for no Retry
+  /// QUIC RETRY (RFC 9000 section 8.1).
+  ///
+  /// The host holds the key and decides when to ask a client to prove its
+  /// address; the plug-in seals, opens and writes. The defaults offer none, so a plug-in written before these
+  /// methods still builds, and its server sends no Retry.
+  /// A fresh random key to seal tokens with, or None for no Retry.
   pub fn retryKey(self: &) Option[Array[u8, 32]] {None}
-  // The Retry packet answering the Initial 'first' from 'peer', or an empty buffer (nothing to send)
+  /// The Retry packet answering the Initial `first` from `peer`, or an empty buffer (nothing to send)
   pub fn retry(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant) IoBuf {IoBuf()}
-  // The token the Initial 'first' from 'peer' carries, opened with key
+  /// The token the Initial `first` from `peer` carries, opened with key.
   pub fn checkToken(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant) H3TokenCheck {
     H3TokenCheck.NoToken
   }
-  // 'accept' for an Initial whose token checkToken found Valid, 'original' what it gave
+  /// `accept` for an Initial whose token checkToken found Valid, `original` what it gave.
   pub fn acceptRetried(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, original: H3OriginalId,
       now: Instant) Result[Uni[H3ServerConn], Failure] {
     Err[Uni[H3ServerConn], Failure](Failure.make(Stage.Connect, 0u32, ErrorKind.Unsupported, "no Retry in this plug-in"))
   }
 }
 
-// A client's connector, shared by every actor of the client (Sendable, as the acceptor is)
+/// A client's connector, shared by every actor of the client (Sendable, as the acceptor is)
 pub trait H3Connector is Sendable {
-  // The value for a connection from bound (its own address) to peer, the server's certificate checked against serverName; the
-  // first datagram is the value's to give (takeDatagram)
+  /// The value for a connection from bound (its own address) to peer, the server's certificate checked against serverName; the
+  /// first datagram is the value's to give (takeDatagram)
   pub fn connect(self: &, serverName: &str, bound: SocketAddr, peer: SocketAddr, now: Instant)
     Result[Uni[H3ClientConn], Failure];
 }
 
-// The plug-in of a client or server made with none: it has no connection,
-// makes none, and has nothing to say. It is what 'no HTTP/3' is, so that a
-// client holds a plug-in whether or not it was given one
+/// The plug-in of a client or server made with none: it has no connection,
+/// makes none, and has nothing to say. It is what `no HTTP/3` is, so that a
+/// client holds a plug-in whether or not it was given one.
 pub struct NoHttp3 is Http3 {
-  pub refused: u64;          // connects and listens asked of it, each refused
+  /// Connects and listens asked of it, each refused.
+  pub refused: u64;
 
+  /// Makes a new NoHttp3.
   pub fn make() NoHttp3 {NoHttp3(0u64)}
 
+  /// Turn.
   pub fn turn(self: &uni, lp: &uni Loop) {}
-  pub fn complete(self: &mut, lp: &mut Loop, c: &mut Completion) bool {false}
+  /// Complete.
+  pub fn complete(self: &mut, lp: &uni Loop, c: &mut Completion) bool {false}
+  /// Wake at.
   pub fn wakeAt(self: &) Instant {forever()}
+  /// Ends.
   pub fn end(self: &uni, lp: &uni Loop) {}
+  /// Takes events.
   pub fn takeEvents(self: &uni, out: &uni List[H3Event]) usize {0usize}
-  pub fn connect(self: &mut, lp: &mut Loop, addr: SocketAddr, serverName: &str, token: u64) Result[u64, Failure] {
+  /// Connects.
+  pub fn connect(self: &mut, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[u64, Failure] {
     refused = refused + 1u64;
     Err[u64, Failure](Failure.make(Stage.Connect, 0u32, ErrorKind.Unsupported, "no HTTP/3 plug-in (Config.http3)"))
   }
+  /// Listens.
   pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, cfg: &tls.ServerConfig, token: u64) Result[u64, Failure] {
     refused = refused + 1u64;
     Err[u64, Failure](Failure.make(Stage.Connect, 0u32, ErrorKind.Unsupported, "no HTTP/3 plug-in"))
   }
+  /// Local port.
   pub fn localPort(self: &, lp: &Loop, listener: u64) u16 {0u16}
+  /// Stops listening.
   pub fn stopListening(self: &uni, lp: &uni Loop, listener: u64) bool {false}
-  pub fn close(self: &mut, lp: &mut Loop, conn: u64) bool {false}
-  pub fn abort(self: &mut, lp: &mut Loop, conn: u64) bool {false}
+  /// Closes.
+  pub fn close(self: &mut, lp: &uni Loop, conn: u64) bool {false}
+  /// Abort.
+  pub fn abort(self: &mut, lp: &uni Loop, conn: u64) bool {false}
+  /// Abort all.
   pub fn abortAll(self: &uni, lp: &uni Loop) {}
+  /// Takes requests.
   pub fn takesRequests(self: &, conn: u64) bool {false}
+  /// Whether it has room.
   pub fn hasRoom(self: &, conn: u64) bool {false}
+  /// Peer.
   pub fn peer(self: &, conn: u64) SocketAddr {SocketAddr.localhost(0u16)}
+  /// Live.
   pub fn live(self: &) usize {0usize}
-  pub fn request(self: &mut, lp: &mut Loop, conn: u64, head: RequestHead, body: BodyLength, token: u64) H3Req {H3Req.none()}
+  /// Requests.
+  pub fn request(self: &mut, lp: &uni Loop, conn: u64, head: RequestHead, body: BodyLength, token: u64) H3Req {H3Req.none()}
+  /// Responds.
   pub fn respond(self: &uni, req: H3Req, head: ResponseHead, body: BodyLength) bool {false}
+  /// Sends interim.
   pub fn sendInterim(self: &uni, req: H3Req, head: ResponseHead) bool {false}
+  /// Sends data.
   pub fn sendData(self: &uni, req: H3Req, buf: IoBuf) Option[IoBuf] {None}
+  /// Finishes.
   pub fn finish(self: &uni, req: H3Req) {}
+  /// Releases.
   pub fn release(self: &uni, req: H3Req, n: usize) {}
-  pub fn cancel(self: &mut, lp: &mut Loop, req: H3Req) bool {false}
+  /// Cancels.
+  pub fn cancel(self: &mut, lp: &uni Loop, req: H3Req) bool {false}
 }
 
-// The plug-in a maker makes, or NoHttp3 when there is no maker
+/// The plug-in a maker makes, or NoHttp3 when there is no maker.
 pub fn http3From(maker: Option[&fn(t: &tls.ClientConfig) Uni[Http3]], t: &tls.ClientConfig) Uni[Http3] {
   match maker {
     case let Some(mk) {return mk(t);}
@@ -363,21 +493,31 @@ pub fn http3From(maker: Option[&fn(t: &tls.ClientConfig) Uni[Http3]], t: &tls.Cl
 // Alt-Svc (RFC 7838)
 // ---------------------------------------------------------------------------
 
-// What an Alt-Svc field says of HTTP/3 for the origin that sent it
+/// What an Alt-Svc field says of HTTP/3 for the origin that sent it.
 pub enum AltSvc {
-  pub struct Nothing {}                           // no h3 alternative for this origin
-  pub struct Clear {}                             // 'clear': forget every alternative
-  pub struct H3 {pub port: u16; pub maxAge: u64;} // h3 on this port of the same host, for maxAge seconds
+  /// No h3 alternative for this origin.
+  pub struct Nothing {}
+  /// `clear`: forget every alternative.
+  pub struct Clear {}
+  /// H3 on this port of the same host, for maxAge seconds.
+  pub struct H3 {
+    /// The UDP port the HTTP/3 alternative is on.
+    pub port: u16;
+    /// How long, in seconds, the alternative may be used (`ma`; altSvcDefaultMaxAge when not given).
+    pub maxAge: u64;
+  }
 }
 
-// The default freshness of an alternative (RFC 7838, section 3: 24 hours)
+/// The default freshness of an alternative (RFC 7838, section 3: 24 hours)
 pub const altSvcDefaultMaxAge = 86400u64;
 
-// An Alt-Svc field's value read for an origin of host: its first "h3"
-// alternative on the same host (an empty host, or host itself; another host
-// is not taken), with its 'ma' (seconds; 24 hours when not given), or Clear,
-// or Nothing. 'h3-29' and the other drafts' names are not HTTP/3 and are
-// passed over, as is anything that does not parse
+/// An Alt-Svc field's value read for an origin of host: its first "h3"
+/// alternative on the same host (an empty host, or host itself; another host
+/// is not taken), with its `ma` (seconds; 24 hours when not given), or Clear,
+/// or Nothing.
+///
+/// `h3-29` and the other drafts' names are not HTTP/3 and are
+/// passed over, as is anything that does not parse.
 pub fn readAltSvc(value: &Array[u8], host: &str) AltSvc {
   let v = value;
   var i = skipSpace(v, 0usize);

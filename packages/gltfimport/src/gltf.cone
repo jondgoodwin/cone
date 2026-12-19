@@ -15,43 +15,69 @@
 // and the texture's own sRGB bytes are what the file says; the sRGB decode
 // is the renderer's, as 'Raster' notes).
 
-// Where a texture is read for a material slot, with KHR_texture_transform
+/// Where a texture is read for a material slot, with KHR_texture_transform
 pub struct TextureRef {
-  pub texture: i32;        // an index into Gltf.textures, -1 for none
-  pub texCoord: u32;       // which uv set (0 or 1)
-  pub offset: Vec2;        // KHR_texture_transform: uv' = offset + R(rotation) * (scale * uv), in glTF's uv
+  /// an index into Gltf.textures, -1 for none
+  pub texture: i32;
+  /// which uv set (0 or 1)
+  pub texCoord: u32;
+  /// KHR_texture_transform: uv' = offset + R(rotation) * (scale * uv), in glTF's uv
+  pub offset: Vec2;
+  /// The uv rotation, in radians.
   pub rotation: f32;
+  /// The uv scale.
   pub scale: Vec2;
+  /// Whether the file gave a KHR_texture_transform for this slot.
   pub hasTransform: bool;
 
+  /// A reference to no texture.
   pub fn none() TextureRef {
     TextureRef(-1, 0u32, Vec2(0., 0.), 0., Vec2(1., 1.), false)
   }
 
+  /// Whether this refers to no texture.
   pub fn isNone(self) bool { texture < 0 }
 }
 
-// A material, glTF's metallic-roughness model. 'alphaMode' is render's
-// ALPHA_OPAQUE (0), ALPHA_MASK (1) or ALPHA_BLEND (2).
+/// A material, glTF's metallic-roughness model. 'alphaMode' is render's
+/// ALPHA_OPAQUE (0), ALPHA_MASK (1) or ALPHA_BLEND (2).
 pub struct GltfMaterial {
+  /// The material's name, empty when it has none.
   pub name: String;
-  pub baseColor: Color;              // the factor, linear
-  pub baseColorTexture: TextureRef;  // sRGB
+  /// the factor, linear
+  pub baseColor: Color;
+  /// sRGB
+  pub baseColorTexture: TextureRef;
+  /// The metallic factor, 0 to 1.
   pub metallic: f32;
+  /// The roughness factor, 0 to 1.
   pub roughness: f32;
-  pub metallicRoughnessTexture: TextureRef;  // green roughness, blue metallic; linear
-  pub normalTexture: TextureRef;     // tangent space, linear
+  /// green roughness, blue metallic; linear
+  pub metallicRoughnessTexture: TextureRef;
+  /// tangent space, linear
+  pub normalTexture: TextureRef;
+  /// How much the normal map bends the surface; 1 is its full strength.
   pub normalScale: f32;
-  pub occlusionTexture: TextureRef;  // red; linear
+  /// red; linear
+  pub occlusionTexture: TextureRef;
+  /// How much the occlusion map darkens ambient light, 0 to 1.
   pub occlusionStrength: f32;
-  pub emissive: Color;               // the factor, linear rgb
-  pub emissiveStrength: f32;         // KHR_materials_emissive_strength (1 when absent)
-  pub emissiveTexture: TextureRef;   // sRGB
+  /// the factor, linear rgb
+  pub emissive: Color;
+  /// KHR_materials_emissive_strength (1 when absent)
+  pub emissiveStrength: f32;
+  /// sRGB
+  pub emissiveTexture: TextureRef;
+  /// How alpha is used: `ALPHA_OPAQUE` (0), `ALPHA_MASK` (1) or `ALPHA_BLEND` (2).
   pub alphaMode: u32;
+  /// Under `ALPHA_MASK`, the alpha below which a pixel is dropped.
   pub alphaCutoff: f32;
+  /// Whether both faces are drawn.
   pub doubleSided: bool;
-  pub unlit: bool;                   // KHR_materials_unlit
+  /// KHR_materials_unlit
+  pub unlit: bool;
 
+  /// The glTF default material: white, fully metallic and rough, with no textures.
   pub fn standard() GltfMaterial {
     // glTF's default material: white, fully metallic and rough
     GltfMaterial(String(), Color(1., 1., 1., 1.), TextureRef.none(), 1., 1., TextureRef.none(),
@@ -60,152 +86,251 @@ pub struct GltfMaterial {
   }
 }
 
-// A sampler: glTF's numbers, which are OpenGL's (9728 nearest, 9729 linear,
-// 9984 to 9987 the mipmap filters; wrap 33071 clamp, 33648 mirror, 10497 repeat)
+/// A sampler: glTF's numbers, which are OpenGL's (9728 nearest, 9729 linear,
+/// 9984 to 9987 the mipmap filters; wrap 33071 clamp, 33648 mirror, 10497 repeat)
 pub struct GltfSampler {
-  pub magFilter: u32;   // 0 when not given
+  /// 0 when not given
+  pub magFilter: u32;
+  /// The minification filter, 0 when not given.
   pub minFilter: u32;
+  /// The wrap mode along u (S).
   pub wrapS: u32;
+  /// The wrap mode along v (T).
   pub wrapT: u32;
 }
 
+/// A texture: an image read through a sampler.
 pub struct GltfTexture {
-  pub source: i32;      // an index into Gltf.images, -1 for none
+  /// an index into Gltf.images, -1 for none
+  pub source: i32;
+  /// An index into Gltf.samplers, -1 for none (the reader's default).
   pub sampler: i32;
 }
 
-// An image, decoded unless the load was asked not to ('decodeImages')
+/// An image, decoded unless the load was asked not to ('decodeImages')
 pub struct GltfImage {
+  /// The image's name, empty when it has none.
   pub name: String;
-  pub uri: String;        // empty for an embedded or buffer-view image
+  /// empty for an embedded or buffer-view image
+  pub uri: String;
+  /// The image's media type, such as `image/png`; empty when the file does not say.
   pub mimeType: String;
-  pub raster: Raster;     // empty when not decoded or it failed
-  pub error: String;      // why it failed, or ""
+  /// empty when not decoded or it failed
+  pub raster: Raster;
+  /// why it failed, or ""
+  pub error: String;
 }
 
-// A morph target's data: displacements added to the base mesh (weights are
-// not applied here)
+/// A morph target's data: displacements added to the base mesh (weights are
+/// not applied here)
 pub struct MorphTarget {
+  /// The displacement of each vertex's position.
   pub positions: List[Vec3];
+  /// The displacement of each vertex's normal, or empty.
   pub normals: List[Vec3];
+  /// The displacement of each vertex's tangent, or empty.
   pub tangents: List[Vec3];
 }
 
-// One primitive of a mesh: a triangle list. Strips and fans are turned into
-// lists; points and lines are not loaded and are named in 'warnings'.
+/// One primitive of a mesh: a triangle list. Strips and fans are turned into
+/// lists; points and lines are not loaded and are named in 'warnings'.
 pub struct GltfPrimitive {
-  pub mesh: Mesh;                  // positions, normals, uvs (set 0), colours, tangents, indices
-  pub material: i32;               // an index into Gltf.materials, -1 for none (the default material)
-  pub uvs1: List[Vec2];            // the second uv set, if any
-  pub joints: List[u32];           // JOINTS_0: four joint numbers a vertex, or empty
-  pub weights: List[Vec4];         // WEIGHTS_0, normalised to sum 1, or empty
+  /// positions, normals, uvs (set 0), colours, tangents, indices
+  pub mesh: Mesh;
+  /// an index into Gltf.materials, -1 for none (the default material)
+  pub material: i32;
+  /// the second uv set, if any
+  pub uvs1: List[Vec2];
+  /// JOINTS_0: four joint numbers a vertex, or empty
+  pub joints: List[u32];
+  /// WEIGHTS_0, normalised to sum 1, or empty
+  pub weights: List[Vec4];
+  /// The morph targets, each a set of displacements.
   pub targets: List[MorphTarget];
-  pub generatedNormals: bool;      // the file had none; they were made
+  /// the file had none; they were made
+  pub generatedNormals: bool;
 }
 
+/// A mesh: its primitives, drawn together.
 pub struct GltfMesh {
+  /// The mesh's name, empty when it has none.
   pub name: String;
+  /// The mesh's primitives.
   pub primitives: List[GltfPrimitive];
-  pub weights: List[f32];          // the default morph weights
+  /// the default morph weights
+  pub weights: List[f32];
 }
 
+/// A node of the scene tree: a transform, with children, and perhaps a mesh, a skin or a camera.
 pub struct GltfNode {
+  /// The node's name, empty when it has none.
   pub name: String;
+  /// The node numbers of its children.
   pub children: List[u32];
-  pub parent: i32;                 // -1 for a root
+  /// -1 for a root
+  pub parent: i32;
+  /// An index into Gltf.meshes, -1 for none.
   pub mesh: i32;
+  /// An index into Gltf.skins, -1 for none.
   pub skin: i32;
+  /// An index into Gltf.cameras, -1 for none.
   pub camera: i32;
-  pub light: i32;                  // KHR_lights_punctual
-  pub trs: Transform3;           // translation, rotation, scale (a matrix is decomposed)
-  pub matrix: Mat4;                // the local matrix as given or composed
-  pub usesMatrix: bool;            // the file gave 'matrix' (local is its decomposition)
-  pub weights: List[f32];          // morph weights overriding the mesh's, or empty
+  /// KHR_lights_punctual
+  pub light: i32;
+  /// translation, rotation, scale (a matrix is decomposed)
+  pub trs: Transform3;
+  /// the local matrix as given or composed
+  pub matrix: Mat4;
+  /// the file gave 'matrix' (local is its decomposition)
+  pub usesMatrix: bool;
+  /// morph weights overriding the mesh's, or empty
+  pub weights: List[f32];
 }
 
+/// A scene: the root nodes to show together.
 pub struct GltfScene {
+  /// The scene's name, empty when it has none.
   pub name: String;
-  pub nodes: List[u32];            // the roots
+  /// the roots
+  pub nodes: List[u32];
 }
 
+/// A skin: the joints that deform a mesh, and their inverse bind matrices.
 pub struct GltfSkin {
+  /// The skin's name, empty when it has none.
   pub name: String;
-  pub joints: List[u32];           // node numbers, in the order a vertex's JOINTS_0 indexes
-  pub inverseBind: List[Mat4];     // one a joint (identity when the file gives none)
-  pub skeleton: i32;               // the root joint's node, -1 when not given
+  /// node numbers, in the order a vertex's JOINTS_0 indexes
+  pub joints: List[u32];
+  /// one a joint (identity when the file gives none)
+  pub inverseBind: List[Mat4];
+  /// the root joint's node, -1 when not given
+  pub skeleton: i32;
 }
 
-// What a channel animates
+/// What a channel animates
 pub const PathTranslation = 0u32;
+/// The path animated is the node's rotation, a quaternion.
 pub const PathRotation = 1u32;
+/// The path animated is the node's scale.
 pub const PathScale = 2u32;
+/// The path animated is the mesh's morph weights.
 pub const PathWeights = 3u32;
 
-// How a sampler's keys are joined
+/// How a sampler's keys are joined
 pub const InterpLinear = 0u32;
+/// Each key holds until the next.
 pub const InterpStep = 1u32;
-pub const InterpCubic = 2u32;      // CUBICSPLINE: each key has an in-tangent, a value, an out-tangent
+/// CUBICSPLINE: each key has an in-tangent, a value, an out-tangent
+pub const InterpCubic = 2u32;
 
+/// The keys of one animated value over time.
 pub struct AnimSampler {
-  pub times: List[f32];            // strictly increasing
-  pub values: List[f32];           // flat: 3 (translation, scale), 4 (rotation) or 'targets' (weights) a key, times 3 for cubic
+  /// strictly increasing
+  pub times: List[f32];
+  /// flat: 3 (translation, scale), 4 (rotation) or 'targets' (weights) a key, times 3 for cubic
+  pub values: List[f32];
+  /// How the keys are joined: `InterpLinear`, `InterpStep` or `InterpCubic`.
   pub interpolation: u32;
-  pub stride: u32;                 // floats a key's value has
+  /// floats a key's value has
+  pub stride: u32;
 }
 
+/// One animated property of one node.
 pub struct GltfChannel {
-  pub sampler: u32;                // an index into the animation's samplers
-  pub node: i32;                   // the node animated
+  /// an index into the animation's samplers
+  pub sampler: u32;
+  /// the node animated
+  pub node: i32;
+  /// What is animated: `PathTranslation`, `PathRotation`, `PathScale` or `PathWeights`.
   pub path: u32;
 }
 
+/// An animation: channels that animate nodes together, and the samplers they read.
 pub struct GltfAnimation {
+  /// The animation's name, empty when it has none.
   pub name: String;
+  /// The samplers the channels read.
   pub samplers: List[AnimSampler];
+  /// The animated properties.
   pub channels: List[GltfChannel];
-  pub duration: f32;               // the last key time of any sampler
+  /// the last key time of any sampler
+  pub duration: f32;
 }
 
+/// A camera.
 pub struct GltfCamera {
+  /// The camera's name, empty when it has none.
   pub name: String;
+  /// Whether it is a perspective camera (otherwise orthographic).
   pub perspective: bool;
-  pub yfov: f32;                   // perspective: vertical field of view, radians
-  pub aspect: f32;                 // 0 when not given
-  pub xmag: f32;                   // orthographic half-widths
+  /// perspective: vertical field of view, radians
+  pub yfov: f32;
+  /// 0 when not given
+  pub aspect: f32;
+  /// orthographic half-widths
+  pub xmag: f32;
+  /// The orthographic camera's half-height of the view.
   pub ymag: f32;
+  /// The distance of the near plane.
   pub znear: f32;
-  pub zfar: f32;                   // 0: infinite (perspective only)
+  /// 0: infinite (perspective only)
+  pub zfar: f32;
 }
 
+/// A light, from KHR_lights_punctual.
 pub struct GltfLight {
+  /// The light's name, empty when it has none.
   pub name: String;
-  pub kind: u32;                   // 0 directional, 1 point, 2 spot
+  /// 0 directional, 1 point, 2 spot
+  pub kind: u32;
+  /// The light's colour, linear.
   pub color: Color;
-  pub intensity: f32;              // lux for a sun, candela for a point or spot
-  pub range: f32;                  // 0: unbounded
+  /// lux for a sun, candela for a point or spot
+  pub intensity: f32;
+  /// 0: unbounded
+  pub range: f32;
+  /// A spot light's inner cone angle, in radians.
   pub innerCone: f32;
+  /// A spot light's outer cone angle, in radians.
   pub outerCone: f32;
 }
 
-// The loaded file
+/// The loaded file
 pub struct Gltf is Default {
+  /// The tool that made the file, empty when it does not say.
   pub generator: String;
+  /// The file's copyright notice, empty when it has none.
   pub copyright: String;
-  pub scene: i32;                  // the default scene, -1 when none
+  /// the default scene, -1 when none
+  pub scene: i32;
+  /// The scenes of the file.
   pub scenes: List[GltfScene];
+  /// The nodes of the file; every other list refers to them by index.
   pub nodes: List[GltfNode];
+  /// The meshes of the file.
   pub meshes: List[GltfMesh];
+  /// The materials of the file.
   pub materials: List[GltfMaterial];
+  /// The textures of the file.
   pub textures: List[GltfTexture];
+  /// The samplers of the file.
   pub samplers: List[GltfSampler];
+  /// The images of the file.
   pub images: List[GltfImage];
+  /// The skins of the file.
   pub skins: List[GltfSkin];
+  /// The animations of the file.
   pub animations: List[GltfAnimation];
+  /// The cameras of the file.
   pub cameras: List[GltfCamera];
+  /// The lights of the file.
   pub lights: List[GltfLight];
+  /// The extensions the file says it uses.
   pub extensionsUsed: List[String];
-  pub warnings: List[String];      // what was skipped or approximated, in words
+  /// what was skipped or approximated, in words
+  pub warnings: List[String];
 
+  /// An empty file: no lists, no default scene.
   pub fn init(self: &new) {
     *self = Gltf(String(), String(), -1, List[GltfScene](), List[GltfNode](), List[GltfMesh](),
       List[GltfMaterial](), List[GltfTexture](), List[GltfSampler](), List[GltfImage](),
@@ -213,9 +338,9 @@ pub struct Gltf is Default {
       List[String](), List[String]());
   }
 
-  // Each node's matrix in the model: its own local matrix composed down from
-  // its root (parents are not necessarily numbered before their children,
-  // so this walks from the roots)
+  /// Each node's matrix in the model: its own local matrix composed down from
+  /// its root (parents are not necessarily numbered before their children,
+  /// so this walks from the roots)
   pub fn worldMatrices(self: &) List[Mat4] {
     var out = List[Mat4]();
     var i = 0usize;
@@ -245,12 +370,16 @@ pub struct Gltf is Default {
   }
 }
 
+/// Why a load failed.
 pub struct GltfError is Error {
+  /// What was wrong and where, in words.
   pub reason: String;
 
+  /// Writes the reason.
   pub fn toText(self: &, out: &uni TextOut) { out <- reason.view(); }
 
-  // What '?' makes of the model's JSON failing to parse, or of a file that could not be read
+  /// What '?' makes of the model's JSON failing to parse, or of a file that could not be read
   pub fn fromJson overload from(e: JsonError) GltfError { let m = String() <- e; GltfError(m) }
+  /// A file-system error as a load failure, with its text.
   pub fn fromFs overload from(e: fs.FsError) GltfError { let m = String() <- e; GltfError(m) }
 }
