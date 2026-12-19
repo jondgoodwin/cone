@@ -34,50 +34,94 @@
 // degrees out, the legs straight). A hinge angle of 0 is a straight knee or elbow; a negative knee angle is
 // flexion (a shin swings back, +z) and a positive elbow angle is flexion (a forearm swings forward, -z).
 
+/// The shape code of a body that is a capsule: a cylinder with a hemisphere at each end.
 pub const SHAPE_CAPSULE = 0;
+/// The shape code of a body that is a sphere.
 pub const SHAPE_SPHERE = 1;
+/// The shape code of a body that is a box.
 pub const SHAPE_BOX = 2;
 
+/// The joint code of a bone with no joint to a parent body: a root, or a bone with no body of its own.
 pub const JOINT_NONE = 0;        // no joint: a root, or a bone with no body of its own
+/// The joint code of a cone-twist joint, which swings within a range and twists within a range. Shoulders, hips,
+/// spine and neck have one.
 pub const JOINT_CONETWIST = 1;   // shoulders, hips, spine, neck: swing within a range, twist within a range
+/// The joint code of a hinge, which turns about one axis within a range. Elbows, knees and ankles have one.
 pub const JOINT_HINGE = 2;       // elbows, knees, ankles, wrists
+/// The joint code of a ball joint: a point joint with no limits.
 pub const JOINT_BALL = 3;        // a point joint with no limits
 
-// What one bone becomes
+/// What one bone becomes in a ragdoll: whether it gets a body, the body's shape and mass, and the joint to the
+/// parent body.
 pub struct BoneSpec {
-  pub hasBody: bool;       // false: the bone rides with the nearest ancestor that has a body (a clavicle)
+  /// Whether the bone gets a body of its own. When false, the bone rides with the nearest ancestor that has one, as
+  /// a clavicle does.
+  pub hasBody: bool;
+  /// The shape of the body: [`SHAPE_CAPSULE`], [`SHAPE_SPHERE`] or [`SHAPE_BOX`].
   pub shape: i32;
-  pub radius: f32;         // capsule, sphere
-  pub halfLen: f32;        // capsule: half the length between the hemispheres' centres
-  pub half: Vec3;          // box: half extents, in the bone's frame
-  pub center: Vec3;        // the shape's centre in the bone's frame (rest)
-  pub axis: Vec3;          // a capsule's long axis in the bone's frame
-  pub mass: f32;           // kilograms
-  pub joint: i32;          // to the parent body
-  pub jointAxis: Vec3;     // hinge axis, or twist axis, in this bone's frame at rest
-  pub lo: f32;             // hinge range, or twist range, radians
+  /// The radius in metres of a capsule or a sphere.
+  pub radius: f32;
+  /// Half the length in metres between the hemisphere centres of a capsule.
+  pub halfLen: f32;
+  /// The half extents in metres of a box, in the bone's frame.
+  pub half: Vec3;
+  /// The centre of the shape in the bone's frame at rest, in metres.
+  pub center: Vec3;
+  /// The long axis of a capsule in the bone's frame.
+  pub axis: Vec3;
+  /// The mass of the body in kilograms.
+  pub mass: f32;
+  /// The kind of joint to the parent body: [`JOINT_NONE`], [`JOINT_CONETWIST`], [`JOINT_HINGE`] or [`JOINT_BALL`].
+  pub joint: i32;
+  /// The axis of a hinge, or the twist axis of a cone-twist joint, in this bone's frame at rest.
+  pub jointAxis: Vec3;
+  /// The low end in radians of a hinge's range, or of a cone-twist joint's twist range.
+  pub lo: f32;
+  /// The high end in radians of a hinge's range, or of a cone-twist joint's twist range.
   pub hi: f32;
-  pub cone: f32;           // the solver's cone (cone-twist): at least every swing range below
-  pub flex: f32;           // cone-twist swing ranges measured from rest: the twist axis' tip may move this
-  pub ext: f32;            // far forward (flexion), back (extension), outward (abduction) and inward
-  pub abd: f32;            // (adduction); the range is an ellipse of these four quarter-axes
+  /// The cone angle in radians given to the solver for a cone-twist joint. It is at least as large as every swing
+  /// range.
+  pub cone: f32;
+  /// How far in radians the tip of a cone-twist joint's twist axis may swing forward from rest (flexion).
+  pub flex: f32;
+  /// How far in radians the tip of a cone-twist joint's twist axis may swing back from rest (extension).
+  pub ext: f32;
+  /// How far in radians the tip of a cone-twist joint's twist axis may swing outward from rest (abduction).
+  pub abd: f32;
+  /// How far in radians the tip of a cone-twist joint's twist axis may swing inward from rest (adduction).
+  ///
+  /// The swing range is the ellipse with these four numbers as its quarter-axes.
   pub add: f32;
-  pub maxTorque: f32;      // N m
-  pub side: f32;           // +1 the being's right (+x), -1 left, 0 the middle: which way is 'outward'
+  /// The most torque in newton metres the joint's drive can apply.
+  pub maxTorque: f32;
+  /// Which way is outward from the joint: 1 for the being's right (+x), -1 for its left, 0 for the middle.
+  pub side: f32;
 }
 
+/// The recipe for a ragdoll: a [`BoneSpec`] for each bone of a skeleton and the settings of the bodies.
+///
+/// It is plain data, so a program can edit one, or write one for a creature, before it makes a [`Ragdoll`] from it.
+/// [`humanoidSpec`] and [`genericSpec`] write one.
 pub struct RigSpec {
+  /// The recipe of each bone, indexed by bone number.
   pub bones: List[BoneSpec];
+  /// The total mass in kilograms of the being the recipe was written for.
   pub totalMass: f32;
+  /// The height in metres of the being the recipe was written for. [`genericSpec`] leaves it 0.
   pub height: f32;
-  pub selfCollide: bool;       // bodies that are not joined to each other collide with each other
+  /// Whether bodies that are not joined to each other collide with each other.
+  pub selfCollide: bool;
+  /// The friction of the bodies' surfaces.
   pub friction: f32;
+  /// The linear damping of the bodies, which slows their motion through the air.
   pub linearDamping: f32;
+  /// The angular damping of the bodies, which slows their spin.
   pub angularDamping: f32;
 
+  /// The number of bones the recipe covers.
   pub fn boneCount(self: &) usize { bones.len() }
 
-  // Total of the bodies' masses
+  /// The total in kilograms of the masses of the bones that have a body.
   pub fn massSum(self: &) f32 {
     var m = 0.f;
     var i = 0usize;
@@ -147,8 +191,12 @@ fn hingeJoint(b: &uni BoneSpec, lo: f32, hi: f32, torque: f32, side: f32) {
   b.side = side;
 }
 
-// The ragdoll of bonepose's humanoid for a being 'height' metres tall weighing 'totalMass' kilograms
 // (the tables in this file's header)
+/// The recipe for the 19-bone humanoid of bonepose, for a being `height` metres tall weighing `totalMass`
+/// kilograms.
+///
+/// Masses, limits and joint strengths come from published tables of body segments and joint ranges, scaled to the
+/// being's height and mass. The result makes 14 bodies. Edit it to change the build before making the [`Ragdoll`].
 pub fn humanoidSpec(skel: &Skeleton, height: f32, totalMass: f32) RigSpec {
   let h = height;
   let m = totalMass;
@@ -229,10 +277,12 @@ pub fn humanoidSpec(skel: &Skeleton, height: f32, totalMass: f32) RigSpec {
   RigSpec(bones, totalMass, height, true, 0.8, 0.05, 0.3)
 }
 
-// A recipe for any skeleton: a capsule along each bone to its first child (a bone with no child gets a
-// sphere), 'thickness' times the bone's length thick, a cone-twist joint with the same swing and twist at every
-// joint, and masses in proportion to the capsules' volumes summing to 'totalMass'. A creature's author edits the
-// result (a hinge for a knee, a box for a body) rather than writing the whole.
+/// A recipe for any skeleton: a capsule along each bone to its first child, a sphere for a bone with no child, and
+/// a cone-twist joint at every bone that has a parent.
+///
+/// `thickness` is the capsule radius as a fraction of the bone's length, `swing` and `twist` are the ranges in
+/// radians given to every joint, and the masses are in proportion to the shapes' sizes and sum to `totalMass`. A
+/// creature's author edits the result (a hinge for a knee, a box for a body) rather than writing the whole.
 pub fn genericSpec(skel: &Skeleton, totalMass: f32, thickness: f32, swing: f32, twist: f32) RigSpec {
   var bones = List[BoneSpec]();
   var volume = 0.f;

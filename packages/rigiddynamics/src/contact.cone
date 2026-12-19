@@ -29,67 +29,112 @@
 // spinning about the normal, with the limit scaled by how far the points lie
 // from the centre (a single point, a ball on a floor, has no twist friction).
 
-// One point of a manifold with what the solver keeps for it
+/// One point of a contact manifold, with what the solver keeps for it.
 pub struct CPoint {
-  pub spot: Vec3;       // the point on body A, in A's shape frame (matches it to last step's)
-  pub rA: Vec3;         // from A's centre of mass to the point, world, at the step's start
+  /// The point on body A in A's shape frame, which matches it to the same point of last step.
+  pub spot: Vec3;
+  /// The arm from A's centre of mass to the point, in the world, at the start of the step.
+  pub rA: Vec3;
+  /// The arm from B's centre of mass to the point, in the world, at the start of the step.
   pub rB: Vec3;
-  pub depth: f32;       // as the narrow phase found it (negative: apart)
-  pub baseSep: f32;     // the separation less what the anchors' offset adds; see solveContact
-  pub nImp: f32;        // accumulated normal impulse, per sub-step
-  pub nMass: f32;       // effective mass
-  pub relVel: f32;      // the closing speed before the solve, for restitution (negative: approaching)
-  pub maxN: f32;        // the largest normal impulse this step
+  /// The penetration depth as the narrow phase found it; negative when the surfaces are apart.
+  pub depth: f32;
+  /// The separation less what the offset of the two bodies' anchors adds.
+  pub baseSep: f32;
+  /// The normal impulse accumulated over the sub-steps.
+  pub nImp: f32;
+  /// The effective mass along the normal.
+  pub nMass: f32;
+  /// The closing speed along the normal before the solve, which restitution uses; negative when the bodies approach.
+  pub relVel: f32;
+  /// The largest normal impulse in this step.
+  pub maxN: f32;
 }
 
+/// Returns a contact point with everything zero.
 pub fn blankPoint() CPoint {
   CPoint(zero3(), zero3(), zero3(), 0., 0., 0., 0., 0., 0.)
 }
 
-// A manifold of up to four points between two bodies
+/// A manifold of up to four points between two bodies, kept from step to step.
+///
+/// One is kept for each pair of bodies, and each pair of compound parts or mesh triangles, that the narrow phase finds in contact. [`World.cache`] holds them.
 pub struct Contact {
+  /// The cell of the first body, in the world's body pool.
   pub a: u32;
+  /// The cell of the second body, in the world's body pool.
   pub b: u32;
+  /// The part of the first body's compound shape in contact.
   pub partA: u32;
+  /// The part of the second body's compound shape in contact.
   pub partB: u32;
+  /// The triangle of the first body's mesh in contact, or `NoSub`.
   pub subA: u32;
+  /// The triangle of the second body's mesh in contact, or `NoSub`.
   pub subB: u32;
-  pub normal: Vec3;       // from a to b
+  /// The contact normal, pointing from `a` to `b`.
+  pub normal: Vec3;
+  /// The first friction direction, across the normal.
   pub t1: Vec3;
+  /// The second friction direction, across the normal and the first.
   pub t2: Vec3;
+  /// The number of points in use, up to four.
   pub count: usize;
+  /// The points of the manifold.
   pub pts: Array[CPoint, 4];
+  /// The sliding friction coefficient of the two surfaces together.
   pub friction: f32;
+  /// The static friction coefficient of the two surfaces together.
   pub staticFriction: f32;
+  /// The restitution of the two surfaces together.
   pub restitution: f32;
-  pub touching: bool;     // for events: with hysteresis
-  pub sensor: bool;       // reports overlap only
-  pub stamp: u32;         // the step that last refreshed it
+  /// Whether the pair counts as touching, for events; it has some hysteresis.
+  pub touching: bool;
+  /// Whether the contact only reports overlap and has no effect on the bodies.
+  pub sensor: bool;
+  /// The step that last refreshed the contact.
+  pub stamp: u32;
   // friction at the manifold's centre
+  /// The arm from A's centre of mass to the centre of the manifold, where friction acts.
   pub cA: Vec3;
+  /// The arm from B's centre of mass to the centre of the manifold, where friction acts.
   pub cB: Vec3;
-  pub f1: f32;            // accumulated impulses along the tangents, and about the normal
+  /// The friction impulse accumulated along `t1`.
+  pub f1: f32;
+  /// The friction impulse accumulated along `t2`.
   pub f2: f32;
+  /// The twist friction impulse accumulated about the normal.
   pub ft: f32;
-  pub fm1: f32;           // effective masses
+  /// The effective mass along `t1`.
+  pub fm1: f32;
+  /// The effective mass along `t2`.
   pub fm2: f32;
+  /// The effective mass for twisting about the normal.
   pub fmt: f32;
-  pub mu: f32;            // the coefficient in force this step
-  pub rho: f32;           // the points' mean distance from the centre, across the normal
-  pub rolling: f32;       // rolling resistance (a length)
-  pub r1: f32;            // accumulated rolling impulses about the tangents
+  /// The friction coefficient in force this step, the static one or the sliding one.
+  pub mu: f32;
+  /// The mean distance of the points from the centre of the manifold, across the normal.
+  pub rho: f32;
+  /// The rolling resistance of the two surfaces together, a length.
+  pub rolling: f32;
+  /// The rolling impulse accumulated about `t1`.
+  pub r1: f32;
+  /// The rolling impulse accumulated about `t2`.
   pub r2: f32;
-  pub rm1: f32;           // and their effective masses
+  /// The effective mass for rolling about `t1`.
+  pub rm1: f32;
+  /// The effective mass for rolling about `t2`.
   pub rm2: f32;
 }
 
+/// Returns an empty contact between the body cells `a` and `b`.
 pub fn blankContact(a: u32, b: u32) Contact {
   let p = blankPoint();
   Contact(a, b, 0u32, 0u32, NoSub, NoSub, Vec3(0., 1., 0.), Vec3(1., 0., 0.), Vec3(0., 0., 1.), 0usize,
     [p, p, p, p], 0.5, 0.6, 0., false, false, 0u32, zero3(), zero3(), 0., 0., 0., 0., 0., 0., 0.5, 0., 0.01, 0., 0., 0., 0.)
 }
 
-// Do two contacts describe the same pair of pieces?
+/// Returns whether the contact `c` is for the pair of bodies `a` and `b`, parts `pa` and `pb`, and triangles `sa` and `sb`.
 pub fn sameKey(c: &Contact, a: u32, b: u32, pa: u32, pb: u32, sa: u32, sb: u32) bool {
   c.a == a && c.b == b && c.partA == pa && c.partB == pb && c.subA == sa && c.subB == sb
 }
@@ -97,9 +142,9 @@ pub fn sameKey(c: &Contact, a: u32, b: u32, pa: u32, pb: u32, sa: u32, sb: u32) 
 // ---------------------------------------------------------------------------
 // Preparing
 
-// Effective masses, the base separation and the closing speed for a contact's
-// points, from the bodies as the step begins. Needs the bodies' world inverse
-// inertia (refreshed by the step).
+/// Prepares the contact `ci` of the world's cache for the solve: the effective masses, the base separation and the closing speed of its points, from the bodies as the step begins.
+///
+/// The bodies' world inverse inertia must be refreshed first, as [`World.refreshBodies`] does.
 pub fn prepareContact(w: &uni World, ci: usize) {
   let c = &uni w.cache[ci];
   let bA = w.bodies.borrowAt(c.a).unwrap();
@@ -173,7 +218,7 @@ pub fn prepareContact(w: &uni World, ci: usize) {
   c.rho = (sr * inv).max(w.settings.patchRadius);
 }
 
-// Apply last step's impulses (or this sub-step's predecessor's) to the bodies
+/// Applies the impulses the contact `ci` kept to the two bodies.
 pub fn warmStartContact(w: &uni World, ci: usize) {
   let c = w.cache[ci];
   let pa = w.bodies.borrowMutAt(c.a).unwrap();     // the body pointers, once per contact
@@ -212,9 +257,9 @@ pub fn warmStartContact(w: &uni World, ci: usize) {
 // ---------------------------------------------------------------------------
 // Solving
 
-// One Gauss-Seidel pass over a contact: non-penetration at each point, then
-// friction at the centre. 'useBias' is true in the main solve and false in
-// the relax pass.
+/// Makes one solver pass over the contact `ci` of the world's cache: non-penetration at each point, then friction at the centre.
+///
+/// `useBias` is true in the main solve and false in the relax pass, `reverse` takes the points in the opposite order, `invH` is one over the sub-step's time, and `soft` softens the contact, or `softStatic` if one of the bodies has infinite mass.
 pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH: f32, soft: Softness, softStatic: Softness) {
   let c = &uni w.cache[ci];
   let pa = w.bodies.borrowMutAt(c.a).unwrap();     // the body pointers, once per contact
@@ -345,9 +390,7 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
   pb.angVel = wB;
 }
 
-// Bounce: after the sub-steps, give a point that was closing faster than the
-// threshold the speed it would have kept times the restitution (Newton's law),
-// by one more impulse on top of the solved ones.
+/// Bounces the contact `ci` after the sub-steps: a point that was closing faster than `threshold` gets the speed it would have kept times the restitution, by one more impulse.
 pub fn applyRestitution(w: &uni World, ci: usize, threshold: f32) {
   let c = &uni w.cache[ci];
   if c.restitution == 0. { return; }

@@ -9,16 +9,24 @@
 // difference is convex. A shape that is not convex (compound, mesh,
 // heightfield) is cast one convex piece at a time and the earliest hit kept.
 
-// The nearest points of two shapes: 'dist' is 0 when they overlap
+/// The answer to a closest-points query: how far apart two shapes are and where.
 pub struct Closest {
+  /// Whether the shapes are within the distance asked for. The other fields mean nothing when it is false.
   pub found: bool;
+  /// The distance between the shapes, or 0 when they overlap.
   pub dist: f32;
-  pub normal: Vec3;      // from a towards b (at an overlap, the direction of least penetration)
+  /// The unit direction from the first shape towards the second; for an overlap, the direction of least penetration.
+  pub normal: Vec3;
+  /// The nearest point on the first shape.
   pub pointA: Vec3;
+  /// The nearest point on the second shape.
   pub pointB: Vec3;
+  /// The compound part of the first shape that the point is on; 0 for a plain shape.
   pub partA: u32;
+  /// The compound part of the second shape that the point is on; 0 for a plain shape.
   pub partB: u32;
-  pub sub: u32;          // the mesh triangle or heightfield cell triangle of b, or NoSub
+  /// The mesh triangle or heightfield triangle of the second shape that the point is on, or [`NoSub`].
+  pub sub: u32;
 }
 
 fn noClosest() Closest {
@@ -71,7 +79,9 @@ fn closestPrims(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxDist: f32) Closest 
   best
 }
 
-// The nearest points of two shapes (compounds too), if they are within maxDist
+/// Returns the nearest points of two placed shapes, compounds included, if they are within maxDist of each other.
+///
+/// Two meshes or heightfields, or a mesh and a heightfield, are not answered: `found` is false.
 pub fn closestPoints(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid, maxDist: f32) Closest {
   if a.leaves.len() == 0usize && b.leaves.len() == 0usize { return closestPrims(&a.prim, xa, &b.prim, xb, maxDist); }
   var best = noClosest();
@@ -93,14 +103,17 @@ pub fn closestPoints(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid, maxDist: f32) C
   best
 }
 
-// Do the two shapes overlap (touching counts)?
+/// Returns whether two placed shapes overlap, where touching (within 0.0001) counts.
+///
+/// Like [`closestPoints`], it does not answer for two mesh or heightfield shapes.
 pub fn overlaps(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid) bool {
   let c = closestPoints(a, xa, b, xb, 0.0001);
   c.found && c.dist <= 0.0001
 }
 
-// Is the point inside the shape (convex and compound shapes; a mesh or
-// heightfield has no inside here)?
+/// Returns whether the point p is inside the shape placed by x.
+///
+/// It works for convex and compound shapes. A mesh or heightfield has no inside here, so only a point on its surface counts.
 pub fn containsPoint(s: &Shape, x: Rigid, p: Vec3) bool {
   let probe = Shape.single(Prim.sphere(0.));
   overlaps(s, x, &probe, Rigid.at(p))
@@ -109,17 +122,27 @@ pub fn containsPoint(s: &Shape, x: Rigid, p: Vec3) bool {
 // ---------------------------------------------------------------------------
 // Shape cast
 
+/// The answer to a shape cast: whether the moving shape hit the other, how far along its move, and where.
 pub struct CastHit {
+  /// Whether the moving shape touches the other one within its move. The other fields mean nothing when it is false.
   pub hit: bool;
-  pub fraction: f32;     // of the displacement, 0 to 1
-  pub normal: Vec3;      // at the hit, from the cast shape to the target
-  pub pointA: Vec3;      // on the cast shape at the hit
+  /// How far along the move the contact happens, from 0 (at the start) to 1 (at the end).
+  pub fraction: f32;
+  /// The unit direction at the hit from the moving shape towards the other.
+  pub normal: Vec3;
+  /// The contact point on the moving shape at the hit.
+  pub pointA: Vec3;
+  /// The contact point on the other shape at the hit.
   pub pointB: Vec3;
+  /// The compound part of the moving shape that hit; 0 for a plain shape.
   pub partA: u32;
+  /// The compound part of the other shape that was hit; 0 for a plain shape.
   pub partB: u32;
+  /// The mesh triangle or heightfield triangle of the other shape that was hit, or [`NoSub`].
   pub sub: u32;
 }
 
+/// Returns the answer for a shape cast that hit nothing.
 pub fn noCast() CastHit {
   CastHit(false, 1., Vec3(0., 1., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.), 0u32, 0u32, NoSub)
 }
@@ -166,8 +189,9 @@ fn castPrims(a: &Prim, xa: Rigid, disp: Vec3, b: &Prim, xb: Rigid) CastHit {
   noCast()
 }
 
-// Move shape a (placed by xa) along 'disp' and report the first contact with b
-// (placed by xb, held still). The rotation of a is held fixed during the cast.
+/// Moves shape a, placed by xa, along `disp` and returns its first contact with shape b, placed by xb and held still.
+///
+/// The rotation of a is held fixed during the move. A shape already touching or overlapping b hits at fraction 0. Only a mesh or heightfield as b is supported: one as the moving shape a never hits.
 pub fn shapeCast(a: &Shape, xa: Rigid, disp: Vec3, b: &Shape, xb: Rigid) CastHit {
   var best = noCast();
   var i = 0usize;
