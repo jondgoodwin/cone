@@ -6,56 +6,76 @@
 // for best-first search, a bit set for "seen this item already", and the
 // per-item bookkeeping (Items).
 
-// No index, no node, no link
+/// No index, no node, no link.
 pub const NONE = 4294967295u32;
 
-// The largest f32, the stand-in for "no limit" on a ray's reach
+/// The largest f32, the stand-in for "no limit" on a ray's reach.
 pub const FAR = 3.4028235e38f;
 
-// What an index gives back when an item goes in: the item's slot and which
-// occupant of that slot it is. A Proxy owns nothing and is copied freely;
-// once the item is removed the Proxy reaches nothing (the slot's generation
-// has moved on, even after another item takes the slot). It is the pools
-// package's Handle, a cell index and a generation, as two plain fields.
+/// What an index gives back when an item goes in: the item's slot and which
+/// occupant of that slot it is.
+///
+/// A Proxy owns nothing and is copied freely; once the item is removed the Proxy reaches nothing
+/// (the slot's generation has moved on, even after another item takes the slot). It is the pools
+/// package's Handle, a cell index and a generation, as two plain fields.
 pub struct Proxy is Eq {
+  /// The item's slot in the index.
   pub slot: u32;
+  /// Which occupant of the slot this is; it moves on when the item is removed.
   pub gen: u32;
 
+  /// A proxy that names nothing.
   pub fn none() Proxy {Proxy(NONE, 0u32)}
+  /// Whether this is the proxy that names nothing.
   pub fn isNone(self) bool {slot == NONE}
+  /// Whether two proxies name the same item (the same slot and the same occupant).
   pub fn `==`(self: &, o: &Proxy) bool {slot == o.slot && gen == o.gen}
 }
 
-// A ray hit on an item's box: the handle, the proxy, and the multiple of the
-// ray's direction at which the ray enters the box (0 if it starts inside)
+/// A ray hit on an item's box: the handle, the proxy, and the multiple of the
+/// ray's direction at which the ray enters the box (0 if it starts inside).
 pub struct Hit[T: Copy] {
+  /// The item's handle.
   pub handle: T;
+  /// The item's proxy.
   pub proxy: Proxy;
+  /// How far along the ray, as a multiple of its direction, the ray enters the box.
   pub t: f32;
 }
 
-// An item found by a nearest-neighbour query, with its squared distance from
-// the query point to its box (0 if the point is inside)
+/// An item found by a nearest-neighbour query, with its squared distance from
+/// the query point to its box (0 if the point is inside).
 pub struct Neighbor[T: Copy] {
+  /// The item's handle.
   pub handle: T;
+  /// The item's proxy.
   pub proxy: Proxy;
+  /// The squared distance from the query point to the item's box.
   pub distSq: f32;
 }
 
-// Two items whose boxes overlap, in the order of their slots
+/// Two items whose boxes overlap, in the order of their slots.
 pub struct Pair[T: Copy] {
+  /// The handle of the first item, the one in the lower slot.
   pub a: T;
+  /// The handle of the second item.
   pub b: T;
+  /// The proxy of the first item.
   pub pa: Proxy;
+  /// The proxy of the second item.
   pub pb: Proxy;
 }
 
-// What changed in the set of overlapping pairs since the last update
+/// What changed in the set of overlapping pairs since the last update.
 pub struct PairEvents[T: Copy] {
+  /// The pairs that began overlapping since the last update.
   pub added: List[Pair[T]];
+  /// The pairs that stopped overlapping since the last update, including those of removed items.
   pub removed: List[Pair[T]];
 
+  /// Makes an empty set of events.
   pub fn create() PairEvents[T] {PairEvents[T](List[Pair[T]](), List[Pair[T]]())}
+  /// Empties both lists, ready for the next `updatePairs`.
   pub fn clear(self: &uni) {
     added.clear();
     removed.clear();
@@ -103,7 +123,7 @@ fn containsBox(outer: Aabb3, inner: Aabb3) bool inline {
 
 // -------- frustum culling with plane masks --------
 
-// All six planes still to be tested
+/// All six planes still to be tested.
 pub const ALL_PLANES = 63u32;
 
 // Tests a box against the planes named in 'mask' (bit i for plane i) and
@@ -137,14 +157,19 @@ fn cullMask(f: &Frustum, b: &Aabb3, mask: u32) u32 {
 
 // -------- rays against boxes --------
 
-// A ray prepared for many box tests. A direction component of zero is kept
-// as it is and handled by a branch in the test (the origin must then lie
-// between that axis's faces), so no infinity or NaN arises from 0 * inf.
+/// A ray prepared for many box tests.
 pub struct RayQ {
+  // A direction component of zero is kept as it is and handled by a branch in
+  // the test (the origin must then lie between that axis's faces), so no
+  // infinity or NaN arises from 0 * inf.
+  /// The ray's origin.
   pub o: Vec3;
+  /// The ray's direction, as given.
   pub d: Vec3;
+  /// The reciprocal of each component of the direction, 0 where the component is 0.
   pub inv: Vec3;
 
+  /// Prepares a ray for many box tests.
   pub fn from(r: Ray3) RayQ {
     let inv = Vec3(if r.direction.x != 0. {1. / r.direction.x} else {0.},
       if r.direction.y != 0. {1. / r.direction.y} else {0.},

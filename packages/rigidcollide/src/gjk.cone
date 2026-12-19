@@ -13,31 +13,43 @@
 //
 // Everything is in world space: each shape comes with its Rigid.
 
-// A simplex of the Minkowski difference A - B: each vertex w = pa - pb, with
-// the points on the cores it came from
+/// A simplex of the Minkowski difference of two shapes, which GJK walks towards the origin.
+///
+/// Each vertex is `w = pa - pb`, where pa and pb are the points on the two cores it came from.
 pub struct Simplex {
+  /// The number of vertices in use, 1 to 4.
   pub n: usize;
+  /// The vertices of the difference.
   pub w: Array[Vec3, 4];
+  /// For each vertex, the point on the first core.
   pub pa: Array[Vec3, 4];
+  /// For each vertex, the point on the second core.
   pub pb: Array[Vec3, 4];
 }
 
+/// Returns the point of the core of prim p, placed by x, that is farthest along dir (world space).
 pub fn supportWorld(p: &Prim, x: Rigid, dir: Vec3) Vec3 {
   x.apply(p.supportCore(x.unrotate(dir)))
 }
 
-// What GJK found. 'intersect': the cores overlap (EPA's job next). Otherwise
-// pa and pb are the closest points of the cores and 'dist' their distance;
-// 'far': stopped early because the cores are certainly farther apart than the
-// limit asked for
+/// What [`gjk`] found about the cores of two convex prims.
+///
+/// When the cores overlap, `intersect` is true and `simplex` is the start for [`epa`]. Otherwise `pa` and `pb` are the closest points of the cores and `dist` their distance.
 pub struct GjkResult {
+  /// Whether the cores overlap.
   pub intersect: bool;
+  /// Whether the search stopped early because the cores are certainly farther apart than the limit asked for.
   pub far: bool;
+  /// The distance between the cores when they do not overlap.
   pub dist: f32;
+  /// The closest point on the first core.
   pub pa: Vec3;
+  /// The closest point on the second core.
   pub pb: Vec3;
+  /// The simplex the search ended with.
   pub simplex: Simplex;
-  pub borderline: bool;     // 'intersect' only because the nearest point is too close to the origin to tell (see gjk)
+  /// Whether `intersect` is true only because the nearest point was too close to the origin to tell touching from overlapping.
+  pub borderline: bool;
 }
 
 struct SimplexPoint {
@@ -170,8 +182,9 @@ fn reduceSimplex(s: &uni Simplex) SimplexPoint {
   SimplexPoint(vd.toVec3(), inside, lam)
 }
 
-// GJK on the cores of a and b. Stops early ('far') when the cores are
-// certainly more than 'maxDist' apart.
+/// Returns the distance between the cores of two convex prims, placed by xa and xb, or that they overlap.
+///
+/// It stops early, with `far` set, when the cores are certainly more than maxDist apart. The cores are the shapes without their rounding: see [`Prim.coreRadius`].
 pub fn gjk(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxDist: f32) GjkResult {
   var s = Simplex(1usize, [Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.)],
     [Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.)],
@@ -257,15 +270,17 @@ fn makeEFace(w: &List[Vec3], i: usize, j: usize, k: usize) EFace {
   EFace(i, j, k, n, n.dot(wi).max(0.), true)
 }
 
-// What EPA found: the direction of least penetration (the face of A - B
-// nearest the origin, pointing outward from the difference, so B lies that
-// way from A), the depth of the cores' overlap, and the deepest points on
-// each core
+/// What [`epa`] found: how the cores of two overlapping prims are best pushed apart.
 pub struct EpaResult {
+  /// Whether the search succeeded. The other fields mean nothing when it is false.
   pub ok: bool;
+  /// The unit direction of least penetration, pointing from the first shape towards the second.
   pub normal: Vec3;
+  /// How deep the cores overlap along the normal.
   pub depth: f32;
+  /// The deepest point on the first core.
   pub pa: Vec3;
+  /// The deepest point on the second core.
   pub pb: Vec3;
 }
 
@@ -302,8 +317,9 @@ fn completeSimplex(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, s: &uni Simplex) bo
   s.n == 4usize
 }
 
-// EPA from the simplex GJK ended in. Fails (ok false) if no tetrahedron round
-// the origin can be built, as when a core is flat and the shapes only touch.
+/// Returns the penetration of two overlapping convex prims' cores, growing the simplex that [`gjk`] ended with.
+///
+/// It fails (`ok` false) if no tetrahedron round the origin can be built, as when a core is flat and the shapes only touch.
 pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
   var s = start;
   let none = EpaResult(false, Vec3(0., 1., 0.), 0., Vec3(0., 0., 0.), Vec3(0., 0., 0.));
@@ -427,18 +443,25 @@ pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
 // ---------------------------------------------------------------------------
 // The rounded shapes together
 
-// The closest approach or overlap of two convex prims, rounding included.
-// 'depth' is positive when they overlap and negative by the gap when apart
-// (never reported beyond 'maxGap'). The normal points from a to b; pointA and
-// pointB are on the two surfaces.
+/// The closest approach or overlap of two convex prims, rounding included.
+///
+/// The normal points from the first prim to the second, and the points are on the two surfaces.
 pub struct Penetration {
+  /// Whether the prims overlap or are within the gap asked for. The other fields mean nothing when it is false.
   pub hit: bool;
+  /// The unit direction from the first prim towards the second.
   pub normal: Vec3;
+  /// How far the surfaces are inside each other: positive when they overlap and negative by the gap when they are apart.
   pub depth: f32;
+  /// The point on the first prim's surface.
   pub pointA: Vec3;
+  /// The point on the second prim's surface.
   pub pointB: Vec3;
 }
 
+/// Returns the penetration or the gap of two convex prims, placed by xa and xb.
+///
+/// A gap wider than maxGap is not reported: `hit` is false.
 pub fn convexPenetration(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxGap: f32) Penetration {
   let ra = a.coreRadius();
   let rb = b.coreRadius();

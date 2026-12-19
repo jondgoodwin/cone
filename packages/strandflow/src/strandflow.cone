@@ -1,3 +1,65 @@
+//! Strands in a flow: hair, manes, tentacles and kelp that move in air or water.
+//!
+//! A strand is a thin flexible thing fixed at one end: a lock of hair, a strand of a mane or a tail, a tassel's cord, a sea anemone's tentacle, a blade of kelp. It moves in the air or the water round it, is pushed out of the shapes it meets, and is drawn as cards (flat ribbons with a cut-out texture of fibres) or as tapered tubes. Hair is one use of it: a different style and a different medium make all the others.
+//!
+//! The parts, and how they fit:
+//!
+//! - A [`StrandStyle`] says what a strand is made of: its length, how it falls, its stiffness, its mass and its width. [`StrandStyle.hair`], [`StrandStyle.mane`], [`StrandStyle.tail`], [`StrandStyle.anemone`], [`StrandStyle.kelp`] and [`StrandStyle.tassel`] are ready-made.
+//! - A [`Medium`] is the air ([`Medium.air`]) or water ([`Medium.water`]) the strands move in: a density, a gravity, a `WindField` of clothrope for the flow, and a surge, an oscillating current for waves.
+//! - A [`StrandRoot`] is where a strand starts and which way it leaves, in the frame of the thing it grows from. [`rootsOnDisc`], [`rootsAlongPath`] and [`rootsOnMesh`] make many.
+//! - A [`StrandSim`] holds the groups. A [`Group`] is the strands of one style that ride one frame, a head's hair or one bone's stretch of mane; the program moves the frame each step with [`StrandSim.setFrame`], and gives it shapes to be pushed out of with [`StrandSim.setColliders`].
+//! - [`writeCards`] and [`writeTubes`] write the strands into a `Mesh` each frame, and [`paintFibers`] paints the texture of fibres the cards use.
+//!
+//! ```cone
+//! mod hairdo;
+//! import stdio use *;
+//! import geomath use *;
+//! import mesh use Mesh;
+//! import clothrope use WindField;
+//! import strandflow use *;
+//!
+//! fn main() i32 {
+//!   // Air with a steady breeze, and a head of 100 strands of hair on a disc
+//!   var sim = StrandSim.make(Medium.air(WindField.steady(Vec3(2., 0., 0.))), 1u32);
+//!   let group = sim.addGroup(Transform3.identity(), StrandStyle.hair());
+//!   let roots = rootsOnDisc(group, Vec3(0., 1.7, 0.), Vec3(0., 1., 0.), 0., 0.08, 100usize, 1., 4u32);
+//!   sim.addStrands(&roots);
+//!   // One second at 60 frames a second
+//!   var i = 0;
+//!   while i < 60 {
+//!     sim.step(1. / 60.);
+//!     i = i + 1;
+//!   }
+//!   // The strands as ribbons in a mesh, ready to draw
+//!   var hair = Mesh();
+//!   writeCards(&sim, &uni hair, 4u32, 1.);
+//!   printStr("strands: ");
+//!   printInt(i64.from(sim.strandCount()));
+//!   printStr(", card vertices: ");
+//!   printInt(i64.from(hair.positions.len()));
+//!   printStr("\n");
+//!   sim.stop();
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/currents.cone` moves sea anemones and kelp in a surging current, drawn on a real GPU.
+//!
+//! # Air and water
+//!
+//! Air and water are one structure with different numbers. Drag follows the fluid's density and the strand's width, and a strand lighter than the fluid floats up (kelp), one a little denser sinks slowly (anemone tissue). The flow is sampled on a small lattice over each group once a step: the `WindField`'s mean wind, gusts and swirl, and the surge, [`Medium.velocityAt`] being the sum at a place and time.
+//!
+//! Conventions are geomath's: right-handed, y up, metres, kilograms, seconds, f32.
+
+mod strandflow;
+
+import libc;
+import collections use *;
+import geomath use *;
+import mesh use Mesh;
+import xpbdsoftbody use *;
+import clothrope use WindField;
+
 // The strandflow package: strands in a flow. A program reaches it with 'import strandflow'.
 //
 // A STRAND is a thin flexible thing fixed at one end: a lock of hair, a strand of a mane or a tail, a tassel's cord, a sea
@@ -51,12 +113,3 @@
 //   texture.cone   a texture of fibres for the cards, painted from rules
 //
 // Conventions are geomath's: right-handed, y up, metres, kilograms, seconds, f32.
-
-mod strandflow;
-
-import libc;
-import collections use *;
-import geomath use *;
-import mesh use Mesh;
-import xpbdsoftbody use *;
-import clothrope use WindField;

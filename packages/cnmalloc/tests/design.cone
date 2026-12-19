@@ -32,6 +32,15 @@ fn unsetDesign() u64 {
   #if #os == .windows { 2u64 } #else { 1u64 }
 }
 
+// the worker cache's cap of a heap booted with this CNMALLOC text (row 1472: the default is 32, chosen from measured runs)
+fn bootedCacheCap(text: cstr) u64 {
+  cnmalloc.cnm_hostSetenv("CNMALLOC", text);
+  let h = cnmalloc.cnm_boot(true);
+  let c = cnmalloc.cnm_cache_cap(h);
+  cnmalloc.cnm_destroy(h);
+  u64.from(c)
+}
+
 fn main() i32 {
   // the process's heap first, before this test changes CNMALLOC
   var processRight = true;
@@ -53,6 +62,11 @@ fn main() i32 {
   expectUInt(bootedDesign("design=lockfree", true), 2u64, "behind the shim, design=lockfree: the lock-free design");
   expectUInt(bootedDesign("", false), 1u64, "no shim, nothing set: the lock design, which needs none");
   expectUInt(bootedDesign("giveback=never", false), 1u64, "no shim, other settings only: the lock design");
+
+  expectUInt(bootedCacheCap(""), 32u64, "nothing set: the workers' cache holds 32 blocks per class");
+  expectUInt(bootedCacheCap("giveback=never"), 32u64, "other settings only: still 32");
+  expectUInt(bootedCacheCap("cache=0"), 0u64, "cache=0 turns the workers' cache off");
+  expectUInt(bootedCacheCap("cache=16"), 16u64, "cache=16 asks for 16");
 
   // and that heap serves a small block: a design 2 heap with no shim would call a function nobody installed
   cnmalloc.cnm_hostSetenv("CNMALLOC", "");

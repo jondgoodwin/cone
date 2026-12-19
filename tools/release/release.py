@@ -50,17 +50,17 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tarfile
 import time
 import tomllib
-import urllib.request
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE.parent))
+from _run import BUILD, SHORT, fetch as fetch_url, run as run_limited  # noqa: E402
 IS_WINDOWS = os.name == "nt"
 SITE = "https://cone.jondgoodwin.com"
 
@@ -86,7 +86,7 @@ def sha256_of(path: Path) -> str:
 
 def run(command: list, cwd: Path | None = None, env: dict | None = None) -> None:
     say("run: " + " ".join(str(c) for c in command))
-    result = subprocess.run([str(c) for c in command], cwd=cwd, env=env)
+    result = run_limited([str(c) for c in command], BUILD, cwd=cwd, env=env)
     if result.returncode != 0:
         raise ReleaseError(f"{command[0]} exited {result.returncode}")
 
@@ -96,7 +96,7 @@ def run(command: list, cwd: Path | None = None, env: dict | None = None) -> None
 # ---------------------------------------------------------------------------
 
 def git(*args: str) -> str:
-    result = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True)
+    result = run_limited(["git", "-C", str(REPO), *args], SHORT, capture_output=True, text=True)
     if result.returncode != 0:
         raise ReleaseError(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -121,8 +121,8 @@ def export_source(rev: str, work: Path) -> Source:
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    archive = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", full],
-                             capture_output=True)
+    archive = run_limited(["git", "-C", str(REPO), "archive", "--format=tar", full], SHORT,
+                          capture_output=True)
     if archive.returncode != 0:
         raise ReleaseError(f"git archive: {archive.stderr.decode(errors='replace')}")
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
@@ -505,15 +505,15 @@ def build_linux(args: argparse.Namespace) -> None:
     shutil.copy2(build / "conec", bin_ / "conec")
     shutil.copy2(build / "libconestd.a", bin_ / "libconestd.a")
     run(["strip", "--strip-all", bin_ / "conec"])
-    linkage = llvm_linkage(subprocess.run(["ldd", bin_ / "conec"], capture_output=True, text=True, check=True).stdout)
+    linkage = llvm_linkage(run_limited(["ldd", bin_ / "conec"], SHORT, capture_output=True, text=True, check=True).stdout)
     (bin_ / "congo").write_text(CONGO_SH, encoding="utf-8", newline="\n")
     (root / "README.txt").write_text(README_LINUX, encoding="utf-8", newline="\n")
     shutil.copy2(llvm_license(args.llvm_license), root / "licenses" / "LICENSE-LLVM-Apache-2.0-with-LLVM-exception.txt")
     (root / "BUILD-INFO.txt").write_text(
         f"commit {source.full}\n"
-        f"built on {subprocess.run(['lsb_release', '-ds'], capture_output=True, text=True).stdout.strip()}\n"
-        f"llvm {subprocess.run(['llvm-config-23', '--version'], capture_output=True, text=True).stdout.strip()} ({linkage})\n"
-        f"glibc {subprocess.run(['ldd', '--version'], capture_output=True, text=True).stdout.splitlines()[0]}\n"
+        f"built on {run_limited(['lsb_release', '-ds'], SHORT, capture_output=True, text=True).stdout.strip()}\n"
+        f"llvm {run_limited(['llvm-config-23', '--version'], SHORT, capture_output=True, text=True).stdout.strip()} ({linkage})\n"
+        f"glibc {run_limited(['ldd', '--version'], SHORT, capture_output=True, text=True).stdout.splitlines()[0]}\n"
         f"conec sha256 {sha256_of(bin_ / 'conec')}\n", encoding="utf-8", newline="\n")
 
     dest = out / f"cone-{source.short}-linux-x86_64.tar.gz"
@@ -621,8 +621,9 @@ def fetch_python(args: argparse.Namespace) -> None:
     dest = Path(args.dest) / Path(pin["url"]).name
     dest.parent.mkdir(parents=True, exist_ok=True)
     say(f"fetching {pin['url']}")
-    with urllib.request.urlopen(pin["url"]) as response:
-        data = response.read()
+    buffer = io.BytesIO()
+    fetch_url(pin["url"], buffer)
+    data = buffer.getvalue()
     if hashlib.sha256(data).hexdigest() != pin["sha256"].lower():
         raise ReleaseError("the downloaded file's SHA-256 is not the pinned one: not kept")
     dest.write_bytes(data)

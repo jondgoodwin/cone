@@ -65,17 +65,21 @@
 // belong to the 'ReflectionProbe' value the program keeps; the renderer holds only the
 // group the shaders read. Probes need a renderer drawing into RGBA16_FLOAT.
 
-// The mask of every layer
+/// The mask of every layer.
 pub const LAYERS_ALL = 0xffffffffu32;
 
-// How many views deep a view may be drawn, by default
+/// How many views deep a view may be drawn, by default.
 pub const DEFAULT_MAX_NEST = 1u32;
 
-// What a view holds
+/// What a view holds.
 pub struct RenderView {
-  pub color: TextureHandle;     // its picture: the renderer's colour format, 'width' by 'height'
+  /// Its picture: the renderer's colour format, `width` by `height`.
+  pub color: TextureHandle;
+  /// The depth texture of its picture.
   pub depth: Texture;
+  /// The width of its picture, in texels.
   pub width: u32;
+  /// The height of its picture, in texels.
   pub height: u32;
   queries: QuerySet;            // GPU timestamps round its picture, once 'enableTiming' made them
   resolved: Buffer;
@@ -83,29 +87,35 @@ pub struct RenderView {
   fogPass: List[FogPass];       // volumetric fog for its picture: empty, or the one 'enableFog' made
   fogFrame: Buffer;             // fxcommon.slang's FxFrame for the fog, written each picture
   fogPrevious: Mat4;            // the last fogged picture's view-projection
-  // The fog (fog.cone), drawn over each picture, as the camera sees the scene, when 'enabled' and
-  // 'enableFog' made its passes. Read every picture: a weather system may set the density at will.
-  // Its 'tileSize' and 'slices' are the grid the volume is made for and a change remakes it (with a
-  // stall, as ImageFx.configure does); 'temporal' blends in the view's last picture's volume.
+  /// The fog, drawn over each picture, as the camera sees the scene, when `enabled` and
+  /// `enableFog` made its passes. Read every picture: a weather system may set the density at will.
+  /// Its `tileSize` and `slices` are the grid the volume is made for and a change remakes it (with a
+  /// stall, as ImageFx.configure does); `temporal` blends in the view's last picture's volume.
   pub fog: FogSettings = FogSettings();
   fogTile: u32 = 0u32;          // the grid 'fog' had when the volume was made
   fogSlices: u32 = 0u32;
   fogPictures: u32 = 0u32;      // pictures fogged: the volume's jitter index
   fogHavePrevious: bool = false;
-  pub layerMask: u32 = 0xffffffffu32;   // the items it draws: those on one of these layers
-  pub nest: u32 = 0u32;         // how many views deep it sits
-  pub drawn: u32 = 0u32;        // how many times it has been drawn
-  pub drawCalls: u32 = 0u32;    // the draws of its last picture
+  /// The items it draws: those on one of these layers.
+  pub layerMask: u32 = 0xffffffffu32;
+  /// How many views deep it sits.
+  pub nest: u32 = 0u32;
+  /// How many times it has been drawn.
+  pub drawn: u32 = 0u32;
+  /// The draws of its last picture.
+  pub drawCalls: u32 = 0u32;
+  /// The triangles of its last picture.
   pub triangles: u64 = 0u64;
-  // Which of the scene's cameras it is, for the levels of detail an item keeps
-  // a hysteresis for (1 to 3; the main view is 0), and its bias: the
-  // multiplier of the projected size a small picture wants (visibility.cone)
+  /// Which of the scene's cameras it is, for the levels of detail an item keeps
+  /// a hysteresis for (1 to 3; the main view is 0), and its bias: the
+  /// multiplier of the projected size a small picture wants.
   pub lodSlot: usize = 1usize;
+  /// The multiplier of the projected size that a small picture wants, when the levels of detail are chosen.
   pub lodBias: f32 = 1.;
 
-  // A view of 'width' by 'height' texels: the picture a texture of 'renderer''s
-  // colour format (sampled by materials, copied from with COPY_SRC), and a
-  // depth texture of its depth format
+  /// A view of `width` by `height` texels: the picture a texture of `renderer`'s
+  /// colour format (sampled by materials, copied from with COPY_SRC), and a
+  /// depth texture of its depth format.
   pub fn create(renderer: &uni Renderer, device: &uni Device, width: u32, height: u32) RenderView {
     let usage = TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_SRC;
     let desc = TextureDescriptor(width, height, renderer.colorFormat, usage);
@@ -119,24 +129,25 @@ pub struct RenderView {
       Buffer.none(), Mat4.identity())
   }
 
+  /// Whether the view's picture and depth were made.
   pub fn isValid(self: &) bool { depth.isValid() && !color.isNone() }
 
-  // The texture holding the view's picture (not valid once the view is released). With
-  // 'depth', it is what a later pass of the program's own draws into the picture, such
-  // as a particle renderer's, after 'render' has drawn the scene into it. Record that
-  // pass in an encoder of its own and submit it after 'render' returns ('render'
-  // submits its picture before it returns), and set 'renderer.keepDepth' while the
-  // scene is drawn, or the depth test has nothing to read.
+  /// The texture holding the view's picture (not valid once the view is released). With
+  /// `depth`, it is what a later pass of the program's own draws into the picture, such
+  /// as a particle renderer's, after `render` has drawn the scene into it. Record that
+  /// pass in an encoder of its own and submit it after `render` returns (`render`
+  /// submits its picture before it returns), and set `renderer.keepDepth` while the
+  /// scene is drawn, or the depth test has nothing to read.
   pub fn texture(self: &, renderer: &Renderer) &Texture {
     &renderer.textures[color.slot].texture
   }
 
-  // Give the view's picture and depth texture back, as 'removeTexture' does
-  // (no stall: they are destroyed once the GPU has finished the frames that
-  // may have drawn into them or sampled them). A material that shows the
-  // picture is removed with 'removeMaterial', which the caller does, as
-  // for any texture's materials. The view is not valid afterwards. (A view with
-  // fog drops its fog passes, which waits for the device to be idle.)
+  /// Give the view's picture and depth texture back, as `removeTexture` does
+  /// (no stall: they are destroyed once the GPU has finished the frames that
+  /// may have drawn into them or sampled them). A material that shows the
+  /// picture is removed with `removeMaterial`, which the caller does, as
+  /// for any texture's materials. The view is not valid afterwards. (A view with
+  /// fog drops its fog passes, which waits for the device to be idle.)
   pub fn release(self: &uni, renderer: &uni Renderer, device: &uni Device) {
     renderer.removeTexture(device, color);
     device.queue.releaseTexture(&uni depth);
@@ -148,8 +159,8 @@ pub struct RenderView {
     device.queue.releaseBuffer(&uni fogFrame);
   }
 
-  // Time every later picture on the GPU ('gpuNanoseconds'); false if the
-  // device keeps no timestamps
+  /// Time every later picture on the GPU (`gpuNanoseconds`); false if the
+  /// device keeps no timestamps.
   pub fn enableTiming(self: &uni, device: &uni Device) bool {
     if device.timestampPeriod <= 0. { return false; }
     queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 2u32);
@@ -158,10 +169,10 @@ pub struct RenderView {
     queries.isValid()
   }
 
-  // Make the passes of the view's fog ('fog'), whose volume is the size of its picture
-  // (about 12 MB for 1080 lines at the high tier). Every later picture is fogged while
-  // 'fog.enabled'. False, and no fog, if the renderer's colour format is not RGBA16_FLOAT
-  // (the fog pipelines' format).
+  /// Make the passes of the view's fog (`fog`), whose volume is the size of its picture
+  /// (about 12 MB for 1080 lines at the high tier). Every later picture is fogged while
+  /// `fog.enabled`. False, and no fog, if the renderer's colour format is not RGBA16_FLOAT
+  /// (the fog pipelines' format).
   pub fn enableFog(self: &uni, renderer: &uni Renderer, device: &uni Device) bool {
     if renderer.colorFormat != TEXTURE_FORMAT_RGBA16_FLOAT { return false; }
     if fogPass.len() > 0usize { return true; }
@@ -180,21 +191,21 @@ pub struct RenderView {
     fogPass[0usize].isValid()
   }
 
-  // The next picture's fog starts afresh, with none of the last picture's volume (the view's
-  // camera has cut to somewhere else)
+  /// The next picture's fog starts afresh, with none of the last picture's volume (the view's
+  /// camera has cut to somewhere else).
   pub fn cutFog(self: &uni) { fogHavePrevious = false; }
 
-  // The GPU time of the last picture drawn, in nanoseconds, once the device
-  // is idle ('device.waitIdle()'); 0 if timing is off
+  /// The GPU time of the last picture drawn, in nanoseconds, once the device
+  /// is idle (`device.waitIdle()`); 0 if timing is off.
   pub fn gpuNanoseconds(self: &, device: &Device) f64 {
     if !queries.isValid() { return 0.0; }
     let ticks = readback.mappedRange() as *u64;
     f64.from(*(ticks + 1usize) - *ticks) * f64.from(device.timestampPeriod)
   }
 
-  // Draw the items of 'list' on this view's layers, seen by 'camera' and lit
-  // by 'light', into its picture, in a submission of its own. False, and
-  // nothing drawn, if the view sits deeper than 'maxNest' views.
+  /// Draw the items of `list` on this view's layers, seen by `camera` and lit
+  /// by `light`, into its picture, in a submission of its own. False, and
+  /// nothing drawn, if the view sits deeper than `maxNest` views.
   pub fn render(self: &uni, renderer: &uni Renderer, device: &uni Device, camera: &Camera, light: &Light,
       list: &DrawList, maxNest: u32) bool {
     if nest > maxNest || !renderer.textures.alive(color.slot) { return false; }
@@ -265,8 +276,8 @@ pub struct RenderView {
   }
 }
 
-// The items of 'list' that meet 'mask', with all its bones (the items keep
-// their places in them)
+/// The items of `list` that meet `mask`, with all its bones (the items keep
+/// their places in them).
 pub fn onLayers(list: &DrawList, mask: u32) DrawList {
   var out = DrawList();
   var i = 0usize;
@@ -286,9 +297,9 @@ pub fn onLayers(list: &DrawList, mask: u32) DrawList {
   out
 }
 
-// The plane of a mirror through 'point' facing 'normal', turned to face the
-// camera at 'eye': (n, d) with n.p + d = 0 on the plane and the eye on the
-// positive side
+/// The plane of a mirror through `point` facing `normal`, turned to face the
+/// camera at `eye`: (n, d) with n.p + d = 0 on the plane and the eye on the
+/// positive side.
 pub fn mirrorPlane(point: Vec3, normal: Vec3, eye: Vec3) Vec4 {
   var n = normal.normalize();
   if n.dot(eye - point) < 0. { n = Vec3(0., 0., 0.) - n; }
@@ -611,11 +622,14 @@ let VIEWMAT_SPIRV: Array[u32, 1855] = [
 ];
 // spirv-end
 
-// The materials that show a view: two custom pipelines (viewmat.slang)
+/// The materials that show a view: two custom pipelines.
 pub struct ViewMaterials {
+  /// The pipeline of the screen material, which shows a view's picture.
   pub screen: PipelineHandle;
+  /// The pipeline of the mirror material, which shows a reflected view's picture.
   pub mirror: PipelineHandle;
 
+  /// Make the view materials' pipelines for `renderer` on `device`. Check `isValid`.
   pub fn create(renderer: &uni Renderer, device: &uni Device) ViewMaterials {
     let sampleTypes = [TEXTURE_SAMPLE_TYPE_FLOAT, TEXTURE_SAMPLE_TYPE_FLOAT];
     let screenDesc = CustomPipeline(spirv: &VIEWMAT_SPIRV, fragmentEntryPoint: "screenFragment", textures: &sampleTypes,
@@ -627,10 +641,11 @@ pub struct ViewMaterials {
     ViewMaterials(screen, mirror)
   }
 
+  /// Whether `renderer` still holds the pipelines.
   pub fn isValid(self: &, renderer: &Renderer) bool { renderer.hasPipeline(screen) && renderer.hasPipeline(mirror) }
 
-  // A material showing the picture of 'view' as light given off, times 'tint'
-  // (a screen on a quad whose uvs run 0 to 1, v up)
+  /// A material showing the picture of `view` as light given off, times `tint`
+  /// (a screen on a quad whose uvs run 0 to 1, v up).
   pub fn screenMaterial(self: &, renderer: &uni Renderer, device: &uni Device, view: TextureHandle,
       tint: Color) MaterialHandle {
     let params = [tint.red, tint.green, tint.blue, 1.,  0., 0., 0., 0.,  0., 0., 0., 0.,  0., 0., 0., 0.];
@@ -638,9 +653,9 @@ pub struct ViewMaterials {
     renderer.addCustomMaterial(device, screen, &params, &maps)
   }
 
-  // A perfect mirror showing the reflection 'view' (the picture of a camera
-  // reflected about the mirror's plane, drawn the size of the frame),
-  // multiplied by 'tint'
+  /// A perfect mirror showing the reflection `view` (the picture of a camera
+  /// reflected about the mirror's plane, drawn the size of the frame),
+  /// multiplied by `tint`.
   pub fn mirrorMaterial(self: &, renderer: &uni Renderer, device: &uni Device, reflection: TextureHandle,
       tint: Color) MaterialHandle {
     let params = [tint.red, tint.green, tint.blue, 1.,  0., 0., 0., 0.,  0., 0., 0., 0.,  0., 0., 0., 0.];
@@ -648,11 +663,11 @@ pub struct ViewMaterials {
     renderer.addCustomMaterial(device, mirror, &params, &maps)
   }
 
-  // Reflective water: the reflection and a flat 'body' colour (radiance)
-  // blended by Schlick's Fresnel term with 'f0' (0.02 for water); the
-  // reflection read 'distortion' (in screen widths, 0.02 is a ripple) times
-  // the xy of 'normalMap' (a tangent-space normal map, tiled 'tiling' times
-  // over the uvs, scrolling 'scrollX', 'scrollY' of a tile a second) away
+  /// Reflective water: the reflection and a flat `body` colour (radiance)
+  /// blended by Schlick's Fresnel term with `f0` (0.02 for water); the
+  /// reflection read `distortion` (in screen widths, 0.02 is a ripple) times
+  /// the xy of `normalMap` (a tangent-space normal map, tiled `tiling` times
+  /// over the uvs, scrolling `scrollX`, `scrollY` of a tile a second) away.
   pub fn waterMaterial(self: &, renderer: &uni Renderer, device: &uni Device, reflection: TextureHandle,
       normalMap: TextureHandle, body: Color, f0: f32, distortion: f32, tiling: f32, scrollX: f32, scrollY: f32) MaterialHandle {
     let usesMap = if normalMap.isNone() { 0.f } else { 1. };
@@ -677,13 +692,18 @@ const FACE_UP = [Vec3(0., 1., 0.), Vec3(0., 1., 0.), Vec3(0., 0., -1.), Vec3(0.,
 // is written for it)
 const PROBE_SIZE = ENVIRONMENT_SIZE;
 
-// What the renderer keeps of a probe: its box and the group 2 that
-// physically based copies inside the box are drawn with
+/// What the renderer keeps of a probe: its box and the group 2 that
+/// physically based copies inside the box are drawn with.
 pub struct ProbeSlot {
-  pub ready: bool;              // captured, and not removed
+  /// Captured, and not removed.
+  pub ready: bool;
+  /// The least corner of the probe's box.
   pub boxMin: Vec3;
+  /// The greatest corner of the probe's box.
   pub boxMax: Vec3;
+  /// The volume of the box, with which the smallest box that holds a point wins.
   pub volume: f32;
+  /// The group 2 that copies inside the box are drawn with.
   pub group: BindGroup;
 }
 
@@ -756,15 +776,21 @@ let PROBE_SPIRV: Array[u32, 378] = [
 ];
 // spirv-end
 
-// A reflection probe: what the program keeps for 'addProbe' (the renderer
-// holds a slot for it, 'slot'). It must outlive the frames that draw with
-// it; 'remove' stops the renderer using it.
+/// A reflection probe: what the program keeps for `addProbe` (the renderer
+/// holds a slot for it, `slot`). It must outlive the frames that draw with
+/// it; `remove` stops the renderer using it.
 pub struct ReflectionProbe {
-  pub slot: usize;              // its place in renderer.probes
+  /// Its place in renderer.probes.
+  pub slot: usize;
+  /// Where the probe looks out from.
   pub position: Vec3;
+  /// The least corner of the box the probe's light is used in.
   pub boxMin: Vec3;
+  /// The greatest corner of the box the probe's light is used in.
   pub boxMax: Vec3;
-  pub background: Color;        // what a face is cleared to where no sky is set
+  /// What a face is cleared to where no sky is set.
+  pub background: Color;
+  /// How many times the probe has been captured.
   pub bakes: u32 = 0u32;
   capture: Texture;             // the scene, RGBA16_FLOAT, with its whole mip chain
   specular: Texture;
@@ -780,9 +806,10 @@ pub struct ReflectionProbe {
   wholeGroup: BindGroup;
   levelGroups: List[BindGroup];
 
+  /// Whether the probe's textures and groups were made.
   pub fn isValid(self: &) bool { copyGroup.isValid() && wholeGroup.isValid() && capture.isValid() }
 
-  // Stop the renderer lighting anything with this probe
+  /// Stop the renderer lighting anything with this probe.
   pub fn remove(self: &, renderer: &uni Renderer) {
     if self.slot < renderer.probes.len() {
       var s = &uni renderer.probes[self.slot];
@@ -790,9 +817,9 @@ pub struct ReflectionProbe {
     }
   }
 
-  // Capture the scene 'list' (lit by 'light') again from the probe's
-  // position and filter it, in submissions of its own: six faces, then the
-  // filtering. Probes are baked, not per frame: call it between frames.
+  /// Capture the scene `list` (lit by `light`) again from the probe's
+  /// position and filter it, in submissions of its own: six faces, then the
+  /// filtering. Probes are baked, not per frame: call it between frames.
   pub fn capturePass(self: &uni, renderer: &uni Renderer, device: &uni Device, light: &Light, list: &DrawList) {
     var base = Camera.make();
     base.fov = radians(90.);
@@ -863,11 +890,11 @@ pub struct ReflectionProbe {
   }
 }
 
-// A probe at 'position' lighting physically based copies whose model's
-// origin lies in the box 'boxMin' to 'boxMax' (a copy in several boxes takes
-// the smallest), captured now from the scene 'list' lit by 'light'. Needs a
-// renderer drawing into RGBA16_FLOAT; the result is not valid otherwise.
-// Call it between frames (it ends the frame it is in).
+/// A probe at `position` lighting physically based copies whose model's
+/// origin lies in the box `boxMin` to `boxMax` (a copy in several boxes takes
+/// the smallest), captured now from the scene `list` lit by `light`. Needs a
+/// renderer drawing into RGBA16_FLOAT; the result is not valid otherwise.
+/// Call it between frames (it ends the frame it is in).
 pub fn addProbe(renderer: &uni Renderer, device: &uni Device, position: Vec3, boxMin: Vec3, boxMax: Vec3,
     background: Color, light: &Light, list: &DrawList) ReflectionProbe {
   let usage = TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING;

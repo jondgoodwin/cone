@@ -139,115 +139,136 @@
 // session that ends and begins again, and comfort (vignetting, a steady
 // horizon, snap turns), which are the program's.
 
-// What 'Headset.open' is asked for
+/// What `Headset.open` is asked for
 pub struct HeadsetOptions {
-  // The Khronos validation layer on the Vulkan instance, where it is
-  // installed. Off by default: Meta's PC simulator leaks memory under it.
+  /// Put the Khronos validation layer on the Vulkan instance, where it is installed. Off by default: Meta's PC simulator leaks memory under it.
   pub validation: bool = false;
-  // The eye images can be copied from, so 'captureEye' can read one back
-  // (they are made with the transfer-source usage)
+  /// Make the eye images copyable, so that [`Headset.captureEye`] can read one back. Off by default.
   pub copySource: bool = false;
-  // The near and far planes of every eye's camera, in metres
+  /// The near plane of every eye's camera, in metres. 0.1 by default.
   pub near: f32 = 0.1;
+  /// The far plane of every eye's camera, in metres. 1000 by default.
   pub far: f32 = 1000.;
-  // A window to mirror the left eye into: its SDL handle as a number (window's
-  // 'sdlHandle'), and the size of its drawable area in pixels. 0: none.
+  /// A window to mirror the left eye into: its SDL handle as a number (a window's `sdlHandle`). 0 means none.
   pub mirrorWindow: usize = 0usize;
+  /// The width in pixels of the mirror window's drawable area.
   pub mirrorWidth: u32 = 0u32;
+  /// The height in pixels of the mirror window's drawable area.
   pub mirrorHeight: u32 = 0u32;
-  // Ask for VK_KHR_fragment_shading_rate's attachment rates on the headset's device (foveation.cone), if the GPU
-  // offers them. Not offered, or refused by the runtime's device creation, the device is made without, one line
-  // says so, and 'Headset.foveated' is false.
+  /// Ask for `VK_KHR_fragment_shading_rate`'s attachment rates on the headset's device, if the GPU offers them, for use with [`Foveation`]. When they are not offered, or the runtime's device creation refuses them, the device is made without, one line says so, and [`Headset.foveated`] is false.
   pub foveation: bool = false;
-  // Ask for ray queries and acceleration structures (VK_KHR_ray_query, VK_KHR_acceleration_structure) on the headset's device,
-  // if the GPU has them, alongside foveation's extension. Not offered, or refused by the runtime's device creation, the device
-  // is made without, one line says so, and the HeadsetGpu's 'device.rayTracing' is false.
+  /// Ask for ray queries and acceleration structures (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`) on the headset's device, if the GPU has them. When they are not offered, or refused, the device is made without, one line says so, and the [`HeadsetGpu`] device's `rayTracing` is false.
   pub rayTracing: bool = false;
-  // Track the user's hands ('Headset.hands'), if the runtime offers XR_EXT_hand_tracking. Not offered, or refused,
-  // the headset opens without them, one line says so, and 'Headset.handTracked' is false.
+  /// Track the user's hands ([`Headset.hands`]), if the runtime offers `XR_EXT_hand_tracking`. When it does not, or refuses, the headset opens without them, one line says so, and [`Headset.handTracked`] is false.
   pub handTracking: bool = false;
 }
 
-// The GPU a headset's runtime chose and the program draws with: made by
-// 'Headset.open' into one the caller made first (see above)
+/// The GPU a headset's runtime chose and the program draws with: made by
+/// `Headset.open` into one the caller made first (see the package guide)
 pub struct HeadsetGpu {
+  /// The Vulkan device the runtime asked for, which the program draws with.
   pub device: Device;
+  /// The GPU the runtime chose.
   pub adapter: Adapter;
+  /// The Vulkan instance the runtime made.
   pub instance: Instance;
 
-  // Nothing yet: what 'Headset.open' fills in
+  /// A `HeadsetGpu` with nothing in it yet, for [`Headset.open`] to fill in.
   pub fn none() HeadsetGpu { HeadsetGpu(Device.none(), Adapter.none(), Instance.none()) }
 
-  // The GPU's name ("NVIDIA GeForce RTX 4060 Laptop GPU") and its type (ADAPTER_TYPE_...)
+  /// The GPU's name, such as `"NVIDIA GeForce RTX 4060 Laptop GPU"`.
   pub fn adapterName(self: &) &str { adapter.name.view() }
+  /// The GPU's type, one of the `ADAPTER_TYPE_` constants.
   pub fn adapterType(self: &) u32 { adapter.adapterType }
 }
 
-// One frame, as 'beginFrame' answers it: what the runtime wants and where the
-// eyes are. Give it back to 'drawEye' and 'endFrame'.
+/// One frame, as `beginFrame` answers it: what the runtime wants and where the
+/// eyes are. Give it back to `drawEye` and `endFrame`.
 pub struct HeadsetFrame {
-  // A frame was begun, and 'endFrame' must end it (false when the session is
-  // not running)
+  /// A frame was begun, and `endFrame` must end it. False when the session is not running.
   pub active: bool;
-  // The runtime wants the eyes drawn; false, the frame is ended with nothing
+  /// The runtime wants the eyes drawn. When false, the frame is ended with nothing drawn.
   pub shouldRender: bool;
-  // The eyes' poses and fields of view were located (valid and tracked)
+  /// The eyes' poses and fields of view were located (valid and tracked).
   pub located: bool;
+  /// When the frame is predicted to be shown, as an `XrTime` in nanoseconds.
   pub displayTime: i64;              // when the frame is predicted to be shown (XrTime, nanoseconds)
+  /// The headset's frame period, in nanoseconds.
   pub displayPeriod: i64;            // the headset's frame period (nanoseconds)
+  /// The eyes' views, left then right: each has a pose and a field of view.
   pub views: Array[openxr.View, 2];  // left, right
-  // The controllers at this frame's display time: left, right ('Headset.hand'
-  // answers one). Every hand is inactive until the session is focused. (The
-  // tracked hands' joints are 'Headset.hands'.)
+  /// The controllers at this frame's display time: left, right (`Headset.hand`
+  /// answers one). Every hand is inactive until the session is focused. (The
+  /// tracked hands' joints are `Headset.hands`.)
   pub hands: Array[HeadsetHand, 2];
 }
 
-// A pose in the reference space the eyes are in, in the renderer's own types,
-// as 'eyeCamera' takes an eye's: a position in metres and a unit quaternion.
-// Place the player in the world with the same 'followMatrix' as the camera's.
+/// A pose in the reference space the eyes are in, in the renderer's own types,
+/// as `eyeCamera` takes an eye's: a position in metres and a unit quaternion.
+/// Place the player in the world with the same `followMatrix` as the camera's.
 pub struct HeadsetPose {
+  /// Position and orientation were both located. When false, the pose is the identity at the origin.
   pub valid: bool;           // position and orientation were both located (else identity at the origin)
+  /// The position in metres, in the reference space the eyes are in.
   pub position: Vec3;
+  /// The orientation, as a unit quaternion.
   pub orientation: Quat;
 
+  /// An invalid pose: the identity at the origin.
   pub fn none() HeadsetPose { HeadsetPose(false, Vec3(0., 0., 0.), Quat(0., 0., 0., 1.)) }
 
-  // The pose as a model matrix of something 'scale' across (a box mesh made
-  // 'scale' wide at the origin, say, drawn at the controller)
+  /// The pose as a model matrix of something `scale` across (a box mesh made
+  /// `scale` wide at the origin, say, drawn at the controller)
   pub fn placement(self: &, scale: f32) Mat4 {
     Mat4.fromTrs(position, orientation, Vec3(scale, scale, scale))
   }
 
-  // Where its -z axis points: the way a hand points, and the ray of an aim pose
+  /// Where its -z axis points: the way a hand points, and the ray of an aim pose
   pub fn forward(self: &) Vec3 { orientation * Vec3(0., 0., -1.) }
 }
 
-// A button, as the frame found it: held now, and whether that changed since
-// the previous frame, so that a program needs no history of its own
+/// A button, as the frame found it: held now, and whether that changed since
+/// the previous frame, so that a program needs no history of its own
 pub struct HeadsetButton {
+  /// The button is held now.
   pub down: bool;
+  /// The button went down since the previous frame.
   pub pressed: bool;         // went down since the previous frame
+  /// The button went up since the previous frame.
   pub released: bool;        // went up since the previous frame
 
+  /// A button that is up and has not changed.
   pub fn none() HeadsetButton { HeadsetButton(false, false, false) }
 }
 
-// One controller, as 'beginFrame' read it. Without controllers (no runtime
-// input, no profile, the session not focused) 'active' is false and all the
-// rest is at rest: no pose, zero values, no button down.
+/// One controller, as `beginFrame` read it. Without controllers (no runtime
+/// input, no profile, the session not focused) `active` is false and all the
+/// rest is at rest: no pose, zero values, no button down.
 pub struct HeadsetHand {
+  /// The runtime is tracking this controller (its grip pose is active).
   pub active: bool;          // the runtime is tracking this controller (its grip pose is active)
+  /// Where the hand holds the controller: draw the controller here.
   pub grip: HeadsetPose;     // where the hand holds it: draw the controller here
+  /// Where the controller points: its -z axis is the ray.
   pub aim: HeadsetPose;      // where it points: -z is the ray
+  /// The trigger, 0 to 1.
   pub trigger: f32;          // 0 to 1
+  /// The grip squeeze, 0 to 1.
   pub squeeze: f32;          // 0 to 1
+  /// The thumbstick's sideways position, -1 to 1, right being positive.
   pub stickX: f32;           // -1 to 1, right is positive
+  /// The thumbstick's forward position, -1 to 1, forward (up) being positive.
   pub stickY: f32;           // -1 to 1, forward (up) is positive
+  /// The thumbstick pressed in.
   pub stickClick: HeadsetButton;
+  /// The primary button: A on the right controller, X on the left.
   pub primary: HeadsetButton;     // A on the right, X on the left
+  /// The secondary button: B on the right controller, Y on the left.
   pub secondary: HeadsetButton;   // B on the right, Y on the left
+  /// The menu button of the left controller (the right has none on a Touch controller).
   pub menu: HeadsetButton;        // the left one's menu button (the right has none on a Touch controller)
 
+  /// An inactive controller: no pose, zero values, no button down.
   pub fn none() HeadsetHand {
     HeadsetHand(false, HeadsetPose.none(), HeadsetPose.none(), 0., 0., 0., 0., HeadsetButton.none(),
       HeadsetButton.none(), HeadsetButton.none(), HeadsetButton.none())
@@ -348,13 +369,9 @@ fn instanceNames(hasLocalFloor: bool, hands: &openxr.HandExtensions) List[*u8] {
 // after the GPU wrote them
 const TIMESTAMP_SLOTS = 4usize;
 
-// A headset: the OpenXR instance, session and swapchains, the eye images'
-// textures, and the window mirror's surface and swapchain. The GPU is not here
-// but in the caller's 'HeadsetGpu'. The fields end in the order declared (after
-// 'final'): the eye images' textures, the timestamps' and the capture's
-// objects, the mirror's swapchain and surface (made from the device and the
-// instance, which end after the headset); a Renderer made from the device is
-// declared after the headset, so that it ends first.
+/// A headset: an OpenXR session drawing into the swapchain images of the runtime's compositor.
+///
+/// Make it with [`Headset.open`] and check [`Headset.isValid`]. See the package guide for the frame loop.
 pub struct Headset is Default {
   colors: List[Texture];            // every eye image wrapped: eye 0's, then eye 1's
   depths: List[Texture];            // one depth texture for each eye
@@ -381,15 +398,25 @@ pub struct Headset is Default {
   handPaths: Array[u64, 2];         // /user/hand/left, /user/hand/right
   profiles: Array[String, 2];       // each hand's interaction profile, as the runtime last said ("" for none)
   handTrackers: Array[openxr.HandTracker, 2];   // left, right: valid only while 'handTracked'
+  /// The width in pixels of each eye's image, the runtime's recommendation.
   pub eyeWidth: u32 = 0u32;
+  /// The height in pixels of each eye's image, the runtime's recommendation.
   pub eyeHeight: u32 = 0u32;
+  /// The format of the eye images, a `TEXTURE_FORMAT_` constant. Make the `Renderer` for it.
   pub colorFormat: u32 = TEXTURE_FORMAT_UNDEFINED;     // TEXTURE_FORMAT_: the eye images'
+  /// The format of the eye depth textures, a `TEXTURE_FORMAT_` constant. Make the `Renderer` for it.
   pub depthFormat: u32 = TEXTURE_FORMAT_DEPTH32_FLOAT;
+  /// The near plane of the eyes' cameras, in metres (from [`HeadsetOptions.near`]).
   pub near: f32 = 0.1;
+  /// The far plane of the eyes' cameras, in metres (from [`HeadsetOptions.far`]).
   pub far: f32 = 1000.;
+  /// The OpenXR runtime's name, such as `"Meta XR Simulator"`.
   pub runtimeName: String;          // "Meta XR Simulator"
+  /// The headset's name, such as `"Meta Quest 3"`.
   pub systemName: String;           // "Meta Quest 3"
+  /// The reference space the poses are in, an `openxr.REFERENCE_SPACE_TYPE_` constant: local floor where the runtime has it, else local.
   pub referenceSpace: i32 = 0i32;   // the reference space the poses are in (openxr.REFERENCE_SPACE_TYPE_)
+  /// The last state the runtime reported, an `openxr.SESSION_STATE_` constant.
   pub sessionState: i32 = 0i32;     // the last state the runtime reported (openxr.SESSION_STATE_)
   opened: bool = false;
   sessionRunning: bool = false;
@@ -415,10 +442,12 @@ pub struct Headset is Default {
   buttonDown: Array[bool, 8] = [false, false, false, false, false, false, false, false];   // last frame's, hand * 4 + button
   syncs: u64 = 0u64;                // xrSyncActions calls so far
   syncFailures: u64 = 0u64;         // of them, the ones that failed
+  /// The device has fragment shading rate ([`HeadsetOptions.foveation`] asked and the GPU offered it), so [`Foveation`] works.
   pub foveated: bool = false;       // the device has the fragment shading rate (HeadsetOptions.foveation, and the GPU offered it)
+  /// Hand tracking is on ([`HeadsetOptions.handTracking`] asked and the runtime made the trackers), so [`Headset.hands`] locates hands.
   pub handTracked: bool = false;    // hands are on (HeadsetOptions.handTracking, and the runtime made the trackers)
 
-  // No headset: what a field holds before one is opened for it (not valid)
+  /// A headset that is not open: not valid, with every field empty.
   pub fn none() Headset { Headset() }
 
   // No headset: all the fields empty (what 'open' fills in)
@@ -434,23 +463,24 @@ pub struct Headset is Default {
       0u32, 0u32, TEXTURE_FORMAT_UNDEFINED, TEXTURE_FORMAT_DEPTH32_FLOAT, 0.1, 1000., String(), String());
   }
 
-  // Open the headset: the OpenXR runtime's instance and system, the Vulkan
-  // instance and device it asks for (handed to 'gpu'), a session, a reference
-  // space, and a swapchain for each eye at the runtime's recommended size.
-  // Check 'isValid': with no OpenXR loader, no runtime, no headset, or a GPU
-  // the layer cannot use, it is not, and why has gone to stderr.
+  /// Open the headset: the OpenXR runtime's instance and system, the Vulkan
+  /// instance and device it asks for (handed to `gpu`), a session, a reference
+  /// space, and a swapchain for each eye at the runtime's recommended size.
+  /// Check `isValid`: with no OpenXR loader, no runtime, no headset, or a GPU
+  /// the layer cannot use, it is not, and why has gone to stderr.
   pub fn open(appName: &str, options: &HeadsetOptions, gpu: &uni HeadsetGpu) Headset {
     var h = Headset();
     h.start(appName, options, gpu);
     h
   }
 
+  /// Whether the headset opened. When false, why has gone to stderr.
   pub fn isValid(self: &) bool { opened }
 
-  // Whether the session is running: begun (the runtime said READY) and not yet ended
+  /// Whether the session is running: begun (the runtime said READY) and not yet ended
   pub fn isRunning(self: &) bool { sessionRunning }
 
-  // Whether a window mirrors the left eye
+  /// Whether a window mirrors the left eye ([`HeadsetOptions.mirrorWindow`]).
   pub fn hasMirror(self: &) bool { mirror.isValid() }
 
   fn start(self: &uni, appName: &str, options: &HeadsetOptions, gpu: &uni HeadsetGpu) {
@@ -729,10 +759,10 @@ pub struct Headset is Default {
     }
   }
 
-  // Both hands, left then right, located at 'frame's display time in the space the eyes' views are given in (so a
-  // joint is placed in the world as an eye is, by the player's matrix). 'HandJoints.none()' for a hand that is not
-  // tracked or could not be located, and for both when hands are off ('handTracked') or the frame is not active.
-  // The joints are located by this call: ask once a frame and keep the answer.
+  /// Both hands, left then right, located at 'frame's display time in the space the eyes' views are given in (so a
+  /// joint is placed in the world as an eye is, by the player's matrix). `HandJoints.none()` for a hand that is not
+  /// tracked or could not be located, and for both when hands are off (`handTracked`) or the frame is not active.
+  /// The joints are located by this call: ask once a frame and keep the answer.
   pub fn hands(self: &, frame: &HeadsetFrame) Array[openxr.HandJoints, 2] {
     var out = [openxr.HandJoints.none(), openxr.HandJoints.none()];
     if !opened || !handTracked || !frame.active { return out; }
@@ -880,19 +910,20 @@ pub struct Headset is Default {
     }
   }
 
-  // The interaction profile the runtime has bound to a hand (0 left, 1 right),
-  // such as "/interaction_profiles/oculus/touch_controller"; "" when it has none
+  /// The interaction profile the runtime has bound to a hand (0 left, 1 right),
+  /// such as "/interaction_profiles/oculus/touch_controller"; "" when it has none
   pub fn profileName(self: &, hand: usize) &str {
     if hand > 1usize { return ""; }
     profiles[hand].view()
   }
 
-  // Whether the controller actions were made and attached (they are not when
-  // the runtime refused them: the hands are then always inactive)
+  /// Whether the controller actions were made and attached (they are not when
+  /// the runtime refused them: the hands are then always inactive)
   pub fn hasInput(self: &) bool { inputReady }
 
-  // xrSyncActions calls so far, and how many of them failed
+  /// How many times the controller actions have been synced with the runtime.
   pub fn inputSyncs(self: &) u64 { syncs }
+  /// How many of those syncs failed.
   pub fn inputSyncFailures(self: &) u64 { syncFailures }
 
   fn readBool(self: &, action: usize, hand: usize) bool {
@@ -987,15 +1018,15 @@ pub struct Headset is Default {
     hands
   }
 
-  // The controller 'hand' (0 left, 1 right) of 'frame'
+  /// The controller `hand` (0 left, 1 right) of `frame`
   pub fn hand(self: &, frame: &HeadsetFrame, hand: usize) HeadsetHand {
     if hand > 1usize { return HeadsetHand.none(); }
     frame.hands[hand]
   }
 
-  // Buzz a controller (0 left, 1 right) for 'seconds' at 'amplitude' 0 to 1;
-  // 'seconds' 0 or less is the shortest pulse the device makes. Nothing
-  // happens without that controller (no input, not focused, no haptics).
+  /// Buzz a controller (0 left, 1 right) for `seconds` at `amplitude` 0 to 1;
+  /// `seconds` 0 or less is the shortest pulse the device makes. Nothing
+  /// happens without that controller (no input, not focused, no haptics).
   pub fn vibrate(self: &, hand: usize, seconds: f32, amplitude: f32) {
     if hand > 1usize || !inputReady || sessionState != openxr.SESSION_STATE_FOCUSED { return; }
     let info = openxr.HapticActionInfo(action: actions[ACTION_HAPTIC], subactionPath: handPaths[hand]);
@@ -1004,18 +1035,18 @@ pub struct Headset is Default {
     fns.applyHapticFeedback(session, &info, &buzz as *openxr.HapticBaseHeader);
   }
 
-  // Stop a controller's vibration (0 left, 1 right)
+  /// Stop a controller's vibration (0 left, 1 right)
   pub fn stopVibration(self: &, hand: usize) {
     if hand > 1usize || !inputReady { return; }
     let info = openxr.HapticActionInfo(action: actions[ACTION_HAPTIC], subactionPath: handPaths[hand]);
     fns.stopHapticFeedback(session, &info);
   }
 
-  // Follow the session: read the runtime's events. READY begins the session,
-  // STOPPING ends it, EXITING and LOSS_PENDING (or the instance being lost,
-  // or reading the events failing) end it for good. False once the session
-  // is over, when the program leaves its loop; call it once a frame, before
-  // 'beginFrame'.
+  /// Follow the session: read the runtime's events. READY begins the session,
+  /// STOPPING ends it, EXITING and LOSS_PENDING (or the instance being lost,
+  /// or reading the events failing) end it for good. False once the session
+  /// is over, when the program leaves its loop; call it once a frame, before
+  /// `beginFrame`.
   pub fn pollEvents(self: &uni) bool {
     if !opened { return false; }
     var buffer = openxr.EventDataBuffer(varying: Array[u8, 4000]() <- fill 0u8);
@@ -1050,16 +1081,16 @@ pub struct Headset is Default {
     !quitting
   }
 
-  // Ask the runtime to end the session (the user's wish to leave): it answers
-  // with STOPPING and then EXITING, which 'pollEvents' follows to false
+  /// Ask the runtime to end the session (the user's wish to leave): it answers
+  /// with STOPPING and then EXITING, which `pollEvents` follows to false
   pub fn requestExit(self: &uni) {
     if sessionRunning { xrCheck(fns.requestExitSession(session), "xrRequestExitSession"); } else { quitting = true; }
   }
 
-  // Begin the runtime's next frame: wait until it wants one (this is what
-  // holds the program to the headset's rate), then locate the eyes at the
-  // time the frame is predicted to be shown. Answers an inactive frame while
-  // the session is not running. Every active frame is ended by 'endFrame'.
+  /// Begin the runtime's next frame: wait until it wants one (this is what
+  /// holds the program to the headset's rate), then locate the eyes at the
+  /// time the frame is predicted to be shown. Answers an inactive frame while
+  /// the session is not running. Every active frame is ended by `endFrame`.
   pub fn beginFrame(self: &uni, device: &uni Device) HeadsetFrame {
     var frame = HeadsetFrame(false, false, false, 0i64, 0i64, [openxr.emptyView(), openxr.emptyView()],
       [HeadsetHand.none(), HeadsetHand.none()]);
@@ -1089,11 +1120,11 @@ pub struct Headset is Default {
     frame
   }
 
-  // The camera of an eye (0 left, 1 right) for 'frame': placed at the eye's
-  // pose in the reference space, looking down its -z, with the off-axis
-  // projection of the runtime's four angles, drawing from 'near' to 'far'.
-  // Set its 'background' or its 'following' (to place the player in the
-  // world) before drawing with it.
+  /// The camera of an eye (0 left, 1 right) for `frame`: placed at the eye's
+  /// pose in the reference space, looking down its -z, with the off-axis
+  /// projection of the runtime's four angles, drawing from `near` to `far`.
+  /// Set its `background` or its `following` (to place the player in the
+  /// world) before drawing with it.
   pub fn eyeCamera(self: &, frame: &HeadsetFrame, eye: usize) Camera {
     let v = frame.views[eye];
     var c = Camera.make();
@@ -1107,10 +1138,10 @@ pub struct Headset is Default {
 
   // ---- An eye, in pieces (a program with a pipeline of its own) ----
 
-  // Take an eye's swapchain's next image and wait until the runtime lets the
-  // program draw into it. False (and nothing held) when the frame is not one to
-  // draw ('shouldRender' false, eyes not located), or the runtime refused the
-  // image. The image is held until 'releaseEye'.
+  /// Take an eye's swapchain's next image and wait until the runtime lets the
+  /// program draw into it. False (and nothing held) when the frame is not one to
+  /// draw (`shouldRender` false, eyes not located), or the runtime refused the
+  /// image. The image is held until `releaseEye`.
   pub fn acquireEye(self: &uni, frame: &HeadsetFrame, eye: usize) bool {
     if !opened || !frameOpen || !frame.active || !frame.shouldRender || !frame.located || eye > 1usize || held[eye] { return false; }
     var index = 0u32;
@@ -1128,26 +1159,26 @@ pub struct Headset is Default {
     true
   }
 
-  // Exchange the held image's color texture and the eye's depth texture with the
-  // textures of 'target': a program that draws into a window's
-  // 'SurfaceTexture' draws into the eye's by exchanging, drawing, and
-  // exchanging back (the textures are the eye's, and must be given back before
-  // 'releaseEye'; the exchange moves them, copies nothing).
+  /// Exchange the held image's color texture and the eye's depth texture with the
+  /// textures of `target`: a program that draws into a window's
+  /// `SurfaceTexture` draws into the eye's by exchanging, drawing, and
+  /// exchanging back (the textures are the eye's, and must be given back before
+  /// `releaseEye`; the exchange moves them, copies nothing).
   pub fn swapEye(self: &uni, eye: usize, target: &uni SurfaceTexture) {
     if eye > 1usize || !held[eye] { return; }
     colors[heldAt[eye]] <-> target.texture;
     depths[eye] <-> target.depth;
   }
 
-  // Write the eye's first timestamp (before its pass) into 'encoder'
+  /// Write the eye's first timestamp (before its pass) into `encoder`
   pub fn eyeStart(self: &uni, encoder: &uni CommandEncoder, eye: usize) {
     if eye > 1usize { return; }
     encoder.writeTimestamp(&queries, u32.from(slot) * 4u32 + u32.from(eye) * 2u32);
   }
 
-  // Write the eye's second timestamp (after its pass), resolve the pair for
-  // reading back, and, when 'captureEye' asked for this eye, copy 'color' (the
-  // eye's image: the texture 'swapEye' put in the program's hands) out
+  /// Write the eye's second timestamp (after its pass), resolve the pair for
+  /// reading back, and, when `captureEye` asked for this eye, copy `color` (the
+  /// eye's image: the texture `swapEye` put in the program's hands) out
   pub fn eyeEnd(self: &uni, encoder: &uni CommandEncoder, eye: usize, color: &Texture) {
     if self.eyeStamps(encoder, eye) { encoder.copyTextureToBuffer(color, &capture); }
   }
@@ -1167,9 +1198,9 @@ pub struct Headset is Default {
     false
   }
 
-  // Note that the eye's commands were submitted, 'cpuSeconds' after recording
-  // them began: the CPU's time for the eye, and the frame its GPU time is read
-  // back from
+  /// Note that the eye's commands were submitted, `cpuSeconds` after recording
+  /// them began: the CPU's time for the eye, and the frame its GPU time is read
+  /// back from
   pub fn eyeSubmitted(self: &uni, device: &Device, eye: usize, cpuSeconds: f64) {
     if eye > 1usize { return; }
     cpuLast[eye] = cpuSeconds;
@@ -1180,12 +1211,12 @@ pub struct Headset is Default {
     drawn = drawn | (1u32 << u32.from(eye));
   }
 
-  // Put the middle of the eye's held image, cropped to the window's shape and
-  // scaled to its size, into the window's swapchain and present it. Call it
-  // after the eye is drawn and submitted, and before 'releaseEye'. False when
-  // there is no mirror, or the window has no image free this instant (the
-  // mirror then shows one frame less: the headset never waits for it). The
-  // window must be resized with 'resizeMirror'.
+  /// Put the middle of the eye's held image, cropped to the window's shape and
+  /// scaled to its size, into the window's swapchain and present it. Call it
+  /// after the eye is drawn and submitted, and before `releaseEye`. False when
+  /// there is no mirror, or the window has no image free this instant (the
+  /// mirror then shows one frame less: the headset never waits for it). The
+  /// window must be resized with `resizeMirror`.
   pub fn mirrorEye(self: &uni, device: &uni Device, eye: usize) bool {
     if eye > 1usize || !held[eye] || !mirror.isValid() { return false; }
     let st = mirror.getCurrentTexture(device);
@@ -1216,34 +1247,38 @@ pub struct Headset is Default {
     true
   }
 
-  // Have the next mirrored frame copied out as well, for 'capturedMirror' (the
-  // options must have asked for 'copySource' and a mirror; the window must not
-  // have been resized since: the copy is of the size the options named)
+  /// Have the next mirrored frame copied out as well, for `capturedMirror` (the
+  /// options must have asked for `copySource` and a mirror; the window must not
+  /// have been resized since: the copy is of the size the options named)
   pub fn captureMirror(self: &uni) { captureMirrorNext = true; }
 
-  // Whether the copy 'captureMirror' asked for has not been made yet
+  /// Whether the copy `captureMirror` asked for has not been made yet
   pub fn mirrorCapturePending(self: &) bool { captureMirrorNext }
 
-  // The bytes of the window's picture 'captureMirror' copied: 4 a pixel in the
-  // window's order ('mirrorFormat'), rows with no gap, 'mirrorCaptureWidth' by
-  // 'mirrorCaptureHeight'; valid once the GPU is done with the frame
-  // ('device.waitIdle'). Empty if nothing can be captured.
+  /// The bytes of the window's picture `captureMirror` copied: 4 a pixel in the
+  /// window's order (`mirrorFormat`), rows with no gap, `mirrorCaptureWidth` by
+  /// `mirrorCaptureHeight`; valid once the GPU is done with the frame
+  /// (`device.waitIdle`). Empty if nothing can be captured.
   pub fn capturedMirror(self: &) &Array[u8] { mirrorCapture.mappedBytes() }
+  /// The texture format of the mirror window's images, which is the order of the bytes [`Headset.capturedMirror`] returns.
   pub fn mirrorFormat(self: &) u32 { mirror.format }
+  /// The width in pixels of the picture [`Headset.capturedMirror`] returns.
   pub fn mirrorCaptureWidth(self: &) u32 { mirrorShotWidth }
+  /// The height in pixels of the picture [`Headset.capturedMirror`] returns.
   pub fn mirrorCaptureHeight(self: &) u32 { mirrorShotHeight }
 
-  // The window changed size: the mirror's images are made this size from the next frame
+  /// Tell the mirror the window changed size: its images are made this size from the next frame.
   pub fn resizeMirror(self: &uni, width: u32, height: u32) {
     if mirror.isValid() { mirror.resize(width, height); }
   }
 
-  // Frames put into the window, and frames the window had no image free for
+  /// How many frames have been put into the window so far.
   pub fn mirroredFrames(self: &) u64 { mirrored }
+  /// How many frames the window had no free image for.
   pub fn skippedMirrorFrames(self: &) u64 { mirrorSkipped }
 
-  // Hand the eye's image back to the runtime. False if the runtime refused it
-  // (or none was held).
+  /// Hand the eye's image back to the runtime. False if the runtime refused it
+  /// (or none was held).
   pub fn releaseEye(self: &uni, eye: usize) bool {
     if eye > 1usize || !held[eye] { return false; }
     held[eye] = false;
@@ -1251,12 +1286,12 @@ pub struct Headset is Default {
     xrCheck(fns.releaseSwapchainImage(swapchains[eye], &releaseInfo), "xrReleaseSwapchainImage")
   }
 
-  // Draw one eye: take its swapchain's next image, wait until the runtime
-  // lets the program draw into it, render 'list' seen by 'camera' and lit by
-  // 'light' with 'renderer' (which was made for 'colorFormat' and
-  // 'depthFormat'), submit, and give the image back. Answers whether the eye
-  // was drawn: not when the frame is not one to draw ('shouldRender' false,
-  // eyes not located) or the runtime refused the image.
+  /// Draw one eye: take its swapchain's next image, wait until the runtime
+  /// lets the program draw into it, render `list` seen by `camera` and lit by
+  /// `light` with `renderer` (which was made for `colorFormat` and
+  /// `depthFormat`), submit, and give the image back. Answers whether the eye
+  /// was drawn: not when the frame is not one to draw (`shouldRender` false,
+  /// eyes not located) or the runtime refused the image.
   pub fn drawEye(self: &uni, device: &uni Device, frame: &HeadsetFrame, eye: usize, renderer: &uni Renderer, camera: &Camera,
       light: &Light, list: &DrawList) bool {
     if !self.acquireEye(frame, eye) { return false; }
@@ -1271,9 +1306,9 @@ pub struct Headset is Default {
     self.releaseEye(eye)
   }
 
-  // End the frame 'beginFrame' began: end the GPU's frame, and hand the runtime
-  // the two eyes' images as a projection layer at the poses they were drawn
-  // for (no layer if either eye was not drawn)
+  /// End the frame `beginFrame` began: end the GPU's frame, and hand the runtime
+  /// the two eyes' images as a projection layer at the poses they were drawn
+  /// for (no layer if either eye was not drawn)
   pub fn endFrame(self: &uni, device: &uni Device, frame: &HeadsetFrame) {
     if !opened || !frame.active || !frameOpen { return; }
     frameOpen = false;
@@ -1318,19 +1353,22 @@ pub struct Headset is Default {
     }
   }
 
-  // The CPU's time to record and submit an eye, in milliseconds: the last
-  // frame's, and the mean since 'resetTimes'
+  /// The CPU's time to record and submit an eye, in milliseconds: the last
+  /// frame's, and the mean since `resetTimes`
   pub fn cpuMs(self: &, eye: usize) f64 { cpuLast[eye] * 1000.0 }
+  /// The mean of [`Headset.cpuMs`] since [`Headset.resetTimes`], in milliseconds. 0 with no samples.
   pub fn cpuMeanMs(self: &, eye: usize) f64 { if cpuCount[eye] == 0u32 { 0.0 } else { cpuSum[eye] / f64.from(cpuCount[eye]) * 1000.0 } }
-  // The GPU's time for an eye's pass in milliseconds: the last frame the GPU
-  // had finished when it was read, and the mean since 'resetTimes'
+  /// The GPU's time for an eye's pass in milliseconds: the last frame the GPU
+  /// had finished when it was read, and the mean since `resetTimes`
   pub fn gpuMs(self: &, eye: usize) f64 { gpuLast[eye] * 1000.0 }
+  /// The mean of [`Headset.gpuMs`] since [`Headset.resetTimes`], in milliseconds. 0 with no samples.
   pub fn gpuMeanMs(self: &, eye: usize) f64 { if gpuCount[eye] == 0u32 { 0.0 } else { gpuSum[eye] / f64.from(gpuCount[eye]) * 1000.0 } }
-  // How many frames each mean is over
+  /// How many frames the CPU mean is over.
   pub fn cpuSamples(self: &, eye: usize) u32 { cpuCount[eye] }
+  /// How many frames the GPU mean is over.
   pub fn gpuSamples(self: &, eye: usize) u32 { gpuCount[eye] }
 
-  // Start the means again (after the first frames, which are not typical)
+  /// Start the means again (after the first frames, which are not typical)
   pub fn resetTimes(self: &uni) {
     var e = 0usize;
     while e < 2usize {
@@ -1342,14 +1380,14 @@ pub struct Headset is Default {
     }
   }
 
-  // Have the next draw of an eye copy its image out, for 'capturedBytes' (the
-  // options must have asked for 'copySource')
+  /// Have the next draw of an eye copy its image out, for `capturedBytes` (the
+  /// options must have asked for `copySource`)
   pub fn captureEye(self: &uni, eye: usize) { captureEyeIndex = i64.from(eye); }
 
-  // The bytes of the eye image 'captureEye' copied, 4 a pixel in the eye
-  // images' order (BGRA or RGBA, as 'colorFormat' says), rows with no gap,
-  // 'eyeWidth' by 'eyeHeight': valid once the GPU is done with the frame that
-  // drew it ('device.waitIdle'). Empty if nothing can be captured.
+  /// The bytes of the eye image `captureEye` copied, 4 a pixel in the eye
+  /// images' order (BGRA or RGBA, as `colorFormat` says), rows with no gap,
+  /// `eyeWidth` by `eyeHeight`: valid once the GPU is done with the frame that
+  /// drew it (`device.waitIdle`). Empty if nothing can be captured.
   pub fn capturedBytes(self: &) &Array[u8] { capture.mappedBytes() }
 
   // The end of the headset: OpenXR's hand trackers, swapchains, space and session and

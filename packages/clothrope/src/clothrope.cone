@@ -1,42 +1,74 @@
-// The clothrope package (a working name): cloth and rope that push and pull on the
-// world. It joins two packages that know nothing of each other, xpbdsoftbody (cloth,
-// ropes and chains by XPBD) and rigiddynamics (rigid bodies and joints), so that a
-// rope pulls the crate it hangs a crate from, a crate sags the rope bridge it lands
-// on, a banner's pole feels the banner, and a rope that is pulled hard enough
-// snaps. A program reaches it with 'import clothrope'.
-//
-//   mut world = World.make();                      // rigiddynamics
-//   ...bodies...
-//   mut rope = ropeBetween(a, b, 20u32, 0.2, 1e-7, -1., 0.02);      // xpbdsoftbody
-//   mut coupler = Coupler.make(4u32);              // four threads for the cloth's loops
-//   imm crate = coupler.couple(&mut rope, &world, crateBody);       // the crate is a Coupled
-//   coupler.anchor(&mut rope, &world, 20u32, crateBody, hookPoint, -1.);   // the rope's end is tied to it
-//   mut wind = WindField.breeze(Vec3(4., 0., 1.));
-//   ...
-//   wind.fill(&mut rope, time);                    // gusts for this step
-//   coupler.step(&mut rope, &mut world, 1. / 60., Vec3(0., 0., 0.));   // soft body, then rigid world
-//
-// What it has:
-//   Coupling      a particle held to a point of a rigid body, and a rigid body's shapes
-//                 (sphere, box, capsule, and compounds of them) as colliders the cloth is
-//                 pushed out of; each is an XPBD constraint in which the body is the second
-//                 mass, and the body is given the impulse that reaction is (xpbdsoftbody's
-//                 step.cone says how). 'Coupler.step' runs the soft body and the rigid world in
-//                 lockstep, a substep at a time: the cloth sees the bodies where they are, the
-//                 bodies get the cloth's impulses and are stepped by the substep.
-//   Wind          a WindField: a mean wind, gusts and turbulence from gradient noise that is
-//                 advected with the mean flow, sampled onto the lattice the cloth's wind forces
-//                 read (coupled cloth and rope feel a wind that differs along their length).
-//   Breaking      a rope or cloth constraint with a break force snaps under that pull
-//                 (xpbdsoftbody's breakForce), a rope tied to a body lets go at its
-//                 anchor's break force, and a rigid joint breaks at a force or torque
-//                 (rigiddynamics' setJointBreak); the program reads the events.
-//
-// Where the pieces are:
-//   wind.cone      WindField
-//   coupler.cone   Coupler: the links between soft bodies and rigid bodies, and the lockstep step
-//
-// Conventions are geomath's: right-handed, y up, metres, kilograms, seconds, f32.
+//! Cloth and rope that push and pull on the world.
+//!
+//! This package joins two that know nothing of each other, `xpbdsoftbody` (cloth, ropes and
+//! chains by XPBD) and `rigiddynamics` (rigid bodies and joints), so that a rope pulls the crate
+//! it hangs, a crate sags the rope bridge it lands on, a banner's pole feels the banner, and a
+//! rope that is pulled hard enough snaps. A [`Coupler`] ties one soft body to the bodies of one
+//! world and steps the two together; a [`WindField`] blows on the cloth.
+//!
+//! ```cone
+//! mod hung;
+//! import stdio use *;
+//! import geomath use *;
+//! import rigidcollide use *;
+//! import rigiddynamics use *;
+//! import xpbdsoftbody use *;
+//! import clothrope use *;
+//!
+//! fn main() i32 {
+//!   // A 20 kg crate, hung from a beam 5 m up by a rope
+//!   var world = World.make();
+//!   let shape = world.addShape(Shape.single(Prim.box(Vec3(0.25, 0.25, 0.25))));
+//!   var def = BodyDef.dynamicAt(shape, Vec3(0., 3., 0.));
+//!   def.mass = 20.;
+//!   let crate = world.createBody(def);
+//!   var rope = ropeBetween(Vec3(0., 5., 0.), Vec3(0., 3.25, 0.), 20u32, 0.1, 1e-6, -1., 0.01);
+//!   rope.pin(0u32);
+//!   rope.gravity = Vec3(0., -9.81, 0.);
+//!   rope.substeps = 20u32;
+//!   rope.damping = 1.;
+//!   // The rope's last particle is tied to the crate; each step runs both, in lockstep
+//!   var coupler = Coupler.make(1u32);
+//!   coupler.anchor(&uni rope, &world, 20u32, crate, Vec3(0., 3.25, 0.), -1.);
+//!   addTethers(&uni rope, 1.);
+//!   var i = 0;
+//!   while i < 360 {
+//!     coupler.step(&uni rope, &uni world, 1. / 60., Vec3(0., 0., 0.));
+//!     i = i + 1;
+//!   }
+//!   printStr("the crate hangs at y = ");
+//!   printFloat(f64.from(world.positionOf(crate).y));
+//!   printStr("\n");
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/scenes.cone` draws four scenes: a banner in a gusting wind, a rope bridge with
+//! crates dropped on it, a ball swinging on a chain, and a rope that snaps.
+//!
+//! # What it has
+//!
+//! - Coupling: a particle held to a point of a rigid body ([`Coupler.anchor`]), and a rigid
+//!   body's shapes (sphere, box, capsule, and compounds of them) as colliders the cloth is pushed
+//!   out of ([`Coupler.couple`]). The body is given the impulse the cloth's correction is, so a
+//!   rope pulls the body it hangs.
+//! - Stepping: [`Coupler.step`] runs the soft body and the rigid world in lockstep, a substep at
+//!   a time. The cloth sees the bodies where they are, and the bodies get the cloth's impulses
+//!   and are stepped by the substep. A scene with several soft bodies in one world calls
+//!   [`Coupler.refresh`], the soft body's own `nextSubstep`, [`Coupler.apply`] and one
+//!   `World.step` for each substep itself.
+//! - Wind: a [`WindField`] of a mean wind, gusts and turbulence, sampled onto the lattice the
+//!   cloth's wind forces read ([`WindField.fill`]), so cloth and rope feel a wind that differs
+//!   along their length. The gusts are noise carried along with the mean flow, so a gust reaches
+//!   a rope's far end after the time the wind takes to carry it there.
+//! - Breaking: a rope or cloth constraint with a break force snaps under that pull, a rope tied
+//!   to a body lets go at the anchor's break force, and a rigid joint breaks at a force or torque.
+//!   The program reads the events from the soft body and the world.
+//!
+//! One `Coupler` serves one soft body. A shape of a body that is not a sphere, box or capsule (a
+//! hull, a mesh, a cylinder) makes no collider: such a body can hold a rope but not push cloth.
+//!
+//! Conventions are geomath's: right-handed, y up, metres, kilograms, seconds, f32.
 
 mod clothrope;
 
@@ -47,3 +79,7 @@ import noise use fbm3;
 import rigidcollide use Rigid, KSphere, KBox, KCapsule;
 import rigiddynamics use World, BodyId, MotionDynamic, rotateInertia;
 import xpbdsoftbody use SoftBody, Collider, Coupled, Workers, BreakEvent, NO_BODY;
+
+// Where the pieces are:
+//   wind.cone      WindField
+//   coupler.cone   Coupler: the links between soft bodies and rigid bodies, and the lockstep step

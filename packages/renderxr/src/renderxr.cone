@@ -1,10 +1,153 @@
-// The renderxr package: render's headset side, moved out so that render imports no OpenXR and no SDL.
+//! Draws the renderer's pictures into a headset, through OpenXR.
+//!
+//! A [`Headset`] puts what the `render` package draws into the eyes of a VR or AR headset. It uses
+//! the `openxr` package for the session and its frame loop, and the `gpu` package for the Vulkan
+//! device, which the runtime chooses and makes (`XR_KHR_vulkan_enable2`). The runtime hands over its
+//! swapchains' images, which are wrapped as textures that the renderer draws into as it draws into
+//! any texture; the runtime then does lens distortion, reprojection and compositing. A program that
+//! never opens a [`Headset`] draws as it always did, links none of this, and does not ask the OS
+//! for the OpenXR loader.
+//!
+//! ```cone
+//! mod xrdemo;
+//! import gpu use *;
+//! import render use *;
+//! import renderxr use *;
+//! import geomath use *;
+//!
+//! fn main() i32 {
+//!   var gpu = HeadsetGpu.none();
+//!   var headset = Headset.open("xr demo", &HeadsetOptions(), &uni gpu);
+//!   if !headset.isValid() { return 1i32; }   // no OpenXR runtime, or no headset: it said why
+//!   var renderer = Renderer.create(&uni gpu.device, headset.colorFormat, headset.depthFormat);
+//!   let light = Light.directional(Vec3(-0.3, -1., -0.4), Color.gray(2.5), Color.gray(0.3));
+//!   while headset.pollEvents() {                          // false once the session is over
+//!     let frame = headset.beginFrame(&uni gpu.device);    // waits for the runtime's frame, locates the eyes
+//!     if frame.shouldRender {
+//!       var list = DrawList();                            // add what to draw to it
+//!       var eye = 0usize;
+//!       while eye < 2usize {
+//!         let camera = headset.eyeCamera(&frame, eye);    // at the eye, with its own field of view
+//!         headset.drawEye(&uni gpu.device, &frame, eye, &uni renderer, &camera, &light, &list);
+//!         eye = eye + 1usize;
+//!       }
+//!     }
+//!     headset.endFrame(&uni gpu.device, &frame);          // submits the eyes as a projection layer
+//!   }
+//!   gpu.device.waitIdle();
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/xrstereo.cone` is a fuller program: a small world, controllers, the mirror window and
+//! foveation.
+//!
+//! # The GPU
+//!
+//! The GPU is the program's, not the headset's. [`Headset.open`] makes the runtime's Vulkan
+//! instance, the adapter it chose and the device on it, and puts them in a [`HeadsetGpu`] that the
+//! caller made first, so that the program owns the device its renderer is made on and can end
+//! everything in the order Vulkan needs: the renderer and what was made from the device, then the
+//! headset, then the device, the adapter and the instance. Declare the [`HeadsetGpu`] before the
+//! headset and the renderer after it, and a function's locals end in that order. Every call that
+//! records or submits is handed the device.
+//!
+//! # The frame loop
+//!
+//! The loop is the runtime's. [`Headset.beginFrame`] waits until the runtime wants the frame, which
+//! is what holds the program to the headset's rate, and answers a [`HeadsetFrame`]: the display time
+//! the frame is predicted to be shown at and the eyes' poses at that time. [`Headset.drawEye`] draws
+//! one eye and [`Headset.endFrame`] hands both to the runtime. A frame the runtime does not want
+//! drawn (`shouldRender` false: the headset is off the head, say) is begun and ended with no layer.
+//! [`Headset.pollEvents`] follows the session's life: it begins the session when the runtime says
+//! it is ready, ends it when the runtime says stopping, and answers false when the session is over.
+//! A program that wants to leave calls [`Headset.requestExit`] and keeps calling `pollEvents`
+//! until it answers false.
+//!
+//! # The eyes
+//!
+//! Each eye is drawn in turn into an image of its own swapchain, with the renderer's ordinary
+//! path. The camera of an eye ([`Headset.eyeCamera`]) is off-axis: the runtime's four
+//! field-of-view angles are the edges of its projection, which follows the renderer's convention
+//! (depth from 0 at the near plane to 1 at the far, not reversed; near 0.1 and far 1000 unless
+//! [`HeadsetOptions`] says otherwise). Its pose is the eye's, in the reference space (local floor
+//! where the runtime has it, so y = 0 is the floor, else local). A program places its player in the
+//! world with the camera's `following` and the player's placement.
+//!
+//! A program with a pipeline of its own draws an eye with the pieces [`Headset.drawEye`] is made
+//! of: [`Headset.acquireEye`], then [`Headset.swapEye`] to put the eye's textures into a
+//! `SurfaceTexture` it draws into as it draws into a window's, [`Headset.eyeStart`] and
+//! [`Headset.eyeEnd`] round the pass in its command encoder, [`Headset.eyeSubmitted`] after the
+//! submit, `swapEye` again to give the textures back, and [`Headset.releaseEye`] once everything
+//! that uses the image has been submitted.
+//!
+//! # The mirror
+//!
+//! A program that shows a window while the headset runs asks for it in the options
+//! (`mirrorWindow`, the window's SDL handle as a number, and its size). [`Headset.mirrorEye`] then
+//! blits the middle of an eye's image, cropped to the window's shape, into the window and presents
+//! it. The mirror is presented without waiting for the display and skips a frame when the window
+//! has no free image, so the headset never runs at the window's rate. Call `mirrorEye` after the
+//! eye is drawn and before it is released.
+//!
+//! # Cost
+//!
+//! The cost of each eye is measured on both sides: the CPU's time to record and submit it
+//! ([`Headset.cpuMs`]) and the GPU's time for its pass ([`Headset.gpuMs`]), read back a few frames
+//! later when the GPU is done with them.
+//!
+//! # Controllers
+//!
+//! The controllers are read once a frame by `beginFrame`, so a program never touches OpenXR for
+//! them. [`Headset.open`] makes one action set, "gameplay", with a grip pose and an aim pose,
+//! trigger and squeeze values, a thumbstick and its click, a primary (A, X) and a secondary (B, Y)
+//! button, a menu button and a vibration output, each for the left hand and the right. It suggests
+//! their bindings for Meta's Touch controllers and, as a fallback, the Khronos simple controller
+//! (select is the trigger). Each frame, once the session is focused, the result is `frame.hands`,
+//! or [`Headset.hand`] (0 left, 1 right): a [`HeadsetHand`] with the poses as [`HeadsetPose`] and
+//! each button as a [`HeadsetButton`] that says whether it is down and whether that changed since
+//! the previous frame, so a program needs no history of its own for a click or a snap turn.
+//! [`Headset.vibrate`] buzzes a controller. With no controllers, no profile, no input in the
+//! runtime, or a session not focused, every hand is inactive and nothing fails.
+//!
+//! ```text
+//! let left = headset.hand(&frame, 0usize);
+//! if left.active && left.primary.pressed { ... }
+//! if left.stickX > 0.7 && !turned { ...snap turn... }
+//! ```
+//!
+//! # Hands
+//!
+//! A program that sets [`HeadsetOptions`]`.handTracking` and runs on a runtime that offers
+//! `XR_EXT_hand_tracking` gets a tracker for each hand. [`Headset.hands`] locates both, left then
+//! right, in the eyes' reference space: the `openxr` package's `HandJoints`, with the 26 joints
+//! and, where the runtime has `XR_FB_hand_tracking_aim`, the aim state. A hand not tracked is
+//! `HandJoints.none()`, as both are when hands are off ([`Headset.handTracked`] false). [`Headset.open`]
+//! succeeds either way. Hands are not controllers: `frame.hands` and [`Headset.hand`] are the
+//! controllers, and these are the hands themselves.
+//!
+//! # Foveation
+//!
+//! A headset's lens sharpens the middle of what the eye sees, so each eye's main lit pass can shade
+//! its periphery in coarser blocks at no loss the wearer can find. Open the headset with
+//! [`HeadsetOptions`]`.foveation`, make a [`Foveation`] of a [`FoveationLevel`], call
+//! [`Foveation.prepare`] once a located frame, and give `Foveation.rate(eye)` to
+//! `Renderer.setShadingRate` before `render`. The shadows, captures, post-processing, a program's
+//! own passes after `render` and the window's mirror are not shaded by it.
+//!
+//! # Not done yet
+//!
+//! Eye tracking and other vendor input (extensions), the controllers' own models, the depth layer,
+//! the headset's refresh-rate control, a session that ends and begins again, and comfort
+//! (vignetting, a steady horizon, snap turns), which are the program's. Both eyes in one pass
+//! (multiview) is a later optimisation.
+
+// The package's files:
 //
 //   xr.cone        Headset, HeadsetOptions, HeadsetFrame: drawing into a headset's swapchain images through
 //                  OpenXR (the openxr package), an off-axis camera for each eye (Camera.setFovAngles) and the
 //                  runtime's frame loop; the gpu package makes the Vulkan device the way XR_KHR_vulkan_enable2
-//                  requires, and the gpuwindow package adds a window's surface for the mirror. A program that
-//                  never opens a Headset draws as it always did, and links none of this.
+//                  requires, and the gpuwindow package adds a window's surface for the mirror.
 //   foveation.cone Foveation: each eye's fragment shading rate image (the periphery shaded in coarser blocks, by
 //                  angle off the lens's axis), for HeadsetOptions.foveation and Renderer.setShadingRate
 //

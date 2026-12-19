@@ -99,7 +99,9 @@ struct Conn {
   handshaking: bool;        // a server's: it holds one of the driver's handshaking places
 }
 
-// The driver of HTTP/3 connections on one Loop (see the package's header, THE DRIVER)
+/// Joins QUIC and HTTP/3 connections to UDP sockets on an iocore `Loop`, as a client and as a server.
+///
+/// One driver serves one loop, driven by that loop's thread. It never waits and starts no thread: `poll` runs a whole round, or a host that drives other things folds it into its own loop with `turn`, `complete`, `wakeAt` and `end`. What happens waits in the driver as events until `takeEvents` moves them out. The package guide shows one at work.
 pub struct Driver {
   tokBase: u64;
   client: Result[quic.Context, quic.QuicError];   // every client connection's TLS context, or why there is none
@@ -124,9 +126,9 @@ pub struct Driver {
   lossState: u64;
   st: DriverStats;
 
-  // A driver whose connections take cfg's bounds. Its client connections'
-  // TLS context is made from cfg.quic now; a failure there is every
-  // connect's answer
+  /// A driver whose connections take `cfg`'s bounds.
+  ///
+  /// Its client connections' TLS context is made from `cfg.transport` now; if that fails, every `connect` answers with the failure.
   pub fn make(cfg: Config) Driver {
     let qcfg, hcfg, recvDepth, sendDepth, sendWatermark, maxConnections, maxWaiting, wakeStep =
       cfg.(transport, protocol, recvDepth, sendDepth, sendWatermark, maxConnections, maxWaiting, wakeStep);
@@ -141,17 +143,16 @@ pub struct Driver {
       nextWake: forever(), lossPerMille: 0u32, lossState: 0u64, st: DriverStats.zero())
   }
 
-  // Its counters, as they are now
+  /// Its counters, as they are now.
   pub fn stats(self: &) DriverStats {st}
 
-  // Connections it holds
+  /// How many connections it holds.
   pub fn live(self: &) usize {conns.len()}
 
-  // Whether a token is one of this driver's operations
+  /// Whether a token is one of this driver's own operations, as `complete` takes them.
   pub fn owns(self: &, token: u64) bool {(token >> numberShift) == (tokBase >> numberShift)}
 
-  // Drop perMille of every thousand datagrams this driver would send, by a
-  // fixed pseudo-random sequence from seed (see the package's header, LOSS)
+  /// Drops `perMille` of every thousand datagrams this driver would send, by a fixed pseudo-random sequence from `seed`, for tests: QUIC must recover them. Each is counted in `stats().lost`.
   pub fn injectLoss(self: &uni, perMille: u32, seed: u64) {
     lossPerMille = perMille;
     lossState = if seed == 0u64 {0x9E3779B97F4A7C15u64} else {seed};
@@ -165,8 +166,7 @@ pub struct Driver {
   // Driving: the four calls (turn, complete, wakeAt, end) a thread's loop makes, and the events
   // ---------------------------------------------------------------------------
 
-  // Its turn: every connection a completion or a call touched, or whose wake
-  // time has come, moved as far as it can go
+  /// Moves every connection that a completion or a call touched, or whose wake time has come, as far as it can go.
   pub fn turn(self: &uni, lp: &uni Loop) {
     let now = Instant.now();
     // the share's wakes for HTTP/3 connections are taken and dropped: a connection refused for the share looks again by its
@@ -229,12 +229,13 @@ pub struct Driver {
     nextWake = next;
   }
 
-  // A completion: true when its token is this driver's, which takes what it
-  // needs from it (a receive's datagram, a send's end, the verifier's answer).
   // BATCHING (RECEIVES): a receive's answer is one datagram, routed and
   // started again here; a batched receive (recvmmsg, GRO, URO) would route
   // each of its datagrams in turn at the same two places (route for a
   // listener's, handleInput for a client's) and start one batch again
+  /// Takes a completion whose token is this driver's, and answers true; leaves any other and answers false.
+  ///
+  /// It takes what it needs from the completion: a receive's datagram, a send's end, the verifier's answer. A host that gives each completion to one driver after another finds the one it belongs to.
   pub fn complete(self: &mut, lp: &uni Loop, comp: &mut Completion) bool {
     if !self.owns(comp.token) {return false;}
     let kind = (comp.token >> kindShift) & 0xFFu64;
@@ -319,15 +320,13 @@ pub struct Driver {
     true
   }
 
-  // The latest the loop's poll may wait: now while work or events are ready,
-  // else the earliest connection's wake time (forever when none has one)
+  /// The latest the loop's poll may wait: now while work or events are ready, else the earliest connection's wake time, or `forever()` when none has one.
   pub fn wakeAt(self: &) Instant {
     if dirty.len() > 0usize || ready.len() > 0usize {return Instant();}
     nextWake
   }
 
-  // Its end, the Loop still alive: every connection closed now (its requests
-  // Failed, its Closed told), every socket closed
+  /// Ends the driver with the `Loop` still alive: every connection is closed now, its requests Failed and its Closed told, and every socket is closed.
   pub fn end(self: &uni, lp: &uni Loop) {
     self.abortAll(lp);
     var k = 0usize;
@@ -347,7 +346,7 @@ pub struct Driver {
     }
   }
 
-  // The events made so far, moved to out, in order: how many
+  /// Moves the events made so far to `out`, in order, and answers how many.
   pub fn takeEvents(self: &uni, out: &uni List[Event]) usize {
     var n = 0usize;
     while true {
@@ -360,15 +359,15 @@ pub struct Driver {
     n
   }
 
-  // A turn, then the events: how many
+  /// Takes a turn, then the events, and answers how many were moved to `out`.
   pub fn pump(self: &uni, lp: &uni Loop, out: &uni List[Event]) usize {
     self.turn(lp);
     self.takeEvents(out)
   }
 
-  // For a thread that drives nothing else: pump, poll the loop until the
-  // earlier of 'until' and wakeAt (not at all while events are ready), hand
-  // the driver each answer (one not its own is dropped, counted), pump
+  /// Runs a whole round for a thread that drives nothing else, and answers how many events were moved to `out`.
+  ///
+  /// It takes a turn and the events, polls the loop until the earlier of `until` and `wakeAt` (not at all while events are ready), gives the driver each answer, and takes a turn and the events again. An answer that is not the driver's is dropped and counted in `stats().unclaimed`.
   pub fn poll(self: &uni, lp: &uni Loop, until: Instant, out: &uni List[Event]) usize {
     var n = self.pump(lp, out);
     var limit = until;
@@ -389,9 +388,9 @@ pub struct Driver {
   // Connections
   // ---------------------------------------------------------------------------
 
-  // A client connection to addr, the server's certificate checked against
-  // serverName: its id, or why it could not be begun (see the package's
-  // header, CONNECTIONS)
+  /// Begins a client connection to `addr`, the server's certificate checked against `serverName`, and answers its id, or the `Failure` that stopped it at once.
+  ///
+  /// It binds a UDP socket of the connection's own and starts QUIC's handshake. A `Connected` event follows when the handshake is done, and `token` is carried in every event of the connection. Requests may be made on it at once: they wait for the handshake and for the peer's stream limit. It fails for an IPv6 address, for `maxConnections` reached, for the socket and for the TLS context.
   pub fn connect(self: &mut, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[ConnId, Failure] {
     st.connects = st.connects + 1u64;
     if conns.len() >= usize.from(maxConnections) {
@@ -469,9 +468,9 @@ pub struct Driver {
     quic.defaultMaxUdpPayload
   }
 
-  // A server's UDP socket at addr, its connections made with ctx (a server's
-  // Context: its certificate and key, and QUIC's bounds; HTTP/3's
-  // maxRequestStreams is taken from its maxStreamsBidi): its id, or why not
+  /// Binds a server's UDP socket at `addr` and answers its id, or the `Failure` that stopped it.
+  ///
+  /// Each connection a client's first packet opens on it is made with `ctx`, a `quic.Context.server` holding the certificate chain and key and QUIC's bounds; HTTP/3's `maxRequestStreams` is taken from its `maxStreamsBidi`. `token` is carried in the listener's `Accepted` events.
   pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, ctx: quic.Context, token: u64) Result[ListenerId, Failure] {
     if !ctx.isServer() {
       return Err[ListenerId, Failure](Failure.make(Stage.Tls, 0u32, ErrorKind.Unsupported, "listen takes a server's Context"));
@@ -509,7 +508,7 @@ pub struct Driver {
     Ok[ListenerId, Failure](ListenerId(s.index, s.gen))
   }
 
-  // A listener's address (its port, when it was bound to port 0)
+  /// The address a listener is bound to, with its port when it was bound to port 0. It is an `IoError` for a listener that has gone.
   pub fn localAddr(self: &, lp: &Loop, l: ListenerId) Result[SocketAddr, IoError] {
     match listeners.borrow(RecId(l.index, l.gen)) {
       case let Some(p) {lp.localAddr(p.handle)}
@@ -517,8 +516,7 @@ pub struct Driver {
     }
   }
 
-  // Take no more connections on a listener; its socket closes once the
-  // connections on it have ended. False for a listener that has gone
+  /// Takes no more connections on a listener; its socket closes once the connections on it have ended. Answers false for a listener that has gone.
   pub fn stopListening(self: &uni, lp: &uni Loop, l: ListenerId) bool {
     var there = false;
     match listeners.borrow(RecId(l.index, l.gen)) {
@@ -536,8 +534,7 @@ pub struct Driver {
     true
   }
 
-  // End a connection gracefully: a GOAWAY, what is open finishes, then the
-  // close (see CONNECTIONS). False for one that has gone
+  /// Ends a connection gracefully: it sends a GOAWAY, lets what is open finish, then closes with H3_NO_ERROR once QUIC has delivered every byte written. Answers false for a connection that has gone or ended.
   pub fn close(self: &mut, lp: &uni Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
     conns.borrowMutAt(conn.index).unwrap().core.goAway();
@@ -545,8 +542,7 @@ pub struct Driver {
     true
   }
 
-  // End a connection now: every request on it Failed (Closed), the close
-  // sent with H3_NO_ERROR
+  /// Ends a connection now: every request on it is Failed, and the close is sent with H3_NO_ERROR. Answers false for a connection that has gone or ended.
   pub fn abort(self: &mut, lp: &uni Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
     let c = conns.borrowMutAt(conn.index).unwrap();
@@ -556,7 +552,7 @@ pub struct Driver {
     true
   }
 
-  // Every connection aborted and driven to its end now
+  /// Aborts every connection and drives each to its end now.
   pub fn abortAll(self: &uni, lp: &uni Loop) {
     let now = Instant.now();
     var k = 0usize;
@@ -580,36 +576,32 @@ pub struct Driver {
     }
   }
 
-  // Whether a connection is open: made, and not yet ended
+  /// Whether a connection is open: made, and not yet ended.
   pub fn isOpen(self: &, conn: ConnId) bool {
     self.connLive(conn) && !conns.borrowAt(conn.index).unwrap().core.ended
   }
 
-  // Whether a client connection takes new requests: open, its QUIC not
-  // closed, and no GOAWAY received (a request made now is not refused at once)
+  /// Whether a client connection takes new requests: it is open, its QUIC is not closed, no GOAWAY was received, and its stream numbers are not used up, so a request made now is not refused at once.
   pub fn takesRequests(self: &, conn: ConnId) bool {
     if !self.connLive(conn) {return false;}
     let cr = conns.borrowAt(conn.index).unwrap();
     cr.core.alive() && cr.core.canRequest()
   }
 
-  // ...and whether a request made now goes to QUIC at once: none of its
-  // requests waits for the peer's stream limit (or for the handshake). A
-  // client that asks this keeps the rest of its requests in its own order
-  // (httpclient's scheduler), one at most waiting here
+  /// Whether a request made now goes to QUIC at once: the handshake is done and no request of the connection waits for the peer's stream limit.
+  ///
+  /// A client that keeps its own order (httpclient's scheduler) asks this before each request, so that at most one waits here.
   pub fn hasRoom(self: &, conn: ConnId) bool {
     self.connLive(conn) && conns.borrowAt(conn.index).unwrap().core.hasRoom()
   }
 
-  // A connection's other end
+  /// A connection's other end, or an address with port 0 for a connection that has gone.
   pub fn peer(self: &, conn: ConnId) SocketAddr {
     if !self.connLive(conn) {return SocketAddr.localhost(0u16);}
     conns.borrowAt(conn.index).unwrap().peer
   }
 
-  // The stream records a connection holds: its own and the peer's control
-  // and QPACK streams, and every request stream QUIC still holds or whose
-  // request awaits its answer (0 for one that has gone)
+  /// How many stream records a connection holds: its own and the peer's control and QPACK streams, and every request stream QUIC still holds or whose request awaits its answer. It is 0 for a connection that has gone.
   pub fn streamRecords(self: &, conn: ConnId) usize {
     if !self.connLive(conn) {return 0usize;}
     conns.borrowAt(conn.index).unwrap().core.streamRecords()
@@ -629,8 +621,9 @@ pub struct Driver {
   // Requests
   // ---------------------------------------------------------------------------
 
-  // A request on a client connection, its events carrying token: its id, or
-  // ReqId.none() when it is Failed at once (see REQUESTS)
+  /// Makes a request on a client connection and answers its id, or `ReqId.none()` when it failed at once.
+  ///
+  /// Its events carry `token`. A request that cannot be made (the connection is closed or gone, a GOAWAY was received, or `maxWaiting` requests already wait) gets a `Failed` event with `unsent` set, at once. A request has exactly one final answer, `Done`, `Failed` or `Cancelled`, and nothing after it. A body is sent by `sendData` and `finish`.
   pub fn request(self: &mut, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, token: u64) ReqId {
     st.requests = st.requests + 1u64;
     var usable = self.connLive(conn);
@@ -656,8 +649,7 @@ pub struct Driver {
     ReqId(conn, slot.index, slot.gen)
   }
 
-  // A server's response to a request: its head now, its body by sendData and
-  // finish. False when the request has gone
+  /// A server's response to a request: its head now, its body by `sendData` and `finish`. Answers false when the request has gone.
   pub fn respond(self: &mut, req: ReqId, head: ResponseHead, body: BodyLength,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     if !self.strmLive(req) {return false;}
@@ -666,7 +658,7 @@ pub struct Driver {
     ok
   }
 
-  // A server's interim response (a 1xx) before its final one
+  /// Sends a server's interim response (a 1xx) before its final one. Answers false when the request has gone.
   pub fn sendInterim(self: &mut, req: ReqId, head: ResponseHead,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     if !self.strmLive(req) {return false;}
@@ -675,41 +667,37 @@ pub struct Driver {
     ok
   }
 
-  // Body bytes of a request (a client's) or a response (a server's), moved
-  // in: None once taken (or dropped, the request having gone), or Some(buf)
-  // back when the stream holds sendWatermark bytes in QUIC or writeWatermark
-  // in HTTP/3 (Writable follows when there is room)
+  /// Sends body bytes of a request (a client's) or of a response (a server's), moving `buf` in.
+  ///
+  /// It answers None once the buffer is taken, or dropped because the request has gone, and Some(buf) back when the stream holds `sendWatermark` bytes in QUIC or `writeWatermark` in HTTP/3, or the peer's credit or the connection's share of the pool is used up. A `Writable` event follows when there is room again.
   pub fn sendData(self: &mut, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if !self.strmLive(req) {return None;}
     self.markDirty(req.conn.index);
     conns.borrowMutAt(req.conn.index).unwrap().core.sendBody(RecId(req.index, req.gen), buf, file, line)
   }
 
-  // The body is whole: the stream's end follows it
+  /// Says the body is whole: the stream's end follows it.
   pub fn finish(self: &mut, req: ReqId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.finishWith(req, HttpHeaders(), file, line);
   }
 
-  // The body is whole, these trailer fields follow it, and the stream ends
+  /// Says the body is whole: these trailer fields follow it, and the stream ends.
   pub fn finishWith(self: &mut, req: ReqId, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if !self.strmLive(req) {return;}
     conns.borrowMutAt(req.conn.index).unwrap().core.finishBody(RecId(req.index, req.gen), trailers, file, line);
     self.markDirty(req.conn.index);
   }
 
-  // The program is done with n bytes of a request's body that Data events
-  // handed out: HTTP/3 may hand out more (see CREDIT AND MEMORY)
+  /// Says the program is done with `n` bytes of a request's body that `Data` events handed out, so that HTTP/3 may hand out more.
   pub fn release(self: &mut, req: ReqId, n: usize) {
     if !self.connLive(req.conn) {return;}
     conns.borrowMutAt(req.conn.index).unwrap().core.releaseBody(RecId(req.index, req.gen), n);
     self.markDirty(req.conn.index);
   }
 
-  // A server's request whose body the program no longer wants (it answered without reading the upload, or
-  // dropped it): the client is asked to stop sending it, STOP_SENDING with H3_NO_ERROR (RFC 9114 section 4.1);
-  // what this end sends goes on, and the request no longer waits for the client's End to be Done. The twin of
-  // httpconn's Driver.stopBody. False, and nothing done, when req names no request, is a client's, or was
-  // read whole already
+  /// A server's request whose body the program no longer wants, because it answered without reading the upload or dropped it: asks the client to stop sending it (STOP_SENDING with H3_NO_ERROR).
+  ///
+  /// What this end sends goes on, and the request no longer waits for the client's `End` to be `Done`. It is the twin of httpconn's `Driver.stopBody`. It answers false, and does nothing, when `req` names no request, is a client's, or was read whole already.
   pub fn stopBody(self: &mut, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
     let ok = conns.borrowMutAt(req.conn.index).unwrap().core.stopBodyOf(RecId(req.index, req.gen));
@@ -717,9 +705,7 @@ pub struct Driver {
     ok
   }
 
-  // Give a request up: its exchange is reset both ways
-  // (H3_REQUEST_CANCELLED), and it is answered Cancelled now. False when it
-  // has had its final answer
+  /// Gives a request up: its exchange is reset both ways (H3_REQUEST_CANCELLED) and it is answered `Cancelled` now. Answers false when it has already had its final answer.
   pub fn cancel(self: &mut, lp: &uni Loop, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
     let ok = conns.borrowMutAt(req.conn.index).unwrap().core.cancelRequest(RecId(req.index, req.gen), Instant.now());

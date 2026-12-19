@@ -1,162 +1,225 @@
 // ======== SoftBody: particles, constraints and the world they live in ========
 
-// A stretch (distance) constraint: particles a and b held 'rest' apart, with
-// 'compliance' (the inverse of a stiffness; 0 is rigid, in metres per newton).
-// 'lambda' is XPBD's accumulated multiplier, reset every substep.
+/// A stretch (distance) constraint: particles a and b held 'rest' apart, with
+/// 'compliance' (the inverse of a stiffness; 0 is rigid, in metres per newton).
+/// 'lambda' is XPBD's accumulated multiplier, reset every substep.
 pub struct DistanceC {
+  /// The first particle.
   pub a: u32;
+  /// The second particle.
   pub b: u32;
+  /// The distance to hold them at, in metres.
   pub rest: f32;
+  /// Inverse stiffness, in metres per newton; 0 is rigid.
   pub compliance: f32;
+  /// The multiplier XPBD accumulates in a substep.
   pub lambda: f32;
-  // The pull (newtons) at which the constraint gives way and is removed (a rope
-  // snaps, a seam tears); negative: it never does. The force is XPBD's own,
-  // |lambda| / h^2 of the substep it is solved in (Macklin, Muller and
-  // Chentanez 2016, section 3.2: the multiplier over the squared step is the
-  // constraint force)
+  // The force is XPBD's own, |lambda| / h^2 of the substep it is solved in
+  // (Macklin, Muller and Chentanez 2016, section 3.2: the multiplier over the
+  // squared step is the constraint force).
+  /// The pull (newtons) at which the constraint gives way and is removed (a rope
+  /// snaps, a seam tears); negative: it never does.
   pub breakForce: f32 = -1.;
-  // The force averaged over the last 'SoftBody.breakWindow' seconds, which is what is tested
-  // against the break force (the force of one substep rings: a stiff rope with a heavy load
-  // reads from a tenth to one and a half times the tension from one substep to the next)
+  // The force of one substep rings: a stiff rope with a heavy load reads from a
+  // tenth to one and a half times the tension from one substep to the next.
+  /// The force averaged over the last 'SoftBody.breakWindow' seconds, which is tested
+  /// against the break force.
   pub load: f32 = 0.;
 }
 
-// A bending constraint across an edge: particles a and b are the shared edge,
-// c and d the far corners of the two triangles (a, b, c) and (b, a, d). 'rest'
-// is the signed dihedral angle (0: flat), in radians.
+/// A bending constraint across an edge: particles a and b are the shared edge,
+/// c and d the far corners of the two triangles (a, b, c) and (b, a, d). 'rest'
+/// is the signed dihedral angle (0: flat), in radians.
 pub struct BendC {
+  /// The first particle of the shared edge.
   pub a: u32;
+  /// The second particle of the shared edge.
   pub b: u32;
+  /// The far corner of the first triangle.
   pub c: u32;
+  /// The far corner of the second triangle.
   pub d: u32;
+  /// The angle to hold, in radians.
   pub rest: f32;
+  /// Inverse stiffness, in radians squared per joule.
   pub compliance: f32;
+  /// The multiplier XPBD accumulates in a substep.
   pub lambda: f32;
-  // The curvature model's weights (SoftBody.useCurvatureBending): the four
-  // numbers K that give zero curvature vector K0 a + K1 b + K2 c + K3 d to a
-  // flat hinge, and the square of the curvature vector's length per radian of
-  // fold, which turns the hinge compliance into the constraint's
+  // The four weights K give zero curvature vector K0 a + K1 b + K2 c + K3 d to a
+  // flat hinge; gain2 turns the hinge compliance into the constraint's.
+  /// The curvature model's weight for particle a (SoftBody.useCurvatureBending).
   pub k0: f32 = 0.;
+  /// The curvature model's weight for particle b.
   pub k1: f32 = 0.;
+  /// The curvature model's weight for particle c.
   pub k2: f32 = 0.;
+  /// The curvature model's weight for particle d.
   pub k3: f32 = 0.;
+  /// The curvature model's gain: the square of the curvature vector's length per radian of fold.
   pub gain2: f32 = 0.;
 }
 
+/// Bend by the angle between the two triangles of a hinge.
 pub const BEND_DIHEDRAL = 0u32;
+/// Bend by the hinge's curvature vector, which is held at zero.
 pub const BEND_CURVATURE = 1u32;
 
-// A curvature constraint on three consecutive particles of a rope: the length of
-// q = p_a - 2 p_b + p_c (the discrete curvature vector, about the segment length
-// times the turn between segments) is held at 'rest' (0 for a rope that lies
-// straight), with 'compliance' in metres per newton.
+// The curvature vector is q = p_a - 2 p_b + p_c: about the segment length times the
+// turn between segments.
+/// A constraint that holds the bend of a rope over three consecutive particles at 'rest'
+/// (0 for a rope that lies straight), with 'compliance' in metres per newton.
 pub struct CurveC {
+  /// The first particle of the three.
   pub a: u32;
+  /// The middle particle.
   pub b: u32;
+  /// The last particle.
   pub c: u32;
+  /// The length of the curvature vector to hold; 0 for a rope that lies straight.
   pub rest: f32;
+  /// Inverse stiffness, in metres per newton.
   pub compliance: f32;
+  /// The multiplier XPBD accumulates in a substep.
   pub lambda: f32;
 }
 
-// A long range attachment (Kim, Chentanez and Muller 2012): 'particle' may be
-// no farther than 'maxLength' from 'anchor', a pinned or attached particle. It
-// pulls, never pushes. The anchor is a pin and is never moved by it, which is
-// what lets every tether be taken at once.
+// The anchor is a pin and is never moved by it, which is what lets every tether
+// be taken at once.
+/// A long range attachment (Kim, Chentanez and Muller 2012): 'particle' may be
+/// no farther than 'maxLength' from 'anchor', a pinned or attached particle. It
+/// pulls, never pushes.
 pub struct TetherC {
+  /// The particle that is held.
   pub particle: u32;
+  /// The pinned or attached particle it is held to.
   pub anchor: u32;
+  /// The furthest it may be from the anchor, in metres.
   pub maxLength: f32;
 }
 
-// A particle carried by the anchor frame: it sits at 'local' in the frame, and
-// follows the frame as it moves (a flagpole, the balloon's basket)
+/// A particle carried by the anchor frame: it sits at 'local' in the frame, and
+/// follows the frame as it moves (a flagpole, the balloon's basket).
 pub struct Anchor {
+  /// The particle that is carried.
   pub particle: u32;
+  /// Where it sits in the anchor frame.
   pub offset: Vec3;
 }
 
-// The pressure (volume) constraint of a closed, outward-wound mesh: its volume
-// held at 'target' times 'restVolume'
+/// The pressure (volume) constraint of a closed, outward-wound mesh: its volume
+/// held at 'target' times 'restVolume'.
 pub struct PressureC {
+  /// Whether the body holds a volume.
   pub active: bool;
+  /// The volume the mesh had when built, in cubic metres.
   pub restVolume: f32;
-  pub target: f32;        // the volume wanted, as a multiple of restVolume
+  /// The volume wanted, as a multiple of restVolume.
+  pub target: f32;
+  /// Inverse stiffness of the volume constraint.
   pub compliance: f32;
+  /// The multiplier XPBD accumulates in a substep.
   pub lambda: f32;
 }
 
+/// The body index of a shape that belongs to no rigid body.
 pub const NO_BODY = 0xFFFFFFFFu32;
 
-// A rigid body as the soft body sees it: its pose and motion, its inverse mass
-// and world inverse inertia, and the impulse the soft body has given it this
-// step. A program that owns a rigid world (rigiddynamics, in the clothrope
-// package) refreshes 'pos' to 'angVel' and the inverse masses before each step
-// and applies 'impulse' and 'angImpulse' to the rigid body after it, so this
-// package imports no rigid body engine. A body with 'invMass' 0 is static or
-// kinematic: it is pushed against and never pushed.
+/// A rigid body as the soft body sees it: its pose and motion, its inverse mass
+/// and world inverse inertia, and the impulse the soft body has given it this
+/// step. A program that owns a rigid world (rigiddynamics, in the clothrope
+/// package) refreshes 'pos' to 'angVel' and the inverse masses before each step
+/// and applies 'impulse' and 'angImpulse' to the rigid body after it, so this
+/// package imports no rigid body engine. A body with 'invMass' 0 is static or
+/// kinematic: it is pushed against and never pushed.
 pub struct Coupled {
-  pub pos: Vec3;            // centre of mass, world
+  /// Centre of mass, world.
+  pub pos: Vec3;
+  /// Its orientation.
   pub rot: Quat;
+  /// Its linear velocity.
   pub linVel: Vec3;
+  /// Its angular velocity.
   pub angVel: Vec3;
+  /// Its inverse mass; 0 for a body that is static or moved by the program.
   pub invMass: f32;
-  pub invInertia: Mat3;     // world space
-  pub impulse: Vec3;        // given by the soft body this step, N s, on the centre of mass
-  pub angImpulse: Vec3;     // N m s about the centre of mass
-  pub anchored: u32 = 0u32;    // particles held to it (set each substep)
-  pub couplings: u32 = 1u32;   // contacts and anchors sharing the body this substep (mass splitting)
+  /// World space.
+  pub invInertia: Mat3;
+  /// Given by the soft body this step, N s, on the centre of mass.
+  pub impulse: Vec3;
+  /// N m s about the centre of mass.
+  pub angImpulse: Vec3;
+  /// Particles held to it (set each substep).
+  pub anchored: u32 = 0u32;
+  /// Contacts and anchors sharing the body this substep (mass splitting).
+  pub couplings: u32 = 1u32;
 
+  /// A rigid body at a pose, still, with no impulse yet.
   pub fn make(pos: Vec3, rot: Quat, invMass: f32, invInertia: Mat3) Coupled {
     Coupled(pos, rot, Vec3(0., 0., 0.), Vec3(0., 0., 0.), invMass, invInertia,
       Vec3(0., 0., 0.), Vec3(0., 0., 0.))
   }
 
-  // The velocity of the body's material point at world position p
+  /// The velocity of the body's material point at world position p.
   pub fn velocityAt(self: &, p: Vec3) Vec3 {linVel + angVel.cross(p - pos)}
 
-  // The inverse mass the body offers to a push along unit n at world point p:
-  // 1/m + (r x n) . I^-1 (r x n)
+  /// The inverse mass the body offers to a push along unit n at world point p:
+  /// 1/m + (r x n) . I^-1 (r x n).
   pub fn invMassAlong(self: &, p: Vec3, n: Vec3) f32 {
     let rn = (p - pos).cross(n);
     invMass + rn.dot(invInertia * rn)
   }
 }
 
-// A particle held to a point of a rigid body (a rope tied to a crate, a banner to
-// a pole that swings). The particle goes where the body's point is; what the
-// soft body would move it by is the force the body feels. 'local' is the point
-// in the body's frame, from its centre of mass.
+/// A particle held to a point of a rigid body (a rope tied to a crate, a banner to
+/// a pole that swings). The particle goes where the body's point is; what the
+/// soft body would move it by is the force the body feels. 'local' is the point
+/// in the body's frame, from its centre of mass.
 pub struct BodyAnchor {
+  /// The particle that is held.
   pub particle: u32;
+  /// The index of the rigid body in `SoftBody.bodies`.
   pub body: u32;
+  /// The point of the body it is held to, from its centre of mass in the body's frame.
   pub offset: Vec3;
-  pub breakForce: f32 = -1.;   // pull at which it lets go (negative: never)
+  /// Pull at which it lets go (negative: never).
+  pub breakForce: f32 = -1.;
 }
 
-// What gave way, for the program to hear about
+/// What gave way, for the program to hear about.
 pub const BREAK_DISTANCE = 1u32;
+/// A body anchor let go.
 pub const BREAK_ANCHOR = 2u32;
 
+/// Something that gave way: a stretch constraint or a body anchor.
 pub struct BreakEvent {
+  /// `BREAK_DISTANCE` or `BREAK_ANCHOR`.
   pub kind: u32;
-  pub a: u32;        // the two particles of a distance constraint; the anchor's particle and body
+  /// The two particles of a distance constraint; the anchor's particle and body.
+  pub a: u32;
+  /// The second particle; for an anchor, the rigid body's index.
   pub b: u32;
+  /// The force it gave way at, in newtons.
   pub force: f32;
 }
 
-// A heightfield ground: heights on a regular grid in x and z, bilinear
-// between samples (a triangle pair per cell is not used: the surface is the
-// bilinear one), nothing outside the grid
+/// A heightfield ground: heights on a regular grid in x and z, bilinear
+/// between samples (a triangle pair per cell is not used: the surface is the
+/// bilinear one), nothing outside the grid.
 pub struct Heightfield {
-  pub originX: f32;      // the x and z of sample (0, 0)
+  /// The x and z of sample (0, 0).
+  pub originX: f32;
+  /// The z of sample (0, 0).
   pub originZ: f32;
-  pub cell: f32;         // spacing between samples
-  pub nx: u32;           // samples along x and z
+  /// Spacing between samples.
+  pub cell: f32;
+  /// Samples along x and z.
+  pub nx: u32;
+  /// The number of samples along z.
   pub nz: u32;
-  pub heights: List[f32];   // row by row along x, nx per row
+  /// Row by row along x, nx per row.
+  pub heights: List[f32];
 
-  // The height at (x, z) and whether it lies on the grid
+  /// The height at (x, z) and whether it lies on the grid.
   pub fn heightAt(self: &, x: f32, z: f32) (f32, bool) {
     let fx = (x - originX) / cell;
     let fz = (z - originZ) / cell;
@@ -178,151 +241,218 @@ pub struct Heightfield {
   }
 }
 
+/// A sphere.
 pub const COLLIDER_SPHERE = 1u32;
+/// A capsule: a segment with a radius.
 pub const COLLIDER_CAPSULE = 2u32;
+/// An oriented box.
 pub const COLLIDER_BOX = 3u32;
+/// A plane: everything below it is solid.
 pub const COLLIDER_PLANE = 4u32;
 
-// A simple collision shape, stored as data so that the body owns no closure and
-// the caller moves it between steps by rewriting its fields
+/// A simple collision shape, stored as data so that the body owns no closure and
+/// the caller moves it between steps by rewriting its fields.
 pub struct Collider {
+  /// `COLLIDER_SPHERE`, `COLLIDER_CAPSULE`, `COLLIDER_BOX` or `COLLIDER_PLANE`.
   pub kind: u32;
-  pub a: Vec3;          // sphere centre; capsule start; box centre; a point on the plane
-  pub b: Vec3;          // capsule end; box half extents; the plane's unit normal
-  pub radius: f32;      // sphere or capsule radius
-  pub rotation: Quat;   // box orientation
-  // The rigid body (an index into SoftBody.bodies) the shape belongs to, or
-  // NO_BODY for static scenery. A particle pushed out of a shape with a body
-  // pushes the body back, by their inverse masses. The caller still rewrites the
-  // shape's world fields each step, from the rigid body's pose
+  /// Sphere centre; capsule start; box centre; a point on the plane.
+  pub a: Vec3;
+  /// Capsule end; box half extents; the plane's unit normal.
+  pub b: Vec3;
+  /// Sphere or capsule radius.
+  pub radius: f32;
+  /// Box orientation.
+  pub rotation: Quat;
+  /// The rigid body (an index into SoftBody.bodies) the shape belongs to, or
+  /// NO_BODY for static scenery. A particle pushed out of a shape with a body
+  /// pushes the body back, by their inverse masses. The caller still rewrites the
+  /// shape's world fields each step, from the rigid body's pose.
   pub body: u32 = NO_BODY;
 
+  /// A sphere about `center`.
   pub fn sphere(center: Vec3, radius: f32) Collider {
     Collider(COLLIDER_SPHERE, center, Vec3(0., 0., 0.), radius, Quat.identity())
   }
 
+  /// A capsule from `start` to `end`.
   pub fn capsule(start: Vec3, end: Vec3, radius: f32) Collider {
     Collider(COLLIDER_CAPSULE, start, end, radius, Quat.identity())
   }
 
+  /// A box about `center`, turned by `rotation`; `halfExtents` are its half sizes.
   pub fn box(center: Vec3, halfExtents: Vec3, rotation: Quat) Collider {
     Collider(COLLIDER_BOX, center, halfExtents, 0., rotation)
   }
 
-  // The half space below the plane through 'point' with unit 'normal'
+  /// The half space below the plane through 'point' with unit 'normal'.
   pub fn plane(point: Vec3, normal: Vec3) Collider {
     Collider(COLLIDER_PLANE, point, normal.normalize(), 0., Quat.identity())
   }
 }
 
-// A soft body: cloth, rope, chain or pressurised envelope, simulated by
-// extended position based dynamics (XPBD; Macklin, Muller and Chentanez 2016)
-// with small steps (Muller et al. 2020): a step is cut into 'substeps' and each
-// substep solves every constraint once ('iterations' times, if asked).
-//
-// Everything is plain data. The fields are public so that a program can read
-// positions, move colliders and tune constraints between steps; the one
-// invariant is that every list indexed by particle has one entry per particle.
+/// A soft body: cloth, rope, chain or pressurised envelope, simulated by
+/// extended position based dynamics (XPBD; Macklin, Muller and Chentanez 2016)
+/// with small steps (Muller et al. 2020): a step is cut into 'substeps' and each
+/// substep solves every constraint once ('iterations' times, if asked).
+///
+/// Everything is plain data. The fields are public so that a program can read
+/// positions, move colliders and tune constraints between steps; the one
+/// invariant is that every list indexed by particle has one entry per particle.
 pub struct SoftBody is Default {
-  // ---- per particle ----
+  /// ---- per particle ----.
   pub pos: List[Vec3];
+  /// Each particle's velocity, metres per second.
   pub vel: List[Vec3];
-  pub mass: List[f32];          // kg; kept while a particle is pinned
-  pub invMass: List[f32];       // 0 for a pinned or attached particle
-  pub rest: List[Vec3];         // positions when built (self collision's neighbours)
-  // ---- the surface, if there is one ----
+  /// Kg; kept while a particle is pinned.
+  pub mass: List[f32];
+  /// 0 for a pinned or attached particle.
+  pub invMass: List[f32];
+  /// Positions when built (self collision's neighbours).
+  pub rest: List[Vec3];
+  /// ---- the surface, if there is one ----.
   pub tris: List[u32];          // three particles a triangle
-  pub vertexMap: List[u32];     // output vertex -> particle (a mesh's seams share a particle)
-  pub vertexUvs: List[Vec2];    // output vertex uvs (empty: none)
-  pub vertexTris: List[u32];    // output indices, three a triangle, over output vertices
-  // ---- constraints ----
+  /// Output vertex -> particle (a mesh's seams share a particle).
+  pub vertexMap: List[u32];
+  /// Output vertex uvs (empty: none).
+  pub vertexUvs: List[Vec2];
+  /// Output indices, three a triangle, over output vertices.
+  pub vertexTris: List[u32];
+  /// ---- constraints ----.
   pub dist: List[DistanceC];
+  /// The bending constraints.
   pub bend: List[BendC];
+  /// The rope curvature constraints.
   pub curves: List[CurveC];
+  /// The long range tethers.
   pub tethers: List[TetherC];
+  /// The volume constraint of an envelope.
   pub pressure: PressureC;
-  // ---- the world ----
+  /// ---- the world ----.
   pub colliders: List[Collider];
+  /// The heightfield grounds.
   pub heightfields: List[Heightfield];
+  /// The particles carried by the anchor frame.
   pub anchors: List[Anchor];
-  pub frameFrom: Transform3;    // the anchor frame at the start of the step
-  pub frameTo: Transform3;      // and at its end
-  // ---- rigid bodies the soft body is coupled to ----
+  /// The anchor frame at the start of the step.
+  pub frameFrom: Transform3;
+  /// And at its end.
+  pub frameTo: Transform3;
+  /// ---- rigid bodies the soft body is coupled to ----.
   pub bodies: List[Coupled];
+  /// The particles held to rigid bodies.
   pub bodyAnchors: List[BodyAnchor];
-  pub breaks: List[BreakEvent]; // what gave way since the program last cleared this
-  // ---- wind that varies in space ----
-  // A lattice of wind velocities (gridNx by gridNy by gridNz, x fastest, 'gridCell'
-  // metres apart from 'gridOrigin') the program fills before each step (clothrope's
-  // WindField does); a triangle takes the wind at its centre, a rope segment at its
-  // middle, trilinear between the samples. Empty: the one wind velocity 'step' is given.
+  /// What gave way since the program last cleared this.
+  pub breaks: List[BreakEvent];
+  /// ---- wind that varies in space ----
+  /// A lattice of wind velocities (gridNx by gridNy by gridNz, x fastest, 'gridCell'
+  /// metres apart from 'gridOrigin') the program fills before each step (clothrope's
+  /// WindField does); a triangle takes the wind at its centre, a rope segment at its
+  /// middle, trilinear between the samples. Empty: the one wind velocity 'step' is given.
   pub windGrid: List[Vec3];
-  // ---- scratch ----
+  /// ---- scratch ----.
   pub prev: List[Vec3];
+  /// The aerodynamic force on each particle this step.
   pub force: List[Vec3];
+  /// Where each cell's particles start in `cellItems`.
   pub cellStart: List[u32];
+  /// The particles of each cell of the self collision grid.
   pub cellItems: List[u32];
+  /// The cell each particle is in.
   pub cellOf: List[u32];
-  pub ropeSegments: List[u32];  // particle pairs, the segments wind pushes
-  // constraint colour batches (batch.cone): starts of each colour in dist, bend, curves
+  /// Particle pairs, the segments wind pushes.
+  pub ropeSegments: List[u32];
+  /// Constraint colour batches: starts of each colour in dist, bend, curves.
   pub distBatch: List[u32];
+  /// Where each colour of the bending constraints starts.
   pub bendBatch: List[u32];
+  /// Where each colour of the curvature constraints starts.
   pub curveBatch: List[u32];
-  pub adjStart: List[u32];      // triangles around each particle (CSR), for the wind gather
+  /// Triangles around each particle (CSR), for the wind gather.
+  pub adjStart: List[u32];
+  /// The triangles around each particle, one after another.
   pub adjList: List[u32];
+  /// The aerodynamic force on each triangle.
   pub triForce: List[Vec3];
-  pub builtDist: usize = 0usize;   // the counts the batches were made for
+  /// The counts the batches were made for.
+  pub builtDist: usize = 0usize;
+  /// The bending constraints the batches were made for.
   pub builtBend: usize = 0usize;
+  /// The curvature constraints the batches were made for.
   pub builtCurve: usize = 0usize;
+  /// The triangles the batches were made for.
   pub builtTris: usize = 0usize;
-  pub batchesSerial: bool = false; // a colouring ran out of colours: one thread only
-  pub anyBreakable: bool = false;  // some constraint has a break force
-  // ---- settings ----
+  /// A colouring ran out of colours: one thread only.
+  pub batchesSerial: bool = false;
+  /// Some constraint has a break force.
+  pub anyBreakable: bool = false;
+  /// ---- settings ----.
   pub gravity: Vec3 = Vec3(0., -9.81, 0.);
-  pub damping: f32 = 0.2;       // velocity damping, per second
+  /// Velocity damping, per second.
+  pub damping: f32 = 0.2;
+  /// How many substeps a step is cut into.
   pub substeps: u32 = 10u32;
+  /// How many times a substep solves every constraint.
   pub iterations: u32 = 1u32;
-  pub strainLimit: f32 = -1.;   // a stretch edge may not grow past this fraction (negative: no limit)
+  /// A stretch edge may not grow past this fraction (negative: no limit).
+  pub strainLimit: f32 = -1.;
+  /// How many passes of strain limiting a substep makes.
   pub limitPasses: u32 = 2u32;
-  pub thickness: f32 = 0.01;    // a particle's radius in collisions
-  pub friction: f32 = 0.3;      // Coulomb friction against colliders
-  // Wind: air density (kg/m3) times the coefficients below make the force
+  /// A particle's radius in collisions.
+  pub thickness: f32 = 0.01;
+  /// Coulomb friction against colliders.
+  pub friction: f32 = 0.3;
+  /// Wind: air density (kg/m3) times the coefficients below make the force.
   pub airDensity: f32 = 1.2;
-  pub dragCoeff: f32 = 1.0;     // pressure drag of a plate facing the flow
-  pub skinCoeff: f32 = 0.02;    // skin friction along the surface
-  pub liftCoeff: f32 = 1.0;     // lift of a plate at an angle to the flow
-  pub ropeDrag: f32 = 1.0;      // cross-flow drag coefficient of a rope's segments
-  pub ropeRadius: f32 = 0.0;    // 0: ropes feel no wind
+  /// Pressure drag of a plate facing the flow.
+  pub dragCoeff: f32 = 1.0;
+  /// Skin friction along the surface.
+  pub skinCoeff: f32 = 0.02;
+  /// Lift of a plate at an angle to the flow.
+  pub liftCoeff: f32 = 1.0;
+  /// Cross-flow drag coefficient of a rope's segments.
+  pub ropeDrag: f32 = 1.0;
+  /// 0: ropes feel no wind.
+  pub ropeRadius: f32 = 0.0;
+  /// Whether particles keep apart from each other.
   pub selfCollide: bool = false;
-  pub selfRadius: f32 = 0.02;   // half the distance particles keep apart from each other
-  // Bending is soft and slow, so it may be solved on every bendEvery-th substep,
-  // with that many substeps' time (multi-rate XPBD): 1 solves it on every one
+  /// Half the distance particles keep apart from each other.
+  pub selfRadius: f32 = 0.02;
+  /// Bending is soft and slow, so it may be solved on every bendEvery-th substep,
+  /// with that many substeps' time (multi-rate XPBD): 1 solves it on every one.
   pub bendEvery: u32 = 1u32;
-  // How bending is solved: BEND_DIHEDRAL, the angle between the two triangles of a
-  // hinge held at its rest angle (any rest shape), or BEND_CURVATURE, the hinge's
-  // curvature vector held at zero (flat rest only; about a sixth of the cost): see
-  // useCurvatureBending
+  /// How bending is solved: BEND_DIHEDRAL, the angle between the two triangles of a
+  /// hinge held at its rest angle (any rest shape), or BEND_CURVATURE, the hinge's
+  /// curvature vector held at zero (flat rest only; about a sixth of the cost): see
+  /// useCurvatureBending.
   pub bendModel: u32 = 0u32;
-  // The time over which a stretch constraint's force is averaged before it is compared with its break force
+  /// The time over which a stretch constraint's force is averaged before it is compared with its break force.
   pub breakWindow: f32 = 0.02;
-  // Successive over-relaxation of the stretch projections (Young 1954, "Iterative methods for
-  // solving partial difference equations of elliptic type"): each correction is taken
-  // 'relaxation' times as large. Above 1 (below 2) it carries a load along a chain of
-  // constraints in fewer passes, so a cloth hung from an edge stretches less for the same
-  // cost; 1 is plain Gauss-Seidel.
+  /// Successive over-relaxation of the stretch projections (Young 1954, "Iterative methods for
+  /// solving partial difference equations of elliptic type"): each correction is taken
+  /// 'relaxation' times as large. Above 1 (below 2) it carries a load along a chain of
+  /// constraints in fewer passes, so a cloth hung from an edge stretches less for the same
+  /// cost; 1 is plain Gauss-Seidel.
   pub relaxation: f32 = 1.;
+  /// The corner of the wind lattice.
   pub gridOrigin: Vec3 = Vec3(0., 0., 0.);
+  /// The spacing of the wind lattice, in metres.
   pub gridCell: f32 = 1.;
+  /// The lattice's samples along x.
   pub gridNx: u32 = 0u32;
+  /// The lattice's samples along y.
   pub gridNy: u32 = 0u32;
+  /// The lattice's samples along z.
   pub gridNz: u32 = 0u32;
-  // The step in progress (beginStep .. endStep)
+  /// The step in progress (beginStep .. endStep).
   pub stepH: f32 = 0.;
+  /// How many substeps the step in progress has.
   pub stepSubs: u32 = 0u32;
+  /// The substep the step in progress has come to.
   pub stepIndex: u32 = 0u32;
+  /// The wind of the step in progress.
   pub stepWind: Vec3 = Vec3(0., 0., 0.);
 
-  // A body with nothing in it
+  /// A body with nothing in it.
   pub fn init(self: &new) {
     *self = SoftBody(List[Vec3](), List[Vec3](), List[f32](), List[f32](),
       List[Vec3](), List[u32](), List[u32](), List[Vec2](), List[u32](),
@@ -336,9 +466,10 @@ pub struct SoftBody is Default {
       List[Vec3]());
   }
 
+  /// How many particles the body has.
   pub fn particleCount(self: &) usize {pos.len()}
 
-  // Add a particle of 'm' kilograms at p, at rest; its number
+  /// Add a particle of 'm' kilograms at p, at rest; its number.
   pub fn addParticle(self: &uni, p: Vec3, m: f32) u32 {
     pos.push(p);
     vel.push(Vec3(0., 0., 0.));
@@ -350,28 +481,30 @@ pub struct SoftBody is Default {
     u32.from(pos.len() - 1usize)
   }
 
-  // Hold particle i where it is (infinite mass) until 'unpin'
+  /// Hold particle i where it is (infinite mass) until 'unpin'.
   pub fn pin(self: &uni, i: u32) {invMass.set(usize.from(i), 0.);}
 
+  /// Lets the particle move again.
   pub fn unpin(self: &uni, i: u32) {invMass.set(usize.from(i), 1. / *mass[usize.from(i)]);}
 
+  /// Whether the particle is held.
   pub fn isPinned(self: &, i: u32) bool {*invMass[usize.from(i)] == 0.}
 
-  // Attach particle i to the anchor frame where it is now: it follows the frame
-  // as 'moveAnchors' moves it (the frame is the identity until moved, so a world
-  // position is also a frame position)
+  /// Attach particle i to the anchor frame where it is now: it follows the frame
+  /// as 'moveAnchors' moves it (the frame is the identity until moved, so a world
+  /// position is also a frame position).
   pub fn attach(self: &uni, i: u32) {
     attachAt(i, frameTo.inverse().transformPoint(*pos[usize.from(i)]));
   }
 
-  // Attach particle i to the anchor frame at 'offset' in the frame, and put it there
+  /// Attach particle i to the anchor frame at 'offset' in the frame, and put it there.
   pub fn attachAt(self: &uni, i: u32, offset: Vec3) {
     anchors.push(Anchor(i, offset));
     invMass.set(usize.from(i), 0.);
     pos.set(usize.from(i), frameTo.transformPoint(offset));
   }
 
-  // Free particle i from the anchor frame (it keeps its place and gets its mass back)
+  /// Free particle i from the anchor frame (it keeps its place and gets its mass back).
   pub fn detach(self: &uni, i: u32) {
     var k = 0usize;
     while k < anchors.len() {
@@ -385,18 +518,18 @@ pub struct SoftBody is Default {
     }
   }
 
-  // The anchor frame for the next step: attached particles move to it, smoothly
-  // across the substeps (position by lerp, orientation by slerp)
+  /// The anchor frame for the next step: attached particles move to it, smoothly
+  /// across the substeps (position by lerp, orientation by slerp).
   pub fn moveAnchors(self: &uni, to: Transform3) {frameTo = to;}
 
-  // Couple a rigid body: its index, for 'Collider.body' and 'attachBody'. The
-  // program refreshes bodies[i] before each step and applies its impulses after
-  // Solve bending by the curvature model (cheaper, for cloth that is flat at rest); the number
-  // of hinges that were folded at rest and are now held flat. Call it with the cloth as built.
+  /// Couple a rigid body: its index, for 'Collider.body' and 'attachBody'. The
+  /// program refreshes bodies[i] before each step and applies its impulses after
+  /// Solve bending by the curvature model (cheaper, for cloth that is flat at rest); the number
+  /// of hinges that were folded at rest and are now held flat. Call it with the cloth as built.
   pub fn useCurvatureBending(self: &uni) usize {useCurvatureModel(self)}
 
-  // Give the body a wind lattice of nx by ny by nz samples, 'cell' metres apart
-  // from 'origin', all calm; the program writes windGrid before each step
+  /// Give the body a wind lattice of nx by ny by nz samples, 'cell' metres apart
+  /// from 'origin', all calm; the program writes windGrid before each step.
   pub fn setWindGrid(self: &uni, origin: Vec3, cell: f32, nx: u32, ny: u32, nz: u32) {
     gridOrigin = origin;
     gridCell = cell;
@@ -411,7 +544,7 @@ pub struct SoftBody is Default {
     }
   }
 
-  // The axis-aligned box the particles fill: (lowest corner, highest corner)
+  /// The axis-aligned box the particles fill: (lowest corner, highest corner).
   pub fn bounds(self: &) (Vec3, Vec3) {
     var lo = Vec3(1e30, 1e30, 1e30);
     var hi = Vec3(-1e30, -1e30, -1e30);
@@ -425,14 +558,15 @@ pub struct SoftBody is Default {
     (lo, hi)
   }
 
+  /// Adds a rigid body to couple with. Answers its index.
   pub fn addBody(self: &uni, c: Coupled) u32 {
     bodies.push(c);
     u32.from(bodies.len() - 1usize)
   }
 
-  // Hold particle i to the point of body 'body' that is at world position 'p'
-  // now (the particle is put there). 'breakForce' (negative: never) is the pull
-  // at which the particle is let go.
+  /// Hold particle i to the point of body 'body' that is at world position 'p'
+  /// now (the particle is put there). 'breakForce' (negative: never) is the pull
+  /// at which the particle is let go.
   pub fn attachBody(self: &uni, i: u32, body: u32, p: Vec3, breakForce: f32) {
     let c = *bodies[usize.from(body)];
     let off = c.rot.conjugate() * (p - c.pos);
@@ -442,8 +576,8 @@ pub struct SoftBody is Default {
     if breakForce >= 0. { anyBreakable = true; }
   }
 
-  // Make every stretch constraint (or just those between particles in the
-  // list's range) breakable at 'force' newtons
+  /// Make every stretch constraint (or just those between particles in the
+  /// list's range) breakable at 'force' newtons.
   pub fn setBreakForce(self: &uni, force: f32) {
     var k = 0usize;
     while k < dist.len() {
@@ -453,7 +587,7 @@ pub struct SoftBody is Default {
     anyBreakable = anyBreakable || force >= 0.;
   }
 
-  // The break force of every stretch constraint joining particles a and b
+  /// The break force of every stretch constraint joining particles a and b.
   pub fn setBreakForceBetween(self: &uni, a: u32, b: u32, force: f32) {
     var k = 0usize;
     while k < dist.len() {
@@ -464,9 +598,9 @@ pub struct SoftBody is Default {
     anyBreakable = anyBreakable || force >= 0.;
   }
 
-  // Append everything of 'other' to this body, its particle numbers shifted by
-  // the particle count now (returned, so the caller can find them), and tie the
-  // two with constraints afterwards. 'other' is consumed.
+  /// Append everything of 'other' to this body, its particle numbers shifted by
+  /// the particle count now (returned, so the caller can find them), and tie the
+  /// two with constraints afterwards. 'other' is consumed.
   pub fn merge(self: &uni, other: SoftBody) u32 {
     let base = u32.from(pos.len());
     var i = 0usize;
@@ -536,31 +670,33 @@ pub struct SoftBody is Default {
     base
   }
 
+  /// Adds a collider. Answers its index.
   pub fn addCollider(self: &uni, c: Collider) usize {
     colliders.push(c);
     colliders.len() - 1usize
   }
 
+  /// Adds a heightfield ground.
   pub fn addHeightfield(self: &uni, h: Heightfield) {heightfields.push(h);}
 
-  // Add a stretch constraint between a and b, held at their present distance
+  /// Add a stretch constraint between a and b, held at their present distance.
   pub fn addDistance(self: &uni, a: u32, b: u32, compliance: f32) {
     let d = (*pos[usize.from(a)]).distance(*pos[usize.from(b)]);
     dist.push(DistanceC(a, b, d, compliance, 0.));
   }
 
-  // Add a bending constraint across edge a-b of triangles (a, b, c) and (b, a, d),
-  // held at their present dihedral angle
+  /// Add a bending constraint across edge a-b of triangles (a, b, c) and (b, a, d),
+  /// held at their present dihedral angle.
   pub fn addBend(self: &uni, a: u32, b: u32, c: u32, d: u32, compliance: f32) {
     let theta = dihedralAngle(*pos[usize.from(a)], *pos[usize.from(b)], *pos[usize.from(c)], *pos[usize.from(d)]);
     bend.push(BendC(a, b, c, d, theta, compliance, 0.));
   }
 
-  // Make the material 'factor' times as large in every direction: every rest
-  // length and the pressure body's rest volume (by the cube). Called a little at
-  // a time each step it inflates an envelope the way a burner does, or lets a
-  // cloth grow; one big jump (a factor of 1.5) is a violent correction that
-  // throws the particles at speed.
+  /// Make the material 'factor' times as large in every direction: every rest
+  /// length and the pressure body's rest volume (by the cube). Called a little at
+  /// a time each step it inflates an envelope the way a burner does, or lets a
+  /// cloth grow; one big jump (a factor of 1.5) is a violent correction that
+  /// throws the particles at speed.
   pub fn scaleRest(self: &uni, factor: f32) {
     var k = 0usize;
     while k < dist.len() {
@@ -575,17 +711,17 @@ pub struct SoftBody is Default {
     pressure.restVolume = pressure.restVolume * factor * factor * factor;
   }
 
-  // Add a curvature constraint on particles a, b, c (consecutive along a rope),
-  // held at their present curvature
+  /// Add a curvature constraint on particles a, b, c (consecutive along a rope),
+  /// held at their present curvature.
   pub fn addCurve(self: &uni, a: u32, b: u32, c: u32, compliance: f32) {
     let q = *pos[usize.from(a)] - *pos[usize.from(b)] * 2. + *pos[usize.from(c)];
     curves.push(CurveC(a, b, c, q.length(), compliance, 0.));
   }
 
-  // The volume of the closed mesh the triangles make (positive when outward-wound)
+  /// The volume of the closed mesh the triangles make (positive when outward-wound).
   pub fn volume(self: &) f32 {meshVolume(pos.view(), tris.view())}
 
-  // The total kinetic energy, joules
+  /// The total kinetic energy, joules.
   pub fn kineticEnergy(self: &) f32 {
     var e = 0.f;
     var i = 0usize;
@@ -596,34 +732,39 @@ pub struct SoftBody is Default {
     e
   }
 
-  // Advance by 'dt' seconds in 'wind' (the air's velocity, metres per second)
+  /// Advance by 'dt' seconds in 'wind' (the air's velocity, metres per second).
   pub fn step(self: &uni, dt: f32, wind: Vec3) {
     var none = Workers.none();
     runStep(self, dt, wind, &noField, false, &uni none);
   }
 
-  // The same, with one more collider: 'field' gives, for a point p, the unit
-  // surface normal in xyz and the signed distance to the surface in w (negative
-  // inside). A caller wraps any shape's closest-point query this way
-  // (rigidcollide's, a signed distance field), so this package imports neither
+  /// The same, with one more collider: 'field' gives, for a point p, the unit
+  /// surface normal in xyz and the signed distance to the surface in w (negative
+  /// inside). A caller wraps any shape's closest-point query this way
+  /// (rigidcollide's, a signed distance field), so this package imports neither.
   pub fn stepWith(self: &uni, dt: f32, wind: Vec3, field: &<fn(p: Vec3) Vec4) {
     var none = Workers.none();
     runStep(self, dt, wind, field, true, &uni none);
   }
 
-  // The same, sharing the constraint batches between the threads of 'workers'
+  /// The same, sharing the constraint batches between the threads of 'workers'.
   pub fn stepPool(self: &uni, workers: &uni Workers, dt: f32, wind: Vec3) {
     runStep(self, dt, wind, &noField, false, workers);
   }
 
-  // A step in pieces, for a program that does something between substeps (a
-  // rigid world to step, impulses to apply): 'beginStep', then 'substep' until
-  // 'substepsLeft' is 0, then 'endStep'
+  /// A step in pieces, for a program that does something between substeps (a
+  /// rigid world to step, impulses to apply): 'beginStep', then 'substep' until
+  /// 'substepsLeft' is 0, then 'endStep'.
   pub fn beginSteps(self: &uni, workers: &uni Workers, dt: f32, wind: Vec3) {beginStep(self, dt, wind, workers);}
+  /// Solves the next substep of a step begun with `beginSteps`.
   pub fn nextSubstep(self: &uni, workers: &uni Workers) {substep(self, workers, &noField, false);}
+  /// The same, with a shape given as a field: a closure from a position to the unit normal (x, y, z) and the signed distance (w) of the surface there, negative inside.
   pub fn nextSubstepWith(self: &uni, workers: &uni Workers, field: &<fn(p: Vec3) Vec4) {substep(self, workers, field, true);}
+  /// How many substeps of the step in progress are left.
   pub fn substepsLeft(self: &) u32 {stepSubs - stepIndex}
+  /// The length of one substep of the step in progress, in seconds.
   pub fn substepSeconds(self: &) f32 {stepH}
+  /// Ends a step begun with `beginSteps`.
   pub fn endSteps(self: &uni) {endStep(self);}
 }
 

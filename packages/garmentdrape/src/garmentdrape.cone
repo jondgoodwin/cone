@@ -1,3 +1,94 @@
+//! Clothing for any body, defined as data.
+//!
+//! A garment is described, not modelled, and fitted to a body that is only a skeleton ([`bonepose`]) and a skinned mesh (render's `Skin`): nothing here names a humanoid. A garment is one of two kinds:
+//!
+//! - A sewing pattern: flat panels, each of four edges (a Coons patch), stitched to each other by seams and placed on the body by an axis, a facing and an arc. The pattern is draped, wrapped on the body's collision proxies and let fall under gravity with its tight places pinned. The cloth's rest lengths are the pattern's flat lengths, so a wide panel hangs in folds and a narrow one is held. A pattern is a few hundred bytes of text ([`parsePattern`]); [`tunicBody`], [`apron`], [`longCoat`], [`cape`] and others are samples.
+//! - A shell: a surface made from the body's own mesh, pushed out along its normals and smoothed, taking the body vertices' skin. Tight cloth (a shirt, breeches, a waistcoat) with no simulation at all. See [`ShellSpec`].
+//!
+//! The parts, and how they fit:
+//!
+//! - A [`BodyRig`] is a skeleton, a bind-pose mesh and its skin, with collision proxies (a capsule or an oriented box for each bone) fitted to it. [`humanoidMannequin`] and [`tubeBody`] make a plain test body from a table of [`Tube`]s.
+//! - Each particle of a draped garment has a looseness from its pattern (0 tight, 1 free). Every frame the tight particles are the skinned mesh, the free ones are simulated against the moving proxies, and the part-loose ones are drawn toward the skin and held within a reach of it.
+//! - A garment has a layer. An outer garment drapes and moves over the layers beneath it, and is kept out of their surfaces.
+//! - [`dress`] puts the shells and patterns of a body on, in order of layer, and answers a [`Dressing`] holding an [`Outfit`]. The outfit steps all the body's garments each frame: [`Outfit.snap`] puts them at the pose, [`Outfit.step`] moves them.
+//! - The garmentdrapegpu package draws the cloth; this package links no GPU.
+//!
+//! ```cone
+//! mod dressed;
+//! import stdio use *;
+//! import collections use *;
+//! import geomath use *;
+//! import xpbdsoftbody use Workers;
+//! import garmentdrape use *;
+//!
+//! fn main() i32 {
+//!   // A plain body 1.75 m tall, and a tunic given as text
+//!   var rig = humanoidMannequin(1.75);
+//!   var names = humanoidNames();
+//!   var tunic = parsePattern(tunicBody(), &names);
+//!   if !tunic.ok { return 1i32; }
+//!   var patterns = List[Pattern]();
+//!   patterns.push(tunic.take());
+//!   let shells = List[ShellSpec]();
+//!   // Drape it on the body, then move it with the body each frame (here the body stands still)
+//!   var dressing = dress(&rig, &shells, &patterns, 1u32);
+//!   if !dressing.ok { return 1i32; }
+//!   var outfit = Outfit.make();
+//!   outfit <-> dressing.outfit;
+//!   let pose = rig.skeleton.restPose();
+//!   var models = List[Transform3]();
+//!   rig.skeleton.modelTransforms(&pose, &uni models);
+//!   var workers = Workers.make(1u32);
+//!   outfit.snap(&rig, &models);
+//!   var frame = 0;
+//!   while frame < 30 {
+//!     outfit.step(&rig, &models, 1. / 60., Vec3(0., 0., 0.), &uni workers);
+//!     frame = frame + 1;
+//!   }
+//!   printStr("garments: ");
+//!   printInt(i64.from(outfit.garments.len()));
+//!   printStr(", particles: ");
+//!   printInt(i64.from(outfit.garments[0usize].particleCount()));
+//!   printStr("\n");
+//!   workers.stop();
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/outfits.cone` dresses a walking body in layers and draws it on a real GPU.
+//!
+//! # A pattern as text
+//!
+//! A line's first word says what it is; a `#` ends a line; indentation means nothing.
+//!
+//! ```text
+//! garment tunic layer 0
+//! fabric density 0.25 stretch 2e-6 shear 2e-5 bend 200 thick 0.006 damping 0.6 air 1.2
+//! sees ignore clavicle_l clavicle_r              # bones whose subtrees the garment does not see
+//! panel body grid 24 16 axis neck pelvis shift 0.12 face front arc 360 gap 0.012 flare 0.1 minr 0.03 reach 0.2
+//!   top    line 0 0 1.35 0 24                    # edge, then: line x0 y0 x1 y1 n
+//!   bottom line -0.27 0.5 1.62 0.5 24
+//!   left   line 0 0 -0.27 0.5 16
+//!   right  line 1.35 0 1.62 0.5 16
+//!   loose  0 0   0.3 0   0.45 1   1 1            # looseness against v: pairs of (v, looseness)
+//! seam body.left body.right [reverse]
+//! ```
+//!
+//! An edge is also `arc cx cy r a0 a1 n` (degrees), `quad` (a quadratic Bezier), `cubic` or `poly`. `sees only` names the only bones the garment sees. A panel's `face` is a direction (x y z, or front back left right up down); `axis` takes bone names or numbers. [`parsePattern`] says where a text is wrong in [`PatternParse.error`] and [`PatternParse.line`].
+//!
+//! Conventions are geomath's: right-handed, y up, metres, f32. A being faces -z; its left is -x.
+
+mod garmentdrape;
+
+import libc;
+import time use Instant;
+import collections use *;
+import geomath use *;
+import mesh use Mesh;
+import bonepose use *;
+import xpbdsoftbody use *;
+import renderdata use Skin;
+
 // garmentdrape: clothing for any body, defined as data.
 //
 // A GARMENT is described, not modelled, in one of two ways, and fitted to a body that is only a skeleton (bonepose) and a
@@ -45,14 +136,3 @@
 //   samples.cone       sample patterns as text
 //
 // Conventions are geomath's: right-handed, y up, metres, f32. A being faces -z; its left is -x.
-
-mod garmentdrape;
-
-import libc;
-import time use Instant;
-import collections use *;
-import geomath use *;
-import mesh use Mesh;
-import bonepose use *;
-import xpbdsoftbody use *;
-import renderdata use Skin;
