@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+from _run import LONG, run as run_limited  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 EXPLAIN = REPO / "compiler" / "c" / "doc" / "diagnostics" / "explain"
@@ -26,8 +28,8 @@ def compile_check(conec: Path, source: str, work: Path) -> tuple[int, str]:
     src.write_text(source, encoding="utf8")
     out = work / "out"
     out.mkdir(exist_ok=True)
-    done = subprocess.run([str(conec), "--check", "-o", str(out), str(src)], cwd=REPO,
-                          capture_output=True, text=True, timeout=300)
+    done = run_limited([str(conec), "--check", "-o", str(out), str(src)], LONG, cwd=REPO,
+                       capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -71,7 +73,7 @@ def check_driver(conec: Path) -> int:
             if source is not None:
                 (Path(tmp) / "example.cone").write_text(source, encoding="utf8")
                 args = args + [str(Path(tmp) / "example.cone")]
-            return subprocess.run([str(conec)] + args, cwd=REPO, capture_output=True, text=True, timeout=300)
+            return run_limited([str(conec)] + args, LONG, cwd=REPO, capture_output=True, text=True)
 
     def expect(ok, what, got):
         nonlocal failures
