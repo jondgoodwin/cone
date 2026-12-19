@@ -507,7 +507,7 @@ pub fn findPending(r: &Running, a: &Anim, ix: usize, t: f64, out: &uni List[Pend
 
 /// Set the state of a pending node: `shown` is what its field shows now (if
 /// `hasShown`), `vel` how fast it is changing
-pub fn applyPending(r: &mut Running, p: &Pend, hasShown: bool, shown: Value, vel: Value) {
+pub fn applyPending(r: &uni Running, p: &Pend, hasShown: bool, shown: Value, vel: Value) {
   let o = p.ix * SLOT;
   var from = p.from;
   var v0 = Value.rest(p.vkind);
@@ -519,7 +519,8 @@ pub fn applyPending(r: &mut Running, p: &Pend, hasShown: bool, shown: Value, vel
   stPut(r, o + 1usize, from);
   if p.kind == PK_TRANSITION { return; }
   stPut(r, o + 5usize, p.to);
-  stSet(r, o + 23usize, seqOfSlot(r, p.slot));
+  let sq = seqOfSlot(r, p.slot);
+  stSet(r, o + 23usize, sq);
   if p.kind == PK_CHASE { stPut(r, o + 13usize, from); return; }
   stPut(r, o + 9usize, v0);
   stSet(r, o + 17usize, 0.);
@@ -577,7 +578,8 @@ fn stepLeaf(r: &mut Running, a: &Anim, ix: usize, c0: f64, c1: f64) {
     case let Chase(ch) {
       let kind = ch.vkind;
       if seq != stGet(r, o + 23usize) {
-        stPut(r, o + 5usize, goalOf(r, a));
+        let gv = goalOf(r, a);
+        stPut(r, o + 5usize, gv);
         stSet(r, o + 23usize, seq);
         // a goal that moved wakes a chase that had arrived
         stSet(r, o + 18usize, 0.);
@@ -598,11 +600,13 @@ fn stepLeaf(r: &mut Running, a: &Anim, ix: usize, c0: f64, c1: f64) {
         return;
       }
       let f = if ch.tau <= 0. { 1. } else { 1. - (-dt / ch.tau).exp() };
-      stPut(r, o + 13usize, mixValue(stValue(r, o + 13usize, kind), goal, f, ch.space));
+      let cur = stValue(r, o + 13usize, kind);
+      stPut(r, o + 13usize, mixValue(cur, goal, f, ch.space));
     }
     case let Spring(sp) {
       if seq != stGet(r, o + 23usize) {
-        retargetSpring(r, sp.vkind, sp.zeta, sp.omega, o, f32.from(c0), goalOf(r, a));
+        let gv2 = goalOf(r, a);
+        retargetSpring(r, sp.vkind, sp.zeta, sp.omega, o, f32.from(c0), gv2);
         stSet(r, o + 23usize, seq);
       }
       if stGet(r, o + 18usize) < 0.5 {
@@ -661,7 +665,7 @@ fn retargetSpring(r: &mut Running, kind: u32, zeta: f32, omega: f32, o: usize, c
 
 /// Advance a node over its parent's time t0 to t1: step the stepped parts
 /// forward (if `step`) and raise the markers crossed (if `markers`), either way
-pub fn advanceNode(r: &mut Running, a: &Anim, ix: usize, t0: f64, t1: f64, step: bool, markers: bool, evs: &mut List[AnimEvent]) {
+pub fn advanceNode(r: &mut Running, a: &Anim, ix: usize, t0: f64, t1: f64, step: bool, markers: bool, evs: &uni List[AnimEvent]) {
   if (a.flags & (F_STEPPED | F_MARKERS)) == 0u32 { return; }
   let rt = a.rateOf();
   let u0 = (t0 - f64.from(a.delay)) * rt;
@@ -736,7 +740,7 @@ pub fn advanceNode(r: &mut Running, a: &Anim, ix: usize, t0: f64, t1: f64, step:
 /// The iterations the root completed moving from internal time u0 to u1
 /// (forward), for `repeated` events: the counts, one per iteration boundary
 /// crossed that is not the end
-pub fn repeatsCrossed(a: &Anim, t0: f64, t1: f64, evs: &mut List[AnimEvent], handle: u32) {
+pub fn repeatsCrossed(a: &Anim, t0: f64, t1: f64, evs: &uni List[AnimEvent], handle: u32) {
   if a.isStepped() { return; }
   let d = f64.from(a.life);
   let n = f64.from(a.iterations());
