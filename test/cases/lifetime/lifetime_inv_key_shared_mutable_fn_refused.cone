@@ -1,0 +1,38 @@
+// Row 1409. The read of lifetime_inv_key_shared_mutable_refused goes through the
+// arena's '[]', whose signature is generic: a 'T' it gives can no longer hold a
+// borrow of 'self' or of the key, so that read's ErrorCallEscape is gone. The same
+// read through a function that is not generic, whose signature does tie the key to
+// the arena, is still refused at the call: the value a key names holds an atomic, so
+// the '&mut' key handed to a read-only parameter is not known to store nothing.
+//
+// Verdict: refuse, ErrorKeyBorrow three times and ErrorCallEscape at the call.
+// Basis: a read-only parameter limits what a callee stores only where nothing
+// inside its pointee changes through a shared view (itypeMayMutateShared), the
+// atomic case, which no generic index leaves to prove.
+
+mod lifetime_inv_key_shared_mutable_fn_refused;
+
+import stdio use *;
+import arena use *;
+
+struct Holder { pub r: &i64; pub n: Atomic[u32]; }
+
+struct Box['=a] {
+  pub ar: DynArena['=a];
+  pub h: &'=a mut Holder;            //~ ErrorKeyBorrow
+}
+
+fn make() Box['=a] {
+  let x = 77i64;
+  var ar = DynArena.empty();
+  let h = ar.alloc(Holder(&x, Atomic[u32].of(0u32))); //~ ErrorKeyBorrow
+  Box(ar, h)
+}
+
+fn look(ar: &DynArena['=a], k: &'=a mut Holder) i64 { *ar[k].r } //~ ErrorKeyBorrow
+
+fn main() {
+  let b = make();
+  printInt(look(&b.ar, b.h)); //~ ErrorCallEscape
+  printStr("\n");
+}
