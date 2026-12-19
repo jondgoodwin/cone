@@ -42,7 +42,7 @@
 // (the immediate 4 and on selects a light's view, whose matrix is the shadow
 // parameters' 'localView'), looked up through the same comparison sampler.
 
-// The most cascades
+/// The most cascades.
 pub const MAX_CASCADES = 4u32;
 
 // The bytes of shadowparams.slang's ShadowParams: the sun's part, which
@@ -63,86 +63,99 @@ const CASTER_PBR_CUT_SKINNED = 6u32;
 const CASTER_SWAY = 7u32;
 const CASTER_SWAY_CUT = 8u32;
 
-// How the sun's shadows are made: a quality tier is a settings value
-// ('high', 'medium', 'low', the last for an integrated GPU), and the cascades
-// and the map's size are the cost. 'Renderer.setShadows' takes it.
+/// How the sun's shadows are made: a quality tier is a settings value
+/// (`high`, `medium`, `low`, the last for an integrated GPU), and the cascades
+/// and the map's size are the cost. `Renderer.setShadows` takes it.
 pub struct ShadowSettings {
+  /// Whether the sun casts shadows. It is off by default.
   pub enabled: bool = false;
-  // How many cascades (1 to 4) and the side of each one's map, in texels
-  // (the map is a square texture array of 'cascades' layers of 32-bit depth:
-  // 4 x 2048 x 2048 is 64 MB)
+  /// How many cascades (1 to 4) and the side of each one's map, in texels
+  /// (the map is a square texture array of `cascades` layers of 32-bit depth:
+  /// 4 x 2048 x 2048 is 64 MB).
   pub cascades: u32 = 4u32;
+  /// The side of each cascade's map, in texels.
   pub mapSize: u32 = 2048u32;
-  // How far from the camera shadows reach, in the camera's units (cut to the
-  // camera's far plane); beyond it, and the last tenth before it, they fade
+  /// How far from the camera shadows reach, in the camera's units (cut to the
+  /// camera's far plane); beyond it, and the last tenth before it, they fade.
   pub distance: f32 = 120.;
-  // The practical split scheme's blend of the logarithmic split (1) and the
-  // uniform one (0)
+  /// The practical split scheme's blend of the logarithmic split (1) and the
+  /// uniform one (0).
   pub splitLambda: f32 = 0.75;
-  // The share of a cascade's length, at its far end, over which it blends
-  // into the next
+  /// The share of a cascade's length, at its far end, over which it blends
+  /// into the next.
   pub blend: f32 = 0.15;
-  // The filter: taps (1 to 16) over a disk of 'pcfRadius' texels; each tap is
-  // the hardware's four-texel comparison, so even 4 taps give a soft edge
+  /// The filter: taps (1 to 16) over a disk of `pcfRadius` texels; each tap is
+  /// the hardware's four-texel comparison, so even 4 taps give a soft edge.
   pub pcfTaps: u32 = 12u32;
+  /// The radius, in texels, of the disk the filter's taps are spread over.
   pub pcfRadius: f32 = 1.5;
-  // The constant depth bias and the normal offset, in texels of the cascade
-  // the point is in (so they hold at any map size)
+  /// The constant depth bias and the normal offset, in texels of the cascade
+  /// the point is in (so they hold at any map size).
   pub bias: f32 = 1.0;
+  /// How far, in texels of the cascade, a point is moved along its normal before the map is read.
   pub normalOffset: f32 = 1.5;
-  // The casters' rasterizer slope-scaled depth bias
+  /// The casters' rasterizer slope-scaled depth bias.
   pub slopeBias: f32 = 1.5;
-  // How far towards the sun from a cascade's slice a caster is still drawn
-  // (a tall tree outside the slice that shades it): the cascade's near plane
-  // lies that far back, and casters in front of it are held at it
+  /// How far towards the sun from a cascade's slice a caster is still drawn
+  /// (a tall tree outside the slice that shades it): the cascade's near plane
+  /// lies that far back, and casters in front of it are held at it.
   pub casterDistance: f32 = 150.;
-  // Snap each cascade's window to whole texels (off only to see why it is on)
+  /// Snap each cascade's window to whole texels (off only to see why it is on).
   pub stabilize: bool = true;
-  // Metres added to every cascade's sphere, so a second camera that many metres from the first (a headset's other eye,
-  // sharing these maps through 'Renderer.shadowShare') lies inside the windows too. It applies in every share mode,
-  // EyeShare.Own included: the default 0 changes nothing, and a grow the caller sets is always honoured
+  /// Metres added to every cascade's sphere, so a second camera that many metres from the first (a headset's other eye,
+  /// sharing these maps through `Renderer.shadowShare`) lies inside the windows too. It applies in every share mode,
+  /// EyeShare.Own included: the default 0 changes nothing, and a grow the caller sets is always honoured.
   pub grow: f32 = 0.;
 
-  // Shadows off: the other fields are left as they are
+  /// Shadows off: the other fields are left as they are.
   pub fn off() ShadowSettings { ShadowSettings() }
 
-  // 4 cascades of 2048, 16 taps: for a discrete GPU
+  /// 4 cascades of 2048, 16 taps: for a discrete GPU.
   pub fn high() ShadowSettings {
     ShadowSettings(enabled: true, cascades: 4u32, mapSize: 2048u32, pcfTaps: 16u32, pcfRadius: 1.5)
   }
 
-  // 3 cascades of 1536, 8 taps
+  /// 3 cascades of 1536, 8 taps.
   pub fn medium() ShadowSettings {
     ShadowSettings(enabled: true, cascades: 3u32, mapSize: 1536u32, pcfTaps: 8u32, pcfRadius: 1.5)
   }
 
-  // 2 cascades of 1024, 4 taps: for an integrated GPU
+  /// 2 cascades of 1024, 4 taps: for an integrated GPU.
   pub fn low() ShadowSettings {
     ShadowSettings(enabled: true, cascades: 2u32, mapSize: 1024u32, pcfTaps: 4u32, pcfRadius: 1.25,
       distance: 60.)
   }
 }
 
-// The cascades of one frame: for each, its matrix (world coordinates to the
-// sun's clip space: x and y from -1 to 1 across the map, depth 0 at the near
-// plane to 1 at the far) and what the receiver and the casters need to know
-// about it
+/// The cascades of one frame: for each, its matrix (world coordinates to the
+/// sun's clip space: x and y from -1 to 1 across the map, depth 0 at the near
+/// plane to 1 at the far) and what the receiver and the casters need to know
+/// about it.
 pub struct CascadeSet {
+  /// How many cascades there are.
   pub count: u32;
+  /// Each cascade's view-projection matrix.
   pub matrices: Array[Mat4, 4];
-  pub splitFar: Array[f32, 4];     // the view depth at which each ends
-  pub splitNear: Array[f32, 4];    // and where it begins (a little before the one before ends)
-  pub texelWorld: Array[f32, 4];   // the world length of one of its texels
-  pub depthRange: Array[f32, 4];   // the world length of its depth, 0 to 1
-  pub bandLen: Array[f32, 4];      // the length of the band at its end where it blends into the next
-  pub radius: Array[f32, 4];       // half the width of its window, in world length
-  pub centers: Array[Vec3, 4];     // the centre of the sphere its slice is fitted to (before snapping)
+  /// The view depth at which each ends.
+  pub splitFar: Array[f32, 4];
+  /// And where it begins (a little before the one before ends).
+  pub splitNear: Array[f32, 4];
+  /// The world length of one of its texels.
+  pub texelWorld: Array[f32, 4];
+  /// The world length of its depth, 0 to 1.
+  pub depthRange: Array[f32, 4];
+  /// The length of the band at its end where it blends into the next.
+  pub bandLen: Array[f32, 4];
+  /// Half the width of its window, in world length.
+  pub radius: Array[f32, 4];
+  /// The centre of the sphere its slice is fitted to (before snapping).
+  pub centers: Array[Vec3, 4];
 }
 
-// The ends of 'count' cascades (1 to 4) between 'near' and 'far' by the
-// practical split scheme: the cascade i (1 to count) ends at
-// lambda n (f / n)^(i / count) + (1 - lambda) (n + (f - n) i / count); the
-// last at 'far' exactly. The unused entries are 'far'.
+/// The ends of `count` cascades (1 to 4) between `near` and `far` by the
+/// practical split scheme: the cascade i (1 to count) ends at
+/// lambda n (f / n)^(i / count) + (1 - lambda) (n + (f - n) i / count); the
+/// last at `far` exactly. The unused entries are `far`.
 pub fn cascadeSplits(near: f32, far: f32, count: u32, lambda: f32) Array[f32, 4] {
   var ends = Array[f32, 4]() <- fill far;
   var i = 1u32;
@@ -157,15 +170,15 @@ pub fn cascadeSplits(near: f32, far: f32, count: u32, lambda: f32) Array[f32, 4]
   ends
 }
 
-// The least sphere about the slice of a perspective frustum between the view
-// depths 'a' and 'b' (a < b), the frustum's tan(half the vertical field) 'tanY'
-// and its 'aspect': its centre is on the axis at the depth returned in
-// 'center', its radius the return value. With k^2 = tanY^2 (1 + aspect^2)
-// (the corner of the slice at depth 1, squared, less 1), a centre at depth t
-// is as far from a near corner as sqrt(a^2 k^2 + (t - a)^2) and from a far
-// one as sqrt(b^2 k^2 + (b - t)^2); equal when t = (a + b)(1 + k^2) / 2, but
-// the centre may not pass the far plane (a long thin slice is bounded by its
-// far corners, the sphere about them centred on the far plane).
+/// The least sphere about the slice of a perspective frustum between the view
+/// depths `a` and `b` (a < b), the frustum's tan(half the vertical field) `tanY`
+/// and its `aspect`: its centre is on the axis at the depth returned in
+/// `center`, its radius the return value. With k^2 = tanY^2 (1 + aspect^2)
+/// (the corner of the slice at depth 1, squared, less 1), a centre at depth t
+/// is as far from a near corner as sqrt(a^2 k^2 + (t - a)^2) and from a far
+/// one as sqrt(b^2 k^2 + (b - t)^2); equal when t = (a + b)(1 + k^2) / 2, but
+/// the centre may not pass the far plane (a long thin slice is bounded by its
+/// far corners, the sphere about them centred on the far plane).
 pub fn sliceSphere(a: f32, b: f32, tanY: f32, aspect: f32, center: &uni f32) f32 {
   let k2 = tanY * tanY * (1. + aspect * aspect);
   var t = 0.5 * (a + b) * (1. + k2);
@@ -175,12 +188,12 @@ pub fn sliceSphere(a: f32, b: f32, tanY: f32, aspect: f32, center: &uni f32) f32
 }
 
 
-// The cascades for 'camera' drawing into a target 'aspect' wide for each
-// unit high, lit by a sun travelling along 'sunDirection' (unit length), as
-// 's' says. The sun's view has no roll of its own: its up is the world's y
-// (or x, for a sun straight down), so a cascade's window depends on the
-// camera's position and the light, and the radius on the field of view and
-// the splits alone.
+/// The cascades for `camera` drawing into a target `aspect` wide for each
+/// unit high, lit by a sun travelling along `sunDirection` (unit length), as
+/// `s` says. The sun's view has no roll of its own: its up is the world's y
+/// (or x, for a sun straight down), so a cascade's window depends on the
+/// camera's position and the light, and the radius on the field of view and
+/// the splits alone.
 pub fn computeCascades(camera: &Camera, aspect: f32, sunDirection: Vec3, s: &ShadowSettings) CascadeSet {
   var count = s.cascades;
   if count < 1u32 { count = 1u32; }
@@ -298,27 +311,41 @@ fn shadowParamsFloats(set: &CascadeSet, s: &ShadowSettings, forward: Vec3, enabl
   out
 }
 
-// What draws into the shadow map: the three shader modules, the three
-// pipeline layouts (the caster group, and with it the lit or the physically
-// based material's group) and the pipelines, depth only
+/// What draws into the shadow map: the three shader modules, the three
+/// pipeline layouts (the caster group, and with it the lit or the physically
+/// based material's group) and the pipelines, depth only.
 pub struct ShadowCasters {
+  /// The shader module that draws opaque casters.
   pub shaderCast: ShaderModule;
+  /// The shader module that draws casters of lit materials that are cut out.
   pub shaderCutLit: ShaderModule;
+  /// The shader module that draws casters of PBR materials that are cut out.
   pub shaderCutPbr: ShaderModule;
-  pub layoutOpaque: PipelineLayout;     // the caster group; the cascade as the immediate
-  pub layoutLit: PipelineLayout;        // and the lit material's group
-  pub layoutPbr: PipelineLayout;        // and the physically based material's
+  /// The caster group; the cascade as the immediate.
+  pub layoutOpaque: PipelineLayout;
+  /// And the lit material's group.
+  pub layoutLit: PipelineLayout;
+  /// And the physically based material's.
+  pub layoutPbr: PipelineLayout;
+  /// The pipeline that draws opaque casters.
   pub opaque: RenderPipeline;
+  /// The pipeline that draws opaque skinned casters.
   pub opaqueSkinned: RenderPipeline;
+  /// The pipeline that draws casters of lit materials that are cut out.
   pub litCut: RenderPipeline;
+  /// The pipeline that draws skinned casters of lit materials that are cut out.
   pub litCutSkinned: RenderPipeline;
+  /// The pipeline that draws casters of PBR materials that are cut out.
   pub pbrCut: RenderPipeline;
+  /// The pipeline that draws skinned casters of PBR materials that are cut out.
   pub pbrCutSkinned: RenderPipeline;
+  /// The pipeline that draws opaque casters that sway.
   pub sway: RenderPipeline;
+  /// The pipeline that draws casters that sway and are cut out.
   pub swayCut: RenderPipeline;
 
-  // The pipelines, their rasterizer adding 'slopeBias' times a triangle's
-  // depth slope (D3D's and Vulkan's slope-scaled bias) to its depths
+  /// The pipelines, their rasterizer adding `slopeBias` times a triangle's
+  /// depth slope (D3D's and Vulkan's slope-scaled bias) to its depths.
   pub fn create(device: &uni Device, casterLayout: &BindGroupLayout, materialLayout: &BindGroupLayout,
       pbrMaterialLayout: &BindGroupLayout, slopeBias: f32) ShadowCasters {
     var shaderCast = device.createShaderModule(&SHADOWCAST_SPIRV);
@@ -406,33 +433,45 @@ pub struct ShadowCasters {
       opaqueSkinned, litCut, litCutSkinned, pbrCut, pbrCutSkinned, sway, swayCut)
   }
 
+  /// Whether the casters' pipelines were all made.
   pub fn isValid(self: &) bool {
     opaque.isValid() && opaqueSkinned.isValid() && litCut.isValid() && litCutSkinned.isValid()
       && pbrCut.isValid() && pbrCutSkinned.isValid() && sway.isValid() && swayCut.isValid()
   }
 }
 
-// The sun's shadow state of a renderer: the settings, the parameters'
-// uniform buffer (frame group binding 4), the map (a depth texture array, a
-// layer a cascade; one 1 x 1 layer while shadows are off), the comparison
-// sampler, the casters' group (the frame's buffers again, without the map)
-// and the casters
+/// The sun's shadow state of a renderer: the settings, the parameters'
+/// uniform buffer (frame group binding 4), the map (a depth texture array, a
+/// layer a cascade; one 1 x 1 layer while shadows are off), the comparison
+/// sampler, the casters' group (the frame's buffers again, without the map)
+/// and the casters.
 pub struct ShadowState {
+  /// The settings the shadows are made with.
   pub settings: ShadowSettings;
+  /// The uniform buffer the cascades and the filter are written to.
   pub params: Buffer;
+  /// The comparison sampler the map is read with.
   pub sampler: Sampler;
+  /// The depth texture array of the cascades, a layer each.
   pub map: Texture;
+  /// The bind group layout of the casters' group.
   pub casterLayout: BindGroupLayout;
+  /// The bind group the casters are drawn with.
   pub casterGroup: BindGroup;
+  /// The casters' shaders and pipelines.
   pub casters: ShadowCasters;
-  pub cascades: CascadeSet;         // the last frame's
-  pub drawCalls: u32;               // how many draws the last frame's shadow passes made
-  pub triangles: u64;               // and how many triangles they drew
-  pub passes: u32;                  // and how many passes (one a cascade)
+  /// The last frame's.
+  pub cascades: CascadeSet;
+  /// How many draws the last frame's shadow passes made.
+  pub drawCalls: u32;
+  /// And how many triangles they drew.
+  pub triangles: u64;
+  /// And how many passes (one a cascade).
+  pub passes: u32;
 
-  // The state with shadows off: the stand-in map, the layouts and pipelines
-  // (made once; 'frameUniforms', 'instances', 'bones' and 'boneBases' are the
-  // renderer's frame group's)
+  /// The state with shadows off: the stand-in map, the layouts and pipelines
+  /// (made once; `frameUniforms`, `instances`, `bones` and `boneBases` are the
+  /// renderer's frame group's).
   pub fn create(device: &uni Device, materialLayout: &BindGroupLayout, pbrMaterialLayout: &BindGroupLayout,
       frameUniforms: &Buffer, instances: &Buffer, bones: &Buffer, boneBases: &Buffer) ShadowState {
     let settings = ShadowSettings();
@@ -464,18 +503,19 @@ pub struct ShadowState {
     ShadowState(settings, params, sampler, map, casterLayout, casterGroup, casters, cascades, 0u32, 0u64, 0u32)
   }
 
+  /// Whether the map, the buffer and the casters were made.
   pub fn isValid(self: &) bool {
     params.isValid() && sampler.isValid() && map.isValid() && casterGroup.isValid() && casters.isValid()
   }
 
-  // A view of the whole map as an array, what the frame group binds
+  /// A view of the whole map as an array, what the frame group binds.
   pub fn arrayView(self: &) TextureView {
     let desc = TextureViewDescriptor(dimension: TEXTURE_VIEW_DIMENSION_2D_ARRAY);
     map.createViewWith(&desc)
   }
 
-  // The casters' group made again, after one of the frame's buffers was
-  // replaced
+  /// The casters' group made again, after one of the frame's buffers was
+  /// replaced.
   pub fn remakeCasterGroup(self: &uni, device: &uni Device, frameUniforms: &Buffer, instances: &Buffer, bones: &Buffer,
       boneBases: &Buffer) {
     let entries = [BindGroupEntry.buffer(0u32, frameUniforms), BindGroupEntry.buffer(1u32, instances),
@@ -483,8 +523,8 @@ pub struct ShadowState {
     casterGroup = device.createBindGroup(&casterLayout, &entries);
   }
 
-  // The map made again: 'layers' layers of 'size' square, or, for 0 layers,
-  // the 1 x 1 stand-in
+  /// The map made again: `layers` layers of `size` square, or, for 0 layers,
+  /// the 1 x 1 stand-in.
   pub fn remakeMap(self: &uni, device: &uni Device, size: u32, layers: u32) {
     var side = size;
     var count = layers;

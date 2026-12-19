@@ -69,6 +69,7 @@ fn log2Floor(n: u32) u32 {
   l
 }
 
+/// The depth pyramid and the GPU culling built on it.
 pub struct HiZ {
   shader: ShaderModule;
   cullLayout: BindGroupLayout;
@@ -79,9 +80,13 @@ pub struct HiZ {
   buildPipelineLayout: PipelineLayout;
   level0Pipeline: ComputePipeline;
   reducePipeline: ComputePipeline;
-  pub pyramid: Texture;             // the farthest depth, level 0 a power of two a side
+  /// The farthest depth, level 0 a power of two a side.
+  pub pyramid: Texture;
+  /// The width of the pyramid's level 0, a power of two.
   pub levelWidth: u32;
+  /// The height of the pyramid's level 0, a power of two.
   pub levelHeight: u32;
+  /// How many levels the pyramid has.
   pub levels: u32;
   buildGroups: List[BindGroup];     // a dispatch a level: the depth, the level written, the level read
   depthKey: TextureView;            // the depth view they were made for
@@ -100,19 +105,32 @@ pub struct HiZ {
   group1: BindGroup;
   groupKey: u64;
   buffersGen: u32;
-  pub prevViewProjection: Mat4;     // the camera the pyramid was made with
-  pub valid: bool;                  // whether the pyramid holds a frame
-  pub sourceData: List[f32];        // this frame's candidates, gathered on the CPU
+  /// The camera the pyramid was made with.
+  pub prevViewProjection: Mat4;
+  /// Whether the pyramid holds a frame.
+  pub valid: bool;
+  /// This frame's candidates, gathered on the CPU.
+  pub sourceData: List[f32];
+  /// This frame's candidates' boxes, batches and words, gathered on the CPU for upload.
   pub candidateData: List[u32];
+  /// This frame's batches, gathered on the CPU for upload.
   pub batchData: List[u32];
+  /// The indirect draws of the first pass, as the CPU lays them out for upload.
   pub argData0: List[u32];
+  /// The indirect draws of the second pass, as the CPU lays them out for upload.
   pub argData1: List[u32];
+  /// How many candidates this frame has.
   pub candidateCount: u32;
+  /// How many batches this frame has.
   pub batchCount: u32;
+  /// How many draws this frame has.
   pub drawCount: u32;
-  pub passed0: u32;                 // what the last frame's two passes passed (read by 'readStats')
+  /// What the last frame's two passes passed (read by `readStats`).
+  pub passed0: u32;
+  /// How many candidates the second pass passed in the last frame (see `readStats`).
   pub passed1: u32;
 
+  /// Make the pyramid and its buffers on `device` for a target of `width` x `height`. Check `isValid`.
   pub fn create(device: &uni Device, instances: &Buffer, boneBases: &Buffer, width: u32, height: u32) HiZ {
     var shader = device.createShaderModule(&HIZ_SPIRV);
     let cullEntries = [
@@ -180,12 +198,13 @@ pub struct HiZ {
       List[u32](), 0u32, 0u32, 0u32, 0u32, 0u32)
   }
 
+  /// Whether the pyramid's GPU objects were all made.
   pub fn isValid(self: &) bool {
     cullPipeline.isValid() && finalizePipeline.isValid() && level0Pipeline.isValid() && reducePipeline.isValid()
       && group0.isValid() && group1.isValid() && pyramid.isValid()
   }
 
-  // A frame's gathering begins: nothing is a candidate yet
+  /// A frame's gathering begins: nothing is a candidate yet.
   pub fn beginFrame(self: &uni) {
     sourceData.clear();
     candidateData.clear();
@@ -197,9 +216,9 @@ pub struct HiZ {
     drawCount = 0u32;
   }
 
-  // A batch that can be culled: its survivors go to 'dest0' in the first
-  // draw and 'dest1' in the second; one indirect draw a group of 'mesh'.
-  // Gives its place in the batch table.
+  /// A batch that can be culled: its survivors go to `dest0` in the first
+  /// draw and `dest1` in the second; one indirect draw a group of `mesh`.
+  /// Gives its place in the batch table.
   pub fn addBatch(self: &uni, dest0: u32, dest1: u32, mesh: &GpuMesh) u32 {
     let index = batchCount;
     batchData.push(dest0);
@@ -226,8 +245,8 @@ pub struct HiZ {
     index
   }
 
-  // A candidate of batch 'batch': its box (centre, half size), its instance
-  // (the model matrix and tint as the instance buffer holds them) and its word
+  /// A candidate of batch `batch`: its box (centre, half size), its instance
+  /// (the model matrix and tint as the instance buffer holds them) and its word.
   pub fn addCandidate(self: &uni, batch: u32, center: Vec3, half: Vec3, model: &Mat4, tint: Color, word: u32) {
     candidateData.push(bitsOf(center.x));
     candidateData.push(bitsOf(center.y));
@@ -249,8 +268,8 @@ pub struct HiZ {
     candidateCount = candidateCount + 1u32;
   }
 
-  // The size a pyramid for a depth buffer of 'width' by 'height' has, made
-  // again if the depth buffer's size changed
+  /// The size a pyramid for a depth buffer of `width` by `height` has, made
+  /// again if the depth buffer's size changed.
   pub fn ensurePyramid(self: &uni, device: &uni Device, width: u32, height: u32) {
     let w = floorPow2(width);
     let h = floorPow2(height);
@@ -277,10 +296,10 @@ pub struct HiZ {
     true
   }
 
-  // Upload this frame's candidates, batches and draws, clear the counters and
-  // write the passes' parameters: 'viewProjection' is this frame's camera,
-  // 'instances' and 'boneBases' the renderer's buffers the survivors are
-  // copied into ('instanceCapacity' says when they were made again)
+  /// Upload this frame's candidates, batches and draws, clear the counters and
+  /// write the passes' parameters: `viewProjection` is this frame's camera,
+  /// `instances` and `boneBases` the renderer's buffers the survivors are
+  /// copied into (`instanceCapacity` says when they were made again).
   pub fn upload(self: &uni, device: &uni Device, instances: &Buffer, boneBases: &Buffer, instanceCapacity: u32,
       viewProjection: &Mat4) {
     let n = u64.from(candidateCount);
@@ -347,8 +366,8 @@ pub struct HiZ {
     device.queue.writeBuffer(buffer, 0u64, &words as *u8, HIZ_UNIFORM_BYTES);
   }
 
-  // The first pass: test every candidate against the last frame's pyramid
-  // and copy the passing ones to the first draw's places
+  /// The first pass: test every candidate against the last frame's pyramid
+  /// and copy the passing ones to the first draw's places.
   pub fn recordFirst(self: &uni, encoder: &uni CommandEncoder) {
     var pass = encoder.beginComputePass();
     pass.setPipeline(&cullPipeline);
@@ -359,8 +378,8 @@ pub struct HiZ {
     pass.end();
   }
 
-  // Make the pyramid of the depth just drawn ('depth', 'width' by 'height'),
-  // then the second pass: test the flagged candidates against it
+  /// Make the pyramid of the depth just drawn (`depth`, `width` by `height`),
+  /// then the second pass: test the flagged candidates against it.
   pub fn recordSecond(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, depth: &TextureView, width: u32, height: u32) {
     // The build's groups, for this depth view
     if buildGroups.len() != usize.from(levels) || !depthKey.sameView(depth) {
@@ -404,13 +423,13 @@ pub struct HiZ {
     pass.end();
   }
 
-  // The camera this frame's pyramid was made with, for the next frame's first pass
+  /// The camera this frame's pyramid was made with, for the next frame's first pass.
   pub fn finishFrame(self: &uni, viewProjection: &Mat4) {
     prevViewProjection = *viewProjection;
     valid = true;
   }
 
-  // Copy the counters for 'readStats' (after the frame is done)
+  /// Copy the counters for `readStats` (after the frame is done).
   pub fn copyStats(self: &uni, device: &uni Device, encoder: &uni CommandEncoder) {
     let bytes = 2u64 * u64.from(batchCount) * 4u64;
     if bytes == 0u64 { return; }
@@ -422,8 +441,8 @@ pub struct HiZ {
     encoder.copyBufferToBuffer(&work, 0u64, &readback, 0u64, bytes);
   }
 
-  // What the passes of the last frame that copied its counters passed, once the
-  // GPU is done with it (the device idle): instances drawn by the first draw and by the second
+  /// What the passes of the last frame that copied its counters passed, once the
+  /// GPU is done with it (the device idle): instances drawn by the first draw and by the second.
   pub fn readStats(self: &uni) {
     let words = readback.mappedRange() as *u32;
     let b = usize.from(batchCount);
