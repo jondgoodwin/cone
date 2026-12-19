@@ -411,7 +411,9 @@ pub struct Base64Decoder {
       // is left to the general path below, which says what is wrong with it
       if self.count == 0u32 && !self.sealed && !self.skipWhitespace && i + 4usize <= chunk.len {
         let values: &Array[u8] = if self.urlSafe { &urlValues } else { &stdValues };
-        out.reserve((chunk.len - i) / 4usize * 3usize);
+        // The bytes are made in a block on the stack and appended a block at a time
+        var block = Array[u8, 768]() <- fill 0u8;
+        var n = 0usize;
         var j = i;
         while j + 4usize <= chunk.len {
           let a = values[usize.from(chunk[j])];
@@ -420,11 +422,17 @@ pub struct Base64Decoder {
           let d = values[usize.from(chunk[j + 3usize])];
           if (a | b | c | d) > 63u8 { break; }
           let v = (u32.from(a) << 18u32) | (u32.from(b) << 12u32) | (u32.from(c) << 6u32) | u32.from(d);
-          out.push(u8.from(v >> 16u32));
-          out.push(u8.from((v >> 8u32) & 255u32));
-          out.push(u8.from(v & 255u32));
+          block[n] = u8.from(v >> 16u32);
+          block[n + 1usize] = u8.from((v >> 8u32) & 255u32);
+          block[n + 2usize] = u8.from(v & 255u32);
+          n = n + 3usize;
           j = j + 4usize;
+          if n == 768usize {
+            out.appendSlice(block.slice(0usize, n));
+            n = 0usize;
+          }
         }
+        if n > 0usize { out.appendSlice(block.slice(0usize, n)); }
         if j > i {
           self.offset = self.offset + (j - i);
           self.lastData = self.offset - 1usize;

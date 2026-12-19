@@ -173,15 +173,23 @@ pub struct HexDecoder {
       // Whole pairs of digits, with no digit held and no whitespace to pass over: two table
       // reads a pair, and a pair with a non-digit in it is left to the general path
       if !self.hasHigh && !self.skipWhitespace && i + 2usize <= chunk.len {
-        out.reserve((chunk.len - i) / 2usize);
+        // The bytes are made in a block on the stack and appended a block at a time
+        var block = Array[u8, 512]() <- fill 0u8;
+        var n = 0usize;
         var j = i;
         while j + 2usize <= chunk.len {
           let h = nibbleValues[usize.from(chunk[j])];
           let l = nibbleValues[usize.from(chunk[j + 1usize])];
           if (h | l) > 15u8 { break; }
-          out.push((h << 4u8) | l);
+          block[n] = (h << 4u8) | l;
+          n = n + 1usize;
           j = j + 2usize;
+          if n == 512usize {
+            out.appendSlice(block.slice(0usize, n));
+            n = 0usize;
+          }
         }
+        if n > 0usize { out.appendSlice(block.slice(0usize, n)); }
         self.offset = self.offset + (j - i);
         i = j;
         if i >= chunk.len { break; }
