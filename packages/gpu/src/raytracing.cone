@@ -39,41 +39,51 @@ struct AccelerationStructureBackend {
   handle: vulkan.AccelerationStructureKHR;
 }
 
-// One instance of a top-level structure: a bottom-level structure placed in the world. 64 bytes,
-// the layout the GPU reads (VkAccelerationStructureInstanceKHR).
+/// One instance of a top-level structure: a bottom-level structure placed in the world. It is 64
+/// bytes, the layout the GPU reads (VkAccelerationStructureInstanceKHR).
 pub struct AccelerationStructureInstance {
-  // The object-to-world transform, a 3 x 4 matrix in rows
+  /// The object-to-world transform, a 3 x 4 matrix in rows.
   pub transform: Array[f32, 12];
-  // The custom index (low 24 bits; a shader reads it back from the hit) and the visibility mask (high 8: a ray
-  // with a mask that shares no bit with it misses the instance)
+  /// The custom index in the low 24 bits, which a shader reads back from the hit, and the
+  /// visibility mask in the high 8: a ray whose mask shares no bit with it misses the instance.
   pub indexAndMask: u32;
-  // The flags in the high 8 bits (INSTANCE_FLAG_...), the low 24 unused
+  /// The `INSTANCE_FLAG_` bits in the high 8 bits; the low 24 are unused.
   pub flags: u32;
-  // The bottom-level structure's 'address'
+  /// The `address` of the bottom-level structure.
   pub structure: u64;
 }
 
-pub const INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE = 0x1u32;   // both faces of a triangle are hit
+/// Both faces of a triangle are hit.
+pub const INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE = 0x1u32;
+/// Every triangle of the instance is treated as opaque.
 pub const INSTANCE_FLAG_FORCE_OPAQUE = 0x4u32;
+/// The size of an `AccelerationStructureInstance` in bytes.
 pub const ACCELERATION_STRUCTURE_INSTANCE_BYTES = 64u64;
 
-// An acceleration structure: what rays are cast into
+/// An acceleration structure: what rays are cast into.
 pub struct AccelerationStructure {
   backend: AccelerationStructureBackend;
   storage: Buffer;                  // the memory it lives in
-  pub scratch: Buffer;              // the memory a build works in; given back with 'queue.releaseBuffer' once built, for a bottom level
-  pub instances: Buffer;            // a top level's instances (not a bottom level's)
-  pub address: u64;                 // its device address, which an instance refers to it by
+  /// The memory a build works in; for a bottom level it is given back with `queue.releaseBuffer`
+  /// once built.
+  pub scratch: Buffer;
+  /// A top level's buffer of instances; a bottom level has none.
+  pub instances: Buffer;
+  /// Its device address, which an instance refers to it by.
+  pub address: u64;
+  /// Whether it is a top-level structure, as opposed to a bottom-level one.
   pub top: bool;
-  pub capacity: u32;                // triangles (bottom level) or most instances (top level)
+  /// The triangles it holds (bottom level) or the most instances it holds (top level).
+  pub capacity: u32;
   inputAddress: u64;                // bottom: the positions' address; top: the instances'
   indexAddress: u64;
   scratchAddress: u64;
   vertexCount: u32;
 
+  /// Whether the structure was made.
   pub fn isValid(self: &) bool { backend.handle.h != 0u64 }
 
-  // No structure: what a field holds before one is made for it (not valid)
+  /// Answers no structure, what a field holds before one is made for it; it is not valid.
   pub fn none() AccelerationStructure {
     AccelerationStructure(AccelerationStructureBackend(0usize as vulkan.Device, noDevFns(), vulkan.RayFns(),
       vulkan.AccelerationStructureKHR(0u64)), Buffer.none(), Buffer.none(), Buffer.none(), 0u64, false, 0u32, 0u64, 0u64,

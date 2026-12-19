@@ -41,9 +41,9 @@ fn textureFormat(vkFormat: u32) u32 {
   TEXTURE_FORMAT_UNDEFINED
 }
 
-// A texture format's VkFormat value (0, VK_FORMAT_UNDEFINED, when the layer
-// has no such format), for a runtime that speaks in Vulkan's formats: OpenXR
-// lists the swapchain formats it offers as VkFormat values
+/// Answers a texture format's VkFormat value, or 0 (VK_FORMAT_UNDEFINED) when the layer has no such
+/// format, for a runtime that speaks in Vulkan's formats: OpenXR lists the swapchain formats it
+/// offers as VkFormat values.
 pub fn vulkanFormatOf(format: u32) u32 { vkFormat(format) }
 
 // The aspect of a view of 'vkFormat': depth, or color
@@ -105,27 +105,27 @@ struct BufferBackend {
   coherent: bool;   // mapped memory needing no invalidate before the CPU reads it
 }
 
-// A buffer of bytes the GPU reads or writes
+/// A buffer of bytes the GPU reads or writes.
 pub struct Buffer {
   backend: BufferBackend;
+  /// The size of the buffer in bytes.
   pub size: u64;
+  /// The `BUFFER_USAGE_` bits the buffer was made with.
   pub usage: u32;
 
+  /// Whether the buffer was made.
   pub fn isValid(self: &) bool { backend.memory.h != 0u64 }
 
-  // No buffer: what a field holds before a buffer is made for it (not valid)
+  /// Answers no buffer, what a field holds before a buffer is made for it; it is not valid.
   pub fn none() Buffer {
     Buffer(BufferBackend(0usize as vulkan.Device, noDevFns(), vulkan.Buffer(0u64), vulkan.DeviceMemory(0u64), nullp(),
       true), 0u64, 0u32)
   }
 
-  // Its bytes, for a buffer the CPU maps (MAP_READ or MAP_WRITE); null for
-  // any other. What the GPU wrote is there once the frame that wrote it is
-  // done ('device.waitIdle', or FRAMES_IN_FLIGHT frames later). A buffer the
-  // CPU only reads is in cached memory where the GPU has it (see gpu.cone,
-  // Memory); where that memory is not coherent, each call makes the mapping
-  // current (vkInvalidateMappedMemoryRanges), so ask for it once the GPU is
-  // done, and read through what it answers.
+  /// Answers the buffer's bytes for a buffer the CPU maps (`MAP_READ` or `MAP_WRITE`), and null for
+  /// any other. What the GPU wrote is there once the frame that wrote it is done
+  /// (`device.waitIdle`, or `FRAMES_IN_FLIGHT` frames later). Ask for it once the GPU is done, and
+  /// read through what it answers.
   pub fn mappedRange(self: &) *u8 {
     if !backend.coherent && (backend.mapped as usize) != 0usize {
       let range = vulkan.MappedMemoryRange(memory: backend.memory);
@@ -135,12 +135,10 @@ pub struct Buffer {
     backend.mapped
   }
 
-  // Its bytes as an array of 'size' bytes, for a buffer the CPU maps; an empty
-  // array for any other. Read-only, and it borrows the buffer, so it cannot
-  // outlive it. As with 'mappedRange' (which it calls, so the mapping is made
-  // current), what the GPU wrote is there only once the frame that wrote it is
-  // done ('device.waitIdle', or FRAMES_IN_FLIGHT frames later): ask for it
-  // then, and read through what it answers.
+  /// Answers the buffer's bytes as an array of `size` bytes for a buffer the CPU maps, and an empty
+  /// array for any other. It is read-only and borrows the buffer, so it cannot outlive it. As with
+  /// `mappedRange`, ask for it once the frame that wrote the bytes is done, and read through what
+  /// it answers.
   pub fn mappedBytes(self: &) &Array[u8] {
     let p = mappedRange();
     // The one place a mapped range becomes an array: the length is the buffer's own size
@@ -160,29 +158,26 @@ pub struct Buffer {
 
 // ---- Fences ----
 
-// A fence of one submission's ('device.createFence', then
-// 'queue.submitSignalling' or 'queue.signal'), signalled once the GPU has
-// finished it and everything submitted before it. Unlike a frame's fence it
-// is never reset or reused, so a thread other than the device's may wait on
-// it ('waitSignalled'): Vulkan's fence wait asks no synchronization of its fences.
-// It declares Sendable, a promise taken on trust, for the device's handle
-// it holds. Its end waits for it, if it was submitted, and destroys it; it
-// must come before its Device's.
+/// A fence of one submission's (`device.createFence`, then `queue.submitSignalling` or
+/// `queue.signal`), signalled once the GPU has finished it and everything submitted before it.
+/// Unlike a frame's fence it is never reset or reused, so a thread other than the device's may wait
+/// on it with `waitSignalled`. It must be dropped before its `Device`; dropping it waits for the
+/// submission, if it was submitted.
 pub struct Fence is Move, Sendable {
   device: vulkan.Device;
   fns: DevFns;
   fence: vulkan.Fence;
   submitted: bool;
 
+  /// Whether the fence was made.
   pub fn isValid(self: &) bool { fence.h != 0u64 }
 
-  // Whether it was submitted ('submitSignalling', 'signal'), and so will
-  // be signalled
+  /// Whether the fence was submitted (`submitSignalling`, `signal`), and so will be signalled.
   pub fn isSubmitted(self: &) bool { submitted }
 
-  // Wait at most 'nanos' nanoseconds (0: not at all) for it to be
-  // signalled: whether it is. False at once for one never submitted, which
-  // nothing will signal.
+  /// Waits at most `nanos` nanoseconds (0 for not at all) for the fence to be signalled, and
+  /// answers whether it is. It answers false at once for a fence never submitted, which nothing
+  /// will signal.
   pub fn waitSignalled(self: &, nanos: u64) bool {
     if !submitted { return false; }
     var f = fence;
@@ -201,30 +196,41 @@ pub struct Fence is Move, Sendable {
 
 // ---- Textures ----
 
-// What 'createTexture' makes. A 2-D texture of several layers
-// ('depthOrArrayLayers'), square, six or a multiple of six of them, may be
-// seen as a cube ('createViewWith', TEXTURE_VIEW_DIMENSION_CUBE), as WebGPU's
-// may; 'mipLevelCount' levels of detail, each half the one before (at least
-// 1 x 1). A 3-D texture ('dimension' TEXTURE_DIMENSION_3D) is
-// 'depthOrArrayLayers' deep, and has no layers.
+/// What `createTexture` makes. A 2-D texture of several layers (`depthOrArrayLayers`), square, six
+/// or a multiple of six of them, may be seen as a cube (`createViewWith`,
+/// `TEXTURE_VIEW_DIMENSION_CUBE`), as WebGPU's may. A 3-D texture (`dimension`
+/// `TEXTURE_DIMENSION_3D`) is `depthOrArrayLayers` deep and has no layers.
 pub struct TextureDescriptor {
+  /// The width in texels.
   pub width: u32;
+  /// The height in texels.
   pub height: u32;
-  pub format: u32;                  // TEXTURE_FORMAT_...
-  pub usage: u32;                   // TEXTURE_USAGE_... OR-ed
+  /// The texel format, one of the `TEXTURE_FORMAT_` constants.
+  pub format: u32;
+  /// What the texture is used for, `TEXTURE_USAGE_` bits OR-ed together.
+  pub usage: u32;
+  /// The number of levels of detail, each half the one before, at least 1 x 1.
   pub mipLevelCount: u32 = 1u32;
+  /// The number of layers of a 2-D texture, or the depth of a 3-D one.
   pub depthOrArrayLayers: u32 = 1u32;
+  /// Whether the texture is 2-D or 3-D, `TEXTURE_DIMENSION_2D` or `TEXTURE_DIMENSION_3D`.
   pub dimension: u32 = TEXTURE_DIMENSION_2D;
 }
 
-// What 'createViewWith' makes: WebGPU's GPUTextureViewDescriptor. A count of
-// 0 is WebGPU's count left out: the rest of the levels; the rest of the
-// layers for an array, six for a cube, one for 2-D.
+/// What `createViewWith` makes: WebGPU's GPUTextureViewDescriptor. A count of 0 is WebGPU's count
+/// left out: the rest of the levels, and the rest of the layers for an array, six for a cube or one
+/// for 2-D.
 pub struct TextureViewDescriptor {
+  /// How the view is seen, one of the `TEXTURE_VIEW_DIMENSION_` constants.
   pub dimension: u32 = TEXTURE_VIEW_DIMENSION_2D;
+  /// The first level of detail the view has.
   pub baseMipLevel: u32 = 0u32;
+  /// The number of levels the view has; 0 for the rest.
   pub mipLevelCount: u32 = 0u32;
+  /// The first layer the view has.
   pub baseArrayLayer: u32 = 0u32;
+  /// The number of layers the view has; 0 for the rest of the layers for an array, six for a cube
+  /// or one for 2-D.
   pub arrayLayerCount: u32 = 0u32;
 }
 
@@ -257,32 +263,39 @@ struct ViewEntry {
   view: vulkan.ImageView;
 }
 
-// A texture: one the device made ('createTexture'), or a swapchain's, which
-// the swapchain owns (and its depth texture)
+/// A texture: one the device made (`createTexture`), or a swapchain's (and its depth texture),
+/// which the swapchain owns.
 pub struct Texture {
   backend: TextureBackend;
+  /// The width in texels.
   pub width: u32;
+  /// The height in texels.
   pub height: u32;
-  pub format: u32;                  // TEXTURE_FORMAT_...
-  pub usage: u32;                   // TEXTURE_USAGE_...
+  /// The texel format, one of the `TEXTURE_FORMAT_` constants.
+  pub format: u32;
+  /// What the texture is used for, `TEXTURE_USAGE_` bits OR-ed together.
+  pub usage: u32;
+  /// The number of levels of detail.
   pub mipLevelCount: u32 = 1u32;
+  /// The number of layers of a 2-D texture, or the depth of a 3-D one.
   pub depthOrArrayLayers: u32 = 1u32;
+  /// Whether the texture is 2-D or 3-D, `TEXTURE_DIMENSION_2D` or `TEXTURE_DIMENSION_3D`.
   pub dimension: u32 = TEXTURE_DIMENSION_2D;
 
+  /// Whether the texture was made.
   pub fn isValid(self: &) bool { backend.view.h != 0u64 }
 
-  // A view of the whole texture (made with it): 2-D, a 2-D array if it
-  // has several layers, or 3-D
+  /// Answers a view of the whole texture, made with it: 2-D, a 2-D array if it has several layers,
+  /// or 3-D.
   pub fn createView(self: &) TextureView {
     TextureView(backend, width, height, format)
   }
 
-  // A view of some of its levels and layers, as 'desc' says, seen as 2-D, a
-  // 2-D array or a cube (or, of a 3-D texture, some of its levels, 3-D);
-  // its width and height are its first level's. A
-  // render pass draws into a view of one level and one layer. The view is
-  // made once, the first time it is asked for, and kept as long as the
-  // texture (an invalid view if it cannot be made: check 'isValid').
+  /// Answers a view of some of the texture's levels and layers, as `desc` says, seen as 2-D, a 2-D
+  /// array or a cube (or, of a 3-D texture, some of its levels, 3-D). Its width and height are its
+  /// first level's. A render pass draws into a view of one level and one layer. The view is made
+  /// once, when first asked for, and kept as long as the texture; if it cannot be made the view is
+  /// invalid, so check `isValid`.
   pub fn createViewWith(self: &, desc: &TextureViewDescriptor) TextureView {
     var result = TextureView(backend, width, height, format);
     result.backend.view = vulkan.ImageView(0u64);
@@ -398,31 +411,37 @@ fn endViews(fns: &DevFns, device: vulkan.Device, cache: *ViewCache) {
   libc.free(cache as *u8);
 }
 
-// A view of a texture, which a render pass draws into, or a bind group
-// hands shaders to sample
+/// A view of a texture, which a render pass draws into or a bind group hands to shaders to sample.
 pub struct TextureView {
   backend: TextureBackend;
+  /// The width in texels of the view's first level.
   pub width: u32;
+  /// The height in texels of the view's first level.
   pub height: u32;
+  /// The texel format, one of the `TEXTURE_FORMAT_` constants.
   pub format: u32;
 
+  /// Whether the view was made.
   pub fn isValid(self: &) bool { backend.view.h != 0u64 }
 
-  // Whether this view and 'other' are one view of a texture: what
-  // 'createViewWith' answers when asked twice for the same levels and
-  // layers. An invalid view is the same as none.
+  /// Whether this view and `other` are one view of a texture, as `createViewWith` answers when
+  /// asked twice for the same levels and layers. An invalid view is the same as none.
   pub fn sameView(self: &, other: &TextureView) bool {
     backend.view.h != 0u64 && backend.view.h == other.backend.view.h
   }
 }
 
-// What 'getCurrentTexture' answers: a texture to draw into this frame, if
-// 'ok', and the swapchain's depth texture, if it keeps one
+/// What `getCurrentTexture` answers: a texture to draw into this frame, if `ok`, and the
+/// swapchain's depth texture, if it keeps one.
 pub struct SurfaceTexture {
+  /// The texture to draw into this frame.
   pub texture: Texture;
+  /// The swapchain's depth texture, if it keeps one.
   pub depth: Texture;
-  pub status: u32;                  // SURFACE_TEXTURE_...
+  /// What was found, one of the `SURFACE_TEXTURE_` constants.
+  pub status: u32;
 
+  /// Whether there is a texture to draw into this frame.
   pub fn ok(self: &) bool {
     status == SURFACE_TEXTURE_SUCCESS_OPTIMAL || status == SURFACE_TEXTURE_SUCCESS_SUBOPTIMAL
   }
