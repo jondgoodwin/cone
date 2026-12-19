@@ -28,11 +28,11 @@ pub fn dihedralAngle(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) f32 {
   atan2(ucn.cross(udn).dot(eh), ucn.dot(udn))
 }
 
-/// The gradient of 'dihedralAngle' with respect to its four points: the edge's
-/// from the feet of the wings on the edge (Bridson, Marino and Fedkiw 2003,
-/// "Simulation of clothing with folds and wrinkles"; Tamstorf and Grinspun
-/// 2013 for the signed form). No acos, so it has no singularity when flat.
-/// Returns (ga, gb, gc, gd), zero for a degenerate pair of triangles.
+// The edge's gradient is taken from the feet of the wings on the edge (Bridson, Marino
+// and Fedkiw 2003, "Simulation of clothing with folds and wrinkles"; Tamstorf and
+// Grinspun 2013 for the signed form). No acos, so it has no singularity when flat.
+/// The gradient of 'dihedralAngle' with respect to its four points, one for each,
+/// all zero for a degenerate pair of triangles.
 pub struct BendGrad {
   /// The gradient at the first point.
   pub ga: Vec3;
@@ -65,18 +65,19 @@ pub fn dihedralGradient(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) BendGrad {
   BendGrad(ga, gb, gc, gd)
 }
 
+// K = (f(b,c,d), -f(a,c,d), f(a,b,d), -f(a,b,c)) with f(p,q,r) = n . ((q - p) x (r - p)),
+// twice the signed area against the plane's normal n. For four points in a plane K sums to zero
+// and sum K_i p_i = 0 (Mobius's relation among the signed areas of four coplanar points), so a flat
+// hinge has curvature vector H = sum K_i x_i = 0, and a folded one has H along the fold's
+// normal: |H| = e h_c h_d theta for a small fold theta, e the edge's length and h_c, h_d the
+// heights of c and d above it. This is the operator of Bergou et al. 2006, "A quadratic bending
+// model for inextensible surfaces", whose weights are cotangents: for a flat hinge the weights
+// are fixed up to a factor by the relation above, and the factor is set by the fold's cost: a
+// constraint |H| = 0 of compliance alpha * (e h_c h_d)^2 stores the energy theta^2 / (2 alpha)
+// of a fold, as the dihedral constraint does, so the same compliance serves both.
 /// The curvature model's weights for a hinge (a, b the edge, c and d the far corners) at its
-/// rest shape: K = (f(b,c,d), -f(a,c,d), f(a,b,d), -f(a,b,c)) with f(p,q,r) = n . ((q - p) x (r - p)),
-/// twice the signed area against the plane's normal n. For four points in a plane K sums to zero
-/// and sum K_i p_i = 0 (Mobius's relation among the signed areas of four coplanar points), so a flat
-/// hinge has curvature vector H = sum K_i x_i = 0, and a folded one has H along the fold's
-/// normal: |H| = e h_c h_d theta for a small fold theta, e the edge's length and h_c, h_d the
-/// heights of c and d above it. This is the operator of Bergou et al. 2006, "A quadratic bending
-/// model for inextensible surfaces", whose weights are cotangents: for a flat hinge the weights
-/// are fixed up to a factor by the relation above, and the factor is set here by the fold's
-/// cost: a constraint |H| = 0 of compliance alpha * (e h_c h_d)^2 stores the energy
-/// theta^2 / (2 alpha) of a fold, the dihedral constraint's, so the same compliance serves both.
-/// Returns (K0, K1, K2, K3, (e h_c h_d)^2).
+/// rest shape: one for each of the four points, and the scale 'gain2'. A flat hinge weighted
+/// by them has a zero curvature vector; a folded one does not.
 pub struct CurvatureWeights {
   /// The weight of the first point.
   pub k0: f32;
