@@ -233,10 +233,13 @@ struct Dfa {
   progress: usize;
   // Set by the closure: whether the accepting state was reached
   hit: bool;
+  // For each byte class: whether the forward search's first state steps back to itself on it with
+  // no match. A run of such bytes is skipped without the state chain; learned as the search goes.
+  stay: List[bool];
 
   pub fn empty() Dfa {
     Dfa(false, false, false, 0, 0, 0, 0, List[u32](), List[u32](), List[u8](), List[u32](), Dict[String, u32](),
-      List[u32](), 0u32, List[u32](), 0u32, List[u32](), List[u32](), List[u32](), List[u32](), List[u32](), 0u32, 0, noPos, 0, false)
+      List[u32](), 0u32, List[u32](), 0u32, List[u32](), List[u32](), List[u32](), List[u32](), List[u32](), 0u32, 0, noPos, 0, false, List[bool]())
   }
 
   pub fn setup(self: &mut, g: &Graph, dp: &DfaProg, rev: bool, bytes: usize) {
@@ -249,6 +252,7 @@ struct Dfa {
     epoch = 0;
     epoch2 = 0;
     flushes = 0;
+    stay = List[bool](stride) <- fill false;
     reset();
   }
 
@@ -259,6 +263,8 @@ struct Dfa {
     flags.clear();
     table.clear();
     index = Dict[String, u32]();
+    var z = 0usize;
+    while z < stay.len() { stay.set(z, false); z = z + 1; }
     init.clear();
     var k = 0usize;
     while k < 4 { init.push(unknownT); k = k + 1; }
@@ -478,8 +484,15 @@ struct Dfa {
         if at == noPos { return noPos; }
         p = at;
       }
+      if !dp.looks && s == *init[0] {
+        // in the first state: skip the bytes that leave it as it was
+        while p < tlen && *stay[usize.from(*dp.classMap[usize.from(text[p])])] { p = p + 1; }
+        if p >= tlen { break; }
+      }
       let c = usize.from(*dp.classMap[usize.from(text[p])]);
       var t = *table[usize.from(s) * stride + c];
+      let fl = flushes;
+      let atInit = !dp.looks && s == *init[0];
       if t == unknownT {
         progress = p - from;
         t = compute(g, dp, s, c);
@@ -489,6 +502,7 @@ struct Dfa {
         last = p;
         if earliest { return p; }
       }
+      if atInit && fl == flushes { stay.set(c, (t & stateMask) == s && (t & matchBit) == 0); }
       s = t & stateMask;
       if s == 0 { return last; }
       p = p + 1;
