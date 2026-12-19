@@ -6,10 +6,9 @@ $env:CONEC = "C:\src\cone\build\x64-release\conec.exe"
 $env:CONE_DEPS = "C:\src\cone\deps"
 $env:LIB = "C:\libs\SDL3-3.4.16\lib\x64;" + $env:LIB
 $vc = '"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"'
+. "$PSScriptRoot\tools\Invoke-Limited.ps1"   # the congo run below has a 1800 s limit, its tree killed on expiry
 function Run($tree) {
-  Push-Location "$tree\packages\navmesh"
-  $out = cmd /c "$vc >nul && python ..\..\tools\congo\congo.py run --release examples\bench.cone" 2>&1 | Out-String
-  Pop-Location
+  $out = Invoke-Limited -Seconds 1800 -File cmd -WorkingDirectory "$tree\packages\navmesh" -Arguments '/c', "$vc >nul && python ..\..\tools\congo\congo.py run --release examples\bench.cone"
   $m = [regex]::Match($out, '20 routes across the area \(\d+ complete\) in ([\d.]+) ms')
   $b = [regex]::Match($out, 'polygons in ([\d.]+) ms')
   if (-not $m.Success) { throw "no route line from $tree`n$out" }

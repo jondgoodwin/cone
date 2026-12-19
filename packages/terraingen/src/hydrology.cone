@@ -20,14 +20,18 @@
 // width that grows the same way, with a smooth bank profile. Lakes get a flat water surface at the
 // filled height.
 
+/// The "no cell" value of a drainage direction: the cell drains off the border.
 pub const NO_CELL = 0xFFFFFFFFu32;
 
-// The order cells leave the flood in: lowest surface first (the height's order key, which puts every
-// float, -0 before +0 and NaN last, in unsigned order), ties by cell
+/// The order cells leave the flood in: lowest surface first (the height's order key, which puts every
+/// float, -0 before +0 and NaN last, in unsigned order), ties by cell.
 pub struct Level is Ordered {
+  /// The cell's surface height as an unsigned sort key.
   pub key: u32;
+  /// The cell's index.
   pub cell: u32;
 
+  /// Orders levels by surface height, ties by cell.
   pub fn cmp overload `<=>`(self: &, o: &Level) i32 {
     if key < o.key { -1i32 } else if key > o.key { 1i32 } else { cell <=> o.cell }
   }
@@ -59,16 +63,26 @@ fn orderKey(f: f32) u32 {
   if (b & 0x80000000u32) != 0u32 { 0xFFFFFFFFu32 ^ b } else { b | 0x80000000u32 }
 }
 
+/// The drainage of a heightfield: the flooded surface, where each cell drains, and how much drains through it.
 pub struct Hydrology {
+  /// Cells across.
   pub w: usize;
+  /// Cells down.
   pub h: usize;
+  /// Metres between neighbouring cells.
   pub cell: f32;
-  pub filled: List[f32];        // the surface water fills the land to (>= the ground)
-  pub down: List[u32];          // the cell each drains to; NO_CELL at an outlet on the border
-  pub accum: List[f32];         // cells draining through, itself included
-  pub lakeDepth: List[f32];     // filled - ground where deeper than the lake threshold, else 0
-  pub order: List[u32];         // cells from lowest filled surface to highest
+  /// The surface water fills the land to (>= the ground).
+  pub filled: List[f32];
+  /// The cell each drains to; NO_CELL at an outlet on the border.
+  pub down: List[u32];
+  /// Cells draining through, itself included.
+  pub accum: List[f32];
+  /// Filled - ground where deeper than the lake threshold, else 0.
+  pub lakeDepth: List[f32];
+  /// Cells from lowest filled surface to highest.
+  pub order: List[u32];
 
+  /// The largest drainage area of any cell.
   pub fn maxAccum(self: &) f32 {
     var m = 0.f;
     var i = 0usize;
@@ -80,8 +94,8 @@ pub struct Hydrology {
   }
 }
 
-// Analyse the field. 'eps' (metres) is the flood's tilt, 0.0005 typically; 'lakeMin' (metres) the
-// shallowest fill that counts as a lake.
+/// Analyse the field. `eps` (metres) is the flood's tilt, 0.0005 typically; `lakeMin` (metres) the
+/// shallowest fill that counts as a lake.
 pub fn analyze(hf: &Heightfield, eps: f32, lakeMin: f32, lakeMax: f32) Hydrology {
   let w = hf.w;
   let h = hf.h;
@@ -299,30 +313,40 @@ pub fn analyze(hf: &Heightfield, eps: f32, lakeMin: f32, lakeMax: f32) Hydrology
   Hydrology(w, h, hf.cell, filled, down, accum, lake, order)
 }
 
-// How rivers are cut
+/// How rivers are cut.
 pub struct RiverSpec {
-  pub minArea: f32;       // square metres a cell must drain to be a river
-  pub depthScale: f32;    // metres of depth at 'minArea'... (depth = depthScale * sqrt(area / minArea))
+  /// Square metres a cell must drain to be a river.
+  pub minArea: f32;
+  /// Metres of depth at `minArea`... (depth = depthScale * sqrt(area / minArea)).
+  pub depthScale: f32;
+  /// Metres of depth at most.
   pub maxDepth: f32;
-  pub widthScale: f32;    // metres of half-width at minArea
-  pub maxWidth: f32;      // metres of half-width at most
+  /// Metres of half-width at minArea.
+  pub widthScale: f32;
+  /// Metres of half-width at most.
+  pub maxWidth: f32;
 
+  /// River settings for a landscape of mountain scale.
   pub fn standard() RiverSpec { RiverSpec(40000., 2.2, 16., 4.5, 28.) }
 }
 
-// What carving leaves besides the lowered ground
+/// What carving leaves besides the lowered ground.
 pub struct RiverMaps {
-  pub carve: List[f32];        // metres cut at each cell
-  pub river: List[f32];        // 0..1: 1 in the channel's middle, falling across the bank
-  pub waterDepth: List[f32];   // metres of water over the (carved) ground in rivers and lakes
-  pub surface: List[f32];      // the water surface height where there is water, else the ground's
+  /// Metres cut at each cell.
+  pub carve: List[f32];
+  /// 0..1: 1 in the channel's middle, falling across the bank.
+  pub river: List[f32];
+  /// Metres of water over the (carved) ground in rivers and lakes.
+  pub waterDepth: List[f32];
+  /// The water surface height where there is water, else the ground's.
+  pub surface: List[f32];
 }
 
 fn smooth01(t: f32) f32 { let c = if t < 0. { 0. } else if t > 1. { 1. } else { t }; c * c * (3. - 2. * c) }
 
-// Carve the rivers of 'hy' into 'hf' (the heights are lowered) and report where the water is. Lakes
-// of 'hy' are given their flat surface. Call 'analyze' on the field first, and again on the result if
-// the carved flow is wanted.
+/// Carve the rivers of `hy` into `hf` (the heights are lowered) and report where the water is. Lakes
+/// of `hy` are given their flat surface. Call `analyze` on the field first, and again on the result if
+/// the carved flow is wanted.
 pub fn carveRivers(hf: &uni Heightfield, hy: &Hydrology, spec: &RiverSpec) RiverMaps {
   let w = hf.w;
   let h = hf.h;

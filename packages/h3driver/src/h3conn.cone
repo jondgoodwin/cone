@@ -99,25 +99,40 @@ fn newStrm(id: u64, ours: bool, opened: bool) Strm {
 
 // What a connection's turns counted, for its host's DriverStats; 'takeCounts' moves them out
 struct H3Counts {
-  pub requests: u64;       // requests read (a server's)
-  pub accepted: u64;       // a server's handshake done
-  pub connected: u64;      // a client's
-  pub done: u64;           // final answers, by outcome
+  /// Requests read (a server's).
+  pub requests: u64;
+  /// Server handshakes done.
+  pub accepted: u64;
+  /// Client handshakes done.
+  pub connected: u64;
+  /// Final answers that were `Done`.
+  pub done: u64;
+  /// Final answers that were `Failed`.
   pub failed: u64;
+  /// Final answers that were `Cancelled`.
   pub cancelled: u64;
-  pub closed: u64;         // the connection ended...
-  pub cleanCloses: u64;    // ...cleanly
-  pub bufferRefused: u64;  // times the buffer pool refused a buffer for it
-  pub budgetEnded: u64;    // ended for holding more buffers than its block budget
-  pub idleWakes: u64;      // turns its wake time asked for that sent nothing
-  pub clamped: u64;        // wake times moved on to a wakeStep
+  /// Times the connection ended.
+  pub closed: u64;
+  /// Times the connection ended cleanly.
+  pub cleanCloses: u64;
+  /// Times the buffer pool refused the connection a buffer.
+  pub bufferRefused: u64;
+  /// Times the connection ended for holding more buffers than its block budget.
+  pub budgetEnded: u64;
+  /// Turns its wake time asked for that sent nothing.
+  pub idleWakes: u64;
+  /// Wake times moved on to a `wakeStep`.
+  pub clamped: u64;
 
   fn zero() H3Counts {
     H3Counts(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
   }
 }
 
-// One QUIC connection and its HTTP/3, in either role (see the top of this file)
+// (see the top of this file)
+/// One QUIC connection and its HTTP/3 connection as a single sans-I/O value, in either role.
+///
+/// It has no socket, loop or clock: its host gives it the datagrams that come and the time, and takes the datagrams it has to send and the events it makes. The polled `Driver` is one host; the connection actors, through `Acceptor` and `Connector`, are another. `H3Server` and `H3Client` present one as httpconn's `ServerProto` and `ClientProto`. A turn is a call of `datagramIn` or `handleTimeout`, then `startTurn`, then `takeDatagram` until it answers None (or `finishTurn` when the host stops earlier).
 pub struct H3Conn is Move {
   server: bool;
   token: u64;                // the host's mark, carried in every request's events (a server's)
@@ -164,15 +179,15 @@ pub struct H3Conn is Move {
   sendWatermark: u64;        // a stream's bytes QUIC holds before sendData hands a buffer back
   lastNow: Instant;          // the latest time a call brought (calls that bring none, as cancel, use it)
 
-  // A client connection over q (made by quic.Connection.client), its HTTP/3 taking cfg's bounds. 'budget'
-  // is the connection's block budget (THE BLOCK BUDGET), 'wakeStep' the least a passed wake time is
-  // moved on, 'idLimit' quic.Config.streamIdLimit
+  /// A client connection over `q` (made by `quic.Connection.client`), its HTTP/3 taking `cfg`'s bounds.
+  ///
+  /// `token` is carried in the connection's events, `budget` is its block budget in bytes, `wakeStep` the least a passed wake time is moved on, and `idLimit` the `quic.Config.streamIdLimit` its stream numbers stay under.
   pub fn forClient(q: quic.Connection, cfg: http3.Config, token: u64, budget: usize, wakeStep: Duration,
       idLimit: u64, now: Instant) H3Conn {
     H3Conn.made(false, q, http3.Connection.client(cfg, now), token, budget, wakeStep, idLimit, 2u64, cfg.maxRequestStreams, now)
   }
 
-  // A server connection over q (made by quic.Connection.accept)
+  /// A server connection over `q` (made by `quic.Connection.accept`), its HTTP/3 taking `cfg`'s bounds. The other arguments are those of `forClient`.
   pub fn forServer(q: quic.Connection, cfg: http3.Config, token: u64, budget: usize, wakeStep: Duration,
       idLimit: u64, now: Instant) H3Conn {
     H3Conn.made(true, q, http3.Connection.server(cfg, now), token, budget, wakeStep, idLimit, 3u64, cfg.maxRequestStreams, now)
@@ -197,7 +212,7 @@ pub struct H3Conn is Move {
   // Below the wire: datagrams and the time
   // ---------------------------------------------------------------------------
 
-  // One UDP payload that came from the peer (dropped once the connection has ended)
+  /// Gives it one UDP payload that came from the peer. The payload is dropped once the connection has ended.
   pub fn datagramIn(self: &mut, d: &Array[u8], now: Instant) {
     lastNow = now;
     if ended || d.len == 0usize {return;}
@@ -205,9 +220,9 @@ pub struct H3Conn is Move {
     work = true;
   }
 
-  // The next datagram to send, or None: the value first moves as far as it goes on what it has been
-  // given, then polls QUIC once (acting on a wake time that has come, as QUIC has no handleTimeout).
-  // The turn ends with None, or by finishTurn when the host stops earlier
+  /// The next datagram to send, or None when the turn is over.
+  ///
+  /// It first moves the value as far as it goes on what it has been given, then polls QUIC once, acting on a wake time that has come. A host that stops before None, at its own send depth, calls `finishTurn`.
   pub fn takeDatagram(self: &mut, now: Instant) Option[IoBuf] {
     lastNow = now;
     if ended {return None;}
@@ -237,11 +252,10 @@ pub struct H3Conn is Move {
     None
   }
 
-  // The send-side deadline (default 30 s)
+  /// Sets the send-side deadline: a connection that holds bytes to send and sees no acknowledged progress for this long is closed. The default is 30 seconds.
   pub fn setStall(self: &uni, d: Duration) {stall = d;}
 
-  // The turn's end: what is left to move is moved, the final events are made (a request answered, a
-  // stream's record retired, the connection's end), and the wake time is set
+  /// Ends a turn that the host stopped before `takeDatagram` answered None: what is left to move is moved, the final events are made, and the wake time is set.
   pub fn finishTurn(self: &mut, now: Instant) {
     if !ended && share.stalled(now, stall) {
       // bytes to send and no acknowledged progress for the deadline (an ACK that acknowledges nothing is none)
@@ -293,64 +307,68 @@ pub struct H3Conn is Move {
     byWake = false;
   }
 
-  // Its wake time has come: the next turn acts on it
+  /// Tells it its `pollTimeout` time has come; the next turn acts on it.
   pub fn handleTimeout(self: &uni, now: Instant) {
     lastNow = now;
     byWake = true;
     work = true;
   }
 
-  // The Instant to wake at, or None
+  /// The Instant to wake at, or None when none is wanted. A wake time that has passed is never given: it is moved on by `wakeStep`.
   pub fn pollTimeout(self: &) Option[Instant] {
     if ended || wake >= forever() {return None;}
     Some[Instant](wake)
   }
 
-  // Whether the last turn ran out of rounds: another is owed now
+  /// Whether the last turn ran out of rounds, so that another is owed now.
   pub fn wantsTurn(self: &) bool {more && !ended}
 
-  // A turn begins: its owed continuation, if any, is taken up
+  /// Begins a turn, taking up the continuation an earlier turn left owed. `byTimer` says the turn is one its wake time asked for.
   pub fn startTurn(self: &mut, byTimer: bool) {
     more = false;
     if byTimer {byWake = true;}
   }
 
-  // The connection IDs it answers to (a server's, for the host's routing table): each of quic.localIdLen
-  // bytes, appended to out, and how many; and the epoch that moves when they change
+  /// Appends to `out` the connection IDs it answers to, each `quic.localIdLen` bytes, for a server's host to route by, and answers how many.
   pub fn ids(self: &, out: &uni List[u8]) usize {q.localIds(out)}
+  /// The epoch of the connection IDs it answers to: it moves when they change, and the host then reads `ids` again.
   pub fn idsEpoch(self: &) u64 {q.localIdsEpoch()}
 
-  // Whether its Closed has gone (the host then frees it once its own sends are answered)
+  /// Whether its `Closed` event has been made. The host then frees it once its own sends are answered.
   pub fn isEnded(self: &) bool {ended}
 
-  // Its counters since the last call, moved out
+  /// Moves out what its turns have counted since the last call.
   pub fn takeCounts(self: &mut) H3Counts {
     let out = counts;
     counts = H3Counts.zero();
     out
   }
 
-  // The next event for the polled Driver, in the order they were made
+  /// The next event for the polled `Driver`, in the order the events were made, or None.
   pub fn takeEvent(self: &mut) Option[Event] {ready.popFront()}
 
   // ---------------------------------------------------------------------------
   // The verifier's work (a client's certificate check by the OS), run on the blocking pool
   // ---------------------------------------------------------------------------
 
+  /// Whether the OS's certificate check wants to run on a blocking pool.
   pub fn wantsCall(self: &) bool {callWanted && q.wantsVerify()}
 
+  /// The certificate check's work, to run on a blocking pool; give its answer to `callDone`.
   pub fn takeCall(self: &uni) Op {
     callWanted = false;
     q.verifyOp()
   }
 
+  /// Takes the answer of the work `takeCall` gave.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {
     q.verifyDone(c);
     work = true;
   }
 
-  // The same, from a host that ran the job itself (an actor's aio.onPool, which answers values and no Completion): the
-  // answer is made into the Completion quic's verifyDone reads, the job's buffer (or the IoError that ended it) in it
+  // An actor's aio.onPool answers values and no Completion: the answer is made
+  // into the Completion quic's verifyDone reads, the job's buffer (or the IoError that ended it) in it.
+  /// Takes the answer of the work `takeCall` gave, from a host that ran the job itself and answers a value (a buffer, or the `IoError` that ended it) rather than a `Completion`.
   pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {
     var status = diag.outcomeDone;
     var code = 0u32;
@@ -371,9 +389,7 @@ pub struct H3Conn is Move {
     work = true;
   }
 
-  // How many more bytes a stream's sendData takes before it refuses (none while QUIC holds
-  // sendWatermark bytes of it, while the peer's credit for it or for the connection is used up, or
-  // while the connection's written bytes hold its share of the pool)
+  /// How many more bytes `sendBody` takes on a stream before it refuses: none while QUIC holds `sendWatermark` bytes of it, while the peer's credit for it or for the connection is used up, or while the connection's written bytes hold its share of the pool.
   pub fn writeRoomOf(self: &, slot: RecId) usize {
     match streams.borrow(slot) {
       case let Some(s) {
@@ -383,9 +399,9 @@ pub struct H3Conn is Move {
     }
   }
 
-  // How many body bytes the peer's flow-control credit takes now on a stream, 0 also while
-  // sendWatermark or the connection's share holds the sender: a program that cuts its body into pieces
-  // no longer than this queues nothing the peer has not asked for
+  /// How many body bytes the peer's flow-control credit takes now on a stream.
+  ///
+  /// It is 0 also while `sendWatermark` or the connection's share of the pool holds the sender. A program that cuts its body into pieces no longer than this queues nothing the peer has not asked for.
   pub fn sendCreditOf(self: &, slot: RecId) usize {
     match streams.borrow(slot) {
       case let Some(s) {
@@ -398,27 +414,25 @@ pub struct H3Conn is Move {
     }
   }
 
-  // The pool's bytes its written and unacknowledged data holds, by block capacity: QUIC's, HTTP/3's
-  // and what waits for a stream to open
+  /// The pool's bytes that its written and unacknowledged data holds, by block capacity: QUIC's, HTTP/3's and what waits for a stream to open.
   pub fn heldToSend(self: &) usize {heldByConn(self)}
   // ---------------------------------------------------------------------------
   // The connection's state, as the host asks it
   // ---------------------------------------------------------------------------
 
-  // Whether it takes a new request: a client's, not ended, QUIC not closed
+  /// Whether it takes a new request: a client's, not ended, and QUIC not closed.
   pub fn alive(self: &) bool {!ended && !server && !quicClosed}
 
-  // ...whether HTTP/3 takes one (no GOAWAY either way, the stream numbers not used up)
+  /// Whether HTTP/3 takes a new request: no GOAWAY either way, and the stream numbers not used up.
   pub fn canRequest(self: &) bool {h.canSendRequest() && nextReq < idLimit}
 
-  // Requests waiting for the peer's stream limit
+  /// How many requests wait for the peer's stream limit.
   pub fn waiting(self: &) usize {waitBidi.len()}
 
-  // Whether a request made now goes to QUIC at once: handshake done and none waits
+  /// Whether a request made now goes to QUIC at once: the handshake is done and none waits.
   pub fn hasRoom(self: &) bool {alive() && canRequest() && told && waitBidi.len() == 0usize}
 
-  // How many requests made now go to QUIC at once: the streams the peer allows, and no more than the stream numbers
-  // left under the limit (none when hasRoom is false)
+  /// How many requests made now go to QUIC at once: the streams the peer allows, and no more than the stream numbers left under the limit. It is 0 when `hasRoom` is false.
   pub fn requestRoom(self: &) usize {
     if !hasRoom() {return 0usize;}
     let left = q.streamsBidiLeft();
@@ -426,10 +440,10 @@ pub struct H3Conn is Move {
     if left < ids {left} else {ids}
   }
 
-  // The stream records it holds
+  /// How many stream records it holds.
   pub fn streamRecords(self: &) usize {streams.len()}
 
-  // Streams with a request awaiting its final answer
+  /// How many streams hold a request that awaits its final answer.
   pub fn openRequests(self: &) usize {
     var n = 0usize;
     var k = 0usize;
@@ -440,7 +454,7 @@ pub struct H3Conn is Move {
     n
   }
 
-  // A request's record while its final answer is still to come
+  /// Whether a request's record is still there with its final answer to come.
   pub fn live(self: &, slot: RecId) bool {
     match streams.borrow(slot) {
       case let Some(s) {s.req}
@@ -448,18 +462,19 @@ pub struct H3Conn is Move {
     }
   }
 
-  // The record of the stream with this number, or RecId.none()
+  /// The record of the stream with this number, or `RecId.none()`.
   pub fn slotOfStream(self: &, stream: u64) RecId {slotOf(self, stream)}
 
-  // The number of the stream a record holds
+  /// The number of the stream a record holds.
   pub fn streamOf(self: &, slot: RecId) u64 {streams.borrow(slot).unwrap().id}
 
   // ---------------------------------------------------------------------------
   // Requests and responses, by record
   // ---------------------------------------------------------------------------
 
-  // A request on a client connection, its events carrying token: its record (the caller has checked
-  // alive, canRequest and the waiting bound)
+  /// Makes a request on a client connection, its events carrying `token`, and answers its record.
+  ///
+  /// The caller has checked `alive`, `canRequest` and the waiting bound first.
   pub fn sendRequest(self: &mut, head: RequestHead, body: BodyLength, token: u64, now: Instant) RecId {
     let hasBody = body.isUnsized() || (body.isSized() && body.length > 0u64);
     let id = h.sendRequest(head, body);
@@ -479,7 +494,7 @@ pub struct H3Conn is Move {
     slot
   }
 
-  // A server's response to a request: its head now, its body by sendData and finish
+  /// A server's response to a request: its head now, its body by `sendBody` and `finishBody`. Answers false when the record names no request.
   pub fn respondTo(self: &mut, slot: RecId, head: ResponseHead, body: BodyLength, file: &Array[u8], line: u32) bool {
     if !self.live(slot) {return false;}
     let sid = streams.borrow(slot).unwrap().id;
@@ -488,6 +503,7 @@ pub struct H3Conn is Move {
     true
   }
 
+  /// Sends a server's interim response (a 1xx) before its final one. Answers false when the record names no request.
   pub fn interimTo(self: &mut, slot: RecId, head: ResponseHead, file: &Array[u8], line: u32) bool {
     if !self.live(slot) {return false;}
     let sid = streams.borrow(slot).unwrap().id;
@@ -496,12 +512,9 @@ pub struct H3Conn is Move {
     true
   }
 
-  // Body bytes of a request (a client's) or a response (a server's), moved in: None once taken (or
-  // dropped, the request having gone), or Some(buf) back when the stream holds sendWatermark bytes in
-  // QUIC or writeWatermark in HTTP/3, or when it was given body bytes already and either the peer's credit is
-  // used up or the connection holds its share of the pool (Writable follows when there is room). A
-  // stream given no body yet takes one buffer whatever the credit (a handler that ignores the return, as a
-  // short answer's does, loses nothing)
+  /// Sends body bytes of a request (a client's) or of a response (a server's), moving `buf` in.
+  ///
+  /// It answers None once the buffer is taken, or dropped because the request has gone, and Some(buf) back when the stream holds `sendWatermark` bytes in QUIC or `writeWatermark` in HTTP/3, or when it was given body bytes already and the peer's credit is used up or the connection holds its share of the pool. A `Writable` event follows when there is room. A stream given no body yet takes one buffer whatever the credit, so a handler that ignores the return, as a short answer's does, loses nothing.
   pub fn sendBody(self: &mut, slot: RecId, buf: IoBuf, file: &Array[u8], line: u32) Option[IoBuf] {
     if !self.live(slot) {return None;}
     var hold = false;
@@ -541,7 +554,7 @@ pub struct H3Conn is Move {
     None
   }
 
-  // The body is whole, these trailer fields follow it, and the stream ends
+  /// Says the body is whole: these trailer fields follow it, and the stream ends.
   pub fn finishBody(self: &mut, slot: RecId, trailers: HttpHeaders, file: &Array[u8], line: u32) {
     if !self.live(slot) {return;}
     let s = streams.borrowMut(slot).unwrap();
@@ -551,7 +564,7 @@ pub struct H3Conn is Move {
     work = true;
   }
 
-  // The program is done with n bytes of a request's body that Data events handed out
+  /// Says the program is done with `n` bytes of a request's body that `Data` events handed out.
   pub fn releaseBody(self: &mut, slot: RecId, n: usize) {
     match streams.borrow(slot) {
       case let Some(s) {
@@ -563,8 +576,7 @@ pub struct H3Conn is Move {
     }
   }
 
-  // A server's request whose body is no longer wanted (STOP_SENDING, H3_NO_ERROR): false, and nothing
-  // done, when it names no request, is a client's, or was read whole already
+  /// A server's request whose body is no longer wanted: asks the client to stop sending it (STOP_SENDING with H3_NO_ERROR). Answers false, and does nothing, when the record names no request, is a client's, or was read whole already.
   pub fn stopBodyOf(self: &mut, slot: RecId) bool {
     if !self.live(slot) {return false;}
     let s = streams.borrowMut(slot).unwrap();
@@ -575,8 +587,7 @@ pub struct H3Conn is Move {
     true
   }
 
-  // Give a request up: its exchange is reset both ways (H3_REQUEST_CANCELLED), and it is answered
-  // Cancelled now. False when it has had its final answer
+  /// Gives a request up: its exchange is reset both ways (H3_REQUEST_CANCELLED) and it is answered `Cancelled` now. Answers false when it has already had its final answer.
   pub fn cancelRequest(self: &mut, slot: RecId, now: Instant) bool {
     if !self.live(slot) {return false;}
     let sid = streams.borrow(slot).unwrap().id;
@@ -597,21 +608,20 @@ pub struct H3Conn is Move {
     work = true;
   }
 
-  // End it gracefully: a GOAWAY, what is open finishes, then the close
+  /// Ends the connection gracefully: a GOAWAY, what is open finishes, then the close.
   pub fn goAway(self: &mut) {
     h.goAway();
     work = true;
   }
 
-  // End it now: every request on it Failed, the close sent with H3_NO_ERROR (and QUIC's, should HTTP/3
-  // have closed already)
+  /// Ends the connection now: every request on it Failed, the close sent with H3_NO_ERROR, and QUIC's close too should HTTP/3 have closed already.
   pub fn abortNow(self: &mut) {
     h.abort(http3.h3NoError);
     q.close(http3.h3NoError);
     work = true;
   }
 
-  // The connection ends now whatever QUIC and HTTP/3 say: its requests Failed, its Closed made
+  /// Ends the connection now whatever QUIC and HTTP/3 say: its requests Failed and its `Closed` made.
   pub fn forceEnd(self: &uni, now: Instant) {
     if ended {return;}
     quicClosed = true;
@@ -619,8 +629,7 @@ pub struct H3Conn is Move {
     endConn(self, now);
   }
 
-  // A test's aid: QUIC opens a stream HTTP/3 does not know of, so the two layers' stream numbers part
-  // (the mismatch rule: the connection fails). Whether QUIC opened one
+  /// For tests: has QUIC open a stream HTTP/3 does not know of, so that the two layers' stream numbers part and the connection fails. Answers whether QUIC opened one.
   pub fn injectStreamSkew(self: &uni) bool {
     match q.openBidi() {
       case let Some(n) {true}

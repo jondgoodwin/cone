@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+from _run import LONG, run as run_limited  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "diagjson" / "diag_json.cone"
@@ -21,7 +23,7 @@ def compile_with(conec: Path, fmt: str | None) -> subprocess.CompletedProcess:
         cmd += ["--diag-format", fmt]
     with tempfile.TemporaryDirectory() as out:
         cmd += ["-o", out, str(SOURCE)]
-        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        return run_limited(cmd, LONG, capture_output=True, text=True, encoding="utf-8")
 
 
 def check(conec: Path) -> list[str]:

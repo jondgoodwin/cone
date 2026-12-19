@@ -9,10 +9,11 @@ $w = 0
 while ((Test-Path $flag) -and $w -lt 60) { Start-Sleep -Seconds 30; $w++ }
 "hold waited $($w * 30) s; flag now present: $(Test-Path $flag)"
 Set-Location $Dir
+. "$PSScriptRoot\tools\Invoke-Limited.ps1"   # every run below has an 1800 s limit and its tree is killed on expiry
 function Load { (Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 1).CounterSamples[0].CookedValue }
 function Run($exe, $in, $lvl) {
   $l0 = Load
-  $o = & ".\$exe" $in nofile c $lvl 2>&1 | Out-String
+  $o = Invoke-Limited -Seconds 1800 -File (Join-Path $Dir $exe) -Arguments "$in", 'nofile', 'c', "$lvl"
   $l1 = Load
   $mbps = [int]([regex]::Match($o, 'MBps (\d+)').Groups[1].Value)
   $es = [regex]::Matches($o, 'ES (\d+) ns') | ForEach-Object { [double]$_.Groups[1].Value / 1e6 }

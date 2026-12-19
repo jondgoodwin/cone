@@ -27,6 +27,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _run import run as run_limited  # noqa: E402
 
 TOKEN = re.compile(r"[A-Za-z_][A-Za-z_0-9]*|[0-9][0-9A-Za-z_.]*|\"(?:[^\"\\\n]|\\.)*\"|[^\sA-Za-z_0-9]")
 MARKERS = ("Compiler defect", "Compile abandoned", "reached a state it had ruled out")
@@ -60,8 +62,8 @@ def run_one(job):
     work = outdir / "work" / src.stem
     work.mkdir(parents=True, exist_ok=True)
     try:
-        proc = subprocess.run([str(conec), "--checktree", "-o", str(work), str(src)],
-                              capture_output=True, text=True, errors="replace", timeout=timeout)
+        proc = run_limited([str(conec), "--checktree", "-o", str(work), str(src)], timeout,
+                            capture_output=True, text=True, errors="replace")
     except subprocess.TimeoutExpired:
         return src, "timeout", ""
     output = proc.stdout + proc.stderr

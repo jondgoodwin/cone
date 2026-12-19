@@ -121,7 +121,7 @@
 
 mod toml;
 
-import collections use String, List;
+import collections use String, List, Dict;
 
 // -------- failure --------
 
@@ -359,6 +359,8 @@ const rootTable = 0xFFFFFFFFFFFFFFFFusize;
 pub fn parse(text: &Array[u8]) Result[Document, TomlError] {
   var r = Reader(0usize, 1u32, false, 0u32, String());
   var doc = Document();
+  // Where each named table is in doc.tables: a table is found in one step, not by a scan of them all
+  var names = Dict[String, usize]();
   let bad = badUtf8Line(text);
   if bad != 0u32 {
     failAt(&uni r, bad, "the text is not UTF-8");
@@ -367,10 +369,10 @@ pub fn parse(text: &Array[u8]) Result[Document, TomlError] {
   while !r.failed && r.pos < text.len {
     skipSpace(text, &uni r);
     if r.pos < text.len && text[r.pos] == '[' {
-      header(text, &uni r, &uni doc, &uni current);
+      header(text, &uni r, &uni doc, &uni names, &uni current);
     }
     else if r.pos < text.len && text[r.pos] != '#' && text[r.pos] != '\n' && text[r.pos] != '\r' {
-      keyValue(text, &uni r, &uni doc, current);
+      keyValue(text, &uni r, &uni doc, &names, current);
     }
     else {
       endLine(text, &uni r, "");
@@ -480,7 +482,7 @@ fn readKey(text: &Array[u8], r: &uni Reader, dest: &uni String, what: &str) bool
 }
 
 // At '[': a table's header, which starts the table its keys go into
-fn header(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: &uni usize) {
+fn header(text: &Array[u8], r: &uni Reader, doc: &uni Document, names: &uni Dict[String, usize], current: &uni usize) {
   let at = r.line;
   r.pos = r.pos + 1usize;
   if r.pos < text.len && text[r.pos] == '[' {
@@ -512,19 +514,19 @@ fn header(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: &uni us
   }
   r.pos = r.pos + 1usize;
   // A key of the table above with the sub-table's last part is a clash
-  if parent.len() > 0usize && doc.has(parent.view()) && doc[parent.view()].has(leaf.view()) {
+  if parent.len() > 0usize && names.contains(parent.view()) && doc.tables[names[parent.view()]].has(leaf.view()) {
     var m = String.from("table [");
     m.append(name.view());
     m.append("] has the name of a key set on line ");
-    m.appendUInt(u64.from(doc[parent.view()].lineOf(leaf.view())));
+    m.appendUInt(u64.from(doc.tables[names[parent.view()]].lineOf(leaf.view())));
     fail(r, m.view());
     return;
   }
-  if doc.has(name.view()) {
+  if names.contains(name.view()) {
     var m = String.from("table [");
     m.append(name.view());
     m.append("] is defined twice; the first is on line ");
-    m.appendUInt(u64.from(doc[name.view()].line));
+    m.appendUInt(u64.from(doc.tables[names[name.view()]].line));
     fail(r, m.view());
     return;
   }
@@ -536,13 +538,14 @@ fn header(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: &uni us
     fail(r, m.view());
     return;
   }
+  names.insert(String.from(name.view()), doc.tables.len());
   doc.tables.push(Table(name, at, List[Entry]()));
   *current = doc.tables.len() - 1usize;
   endLine(text, r, "expected the end of the line after the table's name");
 }
 
 // A key, '=' and its value, into the current table
-fn keyValue(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: usize) {
+fn keyValue(text: &Array[u8], r: &uni Reader, doc: &uni Document, names: &Dict[String, usize], current: usize) {
   let at = r.line;
   var key = String();
   if !readKey(text, r, &uni key, "key") { return; }
@@ -568,13 +571,13 @@ fn keyValue(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: usize
     var sub = String.from(doc.tables[current].name.view());
     sub.append(".");
     sub.append(key.view());
-    if doc.has(sub.view()) {
+    if names.contains(sub.view()) {
       var m = String.from("key '");
       m.append(key.view());
       m.append("' has the name of the table [");
       m.append(sub.view());
       m.append("] on line ");
-      m.appendUInt(u64.from(doc[sub.view()].line));
+      m.appendUInt(u64.from(doc.tables[names[sub.view()]].line));
       failAt(r, value.line, m.view());
       return;
     }
