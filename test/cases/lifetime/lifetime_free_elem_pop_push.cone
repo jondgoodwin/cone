@@ -1,0 +1,53 @@
+// Row 1153's pop-and-push case, as row 1409 settles it: a cursor popped out of the list and
+// pushed back, or stepped, is accepted. 'pop' gives a 'T', and a type parameter's borrows are of
+// a lifetime of their own: what it gives holds nothing of the list it came out of, so the cursor
+// is no borrower of 'self.stack'. (Before, 'pop' named no lifetime, and its result was tied to
+// every borrow it takes, the list's among them.)
+//
+// Verdict: accept; prints the items in the order worked out: kids are 5 and 7, 'back' pops the
+// cursor and pushes it back (no step taken), then 'once' steps it: 5.
+// Basis: the lifetime invariant (doc\design\references-and-regions.md, "Lifetimes: one
+// invariant, checked from both sides of a call"); the report row 1403, 2.2: a struct's type
+// parameter names its own borrows.
+// Master ac84d6c36: refused (ErrorSelfStore at the push back, ErrorEscape at the return).
+
+mod lifetime_free_elem_pop_push;
+
+import stdio use *;
+import collections use *;
+
+struct Node { pub kids: List[Node]; pub v: i64; }
+
+struct Walk['a] {
+  stack: List[ListIter['a, Node]];
+
+  // Pop a cursor out, and push it back
+  pub fn back(self: &mut) {
+    match stack.pop() {
+      case var Some(it) { stack.push(it); }
+      case is None { }
+    }
+  }
+
+  // Pop a cursor out, step it, and return the item
+  pub fn once(self: &mut) Option[&'a Node] {
+    match stack.pop() {
+      case var Some(it) { return it.next(); }
+      case is None { return None; }
+    }
+  }
+}
+
+fn main() {
+  var kids = List[Node]();
+  kids.push(Node(List[Node](), 5i64));
+  kids.push(Node(List[Node](), 7i64));
+  var w = Walk(List[ListIter[Node]]());
+  w.stack.push(kids.iter());
+  w.back();
+  match w.once() {
+    case let Some(n) { printInt(n.v); }
+    case is None { printStr("none"); }
+  }
+  printStr("\n");
+}
