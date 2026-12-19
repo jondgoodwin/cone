@@ -468,7 +468,7 @@ pub struct Client {
   pub fn endBody(self: &uni, lp: &uni Loop, id: FetchId, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
-    let f = self.cc.fetches.borrowUniAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if f.upGone {return;}
     if !f.streamed {panic("httpclient: endBody on a fetch that was not made by sendUpload", file, line);}
     if f.upEnded {return;}
@@ -486,11 +486,13 @@ pub struct Client {
   pub fn release(self: &uni, id: FetchId, n: usize) {
     let fi = self.fetchIndex(id);
     if fi == noEntry || n == 0usize {return;}
-    let f = self.cc.fetches.borrowUniAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let m = if n < f.held {n} else {f.held};
     if m == 0usize {return;}
     f.held = f.held - m;
-    self.creditReq(f.req, f.qreq, m);
+    let rq = f.req;
+    let qrq = f.qreq;
+    self.creditReq(rq, qrq, m);
   }
 
   // n body bytes of a request released to what carries it: the HTTP/3
@@ -601,10 +603,7 @@ pub struct Client {
   // ---------------------------------------------------------------------------
 
   // Hand e to its sink: the events for this thread, until pump hands them over
-  fn emit(self: &uni, e: Event) {
-    cc.st.events = cc.st.events + 1u64;
-    ready.push(e);
-  }
+  fn emit(self: &uni, e: Event) {emitTo(&uni cc.st, &uni ready, e);}
 
   // Events for this thread, moved to out: how many
   fn handOver(self: &uni, out: &uni List[Event]) usize {
@@ -657,8 +656,12 @@ pub struct Client {
     lp.poll(limit, &uni cs);
     var k = 0usize;
     while k < cs.len() {
-      let c = &uni cs[k];
-      if !self.complete(lp, c) {cc.st.unclaimed = cc.st.unclaimed + 1u64;}
+      match cs.getUni(k) {
+        case let Some(c) {
+          if !self.complete(lp, c) {cc.st.unclaimed = cc.st.unclaimed + 1u64;}
+        }
+        case is None {}
+      }
       k = k + 1usize;
     }
     cs.clear();
@@ -680,7 +683,7 @@ pub struct Client {
     let fi = u32.from(n & u64.from(genMask));
     let gen = u32.from((n >> 24u64) & u64.from(watchGenMask));
     if !self.fetchLive(fi) {return true;}
-    let f = self.cc.fetches.borrowUniAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if (f.gen & watchGenMask) != gen || f.watch != comp.id {return true;}
     f.watch = OpId.none();
     self.cancelFetch(lp, fi, if comp.status == diag.outcomeDone {endTimedOut} else {endCancelled});
@@ -927,7 +930,7 @@ pub struct Client {
     let h3Port = og.h3Port;
     let tok = wire.drv.upperToken(lp, kWatch, resolveBit | (u64.from(pgen & watchGenMask) << 24u64) | u64.from(pc));
     let op = lp.submitBy(resolveOp(host.view(), h3Port, IoBuf(resolveSize)), Target.Here(tok), limit);
-    self.cc.pconns.borrowUniAt(pc).unwrap().lookup = op;
+    (match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}}).lookup = op;
   }
 
   // An HTTP/3 attempt's lookup has answered: the connect, or the fallback
@@ -936,10 +939,11 @@ pub struct Client {
     let pc = u32.from(n & u64.from(genMask));
     let gen = u32.from((n >> 24u64) & u64.from(watchGenMask));
     if !self.pconnLive(pc) {return;}
-    let p = self.cc.pconns.borrowUniAt(pc).unwrap();
+    let p = match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if (p.gen & watchGenMask) != gen || p.state != pConnecting || !p.quic || p.lookup != comp.id {return;}
     p.lookup = OpId.none();
-    self.touch(p.origin);
+    markDirtyIn(&uni cc.origins, &uni cc.dirty, p.origin);
+    cc.wantSchedule = true;
     var addr = SocketAddr.localhost(0u16);
     var found = false;
     if comp.isDone() {
@@ -962,7 +966,7 @@ pub struct Client {
     let token = tokConn | (u64.from(p.gen & genMask) << 32u64) | u64.from(pc);
     let res = wire.h3.connect(lp, addr, host.view(), token);
     match res {
-      case let Ok(q) {self.cc.pconns.borrowUniAt(pc).unwrap().qid = q;}
+      case let Ok(q) {(match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}}).qid = q;}
       case let Err(x) {self.dropAttempt(lp, pc, true);}
     }
   }
@@ -973,7 +977,7 @@ pub struct Client {
   fn dropAttempt(self: &uni, lp: &uni Loop, pc: u32, fellBack: bool) {
     // (the pool's part, and the back-off, are the core's: the client actor's attempts end there too)
     cc.dropH3Attempt(pc, fellBack);
-    let p = self.cc.pconns.borrowUniAt(pc).unwrap();
+    let p = match self.cc.pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !p.lookup.isNone() {
       lp.cancel(p.lookup);
       p.lookup = OpId.none();
@@ -1052,18 +1056,18 @@ pub struct Client {
   // A streamed fetch's queued pieces, as many as its connection takes now; then, the body being
   // all pushed, the connection is told it is whole, else the pusher is told there is room
   fn feedUpload(self: &uni, lp: &uni Loop, fi: u32) {
-    let f0 = self.cc.fetches.borrowUniAt(fi).unwrap();
+    let f0 = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     f0.upWritable = true;
     if f0.upGone || f0.upFinished {return;}
     while true {
-      var b = match self.cc.fetches.borrowUniAt(fi).unwrap().upq.popFront() {
+      var b = match (match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}}).upq.popFront() {
         case var Some(got) {got}
         else {break;}
       };
       match self.offerPiece(fi, b) {
         case var Some(back) {
           // refused: kept at the front; Writable comes when there is room
-          let f1 = self.cc.fetches.borrowUniAt(fi).unwrap();
+          let f1 = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           f1.upq.pushFront(back);
           f1.upWritable = false;
           return;
@@ -1071,7 +1075,7 @@ pub struct Client {
         else {}
       }
     }
-    let f = self.cc.fetches.borrowUniAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if f.upEnded {
       f.upFinished = true;
       let qreq = f.qreq;
@@ -1084,7 +1088,7 @@ pub struct Client {
     }
     if !f.upAsked {
       f.upAsked = true;
-      self.emit(Event.make(EventKind.BodyRoom, f.sink.token, self.idOf(fi)));
+      emitTo(&uni cc.st, &uni ready, Event.make(EventKind.BodyRoom, f.sink.token, FetchId(fi, f.gen)));
     }
   }
 
@@ -1109,7 +1113,7 @@ pub struct Client {
       var b = match IoBuf.tryMake(n) {
         case var Some(got) {got}
         else {
-          let h = self.cc.fetches.borrowUniAt(fi).unwrap();
+          let h = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           if h.ending == endNone {h.ending = endFailed;}
           self.cancelReq(lp, fi);
           return;
@@ -1120,7 +1124,7 @@ pub struct Client {
       let all = self.cc.fetches.borrowAt(fi).unwrap().body.view() as &Array[u8];
       b.append(&all[sent ..< sent + n]);
       if self.sendPiece(fi, b) {
-        self.cc.fetches.borrowUniAt(fi).unwrap().sent = sent + n;
+        (match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}}).sent = sent + n;
       } else {
         return;      // refused: Writable comes when there is room
       }
@@ -1203,14 +1207,14 @@ pub struct Client {
   // Fetch fi's response head: a redirect to follow is kept to itself, else
   // it goes to the fetch's sink
   fn reqResponse(self: &uni, fi: u32, response: ResponseHead, body: BodyLength) {
-    let f = self.cc.fetches.borrowUniAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     f.timing.firstByte = Instant.now();
     // The body not all sent, and wanted no more: whatever the response is, it ends the body (a redirect
     // that follows as a GET drops it; any other is the answer, a streamed body being sent once)
     if f.streamed && !f.upFinished && !f.upGone {
       f.upGone = true;
       f.upq.clear();
-      self.emit(Event.make(EventKind.BodyEnded, f.sink.token, self.idOf(fi)));
+      emitTo(&uni cc.st, &uni ready, Event.make(EventKind.BodyEnded, f.sink.token, FetchId(fi, f.gen)));
     }
     if cc.redirectOf(fi, &response) {return;}
     let g = self.cc.fetches.borrowAt(fi).unwrap();
@@ -1234,16 +1238,16 @@ pub struct Client {
       if r == 2u32 {self.cancelReq(lp, fi);}
       return;
     }
-    let f = self.cc.fetches.borrowUniAt(fi).unwrap();
-    var ev = Event.make(EventKind.Data, f.sink.token, self.idOf(fi));
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    var ev = Event.make(EventKind.Data, f.sink.token, FetchId(fi, f.gen));
     ev.buf = buf;
     f.held = f.held + n;
-    self.emit(ev);
+    emitTo(&uni cc.st, &uni ready, ev);
   }
 
   // Fetch fi's response is whole
   fn reqEnd(self: &uni, fi: u32, trailers: HttpHeaders) {
-    let f = self.cc.fetches.borrowUniAt(fi).unwrap();
+    let f = match self.cc.fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if f.following {return;}
     var ev = Event.make(EventKind.End, f.sink.token, self.idOf(fi));
     ev.trailers = trailers;
@@ -1425,6 +1429,13 @@ pub fn partsOf(cfg: &Config) Parts {
 
 // The ALPN list a client's TLS offers: the config's, with "h2" put first
 // when it offers HTTP/2 (unless already there) and taken out when it does not
+// Hand e to its sink: the events for this thread, until pump hands them over. The fields are given, so a caller
+// holding an entry of the core's tables may ask it
+fn emitTo(st: &uni ClientStats, ready: &uni List[Event], e: Event) {
+  st.events = st.events + 1u64;
+  ready.push(e);
+}
+
 fn alpnFor(names: &List[String], http2: bool) List[String] {
   var out = List[String]();
   var has = false;
