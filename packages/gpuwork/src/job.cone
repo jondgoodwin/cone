@@ -7,7 +7,7 @@ const WORK_USAGE = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_C
 // A buffer holding 'words', 32-bit numbers (u32, i32 or f32 bits), in the
 // GPU's own memory. The words are copied now, and into the buffer by the GPU
 // ahead of whatever is submitted next. Check 'isValid'.
-pub fn upload(device: &mut Device, words: &Array[u32]) Buffer {
+pub fn upload(device: &uni Device, words: &Array[u32]) Buffer {
   let bytes = u64.from(words.len) * 4u64;
   let buffer = device.createBuffer(if bytes == 0u64 { 4u64 } else { bytes }, WORK_USAGE);
   if bytes > 0u64 && buffer.isValid() { device.queue.writeBuffer(&buffer, 0u64, &words[0usize] as *u8, bytes); }
@@ -26,7 +26,7 @@ pub fn uploadBytes(device: &uni Device, bytes: &Array[u8]) Buffer {
     device.queue.writeBuffer(&buffer, 0u64, &bytes[0usize] as *u8, u64.from(padded));
   } else {
     var tail = List[u8](padded) <- fill 0u8;
-    libc.memcpy(&mut tail[0usize] as *u8, &bytes[0usize] as *u8, bytes.len);
+    libc.memcpy(&uni tail[0usize] as *u8, &bytes[0usize] as *u8, bytes.len);
     device.queue.writeBuffer(&buffer, 0u64, &tail[0usize] as *u8, u64.from(padded));
   }
   buffer
@@ -35,7 +35,7 @@ pub fn uploadBytes(device: &uni Device, bytes: &Array[u8]) Buffer {
 // A buffer holding one 'value', a struct of 32-bit numbers (or fixed arrays
 // of them): what a kernel's by-value struct parameter is bound to, a small
 // read-only storage buffer. Check 'isValid'.
-pub fn uploadValue[T](device: &mut Device, value: &T) Buffer {
+pub fn uploadValue[T](device: &uni Device, value: &T) Buffer {
   let bytes = u64.from(mem.sizeof[T]());
   let buffer = device.createBuffer(if bytes == 0u64 { 4u64 } else { bytes }, WORK_USAGE);
   if bytes > 0u64 && buffer.isValid() { device.queue.writeBuffer(&buffer, 0u64, value as *u8, bytes); }
@@ -46,7 +46,7 @@ pub fn uploadValue[T](device: &mut Device, value: &T) Buffer {
 // zeros are written by the GPU ('queue.clearBuffer', a fill command), ahead
 // of whatever is submitted next, as an upload is; none cross from the CPU.
 // Check 'isValid'.
-pub fn zeroed(device: &mut Device, count: usize) Buffer {
+pub fn zeroed(device: &uni Device, count: usize) Buffer {
   let bytes = u64.from(count) * 4u64;
   let buffer = device.createBuffer(if bytes == 0u64 { 4u64 } else { bytes }, WORK_USAGE);
   if bytes > 0u64 && buffer.isValid() { device.queue.clearBuffer(&buffer, 0u64, bytes); }
@@ -60,7 +60,7 @@ pub fn wordsOf(buffer: &Buffer) List[u32] {
   let n = usize.from(buffer.size / 4u64);
   if (p as usize) == 0usize || n == 0usize { return List[u32].withCapacity(n); }
   var out = List[u32](n) <- fill 0u32;
-  libc.memcpy(&mut out[0usize] as *u8, p, 4usize * n);
+  libc.memcpy(&uni out[0usize] as *u8, p, 4usize * n);
   out
 }
 
@@ -151,7 +151,7 @@ pub struct Job {
   passOpen: bool;
 
   // An empty job, recording into the device's current frame
-  pub fn make(device: &mut Device) Job {
+  pub fn make(device: &uni Device) Job {
     let encoder = device.createCommandEncoder();
     Job(List[Buffer](), List[BindGroup](), encoder, device.frameNumber, false, 0u32,
       List[ErrorCheck](), Lineage.none(), None, false)
@@ -160,10 +160,10 @@ pub struct Job {
   // End the open compute pass, if there is one: what its dispatches wrote is then seen by every command
   // recorded after. (Dispatches of kernels without an error buffer share one pass, each seeing what the
   // dispatches before it wrote; anything else recorded in the job ends it first.)
-  fn endPass(self: &mut) {
+  fn endPass(self: &uni) {
     if !passOpen { return; }
-    match &mut pass {
-      case var &mut Some(p) { (*p).end(); }
+    match &uni pass {
+      case var &uni Some(p) { p.end(); }
       else {}
     }
     pass = None;
@@ -175,17 +175,17 @@ pub struct Job {
   // pass costs the CPU two global barriers to begin and end, and a dispatch after another in a pass one
   // barrier. A Cone kernel's dispatch is in a pass of its own, which is ended, since the copy of its error
   // buffer follows it.
-  fn recordDispatch(self: &mut, kernel: &Kernel, kept: bool, at: usize, x: u32, y: u32, z: u32) {
+  fn recordDispatch(self: &uni, kernel: &Kernel, kept: bool, at: usize, x: u32, y: u32, z: u32) {
     if kernel.isCone { self.endPass(); }
     if !passOpen {
       pass = Some[ComputePassEncoder](encoder.beginComputePass());
       passOpen = true;
     }
-    match &mut pass {
-      case var &mut Some(p) {
-        (*p).setPipeline(&kernel.pipeline);
-        if kept { (*p).setBindGroup(0u32, &line.tape[at].group); } else { (*p).setBindGroup(0u32, &groups[at]); }
-        (*p).dispatchWorkgroups(x, y, z);
+    match &uni pass {
+      case var &uni Some(p) {
+        p.setPipeline(&kernel.pipeline);
+        if kept { p.setBindGroup(0u32, &line.tape[at].group); } else { p.setBindGroup(0u32, &groups[at]); }
+        p.dispatchWorkgroups(x, y, z);
       }
       else {}
     }
@@ -205,7 +205,7 @@ pub struct Job {
 
   // Move 'buffer' into the job: its slot, by which dispatches bind it and
   // the job's Completion hands it back
-  pub fn give(self: &mut, buffer: Buffer) u32 {
+  pub fn give(self: &uni, buffer: Buffer) u32 {
     buffers.push(buffer);
     u32.from(buffers.len() - 1usize)
   }
@@ -220,7 +220,7 @@ pub struct Job {
   // small by-value parameters ('pack') are packed into, each at an aligned offset, and written
   // with one upload when the job is submitted, in place of a buffer made and uploaded for each.
   // The slot of the buffer; a job has one slab, given before the first pack (refused otherwise)
-  pub fn slab(self: &mut, device: &uni Device, bytes: u64) u32 {
+  pub fn slab(self: &uni, device: &uni Device, bytes: u64) u32 {
     if line.hasSlab || bytes == 0u64 {
       self.refuse("slab: the job has a slab already, or the size is 0");
       return u32.from(buffers.len());
@@ -247,20 +247,20 @@ pub struct Job {
   // in the slab and answer the Binding of just its bytes, which a dispatch binds as a kernel's
   // by-value struct parameter. Refused (and the job failed) with no slab or when it is full; the
   // Binding is then of an empty slot, which a dispatch refuses.
-  pub fn pack[T](self: &mut, value: &T) Binding {
+  pub fn pack[T](self: &uni, value: &T) Binding {
     let bytes = u64.from(mem.sizeof[T]());
     let at = (line.slabUsed + BINDING_ALIGNMENT - 1u64) / BINDING_ALIGNMENT * BINDING_ALIGNMENT;
     if !line.hasSlab || bytes == 0u64 || at + bytes > line.slabCap {
       self.refuse("pack: the job has no slab, the value is empty, or the slab is full");
       return Binding.whole(u32.from(buffers.len()));
     }
-    libc.memcpy(&mut line.slabWords[usize.from(at / 4u64)] as *u8, value as *u8, usize.from(bytes));
+    libc.memcpy(&uni line.slabWords[usize.from(at / 4u64)] as *u8, value as *u8, usize.from(bytes));
     line.slabUsed = at + bytes;
     Binding.range(line.slabSlot, at, bytes)
   }
 
   // Write the packed bytes into the slab's buffer, ahead of the job (Works.submit)
-  fn flushSlab(self: &mut, device: &mut Device) {
+  fn flushSlab(self: &uni, device: &uni Device) {
     if !line.hasSlab || line.slabUsed == 0u64 { return; }
     let s = usize.from(line.slabSlot);
     if s >= buffers.len() || !buffers[s].isValid() { return; }
@@ -270,7 +270,7 @@ pub struct Job {
   }
 
   // The job is recorded: bind groups kept from the job before that this one has no dispatch for are freed
-  fn endTape(self: &mut) {
+  fn endTape(self: &uni) {
     while line.tape.len() > usize.from(dispatches) { line.tape.pop(); }
   }
 
@@ -282,7 +282,7 @@ pub struct Job {
   // A Cone kernel's dispatch is given an error buffer of its own, zeroed,
   // bound after the slots, and copied after the dispatch into one the CPU
   // reads when the job is complete (see the Completion's 'failures').
-  pub fn dispatch(self: &mut, device: &mut Device, kernel: &Kernel, slots: &Array[u32], x: u32, y: u32 = 1u32, z: u32 = 1u32) bool {
+  pub fn dispatch(self: &uni, device: &uni Device, kernel: &Kernel, slots: &Array[u32], x: u32, y: u32 = 1u32, z: u32 = 1u32) bool {
     var bs = List[Binding].withCapacity(slots.len);
     var i = 0usize;
     while i < slots.len {
@@ -296,7 +296,7 @@ pub struct Job {
   // slab's struct, a tensor in a buffer of many). A range starts at a multiple of BINDING_ALIGNMENT,
   // is not empty, lies within its buffer, and is at most what the device binds; otherwise refused
   // (and the job failed) as for 'dispatch'. A buffer is named once, whatever its ranges.
-  pub fn dispatchBound(self: &mut, device: &mut Device, kernel: &Kernel, bindings: &Array[Binding], x: u32, y: u32 = 1u32, z: u32 = 1u32) bool {
+  pub fn dispatchBound(self: &uni, device: &uni Device, kernel: &Kernel, bindings: &Array[Binding], x: u32, y: u32 = 1u32, z: u32 = 1u32) bool {
     if !kernel.isValid() {
       return self.refuse("dispatch: the kernel is not valid");
     }
@@ -398,7 +398,7 @@ pub struct Job {
       self.recordDispatch(kernel, false, groups.len() - 1usize, x, y, z);
     }
     if kernel.isCone {
-      let c = &mut checks[checks.len() - 1usize];
+      let c = &uni checks[checks.len() - 1usize];
       encoder.copyBufferToBuffer(&c.errors, 0u64, &c.read, 0u64, u64.from(ERROR_BUFFER_WORDS) * 4u64);
       c.ran = true;
     }
@@ -411,7 +411,7 @@ pub struct Job {
   // the Completion's 'words') gives once the job is complete. Refused (and
   // the job failed) for an empty slot or a buffer not made with
   // BUFFER_USAGE_COPY_SRC; the answer is then the slot count.
-  pub fn readback(self: &mut, device: &mut Device, slot: u32) u32 {
+  pub fn readback(self: &uni, device: &uni Device, slot: u32) u32 {
     let s = usize.from(slot);
     if s >= buffers.len() || !buffers[s].isValid() || (buffers[s].usage & BUFFER_USAGE_COPY_SRC) == 0u32 {
       self.refuse("readback: the slot holds no buffer, or one not made with BUFFER_USAGE_COPY_SRC");
@@ -424,7 +424,7 @@ pub struct Job {
     self.give(target)
   }
 
-  fn refuse(self: &mut, msg: &str) bool {
+  fn refuse(self: &uni, msg: &str) bool {
     fail(msg);
     failed = true;
     false
@@ -514,7 +514,7 @@ pub struct KernelFailure is Error {
 }
 
 // The failure dispatch 'c' recorded, if any, appended to 'out' and reported
-fn readFailure(c: &ErrorCheck, out: &mut List[KernelFailure]) {
+fn readFailure(c: &ErrorCheck, out: &uni List[KernelFailure]) {
   let at = errorWordsAt(c);
   if !errorsAt(at) { return; }
   let w = mem.sliceFromParts[u32](at as *u32, usize.from(ERROR_BUFFER_WORDS));

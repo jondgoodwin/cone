@@ -167,7 +167,7 @@ pub struct Morpher {
   order: List[MorphHandle];         // the live copies, in the order they were made
   pub dispatches: u32 = 0u32;       // how many copies the last 'update' recomputed
 
-  pub fn create(device: &mut Device) Morpher {
+  pub fn create(device: &uni Device) Morpher {
     let readOnly = BUFFER_BINDING_TYPE_READ_ONLY_STORAGE;
     let entries = [
       BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_COMPUTE, bufferType: readOnly),
@@ -193,7 +193,7 @@ pub struct Morpher {
   // vertices the renderer's own copy of it has, in its order). Normals the
   // mesh lacks are made smooth, as the renderer makes them. None if the
   // vertex counts differ or the mesh has no vertices.
-  pub fn addSet(self: &mut, device: &mut Device, targets: &MorphTargets, base: &Mesh) MorphSetHandle {
+  pub fn addSet(self: &uni, device: &uni Device, targets: &MorphTargets, base: &Mesh) MorphSetHandle {
     let n = base.positions.len();
     if n == 0usize || n != targets.vertexCount { return MorphSetHandle.none(); }
     var withNormals = Mesh();
@@ -280,15 +280,19 @@ pub struct Morpher {
 
   // Take the set 'h' away (its buffers are released when the GPU is done
   // with them). Copies made from it must be removed first.
-  pub fn removeSet(self: &mut, device: &mut Device, h: MorphSetHandle) bool {
+  pub fn removeSet(self: &uni, device: &uni Device, h: MorphSetHandle) bool {
     if !sets.alive(h.slot) { return false; }
     {
-      var s = &mut sets[h.slot];
-      device.queue.releaseBuffer(&mut s.rowStart);
-      device.queue.releaseBuffer(&mut s.entryTarget);
-      device.queue.releaseBuffer(&mut s.entryDelta);
-      device.queue.releaseBuffer(&mut s.basePosition);
-      device.queue.releaseBuffer(&mut s.baseNormal);
+      match sets.getUni(h.slot) {
+        case let Some(s) {
+          device.queue.releaseBuffer(&uni s.rowStart);
+          device.queue.releaseBuffer(&uni s.entryTarget);
+          device.queue.releaseBuffer(&uni s.entryDelta);
+          device.queue.releaseBuffer(&uni s.basePosition);
+          device.queue.releaseBuffer(&uni s.baseNormal);
+        }
+        case is None {}
+      }
     }
     sets.remove(h.slot)
   }
@@ -302,7 +306,7 @@ pub struct Morpher {
   // 'keepPrevious' keeps last frame's positions ('previousPositions'). None
   // if either handle names nothing, the base has other than the set's vertex
   // count, or it is lines.
-  pub fn addCopy(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, renderer: &mut Renderer,
+  pub fn addCopy(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, renderer: &uni Renderer,
       base: MeshHandle, set: MorphSetHandle, keepPrevious: bool) MorphHandle {
     if !renderer.meshes.alive(base.slot) || !sets.alive(set.slot) { return MorphHandle.none(); }
     let count = sets[set.slot].vertexCount;
@@ -372,13 +376,17 @@ pub struct Morpher {
 
   // Take the copy 'h' away: its mesh leaves the renderer and its buffers are
   // released, the base's shared ones left alone
-  pub fn removeCopy(self: &mut, device: &mut Device, renderer: &mut Renderer, h: MorphHandle) bool {
+  pub fn removeCopy(self: &uni, device: &uni Device, renderer: &uni Renderer, h: MorphHandle) bool {
     if !copies.alive(h.slot) { return false; }
     {
-      var c = &mut copies[h.slot];
-      if renderer.meshes.alive(c.mesh.slot) { renderer.removeMesh(device, c.mesh); }
-      device.queue.releaseBuffer(&mut c.previous);
-      device.queue.releaseBuffer(&mut c.active);
+      match copies.getUni(h.slot) {
+        case let Some(c) {
+          if renderer.meshes.alive(c.mesh.slot) { renderer.removeMesh(device, c.mesh); }
+          device.queue.releaseBuffer(&uni c.previous);
+          device.queue.releaseBuffer(&uni c.active);
+        }
+        case is None {}
+      }
     }
     var kept = List[MorphHandle]();
     var i = 0usize;
@@ -410,7 +418,7 @@ pub struct Morpher {
   }
 
   // The copy's weights as last set
-  pub fn weights(self: &, h: MorphHandle, out: &mut List[f32]) {
+  pub fn weights(self: &, h: MorphHandle, out: &uni List[f32]) {
     out.clear();
     if !copies.alive(h.slot) { return; }
     let c = &copies[h.slot];
@@ -432,9 +440,9 @@ pub struct Morpher {
   // sorted by target; if no weight differs from the last call's, nothing is
   // marked to be done. The copy's bounding sphere is made to hold the shape
   // the weights give.
-  pub fn setWeights(self: &mut, renderer: &mut Renderer, h: MorphHandle, weights: &List[f32]) {
+  pub fn setWeights(self: &uni, renderer: &uni Renderer, h: MorphHandle, weights: &List[f32]) {
     if !copies.alive(h.slot) { return; }
-    var c = &mut copies[h.slot];
+    var c = &uni copies[h.slot];
     let set = &sets[c.set];
     var changed = false;
     var t = 0usize;
@@ -469,12 +477,12 @@ pub struct Morpher {
   // call into 'encoder', before the render that draws them. A copy kept
   // 'keepPrevious' first has its positions copied to 'previous'. Answers how
   // many copies were recomputed (also 'dispatches').
-  pub fn update(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, renderer: &Renderer) u32 {
+  pub fn update(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, renderer: &Renderer) u32 {
     var count = 0u32;
     // The frame before's positions, copied outside the compute pass
     var i = 0usize;
     while i < self.order.len() {
-      var c = &mut copies[self.order[i].slot];
+      var c = &uni copies[self.order[i].slot];
       if c.previous.isValid() {
         let bytes = u64.from(sets[c.set].vertexCount) * 12u64;
         let positions = &renderer.meshes[c.mesh.slot].current().positions;
@@ -494,7 +502,7 @@ pub struct Morpher {
       pass.setPipeline(&self.pipeline);
       i = 0usize;
       while i < self.order.len() {
-        var c = &mut copies[self.order[i].slot];
+        var c = &uni copies[self.order[i].slot];
         if c.dirty {
           if c.activeCount > 0u32 {
             device.queue.writeBuffer(&c.active, 0u64, bytesOf[f32](&c.pairs), u64.from(c.activeCount) * MORPH_PAIR_BYTES);
@@ -516,7 +524,7 @@ pub struct Morpher {
 
 // A buffer holding what 'source' holds, copied by the GPU through 'encoder'
 // (none, if 'source' is none)
-fn cloneBuffer(device: &mut Device, encoder: &mut CommandEncoder, source: &Buffer) Buffer {
+fn cloneBuffer(device: &uni Device, encoder: &uni CommandEncoder, source: &Buffer) Buffer {
   if !source.isValid() { return Buffer.none(); }
   var b = device.createBuffer(source.size, source.usage | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
   encoder.copyBufferToBuffer(source, 0u64, &b, 0u64, source.size);
@@ -524,7 +532,7 @@ fn cloneBuffer(device: &mut Device, encoder: &mut CommandEncoder, source: &Buffe
 }
 
 // Bytes to the GPU: a buffer of at least 16 bytes holding 'size' bytes from 'data'
-fn uploadWords(device: &mut Device, data: *u8, size: u64, usage: u32) Buffer {
+fn uploadWords(device: &uni Device, data: *u8, size: u64, usage: u32) Buffer {
   var b = device.createBuffer(size.max(16u64), usage);
   if size > 0u64 && (data as usize) != 0usize { device.queue.writeBuffer(&b, 0u64, data, size); }
   b
@@ -570,13 +578,13 @@ pub struct MorphMixer {
   }
 
   // A new channel, at 0; its number
-  pub fn addChannel(self: &mut) usize {
+  pub fn addChannel(self: &uni) usize {
     values.push(0.);
     values.len() - 1usize
   }
 
   // Channel 'channel' adds its value times 'scale' to target 'target'
-  pub fn drive(self: &mut, channel: usize, target: usize, scale: f32) {
+  pub fn drive(self: &uni, channel: usize, target: usize, scale: f32) {
     driveChannel.push(u32.from(channel));
     driveTarget.push(u32.from(target));
     driveScale.push(scale);
@@ -584,26 +592,26 @@ pub struct MorphMixer {
 
   // Target 'target' is the corrective of channels 'a' and 'b': its weight is
   // their values' product
-  pub fn corrective(self: &mut, a: usize, b: usize, target: usize) {
+  pub fn corrective(self: &uni, a: usize, b: usize, target: usize) {
     corrA.push(u32.from(a));
     corrB.push(u32.from(b));
     corrTarget.push(u32.from(target));
   }
 
   // Channel 'channel' takes 'value'
-  pub fn set(self: &mut, channel: usize, value: f32) {
+  pub fn set(self: &uni, channel: usize, value: f32) {
     if channel < values.len() { values.set(channel, value); }
   }
 
   // The weights end up between 'low' and 'high'
-  pub fn clampTo(self: &mut, low: f32, high: f32) {
+  pub fn clampTo(self: &uni, low: f32, high: f32) {
     clamped = true;
     lo = low;
     hi = high;
   }
 
   // The weight of every target from the channels now, into 'out'
-  pub fn resolve(self: &, out: &mut List[f32]) {
+  pub fn resolve(self: &, out: &uni List[f32]) {
     out.clear();
     var t = 0usize;
     while t < targetCount {
