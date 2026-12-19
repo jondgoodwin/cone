@@ -1,3 +1,226 @@
+//! Action scenarios for a world, as pure logic with no window and no GPU: doors that open and lock, targeting and lock-on, characters holding things, properties on things, and events, triggers and rules that can be added and changed while the world runs.
+//!
+//! The package works on ids (a `u32` for each thing, 0 for none), transforms and simple shapes. Anything that belongs to another system it asks the caller for as a closure: a ray cast for line of sight, a bone's pose for a socket. What crosses to or from the caller is an id, a number or an [`Event`], all plain values.
+//!
+//! The parts, and how they fit:
+//!
+//! - A [`World`] holds every thing, by id. Make one with [`World.make`], things with [`World.create`] (or [`World.adopt`] for an id the caller already has), and give a thing parts: a [`Door`] ([`World.addDoor`]), an inventory ([`World.addInventory`]), a use ([`World.addInteractable`]), a trigger volume ([`World.addSphereTrigger`], [`World.addBoxTrigger`]), a property ([`World.setProp`]).
+//! - The caller sends verbs and passes time: [`World.activate`] is a character using a thing, [`World.grabStart`] a character taking hold, [`World.step`] the passing of time. What the world decided comes back from [`World.takeEvents`] as [`Event`]s, each a kind (`EV_USED`, `EV_DOOR_OPENED`, `EV_ENTER`...), a subject and who else.
+//! - A [`Rule`] is "on event, if conditions, do actions" with a closed list of actions; [`World.addRule`], [`World.ruleIf`] and [`World.ruleDo`] build one, and rules can be added, turned off and removed while the world runs.
+//! - [`TargetParams`], [`best`] and [`LockOn`] choose and keep a target from a list of [`Candidate`]s; [`aimAssist`] bends an aim toward one.
+//! - A [`Door`]'s pose is a closed form of time ([`Door.pose`]); a [`Grab`] is a critically damped spring from the held point to the hand.
+//!
+//! ```cone
+//! mod keyed;
+//! import stdio use *;
+//! import geomath use *;
+//! import worldinteract use *;
+//!
+//! fn main() i32 {
+//!   var w = World.make();
+//!   let keyKind = w.defineItem("brass key", 9u32, 0.05, false);
+//!
+//!   // Ana stands at the door with a key in her pocket
+//!   let ana = w.create(CLASS_CHARACTER);
+//!   w.setPosition(ana, Vec3(0., 0., -1.));
+//!   w.addInventory(ana, 4u32, 5.);
+//!   w.invAdd(ana, keyKind, 1u32);
+//!
+//!   // A locked door that the key opens, and then opens by itself
+//!   let door = w.create(CLASS_DOOR);
+//!   w.addDoor(door, Door.hinged(door, Vec3(-0.5, 0., 0.), Vec3(0., 1., 0.), pi / 2., 1.));
+//!   w.setDoorLocked(door, true);
+//!   w.setDoorKey(door, keyKind, true, true);
+//!   w.addInteractable(door, 3., -1., false, Vec3(0., 0., -1.), VERB_USE);
+//!
+//!   // She uses it; a second later it is open
+//!   let used = w.activate(ana, door);
+//!   w.step(1.5);
+//!   print <- "used: "; print <- used;
+//!   print <- ", open: "; print <- w.doorOpenness(door, w.now); print <- "\n";
+//!
+//!   // What happened, in order
+//!   var events = w.takeEvents();
+//!   var i = 0usize;
+//!   while i < events.len() {
+//!     print <- "event "; print <- (*events[i]).kind; print <- "\n";
+//!     i = i + 1usize;
+//!   }
+//!   0i32
+//! }
+//! ```
+
+mod worldinteract;
+
+import collections use *;
+import geomath use *;
+
+/// Kinds of Value.
+pub const VK_NONE = 0u32;
+/// A number.
+pub const VK_NUM = 1u32;
+/// A bool.
+pub const VK_BOOL = 2u32;
+/// An interned name: the 'id' field holds the symbol.
+pub const VK_STR = 3u32;
+/// An entity id.
+pub const VK_ID = 4u32;
+
+/// Kinds of Event.
+pub const EV_PROP_CHANGED = 1u32;     // subject entity, key property, value new, old
+/// Subject the thing used, other the actor.
+pub const EV_USED = 2u32;
+/// Subject, other, value.num one of DENY_*.
+pub const EV_USE_DENIED = 3u32;
+/// Subject hovered, other the viewer.
+pub const EV_HOVER = 4u32;
+/// The hover ended; `subject` is what was hovered.
+pub const EV_UNHOVER = 5u32;
+/// Subject focused for use, other the viewer.
+pub const EV_FOCUS = 6u32;
+/// The focus ended; `subject` is what was focused.
+pub const EV_UNFOCUS = 7u32;
+/// Subject grabbed, other the holder.
+pub const EV_GRAB = 8u32;
+/// Value.num 1 when the spring broke.
+pub const EV_RELEASE = 9u32;
+/// A door began to open.
+pub const EV_DOOR_OPENING = 10u32;
+/// A door finished opening.
+pub const EV_DOOR_OPENED = 11u32;
+/// A door began to close.
+pub const EV_DOOR_CLOSING = 12u32;
+/// A door finished closing.
+pub const EV_DOOR_CLOSED = 13u32;
+/// A door was locked.
+pub const EV_DOOR_LOCKED = 14u32;
+/// Other the actor whose key did it, or 0.
+pub const EV_DOOR_UNLOCKED = 15u32;
+/// Subject the door, value.num 1 passable: a navmesh listens.
+pub const EV_PASSABILITY = 16u32;
+/// Subject the item entity, other the new owner, key item kind, value.num count.
+pub const EV_PICKED_UP = 17u32;
+/// Subject the item entity (new if a stack was split), other the dropper.
+pub const EV_DROPPED = 18u32;
+/// Subject the giver, other the receiver, key item kind, value.num count.
+pub const EV_GIVEN = 19u32;
+/// Subject child, other parent, key bone.
+pub const EV_ATTACHED = 20u32;
+/// A thing was taken off what it was fixed to; `subject` the child, `other` the parent, `key` the bone.
+pub const EV_DETACHED = 21u32;
+/// Subject the trigger, other the entity entering.
+pub const EV_ENTER = 22u32;
+/// Value.num seconds inside.
+pub const EV_STAY = 23u32;
+/// A thing left a trigger.
+pub const EV_EXIT = 24u32;
+/// Key the timer's name, subject its owner.
+pub const EV_TIMER = 25u32;
+/// Key the signal's name, subject the target.
+pub const EV_SIGNAL = 26u32;
+/// A lock-on began.
+pub const EV_LOCK_ON = 27u32;
+/// A lock-on ended.
+pub const EV_LOCK_OFF = 28u32;
+/// Subject owner, key item kind, value.num count.
+pub const EV_ITEM_ADDED = 29u32;
+/// An item left an inventory; the fields are as for `EV_ITEM_ADDED`.
+pub const EV_ITEM_REMOVED = 30u32;
+/// Rules fed each other without end: the pump stopped.
+pub const EV_OVERFLOW = 31u32;
+
+/// Why a use was refused (value.num of EV_USE_DENIED).
+pub const DENY_RANGE = 1u32;
+/// The agent was not facing it.
+pub const DENY_FACING = 2u32;
+/// The thing was locked.
+pub const DENY_LOCKED = 3u32;
+/// The thing is turned off.
+pub const DENY_DISABLED = 4u32;
+/// The holder had no room.
+pub const DENY_FULL = 5u32;
+
+/// Verbs an interactable accepts (a bit mask).
+pub const VERB_USE = 1u32;
+/// The thing can be grabbed.
+pub const VERB_GRAB = 2u32;
+/// The thing can be hovered.
+pub const VERB_HOVER = 4u32;
+
+/// Entity classes (a bit mask; a world may add its own above these).
+pub const CLASS_NONE = 0u32;
+/// A character.
+pub const CLASS_CHARACTER = 1u32;
+/// A door.
+pub const CLASS_DOOR = 2u32;
+/// An item.
+pub const CLASS_ITEM = 4u32;
+/// A trigger volume.
+pub const CLASS_TRIGGER = 8u32;
+/// Any other thing.
+pub const CLASS_PROP = 16u32;
+
+/// Comparison operators in a condition.
+pub const OP_EQ = 0u32;
+/// Not equal.
+pub const OP_NE = 1u32;
+/// Less than.
+pub const OP_LT = 2u32;
+/// Less than or equal.
+pub const OP_LE = 3u32;
+/// Greater than.
+pub const OP_GT = 4u32;
+/// Greater than or equal.
+pub const OP_GE = 5u32;
+
+/// Condition kinds.
+pub const COND_PROP_NUM = 1u32;       // entity.key OP num
+/// Entity.key == (num != 0).
+pub const COND_PROP_BOOL = 2u32;
+/// Entity holds at least num of item kind 'key'.
+pub const COND_HAS_ITEM = 3u32;
+/// Door 'entity' is open (target open) == (num != 0).
+pub const COND_DOOR_OPEN = 4u32;
+/// Door 'entity' is locked == (num != 0).
+pub const COND_DOOR_LOCKED = 5u32;
+
+/// Action kinds: the closed list a rule may use.
+pub const ACT_SET_PROP = 1u32;
+/// Number property += num.
+pub const ACT_ADD_PROP = 2u32;
+/// Opens or closes the door `target`, whichever it is not.
+pub const ACT_TOGGLE_DOOR = 3u32;
+/// Opens the door `target`.
+pub const ACT_OPEN_DOOR = 4u32;
+/// Closes the door `target`.
+pub const ACT_CLOSE_DOOR = 5u32;
+/// Locks the door `target`.
+pub const ACT_LOCK_DOOR = 6u32;
+/// Unlocks the door `target`.
+pub const ACT_UNLOCK_DOOR = 7u32;
+/// Target owner, key item kind, num count.
+pub const ACT_GIVE_ITEM = 8u32;
+/// Key name, num delay, num2 repeat.
+pub const ACT_START_TIMER = 9u32;
+/// Key name, target subject.
+pub const ACT_SIGNAL = 10u32;
+/// Target a rule id.
+pub const ACT_ENABLE_RULE = 11u32;
+/// Turns the rule off.
+pub const ACT_DISABLE_RULE = 12u32;
+/// Target the trigger's entity.
+pub const ACT_ENABLE_TRIGGER = 13u32;
+/// Turns the trigger off.
+pub const ACT_DISABLE_TRIGGER = 14u32;
+
+/// In a condition or action, these stand for the event being handled.
+pub const ENT_SUBJECT = 4294967041u32;   // the event's subject
+/// The event's other.
+pub const ENT_OTHER = 4294967042u32;
+
+/// Not found.
+pub const NONE_INDEX = 4294967295usize;
+
 // The worldinteract package (a working name; Jon names packages): action
 // scenarios for a world, as pure logic with no window and no GPU. Doors that
 // open, targeting and lock-on, characters holding things (a bag in a hand,
@@ -52,106 +275,3 @@
 //   targeting.cone      candidates, scoring, lock-on, switching, aim assist
 //   grab.cone           the held-point spring
 //   world.cone          World: everything above wired together
-
-mod worldinteract;
-
-import collections use *;
-import geomath use *;
-
-// Kinds of Value
-pub const VK_NONE = 0u32;
-pub const VK_NUM = 1u32;
-pub const VK_BOOL = 2u32;
-pub const VK_STR = 3u32;       // an interned name: the 'id' field holds the symbol
-pub const VK_ID = 4u32;
-
-// Kinds of Event
-pub const EV_PROP_CHANGED = 1u32;     // subject entity, key property, value new, old
-pub const EV_USED = 2u32;             // subject the thing used, other the actor
-pub const EV_USE_DENIED = 3u32;       // subject, other, value.num one of DENY_*
-pub const EV_HOVER = 4u32;            // subject hovered, other the viewer
-pub const EV_UNHOVER = 5u32;
-pub const EV_FOCUS = 6u32;            // subject focused for use, other the viewer
-pub const EV_UNFOCUS = 7u32;
-pub const EV_GRAB = 8u32;             // subject grabbed, other the holder
-pub const EV_RELEASE = 9u32;          // value.num 1 when the spring broke
-pub const EV_DOOR_OPENING = 10u32;
-pub const EV_DOOR_OPENED = 11u32;
-pub const EV_DOOR_CLOSING = 12u32;
-pub const EV_DOOR_CLOSED = 13u32;
-pub const EV_DOOR_LOCKED = 14u32;
-pub const EV_DOOR_UNLOCKED = 15u32;   // other the actor whose key did it, or 0
-pub const EV_PASSABILITY = 16u32;     // subject the door, value.num 1 passable: a navmesh listens
-pub const EV_PICKED_UP = 17u32;       // subject the item entity, other the new owner, key item kind, value.num count
-pub const EV_DROPPED = 18u32;         // subject the item entity (new if a stack was split), other the dropper
-pub const EV_GIVEN = 19u32;           // subject the giver, other the receiver, key item kind, value.num count
-pub const EV_ATTACHED = 20u32;        // subject child, other parent, key bone
-pub const EV_DETACHED = 21u32;
-pub const EV_ENTER = 22u32;           // subject the trigger, other the entity entering
-pub const EV_STAY = 23u32;            // value.num seconds inside
-pub const EV_EXIT = 24u32;
-pub const EV_TIMER = 25u32;           // key the timer's name, subject its owner
-pub const EV_SIGNAL = 26u32;          // key the signal's name, subject the target
-pub const EV_LOCK_ON = 27u32;
-pub const EV_LOCK_OFF = 28u32;
-pub const EV_ITEM_ADDED = 29u32;      // subject owner, key item kind, value.num count
-pub const EV_ITEM_REMOVED = 30u32;
-pub const EV_OVERFLOW = 31u32;        // rules fed each other without end: the pump stopped
-
-// Why a use was refused (value.num of EV_USE_DENIED)
-pub const DENY_RANGE = 1u32;
-pub const DENY_FACING = 2u32;
-pub const DENY_LOCKED = 3u32;
-pub const DENY_DISABLED = 4u32;
-pub const DENY_FULL = 5u32;
-
-// Verbs an interactable accepts (a bit mask)
-pub const VERB_USE = 1u32;
-pub const VERB_GRAB = 2u32;
-pub const VERB_HOVER = 4u32;
-
-// Entity classes (a bit mask; a world may add its own above these)
-pub const CLASS_NONE = 0u32;
-pub const CLASS_CHARACTER = 1u32;
-pub const CLASS_DOOR = 2u32;
-pub const CLASS_ITEM = 4u32;
-pub const CLASS_TRIGGER = 8u32;
-pub const CLASS_PROP = 16u32;
-
-// Comparison operators in a condition
-pub const OP_EQ = 0u32;
-pub const OP_NE = 1u32;
-pub const OP_LT = 2u32;
-pub const OP_LE = 3u32;
-pub const OP_GT = 4u32;
-pub const OP_GE = 5u32;
-
-// Condition kinds
-pub const COND_PROP_NUM = 1u32;       // entity.key OP num
-pub const COND_PROP_BOOL = 2u32;      // entity.key == (num != 0)
-pub const COND_HAS_ITEM = 3u32;       // entity holds at least num of item kind 'key'
-pub const COND_DOOR_OPEN = 4u32;      // door 'entity' is open (target open) == (num != 0)
-pub const COND_DOOR_LOCKED = 5u32;    // door 'entity' is locked == (num != 0)
-
-// Action kinds: the closed list a rule may use
-pub const ACT_SET_PROP = 1u32;
-pub const ACT_ADD_PROP = 2u32;        // number property += num
-pub const ACT_TOGGLE_DOOR = 3u32;
-pub const ACT_OPEN_DOOR = 4u32;
-pub const ACT_CLOSE_DOOR = 5u32;
-pub const ACT_LOCK_DOOR = 6u32;
-pub const ACT_UNLOCK_DOOR = 7u32;
-pub const ACT_GIVE_ITEM = 8u32;       // target owner, key item kind, num count
-pub const ACT_START_TIMER = 9u32;     // key name, num delay, num2 repeat
-pub const ACT_SIGNAL = 10u32;         // key name, target subject
-pub const ACT_ENABLE_RULE = 11u32;    // target a rule id
-pub const ACT_DISABLE_RULE = 12u32;
-pub const ACT_ENABLE_TRIGGER = 13u32; // target the trigger's entity
-pub const ACT_DISABLE_TRIGGER = 14u32;
-
-// In a condition or action, these stand for the event being handled
-pub const ENT_SUBJECT = 4294967041u32;   // the event's subject
-pub const ENT_OTHER = 4294967042u32;     // the event's other
-
-// Not found
-pub const NONE_INDEX = 4294967295usize;
