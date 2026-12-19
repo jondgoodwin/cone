@@ -499,34 +499,82 @@ fn guardTicks() u64 {
   guardLimit
 }
 
-// Run the items of [lo, hi) one body call each on this thread, until they are
-// done or the clock has passed the guard with more than one left: the first
-// item not run (hi when all were)
+// Run the items of [lo, hi) on this thread, until they are done or the clock has
+// passed the guard with more than one item left and the rest is worth splitting:
+// the first item not run (hi when all were). The first item runs alone, then
+// chunks of items whose size is what is predicted to take a quarter of the
+// guard (at most inlineChunk, at most double the last), so the clock is read
+// about every half microsecond, not after each item: a cheap body was dominated
+// by the clock read (about 25 ns) and the piece wrapper per item. A chunk is a
+// sub-range, which any piece may be. The rest is left to the workers only if, at
+// the cost per item of the last chunk, it will take longer than splitMinTicks
+// (below): a batch whose whole remainder is shorter than that finishes sooner
+// here than it can be split and joined (row 1508).
+const inlineChunk = 32usize;
+const splitMinBase = 6000u64;      // fixed cost of a split and join, up to 4 workers
+const splitMinPerWorker = 1900u64; // and each worker beyond 4 (steady-state, measured on 16 cores)
+
+var @threadlocal splitMinLimit: u64 = 0u64;
+
+// The remainder worth splitting, in the clock's ticks, found once a thread: the
+// fixed cost of a call (6 us at 1 to 4 workers, 13.5 us at 8, 30 us at 16 on the
+// bench machine, row 1508), a quarter more, since the remainder is split between
+// the workers and the caller and the saving is its share. The workers are as
+// many as startWorkers will start.
+fn splitMinTicks() u64 {
+  if splitMinLimit == 0u64 {
+    let c = chosenWorkers.load();
+    let nw = u64.from(if c == 0u32 {thread.parallelism()} else {c});
+    var nanos = splitMinBase;
+    if nw > 4u64 {
+      nanos = nanos + splitMinPerWorker * (nw - 4u64);
+    }
+    nanos = nanos + nanos / 4u64;
+    let q = clockFrequency() * nanos / 1000000000u64;
+    splitMinLimit = if q > 0u64 {q} else {1u64};
+  }
+  splitMinLimit
+}
+
 fn runInline(body: PieceFn, data: *u8, lo: usize, hi: usize) usize {
   let limit = guardTicks();
   let t0 = clockTicks();
   var at = lo;
-  // The cost per item is read off the last window (from the last time the count
-  // of items run doubled), not the whole run: the first items of a loop run cold
-  // (cache, page faults) and would make a cheap loop look dear.
-  var markT = t0;
-  var markN = 0usize;
+  var chunk = 1usize;
+  var last = t0;
   while at < hi {
-    body(data, at, at + 1usize);
-    at = at + 1usize;
+    var end = at + chunk;
+    if end > hi {
+      end = hi;
+    }
+    body(data, at, end);
+    let ran = end - at;
+    at = end;
     let now = clockTicks();
-    let n = at - lo;
+    let winT = now - last;
+    last = now;
+    if at >= hi {
+      noteCost(winT, ran, now - t0, at - lo);
+      return hi;
+    }
     if hi - at > 1usize && now - t0 >= limit {
-      noteCost(now - markT, n - markN, now - t0, n);
-      return at;
+      // the rest, at the cost per item of this chunk, against what splitting costs
+      noteCost(winT, ran, now - t0, at - lo);
+      if u64.from(hi - at) * winT >= u64.from(ran) * splitMinTicks() {
+        return at;
+      }
     }
-    if n & (n - 1usize) == 0usize {
-      markT = now;
-      markN = n;
+    // the next chunk: a quarter of the guard's worth, at most inlineChunk and
+    // double the last
+    var next = chunk * 2usize;
+    if winT > 0u64 {
+      let want = u64.from(ran) * (limit / 4u64) / winT;
+      if want < u64.from(next) {
+        next = if want > 0u64 {usize.from(want)} else {1usize};
+      }
     }
+    chunk = if next > inlineChunk {inlineChunk} else {next};
   }
-  let now = clockTicks();
-  noteCost(now - markT, (at - lo) - markN, now - t0, at - lo);
   hi
 }
 

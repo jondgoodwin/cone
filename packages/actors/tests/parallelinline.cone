@@ -169,7 +169,7 @@ fn main() i32 {
 
   // A trivial loop of 8 items: inline. A loop that pushed a task would be seen:
   // a piece a worker ran sets its bit, and a task a thief took counts as a
-  // steal. 200 loops, one body call an item, and (almost) none on a worker. The
+  // steal. 200 loops, run on the caller in chunks (see below), and (almost) none on a worker. The
   // guard is a 2 us wall-clock one, so a caller stalled for 2 us inside the 8
   // items (about 4% of runs on a 2-vCPU Linux box, row 1182) splits that loop and
   // a worker runs the rest. A guard that never holds splits all 200 loops, so up
@@ -190,7 +190,9 @@ fn main() i32 {
   if splitLoops > 5u64 {
     tooManySplit = splitLoops;
   }
-  expectUInt(pieces, 1600u64, "8 trivial items: one body call each, on the caller");
+  // The guard runs the first item alone and then chunks, so a loop makes between
+  // 1 and 8 body calls (row 1508; runOf checks that each item ran exactly once).
+  expect(pieces >= 200u64 && pieces <= 1600u64, "8 trivial items: 1 to 8 body calls a loop, on the caller");
   expectUInt(tooManySplit, 0u64, "8 trivial items: at most 5 of 200 loops ran on a worker");
   expectUInt(actors.stats().steals - before, 0u64, "8 trivial items: no task was stolen");
 
