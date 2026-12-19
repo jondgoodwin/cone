@@ -21,7 +21,7 @@ ROWS = ["p1-is", "p1-find", "p2-is", "p2-find", "p3-find", "p3-caps", "p4-find",
 
 
 def run(cmd, shell):
-    out = subprocess.run(cmd, shell=shell, capture_output=True, text=True)
+    out = subprocess.run(cmd, shell=shell, capture_output=True, text=True, timeout=1800)
     for line in reversed(out.stdout.splitlines()):
         if " us=" in line:
             f = dict(x.split("=") for x in line.split()[1:])
@@ -32,7 +32,7 @@ def run(cmd, shell):
 def load():
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-c", "(Get-CimInstance Win32_Processor).LoadPercentage"],
-                             capture_output=True, text=True).stdout.strip()
+                             capture_output=True, text=True, timeout=120).stdout.strip()
         return out + "%"
     except Exception:
         return "?"

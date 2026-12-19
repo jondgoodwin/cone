@@ -9,6 +9,7 @@
 # Run it when the machine is quiet (check CPU first); it leaves no process behind.
 param([string]$Dir = 'C:\src\zz-lane285', [int]$Rounds = 6)
 Set-Location $Dir
+. "$PSScriptRoot\tools\Invoke-Limited.ps1"   # every run below has a 600 s limit and its tree is killed on expiry
 $cz = @{base=@(); branch=@()}; $dz = @{base=@(); branch=@()}
 $q = @{}; foreach ($k in 'base','branch') { $q[$k] = @{} }
 function Cpu { (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average }
@@ -17,10 +18,10 @@ for ($r = 0; $r -lt $Rounds; $r++) {
   $order = if ($r % 2 -eq 0) { 'base','branch','branch','base' } else { 'branch','base','base','branch' }
   foreach ($s in $order) {
     $loads += Cpu
-    $o = & ".\zb-$s.exe" gen:8 frame.zst 2>&1 | Out-String
+    $o = Invoke-Limited -Seconds 600 -File (Join-Path $Dir "zb-$s.exe") -Arguments 'gen:8', 'frame.zst'
     if ($o -match 'comp bytes \d+ best_ms \d+ MBps (\d+)') { $cz[$s] += [int]$Matches[1] }
     if ($o -match 'decomp frame \d+ best_ms \d+ MBps (\d+) sizeok true') { $dz[$s] += [int]$Matches[1] }
-    $o = & ".\qb-$s.exe" 2>&1 | Out-String
+    $o = Invoke-Limited -Seconds 600 -File (Join-Path $Dir "qb-$s.exe")
     $i = 0
     foreach ($m in [regex]::Matches($o, '(\d+) ns a list')) { $q[$s]["q$i"] += @([int]$m.Groups[1].Value); $i++ }
   }

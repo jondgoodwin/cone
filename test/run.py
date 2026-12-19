@@ -50,6 +50,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+from _run import BUILD, LONG, SHORT, RunTimeout, kill_tree, run as run_limited  # noqa: E402
 # The note checker beside this file, imported by path so that a caller's working
 # directory and sys.path never decide which one is read
 import importlib.util as _importutil
@@ -1478,11 +1480,13 @@ def git(*args: str) -> str:
     as one rather than as a traceback out of subprocess.
     """
     try:
-        done = subprocess.run(
-            ["git", "-C", str(REPO), *args],
+        done = run_limited(
+            ["git", "-C", str(REPO), *args], SHORT,
             capture_output=True, text=True, errors="replace",
             stdin=subprocess.DEVNULL,
         )
+    except RunTimeout as slow:
+        raise SuiteError(str(slow)) from None
     except OSError as missing:
         raise SuiteError(
             f"cannot run git, which --since needs to read a diff: {missing}"
@@ -1955,9 +1959,9 @@ def check_embedded_kernels(conec: Path) -> int:
     if os.name != "nt":
         return 0
     tool = REPO / "packages" / "gpuwork" / "tests" / "kernels.py"
-    done = subprocess.run([sys.executable, str(tool), "--check"], cwd=REPO,
-                          env=dict(os.environ, CONEC=str(conec.resolve())),
-                          capture_output=True, text=True)
+    done = run_limited([sys.executable, str(tool), "--check"], LONG, cwd=REPO,
+                       env=dict(os.environ, CONEC=str(conec.resolve())),
+                       capture_output=True, text=True)
     if done.returncode != 0:
         print(f"{done.stdout}{done.stderr}", end="")
     return done.returncode
@@ -1972,7 +1976,10 @@ def build_compiler(conec: Path) -> None:
             command = vcvars_command(vcvars, f'cmake --build "{build_dir}"')
     print(f"building: {command if isinstance(command, str) else ' '.join(command)}",
           flush=True)
-    result = subprocess.run(command, cwd=REPO)
+    try:
+        result = run_limited(command, BUILD, cwd=REPO)
+    except RunTimeout as slow:
+        raise SuiteError(f"compiler build failed: {slow}") from None
     if result.returncode != 0:
         raise SuiteError("compiler build failed")
 
@@ -2014,12 +2021,15 @@ def find_vcvars() -> str | None:
     vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) \
         / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if vswhere.exists():
-        result = subprocess.run(
-            [str(vswhere), "-latest", "-products", "*",
-             "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-             "-property", "installationPath"],
-            capture_output=True, text=True,
-        )
+        try:
+            result = run_limited(
+                [str(vswhere), "-latest", "-products", "*",
+                 "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                 "-property", "installationPath"], SHORT,
+                capture_output=True, text=True,
+            )
+        except RunTimeout as slow:
+            raise SuiteError(str(slow)) from None
         root = result.stdout.strip().splitlines()
         if root:
             candidate = Path(root[0]) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
@@ -2401,7 +2411,7 @@ def execute(cmd: list[str], cwd: Path, out_dir: Path, stem: str,
                 if debugger:
                     code = debugger.finish()
                 else:
-                    process.kill()
+                    kill_tree(process)
                     code = process.wait()
                 break
             if not debugger:
@@ -3936,7 +3946,7 @@ class Runner:
             return
 
         if scenario.linux_link == "gc":
-            listed = subprocess.run(["nm", str(exe)], capture_output=True, text=True, errors="replace").stdout
+            listed = run_limited(["nm", str(exe)], SHORT, capture_output=True, text=True, errors="replace").stdout
             kept = re.search(r"\sprintFloat$", listed, re.M) is not None
             wanted = "--debug" in spec.options
             if kept != wanted:

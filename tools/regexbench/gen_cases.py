@@ -328,7 +328,8 @@ def rust_answers():
     lines = []
     for kind, pat, text, repl in CASES:
         lines.append("\t".join([kind, hexed(pat), hexed(text), hexed(repl)]))
-    out = subprocess.run([EXE, "cases"], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True)
+    out = subprocess.run([EXE, "cases"], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True,
+                         timeout=600)
     return [bytes.fromhex(l).decode("utf-8") for l in out.stdout.splitlines()]
 
 

@@ -20,7 +20,7 @@ def make(root: Path, name: str, os_line: str = "", link: str = "", src: str = ""
 
 def run(root: Path, *args):
     return subprocess.run([sys.executable, "-I", str(TOOL), *args, "--packages", str(root)],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, timeout=300)
 
 
 class Platforms(unittest.TestCase):
@@ -150,7 +150,7 @@ class Platforms(unittest.TestCase):
         self.assertEqual(run(self.root, "run", "--lacks", str(lacks)).stdout.split(), ["sculpt"])
 
     def test_the_repo_passes_its_own_static_check(self):
-        out = subprocess.run([sys.executable, "-I", str(TOOL), "static"], capture_output=True, text=True)
+        out = subprocess.run([sys.executable, "-I", str(TOOL), "static"], capture_output=True, text=True, timeout=300)
         self.assertEqual(out.returncode, 0, out.stdout)
 
 

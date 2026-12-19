@@ -26,7 +26,7 @@ ERR = re.compile(r"Error (\d+):")
 
 def one(conec: str, i: int, tmp: str, src: Path = SRC):
     r = subprocess.run([conec, "--checktree", "-o", str(Path(tmp) / f"o{i % 64}x{i}"), str(src)],
-                       capture_output=True, text=True, cwd=REPO)
+                       capture_output=True, text=True, cwd=REPO, timeout=600)
     codes = ERR.findall(r.stdout + r.stderr)
     return i, len(codes), "1339" in codes
 

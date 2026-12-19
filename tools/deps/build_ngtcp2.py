@@ -69,6 +69,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch  # noqa: E402  (tls's OpenSSL, beside this script)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _run import BUILD, SHORT, run as run_limited  # noqa: E402
 
 VERSION = "1.22.1"
 ARCHIVE = f"ngtcp2-{VERSION}.tar.gz"
@@ -199,13 +201,13 @@ def vs_environment() -> dict[str, str]:
         "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if not vswhere.is_file():
         raise BuildError(f"no vswhere.exe at {vswhere}: is Visual Studio 2022 installed?")
-    found = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
-                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                            "-property", "installationPath"], capture_output=True, text=True)
+    found = run_limited([str(vswhere), "-latest", "-products", "*", "-requires",
+                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                         "-property", "installationPath"], SHORT, capture_output=True, text=True)
     vcvars = Path(found.stdout.strip()) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     if not vcvars.is_file():
         raise BuildError(f"no vcvars64.bat under {found.stdout.strip() or 'any Visual Studio'}")
-    ran = subprocess.run(f'"{vcvars}" >nul && set', shell=True, capture_output=True, text=True)
+    ran = run_limited(f'"{vcvars}" >nul && set', 300, shell=True, capture_output=True, text=True)
     env = {}
     for line in ran.stdout.splitlines():
         name, eq, value = line.partition("=")
@@ -225,7 +227,7 @@ def tool(name: str, env: dict[str, str]) -> str:
 
 def run(cmd: list[str], env: dict[str, str]) -> None:
     print("    " + " ".join(cmd))
-    if subprocess.run([tool(cmd[0], env), *cmd[1:]], env=env).returncode != 0:
+    if run_limited([tool(cmd[0], env), *cmd[1:]], BUILD, env=env).returncode != 0:
         raise BuildError(f"{cmd[0]} failed")
 
 
@@ -242,9 +244,9 @@ def build(source: Path, work: Path, openssl: dict[str, Path], env: dict[str, str
 
 def compiler_line(env: dict[str, str]) -> str:
     if IS_WINDOWS:
-        ran = subprocess.run([tool("cl", env)], env=env, capture_output=True, text=True)
+        ran = run_limited([tool("cl", env)], SHORT, env=env, capture_output=True, text=True)
         return (ran.stderr.splitlines() or ["cl"])[0].strip()
-    ran = subprocess.run([tool("cc", env), "--version"], env=env, capture_output=True, text=True)
+    ran = run_limited([tool("cc", env), "--version"], SHORT, env=env, capture_output=True, text=True)
     return (ran.stdout.splitlines() or ["cc"])[0].strip()
 
 

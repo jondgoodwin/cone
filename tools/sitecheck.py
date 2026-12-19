@@ -188,7 +188,8 @@ def find_conec(arg):
               os.path.join(ROOT, 'build', 'x64-release', 'conec')]:
         if c and os.path.exists(c):
             return os.path.abspath(c)
-    g = subprocess.run(['git', '-C', ROOT, 'rev-parse', '--git-common-dir'], capture_output=True, text=True).stdout.strip()
+    g = subprocess.run(['git', '-C', ROOT, 'rev-parse', '--git-common-dir'], capture_output=True, text=True,
+                       timeout=120).stdout.strip()
     if g:
         top = os.path.dirname(os.path.abspath(os.path.join(ROOT, g)))
         for n in ('conec.exe', 'conec'):
