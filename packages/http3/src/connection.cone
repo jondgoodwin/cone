@@ -300,6 +300,294 @@ struct H3Stream {
       String.from("a field section past maxFieldSectionSize"), Some[u64](h3ExcessiveLoad), ErrorScope.Stream);
     self.endStream(dec, commands, events, clientRole, e, h3ExcessiveLoad);
   }
+
+  // A malformed message (section 4.1.2): the stream's H3_MESSAGE_ERROR
+  fn messageError(self: &uni, clientRole: bool, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event], why: &str) {
+    let status = if clientRole {0u16} else {400u16};
+    let e = HttpError(ErrorKind.Malformed, status, clientRole && rs == ReadState.Head,
+      String.from(why), Some[u64](h3MessageError), ErrorScope.Stream);
+    self.endStream(dec, commands, events, clientRole, e, h3MessageError);
+  }
+
+  // CONNECT, which this core does not support, answered 501 (Not
+  // Implemented) by the core itself, as http1 and http2 answer it: the
+  // response ends the stream, and the rest of the request is not wanted
+  // (STOP_SENDING with H3_NO_ERROR, section 4.1, unless it had all
+  // arrived). The program never sees it
+  fn answerConnect(self: &uni, enc: &uni QpackEncoder, clientRole: bool, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event]) {
+    self.respond(enc, clientRole, dec, commands, events, ResponseHead.make(501u16), BodyLength(), srcFile(), srcLine());
+    reported = true;
+    self.stopReading(dec, commands, h3NoError);
+  }
+
+  // The next event of one request stream, or None when it has none now; a
+  // connection fault is the error, for the caller to act on once it no
+  // longer holds the stream (Connection.fail goes over every stream)
+  fn step(self: &uni, bodyWindow: usize, maxSection: u64, clientRole: bool, enc: &uni QpackEncoder, dec: &uni QpackDecoder,
+      commands: &uni Deque[Transmit], events: &uni Deque[Event]) Result[Option[Event], H3Fault] {
+    while true {
+      if rs == ReadState.Done || rs == ReadState.Stopped || blocked {return stepOk(None);}
+      // A section QPACK decoded once its inserts came: taken, none left
+      var sec: Option[List[HeaderField]] = None;
+      sec <-> section;
+      match sec {
+        case let Some(fields) {return stepOk(self.headed(fields, clientRole, enc, dec, commands, events));}
+        case is None[List[HeaderField]] {}
+      }
+      if frameLeft > 0u64 {
+        if input.len() == 0usize {
+          if peerFin {return stepFail(h3FrameError, "a stream ended inside a frame");}
+          return stepOk(None);
+        }
+        if !inData {
+          // An unknown frame's payload, skipped as it arrives
+          let n = if frameLeft < u64.from(input.len()) {usize.from(frameLeft)} else {input.len()};
+          input.advance(n);
+          frameLeft = frameLeft - u64.from(n);
+          continue;
+        }
+        if outstanding >= bodyWindow {return stepOk(None);}
+        return stepOk(self.deliver(clientRole, dec, commands, events));
+      }
+      var h = FrameHead(0u64, 0u64, 0usize);
+      match peekFrameHead(&input) {
+        case let Some(x) {h = x;}
+        case is None[FrameHead] {
+          if !peerFin {return stepOk(None);}
+          if input.len() > 0usize {return stepFail(h3FrameError, "a stream ended inside a frame");}
+          return stepOk(self.ended(clientRole, dec, commands, events));
+        }
+      }
+      if h.kind == frameData {
+        if rs == ReadState.Head {return stepFail(h3FrameUnexpected, "a DATA frame before the message's HEADERS");}
+        if rs == ReadState.Tail {return stepFail(h3FrameUnexpected, "a DATA frame after the trailers");}
+        if noBody && h.length > 0u64 {
+          self.messageError(clientRole, dec, commands, events, "DATA in a response that has no body");
+          return stepOk(None);
+        }
+        if hasLength && h.length > remaining {
+          self.messageError(clientRole, dec, commands, events, "DATA past the Content-Length");
+          return stepOk(None);
+        }
+        input.advance(h.size);
+        frameLeft = h.length;
+        inData = true;
+        continue;
+      }
+      if h.kind == frameHeaders {
+        if rs == ReadState.Tail {return stepFail(h3FrameUnexpected, "a HEADERS frame after the trailers");}
+        // Refused from its head, before its payload is held
+        if h.length > maxSection {
+          self.sectionTooLarge(enc, clientRole, dec, commands, events);
+          return stepOk(None);
+        }
+        let whole = h.size + usize.from(h.length);
+        if input.len() < whole {
+          if peerFin {return stepFail(h3FrameError, "a stream ended inside a frame");}
+          return stepOk(None);
+        }
+        return self.readSection(h, clientRole, enc, dec, commands, events);
+      }
+      if h.kind == framePushPromise {
+        if clientRole {return stepFail(h3IdError, "a PUSH_PROMISE, with no MAX_PUSH_ID sent");}
+        return stepFail(h3FrameUnexpected, "a PUSH_PROMISE from a client");
+      }
+      if h.kind == frameSettings || h.kind == frameGoAway || h.kind == frameMaxPushId || h.kind == frameCancelPush {
+        return stepFail(h3FrameUnexpected, "a control stream's frame on a request stream");
+      }
+      if isHttp2FrameType(h.kind) {return stepFail(h3FrameUnexpected, "an HTTP/2 frame type, which HTTP/3 reserves");}
+      // A frame of an unknown type is skipped (section 9)
+      input.advance(h.size);
+      frameLeft = h.length;
+      inData = false;
+    }
+    stepOk(None)
+  }
+
+  // The next piece of a DATA frame's payload that has arrived: a whole
+  // segment of the input moved out where it lies wholly within the frame,
+  // or the bytes copied into a buffer of their own where it does not
+  // (None when the buffer pool refused the copy's buffer: the exchange fails
+  // Overloaded, its stream given up)
+  fn deliver(self: &uni, clientRole: bool, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event]) Option[Event] {
+    let avail = if frameLeft < u64.from(input.len()) {usize.from(frameLeft)} else {input.len()};
+    var buf = IoBuf();
+    if input.firstLen() <= avail {
+      match input.popFront() {
+        case let Some(b) {buf = b;}
+        case is None[IoBuf] {}
+      }
+    } else {
+      let want = if avail > maxCopy {maxCopy} else {avail};
+      match IoBuf.tryMake(want) {
+        case var Some(b) {buf = b;}
+        else {
+          self.refuse(clientRole, dec, commands, events);
+          return None;
+        }
+      }
+      let room = buf.spare();
+      let k = input.copyOut(0usize, &mut room[0usize ..< want]);
+      buf.setLen(k);
+      input.advance(k);
+    }
+    let got = buf.len();
+    frameLeft = frameLeft - u64.from(got);
+    outstanding = outstanding + got;
+    if hasLength {remaining = remaining - u64.from(got);}
+    Some[Event](Event.Data(id, buf))
+  }
+
+  // A whole HEADERS frame: its section decoded, now or once QPACK's inserts
+  // arrive
+  fn readSection(self: &uni, h: FrameHead, clientRole: bool, enc: &uni QpackEncoder, dec: &uni QpackDecoder,
+      commands: &uni Deque[Transmit], events: &uni Deque[Event]) Result[Option[Event], H3Fault] {
+    let len = usize.from(h.length);
+    var got = List[HeaderField]();
+    let r = self.decodeAt(dec, h.size, len, &uni got);
+    input.advance(h.size + len);
+    match r {
+      case let Ok(d) {
+        match d {
+          case let Done(x) {return stepOk(self.headed(got, clientRole, enc, dec, commands, events));}
+          case is Blocked {
+            blocked = true;
+            return stepOk(None);
+          }
+        }
+      }
+      case let Err(e) {
+        // QPACK refused the section: too large for the one message, or a connection error
+        if e.isConnectionError() {return Err[Option[Event], H3Fault](qpackFault(&e));}
+        self.sectionTooLarge(enc, clientRole, dec, commands, events);
+        return stepOk(None);
+      }
+    }
+  }
+
+  // QPACK's decoding of the len bytes at 'at' of the input: read where they
+  // lie when they lie in one segment, else copied out first
+  fn decodeAt(self: &uni, dec: &uni QpackDecoder, at: usize, len: usize, got: &uni List[HeaderField]) Result[Decoded, QpackError] {
+    match input.contiguous(at, len) {
+      case let Some(sl) {return dec.decode(id, sl, got);}
+      case is None[&Array[u8]] {}
+    }
+    var payload = List[u8]();
+    payload.resize(len, 0u8);
+    let copied = input.copyOut(at, payload.viewMut());
+    dec.decode(id, payload.view(), got)
+  }
+
+  // A field section decoded: the head, interim head or trailers it is
+  fn headed(self: &uni, fields: List[HeaderField], clientRole: bool, enc: &uni QpackEncoder, dec: &uni QpackDecoder,
+      commands: &uni Deque[Transmit], events: &uni Deque[Event]) Option[Event] {
+    if rs == ReadState.Head {
+      if !clientRole {
+        match readRequest(fields.view()) {
+          case let Ok(r) {
+            let head, length, hasLength2, connect = r.(head, length, hasLength, connect);
+            if connect {
+              self.answerConnect(enc, clientRole, dec, commands, events);
+              return None;
+            }
+            isHead = head.method == Method.Head;
+            requestSeen = true;
+            rs = ReadState.Body;
+            hasLength = hasLength2;
+            remaining = length;
+            let body = bodyOf(self);
+            return Some[Event](Event.Request(id, head, body));
+          }
+          case let Err(why) {
+            self.messageError(clientRole, dec, commands, events, why);
+            return None;
+          }
+        }
+      }
+      match readResponse(fields.view()) {
+        case let Ok(r) {
+          let head, length, hasLength2 = r.(head, length, hasLength);
+          if isInformational(head.status) {return Some[Event](Event.Interim(id, head));}
+          rs = ReadState.Body;
+          noBody = !responseHasBody(if isHead {Method.Head} else {Method.Get}, head.status);
+          hasLength = hasLength2 && !noBody;
+          remaining = length;
+          let body = if noBody {BodyLength()} else {bodyOf(self)};
+          return Some[Event](Event.Response(id, head, body));
+        }
+        case let Err(why) {
+          self.messageError(clientRole, dec, commands, events, why);
+          return None;
+        }
+      }
+    }
+    // Trailers
+    match readTrailers(fields.view()) {
+      case let Ok(t) {
+        if hasLength && remaining != 0u64 {
+          self.messageError(clientRole, dec, commands, events, "trailers before the body reached its Content-Length");
+          return None;
+        }
+        rs = ReadState.Tail;
+        return Some[Event](Event.End(id, t));
+      }
+      case let Err(why) {
+        self.messageError(clientRole, dec, commands, events, why);
+        return None;
+      }
+    }
+  }
+
+  // The peer's side ended, every frame whole
+  fn ended(self: &uni, clientRole: bool, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event]) Option[Event] {
+    peerEnded = true;
+    if rs == ReadState.Head {
+      // No message (section 4.1.2): a server's H3_REQUEST_INCOMPLETE
+      if clientRole {
+        let e = HttpError(ErrorKind.Closed, 0u16, true, String.from("the stream ended before a response"),
+          None[u64], ErrorScope.Stream);
+        self.endStream(dec, commands, events, clientRole, e, h3RequestCancelled);
+      } else {
+        let e = HttpError(ErrorKind.Closed, 400u16, false, String.from("the stream ended before a whole request"),
+          Some[u64](h3RequestIncomplete), ErrorScope.Stream);
+        self.endStream(dec, commands, events, clientRole, e, h3RequestIncomplete);
+      }
+      return None;
+    }
+    if rs == ReadState.Tail {
+      rs = ReadState.Done;
+      return None;
+    }
+    if hasLength && remaining != 0u64 {
+      self.messageError(clientRole, dec, commands, events, "the body ended short of its Content-Length");
+      return None;
+    }
+    rs = ReadState.Done;
+    Some[Event](Event.End(id, HttpHeaders()))
+  }
+}
+
+// A connection error found while reading one stream: the code and reason, for
+// pollEvent to pass to Connection.fail once it no longer holds the stream
+struct H3Fault {
+  code: u64;
+  why: String;
+}
+
+fn stepOk(e: Option[Event]) Result[Option[Event], H3Fault] {Ok[Option[Event], H3Fault](e)}
+fn stepFail(code: u64, why: &str) Result[Option[Event], H3Fault] {
+  Err[Option[Event], H3Fault](H3Fault(code, String.from(why)))
+}
+
+// A connection error QPACK found, with its code
+fn qpackFault(e: &QpackError) H3Fault {
+  var code = h3InternalError;
+  match e.code() {
+    case let Some(c) {code = c;}
+    case is None[u64] {}
+  }
+  let why = (String() <- e);
+  H3Fault(code, why)
 }
 
 const noBound = 0xFFFFFFFFFFFFFFFFusize;  // what is queued to send is bounded by writeWatermark instead
@@ -550,14 +838,14 @@ pub struct Connection is Move {
       if s.rs == ReadState.Stopped || s.rs == ReadState.Done {
         if fin {s.peerEnded = true;}
       } else {
-        self.take(s, buf, file, line);
+        Connection.take(s, buf, file, line);
         if fin {s.peerFin = true;}
       }
     } else if s.kind == StreamKind.Untyped {
-      self.take(s, buf, file, line);
+      Connection.take(s, buf, file, line);
       self.typeStream(slot);
     } else if s.kind == StreamKind.Control {
-      self.take(s, buf, file, line);
+      Connection.take(s, buf, file, line);
       self.readControl(slot);
     } else if s.kind == StreamKind.Encoder {
       self.encoderBytes(buf.view());
@@ -566,9 +854,14 @@ pub struct Connection is Move {
     }
     if fin && !closed {
       // typeStream and readControl may have changed the table: look again
+      var fault: Option[H3Fault] = None;
       match streams.borrowUniAt(slot.index) {
-        case let Some(s2) {self.uniEnded(s2);}
+        case let Some(s2) {fault = Connection.uniEnded(s2, &uni enc, &uni dec);}
         case is None {}
+      }
+      match fault {
+        case let Some(f) {self.fail(f.code, f.why.view());}
+        case is None[H3Fault] {}
       }
     }
     self.reap(i);
@@ -804,12 +1097,23 @@ pub struct Connection is Move {
           let s = match streams.borrowUniAt(u32.from(i)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           if s.kind == StreamKind.Request && s.accepted {
             var hit = false;
-            match self.step(s) {
-              case let Some(e) {
-                got = Some[Event](e);
-                hit = true;
+            var fault: Option[H3Fault] = None;
+            match s.step(cfg.bodyWindow, u64.from(cfg.qpack.maxFieldSectionSize), clientRole, &uni enc, &uni dec, &uni commands, &uni events) {
+              case let Ok(r) {
+                match r {
+                  case let Some(e) {
+                    got = Some[Event](e);
+                    hit = true;
+                  }
+                  case is None[Event] {}
+                }
               }
-              case is None[Event] {}
+              case let Err(f) {fault = Some[H3Fault](f);}
+            }
+            // The stream is let go before the fault, which goes over every stream
+            match fault {
+              case let Some(f) {self.fail(f.code, f.why.view());}
+              case is None[H3Fault] {}
             }
             self.reap(i);
             if hit {
@@ -1162,7 +1466,7 @@ pub struct Connection is Move {
   // ------------------------------------------------------------- inside: streams
 
   // Take bytes into a stream's input. Past its bound is a program error
-  fn take(self: &uni, s: &uni H3Stream, buf: IoBuf, file: &Array[u8], line: u32) {
+  fn take(s: &uni H3Stream, buf: IoBuf, file: &Array[u8], line: u32) {
     match pushFilled(&uni s.input, buf) {
       case let Some(b) {panic("http3: handleStream past the stream's read credit", file, line);}
       case is None[IoBuf] {}
@@ -1305,285 +1609,6 @@ pub struct Connection is Move {
   // server's once its request was handed on
   fn known(self: &, s: &H3Stream) bool {clientRole || s.requestSeen}
 
-  // A malformed message (section 4.1.2): the stream's H3_MESSAGE_ERROR
-  fn messageError(self: &uni, s: &uni H3Stream, why: &str) {
-    let status = if clientRole {0u16} else {400u16};
-    let e = HttpError(ErrorKind.Malformed, status, clientRole && s.rs == ReadState.Head,
-      String.from(why), Some[u64](h3MessageError), ErrorScope.Stream);
-    s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3MessageError);
-  }
-
-  // A field section past maxFieldSectionSize: a server answers a request's
-  // head that is too large with 431 (Request Header Fields Too Large), the
-  // program never seeing it; the stream is then stopped, and reset unless
-  // its message went whole, with H3_EXCESSIVE_LOAD
-  fn sectionTooLarge(self: &uni, s: &uni H3Stream) {
-    s.sectionTooLarge(&uni enc, clientRole, &uni dec, &uni commands, &uni events);
-  }
-
-  // CONNECT, which this core does not support, answered 501 (Not
-  // Implemented) by the core itself, as http1 and http2 answer it: the
-  // response ends the stream, and the rest of the request is not wanted
-  // (STOP_SENDING with H3_NO_ERROR, section 4.1, unless it had all
-  // arrived). The program never sees it
-  fn answerConnect(self: &uni, s: &uni H3Stream) {
-    s.respond(&uni enc, clientRole, &uni dec, &uni commands, &uni events, ResponseHead.make(501u16), BodyLength(), srcFile(), srcLine());
-    s.reported = true;
-    s.stopReading(&uni dec, &uni commands, h3NoError);
-  }
-
-  // ------------------------------------------------------------- inside: reading a request stream
-
-  // The next event of one request stream, or None when it has none now
-  fn step(self: &uni, s: &uni H3Stream) Option[Event] {
-    while !closed {
-      if s.rs == ReadState.Done || s.rs == ReadState.Stopped || s.blocked {return None;}
-      // A section QPACK decoded once its inserts came: taken, none left
-      var sec: Option[List[HeaderField]] = None;
-      sec <-> s.section;
-      match sec {
-        case let Some(fields) {return self.headed(s, fields);}
-        case is None[List[HeaderField]] {}
-      }
-      if s.frameLeft > 0u64 {
-        if s.input.len() == 0usize {
-          if s.peerFin {return self.cutOff();}
-          return None;
-        }
-        if !s.inData {
-          // An unknown frame's payload, skipped as it arrives
-          let n = if s.frameLeft < u64.from(s.input.len()) {usize.from(s.frameLeft)} else {s.input.len()};
-          s.input.advance(n);
-          s.frameLeft = s.frameLeft - u64.from(n);
-          continue;
-        }
-        if s.outstanding >= cfg.bodyWindow {return None;}
-        return self.deliver(s);
-      }
-      var h = FrameHead(0u64, 0u64, 0usize);
-      match peekFrameHead(&s.input) {
-        case let Some(x) {h = x;}
-        case is None[FrameHead] {
-          if !s.peerFin {return None;}
-          if s.input.len() > 0usize {return self.cutOff();}
-          return self.ended(s);
-        }
-      }
-      if h.kind == frameData {
-        if s.rs == ReadState.Head {return self.unexpected("a DATA frame before the message's HEADERS");}
-        if s.rs == ReadState.Tail {return self.unexpected("a DATA frame after the trailers");}
-        if s.noBody && h.length > 0u64 {
-          self.messageError(s, "DATA in a response that has no body");
-          return None;
-        }
-        if s.hasLength && h.length > s.remaining {
-          self.messageError(s, "DATA past the Content-Length");
-          return None;
-        }
-        s.input.advance(h.size);
-        s.frameLeft = h.length;
-        s.inData = true;
-        continue;
-      }
-      if h.kind == frameHeaders {
-        if s.rs == ReadState.Tail {return self.unexpected("a HEADERS frame after the trailers");}
-        // Refused from its head, before its payload is held
-        if h.length > u64.from(cfg.qpack.maxFieldSectionSize) {
-          self.sectionTooLarge(s);
-          return None;
-        }
-        let whole = h.size + usize.from(h.length);
-        if s.input.len() < whole {
-          if s.peerFin {return self.cutOff();}
-          return None;
-        }
-        return self.section(s, h);
-      }
-      if h.kind == framePushPromise {
-        if clientRole {return self.failNone(h3IdError, "a PUSH_PROMISE, with no MAX_PUSH_ID sent");}
-        return self.unexpected("a PUSH_PROMISE from a client");
-      }
-      if h.kind == frameSettings || h.kind == frameGoAway || h.kind == frameMaxPushId || h.kind == frameCancelPush {
-        return self.unexpected("a control stream's frame on a request stream");
-      }
-      if isHttp2FrameType(h.kind) {return self.unexpected("an HTTP/2 frame type, which HTTP/3 reserves");}
-      // A frame of an unknown type is skipped (section 9)
-      s.input.advance(h.size);
-      s.frameLeft = h.length;
-      s.inData = false;
-    }
-    None
-  }
-
-  // The next piece of a DATA frame's payload that has arrived: a whole
-  // segment of the input moved out where it lies wholly within the frame,
-  // or the bytes copied into a buffer of their own where it does not
-  // (None when the buffer pool refused the copy's buffer: the exchange fails
-  // Overloaded, its stream given up)
-  fn deliver(self: &uni, s: &uni H3Stream) Option[Event] {
-    let avail = if s.frameLeft < u64.from(s.input.len()) {usize.from(s.frameLeft)} else {s.input.len()};
-    var buf = IoBuf();
-    if s.input.firstLen() <= avail {
-      match s.input.popFront() {
-        case let Some(b) {buf = b;}
-        case is None[IoBuf] {}
-      }
-    } else {
-      let want = if avail > maxCopy {maxCopy} else {avail};
-      match IoBuf.tryMake(want) {
-        case var Some(b) {buf = b;}
-        else {
-          s.refuse(clientRole, &uni dec, &uni commands, &uni events);
-          return None;
-        }
-      }
-      let room = buf.spare();
-      let k = s.input.copyOut(0usize, &mut room[0usize ..< want]);
-      buf.setLen(k);
-      s.input.advance(k);
-    }
-    let got = buf.len();
-    s.frameLeft = s.frameLeft - u64.from(got);
-    s.outstanding = s.outstanding + got;
-    if s.hasLength {s.remaining = s.remaining - u64.from(got);}
-    Some[Event](Event.Data(s.id, buf))
-  }
-
-  // A whole HEADERS frame: its section decoded, now or once QPACK's inserts
-  // arrive
-  fn section(self: &uni, s: &uni H3Stream, h: FrameHead) Option[Event] {
-    let len = usize.from(h.length);
-    var got = List[HeaderField]();
-    let r = self.decodeAt(s, h.size, len, &uni got);
-    s.input.advance(h.size + len);
-    match r {
-      case let Ok(d) {
-        match d {
-          case let Done(x) {return self.headed(s, got);}
-          case is Blocked {
-            s.blocked = true;
-            return None;
-          }
-        }
-      }
-      case let Err(e) {
-        self.qpackSectionFail(s, &e);
-        return None;
-      }
-    }
-  }
-
-  // QPACK's decoding of the len bytes at 'at' of a stream's input: read
-  // where they lie when they lie in one segment, else copied out first
-  fn decodeAt(self: &uni, s: &uni H3Stream, at: usize, len: usize, got: &uni List[HeaderField]) Result[Decoded, QpackError] {
-    match s.input.contiguous(at, len) {
-      case let Some(sl) {return dec.decode(s.id, sl, got);}
-      case is None[&Array[u8]] {}
-    }
-    var payload = List[u8]();
-    payload.resize(len, 0u8);
-    let copied = s.input.copyOut(at, payload.viewMut());
-    dec.decode(s.id, payload.view(), got)
-  }
-
-  // A field section decoded: the head, interim head or trailers it is
-  fn headed(self: &uni, s: &uni H3Stream, fields: List[HeaderField]) Option[Event] {
-    if s.rs == ReadState.Head {
-      if !clientRole {
-        match readRequest(fields.view()) {
-          case let Ok(r) {
-            let head, length, hasLength, connect = r.(head, length, hasLength, connect);
-            if connect {
-              self.answerConnect(s);
-              return None;
-            }
-            s.isHead = head.method == Method.Head;
-            s.requestSeen = true;
-            s.rs = ReadState.Body;
-            s.hasLength = hasLength;
-            s.remaining = length;
-            let body = bodyOf(s);
-            return Some[Event](Event.Request(s.id, head, body));
-          }
-          case let Err(why) {
-            self.messageError(s, why);
-            return None;
-          }
-        }
-      }
-      match readResponse(fields.view()) {
-        case let Ok(r) {
-          let head, length, hasLength = r.(head, length, hasLength);
-          if isInformational(head.status) {return Some[Event](Event.Interim(s.id, head));}
-          s.rs = ReadState.Body;
-          s.noBody = !responseHasBody(if s.isHead {Method.Head} else {Method.Get}, head.status);
-          s.hasLength = hasLength && !s.noBody;
-          s.remaining = length;
-          let body = if s.noBody {BodyLength()} else {bodyOf(s)};
-          return Some[Event](Event.Response(s.id, head, body));
-        }
-        case let Err(why) {
-          self.messageError(s, why);
-          return None;
-        }
-      }
-    }
-    // Trailers
-    match readTrailers(fields.view()) {
-      case let Ok(t) {
-        if s.hasLength && s.remaining != 0u64 {
-          self.messageError(s, "trailers before the body reached its Content-Length");
-          return None;
-        }
-        s.rs = ReadState.Tail;
-        return Some[Event](Event.End(s.id, t));
-      }
-      case let Err(why) {
-        self.messageError(s, why);
-        return None;
-      }
-    }
-  }
-
-  // The peer's side ended, every frame whole
-  fn ended(self: &uni, s: &uni H3Stream) Option[Event] {
-    s.peerEnded = true;
-    if s.rs == ReadState.Head {
-      // No message (section 4.1.2): a server's H3_REQUEST_INCOMPLETE
-      if clientRole {
-        let e = HttpError(ErrorKind.Closed, 0u16, true, String.from("the stream ended before a response"),
-          None[u64], ErrorScope.Stream);
-        s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3RequestCancelled);
-      } else {
-        let e = HttpError(ErrorKind.Closed, 400u16, false, String.from("the stream ended before a whole request"),
-          Some[u64](h3RequestIncomplete), ErrorScope.Stream);
-        s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3RequestIncomplete);
-      }
-      return None;
-    }
-    if s.rs == ReadState.Tail {
-      s.rs = ReadState.Done;
-      return None;
-    }
-    if s.hasLength && s.remaining != 0u64 {
-      self.messageError(s, "the body ended short of its Content-Length");
-      return None;
-    }
-    s.rs = ReadState.Done;
-    Some[Event](Event.End(s.id, HttpHeaders()))
-  }
-
-  // A stream ended inside a frame (section 7.1): H3_FRAME_ERROR
-  fn cutOff(self: &uni) Option[Event] {self.failNone(h3FrameError, "a stream ended inside a frame")}
-
-  // A frame where it may not be (section 4.1): H3_FRAME_UNEXPECTED
-  fn unexpected(self: &uni, why: &str) Option[Event] {self.failNone(h3FrameUnexpected, why)}
-
-  fn failNone(self: &uni, code: u64, why: &str) Option[Event] {
-    self.fail(code, why);
-    None
-  }
-
   // ------------------------------------------------------------- inside: unidirectional streams
 
   // A unidirectional stream's type, once it has arrived (section 6.2): the
@@ -1613,8 +1638,18 @@ pub struct Connection is Move {
       }
       if encoder {peerEncoder = true;} else {peerDecoder = true;}
       s.kind = if encoder {StreamKind.Encoder} else {StreamKind.Decoder};
+      // The stream is taken again each turn: what is read below may change the table
       while !closed {
-        match s.input.popFront() {
+        let st = match streams.borrowUni(slot) {
+          case let Some(v) {v}
+          case is None {return;}
+        };
+        var next: Option[IoBuf] = None;
+        match st.input.popFront() {
+          case let Some(b) {next = Some[IoBuf](b);}
+          case is None[IoBuf] {}
+        }
+        match next {
           case let Some(b) {
             if encoder {self.encoderBytes(b.view());} else {self.decoderBytes(b.view());}
           }
@@ -1635,18 +1670,20 @@ pub struct Connection is Move {
 
   // A unidirectional stream's end: an error for the critical ones (section
   // 6.2.1; RFC 9204, section 4.2)
-  fn uniEnded(self: &uni, s: &uni H3Stream) {
+  // (a fault goes back as a value: Connection.fail goes over every stream)
+  fn uniEnded(s: &uni H3Stream, enc: &uni QpackEncoder, dec: &uni QpackDecoder) Option[H3Fault] {
     if s.kind == StreamKind.Control {
-      self.fail(h3ClosedCriticalStream, "the peer's control stream ended");
+      return Some[H3Fault](H3Fault(h3ClosedCriticalStream, String.from("the peer's control stream ended")));
     } else if s.kind == StreamKind.Encoder {
       let e = dec.encoderStreamClosed();
-      self.qpackFail(&e);
+      return Some[H3Fault](qpackFault(&e));
     } else if s.kind == StreamKind.Decoder {
       let e = enc.decoderStreamClosed();
-      self.qpackFail(&e);
+      return Some[H3Fault](qpackFault(&e));
     } else if s.kind == StreamKind.Untyped || s.kind == StreamKind.Ignored {
       s.peerEnded = true;
     }
+    None
   }
 
   // The peer's encoder stream's bytes, to our decoder: sections they
@@ -1689,21 +1726,10 @@ pub struct Connection is Move {
     }
   }
 
-  // QPACK refused a stream's section: too large for the one message, or a
-  // connection error
-  fn qpackSectionFail(self: &uni, s: &uni H3Stream, e: &QpackError) {
-    if e.isConnectionError() {self.qpackFail(e);}
-    else {self.sectionTooLarge(s);}
-  }
-
   // A connection error QPACK found, with its code
   fn qpackFail(self: &uni, e: &QpackError) {
-    var code = h3InternalError;
-    match e.code() {
-      case let Some(c) {code = c;}
-      case is None[u64] {}
-    }
-    self.fail(code, (String() <- e).view());
+    let f = qpackFault(e);
+    self.fail(f.code, f.why.view());
   }
 
   // ------------------------------------------------------------- inside: the control stream
