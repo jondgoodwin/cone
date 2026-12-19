@@ -6777,7 +6777,7 @@ if __name__ == "__main__":
         unittest.main(argv=[sys.argv[0], *(argv or ["-v"])], verbosity=2)
     except SystemExit as done:
         code = done.code
-    # The real Congo home is as the run found it (RealHomeUntouched checks it
+    # The real Congo home is as the run found it (RunIsolation checks it
     # at its own turn; this is after the last test)
     if STRICT_HOME and home_snapshot(REAL_HOME) != REAL_HOME_BEFORE:
         print(f"FAIL: this run changed the Congo home {REAL_HOME}", file=sys.stderr)
