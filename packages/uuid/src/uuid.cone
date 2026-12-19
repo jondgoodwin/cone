@@ -143,19 +143,33 @@ fn hexRun(t: &Array[u8], at: usize, count: usize) u64 {
   acc | (u64.from(bad) << 56u64)
 }
 
-// The low 'count' bytes of w (count at most 8), most significant first, as two lower-case hex digits
-// each, into buf from 'at'. The bounds checks are the array's own
-fn putBytes(buf: &uni Array[u8, 36], at: usize, w: u64, count: usize) {
+// The low byte of b as two lower-case hex digits, into buf at 'at' and 'at' + 1.
+// The bounds checks are the array's own
+fn putByte(buf: &uni Array[u8, 36], at: usize, b: u64) {
   let digits: &Array[u8] = "0123456789abcdef";
-  var k = 0usize;
-  var shift = u64.from(count * 8usize);
-  while k < count {
-    shift = shift - 8u64;
-    let b = usize.from((w >> shift) & 255u64);
-    buf[at + 2usize * k] = digits[b >> 4usize];
-    buf[at + 2usize * k + 1usize] = digits[b & 15usize];
-    k = k + 1usize;
-  }
+  buf[at] = digits[usize.from((b >> 4u64) & 15u64)];
+  buf[at + 1usize] = digits[usize.from(b & 15u64)];
+}
+
+// The 16 bytes of the two words, most significant first, as hex digits at fixed places
+// (the hyphens sit at 8, 13, 18 and 23), unrolled so there is no loop
+fn putAll(buf: &uni Array[u8, 36], hi: u64, lo: u64) {
+  putByte(buf, 0usize, hi >> 56u64);
+  putByte(buf, 2usize, hi >> 48u64);
+  putByte(buf, 4usize, hi >> 40u64);
+  putByte(buf, 6usize, hi >> 32u64);
+  putByte(buf, 9usize, hi >> 24u64);
+  putByte(buf, 11usize, hi >> 16u64);
+  putByte(buf, 14usize, hi >> 8u64);
+  putByte(buf, 16usize, hi);
+  putByte(buf, 19usize, lo >> 56u64);
+  putByte(buf, 21usize, lo >> 48u64);
+  putByte(buf, 24usize, lo >> 40u64);
+  putByte(buf, 26usize, lo >> 32u64);
+  putByte(buf, 28usize, lo >> 24u64);
+  putByte(buf, 30usize, lo >> 16u64);
+  putByte(buf, 32usize, lo >> 8u64);
+  putByte(buf, 34usize, lo);
 }
 
 // The eight bytes of a word, most significant first, into buf at 'at'
@@ -287,11 +301,7 @@ pub struct Uuid is Eq, Ordered, Hash {
   pub fn toText(self: &, out: &uni TextOut) {
     // The 36 characters are made on the stack, at fixed places (the hyphens at 8, 13, 18 and 23)
     var text = Array[u8, 36]() <- fill '-';
-    putBytes(&uni text, 0usize, hi >> 32u64, 4usize);
-    putBytes(&uni text, 9usize, hi >> 16u64, 2usize);
-    putBytes(&uni text, 14usize, hi, 2usize);
-    putBytes(&uni text, 19usize, lo >> 48u64, 2usize);
-    putBytes(&uni text, 24usize, lo, 6usize);
+    putAll(&uni text, hi, lo);
     let made: &Array[u8] = &text;
     out <- (made as &str);
   }
