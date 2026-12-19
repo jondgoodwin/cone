@@ -1312,7 +1312,15 @@ the whole `lone/<file>-<hash>/` folder, old and new.)
 python tools/congo/test_congo.py
 ```
 
-builds real programs in a temporary folder with the repository's `conec` (build
+Each run is isolated, so several can run at once, in different worktrees or in
+one: it sets `CONGO_HOME` to a fresh temporary folder (removed at exit) before
+any test, so `~/.congo` (`msvc-env.json`, `config.toml`, the caches) is neither
+read nor written, and the Cone Congo that two classes drive is built from a
+copy of `tools/congo` into a folder of its own under `build/`, not into the
+shared `tools/congo/build/debug`. `CONGO_HOME=<a fresh folder> python
+tools/congo/test_congo.py` also checks that the run left that folder as it was.
+
+The suite builds real programs in a temporary folder with the repository's `conec` (build
 it first, `python test/run.py --build`): `congo new` then `congo run`, a
 package with submodules printing through `stdio`, a lone file, a library from a
 registry folder that itself imports `stdio` (beside a stale hand-written include
