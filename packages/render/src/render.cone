@@ -2,164 +2,66 @@
 //!
 //! Vulkan is underneath, and nothing of Vulkan's shows here. A program reaches it with `import render`, and gets:
 //!
-//! - Renderer, which owns what drawing needs: the pipelines of its materials,
-//!   the frame's uniforms, and the resources it hands out handles to --
-//!   meshes, textures, materials -- each kept in a generational pool (the
-//!   pool package), so a handle to something removed reaches nothing.
-//! - GpuMesh, a mesh.Mesh's vertex streams (positions, normals, uvs, each its
-//!   own vertex buffer, as the Mesh keeps them) and its 32-bit indices,
-//!   uploaded once into GPU buffers and kept; each of the mesh's material
-//!   groups is one draw. A MeshHandle names one, and its contents can be
-//!   replaced under the same handle (`replaceMesh`): the new version is
-//!   uploaded at once and drawn from the next frame on, and the old one's
-//!   buffers are released to the frame that last drew it, destroyed when the
-//!   GPU has finished it. That is what meshes that arrive at several levels
-//!   of detail, sculpted at run time, need. A dynamic mesh
-//!   (`addDynamicMesh`) is room for a mesh rewritten in place frame by frame
-//!   (`writeDynamicMesh`).
-//! - Giving back, for a world that is replaced by another: every handle is
-//!   released one by one, as `removeMesh` does a mesh -- `removeMaterial`,
-//!   `removeTexture` (the textures a material was made with are the caller's
-//!   to remove: render keeps no list, and a texture may serve several
-//!   materials), `RenderView.release` -- and the handle reaches nothing at
-//!   once. Nothing waits: the GPU memory is destroyed when the GPU has
-//!   finished the frames that may have used it (gpu's deletion queue,
-//!   `queue.releaseTexture`). Scene items and draws that still name a
-//!   removed material are skipped. `resourceUse` counts what the renderer
-//!   holds (meshes, textures, materials, pipelines and their bytes).
-//!   Pipelines are not per world and have no release.
-//! - Custom pipelines (custom.cone): shaders of the caller's own
-//!   (`addPipeline`), importing renderframe.slang, whose materials
-//!   (`addCustomMaterial`) bind parameters and textures of their own (an
-//!   r32float field from `addFieldTexture`, read in the vertex stage, for a
-//!   heightfield), drawn, batched and instanced with the rest.
-//! - LodChain, the levels of detail of one object, most detailed first
-//!   (LOD 0, as Unreal, Unity and Godot number them), chosen by index or by
-//!   the size the object is drawn at, with hysteresis so it does not flicker
-//!   at a threshold.
-//! - Camera (perspective or orthogonal, depth from 0 to 1, placed by origin
-//!   and orientation or `lookAt`) and Light (one directional light and
-//!   ambient light).
-//! - Material, the standard lit one: a base color times a texture (the
-//!   texture optional), Lambert diffuse and Blinn-Phong specular, and an
-//!   emissive color, in Slang (lit.slang); and lines in one flat color
-//!   (lines.slang), for wireframes and edges. Every material has an alpha
-//!   mode, glTF's: opaque, cut out (ALPHA_MASK: a fragment below the
-//!   cut-off is discarded; leaves, fences) or see-through (ALPHA_BLEND:
-//!   glass, glowing panes, light painted on with an alpha of 0).
-//! - One lighting convention for every material (renderframe.slang): the
-//!   light's color is irradiance (lux in physical units), ambient light,
-//!   sky and emissive colors are radiance (nits), and everything drawn is
-//!   multiplied by `exposure` as it is written (`exposureFromEv100`).
-//! - PbrMaterial, the physically based one (pbr.slang, over the brdf
-//!   module): glTF 2.0's metallic-roughness base (GGX, Smith, Schlick,
-//!   Lambert), a clear coat over it, and over the coat a thin film (Belcour
-//!   and Barla's iridescence) whose thickness is the noise package's warped
-//!   fBm, drifting with `renderer.time`; lit by the sun and by the
-//!   Environment. Its base may come from glTF's maps: base colour,
-//!   metallic-roughness, occlusion and a tangent-space normal map, whose
-//!   tangents the shader finds from screen-space derivatives.
-//! - Sky (sky.slang), an analytic dusk, drawn behind the scene once set
-//!   (`setSky`); and Environment, the image-based lighting the renderer
-//!   makes from it by full-screen passes (ibl.slang): the sky's cube and its
-//!   levels, a specular cube prefiltered by roughness, a diffuse cube, and
-//!   the split sum's table (lighting.cone).
-//! - Post, from HDR light to the display (post.slang, post.cone): the
-//!   half-float frame the renderer draws into, Jimenez's bloom chain, and
-//!   tone mapping by AgX (or ACES's fit, Reinhard, none), and a finish after it
-//!   (colour grading by a 3-D table and lift / gamma / gain, a vignette, film grain).
-//! - Image quality (fx.cone and the files it names): `ImageFx.render` draws the
-//!   scene and the optional passes around it: temporal anti-aliasing (jitter,
-//!   a velocity pass for what moves, a clipped reprojection, sharpening), FXAA,
-//!   auto-exposure (a luminance histogram in compute), SSAO (GTAO), depth of
-//!   field, volumetric fog (froxels, lit through the shadow cascades), and
-//!   decals; all off by default, with quality tiers for a discrete and an
-//!   integrated GPU. `camera.jitterX` and `jitterY` shift the projection.
-//! - Sun shadows (shadow.cone, shadowing.slang): `setShadows` with a
-//!   ShadowSettings (`high`, `medium`, `low`, `off`: 1 to 4 cascades, the
-//!   map's size, the filter) switches on cascaded shadow maps for the
-//!   directional light. Each cascade is the sun's orthographic view of a
-//!   slice of the camera's frustum (the practical split scheme, fitted to a
-//!   bounding sphere, snapped to texels so edges do not shimmer), drawn
-//!   depth only into one layer of a depth texture array before the scene;
-//!   the lit and physically based materials read it with percentage-closer
-//!   filtering over a rotated Poisson disk, receiver-plane depth bias and a
-//!   normal offset, blending cascades at their seams. Cut-out, skinned and
-//!   flutter meshes cast what they show; see-through and custom-pipeline
-//!   draws cast nothing, nor does an item marked `dontCastShadow`.
-//! - The scene (visibility.cone, hiz.cone, fade.slang, hiz.slang): things that
-//!   stay, added with `addSceneItem` (a SceneHandle each, a proxy in a
-//!   spatialindex.Bvh, refitted by `moveSceneItem`) and culled for every camera
-//!   that draws -- the main view, each shadow cascade, each local light's shadow
-//!   face, each RenderView, each reflection probe face -- with batches gathered
-//!   from what that camera sees alone. Levels of detail by projected size (the
-//!   item's LodChain, hysteresis, a bias a camera and a shadow pass can set) that
-//!   change by a dithered cross-fade; visibility ranges whose edges fade; and
-//!   occlusion by a hierarchical depth pyramid in two passes, the survivors
-//!   compacted on the GPU and drawn by indirect draws. `renderer.vis.settings`
-//!   switches each off, and with all off the scene draws what a DrawList of its
-//!   items would. A DrawList still draws whole beside it.
-//! - The extended material (scenecapture.cone, pbrx.slang, lobes.slang, capture.slang): a
-//!   PbrMaterial that sets sheen, anisotropy, subsurface scattering, glass, screen-space
-//!   reflections, wet darkening or caustic reception is drawn by extended pipelines whose
-//!   fourth bind group is a capture of the frame drawn so far (colour pyramid, depth copy,
-//!   tables). Made when the first such material is added; the opaque pass is cut for each
-//!   capture. `setReflections` tiers the ray march, `setCaustics` places a caustic volume.
-//! - Point and spot lights (lights.cone, locallights.slang): real light
-//!   sources, in `renderer.lights`, named by handles and cheap to add, move,
-//!   aim, recolour and re-intensify every frame (a flicker). Intensity in
-//!   candela (so a scene in physical units lights with them and exposes with
-//!   `exposureFromEv100`), a falloff of the inverse square windowed to zero at
-//!   the light's range (Karis, UE4 2013), a spot's cone a smooth ramp between
-//!   inner and outer angles, a source's radius (a bulb) giving the highlight
-//!   its size (Karis's representative point). CLUSTERED FORWARD SHADING
-//!   (Olsson, Billeter and Assarsson 2012; Doom 2016; Godot 4): the view is a
-//!   grid of 16 x 9 x 24 froxels (depth exponential), the CPU assigns each
-//!   light to the froxels it reaches (at most 1,024 lights, 64 to a
-//!   cluster), and the lit and physically based materials loop over the
-//!   lights of their own fragment's cluster, over nothing in a scene without
-//!   any. A light and a material each have a mask of layers (bits 0 to 23),
-//!   and a light reaches only the materials it shares one with: a bulb on
-//!   layer 1 lights a lantern's own frame and not the path. A scene with no
-//!   light that reaches the view is drawn bit for bit as it was before.
-//!   Shadows (lightshadow.cone, `setLightShadows`): a light marked to cast
-//!   gets one perspective view (a spot light's) or six (a point light's, a
-//!   cube's faces) of a depth texture array, the best ranked while layers
-//!   last, drawn by the sun's casters, filtered as the sun's is, biased in
-//!   texels at the receiver.
-//! - DrawList: what is drawn this frame, each a mesh, a material and a model
-//!   matrix (and a tint), drawn in one render pass.
-//! - Skinning (skin.cone, skinning.slang): a mesh bound to a skeleton's bones
-//!   by a Skin (four joints and weights a vertex), uploaded by
-//!   `addSkinnedMesh` and drawn by `DrawList.addSkinned` with one skinning
-//!   matrix a bone, which the GPU blends (linear blend skinning) in the
-//!   skinned variants of the lit and physically based pipelines.
-//! - Morph targets (morph.cone, morph.slang): blend shapes, a mesh that changes
-//!   by a weighted sum of stored displacements. `MorphTargets` holds them on the
-//!   CPU, a `Morpher` uploads a set, makes morphed copies of a mesh (each a
-//!   MeshHandle of its own, drawn by any material, skinned or not, shadows
-//!   included) and runs a compute pre-pass on the frame's encoder before
-//!   `render` for the copies whose weights changed; morph first, then skin.
-//! - Views (views.cone): the scene drawn from another camera into a texture
-//!   of its own (`RenderView`, rendered before the frame's main `render`, with a
-//!   layer mask over the draw list's items and a nesting limit), whose
-//!   picture any material samples (`ViewMaterials`: a screen, a planar mirror,
-//!   reflective water with a Fresnel blend and a normal map's ripple); the
-//!   camera that sees in a mirror is `camera.reflectedAbout(plane)` (camera.cone:
-//!   the world reflected, the mirror's plane the near plane by Lengyel's
-//!   oblique clip). And reflection probes (`addProbe`: a cube captured at a
-//!   point, filtered like the sky by ibl.slang's pipelines), which light the
-//!   physically based copies inside the probe's box, box-projected.
-//! - Image, pixels from BMP (or made: `Image.checker`), written as BMP too;
-//!   `addTexture` hands one to the GPU as sRGB colour, `addLinearTexture` as
-//!   numbers (an ORM map), `addNormalTexture` as a normal map; each with its
-//!   whole mip chain (mips.cone), which the renderer's sampler filters
-//!   trilinearly and anisotropically (16 where the device can).
-//! - Headset (the renderxr package): the renderer's pictures in a headset, through OpenXR. The runtime
-//!   makes the Vulkan device (XR_KHR_vulkan_enable2) and hands over each eye's swapchain
-//!   images, which the renderer draws into one eye after the other with an off-axis camera
-//!   of the runtime's four field-of-view angles (`Camera.setFovAngles`), in the runtime's
-//!   frame loop. No window is needed; nothing here changes how a window is drawn into.
+//! - `Renderer`, which owns what drawing needs: the pipelines of its materials, the frame's uniforms, and the
+//!   resources it hands out handles to (meshes, textures, materials). A handle to something removed reaches nothing.
+//! - `GpuMesh`, a `mesh.Mesh` uploaded once and kept; each of the mesh's material groups is one draw. A `MeshHandle`
+//!   names one, and `replaceMesh` swaps its contents under the same handle (for levels of detail, or a mesh sculpted
+//!   at run time). `addDynamicMesh` and `writeDynamicMesh` give room for a mesh rewritten in place frame by frame.
+//! - Giving back, for a world replaced by another: `removeMesh`, `removeMaterial`, `removeTexture` and
+//!   `RenderView.release` release each handle, which reaches nothing at once. The textures a material was made with
+//!   are the caller's to remove. Scene items and draws that still name a removed material are skipped.
+//!   `resourceUse` counts what the renderer holds.
+//! - Custom pipelines: shaders of the caller's own (`addPipeline`) and materials for them (`addCustomMaterial`),
+//!   drawn, batched and instanced with the rest.
+//! - `LodChain`, the levels of detail of one object, most detailed first (LOD 0), chosen by index or by the size the
+//!   object is drawn at, with hysteresis so it does not flicker at a threshold.
+//! - `Camera` (perspective or orthogonal, placed by origin and orientation or `lookAt`) and `Light` (one directional
+//!   light and ambient light).
+//! - `Material`, the standard lit one: a base color times an optional texture, Lambert diffuse, Blinn-Phong
+//!   specular and an emissive color; and lines in one flat color, for wireframes and edges. Every material has
+//!   an alpha mode, glTF's: opaque, cut out (`ALPHA_MASK`) or see-through (`ALPHA_BLEND`).
+//! - One lighting convention for every material: the light's color is irradiance (lux in physical units); ambient
+//!   light, sky and emissive colors are radiance (nits); everything drawn is multiplied by `exposure`
+//!   (`exposureFromEv100` makes one from an exposure value).
+//! - `PbrMaterial`, the physically based one: glTF 2.0's metallic-roughness base, a clear coat, a thin film
+//!   (iridescence), and optional maps (base colour, metallic-roughness, occlusion, normal), lit by the sun and the
+//!   `Environment`.
+//! - `Sky`, an analytic dusk drawn behind the scene once set (`setSky`), and `Environment`, the image-based
+//!   lighting the renderer makes from it.
+//! - `Post`, from HDR light to the display: the half-float frame the renderer draws into, bloom, tone mapping and a
+//!   finish (colour grading, vignette, film grain).
+//! - Image quality: `ImageFx.render` draws the scene with optional passes around it (temporal anti-aliasing, FXAA,
+//!   auto-exposure, ambient occlusion, depth of field, volumetric fog, decals), all off by default, with quality
+//!   tiers for a discrete and an integrated GPU.
+//! - Sun shadows: `setShadows` with a `ShadowSettings` (`high`, `medium`, `low`, `off`) switches on cascaded
+//!   shadow maps for the directional light. Cut-out, skinned and flutter meshes cast what they show; see-through
+//!   and custom-pipeline draws cast nothing, nor does an item marked `dontCastShadow`.
+//! - The scene: things that stay, added with `addSceneItem` (a `SceneHandle` each) and moved by `moveSceneItem`.
+//!   Each camera that draws culls them. Levels of detail by projected size cross-fade, visibility ranges fade at
+//!   their edges, and occlusion culling uses a depth pyramid. `renderer.vis.settings` switches each off. A
+//!   `DrawList` still draws whole beside the scene.
+//! - The extended material: a `PbrMaterial` that sets sheen, anisotropy, subsurface scattering, glass,
+//!   screen-space reflections, wet darkening or caustic reception. `setReflections` tiers the reflections and
+//!   `setCaustics` places a caustic volume.
+//! - Point and spot lights, in `renderer.lights`, named by handles and cheap to add, move, aim and recolour every
+//!   frame. Intensity is in candela, with a falloff windowed to zero at the light's range. A light and a material
+//!   each have a mask of layers, and a light reaches only the materials it shares a layer with. Lights cast
+//!   shadows once `setLightShadows` is set.
+//! - `DrawList`: what is drawn this frame, each a mesh, a material and a model matrix (and a tint), drawn in one
+//!   render pass.
+//! - Skinning: a mesh bound to a skeleton's bones by a `Skin`, uploaded by `addSkinnedMesh` and drawn by
+//!   `DrawList.addSkinned` with one skinning matrix a bone.
+//! - Morph targets (blend shapes): `MorphTargets` holds them, a `Morpher` uploads a set and makes morphed copies of
+//!   a mesh, each a `MeshHandle` of its own.
+//! - Views: the scene drawn from another camera into a texture (`RenderView`) that any material samples
+//!   (`ViewMaterials`: a screen, a planar mirror, reflective water); `camera.reflectedAbout(plane)` makes the
+//!   camera that sees in a mirror. Reflection probes (`addProbe`) capture a cube at a point to light the
+//!   physically based copies inside the probe's box.
+//! - `Image`, pixels from BMP (or made: `Image.checker`), written as BMP too. `addTexture` hands one to the GPU as
+//!   sRGB colour, `addLinearTexture` as numbers (an ORM map), `addNormalTexture` as a normal map, each with its
+//!   whole mip chain.
+//! - Headset (the renderxr package): the renderer's pictures in a headset, through OpenXR, drawn with an
+//!   off-axis camera for each eye (`Camera.setFovAngles`). No window is needed.
 //!
 //! A frame, once a window, a device and a swapchain are open (the window and gpu packages): make a Renderer, add a mesh and a
 //! material once, then each frame fill a DrawList and render it.
@@ -202,6 +104,168 @@
 //! down its -z, clip space's y up and depth from 0 to 1. Faces wind
 //! counterclockwise seen from the front, as mesh's generators and sculpt's
 //! operators make them, and back faces are culled.
+
+// HOW THE GUIDE'S PARTS WORK. The guide above says what each part is for; this is what is under it.
+//
+//
+// - Renderer, which owns what drawing needs: the pipelines of its materials,
+//   the frame's uniforms, and the resources it hands out handles to --
+//   meshes, textures, materials -- each kept in a generational pool (the
+//   pool package), so a handle to something removed reaches nothing.
+// - GpuMesh, a mesh.Mesh's vertex streams (positions, normals, uvs, each its
+//   own vertex buffer, as the Mesh keeps them) and its 32-bit indices,
+//   uploaded once into GPU buffers and kept; each of the mesh's material
+//   groups is one draw. A MeshHandle names one, and its contents can be
+//   replaced under the same handle (`replaceMesh`): the new version is
+//   uploaded at once and drawn from the next frame on, and the old one's
+//   buffers are released to the frame that last drew it, destroyed when the
+//   GPU has finished it. That is what meshes that arrive at several levels
+//   of detail, sculpted at run time, need. A dynamic mesh
+//   (`addDynamicMesh`) is room for a mesh rewritten in place frame by frame
+//   (`writeDynamicMesh`).
+// - Giving back, for a world that is replaced by another: every handle is
+//   released one by one, as `removeMesh` does a mesh -- `removeMaterial`,
+//   `removeTexture` (the textures a material was made with are the caller's
+//   to remove: render keeps no list, and a texture may serve several
+//   materials), `RenderView.release` -- and the handle reaches nothing at
+//   once. Nothing waits: the GPU memory is destroyed when the GPU has
+//   finished the frames that may have used it (gpu's deletion queue,
+//   `queue.releaseTexture`). Scene items and draws that still name a
+//   removed material are skipped. `resourceUse` counts what the renderer
+//   holds (meshes, textures, materials, pipelines and their bytes).
+//   Pipelines are not per world and have no release.
+// - Custom pipelines (custom.cone): shaders of the caller's own
+//   (`addPipeline`), importing renderframe.slang, whose materials
+//   (`addCustomMaterial`) bind parameters and textures of their own (an
+//   r32float field from `addFieldTexture`, read in the vertex stage, for a
+//   heightfield), drawn, batched and instanced with the rest.
+// - LodChain, the levels of detail of one object, most detailed first
+//   (LOD 0, as Unreal, Unity and Godot number them), chosen by index or by
+//   the size the object is drawn at, with hysteresis so it does not flicker
+//   at a threshold.
+// - Camera (perspective or orthogonal, depth from 0 to 1, placed by origin
+//   and orientation or `lookAt`) and Light (one directional light and
+//   ambient light).
+// - Material, the standard lit one: a base color times a texture (the
+//   texture optional), Lambert diffuse and Blinn-Phong specular, and an
+//   emissive color, in Slang (lit.slang); and lines in one flat color
+//   (lines.slang), for wireframes and edges. Every material has an alpha
+//   mode, glTF's: opaque, cut out (ALPHA_MASK: a fragment below the
+//   cut-off is discarded; leaves, fences) or see-through (ALPHA_BLEND:
+//   glass, glowing panes, light painted on with an alpha of 0).
+// - One lighting convention for every material (renderframe.slang): the
+//   light's color is irradiance (lux in physical units), ambient light,
+//   sky and emissive colors are radiance (nits), and everything drawn is
+//   multiplied by `exposure` as it is written (`exposureFromEv100`).
+// - PbrMaterial, the physically based one (pbr.slang, over the brdf
+//   module): glTF 2.0's metallic-roughness base (GGX, Smith, Schlick,
+//   Lambert), a clear coat over it, and over the coat a thin film (Belcour
+//   and Barla's iridescence) whose thickness is the noise package's warped
+//   fBm, drifting with `renderer.time`; lit by the sun and by the
+//   Environment. Its base may come from glTF's maps: base colour,
+//   metallic-roughness, occlusion and a tangent-space normal map, whose
+//   tangents the shader finds from screen-space derivatives.
+// - Sky (sky.slang), an analytic dusk, drawn behind the scene once set
+//   (`setSky`); and Environment, the image-based lighting the renderer
+//   makes from it by full-screen passes (ibl.slang): the sky's cube and its
+//   levels, a specular cube prefiltered by roughness, a diffuse cube, and
+//   the split sum's table (lighting.cone).
+// - Post, from HDR light to the display (post.slang, post.cone): the
+//   half-float frame the renderer draws into, Jimenez's bloom chain, and
+//   tone mapping by AgX (or ACES's fit, Reinhard, none), and a finish after it
+//   (colour grading by a 3-D table and lift / gamma / gain, a vignette, film grain).
+// - Image quality (fx.cone and the files it names): `ImageFx.render` draws the
+//   scene and the optional passes around it: temporal anti-aliasing (jitter,
+//   a velocity pass for what moves, a clipped reprojection, sharpening), FXAA,
+//   auto-exposure (a luminance histogram in compute), SSAO (GTAO), depth of
+//   field, volumetric fog (froxels, lit through the shadow cascades), and
+//   decals; all off by default, with quality tiers for a discrete and an
+//   integrated GPU. `camera.jitterX` and `jitterY` shift the projection.
+// - Sun shadows (shadow.cone, shadowing.slang): `setShadows` with a
+//   ShadowSettings (`high`, `medium`, `low`, `off`: 1 to 4 cascades, the
+//   map's size, the filter) switches on cascaded shadow maps for the
+//   directional light. Each cascade is the sun's orthographic view of a
+//   slice of the camera's frustum (the practical split scheme, fitted to a
+//   bounding sphere, snapped to texels so edges do not shimmer), drawn
+//   depth only into one layer of a depth texture array before the scene;
+//   the lit and physically based materials read it with percentage-closer
+//   filtering over a rotated Poisson disk, receiver-plane depth bias and a
+//   normal offset, blending cascades at their seams. Cut-out, skinned and
+//   flutter meshes cast what they show; see-through and custom-pipeline
+//   draws cast nothing, nor does an item marked `dontCastShadow`.
+// - The scene (visibility.cone, hiz.cone, fade.slang, hiz.slang): things that
+//   stay, added with `addSceneItem` (a SceneHandle each, a proxy in a
+//   spatialindex.Bvh, refitted by `moveSceneItem`) and culled for every camera
+//   that draws -- the main view, each shadow cascade, each local light's shadow
+//   face, each RenderView, each reflection probe face -- with batches gathered
+//   from what that camera sees alone. Levels of detail by projected size (the
+//   item's LodChain, hysteresis, a bias a camera and a shadow pass can set) that
+//   change by a dithered cross-fade; visibility ranges whose edges fade; and
+//   occlusion by a hierarchical depth pyramid in two passes, the survivors
+//   compacted on the GPU and drawn by indirect draws. `renderer.vis.settings`
+//   switches each off, and with all off the scene draws what a DrawList of its
+//   items would. A DrawList still draws whole beside it.
+// - The extended material (scenecapture.cone, pbrx.slang, lobes.slang, capture.slang): a
+//   PbrMaterial that sets sheen, anisotropy, subsurface scattering, glass, screen-space
+//   reflections, wet darkening or caustic reception is drawn by extended pipelines whose
+//   fourth bind group is a capture of the frame drawn so far (colour pyramid, depth copy,
+//   tables). Made when the first such material is added; the opaque pass is cut for each
+//   capture. `setReflections` tiers the ray march, `setCaustics` places a caustic volume.
+// - Point and spot lights (lights.cone, locallights.slang): real light
+//   sources, in `renderer.lights`, named by handles and cheap to add, move,
+//   aim, recolour and re-intensify every frame (a flicker). Intensity in
+//   candela (so a scene in physical units lights with them and exposes with
+//   `exposureFromEv100`), a falloff of the inverse square windowed to zero at
+//   the light's range (Karis, UE4 2013), a spot's cone a smooth ramp between
+//   inner and outer angles, a source's radius (a bulb) giving the highlight
+//   its size (Karis's representative point). CLUSTERED FORWARD SHADING
+//   (Olsson, Billeter and Assarsson 2012; Doom 2016; Godot 4): the view is a
+//   grid of 16 x 9 x 24 froxels (depth exponential), the CPU assigns each
+//   light to the froxels it reaches (at most 1,024 lights, 64 to a
+//   cluster), and the lit and physically based materials loop over the
+//   lights of their own fragment's cluster, over nothing in a scene without
+//   any. A light and a material each have a mask of layers (bits 0 to 23),
+//   and a light reaches only the materials it shares one with: a bulb on
+//   layer 1 lights a lantern's own frame and not the path. A scene with no
+//   light that reaches the view is drawn bit for bit as it was before.
+//   Shadows (lightshadow.cone, `setLightShadows`): a light marked to cast
+//   gets one perspective view (a spot light's) or six (a point light's, a
+//   cube's faces) of a depth texture array, the best ranked while layers
+//   last, drawn by the sun's casters, filtered as the sun's is, biased in
+//   texels at the receiver.
+// - DrawList: what is drawn this frame, each a mesh, a material and a model
+//   matrix (and a tint), drawn in one render pass.
+// - Skinning (skin.cone, skinning.slang): a mesh bound to a skeleton's bones
+//   by a Skin (four joints and weights a vertex), uploaded by
+//   `addSkinnedMesh` and drawn by `DrawList.addSkinned` with one skinning
+//   matrix a bone, which the GPU blends (linear blend skinning) in the
+//   skinned variants of the lit and physically based pipelines.
+// - Morph targets (morph.cone, morph.slang): blend shapes, a mesh that changes
+//   by a weighted sum of stored displacements. `MorphTargets` holds them on the
+//   CPU, a `Morpher` uploads a set, makes morphed copies of a mesh (each a
+//   MeshHandle of its own, drawn by any material, skinned or not, shadows
+//   included) and runs a compute pre-pass on the frame's encoder before
+//   `render` for the copies whose weights changed; morph first, then skin.
+// - Views (views.cone): the scene drawn from another camera into a texture
+//   of its own (`RenderView`, rendered before the frame's main `render`, with a
+//   layer mask over the draw list's items and a nesting limit), whose
+//   picture any material samples (`ViewMaterials`: a screen, a planar mirror,
+//   reflective water with a Fresnel blend and a normal map's ripple); the
+//   camera that sees in a mirror is `camera.reflectedAbout(plane)` (camera.cone:
+//   the world reflected, the mirror's plane the near plane by Lengyel's
+//   oblique clip). And reflection probes (`addProbe`: a cube captured at a
+//   point, filtered like the sky by ibl.slang's pipelines), which light the
+//   physically based copies inside the probe's box, box-projected.
+// - Image, pixels from BMP (or made: `Image.checker`), written as BMP too;
+//   `addTexture` hands one to the GPU as sRGB colour, `addLinearTexture` as
+//   numbers (an ORM map), `addNormalTexture` as a normal map; each with its
+//   whole mip chain (mips.cone), which the renderer's sampler filters
+//   trilinearly and anisotropically (16 where the device can).
+// - Headset (the renderxr package): the renderer's pictures in a headset, through OpenXR. The runtime
+//   makes the Vulkan device (XR_KHR_vulkan_enable2) and hands over each eye's swapchain
+//   images, which the renderer draws into one eye after the other with an off-axis camera
+//   of the runtime's four field-of-view angles (`Camera.setFovAngles`), in the runtime's
+//   frame loop. No window is needed; nothing here changes how a window is drawn into.
 
 // HOW IT IS BOUND. Group 0 is the frame's (renderframe.slang): one uniform
 // buffer holding the camera's view-projection matrix, its inverse and
@@ -460,7 +524,7 @@ pub struct Renderer {
   pub environmentStrength: f32;
   /// A physically based material's group: materialLayout's, then its three maps.
   pub pbrMaterialLayout: BindGroupLayout;
-  /// Every copy a render draws: its model matrix and tint (renderframe.slang's Instance).
+  /// Every copy a render draws: its model matrix and tint.
   pub instances: Buffer;
   /// How many the buffer holds; grown by doubling.
   pub instanceCapacity: u32;
@@ -472,13 +536,13 @@ pub struct Renderer {
   pub batches: List[DrawBatch];
   /// How many copies the last render drew.
   pub instancesDrawn: u32;
-  /// Custom pipelines (custom.cone).
+  /// Custom pipelines.
   pub pipelines: Pool[PipelineSlot];
-  /// The lit material, for a skinned mesh (lit.slang's vertexSkinned).
+  /// The lit material, for a skinned mesh.
   pub litSkinnedPipeline: RenderPipeline;
-  /// And the physically based one (pbr.slang's).
+  /// And the physically based one.
   pub pbrSkinnedPipeline: RenderPipeline;
-  /// Every skinned copy's skinning matrices (skinning.slang's BoneXform).
+  /// Every skinned copy's skinning matrices.
   pub bones: Buffer;
   /// How many it holds; grown by doubling.
   pub boneCapacity: u32;
@@ -500,33 +564,33 @@ pub struct Renderer {
   pub pbrSkinnedBlendPipeline: RenderPipeline;
   /// How many see-through copies the last render drew.
   pub blendedDrawn: u32;
-  /// The physically based pipeline for a mesh with a SWAY stream (gpumesh.cone)
+  /// The physically based pipeline for a mesh with a SWAY stream
   /// drawn with a flutter material: a fourth vertex buffer, the colors.
   pub pbrSwayPipeline: RenderPipeline;
-  /// The sun's shadows (shadow.cone): off until `setShadows`.
+  /// The sun's shadows: off until `setShadows`.
   pub shadow: ShadowState;
-  /// The point and spot lights (lights.cone): none until some are added.
+  /// The point and spot lights: none until some are added.
   pub lights: LightSet;
-  /// The reflection probes (`addProbe`, views.cone): a physically based copy
+  /// The reflection probes: a physically based copy
   /// inside a probe's box is lit by that probe's cubes instead of the sky's.
   pub probes: List[ProbeSlot];
   /// The scene: things that stay, culled for each camera and drawn at a level
-  /// of detail chosen by their size (visibility.cone).
+  /// of detail chosen by their size.
   pub vis: Visibility;
-  /// The depth pyramid that culls it (hiz.cone): none until occlusion is first on.
+  /// The depth pyramid that culls it: none until occlusion is first on.
   pub hiz: List[HiZ];
   /// The items the last render drew from, when it had a scene: the draw list's, then the scene's survivors
   /// (a batch's keys name items by their place here). The passes after render that go by the batches
-  /// (temporal AA's motion, in fx.cone and taa.cone) read items from it, not from the draw list, whose
+  /// read items from it, not from the draw list, whose
   /// length the scene's items go past. `frameItemsLive` is false when the last render had no scene (the
   /// batches' keys then name the draw list's own items).
   pub frameItems: List[DrawItem];
-  /// The extended material's machinery (scenecapture.cone): one, once a material that needs it (sheen,
+  /// The extended material's machinery: one, once a material that needs it (sheen,
   /// anisotropy, subsurface, glass, reflections) was added; none before.
   pub ext: List[SceneCapture];
   /// How hard screen-space reflections try (`setReflections`).
   pub reflections: ReflectionSettings;
-  /// The ray-traced scene (raytrace.cone): one, once ray tracing was asked for on a device that has it (`setRayTracing`);
+  /// The ray-traced scene: one, once ray tracing was asked for on a device that has it (`setRayTracing`);
   /// with it, `ext` holds a second set of extended pipelines (ext[1]) that cast rays into it. None on a card without.
   pub rt: List[RtScene];
   /// The caustic volume `setCaustics` last gave, for the extended pipelines made after it.
@@ -790,7 +854,7 @@ pub struct Renderer {
     shadow.remakeCasterGroup(device, &frameUniforms, &instances, &bones, &boneBases);
   }
 
-  /// Cast the sun's shadows as `s` says (shadow.cone): off, or 1 to 4
+  /// Cast the sun's shadows as `s` says: off, or 1 to 4
   /// cascades of the sun's shadow map of the size given, and a filter. The
   /// map is made again when its size or its cascades change (the GPU is
   /// waited for: set the tier at start-up or in a menu, not every frame); a
@@ -815,7 +879,7 @@ pub struct Renderer {
     shadow.settings = wanted;
   }
 
-  /// Cast the point and spot lights' shadows as `s` says (lightshadow.cone): off,
+  /// Cast the point and spot lights' shadows as `s` says: off,
   /// or a map of `maxViews` layers of `tileSize` square, a spot light's view one
   /// layer and a point light's six. Only a light marked `lights.setCastsShadow`
   /// casts, and the best ranked of those while layers last. The map is made
@@ -859,7 +923,7 @@ pub struct Renderer {
     MeshHandle(meshes.add(MeshSlot(version, GpuMesh.none(), 0u32, false, 0u64, 0u32)))
   }
 
-  /// A skinned mesh to draw (skin.cone): `m` as `addMesh` takes it, and
+  /// A skinned mesh to draw: `m` as `addMesh` takes it, and
   /// `skin`, its vertices' joints and weights, one entry a vertex in `m`'s
   /// order. Drawn by `DrawList.addSkinned` with its bones; drawn as modelled
   /// by `add`. A skin of the wrong length leaves it an unskinned mesh.
@@ -1189,7 +1253,7 @@ pub struct Renderer {
   /// channels (an RGB image's alpha opaque), its rows as the image has them,
   /// bottom first, so a uv's v of 0 is its bottom row (mesh's uvs, v up)
   ///
-  /// Every texture added here has its whole mip chain (mips.cone), made now,
+  /// Every texture added here has its whole mip chain, made now,
   /// so a surface seen small or at a slant is filtered, not aliased: colour
   /// averaged in linear light.
   pub fn addTexture(self: &uni, device: &uni Device, img: &Image) TextureHandle {
@@ -1200,7 +1264,7 @@ pub struct Renderer {
   /// needle tuft, a leaf, a fence; ALPHA_MASK): the colour of each level is
   /// averaged weighted by the alpha, and the alpha of each is raised until the
   /// same share of its texels passes `cutoff` as the base level's do, so the
-  /// card does not thin to nothing as it is seen from farther off (mips.cone).
+  /// card does not thin to nothing as it is seen from farther off.
   pub fn addCutoutTexture(self: &uni, device: &uni Device, img: &Image, cutoff: f32) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, MIP_CUTOUT, cutoff)
   }
@@ -1210,7 +1274,7 @@ pub struct Renderer {
   /// occlusion maps); each level averages the numbers. A normal map is
   /// `addNormalTexture`. The chain is built inside this call, which for a big
   /// image (1025 x 1025) stalls the frame loop for tens of milliseconds: build
-  /// it elsewhere with `buildMips` (mips.cone, kind MIP_LINEAR) and hand it
+  /// it elsewhere with `buildMips` and hand it
   /// to `addPrebuiltTexture`, which builds nothing.
   pub fn addLinearTexture(self: &uni, device: &uni Device, img: &Image) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM, MIP_LINEAR, 0.5)
@@ -1245,7 +1309,7 @@ pub struct Renderer {
   }
 
   /// A texture whose chain the caller built (with `buildMips` or
-  /// `buildMipsCut`, mips.cone, from the image's RGBA bytes, say off the frame
+  /// `buildMipsCut`, from the image's RGBA bytes, say off the frame
   /// loop on another thread), handed in as it is: `chain` holds every level,
   /// tightly packed, the `width` x `height` base first, as those return it.
   /// Nothing is built here, only created and written, so the call costs the
@@ -1355,7 +1419,7 @@ pub struct Renderer {
       PipelineHandle.none(), material.alphaMode == ALPHA_BLEND)))
   }
 
-  /// A physically based material to draw with (pbr.slang), lit by the
+  /// A physically based material to draw with, lit by the
   /// directional light and the environment made from the sky.
   pub fn addPbrMaterial(self: &uni, device: &uni Device, material: &PbrMaterial) MaterialHandle {
     if material.isExtended() { self.ensureExtended(device); }
@@ -1407,7 +1471,7 @@ pub struct Renderer {
   }
 
   /// Cast rays where the card can (ray-traced glass, soap film, reflections of what is off the screen, glass-tinted
-  /// sunlight: raytrace.cone, rtglass.slang), or not. Chosen at run time: with `on` and a device that has ray
+  /// sunlight), or not. Chosen at run time: with `on` and a device that has ray
   /// tracing (`device.rayTracing`), the extended material is drawn by a second set of pipelines over an
   /// acceleration structure the renderer builds each frame from the draw list; the material description is
   /// the same, and `setRayTracing(device, false)` returns to the raster path (glass refracting the captured
@@ -1435,7 +1499,7 @@ pub struct Renderer {
   pub fn isRayTracing(self: &) bool { rayTracing && ext.len() > 1usize }
 
   /// Screen-space reflections ray-marched as `s` says, from the next render on (a quality tier:
-  /// `ReflectionSettings.high()`, `medium()`, `low()`; scenecapture.cone).
+  /// `ReflectionSettings.high()`, `medium()`, `low()`).
   pub fn setReflections(self: &uni, s: &ReflectionSettings) {
     reflections = *s;
     var k = 0usize;
@@ -1446,7 +1510,7 @@ pub struct Renderer {
     }
   }
 
-  /// Caustics beneath a rippled surface, as `v` says (scenecapture.cone): the sun's light focused on the
+  /// Caustics beneath a rippled surface, as `v` says: the sun's light focused on the
   /// materials that receive it (`PbrMaterial.causticReceiver`) inside the volume. `CausticVolume.none()`
   /// turns it off.
   pub fn setCaustics(self: &uni, device: &uni Device, v: &CausticVolume) {
@@ -1512,7 +1576,7 @@ pub struct Renderer {
 // ---- Custom pipelines (custom.cone) ----
 
   /// A pipeline of the caller's own shaders, which materials made by
-  /// `addCustomMaterial` are drawn with (custom.cone has the contract its
+  /// `addCustomMaterial` are drawn with (see `CustomPipeline` for the contract its
   /// shaders keep). `hasPipeline` says whether it was made.
   pub fn addPipeline(self: &uni, device: &uni Device, desc: &CustomPipeline) PipelineHandle {
     var shader = device.createShaderModule(desc.spirv);
@@ -1681,7 +1745,7 @@ pub struct Renderer {
   /// of one submission share one camera and light (a buffer a view is the
   /// step when there are views).
   /// The next `render` or `renderTo` shades its main lit pass at the rates of `rate` (a texture made with
-  /// TEXTURE_USAGE_SHADING_RATE, one texel for each `texelWidth` by `texelHeight` pixels of the target: foveation.cone),
+  /// TEXTURE_USAGE_SHADING_RATE, one texel for each `texelWidth` by `texelHeight` pixels of the target),
   /// until `clearShadingRate`. Only that pass: not the shadows`, the captures`, the sky's or any other pass of a
   /// program's. On a device without the feature it does nothing.
   pub fn setShadingRate(self: &uni, device: &Device, rate: &Texture, texelWidth: u32, texelHeight: u32) {
@@ -1710,7 +1774,7 @@ pub struct Renderer {
   }
 
   /// The same into views of the target and its depth (a view of a texture
-  /// the renderer itself holds a handle to, say: views.cone).
+  /// the renderer itself holds a handle to, say).
   pub fn renderTo(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, target: TextureView,
       depth: TextureView, camera: &Camera, light: &Light, list: &DrawList) {
     self.update(device);
@@ -2620,22 +2684,22 @@ pub struct DrawItem {
   pub tint: Color;
   /// The copy's first bone in the list's `bones`, or `NO_BONES` when it is not skinned.
   pub bones: u32 = NO_BONES;
-  /// The layers it is on: a view draws the items its layer mask meets (views.cone).
+  /// The layers it is on: a view draws the items its layer mask meets.
   pub layers: u32 = 1u32;
-  /// Whether it casts the sun's shadow (shadow.cone), if it is the kind that
+  /// Whether it casts the sun's shadow, if it is the kind that
   /// does: an opaque or cut-out lit or physically based mesh.
   pub castsShadow: bool = true;
-  /// How much of it is drawn, by dither (fade.slang): 0 whole; above 0 fading
+  /// How much of it is drawn, by dither: 0 whole; above 0 fading
   /// out by that share; below 0 fading in to that share. Visibility sets it
   /// for a cross-fade between levels and a visibility range's edge; it rides
   /// in the instance's per-instance word, so it is for an unskinned copy.
   pub fade: f32 = 0.;
-  /// Whether the depth pyramid may cull it (hiz.cone).
+  /// Whether the depth pyramid may cull it.
   pub occludable: bool = false;
 }
 
 /// What a render pass draws: its items, and the skinned ones' bones, each
-/// bone a skinning matrix as the bone buffer holds it (skin.cone's
+/// bone a skinning matrix as the bone buffer holds it (see
 /// `boneRows`, BONE_FLOATS floats), each item's run side by side.
 pub struct DrawList is Default {
   /// The copies to draw, in the order they were added.
@@ -2656,7 +2720,7 @@ pub struct DrawList is Default {
 
   /// Draw the skinned mesh `mesh` (`Renderer.addSkinnedMesh`) with
   /// `material`, placed by `model`, posed by `pose`: its skinning matrices,
-  /// one a bone of its skin's skeleton, in the model's coordinates (skin.cone).
+  /// one a bone of its skin's skeleton, in the model's coordinates.
   pub fn addSkinned(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4, pose: &Array[Mat4]) {
     self.addSkinnedTinted(mesh, material, model, Color(1., 1., 1., 1.), pose);
   }
