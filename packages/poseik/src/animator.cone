@@ -22,82 +22,129 @@
 // to what a character needs; there is no layering beyond 'blendMasked' and
 // 'addPose', which the caller can apply to the output.
 
+/// A state that plays a [`Clip`] ([`AnimState.kind`]).
 pub const MOTION_CLIP = 0u32;
+/// A state that plays a [`BlendSpace1D`].
 pub const MOTION_SPACE = 1u32;
 
+/// A condition that holds when the parameter is above the value.
 pub const CMP_GREATER = 0u32;
+/// A condition that holds when the parameter is below the value.
 pub const CMP_LESS = 1u32;
+/// A condition that holds when the parameter is above 0.5.
 pub const CMP_TRUE = 2u32;      // the parameter is above 0.5
+/// A condition that holds when the parameter is at or below 0.5.
 pub const CMP_FALSE = 3u32;     // at or below 0.5
+/// A condition that holds when the parameter is above 0.5, and sets it back to 0 when its transition fires.
 pub const CMP_TRIGGER = 4u32;   // above 0.5, and set back to 0 when the transition fires
 
+/// A state of an [`Animator`]: a clip or a blend space played at a speed multiplier.
 pub struct AnimState {
-  pub kind: u32;        // MOTION_CLIP or MOTION_SPACE
-  pub index: usize;     // which clip or blend space
-  pub param: usize;     // a blend space's driving parameter
+  /// [`MOTION_CLIP`] or [`MOTION_SPACE`].
+  pub kind: u32;
+  /// Which clip or blend space of the animator.
+  pub index: usize;
+  /// A blend space's driving parameter.
+  pub param: usize;
+  /// The speed multiplier. The state's phase advances by `dt * speed / duration`.
   pub speed: f32;
 }
 
+/// A test on a named parameter that a transition needs.
 pub struct Condition {
+  /// The parameter tested.
   pub param: usize;
+  /// How it is tested: one of the `CMP_` constants.
   pub cmp: u32;
+  /// The value compared against, for [`CMP_GREATER`] and [`CMP_LESS`].
   pub value: f32;
 }
 
+/// A move from one state to another when its conditions hold, cross-fading between them.
 pub struct Transition {
-  pub from: i32;               // a state, or -1 for any
+  /// The state it leaves, or -1 for any.
+  pub from: i32;
+  /// The state it enters.
   pub to: usize;
+  /// The conditions, all of which must hold.
   pub conditions: List[Condition];
-  pub duration: f32;           // the cross-fade, seconds
-  pub exitTime: f32;           // the phase the source must have reached, or -1 for none
+  /// The cross-fade in seconds, with a smoothstep weight.
+  pub duration: f32;
+  /// The phase (0 to 1) the source state must have reached, or -1 for none.
+  pub exitTime: f32;
 }
 
+/// A small animation state machine: states that play a clip or a blend space, transitions between them with conditions on named parameters, and timed cross-fades.
+///
+/// Add clips, spaces, parameters, states and transitions, set the parameters by number as the game runs, and call [`Animator.update`] each frame for the pose to show. Parameters are floats: `grounded` as 0 or 1, a `jump` trigger. The first transition in the list that fires wins, so the list is a priority order. A transition that fires during a fade freezes the pose being shown as the new fade's source. There is no layering beyond [`blendMasked`] and [`addPose`], which the caller can apply to the output.
 pub struct Animator {
+  /// The clips the states can play.
   pub clips: List[Clip];
+  /// The blend spaces the states can play.
   pub spaces: List[BlendSpace1D];
+  /// The states.
   pub states: List[AnimState];
+  /// The transitions, in priority order.
   pub transitions: List[Transition];
+  /// The named parameters' values.
   pub params: List[f32];
+  /// The state now playing.
   pub current: usize;
+  /// How far through the current state, 0 to 1.
   pub phase: f32;
+  /// Whether a cross-fade is under way.
   pub fading: bool;
+  /// How long the fade has run, in seconds.
   pub fadeTime: f32;
+  /// How long the fade lasts, in seconds.
   pub fadeDuration: f32;
-  pub fromState: i32;          // the state fading out, or -1 for the frozen pose
+  /// The state fading out, or -1 when the source is the frozen pose.
+  pub fromState: i32;
+  /// How far through the fading-out state.
   pub fromPhase: f32;
+  /// The pose frozen as the source of a fade that interrupted another.
   pub frozen: Pose;
+  /// The blank pose the animator was made with.
   pub rest: Pose;
 
-  // An animator whose frozen/blank pose is 'rest'
+  /// An animator whose frozen and blank pose is `rest`.
   pub fn make(rest: &Pose) Animator {
     Animator(List[Clip](), List[BlendSpace1D](), List[AnimState](), List[Transition](),
       List[f32](), 0usize, 0., false, 0., 0., -1i32, 0., rest.clone(), rest.clone())
   }
 
+  /// Adds a clip and returns its index.
   pub fn addClip(self: &uni, c: Clip) usize { clips.push(c); clips.len() - 1usize }
+  /// Adds a blend space and returns its index.
   pub fn addSpace(self: &uni, s: BlendSpace1D) usize { spaces.push(s); spaces.len() - 1usize }
+  /// Adds a parameter with the `initial` value and returns its index.
   pub fn addParam(self: &uni, initial: f32) usize { params.push(initial); params.len() - 1usize }
+  /// Sets parameter `p` to `v`.
   pub fn setParam(self: &uni, p: usize, v: f32) { params.set(p, v); }
+  /// The value of parameter `p`.
   pub fn param(self: &, p: usize) f32 { *params[p] }
 
-  // A state playing clip 'index'
+  /// Adds a state playing clip `index` at `speed` and returns its index.
   pub fn addClipState(self: &uni, index: usize, speed: f32) usize {
     states.push(AnimState(MOTION_CLIP, index, 0usize, speed));
     states.len() - 1usize
   }
 
-  // A state playing blend space 'index', driven by parameter 'param'
+  /// Adds a state playing blend space `index`, driven by parameter `param`, at `speed`, and returns its index.
   pub fn addSpaceState(self: &uni, index: usize, param: usize, speed: f32) usize {
     states.push(AnimState(MOTION_SPACE, index, param, speed));
     states.len() - 1usize
   }
 
-  // A transition; add its conditions with 'addCondition' on the number returned
+  /// Adds a transition from state `from` (-1 for any) to state `to`, cross-fading over `duration` seconds once the source has played to phase `exitTime` (-1 for no wait), and returns its index.
+  ///
+  /// Add its conditions with [`Animator.addCondition`] on the index returned.
   pub fn addTransition(self: &uni, from: i32, to: usize, duration: f32, exitTime: f32) usize {
     transitions.push(Transition(from, to, List[Condition](), duration, exitTime));
     transitions.len() - 1usize
   }
 
+  /// Adds to `transition` a condition that parameter `param` satisfies `cmp` against `value`.
   pub fn addCondition(self: &uni, transition: usize, param: usize, cmp: u32, value: f32) {
     let t = &uni transitions[transition];
     t.conditions.push(Condition(param, cmp, value));
@@ -132,7 +179,7 @@ pub struct Animator {
     v <= 0.5
   }
 
-  // The pose being shown now: the state, or the fade from the old one to it
+  /// The pose being shown now: the current state, or the fade from the old one to it.
   pub fn output(self: &) Pose {
     let now = self.evaluate(current, phase);
     if !fading { return now; }
@@ -142,7 +189,7 @@ pub struct Animator {
     blendPoses(&old, &now, u)
   }
 
-  // Advance 'dt' seconds: clocks, then transitions; the pose to show is returned
+  /// Advances the animator by `dt` seconds: the clocks first, then the transitions. Returns the pose to show.
   pub fn update(self: &uni, dt: f32) Pose {
     phase = self.advance(current, phase, dt);
     if fading {
