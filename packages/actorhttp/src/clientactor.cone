@@ -481,13 +481,14 @@ pub actor ClientActor is ConnOwner {
   // was made is seen after it, as every loop of the groups sees it
   fn watchGroup(self, id: httpclient.FetchId, g: &CancelGroup) {
     let key = id.number();
-    match fetches.getMut(&key) {
+    let sa = selfactor;
+    match fetches.getUni(&key) {
       case let Some(r) {
         match &r.wake {
           case let &Some(c) {return;}
           else {}
         }
-        let slot = Arc[Mutex, Option[ClientActor]](Some[ClientActor](selfactor));
+        let slot = Arc[Mutex, Option[ClientActor]](Some[ClientActor](sa));
         r.wake = Some[WakeCell](WakeCell(slot));
         r.group = Some[CancelGroup](*g);
         let w = FetchWake(WakeCell(slot), id);
@@ -1460,7 +1461,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var stream = 0u32;
     var release = 0usize;
     var failure = None[FetchError];
-    match bodies.getMut(&fetch) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {
         match b.takeFirst() {
           case var Some(p) {
@@ -1550,7 +1551,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       bodies.remove(&fetch);
       return true;
     }
-    match bodies.getMut(&fetch) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {
         b.discard = true;
         b.held = 0usize;
@@ -1567,7 +1568,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var stream = 0u32;
     var held = 0usize;
     var over = false;
-    match bodies.getMut(&fetch) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {
         stream = b.stream;
         held = b.held;
@@ -1665,7 +1666,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn takeWalk(self: &uni, stream: u32, fetch: u64) Option[PieceGen] {
     var g = None[PieceGen];
     if !self.walking(stream, fetch) {return g;}
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {
         match &uni x.up {
           case var &uni Some(u) {g <-> u.gen;}
@@ -1719,7 +1720,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     if n == 0u64 {return UpMore.Go;}
     var over = false;
     var queued = false;
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {
         match &uni x.up {
           case var &uni Some(u) {
@@ -1742,7 +1743,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     else {back = cc.sendData(stream, piece);}
     match back {
       case var Some(b) {
-        match exch.getMut(&stream) {
+        match exch.getUni(&stream) {
           case let Some(x) {
             match &uni x.up {
               case var &uni Some(u) {u.held.push(b);}
@@ -1763,7 +1764,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn upEnd(self: &uni, cc: &uni C, stream: u32) {
     var short = false;
     var now = false;
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {
         match &uni x.up {
           case var &uni Some(u) {
@@ -1788,7 +1789,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   // dies, since its finalizer and its generator's run while no borrow of the exchanges may be held
   fn upDrop(self: &uni, stream: u32) {
     var old = None[UpRec];
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {old <-> x.up;}
       else {}
     }
@@ -1796,7 +1797,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
 
   // The request is whole
   fn upDone(self: &uni, stream: u32) {
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {x.finished = true;}
       else {}
     }
@@ -1854,7 +1855,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn pushUpload(self: &uni, cc: &uni C, stream: u32) {
     while true {
       var b = None[IoBuf];
-      match exch.getMut(&stream) {
+      match exch.getUni(&stream) {
         case let Some(x) {
           match &uni x.up {
             case var &uni Some(u) {b = u.held.popFront();}
@@ -1867,7 +1868,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
         case var Some(piece) {
           match cc.sendData(stream, piece) {
             case var Some(back) {
-              match exch.getMut(&stream) {
+              match exch.getUni(&stream) {
                 case let Some(x) {
                   match &uni x.up {
                     case var &uni Some(u) {u.held.pushFront(back);}
@@ -1886,7 +1887,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
     var whole = false;
     var w = None[RoomReply];
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {
         match &uni x.up {
           case var &uni Some(u) {
@@ -1914,7 +1915,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     let key = fetch.number();
     var cut = false;
     var release = 0usize;
-    match bodies.getMut(&key) {
+    match bodies.getUni(&key) {
       case let Some(b) {
         if b.discard {
           release = n;
@@ -1947,7 +1948,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var gone = false;
     var release = 0usize;
     let one = !cc.isHttp2();
-    match bodies.getMut(&fetch) {
+    match bodies.getUni(&fetch) {
       case let Some(b) {
         b.over = true;
         b.trailers = trailers;
@@ -2134,7 +2135,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
           self.tellExchange(cc, fetch, 1u32, httpclient.Response.blank(), overloadedFailure());
           done = true;
         } else {
-          match exch.getMut(&stream) {
+          match exch.getUni(&stream) {
             case let Some(x) {
               x.off = off;
               if off >= total {x.finished = true;}
@@ -2159,7 +2160,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     var told = None[httpclient.Response];
     var fetch = httpclient.FetchId.none();
     var cutUp = false;
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {
         let status, version, headers = head.(status, version, headers);
         x.resp.status = status;
@@ -2209,7 +2210,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     let n = buf.len();
     var over = false;
     var fetch = httpclient.FetchId.none();
-    match exch.getMut(&stream) {
+    match exch.getUni(&stream) {
       case let Some(x) {
         if !streams.gather(&uni x.resp.body, buf.view(), maxBody) {
           x.tooBig = true;

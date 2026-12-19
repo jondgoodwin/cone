@@ -367,7 +367,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
       None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize, None[Arc[Mutex, TrailerCell]],
       None[Instant], None[actors.ReplyOf[bool]], None[Duration], None[Instant]));
-    let rec = streams.getMut(&stream).unwrap();
+    let rec = match streams.getUni(&stream) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     var within = args.cfg.requestTimeout;
     match &args.cfg.httpRoutes {
       case let &Some(rt) {
@@ -423,7 +423,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     let n = buf.len();
     var over = false;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if !r.rejected {
           if r.body.len() + n > args.cfg.maxBody {
@@ -548,7 +548,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   }
 
   fn setState(self: &uni, stream: u32, st: u32) {
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {r.state = st;}
       else {}
     }
@@ -588,7 +588,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // The request's cancel group, made the first time it is asked for
   fn groupOf(self: &uni, stream: u32) CancelGroup {
     var group = CancelGroup.make();
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         match &r.group {
           case let &Some(g) {group = *g;}
@@ -606,7 +606,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var found = false;
     var head = RequestHead();
     var hasBody = false;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.rid == rid && r.state == stHanded {
           found = true;
@@ -763,7 +763,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var bare = st == 204u16 || st == 304u16;
     var isHead = false;
     var expect = false;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         isHead = r.isHead;
         expect = r.expect && !r.discard;
@@ -787,7 +787,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     // (made before the record is written: 'takeHttp' made it, so this copies the handle)
     let group = self.groupOf(stream);
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         r.state = stStreaming;
         r.walking = true;
@@ -810,7 +810,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // The generator the walk is to step, or None if the request is gone
   fn takeWalk(self: &uni, stream: u32, rid: u64) Option[PieceGen] {
     var out = None[PieceGen];
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.rid == rid {out <-> r.walk;}
       }
@@ -854,7 +854,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // True when a heartbeat is armed (the owner then sets its timer)
   fn parked(self: &uni, stream: u32, rid: u64) bool {
     if !beats {return false;}
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.rid == rid {
           match r.beat {
@@ -900,7 +900,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       let stream = due[i];
       i = i + 1usize;
       var again = None[Instant];
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {
           match r.beat {
             case let Some(d) {again = Some[Instant](now + d);}
@@ -942,7 +942,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
     }
     if beats {
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {r.beatAt = None[Instant];}
         else {}
       }
@@ -955,7 +955,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
             // fits (HTTP/1.1 would read what passes as the start of the next response)
             var over = false;
             var fits = 0usize;
-            match streams.getMut(&stream) {
+            match streams.getUni(&stream) {
               case let Some(r) {
                 if r.sized {
                   let n = u64.from(piece.len());
@@ -979,7 +979,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
             }
             match self.offerPiece(sc, stream, piece) {
               case var Some(back) {
-                match streams.getMut(&stream) {
+                match streams.getUni(&stream) {
                   case let Some(r) {r.held = Some[IoBuf](back);}
                   else {return walkOver;}
                 }
@@ -1012,7 +1012,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         #if #defined("MUT_SIZED_SHORT_WHOLE") {short = false;}
         if short {return self.breakBody(sc, host, stream);}
         var trailers = None[HttpHeaders];
-        match streams.getMut(&stream) {
+        match streams.getUni(&stream) {
           case let Some(r) {
             match &r.trailers {
               case let &Some(cell) {
@@ -1054,7 +1054,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var need = least;
     if full.len() == 0usize {return need;}
     let at = full.peekFront().unwrap();
-    match streams.getMut(&at.stream) {
+    match streams.getUni(&at.stream) {
       case let Some(r) {
         if r.rid == at.rid {
           match &r.held {
@@ -1075,7 +1075,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       n = n - 1usize;
       let at = full.popFront().unwrap();
       var piece = None[IoBuf];
-      match streams.getMut(&at.stream) {
+      match streams.getUni(&at.stream) {
         case let Some(r) {
           if r.rid == at.rid {piece <-> r.held;}
         }
@@ -1085,7 +1085,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         case var Some(b) {
           match self.offerPiece(sc, at.stream, b) {
             case var Some(back) {
-              match streams.getMut(&at.stream) {
+              match streams.getUni(&at.stream) {
                 case let Some(r) {r.held = Some[IoBuf](back);}
                 else {}
               }
@@ -1093,7 +1093,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
             }
             else {
               var rp = None[actors.ReplyOf[bool]];
-              match streams.getMut(&at.stream) {
+              match streams.getUni(&at.stream) {
                 case let Some(r) {rp <-> r.waitRoom;}
                 else {}
               }
@@ -1114,7 +1114,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   fn xRoom(self: &uni, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
     var gone = true;
     var held: Option[actors.ReplyOf[bool]] = Some[actors.ReplyOf[bool]](rp);
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.rid == rid {
           gone = false;
@@ -1133,7 +1133,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   fn xInterim(self: &uni, sc: &uni C, host: ExchangeHost, stream: u32, rid: u64, head: ResponseHead) {
     var ok = false;
     let isContinue = head.status == 100u16;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         ok = r.rid == rid && r.state == stHanded && !r.old10;
         if ok && isContinue {r.expect = false;}
@@ -1292,7 +1292,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       } else {
         let rpW = (&uni pends[0usize]).rpW.take();
         pends.dropFront();
-        match streams.getMut(&stream) {
+        match streams.getUni(&stream) {
           case let Some(r) {r.written = r.written + u64.from(total);}
           else {}
         }
@@ -1309,7 +1309,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // The first read of the body answers an 'Expect: 100-continue'
   fn sendExpected(self: &uni, sc: &uni C, host: ExchangeHost, stream: u32) {
     var send = false;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.expect {
           r.expect = false;
@@ -1335,7 +1335,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     if none {
       self.completeStream(sc, host, stream);
     } else {
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {r.state = stStreaming;}
         else {}
       }
@@ -1494,7 +1494,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         return;
       }
       var old: Option[actors.ReplyOf[bool]] = None;
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {
           old = r.waitDrain.take();
           r.waitDrain = Some[actors.ReplyOf[bool]](rp);
@@ -1526,7 +1526,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       var rp: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
       // the route's limit, applied to the piece before it is given (MUTANT: not applied)
       var past = false;
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {
           rp = r.waitPiece.take();
           #if #defined("MUT_LIMIT_NOT_ON_PIECES") {} #else {
@@ -1551,7 +1551,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
     } else if act == 2u32 {
       var over = false;
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {
           if r.gather.len() + n > r.allLimit {over = true;} else {r.gather.appendBytes(buf.view());}
         }
@@ -1561,14 +1561,14 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       if over {self.allTooLarge(sc, host, stream);}
     } else if act == 3u32 {
       // no reader waiting: the piece is queued, its credit held until it is read
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {r.chunks.push(buf);}
         else {sc.release(stream, n);}
       }
     } else {
       // a drain waiting: a body past its route's limit is given up
       var gaveUp: Option[actors.ReplyOf[bool]] = None;
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {
           if r.waitDrain is Some && r.limit != noBound {
             if n > r.limit || r.received > r.limit - n {gaveUp = r.waitDrain.take();}
@@ -1591,7 +1591,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var all = String();
     var rpP: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
     var rpD: Option[actors.ReplyOf[bool]] = None;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         r.bodyEnd = true;
         rpP = r.waitPiece.take();
@@ -1618,7 +1618,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // A 'readAll' past its limit: its Err, the server's own 413, the rest of the body dropped
   fn allTooLarge(self: &uni, sc: &uni C, host: ExchangeHost, stream: u32) {
     var rp: Option[actors.ReplyOf[Result[String, BodyError]]] = None;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         rp = r.waitAll.take();
         r.discard = true;
@@ -1641,7 +1641,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // route's limit (else it is counted)
   fn pastLimit(self: &uni, stream: u32, n: usize) bool {
     var past = false;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.limit != noBound {
           if n > r.limit || r.received > r.limit - n {past = true;} else {r.received = r.received + n;}
@@ -1658,7 +1658,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
     var freed = List[usize]();
     freed.push(n);
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         r.discard = true;
         while true {
@@ -1687,7 +1687,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       var isCut = false;
       var left: Option[IoBuf] = None;
       var ended = false;
-      match orphans.getMut(&stream) {
+      match orphans.getUni(&stream) {
         case let Some(o) {
           if o.rid == rid {
             isCut = true;
@@ -1722,7 +1722,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var dropped = false;
     var held: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] =
       Some[actors.ReplyOf[Result[Option[IoBuf], BodyError]]](rp);
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.waitPiece is Some || r.waitAll is Some {busy = true;}
         else if r.discard {dropped = true;}
@@ -1770,7 +1770,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
     var piece: Option[IoBuf] = None;
     var refused = false;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         let bytes = r.body.view() as &Array[u8];
         let at = r.givenOf;
@@ -1819,7 +1819,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var out = String();
     var freed = List[usize]();
     var held: Option[actors.ReplyOf[Result[String, BodyError]]] = Some[actors.ReplyOf[Result[String, BodyError]]](rp);
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         r.allLimit = limit;
         while code == 0u32 {
@@ -1855,7 +1855,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         case var Some(w) {w.answer(Err[String, BodyError](BodyError.tooLarge()));}
         else {}
       }
-      match streams.getMut(&stream) {
+      match streams.getUni(&stream) {
         case let Some(r) {r.discard = true;}
         else {}
       }
@@ -1868,7 +1868,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       rp: actors.ReplyOf[Result[String, BodyError]]) {
     var over = false;
     var out = String();
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         if r.body.len() > limit {over = true;} else {out <-> r.body;}
       }
@@ -1888,7 +1888,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     if !self.live(stream, rid) {return;}
     var freed = List[usize]();
     var parked: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {
         r.discard = true;
         parked = r.waitPiece.take();
@@ -1914,7 +1914,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // A stream's record is gone with its response whole: its request is not given up, so its group is left alone
   fn completeStream(self: &uni, sc: &uni C, host: ExchangeHost, stream: u32) {
-    match streams.getMut(&stream) {
+    match streams.getUni(&stream) {
       case let Some(r) {r.group = None;}
       else {}
     }
