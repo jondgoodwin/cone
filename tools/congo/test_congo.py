@@ -758,7 +758,41 @@ class Scenarios(unittest.TestCase):
         self.assertTrue(generated, "the compiler supplies no items to leave out")
         self.assertTrue(all(i["doc"] == "" for i in generated))
         lines = [l.split() for l in run.stdout.splitlines() if l.startswith("  ")]
-        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "3", "/", "0"]])
+        self.assertEqual([l for l in lines if l[0] == "all"], [["all", "4", "/", "0"]])
+
+    def test_doc_takes_a_doc_on_every_enum_variant(self):
+        # The variants of one comma list each have a '///', and none is
+        # warned as stray; a variant with none is counted as missing
+        self.congo("new", "app", cwd=self.root)
+        pkg = self.root / "app"
+        write(pkg / "src" / "app.cone", """
+            //! A small app.
+
+            mod app;
+
+            /// Which way.
+            pub enum Way: u32 {
+              /// Up.
+              Up = 0,
+              /// Down.
+              Down = 1,
+              Left = 2,
+              /// Right.
+              Right = 3
+            }
+
+            /// Runs the app.
+            pub fn main() i32 {
+              0i32
+            }
+            """)
+        run = self.congo("doc", cwd=pkg)
+        self.assertNotIn("3011", run.stdout + run.stderr)
+        data = json.loads((pkg / "build" / "doc" / "app.json").read_text(encoding="utf-8"))
+        docs = {i["name"]: i["doc"] for i in data["items"] if i["kind"] == "variant"}
+        self.assertEqual(docs, {"Up": "Up.", "Down": "Down.", "Left": "", "Right": "Right."})
+        lines = [l.split() for l in run.stdout.splitlines() if l.startswith("  ")]
+        self.assertEqual([l for l in lines if l[0] == "variant"], [["variant", "3", "/", "1"]])
 
     def test_check_of_a_package_with_a_library_dependency(self):
         shelf = self.root / "reg" / "shelf"
@@ -2023,8 +2057,8 @@ class Scenarios(unittest.TestCase):
         head = '[package]\nname = "lib1"\nversion = "1.0.0"\noutput = "library"\n'
         write(pkg / "congo.toml", head + '[link.linux]\nlibraries = ["a"]\n[extra.linux]\n')
         run = self.congo("build", cwd=pkg, ok=False)
-        self.assertIn("[extra] is not part of a Congo manifest, which holds [package] and"
-                      " [link].", run.stderr)
+        self.assertIn("[extra] is not part of a Congo manifest, which holds [package],"
+                      " [link] and [build].", run.stderr)
         write(pkg / "congo.toml", head + '[package.x]\nk = 1\n')
         run = self.congo("build", cwd=pkg, ok=False)
         self.assertIn("'x' is not a [package] key; the keys are name, version, output,"
@@ -6352,6 +6386,95 @@ class UnixLinkLine(unittest.TestCase):
 
     def test_the_dynamic_list_that_exports_the_shims_names_stays(self):
         self.assertTrue(any(a.startswith("-Wl,--dynamic-list=") for a in self.line("linux", True)))
+
+PROBE = """
+    mod probe;
+
+    import stdio;
+
+    extern {
+      fn @c(system) GetModuleHandleW(name: *u8) usize;
+      fn @c(system) GetProcAddress(module: usize, name: cstr) usize;
+    }
+
+    fn main() i32 {
+      let found = GetProcAddress(GetModuleHandleW(null), "cnmalloc_design");
+      if found != 0usize { stdio.print <- "heap: cnmalloc\\n"; } else { stdio.print <- "heap: system\\n"; }
+      0i32
+    }
+    """
+
+
+@unittest.skipUnless(IS_WINDOWS, "cnmalloc is linked by default on Windows alone (row 1459)")
+class CnmallocDefault(unittest.TestCase):
+    """Row 1459: a Windows program links cnmalloc's cn.lib unless it opts out ('--no-cnmalloc', [build]
+    cnmalloc = false, [build] nocnmalloc = [tests]); the probe asks its own process for the shim's name."""
+
+    setUp = Scenarios.setUp
+    tearDown = Scenarios.tearDown
+    congo = Scenarios.congo
+    program_output = Scenarios.program_output
+    registry = Scenarios.registry
+
+    def package(self, build: str = "", tests: dict[str, str] | None = None) -> Path:
+        folder = self.root / "probe"
+        output = "library" if tests else "executable"
+        write(folder / "congo.toml",
+              f'[package]\nname = "probe"\nversion = "0.1.0"\noutput = "{output}"\n' + build)
+        write(folder / "src" / "probe.cone",
+              "mod probe;\npub fn one() i32 { 1i32 }\n" if tests else PROBE)
+        for name, text in (tests or {}).items():
+            write(folder / "tests" / f"{name}.cone", text.replace("probe", name, 1))
+            expected = "heap: system\n" if name.startswith("system") else "heap: cnmalloc\n"
+            write(folder / "tests" / f"{name}.out", expected)
+        return folder
+
+    def test_the_default_is_cnmalloc(self):
+        folder = self.package()
+        run = self.congo("run", cwd=folder)
+        self.assertEqual(self.program_output(run), "heap: cnmalloc\n")
+
+    def test_no_cnmalloc_and_the_manifest_opt_out(self):
+        folder = self.package()
+        run = self.congo("run", "--no-cnmalloc", cwd=folder)
+        self.assertEqual(self.program_output(run), "heap: system\n")
+        folder = self.package("\n[build]\ncnmalloc = false\n")
+        run = self.congo("run", "--no-cache", cwd=folder)
+        self.assertEqual(self.program_output(run), "heap: system\n")
+
+    def test_a_test_opts_out_by_name(self):
+        folder = self.package("\n[build]\nnocnmalloc = [\"systemone\"]\n",
+                              {"systemone": PROBE, "plainone": PROBE})
+        run = self.congo("test", cwd=folder)
+        self.assertIn("2 passed", run.stdout + run.stderr)
+
+    def test_a_bad_build_table_is_refused(self):
+        for build, words in (("\n[build]\ncnmallock = false\n", "cnmallock"),
+                             ("\n[build]\nnocnmalloc = \"alloc\"\n", "nocnmalloc")):
+            folder = self.package(build)
+            run = self.congo("run", "--no-cache", cwd=folder, ok=False)
+            self.assertNotEqual(run.returncode, 0, build)
+            self.assertIn(words, run.stdout + run.stderr)
+
+    def test_a_link_variable_that_already_names_cn_lib_is_not_doubled(self):
+        folder = self.package()
+        self.congo("build", cwd=folder)       # makes cn.lib, beside conestd
+        lib = congo.conestd_path(congo.find_conec()).parent / "cnmalloc" / "cn.lib"
+        self.assertTrue(lib.is_file(), lib)
+        self.env["_LINK_"] = f'"{lib}"'
+        run = self.congo("run", "--no-cache", cwd=folder)
+        self.assertEqual(self.program_output(run), "heap: cnmalloc\n")
+        self.assertIn("_LINK_ already names cn.lib", run.stderr)
+
+    def test_cn_lib_goes_last_on_the_link_line(self):
+        from unittest import mock
+        linker = congo.Linker.__new__(congo.Linker)
+        linker.tool = "link.exe"
+        linker.conestd = Path("conestd.lib")
+        with mock.patch.object(congo, "IS_WINDOWS", True):
+            line = linker.command([Path("a.obj")], Path("prog.exe"), [], [], extra=["cn.lib"])
+        self.assertEqual(line[-1], "cn.lib")
+        self.assertGreater(line.index("cn.lib"), line.index("msvcrt.lib"))
 
 
 @unittest.skipIf(CONGO_EXE, "tools/trustmap.py drives congo.py, not the Cone Congo")
