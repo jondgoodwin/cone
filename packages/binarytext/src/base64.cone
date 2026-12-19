@@ -98,18 +98,49 @@ pub struct Base64Format {
 
 // -------- the digits --------
 
-// The character of a 6-bit value, in ranges and not from a table
-fn sextetChar(v: u32, urlSafe: bool) u8 {
-  if v < 26u32 { return 'A' + u8.from(v); }
-  if v < 52u32 { return 'a' + u8.from(v - 26u32); }
-  if v < 62u32 { return '0' + u8.from(v - 52u32); }
-  if v == 62u32 {
-    if urlSafe { return '-'; }
-    return '+';
-  }
-  if urlSafe { return '_'; }
-  '/'
-}
+// The 64 digits of each alphabet, by 6-bit value
+const stdDigits: Array[u8, 64] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const urlDigits: Array[u8, 64] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+// The 6-bit value of each byte in the standard alphabet; 255 where it is not a digit
+const stdValues: Array[u8, 256] = [
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 62u8, 255u8, 255u8, 255u8, 63u8,
+  52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 58u8, 59u8, 60u8, 61u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8,
+  15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 36u8, 37u8, 38u8, 39u8, 40u8,
+  41u8, 42u8, 43u8, 44u8, 45u8, 46u8, 47u8, 48u8, 49u8, 50u8, 51u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8
+];
+
+// The same for the URL-safe alphabet
+const urlValues: Array[u8, 256] = [
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 62u8, 255u8, 255u8,
+  52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 58u8, 59u8, 60u8, 61u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8,
+  15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 255u8, 255u8, 255u8, 255u8, 63u8,
+  255u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 36u8, 37u8, 38u8, 39u8, 40u8,
+  41u8, 42u8, 43u8, 44u8, 45u8, 46u8, 47u8, 48u8, 49u8, 50u8, 51u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8
+];
 
 // The 6-bit value of a character, or -1 if it is not a digit of the alphabet
 fn sextetValue(c: u8, urlSafe: bool) i32 {
@@ -129,12 +160,40 @@ fn sextetValue(c: u8, urlSafe: bool) i32 {
 // The characters of a group of 1, 2 or 3 bytes, held in the 24 bits of 'v'
 // from the top (the first byte in bits 16-23), padded to 4 characters if asked
 fn emitGroup(out: &uni String, v: u32, bytes: u32, urlSafe: bool, padded: bool) {
-  out.appendByte(sextetChar((v >> 18u32) & 63u32, urlSafe));
-  out.appendByte(sextetChar((v >> 12u32) & 63u32, urlSafe));
-  if bytes >= 2u32 { out.appendByte(sextetChar((v >> 6u32) & 63u32, urlSafe)); }
-  else if padded { out.appendByte('='); }
-  if bytes >= 3u32 { out.appendByte(sextetChar(v & 63u32, urlSafe)); }
-  else if padded { out.appendByte('='); }
+  let digits: &Array[u8] = if urlSafe { &urlDigits } else { &stdDigits };
+  var text = Array[u8, 4]() <- fill '=';
+  text[0usize] = digits[usize.from((v >> 18u32) & 63u32)];
+  text[1usize] = digits[usize.from((v >> 12u32) & 63u32)];
+  var n = 2usize;
+  if bytes >= 2u32 { text[2usize] = digits[usize.from((v >> 6u32) & 63u32)]; n = 3usize; }
+  if bytes >= 3u32 { text[3usize] = digits[usize.from(v & 63u32)]; n = 4usize; }
+  if padded { n = 4usize; }
+  out.appendBytes(text.slice(0usize, n));
+}
+
+// Appends the text of 'groups' whole groups of 3 bytes of data, from index 'from'. The text is made in a
+// block on the stack and appended a block at a time, so the String is asked for room once a block and not
+// once a digit
+fn emitGroups(out: &uni String, data: &Array[u8], from: usize, groups: usize, urlSafe: bool) {
+  let digits: &Array[u8] = if urlSafe { &urlDigits } else { &stdDigits };
+  var block = Array[u8, 1024]() <- fill 0u8;
+  var n = 0usize;
+  var i = from;
+  let end = from + groups * 3usize;
+  while i < end {
+    let v = (u32.from(data[i]) << 16u32) | (u32.from(data[i + 1usize]) << 8u32) | u32.from(data[i + 2usize]);
+    block[n] = digits[usize.from(v >> 18u32)];
+    block[n + 1usize] = digits[usize.from((v >> 12u32) & 63u32)];
+    block[n + 2usize] = digits[usize.from((v >> 6u32) & 63u32)];
+    block[n + 3usize] = digits[usize.from(v & 63u32)];
+    n = n + 4usize;
+    i = i + 3usize;
+    if n == 1024usize {
+      out.appendBytes(block.slice(0usize, n));
+      n = 0usize;
+    }
+  }
+  if n > 0usize { out.appendBytes(block.slice(0usize, n)); }
 }
 
 // -------- encoding --------
@@ -142,12 +201,8 @@ fn emitGroup(out: &uni String, v: u32, bytes: u32, urlSafe: bool, padded: bool) 
 /// Appends the base64 text of data to out
 pub fn appendBase64(out: &uni String, data: &Array[u8], fmt: &Base64Format) {
   let urlSafe = fmt.isUrlSafe();
-  var i = 0usize;
-  while i + 3usize <= data.len {
-    let v = (u32.from(data[i]) << 16u32) | (u32.from(data[i + 1usize]) << 8u32) | u32.from(data[i + 2usize]);
-    emitGroup(out, v, 3u32, urlSafe, fmt.padded);
-    i = i + 3usize;
-  }
+  emitGroups(out, data, 0usize, data.len / 3usize, urlSafe);
+  let i = data.len / 3usize * 3usize;
   let rest = data.len - i;
   if rest == 1usize {
     emitGroup(out, u32.from(data[i]) << 16u32, 1u32, urlSafe, fmt.padded);
@@ -201,14 +256,24 @@ pub struct Base64Encoder {
   /// Appends the text of the whole groups chunk completes
   pub fn update(self: &uni, chunk: &Array[u8], out: &uni String) {
     var i = 0usize;
-    while i < chunk.len {
+    // Complete the group held back, if any
+    while i < chunk.len && self.have > 0u32 {
       self.acc = (self.acc << 8u32) | u32.from(chunk[i]);
       self.have = self.have + 1u32;
+      i = i + 1usize;
       if self.have == 3u32 {
         emitGroup(out, self.acc, 3u32, self.urlSafe, self.padded);
         self.acc = 0u32;
         self.have = 0u32;
       }
+    }
+    // Then the whole groups in the chunk, and hold back what is left
+    let groups = (chunk.len - i) / 3usize;
+    emitGroups(out, chunk, i, groups, self.urlSafe);
+    i = i + groups * 3usize;
+    while i < chunk.len {
+      self.acc = (self.acc << 8u32) | u32.from(chunk[i]);
+      self.have = self.have + 1u32;
       i = i + 1usize;
     }
   }
@@ -341,6 +406,41 @@ pub struct Base64Decoder {
     let start = out.len();
     var i = 0usize;
     while i < chunk.len {
+      // Whole groups of four digits, with no group in progress, no padding seen and no whitespace to
+      // pass over: four table reads and three bytes out a group. A group with anything else in it
+      // is left to the general path below, which says what is wrong with it
+      if self.count == 0u32 && !self.sealed && !self.skipWhitespace && i + 4usize <= chunk.len {
+        let values: &Array[u8] = if self.urlSafe { &urlValues } else { &stdValues };
+        // The bytes are made in a block on the stack and appended a block at a time
+        var block = Array[u8, 768]() <- fill 0u8;
+        var n = 0usize;
+        var j = i;
+        while j + 4usize <= chunk.len {
+          let a = values[usize.from(chunk[j])];
+          let b = values[usize.from(chunk[j + 1usize])];
+          let c = values[usize.from(chunk[j + 2usize])];
+          let d = values[usize.from(chunk[j + 3usize])];
+          if (a | b | c | d) > 63u8 { break; }
+          let v = (u32.from(a) << 18u32) | (u32.from(b) << 12u32) | (u32.from(c) << 6u32) | u32.from(d);
+          block[n] = u8.from(v >> 16u32);
+          block[n + 1usize] = u8.from((v >> 8u32) & 255u32);
+          block[n + 2usize] = u8.from(v & 255u32);
+          n = n + 3usize;
+          j = j + 4usize;
+          if n == 768usize {
+            out.appendSlice(block.slice(0usize, n));
+            n = 0usize;
+          }
+        }
+        if n > 0usize { out.appendSlice(block.slice(0usize, n)); }
+        if j > i {
+          self.offset = self.offset + (j - i);
+          self.lastData = self.offset - 1usize;
+          self.lastByte = chunk[j - 1usize];
+          i = j;
+          if i >= chunk.len { break; }
+        }
+      }
       let c = chunk[i];
       let at = self.offset;
       self.offset = self.offset + 1usize;
