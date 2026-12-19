@@ -22,9 +22,13 @@
 // A parameter-speed walk (u = progress) runs fast where the control points
 // are far apart; the arc-length walk ('uAtFraction') runs at one speed.
 
+/// A path of straight lines through the points.
 pub const CURVE_POLY = 0u32;
+/// A uniform Catmull-Rom spline through the points.
 pub const CURVE_CATMULL = 1u32;
+/// A chain of cubic Beziers: 3n + 1 points, the ends and control points of each piece.
 pub const CURVE_BEZIER = 2u32;
+/// A centripetal Catmull-Rom spline through the points (no loops or cusps).
 pub const CURVE_CATMULL_CENTRIPETAL = 3u32;
 
 // Samples of the arc-length table to a segment. A long segment (hundreds of
@@ -32,12 +36,18 @@ pub const CURVE_CATMULL_CENTRIPETAL = 3u32;
 // put the table 0.134 m out, 32 0.035 m, 64 0.009 m.
 const ARC_SAMPLES = 64usize;
 
+/// A path in space: a polyline, Catmull-Rom spline or Bezier chain, with a table of arc lengths. `point` and `direction` read it at a parameter from 0 to 1.
 pub struct Curve3 {
+  /// which `CURVE_` kind it is
   pub kind: u32;
+  /// the points it goes through or is controlled by
   pub pts: List[Vec3];
+  /// the arc length up to each segment's end
   pub lens: List[f32];
+  /// the whole length
   pub total: f32;
 
+  /// A curve of `kind` through `points`.
   pub fn make(kind: u32, points: &List[Vec3]) Curve3 {
     var c = Curve3(kind, List[Vec3](), List[f32](), 0.);
     var i = 0usize;
@@ -46,15 +56,20 @@ pub struct Curve3 {
     c
   }
 
+  /// A polyline through `points`.
   pub fn poly(points: &List[Vec3]) Curve3 { Curve3.make(CURVE_POLY, points) }
+  /// A uniform Catmull-Rom spline through `points`.
   pub fn catmull(points: &List[Vec3]) Curve3 { Curve3.make(CURVE_CATMULL, points) }
+  /// A centripetal Catmull-Rom spline through `points`.
   pub fn centripetal(points: &List[Vec3]) Curve3 { Curve3.make(CURVE_CATMULL_CENTRIPETAL, points) }
+  /// A chain of cubic Beziers on `points` (3n + 1 of them).
   pub fn bezier(points: &List[Vec3]) Curve3 { Curve3.make(CURVE_BEZIER, points) }
 
+  /// A copy.
   pub fn clone(self: &) Curve3 { Curve3.make(kind, &pts) }
 
-  // The number of segments (0 for a curve with fewer than two points, or
-  // for a Bezier chain that is not 3n + 1 points)
+  /// The number of segments (0 for a curve with fewer than two points, or
+  /// for a Bezier chain that is not 3n + 1 points)
   pub fn segments(self: &) usize {
     if pts.len() < 2usize { return 0usize; }
     if kind == CURVE_BEZIER {
@@ -153,7 +168,7 @@ pub struct Curve3 {
     d
   }
 
-  // Which segment and where in it for the whole-curve parameter u
+  /// Which segment and where in it for the whole-curve parameter u
   pub fn locate(self: &, u: f32, seg: &uni usize, s: &uni f32) {
     let n = self.segments();
     if n == 0usize { *seg = 0usize; *s = 0.; return; }
@@ -164,7 +179,7 @@ pub struct Curve3 {
     *s = x - f32.from(k);
   }
 
-  // The point at the whole-curve parameter u (0 to 1)
+  /// The point at the whole-curve parameter u (0 to 1)
   pub fn point(self: &, u: f32) Vec3 {
     if self.segments() == 0usize { return if pts.len() > 0usize { self.at(0usize) } else { Vec3(0., 0., 0.) }; }
     var seg = 0usize;
@@ -173,7 +188,7 @@ pub struct Curve3 {
     self.segPoint(seg, s)
   }
 
-  // The unit direction of travel at u (the last good direction at a cusp)
+  /// The unit direction of travel at u (the last good direction at a cusp)
   pub fn direction(self: &, u: f32) Vec3 {
     if self.segments() == 0usize { return Vec3(0., 0., 1.); }
     var seg = 0usize;
@@ -207,10 +222,10 @@ pub struct Curve3 {
     }
   }
 
-  // The length of the curve
+  /// The length of the curve
   pub fn length(self: &) f32 { total }
 
-  // The parameter u at which the fraction f (0 to 1) of the length is behind
+  /// The parameter u at which the fraction f (0 to 1) of the length is behind
   pub fn uAtFraction(self: &, f: f32) f32 {
     if total <= 0. || lens.len() < 2usize { return clamp01(f); }
     let want = clamp01(f) * total;
@@ -232,11 +247,11 @@ pub struct Curve3 {
 
 fn wrapAngle(a: f32) f32 { a - 2. * pi * libc.floorf((a + pi) / (2. * pi)) }
 
-// Headings (angles in radians) given at each waypoint of a path, unwound so
-// each is the SHORT way round from the one before: the first as given, each
-// next the one before plus the wrapped difference. Over a whole ride the
-// angle then runs on past a half turn (a ride that turns once round ends a
-// full turn from where it began) rather than flipping back across the seam.
+/// Headings (angles in radians) given at each waypoint of a path, unwound so
+/// each is the SHORT way round from the one before: the first as given, each
+/// next the one before plus the wrapped difference. Over a whole ride the
+/// angle then runs on past a half turn (a ride that turns once round ends a
+/// full turn from where it began) rather than flipping back across the seam.
 pub fn unwindHeadings(raw: &List[f32]) List[f32] {
   var out = List[f32]();
   var i = 0usize;
@@ -252,11 +267,11 @@ pub fn unwindHeadings(raw: &List[f32]) List[f32] {
   out
 }
 
-// The heading at the whole-curve parameter u: a uniform Catmull-Rom through
-// the unwound headings 'h' of the waypoints (one per control point where the
-// span ends: points for a polyline or Catmull-Rom curve, every third for a
-// Bezier chain), along the span's own parameter, the end headings repeated
-// past each end
+/// The heading at the whole-curve parameter u: a uniform Catmull-Rom through
+/// the unwound headings `h` of the waypoints (one per control point where the
+/// span ends: points for a polyline or Catmull-Rom curve, every third for a
+/// Bezier chain), along the span's own parameter, the end headings repeated
+/// past each end
 pub fn headingAlong(c: &Curve3, h: &List[f32], u: f32) f32 {
   let n = h.len();
   if n == 0usize { return 0.; }

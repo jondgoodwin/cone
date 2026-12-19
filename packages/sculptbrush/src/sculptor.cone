@@ -38,33 +38,50 @@
 // the same recipe gives the same bits on every machine. The exception is a
 // falloff that calls exp: FalloffGauss; avoid it in a recipe meant to be exact.
 
-// What a stroke reported
+/// What a stroke reported
 pub struct StrokeReport {
-  pub dabs: u32;              // dabs made, mirrored ones counted
-  pub touched: u32;           // vertices moved at least once
-  pub maxMove: f32;           // the farthest any vertex moved (from where the stroke began)
-  pub longestEdge: f32;       // the longest edge at a vertex the stroke moved, at the end
-  pub edgeToRadius: f32;      // that over the stroke's radius
-  pub needsDensity: bool;     // the surface was stretched thin: subdivide or remesh before going on (edgeToRadius over 0.35)
+  /// Dabs made, mirrored ones counted.
+  pub dabs: u32;
+  /// Vertices moved at least once.
+  pub touched: u32;
+  /// The farthest any vertex moved (from where the stroke began).
+  pub maxMove: f32;
+  /// The longest edge at a vertex the stroke moved, at the end.
+  pub longestEdge: f32;
+  /// That over the stroke's radius.
+  pub edgeToRadius: f32;
+  /// The surface was stretched thin: subdivide or remesh before going on (edgeToRadius over 0.35).
+  pub needsDensity: bool;
 }
 
-// One dab's frame
+/// One dab's frame
 pub struct DabCtx {
-  pub c: Vec3;         // centre
-  pub n: Vec3;         // the area normal (unit)
-  pub dir: Vec3;       // the stroke's direction in the tangent plane (unit), or zero
+  /// Centre.
+  pub c: Vec3;
+  /// The area normal (unit).
+  pub n: Vec3;
+  /// The stroke's direction in the tangent plane (unit), or zero.
+  pub dir: Vec3;
+  /// True when the stroke has a direction at the dab.
   pub hasDir: bool;
-  pub delta: Vec3;     // how far the centre moved since the last dab
-  pub r: f32;          // radius
-  pub s: f32;          // strength at this place on the stroke
-  pub sign: f32;       // +1, or -1 for the inverted action
+  /// How far the centre moved since the last dab.
+  pub delta: Vec3;
+  /// Radius.
+  pub r: f32;
+  /// Strength at this place on the stroke.
+  pub s: f32;
+  /// +1, or -1 for the inverted action.
+  pub sign: f32;
 }
 
-// The vertices a dab touches
+/// The vertices a dab touches
 pub struct DabData {
-  pub vs: List[u32];      // ascending
-  pub w: List[f32];       // each above 0
-  pub nrm: List[Vec3];    // the vertex normals at the dab
+  /// Ascending.
+  pub vs: List[u32];
+  /// Each above 0.
+  pub w: List[f32];
+  /// The vertex normals at the dab.
+  pub nrm: List[Vec3];
 }
 
 // How a dab weighs its vertices
@@ -73,24 +90,40 @@ const ModeStrips = 1u32;     // falloff of a rectangle: half-length radius along
 const ModeDam = 2u32;        // falloff of a narrow ellipse
 const ModeUnit = 3u32;       // 1 for everything within reach (the kernel weighs)
 
+/// A working copy of a mesh that strokes are applied to, one after another.
 pub struct Sculptor {
+  /// The mesh as sculpted so far.
   pub mesh: PolyMesh;
-  pub base: List[Vec3];       // the persistent base ('captureBase'), for Layer
+  /// The persistent base (`captureBase`), for Layer.
+  pub base: List[Vec3];
+  /// True once `captureBase` has kept a base.
   pub hasBase: bool;
-  pub start: List[Vec3];      // positions as the current stroke began
-  pub grid: PointGrid;        // kept at the present positions
-  pub drift: f32;             // the sum of each move's largest this stroke
-  pub cell: f32;              // the grid's cell, 0 before the first stroke
+  /// Positions as the current stroke began.
+  pub start: List[Vec3];
+  /// Kept at the present positions.
+  pub grid: PointGrid;
+  /// The sum of each move's largest this stroke.
+  pub drift: f32;
+  /// The grid's cell, 0 before the first stroke.
+  pub cell: f32;
+  /// Per vertex: whether the stroke has moved it.
   pub touchedFlag: List[bool];
+  /// The vertices the stroke has moved, each once.
   pub touchedList: List[u32];
-  pub allowed: List[bool];    // per vertex: inside the stroke's face set
+  /// Per vertex: inside the stroke's face set.
+  pub allowed: List[bool];
+  /// True when the stroke is limited to a face set, and `allowed` applies.
   pub allowedOn: bool;
+  /// The number of the mask channel, or `NoIndex` when the mesh has none.
   pub maskCh: u32;
+  /// How many dabs the stroke has made so far.
   pub dabCount: u32;
+  /// The furthest any vertex has moved in the stroke.
   pub maxMove: f32;
+  /// The most any edge has stretched in the stroke, as a multiple of its length.
   pub bigStretch: f32;
 
-  // A sculptor over a copy of the mesh
+  /// A sculptor over a copy of the mesh
   pub fn of(m: &PolyMesh) Sculptor {
     var work = m.clone();
     let nv = work.positions.len();
@@ -102,23 +135,24 @@ pub struct Sculptor {
       List[bool](), false, NoIndex, 0u32, 0., 0.)
   }
 
-  // Remember the positions now as the base that Layer raises from, across strokes
-  // (Blender's persistent base); until then Layer raises from where the stroke began
+  /// Remember the positions now as the base that Layer raises from, across strokes
+  /// (Blender's persistent base); until then Layer raises from where the stroke began
   pub fn captureBase(self: &uni) {
     base = copyVec3s(&mesh.positions);
     hasBase = true;
   }
 
+  /// Forgets the base, so Layer raises from where each stroke begins again.
   pub fn clearBase(self: &uni) {
     hasBase = false;
   }
 
-  // The sculpted mesh (a copy; the sculptor goes on)
+  /// The sculpted mesh (a copy; the sculptor goes on)
   pub fn finish(self: &) PolyMesh {
     mesh.clone()
   }
 
-  // The positions the current surface has, a copy
+  /// The positions the current surface has, a copy
   pub fn positionsNow(self: &) List[Vec3] { copyVec3s(&mesh.positions) }
 
   // -------- one stroke --------
@@ -158,6 +192,7 @@ pub struct Sculptor {
     best
   }
 
+  /// Applies one stroke to the mesh and says what it did.
   pub fn stroke(self: &uni, st: &Stroke) StrokeReport {
     let nv = mesh.positions.len();
     // Clear the last stroke's marks
@@ -692,9 +727,11 @@ pub struct Sculptor {
   }
 }
 
-// What a gather returns: the dab's vertices and the area normal
+/// What a gather returns: the dab's vertices and the area normal
 pub struct Gathered {
+  /// The vertices the dab reaches, with their weights.
   pub data: DabData;
+  /// The area normal at the dab.
   pub n: Vec3;
 }
 
@@ -744,14 +781,14 @@ fn vertexNormalOf(m: &PolyMesh, pos: &List[Vec3], v: u32) Vec3 {
   if sum.lengthSquared() > 0. { sum.normalize() } else { Vec3(0., 1., 0.) }
 }
 
-// One stroke on a copy of a mesh
+/// One stroke on a copy of a mesh
 pub fn sculptStroke(m: &PolyMesh, st: &Stroke) PolyMesh {
   var s = Sculptor.of(m);
   s.stroke(st);
   s.finish()
 }
 
-// A recipe: the strokes in order on a copy of a mesh
+/// A recipe: the strokes in order on a copy of a mesh
 pub fn sculptStrokes(m: &PolyMesh, strokes: &List[Stroke]) PolyMesh {
   var s = Sculptor.of(m);
   var i = 0usize;

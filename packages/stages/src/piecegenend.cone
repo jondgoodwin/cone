@@ -1,9 +1,9 @@
 // ======== Byte streams that end with a value (row 1093) ========
 //
 // A stream may end with a value: HTTP's trailers after a body, a digest after the bytes it hashed. The generator
-// declares it, 'yields fn(back: Option[IoBuf]) PieceItem ends E', and a step gives core's GeneratorStep:
+// declares it, `yields fn(back: Option[IoBuf]) PieceItem ends E`, and a step gives core's GeneratorStep:
 // Yielded(item) for a piece (or the Err that ends the stream), Ended(e) once, after the last piece, and Stopped
-// where the stream is over without a value (a bare 'return', or a step after the end). A stream that was cut off,
+// where the stream is over without a value (a bare `return`, or a step after the end). A stream that was cut off,
 // failed or was dropped never gives Ended: it reads as an Err, or as Stopped, and a walker that wants the end
 // treats those as a stream that was not whole.
 //
@@ -13,14 +13,15 @@
 //   digested(g, d, n, pool)         a PieceGen through a Digester: a stream that ends with the digest
 //   digestedEnding(g, d, n, pool)   a stream with an end E through a Digester: it ends with Digested[Out, E]
 //
-// A CUT NEVER READS AS THE END. A body that answers 'return v' once its group is cut (cancelled, or its deadline
+// A CUT NEVER READS AS THE END. A body that answers `return v` once its group is cut (cancelled, or its deadline
 // came) has not ended: each stage here turns the Ended it is given under a cut into the cut's Err, as the plain
 // stages do for a body that merely returns.
 //
-// A stage that hands its inner stream's end on writes it where the walk ends: 'await each .. else let end {..}' or
+// A stage that hands its inner stream's end on writes it where the walk ends: `await each .. else let end {..}` or
 // the step's Ended arm, and returns it. A stage that forgets is refused by the compiler (Error 1634) unless it
-// writes a bare 'return', which stops the stream without an end.
+// writes a bare `return`, which stops the stream without an end.
 
+/// A [`PieceGen`] whose stream ends with a value of type `E`.
 pub alias PieceGenWithEnd[E] = Uni[actors.AsyncTwoWayGeneratorWithEnd[PieceItem, Option[IoBuf], E] + Sendable];
 
 // What a stream cut off gives in place of its end, where the group here is cut; else None
@@ -38,6 +39,7 @@ actor PumpEnd[E: Sendable] {
   src: Option[PieceGenWithEnd[E]];
   turns: Turns;
 
+  /// Makes a pump over the generator `src`, which ends with a value of type `E`.
   pub fn init(self: &new, src: PieceGenWithEnd[E]) {
     *self = Self(src: Some[PieceGenWithEnd[E]](src), turns: Turns.make());
   }
@@ -46,8 +48,8 @@ actor PumpEnd[E: Sendable] {
     turns.arrive(rp);
   }
 
-  // The next piece, 'back' handed to the generator's step; Ended(e) once it ends. Stopped is also what a request
-  // gets after the end, or after a failure
+  /// The next piece, `back` handed to the generator's step; Ended(e) once it ends. Stopped is also what a request
+  /// gets after the end, or after a failure
   pub async fn pull(self, back: Option[IoBuf]) GeneratorStep[PieceItem, E] {
     var wait = false;
     #if #defined("MUT_PUMP_NO_TURNS") {} #else { wait = turns.mustWait(); }
@@ -197,7 +199,7 @@ async fn walkAheadEnd[E: Sendable](pump: PumpEnd[E], n: usize, pool: ChunkPool)
   }
 }
 
-// 'g' in an actor of its own, ahead of the walker, as 'ahead' does; the end is given once, after every piece
+/// `g` in an actor of its own, ahead of the walker, as `ahead` does; the end is given once, after every piece
 pub fn aheadEnding[E: Sendable](g: PieceGenWithEnd[E], n: usize = 2usize, pool: Option[ChunkPool] = None[ChunkPool])
     PieceGenWithEnd[E] {
   // 0: nothing runs ahead, so 'g' runs where it is walked (as 'ahead')
@@ -213,8 +215,10 @@ pub fn aheadEnding[E: Sendable](g: PieceGenWithEnd[E], n: usize = 2usize, pool: 
 // ---- a stage over a Transform ----
 
 // As walkTransform, over a stream with an end: the end goes on once the transform has finished
-async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[E], var t: T)
+async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[E], var first: Option[T])
     yields fn(back: Option[IoBuf]) PieceItem ends E {
+  var t = None[T];
+  t <-> first;
   var spare = None[IoBuf];
   spare <-> back;
   var inBack = None[IoBuf];
@@ -232,7 +236,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
           case var Yielded(item) {
             match item {
               case var Ok(c) {
-                t.feed(c.view());
+                heldFeed[T](&uni t, c.view());
                 c.clear();
                 inBack = Some[IoBuf](c);
               }
@@ -244,7 +248,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
               case let Some(cut) { yield cut; return; }
               case is None {}
             }
-            t.finish();
+            heldFinish[T](&uni t);
             ended = true;
             last = Some[E](e);
           }
@@ -289,7 +293,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
         }
       }
     }
-    st = t.pull(&uni out);
+    st = heldPull[T](&uni t, &uni out);
     if out.isEmpty() {
       spare = Some[IoBuf](out);
     } else {
@@ -298,7 +302,7 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
     }
     if st == Status.Failed {
       var why = AnyError.msg("streams: the transform failed");
-      match t.failure() {
+      match heldFailure[T](&t) {
         case let Some(e) { why = e; }
         case is None {}
       }
@@ -330,24 +334,44 @@ async fn walkTransformEnd[T: Transform, E: Sendable](var input: PieceGenWithEnd[
   }
 }
 
-// 'g' through 't', in an actor of its own, as 'transformed' does; the end of 'g' is the end of the result
+/// `g` through `t`, in an actor of its own, as `transformed` does; the end of `g` is the end of the result
 pub fn transformedEnding[T: Transform, E: Sendable](g: PieceGenWithEnd[E], t: T, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGenWithEnd[E] {
-  aheadEnding[E](Uni(walkTransformEnd[T, E](g, t)), n, pool)
+  aheadEnding[E](Uni(walkTransformEnd[T, E](g, Some[T](t))), n, pool)
 }
 
 // ---- a stage over a Digester ----
 
-// What a digest stage over a stream with an end gives at its end: the digest of every piece, and the end the
-// stream had
+/// What a digest stage over a stream with an end gives at its end: the digest of every piece, and the end the
+/// stream had
 pub struct Digested[Out: Sendable, E: Sendable] is Move {
+  /// The digest of every piece.
   pub digest: Out;
+  /// The end the stream had.
   pub end: E;
 }
 
+// 'feed' takes its digester `&uni`, and a generator's parameter cannot be lent so (see heldFeed in piecegen.cone):
+// the digester comes in an Option and is swapped into a local; these lend it from there. It is Some from the swap
+// until the walker ends, so None cannot be seen. 'digestFeed' reads the piece inside, so no borrow of the item is
+// open where the digester is lent; it says true when the item was a cut
+fn digestFeed[D: Digester](h: &uni Option[D], item: &PieceItem) bool {
+  match h {
+    case let &uni Some(x) {
+      match item {
+        case let &Ok(piece) { x.feed(piece.view()); false }
+        case is Err { true }
+      }
+    }
+    case is None { true }
+  }
+}
+
 // The pieces go on as they are, and so does the buffer handed back; the end is the digest of all of them
-async fn walkDigest[D: Digester](var input: PieceGen, var d: D)
+async fn walkDigest[D: Digester](var input: PieceGen, var first: Option[D])
     yields fn(back: Option[IoBuf]) PieceItem ends D.Out {
+  var d = None[D];
+  d <-> first;
   var give = None[IoBuf];
   give <-> back;
   while true {
@@ -356,12 +380,8 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D)
     let step = await input.next(b);
     match step {
       case var Some(item) {
-        var failed = false;
         var out = asCut(item);
-        match &out {
-          case let &Ok(piece) { d.feed(piece.view()); }
-          case is Err { failed = true; }
-        }
+        let failed = digestFeed[D](&uni d, &out);
         yield out;
         give <-> back;
         if failed { return; }
@@ -372,15 +392,18 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D)
           case let Some(cut) { yield cut; return; }
           case is None {}
         }
-        return d.finish();
+        match &d { case let &Some(x) { return x.finish(); } case is None {} }
+        return;
       }
     }
   }
 }
 
 // As walkDigest, over a stream with an end: the end of the result holds the digest and the stream's end
-async fn walkDigestEnd[D: Digester, E: Sendable](var input: PieceGenWithEnd[E], var d: D)
+async fn walkDigestEnd[D: Digester, E: Sendable](var input: PieceGenWithEnd[E], var first: Option[D])
     yields fn(back: Option[IoBuf]) PieceItem ends Digested[D.Out, E] {
+  var d = None[D];
+  d <-> first;
   var give = None[IoBuf];
   give <-> back;
   while true {
@@ -389,12 +412,8 @@ async fn walkDigestEnd[D: Digester, E: Sendable](var input: PieceGenWithEnd[E], 
     let step = await input.next(b);
     match step {
       case var Yielded(item) {
-        var failed = false;
         var out = asCut(item);
-        match &out {
-          case let &Ok(piece) { d.feed(piece.view()); }
-          case is Err { failed = true; }
-        }
+        let failed = digestFeed[D](&uni d, &out);
         yield out;
         give <-> back;
         if failed { return; }
@@ -404,7 +423,8 @@ async fn walkDigestEnd[D: Digester, E: Sendable](var input: PieceGenWithEnd[E], 
           case let Some(cut) { yield cut; return; }
           case is None {}
         }
-        return Digested[D.Out, E](d.finish(), e);
+        match &d { case let &Some(x) { return Digested[D.Out, E](x.finish(), e); } case is None {} }
+        return;
       }
       case is Stopped {
         match cutItem() {
@@ -418,16 +438,16 @@ async fn walkDigestEnd[D: Digester, E: Sendable](var input: PieceGenWithEnd[E], 
   }
 }
 
-// The stream unchanged, ending with the digest of all of it. A stream that fails, is cancelled or dropped has no
-// digest: it ends in its Err, or stops. At most n ahead; fewer while the default pool is busy; a pool handed in is
-// a share of the default (a pool of 'alone' counts against its own cap only)
+/// The stream unchanged, ending with the digest of all of it. A stream that fails, is cancelled or dropped has no
+/// digest: it ends in its Err, or stops. At most n ahead; fewer while the default pool is busy; a pool handed in is
+/// a share of the default (a pool of `alone` counts against its own cap only)
 pub fn digested[D: Digester](g: PieceGen, d: D, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGenWithEnd[D.Out] {
-  aheadEnding[D.Out](Uni(walkDigest[D](g, d)), n, pool)
+  aheadEnding[D.Out](Uni(walkDigest[D](g, Some[D](d))), n, pool)
 }
 
-// As 'digested', over a stream that ends with an E (trailers, say): it ends with both, the digest and the end
+/// As `digested`, over a stream that ends with an E (trailers, say): it ends with both, the digest and the end
 pub fn digestedEnding[D: Digester, E: Sendable](g: PieceGenWithEnd[E], d: D, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGenWithEnd[Digested[D.Out, E]] {
-  aheadEnding[Digested[D.Out, E]](Uni(walkDigestEnd[D, E](g, d)), n, pool)
+  aheadEnding[Digested[D.Out, E]](Uni(walkDigestEnd[D, E](g, Some[D](d))), n, pool)
 }

@@ -61,39 +61,44 @@
 // boundary and face-varying rules the Multires was made with (subdivide's
 // defaults for 'fromMesh').
 
+/// A subdivision surface with detail at each level: the base mesh, the levels it subdivides to and the detail added at each.
 pub struct Multires {
-  pub levels: List[PolyMesh];      // levels[k]: level k as evaluated; levels[0] is the base
-  pub detail: List[List[Vec3]];    // detail[k-1]: level k's, per vertex, (t, b, n) coefficients
+  /// levels[k]: level k as evaluated; levels[0] is the base
+  pub levels: List[PolyMesh];
+  /// detail[k-1]: level k's, per vertex, (t, b, n) coefficients
+  pub detail: List[List[Vec3]];
+  /// The boundary rule the levels were subdivided with.
   pub boundary: u32;
+  /// The face-varying rule the levels were subdivided with.
   pub fvar: u32;
 
-  // A base and no levels above it, with subdivide's defaults
+  /// A base and no levels above it, with subdivide's defaults
   pub fn fromMesh(base: &PolyMesh) Multires {
     Multires.fromMeshWith(base, BoundaryEdgeAndCorner, FvarLinearCornersPlus1)
   }
 
-  // The same, with the boundary rule (BoundaryEdgeOnly or BoundaryEdgeAndCorner) and the
-  // face-varying rule (FvarLinearNone to FvarLinearAll) given
+  /// The same, with the boundary rule (BoundaryEdgeOnly or BoundaryEdgeAndCorner) and the
+  /// face-varying rule (FvarLinearNone to FvarLinearAll) given
   pub fn fromMeshWith(base: &PolyMesh, boundary: u32, fvar: u32) Multires {
     var ls = List[PolyMesh]();
     ls.push(copyPolyMesh(base));
     Multires(ls, List[List[Vec3]](), boundary, fvar)
   }
 
-  // How many levels there are above the base
+  /// How many levels there are above the base
   pub fn levelCount(self: &) u32 {u32.from(detail.len())}
 
-  // Level k's mesh, a copy; the top level for a k past it
+  /// Level k's mesh, a copy; the top level for a k past it
   pub fn evaluate(self: &, level: u32) PolyMesh {
     var k = usize.from(level);
     if k >= levels.len() { k = levels.len() - 1usize; }
     copyPolyMesh(&levels[k])
   }
 
-  // The top level as a plain PolyMesh (Blender's Apply)
+  /// The top level as a plain PolyMesh (Blender's Apply)
   pub fn apply(self: &) PolyMesh {copyPolyMesh(&levels[levels.len() - 1usize])}
 
-  // One more level, by Catmull-Clark of the top, its detail zero
+  /// One more level, by Catmull-Clark of the top, its detail zero
   pub fn addLevel(self: &uni) {
     let child = subdivideOnce(&levels[levels.len() - 1usize], boundary, fvar);
     var zero = List[Vec3].withCapacity(child.positions.len());
@@ -106,11 +111,11 @@ pub struct Multires {
     detail.push(zero);
   }
 
-  // Level 'level' given new positions (one per vertex, a list of the level's
-  // length; the call is ignored otherwise). The levels below do not change;
-  // the detail at this level becomes what the positions leave, and each
-  // level above is rebuilt from its own detail, so an edit at the base moves
-  // the whole figure and an edit at the top is detail only.
+  /// Level 'level' given new positions (one per vertex, a list of the level's
+  /// length; the call is ignored otherwise). The levels below do not change;
+  /// the detail at this level becomes what the positions leave, and each
+  /// level above is rebuilt from its own detail, so an edit at the base moves
+  /// the whole figure and an edit at the top is detail only.
   pub fn editLevel(self: &uni, level: u32, positions: &List[Vec3]) {
     let k = usize.from(level);
     if k >= levels.len() || positions.len() != levels[k].positions.len() { return; }
@@ -124,10 +129,10 @@ pub struct Multires {
     self.reevaluate(k);
   }
 
-  // The base given new positions (Blender's moving the cage in edit mode)
+  /// The base given new positions (Blender's moving the cage in edit mode)
   pub fn setBase(self: &uni, positions: &List[Vec3]) {self.editLevel(0u32, positions);}
 
-  // Levels above 'level' dropped (Blender's Delete Higher)
+  /// Levels above 'level' dropped (Blender's Delete Higher)
   pub fn deleteHigher(self: &uni, level: u32) {
     let k = usize.from(level);
     if k + 1usize >= levels.len() { return; }
@@ -135,9 +140,9 @@ pub struct Multires {
     detail.truncate(k);
   }
 
-  // Levels below 'level' dropped, that level the new base; the levels above
-  // are exactly as they were, since each is made from the level below's
-  // positions and its own detail (ZBrush's Del Lower)
+  /// Levels below 'level' dropped, that level the new base; the levels above
+  /// are exactly as they were, since each is made from the level below's
+  /// positions and its own detail (ZBrush's Del Lower)
   pub fn deleteLower(self: &uni, level: u32) {
     let k = usize.from(level);
     if k == 0usize || k >= levels.len() { return; }
@@ -153,11 +158,11 @@ pub struct Multires {
     detail = nd;
   }
 
-  // Every lower level takes the shape of the top (as Blender's Apply Base,
-  // which moves the base to the sculpted surface): level k's vertices are
-  // the top's first V_k, and the detail is rewritten so that no level above
-  // changes. Afterwards each level is a coarser view of the top's own
-  // vertices, and its detail is what its subdivision lacks.
+  /// Every lower level takes the shape of the top (as Blender's Apply Base,
+  /// which moves the base to the sculpted surface): level k's vertices are
+  /// the top's first V_k, and the detail is rewritten so that no level above
+  /// changes. Afterwards each level is a coarser view of the top's own
+  /// vertices, and its detail is what its subdivision lacks.
   pub fn bakeDown(self: &uni) {
     let top = levels.len() - 1usize;
     if top == 0usize { return; }
@@ -190,7 +195,7 @@ pub struct Multires {
     }
   }
 
-  // Every level above 'from' rebuilt from the one below it and its detail
+  /// Every level above 'from' rebuilt from the one below it and its detail
   pub fn reevaluate(self: &uni, from: usize) {
     var k = from + 1usize;
     while k < levels.len() {
@@ -202,14 +207,14 @@ pub struct Multires {
     }
   }
 
-  // The offset of level 'hi' from the surface level 'lo' promises there (the
-  // subdivision of 'lo', hi - lo times, no detail added): level hi's mesh
-  // with three vertex channels, the world-space offset "displacement"
-  // (Vec3), the same in the reference surface's frame "displacement_tangent"
-  // (x along t, y along b, z along the normal), and "height" (f32), the
-  // distance along the reference normal: Multires's compact form of a
-  // normal or displacement map, as a baker would sample it. For hi = lo + 1
-  // the displacement_tangent is the stored detail.
+  /// The offset of level 'hi' from the surface level 'lo' promises there (the
+  /// subdivision of 'lo', hi - lo times, no detail added): level hi's mesh
+  /// with three vertex channels, the world-space offset "displacement"
+  /// (Vec3), the same in the reference surface's frame "displacement_tangent"
+  /// (x along t, y along b, z along the normal), and "height" (f32), the
+  /// distance along the reference normal: Multires's compact form of a
+  /// normal or displacement map, as a baker would sample it. For hi = lo + 1
+  /// the displacement_tangent is the stored detail.
   pub fn displacement(self: &, lo: u32, hi: u32) PolyMesh {
     let top = levels.len() - 1usize;
     var h = usize.from(hi);

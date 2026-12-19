@@ -119,9 +119,8 @@ fn main() {
 		<td><span class="pre">Arena</span>: values allocated one after another and freed together
 		(<a href="mem-regions.html">Region Strategies</a>).</td></tr>
 	<tr><td><span class="pre">pool</span><br><span class="pre">import pool use *;</span></td>
-		<td><span class="pre">Pool[T]</span>: values added and removed one at a time, reached by a
-		generational <span class="pre">Ref</span> that stops reaching anything once its value is removed
-		(<a href="mem-regions.html">Region Strategies</a>).</td></tr>
+		<td>The older generational pool, <span class="pre">Pool[T]</span> and its <span class="pre">Ref</span>, still built
+		but going; new code uses <span class="pre">pools</span>, below (<a href="mem-pools.html">Pools</a>).</td></tr>
 	<tr><td><span class="pre">pools</span><br><span class="pre">import pools use *;</span></td>
 		<td><span class="pre">GenPool[T]</span>, the first of the pool family: records of one type in cells, found by a handle,
 		plus
@@ -278,7 +277,7 @@ fn main() {
 	<table border="1" cellpadding="4" cellspacing="0">
 	<tr><th>Package</th><th>What it is for</th></tr>
 	<tr><td><span class="pre">url</span><br><span class="pre">import url;</span></td>
-		<td>URLs read, resolved and written as text. <span class="pre">url.queryPairs("a=1&amp;b=x%20y")</span> lists the query fields percent-decoded (<span class="pre">+</span> a space); <span class="pre">u.queryValue("b")</span> is the first one named, an <span class="pre">Option</span>.</td></tr>
+		<td>URLs read, resolved and written as text. <span class="pre">url.queryPairs("a=1&amp;b=x%20y")</span> lists the query fields percent-decoded (<span class="pre">+</span> a space); <span class="pre">u.queryValue("b")</span> is the first one named, an <span class="pre">Option</span>. <span class="pre">encodePath</span>, <span class="pre">encodeQuery</span> (a space is <span class="pre">+</span>), <span class="pre">decodeQuery</span> (an <span class="pre">Option</span>: a bad <span class="pre">%</span> escape is <span class="pre">None</span>) and <span class="pre">queryString(pairs)</span> write and read the pieces; hex text of bytes is <span class="pre">format</span>'s <span class="pre">hexBytes</span>.</td></tr>
 	<tr><td><span class="pre">http</span><br><span class="pre">import http;</span></td>
 		<td>HTTP's message types, shared by every version. <span class="pre">http.acceptsEncoding(list, "gzip")</span> says whether an Accept-Encoding list accepts a coding (q-values and <span class="pre">*</span> read: <span class="pre">gzip;q=0, *</span> refuses gzip).</td></tr>
 	<tr><td><span class="pre">http1</span><br><span class="pre">import http1;</span></td>
@@ -814,19 +813,10 @@ fn main() i32 {
 	<table border="1" cellpadding="4" cellspacing="0">
 	<tr><th>Package</th><th>What it is for</th></tr>
 	<tr><td><span class="pre">llvmc</span><br><span class="pre">import llvmc;</span></td>
-		<td>LLVM's C API, declared by hand: make a context, a module, types, constants, globals and functions with the
-		instruction builder, verify and print the IR, run the new pass manager's pipelines over it, attach debug
-		information, and have a target machine write an object file. It covers every LLVM-C function the C compiler
-		calls. A C binding to LLVM 23.1's library, which must be installed.</td></tr>
+		<td>LLVM's C API, declared by hand: build, verify, print and optimise LLVM IR, and have a target machine
+		write an object file. A C binding to LLVM 23.1's library, which must be installed.</td></tr>
 	</table>
-	<p>A function is called by its C name without the <span class="pre">LLVM</span> prefix
-		(<span class="pre">llvmc.BuildAdd</span>), a handle is a pointer to a type of its own
-		(<span class="pre">*llvmc.Value</span> is not a <span class="pre">*llvmc.Type</span>), and the C enums
-		are Cone enums with LLVM's values (<span class="pre">llvmc.IntPredicate.IntEQ</span>). A few functions
-		beginning with a lower-case letter copy the text LLVM hands out into a <span class="pre">String</span>
-		(<span class="pre">moduleToString</span>, <span class="pre">checkModule</span>). The package's header lists each
-		choice and what was left out; the tests build functions, verify them, break a module on purpose, write an object
-		file and run its code.</p>
+	<p>The <span class="pre">llvmc</span> package's guide and reference are generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/llvmc</span>): how functions, handles, numbers, enums and strings are spelled, linking LLVM, what was left out, and a worked example that builds and prints a function. The generated page is built by <span class="pre">congo doc</span> (<span class="pre">packages/llvmc/build/doc/llvmc.html</span>).</p>
 
 	<h3 id="deflatepkg">Compression</h3>
 	<table border="1" cellpadding="4" cellspacing="0">
@@ -1087,51 +1077,10 @@ docs/readme.txt
 	</table>
 
 	<h3 id="llmreference">llmreference and llmkernels</h3>
-	<p>A weight matrix is a <span class="pre">QMatrix</span>: rows of <span class="pre">cols</span> elements of one
-		type, each row a whole number of the type's blocks, the bytes in the tensor's own layout.
-		<span class="pre">syntheticMatrix(&amp;uni rng, QTYPE_Q4_K, rows, cols)</span> makes one of seeded random
-		blocks (so a test needs no model file), <span class="pre">m.row(r)</span> decodes a row to f32, and
-		<span class="pre">m.words()</span> packs the bytes into the 32-bit words a GPU buffer holds. The kernels read
-		those words by byte offset and unpack the half-precision scales with integers, so the device needs no 8-bit
-		or 16-bit storage feature. In <span class="pre">llmkernels</span>,
-		<span class="pre">Kernels.make(&amp;device)</span> builds the eleven pipelines once (and, where the GPU's subgroups are always 32 wide, four more for the Q4_K,
-		Q6_K, Q8_0 and F16 matrix-vector product, which read a model's weights at 150 to 240 GB/s on an RTX 4060),
-		and each method
-		(<span class="pre">matvec</span>, <span class="pre">matmul</span>, <span class="pre">rmsnorm</span>,
-		<span class="pre">rope</span>, <span class="pre">softmax</span>, <span class="pre">attention</span>,
-		<span class="pre">kvAppend</span>, <span class="pre">silu</span>, <span class="pre">gelu</span>,
-		<span class="pre">add</span>, <span class="pre">mul</span>) records one dispatch into a
-		<span class="pre">gpuwork</span> <span class="pre">Job</span> over buffers already given to it, answering whether
-		it was recorded.</p>
-	<p>The twins work in f64 and round once, so a GPU result's difference from its twin is the GPU's own error. The
-		tests bound each kernel by a stated tolerance (a sum of products by <span class="pre">(n + 4) 2<sup>-24</sup></span>
-		times the sum of its terms' absolute values; the others by units of 2<sup>-24</sup> that the packages' headers
-		derive) and, run with <span class="pre">LLMKERNELS_REPORT</span> set, print the worst error seen: on the
-		RTX 4060 Laptop GPU the sums are within 4 units of a bound of up to 2300. Both packages' headers list the
-		method choices and what was left out (flash attention, several sequences at once, f16 activations, 16-bit
-		fast paths, subgroup paths outside the matrix-vector product, the other quantisation types) and the block layouts. The Q4_K and Q6_K layouts were
-		written from knowledge of ggml; they have been checked on blocks ggml wrote and, through
-		<span class="pre">llmrun</span>, against llama.cpp's own output.</p>
+	<p>The <span class="pre">llmreference</span> and <span class="pre">llmkernels</span> packages' guides and references are generated from their own source: run <span class="pre">congo doc</span> in <span class="pre">packages/llmreference</span> or <span class="pre">packages/llmkernels</span>, and read <span class="pre">packages/llmreference/build/doc/llmreference.html</span> or <span class="pre">packages/llmkernels/build/doc/llmkernels.html</span>. What this section once said (weight matrices and their blocks, the eleven pipelines and their wide variants, the tolerances the tests hold each kernel to), the guides now say, beside the reference for each item.</p>
 
 	<h3 id="llmrun">llmrun</h3>
-	<p><span class="pre">Engine.open(&amp;mut device, &amp;path, &amp;LoadOptions(ctx, chunk))</span> maps a GGUF file, reads the
-		model's shape from its metadata (no size is a constant), plans the memory (the weights in buffers of at most
-		1 GiB, a K and a V cache per layer, scratch for a chunk of tokens) and refuses in words what it cannot run:
-		another architecture than <span class="pre">qwen3</span> or <span class="pre">llama</span>, a model that scales
-		its rotary embedding, a tensor of a type with no kernel, a context the GPU cannot hold. Then
-		<span class="pre">engine.feed(&amp;mut device, tokens, true)</span> runs tokens after the ones already run and
-		answers the last one's logits; <span class="pre">loadTokens(engine.ggufModel())</span> builds the tokenizer,
-		<span class="pre">vocab.userTurn(text, thinking)</span> the ChatML ids of a user's turn, and
-		<span class="pre">TokenSampler.make(temperature, topK, topP).sample(logits, &amp;mut rng)</span> the next token.
-		<span class="pre">examples/llmchat.cone</span> is a streaming chat over them.</p>
-	<p>On the RTX 4060 Laptop GPU, greedy output on Qwen3-1.7B (Q8_0) and Qwen3-8B (Q4_K_M) is the same as
-		llama.cpp's for the first 64 tokens on most prompts, and at a near-tie of two logits where it is not; the
-		tokenizer gives llama.cpp's ids on 28 varied texts. It decodes about 22 tokens a
-		second on the 1.7B with the Vulkan validation layer off and 5.7 on the 8B with it on (release build; the 8B
-		measured with the GPU to itself). A decode step's 722 dispatches share one parameter slab, one compute pass and bind groups kept from
-		step to step, so recording a step takes about 2 ms and the rest is the kernels: the package header says where
-		the time goes. Against the CPU reference on small random models the GPU's logits are within 3e-5 of the
-		largest, from a worst measured 5e-6.</p>
+	<p>The <span class="pre">llmrun</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/llmrun</span>, and read <span class="pre">packages/llmrun/build/doc/llmrun.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
 	<h3 id="ggufpkg">Model files: GGUF</h3>
 	<table border="1" cellpadding="4" cellspacing="0">
@@ -1213,77 +1162,7 @@ fn main() i32 {
 	</table>
 
 	<h3 id="bpetokenize">bpetokenize</h3>
-	<p><span class="pre">Tokenizer.build(tokens, merges, special, preTokenizer)</span> answers a
-		<span class="pre">Result[Tokenizer, BuildError]</span>. <span class="pre">tokens</span> is the vocabulary in id
-		order, each token spelt as a byte-level vocabulary spells it (<span class="pre">toByteLevel(bytes)</span> makes
-		that spelling: GPT-2's table, in which a space is <span class="pre">Ġ</span>); <span class="pre">merges</span>
-		are the rules, best first, each the text <span class="pre">left right</span> (or
-		<span class="pre">MergePair</span> values with <span class="pre">buildPairs</span>); <span class="pre">special</span>
-		are the texts of the tokens matched whole in an input. The 256 single-byte tokens must be in the vocabulary, and
-		every merge must name tokens that are, or the build is refused with a <span class="pre">BuildError</span> that
-		says which.
-		<span class="pre">encode(bytes)</span> answers a <span class="pre">List[u32]</span> of ids,
-		<span class="pre">encodePlain</span> the same with no special token recognised, and
-		<span class="pre">encodeWith(bytes, parseSpecial, &amp;mut out)</span> appends to a list. <span class="pre">decode(ids)</span>
-		answers the bytes (an id outside the vocabulary is an error, with its place); <span class="pre">decodeInto</span>
-		can leave the special tokens out. The cut made before merging is a <span class="pre">PreTokenizer</span>:
-		<span class="pre">Gpt2</span>, <span class="pre">Llama3</span> (cl100k's expression, which GPT-4 and Llama 3, 3.1 and 3.2
-		use), <span class="pre">Qwen2</span> or <span class="pre">Whole</span> (no cut). It is hand-written, with no
-		regular-expression engine, and matches the published expressions on the scripts it lists (Latin, Greek,
-		Cyrillic, Armenian, Hebrew, Arabic, Devanagari, Thai, Georgian, Hangul, Hiragana, Katakana and the CJK
-		ideographs); another script is cut as symbols. Merging is rank-priority merging with a heap, O(n log n)
-		in the length of a word. Not covered: SentencePiece and Unigram tokenizers, byte-fallback vocabularies,
-		normalisers, other families' cuts (GPT-4o, DeepSeek, Falcon, StarCoder), and a trainer. The package's header
-		lists each method chosen and what was left out.</p>
-<pre>
-mod tokens;
-
-import stdio use *;
-import collections use *;
-import bpetokenize;
-
-fn main() i32 {
-  var tokens = List[String]();       // the 256 byte tokens, then the merged ones
-  var b = 0u32;
-  while b &lt; 256u32 {
-    var one = List[u8]();
-    one.push(u8.from(b));
-    tokens.push(bpetokenize.toByteLevel(one.view()));
-    b = b + 1u32;
-  }
-  tokens.push("he");                       // 256
-  tokens.push("ll");                       // 257
-  tokens.push("hell");                     // 258
-  tokens.push("&lt;|end|&gt;");                  // 259, a special token
-  var merges = List[String]();
-  merges.push("h e");
-  merges.push("l l");
-  merges.push("he ll");
-  var special = List[String]();
-  special.push("&lt;|end|&gt;");
-  match bpetokenize.Tokenizer.build(tokens.view(), merges.view(), special.view(),
-                                    bpetokenize.PreTokenizer.Gpt2) {
-    case let Ok(tok) {
-      let ids = tok.encode("hello&lt;|end|&gt;");
-      var i = 0usize;
-      while i &lt; ids.len() {
-        printInt(i64.from(ids.view()[i]));
-        printStr(" ");
-        i = i + 1usize;
-      }
-      match tok.decode(ids.view()) {
-        case let Ok(bytes) { printStr(bytes.view() as &amp;str); }
-        case let Err(e) { return 1i32; }
-      }
-      printStr("\n");
-    }
-    case let Err(e) { return 1i32; }
-  }
-  0i32
-}
-</pre>
-	<p>prints <span class="pre">258 111 259 hello&lt;|end|&gt;</span>: <span class="pre">hell</span> is one token, the
-		<span class="pre">o</span> is the byte 111, and the special token is matched whole.</p>
+	<p>The <span class="pre">bpetokenize</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/bpetokenize</span>, and read <span class="pre">packages/bpetokenize/build/doc/bpetokenize.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
 	<h3 id="speechpkg">Speech</h3>
 	<table border="1" cellpadding="4" cellspacing="0">
@@ -1309,33 +1188,10 @@ fn main() i32 {
 	</table>
 
 	<h3 id="speechtotext">speechtotext</h3>
-	<p><span class="pre">Parakeet.open(&amp;uni device, &amp;modelPath, &amp;vocabPath)</span> puts the model on the device (1.2 GB
-		with the half-precision weights, 2.5 GB with the single-precision ones) and answers a
-		<span class="pre">Result[Parakeet, SpeechToTextError]</span>; <span class="pre">transcribe(&amp;uni device, samples)</span> takes the
-		samples of one utterance at 16 kHz and answers a <span class="pre">Transcript</span>: the
-		<span class="pre">text</span>, the token ids, the encoder frame (80 ms) each token was emitted at, and the time each
-		stage took. <span class="pre">resampleTo16k</span> and <span class="pre">soundTo16k</span> bring a decoded WAV of
-		any rate and channel count to 16 kHz mono. On the 16 LibriSpeech test-clean clips it was checked on, the text equals
-		NeMo's, the reference implementation's, character for character, with either weight precision; so do the token ids and
-		every step of the decode; the encoder's output and the decoder's logits are within 3e-5 (single precision) and 3e-3
-		(half) of NeMo's, relative to their largest values. A 2.4 second clip takes about 110 ms and a 15 second clip about
-		250 ms on an RTX 4060 Laptop. The source header says where that time goes (a short utterance is held up by memory
-		latency in the matrix products) and each method chosen and what was left out: whole utterances only, greedy decoding
-		only, no streaming or word timestamps. The package reads samples and files; it plays and records no sound.</p>
+	<p><span class="pre">Parakeet.open</span> puts the model on the device and <span class="pre">transcribe</span> turns the samples of one utterance at 16 kHz into text. It is documented in the <span class="pre">speechtotext</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/speechtotext</span>, <span class="pre">packages/speechtotext/build/doc/speechtotext.html</span>): what it is for, how to use it, its measurements, with an example.</p>
 
 	<h3 id="voicechat">voicechat</h3>
-	<p><span class="pre">voicechat.run(&amp;uni device, &amp;options)</span> loads Qwen3, Parakeet and Kokoro onto one device, opens
-		the microphone and the speaker (the options name the audio driver: the real devices, or SDL's
-		<span class="pre">disk</span> and <span class="pre">dummy</span> drivers that make no sound), and loops until it is
-		stopped (by Ctrl-C, or by the person saying "goodbye" or "stop"): listen for an utterance, transcribe it, write the
-		reply a token at a time, and speak each sentence the moment it is finished. A turn ends after a short silence when
-		Parakeet's text for it ends with a full stop, question mark or exclamation mark, and after a longer one when it does
-		not, so that a pause in the middle of a sentence does not split the turn. While anything is being written or played, speech from the person cuts the speaker's queue
-		and the writing at once; the model is then left remembering the sentences the person had begun to hear. The
-		detector's thresholds are raised while sound plays, since a laptop's speakers feed its microphone. The line printed
-		after each turn splits the time from the end of the speech to the first sound into the detector's silence, the
-		recognition, the prompt, the first sentence's writing, and its synthesis. The package's
-		<span class="pre">README.md</span> has the measurements and what is left to try with a real microphone.</p>
+	<p><span class="pre">voicechat.run</span> holds a spoken conversation with a local Qwen3 on one GPU device, with barge-in. It is documented in the <span class="pre">voicechat</span> package's guide and reference, generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/voicechat</span>, <span class="pre">packages/voicechat/build/doc/voicechat.html</span>): what it is for, how to use it, its measurements, with an example.</p>
 
 	<h3 id="testpkg">Testing</h3>
 	<table border="1" cellpadding="4" cellspacing="0">

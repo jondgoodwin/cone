@@ -25,17 +25,24 @@
 // the palm into the surface and eases off; knead pushes the heel of the palm
 // forward and down, folds the fingers, and draws back with them raked.
 
+/// How many numbers a `HandKey` flattens to: 32.
 pub const KEY_FLOATS = 32usize;
 
-// The wrist offset, pose and closure as a key's 32 numbers
+/// The wrist offset, pose and closure as a key's 32 numbers
 pub struct HandKey {
-  pub translation: Vec3;      // the wrist's offset, in the base wrist's frame
-  pub rotation: Vec3;         // and its turn, a rotation vector (axis times angle)
-  pub close: f32;             // 0 the pose as it is, 1 closed on the prop
+  /// the wrist's offset, in the base wrist's frame
+  pub translation: Vec3;
+  /// and its turn, a rotation vector (axis times angle)
+  pub rotation: Vec3;
+  /// 0 the pose as it is, 1 closed on the prop
+  pub close: f32;
+  /// the fingers' pose
   pub pose: HandPose;
 
+  /// A key with this pose, no offset and `close` 0.
   pub fn make(pose: HandPose) HandKey { HandKey(Vec3(0., 0., 0.), Vec3(0., 0., 0.), 0., pose) }
 
+  /// The key as `KEY_FLOATS` numbers: translation, rotation, close, then the pose.
   pub fn flat(self: &) List[f32] {
     var out = List[f32]();
     out.push(translation.x); out.push(translation.y); out.push(translation.z);
@@ -46,6 +53,7 @@ pub struct HandKey {
     out
   }
 
+  /// The key from numbers made by `flat`.
   pub fn fromFlat(v: &List[f32]) HandKey {
     var p = HandPose.zero();
     var i = 0usize;
@@ -53,7 +61,7 @@ pub struct HandKey {
     HandKey(Vec3(*v[0], *v[1], *v[2]), Vec3(*v[3], *v[4], *v[5]), *v[6], p)
   }
 
-  // The wrist's offset as a transform
+  /// The wrist's offset as a transform
   pub fn offset(self: &) Transform3 {
     let angle = rotation.length();
     let q = if angle > 0.000001 { Quat.angleAxis(angle, rotation * (1. / angle)) } else { Quat.identity() };
@@ -61,21 +69,30 @@ pub struct HandKey {
   }
 }
 
+/// A key at a time in a motion.
 pub struct MotionKey {
+  /// seconds from the start of the cycle
   pub time: f32;
+  /// the key at that time
   pub key: HandKey;
 }
 
+/// A cycle of wrist and finger motion: keys over a period.
 pub struct HandMotion {
+  /// the motion's name
   pub name: String;
+  /// the keys, in time order
   pub keys: List[MotionKey];
+  /// the cycle's length, seconds
   pub period: f32;
 
+  /// An empty motion called `name` of `period` seconds.
   pub fn make(name: &str, period: f32) HandMotion { HandMotion(String.from(name), List[MotionKey](), period) }
 
+  /// Add a key at `time` seconds.
   pub fn add(self: &uni, time: f32, key: HandKey) { keys.push(MotionKey(time, key)); }
 
-  // The key at time 't' (taken round the period)
+  /// The key at time `t` (taken round the period)
   pub fn sample(self: &, t: f32) HandKey {
     let n = keys.len();
     if n == 1usize { return HandKey.fromFlat(&keys[0].key.flat()); }
@@ -116,31 +133,38 @@ pub struct HandMotion {
 
 // ---- the blend ----
 
+/// Several motions with weights that ease towards goals, whose blend is the hand's motion. `update` advances it.
 pub struct TaskBlend {
+  /// the motions
   pub motions: List[HandMotion];
+  /// each motion's weight now
   pub weight: List[f32];
+  /// the weight each motion is easing to
   pub goal: List[f32];
+  /// how fast each weight eases, per second
   pub rate: List[f32];
+  /// the time the motions are sampled at, seconds
   pub clock: f32;
 
+  /// An empty blend.
   pub fn make() TaskBlend {
     TaskBlend(List[HandMotion](), List[f32](), List[f32](), List[f32](), 0.)
   }
 
-  // Add a motion with weight 'weight' at first: its number
+  /// Add a motion with weight `weight` at first: its number
   pub fn add(self: &uni, m: HandMotion, weight: f32) usize {
     motions.push(m);
     weight_push(self, weight);
     motions.len() - 1usize
   }
 
-  // Ease motion 'i' to 'w', within 1% in 'seconds'
+  /// Ease motion `i` to `w`, within 1% in `seconds`
   pub fn setGoal(self: &uni, i: usize, w: f32, seconds: f32) {
     goal.set(i, w);
     rate.set(i, 4.6 / seconds.max(0.001));
   }
 
-  // Advance the clock and the weights
+  /// Advance the clock and the weights
   pub fn update(self: &uni, dt: f32) {
     clock = clock + dt;
     var i = 0usize;
@@ -151,7 +175,7 @@ pub struct TaskBlend {
     }
   }
 
-  // The blend at the clock: the weights' normalised sum of the motions' samples
+  /// The blend at the clock: the weights' normalised sum of the motions' samples
   pub fn sample(self: &) HandKey {
     var total = 0.f;
     var i = 0usize;
@@ -182,7 +206,7 @@ fn weight_push(b: &uni TaskBlend, w: f32) {
 
 // ---- the stock tasks ----
 
-// Hold: still, in a pose, closed to 'close'
+/// Hold: still, in a pose, closed to `close`
 pub fn holdMotion(pose: &HandPose, close: f32) HandMotion {
   var m = HandMotion.make("hold", 1.);
   var k = HandKey.make(pose.clone());
@@ -191,7 +215,7 @@ pub fn holdMotion(pose: &HandPose, close: f32) HandMotion {
   m
 }
 
-// A sinusoidal cycle of wrist translation and rotation about a held pose
+/// A sinusoidal cycle of wrist translation and rotation about a held pose
 pub fn oscillate(name: &str, translationAmp: Vec3, rotationAmp: Vec3, period: f32, pose: &HandPose, close: f32) HandMotion {
   var m = HandMotion.make(name, period);
   var i = 0;
@@ -208,17 +232,17 @@ pub fn oscillate(name: &str, translationAmp: Vec3, rotationAmp: Vec3, period: f3
   m
 }
 
-// Turn: the wrist rolls about the forearm (the hand's y axis) by +-'roll' radians
+/// Turn: the wrist rolls about the forearm (the hand's y axis) by +-`roll` radians
 pub fn turnMotion(roll: f32, period: f32, pose: &HandPose, close: f32) HandMotion {
   oscillate("turn", Vec3(0., 0., 0.), Vec3(0., roll, 0.), period, pose, close)
 }
 
-// Swing: the wrist hinges about its bending axis (across the hand: z) by +-'angle', a hammer's stroke
+/// Swing: the wrist hinges about its bending axis (across the hand: z) by +-`angle`, a hammer's stroke
 pub fn swingMotion(angle: f32, period: f32, pose: &HandPose, close: f32) HandMotion {
   oscillate("swing", Vec3(0., 0., 0.), Vec3(0., 0., angle), period, pose, close)
 }
 
-// Press: the palm leans into the surface by 'depth' metres along its normal and eases off
+/// Press: the palm leans into the surface by `depth` metres along its normal and eases off
 pub fn pressMotion(spec: &HandSpec, depth: f32, period: f32, pose: &HandPose) HandMotion {
   var m = HandMotion.make("press", period);
   var i = 0;
@@ -243,8 +267,8 @@ fn keyAt(spec: &HandSpec, along: f32, lean: f32, roll: f32, pose: &HandPose, clo
   k
 }
 
-// Knead: the heel of the palm pushes forward and down, the fingers fold at the end of the stroke
-// and the hand draws back with them raked. 'stroke' metres long, 'depth' of lean, 'period' seconds.
+/// Knead: the heel of the palm pushes forward and down, the fingers fold at the end of the stroke
+/// and the hand draws back with them raked. `stroke` metres long, `depth` of lean, `period` seconds.
 pub fn kneadMotion(spec: &HandSpec, stroke: f32, depth: f32, period: f32) HandMotion {
   var m = HandMotion.make("knead", period);
   let flat = poseFlat();
@@ -260,15 +284,19 @@ pub fn kneadMotion(spec: &HandSpec, stroke: f32, depth: f32, period: f32) HandMo
 
 // ---- evaluating a key ----
 
+/// A hand for one key: the wrist's placement, the pose and what it touches.
 pub struct HandFrame {
-  pub wrist: Transform3;          // the hand frame's placement in the surface's space
+  /// the hand frame's placement in the surface's space
+  pub wrist: Transform3;
+  /// the fingers' pose
   pub pose: HandPose;
+  /// what the fingers touch, as `closeOn` found
   pub result: GripResult;
 }
 
-// The hand for a key: the wrist at 'base' moved by the key's offset (in the base wrist's frame), the fingers from the key's
-// pose closed by 'close' of the way to where they meet the surface (the shape's closed pose is the far end).
-// With 'rest' the hand is lifted along 'up' until its palm and fingers are clear of the surface.
+/// The hand for a key: the wrist at `base` moved by the key's offset (in the base wrist's frame), the fingers from the key's
+/// pose closed by `close` of the way to where they meet the surface (the shape's closed pose is the far end).
+/// With `rest` the hand is lifted along `up` until its palm and fingers are clear of the surface.
 pub fn evaluateKey(spec: &HandSpec, shape: &GripShape, base: &Transform3, key: &HandKey, surface: &PropSurface, squash: f32, rest: bool, up: Vec3) HandFrame {
   let off = key.offset();
   var wrist = base * off;

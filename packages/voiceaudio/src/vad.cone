@@ -20,40 +20,62 @@
 // `setThresholdScale` multiplies both thresholds, for the time the speaker is playing and its sound feeds the
 // microphone.
 
-// How the detector listens. `VadConfig.standard(rate)` has the values everything else was tested with.
+/// How the detector listens. `VadConfig.standard(rate)` has the values everything else was tested with.
 pub struct VadConfig {
-  pub rate: u32;            // samples a second of the input
-  pub frameMs: u32;         // analysis frame: 20
-  pub startDb: f32;         // a frame this far above the floor may start speech: 10
-  pub stopDb: f32;          // a frame this far above the floor still counts as speech: 6
-  pub minLevel: f32;        // the least rms (of full scale 1) that is ever speech: 0.004, which is -48 dBFS
-  pub initialFloor: f32;    // the noise floor assumed until 200 ms have been heard: 0.002
-  pub maxFloor: f32;        // the floor never exceeds this: 0.03 (-30 dBFS)
-  pub startMs: u32;         // frames above the start threshold this long in a row begin speech: 60
-  pub minSpeechMs: u32;     // an utterance with less speech than this is dropped (a click): 120
-  pub hangoverMs: u32;      // silence this long ends the utterance: 600
-  pub prerollMs: u32;       // audio kept from before the speech began: 300
-  pub trailMs: u32;         // audio kept from after the speech ended (at most the hangover): 200
-  pub maxMs: u32;           // the longest utterance: 30000
-  pub floorWindowMs: u32;   // the noise floor is the quietest frame of this much audio: 2000
-  pub warmupMs: u32;        // the first this much of the stream is taken to be the room, and finds no speech: 200
+  /// samples a second of the input
+  pub rate: u32;
+  /// analysis frame: 20
+  pub frameMs: u32;
+  /// a frame this far above the floor may start speech: 10
+  pub startDb: f32;
+  /// a frame this far above the floor still counts as speech: 6
+  pub stopDb: f32;
+  /// the least rms (of full scale 1) that is ever speech: 0.004, which is -48 dBFS
+  pub minLevel: f32;
+  /// the noise floor assumed until 200 ms have been heard: 0.002
+  pub initialFloor: f32;
+  /// the floor never exceeds this: 0.03 (-30 dBFS)
+  pub maxFloor: f32;
+  /// frames above the start threshold this long in a row begin speech: 60
+  pub startMs: u32;
+  /// an utterance with less speech than this is dropped (a click): 120
+  pub minSpeechMs: u32;
+  /// silence this long ends the utterance: 600
+  pub hangoverMs: u32;
+  /// audio kept from before the speech began: 300
+  pub prerollMs: u32;
+  /// audio kept from after the speech ended (at most the hangover): 200
+  pub trailMs: u32;
+  /// the longest utterance: 30000
+  pub maxMs: u32;
+  /// the noise floor is the quietest frame of this much audio: 2000
+  pub floorWindowMs: u32;
+  /// the first this much of the stream is taken to be the room, and finds no speech: 200
+  pub warmupMs: u32;
 
+  /// The settings used for speech at `rate` frames a second.
   pub fn standard(rate: u32) VadConfig {
     VadConfig(rate, 20u32, 10., 6., 0.004, 0.002, 0.03, 60u32, 120u32, 600u32, 300u32, 200u32, 30000u32, 2000u32, 200u32)
   }
 }
 
-// One utterance the detector found
+/// One utterance the detector found
 pub struct Utterance is Sendable {
-  pub samples: List[f32];   // the input's samples from `start` minus the pre-roll to `end` plus the trail
-  pub start: usize;         // the input sample index (from the first pushed) where the speech began
-  pub end: usize;           // the input sample index where the speech ended (the end of its last loud frame)
-  pub offset: usize;        // the input sample index of samples[0]
-  pub forced: bool;         // cut at `maxMs` or by `flush`, not ended by silence
+  /// the input's samples from `start` minus the pre-roll to `end` plus the trail
+  pub samples: List[f32];
+  /// the input sample index (from the first pushed) where the speech began
+  pub start: usize;
+  /// the input sample index where the speech ended (the end of its last loud frame)
+  pub end: usize;
+  /// the input sample index of samples[0]
+  pub offset: usize;
+  /// cut at `maxMs` or by `flush`, not ended by silence
+  pub forced: bool;
 }
 
 fn msToSamples(ms: u32, rate: u32) usize { usize.from(ms) * usize.from(rate) / 1000usize }
 
+/// The voice-activity detector: push mono samples in, get the utterances that ended out. It tracks the noise floor and starts an utterance when the level rises well above it.
 pub struct Vad {
   cfg: VadConfig;
   frameLen: usize;
@@ -87,6 +109,7 @@ pub struct Vad {
   droppedCount: u32;
   emittedCount: u32;
 
+  /// A detector with the settings `cfg`.
   pub fn make(cfg: VadConfig) Vad {
     let frameLen = msToSamples(cfg.frameMs, cfg.rate);
     var startFrames = usize.from(cfg.startMs / cfg.frameMs);
@@ -114,28 +137,31 @@ pub struct Vad {
         0usize, 0usize, 0., 0u32, 0u32, 0u32)
   }
 
-  // Multiply both thresholds by 'k' (1 is normal): above 1 while the speaker plays
+  /// Multiply both thresholds by 'k' (1 is normal): above 1 while the speaker plays
   pub fn setThresholdScale(self: &uni, k: f32) { scale = k; }
 
-  // Somebody is speaking now (the speech has begun and not yet ended)
+  /// Somebody is speaking now (the speech has begun and not yet ended)
   pub fn speaking(self: &) bool { inSpeech }
 
-  // The input sample index where the speech now in progress began
+  /// The input sample index where the speech now in progress began
   pub fn speechStartSample(self: &) usize { speechStart }
 
-  // The current noise floor and the last frame's level, rms of full scale 1
+  /// The current noise floor and the last frame's level, rms of full scale 1
   pub fn noiseFloor(self: &) f32 { floorV }
+  /// The last frame's level, rms with full scale 1.
   pub fn level(self: &) f32 { lastRms }
 
-  // Samples analysed so far (whole frames), counted from the first pushed
+  /// Samples analysed so far (whole frames), counted from the first pushed
   pub fn analysed(self: &) usize { done }
 
-  // How many speech starts, utterances found and utterances dropped as too short
+  /// How many speech starts, utterances found and utterances dropped as too short
   pub fn starts(self: &) u32 { startCount }
+  /// How many utterances have been found.
   pub fn emitted(self: &) u32 { emittedCount }
+  /// How many utterances were dropped as too short.
   pub fn dropped(self: &) u32 { droppedCount }
 
-  // Feed samples (mono, at `cfg.rate`); utterances that ended are appended to 'out'
+  /// Feed samples (mono, at `cfg.rate`); utterances that ended are appended to 'out'
   pub fn push(self: &uni, x: &Array[f32], out: &uni List[Utterance]) {
     var i = 0usize;
     while i < x.len { hist.push(x[i]); i = i + 1usize; }
@@ -144,7 +170,7 @@ pub struct Vad {
     }
   }
 
-  // The input has ended: an utterance in progress is cut here and appended to 'out'
+  /// The input has ended: an utterance in progress is cut here and appended to 'out'
   pub fn flush(self: &uni, out: &uni List[Utterance]) {
     if inSpeech { self.finish(out, true); }
   }

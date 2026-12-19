@@ -1,187 +1,250 @@
-// The thread package: operating-system threads. A deliberately small layer:
-// the actors package's scheduler is written in Cone above it, and a program
-// that wants an OS thread of its own uses it directly. The futex that everything which
-// blocks is built on, and the locks and the channels built on the futex, are
-// the sync package's, which this package imports for its parking and its
-// own atomic counts.
-//
-//   mod sums;
-//   import thread;
-//
-//   fn triangle(n i64) i64 { ... }
-//
-//   fn main() {
-//     imm t = thread.start(100i64, &triangle);  // runs triangle(100)
-//     ...                                       // main goes on
-//     imm total = t.join();                     // waits; 5050
-//   }
-//
-// What it has:
-//
-//   thread.start(arg, &f)              a new thread running f(arg): a Thread[R]
-//   thread.startWith(opts, arg, &f)    the same, with a name and a stack size
-//   t.join()                           wait for it; what f returned
-//   t.detach()                         let it run on alone
-//   t.id()  t.name()  t.unpark()  t.threadRef()
-//   thread.current()                   the running thread, as a ThreadRef
-//   r.id()  r.name()  r.unpark()  r.clone()
-//   thread.parallelism()               how many threads can run at once
-//   thread.sleep(d)                    sleep for a time.Duration, to within about a millisecond
-//   thread.yieldNow()                  let another thread run
-//   thread.park()                      sleep until this thread is unparked
-//
-// Deliberately not here: killing a thread, priorities, pinning a thread to a
-// processor, a flag asking a thread to stop, and scoped threads (a function
-// that joins every thread it starts before it returns, so they may borrow).
-// On Windows and on Linux: every call the package makes to the OS is in its
-// own section below, beside nothing else.
-//
-// STARTING A THREAD. 'thread.start(arg, &f)' starts a new OS thread
-// running 'f(arg)', and returns its handle at once, a Thread[R]. f is a plain
-// function taking one A and returning an R, which may be 'void'; a closure
-// cannot capture anything yet, so a function and one value is the whole of
-// what a thread is given, and a struct carries more than one. 'arg' is MOVED
-// in: the thread owns it, and it dies there, when f is done with it (or in f,
-// if f moves it on).
-//
-// - The type arguments A and R are inferred from the argument and from f's
-//   signature. A number literal keeps its own type, i32 unless suffixed, and
-//   must agree with f's parameter: 'thread.start(100i64, &triangle)'.
-// - The function comes last, after the argument. 'spawn', the name this was
-//   designed with, is reserved.
-// - A and R must be Sendable, which the compiler checks where 'start' is
-//   called: what may cross to another thread is a value the thread owns
-//   outright (a number, a struct of them, a 'Uni' owner, a 'uni' owner of
-//   what may cross itself) or an owner of an 'imm' or 'opaq' value whose
-//   region's count is atomic: an 'Arc[imm, T]' owner (the sync package's 'Arc',
-//   after 'import sync use Arc'), which 'start' copies (one owner more, going
-//   when the thread is done with it), so that the value dies once, after the
-//   last thread lets it go (tests/arcshare.cone). Refused, naming what is at
-//   fault: a borrowed reference, unless it lives for the whole program (a
-//   borrow of a global) and is 'imm', 'opaq' or 'uni' of what may cross
-//   itself, as 'A + 'static' says ('thread.start(&imm table, &sum)'); one to
-//   the starting thread's stack, or an 'ro' or 'mut' one, is refused. Also
-//   refused: a 'mut' or 'ro' owner, an 'Rc' owner of any
-//   permission but 'uni' (its count is not atomic), a 'Gc' reference, and a
-//   raw pointer, since nothing checks what it points at. A struct carrying raw
-//   pointers the program shares safely, with the sync package's atomics or
-//   locks, declares 'is Sendable', a promise the compiler takes on trust
-//   (tests/counter.cone).
-//
-// 'thread.startWith(thread.Options(name: "worker", stackSize: s), arg, &f)'
-// does the same with options, each of which has a default:
-//
-// - 'name' (text, "" by default) is copied when the thread starts, so the
-//   text need only live through the call. It is Cone's: the thread and its
-//   handle see it through 'name()', and the OS and its debuggers do not.
-// - 'stackSize' (0 by default) is how many bytes of address space to reserve
-//   for the thread's stack. 0 is the system's default: on Windows the
-//   executable's (1 MB as the Visual C++ linker writes it), on Linux the C
-//   library's (the process's stack limit, usually 8 MB). Any other size is
-//   rounded up to 64 KB at least, and on Windows to its allocation granularity,
-//   and there a size of 4 GB or more is taken as 4 GB less one byte.
-//   Running past the end of a stack is a trap.
-//
-// A thread that cannot be started, or a block the C library cannot allocate,
-// is a panic: what went wrong on stderr, then the C library's 'abort'. A
-// panic, or a trap, on any thread ends the whole process, the other threads
-// with it.
-//
-// THE HANDLE. A Thread[R] is the one owner of its thread, a move type:
-//
-// - 't.join()' waits for the thread to finish and returns what f returned.
-//   It takes the handle, so a thread is joined once.
-// - 't.detach()' takes the handle and lets the thread run on alone. What f
-//   returns is then finalized on the thread when f is done, since nobody
-//   will read it.
-// - A handle that dies unjoined and undetached JOINS: its finalizer waits for
-//   the thread, and finalizes what f returned. A handle held in a local waits
-//   at the end of the local's block. That is tidiness, not safety: a handle
-//   can be kept where it never dies (a global, a leaked allocation), and a
-//   process ends without finalizing anything its threads still hold, so no
-//   program may depend on the join for its correctness. Join what must be
-//   finished.
-// - 't.id()', 't.name()' and 't.unpark()' are the thread's own, as below;
-//   't.threadRef()' is a ThreadRef to it, to hand to others.
-//
-// A handle's methods take it by value or borrow it, as any value's do; a
-// handle held in a field or in a collection cannot be moved out to join,
-// since Cone does not yet move a value out of a struct's field (or an
-// Option's), so such a handle is joined by its container's death.
-//
-// When 'main' returns, the process ends, and every thread still running ends
-// with it, detached or not. Handles in main's own locals have been joined by
-// then, as each died at the end of its block.
-//
-// WHO IS RUNNING. 'thread.current()' is a ThreadRef to the thread calling it.
-// A ThreadRef keeps its thread's identity alive, not the thread, and may be
-// sent to other threads; it is a move type, and 'r.clone()' makes another.
-//
-// - 'id()' is the OS's thread id, a u32 (Windows' thread id, Linux's kernel
-//   thread id), the same seen from the thread and from its handle. The OS may
-//   give an id to a new thread once the thread that had it has ended and its
-//   handle is gone.
-// - 'name()' is the name 'startWith' was given, or "". The main thread, and
-//   any thread this package did not start, has the empty name.
-// - A thread this package did not start (main, or one started through the OS
-//   directly) gets its identity the first time it asks, by 'current()' or
-//   'park()', and never gives it back, since nothing runs when such a thread
-//   ends: one small block per such thread.
-//
-// 'thread.parallelism()' is how many logical processors the machine has, in
-// all processor groups (on Linux, the ones online): how many threads can truly
-// run at once, at least 1.
-// It is not the number this process may use, which an affinity mask or a job
-// object can make smaller.
-//
-// 'thread.sleep(d)' sleeps at least d, a Duration of the time package
-// ('thread.sleep(time.Duration.fromMillis(5))'), on Windows' high
-// resolution waitable timer: a 1 ms sleep takes 1 to 2 ms, where a plain
-// Win32 'Sleep' can take up to the 15.6 ms of the system's timer tick. Where
-// that timer is not available (before Windows 10 version 1803), it falls
-// back to 'Sleep', rounded up to whole milliseconds. On Linux it is POSIX's
-// 'nanosleep', whose timers are fine to a few tens of microseconds, resumed
-// after a signal for the time that is left. A sleep of zero (or of
-// a negative duration) gives up the
-// rest of the thread's time slice to another thread of the same priority
-// that is ready to run. 'yieldNow()' gives it to any thread ready to run on
-// the same processor. Each returns at once if there is none.
-//
-// PARKING. Each thread has one parking token, which it starts without.
-// 'thread.park()' takes the token, sleeping until there is one to take;
-// 't.unpark()' (or 'r.unpark()', on its handle or a ThreadRef) makes it
-// available. So an unpark sent before the park is not lost: the park takes it
-// and returns at once. Unparks do not count: two before a park are one token,
-// and the park after next sleeps. 'park' returns only once it has a token,
-// never spuriously, but what it waits for should still be checked by the
-// thread after it returns, since an unpark may be meant for an earlier park.
-// It is built on the sync package's futex, over an Atomic[u32] in the
-// thread's identity.
-//
-// THE FUTEX, AND THE LOCKS, are the sync package's: 'sync.futexWait(&word,
-// expected)', 'sync.futexWaitTimeout(&word, expected, d)',
-// 'sync.futexWake(&word)' and 'sync.futexWakeAll(&word)'
-// on an Atomic[u32] word, and Mutex, Rwlock, Condvar and Once over them. The
-// futex was this package's first, on a raw '*u32'; it moved to sync when the
-// word became an Atomic[u32], since sync's locks need it and this package
-// needs sync, and packages may not import each other in a loop.
-//
-// A 'Gc' STAYS ON ITS THREAD. The collector package's collector is single
-// threaded, with a heap and a root chain of its own on each thread (both are
-// thread-local), so a thread this package started may make and collect its own
-// 'Gc' values. What it may not do is share one: a traced ('Gc') reference
-// reached or dropped on another thread is outside that thread's collector and
-// corrupts it. The thread check refuses one handed to 'start' or returned from a
-// thread, but not every way of smuggling one across; a concurrent collector is
-// a later design. When the thread ends, its heap is finalized and freed: the
-// collector arms conestd's thread-exit slot at the thread's first 'Gc'; this
-// package calls nothing, and a thread that made no 'Gc' pays nothing. (An actors worker is not a thread of this package: the
-// collector panics at the first 'Gc' made on it.)
-//
-// Thread-local globals ('mut @threadlocal x T = literal;') give each thread its
-// own copy, which starts as the literal. Nothing finalizes a thread's copies
-// when it ends. The 'testing' package counts its checks in globals, so a
-// package's tests make their checks on the main thread.
+//! The thread package: operating-system threads. A deliberately small layer:
+//! the actors package's scheduler is written in Cone above it, and a program
+//! that wants an OS thread of its own uses it directly. The futex that everything which
+//! blocks is built on, and the locks and the channels built on the futex, are
+//! the sync package's, which this package imports for its parking and its
+//! own atomic counts.
+//!
+//! ```cone
+//! import stdio use *;
+//! import thread;
+//!
+//! fn triangle(n: i64) i64 {
+//!   var s = 0i64;
+//!   var i = 1i64;
+//!   while i <= n { s = s + i; i = i + 1i64; }
+//!   s
+//! }
+//!
+//! fn main() {
+//!   let t = thread.start(100i64, &triangle);  // runs triangle(100)
+//!   let total = t.join();                     // waits; 5050
+//!   printInt(total); printStr("\n");
+//! }
+//! ```
+//!
+//! What it has:
+//!
+//! ```text
+//! thread.start(arg, &f)              a new thread running f(arg): a Thread[R]
+//! thread.startWith(opts, arg, &f)    the same, with a name and a stack size
+//! t.join()                           wait for it; what f returned
+//! t.detach()                         let it run on alone
+//! t.id()  t.name()  t.unpark()  t.threadRef()
+//! thread.current()                   the running thread, as a ThreadRef
+//! r.id()  r.name()  r.unpark()  r.clone()
+//! thread.parallelism()               how many threads can run at once
+//! thread.sleep(d)                    sleep for a time.Duration, to within about a millisecond
+//! thread.yieldNow()                  let another thread run
+//! thread.park()                      sleep until this thread is unparked
+//! ```
+//!
+//! Deliberately not here: killing a thread, priorities, pinning a thread to a
+//! processor, a flag asking a thread to stop, and scoped threads (a function
+//! that joins every thread it starts before it returns, so they may borrow).
+//! On Windows and on Linux: every call the package makes to the OS is in its
+//! own section below, beside nothing else.
+//!
+//! ## Starting a thread
+//!
+//! `thread.start(arg, &f)` starts a new OS thread
+//! running `f(arg)`, and returns its handle at once, a Thread[R]. f is a plain
+//! function taking one A and returning an R, which may be `void`; a closure
+//! cannot capture anything yet, so a function and one value is the whole of
+//! what a thread is given, and a struct carries more than one. `arg` is MOVED
+//! in: the thread owns it, and it dies there, when f is done with it (or in f,
+//! if f moves it on).
+//!
+//! - The type arguments A and R are inferred from the argument and from f's
+//!
+//! ```text
+//! signature. A number literal keeps its own type, i32 unless suffixed, and
+//! must agree with f's parameter: `thread.start(100i64, &triangle)`.
+//! ```
+//!
+//! - The function comes last, after the argument. `spawn`, the name this was
+//!
+//! ```text
+//! designed with, is reserved.
+//! ```
+//!
+//! - A and R must be Sendable, which the compiler checks where `start` is
+//!
+//! ```text
+//! called: what may cross to another thread is a value the thread owns
+//! outright (a number, a struct of them, a `Uni` owner, a `uni` owner of
+//! what may cross itself) or an owner of an `imm` or `opaq` value whose
+//! region's count is atomic: an `Arc[imm, T]` owner (the sync package's `Arc`,
+//! after `import sync use Arc`), which `start` copies (one owner more, going
+//! when the thread is done with it), so that the value dies once, after the
+//! last thread lets it go (tests/arcshare.cone). Refused, naming what is at
+//! fault: a borrowed reference, unless it lives for the whole program (a
+//! borrow of a global) and is `imm`, `opaq` or `uni` of what may cross
+//! itself, as 'A + `static` says (`thread.start(&imm table, &sum)`); one to
+//! the starting thread's stack, or an `ro` or `mut` one, is refused. Also
+//! refused: a `mut` or `ro` owner, an `Rc` owner of any
+//! permission but `uni` (its count is not atomic), a `Gc` reference, and a
+//! raw pointer, since nothing checks what it points at. A struct carrying raw
+//! pointers the program shares safely, with the sync package's atomics or
+//! locks, declares `is Sendable`, a promise the compiler takes on trust
+//! (tests/counter.cone).
+//! ```
+//!
+//! `thread.startWith(thread.Options(name: "worker", stackSize: s), arg, &f)`
+//! does the same with options, each of which has a default:
+//!
+//! - `name` (text, "" by default) is copied when the thread starts, so the
+//!
+//! ```text
+//! text need only live through the call. It is Cone's: the thread and its
+//! handle see it through `name()`, and the OS and its debuggers do not.
+//! ```
+//!
+//! - `stackSize` (0 by default) is how many bytes of address space to reserve
+//!
+//! ```text
+//! for the thread's stack. 0 is the system's default: on Windows the
+//! executable's (1 MB as the Visual C++ linker writes it), on Linux the C
+//! library's (the process's stack limit, usually 8 MB). Any other size is
+//! rounded up to 64 KB at least, and on Windows to its allocation granularity,
+//! and there a size of 4 GB or more is taken as 4 GB less one byte.
+//! Running past the end of a stack is a trap.
+//! ```
+//!
+//! A thread that cannot be started, or a block the C library cannot allocate,
+//! is a panic: what went wrong on stderr, then the C library's `abort`. A
+//! panic, or a trap, on any thread ends the whole process, the other threads
+//! with it.
+//!
+//! ## The handle
+//!
+//! A Thread[R] is the one owner of its thread, a move type:
+//!
+//! - `t.join()` waits for the thread to finish and returns what f returned.
+//!
+//! ```text
+//! It takes the handle, so a thread is joined once.
+//! ```
+//!
+//! - `t.detach()` takes the handle and lets the thread run on alone. What f
+//!
+//! ```text
+//! returns is then finalized on the thread when f is done, since nobody
+//! will read it.
+//! ```
+//!
+//! - A handle that dies unjoined and undetached JOINS: its finalizer waits for
+//!
+//! ```text
+//! the thread, and finalizes what f returned. A handle held in a local waits
+//! at the end of the local's block. That is tidiness, not safety: a handle
+//! can be kept where it never dies (a global, a leaked allocation), and a
+//! process ends without finalizing anything its threads still hold, so no
+//! program may depend on the join for its correctness. Join what must be
+//! finished.
+//! ```
+//!
+//! - `t.id()`, `t.name()` and `t.unpark()` are the thread's own, as below;
+//!
+//! ```text
+//! `t.threadRef()` is a ThreadRef to it, to hand to others.
+//! ```
+//!
+//! A handle's methods take it by value or borrow it, as any value's do; a
+//! handle held in a field or in a collection cannot be moved out to join,
+//! since Cone does not yet move a value out of a struct's field (or an
+//! Option's), so such a handle is joined by its container's death.
+//!
+//! When `main` returns, the process ends, and every thread still running ends
+//! with it, detached or not. Handles in main's own locals have been joined by
+//! then, as each died at the end of its block.
+//!
+//! ## Who is running
+//!
+//! `thread.current()` is a ThreadRef to the thread calling it.
+//! A ThreadRef keeps its thread's identity alive, not the thread, and may be
+//! sent to other threads; it is a move type, and `r.clone()` makes another.
+//!
+//! - `id()` is the OS's thread id, a u32 (Windows' thread id, Linux's kernel
+//!
+//! ```text
+//! thread id), the same seen from the thread and from its handle. The OS may
+//! give an id to a new thread once the thread that had it has ended and its
+//! handle is gone.
+//! ```
+//!
+//! - `name()` is the name `startWith` was given, or "". The main thread, and
+//!
+//! ```text
+//! any thread this package did not start, has the empty name.
+//! ```
+//!
+//! - A thread this package did not start (main, or one started through the OS
+//!
+//! ```text
+//! directly) gets its identity the first time it asks, by `current()` or
+//! `park()`, and never gives it back, since nothing runs when such a thread
+//! ends: one small block per such thread.
+//! ```
+//!
+//! `thread.parallelism()` is how many logical processors the machine has, in
+//! all processor groups (on Linux, the ones online): how many threads can truly
+//! run at once, at least 1.
+//! It is not the number this process may use, which an affinity mask or a job
+//! object can make smaller.
+//!
+//! `thread.sleep(d)` sleeps at least d, a Duration of the time package
+//! (`thread.sleep(time.Duration.fromMillis(5))`), on Windows' high
+//! resolution waitable timer: a 1 ms sleep takes 1 to 2 ms, where a plain
+//! Win32 `Sleep` can take up to the 15.6 ms of the system's timer tick. Where
+//! that timer is not available (before Windows 10 version 1803), it falls
+//! back to `Sleep`, rounded up to whole milliseconds. On Linux it is POSIX's
+//! `nanosleep`, whose timers are fine to a few tens of microseconds, resumed
+//! after a signal for the time that is left. A sleep of zero (or of
+//! a negative duration) gives up the
+//! rest of the thread's time slice to another thread of the same priority
+//! that is ready to run. `yieldNow()` gives it to any thread ready to run on
+//! the same processor. Each returns at once if there is none.
+//!
+//! ## Parking
+//!
+//! Each thread has one parking token, which it starts without.
+//! `thread.park()` takes the token, sleeping until there is one to take;
+//! `t.unpark()` (or `r.unpark()`, on its handle or a ThreadRef) makes it
+//! available. So an unpark sent before the park is not lost: the park takes it
+//! and returns at once. Unparks do not count: two before a park are one token,
+//! and the park after next sleeps. `park` returns only once it has a token,
+//! never spuriously, but what it waits for should still be checked by the
+//! thread after it returns, since an unpark may be meant for an earlier park.
+//! It is built on the sync package's futex, over an Atomic[u32] in the
+//! thread's identity.
+//!
+//! THE FUTEX, AND THE LOCKS, are the sync package's: 'sync.futexWait(&word,
+//! expected)', `sync.futexWaitTimeout(&word, expected, d)`,
+//! `sync.futexWake(&word)` and `sync.futexWakeAll(&word)`
+//! on an Atomic[u32] word, and Mutex, Rwlock, Condvar and Once over them. The
+//! futex was this package's first, on a raw `*u32`; it moved to sync when the
+//! word became an Atomic[u32], since sync's locks need it and this package
+//! needs sync, and packages may not import each other in a loop.
+//!
+//! A `Gc` STAYS ON ITS THREAD. The collector package's collector is single
+//! threaded, with a heap and a root chain of its own on each thread (both are
+//! thread-local), so a thread this package started may make and collect its own
+//! `Gc` values. What it may not do is share one: a traced (`Gc`) reference
+//! reached or dropped on another thread is outside that thread's collector and
+//! corrupts it. The thread check refuses one handed to `start` or returned from a
+//! thread, but not every way of smuggling one across; a concurrent collector is
+//! a later design. When the thread ends, its heap is finalized and freed: the
+//! collector arms conestd's thread-exit slot at the thread's first `Gc`; this
+//! package calls nothing, and a thread that made no `Gc` pays nothing. (An actors worker is not a thread of this package: the
+//! collector panics at the first `Gc` made on it.)
+//!
+//! Thread-local globals (`mut @threadlocal x T = literal;`) give each thread its
+//! own copy, which starts as the literal. Nothing finalizes a thread's copies
+//! when it ends. The `testing` package counts its checks in globals, so a
+//! package's tests make their checks on the main thread.
+//!
+//! A complete program using the package: `examples/workers.cone`.
 
 mod thread;
 
@@ -316,9 +379,13 @@ fn die(msg: &str, file: &str = srcFile(), line: u32 = srcLine()) Never {
 // the thread itself while it runs, its handle until joined or detached, and
 // each ThreadRef. The name's bytes follow it in the same block.
 struct Info {
-  pub refs: Atomic[u32];    // how many hold it
-  pub id: Atomic[u32];      // the OS thread id
-  pub park: Atomic[u32];    // the parking state, a futex word
+  /// how many hold it
+  pub refs: Atomic[u32];
+  /// the OS thread id
+  pub id: Atomic[u32];
+  /// the parking state, a futex word
+  pub park: Atomic[u32];
+  /// The length of the thread's name in bytes.
   pub nameLen: u32;
 }
 
@@ -397,19 +464,28 @@ fn unparkInfo(p: *Info) {
 // reaches it without knowing A). 'result' holds a value once f returns, until
 // 'join' moves it out or the last holder finalizes it.
 struct Packet[A, R] {
-  pub refs: Atomic[u32];    // 2 while both thread and handle hold it
+  /// 2 while both thread and handle hold it
+  pub refs: Atomic[u32];
+  /// The thread's [`Info`].
   pub info: *Info;
-  pub run: &fn(p: *u8) u32;  // this packet's 'entry[A, R]', which 'threadStart' calls
+  /// this packet's `entry[A, R]`, which `threadStart` calls
+  pub run: &fn(p: *u8) u32;
+  /// The value the thread's function returned.
   pub result: R;
+  /// The function the thread runs.
   pub f: &fn(a: A) R;
+  /// The argument the function is called with.
   pub arg: A;
 }
 
 // The part of every packet that does not depend on A and R, which is where the
 // new thread finds the function to run
 struct PacketHead {
+  /// How many holders the packet has: 2 while both the thread and its handle do.
   pub refs: Atomic[u32];
+  /// The thread's [`Info`].
   pub info: *Info;
+  /// This packet's start function, which the new thread calls.
   pub run: &fn(p: *u8) u32;
 }
 
@@ -512,20 +588,22 @@ fn launch(entry: Entry, pkt: *u8, info: *Info, stackSize: usize) usize {
   }
 }
 
-// How to start a thread, for 'startWith': its name, and the bytes to reserve
-// for its stack, 0 for the executable's default
+/// How to start a thread, for `startWith`: its name, and the bytes to reserve
+/// for its stack, 0 for the executable's default
 pub struct Options {
+  /// The thread's name, or an empty string if it has none.
   pub name: &str = "";
+  /// The stack size in bytes; 0 means the system's default.
   pub stackSize: usize = 0usize;
 }
 
-// A new thread running f(arg), with no name and the default stack. 'arg' is
-// moved in.
+/// A new thread running f(arg), with no name and the default stack. `arg` is
+/// moved in.
 pub fn start[A: Sendable + 'static, R: Sendable + 'static](arg: A, f: &fn(a: A) R) Thread[R] {
   startWith[A, R](Options(), arg, f)
 }
 
-// A new thread running f(arg), named and with the stack 'opts' says
+/// A new thread running f(arg), named and with the stack `opts` says
 pub fn startWith[A: Sendable + 'static, R: Sendable + 'static](opts: Options, arg: A, f: &fn(a: A) R) Thread[R] {
   let pk = libc.malloc(mem.sizeof[Packet[A, R]]()) as *Packet[A, R];
   if pk as usize == 0usize {
@@ -548,8 +626,8 @@ pub fn startWith[A: Sendable + 'static, R: Sendable + 'static](opts: Options, ar
 // The handle
 // ---------------------------------------------------------------------------
 
-// A started thread's one owner. 'handle' is the OS's handle to it, and 0 once
-// the handle has been joined or detached, which its finalizer checks.
+/// A started thread's one owner. `handle` is the OS's handle to it, and 0 once
+/// the handle has been joined or detached, which its finalizer checks.
 pub struct Thread[R] {
   pkt: *u8;
   result: *R;
@@ -560,7 +638,7 @@ pub struct Thread[R] {
     Thread[R](pkt, result, info, handle)
   }
 
-  // Wait for the thread to finish, and answer what its function returned
+  /// Wait for the thread to finish, and answer what its function returned
   pub fn join(var self) R {
     osJoin(handle);
     handle = 0usize;
@@ -571,7 +649,7 @@ pub struct Thread[R] {
     r
   }
 
-  // Let the thread run on alone; it finalizes its own result
+  /// Let the thread run on alone; it finalizes its own result
   pub fn detach(var self) {
     osDetach(handle);
     handle = 0usize;
@@ -583,12 +661,14 @@ pub struct Thread[R] {
     infoRelease(info);
   }
 
-  // The thread's OS id, its name, and making its parking token available
+  /// The thread's OS id, its name, and making its parking token available
   pub fn id(self: &) u32 { infoId(info) }
+  /// The thread's name, or an empty string if it has none.
   pub fn name(self: &) &str { infoName(info) }
+  /// Wakes the thread if it is parked, or lets its next park return at once.
   pub fn unpark(self: &) { unparkInfo(info); }
 
-  // A ThreadRef to the thread, to hand to others
+  /// A ThreadRef to the thread, to hand to others
   pub fn threadRef(self: &) ThreadRef {
     infoHold(info);
     ThreadRef.of(info)
@@ -609,17 +689,20 @@ pub struct Thread[R] {
 // ThreadRef: a thread's identity, which may be sent to other threads
 // ---------------------------------------------------------------------------
 
+/// A thread's identity, which may be sent to other threads: enough to read its name and to unpark it.
 pub struct ThreadRef is Sendable {
   info: *Info;
 
   fn of(info: *Info) ThreadRef { ThreadRef(info) }
 
-  // The thread's OS id, its name, and making its parking token available
+  /// The thread's OS id, its name, and making its parking token available
   pub fn id(self: &) u32 { infoId(info) }
+  /// The thread's name, or an empty string if it has none.
   pub fn name(self: &) &str { infoName(info) }
+  /// Wakes the thread if it is parked, or lets its next park return at once.
   pub fn unpark(self: &) { unparkInfo(info); }
 
-  // Another ThreadRef to the same thread
+  /// Another ThreadRef to the same thread
   pub fn clone(self: &) ThreadRef {
     infoHold(info);
     ThreadRef(info)
@@ -628,7 +711,7 @@ pub struct ThreadRef is Sendable {
   fn final(self: &uni) { infoRelease(info); }
 }
 
-// The thread calling it
+/// The thread calling it
 pub fn current() ThreadRef {
   let info = mine();
   infoHold(info);
@@ -639,19 +722,19 @@ pub fn current() ThreadRef {
 // The running thread
 // ---------------------------------------------------------------------------
 
-// How many logical processors the machine has, at least 1
+/// How many logical processors the machine has, at least 1
 pub fn parallelism() u32 {
   let n = #if #os == .windows {GetActiveProcessorCount(allProcessorGroups)} #else {u32.from(cone_processors())};
   if n == 0u32 {1u32} else {n}
 }
 
-// Let another thread ready to run on this processor have it
+/// Let another thread ready to run on this processor have it
 pub fn yieldNow() {
   osYield();
 }
 
-// Sleep at least d, on the high resolution timer where there is one; zero or
-// less gives up the rest of the time slice
+/// Sleep at least d, on the high resolution timer where there is one; zero or
+/// less gives up the rest of the time slice
 pub fn sleep(d: time.Duration) {
   if d.nanos() <= 0i64 {
     #if #os == .windows {Sleep(0u32);} #else {sched_yield();}
@@ -697,7 +780,7 @@ fn msCeil(ns: u64) u32 {
   if ms >= u64.from(infinite) {infinite - 1u32} else {u32.from(ms)}
 }
 
-// Take this thread's parking token, sleeping until there is one
+/// Take this thread's parking token, sleeping until there is one
 pub fn park() {
   let info = mine();
   // A token becomes none, and this returns; none becomes parked, and it sleeps

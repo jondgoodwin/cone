@@ -20,65 +20,108 @@
 // Resampling is linear interpolation (an honest, cheap choice; cubic or
 // sinc is a later upgrade). Output is hard-limited to -1..1.
 
+/// The master bus, which every other bus sums into.
 pub const BUS_MASTER = 0u32;
+/// The music bus.
 pub const BUS_MUSIC = 1u32;
+/// The sound-effects bus.
 pub const BUS_EFFECTS = 2u32;
+/// The ambience bus.
 pub const BUS_AMBIENCE = 3u32;
 const BUSES = 4usize;
 
-// Frames rendered per inner block
+/// Frames rendered per inner block
 pub const BLOCK = 256usize;
 
-// The sound table's size
+/// The sound table's size
 pub const MAX_SOUNDS = 256usize;
 
+/// A voice source: a loaded sound.
 pub const SRC_SAMPLE = 0u32;
+/// A voice source: a procedural `Synth`.
 pub const SRC_SYNTH = 1u32;
 
-// The commands the game thread sends
+/// The commands the game thread sends
 pub const CMD_NONE = 0u32;
-pub const CMD_ADD_SOUND = 1u32;      // a: slot, p0: data address, p1: frames, b: channels, c: rate
-pub const CMD_PLAY = 2u32;           // id, a: sound, b: bus, c: flags (1 loop, 2 spatial); f0 gain, f1 pitch, f2 pan, f3 fade in s, f4 priority
-pub const CMD_PLAY_SYNTH = 3u32;     // id, a: SYNTH_..., b: bus, c: seed; f0 gain, f3 fade in s, f4 priority, f5 f6 f7: recipe parameters
-pub const CMD_STOP = 4u32;           // id; f0 fade out s
-pub const CMD_GAIN = 5u32;           // id; f0 target, f1 over s
-pub const CMD_PITCH = 6u32;          // id; f0
-pub const CMD_PAN = 7u32;            // id; f0
-pub const CMD_SPATIAL = 8u32;        // id; f0 f1 f2 position, f3 f4 f5 velocity (and the voice is now spatial)
-pub const CMD_ATTEN = 9u32;          // id, a: model; f0 ref, f1 max, f2 rolloff, f3..f10 custom curve
-pub const CMD_OCCLUSION = 10u32;     // id; f0 0..1
-pub const CMD_LISTENER = 11u32;      // f0..2 position, f3..5 forward, f6..8 up, f9..11 velocity
-pub const CMD_BUS_GAIN = 12u32;      // a: bus; f0 gain, f1 over s
-pub const CMD_STOP_ALL = 13u32;      // f0 fade out s
-pub const CMD_ENV = 14u32;           // a: head shadow on (1), f0 Doppler factor
-pub const CMD_QUIT = 15u32;          // the engine's feeder should end (the mixer itself ignores it)
+/// a: slot, p0: data address, p1: frames, b: channels, c: rate
+pub const CMD_ADD_SOUND = 1u32;
+/// id, a: sound, b: bus, c: flags (1 loop, 2 spatial); f0 gain, f1 pitch, f2 pan, f3 fade in s, f4 priority
+pub const CMD_PLAY = 2u32;
+/// id, a: SYNTH_..., b: bus, c: seed; f0 gain, f3 fade in s, f4 priority, f5 f6 f7: recipe parameters
+pub const CMD_PLAY_SYNTH = 3u32;
+/// id; f0 fade out s
+pub const CMD_STOP = 4u32;
+/// id; f0 target, f1 over s
+pub const CMD_GAIN = 5u32;
+/// id; f0
+pub const CMD_PITCH = 6u32;
+/// id; f0
+pub const CMD_PAN = 7u32;
+/// id; f0 f1 f2 position, f3 f4 f5 velocity (and the voice is now spatial)
+pub const CMD_SPATIAL = 8u32;
+/// id, a: model; f0 ref, f1 max, f2 rolloff, f3..f10 custom curve
+pub const CMD_ATTEN = 9u32;
+/// id; f0 0..1
+pub const CMD_OCCLUSION = 10u32;
+/// f0..2 position, f3..5 forward, f6..8 up, f9..11 velocity
+pub const CMD_LISTENER = 11u32;
+/// a: bus; f0 gain, f1 over s
+pub const CMD_BUS_GAIN = 12u32;
+/// f0 fade out s
+pub const CMD_STOP_ALL = 13u32;
+/// a: head shadow on (1), f0 Doppler factor
+pub const CMD_ENV = 14u32;
+/// the engine's feeder should end (the mixer itself ignores it)
+pub const CMD_QUIT = 15u32;
 
+/// A command from the game thread to the mixer. Its meaning of `a`, `b`, `c` and the `f` and `p` slots depends on `kind`.
+/// Build one with the constructors rather than by hand.
 pub struct Cmd {
+  /// Which command this is, one of the `CMD_` constants.
   pub kind: u32;
+  /// The voice it is for, where it is for one.
   pub id: u32;
+  /// First integer argument.
   pub a: u32;
+  /// Second integer argument.
   pub b: u32;
+  /// Third integer argument.
   pub c: u32;
+  /// Float argument 0.
   pub f0: f32;
+  /// Float argument 1.
   pub f1: f32;
+  /// Float argument 2.
   pub f2: f32;
+  /// Float argument 3.
   pub f3: f32;
+  /// Float argument 4.
   pub f4: f32;
+  /// Float argument 5.
   pub f5: f32;
+  /// Float argument 6.
   pub f6: f32;
+  /// Float argument 7.
   pub f7: f32;
+  /// Float argument 8.
   pub f8: f32;
+  /// Float argument 9.
   pub f9: f32;
+  /// Float argument 10.
   pub f10: f32;
+  /// Float argument 11.
   pub f11: f32;
+  /// Address argument 0.
   pub p0: usize;
+  /// Address argument 1.
   pub p1: usize;
 
+  /// An empty command of `kind` for voice `id`.
   pub fn of(kind: u32, id: u32) Cmd {
     Cmd(kind, id, 0u32, 0u32, 0u32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0usize, 0usize)
   }
 
-  // Put sample data in the table at 'slot' (the data stays the game side's)
+  /// Put sample data in the table at 'slot' (the data stays the game side's)
   pub fn addSound(slot: u32, sound: &Sound) Cmd {
     var c = Cmd.of(CMD_ADD_SOUND, 0u32);
     c.a = slot;
@@ -92,7 +135,7 @@ pub struct Cmd {
     c
   }
 
-  // Play table sound 'sound' as voice 'id' on 'bus'
+  /// Play table sound 'sound' as voice 'id' on 'bus'
   pub fn play(id: u32, sound: u32, bus: u32, gain: f32, pitch: f32, pan: f32, loops: bool, priority: i32, fadeIn: f32) Cmd {
     var c = Cmd.of(CMD_PLAY, id);
     c.a = sound;
@@ -102,8 +145,8 @@ pub struct Cmd {
     c
   }
 
-  // Play a recipe (SYNTH_...) as voice 'id'; 'p0' and 'p1' are its parameters
-  // (intensity; crackle and roar; material and weight; pitch)
+  /// Play a recipe (SYNTH_...) as voice 'id'; 'p0' and 'p1' are its parameters
+  /// (intensity; crackle and roar; material and weight; pitch)
   pub fn playSynth(id: u32, recipe: u32, seed: u32, bus: u32, gain: f32, p0: f32, p1: f32, priority: i32) Cmd {
     var c = Cmd.of(CMD_PLAY_SYNTH, id);
     c.a = recipe;
@@ -113,37 +156,42 @@ pub struct Cmd {
     c
   }
 
+  /// Fade voice `id` out over `fade` seconds.
   pub fn stop(id: u32, fade: f32) Cmd {
     var c = Cmd.of(CMD_STOP, id);
     c.f0 = fade;
     c
   }
 
+  /// Move voice `id`'s gain to `target` over `seconds`.
   pub fn gain(id: u32, target: f32, seconds: f32) Cmd {
     var c = Cmd.of(CMD_GAIN, id);
     c.f0 = target; c.f1 = seconds;
     c
   }
 
+  /// Set voice `id`'s speed ratio.
   pub fn pitch(id: u32, ratio: f32) Cmd {
     var c = Cmd.of(CMD_PITCH, id);
     c.f0 = ratio;
     c
   }
 
+  /// Set voice `id`'s pan, -1 to 1.
   pub fn pan(id: u32, pan: f32) Cmd {
     var c = Cmd.of(CMD_PAN, id);
     c.f0 = pan;
     c
   }
 
-  // Make voice 'id' spatial, at 'pos' moving at 'vel'
+  /// Make voice 'id' spatial, at 'pos' moving at 'vel'
   pub fn spatial(id: u32, pos: Vec3, vel: Vec3) Cmd {
     var c = Cmd.of(CMD_SPATIAL, id);
     c.f0 = pos.x; c.f1 = pos.y; c.f2 = pos.z; c.f3 = vel.x; c.f4 = vel.y; c.f5 = vel.z;
     c
   }
 
+  /// Set voice `id`'s distance attenuation.
   pub fn attenuation(id: u32, att: &Attenuation) Cmd {
     var c = Cmd.of(CMD_ATTEN, id);
     c.a = att.model;
@@ -153,12 +201,14 @@ pub struct Cmd {
     c
   }
 
+  /// Set voice `id`'s occlusion, 0 (clear) to 1 (blocked).
   pub fn occlusion(id: u32, amount: f32) Cmd {
     var c = Cmd.of(CMD_OCCLUSION, id);
     c.f0 = amount;
     c
   }
 
+  /// Move the listener.
   pub fn listener(l: &Listener) Cmd {
     var c = Cmd.of(CMD_LISTENER, 0u32);
     c.f0 = l.position.x; c.f1 = l.position.y; c.f2 = l.position.z;
@@ -168,19 +218,21 @@ pub struct Cmd {
     c
   }
 
+  /// Move a bus's gain to `gain` over `seconds`.
   pub fn busGain(bus: u32, gain: f32, seconds: f32) Cmd {
     var c = Cmd.of(CMD_BUS_GAIN, 0u32);
     c.a = bus; c.f0 = gain; c.f1 = seconds;
     c
   }
 
+  /// Fade every voice out over `fade` seconds.
   pub fn stopAll(fade: f32) Cmd {
     var c = Cmd.of(CMD_STOP_ALL, 0u32);
     c.f0 = fade;
     c
   }
 
-  // 'head' switches the head-shadow filter, 'doppler' the Doppler factor
+  /// 'head' switches the head-shadow filter, 'doppler' the Doppler factor
   pub fn environment(head: bool, doppler: f32) Cmd {
     var c = Cmd.of(CMD_ENV, 0u32);
     if head { c.a = 1u32; }
@@ -189,40 +241,70 @@ pub struct Cmd {
   }
 }
 
-// A sound in the mixer's table: samples owned by the game side, which must
-// outlive the mixer
+/// A sound in the mixer's table: samples owned by the game side, which must
+/// outlive the mixer
 pub struct SoundRef {
-  pub data: usize;            // address of interleaved f32 frames
+  /// address of interleaved f32 frames
+  pub data: usize;
+  /// Frames in the sound.
   pub frames: usize;
+  /// Channels, 1 or 2.
   pub channels: u32;
+  /// Frames a second.
   pub rate: u32;
 }
 
+/// One playing sound or synth with its gain, pitch, pan, bus and spatial state. The mixer owns a fixed set of them.
 pub struct Voice {
+  /// Whether the voice is playing.
   pub active: bool;
+  /// The id the game uses to address it.
   pub id: u32;
+  /// `SRC_SAMPLE` or `SRC_SYNTH`.
   pub source: u32;
+  /// The bus it plays into.
   pub bus: u32;
+  /// The sound-table slot, for a sample voice.
   pub sound: u32;
-  pub pos: f64;               // frames into the sound
+  /// frames into the sound
+  pub pos: f64;
+  /// Whether a sample restarts at its end.
   pub loops: bool;
+  /// Higher survives when every voice is busy and a new one wants one.
   pub priority: i32;
-  pub order: u32;             // when it started: lower is older
+  /// when it started: lower is older
+  pub order: u32;
+  /// The gain, ramped between changes.
   pub gain: Ramp;
+  /// Playback speed as a ratio.
   pub pitch: f32;
+  /// Pan, -1 to 1.
   pub pan: f32;
+  /// Whether it is fading out to be freed.
   pub stopping: bool;
+  /// Whether it is placed in the world rather than just panned.
   pub spatial: bool;
+  /// World position, when spatial.
   pub position: Vec3;
+  /// World velocity, for Doppler.
   pub velocity: Vec3;
+  /// Its distance attenuation.
   pub att: Attenuation;
+  /// 0 (clear) to 1 (blocked).
   pub occlusion: f32;
+  /// The left channel's low-pass state for head shadow and occlusion.
   pub lpL: OnePole;
+  /// The right channel's low-pass state for head shadow and occlusion.
   pub lpR: OnePole;
+  /// The low-pass state for occlusion.
   pub lpOcc: OnePole;
+  /// The left gain at the end of the previous block, so gain changes are smooth.
   pub prevGL: f32;
+  /// The right gain at the end of the previous block.
   pub prevGR: f32;
-  pub started: bool;          // its first block has been rendered
+  /// its first block has been rendered
+  pub started: bool;
+  /// The procedural source, for a synth voice.
   pub synth: Synth;
 }
 
@@ -233,21 +315,34 @@ fn idleVoice(rate: f32) Voice {
     Synth.wind(rate, 1u32, 0.))
 }
 
+/// The block renderer: voices, sound table, buses and listener. `render` fills a stereo buffer.
 pub struct Mixer {
+  /// Frames a second.
   pub rate: f32;
+  /// The voices.
   pub voices: List[Voice];
+  /// The sound table.
   pub sounds: List[SoundRef];
-  pub buses: List[Ramp];        // master, music, effects, ambience
-  pub busBuf: List[f32];        // per bus: BLOCK left then BLOCK right
+  /// master, music, effects, ambience
+  pub buses: List[Ramp];
+  /// per bus: BLOCK left then BLOCK right
+  pub busBuf: List[f32];
+  /// The listener that spatial voices are heard from.
   pub listener: Listener;
+  /// How much Doppler shift is applied; 1 is natural, 0 is none.
   pub dopplerFactor: f32;
+  /// Whether the head-shadow filter acts on spatial voices.
   pub headShadow: bool;
+  /// Counts voices started, to give each an order.
   pub counter: u32;
-  pub stolen: u32;              // voices cut off for a higher-priority one
-  pub dropped: u32;             // plays refused for want of a voice
-  pub rendered: u64;            // frames rendered so far
+  /// voices cut off for a higher-priority one
+  pub stolen: u32;
+  /// plays refused for want of a voice
+  pub dropped: u32;
+  /// frames rendered so far
+  pub rendered: u64;
 
-  // A mixer of 'maxVoices' voices at sample rate 'rate'
+  /// A mixer of 'maxVoices' voices at sample rate 'rate'
   pub fn make(rate: f32, maxVoices: usize) Mixer {
     var voices = List[Voice].withCapacity(maxVoices);
     var i = 0usize;
@@ -264,7 +359,7 @@ pub struct Mixer {
     Mixer(rate, voices, sounds, buses, buf, Listener.make(), 1., true, 0u32, 0u32, 0u32, 0u64)
   }
 
-  // Voices playing now
+  /// Voices playing now
   pub fn activeVoices(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -275,7 +370,7 @@ pub struct Mixer {
     n
   }
 
-  // The slot of the voice with this id, or the length when none
+  /// The slot of the voice with this id, or the length when none
   pub fn find(self: &, id: u32) usize {
     var i = 0usize;
     while i < voices.len() {
@@ -340,7 +435,7 @@ pub struct Mixer {
     voices.set(slot, v);
   }
 
-  // Apply one command from the game thread
+  /// Apply one command from the game thread
   pub fn apply(self: &mut, cmd: &Cmd) {
     let k = cmd.kind;
     if k == CMD_ADD_SOUND {
@@ -409,8 +504,8 @@ pub struct Mixer {
     }
   }
 
-  // Render 'frames' frames of stereo interleaved samples into 'out' (which
-  // must hold 2 x frames). Allocates nothing.
+  /// Render 'frames' frames of stereo interleaved samples into 'out' (which
+  /// must hold 2 x frames). Allocates nothing.
   pub fn render(self: &mut, out: &mut Array[f32], frames: usize) {
     var done = 0usize;
     while done < frames {

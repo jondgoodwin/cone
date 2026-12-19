@@ -1741,6 +1741,9 @@ static FnDclNode *fnCallBorrowReceiver(TypeCheckState *pstate, FnCallNode *calln
 //   through a method that only reads it;
 // - some do: mutable where the receiver may be written, read-only otherwise,
 //   so an entry whose method needs the write is the one refused.
+// - every writing '<-' takes 'self: &uni' (none a shared '&mut' or by value), and the place lends
+//   '&uni' (borrowLocalLendsUni: a 'var' local or part of one): unique, so each entry's method is
+//   handed '&uni'; a place that cannot lend it gets the cases above.
 // A '<-' whose signature is not a method's of known 'self' counts as mutable.
 PermNode *fnCallAppendBorrowPerm(INode *lval, INode *colltype) {
     INode *found = isMethodType(colltype) ? iNsTypeFindFnField((INsTypeNode*)colltype, lessDashName) : NULL;
@@ -1756,29 +1759,35 @@ PermNode *fnCallAppendBorrowPerm(INode *lval, INode *colltype) {
     }
     else if (found->tag != FnDclTag)
         return mutPerm;
-    int wantsmut = 0, wantsro = 0;
+    int wantsmut = 0, wantsro = 0, wantsshared = 0;
     while (ncand--) {
         FnDclNode *cand = (FnDclNode*)*candp++;
         int mut = 1;
+        int uni = 0;
         if (cand->vtype->tag == FnSigTag && ((FnSigNode*)cand->vtype)->parms->used > 0) {
             INode *selftype = ((IExpNode*)nodesGet(((FnSigNode*)cand->vtype)->parms, 0))->vtype;
-            if (selftype->tag == RefTag)
+            if (selftype->tag == RefTag) {
                 mut = (permGetFlags(((RefNode*)selftype)->perm) & MayWrite) != 0;
+                uni = itypeGetTypeDcl(((RefNode*)selftype)->perm) == (INode*)uniPerm;
+            }
         }
         if (mut)
             wantsmut = 1;
         else
             wantsro = 1;
+        if (mut && !uni)
+            wantsshared = 1;
     }
+    INode *lvalperm = (INode*)immPerm;
+    uint16_t scope = 0;
+    iexpGetLvalInfo(lval,&lvalperm, &scope);
+    // No writing '<-' needs a shared '&mut': lend '&uni' where the place may (as '&uni x' does)
+    if (wantsmut && !wantsshared && borrowLocalLendsUni(lval, lvalperm, scope, (INode*)uniPerm))
+        return uniPerm;
     if (wantsmut && !wantsro)
         return mutPerm;
-    if (wantsmut) {
-        INode *lvalperm = (INode*)immPerm;
-        uint16_t scope = 0;
-        iexpGetLvalInfo(lval,&lvalperm, &scope);
-        if (permGetFlags(lvalperm) & MayWrite)
-            return mutPerm;
-    }
+    if (wantsmut && (permGetFlags(lvalperm) & MayWrite))
+        return mutPerm;
     return itypeIsImmutable(colltype) ? immPerm : roPerm;
 }
 
@@ -2040,7 +2049,7 @@ static void fnCallPrivateVtable(FnCallNode *callnode, INode *member, INode *trai
             &name->namestr, &traitname->namestr, &traitname->namestr);
 }
 
-// An integer's or bool's 'hash(self, h &mut Hasher)', which core's Hash requires
+// An integer's or bool's 'hash(self, h &uni Hasher)', which core's Hash requires
 // of every type that is Hash (corenumber.c, nbrAddHashMethods). It is no function:
 // the call becomes core's 'h.writeU64(bits)', the value converted to a u64, the
 // sign extended for a signed integer. The receiver is the value, already
@@ -2876,9 +2885,16 @@ int fnCallLowerPtrMethod(FnCallNode *callnode, INsTypeNode *methtype) {
             INode *argtype = iexpGetTypeDcl(*argp);
             if ((argtype->tag == RefTag || argtype->tag == VirtRefTag)
                 && itypeGetTypeDcl(((RefNode*)argtype)->region) != (INode*)borrowRef) {
+                // A lock owner may not be lent read-only (ErrorLockAccess: that borrow takes
+                // the lock), so it is lent under its own lock permission, which reaches no
+                // value and takes no lock: only the pointer is compared
+                INode *lentperm = argtype->tag == RefTag && permIsLock(((RefNode*)argtype)->perm)
+                    ? ((RefNode*)argtype)->perm : newPermUseNode(roPerm);
                 RefNode *lent = newRefNodeFull(argtype->tag, *argp, borrowRef,
-                    newPermUseNode(roPerm), ((RefNode*)argtype)->vtexp);
-                iexpCoerce(argp, (INode*)lent);
+                    lentperm, ((RefNode*)argtype)->vtexp);
+                if (!iexpCoerce(argp, (INode*)lent))
+                    iexpMismatchMsg(*argp, (INode*)lent, ErrorInvType,
+                        "'===' and '!==' could not lend this owner to compare it");
             }
         }
     }

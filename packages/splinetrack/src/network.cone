@@ -23,31 +23,43 @@
 // NOT HERE: a train running backward over a join (the route is built forward only), a train longer than
 // two legs, two trains on the same network seeing each other (no signals, no collisions).
 
+/// A switch at the end of a track: which tracks its end may continue onto, and which one is set.
 pub struct Join {
-  pub from: usize;               // the track whose END this is
-  pub to: List[usize];           // the tracks whose START it may continue onto
-  pub selected: usize;           // which of them, an index into 'to'
+  /// The track whose END this is.
+  pub from: usize;
+  /// The tracks whose START it may continue onto.
+  pub to: List[usize];
+  /// Which of them, an index into `to`.
+  pub selected: usize;
 }
 
+/// A powered zone placed on one track of a network.
 pub struct NetZone {
+  /// The number of the track the zone is on.
   pub track: usize;
+  /// The zone, in that track's arc length.
   pub zone: Zone;
 }
 
+/// Several tracks joined end to start, with switches and powered zones. `NetTrain` runs a train over it.
 pub struct TrackNetwork {
+  /// The tracks, by number.
   pub tracks: List[Track];
+  /// The joins between track ends and track starts.
   pub joins: List[Join];
+  /// The powered zones, each on one track.
   pub zones: List[NetZone];
 
+  /// An empty network.
   pub fn make() TrackNetwork { TrackNetwork(List[Track](), List[Join](), List[NetZone]()) }
 
-  // Add a track, its number
+  /// Add a track, its number
   pub fn addTrack(self: &uni, t: Track) usize { tracks.push(t); tracks.len() - 1usize }
 
-  // The end of 'from' continues onto the start of each of 'to' (the first selected)
+  /// The end of `from` continues onto the start of each of `to` (the first selected)
   pub fn addJoin(self: &uni, from: usize, to: List[usize]) { joins.push(Join(from, to, 0usize)); }
 
-  // Set the switch at the end of 'from' to its k-th option
+  /// Set the switch at the end of `from` to its k-th option
   pub fn throwSwitch(self: &uni, from: usize, k: usize) {
     var i = 0usize;
     while i < joins.len() {
@@ -56,9 +68,10 @@ pub struct TrackNetwork {
     }
   }
 
+  /// Put the zone `z` on track `track`, in that track's arc length.
   pub fn addZone(self: &uni, track: usize, z: Zone) { zones.push(NetZone(track, z)); }
 
-  // The track the end of 'from' leads to now (its number), or -1 when it leads nowhere
+  /// The track the end of `from` leads to now (its number), or -1 when it leads nowhere
   pub fn next(self: &, from: usize) i64 {
     var i = 0usize;
     while i < joins.len() {
@@ -70,12 +83,13 @@ pub struct TrackNetwork {
     -1i64
   }
 
-  // How far apart the end of 'a' and the start of 'b' are (metres), and the angle between their tangents (radians)
+  /// How far apart the end of `a` and the start of `b` are (metres), and the angle between their tangents (radians)
   pub fn joinGap(self: &, a: usize, b: usize) f32 {
     let ea = tracks[a].at(tracks[a].length);
     let sb = tracks[b].at(0.);
     (ea.pos - sb.pos).length()
   }
+  /// The angle (radians) between the tangent at the end of `a` and the tangent at the start of `b`: 0 when they run straight on.
   pub fn joinBend(self: &, a: usize, b: usize) f32 {
     let ea = tracks[a].at(tracks[a].length);
     let sb = tracks[b].at(0.);
@@ -85,21 +99,30 @@ pub struct TrackNetwork {
 
 fn fclampN(v: f32, lo: f32, hi: f32) f32 { if v < lo { lo } else if v > hi { hi } else { v } }
 
-// One track's place on the route
+/// One track's place on the route
 pub struct Leg {
+  /// The number of the track the leg is on.
   pub track: usize;
-  pub nodes: usize;      // how many of the route's nodes it holds
-  pub start: f32;        // the route's arc length where it begins
+  /// How many of the route's nodes it holds.
+  pub nodes: usize;
+  /// The route's arc length where it begins.
+  pub start: f32;
+  /// The leg's length in arc length.
   pub length: f32;
 }
 
+/// A train that follows a route through a network, built as one track from the legs ahead of it.
 pub struct NetTrain {
+  /// The train itself, running on `route`.
   pub train: Train;
+  /// The route ahead, joined from the legs, as one track.
   pub route: Track;
+  /// The legs the route is made of, nearest first.
   pub legs: List[Leg];
+  /// How far ahead of the train's rear (metres) the route must reach.
   pub lookahead: f32;
 
-  // A train of 'cars' with its lead car at arc length 's0' of track 'first' of the network
+  /// A train of `cars` with its lead car at arc length `s0` of track `first` of the network
   pub fn make(net: &TrackNetwork, first: usize, cars: List[CarSpec], s0: f32) NetTrain {
     var route = Track();
     var legs = List[Leg]();
@@ -107,14 +130,14 @@ pub struct NetTrain {
     NetTrain(Train.make(cars, s0), route, legs, 30.)
   }
 
-  // The track the lead car is on and its arc length on it
+  /// The track the lead car is on and its arc length on it
   pub fn lead(self: &) (usize, f32) {
     var i = legs.len() - 1usize;
     while i > 0usize && train.s < legs[i].start { i = i - 1usize; }
     (legs[i].track, train.s - legs[i].start)
   }
 
-  // Advance 'dt' seconds on the network
+  /// Advance `dt` seconds on the network
   pub fn step(self: &uni, net: &TrackNetwork, dt: f32) {
     // the route ahead of the lead car: its end must be a lookahead away, if there is a track to continue onto
     var guard = 0;

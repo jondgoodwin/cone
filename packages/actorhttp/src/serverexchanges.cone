@@ -311,21 +311,19 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // Every 'write' and 'finish' waiting is answered Closed
   fn answerAllClosed(self: &mut, sc: &mut C, host: ExchangeHost) {
-    while true {
-      match pends.popFront() {
-        case var Some(p) {self.answerClosed(sc, host, p);}
-        else {break;}
-      }
-    }
+    while pends.len() > 0usize {self.answerFrontClosed(sc, host);}
   }
 
-  fn answerClosed(self: &mut, sc: &mut C, host: ExchangeHost, p: Pend) {
-    var q = p;
-    match q.rpW.take() {
+  // The first waiting 'write' or 'finish' is answered Closed, and goes, where it stands in 'pends'
+  fn answerFrontClosed(self: &mut, sc: &mut C, host: ExchangeHost) {
+    let rpW = (&mut pends[0usize]).rpW.take();
+    let rpF = (&mut pends[0usize]).rpF.take();
+    pends.dropFront();
+    match rpW {
       case var Some(rp) {rp.answer(Err[usize, ServerError](ServerError.closed()));}
       else {}
     }
-    match q.rpF.take() {
+    match rpF {
       case var Some(rp) {rp.answer(Err[u64, ServerError](ServerError.closed()));}
       else {}
     }
@@ -362,12 +360,14 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     let expect = head.headers.hasToken("Expect", "100-continue");
     let noBody = body.isEmpty() || (body.isSized() && body.length == 0u64);
     let old10 = head.version == Version.Http10;
-    var rec = Strm(rid, stream, head, String(), stFresh, false, 0u64, false, 0u64, false, isHead, streamed, expect,
+    // the record is built as the argument of the insert and then worked on in the dict, not built in a local and moved in
+    streams.insert(stream, Strm(rid, stream, head, String(), stFresh, false, 0u64, false, 0u64, false, isHead, streamed, expect,
       Deque[IoBuf](), false, false,
       None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), noBody, old10,
       None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
       None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize, None[Arc[Mutex, TrailerCell]],
-      None[Instant], None[actors.ReplyOf[bool]], None[Duration], None[Instant]);
+      None[Instant], None[actors.ReplyOf[bool]], None[Duration], None[Instant]));
+    let rec = streams.getMut(&stream).unwrap();
     var within = args.cfg.requestTimeout;
     match &args.cfg.httpRoutes {
       case let &Some(rt) {
@@ -390,6 +390,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     if !h2 {h1By = rec.dueAt;}
+    var sendCont = false;
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
     } else if returns && body.isSized() && body.length > u64.from(limit) {
@@ -397,11 +398,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       rec.rejected = true;
       rec.expect = false;
     } else if !streamed && expect {
-      sc.sendContinue(stream);
+      sendCont = true;
       rec.expect = false;
     }
     let rej = rec.rejected;
-    streams.insert(stream, rec);
+    // after the last use of 'rec': the protocol call may reshape 'streams'
+    if sendCont {sc.sendContinue(stream);}
     if rej {self.tooLarge(sc, host, stream);}
     else if streamed {self.routeRequest(sc, host, stream);}
   }
@@ -485,8 +487,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var n = pends.len();
     while n > 0usize {
       n = n - 1usize;
-      let p = pends.popFront().unwrap();
-      if p.stream == stream {self.answerClosed(sc, host, p);} else {pends.push(p);}
+      if pends[0usize].stream == stream {self.answerFrontClosed(sc, host);} else {pends.rotateFront();}
     }
   }
 
@@ -807,7 +808,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   }
 
   // The generator the walk is to step, or None if the request is gone
-  fn takeWalk(self: &mut, stream: u32, rid: u64) Option[PieceGen] {
+  fn takeWalk(self: &uni, stream: u32, rid: u64) Option[PieceGen] {
     var out = None[PieceGen];
     match streams.getMut(&stream) {
       case let Some(r) {
@@ -851,7 +852,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The walk is about to wait on its generator: an event stream's heartbeat is due that long from now if nothing comes.
   // True when a heartbeat is armed (the owner then sets its timer)
-  fn parked(self: &mut, stream: u32, rid: u64) bool {
+  fn parked(self: &uni, stream: u32, rid: u64) bool {
     if !beats {return false;}
     match streams.getMut(&stream) {
       case let Some(r) {
@@ -1049,7 +1050,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   fn hasHeld(self: &) bool {full.len() > 0usize}
 
   // The pool bytes the first refused piece needs (what the share is waited on for), or 'least' when none is found
-  fn heldNeed(self: &mut, least: usize) usize {
+  fn heldNeed(self: &uni, least: usize) usize {
     var need = least;
     if full.len() == 0usize {return need;}
     let at = full.peekFront().unwrap();
@@ -1110,7 +1111,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The walk waits for room: answered now if its piece has been taken already (true) or the request is gone (false),
   // else when 'drainHeld' hands the piece over or the record goes
-  fn xRoom(self: &mut, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+  fn xRoom(self: &uni, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
     var gone = true;
     var held: Option[actors.ReplyOf[bool]] = Some[actors.ReplyOf[bool]](rp);
     match streams.getMut(&stream) {
@@ -1225,25 +1226,28 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var n = pends.len();
     while n > 0usize {
       n = n - 1usize;
-      var p = pends.popFront().unwrap();
-      let stream = p.stream;
-      if !self.live(stream, p.rid) {
-        self.answerClosed(sc, host, p);
+      // the front pend is worked on where it stands: it is dropped in place when its stream is gone, the pool is
+      // dry or it is done, and rotated to the back inside the deque when its stream is blocked
+      let stream = pends[0usize].stream;
+      if !self.live(stream, pends[0usize].rid) {
+        self.answerFrontClosed(sc, host);
         continue;
       }
       if blocked.get(&stream) is Some {
-        pends.push(p);
+        pends.rotateFront();
         continue;
       }
-      if p.isFinish {
+      if pends[0usize].isFinish {
         var total = 0u64;
         match streams.get(&stream) {
           case let Some(r) {total = r.written;}
           else {}
         }
+        let rpF = (&mut pends[0usize]).rpF.take();
+        pends.dropFront();
         sc.finish(stream);
         self.completeStream(sc, host, stream);
-        match p.rpF.take() {
+        match rpF {
           case var Some(rp) {rp.answer(Ok[u64, ServerError](total));}
           else {}
         }
@@ -1252,9 +1256,11 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       // a write: as much as the protocol takes
       var refused = false;
       var starved = false;      // the pool gave no buffer
-      let bytes = p.data.view() as &Array[u8];
-      while p.off < bytes.len && !refused && !starved {
-        let left = bytes.len - p.off;
+      // the pend is looked at afresh around each protocol call: a call may reshape 'pends', and a borrow may not span it
+      let total = pends[0usize].data.len();
+      while pends[0usize].off < total && !refused && !starved {
+        let off = pends[0usize].off;
+        let left = total - off;
         var m = if left > writePiece {writePiece} else {left};
         // no more than the peer's flow control takes (HTTP/2 and 3), and no buffer made while it takes none: the
         // rest stays here, on the heap, until a window opens
@@ -1267,10 +1273,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         match IoBuf.tryMake(m) {
           case var Some(got) {
             var b = got;
-            b.append(&bytes[p.off ..< p.off + m]);
+            b.append(&(pends[0usize].data.view() as &Array[u8])[off ..< off + m]);
             match sc.sendData(stream, b) {
               case let Some(back) {refused = true;}
-              else {p.off = p.off + m;}
+              else {(&mut pends[0usize]).off = off + m;}
             }
           }
           else {starved = true;}
@@ -1278,18 +1284,19 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
       if starved {
         // the write is answered as when the client leaves: the stream is gone (its later pends find it so, above)
-        self.answerClosed(sc, host, p);
+        self.answerFrontClosed(sc, host);
         self.refuseSend(sc, host, stream, true);
       } else if refused {
         blocked.insert(stream, true);
-        pends.push(p);
+        pends.rotateFront();
       } else {
-        let total = bytes.len;
+        let rpW = (&mut pends[0usize]).rpW.take();
+        pends.dropFront();
         match streams.getMut(&stream) {
           case let Some(r) {r.written = r.written + u64.from(total);}
           else {}
         }
-        match p.rpW.take() {
+        match rpW {
           case var Some(rp) {rp.answer(Ok[usize, ServerError](total));}
           else {}
         }
