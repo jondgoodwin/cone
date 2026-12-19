@@ -370,6 +370,35 @@ fn digitsOf(out: &mut String, n: u32, width: usize) {
 // zone as '%Y%m%d-%H%M%S', as congo.py writes it. SYSTEMTIME is eight
 // little-endian u16s: year month weekday day hour minute second millisecond
 fn timeStamp() String {
+  #if #os == .windows {timeStampWindows()} #else {timeStampPosix()}
+}
+
+extern {
+  fn @c("time") posixTime(t: *i64) i64;
+  fn @c("localtime_r") posixLocalTime(t: *i64, tm: *u8) *u8;
+}
+
+// struct tm's first six ints: second minute hour day month (from 0) year (from 1900)
+fn timeStampPosix() String {
+  let t = libc.malloc(8usize) as *i64;
+  *t = posixTime(null);
+  let tm = libc.malloc(64usize);
+  posixLocalTime(t, tm);
+  let ints = tm as *i32;
+  var s = String();
+  digitsOf(&mut s, u32.from(*(ints + 5usize)) + 1900u32, 4usize);
+  digitsOf(&mut s, u32.from(*(ints + 4usize)) + 1u32, 2usize);
+  digitsOf(&mut s, u32.from(*(ints + 3usize)), 2usize);
+  s.appendByte(u8.from(45u32));
+  digitsOf(&mut s, u32.from(*(ints + 2usize)), 2usize);
+  digitsOf(&mut s, u32.from(*(ints + 1usize)), 2usize);
+  digitsOf(&mut s, u32.from(*ints), 2usize);
+  libc.free(tm);
+  libc.free(t as *u8);
+  s
+}
+
+fn timeStampWindows() String {
   let st = libc.malloc(16usize);
   GetLocalTime(st);
   var f = List[u32]();

@@ -312,3 +312,29 @@ add_library(conestd STATIC
 	packages/conestd/threadexit.c
 	${CONESTD_OBJ}
 )
+
+# The Cone Congo (tools/congo/src), built with the conec above and no Python:
+# one CMake build gives conec and congo (congo.exe, beside conec). The script
+# is a bootstrap with its own table of Congo's packages (see it). It links with
+# Microsoft's link.exe on Windows and with the C compiler driver elsewhere.
+# -DCONE_CONGO=OFF skips it.
+option(CONE_CONGO "Build the Cone Congo with CMake alone" ON)
+if(CONE_CONGO)
+	if(WIN32)
+		set(CONGO_LINKER ${CMAKE_LINKER})
+	else()
+		set(CONGO_LINKER ${CMAKE_C_COMPILER})
+	endif()
+	set(CONGO_EXE ${CMAKE_BINARY_DIR}/congo${CMAKE_EXECUTABLE_SUFFIX})
+	file(GLOB CONGO_CONE_SOURCES ${CMAKE_SOURCE_DIR}/tools/congo/src/*.cone ${CMAKE_SOURCE_DIR}/packages/*/src/*.cone)
+	add_custom_command(
+		OUTPUT ${CONGO_EXE}
+		COMMAND ${CMAKE_COMMAND} -DCONEC=$<TARGET_FILE:conec> -DCONESTD=$<TARGET_FILE:conestd>
+			-DREPO=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/congo-cone -DEXE=${CONGO_EXE}
+			-DLINKER=${CONGO_LINKER} -P ${CMAKE_SOURCE_DIR}/tools/congo/bootstrap.cmake
+		DEPENDS conec conestd ${CONGO_CONE_SOURCES} ${CMAKE_SOURCE_DIR}/tools/congo/bootstrap.cmake
+		COMMENT "Building the Cone Congo"
+		VERBATIM
+	)
+	add_custom_target(cone-congo ALL DEPENDS ${CONGO_EXE})
+endif()

@@ -10,7 +10,17 @@
 
 // A path as pathlib writes it on Windows, and as a child program is given
 // it: every separator '\'
-fn native(p: &Path) String { backslashed(p.view()) }
+fn native(p: &Path) String { #if #os == .windows {backslashed(p.view())} #else {String.from(p.view())} }
+
+// Whether Congo runs on Windows; elsewhere it links with the C compiler driver
+fn onWindows() bool { #if #os == .windows {true} #else {false} }
+
+// The suffixes and names of what a build writes, as congo.py's EXE_EXT, OBJ_EXT
+// and conestd_path spell them
+fn exeExt() &str { if onWindows() {".exe"} else {""} }
+fn hostIsMacos() bool { #if #os == .macos {true} #else {false} }
+fn objExt() &str { if onWindows() {".obj"} else {".o"} }
+fn conestdFile() &str { if onWindows() {"conestd.lib"} else {"libconestd.a"} }
 
 // Text with every '/' written '\'
 fn backslashed(text: &str) String {
@@ -83,13 +93,14 @@ fn shown(p: &Path) String {
   while i < hereParts.len() {
     let a = backslashed(hereParts[i].view());
     let b = backslashed(parts[i].view());
-    if !a.equalsIgnoreAsciiCase(b.view()) { return native(p); }
+    if onWindows() { if !a.equalsIgnoreAsciiCase(b.view()) { return native(p); } }
+    else if !a.equals(b.view()) { return native(p); }
     i = i + 1usize;
   }
   if i == parts.len() { return String.from("."); }
   var out = String();
   while i < parts.len() {
-    if !out.isEmpty() { out.appendByte('\\'); }
+    if !out.isEmpty() { out.appendByte(if onWindows() {'\\'} else {'/'}); }
     out <- parts[i].view();
     i = i + 1usize;
   }
@@ -245,9 +256,21 @@ fn which(cmd: &str, pathList: &str) Path {
   if path.isSeparator(cmd[0usize]) || findByte(cmd, '\\', 0usize) < cmd.len() || findByte(cmd, '/', 0usize) < cmd.len() {
     let given = Path.from(cmd);
     let folder = given.parent();
+    if !onWindows() { return if fs.isFile(&given) {given} else {Path.from("")}; }
     return whichIn(cmd, folder.view(), given.name());
   }
   if pathList.len() == 0usize { return Path.from(""); }
+  if !onWindows() {
+    // POSIX: the ':'-separated folders in order, the file itself, no extensions
+    let dirs = splitText(pathList, ':');
+    var d = 0usize;
+    while d < dirs.len() {
+      let candidate = Path.from(dirs[d].view()).join(cmd);
+      if !dirs[d].isEmpty() && fs.isFile(&candidate) { return candidate; }
+      d = d + 1usize;
+    }
+    return Path.from("");
+  }
   var folders = String();
   if !envHas("NoDefaultCurrentDirectoryInExePath") { folders <- ".;"; }
   folders.append(pathList);
