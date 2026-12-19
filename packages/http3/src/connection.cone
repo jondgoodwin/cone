@@ -204,6 +204,102 @@ struct H3Stream {
   outHeld: usize;           // the capacity of the blocks 'out' holds (held)
   fin: bool;                // the end of the stream goes with them
   writeDone: bool;          // the end was sent, or the stream reset
+
+  fn dropOutput(self: &uni) {
+    out = Chain.make(noBound);
+    outHeld = 0usize;
+    tail = IoBuf();
+    fin = false;
+  }
+
+  // Reading a stream is given up: what it holds and what arrives is
+  // dropped, QPACK forgets its sections (telling the peer's encoder), and
+  // the peer is asked to stop, unless its side is over
+  fn stopReading(self: &uni, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], code: u64) {
+    if rs == ReadState.Done || rs == ReadState.Stopped {return;}
+    rs = ReadState.Stopped;
+    input.advance(input.len());
+    blocked = false;
+    section = None;
+    frameLeft = 0u64;
+    dec.cancelStream(id);
+    // Every byte arrived already: there is nothing to stop, and the peer's
+    // side is over
+    if peerFin {peerEnded = true;}
+    if !peerEnded {commands.push(Transmit.StopSending(id, code));}
+  }
+
+  // Sending on a stream is given up: what it holds is dropped and its side
+  // reset, unless the message was whole and its end already sent
+  fn stopWriting(self: &uni, commands: &uni Deque[Transmit], code: u64) {
+    if writeDone {return;}
+    self.dropOutput();
+    ws = WriteState.Done;
+    writeDone = true;
+    commands.push(Transmit.Reset(id, code));
+  }
+
+  // One exchange fails with e (a stream error, section 8): reading stops,
+  // sending stops unless the message sent is whole, both with code, and the
+  // failure is reported once, if the program knows of the exchange
+  fn endStream(self: &uni, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event], clientRole: bool, e: HttpError, code: u64) {
+    self.stopReading(dec, commands, code);
+    if ws != WriteState.Done {self.stopWriting(commands, code);}
+    if !reported && accepted {
+      reported = true;
+      if clientRole || requestSeen {events.push(Event.Failed(id, e));}
+    }
+  }
+
+  // A field list as one field section, in a HEADERS frame (see Connection's putSection's old note: false when the buffer pool refused a buffer)
+  fn putSection(self: &uni, enc: &uni QpackEncoder, fields: &List[HeaderField]) bool {
+    var sec = List[u8]();
+    let before = enc.unacknowledgedSections();
+    enc.encode(id, fields.view(), &uni sec);
+    var head = List[u8]();
+    encodeFrameHead(&uni head, frameHeaders, u64.from(sec.len()));
+    if !putBytes(self, head.view()) || !putBytes(self, sec.view()) {
+      enc.forgetNewest(id, before);
+      return false;
+    }
+    true
+  }
+
+  fn refuse(self: &uni, clientRole: bool, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event]) {
+    let code = if !clientRole && !requestSeen {h3RequestRejected} else {h3InternalError};
+    let e = HttpError.coded(ErrorKind.Overloaded, code, ErrorScope.Stream,
+      "the buffer pool is full (iobuf maxBytes): no buffer for a stream's output");
+    self.endStream(dec, commands, events, clientRole, e, code);
+  }
+
+  fn respond(self: &uni, enc: &uni QpackEncoder, clientRole: bool, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event], head: ResponseHead, body: BodyLength, file: &Array[u8], line: u32) {
+    let status = head.status;
+    let noBody = isHead || status == 204u16 || status == 304u16;
+    var fields = List[HeaderField]();
+    let said = if status == 204u16 {BodyLength()} else {body};
+    responseFields(&head, &said, &uni fields, file, line);
+    if !self.putSection(enc, &fields) {
+      self.refuse(clientRole, dec, commands, events);
+      return;
+    }
+    if noBody || body.isEmpty() || (body.isSized() && body.length == 0u64) {
+      ws = WriteState.Done;
+      fin = true;
+    } else {
+      ws = WriteState.Body;
+      wSized = body.isSized();
+      wremaining = body.length;
+    }
+  }
+
+  fn sectionTooLarge(self: &uni, enc: &uni QpackEncoder, clientRole: bool, dec: &uni QpackDecoder, commands: &uni Deque[Transmit], events: &uni Deque[Event]) {
+    if !clientRole && !requestSeen && ws == WriteState.Idle && !writeDone {
+      self.respond(enc, clientRole, dec, commands, events, ResponseHead.make(431u16), BodyLength(), srcFile(), srcLine());
+    }
+    let e = HttpError(ErrorKind.TooLarge, if clientRole {0u16} else {431u16}, clientRole && rs == ReadState.Head,
+      String.from("a field section past maxFieldSectionSize"), Some[u64](h3ExcessiveLoad), ErrorScope.Stream);
+    self.endStream(dec, commands, events, clientRole, e, h3ExcessiveLoad);
+  }
 }
 
 const noBound = 0xFFFFFFFFFFFFFFFFusize;  // what is queued to send is bounded by writeWatermark instead
@@ -449,7 +545,7 @@ pub struct Connection is Move {
     }
     if slot.isNone() {return;}
     let i = usize.from(slot.index);
-    let s = streams.borrowUniAt(slot.index).unwrap();
+    let s = match streams.borrowUniAt(slot.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.kind == StreamKind.Request {
       if s.rs == ReadState.Stopped || s.rs == ReadState.Done {
         if fin {s.peerEnded = true;}
@@ -488,7 +584,7 @@ pub struct Connection is Move {
       case is None[H3StreamId] {return;}
     }
     let i = usize.from(slot.index);
-    let s = streams.borrowUniAt(slot.index).unwrap();
+    let s = match streams.borrowUniAt(slot.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.kind == StreamKind.Request {
       s.peerEnded = true;
       if s.rs != ReadState.Done && s.rs != ReadState.Stopped {
@@ -500,7 +596,7 @@ pub struct Connection is Move {
           d.append(name);
         }
         let e = HttpError(kind, 0u16, clientRole && s.rs == ReadState.Head, d, Some[u64](code), ErrorScope.Stream);
-        self.endStream(s, e, h3RequestCancelled);
+        s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3RequestCancelled);
       }
     } else if s.kind == StreamKind.Control {
       self.fail(h3ClosedCriticalStream, "the peer's control stream was reset");
@@ -538,9 +634,9 @@ pub struct Connection is Move {
       case is None[H3StreamId] {return;}
     }
     let i = usize.from(slot.index);
-    let s = streams.borrowUniAt(slot.index).unwrap();
+    let s = match streams.borrowUniAt(slot.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.kind != StreamKind.Request || s.writeDone {return;}
-    self.dropOutput(s);
+    s.dropOutput();
     s.writeDone = true;
     s.ws = WriteState.Done;
     commands.push(Transmit.Reset(s.id, code));
@@ -548,7 +644,7 @@ pub struct Connection is Move {
     if code != h3NoError && !s.reported && (reading || !clientRole) {
       let e = HttpError(kindOfCode(code), 0u16, clientRole && s.rs == ReadState.Head,
         String.from("the peer asked to stop sending"), Some[u64](code), ErrorScope.Stream);
-      self.endStream(s, e, h3RequestCancelled);
+      s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3RequestCancelled);
     }
     self.reap(i);
   }
@@ -600,7 +696,7 @@ pub struct Connection is Move {
   pub fn release(self: &uni, stream: u64, n: usize) {
     match ids.getCopy(&stream) {
       case let Some(sl) {
-        let s = streams.borrowUniAt(sl.index).unwrap();
+        let s = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         s.outstanding = if n >= s.outstanding {0usize} else {s.outstanding - n};
       }
       case is None[H3StreamId] {}
@@ -651,7 +747,7 @@ pub struct Connection is Move {
       }
     }
     if found < n {
-      let s = streams.borrowUniAt(u32.from(found)).unwrap();
+      let s = match streams.borrowUniAt(u32.from(found)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       flushTail(s);
       // The queue is taken whole: empty is what it is next
       var data = Chain.make(noBound);
@@ -705,7 +801,7 @@ pub struct Connection is Move {
         let i = (rr + k) % n;
         k = k + 1usize;
         if streams.isLive(u32.from(i)) {
-          let s = streams.borrowUniAt(u32.from(i)).unwrap();
+          let s = match streams.borrowUniAt(u32.from(i)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           if s.kind == StreamKind.Request && s.accepted {
             var hit = false;
             match self.step(s) {
@@ -770,7 +866,12 @@ pub struct Connection is Move {
     let previous = ids.insert(id, slot);
     requestRecords = requestRecords + 1usize;
     activeRequests = activeRequests + 1usize;
-    if !sent {self.refuseStream(streams.borrowUniAt(slot.index).unwrap());}
+    if !sent {
+      match streams.borrowUniAt(slot.index) {
+        case let Some(r) {r.refuse(clientRole, &uni dec, &uni commands, &uni events);}
+        case is None {}
+      }
+    }
     id
   }
 
@@ -787,9 +888,9 @@ pub struct Connection is Move {
     if closed || gone {return;}
     let sl = self.writable(stream);
     if sl.isNone() {return;}
-    let r = streams.borrowUniAt(sl.index).unwrap();
+    let r = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !r.requestSeen || r.ws != WriteState.Idle {panic("http3: sendResponse with no request awaiting one", file, line);}
-    self.respond(r, head, body, file, line);
+    r.respond(&uni enc, clientRole, &uni dec, &uni commands, &uni events, head, body, file, line);
   }
 
   /// A server's interim response, a 1xx other than 101, before its final one.
@@ -800,12 +901,12 @@ pub struct Connection is Move {
     if closed || gone {return;}
     let sl = self.writable(stream);
     if sl.isNone() {return;}
-    let r = streams.borrowUniAt(sl.index).unwrap();
+    let r = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !r.requestSeen || r.ws != WriteState.Idle {panic("http3: sendInterim with no request awaiting a response", file, line);}
     var fields = List[HeaderField]();
     let none = BodyLength();
     responseFields(&head, &none, &uni fields, file, line);
-    if !self.putSection(r, &fields) {self.refuseStream(r);}
+    if !r.putSection(&uni enc, &fields) {r.refuse(clientRole, &uni dec, &uni commands, &uni events);}
   }
 
   /// Body bytes on a stream, moved in: None once they are queued (or dropped,
@@ -821,7 +922,7 @@ pub struct Connection is Move {
     if closed || gone {return None;}
     let sl = self.writable(stream);
     if sl.isNone() {return None;}
-    let s = streams.borrowUniAt(sl.index).unwrap();
+    let s = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.ws != WriteState.Body {panic("http3: sendData with no body being sent", file, line);}
     let n = buf.len();
     if n == 0usize {return None;}
@@ -831,7 +932,7 @@ pub struct Connection is Move {
     var head = List[u8]();
     encodeFrameHead(&uni head, frameData, u64.from(n));
     if !putBytes(s, head.view()) {
-      self.refuseStream(s);
+      s.refuse(clientRole, &uni dec, &uni commands, &uni events);
       return None;
     }
     putBuf(s, buf);
@@ -852,15 +953,15 @@ pub struct Connection is Move {
     if closed || gone {return;}
     let sl = self.writable(stream);
     if sl.isNone() {return;}
-    let s = streams.borrowUniAt(sl.index).unwrap();
+    let s = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.ws == WriteState.Idle {panic("http3: finish with no message begun", file, line);}
     if s.ws == WriteState.Done {return;}
     if s.wSized && s.wremaining != 0u64 {panic("http3: finish short of the body's Content-Length", file, line);}
     if !trailers.isEmpty() {
       var fields = List[HeaderField]();
       trailerFields(&trailers, &uni fields, file, line);
-      if !self.putSection(s, &fields) {
-        self.refuseStream(s);
+      if !s.putSection(&uni enc, &fields) {
+        s.refuse(clientRole, &uni dec, &uni commands, &uni events);
         return;
       }
     }
@@ -875,9 +976,9 @@ pub struct Connection is Move {
     if closed || gone || clientRole {return;}
     match ids.getCopy(&stream) {
       case let Some(sl) {
-        let s = streams.borrowUniAt(sl.index).unwrap();
+        let s = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         if s.kind != StreamKind.Request {return;}
-        self.stopReading(s, h3NoError);
+        s.stopReading(&uni dec, &uni commands, h3NoError);
       }
       case is None[H3StreamId] {}
     }
@@ -890,11 +991,11 @@ pub struct Connection is Move {
     if closed || gone {return;}
     match ids.getCopy(&stream) {
       case let Some(sl) {
-        let s = streams.borrowUniAt(sl.index).unwrap();
+        let s = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         if s.kind != StreamKind.Request {return;}
         s.reported = true;
-        self.stopReading(s, code);
-        self.stopWriting(s, code);
+        s.stopReading(&uni dec, &uni commands, code);
+        s.stopWriting(&uni commands, code);
         self.reap(usize.from(sl.index));
       }
       case is None[H3StreamId] {}
@@ -1030,7 +1131,7 @@ pub struct Connection is Move {
     var i = 0usize;
     while i < streams.bound() {
       if streams.isLive(u32.from(i)) {
-        let s = streams.borrowUniAt(u32.from(i)).unwrap();
+        let s = match streams.borrowUniAt(u32.from(i)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         s.input.advance(s.input.len());
         s.out.advance(s.out.len());
         s.outHeld = 0usize;
@@ -1159,16 +1260,7 @@ pub struct Connection is Move {
   // section is forgotten here, as a Stream Cancellation would, so it holds no table entry and no blocked-stream
   // slot. Only that newest section: an earlier one on the stream may have gone out and will be acknowledged
   fn putSection(self: &uni, s: &uni H3Stream, fields: &List[HeaderField]) bool {
-    var sec = List[u8]();
-    let before = enc.unacknowledgedSections();
-    enc.encode(s.id, fields.view(), &uni sec);
-    var head = List[u8]();
-    encodeFrameHead(&uni head, frameHeaders, u64.from(sec.len()));
-    if !putBytes(s, head.view()) || !putBytes(s, sec.view()) {
-      enc.forgetNewest(s.id, before);
-      return false;
-    }
-    true
+    s.putSection(&uni enc, fields)
   }
 
   // The buffer pool refused a buffer for what one request stream is to send (sendData, putSection): that
@@ -1177,77 +1269,36 @@ pub struct Connection is Move {
   // H3_REQUEST_REJECTED, which tells a client the request is safe to retry, only for a request the program has
   // not seen; else H3_INTERNAL_ERROR. What the stream held is dropped, so its credit returns
   fn refuseStream(self: &uni, s: &uni H3Stream) {
-    let code = if !clientRole && !s.requestSeen {h3RequestRejected} else {h3InternalError};
-    let e = HttpError.coded(ErrorKind.Overloaded, code, ErrorScope.Stream,
-      "the buffer pool is full (iobuf maxBytes): no buffer for a stream's output");
-    self.endStream(s, e, code);
+    s.refuse(clientRole, &uni dec, &uni commands, &uni events);
   }
 
   // A server's final response, its body to follow (or not)
   fn respond(self: &uni, s: &uni H3Stream, head: ResponseHead, body: BodyLength, file: &Array[u8], line: u32) {
-    let status = head.status;
-    let noBody = s.isHead || status == 204u16 || status == 304u16;
-    var fields = List[HeaderField]();
-    let said = if status == 204u16 {BodyLength()} else {body};
-    responseFields(&head, &said, &uni fields, file, line);
-    if !self.putSection(s, &fields) {
-      self.refuseStream(s);
-      return;
-    }
-    if noBody || body.isEmpty() || (body.isSized() && body.length == 0u64) {
-      s.ws = WriteState.Done;
-      s.fin = true;
-    } else {
-      s.ws = WriteState.Body;
-      s.wSized = body.isSized();
-      s.wremaining = body.length;
-    }
+    s.respond(&uni enc, clientRole, &uni dec, &uni commands, &uni events, head, body, file, line);
   }
 
   fn dropOutput(self: &uni, s: &uni H3Stream) {
-    s.out = Chain.make(noBound);
-    s.outHeld = 0usize;
-    s.tail = IoBuf();
-    s.fin = false;
+    s.dropOutput();
   }
 
   // Reading a stream is given up: what it holds and what arrives is
   // dropped, QPACK forgets its sections (telling the peer's encoder), and
   // the peer is asked to stop, unless its side is over
   fn stopReading(self: &uni, s: &uni H3Stream, code: u64) {
-    if s.rs == ReadState.Done || s.rs == ReadState.Stopped {return;}
-    s.rs = ReadState.Stopped;
-    s.input.advance(s.input.len());
-    s.blocked = false;
-    s.section = None;
-    s.frameLeft = 0u64;
-    dec.cancelStream(s.id);
-    // Every byte arrived already: there is nothing to stop, and the peer's
-    // side is over
-    if s.peerFin {s.peerEnded = true;}
-    if !s.peerEnded {commands.push(Transmit.StopSending(s.id, code));}
+    s.stopReading(&uni dec, &uni commands, code);
   }
 
   // Sending on a stream is given up: what it holds is dropped and its side
   // reset, unless the message was whole and its end already sent
   fn stopWriting(self: &uni, s: &uni H3Stream, code: u64) {
-    if s.writeDone {return;}
-    self.dropOutput(s);
-    s.ws = WriteState.Done;
-    s.writeDone = true;
-    commands.push(Transmit.Reset(s.id, code));
+    s.stopWriting(&uni commands, code);
   }
 
   // One exchange fails with e (a stream error, section 8): reading stops,
   // sending stops unless the message sent is whole, both with code, and the
   // failure is reported once, if the program knows of the exchange
   fn endStream(self: &uni, s: &uni H3Stream, e: HttpError, code: u64) {
-    self.stopReading(s, code);
-    if s.ws != WriteState.Done {self.stopWriting(s, code);}
-    if !s.reported && s.accepted {
-      s.reported = true;
-      if self.known(s) {events.push(Event.Failed(s.id, e));}
-    }
+    s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, code);
   }
 
   // Whether the program knows of a request stream: a client's own, a
@@ -1259,7 +1310,7 @@ pub struct Connection is Move {
     let status = if clientRole {0u16} else {400u16};
     let e = HttpError(ErrorKind.Malformed, status, clientRole && s.rs == ReadState.Head,
       String.from(why), Some[u64](h3MessageError), ErrorScope.Stream);
-    self.endStream(s, e, h3MessageError);
+    s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3MessageError);
   }
 
   // A field section past maxFieldSectionSize: a server answers a request's
@@ -1267,12 +1318,7 @@ pub struct Connection is Move {
   // program never seeing it; the stream is then stopped, and reset unless
   // its message went whole, with H3_EXCESSIVE_LOAD
   fn sectionTooLarge(self: &uni, s: &uni H3Stream) {
-    if !clientRole && !s.requestSeen && s.ws == WriteState.Idle && !s.writeDone {
-      self.respond(s, ResponseHead.make(431u16), BodyLength(), srcFile(), srcLine());
-    }
-    let e = HttpError(ErrorKind.TooLarge, if clientRole {0u16} else {431u16}, clientRole && s.rs == ReadState.Head,
-      String.from("a field section past maxFieldSectionSize"), Some[u64](h3ExcessiveLoad), ErrorScope.Stream);
-    self.endStream(s, e, h3ExcessiveLoad);
+    s.sectionTooLarge(&uni enc, clientRole, &uni dec, &uni commands, &uni events);
   }
 
   // CONNECT, which this core does not support, answered 501 (Not
@@ -1281,9 +1327,9 @@ pub struct Connection is Move {
   // (STOP_SENDING with H3_NO_ERROR, section 4.1, unless it had all
   // arrived). The program never sees it
   fn answerConnect(self: &uni, s: &uni H3Stream) {
-    self.respond(s, ResponseHead.make(501u16), BodyLength(), srcFile(), srcLine());
+    s.respond(&uni enc, clientRole, &uni dec, &uni commands, &uni events, ResponseHead.make(501u16), BodyLength(), srcFile(), srcLine());
     s.reported = true;
-    self.stopReading(s, h3NoError);
+    s.stopReading(&uni dec, &uni commands, h3NoError);
   }
 
   // ------------------------------------------------------------- inside: reading a request stream
@@ -1387,12 +1433,12 @@ pub struct Connection is Move {
       match IoBuf.tryMake(want) {
         case var Some(b) {buf = b;}
         else {
-          self.refuseStream(s);
+          s.refuse(clientRole, &uni dec, &uni commands, &uni events);
           return None;
         }
       }
       let room = buf.spare();
-      let k = s.input.copyOut(0usize, &uni room[0usize ..< want]);
+      let k = s.input.copyOut(0usize, &mut room[0usize ..< want]);
       buf.setLen(k);
       s.input.advance(k);
     }
@@ -1507,11 +1553,11 @@ pub struct Connection is Move {
       if clientRole {
         let e = HttpError(ErrorKind.Closed, 0u16, true, String.from("the stream ended before a response"),
           None[u64], ErrorScope.Stream);
-        self.endStream(s, e, h3RequestCancelled);
+        s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3RequestCancelled);
       } else {
         let e = HttpError(ErrorKind.Closed, 400u16, false, String.from("the stream ended before a whole request"),
           Some[u64](h3RequestIncomplete), ErrorScope.Stream);
-        self.endStream(s, e, h3RequestIncomplete);
+        s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3RequestIncomplete);
       }
       return None;
     }
@@ -1617,11 +1663,14 @@ pub struct Connection is Move {
           let id, result = u.(streamId, result);
           match ids.getCopy(&id) {
             case let Some(sl) {
-              let s = streams.borrowUniAt(sl.index).unwrap();
+              let s = match streams.borrowUniAt(sl.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
               s.blocked = false;
               match result {
                 case let Ok(size) {s.section = Some[List[HeaderField]](got);}
-                case let Err(e) {self.qpackSectionFail(s, &e);}
+                case let Err(e) {
+                  if e.isConnectionError() {self.qpackFail(&e);}
+                  else {s.sectionTooLarge(&uni enc, clientRole, &uni dec, &uni commands, &uni events);}
+                }
               }
             }
             case is None[H3StreamId] {}
@@ -1781,12 +1830,12 @@ pub struct Connection is Move {
       var i = 0usize;
       while i < streams.bound() {
         if streams.isLive(u32.from(i)) {
-          let s = streams.borrowUniAt(u32.from(i)).unwrap();
+          let s = match streams.borrowUniAt(u32.from(i)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           if s.kind == StreamKind.Request && s.accepted && !s.reported && s.id >= id {
             let e = HttpError(ErrorKind.Refused, 0u16, true,
               String.from("above the server's GOAWAY: not processed, safe to retry"), None[u64], ErrorScope.Stream);
-            self.stopWriting(s, h3RequestCancelled);
-            self.endStream(s, e, h3RequestCancelled);
+            s.stopWriting(&uni commands, h3RequestCancelled);
+            s.endStream(&uni dec, &uni commands, &uni events, clientRole, e, h3RequestCancelled);
             // Its end is the peer's to report no more: the record goes
             s.peerEnded = true;
             self.reap(i);
@@ -1844,13 +1893,13 @@ pub struct Connection is Move {
     var i = 0usize;
     while i < streams.bound() {
       if streams.isLive(u32.from(i)) {
-        let s = streams.borrowUniAt(u32.from(i)).unwrap();
+        let s = match streams.borrowUniAt(u32.from(i)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         let whole = spareWhole && wholeIn(s);
         if s.kind == StreamKind.Request && s.accepted && !s.reported && !(s.rs == ReadState.Done && s.writeDone) && !whole {
           s.reported = true;
           s.rs = ReadState.Stopped;
           s.input.advance(s.input.len());
-          if self.known(s) {events.push(Event.Failed(s.id, copyError(e)));}
+          if (clientRole || s.requestSeen) {events.push(Event.Failed(s.id, copyError(e)));}
         }
       }
       i = i + 1usize;
