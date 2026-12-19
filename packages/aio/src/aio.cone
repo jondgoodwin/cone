@@ -664,6 +664,8 @@ fn @initpure init() {
   askedOut = Atomic[u64].of(0u64);
   nameCacheAt = Atomic[usize].of(0usize);
   roomLock = Mutex.make();
+  wakeLock = Mutex.make();
+  wakeHead = Atomic[usize].of(0usize);
   roomHead = Atomic[usize].of(0usize);
   roomTail = Atomic[usize].of(0usize);
   roomWoke = Atomic[u32].of(0u32);
@@ -790,7 +792,7 @@ fn setBatch(p: *OpCore, batch: Uni[DatagramBatch]) {
 // any thread
 fn takeRec(what: u32, kind: u32, h: Handle, lim: IoLimits) *OpRec[Ask] {
   let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, 0u64, forever(), None));
-  let c = &mut (*p).core;
+  let c = &mut (*p).core as *OpCore as &uni OpCore;
   c.kind = kind;
   c.handle = h;
   let g, d = lim.(group, deadline);
@@ -1326,16 +1328,100 @@ fn roomEndHandle(h: Handle) usize {
   roomAnswer(roomUnlink(h, 0usize, 0u64), false)
 }
 
+// WAKES DEFERRED (row 1426). A group's Wakeup (RoomWatch, PoolWake) is called by the group's cancel or timer,
+// under the group's lock, and the shape check holds a Wakeup to ShapeKeeping: its signal may not end a record,
+// because answering one lets go of its reply's group, which frees what a registry's group owns. So a signal
+// only posts what it was told (a node on wakeHead, under wakeLock) and kicks a worker; the answer is made by
+// a worker's hooks (afterTurn, beforePark), in no group's call, by wakeDrain.
+const wakeRoom = 0u32;
+const wakePool = 1u32;
+
+struct WakeJob {
+  next: usize;
+  kind: u32;
+  grace: bool;
+  at: usize;
+  id: OpId;
+  due: i64;
+}
+
+let wakeLock: Mutex;
+let wakeHead: Atomic[usize];      // the posted wakes, newest first, under wakeLock
+
+// Any thread, any lock held: post a wake and kick a worker.
+// With no scheduler running (before the first actor, or after the runtime has stopped) the kick does nothing and the
+// node stays on wakeHead: it is not lost, since the hooks (afterTurn, beforePark) stay installed and the first worker
+// of a scheduler started later drains the list before it first parks. No record waits meanwhile, for a record parked
+// in aio belongs to a running scheduler. A kick that finds no sleeper is not lost: actors' kick leaves a flag that a
+// worker sees at the top of its loop and in its last look before it sleeps (actors' WORKER KICK), so a post landing
+// between a worker's last drain and its park, or while every worker is busy, is answered at once.
+fn wakePost(kind: u32, at: usize, id: OpId, grace: bool, due: i64) {
+  let n = libc.malloc(mem.sizeof[WakeJob]()) as *WakeJob;
+  if n as usize == 0usize {
+    die("aio: out of memory for a wake");
+  }
+  mem.writeRaw[WakeJob](n, WakeJob(0usize, kind, grace, at, id, due));
+  wakeLock.lock();
+  (*n).next = wakeHead.load();
+  wakeHead.store(n as usize);
+  wakeLock.unlock();
+  actors.workerKick();
+}
+
+// A worker's hook: the posted wakes are answered, oldest first. True when there were any
+fn wakeDrain() bool {
+  if wakeHead.load() == 0usize {
+    return false;
+  }
+  wakeLock.lock();
+  var n = wakeHead.load() as *WakeJob;
+  wakeHead.store(0usize);
+  wakeLock.unlock();
+  var rev = 0usize;
+  while n as usize != 0usize {
+    let nx = (*n).next as *WakeJob;
+    (*n).next = rev;
+    rev = n as usize;
+    n = nx;
+  }
+  n = rev as *WakeJob;
+  while n as usize != 0usize {
+    let nx = (*n).next as *WakeJob;
+    let job = *n;
+    libc.free(n as *u8);
+    if job.kind == wakeRoom {
+      roomAnswer(roomUnlink(Handle.none(), job.at, job.id.number()), true);
+    } else {
+      let p = job.at as *OpCore;
+      if job.grace {
+        if !takeBackDirect(p, job.id, diag.outcomeTimedOut) {
+          _ = answerEarlyDirect(p, job.id);
+        }
+      } else {
+        let why = if job.due != 0x7FFFFFFFFFFFFFFFi64 && Instant.now().nanos() >= job.due {diag.outcomeTimedOut} else {diag.outcomeCancelled};
+        if !takeBackDirect(p, job.id, why) {
+          // A job its thread runs is left (its thread answers it when it returns): counted until then. Counted
+          // before it is marked, so that the end's wait cannot miss it; taken back if the job ended meanwhile.
+          askedOut.add(1u64);
+          if !markAskedDirect(p, job.id) {askedOut.sub(1u64);}
+        }
+      }
+    }
+    n = nx;
+  }
+  true
+}
+
 // A parked record's group: when it is cancelled or ends by its deadline the record, if still parked, is ended.
-// The watch outlives the record, as UdpWake's does (below): isGone asks holdsOp, and signal acts only on a
-// record found in the parked list
+// The watch outlives the record, as UdpWake's does (below): isGone asks holdsOp, and signal only posts a wake
+// (wakePost); a worker's hook (wakeDrain) acts on it, and only on a record found in the parked list
 struct RoomWatch is Sendable {
   at: usize;
   id: OpId;
 
   /// Signal.
   pub fn signal(self: &) bool {
-    roomAnswer(roomUnlink(Handle.none(), at, id.number()), true);
+    wakePost(wakeRoom, at, id, false, 0i64);
     true
   }
 
@@ -1476,17 +1562,20 @@ fn roomHook() bool {
   done
 }
 
-// actors' worker hooks (firstUse): after a turn, and before a worker parks, which flushes its cache of buffers
+// actors' worker hooks (firstUse): after a turn, and before a worker parks, which answer the posted wakes
+// (wakeDrain) and flush its cache of buffers
 // while a read is parked, so the stock sees them
 fn afterTurn() {
+  _ = wakeDrain();
   _ = roomHook();
 }
 
 fn beforePark() bool {
+  let woke = wakeDrain();
   if roomHead.load() != 0usize {
     bufpool.flushThread();
   }
-  roomHook()
+  roomHook() || woke
 }
 
 // The group a waiting record is ended through: its own, with its own deadline given a group when that is
@@ -1621,7 +1710,7 @@ struct UdpWake is Sendable {
 // A direct job's Wakeup in one of its two groups. 'grace': the grace group's. 'due': the first group's
 // deadline in nanoseconds (the cause is told from it: holding the group here would make a cycle in the
 // group's own registry). Sendable on trust, as UdpWake is: it names the record by address and id, and
-// every question goes by the generation first
+// every question goes by the generation first. Its signal only posts a wake (wakePost); a worker's hook answers it
 struct PoolWake is Sendable {
   at: usize;
   id: OpId;
@@ -1630,20 +1719,7 @@ struct PoolWake is Sendable {
 
   /// Signal.
   pub fn signal(self: &) bool {
-    let p = at as *OpCore;
-    if grace {
-      if !takeBackDirect(p, id, diag.outcomeTimedOut) {
-        _ = answerEarlyDirect(p, id);
-      }
-    } else {
-      let why = if due != 0x7FFFFFFFFFFFFFFFi64 && Instant.now().nanos() >= due {diag.outcomeTimedOut} else {diag.outcomeCancelled};
-      if !takeBackDirect(p, id, why) {
-        // A job its thread runs is left (its thread answers it when it returns): counted until then. Counted
-        // before it is marked, so that the end's wait cannot miss it; taken back if the job ended meanwhile.
-        askedOut.add(1u64);
-        if !markAskedDirect(p, id) {askedOut.sub(1u64);}
-      }
-    }
+    wakePost(wakePool, at, id, grace, due);
     true
   }
 
@@ -2399,7 +2475,7 @@ fn answerRec(rp: *OpRec[Ask]) {
     }
   }
   let w = (*rp).ask.what;
-  let back = &mut (*rp).ask.reply;
+  let back = &mut (*rp).ask.reply as *actors.Reply as &uni actors.Reply;
   if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite {
     actors.answerLentIn[Result[IoBuf, IoError]](back, rp as *Result[IoBuf, IoError], &takeRead);
   } else if w == opWaitChild {
@@ -2434,7 +2510,7 @@ fn answerRec(rp: *OpRec[Ask]) {
 // the kernel (iocore's RECORDS, the one bad case)
 fn answerTimedOut(rp: *OpRec[Ask]) {
   let w = (*rp).ask.what;
-  let back = &mut (*rp).ask.reply;
+  let back = &mut (*rp).ask.reply as *actors.Reply as &uni actors.Reply;
   let e = IoError.timedOut();
   match (*rp).core.group {
     case let Some(g) {g.lapse();}
@@ -2777,10 +2853,10 @@ struct ListenJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     match callerListen(sh, actors.workerPort(), addr, backlog) {
-      case let Ok(ok) {actors.answerNowIn[Result[Socket, IoError]](&mut reply, Ok[Socket, IoError](newSocket(ok)));}
-      case let Err(e) {actors.answerNowIn[Result[Socket, IoError]](&mut reply, Err[Socket, IoError](e));}
+      case let Ok(ok) {actors.answerNowIn[Result[Socket, IoError]](&uni reply, Ok[Socket, IoError](newSocket(ok)));}
+      case let Err(e) {actors.answerNowIn[Result[Socket, IoError]](&uni reply, Err[Socket, IoError](e));}
     }
   }
 }
@@ -2792,10 +2868,10 @@ struct BindUdpJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     match callerBindUdp(sh, actors.workerPort(), addr) {
-      case let Ok(ok) {actors.answerNowIn[Result[UdpSocket, IoError]](&mut reply, Ok[UdpSocket, IoError](newUdp(ok)));}
-      case let Err(e) {actors.answerNowIn[Result[UdpSocket, IoError]](&mut reply, Err[UdpSocket, IoError](e));}
+      case let Ok(ok) {actors.answerNowIn[Result[UdpSocket, IoError]](&uni reply, Ok[UdpSocket, IoError](newUdp(ok)));}
+      case let Err(e) {actors.answerNowIn[Result[UdpSocket, IoError]](&uni reply, Err[UdpSocket, IoError](e));}
     }
   }
 }
@@ -2808,10 +2884,10 @@ struct AdoptPipeJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     match callerAdoptPipe(sh, actors.workerPort(), raw) {
-      case let Ok(ok) {actors.answerNowIn[Result[Pipe, IoError]](&mut reply, Ok[Pipe, IoError](Pipe(ok)));}
-      case let Err(e) {actors.answerNowIn[Result[Pipe, IoError]](&mut reply, Err[Pipe, IoError](e));}
+      case let Ok(ok) {actors.answerNowIn[Result[Pipe, IoError]](&uni reply, Ok[Pipe, IoError](Pipe(ok)));}
+      case let Err(e) {actors.answerNowIn[Result[Pipe, IoError]](&uni reply, Err[Pipe, IoError](e));}
     }
   }
 }
@@ -2825,13 +2901,13 @@ struct AdoptChildJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     match callerAdoptChild(sh, actors.workerPort(), proc.raw()) {
       case let Ok(ok) {
         proc.release();
-        actors.answerNowIn[Result[Child, IoError]](&mut reply, Ok[Child, IoError](Child(ok)));
+        actors.answerNowIn[Result[Child, IoError]](&uni reply, Ok[Child, IoError](Child(ok)));
       }
-      case let Err(e) {actors.answerNowIn[Result[Child, IoError]](&mut reply, Err[Child, IoError](e));}
+      case let Err(e) {actors.answerNowIn[Result[Child, IoError]](&uni reply, Err[Child, IoError](e));}
     }
   }
 }
@@ -2843,14 +2919,14 @@ struct LocalAddrJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
+      actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let r = sh.localAddr(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, r);
+    actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, r);
   }
 }
 
@@ -2868,14 +2944,14 @@ struct ShutdownJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[void, IoError]](&mut reply, Err[void, IoError](IoError(noSuchHandleCode())));
+      actors.answerNowIn[Result[void, IoError]](&uni reply, Err[void, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let code = sh.shutdownSend(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[void, IoError]](&mut reply, unitResult(code));
+    actors.answerNowIn[Result[void, IoError]](&uni reply, unitResult(code));
   }
 }
 
@@ -2886,14 +2962,14 @@ struct PeerAddrJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
+      actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let r = sh.peerAddr(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, r);
+    actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, r);
   }
 }
 
@@ -2906,14 +2982,14 @@ struct SetKeepAliveJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[void, IoError]](&mut reply, Err[void, IoError](IoError(noSuchHandleCode())));
+      actors.answerNowIn[Result[void, IoError]](&uni reply, Err[void, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let code = sh.setKeepAlive(h, ka);
     sh.unlock(h);
-    actors.answerNowIn[Result[void, IoError]](&mut reply, unitResult(code));
+    actors.answerNowIn[Result[void, IoError]](&uni reply, unitResult(code));
   }
 }
 
@@ -2924,14 +3000,14 @@ struct KeepAliveJob {
   /// Where the answer goes.
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) {
+  fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[KeepAlive, IoError]](&mut reply, Err[KeepAlive, IoError](IoError(noSuchHandleCode())));
+      actors.answerNowIn[Result[KeepAlive, IoError]](&uni reply, Err[KeepAlive, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let r = sh.keepAlive(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[KeepAlive, IoError]](&mut reply, r);
+    actors.answerNowIn[Result[KeepAlive, IoError]](&uni reply, r);
   }
 }
 
@@ -2948,7 +3024,7 @@ fn startControl[J](ctx: *u8, rp: actors.Reply) {
   }
   let c = hereCounts();
   bump(&mut (*c).started as *u64);
-  (*p).body.here(sharedNow());
+  (&mut (*p).body as *J as &uni J).here(sharedNow());
   bump(&mut (*c).here as *u64);
   dropHead(ctx as *JobHead);
 }
@@ -3614,7 +3690,7 @@ pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoErr
   b.clear();
   b.append(text);
   let p = takeRec(opOpen, diag.kindCall, Handle.none(), IoLimits.none());
-  fillCall(&mut (*p).core, Op.Call(Lane.general(), &openWork, code, b));
+  fillCall(&mut (*p).core as *OpCore as &uni OpCore, Op.Call(Lane.general(), &openWork, code, b));
   recAwaitable[Result[File, IoError]](p)
 }
 
@@ -3865,7 +3941,7 @@ fn roomFor(text: &Array[u8]) usize {
 
 // An iocore Call (resolveOp's, statOp's) into the record: its buffer, lane,
 // work and argument
-fn fillCall(c: &mut OpCore, op: Op) {
+fn fillCall(c: &uni OpCore, op: Op) {
   match op {
     case let Call(o) {
       let buf, lane, work, arg = o.(buf, lane, work, arg);
@@ -3893,7 +3969,7 @@ pub fn resolve(host: &str, port: u16 = 0u16) actors.Awaitable[Result[List[Socket
 /// while the lookup goes on.
 pub fn resolveIn(host: &str, port: u16, lim: IoLimits) actors.Awaitable[Result[List[SocketAddr], IoError]] {
   let p = takeRec(opResolve, diag.kindCall, Handle.none(), lim);
-  fillCall(&mut (*p).core, resolveOp(host, port, IoBuf(roomFor(host))));
+  fillCall(&mut (*p).core as *OpCore as &uni OpCore, resolveOp(host, port, IoBuf(roomFor(host))));
   // The lookup goes through the name cache (namecache.cone)
   (*p).core.work = &resolveShared;
   recAwaitable[Result[List[SocketAddr], IoError]](p)
@@ -3908,7 +3984,7 @@ pub fn stat(path: &Path) actors.Awaitable[Result[FileStat, IoError]] {
 /// A query ended if lim says so.
 pub fn statIn(path: &Path, lim: IoLimits) actors.Awaitable[Result[FileStat, IoError]] {
   let p = takeRec(opStat, diag.kindCall, Handle.none(), lim);
-  fillCall(&mut (*p).core, statOp(path, Lane.general(), IoBuf(roomFor(path.view()))));
+  fillCall(&mut (*p).core as *OpCore as &uni OpCore, statOp(path, Lane.general(), IoBuf(roomFor(path.view()))));
   recAwaitable[Result[FileStat, IoError]](p)
 }
 
@@ -3938,7 +4014,7 @@ pub fn onPool(lane: Lane, work: WorkFn, arg: u64, buf: IoBuf) actors.Awaitable[R
 /// on, its answer dropped.
 pub fn onPoolIn(lane: Lane, work: WorkFn, arg: u64, buf: IoBuf, lim: IoLimits) actors.Awaitable[Result[CallDone, IoError]] {
   let p = takeRec(opCall, diag.kindCall, Handle.none(), lim);
-  fillCall(&mut (*p).core, Op.Call(lane, work, arg, buf));
+  fillCall(&mut (*p).core as *OpCore as &uni OpCore, Op.Call(lane, work, arg, buf));
   recAwaitable[Result[CallDone, IoError]](p)
 }
 

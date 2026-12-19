@@ -2346,20 +2346,39 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
 
   /// Add an unsigned integer in decimal, as `appendInt` adds a signed one
   pub fn appendUInt(self: &mut, n: u64) {
-    var digits = Array[u8, 20]() <- fill 0u8;
-    var count = 0usize;
+    // The length first, a divide by 10000 for each four digits, so the digits can be
+    // written straight into the block, last first, two to a step
+    var count = 1usize;
+    var big = n;
+    while big >= 10000u64 { big = big / 10000u64; count = count + 4usize; }
+    if big >= 1000u64 { count = count + 3usize; }
+    else if big >= 100u64 { count = count + 2usize; }
+    else if big >= 10u64 { count = count + 1usize; }
+    // One reserve: room for up to 20 digits and the NUL. Every store below is
+    // inside it: the digits fill exactly buf.used .. buf.used + count, and
+    // count is at most 20 because a u64 is below 10^20.
+    strOn(); buf.reserve(21usize); strOff();
+    let end = buf.ptr + buf.used + count;
+    var at = end;
     var rest = n;
-    var going = true;
-    while going {
-      digits[count] = u8.from(rest % 10u64) + '0';
-      count = count + 1usize;
-      rest = rest / 10u64;
-      going = rest > 0u64;
+    while rest >= 100u64 {
+      let pair = u8.from(rest % 100u64);
+      rest = rest / 100u64;
+      let tens = pair / 10u8;
+      at = at - 2usize;
+      mem.writeRaw(at, tens + '0');
+      mem.writeRaw(at + 1usize, pair - tens * 10u8 + '0');
     }
-    while count > 0usize {
-      count = count - 1usize;
-      strOn(); buf.push(digits[count]); strOff();
+    if rest >= 10u64 {
+      let pair = u8.from(rest);
+      let tens = pair / 10u8;
+      mem.writeRaw(at - 2usize, tens + '0');
+      mem.writeRaw(at - 1usize, pair - tens * 10u8 + '0');
     }
+    else {
+      mem.writeRaw(at - 1usize, u8.from(rest) + '0');
+    }
+    buf.used = buf.used + count;
     self.seal();
   }
 

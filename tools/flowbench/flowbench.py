@@ -32,6 +32,9 @@ import sys
 
 import genstress
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from _run import LONG, run as run_limited  # noqa: E402
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 IS_WINDOWS = os.name == "nt"
 TIMERS = ("LLVM setup", "Load", "Lexer", "Parse", "Analysis", "Gen", "Verify",
@@ -59,8 +62,8 @@ def check_not_stale(conec: pathlib.Path) -> None:
 
 def compile_once(conec: pathlib.Path, src: pathlib.Path, out: pathlib.Path,
                  verbosity: int = 1) -> tuple[dict[str, float], str]:
-    result = subprocess.run([str(conec), "-V", str(verbosity), "-o", str(out), str(src)],
-                            capture_output=True, text=True, cwd=str(out))
+    result = run_limited([str(conec), "-V", str(verbosity), "-o", str(out), str(src)], LONG,
+                         capture_output=True, text=True, cwd=str(out))
     times = {}
     for name in TIMERS:
         found = re.search(re.escape(name) + r":?\s+([0-9.eE+-]+)", result.stdout)

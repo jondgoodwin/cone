@@ -17,21 +17,29 @@
 // The GPU holds the eight channels side by side in one r32float texture,
 // 8 res wide and res high: channel c of texel (i, j) is texel (c res + i, j).
 
-// The distance every distance signal starts at, and is clamped to
+/// The distance every distance signal starts at, and is clamped to.
 pub const FAR = 64f32;
 
+/// The eight signals of the ground over a square patch, each a raster: what the cover rules read to decide where each type stands.
 pub struct GroundMaps {
+  /// World x of the patch's corner.
   pub originX: f32;
+  /// World z of the patch's corner.
   pub originZ: f32;
-  pub size: f32;                    // metres across (the raster is square)
-  pub res: u32;                     // texels across
-  pub texel: f32;                   // metres a texel
-  pub data: List[f32];              // channel c, texel (i, j) at c res res + j res + i
-  pub farField: List[u8];           // RGBA8, res x res, row 0 at the smallest z: the colour the ground adds up to
+  /// Metres across (the raster is square).
+  pub size: f32;
+  /// Texels across.
+  pub res: u32;
+  /// Metres a texel.
+  pub texel: f32;
+  /// Channel c, texel (i, j) at c res res + j res + i.
+  pub data: List[f32];
+  /// RGBA8, res x res, row 0 at the smallest z: the colour the ground adds up to.
+  pub farField: List[u8];
 
-  // Maps over the square from (originX, originZ) 'size' metres each way, 'res'
-  // texels across. Height 0, flat, a little damp, in full sun, no path, water,
-  // canopy or objects near.
+  /// Maps over the square from (originX, originZ) `size` metres each way, `res`
+  /// texels across. Height 0, flat, a little damp, in full sun, no path, water,
+  /// canopy or objects near.
   pub fn create(originX: f32, originZ: f32, size: f32, res: u32) GroundMaps {
     let n = usize.from(res) * usize.from(res);
     var data = List[f32].withCapacity(n * SIGNALS);
@@ -45,6 +53,7 @@ pub struct GroundMaps {
     m
   }
 
+  /// Sets every texel of channel `c` to `v`.
   pub fn fill(self: &uni, c: usize, v: f32) {
     let n = usize.from(res) * usize.from(res);
     var k = 0usize;
@@ -54,16 +63,18 @@ pub struct GroundMaps {
     }
   }
 
-  // The world position of texel column i, and row j
+  /// The world position of texel column i, and row j.
   pub fn worldX(self: &, i: u32) f32 { originX + (f32.from(i) + 0.5) * texel }
+  /// The world z of texel row `j`'s centre.
   pub fn worldZ(self: &, j: u32) f32 { originZ + (f32.from(j) + 0.5) * texel }
 
-  // Channel 'c' of texel (i, j)
+  /// Channel `c` of texel (i, j).
   pub fn at(self: &, c: usize, i: u32, j: u32) f32 {
     let n = usize.from(res) * usize.from(res);
     *data[c * n + usize.from(j) * usize.from(res) + usize.from(i)]
   }
 
+  /// Sets channel `c` of texel (i, j) to `v`.
   pub fn set(self: &uni, c: usize, i: u32, j: u32, v: f32) {
     let n = usize.from(res) * usize.from(res);
     data.set(c * n + usize.from(j) * usize.from(res) + usize.from(i), v);
@@ -75,8 +86,8 @@ pub struct GroundMaps {
     u32.from(v)
   }
 
-  // Channel 'c' at the world point (x, z): bilinear, clamped at the edge.
-  // cover.slang's 'mapSample' is this, operation for operation.
+  /// Channel `c` at the world point (x, z): bilinear, clamped at the edge.
+  /// cover.slang's `mapSample` is this, operation for operation.
   pub fn sample(self: &, c: usize, x: f32, z: f32) f32 {
     let u = (x - originX) / texel - 0.5;
     let v = (z - originZ) / texel - 0.5;
@@ -97,9 +108,10 @@ pub struct GroundMaps {
     top + (bottom - top) * ty
   }
 
+  /// The ground's height at world point (x, z), interpolated between texels.
   pub fn heightAt(self: &, x: f32, z: f32) f32 { self.sample(SIGNAL_HEIGHT, x, z) }
 
-  // The ground's unit normal at (x, z), from the height a texel either side
+  /// The ground's unit normal at (x, z), from the height a texel either side.
   pub fn normalAt(self: &, x: f32, z: f32) Vec3 {
     let dx = (self.sample(SIGNAL_HEIGHT, x + texel, z) - self.sample(SIGNAL_HEIGHT, x - texel, z)) / (2. * texel);
     let dz = (self.sample(SIGNAL_HEIGHT, x, z + texel) - self.sample(SIGNAL_HEIGHT, x, z - texel)) / (2. * texel);
@@ -107,7 +119,7 @@ pub struct GroundMaps {
     Vec3(0. - dx * inv, inv, 0. - dz * inv)
   }
 
-  // All eight signals at (x, z)
+  /// All eight signals at (x, z).
   pub fn signalsAt(self: &, x: f32, z: f32) Array[f32, 8] {
     [self.sample(0usize, x, z), self.sample(1usize, x, z), self.sample(2usize, x, z), self.sample(3usize, x, z),
       self.sample(4usize, x, z), self.sample(5usize, x, z), self.sample(6usize, x, z), self.sample(7usize, x, z)]
@@ -115,8 +127,8 @@ pub struct GroundMaps {
 
   // ---- Deriving signals ----
 
-  // The slope channel (degrees from flat) from the heights, by central
-  // differences over one texel each side
+  /// The slope channel (degrees from flat) from the heights, by central
+  /// differences over one texel each side.
   pub fn deriveSlope(self: &uni) {
     var j = 0u32;
     while j < res {
@@ -130,12 +142,13 @@ pub struct GroundMaps {
     }
   }
 
-  // The exposure channel from a sun 'toSun' (unit vector towards it): the
-  // share of the sun's light a surface gets relative to flat ground, 0 in the
-  // shadow of the terrain itself (a march of 'reach' metres toward the sun over
-  // the heightfield, in steps of a texel, each step compared with the ground
-  // there) and capped at 1. Soft by one texel of blur. Later, 'shadeByCanopy'
-  // dims it under trees.
+  /// The exposure channel from a sun `toSun` (unit vector towards it): the
+  /// share of the sun's light a surface gets relative to flat ground, 0 in the
+  /// shadow of the terrain itself (a march of `reach` metres toward the sun over
+  /// the heightfield, in steps of a texel, each step compared with the ground
+  /// there) and capped at 1.
+  ///
+  /// Soft by one texel of blur. Later, `shadeByCanopy` dims it under trees.
   pub fn deriveExposure(self: &uni, toSun: Vec3, reach: f32) {
     let n = usize.from(res) * usize.from(res);
     var raw = List[f32].withCapacity(n);
@@ -198,7 +211,7 @@ pub struct GroundMaps {
     }
   }
 
-  // Dim exposure under the canopy: exposure x (1 - strength x canopy)
+  /// Dim exposure under the canopy: exposure x (1 - strength x canopy).
   pub fn shadeByCanopy(self: &uni, strength: f32) {
     var j = 0u32;
     while j < res {
@@ -211,9 +224,9 @@ pub struct GroundMaps {
     }
   }
 
-  // The moisture channel from the distance to water: 'dry' far away, rising
-  // to 1 at the water's edge as e^(-distance / reach), and a little drier on
-  // slopes (water runs off): moisture x (1 - slopeLoss x slope / 45), at least 0
+  /// The moisture channel from the distance to water: `dry` far away, rising
+  /// to 1 at the water's edge as e^(-distance / reach), and a little drier on
+  /// slopes (water runs off): moisture x (1 - slopeLoss x slope / 45), at least 0.
   pub fn deriveMoisture(self: &uni, dry: f32, reach: f32, slopeLoss: f32) {
     var j = 0u32;
     while j < res {
@@ -229,9 +242,9 @@ pub struct GroundMaps {
     }
   }
 
-  // Lower channel 'c' (a distance channel) to the distance to the polyline
-  // through 'points' (x, z) less 'halfWidth': a path or a stream of that
-  // width. Exact (point to segment), for texels within FAR of it.
+  /// Lower channel `c` (a distance channel) to the distance to the polyline
+  /// through `points` (x, z) less `halfWidth`: a path or a stream of that
+  /// width. Exact (point to segment), for texels within FAR of it.
   pub fn addPolylineDistance(self: &uni, c: usize, points: &List[Vec2], halfWidth: f32) {
     var s = 0usize;
     while s + 1usize < points.len() {
@@ -267,16 +280,16 @@ pub struct GroundMaps {
     }
   }
 
-  // Lower the object-distance channel round a round object (a boulder, a
-  // trunk) at (x, z) of 'radius'
+  /// Lower the object-distance channel round a round object (a boulder, a
+  /// trunk) at (x, z) of `radius`.
   pub fn addObject(self: &uni, x: f32, z: f32, radius: f32) {
     let p = Vec2(x, z);
     self.addSegmentDistance(SIGNAL_OBJECT, p, p, radius);
   }
 
-  // Raise the canopy channel under a tree crown: a disc of 'radius' at (x, z)
-  // whose density is 'density' (0 to 1) at the middle and falls to 0 at the
-  // rim (a smoothstep), the largest of overlapping crowns kept
+  /// Raise the canopy channel under a tree crown: a disc of `radius` at (x, z)
+  /// whose density is `density` (0 to 1) at the middle and falls to 0 at the
+  /// rim (a smoothstep), the largest of overlapping crowns kept.
   pub fn addCrown(self: &uni, x: f32, z: f32, radius: f32, density: f32) {
     let i0 = self.clampIndex(i32.from(libc.floorf((x - radius - originX) / texel)));
     let i1 = self.clampIndex(i32.from(libc.floorf((x + radius - originX) / texel)) + 1i32);
@@ -302,7 +315,7 @@ pub struct GroundMaps {
 
   // ---- The far-field colour ----
 
-  // The colour at (x, z) the far field holds: linear rgb
+  /// The colour at (x, z) the far field holds: linear rgb.
   pub fn farColorAt(self: &, x: f32, z: f32) Vec3 {
     if farField.len() == 0usize { return Vec3(0.2, 0.2, 0.2); }
     let u = (x - originX) / texel - 0.5;
@@ -332,13 +345,16 @@ pub struct GroundMaps {
   }
 }
 
+/// `x` held between `lo` and `hi`.
 pub fn fclamp(x: f32, lo: f32, hi: f32) f32 { if x < lo { lo } else if x > hi { hi } else { x } }
 
+/// A colour channel from sRGB encoding to linear light.
 pub fn srgbToLinear(c: f32) f32 {
   if c <= 0.04045 { return c / 12.92; }
   ((c + 0.055) / 1.055).pow(2.4)
 }
 
+/// A colour channel from linear light to sRGB encoding.
 pub fn linearToSrgb(c: f32) f32 {
   if c <= 0.0031308 { return c * 12.92; }
   1.055 * c.pow(1. / 2.4) - 0.055

@@ -14,45 +14,60 @@
 // texel, which is also the uvs, so it is painted by drawing the mesh's triangles into it with their uvs (barycentric
 // interpolation of the measures: a software triangle rasteriser, a few hundred microseconds for a garment).
 
-// How a cloth looks
+/// How a cloth looks: the thread colours, the weave, the sheen, and how worn and how dirty it is.
 pub struct ClothLook {
-  pub warp: Color;                // the thread colours (linear)
+  /// The warp thread colour (linear).
+  pub warp: Color;
+  /// The weft thread colour.
   pub weft: Color;
-  pub sheen: Color;               // the sheen's colour
-  pub sheenStrength: f32;         // 0 none .. 1 velvet
-  pub sheenRoughness: f32;        // 0.2 tight and bright .. 1 broad and dull
-  pub soil: Color;                // what dirt multiplies the cloth by
-  pub threadsPerMetre: f32;       // 400 coarse .. 1500 fine
-  pub bump: f32;                  // how deep the weave looks (0 .. 1)
-  pub weave: u32;                 // 0 plain, 1 twill, 2 satin
-  pub variety: f32;               // thread to thread variety (0 .. 1)
-  pub wear: f32;                  // 0 new .. 1 threadbare
-  pub dirt: f32;                  // 0 clean .. 1 filthy
-  pub hemDirt: f32;               // how far up from the hem the dirt reaches (metres)
+  /// The sheen's colour.
+  pub sheen: Color;
+  /// Sheen strength: 0 none to 1 velvet.
+  pub sheenStrength: f32;
+  /// Sheen roughness: 0.2 tight and bright to 1 broad and dull.
+  pub sheenRoughness: f32;
+  /// What dirt multiplies the cloth by.
+  pub soil: Color;
+  /// Threads per metre: 400 coarse to 1500 fine.
+  pub threadsPerMetre: f32;
+  /// How deep the weave looks, 0 to 1.
+  pub bump: f32;
+  /// The weave: 0 plain, 1 twill, 2 satin.
+  pub weave: u32;
+  /// Thread-to-thread variety, 0 to 1.
+  pub variety: f32;
+  /// Wear: 0 new to 1 threadbare.
+  pub wear: f32;
+  /// Dirt: 0 clean to 1 filthy.
+  pub dirt: f32;
+  /// How far up from the hem the dirt reaches, in metres.
+  pub hemDirt: f32;
+  /// The seed of the weave's variety and the wear's noise.
   pub seed: u32;
 
-  // Rough wool: a coat or a cloak
+  /// Rough wool in `color`: a coat or a cloak.
   pub fn wool(color: Color) ClothLook {
     ClothLook(color, Color(color.red * 0.92, color.green * 0.92, color.blue * 0.95, 1.), Color(0.55, 0.55, 0.58, 1.), 0.35, 0.8,
       Color(0.42, 0.34, 0.26, 1.), 520., 0.7, 1u32, 0.28, 0.15, 0.20, 0.30, 11u32)
   }
 
-  // Plain linen or cotton: a tunic, an apron
+  /// Plain linen or cotton in `color`: a tunic, an apron.
   pub fn linen(color: Color) ClothLook {
     ClothLook(color, Color(color.red * 0.96, color.green * 0.95, color.blue * 0.9, 1.), Color(0.7, 0.68, 0.62, 1.), 0.18, 0.9,
       Color(0.45, 0.38, 0.30, 1.), 480., 0.9, 0u32, 0.35, 0.18, 0.30, 0.35, 23u32)
   }
 
-  // Velvet or heavy silk: a cape
+  /// Velvet or heavy silk in `color`: a cape.
   pub fn velvet(color: Color) ClothLook {
     ClothLook(color, Color(color.red * 1.04, color.green * 1.04, color.blue * 1.04, 1.), Color(color.red * 0.9 + 0.4, color.green * 0.7 + 0.3, color.blue * 0.7 + 0.3, 1.),
       0.95, 0.35, Color(0.35, 0.3, 0.28, 1.), 900., 0.25, 2u32, 0.12, 0.1, 0.15, 0.2, 37u32)
   }
 }
 
+/// The bytes of the cloth shader's parameters.
 pub const CLOTH_PARAM_BYTES = 112u64;
 
-// The cloth pipeline in a renderer; make it once
+/// Make the cloth pipeline in a renderer; make it once.
 pub fn addClothPipeline(renderer: &uni Renderer, device: &uni Device) PipelineHandle {
   let textures = [TEXTURE_SAMPLE_TYPE_FLOAT];
   let desc = CustomPipeline(spirv: &CLOTH_SPIRV, textures: &textures, streams: 3u32, paramBytes: CLOTH_PARAM_BYTES,
@@ -60,6 +75,7 @@ pub fn addClothPipeline(renderer: &uni Renderer, device: &uni Device) PipelineHa
   renderer.addPipeline(device, &desc)
 }
 
+/// The cloth shader's parameters for `look` on a sheet of `sheetW` by `sheetH` metres, with the wear and the dirt scaled by `wearGain` and `dirtGain`.
 pub fn clothParams(look: &ClothLook, sheetW: f32, sheetH: f32, wearGain: f32, dirtGain: f32) List[f32] {
   var p = List[f32]();
   p.push(look.warp.red); p.push(look.warp.green); p.push(look.warp.blue); p.push(1.);
@@ -102,15 +118,17 @@ fn fbm2(x: f32, y: f32, seed: u32) f32 {
   valueNoise(x, y, 0.16, seed) * 0.5 + valueNoise(x, y, 0.07, seed + 1u32) * 0.3 + valueNoise(x, y, 0.03, seed + 2u32) * 0.2
 }
 
-// A band where cloth is rubbed: wear bands are (v, half width in v, amount) triples on each panel
+/// A band where cloth is rubbed: wear bands are (v, half width in v, amount) triples on each panel.
 pub struct WearBand {
+  /// Where down the panel the band is centred.
   pub v: f32;
+  /// The band's half width, in v.
   pub width: f32;
+  /// How worn the band is.
   pub amount: f32;
 }
 
-// The pattern sheet of a garment: its flat layout at 'texelsPerMetre', painted with dirt (red), wear (green) and the
-// nearness of a seam (blue). `bands` are the places the cloth is rubbed (v down a panel, a half width, an amount)
+/// The pattern sheet of a garment: its flat layout at `texelsPerMetre`, painted with dirt (red), wear (green) and the nearness of a seam (blue). `bands` are the places the cloth is rubbed.
 pub fn paintSheet(g: &Garment, look: &ClothLook, bands: &List[WearBand], texelsPerMetre: f32) Image {
   let w = i32.from(g.atlasWidth * texelsPerMetre) + 1i32;
   let h = i32.from(g.atlasHeight * texelsPerMetre) + 1i32;
@@ -225,7 +243,7 @@ pub fn paintSheet(g: &Garment, look: &ClothLook, bands: &List[WearBand], texelsP
 }
 
 
-// The material of a garment: its sheet painted and uploaded, its look and the sheet's size as the shader's parameters
+/// The material of a garment: its sheet painted and uploaded, its look and the sheet's size as the shader's parameters.
 pub fn addClothMaterial(renderer: &uni Renderer, device: &uni Device, pipeline: PipelineHandle, g: &Garment,
     look: &ClothLook, bands: &List[WearBand]) MaterialHandle {
   let sheetImage = paintSheet(g, look, bands, 250.);
@@ -235,19 +253,22 @@ pub fn addClothMaterial(renderer: &uni Renderer, device: &uni Device, pipeline: 
   renderer.addCustomMaterial(device, pipeline, params.view(), &maps)
 }
 
-// A garment's mesh in a renderer, the same size as its soft body's output, rewritten each frame
+/// A garment's mesh in a renderer, the same size as its soft body's output, rewritten each frame.
 pub struct GarmentView {
+  /// The dynamic mesh the garment is written to.
   pub mesh: MeshHandle;
+  /// The garment's cloth material.
   pub material: MaterialHandle;
   scratch: Mesh;
   normals: List[Vec3];
 
+  /// Make the view of garment `g` drawn with `material`.
   pub fn make(renderer: &uni Renderer, device: &uni Device, g: &Garment, material: MaterialHandle) GarmentView {
     let mesh = renderer.addDynamicMesh(device, u32.from(outputVertexCount(&g.soft, true)), u32.from(outputIndexCount(&g.soft, true)));
     GarmentView(mesh, material, Mesh(), List[Vec3]())
   }
 
-  // Write the garment's present shape to the GPU and add it to the draw list
+  /// Write the garment's present shape to the GPU and add it to the draw list.
   pub fn draw(self: &uni, renderer: &uni Renderer, device: &uni Device, g: &Garment, list: &uni DrawList) {
     writeMesh(&g.soft, &uni scratch, true, &uni normals);
     renderer.writeDynamicMesh(device, mesh, &scratch);

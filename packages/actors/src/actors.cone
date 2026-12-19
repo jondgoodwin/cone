@@ -959,6 +959,14 @@
 //
 // notify does not wake while one spins at all (THE SPIN).
 //
+// - A kick of the worker hooks (workerKick, WORKER KICK) when no worker sleeps to be woken: a worker between its
+//
+// idle hook and its publishing itself, or every worker busy. The kick stores the kickWait flag before it
+// reads the sleepers; a worker reads the flag at the top of its loop and, after it has published itself
+// and looked for work, once more. Either the kick finds the worker counted (and wakes it), or the worker
+// sees the flag and goes back to the loop, where the hooks run (tests/kickgap.cone forces the gap,
+// tests/kickbusy.cone keeps every worker busy).
+//
 // - A worker that marks nothing: a return with the word still PARKED was no
 //
 // wake of ours, and sleeping again loses nothing, since the worker is still
@@ -3610,7 +3618,7 @@ fn replyFinish(h: *Header, p: Put) {
 
 // Send the reply, its value written elsewhere: a future's. The value has been
 // written into the future, which arrives.
-fn post(r: &mut Reply) {
+fn post(r: &uni Reply) {
   let c = r.cell;
   if c as usize != 0usize {
     r.cell = null;
@@ -3642,7 +3650,7 @@ pub fn answerNow[R](rp: Reply, v: R) {
 /// is a program error, a panic; one never answered is let go as before (the
 /// awaiting behaviour is abandoned, a future's is told). The answerer lets the
 /// Reply go whenever its record does.
-pub fn answerNowIn[R](rp: &mut Reply, v: R) {
+pub fn answerNowIn[R](rp: &uni Reply, v: R) {
   notSpent(rp);
   if !wanted(rp) {
     spend(rp);
@@ -3675,7 +3683,7 @@ pub fn answerNowIn[R](rp: &mut Reply, v: R) {
 // as a refused send is, and the reply let go as one dropped unanswered is, its awaiting actor abandoned as at
 // the end, and left spent. A reply of an operation is counted spent by its own drop, afterwards, as ever. The
 // caller drops the value
-fn refuseReply(rp: &mut Reply, elem: u64) {
+fn refuseReply(rp: &uni Reply, elem: u64) {
   refuseSend(elem);
   letGoReply(rp.to, rp.id, null);
   spend(rp);
@@ -3690,7 +3698,7 @@ fn notSpent(r: &Reply) {
 
 // The reply is answered: it owes nothing now, and says so (the operation flag
 // stays, for 'final' to count the operation spent)
-fn spend(r: &mut Reply) {
+fn spend(r: &uni Reply) {
   r.to = null;
   r.cell = null;
   r.meta = (r.meta & replyOp) | replySpent;
@@ -3733,7 +3741,7 @@ pub fn answerLent[R](rp: Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
 /// not a value already written). Where `take` is called here, before the answer
 /// is pushed, the operation is held counted (opHold) until the push, since the
 /// Reply's drop in `take` counts it spent
-pub fn answerLentIn[R](rp: &mut Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
+pub fn answerLentIn[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
   notSpent(rp);
   let op = (rp.meta & replyOp) != 0u64;
   if !wanted(rp) {
@@ -3783,7 +3791,7 @@ pub fn answerLentIn[R](rp: &mut Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
 
 // The lent value at p, taken by the answerer's 'take' into a scratch place and dropped there, the reply spent
 // first: an answer nobody wants (answerLentIn)
-fn dropLent[R](rp: &mut Reply, p: *R, take: &fn(p: *u8, to: *u8), op: bool) {
+fn dropLent[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: *u8), op: bool) {
   let tmp = libc.malloc(mem.sizeof[R]() + 16usize);
   if tmp as usize == 0usize {
     die("actors: out of memory for a reply");
@@ -3872,7 +3880,7 @@ pub fn answered(slot: &uni Answer) {
     replyFinish(h, slot.put);
     return;
   }
-  post(&mut slot.reply);
+  post(&uni slot.reply);
 }
 
 /// The dispatcher, after a message that returns a value and holds an `await`
@@ -4710,7 +4718,7 @@ pub struct ReplyOf[R] is Sendable {
   /// that the Reply, which may not be moved out of the struct, can be answered
   /// in place (answerNowIn) and let go with the envelope
   pub fn answer(var self: ReplyOf[R], v: R) {
-    answerNowIn[R](&mut self.reply, v);
+    answerNowIn[R](&uni self.reply, v);
   }
 
   /// The envelope of an R from a raw Reply: nothing but the maker ties the
@@ -5122,7 +5130,8 @@ var @threadlocal me: usize = 0usize;
 // 'actortrace' has its own: what aio runs on a worker, between turns, so
 // that a worker looks for the answers its own sends have raised (aio's THE I/O
 // THREAD). 'after' runs when the turn that asked for it has ended
-// (askAfterTurn), the actor marked idle or queued again; 'idle' runs each time
+// (askAfterTurn), the actor marked idle or queued again, or when a kick waits
+// (workerKick, WORKER KICK); 'idle' runs each time
 // a worker is about to publish itself a sleeper, its spin over, and true sends
 // it back to look for work. Neither may wait, and neither runs an actor. One
 // pair for the process, set once, before the first ask. Memory orders: the
@@ -5172,14 +5181,31 @@ pub fn askAfterTurn() bool {
 // A worker already asleep keeps the sleep it began: wakeIdle ends it
 let hookWatch: Atomic[u32];
 
+// WORKER KICK: kickWait is 1 while a kick (workerKick) waits to be served by a worker's hooks. A kick wakes a
+// sleeper, and that is all it can do when nobody sleeps: a worker that has run its idle hook and not yet
+// published itself, or every worker busy in turns that ask for nothing. So the kick leaves this flag, and
+// the two places a worker passes cannot miss it: the top of workerMain's loop reads it as it reads hookWatch
+// (a busy worker runs 'after' between turns), and idle reads it after it has published itself, where it reads
+// anyWork, and goes back to the loop if it is set. The hooks clear it just before they run (runAfterHook,
+// runIdleHook), so a kick made while a hook runs is seen again. All SeqCst, as the park protocol is: the kick
+// stores the flag, then reads the sleepers (notify); the worker publishes itself a sleeper, then reads the
+// flag. Whichever is first in that order, the kick finds the worker counted or the worker finds the flag.
+// Set only when hooks are set: a flag nobody clears would send a worker round for ever
+let kickWait: Atomic[u32];
+
 /// A test hook: makes each worker that goes idle sleep for `ms` milliseconds first, to let a test see the busy ones.
 pub fn workerWatch(ms: u32) {
   hookWatch.store(ms);
 }
 
-/// Any thread: one sleeping worker is woken, and runs `idle` before it parks
-/// again. Nothing when no worker sleeps (WORKER WATCH covers the busy ones)
+/// Any thread: the hooks run on a worker soon, whatever the workers are doing (WORKER KICK). One sleeping worker
+/// is woken and runs `idle` before it parks again; a worker on its way to sleep, or busy, runs its hooks at its
+/// next look, for the flag the kick leaves. Nothing when no hooks are set or no scheduler runs (a worker of a
+/// scheduler started later runs its idle hook before it first parks)
 pub fn workerKick() {
+  if workerHooksAt.load() != 0usize {
+    kickWait.store(1u32);
+  }
   let s = running.load() as *Sched;
   if s as usize != 0usize {
     notify(s);
@@ -5196,6 +5222,7 @@ fn runAfterHook() {
   let at = workerHooksAt.load();
   if at != 0usize {
     let f = (*(at as *WorkerHooks)).after;
+    kickWait.store(0u32);
     inHook = true;
     f();
     inHook = false;
@@ -5208,6 +5235,7 @@ fn runIdleHook() bool {
     return false;
   }
   let f = (*(at as *WorkerHooks)).idle;
+  kickWait.store(0u32);
   inHook = true;
   let more = f();
   inHook = false;
@@ -5654,7 +5682,8 @@ fn anyWork(s: *Sched) bool {
 // CONE_ACTOR_TURN knob, and only when nothing waits for the worker (no actor or
 // loop piece on any queue, no hook, timer or pause asked for between turns)
 fn nothingWaits() bool {
-  if me == 0usize || (*(*(me as *Worker)).sched).turnKnob == 0u32 || turnAsked || hookWatch.load() != 0u32 {
+  if me == 0usize || (*(*(me as *Worker)).sched).turnKnob == 0u32 || turnAsked || hookWatch.load() != 0u32
+      || kickWait.load() != 0u32 {
     return false;
   }
   if myTimers != 0usize && timersPending(myTimers as *TimerStore) {
@@ -5982,7 +6011,7 @@ fn idle(w: *Worker) bool {
   // A held entry's cancel note (heldCancelAt) is the same: pushed before its wake looks for this worker's bit, so
   // seen here or the wake finds the bit. Not looked for, a note pushed between the step and the publish was left
   // lying (the entry kept in the wheel, counted live, until this worker next ran for another reason)
-  if anyWork(s) || (ts as usize != 0usize && ((timersStopped.load() == 0u32 && (*ts).sweep.load() != 0u32)
+  if anyWork(s) || kickWait.load() != 0u32 || (ts as usize != 0usize && ((timersStopped.load() == 0u32 && (*ts).sweep.load() != 0u32)
       || (*ts).cancelIn.load() != 0usize)) {
     if (*s).parkHold.loadOrdered(MemOrder.Relaxed) != 0u32 {
       parkHoldHere(s, w, 3u32);
@@ -6490,7 +6519,7 @@ fn workerMain(arg: WorkerArg) u32 {
     // worker's queue, then the pieces of a loop begun off the workers, then
     // its actors and the inject queue's, and only with all of those empty
     // another worker's pieces, and then another's actors
-    if turnAsked || hookWatch.load() != 0u32 {
+    if turnAsked || hookWatch.load() != 0u32 || kickWait.load() != 0u32 {
       turnAsked = false;
       runAfterHook();
     }
@@ -6708,6 +6737,7 @@ fn @initpure init() {
   running = Atomic[usize].of(0usize);
   workerHooksAt = Atomic[usize].of(0usize);
   hookWatch = Atomic[u32].of(0u32);
+  kickWait = Atomic[u32].of(0u32);
   chosenWorkers = Atomic[u32].of(0u32);
   chosenBatch = Atomic[u32].of(defaultBatch);
   chosenSpinMicros = Atomic[u32].of(defaultSpinMicros);

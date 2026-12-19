@@ -441,7 +441,8 @@ pub struct Url is Default {
   pub fn toText(self: &, out: &uni TextOut) { out <- self.text().view(); }
   /// The URL as text, as `toText` writes it.
   pub fn text(self: &) String {
-    var out = String();
+    // Room for every part and its marks, so the text is built with no growth
+    var out = String.withCapacity(scheme.len() + userinfo.len() + host.len() + path.len() + query.len() + fragment.len() + 32usize);
     if scheme.len() > 0usize {
       out.append(scheme.view());
       out.append(":");
@@ -452,7 +453,11 @@ pub struct Url is Default {
         out.append(userinfo.view());
         out.append("@");
       }
-      out.append(self.authority().view());
+      appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
+      if hasPort && port != defaultPort(scheme.view()) {
+        out.append(":");
+        out.appendUInt(u64.from(port));
+      }
     }
     out.append(path.view());
     if hasQuery {
@@ -699,13 +704,25 @@ fn isIpv6(s: &Array[u8]) bool {
   if elided {groups <= 7u32} else {groups == 8u32}
 }
 
+// Whether text holds a '.', which a dot segment needs
+fn hasDot(text: &str) bool {
+  let p: &Array[u8] = text;
+  var i = 0usize;
+  while i < p.len {
+    if p[i] == '.' {return true;}
+    i = i + 1usize;
+  }
+  false
+}
+
 // The checks and tidying an absolute URL takes once read: its error, or
 // none
 fn finish(u: &uni Url) UrlError {
   if u.isHttp() {
     if !u.hasAuthority || u.host.len() == 0usize {return UrlError.make(0usize, "an http or https URL has a host");}
   }
-  if u.path.len() > 0usize {u.path = removeDotSegments(u.path.view());}
+  // A dot segment needs a '.', so a path without one is left as it is, with no copy
+  if u.path.len() > 0usize && hasDot(u.path.view()) {u.path = removeDotSegments(u.path.view());}
   if u.isHttp() && u.path.len() == 0usize {u.path = String.from("/");}
   UrlError.none()
 }
@@ -732,10 +749,10 @@ pub fn removeDotSegments(text: &str) String {
       out.append("/");                                    // B: '/.' becomes '/'
       i = n;
     } else if rest.len >= 4usize && &rest[0usize ..< 4usize] == "/../" {
-      out = dropLastSegment(&out);                        // C
+      dropLastSegment(&mut out);                          // C
       i = i + 3usize;
     } else if rest == "/.." {
-      out = dropLastSegment(&out);                        // C
+      dropLastSegment(&mut out);                          // C
       out.append("/");
       i = n;
     } else if rest == "." || rest == ".." {
@@ -752,14 +769,17 @@ pub fn removeDotSegments(text: &str) String {
 }
 
 // s without its last segment and the '/' before it
-fn dropLastSegment(s: &String) String {
+fn dropLastSegment(s: &mut String) {
   let v = s.view();
   var k = v.len;
   while k > 0usize {
     k = k - 1usize;
-    if v[k] == '/' {return String.from(&v[0usize ..< k]);}
+    if v[k] == '/' {
+      s.truncate(k);
+      return;
+    }
   }
-  String()
+  s.truncate(0usize);
 }
 
 // base's path merged with a relative path (RFC 3986, 5.2.3)

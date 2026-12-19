@@ -13,35 +13,40 @@
 // picture darker or brighter (overcast, dusk, a flash) sets
 // 'compensationEv'; it is added to the exposure's stops before the adaptation.
 
-// How auto-exposure is done
+/// How auto-exposure is done.
 pub struct ExposureSettings {
+  /// Whether the exposure follows the picture's brightness. It is off by default.
   pub enabled: bool = false;
-  // The luminance the exposure makes of the metered average: 0.18, a middle grey
-  // (the frame's average, after the exposure, is the key)
+  /// The luminance the exposure makes of the metered average: 0.18, a middle grey
+  /// (the frame's average, after the exposure, is the key).
   pub key: f32 = 0.18;
-  // Stops added to the exposure: positive brightens (a weather's offset, an
-  // artist's taste)
+  /// Stops added to the exposure: positive brightens (a weather's offset, an
+  /// artist's taste).
   pub compensationEv: f32 = 0.;
-  // The exposure's least and greatest, in stops about 1
+  /// The exposure's least and greatest, in stops about 1.
   pub minEv: f32 = -6.;
+  /// The greatest exposure, in stops.
   pub maxEv: f32 = 6.;
-  // The share of the metered pixels, from the dark end, left out, and the
-  // share at which the bright tail is cut: the lamp and the sun do not set
-  // the exposure
+  /// The share of the metered pixels, from the dark end, left out, and the
+  /// share at which the bright tail is cut: the lamp and the sun do not set
+  /// the exposure.
   pub lowPercent: f32 = 0.1;
+  /// The share of the metered pixels, from the dark end, at which the bright tail is cut off.
   pub highPercent: f32 = 0.95;
-  // How fast the exposure follows (a rate per second: the share of the way
-  // to the target covered in 1 / rate seconds, about): up when the scene went
-  // dark (slow, as an eye is), down when it went bright
+  /// How fast the exposure follows (a rate per second: the share of the way
+  /// to the target covered in 1 / rate seconds, about): up when the scene went
+  /// dark (slow, as an eye is), down when it went bright.
   pub speedUp: f32 = 1.;
+  /// How fast the exposure follows when the scene went bright, as a rate per second.
   pub speedDown: f32 = 3.;
-  // 0 meters the whole frame evenly, 1 weights the middle most
+  /// 0 meters the whole frame evenly, 1 weights the middle most.
   pub centerWeight: f32 = 0.;
-  // The range metered, as log2 of the frame's luminance: 'minLog' to
-  // 'minLog + logRange'. Darker counts as black and is not metered
+  /// The range metered, as log2 of the frame's luminance: `minLog` to
+  /// `minLog + logRange`. Darker counts as black and is not metered.
   pub minLog: f32 = -10.;
+  /// The width of the metered range: log2 of the luminance from `minLog` to `minLog + logRange`.
   pub logRange: f32 = 18.;
-  // Every stride-th pixel, each way, is metered (2: a quarter of them)
+  /// Every stride-th pixel, each way, is metered (2: a quarter of them).
   pub stride: u32 = 2u32;
 }
 
@@ -65,23 +70,33 @@ struct ExposureImmediates {
   snap: f32;
 }
 
-// The exposure that makes a frame of average luminance 'average' a middle
-// grey 'key', 'compensationEv' stops brighter: the formula the pass
-// implements, key / average x 2^compensation
+/// The exposure that makes a frame of average luminance `average` a middle
+/// grey `key`, `compensationEv` stops brighter: the formula the pass
+/// implements, key / average x 2^compensation.
 pub fn exposureFor(average: f32, key: f32, compensationEv: f32) f32 {
   key / average * (2.0f32).pow(compensationEv)
 }
 
+/// The auto-exposure pass: it measures the picture's luminance and adapts the exposure to it.
 pub struct ExposurePass {
+  /// The compiled shader module of the pass.
   pub shader: ShaderModule;
+  /// The bind group layout of the pass.
   pub layout: BindGroupLayout;
+  /// The pipeline layout of the pass.
   pub pipelineLayout: PipelineLayout;
+  /// The compute pipeline that builds the luminance histogram.
   pub histogramPipeline: ComputePipeline;
+  /// The compute pipeline that turns the histogram into an exposure.
   pub resolvePipeline: ComputePipeline;
-  pub histogram: Buffer;            // 256 words
-  pub groups: List[BindGroup];      // one for each frame it may meter (ImageFx's sources)
-  pub snap: bool;                   // the next frame jumps to the target
+  /// 256 words.
+  pub histogram: Buffer;
+  /// One for each frame it may meter (ImageFx's sources).
+  pub groups: List[BindGroup];
+  /// The next frame jumps to the target.
+  pub snap: bool;
 
+  /// Make the pass on `device`. Check `isValid`.
   pub fn create(device: &uni Device) ExposurePass {
     var shader = device.createShaderModule(&AUTOEXPOSURE_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 1u32, visibility: SHADER_STAGE_COMPUTE, kind: BINDING_KIND_TEXTURE),
@@ -98,17 +113,18 @@ pub struct ExposurePass {
     ExposurePass(shader, layout, pipelineLayout, histogramPipeline, resolvePipeline, histogram, List[BindGroup](), true)
   }
 
+  /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool { histogramPipeline.isValid() && resolvePipeline.isValid() && histogram.isValid() }
 
-  // A group that meters the frame 'view' and writes the exposure to 'out'
+  /// A group that meters the frame `view` and writes the exposure to `out`.
   pub fn addSource(self: &uni, device: &uni Device, view: &TextureView, out: &Buffer) {
     let groupEntries = [BindGroupEntry.texture(1u32, view), BindGroupEntry.buffer(2u32, &histogram),
       BindGroupEntry.buffer(3u32, out)];
     groups.push(device.createBindGroup(&layout, &groupEntries));
   }
 
-  // Meter the frame group 'source' names (a frame of 'width' by 'height') and
-  // adapt the exposure: 'dt' seconds since the last frame
+  /// Meter the frame group `source` names (a frame of `width` by `height`) and
+  /// adapt the exposure: `dt` seconds since the last frame.
   pub fn record(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, s: &ExposureSettings, source: u32, width: u32,
       height: u32, dt: f32) {
     device.queue.clearBuffer(&histogram, 0u64, 1024u64);

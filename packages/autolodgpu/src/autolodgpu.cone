@@ -1,39 +1,40 @@
-// The autolodgpu package: autolod's levels of detail made into render's scene chains,
-// ending in an octahedral impostor baked and drawn on the GPU. autolod holds the CPU
-// side (mesh decimation, the octahedral maths) and compiles with no GPU import. A
-// program reaches this package with 'import autolodgpu', and gets:
-//
-// - the impostor (bake.cone, impostor.cone): an object baked from a grid of
-//   directions into two atlases (colour and coverage; normal and depth), drawn as
-//   one camera-facing card by a custom pipeline (impostor.slang) that blends the
-//   three nearest frames and corrects each by its depth.
-// - 'autoLod' (here): that and autolod's 'buildLods' together, an object of one or more parts turned into
-//   one LodChain per part for render's scene, the impostor the last level of the
-//   largest part's.
-//
-//   // once per renderer, and a baker per frame size:
-//   imm pipe = makeImpostorPipeline(&mut renderer, &mut device);
-//   mut baker = ImpostorBaker.create(&mut device, 128u32);
-//   // an object of two parts, a trunk and a crown:
-//   mut parts = List[BakePart]();
-//   parts.push(BakePart(trunkMesh, trunkMaterial, Image()));
-//   parts.push(BakePart(crownMesh, crownMaterial, Image()));
-//   imm lod = autoLod(&mut device, &mut renderer, &pipe, &mut baker, &parts, &AutoLodSettings());
-//   // each part is a scene item with its materials and the chain made for it:
-//   imm trunk = renderer.addSceneItem(*lod.chains[0].levels[0], trunkRendererMaterial, model, white);
-//   renderer.setSceneLod(trunk, &lod.chains[0]);
-//
-// Design\autolod.md in the 3-D web's design folder has the model and the reasons.
-//
-// Its files are one module, and only this one, the root, imports:
-//
-//   autolodgpu.cone this overview, AutoLodSettings, AutoLod and 'autoLod'
-//   bake.cone       ImpostorSettings, BakePart, ImpostorAtlas, ImpostorBaker
-//   impostor.cone   ImpostorPipeline, Impostor; impostor.spv
-//   impostor.slang, impostorbake.slang   the shaders
-//
-// autolod's names (LodSettings, LodSet, buildLods, meshDistance, the octahedral
-// maths) come from 'import autolod'.
+//! Levels of detail made into render's scene chains, ending in an octahedral impostor baked
+//! and drawn on the GPU.
+//!
+//! `autolod` holds the CPU side (mesh decimation, the octahedral maths) and compiles with no GPU
+//! import; this package puts its levels into `render`. An object of one or more [`BakePart`]s
+//! goes into [`autoLod`] with a baker ([`ImpostorBaker`]) and the pipeline
+//! ([`makeImpostorPipeline`]), and comes out as an [`AutoLod`]: one `LodChain` for each part,
+//! the impostor the last level of the largest part's chain.
+//!
+//! - The impostor ([`ImpostorSettings`], [`ImpostorBaker`], [`Impostor`]): an object baked from
+//!   a grid of directions into two atlases (colour and coverage; normal and depth), drawn as one
+//!   camera-facing card by a custom pipeline that blends the three nearest frames and corrects
+//!   each by its depth.
+//! - [`autoLod`]: the impostor and `autolod`'s `buildLods` together, with [`AutoLodSettings`].
+//!
+//! `autolod`'s names (`LodSettings`, `LodSet`, `buildLods`, `meshDistance`, the octahedral
+//! maths) come from `import autolod`.
+//!
+//! ```cone
+//! mod lodmake;
+//! import collections use *;
+//! import gpu;
+//! import render use *;
+//! import autolodgpu use *;
+//!
+//! // once per renderer a pipeline, and a baker per frame size; then an object's parts in one call
+//! fn makeLods(renderer: &uni Renderer, device: &uni gpu.Device, parts: &List[BakePart]) AutoLod {
+//!   let pipe = makeImpostorPipeline(renderer, device);
+//!   var baker = ImpostorBaker.create(device, 128u32);
+//!   autoLod(device, renderer, &pipe, &uni baker, parts, &AutoLodSettings())
+//! }
+//!
+//! fn main() i32 { 0i32 }
+//! ```
+//!
+//! Each part is then a scene item with its materials and the chain made for it:
+//! `renderer.addSceneItem(...)` and `renderer.setSceneLod(item, &lod.chains[0])`.
 
 mod autolodgpu;
 
@@ -47,25 +48,34 @@ import gpu use *;
 import render use *;
 import autolod use *;
 
-// What 'autoLod' makes
+/// What [`autoLod`] is given: the levels' settings, the impostor's, and whether to make one.
 pub struct AutoLodSettings {
+  /// How the levels are decimated.
   pub lods: LodSettings = LodSettings();
+  /// How the impostor is baked.
   pub impostor: ImpostorSettings = ImpostorSettings();
-  pub useImpostor: bool = true;       // end the largest part's chain in an impostor (the others', in nothing)
+  /// Whether to end the largest part's chain in an impostor (the others' end in nothing).
+  pub useImpostor: bool = true;
 }
 
-// An object made automatically: a chain for each of its parts
+/// An object made automatically: a chain for each of its parts.
 pub struct AutoLod {
-  pub chains: List[LodChain];         // one for each part, in the parts' order: LOD 0 first
-  pub sets: List[LodSet];             // the levels as meshes, for reporting (triangle counts, errors)
+  /// One chain for each part, in the parts' order: LOD 0 first.
+  pub chains: List[LodChain];
+  /// The levels as meshes, for reporting (triangle counts, errors).
+  pub sets: List[LodSet];
+  /// The impostor; only when [`AutoLod.hasImpostor`].
   pub impostor: Impostor;
+  /// Whether an impostor was made.
   pub hasImpostor: bool;
-  pub anchor: usize;                  // the part whose chain holds the impostor: the largest
-  pub center: Vec3;                   // of the object's bounding sphere
+  /// The part whose chain holds the impostor: the largest.
+  pub anchor: usize;
+  /// The centre of the object's bounding sphere.
+  pub center: Vec3;
+  /// The radius of the object's bounding sphere.
   pub radius: f32;
 
-  // Triangles drawn at level 'level' of the object (every part's), the impostor
-  // being the level after the last mesh level, counted as 2
+  /// The triangles drawn at level `level` of the object (every part's), the impostor being the level after the last mesh level, counted as 2.
   pub fn trianglesAt(self: &, level: usize) u32 {
     var n = 0u32;
     var p = 0usize;
@@ -107,10 +117,7 @@ fn objectSphere(parts: &List[BakePart], center: &uni Vec3, radius: &uni f32) {
   *radius = r2.sqrt();
 }
 
-// An object's levels of detail made, uploaded to the renderer, and chained; with
-// an impostor if the settings say, baked with 'baker' (whose frame size must be
-// the settings') and drawn by 'pipe'. The parts' meshes are what the levels are
-// made from; their materials are what the impostor's colour is baked from.
+/// Make an object's levels of detail, upload them to the renderer, and chain them; with an impostor if the settings say, baked with `baker` (whose frame size must be the settings') and drawn by `pipe`. The parts' meshes are what the levels are made from; their materials are what the impostor's colour is baked from.
 pub fn autoLod(device: &uni Device, renderer: &uni Renderer, pipe: &ImpostorPipeline, baker: &uni ImpostorBaker,
     parts: &List[BakePart], s: &AutoLodSettings) AutoLod {
   var center = Vec3(0., 0., 0.);

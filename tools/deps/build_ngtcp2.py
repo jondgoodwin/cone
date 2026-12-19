@@ -64,11 +64,12 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch  # noqa: E402  (tls's OpenSSL, beside this script)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _run import BUILD, SHORT, fetch as fetch_url, run as run_limited  # noqa: E402
 
 VERSION = "1.22.1"
 ARCHIVE = f"ngtcp2-{VERSION}.tar.gz"
@@ -100,8 +101,8 @@ class BuildError(Exception):
 
 def download(url: str, into: Path) -> None:
     try:
-        with urllib.request.urlopen(url, timeout=120) as response, into.open("wb") as f:
-            shutil.copyfileobj(response, f)
+        with into.open("wb") as f:
+            fetch_url(url, f)
     except OSError as exc:
         into.unlink(missing_ok=True)
         raise BuildError(f"cannot download {url}: {exc}") from None
@@ -158,10 +159,10 @@ def check_signature(work: Path, archive: Path) -> None:
     # neither a GNUPGHOME nor a --homedir holding a drive letter
     homedir = ["--homedir", home.name]
     try:
-        subprocess.run([gpg, *homedir, "--batch", "--quiet", "--import", key.name],
-                       cwd=work, capture_output=True, text=True, timeout=120)
-        ran = subprocess.run([gpg, *homedir, "--batch", "--status-fd", "1", "--verify", asc.name, archive.name],
-                             cwd=work, capture_output=True, text=True, timeout=120)
+        run_limited([gpg, *homedir, "--batch", "--quiet", "--import", key.name], SHORT,
+                    cwd=work, capture_output=True, text=True)
+        ran = run_limited([gpg, *homedir, "--batch", "--status-fd", "1", "--verify", asc.name, archive.name], SHORT,
+                          cwd=work, capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"warning: {ARCHIVE}'s signature not checked: gpg could not be run ({exc})", file=sys.stderr)
         return
@@ -169,7 +170,7 @@ def check_signature(work: Path, archive: Path) -> None:
         # Its agents (keyboxd, gpg-agent) belong to this keyring alone
         gpgconf = Path(gpg).with_name("gpgconf.exe" if IS_WINDOWS else "gpgconf")
         if gpgconf.is_file():
-            subprocess.run([str(gpgconf), *homedir, "--kill", "all"], cwd=work, capture_output=True, timeout=60)
+            run_limited([str(gpgconf), *homedir, "--kill", "all"], SHORT, cwd=work, capture_output=True)
     for line in ran.stdout.splitlines():
         parts = line.split()
         # [GNUPG:] VALIDSIG <signing key fpr> <date> ... <primary key fpr>
@@ -199,13 +200,13 @@ def vs_environment() -> dict[str, str]:
         "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if not vswhere.is_file():
         raise BuildError(f"no vswhere.exe at {vswhere}: is Visual Studio 2022 installed?")
-    found = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
-                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                            "-property", "installationPath"], capture_output=True, text=True)
+    found = run_limited([str(vswhere), "-latest", "-products", "*", "-requires",
+                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                         "-property", "installationPath"], SHORT, capture_output=True, text=True)
     vcvars = Path(found.stdout.strip()) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     if not vcvars.is_file():
         raise BuildError(f"no vcvars64.bat under {found.stdout.strip() or 'any Visual Studio'}")
-    ran = subprocess.run(f'"{vcvars}" >nul && set', shell=True, capture_output=True, text=True)
+    ran = run_limited(f'"{vcvars}" >nul && set', SHORT, shell=True, capture_output=True, text=True)
     env = {}
     for line in ran.stdout.splitlines():
         name, eq, value = line.partition("=")
@@ -225,7 +226,7 @@ def tool(name: str, env: dict[str, str]) -> str:
 
 def run(cmd: list[str], env: dict[str, str]) -> None:
     print("    " + " ".join(cmd))
-    if subprocess.run([tool(cmd[0], env), *cmd[1:]], env=env).returncode != 0:
+    if run_limited([tool(cmd[0], env), *cmd[1:]], BUILD, env=env).returncode != 0:
         raise BuildError(f"{cmd[0]} failed")
 
 
@@ -242,9 +243,9 @@ def build(source: Path, work: Path, openssl: dict[str, Path], env: dict[str, str
 
 def compiler_line(env: dict[str, str]) -> str:
     if IS_WINDOWS:
-        ran = subprocess.run([tool("cl", env)], env=env, capture_output=True, text=True)
+        ran = run_limited([tool("cl", env)], SHORT, env=env, capture_output=True, text=True)
         return (ran.stderr.splitlines() or ["cl"])[0].strip()
-    ran = subprocess.run([tool("cc", env), "--version"], env=env, capture_output=True, text=True)
+    ran = run_limited([tool("cc", env), "--version"], SHORT, env=env, capture_output=True, text=True)
     return (ran.stdout.splitlines() or ["cc"])[0].strip()
 
 

@@ -1,54 +1,94 @@
-// The rigiddynamics package (a working name; Jon names packages): the solver half of a
-// Jolt-like rigid-body physics engine. A program reaches it with 'import rigiddynamics'
-// (and 'import rigidcollide' for the shapes it is given), and gets a World of bodies,
-// joints and queries that it steps at a fixed rate:
-//
-//   mut w = World.make();
-//   imm ground = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));   // rigidcollide's
-//   imm crate  = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
-//   w.createBody(BodyDef.staticAt(ground, Vec3(0., -1., 0.)));
-//   mut def = BodyDef.dynamicAt(crate, Vec3(0., 3., 0.));
-//   def.material = PhysMaterial.ice();                                          // slips
-//   imm id = w.createBody(def);
-//   w.step(1. / 60.);                         // or w.advance(frameSeconds): fixed steps, Fiedler's way
-//   imm xf = w.transformOf(id);               // place the mesh by it: a Rigid (position, rotation)
-//   imm events = w.takeEvents();              // contacts added and removed, sensors, sleep and wake
-//
-// What it has:
-//   Bodies        static, kinematic (driven by velocity or moveKinematic) and dynamic; mass and
-//                 inertia from the shape and a density (or a mass), with a centre of mass off the
-//                 shape's origin (compounds, off-centre hulls); linear and angular velocity, damping,
-//                 gravity factor, forces, torques and impulses; layers and masks; sensors; a material
-//                 each (friction sliding and static, restitution, rolling resistance).
-//   Contacts      sequential impulses with accumulated, clamped impulses; warm starting from a
-//                 persistent contact cache (points matched by position); a friction cone at the
-//                 manifold's centre with two tangents, a twist row and rolling resistance;
-//                 restitution above a speed threshold; Soft Step for position correction;
-//                 speculative contacts from the narrow phase's margin.
-//   Joints        point, fixed, hinge (limits, motor), slider (limits, motor), distance (rod, rope,
-//                 spring) and cone-twist (swing cone or, with setSwingEllipse, an elliptical swing range of four
-//                 quarter-axes; twist range). A point, hinge or cone-twist joint may also be
-//                 DRIVEN (setJointDrive, setDriveTarget): its relative rotation held to a target by a spring of its
-//                 own stiffness and damping in torque units, the torque capped, solved in the joint's own sweeps
-//                 (a ragdoll's muscles; the ragdollrig package).
-//   Sleeping      islands by union-find over contacts and joints; sleep after half a second of stillness;
-//                 woken by contact with something awake, a joint, an impulse or a kinematic body.
-//   CCD           a body that moves more than half its size in a step is swept (rigidcollide's shape
-//                 cast) against static bodies, or against all if it is a 'bullet'. A body on a joint is swept
-//                 only if it moves farther than the speculative contacts reach (maxSpeculative): putting it
-//                 back would tear its joint open.
-//   Character     a kinematic capsule (character.cone): slides along walls, climbs steps, refuses and
-//                 slides down steep slopes, follows the ground down, stands on and is carried by moving
-//                 bodies, pushes light ones, reports its ground.
-//   Queries       ray cast, shape cast, overlap and point queries against every body, filtered by layer,
-//                 with an excluded body and optional sensors (query.cone).
-//   Events        contact added, persisted (if asked) and removed; sensor enter and exit; sleep and wake.
-//
-// Conventions: geomath's and rigidcollide's (right-handed, y up, metres, kilograms, seconds, f32). A body's
-// id is its index in the world's table (a u32; slots are reused). A body's position is where its shape's
-// origin is (World.transformOf); it is the centre of mass that the solver moves (World.centerOfMass).
-// Shapes are registered once (World.addShape) and shared by every body that names them.
-//
+//! A rigid-body physics world: bodies, joints and queries, stepped at a fixed rate.
+//!
+//! This is the solver half of a Jolt-like physics engine. A program makes a [`World`], gives it
+//! shapes (from `rigidcollide`), makes bodies of them and steps the world. Bodies are static,
+//! kinematic or dynamic; they collide, bounce, slide, roll and pile up, fall asleep when still,
+//! and are held together by joints. The program reads back where each body is and what
+//! happened.
+//!
+//! ```cone
+//! mod fall;
+//!
+//! import stdio use *;
+//! import geomath use *;
+//! import rigidcollide use *;
+//! import rigiddynamics use *;
+//!
+//! fn main() i32 {
+//!   var w = World.make();
+//!   let ground = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
+//!   let crate = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
+//!   w.createBody(BodyDef.staticAt(ground, Vec3(0., -1., 0.)));
+//!   var def = BodyDef.dynamicAt(crate, Vec3(0., 3., 0.));
+//!   def.material = PhysMaterial.ice();
+//!   let id = w.createBody(def);
+//!   var n = 0;
+//!   while n < 120 { w.step(1. / 60.); n = n + 1; }
+//!   let xf = w.transformOf(id);
+//!   print <- "the crate rests at y = ", xf.pos.y, "\n";
+//!   let events = w.takeEvents();
+//!   print <- events.len(), " events\n";
+//!   if xf.pos.y > 0.4 && xf.pos.y < 0.6 { 0 } else { 1 }
+//! }
+//! ```
+//!
+//! `examples/stack.cone` knocks over a tower of boxes and draws it, and `examples/bench.cone`
+//! times a pile of a thousand shapes.
+//!
+//! # How it fits together
+//!
+//! - A [`World`] owns the shapes, bodies and joints, and [`World.step`] moves them all one
+//!   step. [`World.advance`] turns a frame's time into whole fixed steps.
+//! - A shape is registered once with [`World.addShape`] and shared by every body that names it.
+//! - A body is made from a [`BodyDef`] with [`World.createBody`] and named by a [`BodyId`]. It
+//!   has a [`PhysMaterial`]. Its position is where its shape's origin is
+//!   ([`World.transformOf`]); the solver moves its centre of mass ([`World.centerOfMass`]).
+//! - A joint is made with the `World.add...` methods and named by a [`JointId`].
+//! - What the program asks of the world: [`World.takeEvents`] gives [`Event`]s, and
+//!   [`World.castRay`], [`World.castShape`], [`World.overlapShape`] and [`World.overlapPoint`]
+//!   answer queries filtered by a [`QueryFilter`].
+//! - [`Settings`] tunes the step, in [`World.settings`].
+//!
+//! Units are those of `geomath` and `rigidcollide`: right-handed, y up, metres, kilograms,
+//! seconds and `f32`.
+//!
+//! # What it has
+//!
+//! - Bodies: static, kinematic (driven by a velocity or by [`World.moveKinematic`]) and dynamic.
+//!   Mass and inertia come from the shape and a density or a mass, with a centre of mass off the
+//!   shape's origin for compounds and off-centre hulls. Linear and angular velocity, damping, a
+//!   gravity factor, forces, torques and impulses ([`World.applyForce`], [`World.applyImpulse`]),
+//!   layers and masks, sensors, and a material each (sliding and static friction, restitution,
+//!   rolling resistance).
+//! - Contacts: friction with a cone, a twist row and rolling resistance; restitution above a
+//!   speed threshold; soft position correction; speculative contacts, which keep a fast body
+//!   from passing through.
+//! - Joints: point ([`World.addPointJoint`]), fixed ([`World.addFixedJoint`]), hinge
+//!   ([`World.addHinge`]; limits and a motor), slider ([`World.addSlider`]; limits and a motor),
+//!   distance ([`World.addDistance`]; a rod, a rope or a spring) and cone-twist
+//!   ([`World.addConeTwist`]; a swing cone, or with [`World.setSwingEllipse`] an elliptical
+//!   swing range, and a twist range). A point, hinge or cone-twist joint may also be driven to a
+//!   target rotation ([`World.setJointDrive`], [`World.setDriveTarget`]): a ragdoll's muscles.
+//!   A joint may be made breakable ([`World.setJointBreak`]).
+//! - Sleeping: still bodies, and the bodies touching or joined to them, fall asleep after half a
+//!   second, and wake on contact with something awake, a joint, an impulse or a kinematic body.
+//! - Continuous collision: a body that moves more than half its size in a step is swept against
+//!   static bodies, or against all bodies if it is a `bullet`.
+//! - Character: a kinematic capsule ([`Character`], moved by [`updateCharacter`]) that slides along
+//!   walls, climbs steps, refuses and slides down steep slopes, follows the ground down, stands on
+//!   and is carried by moving bodies, pushes dynamic ones and reports its ground.
+//! - Queries: ray cast, shape cast, overlap and point queries against every body, filtered by
+//!   layer, with an excluded body and optional sensors ([`QueryFilter`]).
+//! - Events: contact added, persisted (if asked) and removed; sensor enter and exit; sleep and
+//!   wake; joint broken.
+//!
+//! # What is not here
+//!
+//! A second broad phase for tens of thousands of bodies, threads or SIMD, a six-degree-of-freedom
+//! joint, soft bodies, rotation in a shape cast, a world save and restore, a character that is
+//! also a rigid body, and a determinism proof across machines. One run is deterministic bit for
+//! bit.
+
 // Method choices (each a published algorithm, cited where it is coded):
 //   integration         semi-implicit Euler, 4 sub-steps a step (Catto's Soft Step); the gyroscopic term
 //                       solved implicitly with one Newton step (Catto, "Numerical Methods", GDC 2015)
@@ -73,18 +113,17 @@
 //   character           collide and slide (Fauerby 2003) as Jolt's CharacterVirtual
 //   graph colouring     greedy, dynamic-against-dynamic contacts first, contacts against static last
 //
-// What is not here (yet): a second broad phase (spatialindex's dynamic BVH would replace sweep and prune
-// at tens of thousands of bodies; the World holds a SweepAndPrune), threads or SIMD (the colours are
-// computed and the solve is in colour order, so that is a swap and not a rewrite), a six-degree-of-freedom
-// joint, joint breaking, soft bodies, stale joint-id detection (joint ids are indices), rotation
-// in a shape cast, a world save and restore, a character that is also a rigid body, and a determinism proof
-// across machines (one run is deterministic bit for bit: pairs are sorted, nothing iterates a hash map; no
-// float is combined in an order that depends on a thread).
+// Notes on the model: a body's centre of mass is what the solver moves; the shape is placed
+// from it. Shapes are registered once and shared. One run is deterministic bit for bit: pairs
+// are sorted, nothing iterates a hash map, and no float is combined in an order that depends
+// on a thread. The colours are computed and the solve is in colour order, so threads or SIMD
+// are a swap and not a rewrite; spatialindex's dynamic BVH would replace sweep and prune (the
+// World holds a SweepAndPrune).
 //
+// The files:
 //   common.cone      constants, PhysMaterial, Settings, Event, Softness, small maths
 //   body.cone        BodyDef, Body
 //   contact.cone     the contact cache and the contact solver
-//   manifolds.cone   tidying the narrow phase's manifolds for meshes and heightfields
 //   joint.cone       joints and their rows, the angular drive
 //   world.cone       the World: bodies, joints, the step, the broad phase, sleeping, CCD
 //   query.cone       ray, shape and overlap queries, QueryFilter
@@ -97,6 +136,7 @@ import geomath use *;
 import rigidcollide use *;
 import pools pub use GenPool, Handle as BodyId, Handle as JointId;
 
-// The pools that hold the bodies and the joints (the pool kind is spelled here and nowhere else in the package)
+/// The pool that holds the world's bodies, whose handles are [`BodyId`]s.
 pub alias Bodies = GenPool[Body];
+/// The pool that holds the world's joints, whose handles are [`JointId`]s.
 pub alias Joints = GenPool[Joint];

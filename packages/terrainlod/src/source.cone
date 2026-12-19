@@ -13,16 +13,32 @@
 // bilinear, and the finest level of the terrain, if its cells are 'cell',
 // draws exactly the samples.
 
+/// Heightmap tiles as a height source. The terrain asks a closure `fn(x: f32, z: f32) f32` for
+/// heights, and [`HeightTiles.sample`] is such a function.
+///
+/// A tile is (`tileCells` + 1) x (`tileCells` + 1) samples of `cell` metres, the edge samples
+/// shared with the neighbour's, row by row from the lowest z, each row from the lowest x. Tile
+/// (tx, tz) has its first sample at (`originX` + tx `tileCells` `cell`, `originZ` + tz
+/// `tileCells` `cell`). A tile can be left out or set later (streaming it in); where there is
+/// none the height is `outside`. Between samples the height is bilinear.
 pub struct HeightTiles {
+  /// The x of the first sample of tile (0, 0).
   pub originX: f32;
+  /// The z of the first sample of tile (0, 0).
   pub originZ: f32;
+  /// The distance between samples, in metres.
   pub cell: f32;
+  /// The cells along a tile's side.
   pub tileCells: u32;
+  /// How many tiles lie along x.
   pub tilesX: u32;
+  /// How many tiles lie along z.
   pub tilesZ: u32;
+  /// The height beyond the grid and over a tile that is not set.
   pub outside: f32;
   tiles: List[List[f32]];
 
+  /// A grid of `tilesX` x `tilesZ` tiles, none set yet.
   pub fn make(originX: f32, originZ: f32, cell: f32, tileCells: u32, tilesX: u32, tilesZ: u32, outside: f32) HeightTiles {
     var t = List[List[f32]]();
     var n = 0u32;
@@ -33,8 +49,8 @@ pub struct HeightTiles {
     HeightTiles(originX, originZ, cell, tileCells, tilesX, tilesZ, outside, t)
   }
 
-  // Set tile (tx, tz) from its samples, (tileCells + 1)^2 of them. False if
-  // the tile is outside the grid or the count is wrong.
+  /// Set tile (`tx`, `tz`) from its samples, (`tileCells` + 1)^2 of them. False if the tile is
+  /// outside the grid or the count is wrong.
   pub fn setTile(self: &uni, tx: u32, tz: u32, samples: List[f32]) bool {
     if tx >= tilesX || tz >= tilesZ { return false; }
     let side = usize.from(tileCells + 1u32);
@@ -43,12 +59,13 @@ pub struct HeightTiles {
     true
   }
 
-  // Take tile (tx, tz) out (unloading it)
+  /// Take tile (`tx`, `tz`) out (unloading it).
   pub fn clearTile(self: &uni, tx: u32, tz: u32) {
     if tx >= tilesX || tz >= tilesZ { return; }
     tiles.set(usize.from(tz * tilesX + tx), List[f32]());
   }
 
+  /// Whether tile (`tx`, `tz`) is set.
   pub fn hasTile(self: &, tx: u32, tz: u32) bool {
     if tx >= tilesX || tz >= tilesZ { return false; }
     tiles[usize.from(tz * tilesX + tx)].len() > 0usize
@@ -59,8 +76,8 @@ pub struct HeightTiles {
     *(*tiles[usize.from(tz * tilesX + tx)])[usize.from(j) * side + usize.from(i)]
   }
 
-  // The height at (x, z): bilinear between the samples; 'outside' beyond
-  // the grid or over a tile that is not set
+  /// The height at (`x`, `z`): bilinear between the samples, `outside` beyond the grid or over a
+  /// tile that is not set.
   pub fn sample(self: &, x: f32, z: f32) f32 {
     let gx = (x - originX) / cell;
     let gz = (z - originZ) / cell;

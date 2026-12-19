@@ -10,18 +10,20 @@
 // the frame and the depth the scene left (render's 'keepDepth'), tests
 // against that depth and writes none.
 
-// How an emitter's particles are drawn
+/// How an emitter's particles are drawn: glowing sprites, stretched along their motion.
 pub const STYLE_SPRITES = 0u32;    // glowing sprites, stretched along their motion
-pub const STYLE_TRAILS = 1u32;     // ribbon trails, each particle's own path
-pub const STYLE_SMOKE = 2u32;      // soft round puffs drawn OVER what is behind them (alpha blended, not
-                                   // added): a colour key's alpha is its opacity, 0 to 1
+/// Ribbon trails, each particle's own path.
+pub const STYLE_TRAILS = 1u32;
+/// Soft round puffs drawn over what is behind them (alpha blended, not added): a colour key's alpha is its opacity, 0 to 1.
+pub const STYLE_SMOKE = 2u32;
 
 const FRAME_BYTES = 96u64;
 const EMITTER_BYTES = 272u64;
 const TRAIL_SEGMENTS = 8u32;       // sprites.slang's
 
-// Names one emitter of a ParticleRenderer
+/// Names one emitter of a [`ParticleRenderer`].
 pub struct EmitterHandle {
+  /// The emitter's place in the renderer.
   pub index: u32;
 }
 
@@ -32,23 +34,33 @@ struct EmitterSlot {
   count: u32;                       // particles drawn, as of the last update
 }
 
+/// Draws emitters' particles through the `gpu` package, added into render's HDR frame.
 pub struct ParticleRenderer {
+  /// The sprites shader module.
   pub shader: ShaderModule;
+  /// The bind group layout of the per-frame uniforms.
   pub frameLayout: BindGroupLayout;
+  /// The bind group layout of an emitter's uniforms.
   pub emitterLayout: BindGroupLayout;
+  /// The pipeline layout.
   pub layout: PipelineLayout;
+  /// The sprite pipeline.
   pub spritePipeline: RenderPipeline;
+  /// The ribbon trail pipeline.
   pub trailPipeline: RenderPipeline;
+  /// The smoke pipeline.
   pub smokePipeline: RenderPipeline;
+  /// The per-frame uniform buffer.
   pub frameUniforms: Buffer;
+  /// The per-frame bind group.
   pub frameGroup: BindGroup;
   slots: List[EmitterSlot];
-  pub drawCalls: u32;               // how many draws the last render made
-  pub particles: u64;               // and how many particles they drew (living or not)
+  /// How many draws the last render made.
+  pub drawCalls: u32;
+  /// How many particles they drew (living or not).
+  pub particles: u64;
 
-  // A renderer of particles into targets of 'colorFormat' (render's HDR
-  // frame, TEXTURE_FORMAT_RGBA16_FLOAT) tested against a depth texture of
-  // 'depthFormat'. Check 'isValid'.
+  /// A renderer of particles into targets of `colorFormat` (render's HDR frame, `TEXTURE_FORMAT_RGBA16_FLOAT`) tested against a depth texture of `depthFormat`. Check [`ParticleRenderer.isValid`].
   pub fn create(device: &uni Device, colorFormat: u32, depthFormat: u32) ParticleRenderer {
     var shader = device.createShaderModule(&SPRITES_SPIRV);
     let frameEntries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_VERTEX)];
@@ -86,13 +98,12 @@ pub struct ParticleRenderer {
       frameGroup, List[EmitterSlot](), 0u32, 0u64)
   }
 
-  // Whether everything it draws with was made
+  /// Whether everything it draws with was made.
   pub fn isValid(self: &) bool {
     spritePipeline.isValid() && trailPipeline.isValid() && smokePipeline.isValid() && frameGroup.isValid() && frameUniforms.isValid()
   }
 
-  // An emitter to draw in 'style' (STYLE_...); it draws nothing until
-  // 'update' binds it to an event
+  /// An emitter to draw in `style` (`STYLE_`...); it draws nothing until [`ParticleRenderer.update`] binds it to an event.
   pub fn addEmitter(self: &uni, device: &uni Device, style: u32) EmitterHandle {
     var uniforms = device.createBuffer(EMITTER_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
     let entries = [BindGroupEntry.buffer(0u32, &uniforms)];
@@ -102,12 +113,10 @@ pub struct ParticleRenderer {
     EmitterHandle(index)
   }
 
-  // How many emitters it has
+  /// How many emitters it has.
   pub fn emitterCount(self: &) usize { slots.len() }
 
-  // Bind the emitter 'h' to 'emitter' started by 'event', at 'now' (seconds,
-  // the event's clock), from the next submission on. Answers how many
-  // particles it will draw (living or not: those that might be).
+  /// Bind the emitter `h` to `emitter` started by `event`, at `now` (seconds, the event's clock), from the next submission on. Answers how many particles it will draw (living or not: those that might be).
   pub fn update(self: &uni, device: &uni Device, h: EmitterHandle, emitter: &Emitter, event: &Event, now: f64) u32 {
     if usize.from(h.index) >= slots.len() { return 0u32; }
     let params = EmitterParams.bind(emitter, event, now);
@@ -118,9 +127,7 @@ pub struct ParticleRenderer {
     slot.count
   }
 
-  // Record one render pass adding every emitter's particles into 'target'
-  // (what render drew the scene into, its contents kept), depth tested
-  // against 'depth' (kept by render's 'keepDepth'), seen by 'camera'
+  /// Record one render pass adding every emitter's particles into `target` (what render drew the scene into, its contents kept), depth tested against `depth` (kept by render's `keepDepth`), seen by `camera`.
   pub fn render(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, target: &Texture, depth: &Texture,
       camera: &Camera) {
     drawCalls = 0u32;
