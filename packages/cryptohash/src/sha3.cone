@@ -13,24 +13,27 @@ struct Keccak {
   used: usize;
   total: u64;
 
-  // A sponge that has taken nothing; 'rate' is the block size in bytes
-  // (136 for SHA3-256, 72 for SHA3-512)
+  /// A sponge that has taken nothing; `rate` is the block size in bytes
+  /// (136 for SHA3-256, 72 for SHA3-512)
   pub fn make(rate: usize) Keccak {
     Keccak(Array[u64, 25]() <- fill 0u64, Array[u8, 144]() <- fill 0u8, rate, 0usize, 0u64)
   }
 
+  /// A sponge in exactly this one's state.
   pub fn copyOf(self: &) Keccak { Keccak(st, buf, rate, used, total) }
 
-  pub fn reset(self: &mut) {
+  /// Back to a sponge that has taken nothing.
+  pub fn reset(self: &uni) {
     st = Array[u64, 25]() <- fill 0u64;
     used = 0usize;
     total = 0u64;
   }
 
+  /// How many bytes the sponge has taken.
   pub fn length(self: &) u64 { total }
 
-  // Takes more of the message
-  pub fn update(self: &mut, data: &Array[u8]) {
+  /// Takes more of the message
+  pub fn update(self: &uni, data: &Array[u8]) {
     let n = data.len;
     var at = 0usize;
     total = total + u64.from(n);
@@ -42,13 +45,13 @@ struct Keccak {
       }
       if used == rate {
         let block = buf;
-        keccakAbsorb(&mut st, &block, 0usize, rate, 1usize);
+        keccakAbsorb(&uni st, &block, 0usize, rate, 1usize);
         used = 0usize;
       }
     }
     let whole = (n - at) / rate;
     if whole > 0usize {
-      keccakAbsorb(&mut st, data, at, rate, whole);
+      keccakAbsorb(&uni st, data, at, rate, whole);
       at = at + whole * rate;
     }
     while at < n {
@@ -58,8 +61,8 @@ struct Keccak {
     }
   }
 
-  // The first 'outLen' (at most 64, at most the rate) bytes squeezed out
-  // after padding. The sponge itself is left as it was
+  /// The first `outLen` (at most 64, at most the rate) bytes squeezed out
+  /// after padding. The sponge itself is left as it was
   pub fn finish(self: &, outLen: usize) Array[u8, 64] {
     var t = self.copyOf();
     var i = t.used;
@@ -78,19 +81,25 @@ struct Keccak {
   }
 }
 
-// A SHA3-256 hasher: 'make', 'update' (also 'feed'), 'finish', 'copyOf',
-// 'reset', 'length', as Sha256 has
+/// A SHA3-256 hasher: `make`, `update` (also `feed`), `finish`, `copyOf`,
+/// `reset`, `length`, as Sha256 has
 pub struct Sha3_256 {
   k: Keccak;
 
+  /// A hasher that has taken nothing.
   pub fn make() Sha3_256 { Sha3_256(Keccak.make(136usize)) }
+  /// A hasher in exactly this one's state, which goes on to give what this one will.
   pub fn copyOf(self: &) Sha3_256 { Sha3_256(k.copyOf()) }
-  pub fn reset(self: &mut) { k.reset(); }
+  /// Back to a hasher that has taken nothing.
+  pub fn reset(self: &uni) { k.reset(); }
+  /// How many bytes the hasher has taken.
   pub fn length(self: &) u64 { k.length() }
-  pub fn feed(self: &mut, data: &Array[u8]) { k.update(data); }
-  pub fn update(self: &mut, data: &Array[u8]) { k.update(data); }
+  /// `update` under the name package streams' Digester asks for.
+  pub fn feed(self: &uni, data: &Array[u8]) { k.update(data); }
+  /// Takes more of the message.
+  pub fn update(self: &uni, data: &Array[u8]) { k.update(data); }
 
-  // The hash of everything taken; the hasher is left as it was
+  /// The hash of everything taken; the hasher is left as it was
   pub fn finish(self: &) Array[u8, 32] {
     let full = k.finish(32usize);
     var out = Array[u8, 32]() <- fill 0u8;
@@ -100,29 +109,35 @@ pub struct Sha3_256 {
   }
 }
 
-// A SHA3-512 hasher, the same shape as Sha3_256
+/// A SHA3-512 hasher, the same shape as Sha3_256
 pub struct Sha3_512 {
   k: Keccak;
 
+  /// A hasher that has taken nothing.
   pub fn make() Sha3_512 { Sha3_512(Keccak.make(72usize)) }
+  /// A hasher in exactly this one's state, which goes on to give what this one will.
   pub fn copyOf(self: &) Sha3_512 { Sha3_512(k.copyOf()) }
-  pub fn reset(self: &mut) { k.reset(); }
+  /// Back to a hasher that has taken nothing.
+  pub fn reset(self: &uni) { k.reset(); }
+  /// How many bytes the hasher has taken.
   pub fn length(self: &) u64 { k.length() }
-  pub fn feed(self: &mut, data: &Array[u8]) { k.update(data); }
-  pub fn update(self: &mut, data: &Array[u8]) { k.update(data); }
+  /// `update` under the name package streams' Digester asks for.
+  pub fn feed(self: &uni, data: &Array[u8]) { k.update(data); }
+  /// Takes more of the message.
+  pub fn update(self: &uni, data: &Array[u8]) { k.update(data); }
 
-  // The hash of everything taken; the hasher is left as it was
+  /// The hash of everything taken; the hasher is left as it was
   pub fn finish(self: &) Array[u8, 64] { k.finish(64usize) }
 }
 
-// Takes the SHA3-256 of a whole message
+/// Takes the SHA3-256 of a whole message
 pub fn sha3_256(data: &Array[u8]) Array[u8, 32] {
   var s = Sha3_256.make();
   s.update(data);
   s.finish()
 }
 
-// Takes the SHA3-512 of a whole message
+/// Takes the SHA3-512 of a whole message
 pub fn sha3_512(data: &Array[u8]) Array[u8, 64] {
   var s = Sha3_512.make();
   s.update(data);
@@ -131,7 +146,7 @@ pub fn sha3_512(data: &Array[u8]) Array[u8, 64] {
 
 // XORs 'count' blocks of 'rate' bytes that start at 'start' in 'data' into the
 // state, lane by lane (little-endian), running Keccak-f[1600] after each
-fn keccakAbsorb(st: &mut Array[u64, 25], data: &Array[u8], start: usize, rate: usize, count: usize) {
+fn keccakAbsorb(st: &uni Array[u64, 25], data: &Array[u8], start: usize, rate: usize, count: usize) {
   var at = start;
   var blk = 0usize;
   while blk < count {
@@ -155,7 +170,7 @@ fn keccakAbsorb(st: &mut Array[u64, 25], data: &Array[u8], start: usize, rate: u
 
 // The Keccak-f[1600] permutation: 24 rounds of theta, rho, pi, chi and iota.
 // The round constants, rotations and lane order are locals
-fn keccakF(st: &mut Array[u64, 25]) {
+fn keccakF(st: &uni Array[u64, 25]) {
   let rc: Array[u64, 24] = [
     0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808au64, 0x8000000080008000u64,
     0x000000000000808bu64, 0x0000000080000001u64, 0x8000000080008081u64, 0x8000000000008009u64,

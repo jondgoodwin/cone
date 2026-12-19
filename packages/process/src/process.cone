@@ -1,219 +1,411 @@
-// The process package: run another program and wait for it, synchronously,
-// with what it writes captured; and this program's own arguments and path.
-//
-//   mod build;
-//   import collections use *;
-//   import process;
-//   import time use Duration;
-//
-//   fn main() i32 {
-//     mut args = List[String]();
-//     args.push(String.from("conec"));
-//     args.push(String.from("-o"));
-//     args.push(String.from("build/debug"));
-//     args.push(String.from("app.conebuild"));
-//     match process.run(args.view(), process.Options(timeout: Duration.fromSeconds(60))) {
-//       case imm ok Ok {
-//         imm o = &ok;
-//         if o.timedOut { ... }                  // stopped after 60 s
-//         if o.exitCode != 0u32 { ... o.stderr.view() ... }
-//       }
-//       case imm e Err {
-//         imm m = String() <- e;                 // 'run conec: The system cannot find the file specified'
-//         ...
-//       }
-//     }
-//     0i32;
-//   }
-//
-// What it has:
-//
-//   process.run(args, opts, dir)  run args[0] with the rest as its arguments, in
-//                                 the folder 'dir' (a Path; none: the current one)
-//   process.runLine(line, opts, dir)  run a command line written out by hand
-//   process.Options               timeout, inherit, crashReport; each has a default
-//   process.Output                exitCode, timedOut, stdout, stderr, success()
-//   process.ProcessError          op, program, dir, code, String() <- e, notFound()
-//   process.commandLine(args)     the line 'run' hands Windows for args
-//   process.args()                this program's arguments, in UTF-8 (env.args())
-//   process.currentExe()          this program's executable, a Path
-//
-// Two systems run programs by two designs, and the package gives the same
-// interface over both; where they differ it is said below ('#if #os == .windows'
-// chooses, so only the target's calls are generated).
-//
-// **Paths.** A folder is a 'path' package 'Path': the working folder is the
-// last parameter of 'run' and 'runLine', a '&Path' that defaults to "", the
-// current folder ('process.run(args, Options(), "build")': a string literal
-// there is made a Path for the call, and a Path in a variable is lent, not given
-// away). It is a parameter, not a field of Options, since a field's default
-// must be a constant and a Path cannot be one (a parameter's default literal is
-// made at the call). The ProcessError holds the 'Path' it was given. The program and its arguments
-// are text, not paths: 'args' is a list of Strings, 'run' takes its program as
-// 'args[0]', which may be a bare name the system finds (see "Finding the
-// program"), and 'runLine' takes the line as a '&str'.
-//
-// **Running.** 'run' starts the program, waits until it ends, and answers
-// an Output. By default the child reads its standard input from NUL (/dev/null
-// on POSIX; it finds nothing there, never this program's keyboard), and what
-// it writes to its standard output and its standard error is captured, the
-// two kept apart, byte for byte: on Windows a C program's text mode writes
-// '\n' as '\r\n', and that is what comes back. Both are read at once, so a
-// child that writes a great deal to both never stalls on a full pipe. With
-// 'inherit: true' the child shares this program's standard input, output and
-// error instead, and nothing is captured: what 'congo run' wants. Flush what
-// this program has printed first ('stdio.printFlush()'), or the child's lines
-// come before it.
-//
-// A child shares this program's console, where it has one, so Ctrl+C
-// reaches both. From a program with no console, a console child is started
-// with CREATE_NO_WINDOW, so that no window opens for it. (On POSIX a child
-// has this program's terminal, and its process group unless it has a time
-// limit.)
-//
-// **The exit code is a value, not an error.** 'exitCode' is all 32 bits of
-// it, a u32: 0, 1, 255, or on Windows an NTSTATUS such as 3221225477
-// (0xC0000005, an access violation) or 3221226505 (0xC0000409), what a Cone
-// panic ends with there. On POSIX a program that exits answers its status, 0
-// to 255, and one a signal ended answers 128 plus the signal, as a shell
-// reports it (134 for abort, which a Cone panic ends in; 139 for a
-// segmentation fault). 'success()' is exit code 0 within the time. Go's 'Run' makes
-// a nonzero exit an error; here, as in Python's 'run' and Rust's 'output',
-// it is the answer, which the caller reads. An Err is only a program that
-// could not be started: none of that name, a folder that is not there, an
-// argument the system cannot be given.
-//
-// **The time limit.** With 'timeout', a Duration of the time package, above
-// zero, the child is stopped when that long has passed since it started
-// (measured on the time package's steady clock, and waited for in whole
-// milliseconds, rounded up), and so is every
-// program it has started and not yet seen end: on Windows it runs in a job
-// object of its own, and the whole job is ended; on POSIX it runs in a
-// process group of its own, and every process of the group is killed
-// (SIGKILL), those that left the group with it. The Output then says
-// 'timedOut', its exit code is 1, and what it wrote until then is kept. With
-// no limit nothing is put in a job or a group, and a program it starts that is still
-// running when it ends is left running, which a linker's helper may need to
-// be. A child that ends, though, while a program it started still holds its
-// output open has not finished writing: 'run' waits for that too, as Python's
-// does, which only a time limit cuts short.
-//
-// **A crash.** A child that crashes -- a Cone panic ends in a crash on
-// Windows, abort's fail-fast -- is handed by Windows to its crash reporting,
-// Windows Error Reporting, as any program's crash is. That holds the dying
-// child, and its executable locked, while it writes a report: a fifth of a
-// second on a quiet machine, and many seconds when many crash at once, since
-// one service handles them all (minutes, in two package runs of 4-5 Dec). A
-// run with no 'timeout' waits for all of it, since the child is alive till
-// then; one with a 'timeout' stops the child at its limit, held or not. A test runner, whose children panic on
-// purpose, wants none of that: with 'crashReport: false' the child runs as
-// this program's debuggee, so its crash comes here first, and ends the
-// child at once, with the exit code Windows would have given it (the
-// exception's own code: 3221226505 for a panic), and nothing is reported.
-// Nothing else changes for it: the exceptions it handles itself are its
-// own, the programs it starts are no debugger's, and its heap is the one it
-// would have had (Windows gives a program started under a debugger its
-// checking debug heap, so its environment has _NO_DEBUG_HEAP=1 added, where
-// that is not set already). Neither a job object's
-// DIE_ON_UNHANDLED_EXCEPTION nor an error mode keeps a fail-fast from Windows
-// Error Reporting; a debugger is what does. No other debugger can attach to
-// such a child. On POSIX a crash is a signal, which ends the child as the
-// answer says; what the system does besides is a core dump, which a crash
-// reporter (Ubuntu's apport) may take on, so with 'crashReport: false' the
-// child is started with core dumps off (the limit on their size is set to
-// zero around the start, and put back).
-//
-// **The environment.** The child inherits this program's environment as it
-// is when 'run' is called. Or give it an environment of its own, which
-// changes nothing of this program's: 'Options.env' lists variables (name and
-// value) the child has, each replacing the inherited one of that name;
-// 'removeEnv' lists names it is not given; 'clearEnv' makes it start from
-// nothing, so that it holds only what 'env' sets. The order is: this
-// program's (or nothing), minus 'removeEnv', then 'env'. The block handed to
-// the system is built for the child alone, with no call that sets a variable
-// here ('setenv', '_putenv'): on Windows a sorted, UTF-16 'lpEnvironment'
-// block, whose names match without regard to case (so 'PATH' replaces or
-// removes an inherited 'Path', and never sits beside it as a second entry;
-// only ASCII letters are folded, so a name beyond ASCII matches only the same
-// spelling, where Windows itself would also match its other case); on POSIX
-// an 'envp' array, whose names are exact. A name that is
-// empty, holds '=' or a NUL, or a value that holds a NUL, is refused
-// (ERROR_INVALID_PARAMETER, EINVAL); on Windows so is one that is not UTF-8
-// (ERROR_NO_UNICODE_TRANSLATION).
-//
-// **The child's input.** 'Options.input' is written to the child's standard
-// input, which is then closed: the child reads those bytes and then end of
-// input. It is written while the outputs are read, never before: on Windows
-// the write is an overlapped one, waited for in the same loop as the two
-// overlapped reads; on POSIX the descriptor is in the same poll as the two
-// outputs, written when the system says the pipe has room (in pieces that
-// fit without blocking). So a child that writes a megabyte before it has read
-// a byte, or that reads all before it writes, is never waiting on a program
-// that is waiting on it. A child that exits, or closes its input, before it
-// has read everything, ends the writing quietly (on POSIX with SIGPIPE held
-// back around each write). The time limit covers the writing too.
-//
-// **Arguments.** Windows hands a program one command line, and the program
-// splits it. 'run' writes args as the line that Windows' own splitter,
-// CommandLineToArgvW, and the C runtime's both read back as they were: an
-// argument with a space, a tab, a line break or a '"', or an empty one, in
-// double quotes, each '"' escaped with a backslash, and the backslashes
-// before a '"' doubled ('commandLine' shows the line). The program's name,
-// first, is read by a simpler rule, so it is quoted only when it holds a
-// space or a tab, and may not hold a '"' at all. Everything is UTF-8, and
-// goes to Windows as UTF-16; an argument that is not UTF-8 is refused
-// (ERROR_NO_UNICODE_TRANSLATION), as is one holding a NUL
-// (ERROR_INVALID_PARAMETER). A batch file ('.bat', '.cmd') is run by
-// cmd.exe, which reads its line by cmd's rules, not these: an argument from
-// outside the program is not safe on a batch file's line.
-//
-// On POSIX a program is given its arguments as a list, so 'run' does no
-// quoting: every string, a space, a quote, a line break or none at all, reaches
-// the child as it is (bytes; one holding a NUL byte, which ends a C string, is
-// refused), 'commandLine' is Windows' text and nothing 'run' reads there.
-//
-// 'runLine' hands Windows a line as it is written, for a program with rules
-// of its own: 'cmd /c' and what follows it, as Congo runs 'vcvars64.bat'. On
-// POSIX the line is the shell's: 'runLine' runs '/bin/sh -c' with it.
-//
-// **Finding the program.** As Windows' CreateProcessW finds it: a name with
-// no folder is looked for in the folder this program's executable is in,
-// then the current folder, then Windows' system folders, then each folder
-// on PATH, with '.exe' added when it has no extension. A relative path is
-// read from this program's current folder, never from 'dir'. On POSIX, as
-// 'execvp' does: a name with a '/' in it is a path, read from this program's
-// current folder (never from 'dir' either), and a name without one is looked
-// for in each folder on PATH.
-//
-// **Failure.** An Err holds a ProcessError: what was being done ('op'),
-// the program, the folder it was to start in, and the system's error number
-// ('code': on Windows GetLastError's, on POSIX errno's). Its text ('String() <- e') is
-// one line for a person, in the system's own words (on Windows in English
-// where it has them): 'run nosuch: The system cannot find the file
-// specified', 'run conec in build/x: The directory name is invalid'; on POSIX
-// 'run nosuch: No such file or directory'. 'notFound()' asks whether there was
-// no such program (on POSIX also true of a folder that is not there, as the
-// system gives ENOENT for both).
-//
-// **This program.** 'args()' is this program's own arguments, its name
-// first, in UTF-8 whatever the system's code page: it forwards to the env
-// package's 'args', which answers them (a program that only wants its
-// arguments imports env, not process). 'exit(code)' ends this program with
-// its output written (see it). 'currentExe()' is the path of this program's executable, a 'Path',
-// normalized, every separator '/' (on POSIX read from /proc/self/exe).
-//
-// **What differs by system.** The package's interface (a list of arguments, a
-// folder, a time limit; an exit code and two captured outputs) is not
-// Windows': it is what Go, Rust, Python, Zig and Odin each give. Its
-// insides differ, said here as plainly as can be. On Windows it is written over
-// kernel32 (CreateProcessW, named pipes read with overlapped I/O, a job
-// object, the debugging functions), with
-// nothing of ISO C or POSIX beneath it, since neither can start a program with its outputs apart, in a
-// folder, under a time limit. On POSIX it is posix_spawn with pipes read by
-// poll (a process group stopped by a signal, a working folder set by
-// posix_spawn's own file action, an argument list that needs no quoting, an
-// exit code of 0 to 255, and beside it in the Output the signal that ended the
-// child, if one did), with nothing of Windows'.
+//! The process package: run another program and wait for it, synchronously,
+//! with what it writes captured; and this program's own arguments and path.
+//!
+//! ```cone
+//! mod build;
+//! import stdio use *;
+//! import collections use *;
+//! import process;
+//! import time use Duration;
+//!
+//! fn main() i32 {
+//!   var args = List[String]();
+//!   args.push(String.from("conec"));
+//!   args.push(String.from("-o"));
+//!   args.push(String.from("build/debug"));
+//!   args.push(String.from("app.conebuild"));
+//!   match process.run(args.view(), process.Options(timeout: Duration.fromSeconds(60))) {
+//!     case let Ok(o) {
+//!       if o.timedOut { print <- "stopped after 60 s\n"; }
+//!       if o.exitCode != 0u32 { print <- o.stderr.view(); }
+//!     }
+//!     case let Err(e) {
+//!       print <- String() <- e, "\n";            // 'run conec: The system cannot find the file specified'
+//!     }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! What it has:
+//!
+//! ```text
+//! process.run(args, opts, dir)  run args[0] with the rest as its arguments, in
+//!                               the folder 'dir' (a Path; none: the current one)
+//! process.runLine(line, opts, dir)  run a command line written out by hand
+//! process.Options               timeout, inherit, crashReport; each has a default
+//! process.Output                exitCode, timedOut, stdout, stderr, success()
+//! process.ProcessError          op, program, dir, code, String() <- e, notFound()
+//! process.commandLine(args)     the line 'run' hands Windows for args
+//! process.args()                this program's arguments, in UTF-8 (env.args())
+//! process.currentExe()          this program's executable, a Path
+//! Options.watch                 a call 'run' makes just before it ends a child
+//! ```
+//!
+//! **Watching a child.** With `Options.watch: Some(&hook)`, `run` calls
+//! `hook(kind, process, pid, tid, words)` while the child is still whole, on the
+//! calling thread, just before it ends the child: kind 1 (Windows, a child run
+//! with `crashReport: false`, at the second-chance exception) or 2 (its time ran
+//! out). The hook may read the child (stacks, a minidump) and must not end it. Congo's
+//! hang and crash record (CONE_HANG_DIR) is built on it. Children from `launch` are not
+//! watched.
+//!
+//! Two systems run programs by two designs, and the package gives the same
+//! interface over both; where they differ it is said below (`#if #os == .windows`
+//! chooses, so only the target's calls are generated).
+//!
+//! **Paths.** A folder is a `path` package `Path`: the working folder is the
+//! last parameter of `run` and `runLine`, a `&Path` that defaults to "", the
+//! current folder (`process.run(args, Options(), "build")`: a string literal
+//! there is made a Path for the call, and a Path in a variable is lent, not given
+//! away). It is a parameter, not a field of Options, since a field's default
+//! must be a constant and a Path cannot be one (a parameter's default literal is
+//! made at the call). The ProcessError holds the `Path` it was given. The program and its arguments
+//! are text, not paths: `args` is a list of Strings, `run` takes its program as
+//! `args[0]`, which may be a bare name the system finds (see "Finding the
+//! program"), and `runLine` takes the line as a `&str`.
+//!
+//! **Running.** `run` starts the program, waits until it ends, and answers
+//! an Output. By default the child reads its standard input from NUL (/dev/null
+//! on POSIX; it finds nothing there, never this program's keyboard), and what
+//! it writes to its standard output and its standard error is captured, the
+//! two kept apart, byte for byte: on Windows a C program's text mode writes
+//! `\n` as `\r\n`, and that is what comes back. Both are read at once, so a
+//! child that writes a great deal to both never stalls on a full pipe. With
+//! `inherit: true` the child shares this program's standard input, output and
+//! error instead, and nothing is captured: what `congo run` wants. Flush what
+//! this program has printed first (`stdio.printFlush()`), or the child's lines
+//! come before it.
+//!
+//! A child shares this program's console, where it has one, so Ctrl+C
+//! reaches both. From a program with no console, a console child is started
+//! with CREATE_NO_WINDOW, so that no window opens for it. (On POSIX a child
+//! has this program's terminal, and its process group unless it has a time
+//! limit.)
+//!
+//! **The exit code is a value, not an error.** `exitCode` is all 32 bits of
+//! it, a u32: 0, 1, 255, or on Windows an NTSTATUS such as 3221225477
+//! (0xC0000005, an access violation) or 3221226505 (0xC0000409), what a Cone
+//! panic ends with there. On POSIX a program that exits answers its status, 0
+//! to 255, and one a signal ended answers 128 plus the signal, as a shell
+//! reports it (134 for abort, which a Cone panic ends in; 139 for a
+//! segmentation fault). `success()` is exit code 0 within the time. Go's `Run` makes
+//! a nonzero exit an error; here, as in Python's `run` and Rust's `output`,
+//! it is the answer, which the caller reads. An Err is only a program that
+//! could not be started: none of that name, a folder that is not there, an
+//! argument the system cannot be given.
+//!
+//! **The time limit.** With `timeout`, a Duration of the time package, above
+//! zero, the child is stopped when that long has passed since it started
+//! (measured on the time package's steady clock, and waited for in whole
+//! milliseconds, rounded up), and so is every
+//! program it has started and not yet seen end: on Windows it runs in a job
+//! object of its own, and the whole job is ended; on POSIX it runs in a
+//! process group of its own, and every process of the group is killed
+//! (SIGKILL), those that left the group with it. The Output then says
+//! `timedOut`, its exit code is 1, and what it wrote until then is kept. With
+//! no limit nothing is put in a job or a group, and a program it starts that is still
+//! running when it ends is left running, which a linker's helper may need to
+//! be. A child that ends, though, while a program it started still holds its
+//! output open has not finished writing: `run` waits for that too, as Python's
+//! does, which only a time limit cuts short.
+//!
+//! **A crash.** A child that crashes -- a Cone panic ends in a crash on
+//! Windows, abort's fail-fast -- is handed by Windows to its crash reporting,
+//! Windows Error Reporting, as any program's crash is. That holds the dying
+//! child, and its executable locked, while it writes a report: a fifth of a
+//! second on a quiet machine, and many seconds when many crash at once, since
+//! one service handles them all (minutes, in two package runs of 4-5 Dec). A
+//! run with no `timeout` waits for all of it, since the child is alive till
+//! then; one with a `timeout` stops the child at its limit, held or not. A test runner, whose children panic on
+//! purpose, wants none of that: with `crashReport: false` the child runs as
+//! this program's debuggee, so its crash comes here first, and ends the
+//! child at once, with the exit code Windows would have given it (the
+//! exception's own code: 3221226505 for a panic), and nothing is reported.
+//! Nothing else changes for it: the exceptions it handles itself are its
+//! own, the programs it starts are no debugger's, and its heap is the one it
+//! would have had (Windows gives a program started under a debugger its
+//! checking debug heap, so its environment has _NO_DEBUG_HEAP=1 added, where
+//! that is not set already). Neither a job object's
+//! DIE_ON_UNHANDLED_EXCEPTION nor an error mode keeps a fail-fast from Windows
+//! Error Reporting; a debugger is what does. No other debugger can attach to
+//! such a child. On POSIX a crash is a signal, which ends the child as the
+//! answer says; what the system does besides is a core dump, which a crash
+//! reporter (Ubuntu's apport) may take on, so with `crashReport: false` the
+//! child is started with core dumps off (the limit on their size is set to
+//! zero around the start, and put back).
+//!
+//! **The environment.** The child inherits this program's environment as it
+//! is when `run` is called. Or give it an environment of its own, which
+//! changes nothing of this program's: `Options.env` lists variables (name and
+//! value) the child has, each replacing the inherited one of that name;
+//! `removeEnv` lists names it is not given; `clearEnv` makes it start from
+//! nothing, so that it holds only what `env` sets. The order is: this
+//! program's (or nothing), minus `removeEnv`, then `env`. The block handed to
+//! the system is built for the child alone, with no call that sets a variable
+//! here (`setenv`, `_putenv`): on Windows a sorted, UTF-16 `lpEnvironment`
+//! block, whose names match without regard to case (so `PATH` replaces or
+//! removes an inherited `Path`, and never sits beside it as a second entry;
+//! only ASCII letters are folded, so a name beyond ASCII matches only the same
+//! spelling, where Windows itself would also match its other case); on POSIX
+//! an `envp` array, whose names are exact. A name that is
+//! empty, holds `=` or a NUL, or a value that holds a NUL, is refused
+//! (ERROR_INVALID_PARAMETER, EINVAL); on Windows so is one that is not UTF-8
+//! (ERROR_NO_UNICODE_TRANSLATION).
+//!
+//! **The child's input.** `Options.input` is written to the child's standard
+//! input, which is then closed: the child reads those bytes and then end of
+//! input. It is written while the outputs are read, never before: on Windows
+//! the write is an overlapped one, waited for in the same loop as the two
+//! overlapped reads; on POSIX the descriptor is in the same poll as the two
+//! outputs, written when the system says the pipe has room (in pieces that
+//! fit without blocking). So a child that writes a megabyte before it has read
+//! a byte, or that reads all before it writes, is never waiting on a program
+//! that is waiting on it. A child that exits, or closes its input, before it
+//! has read everything, ends the writing quietly (on POSIX with SIGPIPE held
+//! back around each write). The time limit covers the writing too.
+//!
+//! **Arguments.** Windows hands a program one command line, and the program
+//! splits it. `run` writes args as the line that Windows' own splitter,
+//! CommandLineToArgvW, and the C runtime's both read back as they were: an
+//! argument with a space, a tab, a line break or a `"`, or an empty one, in
+//! double quotes, each `"` escaped with a backslash, and the backslashes
+//! before a `"` doubled (`commandLine` shows the line). The program's name,
+//! first, is read by a simpler rule, so it is quoted only when it holds a
+//! space or a tab, and may not hold a `"` at all. Everything is UTF-8, and
+//! goes to Windows as UTF-16; an argument that is not UTF-8 is refused
+//! (ERROR_NO_UNICODE_TRANSLATION), as is one holding a NUL
+//! (ERROR_INVALID_PARAMETER). A batch file (`.bat`, `.cmd`) is run by
+//! cmd.exe, which reads its line by cmd's rules, not these: an argument from
+//! outside the program is not safe on a batch file's line.
+//!
+//! On POSIX a program is given its arguments as a list, so `run` does no
+//! quoting: every string, a space, a quote, a line break or none at all, reaches
+//! the child as it is (bytes; one holding a NUL byte, which ends a C string, is
+//! refused), `commandLine` is Windows' text and nothing `run` reads there.
+//!
+//! `runLine` hands Windows a line as it is written, for a program with rules
+//! of its own: `cmd /c` and what follows it, as Congo runs `vcvars64.bat`. On
+//! POSIX the line is the shell's: `runLine` runs `/bin/sh -c` with it.
+//!
+//! **Finding the program.** As Windows' CreateProcessW finds it: a name with
+//! no folder is looked for in the folder this program's executable is in,
+//! then the current folder, then Windows' system folders, then each folder
+//! on PATH, with `.exe` added when it has no extension. A relative path is
+//! read from this program's current folder, never from `dir`. On POSIX, as
+//! `execvp` does: a name with a `/` in it is a path, read from this program's
+//! current folder (never from `dir` either), and a name without one is looked
+//! for in each folder on PATH.
+//!
+//! **Failure.** An Err holds a ProcessError: what was being done (`op`),
+//! the program, the folder it was to start in, and the system's error number
+//! (`code`: on Windows GetLastError's, on POSIX errno's). Its text (`String() <- e`) is
+//! one line for a person, in the system's own words (on Windows in English
+//! where it has them): 'run nosuch: The system cannot find the file
+//! specified', `run conec in build/x: The directory name is invalid`; on POSIX
+//! `run nosuch: No such file or directory`. `notFound()` asks whether there was
+//! no such program (on POSIX also true of a folder that is not there, as the
+//! system gives ENOENT for both).
+//!
+//! **This program.** `args()` is this program's own arguments, its name
+//! first, in UTF-8 whatever the system's code page: it forwards to the env
+//! package's `args`, which answers them (a program that only wants its
+//! arguments imports env, not process). `exit(code)` ends this program with
+//! its output written (see it). `currentExe()` is the path of this program's executable, a `Path`,
+//! normalized, every separator `/` (on POSIX read from /proc/self/exe).
+//!
+//! **What differs by system.** The package's interface (a list of arguments, a
+//! folder, a time limit; an exit code and two captured outputs) is not
+//! Windows': it is what Go, Rust, Python, Zig and Odin each give. Its
+//! insides differ, said here as plainly as can be. On Windows it is written over
+//! kernel32 (CreateProcessW, named pipes read with overlapped I/O, a job
+//! object, the debugging functions), with
+//! nothing of ISO C or POSIX beneath it, since neither can start a program with its outputs apart, in a
+//! folder, under a time limit. On POSIX it is posix_spawn with pipes read by
+//! poll (a process group stopped by a signal, a working folder set by
+//! posix_spawn's own file action, an argument list that needs no quoting, an
+//! exit code of 0 to 255, and beside it in the Output the signal that ended the
+//! child, if one did), with nothing of Windows'.
+//!
+//! ## The Output
+//!
+//! `Output` holds `exitCode` (a u32, see above), `signal`, `timedOut`, `stdout`
+//! and `stderr` (two Strings, kept apart, empty when the child inherited them) and
+//! `success()`. On POSIX `signal` is the signal that ended the child, when one
+//! did (6 for abort, 9 for SIGKILL), else 0, and it is always 0 on Windows. A
+//! child killed by signal 9 has exit code 137, as one that exits 137 does: `signal`
+//! tells them apart. `args` is a `&Array[String]`, a `List[String]`'s `view()`;
+//! `opts` and `dir` have defaults, so `process.run(list.view())` is a whole call.
+//!
+//! ## Options
+//!
+//! An Options is built with named fields, each with a default:
+//! `process.Options(timeout: Duration.fromSeconds(60), inherit: true)`.
+//!
+//! ```text
+//! timeout      a Duration; above zero, the child is stopped when it has passed.
+//!              Zero (the default) waits as long as it runs
+//! inherit      false; true shares this program's input, output and error
+//! crashReport  true; false ends a crashing child here at once (see "A crash")
+//! input        Some(iobuf.Bytes), None by default: bytes, not text, written to the
+//!              child's standard input, which is then closed
+//! env          Some(vars): process.EnvVar(name, value) in an EnvVars (env.vars()
+//!              is one); each replaces the inherited variable of its name, or adds
+//!              one. A name given twice is the last one's
+//! removeEnv    Some(names), a List[String]: names the child is not given, applied
+//!              before env; a name it has not is no error
+//! clearEnv     true: the child starts from an empty environment
+//! stdin        for launch: a pipe for the child's input (Child.takeStdin)
+//! watch        see "Watching a child"
+//! ```
+//!
+//! `input` is used by `run` and `runLine`; `launch` ignores it (it has `stdin` and
+//! `takeStdin`), as does a call where `inherit` is true.
+//!
+//! ## An example: run and its answer
+//!
+//! This program is its own child: started with "child" as its first argument it
+//! writes to both streams and exits with code 3, and the parent finds its own
+//! executable with `currentExe`.
+//!
+//! ```text
+//! fn child() i32 {
+//!   printStr("to standard output\n");
+//!   eprintStr("to standard error\n");
+//!   3i32
+//! }
+//!
+//! fn main() i32 {
+//!   let mine = process.args();
+//!   if mine.len() > 1usize && mine[1usize].equals("child") { return child(); }
+//!
+//!   var args = List[String]();
+//!   match process.currentExe() {
+//!     case let Ok(exe) { args.push(String.from(exe.view())); }
+//!     case is Err { return 1i32; }
+//!   }
+//!   args.push(String.from("child"));
+//!
+//!   match process.run(args.view()) {
+//!     case let Ok(o) {
+//!       // print o.exitCode, o.success(), o.timedOut, o.stdout.trim(), o.stderr.trim()
+//!     }
+//!     case let Err(e) { ... String() <- e ... return 1i32; }
+//!   }
+//!
+//!   // A program that cannot be started is the Err
+//!   var missing = List[String]();
+//!   missing.push(String.from("no-such-program-anywhere"));
+//!   match process.run(missing.view()) {
+//!     case let Err(e) { ... String() <- e, e.notFound(), e.code ... }
+//!     case is Ok { ... }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! It prints (on Windows):
+//!
+//! ```text
+//! exit code 3, success no, timed out no
+//! stdout: to standard output
+//! stderr: to standard error
+//! run no-such-program-anywhere: The system cannot find the file specified
+//! notFound: yes, code 2
+//! ```
+//!
+//! ## An example: folder, environment, time limit, inherit
+//!
+//! A child prints its current folder's name and the variable `GREETING` (or
+//! `<none>`), or else writes a line, flushes and sleeps ten seconds. The parent
+//! runs it in a folder of its own with the variable set, then without either,
+//! then in a folder that is not there, then the sleeper under a time limit, then
+//! with `inherit`:
+//!
+//! ```text
+//! env.set("GREETING", "hello from the parent");
+//! match process.run(inFolder.view(), process.Options(), "scratch-options") { ... }
+//! env.unset("GREETING");
+//! match process.run(inFolder.view()) { ... }
+//! match process.run(inFolder.view(), process.Options(), "scratch-options/missing") { ... }
+//! match process.run(sleeper.view(), process.Options(timeout: Duration.fromMillis(300))) { ... }
+//! printFlush();
+//! match process.run(shared.view(), process.Options(inherit: true)) { ... }
+//! ```
+//!
+//! It prints (the third line starts with the path of the program's own
+//! executable, shortened here):
+//!
+//! ```text
+//! child says: scratch-options hello from the parent
+//! child says: cone-probes-docs4-2026-10-11 <none>
+//! run C:/.../runoptions.exe in scratch-options/missing: The directory name is invalid
+//! timed out yes, exit code 1, success no, wrote: going to sleep
+//! child, sharing this output:
+//! cone-probes-docs4-2026-10-11 <none>
+//! captured nothing: yes
+//! ```
+//!
+//! On POSIX a working folder that is not there or not a folder fails with ENOENT
+//! or ENOTDIR before anything is started.
+//!
+//! ## The watch hook
+//!
+//! With kind 1, `tid` is the crashing thread and `words` the debug event's
+//! exception words; with kind 2, `tid` is 0 and `words` null. `process` is the
+//! child's handle (Windows) or pid (POSIX).
+//!
+//! ## Arguments: an example
+//!
+//! `process.commandLine(args)` answers the line as a String, so a program can
+//! show what `run` will hand Windows. An argument that is not UTF-8 is refused
+//! (error 1113), as is one holding a NUL (error 87); an empty `args`, or a
+//! program name holding a `"`, is refused too (on POSIX a NUL, or an empty `args`,
+//! is refused with EINVAL). `runLine` takes the same Options and folder, and
+//! answers the same.
+//!
+//! ```text
+//! args:  tool, plain, two words, say "hi", (empty), C:\dir with space\
+//! line: tool plain "two words" "say \"hi\"" "" "C:\dir with space\\"
+//! child read: [plain][two words][say "hi"][][C:\dir with space\]
+//!
+//! process.runLine("cmd /c echo hello from cmd")
+//! runLine: hello from cmd
+//! ```
+//!
+//! ## The error
+//!
+//! An Err from `run`, `runLine` or `currentExe` holds a ProcessError:
+//!
+//! ```text
+//! op       the function that failed: "run", "runLine", "currentExe"
+//! program  the program, as run was given it (runLine's whole line)
+//! dir      the Path of the working folder it was to start in, or ""
+//! code     the system's error number, a u32 (GetLastError's, or errno's: ENOENT 2,
+//!          ENOTDIR 20, EINVAL 22, ...)
+//! ```
+//!
+//! The package names the Windows codes it gives or reads: `process.errorFileNotFound`
+//! (2), `errorPathNotFound` (3), `errorInvalidParameter` (87), `errorInvalidName`
+//! (123), `errorDirectory` (267) and `errorNoUnicodeTranslation` (1113). A code the
+//! system has no text for is told as its kind and number ('other, OS error 12345').
+//! `notFound()` is true for no such program (or no folder on its path):
+//! ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND, on POSIX ENOENT.
+//!
+//! ## This program: an example
+//!
+//! `process.currentExe()` answers a `Result[Path, ProcessError]`. `args()` is a
+//! `List[String]`; `main`'s argv loses whatever the code page cannot hold, `args()`
+//! does not.
+//!
+//! ```text
+//! // run with: first "second arg" é
+//! count: 4
+//! argument 1: first
+//! argument 2: second arg
+//! argument 3: é
+//! running myargs.exe (absolute: yes)
+//! ```
 
 mod process;
 
@@ -234,46 +426,77 @@ import stdio use print, eprint;
 // ---------------------------------------------------------------------------
 
 struct SecurityAttributes {
+  /// The size of this structure in bytes, which Windows requires to be set.
   pub nLength: u32;
+  /// The security descriptor for the new object, or null for the default one.
   pub lpSecurityDescriptor: *u8;
+  /// Nonzero when a child process may inherit the handle made with these attributes.
   pub bInheritHandle: i32;
 }
 
 // STARTUPINFOEXW: STARTUPINFOW and the attribute list after it
 struct StartupInfoEx {
+  /// The size of this structure in bytes.
   pub cb: u32;
+  /// Reserved by Windows; null.
   pub lpReserved: *u16;
+  /// The desktop (or window station and desktop) for the new process; null for the parent's.
   pub lpDesktop: *u16;
+  /// The title of a new console window; null for the program's file name.
   pub lpTitle: *u16;
+  /// The x offset, in pixels, of a new window; used only with STARTF_USEPOSITION in `dwFlags`.
   pub dwX: u32;
+  /// The y offset, in pixels, of a new window; used only with STARTF_USEPOSITION in `dwFlags`.
   pub dwY: u32;
+  /// The width, in pixels, of a new window; used only with STARTF_USESIZE in `dwFlags`.
   pub dwXSize: u32;
+  /// The height, in pixels, of a new window; used only with STARTF_USESIZE in `dwFlags`.
   pub dwYSize: u32;
+  /// The width, in character columns, of a new console's screen buffer; used only with STARTF_USECOUNTCHARS.
   pub dwXCountChars: u32;
+  /// The height, in character rows, of a new console's screen buffer; used only with STARTF_USECOUNTCHARS.
   pub dwYCountChars: u32;
+  /// The initial text and background colors of a new console; used only with STARTF_USEFILLATTRIBUTE.
   pub dwFillAttribute: u32;
+  /// The STARTF_ bits that say which of the other fields are used; the package sets STARTF_USESTDHANDLES.
   pub dwFlags: u32;
+  /// How a new window is shown (an SW_ value); used only with STARTF_USESHOWWINDOW in `dwFlags`.
   pub wShowWindow: u16;
+  /// Reserved by the C runtime; 0.
   pub cbReserved2: u16;
+  /// Reserved by the C runtime; null.
   pub lpReserved2: *u8;
+  /// The handle the child gets as its standard input; used only with STARTF_USESTDHANDLES in `dwFlags`.
   pub hStdInput: usize;
+  /// The handle the child gets as its standard output; used only with STARTF_USESTDHANDLES in `dwFlags`.
   pub hStdOutput: usize;
+  /// The handle the child gets as its standard error; used only with STARTF_USESTDHANDLES in `dwFlags`.
   pub hStdError: usize;
+  /// The attribute list (InitializeProcThreadAttributeList) that limits which handles the child inherits.
   pub lpAttributeList: *u8;
 }
 
 struct ProcessInformation {
+  /// The handle of the new process.
   pub hProcess: usize;
+  /// The handle of the new process's first thread.
   pub hThread: usize;
+  /// The id of the new process.
   pub dwProcessId: u32;
+  /// The id of the new process's first thread.
   pub dwThreadId: u32;
 }
 
 struct Overlapped {
+  /// Reserved for the system (the status of the I/O); the package sets it to 0 before each call.
   pub internal: usize;
+  /// Reserved for the system (the bytes transferred); the package sets it to 0 before each call.
   pub internalHigh: usize;
+  /// The low 32 bits of the file position of the I/O; 0 for a pipe.
   pub offset: u32;
+  /// The high 32 bits of the file position of the I/O; 0 for a pipe.
   pub offsetHigh: u32;
+  /// The event Windows signals when the I/O has finished.
   pub hEvent: usize;
 }
 
@@ -281,9 +504,13 @@ struct Overlapped {
 // exception's code is the low half of word 0, and dwFirstChance the low half
 // of word 19, after the 152-byte EXCEPTION_RECORD; a file handle is word 0
 struct DebugEvent {
+  /// The kind of event, one of the `...DebugEvent` constants (EXCEPTION_DEBUG_EVENT and so on).
   pub code: u32;
+  /// The id of the process the event came from.
   pub pid: u32;
+  /// The id of the thread the event came from.
   pub tid: u32;
+  /// The event's union as 20 words; what they hold depends on `code`, as the note above says.
   pub u: Array[u64, 20];
 }
 
@@ -372,13 +599,18 @@ const dbgNotHandled = 0x80010001u32;             // DBG_EXCEPTION_NOT_HANDLED
 const statusBreakpoint = 0x80000003u32;          // STATUS_BREAKPOINT
 const debugSlice = 10u32;                        // ms waited at a time, between a debuggee's events
 
-// Windows' error numbers the package gives or reads
+/// Windows' error numbers the package gives or reads.
 pub const errorFileNotFound = 2u32;              // ERROR_FILE_NOT_FOUND
-pub const errorPathNotFound = 3u32;              // ERROR_PATH_NOT_FOUND
-pub const errorInvalidParameter = 87u32;         // ERROR_INVALID_PARAMETER
-pub const errorInvalidName = 123u32;             // ERROR_INVALID_NAME
-pub const errorDirectory = 267u32;               // ERROR_DIRECTORY
-pub const errorNoUnicodeTranslation = 1113u32;   // ERROR_NO_UNICODE_TRANSLATION
+/// ERROR_PATH_NOT_FOUND.
+pub const errorPathNotFound = 3u32;
+/// ERROR_INVALID_PARAMETER.
+pub const errorInvalidParameter = 87u32;
+/// ERROR_INVALID_NAME.
+pub const errorInvalidName = 123u32;
+/// ERROR_DIRECTORY.
+pub const errorDirectory = 267u32;
+/// ERROR_NO_UNICODE_TRANSLATION.
+pub const errorNoUnicodeTranslation = 1113u32;
 const errorBrokenPipe = 109u32;                  // ERROR_BROKEN_PIPE
 const errorIoPending = 997u32;                   // ERROR_IO_PENDING
 
@@ -389,14 +621,19 @@ const errorIoPending = 997u32;                   // ERROR_IO_PENDING
 
 // struct pollfd: a file descriptor, the events asked for and those that came
 struct PollFd {
+  /// The file descriptor to watch.
   pub fd: i32;
+  /// The events asked for (POLLIN and so on).
   pub events: i16;
+  /// The events that came, set by `poll`.
   pub revents: i16;
 }
 
 // struct rlimit: a soft and a hard limit
 struct RLimit {
+  /// The limit in force (rlim_cur); a process may raise it up to `hard`.
   pub soft: u64;
+  /// The ceiling `soft` may be raised to (rlim_max).
   pub hard: u64;
 }
 
@@ -449,20 +686,20 @@ const limitCore = 4i32;                    // RLIMIT_CORE
 // Failure
 // ---------------------------------------------------------------------------
 
-// Why a program could not be run, or a question about this one not answered
+/// Why a program could not be run, or a question about this one not answered.
 pub struct ProcessError is Error {
-  // The function that failed: "run", "runLine", "currentExe"
+  /// The function that failed: "run", "runLine", "currentExe"
   pub op: String;
-  // The program, as 'run' was given it ('runLine''s whole line)
+  /// The program, as `run` was given it ('runLine''s whole line)
   pub program: String;
-  // The working folder it was to start in, or "" for this program's own
+  /// The working folder it was to start in, or "" for this program's own.
   pub dir: Path;
-  // The system's error number: on Windows GetLastError's (errorFileNotFound,
-  // errorDirectory, ...), on POSIX errno's (ENOENT, ...)
+  /// The system's error number: on Windows GetLastError's (errorFileNotFound,
+  /// errorDirectory, ...), on POSIX errno's (ENOENT, ...)
   pub code: u32;
 
-  // One line for a person: 'run nosuch: The system cannot find the file
-  // specified', or 'run conec in build/x: The directory name is invalid'
+  /// One line for a person: 'run nosuch: The system cannot find the file
+  /// specified', or `run conec in build/x: The directory name is invalid`
   pub fn toText(self: &, out: &uni TextOut) {
     out <- op.view();
     if !program.isEmpty() { out <- " ", program.view(); }
@@ -479,8 +716,8 @@ pub struct ProcessError is Error {
     }
   }
 
-  // Whether it failed because there is no such program (or no folder on its
-  // path), ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND; on POSIX ENOENT
+  /// Whether it failed because there is no such program (or no folder on its
+  /// path), ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND; on POSIX ENOENT.
   pub fn notFound(self: &) bool {
     #if #os == .windows {code == errorFileNotFound || code == errorPathNotFound} #else {code == errnoNoEntry}
   }
@@ -636,9 +873,9 @@ fn quoteProgram(out: &uni String, p: &Array[u8]) {
   out.appendByte('"');
 }
 
-// The command line 'run' hands Windows for args: the program, then each
-// argument, quoted where it must be, one space between them. A program
-// holding a '"' cannot be written, and is written as it is.
+/// The command line `run` hands Windows for args: the program, then each
+/// argument, quoted where it must be, one space between them. A program
+/// holding a `"` cannot be written, and is written as it is.
 pub fn commandLine(args: &Array[String]) String {
   var out = String();
   var i = 0usize;
@@ -798,73 +1035,97 @@ fn hasEntry(entries: &List[String], name: &Array[u8]) bool {
 // Running
 // ---------------------------------------------------------------------------
 
-// How to run a program; each has a default
+/// How to run a program; each has a default.
 pub struct Options {
-  // Stop it, and every program it started, once this has passed; zero (or
-  // less) waits as long as it runs
+  /// Stop it, and every program it started, once this has passed; zero (or
+  /// less) waits as long as it runs.
   pub timeout: time.Duration = time.Duration();
-  // Share this program's standard input, output and error rather than
-  // reading from NUL and capturing what it writes
+  /// Share this program's standard input, output and error rather than
+  /// reading from NUL and capturing what it writes.
   pub inherit: bool = false;
-  // Let a crash, a panic's among them, go to the system's crash reporting,
-  // as any program's does; false ends it here at once, with the exit code
-  // the crash gives, and reports nothing (below, "A crash")
+  /// Let a crash, a panic's among them, go to the system's crash reporting,
+  /// as any program's does; false ends it here at once, with the exit code
+  /// the crash gives, and reports nothing (below, "A crash")
   pub crashReport: bool = true;
-  // For 'launch': give the child a pipe for its standard input, our end to be taken with 'Child.takeStdin'; false
-  // leaves it reading from NUL (/dev/null). Ignored by 'run' and 'runLine', and where 'inherit' is true (the child
-  // then shares this program's standard input)
+  /// For `launch`: give the child a pipe for its standard input, our end to be taken with `Child.takeStdin`; false
+  /// leaves it reading from NUL (/dev/null). Ignored by `run` and `runLine`, and where `inherit` is true (the child
+  /// then shares this program's standard input)
   pub stdin: bool = false;
-  // Bytes for the child's standard input, written to it and then closed, whatever the child reads or writes meanwhile
-  // (above, "The child's input"); None, the default, leaves it reading from NUL (/dev/null). A child's standard input
-  // is a byte stream, so these are bytes, not text: iobuf.Bytes, read-only and shared (Sendable, so an Options can
-  // cross to another thread and be reused across runs); text goes in as its bytes. Used by 'run' and 'runLine';
-  // ignored by 'launch', which has 'stdin' and 'Child.takeStdin', and where 'inherit' is true
+  /// Bytes for the child's standard input, written to it and then closed, whatever the child reads or writes meanwhile
+  /// (above, "The child's input"); None, the default, leaves it reading from NUL (/dev/null).
+  ///
+  /// A child's standard input
+  /// is a byte stream, so these are bytes, not text: iobuf.Bytes, read-only and shared (Sendable, so an Options can
+  /// cross to another thread and be reused across runs); text goes in as its bytes. Used by `run` and `runLine`;
+  /// ignored by `launch`, which has `stdin` and `Child.takeStdin`, and where `inherit` is true.
   pub input: Option[iobuf.Bytes] = None;
-  // Variables the child has beyond this program's, or instead of them: each replaces the one of that name this
-  // program's environment has, if any (above, "The environment"). The child's environment only: this program's is
-  // never changed
+  /// Variables the child has beyond this program's, or instead of them: each replaces the one of that name this
+  /// program's environment has, if any (above, "The environment"). The child's environment only: this program's is
+  /// never changed.
   pub env: Option[EnvVars] = None;
-  // Names of variables the child is not given, though this program has them; one it has not is no error. Applied
-  // before 'env', so a name in both is the one 'env' sets
+  /// Names of variables the child is not given, though this program has them; one it has not is no error. Applied
+  /// before `env`, so a name in both is the one `env` sets.
   pub removeEnv: Option[List[String]] = None;
-  // Start the child's environment empty, rather than from this program's: it holds then only what 'env' sets
+  /// Start the child's environment empty, rather than from this program's: it holds then only what `env` sets.
   pub clearEnv: bool = false;
+  /// A call `run` makes while a child it is about to end is still whole, so a supervisor (a test runner, a
+  /// crash recorder) can look at it first: read its threads' stacks, write a minidump. None calls nothing.
+  /// `run` only; children from `launch` are not watched.
+  ///
+  /// The call is `watch(kind, process, pid, tid, words)`, made on the thread that called `run`, just before the
+  /// child is ended; it must not end the child itself. `kind` is 1 (Windows only, and only for a child run with
+  /// `crashReport: false`) when the child hit a second-chance exception: `tid` is the thread it came in on and
+  /// `words` points at the 20 words of the debug event's union (the exception's code, flags, record and address,
+  /// its parameter count and first parameters). `kind` is 2 when the child's time ran out: `tid` is 0 and `words`
+  /// null. `process` is the child's process handle (Windows; PROCESS_ALL_ACCESS) or its pid (POSIX), and `pid` is
+  /// its id.
+  pub watch: Option[&fn(kind: u32, process: usize, pid: u32, tid: u32, words: *u64)] = None;
 }
 
-// One variable for a child's environment: a name and its value, both UTF-8
-pub struct EnvVar {
-  pub name: String;
-  pub value: String;
+// Tell the watcher, if there is one, that the child is about to be stopped for its time
+fn notifyTime(opts: &Options, process: usize, pid: u32) {
+  match opts.watch {
+    case let Some(f) { f(2u32, process, pid, 0u32, null); }
+    case is None {}
+  }
 }
 
-// The variables a child is given (Options.env)
-pub alias EnvVars = List[EnvVar];
+/// One variable for a child's environment: a name and its value, both UTF-8
+/// (the type is the env package's, so that env.vars() is what Options.env takes)
+pub alias EnvVar = env.EnvVar;
 
-// What a run gives back
+/// The variables a child is given (Options.env)
+pub alias EnvVars = env.EnvVars;
+
+/// What a run gives back.
 pub struct Output {
-  // Its exit code, all 32 bits: 0, 1, 255, or 3221226505 (0xC0000409),
-  // what a Cone panic exits with on Windows
+  /// Its exit code, all 32 bits: 0, 1, 255, or 3221226505 (0xC0000409),
+  /// what a Cone panic exits with on Windows.
   pub exitCode: u32;
-  // The signal that ended it, on POSIX, when one did (9 for SIGKILL, 6 for
-  // abort's SIGABRT), else 0; always 0 on Windows. A child killed by signal 9
-  // has exit code 137, as one that exits 137 does: this tells them apart
+  /// The signal that ended it, on POSIX, when one did (9 for SIGKILL, 6 for
+  /// abort's SIGABRT), else 0; always 0 on Windows. A child killed by signal 9
+  /// has exit code 137, as one that exits 137 does: this tells them apart.
   pub signal: u32;
-  // Whether it was stopped because its time ran out; its exit code is then 1
+  /// Whether it was stopped because its time ran out; its exit code is then 1.
   pub timedOut: bool;
-  // What it wrote to its standard output and its standard error, apart,
-  // byte for byte; empty when it inherited them
+  /// What it wrote to its standard output and its standard error, apart,
+  /// byte for byte; empty when it inherited them.
   pub stdout: String;
+  /// What it wrote to its standard error, apart from its standard output, byte for byte; empty when it
+  /// inherited it.
   pub stderr: String;
 
-  // It finished in time, with exit code 0
+  /// It finished in time, with exit code 0.
   pub fn success(self: &) bool { exitCode == 0u32 && !timedOut }
 }
 
-// Run a program and wait for it: args[0] is the program, the rest its
-// arguments. Its exit code is in the Output, whatever it is; an Err is a
-// program that could not be started. It starts in 'dir', a Path lent or a
-// string literal (made one for the call), or in this program's current folder
-// when 'dir' is left out or empty.
+/// Run a program and wait for it: args[0] is the program, the rest its
+/// arguments.
+///
+/// Its exit code is in the Output, whatever it is; an Err is a
+/// program that could not be started. It starts in `dir`, a Path lent or a
+/// string literal (made one for the call), or in this program's current folder
+/// when `dir` is left out or empty.
 pub fn run(args: &Array[String], opts: Options = Options(), dir: &Path = "") Result[Output, ProcessError] {
   if args.len == 0usize {
     return Err[Output, ProcessError](failure("run", "", dir, invalidParameter()));
@@ -892,9 +1153,9 @@ pub fn run(args: &Array[String], opts: Options = Options(), dir: &Path = "") Res
   }
 }
 
-// Run a command line as it is, for a program that reads its own line by
-// rules of its own, as 'cmd /c' does (on POSIX, the shell's: '/bin/sh -c');
-// otherwise as 'run'
+/// Run a command line as it is, for a program that reads its own line by
+/// rules of its own, as `cmd /c` does (on POSIX, the shell's: `/bin/sh -c`);
+/// otherwise as `run`
 pub fn runLine(line: &str, opts: Options = Options(), dir: &Path = "") Result[Output, ProcessError] {
   if hasByte(line, 0u8) {
     return Err[Output, ProcessError](failure("runLine", line, dir, invalidParameter()));
@@ -989,17 +1250,17 @@ fn endClose(h: usize) {
   #if #os == .windows { closeIf(h); } #else { closeFd(i32.from(h)); }
 }
 
-// The child's standard output, our end of it: it owns the operating system's value (an OVERLAPPED named-pipe HANDLE on
-// Windows, a blocking descriptor on Linux) and closes it when dropped. To feed it to a loop, 'intoRaw' gives the number
-// away (aio's 'adoptPipe' does)
+/// The child's standard output, our end of it: it owns the operating system's value (an OVERLAPPED named-pipe HANDLE on
+/// Windows, a blocking descriptor on Linux) and closes it when dropped. To feed it to a loop, `intoRaw` gives the number
+/// away (aio's `adoptPipe` does)
 pub struct ChildStdout {
   end: usize;
 
-  // Up to buf.len bytes read into buf, waiting for some: the count; 0 when the child has closed its end (end of input);
-  // -1 on a failure
+  /// Up to buf.len bytes read into buf, waiting for some: the count; 0 when the child has closed its end (end of input);
+  /// -1 on a failure.
   pub fn read(self: &uni, buf: &uni Array[u8]) isize { endRead(end, buf as *u8, buf.len) }
 
-  // The caller now owns the number and must close it: this value no longer closes it
+  /// The caller now owns the number and must close it: this value no longer closes it.
   pub fn intoRaw(self) usize {
     var me = self;
     let e = me.end;
@@ -1010,14 +1271,14 @@ pub struct ChildStdout {
   fn final(self: &uni) { endClose(end); }
 }
 
-// The child's standard error, our end of it; as ChildStdout
+/// The child's standard error, our end of it; as ChildStdout.
 pub struct ChildStderr {
   end: usize;
 
-  // As 'ChildStdout.read'
+  /// As `ChildStdout.read`
   pub fn read(self: &uni, buf: &uni Array[u8]) isize { endRead(end, buf as *u8, buf.len) }
 
-  // The caller now owns the number and must close it: this value no longer closes it
+  /// The caller now owns the number and must close it: this value no longer closes it.
   pub fn intoRaw(self) usize {
     var me = self;
     let e = me.end;
@@ -1028,14 +1289,14 @@ pub struct ChildStderr {
   fn final(self: &uni) { endClose(end); }
 }
 
-// The child's standard input, our end of it. Dropped, it is closed and the child sees end of input
+/// The child's standard input, our end of it. Dropped, it is closed and the child sees end of input.
 pub struct ChildStdin {
   end: usize;
 
-  // All of data written, waiting while the pipe is full: false if the child has closed its input or the write failed
+  /// All of data written, waiting while the pipe is full: false if the child has closed its input or the write failed.
   pub fn write(self: &uni, data: &Array[u8]) bool { endWrite(end, data as *u8, data.len) }
 
-  // The caller now owns the number and must close it: this value no longer closes it
+  /// The caller now owns the number and must close it: this value no longer closes it.
   pub fn intoRaw(self) usize {
     var me = self;
     let e = me.end;
@@ -1064,19 +1325,19 @@ fn killAndReap(job: usize, proc: usize) {
   }
 }
 
-// A child process given away by 'Child.takeProcess'. Dropped, it ends the child and the programs it started and waits for
-// it (as a dropped Child does), unless 'intoRaw' has given the number away
+/// A child process given away by `Child.takeProcess`. Dropped, it ends the child and the programs it started and waits for
+/// it (as a dropped Child does), unless `intoRaw` has given the number away.
 pub struct ChildProcess {
   proc: usize;         // Windows: the process HANDLE; Linux: the pid
   job: usize;          // Windows: this value's own handle on the child's job object, else 0
   procId: u32;
   armed: bool;
 
-  // The child's process id
+  /// The child's process id.
   pub fn pid(self: &) u32 { procId }
 
-  // The caller now owns the number (Windows: the process HANDLE, to close; Linux: the pid, to reap by waiting for it):
-  // this value no longer ends or waits for the child. aio's 'adoptChild' takes the process this way
+  /// The caller now owns the number (Windows: the process HANDLE, to close; Linux: the pid, to reap by waiting for it):
+  /// this value no longer ends or waits for the child. aio's `adoptChild` takes the process this way.
   pub fn intoRaw(self) usize {
     var me = self;
     me.armed = false;
@@ -1085,13 +1346,13 @@ pub struct ChildProcess {
     me.proc
   }
 
-  // The number 'intoRaw' would give (Windows: the process HANDLE; Linux: the pid), this value keeping it. For a caller
-  // that holds the process only borrowed (aio's adopt, on the caller's thread): it lets the process go with 'release'
-  // once the adopt took it, and a refused adopt leaves the process still owned here
+  /// The number `intoRaw` would give (Windows: the process HANDLE; Linux: the pid), this value keeping it. For a caller
+  /// that holds the process only borrowed (aio's adopt, on the caller's thread): it lets the process go with `release`
+  /// once the adopt took it, and a refused adopt leaves the process still owned here.
   pub fn raw(self: &) usize { proc }
 
-  // 'intoRaw' without consuming the value: after it the number is the caller's, and this value no longer ends or waits
-  // for the child
+  /// `intoRaw` without consuming the value: after it the number is the caller's, and this value no longer ends or waits
+  /// for the child.
   pub fn release(self: &mut) {
     armed = false;
     #if #os == .windows { closeIf(job); }
@@ -1104,18 +1365,20 @@ pub struct ChildProcess {
   }
 }
 
-// A child started by 'launch', still running or not: its standard output and standard error as the ends of two pipes of
-// ours, and the child itself. Its standard input is NUL, as 'run''s is, unless 'Options.stdin' asks for a pipe
-// ('takeStdin', written to). Each is given away once (the 'take' calls), as an owned value that closes when dropped (the
-// process: ends and waits for the child); to hand one to a loop, its 'intoRaw' gives the number away.
-//
-// - An end is OVERLAPPED on Windows (a HANDLE of a named pipe) and a blocking descriptor on Linux (iocore's adoptPipe makes
-//   it non-blocking); there is none where the child inherited the stream instead.
-// - The child is a Windows process HANDLE, or a Linux pid. It is placed so that 'kill' reaches the programs it started
-//   too: in a job object on Windows, as the leader of a process group on Linux.
-// - Whatever the Child still holds when it dies is closed, and a child never taken by 'takeProcess' is killed and waited for
-//   there (none is left running, none a zombie). A child taken is the taker's: do not 'kill' it after its wait has
-//   answered (its id may belong to another process by then).
+/// A child started by `launch`, still running or not: its standard output and standard error as the ends of two pipes of
+/// ours, and the child itself.
+///
+/// Its standard input is NUL, as 'run''s is, unless `Options.stdin` asks for a pipe
+/// (`takeStdin`, written to). Each is given away once (the `take` calls), as an owned value that closes when dropped (the
+/// process: ends and waits for the child); to hand one to a loop, its `intoRaw` gives the number away.
+///
+/// - An end is OVERLAPPED on Windows (a HANDLE of a named pipe) and a blocking descriptor on Linux (iocore's adoptPipe makes
+///   it non-blocking); there is none where the child inherited the stream instead.
+/// - The child is a Windows process HANDLE, or a Linux pid. It is placed so that `kill` reaches the programs it started
+///   too: in a job object on Windows, as the leader of a process group on Linux.
+/// - Whatever the Child still holds when it dies is closed, and a child never taken by `takeProcess` is killed and waited for
+///   there (none is left running, none a zombie). A child taken is the taker's: do not `kill` it after its wait has
+///   answered (its id may belong to another process by then).
 pub struct Child {
   proc: usize;         // Windows: the process HANDLE; Linux: the pid
   job: usize;          // Windows: the job object the child is in, else 0
@@ -1125,10 +1388,10 @@ pub struct Child {
   inEnd: usize;        // our end of the child's standard input, or noEnd
   owned: bool;         // the Child still owns the process (takeProcess has not been called)
 
-  // The child's process id
+  /// The child's process id.
   pub fn pid(self: &) u32 { procId }
 
-  // End the child and every program it started, at once and without a chance to clean up
+  /// End the child and every program it started, at once and without a chance to clean up.
   pub fn kill(self: &) {
     #if #os == .windows {
       stop(job, proc);
@@ -1137,30 +1400,31 @@ pub struct Child {
     }
   }
 
-  // Our end of its standard output / standard error, now the caller's, closed when it is dropped; None once taken or
-  // where there was none
+  /// Our end of its standard output / standard error, now the caller's, closed when it is dropped; None once taken or
+  /// where there was none.
   pub fn takeStdout(self: &uni) Option[ChildStdout] {
     let e = outEnd;
     outEnd = noEnd;
     if e == noEnd { None[ChildStdout] } else { Some[ChildStdout](ChildStdout(e)) }
   }
+  /// Takes stderr.
   pub fn takeStderr(self: &uni) Option[ChildStderr] {
     let e = errEnd;
     errEnd = noEnd;
     if e == noEnd { None[ChildStderr] } else { Some[ChildStderr](ChildStderr(e)) }
   }
 
-  // Our end of its standard input (written to; the child sees end of input once it is dropped), now the caller's; None
-  // once taken, or unless 'Options.stdin' was true
+  /// Our end of its standard input (written to; the child sees end of input once it is dropped), now the caller's; None
+  /// once taken, or unless `Options.stdin` was true.
   pub fn takeStdin(self: &uni) Option[ChildStdin] {
     let e = inEnd;
     inEnd = noEnd;
     if e == noEnd { None[ChildStdin] } else { Some[ChildStdin](ChildStdin(e)) }
   }
 
-  // The child itself, now the caller's: it ends and waits for the child when dropped, unless 'intoRaw' hands it to a loop
-  // (aio's 'adoptChild'). None once taken. On Windows the ChildProcess holds its own handle on the job object, so
-  // dropping it ends the programs the child started too
+  /// The child itself, now the caller's: it ends and waits for the child when dropped, unless `intoRaw` hands it to a loop
+  /// (aio's `adoptChild`). None once taken. On Windows the ChildProcess holds its own handle on the job object, so
+  /// dropping it ends the programs the child started too.
   pub fn takeProcess(self: &uni) Option[ChildProcess] {
     if !owned { return None[ChildProcess]; }
     owned = false;
@@ -1190,18 +1454,20 @@ pub struct Child {
   }
 }
 
-// Start a program and let it run: args[0] is the program, the rest its arguments, as 'run' takes them, and it starts
-// in 'dir' as there. An Err is a program that could not be started. Its standard output and error come back as the
-// ends of pipes (the Child's 'takeStdout', 'takeStderr'), or are this program's own where 'opts.inherit' is true.
-//
-// WHICH OPTIONS APPLY. 'inherit' and 'crashReport' apply, as in 'run' (with 'crashReport: false' on Windows the child
-// is this program's debuggee, handled by a thread of its own that lasts as long as the child). 'timeout' is IGNORED
-// here, whatever it is set to: the caller stops the child with 'kill' when it wants it stopped.
-//
-// A DROPPED CHILD IS KILLED AND REAPED. When the returned Child dies with its process not given away, the child and
-// the programs it started are ended and waited for. This is unlike Rust's std::process::Child, which detaches. For a
-// child meant to outlive its owner, or to be waited for by a loop, give the process away with 'takeProcess' (iocore's
-// 'adoptChild' takes it); the Child then leaves it alone.
+/// Start a program and let it run: args[0] is the program, the rest its arguments, as `run` takes them, and it starts
+/// in `dir` as there.
+///
+/// An Err is a program that could not be started. Its standard output and error come back as the
+/// ends of pipes (the Child's `takeStdout`, `takeStderr`), or are this program's own where `opts.inherit` is true.
+///
+/// WHICH OPTIONS APPLY. `inherit` and `crashReport` apply, as in `run` (with `crashReport: false` on Windows the child
+/// is this program's debuggee, handled by a thread of its own that lasts as long as the child). `timeout` is IGNORED
+/// here, whatever it is set to: the caller stops the child with `kill` when it wants it stopped.
+///
+/// A DROPPED CHILD IS KILLED AND REAPED. When the returned Child dies with its process not given away, the child and
+/// the programs it started are ended and waited for. This is unlike Rust's std::process::Child, which detaches. For a
+/// child meant to outlive its owner, or to be waited for by a loop, give the process away with `takeProcess` (iocore's
+/// `adoptChild` takes it); the Child then leaves it alone.
 pub fn launch(args: &Array[String], opts: Options = Options(), dir: &Path = "") Result[Child, ProcessError] {
   if args.len == 0usize {
     return Err[Child, ProcessError](failure("launch", "", dir, invalidParameter()));
@@ -1226,8 +1492,8 @@ pub fn launch(args: &Array[String], opts: Options = Options(), dir: &Path = "") 
   }
 }
 
-// 'launch' for a command line written out by hand, as 'runLine' is to 'run' ('cmd /c ...' on Windows; on POSIX the shell's
-// '/bin/sh -c' line). The same options apply as for 'launch'
+/// `launch` for a command line written out by hand, as `runLine` is to `run` (`cmd /c ...` on Windows; on POSIX the shell's
+/// `/bin/sh -c` line). The same options apply as for `launch`
 pub fn launchLine(line: &str, opts: Options = Options(), dir: &Path = "") Result[Child, ProcessError] {
   if hasByte(line, 0u8) {
     return Err[Child, ProcessError](failure("launchLine", line, dir, invalidParameter()));
@@ -1529,10 +1795,15 @@ fn spawnPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
 // One of the child's streams, read without blocking: our end of its pipe,
 // the read in flight, and what has come
 struct Stream {
+  /// Our end of the pipe; 0 when there is none.
   pub pipe: usize;
+  /// The record of the read in flight; its event is signaled when the read finishes.
   pub ov: Overlapped;
+  /// The buffer the reads land in, from malloc; null when there is none.
   pub buf: *u8;
+  /// The bytes read so far.
   pub data: String;
+  /// Whether the stream is still being read; false once it has ended or been cancelled.
   pub active: bool;
 }
 
@@ -1650,10 +1921,15 @@ fn closeStream(s: &uni Stream) {
 // The input for a child's standard input: our end of a pipe, written overlapped, a piece at a time, in the same wait
 // as the reads of its outputs
 struct Feed {
+  /// Our end of the pipe; 0 once it is closed.
   pub pipe: usize;
+  /// The record of the write in flight; its event is signaled when the write finishes.
   pub ov: Overlapped;
+  /// The bytes to write, a copy of the input.
   pub data: String;
+  /// How many bytes of `data` have been written.
   pub off: usize;
+  /// Whether the writing is still going on; false once it is over or cancelled.
   pub active: bool;
 }
 
@@ -1753,11 +2029,20 @@ fn stop(job: usize, child: usize) {
 // process, the debug event being handled, whether the loader's breakpoint
 // has come, and whether it has exited
 struct Debuggee {
+  /// Whether the child is run as a debuggee, so that its events are to be handled.
   pub on: bool;
+  /// The handle of the child's process.
   pub child: usize;
+  /// Whether the loader's breakpoint has come.
   pub seenBreakpoint: bool;
+  /// Whether the child has exited.
   pub exited: bool;
+  /// The debug event being handled, the last one waited for.
   pub ev: DebugEvent;
+  /// The child's process id, given to `watch`.
+  pub pid: u32;
+  /// The call made just before a child that hit a second-chance exception is ended; None calls nothing.
+  pub watch: Option[&fn(kind: u32, process: usize, pid: u32, tid: u32, words: *u64)];
 }
 
 // Handle the debuggee's events that come within ms milliseconds; whether it
@@ -1781,8 +2066,12 @@ fn pump(d: &uni Debuggee, ms: u32) bool {
       else if firstChance {
         status = dbgNotHandled;
       }
-      else if TerminateProcess(d.child, code) == 0i32 {
-        status = dbgNotHandled;
+      else {
+        match d.watch {
+          case let Some(f) { f(1u32, d.child, d.pid, d.ev.tid, &d.ev.u as *u64); }
+          case is None {}
+        }
+        if TerminateProcess(d.child, code) == 0i32 { status = dbgNotHandled; }
       }
     }
     else if d.ev.code == createProcessDebugEvent || d.ev.code == loadDllDebugEvent {
@@ -1800,13 +2089,21 @@ fn pump(d: &uni Debuggee, ms: u32) bool {
 // What the thread that starts a debuggee is given, and what it leaves: the call to CreateProcessW, and its answer.
 // It lives in the caller's frame until 'done' is set, and the thread touches it no more after that
 struct DebugStart {
+  /// The command line for CreateProcessW, in UTF-16.
   pub wline: *u16;
+  /// The child's working directory, in UTF-16; null for this program's.
   pub wdir: *u16;
+  /// The startup information CreateProcessW is given.
   pub si: *StartupInfoEx;
+  /// The creation flags CreateProcessW is given.
   pub flags: u32;
+  /// The environment block CreateProcessW is given, or null for this program's own.
   pub environment: *u16;
+  /// The process information CreateProcessW answered with; the thread's to fill.
   pub pi: ProcessInformation;
+  /// The thread's answer: 0, or the system's error number when the child could not be started.
   pub code: u32;
+  /// The event (a handle) the thread signals once `pi` and `code` are filled.
   pub done: usize;
 }
 
@@ -1834,7 +2131,7 @@ fn debuggeeThread(arg: usize) u32 {
   SetEvent(done);
   // From here the caller's record is not ours
   if code != 0u32 || mine == 0usize { return 0u32; }
-  var d = Debuggee(true, mine, false, false, DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64));
+  var d = Debuggee(true, mine, false, false, DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64), 0u32, None);
   while !d.exited {
     if pump(&uni d, 100u32) { break; }
     if WaitForSingleObject(mine, 0u32) == 0u32 {
@@ -2040,7 +2337,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
 
   // Run as this program's debuggee, its events are handled while it runs
   var dbg = Debuggee(!opts.crashReport, pi.hProcess, false, false,
-    DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64));
+    DebugEvent(0u32, 0u32, 0u32, Array[u64, 20]() <- fill 0u64), pi.dwProcessId, opts.watch);
 
   // Both outputs at once, so that a child blocked writing one is never
   // waiting on a reader blocked on the other
@@ -2078,6 +2375,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
     }
     else if r == waitTimeout {
       timedOut = true;
+      notifyTime(&opts, pi.hProcess, pi.dwProcessId);
       stop(job, pi.hProcess);
       cancel(&uni so);
       cancel(&uni se);
@@ -2106,6 +2404,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
     while !pump(&uni dbg, waitFor(timed, deadline, true)) && !timedOut {
       if timed && remaining(timed, deadline) == 0u32 {
         timedOut = true;
+        notifyTime(&opts, pi.hProcess, pi.dwProcessId);
         stop(job, pi.hProcess);
       }
     }
@@ -2117,6 +2416,7 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
   }
   else if !timedOut && WaitForSingleObject(pi.hProcess, remaining(timed, deadline)) == waitTimeout {
     timedOut = true;
+    notifyTime(&opts, pi.hProcess, pi.dwProcessId);
     stop(job, pi.hProcess);
   }
   WaitForSingleObject(pi.hProcess, infinite);
@@ -2140,7 +2440,9 @@ fn start(op: &str, program: &str, line: &str, dir: &Path, opts: Options) Result[
 // One of the child's streams: our end of its pipe (-1 once closed) and what
 // has come through it
 struct Reader {
+  /// Our end of the pipe; -1 once it is closed.
   pub fd: i32;
+  /// The bytes read so far.
   pub data: String;
 }
 
@@ -2436,6 +2738,7 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
     let ready = pollFds(pp, 3u64, remainingMs(timed, deadline));
     if ready == 0i32 {
       timedOut = true;
+      notifyTime(&opts, usize.from(pid), u32.from(pid));
       stopGroup(pid, timed);
       reading = false;
     }
@@ -2469,6 +2772,7 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
       }
       else if remainingMs(timed, deadline) == 0i32 {
         timedOut = true;
+        notifyTime(&opts, usize.from(pid), u32.from(pid));
         stopGroup(pid, timed);
       }
       else {
@@ -2514,26 +2818,28 @@ fn currentExePosix() Result[Path, ProcessError] {
   Err[Path, ProcessError](failure("currentExe", "", "", errnoInvalid))
 }
 
-// End the program now with this exit code, from 'main', a behaviour or any
-// thread. What 'print' and 'eprint' were given is written first, and C's own
-// stream buffers are flushed. Nothing else of the program runs: no value's
-// 'final', no module's, no actor's, and no 'finalAll', so a writer that
-// buffers for itself is not flushed, and other actors are cut off where they
-// are. (Finalizing them would mean waiting for them to stop, which is what
-// returning from 'main' does.) A program that wants its work finished and its
-// finalizers run returns from 'main' instead; a server first waits with
-// actors.InFlight.
+/// End the program now with this exit code, from `main`, a behaviour or any
+/// thread.
+///
+/// What `print` and `eprint` were given is written first, and C's own
+/// stream buffers are flushed. Nothing else of the program runs: no value's
+/// `final`, no module's, no actor's, and no `finalAll`, so a writer that
+/// buffers for itself is not flushed, and other actors are cut off where they
+/// are. (Finalizing them would mean waiting for them to stop, which is what
+/// returning from `main` does.) A program that wants its work finished and its
+/// finalizers run returns from `main` instead; a server first waits with
+/// actors.InFlight.
 pub fn exit(code: i32) Never {
   print.flush();
   eprint.flush();
   libc.exit(code)
 }
 
-// This program's arguments, its own name first: the env package's 'args',
-// which is where the program's environment is answered; this forwards to it.
+/// This program's arguments, its own name first: the env package's `args`,
+/// which is where the program's environment is answered; this forwards to it.
 pub fn args() List[String] { env.args() }
 
-// The path of this program's executable, normalized ('C:/work/build/app.exe')
+/// The path of this program's executable, normalized (`C:/work/build/app.exe`)
 pub fn currentExe() Result[Path, ProcessError] {
   #if #os == .windows {currentExeWindows()} #else {currentExePosix()}
 }

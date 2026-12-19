@@ -1,52 +1,61 @@
-// The effectsfx package: effects at the standard of the best shooters, defined as data and
-// drawn by the GPU. A program reaches it with 'import effectsfx'. It sits beside 'vfx' (which
-// keeps its stateless emitters) and over 'gpu', 'render' (the lights, the image-quality
-// passes and their decals) and 'noise'.
-//
-// WHAT IT HAS, each with its method named:
-//
-// - GPU PARTICLES (particles.cone, particlesim.slang, particledraw.slang). A pool of
-//   particles that lives on the GPU as a ring buffer, simulated by a compute kernel a
-//   frame, spawned from batches the CPU lists, with forces (gravity, drag, wind, curl
-//   noise) and COLLISION WITH THE DEPTH BUFFER (screen-space collision) so sparks skitter
-//   and bounce across whatever the scene drew; a ground plane catches what the depth
-//   buffer cannot see. Drawn as velocity-stretched additive sparks and as soft, sun-lit
-//   smoke puffs.
-// - FLIPBOOK EXPLOSIONS (flipbook.cone, flipbook.slang). A fireball that billows and rolls
-//   into smoke, BAKED ON THE GPU AT START-UP from a procedural volumetric model (ray
-//   marched fBm-displaced density with a cooling temperature, shaded for emission and
-//   soot) into an atlas of frames, then played as camera-facing billboards with frame
-//   blending: a volumetric look at the cost of a textured quad.
-// - HEAT DISTORTION AND SHOCKWAVES (distort.cone, distort.slang). Refraction sprites that
-//   read a copy of the frame and offset where they read: a ring that sweeps outward
-//   (a sphere's silhouette), a rising shimmer.
-// - POINT LIGHTS (lights.cone). An effect's flash and glow as lights in render's clustered
-//   light set, each with an intensity curve over time.
-// - MESH DEBRIS (debris.cone). Chunks of any mesh thrown ballistically, bouncing and
-//   coming to rest, drawn through render's draw list.
-// - IMPACT DECALS (decals.cone). A scorch texture made from a few numbers, laid with
-//   render's box-projected decals and faded with time.
-// - A CAMERA-SHAKE HOOK (shake.cone). Trauma, Eiserloh's model: shake grows with the
-//   square of a trauma that decays, driven by smooth noise, with distance falloff.
-// - A SMALL-GRID FIRE AND SMOKE FLUID (fluid.cone, fluid.slang, fluidvolume.slang). Stable
-//   fluids on the GPU (semi-Lagrangian advection, a Jacobi pressure projection, buoyancy,
-//   vorticity confinement) in a box of about 90 thousand cells, drawn by ray marching: a flame
-//   that licks and a plume that eddies. It is state on the GPU, driven by 'step' and 'render'.
-// - A HALF-RESOLUTION LAYER (lowres.cone). Smoke, flipbooks and the fluid volume at a quarter of the
-//   fragments ('halfResolution'), for the integrated GPU.
-// - EFFECTS AS DATA (effect.cone). An 'Effect' is lists of layers of those kinds; an
-//   'EffectPlayer' registers effects once and plays any number of them, each an event
-//   (an effect, a seed, a start and a placement) the way vfx's event is. No effect is
-//   written in code; the examples' effects are values.
-//
-// A FRAME, with render's Renderer, Post and ImageFx (the image-quality driver whose
-// scene half leaves the depth for the effects):
-//
-//   fx.renderScene(&mut device, &mut encoder, &mut renderer, &mut post, &camera, &light, &list);
-//   player.update(&mut device, &mut encoder, &mut renderer, &fx, &mut post, &camera, now, dt, &mut list);
-//   fx.renderFinish(&mut device, &mut encoder, &mut renderer, &mut post, &list, &target);
-//
-// Its files are one module, and only this one, the root, imports.
+//! Effects at the standard of the best shooters, defined as data and drawn by the GPU.
+//!
+//! An [`Effect`] is lists of layers (particles, flipbooks, lights, distortions, debris, decals, camera shake). An
+//! [`EffectPlayer`] registers effects once and plays any number of them, each an event: an effect, a seed, a start
+//! and a placement, the way `vfx`'s event is. No effect is written in code; the examples' effects are values. The
+//! package sits beside `vfx` (which keeps its stateless emitters) and over `gpu`, `render` (the lights, the
+//! image-quality passes and their decals) and `noise`.
+//!
+//! ```cone
+//! mod blast;
+//! import geomath use *;
+//! import effectsfx use *;
+//! import gpu use *;
+//!
+//! // Register an effect once, then play it wherever and whenever it is wanted. A real effect has layers filled in:
+//! // see examples/effectsdemo.cone for four of them (blast, muzzle, sparks, fire).
+//! fn playBlast(device: &uni Device, player: &uni EffectPlayer, at: Vec3, now: f32) {
+//!   let id = player.register(device, Effect());
+//!   player.play(id, at, Vec3(0., 1., 0.), Vec3(0., 0., 0.), 1u32, now);
+//! }
+//!
+//! fn main() i32 { 0i32 }
+//! ```
+//!
+//! # A frame
+//!
+//! With `render`'s `Renderer`, `Post` and `ImageFx` (the image-quality driver whose scene half leaves the depth for
+//! the effects):
+//!
+//! ```text
+//! fx.renderScene(&mut device, &mut encoder, &mut renderer, &mut post, &camera, &light, &list);
+//! player.update(&mut device, &mut encoder, &mut renderer, &fx, &mut post, &camera, now, dt, &mut list);
+//! fx.renderFinish(&mut device, &mut encoder, &mut renderer, &mut post, &list, &target);
+//! ```
+//!
+//! # What it has
+//!
+//! - GPU particles ([`ParticleLayer`]): a pool that lives on the GPU as a ring buffer, simulated by a compute kernel
+//!   a frame and spawned from batches the CPU lists, with forces (gravity, drag, wind, curl noise) and collision
+//!   with the depth buffer, so sparks skitter and bounce across whatever the scene drew; a ground plane catches what
+//!   the depth buffer cannot see. Drawn as velocity-stretched additive sparks and as soft, sun-lit smoke puffs.
+//! - Flipbook explosions ([`FlipbookLayer`]): a fireball that billows and rolls into smoke, baked on the GPU at
+//!   start-up from a procedural volumetric model into an atlas of frames, then played as camera-facing billboards
+//!   with frame blending: a volumetric look at the cost of a textured quad.
+//! - Heat distortion and shockwaves ([`DistortionLayer`]): refraction sprites that read a copy of the frame and
+//!   offset where they read: a ring that sweeps outward, a rising shimmer.
+//! - Point lights ([`LightLayer`]): an effect's flash and glow as lights in render's clustered light set, each with
+//!   an intensity curve over time.
+//! - Mesh debris ([`DebrisLayer`]): chunks of any mesh thrown ballistically, bouncing and coming to rest.
+//! - Impact decals ([`DecalLayer`]): a scorch texture made from a few numbers, laid with render's box-projected
+//!   decals and faded with time.
+//! - A camera-shake hook ([`ShakeLayer`]): Eiserloh's trauma model, where shake grows with the square of a trauma
+//!   that decays, driven by smooth noise, with distance falloff.
+//! - A small-grid fire and smoke fluid: stable fluids on the GPU (advection, a pressure projection, buoyancy,
+//!   vorticity confinement) in a box of about 90 thousand cells, drawn by ray marching, driven by `step` and
+//!   `render`.
+//! - A half-resolution layer (`halfResolution`): smoke, flipbooks and the fluid volume at a quarter of the
+//!   fragments, for the integrated GPU.
 
 mod effectsfx;
 

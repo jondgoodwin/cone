@@ -1901,7 +1901,7 @@ INode *parseActor(ParseState *parse, uint16_t pubflag, DclSpans **spans) {
             if (slotted) {
                 genSlot(&g, GenActors);
                 if (asked) {
-                    genPuts(&g, ".ask(&mut ");
+                    genPuts(&g, ".ask(&uni ");
                     genPuts(&g, dself);
                     genPuts(&g, ".");
                     genSlot(&g, GenAnswer);
@@ -1912,7 +1912,7 @@ INode *parseActor(ParseState *parse, uint16_t pubflag, DclSpans **spans) {
                     genPuts(&g, ")); let v = ");
                 }
                 else {
-                    genPuts(&g, ".askNone(&mut ");
+                    genPuts(&g, ".askNone(&uni ");
                     genPuts(&g, dself);
                     genPuts(&g, ".");
                     genSlot(&g, GenAnswer);
@@ -1951,7 +1951,7 @@ INode *parseActor(ParseState *parse, uint16_t pubflag, DclSpans **spans) {
             if (slotted) {
                 genPuts(&g, "); ");
                 genSlot(&g, GenActors);
-                genPuts(&g, ".answerAt(&mut ");
+                genPuts(&g, ".answerAt(&uni ");
                 genPuts(&g, dself);
                 genPuts(&g, ".");
                 genSlot(&g, GenAnswer);

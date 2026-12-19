@@ -1,3 +1,20 @@
+//! The [`Alloc`](alloc) interface served by cnmalloc's heap, called directly.
+//!
+//! Import it where a program should allocate from its own cnmalloc heap, with no C name in between. The heap is made
+//! on the first call, from the `CNMALLOC` settings. Blocks from this heap and from the C names (the `cn.lib` shim) are
+//! different heaps: never give a block of one to the other.
+//!
+//! Do not set `CNMALLOC=design=lockfree` for a program that uses this package: its small allocations would then crash.
+//!
+//! ```cone
+//! import allocheap;
+//!
+//! fn main() {
+//!   let p = allocheap.allocate(64usize, 16usize);
+//!   allocheap.release(p, 64usize, 16usize);
+//! }
+//! ```
+
 mod allocheap is Alloc;
 
 import alloc use Alloc;
@@ -20,14 +37,21 @@ fn h() usize {
   p
 }
 
+/// Returns a block of `bytes` bytes at an address that is a multiple of `align`, or null when there is none.
 pub fn allocate(bytes: usize, align: usize) *u8 {
   cnmalloc.cnm_aligned(h(), align, bytes)
 }
 
+/// Returns the block grown or shrunk to `newBytes`, keeping its first min(old, new) bytes, or null when there is none.
+///
+/// The old block then stands.
 pub fn resize(block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
   cnmalloc.cnm_aligned_realloc(h(), block, newBytes, align)
 }
 
+/// Gives a block back to the heap.
+///
+/// The size and alignment are not needed by this heap but are accepted for the interface.
 pub fn release(block: *u8, bytes: usize, align: usize) {
   cnmalloc.cnm_free(h(), block);
 }

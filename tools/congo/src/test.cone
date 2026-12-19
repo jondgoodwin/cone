@@ -390,7 +390,7 @@ struct Verdict {
 fn verdictOf(passed: bool, detail: String) Verdict { Verdict(passed, detail, false) }
 
 // Build, run and compare one test program
-fn runTest(s: &mut Session, file: &Path, bless: bool) Verdict {
+fn runTest(s: &mut Session, file: &Path, bless: bool, pkgName: &str, pkgRoot: &Path) Verdict {
   // A copy: 'file' may be reached through 's', which building the program changes
   let ownStem = String.from(file.stem());
   let stem = ownStem.view();
@@ -419,8 +419,21 @@ fn runTest(s: &mut Session, file: &Path, bless: bool) Verdict {
   var shownStderr = String();
   // A crash, a panic's above all, ends at once, not held while Windows
   // reports it (the process package's "A crash")
-  match process.run(args.view(), process.Options(
-      timeout: time.Duration.fromSeconds(limit), crashReport: false, env: backtraceEnv()), &dest) {
+  // What a hang or a crash is recorded under (CONE_HANG_DIR), and what the test is expected to end with
+  var watcherLabel = String.from(pkgName);
+  watcherLabel <- "-", stem;
+  var watcherExpected = String.from("0");
+  match expectedExit(file) {
+    case var Ok(ok) { watcherExpected <-> ok; }
+    case is Err {}
+  }
+  var watcher = Watcher(watcherLabel, pkgRoot.clone(), watcherExpected, String());
+  watched = ((&mut watcher) as *Watcher) as usize;
+  let ran = process.run(args.view(), process.Options(
+      timeout: time.Duration.fromSeconds(limit), crashReport: false, env: backtraceEnv(),
+      watch: Some(&recordStop)), &dest);
+  watched = 0usize;
+  match ran {
     case let Ok(ok) {
       if ok.timedOut {
         // What it wrote to stderr says how far it got: a panic's line, say,
@@ -540,8 +553,14 @@ fn runTest(s: &mut Session, file: &Path, bless: bool) Verdict {
       problems.push(cat("stderr differs:\n", shownDiff.view()));
     }
   }
+  // Said only with a failure: a record never changes a test's verdict
+  if problems.len() > 0usize && !watcher.record.isEmpty() {
+    problems.push(cat("crash record: ", watcher.record.view()));
+  }
   if problems.len() > 0usize && !isStrippedAway(stderr.view()) && !errChecked {
-    let namedErr = showStderr(shownStderr.view(), &exe);
+    var namedErr = showStderr(shownStderr.view(), &exe);
+    // A crashed test's stderr says how far it got, as a stopped test's does: its last 40 lines
+    if !watcher.record.isEmpty() { namedErr = lastLines(namedErr.view(), 40usize); }
     let shownErr = indent(namedErr.view(), "  ");
     problems.push(cat("stderr:\n", shownErr.view()));
   }
@@ -602,8 +621,95 @@ fn removePassed(cleanPassed: bool, out: &Path, kind: &str, stem: &str) {
   _ = fs.removeAll(&dest);
 }
 
+// Compile, now and in order, every library a test or example of the package
+// imports that the package build did not compile (stdio, say), so that the
+// programs built beside each other later find them current and write nothing
+// in the shared folder. What a program's own build compiles, no more. An error
+// is left for the program's build to report (congo.py's prewarm_imports).
+fn prewarmImports(s: &mut Session, root: &Path, filter: &str, hasFilter: bool) {
+  var f = 0usize;
+  while f < 2usize {
+    let folder = root.join(if f == 0usize {"tests"} else {"examples"});
+    f = f + 1usize;
+    if !fs.isDir(&folder) { continue; }
+    let files = programs(&folder, filter, hasFilter);
+    var i = 0usize;
+    while i < files.len() {
+      var lone = emptyPackage();
+      var ok = true;
+      match lonePackage(&files[i]) {
+        case var Ok(got) { lone <-> got; }
+        case is Err { ok = false; }
+      }
+      if ok {
+        let top = s.reg.add(lone);
+        var plan = emptyPlan();
+        match restore(&mut s.reg, top) {
+          case is Ok {}
+          case is Err { ok = false; }
+        }
+        if ok {
+          match buildOrder(&s.reg, top) {
+            case var Ok(got) { plan <-> got; }
+            case is Err { ok = false; }
+          }
+        }
+        if ok && plan.order.len() > 1usize {
+          plan.order.pop();
+          _ = compile(s, &plan, top, "", false);
+        }
+      }
+      i = i + 1usize;
+    }
+  }
+}
+
+// 'congo test --jobs' over a folder, the parent's part before any child runs:
+// the package built, and what its tests and examples import compiled, one
+// package at a time, since the shared folder is written by one process at a
+// time. Whether the package builds is answered here (a failure is counted in
+// the tally, and the package is not run).
+fn prepareShared(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: bool,
+    defines: &List[String], useCache: bool, strip: bool, lto: bool, memory: &mut RunMemory, tally: &mut Tally) bool {
+  let label = pkg.label();
+  let rootPlace = native(&pkg.root);
+  let testing = cat(label.view(), " (", rootPlace.view(), ")");
+  say("Testing", testing.view());
+  let folders = registryFolders(repo);
+  let folder = modeFolder(mode, lto);
+  let out = buildFolder(repo, &pkg, folder.view());
+  let indexes = registryIndexes();
+  var s = newSession(repo, readRegistry(folders, &indexes), &out, mode, defines, useCache, strip, lto);
+  let name = pkg.name.clone();
+  let isLibrary = pkg.output.equals("library");
+  let root = pkg.root.clone();
+  let top = s.reg.add(pkg);
+  s.reg.byName.insert(name.clone(), top);
+  let key =s.reg.packages[top].key();
+  shareSession(&mut s, key.view(), memory);
+  let built = build(&mut s, top);
+  handBack(&mut s, memory);
+  match built {
+    case is Ok {}
+    case let Err(e) {
+      warn(cat("error: ", e.view()));
+      tally.broken = tally.broken + 1u64;
+      tally.failures.push(cat(name.view(), ": the package does not build"));
+      let result = cat(name.view(), ": the package does not build");
+      say("Result", result.view());
+      return false;
+    }
+  }
+  if isLibrary {
+    shareSession(&mut s, key.view(), memory);
+    prewarmImports(&mut s, &root, filter, hasFilter);
+    handBack(&mut s, memory);
+  }
+  true
+}
+
 fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: bool, bless: bool, noRun: bool, cleanPassed: bool,
-    defines: &List[String], useCache: bool, strip: bool, lto: bool, phase: i32) Tally {
+    defines: &List[String], useCache: bool, strip: bool, lto: bool, phase: i32, memory: &mut RunMemory) Tally {
   var tally = emptyTally(noRun);
   if !claimsHost(&pkg) {
     let line = cat(pkg.name.view(), ": skipped, [package] os is ", osList(&pkg).view(), " and this is ", hostSystem());
@@ -622,7 +728,9 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
   let out = buildFolder(repo, &pkg, folder.view());
   let indexes = registryIndexes();
   var s = newSession(repo, readRegistry(folders, &indexes), &out, mode, defines, useCache, strip, lto);
+  takeCnmalloc(&mut s, &pkg);
   let name = pkg.name.clone();
+  let packageRoot = pkg.root.clone();
   let quietNames = copyStrings(&pkg.quiet);
   let isLibrary = pkg.output.equals("library");
   let testsFolder = pkg.root.join("tests");
@@ -631,7 +739,11 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
   s.reg.byName.insert(name.clone(), top);
   var tests = programs(&testsFolder, filter, hasFilter);
   let examples = programs(&examplesFolder, filter, hasFilter);
-  match build(&mut s, top) {
+  let ownKey = s.reg.packages[top].key();
+  shareSession(&mut s, ownKey.view(), memory);
+  let builtResult = build(&mut s, top);
+  handBack(&mut s, memory);
+  match builtResult {
     case is Ok {}
     case let Err(e) {
       warn(cat("error: ", e.view()));
@@ -768,7 +880,7 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
       i = i + 1usize;
       continue;
     }
-    let verdict = runTest(&mut s, file, bless);
+    let verdict = runTest(&mut s, file, bless, name.view(), &packageRoot);
     if verdict.skipped {
       let skippedLine = cat("        test ", stem, " ... skipped (", verdict.detail.view(), ")");
       report(skippedLine.view(), "");
@@ -909,6 +1021,32 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
   if jobs < 1i64 { fail(String.from("--jobs must be 1 or more")); }
   // A child Congo of 'congo test --jobs': it tests its own package, leaves its
   // quiet tests to the parent, and hands its Tally back in a file
+  // Over a folder of packages, the libraries they share are built once, in
+  // .congo-shared/ in that folder, named for the mode and the settings that
+  // change what a compile makes (the compile's key holds them too, and decides;
+  // the name keeps one configuration's files from being rebuilt for another's).
+  // A child Congo is told the folder in CONGO_SHARED
+  var sharedPath: Path = "";
+  var hasShared = false;
+  let sharedGiven = env.get("CONGO_SHARED");
+  if sharedGiven is Some {
+    sharedPath = Path.from(sharedGiven.unwrap().view());
+    hasShared = true;
+  }
+  else if manifests.len() > 1usize {
+    var settings = String();
+    var sd = 0usize;
+    while sd < defines.len() { settings <- defines[sd].view(), "\n"; sd = sd + 1usize; }
+    if strip { settings <- "strip|"; }
+    if lto { settings <- "lto|"; }
+    let digest = sha1Hex(settings.view());
+    let tag = digest.sub(0usize, 8usize);
+    let modeName = modeFolder(mode, lto);
+    let folderName = cat(modeName.view(), "-", tag.view());
+    sharedPath = here.join(".congo-shared").join(folderName.view());
+    hasShared = true;
+  }
+  var memory = newMemory(&sharedPath, hasShared);
   let jobFile = env.get("CONGO_JOB_TALLY");
   if jobFile is Some {
     var pkg = emptyPackage();
@@ -916,17 +1054,33 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
       case var Ok(ok) { pkg <-> ok; }
       case let Err(e) { fail(e.clone()); }
     }
-    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 1i32);
+    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 1i32, &mut memory);
     let file = Path.from(jobFile.unwrap().view());
     writeAll(&file, tallyText(&tally).view());
     return 0i32;
   }
   if jobs > 1i64 && manifests.len() > 1usize {
-    let wide = u64.from(manifests.len());
+    // First, one at a time, every package is built and what its tests import
+    // compiled (the shared folder is written by one process at a time); the
+    // tests of a package are built later, beside the run
+    var ready = List[Path]();
+    var r = 0usize;
+    while r < manifests.len() {
+      var rp = emptyPackage();
+      match readManifest(&manifests[r]) {
+        case var Ok(ok) { rp <-> ok; }
+        case let Err(e) { fail(e.clone()); }
+      }
+      if !claimsHost(&rp) || prepareShared(&repo, rp, mode, filter, hasFilter, defines, !noCache, strip, lto, &mut memory, &mut total) {
+        ready.push(manifests[r].clone());
+      }
+      r = r + 1usize;
+    }
+    let wide = u64.from(ready.len());
     var running = String();
     running <- wide, " packages, ", u64.from(jobs), " at a time";
     say("Running", running.view());
-    runPackagesInParallel(&manifests, usize.from(jobs), release, filter, hasFilter, bless, noRun, cleanPassed, defines, noCache, strip, lto, &mut total);
+    runPackagesInParallel(&ready, usize.from(jobs), release, filter, hasFilter, bless, noRun, cleanPassed, defines, noCache, strip, lto, &sharedPath, &mut total);
     // Each quiet test waits for every package, then runs alone
     var later = List[usize]();
     var q = 0usize;
@@ -948,7 +1102,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
           case var Ok(ok) { pkg <-> ok; }
           case let Err(e) { fail(e.clone()); }
         }
-        let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 2i32);
+        let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 2i32, &mut memory);
         total.add(&tally);
         j = j + 1usize;
       }
@@ -969,7 +1123,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
       case let Err(e) { fail(e.clone()); }
     }
     if several && pkg.quiet.len() > 0usize && claimsHost(&pkg) { withQuiet.push(i); }
-    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, phase);
+    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, phase, &mut memory);
     total.add(&tally);
     i = i + 1usize;
   }
@@ -982,7 +1136,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: boo
         case var Ok(ok) { pkg <-> ok; }
         case let Err(e) { fail(e.clone()); }
       }
-      let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 2i32);
+      let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, cleanPassed, defines, !noCache, strip, lto, 2i32, &mut memory);
       total.add(&tally);
       j = j + 1usize;
     }

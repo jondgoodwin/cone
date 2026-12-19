@@ -6,45 +6,67 @@
 // converter; the rules are the same in the same order, so for the same word and part of speech the result is the
 // same string.
 
+/// The vowel phonemes.
 pub let VOWELS: &str = "AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ";
+/// The consonant phonemes.
 pub let CONSONANTS: &str = "bdfhjklmnpstvwzðŋɡɹɾʃʒʤʧθ";
+/// The punctuation marks that are not quotes.
 pub let NON_QUOTE_PUNCTS: &str = ";:,.!?—…";
+/// The diphthong phonemes (each one letter).
 pub let DIPHTHONGS: &str = "AIOQWYʤʧ";
+/// The phonemes before which an American /t/ may be flapped.
 pub let US_TAUS: &str = "AIOWYiuæɑəɛɪɹʊʌ";
 let STRESSES: &str = "ˌˈ";
 
-pub const PRIMARY: u32 = 712u32;     // ˈ
-pub const SECONDARY: u32 = 716u32;   // ˌ
+/// The code point of the primary-stress mark ˈ.
+pub const PRIMARY: u32 = 712u32;
+/// The code point of the secondary-stress mark ˌ.
+pub const SECONDARY: u32 = 716u32;
 
-// stress "values": misaki's None, -2, -1, -0.5, 0, 0.5, 1 and 2
+/// The stress value meaning "none given" (misaki's None); `applyStress` then leaves the phonemes as they are. The other
+/// values are -2, -1, -0.5, 0, 0.5, 1 and 2.
 pub const NO_STRESS: f32 = 99.;
 
-// A phoneme string that may be absent (misaki's None)
+/// A phoneme string that may be absent (misaki's None)
 pub struct Ps {
+  /// The phonemes.
   pub text: String;
+  /// Whether there are any (false is "absent").
   pub some: bool;
 
+  /// An absent string.
   pub fn none() Ps { Ps(String(), false) }
+  /// A present string `s`.
   pub fn of(s: String) Ps { Ps(s, true) }
+  /// A present string with the text of `s`.
   pub fn ofStr(s: &str) Ps { Ps(String.from(s), true) }
+  /// A copy.
   pub fn clone(self: &) Ps { Ps(text.clone(), some) }
 }
 
-// A part-of-speech entry: tag, its phonemes (or None)
+/// A part-of-speech entry: tag, its phonemes (or None)
 pub struct TagPs {
+  /// The part of speech.
   pub tag: String;
+  /// The phonemes for it.
   pub ps: String;
+  /// Whether it has no phonemes.
   pub none: bool;
 
+  /// A copy.
   pub fn clone(self: &) TagPs { TagPs(tag.clone(), ps.clone(), none) }
 }
 
-// A lexicon entry: a phoneme string, or a list of them by part of speech (with DEFAULT among them)
+/// A lexicon entry: a phoneme string, or a list of them by part of speech (with DEFAULT among them)
 pub struct Entry {
+  /// The phonemes, when the entry is not `isMulti`.
   pub plain: String;
+  /// The phonemes for each part of speech, when `isMulti`.
   pub multi: List[TagPs];
+  /// Whether it is a list by part of speech.
   pub isMulti: bool;
 
+  /// A copy.
   pub fn clone(self: &) Entry {
     var m = List[TagPs].withCapacity(multi.len());
     var i = 0usize;
@@ -52,7 +74,7 @@ pub struct Entry {
     Entry(plain.clone(), m, isMulti)
   }
 
-  // The string for 'tag', if the entry has one for it
+  /// The string for 'tag', if the entry has one for it
   pub fn find(self: &, tag: &str) Option[usize] {
     var i = 0usize;
     while i < multi.len() {
@@ -62,6 +84,7 @@ pub struct Entry {
     None
   }
 
+  /// Whether a list entry has a part of speech `tag`.
   pub fn has(self: &, tag: &str) bool {
     match self.find(tag) {
       case is Some { true }
@@ -69,7 +92,7 @@ pub struct Entry {
     }
   }
 
-  // The entry's DEFAULT as a Ps
+  /// The entry's DEFAULT as a Ps
   pub fn defaultPs(self: &) Ps {
     if !isMulti { return Ps.of(plain.clone()); }
     match self.find("DEFAULT") {
@@ -120,10 +143,12 @@ fn parseLine(line: &str) Option[(String, Entry)] {
   }
 }
 
-// Why a lexicon could not be loaded: the whole line, "englishphonemes: " first
+/// Why a lexicon could not be loaded: the whole line, "englishphonemes: " first
 pub struct PhonemesError is Error, Sendable {
+  /// What went wrong, with the file it was in.
   pub reason: String;
 
+  /// Write the reason as text.
   pub fn toText(self: &, out: &uni TextOut) { out <- reason.view(); }
 }
 
@@ -236,7 +261,7 @@ fn restress(ps: &Array[u32]) List[u32] {
   out
 }
 
-// misaki's apply_stress
+/// misaki's apply_stress
 pub fn applyStress(ps: &str, stress: f32) String {
   if stress == NO_STRESS { return String.from(ps); }
   let cs = codepoints(ps);
@@ -268,6 +293,7 @@ pub fn applyStress(ps: &str, stress: f32) String {
   String.from(ps)
 }
 
+/// The weight of the phonemes `ps` for stress: two for a diphthong, one for any other.
 pub fn stressWeight(ps: &str) i32 {
   var w = 0i32;
   each c in ps.chars() { if inSet(u32.from(c), DIPHTHONGS) { w += 2i32; } else { w += 1i32; } }
@@ -276,17 +302,22 @@ pub fn stressWeight(ps: &str) i32 {
 
 // ---- the context a word is looked up in ----
 
+/// The context a word is looked up in: whether the next sound is a vowel and whether the next word is "to".
 pub struct Ctx is Default {
-  // 2: None (no following word with a phoneme), 1: the next sound is a vowel, 0: a consonant
+  /// 2: None (no following word with a phoneme), 1: the next sound is a vowel, 0: a consonant
   pub futureVowel: i32;
+  /// Whether the next word is "to".
   pub futureTo: bool;
-  // misaki passes no context at all when it looks up the words of a number
+  /// misaki passes no context at all when it looks up the words of a number
   pub absent: bool;
 
+  /// The context of nothing after the word.
   pub fn init(self: &new) { *self = Ctx(2i32, false, false); }
+  /// The context that says there is none, as for the words of a number.
   pub fn noContext() Ctx { Ctx(2i32, false, true) }
 }
 
+/// The broad tag (`VERB`, `NOUN`, `ADV`, `ADJ`) of a part-of-speech tag, or the tag itself when it has none.
 pub fn parentTag(tag: &str) String {
   if tag.startsWith("VB") { return String.from("VERB"); }
   if tag.startsWith("NN") { return String.from("NOUN"); }
@@ -328,12 +359,14 @@ fn currencyUnits(sym: &str) Option[(&str, &str)] {
 fn isUpperWord(w: &str) bool { upperText(w).view() == w }
 fn isLowerWord(w: &str) bool { lowerText(w).view() == w }
 
+/// The gold and silver dictionaries of words to phonemes, and the rules that look a word up in them (stems, names, numbers, stress).
 pub struct Lexicon {
+  /// Whether it is the British lexicon rather than the American.
   pub british: bool;
   golds: Dict[String, Entry];
   silvers: Dict[String, Entry];
 
-  // Read misaki's lexicons from 'dir' (us_gold.tsv, us_silver.tsv, or the gb_ pair)
+  /// Read misaki's lexicons from 'dir' (us_gold.tsv, us_silver.tsv, or the gb_ pair)
   pub fn load(dir: &str, british: bool) Result[Lexicon, PhonemesError] {
     let prefix = if british { "gb" } else { "us" };
     var gp = String.from(dir);
@@ -349,7 +382,7 @@ pub struct Lexicon {
     Ok[Lexicon, PhonemesError](Lexicon(british, golds, silvers))
   }
 
-  // misaki's get_NNP: a name spelled out letter by letter
+  /// misaki's get_NNP: a name spelled out letter by letter
   pub fn getNNP(self: &, word: &str) Ps {
     var ps = String();
     each c in word.chars() {
@@ -385,7 +418,7 @@ pub struct Lexicon {
     Ps.of(textOf(out.view()))
   }
 
-  // Whether the word has an entry that depends on the part of speech
+  /// Whether the word has an entry that depends on the part of speech
   pub fn hasTaggedEntry(self: &, word: &str) bool {
     match golds.get(word) {
       case let Some(e) { e.isMulti }
@@ -393,7 +426,7 @@ pub struct Lexicon {
     }
   }
 
-  // Whether either dictionary has the word
+  /// Whether either dictionary has the word
   pub fn knowsWord(self: &, word: &str) bool { golds.contains(word) || silvers.contains(word) }
 
   fn goldPlain(self: &, word: &str) Ps {
@@ -488,7 +521,7 @@ pub struct Lexicon {
     isUpperWord(rest)
   }
 
-  // misaki's lookup. 'useCtx' is false for the number words (no context)
+  /// misaki's lookup. 'useCtx' is false for the number words (no context)
   pub fn lookup(self: &, wordIn: &str, tagIn: &str, stress: f32, ctx: &Ctx, useCtx: bool) Ps {
     var word = String.from(wordIn);
     var tag = String.from(tagIn);
@@ -654,7 +687,7 @@ pub struct Lexicon {
     self.suffixIng(st.text.view())
   }
 
-  // misaki's get_word
+  /// misaki's get_word
   pub fn getWord(self: &, wordIn: &str, tag: &str, stress: f32, ctx: &Ctx) Ps {
     let special = self.specialCase(wordIn, tag, stress, ctx);
     if special.some { return special; }
@@ -889,7 +922,7 @@ pub struct Lexicon {
     Ps.of(joined)
   }
 
-  // misaki's append_currency
+  /// misaki's append_currency
   pub fn appendCurrency(self: &, ps: &str, currency: &str) String {
     if currency.len() == 0usize { return String.from(ps); }
     match currencyUnits(currency) {
@@ -909,7 +942,7 @@ pub struct Lexicon {
     }
   }
 
-  // misaki's is_number
+  /// misaki's is_number
   pub fn isNumber(word: &str, isHead: bool) bool {
     var anyDigit = false;
     each c in word.chars() { if u32.from(c) >= 48u32 && u32.from(c) <= 57u32 { anyDigit = true; } }
@@ -934,7 +967,7 @@ pub struct Lexicon {
     true
   }
 
-  // misaki's Lexicon.__call__: the phonemes of one (merged) token
+  /// misaki's Lexicon.__call__: the phonemes of one (merged) token
   pub fn call(self: &, wordText: &str, tag: &str, aliasText: &str, hasAlias: bool, currency: &str, isHead: bool, flags: &str, ctx: &Ctx) Ps {
     var raw = String.from(if hasAlias { aliasText } else { wordText });
     raw.replace("‘", "'");

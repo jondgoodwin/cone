@@ -22,15 +22,26 @@
 // replaced by the layer's when the weight reaches a half and the layer
 // differs from its reference.
 
+/// The values of a set of properties at one instant: what a clip, or a blend of clips, gives at a time.
+///
+/// A sample is plain data, one binding for each (target, property). Read it with the `get` functions, giving a fallback for a property that is not there, and apply the values however the program likes; nothing here points at an object.
 pub struct Sample is Default {
+  /// The target id of each binding.
   pub targets: List[u32];
+  /// The property key of each binding.
   pub props: List[u32];
+  /// The kind (`TK_` constant) of each binding's value.
   pub kinds: List[u32];
+  /// How many floats each binding's value has.
   pub counts: List[usize];
+  /// Where each binding's floats start in `data`.
   pub offs: List[usize];
+  /// The weight each binding has been mixed at so far (see [`Sample.accumulate`]).
   pub weights: List[f32];
+  /// The floats of every binding, one after another.
   pub data: List[f32];
 
+  /// A copy of the sample that shares nothing with it.
   pub fn clone(self: &) Sample {
     var s = Sample();
     var i = 0usize;
@@ -44,13 +55,15 @@ pub struct Sample is Default {
     s
   }
 
+  /// How many properties the sample holds.
   pub fn len(self: &) usize { targets.len() }
 
+  /// Remove every property.
   pub fn clear(self: &uni) {
     targets.clear(); props.clear(); kinds.clear(); counts.clear(); offs.clear(); weights.clear(); data.clear();
   }
 
-  // The binding of a property, or -1
+  /// The binding of a property, or -1
   pub fn find(self: &, target: u32, prop: u32) i64 {
     var i = 0usize;
     while i < targets.len() {
@@ -60,16 +73,16 @@ pub struct Sample is Default {
     -1i64
   }
 
-  // A new binding with 'vals' (count floats), at weight w
-  pub fn push(self: &mut, target: u32, prop: u32, kind: u32, vals: &List[f32], w: f32) {
+  /// A new binding with `vals` (count floats), at weight w
+  pub fn push(self: &uni, target: u32, prop: u32, kind: u32, vals: &List[f32], w: f32) {
     targets.push(target); props.push(prop); kinds.push(kind); counts.push(vals.len());
     offs.push(data.len()); weights.push(w);
     var c = 0usize;
     while c < vals.len() { data.push(ld(vals, c)); c = c + 1usize; }
   }
 
-  // Set a property's floats, adding the binding if it is new
-  pub fn put(self: &mut, target: u32, prop: u32, kind: u32, vals: &List[f32]) {
+  /// Set a property's floats, adding the binding if it is new
+  pub fn put(self: &uni, target: u32, prop: u32, kind: u32, vals: &List[f32]) {
     let i = self.find(target, prop);
     if i < 0i64 { self.push(target, prop, kind, vals, 1.); return; }
     let o = *offs[usize.from(i)];
@@ -77,7 +90,7 @@ pub struct Sample is Default {
     while c < vals.len() && c < *counts[usize.from(i)] { data.set(o + c, ld(vals, c)); c = c + 1usize; }
   }
 
-  // The floats of a property into 'out' (false if it is not there)
+  /// The floats of a property into `out` (false if it is not there)
   pub fn raw(self: &, target: u32, prop: u32, out: &uni List[f32]) bool {
     let i = self.find(target, prop);
     if i < 0i64 { return false; }
@@ -88,14 +101,17 @@ pub struct Sample is Default {
     true
   }
 
+  /// Whether the sample holds that property.
   pub fn has(self: &, target: u32, prop: u32) bool { self.find(target, prop) >= 0i64 }
 
+  /// The property as a float, or `fallback` if the sample does not hold it.
   pub fn getF32(self: &, target: u32, prop: u32, fallback: f32) f32 {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
     ld(&data, *offs[usize.from(i)])
   }
 
+  /// The property as a [`Vec2`], or `fallback` if the sample does not hold it.
   pub fn getVec2(self: &, target: u32, prop: u32, fallback: Vec2) Vec2 {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
@@ -103,6 +119,7 @@ pub struct Sample is Default {
     Vec2(ld(&data, o), ld(&data, o + 1usize))
   }
 
+  /// The property as a [`Vec3`], or `fallback` if the sample does not hold it.
   pub fn getVec3(self: &, target: u32, prop: u32, fallback: Vec3) Vec3 {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
@@ -110,6 +127,7 @@ pub struct Sample is Default {
     Vec3(ld(&data, o), ld(&data, o + 1usize), ld(&data, o + 2usize))
   }
 
+  /// The property as a [`Quat`], or `fallback` if the sample does not hold it.
   pub fn getQuat(self: &, target: u32, prop: u32, fallback: Quat) Quat {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
@@ -117,7 +135,7 @@ pub struct Sample is Default {
     Quat(ld(&data, o), ld(&data, o + 1usize), ld(&data, o + 2usize), ld(&data, o + 3usize))
   }
 
-  // The colour, in linear sRGB, as the track's space was undone at evaluation
+  /// The colour, in linear sRGB, as the track's space was undone at evaluation
   pub fn getColor(self: &, target: u32, prop: u32, fallback: Color) Color {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
@@ -125,18 +143,21 @@ pub struct Sample is Default {
     Color(ld(&data, o), ld(&data, o + 1usize), ld(&data, o + 2usize), ld(&data, o + 3usize))
   }
 
+  /// The property as a bool (true from 0.5 up), or `fallback` if the sample does not hold it.
   pub fn getBool(self: &, target: u32, prop: u32, fallback: bool) bool {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
     ld(&data, *offs[usize.from(i)]) >= 0.5
   }
 
+  /// The property as an integer (rounded to the nearest), or `fallback` if the sample does not hold it.
   pub fn getInt(self: &, target: u32, prop: u32, fallback: i32) i32 {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
     i32.from(libc.floorf(ld(&data, *offs[usize.from(i)]) + 0.5))
   }
 
+  /// The property as a [`Transform3`], or `fallback` if the sample does not hold it.
   pub fn getTransform(self: &, target: u32, prop: u32, fallback: Transform3) Transform3 {
     let i = self.find(target, prop);
     if i < 0i64 { return fallback; }
@@ -154,7 +175,7 @@ pub struct Sample is Default {
     data.set(o, q.x); data.set(o + 1usize, q.y); data.set(o + 2usize, q.z); data.set(o + 3usize, q.w);
   }
 
-  // Mix 'other' into this sample at 'weight'
+  /// Mix `other` into this sample at `weight`
   pub fn accumulate(self: &uni, other: &Sample, weight: f32) {
     if weight <= 0. { return; }
     var j = 0usize;
@@ -194,8 +215,8 @@ pub struct Sample is Default {
     }
   }
 
-  // This sample's bindings with 'clip' minus 'ref' added at 'weight' (see the
-  // header). A binding the base lacks is made from the reference and the layer.
+  /// This sample's bindings with `clip` minus `ref` added at `weight` (see the
+  /// header). A binding the base lacks is made from the reference and the layer.
   pub fn addOnto(self: &uni, clip: &Sample, rest: &Sample, weight: f32) {
     if weight <= 0. { return; }
     var j = 0usize;

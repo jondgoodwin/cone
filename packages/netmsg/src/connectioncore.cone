@@ -17,38 +17,50 @@
 // Constants
 // ---------------------------------------------------------------------------
 
-// The first four bytes of every packet: 'NMS1', the protocol and its version
+/// The first four bytes of every packet: `NMS1`, the protocol and its version.
 pub const protocolId = 0x4E4D5331u32;
 
-// The kinds of packet (the byte after the protocol id)
+/// The kinds of packet (the byte after the protocol id)
 pub const kindRequest = 0u8;
+/// The server's answer to a Request, carrying the client's salt and a cookie the client must echo.
 pub const kindChallenge = 1u8;
+/// The client's second handshake packet: its salt and the cookie from the Challenge.
 pub const kindResponse = 2u8;
+/// The server's answer to a valid Response: the session the connection will use.
 pub const kindAccept = 3u8;
+/// A packet of an open connection, carrying reliable messages and latest-wins values.
 pub const kindPayload = 4u8;
+/// A packet that tells the other end the connection is ending.
 pub const kindDisconnect = 5u8;
+/// The server's refusal of a connection attempt (it is full).
 pub const kindDenied = 6u8;
 
-// A guarded connection's packets (and only those) have the guard bit set in
-// the kind byte, and carry the server-given connection id where an unguarded
-// packet carries the session (the header is the same size). A guarded packet's
-// top bit is the key phase, reserved: nothing rotates keys yet, and it is
-// authenticated with the rest of the header. Path validation (RFC 9000
-// section 9) has two kinds, which exist only guarded: the server's challenge to
-// an address a packet came from, and the answer that echoes its token
+/// A guarded connection's packets (and only those) have the guard bit set in
+/// the kind byte, and carry the server-given connection id where an unguarded
+/// packet carries the session (the header is the same size).
+///
+/// A guarded packet's
+/// top bit is the key phase, reserved: nothing rotates keys yet, and it is
+/// authenticated with the rest of the header. Path validation (RFC 9000
+/// section 9) has two kinds, which exist only guarded: the server's challenge to
+/// an address a packet came from, and the answer that echoes its token.
 pub const kindGuardBit = 0x40u8;
+/// The top bit of a guarded packet's kind byte, the key phase; reserved and always clear for now.
 pub const keyPhaseBit = 0x80u8;
+/// A guarded server's challenge to an address a packet came from, carrying a token to echo.
 pub const kindPathChallenge = 7u8;
+/// The answer to a path challenge, echoing its token.
 pub const kindPathResponse = 8u8;
 
-// A payload packet's fixed part: protocol id 4, kind 1, session 8, sequence 2,
-// ack 2, ack bits 4, then a count of reliable messages 1 and of latest-wins
-// items 1
+/// A payload packet's fixed part: protocol id 4, kind 1, session 8, sequence 2,
+/// ack 2, ack bits 4, then a count of reliable messages 1 and of latest-wins
+/// items 1.
 pub const headerSize = 23usize;
 
-// Bytes a reliable message adds to its data (id 2, length and flags 2) and a
-// latest-wins item adds (stream 2, sequence 2, length and flags 2)
+/// Bytes a reliable message adds to its data (id 2, length and flags 2) and a
+/// latest-wins item adds (stream 2, sequence 2, length and flags 2)
 pub const reliableOverhead = 4usize;
+/// Bytes that a latest-wins item adds to a packet, besides its data.
 pub const latestOverhead = 6usize;
 
 // Slots in each of the four rings (packets sent, packets received, reliable
@@ -72,13 +84,13 @@ fn ringTarget(n: usize, need: usize) usize {
   m
 }
 
-// Reliable messages queued or unacknowledged at once
+/// Reliable messages queued or unacknowledged at once.
 pub const reliableWindow = 1024usize;
 
-// Latest-wins streams one connection carries, each way: a send for a 65th
-// stream is refused (TooManyStreams); an update from the peer on a 65th, or one
-// waiting for the application on a 65th, is dropped and counted
-// (ConnectionStats.streamsRefused)
+/// Latest-wins streams one connection carries, each way: a send for a 65th
+/// stream is refused (TooManyStreams); an update from the peer on a 65th, or one
+/// waiting for the application on a 65th, is dropped and counted
+/// (ConnectionStats.streamsRefused)
 pub const maxStreams = 64usize;
 
 // Disconnect packets sent when a connection closes, so one of them gets
@@ -102,52 +114,68 @@ const notFound = 0xFFFFFFFFusize;
 // Configuration, events, statistics
 // ---------------------------------------------------------------------------
 
-// The knobs of a connection, the same on both ends, and the limits a server puts
-// on its peers. The limits are what a misbehaving peer can make a server spend:
-//   maxClients     connections a server holds at once (64)
-//   maxPerAddress  of those, from one IP address (32); an IPv6 address counts by
-//                  its /64 (its first four groups), and an IPv4-mapped IPv6
-//                  address by the IPv4 address in it. It is not lower because
-//                  carrier-grade NAT puts many users behind one IPv4 address,
-//                  and a proxy in front of the server does the same
-//   admitRate      new connections admitted a second across the whole server
-//                  (50), in a bucket that holds twice that many, so a burst of
-//                  100 gets in at once and the rest as it refills; 0 is no
-//                  limit
-//   a session from a socket address (IP and port) that already has a connection
-//   replaces it (a reconnect); replacements from one socket address are held to
-//   one a second. A replacement takes no place and no admission
-//   maxStreams     latest-wins streams one connection carries each way (64)
-// A client past a limit hears the same refusal as at maxClients (Left, Refused).
-// A server that raises maxClients to thousands must raise the others beside it
-// when its clients share addresses: netbench's all come from 127.0.0.1, and
-// at 50 a second 1,000 to 5,000 of them would take 20 to 100 seconds to join, so
-// netbench, and any measurement that starts clients from one machine, sets
-// maxPerAddress (to its client count or more) and admitRate (to 0) wherever it
-// sets maxClients. A limit that tests never meet is one a server behind a proxy
-// meets first, so loopback has no exemption.
+/// The knobs of a connection, the same on both ends, and the limits a server puts
+/// on its peers.
+///
+/// The limits are what a misbehaving peer can make a server spend:
+///   maxClients     connections a server holds at once (64)
+///   maxPerAddress  of those, from one IP address (32); an IPv6 address counts by
+///                  its /64 (its first four groups), and an IPv4-mapped IPv6
+///                  address by the IPv4 address in it. It is not lower because
+///                  carrier-grade NAT puts many users behind one IPv4 address,
+///                  and a proxy in front of the server does the same
+///   admitRate      new connections admitted a second across the whole server
+///                  (50), in a bucket that holds twice that many, so a burst of
+///                  100 gets in at once and the rest as it refills; 0 is no
+///                  limit
+///   a session from a socket address (IP and port) that already has a connection
+///   replaces it (a reconnect); replacements from one socket address are held to
+///   one a second. A replacement takes no place and no admission
+///   maxStreams     latest-wins streams one connection carries each way (64)
+/// A client past a limit hears the same refusal as at maxClients (Left, Refused).
+/// A server that raises maxClients to thousands must raise the others beside it
+/// when its clients share addresses: netbench's all come from 127.0.0.1, and
+/// at 50 a second 1,000 to 5,000 of them would take 20 to 100 seconds to join, so
+/// netbench, and any measurement that starts clients from one machine, sets
+/// maxPerAddress (to its client count or more) and admitRate (to 0) wherever it
+/// sets maxClients. A limit that tests never meet is one a server behind a proxy
+/// meets first, so loopback has no exemption.
 pub struct NetConfig {
-  pub maxPacket: usize;       // the largest datagram sent, bytes (1200)
-  pub goodRate: u32;          // packets a second sent in good conditions (30)
-  pub badRate: u32;           // ... when the round trip is long (10)
-  pub badRttMs: i64;          // a smoothed round trip above this is bad (250)
-  pub keepAliveMs: i64;       // a packet at least this often, with nothing to say (100)
-  pub timeoutMs: i64;         // no packet this long ends the connection (10000)
-  pub resendMinMs: i64;       // a reliable message is not resent sooner (40)
-  pub connectRetryMs: i64;    // a handshake packet is repeated this often (250)
-  pub connectTimeoutMs: i64;  // a handshake that takes this long has failed (5000)
-  pub maxClients: usize;      // a server's connections (64)
-  pub maxPerAddress: usize;   // a server's connections from one IP address, IPv6 by its /64 (32)
-  pub admitRate: u32;         // new connections a server admits a second, with a burst of twice that (50)
+  /// The largest datagram sent, bytes (1200)
+  pub maxPacket: usize;
+  /// Packets a second sent in good conditions (30)
+  pub goodRate: u32;
+  /// ... when the round trip is long (10)
+  pub badRate: u32;
+  /// A smoothed round trip above this is bad (250)
+  pub badRttMs: i64;
+  /// A packet at least this often, with nothing to say (100)
+  pub keepAliveMs: i64;
+  /// No packet this long ends the connection (10000)
+  pub timeoutMs: i64;
+  /// A reliable message is not resent sooner (40)
+  pub resendMinMs: i64;
+  /// A handshake packet is repeated this often (250)
+  pub connectRetryMs: i64;
+  /// A handshake that takes this long has failed (5000)
+  pub connectTimeoutMs: i64;
+  /// A server's connections (64)
+  pub maxClients: usize;
+  /// A server's connections from one IP address, IPv6 by its /64 (32)
+  pub maxPerAddress: usize;
+  /// New connections a server admits a second, with a burst of twice that (50)
+  pub admitRate: u32;
 
+  /// Defaults.
   pub fn defaults() NetConfig {
     NetConfig(1200usize, 30u32, 10u32, 250i64, 100i64, 10000i64, 40i64, 250i64, 5000i64, 64usize, 32usize, 50u32)
   }
 }
 
-// Why a connection ended
+/// Why a connection ended.
 pub enum CloseReason {
-  Local,       // this side closed it
+  /// This side closed it.
+  Local,
   Remote,      // the other side did
   TimedOut,    // no packet arrived for the timeout
   Overflow,    // too many reliable messages were waiting: to be sent, or for the local application to take
@@ -156,45 +184,85 @@ pub enum CloseReason {
   SendFailed  // the socket failed a send (anything but a full send buffer): it cannot be trusted with more
 }
 
-// What happened that the application should hear of
+/// What happened that the application should hear of.
 pub enum CoreEvent {
-  pub struct Reliable {pub data: Bytes;}                        // a reliable message, in order
-  pub struct Latest {pub stream: u16; pub data: Bytes; pub pos: usize;}  // the newest value of a stream, and the stream's position among those heard of (never changes)
-  pub struct Closed {pub reason: CloseReason;}                   // the connection ended
+  /// A reliable message, in order.
+  pub struct Reliable {
+    /// The message's bytes.
+    pub data: Bytes;
+  }
+  /// The newest value of a stream, and the stream's position among those heard of (never changes)
+  pub struct Latest {
+    /// The id of the stream the value belongs to.
+    pub stream: u16;
+    /// The value's bytes.
+    pub data: Bytes;
+    /// The stream's position among the incoming streams heard of; it does not change for the connection's life.
+    pub pos: usize;
+  }
+  /// The connection ended.
+  pub struct Closed {
+    /// Why it ended.
+    pub reason: CloseReason;
+  }
 }
 
-// What a connection has measured
+/// What a connection has measured.
 pub struct ConnectionStats {
+  /// The number of packets the connection has produced to send.
   pub packetsSent: u64;
-  pub packetsReceived: u64;       // valid, new packets
-  pub packetsDuplicate: u64;      // valid packets that had arrived before
-  pub packetsInvalid: u64;        // refused: wrong session, short, malformed
+  /// Valid, new packets.
+  pub packetsReceived: u64;
+  /// Valid packets that had arrived before.
+  pub packetsDuplicate: u64;
+  /// Refused: wrong session, short, malformed.
+  pub packetsInvalid: u64;
+  /// The total size, in bytes, of the packets sent.
   pub bytesSent: u64;
+  /// The total size, in bytes, of the packets received.
   pub bytesReceived: u64;
-  pub reliableSent: u64;          // reliable messages in packets, resends included
-  pub reliableResent: u64;        // ... of which resends
-  pub reliableDelivered: u64;     // reliable messages given to the application
+  /// Reliable messages in packets, resends included.
+  pub reliableSent: u64;
+  /// ... of which resends.
+  pub reliableResent: u64;
+  /// Reliable messages given to the application.
+  pub reliableDelivered: u64;
+  /// Latest-wins values put into packets sent.
   pub latestSent: u64;
+  /// Latest-wins values given to the application.
   pub latestDelivered: u64;
-  pub latestStale: u64;           // arrived late: an older value than one already delivered
-  pub sendErrors: u64;            // datagrams the socket refused (a full send buffer, or a failure that ended the connection)
-  pub streamsRefused: u64;        // updates dropped for a latest-wins stream past the maxStreams a connection carries (the peer's, or ones waiting for the application)
-  pub cellSkipped: u64;           // cell versions passed over: a bound stream's cell (bindLatest) was more than one version past the last one sent, and the ones between were never sent
-  pub cellRefused: u64;           // incoming values dropped because the cell bound to their stream (bindIncoming) takes fewer bytes than they have
-  pub cellNoRoom: u64;            // times a bound stream's cell had a newer value that a packet left out for want of room (the link is over capacity: spread the regions, write less, or raise the weight of the stream that matters)
-  pub rttMs: i64;                 // smoothed round trip time; 0 before the first sample
+  /// Arrived late: an older value than one already delivered.
+  pub latestStale: u64;
+  /// Datagrams the socket refused (a full send buffer, or a failure that ended the connection)
+  pub sendErrors: u64;
+  /// Updates dropped for a latest-wins stream past the maxStreams a connection carries (the peer's, or ones waiting for the application)
+  pub streamsRefused: u64;
+  /// Cell versions passed over: a bound stream's cell (bindLatest) was more than one version past the last one sent, and the ones between were never sent.
+  pub cellSkipped: u64;
+  /// Incoming values dropped because the cell bound to their stream (bindIncoming) takes fewer bytes than they have.
+  pub cellRefused: u64;
+  /// Times a bound stream's cell had a newer value that a packet left out for want of room (the link is over capacity: spread the regions, write less, or raise the weight of the stream that matters)
+  pub cellNoRoom: u64;
+  /// Smoothed round trip time; 0 before the first sample.
+  pub rttMs: i64;
+  /// The variation of the round trip time, in milliseconds; 0 before the first sample.
   pub rttVarMs: i64;
-  pub lossPermille: u32;          // of our packets, in a thousand, that never got acknowledged
-  pub good: bool;                 // sending at the good rate
+  /// Of our packets, in a thousand, that never got acknowledged.
+  pub lossPermille: u32;
+  /// Sending at the good rate.
+  pub good: bool;
 }
 
 // ---------------------------------------------------------------------------
 // The state of a connection
 // ---------------------------------------------------------------------------
 
-// The largest reliable message, and the largest latest-wins value, a
-// connection with this configuration carries, in bytes
+/// The largest reliable message, and the largest latest-wins value, a
+/// connection with this configuration carries, in bytes.
 pub fn maxReliableBytes(cfg: NetConfig) usize {cfg.maxPacket - headerSize - reliableOverhead}
+/// The largest latest-wins value, in bytes, that a connection with this
+/// configuration can carry (before any guard overhead; `maxLatest` on a
+/// connection's core accounts for it).
 pub fn maxLatestBytes(cfg: NetConfig) usize {cfg.maxPacket - headerSize - latestOverhead}
 
 // A packet sent: kept until the ring slot is needed again
@@ -358,11 +426,17 @@ struct LatestItem {
   data: Bytes;
 }
 
+/// Where a connection core is in its life.
 pub enum CoreState {
-  Active, Closing, Closed
+  /// Open: it sends and receives.
+  Active,
+  /// `close` was called; the next poll sends the disconnect packets.
+  Closing,
+  /// Ended: it neither sends nor receives.
+  Closed
 }
 
-// One connection's half of the protocol
+/// One connection's half of the protocol.
 pub struct ConnectionCore {
   cfg: NetConfig;
   session: u64;
@@ -441,7 +515,7 @@ pub struct ConnectionCore {
   pathToAnswer: List[u64];           // tokens of challenges received, answered at the next poll
   pathAnswered: List[u64];           // tokens of answers received, for the connection to check (takePathAnswers)
 
-  // A new connection that begins now, with the session both ends know
+  /// A new connection that begins now, with the session both ends know.
   pub fn make(cfg: NetConfig, session: u64, now: Instant) ConnectionCore {
     var sent = List[SentSlot].withCapacity(ringStart);
     var seen = List[u32].withCapacity(ringStart);
@@ -467,19 +541,19 @@ pub struct ConnectionCore {
       None[Guard], 0usize, 0u64, false, session, false, Rng.make(freshSeed()), List[u64](), List[u64]())
   }
 
-  // 'setGuard' for a connection the server has given the id 'id': every packet
-  // carries it (and the guard bit) from now on, in place of the session
-  pub fn setGuardWithId(self: &mut, g: Guard, id: u64) {
+  /// `setGuard` for a connection the server has given the id `id`: every packet
+  /// carries it (and the guard bit) from now on, in place of the session.
+  pub fn setGuardWithId(self: &uni, g: Guard, id: u64) {
     self.setGuard(g);
     wireId = id;
   }
 
-  // What packets carry after the kind: the session, or a guarded connection's id
+  /// What packets carry after the kind: the session, or a guarded connection's id.
   pub fn connId(self: &) u64 {wireId}
 
-  // The key-phase bit of the packets sent from now on (guarded connections only;
-  // the guard sees it in the header it authenticates). Nothing sets it yet
-  pub fn setKeyPhase(self: &mut, on: bool) {keyPhase = on;}
+  /// The key-phase bit of the packets sent from now on (guarded connections only;
+  /// the guard sees it in the header it authenticates). Nothing sets it yet.
+  pub fn setKeyPhase(self: &uni, on: bool) {keyPhase = on;}
 
   // The kind byte of a packet this connection sends
   fn kindByte(self: &, kind: u8) u8 {
@@ -490,7 +564,7 @@ pub struct ConnectionCore {
   }
 
   // A path challenge or answer: the 13-byte header, then the 8-byte token, sealed
-  fn pathPacket(self: &mut, kind: u8, token: u64) IoBuf {
+  fn pathPacket(self: &uni, kind: u8, token: u64) IoBuf {
     var w = streams.Writer.make(21usize);
     w.putBE[u32](protocolId);
     w.putByte(self.kindByte(kind));
@@ -499,33 +573,35 @@ pub struct ConnectionCore {
     self.sealed(w.intoBuf(), 13usize)
   }
 
-  // A challenge for an address a packet came from: its token and the datagram
-  // to send there. The sender holds the token until it comes back
-  pub fn pathChallenge(self: &mut) (u64, IoBuf) {
+  /// A challenge for an address a packet came from: its token and the datagram
+  /// to send there. The sender holds the token until it comes back.
+  pub fn pathChallenge(self: &uni) (u64, IoBuf) {
     let token = pathRng.next();
     (token, self.pathPacket(kindPathChallenge, token))
   }
 
-  // The tokens of the answers received since the last call
-  pub fn takePathAnswers(self: &mut) List[u64] {
+  /// The tokens of the answers received since the last call.
+  pub fn takePathAnswers(self: &uni) List[u64] {
     var r = List[u64]();
     each t in pathAnswered.drain() { r.push(t); }
     r
   }
 
-  // Seal this connection's packets from now on with the application's guard.
-  // Called when the handshake ends, before the first payload packet is built
-  // or read. The guard's overhead comes off every packet's room, so maxPacket
-  // holds for the whole datagram
-  pub fn setGuard(self: &mut, g: Guard) {
+  /// Seal this connection's packets from now on with the application's guard.
+  ///
+  /// Called when the handshake ends, before the first payload packet is built
+  /// or read. The guard's overhead comes off every packet's room, so maxPacket
+  /// holds for the whole datagram.
+  pub fn setGuard(self: &uni, g: Guard) {
     guardOverhead = g.overhead();
     guard = Some[Guard](g);
     guarded = true;
   }
 
+  /// Whether it is guarded.
   pub fn isGuarded(self: &) bool {guardOverhead > 0usize || guarded}
 
-  // Packets the guard refused to open (dropped, never answered)
+  /// Packets the guard refused to open (dropped, never answered)
   pub fn guardRefusals(self: &) u64 {guardRefused}
 
   // A packet of 'p' whose first 'hlen' bytes are its header, sealed
@@ -544,25 +620,30 @@ pub struct ConnectionCore {
     p
   }
 
+  /// Session id.
   pub fn sessionId(self: &) u64 {session}
+  /// Whether it is active.
   pub fn isActive(self: &) bool {state == CoreState.Active}
+  /// Whether it is closed.
   pub fn isClosed(self: &) bool {state == CoreState.Closed}
 
-  // The largest reliable message, in bytes
+  /// The largest reliable message, in bytes.
   pub fn maxReliable(self: &) usize {cfg.maxPacket - headerSize - reliableOverhead - guardOverhead}
 
-  // The largest latest-wins value, in bytes
+  /// The largest latest-wins value, in bytes.
   pub fn maxLatest(self: &) usize {cfg.maxPacket - headerSize - latestOverhead - guardOverhead}
 
   // ------------------------------------------------------------------
   // What the application sends
   // ------------------------------------------------------------------
 
-  // Queue a reliable message: it arrives once, in order, whatever the link
-  // does. False, and nothing queued, when it is bigger than maxReliable() or
-  // reliableWindow() messages are already waiting: the application decides
-  // what to do about a peer that is not keeping up. A message of no bytes is
-  // a message.
+  /// Queue a reliable message: it arrives once, in order, whatever the link
+  /// does.
+  ///
+  /// False, and nothing queued, when it is bigger than maxReliable() or
+  /// reliableWindow() messages are already waiting: the application decides
+  /// what to do about a peer that is not keeping up. A message of no bytes is
+  /// a message.
   pub fn sendReliable(self: &mut, data: Bytes) bool {
     if state != CoreState.Active || data.len() > self.maxReliable() {return false;}
     let waiting = usize.from(relNext - relOldest);
@@ -591,14 +672,16 @@ pub struct ConnectionCore {
     true
   }
 
-  // Reliable messages not yet acknowledged (queued or in flight)
+  /// Reliable messages not yet acknowledged (queued or in flight)
   pub fn reliablePending(self: &) usize {usize.from(relNext - relOldest)}
 
-  // Set the value of a latest-wins stream: it goes in the next packet that has
-  // room, unless a newer value replaces it first, and is never resent. False
-  // when the value is bigger than maxLatest() or the connection already has
-  // maxStreams() streams.
-  pub fn sendLatest(self: &mut, stream: u16, data: Bytes) bool {
+  /// Set the value of a latest-wins stream: it goes in the next packet that has
+  /// room, unless a newer value replaces it first, and is never resent.
+  ///
+  /// False
+  /// when the value is bigger than maxLatest() or the connection already has
+  /// maxStreams() streams.
+  pub fn sendLatest(self: &uni, stream: u16, data: Bytes) bool {
     if state != CoreState.Active || data.len() > self.maxLatest() {return false;}
     var k = self.findOut(stream);
     if k == notFound {
@@ -607,7 +690,7 @@ pub struct ConnectionCore {
       k = nOuts;
       nOuts = nOuts + 1usize;
     }
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     s.data = Some[Bytes](data);
     if !s.pending {
       s.pending = true;
@@ -616,10 +699,10 @@ pub struct ConnectionCore {
     true
   }
 
-  // How much a stream's waiting value counts when a packet has room for only
-  // some: its priority grows by 'weight' with every packet it waits through,
-  // and the highest goes first. 1 for a stream not set.
-  pub fn setStreamWeight(self: &mut, stream: u16, weight: u32) {
+  /// How much a stream's waiting value counts when a packet has room for only
+  /// some: its priority grows by `weight` with every packet it waits through,
+  /// and the highest goes first. 1 for a stream not set.
+  pub fn setStreamWeight(self: &uni, stream: u16, weight: u32) {
     var k = self.findOut(stream);
     if k == notFound {
       if nOuts >= maxStreams {return;}
@@ -630,15 +713,17 @@ pub struct ConnectionCore {
     outs[k].weight = weight;
   }
 
-  // Bind a stream to a cell: from now each send slot carries the cell's newest
-  // value on the stream, if newer than the last one sent, under 'weight' (as
-  // setStreamWeight's). A value waiting from sendLatest is dropped; a stream
-  // already bound lets go of its old cell (its reader is dropped here) and
-  // starts afresh on the new one, whose versions are its own. The stream keeps
-  // its wire sequence, so the receiver takes the new cell's first value as
-  // newer than the old one's last. False, and nothing bound, when the cell takes
-  // values longer than maxLatest() or the connection already has maxStreams().
-  pub fn bindLatest(self: &mut, stream: u16, cell: LatestReader, weight: u32) bool {
+  /// Bind a stream to a cell: from now each send slot carries the cell's newest
+  /// value on the stream, if newer than the last one sent, under `weight` (as
+  /// setStreamWeight's).
+  ///
+  /// A value waiting from sendLatest is dropped; a stream
+  /// already bound lets go of its old cell (its reader is dropped here) and
+  /// starts afresh on the new one, whose versions are its own. The stream keeps
+  /// its wire sequence, so the receiver takes the new cell's first value as
+  /// newer than the old one's last. False, and nothing bound, when the cell takes
+  /// values longer than maxLatest() or the connection already has maxStreams().
+  pub fn bindLatest(self: &uni, stream: u16, cell: LatestReader, weight: u32) bool {
     if state != CoreState.Active || cell.capacity() > self.maxLatest() {return false;}
     var k = self.findOut(stream);
     if k == notFound {
@@ -647,7 +732,7 @@ pub struct ConnectionCore {
       k = nOuts;
       nOuts = nOuts + 1usize;
     }
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     if s.pending {
       s.pending = false;
       s.data = None[Bytes];
@@ -666,12 +751,12 @@ pub struct ConnectionCore {
     true
   }
 
-  // Let go of a stream's cell: the stream is sendLatest's again, and what was
-  // last sent stays the receiver's newest. False when it was not bound.
-  pub fn unbindLatest(self: &mut, stream: u16) bool {
+  /// Let go of a stream's cell: the stream is sendLatest's again, and what was
+  /// last sent stays the receiver's newest. False when it was not bound.
+  pub fn unbindLatest(self: &uni, stream: u16) bool {
     let k = self.findOut(stream);
     if k == notFound {return false;}
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     match &s.cell {
       case is Some[LatestReader] {}
       else { return false; }
@@ -684,28 +769,30 @@ pub struct ConnectionCore {
     true
   }
 
-  // Make this stream, which must be bound to a cell, the connection's clock
-  // (the phase lock). Free-running slots look at the cells an interval apart
-  // from wherever the connection began, so a value waits for the next look:
-  // half an interval on average, 17 ms at 30 Hz, on top of its age. The clock
-  // stream's slot is set instead from when its value was written: after
-  // sending a new value, the next look is at that value's writtenAt plus one
-  // step plus this connection's own spread (0 to 'spreadMs', from the session,
-  // so five thousand connections do not wake on one instant): just after the
-  // writer's next put. The step is the writer's period, learned from the
-  // writtenAt and version of the values sent (smoothed), and never under one
-  // send interval: a writer that puts at every second slot is looked for at
-  // every second slot, not at each. A look that finds nothing is a write a
-  // little late: it looks again a millisecond on, up to four times; after
-  // that, one step on the same lattice. A value found is sent and the lattice
-  // is set again from its write. A look is never sooner than the send rate
-  // allows (nextDeadline holds the token), and one that would be over two steps
-  // away (a writer on another clock) leaves the slots free-running. Before the
-  // first value the connection is free-running. False, and nothing changed,
-  // when the stream is not bound to a cell; another call moves the clock to
-  // another stream or the spread to another; unbindLatest of the clock stream
-  // ends it.
-  pub fn followCell(self: &mut, stream: u16, spreadMs: u32) bool {
+  /// Make this stream, which must be bound to a cell, the connection's clock
+  /// (the phase lock).
+  ///
+  /// Free-running slots look at the cells an interval apart
+  /// from wherever the connection began, so a value waits for the next look:
+  /// half an interval on average, 17 ms at 30 Hz, on top of its age. The clock
+  /// stream's slot is set instead from when its value was written: after
+  /// sending a new value, the next look is at that value's writtenAt plus one
+  /// step plus this connection's own spread (0 to `spreadMs`, from the session,
+  /// so five thousand connections do not wake on one instant): just after the
+  /// writer's next put. The step is the writer's period, learned from the
+  /// writtenAt and version of the values sent (smoothed), and never under one
+  /// send interval: a writer that puts at every second slot is looked for at
+  /// every second slot, not at each. A look that finds nothing is a write a
+  /// little late: it looks again a millisecond on, up to four times; after
+  /// that, one step on the same lattice. A value found is sent and the lattice
+  /// is set again from its write. A look is never sooner than the send rate
+  /// allows (nextDeadline holds the token), and one that would be over two steps
+  /// away (a writer on another clock) leaves the slots free-running. Before the
+  /// first value the connection is free-running. False, and nothing changed,
+  /// when the stream is not bound to a cell; another call moves the clock to
+  /// another stream or the spread to another; unbindLatest of the clock stream
+  /// ends it.
+  pub fn followCell(self: &uni, stream: u16, spreadMs: u32) bool {
     let k = self.findOut(stream);
     if k == notFound {return false;}
     match &outs[k].cell {
@@ -729,7 +816,7 @@ pub struct ConnectionCore {
   // Where this poll's look at the cells leaves the next one: free-running, an
   // interval from now; or, with a clock stream (followCell), on the lattice of
   // its writes
-  fn nextLook(self: &mut, t: i64) i64 {
+  fn nextLook(self: &uni, t: i64) i64 {
     let iv = self.interval();
     if clockIdx == notFound {return t + iv;}
     var step = lockP;
@@ -833,8 +920,8 @@ pub struct ConnectionCore {
     notFound
   }
 
-  // Ask for the connection to end: the next poll sends the disconnect packets
-  // and gives the Closed event
+  /// Ask for the connection to end: the next poll sends the disconnect packets
+  /// and gives the Closed event.
   pub fn close(self: &mut) {
     if state == CoreState.Active {
       state = CoreState.Closing;
@@ -845,18 +932,20 @@ pub struct ConnectionCore {
   // Measurements
   // ------------------------------------------------------------------
 
-  // The smoothed round trip time, 0 until a packet has been acknowledged
+  /// The smoothed round trip time, 0 until a packet has been acknowledged.
   pub fn rtt(self: &) Duration {Duration.fromNanos(srtt)}
 
+  /// Rtt variation.
   pub fn rttVariation(self: &) Duration {Duration.fromNanos(rttvar)}
 
-  // Of the packets sent, the fraction that never got acknowledged, in a
-  // thousand
+  /// Of the packets sent, the fraction that never got acknowledged, in a
+  /// thousand.
   pub fn lossPermille(self: &) u32 {u32.from((lossFx * 1000i64) / 65536i64)}
 
-  // Sending at the good rate (false: the round trip is long)
+  /// Sending at the good rate (false: the round trip is long)
   pub fn isGood(self: &) bool {good}
 
+  /// Stats.
   pub fn stats(self: &) ConnectionStats {
     var s = st;
     s.rttMs = srtt / msNs;
@@ -905,9 +994,9 @@ pub struct ConnectionCore {
     false
   }
 
-  // When the connection next needs poll to be called, if nothing arrives
-  // first: the moment it may send a packet it wants to send, or the time it
-  // gives up on the peer. After that call, ask again.
+  /// When the connection next needs poll to be called, if nothing arrives
+  /// first: the moment it may send a packet it wants to send, or the time it
+  /// gives up on the peer. After that call, ask again.
   pub fn nextDeadline(self: &) Instant {
     if state != CoreState.Active {return Instant.fromNanos(lastSend);}
     var at = lastRecv + cfg.timeoutMs * msNs;
@@ -945,10 +1034,10 @@ pub struct ConnectionCore {
     Instant.fromNanos(at)
   }
 
-  // Move time on to 'now': appends to 'out' the packets to send (none, one,
-  // or the disconnect copies) and to 'events' what happened. Call it when
-  // nextDeadline says, after a packet arrives, and after sending.
-  pub fn poll(self: &mut, now: Instant, out: &mut Packets, events: &mut List[CoreEvent]) {
+  /// Move time on to `now`: appends to `out` the packets to send (none, one,
+  /// or the disconnect copies) and to `events` what happened. Call it when
+  /// nextDeadline says, after a packet arrives, and after sending.
+  pub fn poll(self: &uni, now: Instant, out: &uni Packets, events: &uni List[CoreEvent]) {
     let t = now.nanos();
     if state == CoreState.Closed {return;}
     if pathToAnswer.len() > 0usize {
@@ -1000,7 +1089,7 @@ pub struct ConnectionCore {
   // has stayed under the limit for 'penalty', which doubles (up to a minute)
   // when conditions turn bad again soon after being good, and halves (down to
   // a second) for every ten seconds spent good
-  fn updateMode(self: &mut, t: i64) {
+  fn updateMode(self: &uni, t: i64) {
     if !hasRtt {return;}
     let over = srtt > cfg.badRttMs * msNs;
     if good {
@@ -1037,7 +1126,7 @@ pub struct ConnectionCore {
   // Building a packet
   // ------------------------------------------------------------------
 
-  fn disconnectPacket(self: &mut) IoBuf {
+  fn disconnectPacket(self: &uni) IoBuf {
     var w = streams.Writer.make(13usize);
     w.putBE[u32](protocolId);
     w.putByte(self.kindByte(kindDisconnect));
@@ -1228,11 +1317,13 @@ pub struct ConnectionCore {
   // A packet arrives
   // ------------------------------------------------------------------
 
-  // Read one packet. False when it is not ours: too short, not a payload
-  // packet of this session, malformed. A good one is acted on: its
-  // acknowledgements, its reliable messages (given to 'events' in order) and
-  // its latest-wins values (given if newer than any delivered)
-  pub fn receive(self: &mut, dg: &Bytes, now: Instant, events: &mut List[CoreEvent]) bool {
+  /// Read one packet.
+  ///
+  /// False when it is not ours: too short, not a payload
+  /// packet of this session, malformed. A good one is acted on: its
+  /// acknowledgements, its reliable messages (given to `events` in order) and
+  /// its latest-wins values (given if newer than any delivered)
+  pub fn receive(self: &uni, dg: &Bytes, now: Instant, events: &uni List[CoreEvent]) bool {
     if state != CoreState.Active {return false;}
     if guarded {
       // Open it first: nothing of the packet is believed, or answered, until
@@ -1240,7 +1331,7 @@ pub struct ConnectionCore {
       // is read as a plain packet, the header in front of the opened body
       let data = dg.view();
       var c = streams.ByteCursor.over(data);
-      let Some(kind) = readPrefix(&mut c, protocolId, wireId, true) else {
+      let Some(kind) = readPrefix(&uni c, protocolId, wireId, true) else {
         st.packetsInvalid = st.packetsInvalid + 1u64;
         return false;
       };
@@ -1250,7 +1341,7 @@ pub struct ConnectionCore {
         return false;
       }
       var opened: Option[List[u8]] = None[List[u8]];
-      match &mut guard {
+      match &uni guard {
         case let &mut Some[Guard](g) {
           opened = g.open(&data[0usize ..< hlen], &data[hlen ..< data.len]);
         }

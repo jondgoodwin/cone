@@ -32,6 +32,7 @@ congo clean                delete the package's build/ folder
 congo clean hello.cone     delete a lone file's build
 congo run -D FAST -D N=2   a constant for #defined and #define
 congo build --no-cache     compile everything, whatever an earlier build left
+congo build --no-cnmalloc  Windows: link the C runtime's heap, not cnmalloc (build, run, test, check, bench)
 congo build --release --strip   no debug info, and no .pdb beside the .exe
 congo build --release --lto     optimise across the packages at link time (ThinLTO)
 congo test --allmethods         check every method of every instance, used or not
@@ -62,6 +63,14 @@ does not read and a profiler (WPA, `llvm-pdbutil`) does; on Linux it stays in
 the ELF. `--strip`, given to `build`, `run` or `test`, passes `--strip` to every
 `conec` compile, so the objects carry none, and writes no `.pdb` (and removes
 the one an earlier link left).
+
+**cnmalloc** (row 1459): on Windows every program links cnmalloc's `cn.lib` in place of the C runtime's heap
+(the Windows heap loses badly to it on concurrent allocation). Congo builds `cn.lib` once per conec build, with
+`packages/cnmalloc/shim/build-cn.ps1`, into a `cnmalloc` folder beside conestd, and puts it last on the link line,
+where `_LINK_` would. To opt out: `--no-cnmalloc` on `build`, `run`, `test`, `check` or `bench`; a `[build]` table in
+`congo.toml` with `cnmalloc = false` (no program of the package takes it) or `nocnmalloc = ["alloc"]` (those tests or
+examples, by name, do not: for a test that defines its own `malloc` family). A `_LINK_` that already names `cn.lib` is
+respected: Congo adds none and says so once. Linux is opt-in for now (`CONGO_LINK_EXTRA`, packages/cnmalloc/README.md).
 
 On Windows no link is incremental: Congo passes `/INCREMENTAL:NO`, debug and
 release. It deletes the program before every link, so there is nothing to reuse,
@@ -1191,8 +1200,10 @@ the `src/` and `gpu/` of each, more than `conec` reads, never less. A build
 whose order holds no `core` (`libc` built on its own) is never skipped, since
 Congo then cannot say where `conec` loads the prelude from.
 
-**`congo test` over a folder of packages shares its libraries (congo.py only;
-the Cone Congo has not been given it yet).** Each package's own build is in
+**`congo test` over a folder of packages shares its libraries (both Congos;
+the Cone Congo's is in `test.cone` and `build.cone`, its `Homes` in
+`order.cone`, and a `--jobs` run builds every package and what its tests import
+in the parent first, then tells each child the folder in `CONGO_SHARED`).** Each package's own build is in
 its `build/<mode>/` as above, but every other package that build reaches
 (`core`, `libc`, `stdio`, `collections`, whatever it imports) is compiled into
 `.congo-shared/<mode>-<hash>/<name>-<hash>/` in the folder tested, once for the
@@ -1259,6 +1270,16 @@ Visual Studio's environment, in the Congo home (below).
   link is then done once more, and its error says so), and `--no-cache`.
   An inherited x64 environment is used as it is, and an x86 one is converted
   by a run of `vcvars64.bat` each time, as before.
+
+  **`CONE_VCVARS_NOCACHE=1`** in the environment captures it again, as
+  `--no-cache` does: for a test, or after a Visual Studio install changed in a
+  way the key does not see. A run of `vcvars64.bat` is stopped after
+  **`CONGO_VCVARS_TIMEOUT`** seconds (default 120) with an error that says so,
+  so a hung run fails plainly instead of holding the build. `test/run.py` keeps
+  its own copy of the captured environment, `%LOCALAPPDATA%\cone\vcvars-env.json`
+  (it applies the changes to the environment it starts from, as the file here
+  does), and takes both variables too; callers starting together there take a
+  lock, so one runs the batch file and the others read what it wrote.
 
 What these tools print, Congo reads in the encoding each writes: `conec`'s
 messages, and `vswhere`'s answer (asked with `-utf8`), as UTF-8; what
@@ -1366,6 +1387,14 @@ build folder while it runs from it; `congo.py clean` can. Windows only, as its
 
 (`congo update` is in `congo.py` only so far; the Cone port has not got it yet.
 A release carries `congo.py`.)
+
+The hang and crash record (`CONE_HANG_DIR`, see "When a test hangs" and "When a
+test crashes") is in the Cone Congo too, on Windows: `src/crashrec.cone` writes the
+same files (`<label>-<head>-<time>.txt` and `.dmp`, `crash-...`) with every thread's
+stack, walked with dbghelp. It gets the child at the stop through the `process`
+package's `Options.watch` ("Watching a child"). On Linux the Cone Congo does not run
+yet, so the gdb and core-file paths of `crashrec.cone` are written but not used or
+tested.
 
 **It does everything `congo.py` does:** `congo new` (the manifest and the
 template, byte for byte), `congo build` (debug and `--release`, `-D`, a

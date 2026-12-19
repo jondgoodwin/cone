@@ -1,65 +1,62 @@
-// The rcweak package: reference counting with weak references. A value
-// allocated in 'Rcw' is shared by counted owners, as with core's 'Rc', and
-// may also be pointed at by weak references, which do not keep it alive.
+//! Reference counting with weak references: [`Rcw`] shares a value by counted owners, [`Weak`] points at it without
+//! keeping it alive.
+//!
+//! A value allocated in `Rcw` is shared by counted owners, as with core's `Rc`, and may also be pointed at by weak
+//! references, which do not keep it alive. That lets a child point back at its parent without a cycle of owners.
+//!
+//! A strong owner is an ordinary owning reference, `Rcw[mut, T]`: copying one counts another owner, and when the last
+//! goes the value dies (its `final`, its fields' finalizers, the owners its fields hold), as an `Rc` value does.
+//! `Rcw[mut, T]` is the form to share: a weak reference is made only from it. Plain `Rcw` (unique) moves instead of
+//! copying, as plain `Rc` does.
+//!
+//! A weak reference is a `Weak[T]`: made from a strong owner, lent, with `Weak[T].of(&owner)` (it only observes the
+//! owner and keeps none), or pointing at nothing with `Weak[T].none()`. It cannot be read through, because its value
+//! may have died. To reach the value, ask for a strong owner, which keeps the value alive for as long as it is held.
+//!
+//! What it has:
+//!
+//! - [`Rcw`]: the region reference that counts strong owners and weak references.
+//! - [`Weak`]: the weak reference, made with `of` or `none`.
+//! - `upgrade()`: an `Option`: Some strong owner, or None once the value has died; the owner goes when the Option does.
+//! - `alive()`: whether the value is still alive.
+//! - `strong()`: a strong owner, or a panic if the value has died.
+//! - `clone()`: a second weak reference; a `Weak[T]` otherwise moves when assigned or passed.
+//! - `strongCount()` and `weakCount()`: the counts, for tests.
+//! - [`liveBlocks`]: how many blocks are allocated and not yet freed, for finding leaks.
+//!
+//! Death and freeing are separate. When the last strong owner goes, the value dies at once, finalized exactly as an
+//! `Rc` value is, whatever weak references remain. Its memory stays, holding the counts, until the last weak reference
+//! goes too, so a weak reference can always ask whether its value is alive. A `final` that asks a weak reference to its
+//! own dying value is told it has died: `alive()` is false, `upgrade()` is None. A plain `Rcw` value that never had a
+//! weak reference is freed at its death, as an `Rc` one is; it costs one word more of header.
+//!
+//! An owner is let go when what holds it goes: a local, a field, the Option `upgrade()` returns, a `Weak` moved away
+//! on one path only (on the other path, at its scope's end), a `Weak` assigned over (as it is replaced), and a
+//! temporary (a strong owner read through without being bound such as `w.strong().n`, or an Option of one thrown away
+//! such as `w.upgrade();`) at the end of the statement that made it.
+//!
+//! ```cone
+//! import rcweak use *;
+//! import collections use *;
+//!
+//! struct ChildValue { pub name: i64; pub parent: Weak[ParentValue]; }
+//! struct ParentValue { pub name: i64; pub kids: List[Rcw[mut, ChildValue]]; }
+//!
+//! fn main() {
+//!   let p = Rcw[mut, ParentValue](1i64, List[Rcw[mut, ChildValue]]());
+//!   let w = Weak[ParentValue].of(&p);
+//!   p.kids.push(Rcw[mut, ChildValue](2i64, Weak[ParentValue].of(&p)));
+//!   assert(w.alive());
+//! }   // p's last owner goes: the parent dies, then its children
+//! ```
 //
-//   mod family;
-//   import rcweak use *;
-//   import collections use *;
-//
-//   struct ChildValue { pub name i64; pub parent Weak[Parent]; }
-//   alias Child = Rcw[mut, ChildValue];
-//   struct Parent { pub name i64; pub kids List[Child]; }
-//
-//   fn build() {
-//     imm p = Rcw[mut, Parent](1, List[Child]());
-//     p.kids.push(Child(2, Weak[Parent].of(&p)));
-//     ...
-//   }   // p's last owner goes: the parent dies, then its children, and the
-//       // children's weak references to it do not hold it up
-//
-// A strong owner is an ordinary owning reference, 'Rcw[mut, T]': copying one
-// counts another owner, and when the last goes the value dies -- its 'final',
-// its fields' finalizers, the owners its fields hold -- as an 'Rc' value does.
-// 'Rcw[mut, T]' is the form to share: a weak reference is made only from it.
-// Plain 'Rcw' (unique) moves instead of copying, as plain 'Rc' does.
-//
-// A weak reference is a 'Weak[T]': made from a strong owner, lent, with
-// 'Weak[T].of(&owner)' (it only observes the owner and keeps none), or pointing at nothing with 'Weak[T].none()'. It cannot
-// be read through: its value may have died. To reach the value, ask for a
-// strong owner, which keeps the value alive for as long as it is held:
-//
-//   w.upgrade()   an 'Option': Some strong owner, or None once the value has
-//                 died; the owner goes when the Option does
-//   w.alive()     whether the value is still alive
-//   w.strong()    a strong owner, or a panic if the value has died
-//
-// A 'Weak[T]' moves when assigned or passed; 'w.clone()' makes a second one.
-// Each one going away counts one weak reference fewer, and the last one
-// frees the memory of a value that has already died.
-//
-// Death and freeing are separate here. When the last strong owner goes, the
-// value dies at once, finalized by the compiler exactly as an 'Rc' value is,
-// whatever weak references remain; its memory stays, holding the counts, until
-// the last weak reference goes too, so that a weak reference can always ask
-// whether its value is alive. A 'final' that asks a weak reference to its own
-// dying value is told it has died: 'alive()' is false, 'upgrade()' is None.
-//
-// When an owner goes. An owner is let go when what holds it goes: a local, a
-// field, the Option 'upgrade()' returns, a 'Weak' moved away on one path only
-// (on the other path, at its scope's end), a 'Weak' assigned over (as it is
-// replaced), and a temporary -- a strong owner read through without being
-// bound ('w.strong().n'), an Option of one thrown away ('w.upgrade();') -- at
-// the end of the statement that made it (tests/temporaries.cone).
-//
-// How it is laid out. The region ref 'Rcw' is the header before each value:
-// two counts. 'strong' is the number of strong owners. 'weak' is the number of
+// How it is laid out. The region ref `Rcw` is the header before each value:
+// two counts. `strong` is the number of strong owners. `weak` is the number of
 // weak references, plus one held on behalf of all the strong owners together
-// while any remains. The compiler calls 'aliasRef' for each strong owner copied,
-// and 'dealiasRef' for each one going away; at zero it runs the value's death and
-// then 'free', which here gives back only that one weak count. Whichever of
-// 'free' or a weak reference's 'final' takes 'weak' to zero frees the memory.
-// So a plain 'Rcw' value that never had a weak reference is freed at its death,
-// as an 'Rc' one is; it costs one word more of header.
+// while any remains. The compiler calls `aliasRef` for each strong owner copied,
+// and `dealiasRef` for each one going away; at zero it runs the value's death and
+// then `free`, which here gives back only that one weak count. Whichever of
+// `free` or a weak reference's `final` takes `weak` to zero frees the memory.
 //
 // Nothing here is known to the compiler. 'Weak[T]' is an ordinary struct
 // holding the header's address: it finds the value after the header as the
@@ -76,15 +73,17 @@ fn @initpure init() {
   blocks = Atomic[usize].of(0usize);
 }
 
-// How many blocks 'Rcw' allocations hold: each is freed only when its value
-// has died and its last weak reference has gone. For tests and for finding
-// leaks, not for correctness.
+/// How many blocks `Rcw` allocations hold: each is freed only when its value
+/// has died and its last weak reference has gone. For tests and for finding
+/// leaks, not for correctness.
 pub fn liveBlocks() usize { blocks.load() }
 
-// The header before each 'Rcw' value. Its fields are public so that 'Weak'
-// can reach them; a program cannot, since nothing hands it a header.
+/// The header before each `Rcw` value. Its fields are public so that `Weak`
+/// can reach them; a program cannot, since nothing hands it a header.
 pub struct Rcw is RegionRef {
+  /// The number of strong owners.
   pub strong: usize;   // strong owners
+  /// The number of weak references, plus one while any strong owner remains.
   pub weak: usize;     // weak references, plus one while any strong owner remains
 
   fn @noalias alloc(size: usize) *u8 {
@@ -116,12 +115,13 @@ fn valueOffset[T]() usize { roundUp(mem.sizeof[Rcw](), mem.alignof[T]()) }
 // n rounded up to a multiple of align, a power of two
 fn roundUp(n: usize, align: usize) usize { (n + align - 1usize) & (0usize - align) }
 
-// A weak reference to a T allocated in 'Rcw', or to nothing
+/// A weak reference to a T allocated in `Rcw`, or to nothing.
 pub struct Weak[T] {
   hdr: *Rcw;   // the value's header, or null for none()
 
-  // A weak reference to what 'owner' points at. The owner is lent, not taken:
-  // it keeps its value alive, and a call may be its last use without ending it.
+  /// A weak reference to what `owner` points at.
+  ///
+  /// The owner is lent, not taken: it keeps its value alive, and a call may be its last use without ending it.
   pub fn of(owner: &Rcw[mut, T]) Weak[T] {
     let at = (*owner) as *T;
     let h = (at as usize - valueOffset[T]()) as *Rcw;
@@ -130,23 +130,24 @@ pub struct Weak[T] {
     Weak[T](h)
   }
 
-  // A weak reference to nothing: never alive
+  /// A weak reference to nothing: never alive.
   pub fn none() Weak[T] { Weak[T](null) }
 
-  // Whether its value is alive: some strong owner still holds it
+  /// Whether its value is alive: some strong owner still holds it.
   pub fn alive(self: &) bool {
     hdr as usize != 0usize && (hdr as &Rcw).strong > 0usize
   }
 
-  // Some new strong owner of its value, or None if the value has died. The
-  // owner goes when the Option does.
+  /// Some new strong owner of its value, or None if the value has died.
+  ///
+  /// The owner goes when the Option does.
   pub fn upgrade(self: &) Option[Rcw[mut, T]] {
     if !self.alive() { return None; }
     Some[Rcw[mut, T]](self.owner())
   }
 
-  // A new strong owner of its value; a panic if the value has died, reported
-  // at the line calling 'strong'
+  /// A new strong owner of its value; a panic if the value has died, reported
+  /// at the line calling `strong`.
   pub fn strong(self: &, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Rcw[mut, T] {
     if !self.alive() {
       panic("rcweak: strong() of a weak reference whose value has died", file, line);
@@ -161,7 +162,7 @@ pub struct Weak[T] {
     (hdr as usize + valueOffset[T]()) as Rcw[mut, T]
   }
 
-  // Another weak reference to the same value
+  /// Another weak reference to the same value.
   pub fn clone(self: &) Weak[T] {
     if hdr as usize != 0usize {
       let hr = hdr as &mut Rcw;
@@ -170,15 +171,16 @@ pub struct Weak[T] {
     Weak[T](hdr)
   }
 
-  // How many strong owners its value has: 0 once it has died
+  /// How many strong owners its value has: 0 once it has died.
   pub fn strongCount(self: &) usize {
     if hdr as usize == 0usize { return 0usize; }
     (hdr as &Rcw).strong
   }
 
-  // How many weak references its value has, this one among them. Asked while
-  // the value is dying -- in its own 'final' -- the answer is one more: the
-  // count the strong owners held, which their value's death gives back last.
+  /// How many weak references its value has, this one among them.
+  ///
+  /// Asked while the value is dying (in its own `final`) the answer is one more: the
+  /// count the strong owners held, which their value's death gives back last.
   pub fn weakCount(self: &) usize {
     if hdr as usize == 0usize { return 0usize; }
     let hr = hdr as &Rcw;

@@ -3,7 +3,9 @@
 # Then link a program with it: the C runtime's malloc family is replaced (shim\README.md, "Linking it").
 # cnd.lib (row 454) is the same source built with -DCN_HOOKS -DCN_DEBUG: the second design's test hooks, and a
 # double free that aborts (or calls a test's handler). Only the second design's tests link it.
-param([string]$Out = 'C:\src\zz-cnmalloc\alloc')
+# Congo runs it for every Windows program (row 1459): -CongoExe names the Cone Congo's executable, which builds the package in place
+# of python congo.py; either builds cn.lib once per conec build, in a folder beside conestd.
+param([string]$Out = 'C:\src\zz-cnmalloc\alloc', [string]$CongoExe = '')
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $pkg = Split-Path -Parent $here
@@ -11,7 +13,7 @@ $congo = Join-Path (Split-Path -Parent (Split-Path -Parent $pkg)) 'tools\congo\c
 $work = Join-Path $pkg 'build\shim'
 New-Item -ItemType Directory -Force $work, (Join-Path $Out 'cn') | Out-Null
 Push-Location $pkg
-python $congo build --release
+if ($CongoExe) { & $CongoExe build --release --no-cnmalloc } else { python $congo build --release --no-cnmalloc }
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'congo build failed' }
 Pop-Location
 $obj = Join-Path $pkg 'build\release\cnmalloc.obj'

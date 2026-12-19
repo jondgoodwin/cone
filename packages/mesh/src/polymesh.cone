@@ -1,55 +1,69 @@
 // ======== PolyMesh: the editable half-edge mesh ========
 
-// A named list of values of one type, one per element of a domain, and its
-// fill: the value an element is given when it has none of its own, set when
-// the channel is made (0 by default; 1 for a weight, so a missing weight
-// still means full effect; white for paint). It has that one meaning: the
-// elements present when the channel is made get it, and joining meshes gives
-// it to the elements of a mesh that lacked the channel, so each part behaves
-// as it did alone. It is not a way to start every element at some value: to
-// do that, make the channel at the fill and set the values. Operators that
-// make new elements (a new side, a new edge inside a face) give them their
-// own values, 0 or derived, as each says.
+/// A named list of values of one type, one per element of a domain, and its
+/// fill: the value an element is given when it has none of its own, set when
+/// the channel is made (0 by default; 1 for a weight, so a missing weight
+/// still means full effect; white for paint). It has that one meaning: the
+/// elements present when the channel is made get it, and joining meshes gives
+/// it to the elements of a mesh that lacked the channel, so each part behaves
+/// as it did alone. It is not a way to start every element at some value: to
+/// do that, make the channel at the fill and set the values. Operators that
+/// make new elements (a new side, a new edge inside a face) give them their
+/// own values, 0 or derived, as each says.
 pub struct Channel[T] {
+  /// The channel's name, which with its domain finds it.
   pub name: String;
+  /// The elements it has a value for: vertices, edges, faces or corners.
   pub domain: u32;
+  /// One value per element of the domain.
   pub values: List[T];
+  /// The value an element gets when a merge adds it to a mesh that lacked the channel.
   pub fill: T;
 }
 
-// A mesh of polygons of any size, with the half-edge links between them (the
-// conventions are at the top of mesh.cone). Every list is public, for
-// reading; change it through the methods, or 'validate' after changing it
-// directly.
+/// A mesh of polygons of any size, with the half-edge links between them (the
+/// conventions are at the top of mesh.cone). Every list is public, for
+/// reading; change it through the methods, or `validate` after changing it
+/// directly.
 pub struct PolyMesh is Default {
-  pub positions: List[Vec3];     // per vertex
-  pub vHalfedge: List[u32];      // per vertex: a half-edge leaving it
-  pub hNext: List[u32];          // per half-edge: the next around its face or hole
-  pub hPrev: List[u32];          // per half-edge: the previous
-  pub hVertex: List[u32];        // per half-edge: the vertex it points to
-  pub hFace: List[u32];          // per half-edge: its face, NoIndex on the boundary
-  pub fHalfedge: List[u32];      // per face: the half-edge ending at its first vertex
+  /// Per vertex.
+  pub positions: List[Vec3];
+  /// Per vertex: a half-edge leaving it.
+  pub vHalfedge: List[u32];
+  /// Per half-edge: the next around its face or hole.
+  pub hNext: List[u32];
+  /// Per half-edge: the previous.
+  pub hPrev: List[u32];
+  /// Per half-edge: the vertex it points to.
+  pub hVertex: List[u32];
+  /// Per half-edge: its face, NoIndex on the boundary.
+  pub hFace: List[u32];
+  /// Per face: the half-edge ending at its first vertex.
+  pub fHalfedge: List[u32];
+  /// The channels of one number per element.
   pub floats: List[Channel[f32]];
+  /// The channels of one 2-D vector per element.
   pub vec2s: List[Channel[Vec2]];
+  /// The channels of one 3-D vector per element.
   pub vec3s: List[Channel[Vec3]];
 
-  // A copy: the same positions, links and channels, sharing nothing with this one
+  /// A copy: the same positions, links and channels, sharing nothing with this one
   pub fn clone(self: &) PolyMesh {
     PolyMesh(listCopy[Vec3](&positions), listCopy[u32](&vHalfedge), listCopy[u32](&hNext), listCopy[u32](&hPrev),
       listCopy[u32](&hVertex), listCopy[u32](&hFace), listCopy[u32](&fHalfedge),
       channelsCopy[f32](&floats), channelsCopy[Vec2](&vec2s), channelsCopy[Vec3](&vec3s))
   }
 
-  // Build from polygons: the positions, and each face as its vertices' numbers
-  // in order, counterclockwise seen from the side it faces. The faces are
-  // given flat, as USD, Alembic and OpenSubdiv give them: 'counts' holds each
-  // face's number of corners, and 'indices' all the faces' vertex numbers one
-  // after another. A face that cannot be added is left out, with a line saying
-  // why added to 'problems': fewer than 3 corners, a vertex that does not
-  // exist or appears twice in it, or an edge another face already runs along
-  // the same way (a third face on an edge, or two faces facing opposite
-  // ways). Faces meeting at only a vertex are added; 'validate' reports that
-  // vertex as not manifold.
+  /// Build from polygons: the positions, and each face as its vertices' numbers
+  /// in order, counterclockwise seen from the side it faces. The faces are
+  /// given flat, as USD, Alembic and OpenSubdiv give them: `counts` holds each
+  /// face's number of corners, and `indices` all the faces' vertex numbers one
+  /// after another. A face that cannot be added is left out, with a line saying
+  /// why added to `problems`: fewer than 3 corners, a vertex that does not
+  /// exist or appears twice in it, or an edge another face already runs along
+  /// the same way (a third face on an edge, or two faces facing opposite
+  /// ways). Faces meeting at only a vertex are added; `validate` reports that
+  /// vertex as not manifold.
   pub fn fromPolygons(positions: &Array[Vec3], counts: &Array[u32], indices: &Array[u32], problems: &mut List[String]) PolyMesh {
     var m = PolyMesh();
     let nv = positions.len;
@@ -220,38 +234,54 @@ pub struct PolyMesh is Default {
 
   // -------- counts --------
 
+  /// How many vertices the mesh has.
   pub fn vertexCount(self: &) usize {positions.len()}
+  /// How many half-edges it has: two to an edge.
   pub fn halfedgeCount(self: &) usize {hVertex.len()}
+  /// How many edges it has.
   pub fn edgeCount(self: &) usize {hVertex.len() / 2usize}
+  /// How many faces it has.
   pub fn faceCount(self: &) usize {fHalfedge.len()}
 
   // -------- stepping between elements --------
 
+  /// The half-edge after `h` round its face.
   pub fn next(self: &, h: u32) u32 {*hNext[usize.from(h)]}
+  /// The half-edge before `h` round its face.
   pub fn prev(self: &, h: u32) u32 {*hPrev[usize.from(h)]}
+  /// The half-edge on the other side of `h`'s edge, running the other way.
   pub fn twin(self: &, h: u32) u32 {twinOf(h)}
+  /// The vertex `h` ends at.
   pub fn toVertex(self: &, h: u32) u32 {*hVertex[usize.from(h)]}
+  /// The vertex `h` starts from.
   pub fn fromVertex(self: &, h: u32) u32 {*hVertex[usize.from(twinOf(h))]}
+  /// The face `h` borders, or `NoIndex` on the boundary.
   pub fn face(self: &, h: u32) u32 {*hFace[usize.from(h)]}
+  /// The edge `h` is one side of.
   pub fn edge(self: &, h: u32) u32 {h / 2u32}
-  // Half-edge 0 or 1 of edge e
+  /// Half-edge 0 or 1 of edge e
   pub fn edgeHalfedge(self: &, e: u32, side: u32) u32 {2u32 * e + side}
+  /// One half-edge of face `f`.
   pub fn faceHalfedge(self: &, f: u32) u32 {*fHalfedge[usize.from(f)]}
+  /// A half-edge ending at vertex `v`, or `NoIndex` when the vertex has none.
   pub fn vertexHalfedge(self: &, v: u32) u32 {*vHalfedge[usize.from(v)]}
 
+  /// True when `h` has no face.
   pub fn isBoundaryHalfedge(self: &, h: u32) bool {*hFace[usize.from(h)] == NoIndex}
+  /// True when either side of edge `e` has no face.
   pub fn isBoundaryEdge(self: &, e: u32) bool {
     *hFace[usize.from(2u32 * e)] == NoIndex || *hFace[usize.from(2u32 * e + 1u32)] == NoIndex
   }
-  // On the boundary: a vertex's half-edge is a boundary one when it can be
+  /// On the boundary: a vertex's half-edge is a boundary one when it can be
   pub fn isBoundaryVertex(self: &, v: u32) bool {
     let h = *vHalfedge[usize.from(v)];
     h != NoIndex && *hFace[usize.from(h)] == NoIndex
   }
+  /// True when vertex `v` has no edges.
   pub fn isIsolated(self: &, v: u32) bool {*vHalfedge[usize.from(v)] == NoIndex}
 
-  // A face's half-edges in order, starting with the one ending at its first
-  // vertex: its corners
+  /// A face's half-edges in order, starting with the one ending at its first
+  /// vertex: its corners
   pub fn faceHalfedges(self: &, f: u32) List[u32] {
     var out = List[u32]();
     let h0 = *fHalfedge[usize.from(f)];
@@ -265,7 +295,7 @@ pub struct PolyMesh is Default {
     out
   }
 
-  // A face's vertices in order, from its first
+  /// A face's vertices in order, from its first
   pub fn faceVertices(self: &, f: u32) List[u32] {
     let hs = self.faceHalfedges(f);
     var out = List[u32].withCapacity(hs.len());
@@ -277,15 +307,15 @@ pub struct PolyMesh is Default {
     out
   }
 
-  // How many corners a face has
+  /// How many corners a face has
   pub fn faceDegree(self: &, f: u32) usize {
     let hs = self.faceHalfedges(f);
     hs.len()
   }
 
-  // The half-edges leaving a vertex, counterclockwise seen from outside,
-  // starting with its own (a boundary one when it is on the boundary): its
-  // one-ring. An isolated vertex has none.
+  /// The half-edges leaving a vertex, counterclockwise seen from outside,
+  /// starting with its own (a boundary one when it is on the boundary): its
+  /// one-ring. An isolated vertex has none.
   pub fn vertexOutgoing(self: &, v: u32) List[u32] {
     var out = List[u32]();
     let h0 = *vHalfedge[usize.from(v)];
@@ -300,7 +330,7 @@ pub struct PolyMesh is Default {
     out
   }
 
-  // The vertices joined to a vertex by an edge, in the order of its one-ring
+  /// The vertices joined to a vertex by an edge, in the order of its one-ring
   pub fn vertexNeighbors(self: &, v: u32) List[u32] {
     let hs = self.vertexOutgoing(v);
     var out = List[u32].withCapacity(hs.len());
@@ -312,7 +342,7 @@ pub struct PolyMesh is Default {
     out
   }
 
-  // How many edges a vertex is on
+  /// How many edges a vertex is on
   pub fn valence(self: &, v: u32) usize {
     let hs = self.vertexOutgoing(v);
     hs.len()
@@ -320,7 +350,7 @@ pub struct PolyMesh is Default {
 
   // -------- geometry --------
 
-  // A face's corner positions, in order
+  /// A face's corner positions, in order
   pub fn facePositions(self: &, f: u32) List[Vec3] {
     let hs = self.faceHalfedges(f);
     var out = List[Vec3].withCapacity(hs.len());
@@ -332,14 +362,14 @@ pub struct PolyMesh is Default {
     out
   }
 
-  // A face's unit normal, by Newell's method: the best-fit plane's, so a
-  // polygon that is not quite flat, or not convex, still gets the right one
+  /// A face's unit normal, by Newell's method: the best-fit plane's, so a
+  /// polygon that is not quite flat, or not convex, still gets the right one
   pub fn faceNormal(self: &, f: u32) Vec3 {
     let pts = self.facePositions(f);
     unitOrZero(newellNormal(&pts))
   }
 
-  // The mean of a face's corners
+  /// The mean of a face's corners
   pub fn faceCentroid(self: &, f: u32) Vec3 {
     let pts = self.facePositions(f);
     var sum = Vec3(0., 0., 0.);
@@ -351,9 +381,9 @@ pub struct PolyMesh is Default {
     if pts.len() > 0usize { sum * (1. / f32.from(pts.len())) } else { sum }
   }
 
-  // Every vertex's unit normal: its faces' normals, each weighted by the
-  // face's angle at the vertex (the angle of the polygon, not of any triangle
-  // cut from it). An isolated vertex gets (0, 0, 0).
+  /// Every vertex's unit normal: its faces' normals, each weighted by the
+  /// face's angle at the vertex (the angle of the polygon, not of any triangle
+  /// cut from it). An isolated vertex gets (0, 0, 0).
   pub fn vertexNormals(self: &) List[Vec3] {
     let nv = positions.len();
     var acc = List[Vec3].withCapacity(nv);
@@ -387,13 +417,13 @@ pub struct PolyMesh is Default {
     out
   }
 
-  // The smallest box holding every vertex
+  /// The smallest box holding every vertex
   pub fn bounds(self: &) Aabb3 {Aabb3.fromPoints(positions.view())}
 
   // -------- attribute channels --------
 
-  // How many elements a domain has. A corner channel has a slot for every
-  // half-edge, boundary ones included.
+  /// How many elements a domain has. A corner channel has a slot for every
+  /// half-edge, boundary ones included.
   pub fn domainSize(self: &, domain: u32) usize {
     if domain == VertexDomain { positions.len() }
     else if domain == EdgeDomain { hVertex.len() / 2usize }
@@ -401,10 +431,10 @@ pub struct PolyMesh is Default {
     else { hVertex.len() }
   }
 
-  // A channel of f32 values for a domain, found by name or else made with
-  // every value 'fill', which it keeps as its fill; its number, for 'float'
-  // and 'setFloat'. A channel found keeps the fill it was made with.
-  // Channels are sized to the mesh as it is when they are made.
+  /// A channel of f32 values for a domain, found by name or else made with
+  /// every value `fill`, which it keeps as its fill; its number, for `float`
+  /// and `setFloat`. A channel found keeps the fill it was made with.
+  /// Channels are sized to the mesh as it is when they are made.
   pub fn addFloatChannel(self: &mut, domain: u32, name: &str, fill: f32) u32 {
     let found = self.findFloatChannel(domain, name);
     if found != NoIndex { return found; }
@@ -415,6 +445,7 @@ pub struct PolyMesh is Default {
     floats.push(Channel[f32](String.from(name), domain, values, fill));
     u32.from(floats.len() - 1usize)
   }
+  /// The number channel named `name` of `domain`, or `NoIndex` when there is none.
   pub fn findFloatChannel(self: &, domain: u32, name: &str) u32 {
     var i = 0usize;
     while i < floats.len() {
@@ -423,13 +454,15 @@ pub struct PolyMesh is Default {
     }
     NoIndex
   }
+  /// The value of number channel `channel` at `element`.
   pub fn float(self: &, channel: u32, element: u32) f32 {*floats[usize.from(channel)].values[usize.from(element)]}
-  pub fn setFloat(self: &mut, channel: u32, element: u32, value: f32) {
-    let c = &mut floats[usize.from(channel)];
+  /// Sets the value of number channel `channel` at `element`.
+  pub fn setFloat(self: &uni, channel: u32, element: u32, value: f32) {
+    let c = &uni floats[usize.from(channel)];
     c.values.set(usize.from(element), value);
   }
 
-  // The same for Vec2 values (uvs)
+  /// The same for Vec2 values (uvs)
   pub fn addVec2Channel(self: &uni, domain: u32, name: &str, fill: Vec2) u32 {
     let found = self.findVec2Channel(domain, name);
     if found != NoIndex { return found; }
@@ -440,6 +473,7 @@ pub struct PolyMesh is Default {
     vec2s.push(Channel[Vec2](String.from(name), domain, values, fill));
     u32.from(vec2s.len() - 1usize)
   }
+  /// The 2-D vector channel named `name` of `domain`, or `NoIndex` when there is none.
   pub fn findVec2Channel(self: &, domain: u32, name: &str) u32 {
     var i = 0usize;
     while i < vec2s.len() {
@@ -448,13 +482,15 @@ pub struct PolyMesh is Default {
     }
     NoIndex
   }
+  /// The value of 2-D vector channel `channel` at `element`.
   pub fn vec2(self: &, channel: u32, element: u32) Vec2 {*vec2s[usize.from(channel)].values[usize.from(element)]}
+  /// Sets the value of 2-D vector channel `channel` at `element`.
   pub fn setVec2(self: &uni, channel: u32, element: u32, value: Vec2) {
     let c = &uni vec2s[usize.from(channel)];
     c.values.set(usize.from(element), value);
   }
 
-  // The same for Vec3 values (colors, rest positions, displacements)
+  /// The same for Vec3 values (colors, rest positions, displacements)
   pub fn addVec3Channel(self: &uni, domain: u32, name: &str, fill: Vec3) u32 {
     let found = self.findVec3Channel(domain, name);
     if found != NoIndex { return found; }
@@ -465,6 +501,7 @@ pub struct PolyMesh is Default {
     vec3s.push(Channel[Vec3](String.from(name), domain, values, fill));
     u32.from(vec3s.len() - 1usize)
   }
+  /// The 3-D vector channel named `name` of `domain`, or `NoIndex` when there is none.
   pub fn findVec3Channel(self: &, domain: u32, name: &str) u32 {
     var i = 0usize;
     while i < vec3s.len() {
@@ -473,15 +510,17 @@ pub struct PolyMesh is Default {
     }
     NoIndex
   }
+  /// The value of 3-D vector channel `channel` at `element`.
   pub fn vec3(self: &, channel: u32, element: u32) Vec3 {*vec3s[usize.from(channel)].values[usize.from(element)]}
+  /// Sets the value of 3-D vector channel `channel` at `element`.
   pub fn setVec3(self: &uni, channel: u32, element: u32, value: Vec3) {
     let c = &uni vec3s[usize.from(channel)];
     c.values.set(usize.from(element), value);
   }
 
-  // Set a corner channel of Vec2 values from values given face by face,
-  // corner by corner, in the order the faces' vertices were given (USD's
-  // "face-varying" order): how uvs arrive from a file
+  /// Set a corner channel of Vec2 values from values given face by face,
+  /// corner by corner, in the order the faces' vertices were given (USD's
+  /// "face-varying" order): how uvs arrive from a file
   pub fn setCornerVec2s(self: &uni, channel: u32, values: &Array[Vec2]) {
     var k = 0usize;
     var f = 0usize;
@@ -499,16 +538,16 @@ pub struct PolyMesh is Default {
 
   // -------- checking --------
 
-  // Check every invariant of the half-edge structure, and list what fails,
-  // one line each; an empty list means the mesh is sound. It checks: the
-  // lists' lengths agree; every link names an element that exists; next and
-  // prev undo each other; a half-edge's next stays in its face (or hole) and
-  // starts where it ends; no edge joins a vertex to itself; every face has at
-  // least 3 corners and its half-edge is its own; each vertex's half-edge
-  // leaves it, and is a boundary one if the vertex is on the boundary; each
-  // vertex is manifold (the faces about it make one fan, so turning about it
-  // from its half-edge meets every edge on it); every channel has a value per
-  // element.
+  /// Check every invariant of the half-edge structure, and list what fails,
+  /// one line each; an empty list means the mesh is sound. It checks: the
+  /// lists' lengths agree; every link names an element that exists; next and
+  /// prev undo each other; a half-edge's next stays in its face (or hole) and
+  /// starts where it ends; no edge joins a vertex to itself; every face has at
+  /// least 3 corners and its half-edge is its own; each vertex's half-edge
+  /// leaves it, and is a boundary one if the vertex is on the boundary; each
+  /// vertex is manifold (the faces about it make one fan, so turning about it
+  /// from its half-edge meets every edge on it); every channel has a value per
+  /// element.
   pub fn validate(self: &) List[String] {
     var out = List[String]();
     let nh = hVertex.len();
@@ -656,18 +695,18 @@ pub struct PolyMesh is Default {
 
   // -------- to triangles --------
 
-  // The mesh as triangles, one way. Each face is cut into triangles: a
-  // triangle as it is; a convex polygon as a fan from its first corner (0, 1,
-  // 2), (0, 2, 3), ...; any other by ear clipping ('triangulatePolygon',
-  // polygon.cone) in its best-fit plane, the plane of its Newell
-  // normal. An n-cornered face gives n - 2 triangles, counterclockwise about
-  // the face's normal as the face is.
-  //
-  // With 'smooth' false, every corner is its own vertex with its face's
-  // normal (flat shading). With 'smooth' true, corners at one vertex share a
-  // vertex whose normal is 'vertexNormals''s, unless their uvs differ: a uv
-  // seam splits the vertex, one copy per distinct uv. The uvs are the corner
-  // channel of Vec2 named "uv", when there is one; without one, no uvs.
+  /// The mesh as triangles, one way. Each face is cut into triangles: a
+  /// triangle as it is; a convex polygon as a fan from its first corner (0, 1,
+  /// 2), (0, 2, 3), ...; any other by ear clipping (`triangulatePolygon`,
+  /// polygon.cone) in its best-fit plane, the plane of its Newell
+  /// normal. An n-cornered face gives n - 2 triangles, counterclockwise about
+  /// the face's normal as the face is.
+  ///
+  /// With `smooth` false, every corner is its own vertex with its face's
+  /// normal (flat shading). With `smooth` true, corners at one vertex share a
+  /// vertex whose normal is `vertexNormals`'s, unless their uvs differ: a uv
+  /// seam splits the vertex, one copy per distinct uv. The uvs are the corner
+  /// channel of Vec2 named "uv", when there is one; without one, no uvs.
   pub fn triangulate(self: &, smooth: bool) Mesh {
     var out = Mesh();
     let uvCh = self.findVec2Channel(CornerDomain, "uv");
@@ -729,8 +768,8 @@ pub struct PolyMesh is Default {
     out
   }
 
-  // Cut face f into triangles, as corner numbers of the face (0 its first),
-  // three to a triangle
+  /// Cut face f into triangles, as corner numbers of the face (0 its first),
+  /// three to a triangle
   pub fn cutFace(self: &, f: u32, tris: &uni List[u32]) {
     let pts = self.facePositions(f);
     let n = pts.len();
@@ -778,13 +817,13 @@ pub struct PolyMesh is Default {
     }
   }
 
-  // A cube centred at the origin, reaching 'size' along each axis each way, as
-  // a cage of six quads: 8 vertices, 12 edges, 24 half-edges, closed. Vertex
-  // x + 2y + 4z, each of x, y, z 0 for -size and 1 for +size, so vertex 0 is
-  // (-size, -size, -size) and 7 (size, size, size). The faces, each
-  // counterclockwise seen from outside: back (0, 2, 3, 1), front (4, 5, 7,
-  // 6), left (0, 4, 6, 2), right (1, 3, 7, 5), bottom (0, 1, 5, 4), top (2,
-  // 6, 7, 3).
+  /// A cube centred at the origin, reaching `size` along each axis each way, as
+  /// a cage of six quads: 8 vertices, 12 edges, 24 half-edges, closed. Vertex
+  /// x + 2y + 4z, each of x, y, z 0 for -size and 1 for +size, so vertex 0 is
+  /// (-size, -size, -size) and 7 (size, size, size). The faces, each
+  /// counterclockwise seen from outside: back (0, 2, 3, 1), front (4, 5, 7,
+  /// 6), left (0, 4, 6, 2), right (1, 3, 7, 5), bottom (0, 1, 5, 4), top (2,
+  /// 6, 7, 3).
   pub fn cube(size: f32) PolyMesh {
     var pts = List[Vec3].withCapacity(8usize);
     var v = 0u32;

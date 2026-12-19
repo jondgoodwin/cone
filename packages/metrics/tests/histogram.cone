@@ -1,0 +1,60 @@
+// Histogram edges: a value equal to a bound lands in that bucket, NaN is
+// refused and counted, negative and huge values and infinities are values, and
+// bad bounds are an error.
+
+mod histogram;
+
+import testing use *;
+import metrics use Histogram;
+
+fn main() i32 {
+  let bounds = [1.0, 2.0, 5.0];
+  let h = Histogram.make(&bounds).expect("bounds");
+  expectUInt(u64.from(h.buckets()), 4u64, "buckets are bounds + 1");
+  h.observe(1.0);   // equal to a bound: that bucket
+  h.observe(1.5);
+  h.observe(2.0);
+  h.observe(5.0);
+  h.observe(5.0001);
+  expectUInt(h.bucket(0usize), 1u64, "le 1");
+  expectUInt(h.bucket(1usize), 2u64, "le 2");
+  expectUInt(h.bucket(2usize), 1u64, "le 5");
+  expectUInt(h.bucket(3usize), 1u64, "+Inf");
+  expectUInt(h.count(), 5u64, "count");
+
+  let zero = 0.0;
+  h.observe(zero / zero);
+  expectUInt(h.rejected(), 1u64, "NaN counted");
+  expectUInt(h.count(), 5u64, "NaN adds no bucket");
+  expectFloat(h.sum(), 14.5001, 0.0001, "NaN adds no sum");
+
+  h.observe(-3.0);
+  expectUInt(h.bucket(0usize), 2u64, "negative goes in the first bucket");
+  h.observe(1.0e300);
+  expectUInt(h.bucket(3usize), 2u64, "huge goes in +Inf");
+  h.observe(1.0 / zero);
+  expectUInt(h.bucket(3usize), 3u64, "infinity goes in +Inf");
+  expect(h.sum() == 1.0 / zero, "sum is infinite");
+
+  let empty = Histogram.make(&bounds).expect("bounds");
+  expectUInt(empty.count(), 0u64, "empty count");
+  expectFloat(empty.sum(), 0.0, 0.0, "empty sum");
+
+  let nb = Array[f64, 0]() <- fill 0.0;
+  let none = Histogram.make(&nb).expect("no bounds");
+  none.observe(7.0);
+  expectUInt(none.bucket(0usize), 1u64, "no bounds: one bucket");
+
+  let down = [2.0, 1.0];
+  expect(Histogram.make(&down) is Err, "decreasing bounds refused");
+  let same = [1.0, 1.0];
+  expect(Histogram.make(&same) is Err, "repeated bound refused");
+  let nan = [1.0, zero / zero];
+  expect(Histogram.make(&nan) is Err, "NaN bound refused");
+
+  let lat = Histogram.latencyBounds();
+  expectUInt(u64.from(lat.len()), 13u64, "latency bounds");
+  expectFloat(lat[0usize], 0.001, 0.0, "from 1 ms");
+  expectFloat(lat[12usize], 10.0, 0.0, "to 10 s");
+  done()
+}

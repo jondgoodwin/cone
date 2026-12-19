@@ -1,34 +1,32 @@
-// ======== Patterns: a strftime subset, written and read ========
+// Patterns: a strftime subset that writes and reads a date-time in any layout, and the dates written for a person.
 //
-// A pattern is text with directives in it: '%Y-%m-%d %H:%M' writes
-// '2026-10-03 14:05'. Every byte but '%' stands for itself; '%' and a letter
-// is a directive, and '%%' is a '%'. The directives are these, and no others:
+// A pattern is text with directives in it: `%Y-%m-%d %H:%M` writes `2026-10-03 14:05`. Every byte but
+// `%` stands for itself; `%` and a letter is a directive, and `%%` is a `%`. The directives are these,
+// and no others:
 //
-//   %Y  the year: four digits, or outside 0000 to 9999 ISO 8601's expanded
-//       form, a sign and at least six digits ('+010000', '-000044')
-//   %m  the month, 01 to 12            %d  the day of the month, 01 to 31
-//   %e  the day of the month, space-padded to two characters (' 6')
-//   %j  the day of the year, 001 to 366
-//   %H  the hour, 00 to 23             %M  the minute, 00 to 59
-//   %S  the second, 00 to 59
-//   %f  the nanosecond, nine digits (000000000 to 999999999)
-//   %a  the day's name, three letters ('Sun')    %A  the whole name ('Sunday')
-//   %b  the month's name, three letters ('Nov')  %B  the whole name ('November')
-//   %z  the offset from UTC: '+hhmm' or '-hhmm' ('+0530'); written '+hhmmss'
-//       when it has seconds. Read as 'Z', '+hhmm', '+hh:mm', '+hhmmss' or
-//       '+hh:mm:ss', so that what is written is read back
-//   %Z  the offset's name, 'BRT': written only, never read, since a name such
-//       as 'IST' is the name of several zones
+// - `%Y`: the year: four digits, or outside 0000 to 9999 ISO 8601's expanded form, a sign and at least
+//   six digits (`+010000`, `-000044`).
+// - `%m`: the month, 01 to 12. `%d`: the day of the month, 01 to 31. `%e`: the day of the month,
+//   space-padded to two characters (` 6`). `%j`: the day of the year, 001 to 366.
+// - `%H`: the hour, 00 to 23. `%M`: the minute, 00 to 59. `%S`: the second, 00 to 59.
+// - `%f`: the nanosecond, nine digits (000000000 to 999999999).
+// - `%a`: the day's name, three letters (`Sun`). `%A`: the whole name (`Sunday`).
+// - `%b`: the month's name, three letters (`Nov`). `%B`: the whole name (`November`).
+// - `%z`: the offset from UTC: `+hhmm` or `-hhmm` (`+0530`); written `+hhmmss` when it has seconds.
+//   Read as `Z`, `+hhmm`, `+hh:mm`, `+hhmmss` or `+hh:mm:ss`, so that what is written is read back.
+// - `%Z`: the offset's name, `BRT`: written only, never read, since a name such as `IST` is the name of
+//   several zones.
 //
-// Names are English, as the HTTP dates' are, and are read case-sensitively.
-// Anything else is refused, by the byte of the pattern it stopped at: an
-// unknown directive (no '%-d', '%E', '%c'), a '%' at the end, and, for a
-// pattern that is read, a directive that is named twice, a pattern with no
-// year or no day, or one that gives both a day of the year and a month or a
-// day of the month. What is read is read strictly, as the RFC 3339 reader's
-// is: every digit the directive says, every part in its range, the whole text
-// and nothing after it. A time part the pattern does not name is zero. A day's
-// name, when the pattern has one, must be the date's.
+// Names are English, as the HTTP dates' are, and are read case-sensitively. Anything else is refused,
+// by the byte of the pattern it stopped at: an unknown directive (no `%-d`, `%E`, `%c`), a `%` at the
+// end, and, for a pattern that is read, a directive that is named twice, a pattern with no year or no
+// day, or one that gives both a day of the year and a month or a day of the month. What is read is read
+// strictly, as the RFC 3339 reader's is: every digit the directive says, every part in its range, the
+// whole text and nothing after it. A time part the pattern does not name is zero. A day's name, when the
+// pattern has one, must be the date's.
+//
+// The same file holds [`DateStyle`] and [`StyledDate`], dates written for a person, and
+// [`OffsetDateTime`], a wall clock reading with the offset that applied.
 
 // What a directive's letter is called, when it may be named once only
 fn directiveKey(c: u8) u8 {
@@ -443,27 +441,32 @@ fn parseOffsetPattern(pattern: &Array[u8], text: &Array[u8], needOffset: bool) R
 // DateStyle: dates for a person, in English
 // ---------------------------------------------------------------------------
 
-// How much of a date to write for a reader. medium, long and full are words, in the
-// writer's locale (English when it has none); the invariant order, day, month, year,
-// reads the same in the US and the UK. short is numbers, for a locale that has a form that
-// reads one way ('03.10.2026' in de); a locale without one (invariant, en: en-US and en-GB
-// disagree on the order) writes ISO's '2026-10-03', which reads the same everywhere
+/// How much of a date to write for a reader.
+///
+/// `medium`, `long` and `full` are words, in the writer's locale (English when it has none); the
+/// invariant order, day, month, year, reads the same in the US and the UK. `short` is numbers, for a
+/// locale that has a form that reads one way (`03.10.2026` in de); a locale without one (invariant,
+/// en: en-US and en-GB disagree on the order) writes ISO's `2026-10-03`, which reads the same
+/// everywhere.
 pub enum DateStyle {
+  /// The medium form, `3 Oct 2026`; `long`, `full` and `short` follow.
   medium, long, full, short;
 }
 
-// A date, or a date and a time, with the style it is to be written in; made
-// by styled(style) on a Date, a DateTime or an OffsetDateTime, and written by
-// `<-` and in `$"..."`:
-//   medium '3 Oct 2026'   '3 Oct 2026 14:05:09'
-//   long   '3 October 2026'   '3 October 2026 14:05:09 UTC'
-//   full   'Saturday, 3 October 2026'   'Saturday, 3 October 2026 14:05:09 UTC'
-// An offset form writes its offset ('+05:30') in place of 'UTC'; medium has
-// no zone word and writes none. The time is hh:mm:ss, its fraction not
-// written. In a writer whose maker chose a locale (locale.set) the words and the order
-// are the locale's ('3. Oktober 2026' in de); 'short' is '03.10.2026' in de and ISO
-// elsewhere, with a time after it ('2026-10-03 14:05:09') and no zone word. toDebug is
-// always English
+/// A date, or a date and a time, with the style it is to be written in.
+///
+/// It is made by `styled(style)` on a Date, a DateTime or an OffsetDateTime, and written by `<-` and
+/// in `$"..."`. In English:
+///
+/// - `medium`: `3 Oct 2026`, and with a time `3 Oct 2026 14:05:09`.
+/// - `long`: `3 October 2026`, and `3 October 2026 14:05:09 UTC`.
+/// - `full`: `Saturday, 3 October 2026`, and `Saturday, 3 October 2026 14:05:09 UTC`.
+///
+/// An offset form writes its offset (`+05:30`) in place of `UTC`; medium has no zone word and writes
+/// none. The time is hh:mm:ss, its fraction not written. In a writer whose maker chose a locale
+/// (`locale.set`) the words and the order are the locale's (`3. Oktober 2026` in de); `short` is
+/// `03.10.2026` in de and ISO elsewhere, with a time after it (`2026-10-03 14:05:09`) and no zone
+/// word. `toDebug` is always English.
 pub struct StyledDate {
   date: Date;
   hasTime: bool;
@@ -525,9 +528,9 @@ pub struct StyledDate {
     }
     out
   }
-  // In the writer's locale; the invariant writer (every new one) gets English
+  /// In the writer's locale; the invariant writer (every new one) gets English
   pub fn toText(self: &, out: &uni TextOut) { out <- self.text(Locale.of(out)).view(); }
-  // debug is always invariant
+  /// debug is always invariant
   pub fn toDebug(self: &, out: &uni TextOut) { out <- self.text(Locale.invariant).view(); }
 }
 
@@ -535,11 +538,13 @@ pub struct StyledDate {
 // OffsetDateTime
 // ---------------------------------------------------------------------------
 
-// A DateTime that is a place's wall clock, and the Offset that applied there:
-// '2026-10-03T14:05:09' with +02:00 is the instant 12:05:09Z. Made by
-// Zone.toOffsetDateTime(t), or read from a pattern with a %z
+/// A DateTime that is a place's wall clock, and the Offset that applied there:
+/// '2026-10-03T14:05:09' with +02:00 is the instant 12:05:09Z. Made by
+/// Zone.toOffsetDateTime(t), or read from a pattern with a %z
 pub struct OffsetDateTime {
+  /// The wall clock's reading.
   pub dt: DateTime = DateTime();       // the wall clock's reading
+  /// The offset that applied at that reading.
   pub offset: Offset = Offset(0i32, "", false);
 
   // ISO 8601 text: DateTime's text without the trailing 'Z', then the
@@ -554,17 +559,20 @@ pub struct OffsetDateTime {
     appendOffsetColon(&uni out, i64.from(offset.seconds));
     out
   }
+  /// For a person, in the given style, with the offset written where a zone word would be: `3 October 2026 14:05:09 +02:00` (long).
   pub fn styled(self, style: DateStyle) StyledDate {
     StyledDate(dt.date(), true, dt.time(), true, offset.seconds, style)
   }
+  /// Writes ISO 8601 text, DateTime's without the trailing `Z`, then the offset: `2026-10-03T11:05:09-03:00`. An offset with leftover seconds is written `+hh:mm:ss`, which RFC 3339 cannot express.
   pub fn toText(self: &, out: &uni TextOut) { out <- self.isoText().view(); }
+  /// Writes the same text as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) { out <- self.isoText().view(); }
 
-  // Written by a pattern, %z and %Z as the offset
+  /// Written by a pattern, %z and %Z as the offset
   pub fn format(self, pattern: &str) Result[String, TimeError] { formatPattern(dt, offset, pattern) }
 
-  // Read by a pattern, which must have a %z; the date-time is the text's, not
-  // moved to UTC, and the offset has no name
+  /// Read by a pattern, which must have a %z; the date-time is the text's, not
+  /// moved to UTC, and the offset has no name
   pub fn parse(pattern: &str, text: &str) Result[OffsetDateTime, TimeError] {
     parseOffsetPattern(pattern, text, true)
   }

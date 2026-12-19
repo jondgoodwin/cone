@@ -1,84 +1,123 @@
-// The toml package: a reader, and a writer, for a subset of TOML, enough for
-// Congo's manifests ('congo.toml') and its machine config, and for any small
-// configuration file that keeps to it.
-//
-//   mod config;
-//   import collections use *;
-//   import toml;
-//
-//   fn main() i32 {
-//     imm text = "[package]\nname = \"hello\"\n\n[link]\nlibraries = [\"SDL3\"]\n";
-//     var doc = toml.Document();
-//     match toml.parse(text) {
-//       case let Ok(ok) { doc = ok; }               // the Document moved out
-//       case let Err(e) {
-//         let m = String() <- e;                      // such as 'line 3: inline tables are not supported'
-//         return 1i32;
-//       }
-//     }
-//     if not doc.has("package") { return 1i32; }
-//     match doc["package"].getString("name") {
-//       case imm n Some { ... n.view() ... }       // "hello"
-//       case is None { ... }                       // not there, or not a string
-//     }
-//     0i32;
-//   }
-//
-// **What it reads.** Tables ('[package]'), each holding keys set to values
-// ('name = "hello"'); keys before the first table belong to the document's
-// root table. A value is one of:
-// - a string in double quotes, with TOML 1.0's escapes: '\b', '\t', '\n',
-//   '\f', '\r', '\"', '\\', '\uXXXX' and '\UXXXXXXXX' (a character by its
-//   code point, in hex); TOML 1.1's '\e' and '\xHH' are bad escapes here;
-// - an integer in decimal, i64's range, with an optional sign and with '_'
-//   allowed between two digits ('1_000');
-// - 'true' or 'false';
-// - a list of strings, '["a", "b"]', which may run over several lines, hold
-//   comments between its strings, and end with a ','.
-// A '#' starts a comment, to the end of the line, wherever a space could go
-// but inside a string. Lines end in '\n' or '\r\n'. The text must be UTF-8.
-// A key, and a part of a table's name, is bare: letters, digits, '_' and '-'.
-// A table's name may be dotted, '[link.windows]', the sub-table 'windows' of
-// 'link': the Document holds it as a table of its own, named 'link.windows'
-// (spaces around the dot are passed over), and 'link' need not be written
-// itself. Tables are found by that whole name.
-//
-// **What it refuses.** The rest of TOML is outside the subset, and each part
-// of it is refused by name, with its line, never read as something else:
-// dates and times, integers in hex, octal or
-// binary, literal strings ('...'), multi-line strings ('"""' and "'''"),
-// inline tables ('{...}'), arrays of tables ('[[...]]'), dotted keys
-// ('a.b = ...'), quoted keys and table names, and lists holding anything but
-// strings.
-// So is malformed text: a key set twice in one table, a table defined twice
-// (or named like a key of the root, or a key of the table above it, or a
-// key given the name of a sub-table), a bad escape, a string or a list not
-// closed, a control character, a lone '\r', text that is not UTF-8, and
-// anything after a value or a table's name but a comment.
-//
-// **Failure** is a core 'Result': 'parse' answers 'Ok' with the Document or
-// 'Err' with a TomlError, which holds the line (from 1) and the reason, and
-// whose 'String() <- e' is the one line to show a person, 'line 3: inline tables
-// ('{...}') are not supported'. Cone has no '?' yet, so a caller matches the
-// Result; the Document is moved out of a matched 'Ok' by binding it
-// ('case let Ok(ok) { doc = ok; }'). A key that is not there, or holds another kind of
-// value, is not a failure: each typed getter answers None, and 'has' and
-// 'kindOf' tell the two apart.
-//
-// **Writing** (src/writer.cone): a 'Writer' takes 'table(name)' and, one call
-// per key, 'string', 'int', 'boolean' and 'strings' (a 'List[String]', written
-// on one line), and 'finish()' answers the text or the first failure as a
-// TomlError; 'write(&doc)' writes a whole Document. It writes only what the
-// reader reads, so 'parse(write(doc))' holds the same data (not the same text:
-// comments, spacing and a number's '_' are not kept). A key or a table name
-// that is not bare, a key set twice in one table, a table opened twice and a
-// string that is not UTF-8 are failures, remembered until 'finish'. Quoted keys
-// come when the reader reads them.
-//
-// Tables and keys keep the order they were written in ('names', 'keys'), so
-// a program can refuse what it does not know, naming it, in that order.
-// Lookups compare names byte for byte and read the tables and keys in turn,
-// which is quick for a file of the size this is for.
+//! A reader and a writer for a subset of TOML, enough for Congo's manifests (`congo.toml`) and
+//! its machine config, and for any small configuration file that keeps to it.
+//!
+//! `parse(text)` reads a text into a `Document` or answers why it cannot; `write(&doc)` and
+//! `Writer` write one back. What the subset does not hold is refused by name, with its line,
+//! never read as something else.
+//!
+//! # How the pieces fit
+//!
+//! - A `Document` holds a root `Table` (the keys written before any `[table]` header) and the
+//!   named tables, in the order written.
+//! - A `Table` holds `Entry`s, a key and a `Value`, in the order written. Typed getters
+//!   (`getString`, `getInt`, `getFloat`, `getBool`, `getStrings`) answer an `Option`; `has`,
+//!   `kindOf` and `keys` say what is there.
+//! - A `Value` has a `Kind` and, in the field its kind names, the value.
+//! - A failure is a `TomlError`: the line (from 1) and the reason.
+//! - A `Writer` takes `table(name)` and, one call per key, `string`, `int`, `float`, `boolean`
+//!   and `strings`, and `finish()` answers the text or the first failure.
+//!
+//! # What it has
+//!
+//! - `parse`, `Document`, `Table`, `Entry`, `Value`, `Kind`, `TomlError`.
+//! - `write`, `Writer`, `WriteOptions`.
+//!
+//! # What it reads
+//!
+//! Tables (`[package]`), each holding keys set to values (`name = "hello"`); keys before the
+//! first table belong to the document's root table. A value is one of:
+//!
+//! - a string in double quotes, with TOML 1.0's escapes: `\b`, `\t`, `\n`, `\f`, `\r`, `\"`,
+//!   `\\`, `\uXXXX` and `\UXXXXXXXX` (a character by its code point, in hex); TOML 1.1's `\e`
+//!   and `\xHH` are bad escapes here;
+//! - an integer in decimal, in i64's range, with an optional sign and with `_` allowed between
+//!   two digits (`1_000`);
+//! - a float: digits with a fraction or an exponent (`1.5`, `1e3`, `-2.5E-3`), with `_` between
+//!   two digits, or `inf` or `nan`, signed or not; it must fit f64. `1` is an integer and
+//!   `1.0` a float, and a getter of one does not answer the other;
+//! - `true` or `false`;
+//! - a list of strings, `["a", "b"]`, which may run over several lines, hold comments between
+//!   its strings, and end with a `,`.
+//!
+//! A `#` starts a comment, to the end of the line, wherever a space could go but inside a
+//! string. Lines end in `\n` or `\r\n`. The text must be UTF-8. A key, and a part of a table's
+//! name, is bare: letters, digits, `_` and `-`. A table's name may be dotted, `[link.windows]`,
+//! the sub-table `windows` of `link`: the Document holds it as a table of its own, named
+//! `link.windows` (spaces around the dot are passed over), and `link` need not be written
+//! itself. Tables are found by that whole name.
+//!
+//! # What it refuses
+//!
+//! The rest of TOML is outside the subset: dates and times, integers in hex, octal or binary,
+//! literal strings (`'...'`), multi-line strings (`"""` and `'''`), inline tables (`{...}`),
+//! arrays of tables (`[[...]]`), dotted keys (`a.b = ...`), quoted keys and table names, and
+//! lists holding anything but strings.
+//!
+//! So is malformed text: a key set twice in one table, a table defined twice (or named like a
+//! key of the root, or a key of the table above it, or a key given the name of a sub-table), a
+//! bad escape, a string or a list not closed, a control character, a lone `\r`, text that is not
+//! UTF-8, and anything after a value or a table's name but a comment.
+//!
+//! # Failure
+//!
+//! `parse` answers a core `Result`: `Ok` with the Document or `Err` with a `TomlError`, whose
+//! `String() <- e` is the one line to show a person, `line 3: inline tables ('{...}') are not
+//! supported`. A caller matches the Result (or, in a function that answers a `Result`, uses
+//! `?`); the Document is moved out of a matched `Ok` by binding it. A key that is not there, or
+//! holds another kind of value, is not a failure: each typed getter answers `None`, and `has`
+//! and `kindOf` tell the two apart. `Document["name"]` of a table that is not there is a program
+//! error, a panic: ask `has` first.
+//!
+//! # Writing
+//!
+//! A `Writer` takes `table(name)` and, one call per key, `string`, `int`, `float`, `boolean` and
+//! `strings` (a `List[String]`, written on one line), and `finish()` answers the text or the
+//! first failure as a `TomlError`; `write(&doc)` writes a whole Document. It writes only what
+//! the reader reads, so `parse(write(doc))` holds the same data (not the same text: comments,
+//! spacing and a number's `_` are not kept). A key or a table name that is not bare, a key set
+//! twice in one table, a table opened twice, a table named like a key (or a key like a table)
+//! and a string that is not UTF-8 are failures, remembered until `finish`: the Writer then
+//! writes nothing more, and the error's line is the line the failing call would have written.
+//! Quoted keys are not written; a key that needs quotes fails, naming the key.
+//!
+//! Tables and keys keep the order they were written in (`names`, `keys`), so a program can
+//! refuse what it does not know, naming it, in that order. Lookups compare names byte for byte
+//! and read the tables and keys in turn, which is quick for a file of the size this is for.
+//!
+//! # Example
+//!
+//! ```cone
+//! mod config;
+//!
+//! import stdio use *;
+//! import collections use String;
+//! import toml;
+//!
+//! fn main() i32 {
+//!   let text = "[package]\nname = \"hello\"\n\n[link]\nlibraries = [\"SDL3\"]\n";
+//!   match toml.parse(text) {
+//!     case let Ok(doc) {                              // the Document moved out
+//!       if !doc.has("package") { return 1i32; }
+//!       match doc["package"].getString("name") {
+//!         case let Some(n) { printStr(n.view()); printStr("\n"); }   // hello
+//!         case is None { return 1i32; }               // not there, or not a string
+//!       }
+//!       match toml.write(&doc) {                       // the same data, as text
+//!         case let Ok(t) { printStr(t.view()); }
+//!         case let Err(e) { let m = String() <- e; printStr(m.view()); return 1i32; }
+//!       }
+//!     }
+//!     case let Err(e) {
+//!       let m = String() <- e;                        // such as `line 3: ...`
+//!       printStr(m.view());
+//!       return 1i32;
+//!     }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/manifest.cone` reads a Congo manifest and checks it holds only what a manifest may.
 
 mod toml;
 
@@ -86,13 +125,16 @@ import collections use String, List;
 
 // -------- failure --------
 
-// Why a text could not be read: the line it was found on, counted from 1, and
-// what was wrong
+/// Why a text could not be read or written: the line it was found on, counted from 1, and what
+/// was wrong.
 pub struct TomlError is Error {
+  /// The line, from 1. For a writing failure, the line of the text the failing call would have
+  /// written.
   pub line: u32;
+  /// What was wrong, in words.
   pub reason: String;
 
-  // One line for a person: 'line 3: dates and times are not supported'
+  /// One line for a person: `line 3: dates and times are not supported`.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "line ", line, ": ", reason.view();
   }
@@ -100,42 +142,58 @@ pub struct TomlError is Error {
 
 // -------- the document --------
 
-// The kinds of value the subset holds
+/// The kinds of value the subset holds.
 pub enum Kind {
-  Text, Integer, Boolean, List, Float
+  /// A string in double quotes.
+  Text;
+  /// A decimal integer in i64's range.
+  Integer;
+  /// `true` or `false`.
+  Boolean;
+  /// A list of strings.
+  List;
+  /// A float, f64.
+  Float;
 }
 
-// One value, as written: its kind, the line its key is on, and, in the field
-// its kind names, the value itself (the other fields hold nothing)
+/// One value, as written: its kind, the line its key is on, and, in the field its kind names,
+/// the value itself (the other fields hold nothing).
 pub struct Value {
+  /// Which of the fields below holds the value.
   pub kind: Kind;
+  /// The line the key is on, from 1.
   pub line: u32;
-  // Text: the string, its escapes decoded
+  /// Text: the string, its escapes decoded
   pub text: String;
-  // Integer
+  /// Integer
   pub integer: i64;
-  // Boolean
+  /// Boolean
   pub boolean: bool;
-  // List: the strings, in order
+  /// List: the strings, in order
   pub list: List[String];
-  // Float
+  /// Float
   pub float: f64;
 }
 
-// One key of a table and its value
+/// One key of a table and its value.
 pub struct Entry {
+  /// The key, bare.
   pub key: String;
+  /// What it is set to.
   pub value: Value;
 }
 
-// A table: its name ("" for the root), the line its header is on (0 for the
-// root) and its keys, in the order written
+/// A table: its name ("" for the root), the line its header is on (0 for the root) and its
+/// keys, in the order written.
 pub struct Table {
+  /// The whole name, `link.windows` for a dotted one; empty for the root.
   pub name: String;
+  /// The line of the header, from 1; 0 for the root.
   pub line: u32;
+  /// The keys and values, in the order written.
   pub entries: List[Entry];
 
-  // An empty table, the root's
+  /// An empty table, the root's.
   pub fn initEmpty overload init(self: &new) {
     *self = Table(String(), 0u32, List[Entry]());
   }
@@ -150,10 +208,10 @@ pub struct Table {
     entries.len()
   }
 
-  // Whether it sets key, to a value of any kind
+  /// Whether it sets key, to a value of any kind
   pub fn has(self: &, key: &str) bool { self.find(key) < entries.len() }
 
-  // Its keys, in the order written
+  /// Its keys, in the order written
   pub fn keys(self: &) List[String] {
     var out = List[String].withCapacity(entries.len());
     var i = 0usize;
@@ -164,51 +222,51 @@ pub struct Table {
     out
   }
 
-  // The kind of key's value, or None when it is not there
+  /// The kind of key's value, or None when it is not there
   pub fn kindOf(self: &, key: &str) Option[Kind] {
     let i = self.find(key);
     if i == entries.len() { return None; }
     Some[Kind](entries[i].value.kind)
   }
 
-  // The line key is set on, or 0 when it is not there
+  /// The line key is set on, or 0 when it is not there
   pub fn lineOf(self: &, key: &str) u32 {
     let i = self.find(key);
     if i == entries.len() { return 0u32; }
     entries[i].value.line
   }
 
-  // key's string, or None when it is not there or is not a string
+  /// key's string, or None when it is not there or is not a string
   pub fn getString(self: &, key: &str) Option[String] {
     let i = self.find(key);
     if i == entries.len() || entries[i].value.kind != Kind.Text { return None; }
     Some[String](entries[i].value.text.clone())
   }
 
-  // key's integer, or None when it is not there or is not an integer
+  /// key's integer, or None when it is not there or is not an integer
   pub fn getInt(self: &, key: &str) Option[i64] {
     let i = self.find(key);
     if i == entries.len() || entries[i].value.kind != Kind.Integer { return None; }
     Some[i64](entries[i].value.integer)
   }
 
-  // key's float, or None when it is not there or is not a float. An integer
-  // is not a float: '1' is one, '1.0' the other.
+  /// key's float, or None when it is not there or is not a float. An integer
+  /// is not a float: `1` is one, `1.0` the other.
   pub fn getFloat(self: &, key: &str) Option[f64] {
     let i = self.find(key);
     if i == entries.len() || entries[i].value.kind != Kind.Float { return None; }
     Some[f64](entries[i].value.float)
   }
 
-  // key's 'true' or 'false', or None when it is not there or is not one
+  /// key's `true` or `false`, or None when it is not there or is not one
   pub fn getBool(self: &, key: &str) Option[bool] {
     let i = self.find(key);
     if i == entries.len() || entries[i].value.kind != Kind.Boolean { return None; }
     Some[bool](entries[i].value.boolean)
   }
 
-  // A copy of key's list of strings, or None when it is not there or is not
-  // a list
+  /// A copy of key's list of strings, or None when it is not there or is not
+  /// a list
   pub fn getStrings(self: &, key: &str) Option[List[String]] {
     let i = self.find(key);
     if i == entries.len() || entries[i].value.kind != Kind.List { return None; }
@@ -223,13 +281,15 @@ pub struct Table {
   }
 }
 
-// A document: its root table, holding the keys written before any table's
-// header, and its tables, in the order written
+/// A document: its root table, holding the keys written before any table's
+/// header, and its tables, in the order written
 pub struct Document {
+  /// The keys written before any table's header.
   pub root: Table;
+  /// The named tables, in the order written.
   pub tables: List[Table];
 
-  // An empty document, what an empty text reads as
+  /// An empty document, what an empty text reads as
   pub fn initEmpty overload init(self: &new) {
     *self = Document(Table(), List[Table]());
   }
@@ -244,10 +304,10 @@ pub struct Document {
     tables.len()
   }
 
-  // Whether it has a table of that name
+  /// Whether it has a table of that name
   pub fn has(self: &, name: &str) bool { self.find(name) < tables.len() }
 
-  // The names of its tables, in the order written, the root's left out
+  /// The names of its tables, in the order written, the root's left out
   pub fn names(self: &) List[String] {
     var out = List[String].withCapacity(tables.len());
     var i = 0usize;
@@ -258,8 +318,8 @@ pub struct Document {
     out
   }
 
-  // A borrow of the table named name. One it does not have is a program
-  // error, a panic at the line of the caller: ask 'has' first.
+  /// A borrow of the table named name. One it does not have is a program
+  /// error, a panic at the line of the caller: ask `has` first.
   pub fn `[]`(self: &, name: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &Table {
     let i = self.find(name);
     if i == tables.len() {
@@ -278,19 +338,24 @@ pub struct Document {
 // Its fields are public only so that the functions below, which are not its
 // methods, can reach them; the struct itself is the package's own.
 struct Reader {
+  /// The byte reading has got to.
   pub pos: usize;
+  /// The line of that byte, from 1.
   pub line: u32;
+  /// Whether there has been a failure.
   pub failed: bool;
+  /// The line of the first failure.
   pub errLine: u32;
+  /// What the first failure was.
   pub reason: String;
 }
 
 // No table yet: keys go into the root
 const rootTable = 0xFFFFFFFFFFFFFFFFusize;
 
-// Read text as TOML: the Document it holds, or why it cannot be read. The
-// text is taken as bytes, since 'parse' checks for itself that they are
-// UTF-8 (a '&str' is also accepted: it is bytes where bytes are wanted).
+/// Read text as TOML: the Document it holds, or why it cannot be read. The
+/// text is taken as bytes, since `parse` checks for itself that they are
+/// UTF-8 (a `&str` is also accepted: it is bytes where bytes are wanted).
 pub fn parse(text: &Array[u8]) Result[Document, TomlError] {
   var r = Reader(0usize, 1u32, false, 0u32, String());
   var doc = Document();
@@ -513,13 +578,13 @@ fn keyValue(text: &Array[u8], r: &uni Reader, doc: &uni Document, current: usize
       failAt(r, value.line, m.view());
       return;
     }
-    addEntry(&uni doc.tables[current], key, value, r);
+    addEntry(&uni doc.tables.viewUni()[current], key, value, r);
   }
   endLine(text, r, "expected the end of the line after the value");
 }
 
 // key and its value into t, unless t has the key already
-fn addEntry(t: &mut Table, key: String, value: Value, r: &uni Reader) {
+fn addEntry(t: &uni Table, key: String, value: Value, r: &uni Reader) {
   if t.has(key.view()) {
     var m = String.from("key '");
     m.append(key.view());

@@ -1,264 +1,295 @@
-// The iobuf package: owned buffers for I/O. The kernel reads into a buffer
-// and writes from it after the call that started the operation has returned,
-// until the operation completes, and cancelling does not end that. So a
-// buffer is LENT to an operation by MOVING it: an IoBuf is a move type with
-// one owner, the operation takes it by value, and the completion hands it
-// back. Nothing else holds it meanwhile, and a borrow of one cannot be
-// submitted, since a '&uni IoBuf' is not an IoBuf and cannot cross to the
-// thread completions arrive on (test/cases/concurrency/
-// concurrency_iobuf_loan.cone pins both refusals). Data used to fan one send
-// out to many sockets is frozen first, into Bytes that any number of owners
-// hold at once and nobody writes. A stream's bytes are parsed through a Chain
-// of the buffers they arrived in. It is the first package of the async I/O
-// runtime; the completion loop that lends these buffers to the OS comes next.
-//
-//   mod echo;
-//   import iobuf use *;
-//
-//   fn main() {
-//     var buf = IoBuf(1500usize);             // empty, room for 4096 bytes, from the buffer pool
-//     let n = readInto(buf.spare());          // the OS fills the room...
-//     buf.setLen(n);                          // ...and says how much
-//     use(buf.view());
-//   }                                         // buf dies: its block goes back to the buffer pool
-//
-//   IoBuf(size)           a buffer with room for at least size bytes, empty;
-//                         out of memory is a panic at the caller's line (THE BUFFER POOL)
-//   stats()               the pool's counters, a Stats
-//   trim()                give every idle slab back to the OS
-//   setLimits(maxBytes, keepBytes)  the process-wide bounds
-//   trimAll()             trim after flushing this thread's cache
-//   flushThread()         this thread's cache goes back to the stock now, not at its end
-//   classSize(c), page, largestClass, classCount        (SIZE CLASSES)
-//   osBlocks(), osBytes() what the pool holds from the OS now
-//
-//   IoBuf()         a buffer with no block, capacity 0      (BUFFERS)
-//   b.len()  b.capacity()  b.room()  b.isEmpty()
-//   b.view()              the bytes it holds, '&Array[u8]'
-//   b.spare()             the room after them, '&uni Array[u8]', to fill
-//   b.whole()             the whole block, '&uni Array[u8]'
-//   b.setLen(n)           say how many bytes it holds (a panic past capacity)
-//   b.append(bytes)       copy in as many as fit: how many
-//   b.putNum(v, big)      a number or float v after the held bytes, most significant
-//                         byte first when big: false, nothing written, if it does not fit
-//   b.putUint(v, n, big)  the low n bytes (1 to 8) of a u64, as putNum
-//   b.setNum(at, v, big)  overwrite held bytes at 'at' with v
-//   b.putRepeat(byte, n)  n copies of a byte, as many as fit: how many
-//   tryLoadNum(bytes, at, big), tryLoadUint(bytes, at, n, big)
-//                         the number at an offset of a slice, or None when
-//                         the slice ends first (the loads under streams' ByteCursor)
-//   b.clear()             hold none
-//   b.base()              the block's address, for the OS
-//   b.freeze()            the buffer moved into shared, read-only Bytes
-//
-//   s.len()  s.view()  s.slice(start, end)              (SHARED BYTES)
-//
-//   Chain.make(limit)     an empty chain holding at most limit bytes (CHAINS)
-//   c.push(buf)           None once its bytes are in; Some(buf) back,
-//                         refused, past the limit
-//   c.pushJoin(buf)       as push; but a buffer that fits the last segment's
-//                         room is copied into it and goes home (a byte stream
-//                         only; not for a chain popped and pushed back)
-//   c.appendLast(bytes)   bytes copied into the last segment's room: how many
-//   c.lastRoom()          that room
-//   c.len()  c.isEmpty()  c.segments()  c.bound()  c.firstLen()
-//   c.find(pat, from)     the offset of pat, across segment boundaries
-//   c.findByte(b, from)   the offset of byte b
-//   c.matchesAt(i, pat)   whether pat is there at offset i
-//   c.byteAt(i)  c.peek(i)                  one byte (a panic, or None, past the end)
-//   c.setNum(k, at, v, big)  overwrite held bytes of the k-th segment with a number
-//                         (a slot's fill in streams' Writer)
-//   c.contiguous(from, n) Some slice when the n bytes lie in one segment
-//   c.copyOut(from, dest) copy bytes out: how many
-//   c.advance(n)          consume n bytes: segments wholly consumed go home
-//   c.take(dest)          copyOut from 0 and advance
-//   c.popFront()          the first segment moved out whole
-//
-// BUFFERS. An IoBuf is a block of memory from the buffer pool, 4 KiB-aligned and
-// a whole number of 4 KiB pages long, so a later unbuffered file read (whose
-// buffer, offset and length must be multiples of the sector size) needs a
-// flag and not a different buffer; and how many of its bytes are filled, its
-// length, from 0 to its capacity. It holds no reference into anything else,
-// so it is Sendable: it may be handed to a thread or sent over a channel, and
-// it may die on any thread. Its death gives its block back to the buffer pool,
-// from whichever thread it dies on: that is how a completion arriving on an
-// I/O thread, or an operation the in-flight table drops after a prompt
-// TimedOut, returns the buffer it carried. A buffer's methods take it by any
-// reference, as a List's do; one moved into an operation is out of reach
-// until the completion gives it back.
-//
-// Bytes past the length are whatever the block last held: a block is reused
-// as it comes back, and nothing clears it. A block never used before is
-// zeroed by the OS, but for its first 16 bytes, which the stock has linked.
-//
-// IoBuf() is a buffer with no block, from no pool, which does nothing
-// when it dies: what a buffer slot holds when it holds none (a read of no
-// room, the end of a stream), and the start of a buffer that 'popFront' or a
-// refused 'push' may or may not fill in:
-//
-//   var b = IoBuf();
-//   match chain.popFront() {
-//     case let Some(s) {b = s;}
-//     case is None[IoBuf] {...}
-//   }
-//
-// THE BUFFER POOL. An IoBuf's block comes from the buffer pool, the bufpool
-// package's static region (core's 'MemRegion', one object for the process, as
-// the heap's is; 'bufferPool()' answers it). IoBuf draws on it as a List draws
-// on the heap's: 'IoBuf(n)' is a construction, nothing names a region, and the
-// type decides where its block comes from. IoBuf asks the region for the room
-// ('sizeFor': the capacity is all of what the region gives), allocates, and its
-// death releases the block by that capacity; it keeps no class and no token,
-// since the region finds the block's slab by its address. The same region is
-// there for anything else that takes one: 'List[u8](3000, bufferPool())' has a
-// capacity of 4,096. The pool, its slabs, its per-thread caches, its two bounds
-// and the OS calls are the bufpool package's header; what it means here:
-//
-// SIZE CLASSES. 'IoBuf(n)' is served from the smallest class that holds n:
-// 4 KiB, 16 KiB, 64 KiB, 256 KiB or 1 MiB, each four times the one before,
-// so a buffer is never more than four times the size asked for (a request
-// just over a class's size wastes most of the next); its capacity is the
-// class's size. 4 KiB is a page, the smallest unit unbuffered I/O moves and
-// enough for most small messages; 16 KiB holds a whole TLS record (2^14
-// bytes of plaintext) and an HTTP/1.1 request head under the usual limits;
-// 64 KiB is a socket read's usual size and the file reads the 3-D streamer
-// makes; 256 KiB and 1 MiB are large sequential file reads, where the cost of
-// each operation matters more than the memory. A request larger than 1 MiB is
-// 'oversize': a block of its own, rounded up to whole pages, counted against
-// the bound, never kept idle, and given back to the OS when it dies.
-//
-// THE BOUNDS. Two, each a number of bytes, belong to the process:
-//
-// - 'maxBytes' (64 MiB by default) bounds what the pool holds from the OS,
-//   lent and idle together, slabs and oversize blocks. A construction that
-//   would pass it first gives idle slabs of every class back to the OS and
-//   flushes the thread's cache; if that is not enough the region answers a null
-//   block and IoBuf's construction PANICS, at the caller's line. A refusal as
-//   a value is 'IoBuf.tryMake(n)' (it cannot be 'trynew IoBuf(n)', which the
-//   compiler refuses, error 1217: 'trynew' takes a managed reference type, and
-//   an IoBuf is a value owning its block). THE RESERVE below says what it
-//   leaves a plain construction.
-// - 'keepBytes' (8 MiB by default) bounds the idle bytes the stock keeps: when
-//   blocks come home past it, slabs wholly idle go back to the OS, a whole slab
-//   at a time, though never below the bound.
-//
-// 'setLimits(maxBytes, keepBytes)' sets them for the process, once, at
-// start-up; a bound of 0 leaves that one alone.
-//
-// THE RESERVE. For the buffers a peer's bytes cause, use 'IoBuf.tryMake(n)':
-// None means the pool will not give one without eating into the room for the
-// program's own plain constructions. tryMake takes its blocks from slabs of its
-// own (a second bank of the same five classes, which stats() sums with the
-// first), and gives a free block of that bank always, but a new slab or an
-// oversize block only while the bytes held, both banks together, plus the slab
-// stay within maxBytes less a reserve: a quarter of maxBytes, at least five
-// slabs, at most half. So a peer can never pin the room plain constructions
-// need, however it holds or frees its buffers. The reserve is counted in slabs,
-// 8 at the default, not 16 MiB of any mix: a class with no free block takes a
-// whole 2 MiB slab, and a 1 MiB block has 2 to a slab. A program whose own
-// plain use passes that while the second bank is full still panics, as a plain
-// construction says it does; a program expecting that raises setLimits, or uses
-// tryMake. A buffer goes home to the bank it came from, whatever thread drops it.
-//
-// THE LIMIT, PLAINLY. A refusal is a value and there is no retry: tryMake does
-// not wait for memory to come back, and trying again at once adds nothing, since
-// the taking already trims idle slabs and flushes this thread's cache first. The
-// caller ends what asked (a connection, a fetch) and releases what it held. The
-// promise that a peer cannot pin the plain bank holds for a plain bank that is
-// not itself fragmented: a slab belongs to one size, so a program's own churn
-// can leave half-used slabs that no other size can use, and the reserve then
-// holds fewer plain constructions than its slabs suggest (measured: a third
-// back-to-back mix of classes panicked at 8 slabs with 8 MiB idle in them).
-//
-// 'stats()' copies the pool's counters out: the two bounds, and the reserve in
-// bytes (THE RESERVE, by the rule above); the bytes held from
-// the OS, and of them the bytes idle (held and not lent: cached, idle in the
-// stock, or in a slab's part not yet used) and in threads' caches; buffers
-// lent now, ever taken, and served from the taking thread's own cache; slabs
-// and oversize blocks got from the OS and given back; and takes
-// tryMake refused (a plain construction panics instead). Each thread counts its own takes and returns in a plain number
-// of its own, so they are exact once the threads have stopped, and a sum of
-// moments while they run. These count every block of the pool, a List's too, not
-// IoBufs alone. 'osBlocks()' and 'osBytes()' count what the pool holds from the
-// OS (slabs and oversize blocks), for a leak check: 0 once every block is home,
-// every thread that cached blocks has ended or called 'flushThread()', and
-// 'trimAll()' has run, which the bufpool module's 'final' does for every thread.
-// While threads live, 'stats().lent == 0' is the leak check: a block in a
-// thread's cache is home.
-//
-// THE PER-THREAD CACHES. Each thread keeps a few idle blocks of each size
-// (up to 32 of 4 KiB, 2 of 16 KiB, 2 of 64 KiB, 1 of 256 KiB, none of 1 MiB:
-// about 540 KiB), so most takes and returns touch no lock and no other
-// thread's memory. The big classes keep few because a buffer an I/O thread has
-// just filled is warm in a core's cache, and a deep cache hands a thread older,
-// colder blocks than the one just returned (measured: aio's 16 KiB stream
-// lost a fifth of its throughput with 8). A buffer that dies goes to the cache of the thread it dies
-// on, whichever took it. WHEN A THREAD ENDS its cache goes back to the stock by
-// itself, whoever started the thread (Cone's 'thread.start', the actors
-// runtime's workers, a thread pool's, one made by C code): the pool registers
-// with the process's thread-exit slot (conestd's threadexit.c) and arms it on a
-// thread's first take or return. A buffer dropped on the thread after that (by
-// another exit callback) goes straight to the stock. 'flushThread()' gives the
-// cache back early, for a thread that will live on idle with blocks the others
-// could use; it is never needed before a thread ends (unless the system refused
-// the exit slot, which the pool then goes without: 'flushThread()' is then the
-// only give-back). Once the pool's 'final'
-// has begun, or the process is ending, a thread's end gives nothing back:
-// the final does. Not covered: a buffer held in a '@threadlocal'
-// (NOTHING FINALIZES A '@threadlocal' YET when its thread ends, a language gap,
-// mod-globals says so), which keeps its block, and a thread killed outright.
-//
-// HOMES. A buffer may be lent: 'buf.setHome(&home)' (home an IoHome, made by the lender with
-// 'IoHome.make(ctx, give)', which owns the Sendable ctx) makes its death, instead of releasing the
-// block, call 'give(&ctx, m)'
-// with a fresh empty buffer m on the same block, which has no home and so releases the block when it dies.
-// That is how a sender that moved a buffer into a driver is told it is done with it, with no call from the
-// driver: the death is the signal, on whatever thread it falls (the I/O thread when a send completes).
-// 'buf.clearHome()' makes it plain again (a buffer handed back by hand must be cleared first, or its credit
-// returns twice). The home is counted: each homed buffer holds one count, as does the IoHome, and the
-// lender's ctx is dropped (its 'final' is the release) when the last is gone. A plain buffer pays one test of its home word in
-// 'final'. A 'give' must be quick and must not panic; one that sends to an actor may check 'actors.isRunning()'
-// first, which is false from the moment the runtime's stop closes its gate; a send made anyway from a thread that is not a
-// worker, after that, is refused inside the send and its message dropped (so a buffer in it goes to its pool), never a
-// panic, never lost in a mailbox.
-//
-// SHARED BYTES. 'buf.freeze()' moves a filled buffer into Bytes: its bytes,
-// read-only, shared by any number of owners on any number of threads, as one
-// send fanned out to many sockets needs (the kernel only reads a send's
-// bytes). Copying Bytes makes another owner, not another copy of the bytes;
-// 'slice' is another owner of part of them. Bytes is an 'Arc[imm, IoBuf]'
-// with a range, so the block goes back to the buffer pool once, after its last
-// owner dies, wherever that is. Nothing can reach the buffer to write to it.
-//
-// CHAINS. A Chain is a stream's bytes as they arrived, one pooled buffer per
-// read, on the model of .NET's System.IO.Pipelines: the reader pushes each
-// filled buffer as its read completes, and a parser looks at all the
-// unconsumed bytes as one sequence -- finds a delimiter across segment
-// boundaries, peeks, copies bytes out -- and then says how many it has
-// consumed with 'advance'. Unconsumed bytes stay for the next look; each
-// segment wholly consumed dies at once, its block back to the buffer pool. An HTTP/1.1
-// parser finds "\r\n\r\n", copies the head out (or reads it in place with
-// 'contiguous' when it lies in one segment), advances past it, then takes
-// the body's bytes, or moves whole segments on with 'popFront'.
-//
-// A chain is bounded too: 'make' says how many unconsumed bytes it may hold,
-// and a push past that is refused, its buffer handed back whole, so a peer
-// that never finishes a request head cannot grow it without limit -- the
-// caller answers it (HTTP's 431) or stops reading. It owns its segments and
-// is Sendable; its death gives back every segment it still holds.
-//
-// Not here yet: registration of the pool's blocks with IoRing or io_uring
-// (the plan keeps it inside the pool, unseen); a chain's writer side lending
-// the room left in its last segment to the next read; a refused take as a
-// value (an out of memory panics today); IoBuf declaring CarriesRegion, so that
-// one could be made in a region other than the buffer pool (a construction that
-// names no region is handed the heap's, and the type cannot yet name another
-// default, so IoBuf calls the buffer pool directly).
-//
-// What depends on the OS: nothing here. The pool's slabs come from VirtualAlloc
-// on Windows and anonymous mmap on Linux, in the bufpool package, which says how.
-// A chain's segments are a ring of IoBufs in one block from the C allocator,
-// moved with core's 'mem' intrinsics, as a List's elements are.
+//! The iobuf package: owned buffers for I/O. The kernel reads into a buffer
+//! and writes from it after the call that started the operation has returned,
+//! until the operation completes, and cancelling does not end that. So a
+//! buffer is LENT to an operation by MOVING it: an IoBuf is a move type with
+//! one owner, the operation takes it by value, and the completion hands it
+//! back. Nothing else holds it meanwhile, and a borrow of one cannot be
+//! submitted, since a `&uni IoBuf` is not an IoBuf and cannot cross to the
+//! thread completions arrive on (test/cases/concurrency/
+//! concurrency_iobuf_loan.cone pins both refusals). Data used to fan one send
+//! out to many sockets is frozen first, into Bytes that any number of owners
+//! hold at once and nobody writes. A stream's bytes are parsed through a Chain
+//! of the buffers they arrived in. It is the first package of the async I/O
+//! runtime; the completion loop that lends these buffers to the OS comes next.
+//!
+//! ```cone
+//! mod ex;
+//! import iobuf use *;
+//!
+//! fn main() {
+//!   var buf = IoBuf(1500usize);             // empty, room for 4096 bytes, from the buffer pool
+//!   let room = buf.spare();                 // the OS would fill the room...
+//!   room[0usize] = 'G';
+//!   room[1usize] = 'O';
+//!   buf.setLen(2usize);                     // ...and say how much
+//!   let text = buf.view();                  // what it holds: "GO"
+//! }                                       // buf dies: its block goes back to the buffer pool
+//! ```
+//!
+//! ## Reference
+//!
+//! ```text
+//! IoBuf(size)           a buffer with room for at least size bytes, empty;
+//!                       out of memory is a panic at the caller's line (THE BUFFER POOL)
+//! stats()               the pool's counters, a Stats
+//! trim()                give every idle slab back to the OS
+//! setLimits(maxBytes, keepBytes)  the process-wide bounds
+//! trimAll()             trim after flushing this thread's cache
+//! flushThread()         this thread's cache goes back to the stock now, not at its end
+//! classSize(c), page, largestClass, classCount        (SIZE CLASSES)
+//! osBlocks(), osBytes() what the pool holds from the OS now
+//!
+//! IoBuf()         a buffer with no block, capacity 0      (BUFFERS)
+//! b.len()  b.capacity()  b.room()  b.isEmpty()
+//! b.view()              the bytes it holds, '&Array[u8]'
+//! b.spare()             the room after them, '&uni Array[u8]', to fill
+//! b.whole()             the whole block, '&uni Array[u8]'
+//! b.setLen(n)           say how many bytes it holds (a panic past capacity)
+//! b.append(bytes)       copy in as many as fit: how many
+//! b.putNum(v, big)      a number or float v after the held bytes, most significant
+//!                       byte first when big: false, nothing written, if it does not fit
+//! b.putUint(v, n, big)  the low n bytes (1 to 8) of a u64, as putNum
+//! b.setNum(at, v, big)  overwrite held bytes at 'at' with v
+//! b.putRepeat(byte, n)  n copies of a byte, as many as fit: how many
+//! tryLoadNum(bytes, at, big), tryLoadUint(bytes, at, n, big)
+//!                       the number at an offset of a slice, or None when
+//!                       the slice ends first (the loads under streams' ByteCursor)
+//! b.clear()             hold none
+//! b.base()              the block's address, for the OS
+//! b.freeze()            the buffer moved into shared, read-only Bytes
+//!
+//! s.len()  s.view()  s.slice(start, end)              (SHARED BYTES)
+//!
+//! Chain.make(limit)     an empty chain holding at most limit bytes (CHAINS)
+//! c.push(buf)           None once its bytes are in; Some(buf) back,
+//!                       refused, past the limit
+//! c.pushJoin(buf)       as push; but a buffer that fits the last segment's
+//!                       room is copied into it and goes home (a byte stream
+//!                       only; not for a chain popped and pushed back)
+//! c.appendLast(bytes)   bytes copied into the last segment's room: how many
+//! c.lastRoom()          that room
+//! c.len()  c.isEmpty()  c.segments()  c.bound()  c.firstLen()
+//! c.find(pat, from)     the offset of pat, across segment boundaries
+//! c.findByte(b, from)   the offset of byte b
+//! c.matchesAt(i, pat)   whether pat is there at offset i
+//! c.byteAt(i)  c.peek(i)                  one byte (a panic, or None, past the end)
+//! c.setNum(k, at, v, big)  overwrite held bytes of the k-th segment with a number
+//!                       (a slot's fill in streams' Writer)
+//! c.contiguous(from, n) Some slice when the n bytes lie in one segment
+//! c.copyOut(from, dest) copy bytes out: how many
+//! c.advance(n)          consume n bytes: segments wholly consumed go home
+//! c.take(dest)          copyOut from 0 and advance
+//! c.popFront()          the first segment moved out whole
+//! ```
+//!
+//! ## Buffers
+//!
+//! An IoBuf is a block of memory from the buffer pool, 4 KiB-aligned and
+//! a whole number of 4 KiB pages long, so a later unbuffered file read (whose
+//! buffer, offset and length must be multiples of the sector size) needs a
+//! flag and not a different buffer; and how many of its bytes are filled, its
+//! length, from 0 to its capacity. It holds no reference into anything else,
+//! so it is Sendable: it may be handed to a thread or sent over a channel, and
+//! it may die on any thread. Its death gives its block back to the buffer pool,
+//! from whichever thread it dies on: that is how a completion arriving on an
+//! I/O thread, or an operation the in-flight table drops after a prompt
+//! TimedOut, returns the buffer it carried. A buffer's methods take it by any
+//! reference, as a List's do; one moved into an operation is out of reach
+//! until the completion gives it back.
+//!
+//! Bytes past the length are whatever the block last held: a block is reused
+//! as it comes back, and nothing clears it. A block never used before is
+//! zeroed by the OS, but for its first 16 bytes, which the stock has linked.
+//!
+//! IoBuf() is a buffer with no block, from no pool, which does nothing
+//! when it dies: what a buffer slot holds when it holds none (a read of no
+//! room, the end of a stream), and the start of a buffer that `popFront` or a
+//! refused `push` may or may not fill in:
+//!
+//! ```text
+//! var b = IoBuf();
+//! match chain.popFront() {
+//!   case let Some(s) {b = s;}
+//!   case is None[IoBuf] {...}
+//! }
+//! ```
+//!
+//! ## The buffer pool
+//!
+//! An IoBuf's block comes from the buffer pool, the bufpool
+//! package's static region (core's `MemRegion`, one object for the process, as
+//! the heap's is; `bufferPool()` answers it). IoBuf draws on it as a List draws
+//! on the heap's: `IoBuf(n)` is a construction, nothing names a region, and the
+//! type decides where its block comes from. IoBuf asks the region for the room
+//! (`sizeFor`: the capacity is all of what the region gives), allocates, and its
+//! death releases the block by that capacity; it keeps no class and no token,
+//! since the region finds the block's slab by its address. The same region is
+//! there for anything else that takes one: `List[u8](3000, bufferPool())` has a
+//! capacity of 4,096. The pool, its slabs, its per-thread caches, its two bounds
+//! and the OS calls are the bufpool package guide; what it means here:
+//!
+//! ## Size classes
+//!
+//! `IoBuf(n)` is served from the smallest class that holds n:
+//! 4 KiB, 16 KiB, 64 KiB, 256 KiB or 1 MiB, each four times the one before,
+//! so a buffer is never more than four times the size asked for (a request
+//! just over a class's size wastes most of the next); its capacity is the
+//! class's size. 4 KiB is a page, the smallest unit unbuffered I/O moves and
+//! enough for most small messages; 16 KiB holds a whole TLS record (2^14
+//! bytes of plaintext) and an HTTP/1.1 request head under the usual limits;
+//! 64 KiB is a socket read's usual size and the file reads the 3-D streamer
+//! makes; 256 KiB and 1 MiB are large sequential file reads, where the cost of
+//! each operation matters more than the memory. A request larger than 1 MiB is
+//! `oversize`: a block of its own, rounded up to whole pages, counted against
+//! the bound, never kept idle, and given back to the OS when it dies.
+//!
+//! ## The bounds
+//!
+//! Two, each a number of bytes, belong to the process:
+//!
+//! - `maxBytes` (64 MiB by default) bounds what the pool holds from the OS,
+//!   lent and idle together, slabs and oversize blocks. A construction that
+//!   would pass it first gives idle slabs of every class back to the OS and
+//!   flushes the thread's cache; if that is not enough the region answers a null
+//!   block and IoBuf's construction PANICS, at the caller's line. A refusal as
+//!   a value is 'IoBuf.tryMake(n)' (it cannot be 'trynew IoBuf(n)', which the
+//!   compiler refuses, error 1217: 'trynew' takes a managed reference type, and
+//!   an IoBuf is a value owning its block). THE RESERVE below says what it
+//!   leaves a plain construction.
+//! - `keepBytes` (8 MiB by default) bounds the idle bytes the stock keeps: when
+//!   blocks come home past it, slabs wholly idle go back to the OS, a whole slab
+//!   at a time, though never below the bound.
+//!
+//! `setLimits(maxBytes, keepBytes)` sets them for the process, once, at
+//! start-up; a bound of 0 leaves that one alone.
+//!
+//! ## The reserve
+//!
+//! For the buffers a peer's bytes cause, use `IoBuf.tryMake(n)`:
+//! None means the pool will not give one without eating into the room for the
+//! program's own plain constructions. tryMake takes its blocks from slabs of its
+//! own (a second bank of the same five classes, which stats() sums with the
+//! first), and gives a free block of that bank always, but a new slab or an
+//! oversize block only while the bytes held, both banks together, plus the slab
+//! stay within maxBytes less a reserve: a quarter of maxBytes, at least five
+//! slabs, at most half. So a peer can never pin the room plain constructions
+//! need, however it holds or frees its buffers. The reserve is counted in slabs,
+//! 8 at the default, not 16 MiB of any mix: a class with no free block takes a
+//! whole 2 MiB slab, and a 1 MiB block has 2 to a slab. A program whose own
+//! plain use passes that while the second bank is full still panics, as a plain
+//! construction says it does; a program expecting that raises setLimits, or uses
+//! tryMake. A buffer goes home to the bank it came from, whatever thread drops it.
+//!
+//! ## The limit, plainly
+//!
+//! A refusal is a value and there is no retry: tryMake does
+//! not wait for memory to come back, and trying again at once adds nothing, since
+//! the taking already trims idle slabs and flushes this thread's cache first. The
+//! caller ends what asked (a connection, a fetch) and releases what it held. The
+//! promise that a peer cannot pin the plain bank holds for a plain bank that is
+//! not itself fragmented: a slab belongs to one size, so a program's own churn
+//! can leave half-used slabs that no other size can use, and the reserve then
+//! holds fewer plain constructions than its slabs suggest (measured: a third
+//! back-to-back mix of classes panicked at 8 slabs with 8 MiB idle in them).
+//!
+//! `stats()` copies the pool's counters out: the two bounds, and the reserve in
+//! bytes (THE RESERVE, by the rule above); the bytes held from
+//! the OS, and of them the bytes idle (held and not lent: cached, idle in the
+//! stock, or in a slab's part not yet used) and in threads' caches; buffers
+//! lent now, ever taken, and served from the taking thread's own cache; slabs
+//! and oversize blocks got from the OS and given back; and takes
+//! tryMake refused (a plain construction panics instead). Each thread counts its own takes and returns in a plain number
+//! of its own, so they are exact once the threads have stopped, and a sum of
+//! moments while they run. These count every block of the pool, a List's too, not
+//! IoBufs alone. `osBlocks()` and `osBytes()` count what the pool holds from the
+//! OS (slabs and oversize blocks), for a leak check: 0 once every block is home,
+//! every thread that cached blocks has ended or called `flushThread()`, and
+//! `trimAll()` has run, which the bufpool module's `final` does for every thread.
+//! While threads live, `stats().lent == 0` is the leak check: a block in a
+//! thread's cache is home.
+//!
+//! ## The per-thread caches
+//!
+//! Each thread keeps a few idle blocks of each size
+//! (up to 32 of 4 KiB, 2 of 16 KiB, 2 of 64 KiB, 1 of 256 KiB, none of 1 MiB:
+//! about 540 KiB), so most takes and returns touch no lock and no other
+//! thread's memory. The big classes keep few because a buffer an I/O thread has
+//! just filled is warm in a core's cache, and a deep cache hands a thread older,
+//! colder blocks than the one just returned (measured: aio's 16 KiB stream
+//! lost a fifth of its throughput with 8). A buffer that dies goes to the cache of the thread it dies
+//! on, whichever took it. WHEN A THREAD ENDS its cache goes back to the stock by
+//! itself, whoever started the thread (Cone's `thread.start`, the actors
+//! runtime's workers, a thread pool's, one made by C code): the pool registers
+//! with the process's thread-exit slot and arms it on a
+//! thread's first take or return. A buffer dropped on the thread after that (by
+//! another exit callback) goes straight to the stock. `flushThread()` gives the
+//! cache back early, for a thread that will live on idle with blocks the others
+//! could use; it is never needed before a thread ends (unless the system refused
+//! the exit slot, which the pool then goes without: `flushThread()` is then the
+//! only give-back). Once the pool's `final`
+//! has begun, or the process is ending, a thread's end gives nothing back:
+//! the final does. Not covered: a buffer held in a `@threadlocal`
+//! (NOTHING FINALIZES A `@threadlocal` YET when its thread ends, a language gap,
+//! mod-globals says so), which keeps its block, and a thread killed outright.
+//!
+//! ## Homes
+//!
+//! A buffer may be lent: `buf.setHome(&home)` (home an IoHome, made by the lender with
+//! `IoHome.make(ctx, give)`, which owns the Sendable ctx) makes its death, instead of releasing the
+//! block, call `give(&ctx, m)`
+//! with a fresh empty buffer m on the same block, which has no home and so releases the block when it dies.
+//! That is how a sender that moved a buffer into a driver is told it is done with it, with no call from the
+//! driver: the death is the signal, on whatever thread it falls (the I/O thread when a send completes).
+//! `buf.clearHome()` makes it plain again (a buffer handed back by hand must be cleared first, or its credit
+//! returns twice). The home is counted: each homed buffer holds one count, as does the IoHome, and the
+//! lender's ctx is dropped (its `final` is the release) when the last is gone. A plain buffer pays one test of its home word in
+//! `final`. A `give` must be quick and must not panic; one that sends to an actor may check `actors.isRunning()`
+//! first, which is false from the moment the runtime's stop closes its gate; a send made anyway from a thread that is not a
+//! worker, after that, is refused inside the send and its message dropped (so a buffer in it goes to its pool), never a
+//! panic, never lost in a mailbox.
+//!
+//! ## Shared bytes
+//!
+//! `buf.freeze()` moves a filled buffer into Bytes: its bytes,
+//! read-only, shared by any number of owners on any number of threads, as one
+//! send fanned out to many sockets needs (the kernel only reads a send's
+//! bytes). Copying Bytes makes another owner, not another copy of the bytes;
+//! `slice` is another owner of part of them. Bytes is an `Arc[imm, IoBuf]`
+//! with a range, so the block goes back to the buffer pool once, after its last
+//! owner dies, wherever that is. Nothing can reach the buffer to write to it.
+//!
+//! ## Chains
+//!
+//! A Chain is a stream's bytes as they arrived, one pooled buffer per
+//! read, on the model of .NET's System.IO.Pipelines: the reader pushes each
+//! filled buffer as its read completes, and a parser looks at all the
+//! unconsumed bytes as one sequence -- finds a delimiter across segment
+//! boundaries, peeks, copies bytes out -- and then says how many it has
+//! consumed with `advance`. Unconsumed bytes stay for the next look; each
+//! segment wholly consumed dies at once, its block back to the buffer pool. An HTTP/1.1
+//! parser finds "\r\n\r\n", copies the head out (or reads it in place with
+//! `contiguous` when it lies in one segment), advances past it, then takes
+//! the body's bytes, or moves whole segments on with `popFront`.
+//!
+//! A chain is bounded too: `make` says how many unconsumed bytes it may hold,
+//! and a push past that is refused, its buffer handed back whole, so a peer
+//! that never finishes a request head cannot grow it without limit -- the
+//! caller answers it (HTTP's 431) or stops reading. It owns its segments and
+//! is Sendable; its death gives back every segment it still holds.
+//!
+//! Not here yet: registration of the pool's blocks with IoRing or io_uring
+//! (the plan keeps it inside the pool, unseen); a chain's writer side lending
+//! the room left in its last segment to the next read; a refused take as a
+//! value (an out of memory panics today); IoBuf declaring CarriesRegion, so that
+//! one could be made in a region other than the buffer pool (a construction that
+//! names no region is handed the heap's, and the type cannot yet name another
+//! default, so IoBuf calls the buffer pool directly).
+//!
+//! What depends on the OS: nothing here. The pool's slabs come from VirtualAlloc
+//! on Windows and anonymous mmap on Linux, in the bufpool package, which says how.
+//! A chain's segments are a ring of IoBufs in one block from the C allocator,
+//! moved with core's `mem` intrinsics, as a List's elements are.
+// The thread-exit slot is conestd's threadexit.c.
 
 mod iobuf;
 
@@ -300,64 +331,83 @@ fn outNow(delta: u64) u64 {
 // the names this package has always had
 // ---------------------------------------------------------------------------
 
-// A block's alignment, and the unit every capacity is a multiple of
+/// A block's alignment, and the unit every capacity is a multiple of.
 pub const page = 4096usize;
 
-// The size classes, 4 KiB to 1 MiB, each four times the last; a larger
-// request is 'oversize', allocated for itself and freed when it returns
+/// The size classes, 4 KiB to 1 MiB, each four times the last; a larger
+/// request is `oversize`, allocated for itself and freed when it returns.
 pub const classCount = 5u32;
 
+/// The size in bytes of class `c`, from 0 (4 KiB) to `classCount - 1` (1 MiB).
 pub fn classSize(c: u32) usize {bufpool.classSize(c)}
 
-// The largest size a class holds
+/// The size in bytes of the largest class, 1 MiB; a larger request is oversize.
 pub const largestClass = 1048576usize;
 
-// What the pool holds from the OS now, for leak checks
+/// What the pool holds from the OS now, for leak checks.
 pub fn osBlocks() u64 {bufpool.osBlocks()}
+/// The bytes the pool holds from the OS now, committed, for leak checks.
 pub fn osBytes() u64 {bufpool.osBytes()}
 
-// This thread's cache back to the stock and every wholly idle slab back to the
-// OS, whatever the other threads are doing: a thread's cache is touched only by
-// that thread, so another thread's stays its own until that thread ends or
-// calls flushThread. A leak check reads 'stats().lent' (a buffer in a cache is
-// home); 'osBlocks()' reaches 0 once every thread that cached blocks has ended
-// or flushed
+/// This thread's cache back to the stock and every wholly idle slab back to the
+/// OS, whatever the other threads are doing: a thread's cache is touched only by
+/// that thread, so another thread's stays its own until that thread ends or
+/// calls flushThread.
+///
+/// A leak check reads `stats().lent` (a buffer in a cache is
+/// home); `osBlocks()` reaches 0 once every thread that cached blocks has ended
+/// or flushed.
 pub fn trimAll() {bufpool.trimStock();}
 
-// This thread's cache back to the stock now (its end does it too)
+/// This thread's cache back to the stock now (its end does it too)
 pub fn flushThread() {bufpool.flushThread();}
 
-// The process-wide bounds, in bytes held from the OS and idle bytes kept. A
-// zero leaves the bound as it is
+/// The process-wide bounds, in bytes held from the OS and idle bytes kept. A
+/// zero leaves the bound as it is.
 pub fn setLimits(maxBytes: usize, keepBytes: usize) {bufpool.setLimits(maxBytes, keepBytes);}
 
-// The pool's counters, as 'stats' copies them out
+/// The pool's counters, as `stats` copies them out.
 pub struct Stats {
-  pub maxBytes: usize;     // the bound on bytes held from the OS
-  pub reserveBytes: usize; // THE RESERVE in bytes: a quarter of maxBytes, at least five slabs, at most half (what tryMake leaves)
-  pub keepBytes: usize;    // the bound on idle bytes kept
-  pub heldBytes: usize;    // bytes held from the OS: lent out and idle
-  pub idleBytes: usize;    // bytes held and not lent: cached, idle in the stock, or not yet carved
-  pub lent: u64;           // buffers lent out now
-  pub takes: u64;          // takes asked for
-  pub reuses: u64;         // takes served by the thread's own cache
-  pub osAllocs: u64;       // slabs and oversize blocks got from the OS
-  pub osFrees: u64;        // and given back
-  pub refused: u64;        // tryMake's refusals (a plain construction past maxBytes panics)
-  pub cachedBytes: usize;  // bytes of idle blocks in threads' caches
-  pub stockBytes: usize;   // bytes of idle blocks in the central stock
-  pub slabs: usize;        // slabs held
-  pub lentBytes: usize;    // bytes of the buffers lent now
+  /// The bound on bytes held from the OS, slabs and oversize blocks together (`setLimits`).
+  pub maxBytes: usize;
+  /// THE RESERVE in bytes: a quarter of maxBytes, at least five slabs, at most half (what tryMake leaves)
+  pub reserveBytes: usize;
+  /// The bound on idle bytes the stock keeps before wholly idle slabs go back to the OS (`setLimits`).
+  pub keepBytes: usize;
+  /// Bytes held from the OS: lent out and idle.
+  pub heldBytes: usize;
+  /// Bytes held and not lent: cached, idle in the stock, or not yet carved.
+  pub idleBytes: usize;
+  /// Buffers lent out now.
+  pub lent: u64;
+  /// Takes asked for.
+  pub takes: u64;
+  /// Takes served by the thread's own cache.
+  pub reuses: u64;
+  /// Slabs and oversize blocks got from the OS.
+  pub osAllocs: u64;
+  /// And given back.
+  pub osFrees: u64;
+  /// TryMake's refusals (a plain construction past maxBytes panics)
+  pub refused: u64;
+  /// Bytes of idle blocks in threads' caches.
+  pub cachedBytes: usize;
+  /// Bytes of idle blocks in the central stock.
+  pub stockBytes: usize;
+  /// Slabs held.
+  pub slabs: usize;
+  /// Bytes of the buffers lent now.
+  pub lentBytes: usize;
 }
 
-// The counters, as they are now
+/// The counters, as they are now.
 pub fn stats() Stats {
   let s = bufpool.blockStats();
   Stats(s.maxBytes, s.reserveBytes, s.keepBytes, s.heldBytes, s.idleBytes, s.lent, s.takes, s.reuses,
     s.osAllocs, s.osFrees, s.refused, s.cachedBytes, s.stockBytes, s.slabs, s.lentBytes)
 }
 
-// Give every idle slab back to the OS (this thread's cache first)
+/// Give every idle slab back to the OS (this thread's cache first)
 pub fn trim() {
   bufpool.trimStock();
 }
@@ -383,24 +433,27 @@ fn outOfMemory(file: &Array[u8], line: u32) {
 // IoBuf
 // ---------------------------------------------------------------------------
 
-// A block from the buffer pool and how many of its bytes are filled: one owner,
-// moved, never copied; its death gives the block back to the pool. It
-// declares Sendable, a promise taken on trust, for its block's raw pointer:
-// the block is its alone while it lives (see the package's header, BUFFERS)
-// A lender of buffers, as the buffers it lent know it. 'IoHome.make(ctx, give)' moves the lender's
-// state 'ctx' (a Sendable C) into one counted record that the home owns: each buffer given this home
-// ('setHome') holds one count too, and the record goes when the last count does, by the drop of ctx (C's
-// own 'final' is the lender's release, and runs on whichever thread dropped the last count: the I/O
-// thread when the last homed buffer outlives its owner). 'give(&ctx, b)' is called when a homed buffer dies, on whatever thread it dies on,
-// with a fresh empty buffer on the same block (len 0, the same capacity, no home): the lender takes it
-// back, and if it only drops it the block goes to the pool. ctx is only ever borrowed by the callbacks and
-// never leaves the record, so safe code cannot hand a home a dangling pointer. 'give' runs on another
-// thread, so it must be quick (a send from a thread that is not a worker takes the actors' inject-queue
-// mutex, briefly) and must not panic. A send to an actor from it, once the runtime's stop has begun,
-// is refused and its message dropped, not queued and not a panic (see HOMES in the package header)
+/// A block from the buffer pool and how many of its bytes are filled: one owner,
+/// moved, never copied; its death gives the block back to the pool.
+///
+/// It
+/// declares Sendable, a promise taken on trust, for its block's raw pointer:
+/// the block is its alone while it lives (see the package guide, BUFFERS)
+/// A lender of buffers, as the buffers it lent know it. `IoHome.make(ctx, give)` moves the lender's
+/// state `ctx` (a Sendable C) into one counted record that the home owns: each buffer given this home
+/// (`setHome`) holds one count too, and the record goes when the last count does, by the drop of ctx (C's
+/// own `final` is the lender's release, and runs on whichever thread dropped the last count: the I/O
+/// thread when the last homed buffer outlives its owner). `give(&ctx, b)` is called when a homed buffer dies, on whatever thread it dies on,
+/// with a fresh empty buffer on the same block (len 0, the same capacity, no home): the lender takes it
+/// back, and if it only drops it the block goes to the pool. ctx is only ever borrowed by the callbacks and
+/// never leaves the record, so safe code cannot hand a home a dangling pointer. `give` runs on another
+/// thread, so it must be quick (a send from a thread that is not a worker takes the actors' inject-queue
+/// mutex, briefly) and must not panic. A send to an actor from it, once the runtime's stop has begun,
+/// is refused and its message dropped, not queued and not a panic (see HOMES in the package header)
 pub struct IoHome is Move, Sendable {
   rec: *HomeRec;
 
+  /// Makes a new IoHome.
   pub fn make[C: Sendable](ctx: C, give: &fn(ctx: &C, b: IoBuf)) IoHome {
     let t = libc.malloc(mem.sizeof[TypedHome[C]]()) as *TypedHome[C];
     mem.writeRaw[TypedHome[C]](t, TypedHome[C](ctx, give));
@@ -450,25 +503,30 @@ fn homeRelease(r: *HomeRec) {
   }
 }
 
+/// A block of memory from the buffer pool with a count of the bytes in use. It
+/// is a move type: it is lent to an operation by moving it, and its block goes
+/// back to the pool when it dies.
 pub struct IoBuf is Default, Move, Sendable {
   data: *u8;
   used: usize;
   cap: usize;
   home: usize;                  // 0, or a *HomeRec of which this buffer holds one count
 
-  // Lend this buffer to h: when it dies, h's 'give' is called with an empty buffer on the same block. A
-  // buffer already homed leaves its old home first, WITHOUT that home's 'give': the old lender is never
-  // paid this buffer's credit. Right for a plain chunk; a chunk one lender owns must be cleared (and given
-  // back by hand) before another lender homes it
-  pub fn setHome(self: &mut, h: &IoHome) {
+  /// Lend this buffer to h: when it dies, h's `give` is called with an empty buffer on the same block.
+  ///
+  /// A
+  /// buffer already homed leaves its old home first, WITHOUT that home's `give`: the old lender is never
+  /// paid this buffer's credit. Right for a plain chunk; a chunk one lender owns must be cleared (and given
+  /// back by hand) before another lender homes it.
+  pub fn setHome(self: &uni, h: &IoHome) {
     self.clearHome();
     let r = h.rec;
     (*r).count.add(1usize);
     home = r as usize;
   }
 
-  // Back to a plain buffer: its death releases the block to the pool and calls nobody
-  pub fn clearHome(self: &mut) {
+  /// Back to a plain buffer: its death releases the block to the pool and calls nobody.
+  pub fn clearHome(self: &uni) {
     if home != 0usize {
       let r = home as *HomeRec;
       home = 0usize;
@@ -476,23 +534,27 @@ pub struct IoBuf is Default, Move, Sendable {
     }
   }
 
-  // A buffer with room for at least size bytes, empty: 'IoBuf(4096)'. The type
-  // decides where the block comes from: the buffer pool region, the class that
-  // holds size, or a block of its own from the OS when size is over 1 MiB.
-  // Out of memory (the bound on bytes held is reached, or the OS refuses) is
-  // a panic at the caller's line
+  /// A buffer with room for at least size bytes, empty: `IoBuf(4096)`.
+  ///
+  /// The type
+  /// decides where the block comes from: the buffer pool region, the class that
+  /// holds size, or a block of its own from the OS when size is over 1 MiB.
+  /// Out of memory (the bound on bytes held is reached, or the OS refuses) is
+  /// a panic at the caller's line.
   pub fn initSized overload init(self: &new, size: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     *self = acquire(size, file, line);
   }
 
-  // A buffer with no block: capacity 0, from no pool
+  /// A buffer with no block: capacity 0, from no pool.
   pub fn initEmpty overload init(self: &new) {*self = IoBuf(null, 0usize, 0usize, 0usize);}
 
-  // A buffer like 'IoBuf(size)', or None when the pool will not give one without
-  // growing the try bank past maxBytes less its reserve (THE RESERVE): a refusal
-  // as a value, for the buffers a peer's bytes cause, so that a flood can never
-  // use up the room a program's own constructions need. A free block of the try
-  // bank is never refused
+  /// A buffer like `IoBuf(size)`, or None when the pool will not give one without
+  /// growing the try bank past maxBytes less its reserve (THE RESERVE): a refusal
+  /// as a value, for the buffers a peer's bytes cause, so that a flood can never
+  /// use up the room a program's own constructions need.
+  ///
+  /// A free block of the try
+  /// bank is never refused.
   pub fn tryMake(size: usize) Option[IoBuf] {
     let room = (bufpool.bufferPool() as &MemRegion).sizeFor(size, page);
     let b = bufpool.tryAllocate(size);
@@ -501,32 +563,36 @@ pub struct IoBuf is Default, Move, Sendable {
     Some[IoBuf](IoBuf(b, 0usize, room, 0usize))
   }
 
+  /// How many bytes are in use.
   pub fn len(self: &) usize {used}
+  /// How many bytes the block holds in all, in use or not.
   pub fn capacity(self: &) usize {cap}
+  /// How many bytes are left to fill: `capacity() - len()`.
   pub fn room(self: &) usize {cap - used}
+  /// Whether it is empty.
   pub fn isEmpty(self: &) bool {used == 0usize}
 
-  // The bytes it holds
+  /// The bytes in use, `len()` of them, as a read-only slice.
   pub fn view(self: &) &Array[u8] {mem.sliceFromParts(data, used)}
-  // The room after them, to fill
+  /// The room after them, to fill.
   pub fn spare(self: &mut) &mut Array[u8] {mem.sliceFromPartsMut(data + used, cap - used)}
-  // The whole block
-  pub fn whole(self: &mut) &mut Array[u8] {mem.sliceFromPartsMut(data, cap)}
-  // Its address, for the OS
+  /// The whole block, `capacity()` bytes, in use or not, as a writable slice.
+  pub fn whole(self: &uni) &mut Array[u8] {mem.sliceFromPartsMut(data, cap)}
+  /// Its address, for the OS.
   pub fn base(self: &) *u8 {data}
 
-  // Say it holds n bytes: a panic, at the caller's line, past its capacity
+  /// Say it holds n bytes: a panic, at the caller's line, past its capacity.
   pub fn setLen(self: &mut, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if n > cap {panic("iobuf: setLen past the buffer's capacity", file, line);}
     used = n;
   }
-  // Hold no bytes
+  /// Hold no bytes.
   pub fn clear(self: &mut) {used = 0usize;}
 
-    // Move it into Bytes, shared and read-only
+  /// Move it into Bytes, shared and read-only.
   pub fn freeze(self) Bytes {freezeBuf(self)}
 
-  // Copy in as many of bytes as fit: how many
+  /// Copy in as many of bytes as fit: how many.
   pub fn append(self: &mut, bytes: &Array[u8]) usize {
     let n = if bytes.len < cap - used {bytes.len} else {cap - used};
     if n > 0usize {libc.memcpy(data + used, &bytes[0usize] as *u8, n);}
@@ -534,10 +600,12 @@ pub struct IoBuf is Default, Move, Sendable {
     n
   }
 
-  // A whole number or float v after the held bytes, its bytes in the order
-  // 'big' says (most significant first when true, else least): false, and
-  // nothing written, when the room is too small. This is the trusted store
-  // under streams' ByteWriter: one check and one store
+  /// A whole number or float v after the held bytes, its bytes in the order
+  /// `big` says (most significant first when true, else least): false, and
+  /// nothing written, when the room is too small.
+  ///
+  /// This is the trusted store
+  /// under streams' ByteWriter: one check and one store.
   pub fn putNum[T](self: &mut, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     let n = mem.sizeof[T]();
     if cap - used < n {return false;}
@@ -546,9 +614,9 @@ pub struct IoBuf is Default, Move, Sendable {
     true
   }
 
-  // The low nbytes (1 to 8) of v after the held bytes, in the order 'big'
-  // says: false, and nothing written, when the room is too small. A panic, at
-  // the caller's line, for an nbytes outside 1 to 8
+  /// The low nbytes (1 to 8) of v after the held bytes, in the order `big`
+  /// says: false, and nothing written, when the room is too small. A panic, at
+  /// the caller's line, for an nbytes outside 1 to 8.
   pub fn putUint(self: &mut, v: u64, nbytes: usize, big: bool, file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool inline {
     if nbytes == 0usize || nbytes > 8usize {panic("iobuf: putUint takes 1 to 8 bytes", file, line);}
     if cap - used < nbytes {return false;}
@@ -557,8 +625,8 @@ pub struct IoBuf is Default, Move, Sendable {
     true
   }
 
-  // Overwrite held bytes at offset 'at' with v: false, and nothing written,
-  // when they are not all held
+  /// Overwrite held bytes at offset `at` with v: false, and nothing written,
+  /// when they are not all held.
   pub fn setNum[T](self: &mut, at: usize, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     let n = mem.sizeof[T]();
     if at > used || used - at < n {return false;}
@@ -566,7 +634,7 @@ pub struct IoBuf is Default, Move, Sendable {
     true
   }
 
-  // n bytes of value b after the held bytes, as many as fit: how many
+  /// n bytes of value b after the held bytes, as many as fit: how many.
   pub fn putRepeat(self: &mut, b: u8, n: usize) usize {
     let k = if n < cap - used {n} else {cap - used};
     if k > 0usize {libc.memset(data + used, i32.from(b), k);}
@@ -625,9 +693,9 @@ fn storeUint(dst: *u8, v: u64, nbytes: usize, big: bool) inline {
   }
 }
 
-// The number of type T in bytes b at offset 'at', its bytes in the order 'big'
-// says, or None when b does not hold all of them from there. One check, one
-// load; the cursor of streams moves on a Some
+/// The number of type T in bytes b at offset `at`, its bytes in the order `big`
+/// says, or None when b does not hold all of them from there. One check, one
+/// load; the cursor of streams moves on a Some.
 pub fn tryLoadNum[T](b: &Array[u8], at: usize, big: bool) Option[T] inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
   let n = mem.sizeof[T]();
   if at > b.len || b.len - at < n {return None[T];}
@@ -646,8 +714,8 @@ pub fn tryLoadNum[T](b: &Array[u8], at: usize, big: bool) Option[T] inline where
   Some[T](tmp)
 }
 
-// An unsigned number of nbytes (1 to 8) at offset 'at', widened to u64, or
-// None when b does not hold them from there. A panic for an nbytes outside 1 to 8
+/// An unsigned number of nbytes (1 to 8) at offset `at`, widened to u64, or
+/// None when b does not hold them from there. A panic for an nbytes outside 1 to 8.
 pub fn tryLoadUint(b: &Array[u8], at: usize, nbytes: usize, big: bool, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[u64] inline {
   if nbytes == 0usize || nbytes > 8usize {panic("iobuf: tryLoadUint takes 1 to 8 bytes", file, line);}
   if at > b.len || b.len - at < nbytes {return None[u64];}
@@ -671,18 +739,20 @@ pub fn tryLoadUint(b: &Array[u8], at: usize, nbytes: usize, big: bool, file: &Ar
 // Bytes
 // ---------------------------------------------------------------------------
 
-// Read-only bytes shared by any number of owners on any threads: a frozen
-// IoBuf and a range of it. Sendable, as an 'Arc[imm, T]' of a Sendable T is
-// (see the package's header, SHARED BYTES)
+/// Read-only bytes shared by any number of owners on any threads: a frozen
+/// IoBuf and a range of it. Sendable, as an `Arc[imm, T]` of a Sendable T is
+/// (see the package guide, SHARED BYTES)
 pub struct Bytes {
   buf: Arc[imm, IoBuf];
   from: usize;
   n: usize;
 
+  /// Len.
   pub fn len(self: &) usize {n}
+  /// View.
   pub fn view(self: &) &Array[u8] {mem.sliceFromParts(buf.data + from, n)}
-  // Another owner of bytes start to end of these: a panic, at the caller's
-  // line, out of range
+  /// Another owner of bytes start to end of these: a panic, at the caller's
+  /// line, out of range.
   pub fn slice(self: &, start: usize, end: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Bytes {
     if start > end || end > n {panic("iobuf: Bytes.slice out of range", file, line);}
     Bytes(buf, from + start, end - start)
@@ -698,9 +768,9 @@ fn freezeBuf(b: IoBuf) Bytes {
 // Chain
 // ---------------------------------------------------------------------------
 
-// A stream's unconsumed bytes, in the buffers they arrived in. It declares
-// Sendable, a promise taken on trust, for its ring's raw pointer: it owns
-// the ring and the buffers in it (see the package's header, CHAINS)
+/// A stream's unconsumed bytes, in the buffers they arrived in. It declares
+/// Sendable, a promise taken on trust, for its ring's raw pointer: it owns
+/// the ring and the buffers in it (see the package guide, CHAINS)
 pub struct Chain is Move, Sendable {
   ring: *IoBuf;     // the segments, a ring of 'slots' (a power of two)
   slots: usize;
@@ -711,20 +781,24 @@ pub struct Chain is Move, Sendable {
   limit: usize;     // the most unconsumed bytes it holds
   blockBytes: usize;    // the capacity of the segments held: what they hold of the pool (a joined or consumed one is not counted)
 
-  // An empty chain holding at most limit unconsumed bytes
+  /// An empty chain holding at most limit unconsumed bytes.
   pub fn make(limit: usize) Chain {
     Chain(null, 0usize, 0usize, 0usize, 0usize, 0usize, limit, 0usize)
   }
 
+  /// Len.
   pub fn len(self: &) usize {total}
+  /// Whether it is empty.
   pub fn isEmpty(self: &) bool {total == 0usize}
+  /// Segments.
   pub fn segments(self: &) usize {count}
+  /// Bound.
   pub fn bound(self: &) usize {limit}
-  // The pool bytes the segments hold: their blocks' capacities ('len' is their bytes)
+  /// The pool bytes the segments hold: their blocks' capacities (`len` is their bytes)
   pub fn capacity(self: &) usize {blockBytes}
 
-  // How many unconsumed bytes the first segment holds: what 'popFront'
-  // would hand over; 0 when the chain is empty
+  /// How many unconsumed bytes the first segment holds: what `popFront`
+  /// would hand over; 0 when the chain is empty.
   pub fn firstLen(self: &) usize {
     if count == 0usize {return 0usize;}
     (self.at(0usize) as &IoBuf).used - skip
@@ -740,9 +814,9 @@ pub struct Chain is Move, Sendable {
     mem.sliceFromParts(b.data + off, b.used - off)
   }
 
-  // Add a filled buffer's bytes after those held: None once it is in (an
-  // empty one is dropped, back to its pool), or Some(buf) back, refused,
-  // when its bytes would take the chain past its bound
+  /// Add a filled buffer's bytes after those held: None once it is in (an
+  /// empty one is dropped, back to its pool), or Some(buf) back, refused,
+  /// when its bytes would take the chain past its bound.
   pub fn push(self: &mut, buf: IoBuf) Option[IoBuf] {
     let n = buf.len();
     if total + n > limit {
@@ -761,13 +835,15 @@ pub struct Chain is Move, Sendable {
     None
   }
 
-  // 'push' for a stream of bytes whose piece boundaries mean nothing: a buffer
-  // that fits in the last segment's room is copied into it and goes back to
-  // its pool, so many small pieces hold one block, not one each. Otherwise (an
-  // empty chain, no room, a bigger buffer) it is 'push'. The same result: None
-  // once it is in, or Some(buf) back, refused, past the bound. No size
-  // threshold. Not for a chain that is popped and pushed back to keep its
-  // segments (iocore's gather), nor for a buffer whose address is tracked
+  /// `push` for a stream of bytes whose piece boundaries mean nothing: a buffer
+  /// that fits in the last segment's room is copied into it and goes back to
+  /// its pool, so many small pieces hold one block, not one each.
+  ///
+  /// Otherwise (an
+  /// empty chain, no room, a bigger buffer) it is `push`. The same result: None
+  /// once it is in, or Some(buf) back, refused, past the bound. No size
+  /// threshold. Not for a chain that is popped and pushed back to keep its
+  /// segments (iocore's gather), nor for a buffer whose address is tracked.
   pub fn pushJoin(self: &mut, buf: IoBuf) Option[IoBuf] {
     let n = buf.len();
     if count > 0usize && n > 0usize && n <= self.lastRoom() {
@@ -777,8 +853,8 @@ pub struct Chain is Move, Sendable {
     self.push(buf)
   }
 
-  // How many more bytes the last segment has room for after its own (and
-  // the chain's bound allows): what 'appendLast' takes; 0 when it is empty
+  /// How many more bytes the last segment has room for after its own (and
+  /// the chain's bound allows): what `appendLast` takes; 0 when it is empty.
   pub fn lastRoom(self: &) usize {
     if count == 0usize {return 0usize;}
     let room = (self.at(count - 1usize) as &IoBuf).room();
@@ -786,9 +862,9 @@ pub struct Chain is Move, Sendable {
     if room < left {room} else {left}
   }
 
-  // Copy bytes into the last segment, after its own, as many as its room
-  // (and the chain's bound) takes: how many. A writer gathering small writes
-  // keeps them in the last buffer queued this way, nothing taken out
+  /// Copy bytes into the last segment, after its own, as many as its room
+  /// (and the chain's bound) takes: how many. A writer gathering small writes
+  /// keeps them in the last buffer queued this way, nothing taken out.
   pub fn appendLast(self: &mut, bytes: &Array[u8]) usize {
     let room = self.lastRoom();
     if room == 0usize {return 0usize;}
@@ -817,7 +893,7 @@ pub struct Chain is Move, Sendable {
     head = 0usize;
   }
 
-  // The byte at offset i of the unconsumed bytes; a panic past the end
+  /// The byte at offset i of the unconsumed bytes; a panic past the end.
   pub fn byteAt(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) u8 {
     if i >= total {panic("iobuf: Chain.byteAt past the end", file, line);}
     var at = i;
@@ -831,7 +907,7 @@ pub struct Chain is Move, Sendable {
     0u8
   }
 
-  // The byte at offset i, or None past the end
+  /// The byte at offset i, or None past the end.
   pub fn peek(self: &, i: usize) Option[u8] {
     if i >= total {return None;}
     Some[u8](self.byteAt(i))
@@ -856,7 +932,7 @@ pub struct Chain is Move, Sendable {
     true
   }
 
-  // Whether the unconsumed bytes from offset i begin with pat
+  /// Whether the unconsumed bytes from offset i begin with pat.
   pub fn matchesAt(self: &, i: usize, pat: &Array[u8]) bool {
     if i + pat.len > total {return false;}
     var at = i;
@@ -870,8 +946,8 @@ pub struct Chain is Move, Sendable {
     pat.len == 0usize
   }
 
-  // The offset of the first pat at or after offset 'from', across segment
-  // boundaries, or None
+  /// The offset of the first pat at or after offset `from`, across segment
+  /// boundaries, or None.
   pub fn find(self: &, pat: &Array[u8], from: usize = 0usize) Option[usize] {
     if from + pat.len > total {return None;}
     if pat.len == 0usize {return Some[usize](from);}
@@ -895,7 +971,7 @@ pub struct Chain is Move, Sendable {
     None
   }
 
-  // The offset of the first byte b at or after offset 'from', or None
+  /// The offset of the first byte b at or after offset `from`, or None.
   pub fn findByte(self: &, b: u8, from: usize = 0usize) Option[usize] {
     var base = 0usize;
     var k = 0usize;
@@ -912,8 +988,8 @@ pub struct Chain is Move, Sendable {
     None
   }
 
-  // Copy unconsumed bytes from offset 'from' into dest, as many as fit and
-  // are there: how many
+  /// Copy unconsumed bytes from offset `from` into dest, as many as fit and
+  /// are there: how many.
   pub fn copyOut(self: &, from: usize, dest: &mut Array[u8]) usize {
     var at = from;
     var done = 0usize;
@@ -935,9 +1011,9 @@ pub struct Chain is Move, Sendable {
     done
   }
 
-  // The n unconsumed bytes from offset 'from' as one slice, when they lie in
-  // one segment; None when they cross a boundary (copy them out instead) or
-  // run past the end
+  /// The n unconsumed bytes from offset `from` as one slice, when they lie in
+  /// one segment; None when they cross a boundary (copy them out instead) or
+  /// run past the end.
   pub fn contiguous(self: &, from: usize, n: usize) Option[&Array[u8]] {
     if from + n > total {return None;}
     var at = from;
@@ -954,8 +1030,8 @@ pub struct Chain is Move, Sendable {
     None
   }
 
-  // Consume the first n bytes: every segment wholly consumed dies, its block
-  // back to its pool. A panic if fewer than n are held
+  /// Consume the first n bytes: every segment wholly consumed dies, its block
+  /// back to its pool. A panic if fewer than n are held.
   pub fn advance(self: &mut, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if n > total {panic("iobuf: Chain.advance past the end", file, line);}
     total = total - n;
@@ -975,16 +1051,16 @@ pub struct Chain is Move, Sendable {
     skip = left;
   }
 
-  // Copy the first dest.len unconsumed bytes, or as many as there are, into
-  // dest, and consume them: how many
+  /// Copy the first dest.len unconsumed bytes, or as many as there are, into
+  /// dest, and consume them: how many.
   pub fn take(self: &mut, dest: &mut Array[u8]) usize {
     let n = self.copyOut(0usize, dest);
     self.advance(n);
     n
   }
 
-  // Move the first segment out whole, its unconsumed bytes moved to its
-  // start, or None when the chain is empty
+  /// Move the first segment out whole, its unconsumed bytes moved to its
+  /// start, or None when the chain is empty.
   pub fn popFront(self: &mut) Option[IoBuf] {
     if count == 0usize {return None;}
     var b = mem.readRaw[IoBuf](self.at(0usize));
@@ -1001,10 +1077,12 @@ pub struct Chain is Move, Sendable {
     Some[IoBuf](b)
   }
 
-  // Overwrite held bytes of the k-th segment, from the segment's own start,
-  // with v: false, and nothing written, when k is past the segments or the
-  // bytes are not all held. For a patch of a number written earlier (a slot of
-  // streams' ByteWriter); the chain's length does not change
+  /// Overwrite held bytes of the k-th segment, from the segment's own start,
+  /// with v: false, and nothing written, when k is past the segments or the
+  /// bytes are not all held.
+  ///
+  /// For a patch of a number written earlier (a slot of
+  /// streams' ByteWriter); the chain's length does not change.
   pub fn setNum[T](self: &mut, k: usize, at: usize, v: T, big: bool) bool inline where T is u8 || T is u16 || T is u32 || T is u64 || T is i8 || T is i16 || T is i32 || T is i64 || T is f32 || T is f64 {
     if k >= count {return false;}
     let b = self.at(k) as &IoBuf;

@@ -51,58 +51,76 @@
 // 'capsuleBallRadius', kept by the owner) is near enough to matter (the
 // same bits as asking it). The Slang has no twin yet.
 
-// The grid's shape: its corner, its buckets' size, and how many along each
-// axis; bucket (x, y, z) is number x + nx (y + ny z). No buckets (nx 0)
-// means no grid
+/// The grid's shape: its corner, its buckets' size, and how many along each
+/// axis; bucket (x, y, z) is number x + nx (y + ny z). No buckets (nx 0)
+/// means no grid
 pub struct CapsuleGrid {
+  /// The corner of the grid's first bucket.
   pub origin: Vec3;
+  /// A bucket's side.
   pub cell: f32;
+  /// Buckets along x; 0 means no grid.
   pub nx: u32;
+  /// Buckets along y.
   pub ny: u32;
+  /// Buckets along z.
   pub nz: u32;
 
-  // No grid: every capsule is asked
+  /// No grid: every capsule is asked
   pub fn none() CapsuleGrid { CapsuleGrid(Vec3(0., 0., 0.), 0., 0u32, 0u32, 0u32) }
 
-  // Buckets 'cell' a side over 'box' (the capsules' box grown by 'reach')
+  /// Buckets `cell` a side over `box` (the capsules' box grown by `reach`)
   pub fn over(box: Aabb3, cell: f32) CapsuleGrid {
     let size = box.max - box.min;
     CapsuleGrid(box.min, cell, u32.from(libc.ceilf(size.x / cell)) + 1u32,
       u32.from(libc.ceilf(size.y / cell)) + 1u32, u32.from(libc.ceilf(size.z / cell)) + 1u32)
   }
 
-  // How many buckets
+  /// How many buckets
   pub fn buckets(self: &) usize { usize.from(nx) * usize.from(ny) * usize.from(nz) }
 
-  // Bucket (x, y, z)'s number
+  /// Bucket (x, y, z)'s number
   pub fn index(self: &, x: u32, y: u32, z: u32) usize {
     usize.from(x) + usize.from(nx) * (usize.from(y) + usize.from(ny) * usize.from(z))
   }
 }
 
-// A view of tapered capsules and their grid, kept by their owner: capsule
-// i from a[i] (radius ra[i]) to b[i] (radius rb[i]), in chain chain[i]
-// (consecutive capsules of one chain are hard-unioned), its bounding ball
-// about centre[i] of radius radius[i]; bucket k's capsules are
-// items[start[k]] to items[start[k + 1]] (start holds buckets + 1 entries;
-// both empty with no grid)
+/// A view of tapered capsules and their grid, kept by their owner: capsule
+/// i from a[i] (radius ra[i]) to b[i] (radius rb[i]), in chain chain[i]
+/// (consecutive capsules of one chain are hard-unioned), its bounding ball
+/// about centre[i] of radius radius[i]; bucket k's capsules are
+/// items[start[k]] to items[start[k + 1]] (start holds buckets + 1 entries;
+/// both empty with no grid)
 pub struct Capsules['a] {
+  /// Where each capsule starts.
   pub a: &'a Array[Vec3];
+  /// Where each capsule ends.
   pub b: &'a Array[Vec3];
+  /// Each capsule's radius at its start.
   pub ra: &'a Array[f32];
+  /// Each capsule's radius at its end.
   pub rb: &'a Array[f32];
+  /// The chain each capsule belongs to.
   pub chain: &'a Array[u32];
+  /// The centre of each capsule's bounding ball.
   pub centre: &'a Array[Vec3];
+  /// The radius of each capsule's bounding ball.
   pub radius: &'a Array[f32];
+  /// Where each bucket's capsules begin in `items`, with one more entry at the end.
   pub start: &'a Array[u32];
+  /// The capsule numbers of every bucket, bucket after bucket.
   pub items: &'a Array[u32];
+  /// The buckets' shape.
   pub grid: CapsuleGrid;
-  pub blend: f32;            // k, how far the fillets reach
-  pub reach: f32;            // the buckets' margin
+  /// K, how far the fillets reach.
+  pub blend: f32;
+  /// The buckets' margin.
+  pub reach: f32;
 
+  /// How many capsules there are.
   pub fn count(self: &) usize { a.len() }
 
-  // The box holding every capsule (empty if there are none)
+  /// The box holding every capsule (empty if there are none)
   pub fn bounds(self: &) Aabb3 {
     var box = Aabb3();
     var i = 0usize;
@@ -113,10 +131,10 @@ pub struct Capsules['a] {
     box
   }
 
-  // The cap: the most the distance is inside the grid
+  /// The cap: the most the distance is inside the grid
   pub fn cap(self: &) f32 { reach - 12. * blend }
 
-  // The field over every capsule: what the grid stands in for
+  /// The field over every capsule: what the grid stands in for
   pub fn distanceAll(self: &, p: Vec3) f32 { self.over(p, 0usize, a.len(), true) }
 
   // The field (above) over capsules 'from' to 'to': the capsules
@@ -155,7 +173,7 @@ pub struct Capsules['a] {
     d.min(self.cap())
   }
 
-  // The distance (see above)
+  /// The distance (see above)
   pub fn distance(self: &, p: Vec3) f32 {
     if grid.nx == 0u32 { return self.distanceAll(p); }
     let q = p - grid.origin;
@@ -172,18 +190,19 @@ pub struct Capsules['a] {
   }
 }
 
-// The box holding a capsule from a to b whose larger radius is r
+/// The box holding a capsule from a to b whose larger radius is r
 pub fn capsuleBox(a: Vec3, b: Vec3, r: f32) Aabb3 {
   let m = Vec3(r, r, r);
   Aabb3(a.min(b) - m, a.max(b) + m)
 }
 
-// A capsule's bounding ball: its centre, and its radius
+/// A capsule's bounding ball: its centre, and its radius
 pub fn capsuleCentre(a: Vec3, b: Vec3) Vec3 { (a + b) * 0.5 }
+/// The radius of the ball about `capsuleCentre` that holds the capsule.
 pub fn capsuleBallRadius(a: Vec3, b: Vec3, ra: f32, rb: f32) f32 { len3(b - a) * 0.5 + ra.max(rb) }
 
-// The bucket a coordinate (from the grid's corner) falls in, of n buckets
-// 'cell' a side, held to the grid
+/// The bucket a coordinate (from the grid's corner) falls in, of n buckets
+/// `cell` a side, held to the grid
 pub fn capsuleBucket(x: f32, cell: f32, n: u32) u32 {
   let k = (x / cell).floor();
   if k < 0. { return 0u32; }

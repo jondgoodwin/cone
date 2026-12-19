@@ -37,14 +37,22 @@
 // walk from leggedgait, or the rest pose): the root takes the flight attitude, the wings the flap, the legs are
 // tucked as the creature rises and let down as it comes in.
 
+/// The flier is on the ground and has no wish to fly.
 pub const MODE_GROUNDED = 0u32;
+/// The flier runs along the ground, legs driving and wings beating, until it leaps.
 pub const MODE_TAKEOFF = 1u32;
+/// The flier is climbing under flapping wings.
 pub const MODE_CLIMB = 2u32;
+/// The flier flies level, flapping to hold its speed.
 pub const MODE_CRUISE = 3u32;
+/// The flier holds its wings out and does not flap: the wings alone carry it down.
 pub const MODE_GLIDE = 4u32;
+/// The flier is gliding down to land at the target.
 pub const MODE_APPROACH = 5u32;
+/// The flier is a wingspan or less above the ground on the approach, nose up to bleed off its speed before it touches down.
 pub const MODE_FLARE = 6u32;
 
+/// The name of a flight mode (`MODE_`): "grounded", "takeoff", "climb", "cruise", "glide", "approach" or "flare"; "?" for any other number.
 pub fn modeName(m: u32) &str {
   if m == MODE_GROUNDED { return "grounded"; }
   if m == MODE_TAKEOFF { return "takeoff"; }
@@ -56,22 +64,33 @@ pub fn modeName(m: u32) &str {
   "?"
 }
 
+/// What the autopilot is to do: where to go, how fast, and whether to be in the air or on the ground.
 pub struct Goal {
-  pub target: Vec3;       // x, z: where to fly to or land; y: the altitude to fly at (world)
-  pub airspeed: f32;      // wanted in cruise, m/s
-  pub fly: bool;          // true: be in the air; false: be on the ground (landing at the target)
-  pub maxBank: f32;       // radians
+  /// x, z: where to fly to or land; y: the altitude to fly at (world)
+  pub target: Vec3;
+  /// wanted in cruise, m/s
+  pub airspeed: f32;
+  /// true: be in the air; false: be on the ground (landing at the target)
+  pub fly: bool;
+  /// radians
+  pub maxBank: f32;
 
+  /// A goal to go to `target` at `airspeed`, in the air if `fly` or landing there if not, banking at most 0.7 radians.
   pub fn make(target: Vec3, airspeed: f32, fly: bool) Goal { Goal(target, airspeed, fly, 0.7) }
 }
 
-// The pilot's commands, which the autopilot makes from a Goal (or the caller makes)
+/// The pilot's commands, which the autopilot makes from a Goal (or the caller makes)
 pub struct Commands {
-  pub effort: f32;        // 0 to 1
-  pub alpha: f32;         // the angle of attack to fly, radians
-  pub bank: f32;          // radians, positive: the right wing down
-  pub brake: f32;         // 0 to 1: legs down, tail spread, wings cupped: more drag, for the approach
-  pub climb: f32;         // the climb rate the autopilot was asking for, m/s (a record, not a command)
+  /// 0 to 1
+  pub effort: f32;
+  /// the angle of attack to fly, radians
+  pub alpha: f32;
+  /// radians, positive: the right wing down
+  pub bank: f32;
+  /// 0 to 1: legs down, tail spread, wings cupped: more drag, for the approach
+  pub brake: f32;
+  /// the climb rate the autopilot was asking for, m/s (a record for the caller, not a command)
+  pub climb: f32;
 }
 
 struct Frame {
@@ -98,39 +117,70 @@ fn approach(cur: f32, target: f32, rate: f32, dt: f32) f32 {
   target
 }
 
+/// A flapping flier: a point mass at its centre, pushed by gravity and the force of its wings, whose attitude follows the pilot's commands. `Flier.update` flies it to a `Goal`; `Flier.wingPose` and `compose` make the pose to draw.
 pub struct Flier {
+  /// the wings' numbers and the creature's mass
   pub params: WingParams;
+  /// the wing's lift and drag, made from `params`
   pub aero: Aero;
-  pub pos: Vec3;              // the centre's place in the world
-  pub vel: Vec3;              // relative to the air
+  /// the centre's place in the world
+  pub pos: Vec3;
+  /// relative to the air
+  pub vel: Vec3;
+  /// the wind's velocity (m/s); the flier's `vel` is relative to the air
   pub wind: Vec3;
+  /// the heading, radians (a positive yaw turns left)
   pub yaw: f32;
+  /// the body's pitch, radians (positive: nose up)
   pub pitch: f32;
+  /// the bank, radians (positive: right wing down)
   pub bank: f32;
-  pub alpha: f32;             // the angle of attack being flown
+  /// the angle of attack being flown
+  pub alpha: f32;
+  /// what the wings are doing now: phase, amplitude and fold
   pub motion: WingMotion;
+  /// the flap effort, 0 to 1
   pub effort: f32;
+  /// the flap rate, Hz
   pub freq: f32;
+  /// the flight mode, one of the `MODE_` numbers
   pub mode: u32;
+  /// true while the creature stands or runs on the ground
   pub onGround: bool;
-  pub standHeight: f32;       // the centre's height above the ground when it stands
-  pub tuck: f32;              // 0 legs down, 1 legs tucked
-  pub runAccel: f32;          // m/s^2 the legs add in the takeoff run
-  pub brake: f32;             // m/s^2 of braking on the ground
-  pub leap: f32;              // m/s of vertical speed at the end of the run
-  pub pivot: Vec3;            // the rig's centre, model space
-  pub lastLift: f32;          // newtons of vertical force from the wings, this step
-  pub lastThrust: f32;        // and of forward force
-  pub meanThrust: f32;        // forward force averaged over the last beat or so
+  /// the centre's height above the ground when it stands
+  pub standHeight: f32;
+  /// 0 legs down, 1 legs tucked
+  pub tuck: f32;
+  /// m/s^2 the legs add in the takeoff run
+  pub runAccel: f32;
+  /// m/s^2 of braking on the ground
+  pub brake: f32;
+  /// m/s of vertical speed at the end of the run
+  pub leap: f32;
+  /// the rig's centre, model space
+  pub pivot: Vec3;
+  /// newtons of vertical force from the wings, this step
+  pub lastLift: f32;
+  /// and of forward force
+  pub lastThrust: f32;
+  /// forward force averaged over the last beat or so
+  pub meanThrust: f32;
+  /// the vertical force from the wings averaged over the last beat or so, newtons
   pub meanLift: f32;
+  /// the commands flown in the last step
   pub cmd: Commands;
+  /// seconds since the flier left the ground
   pub flightTime: f32;
+  /// true once the takeoff run has ended in the leap
   pub leapDone: bool;
-  pub airbrake: f32;          // the drag of legs and tail as flown, 0 to 1
-  pub brakeDrag: f32;         // the body's drag area grows by this factor at airbrake 1
-  pub trimAdj: f32;           // the autopilot's integral of the climb-rate error, radians of angle of attack
+  /// the drag of legs and tail as flown, 0 to 1
+  pub airbrake: f32;
+  /// the body's drag area grows by this factor at airbrake 1
+  pub brakeDrag: f32;
+  /// the autopilot's integral of the climb-rate error, radians of angle of attack
+  pub trimAdj: f32;
 
-  // A flier for these wings, standing 'standHeight' above the ground at 'pos' facing 'yaw', wings folded
+  /// A flier for these wings, standing `standHeight` above the ground at `pos` facing `yaw`, wings folded; `pivot` is the rig's centre in model space.
   pub fn make(params: WingParams, pos: Vec3, yaw: f32, standHeight: f32, pivot: Vec3) Flier {
     let ar = params.aspectRatio();
     let aero = Aero.make(ar, params.cd0, params.oswald, params.stallAngle);
@@ -140,24 +190,27 @@ pub struct Flier {
       MODE_GROUNDED, true, standHeight, 1., 4.0, 4.0, 2.2, pivot, 0., 0., 0., 0., Commands(0., 0.2, 0., 0., 0.), 0., false, 0., 10., 0.)
   }
 
+  /// The creature's weight, newtons.
   pub fn weight(self: &) f32 { params.mass * 9.81 }
 
-  // The speed at which the wings (spread, at the stall angle) carry the weight
+  /// The speed at which the wings (spread, at the stall angle) carry the weight.
   pub fn stallSpeed(self: &) f32 {
     (2. * self.weight() / (RHO * params.area * aero.clStall())).sqrt()
   }
 
+  /// The speed through the air, m/s.
   pub fn speed(self: &) f32 { vel.length() }
 
+  /// The height of the feet above the ground at height `groundY`: the centre's height less `standHeight`.
   pub fn heightAboveGround(self: &, groundY: f32) f32 { pos.y - groundY - standHeight }
 
-  // The world transform that puts the model's pivot at the centre, facing the heading
+  /// The world transform that puts the model's pivot at the centre, facing the heading
   pub fn world(self: &) Transform3 {
     let q = Quat.angleAxis(yaw, Vec3(0., 1., 0.));
     Transform3(pos - q * pivot, q, Vec3(1., 1., 1.))
   }
 
-  // The body's pitch and bank turn it about its pivot: the root bone's rotation
+  /// The body's pitch and bank turn it about its pivot: the root bone's rotation
   pub fn attitude(self: &) Quat {
     Quat.angleAxis(pitch, Vec3(1., 0., 0.)) * Quat.angleAxis(0. - bank, Vec3(0., 0., 1.))
   }
@@ -208,7 +261,7 @@ pub struct Flier {
 
   // ------------------------------------------------------------------ the autopilot
 
-  // The commands that take the creature toward `goal`
+  /// The commands that take the creature toward `goal`
   pub fn autopilot(self: &, goal: &Goal, groundY: f32) Commands {
     let p = &params;
     let vs = self.stallSpeed();
@@ -267,7 +320,7 @@ pub struct Flier {
 
   // ------------------------------------------------------------------ the step
 
-  // Advance 'dt' seconds under the commands the autopilot makes for `goal` over `ground`
+  /// Advance `dt` seconds under the commands the autopilot makes for `goal` over `ground`
   pub fn update(self: &uni, dt: f32, goal: &Goal, ground: &<fn(x: f32, z: f32) f32) {
     // Modes
     let gy = ground(pos.x, pos.z);
@@ -290,7 +343,7 @@ pub struct Flier {
     }
   }
 
-  // Advance 'dt' seconds under these commands
+  /// Advance `dt` seconds under these commands
   pub fn step(self: &uni, dt: f32, c: Commands, goal: &Goal, ground: &<fn(x: f32, z: f32) f32) {
     flightTime = flightTime + dt;
     // The wings: effort sets the beat rate and the stroke; flapping fades in and out
@@ -396,16 +449,13 @@ pub struct Flier {
 
   // ------------------------------------------------------------------ poses
 
-  // The rig in the flight pose: the root turned to the attitude, the wings flapped, the legs tucked
-  // (`tuckPose` is the legs' fully tucked rotations)
+  /// Write the pose of the wings alone into `pose`: the flap, the fold and the feathers; nothing else is touched.
   pub fn wingPose(self: &, rig: &Rig, wings: &Wings, pose: &uni Pose) {
     poseWings(rig, wings, &params, &motion, pose);
   }
 }
 
-// The forces the wings and body make, averaged over two beats, with the creature held in level flight at `speed` and
-// at body pitch = `alpha` (so the angle of attack is alpha) and the flap at `effort`: (the forward force, the lift) in
-// newtons. Used to tune a wing and to test the model; the forward force is the thrust less the drag.
+/// The forces of the wings and body averaged over two beats, with the creature held in level flight at `speed`, body pitch `alpha` (so that is the angle of attack) and flap `effort`: (forward force, lift) in newtons. The forward force is the thrust less the drag. For tuning a wing and testing the model.
 pub fn averageForces(params: &WingParams, speed: f32, alpha: f32, effort: f32) Vec2 {
   var fl = Flier.make(params.clone(), Vec3(0., 0., 0.), 0., 0.3, Vec3(0., 0., 0.));
   fl.onGround = false;
@@ -439,19 +489,18 @@ fn fminf4(a: f32, b: f32) f32 { if a < b { return a; } b }
 
 // ---------------------------------------------------------------------------- tucking the legs
 
-// A leg folded up under the body, as a place for its ankle: where the ankle goes, relative to the hip, in the body's
-// frame and as multiples of the leg's reach (hip to ankle at full stretch); and how far the foot is folded back about the
-// lateral axis, radians. The knee is kept bending the way it bends at rest, so the leg folds into a Z.
+/// How a leg folds up under the body: where the ankle goes relative to the hip (as multiples of the leg's reach, in the body's frame) and how far the foot folds back, radians. The knee keeps bending as it does at rest, so the leg folds into a Z.
 pub struct TuckPose {
+  /// the ankle's place relative to the hip, in the body's frame, as multiples of the leg's reach
   pub ankle: Vec3;
+  /// how far the foot is folded back about the lateral axis, radians
   pub foot: f32;
 
-  // The default: the ankle back and a little down from the hip, the foot folded flat against the shin
+  /// The default tuck: the ankle back and a little down from the hip, the foot flat against the shin.
   pub fn legs() TuckPose { TuckPose(Vec3(0., -0.20, 0.50), -1.1) }
 }
 
-// Lay the flight on a ground pose: `ground` is the pose the legs have on the ground (leggedgait's, or the rest pose); the
-// result has the flier's root attitude, the flap on the wings, and the legs tucked in proportion to `tuck`
+/// The pose to draw a flier in: `ground` is the pose the legs have on the ground (leggedgait's, or the rest pose); the result has the flier's attitude on the root, the flap on the wings and the legs tucked in proportion to `tuck`.
 pub fn compose(flier: &Flier, rig: &Rig, wings: &Wings, tucked: &TuckPose, ground: &Pose) Pose {
   var out = ground.clone();
   let skel = &rig.skeleton;

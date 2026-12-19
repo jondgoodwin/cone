@@ -68,18 +68,26 @@ struct Box {
 // Retry (RFC 9000 section 8.1): a server's answer to an Initial before it keeps anything
 // ---------------------------------------------------------------------------
 
-// The Destination Connection ID of a client's first Initial, as a Retry token carries it: what the server's
-// original_destination_connection_id transport parameter must name after a Retry (RFC 9000 section 7.3)
+/// The Destination Connection ID of a client's first Initial, as a Retry token carries it: what the server's
+/// original_destination_connection_id transport parameter must name after a Retry (RFC 9000 section 7.3)
 pub struct OriginalId {
+  /// The ID's bytes; only the first len are meaningful.
   pub bytes: Array[u8, 20];
+  /// How many of bytes the ID uses, 0 to 20.
   pub len: usize;
 }
 
-// What a client's Initial holds by way of a Retry token (checkRetryToken)
+/// What a client's Initial holds by way of a Retry token (checkRetryToken)
 pub enum RetryCheck {
-  pub struct NoToken {}                              // no token (or not a client's first packet at all)
-  pub struct Valid {pub original: OriginalId;}       // sealed with this key, for this address and ID, in time
-  pub struct Refused {}                              // any other token: another seal, address or ID, or too old
+  /// No token (or not a client's first packet at all)
+  pub struct NoToken {}
+  /// Sealed with this key, for this address and ID, in time.
+  pub struct Valid {
+    /// The client's first Destination Connection ID, recovered from the token, to be named in the server's transport parameters.
+    pub original: OriginalId;
+  }
+  /// Any other token: another seal, address or ID, or too old.
+  pub struct Refused {}
 }
 
 // How long a Retry token is good for: it is for the client's next Initial, one round trip later (nanoseconds)
@@ -88,21 +96,21 @@ const retryTokenLife = 5000000000u64;
 // Room for a Retry token (NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2 is well under it)
 const retryTokenRoom = 256usize;
 
-// A fresh key to seal Retry tokens with: 32 random bytes, or None when OpenSSL cannot give them. Hold it, and
-// write it nowhere
+/// A fresh key to seal Retry tokens with: 32 random bytes, or None when OpenSSL cannot give them. Hold it, and
+/// write it nowhere.
 pub fn newRetryKey() Option[Array[u8, 32]] {
   var key = Array[u8, 32]() <- fill 0u8;
   if RAND_bytes(&mut key as *u8, 32i32) != 1i32 {return None;}
   Some[Array[u8, 32]](key)
 }
 
-// The Retry packet that answers a client's Initial (from remoteAddr), its token sealed with key and holding the
-// address, the time and the Initial's Destination ID. Empty when the packet is not a client's first or the pool
-// refuses a buffer. Nothing is kept. The packet is far smaller than the 1200 bytes of the Initial it answers
+/// The Retry packet that answers a client's Initial (from remoteAddr), its token sealed with key and holding the
+/// address, the time and the Initial's Destination ID. Empty when the packet is not a client's first or the pool
+/// refuses a buffer. Nothing is kept. The packet is far smaller than the 1200 bytes of the Initial it answers.
 pub fn writeRetry(packet: &Array[u8], remoteAddr: &Addr, key: &Array[u8, 32], now: Instant) IoBuf {
   if packet.len == 0usize {return IoBuf();}
   var hd = emptyHd();
-  if ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len) != 0i32 {return IoBuf();}
+  if ngtcp2_accept(&uni hd, &packet[0usize] as *u8, packet.len) != 0i32 {return IoBuf();}
   var scid = randomCid(localIdLen);
   var token = Array[u8, 256]() <- fill 0u8;
   let n = ngtcp2_crypto_generate_retry_token2(&mut token as *u8, key as *u8, 32usize, hd.version,
@@ -120,14 +128,14 @@ pub fn writeRetry(packet: &Array[u8], remoteAddr: &Addr, key: &Array[u8, 32], no
   buf
 }
 
-// The Retry token in a client's Initial from remoteAddr, opened with key
+/// The Retry token in a client's Initial from remoteAddr, opened with key.
 pub fn checkRetryToken(packet: &Array[u8], remoteAddr: &Addr, key: &Array[u8, 32], now: Instant) RetryCheck {
   if packet.len == 0usize {return RetryCheck.NoToken;}
   var hd = emptyHd();
-  if ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len) != 0i32 {return RetryCheck.NoToken;}
+  if ngtcp2_accept(&uni hd, &packet[0usize] as *u8, packet.len) != 0i32 {return RetryCheck.NoToken;}
   if hd.tokenLen == 0usize {return RetryCheck.NoToken;}
   var odcid = Cid.none();
-  let rv = ngtcp2_crypto_verify_retry_token2(&mut odcid, hd.token, hd.tokenLen, key as *u8, 32usize, hd.version,
+  let rv = ngtcp2_crypto_verify_retry_token2(&uni odcid, hd.token, hd.tokenLen, key as *u8, 32usize, hd.version,
     &remoteAddr.raw as *u8, remoteAddr.size, &hd.dcid, retryTokenLife, tsOf(now));
   if rv != 0i32 {return RetryCheck.Refused;}
   RetryCheck.Valid(OriginalId(odcid.data, odcid.datalen))
@@ -135,17 +143,56 @@ pub fn checkRetryToken(packet: &Array[u8], remoteAddr: &Addr, key: &Array[u8, 32
 
 fn emptyHd() PktHd {PktHd(Cid.none(), Cid.none(), 0i64, null, 0usize, 0usize, 0usize, 0u32, 0u8, 0u8)}
 
-// What happened, once each (see the package's header, EVENTS)
+/// What happened, once each (see the package guide, EVENTS)
 pub enum Event {
+  /// Nothing happened; there is no event to handle now.
   pub struct Nothing {}
-  pub struct HandshakeDone {}                                  // streams may carry data both ways
-  pub struct VerifyNeeded {}                                   // the OS's verifier must run: verifyOp or verifyNow
-  pub struct PeerStream {pub stream: i64;}                     // the peer opened it
-  pub struct Data {pub stream: i64; pub buf: IoBuf; pub fin: bool;}   // in order; fin: its end
-  pub struct Reset {pub stream: i64; pub code: u64;}           // the peer reset its sending half
-  pub struct WriteStopped {pub stream: i64;}                   // the peer stopped this end's sending (STOP_SENDING)
-  pub struct MoreStreams {pub bidi: bool;}                     // the peer allows this end more streams
-  pub struct Closed {pub byPeer: bool; pub app: bool; pub code: u64; pub idle: bool;}
+  /// Streams may carry data both ways.
+  pub struct HandshakeDone {}
+  /// The OS's verifier must run: verifyOp or verifyNow.
+  pub struct VerifyNeeded {}
+  /// The peer opened a stream, which can now be read (and, if bidirectional, written).
+  pub struct PeerStream {
+    /// The stream's QUIC number.
+    pub stream: i64;
+  }
+  /// In order; fin: its end.
+  pub struct Data {
+    /// The number of the stream the bytes arrived on.
+    pub stream: i64;
+    /// The bytes, owned by the program, in the order they were sent.
+    pub buf: IoBuf;
+    /// Whether this piece ends the stream: no more bytes follow.
+    pub fin: bool;
+  }
+  /// The peer reset its sending half of a stream: no more data will come on it.
+  pub struct Reset {
+    /// The number of the stream that was reset.
+    pub stream: i64;
+    /// The application error code the peer gave in its RESET_STREAM.
+    pub code: u64;
+  }
+  /// The peer stopped this end's sending (STOP_SENDING)
+  pub struct WriteStopped {
+    /// The number of the stream whose sending the peer stopped; writes to it are refused from now.
+    pub stream: i64;
+  }
+  /// The peer raised the limit on the streams this end may open, so a refused or waiting open can be tried again.
+  pub struct MoreStreams {
+    /// True when the limit raised is for bidirectional streams, false for unidirectional ones.
+    pub bidi: bool;
+  }
+  /// The connection ended. This is the last event, and it comes once.
+  pub struct Closed {
+    /// True when the peer closed it (its CONNECTION_CLOSE arrived); false when this end did, or it failed or timed out.
+    pub byPeer: bool;
+    /// True when code is an application error code, false when it is a transport one; meaningful when byPeer or an application close.
+    pub app: bool;
+    /// The error code the close carried (0 when this end failed or idled out; error() says what failed).
+    pub code: u64;
+    /// True when the connection ended because the idle timeout passed with no traffic.
+    pub idle: bool;
+  }
 }
 
 // Written bytes: an IoBuf, and the stream offset after it
@@ -253,7 +300,7 @@ const retryMillis = 5i64;
 // The largest IoBuf writeBytes makes: a longer write is several
 const writePiece = 65536usize;
 
-// One QUIC connection, in either role (see the package's header, CONNECTIONS)
+/// One QUIC connection, in either role (see the package guide, CONNECTIONS)
 pub struct Connection is Move {
   conn: *u8;
   ossl: *u8;               // the crypto helper's per-connection state
@@ -290,8 +337,8 @@ pub struct Connection is Move {
   refusalCode: u64;        // the code a stream is given up with when the pool refused its bytes (setRefusalCode)
   retryAt: Option[Instant];    // a datagram's buffer was refused: when to try again
 
-  // A client's connection to 'host' (its certificate must be for that name),
-  // its first packet ready to transmit
+  /// A client's connection to `host` (its certificate must be for that name),
+  /// its first packet ready to transmit.
   pub fn client(ctx: &Context, host: &str, localAddr: &Addr, remoteAddr: &Addr,
       now: Instant) Result[Connection, QuicError] {
     if ctx.isServer() {return Err[Connection, QuicError](QuicError.make(0i32, "a client needs a client's Context"));}
@@ -303,7 +350,7 @@ pub struct Connection is Move {
       return Err[Connection, QuicError](tlsError("SSL_new failed"));
     }
     var ossl = null as *u8;
-    if ngtcp2_crypto_ossl_ctx_new(&mut ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_client_session(ssl) != 0i32 {
+    if ngtcp2_crypto_ossl_ctx_new(&uni ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_client_session(ssl) != 0i32 {
       SSL_free(ssl);
       if ossl as usize != 0usize {ngtcp2_crypto_ossl_ctx_del(ossl);}
       boxFree(b);
@@ -325,7 +372,7 @@ pub struct Connection is Move {
     var settings = settingsFor(now, cfg);
     var tp = paramsFor(cfg);
     var conn = null as *u8;
-    let rv = ngtcp2_conn_client_new_versioned(&mut conn, &dcid, &scid, &(*(ps as *PathStorage)).path,
+    let rv = ngtcp2_conn_client_new_versioned(&uni conn, &dcid, &scid, &(*(ps as *PathStorage)).path,
       protoVerV1, callbacksV3, &cb, settingsV3, &settings, transportParamsV1, &tp, null, b);
     if rv != 0i32 {
       SSL_set_ex_data(ssl, appDataSlot, null);
@@ -340,17 +387,17 @@ pub struct Connection is Move {
     Ok[Connection, QuicError](made(conn, ossl, ssl, b, ps, false, host, cfg, now))
   }
 
-  // A server's connection from a client's first packet, which it reads:
-  // its answer is ready to transmit. A packet that is not a client's Initial
-  // is refused
+  /// A server's connection from a client's first packet, which it reads:
+  /// its answer is ready to transmit. A packet that is not a client's Initial
+  /// is refused.
   pub fn accept(ctx: &Context, packet: &Array[u8], localAddr: &Addr, remoteAddr: &Addr,
       now: Instant) Result[Connection, QuicError] {
     Connection.acceptFrom(ctx, packet, localAddr, remoteAddr, None[OriginalId], now)
   }
 
-  // The same for the Initial a client sends in answer to a Retry, once checkRetryToken has said its token is
-  // good: 'original' is what that gave. The transport parameters name it and the Retry's source ID (this
-  // packet's Destination ID), and the client's address counts as validated
+  /// The same for the Initial a client sends in answer to a Retry, once checkRetryToken has said its token is
+  /// good: `original` is what that gave. The transport parameters name it and the Retry's source ID (this
+  /// packet's Destination ID), and the client's address counts as validated.
   pub fn acceptRetried(ctx: &Context, packet: &Array[u8], localAddr: &Addr, remoteAddr: &Addr,
       original: OriginalId, now: Instant) Result[Connection, QuicError] {
     Connection.acceptFrom(ctx, packet, localAddr, remoteAddr, Some[OriginalId](original), now)
@@ -362,7 +409,7 @@ pub struct Connection is Move {
     if packet.len == 0usize {return Err[Connection, QuicError](QuicError.make(0i32, "an empty packet"));}
     let cfg = ctx.config();
     var hd = emptyHd();
-    let arv = ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len);
+    let arv = ngtcp2_accept(&uni hd, &packet[0usize] as *u8, packet.len);
     if arv != 0i32 {return Err[Connection, QuicError](QuicError.make(arv, "the packet is not a client's first"));}
     let b = boxMake();
     let wire = ctx.alpnBytes().view();
@@ -376,7 +423,7 @@ pub struct Connection is Move {
       return Err[Connection, QuicError](tlsError("SSL_new failed"));
     }
     var ossl = null as *u8;
-    if ngtcp2_crypto_ossl_ctx_new(&mut ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_server_session(ssl) != 0i32 {
+    if ngtcp2_crypto_ossl_ctx_new(&uni ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_server_session(ssl) != 0i32 {
       SSL_free(ssl);
       if ossl as usize != 0usize {ngtcp2_crypto_ossl_ctx_del(ossl);}
       boxFree(b);
@@ -405,7 +452,7 @@ pub struct Connection is Move {
       else {}
     }
     var conn = null as *u8;
-    let rv = ngtcp2_conn_server_new_versioned(&mut conn, &hd.scid, &scid, &(*(ps as *PathStorage)).path,
+    let rv = ngtcp2_conn_server_new_versioned(&uni conn, &hd.scid, &scid, &(*(ps as *PathStorage)).path,
       hd.version, callbacksV3, &cb, settingsV3, &settings, transportParamsV1, &tp, null, b);
     if rv != 0i32 {
       SSL_set_ex_data(ssl, appDataSlot, null);
@@ -426,7 +473,7 @@ pub struct Connection is Move {
   // Packets in and out, and the time
   // ---------------------------------------------------------------------------
 
-  // One UDP payload that came from the peer
+  /// One UDP payload that came from the peer.
   pub fn handleInput(self: &mut, packet: &Array[u8], now: Instant) {
     // OpenSSL's error queue is the thread's: another connection's leftovers on this worker are not this one's
     ERR_clear_error();
@@ -455,21 +502,25 @@ pub struct Connection is Move {
     }
   }
 
-  // The next UDP payload to send: an IoBuf of at most maxUdpPayload bytes,
-  // empty when there is nothing to send now. Streams' data goes a stream at
-  // a time, round robin, several streams' into one packet where they fit;
-  // ngtcp2's own frames (the handshake, acknowledgements, flow control) ride
-  // with them or alone. A wake time that has come is acted on first
+  /// The next UDP payload to send: an IoBuf of at most maxUdpPayload bytes,
+  /// empty when there is nothing to send now.
+  ///
+  /// Streams' data goes a stream at
+  /// a time, round robin, several streams' into one packet where they fit;
+  /// ngtcp2's own frames (the handshake, acknowledgements, flow control) ride
+  /// with them or alone. A wake time that has come is acted on first.
   pub fn pollTransmit(self: &mut, now: Instant) IoBuf {
     var spare: Option[IoBuf] = None;
     self.pollTransmitWith(&mut spare, now)
   }
 
-  // The same, into a buffer the caller keeps: 'spare' is the datagram's buffer when it holds one of
-  // maxUdpPayload bytes of capacity (else one is made, as pollTransmit does). A datagram that goes out
-  // takes the buffer (spare is None after); nothing to send puts it back, so a loop that polls until
-  // empty allocates once per datagram sent and none for the poll that finds none. A pool that refuses
-  // the buffer (iobuf's tryMake) sends nothing now: wakeAt asks to be called again shortly
+  /// The same, into a buffer the caller keeps: `spare` is the datagram's buffer when it holds one of
+  /// maxUdpPayload bytes of capacity (else one is made, as pollTransmit does).
+  ///
+  /// A datagram that goes out
+  /// takes the buffer (spare is None after); nothing to send puts it back, so a loop that polls until
+  /// empty allocates once per datagram sent and none for the poll that finds none. A pool that refuses
+  /// the buffer (iobuf's tryMake) sends nothing now: wakeAt asks to be called again shortly.
   pub fn pollTransmitWith(self: &mut, spare: &mut Option[IoBuf], now: Instant) IoBuf {
     // OpenSSL's error queue is the thread's: another connection's leftovers are not this one's
     ERR_clear_error();
@@ -500,10 +551,12 @@ pub struct Connection is Move {
     buf
   }
 
-  // When the connection must be woken (a loss, an acknowledgement's delay,
-  // pacing, the idle timeout), or None. The next handleInput or pollTransmit
-  // at or after it acts on it: the owner must call pollTransmit when it
-  // comes, input or none
+  /// When the connection must be woken (a loss, an acknowledgement's delay,
+  /// pacing, the idle timeout), or None.
+  ///
+  /// The next handleInput or pollTransmit
+  /// at or after it acts on it: the owner must call pollTransmit when it
+  /// comes, input or none.
   pub fn wakeAt(self: &) Option[Instant] {
     if closed {return None;}
     let t = ngtcp2_conn_get_expiry(conn);
@@ -519,8 +572,8 @@ pub struct Connection is Move {
   // Streams
   // ---------------------------------------------------------------------------
 
-  // A new bidirectional stream of this end's, or None when the peer allows
-  // no more yet (MoreStreams says when it does)
+  /// A new bidirectional stream of this end's, or None when the peer allows
+  /// no more yet (MoreStreams says when it does)
   pub fn openBidi(self: &mut) Option[i64] {
     var id = 0i64;
     if closed || ngtcp2_conn_open_bidi_stream(conn, &mut id, null) != 0i32 {return None;}
@@ -528,7 +581,7 @@ pub struct Connection is Move {
     Some(id)
   }
 
-  // A new unidirectional stream of this end's, or None
+  /// A new unidirectional stream of this end's, or None.
   pub fn openUni(self: &mut) Option[i64] {
     var id = 0i64;
     if closed || ngtcp2_conn_open_uni_stream(conn, &mut id, null) != 0i32 {return None;}
@@ -536,10 +589,12 @@ pub struct Connection is Move {
     Some(id)
   }
 
-  // Write a buffer's bytes to a stream, the buffer moved in and kept until
-  // the peer acknowledges them. False: the stream cannot take them (no such
-  // stream, the peer's unidirectional one, finished, reset or stopped), and
-  // the buffer is dropped
+  /// Write a buffer's bytes to a stream, the buffer moved in and kept until
+  /// the peer acknowledges them.
+  ///
+  /// False: the stream cannot take them (no such
+  /// stream, the peer's unidirectional one, finished, reset or stopped), and
+  /// the buffer is dropped.
   pub fn write(self: &mut, stream: i64, buf: IoBuf) bool {
     let p = self.writable(stream);
     if p == noStream {return false;}
@@ -555,8 +610,8 @@ pub struct Connection is Move {
     true
   }
 
-  // The same, the bytes copied
-  pub fn writeBytes(self: &mut, stream: i64, bytes: &Array[u8]) bool {
+  /// The same, the bytes copied.
+  pub fn writeBytes(self: &uni, stream: i64, bytes: &Array[u8]) bool {
     if self.writable(stream) == noStream {return false;}
     var at = 0usize;
     while at < bytes.len {
@@ -575,7 +630,7 @@ pub struct Connection is Move {
     true
   }
 
-  // The stream's end, after what was written. False as for write
+  /// The stream's end, after what was written. False as for write.
   pub fn finish(self: &mut, stream: i64) bool {
     let p = self.writable(stream);
     if p == noStream {return false;}
@@ -583,8 +638,8 @@ pub struct Connection is Move {
     true
   }
 
-  // Abandon a stream's sending half with an application code (RESET_STREAM):
-  // what was written and not yet sent goes nowhere
+  /// Abandon a stream's sending half with an application code (RESET_STREAM):
+  /// what was written and not yet sent goes nowhere.
   pub fn reset(self: &mut, stream: i64, code: u64) bool {
     let p = self.cellOf(stream);
     if closed || p == noStream || self.st(p).gone || self.st(p).writeShut || !self.canSend(stream) {return false;}
@@ -593,9 +648,9 @@ pub struct Connection is Move {
     true
   }
 
-  // Ask the peer to stop sending on a stream, with an application code
-  // (STOP_SENDING); what arrives on it after is dropped, its credit given
-  // back by ngtcp2
+  /// Ask the peer to stop sending on a stream, with an application code
+  /// (STOP_SENDING); what arrives on it after is dropped, its credit given
+  /// back by ngtcp2.
   pub fn stopSending(self: &mut, stream: i64, code: u64) bool {
     let p = self.cellOf(stream);
     if closed || p == noStream || self.st(p).gone || !self.canReceive(stream) {return false;}
@@ -605,9 +660,9 @@ pub struct Connection is Move {
     true
   }
 
-  // The owner has used n more of a stream's received bytes: the peer may
-  // send that many more on it (see the package's header, CREDIT). A stream
-  // ngtcp2 has closed goes once its bytes are all released
+  /// The owner has used n more of a stream's received bytes: the peer may
+  /// send that many more on it (see the package guide, CREDIT). A stream
+  /// ngtcp2 has closed goes once its bytes are all released.
   pub fn release(self: &mut, stream: i64, n: usize) {
     let p = self.cellOf(stream);
     if n == 0usize || p == noStream {return;}
@@ -637,29 +692,31 @@ pub struct Connection is Move {
     if !closed {ngtcp2_conn_extend_max_stream_offset(conn, stream, give);}
   }
 
-  // A stream's credit now: the bytes the peer may have sent on it and its
-  // owner not released
+  /// A stream's credit now: the bytes the peer may have sent on it and its
+  /// owner not released.
   pub fn window(self: &, stream: i64) u64 {
     let p = self.cellOf(stream);
     if p == noStream {0u64} else {self.stRef(p).window}
   }
 
-  // A stream's bytes delivered in Data events and not yet released
+  /// A stream's bytes delivered in Data events and not yet released.
   pub fn unreleased(self: &, stream: i64) u64 {
     let p = self.cellOf(stream);
     if p == noStream {0u64} else {self.stRef(p).unreleased}
   }
 
-  // A stream's bytes written and not yet acknowledged by the peer
+  /// A stream's bytes written and not yet acknowledged by the peer.
   pub fn queued(self: &, stream: i64) u64 {
     let p = self.cellOf(stream);
     if p == noStream {0u64} else {self.stRef(p).queued - self.stRef(p).acked}
   }
 
-  // The bytes the peer's flow-control credit for a stream lets this end add
-  // to it: its limit (MAX_STREAM_DATA), less what has gone and what is written
-  // and not yet gone. 0 for no such stream, and once closed. Bytes written
-  // past it are kept (and their blocks held) until the peer raises the limit
+  /// The bytes the peer's flow-control credit for a stream lets this end add
+  /// to it: its limit (MAX_STREAM_DATA), less what has gone and what is written
+  /// and not yet gone.
+  ///
+  /// 0 for no such stream, and once closed. Bytes written
+  /// past it are kept (and their blocks held) until the peer raises the limit.
   pub fn streamCredit(self: &, stream: i64) u64 {
     let p = self.cellOf(stream);
     if closed || p == noStream {return 0u64;}
@@ -668,55 +725,57 @@ pub struct Connection is Move {
     if left > un {left - un} else {0u64}
   }
 
-  // The same for every stream together (MAX_DATA)
+  /// The same for every stream together (MAX_DATA)
   pub fn connectionCredit(self: &) u64 {
     if closed {return 0u64;}
     let left = ngtcp2_conn_get_max_data_left(conn);
     if left > unsentBytes {left - unsentBytes} else {0u64}
   }
 
-  // The pool's bytes the connection's written and unacknowledged data holds,
-  // by its blocks' capacity
+  /// The pool's bytes the connection's written and unacknowledged data holds,
+  /// by its blocks' capacity.
   pub fn held(self: &) usize {usize.from(heldBytes)}
 
-  // How many acknowledgements moved a stream's acknowledged offset (not packets: an ACK that acknowledges nothing new,
-  // or only a datagram, does not count): the send side's progress
+  /// How many acknowledgements moved a stream's acknowledged offset (not packets: an ACK that acknowledges nothing new,
+  /// or only a datagram, does not count): the send side's progress.
   pub fn ackedMoves(self: &) u64 {ackMoveCount}
 
-  // How many times the pool refused a buffer the connection went on without:
-  // a datagram's (sent later) or a stream's received bytes (that stream given up)
+  /// How many times the pool refused a buffer the connection went on without:
+  /// a datagram's (sent later) or a stream's received bytes (that stream given up)
   pub fn refusals(self: &) u64 {refusedCount}
 
-  // The application's code for a bidirectional stream given up because the
-  // pool refused a copy of its bytes (0 until set): RESET_STREAM and
-  // STOP_SENDING carry it, and the owner has Reset and WriteStopped events
-  pub fn setRefusalCode(self: &mut, code: u64) {refusalCode = code;}
+  /// The application's code for a bidirectional stream given up because the
+  /// pool refused a copy of its bytes (0 until set): RESET_STREAM and
+  /// STOP_SENDING carry it, and the owner has Reset and WriteStopped events.
+  pub fn setRefusalCode(self: &uni, code: u64) {refusalCode = code;}
 
-  // How many streams the connection holds: those not yet closed both ways,
-  // or whose bytes are not all released
+  /// How many streams the connection holds: those not yet closed both ways,
+  /// or whose bytes are not all released.
   pub fn openStreams(self: &) usize {streams.len()}
 
-  // How many more bidirectional streams of this end's the peer allows it to open now (what openBidi takes before it
-  // answers None until MoreStreams); none once closed
+  /// How many more bidirectional streams of this end's the peer allows it to open now (what openBidi takes before it
+  /// answers None until MoreStreams); none once closed.
   pub fn streamsBidiLeft(self: &) usize {
     if closed {return 0usize;}
     usize.from(ngtcp2_conn_get_streams_bidi_left(conn))
   }
 
-  // Whether the connection still holds a stream's record: false once ngtcp2
-  // has closed it both ways and its owner has released every byte, or for a
-  // number it never had (the owner's sign that the stream is over)
+  /// Whether the connection still holds a stream's record: false once ngtcp2
+  /// has closed it both ways and its owner has released every byte, or for a
+  /// number it never had (the owner's sign that the stream is over)
   pub fn hasStream(self: &, stream: i64) bool {self.cellOf(stream) != noStream}
 
   // ---------------------------------------------------------------------------
   // Routing (see the package's header, ROUTING)
   // ---------------------------------------------------------------------------
 
-  // This end's connection IDs that ngtcp2 holds now (the first, and those
-  // issued since and not yet retired), each 'localIdLen' bytes, appended to
-  // out: how many. A packet from the peer carries one of them as its
-  // Destination Connection ID
-  pub fn localIds(self: &, out: &mut List[u8]) usize {
+  /// This end's connection IDs that ngtcp2 holds now (the first, and those
+  /// issued since and not yet retired), each `localIdLen` bytes, appended to
+  /// out: how many.
+  ///
+  /// A packet from the peer carries one of them as its
+  /// Destination Connection ID.
+  pub fn localIds(self: &, out: &uni List[u8]) usize {
     let n = ngtcp2_conn_get_scid(conn, null);
     if n == 0usize {return 0usize;}
     let ids = libc.malloc(n * mem.sizeof[Cid]()) as *Cid;
@@ -736,16 +795,16 @@ pub struct Connection is Move {
     got
   }
 
-  // A count that moves on each time this end issues or retires a connection
-  // ID: when it moves, localIds has changed
+  /// A count that moves on each time this end issues or retires a connection
+  /// ID: when it moves, localIds has changed.
   pub fn localIdsEpoch(self: &) u64 {(*(box as *Box)).idEpoch}
 
   // ---------------------------------------------------------------------------
   // Closing
   // ---------------------------------------------------------------------------
 
-  // Close the connection with an application error code (0: no error): the
-  // next pollTransmit writes the CONNECTION_CLOSE, and Closed follows
+  /// Close the connection with an application error code (0: no error): the
+  /// next pollTransmit writes the CONNECTION_CLOSE, and Closed follows.
   pub fn close(self: &mut, code: u64) {
     if closed {return;}
     match &closing {
@@ -759,7 +818,7 @@ pub struct Connection is Move {
   // Events and state
   // ---------------------------------------------------------------------------
 
-  // What happened next, once each; Nothing when nothing is new
+  /// What happened next, once each; Nothing when nothing is new.
   pub fn pollEvent(self: &mut) Event {
     match events.popFront() {
       case let Some(e) {return e;}
@@ -768,11 +827,14 @@ pub struct Connection is Move {
     Event.Nothing
   }
 
+  /// Whether it is server.
   pub fn isServer(self: &) bool {server}
+  /// Whether it is closed.
   pub fn isClosed(self: &) bool {closed}
+  /// Handshake done.
   pub fn handshakeDone(self: &) bool {ngtcp2_conn_get_handshake_completed(conn) != 0i32}
 
-  // What failed, when something did
+  /// What failed, when something did.
   pub fn error(self: &) Option[QuicError] {
     match &err {
       case let Some(e) {return Some(e.clone());}
@@ -781,44 +843,46 @@ pub struct Connection is Move {
     None
   }
 
-  // The protocol ALPN chose, or empty
+  /// The protocol ALPN chose, or empty.
   pub fn alpn(self: &) String {
     var p = null as *u8;
     var n = 0u32;
-    SSL_get0_alpn_selected(ssl, &mut p, &mut n);
+    SSL_get0_alpn_selected(ssl, &uni p, &uni n);
     var out = String();
     if n > 0u32 {out.appendBytes(mem.sliceFromParts(p, usize.from(n)));}
     out
   }
 
-  // 'TLSv1.3'
+  /// `TLSv1.3`
   pub fn tlsVersion(self: &) &str {cText(SSL_get_version(ssl))}
 
-  // 'TLS_AES_128_GCM_SHA256'
+  /// `TLS_AES_128_GCM_SHA256`
   pub fn cipher(self: &) &str {
     let c = SSL_get_current_cipher(ssl);
     if c as usize == 0usize {""} else {cText(SSL_CIPHER_get_name(c))}
   }
 
-  // A client's: who decided the server's certificate
+  /// A client's: who decided the server's certificate.
   pub fn verifiedBy(self: &) tls.VerifyKind {kind}
 
   // ---------------------------------------------------------------------------
   // The OS's verifier (see the package's header, CERTIFICATES)
   // ---------------------------------------------------------------------------
 
-  // Whether the handshake waits for the OS's verifier, its job not yet
-  // handed out
+  /// Whether the handshake waits for the OS's verifier, its job not yet
+  /// handed out.
   pub fn wantsVerify(self: &) bool {verifyStage == stageWanted}
 
-  // The OS's verifier as a pool operation on the Config's verifyLane: the
-  // chain the server sent and the name asked for, in a buffer, for
-  // tls.verifyWork. Its completion goes to verifyDone. Asked for only when
-  // wantsVerify says so
-  // When the buffer pool refuses the job's buffer (iobuf's tryMake) the
-  // connection ends at once, Overloaded, and the op that goes does nothing
-  // (as tls's verifyOp does)
-  pub fn verifyOp(self: &mut) Op {
+  /// The OS's verifier as a pool operation on the Config's verifyLane: the
+  /// chain the server sent and the name asked for, in a buffer, for
+  /// tls.verifyWork.
+  ///
+  /// Its completion goes to verifyDone. Asked for only when
+  /// wantsVerify says so
+  /// When the buffer pool refuses the job's buffer (iobuf's tryMake) the
+  /// connection ends at once, Overloaded, and the op that goes does nothing
+  /// (as tls's verifyOp does)
+  pub fn verifyOp(self: &uni) Op {
     verifyStage = stageRunning;
     match verifyJob(ssl, host.view()) {
       case var Some(job) {return Op.Call(lane, &tls.verifyWork, if offline {1u64} else {0u64}, job);}
@@ -829,7 +893,7 @@ pub struct Connection is Move {
     }
   }
 
-  // The OS's verifier's answer, from the pool
+  /// The OS's verifier's answer, from the pool.
   pub fn verifyDone(self: &mut, c: &mut Completion) {
     if verifyStage != stageRunning || closed {return;}
     if c.isDone() && c.buf.len() >= 4usize {
@@ -847,10 +911,10 @@ pub struct Connection is Move {
     }
   }
 
-  // The OS's verifier, run here: it blocks, perhaps fetching over the
-  // network (unless the Config is offline). For a program with no loop,
-  // and tests
-  pub fn verifyNow(self: &mut) {
+  /// The OS's verifier, run here: it blocks, perhaps fetching over the
+  /// network (unless the Config is offline). For a program with no loop,
+  /// and tests.
+  pub fn verifyNow(self: &uni) {
     if verifyStage != stageWanted {return;}
     verifyStage = stageRunning;
     var job = match verifyJob(ssl, host.view()) {
@@ -860,7 +924,7 @@ pub struct Connection is Move {
         return;
       }
     };
-    tls.verifyWork(if offline {1u64} else {0u64}, &mut job);
+    tls.verifyWork(if offline {1u64} else {0u64}, &uni job);
     self.verified(if job.len() >= 4usize {readU32(job.base())} else {tls.genericFailure()});
   }
 
@@ -1507,7 +1571,7 @@ fn randomCid(n: usize) Cid {
 fn defaultSettings() Settings {
   var s = Settings(null, 0i32, 0u64, 0u64, null, 0usize, null, 0usize, 0i32, null, 0u64, 0u64,
     0usize, 0u8, 0u64, null, 0usize, null, 0usize, 0u32, 0u8, 0u32, null, 0usize, 0u64, 0u64);
-  ngtcp2_settings_default_versioned(settingsV3, &mut s);
+  ngtcp2_settings_default_versioned(settingsV3, &uni s);
   s
 }
 
@@ -1535,7 +1599,7 @@ fn defaultParams() TransportParams {
     Cid.none(), Cid.none(), Cid.none(), 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
     0u64, 0u64, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, Array[u8, 16]() <- fill 0u8, 0u8,
     VersionInfo(0u32, null, 0usize), 0u8);
-  ngtcp2_transport_params_default_versioned(transportParamsV1, &mut tp);
+  ngtcp2_transport_params_default_versioned(transportParamsV1, &uni tp);
   tp
 }
 
@@ -1697,7 +1761,7 @@ fn @c("coneQuicRand") onRand(dest: *u8, destlen: usize, randCtx: *u8) {
 
 // A new connection ID of this end's, and its stateless reset token: random
 // (stateless reset is not here yet)
-fn @c("coneQuicGetNewConnectionId") onGetNewConnectionId(conn: *u8, cid: &mut Cid, token: *u8,
+fn @c("coneQuicGetNewConnectionId") onGetNewConnectionId(conn: *u8, cid: &uni Cid, token: *u8,
     cidlen: usize, user: *u8) i32 {
   if RAND_bytes(&mut cid.data as *u8, i32.from(cidlen)) != 1i32 {return callbackFailure;}
   cid.datalen = cidlen;

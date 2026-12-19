@@ -41,37 +41,57 @@
 // epoll's struct epoll_event on x86-64, where it is packed: 12 bytes, the
 // events and then the 64-bit datum as two words
 struct EpollEvent {
+  /// The epoll event bits (EPOLLIN, EPOLLOUT, ...): what is asked for when registering, what is
+  /// ready when taken.
   pub events: u32;
+  /// The low 32 bits of the event's 64-bit datum: for a handle, its table index.
   pub lo: u32;
+  /// The high 32 bits of the event's 64-bit datum: for a handle, its generation.
   pub hi: u32;
 }
 
 // struct itimerspec: a timer's period, then its first expiry, each seconds
 // and nanoseconds
 struct ItimerSpec {
+  /// Whole seconds of the timer's period; with `intervalNsec` 0 the timer fires once.
   pub intervalSec: i64;
+  /// Nanoseconds added to `intervalSec`, 0 to 999,999,999.
   pub intervalNsec: i64;
+  /// Whole seconds until the timer's first expiry; with `valueNsec` 0 the timer is disarmed.
   pub valueSec: i64;
+  /// Nanoseconds added to `valueSec`, 0 to 999,999,999.
   pub valueNsec: i64;
 }
 
 // struct linger
 struct LingerLx {
+  /// Non-zero turns lingering on (l_onoff).
   pub onoff: i32;
+  /// Seconds a close may wait for unsent data (l_linger); with `onoff` set and 0 here, close resets
+  /// the connection.
   pub secs: i32;
 }
 
 // struct msghdr on x86-64, for sendmsg: no address (a connected socket), the
 // iovec (Spans), no control data
 struct MsgHdrLx {
+  /// msg_name: the address to send to or receive from; null for a connected socket.
   pub name: *u8;
+  /// msg_namelen: the length of the address at `name`, in bytes.
   pub namelen: u32;
+  /// Padding that the C struct has after msg_namelen; always 0.
   pub pad0: u32;
+  /// msg_iov: the array of segments sent or received into.
   pub iov: *Span;
+  /// msg_iovlen: how many segments `iov` holds.
   pub iovlen: usize;
+  /// msg_control: ancillary data; always null here.
   pub control: *u8;
+  /// msg_controllen: the length of the ancillary data; always 0 here.
   pub controllen: usize;
+  /// msg_flags: flags the kernel sets on a received message.
   pub flags: i32;
+  /// Padding that the C struct has after msg_flags; always 0.
   pub pad1: i32;
 }
 
@@ -82,8 +102,11 @@ struct MsgHdrLx {
 // is not asserted at compile time; a wrong stride would put datagram 1 on the
 // wrong entry, which iocore's tests of recvMany read by content)
 struct MmsgHdrLx {
+  /// msg_hdr: the message header, as for one recvmsg.
   pub hdr: MsgHdrLx;
+  /// msg_len: the bytes the kernel put in this message, set by recvmmsg.
   pub len: u32;
+  /// Padding to the 64-byte stride of the kernel's array.
   pub pad: u32;
 }
 
@@ -98,14 +121,23 @@ const gatherBatch = 64usize;
 
 // struct addrinfo, as getaddrinfo's results are linked
 struct AddrInfoLx {
+  /// ai_flags: the AI_ bits of the request.
   pub flags: i32;
+  /// ai_family: the address family of this result (AF_INET, AF_INET6).
   pub family: i32;
+  /// ai_socktype: the socket type of this result.
   pub socktype: i32;
+  /// ai_protocol: the protocol of this result.
   pub protocol: i32;
+  /// ai_addrlen: the length of the address at `addr`, in bytes.
   pub addrlen: u32;
+  /// Padding that the C struct has after ai_addrlen.
   pub pad: u32;
+  /// ai_addr: the socket address of this result.
   pub addr: *u8;
+  /// ai_canonname: the host's canonical name, when it was asked for; otherwise null.
   pub canonname: *u8;
+  /// ai_next: the next result in the list, or null at the end.
   pub next: *AddrInfoLx;
 }
 
@@ -137,7 +169,7 @@ extern {
   fn @c("pread") sysPread(fd: i32, buf: *u8, n: usize, at: i64) i64;
   fn @c("pwrite") sysPwrite(fd: i32, buf: *u8, n: usize, at: i64) i64;
   fn @c("stat") sysStat(path: cstr, st: *u8) i32;
-  fn @c("getaddrinfo") sysGetaddrinfo(node: *u8, service: *u8, hints: *AddrInfoLx, res: &mut *AddrInfoLx) i32;
+  fn @c("getaddrinfo") sysGetaddrinfo(node: *u8, service: *u8, hints: *AddrInfoLx, res: &uni *AddrInfoLx) i32;
   fn @c("freeaddrinfo") sysFreeaddrinfo(res: *AddrInfoLx);
   fn @c("gai_strerror") sysGaiStrerror(rc: i32) cstr;
 }
@@ -401,7 +433,7 @@ fn sendData(r: &mut OpCore) *u8, usize {
 // (the descriptor is then closed). 'worker', not 0, is the epoll instance of the
 // worker port (UDP ON THE WORKER PORT, shared.cone): the descriptor is watched
 // there, and not by this loop's
-fn lxAdopt(lp: &mut Loop, fd: usize, kind: u32, family: u16, worker: usize = 0usize) u32, Handle {
+fn lxAdopt(lp: &uni Loop, fd: usize, kind: u32, family: u16, worker: usize = 0usize) u32, Handle {
   #if #os == .windows {errorInvalidParameter, Handle.none()} #else {
   let h = lp.register(fd, kind, family);
   if h.isNone() {return tooManyHandles(), h;}
@@ -463,7 +495,7 @@ fn lxRecvMany(fd: i32, r: &mut OpCore) i64 {
 }
 
 // Try record p's operation now. The record is the head of its queue
-fn lxTry(lp: &mut Loop, p: *OpCore, at: Instant) u32 {
+fn lxTry(lp: &uni Loop, p: *OpCore, at: Instant) u32 {
   #if #os == .windows {triedDone} #else {
   let r = p as &mut OpCore;
   let ei = lp.handleIndex(r.handle);
@@ -703,7 +735,8 @@ fn lxTry(lp: &mut Loop, p: *OpCore, at: Instant) u32 {
       noDelay(sock);
       var code = 0u32;
       var h = Handle.none();
-      code, h = lxAdopt(lp, sock, hSocket, (lp.handles.borrowAt(ei).unwrap()).family);
+      let fam = (lp.handles.borrowAt(ei).unwrap()).family;
+      code, h = lxAdopt(lp, sock, hSocket, fam);
       if code != 0u32 {
         lp.decide(p, diag.outcomeFailed, 0usize, code);
       } else {
@@ -724,13 +757,13 @@ fn lxTry(lp: &mut Loop, p: *OpCore, at: Instant) u32 {
     // Writable, or failed: SO_ERROR says which. Not yet connected is no answer
     var err = 0i32;
     var len = 4i32;
-    if getsockopt(usize.from(fd), solSocketLx, soError, &mut err as *u8, &mut len) != 0i32 {
+    if getsockopt(usize.from(fd), solSocketLx, soError, &mut err as *u8, &uni len) != 0i32 {
       err = lastErrno();
     }
     if err == 0i32 {
       var a = Array[u8, 28]() <- fill 0u8;
       var alen = 28i32;
-      if getpeername(usize.from(fd), &mut a as *u8, &mut alen) != 0i32 {
+      if getpeername(usize.from(fd), &mut a as *u8, &uni alen) != 0i32 {
         if lastErrno() == enotconn {return triedWait;}
         err = lastErrno();
       }
@@ -755,7 +788,7 @@ fn lxTry(lp: &mut Loop, p: *OpCore, at: Instant) u32 {
 // Try the operations waiting on one side of entry ei, in order, until one
 // would block, or one closes the handle (a failed connect does: its entry is
 // then gone)
-fn lxRun(lp: &mut Loop, ei: u32, side: u32, at: Instant) {
+fn lxRun(lp: &uni Loop, ei: u32, side: u32, at: Instant) {
   #if #os == .windows {return;} #else {
   while true {
     let head = match lp.handles.borrowAt(ei) {
@@ -769,7 +802,7 @@ fn lxRun(lp: &mut Loop, ei: u32, side: u32, at: Instant) {
 }
 
 // epoll says handle entry ei (generation gen) has events
-fn lxEvent(lp: &mut Loop, ei: u32, gen: u32, events: u32, at: Instant) {
+fn lxEvent(lp: &uni Loop, ei: u32, gen: u32, events: u32, at: Instant) {
   #if #os == .windows {return;} #else {
   if lp.handles.borrow(HEntryId(ei, gen)) is None {return;}
   if (events & (epollIn | epollErr | epollHup | epollRdHup)) != 0u32 {lxRun(lp, ei, onReads, at);}
@@ -781,7 +814,7 @@ fn lxEvent(lp: &mut Loop, ei: u32, gen: u32, events: u32, at: Instant) {
 
 // Start record p's operation on its socket: it is tried at once, and waits in
 // its handle's queue if it would block
-fn lxQueue(lp: &mut Loop, p: *OpCore, side: u32) u32 {
+fn lxQueue(lp: &uni Loop, p: *OpCore, side: u32) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   let ei = lp.handleIndex(r.handle);
@@ -796,7 +829,7 @@ fn lxQueue(lp: &mut Loop, p: *OpCore, side: u32) u32 {
 // A send issued on another thread that moved part of its bytes (shared.cone):
 // it waits in its handle's queue and goes on from 'done', which is kept (not
 // lxQueue's fresh start); a handle gone meanwhile fails it, as a try does
-fn lxLinkIssued(lp: &mut Loop, p: *OpCore) {
+fn lxLinkIssued(lp: &uni Loop, p: *OpCore) {
   #if #os == .windows {return;} #else {
   let r = p as &mut OpCore;
   let ei = lp.handleIndex(r.handle);
@@ -811,7 +844,7 @@ fn lxLinkIssued(lp: &mut Loop, p: *OpCore) {
 }
 
 // A Recv or a RecvReady
-fn lxStartRecv(lp: &mut Loop, p: *OpCore, ready: bool) u32 {
+fn lxStartRecv(lp: &uni Loop, p: *OpCore, ready: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hSocket) == invalidHandle {return noSuchHandle();}
@@ -821,7 +854,7 @@ fn lxStartRecv(lp: &mut Loop, p: *OpCore, ready: bool) u32 {
 }
 
 // A Send, a SendBytes or a SendChain
-fn lxStartSend(lp: &mut Loop, p: *OpCore) u32 {
+fn lxStartSend(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hSocket) == invalidHandle {return noSuchHandle();}
@@ -830,7 +863,7 @@ fn lxStartSend(lp: &mut Loop, p: *OpCore) u32 {
 }
 
 // A WaitChild
-fn lxStartWait(lp: &mut Loop, p: *OpCore) u32 {
+fn lxStartWait(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hChild) == invalidHandle {return noSuchHandle();}
@@ -839,7 +872,7 @@ fn lxStartWait(lp: &mut Loop, p: *OpCore) u32 {
 }
 
 // A PipeRead or a PipeWrite
-fn lxStartPipe(lp: &mut Loop, p: *OpCore, write: bool) u32 {
+fn lxStartPipe(lp: &uni Loop, p: *OpCore, write: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hPipe) == invalidHandle {return noSuchHandle();}
@@ -849,7 +882,7 @@ fn lxStartPipe(lp: &mut Loop, p: *OpCore, write: bool) u32 {
 }
 
 // A RecvFrom
-fn lxStartRecvFrom(lp: &mut Loop, p: *OpCore) u32 {
+fn lxStartRecvFrom(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hDatagram) == invalidHandle {return noSuchHandle();}
@@ -859,7 +892,7 @@ fn lxStartRecvFrom(lp: &mut Loop, p: *OpCore) u32 {
 }
 
 // A SendTo
-fn lxStartSendTo(lp: &mut Loop, p: *OpCore) u32 {
+fn lxStartSendTo(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hDatagram) == invalidHandle {return noSuchHandle();}
@@ -867,7 +900,7 @@ fn lxStartSendTo(lp: &mut Loop, p: *OpCore) u32 {
   }
 }
 
-fn lxStartAccept(lp: &mut Loop, p: *OpCore) u32 {
+fn lxStartAccept(lp: &uni Loop, p: *OpCore) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   if lp.rawOf(r.handle, hListener) == invalidHandle {return noSuchHandle();}
@@ -879,7 +912,7 @@ fn lxStartAccept(lp: &mut Loop, p: *OpCore) u32 {
 // is told of it, so that the readiness it reports is the connection's, and
 // is a handle of the table until the operation ends (the record waits on its
 // writes); it is exposed in the answer if it connects
-fn lxStartConnect(lp: &mut Loop, p: *OpCore, addr: SocketAddr) u32 {
+fn lxStartConnect(lp: &uni Loop, p: *OpCore, addr: SocketAddr) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   let s = tcpSocket(addr.family());
@@ -914,7 +947,7 @@ fn lxStartConnect(lp: &mut Loop, p: *OpCore, addr: SocketAddr) u32 {
 // A socket operation is asked to end: it is taken out of its queue and
 // answered at once, its buffer with it. A connection being made loses its
 // socket
-fn lxCancel(lp: &mut Loop, p: *OpCore, outcome: u32) {
+fn lxCancel(lp: &uni Loop, p: *OpCore, outcome: u32) {
   #if #os == .windows {return;} #else {
   let r = p as &mut OpCore;
   lp.unlinkSide(p);
@@ -931,7 +964,7 @@ fn lxCancel(lp: &mut Loop, p: *OpCore, outcome: u32) {
 // Windows. If not, the cancel has caught it: it leaves its queue, so that
 // nothing that arrives afterwards can complete it, and is answered at the
 // next wait (lxSettleCancels), so that asking again says it is still to answer
-fn lxAskCancel(lp: &mut Loop, p: *OpCore) {
+fn lxAskCancel(lp: &uni Loop, p: *OpCore) {
   #if #os == .windows {return;} #else {
   let r = p as &mut OpCore;
   if r.side != onNone && r.hprev as usize == 0usize {
@@ -946,7 +979,7 @@ fn lxAskCancel(lp: &mut Loop, p: *OpCore) {
 // came with the wait (an operation they finished is Done, not Cancelled).
 // Each names its record and the record's generation then, so one answered
 // meanwhile, and its record reused, is not mistaken for another
-fn lxSettleCancels(lp: &mut Loop) {
+fn lxSettleCancels(lp: &uni Loop) {
   #if #os == .windows {return;} #else {
   var k = 0usize;
   while k < lp.cancels.len() {
@@ -964,7 +997,7 @@ fn lxSettleCancels(lp: &mut Loop) {
 // The file operations in flight on file handle h are asked to end, as
 // Windows' CancelIoEx asks them: one still queued is answered Cancelled, one
 // running ends as it ends. They are the jobs on its lists
-fn lxCancelFiles(lp: &mut Loop, h: Handle) {
+fn lxCancelFiles(lp: &uni Loop, h: Handle) {
   #if #os == .windows {return;} #else {
   let e = lp.handles.borrowAt(h.index).unwrap();
   if e.kind != hFile {return;}
@@ -986,7 +1019,7 @@ fn lxCancelFiles(lp: &mut Loop, h: Handle) {
 
 // Every socket operation waiting on handle entry ei is answered Cancelled (a
 // file's lists hold its jobs, which the pool's own records end)
-fn lxCancelAll(lp: &mut Loop, ei: u32) {
+fn lxCancelAll(lp: &uni Loop, ei: u32) {
   #if #os == .windows {return;} #else {
   if (lp.handles.borrowAt(ei).unwrap()).kind == hFile {return;}
   while true {
@@ -1011,7 +1044,7 @@ fn lxCancelAll(lp: &mut Loop, ei: u32) {
 // Arm the timer for wakeAt (unless it already is) and answer the wait's own
 // timeout in milliseconds, a backstop a millisecond past it; 'infinite' when
 // wakeAt never comes
-fn lxArm(lp: &mut Loop, wakeAt: Instant, now: Instant) u32 {
+fn lxArm(lp: &uni Loop, wakeAt: Instant, now: Instant) u32 {
   #if #os == .windows {0u32} #else {
   if wakeAt >= forever() {return infinite;}
   let left = (wakeAt - now).nanos();
@@ -1029,7 +1062,7 @@ fn lxArm(lp: &mut Loop, wakeAt: Instant, now: Instant) u32 {
 
 // Take what the other threads have posted: the eventfd is reset and the
 // queue emptied, each packet handled. How many answers went to out
-fn lxDrain(lp: &mut Loop, at: Instant, out: &mut List[Completion]) usize {
+fn lxDrain(lp: &uni Loop, at: Instant, out: &uni List[Completion]) usize {
   #if #os == .windows {0usize} #else {
   var counter = 0u64;
   sysRead(fdOf(lp.port.handle), &mut counter as *u8, 8usize);
@@ -1070,7 +1103,7 @@ fn lxDrain(lp: &mut Loop, at: Instant, out: &mut List[Completion]) usize {
 
 // One wait in epoll, for at most ms, and what it brought processed: how many
 // answers posted by other loops went to out
-fn lxDequeue(lp: &mut Loop, ms: u32, out: &mut List[Completion]) usize {
+fn lxDequeue(lp: &uni Loop, ms: u32, out: &uni List[Completion]) usize {
   #if #os == .windows {0usize} #else {
   let timeout = if ms == infinite {0i32 - 1i32} else if ms > 0x7FFFFFFFu32 {0x7FFFFFFFi32} else {i32.from(ms)};
   let got = epoll_wait(fdOf(lp.portHandle), lp.events, i32.from(batch), timeout);
@@ -1114,9 +1147,9 @@ fn lxDequeue(lp: &mut Loop, ms: u32, out: &mut List[Completion]) usize {
 // Files, as jobs of the blocking pool
 // ---------------------------------------------------------------------------
 
-// Linux: a ReadAt or WriteAt of a worker-side file as a direct job on the files lane (no Loop): the record holds a
-// duplicate of the descriptor, and its pool thread answers it through the direct hook. 0, or the error number,
-// with the record as it was. After a 0 the record is the pool's
+/// Linux: a ReadAt or WriteAt of a worker-side file as a direct job on the files lane (no Loop): the record holds a
+/// duplicate of the descriptor, and its pool thread answers it through the direct hook. 0, or the error number,
+/// with the record as it was. After a 0 the record is the pool's.
 pub fn startDirectFile(sh: &Shared, p: *OpCore, write: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
@@ -1138,7 +1171,7 @@ pub fn startDirectFile(sh: &Shared, p: *OpCore, write: bool) u32 {
 // duplicate of the descriptor ('jfd', closed when the job is home), so that
 // closing the handle while it runs is harmless. The record goes away, its
 // buffer in it, and the lane's thread reads or writes it in place (pool.cone)
-fn lxStartFile(lp: &mut Loop, p: *OpCore, write: bool) u32 {
+fn lxStartFile(lp: &uni Loop, p: *OpCore, write: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
   // The descriptor is the Loop's table's, or (FILES ON LINUX) the shared table's, for a file opened worker-side
@@ -1175,15 +1208,17 @@ fn lxFileJob(r: &mut OpCore) Outcome {
   let fd = r.jfd;
   let at = r.at;
   let write = r.kind == diag.kindWriteAt;
-  match &mut r.buf {
-    case var &mut Some(buf) {return lxFileIo(fd, at, write, buf);}
+  // One holder: while the record is away the pool's thread owns 'buf' (record.cone, A job's part), and
+  // nothing else reaches it here (as in pool.cone, runJob)
+  match &mut r.buf as *Option[IoBuf] as &uni Option[IoBuf] {
+    case var &uni Some(buf) {return lxFileIo(fd, at, write, buf);}
     else {}
   }
   Outcome.Failed(badParameter())
   }
 }
 
-fn lxFileIo(fd: i32, at: u64, write: bool, buf: &mut IoBuf) Outcome {
+fn lxFileIo(fd: i32, at: u64, write: bool, buf: &uni IoBuf) Outcome {
   #if #os == .windows {Outcome.Failed(errorInvalidParameter)} #else {
   if write {
     let len = buf.len();
@@ -1216,14 +1251,14 @@ fn lxFileIo(fd: i32, at: u64, write: bool, buf: &mut IoBuf) Outcome {
 // Work for the pool: a name looked up, a file's metadata, a file read
 // ---------------------------------------------------------------------------
 
-fn lxResolve(arg: u64, buf: &mut IoBuf) Outcome {
+fn lxResolve(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {Outcome.Failed(errorInvalidParameter)} #else {
   var narrow = Array[u8, 1024]() <- fill 0u8;
   let name = cstrIn(buf.view(), &mut narrow as *u8, 1024usize);
   if name as usize == 0usize {return Outcome.Failed(noMemory());}
   var hints = AddrInfoLx(0i32, 0i32, sockStreamLx, 6i32, 0u32, 0u32, null, null, null);
   var res = null as *AddrInfoLx;
-  let rc = sysGetaddrinfo(name, null, &mut hints as *AddrInfoLx, &mut res);
+  let rc = sysGetaddrinfo(name, null, &mut hints as *AddrInfoLx, &uni res);
   uncopy(name, &mut narrow as *u8);
   if rc != 0i32 {return Outcome.Failed(lookupFailure(rc));}
   buf.clear();
@@ -1248,7 +1283,7 @@ fn lxResolve(arg: u64, buf: &mut IoBuf) Outcome {
 // A file's metadata in the shape a statOp's buffer has on every system
 // (WIN32_FILE_ATTRIBUTE_DATA's): the attributes, three FILETIMEs, the size's
 // high word and its low word
-fn lxStat(arg: u64, buf: &mut IoBuf) Outcome {
+fn lxStat(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {Outcome.Failed(errorInvalidParameter)} #else {
   // The path as a C string, a NUL after its bytes (cstr, the type the posix
   // package declares 'stat' with too: one C name, one signature), on the stack
@@ -1288,7 +1323,7 @@ fn lxStat(arg: u64, buf: &mut IoBuf) Outcome {
 }
 
 // A file opened, read from 'arg' as far as the buffer's room goes, and closed
-fn lxReadFile(arg: u64, buf: &mut IoBuf) Outcome {
+fn lxReadFile(arg: u64, buf: &uni IoBuf) Outcome {
   #if #os == .windows {Outcome.Failed(errorInvalidParameter)} #else {
   var narrow = Array[u8, 4096]() <- fill 0u8;
   let path = cstrIn(buf.view(), &mut narrow as *u8, 4096usize);

@@ -6,52 +6,64 @@
 
 // -------- random numbers --------
 
-// A white-noise source: O'Neill's PCG (the 32-bit RXS-M-XS output over a
-// linear congruential state), the same hash noise's `pcg` uses
+/// A white-noise source: O'Neill's PCG (the 32-bit RXS-M-XS output over a
+/// linear congruential state), the same hash noise's `pcg` uses
 pub struct Rng {
+  /// The generator's state; never zero after `seeded`.
   pub state: u32;
 
+  /// A generator started from `seed`; the same seed gives the same sequence.
   pub fn seeded(seed: u32) Rng { Rng(seed * 2891336453u32 + 747796405u32) }
 
-  // The next 32 random bits
-  pub fn nextU32(self: &mut) u32 {
+  /// The next 32 random bits
+  pub fn nextU32(self: &uni) u32 {
     state = state * 747796405u32 + 2891336453u32;
     let word = ((state >> ((state >> 28u32) + 4u32)) ^ state) * 277803737u32;
     (word >> 22u32) ^ word
   }
 
-  // A uniform number in [0, 1)
-  pub fn unit(self: &mut) f32 {
+  /// A uniform number in [0, 1)
+  pub fn unit(self: &uni) f32 {
     f32.from(self.nextU32() >> 8u32) * (1. / 16777216.)
   }
 
-  // A uniform number in [-1, 1)
-  pub fn signed(self: &mut) f32 { self.unit() * 2. - 1. }
+  /// A uniform number in [-1, 1)
+  pub fn signed(self: &uni) f32 { self.unit() * 2. - 1. }
 
-  // A uniform number in [lo, hi)
-  pub fn range(self: &mut, lo: f32, hi: f32) f32 { lo + (hi - lo) * self.unit() }
+  /// A uniform number in [lo, hi)
+  pub fn range(self: &uni, lo: f32, hi: f32) f32 { lo + (hi - lo) * self.unit() }
 }
 
 // -------- colored noise --------
 
-// Pink noise (power falling 3 dB an octave): Paul Kellet's "refined" filter
-// over white noise, from the musicdsp.org archive; accurate to about 0.05 dB
-// from 10 Hz to Nyquist at 44.1 kHz
+/// Pink noise (power falling 3 dB an octave): Paul Kellet's "refined" filter
+/// over white noise, from the musicdsp.org archive; accurate to about 0.05 dB
+/// from 10 Hz to Nyquist at 44.1 kHz
 pub struct PinkNoise {
+  /// The white-noise source it filters.
   pub rng: Rng;
+  /// Filter state, first stage.
   pub b0: f32;
+  /// Filter state, second stage.
   pub b1: f32;
+  /// Filter state, third stage.
   pub b2: f32;
+  /// Filter state, fourth stage.
   pub b3: f32;
+  /// Filter state, fifth stage.
   pub b4: f32;
+  /// Filter state, sixth stage.
   pub b5: f32;
+  /// Filter state, seventh stage.
   pub b6: f32;
 
+  /// A pink-noise source whose white noise starts from `seed`.
   pub fn seeded(seed: u32) PinkNoise {
     PinkNoise(Rng.seeded(seed), 0., 0., 0., 0., 0., 0., 0.)
   }
 
-  pub fn next(self: &mut) f32 {
+  /// The next sample, roughly in -1 to 1.
+  pub fn next(self: &uni) f32 {
     let w = rng.signed();
     b0 = 0.99886 * b0 + w * 0.0555179;
     b1 = 0.99332 * b1 + w * 0.0750759;
@@ -65,15 +77,19 @@ pub struct PinkNoise {
   }
 }
 
-// Brown (red) noise, power falling 6 dB an octave: white noise through a leaky
-// integrator
+/// Brown (red) noise, power falling 6 dB an octave: white noise through a leaky
+/// integrator
 pub struct BrownNoise {
+  /// The white-noise source it integrates.
   pub rng: Rng;
+  /// The previous output sample.
   pub last: f32;
 
+  /// A brown-noise source whose white noise starts from `seed`.
   pub fn seeded(seed: u32) BrownNoise { BrownNoise(Rng.seeded(seed), 0.) }
 
-  pub fn next(self: &mut) f32 {
+  /// The next sample, kept within -1 to 1.
+  pub fn next(self: &uni) f32 {
     let w = rng.signed();
     last = (last + 0.02 * w) / 1.02;
     last * 3.5
@@ -82,9 +98,13 @@ pub struct BrownNoise {
 
 // -------- oscillators --------
 
+/// Oscillator shape: sine.
 pub const WAVE_SINE = 0u32;
+/// Oscillator shape: triangle.
 pub const WAVE_TRIANGLE = 1u32;
+/// Oscillator shape: sawtooth.
 pub const WAVE_SAW = 2u32;
+/// Oscillator shape: square.
 pub const WAVE_SQUARE = 3u32;
 
 // PolyBLEP, the correction that removes most of a step's aliasing (Valimaki
@@ -103,17 +123,21 @@ fn polyBlep(t: f32, dt: f32) f32 {
   0.
 }
 
-// A phase-accumulating oscillator, band limited by PolyBLEP (the triangle is
-// the integral of the band-limited square, leaky)
+/// A phase-accumulating oscillator, band limited by PolyBLEP (the triangle is
+/// the integral of the band-limited square, leaky)
 pub struct Osc {
+  /// The shape, one of the `WAVE_` constants.
   pub wave: u32;
-  pub phase: f32;            // cycles, 0 to 1
-  pub tri: f32;              // the triangle's integrator
+  /// cycles, 0 to 1
+  pub phase: f32;
+  /// the triangle's integrator
+  pub tri: f32;
 
+  /// An oscillator of the given `WAVE_` shape, at phase zero.
   pub fn make(wave: u32) Osc { Osc(wave, 0., 0.) }
 
-  // The next sample at 'freq' Hz when the sample rate is 'rate'
-  pub fn next(self: &mut, freq: f32, rate: f32) f32 {
+  /// The next sample at 'freq' Hz when the sample rate is 'rate'
+  pub fn next(self: &uni, freq: f32, rate: f32) f32 {
     let dt = freq / rate;
     var out = 0.f;
     if wave == WAVE_SINE {
@@ -142,28 +166,42 @@ pub struct Osc {
 
 // -------- filters --------
 
+/// Filter kind: passes frequencies below the cutoff.
 pub const FILTER_LOWPASS = 0u32;
+/// Filter kind: passes frequencies above the cutoff.
 pub const FILTER_HIGHPASS = 1u32;
-pub const FILTER_BANDPASS = 2u32;      // constant 0 dB peak gain
+/// constant 0 dB peak gain
+pub const FILTER_BANDPASS = 2u32;
+/// Filter kind: removes a narrow band around the cutoff.
 pub const FILTER_NOTCH = 3u32;
+/// Filter kind: boosts or cuts a band around the centre by a gain in decibels.
 pub const FILTER_PEAK = 4u32;
+/// Filter kind: boosts or cuts everything below the corner by a gain in decibels.
 pub const FILTER_LOWSHELF = 5u32;
+/// Filter kind: boosts or cuts everything above the corner by a gain in decibels.
 pub const FILTER_HIGHSHELF = 6u32;
 
-// A biquad filter, the coefficients from Robert Bristow-Johnson's "Audio EQ
-// Cookbook", run in transposed direct form II (two state variables)
+/// A biquad filter, the coefficients from Robert Bristow-Johnson's "Audio EQ
+/// Cookbook", run in transposed direct form II (two state variables)
 pub struct Biquad {
+  /// Feed-forward coefficient on the current input.
   pub b0: f32;
+  /// Feed-forward coefficient on the previous input.
   pub b1: f32;
+  /// Feed-forward coefficient on the input before that.
   pub b2: f32;
+  /// Feedback coefficient on the previous output.
   pub a1: f32;
+  /// Feedback coefficient on the output before that.
   pub a2: f32;
+  /// First delay-line state.
   pub z1: f32;
+  /// Second delay-line state.
   pub z2: f32;
 
-  // The filter of 'kind' at 'freq' Hz, quality 'q' (the cookbook's Q; 0.7071
-  // is maximally flat for a low or high pass), 'gainDb' for peak and shelves,
-  // at sample rate 'rate'
+  /// The filter of 'kind' at 'freq' Hz, quality 'q' (the cookbook's Q; 0.7071
+  /// is maximally flat for a low or high pass), 'gainDb' for peak and shelves,
+  /// at sample rate 'rate'
   pub fn design(kind: u32, freq: f32, q: f32, gainDb: f32, rate: f32) Biquad {
     var f = freq;
     if f > rate * 0.49 { f = rate * 0.49; }
@@ -215,22 +253,23 @@ pub struct Biquad {
     Biquad(b0 * inv, b1 * inv, b2 * inv, a1 * inv, a2 * inv, 0., 0.)
   }
 
-  // A filter that passes everything
+  /// A filter that passes everything
   pub fn through() Biquad { Biquad(1., 0., 0., 0., 0., 0., 0.) }
 
-  // New coefficients from 'o', the state kept (a filter swept without clicks)
-  pub fn retune(self: &mut, o: Biquad) {
+  /// New coefficients from 'o', the state kept (a filter swept without clicks)
+  pub fn retune(self: &uni, o: Biquad) {
     b0 = o.b0; b1 = o.b1; b2 = o.b2; a1 = o.a1; a2 = o.a2;
   }
 
-  pub fn process(self: &mut, x: f32) f32 {
+  /// Filter one sample and return the result.
+  pub fn process(self: &uni, x: f32) f32 {
     let y = b0 * x + z1;
     z1 = b1 * x - a1 * y + z2;
     z2 = b2 * x - a2 * y;
     y
   }
 
-  // The exact gain of the filter at 'freq' Hz: |H(e^jw)|
+  /// The exact gain of the filter at 'freq' Hz: |H(e^jw)|
   pub fn magnitude(self: &, freq: f32, rate: f32) f32 {
     let w = TAU * freq / rate;
     let c1 = w.cos();
@@ -245,19 +284,24 @@ pub struct Biquad {
   }
 }
 
-// A one-pole low pass, y += k (x - y), k from a cutoff: cheap smoothing and
-// the head-shadow filter
+/// A one-pole low pass, y += k (x - y), k from a cutoff: cheap smoothing and
+/// the head-shadow filter
 pub struct OnePole {
+  /// The smoothing coefficient, from the cutoff and the sample rate.
   pub k: f32;
+  /// The previous output.
   pub y: f32;
 
+  /// A one-pole low-pass at `freq` Hz for audio at `rate` frames a second.
   pub fn cutoff(freq: f32, rate: f32) OnePole {
     OnePole(1. - (-TAU * freq / rate).exp(), 0.)
   }
 
-  pub fn setCutoff(self: &mut, freq: f32, rate: f32) { k = 1. - (-TAU * freq / rate).exp(); }
+  /// Change the cutoff to `freq` Hz, keeping the filter's state.
+  pub fn setCutoff(self: &uni, freq: f32, rate: f32) { k = 1. - (-TAU * freq / rate).exp(); }
 
-  pub fn process(self: &mut, x: f32) f32 {
+  /// Filter one sample and return the result.
+  pub fn process(self: &uni, x: f32) f32 {
     y = y + k * (x - y);
     y
   }
@@ -265,33 +309,48 @@ pub struct OnePole {
 
 // -------- envelopes --------
 
+/// Envelope stage: not sounding.
 pub const ENV_IDLE = 0u32;
+/// Envelope stage: rising to full level.
 pub const ENV_ATTACK = 1u32;
+/// Envelope stage: falling to the sustain level.
 pub const ENV_DECAY = 2u32;
+/// Envelope stage: holding the sustain level while the gate is on.
 pub const ENV_SUSTAIN = 3u32;
+/// Envelope stage: falling to silence after the gate goes off.
 pub const ENV_RELEASE = 4u32;
 
-// A linear attack-decay-sustain-release envelope, 0 to 1. Times are seconds.
+/// A linear attack-decay-sustain-release envelope, 0 to 1. Times are seconds.
 pub struct Adsr {
+  /// Seconds to rise to full level.
   pub attack: f32;
+  /// Seconds to fall from full level to the sustain level.
   pub decay: f32;
+  /// The level held while the gate is on, 0 to 1.
   pub sustain: f32;
+  /// Seconds to fall to silence after the gate goes off.
   pub release: f32;
+  /// The current stage, one of the `ENV_` constants.
   pub stage: u32;
+  /// The current level, 0 to 1.
   pub level: f32;
 
+  /// An idle envelope with the given times (seconds) and sustain level.
   pub fn make(attack: f32, decay: f32, sustain: f32, release: f32) Adsr {
     Adsr(attack, decay, sustain, release, ENV_IDLE, 0.)
   }
 
+  /// Start the envelope: attack, then decay to the sustain level.
   pub fn gateOn(self: &uni) { stage = ENV_ATTACK; }
+  /// Release the envelope from wherever it is.
   pub fn gateOff(self: &uni) {
     if stage != ENV_IDLE { stage = ENV_RELEASE; }
   }
+  /// Whether the envelope has finished and is silent.
   pub fn isIdle(self: &) bool { stage == ENV_IDLE }
 
-  // The next level; 'rate' is the sample rate
-  pub fn next(self: &mut, rate: f32) f32 {
+  /// The next level; 'rate' is the sample rate
+  pub fn next(self: &uni, rate: f32) f32 {
     if stage == ENV_ATTACK {
       level = level + 1. / (attack * rate + 1.);
       if level >= 1. { level = 1.; stage = ENV_DECAY; }
@@ -306,25 +365,31 @@ pub struct Adsr {
   }
 }
 
-// A gain that approaches its target in a straight line over a number of
-// samples: fades and parameter smoothing
+/// A gain that approaches its target in a straight line over a number of
+/// samples: fades and parameter smoothing
 pub struct Ramp {
+  /// The current value.
   pub value: f32;
+  /// The value it moves toward.
   pub target: f32;
-  pub step: f32;             // change per sample (zero when arrived)
+  /// change per sample (zero when arrived)
+  pub step: f32;
 
+  /// A ramp resting at `v`.
   pub fn at(v: f32) Ramp { Ramp(v, v, 0.) }
 
-  // Head for 't' over 'seconds'
-  pub fn to(self: &mut, t: f32, seconds: f32, rate: f32) {
+  /// Head for 't' over 'seconds'
+  pub fn to(self: &uni, t: f32, seconds: f32, rate: f32) {
     target = t;
     let n = seconds * rate;
     if n < 1. { value = t; step = 0.; } else { step = (t - value) / n; }
   }
 
+  /// Whether the value has reached the target.
   pub fn arrived(self: &) bool { step == 0. }
 
-  pub fn next(self: &mut) f32 {
+  /// Step one sample along the line toward the target and return the new value.
+  pub fn next(self: &uni) f32 {
     if step != 0. {
       value = value + step;
       if (step > 0. && value >= target) || (step < 0. && value <= target) {

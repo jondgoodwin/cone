@@ -1,393 +1,673 @@
-// The httpconn package: HTTP/1.1 and HTTP/2 connections over the completion
-// loop. It joins http1's and http2's sans-IO cores to real sockets on an
-// iocore Loop, in both
-// roles: a CLIENT connection resolves its host on the pool's DNS lane,
-// connects with ConnectEx by a deadline, sends requests and streams their
-// responses back; a SERVER listens, accepts with AcceptEx, and runs one
-// connection per accepted socket, streaming each request to the program
-// and its response back out. A Driver is the whole of it for one Loop: it
-// owns every connection's socket, protocol core and records, feeds each
-// core the bytes that arrived, sends what the core gives, arms the core's
-// deadline on the loop's timers, and hands each request's events to where
-// the request said they go. It never waits: the loop's 'poll' is still the
-// one place anything waits, and the driver is told what completed.
-//
-//   mod get;
-//   import collections use List;
-//   import iobuf use *;
-//   import iocore use Loop, forever;
-//   import http use *;
-//   import httpconn use *;
-//
-//   fn main() {
-//     mut lp = Loop.mustMake();
-//     mut drv = Driver.make(Config.make());
-//     imm conn = drv.connect(&mut lp, "example.com", 80u16, Sink.Here(1u64));
-//     drv.request(&mut lp, conn, RequestHead.get("/", "example.com"), BodyLength(), Sink.Here(2u64));
-//     mut events = List[Event]();
-//     mut going = true;
-//     while going {
-//       drv.poll(&mut lp, forever(), &uni events);    // waits in the loop, and only there
-//       mut k = 0usize;
-//       while k < events.len() {
-//         imm e = &mut events[k];
-//         if e.kind == EventKind.Response { ... e.response.status ... }
-//         else if e.kind == EventKind.Data { ... e.buf.view() ...; drv.release(e.req, e.buf.len()); }
-//         else if e.isTerminal() {going = false;}        // exactly one: Done, Failed,
-//         k = k + 1usize;                             // Cancelled or TimedOut
-//       }
-//       events.clear();
-//     }
-//   }
-//
-//   Driver.make(config)                                         (THE DRIVER)
-//   d.connect(lp, host, port, sink)  d.connectAddr(lp, addr, sink)   (CONNECTIONS)
-//   d.connectWith(lp, host, port, layer, sink)
-//   d.listen(lp, addr, sink)  d.listenWith(lp, addr, make, sink)  d.stopListening(lp, l)
-//   d.localAddr(lp, l)  d.close(lp, conn)  d.abort(lp, conn)
-//   d.isOpen(conn)  d.isIdle(conn)  d.takesRequests(conn)  d.peer(conn)  d.layerInfo(conn)  d.keepAliveOf(lp, conn)
-//   d.protocol(conn)                                                   (HTTP/2)
-//   d.request(lp, conn, head, body, sink)                              (REQUESTS)
-//   d.requestBy(..., deadline)  d.requestIn(..., group, deadline)
-//   d.respond(req, head, body)  d.sendInterim(req, head)  d.sendContinue(req)  (SERVING)
-//   d.sendData(req, buf)  d.finish(req)  d.finishWith(req, trailers)   (BODIES)
-//   d.release(req, n)                                                   (CREDIT)
-//   d.cancel(lp, req)                                                   (CANCEL)
-//   d.poll(lp, until, events)  d.complete(lp, c)  d.pump(lp, events)  d.wakeAt()  (DRIVING)
-//   d.owns(token)  d.upperToken(lp, kind, n)  d.isUpperToken(token)
-//   d.stats()  d.live()  d.abortAll(lp)
-//   Sink.Here(token)                                                   (SINKS)
-//   Event: e.kind e.token e.conn e.req e.stream, and per kind e.peer e.clean e.failure  (EVENTS)
-//     e.request e.response e.body e.buf e.trailers e.timing;  e.isTerminal()
-//   EventKind: Connected Accepted Closed Settings Request Response Interim Data End
-//     Writable Done Failed Cancelled TimedOut;  toDebug(k)
-//   Failure: f.stage f.code f.error f.unsent String() <- f               (FAILURES)
-//   Timing: t.submitted t.started t.firstByte t.ended
-//   Layer, Plain, plainLayer(), LayerMaker, PlainMaker                 (LAYERS)
-//   ServerProto, ClientProto: the protocol surface of a server's and a client's connection, what
-//     ServerConn and ClientConn (TCP) and h3driver's H3Server and H3Client (QUIC) all meet  (PROTOS, protos.cone)
-//
-// THE DRIVER. One per Loop, driven by the loop's thread, as the loop is.
-// The program polls the loop as it always does and hands the driver every
-// completion: 'd.complete(lp, &mut c)' says whether it was the driver's (its
-// token is the driver's: 'd.owns(token)'), taking what it needs from it; then
-// 'd.pump(lp, &uni events)' moves every connection the completions touched
-// as far as it can go and appends the events for this thread (the list is
-// lent 'uni': nothing else reaches it while the driver's own are moved into
-// it). A loop that does nothing else uses 'd.poll(lp, until, &uni events)', which does all
-// three, waiting at most until 'until' (and not at all while events are
-// ready); a completion that is not the driver's is then dropped, counted in
-// 'stats().unclaimed'. A program that also submits its own operations to
-// the loop must keep its tokens clear of the driver's (the driver's have
-// the top bit set) and use complete and pump. Several drivers may share a
-// loop, each completion offered to one after another until one says true:
-// every live driver has a number of its own in its tokens (at most 1024
-// drivers alive at once; one more is a panic), so none says true of
-// another's. A dead driver's number comes round again while the loop may
-// still answer what it had in flight, so a driver also takes a generation
-// from its loop (Loop.nextDriverGen, eight bits) at its first connect or
-// listen and carries it in its tokens: 'complete' says false of a token with
-// another driver's generation. The layer above a driver
-// (httpclient) submits its own with 'upperToken(lp, kind, n)', tokens in the
-// driver's space whose completions its 'complete' leaves (false), for that
-// layer to take; its 'n' is 40 bits, the driver's generation (taken from
-// 'lp' there if it has none yet) the eight above, and 'isUpperToken' is
-// false of a token with another driver's generation. 'wakeAt()' is the latest
-// instant the program's own poll may wait to: forever, unless the driver has
-// work ready (now).
-//
-// CONNECTIONS. A client connection is made by 'connect(lp, host, port,
-// sink)': the host is looked up on iocore's DNS lane (unless it is an IPv4
-// address written as one, '127.0.0.1'), each address it gives is tried in
-// turn with ConnectEx, and the whole is bounded by 'connectTimeout' from the
-// call. Requests may be made on it at once: they wait for it. A server
-// connection is made by 'listen': each connection the listener accepts
-// (AcceptEx, 'acceptDepth' of them outstanding) is a server connection of
-// its own, its requests going to the listener's sink. Every connection's
-// life is told to its sink: Connected (a client's) or Accepted (a server's)
-// first, and EXACTLY ONE Closed last, after every request on it has had its
-// final answer: 'clean' when it ended as HTTP meant it to (keep-alive's end,
-// an idle timeout, 'Connection: close', 'close'), with the failure when it
-// did not. 'close(lp, conn)' lets what was asked of it finish, then closes
-// it; 'abort(lp, conn)' resets it now, every request on it answered
-// Cancelled. A connection is closed politely: its sending side is shut
-// (TCP's FIN), and what the peer still sends is read and dropped until it
-// closes too or 'lingerTimeout' passes, so a reset never cuts off a response
-// the peer has not finished reading. A connection whose peer resets it, or
-// whose receive or send fails, closes at once.
-//
-// KEEP-ALIVE. An HTTP/1.1 client connection carries one request at a time
-// (without pipelining; HTTP/2 carries many, below), and is kept for the next once an exchange ends with
-// both sides willing; 'isIdle(conn)' says it is free. Up to 'maxWaiting'
-// requests may wait on a connection that is busy or still connecting: each
-// is sent when the one before it has ended, with no round trip through the
-// program. A request past that bound is answered at once, Failed (stage
-// Limit). The client above this (httpclient: pools per origin, limits,
-// retries) decides which connection each request goes on.
-//
-// REQUESTS. 'request(lp, conn, head, body, sink)' asks for an exchange on a
-// client connection, its events going to sink. It gets EXACTLY ONE final
-// answer -- Done, Failed, Cancelled or TimedOut -- and nothing after it
-// (invariant I1). Before it: Response (the head; Interim for a 1xx before
-// it), Data (the body's bytes, in order, each an IoBuf the program owns),
-// then End (the response is whole, with its trailer fields), then Done. A
-// request with a body (BodyLength sized or unsized) sends it by 'sendData'
-// and 'finish' once it is under way: Writable says so. A request that cannot
-// be made -- the connection closed, failed or a server's; the waiting bound
-// reached; its group cancelled; its deadline past -- is answered at once,
-// never sent.
-//
-// SERVING. A server's sink gets Accepted for each connection, then Request
-// for each request read (its head and what is known of its body), its Data
-// and End, and the program answers with 'respond(req, head, body)', then
-// 'sendData' and 'finish' for a body. The request's final answer is Done
-// once the response has gone to the kernel whole, or Failed if the
-// connection ended first; a server's 'cancel' resets the connection (on
-// HTTP/2, the stream). An HTTP/1.1 server answers one request at a time per
-// connection; a pipelined one is read when the answer before it is whole.
-//
-// SINKS. Where events go, and the token they carry back (plain data the
-// driver never reads, as iocore's targets are). Sink.Here(token): to this
-// thread, appended by pump or poll; a program that wants them on another
-// thread sends them there itself. An actor
-// is not a sink: the actorhttp package gives each connection to an actor of its own, and answers an actor's
-// awaited request with the whole response.
-//
-// CREDIT (invariant I9: bounded memory). A connection reads only while its
-// core has room ('recvSize' at a time, one receive outstanding), and a
-// response body's bytes are on loan to the program until it says it is done
-// with them: 'release(req, n)' for events delivered Here -- the credit is
-// the connection's, so bytes released after the request's Done still count
-// -- (the core pauses
-// once 'bodyWindow' bytes are out unreleased, the driver stops reading, and
-// TCP holds the peer). Sending is bounded
-// by the core's watermark: 'sendData' hands a buffer back, refused, when it
-// is reached, and Writable comes when there is room again. Nothing queues
-// without a bound: requests wait 'maxWaiting' deep, connections are at most
-// 'maxConnections' (an accept past it is not made), sends 'sendDepth' deep
-// (each a gathered send of what the core had ready, at most 64 buffers and
-// 256 KiB), and a connection holds a receive buffer only while it reads a message (a
-// client's response, a server's request body): otherwise, idle or answering,
-// it waits with a zero-byte receive and pins no buffer ('idleRecvReady').
-// The same credit stops the layer's output: the driver takes a buffer from the
-// layer ('plainOut') only while the core's credit holds the most a layer gives
-// (a TLS record's 16 KiB of plaintext, or 'recvSize' if more), since a TLS
-// session cannot say a record's size before it is read out and the core panics
-// when handed more than its credit. What is left stays in the layer, and the
-// driver feeds again when the credit has grown (a release, or the core's own
-// use of its input); the peer's end is fed only once the layer's 'peerEnded'
-// says every byte was taken.
-//
-// STOPPING AN UPLOAD. A server that answers whole before reading the request's body calls
-// 'stopBody(req)': over HTTP/2 the stream is reset with NO_ERROR (RFC 9113 section 8.1), so the client stops
-// sending; over HTTP/1.1 it does nothing (the connection closes after the answer). The core does not do
-// it by itself: a program using httpconn directly that does not want the upload calls it.
-//
-// CANCEL AND DEADLINES. The cancellation contract is iocore's. 'cancel(lp,
-// req)' asks a request to end: still waiting, it is taken out and answered
-// Cancelled; under way, HTTP/1.1's only way to stop it is to end the
-// connection, so the connection is reset, the request answered Cancelled
-// and any waiting behind it Failed, unsent (HTTP/2 resets the stream alone). 'requestBy' gives a deadline, an
-// absolute Instant (never a duration, I6): the request is answered TimedOut
-// then, the same way. 'requestIn' puts it in an iocore CancelGroup as well,
-// whose cancel -- from any thread -- cancels it, and whose deadline it
-// inherits as the tighter. The driver watches each such request with one
-// iocore timer in its group, so the group's cancel wakes the loop. A
-// connection's own deadlines are its core's (head, body, idle, expect:
-// http1's Config; HTTP/2's SETTINGS acknowledgement, and h2IdleTimeout),
-// connectTimeout, and handshakeTimeout: a layer (TLS) not
-// open that long after the TCP connection is made or accepted fails the
-// connection (Stage.Tls, TimedOut), so a peer that takes the connection
-// and stalls the handshake is let go before the head timeout would.
-//
-// KEEPALIVE. Every socket, once connected or accepted, has TCP keepalive set
-// from 'keepAlive' (iocore's KeepAlive: 15 s idle, a probe every 15 s, 3
-// unanswered, and on Linux TCP_USER_TIMEOUT 30 s), so a peer that vanished
-// is found in under a minute rather than the OS's two hours; 'keepAliveOf'
-// reads it back.
-//
-// FAILURES. A Failed answer, and a Closed that is not clean, carry a
-// Failure: the stage it failed at (Resolve, Connect, Read, Write, Http --
-// the core refused what came, or its deadline passed -- Tls, the
-// connection's layer failed: a handshake refused, a certificate, a record --
-// Closed, Limit); the system's own number when the OS gave one (Windows'
-// error number, or the errno on Linux: a peer's reset reads as
-// ERROR_NETNAME_DELETED, 64, or ECONNRESET, 104, which iocore's
-// IoError(code).kind() sorts as ConnectionReset on both; the OS's
-// certificate verifier refusing, its own number, Windows' CERT_E_UNTRUSTEDROOT
-// and its kin or OpenSSL's verify result, which tls's certErrorKind reads as
-// a kind); an http.HttpError (its kind,
-// detail, and 'noResponse', no byte of a response arrived); and 'unsent',
-// no byte of the request reached the socket (a layer's own bytes, a TLS
-// handshake's, are not the request's). A request may be retried on
-// another connection when unsent, or when idempotent and noResponse: the
-// client layer's decision (invariant I21), which these two say exactly.
-//
-// LAYERS: the seam for TLS. Between the socket and the protocol core is a
-// byte-stream layer, a Layer: the bytes that came off the wire go in by
-// 'wireIn', the protocol's bytes come out by 'plainOut'; the protocol's
-// bytes to send go in by 'plainIn', the wire's come out by 'wireOut'. Plain
-// passes them through untouched, moving each buffer whole (no copy); a TLS
-// session, sans-IO, is the same shape with a handshake and records inside
-// it: the tls package's Stream, which slots in per connection
-// ('connectWith'; 'listenWith' and a LayerMaker, the program's, making one
-// for each connection accepted) with no change to the driver: a Layer is a
-// trait, a connection holds it behind an owning virtual reference, and a
-// type complies by having its methods, so httpconn imports no TLS. A layer
-// may need work done that could block -- a TLS session's certificate check
-// by the OS, which may fetch over the network -- and hands it to the driver
-// ('wantsCall', 'takeCall'), which runs it on iocore's blocking pool, one at
-// a time, and gives the layer its answer ('callDone'); a connection that
-// ends meanwhile cancels it, and its late answer is dropped. A layer that
-// fails ('failed', 'failureCode', 'failureText') closes its connection,
-// every request on it Failed at Stage.Tls; 'layerInfo(conn)' is what the
-// layer says of itself ('describe'), and its 'alpn()' the protocol its
-// handshake chose (below).
-//
-// THE CLIENT CONNECTION. 'ClientConn' (clientconn.cone) is ServerConn's other half, one client
-// connection as one value, sans-I/O: the same layer, protocol choice, wire Chain, back-pressure and
-// deadlines, and a request side instead of a response side. The caller tracks which request is on
-// which stream (HTTP/1.1's is 0):
-//   room()  request(head, body, now)   how many requests it takes now (HTTP/1.1: one when its exchange is
-//                                      over; HTTP/2: the peer's stream limit less the open streams; none after
-//                                      GOAWAY, shutdown or failure), and one begun: its stream
-//   sendData finish writeRoom release  a request body's bytes and end; the response body's credit given back
-//   cancel(stream)                     a request given up: HTTP/2 resets the stream, HTTP/1.1 ends the connection
-//   next(now)                          a ClientEvent: Response, Interim, Data, End, Reset, GoAway, Closed, Nothing
-//   isIdle() liveStreams() peerStreams()   what is on it
-// The rest (readRoom, wireIn, fill, takeWire, wireSent, pollTimeout, handleTimeout, shutdown, done, abort,
-// wantsCall, takeCall, callDone) is the server's (tests/clientconn.cone).
-//
-// THE SERVER CONNECTION. 'ServerConn' (serverconn.cone) is one server
-// connection as one value, sans-I/O, with no tables behind it: an optional
-// layer (None is plain), the protocol chosen once the layer is open (as
-// HTTP/2, below, says), and everything between the bytes and the program's
-// requests. The owner of the socket (the Driver does not use it yet) makes it
-// with the config, the layer and the time, and calls it with the time:
-//   readRoom()  wireIn(buf, now)       the wire bytes it takes now (0: reading paused), and bytes in
-//   next(now)                          a ServerEvent: Request, Data, End, Reset, Closed, Nothing
-//   request() takeRequest()            the request's head: kept in the connection, or moved out
-//   response() respond(stream, body)   the answer: its head written into the kept one, and sent
-//   sendData finish release stopBody sendInterim sendContinue writeRoom   (as the Driver's, by stream)
-//   sendCredit(stream) heldToSend()    HTTP/2: the bytes the peer's windows take now, and the pool's bytes the
-//                                      response bytes on their way out hold. A program that cuts its body into pieces
-//                                      no longer than sendCredit queues nothing the peer has not asked for; sendData
-//                                      hands a buffer back, for a stream that holds bytes already, while a window is
-//                                      used up or the server-wide send share (sendshare) cannot take them, whatever the peer's
-//                                      windows. HTTP/1.1: no bound from sendCredit
-//   reset(stream, processed)           a response that cannot be sent: HTTP/2 resets the stream (REFUSED_STREAM, or
-//                                      INTERNAL_ERROR when 'processed': the program has had the request), HTTP/1.1 aborts
-//   fill(now) takeWire(chain) wireSent(n)   the output to the socket: gathered into a Chain the
-//                                      connection keeps, taken, and confirmed written. A layer that fails in
-//                                      'fill' (a TLS stream refused its wire buffer) is in 'failureOf()'
-//                                      after it: the owner asks, and ends the connection in that turn if
-//                                      'done' was not true, since no byte may ever come to say it. HTTP/2
-//                                      itself may also fail in 'fill' (no buffer for its frames): an owner
-//                                      whose 'fill' gave nothing asks 'next' again for what it says
-//   pollTimeout() handleTimeout(now)   its deadlines: the cores', the handshake's, HTTP/2's idle
-//   shutdown() done(now) abort()       its ending: finish the request in hand (HTTP/2: GOAWAY;
-//                                      HTTP/1.1: 'Connection: close' on a head not yet sent), the
-//                                      layer's goodbye written, then 'done' is true
-//   wantsCall() takeCall() callDone()  a layer's work for the blocking pool, as the Layer says
-// Back-pressure: the bytes it holds to send (the protocol's, the layer's, the wire Chain's, and
-// those taken and not yet confirmed written) pause its reading at the write watermark
-// (http1's or http2's, by the protocol chosen) and resume it below half of it, and HTTP/1.1
-// holds back the next request it has already read while paused, so a peer that pipelines
-// requests and reads nothing is stopped at the watermark and one answer. Kept: HTTP/1.1's one
-// request head (read into again, handed back to the core when the exchange ends) and one
-// response head, the fields' scratch, and the wire Chain, so a kept-alive HTTP/1.1 connection
-// allocates nothing per request after the first (tests/sconnalloc.cone, counted). An HTTP/2
-// request's head moves out whole by 'takeRequest', as may HTTP/1.1's: the owner then lends the core a head again
-// with 'recycleRequest' when its exchange is over (a head not given back is dropped, and the next made anew; HTTP/2's
-// 'recycleRequest' keeps nothing). The core's events are read one at a time;
-// nothing is queued beside the core's own queues. It is tested with no socket (tests/sconn*.cone).
-//
-// HTTP/2. A connection speaks HTTP/1.1 or HTTP/2, chosen once its layer is
-// open, before any request goes on it: over TLS, by what the handshake's
-// ALPN chose (the layer's 'alpn()': "h2" is HTTP/2; "http/1.1", or none,
-// HTTP/1.1; anything else fails the connection at Stage.Tls). Offering h2 is
-// the TLS configs' (tls.ClientConfig's and ServerConfig's 'alpn' lists).
-// Without TLS -- a layer with no handshake, Plain -- HTTP/2 only by prior
-// knowledge: 'h2PriorKnowledge' makes every such connection of the driver's,
-// client and server, speak it from its first byte (never by 'Upgrade: h2c',
-// which RFC 9113 deprecates). 'protocol(conn)' says which, once chosen; a
-// response's head says so too (Version.Http2), and every event of an HTTP/2
-// request carries its stream's id ('e.stream'; 0 on HTTP/1.1). The choice
-// is made once per connection: its record holds http1's core in place, and
-// HTTP/2's beside it once chosen, and the driver branches on that choice
-// where the two differ, the HTTP/1.1 path calling http1 directly
-// (core.cone says why not a trait); the rest of the driver --
-// sockets, layers, gathered sends, timers, sinks -- is the same for both.
-// - Requests: each request on an HTTP/2 connection is a stream of its own,
-//   many at once; the peer's MAX_CONCURRENT_STREAMS bounds those in flight,
-//   and past it up to 'h2MaxWaiting' more wait in the driver's queue for
-//   that connection (one past that is Failed at once, Limit), each going on
-//   as a stream ends. 'isIdle(conn)' is true while the peer allows another
-//   stream; 'takesRequests(conn)' tells a connection whose streams are all in
-//   use (it takes more as they end) from one going away (no request goes on
-//   it). A server's sink gets each stream as a Request, as on HTTP/1.1, its
-//   Done once the send carrying its last frame is done.
-// - Credit: 'release(req, n)' gives the credit back to that request's stream
-//   alone (the connection's comes back as the bytes arrive: http2's
-//   approach), so one slow reader stops only its own stream, at its window
-//   (a share of 'h2.creditBudget', at most 'h2.streamWindow').
-// - Errors: a stream reset fails its request alone, Stage.Http with the
-//   core's error: Reset, or Refused when the peer did not process it
-//   (isRetrySafe). A peer's GOAWAY refuses the streams above its last stream
-//   (the core) and every request in the driver's queue (Refused, unsent), and
-//   no request goes on the connection after it; those below finish. A
-//   connection error fails every request on it.
-// - Ending: 'cancel' resets the stream alone (RST_STREAM CANCEL), in both
-//   roles; a client whose response is whole while its body is still being
-//   sent resets the stream the same way. 'close' sends GOAWAY once the
-//   driver's queue has gone on as streams; the connection closes when those
-//   in flight have ended. A connection with no stream for 'h2IdleTimeout'
-//   (60 s) is closed that way too. Fields HTTP/2 does not carry
-//   (Connection, Keep-Alive, Proxy-Connection, Transfer-Encoding, Upgrade, a
-//   TE other than trailers) are dropped from a head going on HTTP/2, and an
-//   empty scheme is filled in ("https" over TLS, "http" without).
-// - The core's own bounds are 'h2' (http2.Config): its windows, its stream
-//   limit, its watermark ('h2.writeWatermark' is what Writable waits for).
-//   A server connection's send allowance is also the connection's share of the pool (the watermark still
-//   binds), counted over 'ServerConn.queuedCapacity(stream)', which says 0 for an
-//   HTTP/2 stream with nothing of its own queued (so every stream may always queue one piece). The queued
-//   blocks are at most the share plus one block a stream, at most 'h2.maxConcurrentStreams' (row 1187).
-//
-// DIAGNOSTICS. 'stats()' counts connections made, accepted, refused and
-// closed, requests by their final answer, events delivered, and bytes; Done carries the request's Timing (submitted,
-// started on the wire, first byte of the response, ended).
-//
-// MEASURED, release, an i7-13700HX on Windows 11, other work on the machine
-// (examples/load.cone; numbers vary run to run). Every request is a GET
-// answered 200 with 64 bytes, each connection making its requests one after
-// another; latency is from the request being asked for to its Done, so with
-// many connections it is mostly the queue every connection's next request
-// waits in (Little's law: connections / throughput):
-//
-// - One connection, server and client on one thread: 59,000 requests a
-//   second, p50 15 us, p99 20 us. Server on a thread of its own: 35,000 a
-//   second, p50 25 us, p99 65 us (each request crosses threads twice).
-// - 256 connections: one thread 49,000 a second; two threads 92,000 to
-//   101,000 (p50 2.5 ms, p99 3.4 ms).
-// - 1,000 connections: one thread 37,000 to 40,000 a second; two threads
-//   68,000 to 70,000 (p50 14 ms, p99 19 ms).
-// - Memory per idle kept-alive connection, both its ends in one process,
-//   2,000 of them: about 6 KB of private bytes and no buffer (each end
-//   waiting with a zero-byte receive); with idleRecvReady off, 39 KB, 32 KiB
-//   of it the two ends' receive buffers. The kernel's own socket memory is
-//   not in these.
-//
-// Not here yet: happy eyeballs
-// (addresses are tried one after another, not raced); a request's cancel
-// that drains a short response instead of resetting (HTTP/1.1); HTTP/3 (its
-// own driver, over QUIC); HTTP/2's per-stream head and body timeouts (a
-// request's deadline bounds a client's), its PINGs to keep a connection
-// alive, a second connection to an origin when one's streams are all in use
-// (httpclient's pool decides connections), and RFC 9218 priorities; a
-// Request handle (cancel by a group instead); priorities (httpclient's
-// scheduler orders requests before they reach a connection); a response's
-// events delivered to an actor as they come (the actorhttp package gives an
-// actor the whole response).
+//! The httpconn package: HTTP/1.1 and HTTP/2 connections over the completion
+//! loop. It joins http1's and http2's sans-IO cores to real sockets on an
+//! iocore Loop, in both
+//! roles: a CLIENT connection resolves its host on the pool's DNS lane,
+//! connects with ConnectEx by a deadline, sends requests and streams their
+//! responses back; a SERVER listens, accepts with AcceptEx, and runs one
+//! connection per accepted socket, streaming each request to the program
+//! and its response back out. A Driver is the whole of it for one Loop: it
+//! owns every connection's socket, protocol core and records, feeds each
+//! core the bytes that arrived, sends what the core gives, arms the core's
+//! deadline on the loop's timers, and hands each request's events to where
+//! the request said they go. It never waits: the loop's `poll` is still the
+//! one place anything waits, and the driver is told what completed.
+//!
+//! ```cone
+//! mod get;
+//! import collections use List;
+//! import iobuf use *;
+//! import iocore use Loop, forever;
+//! import http use *;
+//! import httpconn use *;
+//!
+//! fn main() {
+//!   var lp = Loop.mustMake();
+//!   var drv = Driver.make(Config.make());
+//!   let conn = drv.connect(&uni lp, "example.com", 80u16, Sink.Here(1u64));
+//!   drv.request(&uni lp, conn, RequestHead.get("/", "example.com"), BodyLength(), Sink.Here(2u64));
+//!   var events = List[Event]();
+//!   var going = true;
+//!   while going {
+//!     drv.poll(&uni lp, forever(), &uni events);    // waits in the loop, and only there
+//!     var k = 0usize;
+//!     while k < events.len() {
+//!       let e = &uni events[k];
+//!       k = k + 1usize;
+//!       if e.kind == EventKind.Response {}          // e.response.status
+//!       else if e.kind == EventKind.Data {drv.release(e.req, e.buf.len());}   // e.buf.view()
+//!       else if e.isTerminal() {going = false;}     // exactly one: Done, Failed,
+//!     }                                             // Cancelled or TimedOut
+//!     events.clear();
+//!   }
+//! }
+//! ```
+//!
+//! ## Reference
+//!
+//! ```text
+//! Driver.make(config)                                         (THE DRIVER)
+//! d.connect(lp, host, port, sink)  d.connectAddr(lp, addr, sink)   (CONNECTIONS)
+//! d.connectWith(lp, host, port, layer, sink)
+//! d.listen(lp, addr, sink)  d.listenWith(lp, addr, make, sink)  d.stopListening(lp, l)
+//! d.localAddr(lp, l)  d.close(lp, conn)  d.abort(lp, conn)
+//! d.isOpen(conn)  d.isIdle(conn)  d.takesRequests(conn)  d.peer(conn)  d.layerInfo(conn)  d.keepAliveOf(lp, conn)
+//! d.protocol(conn)                                                   (HTTP/2)
+//! d.request(lp, conn, head, body, sink)                              (REQUESTS)
+//! d.requestBy(..., deadline)  d.requestIn(..., group, deadline)
+//! d.respond(req, head, body)  d.sendInterim(req, head)  d.sendContinue(req)  (SERVING)
+//! d.sendData(req, buf)  d.finish(req)  d.finishWith(req, trailers)   (BODIES)
+//! d.release(req, n)                                                   (CREDIT)
+//! d.cancel(lp, req)                                                   (CANCEL)
+//! d.poll(lp, until, events)  d.complete(lp, c)  d.pump(lp, events)  d.wakeAt()  (DRIVING)
+//! d.owns(token)  d.upperToken(lp, kind, n)  d.isUpperToken(token)
+//! d.stats()  d.live()  d.abortAll(lp)
+//! Sink.Here(token)                                                   (SINKS)
+//! Event: e.kind e.token e.conn e.req e.stream, and per kind e.peer e.clean e.failure  (EVENTS)
+//!   e.request e.response e.body e.buf e.trailers e.timing;  e.isTerminal()
+//! EventKind: Connected Accepted Closed Settings Request Response Interim Data End
+//!   Writable Done Failed Cancelled TimedOut;  toDebug(k)
+//! Failure: f.stage f.code f.error f.unsent String() <- f               (FAILURES)
+//! Timing: t.submitted t.started t.firstByte t.ended
+//! Layer, Plain, plainLayer(), LayerMaker, PlainMaker                 (LAYERS)
+//! ServerProto, ClientProto: the protocol surface of a server's and a client's connection, what
+//!   ServerConn and ClientConn (TCP) and h3driver's H3Server and H3Client (QUIC) all meet  (PROTOS, protos.cone)
+//! ```
+//!
+//! ## The driver
+//!
+//! One per Loop, driven by the loop's thread, as the loop is.
+//! The program polls the loop as it always does and hands the driver every
+//! completion: `d.complete(lp, &mut c)` says whether it was the driver's (its
+//! token is the driver's: `d.owns(token)`), taking what it needs from it; then
+//! `d.pump(lp, &uni events)` moves every connection the completions touched
+//! as far as it can go and appends the events for this thread (the list is
+//! lent `uni`: nothing else reaches it while the driver's own are moved into
+//! it). A loop that does nothing else uses `d.poll(lp, until, &uni events)`, which does all
+//! three, waiting at most until `until` (and not at all while events are
+//! ready); a completion that is not the driver's is then dropped, counted in
+//! `stats().unclaimed`. A program that also submits its own operations to
+//! the loop must keep its tokens clear of the driver's (the driver's have
+//! the top bit set) and use complete and pump. Several drivers may share a
+//! loop, each completion offered to one after another until one says true:
+//! every live driver has a number of its own in its tokens (at most 1024
+//! drivers alive at once; one more is a panic), so none says true of
+//! another's. A dead driver's number comes round again while the loop may
+//! still answer what it had in flight, so a driver also takes a generation
+//! from its loop (Loop.nextDriverGen, eight bits) at its first connect or
+//! listen and carries it in its tokens: `complete` says false of a token with
+//! another driver's generation. The layer above a driver
+//! (httpclient) submits its own with `upperToken(lp, kind, n)`, tokens in the
+//! driver's space whose completions its `complete` leaves (false), for that
+//! layer to take; its `n` is 40 bits, the driver's generation (taken from
+//! `lp` there if it has none yet) the eight above, and `isUpperToken` is
+//! false of a token with another driver's generation. `wakeAt()` is the latest
+//! instant the program's own poll may wait to: forever, unless the driver has
+//! work ready (now).
+//!
+//! ## Connections
+//!
+//! A client connection is made by 'connect(lp, host, port,
+//! sink)': the host is looked up on iocore's DNS lane (unless it is an IPv4
+//! address written as one, `127.0.0.1`), each address it gives is tried in
+//! turn with ConnectEx, and the whole is bounded by `connectTimeout` from the
+//! call. Requests may be made on it at once: they wait for it. A server
+//! connection is made by `listen`: each connection the listener accepts
+//! (AcceptEx, `acceptDepth` of them outstanding) is a server connection of
+//! its own, its requests going to the listener's sink. Every connection's
+//! life is told to its sink: Connected (a client's) or Accepted (a server's)
+//! first, and EXACTLY ONE Closed last, after every request on it has had its
+//! final answer: `clean` when it ended as HTTP meant it to (keep-alive's end,
+//! an idle timeout, `Connection: close`, `close`), with the failure when it
+//! did not. `close(lp, conn)` lets what was asked of it finish, then closes
+//! it; `abort(lp, conn)` resets it now, every request on it answered
+//! Cancelled. A connection is closed politely: its sending side is shut
+//! (TCP's FIN), and what the peer still sends is read and dropped until it
+//! closes too or `lingerTimeout` passes, so a reset never cuts off a response
+//! the peer has not finished reading. A connection whose peer resets it, or
+//! whose receive or send fails, closes at once.
+//!
+//! ## Keep-alive
+//!
+//! An HTTP/1.1 client connection carries one request at a time
+//! (without pipelining; HTTP/2 carries many, below), and is kept for the next once an exchange ends with
+//! both sides willing; `isIdle(conn)` says it is free. Up to `maxWaiting`
+//! requests may wait on a connection that is busy or still connecting: each
+//! is sent when the one before it has ended, with no round trip through the
+//! program. A request past that bound is answered at once, Failed (stage
+//! Limit). The client above this (httpclient: pools per origin, limits,
+//! retries) decides which connection each request goes on.
+//!
+//! ## Requests
+//!
+//! `request(lp, conn, head, body, sink)` asks for an exchange on a
+//! client connection, its events going to sink. It gets EXACTLY ONE final
+//! answer -- Done, Failed, Cancelled or TimedOut -- and nothing after it
+//! (invariant I1). Before it: Response (the head; Interim for a 1xx before
+//! it), Data (the body's bytes, in order, each an IoBuf the program owns),
+//! then End (the response is whole, with its trailer fields), then Done. A
+//! request with a body (BodyLength sized or unsized) sends it by `sendData`
+//! and `finish` once it is under way: Writable says so. A request that cannot
+//! be made -- the connection closed, failed or a server's; the waiting bound
+//! reached; its group cancelled; its deadline past -- is answered at once,
+//! never sent.
+//!
+//! ## Serving
+//!
+//! A server's sink gets Accepted for each connection, then Request
+//! for each request read (its head and what is known of its body), its Data
+//! and End, and the program answers with `respond(req, head, body)`, then
+//! `sendData` and `finish` for a body. The request's final answer is Done
+//! once the response has gone to the kernel whole, or Failed if the
+//! connection ended first; a server's `cancel` resets the connection (on
+//! HTTP/2, the stream). An HTTP/1.1 server answers one request at a time per
+//! connection; a pipelined one is read when the answer before it is whole.
+//!
+//! ## Expect: 100-continue
+//!
+//! A server that wants a request's body only on its say-so sees `Expect: 100-continue` in the request's head and calls `drv.sendContinue(req)`; `drv.sendInterim(req, head)` sends another 1xx. The client that sent the field may queue its body at once, but the bytes go only when the 100 comes (it sees an `Interim` event), or when the expect timeout, one second unless `Config.protocol` (http1's) says otherwise, passes without one.
+//!
+//! A server that listens on `SocketAddr.localhost(port)` is reached on `127.0.0.1` only (port 0 asks for any free port, and `drv.localAddr(&lp, listener)` says which); `SocketAddr.v4(a, b, c, d, port)` makes any other address. `drv.stopListening(lp, l)` stops one listener and leaves its connections; `drv.abortAll(lp)` aborts every connection and stops every listener.
+//!
+//! ## A server and a client
+//!
+//! The same driver can be a server and a client at once. The program below is a whole server and a client to try it with, on one loop. The server keeps a `Pending` for each request it is reading, since a request's events can interleave with another connection's; at `End` it takes the `Pending` out and routes it; at a final event it forgets one it never answered. (The body is copied out, or the `Pending` moved in whole, before the answer is started, since answering changes the driver and the compiler refuses to lend a string across that.) The client asks three things, one after another on one kept-alive connection, and prints what comes back.
+//!
+//! ```cone
+//! mod server;
+//!
+//! import stdio use *;
+//! import collections use List, String;
+//! import time use Instant, Duration;
+//! import iobuf use *;
+//! import iocore use Loop, SocketAddr, forever;
+//! import http use *;
+//! import httpconn use *;
+//!
+//! const tokServer = 100u64;
+//! const tokConn = 1u64;
+//! const tokReq = 2u64;
+//!
+//! // A request being read: what its head said, and its body so far
+//! struct Pending {
+//!   pub req: ReqId;
+//!   pub method: Method;
+//!   pub target: String;
+//!   pub body: String;
+//! }
+//!
+//! fn find(pending: &List[Pending], req: ReqId) usize {
+//!   var k = 0usize;
+//!   while k < pending.len() {
+//!     if pending[k].req == req {return k;}
+//!     k = k + 1usize;
+//!   }
+//!   pending.len()
+//! }
+//!
+//! // Answer with a body that is a whole text
+//! fn reply(drv: &mut Driver, req: ReqId, status: u16, text: &Array[u8]) {
+//!   var head = ResponseHead.make(status);
+//!   head.headers.add("Content-Type", "text/plain");
+//!   drv.respond(req, head, BodyLength.sized(u64.from(text.len)));
+//!   var buf = IoBuf(text.len + 1usize);
+//!   buf.append(text);
+//!   drv.sendData(req, buf);
+//!   drv.finish(req);
+//! }
+//!
+//! // The routes: a request read whole
+//! fn route(drv: &mut Driver, p: Pending) {
+//!   if p.method == Method.Get && p.target.view() == "/" {
+//!     reply(drv, p.req, 200u16, "Hello from Cone.\n");
+//!   } else if p.method == Method.Post && p.target.view() == "/echo" {
+//!     reply(drv, p.req, 200u16, p.body.view());
+//!   } else {
+//!     reply(drv, p.req, 404u16, "No such page.\n");
+//!   }
+//! }
+//!
+//! // What the server does with one event of its own
+//! fn serve(drv: &mut Driver, pending: &mut List[Pending], e: &mut Event) {
+//!   if e.kind == EventKind.Request {
+//!     pending.push(Pending(e.req, e.request.method, e.request.target.clone(), String()));
+//!   } else if e.kind == EventKind.Data {
+//!     let k = find(pending, e.req);
+//!     if k < pending.len() {(&mut pending[k]).body.appendBytes(e.buf.view());}
+//!     drv.release(e.req, e.buf.len());
+//!   } else if e.kind == EventKind.End {
+//!     let k = find(pending, e.req);
+//!     if k < pending.len() {
+//!       pending.swap(k, pending.len() - 1usize);
+//!       match pending.pop() {
+//!         case let Some(p) {route(drv, p);}
+//!         case is None[Pending] {}
+//!       }
+//!     }
+//!   } else if e.isTerminal() {
+//!     // Done, or the connection failed first: either way, the request is over
+//!     let k = find(pending, e.req);
+//!     if k < pending.len() {
+//!       pending.swap(k, pending.len() - 1usize);
+//!       pending.pop();
+//!     }
+//!   }
+//! }
+//!
+//! // The client's requests, one after another on one kept-alive connection
+//! fn ask(drv: &mut Driver, lp: &uni Loop, conn: ConnId, step: u32) {
+//!   if step == 0u32 {
+//!     drv.request(lp, conn, RequestHead.get("/", "localhost"), BodyLength(), Sink.Here(tokReq));
+//!   } else if step == 1u32 {
+//!     drv.request(lp, conn, RequestHead.get("/nothing", "localhost"), BodyLength(), Sink.Here(tokReq));
+//!   } else {
+//!     drv.request(lp, conn, RequestHead.make("POST", "/echo", "localhost"), BodyLength.sized(12u64),
+//!       Sink.Here(tokReq));
+//!   }
+//! }
+//!
+//! fn main() {
+//!   var lp = Loop.mustMake();
+//!   var drv = Driver.make(Config.make());
+//!
+//!   // Listen on any free port of this machine
+//!   var port = 0u16;
+//!   match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+//!     case let Ok(l) {
+//!       match drv.localAddr(&lp, l) {
+//!         case let Ok(a) {port = a.port();}
+//!         case let Err(e) {}
+//!       }
+//!     }
+//!     case let Err(e) {print <- e;}
+//!   }
+//!
+//!   // A client on the same loop asks it three things
+//!   let conn = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn));
+//!   var step = 0u32;
+//!   ask(&mut drv, &uni lp, conn, step);
+//!   var pending = List[Pending]();
+//!   var events = List[Event]();
+//!   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
+//!   while step < 3u32 && Instant.now() < giveUp {
+//!     drv.poll(&uni lp, giveUp, &uni events);
+//!     var k = 0usize;
+//!     while k < events.len() {
+//!       let e = &mut events[k];
+//!       k = k + 1usize;
+//!       if e.token == tokServer {
+//!         serve(&mut drv, &mut pending, e);
+//!       } else if e.token == tokReq {
+//!         if e.kind == EventKind.Response {
+//!           printUInt(u64.from(e.response.status));
+//!           printStr(" ");
+//!           printStr(reasonPhrase(e.response.status));
+//!           printStr(": ");
+//!         } else if e.kind == EventKind.Data {
+//!           printStr(e.buf.view() as &str);
+//!           drv.release(e.req, e.buf.len());
+//!         } else if e.kind == EventKind.Writable {
+//!           var buf = IoBuf(16usize);
+//!           buf.append("hello, Cone\n");
+//!           drv.sendData(e.req, buf);
+//!           drv.finish(e.req);
+//!         } else if e.isTerminal() {
+//!           step = step + 1u32;
+//!           if step < 3u32 {ask(&mut drv, &uni lp, conn, step);}
+//!         }
+//!       }
+//!     }
+//!     events.clear();
+//!   }
+//!   drv.abortAll(&uni lp);
+//! }
+//! ```
+//!
+//! Output:
+//!
+//! ```text
+//! 200 OK: Hello from Cone.
+//! 404 Not Found: No such page.
+//! 200 OK: hello, Cone
+//! ```
+//!
+//! ## Streaming a body
+//!
+//! A body is never gathered whole, in either direction. A server sends one a piece at a time with `sendData`, which takes the buffer (`None` comes back) or hands it back, `Some(buf)`, when the connection already has a watermark's worth waiting to go out. A `Writable` event then says there is room again. The same holds for a client sending a request body. In the other direction, a body the program receives is on loan: `drv.release(req, n)` says it is done with `n` bytes, and once `bodyWindow` bytes (256 KiB) are out unreleased the driver stops reading and TCP's own flow control holds the peer.
+//!
+//! An unknown length is sent with `BodyLength.unsized()`, which HTTP/1.1 writes in the chunked coding, and `finishWith(req, trailers)` ends it with trailer fields.
+//!
+//! The server below sends 1 MiB in 64 KiB pieces, stopping when a piece is refused, and the client checks every byte. Its main loop is the previous program's, with these two parts changed:
+//!
+//! ```text
+//! // A response going out: how much of it has been sent
+//! struct Sending {
+//!   pub req: ReqId;
+//!   pub sent: usize;
+//!   pub active: bool;
+//! }
+//!
+//! // Send as many pieces as the connection takes now; finish when all are gone
+//! fn sendPieces(drv: &mut Driver, s: &mut Sending) {
+//!   while s.sent < total {
+//!     var buf = IoBuf(piece);
+//!     let room = buf.spare();
+//!     var i = 0usize;
+//!     while i < piece {
+//!       room[i] = u8.from((s.sent + i) % 251usize);
+//!       i = i + 1usize;
+//!     }
+//!     buf.setLen(piece);
+//!     match drv.sendData(s.req, buf) {
+//!       case is None[IoBuf] {s.sent = s.sent + piece;}     // taken
+//!       else {return;}                                      // refused: wait for Writable
+//!     }
+//!   }
+//!   drv.finish(s.req);
+//!   s.active = false;
+//! }
+//!
+//! // ... in the loop over the events, for the server's:
+//! if e.kind == EventKind.End {
+//!   // The request is read; answer with a body of known length, sent as the connection takes it
+//!   drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(total)));
+//!   out.req = e.req;
+//!   out.active = true;
+//!   sendPieces(&mut drv, &mut out);
+//! } else if e.kind == EventKind.Writable && out.active {
+//!   writable = writable + 1u32;
+//!   sendPieces(&mut drv, &mut out);
+//! }
+//! ```
+//!
+//! The program prints (`total` is 1048576 and `piece` 65536):
+//!
+//! ```text
+//! 1048576 bytes received, 0 wrong; the server was told to wait at least once
+//! ```
+//!
+//! ## Sinks
+//!
+//! Where events go, and the token they carry back (plain data the
+//! driver never reads, as iocore's targets are). Sink.Here(token): to this
+//! thread, appended by pump or poll; a program that wants them on another
+//! thread sends them there itself. An actor
+//! is not a sink: the actorhttp package gives each connection to an actor of its own, and answers an actor's
+//! awaited request with the whole response.
+//!
+//! CREDIT (invariant I9: bounded memory). A connection reads only while its
+//! core has room (`recvSize` at a time, one receive outstanding), and a
+//! response body's bytes are on loan to the program until it says it is done
+//! with them: `release(req, n)` for events delivered Here -- the credit is
+//! the connection's, so bytes released after the request's Done still count
+//! -- (the core pauses
+//! once `bodyWindow` bytes are out unreleased, the driver stops reading, and
+//! TCP holds the peer). Sending is bounded
+//! by the core's watermark: `sendData` hands a buffer back, refused, when it
+//! is reached, and Writable comes when there is room again. Nothing queues
+//! without a bound: requests wait `maxWaiting` deep, connections are at most
+//! `maxConnections` (an accept past it is not made), sends `sendDepth` deep
+//! (each a gathered send of what the core had ready, at most 64 buffers and
+//! 256 KiB), and a connection holds a receive buffer only while it reads a message (a
+//! client's response, a server's request body): otherwise, idle or answering,
+//! it waits with a zero-byte receive and pins no buffer (`idleRecvReady`).
+//! The same credit stops the layer's output: the driver takes a buffer from the
+//! layer (`plainOut`) only while the core's credit holds the most a layer gives
+//! (a TLS record's 16 KiB of plaintext, or `recvSize` if more), since a TLS
+//! session cannot say a record's size before it is read out and the core panics
+//! when handed more than its credit. What is left stays in the layer, and the
+//! driver feeds again when the credit has grown (a release, or the core's own
+//! use of its input); the peer's end is fed only once the layer's `peerEnded`
+//! says every byte was taken.
+//!
+//! ## Stopping an upload
+//!
+//! A server that answers whole before reading the request's body calls
+//! `stopBody(req)`: over HTTP/2 the stream is reset with NO_ERROR (RFC 9113 section 8.1), so the client stops
+//! sending; over HTTP/1.1 it does nothing (the connection closes after the answer). The core does not do
+//! it by itself: a program using httpconn directly that does not want the upload calls it.
+//!
+//! ## Cancel and deadlines
+//!
+//! The cancellation contract is iocore's. 'cancel(lp,
+//! req)' asks a request to end: still waiting, it is taken out and answered
+//! Cancelled; under way, HTTP/1.1's only way to stop it is to end the
+//! connection, so the connection is reset, the request answered Cancelled
+//! and any waiting behind it Failed, unsent (HTTP/2 resets the stream alone). `requestBy` gives a deadline, an
+//! absolute Instant (never a duration, I6): the request is answered TimedOut
+//! then, the same way. `requestIn` puts it in an iocore CancelGroup as well,
+//! whose cancel -- from any thread -- cancels it, and whose deadline it
+//! inherits as the tighter. The driver watches each such request with one
+//! iocore timer in its group, so the group's cancel wakes the loop. A
+//! connection's own deadlines are its core's (head, body, idle, expect:
+//! http1's Config; HTTP/2's SETTINGS acknowledgement, and h2IdleTimeout),
+//! connectTimeout, and handshakeTimeout: a layer (TLS) not
+//! open that long after the TCP connection is made or accepted fails the
+//! connection (Stage.Tls, TimedOut), so a peer that takes the connection
+//! and stalls the handshake is let go before the head timeout would.
+//!
+//! ## Keepalive
+//!
+//! Every socket, once connected or accepted, has TCP keepalive set
+//! from `keepAlive` (iocore's KeepAlive: 15 s idle, a probe every 15 s, 3
+//! unanswered, and on Linux TCP_USER_TIMEOUT 30 s), so a peer that vanished
+//! is found in under a minute rather than the OS's two hours; `keepAliveOf`
+//! reads it back.
+//!
+//! ## Failures
+//!
+//! A Failed answer, and a Closed that is not clean, carry a
+//! Failure: the stage it failed at (Resolve, Connect, Read, Write, Http --
+//! the core refused what came, or its deadline passed -- Tls, the
+//! connection's layer failed: a handshake refused, a certificate, a record --
+//! Closed, Limit); the system's own number when the OS gave one (Windows'
+//! error number, or the errno on Linux: a peer's reset reads as
+//! ERROR_NETNAME_DELETED, 64, or ECONNRESET, 104, which iocore's
+//! IoError(code).kind() sorts as ConnectionReset on both; the OS's
+//! certificate verifier refusing, its own number, Windows' CERT_E_UNTRUSTEDROOT
+//! and its kin or OpenSSL's verify result, which tls's certErrorKind reads as
+//! a kind); an http.HttpError (its kind,
+//! detail, and `noResponse`, no byte of a response arrived); and `unsent`,
+//! no byte of the request reached the socket (a layer's own bytes, a TLS
+//! handshake's, are not the request's). A request may be retried on
+//! another connection when unsent, or when idempotent and noResponse: the
+//! client layer's decision (invariant I21), which these two say exactly.
+//!
+//! `toText` joins a failure's parts as the stage, the kind, then the system's number and its words, for example `connect: closed: ... (connection refused, OS error 10061: ...)`. A `Tls` stage's words already hold the certificate verifier's number and text. The error kind of a number is `IoError(code).kind()`; a certificate verifier's number is read as a `TlsErrorKind` by `tls.certErrorKind(code)`, the same on both systems.
+//!
+//! LAYERS: the seam for TLS. Between the socket and the protocol core is a
+//! byte-stream layer, a Layer: the bytes that came off the wire go in by
+//! `wireIn`, the protocol's bytes come out by `plainOut`; the protocol's
+//! bytes to send go in by `plainIn`, the wire's come out by `wireOut`. Plain
+//! passes them through untouched, moving each buffer whole (no copy); a TLS
+//! session, sans-IO, is the same shape with a handshake and records inside
+//! it: the tls package's Stream, which slots in per connection
+//! (`connectWith`; `listenWith` and a LayerMaker, the program's, making one
+//! for each connection accepted) with no change to the driver: a Layer is a
+//! trait, a connection holds it behind an owning virtual reference, and a
+//! type complies by having its methods, so httpconn imports no TLS. A layer
+//! may need work done that could block -- a TLS session's certificate check
+//! by the OS, which may fetch over the network -- and hands it to the driver
+//! (`wantsCall`, `takeCall`), which runs it on iocore's blocking pool, one at
+//! a time, and gives the layer its answer (`callDone`); a connection that
+//! ends meanwhile cancels it, and its late answer is dropped. A layer that
+//! fails (`failed`, `failureCode`, `failureText`) closes its connection,
+//! every request on it Failed at Stage.Tls; `layerInfo(conn)` is what the
+//! layer says of itself (`describe`), and its `alpn()` the protocol its
+//! handshake chose (below).
+//!
+//! ## The client connection
+//!
+//! `ClientConn` (clientconn.cone) is ServerConn's other half, one client
+//! connection as one value, sans-I/O: the same layer, protocol choice, wire Chain, back-pressure and
+//! deadlines, and a request side instead of a response side. The caller tracks which request is on
+//! which stream (HTTP/1.1's is 0):
+//! ```text
+//! room()  request(head, body, now)   how many requests it takes now (HTTP/1.1: one when its exchange is
+//!                                    over; HTTP/2: the peer's stream limit less the open streams; none after
+//!                                    GOAWAY, shutdown or failure), and one begun: its stream
+//! sendData finish writeRoom release  a request body's bytes and end; the response body's credit given back
+//! cancel(stream)                     a request given up: HTTP/2 resets the stream, HTTP/1.1 ends the connection
+//! next(now)                          a ClientEvent: Response, Interim, Data, End, Reset, GoAway, Closed, Nothing
+//! isIdle() liveStreams() peerStreams()   what is on it
+//! ```
+//! The rest (readRoom, wireIn, fill, takeWire, wireSent, pollTimeout, handleTimeout, shutdown, done, abort,
+//! wantsCall, takeCall, callDone) is the server's (tests/clientconn.cone).
+//!
+//! ## The server connection
+//!
+//! `ServerConn` (serverconn.cone) is one server
+//! connection as one value, sans-I/O, with no tables behind it: an optional
+//! layer (None is plain), the protocol chosen once the layer is open (as
+//! HTTP/2, below, says), and everything between the bytes and the program's
+//! requests. The owner of the socket (the Driver does not use it yet) makes it
+//! with the config, the layer and the time, and calls it with the time:
+//! ```text
+//! readRoom()  wireIn(buf, now)       the wire bytes it takes now (0: reading paused), and bytes in
+//! next(now)                          a ServerEvent: Request, Data, End, Reset, Closed, Nothing
+//! request() takeRequest()            the request's head: kept in the connection, or moved out
+//! response() respond(stream, body)   the answer: its head written into the kept one, and sent
+//! sendData finish release stopBody sendInterim sendContinue writeRoom   (as the Driver's, by stream)
+//! sendCredit(stream) heldToSend()    HTTP/2: the bytes the peer's windows take now, and the pool's bytes the
+//!                                    response bytes on their way out hold. A program that cuts its body into pieces
+//!                                    no longer than sendCredit queues nothing the peer has not asked for; sendData
+//!                                    hands a buffer back, for a stream that holds bytes already, while a window is
+//!                                    used up or the server-wide send share (sendshare) cannot take them, whatever the peer's
+//!                                    windows. HTTP/1.1: no bound from sendCredit
+//! reset(stream, processed)           a response that cannot be sent: HTTP/2 resets the stream (REFUSED_STREAM, or
+//!                                    INTERNAL_ERROR when 'processed': the program has had the request), HTTP/1.1 aborts
+//! fill(now) takeWire(chain) wireSent(n)   the output to the socket: gathered into a Chain the
+//!                                    connection keeps, taken, and confirmed written. A layer that fails in
+//!                                    'fill' (a TLS stream refused its wire buffer) is in 'failureOf()'
+//!                                    after it: the owner asks, and ends the connection in that turn if
+//!                                    'done' was not true, since no byte may ever come to say it. HTTP/2
+//!                                    itself may also fail in 'fill' (no buffer for its frames): an owner
+//!                                    whose 'fill' gave nothing asks 'next' again for what it says
+//! pollTimeout() handleTimeout(now)   its deadlines: the cores', the handshake's, HTTP/2's idle
+//! shutdown() done(now) abort()       its ending: finish the request in hand (HTTP/2: GOAWAY;
+//!                                    HTTP/1.1: 'Connection: close' on a head not yet sent), the
+//!                                    layer's goodbye written, then 'done' is true
+//! wantsCall() takeCall() callDone()  a layer's work for the blocking pool, as the Layer says
+//! ```
+//! Back-pressure: the bytes it holds to send (the protocol's, the layer's, the wire Chain's, and
+//! those taken and not yet confirmed written) pause its reading at the write watermark
+//! (http1's or http2's, by the protocol chosen) and resume it below half of it, and HTTP/1.1
+//! holds back the next request it has already read while paused, so a peer that pipelines
+//! requests and reads nothing is stopped at the watermark and one answer. Kept: HTTP/1.1's one
+//! request head (read into again, handed back to the core when the exchange ends) and one
+//! response head, the fields' scratch, and the wire Chain, so a kept-alive HTTP/1.1 connection
+//! allocates nothing per request after the first (tests/sconnalloc.cone, counted). An HTTP/2
+//! request's head moves out whole by `takeRequest`, as may HTTP/1.1's: the owner then lends the core a head again
+//! with `recycleRequest` when its exchange is over (a head not given back is dropped, and the next made anew; HTTP/2's
+//! `recycleRequest` keeps nothing). The core's events are read one at a time;
+//! nothing is queued beside the core's own queues. It is tested with no socket (tests/sconn*.cone).
+//!
+//! ## Http/2
+//!
+//! A connection speaks HTTP/1.1 or HTTP/2, chosen once its layer is
+//! open, before any request goes on it: over TLS, by what the handshake's
+//! ALPN chose (the layer's `alpn()`: "h2" is HTTP/2; "http/1.1", or none,
+//! HTTP/1.1; anything else fails the connection at Stage.Tls). Offering h2 is
+//! the TLS configs' (tls.ClientConfig's and ServerConfig's `alpn` lists).
+//! Without TLS -- a layer with no handshake, Plain -- HTTP/2 only by prior
+//! knowledge: `h2PriorKnowledge` makes every such connection of the driver's,
+//! client and server, speak it from its first byte (never by `Upgrade: h2c`,
+//! which RFC 9113 deprecates). `protocol(conn)` says which, once chosen; a
+//! response's head says so too (Version.Http2), and every event of an HTTP/2
+//! request carries its stream's id (`e.stream`; 0 on HTTP/1.1). The choice
+//! is made once per connection: its record holds http1's core in place, and
+//! HTTP/2's beside it once chosen, and the driver branches on that choice
+//! where the two differ, the HTTP/1.1 path calling http1 directly
+//! (core.cone says why not a trait); the rest of the driver --
+//! sockets, layers, gathered sends, timers, sinks -- is the same for both.
+//! - Requests: each request on an HTTP/2 connection is a stream of its own,
+//!   many at once; the peer's MAX_CONCURRENT_STREAMS bounds those in flight,
+//!   and past it up to 'h2MaxWaiting' more wait in the driver's queue for
+//!   that connection (one past that is Failed at once, Limit), each going on
+//!   as a stream ends. 'isIdle(conn)' is true while the peer allows another
+//!   stream; 'takesRequests(conn)' tells a connection whose streams are all in
+//!   use (it takes more as they end) from one going away (no request goes on
+//!   it). A server's sink gets each stream as a Request, as on HTTP/1.1, its
+//!   Done once the send carrying its last frame is done.
+//! - Credit: `release(req, n)` gives the credit back to that request's stream
+//!   alone (the connection's comes back as the bytes arrive: http2's
+//!   approach), so one slow reader stops only its own stream, at its window
+//!   (a share of 'h2.creditBudget', at most 'h2.streamWindow').
+//! - Errors: a stream reset fails its request alone, Stage.Http with the
+//!   core's error: Reset, or Refused when the peer did not process it
+//!   (isRetrySafe). A peer's GOAWAY refuses the streams above its last stream
+//!   (the core) and every request in the driver's queue (Refused, unsent), and
+//!   no request goes on the connection after it; those below finish. A
+//!   connection error fails every request on it.
+//! - Ending: `cancel` resets the stream alone (RST_STREAM CANCEL), in both
+//!   roles; a client whose response is whole while its body is still being
+//!   sent resets the stream the same way. 'close' sends GOAWAY once the
+//!   driver's queue has gone on as streams; the connection closes when those
+//!   in flight have ended. A connection with no stream for 'h2IdleTimeout'
+//!   (60 s) is closed that way too. Fields HTTP/2 does not carry
+//!   (Connection, Keep-Alive, Proxy-Connection, Transfer-Encoding, Upgrade, a
+//!   TE other than trailers) are dropped from a head going on HTTP/2, and an
+//!   empty scheme is filled in ("https" over TLS, "http" without).
+//! - The core's own bounds are `h2` (http2.Config): its windows, its stream
+//!   limit, its watermark ('h2.writeWatermark' is what Writable waits for).
+//!   A server connection's send allowance is also the connection's share of the pool (the watermark still
+//!   binds), counted over 'ServerConn.queuedCapacity(stream)', which says 0 for an
+//!   HTTP/2 stream with nothing of its own queued (so every stream may always queue one piece). The queued
+//!   blocks are at most the share plus one block a stream, at most 'h2.maxConcurrentStreams'.
+//!
+//! ## Configuration
+//!
+//! `Config.make()` gives the defaults, each a public field to change:
+//!
+//! ```text
+//! protocol         http1.Config: the bounds and timeouts of HTTP/1.1
+//! connectTimeout   10 s: the whole of a client connection's lookup and connect
+//! recvSize         16 KiB: each receive's buffer
+//! sendDepth        4 sends in flight per connection
+//! maxConnections   10,000: an accept past it is not made
+//! maxWaiting       1: requests that may wait on a busy HTTP/1.1 connection
+//! lingerTimeout    2 s: a closing connection sends its FIN and waits that long for the peer's
+//! acceptDepth      4 accepts outstanding per listener
+//! idleRecvReady    true: an idle connection waits with a zero-byte receive and pins no buffer
+//! ```
+//!
+//! ## Diagnostics
+//!
+//! `stats()` counts connections made, accepted, refused and
+//! closed, requests by their final answer, events delivered, and bytes; Done carries the request's Timing (submitted,
+//! started on the wire, first byte of the response, ended).
+//!
+//! MEASURED, release, an i7-13700HX on Windows 11, other work on the machine
+//! (examples/load.cone; numbers vary run to run). Every request is a GET
+//! answered 200 with 64 bytes, each connection making its requests one after
+//! another; latency is from the request being asked for to its Done, so with
+//! many connections it is mostly the queue every connection's next request
+//! waits in (Little's law: connections / throughput):
+//!
+//! - One connection, server and client on one thread: 59,000 requests a
+//!   second, p50 15 us, p99 20 us. Server on a thread of its own: 35,000 a
+//!   second, p50 25 us, p99 65 us (each request crosses threads twice).
+//! - 256 connections: one thread 49,000 a second; two threads 92,000 to
+//!   101,000 (p50 2.5 ms, p99 3.4 ms).
+//! - 1,000 connections: one thread 37,000 to 40,000 a second; two threads
+//!   68,000 to 70,000 (p50 14 ms, p99 19 ms).
+//! - Memory per idle kept-alive connection, both its ends in one process,
+//!   2,000 of them: about 6 KB of private bytes and no buffer (each end
+//!   waiting with a zero-byte receive); with idleRecvReady off, 39 KB, 32 KiB
+//!   of it the two ends' receive buffers. The kernel's own socket memory is
+//!   not in these.
+//!
+//! Not here yet: happy eyeballs
+//! (addresses are tried one after another, not raced); a request's cancel
+//! that drains a short response instead of resetting (HTTP/1.1); HTTP/3 (its
+//! own driver, over QUIC); HTTP/2's per-stream head and body timeouts (a
+//! request's deadline bounds a client's), its PINGs to keep a connection
+//! alive, a second connection to an origin when one's streams are all in use
+//! (httpclient's pool decides connections), and RFC 9218 priorities; a
+//! Request handle (cancel by a group instead); priorities (httpclient's
+//! scheduler orders requests before they reach a connection); a response's
+//! events delivered to an actor as they come (the actorhttp package gives an
+//! actor the whole response).
+// The per-stream queued-capacity rule in the guide above: row 1187.
 
 mod httpconn;
 
@@ -464,40 +744,54 @@ const noEntry = 4294967295u32;
 // Ids
 // ---------------------------------------------------------------------------
 
-// A connection: an entry of its driver's table and which of its occupants
-// it was, so an id kept after the connection closed names nothing
+/// A connection: an entry of its driver's table and which of its occupants
+/// it was, so an id kept after the connection closed names nothing.
 pub struct ConnId is Eq {
   index: u32;
   gen: u32;
 
+  /// None.
   pub fn none() ConnId {ConnId(noEntry, 0u32)}
+  /// Whether it is none.
   pub fn isNone(self) bool {gen == 0u32}
+  /// Number.
   pub fn number(self) u64 {(u64.from(gen) << 32u64) | u64.from(index)}
+  /// ==.
   pub fn `==`(self: &, o: &ConnId) bool {index == o.index && gen == o.gen}
+  /// !=.
   pub fn `!=`(self, o: ConnId) bool {index != o.index || gen != o.gen}
 }
 
-// A request, and the connection it is on
+/// A request, and the connection it is on.
 pub struct ReqId is Eq {
   conn: ConnId;
   index: u32;
   gen: u32;
 
+  /// None.
   pub fn none() ReqId {ReqId(ConnId.none(), noEntry, 0u32)}
+  /// Whether it is none.
   pub fn isNone(self) bool {gen == 0u32}
+  /// Conn id.
   pub fn connId(self) ConnId {conn}
+  /// Number.
   pub fn number(self) u64 {(u64.from(gen) << 32u64) | u64.from(index)}
+  /// ==.
   pub fn `==`(self: &, o: &ReqId) bool {index == o.index && gen == o.gen && conn == o.conn}
+  /// !=.
   pub fn `!=`(self, o: ReqId) bool {index != o.index || gen != o.gen || conn != o.conn}
 }
 
-// A listening socket
+/// A listening socket.
 pub struct ListenerId is Eq {
   index: u32;
   gen: u32;
 
+  /// None.
   pub fn none() ListenerId {ListenerId(noEntry, 0u32)}
+  /// Whether it is none.
   pub fn isNone(self) bool {gen == 0u32}
+  /// ==.
   pub fn `==`(self: &, o: &ListenerId) bool {index == o.index && gen == o.gen}
 }
 
@@ -519,32 +813,51 @@ fn bufferFor(size: usize) usize {
   largestClass
 }
 
-// A driver's bounds and timeouts (see the package's header). Every
-// HTTP/1.1 connection's core takes 'protocol', http1's own Config; every
-// HTTP/2 connection's 'h2', http2's (see HTTP/2)
+/// A driver's bounds and timeouts (see the package guide). Every
+/// HTTP/1.1 connection's core takes `protocol`, http1's own Config; every
+/// HTTP/2 connection's `h2`, http2's (see HTTP/2)
 pub struct Config {
+  /// The bounds and timeouts every HTTP/1.1 connection's core takes.
   pub protocol: http1.Config;
+  /// The bounds and timeouts every HTTP/2 connection's core takes.
   pub h2: http2.Config;
-  pub h2PriorKnowledge: bool;     // a connection with no handshake (no TLS) speaks HTTP/2, both roles
-  pub h2MaxWaiting: u32;          // an HTTP/2 connection's requests waiting past the peer's stream limit
-  pub h2IdleTimeout: Duration;    // an HTTP/2 connection with no stream that long is shut down (GOAWAY)
-  pub connectTimeout: Duration;   // a client connection's lookup and connect, from the call
-  pub handshakeTimeout: Duration; // its layer's handshake (TLS), from the TCP connection
-  pub keepAlive: KeepAlive;       // TCP keepalive on every socket (KeepAlive.off() for none)
-  pub recvSize: usize;            // each receive's buffer
-  pub sendDepth: u32;             // sends in flight per connection
-  pub maxConnections: u32;        // connections the driver holds at once
-  pub sendStall: Duration;        // a server connection holding bytes to send whose send side has not moved this long is closed (row 1089)
-  pub maxWaiting: u32;            // requests waiting on a busy or connecting connection
-  pub lingerTimeout: Duration;    // after its FIN, how long a closing connection waits for the peer's
-  pub acceptDepth: u32;           // accepts outstanding per listener
-  pub idleRecvReady: bool;        // an idle connection waits with a zero-byte receive
+  /// A connection with no handshake (no TLS) speaks HTTP/2, both roles.
+  pub h2PriorKnowledge: bool;
+  /// An HTTP/2 connection's requests waiting past the peer's stream limit.
+  pub h2MaxWaiting: u32;
+  /// An HTTP/2 connection with no stream that long is shut down (GOAWAY)
+  pub h2IdleTimeout: Duration;
+  /// A client connection's lookup and connect, from the call.
+  pub connectTimeout: Duration;
+  /// Its layer's handshake (TLS), from the TCP connection.
+  pub handshakeTimeout: Duration;
+  /// TCP keepalive on every socket (KeepAlive.off() for none)
+  pub keepAlive: KeepAlive;
+  /// Each receive's buffer.
+  pub recvSize: usize;
+  /// Sends in flight per connection.
+  pub sendDepth: u32;
+  /// Connections the driver holds at once.
+  pub maxConnections: u32;
+  // (row 1089)
+  /// A server connection holding bytes to send whose send side has not moved this long is closed.
+  pub sendStall: Duration;
+  /// Requests waiting on a busy or connecting connection.
+  pub maxWaiting: u32;
+  /// After its FIN, how long a closing connection waits for the peer's.
+  pub lingerTimeout: Duration;
+  /// Accepts outstanding per listener.
+  pub acceptDepth: u32;
+  /// An idle connection waits with a zero-byte receive.
+  pub idleRecvReady: bool;
 
-  // The size of each receive's buffer for a connection speaking HTTP/2 (speaksH2) or HTTP/1.1: 'recvSize', but never
-  // more than the protocol core can hold unparsed ('maxBuffered') beyond the most it may keep unparsed between
-  // receives: an HTTP/1.1 head, or a partial HTTP/2 frame. A receive is made only when the core has credit for all of
-  // it, so a larger one would wait for credit the core never has (row 1107), and one that left no room for that
-  // residue would wait for the residue to go, which it does only when more bytes come
+  /// The size of each receive's buffer for a connection speaking HTTP/2 (speaksH2) or HTTP/1.1: `recvSize`, but never
+  /// more than the protocol core can hold unparsed (`maxBuffered`) beyond the most it may keep unparsed between
+  /// receives: an HTTP/1.1 head, or a partial HTTP/2 frame.
+  ///
+  /// A receive is made only when the core has credit for all of
+  /// it, so a larger one would wait for credit the core never has, and one that left no room for that
+  /// residue would wait for the residue to go, which it does only when more bytes come.
   pub fn recvFor(self: &, speaksH2: bool) usize {
     var held = 0usize;
     var residue = 0usize;
@@ -571,7 +884,7 @@ pub struct Config {
     fit
   }
 
-  // The defaults
+  /// The defaults: 10 s to connect and to handshake, 60 s for an idle HTTP/2 connection, 30 s send stall.
   pub fn make() Config {
     Config(protocol: http1.Config.make(), h2: http2.Config.make(), h2PriorKnowledge: false,
       h2MaxWaiting: 100u32, h2IdleTimeout: Duration.fromSeconds(60i64),
@@ -587,9 +900,10 @@ pub struct Config {
 // Failures and timing
 // ---------------------------------------------------------------------------
 
-// Where a connection or a request failed
+/// Where a connection or a request failed.
 pub enum Stage {
-  Resolve,       // looking the host up
+  /// Looking the host up.
+  Resolve,
   Connect,       // connecting to it
   Read,          // a receive failed: the connection was reset, or broke
   Write,         // a send failed
@@ -598,7 +912,7 @@ pub enum Stage {
   Closed,        // the connection closed, or was reset, before the request could finish
   Limit;         // a bound refused it
 
-  // The stage's name, in lower case: 'connect'
+  /// The stage's name, in lower case: `connect`
   pub fn toText(self: &, out: &uni TextOut) {
     let s = *self;
     out <- if s == Stage.Resolve {"resolve"}
@@ -612,31 +926,39 @@ pub enum Stage {
   }
 }
 
-// Why a request or a connection failed (see the package's header, FAILURES)
+/// Why a request or a connection failed (see the package guide, FAILURES)
 pub struct Failure is Error {
+  /// Where it failed: looking up, connecting, reading, writing, in the HTTP core, in the TLS layer, closed early, or at a bound.
   pub stage: Stage;
-  pub code: u32;           // the system's own number (Windows' error, the errno on Linux), or 0
-  pub error: HttpError;    // its kind, detail, code, scope and noResponse
-  pub unsent: bool;        // no byte of the request reached the socket
+  /// The system's own number (Windows' error, the errno on Linux), or 0.
+  pub code: u32;
+  /// Its kind, detail, code, scope and noResponse.
+  pub error: HttpError;
+  /// No byte of the request reached the socket.
+  pub unsent: bool;
 
+  /// Makes a new Failure.
   pub fn make(stage: Stage, code: u32, kind: ErrorKind, detail: &str) Failure {
     Failure(stage, code, HttpError.make(kind, 0u16, detail), false)
   }
 
-  // Nothing: a connection that has not failed
+  /// Nothing: a connection that has not failed.
   pub fn none() Failure {Failure(Stage.Closed, 0u32, HttpError(), false)}
 
+  /// Clone.
   pub fn clone(self: &) Failure {
     let e = HttpError(error.kind, error.status, error.noResponse, error.detail.clone(), error.code, error.scope);
     Failure(stage, code, e, unsent)
   }
 
-  // 'connect: timed out: no connection within connectTimeout'; with the
-  // system's failure when there is one, its kind, number and text:
-  // 'connect: closed: the connection could not be made (connection refused,
-  // OS error 10061: No connection could be made ...)'. A Tls stage's
-  // number is its certificate verifier's, whose words (the OS's text and
-  // number) the layer's failureText holds already
+  /// `connect: timed out: no connection within connectTimeout`; with the
+  /// system's failure when there is one, its kind, number and text:
+  /// 'connect: closed: the connection could not be made (connection refused,
+  /// OS error 10061: No connection could be made ...)'.
+  ///
+  /// A Tls stage's
+  /// number is its certificate verifier's, whose words (the OS's text and
+  /// number) the layer's failureText holds already.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- stage, ": ", error;
     if code != 0u32 && stage != Stage.Tls {
@@ -645,13 +967,18 @@ pub struct Failure is Error {
   }
 }
 
-// When a request reached each point: zero where it did not
+/// When a request reached each point: zero where it did not.
 pub struct Timing {
-  pub submitted: Instant;  // asked for
-  pub started: Instant;    // handed to the connection's core: its bytes on their way
-  pub firstByte: Instant;  // its response's head arrived
-  pub ended: Instant;      // its final answer
+  /// Asked for.
+  pub submitted: Instant;
+  /// Handed to the connection's core: its bytes on their way.
+  pub started: Instant;
+  /// Its response's head arrived.
+  pub firstByte: Instant;
+  /// Its final answer.
+  pub ended: Instant;
 
+  /// Zero.
   pub fn zero() Timing {Timing(Instant(), Instant(), Instant(), Instant())}
 }
 
@@ -659,20 +986,23 @@ pub struct Timing {
 // Sinks and events
 // ---------------------------------------------------------------------------
 
-// Where events go, and the token they carry back (see the package's
-// header, SINKS)
+/// Where events go, and the token they carry back (see the package's
+/// header, SINKS)
 pub enum Sink {
+  /// A number the program chooses, which comes back in the `token` of every event sent to this sink.
   pub token: u64;
+  /// The sink is the program itself, here in the driver's event list.
   pub struct Here {}
 }
 
 // A second sink to the same place
 fn copySink(s: &mut Sink) Sink {Sink.Here(s.token)}
 
-// What an event says happened (see the package's header, CONNECTIONS,
-// REQUESTS, SERVING)
+/// What an event says happened (see the package guide, CONNECTIONS,
+/// REQUESTS, SERVING)
 pub enum EventKind {
-  Connected,     // a client connection is made: peer
+  /// A client connection is made: peer.
+  Connected,
   Accepted,      // a server connection is accepted: listener, peer
   Closed,        // a connection has ended, its last event: clean, failure
   Settings,      // a client's HTTP/2 connection: the peer's stream limit changed (its SETTINGS), so room for more requests, or fewer
@@ -688,27 +1018,42 @@ pub enum EventKind {
   TimedOut      // FINAL
 }
 
-// What happened: its kind, and the fields that kind fills (the rest are
-// empty). A struct, as iocore's Completion is, so a program reads it in
-// place in its list, with no swap to narrow it
+/// What happened: its kind, and the fields that kind fills (the rest are
+/// empty). A struct, as iocore's Completion is, so a program reads it in
+/// place in its list, with no swap to narrow it.
 pub struct Event {
+  /// What happened; it says which of the other fields are filled.
   pub kind: EventKind;
-  pub token: u64;             // its sink's token
-  pub conn: ConnId;           // the connection it is about
-  pub req: ReqId;             // the request it is about, or ReqId.none()
-  pub stream: u32;            // HTTP/2: the request's stream; 0 on HTTP/1.1, and for a connection's events
-  pub listener: ListenerId;   // Accepted: the listener
-  pub peer: SocketAddr;       // Connected, Accepted: the other end
-  pub clean: bool;            // Closed: it ended as HTTP meant it to
-  pub failure: Failure;       // Closed when not clean, Failed: why
-  pub request: RequestHead;   // Request: the head
-  pub response: ResponseHead; // Response, Interim: the head
-  pub body: BodyLength;       // Request, Response: what is known of the body
-  pub buf: IoBuf;             // Data: the bytes, the program's now
-  pub trailers: HttpHeaders;      // End: the trailer fields
-  pub timing: Timing;         // Done: when it reached each point
+  /// Its sink's token.
+  pub token: u64;
+  /// The connection the event happened on.
+  pub conn: ConnId;
+  /// The request it is about, or ReqId.none()
+  pub req: ReqId;
+  /// HTTP/2: the request's stream; 0 on HTTP/1.1, and for a connection's events.
+  pub stream: u32;
+  /// Accepted: the listener.
+  pub listener: ListenerId;
+  /// Connected, Accepted: the other end.
+  pub peer: SocketAddr;
+  /// Closed: it ended as HTTP meant it to.
+  pub clean: bool;
+  /// Closed when not clean, Failed: why.
+  pub failure: Failure;
+  /// Request: the head.
+  pub request: RequestHead;
+  /// Response, Interim: the head.
+  pub response: ResponseHead;
+  /// Request, Response: what is known of the body.
+  pub body: BodyLength;
+  /// Data: the bytes, the program's now.
+  pub buf: IoBuf;
+  /// End: the trailer fields.
+  pub trailers: HttpHeaders;
+  /// Done: when it reached each point.
+  pub timing: Timing;
 
-  // An event of kind k, about conn and req, every other field empty
+  /// An event of kind k, about conn and req, every other field empty.
   pub fn make(k: EventKind, token: u64, conn: ConnId, req: ReqId) Event {
     Event(kind: k, token: token, conn: conn, req: req, stream: 0u32, listener: ListenerId.none(),
       peer: SocketAddr.localhost(0u16), clean: false, failure: Failure.none(),
@@ -716,7 +1061,7 @@ pub struct Event {
       buf: IoBuf(), trailers: HttpHeaders(), timing: Timing.zero())
   }
 
-  // Whether it is a request's final answer
+  /// Whether it is a request's final answer.
   pub fn isTerminal(self: &) bool {
     kind == EventKind.Done || kind == EventKind.Failed || kind == EventKind.Cancelled ||
       kind == EventKind.TimedOut
@@ -727,24 +1072,40 @@ pub struct Event {
 // Statistics
 // ---------------------------------------------------------------------------
 
-// A driver's counters, as 'stats' copies them out
+/// A driver's counters, as `stats` copies them out.
 pub struct DriverStats {
-  pub connects: u64;       // client connections asked for
-  pub connected: u64;      // ...that connected
-  pub accepted: u64;       // server connections accepted
-  pub refused: u64;        // accepted sockets closed at once: maxConnections reached
-  pub closed: u64;         // connections closed (each with its one Closed)
-  pub cleanCloses: u64;    // ...of them, cleanly
-  pub requests: u64;       // requests asked for, and requests read (a server's)
-  pub done: u64;           // final answers, by outcome
+  /// Client connections asked for.
+  pub connects: u64;
+  /// ...that connected.
+  pub connected: u64;
+  /// Server connections accepted.
+  pub accepted: u64;
+  /// Accepted sockets closed at once: maxConnections reached.
+  pub refused: u64;
+  /// Connections closed (each with its one Closed)
+  pub closed: u64;
+  /// ...of them, cleanly.
+  pub cleanCloses: u64;
+  /// Requests asked for, and requests read (a server's)
+  pub requests: u64;
+  /// Final answers, by outcome.
+  pub done: u64;
+  /// ...that ended in a Failed event.
   pub failed: u64;
+  /// ...that ended in a Cancelled event.
   pub cancelled: u64;
+  /// ...that ended in a TimedOut event.
   pub timedOut: u64;
-  pub events: u64;         // events handed to sinks
-  pub unclaimed: u64;      // completions poll was given that were not the driver's
-  pub bytesIn: u64;        // bytes received
-  pub bytesOut: u64;       // bytes sent
+  /// Events handed to sinks.
+  pub events: u64;
+  /// Completions poll was given that were not the driver's.
+  pub unclaimed: u64;
+  /// Bytes received.
+  pub bytesIn: u64;
+  /// Bytes sent.
+  pub bytesOut: u64;
 
+  /// Zero.
   pub fn zero() DriverStats {
     DriverStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
       0u64, 0u64, 0u64)
@@ -755,75 +1116,79 @@ pub struct DriverStats {
 // Layers: the byte stream between the socket and the protocol core
 // ---------------------------------------------------------------------------
 
-// A byte-stream layer (see the package's header, LAYERS). Sans-IO: it does
-// no I/O and reads no clock
+/// A byte-stream layer (see the package guide, LAYERS). Sans-IO: it does
+/// no I/O and reads no clock.
 pub trait Layer {
-  // Bytes that came off the socket; an empty buffer is the peer's FIN
+  /// Bytes that came off the socket; an empty buffer is the peer's FIN.
   pub fn wireIn(self: &uni, buf: IoBuf, now: Instant);
-  // The next bytes for the socket, moved out; empty when there are none
+  /// The next bytes for the socket, moved out; empty when there are none.
   pub fn wireOut(self: &uni, now: Instant) IoBuf;
-  // How many more wire bytes it will take now
+  /// How many more wire bytes it will take now.
   pub fn wireRoom(self: &) usize;
-  // The protocol's bytes to send
+  /// The protocol's bytes to send.
   pub fn plainIn(self: &uni, buf: IoBuf);
-  // The next of the protocol's bytes that came, moved out; empty when none
+  /// The next of the protocol's bytes that came, moved out; empty when none.
   pub fn plainOut(self: &uni) IoBuf;
-  // Bytes it holds that are still to go out on the wire
+  /// Bytes it holds that are still to go out on the wire.
   pub fn pending(self: &) usize;
-  // Whether the protocol's bytes flow: true once a handshake (if any) is done
+  /// Whether the protocol's bytes flow: true once a handshake (if any) is done.
   pub fn isOpen(self: &) bool;
-  // Whether the peer's stream has ended and every byte of it was taken
+  /// Whether the peer's stream has ended and every byte of it was taken.
   pub fn peerEnded(self: &) bool;
-  // No more of the protocol's bytes will be sent: tell the peer (a TLS
-  // close_notify; nothing for Plain)
+  /// No more of the protocol's bytes will be sent: tell the peer (a TLS
+  /// close_notify; nothing for Plain)
   pub fn closeSend(self: &uni);
-  // Whether it has failed (a TLS handshake refused, a record broken): the
-  // connection then closes, Failed at Stage.Tls
+  /// Whether it has failed (a TLS handshake refused, a record broken): the
+  /// connection then closes, Failed at Stage.Tls.
   pub fn failed(self: &) bool;
-  // The system's own number when the OS gave the reason (a certificate
-  // verifier's: Windows' error, or OpenSSL's verify result), else 0
+  /// The system's own number when the OS gave the reason (a certificate
+  /// verifier's: Windows' error, or OpenSSL's verify result), else 0.
   pub fn failureCode(self: &) u32;
-  // Why it failed, in words, the OS's text and number among them
+  /// Why it failed, in words, the OS's text and number among them.
   pub fn failureText(self: &) String;
-  // Whether it failed because the buffer pool refused it a buffer (a moment
-  // that passes, not the peer's doing): the connection then ends Overloaded
-  // rather than Closed
+  /// Whether it failed because the buffer pool refused it a buffer (a moment
+  /// that passes, not the peer's doing): the connection then ends Overloaded
+  /// rather than Closed.
   pub fn overloaded(self: &) bool;
-  // Whether it gives records: what 'plainOut' returns next cannot be sized
-  // before it is read out (a TLS session's record, up to 16 KiB of plaintext,
-  // however small the receives), so the driver's feed needs a whole record's
-  // credit in the core before it takes one. A layer whose buffers are never
-  // larger than the driver's 'recvSize' (Plain) answers false
+  /// Whether it gives records: what `plainOut` returns next cannot be sized
+  /// before it is read out (a TLS session's record, up to 16 KiB of plaintext,
+  /// however small the receives), so the driver's feed needs a whole record's
+  /// credit in the core before it takes one.
+  ///
+  /// A layer whose buffers are never
+  /// larger than the driver's `recvSize` (Plain) answers false.
   pub fn givesRecords(self: &) bool;
-  // Whether it has work that may block, to run on the blocking pool (a TLS
-  // session's certificate check by the OS, which may fetch over the network)
+  /// Whether it has work that may block, to run on the blocking pool (a TLS
+  /// session's certificate check by the OS, which may fetch over the network)
   pub fn wantsCall(self: &) bool;
-  // That work, as a pool operation (Op.Call), moved out
+  /// That work, as a pool operation (Op.Call), moved out.
   pub fn takeCall(self: &uni) Op;
-  // Its answer
+  /// Its answer.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant);
-  // Its answer as values, for a host that ran the work itself (aio.onPool): the buffer the work filled, and
-  // None when it ran, or the error that said it did not
+  /// Its answer as values, for a host that ran the work itself (aio.onPool): the buffer the work filled, and
+  /// None when it ran, or the error that said it did not.
   pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant);
-  // What it is and negotiated, for diagnostics ('plain'; a TLS session's
-  // version, cipher, ALPN and handshake time)
+  /// What it is and negotiated, for diagnostics (`plain`; a TLS session's
+  /// version, cipher, ALPN and handshake time)
   pub fn describe(self: &) String;
-  // The application protocol its handshake chose by ALPN, once it is open:
-  // "h2" is HTTP/2, anything else HTTP/1.1; empty for a layer with no
-  // handshake (Plain), or when none was agreed
+  /// The application protocol its handshake chose by ALPN, once it is open:
+  /// "h2" is HTTP/2, anything else HTTP/1.1; empty for a layer with no
+  /// handshake (Plain), or when none was agreed.
   pub fn alpn(self: &) String;
 }
 
 const noBound = 0xFFFFFFFFFFFFFFFFusize;
 
-// The plain layer: bytes pass through as they are, each buffer moved whole
+/// The plain layer: bytes pass through as they are, each buffer moved whole.
 pub struct Plain {
   inq: Chain;
   outq: Chain;
   ended: bool;
 
+  /// Makes a new Plain.
   pub fn make() Plain {Plain(Chain.make(noBound), Chain.make(noBound), false)}
 
+  /// Wire in.
   pub fn wireIn(self: &uni, buf: IoBuf, now: Instant) {
     if buf.len() == 0usize {
       ended = true;
@@ -832,24 +1197,43 @@ pub struct Plain {
     inq.push(buf);
   }
 
+  /// Wire out.
   pub fn wireOut(self: &uni, now: Instant) IoBuf {Plain.front(&uni outq)}
+  /// Wire room.
   pub fn wireRoom(self: &) usize {noBound}
+  /// Plain in.
   pub fn plainIn(self: &uni, buf: IoBuf) {outq.push(buf);}
+  /// Plain out.
   pub fn plainOut(self: &uni) IoBuf {Plain.front(&uni inq)}
+  /// Pending.
   pub fn pending(self: &) usize {outq.len()}
+  /// Whether it is open.
   pub fn isOpen(self: &) bool {true}
+  /// Peer ended.
   pub fn peerEnded(self: &) bool {ended && inq.len() == 0usize}
+  /// Closes send.
   pub fn closeSend(self: &uni) {}
+  /// Failed.
   pub fn failed(self: &) bool {false}
+  /// Failure code.
   pub fn failureCode(self: &) u32 {0u32}
+  /// Failure text.
   pub fn failureText(self: &) String {String()}
+  /// Overloaded.
   pub fn overloaded(self: &) bool {false}
+  /// Gives records.
   pub fn givesRecords(self: &) bool {false}
+  /// Wants call.
   pub fn wantsCall(self: &) bool {false}
+  /// Takes call.
   pub fn takeCall(self: &uni) Op {Op.Call(Lane.general(), &noCall, 0u64, IoBuf())}
+  /// Calls done.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {}
+  /// Calls answered.
   pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {}
+  /// Describe.
   pub fn describe(self: &) String {String.from("plain")}
+  /// Alpn.
   pub fn alpn(self: &) String {String()}
 
   fn front(q: &uni Chain) IoBuf {
@@ -858,26 +1242,32 @@ pub struct Plain {
 }
 
 // Plain has no work for the pool
-fn noCall(arg: u64, buf: &mut IoBuf) Outcome {Outcome.Done(0usize)}
+fn noCall(arg: u64, buf: &uni IoBuf) Outcome {Outcome.Done(0usize)}
 
-// A Plain layer, as a connection holds one
+/// A Plain layer, as a connection holds one.
 pub fn plainLayer() Uni[Layer] {Uni[Plain](Plain.make())}
 
-// What makes each accepted connection's layer: a listener holds one (see
-// LAYERS). A type complies by having the method; 'listenWith' takes it as a
-// 'Uni[LayerMaker + ShapeKeeping]', so its 'make' must reshape no collection it
-// reaches through a shared path (the driver calls it with its listener list borrowed)
+/// What makes each accepted connection's layer: a listener holds one (see
+/// LAYERS).
+///
+/// A type complies by having the method; `listenWith` takes it as a
+/// `Uni[LayerMaker + ShapeKeeping]`, so its `make` must reshape no collection it
+/// reaches through a shared path (the driver calls it with its listener list borrowed)
 pub trait LayerMaker {
-  pub fn make(self: &mut) Uni[Layer];
+  /// Makes a new LayerMaker.
+  pub fn make(self: &uni) Uni[Layer];
 }
 
-// The maker of Plain layers, a plain listener's
+/// The maker of Plain layers, a plain listener's.
 pub struct PlainMaker {
-  pub made: u64;      // how many it has made
+  /// How many it has made.
+  pub made: u64;
 
+  /// Starts.
   pub fn start() PlainMaker {PlainMaker(0u64)}
 
-  pub fn make(self: &mut) Uni[Layer] {
+  /// Makes a new PlainMaker.
+  pub fn make(self: &uni) Uni[Layer] {
     made = made + 1u64;
     plainLayer()
   }
