@@ -339,7 +339,7 @@ pub struct SoftBody is Default {
   pub fn particleCount(self: &) usize {pos.len()}
 
   // Add a particle of 'm' kilograms at p, at rest; its number
-  pub fn addParticle(self: &mut, p: Vec3, m: f32) u32 {
+  pub fn addParticle(self: &uni, p: Vec3, m: f32) u32 {
     pos.push(p);
     vel.push(Vec3(0., 0., 0.));
     mass.push(m);
@@ -351,28 +351,28 @@ pub struct SoftBody is Default {
   }
 
   // Hold particle i where it is (infinite mass) until 'unpin'
-  pub fn pin(self: &mut, i: u32) {invMass.set(usize.from(i), 0.);}
+  pub fn pin(self: &uni, i: u32) {invMass.set(usize.from(i), 0.);}
 
-  pub fn unpin(self: &mut, i: u32) {invMass.set(usize.from(i), 1. / *mass[usize.from(i)]);}
+  pub fn unpin(self: &uni, i: u32) {invMass.set(usize.from(i), 1. / *mass[usize.from(i)]);}
 
   pub fn isPinned(self: &, i: u32) bool {*invMass[usize.from(i)] == 0.}
 
   // Attach particle i to the anchor frame where it is now: it follows the frame
   // as 'moveAnchors' moves it (the frame is the identity until moved, so a world
   // position is also a frame position)
-  pub fn attach(self: &mut, i: u32) {
+  pub fn attach(self: &uni, i: u32) {
     attachAt(i, frameTo.inverse().transformPoint(*pos[usize.from(i)]));
   }
 
   // Attach particle i to the anchor frame at 'offset' in the frame, and put it there
-  pub fn attachAt(self: &mut, i: u32, offset: Vec3) {
+  pub fn attachAt(self: &uni, i: u32, offset: Vec3) {
     anchors.push(Anchor(i, offset));
     invMass.set(usize.from(i), 0.);
     pos.set(usize.from(i), frameTo.transformPoint(offset));
   }
 
   // Free particle i from the anchor frame (it keeps its place and gets its mass back)
-  pub fn detach(self: &mut, i: u32) {
+  pub fn detach(self: &uni, i: u32) {
     var k = 0usize;
     while k < anchors.len() {
       if anchors[k].particle == i {
@@ -387,17 +387,17 @@ pub struct SoftBody is Default {
 
   // The anchor frame for the next step: attached particles move to it, smoothly
   // across the substeps (position by lerp, orientation by slerp)
-  pub fn moveAnchors(self: &mut, to: Transform3) {frameTo = to;}
+  pub fn moveAnchors(self: &uni, to: Transform3) {frameTo = to;}
 
   // Couple a rigid body: its index, for 'Collider.body' and 'attachBody'. The
   // program refreshes bodies[i] before each step and applies its impulses after
   // Solve bending by the curvature model (cheaper, for cloth that is flat at rest); the number
   // of hinges that were folded at rest and are now held flat. Call it with the cloth as built.
-  pub fn useCurvatureBending(self: &mut) usize {useCurvatureModel(self)}
+  pub fn useCurvatureBending(self: &uni) usize {useCurvatureModel(self)}
 
   // Give the body a wind lattice of nx by ny by nz samples, 'cell' metres apart
   // from 'origin', all calm; the program writes windGrid before each step
-  pub fn setWindGrid(self: &mut, origin: Vec3, cell: f32, nx: u32, ny: u32, nz: u32) {
+  pub fn setWindGrid(self: &uni, origin: Vec3, cell: f32, nx: u32, ny: u32, nz: u32) {
     gridOrigin = origin;
     gridCell = cell;
     gridNx = nx;
@@ -425,7 +425,7 @@ pub struct SoftBody is Default {
     (lo, hi)
   }
 
-  pub fn addBody(self: &mut, c: Coupled) u32 {
+  pub fn addBody(self: &uni, c: Coupled) u32 {
     bodies.push(c);
     u32.from(bodies.len() - 1usize)
   }
@@ -433,7 +433,7 @@ pub struct SoftBody is Default {
   // Hold particle i to the point of body 'body' that is at world position 'p'
   // now (the particle is put there). 'breakForce' (negative: never) is the pull
   // at which the particle is let go.
-  pub fn attachBody(self: &mut, i: u32, body: u32, p: Vec3, breakForce: f32) {
+  pub fn attachBody(self: &uni, i: u32, body: u32, p: Vec3, breakForce: f32) {
     let c = *bodies[usize.from(body)];
     let off = c.rot.conjugate() * (p - c.pos);
     bodyAnchors.push(BodyAnchor(i, body, off, breakForce));
@@ -444,7 +444,7 @@ pub struct SoftBody is Default {
 
   // Make every stretch constraint (or just those between particles in the
   // list's range) breakable at 'force' newtons
-  pub fn setBreakForce(self: &mut, force: f32) {
+  pub fn setBreakForce(self: &uni, force: f32) {
     var k = 0usize;
     while k < dist.len() {
       dist[k].breakForce = force;
@@ -454,7 +454,7 @@ pub struct SoftBody is Default {
   }
 
   // The break force of every stretch constraint joining particles a and b
-  pub fn setBreakForceBetween(self: &mut, a: u32, b: u32, force: f32) {
+  pub fn setBreakForceBetween(self: &uni, a: u32, b: u32, force: f32) {
     var k = 0usize;
     while k < dist.len() {
       let c = *dist[k];
@@ -467,7 +467,7 @@ pub struct SoftBody is Default {
   // Append everything of 'other' to this body, its particle numbers shifted by
   // the particle count now (returned, so the caller can find them), and tie the
   // two with constraints afterwards. 'other' is consumed.
-  pub fn merge(self: &mut, other: SoftBody) u32 {
+  pub fn merge(self: &uni, other: SoftBody) u32 {
     let base = u32.from(pos.len());
     var i = 0usize;
     while i < other.pos.len() {
@@ -536,22 +536,22 @@ pub struct SoftBody is Default {
     base
   }
 
-  pub fn addCollider(self: &mut, c: Collider) usize {
+  pub fn addCollider(self: &uni, c: Collider) usize {
     colliders.push(c);
     colliders.len() - 1usize
   }
 
-  pub fn addHeightfield(self: &mut, h: Heightfield) {heightfields.push(h);}
+  pub fn addHeightfield(self: &uni, h: Heightfield) {heightfields.push(h);}
 
   // Add a stretch constraint between a and b, held at their present distance
-  pub fn addDistance(self: &mut, a: u32, b: u32, compliance: f32) {
+  pub fn addDistance(self: &uni, a: u32, b: u32, compliance: f32) {
     let d = (*pos[usize.from(a)]).distance(*pos[usize.from(b)]);
     dist.push(DistanceC(a, b, d, compliance, 0.));
   }
 
   // Add a bending constraint across edge a-b of triangles (a, b, c) and (b, a, d),
   // held at their present dihedral angle
-  pub fn addBend(self: &mut, a: u32, b: u32, c: u32, d: u32, compliance: f32) {
+  pub fn addBend(self: &uni, a: u32, b: u32, c: u32, d: u32, compliance: f32) {
     let theta = dihedralAngle(*pos[usize.from(a)], *pos[usize.from(b)], *pos[usize.from(c)], *pos[usize.from(d)]);
     bend.push(BendC(a, b, c, d, theta, compliance, 0.));
   }
@@ -561,7 +561,7 @@ pub struct SoftBody is Default {
   // a time each step it inflates an envelope the way a burner does, or lets a
   // cloth grow; one big jump (a factor of 1.5) is a violent correction that
   // throws the particles at speed.
-  pub fn scaleRest(self: &mut, factor: f32) {
+  pub fn scaleRest(self: &uni, factor: f32) {
     var k = 0usize;
     while k < dist.len() {
       dist[k].rest = dist[k].rest * factor;
@@ -577,7 +577,7 @@ pub struct SoftBody is Default {
 
   // Add a curvature constraint on particles a, b, c (consecutive along a rope),
   // held at their present curvature
-  pub fn addCurve(self: &mut, a: u32, b: u32, c: u32, compliance: f32) {
+  pub fn addCurve(self: &uni, a: u32, b: u32, c: u32, compliance: f32) {
     let q = *pos[usize.from(a)] - *pos[usize.from(b)] * 2. + *pos[usize.from(c)];
     curves.push(CurveC(a, b, c, q.length(), compliance, 0.));
   }
@@ -597,34 +597,34 @@ pub struct SoftBody is Default {
   }
 
   // Advance by 'dt' seconds in 'wind' (the air's velocity, metres per second)
-  pub fn step(self: &mut, dt: f32, wind: Vec3) {
+  pub fn step(self: &uni, dt: f32, wind: Vec3) {
     var none = Workers.none();
-    runStep(self, dt, wind, &noField, false, &mut none);
+    runStep(self, dt, wind, &noField, false, &uni none);
   }
 
   // The same, with one more collider: 'field' gives, for a point p, the unit
   // surface normal in xyz and the signed distance to the surface in w (negative
   // inside). A caller wraps any shape's closest-point query this way
   // (rigidcollide's, a signed distance field), so this package imports neither
-  pub fn stepWith(self: &mut, dt: f32, wind: Vec3, field: &<fn(p: Vec3) Vec4) {
+  pub fn stepWith(self: &uni, dt: f32, wind: Vec3, field: &<fn(p: Vec3) Vec4) {
     var none = Workers.none();
-    runStep(self, dt, wind, field, true, &mut none);
+    runStep(self, dt, wind, field, true, &uni none);
   }
 
   // The same, sharing the constraint batches between the threads of 'workers'
-  pub fn stepPool(self: &mut, workers: &mut Workers, dt: f32, wind: Vec3) {
+  pub fn stepPool(self: &uni, workers: &uni Workers, dt: f32, wind: Vec3) {
     runStep(self, dt, wind, &noField, false, workers);
   }
 
   // A step in pieces, for a program that does something between substeps (a
   // rigid world to step, impulses to apply): 'beginStep', then 'substep' until
   // 'substepsLeft' is 0, then 'endStep'
-  pub fn beginSteps(self: &mut, workers: &mut Workers, dt: f32, wind: Vec3) {beginStep(self, dt, wind, workers);}
-  pub fn nextSubstep(self: &mut, workers: &mut Workers) {substep(self, workers, &noField, false);}
-  pub fn nextSubstepWith(self: &mut, workers: &mut Workers, field: &<fn(p: Vec3) Vec4) {substep(self, workers, field, true);}
+  pub fn beginSteps(self: &uni, workers: &uni Workers, dt: f32, wind: Vec3) {beginStep(self, dt, wind, workers);}
+  pub fn nextSubstep(self: &uni, workers: &uni Workers) {substep(self, workers, &noField, false);}
+  pub fn nextSubstepWith(self: &uni, workers: &uni Workers, field: &<fn(p: Vec3) Vec4) {substep(self, workers, field, true);}
   pub fn substepsLeft(self: &) u32 {stepSubs - stepIndex}
   pub fn substepSeconds(self: &) f32 {stepH}
-  pub fn endSteps(self: &mut) {endStep(self);}
+  pub fn endSteps(self: &uni) {endStep(self);}
 }
 
 // The field that is nowhere
