@@ -100,17 +100,31 @@ pub struct UuidError is Error {
 
 // -------- hex --------
 
+// The value of each byte as a hex digit of either case; 255 where it is not one
+const hexValues: Array[u8, 256] = [
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8
+];
+
 // The value of one hex digit of either case, or 16 if it is not one
 fn hexValue(c: u8) u32 {
-  if c >= '0' && c <= '9' { return u32.from(c) - u32.from('0'); }
-  if c >= 'a' && c <= 'f' { return u32.from(c) - u32.from('a') + 10u32; }
-  if c >= 'A' && c <= 'F' { return u32.from(c) - u32.from('A') + 10u32; }
-  16u32
-}
-
-fn hexDigit(v: u64) u8 {
-  let digits: &Array[u8] = "0123456789abcdef";
-  digits[usize.from(v & 15u64)]
+  let v = hexValues[usize.from(c)];
+  if v > 15u8 { return 16u32; }
+  u32.from(v)
 }
 
 // The eight bytes of a word, most significant first, into buf at 'at'
@@ -204,6 +218,22 @@ pub struct Uuid is Eq, Ordered, Hash {
     if t.len != 36usize {
       return Err[Uuid, UuidError](UuidError(UuidErrorKind.BadLength, t.len));
     }
+    // The common case first: the hyphens in place and 32 hex digits, read from fixed places with a table
+    // and no branch on each. Anything else goes through the loop below, which finds the first fault
+    if t[8usize] == '-' && t[13usize] == '-' && t[18usize] == '-' && t[23usize] == '-' {
+      var fh = 0u64;
+      var fl = 0u64;
+      var bad = 0u8;
+      var k = 0usize;
+      while k < 36usize {
+        if k == 8usize || k == 13usize || k == 18usize || k == 23usize { k = k + 1usize; continue; }
+        let v = hexValues[usize.from(t[k])];
+        bad = bad | v;
+        if k < 18usize { fh = (fh << 4u64) | u64.from(v & 15u8); } else { fl = (fl << 4u64) | u64.from(v & 15u8); }
+        k = k + 1usize;
+      }
+      if bad <= 15u8 { return Ok[Uuid, UuidError](Uuid(fh, fl)); }
+    }
     var h = 0u64;
     var l = 0u64;
     var digits = 0usize;
@@ -227,16 +257,22 @@ pub struct Uuid is Eq, Ordered, Hash {
 
   /// Lower case, hyphenated: 'out <- uuid' or 'String() <- uuid'
   pub fn toText(self: &, out: &uni TextOut) {
-    var s = String();
+    // The 36 characters are made on the stack, at fixed places (the hyphens at 8, 13, 18 and 23)
+    let digits: &Array[u8] = "0123456789abcdef";
+    var text = Array[u8, 36]() <- fill '-';
     var i = 0usize;
-    while i < 32usize {
-      if i == 8usize || i == 12usize || i == 16usize || i == 20usize { s.appendByte('-'); }
-      let w = if i < 16usize { hi } else { lo };
-      let shift = 60usize - 4usize * (i % 16usize);
-      s.appendByte(hexDigit(w >> u64.from(shift)));
+    var at = 0usize;
+    while i < 16usize {
+      let w = if i < 8usize { hi } else { lo };
+      let b = usize.from((w >> u64.from(56usize - 8usize * (i % 8usize))) & 255u64);
+      if i == 4usize || i == 6usize || i == 8usize || i == 10usize { at = at + 1usize; }
+      text[at] = digits[b >> 4usize];
+      text[at + 1usize] = digits[b & 15usize];
+      at = at + 2usize;
       i = i + 1usize;
     }
-    out <- s.view();
+    let made: &Array[u8] = &text;
+    out <- (made as &str);
   }
 
   /// Whether the two have the same 128 bits.
