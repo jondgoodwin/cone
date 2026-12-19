@@ -267,11 +267,12 @@ fn refuseStreamBytes(c: &uni H3Conn, cell: u32, now: Instant) {
   dropInbound(&uni c.q, s);
   s.inDone = true;
   let wrote = s.wrote;
+  let gotByte = s.timing.firstByte > Instant();
   if had {
     let e = HttpError(ErrorKind.Overloaded, 0u16, false,
       String.from("the buffer pool is full (iobuf maxBytes): no buffer for a stream's bytes"), Some[u64](code),
       ErrorScope.Stream);
-    let f = reqFailureW(c, wrote, e);
+    let f = reqFailureW(c, wrote, gotByte, e);
     answer(c, cell, EventKind.Failed, f, now);
   }
 }
@@ -484,10 +485,10 @@ fn answer(c: &uni H3Conn, cell: u32, kind: EventKind, f: Failure, now: Instant) 
 
 // The Failure a request is answered with, from HTTP/3's error (see the
 // package's header, ERRORS AND RETRIES)
-fn reqFailure(c: &H3Conn, s: &Strm, error: HttpError) Failure {reqFailureW(c, s.wrote, error)}
+fn reqFailure(c: &H3Conn, s: &Strm, error: HttpError) Failure {reqFailureW(c, s.wrote, s.timing.firstByte > Instant(), error)}
 
 // (wrote: whether the stream has sent anything; read out, so a caller holding the stream need not pass it)
-fn reqFailureW(c: &H3Conn, wrote: bool, error: HttpError) Failure {
+fn reqFailureW(c: &H3Conn, wrote: bool, gotByte: bool, error: HttpError) Failure {
   var e = error;
   let unsent = !c.server && !wrote;
   var stage = Stage.Http;
@@ -505,7 +506,7 @@ fn reqFailureW(c: &H3Conn, wrote: bool, error: HttpError) Failure {
   }
   // No byte of a response came (its head is the first): as http2 and
   // httpconn say it, so an idempotent request may be sent again
-  if unsent || (!c.server && !(s.timing.firstByte > Instant())) {e.noResponse = true;}
+  if unsent || (!c.server && !gotByte) {e.noResponse = true;}
   var code = 0u32;
   match c.q.error() {
     case let Some(qe) {code = qe.osError;}
@@ -659,13 +660,14 @@ fn writables(c: &uni H3Conn) {
     let cell = u32.from(k);
     k = k + 1usize;
     if !c.streams.isLive(cell) {continue;}
+    let gen = c.streams.slotAt(cell).gen;
     let s = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let wants = s.req && s.wantWritable;
     if wants &&
-        c.writeRoomOf(RecId(cell, c.streams.slotAt(cell).gen)) > 0usize {
+        c.writeRoomOf(RecId(cell, gen)) > 0usize {
       let w = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       w.wantWritable = false;
-      let ev = Event.make(EventKind.Writable, w.token, cid, ReqId(cid, cell, c.streams.slotAt(cell).gen), w.id);
+      let ev = Event.make(EventKind.Writable, w.token, cid, ReqId(cid, cell, gen), w.id);
       emit(c, ev);
     }
   }

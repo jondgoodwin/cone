@@ -278,7 +278,8 @@ pub struct Driver {
       return true;
     }
     if !conns.isLive(cell) || (u64.from(conns.slotAt(cell).gen) & genMask) != gen {return true;}
-    let c = match conns.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let udp = self.clientUdp();
+    let c =match conns.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if kind == kRecvC {
       c.recvsOut = c.recvsOut - 1u32;
       let cancelled = comp.status == diagCancelled();
@@ -287,14 +288,14 @@ pub struct Driver {
         st.bytesIn = st.bytesIn + u64.from(comp.buf.len());
         if !c.core.ended && comp.buf.len() > 0usize {
           c.core.datagramIn(mem.sliceFromParts(comp.buf.base(), comp.buf.len()), now);
-          self.markDirty(cell);
+          markHeld(c, &uni dirty, cell);
         }
       } else if !cancelled {
         st.recvFailed = st.recvFailed + 1u64;
       }
       if !cancelled && !c.core.ended {
         c.recvsOut = c.recvsOut + 1u32;
-        let size = recvSizeOf(c.core.server, self.clientUdp());
+        let size = recvSizeOf(c.core.server, udp);
         match IoBuf.tryMake(size) {
           case var Some(b) {lp.submit(Op.RecvFrom(c.handle, b), Target.Here(comp.token));}
           else {
@@ -304,17 +305,17 @@ pub struct Driver {
             st.bufferRefused = st.bufferRefused + 1u64;
             c.core.h.starve("the buffer pool is full (iobuf maxBytes): no buffer for a receive");
             c.core.work = true;
-            self.markDirty(cell);
+            markHeld(c, &uni dirty, cell);
           }
         }
       }
     } else if kind == kSend {
       c.sendsOut = c.sendsOut - 1u32;
       if !comp.isDone() && comp.status != diagCancelled() {st.sendFailed = st.sendFailed + 1u64;}
-      self.markDirty(cell);
+      markHeld(c, &uni dirty, cell);
     } else if kind == kVerify {
       c.core.callDone(comp, now);
-      self.markDirty(cell);
+      markHeld(c, &uni dirty, cell);
     }
     true
   }
@@ -379,7 +380,8 @@ pub struct Driver {
     lp.poll(limit, &uni cs);
     var k = 0usize;
     while k < cs.len() {
-      if !self.complete(lp, &uni cs[k]) {st.unclaimed = st.unclaimed + 1u64;}
+      let claimed = match cs.getUni(k) {case let Some(c) {self.complete(lp, c)} case is None {true}};
+      if !claimed {st.unclaimed = st.unclaimed + 1u64;}
       k = k + 1usize;
     }
     n + self.pump(lp, out)
@@ -783,7 +785,7 @@ pub struct Driver {
       match c.core.takeDatagram(now) {
         case var Some(b) {
           let len = b.len();
-          if self.lose() {
+          if loseStep(lossPerMille, &uni lossState) {
             st.lost = st.lost + 1u64;
             continue;
           }
@@ -800,18 +802,6 @@ pub struct Driver {
     }
     (match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.finishTurn(now);
     self.afterTurn(lp, i);
-  }
-
-  // Whether injectLoss drops the next datagram
-  fn lose(self: &uni) bool {
-    if lossPerMille == 0u32 {return false;}
-    // xorshift64
-    var x = lossState;
-    x = x ^ (x << 13u64);
-    x = x ^ (x >> 7u64);
-    x = x ^ (x << 17u64);
-    lossState = x;
-    (x % 1000u64) < u64.from(lossPerMille)
   }
 
   // What a turn leaves for the driver: the value's events and counters, the verifier's work for the
@@ -858,7 +848,7 @@ pub struct Driver {
     st.budgetEnded = st.budgetEnded + n.budgetEnded;
     st.idleWakes = st.idleWakes + n.idleWakes;
     st.clamped = st.clamped + n.clamped;
-    if n.accepted > 0u64 {self.leaveHandshake(i);}
+    let joined = n.accepted > 0u64;
     while true {
       match c.core.takeEvent() {
         case var Some(e) {
@@ -872,11 +862,13 @@ pub struct Driver {
         case is None[Event] {break;}
       }
     }
+    if joined {self.leaveHandshake(i);}
   }
 
   // A server connection's routing keys, read again when its connection IDs
   // have changed (ROUTING)
   fn refreshIds(self: &uni, i: u32) {
+    let slot = conns.slotAt(i);
     let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.core.server || c.core.ended {return;}
     let epoch = c.core.idsEpoch();
@@ -891,7 +883,6 @@ pub struct Driver {
     }
     var bytes = List[u8]();
     let n = c.core.ids(&uni bytes);
-    let slot = conns.slotAt(i);
     var k = 0usize;
     while k < n {
       match cidKey(bytes.view(), k * quic.localIdLen, quic.localIdLen) {
@@ -939,6 +930,7 @@ pub struct Driver {
       }
       case is None[RecId] {}
     }
+    let lslot = listeners.slotAt(li);
     let l = match listeners.borrowUniAt(li) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !isInitial(d) || !l.accepting {
       st.unrouted = st.unrouted + 1u64;
@@ -991,7 +983,7 @@ pub struct Driver {
         var core = H3Conn.forServer(q, l.h3cfg, l.token, blockBudget(share, maxConnections), wakeStep,
           l.ctx.config().streamIdLimit, now);
         core.sendWatermark = sendWatermark;
-        let s = conns.add(Conn(core: core, listener: listeners.slotAt(li), handle: l.handle, peer: *from,
+        let s = conns.add(Conn(core: core, listener: lslot, handle: l.handle, peer: *from,
           ids: List[CidKey](), idEpoch: unread, recvsOut: 0u32, sendsOut: 0u32, dirty: false, freeing: false,
           handshaking: true));
         handshaking = handshaking + 1u32;
@@ -1017,7 +1009,7 @@ pub struct Driver {
     let len = packet.len();
     if len == 0usize {return;}
     st.retriesSent = st.retriesSent + 1u64;
-    if self.lose() {
+    if loseStep(lossPerMille, &uni lossState) {
       st.lost = st.lost + 1u64;
       return;
     }
@@ -1160,3 +1152,23 @@ fn hasStream(c: &H3Conn, slot: RecId) bool {
   }
 }
 
+
+// Whether injectLoss drops the next datagram (the state is a field, so a caller holding a connection may pass it)
+fn loseStep(lossPerMille: u32, lossState: &uni u64) bool {
+  if lossPerMille == 0u32 {return false;}
+  // xorshift64
+  var x = *lossState;
+  x = x ^ (x << 13u64);
+  x = x ^ (x >> 7u64);
+  x = x ^ (x << 17u64);
+  *lossState = x;
+  (x % 1000u64) < u64.from(lossPerMille)
+}
+
+// Mark a connection already held as dirty (the dirty list is the driver's own field)
+fn markHeld(c: &uni Conn, dirty: &uni List[u32], i: u32) {
+  if !c.dirty {
+    c.dirty = true;
+    dirty.push(i);
+  }
+}
