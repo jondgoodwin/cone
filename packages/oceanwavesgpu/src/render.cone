@@ -10,47 +10,71 @@
 //
 // It needs three cascades of one size (OceanSpec.forSea makes them).
 
-pub const NEAR_HALF = 336f32;        // the fine square's half side, m: 7 coarse cells
+/// The fine square's half side in metres (7 coarse cells).
+pub const NEAR_HALF = 336f32;
+/// The coarse ring's cell size in metres.
 pub const FAR_CELL = 48f32;
 fn fclampf(v: f32, lo: f32, hi: f32) f32 { if v < lo { lo } else if v > hi { hi } else { v } }   // a private copy of oceanwaves' (cascade.cone)
 
 const FAR_CELLS = 256;              // the coarse grid's cells a side (12.3 km)
 const NEAR_CELLS = 512;              // the fine square's cells a side (1.3125 m)
 
-// How the sea looks (display units, as render's lights are)
+/// How the sea looks, in display units, as render's lights are.
 pub struct OceanLook {
-  pub sunDirection: Vec3;       // toward the sun, unit
-  pub sunGlint: Color;          // the sun's glint in the water
-  pub skyZenith: Color;         // what the water reflects overhead
-  pub skyHorizon: Color;        // and along the horizon, where it fogs to
-  pub deep: Color;              // the body of the water
-  pub shallow: Color;           // seen through a crest
-  pub foamBrightness: f32;      // 1 as made; above 1 more of the surface counts as foam
-  pub fogDensity: f32;          // 1 / m: the distance at which the sea has become the horizon's colour
+  /// Unit vector toward the sun.
+  pub sunDirection: Vec3;
+  /// The sun's glint in the water.
+  pub sunGlint: Color;
+  /// What the water reflects overhead.
+  pub skyZenith: Color;
+  /// What the water reflects along the horizon, and the colour it fogs to.
+  pub skyHorizon: Color;
+  /// The colour of the body of the water.
+  pub deep: Color;
+  /// The colour seen through a crest.
+  pub shallow: Color;
+  /// Foam brightness: 1 as made; above 1 more of the surface counts as foam.
+  pub foamBrightness: f32;
+  /// Fog density in 1/m: the reciprocal of the distance at which the sea has become the horizon's colour.
+  pub fogDensity: f32;
 
+  /// A temperate sea lit by `sky`'s sun, zenith and horizon.
   pub fn temperate(sky: &Sky) OceanLook {
     OceanLook(sky.sunDirection, Color(4., 3.7, 3., 1.), sky.zenith, sky.horizon, Color(0.012, 0.075, 0.105, 1.),
       Color(0.1, 0.42, 0.34, 1.), 1., 0.00018)
   }
 }
 
+/// The sea's renderer: a custom pipeline, a fine mesh and a coarse ring, and the textures that carry the cascades' fields.
 pub struct OceanRenderer {
+  /// The custom pipeline made from `ocean.slang`.
   pub pipeline: PipelineHandle;
+  /// The material the sea is drawn with.
   pub material: MaterialHandle;
+  /// The fine mesh round the camera, which the waves displace.
   pub near: MeshHandle;
+  /// The coarse ring beyond it, which they do not.
   pub far: MeshHandle;
+  /// The cascades' height field.
   pub height: TextureHandle;
+  /// The cascades' horizontal displacement along x.
   pub dispX: TextureHandle;
+  /// The cascades' horizontal displacement along z.
   pub dispZ: TextureHandle;
+  /// The cascades' slope along x.
   pub slopeX: TextureHandle;
+  /// The cascades' slope along z.
   pub slopeZ: TextureHandle;
+  /// The cascades' foam field.
   pub foam: TextureHandle;
+  /// The look the sea is drawn with.
   pub look: OceanLook;
   n: usize;
   stage: List[f32];
+  /// The seconds the last [`OceanRenderer.upload`] took.
   pub uploadSeconds: f64;
 
-  // The renderer's resources for 'ocean'; check 'isValid'
+  /// Make the renderer's resources for `ocean`, drawn with `look`; check [`OceanRenderer.isValid`].
   pub fn create(renderer: &uni Renderer, device: &uni Device, ocean: &Ocean, look: OceanLook) OceanRenderer {
     let n = ocean.cascades[0usize].spec.n;
     let textures = [TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT, TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT, TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT,
@@ -74,9 +98,10 @@ pub struct OceanRenderer {
     OceanRenderer(pipeline, material, nearMesh, farMesh, h, dx, dz, sx, sz, fm, look, n, List[f32](), 0.0)
   }
 
+  /// Whether the resources were made.
   pub fn isValid(self: &) bool { !material.isNone() && !near.isNone() && !far.isNone() }
 
-  // Write the cascades' present fields into the textures, and the parameters (the look, the sea's size)
+  /// Write the cascades' present fields into the textures, and the parameters (the look, the sea's size).
   pub fn upload(self: &uni, renderer: &uni Renderer, device: &uni Device, ocean: &Ocean) {
     let t0 = time.Instant.now();
     let total = 3usize * n * n;
@@ -109,7 +134,7 @@ pub struct OceanRenderer {
     uploadSeconds = t0.elapsed().secondsF64();
   }
 
-  // Add the sea to a draw list for a camera at (x, z)
+  /// Add the sea to a draw list for a camera at (`x`, `z`).
   pub fn addToList(self: &, list: &uni DrawList, x: f32, z: f32) {
     let sx = libc.floorf(x / FAR_CELL) * FAR_CELL;
     let sz = libc.floorf(z / FAR_CELL) * FAR_CELL;
