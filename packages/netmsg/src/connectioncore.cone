@@ -1440,11 +1440,17 @@ pub struct ConnectionCore {
 
     // Reliable messages: kept by id, given out in order. They arrive in
     // order, so each is usually delivered at once, still a slice of the datagram
-    each m in parsed.rel.drain() {
-      let id, body = m.(id, data);
+    // (read by index, not drained: a drain would keep 'parsed' borrowed while
+    // takeReliable borrows the whole connection)
+    var ri = 0usize;
+    while ri < parsed.rel.len() {
+      let id = parsed.rel[ri].id;
+      let body = parsed.rel[ri].data.slice(0usize, parsed.rel[ri].data.len());
       self.takeReliable(id, body, events);
       ackDirty = true;
+      ri = ri + 1usize;
     }
+    parsed.rel.clear();
 
     // Latest-wins values: only a newer one than any delivered gets through
     each item in parsed.lat.drain() {

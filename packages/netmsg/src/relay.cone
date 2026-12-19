@@ -24,6 +24,14 @@ struct Leg {
   up: UdpSocket;              // the socket this client's datagrams reach the server from
   toServer: LinkSim;
   toClient: LinkSim;
+
+  fn sendVia(self: &uni, toServer: bool, now: Instant, data: IoBuf) {
+    if toServer {self.toServer.send(now, data);} else {self.toClient.send(now, data);}
+  }
+
+  fn deliverVia(self: &uni, toServer: bool, now: Instant, out: &uni Packets) {
+    if toServer {self.toServer.deliver(now, out);} else {self.toClient.deliver(now, out);}
+  }
 }
 
 // The most receives on one socket that fail one after the other before it is let go
@@ -131,7 +139,7 @@ actor Relay {
           selfactor.receiveLeg(legs.len() - 1usize);
           found = legs.len() - 1usize;
         }
-        legs[found].toServer.send(Instant.now(), data);
+        legSend(&uni legs, found, true, Instant.now(), data);
         self.deliver();
       }
     }
@@ -146,7 +154,7 @@ actor Relay {
         case let Ok(dg) {
           failures = 0u32;
           if !stopped && n < legs.len() {
-            legs[n].toClient.send(Instant.now(), dg.(buf));
+            legSend(&uni legs, n, false, Instant.now(), dg.(buf));
             self.deliver();
           }
         }
@@ -193,9 +201,9 @@ actor Relay {
     var d = Packets();
     var i = 0usize;
     while i < legs.len() {
-      legs[i].toServer.deliver(now, &uni d);
+      legDeliver(&uni legs, i, true, now, &uni d);
       each p in d.drain() { selfactor.out(i, true, p); }
-      legs[i].toClient.deliver(now, &uni d);
+      legDeliver(&uni legs, i, false, now, &uni d);
       each p in d.drain() { selfactor.out(i, false, p); }
       i = i + 1usize;
     }
@@ -253,4 +261,20 @@ pub fn startLossyRelay(server: SocketAddr, toServer: LinkConfig, toClient: LinkC
     case is None[Result[SocketAddr, IoError]] {}
   }
   panic("netmsg: the relay could not start")
+}
+
+// A leg's link in the actor's list: the list is lent whole, since an element of
+// an actor's own field cannot be lent as `&uni` (Error 1034)
+fn legSend(legs: &uni List[Leg], i: usize, toServer: bool, now: Instant, data: IoBuf) {
+  match legs.getUni(i) {
+    case let Some(leg) {leg.sendVia(toServer, now, data);}
+    case is None {}
+  }
+}
+
+fn legDeliver(legs: &uni List[Leg], i: usize, toServer: bool, now: Instant, out: &uni Packets) {
+  match legs.getUni(i) {
+    case let Some(leg) {leg.deliverVia(toServer, now, out);}
+    case is None {}
+  }
 }
