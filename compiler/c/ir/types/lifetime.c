@@ -1251,6 +1251,10 @@ static void lifeBoundHeldAdd(Name **list, uint32_t *cnt, Name *name) {
         list[(*cnt)++] = name;
 }
 
+// The other declaration a method's bound may name the type parameters of: its
+// generic type's, or its own
+static GenericInfo *lifeBoundOuter;
+
 static void lifeBoundHeldOf(GenericInfo *info, INode *type, LifeBoundHeld *held) {
     if (type == NULL)
         return;
@@ -1258,7 +1262,7 @@ static void lifeBoundHeldOf(GenericInfo *info, INode *type, LifeBoundHeld *held)
     case NameUseTag:
         if (nameUseNames(type, GenVarDclTag)) {
             Name *tparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)type))->namesym;
-            if (lifeIsTypeParm(info, tparm)) {
+            if (lifeIsTypeParm(info, tparm) || lifeIsTypeParm(lifeBoundOuter, tparm)) {
                 lifeBoundHeldAdd(held->names, &held->nnames, lifeBoundName(tparm));
                 lifeBoundHeldAdd(held->parms, &held->nparms, tparm);
             }
@@ -1419,9 +1423,14 @@ void lifeBoundsNameRes(FnDclNode *fndcl, INode *owner) {
     if (order)
         order->count = keep;
     // What the bounds say, added after the written ones are checked
+    GenericInfo *ownerinfo = owner && owner->tag == StructTag ? ((StructNode *)owner)->genericinfo : NULL;
+    lifeBoundOuter = ownerinfo;
     lifeBoundsRelate(fndcl->genericinfo, fndcl->where, &sig->lifeorder);
-    if (owner && owner->tag == StructTag && ((StructNode *)owner)->genericinfo)
-        lifeBoundsRelate(((StructNode *)owner)->genericinfo, ((StructNode *)owner)->genericinfo->where, &sig->lifeorder);
+    if (ownerinfo) {
+        lifeBoundOuter = fndcl->genericinfo;
+        lifeBoundsRelate(ownerinfo, ownerinfo->where, &sig->lifeorder);
+    }
+    lifeBoundOuter = NULL;
 }
 
 int lifePartStatic(FnSigNode *sig, INode *parm, uint32_t part) {
