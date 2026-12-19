@@ -60,6 +60,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE.parent))
+from _run import SHORT, run as run_limited  # noqa: E402
 IS_WINDOWS = os.name == "nt"
 
 results: list[tuple[str, str, str]] = []
@@ -102,8 +104,8 @@ def standin(into: Path) -> Path:
             raise SystemExit(f"exit_bar: --standin needs {build / name} (build conec first)")
         shutil.copy2(build / name, root / "bin" / name)
     tarball = into / "standin.tar"
-    subprocess.run(["git", "archive", "--format=tar", "-o", str(tarball), "HEAD", "packages",
-                    "tools/congo/congo.py"], cwd=REPO, check=True)
+    run_limited(["git", "archive", "--format=tar", "-o", str(tarball), "HEAD", "packages",
+                 "tools/congo/congo.py"], SHORT, cwd=REPO, check=True)
     with tarfile.open(tarball) as t:
         t.extractall(root, filter="data")
     return root
@@ -136,14 +138,14 @@ def clean_env(root: Path, home: Path, is_standin: bool) -> dict[str, str]:
 
 
 def run(command: list[str], cwd: Path, env: dict[str, str], timeout: int = 900) -> subprocess.CompletedProcess:
-    return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout)
+    return run_limited(command, timeout, cwd=cwd, env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
 
 
 def git(*args: str, cwd: Path) -> str:
     env = dict(os.environ, GIT_AUTHOR_NAME="exit bar", GIT_AUTHOR_EMAIL="exit-bar@example.com",
                GIT_COMMITTER_NAME="exit bar", GIT_COMMITTER_EMAIL="exit-bar@example.com")
-    result = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True)
+    result = run_limited(["git", *args], SHORT, cwd=cwd, env=env, capture_output=True, text=True)
     if result.returncode != 0:
         raise SystemExit(f"exit_bar: git {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -172,8 +174,8 @@ def c_wrapper_registry(root: Path, work: Path) -> str:
     write(src / "csrc" / "triple.c", "__declspec(dllexport) int triple(int n) { return 3 * n; }\n")
     (src / "clib").mkdir()
     found = shutil.which("cl", path=env["PATH"])
-    subprocess.run([found, "/nologo", "/LD", str(src / "csrc" / "triple.c"), "/Fe:tri3.dll"],
-                   cwd=src / "clib", env=env, check=True, capture_output=True)
+    run_limited([found, "/nologo", "/LD", str(src / "csrc" / "triple.c"), "/Fe:tri3.dll"], SHORT,
+                cwd=src / "clib", env=env, check=True, capture_output=True)
     for scratch in ("tri3.exp", "triple.obj"):
         (src / "clib" / scratch).unlink(missing_ok=True)
     git("init", "--quiet", "-b", "main", cwd=src)
