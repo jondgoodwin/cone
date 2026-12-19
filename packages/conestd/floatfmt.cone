@@ -727,6 +727,136 @@ fn decLeading(a: &Dec) u64 {
   m
 }
 
+// ---------------------------------------------------------------------------
+// The fast reader: no big numbers, no allocation
+//
+// Most text has at most 19 significant digits. Those are read as a u64 'w' and
+// a power of ten 'q', the value being w * 10^q, and made into the nearest f64
+// in two ways. When w is below 2^53 and q is from -22 to 22 both w and 10^|q|
+// are exact floats, so one multiply or divide, correctly rounded, is the
+// answer (Clinger 1990). Otherwise Eisel-Lemire (Lemire, "Number parsing at a
+// gigabyte per second", 2021): w is scaled to 64 bits and multiplied by the
+// 128 bits of 5^q in 'eiselPow5' (floattables.cone), which gives the answer's
+// 53 bits and one more to round on, and says so when the product is too near a
+// halfway point to tell, when the general reader below answers. Text it cannot
+// take (more than 19 digits) goes the same way.
+
+let pow10Floats: Array[f64, 23] = [
+  1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
+  10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0,
+  1000000000000000.0, 10000000000000000.0, 100000000000000000.0, 1000000000000000000.0,
+  10000000000000000000.0, 100000000000000000000.0, 1000000000000000000000.0,
+  10000000000000000000000.0
+];
+
+// The digits of the text as w * 10^q; false when there are more than 19 after the leading zeros.
+// 'from' is past the sign and the grammar was checked. The exponent is held to what no float needs more than.
+fn fastScan(text: *u8, len: usize, from: usize, mant: &mut u64, exp10: &mut i64) bool {
+  var i = from;
+  var m = 0u64;
+  var sig = 0usize;
+  var after = 0i64;
+  var seenPoint = false;
+  while i < len && *(text + i) != 'e' && *(text + i) != 'E' {
+    let c = *(text + i);
+    if c == '.' { seenPoint = true; }
+    else {
+      if sig > 0usize || c != '0' {
+        sig = sig + 1usize;
+        if sig > 19usize { return false; }
+        m = m * 10u64 + u64.from(c - '0');
+      }
+      if seenPoint { after = after + 1i64; }
+    }
+    i = i + 1usize;
+  }
+  var e = 0i64;
+  if i < len {
+    i = i + 1usize;
+    var eneg = false;
+    if *(text + i) == '+' || *(text + i) == '-' {
+      eneg = *(text + i) == '-';
+      i = i + 1usize;
+    }
+    while i < len {
+      if e < 100000i64 { e = e * 10i64 + i64.from(*(text + i) - '0'); }
+      i = i + 1usize;
+    }
+    if eneg { e = 0i64 - e; }
+  }
+  *mant = m;
+  *exp10 = e - after;
+  true
+}
+
+// w * 10^q (w not zero) as the bits of the nearest f64. 1: the bits are in 'out'; 2: too large for an f64;
+// 0: too near a halfway point to tell here
+fn eiselLemire(q: i64, w: u64, out: &mut u64) i32 {
+  if q < -342i64 { *out = 0u64; return 1i32; }
+  if q > 308i64 { return 2i32; }
+  let lz = w.leadingZeros();
+  let wn = w << u64.from(lz);
+  let at = usize.from(q + 342i64) * 2usize;
+  let tlo = eiselPow5[at];
+  let thi = eiselPow5[at + 1usize];
+  var lo = wn * thi;
+  var hi = mulHigh(wn, thi);
+  // 9 bits beyond the 54 the answer and its rounding need: all ones means the low word could carry in
+  if (hi & 0x1FFu64) == 0x1FFu64 {
+    let shi = mulHigh(wn, tlo);
+    let lo2 = lo + shi;
+    if lo2 < lo { hi = hi + 1u64; }
+    lo = lo2;
+    if lo == 0xFFFFFFFFFFFFFFFFu64 && (hi & 0x1FFu64) == 0x1FFu64 { return 0i32; }
+  }
+  let upper = hi >> 63u64;
+  var mant = hi >> (upper + 9u64);
+  // The binary exponent: floor(q * log2(10)) + 63 by a fixed-point multiply, and the bias
+  var p2 = (((152170i64 + 65536i64) * q) >> 16i64) + 63i64 + i64.from(upper) - i64.from(lz) + 1023i64;
+  if p2 <= 0i64 {
+    // A denormal, or zero
+    if 1i64 - p2 >= 64i64 { *out = 0u64; return 1i32; }
+    mant = mant >> u64.from(1i64 - p2);
+    mant = (mant + (mant & 1u64)) >> 1u64;
+    *out = if mant < (1u64 << 52u64) { mant } else { 1u64 << 52u64 };
+    return 1i32;
+  }
+  // Exactly halfway between two floats is only possible for these powers, and goes to the even one
+  if lo <= 1u64 && q >= -4i64 && q <= 23i64 && (mant & 3u64) == 1u64 {
+    if (mant << (upper + 9u64)) == hi { mant = mant & 0xFFFFFFFFFFFFFFFEu64; }
+  }
+  mant = (mant + (mant & 1u64)) >> 1u64;
+  if mant >= (2u64 << 52u64) {
+    mant = 1u64 << 52u64;
+    p2 = p2 + 1i64;
+  }
+  mant = mant & ((1u64 << 52u64) - 1u64);
+  if p2 >= 2047i64 { return 2i32; }
+  *out = mant | (u64.from(p2) << 52u64);
+  1i32
+}
+
+// The fast reader's answer: 1 and the value in 'out' (0.0 and false for one too large, like the general
+// reader), or 0 for text the general reader takes
+fn fastParse(text: *u8, len: usize, from: usize, out: &mut f64, ok: &mut bool) bool {
+  var w = 0u64;
+  var q = 0i64;
+  if !fastScan(text, len, from, &mut w, &mut q) { return false; }
+  *ok = true;
+  if w == 0u64 { *out = 0.0; return true; }
+  if w < 9007199254740992u64 && q >= -22i64 && q <= 22i64 {
+    let f = f64.from(w);
+    *out = if q < 0i64 { f / pow10Floats[usize.from(0i64 - q)] } else { f * pow10Floats[usize.from(q)] };
+    return true;
+  }
+  var bits = 0u64;
+  let r = eiselLemire(q, w, &mut bits);
+  if r == 0i32 { return false; }
+  if r == 2i32 { *out = 0.0; *ok = false; return true; }
+  *out = f64.fromBits(bits);
+  true
+}
+
 pub fn cone_parseF64(text: *u8, len: usize, out: *f64) bool {
   var neg = false;
   var from = 0usize;
@@ -741,6 +871,12 @@ pub fn cone_parseF64(text: *u8, len: usize, out: *f64) bool {
   if word == 2i32 {
     *out = f64.fromBits(0x7FF8000000000000u64);
     return true;
+  }
+  var fv = 0.0;
+  var fok = true;
+  if fastParse(text, len, from, &mut fv, &mut fok) {
+    *out = if neg { -fv } else { fv };
+    return fok;
   }
   var a = decNew();
   decOfText(text, len, from, &mut a);
