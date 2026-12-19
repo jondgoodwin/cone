@@ -1,15 +1,60 @@
-// The terraingen package (a working name; Jon names packages): landscapes from parameters. A program
-// reaches it with 'import terraingen' and describes a landscape as DATA, a TerrainSpec, then asks for it:
-//
-//   imm spec = alpine(512usize, 512usize, 10., 7u32);      // 512 x 512 samples, 10 m apart, seed 7
-//   imm land = buildLandscape(&spec);                      // on the CPU; buildLandscapeOn(&mut device, &spec) erodes on a GPU
-//   land.heightAt(x, z);   land.normalAt(x, z);   land.waterDepthAt(x, z);
-//   cutTile(&land.height, tx, tz, 33usize, 1usize);        // tiles with shared edges, for a terrain renderer
-//   groundSignals(&land.height, &land.masks, x0, z0, 256., 128u32);   // the land's share of groundcover's eight signals
-//
-// "Here is a picture of a mountain range; do something like it" becomes choosing the fields of a
-// TerrainSpec: 'alpine', 'mesa' and 'hills' are three such choices (landscape.cone), each about a
-// kilobyte of numbers.
+//! Landscapes from parameters: a [`TerrainSpec`] describes a whole terrain as data, and
+//! [`buildLandscape`] makes it: heights, drainage, rivers, lakes, masks and biomes.
+//!
+//! "Here is a picture of a mountain range; do something like it" becomes choosing the fields of a
+//! `TerrainSpec`. [`alpine`], [`mesa`] and [`hills`] are three such choices. The built [`Landscape`]
+//! answers what a renderer or a physics engine asks: the height, the normal and the depth of water at
+//! any point, and tiles of the heights with shared edges for a terrain renderer ([`cutTile`]).
+//!
+//! ```cone
+//! mod demo;
+//! import terraingen use *;
+//!
+//! fn main() i32 {
+//!   let spec = alpine(64usize, 64usize, 10., 7u32);   // 64 x 64 samples, 10 m apart, seed 7
+//!   let land = buildLandscape(&spec);                  // on the CPU
+//!   let y = land.heightAt(320., 320.);                 // metres
+//!   let n = land.normalAt(320., 320.);                 // a unit vector, y up
+//!   let wet = land.waterDepthAt(320., 320.);           // 0 on dry ground
+//!   let tile = cutTile(&land.height, 0usize, 0usize, 33usize, 1usize);
+//!   if tile.w != 35usize { return 1i32; }              // 33 samples and a border of 1 all round
+//!   if n.y <= 0. || wet < 0. || y < land.height.minHeight() { return 1i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! # What a build does
+//!
+//! 1. Generates the heights from the spec's [`ShapeParams`]: at most four noise layers, a domain
+//!    warp, and shaping (a power curve, terraces, a plateau cap, an island falloff). Heights are in
+//!    metres, and frequencies in cycles per metre, so a recipe means the same at any resolution.
+//! 2. Erodes them as the spec's [`ErosionPlan`] says, hydraulic (water) and thermal (slumping).
+//! 3. Analyses the drainage ([`Hydrology`]), cuts rivers by [`RiverSpec`], makes lakes, and analyses
+//!    the carved ground again.
+//! 4. Makes the masks ([`MaskSet`]): slope, moisture, sun exposure, flow, river, lake, distance to
+//!    water and curvature, and a weight per [`Biome`] of the spec's table, so a ground material blends
+//!    across a border instead of switching.
+//!
+//! The [`Heightfield`] is one grid: sample (ix, iz) is at `(originX + ix * cell, originZ + iz * cell)`,
+//! stored row by row, x east and z south, y up.
+//!
+//! # Feeding groundcover
+//!
+//! groundcover reads eight signals of the ground. [`groundSignals`] resamples a `MaskSet` into exactly
+//! those rasters, in its units and texel convention, ready to be copied into a `GroundMaps`. The path,
+//! canopy and object signals are not the land's: they come back as "none near" for the world to fill.
+//! The two packages do not import each other.
+//!
+//! # What is not here
+//!
+//! Wind or glacial erosion, rivers carved along splines, and tiled or infinite worlds (a `Heightfield`
+//! is one grid). A sea level in the spec only lifts a flat water plane; `oceanwaves` is the sea. The
+//! GPU's erosion and generation are in `terraingengpu`.
+//!
+//! The package's `gpu/` folder holds the half of the code that runs on the CPU and the GPU alike
+//! (modules `shape` and `erosion`), and `src/` the rest.
+
+// How it works, for the package's maintainers.
 //
 // WHAT IT DOES, in the order the pipeline runs (Landscape, landscape.cone):
 //
@@ -38,14 +83,6 @@
 //      logarithm of the drained area, nearness to water), sun exposure (a horizon march), flow, river,
 //      lake, distance to water (a chamfer transform), curvature, and biome weights from a data table of
 //      windows on slope, height and moisture. 'bakeAlbedo' mixes the biomes' colours.
-//
-// HOW THE MASKS FEED groundcover. groundcover's GroundMaps hold eight signals: height, slope (degrees),
-// moisture, exposure, path distance, water distance, canopy, object distance. 'groundSignals' resamples a
-// MaskSet into exactly those rasters, same units, same texel convention (texel (i, j) at the window's origin
-// + (i + 0.5, j + 0.5) texels), ready to be copied into a GroundMaps with its 'set'; path, canopy and object
-// come back as "none near" for the world to fill. There is one set of signals, and terraingen supplies the
-// land's share of it. No package depends on the other.
-//
 // FILES. Only this root imports. gpu/ holds the GPU-safe half (modules 'shape' and 'erosion', compiled for
 // the CPU into the package and for the GPU into terraingen.spv); src/ the rest.
 //   heightfield.cone   Heightfield: a grid of heights, sample, normal, slope, tile
