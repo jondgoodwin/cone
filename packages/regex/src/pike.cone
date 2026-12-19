@@ -407,19 +407,22 @@ fn wordCharBefore(text: &Array[u8], at: usize) bool {
   d.width != 0 && j + d.width == at && unicode.isWordChar(char.from(d.cp))
 }
 
-// Where the bytes of prefix next occur at or after from, or noPos
+// Where the bytes of prefix next occur at or after from, or noPos. The first byte is found
+// by the C library's memchr (vector code); then the rest of the prefix is compared.
 fn findPrefix(text: &Array[u8], from: usize, prefix: &Array[u8]) usize {
   let m = prefix.len;
   if text.len < m { return noPos; }
   let last = text.len - m;
-  let first = prefix[0];
+  let first = i32.from(prefix[0]);
+  let base = text as *u8;
   var i = from;
   while i <= last {
-    if text[i] == first {
-      var k = 1usize;
-      while k < m && text[i + k] == prefix[k] { k = k + 1; }
-      if k == m { return i; }
-    }
+    let hit = libc.memchr(base + i, first, last - i + 1);
+    if hit == null { return noPos; }
+    i = (hit as usize) - (base as usize);
+    var k = 1usize;
+    while k < m && text[i + k] == prefix[k] { k = k + 1; }
+    if k == m { return i; }
     i = i + 1;
   }
   noPos
