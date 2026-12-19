@@ -294,6 +294,10 @@ extern int lifeVirtBoundSeen;
 // The name a bounded type parameter's borrows take in an instance: ''+T'
 Name *lifeBoundName(Name *tparm);
 
+// Is this type parameter of the generic bounded by a function signature,
+// 'F: fn(x: T) U'? Its argument's borrows are not named (genericInstanceArg)
+int lifeParmFnBound(INode *generic, Name *tparm);
+
 // Is this such a name? The type parameter it is for, or NULL
 Name *lifeBoundParm(Name *name);
 

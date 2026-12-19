@@ -4453,7 +4453,18 @@ static INode *genericInstanceArg(INode *generic, GenericInfo *info, uint32_t i, 
         return arg;
     if (info->parms && i < info->parms->used && isTypeNode(arg)) {
         Name *tparm = ((GenVarDclNode*)nodesGet(info->parms, i))->namesym;
+        // Every type parameter, bounded or not, names its borrows its own
+        // ''+T' (row 1409): one never the elided lifetime. A trait's stays
+        // erased: its requirements are read unnamed beside an implementation's
+        // own lifetimes (lifeSigMeets). So does a parameter bounded by a
+        // function signature, or whose argument is a closure, unless it has a
+        // written lifetime bound: a callable's captures are written in no
+        // signature, and take the name of the reference that reaches them
+        // (loanSameOwnName)
         if (lifeParmBounded(generic, tparm))
+            return lifeRenamed(arg, lifeBoundName(tparm));
+        int trait = generic->tag == StructTag && (generic->flags & TraitType);
+        if (!trait && !lifeParmFnBound(generic, tparm) && closureOfStruct(itypeGetTypeDcl(arg)) == NULL)
             return lifeRenamed(arg, lifeBoundName(tparm));
     }
     return lifeErased(arg);

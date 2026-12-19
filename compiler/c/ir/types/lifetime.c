@@ -971,6 +971,10 @@ void lifeSigCheck(FnSigNode *sig) {
                 Name *name = written->pairs[2 * i + side];
                 if (tparm && (side == 0 || name == staticLifeName))
                     continue;
+                // What a bound says (lifeBoundsRelate) names type parameters'
+                // borrows and the unnamed lifetime, which no signature names
+                if (name == NULL || lifeBoundParm(name))
+                    continue;
                 if (!lifeSetHas(&named, name) && !lifeSigNamesBrand(sig, name)) {
                     if (tparm)
                         errorMsgNode(written->at[i], ErrorLifetimeUndeclared,
@@ -1228,13 +1232,172 @@ static int lifeIsTypeParm(GenericInfo *info, Name *tparm) {
     return 0;
 }
 
+// What a type written in a bound holds, by the names an instance gives it: a
+// type parameter P holds ''+P', a borrow its own name (the unnamed one, NULL,
+// where none is written) and what its target holds
+typedef struct {
+    Name *names[16];
+    uint32_t nnames;
+    Name *parms[16];
+    uint32_t nparms;
+} LifeBoundHeld;
+
+static void lifeBoundHeldAdd(Name **list, uint32_t *cnt, Name *name) {
+    for (uint32_t i = 0; i < *cnt; ++i) {
+        if (list[i] == name)
+            return;
+    }
+    if (*cnt < 16)
+        list[(*cnt)++] = name;
+}
+
+static void lifeBoundHeldOf(GenericInfo *info, INode *type, LifeBoundHeld *held) {
+    if (type == NULL)
+        return;
+    switch (type->tag) {
+    case NameUseTag:
+        if (nameUseNames(type, GenVarDclTag)) {
+            Name *tparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)type))->namesym;
+            if (lifeIsTypeParm(info, tparm)) {
+                lifeBoundHeldAdd(held->names, &held->nnames, lifeBoundName(tparm));
+                lifeBoundHeldAdd(held->parms, &held->nparms, tparm);
+            }
+        }
+        return;
+    case FnCallTag:
+    {
+        FnCallNode *call = (FnCallNode *)type;
+        INode **nodesp;
+        uint32_t cnt;
+        if (call->args) {
+            for (nodesFor(call->args, cnt, nodesp))
+                lifeBoundHeldOf(info, *nodesp, held);
+        }
+        return;
+    }
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (itypeGetTypeDcl(ref->region) == borrowRef && !lifeIsFnBorrow(ref))
+            lifeBoundHeldAdd(held->names, &held->nnames, ref->lifename);
+        lifeBoundHeldOf(info, ref->vtexp, held);
+        return;
+    }
+    case PtrTag:
+        lifeBoundHeldOf(info, ((StarNode *)type)->vtexp, held);
+        return;
+    case TTupleTag:
+    {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
+            lifeBoundHeldOf(info, *nodesp, held);
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+static void lifeBoundPairAdd(LifeOrder **order, Name *longer, Name *shorter, INode *at) {
+    if (longer == shorter)
+        return;
+    if (*order == NULL)
+        *order = newLifeOrder();
+    for (uint32_t i = 0; i < (*order)->count; ++i) {
+        if ((*order)->pairs[2 * i] == longer && (*order)->pairs[2 * i + 1] == shorter)
+            return;
+    }
+    lifeOrderAdd(*order, longer, shorter, at);
+}
+
+// What a bound says of lifetimes (row 1409, rulings 1a and 1c). The body may
+// rely on what the bound's methods let flow, only where the order says so, and
+// every caller carries loans by the same order.
+// - A trait bound, 'I: Iterator[T]': what I holds is what the trait's arguments
+//   hold (''+I' outlasts each lifetime they hold), and what they hold is what
+//   I may hold (each type parameter among them, ''+T', outlasts ''+I').
+// - A callable bound, 'F: fn(x: T) U': the result U holds what T holds, and F
+//   may keep what it is handed, so T's borrows outlast the unnamed lifetime.
+//   F itself is not named (a callable's captures take the name of the
+//   reference that reaches them).
+static void lifeBoundsRelate(GenericInfo *info, Nodes *where, LifeOrder **order) {
+    if (where == NULL || info == NULL)
+        return;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(where, cnt, nodesp)) {
+        if ((*nodesp)->tag != IsTag)
+            continue;
+        CastNode *is = (CastNode *)*nodesp;
+        if (is->typ == NULL || !nameUseNames(is->exp, GenVarDclTag))
+            continue;
+        Name *tparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)is->exp))->namesym;
+        if (!lifeIsTypeParm(info, tparm))
+            continue;
+        if (is->typ->tag == FnCallTag) {
+            INode *objfn = ((FnCallNode *)is->typ)->objfn;
+            INode *tdcl = objfn && isNameUseNode(objfn) ? nameUseGetDcl((NameUseNode *)objfn) : NULL;
+            if (tdcl == NULL || tdcl->tag != StructTag || !(tdcl->flags & TraitType)
+                || ((StructNode *)tdcl)->genericinfo == NULL)
+                continue;
+            LifeBoundHeld held;
+            memset(&held, 0, sizeof(held));
+            lifeBoundHeldOf(info, is->typ, &held);
+            for (uint32_t i = 0; i < held.nnames; ++i)
+                lifeBoundPairAdd(order, lifeBoundName(tparm), held.names[i], is->exp);
+            for (uint32_t i = 0; i < held.nparms; ++i)
+                lifeBoundPairAdd(order, lifeBoundName(held.parms[i]), lifeBoundName(tparm), is->exp);
+        }
+        else if (is->typ->tag == FnSigTag) {
+            FnSigNode *bound = (FnSigNode *)is->typ;
+            LifeBoundHeld in, out;
+            memset(&in, 0, sizeof(in));
+            memset(&out, 0, sizeof(out));
+            INode **parmp;
+            uint32_t pcnt;
+            for (nodesFor(bound->parms, pcnt, parmp))
+                lifeBoundHeldOf(info, ((IExpNode *)*parmp)->vtype, &in);
+            lifeBoundHeldOf(info, bound->rettype, &out);
+            for (uint32_t i = 0; i < in.nparms; ++i) {
+                for (uint32_t j = 0; j < out.nparms; ++j)
+                    lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), lifeBoundName(out.parms[j]), is->exp);
+                lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), NULL, is->exp);
+            }
+        }
+    }
+}
+
+// Is this type parameter bounded by a function signature ('F: fn(x: T) U')?
+int lifeParmFnBound(INode *generic, Name *tparm) {
+    GenericInfo *info = genericGetInfo(generic);
+    Nodes *lists[2] = { generic->tag == FnDclTag ? ((FnDclNode *)generic)->where : NULL, info ? info->where : NULL };
+    for (int k = 0; k < 2; ++k) {
+        INode **nodesp;
+        uint32_t cnt;
+        if (lists[k] == NULL)
+            continue;
+        for (nodesFor(lists[k], cnt, nodesp)) {
+            if ((*nodesp)->tag != IsTag)
+                continue;
+            CastNode *is = (CastNode *)*nodesp;
+            if (is->typ && is->typ->tag == FnSigTag && nameUseNames(is->exp, GenVarDclTag)
+                && ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)is->exp))->namesym == tparm)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 void lifeBoundsNameRes(FnDclNode *fndcl, INode *owner) {
     FnSigNode *sig = (FnSigNode *)fndcl->vtype;
-    if (sig == NULL || sig->tag != FnSigTag || sig->lifeorder == NULL)
+    if (sig == NULL || sig->tag != FnSigTag)
         return;
     LifeOrder *order = sig->lifeorder;
     uint32_t keep = 0;
-    for (uint32_t i = 0; i < order->count; ++i) {
+    for (uint32_t i = 0; order && i < order->count; ++i) {
         Name *tparm = lifeBoundParm(order->pairs[2 * i]);
         if (tparm && !lifeIsTypeParm(fndcl->genericinfo, tparm)) {
             // A generic type's parameter is the type's instance's, whose
@@ -1253,7 +1416,12 @@ void lifeBoundsNameRes(FnDclNode *fndcl, INode *owner) {
         order->pairs[2 * keep + 1] = order->pairs[2 * i + 1];
         order->at[keep++] = order->at[i];
     }
-    order->count = keep;
+    if (order)
+        order->count = keep;
+    // What the bounds say, added after the written ones are checked
+    lifeBoundsRelate(fndcl->genericinfo, fndcl->where, &sig->lifeorder);
+    if (owner && owner->tag == StructTag && ((StructNode *)owner)->genericinfo)
+        lifeBoundsRelate(((StructNode *)owner)->genericinfo, ((StructNode *)owner)->genericinfo->where, &sig->lifeorder);
 }
 
 int lifePartStatic(FnSigNode *sig, INode *parm, uint32_t part) {
