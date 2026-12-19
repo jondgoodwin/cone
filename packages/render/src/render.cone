@@ -1,186 +1,208 @@
-// The render package: drawing lit 3D meshes on the GPU, through the gpu
-// package (Vulkan underneath, and nothing of Vulkan's here). A program reaches
-// it with 'import render', and gets:
-//
-// - Renderer, which owns what drawing needs: the pipelines of its materials,
-//   the frame's uniforms, and the resources it hands out handles to --
-//   meshes, textures, materials -- each kept in a generational pool (the
-//   pool package), so a handle to something removed reaches nothing.
-// - GpuMesh, a mesh.Mesh's vertex streams (positions, normals, uvs, each its
-//   own vertex buffer, as the Mesh keeps them) and its 32-bit indices,
-//   uploaded once into GPU buffers and kept; each of the mesh's material
-//   groups is one draw. A MeshHandle names one, and its contents can be
-//   replaced under the same handle ('replaceMesh'): the new version is
-//   uploaded at once and drawn from the next frame on, and the old one's
-//   buffers are released to the frame that last drew it, destroyed when the
-//   GPU has finished it. That is what meshes that arrive at several levels
-//   of detail, sculpted at run time, need. A dynamic mesh
-//   ('addDynamicMesh') is room for a mesh rewritten in place frame by frame
-//   ('writeDynamicMesh').
-// - Giving back, for a world that is replaced by another: every handle is
-//   released one by one, as 'removeMesh' does a mesh -- 'removeMaterial',
-//   'removeTexture' (the textures a material was made with are the caller's
-//   to remove: render keeps no list, and a texture may serve several
-//   materials), 'RenderView.release' -- and the handle reaches nothing at
-//   once. Nothing waits: the GPU memory is destroyed when the GPU has
-//   finished the frames that may have used it (gpu's deletion queue,
-//   'queue.releaseTexture'). Scene items and draws that still name a
-//   removed material are skipped. 'resourceUse' counts what the renderer
-//   holds (meshes, textures, materials, pipelines and their bytes).
-//   Pipelines are not per world and have no release.
-// - Custom pipelines (custom.cone): shaders of the caller's own
-//   ('addPipeline'), importing renderframe.slang, whose materials
-//   ('addCustomMaterial') bind parameters and textures of their own (an
-//   r32float field from 'addFieldTexture', read in the vertex stage, for a
-//   heightfield), drawn, batched and instanced with the rest.
-// - LodChain, the levels of detail of one object, most detailed first
-//   (LOD 0, as Unreal, Unity and Godot number them), chosen by index or by
-//   the size the object is drawn at, with hysteresis so it does not flicker
-//   at a threshold.
-// - Camera (perspective or orthogonal, depth from 0 to 1, placed by origin
-//   and orientation or 'lookAt') and Light (one directional light and
-//   ambient light).
-// - Material, the standard lit one: a base color times a texture (the
-//   texture optional), Lambert diffuse and Blinn-Phong specular, and an
-//   emissive color, in Slang (lit.slang); and lines in one flat color
-//   (lines.slang), for wireframes and edges. Every material has an alpha
-//   mode, glTF's: opaque, cut out (ALPHA_MASK: a fragment below the
-//   cut-off is discarded; leaves, fences) or see-through (ALPHA_BLEND:
-//   glass, glowing panes, light painted on with an alpha of 0).
-// - One lighting convention for every material (renderframe.slang): the
-//   light's color is irradiance (lux in physical units), ambient light,
-//   sky and emissive colors are radiance (nits), and everything drawn is
-//   multiplied by 'exposure' as it is written ('exposureFromEv100').
-// - PbrMaterial, the physically based one (pbr.slang, over the brdf
-//   module): glTF 2.0's metallic-roughness base (GGX, Smith, Schlick,
-//   Lambert), a clear coat over it, and over the coat a thin film (Belcour
-//   and Barla's iridescence) whose thickness is the noise package's warped
-//   fBm, drifting with 'renderer.time'; lit by the sun and by the
-//   Environment. Its base may come from glTF's maps: base colour,
-//   metallic-roughness, occlusion and a tangent-space normal map, whose
-//   tangents the shader finds from screen-space derivatives.
-// - Sky (sky.slang), an analytic dusk, drawn behind the scene once set
-//   ('setSky'); and Environment, the image-based lighting the renderer
-//   makes from it by full-screen passes (ibl.slang): the sky's cube and its
-//   levels, a specular cube prefiltered by roughness, a diffuse cube, and
-//   the split sum's table (lighting.cone).
-// - Post, from HDR light to the display (post.slang, post.cone): the
-//   half-float frame the renderer draws into, Jimenez's bloom chain, and
-//   tone mapping by AgX (or ACES's fit, Reinhard, none), and a finish after it
-//   (colour grading by a 3-D table and lift / gamma / gain, a vignette, film grain).
-// - Image quality (fx.cone and the files it names): 'ImageFx.render' draws the
-//   scene and the optional passes around it: temporal anti-aliasing (jitter,
-//   a velocity pass for what moves, a clipped reprojection, sharpening), FXAA,
-//   auto-exposure (a luminance histogram in compute), SSAO (GTAO), depth of
-//   field, volumetric fog (froxels, lit through the shadow cascades), and
-//   decals; all off by default, with quality tiers for a discrete and an
-//   integrated GPU. 'camera.jitterX' and 'jitterY' shift the projection.
-// - Sun shadows (shadow.cone, shadowing.slang): 'setShadows' with a
-//   ShadowSettings ('high', 'medium', 'low', 'off': 1 to 4 cascades, the
-//   map's size, the filter) switches on cascaded shadow maps for the
-//   directional light. Each cascade is the sun's orthographic view of a
-//   slice of the camera's frustum (the practical split scheme, fitted to a
-//   bounding sphere, snapped to texels so edges do not shimmer), drawn
-//   depth only into one layer of a depth texture array before the scene;
-//   the lit and physically based materials read it with percentage-closer
-//   filtering over a rotated Poisson disk, receiver-plane depth bias and a
-//   normal offset, blending cascades at their seams. Cut-out, skinned and
-//   flutter meshes cast what they show; see-through and custom-pipeline
-//   draws cast nothing, nor does an item marked 'dontCastShadow'.
-// - The scene (visibility.cone, hiz.cone, fade.slang, hiz.slang): things that
-//   stay, added with 'addSceneItem' (a SceneHandle each, a proxy in a
-//   spatialindex.Bvh, refitted by 'moveSceneItem') and culled for every camera
-//   that draws -- the main view, each shadow cascade, each local light's shadow
-//   face, each RenderView, each reflection probe face -- with batches gathered
-//   from what that camera sees alone. Levels of detail by projected size (the
-//   item's LodChain, hysteresis, a bias a camera and a shadow pass can set) that
-//   change by a dithered cross-fade; visibility ranges whose edges fade; and
-//   occlusion by a hierarchical depth pyramid in two passes, the survivors
-//   compacted on the GPU and drawn by indirect draws. 'renderer.vis.settings'
-//   switches each off, and with all off the scene draws what a DrawList of its
-//   items would. A DrawList still draws whole beside it.
-// - The extended material (scenecapture.cone, pbrx.slang, lobes.slang, capture.slang): a
-//   PbrMaterial that sets sheen, anisotropy, subsurface scattering, glass, screen-space
-//   reflections, wet darkening or caustic reception is drawn by extended pipelines whose
-//   fourth bind group is a capture of the frame drawn so far (colour pyramid, depth copy,
-//   tables). Made when the first such material is added; the opaque pass is cut for each
-//   capture. 'setReflections' tiers the ray march, 'setCaustics' places a caustic volume.
-// - Point and spot lights (lights.cone, locallights.slang): real light
-//   sources, in 'renderer.lights', named by handles and cheap to add, move,
-//   aim, recolour and re-intensify every frame (a flicker). Intensity in
-//   candela (so a scene in physical units lights with them and exposes with
-//   'exposureFromEv100'), a falloff of the inverse square windowed to zero at
-//   the light's range (Karis, UE4 2013), a spot's cone a smooth ramp between
-//   inner and outer angles, a source's radius (a bulb) giving the highlight
-//   its size (Karis's representative point). CLUSTERED FORWARD SHADING
-//   (Olsson, Billeter and Assarsson 2012; Doom 2016; Godot 4): the view is a
-//   grid of 16 x 9 x 24 froxels (depth exponential), the CPU assigns each
-//   light to the froxels it reaches (at most 1,024 lights, 64 to a
-//   cluster), and the lit and physically based materials loop over the
-//   lights of their own fragment's cluster, over nothing in a scene without
-//   any. A light and a material each have a mask of layers (bits 0 to 23),
-//   and a light reaches only the materials it shares one with: a bulb on
-//   layer 1 lights a lantern's own frame and not the path. A scene with no
-//   light that reaches the view is drawn bit for bit as it was before.
-//   Shadows (lightshadow.cone, 'setLightShadows'): a light marked to cast
-//   gets one perspective view (a spot light's) or six (a point light's, a
-//   cube's faces) of a depth texture array, the best ranked while layers
-//   last, drawn by the sun's casters, filtered as the sun's is, biased in
-//   texels at the receiver.
-// - DrawList: what is drawn this frame, each a mesh, a material and a model
-//   matrix (and a tint), drawn in one render pass.
-// - Skinning (skin.cone, skinning.slang): a mesh bound to a skeleton's bones
-//   by a Skin (four joints and weights a vertex), uploaded by
-//   'addSkinnedMesh' and drawn by 'DrawList.addSkinned' with one skinning
-//   matrix a bone, which the GPU blends (linear blend skinning) in the
-//   skinned variants of the lit and physically based pipelines.
-// - Morph targets (morph.cone, morph.slang): blend shapes, a mesh that changes
-//   by a weighted sum of stored displacements. 'MorphTargets' holds them on the
-//   CPU, a 'Morpher' uploads a set, makes morphed copies of a mesh (each a
-//   MeshHandle of its own, drawn by any material, skinned or not, shadows
-//   included) and runs a compute pre-pass on the frame's encoder before
-//   'render' for the copies whose weights changed; morph first, then skin.
-// - Views (views.cone): the scene drawn from another camera into a texture
-//   of its own ('RenderView', rendered before the frame's main 'render', with a
-//   layer mask over the draw list's items and a nesting limit), whose
-//   picture any material samples ('ViewMaterials': a screen, a planar mirror,
-//   reflective water with a Fresnel blend and a normal map's ripple); the
-//   camera that sees in a mirror is 'camera.reflectedAbout(plane)' (camera.cone:
-//   the world reflected, the mirror's plane the near plane by Lengyel's
-//   oblique clip). And reflection probes ('addProbe': a cube captured at a
-//   point, filtered like the sky by ibl.slang's pipelines), which light the
-//   physically based copies inside the probe's box, box-projected.
-// - Image, pixels from BMP (or made: 'Image.checker'), written as BMP too;
-//   'addTexture' hands one to the GPU as sRGB colour, 'addLinearTexture' as
-//   numbers (an ORM map), 'addNormalTexture' as a normal map; each with its
-//   whole mip chain (mips.cone), which the renderer's sampler filters
-//   trilinearly and anisotropically (16 where the device can).
-// - Headset (the renderxr package): the renderer's pictures in a headset, through OpenXR. The runtime
-//   makes the Vulkan device (XR_KHR_vulkan_enable2) and hands over each eye's swapchain
-//   images, which the renderer draws into one eye after the other with an off-axis camera
-//   of the runtime's four field-of-view angles ('Camera.setFovAngles'), in the runtime's
-//   frame loop. No window is needed; nothing here changes how a window is drawn into.
-//
-// A frame, once a window, a device and a swapchain are open (the window and
-// gpu packages):
-//
-//   mut renderer = Renderer.create(&mut device, swapchain.format, TEXTURE_FORMAT_DEPTH32_FLOAT);
-//   imm ball = renderer.addMesh(&mut device, &sphere);          // once
-//   imm redMaterial = Material.plain(Color(1., 0., 0., 1.));
-//   imm red = renderer.addMaterial(&mut device, &redMaterial);
-//   ...
-//   imm frame = swapchain.getCurrentTexture(&mut device);
-//   list.clear();
-//   list.add(ball, red, Mat4.fromTranslation(Vec3(0., 1., 0.)));
-//   mut encoder = device.createCommandEncoder();
-//   renderer.render(&mut device, &mut encoder, &frame.texture, &frame.depth, &camera, &light, &list);
-//   device.queue.submit(encoder.finish());
-//   swapchain.present(&mut device);
-//
-// Lit physically, in HDR: the renderer draws into a Post's half-float frame,
-// and the Post bloom and tone-map it into the swapchain's texture (post.cone
-// has the frame's shape).
-//
+//! Draws lit 3D meshes on the GPU, through the gpu package.
+//!
+//! Vulkan is underneath, and nothing of Vulkan's shows here. A program reaches it with `import render`, and gets:
+//!
+//! - Renderer, which owns what drawing needs: the pipelines of its materials,
+//!   the frame's uniforms, and the resources it hands out handles to --
+//!   meshes, textures, materials -- each kept in a generational pool (the
+//!   pool package), so a handle to something removed reaches nothing.
+//! - GpuMesh, a mesh.Mesh's vertex streams (positions, normals, uvs, each its
+//!   own vertex buffer, as the Mesh keeps them) and its 32-bit indices,
+//!   uploaded once into GPU buffers and kept; each of the mesh's material
+//!   groups is one draw. A MeshHandle names one, and its contents can be
+//!   replaced under the same handle ('replaceMesh'): the new version is
+//!   uploaded at once and drawn from the next frame on, and the old one's
+//!   buffers are released to the frame that last drew it, destroyed when the
+//!   GPU has finished it. That is what meshes that arrive at several levels
+//!   of detail, sculpted at run time, need. A dynamic mesh
+//!   ('addDynamicMesh') is room for a mesh rewritten in place frame by frame
+//!   ('writeDynamicMesh').
+//! - Giving back, for a world that is replaced by another: every handle is
+//!   released one by one, as 'removeMesh' does a mesh -- 'removeMaterial',
+//!   'removeTexture' (the textures a material was made with are the caller's
+//!   to remove: render keeps no list, and a texture may serve several
+//!   materials), 'RenderView.release' -- and the handle reaches nothing at
+//!   once. Nothing waits: the GPU memory is destroyed when the GPU has
+//!   finished the frames that may have used it (gpu's deletion queue,
+//!   'queue.releaseTexture'). Scene items and draws that still name a
+//!   removed material are skipped. 'resourceUse' counts what the renderer
+//!   holds (meshes, textures, materials, pipelines and their bytes).
+//!   Pipelines are not per world and have no release.
+//! - Custom pipelines (custom.cone): shaders of the caller's own
+//!   ('addPipeline'), importing renderframe.slang, whose materials
+//!   ('addCustomMaterial') bind parameters and textures of their own (an
+//!   r32float field from 'addFieldTexture', read in the vertex stage, for a
+//!   heightfield), drawn, batched and instanced with the rest.
+//! - LodChain, the levels of detail of one object, most detailed first
+//!   (LOD 0, as Unreal, Unity and Godot number them), chosen by index or by
+//!   the size the object is drawn at, with hysteresis so it does not flicker
+//!   at a threshold.
+//! - Camera (perspective or orthogonal, depth from 0 to 1, placed by origin
+//!   and orientation or 'lookAt') and Light (one directional light and
+//!   ambient light).
+//! - Material, the standard lit one: a base color times a texture (the
+//!   texture optional), Lambert diffuse and Blinn-Phong specular, and an
+//!   emissive color, in Slang (lit.slang); and lines in one flat color
+//!   (lines.slang), for wireframes and edges. Every material has an alpha
+//!   mode, glTF's: opaque, cut out (ALPHA_MASK: a fragment below the
+//!   cut-off is discarded; leaves, fences) or see-through (ALPHA_BLEND:
+//!   glass, glowing panes, light painted on with an alpha of 0).
+//! - One lighting convention for every material (renderframe.slang): the
+//!   light's color is irradiance (lux in physical units), ambient light,
+//!   sky and emissive colors are radiance (nits), and everything drawn is
+//!   multiplied by 'exposure' as it is written ('exposureFromEv100').
+//! - PbrMaterial, the physically based one (pbr.slang, over the brdf
+//!   module): glTF 2.0's metallic-roughness base (GGX, Smith, Schlick,
+//!   Lambert), a clear coat over it, and over the coat a thin film (Belcour
+//!   and Barla's iridescence) whose thickness is the noise package's warped
+//!   fBm, drifting with 'renderer.time'; lit by the sun and by the
+//!   Environment. Its base may come from glTF's maps: base colour,
+//!   metallic-roughness, occlusion and a tangent-space normal map, whose
+//!   tangents the shader finds from screen-space derivatives.
+//! - Sky (sky.slang), an analytic dusk, drawn behind the scene once set
+//!   ('setSky'); and Environment, the image-based lighting the renderer
+//!   makes from it by full-screen passes (ibl.slang): the sky's cube and its
+//!   levels, a specular cube prefiltered by roughness, a diffuse cube, and
+//!   the split sum's table (lighting.cone).
+//! - Post, from HDR light to the display (post.slang, post.cone): the
+//!   half-float frame the renderer draws into, Jimenez's bloom chain, and
+//!   tone mapping by AgX (or ACES's fit, Reinhard, none), and a finish after it
+//!   (colour grading by a 3-D table and lift / gamma / gain, a vignette, film grain).
+//! - Image quality (fx.cone and the files it names): 'ImageFx.render' draws the
+//!   scene and the optional passes around it: temporal anti-aliasing (jitter,
+//!   a velocity pass for what moves, a clipped reprojection, sharpening), FXAA,
+//!   auto-exposure (a luminance histogram in compute), SSAO (GTAO), depth of
+//!   field, volumetric fog (froxels, lit through the shadow cascades), and
+//!   decals; all off by default, with quality tiers for a discrete and an
+//!   integrated GPU. 'camera.jitterX' and 'jitterY' shift the projection.
+//! - Sun shadows (shadow.cone, shadowing.slang): 'setShadows' with a
+//!   ShadowSettings ('high', 'medium', 'low', 'off': 1 to 4 cascades, the
+//!   map's size, the filter) switches on cascaded shadow maps for the
+//!   directional light. Each cascade is the sun's orthographic view of a
+//!   slice of the camera's frustum (the practical split scheme, fitted to a
+//!   bounding sphere, snapped to texels so edges do not shimmer), drawn
+//!   depth only into one layer of a depth texture array before the scene;
+//!   the lit and physically based materials read it with percentage-closer
+//!   filtering over a rotated Poisson disk, receiver-plane depth bias and a
+//!   normal offset, blending cascades at their seams. Cut-out, skinned and
+//!   flutter meshes cast what they show; see-through and custom-pipeline
+//!   draws cast nothing, nor does an item marked 'dontCastShadow'.
+//! - The scene (visibility.cone, hiz.cone, fade.slang, hiz.slang): things that
+//!   stay, added with 'addSceneItem' (a SceneHandle each, a proxy in a
+//!   spatialindex.Bvh, refitted by 'moveSceneItem') and culled for every camera
+//!   that draws -- the main view, each shadow cascade, each local light's shadow
+//!   face, each RenderView, each reflection probe face -- with batches gathered
+//!   from what that camera sees alone. Levels of detail by projected size (the
+//!   item's LodChain, hysteresis, a bias a camera and a shadow pass can set) that
+//!   change by a dithered cross-fade; visibility ranges whose edges fade; and
+//!   occlusion by a hierarchical depth pyramid in two passes, the survivors
+//!   compacted on the GPU and drawn by indirect draws. 'renderer.vis.settings'
+//!   switches each off, and with all off the scene draws what a DrawList of its
+//!   items would. A DrawList still draws whole beside it.
+//! - The extended material (scenecapture.cone, pbrx.slang, lobes.slang, capture.slang): a
+//!   PbrMaterial that sets sheen, anisotropy, subsurface scattering, glass, screen-space
+//!   reflections, wet darkening or caustic reception is drawn by extended pipelines whose
+//!   fourth bind group is a capture of the frame drawn so far (colour pyramid, depth copy,
+//!   tables). Made when the first such material is added; the opaque pass is cut for each
+//!   capture. 'setReflections' tiers the ray march, 'setCaustics' places a caustic volume.
+//! - Point and spot lights (lights.cone, locallights.slang): real light
+//!   sources, in 'renderer.lights', named by handles and cheap to add, move,
+//!   aim, recolour and re-intensify every frame (a flicker). Intensity in
+//!   candela (so a scene in physical units lights with them and exposes with
+//!   'exposureFromEv100'), a falloff of the inverse square windowed to zero at
+//!   the light's range (Karis, UE4 2013), a spot's cone a smooth ramp between
+//!   inner and outer angles, a source's radius (a bulb) giving the highlight
+//!   its size (Karis's representative point). CLUSTERED FORWARD SHADING
+//!   (Olsson, Billeter and Assarsson 2012; Doom 2016; Godot 4): the view is a
+//!   grid of 16 x 9 x 24 froxels (depth exponential), the CPU assigns each
+//!   light to the froxels it reaches (at most 1,024 lights, 64 to a
+//!   cluster), and the lit and physically based materials loop over the
+//!   lights of their own fragment's cluster, over nothing in a scene without
+//!   any. A light and a material each have a mask of layers (bits 0 to 23),
+//!   and a light reaches only the materials it shares one with: a bulb on
+//!   layer 1 lights a lantern's own frame and not the path. A scene with no
+//!   light that reaches the view is drawn bit for bit as it was before.
+//!   Shadows (lightshadow.cone, 'setLightShadows'): a light marked to cast
+//!   gets one perspective view (a spot light's) or six (a point light's, a
+//!   cube's faces) of a depth texture array, the best ranked while layers
+//!   last, drawn by the sun's casters, filtered as the sun's is, biased in
+//!   texels at the receiver.
+//! - DrawList: what is drawn this frame, each a mesh, a material and a model
+//!   matrix (and a tint), drawn in one render pass.
+//! - Skinning (skin.cone, skinning.slang): a mesh bound to a skeleton's bones
+//!   by a Skin (four joints and weights a vertex), uploaded by
+//!   'addSkinnedMesh' and drawn by 'DrawList.addSkinned' with one skinning
+//!   matrix a bone, which the GPU blends (linear blend skinning) in the
+//!   skinned variants of the lit and physically based pipelines.
+//! - Morph targets (morph.cone, morph.slang): blend shapes, a mesh that changes
+//!   by a weighted sum of stored displacements. 'MorphTargets' holds them on the
+//!   CPU, a 'Morpher' uploads a set, makes morphed copies of a mesh (each a
+//!   MeshHandle of its own, drawn by any material, skinned or not, shadows
+//!   included) and runs a compute pre-pass on the frame's encoder before
+//!   'render' for the copies whose weights changed; morph first, then skin.
+//! - Views (views.cone): the scene drawn from another camera into a texture
+//!   of its own ('RenderView', rendered before the frame's main 'render', with a
+//!   layer mask over the draw list's items and a nesting limit), whose
+//!   picture any material samples ('ViewMaterials': a screen, a planar mirror,
+//!   reflective water with a Fresnel blend and a normal map's ripple); the
+//!   camera that sees in a mirror is 'camera.reflectedAbout(plane)' (camera.cone:
+//!   the world reflected, the mirror's plane the near plane by Lengyel's
+//!   oblique clip). And reflection probes ('addProbe': a cube captured at a
+//!   point, filtered like the sky by ibl.slang's pipelines), which light the
+//!   physically based copies inside the probe's box, box-projected.
+//! - Image, pixels from BMP (or made: 'Image.checker'), written as BMP too;
+//!   'addTexture' hands one to the GPU as sRGB colour, 'addLinearTexture' as
+//!   numbers (an ORM map), 'addNormalTexture' as a normal map; each with its
+//!   whole mip chain (mips.cone), which the renderer's sampler filters
+//!   trilinearly and anisotropically (16 where the device can).
+//! - Headset (the renderxr package): the renderer's pictures in a headset, through OpenXR. The runtime
+//!   makes the Vulkan device (XR_KHR_vulkan_enable2) and hands over each eye's swapchain
+//!   images, which the renderer draws into one eye after the other with an off-axis camera
+//!   of the runtime's four field-of-view angles ('Camera.setFovAngles'), in the runtime's
+//!   frame loop. No window is needed; nothing here changes how a window is drawn into.
+//!
+//! A frame, once a window, a device and a swapchain are open (the window and gpu packages): make a Renderer, add a mesh and a
+//! material once, then each frame fill a DrawList and render it.
+//!
+//! ```cone
+//! mod ballscene;
+//! import geomath use *;
+//! import mesh use Mesh;
+//! import gpu use *;
+//! import render use *;
+//!
+//! // Draw a red ball, once, into the swapchain's next picture.
+//! fn drawBall(device: &uni Device, swapchain: &uni SwapChain) {
+//!   var renderer = Renderer.create(device, swapchain.format, TEXTURE_FORMAT_DEPTH32_FLOAT);
+//!   let ball = renderer.addMesh(device, &Mesh.sphere(1., 24));
+//!   let redMaterial = Material.plain(Color(1., 0., 0., 1.));
+//!   let red = renderer.addMaterial(device, &redMaterial);
+//!
+//!   var camera = Camera.make();
+//!   camera.lookAt(Vec3(0., 1., 5.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+//!   let light = Light.directional(Vec3(-0.3, -1., -0.4), Color.gray(2.), Color.gray(0.2));
+//!
+//!   let frame = swapchain.getCurrentTexture(device);
+//!   if frame.ok() {
+//!     var list = DrawList();
+//!     list.add(ball, red, Mat4.fromTranslation(Vec3(0., 1., 0.)));
+//!     var encoder = device.createCommandEncoder();
+//!     renderer.render(device, &uni encoder, &frame.texture, &frame.depth, &camera, &light, &list);
+//!     device.queue.submit(encoder.finish());
+//!     swapchain.present(device);
+//!   }
+//! }
+//! ```
+//!
+//! Lit physically, in HDR: the renderer draws into a Post's half-float frame,
+//! and the Post bloom and tone-map it into the swapchain's texture (post.cone
+//! has the frame's shape).
+//!
+//! Coordinates are geomath's and gpu's: right-handed, y up, the camera looking
+//! down its -z, clip space's y up and depth from 0 to 1. Faces wind
+//! counterclockwise seen from the front, as mesh's generators and sculpt's
+//! operators make them, and back faces are culled.
+
 // HOW IT IS BOUND. Group 0 is the frame's (renderframe.slang): one uniform
 // buffer holding the camera's view-projection matrix, its inverse and
 // position, the light, the target's size, the time, the environment's
@@ -264,12 +286,6 @@
 // and its shaders, Slang: lit, lines, pbr, ibl and post, and the modules
 // brdf, sky, renderframe, skinning, flutter, shadowparams, shadowing,
 // locallights and shadowcasting they import (morph is a compute shader of its own) (pbr imports the noise package's too); the
-// shadow casters shadowcast, shadowcutlit and shadowcutpbr draw depth only.
-//
-// Coordinates are geomath's and gpu's: right-handed, y up, the camera looking
-// down its -z, clip space's y up and depth from 0 to 1. Faces wind
-// counterclockwise seen from the front, as mesh's generators and sculpt's
-// operators make them, and back faces are culled.
 
 mod render;
 
@@ -438,7 +454,7 @@ pub struct Renderer {
   pub environment: Environment;
   /// Draw the sky behind the scene (`setSky`).
   pub drawSky: bool;
-  /// seconds: what the physically based material's film drifts by.
+  /// Seconds: what the physically based material's film drifts by.
   pub time: f32;
   /// How strongly the environment lights (1: as the sky is).
   pub environmentStrength: f32;
