@@ -1468,20 +1468,13 @@ int lifeSigsAgree(FnSigNode *a, FnSigNode *b, int recv) {
 // only where 'req''s is, so it takes any argument 'req''s takes (a shorter
 // one than 'req' requires, too); one is stored through where 'req''s is; and
 // the slots of a struct one points at are named apart wherever 'req''s are.
-// TRIAL (row 1600). A method of a type holding a borrow, whose signature names
+// Row 1600. A method of a type holding a borrow, whose signature names
 // no lifetime, may keep any of its borrowed parameters in the receiver (elided
 // means one lifetime for everything), so it does not meet a requirement that
-// says nothing of keeping. Asked always (CONE_KEEP=B1), or only while
-// fnSigVrefKeepRefusal asks (B2).
+// says nothing of keeping. Asked only while fnSigVrefKeepRefusal asks, at
+// the conversion to a trait reference (B2).
 int lifeKeepAsking = 0;
-int lifeKeepMode(void) {
-    static int mode = -1;
-    if (mode < 0) {
-        char *e = getenv("CONE_KEEP");
-        mode = e && strcmp(e, "B1") == 0 ? 1 : e && strcmp(e, "off") == 0 ? 0 : 2;
-    }
-    return mode;
-}
+int lifeKeepMode(void) { return 2; }   // 1 is B1 (every match), kept as a patch beside the report
 static int lifeKeepAsked(void) {
     return lifeKeepAsking > 0 || (lifeKeepAsking == 0 && lifeKeepMode() == 1);
 }
