@@ -9,10 +9,10 @@
 
 fn zero3() Vec3 inline {Vec3(0., 0., 0.)}
 
-// The signed angle between the planes of triangles (a, b, c) and (b, a, d),
-// radians: 0 when they lie flat in one plane with c and d on opposite sides of
-// the shared edge, positive when the surface folds one way, negative the other.
-// It is the angle between the two triangles' normals about the edge a-b.
+/// The signed angle between the planes of triangles (a, b, c) and (b, a, d),
+/// radians: 0 when they lie flat in one plane with c and d on opposite sides of
+/// the shared edge, positive when the surface folds one way, negative the other.
+/// It is the angle between the two triangles' normals about the edge a-b.
 pub fn dihedralAngle(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) f32 {
   let e = pb - pa;
   let elen = e.length();
@@ -28,18 +28,23 @@ pub fn dihedralAngle(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) f32 {
   atan2(ucn.cross(udn).dot(eh), ucn.dot(udn))
 }
 
-// The gradient of 'dihedralAngle' with respect to its four points: the edge's
-// from the feet of the wings on the edge (Bridson, Marino and Fedkiw 2003,
-// "Simulation of clothing with folds and wrinkles"; Tamstorf and Grinspun
-// 2013 for the signed form). No acos, so it has no singularity when flat.
-// Returns (ga, gb, gc, gd), zero for a degenerate pair of triangles.
+/// The gradient of 'dihedralAngle' with respect to its four points: the edge's
+/// from the feet of the wings on the edge (Bridson, Marino and Fedkiw 2003,
+/// "Simulation of clothing with folds and wrinkles"; Tamstorf and Grinspun
+/// 2013 for the signed form). No acos, so it has no singularity when flat.
+/// Returns (ga, gb, gc, gd), zero for a degenerate pair of triangles.
 pub struct BendGrad {
+  /// The gradient at the first point.
   pub ga: Vec3;
+  /// The gradient at the second point.
   pub gb: Vec3;
+  /// The gradient at the third point.
   pub gc: Vec3;
+  /// The gradient at the fourth point.
   pub gd: Vec3;
 }
 
+/// The gradient of the dihedral angle with respect to its four points.
 pub fn dihedralGradient(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) BendGrad {
   let e = pb - pa;
   let e2 = e.lengthSquared();
@@ -60,26 +65,32 @@ pub fn dihedralGradient(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) BendGrad {
   BendGrad(ga, gb, gc, gd)
 }
 
-// The curvature model's weights for a hinge (a, b the edge, c and d the far corners) at its
-// rest shape: K = (f(b,c,d), -f(a,c,d), f(a,b,d), -f(a,b,c)) with f(p,q,r) = n . ((q - p) x (r - p)),
-// twice the signed area against the plane's normal n. For four points in a plane K sums to zero
-// and sum K_i p_i = 0 (Mobius's relation among the signed areas of four coplanar points), so a flat
-// hinge has curvature vector H = sum K_i x_i = 0, and a folded one has H along the fold's
-// normal: |H| = e h_c h_d theta for a small fold theta, e the edge's length and h_c, h_d the
-// heights of c and d above it. This is the operator of Bergou et al. 2006, "A quadratic bending
-// model for inextensible surfaces", whose weights are cotangents: for a flat hinge the weights
-// are fixed up to a factor by the relation above, and the factor is set here by the fold's
-// cost: a constraint |H| = 0 of compliance alpha * (e h_c h_d)^2 stores the energy
-// theta^2 / (2 alpha) of a fold, the dihedral constraint's, so the same compliance serves both.
-// Returns (K0, K1, K2, K3, (e h_c h_d)^2).
+/// The curvature model's weights for a hinge (a, b the edge, c and d the far corners) at its
+/// rest shape: K = (f(b,c,d), -f(a,c,d), f(a,b,d), -f(a,b,c)) with f(p,q,r) = n . ((q - p) x (r - p)),
+/// twice the signed area against the plane's normal n. For four points in a plane K sums to zero
+/// and sum K_i p_i = 0 (Mobius's relation among the signed areas of four coplanar points), so a flat
+/// hinge has curvature vector H = sum K_i x_i = 0, and a folded one has H along the fold's
+/// normal: |H| = e h_c h_d theta for a small fold theta, e the edge's length and h_c, h_d the
+/// heights of c and d above it. This is the operator of Bergou et al. 2006, "A quadratic bending
+/// model for inextensible surfaces", whose weights are cotangents: for a flat hinge the weights
+/// are fixed up to a factor by the relation above, and the factor is set here by the fold's
+/// cost: a constraint |H| = 0 of compliance alpha * (e h_c h_d)^2 stores the energy
+/// theta^2 / (2 alpha) of a fold, the dihedral constraint's, so the same compliance serves both.
+/// Returns (K0, K1, K2, K3, (e h_c h_d)^2).
 pub struct CurvatureWeights {
+  /// The weight of the first point.
   pub k0: f32;
+  /// The weight of the second point.
   pub k1: f32;
+  /// The weight of the third point.
   pub k2: f32;
+  /// The weight of the fourth point.
   pub k3: f32;
+  /// The square of the curvature vector's length per radian of fold.
   pub gain2: f32;
 }
 
+/// The weights that give a flat hinge a zero curvature vector.
 pub fn curvatureWeights(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) CurvatureWeights {
   let nrm = (pb - pa).cross(pc - pa);
   let nl = nrm.length();
@@ -95,10 +106,10 @@ pub fn curvatureWeights(pa: Vec3, pb: Vec3, pc: Vec3, pd: Vec3) CurvatureWeights
   CurvatureWeights(f123, -f023, f013, -f012, g * g)
 }
 
-// Switch the body's bending to the curvature model: the weights of each hinge from the positions
-// now, so call it while the cloth is in its rest shape. The rest angles are not used, so a hinge
-// that is folded at rest is held flat: the number of those (a rest angle past 0.3 rad) is
-// returned, and the model is for cloth that is flat at rest.
+/// Switch the body's bending to the curvature model: the weights of each hinge from the positions
+/// now, so call it while the cloth is in its rest shape. The rest angles are not used, so a hinge
+/// that is folded at rest is held flat: the number of those (a rest angle past 0.3 rad) is
+/// returned, and the model is for cloth that is flat at rest.
 pub fn useCurvatureModel(b: &uni SoftBody) usize {
   var folded = 0usize;
   var k = 0usize;
@@ -117,12 +128,12 @@ pub fn useCurvatureModel(b: &uni SoftBody) usize {
   folded
 }
 
-// atan2 as the bending loop computes it (kernels.cone), for the tests
+/// Atan2 as the bending loop computes it (kernels.cone), for the tests.
 pub fn fastAtan2(y: f32, x: f32) f32 {atan2Fast(y, x)}
 
-// The volume of a closed triangle mesh: sum of signed tetrahedra against the
-// centroid of the points (the centroid only for precision: the sum is the
-// same for any origin when the mesh is closed)
+/// The volume of a closed triangle mesh: sum of signed tetrahedra against the
+/// centroid of the points (the centroid only for precision: the sum is the
+/// same for any origin when the mesh is closed).
 pub fn meshVolume(pos: &Array[Vec3], tris: &Array[u32]) f32 {
   var c = zero3();
   var i = 0usize;

@@ -1,24 +1,29 @@
 // ======== Generators: cloth, rope, chain and envelopes ========
 
-// What a fabric is made of. 'density' is kg per square metre; the compliances
-// are XPBD's, each the inverse of an energy stiffness (0 is rigid). Stretch and
-// shear are metres per newton: a link of compliance a stretches a * T under
-// tension T. Bend is radians squared per joule: a hinge of compliance a stores
-// (angle error)^2 / (2 a) joules. Cotton's bending rigidity (about 1e-4 to
-// 1e-3 N m) is a hinge stiffness near 1e-3 J/rad^2, a compliance near 1e3; a
-// compliance of 1 or less is a plate. A negative bend compliance leaves bending
-// out.
+/// What a fabric is made of. 'density' is kg per square metre; the compliances
+/// are XPBD's, each the inverse of an energy stiffness (0 is rigid). Stretch and
+/// shear are metres per newton: a link of compliance a stretches a * T under
+/// tension T. Bend is radians squared per joule: a hinge of compliance a stores
+/// (angle error)^2 / (2 a) joules. Cotton's bending rigidity (about 1e-4 to
+/// 1e-3 N m) is a hinge stiffness near 1e-3 J/rad^2, a compliance near 1e3; a
+/// compliance of 1 or less is a plate. A negative bend compliance leaves bending
+/// out.
 pub struct Fabric {
+  /// Mass per square metre, in kilograms.
   pub density: f32;
+  /// Stretch compliance, in metres per newton.
   pub stretch: f32;
+  /// Shear compliance, in metres per newton.
   pub shear: f32;
+  /// Bend compliance; negative leaves bending out.
   pub bend: f32;
-  pub thickness: f32;       // particle radius for collisions, metres
+  /// Particle radius for collisions, metres.
+  pub thickness: f32;
 
-  // Light cloth: a curtain or flag (about 0.2 kg per square metre)
+  /// Light cloth: a curtain or flag (about 0.2 kg per square metre).
   pub fn light() Fabric {Fabric(0.2, 1e-5, 1e-4, 500., 0.01)}
 
-  // Heavy cloth: canvas, a cloak or a balloon's envelope (about 0.5 kg per square metre)
+  /// Heavy cloth: canvas, a cloak or a balloon's envelope (about 0.5 kg per square metre).
   pub fn heavy() Fabric {Fabric(0.5, 1e-5, 1e-4, 50., 0.01)}
 }
 
@@ -114,13 +119,13 @@ fn buildSurface(b: &uni SoftBody, tris: &Array[u32], f: &Fabric, restScale: f32)
 
 // ---- cloth ----
 
-// A rectangular cloth: the corner 'origin', edges 'across' and 'down' (vectors
-// whose lengths are the sides), cut into nx by ny squares of two triangles
-// each, (nx + 1)(ny + 1) particles row by row along 'across'. The front face is
-// the side 'across' x 'down' points to. Diagonal edges are the shear
-// constraints (Fabric.shear), the rest stretch (Fabric.stretch); every interior
-// edge is bent (Fabric.bend). Output vertices are the particles, with uvs
-// (0, 0) at 'origin' to (1, 1) at the far corner; v runs along 'down'.
+/// A rectangular cloth: the corner 'origin', edges 'across' and 'down' (vectors
+/// whose lengths are the sides), cut into nx by ny squares of two triangles
+/// each, (nx + 1)(ny + 1) particles row by row along 'across'. The front face is
+/// the side 'across' x 'down' points to. Diagonal edges are the shear
+/// constraints (Fabric.shear), the rest stretch (Fabric.stretch); every interior
+/// edge is bent (Fabric.bend). Output vertices are the particles, with uvs
+/// (0, 0) at 'origin' to (1, 1) at the far corner; v runs along 'down'.
 pub fn clothGrid(origin: Vec3, across: Vec3, down: Vec3, nx: u32, ny: u32, f: &Fabric) SoftBody {
   var b = SoftBody();
   let cols = nx + 1u32;
@@ -173,12 +178,12 @@ pub fn clothGrid(origin: Vec3, across: Vec3, down: Vec3, nx: u32, ny: u32, f: &F
   b
 }
 
-// A soft body from a triangle mesh: vertices at the same place (a uv seam, the
-// poles of a sphere) are welded into one particle (within 'weld' metres), the
-// edges become stretch constraints and the edges between triangles bending
-// ones. 'restScale' scales every rest length (an envelope sewn bigger than the
-// shape it starts in). The output keeps the mesh's own vertices, uvs and
-// indices.
+/// A soft body from a triangle mesh: vertices at the same place (a uv seam, the
+/// poles of a sphere) are welded into one particle (within 'weld' metres), the
+/// edges become stretch constraints and the edges between triangles bending
+/// ones. 'restScale' scales every rest length (an envelope sewn bigger than the
+/// shape it starts in). The output keeps the mesh's own vertices, uvs and
+/// indices.
 pub fn fromMesh(m: &Mesh, f: &Fabric, weld: f32, restScale: f32) SoftBody {
   var b = SoftBody();
   let nv = m.positions.len();
@@ -242,14 +247,14 @@ fn weldKey(x: i32, y: i32, z: i32) u64 {
     | (u64.from(u32.from(z)) & 0x1FFFFFu64)
 }
 
-// A closed envelope: the mesh 'm' made a soft body that pressure inflates. Its
-// edges are sewn 'restScale' times as long as the mesh draws them (so the
-// fabric is cut for the inflated shape, as a balloon's gores are), and the
-// volume constraint holds it at 'pressure' times the volume of the mesh scaled
-// by restScale (1: that of the cut pattern; above 1 it stretches). The mesh
-// must be closed and outward-wound. A restScale far from 1 starts the envelope
-// out of its pattern and inflates it in one violent step; to inflate gently
-// build with restScale 1 and call 'scaleRest' a little each step.
+/// A closed envelope: the mesh 'm' made a soft body that pressure inflates. Its
+/// edges are sewn 'restScale' times as long as the mesh draws them (so the
+/// fabric is cut for the inflated shape, as a balloon's gores are), and the
+/// volume constraint holds it at 'pressure' times the volume of the mesh scaled
+/// by restScale (1: that of the cut pattern; above 1 it stretches). The mesh
+/// must be closed and outward-wound. A restScale far from 1 starts the envelope
+/// out of its pattern and inflates it in one violent step; to inflate gently
+/// build with restScale 1 and call 'scaleRest' a little each step.
 pub fn pressureBody(m: &Mesh, f: &Fabric, restScale: f32, pressure: f32, compliance: f32) SoftBody {
   var b = fromMesh(m, f, 1e-4, restScale);
   b.pressure = PressureC(true, b.volume() * restScale * restScale * restScale, pressure, compliance, 0.);
@@ -258,14 +263,14 @@ pub fn pressureBody(m: &Mesh, f: &Fabric, restScale: f32, pressure: f32, complia
 
 // ---- ropes and chains ----
 
-// A rope through the points: a particle at each, a stretch constraint between
-// neighbours and, when 'bend' is not negative, a curvature constraint on each
-// three in a row (CurveC), held at the curvature the points have, which is how
-// a rope resists bending: its compliance is the rope's softness (0 makes a rigid
-// rod, a large one a free chain; a compliance of 1e-3 m/N lets 1 N bend a link
-// by about a millimetre). 'linearDensity' is kg per metre, 'radius' the rope's
-// radius for collisions and wind. The first and last particles are free; pin
-// them or attach them as the use asks.
+/// A rope through the points: a particle at each, a stretch constraint between
+/// neighbours and, when 'bend' is not negative, a curvature constraint on each
+/// three in a row (CurveC), held at the curvature the points have, which is how
+/// a rope resists bending: its compliance is the rope's softness (0 makes a rigid
+/// rod, a large one a free chain; a compliance of 1e-3 m/N lets 1 N bend a link
+/// by about a millimetre). 'linearDensity' is kg per metre, 'radius' the rope's
+/// radius for collisions and wind. The first and last particles are free; pin
+/// them or attach them as the use asks.
 pub fn rope(points: &Array[Vec3], linearDensity: f32, stretch: f32, bend: f32, radius: f32) SoftBody {
   var b = SoftBody();
   let n = points.len();
@@ -296,7 +301,7 @@ pub fn rope(points: &Array[Vec3], linearDensity: f32, stretch: f32, bend: f32, r
   b
 }
 
-// A rope of 'segments' links hanging in a straight line from 'start' to 'end'
+/// A rope of 'segments' links hanging in a straight line from 'start' to 'end'.
 pub fn ropeBetween(start: Vec3, end: Vec3, segments: u32, linearDensity: f32, stretch: f32, bend: f32, radius: f32) SoftBody {
   var pts = List[Vec3]();
   var i = 0u32;
@@ -307,28 +312,28 @@ pub fn ropeBetween(start: Vec3, end: Vec3, segments: u32, linearDensity: f32, st
   rope(pts.view(), linearDensity, stretch, bend, radius)
 }
 
-// A chain: a rope with no bending resistance (links turn freely), the form of a
-// hanging lantern's chain
+/// A chain: a rope with no bending resistance (links turn freely), the form of a
+/// hanging lantern's chain.
 pub fn chain(points: &Array[Vec3], linearDensity: f32, stretch: f32, radius: f32) SoftBody {
   rope(points, linearDensity, stretch, -1., radius)
 }
 
 // ---- long range attachments ----
 
-// Give every particle a tether to the nearest pinned or attached particle, as
-// long as the distance along the stretch constraints between them (their rest
-// lengths summed along the shortest path: Dijkstra's, by repeated relaxation,
-// since the graph's order is usually near a good one) times 'slack' (1.0: the
-// cloth cannot stretch past its rest length from its pins; 1.02: 2% more).
-// Call it after pinning. Kim, Chentanez and Muller 2012, "Long Range
-// Attachments - a method to simulate inextensible clothing in computer games".
-//
-// A particle held to a body that moves (a BodyAnchor of a Coupled with mass) is a
-// tethered particle, not a pin: for the length of a substep it is as heavy as the
-// body, a rope's heavy end, and the tether to the pin it hangs from is what holds
-// it where the rope's length puts it (a Gauss-Seidel pass over a chain does not
-// carry a heavy load's weight down the chain: the stretch it leaves grows with
-// the mass ratio and the links).
+/// Give every particle a tether to the nearest pinned or attached particle, as
+/// long as the distance along the stretch constraints between them (their rest
+/// lengths summed along the shortest path: Dijkstra's, by repeated relaxation,
+/// since the graph's order is usually near a good one) times 'slack' (1.0: the
+/// cloth cannot stretch past its rest length from its pins; 1.02: 2% more).
+/// Call it after pinning. Kim, Chentanez and Muller 2012, "Long Range
+/// Attachments - a method to simulate inextensible clothing in computer games".
+///
+/// A particle held to a body that moves (a BodyAnchor of a Coupled with mass) is a
+/// tethered particle, not a pin: for the length of a substep it is as heavy as the
+/// body, a rope's heavy end, and the tether to the pin it hangs from is what holds
+/// it where the rope's length puts it (a Gauss-Seidel pass over a chain does not
+/// carry a heavy load's weight down the chain: the stretch it leaves grows with
+/// the mass ratio and the links).
 pub fn addTethers(b: &uni SoftBody, slack: f32) {
   let n = b.pos.len();
   var held = List[bool]();
