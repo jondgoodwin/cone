@@ -320,11 +320,11 @@ pub struct ClientCore {
   }
 
   // Fetch fi leaves its connection's list (it was answered, or goes back to wait): it is on no connection after this
-  fn leaveConn(self: &mut, fi: u32) {
+  fn leaveConn(self: &uni, fi: u32) {
     let f = fetches.borrowAt(fi).unwrap();
     if f.state != fActive || f.conn == noEntry || !self.fetchConnLive(f) {return;}
     let pc = f.conn;
-    removeValue(&mut (pconns.borrowMutAt(pc).unwrap()).fetches, fi);
+    removeValue(&mut (pconns.borrowUniAt(pc).unwrap()).fetches, fi);
   }
 
   fn pconnLive(self: &, i: u32) bool {pconns.isLive(i)}
@@ -357,7 +357,7 @@ pub struct ClientCore {
   }
 
   // The fetch's record freed: out of its queue and its origin's count
-  fn freeFetchRec(self: &mut, i: u32) {
+  fn freeFetchRec(self: &uni, i: u32) {
     let f = fetches.borrowAt(i).unwrap();
     let oi = f.origin;
     let waiting = f.state == fQueued && f.qver != 0u64;
@@ -365,36 +365,36 @@ pub struct ClientCore {
     fetches.removeAt(i);
     liveFetches = liveFetches - 1u32;
     if oi != noEntry {
-      let og = origins.borrowMutAt(oi).unwrap();
+      let og = origins.borrowUniAt(oi).unwrap();
       og.refs = og.refs - 1u32;
       self.mayBeIdle(oi);
     }
   }
 
-  fn newConn(self: &mut) u32 {
+  fn newConn(self: &uni) u32 {
     let opened = self.now();
     let h = pconns.add(PConn(gen: 0u32, state: pConnecting, id: httpconn.ConnId.none(), origin: noEntry,
       active: 0u32, uses: 0u32, opened: opened, proto: protoUnknown, awaiting: false, quic: false, qid: 0u64,
       lookup: OpId.none(), h3By: Instant(), idleStamp: noStamp, lastUsed: 0u64, fetches: List[u32]()));
-    (pconns.borrowMutAt(h.index).unwrap()).gen = h.gen;
+    (pconns.borrowUniAt(h.index).unwrap()).gen = h.gen;
     h.index
   }
 
-  fn freeConnRec(self: &mut, i: u32) {
+  fn freeConnRec(self: &uni, i: u32) {
     self.clearIdle(i);
     let oi = (pconns.borrowAt(i).unwrap()).origin;
     pconns.removeAt(i);
     if oi != noEntry {
-      let og = origins.borrowMutAt(oi).unwrap();
+      let og = origins.borrowUniAt(oi).unwrap();
       og.recs = og.recs - 1u32;
       self.mayBeIdle(oi);
     }
   }
 
   // Connection record pc is origin oi's (counted there until it is freed)
-  fn attachConn(self: &mut, pc: u32, oi: u32) {
-    (pconns.borrowMutAt(pc).unwrap()).origin = oi;
-    let og = origins.borrowMutAt(oi).unwrap();
+  fn attachConn(self: &uni, pc: u32, oi: u32) {
+    (pconns.borrowUniAt(pc).unwrap()).origin = oi;
+    let og = origins.borrowUniAt(oi).unwrap();
     og.recs = og.recs + 1u32;
   }
 
@@ -403,7 +403,7 @@ pub struct ClientCore {
   // ---------------------------------------------------------------------------
 
   // The origin of a URL: its record, made the first time
-  fn originFor(self: &mut, u: &Url) u32 {
+  fn originFor(self: &uni, u: &Url) u32 {
     keyBuf.clear();
     keyBuf.append(u.scheme.view());
     keyBuf.append("://");
@@ -417,7 +417,7 @@ pub struct ClientCore {
     match byKey.getCopy(keyBuf.view()) {
       case let Some(oi) {
         useClock = useClock + 1u64;
-        (origins.borrowMutAt(oi).unwrap()).lastUse = useClock;
+        (origins.borrowUniAt(oi).unwrap()).lastUse = useClock;
         return oi;
       }
       else {}
@@ -445,14 +445,14 @@ pub struct ClientCore {
       h3Port: if prior {port} else {0u16}, h3Until: if prior {forever()} else {Instant()}, h3Prior: prior,
       h3Broken: Instant(), h3c: noEntry, gen: 0u32, refs: 0u32, recs: 0u32, dirty: false, oVer: 0u32, lastUse: useClock,
       connected: false, dk: dk.clone()));
-    (origins.borrowMutAt(h.index).unwrap()).gen = h.gen;
+    (origins.borrowUniAt(h.index).unwrap()).gen = h.gen;
     byKey.insert(dk, h.index);
     h.index
   }
 
   // Origin oi has a fetch or a connection no more, or may have none: if so, it is a candidate
   // for being let go, the least recently used first
-  fn mayBeIdle(self: &mut, oi: u32) {
+  fn mayBeIdle(self: &uni, oi: u32) {
     if !self.originIdle(oi) {return;}
     let og = origins.borrowAt(oi).unwrap();
     let used = og.lastUse;
@@ -478,7 +478,7 @@ pub struct ClientCore {
   }
 
   // Idle origins dropped, the least recently used first, until at most 'keep' remain (or none is idle)
-  fn evictOrigins(self: &mut, keep: usize) {
+  fn evictOrigins(self: &uni, keep: usize) {
     while origins.len() > keep {
       let r = match lru.pop() {
         case let Some(pr) {pr.1}
@@ -493,7 +493,7 @@ pub struct ClientCore {
 
   // Idle origin oi is to go with its idle connections: each is closed politely (the ones kept for reuse
   // first, the shared ones after), and named by no origin from then on, so its Closed frees its record alone
-  fn closeAndDrop(self: &mut, oi: u32) {
+  fn closeAndDrop(self: &uni, oi: u32) {
     var held = List[u32]();
     let og = origins.borrowAt(oi).unwrap();
     var k = 0usize;
@@ -508,13 +508,13 @@ pub struct ClientCore {
     }
     each pc in held.drain() {
       self.retireForRoom(pc);
-      (pconns.borrowMutAt(pc).unwrap()).origin = noEntry;
+      (pconns.borrowUniAt(pc).unwrap()).origin = noEntry;
     }
     self.dropOrigin(oi);
   }
 
   // Origin oi, idle, forgotten
-  fn dropOrigin(self: &mut, oi: u32) {
+  fn dropOrigin(self: &uni, oi: u32) {
     // (A number left on the dirty list is skipped there: it names no origin, or another)
     let dk = (origins.borrowAt(oi).unwrap()).dk.clone();
     byKey.remove(dk.view());
@@ -529,7 +529,7 @@ pub struct ClientCore {
     self.dropOrigin(oi);
   }
 
-  fn purgeLru(self: &mut) {
+  fn purgeLru(self: &uni) {
     var keep = PriorityQueue[u64, LruRef]();
     keep <-> lru;
     while true {
@@ -557,9 +557,9 @@ pub struct ClientCore {
   }
 
   // Fetch fi into its origin's queue (an origin it is not yet counted in is counted)
-  fn enqueue(self: &mut, fi: u32) {
+  fn enqueue(self: &uni, fi: u32) {
     self.leaveConn(fi);
-    let f = fetches.borrowMutAt(fi).unwrap();
+    let f = fetches.borrowUniAt(fi).unwrap();
     let was = f.origin;
     let oi = self.originFor(&f.url);
     f.origin = oi;
@@ -574,11 +574,11 @@ pub struct ClientCore {
     qordNext = qordNext + 1u64;
     if was != oi {
       if was != noEntry {
-        let og0 = origins.borrowMutAt(was).unwrap();
+        let og0 = origins.borrowUniAt(was).unwrap();
         og0.refs = og0.refs - 1u32;
         self.mayBeIdle(was);
       }
-      let og1 = origins.borrowMutAt(oi).unwrap();
+      let og1 = origins.borrowUniAt(oi).unwrap();
       og1.refs = og1.refs + 1u32;
     }
     self.pushWaiting(fi);
@@ -588,14 +588,14 @@ pub struct ClientCore {
   }
 
   // Fetch fi (its origin set) pushed on that origin's queue under a new version
-  fn pushWaiting(self: &mut, fi: u32) {
+  fn pushWaiting(self: &uni, fi: u32) {
     let key = self.keyOf(fi);
-    let f = fetches.borrowMutAt(fi).unwrap();
+    let f = fetches.borrowUniAt(fi).unwrap();
     let oi = f.origin;
     let ver = qverNext;
     qverNext = qverNext + 1u64;
     f.qver = ver;
-    let og = origins.borrowMutAt(oi).unwrap();
+    let og = origins.borrowUniAt(oi).unwrap();
     og.queue.push(key, WaitRef(fi, ver));
     og.wlive = og.wlive + 1u32;
     let stale = og.queue.len() > 2usize * usize.from(og.wlive) + staleSlack;
@@ -604,13 +604,13 @@ pub struct ClientCore {
   }
 
   // Fetch fi leaves its origin's queue (dispatched, cancelled, answered): its entry is stale from here
-  fn takeWaiting(self: &mut, fi: u32) {
-    let f = fetches.borrowMutAt(fi).unwrap();
+  fn takeWaiting(self: &uni, fi: u32) {
+    let f = fetches.borrowUniAt(fi).unwrap();
     if f.qver == 0u64 {return;}
     f.qver = 0u64;
     let oi = f.origin;
     queuedN = queuedN - 1u32;
-    let og = origins.borrowMutAt(oi).unwrap();
+    let og = origins.borrowUniAt(oi).unwrap();
     og.wlive = og.wlive - 1u32;
     self.markDirty(oi);
   }
@@ -634,7 +634,7 @@ pub struct ClientCore {
   }
 
   // Stale entries off the top of origin oi's queue
-  fn trimWaiting(self: &mut, oi: u32) {
+  fn trimWaiting(self: &uni, oi: u32) {
     while true {
       let og = origins.borrowAt(oi).unwrap();
       let r = match og.queue.peek() {
@@ -642,12 +642,12 @@ pub struct ClientCore {
         else {return;}
       };
       if self.entryLive(&r) {return;}
-      (origins.borrowMutAt(oi).unwrap()).queue.pop();
+      (origins.borrowUniAt(oi).unwrap()).queue.pop();
     }
   }
 
   // Origin oi's first waiting fetch, or noEntry
-  fn firstWaiting(self: &mut, oi: u32) u32 {
+  fn firstWaiting(self: &uni, oi: u32) u32 {
     self.trimWaiting(oi);
     match (origins.borrowAt(oi).unwrap()).queue.peek() {
       case let Some(pr) {pr.1.fi}
@@ -657,12 +657,12 @@ pub struct ClientCore {
 
   // Origin oi's first waiting fetch that is not a streamed upload, or noEntry. The ones before it
   // are taken off and put back
-  fn firstPlainWaiting(self: &mut, oi: u32) u32 {
+  fn firstPlainWaiting(self: &uni, oi: u32) u32 {
     var held = List[(FetchKey, WaitRef)]();
     var found = noEntry;
     while true {
       self.trimWaiting(oi);
-      let got = (origins.borrowMutAt(oi).unwrap()).queue.pop();
+      let got = (origins.borrowUniAt(oi).unwrap()).queue.pop();
       match got {
         case let Some(pr) {
           let fi = pr.1.fi;
@@ -674,17 +674,17 @@ pub struct ClientCore {
       }
     }
     each pr in held.drain() {
-      (origins.borrowMutAt(oi).unwrap()).queue.push(pr.0, pr.1);
+      (origins.borrowUniAt(oi).unwrap()).queue.push(pr.0, pr.1);
     }
     found
   }
 
   // Origin oi's waiting fetches in the order they were queued, its queue emptied of them. The fetches are
   // still counted as waiting until the caller ends each (a cancel or an answer takes it out)
-  fn drainWaiting(self: &mut, oi: u32) List[u32] {
+  fn drainWaiting(self: &uni, oi: u32) List[u32] {
     var byArrival = PriorityQueue[u64, u32]();
     var old = PriorityQueue[FetchKey, WaitRef]();
-    old <-> (origins.borrowMutAt(oi).unwrap()).queue;
+    old <-> (origins.borrowUniAt(oi).unwrap()).queue;
     while true {
       match old.pop() {
         case let Some(pr) {
@@ -705,9 +705,9 @@ pub struct ClientCore {
   }
 
   // Origin oi's queue rebuilt without its stale entries
-  fn purgeWaiting(self: &mut, oi: u32) {
+  fn purgeWaiting(self: &uni, oi: u32) {
     var old = PriorityQueue[FetchKey, WaitRef]();
-    old <-> (origins.borrowMutAt(oi).unwrap()).queue;
+    old <-> (origins.borrowUniAt(oi).unwrap()).queue;
     var fresh = PriorityQueue[FetchKey, WaitRef]();
     while true {
       match old.pop() {
@@ -718,7 +718,7 @@ pub struct ClientCore {
         else {break;}
       }
     }
-    (origins.borrowMutAt(oi).unwrap()).queue <-> fresh;
+    (origins.borrowUniAt(oi).unwrap()).queue <-> fresh;
   }
 
   // ---------------------------------------------------------------------------
@@ -726,15 +726,15 @@ pub struct ClientCore {
   // ---------------------------------------------------------------------------
 
   // Origin oi is to be visited by the scheduler
-  fn markDirty(self: &mut, oi: u32) {
-    let og = origins.borrowMutAt(oi).unwrap();
+  fn markDirty(self: &uni, oi: u32) {
+    let og = origins.borrowUniAt(oi).unwrap();
     if og.dirty {return;}
     og.dirty = true;
     dirty.push(oi);
   }
 
   // The origins to visit, the lowest numbers first; the list is emptied
-  fn takeDirty(self: &mut) List[u32] {
+  fn takeDirty(self: &uni) List[u32] {
     var out = List[u32]();
     out <-> dirty;
     // The sort is kept for a visit order that is the same each run; over loopback the order the
@@ -745,7 +745,7 @@ pub struct ClientCore {
     while k < out.len() {
       let oi = *out[k];
       if origins.isLive(oi) && (live.len() == 0usize || *live[live.len() - 1usize] != oi) {
-        (origins.borrowMutAt(oi).unwrap()).dirty = false;
+        (origins.borrowUniAt(oi).unwrap()).dirty = false;
         live.push(oi);
       }
       k = k + 1usize;
@@ -755,8 +755,8 @@ pub struct ClientCore {
 
   // Origin oi may (or may no longer) open a connection for what waits: its entry in the queue of
   // origins replaced
-  fn setEligible(self: &mut, oi: u32, yes: bool) {
-    let og = origins.borrowMutAt(oi).unwrap();
+  fn setEligible(self: &uni, oi: u32, yes: bool) {
+    let og = origins.borrowUniAt(oi).unwrap();
     og.oVer = og.oVer + 1u32;
     if !yes {return;}
     let ver = og.oVer;
@@ -770,7 +770,7 @@ pub struct ClientCore {
   // The origin whose first waiting fetch is first among those that may open a connection, or noEntry. An
   // entry whose origin has gone, changed or has nothing waiting is let go; one whose first fetch is another
   // now is put back under that fetch's key
-  fn topEligible(self: &mut) u32 {
+  fn topEligible(self: &uni) u32 {
     while true {
       let top = match oheap.peek() {
         case let Some(pr) {(FetchKey(pr.0.rank, pr.0.score, pr.0.seq), OriginRef(pr.1.oi, pr.1.ver, pr.1.gen))}
@@ -797,7 +797,7 @@ pub struct ClientCore {
     noEntry
   }
 
-  fn purgeOrigins(self: &mut) {
+  fn purgeOrigins(self: &uni) {
     var old = PriorityQueue[FetchKey, OriginRef]();
     old <-> oheap;
     while true {
@@ -825,9 +825,9 @@ pub struct ClientCore {
   }
 
   // Connection pc may have just become idle: stamped, once, as the latest
-  fn noteIdle(self: &mut, pc: u32) {
+  fn noteIdle(self: &uni, pc: u32) {
     if !self.isIdleConn(pc) {return;}
-    let p = pconns.borrowMutAt(pc).unwrap();
+    let p = pconns.borrowUniAt(pc).unwrap();
     if p.idleStamp != noStamp {return;}
     p.idleStamp = idleClock;
     let gen = p.gen;
@@ -841,8 +841,8 @@ pub struct ClientCore {
   }
 
   // Connection pc is busy, or gone: no longer idle
-  fn clearIdle(self: &mut, pc: u32) {
-    let p = pconns.borrowMutAt(pc).unwrap();
+  fn clearIdle(self: &uni, pc: u32) {
+    let p = pconns.borrowUniAt(pc).unwrap();
     if p.idleStamp == noStamp {return;}
     p.idleStamp = noStamp;
     idleLive = idleLive - 1usize;
@@ -854,7 +854,7 @@ pub struct ClientCore {
     p.gen == r.gen && p.idleStamp == r.stamp && self.isIdleConn(r.pc)
   }
 
-  fn purgeIdle(self: &mut) {
+  fn purgeIdle(self: &uni) {
     var old = PriorityQueue[u64, IdleRef]();
     old <-> idleHeap;
     while true {
@@ -867,7 +867,7 @@ pub struct ClientCore {
 
   // The connection idle longest, of an origin nothing waits for, or noEntry. It is left stamped: the caller
   // retires it
-  fn oldestIdle(self: &mut) u32 {
+  fn oldestIdle(self: &uni) u32 {
     var held = List[(u64, IdleRef)]();
     var found = noEntry;
     while true {
@@ -905,7 +905,7 @@ pub struct ClientCore {
   /// The next command: a queued one, else the scheduler's next decision. None when there is none: a pass
   /// that has ended is begun again only when an event has asked for it (wantSchedule), so the host runs its
   /// own events between passes.
-  pub fn next[F: ConnFacts](self: &mut, f: &F) Option[Command] {
+  pub fn next[F: ConnFacts](self: &uni, f: &F) Option[Command] {
     while true {
       match out.popFront() {
         case let Some(c) {return Some[Command](c);}
@@ -917,7 +917,7 @@ pub struct ClientCore {
   }
 
   /// The next queued command, none of the scheduler's.
-  pub fn take(self: &mut) Option[Command] {out.popFront()}
+  pub fn take(self: &uni) Option[Command] {out.popFront()}
 
   /// Fetches not yet answered.
   pub fn live(self: &) u32 {liveFetches}
@@ -929,7 +929,7 @@ pub struct ClientCore {
   pub fn queued(self: &) u32 {queuedN}
 
   /// The scheduler is to look at origin oi again.
-  pub fn touch(self: &mut, oi: u32) {
+  pub fn touch(self: &uni, oi: u32) {
     self.markDirty(oi);
     wantSchedule = true;
   }
@@ -1032,24 +1032,24 @@ pub struct ClientCore {
   }
 
   /// The host's answers to commands: the driver's connection of Open, the request of Send, the timer of Watch.
-  pub fn opened(self: &mut, pc: u32, id: httpconn.ConnId) {
-    (pconns.borrowMutAt(pc).unwrap()).id = id;
+  pub fn opened(self: &uni, pc: u32, id: httpconn.ConnId) {
+    (pconns.borrowUniAt(pc).unwrap()).id = id;
   }
 
   /// Sent.
-  pub fn sent(self: &mut, id: FetchId, req: httpconn.ReqId, qreq: H3Req) {
+  pub fn sent(self: &uni, id: FetchId, req: httpconn.ReqId, qreq: H3Req) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
-    let ft = fetches.borrowMutAt(fi).unwrap();
+    let ft = fetches.borrowUniAt(fi).unwrap();
     ft.req = req;
     ft.qreq = qreq;
   }
 
   /// Watching.
-  pub fn watching(self: &mut, id: FetchId, op: OpId) {
+  pub fn watching(self: &uni, id: FetchId, op: OpId) {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return;}
-    (fetches.borrowMutAt(fi).unwrap()).watch = op;
+    (fetches.borrowUniAt(fi).unwrap()).watch = op;
   }
 
   fn refOf(self: &, pc: u32) ConnRef {
@@ -1175,7 +1175,7 @@ pub struct ClientCore {
   }
 
   // A fetch that cannot be made is answered Failed at once
-  fn refuse(self: &mut, fi: u32, stage: Stage, detail: &str) {
+  fn refuse(self: &uni, fi: u32, stage: Stage, detail: &str) {
     var fl = Failure.make(stage, 0u32, if stage == Stage.Queue {ErrorKind.TooLarge} else {ErrorKind.Malformed}, detail);
     fl.unsent = true;
     fl.error.noResponse = true;
@@ -1188,11 +1188,11 @@ pub struct ClientCore {
   // ---------------------------------------------------------------------------
 
   // Fetch fi's one final answer: queued as a command, and the fetch freed
-  fn finish(self: &mut, fi: u32, how: u32, fl: Option[Failure]) {
+  fn finish(self: &uni, fi: u32, how: u32, fl: Option[Failure]) {
     if !self.fetchLive(fi) {return;}
     self.leaveConn(fi);
     // (A waiting fetch's entry in its origin's queue goes with its record, in freeFetchRec)
-    let f = fetches.borrowMutAt(fi).unwrap();
+    let f = fetches.borrowUniAt(fi).unwrap();
     var c = Command.make(CommandKind.Answer);
     c.watch = f.watch;
     f.watch = OpId.none();
@@ -1245,8 +1245,8 @@ pub struct ClientCore {
 
   // Fetch fi is cancelled (how: endCancelled, endTimedOut, endLimit): a waiting one answered, one under way
   // asked to stop (a Cancel command; its Cancelled comes)
-  fn cancelFetch(self: &mut, fi: u32, how: u32) {
-    let f = fetches.borrowMutAt(fi).unwrap();
+  fn cancelFetch(self: &uni, fi: u32, how: u32) {
+    let f = fetches.borrowUniAt(fi).unwrap();
     if f.state == fQueued {
       self.finish(fi, how, None);
     } else if f.state == fActive {
@@ -1265,8 +1265,8 @@ pub struct ClientCore {
 
   // Fetch fi's exchange ended well: its connection is free again (or carries on), and the fetch is
   // Done, or follows its redirect
-  fn requestDone[F: ConnFacts](self: &mut, fi: u32, f: &F) {
-    let ft = fetches.borrowMutAt(fi).unwrap();
+  fn requestDone[F: ConnFacts](self: &uni, fi: u32, f: &F) {
+    let ft = fetches.borrowUniAt(fi).unwrap();
     let pc = ft.conn;
     // Its connection is gone if its Closed came first (the driver sends a
     // connection's request events before its Closed; the h3 plug-in's order is its own)
@@ -1285,8 +1285,8 @@ pub struct ClientCore {
 
   // Fetch fi's exchange failed with fl: retried when that is safe, else Failed. Each fetch is answered
   // or queued again, never both
-  fn requestFailed[F: ConnFacts](self: &mut, fi: u32, fl: Failure, f: &F) {
-    let ft = fetches.borrowMutAt(fi).unwrap();
+  fn requestFailed[F: ConnFacts](self: &uni, fi: u32, fl: Failure, f: &F) {
+    let ft = fetches.borrowUniAt(fi).unwrap();
     // Its connection is gone if its Closed came first (see requestDone)
     let alive = self.fetchConnLive(ft);
     let fconn = ft.conn;
@@ -1299,12 +1299,12 @@ pub struct ClientCore {
 
   // Fetch fi's attempt failed with fl, its connection's own books settled: sent again if that is safe, else
   // Failed (multiplexed: it was on an HTTP/2 or HTTP/3 connection)
-  fn failActive(self: &mut, fi: u32, fl: Failure, multiplexed: bool) {
+  fn failActive(self: &uni, fi: u32, fl: Failure, multiplexed: bool) {
     let ending = (fetches.borrowAt(fi).unwrap()).ending;
     if ending == endLimit || ending == endCancelled || ending == endTimedOut {
       self.finish(fi, if ending == endLimit {endLimit} else {endFailed}, Some[Failure](fl));
     } else if self.canRetry(fi, &fl, multiplexed) {
-      let f2 = fetches.borrowMutAt(fi).unwrap();
+      let f2 = fetches.borrowUniAt(fi).unwrap();
       f2.retries = f2.retries + 1u32;
       st.retries = st.retries + 1u64;
       self.enqueue(fi);
@@ -1314,8 +1314,8 @@ pub struct ClientCore {
   }
 
   // Fetch fi's exchange was cancelled, or timed out (the driver's own timeout)
-  fn requestStopped[F: ConnFacts](self: &mut, fi: u32, timedOut: bool, f: &F) {
-    let ft = fetches.borrowMutAt(fi).unwrap();
+  fn requestStopped[F: ConnFacts](self: &uni, fi: u32, timedOut: bool, f: &F) {
+    let ft = fetches.borrowUniAt(fi).unwrap();
     let alive = self.fetchConnLive(ft);
     let fconn = ft.conn;
     if alive {self.connEnded(fconn, f);}
@@ -1338,8 +1338,8 @@ pub struct ClientCore {
 
   // Whether fetch fi's response head is a redirect to follow, which is kept to itself (its body read and dropped,
   // then 'requestDone' follows it); else the head is the fetch's answer
-  fn redirectOf(self: &mut, fi: u32, response: &ResponseHead) bool {
-    let f = fetches.borrowMutAt(fi).unwrap();
+  fn redirectOf(self: &uni, fi: u32, response: &ResponseHead) bool {
+    let f = fetches.borrowUniAt(fi).unwrap();
     let status = response.status;
     if f.ending == endNone && followsRedirect(status) && f.maxRedirects > 0u32 &&
         (!f.streamed || dropsBody(status, f.method)) {
@@ -1360,8 +1360,8 @@ pub struct ClientCore {
 
   // n body bytes of fetch fi's response: 0 when they are its own, 1 when a redirect's, read and dropped (their
   // credit goes back), 2 when also the redirect's body has gone past drainLimit and its request is to be cut off
-  fn redirectBody(self: &mut, fi: u32, n: usize) u32 {
-    let f = fetches.borrowMutAt(fi).unwrap();
+  fn redirectBody(self: &uni, fi: u32, n: usize) u32 {
+    let f = fetches.borrowUniAt(fi).unwrap();
     if !f.following {return 0u32;}
     f.drained = f.drained + n;
     if f.drained > drainLimit && !f.cutting {
@@ -1373,8 +1373,8 @@ pub struct ClientCore {
 
   // Fetch fi's response was a redirect, read whole: the next request (see
   // the package's header, REDIRECTS)
-  fn follow(self: &mut, fi: u32) {
-    let f = fetches.borrowMutAt(fi).unwrap();
+  fn follow(self: &uni, fi: u32) {
+    let f = fetches.borrowUniAt(fi).unwrap();
     f.following = false;
     f.cutting = false;
     let status = f.redirectStatus;
@@ -1487,8 +1487,8 @@ pub struct ClientCore {
       self.freeConnRec(pc);
       return;
     }
-    let p = pconns.borrowMutAt(pc).unwrap();
-    let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
+    let p = pconns.borrowUniAt(pc).unwrap();
+    let og = origins.borrowUniAt(u32.from(p.origin)).unwrap();
     var onIt = List[u32]();
     onIt <-> p.fetches;
     let multiplexed = p.proto == protoH2 || p.proto == protoH3;
@@ -1500,14 +1500,14 @@ pub struct ClientCore {
       og.open = og.open - 1u32;
       total = total - 1u32;
     } else if was == pIdle {
-      removeValue(&mut og.idle, pc);
+      removeValue(&uni og.idle, pc);
       og.open = og.open - 1u32;
       total = total - 1u32;
     } else if was == pBusy {
       og.open = og.open - 1u32;
       total = total - 1u32;
     } else if was == pShared {
-      removeValue(&mut og.shared, pc);
+      removeValue(&uni og.shared, pc);
       og.open = og.open - 1u32;
       total = total - 1u32;
     }
@@ -1529,7 +1529,7 @@ pub struct ClientCore {
     if !clean && establishing && og.open == og.connecting {
       var waiting = self.drainWaiting(u32.from(oi));
       each fi in waiting.drain() {
-        let ft = fetches.borrowMutAt(fi).unwrap();
+        let ft = fetches.borrowUniAt(fi).unwrap();
         ft.timing.attempts = ft.timing.attempts + 1u32;
         self.finish(fi, endFailed, Some[Failure](failure.clone()));
       }
@@ -1563,9 +1563,9 @@ pub struct ClientCore {
   // An exchange on connection pc has ended well: it is idle in its pool if
   // it can carry another, else it closes
   // 'keep' false (the request said noReuse): an HTTP/1.1 connection is closed politely instead of going idle
-  fn connDone[F: ConnFacts](self: &mut, pc: u32, f: &F, keep: bool) {
+  fn connDone[F: ConnFacts](self: &uni, pc: u32, f: &F, keep: bool) {
     self.learn(pc, f);
-    let p = pconns.borrowMutAt(pc).unwrap();
+    let p = pconns.borrowUniAt(pc).unwrap();
     if p.state == pShared {
       // HTTP/2: one stream fewer; the connection carries on
       if p.active > 0u32 {p.active = p.active - 1u32;}
@@ -1576,7 +1576,7 @@ pub struct ClientCore {
     }
     if p.state != pBusy {return;}
     p.active = 0u32;
-    let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
+    let og = origins.borrowUniAt(u32.from(p.origin)).unwrap();
     if !f.isIdle(self.refOf(pc)) {
       self.retire(pc, false);
     } else if self.pastLifetime(pc) || !keep {
@@ -1594,9 +1594,9 @@ pub struct ClientCore {
   // never started on it (cancelled while the driver still held it), when it
   // is free again. On HTTP/2 it was one stream's end (a reset, a cancel):
   // the connection carries on, unless it is going away
-  fn connEnded[F: ConnFacts](self: &mut, pc: u32, f: &F) {
+  fn connEnded[F: ConnFacts](self: &uni, pc: u32, f: &F) {
     self.learn(pc, f);
-    let p = pconns.borrowMutAt(pc).unwrap();
+    let p = pconns.borrowUniAt(pc).unwrap();
     if p.state == pShared {
       if p.active > 0u32 {p.active = p.active - 1u32;}
       self.keepShared(pc, f);
@@ -1613,7 +1613,7 @@ pub struct ClientCore {
   // not been open its whole lifetime: one going away (a GOAWAY, its idle
   // timeout) leaves the pool, and one past its lifetime is closed politely,
   // the streams on it ending first
-  fn keepShared[F: ConnFacts](self: &mut, pc: u32, f: &F) {
+  fn keepShared[F: ConnFacts](self: &uni, pc: u32, f: &F) {
     let p = pconns.borrowAt(pc).unwrap();
     if p.state != pShared {return;}
     if !f.takes(self.refOf(pc)) {
@@ -1625,21 +1625,21 @@ pub struct ClientCore {
 
   // Connection pc leaves the pool: closed now (politely, a Close command) when 'close', or
   // already ending; its Closed frees its record
-  fn retire(self: &mut, pc: u32, close: bool) {
+  fn retire(self: &uni, pc: u32, close: bool) {
     self.leave(pc, close, false);
   }
 
   // An idle connection closed to make room: its Close says so ('room')
-  fn retireForRoom(self: &mut, pc: u32) {
+  fn retireForRoom(self: &uni, pc: u32) {
     self.leave(pc, true, true);
   }
 
-  fn leave(self: &mut, pc: u32, close: bool, room: bool) {
+  fn leave(self: &uni, pc: u32, close: bool, room: bool) {
     self.forgetUndecided(pc);
-    let p = pconns.borrowMutAt(pc).unwrap();
-    let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
-    if p.state == pIdle {removeValue(&mut og.idle, pc);}
-    if p.state == pShared {removeValue(&mut og.shared, pc);}
+    let p = pconns.borrowUniAt(pc).unwrap();
+    let og = origins.borrowUniAt(u32.from(p.origin)).unwrap();
+    if p.state == pIdle {removeValue(&uni og.idle, pc);}
+    if p.state == pShared {removeValue(&uni og.shared, pc);}
     if p.state == pConnecting {og.connecting = og.connecting - 1u32;}
     if p.state != pClosing {
       og.open = og.open - 1u32;
@@ -1650,7 +1650,7 @@ pub struct ClientCore {
     self.touch(p.origin);
     if p.quic {
       if og.h3c == pc {og.h3c = noEntry;}
-      removeValue(&mut attempts, pc);
+      removeValue(&uni attempts, pc);
     }
     if close {
       var c = Command.make(CommandKind.Close);
@@ -1670,7 +1670,7 @@ pub struct ClientCore {
   // the idle list (or its one fetch's busy state) to be shared, and its
   // origin is known to speak it; one that speaks HTTP/1.1 tells its origin
   // the opposite (see the package's header, HTTP/2)
-  fn learn[F: ConnFacts](self: &mut, pc: u32, f: &F) {
+  fn learn[F: ConnFacts](self: &uni, pc: u32, f: &F) {
     let r = self.refOf(pc);
     if !self.learnable(pc) {return;}
     var h2 = false;
@@ -1692,26 +1692,26 @@ pub struct ClientCore {
   }
 
   // Connection pc's protocol is not chosen yet: asked again at every pump
-  fn awaitProtocol(self: &mut, pc: u32) {
-    let p = pconns.borrowMutAt(pc).unwrap();
+  fn awaitProtocol(self: &uni, pc: u32) {
+    let p = pconns.borrowUniAt(pc).unwrap();
     if p.awaiting {return;}
     p.awaiting = true;
     undecided.push(pc);
-    let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
+    let og = origins.borrowUniAt(u32.from(p.origin)).unwrap();
     og.undecided = og.undecided + 1u32;
   }
 
   // Connection pc speaks HTTP/2 (h2) or HTTP/1.1, as its handshake chose
-  fn chose(self: &mut, pc: u32, h2: bool) {
-    let p = pconns.borrowMutAt(pc).unwrap();
-    let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
+  fn chose(self: &uni, pc: u32, h2: bool) {
+    let p = pconns.borrowUniAt(pc).unwrap();
+    let og = origins.borrowUniAt(u32.from(p.origin)).unwrap();
     og.h2 = h2;
     if !h2 {
       p.proto = protoH1;
       return;
     }
     p.proto = protoH2;
-    if p.state == pIdle {removeValue(&mut og.idle, pc);}
+    if p.state == pIdle {removeValue(&uni og.idle, pc);}
     // From idle (no fetch) or busy (the one dispatched while it was undecided,
     // a stream now)
     st.streams = st.streams + u64.from(p.active);
@@ -1723,12 +1723,12 @@ pub struct ClientCore {
   }
 
   // Connection pc's protocol is no longer awaited
-  fn forgetUndecided(self: &mut, pc: u32) {
-    let p = pconns.borrowMutAt(pc).unwrap();
+  fn forgetUndecided(self: &uni, pc: u32) {
+    let p = pconns.borrowUniAt(pc).unwrap();
     if !p.awaiting {return;}
     p.awaiting = false;
-    removeValue(&mut undecided, pc);
-    let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
+    removeValue(&uni undecided, pc);
+    let og = origins.borrowUniAt(u32.from(p.origin)).unwrap();
     og.undecided = og.undecided - 1u32;
   }
 
@@ -1742,8 +1742,8 @@ pub struct ClientCore {
   }
 
   // Open a connection to origin oi: its record made, an Open command given
-  fn openConn(self: &mut, oi: u32) {
-    let og = origins.borrowMutAt(u32.from(oi)).unwrap();
+  fn openConn(self: &uni, oi: u32) {
+    let og = origins.borrowUniAt(u32.from(oi)).unwrap();
     og.open = og.open + 1u32;
     og.connecting = og.connecting + 1u32;
     let secure = og.secure;
@@ -1753,7 +1753,7 @@ pub struct ClientCore {
     let host = og.host.clone();
     let pc = self.newConn();
     self.attachConn(pc, oi);
-    let p = pconns.borrowMutAt(pc).unwrap();
+    let p = pconns.borrowUniAt(pc).unwrap();
     total = total + 1u32;
     st.connects = st.connects + 1u64;
     var c = Command.make(CommandKind.Open);
@@ -1767,9 +1767,9 @@ pub struct ClientCore {
 
   /// The Open command for pc could not be carried out (no TLS context): nothing for its origin can be
   /// fetched, and what waits there is answered Failed.
-  pub fn connectFailed(self: &mut, pc: u32, fl: Failure) {
+  pub fn connectFailed(self: &uni, pc: u32, fl: Failure) {
     let oi = (pconns.borrowAt(pc).unwrap()).origin;
-    let og2 = origins.borrowMutAt(u32.from(oi)).unwrap();
+    let og2 = origins.borrowUniAt(u32.from(oi)).unwrap();
     og2.open = og2.open - 1u32;
     og2.connecting = og2.connecting - 1u32;
     total = total - 1u32;
@@ -1782,7 +1782,7 @@ pub struct ClientCore {
 
   // An idle connection closed to make room: the one idle longest, of an
   // origin nothing waits for. False when there is none
-  fn closeAnIdle(self: &mut) bool {
+  fn closeAnIdle(self: &uni) bool {
     let pc = self.oldestIdle();
     if pc == noEntry {return false;}
     self.retireForRoom(pc);
@@ -1817,7 +1817,7 @@ pub struct ClientCore {
   // the last visit (with HTTP/3 on, in every origin: its choice of protocol follows the clock); then
   // connections opened where fetches wait, the origin whose first fetch is first getting them first. True when
   // it decided something (the commands it queued, if any, are in 'out'); false when the pass is over
-  fn stepPass[F: ConnFacts](self: &mut, f: &F) bool {
+  fn stepPass[F: ConnFacts](self: &uni, f: &F) bool {
     if !inPass {
       if !wantSchedule {return false;}
       wantSchedule = false;
@@ -1870,7 +1870,7 @@ pub struct ClientCore {
 
   // One decision for origin o: true when one was made (and o is to be looked at again), false when o has
   // nothing more to be done
-  fn originStep[F: ConnFacts](self: &mut, o: u32, f: &F) bool {
+  fn originStep[F: ConnFacts](self: &uni, o: u32, f: &F) bool {
     // HTTP/3 first: an origin whose fetches go on it takes no TCP connection
     let via = self.stepH3(o, f);
     if via == h3Step {return true;}
@@ -1911,7 +1911,7 @@ pub struct ClientCore {
           self.retire(pc, true);
           return true;
         }
-        removeValue(&mut (origins.borrowMutAt(o).unwrap()).idle, pc);
+        removeValue(&mut (origins.borrowUniAt(o).unwrap()).idle, pc);
         self.takeWaiting(fi);
         self.dispatch(fi, pc);
         return true;
@@ -1967,7 +1967,7 @@ pub struct ClientCore {
   // way; while one is being made, or one is open and takes requests, the
   // origin's fetches go on it alone, as many as it has room for. h3No when
   // the origin's fetches are TCP's; h3Step when it gave a command (ask again); else h3Held
-  fn stepH3[F: ConnFacts](self: &mut, oi: u32, f: &F) u32 {
+  fn stepH3[F: ConnFacts](self: &uni, oi: u32, f: &F) u32 {
     let qc = (origins.borrowAt(u32.from(oi)).unwrap()).h3c;
     if qc != noEntry {
       let p = pconns.borrowAt(qc).unwrap();
@@ -2009,12 +2009,12 @@ pub struct ClientCore {
   ///
   /// The record stays, for the host to free once its own things (the lookup, the connection) are ended. A connection that
   /// ends by itself comes through `closed`, which does the same.
-  pub fn dropH3Attempt(self: &mut, pc: u32, fellBack: bool) {
-    let p = pconns.borrowMutAt(pc).unwrap();
-    let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
-    removeValue(&mut attempts, pc);
+  pub fn dropH3Attempt(self: &uni, pc: u32, fellBack: bool) {
+    let p = pconns.borrowUniAt(pc).unwrap();
+    let og = origins.borrowUniAt(u32.from(p.origin)).unwrap();
+    removeValue(&uni attempts, pc);
     if og.h3c == pc {og.h3c = noEntry;}
-    if fellBack {markFallback(og, &mut st);}
+    if fellBack {markFallback(og, &uni st);}
     if p.state == pConnecting {
       og.connecting = og.connecting - 1u32;
       og.open = og.open - 1u32;
@@ -2026,11 +2026,11 @@ pub struct ClientCore {
   /// An HTTP/3 attempt begins for origin oi (the OpenH3 command's pc): its connection record made, counted in the origin and the
   /// pool, and the origin's own connection while it is made or open. The host looks the name up and connects, and tells
   /// Connected (a PoolEvent) or Closed. The record's handle: its pc and generation.
-  pub fn beginH3(self: &mut, oi: u32) ConnRef {
+  pub fn beginH3(self: &uni, oi: u32) ConnRef {
     let pc = self.newConn();
     self.attachConn(pc, oi);
-    let p = pconns.borrowMutAt(pc).unwrap();
-    let og = origins.borrowMutAt(oi).unwrap();
+    let p = pconns.borrowUniAt(pc).unwrap();
+    let og = origins.borrowUniAt(oi).unwrap();
     p.quic = true;
     p.proto = protoH3;
     p.h3By = Instant.now() + cfg.h3Timeout;
@@ -2052,11 +2052,11 @@ pub struct ClientCore {
     self.learnAltSvcOf(fi, headers);
   }
 
-  fn learnAltSvcOf(self: &mut, fi: u32, headers: &HttpHeaders) {
+  fn learnAltSvcOf(self: &uni, fi: u32, headers: &HttpHeaders) {
     if !h3on {return;}
     let f = fetches.borrowAt(fi).unwrap();
     if f.origin == noEntry {return;}
-    let og = origins.borrowMutAt(u32.from(f.origin)).unwrap();
+    let og = origins.borrowUniAt(u32.from(f.origin)).unwrap();
     if !og.secure {return;}
     var k = 0usize;
     while k < headers.len() {
@@ -2094,7 +2094,7 @@ pub struct ClientCore {
   }
 
   // Origin oi's place in the queue of origins that may open a connection, after it was visited or changed
-  fn refreshOrigin[F: ConnFacts](self: &mut, oi: u32, f: &F) {
+  fn refreshOrigin[F: ConnFacts](self: &uni, oi: u32, f: &F) {
     let yes = self.mayOpenFor(oi, f);
     self.setEligible(oi, yes);
   }
@@ -2120,10 +2120,10 @@ pub struct ClientCore {
   }
 
   // Fetch fi's request, on connection pc: idle, or shared (HTTP/2, HTTP/3). A Send command
-  fn dispatch(self: &mut, fi: u32, pc: u32) {
+  fn dispatch(self: &uni, fi: u32, pc: u32) {
     self.clearIdle(pc);
-    let f = fetches.borrowMutAt(fi).unwrap();
-    let p = pconns.borrowMutAt(pc).unwrap();
+    let f = fetches.borrowUniAt(fi).unwrap();
+    let p = pconns.borrowUniAt(pc).unwrap();
     f.state = fActive;
     f.conn = pc;
     f.connGen = p.gen;
@@ -2223,13 +2223,13 @@ fn safeToRetry(fl: &Failure, method: Method, reused: bool, h2: bool) bool {
 
 // An HTTP/3 attempt of origin og fell back: its HTTP/3 is not tried again for h3BrokenFor, and its fetches take TCP (the one place
 // the back-off is made: both hosts' attempts end here)
-fn markFallback(og: &mut Origin, st: &mut ClientStats) {
+fn markFallback(og: &uni Origin, st: &uni ClientStats) {
   og.h3Broken = Instant.now() + Duration.fromSeconds(h3BrokenFor);
   st.h3Fallbacks = st.h3Fallbacks + 1u64;
 }
 
 // Remove the first v from l, keeping the order: whether it was there
-fn removeValue(l: &mut List[u32], v: u32) bool {
+fn removeValue(l: &uni List[u32], v: u32) bool {
   match l.indexOf(&v) {
     case let Some(k) {l.remove(k); true}
     case is None[usize] {false}
