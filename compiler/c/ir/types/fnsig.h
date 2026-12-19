@@ -147,6 +147,8 @@ char *fnSigSelfRefusalMsg(StructNode *trait, StructNode *impl, FnDclNode *meth, 
 // Why 'impl' cannot be viewed as 'trait' behind a virtual reference because a
 // method asks for a stronger 'self' than the trait's; NULL when it is not that
 char *fnSigVrefSelfRefusal(StructNode *trait, StructNode *impl);
+// ... or because a method may keep a borrowed parameter the trait's does not say it keeps
+char *fnSigVrefKeepRefusal(StructNode *trait, StructNode *impl);
 char *fnSigVrefWholeEnumRefusal(StructNode *trait, StructNode *impl);
 
 // Why 'impl' cannot be viewed as 'trait' behind a virtual reference that may write

@@ -847,6 +847,7 @@ enum ErrorCode {
     ErrorBorrowOverload = 1653, // Two candidates of an overload name differ only in taking a value or a borrow of it
     ErrorAssocName = 1655,     // A constraint's 'Name = Type' where Name is no associated type of the trait (or the trait declares none), or one named twice. Pointed at the equality, naming the trait
     ErrorAssocOrder = 1656,    // A positional argument written after an associated type's 'Name = Type' in a trait's brackets: positionals come first. Pointed at the argument
+    ErrorVtableKeeps = 1671,   // A type viewed as a trait behind a virtual reference (`&<Trait`, `Uni[Trait]`) whose method, with no lifetime named, may keep a borrowed parameter in a `self` that holds a borrow, where the trait's method does not say a call may keep it
     ErrorClosureMade = 1670,   // A closure's type called to construct one ('F(...)', 'Self(...)', 'Rc[F](...)'): its value is made only where its literal is written
 
     // Warnings

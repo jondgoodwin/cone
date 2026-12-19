@@ -1468,12 +1468,47 @@ int lifeSigsAgree(FnSigNode *a, FnSigNode *b, int recv) {
 // only where 'req''s is, so it takes any argument 'req''s takes (a shorter
 // one than 'req' requires, too); one is stored through where 'req''s is; and
 // the slots of a struct one points at are named apart wherever 'req''s are.
+// TRIAL (row 1600). A method of a type holding a borrow, whose signature names
+// no lifetime, may keep any of its borrowed parameters in the receiver (elided
+// means one lifetime for everything), so it does not meet a requirement that
+// says nothing of keeping. Asked always (CONE_KEEP=B1), or only while
+// fnSigVrefKeepRefusal asks (B2).
+int lifeKeepAsking = 0;
+int lifeKeepMode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        char *e = getenv("CONE_KEEP");
+        mode = e && strcmp(e, "B1") == 0 ? 1 : e && strcmp(e, "off") == 0 ? 0 : 2;
+    }
+    return mode;
+}
+static int lifeKeepAsked(void) {
+    return lifeKeepAsking > 0 || (lifeKeepAsking == 0 && lifeKeepMode() == 1);
+}
+static int lifeKeepsReceiver(FnSigNode *impl) {
+    return impl->parms->used > 1 && lifeParmStores(((IExpNode *)nodesGet(impl->parms, 0))->vtype);
+}
+
+// The first parameter after the receiver that a method with no lifetime
+// named may keep in a receiver that holds a borrow, or NULL
+VarDclNode *lifeKeepsParm(FnSigNode *impl) {
+    if (impl->lifenamed || !lifeKeepsReceiver(impl))
+        return NULL;
+    for (uint32_t i = 1; i < impl->parms->used; ++i) {
+        VarDclNode *parm = (VarDclNode *)nodesGet(impl->parms, i);
+        uint32_t parts[LifeMaxSlots + 2];
+        if (lifeParts(parm->vtype, parts) > 0)
+            return parm;
+    }
+    return NULL;
+}
+
 int lifeSigMeets(FnSigNode *impl, FnSigNode *req, int recv) {
     // Brands are identities: an implementation promises exactly the
     // requirement's, neither more nor less
     if (!lifeSigBrandsAgree(impl, req, recv))
         return 0;
-    if (!impl->lifenamed && !req->lifenamed)
+    if (!impl->lifenamed && !req->lifenamed && !(recv && lifeKeepAsked() && lifeKeepsParm(impl)))
         return 1;
     if (impl->parms->used != req->parms->used)
         return 0;

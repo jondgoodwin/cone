@@ -1111,6 +1111,61 @@ char *fnSigVrefSelfRefusal(StructNode *trait, StructNode *impl) {
     return NULL;
 }
 
+// Why 'impl' cannot be viewed as 'trait' behind a virtual reference when a method
+// of it, its signature naming no lifetime, may keep a borrowed parameter in the
+// receiver while the trait's method says nothing of keeping (row 1600): the caller
+// of 'trait' cannot see what is behind the reference, so the trait's signature is
+// all it has. NULL when it is not that
+static char *fnSigKeepOne(StructNode *trait, StructNode *impl, FnDclNode *meth) {
+    INode *binding = namespaceFind(&impl->namespace, meth->namesym);
+    if (binding == NULL)
+        return NULL;
+    INode *selftype = trait->callsig ? NULL : (INode*)impl;
+    // the method that meets it without the question, and with it
+    lifeKeepAsking = -1;
+    FnDclNode *implmeth = iNsTypeFindVrefMethod(binding, meth, selftype);
+    lifeKeepAsking = 1;
+    FnDclNode *strict = implmeth ? iNsTypeFindVrefMethod(binding, meth, selftype) : NULL;
+    lifeKeepAsking = 0;
+    if (implmeth == NULL || strict != NULL)
+        return NULL;
+    VarDclNode *parm = implmeth->vtype->tag == FnSigTag ? lifeKeepsParm((FnSigNode*)implmeth->vtype) : NULL;
+    char *pname = parm ? &parm->namesym->namestr : "?";
+    static char msg[900];
+    if (trait->callsig)
+        snprintf(msg, sizeof(msg),
+            "This callable may keep its parameter `%s` in what it holds (`self` holds a borrow), but the callable type it is lent as does not say a call may keep it: "
+            "where `%s` is not kept, name its lifetime (`%s: &'t ...`).", pname, pname, pname);
+    else
+        snprintf(msg, sizeof(msg),
+            "`%s.%s` may keep its parameter `%s` in `self`, which holds a borrow, but `%s.%s` does not say a call may keep it, so `%s` cannot be used as `%s` here: "
+            "where `%s` is not kept, name its lifetime (`%s: &'t ...`); otherwise `%s.%s` must say so, which a trait cannot yet.",
+            &impl->namesym->namestr, &meth->namesym->namestr, pname,
+            &trait->namesym->namestr, &meth->namesym->namestr, &impl->namesym->namestr, &trait->namesym->namestr,
+            pname, pname, &trait->namesym->namestr, &meth->namesym->namestr);
+    return msg;
+}
+
+char *fnSigVrefKeepRefusal(StructNode *trait, StructNode *impl) {
+    if (lifeKeepMode() == 0 || trait->tag != StructTag || impl->tag != StructTag
+        || !(trait->flags & TraitType) || ((impl->flags & TraitType) && !(impl->flags & EnumType)))
+        return NULL;
+    if (trait->callsig) {
+        FnDclNode *want = (FnDclNode*)namespaceFind(&trait->namespace, parensName);
+        return want && want->tag == FnDclTag ? fnSigKeepOne(trait, impl, want) : NULL;
+    }
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
+        if ((*nodesp)->tag != FnDclTag || !((*nodesp)->flags & FlagMethFld))
+            continue;
+        char *msg = fnSigKeepOne(trait, impl, (FnDclNode*)*nodesp);
+        if (msg)
+            return msg;
+    }
+    return NULL;
+}
+
 // Why 'impl' cannot be viewed as 'trait' behind a virtual reference that may write
 // when a field the trait requires has a narrower type in 'impl' (structVirtRefFieldVariant);
 // NULL when it is not that
@@ -1369,6 +1424,11 @@ char *fnSigCallRefusal(INode *from, INode *to, int *code) {
                 *code = ErrorVtableField;
         }
         if (selfwhy == NULL && target->tag == StructTag) {
+            selfwhy = fnSigVrefKeepRefusal(trait, (StructNode*)target);
+            if (selfwhy)
+                *code = ErrorVtableKeeps;
+        }
+        if (selfwhy == NULL && target->tag == StructTag) {
             selfwhy = fnSigVrefLayoutRefusal(trait, (StructNode*)target);
             if (selfwhy)
                 *code = ErrorFnRefByValue;
@@ -1398,6 +1458,11 @@ char *fnSigCallRefusal(INode *from, INode *to, int *code) {
     INode *target = itypeGetTypeDcl(((RefNode*)fromdcl)->vtexp);
     if (target->tag != StructTag || (target->flags & TraitType))
         return NULL;
+    char *keepwhy = fnSigVrefKeepRefusal(trait, (StructNode*)target);
+    if (keepwhy) {
+        *code = ErrorVtableKeeps;
+        return keepwhy;
+    }
     FnDclNode *want = (FnDclNode*)namespaceFind(&trait->namespace, parensName);
     INode *binding = namespaceFind(&((StructNode*)target)->namespace, parensName);
     FnDclNode *meth = want && binding ? iNsTypeFindVrefMethod(binding, want, NULL) : NULL;

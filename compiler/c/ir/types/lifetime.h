@@ -241,6 +241,10 @@ int lifeSigsAgree(struct FnSigNode *a, struct FnSigNode *b, int recv);
 // struct's slots are named apart wherever they are in 'req'. As
 // lifeSigsAgree, a parameter lending different parts in each is compared whole.
 int lifeSigMeets(struct FnSigNode *impl, struct FnSigNode *req, int recv);
+// Row 1600: asked of a method with no lifetime named whose receiver holds a borrow
+extern int lifeKeepAsking;
+int lifeKeepMode(void);   // 0 off, 1 B1 (every match), 2 B2 (the conversion to a trait reference)
+struct VarDclNode *lifeKeepsParm(struct FnSigNode *impl);
 
 // Spell what a signature promises about lifetimes into a type's symbol name
 // (nameType), where it differs from what the signature promises unannotated:
