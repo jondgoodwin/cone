@@ -1486,7 +1486,12 @@ meets the bound lends by its own reference to its result (`lifeInstanceLend`:
 a list's cursor does not, a lending one does), so chains over lending cursors
 give items borrowing the chain and chains over ordinary cursors do not. A
 parameter bounded by a function signature, or a closure argument, stays erased:
-the captures take the name of the reference that reaches them. A lookup in a small order, no solver, and nothing else
+the captures take the name of the reference that reaches them. A struct that
+writes a reference with no name in a field (`v: &T`, or `info: Info` where `Info`
+does) holds the signature's unnamed lifetime beside `'+T` wherever its use stands
+in a signature (`lifeGatherUse`, `lifeStructWritesUnnamed`): asked of the struct
+as declared, because a field `p: T` writes none, though `T = &str` makes it a
+reference, and that one is `'+T`. A lookup in a small order, no solver, and nothing else
 inferred. Both sides read one order, so a bound the callee relies on is one
 its callers carry loans by.
 
