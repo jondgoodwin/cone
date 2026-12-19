@@ -1,0 +1,76 @@
+// The unrolled parse and print: every hex digit, in both cases, at every digit
+// position of an otherwise zero text lands in the right nibble of the right byte,
+// and prints back as lower case.
+
+mod fastpaths;
+
+import testing use *;
+import collections use String, List;
+import uuid use Uuid;
+
+const digits = "0123456789abcdef";
+const upper = "0123456789ABCDEF";
+
+// The digit positions are 0..36 minus the hyphens at 8, 13, 18, 23. Digit k of
+// the 32 is at position k + (number of hyphens before it).
+fn posOf(k: usize) usize {
+  k + (if k >= 20usize { 4usize } else if k >= 16usize { 3usize } else if k >= 12usize { 2usize } else if k >= 8usize { 1usize } else { 0usize })
+}
+
+fn zeros() List[u8] {
+  var l = List[u8]();
+  var i = 0usize;
+  while i < 36usize {
+    l.push(if i == 8usize || i == 13usize || i == 18usize || i == 23usize { '-' } else { '0' });
+    i = i + 1usize;
+  }
+  l
+}
+
+fn textOf(l: &List[u8]) String {
+  var s = String();
+  var i = 0usize;
+  while i < l.len { s.appendByte(l[i]); i = i + 1usize; }
+  s
+}
+
+fn main() i32 {
+  let d: &Array[u8] = digits;
+  let u: &Array[u8] = upper;
+  var k = 0usize;
+  while k < 32usize {
+    var v = 0usize;
+    while v < 16usize {
+      var c = 0usize;
+      while c < 2usize {
+        var l = zeros();
+        *&uni l[posOf(k)] = if c == 0usize { d[v] } else { u[v] };
+        let t = textOf(&l);
+        match Uuid.parse(t.view()) {
+          case let Ok(id) {
+            let b = id.bytes();
+            let byteIx = k / 2usize;
+            let want = if k % 2usize == 0usize { u8.from(v * 16usize) } else { u8.from(v) };
+            var j = 0usize;
+            var bad = false;
+            while j < 16usize {
+              if b[j] != (if j == byteIx { want } else { 0u8 }) { bad = true; }
+              j = j + 1usize;
+            }
+            expect(!bad, "digit lands in its nibble");
+            var out = String();
+            out <- id;
+            var lower = zeros();
+            *&uni lower[posOf(k)] = d[v];
+            expectStr(out.view(), textOf(&lower).view(), "prints lower case");
+          }
+          case is Err { expect(false, "digit text parses"); }
+        }
+        c = c + 1usize;
+      }
+      v = v + 1usize;
+    }
+    k = k + 1usize;
+  }
+  done()
+}
