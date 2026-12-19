@@ -14,30 +14,58 @@
 //      with their bias, integrate positions, relax; then restitution
 //   6. continuous collision for fast bodies, sleep timers, islands asleep.
 
+/// The simulated world: its bodies, shapes and joints, and the step that moves them.
+///
+/// Make one with [`World.make`], register shapes with [`World.addShape`], make bodies with [`World.createBody`] and joints with the `add` methods, and advance it with [`World.step`] or [`World.advance`]. Bodies are named by a [`BodyId`] and joints by a [`JointId`]; every method taking an id does nothing, or answers a neutral value, for an id that no longer names anything.
+///
+/// The fields are public so that a program can read the statistics and the settings; it should change the bodies and joints through the methods.
 pub struct World {
+  /// The acceleration of gravity, in metres per second squared; downward on y, 9.81, by default.
   pub gravity: Vec3;
+  /// The settings that tune the step.
   pub settings: Settings;
+  /// The registered shapes, numbered in the order [`World.addShape`] was called.
   pub shapes: List[Shape];
-  pub bodies: Bodies;                // a body is named outside by its BodyId; the solver, contacts and joints name its cell (the u32 index)
-  pub joints: Joints;                // named outside by a JointId; the solver and jointsOf name its cell (the u32 index); the solver walks cells 0..bound() in index order
-  pub jointsOf: List[List[u32]];     // per body cell (grows with 'bodies'): the joints that name it, so destroyBody visits only its own
+  /// The pool of bodies, a body being named outside by its [`BodyId`].
+  pub bodies: Bodies;
+  /// The pool of joints, a joint being named outside by its [`JointId`].
+  pub joints: Joints;
+  /// For each body cell, the joints that name that body, so that destroying a body visits only its own.
+  pub jointsOf: List[List[u32]];
+  /// The broad phase, which finds the pairs of bodies whose boxes overlap.
   pub bp: SweepAndPrune;
+  /// The contacts kept from step to step.
   pub cache: List[Contact];
+  /// The contacts being collected for the next step.
   pub next: List[Contact];
+  /// The pairs of bodies the broad phase found in the last step.
   pub pairs: List[BodyPair];
-  pub active: List[u32];             // indices into 'cache' the solver uses this step, in solve order
+  /// The indices into `cache` of the contacts the solver uses this step, in solve order.
+  pub active: List[u32];
+  /// The cells of the joints the solver uses this step.
   pub activeJoints: List[u32];
+  /// The events made since [`World.takeEvents`] was last called.
   pub events: List[Event];
+  /// The number of steps taken so far.
   pub stepCount: u32;
+  /// The number the next group of bodies put to sleep together will get.
   pub nextGroup: u32;
+  /// The length in seconds of a step taken by [`World.advance`]; 1/60 by default.
   pub fixedDt: f32;
+  /// The time in seconds that [`World.advance`] has been given and not yet stepped; over `fixedDt` it is the blend for drawing.
   pub accumulator: f32;
-  pub lastContacts: usize;           // statistics of the last step
+  /// The number of contacts in the last step, for statistics.
+  pub lastContacts: usize;
+  /// The number of broad-phase pairs in the last step, for statistics.
   pub lastPairs: usize;
+  /// The number of constraint colours in the last step, for statistics.
   pub lastColors: i32;
-  pub noCollideJoints: bool;         // some joint stops its bodies colliding
-  pub substepSeconds: f32;           // the time of the last sub-step (joint loads are impulses over it)
+  /// Whether some joint stops its two bodies colliding with each other.
+  pub noCollideJoints: bool;
+  /// The time of the last sub-step, in seconds; the loads of joints are impulses over it.
+  pub substepSeconds: f32;
 
+  /// Returns an empty world with gravity of 9.81 m/s^2 down and the standard settings.
   pub fn make() World {
     World(Vec3(0., -9.81, 0.), Settings.standard(), List[Shape](), Bodies(),
       Joints(), List[List[u32]](), SweepAndPrune(), List[Contact](), List[Contact](), List[BodyPair](),
@@ -46,7 +74,9 @@ pub struct World {
 
   // ------------------------------------------------------------------ shapes
 
-  // Register a shape (built once, shared by every body that uses it); its number
+  /// Registers a shape and returns its number, to be given as `shape` to bodies.
+  ///
+  /// A shape is registered once and shared by every body that names it.
   pub fn addShape(self: &uni, s: Shape) u32 {
     shapes.push(s);
     u32.from(shapes.len()) - 1u32
@@ -54,19 +84,20 @@ pub struct World {
 
   // ------------------------------------------------------------------ bodies
 
-  // The body in cell i (the solver's index, from a contact, a joint or the broad phase: always a live cell)
+  /// Returns the body in cell `i`, the index the solver, a contact, a joint or the broad phase uses; the cell must be live.
   pub fn bd(self: &uni, i: usize) &mut Body { bodies.borrowMutAt(u32.from(i)).unwrap() }
 
-  // The cell of the body an id names, or NoBody if it is stale or none: validated once, here, when a
-  // contact or a joint is made
+  /// Returns the cell of the body `id` names, or [`NoBody`] if the id is stale or none.
   pub fn cellOf(self: &, id: BodyId) u32 {
     if self.isAlive(id) { id.index } else { NoBody }
   }
 
-  // The id of the live body in cell i (the id a contact's cell is named by outside)
+  /// Returns the id of the live body in cell `i`.
   pub fn idOf(self: &, i: u32) BodyId { bodies.slotAt(i) }
 
-  // The shape's origin and orientation (what a renderer places the mesh by)
+  /// Returns the placement of the body's shape, its origin and orientation, which is what a renderer places the mesh by.
+  ///
+  /// A body that no longer exists answers the identity.
   pub fn transformOf(self: &, id: BodyId) Rigid {
     match bodies.borrow(id) {
       case var Some(b) { Rigid(b.pos - b.rot * b.comLocal, b.rot) }
@@ -74,35 +105,46 @@ pub struct World {
     }
   }
 
+  /// Returns where the body's shape origin is.
   pub fn positionOf(self: &, id: BodyId) Vec3 { self.transformOf(id).pos }
+  /// Returns the orientation of the body.
   pub fn rotationOf(self: &, id: BodyId) Quat {
     match bodies.borrow(id) { case var Some(b) {b.rot} case is None {Quat.identity()} }
   }
+  /// Returns the body's centre of mass in the world, which the solver moves.
   pub fn centerOfMass(self: &, id: BodyId) Vec3 {
     match bodies.borrow(id) { case var Some(b) {b.pos} case is None {zero3()} }
   }
+  /// Returns the body's linear velocity, in metres per second.
   pub fn linearVelocity(self: &, id: BodyId) Vec3 {
     match bodies.borrow(id) { case var Some(b) {b.linVel} case is None {zero3()} }
   }
+  /// Returns the body's angular velocity, in radians per second.
   pub fn angularVelocity(self: &, id: BodyId) Vec3 {
     match bodies.borrow(id) { case var Some(b) {b.angVel} case is None {zero3()} }
   }
+  /// Returns whether the body is asleep.
   pub fn isAsleep(self: &, id: BodyId) bool {
     match bodies.borrow(id) { case var Some(b) {b.asleep} case is None {false} }
   }
+  /// Returns whether the id names a body that still exists.
   pub fn isAlive(self: &, id: BodyId) bool { match bodies.borrow(id) { case is Some {true} case is None {false} } }
+  /// Returns the body's mass in kilograms; 0 for a body that is not dynamic.
   pub fn massOf(self: &, id: BodyId) f32 {
     match bodies.borrow(id) { case var Some(b) {b.mass} case is None {0.} }
   }
+  /// Returns the number the program gave the body in [`BodyDef.userData`].
   pub fn userDataOf(self: &, id: BodyId) u32 {
     match bodies.borrow(id) { case var Some(b) {b.userData} case is None {0u32} }
   }
+  /// Returns the body's material.
   pub fn materialOf(self: &, id: BodyId) PhysMaterial {
     match bodies.borrow(id) { case var Some(b) {b.material} case is None {PhysMaterial.standard()} }
   }
+  /// Returns the number of bodies in the world.
   pub fn bodyCount(self: &) usize { bodies.len() }
 
-  // The velocity of the body's material at a world point (a platform's, under a rider)
+  /// Returns the velocity of the body's material at a world point, such as a platform's under a rider.
   pub fn pointVelocity(self: &, id: BodyId, p: Vec3) Vec3 {
     match bodies.borrow(id) {
       case var Some(b) { b.linVel + b.angVel.cross(p - b.pos) }
@@ -121,9 +163,11 @@ pub struct World {
     shapes[usize.from(b.shape)].bounds(xf).expand(settings.speculativeDistance * 0.5 + self.velMargin(i, dt))
   }
 
+  /// Changes the body's material.
   pub fn setMaterial(self: &uni, id: BodyId, m: PhysMaterial) {
     match bodies.borrowMut(id) { case var Some(b) { b.material = m; } case is None {} }
   }
+  /// Changes the layers the body is on and the layers it collides with, as bits.
   pub fn setLayers(self: &uni, id: BodyId, layer: u32, mask: u32) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -134,12 +178,14 @@ pub struct World {
     bp.remove(id.index);
     bp.add(id.index, self.bodyBox(usize.from(id.index), 0.), layer, mask, isStatic);
   }
+  /// Makes the body a sensor, which detects overlap without colliding, or an ordinary body.
   pub fn setSensor(self: &uni, id: BodyId, sensor: bool) {
     match bodies.borrowMut(id) { case var Some(b) { b.sensor = sensor; } case is None {} }
   }
 
-  // Make a body. A body of a shape with no volume (a triangle mesh, a
-  // heightfield) can only be static or kinematic.
+  /// Makes a body from a definition and returns its id.
+  ///
+  /// A body whose shape has no volume, a triangle mesh or a heightfield, can only be static or kinematic; a dynamic one is made kinematic.
   pub fn createBody(self: &uni, def: BodyDef) BodyId {
     let sh = &shapes[usize.from(def.shape)];
     let mp = sh.massProps();
@@ -174,7 +220,9 @@ pub struct World {
     h
   }
 
-  // Remove a body, its joints and its contacts
+  /// Removes a body, its joints and its contacts.
+  ///
+  /// Contacts that were touching make removal events first.
   pub fn destroyBody(self: &uni, hid: BodyId) {
     if !self.isAlive(hid) { return; }
     let id = hid.index;
@@ -215,7 +263,7 @@ pub struct World {
     bp.update(id, self.bodyBox(i, 0.));
   }
 
-  // Put the body's shape origin and orientation somewhere else (a teleport; the velocity is kept)
+  /// Moves the body's shape origin and orientation to a new place, as a teleport; the velocity is kept.
   pub fn setTransform(self: &uni, id: BodyId, pos: Vec3, rot: Quat) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -225,12 +273,14 @@ pub struct World {
     self.wakeAt(id.index);
   }
 
+  /// Sets the body's linear velocity, which wakes a dynamic body.
   pub fn setLinearVelocity(self: &uni, id: BodyId, v: Vec3) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
     b.linVel = v;
     if b.motion == MotionDynamic { self.wakeAt(id.index); }
   }
+  /// Sets the body's angular velocity, which wakes a dynamic body.
   pub fn setAngularVelocity(self: &uni, id: BodyId, v: Vec3) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -238,8 +288,9 @@ pub struct World {
     if b.motion == MotionDynamic { self.wakeAt(id.index); }
   }
 
-  // Drive a kinematic body to a pose over 'dt' seconds: sets the velocities that get it there
-  // (it carries what stands on it and shoves what it meets); call each step
+  /// Drives a kinematic body to a pose over `dt` seconds by setting the velocities that get it there.
+  ///
+  /// It carries what stands on it and shoves what it meets. Call it each step.
   pub fn moveKinematic(self: &uni, id: BodyId, pos: Vec3, rot: Quat, dt: f32) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -252,6 +303,7 @@ pub struct World {
     b.angVel = if s > 0.000001 { Vec3(dq.x, dq.y, dq.z) * (ang / s / dt) } else { zero3() };
   }
 
+  /// Adds a force, in newtons, to a dynamic body for the next step, through its centre of mass.
   pub fn applyForce(self: &uni, id: BodyId, f: Vec3) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -259,6 +311,7 @@ pub struct World {
     b.force = b.force + f;
     self.wakeAt(id.index);
   }
+  /// Adds a force, in newtons, to a dynamic body for the next step, applied at the world point `p`.
   pub fn applyForceAt(self: &uni, id: BodyId, f: Vec3, p: Vec3) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -267,6 +320,7 @@ pub struct World {
     b.torque = b.torque + (p - b.pos).cross(f);
     self.wakeAt(id.index);
   }
+  /// Adds a torque, in N m, to a dynamic body for the next step.
   pub fn applyTorque(self: &uni, id: BodyId, t: Vec3) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -274,7 +328,7 @@ pub struct World {
     b.torque = b.torque + t;
     self.wakeAt(id.index);
   }
-  // An instant change of velocity: impulse p (kg m/s)
+  /// Changes a dynamic body's velocity at once by the impulse `p`, in kg m/s, through its centre of mass.
   pub fn applyImpulse(self: &uni, id: BodyId, p: Vec3) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -282,6 +336,7 @@ pub struct World {
     b.linVel = b.linVel + p * b.invMass;
     self.wakeAt(id.index);
   }
+  /// Changes a dynamic body's velocity at once by the impulse `p`, in kg m/s, applied at the world point `at`.
   pub fn applyImpulseAt(self: &uni, id: BodyId, p: Vec3, at: Vec3) {
     if !self.isAlive(id) { return; }
     let b = self.bd(usize.from(id.index));
@@ -293,6 +348,7 @@ pub struct World {
 
   // ------------------------------------------------------------------ sleeping
 
+  /// Wakes the body and the island it sleeps with.
   pub fn wake(self: &uni, id: BodyId) {
     if self.isAlive(id) { self.wakeAt(id.index); }
   }
@@ -317,7 +373,7 @@ pub struct World {
     }
   }
 
-  // Put a body (and everything resting on or joined to it) to sleep now
+  /// Puts a dynamic body to sleep now.
   pub fn sleep(self: &uni, id: BodyId) {
     if !self.isAlive(id) { return; }
     let g = nextGroup;            // read before `b` takes the body: b's last use comes before nextGroup is written
@@ -337,7 +393,7 @@ pub struct World {
     if events.len() < 100000usize { events.push(Event(kind, bodies.slotAt(a), bodies.slotAt(b), point, normal, depth, JointId.none())); }
   }
 
-  // The events since the last call, oldest first
+  /// Returns the events made since the last call, oldest first, and clears them.
   pub fn takeEvents(self: &uni) List[Event] {
     var out = List[Event]();
     var i = 0usize;
@@ -380,34 +436,39 @@ pub struct World {
     h
   }
 
-  // The joint in cell i (the solver's index, from activeJoints or jointsOf: always a live cell)
+  /// Returns the joint in cell `i`, the index the solver or [`World.jointsOf`] uses; the cell must be live.
   pub fn jt(self: &uni, i: usize) &mut Joint { joints.borrowMutAt(u32.from(i)).unwrap() }
 
   // The joint an id names; only after jointLive(j)
   fn jr(self: &uni, j: JointId) &mut Joint { joints.borrowMut(j).unwrap() }
 
-  // Does the id name a joint that still exists?
+  /// Returns whether the id names a joint that still exists.
   pub fn jointLive(self: &, j: JointId) bool { match joints.borrow(j) { case is Some {true} case is None {false} } }
 
-  // A ball and socket: the two bodies share the world point
+  /// Joins two bodies with a ball and socket that keeps them together at the world point `anchor`, and returns the joint.
+  ///
+  /// A stale or none body id makes no joint and returns [`JointId.none`].
   pub fn addPointJoint(self: &uni, a: BodyId, b: BodyId, anchor: Vec3) JointId {
     self.addJoint(JointPoint, a, b, anchor, Vec3(1., 0., 0.))
   }
-  // The two bodies held in the pose they have now
+  /// Joins two bodies so that they are held in the pose they have now, and returns the joint.
   pub fn addFixedJoint(self: &uni, a: BodyId, b: BodyId, anchor: Vec3) JointId {
     self.addJoint(JointFixed, a, b, anchor, Vec3(1., 0., 0.))
   }
-  // A door hinge: turns about 'axis' through 'anchor'; angle 0 is the pose it was made in
+  /// Joins two bodies with a hinge, like a door's, that turns about `axis` through `anchor`, and returns the joint.
+  ///
+  /// Angle 0 is the pose it was made in. Limit it with [`World.setHingeLimits`] and drive it with [`World.setMotor`].
   pub fn addHinge(self: &uni, a: BodyId, b: BodyId, anchor: Vec3, axis: Vec3) JointId {
     self.addJoint(JointHinge, a, b, anchor, axis)
   }
+  /// Limits a hinge to the angles between `lower` and `upper`, in radians.
   pub fn setHingeLimits(self: &uni, j: JointId, lower: f32, upper: f32) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).limitOn = true;
     (self.jr(j)).lower = lower;
     (self.jr(j)).upper = upper;
   }
-  // Drive a hinge or slider to a speed (rad/s or m/s) with at most this torque or force
+  /// Drives a hinge or slider to `speed`, in radians or metres per second, with at most `maxTorque` newton metres or newtons.
   pub fn setMotor(self: &uni, j: JointId, speed: f32, maxTorque: f32) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).motorOn = true;
@@ -417,17 +478,23 @@ pub struct World {
     self.wakeAt(jj.a);
     self.wakeAt(jj.b);
   }
+  /// Turns the motor of a hinge or slider off.
   pub fn clearMotor(self: &uni, j: JointId) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).motorOn = false;
     (self.jr(j)).impMotor = 0.;
   }
-  // A drawer slide along 'axis'; offset 0 is where it was made
+  /// Joins two bodies with a slider, like a drawer's, along `axis` through `anchor`, and returns the joint.
+  ///
+  /// Offset 0 is where it was made.
   pub fn addSlider(self: &uni, a: BodyId, b: BodyId, anchor: Vec3, axis: Vec3) JointId {
     self.addJoint(JointSlider, a, b, anchor, axis)
   }
+  /// Limits a slider to the offsets between `lower` and `upper`, in metres.
   pub fn setSliderLimits(self: &uni, j: JointId, lower: f32, upper: f32) { self.setHingeLimits(j, lower, upper); }
-  // A rod of fixed length between two world points (one on each body)
+  /// Joins two bodies with a rod of fixed length between the world points `anchorA`, on `a`, and `anchorB`, on `b`, and returns the joint.
+  ///
+  /// Make it a rope or a spring with [`World.setDistanceRange`] or [`World.setDistanceSpring`].
   pub fn addDistance(self: &uni, a: BodyId, b: BodyId, anchorA: Vec3, anchorB: Vec3) JointId {
     let j = self.addJoint(JointDistance, a, b, anchorA, Vec3(1., 0., 0.));
     if j.isNone() { return j; }
@@ -439,32 +506,32 @@ pub struct World {
     (self.jr(j)).upper = len;
     j
   }
-  // A rope or telescoping rod: any length in [lower, upper] is free
+  /// Makes a distance joint a rope or a telescoping rod, whose length is free anywhere between `lower` and `upper`.
   pub fn setDistanceRange(self: &uni, j: JointId, lower: f32, upper: f32) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).limitOn = true;
     (self.jr(j)).lower = lower;
     (self.jr(j)).upper = upper;
   }
-  // A spring to rest length 'length' (hertz 0: rigid)
+  /// Makes a distance joint a spring of rest length `length`, with stiffness `hertz` and damping ratio `damping`; a hertz of 0 is rigid.
   pub fn setDistanceSpring(self: &uni, j: JointId, length: f32, hertz: f32, damping: f32) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).length = length;
     (self.jr(j)).hertz = hertz;
     (self.jr(j)).damping = damping;
   }
-  // The ragdoll shoulder: a ball joint whose B may swing 'coneAngle' from A's x axis and twist in [lo, hi]
+  /// Joins two bodies with a ragdoll's shoulder, a ball joint, at `anchor` and returns the joint.
+  ///
+  /// The second body may swing up to `coneAngle` radians away from `twistAxis` and may twist within the range set by [`World.setTwistLimits`].
   pub fn addConeTwist(self: &uni, a: BodyId, b: BodyId, anchor: Vec3, twistAxis: Vec3, coneAngle: f32) JointId {
     let j = self.addJoint(JointConeTwist, a, b, anchor, twistAxis);
     if j.isNone() { return j; }
     (self.jr(j)).coneAngle = coneAngle;
     j
   }
-  // Make a cone-twist joint's swing range an ellipse instead of the round cone (Jolt's SwingTwistConstraint has a
-  // normal and a plane half cone angle, here four quarter-axes): B's twist axis may deflect from A's by 'flex'
-  // radians towards 'uDir', 'ext' the other way, 'abd' towards 'vDir' and 'add' the other way, the range being the
-  // ellipse through the four in between. 'uDir' and 'vDir' are directions in A's body frame, perpendicular to the
-  // twist axis (and to each other). The cone angle given to addConeTwist is then not used.
+  /// Makes the swing range of a cone-twist joint an ellipse and not a round cone.
+  ///
+  /// The second body's twist axis may deflect from the first's by `flex` radians towards `uDir`, `ext` the other way, `abd` towards `vDir` and `add` the other way, the range being the ellipse through the four. `uDir` and `vDir` are directions in the first body's frame, across the twist axis and each other. The cone angle given to [`World.addConeTwist`] is then not used.
   pub fn setSwingEllipse(self: &uni, j: JointId, uDir: Vec3, vDir: Vec3, flex: f32, ext: f32, abd: f32, add: f32) {
     if !self.jointLive(j) { return; }
     let jj = &mut (self.jr(j));
@@ -477,13 +544,15 @@ pub struct World {
     jj.ellAdd = add.max(0.001);
     jj.impEll = 0.;
   }
+  /// Limits the twist of a cone-twist joint to the angles between `lo` and `hi`, in radians.
   pub fn setTwistLimits(self: &uni, j: JointId, lo: f32, hi: f32) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).twistLo = lo;
     (self.jr(j)).twistHi = hi;
   }
-  // May the two bodies a joint joins collide with each other? No by default (Box2D's collideConnected
-  // and Godot's exclude-from-collision: a hinge's door and its frame overlap by design)
+  /// Sets whether the two bodies a joint joins may collide with each other.
+  ///
+  /// They may not by default, since a hinge's door and its frame overlap by design.
   pub fn setJointCollide(self: &uni, j: JointId, collide: bool) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).collide = collide;
@@ -495,9 +564,9 @@ pub struct World {
       k = k + 1usize;
     }
   }
-  // Drive a point, hinge or cone-twist joint's relative rotation to a target as a spring (stiffness N m per radian,
-  // damping N m s per radian) whose torque is at most maxTorque N m (see solveDrive). The target starts as the pose
-  // the joint was made in; set it with setDriveTarget.
+  /// Drives the relative rotation of a point, hinge or cone-twist joint to a target, as a spring of `stiffness` N m per radian and `damping` N m s per radian, with a torque of at most `maxTorque` N m.
+  ///
+  /// The target starts as the pose the joint was made in; set it with [`World.setDriveTarget`]. Setting the same drive again does not wake a sleeping island.
   pub fn setJointDrive(self: &uni, j: JointId, stiffness: f32, damping: f32, maxTorque: f32) {
     if !self.jointLive(j) { return; }
     // A drive set again to what it already is changes nothing, so it must not wake a sleeping island: a ragdoll
@@ -516,13 +585,13 @@ pub struct World {
       self.wakeAt(jj.b);
     }
   }
+  /// Turns the angular drive of a joint off.
   pub fn clearJointDrive(self: &uni, j: JointId) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).driveOn = false;
     (self.jr(j)).impDrive = zero3();
   }
-  // The target as the rotation of B's body relative to A's body (A's rotation inverse times B's) that the drive
-  // should hold, converted into the joint's own frames
+  /// Sets the rotation the drive of a joint holds, as the rotation of the second body relative to the first.
   pub fn setDriveTarget(self: &uni, j: JointId, bodyRelative: Quat) {
     if !self.jointLive(j) { return; }
     let jj = *self.jr(j);
@@ -536,6 +605,7 @@ pub struct World {
       self.wakeAt(jj.b);
     }
   }
+  /// Removes a joint.
   pub fn removeJoint(self: &uni, j: JointId) {
     if !self.jointLive(j) { return; }
     let a = (self.jr(j)).a;
@@ -558,16 +628,15 @@ pub struct World {
       k = k + 1usize;
     }
   }
-  // Make a joint breakable: it is removed, with an EvJointBroken event, in the first sub-step in which the force it
-  // carries passes 'force' newtons or the torque it carries passes 'torque' N m (jointLoadOf says which rows count).
-  // The load is the sub-step's row impulses over the sub-step's time, which is what PhysX's breakForce reads and what
-  // Jolt's constraint-force queries give. Negative: that kind of load never breaks it.
+  /// Makes a joint breakable: it is removed, with an [`EvJointBroken`] event, when the force it carries passes `force` newtons or the torque it carries passes `torque` N m.
+  ///
+  /// A negative value means that kind of load never breaks it. [`jointLoadOf`] says which rows count.
   pub fn setJointBreak(self: &uni, j: JointId, force: f32, torque: f32) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).breakForce = force;
     (self.jr(j)).breakTorque = torque;
   }
-  // The force and torque joint j carried in the last sub-step, N and N m
+  /// Returns the force in newtons and the torque in N m that the joint carried in the last sub-step.
   pub fn jointLoad(self: &, j: JointId) (f32, f32) {
     if !self.jointLive(j) { return (0., 0.); }
     jointLoadOf(joints.borrow(j).unwrap(), substepSeconds)
@@ -604,15 +673,17 @@ pub struct World {
       }
     }
   }
+  /// Returns the angle of a hinge, in radians; 0 is where it was made.
   pub fn hingeAngleOf(self: &, j: JointId) f32 {
     if !self.jointLive(j) { return 0.; }
     hingeAngle(self, joints.borrow(j).unwrap())
   }
-  // How far apart the joint's two anchors are now (zero when it is satisfied), metres
+  /// Returns how far apart the joint's two anchors are now, in metres; zero when it is satisfied.
   pub fn jointError(self: &, j: JointId) f32 {
     if !self.jointLive(j) { return 0.; }
     jointState(self, joints.borrow(j).unwrap()).d.length()
   }
+  /// Returns the slide of a slider, in metres; 0 is where it was made.
   pub fn sliderOffsetOf(self: &, j: JointId) f32 {
     if !self.jointLive(j) { return 0.; }
     sliderOffset(self, joints.borrow(j).unwrap())
@@ -632,19 +703,19 @@ pub struct World {
 
   // ------------------------------------------------------------------ queries
 
-  // The nearest body a ray hits (see query.cone)
+  /// Returns the nearest body that the ray from `origin` along `dir` hits within `maxT`, among the bodies the filter counts.
   pub fn castRay(self: &uni, origin: Vec3, dir: Vec3, maxT: f32, f: QueryFilter) WorldRayHit {
     worldRayCast(self, origin, dir, maxT, f)
   }
-  // Sweep a shape along disp; the first body it meets
+  /// Sweeps a shape along `disp` and returns the first body it meets, among the bodies the filter counts.
   pub fn castShape(self: &uni, shape: &Shape, xf: Rigid, disp: Vec3, f: QueryFilter) WorldCastHit {
     worldShapeCast(self, shape, xf, disp, f)
   }
-  // The bodies a shape overlaps
+  /// Fills `out` with the ids of the bodies that a shape, placed by `xf`, overlaps.
   pub fn overlapShape(self: &uni, shape: &Shape, xf: Rigid, f: QueryFilter, out: &uni List[BodyId]) {
     worldOverlap(self, shape, xf, f, out);
   }
-  // The bodies containing a point
+  /// Fills `out` with the ids of the bodies that contain the point `p`.
   pub fn overlapPoint(self: &uni, p: Vec3, f: QueryFilter, out: &uni List[BodyId]) {
     let probe = Shape.single(Prim.sphere(0.));
     worldOverlap(self, &probe, Rigid.at(p), f, out);
@@ -652,8 +723,9 @@ pub struct World {
 
   // ------------------------------------------------------------------ the step
 
-  // Advance by a frame's time in fixed steps (Fiedler, "Fix Your Timestep"); returns
-  // the steps taken. The leftover is 'accumulator', over fixedDt the blend for drawing.
+  /// Advances the world by a frame's time in whole fixed steps of `fixedDt`, and returns the number of steps taken.
+  ///
+  /// The frame time is held to a quarter of a second. What is left over stays in `accumulator`.
   pub fn advance(self: &uni, frameDt: f32) i32 {
     accumulator = accumulator + frameDt.min(0.25);
     var n = 0;
@@ -665,6 +737,7 @@ pub struct World {
     n
   }
 
+  /// Advances the world by `dt` seconds in one step: collision, joints, contacts, sleeping and events.
   pub fn step(self: &uni, dt: f32) {
     stepCount = stepCount + 1u32;
     self.refreshBodies();
@@ -675,7 +748,9 @@ pub struct World {
     self.finalize(dt);
   }
 
-  // The phases of a step, public so a program can time them one by one (World.step calls them in this order)
+  /// Runs the first phase of a step: refreshes each body's state for the step.
+  ///
+  /// The phases are public so that a program can time them one by one; [`World.step`] calls them in this order.
   pub fn refreshBodies(self: &uni) {
     // (the loops over the bodies walk the cells 0 to bound() in index order, as the old table was, and skip the empty ones)
     let n = usize.from(bodies.bound());
@@ -696,6 +771,7 @@ pub struct World {
     }
   }
 
+  /// Runs the second phase of a step: updates the boxes of the bodies that move.
   pub fn updateBroadPhase(self: &uni, dt: f32) {
     let n = usize.from(bodies.bound());
     var i = 0usize;
@@ -713,7 +789,7 @@ pub struct World {
     isAwakeDynamic(b) || isMovingKinematic(b)
   }
 
-  // Narrow phase over the broad phase's pairs, refreshing the cache
+  /// Runs the third phase of a step: finds the contacts of the pairs the broad phase found, matches them to the last step's and makes the events.
   pub fn updateContacts(self: &uni, dt: f32) {
     bp.pairs(&uni pairs);
     lastPairs = pairs.len();
@@ -934,7 +1010,7 @@ pub struct World {
     }
   }
 
-  // The contacts and joints the solver will work on, contacts in colour order
+  /// Runs the fourth phase of a step: lists the contacts and joints the solver will work on.
   pub fn buildConstraints(self: &uni) {
     active.clear();
     activeJoints.clear();
@@ -1109,6 +1185,7 @@ pub struct World {
     }
   }
 
+  /// Runs the fifth phase of a step: the sub-steps that integrate velocities, solve joints and contacts, and move the bodies.
   pub fn solve(self: &uni, dt: f32) {
     let substeps = if settings.substeps < 1 { 1 } else { settings.substeps };
     let h = dt / f32.from(substeps);
@@ -1197,7 +1274,7 @@ pub struct World {
     c.r2 = 0.;
   }
 
-  // After the sub-steps: continuous collision, sleep timers, islands
+  /// Runs the last phase of a step: continuous collision for fast bodies, then the sleep timers.
   pub fn finalize(self: &uni, dt: f32) {
     if settings.ccd { self.continuous(dt); }
     let n = usize.from(bodies.bound());

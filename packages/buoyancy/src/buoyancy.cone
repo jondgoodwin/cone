@@ -1,53 +1,88 @@
-// The buoyancy package (a working name; Jon names packages): bodies that float, and a boat from data. A
-// program reaches it with 'import buoyancy' (and 'import rigiddynamics' for the World it adds to):
+//! Bodies that float on water, and a boat built from numbers.
+//!
+//! A body is given a closed triangle mesh, and the water presses on the part of it that is under the
+//! surface, so it floats, bobs, rolls and drifts in waves of any shape. A boat is a floating body with
+//! an engine and a rudder, steered by two numbers. The bodies live in a `rigiddynamics` `World`; the
+//! water is any function that answers the surface's height at a place, so an ocean, a lake or a river
+//! all work, and this package depends on none of them.
+//!
+//! ```cone
+//! mod floatdemo;
+//! import stdio use *;
+//! import geomath use *;
+//! import rigiddynamics use *;
+//! import buoyancy use *;
+//!
+//! fn main() i32 {
+//!   let props = WaterProps.sea();
+//!   let dt = 1.f / 60.;
+//!   var world = World.make();
+//!   var boat = Boat.create(&uni world, BoatSpec.dinghy(), Vec3(0., -0.2, 0.), Quat.identity());
+//!   var crate = Floater.create(&uni world, Hull.box(Vec3(0.45, 0.225, 0.3)), Vec3(5., 0.1, 0.), Quat.identity(), 0., 600.);
+//!   var step = 0;
+//!   while step < 120 {
+//!     // every step, BEFORE world.step
+//!     boat.steer(0.5, 0.);
+//!     boat.apply(&uni world, (x, z) => 0., &props, dt);
+//!     crate.apply(&uni world, (x, z) => 0., &props, dt);
+//!     world.step(dt);
+//!     step = step + 1;
+//!   }
+//!   let p = world.positionOf(boat.id());
+//!   print <- "boat at x = ", p.x, ", height ", p.y, "\n";
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/seaboat.cone` puts a boat and crates on a stormy FFT ocean and draws it.
+//!
+//! # What it has
+//!
+//! - A hull to float by: [`Hull`], made by [`Hull.box`], [`Hull.loft`] (through [`Station`] cross-sections) or [`Hull.fromMesh`]
+//! - The water: [`WaterProps`], with [`WaterProps.sea`] and [`WaterProps.freshWater`]
+//! - The water's force on a hull at a pose: [`hullForces`], answering a [`HullForces`]
+//! - A floating body in a `World`: [`Floater`], its [`Floater.apply`] called every step
+//! - A boat from data: [`BoatSpec`] (see [`BoatSpec.dinghy`]) and [`Boat`], driven by [`Boat.steer`] and [`Boat.apply`]
+//!
+//! # The water
+//!
+//! The water is a closure `fn(x, z) f32` giving the surface's height: an ocean's height query, a lake's
+//! flat level, a river's sloping surface. Only a constant current (`WaterProps.current`) moves the
+//! water itself; the orbital motion of a wave's water is left out.
+//!
+//! # Each step
+//!
+//! Call [`Floater.apply`] or [`Boat.apply`] for every floating body before `World.step`, with the
+//! step's own `dt`, because a step clears the forces. Floating bodies are made with sleeping off,
+//! since the sea moves under them.
+//!
+//! # What is not here
+//!
+//! Slamming (the impact of a flat hull falling on the water), wave-making resistance, planing lift,
+//! wake and splash, hulls that take in water, joints between floating bodies and soft bodies.
+//!
+//! The package is in four files: `hull.cone` (hulls), `forces.cone` (the water's force),
+//! `floater.cone` (a body in a `World`) and `boat.cone` (a boat). Only this root file imports.
+
+// How it works (the guide above says what it does).
 //
-//   mut world = World.make();
-//   mut boat = Boat.create(&mut world, BoatSpec.dinghy(), Vec3(14., 0.1, 0.), facing);
-//   mut crate = Floater.create(&mut world, Hull.box(Vec3(0.45, 0.225, 0.3)), pos, Quat.identity(), 0., 600.);
-//   // every step, BEFORE world.step(dt):
-//   boat.steer(throttle, rudder);
-//   boat.apply(&mut world, (x, z) => ocean.heightAt(x, z), &props, dt);
-//   crate.apply(&mut world, (x, z) => ocean.heightAt(x, z), &props, dt);
-//   world.step(dt);
+// HULL: volume and centroid by the divergence theorem. A lofting needs every outline to have the same
+// number of points; the ends are capped.
 //
-// The water is a closure 'fn(x, z) f32', the surface's height: an ocean's height query, a lake's level, a
-// river. Nothing here knows which; no package depends on oceanwaves.
+// FORCES: Kerner's triangle-pressure model ("Water interaction model for boats in video games",
+// Gamasutra 2010): the hydrostatic pressure rho g d on every submerged triangle, normal to it, at the
+// pressure's own centre; the triangles the surface cuts are clipped exactly against the depth (linear
+// across a triangle). Summed over a closed hull this is Archimedes' principle, for a hull of any shape,
+// in waves of any slope. Drag is Kerner's too: ITTC 1957 skin friction, pressure drag on the faces
+// turned into the flow and suction on those turned away, each from the velocity of the water relative
+// to that triangle, so a body's spin is damped by the water it moves through.
 //
-// WHAT IT DOES
+// FLOATER: the force is evaluated at the middle of the step (explicit midpoint), because a restoring
+// force as stiff as buoyancy, held constant through the World's sub-steps, adds energy (measured: a
+// barge's 15 degree roll grew to 30 degrees in 17 s; with the midpoint it decays).
 //
-//   HULL (hull.cone). A closed triangle mesh in the body's coordinates: a box, a lofting of cross-section
-//   outlines along x (a boat, a barrel, a buoy; every outline the same number of points, the ends capped),
-//   or any mesh. Volume and centroid by the divergence theorem.
-//
-//   FORCES (forces.cone). Kerner's triangle-pressure model ("Water interaction model for boats in video
-//   games", Gamasutra 2010): the hydrostatic pressure rho g d on every submerged triangle, normal to it,
-//   at the pressure's own centre; the triangles the surface cuts are clipped exactly against the depth
-//   (linear across a triangle). Summed over a closed hull this is Archimedes' principle, for a hull of any
-//   shape, in waves of any slope. Drag is Kerner's too: ITTC 1957 skin friction, pressure drag on the faces
-//   turned into the flow and suction on those turned away, each from the velocity of the water relative to
-//   that triangle, so a body's spin is damped by the water it moves through.
-//
-//   FLOATER (floater.cone). A hull joined to a rigiddynamics body: a convex-hull collision shape, mass from
-//   a mass or a density, the water's force and torque added each step. The force is evaluated at the
-//   middle of the step (explicit midpoint), because a restoring force as stiff as buoyancy, held constant
-//   through the World's sub-steps, adds energy (measured: a barge's 15 degree roll grew to 30 degrees in
-//   17 s; with the midpoint it decays).
-//
-//   BOAT (boat.cone). A BoatSpec is everything about a boat as numbers: stations for the hull, the mass,
-//   the engine's thrust and place, the rudder's place, area and aspect ratio. A Boat is a Floater with an
-//   engine (thrust faded as the propeller leaves the water) and a rudder (a foil: lift slope 2 pi / (1 +
-//   2 / AR), stall, induced drag, the propeller's wash), steered by throttle and rudder from -1 to 1.
-//
-// FILES. Only this root imports.
-//   hull.cone      Station, Hull
-//   forces.cone    WaterProps, HullForces, hullForces
-//   floater.cone   Pose, predictedPose, Floater, ROLL_DAMPING
-//   boat.cone      BoatSpec (dinghy), Boat
-//
-// WHAT IS NOT HERE: the water's own velocity (a wave's orbital motion; only a constant current), slamming
-// (the impact force of a flat hull falling on the surface), wave-making resistance and planing lift (the
-// pressure drag on a tilted hull makes something like the second), wake and splash, hulls that take in
-// water, joints between floating bodies (a raft of planks), buoyancy for soft bodies.
+// BOAT: the rudder is a foil (lift slope 2 pi / (1 + 2 / AR), stall, induced drag, the propeller's
+// wash); the engine's thrust fades as the propeller leaves the water.
 
 mod buoyancy;
 

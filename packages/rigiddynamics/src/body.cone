@@ -6,90 +6,150 @@
 // shape's origin is at pos - rot * comLocal (World.transformOf). The solver
 // moves the centre of mass; the shape is placed from it.
 
-// What a body is made of when it is created. Build one with dynamicAt,
-// staticAt or kinematicAt and change the fields wanted.
+/// What a body is made of when it is created, given to [`World.createBody`].
+///
+/// Build one with [`BodyDef.dynamicAt`], [`BodyDef.staticAt`] or [`BodyDef.kinematicAt`], then change the fields wanted.
 pub struct BodyDef {
+  /// How the body moves: [`MotionStatic`], [`MotionKinematic`] or [`MotionDynamic`].
   pub motion: i32;
-  pub shape: u32;                // from World.addShape
-  pub pos: Vec3;                 // where the shape's origin is
+  /// The shape of the body, as numbered by [`World.addShape`].
+  pub shape: u32;
+  /// Where the shape's origin is, in the world.
+  pub pos: Vec3;
+  /// The orientation of the shape.
   pub rot: Quat;
+  /// The starting linear velocity, in metres per second.
   pub linVel: Vec3;
+  /// The starting angular velocity, in radians per second about each axis.
   pub angVel: Vec3;
-  pub density: f32;              // kg per cubic metre (mass = density * volume), unless 'mass' is set
-  pub mass: f32;                 // kg; 0 to use the density
+  /// The density, in kilograms per cubic metre; the mass is this times the shape's volume, unless `mass` is set.
+  pub density: f32;
+  /// The mass in kilograms, or 0 to take it from the density.
+  pub mass: f32;
+  /// The material of the body's surface.
   pub material: PhysMaterial;
-  pub layer: u32;                // the layers it is on (bits)
-  pub mask: u32;                 // the layers it collides with (bits)
+  /// The layers the body is on, as bits.
+  pub layer: u32;
+  /// The layers the body collides with, as bits.
+  pub mask: u32;
+  /// How fast the body's linear velocity dies away, per second.
   pub linearDamping: f32;
+  /// How fast the body's angular velocity dies away, per second.
   pub angularDamping: f32;
+  /// The factor the world's gravity is scaled by for this body; 0 floats it.
   pub gravityFactor: f32;
-  pub sensor: bool;              // detects overlap (events) but does not collide
+  /// Whether the body detects overlap, which makes events, without colliding.
+  pub sensor: bool;
+  /// Whether the body may fall asleep when it is still.
   pub allowSleep: bool;
-  pub bullet: bool;              // continuous collision against dynamic bodies too, not only static ones
-  pub userData: u32;             // the program's id for it (a part id)
+  /// Whether a fast body is swept against dynamic bodies too, and not only against static ones.
+  pub bullet: bool;
+  /// The program's own number for the body, such as a part id, read back with [`World.userDataOf`].
+  pub userData: u32;
 
+  /// Returns a definition of the given motion, shape and position, with the default density, material, layers and damping.
   pub fn make(motion: i32, shape: u32, pos: Vec3) BodyDef {
     BodyDef(motion, shape, pos, Quat.identity(), zero3(), zero3(), 1000., 0., PhysMaterial.standard(), 1u32, 0xffffffffu32,
       0.05, 0.05, 1., false, true, false, 0u32)
   }
+  /// Returns the definition of a dynamic body of `shape` at `pos`.
   pub fn dynamicAt(shape: u32, pos: Vec3) BodyDef { BodyDef.make(MotionDynamic, shape, pos) }
+  /// Returns the definition of a static body of `shape` at `pos`.
   pub fn staticAt(shape: u32, pos: Vec3) BodyDef { BodyDef.make(MotionStatic, shape, pos) }
+  /// Returns the definition of a kinematic body of `shape` at `pos`.
   pub fn kinematicAt(shape: u32, pos: Vec3) BodyDef { BodyDef.make(MotionKinematic, shape, pos) }
 }
 
-// One body, in the world's pool (World.bodies, a GenPool: a destroyed body's cell is freed and
-// not reachable, so there is no 'alive' flag). A plain value (no lists), so the solver reads and
-// writes its fields in place.
+/// One body in the world: its shape, pose, velocity, mass and material.
+///
+/// A program reads a body through the [`World`] methods, and rarely holds one. The body's `pos` is its centre of mass in the world and `rot` its orientation; the shape's origin is at `pos - rot * comLocal` (see [`World.transformOf`]). A body is a plain value with no lists, so the solver reads and writes its fields in place.
 pub struct Body {
+  /// How the body moves: [`MotionStatic`], [`MotionKinematic`] or [`MotionDynamic`].
   pub motion: i32;
+  /// The shape of the body, as numbered by [`World.addShape`].
   pub shape: u32;
+  /// The layers the body is on, as bits.
   pub layer: u32;
+  /// The layers the body collides with, as bits.
   pub mask: u32;
+  /// Whether the body detects overlap without colliding.
   pub sensor: bool;
+  /// Whether the body may fall asleep.
   pub allowSleep: bool;
+  /// Whether the body is swept against dynamic bodies too.
   pub bullet: bool;
+  /// The program's own number for the body.
   pub userData: u32;
   // pose and velocity
-  pub pos: Vec3;                // centre of mass, world
+  /// The centre of mass, in the world.
+  pub pos: Vec3;
+  /// The orientation of the body.
   pub rot: Quat;
-  pub comLocal: Vec3;           // centre of mass in the shape's frame
+  /// The centre of mass in the shape's own frame.
+  pub comLocal: Vec3;
+  /// The linear velocity, in metres per second.
   pub linVel: Vec3;
+  /// The angular velocity, in radians per second.
   pub angVel: Vec3;
   // mass
+  /// The mass in kilograms; 0 for a body that is not dynamic.
   pub mass: f32;
-  pub invMass: f32;             // 0 for static and kinematic
-  pub inertiaLocal: Mat3;       // about the centre of mass, in the shape's frame
-  pub invInertiaLocal: Mat3;    // and its inverse
-  pub invInertia: Mat3;         // in the world, refreshed each sub-step
-  pub gyro: bool;               // the inertia is not a sphere's, so spin needs the gyroscopic term
+  /// The inverse of the mass; 0 for a static or kinematic body.
+  pub invMass: f32;
+  /// The inertia tensor about the centre of mass, in the shape's frame.
+  pub inertiaLocal: Mat3;
+  /// The inverse of the inertia tensor, in the shape's frame.
+  pub invInertiaLocal: Mat3;
+  /// The inverse inertia tensor in the world, refreshed each sub-step.
+  pub invInertia: Mat3;
+  /// Whether the inertia is not that of a sphere, so that spin needs the gyroscopic term.
+  pub gyro: bool;
+  /// How fast the linear velocity dies away, per second.
   pub linearDamping: f32;
+  /// How fast the angular velocity dies away, per second.
   pub angularDamping: f32;
+  /// The factor the world's gravity is scaled by for this body.
   pub gravityFactor: f32;
+  /// The material of the body's surface.
   pub material: PhysMaterial;
-  pub force: Vec3;              // applied since the last step, cleared by it
+  /// The force applied since the last step, which the step clears.
+  pub force: Vec3;
+  /// The torque applied since the last step, which the step clears.
   pub torque: Vec3;
-  pub radius: f32;              // from the centre of mass to the farthest point of the shape
-  pub minExtent: f32;           // half the smallest side of the shape's box
+  /// The distance from the centre of mass to the farthest point of the shape.
+  pub radius: f32;
+  /// Half the smallest side of the box around the shape.
+  pub minExtent: f32;
   // sleeping
+  /// Whether the body is asleep.
   pub asleep: bool;
+  /// The seconds the body has been still.
   pub sleepTime: f32;
+  /// The number shared by the bodies put to sleep together, so that they wake together.
   pub sleepGroup: u32;
   // the step's own state
-  pub dpos: Vec3;               // centre of mass moved since the step began
-  pub dq: Quat;                 // turned since the step began
-  pub startPos: Vec3;           // the shape origin and orientation when the step began (for continuous collision)
+  /// How far the centre of mass has moved since the step began.
+  pub dpos: Vec3;
+  /// The rotation the body has turned through since the step began.
+  pub dq: Quat;
+  /// The shape origin when the step began.
+  pub startPos: Vec3;
+  /// The orientation when the step began.
   pub startRot: Quat;
+  /// The island of touching and joined bodies the body belongs to.
   pub island: u32;
-  pub color: u64;               // the constraint colours used on this body in this step
+  /// The constraint colours in use on this body in this step, as bits.
+  pub color: u64;
 }
 
-// Is the body one the solver moves this step?
+/// Returns whether the body is dynamic and awake, which is to say one the solver moves this step.
 pub fn isAwakeDynamic(b: &Body) bool { b.motion == MotionDynamic && !b.asleep }
+/// Returns whether the body is kinematic and has a velocity.
 pub fn isMovingKinematic(b: &Body) bool {
   b.motion == MotionKinematic && (b.linVel.dot(b.linVel) > 0.0000000001 || b.angVel.dot(b.angVel) > 0.0000000001)
 }
 
-// A flat tagged inertia is a sphere's if its three diagonal entries match and nothing is off the diagonal
+/// Returns whether an inertia tensor is a sphere's: its three diagonal entries match and nothing is off the diagonal.
 pub fn isIsotropic(i: Mat3) bool {
   let a = i.cell(0usize, 0usize);
   let b = i.cell(1usize, 1usize);

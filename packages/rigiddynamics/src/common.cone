@@ -3,81 +3,118 @@
 // ---------------------------------------------------------------------------
 // Motion types (Jolt's EMotionType)
 
-pub const MotionStatic = 0;       // never moves; infinite mass
-pub const MotionKinematic = 1;    // moved by the program (a velocity or a target); infinite mass
-pub const MotionDynamic = 2;      // moved by forces and contacts
+/// A body that never moves, with infinite mass: the ground, walls and scenery.
+pub const MotionStatic = 0;
+/// A body the program moves, by a velocity or by [`World.moveKinematic`]; it has infinite mass and pushes what it meets.
+pub const MotionKinematic = 1;
+/// A body that forces and contacts move: the kind that falls, bounces and piles up.
+pub const MotionDynamic = 2;
 
-pub const NoBody = 0xffffffffu32;   // "none" for a plain u32: no joint (joint ids are still u32), or no body cell. A body's id is a BodyId; BodyId.none() is no body
+/// The plain `u32` that means no body, used for a body cell or a joint number that is not there.
+///
+/// A body is named outside the world by a [`BodyId`], and [`BodyId.none`] is no body.
+pub const NoBody = 0xffffffffu32;
 
 // ---------------------------------------------------------------------------
 // Materials
 
-// What a surface is made of, as physics sees it (named so as not to meet render's Material in a
-// program that imports both). Two touching bodies combine their materials:
-// friction as the geometric mean sqrt(a * b) (Jolt's and Box2D's default, so
-// ice against anything is slippery and rubber on rubber grips), restitution
-// as the larger of the two (also theirs), rolling resistance like friction. 'rolling' is a length: a
-// rolling body is slowed by a torque of rolling times the normal force (Box2D v3's rolling resistance), so a
-// ball on a floor comes to rest instead of rolling for ever. 'friction' is the sliding
-// coefficient; 'staticFriction' is the larger coefficient that holds a body
-// still until the push overcomes it (Coulomb's two coefficients). The solver
-// uses the static one while a contact's tangential speed is below
-// Settings.staticSpeed, the sliding one above it.
+/// What a surface is made of, as physics sees it: how it grips, bounces and resists rolling.
+///
+/// Named so as not to meet render's `Material` in a program that imports both. Two touching bodies combine their materials: friction as the geometric mean of the two (so ice against anything is slippery and rubber on rubber grips), restitution as the larger of the two, rolling resistance like friction. Build one with [`PhysMaterial.make`] or one of the presets, and give it to a body through [`BodyDef.material`] or [`World.setMaterial`].
 pub struct PhysMaterial {
+  /// The sliding friction coefficient; 0 slides freely and 1 grips hard.
   pub friction: f32;
+  /// The larger coefficient that holds a body still until the push overcomes it.
   pub staticFriction: f32;
+  /// How much of its closing speed a body keeps when it bounces: 0 does not bounce, 1 bounces back as fast.
   pub restitution: f32;
-  pub rolling: f32;          // rolling resistance: metres, the lever arm of the torque that slows a rolling body
+  /// The rolling resistance, in metres: a rolling body is slowed by a torque of this times the normal force, so a ball on a floor comes to rest.
+  pub rolling: f32;
 
+  /// Makes a material from a sliding friction, a static friction and a restitution, with the default rolling resistance.
+  ///
+  /// The static friction is raised to the sliding friction if it is smaller.
   pub fn make(friction: f32, staticFriction: f32, restitution: f32) PhysMaterial {
     PhysMaterial(friction, staticFriction.max(friction), restitution, 0.01)
   }
-  // Friction 0.5 held to 0.6, no bounce: the default of a body
+  /// Friction 0.5 held to 0.6 and no bounce: the default material of a body.
   pub fn standard() PhysMaterial { PhysMaterial(0.5, 0.6, 0., 0.01) }
-  // A slab of ice: a box on it slides down a slope almost as if on nothing
+  /// A slab of ice, on which a box slides down a slope almost as if on nothing.
   pub fn ice() PhysMaterial { PhysMaterial(0.02, 0.03, 0., 0.002) }
+  /// A grippy, bouncy material.
   pub fn rubber() PhysMaterial { PhysMaterial(1.0, 1.2, 0.7, 0.02) }
+  /// A moderately grippy material with a little bounce.
   pub fn wood() PhysMaterial { PhysMaterial(0.45, 0.55, 0.1, 0.01) }
+  /// A smooth material with a little bounce.
   pub fn steel() PhysMaterial { PhysMaterial(0.3, 0.4, 0.15, 0.005) }
+  /// An ordinary grip with a restitution of 0.9, for a ball that keeps bouncing.
   pub fn bouncy() PhysMaterial { PhysMaterial(0.5, 0.6, 0.9, 0.01) }
+  /// Returns this material with its rolling resistance set to `r` metres.
   pub fn withRolling(self: &, r: f32) PhysMaterial { PhysMaterial(friction, staticFriction, restitution, r) }
 }
 
-// How two materials combine (see Material)
+/// Returns the friction of two touching surfaces: the geometric mean of their two coefficients.
 pub fn combineFriction(a: f32, b: f32) f32 { sqrtf(a * b) }
+/// Returns the restitution of two touching surfaces: the larger of their two.
 pub fn combineRestitution(a: f32, b: f32) f32 { a.max(b) }
 
 // ---------------------------------------------------------------------------
 // Settings
 
-// Everything the step can be tuned by. The defaults are Box2D v3's (Catto),
-// which suit metre-sized things falling under 9.81 m/s^2 at 60 steps a second.
+/// Everything a step can be tuned by, held in [`World.settings`].
+///
+/// The defaults from [`Settings.standard`] are Box2D v3's, which suit things of a metre or so falling under 9.81 m/s^2 at 60 steps a second.
 pub struct Settings {
-  pub substeps: i32;               // sub-steps per step (Soft Step); 4 is Catto's default
-  pub relaxIterations: i32;        // relax passes per sub-step
-  pub contactHertz: f32;           // stiffness of a contact's soft constraint, capped at a quarter of the sub-step rate
-  pub contactDamping: f32;         // its damping ratio (Box2D: 10)
-  pub jointHertz: f32;             // a joint's stiffness
-  pub jointDamping: f32;           // and damping ratio
-  pub maxPush: f32;                // the fastest a contact pushes bodies apart to cure penetration, m/s
-  pub linearSlop: f32;             // penetration tolerated and left alone, metres
-  pub speculativeDistance: f32;    // contacts are made this far before surfaces touch
-  pub maxSpeculative: f32;         // the most a body's speed adds to that, metres
-  pub restitutionThreshold: f32;   // closing speed under which a collision does not bounce, m/s
-  pub staticSpeed: f32;            // tangential speed under which a contact grips with its static friction, m/s
+  /// The number of sub-steps in a step; 4 by default.
+  pub substeps: i32;
+  /// The number of relax passes in each sub-step.
+  pub relaxIterations: i32;
+  /// The stiffness of a contact's soft constraint, in hertz; it is held to a quarter of the sub-step rate.
+  pub contactHertz: f32;
+  /// The damping ratio of a contact's soft constraint.
+  pub contactDamping: f32;
+  /// The stiffness of a joint's soft constraint, in hertz.
+  pub jointHertz: f32;
+  /// The damping ratio of a joint's soft constraint.
+  pub jointDamping: f32;
+  /// The fastest, in metres per second, that a contact pushes two bodies apart to cure a penetration.
+  pub maxPush: f32;
+  /// The penetration, in metres, that is tolerated and left alone.
+  pub linearSlop: f32;
+  /// How far, in metres, before two surfaces touch that a contact is made for them.
+  pub speculativeDistance: f32;
+  /// The most, in metres, that a body's speed adds to the speculative distance.
+  pub maxSpeculative: f32;
+  /// The closing speed, in metres per second, under which a collision does not bounce.
+  pub restitutionThreshold: f32;
+  /// The tangential speed, in metres per second, under which a contact grips with its static friction.
+  pub staticSpeed: f32;
+  /// Whether still bodies fall asleep.
   pub sleepEnabled: bool;
-  pub timeToSleep: f32;            // seconds below the threshold before an island sleeps
-  pub sleepSpeed: f32;             // m/s: a body is still when its speed, or its spin times its radius, is under this
-  pub warmStart: bool;             // reuse last step's impulses
-  pub ccd: bool;                   // continuous collision for fast bodies
-  pub ccdThreshold: f32;           // a body is fast when it moves more than this fraction of its smallest extent in a step
-  pub maxLinearSpeed: f32;         // m/s
-  pub maxAngularSpeed: f32;        // rad/s
-  pub persistedEvents: bool;       // one 'contact persisted' event a step for each pair in contact
-  pub matchDistance: f32;          // contact points closer than this to last step's are the same point (warm start)
-  pub patchRadius: f32;            // the smallest contact patch twist friction acts over: what stops a spinning ball, metres
-  pub jointIterations: i32;       // sweeps of the joints and the contacts of jointed bodies a sub-step (1: as the other contacts)
+  /// The seconds that every body of an island must stay still before the island sleeps.
+  pub timeToSleep: f32;
+  /// The speed, in metres per second, under which a body counts as still; for a spinning body its spin times its radius is measured too.
+  pub sleepSpeed: f32;
+  /// Whether a step starts from the impulses of the last one.
+  pub warmStart: bool;
+  /// Whether fast bodies are swept so that they do not pass through thin things.
+  pub ccd: bool;
+  /// How far a body must move in a step, as a fraction of its smallest extent, to be swept.
+  pub ccdThreshold: f32;
+  /// The fastest a body may move, in metres per second.
+  pub maxLinearSpeed: f32;
+  /// The fastest a body may spin, in radians per second.
+  pub maxAngularSpeed: f32;
+  /// Whether a [`EvContactPersisted`] event is made each step for each pair that stays in contact.
+  pub persistedEvents: bool;
+  /// The distance, in metres, under which a contact point is the same point as last step's and inherits its impulses.
+  pub matchDistance: f32;
+  /// The smallest contact patch, in metres, that twist friction acts over: what stops a spinning ball.
+  pub patchRadius: f32;
+  /// The sweeps of the joints, and of the contacts of jointed bodies, in each sub-step; 1 treats them like the other contacts.
+  pub jointIterations: i32;
 
+  /// Returns the default settings.
   pub fn standard() Settings {
     Settings(4, 1, 30., 10., 60., 2., 3., 0., 0.02, 0.3, 1., 0.02, true, 0.5, 0.05, true, true, 0.5,
       400., 100., false, 0.02, 0.01, 8)
@@ -88,37 +125,59 @@ pub struct Settings {
 // Events: the step appends records, the program reads them afterwards with
 // World.takeEvents (events are data, not callbacks)
 
-pub const EvContactAdded = 1u32;       // a and b began touching; point, normal and depth of the deepest point
-pub const EvContactPersisted = 2u32;   // still touching (only if Settings.persistedEvents)
-pub const EvContactRemoved = 3u32;     // stopped touching
-pub const EvSensorEnter = 4u32;        // a is the sensor, b the body that entered it
+/// The kind of an [`Event`] made when two bodies begin touching: its point, normal and depth are those of the deepest point.
+pub const EvContactAdded = 1u32;
+/// The kind of an [`Event`] made each step for a pair still touching, only if [`Settings.persistedEvents`] is set.
+pub const EvContactPersisted = 2u32;
+/// The kind of an [`Event`] made when two bodies stop touching.
+pub const EvContactRemoved = 3u32;
+/// The kind of an [`Event`] made when a body enters a sensor: `a` is the sensor and `b` the body.
+pub const EvSensorEnter = 4u32;
+/// The kind of an [`Event`] made when a body leaves a sensor: `a` is the sensor and `b` the body.
 pub const EvSensorExit = 5u32;
-pub const EvSleep = 6u32;              // a fell asleep
-pub const EvWake = 7u32;               // a woke
-pub const EvJointBroken = 8u32;        // joint 'id' between bodies a and b gave way; point its anchor on a; depth the force (N) or torque (N m) that broke it
+/// The kind of an [`Event`] made when body `a` falls asleep.
+pub const EvSleep = 6u32;
+/// The kind of an [`Event`] made when body `a` wakes.
+pub const EvWake = 7u32;
+/// The kind of an [`Event`] made when a breakable joint gives way: `id` is the joint, `a` and `b` its bodies, `point` its anchor on `a`, and `depth` the force (N) or torque (N m) that broke it.
+pub const EvJointBroken = 8u32;
 
+/// A record of something that happened in a step, read afterwards with [`World.takeEvents`].
+///
+/// Events are data, not callbacks. `kind` is one of the `Ev` constants and says which of the other fields mean something.
 pub struct Event {
+  /// Which kind of event this is: one of the `Ev` constants.
   pub kind: u32;
-  pub a: BodyId;        // the bodies' ids as they were when the event was made (BodyId.none() for no body)
+  /// The first body, by the id it had when the event was made; [`BodyId.none`] for none.
+  pub a: BodyId;
+  /// The second body, by the id it had when the event was made; [`BodyId.none`] for none.
   pub b: BodyId;
+  /// Where the event happened, in the world.
   pub point: Vec3;
-  pub normal: Vec3;     // from a to b
+  /// The contact normal, pointing from `a` to `b`.
+  pub normal: Vec3;
+  /// The penetration depth of a contact, or the load that broke a joint.
   pub depth: f32;
-  pub id: JointId;   // the joint, for EvJointBroken (its id as it was)
+  /// The joint, for [`EvJointBroken`], by the id it had.
+  pub id: JointId;
 }
 
 // ---------------------------------------------------------------------------
 // Soft constraints (Catto, "Soft Step" in Solver2D, 2024; Box2D v3 b2MakeSoft)
 
-// A constraint as a spring-damper integrated implicitly: the bias velocity for
-// an error C is biasRate * C, the effective mass is scaled by massScale and
-// the accumulated impulse leaks by impulseScale. Zero hertz is rigid.
+/// How soft a constraint is, as the numbers of a spring and damper that the solver applies.
+///
+/// A hertz of zero is rigid. Make one with [`makeSoft`].
 pub struct Softness {
+  /// The rate at which an error is turned into a correcting velocity.
   pub biasRate: f32;
+  /// The factor the constraint's effective mass is scaled by.
   pub massScale: f32;
+  /// The factor by which the accumulated impulse leaks each pass.
   pub impulseScale: f32;
 }
 
+/// Returns the [`Softness`] of a spring of `hertz` and damping ratio `zeta` over a sub-step of `h` seconds.
 pub fn makeSoft(hertz: f32, zeta: f32, h: f32) Softness {
   if hertz == 0. { return Softness(0., 1., 0.); }
   let omega = 2. * pi * hertz;
@@ -131,20 +190,21 @@ pub fn makeSoft(hertz: f32, zeta: f32, h: f32) Softness {
 // ---------------------------------------------------------------------------
 // Maths
 
+/// Returns the matrix that takes the cross product with `r`.
 pub fn skew(r: Vec3) Mat3 {
   mat3FromCols(Vec3(0., r.z, -r.y), Vec3(-r.z, 0., r.x), Vec3(r.y, -r.x, 0.))
 }
 
+/// Returns the zero vector.
 pub fn zero3() Vec3 inline { Vec3(0., 0., 0.) }
 
-// R * invLocal * R^T: the inverse inertia tensor in the world
+/// Returns an inverse inertia tensor turned from a body's frame into the world's, for the orientation `rot`.
 pub fn rotateInertia(rot: Quat, invLocal: Mat3) Mat3 {
   let r = Mat3.fromQuat(rot);
   r * invLocal * r.transpose()
 }
 
-// The rotation q turned by angular velocity w over time h (the exact turn
-// about w, then normalised: semi-implicit Euler's position half)
+/// Returns the rotation `q` turned by the angular velocity `w` over `h` seconds, normalised.
 pub fn integrateRotation(q: Quat, w: Vec3, h: f32) Quat {
   let l2 = w.dot(w);
   if l2 < 1.0e-14 { return Quat(q.x + 0.5 * h * (w.x * q.w + w.y * q.z - w.z * q.y),
@@ -156,6 +216,7 @@ pub fn integrateRotation(q: Quat, w: Vec3, h: f32) Quat {
   (dq * q).normalize()
 }
 
+/// Returns an angle, in radians, brought into the range -pi to pi.
 pub fn wrapAngle(a: f32) f32 {
   var x = a;
   while x > pi { x = x - 2. * pi; }
@@ -163,6 +224,7 @@ pub fn wrapAngle(a: f32) f32 {
   x
 }
 
+/// Returns the vector `v` with its length held to at most `maxLen`.
 pub fn clampVec(v: Vec3, maxLen: f32) Vec3 {
   let l2 = v.dot(v);
   if l2 > maxLen * maxLen { v * (maxLen / l2.sqrt()) } else { v }
