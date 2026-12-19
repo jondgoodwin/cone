@@ -3610,7 +3610,7 @@ fn replyFinish(h: *Header, p: Put) {
 
 // Send the reply, its value written elsewhere: a future's. The value has been
 // written into the future, which arrives.
-fn post(r: &mut Reply) {
+fn post(r: &uni Reply) {
   let c = r.cell;
   if c as usize != 0usize {
     r.cell = null;
@@ -3642,7 +3642,7 @@ pub fn answerNow[R](rp: Reply, v: R) {
 /// is a program error, a panic; one never answered is let go as before (the
 /// awaiting behaviour is abandoned, a future's is told). The answerer lets the
 /// Reply go whenever its record does.
-pub fn answerNowIn[R](rp: &mut Reply, v: R) {
+pub fn answerNowIn[R](rp: &uni Reply, v: R) {
   notSpent(rp);
   if !wanted(rp) {
     spend(rp);
@@ -3675,7 +3675,7 @@ pub fn answerNowIn[R](rp: &mut Reply, v: R) {
 // as a refused send is, and the reply let go as one dropped unanswered is, its awaiting actor abandoned as at
 // the end, and left spent. A reply of an operation is counted spent by its own drop, afterwards, as ever. The
 // caller drops the value
-fn refuseReply(rp: &mut Reply, elem: u64) {
+fn refuseReply(rp: &uni Reply, elem: u64) {
   refuseSend(elem);
   letGoReply(rp.to, rp.id, null);
   spend(rp);
@@ -3690,7 +3690,7 @@ fn notSpent(r: &Reply) {
 
 // The reply is answered: it owes nothing now, and says so (the operation flag
 // stays, for 'final' to count the operation spent)
-fn spend(r: &mut Reply) {
+fn spend(r: &uni Reply) {
   r.to = null;
   r.cell = null;
   r.meta = (r.meta & replyOp) | replySpent;
@@ -3733,7 +3733,7 @@ pub fn answerLent[R](rp: Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
 /// not a value already written). Where `take` is called here, before the answer
 /// is pushed, the operation is held counted (opHold) until the push, since the
 /// Reply's drop in `take` counts it spent
-pub fn answerLentIn[R](rp: &mut Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
+pub fn answerLentIn[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
   notSpent(rp);
   let op = (rp.meta & replyOp) != 0u64;
   if !wanted(rp) {
@@ -3783,7 +3783,7 @@ pub fn answerLentIn[R](rp: &mut Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
 
 // The lent value at p, taken by the answerer's 'take' into a scratch place and dropped there, the reply spent
 // first: an answer nobody wants (answerLentIn)
-fn dropLent[R](rp: &mut Reply, p: *R, take: &fn(p: *u8, to: *u8), op: bool) {
+fn dropLent[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: *u8), op: bool) {
   let tmp = libc.malloc(mem.sizeof[R]() + 16usize);
   if tmp as usize == 0usize {
     die("actors: out of memory for a reply");
@@ -3872,7 +3872,7 @@ pub fn answered(slot: &uni Answer) {
     replyFinish(h, slot.put);
     return;
   }
-  post(&mut slot.reply);
+  post(&uni slot.reply);
 }
 
 /// The dispatcher, after a message that returns a value and holds an `await`
@@ -4710,7 +4710,7 @@ pub struct ReplyOf[R] is Sendable {
   /// that the Reply, which may not be moved out of the struct, can be answered
   /// in place (answerNowIn) and let go with the envelope
   pub fn answer(var self: ReplyOf[R], v: R) {
-    answerNowIn[R](&mut self.reply, v);
+    answerNowIn[R](&uni self.reply, v);
   }
 
   /// The envelope of an R from a raw Reply: nothing but the maker ties the
