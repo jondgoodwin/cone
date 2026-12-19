@@ -432,7 +432,9 @@
 //! ends calls `actors.waitUntilIdle()` last in `main` (an INTERIM call: the
 //! actors package guide, WAITING FOR IDLE). Before the I/O ends, aio's final
 //! writes the line counting the awaited operations still pending, unless a
-//! shutdown was asked for (actors.requestShutdown()).
+//! shutdown was asked for (actors.requestShutdown()). To make that number right, the end waits for a
+//! cancelled pool job whose thread still runs it to its answer, at most 500 ms, and not at all when a shutdown
+//! was asked for: a program that cancels a slow job and ends is not held for it.
 //!
 //! A UDP SOCKET is a UdpSocket, a kind of its own beside Socket and File: a
 //! stream operation on it (read, write, accept), or a datagram one on a Socket,
@@ -1985,10 +1987,18 @@ fn waitUdpHome() {
   }
 }
 
-// Until no worker is inside the port's hook (portEvents) and no cancelled pool job still runs to its answer, or 5 s
-fn waitHookIdle() {
-  let limit = Instant.now() + Duration.fromMillis(5000i64);
-  while (hookBusy.load() != 0u64 || askedOut.load() != 0u64) && Instant.now() < limit {
+// Until no worker is inside the port's hook (portEvents), or 5 s; and, when 'countAsked', until no cancelled pool job
+// still runs to its answer, or 500 ms: a slow job must not hold the program's end, and what the wait buys is the
+// right number in the line on stderr, which is said only when no shutdown was asked for
+fn waitHookIdle(countAsked: bool) {
+  let start = Instant.now();
+  let limit = start + Duration.fromMillis(5000i64);
+  let askedLimit = start + Duration.fromMillis(500i64);
+  while true {
+    let now = Instant.now();
+    let hookOn = hookBusy.load() != 0u64 && now < limit;
+    let askedOn = countAsked && askedOut.load() != 0u64 && now < askedLimit;
+    if !hookOn && !askedOn {break;}
     thread.sleep(Duration.fromMillis(1i64));
   }
 }
@@ -2213,7 +2223,7 @@ fn final() {
   actors.waitQuiet();
   // A worker inside the port's hook is delivering an answer (it may have waited for a close to finish with the
   // record): that await is answered, not pending. Waited for, and the actor it woke waited for, before the count
-  waitHookIdle();
+  waitHookIdle(!actors.isShutdownRequested());
   actors.waitQuiet();
   if !actors.isShutdownRequested() {
     sayPending(actors.stats().awaitsPending);
