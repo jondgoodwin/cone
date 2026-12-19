@@ -1,53 +1,69 @@
 // ---- Device and CommandQueue: the Device, the end of a frame, and the memory,
 // image and pipeline-layout helpers the Device uses ----
 
-// A logical GPU: what makes buffers, textures, shaders, pipelines, command
-// encoders and swapchains
+/// A logical GPU: what makes buffers, textures, shaders, pipelines, command encoders and
+/// swapchains.
 pub struct Device {
   backend: DeviceBackend;
+  /// The device's queue, which submits commands to the GPU.
   pub queue: CommandQueue;
-  pub frameNumber: u64;             // frames ended so far
-  pub timestampPeriod: f32 = 0.;    // nanoseconds a timestamp's tick; 0: its queue keeps no time
-  pub maxAnisotropy: f32 = 0.;      // the most anisotropic filtering a sampler may ask for; 0: the GPU has none
-  pub rayTracing: bool = false;     // the device was made with ray queries and acceleration structures (raytracing.cone);
-                                   // false on a GPU that lacks them, which then draws exactly as it always did
-  pub compute: ComputeCapabilities = ComputeCapabilities();   // compute features (features.cone): the flags are what the
-                                   // device was made with, the numbers the GPU's
-  pub fragmentShadingRate: bool = false;   // the device was made with VK_KHR_fragment_shading_rate's attachment rates
-                                   // (Adapter.requestDeviceVia): shading rate images, 'beginRenderPassWithDepthAndRate'; false
-                                   // draws exactly as it always did (no pipeline carries anything of it)
-  pub shadingRateTexelWidth: u32 = 0u32;   // the pixels of one texel of a shading rate image, across and down (the GPU's
-  pub shadingRateTexelHeight: u32 = 0u32;  // least), when fragmentShadingRate
-  pub maxFragmentWidth: u32 = 1u32;        // the largest fragment the GPU shades at once, in pixels, across and down
+  /// The number of frames ended so far.
+  pub frameNumber: u64;
+  /// The nanoseconds one tick of a timestamp is; 0 when the device's queue keeps no time.
+  pub timestampPeriod: f32 = 0.;
+  /// The most anisotropic filtering a sampler may ask for; 0 when the GPU has none.
+  pub maxAnisotropy: f32 = 0.;
+  /// Whether the device was made with ray queries and acceleration structures; it is false on a GPU
+  /// that lacks them, which then draws exactly as it always did.
+  pub rayTracing: bool = false;
+  /// The compute features of the device: the flags are what the device was made with, and the
+  /// numbers are the GPU's.
+  pub compute: ComputeCapabilities = ComputeCapabilities();
+  /// Whether the device was made with VK_KHR_fragment_shading_rate's attachment rates (see
+  /// `Adapter.requestDeviceVia`), for shading rate images and `beginRenderPassWithDepthAndRate`;
+  /// when false the device draws exactly as it always did.
+  pub fragmentShadingRate: bool = false;
+  /// The pixels across one texel of a shading rate image covers, at the least the GPU allows; set
+  /// when `fragmentShadingRate` is.
+  pub shadingRateTexelWidth: u32 = 0u32;
+  /// The pixels down one texel of a shading rate image covers, at the least the GPU allows; set
+  /// when `fragmentShadingRate` is.
+  pub shadingRateTexelHeight: u32 = 0u32;
+  /// The width in pixels of the largest fragment the GPU shades at once.
+  pub maxFragmentWidth: u32 = 1u32;
+  /// The height in pixels of the largest fragment the GPU shades at once.
   pub maxFragmentHeight: u32 = 1u32;
-  pub maxStorageBufferBindingSize: u64 = MAX_STORAGE_BUFFER_BINDING_SIZE;   // the most bytes a bound storage buffer ranges over
-                                   // (WebGPU's 128 MiB; the GPU's own with ComputeRequest.largeBuffers)
-  pub maxStorageBuffersPerStage: u32 = MAX_STORAGE_BUFFERS_PER_SHADER_STAGE;   // the most storage buffers one shader stage sees (8; ditto)
+  /// The most bytes a bound storage buffer may range over: WebGPU's 128 MiB, or the GPU's own on a
+  /// device made with `ComputeRequest.largeBuffers`.
+  pub maxStorageBufferBindingSize: u64 = MAX_STORAGE_BUFFER_BINDING_SIZE;
+  /// The most storage buffers one shader stage sees: 8, or the GPU's own on a device made with
+  /// `ComputeRequest.largeBuffers`.
+  pub maxStorageBuffersPerStage: u32 = MAX_STORAGE_BUFFERS_PER_SHADER_STAGE;
 
+  /// Whether the device was made.
   pub fn isValid(self: &) bool { (backend.device as *u8 as usize) != 0usize }
 
-  // No device: what a field holds before one is made for it (not valid)
+  /// Answers no device, what a field holds before one is made for it; it is not valid.
   pub fn none() Device {
     Device(DeviceBackend(0usize as vulkan.Device, noDevFns(), noInstFns(), 0usize as vulkan.PhysicalDevice, 0u32,
       vulkan.RayFns()), CommandQueue(zeroed[QueueBackend](), noDevFns()), 0u64)
   }
 
-  // The device's Vulkan handle, and the family of its one queue (queue index
-  // 0), for a runtime that is told them: OpenXR's session binding
+  /// Answers the device's Vulkan handle, for a runtime that is told it (OpenXR's session binding).
   pub fn vulkanHandle(self: &) vulkan.Device { backend.device }
+  /// Answers the family of the device's one queue (queue index 0), for a runtime that is told it
+  /// (OpenXR's session binding).
   pub fn vulkanQueueFamily(self: &) u32 { backend.queueFamily }
 
-  // A color texture over an image that something else made and owns (a
-  // headset's swapchain image: OpenXR hands over the VkImage), 'width' by
-  // 'height', of 'format' (TEXTURE_FORMAT_...: the layer's name for the
-  // image's Vulkan format, whose value 'vulkanFormatOf' gives), for a render pass to draw into
-  // (TEXTURE_USAGE_RENDER_ATTACHMENT, and TEXTURE_USAGE_COPY_SRC if
-  // 'copySource': the image was made with the transfer-source usage). It
-  // rests, as a texture the device made to draw into does, in the color
-  // attachment layout, which is the layout a headset's runtime hands an
-  // image over in and takes it back in. Its end destroys the view made here
-  // and nothing else: the image is its owner's, and must outlive the
-  // texture. Make it once per image, not per frame. Check 'isValid'.
+  /// Answers a color texture over an image that something else made and owns (a headset's swapchain
+  /// image: OpenXR hands over the VkImage), `width` by `height`, of `format` (a `TEXTURE_FORMAT_`
+  /// constant, the layer's name for the image's Vulkan format, whose value `vulkanFormatOf` gives),
+  /// for a render pass to draw into. Its usage is `TEXTURE_USAGE_RENDER_ATTACHMENT`, and
+  /// `TEXTURE_USAGE_COPY_SRC` if `copySource` says the image was made with the transfer-source
+  /// usage. It rests, as a texture the device made to draw into does, in the color attachment
+  /// layout, which is the layout a headset's runtime hands an image over in and takes it back in.
+  /// Dropping it destroys only the view made here: the image is its owner's, and must outlive the
+  /// texture. Make it once per image, not per frame. Check `isValid`.
   pub fn wrapImage(self: &, image: vulkan.Image, width: u32, height: u32, format: u32, copySource: bool) Texture {
     var usage = TEXTURE_USAGE_RENDER_ATTACHMENT;
     if copySource { usage = usage | TEXTURE_USAGE_COPY_SRC; }
@@ -65,29 +81,27 @@ pub struct Device {
     result
   }
 
-  // Begin a frame, if one is not begun: wait until the GPU has finished the
-  // frame that last used this frame's state, and reset its command pools.
-  // 'getCurrentTexture', 'createCommandEncoder', 'writeBuffer' and
-  // 'createTexture' begin one themselves.
+  /// Begins a frame, if one is not begun, by waiting until the GPU has finished the frame that last
+  /// used this frame's state. `getCurrentTexture`, `createCommandEncoder`, `writeBuffer` and
+  /// `createTexture` begin one themselves.
   pub fn beginFrame(self: &uni) { beginQueueFrame(&uni queue); }
 
-  // End a frame that presents nothing (a swapchain's 'present' ends its own):
-  // its fence is signalled once all it submitted is done
+  /// Ends a frame that presents nothing (a swapchain's `present` ends its own); its fence is
+  /// signalled once all it submitted is done.
   pub fn endFrame(self: &uni) {
     if !queue.backend.inFrame { return; }
     endFrameSignalling(self, 0u32, null);
   }
 
-  // Wait until the GPU has finished everything submitted
+  /// Waits until the GPU has finished everything submitted.
   pub fn waitIdle(self: &uni) {
     if self.isValid() { check(backend.fns.deviceWaitIdle(backend.device), "vkDeviceWaitIdle"); }
   }
 
-  // Whether the GPU has finished frame 'frame' (the 'frameNumber' it was
-  // recorded under: every command submitted in it, and the uploads before
-  // them). Never waits. False while the frame is still being recorded, since
-  // its fence is signalled only when it ends ('endFrame', or a swapchain's
-  // 'present').
+  /// Answers whether the GPU has finished frame `frame` (the `frameNumber` it was recorded under:
+  /// every command submitted in it, and the uploads before them) without waiting. It is false while
+  /// the frame is still being recorded, since its fence is signalled only when it ends (`endFrame`,
+  /// or a swapchain's `present`).
   pub fn frameDone(self: &, frame: u64) bool {
     if frame >= frameNumber { return false; }
     if !self.isValid() { return true; }
@@ -101,9 +115,8 @@ pub struct Device {
     backend.fns.waitForFences(backend.device, 1u32, &uni fence as *vulkan.Fence, vulkan.TRUE, 0u64) == vulkan.SUCCESS
   }
 
-  // Wait until the GPU has finished frame 'frame', and nothing submitted
-  // after it. A frame still being recorded is not waited for, since it would
-  // never finish: end it first.
+  /// Waits until the GPU has finished frame `frame`, and nothing submitted after it. A frame still
+  /// being recorded is not waited for, since it would never finish: end it first.
   pub fn waitFrame(self: &uni, frame: u64) {
     if frame >= frameNumber || self.frameDone(frame) { return; }
     let i = usize.from(frame % u64.from(FRAMES_IN_FLIGHT));
@@ -112,10 +125,9 @@ pub struct Device {
       "vkWaitForFences");
   }
 
-  // A fence of its own, unsignalled, for one submission
-  // ('queue.submitSignalling' or 'queue.signal'), which another thread may
-  // wait on: it is never reset or reused, as a frame's fence is. Check
-  // 'isValid'.
+  /// Answers a fence of its own, unsignalled, for one submission (`queue.submitSignalling` or
+  /// `queue.signal`), which another thread may wait on: it is never reset or reused, as a frame's
+  /// fence is. Check `isValid`.
   pub fn createFence(self: &) Fence {
     var fence = vulkan.Fence(0u64);
     if self.isValid() {
@@ -125,17 +137,19 @@ pub struct Device {
     Fence(backend.device, backend.fns, fence, false)
   }
 
-  // How many of the frame's 128 command buffers it has used so far, how many of those are command encoders and how many
-  // were asked for beyond the sixteenth (refused: that work is dropped)
+  /// Answers how many of the frame's 128 command buffers have been used so far.
   pub fn commandBuffersUsed(self: &) u32 { queue.backend.frames[usize.from(queue.backend.frameIndex)].used }
+  /// Answers how many command buffers were asked for beyond the frame's limit this frame, which
+  /// were refused so that the work was dropped.
   pub fn commandBuffersDropped(self: &) u32 { queue.backend.frames[usize.from(queue.backend.frameIndex)].dropped }
+  /// Answers how many of the command buffers used so far are command encoders.
   pub fn commandEncodersMade(self: &) u32 { queue.backend.frames[usize.from(queue.backend.frameIndex)].encoders }
 
-  // Hold frames to 'n' command buffers (at most the 128 a frame has; 0: all of them), to see what a program does that asks for
-  // more than its frame has
+  /// Holds frames to `n` command buffers (at most the 128 a frame has; 0 for all of them), to see
+  /// what a program does that asks for more than its frame has.
   pub fn setCommandBufferLimit(self: &uni, n: u32) { queue.backend.commandBufferLimit = n; }
 
-  // A command encoder, recording into a command buffer of this frame's
+  /// Answers a command encoder, recording into a command buffer of this frame's.
   pub fn createCommandEncoder(self: &uni) CommandEncoder {
     beginQueueFrame(&uni queue);
     let cmd = nextCommandBuffer(&uni queue);
@@ -143,23 +157,21 @@ pub struct Device {
     CommandEncoder(EncoderBackend(cmd, queue.fns))
   }
 
-  // A swapchain presenting to 'surface', its textures 'width' by 'height'
-  // (the window's drawable size, window's 'size'), in an sRGB format where
-  // the surface offers one, presented in step with the display's refresh
-  // (WebGPU's "fifo"). With 'depthFormat' TEXTURE_FORMAT_DEPTH32_FLOAT, it
-  // also keeps a depth texture of its size, made again with it
-  // (TEXTURE_FORMAT_UNDEFINED: none). Check 'isValid'.
+  /// Answers a swapchain presenting to `surface`, its textures `width` by `height` (the window's
+  /// drawable size), in an sRGB format where the surface offers one, presented in step with the
+  /// display's refresh (WebGPU's "fifo"). With `depthFormat` `TEXTURE_FORMAT_DEPTH32_FLOAT` it also
+  /// keeps a depth texture of its size, made again with it (`TEXTURE_FORMAT_UNDEFINED` for none).
+  /// Check `isValid`.
   pub fn createSwapChain(self: &uni, surface: &Surface, width: u32, height: u32, depthFormat: u32) SwapChain {
     self.makeSwapChain(surface, width, height, depthFormat, false)
   }
 
-  // A swapchain that mirrors a picture drawn elsewhere into a window (a
-  // headset's left eye, 'CommandEncoder.blitTexture'): its images can be
-  // blitted into, it is presented in a mode that does not hold the program to
-  // the display's refresh (mailbox, else immediate), it never waits for an
-  // image, and it has no depth texture. 'getCurrentTexture' answers SKIPPED
-  // when no image is free this instant, and the mirror shows one frame less.
-  // Check 'isValid'.
+  /// Answers a swapchain that mirrors a picture drawn elsewhere into a window (a headset's left
+  /// eye, via `CommandEncoder.blitTexture`): its images can be blitted into, it is presented in a
+  /// mode that does not hold the program to the display's refresh (mailbox, else immediate), it
+  /// never waits for an image, and it has no depth texture. `getCurrentTexture` answers
+  /// `SURFACE_TEXTURE_SKIPPED` when no image is free that instant, and the mirror shows one frame
+  /// less. Check `isValid`.
   pub fn createMirrorSwapChain(self: &uni, surface: &Surface, width: u32, height: u32) SwapChain {
     self.makeSwapChain(surface, width, height, TEXTURE_FORMAT_UNDEFINED, true)
   }
@@ -187,12 +199,11 @@ pub struct Device {
     sc
   }
 
-  // A buffer of 'size' bytes, for 'usage' (BUFFER_USAGE_... OR-ed). One the
-  // CPU maps (MAP_READ or MAP_WRITE) is in memory the CPU sees, and mapped
-  // for as long as it lives: one it only reads (MAP_READ alone) in memory
-  // the CPU caches, where the GPU has it, so reading it back is fast; any
-  // other is in the GPU's own memory, written by 'queue.writeBuffer' (with
-  // COPY_DST) or cleared by 'queue.clearBuffer'. Check 'isValid'.
+  /// Answers a buffer of `size` bytes, for `usage` (`BUFFER_USAGE_` bits OR-ed together). One the
+  /// CPU maps (`MAP_READ` or `MAP_WRITE`) is in memory the CPU sees, and mapped for as long as it
+  /// lives; one it only reads (`MAP_READ` alone) is in memory the CPU caches, where the GPU has it,
+  /// so reading it back is fast; any other is in the GPU's own memory, written by
+  /// `queue.writeBuffer` (with `COPY_DST`) or cleared by `queue.clearBuffer`. Check `isValid`.
   pub fn createBuffer(self: &uni, size: u64, usage: u32) Buffer {
     var vkUsage = 0u32;
     if (usage & BUFFER_USAGE_COPY_SRC) != 0u32 { vkUsage = vkUsage | vulkan.BUFFER_USAGE_TRANSFER_SRC_BIT; }
@@ -234,32 +245,28 @@ pub struct Device {
     Buffer(b, size, usage)
   }
 
-  // The ray-tracing structure over one mesh's triangles, 'vertexCount' float3 positions and
-  // 'indexCount' u32 indices, both buffers made with BUFFER_USAGE_ACCELERATION_STRUCTURE_INPUT
-  // (raytracing.cone). Needs 'rayTracing'. Check 'isValid'.
+  /// Answers the ray-tracing structure over one mesh's triangles: `vertexCount` float3 positions
+  /// and `indexCount` u32 indices, both in buffers made with
+  /// `BUFFER_USAGE_ACCELERATION_STRUCTURE_INPUT`. It needs `rayTracing`. Check `isValid`.
   pub fn createBottomLevel(self: &uni, positions: &Buffer, vertexCount: u32, indices: &Buffer, indexCount: u32) AccelerationStructure {
     makeBottomLevel(self, positions, vertexCount, indices, indexCount)
   }
 
-  // The structure over up to 'maxInstances' placed bottom-level ones (raytracing.cone). Needs
-  // 'rayTracing'. Check 'isValid'.
+  /// Answers the structure over up to `maxInstances` placed bottom-level ones. It needs
+  /// `rayTracing`. Check `isValid`.
   pub fn createTopLevel(self: &uni, maxInstances: u32) AccelerationStructure { makeTopLevel(self, maxInstances) }
 
-  // A texture 'desc' describes, in the GPU's own memory: one to draw into,
-  // its usage TEXTURE_USAGE_RENDER_ATTACHMENT (and TEXTURE_USAGE_COPY_SRC to
-  // read it back), its format a color format or TEXTURE_FORMAT_DEPTH32_FLOAT;
-  // one shaders sample, its usage TEXTURE_USAGE_TEXTURE_BINDING (and
-  // TEXTURE_USAGE_COPY_DST, for 'queue.writeTexture' to fill it), of a color
-  // format; with both usages, a color texture drawn into by some passes
-  // and sampled by later ones (an HDR frame, a bloom chain, a cube map drawn
-  // face by face and level by level); or a storage texture that compute
-  // shaders read and write texel by texel, its usage
-  // TEXTURE_USAGE_STORAGE_BINDING (with TEXTURE_BINDING too, if later passes
-  // sample it), of r32float, r32uint, rgba16float or rgba8unorm. A 3-D
-  // texture ('dimension' TEXTURE_DIMENSION_3D) is sampled or a storage
-  // texture, not drawn into, and at most MAX_TEXTURE_DIMENSION_3D each way.
-  // It is moved to the layout it rests in ahead of the next submission.
-  // Check 'isValid'.
+  /// Answers a texture `desc` describes, in the GPU's own memory. It may be one to draw into (usage
+  /// `TEXTURE_USAGE_RENDER_ATTACHMENT`, and `TEXTURE_USAGE_COPY_SRC` to read it back; a color
+  /// format or `TEXTURE_FORMAT_DEPTH32_FLOAT`); one shaders sample (usage
+  /// `TEXTURE_USAGE_TEXTURE_BINDING`, and `TEXTURE_USAGE_COPY_DST` for `queue.writeTexture` to fill
+  /// it; a color format); one with both usages, a color texture drawn into by some passes and
+  /// sampled by later ones (an HDR frame, a bloom chain, a cube map drawn face by face and level by
+  /// level); or a storage texture that compute shaders read and write texel by texel (usage
+  /// `TEXTURE_USAGE_STORAGE_BINDING`, with `TEXTURE_BINDING` too if later passes sample it;
+  /// r32float, r32uint, rgba16float or rgba8unorm). A 3-D texture (`dimension`
+  /// `TEXTURE_DIMENSION_3D`) is sampled or a storage texture, not drawn into, and at most
+  /// `MAX_TEXTURE_DIMENSION_3D` each way. Check `isValid`.
   pub fn createTexture(self: &uni, desc: &TextureDescriptor) Texture {
     var result = Texture(TextureBackend(vulkan.Image(0u64), vulkan.ImageView(0u64), KIND_NONE, true,
       backend.device, backend.fns, vulkan.DeviceMemory(0u64)), desc.width, desc.height, desc.format, desc.usage,
@@ -365,12 +372,11 @@ pub struct Device {
     result
   }
 
-  // A shader module from SPIR-V: 32-bit words, as tools/shaders/shaders.py
-  // embeds them. A compute entry point's workgroup must be within WebGPU's
-  // limits (MAX_COMPUTE_WORKGROUP_SIZE_X and the rest). A module that needs a
-  // feature the device lacks, or declares SignedZeroInfNanPreserve for a float
-  // width the GPU does not offer it for (features.cone), is refused with one
-  // failure naming it. Check 'isValid'.
+  /// Answers a shader module from SPIR-V: 32-bit words, as tools/shaders/shaders.py embeds them. A
+  /// compute entry point's workgroup must be within WebGPU's limits (`MAX_COMPUTE_WORKGROUP_SIZE_X`
+  /// and the rest). A module that needs a feature the device lacks, or declares
+  /// SignedZeroInfNanPreserve for a float width the GPU does not offer it for, is refused with one
+  /// failure naming it. Check `isValid`.
   pub fn createShaderModule(self: &, spirv: &Array[u32]) ShaderModule {
     var module = vulkan.ShaderModule(0u64);
     if self.isValid() && spirv.len > 0usize && workgroupsWithinLimits(spirv) && capabilitiesEnabled(spirv, &compute)
@@ -381,10 +387,9 @@ pub struct Device {
     ShaderModule(ShaderModuleBackend(backend.device, backend.fns, module))
   }
 
-  // A bind group layout: the bindings a bind group of it has, each a
-  // uniform or storage buffer, a sampler, a texture or a storage texture,
-  // seen by the stages its 'visibility' names.
-  // Bindings are numbered below MAX_BINDINGS. Check 'isValid'.
+  /// Answers a bind group layout: the bindings a bind group of it has, each a uniform or storage
+  /// buffer, a sampler, a texture or a storage texture, seen by the stages its `visibility` names.
+  /// Bindings are numbered below `MAX_BINDINGS`. Check `isValid`.
   pub fn createBindGroupLayout(self: &, entries: &Array[BindGroupLayoutEntry]) BindGroupLayout {
     var result = BindGroupLayout(BindGroupLayoutBackend(backend.device, backend.fns, vulkan.DescriptorSetLayout(0u64),
       Array[u32, 16]() <- fill 0u32, Array[u32, 3]() <- fill 0u32, Array[u32, 3]() <- fill 0u32));
@@ -429,12 +434,12 @@ pub struct Device {
     result
   }
 
-  // A pipeline layout: the bind groups a pipeline of it binds, in order
-  // (group 0 first, at most MAX_BIND_GROUPS), and 'immediateSize' bytes of
-  // immediates (a multiple of 4, at most MAX_IMMEDIATE_SIZE; 0 for none).
-  // No stage may see more than MAX_STORAGE_BUFFERS_PER_SHADER_STAGE storage
-  // buffers or MAX_STORAGE_TEXTURES_PER_SHADER_STAGE storage textures in all
-  // (WebGPU's limits). Check 'isValid'.
+  /// Answers a pipeline layout: the bind groups a pipeline of it binds, in order (group 0 first, at
+  /// most `MAX_BIND_GROUPS`), and `immediateSize` bytes of immediates (a multiple of 4, at most
+  /// `MAX_IMMEDIATE_SIZE`; 0 for none). No stage may see more than
+  /// `MAX_STORAGE_BUFFERS_PER_SHADER_STAGE` storage buffers or
+  /// `MAX_STORAGE_TEXTURES_PER_SHADER_STAGE` storage textures in all (WebGPU's limits). Check
+  /// `isValid`.
   pub fn createPipelineLayout(self: &, bindGroupLayouts: &Array[&BindGroupLayout], immediateSize: u32) PipelineLayout {
     if bindGroupLayouts.len > usize.from(MAX_BIND_GROUPS) {
       fail("createPipelineLayout: more than 4 bind groups");
@@ -465,19 +470,17 @@ pub struct Device {
     makePipelineLayout(&backend.fns, backend.device, u32.from(bindGroupLayouts.len), &sets, immediateSize)
   }
 
-  // A pipeline layout with no bind groups, only 'immediateSize' bytes of
-  // immediates (0 for none)
+  /// Answers a pipeline layout with no bind groups, only `immediateSize` bytes of immediates (0 for
+  /// none).
   pub fn createEmptyPipelineLayout(self: &, immediateSize: u32) PipelineLayout {
     let sets = Array[vulkan.DescriptorSetLayout, 4]() <- fill vulkan.DescriptorSetLayout(0u64);
     makePipelineLayout(&backend.fns, backend.device, 0u32, &sets, immediateSize)
   }
 
-  // A render pipeline, as 'desc' describes it: what its shaders are, how
-  // vertices are read from vertex buffers, how triangles are rasterized, and
-  // the formats of the color target and (if any) the depth texture it draws
-  // into. The viewport and the scissor rectangle are set as it draws (a
-  // render pass sets them to the whole target when it begins). Check
-  // 'isValid'.
+  /// Answers a render pipeline as `desc` describes it: what its shaders are, how vertices are read
+  /// from vertex buffers, how triangles are rasterized, and the formats of the color target and (if
+  /// any) the depth texture it draws into. The viewport and the scissor rectangle are set as it
+  /// draws; a render pass sets them to the whole target when it begins. Check `isValid`.
   pub fn createRenderPipeline(self: &, desc: &RenderPipelineDescriptor) RenderPipeline {
     var result = RenderPipeline(PipelineBackend(backend.device, backend.fns, vulkan.Pipeline(0u64), desc.layout.backend.layout));
     if !self.isValid() { return result; }
@@ -608,8 +611,8 @@ pub struct Device {
     result
   }
 
-  // A compute pipeline, as 'desc' describes it: its shader's entry point
-  // and the layout of what it binds. Check 'isValid'.
+  /// Answers a compute pipeline as `desc` describes it: its shader's entry point and the layout of
+  /// what it binds. Check `isValid`.
   pub fn createComputePipeline(self: &, desc: &ComputePipelineDescriptor) ComputePipeline {
     var result = ComputePipeline(PipelineBackend(backend.device, backend.fns, vulkan.Pipeline(0u64), desc.layout.backend.layout));
     if !self.isValid() || !desc.module.isValid() || !desc.layout.isValid() { return result; }
@@ -625,11 +628,10 @@ pub struct Device {
     result
   }
 
-  // A query set of 'count' queries (at most MAX_QUERY_COUNT) of 'type':
-  // QUERY_TYPE_TIMESTAMP, the GPU's clock, written by
-  // 'encoder.writeTimestamp' and copied into a buffer by
-  // 'encoder.resolveQuerySet'. The device must keep time
-  // ('timestampPeriod' above 0). Check 'isValid'.
+  /// Answers a query set of `count` queries (at most `MAX_QUERY_COUNT`) of `type`, which is
+  /// `QUERY_TYPE_TIMESTAMP`: the GPU's clock, written by `encoder.writeTimestamp` and copied into a
+  /// buffer by `encoder.resolveQuerySet`. The device must keep time (`timestampPeriod` above 0).
+  /// Check `isValid`.
   pub fn createQuerySet(self: &, type: u32, count: u32) QuerySet {
     var result = QuerySet(QuerySetBackend(backend.device, backend.fns, vulkan.QueryPool(0u64)), type, count);
     if !self.isValid() { return result; }
@@ -644,7 +646,7 @@ pub struct Device {
     result
   }
 
-  // A sampler, filtering and wrapping as 'desc' says. Check 'isValid'.
+  /// Answers a sampler, filtering and wrapping as `desc` says. Check `isValid`.
   pub fn createSampler(self: &, desc: &SamplerDescriptor) Sampler {
     var sampler = vulkan.Sampler(0u64);
     if self.isValid() {
@@ -674,9 +676,9 @@ pub struct Device {
     Sampler(SamplerBackend(backend.device, backend.fns, sampler))
   }
 
-  // A bind group of 'layout': what each of its bindings is given ('entries',
-  // one for each binding the layout has, of the kind it has: a buffer, a
-  // texture's view or a sampler). Check 'isValid'.
+  /// Answers a bind group of `layout`: what each of its bindings is given in `entries`, one for
+  /// each binding the layout has, of the kind it has (a buffer, a texture's view or a sampler).
+  /// Check `isValid`.
   pub fn createBindGroup(self: &, layout: &BindGroupLayout, entries: &Array[BindGroupEntry]) BindGroup {
     var result = BindGroup(BindGroupBackend(backend.device, backend.fns, vulkan.DescriptorPool(0u64), vulkan.DescriptorSet(0u64)));
     if !self.isValid() { return result; }

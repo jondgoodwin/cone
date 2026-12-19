@@ -13,18 +13,24 @@ fn narrow(c: &mut H3Conn, id: u64) u32 {
   u32.from(id)
 }
 
-// A server connection: its requests come as events, its responses go by respond, sendData and finish
+/// A server's HTTP/3 connection as httpconn's `ServerProto`: its requests come as events from `next`, its responses go by `respond`, `sendData` and `finish`.
+///
+/// It wraps an `H3Conn`, and is also httpclient's `H3ServerConn`, so code above the wire is written once for TCP and QUIC. The stream number it hands up is QUIC's own, narrowed to `u32`.
 pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
+  /// The connection value this wraps. A host calls its own turn methods through the ones below.
   pub core: H3Conn;
   reqHead: RequestHead;      // the request head 'next' last named
   resp: ResponseHead;        // the response being written, kept and refilled
 
+  /// A server connection over `core`.
   pub fn make(core: H3Conn) H3Server {H3Server(core, RequestHead(), ResponseHead())}
 
+  /// How many bytes a stream has queued of its own beyond what HTTP/3 holds: always 0 here, as HTTP/3's own credit is its block budget.
   pub fn queuedCapacity(self: &, stream: u32) usize {0usize}    // HTTP/3's own credit is its block budget
 
-  // The next thing that happened, at 'now' (Nothing when none). A request's Failed is a Reset (its
-  // error); every request open at the connection's end is Reset before Closed
+  /// The next thing that happened, at `now`, or `Nothing` when none.
+  ///
+  /// A request's `Failed` comes as a `Reset` with its error; every request open at the connection's end is `Reset` before the `Closed`.
   pub fn next(self: &mut, now: Instant) httpconn.ServerEvent {
     core.lastNow = now;
     pumpCore(&mut core, now);
@@ -58,79 +64,108 @@ pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
     httpconn.ServerEvent.Nothing
   }
 
-  // The head of the request the last Request event named
+  /// The head of the request the last `Request` event named.
   pub fn request(self: &) &RequestHead {&reqHead}
 
-  // The same, moved out; the value keeps an empty one
+  /// The same head, moved out; the connection keeps an empty one.
   pub fn takeRequest(self: &mut) RequestHead {
     var out = RequestHead();
     out <-> reqHead;
     out
   }
 
-  // (HTTP/3's heads are made anew)
+  /// Takes a spare request head back. HTTP/3 makes its heads anew, so nothing is kept.
   pub fn recycleRequest(self: &uni, spare: RequestHead) {}
 
-  // The response head the program fills before 'respond': kept, and emptied by it
+  /// The response head the program fills before calling `respond`; `respond` takes it and leaves it empty.
   pub fn response(self: &mut) &mut ResponseHead {&mut resp}
 
+  /// Responds on `stream` with the head filled in `response` and `body` as its length.
   pub fn respond(self: &mut, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     var head = ResponseHead();
     head <-> resp;
     let ok = core.respondTo(core.slotOfStream(u64.from(stream)), head, body, file, line);
   }
 
+  /// Sends an interim response (a 1xx) with `head` on `stream`, before its final one.
   pub fn sendInterim(self: &mut, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let ok = core.interimTo(core.slotOfStream(u64.from(stream)), head, file, line);
   }
 
+  /// Sends `100 Continue` on `stream`.
   pub fn sendContinue(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.sendInterim(stream, ResponseHead.make(100u16), file, line);
   }
 
+  /// Sends response body bytes on `stream`: None once the buffer is queued, Some(buf) back, refused, when the stream is at its write limit (a `Writable` event follows).
   pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     core.sendBody(core.slotOfStream(u64.from(stream)), buf, file, line)
   }
 
+  /// How many more body bytes `sendData` takes on `stream` before it refuses.
   pub fn writeRoom(self: &, stream: u32) usize {core.writeRoomOf(core.slotOfStream(u64.from(stream)))}
 
+  /// How many body bytes the peer's flow control takes now on `stream`; 0 while it is used up or the connection holds its share of the pool.
   pub fn sendCredit(self: &, stream: u32) usize {core.sendCreditOf(core.slotOfStream(u64.from(stream)))}
 
+  /// Says the response body on `stream` is whole.
   pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     core.finishBody(core.slotOfStream(u64.from(stream)), HttpHeaders(), file, line);
   }
 
+  /// Says the response body on `stream` is whole and these trailer fields follow it.
   pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     core.finishBody(core.slotOfStream(u64.from(stream)), trailers, file, line);
   }
 
+  /// Says the program is done with `n` bytes of the request body on `stream` that `Data` events handed out.
   pub fn release(self: &mut, stream: u32, n: usize) {core.releaseBody(core.slotOfStream(u64.from(stream)), n);}
 
+  /// Says the request body on `stream` is no longer wanted: asks the client to stop sending it. Answers false when nothing was done.
   pub fn stopBody(self: &mut, stream: u32) bool {core.stopBodyOf(core.slotOfStream(u64.from(stream)))}
 
+  /// Gives up a request whose response cannot be sent.
+  ///
+  /// The stream is reset with H3_REQUEST_REJECTED (not processed, safe to send again) when the program has not had the request (`processed` false), else with H3_INTERNAL_ERROR.
   pub fn reset(self: &mut, stream: u32, processed: bool) {
     core.refuseResponse(core.slotOfStream(u64.from(stream)), processed, core.lastNow);
   }
 
+  /// The one Instant to wake at and call `handleTimeout`, or None.
   pub fn pollTimeout(self: &) Option[Instant] {core.pollTimeout()}
+  /// Tells it the time `pollTimeout` gave has come.
   pub fn handleTimeout(self: &uni, now: Instant) {core.handleTimeout(now);}
+  /// Closes gracefully: a GOAWAY, what is open finishes, then the close.
   pub fn shutdown(self: &mut) {core.goAway();}
+  /// Ends the connection now.
   pub fn abort(self: &mut) {core.abortNow();}
+  /// Whether the connection is over: its `Closed` has been made.
   pub fn done(self: &uni, now: Instant) bool {core.isEnded()}
+  /// Why the connection failed, once it has.
   pub fn failureOf(self: &) &Option[httpconn.Failure] {&core.failure}
+  /// Whether streams are multiplexed, as HTTP/2's are: always true here.
   pub fn isHttp2(self: &) bool {true}
+  /// Whether the connection is open: its handshake is done.
   pub fn isOpen(self: &) bool {core.told}
+  /// Whether the OS's certificate check wants to run on a blocking pool.
   pub fn wantsCall(self: &) bool {core.wantsCall()}
+  /// The certificate check's work, to run on a blocking pool.
   pub fn takeCall(self: &uni) Op {core.takeCall()}
+  /// Takes the answer of the work `takeCall` gave.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {core.callDone(c, now);}
 
-  // Below the wire (the datagram methods of the plug-in's traits, Q2)
+  // Below the wire (the datagram methods of the plug-in's traits, Q2).
+  /// One UDP payload that came from the peer.
   pub fn datagramIn(self: &mut, d: &Array[u8], now: Instant) {core.datagramIn(d, now);}
+  /// Begins a turn; `byTimer` says its wake time asked for it.
   pub fn startTurn(self: &mut, byTimer: bool) {core.startTurn(byTimer);}
+  /// The next datagram to send, or None when the turn is over.
   pub fn takeDatagram(self: &mut, now: Instant) Option[IoBuf] {core.takeDatagram(now)}
+  /// Ends a turn the host stopped before `takeDatagram` answered None.
   pub fn finishTurn(self: &mut, now: Instant) {core.finishTurn(now);}
+  /// Whether the last turn ran out of rounds, so that another is owed now.
   pub fn wantsTurn(self: &) bool {core.wantsTurn()}
-  // The connection IDs it answers to, as routing keys appended to out: how many
+  /// Appends to `out` the connection IDs it answers to, as routing keys, and answers how many.
   pub fn ids(self: &, out: &uni List[httpclient.H3Cid]) usize {
     var bytes = List[u8]();
     let n = core.ids(&uni bytes);
@@ -145,20 +180,26 @@ pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
     }
     made
   }
+  /// The epoch of those IDs: it moves when they change.
   pub fn idsEpoch(self: &) u64 {core.idsEpoch()}
 }
 
-// A client connection: its requests go by request, sendData and finish, its responses come as events
+/// A client's HTTP/3 connection as httpconn's `ClientProto`: its requests go by `request`, `sendData` and `finish`, its responses come as events from `next`.
+///
+/// It wraps an `H3Conn`, and is also httpclient's `H3ClientConn`. The stream number it hands up is QUIC's own, narrowed to `u32`.
 pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
+  /// The connection value this wraps. A host calls its own turn methods through the ones below.
   pub core: H3Conn;
 
+  /// A client connection over `core`.
   pub fn make(core: H3Conn) H3Client {H3Client(core)}
 
-  // How many more requests it takes now: the streams the peer allows it to open (none until the handshake is done or
-  // while one waits for the peer's limit; QUIC says when it can open more: MoreStreams), and none past the stream id limit
+  /// How many more requests it takes now: the streams the peer allows it to open, and none past the stream id limit.
+  ///
+  /// It is none until the handshake is done and while one request waits for the peer's limit; `MoreStreams` from QUIC says when it can open more.
   pub fn room(self: &) usize {core.requestRoom()}
 
-  // A request begun: its stream
+  /// Makes a request and answers its stream. The body, if any, goes by `sendData` and `finish`. It panics when `room` is 0, so a caller asks first.
   pub fn request(self: &mut, head: RequestHead, body: BodyLength, now: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32 {
     if !core.hasRoom() {panic("h3driver: H3Client.request with no room", file, line);}
@@ -167,24 +208,28 @@ pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
     narrow(&mut core, core.streamOf(slot))
   }
 
+  /// Sends request body bytes on `stream`: None once the buffer is queued, Some(buf) back, refused, when the stream is at its write limit.
   pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     core.sendBody(core.slotOfStream(u64.from(stream)), buf, file, line)
   }
 
+  /// How many more body bytes `sendData` takes on `stream` before it refuses.
   pub fn writeRoom(self: &, stream: u32) usize {core.writeRoomOf(core.slotOfStream(u64.from(stream)))}
 
+  /// Says the request body on `stream` is whole.
   pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     core.finishBody(core.slotOfStream(u64.from(stream)), HttpHeaders(), file, line);
   }
 
+  /// Says the program is done with `n` bytes of the response body on `stream` that `Data` events handed out.
   pub fn release(self: &mut, stream: u32, n: usize) {core.releaseBody(core.slotOfStream(u64.from(stream)), n);}
 
-  // A request given up: its exchange is reset both ways (H3_REQUEST_CANCELLED)
+  /// Gives a request up: its exchange is reset both ways (H3_REQUEST_CANCELLED).
   pub fn cancel(self: &mut, stream: u32) {
     let ok = core.cancelRequest(core.slotOfStream(u64.from(stream)), core.lastNow);
   }
 
-  // The next thing that happened, at 'now' (Nothing when none)
+  /// The next thing that happened, at `now`, or `Nothing` when none.
   pub fn next(self: &mut, now: Instant) httpconn.ClientEvent {
     core.lastNow = now;
     pumpCore(&mut core, now);
@@ -230,30 +275,52 @@ pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
     httpconn.ClientEvent.Nothing
   }
 
+  /// The one Instant to wake at and call `handleTimeout`, or None.
   pub fn pollTimeout(self: &) Option[Instant] {core.pollTimeout()}
+  /// Tells it the time `pollTimeout` gave has come.
   pub fn handleTimeout(self: &uni, now: Instant) {core.handleTimeout(now);}
+  /// Closes gracefully: a GOAWAY, what is open finishes, then the close.
   pub fn shutdown(self: &mut) {core.goAway();}
+  /// Ends the connection now.
   pub fn abort(self: &mut) {core.abortNow();}
+  /// Whether the connection is over: its `Closed` has been made.
   pub fn done(self: &uni, now: Instant) bool {core.isEnded()}
+  /// Why the connection failed, once it has.
   pub fn failureOf(self: &) &Option[httpconn.Failure] {&core.failure}
+  /// Whether streams are multiplexed, as HTTP/2's are: always true here.
   pub fn isHttp2(self: &) bool {true}
+  /// Whether the connection is open: its handshake is done.
   pub fn isOpen(self: &) bool {core.told}
+  /// Whether no request is open on the connection.
   pub fn isIdle(self: &) bool {core.openRequests() == 0usize}
+  /// How many requests are open on the connection.
   pub fn liveStreams(self: &) usize {core.openRequests()}
   // (QUIC does not say what the peer allows: the default's count)
+  /// How many streams the peer allows at once: the default of `quic.defaultMaxStreamsBidi`, as QUIC does not say what the peer allows.
   pub fn peerStreams(self: &) usize {usize.from(quic.defaultMaxStreamsBidi)}
+  /// Whether the OS's certificate check wants to run on a blocking pool.
   pub fn wantsCall(self: &) bool {core.wantsCall()}
+  /// The certificate check's work, to run on a blocking pool.
   pub fn takeCall(self: &uni) Op {core.takeCall()}
+  /// Takes the answer of the work `takeCall` gave.
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {core.callDone(c, now);}
+  /// Takes the answer of the work `takeCall` gave, from a host that ran the job itself and answers a value (a buffer, or the `IoError` that ended it).
   pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {core.callAnswered(buf, failed, now);}
 
-  // Below the wire (the datagram methods of the plug-in's traits, Q2)
+  // Below the wire (the datagram methods of the plug-in's traits, Q2).
+  /// One UDP payload that came from the peer.
   pub fn datagramIn(self: &mut, d: &Array[u8], now: Instant) {core.datagramIn(d, now);}
+  /// Begins a turn; `byTimer` says its wake time asked for it.
   pub fn startTurn(self: &mut, byTimer: bool) {core.startTurn(byTimer);}
+  /// The next datagram to send, or None when the turn is over.
   pub fn takeDatagram(self: &mut, now: Instant) Option[IoBuf] {core.takeDatagram(now)}
+  /// Ends a turn the host stopped before `takeDatagram` answered None.
   pub fn finishTurn(self: &mut, now: Instant) {core.finishTurn(now);}
+  /// Whether the last turn ran out of rounds, so that another is owed now.
   pub fn wantsTurn(self: &) bool {core.wantsTurn()}
+  /// Appends to `out` the connection IDs it answers to, each `quic.localIdLen` bytes, and answers how many.
   pub fn ids(self: &, out: &uni List[u8]) usize {core.ids(out)}
+  /// The epoch of those IDs: it moves when they change.
   pub fn idsEpoch(self: &) u64 {core.idsEpoch()}
 }
 
