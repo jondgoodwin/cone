@@ -545,8 +545,8 @@ or a raw pointer (`usize as *T as &uni T`, `*T as &uni T`): the operand is a pla
 value that is copied, and the one-holder claim begins at the cast, so a global
 `usize` is not "moved out of" and a local one is still readable. Only that walk
 stops; the other `flowCastCarries` callers (`flowIsLvalRead`, the counts, the path
-walk's `pwValue`) look through such a cast as before, and no program the suite holds
-shows a wrong answer from them.
+walk's `pwValue`) look through such a cast as before, and reach a plain value there,
+which is neither counted, moved nor released.
 
 **A match's binding is the matched value.** `case let Circle(c)` desugars to a
 variable initialized with the matched value converted to its variant (a
