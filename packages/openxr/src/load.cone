@@ -98,25 +98,25 @@ fn globalFns() GlobalFns {
   t
 }
 
-// Whether 'load' has been run in this program, by a call to it, to 'available'
-// or to anything that needs the loader. A program that never opens a headset
-// leaves it false: nothing asked the OS for the loader's library.
+/// Whether `load` has been run in this program, by a call to it, to `available`
+/// or to anything that needs the loader. A program that never opens a headset
+/// leaves it false: nothing asked the OS for the loader's library.
 pub fn loadAttempted() bool { loadState.load() != 0u32 }
 
-// Open the OpenXR loader if that has not been done, and answer whether it was
-// found and gave every global-level function: the same as 'available', named
-// for what it does the first time. Nothing but the first call (or the first
-// call of 'available') opens anything.
+/// Open the OpenXR loader if that has not been done, and answer whether it was
+/// found and gave every global-level function: the same as `available`, named
+/// for what it does the first time. Nothing but the first call (or the first
+/// call of `available`) opens anything.
 pub fn load() bool {
   let g = globalFns();
   g.pfnGetInstanceProcAddr != 0usize && g.missing == 0u32
 }
 
-// Whether the OpenXR loader was found and gave every global-level function
-// (opening it first, if 'load' has not). This says nothing about a runtime:
-// the loader reports that later, when the instance is made. When it is false,
-// calling 'createInstance' and the other global-level functions calls address
-// 0 and crashes: check this first.
+/// Whether the OpenXR loader was found and gave every global-level function
+/// (opening it first, if `load` has not). This says nothing about a runtime:
+/// the loader reports that later, when the instance is made. When it is false,
+/// calling `createInstance` and the other global-level functions calls address
+/// 0 and crashes: check this first.
 pub fn available() bool { load() }
 
 // Look a function up through an xrGetInstanceProcAddr: its address, or 0
@@ -128,18 +128,21 @@ fn lookup(getInstanceProcAddr: PFN_GetInstanceProcAddr, instance: Instance, name
   address
 }
 
-// The functions needing no instance. 'init' finds them through the OS loader;
-// 'find' takes any xrGetInstanceProcAddr, which is how a test stands one in.
+/// The functions needing no instance (enumerating layers and instance
+/// extensions, creating an instance), found through the OS loader the first
+/// time one is wanted. `find` takes any xrGetInstanceProcAddr instead, which
+/// is how a test stands one in.
 pub struct GlobalFns {
   pfnGetInstanceProcAddr: usize = 0usize;
   pfnEnumerateApiLayerProperties: usize = 0usize;
   pfnEnumerateInstanceExtensionProperties: usize = 0usize;
   pfnCreateInstance: usize = 0usize;
   // How many of its functions were not found
+  /// How many of its functions were not found.
   pub missing: u32 = 0u32;
 
-  // Keep 'getInstanceProcAddr' and look the other three up through it. A null
-  // one gives a table with nothing found and nothing counted missing
+  /// Keep `getInstanceProcAddr` and look the other three up through it. A null
+  /// one gives a table with nothing found and nothing counted missing
   pub fn find(getInstanceProcAddr: PFN_GetInstanceProcAddr) GlobalFns {
     var t = GlobalFns();
     if getInstanceProcAddr as usize == 0usize { return t; }
@@ -156,19 +159,23 @@ pub struct GlobalFns {
     t
   }
 
+  /// Calls `xrGetInstanceProcAddr`: the address of a function by name, for an instance or, with a null one, a global-level function.
   pub fn getInstanceProcAddr(self: &, instance: Instance, name: *u8, function: &uni usize) i32 {
     (pfnGetInstanceProcAddr as *u8 as PFN_GetInstanceProcAddr)(instance, name, function)
   }
+  /// Calls `xrEnumerateApiLayerProperties`: the API layers the loader found. Asks twice: once with capacity 0 for the count.
   pub fn enumerateApiLayerProperties(self: &, propertyCapacityInput: u32, propertyCountOutput: &uni u32,
     properties: *ApiLayerProperties) i32 {
     (pfnEnumerateApiLayerProperties as *u8 as PFN_EnumerateApiLayerProperties)(propertyCapacityInput,
       propertyCountOutput, properties)
   }
+  /// Calls `xrEnumerateInstanceExtensionProperties`: the instance extensions the runtime (or the named layer) offers. Asks twice: once with capacity 0 for the count.
   pub fn enumerateInstanceExtensionProperties(self: &, layerName: *u8, propertyCapacityInput: u32,
     propertyCountOutput: &uni u32, properties: *ExtensionProperties) i32 {
     (pfnEnumerateInstanceExtensionProperties as *u8 as PFN_EnumerateInstanceExtensionProperties)(layerName,
       propertyCapacityInput, propertyCountOutput, properties)
   }
+  /// Calls `xrCreateInstance`: makes the instance. With no runtime installed it answers [`ERROR_RUNTIME_UNAVAILABLE`].
   pub fn createInstance(self: &, createInfo: &InstanceCreateInfo, instance: &uni Instance) i32 {
     (pfnCreateInstance as *u8 as PFN_CreateInstance)(createInfo, instance)
   }
@@ -176,21 +183,25 @@ pub struct GlobalFns {
 
 // ---- The global-level functions, called on what 'init' found ----
 
+/// Calls the loader's `xrGetInstanceProcAddr`. Check [`available`] first.
 pub fn getInstanceProcAddr(instance: Instance, name: *u8, function: &uni usize) i32 {
   globalFns().getInstanceProcAddr(instance, name, function)
 }
+/// Calls `xrEnumerateApiLayerProperties` on the loader. Check [`available`] first.
 pub fn enumerateApiLayerProperties(propertyCapacityInput: u32, propertyCountOutput: &uni u32,
   properties: *ApiLayerProperties) i32 {
   globalFns().enumerateApiLayerProperties(propertyCapacityInput, propertyCountOutput, properties)
 }
+/// Calls `xrEnumerateInstanceExtensionProperties` on the loader. Check [`available`] first.
 pub fn enumerateInstanceExtensionProperties(layerName: *u8, propertyCapacityInput: u32, propertyCountOutput: &uni u32,
   properties: *ExtensionProperties) i32 {
   globalFns().enumerateInstanceExtensionProperties(layerName, propertyCapacityInput, propertyCountOutput, properties)
 }
+/// Calls `xrCreateInstance` on the loader. Check [`available`] first; with a loader and no runtime it answers [`ERROR_RUNTIME_UNAVAILABLE`].
 pub fn createInstance(createInfo: &InstanceCreateInfo, instance: &uni Instance) i32 {
   globalFns().createInstance(createInfo, instance)
 }
 
-// The loader's xrGetInstanceProcAddr as an address (0 when there is no loader):
-// what a runtime-neutral helper hands to a function that wants one
+/// The loader's xrGetInstanceProcAddr as an address (0 when there is no loader):
+/// what a runtime-neutral helper hands to a function that wants one
 pub fn getInstanceProcAddrAddress() usize { globalFns().pfnGetInstanceProcAddr }

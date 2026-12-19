@@ -44,51 +44,55 @@
 // the interior ("local only") lights of a lantern are unshadowed by their
 // small range.
 
-// How many layers the map can have (shadowparams.slang's localView)
+/// How many layers the map can have.
 pub const MAX_LOCAL_SHADOW_VIEWS = 24u32;
 const NO_VIEW = 4294967295u32;
 // How much wider than a cube face's 90 degrees each view of a point light is
 const FACE_GUARD = 4.f;
 
-// How the point and spot lights' shadows are made: a quality tier is a
-// settings value, as the sun's is (shadow.cone). 'Renderer.setLightShadows'
-// takes it.
+/// How the point and spot lights' shadows are made: a quality tier is a
+/// settings value, as the sun's is. `Renderer.setLightShadows`
+/// takes it.
 pub struct LightShadowSettings {
+  /// Whether the lights cast shadows. It is off by default.
   pub enabled: bool = false;
-  // The side of each view's tile, in texels (a tile is 32-bit depth: 1024 is
-  // 4 MB a layer)
+  /// The side of each view's tile, in texels (a tile is 32-bit depth: 1024 is
+  /// 4 MB a layer).
   pub tileSize: u32 = 512u32;
-  // How many layers (1 to 24): a spot light's view is one, a point light's six
+  /// How many layers (1 to 24): a spot light's view is one, a point light's six.
   pub maxViews: u32 = 24u32;
-  // The filter: taps (1 to 16) over a disk of 'pcfRadius' texels
+  /// The filter: taps (1 to 16) over a disk of `pcfRadius` texels.
   pub pcfTaps: u32 = 8u32;
+  /// The radius, in texels, of the disk the filter's taps are spread over.
   pub pcfRadius: f32 = 1.5;
-  // The constant bias and the normal offset, in texels at the receiver
+  /// The constant bias and the normal offset, in texels at the receiver.
   pub bias: f32 = 2.0;
+  /// How far, in texels, a point is moved along its normal before the map is read.
   pub normalOffset: f32 = 1.5;
-  // The views' near plane
+  /// The views' near plane.
   pub near: f32 = 0.03;
-  // 0: the lights nearest the camera are shadowed in full, and one that falls out of
-  // the budget loses its shadow at once (it keeps its place a while: a bonus to its
-  // rank). More than 0 fades them: a shadowed light's shadow is full when the light's
-  // rank is 1 + 'fade' times the best light left unshadowed's, and nothing where
-  // they are level, so that a light gains or loses its views when its shadow is already
-  // gone and nothing pops. (No bonus then: it is not needed.)
+  /// 0: the lights nearest the camera are shadowed in full, and one that falls out of
+  /// the budget loses its shadow at once (it keeps its place a while: a bonus to its
+  /// rank). More than 0 fades them: a shadowed light's shadow is full when the light's
+  /// rank is 1 + `fade` times the best light left unshadowed's, and nothing where
+  /// they are level, so that a light gains or loses its views when its shadow is already
+  /// gone and nothing pops. (No bonus then: it is not needed.)
   pub fade: f32 = 0.;
 
+  /// Settings with the shadows off.
   pub fn off() LightShadowSettings { LightShadowSettings() }
 
-  // 24 layers of 1024, 12 taps: a discrete GPU
+  /// 24 layers of 1024, 12 taps: a discrete GPU.
   pub fn high() LightShadowSettings {
     LightShadowSettings(enabled: true, tileSize: 1024u32, maxViews: 24u32, pcfTaps: 12u32)
   }
 
-  // 24 layers of 512, 8 taps
+  /// 24 layers of 512, 8 taps.
   pub fn medium() LightShadowSettings {
     LightShadowSettings(enabled: true, tileSize: 512u32, maxViews: 24u32, pcfTaps: 8u32)
   }
 
-  // 12 layers of 256, 4 taps: an integrated GPU
+  /// 12 layers of 256, 4 taps: an integrated GPU.
   pub fn low() LightShadowSettings {
     LightShadowSettings(enabled: true, tileSize: 256u32, maxViews: 12u32, pcfTaps: 4u32, pcfRadius: 1.25)
   }
@@ -109,24 +113,38 @@ fn clampLightShadowSettings(s: &LightShadowSettings) LightShadowSettings {
   c
 }
 
-// The lights' shadows: the settings, the map (a depth texture array, a layer
-// a view; one 1 x 1 layer while they are off), which lights cast and which
-// were chosen this frame, and the views made for them
+/// The lights' shadows: the settings, the map (a depth texture array, a layer
+/// a view; one 1 x 1 layer while they are off), which lights cast and which
+/// were chosen this frame, and the views made for them.
 pub struct LocalShadows {
+  /// The settings the shadows are made with.
   pub settings: LightShadowSettings;
+  /// The depth texture array of the shadows, a layer a view.
   pub map: Texture;
-  pub base: List[u32];              // a row each: its first view this frame, or NO_VIEW
-  pub views: List[f32];             // 16 floats (a matrix) a view in use
-  pub viewRow: List[u32];           // the row of the light each view belongs to
-  pub candRows: List[u32];          // scratch: the candidates
+  /// A row each: its first view this frame, or NO_VIEW.
+  pub base: List[u32];
+  /// 16 floats (a matrix) a view in use.
+  pub views: List[f32];
+  /// The row of the light each view belongs to.
+  pub viewRow: List[u32];
+  /// Scratch: the candidates.
+  pub candRows: List[u32];
+  /// The score of each candidate light, while the lights are chosen.
   pub candScore: List[f32];
-  pub fade: List[f32];              // a row each: the share of its shadow that shows (1 when 'settings.fade' is 0)
+  /// A row each: the share of its shadow that shows (1 when `settings.fade` is 0).
+  pub fade: List[f32];
+  /// How many views the last render used.
   pub viewsUsed: u32;
+  /// How many lights were given views in the last render.
   pub lightsShadowed: u32;
-  pub passes: u32;                  // how many passes the last render made
+  /// How many passes the last render made.
+  pub passes: u32;
+  /// How many draws the last render made.
   pub drawCalls: u32;
+  /// How many triangles the last render drew.
   pub triangles: u64;
 
+  /// Make the shadows on `device`. Check `isValid`.
   pub fn create(device: &uni Device) LocalShadows {
     let mapDesc = TextureDescriptor(1u32, 1u32, TEXTURE_FORMAT_DEPTH32_FLOAT,
       TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING, 1u32, 1u32);
@@ -135,16 +153,17 @@ pub struct LocalShadows {
       List[u32](), List[u32](), List[f32](), List[f32](), 0u32, 0u32, 0u32, 0u32, 0u64)
   }
 
+  /// Whether the map was made.
   pub fn isValid(self: &) bool { map.isValid() }
 
-  // A view of the whole map as an array, what the frame group binds
+  /// A view of the whole map as an array, what the frame group binds.
   pub fn arrayView(self: &) TextureView {
     let desc = TextureViewDescriptor(dimension: TEXTURE_VIEW_DIMENSION_2D_ARRAY);
     map.createViewWith(&desc)
   }
 
-  // The map made again: 'layers' layers of 'size' square, or, for 0 layers,
-  // the 1 x 1 stand-in
+  /// The map made again: `layers` layers of `size` square, or, for 0 layers,
+  /// the 1 x 1 stand-in.
   pub fn remakeMap(self: &uni, device: &uni Device, size: u32, layers: u32) {
     var side = size;
     var count = layers;

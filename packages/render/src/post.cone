@@ -17,10 +17,13 @@
 // to the display: AgX (the default), ACES (Narkowicz's fit), Reinhard, or
 // none (clamped).
 
-// The tone mappers (post.slang's toneMapper)
+/// The tone mappers.
 pub const TONE_MAP_NONE = 0u32;
+/// Tone mapper: AgX.
 pub const TONE_MAP_AGX = 1u32;
+/// Tone mapper: ACES.
 pub const TONE_MAP_ACES = 2u32;
+/// Tone mapper: Reinhard.
 pub const TONE_MAP_REINHARD = 3u32;
 
 // The most levels of the bloom chain, the first at half the frame's size
@@ -50,65 +53,96 @@ const FINISH_GRADE = 2u32;
 const FINISH_VIGNETTE = 4u32;
 const FINISH_GRAIN = 8u32;
 
-// The finish of a frame, after the tone map: colour grading, a vignette and
-// film grain, all off as they stand, so a frame is as it was before they
-// existed. The program sets the fields it wants; 'Post.apply' reads them
-// every frame.
+/// The finish of a frame, after the tone map: colour grading, a vignette and
+/// film grain, all off as they stand, so a frame is as it was before they
+/// existed. The program sets the fields it wants; `Post.apply` reads them
+/// every frame.
 pub struct PostFinish {
-  // Whether the tone map reads its exposure from the exposure buffer (the
-  // auto-exposure writes it: fx.cone) instead of 'Post.exposure'
+  /// Whether the tone map reads its exposure from the exposure buffer (the
+  /// auto-exposure writes it) instead of `Post.exposure`.
   pub exposureFromBuffer: bool = false;
-  // Colour grading on or off: the table, lift / gamma / gain, saturation
+  /// Colour grading on or off: the table, lift / gamma / gain, saturation.
   pub grade: bool = false;
-  // Lift raises the blacks, gain scales the whites, gamma bends the middle
-  // (above 1 brightens it); applied in display-encoded (sRGB) values
+  /// Lift raises the blacks, gain scales the whites, gamma bends the middle
+  /// (above 1 brightens it); applied in display-encoded (sRGB) values.
   pub lift: Vec3 = Vec3(0., 0., 0.);
+  /// The gamma of the grade, per colour channel: above 1 brightens the middle.
   pub gamma: Vec3 = Vec3(1., 1., 1.);
+  /// The gain of the grade, per colour channel: it scales the whites.
   pub gain: Vec3 = Vec3(1., 1., 1.);
+  /// The saturation of the grade: 1 leaves the colours as they are, 0 takes them all away.
   pub saturation: f32 = 1.;
-  // How much of the 3-D table's result is mixed in (0: none; the table starts
-  // as the identity, so a table not set changes nothing)
+  /// How much of the 3-D table's result is mixed in (0: none; the table starts
+  /// as the identity, so a table not set changes nothing).
   pub tableStrength: f32 = 0.;
-  // The vignette: how much the corners darken (0 to 1), where the fall
-  // begins (0 at the middle to 1 at the corner), and over how much of the
-  // way it completes
+  /// The vignette: how much the corners darken (0 to 1), where the fall
+  /// begins (0 at the middle to 1 at the corner), and over how much of the
+  /// way it completes.
   pub vignette: f32 = 0.;
+  /// Where the vignette's fall begins: 0 at the middle, 1 at the corner.
   pub vignetteRadius: f32 = 0.45;
+  /// Over how much of the way to the corner the vignette completes.
   pub vignetteSoftness: f32 = 0.9;
-  // Film grain's strength (display-encoded value, about 0.02 is gentle)
+  /// Film grain's strength (display-encoded value, about 0.02 is gentle).
   pub grain: f32 = 0.;
 
+  /// Settings that leave the picture as it is: no grade, no vignette, no grain.
   pub fn off() PostFinish { PostFinish() }
 }
 
+/// The post stage: it blooms and tone-maps the scene's picture to the display.
 pub struct Post {
-  pub outputFormat: u32;            // what 'apply' draws into (TEXTURE_FORMAT_...)
+  /// What `apply` draws into (TEXTURE_FORMAT_...)
+  pub outputFormat: u32;
+  /// The width of the picture, in pixels.
   pub width: u32;
+  /// The height of the picture, in pixels.
   pub height: u32;
-  pub hdr: Texture;                 // the frame, RGBA16_FLOAT: what the renderer draws into
-  pub bloomDown: Texture;           // the chain down, from half size
-  pub bloomUp: Texture;             // and back up
-  pub levels: u32;                  // the chain's levels
+  /// The frame, RGBA16_FLOAT: what the renderer draws into.
+  pub hdr: Texture;
+  /// The chain down, from half size.
+  pub bloomDown: Texture;
+  /// And back up.
+  pub bloomUp: Texture;
+  /// The chain's levels.
+  pub levels: u32;
+  /// The compiled shader module of the stage.
   pub shader: ShaderModule;
+  /// The bind group layout of the stage.
   pub layout: BindGroupLayout;
+  /// The pipeline layout of the stage.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that makes each level of the bloom chain from the one above.
   pub downPipeline: RenderPipeline;
+  /// The pipeline that adds each level of the bloom chain back to the one above.
   pub upPipeline: RenderPipeline;
+  /// The pipeline that tone-maps the picture and adds the bloom.
   pub toneMapPipeline: RenderPipeline;
+  /// The sampler the stage reads its textures with.
   pub sampler: Sampler;
-  pub groups: List[BindGroup];      // each pass's: the chain down, up, the tone map
-  pub exposureBuffer: Buffer;       // one f32: the exposure the tone map uses if 'finish.exposureFromBuffer'
-  pub table: Texture;               // the 3-D colour grading table (RGBA8, 'tableSize' cubed; the identity to begin with)
+  /// Each pass's: the chain down, up, the tone map.
+  pub groups: List[BindGroup];
+  /// One f32: the exposure the tone map uses if `finish.exposureFromBuffer`.
+  pub exposureBuffer: Buffer;
+  /// The 3-D colour grading table (RGBA8, `tableSize` cubed; the identity to begin with).
+  pub table: Texture;
+  /// The side of the colour grade's 3-D table.
   pub tableSize: u32;
-  pub revision: u32;                // counts the times the bind groups were made again (fx.cone's source groups follow it)
-  pub frameNumber: u32;             // frames applied: the film grain's
+  /// Counts the times the bind groups were made again.
+  pub revision: u32;
+  /// Frames applied: the film grain's.
+  pub frameNumber: u32;
+  /// The finishing touches: the grade, the vignette and the grain.
   pub finish: PostFinish;
+  /// The tone mapper: `TONE_MAP_AGX` (the default), `TONE_MAP_ACES` or `TONE_MAP_REINHARD`.
   pub toneMapper: u32 = TONE_MAP_AGX;
+  /// The multiplier on the scene's light before the tone map.
   pub exposure: f32 = 1.;
+  /// How much of the bloom is added to the picture.
   pub bloom: f32 = 0.04;
 
-  // Post-processing into targets of 'outputFormat', its frame 'width' by
-  // 'height'. Check 'isValid'.
+  /// Post-processing into targets of `outputFormat`, its frame `width` by
+  /// `height`. Check `isValid`.
   pub fn create(device: &uni Device, outputFormat: u32, width: u32, height: u32) Post {
     var shader = device.createShaderModule(&POST_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
@@ -144,18 +178,18 @@ pub struct Post {
     post
   }
 
-  // Whether everything it draws with was made
+  /// Whether everything it draws with was made.
   pub fn isValid(self: &) bool {
     hdr.isValid() && bloomDown.isValid() && bloomUp.isValid() && downPipeline.isValid() && upPipeline.isValid()
       && toneMapPipeline.isValid() && groups.len() == usize.from(levels * 2u32) && exposureBuffer.isValid()
       && table.isValid()
   }
 
-  // Use the grading table 'rgba': 'size' cubed texels of RGBA8, red varying
-  // fastest, then green, then blue (the order of the usual .cube files and
-  // of a strip of 'size' squares, left to right by blue). The table is read
-  // with the display-encoded (sRGB) colour as its coordinates and returns
-  // one. The GPU is waited for.
+  /// Use the grading table `rgba`: `size` cubed texels of RGBA8, red varying
+  /// fastest, then green, then blue (the order of the usual .cube files and
+  /// of a strip of `size` squares, left to right by blue). The table is read
+  /// with the display-encoded (sRGB) colour as its coordinates and returns
+  /// one. The GPU is waited for.
   pub fn setTable(self: &uni, device: &uni Device, size: u32, rgba: &Array[u8]) {
     if size < 2u32 || rgba.len < usize.from(size * size * size * 4u32) { return; }
     var flush = device.createCommandEncoder();
@@ -170,11 +204,11 @@ pub struct Post {
     self.makeGroups(device);
   }
 
-  // The same from a strip image: 'size' squares of 'size' pixels side by
-  // side (the image 'size' squared wide and 'size' high; blue changes from
-  // one square to the next, red along a row, green down it), the form
-  // grading tables are most often saved in as pictures. Rows are as
-  // 'Image' keeps them, bottom row first.
+  /// The same from a strip image: `size` squares of `size` pixels side by
+  /// side (the image `size` squared wide and `size` high; blue changes from
+  /// one square to the next, red along a row, green down it), the form
+  /// grading tables are most often saved in as pictures. Rows are as
+  /// `Image` keeps them, bottom row first.
   pub fn setTableFromStrip(self: &uni, device: &uni Device, strip: &Image) {
     let size = u32.from(strip.height);
     if size < 2u32 || u32.from(strip.width) != size * size { return; }
@@ -202,8 +236,8 @@ pub struct Post {
     self.setTable(device, size, v);
   }
 
-  // Make the frame and the chain again at 'width' by 'height', if that is
-  // not their size (after the GPU is idle, as their finalizers wait)
+  /// Make the frame and the chain again at `width` by `height`, if that is
+  /// not their size (after the GPU is idle, as their finalizers wait).
   pub fn resize(self: &uni, device: &uni Device, width: u32, height: u32) {
     let w = width.max(2u32);
     let h = height.max(2u32);
@@ -254,9 +288,9 @@ pub struct Post {
     revision = revision + 1u32;
   }
 
-  // The two bind groups that read a frame other than 'hdr' (a temporal
-  // anti-aliasing resolve's, a depth of field's): the first level of the
-  // bloom chain's, and the tone map's. 'applyFrom' takes them.
+  /// The two bind groups that read a frame other than `hdr` (a temporal
+  /// anti-aliasing resolve's, a depth of field's): the first level of the
+  /// bloom chain's, and the tone map's. `applyFrom` takes them.
   pub fn sourceGroups(self: &uni, device: &uni Device, view: &TextureView) PostSource {
     let tableView = tableView3d(&table);
     let top = levelView(&bloomUp, 0u32);
@@ -264,15 +298,15 @@ pub struct Post {
       pairGroup(device, &layout, view, &top, &sampler, &exposureBuffer, &tableView))
   }
 
-  // Record bloom and tone mapping of the frame into 'target' (of the output
-  // format; a swapchain's texture, say), all of it drawn
+  /// Record bloom and tone mapping of the frame into `target` (of the output
+  /// format; a swapchain's texture, say), all of it drawn.
   pub fn apply(self: &mut, encoder: &uni CommandEncoder, target: &Texture) {
     let first = &groups[0usize];
     let tone = &groups[usize.from(levels * 2u32 - 1u32)];
     self.record(encoder, target, first, tone);
   }
 
-  // The same of the frame 'source' names instead of 'hdr' (sourceGroups)
+  /// The same of the frame `source` names instead of `hdr` (sourceGroups).
   pub fn applyFrom(self: &uni, encoder: &uni CommandEncoder, target: &Texture, source: &PostSource) {
     self.record(encoder, target, &source.first, &source.tone);
   }
@@ -326,9 +360,11 @@ pub struct Post {
   }
 }
 
-// The two bind groups that read a frame of their own (Post.sourceGroups)
+/// The two bind groups that read a frame of their own (Post.sourceGroups).
 pub struct PostSource {
+  /// The bind group of the first level of the bloom chain.
   pub first: BindGroup;
+  /// The bind group of the tone map.
   pub tone: BindGroup;
 }
 

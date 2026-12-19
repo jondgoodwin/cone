@@ -44,36 +44,43 @@
 // the tiers are starting points that the cost table in Design\render.md puts
 // numbers to.
 
-// How the passes are set: the antialiasing (AA_NONE, AA_FXAA or AA_TAA, only
-// one), the auto-exposure, SSAO, depth of field and fog. The grading,
-// vignette and grain are Post's own ('post.finish'), since they need nothing
-// but the tone map; decals are listed each frame.
+/// How the passes are set: the antialiasing (AA_NONE, AA_FXAA or AA_TAA, only
+/// one), the auto-exposure, SSAO, depth of field and fog. The grading,
+/// vignette and grain are Post's own (`post.finish`), since they need nothing
+/// but the tone map; decals are listed each frame.
 pub struct FxSettings {
+  /// The anti-aliasing: `AA_NONE`, `AA_FXAA` or `AA_TAA`.
   pub aa: u32 = AA_NONE;
+  /// The settings of temporal anti-aliasing.
   pub taa: TaaSettings = TaaSettings();
+  /// The settings of FXAA.
   pub fxaa: FxaaSettings = FxaaSettings();
+  /// The settings of the automatic exposure.
   pub exposure: ExposureSettings = ExposureSettings();
+  /// The settings of the ambient occlusion.
   pub ssao: SsaoSettings = SsaoSettings();
+  /// The settings of the depth of field.
   pub dof: DofSettings = DofSettings();
+  /// The settings of the volumetric fog.
   pub fog: FogSettings = FogSettings();
 
-  // Everything off
+  /// Everything off.
   pub fn off() FxSettings { FxSettings() }
 
-  // For a discrete GPU: temporal AA (16 samples, sharpened), auto-exposure
-  // and ambient occlusion
+  /// For a discrete GPU: temporal AA (16 samples, sharpened), auto-exposure
+  /// and ambient occlusion.
   pub fn high() FxSettings {
     FxSettings(aa: AA_TAA, taa: TaaSettings.high(), exposure: ExposureSettings(enabled: true),
       ssao: SsaoSettings.high())
   }
 
-  // For a middling GPU: temporal AA of 8 samples, auto-exposure, cheaper AO
+  /// For a middling GPU: temporal AA of 8 samples, auto-exposure, cheaper AO.
   pub fn medium() FxSettings {
     FxSettings(aa: AA_TAA, taa: TaaSettings.medium(), exposure: ExposureSettings(enabled: true, stride: 3u32),
       ssao: SsaoSettings.medium())
   }
 
-  // For an integrated GPU: FXAA and a cheap auto-exposure
+  /// For an integrated GPU: FXAA and a cheap auto-exposure.
   pub fn low() FxSettings {
     FxSettings(aa: AA_FXAA, exposure: ExposureSettings(enabled: true, stride: 4u32))
   }
@@ -91,48 +98,75 @@ const SOURCE_HISTORY1 = 2u32;
 const SOURCE_SHARP = 3u32;
 const SOURCE_DOF = 4u32;
 
+/// The picture effects of a render target: anti-aliasing, exposure, ambient occlusion, decals, depth of field and fog, with the textures they keep between frames.
 pub struct ImageFx {
+  /// The settings the effects run with.
   pub settings: FxSettings;
+  /// The width of the target, in pixels.
   pub width: u32;
+  /// The height of the target, in pixels.
   pub height: u32;
+  /// The texture format of the picture the effects end with.
   pub outputFormat: u32;
-  pub depth: Texture;               // the scene's depth, kept for the passes (sampled)
-  pub frameBuffer: Buffer;          // fxcommon.slang's FxFrame
+  /// The scene's depth, kept for the passes (sampled).
+  pub depth: Texture;
+  /// The frame's uniforms, laid out as the shaders' FxFrame.
+  pub frameBuffer: Buffer;
+  /// The temporal anti-aliasing pass.
   pub taa: TaaPass;
+  /// The FXAA pass.
   pub fxaa: FxaaPass;
+  /// The auto-exposure pass.
   pub exposure: ExposurePass;
+  /// The ambient-occlusion pass.
   pub ssao: SsaoPass;
+  /// The decal pass.
   pub decalPass: DecalPass;
+  /// The depth-of-field pass.
   pub dof: DofPass;
+  /// The fog pass.
   pub fog: FogPass;
-  // The decals of this frame (decal.cone): filled by the program, emptied by 'render'
+  /// The decals of this frame: filled by the program, emptied by `render`.
   pub decals: DecalList;
-  pub sources: List[PostSource];    // Post's groups for the frames the passes make (SOURCE_HISTORY0 and on, less one)
-  // What is moving this frame (taa.cone): the program fills it after adding
-  // the items to the draw list; it is emptied by 'render'
+  /// Post's groups for the frames the passes make (SOURCE_HISTORY0 and on, less one).
+  pub sources: List[PostSource];
+  /// What is moving this frame: the program fills it after adding
+  /// the items to the draw list; it is emptied by `render`.
   pub motion: MotionList;
-  pub frameNumber: u32;             // frames drawn: the jitter's index
+  /// Frames drawn: the jitter's index.
+  pub frameNumber: u32;
+  /// The view-projection matrix of the previous frame, which temporal anti-aliasing reprojects with.
   pub previousViewProjection: Mat4;
+  /// Whether the previous frame's picture and matrix are there to reproject.
   pub havePrevious: bool;
+  /// The revision of the post stage the effects' bind groups were made for.
   pub postRevision: u32;
+  /// Whether the effects' bind groups must be made again before the next frame.
   pub dirty: bool;
-  pub cut: bool;                    // the next frame starts afresh (a camera cut): no history
+  /// The next frame starts afresh (a camera cut): no history.
+  pub cut: bool;
+  /// The time of the previous frame, in seconds.
   pub lastTime: f32;
-  // The seconds a frame lasts, when 'renderer.time' is not kept up to date
+  /// The seconds a frame lasts, when `renderer.time` is not kept up to date.
   pub frameTime: f32 = 0.016666668;
-  pub jitterPixelsX: f32 = 0.;      // the last frame's jitter, in pixels
+  /// The last frame's jitter, in pixels.
+  pub jitterPixelsX: f32 = 0.;
+  /// The vertical part of the sub-pixel jitter of this frame, in pixels.
   pub jitterPixelsY: f32 = 0.;
-  pub velocityDrawn: bool = false;  // the last frame had moving objects drawn
-  // What 'renderScene' leaves for 'renderFinish': the seconds the frame lasted, its unjittered
-  // view-projection (the next frame's "previous"), and the camera the scene was drawn
-  // with (jittered, when temporal AA is on), for anything the program draws into
-  // 'post.hdr' between the two (particles: see 'renderScene')
+  /// The last frame had moving objects drawn.
+  pub velocityDrawn: bool = false;
+  /// What `renderScene` leaves for `renderFinish`: the seconds the frame lasted, its unjittered
+  /// view-projection (the next frame's "previous"), and the camera the scene was drawn
+  /// with (jittered, when temporal AA is on), for anything the program draws into
+  /// `post.hdr` between the two (particles: see `renderScene`).
   pub sceneDt: f32 = 0.016666668;
+  /// The view-projection matrix of the scene as this frame draws it.
   pub sceneViewProjection: Mat4;
+  /// The camera of the scene as this frame draws it.
   pub sceneCamera: Camera;
 
-  // The passes for frames of 'post''s size, all off. They are made lazily:
-  // textures only for what 'configure' turns on.
+  /// The passes for frames of `post`'s size, all off. They are made lazily:
+  /// textures only for what `configure` turns on.
   pub fn create(device: &uni Device, renderer: &Renderer, post: &uni Post) ImageFx {
     var frameBuffer = device.createBuffer(FX_FRAME_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
     let tinyDepth = TextureDescriptor(1u32, 1u32, TEXTURE_FORMAT_DEPTH32_FLOAT,
@@ -154,14 +188,15 @@ pub struct ImageFx {
     fx
   }
 
+  /// Whether the effects' passes were all made.
   pub fn isValid(self: &) bool {
     depth.isValid() && frameBuffer.isValid() && taa.isValid() && fxaa.isValid() && exposure.isValid()
       && ssao.isValid() && decalPass.isValid() && dof.isValid() && fog.isValid()
   }
 
-  // Set the passes. Switching a pass on or off, or the antialiasing, makes
-  // its textures (waiting for the GPU) at the next frame; the rest of the
-  // settings are read every frame and may change at will.
+  /// Set the passes. Switching a pass on or off, or the antialiasing, makes
+  /// its textures (waiting for the GPU) at the next frame; the rest of the
+  /// settings are read every frame and may change at will.
   pub fn configure(self: &uni, s: &FxSettings) {
     let sharpWas = settings.taa.sharpness > 0.;
     let sharpNow = s.taa.sharpness > 0.;
@@ -174,7 +209,7 @@ pub struct ImageFx {
     settings = *s;
   }
 
-  // Forget the history: the next frame is a cut (a teleport, a new scene)
+  /// Forget the history: the next frame is a cut (a teleport, a new scene).
   pub fn cutHistory(self: &uni) { cut = true; }
 
   // Make the textures and groups the settings call for, for 'post''s size
@@ -230,22 +265,22 @@ pub struct ImageFx {
     cut = true;
   }
 
-  // Draw the scene and run the passes the settings turn on, then bloom, tone
-  // map and finish into 'target' (of 'post''s output format; the program's
-  // 'post' is sized to it). See the head of this file.
+  /// Draw the scene and run the passes the settings turn on, then bloom, tone
+  /// map and finish into `target` (of `post`'s output format; the program's
+  /// `post` is sized to it). See the head of this file.
   pub fn render(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, renderer: &uni Renderer, post: &uni Post,
       camera: &Camera, light: &Light, list: &DrawList, target: &Texture) {
     self.renderScene(device, encoder, renderer, post, camera, light, list);
     self.renderFinish(device, encoder, renderer, post, list, target);
   }
 
-  // The first half of 'render': the scene into 'post.hdr' (jittered when temporal
-  // AA is on), its depth kept in 'depth', the decals and the occlusion. A program
-  // that draws more into the frame (particles, which no pass here knows) does it
-  // now, into 'post.hdr', tested against 'self.depth' and through 'self.sceneCamera'
-  // (the jittered camera, so that temporal AA resolves them with the scene), then
-  // calls 'renderFinish' with the same 'list' and 'post'. Nothing it draws is moving as
-  // far as temporal AA knows: its history is clipped away where it changed.
+  /// The first half of `render`: the scene into `post.hdr` (jittered when temporal
+  /// AA is on), its depth kept in `depth`, the decals and the occlusion. A program
+  /// that draws more into the frame (particles, which no pass here knows) does it
+  /// now, into `post.hdr`, tested against `self.depth` and through `self.sceneCamera`
+  /// (the jittered camera, so that temporal AA resolves them with the scene), then
+  /// calls `renderFinish` with the same `list` and `post`. Nothing it draws is moving as
+  /// far as temporal AA knows: its history is clipped away where it changed.
   pub fn renderScene(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, renderer: &uni Renderer, post: &uni Post,
       camera: &Camera, light: &Light, list: &DrawList) {
     if dirty || width != post.width || height != post.height || postRevision != post.revision {
@@ -307,8 +342,8 @@ pub struct ImageFx {
     sceneCamera = jittered;
   }
 
-  // The second half of 'render': the fog, depth of field, temporal AA, the
-  // exposure, and the tone map into 'target' (see 'renderScene')
+  /// The second half of `render`: the fog, depth of field, temporal AA, the
+  /// exposure, and the tone map into `target` (see `renderScene`).
   pub fn renderFinish(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, renderer: &uni Renderer, post: &uni Post,
       list: &DrawList, target: &Texture) {
     let s = settings;
@@ -364,8 +399,8 @@ pub struct ImageFx {
     decals.clear();
   }
 
-  // A decal material of these textures (the renderer's handles; a normal or
-  // roughness map may be 'TextureHandle.none()'): its number, for 'Decal.at'
+  /// A decal material of these textures (the renderer's handles; a normal or
+  /// roughness map may be `TextureHandle.none()`): its number, for `Decal.at`.
   pub fn addDecalMaterial(self: &uni, device: &uni Device, renderer: &Renderer, albedo: TextureHandle, normal: TextureHandle,
       roughness: TextureHandle) u32 {
     decalPass.addMaterial(device, renderer, albedo, normal, roughness)

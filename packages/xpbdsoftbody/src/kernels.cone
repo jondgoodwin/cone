@@ -12,50 +12,92 @@
 // Items are not bounds-checked here: the caller (solve.cone) makes the ranges
 // from the lists' own lengths.
 
-pub const R_WIND_TRI = 0u32;      // aerodynamic force of each triangle in the range
-pub const R_WIND_GATHER = 1u32;   // sum the triangles' forces onto each particle in the range
-pub const R_PREDICT = 2u32;       // semi-implicit Euler for each particle
-pub const R_DIST = 3u32;          // stretch constraints
-pub const R_BEND = 4u32;          // dihedral bending constraints
-pub const R_CURVE = 5u32;         // rope curvature constraints
-pub const R_VELOCITY = 6u32;      // new velocities from the moved positions
-pub const R_BEND_CURV = 7u32;     // bending by the curvature vector
-pub const R_TETHER = 8u32;        // long range tethers
-pub const R_LIMIT = 9u32;         // strain limiting
+/// Aerodynamic force of each triangle in the range.
+pub const R_WIND_TRI = 0u32;
+/// Sum the triangles' forces onto each particle in the range.
+pub const R_WIND_GATHER = 1u32;
+/// Semi-implicit Euler for each particle.
+pub const R_PREDICT = 2u32;
+/// Stretch constraints.
+pub const R_DIST = 3u32;
+/// Dihedral bending constraints.
+pub const R_BEND = 4u32;
+/// Rope curvature constraints.
+pub const R_CURVE = 5u32;
+/// New velocities from the moved positions.
+pub const R_VELOCITY = 6u32;
+/// Bending by the curvature vector.
+pub const R_BEND_CURV = 7u32;
+/// Long range tethers.
+pub const R_TETHER = 8u32;
+/// Strain limiting.
+pub const R_LIMIT = 9u32;
 
+/// The raw pointers and numbers of one substep, which the workers share.
 pub struct StepView is Sendable {
+  /// The particles' positions.
   pub pos: *Vec3;
+  /// Their positions at the start of the substep.
   pub prev: *Vec3;
+  /// Their velocities.
   pub vel: *Vec3;
+  /// The aerodynamic force on each.
   pub force: *Vec3;
+  /// Their inverse masses.
   pub invMass: *f32;
+  /// The triangles, three particles each.
   pub tris: *u32;
+  /// The aerodynamic force on each triangle.
   pub triForce: *Vec3;
+  /// Where each particle's triangles start in `adj`.
   pub adjStart: *u32;
+  /// The triangles around each particle.
   pub adj: *u32;
+  /// The stretch constraints.
   pub dist: *DistanceC;
+  /// The bending constraints.
   pub bend: *BendC;
+  /// The curvature constraints.
   pub curves: *CurveC;
+  /// The tethers.
   pub tethers: *TetherC;
-  pub h: f32;               // the substep
-  pub hBend: f32;           // the time the bend constraints take this substep (a multiple of h)
-  pub first: bool;          // the first iteration of the substep: every multiplier is zero
-  pub damp: f32;            // 1 / (1 + damping h)
-  pub omega: f32;           // over-relaxation of the stretch projections (1: none)
-  pub strainCap: f32;       // 1 + the strain limit
+  /// The substep.
+  pub h: f32;
+  /// The time the bend constraints take this substep (a multiple of h).
+  pub hBend: f32;
+  /// The first iteration of the substep: every multiplier is zero.
+  pub first: bool;
+  /// 1 / (1 + damping h).
+  pub damp: f32;
+  /// Over-relaxation of the stretch projections (1: none).
+  pub omega: f32;
+  /// 1 + the strain limit.
+  pub strainCap: f32;
+  /// Gravity.
   pub gravity: Vec3;
+  /// The wind velocity.
   pub wind: Vec3;
+  /// Whether wind acts.
   pub windOn: bool;
+  /// The air density.
   pub rho: f32;
+  /// The skin friction coefficient.
   pub skin: f32;
+  /// The drag coefficient.
   pub drag: f32;
+  /// The lift coefficient.
   pub lift: f32;
-  // a lattice of wind velocities (SoftBody.windGrid), nx by ny by nz, x fastest; gnx 0: none
+  /// A lattice of wind velocities (SoftBody.windGrid), nx by ny by nz, x fastest; gnx 0: none.
   pub grid: *Vec3;
+  /// The corner of the wind lattice.
   pub gridOrigin: Vec3;
-  pub gridInv: f32;         // 1 / cell
+  /// 1 / cell.
+  pub gridInv: f32;
+  /// The lattice's samples along x.
   pub gnx: u32;
+  /// The lattice's samples along y.
   pub gny: u32;
+  /// The lattice's samples along z.
   pub gnz: u32;
 }
 
@@ -71,6 +113,7 @@ fn clampIndex(t: f32, n: u32) f32 {
   if t < 0. {0.} else if t > top {top} else {t}
 }
 
+/// The wind at `p`: trilinear between the samples of the lattice at `grid`, held at its edge beyond it.
 pub fn sampleWindGrid(grid: *Vec3, origin: Vec3, inv: f32, nx: u32, ny: u32, nz: u32, p: Vec3) Vec3 {
   let fx = clampIndex((p.x - origin.x) * inv, nx);
   let fy = clampIndex((p.y - origin.y) * inv, ny);
@@ -442,7 +485,7 @@ fn curveRange(v: &StepView, lo: usize, hi: usize) {
   }
 }
 
-// Run one kind of loop over [lo, hi)
+/// Run one kind of loop over [lo, hi).
 pub fn runRegion(v: &StepView, kind: u32, lo: usize, hi: usize) {
   if kind == R_DIST { distRange(v, lo, hi); }
   else if kind == R_BEND { bendRange(v, lo, hi); }

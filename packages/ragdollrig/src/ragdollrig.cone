@@ -1,65 +1,110 @@
-// The ragdollrig package (a working name; Jon names packages): ragdolls for the skeletons of bonepose, over the
-// rigid-body World of rigiddynamics. A program reaches it with 'import ragdollrig' (and the packages it is
-// built on: bonepose for the skeleton and poses, rigiddynamics for the World, geomath for the maths).
-//
-//   imm skel = humanoid(1.75);                          // bonepose's 19-bone mannequin (any Skeleton will do)
-//   imm spec = humanoidSpec(&skel, 1.75, 70.);          // capsules, masses and limits from the tables
-//   mut w = World.make();
-//   tuneWorld(&mut w);                                  // 8 sub-steps, stiff contacts: what a ragdoll needs
-//   // ... the ground ...
-//   mut rig = Ragdoll.make(&mut w, &skel, &spec, Rigid.at(at), 1u32);
-//   rig.poseToBodiesMoving(&mut w, &skel, &lastPose, lastPlacement, &pose, placement, dt, zero3());   // a hit: it falls
-//   rig.blend = 0.;                                     // limp (1: driven to the pose set with setTarget)
-//   while falling { stepRagdoll(&mut rig, &mut w, 1. / 60.); }
-//   imm hurt = rig.peak;                                // the hardest landing, m/s of speed lost to the ground
-//   if rig.settled { ... begin a get-up (beginGetUp) ... }
-//   imm pose = rig.bodiesToPose(&w, &skel, &animatedPose, Rigid.identity());  // the pose to skin
-//
-// What it has:
-//   From a skeleton   RigSpec, the recipe: a capsule, sphere or box for each bone from the bone's length and a
-//                     thickness table; mass from a total by Dempster's segment fractions as Winter prints them; a
-//                     joint to the parent body for each (cone-twist for shoulders, hips, spine and neck, hinges for
-//                     elbows, knees and ankles) with anatomical limits from a cited table. humanoidSpec writes it for
-//                     the 19-bone humanoid, which makes 14 bodies (the clavicles ride the chest, the hands the
-//                     forearms, the head the neck); genericSpec writes one for any skeleton, to be edited. (spec.cone)
-//   The ragdoll       Ragdoll.make builds the bodies and joints in a World, collision off between joined bodies,
-//                     on between the rest if the spec says so. (rig.cone)
-//   Pose both ways    poseToBodies and poseToBodiesMoving put the bodies where a pose says (the second with the
-//                     velocities the animation had, so switching to ragdoll keeps momentum); bodiesToPose reads the
-//                     joint rotations back into a Pose for skinning. (rig.cone)
-//   Powered           setTarget names the pose; 'blend' from 0 (limp) to 1 (animated) sets the joints' strength. The
-//                     drive is a row of rigiddynamics' own solver (World.setJointDrive): a spring in each parent's frame
-//                     with a torque cap, solved with the joints and contacts, so a driven body stands (14 joints each
-//                     carrying what is above it) and a push beyond what the torques can answer lets it fall. A character
-//                     staggers, braces or is hit and recovers. There is no balance control: a push of 15 N s (0.2 m/s)
-//                     is answered and 30 N s topples it. (drive.cone)
-//   Limits            the swings are held to the elliptical ranges of the table (flexion, extension, abduction,
-//                     adduction) by the solver's own elliptical swing limit (World.setSwingEllipse, four quarter-axes as
-//                     Jolt's SwingTwistConstraint), a row solved with the contacts; setSwingLimits(false) gives the round
-//                     cone of the widest range. limits.cone reads where a swing is against its range.
-//   Events            impacts (the change of the ragdoll's velocity by what is outside it), the speed lost in a landing,
-//                     and settled-and-still. (events.cone)
-//   Get-up            which way the ragdoll lies (face up, face down, on its side, upright) from the pelvis, the
-//                     get-up clip for it, and a blend from the ragdoll's pose into the clip's start (pose matching).
-//                     The clips are keyframed from joint angles in getup.cone and baked, every frame lowered to the floor
-//                     by the lowest point of the body shapes; a being's own recorded clip replaces them. (getup.cone)
-//
-// Conventions are bonepose's and rigiddynamics's: right-handed, y up, metres, kilograms, seconds, f32; a being faces
-// -z. A ragdoll's bodies are in the world; a Pose is in the being's model space, whose placement in the world a
-// program says when it maps (the placement of a character is where it stands; pass Rigid.identity() to work in
-// model space).
-//
-// What it does not have: balance (stepping, ankle strategy), muscle fatigue or reflexes; a held body (a hand gripping a
-// ledge is a kinematic body in the World and a joint to it); a ragdoll against another of its own collision setting
-// (every ragdoll's bodies are on layer 2); get-up clips other than for a humanoid on a flat floor. (Compound bodies, a
-// forearm with a hand box, rest as still as a box now: see rigidcollide's face contacts.)
-//
-//   spec.cone        BoneSpec, RigSpec, the tables and humanoidSpec, genericSpec
-//   rig.cone         Link, Ragdoll, make, tuneWorld, pose to bodies and bodies to pose
-//   drive.cone       the powered ragdoll
-//   limits.cone      elliptical swing ranges
-//   events.cone      impacts, settling, stepRagdoll
-//   getup.cone       lying detection, the get-up clips and the blend
+//! Ragdolls for the skeletons of bonepose, simulated in the rigid-body World of rigiddynamics.
+//!
+//! A ragdoll is a set of bodies and joints made from a skeleton: a capsule, sphere or box for each
+//! bone, joined to its parent with anatomical limits. A program puts a pose into the bodies, steps
+//! the World, and reads a pose back out to skin. The joints can be left limp for a fall or driven
+//! towards a target pose for a character that is hit, staggers and recovers. Impacts, the speed
+//! lost in a landing and "settled and still" are measured for the program to react to, and when it
+//! is still a get-up animation for the way it lies can be played.
+//!
+//! A program reaches it with `import ragdollrig`, together with the packages it is built on:
+//! bonepose for the skeleton and poses, rigiddynamics for the World, geomath for the maths.
+//!
+//! ```cone
+//! mod guideexample;
+//! import stdio use *;
+//! import collections use *;
+//! import geomath use *;
+//! import rigidcollide use *;
+//! import rigiddynamics use *;
+//! import bonepose use *;
+//! import ragdollrig use *;
+//!
+//! fn main() i32 {
+//!   let skel = humanoid(1.75);
+//!   let spec = humanoidSpec(&skel, 1.75, 70.);
+//!   var w = World.make();
+//!   tuneWorld(&uni w);
+//!   let ground = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
+//!   w.createBody(BodyDef.staticAt(ground, Vec3(0., -1., 0.)));
+//!   var rig = Ragdoll.make(&uni w, &skel, &spec, Rigid.at(Vec3(0., 1., 0.)), 1u32);
+//!   rig.blend = 0.;
+//!   var steps = 0;
+//!   while steps < 600 && !rig.settled {
+//!     stepRagdoll(&uni rig, &uni w, 1. / 60.);
+//!     steps = steps + 1;
+//!   }
+//!   print <- "settled after "; print <- steps; print <- " steps, landing "; print <- rig.peak; print <- " m/s\n";
+//!   let pose = rig.bodiesToPose(&w, &skel, &skel.restPose(), Rigid.identity());
+//!   if rig.settled && lying(&rig, &w) != LIE_UPRIGHT && pose.locals.len() == skel.boneCount() { return 0i32; }
+//!   1i32
+//! }
+//! ```
+//!
+//! `examples/steps.cone` pushes a ragdoll down a flight of steps and has it get up.
+//!
+//! # What it has
+//!
+//! - The recipe: [`RigSpec`] holds a [`BoneSpec`] for each bone (shape, mass, joint, limits, torque).
+//!   [`humanoidSpec`] writes it for the 19-bone humanoid of bonepose, which makes 14 bodies (the
+//!   clavicles ride the chest, the hands the forearms, the head the neck); [`genericSpec`] writes
+//!   one for any skeleton, to be edited. Masses come from a total by segment fractions, limits from
+//!   a table of joint ranges, joints are cone-twist for shoulders, hips, spine and neck and hinges
+//!   for elbows, knees and ankles.
+//! - The ragdoll: [`Ragdoll.make`] builds the bodies and [`Link`]s in a World; [`tuneWorld`] sets
+//!   the World's settings a ragdoll needs. Collision is off between joined bodies and on between
+//!   the others if the spec says so.
+//! - Pose both ways: [`Ragdoll.poseToBodies`] and [`Ragdoll.poseToBodiesMoving`] put the bodies
+//!   where a pose says (the second with the velocities the animation had, so a running character
+//!   keeps its momentum); [`Ragdoll.bodiesToPose`] reads a pose back for skinning.
+//! - Powered: [`setTarget`] names the pose to drive towards and `Ragdoll.blend` runs from 0 (limp)
+//!   to 1 (fully driven). A driven body stands and a push beyond what the joint torques can answer
+//!   lets it fall; a push of 15 N s (0.2 m/s) is answered and 30 N s topples it. There is no balance
+//!   control. [`driveError`] and [`maxDriveError`] say how far the joints are from the target.
+//! - Limits: swings are held to elliptical ranges (flexion, extension, abduction, adduction);
+//!   [`Ragdoll.setSwingLimits`] with false gives the round cone of the widest range instead, and
+//!   [`swingMeasure`] and [`worstSwing`] say where a swing is against its range.
+//! - Events: [`stepRagdoll`] steps the World with the ragdoll's passes around it; afterwards
+//!   `Ragdoll.impacts` ([`Impact`]), `Ragdoll.landing`, `Ragdoll.peak` and `Ragdoll.settled` say what
+//!   happened, and [`resetEvents`] and [`resetPeak`] start afresh. [`advanceRagdoll`] steps in fixed
+//!   frames of the World's own time step.
+//! - Get-up: [`lying`] says which way the ragdoll lies ([`LIE_UPRIGHT`], [`LIE_FACE_UP`],
+//!   [`LIE_FACE_DOWN`], [`LIE_SIDE`]); [`getUpClips`] makes the three get-up clips for a humanoid;
+//!   [`beginGetUp`] places the right one under the ragdoll and returns a [`GetUp`] that blends from
+//!   the ragdoll's pose into the clip and plays it. A being's own recorded clip can replace them.
+//!
+//! # Impacts, landings and settling
+//!
+//! After each [`stepRagdoll`] the change in the ragdoll's centre-of-mass velocity that gravity and a
+//! firm support do not account for says what hit it from outside. A change over 0.5 m/s makes an
+//! [`Impact`] with its speed, the bone and the point of the deepest new contact. A landing is that
+//! change from before the first step of impact to after the last of an episode (it ends after three
+//! steps with none): `Ragdoll.landing` is the last landing's speed and `Ragdoll.peak` the hardest
+//! since [`resetPeak`]. A ragdoll has settled (`Ragdoll.settled`) when every body has been slower than
+//! `Ragdoll.settleSpeed` for `Ragdoll.settleTime` seconds, or when the World has put all its bodies to
+//! sleep. That is the cue to begin a get-up.
+//!
+//! # Getting up
+//!
+//! [`lying`] tells from the pelvis whether the ragdoll is upright, face up, face down or on its
+//! side. [`beginGetUp`] picks the clip for it from [`getUpClips`], puts the clip's model space on
+//! the floor under the pelvis turned to the ragdoll's head, and blends the ragdoll's own pose into
+//! the clip's start over `matchTime` seconds. The clips are keyframed from joint angles with
+//! [`Stance`] and [`stancePose`], and every frame is lowered to the floor.
+//!
+//! # Conventions
+//!
+//! Those of bonepose and rigiddynamics: right-handed, y up, metres, kilograms, seconds, f32; a
+//! being faces -z. A ragdoll's bodies are in the world; a Pose is in the being's model space, whose
+//! placement in the world a program says whenever it maps one to the other (the placement of a
+//! character is where it stands; pass `Rigid.identity()` to work in model space).
+//!
+//! # What it does not have
+//!
+//! Balance (stepping, the ankle strategy), muscle fatigue or reflexes; a held body (a hand gripping
+//! a ledge is a kinematic body in the World and a joint to it); a ragdoll against another ragdoll
+//! with its own collision setting (every ragdoll's bodies are on layer [`LAYER_RAGDOLL`]); get-up
+//! clips for anything but a humanoid on a flat floor.
 
 mod ragdollrig;
 
@@ -70,3 +115,20 @@ import rigidcollide use *;
 import rigiddynamics use *;
 import bonepose use *;
 import poseik use blendPoses, Clip;
+
+// Where things are, for a reader of the sources (the files are one module):
+//
+//   spec.cone        BoneSpec, RigSpec, the tables and humanoidSpec, genericSpec
+//   rig.cone         Link, Ragdoll, make, tuneWorld, pose to bodies and bodies to pose
+//   drive.cone       the powered ragdoll
+//   limits.cone      elliptical swing ranges
+//   events.cone      impacts, settling, stepRagdoll
+//   getup.cone       lying detection, the get-up clips and the blend
+//
+// How it is built: the drive is a row of rigiddynamics' own solver (World.setJointDrive), a spring in each
+// parent's frame with a torque cap, solved with the joints and contacts, so a driven body stands (14 joints each
+// carrying what is above it). The swing ranges are the solver's own elliptical swing limit (World.setSwingEllipse,
+// four quarter-axes as Jolt's SwingTwistConstraint), a row solved with the contacts. The get-up clips are keyframed
+// from joint angles in getup.cone and baked, every frame lowered to the floor by the lowest point of the body
+// shapes. (Compound bodies, a forearm with a hand box, rest as still as a box now: see rigidcollide's face
+// contacts.)

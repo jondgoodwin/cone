@@ -31,32 +31,43 @@
 // bodies in one world step the pieces themselves: 'refresh', 'apply', and the
 // soft body's own 'nextSubstep', with one 'world.step' per substep.
 
-// A prim of a body's shape in the shape's own frame
+/// A prim of a body's shape in the shape's own frame.
 pub struct ShapePart {
+  /// The prim's kind: `KSphere`, `KBox` or `KCapsule` of rigidcollide, or any other kind, which makes no collider.
   pub kind: i32;
-  pub xf: Rigid;        // the prim's place in the shape (identity for a single prim)
+  /// The prim's place in the shape (identity for a single prim).
+  pub xf: Rigid;
+  /// The radius of a sphere or capsule, in metres.
   pub radius: f32;
+  /// The half-extents of a box, in metres; for a capsule, `half.y` is half its length.
   pub half: Vec3;
 }
 
-// A rigid body of the world, its Coupled in the soft body, and its shapes' colliders
+/// A rigid body of the world, its Coupled in the soft body, and its shapes' colliders.
 pub struct BodyLink {
+  /// The rigid body of the world.
   pub rigid: BodyId;
+  /// The body's `Coupled` in the soft body.
   pub index: u32;
+  /// The prims of the body's shape: one for a single shape, one for each leaf of a compound.
   pub parts: List[ShapePart];
-  pub colliders: List[u32];   // for each part, its collider's index in the soft body (NO_BODY: none)
+  /// For each part, its collider's index in the soft body (NO_BODY: none).
+  pub colliders: List[u32];
 }
 
+/// Ties one `SoftBody` to the bodies of one `World`, and steps the two together.
 pub struct Coupler {
+  /// The worker threads the soft body's loops run on.
   pub workers: Workers;
+  /// The rigid bodies coupled so far.
   pub links: List[BodyLink];
 
-  // A coupler whose soft body's loops use 'threads' threads in all (1: this one only)
+  /// A coupler whose soft body's loops use 'threads' threads in all (1: this one only).
   pub fn make(threads: u32) Coupler {
     Coupler(Workers.make(threads), List[BodyLink]())
   }
 
-  // The link of rigid body 'rigid', or none
+  /// The link of rigid body 'rigid', or none.
   pub fn find(self: &, rigid: BodyId) Option[usize] {
     var k = 0usize;
     while k < links.len() {
@@ -66,9 +77,9 @@ pub struct Coupler {
     None
   }
 
-  // Couple rigid body 'rigid' to the soft body: its Coupled's index. 'withShape'
-  // makes colliders of its shapes (sphere, box and capsule), so cloth lies on it.
-  // Coupling a body twice answers the first.
+  /// Couple rigid body 'rigid' to the soft body: its Coupled's index. 'withShape'
+  /// makes colliders of its shapes (sphere, box and capsule), so cloth lies on it.
+  /// Coupling a body twice answers the first.
   pub fn couple(self: &uni, soft: &uni SoftBody, world: &World, rigid: BodyId, withShape: bool) u32 {
     match find(rigid) {
       case let Some(k) { return links[k].index; }
@@ -95,15 +106,15 @@ pub struct Coupler {
     index
   }
 
-  // Hold particle 'particle' of the soft body to the point of rigid body 'rigid' that is at world
-  // position 'at' now (coupling the body if it is not yet, without colliders). 'breakForce' (newtons,
-  // negative: never) is the pull at which the particle lets go: a rope tears from its cleat.
+  /// Hold particle 'particle' of the soft body to the point of rigid body 'rigid' that is at world
+  /// position 'at' now (coupling the body if it is not yet, without colliders). 'breakForce' (newtons,
+  /// negative: never) is the pull at which the particle lets go: a rope tears from its cleat.
   pub fn anchor(self: &uni, soft: &uni SoftBody, world: &World, particle: u32, rigid: BodyId, at: Vec3, breakForce: f32) {
     let index = couple(soft, world, rigid, false);
     soft.attachBody(particle, index, at, breakForce);
   }
 
-  // Bring every Coupled and collider up to the world as it is now, and clear the impulses
+  /// Bring every Coupled and collider up to the world as it is now, and clear the impulses.
   pub fn refresh(self: &uni, soft: &uni SoftBody, world: &World) {
     var k = 0usize;
     while k < links.len() {
@@ -114,7 +125,7 @@ pub struct Coupler {
     }
   }
 
-  // Give each rigid body the impulses the soft body gave its Coupled in the last substep
+  /// Give each rigid body the impulses the soft body gave its Coupled in the last substep.
   pub fn apply(self: &uni, soft: &uni SoftBody, world: &uni World) {
     var k = 0usize;
     while k < links.len() {
@@ -134,7 +145,7 @@ pub struct Coupler {
     }
   }
 
-  // One step of 'dt' seconds of the soft body and the world together, in lockstep
+  /// One step of 'dt' seconds of the soft body and the world together, in lockstep.
   pub fn step(self: &uni, soft: &uni SoftBody, world: &uni World, dt: f32, wind: Vec3) {
     soft.beginSteps(&uni workers, dt, wind);
     let h = soft.substepSeconds();

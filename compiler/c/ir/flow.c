@@ -968,10 +968,19 @@ static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *pa
 
     // A recast is its operand under another type name -- an enrichment and its
     // base, which share one representation -- so moving it moves the operand,
-    // and so does a conversion that carries its owner (flowCastCarries)
+    // and so does a conversion that carries its owner (flowCastCarries). Not a
+    // number or a raw pointer cast to a reference ('usize as *T as &uni T'): the
+    // operand is a plain value that is copied, and the one-holder claim begins at
+    // the cast, which whoever writes it vouches for. The walk stops there, so the
+    // number or pointer stays where it was (a global's refusal, a local's 'moved').
     case CastTag:
-        if (flowCastCarries(node))
-            flowMoveSource(((CastNode*)node)->exp, moved, top, parts);
+        if (flowCastCarries(node)) {
+            INode *operand = ((CastNode*)node)->exp;
+            INode *opdcl = iexpGetTypeDcl(operand);
+            if (opdcl->tag == PtrTag || opdcl->tag == IntNbrTag || opdcl->tag == UintNbrTag)
+                break;
+            flowMoveSource(operand, moved, top, parts);
+        }
         break;
 
     // A tuple literal has no storage of its own: its sources are its elements,
