@@ -20,11 +20,14 @@ import os
 import subprocess
 import sys
 
-SHORT = 120.0     # git, nm, vswhere, a version probe: seconds alone, never minutes
+SHORT = 180.0    # git, nm, vswhere, a version probe: seconds alone, never minutes
 LONG = 1800.0     # a compile, a package test, a tool's whole pass
 BUILD = 7200.0    # a compiler or dependency build, or a release step
 # Basis (gate logs in C:\src\zz-cone-module-tools, busy machine): the slowest whole suite run was 3394 s,
 # the slowest test_congo run 1192 s; no single call here is longer than a whole suite, so BUILD is twice it.
+# SHORT: measured alone on 19 Dec: git 0.1-0.4 s, vswhere 0.1 s, vcvars64.bat + set 4.5 s, a powershell probe 2.2 s
+# (the slowest short call); the busy-machine slowdown seen is 16x (27 s to 444 s), so 2.2 s -> 35 s, 4.5 s -> 72 s,
+# and 180 s is over 2x the slowest (72 s).
 
 IS_WINDOWS = os.name == "nt"
 
