@@ -1841,7 +1841,10 @@ def vcvars_capture(vcvars: str) -> dict[str, str] | None:
         stdout, _ = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
         # Our own child and what it started, by the id Popen gave
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
         try:
             proc.communicate(timeout=10)
         except subprocess.TimeoutExpired:
