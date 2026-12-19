@@ -1,0 +1,72 @@
+// THE PROGRAM'S END DOES NOT WAIT LONG FOR A CANCELLED POOL JOB (row 1553, design chat's ruling on #2422).
+// A pool job sleeps 3 s on its thread. It is cancelled while it runs (its group's cancel), and the program ends
+// at once. The end waits for the job's thread to answer only so that the count of awaits pending is right (at
+// most 500 ms; not at all after requestShutdown), so it comes in under 2 s, not after the 3 s.
+
+mod cancelslowend;
+
+import testing use *;
+import thread;
+import time use Duration, Instant;
+import iobuf use IoBuf;
+import iocore use CancelGroup, Lane, Outcome;
+import actors;
+import aio use IoLimits;
+
+let started: Atomic[u32];
+let cancelled: Atomic[u32];
+
+fn @initpure init() {
+  started = Atomic[u32].of(0u32);
+  cancelled = Atomic[u32].of(0u32);
+}
+
+// Says it has started, then sleeps 3 s
+fn slowWork(arg: u64, buf: &mut IoBuf) Outcome {
+  started.add(1u32);
+  thread.sleep(Duration.fromMillis(3000i64));
+  Outcome.Done(0usize)
+}
+
+actor Peer {
+  pub async fn run(self, g: CancelGroup) {
+    let r = await aio.onPoolIn(Lane.general(), &slowWork, 0u64, IoBuf(64usize), IoLimits.within(g));
+  }
+}
+
+actor Canceller {
+  pub async fn run(self, g: CancelGroup) {
+    var waited = 0u32;
+    while started.load() < 1u32 && waited < 500u32 {
+      let z = await aio.sleep(Duration.fromMillis(10i64));
+      waited = waited + 1u32;
+    }
+    g.cancel();
+    cancelled.store(1u32);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let g = CancelGroup.make();
+  {
+    let peer = Peer();
+    peer.run(g);
+    let c = Canceller();
+    c.run(g);
+  }
+  var waited = 0u32;
+  while cancelled.load() == 0u32 && waited < 500u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u32;
+  }
+  // The cancel's signal reaches the job's record
+  thread.sleep(Duration.fromMillis(100i64));
+  let t = Instant.now();
+  finalAll();
+  let tookMs = t.elapsed().nanos() / 1000000i64;
+  expectUInt(u64.from(started.load()), 1u64, "the job ran");
+  expectUInt(u64.from(cancelled.load()), 1u64, "the job was cancelled while it ran");
+  expect(tookMs < 2000i64, "the end came in under 2 s with the job still sleeping (3 s)");
+  done()
+}

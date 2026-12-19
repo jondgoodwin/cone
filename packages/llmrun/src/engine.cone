@@ -526,23 +526,23 @@ pub struct Engine {
     // the scratch
     let c = options.chunk;
     let r0 = addZeroed(device, &uni resident, c * shape.dim);
-    let r1 = addZeroed(device, &mut resident, c * shape.dim);
-    let r2 = addZeroed(device, &mut resident, c * shape.dim);
-    let xn = addZeroed(device, &mut resident, c * shape.dim);
-    let q = addZeroed(device, &mut resident, c * shape.qDim());
-    let qn = addZeroed(device, &mut resident, c * shape.qDim());
-    let kk = addZeroed(device, &mut resident, c * shape.kvDim());
-    let kn = addZeroed(device, &mut resident, c * shape.kvDim());
-    let vv = addZeroed(device, &mut resident, c * shape.kvDim());
-    let att = addZeroed(device, &mut resident, c * shape.qDim());
-    let oo = addZeroed(device, &mut resident, c * shape.dim);
-    let gate = addZeroed(device, &mut resident, c * shape.ffDim);
-    let up = addZeroed(device, &mut resident, c * shape.ffDim);
-    let act = addZeroed(device, &mut resident, c * shape.ffDim);
-    let prod = addZeroed(device, &mut resident, c * shape.ffDim);
-    let down = addZeroed(device, &mut resident, c * shape.dim);
-    let logits = addZeroed(device, &mut resident, shape.vocab);
-    let scores = addZeroed(device, &mut resident, c * shape.nHeads * options.ctx);
+    let r1 = addZeroed(device, &uni resident, c * shape.dim);
+    let r2 = addZeroed(device, &uni resident, c * shape.dim);
+    let xn = addZeroed(device, &uni resident, c * shape.dim);
+    let q = addZeroed(device, &uni resident, c * shape.qDim());
+    let qn = addZeroed(device, &uni resident, c * shape.qDim());
+    let kk = addZeroed(device, &uni resident, c * shape.kvDim());
+    let kn = addZeroed(device, &uni resident, c * shape.kvDim());
+    let vv = addZeroed(device, &uni resident, c * shape.kvDim());
+    let att = addZeroed(device, &uni resident, c * shape.qDim());
+    let oo = addZeroed(device, &uni resident, c * shape.dim);
+    let gate = addZeroed(device, &uni resident, c * shape.ffDim);
+    let up = addZeroed(device, &uni resident, c * shape.ffDim);
+    let act = addZeroed(device, &uni resident, c * shape.ffDim);
+    let prod = addZeroed(device, &uni resident, c * shape.ffDim);
+    let down = addZeroed(device, &uni resident, c * shape.dim);
+    let logits = addZeroed(device, &uni resident, shape.vocab);
+    let scores = addZeroed(device, &uni resident, c * shape.nHeads * options.ctx);
     let freqs = addUploaded(device, &uni resident, floatWords(ropeFrequencies(shape.ropeDim, shape.ropeBase).view()));
     let sc = Scratch(r0, r1, r2, xn, q, qn, kk, kn, vv, att, oo, gate, up, act, prod, down, logits, scores, freqs);
     var k = 0usize;
@@ -571,7 +571,7 @@ pub struct Engine {
   pub fn shape(self: &) &ModelShape { &info.shape }
 
   /// Start a new sequence: the cache is reused from position 0
-  pub fn reset(self: &mut) { pos = 0usize; }
+  pub fn reset(self: &uni) { pos = 0usize; }
 
   /// Go back to an earlier position (the keys and values after it are overwritten by later tokens)
   pub fn rewind(self: &uni, to: usize) { if to < pos { pos = to; } }
@@ -582,7 +582,7 @@ pub struct Engine {
   /// Run `tokens` after the ones already run, in chunks, and answer the logits of the last (vocab f32s; none when
   /// `wantLogits` is false, which skips the output layer). Fails, with the position unchanged, if they would run
   /// past the cache or a token is outside the vocabulary.
-  pub fn feed(self: &mut, device: &uni Device, tokens: &Array[u32], wantLogits: bool) Result[List[f32], LlmError] {
+  pub fn feed(self: &uni, device: &uni Device, tokens: &Array[u32], wantLogits: bool) Result[List[f32], LlmError] {
     if tokens.len == 0usize { return Err[List[f32], LlmError](LlmError(String.from("llmrun: no tokens to run"))); }
     if pos + tokens.len > ctx {
       var m = String.from("llmrun: the context is full (");
@@ -604,7 +604,7 @@ pub struct Engine {
   }
 
   // One job: 'tokens' (at most 'chunk') at positions pos0 .. through every layer
-  fn forward(self: &mut, device: &uni Device, tokens: &Array[u32], pos0: usize, wantLogits: bool) Result[List[f32], LlmError] {
+  fn forward(self: &uni, device: &uni Device, tokens: &Array[u32], pos0: usize, wantLogits: bool) Result[List[f32], LlmError] {
     let s = &info.shape;
     let n = tokens.len;
     let dim = s.dim;
@@ -660,7 +660,7 @@ pub struct Engine {
   // A job over the resident buffers (slot = index; the parameter slab the one after them) that keeps its bind
   // groups for the next: the first from the buffers in 'resident', every later one from the last job's
   // Completion, whose buffers (and bind groups) it takes over, the job's own (the logits' readback) left to be freed
-  fn startJob(self: &mut, device: &uni Device) Job {
+  fn startJob(self: &uni, device: &uni Device) Job {
     match last.pop() {
       case var Some(c) { return c.again(device, u32.from(nres + 1usize)); }
       case is None { }
@@ -683,7 +683,7 @@ pub struct Engine {
 
   // The job is done: the logits read out, and its Completion (the resident buffers, the bind groups) kept for the
   // next job
-  fn finish(self: &mut, done: List[Completion], back: u32, wantLogits: bool, recorded: bool) Result[List[f32], LlmError] {
+  fn finish(self: &uni, done: List[Completion], back: u32, wantLogits: bool, recorded: bool) Result[List[f32], LlmError] {
     var all = done;
     if all.len() != 1usize { return Err[List[f32], LlmError](LlmError(String.from("llmrun: the job gave no completion"))); }
     reusedGroups = reusedGroups + u64.from(all[0usize].reusedGroups());
@@ -707,7 +707,7 @@ fn wref(specs: &List[Spec], i: usize) WRef {
   WRef(s.buf, s.off, s.qtype, s.rows, s.cols)
 }
 
-fn addZeroed(device: &mut Device, resident: &mut List[Buffer], count: usize) u32 {
+fn addZeroed(device: &uni Device, resident: &uni List[Buffer], count: usize) u32 {
   let i = u32.from(resident.len());
   resident.push(zeroed(device, count));
   i
