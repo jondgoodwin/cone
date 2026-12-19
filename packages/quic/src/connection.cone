@@ -110,7 +110,7 @@ pub fn newRetryKey() Option[Array[u8, 32]] {
 pub fn writeRetry(packet: &Array[u8], remoteAddr: &Addr, key: &Array[u8, 32], now: Instant) IoBuf {
   if packet.len == 0usize {return IoBuf();}
   var hd = emptyHd();
-  if ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len) != 0i32 {return IoBuf();}
+  if ngtcp2_accept(&uni hd, &packet[0usize] as *u8, packet.len) != 0i32 {return IoBuf();}
   var scid = randomCid(localIdLen);
   var token = Array[u8, 256]() <- fill 0u8;
   let n = ngtcp2_crypto_generate_retry_token2(&mut token as *u8, key as *u8, 32usize, hd.version,
@@ -132,10 +132,10 @@ pub fn writeRetry(packet: &Array[u8], remoteAddr: &Addr, key: &Array[u8, 32], no
 pub fn checkRetryToken(packet: &Array[u8], remoteAddr: &Addr, key: &Array[u8, 32], now: Instant) RetryCheck {
   if packet.len == 0usize {return RetryCheck.NoToken;}
   var hd = emptyHd();
-  if ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len) != 0i32 {return RetryCheck.NoToken;}
+  if ngtcp2_accept(&uni hd, &packet[0usize] as *u8, packet.len) != 0i32 {return RetryCheck.NoToken;}
   if hd.tokenLen == 0usize {return RetryCheck.NoToken;}
   var odcid = Cid.none();
-  let rv = ngtcp2_crypto_verify_retry_token2(&mut odcid, hd.token, hd.tokenLen, key as *u8, 32usize, hd.version,
+  let rv = ngtcp2_crypto_verify_retry_token2(&uni odcid, hd.token, hd.tokenLen, key as *u8, 32usize, hd.version,
     &remoteAddr.raw as *u8, remoteAddr.size, &hd.dcid, retryTokenLife, tsOf(now));
   if rv != 0i32 {return RetryCheck.Refused;}
   RetryCheck.Valid(OriginalId(odcid.data, odcid.datalen))
@@ -350,7 +350,7 @@ pub struct Connection is Move {
       return Err[Connection, QuicError](tlsError("SSL_new failed"));
     }
     var ossl = null as *u8;
-    if ngtcp2_crypto_ossl_ctx_new(&mut ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_client_session(ssl) != 0i32 {
+    if ngtcp2_crypto_ossl_ctx_new(&uni ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_client_session(ssl) != 0i32 {
       SSL_free(ssl);
       if ossl as usize != 0usize {ngtcp2_crypto_ossl_ctx_del(ossl);}
       boxFree(b);
@@ -372,7 +372,7 @@ pub struct Connection is Move {
     var settings = settingsFor(now, cfg);
     var tp = paramsFor(cfg);
     var conn = null as *u8;
-    let rv = ngtcp2_conn_client_new_versioned(&mut conn, &dcid, &scid, &(*(ps as *PathStorage)).path,
+    let rv = ngtcp2_conn_client_new_versioned(&uni conn, &dcid, &scid, &(*(ps as *PathStorage)).path,
       protoVerV1, callbacksV3, &cb, settingsV3, &settings, transportParamsV1, &tp, null, b);
     if rv != 0i32 {
       SSL_set_ex_data(ssl, appDataSlot, null);
@@ -409,7 +409,7 @@ pub struct Connection is Move {
     if packet.len == 0usize {return Err[Connection, QuicError](QuicError.make(0i32, "an empty packet"));}
     let cfg = ctx.config();
     var hd = emptyHd();
-    let arv = ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len);
+    let arv = ngtcp2_accept(&uni hd, &packet[0usize] as *u8, packet.len);
     if arv != 0i32 {return Err[Connection, QuicError](QuicError.make(arv, "the packet is not a client's first"));}
     let b = boxMake();
     let wire = ctx.alpnBytes().view();
@@ -423,7 +423,7 @@ pub struct Connection is Move {
       return Err[Connection, QuicError](tlsError("SSL_new failed"));
     }
     var ossl = null as *u8;
-    if ngtcp2_crypto_ossl_ctx_new(&mut ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_server_session(ssl) != 0i32 {
+    if ngtcp2_crypto_ossl_ctx_new(&uni ossl, ssl) != 0i32 || ngtcp2_crypto_ossl_configure_server_session(ssl) != 0i32 {
       SSL_free(ssl);
       if ossl as usize != 0usize {ngtcp2_crypto_ossl_ctx_del(ossl);}
       boxFree(b);
@@ -452,7 +452,7 @@ pub struct Connection is Move {
       else {}
     }
     var conn = null as *u8;
-    let rv = ngtcp2_conn_server_new_versioned(&mut conn, &hd.scid, &scid, &(*(ps as *PathStorage)).path,
+    let rv = ngtcp2_conn_server_new_versioned(&uni conn, &hd.scid, &scid, &(*(ps as *PathStorage)).path,
       hd.version, callbacksV3, &cb, settingsV3, &settings, transportParamsV1, &tp, null, b);
     if rv != 0i32 {
       SSL_set_ex_data(ssl, appDataSlot, null);
@@ -611,7 +611,7 @@ pub struct Connection is Move {
   }
 
   /// The same, the bytes copied.
-  pub fn writeBytes(self: &mut, stream: i64, bytes: &Array[u8]) bool {
+  pub fn writeBytes(self: &uni, stream: i64, bytes: &Array[u8]) bool {
     if self.writable(stream) == noStream {return false;}
     var at = 0usize;
     while at < bytes.len {
@@ -747,7 +747,7 @@ pub struct Connection is Move {
   /// The application's code for a bidirectional stream given up because the
   /// pool refused a copy of its bytes (0 until set): RESET_STREAM and
   /// STOP_SENDING carry it, and the owner has Reset and WriteStopped events.
-  pub fn setRefusalCode(self: &mut, code: u64) {refusalCode = code;}
+  pub fn setRefusalCode(self: &uni, code: u64) {refusalCode = code;}
 
   /// How many streams the connection holds: those not yet closed both ways,
   /// or whose bytes are not all released.
@@ -775,7 +775,7 @@ pub struct Connection is Move {
   ///
   /// A packet from the peer carries one of them as its
   /// Destination Connection ID.
-  pub fn localIds(self: &, out: &mut List[u8]) usize {
+  pub fn localIds(self: &, out: &uni List[u8]) usize {
     let n = ngtcp2_conn_get_scid(conn, null);
     if n == 0usize {return 0usize;}
     let ids = libc.malloc(n * mem.sizeof[Cid]()) as *Cid;
@@ -847,7 +847,7 @@ pub struct Connection is Move {
   pub fn alpn(self: &) String {
     var p = null as *u8;
     var n = 0u32;
-    SSL_get0_alpn_selected(ssl, &mut p, &mut n);
+    SSL_get0_alpn_selected(ssl, &uni p, &uni n);
     var out = String();
     if n > 0u32 {out.appendBytes(mem.sliceFromParts(p, usize.from(n)));}
     out
@@ -882,7 +882,7 @@ pub struct Connection is Move {
   /// When the buffer pool refuses the job's buffer (iobuf's tryMake) the
   /// connection ends at once, Overloaded, and the op that goes does nothing
   /// (as tls's verifyOp does)
-  pub fn verifyOp(self: &mut) Op {
+  pub fn verifyOp(self: &uni) Op {
     verifyStage = stageRunning;
     match verifyJob(ssl, host.view()) {
       case var Some(job) {return Op.Call(lane, &tls.verifyWork, if offline {1u64} else {0u64}, job);}
@@ -914,7 +914,7 @@ pub struct Connection is Move {
   /// The OS's verifier, run here: it blocks, perhaps fetching over the
   /// network (unless the Config is offline). For a program with no loop,
   /// and tests.
-  pub fn verifyNow(self: &mut) {
+  pub fn verifyNow(self: &uni) {
     if verifyStage != stageWanted {return;}
     verifyStage = stageRunning;
     var job = match verifyJob(ssl, host.view()) {
@@ -924,7 +924,7 @@ pub struct Connection is Move {
         return;
       }
     };
-    tls.verifyWork(if offline {1u64} else {0u64}, &mut job);
+    tls.verifyWork(if offline {1u64} else {0u64}, &uni job);
     self.verified(if job.len() >= 4usize {readU32(job.base())} else {tls.genericFailure()});
   }
 
@@ -1571,7 +1571,7 @@ fn randomCid(n: usize) Cid {
 fn defaultSettings() Settings {
   var s = Settings(null, 0i32, 0u64, 0u64, null, 0usize, null, 0usize, 0i32, null, 0u64, 0u64,
     0usize, 0u8, 0u64, null, 0usize, null, 0usize, 0u32, 0u8, 0u32, null, 0usize, 0u64, 0u64);
-  ngtcp2_settings_default_versioned(settingsV3, &mut s);
+  ngtcp2_settings_default_versioned(settingsV3, &uni s);
   s
 }
 
@@ -1599,7 +1599,7 @@ fn defaultParams() TransportParams {
     Cid.none(), Cid.none(), Cid.none(), 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
     0u64, 0u64, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, Array[u8, 16]() <- fill 0u8, 0u8,
     VersionInfo(0u32, null, 0usize), 0u8);
-  ngtcp2_transport_params_default_versioned(transportParamsV1, &mut tp);
+  ngtcp2_transport_params_default_versioned(transportParamsV1, &uni tp);
   tp
 }
 
@@ -1761,7 +1761,7 @@ fn @c("coneQuicRand") onRand(dest: *u8, destlen: usize, randCtx: *u8) {
 
 // A new connection ID of this end's, and its stateless reset token: random
 // (stateless reset is not here yet)
-fn @c("coneQuicGetNewConnectionId") onGetNewConnectionId(conn: *u8, cid: &mut Cid, token: *u8,
+fn @c("coneQuicGetNewConnectionId") onGetNewConnectionId(conn: *u8, cid: &uni Cid, token: *u8,
     cidlen: usize, user: *u8) i32 {
   if RAND_bytes(&mut cid.data as *u8, i32.from(cidlen)) != 1i32 {return callbackFailure;}
   cid.datalen = cidlen;
