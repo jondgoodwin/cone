@@ -1,0 +1,24 @@
+// A borrow kept through a trait reference (`&<mut Sink`), which the caller cannot see
+// into: 'Sink.keep' says nothing of keeping its argument, and 'Keeper.keep' keeps it
+// in 'self', so a `Keeper` is not a `Sink` behind a reference.
+//
+// Verdict: refuse, ErrorVtableKeeps at the conversion to `&<mut Sink`.
+// Basis: row 1600 (design chat, 17 Dec 2026): the caller sees only the trait's
+// signature; master accepted this and the program read freed text.
+
+mod lifetime_trait_keeps_local_freed;
+
+import stdio use *;
+import collections use *;
+
+trait Sink { pub fn keep(self: &mut, t: &str); }
+struct Keeper is Sink { pub k: &str; pub fn keep(self: &mut, t: &str) { k = t; } }
+
+fn main() i32 {
+  var k = Keeper(k: "start");
+  var t = String.from("the original text, forty characters long");
+  { let s: &<mut Sink = &mut k; s.keep(t.view()); }  //~ ErrorVtableKeeps "`Keeper.keep` may keep its parameter `t` in `self`"
+  each i in 0..<200 { t.append("more text to force the text to move to a new place"); }
+  print <- "kept: ", k.k, "\n";
+  0i32
+}

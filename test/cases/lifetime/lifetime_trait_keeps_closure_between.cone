@@ -1,0 +1,35 @@
+// A `&<mut Sink` kept in a closure that is lent to another function: the borrow
+// is kept through the trait reference, and the text moves under it.
+//
+// Verdict: refuse, ErrorVtableKeeps where `&mut k` becomes the `&<mut Sink`.
+// Basis: row 1600.
+
+mod lifetime_trait_keeps_closure_between;
+
+import stdio use *;
+import collections use *;
+
+struct Ed {
+  pub text: String;
+  pub fn feed[M: fn(t: &str) u32](self: &uni, m: &uni M) u32 {
+    let a = give(m);
+    each i in 0..<200 { text.append("more text to force the text to move to a new place"); }
+    a
+  }
+  fn give[M: fn(t: &str) u32](self: &uni, m: &uni M) u32 { m(text.view()) }
+}
+trait Sink { pub fn keep(self: &mut, t: &str); }
+struct Keeper is Sink { pub k: &str; pub fn keep(self: &mut, t: &str) { k = t; } }
+
+fn run(s: &<mut Sink) {
+  var m = fn(t: &str) u32 { s.keep(t); 1u32 };
+  var e = Ed(text: String.from("the original text, forty characters long"));
+  e.feed(&uni m);
+}
+
+fn main() i32 {
+  var k = Keeper(k: "start");
+  run(&mut k);  //~ ErrorVtableKeeps "`Keeper.keep` may keep its parameter `t`"
+  print <- "kept: ", k.k, "\n";
+  0i32
+}
