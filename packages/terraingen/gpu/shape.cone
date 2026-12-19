@@ -29,20 +29,31 @@ import libc;
 
 pub const MAX_LAYERS = 4usize;
 
-// One layer of fractal noise. Plain 32-bit fields only (a kernel takes them by value).
+/// One layer of fractal noise. Plain 32-bit fields only (a kernel takes them by value).
 pub struct Layer {
-  pub kind: i32;            // 0 fBm, 1 ridged, 2 billow
-  pub frequency: f32;       // cycles per metre of the first octave
+  /// 0 fBm, 1 ridged, 2 billow.
+  pub kind: i32;
+  /// Cycles per metre of the first octave.
+  pub frequency: f32;
   pub octaves: i32;
-  pub lacunarity: f32;      // frequency step per octave (2)
-  pub gain: f32;            // amplitude step per octave (0.5)
-  pub amplitude: f32;       // this layer's weight in the sum
-  pub seedOffset: u32;      // so two layers never share a lattice
-  pub damp: f32;            // derivative damping (fBm); 0 off
-  pub gate: i32;            // index of the layer whose value gates this one; -1 none
-  pub gateLo: f32;          // the gate's value (-1..1) at which this layer begins to show
-  pub gateHi: f32;          // and is fully shown
-  pub offset: f32;          // added to the layer's normalised value (-1..1 range) before weighting
+  /// Frequency step per octave (2).
+  pub lacunarity: f32;
+  /// Amplitude step per octave (0.5).
+  pub gain: f32;
+  /// This layer's weight in the sum.
+  pub amplitude: f32;
+  /// So two layers never share a lattice.
+  pub seedOffset: u32;
+  /// Derivative damping (fBm); 0 off.
+  pub damp: f32;
+  /// Index of the layer whose value gates this one; -1 none.
+  pub gate: i32;
+  /// The gate's value (-1..1) at which this layer begins to show.
+  pub gateLo: f32;
+  /// And is fully shown.
+  pub gateHi: f32;
+  /// Added to the layer's normalised value (-1..1 range) before weighting.
+  pub offset: f32;
 
   pub fn off() Layer { Layer(0, 1., 0, 2., 0.5, 0., 0u32, 0., -1, 0., 1., 0.) }
 
@@ -57,29 +68,43 @@ pub struct Layer {
   }
 }
 
-// A heightfield recipe. Heights come out in metres: baseHeight + u * heightScale.
+/// A heightfield recipe. Heights come out in metres: baseHeight + u * heightScale.
 pub struct ShapeParams {
   pub seed: u32;
   pub layers: Array[Layer, 4];
-  pub warpStrength: f32;        // metres a point is moved by the warp; 0 off
-  pub warpFrequency: f32;       // cycles per metre of the warp noise
+  /// Metres a point is moved by the warp; 0 off.
+  pub warpStrength: f32;
+  /// Cycles per metre of the warp noise.
+  pub warpFrequency: f32;
   pub warpOctaves: i32;
-  pub baseHeight: f32;          // metres at u = 0
-  pub heightScale: f32;         // metres from u = 0 to u = 1
-  pub power: f32;               // u = u^power; above 1 flattens lowlands and keeps peaks; 1 off
-  pub terraces: f32;            // number of steps over u in [0, 1]; 0 off
-  pub terraceSharp: f32;        // how square the steps are: 1 gentle, 8 cliffs
-  pub terraceMix: f32;          // 0 no terracing .. 1 fully terraced
-  pub plateau: f32;             // u above this is flattened toward it (mesas); 0 off
-  pub plateauSlope: f32;        // the fraction of the excess kept (0 flat top)
-  pub islandRadius: f32;        // metres from the centre where the land has fallen to the floor; 0 off
-  pub islandStart: f32;         // fraction of the radius where the fall begins
+  /// Metres at u = 0.
+  pub baseHeight: f32;
+  /// Metres from u = 0 to u = 1.
+  pub heightScale: f32;
+  /// U = u^power; above 1 flattens lowlands and keeps peaks; 1 off.
+  pub power: f32;
+  /// Number of steps over u in [0, 1]; 0 off.
+  pub terraces: f32;
+  /// How square the steps are: 1 gentle, 8 cliffs.
+  pub terraceSharp: f32;
+  /// 0 no terracing .. 1 fully terraced.
+  pub terraceMix: f32;
+  /// U above this is flattened toward it (mesas); 0 off.
+  pub plateau: f32;
+  /// The fraction of the excess kept (0 flat top).
+  pub plateauSlope: f32;
+  /// Metres from the centre where the land has fallen to the floor; 0 off.
+  pub islandRadius: f32;
+  /// Fraction of the radius where the fall begins.
+  pub islandStart: f32;
   pub centerX: f32;
   pub centerZ: f32;
-  pub contrast: f32;            // stretches the sum about its middle before it is clamped to [0, 1]: 1 keeps
-                               // the amplitudes' own range, 2 or 3 fills [0, 1] the way real noise sums do
+  /// Stretches the sum about its middle before it is clamped to [0, 1]: 1 keeps.
+  pub contrast: f32;
+  /// The amplitudes' own range, 2 or 3 fills [0, 1] the way real noise sums do.
   pub detailAmplitude: f32;     // metres of fBm added after the shaping, so a terrace's flat is not glass
-  pub detailFrequency: f32;     // cycles per metre of that detail
+  /// Cycles per metre of that detail.
+  pub detailFrequency: f32;
 
   pub fn flat() ShapeParams {
     ShapeParams(1u32, [Layer.off(), Layer.off(), Layer.off(), Layer.off()], 0., 0.001, 3, 0., 100., 1., 0., 4., 0.,
@@ -87,7 +112,7 @@ pub struct ShapeParams {
   }
 }
 
-// The grid a field is sampled on: sample (ix, iz) is at (originX + ix * cell, originZ + iz * cell)
+/// The grid a field is sampled on: sample (ix, iz) is at (originX + ix * cell, originZ + iz * cell).
 pub struct Grid {
   pub w: u32;
   pub h: u32;
@@ -229,7 +254,7 @@ fn shaped(p: ShapeParams, u0: f32, x: f32, z: f32) f32 {
   u
 }
 
-// The height in metres at (x, z): the function the kernel and the CPU share
+/// The height in metres at (x, z): the function the kernel and the CPU share.
 pub fn heightAt(p: ShapeParams, x: f32, z: f32) f32 {
   var h = p.baseHeight + shaped(p, rawLevel(p, x, z), x, z) * p.heightScale;
   if p.detailAmplitude > 0. {
@@ -238,8 +263,8 @@ pub fn heightAt(p: ShapeParams, x: f32, z: f32) f32 {
   h
 }
 
-// One sample an invocation, 8 x 8 a workgroup, over the grid. Bindings: 0 the recipe, 1 the grid,
-// 2 the heights it writes (row by row), then the error buffer.
+/// One sample an invocation, 8 x 8 a workgroup, over the grid. Bindings: 0 the recipe, 1 the grid,
+/// 2 the heights it writes (row by row), then the error buffer.
 pub fn @compute(8, 8) generate(inv: Invocation, p: ShapeParams, g: Grid, out: &mut Array[f32]) {
   let ix = inv.globalId[0usize];
   let iz = inv.globalId[1usize];
