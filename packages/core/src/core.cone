@@ -3391,6 +3391,21 @@ pub struct StrChars['a] is Iterator[char] {
       pos = pos + 1usize;
       return Some[char](char.from(u32.from(b0)));
     }
+    // The two common well-formed shapes are decoded as they are checked: a lead
+    // C2..DF with one continuation, and a lead E1..EC or EE..EF with two (the
+    // leads E0 and ED limit their second byte, so they take the general path)
+    let left = b.len - pos;
+    let b1 = if left >= 2usize { b[pos + 1usize] } else { 0u8 };
+    if b0 >= 0xC2u8 && b0 <= 0xDFu8 && strIsCont(b1) {
+      pos = pos + 2usize;
+      return Some[char](char.from(((u32.from(b0) & 0x1Fu32) << 6u32) | (u32.from(b1) & 0x3Fu32)));
+    }
+    if b0 >= 0xE1u8 && b0 <= 0xEFu8 && b0 != 0xEDu8 && left >= 3usize && strIsCont(b1) && strIsCont(b[pos + 2usize]) {
+      let code = ((u32.from(b0) & 0x0Fu32) << 12u32) | ((u32.from(b1) & 0x3Fu32) << 6u32)
+        | (u32.from(b[pos + 2usize]) & 0x3Fu32);
+      pos = pos + 3usize;
+      return Some[char](char.from(code));
+    }
     let width = strCharWidth(b, pos);
     let c = strCharValue(b, pos, width);
     pos = pos + width;
