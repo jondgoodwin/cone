@@ -96,7 +96,7 @@ fn quicEvents(c: &uni H3Conn, now: Instant) bool {
         let sl = slotOf(c, u64.from(x.stream));
         match c.streams.borrowUni(sl) {
           case let Some(s) {
-            dropInbound(c, s);
+            dropInbound(&uni c.q, s);
             if !s.inDone {
               s.inDone = true;
               c.h.handleReset(s.id, x.code, now);
@@ -175,8 +175,8 @@ fn overBudget(c: &uni H3Conn) bool {
   var k = 0usize;
   while k < c.streams.bound() {
     if c.streams.isLive(u32.from(k)) {
-      let s = c.streams.borrowUniAt(u32.from(k)).unwrap();
-      dropInbound(c, s);
+      let s = match c.streams.borrowUniAt(u32.from(k)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      dropInbound(&uni c.q, s);
       s.pendingOut.advance(s.pendingOut.len());
     }
     k = k + 1usize;
@@ -186,11 +186,11 @@ fn overBudget(c: &uni H3Conn) bool {
 
 // What QUIC delivered on a stream and HTTP/3 has not taken, dropped, its
 // credit given back to QUIC
-fn dropInbound(c: &uni H3Conn, s: &uni Strm) {
+fn dropInbound(q: &uni quic.Connection, s: &uni Strm) {
   let n = s.inbound.len();
   if n == 0usize {return;}
   s.inbound.advance(n);
-  c.q.release(i64.from(s.id), n);
+  q.release(i64.from(s.id), n);
 }
 
 // The handshake is done: Connected or Accepted, once
@@ -216,7 +216,7 @@ fn feed(c: &uni H3Conn, now: Instant) bool {
     k = k + 1usize;
     if c.h.isClosed() {return moved;}
     if !c.streams.isLive(cell) {continue;}
-    let s = c.streams.borrowUniAt(cell).unwrap();
+    let s = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     while !s.inDone {
       if s.inbound.len() == 0usize {
         if s.inFin {
@@ -260,17 +260,18 @@ fn feed(c: &uni H3Conn, now: Instant) bool {
 // (a server's H3_REQUEST_REJECTED if the program has not had the request, else
 // H3_INTERNAL_ERROR), what it holds dropped, and its request failed Overloaded
 fn refuseStreamBytes(c: &uni H3Conn, cell: u32, now: Instant) {
-  let s = c.streams.borrowUniAt(cell).unwrap();
+  let s = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
   let had = s.req;
   let code = if !c.server {http3.h3RequestCancelled} else if had {http3.h3InternalError} else {http3.h3RequestRejected};
   c.h.reset(s.id, code);
-  dropInbound(c, s);
+  dropInbound(&uni c.q, s);
   s.inDone = true;
+  let wrote = s.wrote;
   if had {
     let e = HttpError(ErrorKind.Overloaded, 0u16, false,
       String.from("the buffer pool is full (iobuf maxBytes): no buffer for a stream's bytes"), Some[u64](code),
       ErrorScope.Stream);
-    let f = reqFailure(c, s, e);
+    let f = reqFailureW(c, wrote, e);
     answer(c, cell, EventKind.Failed, f, now);
   }
 }
@@ -465,7 +466,7 @@ fn slotOf(c: &H3Conn, stream: u64) RecId {
 fn answer(c: &uni H3Conn, cell: u32, kind: EventKind, f: Failure, now: Instant) {
   let cid = ConnId.none();
   let gen = c.streams.slotAt(cell).gen;
-  let s = c.streams.borrowUniAt(cell).unwrap();
+  let s = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
   if !s.req {return;}
   s.req = false;
   s.wantWritable = false;
@@ -483,9 +484,12 @@ fn answer(c: &uni H3Conn, cell: u32, kind: EventKind, f: Failure, now: Instant) 
 
 // The Failure a request is answered with, from HTTP/3's error (see the
 // package's header, ERRORS AND RETRIES)
-fn reqFailure(c: &H3Conn, s: &Strm, error: HttpError) Failure {
+fn reqFailure(c: &H3Conn, s: &Strm, error: HttpError) Failure {reqFailureW(c, s.wrote, error)}
+
+// (wrote: whether the stream has sent anything; read out, so a caller holding the stream need not pass it)
+fn reqFailureW(c: &H3Conn, wrote: bool, error: HttpError) Failure {
   var e = error;
-  let unsent = !c.server && !s.wrote;
+  let unsent = !c.server && !wrote;
   var stage = Stage.Http;
   if e.scope == ErrorScope.Connection {
     stage = if !c.told && !c.server {Stage.Tls} else {Stage.Closed};
@@ -607,7 +611,7 @@ fn h3Transmits(c: &uni H3Conn, now: Instant) bool {
               s.pendingStop = true;
               s.stopCode = x.code;
             }
-            dropInbound(c, s);
+            dropInbound(&uni c.q, s);
             s.inDone = true;
           }
           else {}
@@ -655,10 +659,11 @@ fn writables(c: &uni H3Conn) {
     let cell = u32.from(k);
     k = k + 1usize;
     if !c.streams.isLive(cell) {continue;}
-    let s = c.streams.borrowUniAt(cell).unwrap();
-    if s.req && s.wantWritable &&
+    let s = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let wants = s.req && s.wantWritable;
+    if wants &&
         c.writeRoomOf(RecId(cell, c.streams.slotAt(cell).gen)) > 0usize {
-      let w = c.streams.borrowUniAt(cell).unwrap();
+      let w = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       w.wantWritable = false;
       let ev = Event.make(EventKind.Writable, w.token, cid, ReqId(cid, cell, c.streams.slotAt(cell).gen), w.id);
       emit(c, ev);
@@ -710,7 +715,7 @@ fn retire(c: &uni H3Conn) {
     let cell = u32.from(k);
     k = k + 1usize;
     if !c.streams.isLive(cell) {continue;}
-    let s = c.streams.borrowUniAt(cell).unwrap();
+    let s = match c.streams.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if s.opened && !s.req && s.inbound.len() == 0usize && !c.q.hasStream(i64.from(s.id)) {
       let id = s.id;
       let removed = c.byId.remove(&id);
@@ -811,7 +816,7 @@ fn openWaiting(c: &uni H3Conn, bidi: bool, now: Instant) {
       case is None[i64] {break;}
     }
     waitPop(c, bidi);
-    let s = c.streams.borrowUni(slot).unwrap();
+    let s = match c.streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if u64.from(qid) != s.id || u64.from(qid) >= c.idLimit {
       // The numbers have parted (or one is past the stream id limit): an internal error, which ends the connection
       c.h.abort(http3.h3InternalError);

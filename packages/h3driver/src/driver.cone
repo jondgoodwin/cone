@@ -257,7 +257,7 @@ pub struct Driver {
       } else if !cancelled {
         st.recvFailed = st.recvFailed + 1u64;
       }
-      let l = listeners.borrowUniAt(cell).unwrap();
+      let l = match listeners.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if !cancelled && lp.isOpen(l.handle) {
         // A receive serves every connection of the listener, so a pool that
         // refuses its buffer (iobuf's tryMake) ends none of them: the receive
@@ -278,7 +278,7 @@ pub struct Driver {
       return true;
     }
     if !conns.isLive(cell) || (u64.from(conns.slotAt(cell).gen) & genMask) != gen {return true;}
-    let c = conns.borrowUniAt(cell).unwrap();
+    let c = match conns.borrowUniAt(cell) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if kind == kRecvC {
       c.recvsOut = c.recvsOut - 1u32;
       let cancelled = comp.status == diagCancelled();
@@ -440,7 +440,7 @@ pub struct Driver {
           }
           r = r + 1u32;
         }
-        conns.borrowUni(s).unwrap().recvsOut = recvDepth;
+        (match conns.borrowUni(s) {case let Some(v) {v} case is None {panic("unwrap of None")}}).recvsOut = recvDepth;
         self.markDirty(s.index);
         return Ok[ConnId, Failure](ConnId(s.index, s.gen));
       }
@@ -540,7 +540,7 @@ pub struct Driver {
   // close (see CONNECTIONS). False for one that has gone
   pub fn close(self: &uni, lp: &uni Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
-    conns.borrowUniAt(conn.index).unwrap().core.goAway();
+    (match conns.borrowUniAt(conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.goAway();
     self.markDirty(conn.index);
     true
   }
@@ -549,7 +549,7 @@ pub struct Driver {
   // sent with H3_NO_ERROR
   pub fn abort(self: &uni, lp: &uni Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
-    let c = conns.borrowUniAt(conn.index).unwrap();
+    let c = match conns.borrowUniAt(conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c.core.h.abort(http3.h3NoError);
     c.core.work = true;
     self.markDirty(conn.index);
@@ -642,7 +642,7 @@ pub struct Driver {
       self.failNow(token, conn, Stage.Closed, ErrorKind.Closed, "the connection is closed, or not a client's");
       return ReqId.none();
     }
-    let cr = conns.borrowUniAt(conn.index).unwrap();
+    let cr = match conns.borrowUniAt(conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !cr.core.canRequest() {
       self.failNow(token, conn, Stage.Closed, ErrorKind.Refused, "the connection takes no more requests (a GOAWAY, or its end)");
       return ReqId.none();
@@ -661,7 +661,7 @@ pub struct Driver {
   pub fn respond(self: &uni, req: ReqId, head: ResponseHead, body: BodyLength,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.respondTo(RecId(req.index, req.gen), head, body, file, line);
+    let ok = (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.respondTo(RecId(req.index, req.gen), head, body, file, line);
     self.markDirty(req.conn.index);
     ok
   }
@@ -670,7 +670,7 @@ pub struct Driver {
   pub fn sendInterim(self: &uni, req: ReqId, head: ResponseHead,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.interimTo(RecId(req.index, req.gen), head, file, line);
+    let ok = (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.interimTo(RecId(req.index, req.gen), head, file, line);
     self.markDirty(req.conn.index);
     ok
   }
@@ -682,7 +682,7 @@ pub struct Driver {
   pub fn sendData(self: &uni, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if !self.strmLive(req) {return None;}
     self.markDirty(req.conn.index);
-    conns.borrowUniAt(req.conn.index).unwrap().core.sendBody(RecId(req.index, req.gen), buf, file, line)
+    (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.sendBody(RecId(req.index, req.gen), buf, file, line)
   }
 
   // The body is whole: the stream's end follows it
@@ -693,7 +693,7 @@ pub struct Driver {
   // The body is whole, these trailer fields follow it, and the stream ends
   pub fn finishWith(self: &uni, req: ReqId, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if !self.strmLive(req) {return;}
-    conns.borrowUniAt(req.conn.index).unwrap().core.finishBody(RecId(req.index, req.gen), trailers, file, line);
+    (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.finishBody(RecId(req.index, req.gen), trailers, file, line);
     self.markDirty(req.conn.index);
   }
 
@@ -701,7 +701,7 @@ pub struct Driver {
   // handed out: HTTP/3 may hand out more (see CREDIT AND MEMORY)
   pub fn release(self: &uni, req: ReqId, n: usize) {
     if !self.connLive(req.conn) {return;}
-    conns.borrowUniAt(req.conn.index).unwrap().core.releaseBody(RecId(req.index, req.gen), n);
+    (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.releaseBody(RecId(req.index, req.gen), n);
     self.markDirty(req.conn.index);
   }
 
@@ -712,7 +712,7 @@ pub struct Driver {
   // read whole already
   pub fn stopBody(self: &uni, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.stopBodyOf(RecId(req.index, req.gen));
+    let ok = (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.stopBodyOf(RecId(req.index, req.gen));
     self.markDirty(req.conn.index);
     ok
   }
@@ -722,7 +722,7 @@ pub struct Driver {
   // has had its final answer
   pub fn cancel(self: &uni, lp: &uni Loop, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.cancelRequest(RecId(req.index, req.gen), Instant.now());
+    let ok = (match conns.borrowUniAt(req.conn.index) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.cancelRequest(RecId(req.index, req.gen), Instant.now());
     self.pull(req.conn.index);
     self.markDirty(req.conn.index);
     ok
@@ -749,7 +749,7 @@ pub struct Driver {
   // ---------------------------------------------------------------------------
 
   fn markDirty(self: &uni, i: u32) {
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.dirty {
       c.dirty = true;
       dirty.push(i);
@@ -767,7 +767,7 @@ pub struct Driver {
   // to the kernel, at most sendDepth in flight (past that the connection's QUIC holds what it has until
   // one is answered: its own retransmission covers a send the kernel drops)
   fn drive(self: &uni, lp: &uni Loop, i: u32, now: Instant, byWake: bool) {
-    let c0 = conns.borrowUniAt(i).unwrap();
+    let c0 = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c0.dirty = false;
     if c0.core.ended {
       if c0.sendsOut == 0u32 {self.free(lp, i);}
@@ -779,7 +779,7 @@ pub struct Driver {
     // BATCHING (SENDS): each datagram is one SendTo now; a batched send (sendmmsg, GSO, USO) would gather
     // the payloads this loop takes from takeDatagram into one operation
     while conns.borrowAt(i).unwrap().sendsOut < sendDepth {
-      let c = conns.borrowUniAt(i).unwrap();
+      let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       match c.core.takeDatagram(now) {
         case var Some(b) {
           let len = b.len();
@@ -798,7 +798,7 @@ pub struct Driver {
         case is None[IoBuf] {break;}
       }
     }
-    conns.borrowUniAt(i).unwrap().core.finishTurn(now);
+    (match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).core.finishTurn(now);
     self.afterTurn(lp, i);
   }
 
@@ -844,7 +844,7 @@ pub struct Driver {
   // connection it is about, and where its other end is
   fn pull(self: &uni, i: u32) {
     let cid = ConnId(i, conns.slotAt(i).gen);
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let n = c.core.takeCounts();
     st.requests = st.requests + n.requests;
     st.accepted = st.accepted + n.accepted;
@@ -877,7 +877,7 @@ pub struct Driver {
   // A server connection's routing keys, read again when its connection IDs
   // have changed (ROUTING)
   fn refreshIds(self: &uni, i: u32) {
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.core.server || c.core.ended {return;}
     let epoch = c.core.idsEpoch();
     if epoch == c.idEpoch {return;}
@@ -939,7 +939,7 @@ pub struct Driver {
       }
       case is None[RecId] {}
     }
-    let l = listeners.borrowUniAt(li).unwrap();
+    let l = match listeners.borrowUniAt(li) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !isInitial(d) || !l.accepting {
       st.unrouted = st.unrouted + 1u64;
       return;
@@ -996,7 +996,7 @@ pub struct Driver {
           handshaking: true));
         handshaking = handshaking + 1u32;
         l.conns = l.conns + 1u32;
-        let c = conns.borrowUni(s).unwrap();
+        let c = match conns.borrowUni(s) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         // The client's own choice of ID first: its Initials carry it until
         // it has the server's
         let previous = routes.insert(key, s);
@@ -1031,7 +1031,7 @@ pub struct Driver {
   // Connection i gives back its handshaking place, if it still holds one:
   // when its handshake is done, or when it goes before that
   fn leaveHandshake(self: &uni, i: u32) {
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = match conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.handshaking {return;}
     c.handshaking = false;
     handshaking = handshaking - 1u32;
