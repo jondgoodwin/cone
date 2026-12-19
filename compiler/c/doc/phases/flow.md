@@ -544,9 +544,9 @@ to the one owner, so these walks, and `blockResultMove` and the path walk's
 or a raw pointer (`usize as *T as &uni T`, `*T as &uni T`): the operand is a plain
 value that is copied, and the one-holder claim begins at the cast, so a global
 `usize` is not "moved out of" and a local one is still readable. Only that walk
-stops; the other `flowCastCarries` callers answer as before (checked: none of them
-reaches a number's or pointer's variable for such a cast with a wrong effect that
-the program shows; see the lane report).
+stops; the other `flowCastCarries` callers (`flowIsLvalRead`, the counts, the path
+walk's `pwValue`) look through such a cast as before, and no program the suite holds
+shows a wrong answer from them.
 
 **A match's binding is the matched value.** `case let Circle(c)` desugars to a
 variable initialized with the matched value converted to its variant (a
