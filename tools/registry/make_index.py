@@ -33,11 +33,13 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "tools" / "congo"))
 import congo  # noqa: E402
+sys.path.insert(0, str(REPO / "tools"))
+from _run import SHORT, run as run_limited  # noqa: E402
 
 
 def git(*args: str, cwd: Path) -> str:
-    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    run = run_limited(["git", *args], SHORT, cwd=cwd, capture_output=True, text=True,
+                      encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     if run.returncode != 0:
         sys.exit(f"make_index: git {' '.join(args)}: {run.stderr.strip() or run.stdout.strip()}")
     return run.stdout.strip()

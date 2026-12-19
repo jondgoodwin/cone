@@ -1,51 +1,59 @@
 // ---- The CPU twin: a kernel run on the CPU, and parity with the GPU ----
 
-// One of a dispatch's buffers as its twin sees it: 32-bit words, read as
-// u32s, i32s or f32s (their bits), as atomics of u32 or i32 (core's
-// Atomic, four bytes, its number and nothing more, as on the GPU), or as one
-// struct, as the GPU's kernel binds the same buffer. Plain data, copied
-// freely: a view of words the twin
-// runner owns, valid for the run, the CPU's counterpart of a binding. Its
-// first two fields are laid out as a slice is (a pointer, then a count of
-// elements), which a direct twin's slice parameter is read from.
+/// One of a dispatch's buffers as its twin sees it: 32-bit words, read as
+/// u32s, i32s or f32s (their bits), as atomics of u32 or i32 (core's
+/// Atomic, four bytes, its number and nothing more, as on the GPU), or as one
+/// struct, as the GPU's kernel binds the same buffer.
+///
+/// Plain data, copied freely: a view of words the twin runner owns, valid for the run, the CPU's
+/// counterpart of a binding. Its first two fields are laid out as a slice is (a pointer, then a
+/// count of elements), which a direct twin's slice parameter is read from.
 pub struct Words {
   ptr: *u32;
   elems: usize;                 // a slice binding's elements (its words for a struct)
-  pub len: usize;               // its words
+  /// Its words.
+  pub len: usize;
   slice: bool;                  // bound as a slice, as the kernel's SPIR-V says
 
+  /// The words as `u32`s.
   pub fn u32s(self) &Array[u32] { mem.sliceFromParts[u32](ptr, len) }
+  /// The words as writable `u32`s.
   pub fn u32sMut(self) &mut Array[u32] { mem.sliceFromPartsMut[u32](ptr, len) }
+  /// The words as `i32`s.
   pub fn i32s(self) &Array[i32] { mem.sliceFromParts[i32](ptr as *i32, len) }
+  /// The words as writable `i32`s.
   pub fn i32sMut(self) &mut Array[i32] { mem.sliceFromPartsMut[i32](ptr as *i32, len) }
+  /// The words as `f32`s.
   pub fn f32s(self) &Array[f32] { mem.sliceFromParts[f32](ptr as *f32, len) }
+  /// The words as writable `f32`s.
   pub fn f32sMut(self) &mut Array[f32] { mem.sliceFromPartsMut[f32](ptr as *f32, len) }
-  // As '&mut Array[Atomic[u32]]' or '&mut Array[Atomic[i32]]', what a kernel declares
-  // for a counter or slots its invocations claim ('count[0usize].add(1u32)')
+  /// As `&mut Array[Atomic[u32]]` or `&mut Array[Atomic[i32]]`, what a kernel declares
+  /// for a counter or slots its invocations claim (`count[0usize].add(1u32)`).
   pub fn atomicU32s(self) &mut Array[Atomic[u32]] { mem.sliceFromPartsMut[Atomic[u32]](ptr as *Atomic[u32], len) }
+  /// The words as atomic `i32`s; see `atomicU32s`.
   pub fn atomicI32s(self) &mut Array[Atomic[i32]] { mem.sliceFromPartsMut[Atomic[i32]](ptr as *Atomic[i32], len) }
 
-  // Its first words as a T (a by-value struct parameter)
+  /// Its first words as a T (a by-value struct parameter).
   pub fn value[T](self) T { mem.readRaw[T](ptr as *T) }
 }
 
-// The most invocations a workgroup whose twin runs them together may have,
-// each on a thread of its own: WebGPU's maxComputeInvocationsPerWorkgroup
+/// The most invocations a workgroup whose twin runs them together may have,
+/// each on a thread of its own: WebGPU's maxComputeInvocationsPerWorkgroup.
 pub const MAX_TOGETHER_INVOCATIONS = 256u32;
 
-// Run 'kernel''s CPU twin over 'buffers' (binding i the words of
-// 'buffers[i]', which it reads and writes in place) as a dispatch of 'x' by
-// 'y' by 'z' workgroups would: once for each invocation, workgroup by
-// workgroup (x fastest). A kernel without barriers runs invocation by
-// invocation within a workgroup (x fastest), on this thread, in that fixed
-// order; a kernel with them ('kernel.together') runs each workgroup's
-// invocations together, one thread each, meeting at every barrier (see
-// 'runTogether'). A direct twin ('setTwin1' to 'setTwin7') is given each
-// slice binding as a slice of as many elements as the buffer holds, as the
-// GPU's kernel sees it, and each struct binding's struct. False, and nothing
-// run, if the kernel has no twin, the buffers are not one for each binding,
-// a direct twin's struct is larger than its buffer, or a kernel with
-// barriers has a workgroup of more than MAX_TOGETHER_INVOCATIONS.
+/// Run the CPU twin of `kernel` over `buffers` (binding i the words of
+/// `buffers[i]`, which it reads and writes in place) as a dispatch of `x` by
+/// `y` by `z` workgroups would: once for each invocation, workgroup by
+/// workgroup (x fastest).
+///
+/// A kernel without barriers runs invocation by invocation within a workgroup (x fastest), on this
+/// thread, in that fixed order; a kernel with them (`kernel.together`) runs each workgroup's
+/// invocations together, one thread each, meeting at every barrier (see `runTogether`). A direct
+/// twin (`setTwin1` to `setTwin7`) is given each slice binding as a slice of as many elements as
+/// the buffer holds, as the GPU's kernel sees it, and each struct binding's struct. False, and
+/// nothing run, if the kernel has no twin, the buffers are not one for each binding, a direct
+/// twin's struct is larger than its buffer, or a kernel with barriers has a workgroup of more than
+/// MAX_TOGETHER_INVOCATIONS.
 pub fn runTwin(kernel: &Kernel, buffers: &uni List[List[u32]], x: u32, y: u32 = 1u32, z: u32 = 1u32) bool {
   if !kernel.hasTwin || buffers.len() != usize.from(kernel.bindings) {
     fail("runTwin: the kernel has no twin, or the buffers are not one for each binding");
@@ -61,10 +69,12 @@ pub fn runTwin(kernel: &Kernel, buffers: &uni List[List[u32]], x: u32, y: u32 = 
   runOver(kernel, words.view(), x, y, z)
 }
 
-// The same over the words of 'store' in the slots 'slots' (binding i the
-// words of 'store[slots[i]]'), worked on in place: a plan's passes over one
-// store of words. False, and nothing run, as for runTwin, and also if a slot
-// is not one of the store's or two bindings name the same slot.
+/// The same over the words of `store` in the slots `slots` (binding i the
+/// words of `store[slots[i]]`), worked on in place: a plan's passes over one
+/// store of words.
+///
+/// False, and nothing run, as for runTwin, and also if a slot is not one of the store's or two
+/// bindings name the same slot.
 pub fn runTwinIn(kernel: &Kernel, store: &uni List[List[u32]], slots: &Array[u32], x: u32, y: u32 = 1u32,
     z: u32 = 1u32) bool {
   if !kernel.hasTwin || slots.len != usize.from(kernel.bindings) {
@@ -349,25 +359,33 @@ struct LanePool {
   }
 }
 
-// How a kernel's GPU run and its CPU twin compared: every word of every
-// buffer the kernel writes (READ_WRITE), bit for bit
+/// How a kernel's GPU run and its CPU twin compared: every word of every
+/// buffer the kernel writes (READ_WRITE), bit for bit.
 pub struct Parity {
-  pub ran: bool;                // both ran
-  pub compared: u64;            // words compared
-  pub mismatched: u64;          // words that differ
-  pub firstBinding: u32;        // the first that differs: its binding and index,
+  /// Both ran.
+  pub ran: bool;
+  /// Words compared.
+  pub compared: u64;
+  /// Words that differ.
+  pub mismatched: u64;
+  /// The first that differs: its binding and index.
+  pub firstBinding: u32;
+  /// The index of the first word that differs, within its binding.
   pub firstIndex: u64;
-  pub gpuWord: u32;             // and the two words
+  /// And the two words.
+  pub gpuWord: u32;
+  /// The CPU twin's word at that place.
   pub cpuWord: u32;
 
-  // Whether the two agree, every bit of every word written
+  /// Whether the two agree, every bit of every word written.
   pub fn exact(self: &) bool { ran && mismatched == 0u64 && compared > 0u64 }
 }
 
-// Run 'kernel' on the GPU and its CPU twin on the CPU, each over its own
-// copy of 'buffers' (binding i starting as 'buffers[i]'), in 'x' by 'y' by
-// 'z' workgroups, and compare what each wrote, bit for bit. It waits for the
-// GPU (ending the device's frame): for tests and tools.
+/// Run `kernel` on the GPU and its CPU twin on the CPU, each over its own
+/// copy of `buffers` (binding i starting as `buffers[i]`), in `x` by `y` by
+/// `z` workgroups, and compare what each wrote, bit for bit.
+///
+/// It waits for the GPU (ending the device's frame): for tests and tools.
 pub fn checkParity(device: &uni Device, kernel: &Kernel, buffers: &List[List[u32]], x: u32, y: u32 = 1u32,
     z: u32 = 1u32) Parity {
   var result = Parity(false, 0u64, 0u64, 0u32, 0u64, 0u32, 0u32);
