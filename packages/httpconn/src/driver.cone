@@ -284,14 +284,14 @@ pub struct Driver {
   // not made through a borrow of the pool, which the call might reshape: the layer is taken
   // out of its cell, called as a local, and put back. Nothing runs between the pair
   fn takeLayer(self: &uni, i: u32) Uni[Layer] {
-    match self.conns.borrowUniAt(i).unwrap().layer.take() {
+    match (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).layer.take() {
       case var Some(l) {l}
       else {panic("httpconn: a connection's layer is out for a call", srcFile(), srcLine())}
     }
   }
 
   fn putLayer(self: &uni, i: u32, l: Uni[Layer]) {
-    self.conns.borrowUniAt(i).unwrap().layer = Some[Uni[Layer]](l);
+    (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).layer = Some[Uni[Layer]](l);
   }
 
   // Live, and open: the check after a call that may have closed the connection
@@ -342,7 +342,7 @@ pub struct Driver {
   // A new connection: its cell
   fn newConn(self: &uni, server: bool, layer: Uni[Layer], sink: Sink, now: Instant) u32 {
     let h = conns.add(self.makeConn(server, layer, sink, now));
-    (conns.borrowUniAt(h.index).unwrap()).gen = h.gen;
+    ((match conns.borrowUniAt(h.index) {case let Some(v) {v} case is None {panic("unwrap of None")}})).gen = h.gen;
     liveConns = liveConns + 1u32;
     h.index
   }
@@ -361,14 +361,14 @@ pub struct Driver {
   }
 
   fn finished(self: &uni, ri: u32) {
-    let r = self.reqs.borrowUniAt(ri).unwrap();
-    let c = self.conns.borrowUniAt(r.conn).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let c = match self.conns.borrowUniAt(r.conn) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     finishedOf(c, r, ri);
   }
 
   fn markDirty(self: &uni, i: u32) {
     if !self.connLive(i) {return;}
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.dirty {
       c.dirty = true;
       dirty.push(i);
@@ -424,8 +424,12 @@ pub struct Driver {
     lp.poll(limit, &uni cs);
     var k = 0usize;
     while k < cs.len() {
-      let c = &uni cs[k];
-      if !self.complete(lp, c) {st.unclaimed = st.unclaimed + 1u64;}
+      match cs.getUni(k) {
+        case let Some(c) {
+          if !self.complete(lp, c) {st.unclaimed = st.unclaimed + 1u64;}
+        }
+        case is None {}
+      }
       k = k + 1usize;
     }
     cs.clear();
@@ -638,7 +642,7 @@ pub struct Driver {
   fn events(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     while true {
       // taken again each turn: finishReq and answerAll below change the pools
-      let c = self.conns.borrowUniAt(i).unwrap();
+      let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if c.state != cOpen {return;}
       match c.core.pollEvent() {
         case is NeedData {return;}
@@ -649,14 +653,14 @@ pub struct Driver {
           let head, body = q.(head, body);
           if c.current != noEntry {
             let old = c.current;
-            toFlushingOf(c, self.reqs.borrowUniAt(old).unwrap(), old);
+            toFlushingOf(c, (match self.reqs.borrowUniAt(old) {case let Some(v) {v} case is None {panic("unwrap of None")}}), old);
           }
           let ri = newReqIn(&uni reqs);
-          let r = self.reqs.borrowUniAt(ri).unwrap();
+          let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           r.server = true;
           r.conn = i;
           r.connGen = c.gen;
-          r.sink = copySink(&uni c.sink);
+          r.sink = copySink(&c.sink);
           r.isHead = head.method == Method.Head;
           r.body = body;
           r.timing.submitted = now;
@@ -671,7 +675,7 @@ pub struct Driver {
         case let Response(p) {
           if c.current != noEntry {
             let head, body = p.(head, body);
-            let r = self.reqs.borrowUniAt(c.current).unwrap();
+            let r = match self.reqs.borrowUniAt(c.current) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             r.gotResponse = true;
             r.timing.firstByte = now;
             var ev = Event.make(EventKind.Response, r.sink.token, connIdFrom(i, c), reqIdFrom(c.current, r));
@@ -682,7 +686,7 @@ pub struct Driver {
         }
         case let Interim(p) {
           if c.current != noEntry {
-            let r = self.reqs.borrowUniAt(c.current).unwrap();
+            let r = match self.reqs.borrowUniAt(c.current) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             r.gotResponse = true;
             var ev = Event.make(EventKind.Interim, r.sink.token, connIdFrom(i, c), reqIdFrom(c.current, r));
             ev.response = p.(head);
@@ -692,7 +696,7 @@ pub struct Driver {
         case let Data(d) {
           let n = d.buf.len();
           if c.current != noEntry {
-            let r = self.reqs.borrowUniAt(c.current).unwrap();
+            let r = match self.reqs.borrowUniAt(c.current) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             var ev = Event.make(EventKind.Data, r.sink.token, connIdFrom(i, c), reqIdFrom(c.current, r));
             ev.buf = d.(buf);
             emitEvent(&uni st, &uni ready, ev);
@@ -703,7 +707,7 @@ pub struct Driver {
         case let End(e) {
           if c.current != noEntry {
             let ri = c.current;
-            let r = self.reqs.borrowUniAt(ri).unwrap();
+            let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             r.readDone = true;
             var ev = Event.make(EventKind.End, r.sink.token, connIdFrom(i, c), reqIdFrom(ri, r));
             ev.trailers = e.(trailers);
@@ -731,7 +735,7 @@ pub struct Driver {
   // A server's request answered whole and read whole: done once its bytes
   // have gone
   fn toFlushing(self: &uni, i: u32, ri: u32) {
-    toFlushingOf(self.conns.borrowUniAt(i).unwrap(), self.reqs.borrowUniAt(ri).unwrap(), ri);
+    toFlushingOf((match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}), (match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}}), ri);
   }
 
   // ---------------------------------------------------------------------------
@@ -781,7 +785,7 @@ pub struct Driver {
   // A client's HTTP/2 connection whose peer's stream limit has changed since the program was told: a Settings
   // event, so a waiting request can go out on it (or stop going)
   fn noteLimit(self: &uni, i: u32) {
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.server {return;}
     let now = match &c.h2 {
       case let &Some(h) {h.peerMaxConcurrentStreams()}
@@ -795,11 +799,16 @@ pub struct Driver {
   // The HTTP/2 core's events, to their sinks: each names its stream, whose
   // request the event is about (0: the whole connection)
   fn events2(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
-    let c = self.conns.borrowUniAt(i).unwrap();
-    while c.state == cOpen {
-      let ev2 = match &uni c.h2 {
-        case var &uni Some(h) {h.pollEvent()}
-        else {return;}
+    // The connection's entry is borrowed again for each event, so that the
+    // driver's methods may be called once an event's last use of it is over
+    while true {
+      let ev2 = {
+        let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+        if c.state != cOpen {return;}
+        match &uni c.h2 {
+          case var &uni Some(h) {h.pollEvent()}
+          else {return;}
+        }
       };
       match ev2 {
         case is NeedData {
@@ -810,12 +819,13 @@ pub struct Driver {
         case let Request(q) {
           // A server's request: its record, and the program told
           let stream, head, body = q.(stream, head, body);
-          let ri = self.newReq();
-          let r = self.reqs.borrowUniAt(ri).unwrap();
+          let ri = newReqIn(&uni reqs);
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+          let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           r.server = true;
           r.conn = i;
           r.connGen = c.gen;
-          r.sink = copySink(&uni c.sink);
+          r.sink = copySink(&c.sink);
           r.isHead = head.method == Method.Head;
           r.body = body;
           r.stream = stream;
@@ -825,81 +835,91 @@ pub struct Driver {
           let was = c.streams.insert(stream, ri);
           c.lastActive = now;
           st.requests = st.requests + 1u64;
-          var ev = Event.make(EventKind.Request, r.sink.token, self.connIdOf(i), self.reqIdOf(ri));
+          var ev = Event.make(EventKind.Request, r.sink.token, connIdFrom(i, c), reqIdFrom(ri, r));
           ev.stream = stream;
           ev.request = head;
           ev.body = body;
-          self.emit(ev);
+          emitEvent(&uni st, &uni ready, ev);
         }
         case let Response(p) {
           let stream, head, body = p.(stream, head, body);
-          let ri = self.reqOfStream(i, stream);
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+          let ri = c.streams.getCopy(&stream) || noEntry;
           if ri != noEntry {
-            let r = self.reqs.borrowUniAt(ri).unwrap();
+            let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             r.gotResponse = true;
             r.timing.firstByte = now;
-            var ev = Event.make(EventKind.Response, r.sink.token, self.connIdOf(i), self.reqIdOf(ri));
+            var ev = Event.make(EventKind.Response, r.sink.token, connIdFrom(i, c), reqIdFrom(ri, r));
             ev.stream = stream;
             ev.response = head;
             ev.body = body;
-            self.emit(ev);
+            emitEvent(&uni st, &uni ready, ev);
           }
         }
         case let Interim(p) {
           let stream, head = p.(stream, head);
-          let ri = self.reqOfStream(i, stream);
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+          let ri = c.streams.getCopy(&stream) || noEntry;
           if ri != noEntry {
-            let r = self.reqs.borrowUniAt(ri).unwrap();
+            let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
             r.gotResponse = true;
-            var ev = Event.make(EventKind.Interim, r.sink.token, self.connIdOf(i), self.reqIdOf(ri));
+            var ev = Event.make(EventKind.Interim, r.sink.token, connIdFrom(i, c), reqIdFrom(ri, r));
             ev.stream = stream;
             ev.response = head;
-            self.emit(ev);
+            emitEvent(&uni st, &uni ready, ev);
           }
         }
         case let Data(d) {
           let stream, buf = d.(stream, buf);
           let n = buf.len();
-          let ri = self.reqOfStream(i, stream);
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+          let ri = c.streams.getCopy(&stream) || noEntry;
           if ri != noEntry {
-            let r = self.reqs.borrowUniAt(ri).unwrap();
-            var ev = Event.make(EventKind.Data, r.sink.token, self.connIdOf(i), self.reqIdOf(ri));
+            let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+            var ev = Event.make(EventKind.Data, r.sink.token, connIdFrom(i, c), reqIdFrom(ri, r));
             ev.stream = stream;
             ev.buf = buf;
-            self.emit(ev);
+            emitEvent(&uni st, &uni ready, ev);
           } else {
             coreRelease(c, stream, n);
           }
         }
         case let End(e) {
           let stream, trailers = e.(stream, trailers);
-          let ri = self.reqOfStream(i, stream);
-          if ri != noEntry {
-            let r = self.reqs.borrowUniAt(ri).unwrap();
-            r.readDone = true;
-            var ev = Event.make(EventKind.End, r.sink.token, self.connIdOf(i), self.reqIdOf(ri));
-            ev.stream = stream;
-            ev.trailers = trailers;
-            self.emit(ev);
-            if !c.server {
-              // The response is whole. A body still being sent is not
-              // wanted: its stream is reset (CANCEL), as HTTP/1.1 would
-              // close the connection
-              if !r.finished {
-                cancel2(c, stream);
+          var done = false;
+          var ri = noEntry;
+          {
+            let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+            ri = c.streams.getCopy(&stream) || noEntry;
+            if ri != noEntry {
+              let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+              r.readDone = true;
+              var ev = Event.make(EventKind.End, r.sink.token, connIdFrom(i, c), reqIdFrom(ri, r));
+              ev.stream = stream;
+              ev.trailers = trailers;
+              emitEvent(&uni st, &uni ready, ev);
+              if !c.server {
+                // The response is whole. A body still being sent is not
+                // wanted: its stream is reset (CANCEL), as HTTP/1.1 would
+                // close the connection
+                if !r.finished {
+                  cancel2(c, stream);
+                }
+                done = true;
+              } else if r.finished {
+                toFlushingOf(c, r, ri);
               }
-              self.finishReq(lp, ri, endDone, None);
-            } else if r.finished {
-              self.toFlushing(i, ri);
             }
           }
+          if done {self.finishReq(lp, ri, endDone, None);}
         }
         case let Reset(x) {
           // One stream ended: its request alone fails (Reset; Refused when
           // the peer did not process it -- REFUSED_STREAM before a response,
           // or above a GOAWAY's last stream -- which is safe to retry)
           let stream, error = x.(stream, error);
-          let ri = self.reqOfStream(i, stream);
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+          let ri = c.streams.getCopy(&stream) || noEntry;
           if ri != noEntry {
             let r = self.reqs.borrowAt(ri).unwrap();
             var f = Failure(Stage.Http, 0u32, error, false);
@@ -911,6 +931,7 @@ pub struct Driver {
           // No new streams on this connection: those above the GOAWAY's last
           // stream were refused by the core (Reset events, above); the
           // requests still in the driver's queue are refused too, never sent
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           c.goAway = true;
           self.refuseWaiting2(lp, i, u64.from(g.code.value()));
         }
@@ -919,19 +940,19 @@ pub struct Driver {
           // A connection error: the core told each stream (Reset events,
           // above); what is left is answered, and the connection closes
           // once the core's GOAWAY has gone
+          let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
           c.failure = Some[Failure](Failure(Stage.Http, 0u32, f.(error), false));
           self.answerAll(lp, i, false);
         }
       }
     }
   }
-
   // The requests still in an HTTP/2 connection's queue, refused: never sent,
   // safe to send again elsewhere
   fn refuseWaiting2(self: &uni, lp: &uni Loop, i: u32, code: u64) {
     while true {
       // taken again each turn: finishReq changes the pools
-      let c = self.conns.borrowUniAt(i).unwrap();
+      let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       let ri = match c.waiting.popFront() {
         case var Some(w) {w.req}
         else {break;}
@@ -951,10 +972,10 @@ pub struct Driver {
     var k = 0usize;
     while true {
       // taken again each turn: finishReq changes the pools
-      let c = self.conns.borrowUniAt(i).unwrap();
+      let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if k >= c.flushing.len() {break;}
       let ri = *c.flushing[k];
-      let r = self.reqs.borrowUniAt(ri).unwrap();
+      let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if !r.marked && c.allTaken {
         if sendEnded2(c, r.stream) {
           r.marked = true;
@@ -973,11 +994,11 @@ pub struct Driver {
 
   // Requests waiting to send a body hear when their stream may again
   fn writable2(self: &uni, i: u32) {
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     var k = 0usize;
     while k < c.writers.len() {
       let ri = *c.writers[k];
-      let r = self.reqs.borrowUniAt(ri).unwrap();
+      let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if !r.wantWritable || r.finished {
         c.writers.remove(k);
         continue;
@@ -1016,24 +1037,31 @@ pub struct Driver {
   // Answer every request on an HTTP/2 connection i (see answerAll): a
   // server's whose last bytes have gone is Done
   fn answerAll2(self: &uni, lp: &uni Loop, i: u32, cancelAll: bool) {
-    let c = self.conns.borrowUniAt(i).unwrap();
     var all = List[u32]();
     {
+      let c = self.conns.borrowAt(i).unwrap();
       each ri in c.streams.values() {all.push(*ri);}
     }
     var k = 0usize;
     while k < all.len() {
       let ri = *all[k];
-      let r = self.reqs.borrowAt(ri).unwrap();
+      let sentDone = {
+        let c = self.conns.borrowAt(i).unwrap();
+        let r = self.reqs.borrowAt(ri).unwrap();
+        r.marked && c.sentSeq >= r.flushAt
+      };
       if cancelAll {self.finishReq(lp, ri, endCancelled, None);}
-      else if r.marked && c.sentSeq >= r.flushAt {self.finishReq(lp, ri, endDone, None);}
+      else if sentDone {self.finishReq(lp, ri, endDone, None);}
       else {self.finishReq(lp, ri, endFailed, Some[Failure](self.failureFor(i, ri, false)));}
       k = k + 1usize;
     }
     while true {
-      let ri = match c.waiting.popFront() {
-        case var Some(w) {w.req}
-        else {break;}
+      let ri = {
+        let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+        match c.waiting.popFront() {
+          case var Some(w) {w.req}
+          else {break;}
+        }
       };
       if cancelAll {self.finishReq(lp, ri, endCancelled, None);}
       else {self.finishReq(lp, ri, endFailed, Some[Failure](self.failureFor(i, ri, true)));}
@@ -1111,7 +1139,7 @@ pub struct Driver {
     if c0.flushing.len() == 0usize || !flushedOf(c0) {return;}
     while true {
       // taken again each turn: finishReq changes the pools
-      let c = self.conns.borrowUniAt(i).unwrap();
+      let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if c.flushing.len() == 0usize {break;}
       let ri = *c.flushing[0usize];
       c.flushing.remove(0usize);
@@ -1124,9 +1152,9 @@ pub struct Driver {
 
   // A request waiting to send its body hears when it may
   fn writable(self: &uni, i: u32) {
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.current == noEntry {return;}
-    let r = self.reqs.borrowUniAt(c.current).unwrap();
+    let r = match self.reqs.borrowUniAt(c.current) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !r.wantWritable || r.finished {return;}
     if c.core.writeRoom() < cfg.protocol.writeWatermark / 2usize {return;}
     r.wantWritable = false;
@@ -1138,7 +1166,7 @@ pub struct Driver {
   // needed is left to fire (the core finds nothing due, and the next is
   // armed then), so a deadline pushed back by every arrival costs nothing
   fn armTimer(self: &uni, lp: &uni Loop, i: u32) {
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     var t = if lay(c).isOpen() {forever()} else {c.openBy};
     match coreTimeout(c) {
       case let Some(at) {if at < t {t = at;}}
@@ -1152,7 +1180,7 @@ pub struct Driver {
       if !c.timer.isNone() {lp.cancel(c.timer);}
       let gen = c.gen;
       let tm = lp.after(t, Target.Here(self.tok(kTimer, i, gen)));
-      let c2 = self.conns.borrowUniAt(i).unwrap();
+      let c2 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       c2.timer = tm;
       c2.timerAt = t;
     }
@@ -1239,7 +1267,7 @@ pub struct Driver {
     }
     // Requests still waiting can no longer be sent on it
     self.answerAll(lp, i, false);
-    let c2 = self.conns.borrowUniAt(i).unwrap();
+    let c2 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c2.eof {
       self.closeNow(lp, i, false, false);
       return;
@@ -1250,7 +1278,7 @@ pub struct Driver {
     if !c2.timer.isNone() {lp.cancel(c2.timer);}
     let gen = c2.gen;
     let tm = lp.after(now + cfg.lingerTimeout, Target.Here(self.tok(kTimer, i, gen)));
-    let c3 = self.conns.borrowUniAt(i).unwrap();
+    let c3 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c3.timer = tm;
     c3.timerAt = now + cfg.lingerTimeout;
     self.lingerRecv(lp, i);
@@ -1286,7 +1314,7 @@ pub struct Driver {
   // Request ri's one final answer: sent to its sink, and the request freed
   fn finishReq(self: &uni, lp: &uni Loop, ri: u32, how: u32, failure: Option[Failure]) {
     if !self.reqLive(ri) {return;}
-    let r = self.reqs.borrowUniAt(ri).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !r.watch.isNone() {
       lp.cancel(r.watch);
       r.watch = OpId.none();
@@ -1316,7 +1344,7 @@ pub struct Driver {
     // An HTTP/2 request leaves its connection's tables
     if r.stream != 0u32 {
       if connIsIn(&conns, r.conn, r.connGen) {
-        let c = self.conns.borrowUniAt(r.conn).unwrap();
+        let c = match self.conns.borrowUniAt(r.conn) {case let Some(v) {v} case is None {panic("unwrap of None")}};
         let gone = c.streams.remove(&r.stream);
         removeValue(&uni c.writers, ri);
         removeValue(&uni c.flushing, ri);
@@ -1358,37 +1386,55 @@ pub struct Driver {
   // Answer every request on connection i: Cancelled when cancelAll; else a
   // server's answered and sent whole is Done, any other Failed
   fn answerAll(self: &uni, lp: &uni Loop, i: u32, cancelAll: bool) {
-    let c = self.conns.borrowUniAt(i).unwrap();
-    if c.isH2 {
+    // The connection's entry is borrowed afresh for each step, so that the
+    // driver's methods may be called with no entry in hand
+    let isH2 = (self.conns.borrowAt(i).unwrap()).isH2;
+    if isH2 {
       self.answerAll2(lp, i, cancelAll);
       return;
     }
     let sent = self.flushed(i);
-    while c.flushing.len() > 0usize {
-      let ri = *c.flushing[0usize];
-      c.flushing.remove(0usize);
+    while true {
+      let ri = {
+        let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+        if c.flushing.len() == 0usize {break;}
+        let first = *c.flushing[0usize];
+        c.flushing.remove(0usize);
+        first
+      };
       if cancelAll {self.finishReq(lp, ri, endCancelled, None);}
       else if sent {self.finishReq(lp, ri, endDone, None);}
       else {self.finishReq(lp, ri, endFailed, Some[Failure](self.failureFor(i, ri, false)));}
     }
-    if c.current != noEntry {
-      let ri = c.current;
+    let cur = {
+      let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      let x = c.current;
       c.current = noEntry;
-      let r = self.reqs.borrowAt(ri).unwrap();
+      x
+    };
+    if cur != noEntry {
+      let ri = cur;
       // The core refused or timed out what the peer sent: a request whose answer was handed over whole is
       // Done all the same; a body read that failed after the answer is the handler's Err, not a failed request
       var bodyFailed = false;
-      match &c.failure {
-        case let &Some(cf) {bodyFailed = cf.stage == Stage.Http;}
-        else {}
+      var failed = false;
+      {
+        let c = self.conns.borrowAt(i).unwrap();
+        failed = c.failure is Some;
+        match &c.failure {
+          case let &Some(cf) {bodyFailed = cf.stage == Stage.Http;}
+          else {}
+        }
       }
+      let r = self.reqs.borrowAt(ri).unwrap();
+      let server, finished, readDone = r.(server, finished, readDone);
       if cancelAll {self.finishReq(lp, ri, endCancelled, None);}
-      else if r.server && r.finished && (sent || (!r.readDone && bodyFailed)) {
+      else if server && finished && (sent || (!readDone && bodyFailed)) {
         // A body the connection ended in the middle of says why on the Done (the peer left, a deadline, the
         // drain bound), for a handler that was still reading it
-        if r.readDone {self.finishReq(lp, ri, endDone, None);}
+        if readDone {self.finishReq(lp, ri, endDone, None);}
         else {
-          let why = if c.failure is Some {self.failureFor(i, ri, false)}
+          let why = if failed {self.failureFor(i, ri, false)}
             else {Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the peer closed the connection before the request body ended")};
           self.finishReq(lp, ri, endDone, Some[Failure](why));
         }
@@ -1397,9 +1443,12 @@ pub struct Driver {
     }
     while true {
       // A waiting request's head goes unsent, with its place in the queue
-      let ri = match c.waiting.popFront() {
-        case var Some(w) {w.req}
-        else {break;}
+      let ri = {
+        let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+        match c.waiting.popFront() {
+          case var Some(w) {w.req}
+          else {break;}
+        }
       };
       if cancelAll {self.finishReq(lp, ri, endCancelled, None);}
       else {self.finishReq(lp, ri, endFailed, Some[Failure](self.failureFor(i, ri, true)));}
@@ -1410,7 +1459,7 @@ pub struct Driver {
   // left on it answered, its one Closed sent, its record freed
   fn closeNow(self: &uni, lp: &uni Loop, i: u32, reset: bool, cancelAll: bool) {
     if !self.connLive(i) {return;}
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.connOp.isNone() {
       lp.cancel(c.connOp);
       c.connOp = OpId.none();
@@ -1430,17 +1479,19 @@ pub struct Driver {
     }
     coreAbort(c);
     self.answerAll(lp, i, cancelAll);
-    let clean = c.failure is None;
+    // (what answerAll did is over: the entry is borrowed afresh)
+    let d = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+    let clean = d.failure is None;
     st.closed = st.closed + 1u64;
     if clean {st.cleanCloses = st.cleanCloses + 1u64;}
-    var ev = Event.make(EventKind.Closed, c.sink.token, self.connIdOf(i), ReqId.none());
+    var ev = Event.make(EventKind.Closed, d.sink.token, connIdFrom(i, d), ReqId.none());
     ev.clean = clean;
-    match &c.failure {
+    match &d.failure {
       case let &Some(f) {ev.failure = f.clone();}
       else {}
     }
-    ev.peer = c.peer;
-    self.emit(ev);
+    ev.peer = d.peer;
+    emitEvent(&uni st, &uni ready, ev);
     self.freeConnRec(i);
   }
 
@@ -1448,7 +1499,7 @@ pub struct Driver {
   // answered, and it ends
   fn failConn(self: &uni, lp: &uni Loop, i: u32, stage: Stage, code: u32, kind: ErrorKind, detail: &str) {
     if !self.connLive(i) {return;}
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.state == cClosing {
       // It was closing anyway: the peer's reset or close ends the linger
       c.eof = true;
@@ -1504,14 +1555,14 @@ pub struct Driver {
     }
     if kind == kWatch {
       if !self.reqLive(index) {return true;}
-      let r = self.reqs.borrowUniAt(index).unwrap();
+      let r = match self.reqs.borrowUniAt(index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if (r.gen & genMask) != gen || r.watch != comp.id {return true;}
       r.watch = OpId.none();
       self.cancelReq(lp, index, comp.status == diag.outcomeDone);
       return true;
     }
     if !self.connLive(index) {return true;}
-    let c = self.conns.borrowUniAt(index).unwrap();
+    let c = match self.conns.borrowUniAt(index) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if (c.gen & genMask) != gen {return true;}
     if kind == kCall {
       if comp.id != c.callOp {return true;}
@@ -1619,9 +1670,9 @@ pub struct Driver {
         c.openBy = now + cfg.handshakeTimeout;
         lp.setKeepAlive(c.sock, cfg.keepAlive);
         st.connected = st.connected + 1u64;
-        var ev = Event.make(EventKind.Connected, c.sink.token, self.connIdOf(index), ReqId.none());
+        var ev = Event.make(EventKind.Connected, c.sink.token, connIdFrom(index, c), ReqId.none());
         ev.peer = c.peer;
-        self.emit(ev);
+        emitEvent(&uni st, &uni ready, ev);
         self.markDirty(index);
       } else if comp.status == diag.outcomeTimedOut {
         self.failConn(lp, index, Stage.Connect, 0u32, ErrorKind.TimedOut, "no connection within connectTimeout");
@@ -1654,7 +1705,7 @@ pub struct Driver {
     self.stamp(lp);
     let i = self.openClient(lp, layer, sink, now);
     if !self.connLive(i) {return ConnId.none();}
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let id = connIdFrom(i, c);
     match parseV4(host, port) {
       case let Some(a) {
@@ -1667,7 +1718,7 @@ pub struct Driver {
         let gen = c.gen;
         let limit = c.connectBy;
         let op = lp.submitBy(resolveOp(host, port, b), Target.Here(self.tok(kResolve, i, gen)), limit);
-        self.conns.borrowUniAt(i).unwrap().connOp = op;
+        (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).connOp = op;
       }
     }
     id
@@ -1678,7 +1729,7 @@ pub struct Driver {
     self.stamp(lp);
     let i = self.openClient(lp, plainLayer(), sink, Instant.now());
     if !self.connLive(i) {return ConnId.none();}
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let id = connIdFrom(i, c);
     c.addrs.push(addr);
     self.connectNext(lp, i);
@@ -1702,7 +1753,7 @@ pub struct Driver {
   fn openClient(self: &uni, lp: &uni Loop, layer: Uni[Layer], sink: Sink, now: Instant) u32 {
     let full = liveConns >= cfg.maxConnections;
     let i = self.newConn(false, layer, sink, now);
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c.connectBy = now + cfg.connectTimeout;
     c.state = cConnecting;
     st.connects = st.connects + 1u64;
@@ -1715,7 +1766,7 @@ pub struct Driver {
 
   // Connect to the next address to try
   fn connectNext(self: &uni, lp: &uni Loop, i: u32) {
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let a = *c.addrs[c.nextAddr];
     c.nextAddr = c.nextAddr + 1usize;
     c.state = cConnecting;
@@ -1723,7 +1774,7 @@ pub struct Driver {
     let gen = c.gen;
     let limit = c.connectBy;
     let op = lp.submitBy(Op.Connect(a), Target.Here(self.tok(kConnect, i, gen)), limit);
-    self.conns.borrowUniAt(i).unwrap().connOp = op;
+    (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).connOp = op;
   }
 
   /// A request on a client connection, its events to sink (see the package's
@@ -1751,7 +1802,7 @@ pub struct Driver {
     checkHead(&head, file, line);
     let now = Instant.now();
     let ri = self.newReq();
-    let r = self.reqs.borrowUniAt(ri).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     r.sink = sink;
     r.body = body;
     r.server = false;
@@ -1767,7 +1818,7 @@ pub struct Driver {
       self.refuse(lp, ri, Stage.Closed, "the connection is closed, or names nothing");
       return id;
     }
-    let c = self.conns.borrowUniAt(ci).unwrap();
+    let c = match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.server {panic("httpconn: request on a server's connection", file, line);}
     if c.goAway || c.shutAsked {
       // HTTP/2's GOAWAY: no new stream on it, safe to send elsewhere
@@ -1824,17 +1875,17 @@ pub struct Driver {
         let at = if dl < forever() {dl} else {now + Duration.fromHours(87600i64)};
         let rgen = r.gen;
         let w = lp.afterIn(at, Target.Here(self.tok(kWatch, ri, rgen)), g);
-        self.reqs.borrowUniAt(ri).unwrap().watch = w;
+        (match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}}).watch = w;
       }
       else {
         if dl < forever() {
           let rgen = r.gen;
           let w = lp.after(dl, Target.Here(self.tok(kWatch, ri, rgen)));
-          self.reqs.borrowUniAt(ri).unwrap().watch = w;
+          (match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}}).watch = w;
         }
       }
     }
-    self.conns.borrowUniAt(ci).unwrap().waiting.push(Waiting(ri, head));
+    (match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}}).waiting.push(Waiting(ri, head));
     self.markDirty(ci);
     id
   }
@@ -1925,9 +1976,9 @@ pub struct Driver {
       return;
     }
     let layer = e.make.make();
-    let sink = copySink(&uni e.sink);
+    let sink = copySink(&e.sink);
     let i = self.newConn(true, layer, sink, now);
-    let c = self.conns.borrowUniAt(i).unwrap();
+    let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c.sock = comp.handle;
     c.openBy = now + cfg.handshakeTimeout;
     lp.setKeepAlive(c.sock, cfg.keepAlive);
@@ -1937,10 +1988,10 @@ pub struct Driver {
       case let Err(x) {}
     }
     st.accepted = st.accepted + 1u64;
-    var ev = Event.make(EventKind.Accepted, c.sink.token, self.connIdOf(i), ReqId.none());
+    var ev = Event.make(EventKind.Accepted, c.sink.token, connIdFrom(i, c), ReqId.none());
     ev.listener = c.listener;
     ev.peer = c.peer;
-    self.emit(ev);
+    emitEvent(&uni st, &uni ready, ev);
     self.markDirty(i);
   }
 
@@ -1951,17 +2002,17 @@ pub struct Driver {
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     let ri = self.reqIndex(req);
     if ri == noEntry {return false;}
-    let r = self.reqs.borrowUniAt(ri).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !r.server {panic("httpconn: respond to a client's request", file, line);}
     if r.responded {panic("httpconn: respond twice to one request", file, line);}
-    let c = self.conns.borrowUniAt(r.conn).unwrap();
+    let c = match self.conns.borrowUniAt(r.conn) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let status = head.status;
     coreRespond(c, r.stream, head, body, file, line);
     r.responded = true;
     if r.isHead || status == 204u16 || status == 304u16 || body.isEmpty() || (body.isSized() && body.length == 0u64) {
-      self.finished(ri);
+      finishedOf(c, r, ri);
     }
-    self.markDirty(r.conn);
+    markDirtyOf(c, &uni dirty, r.conn);
     true
   }
 
@@ -1971,7 +2022,7 @@ pub struct Driver {
     if ri == noEntry {return false;}
     let r = self.reqs.borrowAt(ri).unwrap();
     if !r.server {panic("httpconn: sendInterim on a client's request", file, line);}
-    let c = self.conns.borrowUniAt(r.conn).unwrap();
+    let c = match self.conns.borrowUniAt(r.conn) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     coreInterim(c, r.stream, head, file, line);
     self.markDirty(r.conn);
     true
@@ -1994,13 +2045,13 @@ pub struct Driver {
   pub fn sendData(self: &uni, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     let ri = self.reqIndex(req);
     if ri == noEntry {return None;}
-    let r = self.reqs.borrowUniAt(ri).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if r.state == rWaiting {
       r.wantWritable = true;
       return Some[IoBuf](buf);
     }
     if r.finished {panic("httpconn: sendData after the body was finished", file, line);}
-    let c = self.conns.borrowUniAt(r.conn).unwrap();
+    let c = match self.conns.borrowUniAt(r.conn) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     var back = IoBuf();
     var refused = false;
     match coreSendData(c, r.stream, buf, file, line) {
@@ -2028,10 +2079,10 @@ pub struct Driver {
   pub fn finishWith(self: &uni, req: ReqId, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let ri = self.reqIndex(req);
     if ri == noEntry {return;}
-    let r = self.reqs.borrowUniAt(ri).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if r.state == rWaiting {panic("httpconn: finish before the request has started (wait for Writable)", file, line);}
     if r.finished {return;}
-    let c = self.conns.borrowUniAt(r.conn).unwrap();
+    let c = match self.conns.borrowUniAt(r.conn) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     coreFinish(c, r.stream, trailers, file, line);
     finishedOf(c, r, ri);
     markDirtyOf(c, &uni dirty, r.conn);
@@ -2044,7 +2095,7 @@ pub struct Driver {
   pub fn release(self: &uni, req: ReqId, n: usize) {
     let ci = self.connIndex(req.conn);
     if ci == noEntry || n == 0usize {return;}
-    let c = self.conns.borrowUniAt(ci).unwrap();
+    let c = match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c.isH2 {
       let ri = reqIndexIn(&reqs, req);
       if ri == noEntry {return;}
@@ -2067,11 +2118,11 @@ pub struct Driver {
   pub fn stopBody(self: &uni, req: ReqId) bool {
     let ri = self.reqIndex(req);
     if ri == noEntry {return false;}
-    let r = self.reqs.borrowUniAt(ri).unwrap();
+    let r = match self.reqs.borrowUniAt(ri) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !r.server || r.readDone || !r.finished {return false;}
     if !connIsIn(&conns, r.conn, r.connGen) {return false;}
     let rconn = r.conn;
-    let c = self.conns.borrowUniAt(rconn).unwrap();
+    let c = match self.conns.borrowUniAt(rconn) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if !c.isH2 {
       // HTTP/1.1: the rest is read out and discarded, up to the core's bound; the request ends when the
       // body does (its End), or the connection fails past the bound
@@ -2098,45 +2149,54 @@ pub struct Driver {
   // Request ri is cancelled, or its deadline has come
   fn cancelReq(self: &uni, lp: &uni Loop, ri: u32, timedOut: bool) {
     if !self.reqLive(ri) {return;}
-    let r = self.reqs.borrowUniAt(ri).unwrap();
     let how = if timedOut {endTimedOut} else {endCancelled};
-    let ci = r.conn;
-    if !self.connIs(ci, r.connGen) {
+    // What the request says, read out so that the driver's methods may be
+    // called with no entry in hand
+    let ci, connGen, rstate, stream = {
+      let r = self.reqs.borrowAt(ri).unwrap();
+      r.(conn, connGen, state, stream)
+    };
+    if !self.connIs(ci, connGen) {
       self.finishReq(lp, ri, how, None);
       return;
     }
-    let c = self.conns.borrowUniAt(ci).unwrap();
-    if r.state == rWaiting {
+    if rstate == rWaiting {
       // The first request on a connection whose layer's handshake is under
       // way is the one HTTP/1.1, which ALPN may yet choose, would have
       // started: as before the protocol was chosen at the handshake's end,
       // its cancel or deadline ends the connection (and the handshake's work)
-      let first = c.state == cOpen && !c.decided && c.current == noEntry && c.waiting.len() > 0usize &&
-        c.waiting[0usize].req == ri;
-      dropWaiting(&uni c.waiting, ri);
+      let first = {
+        let c = match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+        let f = c.state == cOpen && !c.decided && c.current == noEntry && c.waiting.len() > 0usize &&
+          c.waiting[0usize].req == ri;
+        dropWaiting(&uni c.waiting, ri);
+        f
+      };
+      self.finishReq(lp, ri, how, None);
       if !first {
-        self.finishReq(lp, ri, how, None);
         self.markDirty(ci);
         return;
       }
-      self.finishReq(lp, ri, how, None);
-      c.failure = Some[Failure](Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was reset to end a request under way"));
+      ((match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}})).failure = Some[Failure](Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was reset to end a request under way"));
       self.closeNow(lp, ci, true, false);
       return;
     }
     // Under way: HTTP/2 resets its stream alone (RST_STREAM CANCEL)
-    if c.isH2 {
-      let stream = r.stream;
-      cancel2(c, stream);
+    let isH2 = (self.conns.borrowAt(ci).unwrap()).isH2;
+    if isH2 {
+      cancel2((match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}}), stream);
       self.finishReq(lp, ri, how, None);
       self.markDirty(ci);
       return;
     }
     // HTTP/1.1 stops an exchange only by ending its connection
-    if c.current == ri {c.current = noEntry;}
-    removeValue(&uni c.flushing, ri);
+    {
+      let c = match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      if c.current == ri {c.current = noEntry;}
+      removeValue(&uni c.flushing, ri);
+    }
     self.finishReq(lp, ri, how, None);
-    c.failure = Some[Failure](Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was reset to end a request under way"));
+    ((match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}})).failure = Some[Failure](Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was reset to end a request under way"));
     self.closeNow(lp, ci, true, false);
   }
 
@@ -2145,7 +2205,7 @@ pub struct Driver {
   pub fn close(self: &uni, lp: &uni Loop, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
-    (self.conns.borrowUniAt(ci).unwrap()).closeAsked = true;
+    ((match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}})).closeAsked = true;
     self.markDirty(ci);
     true
   }
@@ -2154,7 +2214,7 @@ pub struct Driver {
   pub fn abort(self: &uni, lp: &uni Loop, conn: ConnId) bool {
     let ci = self.connIndex(conn);
     if ci == noEntry {return false;}
-    let c = self.conns.borrowUniAt(ci).unwrap();
+    let c = match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     c.failure = Some[Failure](Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was aborted"));
     self.closeNow(lp, ci, true, true);
     true
@@ -2357,7 +2417,7 @@ fn newReqIn(reqs: &uni Reqs) u32 {
     watch: OpId.none(), wrote: false, responded: false, finished: false, readDone: false,
     gotResponse: false, wantWritable: false, timing: Timing.zero(),
     stream: 0u32, txAt: 0u64, marked: false, flushAt: 0u64));
-  (reqs.borrowUniAt(h.index).unwrap()).gen = h.gen;
+  ((match reqs.borrowUniAt(h.index) {case let Some(v) {v} case is None {panic("unwrap of None")}})).gen = h.gen;
   h.index
 }
 
