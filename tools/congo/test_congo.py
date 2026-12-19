@@ -2165,6 +2165,12 @@ class Scenarios(unittest.TestCase):
         sample = self.root / "oslayer"
         shutil.copytree(congo.REPO / "samples" / "oslayer", sample,
                         ignore=shutil.ignore_patterns("build"))
+        # The program works in a fixed-name folder, 'oslayer-tour', under TEMP;
+        # its own TEMP keeps two runs at once (row 1489) out of each other's way
+        own_temp = self.root / "temp"
+        own_temp.mkdir()
+        for name in ("TEMP", "TMP", "TMPDIR"):
+            self.env[name] = str(own_temp)
         run = self.congo("run", cwd=sample)
         compiled = [line.split()[1] for line in run.stdout.splitlines()
                     if line.strip().startswith("Compiling")]
