@@ -1,34 +1,48 @@
 // The loop's owner, natively: a window (unless headless), the world clock and
 // the fixed step, the network tick count, and the statistics (the network
-// queues are the frame loop's own). World's default 'run' drives it; the world
+// queues are the frame loop's own). The function 'run' drives it; the world
 // sees it as the host of every callback.
 
-// A message for or from a server: its bytes, and when it arrived or was queued
+/// A message for or from a server: its bytes, and when it arrived or was queued.
 pub struct Packet {
+  /// When the packet arrived or was queued, in nanoseconds.
   pub timeNs: u64;
+  /// The packet's contents.
   pub bytes: List[u8];
 }
 
-// The network phase's slot: what arrived since the last frame, what to send,
-// and how many network ticks fell due this frame (at Config.netTickNs). Never
-// blocks. There is no transport yet, so nothing arrives, and what is queued
-// to send is counted and dropped after the phase.
+/// The network phase's slot: what arrived since the last frame, what to send, and how many
+/// network ticks fell due this frame (at `Config.netTickNs`). Never blocks. There is no
+/// transport yet, so nothing arrives, and what is queued to send is counted and dropped after
+/// the phase.
 pub struct NetQueues is Default {
+  /// Packets that arrived since the last frame.
   pub inbound: List[Packet];
+  /// Packets to send; add to it from the `network` callback.
   pub outbound: List[Packet];
+  /// The network ticks that fell due this frame.
   pub ticks: u32;
 }
 
+/// The host of every callback: the window (unless headless), the world clock and the fixed
+/// step, and the statistics of the run. `run` makes it and hands it to each callback.
 pub struct Host {
+  /// The configuration the run was opened with.
   pub config: Config;
   win: Window;
-  pub running: bool;         // false once asked to stop
-  pub clock: Clock;          // the world clock
-  pub fixed: FixedStep;      // the accumulator and the steps
+  /// False once the run has been asked to stop.
+  pub running: bool;
+  /// The world clock.
+  pub clock: Clock;
+  /// The accumulator and the steps taken.
+  pub fixed: FixedStep;
+  /// The statistics of the run so far.
   pub stats: Stats;
-  pub frame: u64;            // the frame under way (0 before the first)
+  /// The frame under way, counted from 1; 0 before the first.
+  pub frame: u64;
   netAccum: u64;            // world time not yet spent in network ticks
-  pub sent: u64;             // packets queued to send (and dropped: no transport)
+  /// The number of packets queued to send, which are dropped since there is no transport.
+  pub sent: u64;
   lastReal: u64;             // the real clock at the last frame's start
   lastWorld: u64;            // the world clock at the last frame's start
   nextInterval: usize;       // synthetic mode: the next scripted interval
@@ -36,8 +50,8 @@ pub struct Host {
   lastPhase: u32;            // the last phase ended this frame, PHASE_COUNT before any
   phaseStart: u64;           // the real clock as it began
 
-  // Open what the config asks for: a window for Vulkan, or in a headless run
-  // SDL's events alone. Check 'isOpen'.
+  /// Opens what the config asks for: a window for Vulkan, or in a headless run SDL's events
+  /// alone. Check `isOpen` before using it.
   pub fn open(config: Config) Host {
     var clock = if config.synthetic {Clock.synth()} else {Clock.real()};
     let fixed = FixedStep.make(config.stepNs, config.maxCatchUp);
@@ -60,30 +74,30 @@ pub struct Host {
       0u64, 0u64, 0usize, PHASE_COUNT, PHASE_COUNT, 0u64)
   }
 
-  // Whether it opened
+  /// Whether the host opened: false if the window or SDL's events could not be started.
   pub fn isOpen(self: &) bool { running }
 
-  // The window: unopened in a headless run
+  /// The window; unopened in a headless run (see `hasWindow`).
   pub fn window(self: &uni) &uni Window { &uni win }
 
-  // Whether the run has a window
+  /// Whether the run has a window; false in a headless run.
   pub fn hasWindow(self: &) bool { win.isOpen() }
 
-  // Ask the loop to stop after this frame
+  /// Asks the loop to stop after this frame.
   pub fn stop(self: &uni) { running = false; }
 
-  // Simulated time, in ns: the steps taken times a step's length, exact
+  /// Simulated time in nanoseconds: the steps taken times a step's length, exact.
   pub fn simNs(self: &) u64 { fixed.simNs() }
 
-  // The world clock's time now, in ns (real or synthetic)
+  /// The world clock's time now in nanoseconds, real or synthetic.
   pub fn worldNs(self: &) u64 { clock.now() }
 
-  // The room the frame's scratch arena starts with
+  /// The room the frame's scratch arena starts with, in bytes.
   pub fn scratchBytes(self: &) usize { config.scratchBytes }
 
-  // Begin a frame, answering false when the run is over: asked to stop, or
-  // the frame count reached. The world clock is read (a synthetic one moved
-  // on by its next interval) and the steps due worked out.
+  /// Begins a frame; false when the run is over: asked to stop, or the frame count reached.
+  /// The world clock is read (a synthetic one moved on by its next interval) and the steps due
+  /// worked out. Must be called between phases.
   pub fn beginFrame(self: &uni) bool {
     assertDebugMsg(phase == PHASE_COUNT, "a frame begins between phases");
     if !running { return false; }
@@ -120,14 +134,13 @@ pub struct Host {
     ns
   }
 
-  // End the frame
+  /// Ends the frame, after its last phase (present) has ended.
   pub fn endFrame(self: &uni) {
     assertDebugMsg(lastPhase == PHASE_PRESENT, "a frame ends after its last phase");
   }
 
-  // Begin phase 'p', which must come after the last one this frame: phases
-  // run in their declared order, each once, so each one's writes are done
-  // before the next reads them
+  /// Begins phase `p`, which must come after the last one this frame: phases run in their
+  /// declared order, each once. A debug build stops the program if the order is broken.
   pub fn beginPhase(self: &uni, p: u32) {
     assertDebugMsg(phase == PHASE_COUNT, "a phase begins after the last one ended");
     assertDebugMsg(lastPhase == PHASE_COUNT || p > lastPhase, "phases run in their declared order");
@@ -135,7 +148,7 @@ pub struct Host {
     phaseStart = sdl.GetTicksNS();
   }
 
-  // End phase 'p', adding its time to its series
+  /// Ends phase `p`, which must be the one under way, and adds its time to its statistics.
   pub fn endPhase(self: &uni, p: u32) {
     assertDebugMsg(phase == p, "the phase ended is the one under way");
     let now = sdl.GetTicksNS();
@@ -144,12 +157,12 @@ pub struct Host {
     phase = PHASE_COUNT;
   }
 
-  // The phase under way, or PHASE_COUNT between phases
+  /// The phase under way, or `PHASE_COUNT` between phases.
   pub fn currentPhase(self: &) u32 { phase }
 
-  // Take the next event waiting, handled first as every window handles it
-  // (a quit or Escape stops the run, unless Config.escapeQuits is false;
-  // F11, a resize). None when none is waiting.
+  /// Takes the next event waiting, handled first as every window handles it (a quit or Escape
+  /// stops the run, unless `Config.escapeQuits` is false; F11, a resize). None when none is
+  /// waiting. Call it in the input phase.
   pub fn nextEvent(self: &uni) Option[sdl.Event] {
     assertDebugMsg(phase == PHASE_INPUT, "events are taken in the input phase");
     let got = if win.isOpen() {win.pollEvent()} else {sdl.pollEvent()};
@@ -167,7 +180,7 @@ pub struct Host {
     got
   }
 
-  // Take the next step due this frame, answering false when none is
+  /// Takes the next step due this frame; false when none is left. Call it in the simulate phase.
   pub fn nextStep(self: &uni) bool {
     assertDebugMsg(phase == PHASE_SIMULATE, "steps are taken in the simulate phase");
     if !fixed.next() { return false; }
@@ -175,21 +188,21 @@ pub struct Host {
     true
   }
 
-  // The step just taken
+  /// The step just taken by `nextStep`.
   pub fn step(self: &) Step {
     let index = fixed.taken - 1u64;
     Step(index, fixed.stepNs, f32.from(f64.from(fixed.stepNs) / 1.0e9), index * fixed.stepNs, config.substeps)
   }
 
-  // The interpolation factor for this frame's picture, once its steps are
-  // taken: how far the present moment is from the last state to the next
+  /// The interpolation factor for this frame's picture, from 0 up to but not including 1: how
+  /// far the present moment is from the last state to the next. Read it after the frame's steps.
   pub fn alpha(self: &) f32 {
     assertDebugMsg(fixed.due == 0u32, "alpha is read after the frame's steps");
     f32.from(fixed.alpha())
   }
 
-  // The network ticks due this frame (at Config.netTickNs), for the network
-  // phase's queues ('q.ticks'); the world time left over waits for the next
+  /// The network ticks due this frame (at `Config.netTickNs`), for the network phase's queues
+  /// (`q.ticks`); the world time left over waits for the next frame. 0 if `netTickNs` is 0.
   pub fn netTicks(self: &uni) u32 {
     var ticks = 0u32;
     if config.netTickNs > 0u64 {
@@ -199,16 +212,15 @@ pub struct Host {
     ticks
   }
 
-  // The network phase over, its queues emptied for the next: what arrived is
-  // done with, and what was queued to send is counted ('sent') and dropped
-  // (no transport)
+  /// Ends the network phase and empties its queues `q`: what arrived is done with, and what was
+  /// queued to send is counted in `sent` and dropped (there is no transport).
   pub fn endNet(self: &uni, q: &uni NetQueues) {
     q.inbound.clear();
     sent = sent + u64.from(q.outbound.len());
     q.outbound.clear();
   }
 
-  // The run's end: print the statistics if asked
+  /// Ends the run: prints the statistics if `Config.printStats` is set.
   pub fn finish(self: &uni) {
     if config.printStats { stats.print(); }
   }
