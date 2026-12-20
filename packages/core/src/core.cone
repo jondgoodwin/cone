@@ -5767,8 +5767,55 @@ pub struct TextOut {
       count = cap - len;
     }
     if count > 0usize {
-      mem.moveRaw[u8](self.dest() + len, p, count);
+      copyShort(self.dest() + len, p, count);
       len = len + count;
+    }
+  }
+
+  // A move of count bytes (1 or more, the ranges may overlap) that for 64 bytes or fewer reads the
+  // whole of the source in blocks, the last overlapping the one before, before it writes any: a run
+  // of loads and stores, with no call to memmove, which a text piece of a few bytes does not repay.
+  // (A piece of known length turns into only the arm that fits it.)
+  fn copyShort(to: *u8, from: *u8, count: usize) inline {
+    if count > 64usize {
+      mem.moveRaw[u8](to, from, count);
+    }
+    else if count >= 32usize {
+      let a = mem.readRaw[Array[u8, 16]](from as *Array[u8, 16]);
+      let b = mem.readRaw[Array[u8, 16]]((from + 16usize) as *Array[u8, 16]);
+      let c = mem.readRaw[Array[u8, 16]]((from + (count - 32usize)) as *Array[u8, 16]);
+      let d = mem.readRaw[Array[u8, 16]]((from + (count - 16usize)) as *Array[u8, 16]);
+      mem.writeRaw[Array[u8, 16]](to as *Array[u8, 16], a);
+      mem.writeRaw[Array[u8, 16]]((to + 16usize) as *Array[u8, 16], b);
+      mem.writeRaw[Array[u8, 16]]((to + (count - 32usize)) as *Array[u8, 16], c);
+      mem.writeRaw[Array[u8, 16]]((to + (count - 16usize)) as *Array[u8, 16], d);
+    }
+    else if count >= 16usize {
+      let a = mem.readRaw[Array[u8, 16]](from as *Array[u8, 16]);
+      let b = mem.readRaw[Array[u8, 16]]((from + (count - 16usize)) as *Array[u8, 16]);
+      mem.writeRaw[Array[u8, 16]](to as *Array[u8, 16], a);
+      mem.writeRaw[Array[u8, 16]]((to + (count - 16usize)) as *Array[u8, 16], b);
+    }
+    else if count >= 8usize {
+      let a = mem.readRaw[Array[u8, 8]](from as *Array[u8, 8]);
+      let b = mem.readRaw[Array[u8, 8]]((from + (count - 8usize)) as *Array[u8, 8]);
+      mem.writeRaw[Array[u8, 8]](to as *Array[u8, 8], a);
+      mem.writeRaw[Array[u8, 8]]((to + (count - 8usize)) as *Array[u8, 8], b);
+    }
+    else if count >= 4usize {
+      let a = mem.readRaw[Array[u8, 4]](from as *Array[u8, 4]);
+      let b = mem.readRaw[Array[u8, 4]]((from + (count - 4usize)) as *Array[u8, 4]);
+      mem.writeRaw[Array[u8, 4]](to as *Array[u8, 4], a);
+      mem.writeRaw[Array[u8, 4]]((to + (count - 4usize)) as *Array[u8, 4], b);
+    }
+    else if count >= 2usize {
+      let a = mem.readRaw[Array[u8, 2]](from as *Array[u8, 2]);
+      let b = mem.readRaw[Array[u8, 2]]((from + (count - 2usize)) as *Array[u8, 2]);
+      mem.writeRaw[Array[u8, 2]](to as *Array[u8, 2], a);
+      mem.writeRaw[Array[u8, 2]]((to + (count - 2usize)) as *Array[u8, 2], b);
+    }
+    else {
+      mem.writeRaw[u8](to, mem.readRaw[u8](from));
     }
   }
 
