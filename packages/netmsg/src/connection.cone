@@ -80,6 +80,25 @@ struct CellBind {
 struct InBind {
   stream: u16;
   cell: Option[LatestWriter];
+
+  // 0: no cell bound; 1: the value went in; 2: refused (longer than the cell takes)
+  fn putInto(self: &uni, d: &Bytes) u8 {
+    match &uni cell {
+      case let &mut Some[LatestWriter](w) {
+        if w.put(d.view()) {1u8} else {2u8}
+      }
+      else {0u8}
+    }
+  }
+}
+
+// Bind k's cell takes a value, the list being lent whole (an element of an
+// actor's own field cannot be lent as `&uni`: Error 1034)
+fn bindPut(binds: &uni List[InBind], k: usize, d: &Bytes) u8 {
+  match binds.getUni(k) {
+    case let Some(b) {b.putInto(d)}
+    case is None {0u8}
+  }
 }
 
 /// One connection, as the application sees it: an actor that it sends messages
@@ -647,13 +666,9 @@ pub actor Connection {
     var k = 0usize;
     while k < inBinds.len() {
       if inBinds[k].stream == stream {
-        match &mut inBinds[k].cell {
-          case let &mut Some[LatestWriter](w) {
-            if !w.put(d.view()) {cellRefusedIn = cellRefusedIn + 1u64;}
-            return true;
-          }
-          else { return false; }
-        }
+        let r = bindPut(&uni inBinds, k, &d);
+        if r == 2u8 {cellRefusedIn = cellRefusedIn + 1u64;}
+        return r != 0u8;
       }
       k = k + 1usize;
     }
@@ -879,7 +894,7 @@ pub actor Connection {
     }
     // A value still waiting for a step is dropped: nothing follows Left
     while ringLen > 0usize {
-      let s = &mut pend[ring[ringHead]];
+      let s = &uni pend[ring[ringHead]];
       ringHead = (ringHead + 1usize) % 64usize;
       ringLen = ringLen - 1usize;
       s.waiting = false;

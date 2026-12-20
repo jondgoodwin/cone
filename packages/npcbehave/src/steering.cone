@@ -6,22 +6,23 @@
 
 // -------- seek and flee (Millington 3.1.1): full acceleration towards or away --------
 
+/// The acceleration of full effort straight towards `target`.
 pub fn seek(pos: Vec2, target: Vec2, maxAccel: f32) Vec2 {
   (target - pos).normalize() * maxAccel
 }
 
+/// The acceleration of full effort straight away from `threat`.
 pub fn flee(pos: Vec2, threat: Vec2, maxAccel: f32) Vec2 {
   (pos - threat).normalize() * maxAccel
 }
 
 // -------- arrive (Millington 3.1.4) --------
-//
-// Outside 'slowRadius' the character wants full speed towards the target;
-// inside it, a speed that falls in proportion to the distance, so it comes
-// to rest at the target. The acceleration brings the velocity to the wanted
-// one in 'timeToTarget' seconds. Inside 'targetRadius' the wanted velocity is
-// zero. (Millington returns no steering there and lets the character coast;
-// this one brakes, so arriving means stopping.)
+/// Outside `slowRadius` the character wants full speed towards the target;
+/// inside it, a speed that falls in proportion to the distance, so it comes
+/// to rest at the target. The acceleration brings the velocity to the wanted
+/// one in `timeToTarget` seconds. Inside `targetRadius` the wanted velocity is
+/// zero. (Millington returns no steering there and lets the character coast;
+/// this one brakes, so arriving means stopping.)
 pub fn arrive(pos: Vec2, vel: Vec2, target: Vec2, maxAccel: f32, maxSpeed: f32,
               targetRadius: f32, slowRadius: f32, timeToTarget: f32) Vec2 {
   let d = target - pos;
@@ -34,9 +35,8 @@ pub fn arrive(pos: Vec2, vel: Vec2, target: Vec2, maxAccel: f32, maxSpeed: f32,
 }
 
 // -------- pursue and evade (Millington 3.2.1) --------
-//
-// Seek, or flee, the place the target will be: its position plus its velocity
-// times a prediction time of distance / our speed, capped at maxPrediction.
+/// Seek, or flee, the place the target will be: its position plus its velocity
+/// times a prediction time of distance / our speed, capped at maxPrediction.
 pub fn predictedPosition(pos: Vec2, speed: f32, targetPos: Vec2, targetVel: Vec2, maxPrediction: f32) Vec2 {
   let dist = (targetPos - pos).length();
   var t = maxPrediction;
@@ -44,27 +44,33 @@ pub fn predictedPosition(pos: Vec2, speed: f32, targetPos: Vec2, targetVel: Vec2
   targetPos + targetVel * t
 }
 
+/// The acceleration towards where a moving target will be: its position carried on by its velocity for the time the character needs to reach it, at most `maxPrediction` seconds.
 pub fn pursue(pos: Vec2, vel: Vec2, maxAccel: f32, targetPos: Vec2, targetVel: Vec2, maxPrediction: f32) Vec2 {
   seek(pos, predictedPosition(pos, vel.length(), targetPos, targetVel, maxPrediction), maxAccel)
 }
 
+/// The acceleration away from where a moving threat will be, predicted as `pursue` does.
 pub fn evade(pos: Vec2, vel: Vec2, maxAccel: f32, threatPos: Vec2, threatVel: Vec2, maxPrediction: f32) Vec2 {
   flee(pos, predictedPosition(pos, vel.length(), threatPos, threatVel, maxPrediction), maxAccel)
 }
 
 // -------- wander (Reynolds 1999; Millington 3.2.2's "delegated" wander) --------
-//
-// A target on a circle of radius 'radius' whose centre is 'offset' ahead of
-// the character; the target's angle on the circle wanders by a random amount
-// of up to 'rate' radians a second. Seek the target. 'heading' is the way
-// the character faces (its velocity's direction, or its last when still).
+/// A target on a circle of radius `radius` whose centre is `offset` ahead of
+/// the character; the target's angle on the circle wanders by a random amount
+/// of up to `rate` radians a second. Seek the target. `heading` is the way
+/// the character faces (its velocity's direction, or its last when still).
 pub struct Wander {
-  pub angle: f32;       // the target's angle on the circle, radians
+  /// The target's angle on the circle, radians.
+  pub angle: f32;
+  /// The seed of the random wandering; the same seed gives the same walk.
   pub seed: u32;
+  /// How many times it has been asked.
   pub steps: u32;
 
+  /// A wander with its target straight ahead and this `seed`.
   pub fn make(seed: u32) Wander { Wander(0., seed, 0u32) }
 
+  /// Moves the target's angle by up to `rate` radians a second over `dt`, and answers the acceleration towards it. `offset` and `radius` are the circle's distance ahead and size, in metres.
   pub fn accel(self: &uni, pos: Vec2, heading: Vec2, maxAccel: f32, offset: f32, radius: f32, rate: f32, dt: f32) Vec2 {
     steps = steps + 1u32;
     angle = angle + (unitHash(seed, steps, 77u32) * 2. - 1.) * rate * dt;
@@ -74,22 +80,26 @@ pub struct Wander {
 }
 
 // -------- path following (Reynolds 1999: predictive; Millington 3.2.6) --------
-//
-// The corridor is a list of points (a navmesh's smoothed path). Predict where
-// the character will be in 'predictTime' seconds, find the nearest point on
-// the path to that, and seek a point 'ahead' metres further along it, so the
-// character is pulled back to the path and then along it. The nearest point
-// is searched only from the segment last used to two ahead of it, so a path
-// that doubles back is not short-cut. Near the end it arrives instead. 'done'
-// becomes true once the character is within 'arriveRadius' of the last point.
+/// The corridor is a list of points (a navmesh's smoothed path). Predict where
+/// the character will be in `predictTime` seconds, find the nearest point on
+/// the path to that, and seek a point `ahead` metres further along it, so the
+/// character is pulled back to the path and then along it. The nearest point
+/// is searched only from the segment last used to two ahead of it, so a path
+/// that doubles back is not short-cut. Near the end it arrives instead. `done`
+/// becomes true once the character is within `arriveRadius` of the last point.
 pub struct PathFollower {
-  pub seg: usize;       // the segment last found nearest
+  /// The segment last found nearest.
+  pub seg: usize;
+  /// Whether the character has reached the end of the path.
   pub done: bool;
 
+  /// A follower at the start of a path.
   pub fn make() PathFollower { PathFollower(0usize, false) }
 
+  /// Starts again from the first segment of the path.
   pub fn restart(self: &uni) { seg = 0usize; done = false; }
 
+  /// The acceleration along `path` for a character at `pos` moving at `vel`: it aims `ahead` metres along the path from the nearest point to where the character will be in `predictTime` seconds, and arrives at the last point, slowing inside `slowRadius` and stopping within `arriveRadius`.
   pub fn accel(self: &uni, pos: Vec2, vel: Vec2, path: &Array[Vec2], maxAccel: f32, maxSpeed: f32,
                predictTime: f32, ahead: f32, arriveRadius: f32, slowRadius: f32) Vec2 {
     let n = path.len();
@@ -141,12 +151,11 @@ pub struct PathFollower {
 }
 
 // -------- obstacle avoidance against circles (Reynolds 1999; Millington 3.3) --------
-//
-// A ray from the character along its velocity, 'lookahead' metres long. Of
-// the circles (grown by the character's own radius) the ray enters, the one it
-// enters soonest is the threat. The acceleration is sideways, away from the
-// circle's centre, and grows from 0 at the ray's end to maxAccel at the
-// circle. A character at rest, or with nothing ahead, has none.
+/// A ray from the character along its velocity, `lookahead` metres long. Of
+/// the circles (grown by the character's own radius) the ray enters, the one it
+/// enters soonest is the threat. The acceleration is sideways, away from the
+/// circle's centre, and grows from 0 at the ray's end to maxAccel at the
+/// circle. A character at rest, or with nothing ahead, has none.
 pub fn avoidObstacles(pos: Vec2, vel: Vec2, radius: f32, maxAccel: f32, lookahead: f32, obstacles: &Array[Circle]) Vec2 {
   let speed = vel.length();
   if speed < 0.000001 { return Vec2(0., 0.); }
@@ -183,8 +192,8 @@ pub fn avoidObstacles(pos: Vec2, vel: Vec2, radius: f32, maxAccel: f32, lookahea
 // 'self' is the index of the character in 'others', skipped. Only characters
 // within 'radius' count.
 
-// Away from each neighbour, by an inverse square law: decay / distance^2,
-// held to maxAccel
+/// Away from each neighbour, by an inverse square law: decay / distance^2,
+/// held to maxAccel.
 pub fn separation(self: usize, others: &Array[Body2], radius: f32, decay: f32, maxAccel: f32) Vec2 {
   let me = others[self];
   var sum = Vec2(0., 0.);
@@ -203,7 +212,7 @@ pub fn separation(self: usize, others: &Array[Body2], radius: f32, decay: f32, m
   truncate(sum, maxAccel)
 }
 
-// Towards the neighbours' mean velocity, reached in 'timeToMatch' seconds
+/// Towards the neighbours' mean velocity, reached in `timeToMatch` seconds.
 pub fn alignment(self: usize, others: &Array[Body2], radius: f32, timeToMatch: f32, maxAccel: f32) Vec2 {
   let me = others[self];
   var sum = Vec2(0., 0.);
@@ -220,7 +229,7 @@ pub fn alignment(self: usize, others: &Array[Body2], radius: f32, timeToMatch: f
   truncate((sum * (1. / count) - me.vel) * (1. / timeToMatch), maxAccel)
 }
 
-// Seek the neighbours' centre
+/// Seek the neighbours' centre.
 pub fn cohesion(self: usize, others: &Array[Body2], radius: f32, maxAccel: f32) Vec2 {
   let me = others[self];
   var sum = Vec2(0., 0.);
@@ -238,28 +247,30 @@ pub fn cohesion(self: usize, others: &Array[Body2], radius: f32, maxAccel: f32) 
 }
 
 // -------- blending (Millington 3.4) --------
-//
-// Up to 16 behaviours each add (priority, weight, acceleration). 'weighted'
-// is the weighted sum, held to maxAccel. 'prioritized' is Millington's
-// priority arbitration: the entries of the smallest priority number are
-// blended by weight, and if that is longer than 'epsilon' it is the answer;
-// otherwise the next priority is tried, and the last one's blend is returned
-// whatever its size. (So obstacle avoidance at priority 0 overrides the rest
-// whenever it has something to say, and says nothing when the way is clear.)
-// Fixed storage: nothing is allocated.
+/// Up to 16 behaviours each add (priority, weight, acceleration). `weighted`
+/// is the weighted sum, held to maxAccel. `prioritized` is Millington's
+/// priority arbitration: the entries of the smallest priority number are
+/// blended by weight, and if that is longer than `epsilon` it is the answer;
+/// otherwise the next priority is tried, and the last one's blend is returned
+/// whatever its size. (So obstacle avoidance at priority 0 overrides the rest
+/// whenever it has something to say, and says nothing when the way is clear.)
+/// Fixed storage: nothing is allocated.
 pub struct SteeringBlend {
   prio: Array[u32, 16];
   weight: Array[f32, 16];
   acc: Array[Vec2, 16];
+  /// How many entries it holds.
   pub count: usize;
 
+  /// An empty blend.
   pub fn make() SteeringBlend {
     SteeringBlend(Array[u32, 16]() <- fill 0u32, Array[f32, 16]() <- fill 0., Array[Vec2, 16]() <- fill Vec2(0., 0.), 0usize)
   }
 
+  /// Removes every entry.
   pub fn clear(self: &uni) { count = 0usize; }
 
-  // Entries past sixteen are ignored
+  /// Entries past sixteen are ignored.
   pub fn add(self: &uni, priority: u32, w: f32, a: Vec2) {
     if count < 16usize {
       prio[count] = priority;
@@ -269,6 +280,7 @@ pub struct SteeringBlend {
     }
   }
 
+  /// The sum of the entries' accelerations, each times its weight, held to `maxAccel`.
   pub fn weighted(self: &, maxAccel: f32) Vec2 {
     var sum = Vec2(0., 0.);
     var i = 0usize;
@@ -279,6 +291,7 @@ pub struct SteeringBlend {
     truncate(sum, maxAccel)
   }
 
+  /// The blend of the entries of the smallest priority number, if it is longer than `epsilon`; otherwise the next priority's, and the last one's whatever its size. The answer is held to `maxAccel`.
   pub fn prioritized(self: &, maxAccel: f32, epsilon: f32) Vec2 {
     // Walk the priorities in ascending order without sorting: each round
     // takes the smallest priority above the last one tried

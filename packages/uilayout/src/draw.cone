@@ -4,57 +4,98 @@
 // pixels of the Ui, y down, origin top left. The list is in drawing order;
 // a clip is a pair of CLIP_PUSH and CLIP_POP (nested clips intersect).
 
-pub const DC_RECT = 1u32;        // filled rectangle (radius 0) or rounded rectangle
-pub const DC_BORDER = 2u32;      // outline of width 'thick' inside the rectangle
-pub const DC_IMAGE = 3u32;       // texture 'tex' (a handle the renderer knows), uv u0 v0 u1 v1, tinted by color
-pub const DC_TEXT = 4u32;        // chars[textStart .. textStart+textLen], font, size, align
-pub const DC_LINE = 5u32;        // (x, y) to (w, h) taken as the end point, width 'thick'
-pub const DC_ARC = 6u32;         // centre (x, y), radius w, angles a0 to a1 (radians, 0 along +x, clockwise on screen), width 'thick'; thick 0 fills a pie
+/// Draw command kind: a filled rectangle (rounded when `radius` is above 0).
+pub const DC_RECT = 1u32;
+/// Draw command kind: an outline of width `thick` inside the rectangle.
+pub const DC_BORDER = 2u32;
+/// Draw command kind: texture `tex` (a handle the renderer knows) with uv `u0` `v0` `u1` `v1`, tinted by `color`.
+pub const DC_IMAGE = 3u32;
+/// Draw command kind: text, the characters `textStart` to `textStart + textLen` of the list, with `font`, `size` and `align`.
+pub const DC_TEXT = 4u32;
+/// Draw command kind: a line from (`x`, `y`) to (`w`, `h`), taken as the end point, of width `thick`.
+pub const DC_LINE = 5u32;
+/// Draw command kind: an arc with centre (`x`, `y`), radius `w`, from angle `a0` to `a1` (radians, 0 along +x, clockwise on screen), width `thick`; a `thick` of 0 fills a pie.
+pub const DC_ARC = 6u32;
+/// Draw command kind: starts a clip to the rectangle; nested clips intersect.
 pub const DC_CLIP_PUSH = 7u32;
+/// Draw command kind: ends the latest clip.
 pub const DC_CLIP_POP = 8u32;
 
+/// Text alignment: at the left of the box.
 pub const TA_LEFT = 0u32;
+/// Text alignment: centred in the box.
 pub const TA_CENTER = 1u32;
+/// Text alignment: at the right of the box.
 pub const TA_RIGHT = 2u32;
 
+/// One drawing command; which fields count depends on its `kind`.
 pub struct DrawCmd {
+  /// The command kind, one of the `DC_` constants.
   pub kind: u32 = 0u32;
+  /// Left edge in pixels (centre for an arc, start for a line).
   pub x: f32 = 0.;
+  /// Top edge in pixels (centre for an arc, start for a line).
   pub y: f32 = 0.;
+  /// Width in pixels (radius for an arc, end x for a line).
   pub w: f32 = 0.;
+  /// Height in pixels (end y for a line).
   pub h: f32 = 0.;
+  /// The colour, packed 0xRRGGBBAA (the tint for an image).
   pub color: u32 = 0u32;
+  /// Corner radius in pixels.
   pub radius: f32 = 0.;
+  /// Line or outline width in pixels.
   pub thick: f32 = 0.;
+  /// The texture handle of an image, as the renderer knows it.
   pub tex: u32 = 0u32;
+  /// Left texture coordinate of an image.
   pub u0: f32 = 0.;
+  /// Top texture coordinate of an image.
   pub v0: f32 = 0.;
+  /// Right texture coordinate of an image (default 1).
   pub u1: f32 = 1.;
+  /// Bottom texture coordinate of an image (default 1).
   pub v1: f32 = 1.;
+  /// Start angle of an arc in radians.
   pub a0: f32 = 0.;
+  /// End angle of an arc in radians.
   pub a1: f32 = 0.;
+  /// Where the command's text starts in the list's `chars`.
   pub textStart: u32 = 0u32;
+  /// The length of the command's text in bytes.
   pub textLen: u32 = 0u32;
+  /// The font of a text command.
   pub font: u32 = 0u32;
+  /// The text size in pixels.
   pub size: f32 = 0.;
+  /// The text alignment, one of the `TA_` constants.
   pub align: u32 = 0u32;
-  pub node: u32 = 0u32;           // the node it came from (for debugging and picking in the renderer)
+  /// The node the command came from (for debugging and picking in the renderer).
+  pub node: u32 = 0u32;
 }
 
+/// The commands that draw a `Ui`, in drawing order, which a renderer is handed.
+///
+/// Colours are packed 0xRRGGBBAA, non-premultiplied sRGB. Coordinates are pixels of the Ui, y down, origin top left.
 pub struct DrawList {
+  /// The commands, in drawing order.
   pub cmds: List[DrawCmd];
+  /// The characters of all text commands.
   pub chars: String;
 
+  /// Makes an empty list.
   pub fn make() DrawList {DrawList(List[DrawCmd](), String())}
 
+  /// Removes every command and all text.
   pub fn clear(self: &uni) {
     cmds.clear();
     chars.clear();
   }
 
+  /// The number of commands.
   pub fn len(self: &) usize {cmds.len()}
 
-  // Adds the commands of another list after this one's (text is rebased into this list's characters)
+  /// Adds the commands of another list after this one's.
   pub fn append(self: &uni, o: &DrawList) {
     let base = u32.from(chars.len());
     let text = o.chars.clone();           // (copied: 'o' may be reachable from this list, 1339)
@@ -68,30 +109,35 @@ pub struct DrawList {
     }
   }
 
+  /// Adds a filled rectangle; a fully transparent `color` adds nothing.
   pub fn rect(self: &uni, x: f32, y: f32, w: f32, h: f32, color: u32, radius: f32, node: usize) {
     if (color & 255u32) == 0u32 {return;}
     cmds.push(DrawCmd(kind: DC_RECT, x: x, y: y, w: w, h: h, color: color, radius: radius, node: u32.from(node)));
   }
 
+  /// Adds an outline of width `thick` inside the rectangle; a transparent `color` or `thick` of 0 or less adds nothing.
   pub fn border(self: &uni, x: f32, y: f32, w: f32, h: f32, color: u32, radius: f32, thick: f32, node: usize) {
     if (color & 255u32) == 0u32 || thick <= 0. {return;}
     cmds.push(DrawCmd(kind: DC_BORDER, x: x, y: y, w: w, h: h, color: color, radius: radius, thick: thick, node: u32.from(node)));
   }
 
+  /// Adds the part `u0` `v0` `u1` `v1` of texture `tex`, tinted by `tint`, in the rectangle.
   pub fn image(self: &uni, x: f32, y: f32, w: f32, h: f32, tex: u32, u0: f32, v0: f32, u1: f32, v1: f32, tint: u32, radius: f32, node: usize) {
     cmds.push(DrawCmd(kind: DC_IMAGE, x: x, y: y, w: w, h: h, color: tint, radius: radius, tex: tex,
       u0: u0, v0: v0, u1: u1, v1: v1, node: u32.from(node)));
   }
 
+  /// Adds a line from (`x0`, `y0`) to (`x1`, `y1`) of width `thick`.
   pub fn line(self: &uni, x0: f32, y0: f32, x1: f32, y1: f32, color: u32, thick: f32, node: usize) {
     cmds.push(DrawCmd(kind: DC_LINE, x: x0, y: y0, w: x1, h: y1, color: color, thick: thick, node: u32.from(node)));
   }
 
+  /// Adds an arc around (`cx`, `cy`) of radius `r` from angle `a0` to `a1` in radians; `thick` 0 fills a pie.
   pub fn arc(self: &uni, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, color: u32, thick: f32, node: usize) {
     cmds.push(DrawCmd(kind: DC_ARC, x: cx, y: cy, w: r, color: color, thick: thick, a0: a0, a1: a1, node: u32.from(node)));
   }
 
-  // Text laid in the box (x, y, w, h), vertically centred
+  /// Adds text `s` in the box (`x`, `y`, `w`, `h`), vertically centred; an empty string adds nothing.
   pub fn text(self: &uni, x: f32, y: f32, w: f32, h: f32, s: &str, font: u32, size: f32, color: u32, align: u32, node: usize) {
     if s.len() == 0usize {return;}
     let start = u32.from(chars.len());
@@ -100,21 +146,24 @@ pub struct DrawList {
       textLen: u32.from(s.len()), font: font, size: size, align: align, node: u32.from(node)));
   }
 
+  /// Starts a clip to a rectangle; pair it with `clipPop`.
   pub fn clipPush(self: &uni, x: f32, y: f32, w: f32, h: f32) {
     cmds.push(DrawCmd(kind: DC_CLIP_PUSH, x: x, y: y, w: w, h: h));
   }
 
+  /// Ends the latest clip.
   pub fn clipPop(self: &uni) {
     cmds.push(DrawCmd(kind: DC_CLIP_POP));
   }
 
-  // The text of a DC_TEXT command
+  /// The text of command `i`, which must be a `DC_TEXT` command.
   pub fn textOf(self: &, i: usize) &str {
     let start = usize.from(cmds[i].textStart);
     let n = usize.from(cmds[i].textLen);
     chars.view().slice(start, start + n)
   }
 
+  /// How many commands are of kind `kind`.
   pub fn count(self: &, kind: u32) usize {
     var n = 0usize;
     var i = 0usize;
@@ -127,15 +176,23 @@ pub struct DrawList {
 }
 
 // ---- colours ----
+
+/// Packs red, green, blue and alpha (each 0 to 255) into a colour.
 pub fn rgba(r: u32, g: u32, b: u32, a: u32) u32 inline {(r << 24u32) | (g << 16u32) | (b << 8u32) | a}
+/// Packs red, green and blue (each 0 to 255) into an opaque colour.
 pub fn rgb(r: u32, g: u32, b: u32) u32 inline {(r << 24u32) | (g << 16u32) | (b << 8u32) | 255u32}
+/// The red part (0 to 255) of a colour.
 pub fn colorR(c: u32) u32 inline {(c >> 24u32) & 255u32}
+/// The green part (0 to 255) of a colour.
 pub fn colorG(c: u32) u32 inline {(c >> 16u32) & 255u32}
+/// The blue part (0 to 255) of a colour.
 pub fn colorB(c: u32) u32 inline {(c >> 8u32) & 255u32}
+/// The alpha part (0 to 255) of a colour.
 pub fn colorA(c: u32) u32 inline {c & 255u32}
+/// The colour `c` with its alpha replaced by `a` (0 to 255).
 pub fn withAlpha(c: u32, a: u32) u32 inline {(c & 4294967040u32) | a}
 
-// A mix of two colours, t = 0 giving a and t = 1 giving b, per channel
+/// Mixes two colours per channel: `t` 0 gives `a` and `t` 1 gives `b`.
 pub fn mixColor(a: u32, b: u32, t: f32) u32 {
   let s = 1. - t;
   var out = 0u32;

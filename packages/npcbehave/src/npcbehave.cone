@@ -1,60 +1,67 @@
-// The npcbehave package: what a non-player character decides and how it
-// moves. A program reaches it with 'import npcbehave', and gets four layers
-// that know nothing of each other's insides and share only plain values:
-//
-//   deciding    BehaviorTree (with a Blackboard), UtilitySelector, StateMachine:
-//               three ways to choose what to do this tick, each ticked at a
-//               fixed rate and allocating nothing in a tick
-//   sensing     SightCone, hearing (SoundEvent, Hearing) and Memory: what a
-//               character can see, hear and still believe
-//   steering    seek, flee, arrive, pursue, evade, Wander, PathFollower,
-//               avoidObstacles, separation, alignment, cohesion, and the
-//               blends WeightedBlend and PriorityBlend: each an acceleration
-//   crowds      OrcaWorld: reciprocal collision avoidance for many agents
-//   examples    patrol, graze, follow, flee and guard (archetypes.cone): short
-//               characters made of the layers above
-//
-// CONVENTIONS. Metres and seconds. Steering and crowds work on the ground
-// plane in 2-D: a Vec2 is (x, z) of the world, y up and ignored; a 3-D
-// position becomes one with 'ground(v)' and comes back with 'lift(v, y)'.
-// Sensing is 3-D (a sight line has a height). Every random choice is a hash of
-// (seed, counter), so a run repeats exactly.
-//
-// WHAT IT DOES NOT DEPEND ON. No navigation mesh, no physics, no scene: the
-// world is asked through closures the caller passes at each call. A path
-// comes from a 'PathQuery' ('fn(from: Vec2, to: Vec2, out: &mut List[Vec2]) bool'
-// filling a corridor of points), a ray cast from 'fn(a: Vec3, b: Vec3) bool'
-// (true when something blocks the line), the nearest walkable point from
-// 'fn(p: Vec2) Vec2'. A navmesh package, a physics world or a test's straight
-// line can each stand behind them. Closures are never stored: they are
-// borrowed for the one call, so nothing here holds a reference into a world.
-//
-// METHODS (each is a published algorithm, named where it is written):
-//   behaviour trees      the Isla/Champandard tick model: success, failure,
-//                        running; composites with memory resume the running
-//                        child; reactive variants restart each tick
-//   utility AI           Dave Mark's infinite axis utility: considerations
-//                        with response curves, multiplied with his
-//                        compensation factor, plus inertia for the current action
-//   state machine        Harel's statecharts reduced to a hierarchy of states
-//                        with transitions found from the innermost state out
-//   steering             Reynolds, "Steering Behaviors for Autonomous
-//                        Characters" (GDC 1999); Millington, "AI for Games"
-//                        (3rd ed., ch. 3: arrive, pursue, wander, path
-//                        following, collision avoidance, blending, priority)
-//   crowds               van den Berg, Guy, Lin and Manocha, "Reciprocal
-//                        n-body collision avoidance" (ISRR 2009 / 2011), ORCA,
-//                        with the incremental linear programs of RVO2
-//
-//   common.cone      statuses, the hash random numbers, Body2
-//   blackboard.cone  Blackboard
-//   btree.cone       BehaviorTree
-//   utility.cone     Curve, Consideration, UtilitySelector
-//   machine.cone     StateMachine
-//   senses.cone      SightCone, SoundEvent, Hearing, Memory
-//   steering.cone    the steering functions and the blends
-//   orca.cone        OrcaWorld
-//   archetypes.cone  the five example characters
+//! What a non-player character decides and how it moves: behaviour trees, utility choice, state machines, sight, hearing, memory, steering and crowd avoidance.
+//!
+//! Four layers that know nothing of each other's insides and share only plain values:
+//!
+//! - deciding: [`BehaviorTree`] (with a [`Blackboard`]), [`UtilitySelector`] and [`StateMachine`] are three ways to choose what to do this tick; each is ticked at a fixed rate ([`FixedTicker`]) and allocates nothing in a tick
+//! - sensing: [`SightCone`], hearing ([`SoundEvent`], [`Hearing`]) and [`Memory`]: what a character can see, hear and still believe
+//! - steering: `seek`, `flee`, `arrive`, `pursue`, `evade`, [`Wander`], [`PathFollower`], `avoidObstacles`, `separation`, `alignment`, `cohesion`, and the blends [`SteeringBlend`]: each answers an acceleration, which [`Body2`] integrates
+//! - crowds: [`OrcaWorld`] is reciprocal collision avoidance for many agents
+//! - examples: [`Patroller`], [`Grazer`], [`Follower`], [`Fleer`] and [`Guard`] are short characters made of the layers above
+//!
+//! ```cone
+//! mod npcdemo;
+//! import geomath use *;
+//! import npcbehave use *;
+//!
+//! const HUNGRY = 0usize;
+//!
+//! // The one leaf of the tree: succeed when the character is hungry
+//! fn leaf(id: u32, bb: &uni Blackboard) u32 {
+//!   if bb.getI(HUNGRY) == 1 { SUCCESS } else { FAILURE }
+//! }
+//!
+//! fn main() i32 {
+//!   var tree = BehaviorTree.make();
+//!   var bb = Blackboard.make();
+//!   tree.leaf(0u32);
+//!   if tree.tick(0.1, &uni bb, &leaf) != FAILURE { return 1i32; }
+//!   bb.setI(HUNGRY, 1);
+//!   if tree.tick(0.1, &uni bb, &leaf) != SUCCESS { return 2i32; }
+//!
+//!   // Seek a point 10 m away: the body speeds up towards it
+//!   var body = Body2.make(Vec2(0., 0.), 0.5, 3., 2.);
+//!   var i = 0;
+//!   while i < 30 {
+//!     body.integrate(seek(body.pos, Vec2(10., 0.), body.maxAccel), 0.1);
+//!     i = i + 1;
+//!   }
+//!   if body.pos.x <= 0. { return 3i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! # Conventions
+//!
+//! Metres and seconds. Steering and crowds work on the ground plane in 2-D: a `Vec2` is (x, z) of the world, y up and ignored; a 3-D position becomes one with `ground(v)` and comes back with `lift(v, y)`. Sensing is 3-D, since a sight line has a height. Every random choice is a hash of (seed, counter), so a run repeats exactly.
+//!
+//! # What it does not depend on
+//!
+//! No navigation mesh, no physics, no scene: the world is asked through closures the caller passes at each call. A path comes from a closure `fn(from: Vec2, to: Vec2, out: &uni List[Vec2]) bool` that fills a corridor of points, a ray cast from `fn(a: Vec3, b: Vec3) bool` (true when something blocks the line), the nearest walkable point from `fn(p: Vec2) Vec2`. A navmesh package, a physics world or a test's straight line can each stand behind them. Closures are never stored: they are borrowed for the one call, so nothing here holds a reference into a world.
+//!
+//! # Methods
+//!
+//! Each is a published algorithm:
+//!
+//! - behaviour trees: the Isla/Champandard tick model: success, failure, running; composites with memory resume the running child, and reactive variants restart each tick
+//! - utility AI: Dave Mark's infinite axis utility: considerations with response curves, multiplied with his compensation factor, plus inertia for the current action
+//! - state machine: Harel's statecharts reduced to a hierarchy of states, with transitions found from the innermost state out
+//! - steering: Reynolds, "Steering Behaviors for Autonomous Characters" (GDC 1999); Millington, "AI for Games" (3rd ed., ch. 3: arrive, pursue, wander, path following, collision avoidance, blending, priority)
+//! - crowds: van den Berg, Guy, Lin and Manocha, "Reciprocal n-body collision avoidance" (ISRR 2009 / 2011), ORCA, with the incremental linear programs of RVO2
+
+// Files: common.cone has the statuses, the hash random numbers and Body2; blackboard.cone Blackboard and FixedTicker;
+// btree.cone BehaviorTree; utility.cone Curve, Consideration and UtilitySelector; machine.cone StateMachine;
+// senses.cone SightCone, SoundEvent, Hearing and Memory; steering.cone the steering functions and the blends;
+// orca.cone OrcaWorld; archetypes.cone the five example characters.
 
 mod npcbehave;
 

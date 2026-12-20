@@ -7,174 +7,325 @@
 // table per widget kind reached through Node.data.
 
 // ---- dirty bits (Node.dirty) ----
-pub const D_MEASURE = 1u32;      // my natural size may have changed
-pub const D_ARRANGE = 2u32;      // my children must be placed again
-pub const D_SUB = 4u32;          // something below me is dirty
+/// Dirty bit: the node's natural size may have changed.
+pub const D_MEASURE = 1u32;
+/// Dirty bit: the node's children must be placed again.
+pub const D_ARRANGE = 2u32;
+/// Dirty bit: something below the node is dirty.
+pub const D_SUB = 4u32;
 
 // ---- pointer modes (Node.pointer) ----
-pub const PM_IGNORE = 0u32;      // never the target of a pointer event (its children may be)
-pub const PM_STOP = 1u32;        // the target if it is hit and no child is
+/// Pointer mode: never the target of a pointer event (its children may be).
+pub const PM_IGNORE = 0u32;
+/// Pointer mode: the target if it is hit and no child is.
+pub const PM_STOP = 1u32;
 
-// A grid track: owned by a node, on an axis (0 columns, 1 rows)
+/// A grid track: a column or row of a grid node, with its size rule.
 pub struct Track {
+  /// The grid node that owns the track.
   pub owner: usize;
+  /// 0 for a column, 1 for a row.
   pub axis: u32;
-  pub kind: u32;                  // TRACK_FIXED (value pixels), TRACK_FRACTION (value a weight), TRACK_AUTO
+  /// `TRACK_FIXED` (`value` is pixels), `TRACK_FRACTION` (`value` is a weight) or `TRACK_AUTO`.
+  pub kind: u32;
+  /// The pixels or weight, by `kind`.
   pub value: f32;
 }
 
+/// One node of the tree: what a node asks of layout, how it behaves, and where layout put it.
+///
+/// Nodes are made and changed through the `Ui` methods, which keep the layout bookkeeping right; read
+/// a node as `ui.nodes[id]`.
 pub struct Node {
   // ---- the tree ----
+  /// Whether the cell holds a live node.
   pub alive: bool = false;
+  /// The parent node's id (0 for none).
   pub parent: usize = 0usize;
+  /// The first child's id (0 for none).
   pub first: usize = 0usize;
+  /// The last child's id (0 for none).
   pub last: usize = 0usize;
+  /// The previous sibling's id (0 for none).
   pub prev: usize = 0usize;
+  /// The next sibling's id (0 for none).
   pub next: usize = 0usize;
+  /// The number of children.
   pub nkids: u32 = 0u32;
   // ---- identity and look ----
+  /// The widget kind, one of the `K_` constants.
   pub kind: u32 = 0u32;
-  pub data: usize = 0usize;       // row in the table of this kind's state
-  pub tag: u32 = 0u32;            // the application's own number for this node
+  /// The row in the table of this kind's widget state.
+  pub data: usize = 0usize;
+  /// The application's own number for this node.
+  pub tag: u32 = 0u32;
+  /// The id of the node's style in the theme (0 for none).
   pub style: usize = 0usize;
+  /// The state bits (`ST_` constants) that select style variants.
   pub state: u32 = 0u32;
   // ---- behaviour ----
+  /// Whether the node is laid out, drawn and hit (default true).
   pub visible: bool = true;
+  /// Whether the node reacts to input (default true).
   pub enabled: bool = true;
+  /// Whether the node can take the keyboard focus (default false).
   pub focusable: bool = false;
+  /// Whether the node clips its children to its box (default false).
   pub clip: bool = false;
+  /// The pointer mode, `PM_IGNORE` or `PM_STOP`.
   pub pointer: u32 = 0u32;
-  pub tabIndex: i32 = 0i32;       // 0: in tree order; >0: first, in this order; <0: not reached by Tab
-  pub dragKind: u32 = 0u32;       // nonzero: a drag source of this payload kind
+  /// Tab order: 0 is tree order, above 0 comes first in this order, below 0 is not reached by Tab.
+  pub tabIndex: i32 = 0i32;
+  /// Nonzero makes the node a drag source of this payload kind.
+  pub dragKind: u32 = 0u32;
+  /// The first number of the payload the node drags.
   pub dragA: u32 = 0u32;
+  /// The second number of the payload the node drags.
   pub dragB: u32 = 0u32;
-  pub dropMask: u32 = 0u32;       // payload kinds (bit k for kind k) a drop here accepts; 0 is no drop target
+  /// The payload kinds (bit k for kind k) a drop here accepts; 0 is no drop target.
+  pub dropMask: u32 = 0u32;
   // ---- layout, as asked ----
+  /// How the node lays out its children, one of the `LK_` constants (default `LK_STACK`).
   pub layout: u32 = 0u32;
+  /// The width asked for in pixels; negative means from the content (default).
   pub prefW: f32 = -1.;
+  /// The height asked for in pixels; negative means from the content (default).
   pub prefH: f32 = -1.;
+  /// The least width in pixels.
   pub minW: f32 = 0.;
+  /// The least height in pixels.
   pub minH: f32 = 0.;
+  /// The greatest width in pixels (default `UNBOUNDED`).
   pub maxW: f32 = 1000000000.;
+  /// The greatest height in pixels (default `UNBOUNDED`).
   pub maxH: f32 = 1000000000.;
-  pub padL: f32 = -1.;            // negative: the style's padding
+  /// Left padding in pixels; negative means the style's padding.
+  pub padL: f32 = -1.;
+  /// Top padding in pixels; negative means the style's padding.
   pub padT: f32 = -1.;
+  /// Right padding in pixels; negative means the style's padding.
   pub padR: f32 = -1.;
+  /// Bottom padding in pixels; negative means the style's padding.
   pub padB: f32 = -1.;
+  /// Left margin in pixels.
   pub marL: f32 = 0.;
+  /// Top margin in pixels.
   pub marT: f32 = 0.;
+  /// Right margin in pixels.
   pub marR: f32 = 0.;
+  /// Bottom margin in pixels.
   pub marB: f32 = 0.;
+  /// Flex grow weight of a child (default 0).
   pub grow: f32 = 0.;
+  /// Flex shrink weight of a child (default 1).
   pub shrink: f32 = 1.;
+  /// Flex basis of a child in pixels; negative means its natural size.
   pub basis: f32 = -1.;
+  /// How a row or column spreads its children along its main axis, one of the `JUSTIFY_` constants.
   pub justify: u32 = 0u32;
+  /// How a container aligns its children across, on x, one of the `ALIGN_` constants (default `ALIGN_STRETCH`).
   pub alignItems: u32 = 3u32;
+  /// How a container aligns its children on y, one of the `ALIGN_` constants (default `ALIGN_STRETCH`).
   pub alignItemsY: u32 = 3u32;
+  /// A child's own alignment on x, overriding its container's (default `ALIGN_AUTO`).
   pub alignSelf: u32 = 4u32;
+  /// A child's own alignment on y, overriding its container's (default `ALIGN_AUTO`).
   pub alignSelfY: u32 = 4u32;
-  pub gap: f32 = -1.;             // between children; negative: the style's spacing
-  pub gapY: f32 = -1.;            // a grid's row gap; negative: the same as gap
+  /// The space between children in pixels; negative means the style's spacing.
+  pub gap: f32 = -1.;
+  /// A grid's gap between rows in pixels; negative means the same as `gap`.
+  pub gapY: f32 = -1.;
+  /// Whether the node sits at (`absX`, `absY`) instead of in its container's flow.
   pub outOfFlow: bool = false;
+  /// Out of flow: x from the container's corner, in pixels.
   pub absX: f32 = 0.;
+  /// Out of flow: y from the container's corner, in pixels.
   pub absY: f32 = 0.;
+  /// Left anchor, as a fraction of the parent's content box.
   pub anchorL: f32 = 0.;
+  /// Top anchor, as a fraction of the parent's content box.
   pub anchorT: f32 = 0.;
+  /// Right anchor, as a fraction of the parent's content box.
   pub anchorR: f32 = 0.;
+  /// Bottom anchor, as a fraction of the parent's content box.
   pub anchorB: f32 = 0.;
+  /// Left offset in pixels from the left anchor.
   pub offL: f32 = 0.;
+  /// Top offset in pixels from the top anchor.
   pub offT: f32 = 0.;
+  /// Right offset in pixels from the right anchor.
   pub offR: f32 = 0.;
+  /// Bottom offset in pixels from the bottom anchor.
   pub offB: f32 = 0.;
+  /// The fraction of the node's width that sits on a point anchor.
   pub pivotX: f32 = 0.;
+  /// The fraction of the node's height that sits on a point anchor.
   pub pivotY: f32 = 0.;
+  /// The first grid column the node occupies.
   pub gridCol: u32 = 0u32;
+  /// The first grid row the node occupies.
   pub gridRow: u32 = 0u32;
+  /// How many grid columns the node spans (default 1).
   pub colSpan: u32 = 1u32;
+  /// How many grid rows the node spans (default 1).
   pub rowSpan: u32 = 1u32;
+  /// The side of a dock container the node takes, one of the `DOCK_` constants.
   pub dock: u32 = 0u32;
+  /// A split node's share (0 to 1) for its first pane (default 0.5).
   pub splitRatio: f32 = 0.5;
-  pub splitVertical: bool = true;   // true: the divider is vertical, the panes side by side
+  /// A split node: true when the divider is vertical and the panes are side by side (default true).
+  pub splitVertical: bool = true;
+  /// Whether a scroll node scrolls sideways.
   pub scrollH: bool = false;
+  /// Whether a scroll node scrolls up and down.
   pub scrollV: bool = false;
+  /// A scroll node's sideways offset in pixels.
   pub scrollX: f32 = 0.;
+  /// A scroll node's vertical offset in pixels.
   pub scrollY: f32 = 0.;
+  /// A scroll node's content width in pixels, as of the last layout.
   pub contentW: f32 = 0.;
+  /// A scroll node's content height in pixels, as of the last layout.
   pub contentH: f32 = 0.;
   // ---- layout caches ----
+  /// The layout dirty bits (`D_` constants); a new node is fully dirty.
   pub dirty: u32 = 7u32;
+  /// Whether the cached measure is usable.
   pub cValid: bool = false;
+  /// The least width the cached measure was asked for.
   pub cMinW: f32 = 0.;
+  /// The greatest width the cached measure was asked for.
   pub cMaxW: f32 = 0.;
+  /// The least height the cached measure was asked for.
   pub cMinH: f32 = 0.;
+  /// The greatest height the cached measure was asked for.
   pub cMaxH: f32 = 0.;
+  /// The cached measured width.
   pub cW: f32 = 0.;
+  /// The cached measured height.
   pub cH: f32 = 0.;
-  pub cConstrained: bool = true;    // a bound shaped the cached size (see cacheFits)
+  /// Whether a bound shaped the cached size.
+  pub cConstrained: bool = true;
+  /// Whether the cached arrange size is usable.
   pub aValid: bool = false;
+  /// The width the node was last arranged at.
   pub aW: f32 = 0.;
+  /// The height the node was last arranged at.
   pub aH: f32 = 0.;
-  pub tValid: bool = false;       // text measure cache
+  /// Whether the cached text measure is usable.
+  pub tValid: bool = false;
+  /// The cached text width.
   pub tW: f32 = 0.;
+  /// The cached text height.
   pub tH: f32 = 0.;
+  /// The font the cached text measure used.
   pub tFont: u32 = 0u32;
+  /// The font size the cached text measure used.
   pub tSize: f32 = 0.;
   // ---- result: the border box ----
-  pub x: f32 = 0.;                // relative to the parent's border box
+  /// Result: left edge of the border box, relative to the parent's border box.
+  pub x: f32 = 0.;
+  /// Result: top edge of the border box, relative to the parent's border box.
   pub y: f32 = 0.;
+  /// Result: width of the border box in pixels.
   pub w: f32 = 0.;
+  /// Result: height of the border box in pixels.
   pub h: f32 = 0.;
-  pub gx: f32 = 0.;               // in the Ui's pixels
+  /// Result: left edge of the border box in the Ui's pixels.
+  pub gx: f32 = 0.;
+  /// Result: top edge of the border box in the Ui's pixels.
   pub gy: f32 = 0.;
 }
 
-// What the last layout did, in nodes
+/// What the last layout did, counted in nodes.
 pub struct Stats {
-  pub measured: u32 = 0u32;       // measure bodies run
-  pub measureHits: u32 = 0u32;    // measure answered from the cache
-  pub arranged: u32 = 0u32;       // arrange bodies run
-  pub arrangeSkips: u32 = 0u32;   // arrange skipped (same size, nothing dirty)
-  pub textMeasures: u32 = 0u32;   // calls of the caller's text closure
+  /// Measure bodies run.
+  pub measured: u32 = 0u32;
+  /// Measures answered from the cache.
+  pub measureHits: u32 = 0u32;
+  /// Arrange bodies run.
+  pub arranged: u32 = 0u32;
+  /// Arranges skipped because the size was the same and nothing was dirty.
+  pub arrangeSkips: u32 = 0u32;
+  /// Calls of the caller's text measuring function.
+  pub textMeasures: u32 = 0u32;
 }
 
 // ---- events the application receives (Ui.takeEvents) ----
-pub const UE_CLICK = 1u32;            // node clicked (button, row, tab ...); i = button
-pub const UE_CHANGED = 2u32;          // a slider, knob or scroll moved: a = value
-pub const UE_TOGGLED = 3u32;          // i = 1 checked
-pub const UE_TEXT = 4u32;             // a text field's text changed
-pub const UE_SUBMIT = 5u32;           // Enter in a text field
-pub const UE_SELECT = 6u32;           // a list's selection: i = row
-pub const UE_ACTIVATE = 7u32;         // a list row double-clicked or Enter: i = row
-pub const UE_CLOSE = 8u32;            // a window's close button
-pub const UE_TAB = 9u32;              // a tab chosen: i = index
-pub const UE_DRAG_BEGIN = 10u32;      // node = source
-pub const UE_DRAG_END = 11u32;        // node = source, i = 1 if dropped on a target that accepted
-pub const UE_DROP = 12u32;            // node = target, other = source, i = outcome (DR_*), j = payload kind
-pub const UE_DROP_REFUSED = 13u32;    // node = target, other = source, i = reason (DR_*)
-pub const UE_HOTBAR_USE = 14u32;      // node = the slot, i = slot index, j = what is bound there
-pub const UE_HOTBAR_BUSY = 15u32;     // pressed while cooling down: a = seconds left
-pub const UE_HOTBAR_BOUND = 16u32;    // a binding changed: i = slot index, j = new binding id (0 for none)
-pub const UE_MAP_CLICK = 17u32;       // a, b = 0..1 across and down the map's visible window
-pub const UE_MAP_ZOOM = 18u32;        // a = new zoom
-pub const UE_INVENTORY = 19u32;       // an inventory changed (a drop was done): i = container
+/// Event: a node was clicked (button, row, tab ...); `i` is the button.
+pub const UE_CLICK = 1u32;
+/// Event: a slider, knob or scroll moved; `a` is the value.
+pub const UE_CHANGED = 2u32;
+/// Event: a toggle changed; `i` is 1 when it is now checked.
+pub const UE_TOGGLED = 3u32;
+/// Event: a text field's text changed.
+pub const UE_TEXT = 4u32;
+/// Event: Enter was pressed in a text field.
+pub const UE_SUBMIT = 5u32;
+/// Event: a list's selection changed; `i` is the row.
+pub const UE_SELECT = 6u32;
+/// Event: a list row was double-clicked or Enter was pressed; `i` is the row.
+pub const UE_ACTIVATE = 7u32;
+/// Event: a window's close button was used.
+pub const UE_CLOSE = 8u32;
+/// Event: a tab was chosen; `i` is its index.
+pub const UE_TAB = 9u32;
+/// Event: a drag started; `node` is the source.
+pub const UE_DRAG_BEGIN = 10u32;
+/// Event: a drag ended; `node` is the source and `i` is 1 if it was dropped on a target that accepted.
+pub const UE_DRAG_END = 11u32;
+/// Event: a drop was done; `node` is the target, `other` the source, `i` the outcome (`DR_` constant) and `j` the payload kind.
+pub const UE_DROP = 12u32;
+/// Event: a drop was refused; `node` is the target, `other` the source and `i` the reason (`DR_` constant).
+pub const UE_DROP_REFUSED = 13u32;
+/// Event: a hotbar slot was used; `node` is the slot, `i` its index and `j` what is bound there.
+pub const UE_HOTBAR_USE = 14u32;
+/// Event: a slot was pressed while cooling down; `a` is the seconds left.
+pub const UE_HOTBAR_BUSY = 15u32;
+/// Event: a binding changed; `i` is the slot index and `j` the new binding id (0 for none).
+pub const UE_HOTBAR_BOUND = 16u32;
+/// Event: a minimap was clicked; `a` and `b` are 0 to 1 across and down the map's visible window.
+pub const UE_MAP_CLICK = 17u32;
+/// Event: a minimap's zoom changed; `a` is the new zoom.
+pub const UE_MAP_ZOOM = 18u32;
+/// Event: an inventory changed (a drop was done); `i` is the container.
+pub const UE_INVENTORY = 19u32;
+/// Event: a node took the focus.
 pub const UE_FOCUS = 20u32;
+/// Event: a node lost the focus.
 pub const UE_BLUR = 21u32;
-pub const UE_SCROLLED = 22u32;        // a = x, b = y
-pub const UE_LISTENER = 23u32;        // a registered listener fired: i = its tag, j = the event kind
-pub const UE_TOOLTIP = 24u32;         // a tooltip appeared for node
+/// Event: a node scrolled; `a` is x and `b` is y.
+pub const UE_SCROLLED = 22u32;
+/// Event: a registered listener fired; `i` is its tag and `j` the event kind.
+pub const UE_LISTENER = 23u32;
+/// Event: a tooltip appeared for `node`.
+pub const UE_TOOLTIP = 24u32;
+/// Event: a window was moved.
 pub const UE_WINDOW_MOVED = 25u32;
+/// Event: a window was resized.
 pub const UE_WINDOW_RESIZED = 26u32;
-pub const UE_UNHANDLED_POINTER = 27u32;  // a press that hit no node: the world can have it
+/// Event: a press hit no node, so the world can have it.
+pub const UE_UNHANDLED_POINTER = 27u32;
 
+/// One event for the application, taken with `Ui.takeEvents`; which of its fields count depends on `kind`.
 pub struct UiEvent {
+  /// The event kind, one of the `UE_` constants.
   pub kind: u32 = 0u32;
+  /// The node the event is about.
   pub node: usize = 0usize;
+  /// A second node (the drag source of a drop).
   pub other: usize = 0usize;
+  /// A number the event carries (a value, a position).
   pub a: f32 = 0.;
+  /// A second number the event carries.
   pub b: f32 = 0.;
+  /// An integer the event carries (a row, an index, an outcome).
   pub i: i32 = 0i32;
+  /// A second integer the event carries (a kind, a binding).
   pub j: u32 = 0u32;
-  pub nodeGen: u32 = 0u32;      // the generation of the cell 'node' names (see Ui.handleOf)
+  /// The generation of the cell `node` names (see `Ui.handleOf`).
+  pub nodeGen: u32 = 0u32;
+  /// The generation of the cell `other` names.
   pub otherGen: u32 = 0u32;
 }
 
@@ -185,49 +336,85 @@ pub struct UiEvent {
 // without it every `nodes[i]` was an out-of-line call (bench: 226 and 60 calls).
 // Next lever, unmeasured (13 Nov): layout2101 still runs 1.20x the List version,
 // likely the pool cell's bound and live-mark checks on the read path.
+/// The nodes of a `Ui`, read by id: `ui.nodes[id]` is the node.
 pub struct NodeTable {
+  /// The pool the nodes live in.
   pub pool: GenPool[Node];
 
+  /// Makes an empty table.
   pub fn make() NodeTable {NodeTable(GenPool[Node]())}
+  /// The node with this id.
   pub fn `[]`(self: &, index: usize) &Node inline {self.pool.rawAt(u32.from(index)) as &Node}
+  /// The node with this id, to change.
   pub fn `&[]`(self: &uni, index: usize) &mut Node inline {self.pool.rawAt(u32.from(index)) as &mut Node}
-  // One past the highest cell ever made (a freed cell in it reads as not alive)
+  /// One past the highest id ever made (a freed id below it reads as not alive).
   pub fn len(self: &) usize {self.pool.bound()}
+  /// Whether the id names a live node.
   pub fn isLive(self: &, index: usize) bool {self.pool.isLive(u32.from(index))}
 }
 
+/// A retained tree of nodes with a theme, input state and an event queue, laid out in pixels.
+///
+/// Make one with `Ui.make`, build its tree with the widget makers and the `set` methods, call `layout`
+/// each frame, then draw it into a `DrawList`. Ids are `usize`; 0 (`NIL`) is no node.
 pub struct Ui {
+  /// The nodes, read as `ui.nodes[id]`.
   pub nodes: NodeTable;
-  pub texts: List[String];            // parallel to nodes
-  pub tips: List[String];             // parallel to nodes
+  /// Each node's text, by node id.
+  pub texts: List[String];
+  /// Each node's tooltip text, by node id.
+  pub tips: List[String];
+  /// The grid tracks of all grid nodes.
   pub tracks: List[Track];
+  /// The styles; `Theme.standard()` at first.
   pub theme: Theme;
+  /// The root node, which holds the Ui's content.
   pub root: usize;
+  /// The overlay node, laid out and drawn over the root (windows, tooltips, drag preview).
   pub overlay: usize;
+  /// The Ui's width in pixels.
   pub width: f32;
+  /// The Ui's height in pixels.
   pub height: f32;
+  /// What the last `layout` did.
   pub stats: Stats;
+  /// The events not yet taken (see `takeEvents`).
   pub events: List[UiEvent];
+  /// The Ui's clock in seconds, advanced by `update`.
   pub time: f32 = 0.;
 
   // widget state, a table per kind
+  /// The state of the slider nodes.
   pub sliders: List[SliderData];
+  /// The state of the knob nodes.
   pub knobs: List[KnobData];
+  /// The state of the text field nodes.
   pub fields: List[FieldData];
+  /// The state of the list nodes.
   pub lists: List[ListData];
+  /// The state of the window nodes.
   pub windows: List[WindowData];
+  /// The state of the tab set nodes.
   pub tabsets: List[TabsData];
+  /// The pages of the tab sets.
   pub tabpages: List[TabPage];
+  /// The state of the toggle nodes.
   pub toggles: List[ToggleData];
+  /// The state of the inventory slot nodes.
   pub slots: List[SlotData];
+  /// The state of the hotbar slot nodes.
   pub hotslots: List[HotSlotData];
+  /// The state of the minimap nodes.
   pub minimaps: List[MinimapData];
+  /// The markers of the minimaps.
   pub markers: List[MapMarker];
 
   // the inventory model this Ui's slots show
+  /// The inventory model the Ui's slots show.
   pub inv: InvModel;
 
   // input state (input.cone, dragdrop.cone)
+  /// The pointer, focus, drag and tooltip state.
   pub input: InputState;
 
   // Rows of the tables above whose node is gone, free for the next create: one list per node kind
@@ -238,8 +425,10 @@ pub struct Ui {
   freeMarkers: List[usize];
 
   // set while measuring: some child's size was shaped by a bound (layout.cone)
+  /// Set while measuring when some child's size was shaped by a bound; layout uses it, callers leave it.
   pub clampSeen: bool = false;
 
+  /// Makes a Ui of `width` x `height` pixels with the standard theme and an empty root and overlay.
   pub fn make(width: f32, height: f32) Ui {
     var ui = Ui(NodeTable.make(), List[String](), List[String](),
       List[Track](), Theme.standard(), 0usize, 0usize, width, height, Stats(),
@@ -299,7 +488,7 @@ pub struct Ui {
     id
   }
 
-  // A new node, last child of 'parent' (0 for none: detached)
+  /// Makes a node of widget kind `kind` as the last child of `parent` (0 for none: detached) and returns its id.
   pub fn create(self: &uni, parent: usize, kind: u32) usize {
     let id = allocNode(kind);
     if parent != NIL {append(parent, id);}
@@ -394,25 +583,28 @@ pub struct Ui {
     r
   }
 
+  /// Gives the keyboard focus to a node (0 for none).
   pub fn setFocus(self: &uni, id: usize) {
     focusSet(self, id);
   }
 
+  /// Whether the id names a live node.
   pub fn alive(self: &, id: usize) bool {id != NIL && id < nodes.len() && nodes.isLive(id)}
 
-  // The handle of the live node in cell id (generation included), or Handle.none(): what a
-  // holder that outlives the node keeps; `resolve` turns it back
+  /// The handle of the live node `id` (generation included), or `Handle.none()`.
+  ///
+  /// Keep a handle where the node may be destroyed; `resolve` turns it back.
   pub fn handleOf(self: &, id: usize) Handle {
     if id == NIL || id >= nodes.len() {return Handle.none();}
     nodes.pool.handleAt(u32.from(id))
   }
 
-  // The cell id h names, or NIL if that node has been destroyed (even if its cell is reused)
+  /// The id a handle names, or 0 if that node has been destroyed (even if its id was reused).
   pub fn resolve(self: &, h: Handle) usize {
     if nodes.pool.borrow(h) is None {NIL} else {usize.from(h.index)}
   }
 
-  // Makes 'child' the last child of 'parent'; it leaves its old parent
+  /// Makes `child` the last child of `parent`; it leaves its old parent.
   pub fn append(self: &uni, parent: usize, child: usize) {
     detach(child);
     nodes[child].parent = parent;
@@ -425,7 +617,7 @@ pub struct Ui {
     markMeasure(parent);
   }
 
-  // Places 'child' as the child of 'parent' just before 'before' (0: last)
+  /// Places `child` as a child of `parent` just before `before` (0 for last).
   pub fn insertBefore(self: &uni, parent: usize, child: usize, before: usize) {
     if before == NIL {append(parent, child); return;}
     detach(child);
@@ -439,7 +631,7 @@ pub struct Ui {
     markMeasure(parent);
   }
 
-  // Takes a node out of its parent's list (it keeps its own children)
+  /// Takes a node out of its parent's list; it keeps its own children.
   pub fn detach(self: &uni, id: usize) {
     let p = nodes[id].parent;
     if p == NIL {return;}
@@ -454,7 +646,7 @@ pub struct Ui {
     markMeasure(p);
   }
 
-  // Frees a node and everything below it. Ids of freed nodes are reused
+  /// Frees a node and everything below it; their ids may be reused.
   pub fn destroy(self: &uni, id: usize) {
     if !alive(id) {return;}
     detach(id);
@@ -480,19 +672,23 @@ pub struct Ui {
     nodes.pool.removeAt(u32.from(id));
   }
 
-  // Moves a child to the end of its parent's list: drawn last, hit first
+  /// Moves a node to the end of its parent's list: drawn last, hit first.
   pub fn raise(self: &uni, id: usize) {
     let p = nodes[id].parent;
     if p == NIL || nodes[p].last == id {return;}
     append(p, id);
   }
 
+  /// The parent of a node (0 for none).
   pub fn parentOf(self: &, id: usize) usize {nodes[id].parent}
+  /// The first child of a node (0 for none).
   pub fn firstChild(self: &, id: usize) usize {nodes[id].first}
+  /// The next sibling of a node (0 for none).
   pub fn nextSibling(self: &, id: usize) usize {nodes[id].next}
+  /// How many children a node has.
   pub fn childCount(self: &, id: usize) usize {usize.from(nodes[id].nkids)}
 
-  // The n-th child (0 based), or 0
+  /// The `n`-th child (counting from 0) of a node, or 0.
   pub fn childAt(self: &, id: usize, n: usize) usize {
     var c = nodes[id].first;
     var k = 0usize;
@@ -503,7 +699,7 @@ pub struct Ui {
     c
   }
 
-  // Whether 'a' is 'b' or below it
+  /// Whether `a` is `b` or below it.
   pub fn isWithin(self: &, a: usize, b: usize) bool {
     var n = a;
     while n != NIL {
@@ -515,8 +711,9 @@ pub struct Ui {
 
   // ---- dirty marking ----
 
-  // My natural size may have changed. Ancestors are remeasured up to the first
-  // node of fixed size (a relayout boundary), and everything above is noted
+  /// Notes that a node's natural size may have changed, so it and its ancestors are measured again at the next `layout`.
+  ///
+  /// The `set` methods call it; call it yourself only after changing a field of `ui.nodes[id]` directly.
   pub fn markMeasure(self: &uni, id: usize) {
     if id == NIL {return;}
     nodes[id].dirty = nodes[id].dirty | D_MEASURE | D_ARRANGE;
@@ -547,14 +744,14 @@ pub struct Ui {
     }
   }
 
-  // My placement of my children, or my own position in my parent, changed
+  /// Notes that the placement of a node's children, or its own position in its parent, changed.
   pub fn markArrange(self: &uni, id: usize) {
     if id == NIL {return;}
     let p = nodes[id].parent;
     if p == NIL {touchArrange(id);} else {touchArrange(p);}
   }
 
-  // 'id' must place its children again; everything above is noted
+  /// Notes that a node must place its children again.
   pub fn touchArrange(self: &uni, id: usize) {
     if id == NIL {return;}
     nodes[id].dirty = nodes[id].dirty | D_ARRANGE;
@@ -572,7 +769,7 @@ pub struct Ui {
     nodes[id].prefW >= 0. && nodes[id].prefH >= 0.
   }
 
-  // Everything must be measured again (a new theme, a new font)
+  /// Makes everything measured again at the next `layout` (after a new theme or font).
   pub fn invalidateAll(self: &uni) {
     var i = 1usize;
     while i < nodes.len() {
@@ -588,6 +785,7 @@ pub struct Ui {
 
   // ---- properties that mark what they must ----
 
+  /// Sets a node's text (a label's text, a button's caption).
   pub fn setText(self: &uni, id: usize, s: &str) {
     if texts[id].view() == s {return;}
     texts[id].clear();
@@ -596,37 +794,43 @@ pub struct Ui {
     markMeasure(id);
   }
 
+  /// A node's text.
   pub fn text(self: &, id: usize) &str {texts[id].view()}
 
+  /// Sets the text of a node's tooltip (empty for none).
   pub fn setTooltip(self: &uni, id: usize, s: &str) {
     tips[id].clear();
     tips[id].append(s);
   }
 
+  /// Sets a node's wanted size in pixels; a negative side comes from the content.
   pub fn setSize(self: &uni, id: usize, w: f32, h: f32) {
     nodes[id].prefW = w;
     nodes[id].prefH = h;
     markSize(id);
   }
 
+  /// Sets the least size of a node in pixels.
   pub fn setMinSize(self: &uni, id: usize, w: f32, h: f32) {
     nodes[id].minW = w;
     nodes[id].minH = h;
     markSize(id);
   }
 
+  /// Sets the greatest size of a node in pixels (`UNBOUNDED` for none).
   pub fn setMaxSize(self: &uni, id: usize, w: f32, h: f32) {
     nodes[id].maxW = w;
     nodes[id].maxH = h;
     markSize(id);
   }
 
-  // My own size or margins changed: my parent must lay out again too
+  /// Notes that a node's own size or margins changed, so its parent lays out again too.
   pub fn markSize(self: &uni, id: usize) {
     markMeasure(id);
     markMeasure(nodes[id].parent);
   }
 
+  /// Sets a node's padding in pixels; a negative side means the style's padding.
   pub fn setPadding(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].padL = l;
     nodes[id].padT = t;
@@ -635,8 +839,10 @@ pub struct Ui {
     markMeasure(id);
   }
 
+  /// Sets the same padding on all four sides of a node.
   pub fn setPad(self: &uni, id: usize, all: f32) {setPadding(id, all, all, all, all);}
 
+  /// Sets a node's margins in pixels.
   pub fn setMargin(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].marL = l;
     nodes[id].marT = t;
@@ -647,33 +853,37 @@ pub struct Ui {
     markMeasure(id);
   }
 
+  /// Sets the same margin on all four sides of a node.
   pub fn setMargins(self: &uni, id: usize, all: f32) {setMargin(id, all, all, all, all);}
 
+  /// Sets how a node lays out its children, one of the `LK_` constants.
   pub fn setLayout(self: &uni, id: usize, mode: u32) {
     nodes[id].layout = mode;
     markMeasure(id);
   }
 
-  // A container in a row or column, with its gap
+  /// Makes a node a row or column (`LK_ROW` or `LK_COLUMN`) with `gap` pixels between children.
   pub fn setFlex(self: &uni, id: usize, mode: u32, gap: f32) {
     nodes[id].layout = mode;
     nodes[id].gap = gap;
     markMeasure(id);
   }
 
+  /// Sets how a row or column spreads its children along its main axis (`JUSTIFY_` constant) and aligns them across on x (`ALIGN_` constant).
   pub fn setJustify(self: &uni, id: usize, justify: u32, align: u32) {
     nodes[id].justify = justify;
     nodes[id].alignItems = align;
     markMeasure(id);
   }
 
+  /// Sets the gap between children in pixels, and a grid's gap between rows.
   pub fn setGap(self: &uni, id: usize, gap: f32, gapY: f32) {
     nodes[id].gap = gap;
     nodes[id].gapY = gapY;
     markMeasure(id);
   }
 
-  // A child's flex properties
+  /// Sets a child's flex grow, shrink and basis (basis negative for its natural size).
   pub fn setFlexChild(self: &uni, id: usize, grow: f32, shrink: f32, basis: f32) {
     nodes[id].grow = grow;
     nodes[id].shrink = shrink;
@@ -682,15 +892,17 @@ pub struct Ui {
     markMeasure(id);
   }
 
+  /// Sets a child's own alignment on x and y (`ALIGN_` constants), overriding its container's.
   pub fn setAlignSelf(self: &uni, id: usize, x: u32, y: u32) {
     nodes[id].alignSelf = x;
     nodes[id].alignSelfY = y;
     markMeasure(nodes[id].parent);
   }
 
-  // Godot's anchors (fractions of the parent's content box) and offsets (pixels
-  // from each anchor), with the pivot: the point of the child that sits at a
-  // point anchor
+  /// Sets a child's anchors: fractions of the parent's content box for its left, top, right and bottom edges.
+  ///
+  /// Each edge sits at its anchor plus its offset; with both anchors of an axis equal the child keeps its
+  /// natural size and the pivot says which part of it sits on the anchor.
   pub fn setAnchors(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].anchorL = l;
     nodes[id].anchorT = t;
@@ -699,6 +911,7 @@ pub struct Ui {
     markMeasure(nodes[id].parent);
   }
 
+  /// Sets a child's offsets in pixels from its four anchors.
   pub fn setOffsets(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].offL = l;
     nodes[id].offT = t;
@@ -710,13 +923,14 @@ pub struct Ui {
     }
   }
 
+  /// Sets the fraction of the child (0 to 1 across and down) that sits on a point anchor.
   pub fn setPivot(self: &uni, id: usize, px: f32, py: f32) {
     nodes[id].pivotX = px;
     nodes[id].pivotY = py;
     markArrange(id);
   }
 
-  // Takes the node out of its container's flow and puts it at (x, y) from the container's corner
+  /// Takes a node out of its container's flow and puts it at (`x`, `y`) pixels from the container's corner.
   pub fn setAbsolute(self: &uni, id: usize, x: f32, y: f32) {
     nodes[id].outOfFlow = true;
     nodes[id].absX = x;
@@ -725,7 +939,7 @@ pub struct Ui {
     markArrange(id);
   }
 
-  // A cell of a grid
+  /// Puts a node in a grid at column `col` and row `row`, spanning `colSpan` columns and `rowSpan` rows.
   pub fn setCell(self: &uni, id: usize, col: u32, row: u32, colSpan: u32, rowSpan: u32) {
     nodes[id].gridCol = col;
     nodes[id].gridRow = row;
@@ -734,18 +948,22 @@ pub struct Ui {
     markMeasure(nodes[id].parent);
   }
 
-  // Adds a track to a grid on axis 0 (a column) or 1 (a row)
+  /// Adds a track to a grid on axis 0 (a column) or 1 (a row), of kind `kind` (`TRACK_` constant) and size `value`.
+  ///
+  /// A node given a track becomes a grid.
   pub fn addTrack(self: &uni, grid: usize, axis: u32, kind: u32, value: f32) {
     tracks.push(Track(grid, axis, kind, value));
     nodes[grid].layout = LK_GRID;
     markMeasure(grid);
   }
 
+  /// Sets the side of its dock container a node takes (`DOCK_` constant).
   pub fn setDock(self: &uni, id: usize, side: u32) {
     nodes[id].dock = side;
     markMeasure(nodes[id].parent);
   }
 
+  /// Makes a node a split of two panes; `ratio` is the first pane's share, and `vertical` puts the panes side by side.
   pub fn setSplit(self: &uni, id: usize, ratio: f32, vertical: bool) {
     nodes[id].layout = LK_SPLIT;
     nodes[id].splitRatio = ratio;
@@ -754,6 +972,7 @@ pub struct Ui {
     markMeasure(id);
   }
 
+  /// Makes a node a scroll view that scrolls sideways (`h`) and/or up and down (`v`); it clips its content.
   pub fn setScroll(self: &uni, id: usize, h: bool, v: bool) {
     nodes[id].layout = LK_SCROLL;
     nodes[id].scrollH = h;
@@ -762,7 +981,7 @@ pub struct Ui {
     markMeasure(id);
   }
 
-  // Scrolls a LK_SCROLL node; clamped when laid out
+  /// Scrolls a scroll node to (`x`, `y`) pixels; it is clamped when laid out.
   pub fn setScrollOffset(self: &uni, id: usize, x: f32, y: f32) {
     if nodes[id].scrollX == x && nodes[id].scrollY == y {return;}
     nodes[id].scrollX = x;
@@ -770,6 +989,7 @@ pub struct Ui {
     touchArrange(id);
   }
 
+  /// Shows or hides a node; a hidden node takes no room and loses the focus if it had it.
   pub fn setVisible(self: &uni, id: usize, v: bool) {
     if nodes[id].visible == v {return;}
     nodes[id].visible = v;
@@ -777,12 +997,14 @@ pub struct Ui {
     if !v && input.focus != NIL && isWithin(input.focus, id) {setFocus(NIL);}
   }
 
+  /// Enables or disables a node; a disabled node has the `ST_DISABLED` state.
   pub fn setEnabled(self: &uni, id: usize, e: bool) {
     nodes[id].enabled = e;
     if e {nodes[id].state = nodes[id].state & (ST_DISABLED ^ 4294967295u32);}
     else {nodes[id].state = nodes[id].state | ST_DISABLED;}
   }
 
+  /// Gives a node the style of this name in the theme (0 style if there is none).
   pub fn setStyle(self: &uni, id: usize, name: &str) {
     let s = theme.find(name);
     if s != nodes[id].style {
@@ -792,6 +1014,7 @@ pub struct Ui {
     }
   }
 
+  /// Resizes the Ui to `w` x `h` pixels, with its root and overlay.
   pub fn setViewport(self: &uni, w: f32, h: f32) {
     width = w;
     height = h;
@@ -799,18 +1022,21 @@ pub struct Ui {
     setSize(overlay, w, h);
   }
 
+  /// Sets or clears a state bit (`ST_` constant) of a node.
   pub fn setState(self: &uni, id: usize, bit: u32, on: bool) {
     if on {nodes[id].state = nodes[id].state | bit;}
     else {nodes[id].state = nodes[id].state & (bit ^ 4294967295u32);}
   }
 
+  /// Whether a node has a state bit (`ST_` constant).
   pub fn hasState(self: &, id: usize, bit: u32) bool {(nodes[id].state & bit) != 0u32}
 
+  /// Queues an event for the application: `kind` is a `UE_` constant and the rest fill the `UiEvent`'s fields.
   pub fn emit(self: &uni, kind: u32, node: usize, other: usize, a: f32, b: f32, i: i32, j: u32) {
     events.push(UiEvent(kind, node, other, a, b, i, j, handleOf(node).gen, handleOf(other).gen));
   }
 
-  // The events since the last call, oldest first
+  /// Returns the events since the last call, oldest first, and clears the queue.
   pub fn takeEvents(self: &uni) List[UiEvent] {
     var out = List[UiEvent]();
     var k = 0usize;
@@ -824,20 +1050,24 @@ pub struct Ui {
 
   // ---- style lookups at a node ----
 
+  /// The colour of a style property for a node in its current state, or `fallback` when its style does not set it.
   pub fn styleColor(self: &, id: usize, prop: u32, fallback: u32) u32 {
     theme.color(nodes[id].style, prop, nodes[id].state, fallback)
   }
 
+  /// The number of a style property for a node in its current state, or `fallback` when its style does not set it.
   pub fn styleNum(self: &, id: usize, prop: u32, fallback: f32) f32 {
     theme.num(nodes[id].style, prop, nodes[id].state, fallback)
   }
 
-  // Layout-affecting numbers are read with state 0
+  /// The number of a style property for a node with no state bits, or `fallback`.
+  ///
+  /// This is how layout reads properties, so a state change never needs a new layout.
   pub fn styleNum0(self: &, id: usize, prop: u32, fallback: f32) f32 {
     theme.num(nodes[id].style, prop, 0u32, fallback)
   }
 
-  // Padding, with the style's value for any side the node leaves unset
+  /// A node's padding on one side (0 left, 1 top, 2 right, 3 bottom) in pixels, from the style for a side the node leaves unset.
   pub fn padOf(self: &, id: usize, side: u32) f32 {
     var v = nodes[id].padL;
     if side == 1u32 {v = nodes[id].padT;}
@@ -846,15 +1076,17 @@ pub struct Ui {
     if v >= 0. {v} else {styleNum0(id, P_PAD, 0.)}
   }
 
+  /// A node's gap between children in pixels, from the style when the node leaves it unset.
   pub fn gapOf(self: &, id: usize) f32 {
     if nodes[id].gap >= 0. {nodes[id].gap} else {styleNum0(id, P_SPACING, 0.)}
   }
 
+  /// A grid's gap between rows in pixels; the same as `gapOf` when not set.
   pub fn gapYOf(self: &, id: usize) f32 {
     if nodes[id].gapY >= 0. {nodes[id].gapY} else {gapOf(id)}
   }
 
-  // The border box in the Ui's pixels
+  /// A node's border box in the Ui's pixels.
   pub fn rectOf(self: &, id: usize) Aabb2 {
     Aabb2(Vec2(nodes[id].gx, nodes[id].gy), Vec2(nodes[id].gx + nodes[id].w, nodes[id].gy + nodes[id].h))
   }
