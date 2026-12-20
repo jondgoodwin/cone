@@ -24,14 +24,20 @@
 // A cheek is a region on the head bone with a frequency of 6 Hz; a belly one at 3 Hz and a damping ratio of 0.2; a
 // horse's flank one on a spine bone. The frequencies and ratios are tuned by eye, not measured on tissue.
 
+/// No breathing: the region does not move with the breath.
 pub const REGION_NONE = 0u32;
 /// Breathes with the chest wall.
 pub const REGION_CHEST = 1u32;
 /// Breathes with the belly.
 pub const REGION_BELLY = 2u32;
 
+/// A place on the skin that breathes and jiggles: a point inside the body on a bone, the way out through the skin from it, and how far it reaches.
+///
+/// Make one with [`SoftRegion.make`], then say what it does with [`SoftRegion.breathing`] and [`SoftRegion.jiggling`].
 pub struct SoftRegion {
+  /// The region's name.
   pub name: String;
+  /// The number of the bone it hangs on.
   pub bone: usize;
   /// A point inside the body, in the bone's frame at rest.
   pub from: Vec3;
@@ -43,6 +49,7 @@ pub struct SoftRegion {
   pub breath: u32;
   /// The share of the breath's travel this region shows.
   pub breathGain: f32;
+  /// Whether the region lags and rings, as a spring.
   pub jiggle: bool;
   /// The spring's natural frequency, Hz.
   pub freq: f32;
@@ -53,6 +60,7 @@ pub struct SoftRegion {
   /// The share of the lag it shows along each WORLD axis.
   pub gain: Vec3;
 
+  /// A region named `name` on `bone`, from the point `from` in the bone's rest frame out along `dir` (normalised here), reaching `radii`; at first it does neither breathe nor jiggle.
   pub fn make(name: &str, bone: usize, from: Vec3, dir: Vec3, radii: Vec3) SoftRegion {
     SoftRegion(String.from(name), bone, from, dir.normalize(), radii, REGION_NONE, 1., false, 3., 0.2, 0.03,
       Vec3(1., 1., 1.))
@@ -83,6 +91,7 @@ const UNIT = 0.01f;
 
 /// The targets of a region table over a mesh, and which is which.
 pub struct RegionTargets {
+  /// The morph targets built, as facerig's `FaceTargets`.
   pub targets: FaceTargets;
   /// For each region: its breath target, or -1.
   pub breathTarget: List[i32];
@@ -93,6 +102,7 @@ pub struct RegionTargets {
   /// And the way out there.
   pub normals: List[Vec3];
 
+  /// How many targets there are.
   pub fn count(self: &) usize { targets.count() }
 }
 
@@ -183,9 +193,11 @@ pub fn buildRegionTargets(mesh: &Mesh, restModels: &List[Transform3], regions: &
 pub struct Spring {
   /// The mass, world.
   pub y: Vec3;
+  /// The mass's velocity, world.
   pub v: Vec3;
   /// The landmark's world position last frame.
   pub anchor: Vec3;
+  /// Whether it has had a first step; the first puts the mass on the anchor.
   pub ready: bool;
   /// Y - anchor, after the limit and the gains.
   pub offset: Vec3;
@@ -220,16 +232,25 @@ pub struct Spring {
   }
 }
 
+/// A table of soft regions, with their targets and a spring each, stepped each frame.
+///
+/// Make one with [`SoftRegions.make`] and call [`SoftRegions.update`] with the skeleton posed; the morph weights for render's morph pre-pass,
+/// one a target, are in `weights` afterwards.
 pub struct SoftRegions {
+  /// The regions.
   pub regions: List[SoftRegion];
+  /// The morph targets built for them.
   pub tg: RegionTargets;
   /// Each landmark in its bone's rest frame.
   pub inBone: List[Vec3];
+  /// Each bone's rest rotation, for turning a displacement into the bind pose's frame.
   pub restRot: List[Quat];
+  /// One spring a region.
   pub springs: List[Spring];
   /// One a target: this frame's morph weights.
   pub weights: List[f32];
 
+  /// The soft regions `regions`, with their `tg` targets built over the mesh and the skeleton's rest `restModels`.
   pub fn make(regions: List[SoftRegion], tg: RegionTargets, restModels: &List[Transform3]) SoftRegions {
     var inBone = List[Vec3]();
     var rr = List[Quat]();

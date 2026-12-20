@@ -18,22 +18,37 @@
 //   towards it (the head takes a share and the eyes the rest: facerig's Gaze), and the head's turn is carried down the
 //   neck and spine by a look-at chain.
 
+/// The bone numbers the idle motion moves, and the body's size.
+///
+/// Each field is a bone number, or -1 where the body has none. [`humanoidIdleSpec`] has the 19-bone figure's.
 pub struct IdleSpec {
+  /// The pelvis bone.
   pub pelvis: i32;
+  /// The spine bone.
   pub spine: i32;
+  /// The chest bone.
   pub chest: i32;
+  /// The neck bone.
   pub neck: i32;
+  /// The head bone.
   pub head: i32;
+  /// The left clavicle bone.
   pub clavicleL: i32;
+  /// The right clavicle bone.
   pub clavicleR: i32;
+  /// The left upper arm bone.
   pub upperArmL: i32;
+  /// The right upper arm bone.
   pub upperArmR: i32;
+  /// The left forearm bone.
   pub forearmL: i32;
+  /// The right forearm bone.
   pub forearmR: i32;
   /// The body's height over 1.75 m.
   pub size: f32;
 }
 
+/// The idle spec of bonepose's 19-bone figure at `height` metres.
 pub fn humanoidIdleSpec(height: f32) IdleSpec {
   IdleSpec(i32.from(PELVIS), i32.from(SPINE), i32.from(CHEST), i32.from(NECK), i32.from(HEAD), i32.from(CLAVICLE_L),
     i32.from(CLAVICLE_R), i32.from(UPPER_ARM_L), i32.from(UPPER_ARM_R), i32.from(FOREARM_L), i32.from(FOREARM_R), height / 1.75)
@@ -41,30 +56,42 @@ pub fn humanoidIdleSpec(height: f32) IdleSpec {
 
 /// One bone's part of a gesture: at the gesture's peak the bone is turned `degrees` about `axis` and moved by `move`.
 pub struct FidgetKey {
+  /// The bone it turns and moves.
   pub bone: i32;
+  /// The axis it turns about.
   pub axis: Vec3;
+  /// The turn at the peak, degrees.
   pub degrees: f32;
+  /// The move at the peak, metres.
   pub move: Vec3;
 }
 
+/// A short gesture: a table of bone turns and moves scaled by an envelope that eases in, holds and eases out.
+///
+/// Make one with [`Fidget.make`] and add what it does with [`Fidget.turn`] and [`Fidget.move`].
 pub struct Fidget {
+  /// The gesture's name, as [`IdleMotion.gestureName`] reports it.
   pub name: String;
   /// Seconds.
   pub length: f32;
   /// Its share of the draws.
   pub chance: f32;
+  /// What the gesture does, bone by bone.
   pub keys: List[FidgetKey];
   /// A breath it takes with it: 0 none, 1 a sigh.
   pub breath: f32;
 
+  /// An empty gesture of `length` seconds that takes `chance` of the draws.
   pub fn make(name: &str, length: f32, chance: f32) Fidget {
     Fidget(String.from(name), length, chance, List[FidgetKey](), 0.)
   }
 
+  /// Adds a turn of `degrees` about `axis` of `bone` at the gesture's peak.
   pub fn turn(self: &uni, bone: i32, axis: Vec3, degrees: f32) {
     keys.push(FidgetKey(bone, axis, degrees, Vec3(0., 0., 0.)));
   }
 
+  /// Adds a move of `v` of `bone` at the gesture's peak.
   pub fn move(self: &uni, bone: i32, v: Vec3) {
     keys.push(FidgetKey(bone, Vec3(1., 0., 0.), 0., v));
   }
@@ -124,15 +151,26 @@ pub fn fidgetEnvelope(u: f32) f32 {
   smoothstep(0., 0.3, u) * (1. - smoothstep(0.65, 1., u))
 }
 
+/// The small things a body does while standing: it shifts its weight from foot to foot and now and then does a fidget gesture.
+///
+/// All of it is authored as deltas for an additive layer, so it lies on a stand or a pose alike. Make one with [`IdleMotion.make`] or
+/// [`IdleMotion.humanoid`] and call `update` each frame with how calm the body is: the gestures come only while it is calm.
 pub struct IdleMotion {
+  /// The bone numbers it moves.
   pub spec: IdleSpec;
+  /// The gestures it draws from.
   pub fidgets: List[Fidget];
+  /// The generator the timings and choices are drawn from.
   pub rng: Rng;
+  /// Seconds since it began.
   pub time: f32;
   /// The weight shift: the side now is shiftFrom, easing to shiftTo from shiftStart; the next change at shiftNext.
   pub shiftFrom: f32;       // -1 weight on the body's left (-x) leg, +1 on the right, 0 even
+  /// The side the weight is moving to.
   pub shiftTo: f32;
+  /// The time the move began, seconds.
   pub shiftStart: f32;
+  /// The time of the next change of side, seconds.
   pub shiftNext: f32;
   /// Seconds a change takes.
   pub shiftTime: f32;
@@ -140,12 +178,16 @@ pub struct IdleMotion {
   pub shiftAmount: f32;
   /// The gesture in progress.
   pub active: i32;
+  /// The time the gesture in progress began, seconds.
   pub gestureStart: f32;
+  /// The time the next gesture begins, seconds.
   pub nextFidget: f32;
+  /// How calm the body was at the last update, 0 to 1.
   pub calmNow: f32;
   /// A breath a gesture asks for, read once and cleared by the caller.
   pub breathRequest: f32;
 
+  /// An idle motion of the given spec and gestures, its timings drawn from `seed`.
   pub fn make(spec: IdleSpec, fidgets: List[Fidget], seed: u32) IdleMotion {
     var rng = Rng.make(seed + 77u32);
     let firstShift = 2. + rng.unit() * 3.;
@@ -153,6 +195,7 @@ pub struct IdleMotion {
     IdleMotion(spec, fidgets, rng, 0., 0., 0., -100., firstShift, 1.4, 1., -1i32, 0., firstFidget, 1., 0.)
   }
 
+  /// The idle motion of the 19-bone figure of `height` metres, with [`humanoidFidgets`].
   pub fn humanoid(height: f32, seed: u32) IdleMotion {
     let sp = humanoidIdleSpec(height);
     let f = humanoidFidgets(&sp);
@@ -252,8 +295,13 @@ pub struct IdleMotion {
 
 // ---- attention ----
 
+/// How the attention looks about: how long it holds a direction, how far it turns, and how often it goes to something of interest.
+///
+/// [`AttentionParams.standard`] has the usual numbers.
 pub struct AttentionParams {
+  /// The shortest hold, seconds.
   pub dwellMin: f32;
+  /// The longest hold, seconds.
   pub dwellMax: f32;
   /// The share of choices that are close to straight ahead.
   pub aheadChance: f32;
@@ -261,7 +309,9 @@ pub struct AttentionParams {
   pub wideYaw: f32;
   /// A near-ahead choice's.
   pub nearYaw: f32;
+  /// How far up a choice may look, radians.
   pub pitchUp: f32;
+  /// How far down a choice may look, radians.
   pub pitchDown: f32;
   /// Metres to the point.
   pub distance: f32;
@@ -270,25 +320,36 @@ pub struct AttentionParams {
   /// The share of choices that go to something of interest, when there is any.
   pub interestChance: f32;
 
+  /// The usual numbers: holds of 0.6 to 3.6 s, a point 4 m away.
   pub fn standard() AttentionParams {
     AttentionParams(0.6, 3.6, 0.45, 1.1, 0.22, 0.20, 0.14, 4., 0.14, 0.5)
   }
 }
 
+/// Looking around: a direction held for a dwell time, then a new direction.
+///
+/// Most are close to ahead and some sweep wide; if the caller names things of interest, half of the choices are one of those.
+/// The result is [`Attention.direction`], a unit direction in the body's frame, and a point `distance` along it that the face rig turns the eyes
+/// and the head towards.
 pub struct Attention {
+  /// The params it was made with.
   pub params: AttentionParams;
+  /// The generator the choices are drawn from.
   pub rng: Rng;
   /// Seconds left of this hold.
   pub timer: f32;
   /// The direction held, in the body's frame: yaw positive to the left, pitch positive up.
   pub yaw: f32;
+  /// The pitch held, radians.
   pub pitch: f32;
+  /// Metres to the point looked at.
   pub distance: f32;
   /// The last update chose a new direction.
   pub changed: bool;
   /// The interest it is on, or -1.
   pub holding: i32;
 
+  /// An attention with `params`, its choices drawn from `seed`.
   pub fn make(params: AttentionParams, seed: u32) Attention {
     Attention(params, Rng.make(seed + 1234u32), 1.5, 0., 0., params.distance, false, -1i32)
   }
