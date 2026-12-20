@@ -1,87 +1,84 @@
-// The uilayout package: the layout and
-// interaction core under widgets, for screen overlays and for panels placed
-// in a 3-D world. It does no drawing: it makes positioned boxes and a DrawList
-// of rectangles, borders, rounded rectangles, lines, arcs, images and text
-// runs, for a renderer to draw later. It has no window and no GPU, and does
-// not depend on the text package: text is measured through a closure
-//
-//   fn(text &str, font u32, size f32) Vec2      // the width and height
-//
-// that the caller passes to 'layout'.
-//
-// THE SHAPE OF A PROGRAM THAT USES IT (examples/hud.cone is the whole of one):
-//
-//   mut ui = Ui.make(1280., 720.);                       // a Ui of that many pixels
-//   imm win = window(&uni ui, "Backpack", 40., 40., 300., 260.);
-//   imm grid = inventoryGrid(&uni ui, windowContent(&ui, win), packContainer, 4u32);
-//   imm ok = button(&uni ui, windowContent(&ui, win), "Sort");
-//   // each frame:
-//   pointerMove(&uni ui, x, y);  pointerDown(&uni ui, BTN_LEFT);  keyDown(&uni ui, code, mods);
-//   update(&uni ui, dt);
-//   layout(&uni ui, &uni measure);                       // only dirty nodes are done again
-//   imm events = ui.takeEvents();                         // UE_CLICK, UE_CHANGED, UE_DROP ...
-//   drawUi(&ui, &uni list);                             // the DrawList for the renderer
-//
-// The widgets, input and layout are functions taking the Ui (Cone has no way yet to spread one
-// struct's methods over several files); the Ui's own methods are the tree (create, append, detach,
-// destroy, raise), the properties that mark what they change (setSize, setText, setFlex ...) and the
-// event queue.
-//
-// WHAT IT IS MADE OF (one module, files beside this one):
-//
-//   util.cone      small numeric helpers
-//   draw.cone      DrawCmd and DrawList, colours packed as 0xRRGGBBAA
-//   theme.cone     Theme: named styles, inheritance, state variants
-//   node.cone      Node, the retained tree in flat tables (ids, not a struct
-//                  holding a List of itself), and the Ui that owns it
-//   layout.cone, layout2.cone
-//                  two-pass measure then arrange with caches and dirty bits;
-//                  flex, stack, grid, anchors, dock, split, scroll
-//   input.cone     hit testing, events, capture and bubble, focus and Tab, pointer
-//   dragdrop.cone  drag sources with payloads, drop targets that accept or refuse
-//   inventory.cone InvModel: items, stacks, bags in bags, the rules
-//   widgets.cone   state tables, builders, the event switch; button, toggle,
-//                  slider, knob, scrolling, split view
-//   widgets2.cone  text field, list box, window, tabs, tooltip
-//   widgets3.cone  inventory slot grid and bag windows, hotbar, minimap frame
-//   hosted.cone    K_HOSTED: a node whose events are queued for, and whose draw commands are supplied by,
-//                  a package above uilayout (the textedit package's code editor is the first)
-//   render.cone    drawUi: the tree to a DrawList
-//   panel3d.cone   a Ui placed in 3-D as a transform: ray in, pixel out
-//
-// WHAT IT DOES NOT DO (yet): wrapped text and rich text (a label is one line; the text package
-// will shape and wrap, and a 'Label' that wraps asks for its width first); right-to-left and
-// input-method text; accessibility (the tree has roles by kind, but nothing mirrors it to a screen
-// reader); animation of properties (a tween layer sits above the setters); flex wrap; a menu or
-// popup list (a window in the overlay does it); clipboard and cursor shapes beyond what 'input.cursor'
-// and 'input.clipboard' hold for the host to use.
-//
-// THE TREE. Nodes are rows of one table, named by a usize id (0 is none). A
-// node knows its parent, first and last child, previous and next sibling; no
-// node holds another. Widgets with state of their own (a slider's value, a
-// text field's caret) keep it in a table per kind, reached by the node's
-// 'data' index. What leaves the Ui is a UiEvent, a plain record naming a node.
-//
-// LAYOUT. Box constraints in the manner of Flutter's (the parent hands a child
-// a minimum and maximum width and height, the child answers a size), margins
-// and padding, and nine container modes:
-//   LK_STACK   children overlaid, aligned or filling
-//   LK_ROW, LK_COLUMN   CSS flexbox's single line: basis, grow, shrink, justify,
-//              align, gap (the 'resolve flexible lengths' loop of the CSS
-//              Flexbox Level 1 specification, section 9.7)
-//   LK_GRID    fixed, fractional and auto tracks, spans, gaps
-//   LK_ANCHOR  Godot's anchors and offsets, with a pivot
-//   LK_ABS     absolute positions
-//   LK_DOCK    WPF's DockPanel: edges in order, the last child fills
-//   LK_SPLIT   two panes and a draggable divider
-//   LK_SCROLL  a viewport over a taller or wider child
-// Any child of any container may be 'out of flow' and placed absolutely.
-//
-// DIRTY WORK. A change marks the node and its ancestors; measure results are
-// cached by node and constraint, arrange is keyed by size only (positions are
-// local to the parent, global ones come from a cheap final walk), and a node of
-// fixed size is a relayout boundary, so its ancestors are not remeasured.
-// 'Stats' counts the nodes measured and arranged by the last layout.
+//! Layout and interaction for screen overlays and for panels placed in a 3-D world.
+//!
+//! It draws nothing: it makes positioned boxes and a `DrawList` of rectangles, borders, rounded rectangles, lines, arcs, images and text runs, for a renderer to draw. It has no window and no GPU, and does not depend on the text package: text is measured through a closure the caller passes to `layout`.
+//!
+//! ```cone
+//! mod hello;
+//! import stdio use *;
+//! import geomath use *;
+//! import uilayout use *;
+//!
+//! fn main() i32 {
+//!   // Text is measured by the caller: here every letter is 8 pixels wide and 16 high.
+//!   var measure = fn(text: &str, font: u32, size: f32) Vec2 { Vec2(f32.from(text.len()) * 8., 16.) };
+//!   var ui = Ui.make(800., 600.);                          // a Ui of that many pixels
+//!   let win = window(&uni ui, "Backpack", 40., 40., 300., 200.);
+//!   let content = windowContent(&ui, win);
+//!   let ok = button(&uni ui, content, "Sort");
+//!
+//!   layout(&uni ui, &uni measure);                         // only dirty nodes are done again
+//!   // Each frame: input, then update, layout, events and drawing.
+//!   pointerMove(&uni ui, 60., 80.);
+//!   pointerDown(&uni ui, BTN_LEFT);
+//!   pointerUp(&uni ui, BTN_LEFT);
+//!   update(&uni ui, 0.016);
+//!   layout(&uni ui, &uni measure);                         // only dirty nodes are done again
+//!   var clicks = 0i32;
+//!   let events = ui.takeEvents();                          // UE_CLICK, UE_CHANGED, UE_DROP ...
+//!   var i = 0usize;
+//!   while i < events.len() {
+//!     if events[i].kind == UE_CLICK && events[i].node == ok { clicks = clicks + 1i32; }
+//!     i = i + 1usize;
+//!   }
+//!   var list = DrawList.make();
+//!   drawUi(&ui, &uni list);                                // the DrawList for the renderer
+//!   print <- list.len(), " draw commands, ", clicks, " clicks\n";
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/hud.cone` is a larger program: a game HUD drawn into BMP files.
+//!
+//! # The parts
+//!
+//! The widgets, input and layout are functions taking the `Ui`. The `Ui`'s own methods are the tree (`create`, `append`, `detach`, `destroy`, `raise`), the properties that mark what they change (`setSize`, `setText`, `setFlex` and so on) and the event queue (`takeEvents`).
+//!
+//! - Tree and state: a `Ui` owns the nodes; a `Node` is one box with its kind, layout mode and style.
+//! - Layout: `layout` measures then arranges the dirty nodes; the modes are the `LK_` constants.
+//! - Input: `pointerMove`, `pointerDown`, `pointerUp`, `keyDown`, `textInput` and `update`, with capture and bubble listeners, focus and Tab.
+//! - Widgets: `button`, `label`, `window` and the other builders; their kinds are the `K_` constants.
+//! - Drag and drop: drag sources with payloads and drop targets that accept or refuse.
+//! - Inventories: `InvModel` holds items, stacks and bags in bags, with the rules.
+//! - Themes: `Theme` holds named styles, inheritance and state variants.
+//! - Drawing: `drawUi` turns the tree into a `DrawList` of colours packed as `0xRRGGBBAA`.
+//! - 3-D panels: `Panel3d` places a `Ui` in the world as a transform: a ray goes in, a pixel comes out.
+//! - Hosted widgets: a `K_HOSTED` node has its events queued for, and its draw commands supplied by, a package above uilayout.
+//!
+//! # The tree
+//!
+//! Nodes are rows of one table, named by a `usize` id (`NIL`, 0, is none). A node knows its parent, first and last child, and previous and next sibling. A widget with state of its own (a slider's value, a text field's caret) keeps it in a table per kind. What leaves the `Ui` is a `UiEvent`, a plain record naming a node.
+//!
+//! # Layout
+//!
+//! Box constraints in the manner of Flutter's: the parent hands a child a minimum and maximum width and height, and the child answers a size. There are margins and padding, and nine container modes:
+//!
+//! - `LK_STACK`: children overlaid, aligned or filling.
+//! - `LK_ROW`, `LK_COLUMN`: a flexbox line with basis, grow, shrink, justify, align and gap.
+//! - `LK_GRID`: fixed, fractional and auto tracks, spans and gaps.
+//! - `LK_ANCHOR`: anchors and offsets with a pivot.
+//! - `LK_ABS`: absolute positions.
+//! - `LK_DOCK`: edges in order, the last child fills.
+//! - `LK_SPLIT`: two panes and a draggable divider.
+//! - `LK_SCROLL`: a viewport over a taller or wider child.
+//!
+//! Any child of any container may be out of flow and placed absolutely. A change marks the node and its ancestors, so a later `layout` redoes only that work. `Stats` counts the nodes measured and arranged by the last layout.
+//!
+//! # Not yet
+//!
+//! Wrapped text and rich text (a label is one line), right-to-left and input-method text, accessibility, animation of properties, flex wrap, and a popup menu (a window in the overlay does it).
+
+// Files beside this one: util (numeric helpers), draw (DrawCmd, DrawList), theme, node (the Ui and its tables),
+// layout and layout2, input, dragdrop, inventory, widgets, widgets2, widgets3, hosted, render, panel3d.
 
 mod uilayout;
 
@@ -91,111 +88,200 @@ import libc;
 import pools use GenPool, Handle;
 
 // ---- ids and numbers ----
+/// The id that names no node.
 pub const NIL = 0usize;
-pub const UNBOUNDED = 1000000000.f;     // "no maximum" (finite, so no NaN)
-pub const AUTO = -1.f;                  // a size or length not set
+/// No maximum: a very large but finite number, so no NaN arises.
+pub const UNBOUNDED = 1000000000.f;
+/// A size or length that is not set.
+pub const AUTO = -1.f;
 
 // ---- container modes (Node.layout) ----
+/// Container mode: stack.
 pub const LK_STACK = 0u32;
+/// Container mode: row.
 pub const LK_ROW = 1u32;
+/// Container mode: column.
 pub const LK_COLUMN = 2u32;
+/// Container mode: grid.
 pub const LK_GRID = 3u32;
+/// Container mode: anchor.
 pub const LK_ANCHOR = 4u32;
+/// Container mode: abs.
 pub const LK_ABS = 5u32;
+/// Container mode: dock.
 pub const LK_DOCK = 6u32;
+/// Container mode: split.
 pub const LK_SPLIT = 7u32;
+/// Container mode: scroll.
 pub const LK_SCROLL = 8u32;
 
 // ---- flex justification (Node.justify) and alignment (Node.alignItems, alignSelf) ----
+/// Justify the line's items: start.
 pub const JUSTIFY_START = 0u32;
+/// Justify the line's items: center.
 pub const JUSTIFY_CENTER = 1u32;
+/// Justify the line's items: end.
 pub const JUSTIFY_END = 2u32;
+/// Justify the line's items: between.
 pub const JUSTIFY_BETWEEN = 3u32;
+/// Justify the line's items: around.
 pub const JUSTIFY_AROUND = 4u32;
+/// Justify the line's items: evenly.
 pub const JUSTIFY_EVENLY = 5u32;
 
+/// Align items across the line: start.
 pub const ALIGN_START = 0u32;
+/// Align items across the line: center.
 pub const ALIGN_CENTER = 1u32;
+/// Align items across the line: end.
 pub const ALIGN_END = 2u32;
+/// Align items across the line: stretch.
 pub const ALIGN_STRETCH = 3u32;
-pub const ALIGN_AUTO = 4u32;           // alignSelf only: use the container's alignItems
+/// For `alignSelf` only: use the container's `alignItems`.
+pub const ALIGN_AUTO = 4u32;
 
 // ---- dock sides (Node.dock) ----
+/// Dock side: left.
 pub const DOCK_LEFT = 0u32;
+/// Dock side: top.
 pub const DOCK_TOP = 1u32;
+/// Dock side: right.
 pub const DOCK_RIGHT = 2u32;
+/// Dock side: bottom.
 pub const DOCK_BOTTOM = 3u32;
+/// Dock side: fill.
 pub const DOCK_FILL = 4u32;
 
 // ---- grid tracks (Track.kind) ----
+/// Grid track kind: fixed.
 pub const TRACK_FIXED = 0u32;
+/// Grid track kind: fraction.
 pub const TRACK_FRACTION = 1u32;
+/// Grid track kind: auto.
 pub const TRACK_AUTO = 2u32;
 
 // ---- widget kinds (Node.kind) ----
+/// Widget kind: plain.
 pub const K_PLAIN = 0u32;
+/// Widget kind: label.
 pub const K_LABEL = 1u32;
+/// Widget kind: button.
 pub const K_BUTTON = 2u32;
+/// Widget kind: toggle.
 pub const K_TOGGLE = 3u32;
+/// Widget kind: slider.
 pub const K_SLIDER = 4u32;
+/// Widget kind: knob.
 pub const K_KNOB = 5u32;
+/// Widget kind: textfield.
 pub const K_TEXTFIELD = 6u32;
+/// Widget kind: list.
 pub const K_LIST = 7u32;
+/// Widget kind: window.
 pub const K_WINDOW = 8u32;
+/// Widget kind: titlebar.
 pub const K_TITLEBAR = 9u32;
+/// Widget kind: tabs.
 pub const K_TABS = 10u32;
+/// Widget kind: tab.
 pub const K_TAB = 11u32;
+/// Widget kind: tooltip.
 pub const K_TOOLTIP = 12u32;
-pub const K_SLOT = 13u32;              // an inventory slot
-pub const K_HOTSLOT = 14u32;           // a hotbar slot
+/// An inventory slot.
+pub const K_SLOT = 13u32;
+/// A hotbar slot.
+pub const K_HOTSLOT = 14u32;
+/// Widget kind: minimap.
 pub const K_MINIMAP = 15u32;
-pub const K_ROWITEM = 16u32;           // a row of a list
+/// A row of a list.
+pub const K_ROWITEM = 16u32;
+/// Widget kind: image.
 pub const K_IMAGE = 17u32;
-pub const K_GHOST = 18u32;             // the drag preview
+/// The drag preview.
+pub const K_GHOST = 18u32;
+/// Widget kind: panel.
 pub const K_PANEL = 19u32;
+/// Widget kind: scrollview.
 pub const K_SCROLLVIEW = 20u32;
+/// Widget kind: splitview.
 pub const K_SPLITVIEW = 21u32;
+/// Widget kind: close.
 pub const K_CLOSE = 22u32;
-pub const K_HOSTED = 23u32;            // a widget whose logic and drawing belong to a package above uilayout (hosted.cone)
+/// A widget whose logic and drawing belong to a package above uilayout.
+pub const K_HOSTED = 23u32;
 
 // ---- node state bits (Node.state), the variants a theme answers ----
+/// Node state bit: hover.
 pub const ST_HOVER = 1u32;
+/// Node state bit: pressed.
 pub const ST_PRESSED = 2u32;
+/// Node state bit: disabled.
 pub const ST_DISABLED = 4u32;
+/// Node state bit: focused.
 pub const ST_FOCUSED = 8u32;
+/// Node state bit: checked.
 pub const ST_CHECKED = 16u32;
+/// Node state bit: selected.
 pub const ST_SELECTED = 32u32;
+/// Node state bit: drop ok.
 pub const ST_DROP_OK = 64u32;
+/// Node state bit: drop no.
 pub const ST_DROP_NO = 128u32;
-pub const ST_DRAGGED = 256u32;         // the source of a drag in progress
+/// The source of a drag in progress.
+pub const ST_DRAGGED = 256u32;
 
 // ---- modifier bits ----
+/// Modifier bit: shift.
 pub const MOD_SHIFT = 1u32;
+/// Modifier bit: ctrl.
 pub const MOD_CTRL = 2u32;
+/// Modifier bit: alt.
 pub const MOD_ALT = 4u32;
 
 // ---- keys: the integration maps its scancodes to these ----
+/// Key code: backspace.
 pub const KEY_BACKSPACE = 8u32;
+/// Key code: tab.
 pub const KEY_TAB = 9u32;
+/// Key code: enter.
 pub const KEY_ENTER = 13u32;
+/// Key code: escape.
 pub const KEY_ESCAPE = 27u32;
+/// Key code: space.
 pub const KEY_SPACE = 32u32;
+/// Key code: delete.
 pub const KEY_DELETE = 127u32;
+/// Key code: left.
 pub const KEY_LEFT = 1001u32;
+/// Key code: right.
 pub const KEY_RIGHT = 1002u32;
+/// Key code: up.
 pub const KEY_UP = 1003u32;
+/// Key code: down.
 pub const KEY_DOWN = 1004u32;
+/// Key code: home.
 pub const KEY_HOME = 1005u32;
+/// Key code: end.
 pub const KEY_END = 1006u32;
+/// Key code: pageup.
 pub const KEY_PAGEUP = 1007u32;
+/// Key code: pagedown.
 pub const KEY_PAGEDOWN = 1008u32;
-pub const KEY_F1 = 1101u32;            // F1 .. F12 are KEY_F1 + 0 .. 11
-pub const KEY_A = 65u32;               // letters are their upper-case ASCII
+/// F1; F1 to F12 are `KEY_F1` plus 0 to 11.
+pub const KEY_F1 = 1101u32;
+/// The letter A; letters are their upper-case ASCII.
+pub const KEY_A = 65u32;
+/// Key code: c.
 pub const KEY_C = 67u32;
+/// Key code: v.
 pub const KEY_V = 86u32;
+/// Key code: x.
 pub const KEY_X = 88u32;
 
 // ---- pointer buttons ----
+/// Pointer button: left.
 pub const BTN_LEFT = 1u32;
+/// Pointer button: right.
 pub const BTN_RIGHT = 2u32;
+/// Pointer button: middle.
 pub const BTN_MIDDLE = 4u32;

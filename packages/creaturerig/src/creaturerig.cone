@@ -1,38 +1,76 @@
-// The creaturerig package: any creature's skeleton from data, and the
-// weights that bind a mesh to it. A program reaches it with 'import
-// creaturerig'.
-//
-// - RigSpec (spec.cone): a skeleton as plain data. Named chains (spine,
-//   neck, head, tail, leg, wing, arm, feather, or a kind of the program's
-//   own) of bones, each with a rest offset and a radius, hung from a bone of
-//   another chain. Any number of each; none is special. 'mirror' makes the
-//   other side of a limb. parse.cone reads the same data from text.
-// - Rig (rig.cone): the spec built into a bonepose Skeleton ('buildRig'),
-//   with the chains found by name or kind, each bone's name, radius and
-//   rest place. This is what leggedgait and wingflight take.
-// - Weights (weights.cone): how a mesh is bound to the bones. 'heatWeights'
-//   is the bone-heat method (Baran and Popovic, "Automatic rigging and
-//   animation of 3D characters", SIGGRAPH 2007, the method of Pinocchio and
-//   of Blender's automatic weights): weights spread over the surface from
-//   each bone by diffusion, so a leg's skin follows its own leg and not the
-//   one a hand's breadth away across the gap. 'envelopeWeights' is the
-//   plain distance method, for comparison and for meshes too big to solve.
-//   'skinPositions' is linear blend skinning on the CPU, the twin of
-//   render's skinning.slang.
-// - Text (parse.cone): 'parseRig' reads a rig from lines of text.
-//
-// Conventions are bonepose's: metres, right handed, y up, the creature faces
-// -z, its right is +x. The package imports bonepose, geomath, mesh and
-// collections, and nothing that draws: render's Skin is made from a
-// VertexWeights by the program that draws (four joints and four weights a
-// vertex, the same shape).
-//
-//   creaturerig.cone   this overview
-//   spec.cone          BoneSpec, ChainSpec, RigSpec, the kinds
-//   rig.cone           Chain, Rig, buildRig
-//   weights.cone       heatWeights, envelopeWeights, skinPositions
-//   parse.cone         parseRig
-//   samples.cone       plainBody: generic test bodies of any number of legs, with or without neck, tail, wings
+//! Any creature's skeleton from data, and the weights that bind a mesh to it.
+//!
+//! A creature is a [`RigSpec`]: named chains of bones (spine, neck, head, tail, leg, wing, arm,
+//! feather, or a kind of the program's own), each bone with a rest offset and a radius, each chain
+//! hung from a bone of another. Any number of each; none is special. [`buildRig`] turns the spec into
+//! a [`Rig`], a bonepose `Skeleton` with the chains found by name or kind, which is what `leggedgait`
+//! and `wingflight` take. [`heatWeights`] binds a mesh to the rig's bones.
+//!
+//! ```cone
+//! mod rigdemo;
+//! import creaturerig use *;
+//! import geomath use *;
+//!
+//! fn main() i32 {
+//!   var spec = RigSpec.make("worm");
+//!   let spine = spec.chain("spine", KIND_SPINE, "", 0i32);
+//!   spec.bone(spine, "root", Vec3(0., 1., 0.), 0.2);
+//!   spec.bone(spine, "front", Vec3(0., 0., -1.), 0.2);
+//!   let leg = spec.chain("leg.R", KIND_LEG, "spine", -1i32);   // hangs from the spine's last bone
+//!   spec.bone(leg, "hip", Vec3(0.5, -0.2, 0.), 0.1);
+//!   spec.bone(leg, "knee", Vec3(0., -0.8, 0.), 0.08);
+//!   let built = buildRig(&spec);
+//!   if !built.ok { return 1i32; }
+//!   let rig = built.take();
+//!   if rig.boneCount() != 4usize { return 1i32; }
+//!   if rig.chainIndex("leg.R") != 1i32 { return 1i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`RigSpec`], [`ChainSpec`], [`BoneSpec`]: a skeleton as plain data; `RigSpec.chain`, `RigSpec.bone` and `RigSpec.mirror` build one, `parseRig` reads one from text
+//! - [`Rig`], [`Chain`]: the spec built by `buildRig`; the chains found by name (`Rig.chainIndex`) or kind (`Rig.chainsOfKind`), each bone's name, radius and rest place
+//! - [`heatWeights`] and [`envelopeWeights`]: how a mesh is bound to the bones, as [`VertexWeights`] (four joints and four weights a vertex)
+//! - `skinPositions`: linear blend skinning on the CPU, the twin of render's `skinning.slang`
+//! - [`BodyParams`] and [`plainBody`]: generic test bodies of any number of legs, with or without neck, tail and wings
+//!
+//! # Weights
+//!
+//! [`heatWeights`] is the bone-heat method (Baran and Popovic, "Automatic rigging and animation of 3D
+//! characters", SIGGRAPH 2007, the method of Pinocchio and of Blender's automatic weights): weights
+//! spread over the surface from each bone by diffusion, so a leg's skin follows its own leg and not
+//! the one a hand's breadth away across the gap. [`envelopeWeights`] is the plain distance method,
+//! for comparison and for meshes too big to solve; it leaks between near neighbours.
+//!
+//! # A rig as text
+//!
+//! [`parseRig`] reads the same data as a [`RigSpec`] from lines of text, so a file or a message can carry it:
+//!
+//! ```text
+//! # a comment, to the end of the line
+//! rig name
+//! chain spine spine                      # chain NAME KIND [parent=CHAIN[@BONE]]
+//!   bone pelvis 0 0.9 0   0.16           # bone NAME X Y Z RADIUS
+//!   bone mid    0 0 -0.4  0.17
+//! chain foreleg.R leg parent=spine@-1    # hangs from the spine's last bone
+//!   bone shoulder 0.12 -0.05 0   0.07
+//! mirror foreleg.R foreleg.L parent=spine@-1
+//! ```
+//!
+//! `KIND` is a kind's name (`spine neck head tail leg wing arm feather other`) or a number. `@BONE`
+//! counts from the start of the parent chain, or from its end if negative; without it the parent's
+//! last bone. A line's first word says what it is; indentation means nothing.
+//!
+//! # Conventions
+//!
+//! Bonepose's: metres, right handed, y up, the creature faces -z, its right is +x. The package imports
+//! `bonepose`, `geomath`, `mesh` and `collections`, and nothing that draws: render's `Skin` is made
+//! from a [`VertexWeights`] by the program that draws (four joints and four weights a vertex, the same shape).
+
+// Files: creaturerig.cone is this overview; spec.cone has BoneSpec, ChainSpec, RigSpec and the kinds; rig.cone has Chain, Rig and
+// buildRig; weights.cone has heatWeights, envelopeWeights and skinPositions; parse.cone has parseRig; samples.cone has plainBody.
 
 mod creaturerig;
 

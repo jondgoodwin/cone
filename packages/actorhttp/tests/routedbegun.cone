@@ -77,15 +77,23 @@ fn piece(s: &str) IoBuf {
 }
 
 // Yields a first piece, naps, then reads the request's body whole up to 1,000 bytes (the response has begun)
-async fn begunGen(var req: HttpRequest) yields fn(back: Option[IoBuf]) PieceItem {
+// (the request travels in an Option, swapped out: a generator's parameter can't be lent '&uni' or moved out)
+async fn begunGen(var req: Option[HttpRequest]) yields fn(back: Option[IoBuf]) PieceItem {
   yield Ok[IoBuf, AnyError](piece("first piece"));
   _ = await aio.sleep(Duration.fromMillis(150i64));
-  let r = await req.body.all(1000usize);
-  match r {
-    case let Ok(s) {otherErr.add(1u64);}
-    case let Err(e) {
-      if e.isTooLarge() {tooLarge.add(1u64);} else {otherErr.add(1u64);}
+  var rq = None[HttpRequest];
+  rq <-> req;
+  match rq {
+    case var Some(q) {
+      let r = await q.body.all(1000usize);
+      match r {
+        case let Ok(s) {otherErr.add(1u64);}
+        case let Err(e) {
+          if e.isTooLarge() {tooLarge.add(1u64);} else {otherErr.add(1u64);}
+        }
+      }
     }
+    case is None {}
   }
   _ = await aio.sleep(Duration.fromMillis(100i64));
   yield Ok[IoBuf, AnyError](piece("more"));
@@ -97,7 +105,7 @@ actor Begun is HttpHandler {
   fn init(self: &new) {*self = Self(n: 0u64);}
 
   pub async fn handle(self, var req: HttpRequest) HttpResponse {
-    HttpResponse.stream(ResponseHead.make(200u16), Uni(begunGen(req)))
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(begunGen(Some[HttpRequest](req))))
   }
 }
 
