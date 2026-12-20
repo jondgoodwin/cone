@@ -1,0 +1,50 @@
+// Percent-encoding: encodePath, encodeQuery, decodeQuery, queryString (and encodeComponent
+// and decode beside them). Expected text worked out by hand from the rules in url.cone:
+// a path keeps unreserved, sub-delims, ':' '@' '/'; a query value turns ' ' into '+' and
+// every other non-unreserved byte into %XX (upper-case hex); a bad '%' escape is None.
+
+mod encode;
+
+import testing use *;
+import collections use *;
+import url use *;
+
+fn bad(text: &str, why: &str) {
+  match decodeQuery(text) {
+    case let Some(v) {expect(false, why);}
+    else {expect(true, why);}
+  }
+}
+
+fn main() i32 {
+  expectStr(encodePath("/a b/c?d#é").view(), "/a%20b/c%3Fd%23%C3%A9", "path: space, ? # and UTF-8");
+  expectStr(encodePath("/a:b@c;d=e").view(), "/a:b@c;d=e", "path keeps : @ ; =");
+  expectStr(encodePath("").view(), "", "empty path");
+  expectStr(encodeQuery("x y&z=1+2").view(), "x+y%26z%3D1%2B2", "query: + for space, %26 %3D %2B");
+  expectStr(encodeQuery("").view(), "", "empty query text");
+  expectStr(encodeQuery("a-b._~").view(), "a-b._~", "unreserved stay");
+  expectStr(encodeComponent("a b").view(), "a%20b", "encodeComponent: space is %20");
+  match decodeQuery("a+b%20c%2B") {
+    case let Some(v) {expectStr(v.view(), "a b c+", "decodeQuery: + and %20, %2B");}
+    else {expect(false, "decodeQuery succeeds");}
+  }
+  match decodeQuery("") {
+    case let Some(v) {expectStr(v.view(), "", "decodeQuery of empty");}
+    else {expect(false, "decodeQuery of empty succeeds");}
+  }
+  bad("%zz", "a non-hex escape is None");
+  bad("abc%4", "a short escape is None");
+  bad("%", "a lone % is None");
+  var ps = List[(String, String)]();
+  expectStr(queryString(&ps).view(), "", "no pairs");
+  ps.push((String.from("a"), String.from("x y")));
+  ps.push((String.from("b c"), String.from("")));
+  ps.push((String.from("d"), String.from("1&2")));
+  expectStr(queryString(&ps).view(), "a=x+y&b+c=&d=1%262", "pairs");
+  let back = queryPairs(queryString(&ps).view());
+  expectUInt(u64.from(back.len()), 3u64, "round trip: three fields");
+  expectStr(back[0].1.view(), "x y", "round trip: value");
+  expectStr(back[1].0.view(), "b c", "round trip: name");
+  expectStr(back[2].1.view(), "1&2", "round trip: &");
+  done()
+}

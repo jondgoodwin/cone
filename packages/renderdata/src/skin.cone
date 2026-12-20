@@ -29,26 +29,30 @@
 // skin; 'DrawList.addSkinned' draws a copy of it with its skinning
 // matrices, one a bone.
 
-// No bones: a draw item that is not skinned
+/// No bones: a draw item that is not skinned.
 pub const NO_BONES = 0xFFFFFFFFu32;
-// A bone's bytes in the bone buffer (skinning.slang's BoneXform), and its floats
+/// A bone's bytes in the bone buffer, and its floats.
 pub const BONE_BYTES = 48u64;
+/// A bone's floats in the bone buffer.
 pub const BONE_FLOATS = 12usize;
-// How many bones the bone buffer holds at first (grown by doubling)
+/// How many bones the bone buffer holds at first (grown by doubling).
 pub const FIRST_BONES = 256u32;
 
+/// A mesh's per-vertex joints and weights, one entry a vertex in the mesh's vertex order.
 pub struct Skin is Default {
-  pub joints: List[u32];        // each vertex's four joints, a byte each, the first in the lowest byte
-  pub weights: List[u32];       // and their weights, a byte each in the same order, summing to 255
+  /// Each vertex's four joints, a byte each, the first in the lowest byte.
+  pub joints: List[u32];
+  /// And their weights, a byte each in the same order, summing to 255.
+  pub weights: List[u32];
 
-  // How many vertices it has entries for
+  /// How many vertices it has entries for.
   pub fn len(self: &) usize { joints.len() }
 
-  // The next vertex's entry: joints 'j0' to 'j3' (each below 256) with
-  // weights 'w0' to 'w3' (not negative; scaled to sum to 1, then to bytes
-  // summing to 255, the largest remainders rounded up). Weights summing to
-  // nothing give the first joint all of it.
-  pub fn push(self: &mut, j0: u32, j1: u32, j2: u32, j3: u32, w0: f32, w1: f32, w2: f32, w3: f32) {
+  /// The next vertex's entry: joints `j0` to `j3` (each below 256) with
+  /// weights `w0` to `w3` (not negative; scaled to sum to 1, then to bytes
+  /// summing to 255, the largest remainders rounded up). Weights summing to
+  /// nothing give the first joint all of it.
+  pub fn push(self: &uni, j0: u32, j1: u32, j2: u32, j3: u32, w0: f32, w1: f32, w2: f32, w3: f32) {
     joints.push((j0 & 0xFFu32) | ((j1 & 0xFFu32) << 8u32) | ((j2 & 0xFFu32) << 16u32) | ((j3 & 0xFFu32) << 24u32));
     var w = [clampWeight(w0), clampWeight(w1), clampWeight(w2), clampWeight(w3)];
     let sum = w[0] + w[1] + w[2] + w[3];
@@ -83,17 +87,17 @@ pub struct Skin is Default {
     weights.push(q[0] | (q[1] << 8u32) | (q[2] << 16u32) | (q[3] << 24u32));
   }
 
-  // Vertex 'v''s joint 'k' (0 to 3)
+  /// Vertex `v``s joint `k' (0 to 3).
   pub fn joint(self: &, v: usize, k: usize) usize { usize.from((*joints[v] >> (8u32 * u32.from(k))) & 0xFFu32) }
 
-  // Vertex 'v''s weight 'k' as the GPU reads it, 0 to 1
+  /// Vertex `v``s weight `k' as the GPU reads it, 0 to 1.
   pub fn weight(self: &, v: usize, k: usize) f32 {
     f32.from((*weights[v] >> (8u32 * u32.from(k))) & 0xFFu32) / 255.
   }
 
-  // Where vertex 'v', modelled at 'p', goes under the skinning matrices
-  // 'bones' (one a bone): the CPU's twin of skinning.slang, its matrices
-  // blended row by row in the same order, then the point carried
+  /// Where vertex `v`, modelled at `p`, goes under the skinning matrices
+  /// `bones` (one a bone): the CPU's twin of the GPU's skinning, its matrices
+  /// blended row by row in the same order, then the point carried.
   pub fn skinPoint(self: &, v: usize, bones: &Array[Mat4], p: Vec3) Vec3 {
     let b = self.blend(v, bones);
     Vec3(b[0] * p.x + b[1] * p.y + b[2] * p.z + b[3],
@@ -101,7 +105,7 @@ pub struct Skin is Default {
       b[8] * p.x + b[9] * p.y + b[10] * p.z + b[11])
   }
 
-  // The same for a direction (a normal: turned, not moved, not normalized)
+  /// The same for a direction (a normal: turned, not moved, not normalized).
   pub fn skinVector(self: &, v: usize, bones: &Array[Mat4], d: Vec3) Vec3 {
     let b = self.blend(v, bones);
     Vec3(b[0] * d.x + b[1] * d.y + b[2] * d.z, b[4] * d.x + b[5] * d.y + b[6] * d.z,
@@ -131,13 +135,13 @@ pub struct Skin is Default {
 
 fn clampWeight(w: f32) f32 { if w > 0. { w } else { 0. } }
 
-// A skinning matrix as the bone buffer holds it (skinning.slang's
-// BoneXform): its first three rows, four floats each
+/// A skinning matrix as the bone buffer holds it:
+/// its first three rows, four floats each.
 pub fn boneRows(m: Mat4) Array[f32, 12] {
   [m.m[0], m.m[4], m.m[8], m.m[12], m.m[1], m.m[5], m.m[9], m.m[13], m.m[2], m.m[6], m.m[10], m.m[14]]
 }
 
-// The skinning matrix of a bone posed at 'posed' whose bind pose is 'bind'
-// (both its transform in the model's coordinates): the bind pose undone,
-// then the pose
+/// The skinning matrix of a bone posed at `posed` whose bind pose is `bind`
+/// (both its transform in the model's coordinates): the bind pose undone,
+/// then the pose.
 pub fn skinningMatrix(posed: Mat4, bind: Mat4) Mat4 { posed * bind.inverse() }

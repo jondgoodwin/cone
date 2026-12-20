@@ -1,0 +1,55 @@
+// serve [port]: serves GET /metrics (the registry's text) on 127.0.0.1 through
+// actorhttp, counting its own requests. It runs until stopped, so it is an
+// example and never a test: 'congo test' builds it and does not run it.
+
+mod serve;
+
+import stdio use *;
+import process;
+import thread;
+import collections use String;
+import time use Duration;
+import iocore use SocketAddr;
+import http use *;
+import actors;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import metrics use Registry, Counter;
+import sync use Arc;
+
+actor Answerer is HttpHandler {
+  reg: Registry;
+  hits: Arc[imm, Counter];
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    hits.inc();
+    HttpResponse.bytes(200u16, reg.render())
+  }
+}
+
+fn makeAnswerer() HttpHandler {
+  let reg = Registry.make();
+  let hits = reg.registerCounter("requests_total", "Requests served").expect("register");
+  let r: HttpHandler = Answerer(reg, hits);
+  r
+}
+
+actor Front {
+  server: Server;
+
+  pub async fn run(self, port: u16) {
+    let routes = HttpRoutes.make().respond("", "/", &makeAnswerer);
+    var r = await actorhttp.listen(SocketAddr.localhost(port), ServerConfig.make().routes(routes));
+    match &uni r {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {print <- e; return;}
+    }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  Front(Server.none()).run(9100u16);
+  thread.sleep(Duration.fromSeconds(31536000i64));
+  finalAll();
+  0i32
+}

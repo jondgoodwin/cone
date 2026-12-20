@@ -22,14 +22,20 @@
 // for the decoder's jobs. Each decoder step is a job: the joint (one frame) and its logits read back, or the
 // decoder update after an emitted token (kept on the GPU, no wait).
 
-// A weight matrix in a resident buffer
+/// A weight matrix in a resident buffer
 pub struct WRef {
+  /// The resident buffer holding the matrix.
   pub buf: u32;
+  /// Offset of the matrix in the buffer.
   pub off: usize;
+  /// Storage type of the matrix (its quantisation).
   pub qtype: u32;
+  /// Rows.
   pub rows: usize;
+  /// Columns.
   pub cols: usize;
 
+  /// A copy of the reference.
   pub fn clone(self: &) WRef { WRef(buf, off, qtype, rows, cols) }
 }
 
@@ -61,7 +67,7 @@ struct LayerRefs {
   dwW: usize;
   dwB: usize;
 
-  // A value of its own: recording a layer lends nothing out of the model's list of layers while the kernels run
+  /// A value of its own: recording a layer lends nothing out of the model's list of layers while the kernels run
   pub fn clone(self: &) LayerRefs {
     LayerRefs(ff1a.clone(), ff1b.clone(), q.clone(), k.clone(), v.clone(), o.clone(), pos.clone(), pw1.clone(), pw2.clone(), ff2a.clone(),
       ff2b.clone(), nFf1W, nFf1B, nAttW, nAttB, nConvW, nConvB, nFf2W, nFf2B, nOutW, nOutB, posU, posV, dwW, dwB)
@@ -129,13 +135,15 @@ fn isMatrix(name: &str) bool {
   false
 }
 
-// Why a model could not be opened or run: the whole line, "speechtotext: " first
+/// Why a model could not be opened or run: the whole line, "speechtotext: " first
 pub struct SpeechToTextError is Error, Sendable {
+  /// The whole line, "speechtotext: " first.
   pub reason: String;
 
+  /// Write the reason as text.
   pub fn toText(self: &, out: &uni TextOut) { out <- reason.view(); }
 
-  // What '?' makes of a model file that could not be read
+  /// What '?' makes of a model file that could not be read
   pub fn fromSafetensors overload from(e: SafetensorsError) SpeechToTextError {
     var m = String.from("speechtotext: ");
     m <- (String() <- e).view();
@@ -150,45 +158,66 @@ fn describe(a: &str, b: &str, c: &str) String {
   m
 }
 
+/// Where the time of a transcription went, nanoseconds, with the counts of decoder steps.
 pub struct Timings {
+  /// Time in the front end.
   pub frontNanos: i64;
+  /// Time in the encoder.
   pub encodeNanos: i64;
+  /// Time in the decoder.
   pub decodeNanos: i64;
+  /// Joint-network evaluations.
   pub joints: u64;
+  /// Decoder state updates.
   pub updates: u64;
-  // Of encodeNanos, the time to record the encoder's job (the CPU; the rest is the GPU's and the readbacks')
+  /// Of encodeNanos, the time to record the encoder's job (the CPU; the rest is the GPU's and the readbacks')
   pub encRecordNanos: i64;
 }
 
-// What 'transcribe' answers
+/// What 'transcribe' answers
 pub struct Transcript {
+  /// The recognised text.
   pub text: String;
+  /// The tokens it was made of.
   pub tokens: List[u32];
-  // For each token, the encoder frame (80 ms) it was emitted at
+  /// For each token, the encoder frame (80 ms) it was emitted at
   pub frames: List[u32];
+  /// Encoder frames the audio made.
   pub encFrames: usize;
+  /// Where the time went.
   pub timings: Timings;
 }
 
-// One joint evaluation of the greedy decode (kept when asked, for the tests): the encoder frame, the best token and
-// duration, and all 1030 logits
+/// One joint evaluation of the greedy decode (kept when asked, for the tests): the encoder frame, the best token and
+/// duration, and all 1030 logits
 pub struct Step {
+  /// The encoder frame the step looked at.
   pub t: u32;
+  /// The token it chose.
   pub token: u32;
+  /// The duration it chose, in encoder frames.
   pub dur: u32;
+  /// All 1030 logits it chose from.
   pub logits: List[f32];
 }
 
-// What the encoder gave, kept when asked for the tests
+/// What the encoder gave, kept when asked for the tests
 pub struct EncoderTrace {
+  /// The output of the pre-encoder.
   pub preEncode: List[f32];
+  /// The output of the first layer.
   pub layer0: List[f32];
+  /// The output of layer 11.
   pub layer11: List[f32];
+  /// The output of the last layer.
   pub layer23: List[f32];
+  /// The encoder's final output.
   pub out: List[f32];
+  /// Encoder frames.
   pub frames: usize;
 }
 
+/// The Parakeet speech-recognition model on the GPU: open it from a weights file and `transcribe` audio.
 pub struct Parakeet {
   file: SafetensorsFile;
   kernels: Kernels;
@@ -242,10 +271,11 @@ pub struct Parakeet {
   weightBytes: u64;
   // The most encoder frames (80 ms each) an utterance may have
   maxFrames: usize;
+  /// Where the time of the last transcription went.
   pub timings: Timings;
 
-  // Open the converted model (a safetensors file) and its vocabulary (one piece a line) and put the model on the device.
-  // The device must be made with ComputeRequest(largeBuffers: true).
+  /// Open the converted model (a safetensors file) and its vocabulary (one piece a line) and put the model on the device.
+  /// The device must be made with ComputeRequest(largeBuffers: true).
   pub fn open(device: &uni Device, modelPath: &Path, vocabPath: &Path) Result[Parakeet, SpeechToTextError] {
     var file = openSafetensors(modelPath)?;
     // the vocabulary
@@ -451,23 +481,23 @@ pub struct Parakeet {
       slotGh, slotPp, slotZ, slotLogits, slotState, List[Buffer](), weightBytes, MAX_ENC_FRAMES, timings))
   }
 
-  // Bytes of GPU memory the weights and small tensors take
+  /// Bytes of GPU memory the weights and small tensors take
   pub fn weightBytesOnGpu(self: &) u64 { weightBytes }
 
-  // Refuse utterances of more than 'frames' encoder frames (80 ms each; the model's own limit, 5000 frames or about 6.7
-  // minutes, is the most that can be set)
+  /// Refuse utterances of more than 'frames' encoder frames (80 ms each; the model's own limit, 5000 frames or about 6.7
+  /// minutes, is the most that can be set)
   pub fn limitFrames(self: &uni, frames: usize) {
     maxFrames = if frames < MAX_ENC_FRAMES { frames } else { MAX_ENC_FRAMES };
   }
 
-  // Transcribe 16 kHz mono samples
+  /// Transcribe 16 kHz mono samples
   pub fn transcribe(self: &uni, device: &uni Device, samples: &Array[f32]) Result[Transcript, SpeechToTextError] {
     var r = self.run(device, samples, false)?;
     Ok[Transcript, SpeechToTextError](r.(transcript))
   }
 
-  // ...and, with 'trace', keep what the tests compare with NeMo's: the features, the encoder's intermediate outputs and
-  // every joint evaluation of the decode
+  /// ...and, with 'trace', keep what the tests compare with NeMo's: the features, the encoder's intermediate outputs and
+  /// every joint evaluation of the decode
   pub fn run(self: &uni, device: &uni Device, samples: &Array[f32], trace: bool) Result[Run, SpeechToTextError] {
     let t0 = Instant.now();
     let feats = frontend.features(samples);
@@ -497,11 +527,15 @@ pub struct Parakeet {
   }
 }
 
-// Everything 'run' answers
+/// Everything 'run' answers
 pub struct Run {
+  /// The transcript.
   pub transcript: Transcript;
+  /// What the encoder gave.
   pub encoder: EncoderTrace;
+  /// Every decoder step.
   pub steps: List[Step];
+  /// The front end's features.
   pub features: Features;
 }
 

@@ -10,24 +10,32 @@
 // Results are deterministic: pairs come out sorted by (low id, high id), and
 // the id lists of a query in ascending order.
 
-// A pair of body ids, 'a' the lower
+/// A pair of body ids whose boxes overlap, with the lower id first.
 pub struct BodyPair {
+  /// The lower id of the pair.
   pub a: u32;
+  /// The higher id of the pair.
   pub b: u32;
 }
 
+/// The interface a world uses to find which pairs of bodies may touch, so that the structure behind it can be swapped.
+///
+/// A body is a proxy: an id (a body number), a box, a layer and a mask, and whether it never moves. Two proxies make a pair when their boxes overlap, each is on a layer the other's mask accepts, and they are not both static. Pairs come out sorted by (low id, high id) and the id lists of a query in ascending order. [`SweepAndPrune`] is an implementation.
 pub trait BroadPhase {
-  // Add a body (its id must not be in use)
-  pub fn add(self: &mut, id: u32, box: Aabb3, layer: u32, mask: u32, isStatic: bool);
-  // The body moved or changed size: its new box
-  pub fn update(self: &mut, id: u32, box: Aabb3);
-  pub fn remove(self: &mut, id: u32);
-  // Every overlapping pair, sorted
-  pub fn pairs(self: &mut, out: &mut List[BodyPair]);
-  // Ids of bodies whose boxes overlap 'box' and that accept 'layer' (any layer with mask bit set)
-  pub fn queryBox(self: &mut, box: Aabb3, mask: u32, out: &mut List[u32]);
-  // Ids of bodies whose boxes a ray (origin, dir, up to maxT) crosses
-  pub fn queryRay(self: &mut, origin: Vec3, dir: Vec3, maxT: f32, mask: u32, out: &mut List[u32]);
+  /// Adds a body with the given id, box, layer and mask; the id must not be in use.
+  ///
+  /// The body is on `layer` (a set of bits) and takes part with the bodies whose layers meet `mask`.
+  pub fn add(self: &uni, id: u32, box: Aabb3, layer: u32, mask: u32, isStatic: bool);
+  /// Gives a body its new box after it moved or changed size.
+  pub fn update(self: &uni, id: u32, box: Aabb3);
+  /// Removes the body with the given id.
+  pub fn remove(self: &uni, id: u32);
+  /// Replaces `out` with every pair of bodies that may touch, sorted.
+  pub fn pairs(self: &uni, out: &uni List[BodyPair]);
+  /// Replaces `out` with the ids, ascending, of the bodies whose boxes overlap box and whose layer meets mask.
+  pub fn queryBox(self: &uni, box: Aabb3, mask: u32, out: &uni List[u32]);
+  /// Replaces `out` with the ids, ascending, of the bodies whose layer meets mask and whose boxes the ray crosses within maxT.
+  pub fn queryRay(self: &uni, origin: Vec3, dir: Vec3, maxT: f32, mask: u32, out: &uni List[u32]);
 }
 
 struct Proxy {
@@ -51,18 +59,20 @@ fn byPair(a: &BodyPair, b: &BodyPair) i32 {
   if a.a < b.a { -1i32 } else if a.a > b.a { 1i32 } else if a.b < b.b { -1i32 } else if a.b > b.b { 1i32 } else { 0i32 }
 }
 
-// Sweep and prune (Baraff 1992; Bullet's btAxisSweep3, ODE's quickspace):
-// sort the boxes along the axis they spread over most, and compare each box
-// with the following ones only while their intervals on that axis overlap.
-// Ids index a list of proxies, so they should be small and dense, as body
-// numbers are.
+// Sweep and prune (Baraff 1992; Bullet's btAxisSweep3, ODE's quickspace): the boxes are sorted along the axis they spread over
+// most, and each is compared with the following ones only while their intervals on that axis overlap.
+/// A broad phase that finds pairs by sorting the boxes along one axis, the [`BroadPhase`] to use for a few hundred bodies.
+///
+/// Ids index a list of proxies, so they should be small and dense, as body numbers are. Make an empty one with `SweepAndPrune()`.
 pub struct SweepAndPrune is Default, BroadPhase {
   proxies: List[Proxy];
   count: usize;
 
+  /// Returns how many bodies are in the broad phase.
   pub fn len(self: &) usize { count }
 
-  pub fn add(self: &mut, id: u32, box: Aabb3, layer: u32, mask: u32, isStatic: bool) {
+  /// Adds a body with the given id, box, layer and mask; adding an id again replaces that body.
+  pub fn add(self: &uni, id: u32, box: Aabb3, layer: u32, mask: u32, isStatic: bool) {
     let i = usize.from(id);
     while proxies.len() <= i {
       proxies.push(Proxy(false, Aabb3(), 0u32, 0u32, false));
@@ -71,7 +81,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
     proxies.set(i, Proxy(true, box, layer, mask, isStatic));
   }
 
-  pub fn update(self: &mut, id: u32, box: Aabb3) {
+  /// Gives a body its new box; an id that is not in use is ignored.
+  pub fn update(self: &uni, id: u32, box: Aabb3) {
     let i = usize.from(id);
     if i < proxies.len() && proxies[i].alive {
       var p = *proxies[i];
@@ -80,7 +91,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
     }
   }
 
-  pub fn remove(self: &mut, id: u32) {
+  /// Removes the body with the given id; an id that is not in use is ignored.
+  pub fn remove(self: &uni, id: u32) {
     let i = usize.from(id);
     if i < proxies.len() && proxies[i].alive {
       var p = *proxies[i];
@@ -114,7 +126,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
     ax
   }
 
-  pub fn pairs(self: &mut, out: &mut List[BodyPair]) {
+  /// Replaces `out` with every pair of bodies whose boxes overlap and that may touch, sorted by (low id, high id).
+  pub fn pairs(self: &uni, out: &uni List[BodyPair]) {
     out.clear();
     let ax = axisOf();
     var keys = List[SortKey]();
@@ -144,7 +157,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
     out.sortBy(&byPair);
   }
 
-  pub fn queryBox(self: &mut, box: Aabb3, mask: u32, out: &mut List[u32]) {
+  /// Replaces `out` with the ids, ascending, of the bodies whose boxes overlap box and whose layer meets mask.
+  pub fn queryBox(self: &uni, box: Aabb3, mask: u32, out: &uni List[u32]) {
     out.clear();
     var i = 0usize;
     while i < proxies.len() {
@@ -153,7 +167,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
     }
   }
 
-  pub fn queryRay(self: &mut, origin: Vec3, dir: Vec3, maxT: f32, mask: u32, out: &mut List[u32]) {
+  /// Replaces `out` with the ids, ascending, of the bodies whose layer meets mask and whose boxes the ray crosses within maxT.
+  pub fn queryRay(self: &uni, origin: Vec3, dir: Vec3, maxT: f32, mask: u32, out: &uni List[u32]) {
     out.clear();
     let inv = Vec3(if dir.x.abs() > 1.0e-20 { 1. / dir.x } else { 1.0e20 }, if dir.y.abs() > 1.0e-20 { 1. / dir.y } else { 1.0e20 },
                        if dir.z.abs() > 1.0e-20 { 1. / dir.z } else { 1.0e20 });

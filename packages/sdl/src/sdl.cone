@@ -1,32 +1,60 @@
-// The sdl package: raw bindings to SDL3, the part of it a window drawn by
-// Vulkan needs: starting SDL's video, opening and sizing a window, loading
-// Vulkan, the instance extensions a surface needs, and the surface; the
-// window's size and its size in pixels; the clocks; the event queue, and the
-// events of the keyboard, the mouse, windows and quitting; and the mouse's
-// relative mode, for mouse-look.
-//
-// '@c("SDL_")' makes it a C-named module: each function below takes its C name,
-// the prefix and then the name as written, so 'Init' binds to SDL_Init. The
-// types and constants have no symbol, and are named here without the prefix
-// (SDL_EVENT_KEY_DOWN is EVENT_KEY_DOWN; SDLK_ESCAPE, whose prefix is SDLK_,
-// is K_ESCAPE). Everything is as C has it: C types, C strings (a 'cstr', the
-// pointer to bytes ending in a zero that C's 'const char *' is, where one is
-// always there; a '*u8' where it may be null), and the SDL_ names shortened
-// only by the prefix, but for one field: a KeyboardEvent's 'mod', a word Cone
-// keeps, is 'keymod'.
-//
-// C's 'bool', which SDL3 answers with and takes, is one byte holding 0 or 1,
-// and is bound as bool: an answer, an argument and a field of an event
-// alike. A C-named function's bool argument or answer is widened to a whole
-// byte as C's 'bool' is, and a bool field is one byte holding 0 or 1.
-//
-// Built for SDL 3.x (the development kit 3.4.16 was used). Linking needs
-// SDL3.lib on LIB, and running needs SDL3.dll, which Congo copies from beside
-// SDL3.lib to beside every program that imports sdl ([link] runtime in
-// congo.toml). Nothing here passes or answers a struct by value but 'cstr',
-// which is one pointer and crosses as one. The layout
-// test, tests/layout.cone, checks every struct here against SDL3's own
-// headers.
+//! Raw bindings to SDL3, enough to open a window, draw into it with Vulkan and read its input.
+//!
+//! The package covers starting SDL's video, opening and sizing a window, loading Vulkan, the
+//! instance extensions a surface needs and the surface itself; the window's size and its size in
+//! pixels; the clocks; the event queue, with the events of the keyboard, the mouse, the touch
+//! screen, windows and quitting; the mouse's relative mode, for mouse-look; displays; the
+//! clipboard; and audio playback and recording by streams.
+//!
+//! ```cone
+//! mod keys;
+//! import sdl;
+//!
+//! fn main() i32 {
+//!   // An event made by hand, as one is made to push it.
+//!   let quit = sdl.Event.Quit(sdl.CommonEvent(sdl.EVENT_QUIT, 0u32, 0u64));
+//!   if quit.type() != sdl.EVENT_QUIT { return 1i32; }
+//!   if sdl.K_ESCAPE != 27u32 { return 2i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! # How it is named
+//!
+//! The module is C-named, `@c("SDL_")`: each function takes its C name, the prefix and then the
+//! name as written, so `Init` binds to `SDL_Init`. The types and constants have no symbol, and
+//! are named here without the prefix (`SDL_EVENT_KEY_DOWN` is [`EVENT_KEY_DOWN`]; `SDLK_ESCAPE`,
+//! whose prefix is `SDLK_`, is [`K_ESCAPE`]). Everything is as C has it: C types, C strings (a
+//! `cstr`, the pointer to bytes ending in a zero that C's `const char *` is, where one is always
+//! there; a `*u8` where it may be null), and the SDL names shortened only by the prefix, but for
+//! one field: a [`KeyboardEvent`]'s `mod`, a word Cone keeps, is `keymod`.
+//!
+//! C's `bool`, which SDL3 answers with and takes, is one byte holding 0 or 1, and is bound as
+//! `bool`: an answer, an argument and a field of an event alike.
+//!
+//! # Main parts
+//!
+//! - Start and stop: [`Init`], [`InitSubSystem`], [`Quit`], with [`GetError`] for the reason of
+//!   a failure.
+//! - A window: [`CreateWindow`] gives a [`Window`], which the `SetWindow...` and `GetWindow...`
+//!   functions read and change. A window's size is in the window's units, and
+//!   [`GetWindowSizeInPixels`] is what a swapchain is sized by.
+//! - Vulkan: [`Vulkan_GetInstanceExtensions`] and [`Vulkan_CreateSurface`].
+//! - Events: [`pollEvent`] takes the next waiting event as an [`Event`], which is one of the event
+//!   structs ([`KeyboardEvent`], [`MouseMotionEvent`], [`WindowEvent`] and the others) or an
+//!   [`RawEvent`] for a type the package does not declare. [`pushEvent`] adds one. The
+//!   `EVENT_...`, `K_...`, `SCANCODE_...`, `KMOD_...` and `BUTTON_...` constants say which.
+//! - Time: [`GetTicks`], [`GetTicksNS`] and [`GetPerformanceCounter`].
+//! - Audio: [`OpenAudioDeviceStream`] gives an [`AudioStream`] that a program feeds or reads.
+//!
+//! # Building
+//!
+//! The package is built for SDL 3.x (the development kit 3.4.16 was used). Linking needs
+//! `SDL3.lib` on `LIB`, and running needs `SDL3.dll`, which Congo copies from beside `SDL3.lib` to
+//! beside every program that imports sdl (`[link] runtime` in `congo.toml`). Nothing here passes
+//! or answers a struct by value but `cstr`, which is one pointer and crosses as one.
+
+// The layout test, tests/layout.cone, checks every struct here against SDL3's own headers.
 
 mod @c("SDL_") sdl;
 
@@ -40,17 +68,29 @@ extern {
 }
 
 pub extern {
-  // Starting and stopping. Init, InitSubSystem and ClearError answer true
-  // when they succeed; GetError holds the reason when one did not.
+  // Starting and stopping.
+
+  /// Starts SDL's subsystems named by `flags` (`INIT_...`), answering true when it succeeds.
+  ///
+  /// When it fails, [`GetError`] holds the reason.
   fn Init(flags: u32) bool;
+  /// Stops every subsystem and frees what SDL holds.
   fn Quit();
+  /// Answers the reason of the last failure as a C string that is SDL's own.
   fn GetError() cstr;
+  /// Forgets the last error, answering true when it succeeds.
   fn ClearError() bool;
 
   // Starting and stopping one subsystem at a time; each start is counted,
   // and Quit stops them all
+
+  /// Starts the subsystems named by `flags` (`INIT_...`), answering true when it succeeds.
+  ///
+  /// Each start is counted, and [`Quit`] stops them all.
   fn InitSubSystem(flags: u32) bool;
+  /// Stops the subsystems named by `flags` (`INIT_...`), once for each start.
   fn QuitSubSystem(flags: u32);
+  /// Answers which of the subsystems named by `flags` (`INIT_...`) are started.
   fn WasInit(flags: u32) u32;
 
   // Windows. A window's size is in the window's units, which on a high-DPI
@@ -59,29 +99,63 @@ pub extern {
   // GetWindowDisplayScale is the scale the user chose for the display (1.5
   // at 150 %). CreateWindow's flags are WINDOW_...; SDL3 takes no position
   // in it (SetWindowPosition does that).
+
+  /// Opens a window of `w` by `h` units titled `title`, answering null when it fails.
+  ///
+  /// The `flags` are `WINDOW_...` constants or-ed together. SDL3 takes no position here:
+  /// [`SetWindowPosition`] does that.
   fn CreateWindow(title: cstr, w: i32, h: i32, flags: u64) *Window;
+  /// Closes a window and frees it.
   fn DestroyWindow(window: *Window);
+  /// Answers the number that names a window in the `windowID` of its events.
   fn GetWindowID(window: *Window) u32;
+  /// Answers the `WINDOW_...` flags a window has now.
   fn GetWindowFlags(window: *Window) u64;
-  fn GetWindowSize(window: *Window, w: &mut i32, h: &mut i32) bool;
-  fn GetWindowSizeInPixels(window: *Window, w: &mut i32, h: &mut i32) bool;
+  /// Puts a window's size, in the window's units, in `w` and `h`, answering true when it succeeds.
+  ///
+  /// On a high-DPI display the units may be fewer than the pixels.
+  fn GetWindowSize(window: *Window, w: &uni i32, h: &uni i32) bool;
+  /// Puts a window's size in pixels in `w` and `h`, answering true when it succeeds.
+  ///
+  /// This is the size a swapchain is made to.
+  fn GetWindowSizeInPixels(window: *Window, w: &uni i32, h: &uni i32) bool;
+  /// Answers how many pixels a window has for each of its units.
   fn GetWindowPixelDensity(window: *Window) f32;
+  /// Answers the scale the user chose for the window's display, such as 1.5 at 150 %.
   fn GetWindowDisplayScale(window: *Window) f32;
+  /// Changes a window's title, answering true when it succeeds.
   fn SetWindowTitle(window: *Window, title: cstr) bool;
+  /// Moves a window to `x`, `y`, answering true when it succeeds.
+  ///
+  /// [`WINDOWPOS_CENTERED`] centres it on that axis.
   fn SetWindowPosition(window: *Window, x: i32, y: i32) bool;
+  /// Resizes a window to `w` by `h` units, answering true when it succeeds.
   fn SetWindowSize(window: *Window, w: i32, h: i32) bool;
+  /// Minimizes a window, answering true when it succeeds.
   fn MinimizeWindow(window: *Window) bool;
+  /// Brings a minimized or maximized window back to its normal size, answering true when it succeeds.
   fn RestoreWindow(window: *Window) bool;
   // 'fullscreen' true fills the display (borderless, at the desktop's mode),
   // false goes back to a window
+  /// Makes a window fill its display, borderless and at the desktop's mode, or puts it back.
+  ///
+  /// Pass true in `fullscreen` to fill the display and false to go back to a window. It answers
+  /// true when it succeeds.
   fn SetWindowFullscreen(window: *Window, fullscreen: bool) bool;
   // Wait until what was asked of the window (a size, fullscreen) is done
+  /// Waits until what was asked of a window, such as a size or fullscreen, is done.
+  ///
+  /// It answers true when it is done.
   fn SyncWindow(window: *Window) bool;
 
   // Displays: each is named by a display id, which is never 0
+
+  /// Answers the id of the primary display, which is never 0.
   fn GetPrimaryDisplay() u32;
-  fn GetDisplayBounds(displayID: u32, rect: &mut Rect) bool;
-  fn GetDisplayUsableBounds(displayID: u32, rect: &mut Rect) bool;
+  /// Puts a display's place and size in `rect`, answering true when it succeeds.
+  fn GetDisplayBounds(displayID: u32, rect: &uni Rect) bool;
+  /// Puts the part of a display that is free of taskbars and docks in `rect`, answering true when it succeeds.
+  fn GetDisplayUsableBounds(displayID: u32, rect: &uni Rect) bool;
 
   // Vulkan. A window made with WINDOW_VULKAN loads the Vulkan loader
   // (vulkan-1.dll); so does Vulkan_LoadLibrary(null), with no window, once
@@ -96,36 +170,70 @@ pub extern {
   // Vulkan is not loaded). SDL's handles are the vulkan package's:
   // 'instance' is a vulkan.Instance, 'surface' a vulkan.SurfaceKHR's u64,
   // and 'allocator' a *vulkan.AllocationCallbacks, null for Vulkan's own.
+
+  /// Loads the Vulkan loader for SDL, answering true when it succeeds.
+  ///
+  /// Pass null in `path` for the default loader. The video subsystem must be started. A window
+  /// made with `WINDOW_VULKAN` loads it too.
   fn Vulkan_LoadLibrary(path: *u8) bool;
+  /// Answers `vkGetInstanceProcAddr` of the loaded Vulkan loader, through which every other Vulkan function can be found.
   fn Vulkan_GetVkGetInstanceProcAddr() *u8;
+  /// Lets go of the Vulkan loader that SDL loaded.
   fn Vulkan_UnloadLibrary();
-  fn Vulkan_GetInstanceExtensions(count: &mut u32) **u8;
-  fn Vulkan_CreateSurface(window: *Window, instance: *u8, allocator: *u8, surface: &mut u64) bool;
+  /// Answers SDL's list of the instance extensions a surface needs, putting their number in `count`.
+  ///
+  /// The list stays SDL's, so it is not freed. It answers null when Vulkan is not loaded.
+  fn Vulkan_GetInstanceExtensions(count: &uni u32) **u8;
+  /// Makes a Vulkan surface for a window, putting it in `surface` and answering true when it succeeds.
+  ///
+  /// The `instance` is a `vulkan.Instance`, the `surface` is a `vulkan.SurfaceKHR`'s `u64`, and
+  /// `allocator` is a `*vulkan.AllocationCallbacks`, null for Vulkan's own.
+  fn Vulkan_CreateSurface(window: *Window, instance: *u8, allocator: *u8, surface: &uni u64) bool;
+  /// Destroys a surface made by [`Vulkan_CreateSurface`].
   fn Vulkan_DestroySurface(instance: *u8, surface: u64, allocator: *u8);
 
   // The clocks: milliseconds and nanoseconds since SDL started (an event's
   // 'timestamp' is on the nanosecond clock), and a finer counter, which
   // counts GetPerformanceFrequency() a second
+
+  /// Answers the milliseconds since SDL started.
   fn GetTicks() u64;
+  /// Answers the nanoseconds since SDL started, the clock an event's `timestamp` is on.
   fn GetTicksNS() u64;
+  /// Waits `ms` milliseconds.
   fn Delay(ms: u32);
+  /// Waits `ns` nanoseconds.
   fn DelayNS(ns: u64);
+  /// Answers a fine counter that counts [`GetPerformanceFrequency`] a second.
   fn GetPerformanceCounter() u64;
+  /// Answers how many counts a second [`GetPerformanceCounter`] makes.
   fn GetPerformanceFrequency() u64;
 
   // The clipboard's text (UTF-8), which needs the video subsystem started. GetClipboardText answers a
   // new C string (empty when the clipboard holds no text) that the caller gives back with 'free'
   // (SDL_free); SetClipboardText copies its argument
+
+  /// Puts `text` (UTF-8) on the clipboard, answering true when it succeeds.
+  ///
+  /// The text is copied. The video subsystem must be started.
   fn SetClipboardText(text: cstr) bool;
+  /// Answers the clipboard's text as a new C string, empty when the clipboard holds no text.
+  ///
+  /// The caller gives the string back with [`free`].
   fn GetClipboardText() *u8;
+  /// Answers true when the clipboard holds text.
   fn HasClipboardText() bool;
+  /// Frees memory that SDL gave out, such as the clipboard's text or a list of device ids.
   fn free(mem: *u8);
 
   // Events ('pollEvent' and 'pushEvent', below, take one and add one).
   // PumpEvents gathers what the devices have to say without taking any;
   // FlushEvents drops the waiting events whose types are from 'minType' to
   // 'maxType'.
+
+  /// Gathers what the devices have to say into the event queue, without taking any event.
   fn PumpEvents();
+  /// Drops the waiting events whose types are from `minType` to `maxType`.
   fn FlushEvents(minType: u32, maxType: u32);
 
   // The mouse. In relative mode (for mouse-look) the cursor is hidden and
@@ -133,9 +241,17 @@ pub extern {
   // mouse's own movement, unclamped by the screen's edges. GetMouseState
   // answers the buttons held (BUTTON_MASK_...), and puts the cursor's place
   // in the focused window in 'x' and 'y'.
+
+  /// Turns a window's relative mouse mode on or off, answering true when it succeeds.
+  ///
+  /// In relative mode, used for mouse-look, the cursor is hidden and held in the window, and
+  /// motion events' `xrel` and `yrel` carry the mouse's own movement, unclamped by the screen's
+  /// edges.
   fn SetWindowRelativeMouseMode(window: *Window, enabled: bool) bool;
+  /// Answers true when a window is in relative mouse mode.
   fn GetWindowRelativeMouseMode(window: *Window) bool;
-  fn GetMouseState(x: &mut f32, y: &mut f32) u32;
+  /// Answers the buttons held (`BUTTON_MASK_...`) and puts the cursor's place in the focused window in `x` and `y`.
+  fn GetMouseState(x: &uni f32, y: &uni f32) u32;
 
   // Audio, by streams. OpenAudioDeviceStream opens a playback device
   // ('devid' AUDIO_DEVICE_DEFAULT_PLAYBACK for the system's default) already
@@ -148,15 +264,39 @@ pub extern {
   // what a feeder keeps topped up. Quit and QuitSubSystem(INIT_AUDIO) end
   // what DestroyAudioStream has not. SDL_AUDIODRIVER=dummy in the
   // environment selects a driver that plays nothing (for tests).
+
+  /// Opens an audio device already bound to a new stream that takes `spec` as its input format.
+  ///
+  /// The `devid` is [`AUDIO_DEVICE_DEFAULT_PLAYBACK`] for the system's default playback device,
+  /// [`AUDIO_DEVICE_DEFAULT_RECORDING`] for the default recording device, or an id from
+  /// [`GetAudioPlaybackDevices`] or [`GetAudioRecordingDevices`]. Pass null in `callback` and
+  /// `userdata`, which makes a push stream that a program feeds with [`PutAudioStreamData`]. The
+  /// device starts paused: [`ResumeAudioStreamDevice`] starts it. It answers null when it fails.
   fn OpenAudioDeviceStream(devid: u32, spec: &AudioSpec, callback: *u8, userdata: *u8) *AudioStream;
+  /// Starts the device a stream is bound to, answering true when it succeeds.
   fn ResumeAudioStreamDevice(stream: *AudioStream) bool;
+  /// Pauses the device a stream is bound to, answering true when it succeeds.
   fn PauseAudioStreamDevice(stream: *AudioStream) bool;
+  /// Puts `len` bytes of frames in the stream's input format from `buf` into a stream, answering true when it succeeds.
+  ///
+  /// SDL copies the bytes.
   fn PutAudioStreamData(stream: *AudioStream, buf: *u8, len: i32) bool;
+  /// Answers how many bytes were put in a stream and not yet taken by its device.
+  ///
+  /// A program that feeds a stream keeps this topped up.
   fn GetAudioStreamQueued(stream: *AudioStream) i32;
+  /// Sets a stream's gain, 1.0 being unchanged, answering true when it succeeds.
   fn SetAudioStreamGain(stream: *AudioStream, gain: f32) bool;
+  /// Drops what is queued in a stream, answering true when it succeeds.
   fn ClearAudioStream(stream: *AudioStream) bool;
+  /// Closes a stream and the device it opened.
+  ///
+  /// [`Quit`] and [`QuitSubSystem`] with `INIT_AUDIO` end the streams that were not destroyed.
   fn DestroyAudioStream(stream: *AudioStream);
   // The name of the audio driver in use, or null before one is
+  /// Answers the name of the audio driver in use, or null before one is.
+  ///
+  /// Setting `SDL_AUDIODRIVER=dummy` in the environment selects a driver that plays nothing, for tests.
   fn GetCurrentAudioDriver() *u8;
 
   // Recording, and the hints that choose a driver. OpenAudioDeviceStream
@@ -167,11 +307,24 @@ pub extern {
   // "SDL_AUDIO_DRIVER", and with the "disk" driver "SDL_AUDIO_DISK_INPUT_FILE",
   // "SDL_AUDIO_DISK_OUTPUT_FILE" and "SDL_AUDIO_DISK_TIMESCALE"); it answers
   // true when set.
+
+  /// Answers how many bytes are ready to be taken from a stream.
   fn GetAudioStreamAvailable(stream: *AudioStream) i32;
+  /// Copies up to `len` bytes from a stream into `buf`, answering how many it copied, or -1 when it fails.
+  ///
+  /// A stream opened with [`AUDIO_DEVICE_DEFAULT_RECORDING`] gives frames in its `spec`'s format.
   fn GetAudioStreamData(stream: *AudioStream, buf: *u8, len: i32) i32;
   // FlushAudioStream tells a stream that what has been put so far is all there is for now, so that a converter
   // lets go of the few samples it holds back (without it a sentence's last sample or so never plays)
+  /// Tells a stream that what has been put so far is all there is for now, answering true when it succeeds.
+  ///
+  /// Without it the last few samples a converter holds back, such as a sentence's last sample or
+  /// so, never play.
   fn FlushAudioStream(stream: *AudioStream) bool;
+  /// Sets the SDL hint `name` to `value`, answering true when it is set.
+  ///
+  /// For the audio driver the hint is `"SDL_AUDIO_DRIVER"`, and the `"disk"` driver reads
+  /// `"SDL_AUDIO_DISK_INPUT_FILE"`, `"SDL_AUDIO_DISK_OUTPUT_FILE"` and `"SDL_AUDIO_DISK_TIMESCALE"`.
   fn SetHint(name: cstr, value: cstr) bool;
 
   // Which playback devices there are (after InitSubSystem(INIT_AUDIO)).
@@ -181,57 +334,90 @@ pub extern {
   // is SDL's own (do not free it; null for an id SDL does not know). An id
   // from here goes to OpenAudioDeviceStream in place of
   // AUDIO_DEVICE_DEFAULT_PLAYBACK.
-  fn GetAudioPlaybackDevices(count: &mut i32) *u32;
+
+  /// Answers an array of the ids of the playback devices, putting their number in `count`.
+  ///
+  /// The audio subsystem must be started first. The caller gives the array back with [`free`].
+  /// It answers null when it fails. An id from here goes to [`OpenAudioDeviceStream`] in place
+  /// of [`AUDIO_DEVICE_DEFAULT_PLAYBACK`].
+  fn GetAudioPlaybackDevices(count: &uni i32) *u32;
+  /// Answers a device id's name as a C string that is SDL's own and is not freed.
+  ///
+  /// It answers null for an id SDL does not know. It names playback and recording devices alike.
   fn GetAudioDeviceName(devid: u32) *u8;
 
   // As GetAudioPlaybackDevices, for the recording (microphone) devices; an id from here goes to
   // OpenAudioDeviceStream in place of AUDIO_DEVICE_DEFAULT_RECORDING. GetAudioDeviceName names either kind.
-  fn GetAudioRecordingDevices(count: &mut i32) *u32;
+
+  /// Answers an array of the ids of the recording (microphone) devices, putting their number in `count`.
+  ///
+  /// It is used as [`GetAudioPlaybackDevices`] is, and an id from here goes to
+  /// [`OpenAudioDeviceStream`] in place of [`AUDIO_DEVICE_DEFAULT_RECORDING`].
+  fn GetAudioRecordingDevices(count: &uni i32) *u32;
 }
 
-pub struct @opaque Window {}      // Opaque
-pub struct @opaque AudioStream {} // Opaque
+/// A window, which SDL owns and a program holds only by pointer.
+pub struct @opaque Window {}
+/// An audio stream, which SDL owns and a program holds only by pointer.
+pub struct @opaque AudioStream {}
 
-// SDL_AudioSpec: the format of audio frames
+/// The format of audio frames, as C's `SDL_AudioSpec`.
 pub struct AudioSpec {
-  pub format: u32;      // AUDIO_...
-  pub channels: i32;    // 1 mono, 2 stereo
-  pub freq: i32;        // frames a second
+  /// The sample format, one of the `AUDIO_...` constants.
+  pub format: u32;
+  /// The number of channels, 1 for mono and 2 for stereo.
+  pub channels: i32;
+  /// The frames a second.
+  pub freq: i32;
 }
 
-// SDL_Rect
+/// A place and a size in whole units, as C's `SDL_Rect`.
 pub struct Rect {
+  /// The left edge.
   pub x: i32;
+  /// The top edge.
   pub y: i32;
+  /// The width.
   pub w: i32;
+  /// The height.
   pub h: i32;
 }
 
-// An event: which struct SDL's union holds, with that struct. 'match' on it
-// and read the struct's fields; 'type()' and 'timestamp()' answer for every
-// kind. One variant for each struct, not for each SDL type: which window event,
-// or a key going down or up, is the struct's own 'type' (or 'down'). A type this
-// package does not declare is 'Other', with all its bytes.
-//
-// To make one (to push it), build the struct and name the variant:
-// 'sdl.Event.Key(sdl.KeyboardEvent(sdl.EVENT_KEY_DOWN, 0u, 0u64, ...))'. The
-// struct's 'type' is what SDL is told, so it must be one of that variant's.
-// The tag is Cone's own: SDL never sees this enum.
+/// An event: the struct that SDL's event union holds, in a variant of its own.
+///
+/// `match` on it and read the struct's fields; `type()` and `timestamp()` answer for every kind.
+/// There is one variant for each struct, not for each SDL type: which window event, or a key
+/// going down or up, is the struct's own `type` (or `down`). A type this package does not
+/// declare is `Other`, with all its bytes.
+///
+/// To make one, to push it, build the struct and name the variant:
+/// `sdl.Event.Key(sdl.KeyboardEvent(sdl.EVENT_KEY_DOWN, 0u, 0u64, ...))`. The struct's `type` is
+/// what SDL is told, so it must be one of that variant's. The tag is Cone's own: SDL never sees
+/// this enum.
 pub enum Event {
-  Quit(CommonEvent),               // EVENT_QUIT
-  Window(WindowEvent),             // EVENT_WINDOW_...
-  Key(KeyboardEvent),              // EVENT_KEY_DOWN, _UP
-  TextInput(TextInputEvent),       // EVENT_TEXT_INPUT
-  MouseMotion(MouseMotionEvent),   // EVENT_MOUSE_MOTION
-  MouseButton(MouseButtonEvent),   // EVENT_MOUSE_BUTTON_DOWN, _UP
-  MouseWheel(MouseWheelEvent),     // EVENT_MOUSE_WHEEL
-  Finger(TouchFingerEvent),        // EVENT_FINGER_...
-  Other(RawEvent);                 // Any other type, EVENT_USER's among them
+  /// The program was asked to quit, `EVENT_QUIT`.
+  Quit(CommonEvent),
+  /// Something happened to a window, one of the `EVENT_WINDOW_...` types.
+  Window(WindowEvent),
+  /// A key went down or up, `EVENT_KEY_DOWN` or `EVENT_KEY_UP`.
+  Key(KeyboardEvent),
+  /// Text was typed, `EVENT_TEXT_INPUT`.
+  TextInput(TextInputEvent),
+  /// The mouse moved, `EVENT_MOUSE_MOTION`.
+  MouseMotion(MouseMotionEvent),
+  /// A mouse button went down or up, `EVENT_MOUSE_BUTTON_DOWN` or `EVENT_MOUSE_BUTTON_UP`.
+  MouseButton(MouseButtonEvent),
+  /// The mouse wheel turned, `EVENT_MOUSE_WHEEL`.
+  MouseWheel(MouseWheelEvent),
+  /// A finger touched, moved or left a touch screen, one of the `EVENT_FINGER_...` types.
+  Finger(TouchFingerEvent),
+  /// Any other type, `EVENT_USER`'s among them.
+  Other(RawEvent);
 
-  // SDL's type: EVENT_...
+  /// Answers SDL's type of the event, an `EVENT_...` constant.
   pub fn type(self: &) u32 { typeOf(self) }
 
-  // When it happened, in nanoseconds, on GetTicksNS's clock
+  /// Answers when the event happened, in nanoseconds, on [`GetTicksNS`]'s clock.
   pub fn timestamp(self: &) u64 { timestampOf(self) }
 }
 
@@ -276,7 +462,7 @@ fn isWindowType(t: u32) bool {
     || t == EVENT_WINDOW_ENTER_FULLSCREEN || t == EVENT_WINDOW_LEAVE_FULLSCREEN
 }
 
-// Take the next waiting event, or None when none is waiting
+/// Takes the next waiting event off the queue, or answers `None` when none is waiting.
 pub fn pollEvent() Option[Event] {
   var raw = RawEvent();
   if !PollEvent(&uni raw) { return None; }
@@ -312,8 +498,9 @@ pub fn pollEvent() Option[Event] {
   Some(event)
 }
 
-// Add an event to the end of the queue, answering true if SDL took it. A zero
-// 'timestamp' is filled with the time it was pushed. 'event' is not changed.
+/// Adds an event to the end of the queue, answering true if SDL took it.
+///
+/// A zero `timestamp` is filled with the time it was pushed. The `event` is not changed.
 pub fn pushEvent(event: &Event) bool {
   var raw = RawEvent();
   // The one place a kind is written into an event's bytes. What makes it
@@ -335,249 +522,421 @@ pub fn pushEvent(event: &Event) bool {
   PushEvent(&uni raw)
 }
 
-// SDL_Event as C has it, a union of every kind of event, 128 bytes in SDL 3.
-// Every kind begins with these three fields. An Event.Other holds one; make
-// one to push a type this package does not declare.
+/// An event as C's `SDL_Event` has it: a union of every kind of event, 128 bytes in SDL 3.
+///
+/// Every kind begins with these three fields. An `Event.Other` holds one; make one to push a
+/// type this package does not declare.
 pub struct RawEvent is Default {
+  /// SDL's type of the event, an `EVENT_...` constant.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds, on GetTicksNS's clock
+  /// When the event happened, in nanoseconds, on [`GetTicksNS`]'s clock.
+  pub timestamp: u64;
+  /// The rest of the event's bytes.
   pub buffer: Array[u8, 112];
 
-  // All zero
+  /// Makes an event of all zeros.
   pub fn init(self: &new) { *self = RawEvent(0u32, 0u32, 0u64, Array[u8, 112]() <- fill 0u8); }
 }
 
-// SDL_CommonEvent: the three fields every event begins with, and all that
-// EVENT_QUIT has
+/// The three fields every event begins with, and all that `EVENT_QUIT` has, as C's `SDL_CommonEvent`.
 pub struct CommonEvent {
+  /// SDL's type of the event, an `EVENT_...` constant.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
 }
 
-// SDL_WindowEvent: type is one of EVENT_WINDOW_...
+/// A window's event, as C's `SDL_WindowEvent`, whose `type` is one of `EVENT_WINDOW_...`.
 pub struct WindowEvent {
+  /// SDL's type of the event, one of `EVENT_WINDOW_...`.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
+  /// The window the event is for, as [`GetWindowID`] answers it.
   pub windowID: u32;
-  pub data1: i32;       // For EVENT_WINDOW_RESIZED the new width and height in
-  pub data2: i32;       // the window's units; for _PIXEL_SIZE_CHANGED, in pixels
+  /// With `data2`, the new width and height of an `EVENT_WINDOW_RESIZED` in the window's units, or of a `EVENT_WINDOW_PIXEL_SIZE_CHANGED` in pixels.
+  pub data1: i32;
+  /// With `data1`, the new height of a resize, in the window's units or in pixels as `data1`'s are.
+  pub data2: i32;
 }
 
-// SDL_KeyboardEvent: type is EVENT_KEY_DOWN or EVENT_KEY_UP
+/// A key going down or up, as C's `SDL_KeyboardEvent`, whose `type` is `EVENT_KEY_DOWN` or `EVENT_KEY_UP`.
 pub struct KeyboardEvent {
+  /// SDL's type of the event, `EVENT_KEY_DOWN` or `EVENT_KEY_UP`.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
-  pub windowID: u32;    // The window with keyboard focus, if any
-  pub which: u32;       // The keyboard, or 0 if unknown or virtual
-  pub scancode: u32;    // The physical key, whatever the layout: SCANCODE_...
-  pub key: u32;         // The key the layout makes of it: K_...
-  pub keymod: u16;      // C's 'mod': the modifiers held, KMOD_...
-  pub raw: u16;         // The platform's own scancode
-  pub down: bool;       // true if the key is pressed
-  pub repeat: bool;     // true if this is a key repeat
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
+  /// The window with keyboard focus, if any.
+  pub windowID: u32;
+  /// The keyboard, or 0 if unknown or virtual.
+  pub which: u32;
+  /// The physical key, whatever the layout, one of `SCANCODE_...`.
+  pub scancode: u32;
+  /// The key the layout makes of the physical key, one of `K_...`.
+  pub key: u32;
+  /// The modifiers held, `KMOD_...` or-ed together, which C calls `mod`.
+  pub keymod: u16;
+  /// The platform's own scancode.
+  pub raw: u16;
+  /// True if the key is pressed.
+  pub down: bool;
+  /// True if this is a key repeat.
+  pub repeat: bool;
 }
 
-// SDL_MouseMotionEvent: type is EVENT_MOUSE_MOTION. Places are in the
-// window's units, from its top left.
+/// The mouse moving, as C's `SDL_MouseMotionEvent`, whose `type` is `EVENT_MOUSE_MOTION`.
+///
+/// Places are in the window's units, from its top left.
 pub struct MouseMotionEvent {
+  /// SDL's type of the event, `EVENT_MOUSE_MOTION`.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
-  pub windowID: u32;    // The window with mouse focus, if any
-  pub which: u32;       // The mouse in relative mode, TOUCH_MOUSEID or PEN_MOUSEID, or 0
-  pub state: u32;       // The buttons held: BUTTON_MASK_...
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
+  /// The window with mouse focus, if any.
+  pub windowID: u32;
+  /// The mouse that moved, or [`TOUCH_MOUSEID`] or [`PEN_MOUSEID`] for one made from a touch or a pen, or 0.
+  pub which: u32;
+  /// The buttons held, `BUTTON_MASK_...` or-ed together.
+  pub state: u32;
+  /// The cursor's place across the window.
   pub x: f32;
+  /// The cursor's place down the window.
   pub y: f32;
-  pub xrel: f32;        // The movement since the last motion event
+  /// The movement across since the last motion event.
+  pub xrel: f32;
+  /// The movement down since the last motion event.
   pub yrel: f32;
 }
 
-// SDL_MouseButtonEvent: type is EVENT_MOUSE_BUTTON_DOWN or _UP
+/// A mouse button going down or up, as C's `SDL_MouseButtonEvent`, whose `type` is `EVENT_MOUSE_BUTTON_DOWN` or `EVENT_MOUSE_BUTTON_UP`.
 pub struct MouseButtonEvent {
+  /// SDL's type of the event, `EVENT_MOUSE_BUTTON_DOWN` or `EVENT_MOUSE_BUTTON_UP`.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
+  /// The window with mouse focus, if any.
   pub windowID: u32;
+  /// The mouse, or [`TOUCH_MOUSEID`] or [`PEN_MOUSEID`] for one made from a touch or a pen.
   pub which: u32;
-  pub button: u8;       // BUTTON_LEFT, ...
-  pub down: bool;       // true if the button is pressed
-  pub clicks: u8;       // 1 for a single click, 2 for a double click, ...
+  /// The button, one of `BUTTON_LEFT`, `BUTTON_MIDDLE` and the other `BUTTON_...`.
+  pub button: u8;
+  /// True if the button is pressed.
+  pub down: bool;
+  /// The number of clicks: 1 for a single click, 2 for a double click, and so on.
+  pub clicks: u8;
+  /// Space that keeps the fields as C has them.
   pub padding: u8;
+  /// The cursor's place across the window.
   pub x: f32;
+  /// The cursor's place down the window.
   pub y: f32;
 }
 
-// SDL_MouseWheelEvent: type is EVENT_MOUSE_WHEEL
+/// The mouse wheel turning, as C's `SDL_MouseWheelEvent`, whose `type` is `EVENT_MOUSE_WHEEL`.
 pub struct MouseWheelEvent {
+  /// SDL's type of the event, `EVENT_MOUSE_WHEEL`.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
+  /// The window with mouse focus, if any.
   pub windowID: u32;
+  /// The mouse, or [`TOUCH_MOUSEID`] or [`PEN_MOUSEID`] for one made from a touch or a pen.
   pub which: u32;
-  pub x: f32;           // Scrolled right (+) or left (-)
-  pub y: f32;           // Scrolled away from the user (+) or towards (-)
-  pub direction: u32;   // MOUSEWHEEL_FLIPPED: x and y are the other way round
-  pub mouse_x: f32;     // The cursor's place in the window
+  /// How far the wheel scrolled right (positive) or left (negative).
+  pub x: f32;
+  /// How far the wheel scrolled away from the user (positive) or towards the user (negative).
+  pub y: f32;
+  /// [`MOUSEWHEEL_NORMAL`], or [`MOUSEWHEEL_FLIPPED`] when `x` and `y` are the other way round.
+  pub direction: u32;
+  /// The cursor's place across the window.
+  pub mouse_x: f32;
+  /// The cursor's place down the window.
   pub mouse_y: f32;
-  pub integer_x: i32;   // x and y summed into whole notches of the wheel
+  /// The scroll across, summed into whole notches of the wheel.
+  pub integer_x: i32;
+  /// The scroll down, summed into whole notches of the wheel.
   pub integer_y: i32;
 }
 
-// SDL_TouchFingerEvent: type is EVENT_FINGER_DOWN, _UP, _MOTION or
-// _CANCELED. Places are 0 to 1 across the window.
+/// A finger on a touch screen, as C's `SDL_TouchFingerEvent`, whose `type` is `EVENT_FINGER_DOWN`, `EVENT_FINGER_UP`, `EVENT_FINGER_MOTION` or `EVENT_FINGER_CANCELED`.
+///
+/// Places are 0 to 1 across the window.
 pub struct TouchFingerEvent {
+  /// SDL's type of the event, one of `EVENT_FINGER_...`.
   pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
   pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
-  pub touchID: u64;     // The touch device
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
+  /// The touch device.
+  pub touchID: u64;
+  /// The finger.
   pub fingerID: u64;
+  /// The finger's place across the window.
   pub x: f32;
+  /// The finger's place down the window.
   pub y: f32;
+  /// The movement across since the last event.
   pub dx: f32;
+  /// The movement down since the last event.
   pub dy: f32;
-  pub pressure: f32;    // 0 to 1
-  pub windowID: u32;    // The window under the finger, if any
-}
-
-// SDL_TextInputEvent: type is EVENT_TEXT_INPUT, which comes only between
-// SDL_StartTextInput and SDL_StopTextInput (not bound yet)
-pub struct TextInputEvent {
-  pub type: u32;
-  pub reserved: u32;
-  pub timestamp: u64;   // In nanoseconds
+  /// The pressure, 0 to 1.
+  pub pressure: f32;
+  /// The window under the finger, if any.
   pub windowID: u32;
-  pub text: *u8;        // UTF-8, ending in a zero; SDL's, valid until the next poll
 }
 
-// Init's subsystems (VIDEO starts EVENTS too)
+/// Text being typed, as C's `SDL_TextInputEvent`, whose `type` is `EVENT_TEXT_INPUT`.
+///
+/// It comes only between `SDL_StartTextInput` and `SDL_StopTextInput`, which this package does not bind yet.
+pub struct TextInputEvent {
+  /// SDL's type of the event, `EVENT_TEXT_INPUT`.
+  pub type: u32;
+  /// Space SDL keeps, which a program leaves 0.
+  pub reserved: u32;
+  /// When the event happened, in nanoseconds.
+  pub timestamp: u64;
+  /// The window with keyboard focus, if any.
+  pub windowID: u32;
+  /// The text, UTF-8 ending in a zero, which is SDL's and is valid until the next poll.
+  pub text: *u8;
+}
+
+/// The audio subsystem, for [`Init`] and the other calls that take `INIT_...` flags.
 pub const INIT_AUDIO = 0x10u32;
+/// The video subsystem, for [`Init`] and the other calls that take `INIT_...` flags, which starts the events subsystem too.
 pub const INIT_VIDEO = 0x20u32;
 
-// OpenAudioDeviceStream's device ids, and an AudioSpec's format: 32-bit
-// floats, little endian (SDL_AUDIO_F32LE), and 16-bit signed integers
+/// The device id of the system's default playback device, for [`OpenAudioDeviceStream`].
 pub const AUDIO_DEVICE_DEFAULT_PLAYBACK = 0xFFFFFFFFu32;
+/// The device id of the system's default recording device, for [`OpenAudioDeviceStream`].
 pub const AUDIO_DEVICE_DEFAULT_RECORDING = 0xFFFFFFFEu32;
+/// An [`AudioSpec`] format of 32-bit floats, little endian (`SDL_AUDIO_F32LE`).
 pub const AUDIO_F32 = 0x8120u32;
+/// An [`AudioSpec`] format of 16-bit signed integers, little endian.
 pub const AUDIO_S16 = 0x8010u32;
+/// The events subsystem, for [`Init`] and the other calls that take `INIT_...` flags.
 pub const INIT_EVENTS = 0x4000u32;
 
-// CreateWindow's flags, and SetWindowPosition's centre
+/// A [`CreateWindow`] flag: the window fills the display.
 pub const WINDOW_FULLSCREEN = 0x1u64;
+/// A [`CreateWindow`] flag: the window is not shown.
 pub const WINDOW_HIDDEN = 0x8u64;
-pub const WINDOW_UTILITY = 0x20000u64;   // SDL_WINDOW_UTILITY: no taskbar entry
+/// A [`CreateWindow`] flag: the window is a utility window, with no taskbar entry.
+pub const WINDOW_UTILITY = 0x20000u64;
+/// A [`CreateWindow`] flag: the user can resize the window.
 pub const WINDOW_RESIZABLE = 0x20u64;
+/// A [`CreateWindow`] flag: the window is made with a high pixel density where the display has one.
 pub const WINDOW_HIGH_PIXEL_DENSITY = 0x2000u64;
+/// A [`CreateWindow`] flag: the window can be drawn on with Vulkan, and SDL loads the Vulkan loader.
 pub const WINDOW_VULKAN = 0x10000000u64;
+/// A [`SetWindowPosition`] place that centres the window on that axis.
 pub const WINDOWPOS_CENTERED = 0x2FFF0000i32;
 
-// Event types: an Event's 'type()'
+/// The event type of the program being asked to quit.
 pub const EVENT_QUIT = 0x100u;
+/// The event type of a window being shown.
 pub const EVENT_WINDOW_SHOWN = 0x202u;
+/// The event type of a window being hidden.
 pub const EVENT_WINDOW_HIDDEN = 0x203u;
+/// The event type of a window needing to be drawn again.
 pub const EVENT_WINDOW_EXPOSED = 0x204u;
+/// The event type of a window being moved.
 pub const EVENT_WINDOW_MOVED = 0x205u;
-pub const EVENT_WINDOW_RESIZED = 0x206u;              // data1, data2: the size in the window's units
-pub const EVENT_WINDOW_PIXEL_SIZE_CHANGED = 0x207u;   // data1, data2: the size in pixels
+/// The event type of a window being resized, whose `data1` and `data2` are the size in the window's units.
+pub const EVENT_WINDOW_RESIZED = 0x206u;
+/// The event type of a window's size in pixels changing, whose `data1` and `data2` are the size in pixels.
+pub const EVENT_WINDOW_PIXEL_SIZE_CHANGED = 0x207u;
+/// The event type of a window being minimized.
 pub const EVENT_WINDOW_MINIMIZED = 0x209u;
+/// The event type of a window being maximized.
 pub const EVENT_WINDOW_MAXIMIZED = 0x20Au;
+/// The event type of a window being restored from minimized or maximized.
 pub const EVENT_WINDOW_RESTORED = 0x20Bu;
+/// The event type of the mouse entering a window.
 pub const EVENT_WINDOW_MOUSE_ENTER = 0x20Cu;
+/// The event type of the mouse leaving a window.
 pub const EVENT_WINDOW_MOUSE_LEAVE = 0x20Du;
+/// The event type of a window gaining keyboard focus.
 pub const EVENT_WINDOW_FOCUS_GAINED = 0x20Eu;
+/// The event type of a window losing keyboard focus.
 pub const EVENT_WINDOW_FOCUS_LOST = 0x20Fu;
+/// The event type of the user asking to close a window.
 pub const EVENT_WINDOW_CLOSE_REQUESTED = 0x210u;
+/// The event type of a window's display scale changing.
 pub const EVENT_WINDOW_DISPLAY_SCALE_CHANGED = 0x213u;
+/// The event type of a window entering fullscreen.
 pub const EVENT_WINDOW_ENTER_FULLSCREEN = 0x216u;
+/// The event type of a window leaving fullscreen.
 pub const EVENT_WINDOW_LEAVE_FULLSCREEN = 0x217u;
+/// The event type of a key going down.
 pub const EVENT_KEY_DOWN = 0x300u;
+/// The event type of a key going up.
 pub const EVENT_KEY_UP = 0x301u;
+/// The event type of text being typed.
 pub const EVENT_TEXT_INPUT = 0x303u;
+/// The event type of the mouse moving.
 pub const EVENT_MOUSE_MOTION = 0x400u;
+/// The event type of a mouse button going down.
 pub const EVENT_MOUSE_BUTTON_DOWN = 0x401u;
+/// The event type of a mouse button going up.
 pub const EVENT_MOUSE_BUTTON_UP = 0x402u;
+/// The event type of the mouse wheel turning.
 pub const EVENT_MOUSE_WHEEL = 0x403u;
+/// The event type of a finger touching the screen.
 pub const EVENT_FINGER_DOWN = 0x700u;
+/// The event type of a finger leaving the screen.
 pub const EVENT_FINGER_UP = 0x701u;
+/// The event type of a finger moving on the screen.
 pub const EVENT_FINGER_MOTION = 0x702u;
+/// The event type of a touch being cancelled.
 pub const EVENT_FINGER_CANCELED = 0x703u;
+/// The first event type left for a program's own events, which arrive as an `Event.Other`.
 pub const EVENT_USER = 0x8000u;
 
-// A MouseButtonEvent's 'button', and the bits of a MouseMotionEvent's
-// 'state' and of GetMouseState's answer (C's SDL_BUTTON_MASK(button))
+/// A [`MouseButtonEvent`]'s `button` for the left mouse button.
 pub const BUTTON_LEFT = 1u8;
+/// A [`MouseButtonEvent`]'s `button` for the middle mouse button.
 pub const BUTTON_MIDDLE = 2u8;
+/// A [`MouseButtonEvent`]'s `button` for the right mouse button.
 pub const BUTTON_RIGHT = 3u8;
+/// A [`MouseButtonEvent`]'s `button` for the first extra mouse button.
 pub const BUTTON_X1 = 4u8;
+/// A [`MouseButtonEvent`]'s `button` for the second extra mouse button.
 pub const BUTTON_X2 = 5u8;
+/// The bit of a [`MouseMotionEvent`]'s `state`, and of [`GetMouseState`]'s answer, for the left button.
 pub const BUTTON_MASK_LEFT = 0x1u;
+/// The bit of a [`MouseMotionEvent`]'s `state`, and of [`GetMouseState`]'s answer, for the middle button.
 pub const BUTTON_MASK_MIDDLE = 0x2u;
+/// The bit of a [`MouseMotionEvent`]'s `state`, and of [`GetMouseState`]'s answer, for the right button.
 pub const BUTTON_MASK_RIGHT = 0x4u;
+/// The bit of a [`MouseMotionEvent`]'s `state`, and of [`GetMouseState`]'s answer, for the first extra button.
 pub const BUTTON_MASK_X1 = 0x8u;
+/// The bit of a [`MouseMotionEvent`]'s `state`, and of [`GetMouseState`]'s answer, for the second extra button.
 pub const BUTTON_MASK_X2 = 0x10u;
 
-// A MouseWheelEvent's 'direction'
+/// A [`MouseWheelEvent`]'s `direction` when the wheel scrolls as usual.
 pub const MOUSEWHEEL_NORMAL = 0u;
+/// A [`MouseWheelEvent`]'s `direction` when `x` and `y` are the other way round.
 pub const MOUSEWHEEL_FLIPPED = 1u;
 
-// The 'which' of mouse events made from a touch or a pen
+/// The `which` of mouse events made from a touch.
 pub const TOUCH_MOUSEID = 0xFFFFFFFFu;
+/// The `which` of mouse events made from a pen.
 pub const PEN_MOUSEID = 0xFFFFFFFEu;
 
-// A KeyboardEvent's 'keymod'
+/// A [`KeyboardEvent`]'s `keymod` when no modifier is held.
 pub const KMOD_NONE = 0x0u16;
+/// A [`KeyboardEvent`]'s `keymod` bit for the left Shift key.
 pub const KMOD_LSHIFT = 0x1u16;
+/// A [`KeyboardEvent`]'s `keymod` bit for the right Shift key.
 pub const KMOD_RSHIFT = 0x2u16;
+/// A [`KeyboardEvent`]'s `keymod` bit for the left Control key.
 pub const KMOD_LCTRL = 0x40u16;
+/// A [`KeyboardEvent`]'s `keymod` bit for the right Control key.
 pub const KMOD_RCTRL = 0x80u16;
+/// A [`KeyboardEvent`]'s `keymod` bit for the left Alt key.
 pub const KMOD_LALT = 0x100u16;
+/// A [`KeyboardEvent`]'s `keymod` bit for the right Alt key.
 pub const KMOD_RALT = 0x200u16;
+/// A [`KeyboardEvent`]'s `keymod` bits for either Shift key.
 pub const KMOD_SHIFT = 0x3u16;
+/// A [`KeyboardEvent`]'s `keymod` bits for either Control key.
 pub const KMOD_CTRL = 0xC0u16;
+/// A [`KeyboardEvent`]'s `keymod` bits for either Alt key.
 pub const KMOD_ALT = 0x300u16;
 
 // Scancodes (a KeyboardEvent's 'scancode'): the key at a place on the
 // keyboard, named for what it types on a US layout, whatever the layout is
+
+/// The scancode of the key that types A on a US layout.
 pub const SCANCODE_A = 4u;
+/// The scancode of the key that types C on a US layout.
 pub const SCANCODE_C = 6u;
+/// The scancode of the key that types D on a US layout.
 pub const SCANCODE_D = 7u;
+/// The scancode of the key that types E on a US layout.
 pub const SCANCODE_E = 8u;
+/// The scancode of the key that types L on a US layout.
 pub const SCANCODE_L = 15u;
+/// The scancode of the key that types Q on a US layout.
 pub const SCANCODE_Q = 20u;
+/// The scancode of the key that types S on a US layout.
 pub const SCANCODE_S = 22u;
+/// The scancode of the key that types W on a US layout.
 pub const SCANCODE_W = 26u;
+/// The scancode of the key that types 1 on a US layout.
 pub const SCANCODE_1 = 30u;
+/// The scancode of the key that types 2 on a US layout.
 pub const SCANCODE_2 = 31u;
+/// The scancode of the key that types 3 on a US layout.
 pub const SCANCODE_3 = 32u;
+/// The scancode of the key that types 4 on a US layout.
 pub const SCANCODE_4 = 33u;
+/// The scancode of the key that types 0 on a US layout.
 pub const SCANCODE_0 = 39u;
+/// The scancode of the Escape key.
 pub const SCANCODE_ESCAPE = 41u;
+/// The scancode of the Tab key.
 pub const SCANCODE_TAB = 43u;
+/// The scancode of the Space key.
 pub const SCANCODE_SPACE = 44u;
+/// The scancode of the F11 key.
 pub const SCANCODE_F11 = 68u;
+/// The scancode of the left Control key.
 pub const SCANCODE_LCTRL = 224u;
+/// The scancode of the left Shift key.
 pub const SCANCODE_LSHIFT = 225u;
+/// The scancode of the right Control key.
 pub const SCANCODE_RCTRL = 228u;
-pub const SCANCODE_COUNT = 512u;   // every scancode is less than this
+/// A number that every scancode is less than, for sizing a table indexed by scancode.
+pub const SCANCODE_COUNT = 512u;
 
 // Key codes (a KeyboardEvent's 'key') this package's users have needed: a
 // key that types a character has that character's code (lower case for a
 // letter)
+
+/// The key code of the Tab key.
 pub const K_TAB = 9u;
+/// The key code of the Escape key.
 pub const K_ESCAPE = 27u;
+/// The key code of the Space key.
 pub const K_SPACE = 32u;
+/// The key code of the key that types 0.
 pub const K_0 = 48u;
+/// The key code of the key that types 1.
 pub const K_1 = 49u;
+/// The key code of the key that types 2.
 pub const K_2 = 50u;
+/// The key code of the key that types 3.
 pub const K_3 = 51u;
+/// The key code of the key that types 4.
 pub const K_4 = 52u;
+/// The key code of the key that types a, which is the code of the lower case letter.
 pub const K_a = 97u;
+/// The key code of the key that types c, which is the code of the lower case letter.
 pub const K_c = 99u;
+/// The key code of the key that types e, which is the code of the lower case letter.
 pub const K_e = 101u;
+/// The key code of the key that types l, which is the code of the lower case letter.
 pub const K_l = 108u;
+/// The key code of the key that types w, which is the code of the lower case letter.
 pub const K_w = 119u;
-pub const K_SCANCODE_MASK = 0x40000000u;   // SDLK_SCANCODE_MASK, 1 << 30
+/// The bit that marks a key code as made from a scancode, as C's `SDLK_SCANCODE_MASK`.
+pub const K_SCANCODE_MASK = 0x40000000u;
+/// The key code of the F11 key.
 pub const K_F11 = SCANCODE_F11 | K_SCANCODE_MASK;

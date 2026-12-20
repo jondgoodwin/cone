@@ -16,19 +16,28 @@
 // are breaking hardest (the Jacobian lowest, the foam freshest), each with a strength, the direction
 // the crest is travelling and the wind's; vfx (or any emitter) turns them into particles.
 
+/// How an ocean is simulated: the sea, its cascades, the choppiness and the foam.
 pub struct OceanSpec {
+  /// The wind and water.
   pub sea: SeaState;
+  /// The tiles, each a band of wavelengths.
   pub cascades: List[CascadeSpec];
-  pub choppiness: f32;         // lambda: 0 sinusoidal crests, 1 sharp, much more folds the surface over
-  pub foamThreshold: f32;      // the Jacobian below which foam is made (1 is flat water)
-  pub foamGain: f32;           // foam made per unit of Jacobian below the threshold
-  pub foamDecay: f32;          // seconds for the foam to fade to 1/e
-  pub foamEvery: u32;          // the foam is brought up to date on every this-many'th update (it changes slowly: 2 halves its cost)
+  /// Lambda: 0 gives sinusoidal crests, 1 sharp ones, much more folds the surface over.
+  pub choppiness: f32;
+  /// The Jacobian below which foam is made (1 is flat water).
+  pub foamThreshold: f32;
+  /// The foam made per unit of Jacobian below the threshold.
+  pub foamGain: f32;
+  /// The seconds for the foam to fade to 1/e.
+  pub foamDecay: f32;
+  /// The foam is brought up to date on every this-many'th update (it changes slowly, so 2 halves its
+  /// cost).
+  pub foamEvery: u32;
+  /// The seed of the waves' random amplitudes.
   pub seed: u32;
 
-  // Three cascades for a sea: the first tile about three peak wavelengths long (at least 200 m), the
-  // second 5.4 times smaller, the third 25 times, with the bands of wavenumber that give each a cell of
-  // wave-vector space it can fill: 128 samples a side each
+  /// Three cascades for a sea: the first tile about three peak wavelengths long (at least 200 m),
+  /// the second 5.4 times smaller, the third 25 times, each 128 samples a side.
   pub fn forSea(sea: SeaState, seed: u32) OceanSpec {
     var l0 = 3. * sea.peakWavelength();
     if l0 < 200. { l0 = 200.; }
@@ -36,9 +45,9 @@ pub struct OceanSpec {
     OceanSpec.withTile(sea, seed, l0)
   }
 
-  // The same with the first tile 'l0' metres square: choose it for the biggest sea the ocean will see
-  // if the wind is to change ('Ocean.setSea' keeps the tiles; a swell longer than a third of the first
-  // tile is not resolved)
+  /// The same with the first tile `l0` metres square: choose it for the biggest sea the ocean will
+  /// see if the wind is to change (`Ocean.setSea` keeps the tiles; a swell longer than a third of the
+  /// first tile is not resolved).
   pub fn withTile(sea: SeaState, seed: u32, l0: f32) OceanSpec {
     let l1 = l0 / 5.4;
     let l2 = l0 / 25.;
@@ -58,21 +67,30 @@ pub struct OceanSpec {
   }
 }
 
-// A point on the surface where waves are breaking
+/// A point on the surface where waves are breaking.
 pub struct SpraySpot {
-  pub position: Vec3;       // on the surface
-  pub strength: f32;        // 0 .. 1, the foam's freshness
-  pub crestDirection: Vec3; // the way the water is moving at the crest (horizontal, unit)
+  /// The point on the surface.
+  pub position: Vec3;
+  /// The foam's freshness, 0 to 1.
+  pub strength: f32;
+  /// The way the water is moving at the crest (horizontal, unit).
+  pub crestDirection: Vec3;
 }
 
+/// The sea's surface over time. Make one with [`Ocean.make`], step it with [`Ocean.update`], and
+/// ask it.
 pub struct Ocean {
+  /// How it is simulated.
   pub spec: OceanSpec;
+  /// The tiles' waves and fields.
   pub cascades: List[Cascade];
+  /// The time it was last brought to, in seconds.
   pub time: f64;
+  /// How many updates it has had.
   pub updates: u32;
   pendingFoam: f32;           // seconds of foam fade not yet applied
 
-  // The ocean of 'spec', at time 0
+  /// The ocean of `spec`, at time 0.
   pub fn make(spec: OceanSpec) Ocean {
     var cs = List[Cascade]();
     var i = 0usize;
@@ -85,7 +103,7 @@ pub struct Ocean {
     o
   }
 
-  // A different sea (the wind has risen or fallen): the same random numbers, new amplitudes
+  /// Changes the sea (the wind has risen or fallen): the same random numbers, new amplitudes.
   pub fn setSea(self: &uni, sea: SeaState) {
     spec.sea = sea;
     var i = 0usize;
@@ -95,7 +113,7 @@ pub struct Ocean {
     }
   }
 
-  // Bring every cascade to time t (seconds, increasing; going back only restarts the foam)
+  /// Brings every cascade to time `t` (seconds, increasing; going back only restarts the foam).
   pub fn update(self: &uni, t: f64) {
     var dt = f32.from(t - time);
     if dt < 0. { dt = 0.; }
@@ -174,7 +192,7 @@ pub struct Ocean {
     Vec2(dx * spec.choppiness, dz * spec.choppiness)
   }
 
-  // The rest position whose displaced point is the world point (x, z)
+  /// The rest position whose displaced point is the world point (`x`, `z`).
   pub fn restOf(self: &, x: f32, z: f32) Vec2 {
     var rx = x;
     var rz = z;
@@ -188,7 +206,7 @@ pub struct Ocean {
     Vec2(rx, rz)
   }
 
-  // The height of the surface at the world point (x, z)
+  /// The height of the surface at the world point (`x`, `z`).
   pub fn heightAt(self: &, x: f32, z: f32) f32 {
     let r = self.restOf(x, z);
     var h = 0.f;
@@ -200,8 +218,8 @@ pub struct Ocean {
     h
   }
 
-  // The unit surface normal at (x, z), from the slopes the spectrum gives (not the finite difference
-  // of heights), at the rest position
+  /// The unit surface normal at (`x`, `z`), from the slopes the spectrum gives rather than the finite
+  /// difference of heights.
   pub fn normalAt(self: &, x: f32, z: f32) Vec3 {
     let r = self.restOf(x, z);
     var sx = 0.f;
@@ -215,7 +233,7 @@ pub struct Ocean {
     Vec3(-sx, 1., -sz).normalize()
   }
 
-  // The foam at (x, z), 0 .. 1: the strongest of the cascades' there
+  /// The foam at (`x`, `z`), 0 to 1: the strongest of the cascades' there.
   pub fn foamAt(self: &, x: f32, z: f32) f32 {
     let r = self.restOf(x, z);
     var f = 0.f;
@@ -228,8 +246,8 @@ pub struct Ocean {
     f
   }
 
-  // The root mean square of the surface's height over cascade 'c's tile (m): 4 times it is the
-  // significant wave height the surface has now
+  /// The root mean square of the surface's height over the first cascade's tile, in metres: 4 times
+  /// it is the significant wave height the surface has now.
   pub fn rmsHeight(self: &) f32 {
     var sum: f64 = 0.0;
     var i = 0usize;
@@ -244,7 +262,8 @@ pub struct Ocean {
     f32.from(libc.sqrt(sum))
   }
 
-  // The significant wave height implied by the spectrum over the cascades' bands: 4 sqrt(expected variance)
+  /// The significant wave height implied by the spectrum over the cascades' bands: 4 sqrt(expected
+  /// variance).
   pub fn expectedSignificantHeight(self: &) f32 {
     var v: f64 = 0.0;
     var i = 0usize;
@@ -252,9 +271,9 @@ pub struct Ocean {
     f32.from(4.0 * libc.sqrt(v))
   }
 
-  // Up to 'maxCount' points near (cx, cz) within 'radius' metres where the foam made now is above
-  // 'threshold', the freshest first (a partial selection sort over a coarse scan, so cheap to call
-  // each frame): where spray should be emitted
+  /// Up to `maxCount` points near (`cx`, `cz`) within `radius` metres where the foam made now is
+  /// above `threshold`, the freshest first: where spray should be emitted. It is cheap enough to call
+  /// each frame.
   pub fn sprayAt(self: &, cx: f32, cz: f32, radius: f32, threshold: f32, maxCount: usize) List[SpraySpot] {
     var found = List[SpraySpot]();
     let step = 2.f;

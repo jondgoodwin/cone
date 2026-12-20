@@ -26,76 +26,132 @@
 // UPDATE: all of 'apply' runs once a step before the World's; the step should be 1/120 s or smaller (the
 // tyre's low-speed damper is stiff).
 
+/// One wheel as data: where it is mounted, its size, suspension, brakes and tyre.
 pub struct WheelSpec {
-  pub mount: Vec3;            // the top of the suspension, relative to the chassis's centre of mass (x forward, y up, z right)
+  /// The top of the suspension, relative to the chassis's centre of mass (x forward, y up, z right).
+  pub mount: Vec3;
+  /// The wheel's radius, in m.
   pub radius: f32;
+  /// The wheel's width, in m.
   pub width: f32;
-  pub travel: f32;            // m of suspension from full droop to full bump
-  pub stiffness: f32;         // N/m
-  pub bump: f32;              // damping in compression, N s/m
-  pub rebound: f32;           // damping in extension, N s/m
-  pub axle: usize;            // the axle number: wheels with one share a differential and an anti-roll bar
-  pub steer: f32;             // fraction of the steering angle: 1 steered with Ackermann, 0 fixed, negative: rear steer
-  pub brake: f32;             // N m at full pedal
-  pub handbrake: f32;         // N m with the handbrake
-  pub inertia: f32;           // kg m^2
+  /// The suspension travel from full droop to full bump, in m.
+  pub travel: f32;
+  /// The spring stiffness, in N/m.
+  pub stiffness: f32;
+  /// The damping in compression, in N s/m.
+  pub bump: f32;
+  /// The damping in extension, in N s/m.
+  pub rebound: f32;
+  /// The axle number; wheels with the same number share a differential and an anti-roll bar.
+  pub axle: usize;
+  /// The fraction of the steering angle the wheel takes: 1 is steered (with Ackermann geometry), 0 is fixed and a negative number steers the rear.
+  pub steer: f32;
+  /// The braking torque at full pedal, in N m.
+  pub brake: f32;
+  /// The braking torque with the handbrake on, in N m.
+  pub handbrake: f32;
+  /// The inertia of the wheel, in kg m^2.
+  pub inertia: f32;
+  /// The tyre the wheel carries.
   pub tyre: TyreSpec;
 }
 
+/// A whole vehicle as data: its mass, wheels, drive, aerodynamics and steering.
 pub struct VehicleSpec {
+  /// The mass of the chassis, in kg.
   pub mass: f32;
-  pub chassisHalf: Vec3;      // the collision box
+  /// The half-sizes of the chassis's collision box.
+  pub chassisHalf: Vec3;
+  /// The wheels, one [`WheelSpec`] each.
   pub wheels: List[WheelSpec];
+  /// The engine.
   pub engine: EngineSpec;
+  /// The gearbox, an automatic unless [`Vehicle.shiftTo`] is used.
   pub gearbox: GearboxSpec;
-  pub axleShare: List[f32];   // by axle number: the fraction of the drive that axle gets
+  /// The fraction of the drive each axle gets, by axle number; 0 front and 1 rear is rear-wheel drive.
+  pub axleShare: List[f32];
+  /// The differential of each axle, by axle number.
   pub axleDiff: List[DiffSpec];
-  pub axleRoll: List[f32];    // by axle number: the anti-roll bar's stiffness, N/m
-  pub dragArea: f32;          // CdA, m^2
-  pub downforce: f32;         // N per (m/s)^2 pushing the chassis down
-  pub steerLock: f32;         // radians at standstill
-  pub steerLockFast: f32;     // radians at 'steerSpeed' and above
-  pub steerSpeed: f32;        // m/s
-  pub steerRate: f32;         // rad/s the steering turns at most
+  /// The stiffness of each axle's anti-roll bar, by axle number, in N/m.
+  pub axleRoll: List[f32];
+  /// The drag area CdA, in m^2.
+  pub dragArea: f32;
+  /// The force pressing the chassis down, in N per (m/s)^2.
+  pub downforce: f32;
+  /// The largest steering angle at standstill, in radians.
+  pub steerLock: f32;
+  /// The largest steering angle at 'steerSpeed' and above, in radians.
+  pub steerLockFast: f32;
+  /// The speed from which the smaller 'steerLockFast' applies, in m/s.
+  pub steerSpeed: f32;
+  /// The fastest the steering angle turns, in rad/s.
+  pub steerRate: f32;
 }
 
-// One wheel's state, for the world and for the drawing
+/// What one wheel is doing, for the simulation and for drawing it.
 pub struct WheelState {
-  pub omega: f32;             // rad/s, forward positive
-  pub spin: f32;              // accumulated angle, rad, for drawing
-  pub compression: f32;       // m
-  pub load: f32;              // N: the suspension's force, the tyre's load
+  /// The wheel's spin, in rad/s, positive when rolling forward.
+  pub omega: f32;
+  /// The angle the wheel has turned through in total, in rad, for drawing it.
+  pub spin: f32;
+  /// How far the suspension is compressed, in m.
+  pub compression: f32;
+  /// The suspension's force, which is the tyre's load, in N.
+  pub load: f32;
+  /// Whether the wheel touches the ground.
   pub contact: bool;
-  pub steerAngle: f32;        // rad
+  /// The wheel's steering angle, in rad.
+  pub steerAngle: f32;
+  /// The tyre's slip ratio.
   pub slipRatio: f32;
-  pub slipAngle: f32;         // rad
-  pub fx: f32;                // the tyre's force along the wheel and across it, N
+  /// The tyre's slip angle, in rad.
+  pub slipAngle: f32;
+  /// The tyre's force along the wheel, in N.
+  pub fx: f32;
+  /// The tyre's force across the wheel, in N.
   pub fy: f32;
-  pub hub: Vec3;              // the wheel centre in the world
-  pub grip: f32;              // the surface grip factor last used
+  /// The wheel's centre in the world.
+  pub hub: Vec3;
+  /// The surface grip factor last used for the wheel.
+  pub grip: f32;
 }
 
+/// A wheeled vehicle in a `rigiddynamics` world: a chassis body plus a state per wheel, driven by its controls.
 pub struct Vehicle {
+  /// The chassis body in the world.
   pub body: BodyId;
+  /// The data the vehicle was made from.
   pub spec: VehicleSpec;
+  /// The state of each wheel, in the order of the spec's wheels.
   pub wheels: List[WheelState];
-  pub wheelbase: f32;         // from the rear axle to the farthest steered wheel
+  /// The distance from the middle of the fixed wheels to the farthest steered wheel, in m.
+  pub wheelbase: f32;
+  /// The forward position of the middle of the fixed wheels, relative to the centre of mass, in m.
   pub rearX: f32;
-  // controls
-  pub throttle: f32;          // 0 .. 1
-  pub brakePedal: f32;        // 0 .. 1
-  pub steerInput: f32;        // -1 .. 1, positive to the right
+  /// The throttle, 0 to 1.
+  pub throttle: f32;
+  /// The brake pedal, 0 to 1.
+  pub brakePedal: f32;
+  /// The steering input, -1 to 1, positive to the right.
+  pub steerInput: f32;
+  /// Whether the handbrake is on; set it directly.
   pub handbrake: bool;
+  /// Whether the driver wants reverse; set it directly.
   pub reverse: bool;
-  // drivetrain state
+  /// The centre steering angle now, in rad.
   pub steerAngle: f32;
-  pub gear: i32;              // -1 reverse, 0 neutral, 1 .. n
+  /// The gear in use: -1 is reverse, 0 neutral and 1 to [`Vehicle.gearCount`] forward.
+  pub gear: i32;
+  /// The time left in the current shift, in seconds.
   pub shiftTimer: f32;
+  /// The engine's speed, in rpm.
   pub rpm: f32;
-  pub speed: f32;             // m/s along the chassis's forward axis
-  pub automatic: bool;        // the gearbox shifts itself (true), or only on 'shiftTo' (false)
+  /// The speed along the chassis's forward axis, in m/s, as of the last [`Vehicle.apply`].
+  pub speed: f32;
+  /// Whether the gearbox shifts itself (true) or only on [`Vehicle.shiftTo`] (false).
+  pub automatic: bool;
 
-  // A vehicle of 'spec' at 'pos' (its centre of mass), orientation 'rot', at rest
+  /// Makes a vehicle of 'spec' in 'world', at rest at 'pos' (its centre of mass) with orientation 'rot'.
   pub fn create(world: &uni World, spec: VehicleSpec, pos: Vec3, rot: Quat) Vehicle {
     let shape = world.addShape(Shape.single(Prim.box(spec.chassisHalf)));
     var def = BodyDef.dynamicAt(shape, pos);
@@ -123,18 +179,17 @@ pub struct Vehicle {
     Vehicle(id, spec, ws, front - rear, rear, 0., 0., 0., false, false, 0., 1, 0., idle, 0., true)
   }
 
-  // The controls: throttle and brake 0 to 1, steering -1 to 1 (right positive)
+  /// Sets the controls: throttle and brake from 0 to 1 and steering from -1 to 1 (right positive); values outside are clamped.
   pub fn drive(self: &uni, throttleIn: f32, brakeIn: f32, steering: f32) {
     throttle = vclamp(throttleIn, 0., 1.);
     brakePedal = vclamp(brakeIn, 0., 1.);
     steerInput = vclamp(steering, -1., 1.);
   }
 
-  // Surface grip at one wheel: forget it with 1
+  /// Gives the number of forward gears.
   pub fn gearCount(self: &) i32 { i32.from(spec.gearbox.ratios.len()) }
 
-  // Take the gearbox out of automatic and put it in gear 'g' (1 .. gearCount; 0 neutral); the shift takes the
-  // gearbox's shiftTime with no torque. 'automatic = true' hands it back.
+  /// Takes the gearbox out of automatic and puts it in gear 'g' (1 to gearCount, 0 for neutral, clamped to that range); the shift takes the gearbox's shiftTime with no torque, and setting `automatic = true` hands the gearbox back.
   pub fn shiftTo(self: &uni, g: i32) {
     automatic = false;
     if g != gear {
@@ -143,7 +198,7 @@ pub struct Vehicle {
     }
   }
 
-  // The chassis's pose and speed, in km/h
+  /// Gives the speed along the chassis's forward axis in km/h, as of the last [`Vehicle.apply`].
   pub fn kmh(self: &) f32 { speed * 3.6 }
 
   // The wheel's frame at the contact: a steered wheel's heading projected on the ground
@@ -162,8 +217,7 @@ pub struct Vehicle {
     (l / (radius - spec.wheels[i].mount.z)).atan()
   }
 
-  // Add the wheels' forces to the chassis for the step of 'dt' seconds about to be taken. 'surface' gives the
-  // grip factor of the ground at (x, z): 1 dry, less when wet, loose or iced.
+  /// Adds the wheels' forces to the chassis for the step of 'dt' seconds about to be taken; call it once before every `World.step`, with 'dt' at most 1/120 s, and 'surface' gives the grip factor of the ground at (x, z): 1 dry, less when wet, loose or iced.
   pub fn apply[F: fn(x: f32, z: f32) f32](self: &uni, world: &uni World, surface: &F, dt: f32) {
     let com = world.centerOfMass(body);
     let q = world.rotationOf(body);

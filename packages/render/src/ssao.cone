@@ -10,30 +10,32 @@
 // way engines with a depth prepass do it) is the follow-up, needing the
 // materials' shaders, which the clustered-lights work is changing.
 
-// How SSAO is done: a quality tier is a settings value
+/// How SSAO is done: a quality tier is a settings value.
 pub struct SsaoSettings {
+  /// Whether ambient occlusion is drawn. It is off by default.
   pub enabled: bool = false;
-  // The radius of the occlusion, in the camera's units (metres)
+  /// The radius of the occlusion, in the camera's units (metres).
   pub radius: f32 = 0.6;
-  // The visibility raised to this: more contrast in the creases
+  /// The visibility raised to this: more contrast in the creases.
   pub power: f32 = 1.5;
-  // How much of it is applied (0 to 1)
+  /// How much of it is applied (0 to 1).
   pub strength: f32 = 0.85;
-  // The share of the radius over which an occluder fades out
+  /// The share of the radius over which an occluder fades out.
   pub falloff: f32 = 0.6;
-  // Slices through each point and steps along each side of a slice
+  /// Slices through each point and steps along each side of a slice.
   pub slices: u32 = 2u32;
+  /// How many steps are taken along each side of a slice.
   pub steps: u32 = 8u32;
-  // The radius never spans more than this many pixels
+  /// The radius never spans more than this many pixels.
   pub maxPixels: f32 = 96.;
-  // The relative depth difference that fades the blur's and the upsample's weights
+  /// The relative depth difference that fades the blur's and the upsample's weights.
   pub depthSensitivity: f32 = 30.;
 
-  // 3 slices of 10 steps: for a discrete GPU
+  /// 3 slices of 10 steps: for a discrete GPU.
   pub fn high() SsaoSettings { SsaoSettings(enabled: true, slices: 3u32, steps: 10u32) }
-  // 2 slices of 8 steps
+  /// 2 slices of 8 steps.
   pub fn medium() SsaoSettings { SsaoSettings(enabled: true, slices: 2u32, steps: 8u32) }
-  // 2 slices of 5 steps, a smaller reach: for an integrated GPU
+  /// 2 slices of 5 steps, a smaller reach: for an integrated GPU.
   pub fn low() SsaoSettings { SsaoSettings(enabled: true, slices: 2u32, steps: 5u32, maxPixels: 48.) }
 }
 
@@ -53,21 +55,35 @@ struct SsaoImmediates {
   pad: f32;
 }
 
+/// The ambient-occlusion pass: it darkens creases and corners from the depth buffer.
 pub struct SsaoPass {
+  /// The compiled shader module of the pass.
   pub shader: ShaderModule;
+  /// The bind group layout of the pass.
   pub layout: BindGroupLayout;
+  /// The pipeline layout of the pass.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that measures the occlusion.
   pub aoPipeline: RenderPipeline;
+  /// The pipeline that blurs the occlusion, keeping its edges.
   pub blurPipeline: RenderPipeline;
+  /// The pipeline that darkens the picture by the occlusion.
   pub applyPipeline: RenderPipeline;
-  pub ao0: Texture;                 // half resolution, rgba8: the AO, then blurred
+  /// Half resolution, rgba8: the AO, then blurred.
+  pub ao0: Texture;
+  /// The second occlusion texture: the first is blurred into it.
   pub ao1: Texture;
-  pub groupAo: BindGroup;           // reads nothing but the depth
-  pub groupBlurH: BindGroup;        // reads ao0
-  pub groupBlurV: BindGroup;        // reads ao1
-  pub groupApply: BindGroup;        // reads ao0
+  /// Reads nothing but the depth.
+  pub groupAo: BindGroup;
+  /// Reads ao0.
+  pub groupBlurH: BindGroup;
+  /// Reads ao1.
+  pub groupBlurV: BindGroup;
+  /// Reads ao0.
+  pub groupApply: BindGroup;
 
-  pub fn create(device: &mut Device, frameBuffer: &Buffer, dv: &TextureView) SsaoPass {
+  /// Make the pass on `device`, reading the frame's uniforms and the scene's depth `dv`. Check `isValid`.
+  pub fn create(device: &uni Device, frameBuffer: &Buffer, dv: &TextureView) SsaoPass {
     var shader = device.createShaderModule(&SSAO_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT),
       BindGroupLayoutEntry(binding: 1u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE,
@@ -93,14 +109,15 @@ pub struct SsaoPass {
       groupBlurV, groupApply)
   }
 
+  /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool {
     aoPipeline.isValid() && blurPipeline.isValid() && applyPipeline.isValid() && ao0.isValid() && ao1.isValid()
       && groupAo.isValid()
   }
 
-  // The half-resolution textures for a frame of 'width' by 'height' (tiny if
-  // not 'enabled'), and the groups over them and the scene's depth
-  pub fn remake(self: &mut, device: &mut Device, enabled: bool, width: u32, height: u32, depth: &TextureView,
+  /// The half-resolution textures for a frame of `width` by `height` (tiny if
+  /// not `enabled`), and the groups over them and the scene's depth.
+  pub fn remake(self: &uni, device: &uni Device, enabled: bool, width: u32, height: u32, depth: &TextureView,
       frameBuffer: &Buffer) {
     let w = if enabled { (width + 1u32) / 2u32 } else { 1u32 };
     let h = if enabled { (height + 1u32) / 2u32 } else { 1u32 };
@@ -116,10 +133,10 @@ pub struct SsaoPass {
     groupApply = aoGroup(device, &layout, frameBuffer, depth, &v0);
   }
 
-  // Compute the occlusion of the scene's depth, blur it, and darken the
-  // frame 'hdr' by it. 'frame' is the frame number (the noise moves with it
-  // when 'moving', so that temporal AA averages it away)
-  pub fn record(self: &mut, encoder: &mut CommandEncoder, hdr: &Texture, s: &SsaoSettings, frame: u32, moving: bool) {
+  /// Compute the occlusion of the scene's depth, blur it, and darken the
+  /// frame `hdr` by it. `frame` is the frame number (the noise moves with it
+  /// when `moving`, so that temporal AA averages it away).
+  pub fn record(self: &uni, encoder: &uni CommandEncoder, hdr: &Texture, s: &SsaoSettings, frame: u32, moving: bool) {
     let noise = if moving { (f32.from(frame % 16u32) + 0.5) / 16. } else { 0. };
     let base = SsaoImmediates(s.radius, s.power, s.falloff, s.strength, s.slices, s.steps, noise, s.maxPixels, 1., 0.,
       s.depthSensitivity, 0.);
@@ -134,7 +151,7 @@ pub struct SsaoPass {
   }
 }
 
-fn aoGroup(device: &mut Device, layout: &BindGroupLayout, frameBuffer: &Buffer, depth: &TextureView, source: &TextureView)
+fn aoGroup(device: &uni Device, layout: &BindGroupLayout, frameBuffer: &Buffer, depth: &TextureView, source: &TextureView)
     BindGroup {
   let entries = [BindGroupEntry.buffer(0u32, frameBuffer), BindGroupEntry.texture(1u32, depth),
     BindGroupEntry.texture(2u32, source)];

@@ -251,6 +251,23 @@ fn runVcvars(changes: &mut EnvChanges) Result[Vcvars, String] {
   runVcvarsAt(&vcvars, changes)
 }
 
+// The seconds a run of vcvars64.bat may take: CONGO_VCVARS_TIMEOUT, a positive whole number, else 120. A hung run
+// fails plainly instead of holding the build
+fn vcvarsTimeoutSeconds() i64 {
+  let raw = envOr("CONGO_VCVARS_TIMEOUT", "");
+  let text = raw.view();
+  var value = 0i64;
+  var good = text.len() > 0usize && text.len() <= 6usize;
+  var i = 0usize;
+  while good && i < text.len() {
+    let b = text[i];
+    if b >= '0' && b <= '9' { value = value * 10i64 + (i64.from(b) - 48i64); }
+    else { good = false; }
+    i = i + 1usize;
+  }
+  if good && value > 0i64 { value } else { 120i64 }
+}
+
 // The same, of the vcvars64.bat given
 fn runVcvarsAt(vcvars: &Path, changes: &mut EnvChanges) Result[Vcvars, String] {
   let vcvarsText = native(vcvars);
@@ -263,8 +280,15 @@ fn runVcvarsAt(vcvars: &Path, changes: &mut EnvChanges) Result[Vcvars, String] {
   var out = String();
   var err = String();
   var code = 0u32;
-  match process.runLine(line.view()) {
+  let limit = vcvarsTimeoutSeconds();
+  match process.runLine(line.view(), process.Options(timeout: time.Duration.fromSeconds(limit))) {
     case let Ok(ok) {
+      if ok.timedOut {
+        var note = String.from(vcvarsText.view());
+        note <- " did not finish in "; note <- limit;
+        note <- " s and was stopped (CONGO_VCVARS_TIMEOUT sets the limit, in seconds)";
+        return Err[Vcvars, String](note);
+      }
       out = ok.stdout.clone();
       err = consoleText(ok.stderr.view());
       code = ok.exitCode;
@@ -538,4 +562,185 @@ fn findLinker(conestd: &Path, useCache: bool) Result[Linker, String] {
   }
   linker.tool = tool;
   Ok[Linker, String](linker)
+}
+
+// ---- cnmalloc (row 1459; congo.py's cnmalloc_lib, cnmalloc_wanted) ----
+// cnmalloc is every Windows program's allocator: cn.lib, built once per conec
+// build beside conestd, goes at the end of the link line, where _LINK_ would
+// put it. --no-cnmalloc (CONGO_NO_CNMALLOC), [build] cnmalloc = false and
+// [build] nocnmalloc = [tests] turn it off.
+
+fn saidOnce(key: &str) bool {
+  let name = cat("CONGO_SAID_", key);
+  let had = envOr(name.view(), "");
+  if !had.isEmpty() { return true; }
+  env.set(name.view(), "1");
+  false
+}
+
+fn newestOf(path: &Path, newest: &mut i64) {
+  match fs.stat(path) {
+    case let Ok(info) {
+      let t = info.modified.unixSeconds();
+      if t > *newest { *newest = t; }
+    }
+    case is Err {}
+  }
+}
+
+fn newestIn(folder: &Path, suffix: &str, newest: &mut i64) {
+  match fs.readDir(folder) {
+    case let Ok(entries) {
+      var i = 0usize;
+      while i < entries.len() {
+        if fs.isFile(&entries[i].path) && (suffix.isEmpty() || entries[i].name.view().endsWith(suffix)) {
+          newestOf(&entries[i].path, newest);
+        }
+        i = i + 1usize;
+      }
+    }
+    case is Err {}
+  }
+}
+
+fn cnLibFresh(lib: &Path, newest: i64) bool {
+  if !fs.isFile(lib) { return false; }
+  match fs.stat(lib) {
+    case let Ok(info) { info.modified.unixSeconds() >= newest }
+    case is Err { false }
+  }
+}
+
+// Whether the program being linked takes cnmalloc: false off Windows, with
+// --no-cnmalloc, and where the package or the test says so
+fn cnmallocWanted(s: &Session) bool {
+  if hostSystem() != "windows" { return false; }
+  let off = envOr("CONGO_NO_CNMALLOC", "");
+  if !off.isEmpty() { return false; }
+  if s.cnPkgOff { return false; }
+  var i = 0usize;
+  while i < s.cnSkip.len() {
+    if !s.cnProgram.isEmpty() && s.cnSkip[i].equals(s.cnProgram.view()) { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn linkEnvHasCnmalloc() bool {
+  let text = envOr("_LINK_", "");
+  var low = String.from(text.view());
+  low.lowerAscii();
+  low.contains("cn.lib") || low.contains("cnd.lib")
+}
+
+// cn.lib's path, built (by packages/cnmalloc/shim/build-cn.ps1) the first time
+// it is wanted after conec, conestd or cnmalloc changed; "" when it is not
+// wanted or cannot be had (no shim sources: an installed Congo), said once.
+// Processes, and jobs of this one, serialise on a lock folder.
+fn cnmallocLib(s: &Session) Result[Path, String] {
+  if !cnmallocWanted(s) { return Ok[Path, String](Path.from("")); }
+  if linkEnvHasCnmalloc() {
+    if !saidOnce("LINKENV") {
+      eprintStr("congo: _LINK_ already names cn.lib, so cnmalloc is not added a second time\n");
+      eprintFlush();
+    }
+    return Ok[Path, String](Path.from(""));
+  }
+  let pkg = s.repo.join("packages/cnmalloc");
+  let script = pkg.join("shim/build-cn.ps1");
+  if !fs.isFile(&script) {
+    if !saidOnce("NOSRC") {
+      eprintStr("congo: warning: cnmalloc's shim sources are not here; programs link the C runtime's heap\n");
+      eprintFlush();
+    }
+    return Ok[Path, String](Path.from(""));
+  }
+  let folder = s.linker.conestd.parent().join("cnmalloc");
+  let lib = folder.join("cn.lib");
+  var newest = 0i64;
+  newestIn(&pkg.join("src"), ".cone", &mut newest);
+  newestIn(&pkg.join("shim"), "", &mut newest);
+  newestOf(&pkg.join("congo.toml"), &mut newest);
+  newestOf(&s.conec, &mut newest);
+  newestOf(&s.linker.conestd, &mut newest);
+  if cnLibFresh(&lib, newest) { return Ok[Path, String](lib); }
+  _ = fs.makeDirAll(&folder);
+  let lock = folder.join("build.lock");
+  var waited = 0i32;
+  while !cnLibFresh(&lib, newest) {
+    match fs.makeDir(&lock) {
+      case is Ok {}
+      case let Err(e) {
+        // another process or job is building it; a lock older than 20 minutes is dead
+        if e.alreadyExists() {
+          match fs.stat(&lock) {
+            case let Ok(info) {
+              if time.Timestamp.now().unixSeconds() - info.modified.unixSeconds() > 1200i64 {
+                _ = fs.removeDir(&lock);
+                continue;
+              }
+            }
+            case is Err {}
+          }
+          thread.sleep(time.Duration.fromMillis(1000i64));
+          waited = waited + 1i32;
+          continue;
+        }
+        return Err[Path, String](cat("cannot make ", native(&lock).view(), " to build cn.lib; build with --no-cnmalloc to skip it"));
+      }
+    }
+    var failed = String();
+    if !cnLibFresh(&lib, newest) {
+      let shown = native(&folder);
+      say("Building", cat("cn.lib (cnmalloc) in ", shown.view()).view());
+      // the lock is ours, so one scratch folder will do
+      let out = folder.join("out");
+      _ = fs.removeAll(&out);
+      let outText = native(&out);
+      var exeText = String();
+      match process.currentExe() {
+        case let Ok(exe) { exeText = native(&exe); }
+        case is Err {}
+      }
+      var args = List[String]();
+      args.push(String.from("pwsh"));
+      args.push(String.from("-NoProfile"));
+      args.push(String.from("-ExecutionPolicy"));
+      args.push(String.from("Bypass"));
+      args.push(String.from("-File"));
+      args.push(native(&script));
+      args.push(String.from("-Out"));
+      args.push(outText.clone());
+      args.push(String.from("-CongoExe"));
+      args.push(exeText.clone());
+      var vars = process.EnvVars();
+      let conecText = native(&s.conec);
+      let stdText = native(&s.linker.conestd);
+      vars.push(process.EnvVar(String.from("CONEC"), conecText.clone()));
+      vars.push(process.EnvVar(String.from("CONESTD"), stdText.clone()));
+      match process.run(args.view(), process.Options(env: Some[process.EnvVars](vars))) {
+        case let Ok(ok) {
+          let made = out.join("cn.lib");
+          if ok.exitCode != 0u32 || !fs.isFile(&made) {
+            failed = cat("building cn.lib (cnmalloc/shim/build-cn.ps1) failed; build with --no-cnmalloc to skip it:\n",
+              consoleText(ok.stdout.view()).view(), consoleText(ok.stderr.view()).view());
+          } else {
+            _ = fs.removeFile(&lib);
+            match fs.rename(&made, &lib) {
+              case is Ok {}
+              case is Err { failed = String.from("cannot move the new cn.lib into place"); }
+            }
+          }
+        }
+        case let Err(e) {
+          let why = String() <- e;
+          failed = cat("cannot run pwsh to build cn.lib: ", why.view());
+        }
+      }
+      _ = fs.removeAll(&out);
+    }
+    _ = fs.removeDir(&lock);
+    if !failed.isEmpty() { return Err[Path, String](failed); }
+  }
+  Ok[Path, String](lib)
 }

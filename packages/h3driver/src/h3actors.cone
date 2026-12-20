@@ -5,7 +5,9 @@
 // Context (a handle on an Arc[imm] core: quic's context.cone) and the bounds. Every call reads them and makes a
 // value of its own, so no call touches what another is using.
 
-// A server socket's acceptor: the Context of its connections (the certificate and key) and the bounds each takes
+/// A server socket's acceptor, which reads datagram headers and makes the connection values of an actor host.
+///
+/// It holds the QUIC context of its connections (the certificate and key) and the bounds each takes, all fixed when it is made, so one acceptor is shared by the host's actors on every worker. `Plugin.acceptor` hands one out.
 pub struct Acceptor is httpclient.H3Acceptor {
   ctx: quic.Context;
   h3cfg: http3.Config;         // its connections' HTTP/3 (maxRequestStreams the Context's stream limit)
@@ -13,19 +15,22 @@ pub struct Acceptor is httpclient.H3Acceptor {
   wakeStep: Duration;
   sendWatermark: u64;
 
-  // An acceptor for ctx (a server's Context), its connections taking the bounds drv's own do, their budgets
-  // the shares of 'maxConnections' connections: the count its host admits by (THE BLOCK BUDGET). The request
-  // streams granted are ctx's: Plugin.acceptor makes one granting no more than a budget covers
+  /// An acceptor for `ctx` (a server's context), its connections taking the bounds `drv`'s own do.
+  ///
+  /// Their budgets are the shares of `maxConnections` connections, the count the host admits by. The request streams granted are `ctx`'s; `Plugin.acceptor` makes one granting no more than a budget covers.
   pub fn make(ctx: quic.Context, drv: &Driver, maxConnections: usize) Acceptor {
     var hc = drv.h3cfg;
     hc.maxRequestStreams = usize.from(ctx.config().maxStreamsBidi);
     Acceptor(ctx, hc, blockBudget(drv.share, countOf(maxConnections)), drv.wakeStep, drv.sendWatermark)
   }
 
+  /// The datagram's Destination Connection ID, the routing key; None for a datagram that has none, or that is not a QUIC packet.
   pub fn connectionId(self: &, d: &Array[u8]) Option[httpclient.H3Cid] {destId(d)}
 
+  /// Whether the datagram begins a new connection: a QUIC version 1 Initial.
   pub fn isInitial(self: &, d: &Array[u8]) bool {isInitialPacket(d)}
 
+  /// The value for the connection the first datagram begins, the datagram given to it already, or why not: an address that is not IPv4, or a first packet that is not a client's.
   pub fn accept(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, now: Instant)
       Result[Uni[httpclient.H3ServerConn], httpclient.Failure] {
     let Some(localQ) = quicAddr(&bound) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
@@ -34,14 +39,17 @@ pub struct Acceptor is httpclient.H3Acceptor {
     self.serve(quic.Connection.accept(&ctx, first, &localQ, &peerQ, now), now)
   }
 
+  /// A fresh random key to seal Retry tokens with, or None when none could be made.
   pub fn retryKey(self: &) Option[Array[u8, 32]] {quic.newRetryKey()}
 
+  /// The Retry packet answering the Initial `first` from `peer`, or an empty buffer when there is nothing to send.
   pub fn retry(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant) IoBuf {
     let Some(peerQ) = quicAddr(&peer) else {return IoBuf();};
     quic.writeRetry(first, &peerQ, key, now)
   }
 
   // (a peer that is not IPv4 is left to 'accept', which refuses it)
+  /// What the Initial `first` from `peer` carries as a Retry token, opened with `key`: none, valid with the original connection ID, or refused.
   pub fn checkToken(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant)
       httpclient.H3TokenCheck {
     let Some(peerQ) = quicAddr(&peer) else {return httpclient.H3TokenCheck.NoToken;};
@@ -52,6 +60,7 @@ pub struct Acceptor is httpclient.H3Acceptor {
     }
   }
 
+  /// Like `accept`, for an Initial whose token `checkToken` found valid, `original` being the connection ID it gave.
   pub fn acceptRetried(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr,
       original: httpclient.H3OriginalId, now: Instant) Result[Uni[httpclient.H3ServerConn], httpclient.Failure] {
     let Some(localQ) = quicAddr(&bound) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
@@ -74,7 +83,9 @@ pub struct Acceptor is httpclient.H3Acceptor {
   }
 }
 
-// A client's connector: the Context of its connections (the certificate check) and the bounds each takes
+/// A client's connector, which makes the connection values of an actor host.
+///
+/// It holds the QUIC context of its connections (the certificate check) and the bounds each takes, so one connector is shared by the host's actors. `Plugin.connector` hands one out.
 pub struct Connector is httpclient.H3Connector {
   ctx: quic.Context;
   h3cfg: http3.Config;
@@ -83,12 +94,13 @@ pub struct Connector is httpclient.H3Connector {
   sendWatermark: u64;
   idLimit: u64;
 
-  // A connector for ctx (a client's Context), its connections taking the bounds drv's own do
+  /// A connector for `ctx` (a client's context), its connections taking the bounds `drv`'s own do.
   pub fn make(ctx: quic.Context, drv: &Driver) Connector {
     Connector(ctx, drv.h3cfg, blockBudget(drv.share, drv.maxConnections), drv.wakeStep, drv.sendWatermark,
       drv.clientIdLimit)
   }
 
+  /// The value for a connection from `bound` (its own address) to `peer`, the server's certificate checked against `serverName`. Its first datagram is the value's to give; it fails for an address that is not IPv4.
   pub fn connect(self: &, serverName: &str, bound: SocketAddr, peer: SocketAddr, now: Instant)
       Result[Uni[httpclient.H3ClientConn], httpclient.Failure] {
     let Some(localQ) = quicAddr(&bound) else {return Err[Uni[httpclient.H3ClientConn], httpclient.Failure](addrFailure());};

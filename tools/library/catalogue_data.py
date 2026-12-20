@@ -112,8 +112,8 @@ DOMAINS = [
  ("regions", "Regions and collections", "Where values live and how they are kept: homogeneous collections and pools, and the regions that hold many kinds.", [
   ("Homogeneous: collections, pools and buffers", [
    ("collections", "A growable list, an owned string, dictionaries, a set, a fixed-length bit set, a double-ended queue and a column-per-field SoaList."),
-   ("pool", "A generational pool: values of one type in slots, handed back as Refs that go stale when the slot is reused."),
-   ("pools", "Sets of records that holders elsewhere name by a handle; GenPool[T] is the default kind."),
+   ("pool", "The older generational pool, Pool[T] and Ref[T], still built but going; new code uses pools."),
+   ("pools", "Sets of records that holders elsewhere name by a handle, so a stale handle reaches nothing: GenPool[T] is the default kind, DensePool[T] keeps its rows contiguous for walking, and IdPool is bare u32 ids with no values."),
    ("iobuf", "Owned buffers for I/O, lent to an operation by moving them."),
    ("bufpool", "The buffer pool: a static region of power-of-two buffers."),
   ]),
@@ -138,6 +138,7 @@ DOMAINS = [
   ("The program and its machine", [
    ("env", "The process's environment: its arguments and environment variables, read, set and removed."),
    ("args", "A program's command line: a declared parser (options, typed values, defaults, generated help and errors) over a small lexer."),
+   ("config", "Layered settings for a server: defaults, a TOML file, environment variables and the command line, with typed reads whose errors name the key and the layer."),
    ("process", "Run another program and wait for it with its output captured; this program's own arguments and path."),
    ("signals", "Ctrl-C and terminate as a flag the program looks at, or as a request to shut down, so it can end cleanly."),
   ]),
@@ -169,6 +170,7 @@ DOMAINS = [
    ("ioerror", "What went wrong with I/O, the same on every system."),
    ("timewheel", "The timers of the async I/O runtime, cheap to arm and to cancel."),
    ("diag", "The async I/O runtime's diagnostics records: where the time went."),
+   ("metrics", "Lock-free counters, gauges and histograms with labels, and a Prometheus text exposition for scraping."),
   ]),
   ("HTTP and its clients", [
    ("http", "HTTP's messages as data, the same for every version of the protocol."),

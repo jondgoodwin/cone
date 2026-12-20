@@ -1,74 +1,96 @@
-// The actortrace package: tracing the actors runtime, round 1. It records the
-// events the actors package's hooks produce (a message sent, a reply sent, a
-// message's run beginning, a message's run ending), three ways, so that the
-// ways can be compared on one workload; and reads the file back.
-//
-//   import actortrace;
-//
-//   let send = actortrace.register("my.event", actortrace.layerUser, actortrace.levelHigh);
-//   actortrace.start(actortrace.methodBuffers, "trace.bin", actortrace.Options());
-//   actortrace.setLevel(actortrace.layerActors, actortrace.levelHigh);
-//   ... the program runs; actors send and run; actortrace.emit(&send, 0, id, arg) ...
-//   let totals = actortrace.finish();       // the records written, the records dropped, ...
-//
-// WHAT IT HAS
-//
-//   Kind, register(name, layer, level)   a record kind is a value: a name, a layer
-//                                        and a level; a program registers its kinds.
-//                                        Ids 1 to 4 are the actors package's hooks
-//                                        (send, reply, run, end), registered by the
-//                                        package, in layer 0
-//   setLevel(layer, level)               the runtime mask: levelOff records nothing
-//                                        from the layer; levelLow counts (per worker,
-//                                        per kind, never sent anywhere); levelHigh
-//                                        records every kind of the layer that is
-//                                        levelHigh. A record kind is recorded when its
-//                                        layer's level is at least the kind's. A
-//                                        disabled layer costs one relaxed load and a
-//                                        bit test (actors.traceLayerOn)
-//   emit(&kind, actor, id, arg)          a record of the program's own kind
-//   start(method, path, opts)            begin recording by one of the ways
-//   finish()                             flush, close, answer Totals
-//   Record                               what the file holds: 32 bytes
-//   summarize(view) / Summary            the reader (reader.cone)
-//
-// THE RECORD. 32 bytes: u64 time (the clock's ticks), u16 kind, u16 worker,
-// u32 actor, u64 id, u64 argument. The clock is QueryPerformanceCounter on
-// Windows (clock_gettime on Linux); its frequency is in the file's header. The
-// four kinds of the actors package use the fields so: the id is the message's
-// cause id (actors.cone, TRACING HOOKS); the argument of a send or reply is the
-// id of the message the sender was running (0 outside), and of a run or end,
-// the behaviour (the low 8 bits the message's tag, the upper 32 the actor's
-// state type); the actor is the actor's number, the receiver's for a send.
-//
-// THE FILE. A header, then the records. The header (little-endian, written
-// byte by byte) is: 8 bytes "CONETRC1"; u32 version (1); u32 header size in
-// bytes (a multiple of 32, where the first record begins); u64 clock
-// frequency; u64 clock count at start(); u32 number of kinds; u32 number of
-// layers; u32 record size (32); u32 0; the kinds, 40 bytes each (u32 id, u32
-// layer, u32 level, u32 name length, 24 bytes of name); the layers, 32 bytes
-// each (u32 id, u32 name length, 24 bytes of name). So a reader knows the clock
-// and the names with nothing else.
-//
-// THE THREE WAYS (methods). Same events, same record:
-//
-//   methodBuffers (B)  each worker fills a buffer of its own (64 KB); a full one
-//                      is moved to the logger as ONE message (no copy), which
-//                      writes it and hands it back to a pool of spare buffers. A
-//                      full buffer with no spare: the record is dropped, counted.
-//   methodEtw (C)      Event Tracing for Windows, as TraceLogging does it: a
-//                      self-describing event per record, written with advapi32's
-//                      EventWriteTransfer (etw.cone). No file; a session
-//                      (logman, tracelog, wpr) records it.
-//   methodText (D)     a line of text per event, formatted by the worker into its
-//                      own buffer, which the worker writes when full: the
-//                      formatting baseline.
-//   methodNull         the record is made and dropped: the cost of the hook, the
-//                      clock and the sink with nowhere to put the record.
-//   methodCount        the hook runs and counts and nothing more.
-//
-// Counters: every event of an enabled layer is counted per worker per kind,
-// whatever the level (counts() sums them).
+//! The actortrace package: tracing the actors runtime, round 1. It records the
+//! events the actors package's hooks produce (a message sent, a reply sent, a
+//! message's run beginning, a message's run ending), three ways, so that the
+//! ways can be compared on one workload; and reads the file back.
+//!
+//! ```cone
+//! mod traced;
+//!
+//! import stdio use *;
+//! import actortrace;
+//!
+//! fn main() {
+//!   let send = actortrace.register("my.event", actortrace.layerUser, actortrace.levelHigh);
+//!   let path = cstr.fromLiteral("trace.bin");
+//!   if !actortrace.start(actortrace.methodCount, path, actortrace.Options()) {return;}
+//!   actortrace.setLevel(actortrace.layerUser, actortrace.levelHigh);
+//!   actortrace.emit(&send, 0u32, 1u64, 42u64);   // a record of the program's own kind
+//!   let totals = actortrace.finish();            // events counted, records written, dropped
+//!   print <- "events counted: ", totals.events, "\n";
+//! }
+//! ```
+//!
+//! `methodBuffers` instead of `methodCount` writes the records to the file, and
+//! `setLevel(layerActors, levelHigh)` records the actors package's own events.
+//!
+//! ## What it has
+//!
+//! ```text
+//! Kind, register(name, layer, level)   a record kind is a value: a name, a layer
+//!                                      and a level; a program registers its kinds.
+//!                                      Ids 1 to 4 are the actors package's hooks
+//!                                      (send, reply, run, end), registered by the
+//!                                      package, in layer 0
+//! setLevel(layer, level)               the runtime mask: levelOff records nothing
+//!                                      from the layer; levelLow counts (per worker,
+//!                                      per kind, never sent anywhere); levelHigh
+//!                                      records every kind of the layer that is
+//!                                      levelHigh. A record kind is recorded when its
+//!                                      layer's level is at least the kind's. A
+//!                                      disabled layer costs one relaxed load and a
+//!                                      bit test (actors.traceLayerOn)
+//! emit(&kind, actor, id, arg)          a record of the program's own kind
+//! start(method, path, opts)            begin recording by one of the ways
+//! finish()                             flush, close, answer Totals
+//! Record                               what the file holds: 32 bytes
+//! summarize(view) / Summary            the reader (reader.cone)
+//! ```
+//!
+//! ## The record
+//!
+//! 32 bytes: u64 time (the clock's ticks), u16 kind, u16 worker,
+//! u32 actor, u64 id, u64 argument. The clock is QueryPerformanceCounter on
+//! Windows (clock_gettime on Linux); its frequency is in the file's header. The
+//! four kinds of the actors package use the fields so: the id is the message's
+//! cause id (actors.cone, TRACING HOOKS); the argument of a send or reply is the
+//! id of the message the sender was running (0 outside), and of a run or end,
+//! the behaviour (the low 8 bits the message's tag, the upper 32 the actor's
+//! state type); the actor is the actor's number, the receiver's for a send.
+//!
+//! ## The file
+//!
+//! A header, then the records. The header (little-endian, written
+//! byte by byte) is: 8 bytes "CONETRC1"; u32 version (1); u32 header size in
+//! bytes (a multiple of 32, where the first record begins); u64 clock
+//! frequency; u64 clock count at start(); u32 number of kinds; u32 number of
+//! layers; u32 record size (32); u32 0; the kinds, 40 bytes each (u32 id, u32
+//! layer, u32 level, u32 name length, 24 bytes of name); the layers, 32 bytes
+//! each (u32 id, u32 name length, 24 bytes of name). So a reader knows the clock
+//! and the names with nothing else.
+//!
+//! THE THREE WAYS (methods). Same events, same record:
+//!
+//! ```text
+//! methodBuffers (B)  each worker fills a buffer of its own (64 KB); a full one
+//!                    is moved to the logger as ONE message (no copy), which
+//!                    writes it and hands it back to a pool of spare buffers. A
+//!                    full buffer with no spare: the record is dropped, counted.
+//! methodEtw (C)      Event Tracing for Windows, as TraceLogging does it: a
+//!                    self-describing event per record, written with advapi32's
+//!                    EventWriteTransfer (etw.cone). No file; a session
+//!                    (logman, tracelog, wpr) records it.
+//! methodText (D)     a line of text per event, formatted by the worker into its
+//!                    own buffer, which the worker writes when full: the
+//!                    formatting baseline.
+//! methodNull         the record is made and dropped: the cost of the hook, the
+//!                    clock and the sink with nowhere to put the record.
+//! methodCount        the hook runs and counts and nothing more.
+//! ```
+//!
+//! Counters: every event of an enabled layer is counted per worker per kind,
+//! whatever the level (counts() sums them).
+//!
+//! A complete program using the package: `examples/tracestat.cone`.
 
 mod actortrace;
 
@@ -82,25 +104,37 @@ import stdio use *;
 // Layers, levels, methods
 // ---------------------------------------------------------------------------
 
-pub const layerActors = 0u32;     // the actors package's hooks
-pub const layerUser = 1u32;       // a program's own kinds
+/// the actors package's hooks
+pub const layerActors = 0u32;
+/// a program's own kinds
+pub const layerUser = 1u32;
 
+/// The level at which a layer records nothing.
 pub const levelOff = 0u32;
-pub const levelLow = 1u32;        // counters only
-pub const levelHigh = 2u32;       // every event of the layer
+/// counters only
+pub const levelLow = 1u32;
+/// every event of the layer
+pub const levelHigh = 2u32;
 
+/// The method number of a kind that only counts, with no method named.
 pub const methodCount = 0u32;
+/// The method number of a kind that carries no method.
 pub const methodNull = 1u32;
-pub const methodBuffers = 3u32;   // B
-pub const methodEtw = 4u32;       // C
-pub const methodText = 5u32;      // D
+/// B
+pub const methodBuffers = 3u32;
+/// C
+pub const methodEtw = 4u32;
+/// D
+pub const methodText = 5u32;
 
 const maxKinds = 64usize;
 const maxLayers = 32usize;
 const nameBytes = 24usize;
 const kindSend = 1u32;
 const firstUserKind = 16u32;
+/// The size of one record in a block, in bytes.
 pub const recordBytes = 32usize;
+/// The size of one buffer of records, in bytes.
 pub const blockBytes = 65536usize;
 const slotStride = 192usize;      // a slot is three cache lines
 const textMargin = 160usize;      // a text line never needs more
@@ -109,37 +143,58 @@ const textMargin = 160usize;      // a text line never needs more
 // The record
 // ---------------------------------------------------------------------------
 
+/// One traced event: when, what kind, on which worker, for which actor, with an id and an argument.
 pub struct Record {
+  /// The clock reading when the event happened.
   pub time: u64;
+  /// The event's kind number, as registered.
   pub kind: u16;
+  /// The worker the event happened on.
   pub worker: u16;
+  /// The number of the actor the event concerns.
   pub actorId: u32;
+  /// The event's id, as the kind defines it.
   pub id: u64;
+  /// The event's argument, as the kind defines it.
   pub arg: u64;
 }
 
-// A record kind: a value a program registers and records with
+/// A record kind: a value a program registers and records with
 pub struct Kind {
+  /// The kind's number.
   pub id: u32;
+  /// The layer the kind belongs to; a layer's level is set as a whole.
   pub layer: u32;
+  /// The lowest level at which the kind is recorded.
   pub level: u32;
 }
 
-// What start() is told
+/// What start() is told
 pub struct Options {
-  pub spare: u32 = 32u32;         // B: how many spare buffers there are (64 KB each)
-  pub timeLogger: bool = false;   // B: the logger times its own work (adds two clock reads to each of its messages)
-  pub etwCheck: bool = true;      // C: ask EventEnabled before building an event
-  pub grow: bool = false;         // B: with no spare buffer make another (nothing dropped, memory grows) instead of dropping
+  /// B: how many spare buffers there are (64 KB each)
+  pub spare: u32 = 32u32;
+  /// B: the logger times its own work (adds two clock reads to each of its messages)
+  pub timeLogger: bool = false;
+  /// C: ask EventEnabled before building an event
+  pub etwCheck: bool = true;
+  /// B: with no spare buffer make another (nothing dropped, memory grows) instead of dropping
+  pub grow: bool = false;
 }
 
+/// What the tracer counted: events, records, and what was dropped.
 pub struct Totals {
-  pub events: u64;                // events counted (every enabled layer's)
-  pub records: u64;               // records written to the file (or events written to ETW)
-  pub dropped: u64;               // records dropped, B's missing spare buffer
-  pub loggerMessages: u64;        // messages the logger actor handled
-  pub loggerBusy: u64;            // the logger's own ticks running them, if Options.timeLogger
-  pub bytes: u64;                 // bytes in the file
+  /// events counted (every enabled layer's)
+  pub events: u64;
+  /// records written to the file (or events written to ETW)
+  pub records: u64;
+  /// records dropped, B's missing spare buffer
+  pub dropped: u64;
+  /// messages the logger actor handled
+  pub loggerMessages: u64;
+  /// the logger's own ticks running them, if Options.timeLogger
+  pub loggerBusy: u64;
+  /// bytes in the file
+  pub bytes: u64;
 }
 
 // ---------------------------------------------------------------------------
@@ -248,9 +303,9 @@ fn ensure() *State {
 // Kinds and levels
 // ---------------------------------------------------------------------------
 
-// Register a record kind of the program's: its name (up to 24 bytes), layer (0 to
-// 31) and the level at which it is recorded (levelLow counts it, levelHigh
-// records it). Registered before start(), because the file's header lists them.
+/// Register a record kind of the program's: its name (up to 24 bytes), layer (0 to
+/// 31) and the level at which it is recorded (levelLow counts it, levelHigh
+/// records it). Registered before start(), because the file's header lists them.
 pub fn register(name: &str, layer: u32, level: u32) Kind {
   let st = ensure();
   if (*st).started != 0u32 {
@@ -265,7 +320,7 @@ pub fn register(name: &str, layer: u32, level: u32) Kind {
   Kind(id, layer, level)
 }
 
-// Name a layer, for the file's header
+/// Name a layer, for the file's header
 pub fn nameLayer(layer: u32, name: &str) {
   let st = ensure();
   let e = (&(*st).layers as *KindEntry) + usize.from(layer);
@@ -273,14 +328,14 @@ pub fn nameLayer(layer: u32, name: &str) {
   putName(e, name);
 }
 
-// The layer's level now
+/// The layer's level now
 pub fn level(layer: u32) u32 {
   let st = ensure();
   *((&(*st).layerLevel as *u32) + usize.from(layer))
 }
 
-// Set a layer's level: each kind's mode is worked out, then the mask bit set or
-// cleared. Needs no rebuild and may be called while the program runs
+/// Set a layer's level: each kind's mode is worked out, then the mask bit set or
+/// cleared. Needs no rebuild and may be called while the program runs
 pub fn setLevel(layer: u32, lv: u32) {
   let st = ensure();
   *((&(*st).layerLevel as *u32) + usize.from(layer)) = lv;
@@ -307,9 +362,9 @@ pub fn setLevel(layer: u32, lv: u32) {
   actors.traceSetMask(mask);
 }
 
-// A record of the program's own kind. Costs a load and a bit test when the
-// kind's layer is off. The actor is the number of the actor to blame (0 for
-// none; actors.traceActorNow() for the one running)
+/// A record of the program's own kind. Costs a load and a bit test when the
+/// kind's layer is off. The actor is the number of the actor to blame (0 for
+/// none; actors.traceActorNow() for the one running)
 pub fn emit(k: &Kind, who: u32, id: u64, arg: u64) {
   if actors.traceLayerOn(k.layer) {
     actors.traceEmit(k.id, who, id, arg);
@@ -332,7 +387,7 @@ struct PosixTimespec {
 extern fn @c clock_gettime(clock: i32, ts: *PosixTimespec) i32;
 const clockMonotonic = #if #os == .macos {6i32} #else {1i32};   // CLOCK_MONOTONIC: its number differs by system
 
-// The clock's count: ticks of clockFrequency()
+/// The clock's count: ticks of clockFrequency()
 pub fn ticks() u64 {
   #if #os == .windows {ticksWindows()} #else {ticksPosix()}
 }
@@ -349,6 +404,7 @@ fn ticksPosix() u64 {
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
 }
 
+/// The clock's ticks per second, which a record's `time` is in.
 pub fn clockFrequency() u64 {
   #if #os == .windows {
     var f = 0i64;
@@ -383,6 +439,7 @@ fn put64(p: *u8, v: u64) {
   }
 }
 
+/// Reads a 32-bit value from the address, in a record file's byte order.
 pub fn get32(p: *u8) u32 {
   var v = 0u32;
   var i = 4usize;
@@ -393,6 +450,7 @@ pub fn get32(p: *u8) u32 {
   v
 }
 
+/// Reads a 64-bit value from the address, in a record file's byte order.
 pub fn get64(p: *u8) u64 {
   var v = 0u64;
   var i = 8usize;
@@ -582,10 +640,15 @@ fn pushSpare(st: *State, b: *u8) {
 // One message of the logger: op 1, a full buffer (a: its address, b: its
 // record count); op 2, flush the file (op 0, one record, was way A, removed)
 struct LogMsg is Sendable {
+  /// What the message asks: 1 for a full buffer to write, 2 to flush the file.
   pub op: u64;
+  /// The message's first argument: for a full buffer, its address.
   pub a: u64;
+  /// The message's second argument: for a full buffer, its record count.
   pub b: u64;
+  /// The message's third argument.
   pub c: u64;
+  /// The message's fourth argument.
   pub d: u64;
 }
 
@@ -802,11 +865,13 @@ fn sinkText(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
 // Starting and finishing
 // ---------------------------------------------------------------------------
 
-// Begin recording by a method. The file is created (B, D); the logger actor is
-// started, so the workers are running when this returns. Levels are set
-// afterwards, with setLevel. False if the file cannot be created, or if method is
-// not one of methodCount, methodNull, methodBuffers, methodEtw, methodText
-// (methodLogger, 2, no longer exists; nothing is started).
+/// Begin recording by a method.
+///
+/// The file is created (B, D); the logger actor is
+/// started, so the workers are running when this returns. Levels are set
+/// afterwards, with setLevel. False if the file cannot be created, or if method is
+/// not one of methodCount, methodNull, methodBuffers, methodEtw, methodText
+/// (methodLogger, 2, no longer exists; nothing is started).
 pub fn start(method: u32, path: cstr, opts: Options) bool {
   if method != methodCount && method != methodNull && method != methodBuffers
       && method != methodEtw && method != methodText {
@@ -871,7 +936,7 @@ pub fn start(method: u32, path: cstr, opts: Options) bool {
   true
 }
 
-// Every event of every enabled layer counted so far, summed over the workers
+/// Every event of every enabled layer counted so far, summed over the workers
 pub fn counts(kind: u32) u64 {
   let st = state();
   var sum = 0u64;
@@ -883,7 +948,7 @@ pub fn counts(kind: u32) u64 {
   sum
 }
 
-// How many events were counted in all
+/// How many events were counted in all
 pub fn eventsCounted() u64 {
   let st = state();
   var sum = 0u64;
@@ -895,8 +960,8 @@ pub fn eventsCounted() u64 {
   sum
 }
 
-// Stop recording, wait until every actor is idle, write everything staged,
-// close the file, and answer the totals. Call from main, not from an actor.
+/// Stop recording, wait until every actor is idle, write everything staged,
+/// close the file, and answer the totals. Call from main, not from an actor.
 pub fn finish() Totals {
   let st = state();
   var i = 0usize;
@@ -953,8 +1018,8 @@ pub fn finish() Totals {
   Totals(eventsCounted(), records, dropped, lm, lb, (*st).bytes)
 }
 
-// A MEASUREMENT AID, for timing a record that is dropped: make the drop path
-// the only path: every buffer is full and there is no spare. What is recorded afterwards is lost
+/// A MEASUREMENT AID, for timing a record that is dropped: make the drop path
+/// the only path: every buffer is full and there is no spare. What is recorded afterwards is lost
 pub fn forceFull() {
   let st = state();
   if (*st).method == methodBuffers {
@@ -970,7 +1035,7 @@ pub fn forceFull() {
   }
 }
 
-// Stop calling the sink and stop counting: the mask cleared, every layer off
+/// Stop calling the sink and stop counting: the mask cleared, every layer off
 pub fn stop() {
   actors.traceSetMask(0u32);
 }

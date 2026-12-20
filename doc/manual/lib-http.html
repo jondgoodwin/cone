@@ -32,7 +32,9 @@
 	<ul>
 	<li><span class="pre">url</span>: a URL read from text, resolved against another, and written back.</li>
 	<li><span class="pre">http</span>: HTTP's messages as data &mdash; methods, statuses, header fields,
-		request and response heads, what is known of a body's length, and errors &mdash; the same for every
+		request and response heads, what is known of a body's length, and errors, plus readers and builders for
+		<span class="pre">Cookie</span>/<span class="pre">Set-Cookie</span>, <span class="pre">Authorization</span>,
+		media types and <span class="pre">Accept</span> negotiation &mdash; the same for every
 		version of the protocol.</li>
 	<li><span class="pre">http1</span>: HTTP/1.1 as a state machine with no I/O of its own. It is described briefly
 		<a href="#http1">below</a>; most programs never call it.</li>
@@ -67,251 +69,33 @@
 		touch no other machine.</p>
 
 	<h2 id="url">URLs: the url package</h2>
-	<p>A <span class="pre">Url</span> is a URL as its parts: a scheme, an authority (user information, a host and
-		a port), a path, a query and a fragment, each kept as the text it is on the wire (percent-encoded). It
-		follows RFC 3986 and knows nothing of HTTP.</p>
-
-	<h3 id="url-read">Reading and writing a URL</h3>
-	<p><span class="pre">Url.parse(text)</span> reads an absolute URL and gives a
-		<span class="pre">Result[Url, UrlError]</span>. What is merely untidy is made tidy as a browser would:
-		the scheme and the host name are lower-cased; spaces at either end are dropped; in the path, query and
-		fragment a space, a quote, <span class="pre">&lt; &gt; \ ^ ` { | }</span> and every byte from 0x80 up
-		are percent-encoded (a <span class="pre">%</span> already there is left as it is); the path's
-		<span class="pre">.</span> and <span class="pre">..</span> segments are removed; and an http or https URL
-		with no path gets <span class="pre">/</span>. The parts are public fields:
-		<span class="pre">scheme</span>, <span class="pre">userinfo</span>, <span class="pre">host</span>
-		(an IPv6 address without its brackets), <span class="pre">hostKind</span>
-		(<span class="pre">HostKind.Empty</span>, <span class="pre">Name</span>, <span class="pre">Ipv4</span> or
-		<span class="pre">Ipv6</span>), <span class="pre">port</span> and <span class="pre">hasPort</span>,
-		<span class="pre">path</span>, <span class="pre">query</span> and <span class="pre">hasQuery</span>,
-		<span class="pre">fragment</span> and <span class="pre">hasFragment</span>, and
-		<span class="pre">hasAuthority</span>. The methods write it, or ask about it:</p>
-	<ul>
-	<li><span class="pre">text()</span>: the URL as text, the port only when it is not the scheme's default
-		(80 for http, 443 for https). <span class="pre">toText(out)</span> sends the same text, so
-		<span class="pre">$"{u}"</span> and <span class="pre">print &lt;- u</span> take a URL.</li>
-	<li><span class="pre">origin()</span>: <span class="pre">scheme://host:port</span>, the port always written. It is
-		what a client pools connections under.</li>
-	<li><span class="pre">authority()</span>: what HTTP writes as <span class="pre">Host</span>.</li>
-	<li><span class="pre">target()</span>: the request target, the path (at least <span class="pre">/</span>) and the
-		query, never the fragment.</li>
-	<li><span class="pre">effectivePort()</span>, <span class="pre">isHttp()</span>, <span class="pre">isSecure()</span>,
-		<span class="pre">sameOrigin(&amp;other)</span> and <span class="pre">clone()</span>;
-		<span class="pre">defaultPort(scheme)</span> is the free function behind the first.</li>
-	</ul>
-
-	<h3 id="url-resolve">Resolving a reference</h3>
-	<p><span class="pre">u.resolve(ref)</span> reads <span class="pre">ref</span> as RFC 3986 does, against
-		<span class="pre">u</span> as its base: it may be absolute, <span class="pre">//host/p</span>,
-		<span class="pre">/p</span>, <span class="pre">p</span>, <span class="pre">../p</span>,
-		<span class="pre">?q</span>, <span class="pre">#f</span> or empty. This is what a
-		<span class="pre">Location</span> header needs. <span class="pre">resolveRef(base, ref)</span> is the same as a
-		function.</p>
-
-	<h3 id="url-errors">Refusals</h3>
-	<p>A URL that cannot be read gives a <span class="pre">UrlError</span>: <span class="pre">at</span>, the byte
-		where it was found, <span class="pre">why</span>, and <span class="pre">toText</span>, which joins them.
-		A scheme that is not a letter followed by letters, digits, <span class="pre">+ - .</span>, a port that is
-		not decimal or is past 65535, a host with a character no host may hold, a control character, an http or
-		https URL with no host, and an IPv6 address that is not one are refused. Refused by name, because they are not read
-		yet: a host name with bytes past ASCII, a percent-encoded host name, an IPv6 zone
-		(<span class="pre">%25eth0</span>) and <span class="pre">[v1.x]</span>.</p>
-
-	<h3 id="url-encode">Encoding a component</h3>
-	<p><span class="pre">encodeComponent(text)</span> percent-encodes every byte that is not a letter, a digit
-		or one of <span class="pre">- . _ ~</span>: it is for a value put into a query or a path segment.
-		<span class="pre">decode(text)</span> undoes percent-encoding and gives an
-		<span class="pre">Option[String]</span>, <span class="pre">None</span> when a
-		<span class="pre">%</span> is not followed by two hex digits. <span class="pre">removeDotSegments(path)</span>
-		is also public.</p>
-<pre>
-mod urls;
-
-import stdio use *;
-import collections use String;
-import url use *;
-
-fn show(label: &amp;str, s: &amp;str) {
-  printStr(label);
-  printStr(" ");
-  printStr(s);
-  printStr("\n");
-}
-
-fn main() {
-  // Read a URL: it is tidied, and every way of writing it back is a method
-  match Url.parse("HTTPS://Example.com:443/a/./b/../c?x=1#top") {
-    case let Ok(u) {
-      show("text     ", u.text().view());
-      show("origin   ", u.origin().view());
-      show("authority", u.authority().view());
-      show("target   ", u.target().view());
-      show("host     ", u.host.view());
-      show("path     ", u.path.view());
-      show("query    ", u.query.view());
-      show("fragment ", u.fragment.view());
-      printStr("port     ");
-      printUInt(u64.from(u.effectivePort()));
-      printStr(if u.hasPort {" written\n"} else {" default\n"});
-
-      // Resolve a reference against it
-      match u.resolve("../d?y") {
-        case let Ok(t) {show("resolved ", t.text().view());}
-        case let Err(e) {show("error    ", (String() <- e).view());}
-      }
-      match u.resolve("//other.example/x") {
-        case let Ok(t) {show("resolved ", t.text().view());}
-        case let Err(e) {show("error    ", (String() <- e).view());}
-      }
-    }
-    case let Err(e) {show("error    ", (String() <- e).view());}
-  }
-
-  // A refusal says where and why
-  match Url.parse("http://example.com:99999/") {
-    case let Ok(u) {show("text     ", u.text().view());}
-    case let Err(e) {
-      show("error    ", (String() <- e).view());
-      printStr("at byte  ");
-      printUInt(u64.from(e.at));
-      printStr("\n");
-    }
-  }
-
-  // The same origin, however the default port is written
-  match Url.parse("http://a:80/x") {
-    case let Ok(a) {
-      match Url.parse("http://A/y") {
-        case let Ok(b) {printStr(if a.sameOrigin(&amp;b) {"same origin\n"} else {"other origin\n"});}
-        case let Err(e) {}
-      }
-    }
-    case let Err(e) {}
-  }
-
-  // A value for a query, encoded; and decoded again
-  let enc = encodeComponent("a b&amp;c=d/é");
-  show("encoded  ", enc.view());
-  match decode(enc.view()) {
-    case let Some(d) {show("decoded  ", d.view());}
-    case is None[String] {printStr("not decodable\n");}
-  }
-  match decode("%zz") {
-    case let Some(d) {show("decoded  ", d.view());}
-    case is None[String] {printStr("%zz is not decodable\n");}
-  }
-}
-</pre>
-	<p>Output:</p>
-<pre>
-text      https://example.com/a/c?x=1#top
-origin    https://example.com:443
-authority example.com
-target    /a/c?x=1
-host      example.com
-path      /a/c
-query     x=1
-fragment  top
-port     443 written
-resolved  https://example.com/d?y
-resolved  https://other.example/x
-error     url: a port is 0 to 65535 (at 19)
-at byte  19
-same origin
-encoded   a%20b%26c%3Dd%2F%C3%A9
-decoded   a b&amp;c=d/é
-%zz is not decodable
-</pre>
+	<p>The <span class="pre">url</span> package's guide and reference are generated from its own source (<span class="pre">congo doc</span> in <span class="pre">packages/url</span>; the page is <span class="pre">packages/url/build/doc/url.html</span>): a <span class="pre">Url</span> is a URL as its parts, read from text, resolved against a base (<span class="pre">resolve</span>), written back, with <span class="pre">UrlError</span> for a refusal and <span class="pre">encodeComponent</span> and <span class="pre">decode</span> for a component. It follows RFC 3986 and knows nothing of HTTP.</p>
+	<p id="url-read"></p>
+	<p id="url-resolve"></p>
+	<p id="url-errors"></p>
+	<p id="url-encode"></p>
 
 	<h2 id="http">Messages: the http package</h2>
-	<p>The <span class="pre">http</span> package holds what an HTTP exchange is made of, as plain data. Nothing in
-		it touches a socket, and nothing in it is about one version of the protocol: HTTP/1.1 writes a request's
-		head as lines of text, and a later version would write the same
-		<span class="pre">RequestHead</span> as binary frames, so the code above a core never asks which carried a
-		message.</p>
+	<p>The <span class="pre">http</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/http</span>, and read <span class="pre">packages/http/build/doc/http.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
-	<h3 id="http-heads">Request and response heads</h3>
-	<p><span class="pre">RequestHead.make(method, target, authority)</span> makes a request's head: the
-		method (any token, <span class="pre">"GET"</span> or an extension's), the target (the path and query,
-		<span class="pre">/a/b?c</span>) and the authority (<span class="pre">example.com:8080</span>, which
-		HTTP/1.1 writes as <span class="pre">Host</span>). <span class="pre">RequestHead.get(target, authority)</span>
-		is the common case. The fields are public: <span class="pre">method</span> (a
-		<span class="pre">Method</span>), <span class="pre">target</span>, <span class="pre">authority</span>,
-		<span class="pre">scheme</span> (only HTTP/2 and HTTP/3 send it), <span class="pre">version</span> and
-		<span class="pre">headers</span>; <span class="pre">methodName()</span> is the method's text, an extension's
-		spelling kept. <span class="pre">ResponseHead.make(status)</span> makes a response's head, with a
-		<span class="pre">status</span> (a <span class="pre">u16</span>), a <span class="pre">version</span> and
-		<span class="pre">headers</span>. <span class="pre">Host</span> is never one of a request's fields: a core moves
-		it into <span class="pre">authority</span> as it reads, and writes it from there. Neither are the framing
-		fields, <span class="pre">Content-Length</span> and <span class="pre">Transfer-Encoding</span>: a core reads
-		and writes those, from a <span class="pre">BodyLength</span>.</p>
+<h2 id="http1">http1: HTTP/1.1 with no I/O of its own</h2>
+	<p>The <span class="pre">http1</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/http1</span>, and read <span class="pre">packages/http1/build/doc/http1.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
-	<h3 id="http-headers">Header fields</h3>
-	<p>A <span class="pre">HttpHeaders</span> is a message's header (or trailer) fields in the order they came or were
-		added, a name repeated as often as it was. Names compare ignoring ASCII case and are kept as written.
-		Nothing is joined unless asked, because Set-Cookie cannot be.</p>
-	<ul>
-	<li><span class="pre">h.add(name, value)</span> adds a field after the others, and says
-		<span class="pre">false</span>, adding nothing, when the name is not a token or the value, its spaces
-		and tabs at either end dropped, holds a CR, an LF, a NUL or a control character. So a
-		<span class="pre">HttpHeaders</span> holds only fields that any version may send.
-		<span class="pre">addUInt(name, n)</span> adds a number; <span class="pre">set</span> replaces every field of
-		the name; <span class="pre">remove</span> removes them and says how many.</li>
-	<li><span class="pre">get(name)</span> is an <span class="pre">Option[&amp;Array[u8]]</span>, the first value;
-		<span class="pre">count</span>, <span class="pre">has</span>, <span class="pre">joined(name)</span> (the values
-		joined by a comma and a space) and <span class="pre">hasToken(name, token)</span>, which asks whether a
-		comma-separated list field such as <span class="pre">Connection</span> has a member, ignoring case.</li>
-	<li><span class="pre">len()</span>, <span class="pre">nameAt(i)</span> and <span class="pre">valueAt(i)</span> walk
-		the fields; <span class="pre">clone()</span>,<span class="pre">clear()</span> and
-		<span class="pre">isEmpty()</span>.</li>
-	</ul>
-	<p>A name is text, a <span class="pre">&amp;str</span>; a value is bytes, a
-		<span class="pre">&amp;Array[u8]</span>, since it may hold bytes that are not UTF-8.
-		<span class="pre">checkFieldName</span> and <span class="pre">checkFieldValue</span> say why one is refused
-		(<span class="pre">""</span> when it is not), and <span class="pre">isToken</span> and
-		<span class="pre">trimOws</span> are there too.</p>
+<h2 id="httpconn">Serving and fetching over sockets: the httpconn package</h2>
+	<p>The <span class="pre">httpconn</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/httpconn</span>, and read <span class="pre">packages/httpconn/build/doc/httpconn.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
-	<h3 id="http-methods">Methods, versions and statuses</h3>
-	<p><span class="pre">Method</span> is <span class="pre">Get</span>, <span class="pre">Head</span>,
-		<span class="pre">Post</span>, <span class="pre">Put</span>, <span class="pre">Delete</span>,
-		<span class="pre">Connect</span>, <span class="pre">Options</span>, <span class="pre">Trace</span>,
-		<span class="pre">Patch</span> or <span class="pre">Other</span>. <span class="pre">methodOf(token)</span>
-		reads one, case-sensitively (<span class="pre">get</span> is <span class="pre">Other</span>), and
-		<span class="pre">methodToken(m)</span> writes it. <span class="pre">isSafe(m)</span> and
-		<span class="pre">isIdempotent(m)</span> are RFC 9110's: a request may be repeated automatically only
-		when its method is idempotent. <span class="pre">Version</span> is <span class="pre">Http10</span>,
-		<span class="pre">Http11</span>, <span class="pre">Http2</span> or <span class="pre">Http3</span>.</p>
-	<p>A status is its three-digit code. <span class="pre">reasonPhrase(code)</span> is the registered phrase
-		(<span class="pre">""</span> for any other code); <span class="pre">isInformational</span>,
-		<span class="pre">isSuccess</span>, <span class="pre">isRedirect</span>, <span class="pre">isClientError</span>
-		and <span class="pre">isServerError</span> sort codes by their hundreds; and
-		<span class="pre">responseHasBody(method, code)</span> is the rule every version shares: a response to HEAD,
-		and a 1xx, 204 or 304, has no body, whatever its fields say.</p>
+<h2 id="httpclient">Fetching a URL: the httpclient package</h2>
+	<p>The <span class="pre">httpclient</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/httpclient</span>, and read <span class="pre">packages/httpclient/build/doc/httpclient.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
-	<h3 id="http-bodies">Bodies and errors</h3>
-	<p>A <span class="pre">BodyLength</span> is what is known of a body: <span class="pre">BodyLength()</span>
-		(none), <span class="pre">BodyLength.sized(n)</span> (exactly <span class="pre">n</span> bytes) or
-		<span class="pre">BodyLength.unsized()</span> (until the stream ends: HTTP/1.1's chunked coding or the
-		connection's close). Its <span class="pre">kind</span> and <span class="pre">length</span> are public, and
-		<span class="pre">isEmpty()</span>, <span class="pre">isSized()</span> and <span class="pre">isUnsized()</span>
-		ask. The bytes themselves travel separately, in buffers.</p>
-	<p>An <span class="pre">HttpError</span> says why an exchange or a connection failed: a
-		<span class="pre">kind</span> &mdash; <span class="pre">Malformed</span> (the peer broke the protocol),
-		<span class="pre">TooLarge</span> (a configured bound was passed), <span class="pre">Unsupported</span>,
-		<span class="pre">Closed</span> (the connection ended mid-message), <span class="pre">Overloaded</span>
-		(the buffer pool had no buffer for the exchange, a moment that passes: not a message too big) or
-		<span class="pre">TimedOut</span>
-		&mdash; the <span class="pre">status</span> a server would answer it with (0 for none),
-		<span class="pre">noResponse</span> (no byte of a response had arrived: with an idempotent method, the
-		time a client may retry), and <span class="pre">detail</span>, one line. <span class="pre">toText</span>
-		joins the kind and the detail.</p>
-<pre>
-mod msgs;
+<h2 id="sse">Server-sent events: the sse package</h2>
+	<p>The <span class="pre">sse</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/sse</span>, and read <span class="pre">packages/sse/build/doc/sse.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
-import stdio use *;
-import collections use String;
-import http use *;
+<h2 id="tls">TLS: the tls package</h2>
+	<p>The <span class="pre">tls</span> package's guide and reference are generated from its own source: run <span class="pre">congo doc</span> in <span class="pre">packages/tls</span>, and read <span class="pre">packages/tls/build/doc/tls.html</span>. What this section once said, the package's guide now says, beside the reference for each item.</p>
 
+<<<<<<< HEAD
+<h2>Comes back in</h2>
+=======
 fn main() {
   // A request: method, target, authority; fields beside them
   var req = RequestHead.make("GET", "/tiles/7/12.bin", "example.com");
@@ -447,7 +231,7 @@ import http use *;
 import http1 use *;
 
 // Everything the connection has to say, until it needs something from the program
-fn events(c: &amp;mut Connection) {
+fn events(c: &amp;uni Connection) {
   while true {
     match c.pollEvent() {
       case var Request(e) {
@@ -485,7 +269,7 @@ fn events(c: &amp;mut Connection) {
 }
 
 // The bytes the connection wants sent, written out
-fn wire(c: &amp;mut Connection, at: Instant) {
+fn wire(c: &amp;uni Connection, at: Instant) {
   var ch = c.pollTransmit(at);
   while true {
     match ch.popFront() {
@@ -503,7 +287,7 @@ fn main() {
   var arrived = IoBuf(256usize);
   arrived.append("POST /notes HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello");
   server.handleInput(arrived, now);
-  events(&amp;mut server);
+  events(&amp;uni server);
 
   // The program answers; the connection says what to put on the wire
   var head = ResponseHead.make(201u16);
@@ -514,7 +298,7 @@ fn main() {
   server.sendData(body);
   server.finish();
   printStr("--- to send:\n");
-  wire(&amp;mut server, now);
+  wire(&amp;uni server, now);
   printStr("---\n");
 
   // A request it will not accept is refused, and the connection ends
@@ -522,9 +306,9 @@ fn main() {
   var junk = IoBuf(256usize);
   junk.append("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n");
   bad.handleInput(junk, now);
-  events(&amp;mut bad);
+  events(&amp;uni bad);
   printStr("--- to send:\n");
-  wire(&amp;mut bad, now);
+  wire(&amp;uni bad, now);
   printStr("---\n");
 }
 </pre>
@@ -569,7 +353,7 @@ Content-Length: 0
 		never waits anywhere else. A program that also submits operations of its own to the loop polls the loop
 		itself, gives each completion to <span class="pre">drv.complete(lp, &amp;mut c)</span> (which says whether it was
 		the driver's, by <span class="pre">drv.owns(token)</span>), then calls
-		<span class="pre">drv.pump(lp, &amp;mut events)</span>; the loop's poll may wait no later than
+		<span class="pre">drv.pump(lp, &amp;uni events)</span>; the loop's poll may wait no later than
 		<span class="pre">drv.wakeAt()</span>. Several drivers may share a loop, each completion offered to one
 		after another until one says true: every live driver has a number of its own in its tokens, so none
 		says true of another's. At most 1024 drivers can be alive at once in a process; one more is a panic.
@@ -790,7 +574,7 @@ struct Sending {
 }
 
 // Send as many pieces as the connection takes now; finish when all are gone
-fn sendPieces(drv: &amp;mut Driver, s: &amp;mut Sending) {
+fn sendPieces(drv: &amp;uni Driver, s: &amp;uni Sending) {
   while s.sent &lt; total {
     var buf = IoBuf(piece);
     let room = buf.spare();
@@ -815,10 +599,10 @@ if e.kind == EventKind.End {
   drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(total)));
   out.req = e.req;
   out.active = true;
-  sendPieces(&amp;mut drv, &amp;mut out);
+  sendPieces(&amp;uni drv, &amp;uni out);
 } else if e.kind == EventKind.Writable &amp;&amp; out.active {
   writable = writable + 1u32;
-  sendPieces(&amp;mut drv, &amp;mut out);
+  sendPieces(&amp;uni drv, &amp;uni out);
 }
 </pre>
 	<p>The program prints (<span class="pre">total</span> is 1048576 and <span class="pre">piece</span> 65536):</p>
@@ -832,7 +616,7 @@ if e.kind == EventKind.End {
 	<p><span class="pre">drv.connect(&amp;mut lp, host, port, sink)</span> makes a client connection and gives
 		its <span class="pre">ConnId</span> at once. The host is looked up on the loop's name-lookup lane unless it is
 		an IPv4 address written as one, each address it gives is tried in turn, and the whole is bounded by
-		<span class="pre">connectTimeout</span> (10 s). <span class="pre">drv.connectAddr(&amp;mut lp, addr, sink)</span>
+		<span class="pre">connectTimeout</span> (10 s). <span class="pre">drv.connectAddr(&amp;uni lp, addr, sink)</span>
 		skips the lookup. The sink is told <span class="pre">Connected</span> first (<span class="pre">e.peer</span> is
 		the other end) and, last, exactly one <span class="pre">Closed</span>, <span class="pre">e.clean</span> when
 		it ended as HTTP meant it to (a kept-alive connection's end, an idle timeout, <span class="pre">Connection:
@@ -984,7 +768,7 @@ if e.kind == EventKind.End {
 		<span class="pre">maxRedirects</span>. The client writes <span class="pre">Host</span> from the URL and the framing
 		fields from the body, and adds <span class="pre">User-Agent</span> and <span class="pre">Accept: */*</span> when the
 		request has none. A URL's user information is never sent.</p>
-	<p><span class="pre">client.fetchWhole(&amp;mut lp, request, limit)</span> does it all in one call: it drives the
+	<p><span class="pre">client.fetchWhole(&amp;uni lp, request, limit)</span> does it all in one call: it drives the
 		loop until the fetch has its final answer and gives a <span class="pre">Response</span>:
 		<span class="pre">outcome</span> (an <span class="pre">EventKind</span>: <span class="pre">Done</span>,
 		<span class="pre">Failed</span>, <span class="pre">Cancelled</span> or <span class="pre">TimedOut</span>;
@@ -1052,18 +836,18 @@ fn main() {
   var client = Client.make(Config.make());
 
   // One call, the whole body: up to 64 KiB of it
-  let hello = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/").view()), 65536usize);
+  let hello = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/").view()), 65536usize);
   show("GET /", &amp;hello);
 
   // A redirect is followed; the URL that answered is on the response
-  let moved = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/old").view()), 65536usize);
+  let moved = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/old").view()), 65536usize);
   show("GET /old", &amp;moved);
   printStr(if moved.url.view() == urlOf(port, "/").view() {"  answered by the URL of /\n"} else {"  answered by another URL\n"});
 
   // Redirects are the caller's to follow when it says none
   var stay = Request.get(urlOf(port, "/old").view());
   stay.maxRedirects = 0u32;
-  let still = client.fetchWhole(&amp;mut lp, stay, 65536usize);
+  let still = client.fetchWhole(&amp;uni lp, stay, 65536usize);
   show("GET /old, no redirects", &amp;still);
   match still.headers.get("location") {
     case let Some(v) {
@@ -1078,22 +862,22 @@ fn main() {
   var post = Request.make("POST", urlOf(port, "/echo").view());
   post.headers.add("Content-Type", "text/plain");
   post.body = String.from("sent whole");
-  let echoed = client.fetchWhole(&amp;mut lp, post, 65536usize);
+  let echoed = client.fetchWhole(&amp;uni lp, post, 65536usize);
   show("POST /echo", &amp;echoed);
 
   // A page that is not there is an answer, not a failure
-  let missing = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/missing").view()), 65536usize);
+  let missing = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/missing").view()), 65536usize);
   show("GET /missing", &amp;missing);
 
   // A failure says where it failed
-  let bad = client.fetchWhole(&amp;mut lp, Request.get("ftp://127.0.0.1/"), 65536usize);
+  let bad = client.fetchWhole(&amp;uni lp, Request.get("ftp://127.0.0.1/"), 65536usize);
   show("GET ftp://", &amp;bad);
   printStr("  ");
   print <- bad.failure;
   printStr("\n");
 
   // A GET is repeated on a fresh connection when the first is reset under it; two repeats, then it fails
-  let reset = client.fetchWhole(&amp;mut lp, Request.get(urlOf(port, "/reset").view()), 65536usize);
+  let reset = client.fetchWhole(&amp;uni lp, Request.get(urlOf(port, "/reset").view()), 65536usize);
   show("GET /reset", &amp;reset);
   printUInt(u64.from(reset.failure.attempts));
   printStr(" attempts\n");
@@ -1108,7 +892,7 @@ fn main() {
   printUInt(s.redirects);
   printStr(" redirects\n");
 
-  client.abortAll(&amp;mut lp);
+  client.abortAll(&amp;uni lp);
   stop.store(true);
   server.join();
 }
@@ -1131,8 +915,8 @@ GET /reset: Failed, read stage
 
 	<h3 id="httpclient-events">A fetch's events</h3>
 	<p>A program that wants a response as it arrives, or many fetches at once, asks and polls.
-		<span class="pre">client.get(&amp;mut lp, url, sink)</span> and
-		<span class="pre">client.send(&amp;mut lp, request, sink)</span> give a <span class="pre">FetchId</span> and
+		<span class="pre">client.get(&amp;uni lp, url, sink)</span> and
+		<span class="pre">client.send(&amp;uni lp, request, sink)</span> give a <span class="pre">FetchId</span> and
 		later exactly one final answer, <span class="pre">Done</span>, <span class="pre">Failed</span>,
 		<span class="pre">Cancelled</span> or <span class="pre">TimedOut</span>, and nothing after it. Before it:
 		<span class="pre">Response</span> (<span class="pre">e.response</span>, the head of the response that will be
@@ -1141,7 +925,7 @@ GET /reset: Failed, read stage
 		owns, handed back with <span class="pre">client.release(id, n)</span>) and <span class="pre">End</span>
 		(<span class="pre">e.trailers</span>). The sink is <span class="pre">Sink.Here(token)</span>
 		as in <span class="pre">httpconn</span>, and the polling is
-		<span class="pre">client.poll(&amp;mut lp, until, &amp;mut events)</span>, or
+		<span class="pre">client.poll(&amp;uni lp, until, &amp;uni events)</span>, or
 		<span class="pre">complete</span> and <span class="pre">pump</span> beside a program's own operations, with
 		<span class="pre">wakeAt()</span>. A fetch that cannot be made &mdash; a URL that does not parse or is not http or
 		https, the queue full, its group cancelled, its deadline past &mdash; is answered at once.
@@ -1203,11 +987,11 @@ fn main() {
   var client = Client.make(config);
 
   // Five requests, asked for in this order; the fourth is changed its mind about
-  client.send(&amp;mut lp, getAt(port, "/background", Intent.Background), Sink.Here(1u64));
-  client.send(&amp;mut lp, getAt(port, "/prefetch", Intent.Prefetch), Sink.Here(2u64));
-  client.send(&amp;mut lp, getAt(port, "/visible", Intent.Visible), Sink.Here(3u64));
-  let dropped = client.send(&amp;mut lp, getAt(port, "/cancelled", Intent.Visible), Sink.Here(4u64));
-  client.send(&amp;mut lp, getAt(port, "/urgent", Intent.Urgent), Sink.Here(5u64));
+  client.send(&amp;uni lp, getAt(port, "/background", Intent.Background), Sink.Here(1u64));
+  client.send(&amp;uni lp, getAt(port, "/prefetch", Intent.Prefetch), Sink.Here(2u64));
+  client.send(&amp;uni lp, getAt(port, "/visible", Intent.Visible), Sink.Here(3u64));
+  let dropped = client.send(&amp;uni lp, getAt(port, "/cancelled", Intent.Visible), Sink.Here(4u64));
+  client.send(&amp;uni lp, getAt(port, "/urgent", Intent.Urgent), Sink.Here(5u64));
   client.cancel(&amp;mut lp, dropped);
 
   // Each fetch's events, as they come
@@ -1215,10 +999,10 @@ fn main() {
   var finals = 0u32;
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while finals &lt; 5u32 &amp;&amp; Instant.now() &lt; giveUp {
-    client.poll(&amp;mut lp, giveUp, &amp;mut events);
+    client.poll(&amp;uni lp, giveUp, &amp;uni events);
     var k = 0usize;
     while k &lt; events.len() {
-      let e = &amp;mut events[k];
+      let e = &amp;uni events[k];
       k = k + 1usize;
       printUInt(e.token);
       printStr(" ");
@@ -1237,7 +1021,7 @@ fn main() {
     }
     events.clear();
   }
-  client.abortAll(&amp;mut lp);
+  client.abortAll(&amp;uni lp);
   stop.store(true);
   server.join();
 }
@@ -1349,7 +1133,7 @@ struct TlsMaker {
 match tls.Server.make(tls.ServerConfig.make(&amp;certFile, &amp;keyFile)) {
   case let Ok(tlsServer) {
     let maker = Uni[TlsMaker](TlsMaker(tlsServer));
-    match drv.listenWith(&amp;mut lp, SocketAddr.localhost(0u16), maker, httpconn.Sink.Here(100u64)) {
+    match drv.listenWith(&amp;uni lp, SocketAddr.localhost(0u16), maker, httpconn.Sink.Here(100u64)) {
       ...
     }
   }
@@ -1377,7 +1161,7 @@ fn main() {
   trusting.tlsConfig.offline = true;
   var lp = Loop.mustMake();
   var client = httpclient.Client.make(trusting);
-  let ok = client.fetchWhole(&amp;mut lp, httpclient.Request.get(address.view()), 4096usize);
+  let ok = client.fetchWhole(&amp;uni lp, httpclient.Request.get(address.view()), 4096usize);
   printStr(if ok.isOk() {"trusting client: "} else {"trusting client failed: "});
   printUInt(u64.from(ok.status));
   printStr(" ");
@@ -1389,15 +1173,15 @@ fn main() {
   asking.tlsConfig.offline = true;
   var lp2 = Loop.mustMake();
   var client2 = httpclient.Client.make(asking);
-  let refused = client2.fetchWhole(&amp;mut lp2, httpclient.Request.get(address.view()), 4096usize);
+  let refused = client2.fetchWhole(&amp;uni lp2, httpclient.Request.get(address.view()), 4096usize);
   printStr("asking the OS: ");
   print <- toDebug(&amp;refused.outcome);
   printStr(", ");
   print <- refused.failure;
   printStr("\n");
 
-  client.abortAll(&amp;mut lp);
-  client2.abortAll(&amp;mut lp2);
+  client.abortAll(&amp;uni lp);
+  client2.abortAll(&amp;uni lp2);
   stop.store(true);
   server.join();
 }
@@ -1628,6 +1412,7 @@ tls: certificate name mismatch: hostname mismatch (OpenSSL's verify result 62)
 		client's bookkeeping blocks made and not yet freed, which a leak check reads: 0 at rest).</p>
 
 	<h2>Comes back in</h2>
+>>>>>>> origin/master
 	<ul>
 		<li><a href="library.html">The Standard Library</a> &mdash; the catalogue of packages.</li>
 		<li><a href="conc-io.html#await-io-http">I/O from an actor</a> &mdash; HTTP an actor awaits.</li>

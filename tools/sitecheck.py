@@ -26,6 +26,9 @@ Writes the report (default sitecheck-report.md). Exit 0 whatever the failures (i
 """
 import argparse, html, os, re, subprocess, sys, tempfile, shutil
 from concurrent.futures import ThreadPoolExecutor
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _run import SHORT, run as run_limited  # noqa: E402
+CONEC_LIMIT = 120  # conec --check of a few lines: under a second alone; gate machines run several times slower
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRE = re.compile(r'<pre(\s[^>]*)?>(.*?)</pre>', re.S)
@@ -125,10 +128,10 @@ def run_check(conec, src, mod, env):
         with open(p, 'w', encoding='utf8', newline='\n') as f:
             f.write(src)
         try:
-            r = subprocess.run([conec, '--check', mod + '.cone'], cwd=d, env=env, capture_output=True, text=True,
-                               encoding='utf8', errors='replace', timeout=30, stdin=subprocess.DEVNULL)
+            r = run_limited([conec, '--check', mod + '.cone'], CONEC_LIMIT, cwd=d, env=env, capture_output=True, text=True,
+                            encoding='utf8', errors='replace', stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            return 1, 'Error 0: conec --check did not finish in 30 s (a hang: compiler bug?)\n\n --> \n --- x:1:'
+            return 1, 'Error 0: conec --check did not finish in 120 s (a hang: compiler bug?)\n\n --> \n --- x:1:'
         return r.returncode, (r.stdout or '') + (r.stderr or '')
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -188,7 +191,8 @@ def find_conec(arg):
               os.path.join(ROOT, 'build', 'x64-release', 'conec')]:
         if c and os.path.exists(c):
             return os.path.abspath(c)
-    g = subprocess.run(['git', '-C', ROOT, 'rev-parse', '--git-common-dir'], capture_output=True, text=True).stdout.strip()
+    g = run_limited(['git', '-C', ROOT, 'rev-parse', '--git-common-dir'], SHORT, capture_output=True,
+                    text=True).stdout.strip()
     if g:
         top = os.path.dirname(os.path.abspath(os.path.join(ROOT, g)))
         for n in ('conec.exe', 'conec'):

@@ -33,9 +33,13 @@ const SPIN_LIMIT = 40000u32;   // looks at the generation before a worker parks
 const MIN_PARALLEL = 384usize;
 
 struct WorkerArg is Sendable {
+  /// The workers' shared control words.
   pub ctl: *u64;
+  /// The substep the workers read.
   pub view: *StepView;
+  /// This worker's number.
   pub id: u32;
+  /// The number of threads in all.
   pub count: u32;
 }
 
@@ -75,18 +79,22 @@ fn workerMain(a: WorkerArg) i32 {
   0i32
 }
 
+/// A small pool of threads that share the constraint batches of a step.
+///
+/// Make one with [`Workers.make`] and pass it to [`SoftBody.stepPool`]; a body that is small runs on the stepping thread alone. Stop the threads with its `stop`.
 pub struct Workers {
   ctl: List[u64];
   view: List[StepView];
   handles: List[thread.Thread[i32]];   // the workers: joined by stop() and final, so none outlives ctl and view
-  pub count: u32;           // threads in all, the stepping thread included
+  /// Threads in all, the stepping thread included.
+  pub count: u32;
 
-  // No workers: every region runs on the stepping thread
+  /// No workers: every region runs on the stepping thread.
   pub fn none() Workers {
     Workers(List[u64](), List[StepView](), List[thread.Thread[i32]](), 1u32)
   }
 
-  // 'count' threads in all (this one and count - 1 more). 1 is none.
+  /// 'count' threads in all (this one and count - 1 more). 1 is none.
   pub fn make(count: u32) Workers {
     var w = Workers.none();
     if count < 2u32 { return w; }
@@ -106,11 +114,12 @@ pub struct Workers {
     w
   }
 
+  /// Whether there is more than one thread.
   pub fn isParallel(self: &) bool {count > 1u32}
 
-  // Run a loop over [lo, hi) of 'view': this thread's slice, and the others' by
-  // the workers; returns when all are done
-  pub fn run(self: &mut, view: &StepView, kind: u32, lo: usize, hi: usize) {
+  /// Run a loop over [lo, hi) of 'view': this thread's slice, and the others' by
+  /// the workers; returns when all are done.
+  pub fn run(self: &uni, view: &StepView, kind: u32, lo: usize, hi: usize) {
     if count < 2u32 || hi - lo < MIN_PARALLEL {
       runRegion(view, kind, lo, hi);
       return;
@@ -133,9 +142,9 @@ pub struct Workers {
     while mem.atomicLoad[u64](ctl + W_DONE, MemOrder.SeqCst) < want { }
   }
 
-  // Tell the workers to leave, and wait until each has: when this returns no thread touches the pool's memory,
-  // and 'count' is 1, so the regions after it run on this thread alone. Stopping twice is harmless.
-  pub fn stop(self: &mut) {
+  /// Tell the workers to leave, and wait until each has: when this returns no thread touches the pool's memory,
+  /// and 'count' is 1, so the regions after it run on this thread alone. Stopping twice is harmless.
+  pub fn stop(self: &uni) {
     if count < 2u32 { return; }
     let ctl = ctl.viewMut() as *u64;
     mem.atomicStore[u64](ctl + W_STOP, 1u64, MemOrder.SeqCst);

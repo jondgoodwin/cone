@@ -1,0 +1,266 @@
+// The whole-group paths of base64 and hex (a block of text made at a time on
+// the stack; four digits or a pair of digits read by table) must say what the
+// plain rules say. This test holds them to a model written here from the
+// alphabet's ranges: every length across the block sizes (the encoder's 1024
+// characters, the decoder's 768 and 512 bytes), every byte value as every
+// character of a group at the start, in the middle and near the end of a text
+// long enough to be on the fast path, and a fault after a long clean run.
+
+mod fastpaths;
+
+import testing use *;
+import collections use *;
+import binarytext;
+
+fn lcgBytes(n: usize, seed: u32) List[u8] {
+  var out = List[u8]();
+  var x = seed;
+  var i = 0usize;
+  while i < n {
+    x = x * 1664525u32 + 1013904223u32;
+    out.push(u8.from(x >> 24u32));
+    i = i + 1usize;
+  }
+  out
+}
+
+// -------- the model: the alphabets written as ranges --------
+
+fn modelChar(v: u32, urlSafe: bool) u8 {
+  if v < 26u32 { return 'A' + u8.from(v); }
+  if v < 52u32 { return 'a' + u8.from(v - 26u32); }
+  if v < 62u32 { return '0' + u8.from(v - 52u32); }
+  if v == 62u32 { return if urlSafe { '-' } else { '+' }; }
+  if urlSafe { '_' } else { '/' }
+}
+
+// The model's base64 text of data
+fn modelBase64(data: &Array[u8], urlSafe: bool, padded: bool) String {
+  var s = String();
+  var i = 0usize;
+  while i < data.len {
+    let left = data.len - i;
+    var v = u32.from(data[i]) << 16u32;
+    if left >= 2usize { v = v | (u32.from(data[i + 1usize]) << 8u32); }
+    if left >= 3usize { v = v | u32.from(data[i + 2usize]); }
+    s.appendByte(modelChar((v >> 18u32) & 63u32, urlSafe));
+    s.appendByte(modelChar((v >> 12u32) & 63u32, urlSafe));
+    if left >= 2usize { s.appendByte(modelChar((v >> 6u32) & 63u32, urlSafe)); } else if padded { s.appendByte('='); }
+    if left >= 3usize { s.appendByte(modelChar(v & 63u32, urlSafe)); } else if padded { s.appendByte('='); }
+    i = i + 3usize;
+  }
+  s
+}
+
+fn modelHex(data: &Array[u8], upper: bool) String {
+  var s = String();
+  var i = 0usize;
+  while i < data.len {
+    var k = 0u32;
+    while k < 2u32 {
+      let n = (u32.from(data[i]) >> (4u32 - 4u32 * k)) & 15u32;
+      if n < 10u32 { s.appendByte('0' + u8.from(n)); }
+      else if upper { s.appendByte('A' + u8.from(n - 10u32)); }
+      else { s.appendByte('a' + u8.from(n - 10u32)); }
+      k = k + 1u32;
+    }
+    i = i + 1usize;
+  }
+  s
+}
+
+// Whether c is a digit of the standard base64 alphabet (not '=')
+fn isStdDigit(c: u8, urlSafe: bool) bool {
+  if c >= 'A' && c <= 'Z' { return true; }
+  if c >= 'a' && c <= 'z' { return true; }
+  if c >= '0' && c <= '9' { return true; }
+  if urlSafe { return c == '-' || c == '_'; }
+  c == '+' || c == '/'
+}
+
+fn isHexDigit(c: u8) bool {
+  (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+fn label(what: &str, n: usize) String {
+  var s = String.from(what);
+  s.append(" (length ");
+  s.appendUInt(u64.from(n));
+  s.append(")");
+  s
+}
+
+// -------- lengths --------
+
+fn lengths() List[usize] {
+  var l = List[usize]();
+  var n = 0usize;
+  while n <= 40usize { l.push(n); n = n + 1usize; }
+  // Around the encoder's block (768 bytes of data), the decoder's (768 bytes out, 1024 text) and hex's
+  // (512 bytes)
+  var base = 510usize;
+  while base <= 3080usize {
+    var d = 0usize;
+    while d < 6usize { l.push(base + d); d = d + 1usize; }
+    base = base + 256usize;
+  }
+  l.push(100000usize);
+  l
+}
+
+fn checkLengths() {
+  let ls = lengths();
+  var i = 0usize;
+  while i < ls.len() {
+    let n = *ls[i];
+    let data = lcgBytes(n, u32.from(n) + 7u32);
+    let d: &Array[u8] = data.view();
+
+    let std = binarytext.encodeBase64(d);
+    expectStr(std.view(), modelBase64(d, false, true).view(), label("base64 standard text", n).view());
+    let url = binarytext.encodeBase64Url(d);
+    expectStr(url.view(), modelBase64(d, true, true).view(), label("base64 url text", n).view());
+    let plain = binarytext.encodeBase64With(d, &binarytext.Base64Format.urlSafeUnpadded());
+    expectStr(plain.view(), modelBase64(d, true, false).view(), label("base64 url unpadded text", n).view());
+
+    match binarytext.decodeBase64(std.view()) {
+      case let Ok(b) { expectStr(b.view(), d, label("base64 standard round trip", n).view()); }
+      case is Err { expect(false, label("base64 standard text refused", n).view()); }
+    }
+    match binarytext.decodeBase64With(plain.view(), &binarytext.Base64Format.urlSafeUnpadded()) {
+      case let Ok(b) { expectStr(b.view(), d, label("base64 url unpadded round trip", n).view()); }
+      case is Err { expect(false, label("base64 url unpadded text refused", n).view()); }
+    }
+
+    let h = binarytext.encodeHex(d);
+    expectStr(h.view(), modelHex(d, false).view(), label("hex text", n).view());
+    let hu = binarytext.encodeHexUpper(d);
+    expectStr(hu.view(), modelHex(d, true).view(), label("hex upper text", n).view());
+    match binarytext.decodeHex(hu.view()) {
+      case let Ok(b) { expectStr(b.view(), d, label("hex round trip", n).view()); }
+      case is Err { expect(false, label("hex text refused", n).view()); }
+    }
+    i = i + 1usize;
+  }
+}
+
+// -------- every byte value in a long text --------
+
+fn checkBase64Bytes(urlSafe: bool) {
+  let data = lcgBytes(900usize, 31u32);
+  let d: &Array[u8] = data.view();
+  let good = modelBase64(d, urlSafe, true);
+  var fmt = binarytext.Base64Format.standard();
+  if urlSafe { fmt = binarytext.Base64Format.urlSafe(); }
+  // Text of 1200 characters, no padding: the group at 0, one in the middle, and the last
+  var offsets = List[usize]();
+  offsets.push(0usize); offsets.push(1usize); offsets.push(2usize); offsets.push(3usize);
+  offsets.push(1020usize); offsets.push(1023usize); offsets.push(1024usize);
+  offsets.push(1196usize); offsets.push(1197usize); offsets.push(1198usize); offsets.push(1199usize);
+  var oi = 0usize;
+  while oi < offsets.len() {
+    let at = *offsets[oi];
+    var c = 0u32;
+    while c < 256u32 {
+      let b = u8.from(c);
+      var text = List[u8]();
+      text.appendSlice(good.view());
+      *&uni text[at] = b;
+      match binarytext.decodeBase64With(text.view(), &fmt) {
+        case let Ok(out) {
+          expect(isStdDigit(b, urlSafe) || (b == '=' && at >= 1198usize), "a byte accepted is a digit of the alphabet (or the padding of the last group)");
+          if b != '=' { expectUInt(u64.from(out.len()), 900u64, "the length of what was decoded"); }
+        }
+        case let Err(e) {
+          expect(!isStdDigit(b, urlSafe), "a digit of the alphabet is refused");
+          if b != '=' {
+            expectUInt(u64.from(e.offset), u64.from(at), "the offset of a byte not in the alphabet");
+            expectUInt(u64.from(e.byte), u64.from(b), "the byte of a byte not in the alphabet");
+          }
+        }
+      }
+      c = c + 1u32;
+    }
+    oi = oi + 1usize;
+  }
+}
+
+fn checkHexBytes() {
+  let data = lcgBytes(500usize, 77u32);
+  let good = modelHex(data.view(), false);
+  let ats = [0usize, 1usize, 2usize, 3usize, 500usize, 501usize, 998usize, 999usize];
+  var oi = 0usize;
+  while oi < 8usize {
+    let at = ats[oi];
+    var c = 0u32;
+    while c < 256u32 {
+      let b = u8.from(c);
+      var text = List[u8]();
+      text.appendSlice(good.view());
+      *&uni text[at] = b;
+      match binarytext.decodeHex(text.view()) {
+        case let Ok(out) {
+          expect(isHexDigit(b), "a byte accepted is a hex digit");
+          expectUInt(u64.from(out.len()), 500u64, "the length of what was decoded");
+        }
+        case let Err(e) {
+          expect(!isHexDigit(b), "a hex digit is refused");
+          expectUInt(u64.from(e.offset), u64.from(at), "the offset of a byte that is not a hex digit");
+          expectUInt(u64.from(e.byte), u64.from(b), "the byte that is not a hex digit");
+        }
+      }
+      c = c + 1u32;
+    }
+    oi = oi + 1usize;
+  }
+}
+
+// -------- a fault after a clean run keeps what came before --------
+
+fn checkPartial() {
+  let data = lcgBytes(2400usize, 5u32);
+  var text = List[u8]();
+  text.appendSlice(modelBase64(data.view(), false, true).view());
+  // The bad byte is at 2000, a group's first digit, after 500 clean groups
+  *&uni text[2000usize] = '*';
+  var dec = binarytext.Base64Decoder.standard();
+  var out = List[u8]();
+  match dec.update(text.view(), &uni out) {
+    case is Ok { expect(false, "a bad byte after a long run was accepted"); }
+    case let Err(e) {
+      expectUInt(u64.from(e.offset), 2000u64, "the offset after a long clean run");
+      expectUInt(u64.from(out.len()), 1500u64, "the bytes decoded before the fault stay");
+      expectStr(out.view(), &data.view()[0usize..<1500usize], "the bytes before the fault are right");
+    }
+  }
+  // The one-shot form leaves its output as it was
+  var kept = List[u8]();
+  kept.push(9u8);
+  match binarytext.decodeBase64Into(text.view(), &binarytext.Base64Format.standard(), &uni kept) {
+    case is Ok { expect(false, "a bad byte after a long run was accepted (kept)"); }
+    case is Err { expectUInt(u64.from(kept.len()), 1u64, "the output is as it was after a fault"); }
+  }
+
+  // Hex: the same, the fault in the second digit of a pair
+  var hex = List[u8]();
+  hex.appendSlice(modelHex(data.view(), false).view());
+  *&uni hex[2001usize] = 'g';
+  var hd = binarytext.HexDecoder.strict();
+  var hout = List[u8]();
+  match hd.update(hex.view(), &uni hout) {
+    case is Ok { expect(false, "a bad hex byte after a long run was accepted"); }
+    case let Err(e) {
+      expectUInt(u64.from(e.offset), 2001u64, "the hex offset after a long clean run");
+      expectUInt(u64.from(hout.len()), 1000u64, "the hex bytes decoded before the fault stay");
+    }
+  }
+}
+
+fn main() i32 {
+  checkLengths();
+  checkBase64Bytes(false);
+  checkBase64Bytes(true);
+  checkHexBytes();
+  checkPartial();
+  done()
+}

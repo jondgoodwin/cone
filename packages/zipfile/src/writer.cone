@@ -31,6 +31,8 @@ fn versionNeeded(method: u16) u32 {
   if method == methodZstd() { 63u32 } else if method == methodDeflate() { 20u32 } else { 10u32 }
 }
 
+/// An archive being written in memory: add entries whole, then take the bytes with `bytes`,
+/// `pull` or `saveTo`.
 pub struct ZipWriter {
   // Bytes made and not yet dropped; those before 'outPos' have been pulled
   out: List[u8];
@@ -46,55 +48,58 @@ pub struct ZipWriter {
   comment: String;
   finished: bool;
 
-  // An archive with nothing in it yet
+  /// An archive with nothing in it yet
   pub fn make() ZipWriter {
     ZipWriter(List[u8](), 0usize, 0u64, List[u8](), 0u64, Set[String](), deflate.Crc32.make(), false,
       String(), false)
   }
 
-  // The archive comment (at most 65535 bytes); say it before 'finish'. False if it is too long.
+  /// The archive comment (at most 65535 bytes); say it before `finish`. False if it is too long.
   pub fn setComment(self: &uni, text: &str) bool {
     if text.len() > 65535usize || finished { return false; }
     comment = String.from(text);
     true
   }
 
-  // With 'true', every entry and the end are written with zip64 records, whatever their sizes (this is
-  // how the zip64 readers are tested). With 'false', the default, zip64 is used where a size, an offset
-  // or the entry count needs it, and for an entry whose options ask for it.
+  /// With `true`, every entry and the end are written with zip64 records, whatever their sizes (this is
+  /// how the zip64 readers are tested). With `false`, the default, zip64 is used where a size, an offset
+  /// or the entry count needs it, and for an entry whose options ask for it.
   pub fn setZip64(self: &uni, always: bool) { always64 = always; }
 
-  // How many entries so far
+  /// How many entries so far
   pub fn count(self: &) u64 { added }
 
-  // Whether 'finish' has been called
+  /// Whether `finish` has been called
   pub fn isFinished(self: &) bool { finished }
 
-  // Adds an entry: a name ('/' between folders; written as given, so a name that extraction would
-  // refuse is written all the same), its data, and how to write it. A name already added is refused
-  // (BadArgument), as are one that is empty or over 65535 bytes. Non-ASCII names are written as
-  // UTF-8 with flag bit 11 set.
+  /// Adds an entry: a name (`/` between folders; written as given, so a name that extraction would
+  /// refuse is written all the same), its data, and how to write it.
+  ///
+  /// A name already added is refused
+  /// (BadArgument), as are one that is empty or over 65535 bytes. Non-ASCII names are written as
+  /// UTF-8 with flag bit 11 set.
   pub fn add(self: &uni, name: &str, data: &Array[u8], opts: &EntryOptions) Result[void, ZipError] {
     self.addEntry(name, data, opts, false)
   }
 
-  // Adds a folder entry (the name gets its '/' if it lacks one)
+  /// Adds a folder entry (the name gets its `/` if it lacks one)
   pub fn addDir(self: &uni, name: &str, opts: &EntryOptions) Result[void, ZipError] {
     var n = String.from(name);
     if !n.endsWith("/") { n.append("/"); }
     self.addEntry(n.view(), "", opts, true)
   }
 
-  // Adds the file at 'path' under 'name'. Its modification time is not read; set 'opts.modified'.
+  /// Adds the file at `path` under `name`. Its modification time is not read; set `opts.modified`.
   pub fn addFile(self: &uni, name: &str, path: &Path, opts: &EntryOptions) Result[void, ZipError] {
     let m = fs.mapFile(path)?;
     self.addEntry(name, m.view(), opts, false)
   }
 
-  // Adds a folder and everything below it: a folder entry for each folder, a file entry for each
-  // file, in name order, each named 'prefix' then its path below 'root' ('prefix' "" or ending in '/').
-  // The files' modification times are the files' own. Links are skipped. The folder 'root' itself gets
-  // no entry.
+  /// Adds a folder and everything below it: a folder entry for each folder, a file entry for each
+  /// file, in name order, each named `prefix` then its path below `root` (`prefix` "" or ending in `/`).
+  ///
+  /// The files' modification times are the files' own. Links are skipped. The folder `root` itself gets
+  /// no entry.
   pub fn addTree(self: &uni, root: &Path, prefix: &str, opts: &EntryOptions) Result[void, ZipError] {
     let listed = fs.readDir(root)?;
     var k = 0usize;
@@ -229,8 +234,8 @@ pub struct ZipWriter {
     Ok[void, ZipError](nil)
   }
 
-  // Ends the archive: the central directory and the end records (zip64 ones when the count, a size or
-  // an offset needs them, or always if 'setZip64(true)'). Nothing can be added after. Pull the rest.
+  /// Ends the archive: the central directory and the end records (zip64 ones when the count, a size or
+  /// an offset needs them, or always if `setZip64(true)`). Nothing can be added after. Pull the rest.
   pub fn finish(self: &uni) Result[void, ZipError] {
     if finished {
       return refusal[void](ErrorKind.BadArgument, 0u64, "the archive is already finished");
@@ -273,11 +278,13 @@ pub struct ZipWriter {
     Ok[void, ZipError](nil)
   }
 
-  // Appends at most 'max' of the bytes made since the last pull to 'dst', and no more than 'dst' has room
-  // for: each byte is copied once, from the writer's own bytes into the buffer. NeedInput: all pulled, add
-  // another entry or 'finish'. MoreOutput: pull again, into a buffer with room. Done: finished, and every
-  // byte pulled.
-  pub fn pull(self: &mut, dst: &mut IoBuf, max: usize) Status {
+  /// Appends at most `max` of the bytes made since the last pull to `dst`, and no more than `dst` has room
+  /// for: each byte is copied once, from the writer's own bytes into the buffer.
+  ///
+  /// NeedInput: all pulled, add
+  /// another entry or `finish`. MoreOutput: pull again, into a buffer with room. Done: finished, and every
+  /// byte pulled.
+  pub fn pull(self: &uni, dst: &uni IoBuf, max: usize) Status {
     let avail = out.len() - outPos;
     var n = if avail < max { avail } else { max };
     if dst.room() < n { n = dst.room(); }
@@ -289,7 +296,7 @@ pub struct ZipWriter {
   }
 
   // Drops what is pulled when it is at least as much as what is left; the status after a pull
-  fn settle(self: &mut) Status {
+  fn settle(self: &uni) Status {
     let left = out.len() - outPos;
     if outPos > 0usize && outPos >= left {
       if left == 0usize {
@@ -306,7 +313,7 @@ pub struct ZipWriter {
     if out.len() > outPos { Status.MoreOutput } else if finished { Status.Done } else { Status.NeedInput }
   }
 
-  // Finishes the archive and answers all of its bytes
+  /// Finishes the archive and answers all of its bytes
   pub fn bytes(self: &uni) Result[List[u8], ZipError] {
     if !finished {
       self.finish()?;
@@ -319,7 +326,7 @@ pub struct ZipWriter {
     Ok[List[u8], ZipError](all)
   }
 
-  // Finishes the archive and writes it to the file 'path' (made, or replaced), a megabyte at a time
+  /// Finishes the archive and writes it to the file `path` (made, or replaced), a megabyte at a time
   pub fn saveTo(self: &uni, path: &Path) Result[void, ZipError] {
     if !finished {
       self.finish()?;

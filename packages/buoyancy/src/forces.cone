@@ -27,24 +27,41 @@
 // is damped by the water it pushes through. Slamming (the impact force of a flat hull falling onto the
 // surface, Kerner's third term) is not modelled.
 
+/// What the water is like: its density, viscosity, current and how hard it drags a hull.
+///
+/// Start from [`WaterProps.sea`] or [`WaterProps.freshWater`] and change the fields you want.
 pub struct WaterProps {
-  pub density: f32;           // kg/m^3 (seawater 1025)
-  pub gravity: f32;           // m/s^2
-  pub viscosity: f32;         // kinematic, m^2/s (seawater 1.19e-6)
-  pub current: Vec3;          // the water's own velocity, m/s
-  pub pressureDrag1: f32;     // N/m^2: Kerner's C_PD1, C_PD2 and the cosine's exponent f_P
+  /// The water's density, in kg/m^3 (seawater is 1025).
+  pub density: f32;
+  /// The pull of gravity, in m/s^2.
+  pub gravity: f32;
+  /// The water's kinematic viscosity, in m^2/s (seawater is 1.19e-6).
+  pub viscosity: f32;
+  /// The water's own velocity, in m/s: a constant current.
+  pub current: Vec3;
+  /// How strongly a face turned into the flow is pushed back, in N/m^2 (Kerner's C_PD1, the part that grows with speed).
+  pub pressureDrag1: f32;
+  /// How strongly a face turned into the flow is pushed back, in N/m^2 (Kerner's C_PD2, the part that grows with speed squared).
   pub pressureDrag2: f32;
+  /// How fast the push on a face falls as it turns away from the flow (Kerner's exponent f_P of the cosine).
   pub pressureFalloff: f32;
-  pub suctionDrag1: f32;      // C_SD1, C_SD2, f_S
+  /// How strongly a face turned away from the flow is pulled back (Kerner's C_SD1, the part that grows with speed).
+  pub suctionDrag1: f32;
+  /// How strongly a face turned away from the flow is pulled back (Kerner's C_SD2, the part that grows with speed squared).
   pub suctionDrag2: f32;
+  /// How fast the pull on a face falls as it turns toward the flow (Kerner's exponent f_S of the cosine).
   pub suctionFalloff: f32;
-  pub referenceSpeed: f32;    // vref, m/s
-  pub dragScale: f32;         // multiplies every drag force: 0 is frictionless water, 1 as modelled
+  /// The speed the drag coefficients are given at, in m/s (Kerner's vref).
+  pub referenceSpeed: f32;
+  /// A multiplier on every drag force: 0 is frictionless water, 1 is the drag as modelled.
+  pub dragScale: f32;
 
+  /// Seawater: density 1025 kg/m^3, gravity 9.81 m/s^2, no current, drag as modelled.
   pub fn sea() WaterProps {
     WaterProps(1025., 9.81, 0.00000119, Vec3(0., 0., 0.), 150., 150., 0.5, 100., 100., 0.5, 1., 1.)
   }
 
+  /// Fresh water: as [`WaterProps.sea`], with density 998 kg/m^3 and viscosity 1e-6 m^2/s.
   pub fn freshWater() WaterProps {
     var w = WaterProps.sea();
     w.density = 998.;
@@ -53,19 +70,27 @@ pub struct WaterProps {
   }
 }
 
-// What the water does to a hull
+/// What the water does to a hull: the force, the torque, and the parts they are made of.
 pub struct HullForces {
-  pub force: Vec3;            // newtons, total
-  pub torque: Vec3;           // N m about the centre of mass given
-  pub buoyancy: Vec3;         // the hydrostatic part of the force alone
-  pub drag: Vec3;             // the viscous and pressure drag alone
-  pub volume: f32;            // the submerged volume the pressure implies: buoyancy.y / (rho g)
-  pub wetted: f32;            // submerged surface area, m^2
+  /// The total force of the water, in newtons.
+  pub force: Vec3;
+  /// The total torque of the water, in N m, about the centre of mass given.
+  pub torque: Vec3;
+  /// The hydrostatic part of the force alone.
+  pub buoyancy: Vec3;
+  /// The viscous and pressure drag alone.
+  pub drag: Vec3;
+  /// The submerged volume, in m^3, that the buoyancy implies.
+  pub volume: f32;
+  /// The submerged surface area, in m^2.
+  pub wetted: f32;
 }
 
-// The forces on 'hull' placed at 'pos' with orientation 'rot' (its local points to the world's), moving
-// at 'linVel' and spinning at 'angVel' about the world point 'com', in water whose surface height at
-// (x, z) is 'water(x, z)'. Torques are about 'com'.
+/// Works out the forces of the water on a hull, hydrostatic and drag.
+///
+/// The `hull` is placed at `pos` with orientation `rot` (turning its local points into the world's),
+/// moving at `linVel` and spinning at `angVel` about the world point `com`. The water's surface
+/// height at (x, z) is `water(x, z)`, and `props` says what the water is like. Torques in the answer are about `com`.
 pub fn hullForces[F: fn(x: f32, z: f32) f32](hull: &Hull, pos: Vec3, rot: Quat, linVel: Vec3, angVel: Vec3, com: Vec3,
     water: &F, props: &WaterProps) HullForces {
   let n = hull.points.len();

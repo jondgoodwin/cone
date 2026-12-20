@@ -16,74 +16,102 @@
 // and at the end logits = Wout rmsnorm(x_last, outputNorm), where Wout is the token embedding itself when the
 // model's output is tied to it. The embedding of a token is its row of the token table, decoded to f32.
 
-// What a model is made of, read from the metadata of a GGUF file by llmrun and chosen by a test for a synthetic
-// one. A query has nHeads * headDim values and a key or value nKvHeads * headDim, which need not equal 'dim'.
+/// What a model is made of, read from the metadata of a GGUF file by llmrun and chosen by a test for a synthetic
+/// one. A query has nHeads * headDim values and a key or value nKvHeads * headDim, which need not equal `dim`.
 pub struct ModelShape {
+  /// How many transformer layers.
   pub layers: usize;
+  /// The width of the hidden state.
   pub dim: usize;
+  /// The width of the feed-forward layer's inner vectors.
   pub ffDim: usize;
+  /// How many query heads.
   pub nHeads: usize;
+  /// How many key and value heads; the query heads share them in whole groups.
   pub nKvHeads: usize;
+  /// How many values a head has.
   pub headDim: usize;
+  /// How many tokens the vocabulary has.
   pub vocab: usize;
+  /// The epsilon added inside every RMSNorm.
   pub eps: f32;
+  /// The base of the rotary frequencies.
   pub ropeBase: f32;
-  // How many of a head's dimensions rotate (all of them, in Qwen3 and Llama)
+  /// How many of a head's dimensions rotate (all of them, in Qwen3 and Llama)
   pub ropeDim: usize;
-  // 0: ggml's "normal" pair order (2 i, 2 i + 1), 1: the "neox" order (i, i + ropeDim / 2): Qwen3's
+  /// 0: ggml's "normal" pair order (2 i, 2 i + 1), 1: the "neox" order (i, i + ropeDim / 2): Qwen3's
   pub ropeMode: u32;
-  // Whether each layer has the per-head RMSNorm of queries and keys (Qwen3 does, Llama does not)
+  /// Whether each layer has the per-head RMSNorm of queries and keys (Qwen3 does, Llama does not)
   pub qkNorm: bool;
-  // Whether the output matrix is the token table
+  /// Whether the output matrix is the token table
   pub tied: bool;
 
+  /// The width of a query: `nHeads * headDim`.
   pub fn qDim(self: &) usize { nHeads * headDim }
+  /// The width of a key or a value: `nKvHeads * headDim`.
   pub fn kvDim(self: &) usize { nKvHeads * headDim }
 
-  // Whether the numbers are a model this code can run: positive sizes, the heads in whole groups, a rotation that
-  // fits in a head
+  /// Whether the numbers are a model this code can run: positive sizes, the heads in whole groups, a rotation that
+  /// fits in a head
   pub fn isValid(self: &) bool {
     layers > 0usize && dim > 0usize && ffDim > 0usize && nHeads > 0usize && nKvHeads > 0usize && headDim > 0usize
       && vocab > 0usize && nHeads % nKvHeads == 0usize && ropeDim > 0usize && ropeDim % 2usize == 0usize
       && ropeDim <= headDim && ropeMode <= 1u32
   }
 
+  /// A copy of the shape.
   pub fn clone(self: &) ModelShape {
     ModelShape(layers, dim, ffDim, nHeads, nKvHeads, headDim, vocab, eps, ropeBase, ropeDim, ropeMode, qkNorm, tied)
   }
 }
 
-// One layer's weights. The norms are f32 vectors; qNorm and kNorm are empty when the model has no q/k norm.
+/// One layer's weights. The norms are f32 vectors; qNorm and kNorm are empty when the model has no q/k norm.
 pub struct LayerWeights {
+  /// The RMSNorm weights before attention, `dim` of them.
   pub attnNorm: List[f32];
+  /// The query projection.
   pub wq: QMatrix;
+  /// The key projection.
   pub wk: QMatrix;
+  /// The value projection.
   pub wv: QMatrix;
+  /// The attention output projection.
   pub wo: QMatrix;
+  /// The per-head RMSNorm weights of the queries (`headDim` of them; empty when the shape has no `qkNorm`).
   pub qNorm: List[f32];
+  /// The per-head RMSNorm weights of the keys (`headDim` of them; empty when the shape has no `qkNorm`).
   pub kNorm: List[f32];
+  /// The RMSNorm weights before the feed-forward layer, `dim` of them.
   pub ffnNorm: List[f32];
+  /// The feed-forward gate projection.
   pub wGate: QMatrix;
+  /// The feed-forward up projection.
   pub wUp: QMatrix;
+  /// The feed-forward down projection.
   pub wDown: QMatrix;
 }
 
-// All of a model's weights. 'output' has no rows when the output is tied to 'tokenEmbd'.
+/// All of a model's weights. `output` has no rows when the output is tied to `tokenEmbd`.
 pub struct ModelWeights {
+  /// What the model is made of.
   pub shape: ModelShape;
+  /// The token embedding table, one row for each token.
   pub tokenEmbd: QMatrix;
+  /// The RMSNorm weights before the output matrix, `dim` of them.
   pub outputNorm: List[f32];
+  /// The output matrix, one row for each token; it has no rows when the shape is `tied`, and the token table serves.
   pub output: QMatrix;
+  /// The layers, in order.
   pub layers: List[LayerWeights];
 
-  // The matrix the logits come from
+  /// The matrix the logits come from
   pub fn outputMatrix(self: &) &QMatrix {
     if shape.tied { return &tokenEmbd; }
     &output
   }
 
-  // The same weights read as another shape (a test changes one field, the rotation order or whether there is a
-  // q/k norm, to see what the logits do)
+  /// The same weights read as another shape (a test changes one field, the rotation order or whether there is a
+  /// q/k norm, to see what the logits do)
   pub fn withShape(self: &, other: ModelShape) ModelWeights {
     var copies = List[LayerWeights].withCapacity(layers.len());
     var i = 0usize;
@@ -109,12 +137,16 @@ fn copyMatrix(m: &QMatrix) QMatrix {
   QMatrix(m.qtype, m.rows, m.cols, copyList(&m.bytes))
 }
 
-// The keys and values of the positions so far, for every layer: [position][kvHead][d] f32s, room for maxSeq
+/// The keys and values of the positions so far, for every layer: [position][kvHead][d] f32s, room for maxSeq
 pub struct RefCache {
+  /// The keys of every layer, `[position][kvHead][d]` f32s.
   pub k: List[List[f32]];
+  /// The values of every layer, laid out as the keys are.
   pub v: List[List[f32]];
+  /// How many positions the cache has room for.
   pub maxSeq: usize;
 
+  /// A cache of zeros with room for `maxSeq` positions of every layer of the shape.
   pub fn make(shape: &ModelShape, maxSeq: usize) RefCache {
     var k = List[List[f32]].withCapacity(shape.layers);
     var v = List[List[f32]].withCapacity(shape.layers);
@@ -128,12 +160,12 @@ pub struct RefCache {
   }
 }
 
-// The scale attention multiplies q . k by: 1 / sqrt(headDim), as an f32
+/// The scale attention multiplies q . k by: 1 / sqrt(headDim), as an f32
 pub fn attentionScale(headDim: usize) f32 {
   f32.from(1.0 / libc.sqrt(f64.from(headDim)))
 }
 
-// The embedding of one token: its row of the table
+/// The embedding of one token: its row of the table
 pub fn embedCpu(m: &ModelWeights, token: u32, out: &uni Array[f32], at: usize) bool {
   if usize.from(token) >= m.tokenEmbd.rows || out.len < at + m.tokenEmbd.cols { return false; }
   let row = m.tokenEmbd.row(usize.from(token));
@@ -142,9 +174,9 @@ pub fn embedCpu(m: &ModelWeights, token: u32, out: &uni Array[f32], at: usize) b
   true
 }
 
-// Run 'tokens' (at positions pos0 ..) through the model, appending their keys and values to the cache, and answer
-// the logits of the LAST token (vocab f32s). Empty if the tokens do not fit (an id outside the vocabulary,
-// positions past the cache's room, a model that is not valid).
+/// Run `tokens` (at positions pos0 ..) through the model, appending their keys and values to the cache, and answer
+/// the logits of the LAST token (vocab f32s). Empty if the tokens do not fit (an id outside the vocabulary,
+/// positions past the cache's room, a model that is not valid).
 pub fn forwardCpu(m: &ModelWeights, cache: &uni RefCache, tokens: &Array[u32], pos0: usize) List[f32] {
   let s = &m.shape;
   let n = tokens.len;
@@ -231,12 +263,16 @@ fn copyFloats(src: &Array[f32], dst: &uni Array[f32], n: usize) {
 
 // ---- A synthetic model: seeded random weights of chosen types ----
 
-// The weight types of a synthetic model. Layers alternate the way Q4_K_M files do: even layers use 'main' for
-// every matrix; odd layers use 'alt' for the value and the down projections.
+/// The weight types of a synthetic model. Layers alternate the way Q4_K_M files do: even layers use `main` for
+/// every matrix; odd layers use `alt` for the value and the down projections.
 pub struct ModelTypes {
+  /// The weight type of most matrices.
   pub main: u32;
+  /// The weight type of the value and down projections in odd layers.
   pub alt: u32;
+  /// The weight type of the output matrix.
   pub output: u32;
+  /// The weight type of the token embedding table.
   pub embd: u32;
 }
 
@@ -273,8 +309,8 @@ fn matrixOrEmpty(rng: &uni Rng, qtype: u32, rows: usize, cols: usize) QMatrix {
   }
 }
 
-// Random weights of the shape and types; a matrix whose type does not divide its columns comes out with no rows,
-// which 'isValidWeights' reports.
+/// Random weights of the shape and types; a matrix whose type does not divide its columns comes out with no rows,
+/// which `isValidWeights` reports.
 pub fn syntheticModel(rng: &uni Rng, shape: &ModelShape, types: &ModelTypes) ModelWeights {
   var layers = List[LayerWeights].withCapacity(shape.layers);
   var l = 0usize;
@@ -308,8 +344,8 @@ pub fn syntheticModel(rng: &uni Rng, shape: &ModelShape, types: &ModelTypes) Mod
   ModelWeights(shape.clone(), tokenEmbd, outputNorm, output, layers)
 }
 
-// Whether every matrix of the model has the rows its shape says (a synthetic model whose types did not divide
-// its columns does not)
+/// Whether every matrix of the model has the rows its shape says (a synthetic model whose types did not divide
+/// its columns does not)
 pub fn isValidWeights(m: &ModelWeights) bool {
   let s = &m.shape;
   if !s.isValid() || m.layers.len() != s.layers { return false; }

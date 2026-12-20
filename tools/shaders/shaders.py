@@ -88,6 +88,8 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+from _run import LONG, run as run_limited  # noqa: E402
 DEFAULT_ROOT = REPO / "packages"
 SLANGC_ARGS = ["-target", "spirv", "-profile", "spirv_1_5",
                "-matrix-layout-column-major", "-fvk-use-entrypoint-name"]
@@ -185,8 +187,8 @@ def workgroup_problems(slang: Path) -> list[str]:
 def compile_slang(slangc: Path, slang: Path, spv: Path) -> None:
     extra = [a for line in EXTRA.findall(lf_bytes(slang).decode("utf-8")) for a in line.split()]
     includes = [a for d in module_dirs() for a in ("-I", str(d))]
-    result = subprocess.run([str(slangc), str(slang), *SLANGC_ARGS, *extra, *includes, "-o", str(spv)],
-                            capture_output=True, text=True)
+    result = run_limited([str(slangc), str(slang), *SLANGC_ARGS, *extra, *includes, "-o", str(spv)], LONG,
+                         capture_output=True, text=True)
     if result.returncode != 0 or not spv.is_file():
         raise ShaderError(f"slangc failed on {shown(slang)}:\n{result.stdout}{result.stderr}")
 

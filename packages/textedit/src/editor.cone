@@ -5,10 +5,10 @@
 // DrawList that the node shows. A frame is:
 //
 //   input events pushed into the Ui   (pointerMove, pointerDown, keyDown, textInput, wheel ...)
-//   layout(&mut ui, &mut measure)     the node gets its size
-//   ed.pump(&mut ui)                  the events queued for the node are applied to the Doc
-//   ed.refresh(&mut ui, &mut measure, &tokenizer)   the draw list, only if anything changed
-//   drawUi(&ui, &mut list)            the renderer's list, with the editor at its place in the tree
+//   layout(&uni ui, &uni measure)     the node gets its size
+//   ed.pump(&uni ui, &uni measure, tokenizer)       the events queued for the node are applied to the Doc
+//   ed.refresh(&uni ui, &uni measure, tokenizer)    the draw list, only if anything changed
+//   drawUi(&ui, &uni list)          the renderer's list, with the editor at its place in the tree
 //
 // WHAT IS DRAWN, for the lines in view only: the background, the current line, selections (one
 // rectangle a line), the bracket pair beside the caret, the text as one DC_TEXT per token run in its
@@ -32,55 +32,96 @@
 // and 'needsClipboard' says a paste is waiting: the host copies between this and the system clipboard
 // (SDL's) around 'pump'. It never calls the system itself, so the package has no window dependency.
 
+/// The key code of Z, which with Ctrl undoes (with Shift, redoes).
 pub const KEY_Z = 90u32;
+/// The key code of Y, which with Ctrl redoes.
 pub const KEY_Y = 89u32;
+/// The key code of D, which with Ctrl selects the word, then the next occurrence of the selection.
 pub const KEY_D = 68u32;
+/// The key code of K, which with Ctrl and Shift deletes the caret's lines.
 pub const KEY_K = 75u32;
 
+/// How an `Editor` looks and behaves: font, sizes, gutter, colours and a few switches.
 pub struct EditorStyle {
-  pub font: u32 = 0u32;                 // the host's font id (drawn text carries it)
+  /// The host's font id (drawn text carries it).
+  pub font: u32 = 0u32;
+  /// The font size in pixels.
   pub size: f32 = 14.;
-  pub lineHeight: f32 = 0.;             // 0: 1.45 times the size
+  /// The height of a line in pixels; 0 means 1.45 times the size.
+  pub lineHeight: f32 = 0.;
+  /// Whether the font is monospaced (the default); a proportional one is measured run by run.
   pub mono: bool = true;
+  /// Whether the line-number gutter is shown.
   pub gutter: bool = true;
+  /// The padding in pixels around the text and in the gutter.
   pub pad: f32 = 8.;
+  /// The width of the scroll bar in pixels.
   pub scrollbar: f32 = 10.;
+  /// The colours.
   pub theme: SyntaxTheme;
+  /// Whether Enter indents the new line like the one before.
   pub autoIndent: bool = true;
-  pub matchLimit: usize = 20000usize;   // how far (in bytes) a bracket is looked for
+  /// How far, in bytes, a bracket's partner is looked for.
+  pub matchLimit: usize = 20000usize;
 
+  /// The default style, with the dark theme.
   pub fn make() EditorStyle {EditorStyle(font: 0u32, theme: SyntaxTheme.dark())}
 }
 
-// A piece of a line drawn in one colour (tokens, the gaps between them, each tab)
+/// A piece of a line drawn in one colour (tokens, the gaps between them, each tab)
 pub struct Run {
+  /// Byte offset of the run's first byte in the line.
   pub start: u32;
+  /// Byte offset just past the run's last byte.
   pub end: u32;
+  /// The token kind, which picks the colour.
   pub kind: u32;
 }
 
-// A line prepared for drawing: its text, its runs and the x of every byte offset
+/// A line prepared for drawing: its text, its runs and the x of every byte offset
 pub struct VLine {
+  /// The line's number in the document.
   pub line: usize;
+  /// The line's text, without its line break.
   pub text: String;
+  /// The runs that cover the line, in order.
   pub runs: List[Run];
-  pub xs: List[f32];                    // xs[b] = x of byte offset b from the line's start; xs.len() == text.len() + 1
+  /// `xs[b]` is the x of byte offset `b` from the line's start; `xs.len() == text.len() + 1`.
+  pub xs: List[f32];
 }
 
+/// A code editor widget: a `Doc` shown and driven through one hosted node of a uilayout `Ui`.
+///
+/// Make it with `Editor.make`, feed the Ui input, then each frame call `pump` and `refresh`.
 pub struct Editor {
+  /// The document being edited.
   pub doc: Doc;
+  /// The hosted node's index in the Ui.
   pub node: usize;
+  /// How it looks; change it before the first `refresh`.
   pub style: EditorStyle;
+  /// How far the text is scrolled right, in pixels.
   pub scrollX: f32 = 0.;
+  /// How far the text is scrolled down, in pixels.
   pub scrollY: f32 = 0.;
+  /// The text of the last copy or cut, and what a paste inserts; the host moves it to and from the
+  /// system clipboard.
   pub clipboard: String;
+  /// Set after a copy or cut: the host should copy `clipboard` to the system clipboard, then set this false.
   pub clipboardWritten: bool = false;
+  /// Whether the node has keyboard focus.
   pub focused: bool = false;
-  pub caretOn: bool = true;             // the host flips this to blink
+  /// Whether the caret is drawn now; the host flips this to blink it.
+  pub caretOn: bool = true;
+  /// Whether the next `refresh` should scroll the caret into view.
   pub revealPending: bool = true;
-  pub rebuilds: u32 = 0u32;             // draw lists made (a static frame makes none)
+  /// How many draw lists have been made (a static frame makes none).
+  pub rebuilds: u32 = 0u32;
+  /// How many lines the highlighter has been run on, in all.
   pub linesTokenized: u32 = 0u32;
+  /// The offset of a bracket beside the caret, or `NOT_FOUND`.
   pub matchA: usize = 18446744073709551615usize;
+  /// The offset of that bracket's partner, or `NOT_FOUND`.
   pub matchB: usize = 18446744073709551615usize;
   startStates: List[u32];
   validUpTo: usize = 0usize;            // startStates[0 .. validUpTo] are right
@@ -102,8 +143,8 @@ pub struct Editor {
   lastCaretSig: u64 = 0u64;
   firstVisible: usize = 0usize;
 
-  // An editor in a new hosted node under 'parent', holding 'text'
-  pub fn make(ui: &mut Ui, parent: usize, text: &str) Editor {
+  /// An editor in a new hosted node under `parent`, holding `text`
+  pub fn make(ui: &uni Ui, parent: usize, text: &str) Editor {
     let node = hostedNode(ui, parent);
     var ed = Editor(doc: Doc.fromText(text), node: node, style: EditorStyle.make(), clipboard: String(),
       startStates: List[u32](), vlines: List[VLine](), lineText: String());
@@ -111,7 +152,8 @@ pub struct Editor {
     ed
   }
 
-  pub fn setText(self: &mut, text: &str) {
+  /// Replaces the whole text (after a load): the undo history is cleared and the view scrolls to the top.
+  pub fn setText(self: &uni, text: &str) {
     doc.setText(text);
     forgetStates(0usize);
     vlines.clear();
@@ -120,21 +162,22 @@ pub struct Editor {
     dirty = true;
   }
 
-  // The document was changed from outside the widget's own keys: draw again, and keep the caret in view
-  pub fn dirtyAll(self: &mut) {
+  /// The document was changed from outside the widget's own keys: draw again, and keep the caret in view
+  pub fn dirtyAll(self: &uni) {
     forgetStates(doc.firstDirtyLine());
     doc.clearDirty();
     dirty = true;
     revealPending = true;
   }
 
-  fn forgetStates(self: &mut, fromLine: usize) {
+  fn forgetStates(self: &uni, fromLine: usize) {
     if validUpTo > fromLine {validUpTo = fromLine;}
   }
 
+  /// The height of a line in pixels (the style's, or 1.45 times its size).
   pub fn lineHeight(self: &) f32 {if style.lineHeight > 0. {style.lineHeight} else {style.size * 1.45}}
 
-  // The width of the gutter: the line count's digits and padding on both sides
+  /// The width of the gutter: the line count's digits and padding on both sides
   pub fn gutterWidth(self: &) f32 {
     if !style.gutter {return 0.;}
     var digits = 1u32;
@@ -154,7 +197,7 @@ pub struct Editor {
   // ---- syntax state ----
 
   // The state a line starts in, tokenizing the lines before it (once) when it is not known yet
-  fn stateAt[T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, line: usize, tok: &T) u32 {
+  fn stateAt[T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, line: usize, tok: &T) u32 {
     if validUpTo == 0usize {
       startStates.clear();
       startStates.push(0u32);
@@ -176,7 +219,7 @@ pub struct Editor {
   // ---- lines ----
 
   // Makes a line ready: text, runs, and x of every byte offset
-  fn buildLine[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, line: usize, m: &mut M, tok: &T) VLine {
+  fn buildLine[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, line: usize, m: &uni M, tok: &T) VLine {
     let state = stateAt(line, tok);
     // (the line is kept in a field: the measure function may not be handed a view of a local string, 1085)
     lineText = doc.buffer().lineText(line);
@@ -290,7 +333,7 @@ pub struct Editor {
   }
 
   // The byte offset nearest to a point (in the Ui's pixels)
-  fn offsetAt[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, ui: &Ui, px: f32, py: f32, m: &mut M, tok: &T) usize {
+  fn offsetAt[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, ui: &Ui, px: f32, py: f32, m: &uni M, tok: &T) usize {
     let line = lineAtY(ui, py);
     var vi = vlineIndex(line);
     if vi == NOT_FOUND {
@@ -316,15 +359,15 @@ pub struct Editor {
     doc.buffer().lineStart(line) + best
   }
 
-  // Scrolls so that a line is a given fraction of the way down the view (0 the top, 0.5 the middle)
-  pub fn showLine(self: &mut, ui: &Ui, line: usize, fraction: f32) {
+  /// Scrolls so that a line is a given fraction of the way down the view (0 the top, 0.5 the middle)
+  pub fn showLine(self: &uni, ui: &Ui, line: usize, fraction: f32) {
     scrollY = (f32.from(line) * lineHeight() - viewHeight(ui) * fraction).clamp(0., maxScrollY(ui));
     revealPending = false;
     dirty = true;
   }
 
-  // Where a document offset is on screen, in the Ui's pixels: the left edge of its character and the middle of its
-  // line, as of the last refresh. (-1, -1) when its line is not in view. A script aims its mouse with this
+  /// Where a document offset is on screen, in the Ui's pixels: the left edge of its character and the middle of its
+  /// line, as of the last refresh. (-1, -1) when its line is not in view. A script aims its mouse with this
   pub fn pointOf(self: &, ui: &Ui, off: usize) Vec2 {
     let line = doc.buffer().lineOf(off);
     let vi = vlineIndex(line);
@@ -337,7 +380,7 @@ pub struct Editor {
 
   // ---- events ----
 
-  // Whether a paste is waiting in the Ui's queue for this editor (the host fills 'clipboard' first)
+  /// Whether a paste is waiting in the Ui's queue for this editor (the host fills `clipboard` first)
   pub fn needsClipboard(self: &, ui: &Ui) bool {
     var i = 0usize;
     while i < ui.input.hostEvents.len() {
@@ -348,8 +391,8 @@ pub struct Editor {
     false
   }
 
-  // Applies the events queued for the node. Pointer positions are hit-tested against the lines as last drawn
-  pub fn pump[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, ui: &mut Ui, m: &mut M, tok: &T) {
+  /// Applies the events queued for the node. Pointer positions are hit-tested against the lines as last drawn
+  pub fn pump[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, ui: &uni Ui, m: &uni M, tok: &T) {
     let evs = takeHostEvents(ui, node);
     var i = 0usize;
     while i < evs.len() {
@@ -358,7 +401,7 @@ pub struct Editor {
     }
   }
 
-  fn handle[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, ui: &mut Ui, ev: Ev, m: &mut M, tok: &T) {
+  fn handle[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, ui: &uni Ui, ev: Ev, m: &uni M, tok: &T) {
     let k = ev.kind;
     if k == EK_FOCUS_IN {focused = true; caretOn = true; return;}
     if k == EK_FOCUS_OUT {focused = false; dragging = false; return;}
@@ -408,7 +451,8 @@ pub struct Editor {
     if k == EK_MOVE {
       if sbDrag {scrollToBar(ui, ly);}
       else if dragging {
-        doc.extendTo(offsetAt(ui, ev.x, ev.y, m, tok));
+        let off = offsetAt(ui, ev.x, ev.y, m, tok);
+        doc.extendTo(off);
         touched();
       }
       return;
@@ -419,24 +463,26 @@ pub struct Editor {
       return;
     }
     if k == EK_DBLCLICK {
-      doc.selectWordAt(offsetAt(ui, ev.x, ev.y, m, tok));
+      let off = offsetAt(ui, ev.x, ev.y, m, tok);
+      doc.selectWordAt(off);
       touched();
       return;
     }
     if k == EK_CLICK && ev.count == 3u32 {
-      doc.selectLineAt(offsetAt(ui, ev.x, ev.y, m, tok));
+      let off = offsetAt(ui, ev.x, ev.y, m, tok);
+      doc.selectLineAt(off);
       touched();
     }
   }
 
   // The scroll bar's thumb centred on y
-  fn scrollToBar(self: &mut, ui: &Ui, ly: f32) {
+  fn scrollToBar(self: &uni, ui: &Ui, ly: f32) {
     let h = viewHeight(ui);
     scrollY = ((ly / h) * (maxScrollY(ui) + h) - h * 0.5).clamp(0., maxScrollY(ui));
   }
 
   // The text or the carets changed through the editor: show the caret, keep it in view
-  fn touched(self: &mut) {
+  fn touched(self: &uni) {
     revealPending = true;
     caretOn = true;
     forgetStates(doc.firstDirtyLine());
@@ -444,7 +490,7 @@ pub struct Editor {
     dirty = true;
   }
 
-  fn onKey(self: &mut, ui: &mut Ui, code: u32, mods: u32) {
+  fn onKey(self: &uni, ui: &uni Ui, code: u32, mods: u32) {
     let shift = (mods & MOD_SHIFT) != 0u32;
     let ctrl = (mods & MOD_CTRL) != 0u32;
     let alt = (mods & MOD_ALT) != 0u32;
@@ -498,7 +544,7 @@ pub struct Editor {
     if n < 1. {1u32} else {u32.from(n)}
   }
 
-  fn copy(self: &mut) {
+  fn copy(self: &uni) {
     let s = doc.selectedText();
     if s.len() > 0usize {
       clipboard = s;
@@ -507,7 +553,7 @@ pub struct Editor {
   }
 
   // Ctrl+D: select the word at the caret; again: add the next occurrence of the selection as a caret
-  fn selectNextOccurrence(self: &mut) {
+  fn selectNextOccurrence(self: &uni) {
     let c = doc.caret(doc.caretCount() - 1usize);
     if c.isEmpty() {
       doc.selectWordAt(c.head);
@@ -523,7 +569,7 @@ pub struct Editor {
   // ---- bracket matching ----
 
   // Whether the byte at 'off' counts as code (not inside a string, comment or character literal)
-  fn isCodeAt[T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, off: usize, tok: &T) bool {
+  fn isCodeAt[T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, off: usize, tok: &T) bool {
     let line = doc.buffer().lineOf(off);
     let text = doc.buffer().lineText(line);
     let state = stateAt(line, tok);
@@ -543,7 +589,7 @@ pub struct Editor {
   }
 
   // The bracket matching the one at 'off', looking at most 'matchLimit' bytes away, skipping those in strings and comments
-  fn findMatch[T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, off: usize, tok: &T) usize {
+  fn findMatch[T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, off: usize, tok: &T) usize {
     let buf = doc.buffer();
     if off >= buf.len() {return NOT_FOUND;}
     let b = buf.byteAt(off);
@@ -594,8 +640,8 @@ pub struct Editor {
     h
   }
 
-  // Makes the draw list again if anything it shows has changed. True when it did
-  pub fn refresh[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, ui: &mut Ui, m: &mut M, tok: &T) bool {
+  /// Makes the draw list again if anything it shows has changed. True when it did
+  pub fn refresh[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, ui: &uni Ui, m: &uni M, tok: &T) bool {
     if charW <= 0. {
       charW = m("M", style.font, style.size).x;
       barW = m("|", style.font, style.size).x;
@@ -663,7 +709,7 @@ pub struct Editor {
   }
 
   // Scrolls so the primary caret is inside the view
-  fn reveal[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &mut, ui: &Ui, m: &mut M, tok: &T) {
+  fn reveal[M: fn(text: &str, font: u32, size: f32) Vec2, T: fn(line: &str, state: u32, out: &mut List[Token]) u32](self: &uni, ui: &Ui, m: &uni M, tok: &T) {
     let c = doc.caret(doc.caretCount() - 1usize);
     let line = doc.buffer().lineOf(c.head);
     let lh = lineHeight();
@@ -686,7 +732,7 @@ pub struct Editor {
   }
 
   // The draw list: everything is in the Ui's pixels
-  fn draw(self: &mut, ui: &mut Ui) {
+  fn draw(self: &uni, ui: &uni Ui) {
     let n = ui.nodes[node];
     let gx = n.gx;
     let gy = n.gy;
@@ -734,8 +780,8 @@ pub struct Editor {
     }
     // the bracket pair
     if matchA != NOT_FOUND {
-      drawCell(&mut out, matchA, tx, gy, th.bracketMatch);
-      drawCell(&mut out, matchB, tx, gy, th.bracketMatch);
+      drawCell(&uni out, matchA, tx, gy, th.bracketMatch);
+      drawCell(&uni out, matchB, tx, gy, th.bracketMatch);
     }
     // the text
     vi = 0usize;
@@ -810,7 +856,7 @@ pub struct Editor {
   }
 
   // A background cell behind the character at a document offset
-  fn drawCell(self: &, out: &mut DrawList, off: usize, tx: f32, gy: f32, color: u32) {
+  fn drawCell(self: &, out: &uni DrawList, off: usize, tx: f32, gy: f32, color: u32) {
     let line = doc.buffer().lineOf(off);
     let vi = vlineIndex(line);
     if vi == NOT_FOUND {return;}
@@ -825,7 +871,7 @@ pub struct Editor {
 
 // The width of a piece of text. The measure function leaves trailing spaces out (as msdftext's layout
 // does), so they are counted here, a space each
-fn spanWidth[M: fn(text: &str, font: u32, size: f32) Vec2](m: &mut M, s: &str, font: u32, size: f32, spaceW: f32) f32 {
+fn spanWidth[M: fn(text: &str, font: u32, size: f32) Vec2](m: &uni M, s: &str, font: u32, size: f32, spaceW: f32) f32 {
   var end = s.len();
   var trailing = 0u32;
   while end > 0usize && s[end - 1usize] == 32u8 {

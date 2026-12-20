@@ -28,7 +28,9 @@
 //   durations blended by the same weights (Unity's blend tree does the
 //   same), so a half-way blend takes half way between the two periods.
 
-// The pose 'a' blended towards 'b' by t
+/// The pose `a` blended towards `b` by `t` (0 gives `a`, 1 gives `b`).
+///
+/// Each bone's translation and scale are blended linearly and its rotation by spherical interpolation along the shortest arc.
 pub fn blendPoses(a: &Pose, b: &Pose, t: f32) Pose {
   var out = Pose();
   var i = 0usize;
@@ -42,7 +44,9 @@ pub fn blendPoses(a: &Pose, b: &Pose, t: f32) Pose {
   out
 }
 
-// The same with a weight per bone ('mask', 0 to 1) multiplying t
+/// The pose `a` blended towards `b` by `t`, with a weight per bone from `mask` (0 to 1) multiplying `t`.
+///
+/// Use it so the arms can play one thing and the legs another.
 pub fn blendMasked(a: &Pose, b: &Pose, t: f32, mask: &List[f32]) Pose {
   var out = Pose();
   var i = 0usize;
@@ -57,7 +61,9 @@ pub fn blendMasked(a: &Pose, b: &Pose, t: f32, mask: &List[f32]) Pose {
   out
 }
 
-// The weighted blend of 'poses' (weights normalised to sum to 1)
+/// The weighted blend of `poses`; the weights are normalised to sum to 1.
+///
+/// A list whose weights are all zero gives the first pose. Rotations are summed as quaternions flipped into the first pose's hemisphere and normalised, which is accurate for poses near each other; translations are summed linearly.
 pub fn blendWeighted(poses: &List[Pose], weights: &List[f32]) Pose {
   var total: f32 = 0.;
   var k = 0usize;
@@ -86,7 +92,9 @@ pub fn blendWeighted(poses: &List[Pose], weights: &List[f32]) Pose {
   out
 }
 
-// 'base' with the difference of 'add' from 'ref' added at 'weight'
+/// Puts the difference between `add` and its reference pose `ref` on top of `base`, at `weight`.
+///
+/// Use it for a lean, a breath or a flinch authored as a pose beside the pose it leans from.
 pub fn addPose(base: &Pose, ref: &Pose, add: &Pose, weight: f32) Pose {
   var out = Pose();
   var i = 0usize;
@@ -102,25 +110,32 @@ pub fn addPose(base: &Pose, ref: &Pose, add: &Pose, weight: f32) Pose {
   out
 }
 
-// Keyframes: poses at increasing times, from time 0, over 'duration' seconds
+/// Keyframes: poses at increasing times, from time 0, over `duration` seconds.
+///
+/// Make one with [`Clip.make`], add keys with [`Clip.addKey`] and read it with [`Clip.sample`] or [`Clip.samplePhase`].
 pub struct Clip {
+  /// The time of each key, in seconds.
   pub times: List[f32];
+  /// The pose at each key.
   pub poses: List[Pose];
+  /// The clip's length in seconds.
   pub duration: f32;
+  /// Whether the clip repeats. A looped clip's last key blends back to its first over the rest of its duration; another holds its ends.
   pub looped: bool;
 
+  /// An empty clip of `duration` seconds, looped or not.
   pub fn make(duration: f32, looped: bool) Clip { Clip(List[f32](), List[Pose](), duration, looped) }
 
-  // A key: 'pose' at 'time' (keys are added in time order, the first at 0)
-  pub fn addKey(self: &mut, time: f32, pose: &Pose) {
+  /// Adds a key: `pose` at `time`. Keys are added in time order, the first at 0.
+  pub fn addKey(self: &uni, time: f32, pose: &Pose) {
     times.push(time);
     poses.push(pose.clone());
   }
 
-  // The pose at 'phase' (0 to 1 through the clip; a looped clip wraps, others hold their ends)
+  /// The pose at `phase`, from 0 to 1 through the clip.
   pub fn samplePhase(self: &, phase: f32) Pose { self.sample(phase * duration) }
 
-  // The pose 't' seconds in
+  /// The pose `t0` seconds in, blending the two neighbouring keys. A looped clip wraps; another holds its ends.
   pub fn sample(self: &, t0: f32) Pose {
     var t = t0;
     if looped {
@@ -145,20 +160,25 @@ pub struct Clip {
   }
 }
 
-// Clips along a parameter
+/// Clips placed along one parameter, such as a speed: idle at 0, walk at 1.4, run at 4.
+///
+/// A value between two clips blends those two; beyond the ends it holds the end clip. All the clips are sampled at the same phase (0 to 1 through the cycle), which keeps the legs in step as the weights change, so they must be authored to start on the same foot.
 pub struct BlendSpace1D is Default {
+  /// The parameter value of each clip, in increasing order.
   pub positions: List[f32];
+  /// The clips, in the order of `positions`.
   pub clips: List[Clip];
 
-  // A clip at 'position' (positions are added in increasing order)
-  pub fn add(self: &mut, position: f32, clip: Clip) {
+  /// Adds `clip` at `position`. Positions are added in increasing order.
+  pub fn add(self: &uni, position: f32, clip: Clip) {
     positions.push(position);
     clips.push(clip);
   }
 
-  // The two clips blended at 'x' and the weight of the second (the first
-  // gets 1 less); both are the same clip at the ends and beyond
-  pub fn bracket(self: &, x: f32, lo: &mut usize, hi: &mut usize) f32 {
+  /// Finds the two clips that `x` falls between and returns the second one's weight; the first gets 1 less.
+  ///
+  /// `lo` and `hi` are set to the two clips' indexes: the same clip at the ends and beyond.
+  pub fn bracket(self: &, x: f32, lo: &uni usize, hi: &uni usize) f32 {
     let n = positions.len();
     if x <= (*positions[0usize]) { *lo = 0usize; *hi = 0usize; return 0.; }
     if x >= (*positions[n - 1usize]) { *lo = n - 1usize; *hi = n - 1usize; return 0.; }
@@ -169,32 +189,32 @@ pub struct BlendSpace1D is Default {
     (x - (*positions[k])) / ((*positions[k + 1usize]) - (*positions[k]))
   }
 
-  // The weight of every clip at 'x' into 'out' (they sum to 1)
-  pub fn weights(self: &, x: f32, out: &mut List[f32]) {
+  /// Puts the weight of every clip at `x` into `out`. They sum to 1.
+  pub fn weights(self: &, x: f32, out: &uni List[f32]) {
     out.clear();
     var k = 0usize;
     while k < clips.len() { out.push(0.); k = k + 1usize; }
     var lo = 0usize;
     var hi = 0usize;
-    let t = self.bracket(x, &mut lo, &mut hi);
+    let t = self.bracket(x, &uni lo, &uni hi);
     if lo == hi { out.set(lo, 1.); return; }
     out.set(lo, 1. - t);
     out.set(hi, t);
   }
 
-  // The cycle's duration at 'x': the clips' durations blended by their weights
+  /// The cycle's duration at `x`: the clips' durations blended by their weights.
   pub fn duration(self: &, x: f32) f32 {
     var lo = 0usize;
     var hi = 0usize;
-    let t = self.bracket(x, &mut lo, &mut hi);
+    let t = self.bracket(x, &uni lo, &uni hi);
     (*clips[lo]).duration * (1. - t) + (*clips[hi]).duration * t
   }
 
-  // The pose at parameter 'x' and 'phase' through the cycle
+  /// The pose at the parameter `x` and `phase` through the cycle.
   pub fn sample(self: &, x: f32, phase: f32) Pose {
     var lo = 0usize;
     var hi = 0usize;
-    let t = self.bracket(x, &mut lo, &mut hi);
+    let t = self.bracket(x, &uni lo, &uni hi);
     let a = clips[lo].samplePhase(phase);
     if lo == hi { return a; }
     let b = clips[hi].samplePhase(phase);

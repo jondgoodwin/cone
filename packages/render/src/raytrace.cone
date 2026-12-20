@@ -19,7 +19,7 @@
 // used for the surface where it can be, rtglass.slang). A mesh with several material groups is one
 // instance with one material.
 
-// The most instances a frame's structure holds, and the room for meshes' normals (vertices) and indices
+/// The most instances a frame's structure holds, and the room for meshes' normals (vertices) and indices.
 pub const RT_MAX_INSTANCES = 4096u32;
 const RT_NORMAL_CAPACITY = 1048576u32;
 const RT_INDEX_CAPACITY = 3145728u32;
@@ -52,32 +52,42 @@ struct RtMesh {
   usable: bool;
 }
 
+/// The ray-traced scene: the acceleration structures of the frame's meshes and the records they are read through.
 pub struct RtScene {
+  /// The top-level acceleration structure over the frame's instances.
   pub tlas: AccelerationStructure;
-  pub records: Buffer;              // the records, a storage buffer (group 3, binding 7)
-  pub normals: Buffer;              // every mesh's normals, tight float3s (binding 8)
-  pub indices: Buffer;              // every mesh's indices (binding 9)
+  /// The records, a storage buffer (group 3, binding 7).
+  pub records: Buffer;
+  /// Every mesh's normals, tight float3s (binding 8).
+  pub normals: Buffer;
+  /// Every mesh's indices (binding 9).
+  pub indices: Buffer;
   epoch: u32;                       // bumped when the shared buffers start again, which makes every mesh's entry stale
   normalUsed: u32;
   indexUsed: u32;
   instanceList: List[AccelerationStructureInstance];
   recordList: List[RtRecord];
   resetNext: bool;
-  pub count: u32;                   // instances in the structure just built
-  pub skipped: u32;                 // items left out of it (too many, or not representable)
-  pub built: u32;                   // bottom-level structures built so far
-  pub frames: u32;                  // structures built so far
+  /// Instances in the structure just built.
+  pub count: u32;
+  /// Items left out of it (too many, or not representable).
+  pub skipped: u32;
+  /// Bottom-level structures built so far.
+  pub built: u32;
+  /// Structures built so far.
+  pub frames: u32;
 
-  // No ray tracing: not valid
+  /// No ray tracing: not valid.
   pub fn none() RtScene {
     RtScene(AccelerationStructure.none(), Buffer.none(), Buffer.none(), Buffer.none(), 1u32, 0u32, 0u32,
       List[AccelerationStructureInstance](), List[RtRecord](), false, 0u32, 0u32, 0u32, 0u32)
   }
 
+  /// Whether the scene's structure and buffers were made.
   pub fn isValid(self: &) bool { tlas.isValid() && records.isValid() && normals.isValid() && indices.isValid() }
 
-  // The structure and buffers for a device with ray tracing. Check 'isValid'.
-  pub fn create(device: &mut Device) RtScene {
+  /// The structure and buffers for a device with ray tracing. Check `isValid`.
+  pub fn create(device: &uni Device) RtScene {
     var s = RtScene.none();
     if !device.rayTracing { return s; }
     s.tlas = device.createTopLevel(RT_MAX_INSTANCES);
@@ -89,7 +99,7 @@ pub struct RtScene {
 
   // Whether the mesh in 'slot' has a usable structure for its version: made (and built into 'encoder') in the
   // slot's own entry if that is not current; false if it cannot be made
-  fn meshFor(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, slot: &mut MeshSlot) bool {
+  fn meshFor(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, slot: &mut MeshSlot) bool {
     match slot.rt.asRef() {
       case let Some(e) {
         if e.epoch == epoch && e.version == slot.version { return e.usable; }
@@ -105,7 +115,7 @@ pub struct RtScene {
         var blas = device.createBottomLevel(&m.positions, m.vertexCount, &m.indices, m.indexCount);
         if blas.isValid() {
           encoder.buildAccelerationStructure(&blas, 0u32);
-          device.queue.releaseBuffer(&mut blas.scratch);
+          device.queue.releaseBuffer(&uni blas.scratch);
           encoder.copyBufferToBuffer(&m.normals, 0u64, &normals, u64.from(normalUsed) * 12u64, u64.from(m.vertexCount) * 12u64);
           encoder.copyBufferToBuffer(&m.indices, 0u64, &indices, u64.from(indexUsed) * 4u64, u64.from(m.indexCount) * 4u64);
           entry.blas = blas;
@@ -126,10 +136,10 @@ pub struct RtScene {
     usable
   }
 
-  // Build this frame's structure from 'items' (the first 'mainEnd' of them): every mesh that is alive and a
-  // material that is representable; the bottom-level structures first, into 'encoder', then the top level. The
-  // encoder is not in a pass.
-  pub fn update(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, meshPool: &mut Pool[MeshSlot],
+  /// Build this frame's structure from `items` (the first `mainEnd` of them): every mesh that is alive and a
+  /// material that is representable; the bottom-level structures first, into `encoder`, then the top level. The
+  /// encoder is not in a pass.
+  pub fn update(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, meshPool: &uni Pool[MeshSlot],
       materialPool: &Pool[MaterialSlot], items: &List[DrawItem], mainEnd: usize) {
     if resetNext {
       // One stall for the lot: every stale structure is released while the device is idle, so each one's own wait

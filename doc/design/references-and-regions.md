@@ -98,14 +98,20 @@ see all of); any other value is no store, and the borrow `alloc` returns
 carries what the value held. A function handed `ar: &'a mut Arena` and
 something else of `'a` may fill a node of the arena with it, and its caller
 answers for the call as for a store into the arena.
-The `pool` package's `Pool[T]` is a generational pool: `add` returns a
-`Ref[T]`, a slot's index and generation, which owns nothing and is checked
-against the slot each time it is used, through the pool value — `get` answers
-an `Option` of a borrow, `None` once the value is removed. The borrow `pool[r]`
-returns is checked like the scratch arena's, and so is the one inside `get`'s
-`Option`, which carries the pool's loan wherever it goes; and no
-invariant lifetime yet pairs a `Ref` with its own pool, so one used with
-another pool of its type is merely bounds- and generation-checked there.
+The `pools` package's `GenPool[T]` is a generational pool: `add` returns a
+`Handle`, a cell's index and generation, which owns nothing and is checked
+against the cell each time it is used, through the pool value — `borrow` answers
+an `Option` of a borrow, `None` once the value is removed. The borrow inside
+that `Option` carries the pool's loan wherever it goes, and `GenPool` is
+`ShapeChanging`, so an `add` or `remove` while the borrow is used is refused
+(error 1168, or 1339 through a shared path); and no invariant lifetime yet pairs
+a `Handle` with its own pool, so one used with another pool of its type is
+merely bounds- and generation-checked there. `DensePool[T]` has the same
+handle and keeps its values in contiguous rows (a removal moves the last row into
+the hole), and `IdPool` hands out bare `u32` ids with no values and no
+generation. `RcPool` and `UniPool` are not built. The older `pool` package
+(`Pool[T]`, `Ref[T]`) is still built but is going; see the manual's
+[Pools](../manual/mem-pools.html) for what a program can rely on today.
 A third region ref is a library package too: `rcweak`'s `Rcw`, reference
 counting whose header also counts weak references. A weak reference is no
 reference kind but an ordinary struct, `Weak[T]`, holding the header's address
@@ -439,7 +445,10 @@ in the type at all: flow's loan walk records which loans each local may hold,
 per path, and a borrow's source stays frozen until the last use of whatever
 holds its loan, which for a borrow stored through a parameter is the caller,
 after the function returns ([Flow Analysis](../../compiler/c/doc/phases/flow.md),
-"The loan walk"). Named lifetimes — on a signature's references (`&'a T`), declared by a
+"The loan walk"). A closure lent beside `self` is refused only when something it
+captured could hold a borrow of what was lent (a captured `List[&str]` can; a
+captured `&mut u32` counter, or `&Font` and `&mut Atlas`, cannot), not because
+the type of a capture is one that `self` happens to reach. Named lifetimes — on a signature's references (`&'a T`), declared by a
 struct and named on its uses (`struct Cursor['a]`, `Cursor['a]`), ordered by a
 `where` clause (`'a >= 'b`) — divide the caller band by identity within one
 signature, never by a number: the loan walk keeps a caller loan per part of

@@ -27,25 +27,41 @@
 // short of a target that only a zigzag configuration reaches; it reports the
 // error rather than hiding it.
 
+/// A joint with no constraint ([`JointLimit.kind`]).
 pub const JOINT_FREE = 0u32;
+/// A ball joint whose segment may swing at most a half-angle from its reference.
 pub const JOINT_CONE = 1u32;
+/// A hinge: the segment turns about one axis only, its angle held to a range.
 pub const JOINT_HINGE = 2u32;
 
+/// A constraint on one segment of a chain, against a reference direction: the previous segment's, or the base direction for the first.
+///
+/// Make one with [`JointLimit.free`], [`JointLimit.cone`] or [`JointLimit.hinge`].
 pub struct JointLimit {
+  /// Which kind: [`JOINT_FREE`], [`JOINT_CONE`] or [`JOINT_HINGE`].
   pub kind: u32;
-  pub axis: Vec3;     // hinge: its unit axis, in model space
-  pub half: f32;      // cone: half-angle, radians
-  pub lo: f32;        // hinge: smallest angle from the reference, radians
-  pub hi: f32;        // hinge: largest
+  /// For a hinge, its unit axis in model space.
+  pub axis: Vec3;
+  /// For a cone, the half-angle in radians.
+  pub half: f32;
+  /// For a hinge, the smallest angle from the reference in radians, signed right-handed about the axis.
+  pub lo: f32;
+  /// For a hinge, the largest angle.
+  pub hi: f32;
 
+  /// A limit that constrains nothing.
   pub fn free() JointLimit { JointLimit(JOINT_FREE, Vec3(0., 1., 0.), 0., 0., 0.) }
+  /// A cone limit: the segment is at most `half` radians from its reference.
   pub fn cone(half: f32) JointLimit { JointLimit(JOINT_CONE, Vec3(0., 1., 0.), half, 0., 0.) }
+  /// A hinge limit about `axis` (made unit): the segment's angle from its reference is held to `[lo, hi]` radians, like a knee or an elbow.
   pub fn hinge(axis: Vec3, lo: f32, hi: f32) JointLimit { JointLimit(JOINT_HINGE, axis.normalize(), 0., lo, hi) }
 }
 
-// What a solve achieved: the iterations used and the distance from the end to the target
+/// What a chain solve achieved.
 pub struct ChainResult {
+  /// The iterations used.
   pub iterations: u32;
+  /// The distance from the end to the target, so a caller can see a target that limits kept out of reach.
   pub error: f32;
 }
 
@@ -62,7 +78,7 @@ fn reversed(lim: &JointLimit) JointLimit {
   JointLimit(lim.kind, lim.axis, lim.half, -lim.hi, -lim.lo)
 }
 
-// The unit direction 'd' brought inside limit 'lim' about the unit reference 'ref'
+/// Brings the unit direction `d` inside the limit `lim` about the unit reference direction `ref`, and returns it.
 pub fn constrainDirection(d: Vec3, ref: Vec3, lim: &JointLimit) Vec3 {
   if lim.kind == JOINT_CONE {
     let c = d.dot(ref).clamp(-1., 1.);
@@ -86,10 +102,10 @@ pub fn constrainDirection(d: Vec3, ref: Vec3, lim: &JointLimit) Vec3 {
   d
 }
 
-// The segments' directions brought inside their limits from the base out,
-// each segment's length and the base point kept (the points beyond move
-// with it)
-pub fn enforceLimits(points: &mut List[Vec3], lens: &List[f32], limits: &List[JointLimit], baseDir: Vec3) {
+/// Brings each segment of `points` inside its limit, from the base out.
+///
+/// `lens` holds the segment lengths and `limits` one limit per segment; `baseDir` is the direction the bone before the chain points. Each segment's length and the base point are kept, and the points beyond a segment move with it.
+pub fn enforceLimits(points: &uni List[Vec3], lens: &List[f32], limits: &List[JointLimit], baseDir: Vec3) {
   let n = lens.len();
   var ref = baseDir;
   var i = 0usize;
@@ -107,6 +123,7 @@ pub fn enforceLimits(points: &mut List[Vec3], lens: &List[f32], limits: &List[Jo
   }
 }
 
+/// The total length of a chain: the sum of its segment lengths.
 pub fn chainLength(lens: &List[f32]) f32 {
   var s: f32 = 0.;
   var i = 0usize;
@@ -114,14 +131,10 @@ pub fn chainLength(lens: &List[f32]) f32 {
   s
 }
 
-// FABRIK: Forward And Backward Reaching IK. Each iteration pulls the end to
-// the target and drags the chain after it (backward), then fixes the base
-// and pushes the chain out from it again (forward), where the limits apply.
-// 'points' (the joint positions, base first) is solved in place, the base
-// point staying put. A target beyond the chain's reach stretches it straight
-// at the target (its limits still applied). Stops when the end is within
-// 'tolerance' of the target or after 'maxIterations'.
-pub fn solveFabrik(points: &mut List[Vec3], lens: &List[f32], limits: &List[JointLimit], baseDir: Vec3, target: Vec3,
+/// Solves a chain with FABRIK (Forward And Backward Reaching IK) so its end reaches `target`, after Aristidou and Lasenby, "FABRIK: a fast, iterative solver for the inverse kinematics problem" (Graphical Models, 2011).
+///
+/// `points` (the joint positions, base first) is solved in place and the base point stays put. `lens` and `limits` have one entry per segment, and `baseDir` is the reference for the first segment's limit. A target beyond the chain's reach stretches it straight at the target, its limits still applied. Stops when the end is within `tolerance` of the target or after `maxIterations`. The limits are always satisfied when it returns; the target may then be missed, and the result's `error` says by how much.
+pub fn solveFabrik(points: &uni List[Vec3], lens: &List[f32], limits: &List[JointLimit], baseDir: Vec3, target: Vec3,
     tolerance: f32, maxIterations: u32) ChainResult {
   let n = lens.len();
   let base = pt(points, 0usize);
@@ -167,14 +180,10 @@ pub fn solveFabrik(points: &mut List[Vec3], lens: &List[f32], limits: &List[Join
   ChainResult(it, err)
 }
 
-// CCD: Cyclic Coordinate Descent. Each sweep visits the joints from the one
-// before the end back to the base, turning everything beyond the joint about
-// it by the smallest rotation that takes the end towards the target (Wang
-// and Chen 1991), and re-applies the limits after each joint. It converges
-// more slowly than FABRIK and tends to bend the joints near the end first,
-// but each step is a pure rotation about a joint, which suits a rig whose
-// joints are rotations.
-pub fn solveCcd(points: &mut List[Vec3], lens: &List[f32], limits: &List[JointLimit], baseDir: Vec3, target: Vec3,
+/// Solves a chain with CCD (Cyclic Coordinate Descent) so its end reaches `target`. The arguments and the result are those of [`solveFabrik`]. After Wang and Chen, "A combined optimization method for solving the inverse kinematics problem of mechanical manipulators" (1991).
+///
+/// It converges more slowly than FABRIK and tends to bend the joints near the end first, but each step is a pure rotation about a joint.
+pub fn solveCcd(points: &uni List[Vec3], lens: &List[f32], limits: &List[JointLimit], baseDir: Vec3, target: Vec3,
     tolerance: f32, maxIterations: u32) ChainResult {
   let n = lens.len();
   var it = 0u32;
@@ -202,11 +211,11 @@ pub fn solveCcd(points: &mut List[Vec3], lens: &List[f32], limits: &List[JointLi
   ChainResult(it, err)
 }
 
-// The joint positions of bone 'first' and its first children, 'count' of
-// them, in model space; 'lens' gets the segment lengths from the rest
-// offsets and 'bones' the bone numbers
-pub fn chainPoints(skel: &Skeleton, models: &List[Transform3], first: usize, count: usize, points: &mut List[Vec3],
-    lens: &mut List[f32], bones: &mut List[usize]) {
+/// Reads a chain from a skeleton: bone `first` and its first children, `count` bones in all.
+///
+/// `points` gets the bones' model-space positions, `lens` the segment lengths from the bones' rest offsets, and `bones` the bone numbers. All three are cleared first.
+pub fn chainPoints(skel: &Skeleton, models: &List[Transform3], first: usize, count: usize, points: &uni List[Vec3],
+    lens: &uni List[f32], bones: &uni List[usize]) {
   points.clear();
   lens.clear();
   bones.clear();
@@ -224,11 +233,11 @@ pub fn chainPoints(skel: &Skeleton, models: &List[Transform3], first: usize, cou
   }
 }
 
-// Bones turned so each points at the next of the solved 'points': the
-// smallest rotation from where it points now, so twist stays. 'models' is
-// current for the first bone and the bones before it, and is brought up to
-// date. The last bone keeps its local rotation.
-pub fn applyChain(skel: &Skeleton, pose: &mut Pose, models: &mut List[Transform3], bones: &List[usize], points: &List[Vec3]) {
+/// Turns the bones of a chain so each points at the next of the solved `points`.
+///
+/// `bones` and `points` are as [`chainPoints`] made them. Each bone turns by the smallest rotation from where it points now, so twist stays. `models` must be current for the first bone and the bones before it, and is brought up to date. The last bone keeps its local rotation.
+pub fn applyChain(skel: &Skeleton, pose: &uni Pose, models: &uni List[Transform3], bones: &List[usize],
+    points: &List[Vec3]) {
   let n = bones.len();
   var k = 0usize;
   while k + 1usize < n {

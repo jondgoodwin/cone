@@ -58,21 +58,23 @@ mod gridnet;
 import geomath use *;
 import sdf use SampleGrid, divExact, sqrtExact;
 
-// A piece number meaning "the surface does not cross this edge", in the
-// packed tables
+/// The piece number meaning "the surface does not cross this edge", in the packed tables.
 pub const NoPieceBits = 15u32;
 
-// Counts summed by one invocation, in index order
+/// How many counts one invocation of a scan sums, in index order.
 pub const ScanBlock = 256u32;
 
-// What a scan pass is given: how many counts at this level
+/// What a scan pass is given.
 pub struct ScanStep {
+  /// How many counts there are at this level.
   pub count: u32;
 }
 
-// What 'gather' is given: the cells and the samples
+/// What `gather` is given: the cells and the samples.
 pub struct NetTotals {
+  /// How many cells there are.
   pub cells: u32;
+  /// How many samples there are.
   pub samples: u32;
 }
 
@@ -90,13 +92,13 @@ fn edgeStart(e: u32) u32 {
 }
 fn edgeEnd(e: u32) u32 { edgeStart(e) | (1u32 << (e / 4u32)) }
 
-// The pieces of a cell, from surfaceNet's tables packed two words a config
-// (src/gridmesher.cone packs them): word 0 holds edges 0 to 7's piece
-// numbers, four bits each, and word 1 edges 8 to 11's, then the count of
-// pieces in bits 16 to 19; NoPieceBits is an edge not crossed
+/// How many pieces the cell of `config` has, from `surfaceNet`'s tables packed two words a
+/// config (`src/gridmesher.cone` packs them).
 pub fn tablePieces(tables: &Array[u32], config: u32) u32 {
   (tables[usize.from(2u32 * config + 1u32)] >> 16u32) & 15u32
 }
+/// The piece number of edge `e` (0 to 11) of the cell of `config`, or `NoPieceBits` when the
+/// surface does not cross it.
 pub fn tableEdge(tables: &Array[u32], config: u32, e: u32) u32 {
   if e < 8u32 {
     (tables[usize.from(2u32 * config)] >> (4u32 * e)) & 15u32
@@ -162,9 +164,8 @@ fn quadEdge(g: SampleGrid, tables: &Array[u32], configs: &Array[u32], x: u32, y:
 
 // ---- The passes ----
 
-// Each cell's config, and how many vertices it has (its pieces). 'counts'
-// has a word more than there are cells, which invocation 0 makes 0 and the
-// scan the total (no buffer need start as zeros)
+/// The kernel that finds each cell's config and how many vertices it has (its pieces). `counts`
+/// has a word more than there are cells, which invocation 0 makes 0 and the scan the total.
 pub fn @compute(64) classify(inv: Invocation, g: SampleGrid, tables: &Array[u32], values: &Array[f32], configs: &mut Array[u32],
     counts: &mut Array[u32]) {
   let i = flatId(inv);
@@ -179,8 +180,8 @@ pub fn @compute(64) classify(inv: Invocation, g: SampleGrid, tables: &Array[u32]
   }
 }
 
-// How many of each sample's three edges carry a quad. 'counts' has a word
-// more than there are samples, which invocation 0 makes 0
+/// The kernel that counts how many of each sample's three edges carry a quad. `counts` has a
+/// word more than there are samples, which invocation 0 makes 0.
 pub fn @compute(64) countQuads(inv: Invocation, g: SampleGrid, tables: &Array[u32], configs: &Array[u32], counts: &mut Array[u32]) {
   let i = flatId(inv);
   let samples = g.samplesX * g.samplesY * g.samplesZ;
@@ -199,7 +200,7 @@ pub fn @compute(64) countQuads(inv: Invocation, g: SampleGrid, tables: &Array[u3
   }
 }
 
-// The sum of each block of ScanBlock counts (the last block may be short)
+/// The kernel that sums each block of `ScanBlock` counts (the last block may be short).
 pub fn @compute(64) scanTotals(inv: Invocation, s: ScanStep, items: &Array[u32], totals: &mut Array[u32]) {
   let b = flatId(inv);
   let start = b * ScanBlock;
@@ -215,8 +216,8 @@ pub fn @compute(64) scanTotals(inv: Invocation, s: ScanStep, items: &Array[u32],
   }
 }
 
-// Each block of ScanBlock counts made exclusive sums, the block's from
-// 'bases[b]', in index order
+/// The kernel that makes each block of `ScanBlock` counts exclusive sums, the block's from
+/// `bases[b]`, in index order.
 pub fn @compute(64) scanApply(inv: Invocation, s: ScanStep, items: &mut Array[u32], bases: &Array[u32]) {
   let b = flatId(inv);
   let start = b * ScanBlock;
@@ -233,7 +234,7 @@ pub fn @compute(64) scanApply(inv: Invocation, s: ScanStep, items: &mut Array[u3
   }
 }
 
-// The vertices and quads in all, the last words of the two scans
+/// The kernel that writes the vertices and quads in all, the last words of the two scans.
 pub fn @compute(64) gather(inv: Invocation, t: NetTotals, cellStarts: &Array[u32], quadStarts: &Array[u32], out: &mut Array[u32]) {
   if flatId(inv) == 0u32 {
     out[0usize] = cellStarts[usize.from(t.cells)];
@@ -279,10 +280,8 @@ fn cornerWeight(at: Vec3, c: u32) f32 {
   wx * wy * wz
 }
 
-// Each crossed cell's vertices, one per piece, where 'starts' (the scanned
-// counts) puts them: at the average of the piece's edge crossings, each
-// found by linear interpolation of the two ends' distances, as surfaceNet
-// places them, with the grid's normal there and the cell's number
+/// The kernel that places each crossed cell's vertices, one per piece, where `starts` (the
+/// scanned counts) puts them, with the grid's normal there and the cell's number.
 pub fn @compute(64) place(inv: Invocation, g: SampleGrid, tables: &Array[u32], values: &Array[f32], starts: &Array[u32],
     positions: &mut Array[Vec3], normals: &mut Array[Vec3], vertexCells: &mut Array[u32]) {
   let i = flatId(inv);
@@ -349,11 +348,8 @@ fn edgeVertex(g: SampleGrid, tables: &Array[u32], configs: &Array[u32], starts: 
 
 fn dot3(a: Vec3, b: Vec3) f32 { a.x * b.x + a.y * b.y + a.z * b.z }
 
-// The quads across each sample's edges, where 'quadStarts' puts them: the
-// four cells round the edge counterclockwise seen from its outside end, as
-// surfaceNet makes them, each cut into two triangles along its shorter
-// diagonal (the first, 0 to 2, when they are equal), as SurfaceNet.toMesh
-// cuts them: six indices a quad
+/// The kernel that writes the quads: for each edge that carries one, the four cells round it
+/// cut into two triangles along the shorter diagonal, six indices a quad.
 pub fn @compute(64) emit(inv: Invocation, g: SampleGrid, tables: &Array[u32], configs: &Array[u32], starts: &Array[u32],
     quadStarts: &Array[u32], positions: &Array[Vec3], indices: &mut Array[u32]) {
   let i = flatId(inv);

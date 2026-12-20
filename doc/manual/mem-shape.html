@@ -72,7 +72,7 @@ fn main() {
 	<h2 id="shapechanging">Elements of a collection and changing its shape</h2>
 	<p>The resizable collections (<span class="pre">List</span>, <span class="pre">Deque</span>,
 		<span class="pre">String</span>, <span class="pre">Dict</span>, <span class="pre">OrderedDict</span>,
-		<span class="pre">Set</span> and <span class="pre">Pool</span>) each declare <span class="pre">ShapeChanging</span>
+		<span class="pre">Set</span>, <span class="pre">GenPool</span> and <span class="pre">DensePool</span>) each declare <span class="pre">ShapeChanging</span>
 		(a provisional name): they may move their elements when they change, and so may a type that wraps one. A borrow
 		of an element of a collection reached through a path other references share (a <span class="pre">&amp;mut</span>
 		parameter, an <span class="pre">Rc[mut, T]</span> owner, a field of <span class="pre">self</span>) is allowed,
@@ -126,14 +126,14 @@ struct Holder {
 		refused if it pushes to a list of the borrowed type, whichever field; the cure is to hand the helper the
 		fields it uses.</p>
 <pre>
-fn grow(h: &amp;mut List[u8]) { h.push(1u8); }
+fn grow(h: &amp;uni List[u8]) { h.push(1u8); }
 
 struct D {
   inp: List[u8];
   hist: List[u8];
-  fn step(self: &amp;mut) u8 {
+  fn step(self: &amp;uni) u8 {
     let s = inp.view();
-    grow(&amp;mut hist);            // Ok: hist is another list than inp
+    grow(&amp;uni hist);            // Ok: hist is another list than inp
     s[0usize]
   }
 }
@@ -967,10 +967,10 @@ fn grown(s: &amp;mut Shape, m: &amp;mut Shape) {
 	<li>Copy what is needed out first, so that no borrow is left to wait.</li>
 	</ul>
 <pre>
-fn appendImm(out: &amp;mut String, x: &amp;imm String) { out.append(x.view()); }
+fn appendImm(out: &amp;uni String, x: &amp;imm String) { out.append(x.view()); }
 fn appendUni(out: &amp;uni String, x: &amp;String) { out.append(x.view()); }
 
-fn appendCopy(out: &amp;mut String, x: &amp;String) {
+fn appendCopy(out: &amp;uni String, x: &amp;String) {
   let c = String.from(x.view());
   out.append(c.view());
 }
@@ -1118,14 +1118,14 @@ fn count(w: &amp;mut World, log: &amp;mut List[i64]) i64 {
 		the owner points at. So a body is refused when it stores over an owner it reaches through a shared path, or over a
 		value holding such an owner. The owner of the very value whose method is running is one of those:</p>
 <pre>
-trait Runner { pub fn run(self: &amp;mut); }
+trait Runner { pub fn run(self: &amp;uni); }
 struct Idle is Runner {
   pub ticks: i32;
-  pub fn run(self: &amp;mut) {}
+  pub fn run(self: &amp;uni) {}
 }
 struct Task is Runner {
   pub back: Rc[mut, Tcb];
-  pub fn run(self: &amp;mut) { self.back.task = Rc[mut, Idle](Idle(0)); }   // would free the Task that is running
+  pub fn run(self: &amp;uni) { self.back.task = Rc[mut, Idle](Idle(0)); }   // would free the Task that is running
 }
 struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 where a Task goes here
 </pre>
@@ -1151,17 +1151,17 @@ struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 
 		that does, or lets an owning one it is handed die, refuses the value the marker, unless that parameter's type
 		is itself marked <span class="pre">+ ShapeKeeping</span>.</p>
 <pre>
-trait Hook { pub fn fire(self: &amp;mut); }
-trait Clicked { pub fn click(self: &amp;mut); }
+trait Hook { pub fn fire(self: &amp;uni); }
+trait Clicked { pub fn click(self: &amp;uni); }
 
 struct Button is Clicked {
   hook: Uni[Hook];                  // Error 1500 for a Button behind + ShapeKeeping
-  pub fn click(self: &amp;mut) { hook.fire(); }
+  pub fn click(self: &amp;uni) { hook.fire(); }
 }
 
 struct Quiet is Clicked {
   hook: Uni[Hook + ShapeKeeping];   // Ok
-  pub fn click(self: &amp;mut) { hook.fire(); }
+  pub fn click(self: &amp;uni) { hook.fire(); }
 }
 </pre>
 	<p>The check is as coarse as the one for a call, for the same reasons. A closure that pushes to a list of

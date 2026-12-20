@@ -1,150 +1,243 @@
-// The args package: a program's command line, in two layers.
-//
-// The declared parser (Spec) is for a program that wants its options listed once and the usage, the help, the
-// defaults, the typed values and the errors that name an option done for it. The reader (ArgReader) is the
-// layer under it: a lexer that hands out the options and the other arguments one at a time, for a program
-// that wants its own loop and a 'match'.
-//
-// **The declared parser.**
-//
-//   mod tool;
-//   import stdio use *;
-//   import collections use *;
-//   import args use *;
-//
-//   fn run() Result[u64, ArgError] {
-//     var spec = Spec.from("tool", "Counts frames and files.");
-//     spec.add(Opt(name: "frames", short: 'f', kind: Kind.Int, default: "60", help: "frames to render"));
-//     spec.add(Opt(name: "headless", kind: Kind.Flag, help: "no window"));
-//     spec.positionals("FILE", "files to count", 0usize);
-//     let m = spec.parse(&mut ArgReader.fromEnv())?;
-//     Ok[u64, ArgError](u64.from(m.int("frames")) + u64.from(m.rest().len()))
-//   }
-//
-//   fn main() i32 {
-//     match run() {
-//       case let Ok(n) { print <- n; print <- "\n"; 0i32 }
-//       case let Err(e) {
-//         match e {
-//           case let Help(text) { print <- text.view(); 0i32 }      // -h or --help: print the help, exit 0
-//           else { print <- toText(&e); print <- "\n"; 2i32 }
-//         }
-//       }
-//     }
-//   }
-//
-//   Spec.from(name, about)         a Spec for the program (or a command) of this name
-//   spec.add(Opt(...))             an option: name, short, kind, help, default, value, required, many
-//   spec.positional(name, help)    a positional that must be given; declare them in order
-//   spec.positionals(name, help, min)   the positionals that take all the rest, at least 'min' of them
-//   spec.parse(&mut reader)        reads the reader to its end: Result[Matches, ArgError]
-//   spec.usage()  spec.helpText()  the usage line, and the whole help text
-//   Kind                           Flag, Int, Uint, Float, Text, or Choice("a|b|c"): one of those words, '|' between
-//   m.int(n) uint float text flag  the value of an option or positional by its name (the last one given, else its default)
-//   m.choice(n)                    a Picked: the chosen word and its index in the list
-//   m.list(n)  m.ints(n)           every value of a repeated option, as text and as numbers
-//   m.has(n)  m.count(n)           whether, and how many times, the command line gave it (a default is not given)
-//   m.rest()                       every positional argument, in order
-//
-// The forms are the reader's (below). '-h' and '--help' are the Spec's own unless an option takes the name
-// (or, for '-h', the letter): 'parse' then answers Err(ArgError.Help(text)), with the full help text built.
-// The library never prints and never ends the process: the program prints the text and exits as it likes (Go's
-// flag.ErrHelp shape). The help is the about line, the usage, the positionals, and the options aligned with
-// their text and "[default: ...]". An error names the option as the person typed it ("-f wants a whole
-// number, got 'x'"); an unknown long option names the nearest declared one when one is close; a repeated option
-// that is not 'many' is "--frames was given more than once"; a required option or positional not given is
-// "--out is required". A default is read as if typed ('--frames=60'), so a bad default fails at the first run.
-// A name a getter is asked for that no Spec declared, or a getter of the wrong kind, stops the program: it is the
-// program's mistake, not the user's. An option the command line did not give and with no default reads as 0, 0.0,
-// "" or false.
-//
-// **Subcommands** are by hand: read the first value with the reader, 'match' it, and give each command a Spec of
-// its own that parses the same reader (examples/commands.cone).
-//
-// **The reader.** A program may skip the Spec and loop on the reader:
-//
-//   var r = ArgReader.fromEnv();                 // skips the program's name
-//   while true {
-//     match r.next()? {
-//       case let Some(arg) {
-//         match arg {
-//           case let Long(n) if n == "frames" { frames = r.int()?; }
-//           case let Value(v) { files.push(v); }
-//           else { return Err[u64, ArgError](arg.unexpected()); }
-//         }
-//       }
-//       case is None { break; }
-//     }
-//   }
-//
-// What it has:
-//
-//   ArgReader.fromEnv()     the program's own arguments, the name skipped
-//   ArgReader.from(list)    the arguments in this List[String] (no name in it)
-//   r.next()                the next argument, a Result[Option[Arg], ArgError]: Ok(None) at the end
-//   r.value()               the value of the option just read, a String
-//   r.int()  r.uint()  r.float()    that value as an i64, a u64, an f64
-//   Arg                     Long(name), Short(char) or Value(text)
-//   arg.unexpected()        an ArgError saying that argument was not wanted
-//   ArgError                what went wrong: toText says it in one line
-//
-// **The forms.** 'next' reads:
-//   --name           Long("name")
-//   --name=text      Long("name"), and 'text' is its value
-//   --name text      Long("name"); asking for its value takes the next argument
-//   -a               Short('a')
-//   -abc             Short('a'), then Short('b'), then Short('c'): a group
-//   -n5   -n 5       Short('n'); asking for its value gives "5" in either form
-//   -                Value("-"): a lone dash is an argument, the name of stdin
-//   --               ends the options: every argument after it is a Value, even
-//                    one that begins with '-'. The '--' itself is not given.
-//   anything else    Value(text)
-// An option's value is not known to the reader: a program says it takes one by
-// calling 'value', 'int', 'uint' or 'float' on seeing the option. The value is
-// the text attached to the option if there is any ('--name=text', and the rest
-// of a short group: '-n5'), else the next argument, whatever it looks like
-// ('--offset -5' is -5; '--out --' is "--"). The rest of a short group is not
-// split into letters once a value has been asked for. A '=' after a short
-// letter is part of the value ('-n=5' has the value "=5").
-//
-// **What it will not hide.** An option that took no value but was given one
-// ('--headless=yes' where the program only checks for 'headless') is not
-// dropped: 'next' answers Long("headless") and holds the "yes"; if the program
-// does not ask for it with 'value()', the next 'next' is the error
-// UnexpectedValue("headless"), "--headless takes no value". (The reader goes
-// on after it.) A repeated option is read as often as it is given; the program decides
-// whether the last wins.
-//
-// **Typed values.** 'int', 'uint' and 'float' parse with the core's own number
-// reading ('i64.parse', 'u64.parse', 'f64.parse') and answer a Result whose
-// error names the option: "--frames wants a whole number, got 'x'". 'uint'
-// refuses a '-'. 'float' refuses a NaN or an infinity, which no option wants;
-// a number the type cannot hold is "--frames is out of range: '99999999999999999999'".
-// A value missing at the end of the list is "--frames wants a value". Nothing
-// in the package panics on what a user types.
-//
-// **Not UTF-8.** On Windows 'env.args()' is UTF-8 whatever the code page. On
-// Linux it is the bytes of /proc/self/cmdline as they are, and so are the
-// package's Strings: the reader looks only at the ASCII '-' and '=', so an
-// argument that is not UTF-8 passes through to 'Value', and to 'value()', byte
-// for byte (a program that needs them as text checks them itself). The one
-// place a character is read is the letter of a short option: a byte that is not
-// the start of a well-formed character is read as U+FFFD, as core's 'chars'
-// reads it, and each such byte is a letter of its own in a group. A number
-// made of such bytes is invalid.
+//! The args package: a program's command line, in two layers.
+//!
+//! The declared parser (Spec) is for a program that wants its options listed once and the usage, the help, the
+//! defaults, the typed values and the errors that name an option done for it. The reader (ArgReader) is the
+//! layer under it: a lexer that hands out the options and the other arguments one at a time, for a program
+//! that wants its own loop and a `match`.
+//!
+//! **The declared parser.**
+//!
+//! ```cone
+//! mod tool;
+//! import stdio use *;
+//! import collections use *;
+//! import args use *;
+//!
+//! fn run() Result[u64, ArgError] {
+//!   var spec = Spec.from("tool", "Counts frames and files.");
+//!   spec.add(Opt(name: "frames", short: 'f', kind: Kind.Int, default: "60", help: "frames to render"));
+//!   spec.add(Opt(name: "headless", kind: Kind.Flag, help: "no window"));
+//!   spec.positionals("FILE", "files to count", 0usize);
+//!   var r = ArgReader.fromEnv();
+//!   let m = spec.parse(&uni r)?;
+//!   Ok[u64, ArgError](u64.from(m.int("frames")) + u64.from(m.rest().len()))
+//! }
+//!
+//! fn main() i32 {
+//!   match run() {
+//!     case let Ok(n) { print <- n; print <- "\n"; 0i32 }
+//!     case let Err(e) {
+//!       match e {
+//!         case let Help(text) { print <- text.view(); 0i32 }      // -h or --help: print the help, exit 0
+//!         else { print <- toText(&e); print <- "\n"; 2i32 }
+//!       }
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! ## Reference
+//!
+//! ```text
+//! Spec.from(name, about)         a Spec for the program (or a command) of this name
+//! spec.add(Opt(...))             an option: name, short, kind, help, default, value, required, many
+//! spec.positional(name, help)    a positional that must be given; declare them in order
+//! spec.positionals(name, help, min)   the positionals that take all the rest, at least 'min' of them
+//! spec.parse(&mut reader)        reads the reader to its end: Result[Matches, ArgError]
+//! spec.usage()  spec.helpText()  the usage line, and the whole help text
+//! Kind                           Flag, Int, Uint, Float, Text, or Choice("a|b|c"): one of those words, '|' between
+//! m.int(n) uint float text flag  the value of an option or positional by its name (the last one given, else its default)
+//! m.choice(n)                    a Picked: the chosen word and its index in the list
+//! m.list(n)  m.ints(n)           every value of a repeated option, as text and as numbers
+//! m.has(n)  m.count(n)           whether, and how many times, the command line gave it (a default is not given)
+//! m.rest()                       every positional argument, in order
+//! ```
+//!
+//! The forms are the reader's (below). `-h` and `--help` are the Spec's own unless an option takes the name
+//! (or, for `-h`, the letter): `parse` then answers Err(ArgError.Help(text)), with the full help text built.
+//! The library never prints and never ends the process: the program prints the text and exits as it likes (Go's
+//! flag.ErrHelp shape). The help is the about line, the usage, the positionals, and the options aligned with
+//! their text and "[default: ...]". An error names the option as the person typed it ("-f wants a whole
+//! number, got `x`"); an unknown long option names the nearest declared one when one is close; a repeated option
+//! that is not `many` is "--frames was given more than once"; a required option or positional not given is
+//! "--out is required". A default is read as if typed (`--frames=60`), so a bad default fails at the first run.
+//! A name a getter is asked for that no Spec declared, or a getter of the wrong kind, stops the program: it is the
+//! program's mistake, not the user's. An option the command line did not give and with no default reads as 0, 0.0,
+//! "" or false.
+//!
+//! **Subcommands** are by hand: read the first value with the reader, `match` it, and give each command a Spec of
+//! its own that parses the same reader (examples/commands.cone).
+//!
+//! **The reader.** A program may skip the Spec and loop on the reader:
+//!
+//! ```text
+//! var r = ArgReader.fromEnv();                 // skips the program's name
+//! while true {
+//!   match r.next()? {
+//!     case let Some(arg) {
+//!       match arg {
+//!         case let Long(n) if n == "frames" { frames = r.int()?; }
+//!         case let Value(v) { files.push(v); }
+//!         else { return Err[u64, ArgError](arg.unexpected()); }
+//!       }
+//!     }
+//!     case is None { break; }
+//!   }
+//! }
+//! ```
+//!
+//! What it has:
+//!
+//! ```text
+//! ArgReader.fromEnv()     the program's own arguments, the name skipped
+//! ArgReader.from(list)    the arguments in this List[String] (no name in it)
+//! r.next()                the next argument, a Result[Option[Arg], ArgError]: Ok(None) at the end
+//! r.value()               the value of the option just read, a String
+//! r.int()  r.uint()  r.float()    that value as an i64, a u64, an f64
+//! Arg                     Long(name), Short(char) or Value(text)
+//! arg.unexpected()        an ArgError saying that argument was not wanted
+//! ArgError                what went wrong: toText says it in one line
+//! ```
+//!
+//! **The forms.** `next` reads:
+//! ```text
+//! --name           Long("name")
+//! --name=text      Long("name"), and 'text' is its value
+//! --name text      Long("name"); asking for its value takes the next argument
+//! -a               Short('a')
+//! -abc             Short('a'), then Short('b'), then Short('c'): a group
+//! -n5   -n 5       Short('n'); asking for its value gives "5" in either form
+//! -                Value("-"): a lone dash is an argument, the name of stdin
+//! --               ends the options: every argument after it is a Value, even
+//!                  one that begins with '-'. The '--' itself is not given.
+//! anything else    Value(text)
+//! ```
+//! An option's value is not known to the reader: a program says it takes one by
+//! calling `value`, `int`, `uint` or `float` on seeing the option. The value is
+//! the text attached to the option if there is any (`--name=text`, and the rest
+//! of a short group: `-n5`), else the next argument, whatever it looks like
+//! (`--offset -5` is -5; `--out --` is "--"). The rest of a short group is not
+//! split into letters once a value has been asked for. A `=` after a short
+//! letter is part of the value (`-n=5` has the value "=5").
+//!
+//! **What it will not hide.** An option that took no value but was given one
+//! (`--headless=yes` where the program only checks for `headless`) is not
+//! dropped: `next` answers Long("headless") and holds the "yes"; if the program
+//! does not ask for it with `value()`, the next `next` is the error
+//! UnexpectedValue("headless"), "--headless takes no value". (The reader goes
+//! on after it.) A repeated option is read as often as it is given; the program decides
+//! whether the last wins.
+//!
+//! **Typed values.** `int`, `uint` and `float` parse with the core's own number
+//! reading (`i64.parse`, `u64.parse`, `f64.parse`) and answer a Result whose
+//! error names the option: "--frames wants a whole number, got `x`". `uint`
+//! refuses a `-`. `float` refuses a NaN or an infinity, which no option wants;
+//! a number the type cannot hold is "--frames is out of range: `99999999999999999999`".
+//! A value missing at the end of the list is "--frames wants a value". Nothing
+//! in the package panics on what a user types.
+//!
+//! **Not UTF-8.** On Windows `env.args()` is UTF-8 whatever the code page. On
+//! Linux it is the bytes of /proc/self/cmdline as they are, and so are the
+//! package's Strings: the reader looks only at the ASCII `-` and `=`, so an
+//! argument that is not UTF-8 passes through to `Value`, and to `value()`, byte
+//! for byte (a program that needs them as text checks them itself). The one
+//! place a character is read is the letter of a short option: a byte that is not
+//! the start of a well-formed character is read as U+FFFD, as core's `chars`
+//! reads it, and each such byte is a letter of its own in a group. A number
+//! made of such bytes is invalid.
+//!
+//! ## A worked example of the reader
+//!
+//! A program that loops on the reader itself, with the options `--frames N`
+//! (or `-f N`) and `--headless`, and any number of files:
+//!
+//! ```text
+//! mod tool;
+//!
+//! import stdio use *;
+//! import collections use *;
+//! import args use *;
+//!
+//! fn run() Result[u64, ArgError] {
+//!   var frames = 60i64;
+//!   var headless = false;
+//!   var files = List[String]();
+//!   var r = ArgReader.fromEnv();                 // skips the program's name
+//!   while true {
+//!     match r.next()? {
+//!       case let Some(arg) {
+//!         match arg {
+//!           case let Long(n) if n == "frames" { frames = r.int()?; }
+//!           case let Long(n) if n == "headless" { headless = true; }
+//!           case let Short(c) if c == 'f' { frames = r.int()?; }
+//!           case let Value(v) { files.push(v); }
+//!           else { return Err[u64, ArgError](arg.unexpected()); }
+//!         }
+//!       }
+//!       case is None { break; }
+//!     }
+//!   }
+//!   Ok[u64, ArgError](u64.from(frames) + u64.from(files.len()))
+//! }
+//!
+//! fn main() i32 {
+//!   match run() {
+//!     case let Ok(n) { print <- n; print <- "\n"; 0i32 }
+//!     case let Err(e) { print <- toText(&e); print <- "\nUsage: tool [--frames N] [--headless] FILE...\n"; 2i32 }
+//!   }
+//! }
+//! ```
+//!
+//! Run with `--frames 3 -f4 --headless a.txt b.txt` it prints `6` (the last
+//! frame count, 4, and two files). Run with `--frames x`, `-f` or `--zz`, it
+//! prints a line and the usage line, and exits with 2:
+//!
+//! ```text
+//! --frames wants a whole number, got 'x'
+//! Usage: tool [--frames N] [--headless] FILE...
+//!
+//! -f wants a value
+//! Usage: tool [--frames N] [--headless] FILE...
+//!
+//! unknown option --zz
+//! Usage: tool [--frames N] [--headless] FILE...
+//! ```
+//!
+//! ## Errors
+//!
+//! An `ArgError` is one of `UnknownOption`, `UnexpectedArgument`,
+//! `UnexpectedValue`, `Missing`, `BadValue` and `OutOfRange` (and the Spec's
+//! help request and near-miss suggestion). `r.next()` answers an Err only for
+//! a value given to an option that took none. The messages of the typed
+//! readers:
+//!
+//! ```text
+//! --frames wants a whole number, got 'x'               int
+//! --frames wants a whole number, 0 or more, got '-5'   uint
+//! --ratio wants a number, got 'x'                      float
+//! --frames is out of range: '99999999999999999999'
+//! --frames wants a value
+//! ```
+//!
+//! After `--headless=yes`, `value()` answers "yes". `ArgReader.from(list)`
+//! lets a test run the reader without a process. A program that wants only
+//! the list of arguments imports `env` and needs no lexer.
 
 mod args;
 
 import collections use String, List;
 import env;
 
-// What was given on the command line, one argument at a time
+/// What was given on the command line, one argument at a time.
 pub enum Arg {
-  Long(String);        // --name or --name=text: the name, without the dashes and the '=text'
-  Short(char);         // -a: one letter of a group
-  Value(String);       // anything else, and every argument after a '--'
+  /// --name or --name=text: the name, without the dashes and the `=text`.
+  Long(String);
+  /// -a: one letter of a group.
+  Short(char);
+  /// Anything else, and every argument after a `--`.
+  Value(String);
 
-  // The error that says this argument was not wanted: for a program's last 'match' arm
+  /// The error that says this argument was not wanted: for a program's last `match` arm.
   pub fn unexpected(self: &) ArgError { self.describe() }
   fn describe(self: &Arg) ArgError {
     match self {
@@ -163,30 +256,47 @@ pub enum Arg {
   }
 }
 
-// What went wrong reading the command line, with the text of the option or argument it is about
+/// What went wrong reading the command line, with the text of the option or argument it is about.
 pub enum ArgError is Error {
-  UnknownOption(String);                  // --frames, -x
-  UnexpectedArgument(String);             // an argument the program has no place for
-  UnexpectedValue(String);                // the long option that was given a value ('--name=text') and takes none
-  Missing(String);                        // the option that wants a value and has none
-  struct BadValue {                       // the option, what it wants, what it got
+  /// An option the program does not have, as the person typed it (`--frames`, `-x`).
+  UnknownOption(String);
+  /// An argument the program has no place for.
+  UnexpectedArgument(String);
+  /// The long option that was given a value (`--name=text`) and takes none.
+  UnexpectedValue(String);
+  /// The option that wants a value and has none.
+  Missing(String);
+  /// A value that is not of the kind the option takes: the option, what it wants, what it got.
+  struct BadValue {
+    /// The option, as the person typed it.
     pub option: String;
+    /// What the option wants, in words ("a whole number").
     pub wants: String;
+    /// The text the person gave.
     pub got: String;
   }
-  struct OutOfRange {                     // the option, what it got
+  /// A number too large or too small for the option's type: the option and what it got.
+  struct OutOfRange {
+    /// The option, as the person typed it.
     pub option: String;
+    /// The text the person gave.
     pub got: String;
   }
-  MissingRequired(String);                // the option (--out) or positional (FILE) a Spec requires, not given
-  Repeated(String);                       // the option (--frames) given twice that a Spec does not let repeat
-  struct DidYouMean {                     // an option the Spec does not have, and the declared name nearest it
+  /// The option (--out) or positional (FILE) a Spec requires, not given.
+  MissingRequired(String);
+  /// The option (--frames) given twice that a Spec does not let repeat.
+  Repeated(String);
+  /// An option the Spec does not have, and the declared name nearest it.
+  struct DidYouMean {
+    /// The unknown option, as the person typed it.
     pub option: String;
+    /// The declared option whose name is nearest to it.
     pub near: String;
   }
-  Help(String);                           // -h or --help was given: the whole help text, for the program to print
+  /// -h or --help was given: the whole help text, for the program to print.
+  Help(String);
 
-  // One line saying what was wrong
+  /// One line saying what was wrong.
   pub fn toText(self: &, out: &uni TextOut) { self.say(out); }
   fn say(self: &ArgError, out: &uni TextOut) {
     match self {
@@ -211,7 +321,7 @@ const restNone = 0u8;        // nothing: the next argument is the next in the li
 const restShort = 1u8;       // letters of a '-abc' group, not read yet
 const restValue = 2u8;       // the text after the '=' of '--name=text'
 
-// The arguments of a command line, read one by one
+/// The arguments of a command line, read one by one.
 pub struct ArgReader {
   items: List[String];
   pos: usize;               // the next argument in 'items'
@@ -221,7 +331,7 @@ pub struct ArgReader {
   flag: String;             // the option last read, as the person typed it: "--frames", "-n"
   ended: bool;              // a '--' has been read
 
-  // The reader of this program's own arguments, its name skipped
+  /// The reader of this program's own arguments, its name skipped.
   pub fn fromEnv() ArgReader {
     let all = env.args();
     var mine = List[String]();
@@ -233,13 +343,13 @@ pub struct ArgReader {
     ArgReader.from(mine)
   }
 
-  // The reader of these arguments, which do not hold a program's name
+  /// The reader of these arguments, which do not hold a program's name.
   pub fn from(items: List[String]) ArgReader {
     ArgReader(items, 0usize, String(), restNone, String(), String(), false)
   }
 
-  // The next argument, None when they are all read. An error when the option just read was given a
-  // value ('--name=text') that its program did not take: UnexpectedValue(name). The reader then goes on.
+  /// The next argument, None when they are all read. An error when the option just read was given a
+  /// value (`--name=text`) that its program did not take: UnexpectedValue(name). The reader then goes on.
   pub fn next(self: &uni) Result[Option[Arg], ArgError] {
     if kind == restValue {
       let name = longName.clone();
@@ -297,7 +407,7 @@ pub struct ArgReader {
     Some[Arg](Arg.Value(item))
   }
 
-  // The value of the option just read: the text attached to it, else the next argument
+  /// The value of the option just read: the text attached to it, else the next argument.
   pub fn value(self: &uni) Result[String, ArgError] {
     if kind != restNone {
       let v = rest.clone();
@@ -313,7 +423,7 @@ pub struct ArgReader {
     Err[String, ArgError](ArgError.Missing(self.optionName()))
   }
 
-  // The value as a whole number: "--frames wants a whole number, got 'x'"
+  /// The value as a whole number: "--frames wants a whole number, got `x`"
   pub fn int(self: &uni) Result[i64, ArgError] {
     let text = self.value()?;
     match i64.parse(text.view()) {
@@ -322,7 +432,7 @@ pub struct ArgReader {
     }
   }
 
-  // The value as a whole number of 0 or more
+  /// The value as a whole number of 0 or more.
   pub fn uint(self: &uni) Result[u64, ArgError] {
     let text = self.value()?;
     match u64.parse(text.view()) {
@@ -331,7 +441,7 @@ pub struct ArgReader {
     }
   }
 
-  // The value as a number: "2", "1.5", ".5", "1e3". Not a NaN or an infinity.
+  /// The value as a number: "2", "1.5", ".5", "1e3". Not a NaN or an infinity.
   pub fn float(self: &uni) Result[f64, ArgError] {
     let text = self.value()?;
     match f64.parse(text.view()) {
@@ -383,24 +493,36 @@ fn firstChar(s: &str) Head {
 // ArgReader against it and answers the values as Matches, or the error that names what was wrong.
 // Help is built from the same list.
 
-// What an option's value is. A Flag takes none.
+/// What an option's value is. A Flag takes none.
 pub enum Kind {
-  Flag;                    // present or absent
-  Int;                     // an i64
-  Uint;                    // a u64
-  Float;                   // an f64, not a NaN or an infinity
-  Text;                    // any text
-  Choice(&str);            // one of these words, separated by '|': Kind.Choice("red|green|blue"). The Matches give back
-                           // the word and its place in the list.
+  /// Present or absent.
+  Flag;
+  /// An i64.
+  Int;
+  /// A u64.
+  Uint;
+  /// An f64, not a NaN or an infinity.
+  Float;
+  /// Any text.
+  Text;
+  /// One of these words, separated by `|`: Kind.Choice("red|green|blue"). The Matches give back
+  /// the word and its place in the list.
+  Choice(&str);
 }
 
 // A Kind as the Spec keeps it: a Choice's words made into a list
 enum Ty {
+  /// A switch with no value.
   Flag;
+  /// A whole number, positive or negative.
   Int;
+  /// A whole number of 0 or more.
   Uint;
+  /// A number with a fraction, not a NaN or an infinity.
   Float;
+  /// Any text.
   Text;
+  /// One of these words.
   Choice(List[String]);
 }
 
@@ -422,24 +544,33 @@ fn isFlagKind(k: &Ty) bool {
   }
 }
 
-// A chosen word and its place in the Choice's list
+/// A chosen word and its place in the Choice's list.
 pub struct Picked {
+  /// The word that was given, as the list spells it.
   pub word: String;
+  /// The place of the word in the list, counting from 0.
   pub index: usize;
 }
 
-// One option a Spec has, declared by naming the fields it needs:
-//   Opt(name: "frames", short: 'f', kind: Kind.Int, default: "60", help: "frames to render")
+/// One option a Spec has, declared by naming the fields it needs:
+///   Opt(name: "frames", short: `f`, kind: Kind.Int, default: "60", help: "frames to render")
 pub struct Opt {
-  pub name: &str;                  // the long name, without the dashes
-  pub short: char = '\0';          // its one-letter form, '\0' for none
+  /// The long name, without the dashes.
+  pub name: &str;
+  /// Its one-letter form, `\0` for none.
+  pub short: char = '\0';
+  /// What the option takes: a switch, a number, text or one of some words. A switch (`Kind.Flag`) by default.
   pub kind: Kind = Kind.Flag;
-  pub help: &str = "";             // one line for the help text
-  pub default: &str = "";          // the value, written as the person would type it; "" means no default, so an
-                                   // empty-string default cannot be declared
+  /// One line for the help text.
+  pub help: &str = "";
+  /// The value, written as the person would type it; "" means no default, so an.
+  pub default: &str = "";
+  /// empty-string default cannot be declared.
   pub value: &str = "";            // what the help text calls the value (FILE): by default from the kind
-  pub required: bool = false;      // an error if not given (and it has no default)
-  pub many: bool = false;          // may be given more than once; the values come out as a list
+  /// An error if not given (and it has no default)
+  pub required: bool = false;
+  /// May be given more than once; the values come out as a list.
+  pub many: bool = false;
 }
 
 // An Opt as the Spec keeps it
@@ -463,19 +594,19 @@ struct Pos {
   min: usize;
 }
 
-// The options and positionals of a program or one of its commands
+/// The options and positionals of a program or one of its commands.
 pub struct Spec {
   name: String;
   about: String;
   opts: List[Def];
   pos: List[Pos];
 
-  // A Spec for the program (or command) of this name, with this one line about it
+  /// A Spec for the program (or command) of this name, with this one line about it.
   pub fn from(name: &str, about: &str) Spec {
     Spec(String.from(name), String.from(about), List[Def](), List[Pos]())
   }
 
-  // Declares an option. '-h' and '--help' are the Spec's own unless an option takes the name or letter.
+  /// Declares an option. `-h` and `--help` are the Spec's own unless an option takes the name or letter.
   pub fn add(self: &uni, o: Opt) {
     var opt = o;
     let kind = toTy(&opt.kind);
@@ -484,17 +615,17 @@ pub struct Spec {
                   has, String.from(opt.value), opt.required, opt.many));
   }
 
-  // Declares a positional argument that must be given; declare them in order
+  /// Declares a positional argument that must be given; declare them in order.
   pub fn positional(self: &uni, name: &str, help: &str) {
     pos.push(Pos(String.from(name), String.from(help), false, 1usize));
   }
 
-  // Declares the positionals that take all the rest, at least 'min' of them. Declare it after the single ones.
+  /// Declares the positionals that take all the rest, at least `min` of them. Declare it after the single ones.
   pub fn positionals(self: &uni, name: &str, help: &str, min: usize) {
     pos.push(Pos(String.from(name), String.from(help), true, min));
   }
 
-  // Reads the reader's arguments, from where it is to its end, against this Spec
+  /// Reads the reader's arguments, from where it is to its end, against this Spec.
   pub fn parse(self: &, r: &uni ArgReader) Result[Matches, ArgError] {
     var m = Matches(List[Slot](), List[String]());
     var i = 0usize;
@@ -662,7 +793,7 @@ pub struct Spec {
     }
   }
 
-  // The usage line: "Usage: tool [--frames <N>] [--headless] FILE..."
+  /// The usage line: "Usage: tool [--frames <N>] [--headless] FILE..."
   pub fn usage(self: &) String {
     var s = String.from("Usage: ");
     s <- name.view();
@@ -690,8 +821,8 @@ pub struct Spec {
     s
   }
 
-  // The whole help text: what the program is, the usage, the positionals and the options with their
-  // text and defaults, ending in a newline
+  /// The whole help text: what the program is, the usage, the positionals and the options with their
+  /// text and defaults, ending in a newline.
   pub fn helpText(self: &) String {
     var s = String();
     if about.len() > 0usize { s <- about.view(); s <- "\n\n"; }
@@ -792,10 +923,15 @@ fn editDistance(a: &str, b: &str) usize {
 
 // One value read for an option
 enum Val {
+  /// A whole number (an Int option).
   I(i64);
+  /// A whole number of 0 or more (a Uint option).
   U(u64);
+  /// A number with a fraction (a Float option).
   F(f64);
+  /// Text (a Text option).
   T(String);
+  /// A chosen word (a Choice option).
   C(Picked);
 }
 
@@ -832,9 +968,9 @@ struct Slot {
   given: usize;           // how many times it was on the command line (defaults not counted)
 }
 
-// What parse found. Each getter takes the name a Spec declared (the option's long name, or the positional's
-// name) and stops the program with a message when there is no such name or the option is of another kind:
-// that is the program's mistake, not the user's.
+/// What parse found. Each getter takes the name a Spec declared (the option's long name, or the positional's
+/// name) and stops the program with a message when there is no such name or the option is of another kind:
+/// that is the program's mistake, not the user's.
 pub struct Matches {
   slots: List[Slot];
   extras: List[String];       // the positionals, in order
@@ -851,16 +987,16 @@ pub struct Matches {
     Some[usize](slots[s].vals.len() - 1usize)
   }
 
-  // Whether the command line gave it (a default does not count)
+  /// Whether the command line gave it (a default does not count)
   pub fn has(self: &, name: &str) bool { slots[self.at(name)].given > 0usize }
 
-  // How many times the command line gave it
+  /// How many times the command line gave it.
   pub fn count(self: &, name: &str) usize { slots[self.at(name)].given }
 
-  // A flag: given at least once
+  /// A flag: given at least once.
   pub fn flag(self: &, name: &str) bool { slots[self.at(name)].given > 0usize }
 
-  // The value of an Int option: the last one given, else its default, else 0
+  /// The value of an Int option: the last one given, else its default, else 0.
   pub fn int(self: &, name: &str) i64 {
     let s = self.at(name);
     match self.last(s) {
@@ -874,6 +1010,7 @@ pub struct Matches {
     }
   }
 
+  /// Uint.
   pub fn uint(self: &, name: &str) u64 {
     let s = self.at(name);
     match self.last(s) {
@@ -887,6 +1024,7 @@ pub struct Matches {
     }
   }
 
+  /// Float.
   pub fn float(self: &, name: &str) f64 {
     let s = self.at(name);
     match self.last(s) {
@@ -900,7 +1038,7 @@ pub struct Matches {
     }
   }
 
-  // The text of a Text option or a positional; the chosen word of a Choice. "" when there is none.
+  /// The text of a Text option or a positional; the chosen word of a Choice. "" when there is none.
   pub fn text(self: &, name: &str) String {
     let s = self.at(name);
     match self.last(s) {
@@ -915,7 +1053,7 @@ pub struct Matches {
     }
   }
 
-  // The word of a Choice option and its place in the list; ("", 0) when it was not given and has no default
+  /// The word of a Choice option and its place in the list; ("", 0) when it was not given and has no default.
   pub fn choice(self: &, name: &str) Picked {
     let s = self.at(name);
     match self.last(s) {
@@ -929,7 +1067,7 @@ pub struct Matches {
     }
   }
 
-  // Every value of a repeated option or a positional, as text (a number as written back, a Choice as its word)
+  /// Every value of a repeated option or a positional, as text (a number as written back, a Choice as its word)
   pub fn list(self: &, name: &str) List[String] {
     let s = self.at(name);
     var out = List[String]();
@@ -947,7 +1085,7 @@ pub struct Matches {
     out
   }
 
-  // Every value of a repeated Int option
+  /// Every value of a repeated Int option.
   pub fn ints(self: &, name: &str) List[i64] {
     let s = self.at(name);
     var out = List[i64]();
@@ -962,7 +1100,7 @@ pub struct Matches {
     out
   }
 
-  // Every positional argument given, in order
+  /// Every positional argument given, in order.
   pub fn rest(self: &) List[String] {
     var out = List[String]();
     var k = 0usize;

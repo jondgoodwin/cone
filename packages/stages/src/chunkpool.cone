@@ -12,7 +12,7 @@
 //   let pool = ChunkPool.make(4194304usize);         // at most 4 MiB lent at once
 //   let a = transformed(sourceA, t, 4usize, Some[ChunkPool](pool));   // stream a, up to 4 pieces ahead
 //   let b = transformed(sourceB, t, 4usize, Some[ChunkPool](pool));   // stream b: the same pool
-//   // a stage made with 'pool' draws its output buffers from it
+//   // a stage made with `pool` draws its output buffers from it
 //
 // A ChunkPool counts bytes, not buffers: what it lends is measured by the buffers'
 // capacities (an IoBuf's block is a whole size class: 4, 16, 64, 256 KiB, 1 MiB),
@@ -30,17 +30,17 @@
 // isolation inside the bound. What it lends counts against its own cap and the default's together, so one
 // connection's streams cannot take more than their cap, and all the shares together cannot pass the default's cap
 // and the floors, however many connections there are. At either cap a stream slows; a link holding nothing is lent
-// one buffer past both. 'ChunkPool.alone(cap)' makes a pool that counts against nothing else: its cap adds to the
+// one buffer past both. `ChunkPool.alone(cap)` makes a pool that counts against nothing else: its cap adds to the
 // default's and to every other such pool's, so a program that makes one for each of many connections keeps the
 // process within iobuf's bound only if the caps add up to less (it is for a bench or a test measuring one pool
-// alone). 'defaultPool()' is the pool itself, which a source of another package draws from too.
+// alone). `defaultPool()` is the pool itself, which a source of another package draws from too.
 //
 // THE CAP IS HARD EXCEPT FOR THE LAST RESORT. A link with nothing in flight is
 // always lent one buffer even when the pool is full: its stream could otherwise
 // wait for a buffer that no hand-back of its own will ever free (the buffers are
 // held by other streams, which owe this one nothing), and a stalled stream is
 // the one thing the design refuses. So the most a pool lends is its cap plus one
-// buffer for each link that was empty when it asked. 'floored' counts those
+// buffer for each link that was empty when it asked. `floored` counts those
 // lends; a pool of the right size never shows one.
 //
 //   pool.cap()      the bound, in bytes
@@ -48,6 +48,7 @@
 //   pool.refused()  takes the cap refused   pool.floored()  takes allowed past the cap, as above
 //   pool.lends()    buffers lent, ever
 
+/// The shared state of a [`ChunkPool`]: its cap, and the counts of bytes lent, the peak, refusals, floors and lends.
 pub struct PoolState is Sendable, Move {
   cap: usize;
   out: Atomic[usize];         // bytes lent now
@@ -64,7 +65,7 @@ fn @initpure init() {
   defaultAt = Atomic[usize].of(0usize);
 }
 
-// Another handle on the process's default pool, which the first call makes
+/// Another handle on the process's default pool, which the first call makes
 pub fn defaultPool() ChunkPool {
   #if #defined("MUT_OWN_POOL") {
     ChunkPool.bare(linkWindow)
@@ -87,20 +88,23 @@ pub fn defaultPool() ChunkPool {
   }
 }
 
+/// A bounded supply of buffers for stages to lend pieces from; copying it makes another handle on the same pool.
 pub struct ChunkPool {
   s: Arc[imm, PoolState];
 
-  // A pool that lends at most 'cap' bytes at once, and whose lends count against the default pool's cap as well
-  // (a share of the default pool, THE DEFAULT POOL above): isolation inside the process's bound, so that however
-  // many of these a program makes, together they cannot pass the default's cap and the floors. Its 'lent' and
-  // 'peak' are its own; the default's count all its shares'
+  /// A pool that lends at most `cap` bytes at once, and whose lends count against the default pool's cap as well
+  /// (a share of the default pool, THE DEFAULT POOL above): isolation inside the process's bound, so that however
+  /// many of these a program makes, together they cannot pass the default's cap and the floors.
+  ///
+  /// Its `lent` and
+  /// `peak` are its own; the default's count all its shares'
   pub fn make(cap: usize) ChunkPool {
     ChunkPool.shareOf(defaultPool(), cap)
   }
 
-  // A pool that lends at most 'cap' bytes at once and counts against nothing else (working name, for a bench or a
-  // test that measures one pool alone). Its cap adds to the default's and to every other such pool's, so a program
-  // that makes many keeps the process within iobuf's bound only if the caps add up to less
+  /// A pool that lends at most `cap` bytes at once and counts against nothing else (working name, for a bench or a
+  /// test that measures one pool alone). Its cap adds to the default's and to every other such pool's, so a program
+  /// that makes many keeps the process within iobuf's bound only if the caps add up to less
   pub fn alone(cap: usize) ChunkPool {
     ChunkPool.bare(cap)
   }
@@ -120,11 +124,17 @@ pub struct ChunkPool {
       up: Some[ChunkPool](parent))))
   }
 
+  /// The most bytes the pool will lend at once.
   pub fn cap(self: &) usize { s.cap }
+  /// How many bytes are lent now.
   pub fn lent(self: &) usize { s.out.load() }
+  /// The most bytes that have been lent at once.
   pub fn peak(self: &) usize { s.top.load() }
+  /// How many takes the cap refused.
   pub fn refused(self: &) u64 { s.refusals.load() }
+  /// How many takes were allowed past the cap, because a stage must always be able to make progress.
   pub fn floored(self: &) u64 { s.floors.load() }
+  /// How many buffers have been lent, ever.
   pub fn lends(self: &) u64 { s.count.load() }
 
   // Lend 'bytes' if that stays within the cap, or if 'last' (the link has nothing
