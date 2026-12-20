@@ -1,0 +1,4 @@
+# Row 1505 handover (lane 4889)
+Done: VM measurement (report Incubator/Ruminations/row-1505-report-2026-12-20.md; raw C:/src/zz-lanes/4889/vm/out*). Fix 1 core strBytesAt word-wise (str_hit 2.2x faster). Fix 2 nextFull inline (no gain at 1M iterate). Tests: collections 76/76, core 17/17, suite 3228 ok (run before last commit; rerun).
+Left (asks.json in C:/src/zz-lanes/4889): causes for rows >1.15x (lookup/insert 10k, remove_half, insert_presized, str_hit, iterate 3x): read generated code (objdump on VM ~/d1505 exes; perf needs sudo then chown); per-commit before/after; Cone hasher column; suite on final head; table in PR body. VM: lock, az vm start, vm/vm.sh, deallocate, release, CLOUD.md.
+Note: perf iterate showed 51% in out-of-line nextFull before inlining; 1M iterate stays 5.0 vs 1.7 ns.
