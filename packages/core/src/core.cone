@@ -607,14 +607,17 @@ pub struct @opaque str {
     let n: &Array[u8] = needle;
     if n.len > b.len || from > b.len - n.len { return None; }
     if n.len == 0usize { return Some[usize](from); }
-    // the first byte is looked for by the C runtime's vectorised memchr; the
-    // rest of the needle is compared only where that byte is
-    let first = n[0usize];
+    // one byte of the needle, the one likely to be rarest in text (index k), is
+    // looked for by the C runtime's vectorised memchr; the whole needle is
+    // compared only where that byte is
+    let k = strRareIndex(n);
+    let c = n[k];
     let last = b.len - n.len;
     var i = from;
     while i <= last {
-      let at = strFindByte(b, i, last + 1usize, first);
-      if at > last { return None; }
+      let hit = strFindByte(b, i + k, last + k + 1usize, c);
+      if hit > last + k { return None; }
+      let at = hit - k;
       if strBytesAt(b, at, n) { return Some[usize](at); }
       i = at + 1usize;
     }
@@ -3317,6 +3320,31 @@ fn strFindByte(b: &Array[u8], from: usize, to: usize, c: u8) usize inline {
   let p = libc.memchr(base + from, i32.from(c), to - from);
   if p as usize == 0usize { return to; }
   (p as usize) - (base as usize)
+}
+
+// How common a byte is in ordinary text, 3 (the commonest English letters and
+// the space) to 0 (punctuation, capitals' neighbours, bytes of other scripts).
+fn strByteCommon(c: u8) u32 inline {
+  if c == ' ' || c == 'e' || c == 't' || c == 'a' || c == 'o' || c == 'i' || c == 'n' || c == 's' || c == 'r' { return 3u32; }
+  if c >= 'a' && c <= 'z' { return 2u32; }
+  if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\n' { return 1u32; }
+  0u32
+}
+
+// The index in the non-empty needle 'n' of its byte least common in ordinary text
+// (the earliest of equals), looking only at its first 64 bytes: the byte whose
+// search stops for a hit least often.
+fn strRareIndex(n: &Array[u8]) usize {
+  let m = if n.len < 64usize { n.len } else { 64usize };
+  var best = 0usize;
+  var score = strByteCommon(n[0usize]);
+  var i = 1usize;
+  while i < m && score > 0u32 {
+    let s = strByteCommon(n[i]);
+    if s < score { best = i; score = s; }
+    i = i + 1usize;
+  }
+  best
 }
 
 // ASCII whitespace as Rust's is_ascii_whitespace has it
