@@ -2770,6 +2770,7 @@ fn groupFreePortable(ctrl: *u8, pos: usize) u32 inline {
 fn groupTag(ctrl: *u8, pos: usize, t: u8) u32 inline { groupTagPortable(ctrl, pos, t) }
 fn groupEmpty(ctrl: *u8, pos: usize) u32 inline { groupEmptyPortable(ctrl, pos) }
 fn groupFree(ctrl: *u8, pos: usize) u32 inline { groupFreePortable(ctrl, pos) }
+fn groupHasEmpty(ctrl: *u8, pos: usize) bool inline { groupEmptyPortable(ctrl, pos) != 0u32 }
 } #else {
 #if #arch == .x64 {
 fn ctrlVec(ctrl: *u8, pos: usize) Vector[u8, 16] inline {
@@ -2785,7 +2786,21 @@ fn laneBits(m: Vector[bool, 16]) u32 inline {
   var hi = 0u64;
   mem.moveRaw[u8]((&uni lo) as *u8, (&uni b) as *u8, 8usize);
   mem.moveRaw[u8]((&uni hi) as *u8, ((&uni b) as *u8) + 8usize, 8usize);
-  u32.from((lo * 0x0102040810204080u64) >> 56u64) | (u32.from((hi * 0x0102040810204080u64) >> 56u64) << 8u32)
+  if (lo | hi) == 0u64 { 0u32 }
+  else { u32.from((lo * 0x0102040810204080u64) >> 56u64) | (u32.from((hi * 0x0102040810204080u64) >> 56u64) << 8u32) }
+}
+// Whether any lane of a mask is set, with no gathering of bits (no 16-byte move-mask in the language)
+fn laneAny(m: Vector[bool, 16]) bool inline {
+  var b = Vector[u8, 16].from(m);
+  var lo = 0u64;
+  var hi = 0u64;
+  mem.moveRaw[u8]((&uni lo) as *u8, (&uni b) as *u8, 8usize);
+  mem.moveRaw[u8]((&uni hi) as *u8, ((&uni b) as *u8) + 8usize, 8usize);
+  (lo | hi) != 0u64
+}
+fn groupHasEmpty(ctrl: *u8, pos: usize) bool inline {
+  let e = Vector[u8, 16]() <- fill 0xFFu8;
+  laneAny(ctrlVec(ctrl, pos) == e)
 }
 fn groupTag(ctrl: *u8, pos: usize, t: u8) u32 inline {
   let tags = Vector[u8, 16]() <- fill t;
@@ -2803,6 +2818,7 @@ fn groupFree(ctrl: *u8, pos: usize) u32 inline {
 fn groupTag(ctrl: *u8, pos: usize, t: u8) u32 inline { groupTagPortable(ctrl, pos, t) }
 fn groupEmpty(ctrl: *u8, pos: usize) u32 inline { groupEmptyPortable(ctrl, pos) }
 fn groupFree(ctrl: *u8, pos: usize) u32 inline { groupFreePortable(ctrl, pos) }
+fn groupHasEmpty(ctrl: *u8, pos: usize) bool inline { groupEmptyPortable(ctrl, pos) != 0u32 }
 }
 }
 // The full buckets of the group at pos
@@ -3237,7 +3253,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
         if &slots[i].key == key { return i; }
         m = m & (m - 1u32);
       }
-      if groupEmpty(ctrl, pos) != 0u32 { return noBucket; }
+      if groupHasEmpty(ctrl, pos) { return noBucket; }
       stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
@@ -3264,7 +3280,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
         let free = groupFree(ctrl, pos);
         if free != 0u32 { spare = (pos + bitAt(free)) & mask; }
       }
-      if groupEmpty(ctrl, pos) != 0u32 { return spare; }
+      if groupHasEmpty(ctrl, pos) { return spare; }
       stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
@@ -3882,7 +3898,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
         if &dense[self.posOf(b)].key == key { return b; }
         m = m & (m - 1u32);
       }
-      if groupEmpty(ctrl, pos) != 0u32 { return noBucket; }
+      if groupHasEmpty(ctrl, pos) { return noBucket; }
       stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
@@ -3902,7 +3918,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
         if self.posOf(b) == p { return b; }
         m = m & (m - 1u32);
       }
-      if groupEmpty(ctrl, pos) != 0u32 { unreachable("collections: OrderedDict index lost an entry"); }
+      if groupHasEmpty(ctrl, pos) { unreachable("collections: OrderedDict index lost an entry"); }
       stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
@@ -3929,7 +3945,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
         let free = groupFree(ctrl, pos);
         if free != 0u32 { spare = (pos + bitAt(free)) & mask; }
       }
-      if groupEmpty(ctrl, pos) != 0u32 { return spare; }
+      if groupHasEmpty(ctrl, pos) { return spare; }
       stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
