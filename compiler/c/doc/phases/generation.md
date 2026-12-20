@@ -1325,8 +1325,10 @@ Concrete hazards, each of which has been gotten wrong here before:
   written (`genlBitIntrinsic`).
 - **`genlRecast` picks by generated LLVM kinds, not Cone tags** — deliberately,
   because a reference is not always a plain pointer once fat pointers are in
-  play. A raw pointer recast as a thin borrow is followed by `llvm.assume(ptr != null)`
-  (a borrow is never null): `Option[&T]` is the pointer with null as `None`, and
+  play. A raw pointer recast as a thin reference (a borrow, or an owning
+  reference that is one pointer too) is followed by `llvm.assume(ptr != null)`
+  (a reference is never null; a null cast there is undefined, and the null tests
+  around it may go): `Option[&T]` is the pointer with null as `None`, and
   without it a loop over `ListIter.next` kept a null test of `ptr + i` at every
   step and stayed scalar (`collection_listiter_nonnull`, row 1532).
 - **`genlAddr` and `genlExpr` must test the same tag for a tuple element.** Both
