@@ -34,5 +34,10 @@ with public items only. Private items are otherwise included, with their `visibi
   `line` is 1-based. `members[]` holds items of the same shape for fields, variants, methods, trait members and the
   items of an `extern` block.
 
+Under `--docs` an `import` does not load the imported module: the JSON holds only the package's own source text, and
+a name an import would bring in is never needed. So a package may have a file named like its own import (`src/core.cone`
+beside `import core`) and still be documented. The one exception is `actors` (and what it imports), which is still
+loaded, because the parser needs it for an `actor` or an async generator (otherwise Error 1252).
+
 The spans come from `dclSpanAdd` (`compiler/c/ir/dclspan.c`); the printer is beside it. The golden file
 `tools/congo/golden/doc_two_modules.json` is the output for a two-module package.
