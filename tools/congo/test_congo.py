@@ -2537,8 +2537,9 @@ class Testing(unittest.TestCase):
         self.assertEqual(sorted(r[0] for r in rows), ["first twice", "second twice"])
         for r in rows:
             self.assertEqual(len(r), 4)
-            self.assertGreater(float(r[1]), 0.0)
-            self.assertGreaterEqual(float(r[2]), 0.0)
+            # the shape of the line, not how long anything took
+            self.assertRegex(r[1], r"^\d+\.\d{3}$")
+            self.assertRegex(r[2], r"^\d+\.\d{3}$")
             self.assertEqual(r[3], "3")
         # Each printed ratio is the second run's saved median over the first's, to the digits
         # printed. The files hold the medians (to 3 places), so no timing enters into this.
@@ -2546,7 +2547,8 @@ class Testing(unittest.TestCase):
             return {r[0]: float(r[1]) for r in (l.split("\t") for l in path.read_text(encoding="utf-8").splitlines())}
 
         def near(printed, new, old):
-            # the files round to 0.001 and the ratio prints to 0.01
+            # the files round to 0.001 (the +-0.0005) and the ratio prints to 0.01 (the +-0.005,
+            # with a hair for float error)
             lo, hi = (new - 0.0005) / old, (new + 0.0005) / old
             return lo - 0.005001 <= float(printed) <= hi + 0.005001
 
