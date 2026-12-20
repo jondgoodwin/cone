@@ -5496,12 +5496,41 @@ pub struct Hasher {
     state = Hasher.wyhash(b, state);
   }
 
-  /// Feed a value of any length, text or bytes: its bytes, then the terminator
-  /// 0xFF (a byte UTF-8 never holds, as Rust's `write_str` ends with), so that
+  /// Feed a value of any length, text or bytes: its bytes and their count, so that
   /// where one such value ends and the next begins is part of what is fed.
+  ///
+  /// Up to 16 bytes cost one multiply (the bytes and the state folded, as foldhash's
+  /// short strings are); more go through wyhash, which takes the count into its
+  /// last step
   pub fn writeStr(self: &uni, b: &Array[u8]) inline {
-    self.writeBytes(b);
-    self.writeU8(0xFFu8);
+    if b.len == 0usize {
+      state = Hasher.shortFold(null, 0usize, state);
+    } else if b.len <= 16usize {
+      state = Hasher.shortFold(&b[0usize] as *u8, b.len, state);
+    } else {
+      state = Hasher.wyhashAt(&b[0usize] as *u8, b.len, state);
+    }
+  }
+
+  // The state with up to 16 bytes at p and their count folded in by one multiply. The bytes
+  // are read as wyhash reads them (3 bytes, or two overlapping pairs of 4, that cover all of
+  // them), and each of the two products' factors holds the state
+  fn shortFold(p: *u8, len: usize, s: u64) u64 inline {
+    var a = 0u64;
+    var b = 0u64;
+    if len >= 4usize {
+      let q = (len >> 3usize) << 2usize;
+      a = (Hasher.read4(p) << 32u64) | Hasher.read4(p + q);
+      b = (Hasher.read4(p + (len - 4usize)) << 32u64) | Hasher.read4(p + (len - 4usize - q));
+    }
+    else if len > 0usize {
+      a = (u64.from(mem.readRaw[u8](p)) << 16u64)
+        | (u64.from(mem.readRaw[u8](p + (len >> 1usize))) << 8u64)
+        | u64.from(mem.readRaw[u8](p + (len - 1usize)));
+    }
+    mem.mulFold(
+      a ^ s ^ 0x8bb84b93962eacc9u64,
+      b ^ ((s << 32u64) | (s >> 32u64)) ^ 0x2d358dccaa6c78a5u64 ^ u64.from(len))
   }
 
   /// The number this feed comes to.
