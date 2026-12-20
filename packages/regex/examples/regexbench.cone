@@ -113,7 +113,7 @@ fn dictCorpus() String {
 }
 
 // 10 MiB of words and punctuation; one word in 10 ends in 'ing', one in 50 has a 2- or 3-byte character
-fn textCorpus() String {
+fn textCorpus(mail: bool) String {
   var r = Rng(3u64);
   var s = String.withCapacity(10485760usize + 100usize);
   var words = 0u32;
@@ -131,6 +131,13 @@ fn textCorpus() String {
     let p = r.below(10u32);
     if p == 0u32 { s.append(","); } else if p == 1u32 { s.append("."); } else if p == 2u32 { s.append(";"); }
     words = words + 1u32;
+    if mail && words % 40u32 == 0u32 {
+      s.append(" user");
+      two(&uni s, words / 40u32 % 100u32);
+      s.append("@host");
+      two(&uni s, words / 4000u32 % 100u32);
+      s.append(".example.com");
+    }
     if words % 12u32 == 0u32 { s.append("\n"); } else { s.append(" "); }
   }
   s
@@ -145,6 +152,15 @@ fn patternOf(row: &str) &str {
   else if row.startsWith("p4") { "(?-u)(GET|POST|PUT) /(\\w+)\\?x=(\\d+)" }
   else if row.startsWith("p5") { p5 }
   else if row.startsWith("p7") { "[ab]*a[ab]{12}" }
+  // The q rows (row 1504): literal alternation, a leading class, per-line groups, case-insensitive, a word scan,
+  // a pattern that fails early on most lines, and an email shape
+  else if row.startsWith("q1") { "ERROR|WARN|FATAL" }
+  else if row.startsWith("q2") { "[0-9]+ms" }
+  else if row.startsWith("q3") { "^(\\d{4})-(\\d\\d)-(\\d\\d)T(\\S+) (\\w+) (.*)$" }
+  else if row.startsWith("q4") { "(?i)error" }
+  else if row.startsWith("q5") { "\\w+" }
+  else if row.startsWith("q6") { "^2026-11-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ ERROR" }
+  else if row.startsWith("q7") { "[\\w.+-]+@[\\w-]+\\.[\\w.]+" }
   // The Unicode classes: u1 with a Unicode \b (the DFA quits at a byte past ASCII), u2 without, u3 a Unicode \d
   else if row.startsWith("u1") { "\\w+ing\\b" }
   else if row.startsWith("u2") { "\\w+ing" }
@@ -174,6 +190,34 @@ fn isRow(re: &regex.Regex, text: &str, out: &uni RowOut) {
   }
   out.count = n;
   out.sum = yes;
+}
+
+// the groups of the first match in each line, the line cut out as its own text
+fn lcapsRow(re: &regex.Regex, text: &str, out: &uni RowOut) {
+  var pos = 0usize;
+  var n = 0u64;
+  var h = 0u64;
+  while pos < text.len() {
+    var e = pos;
+    while e < text.len() && text[e] != '\n' { e = e + 1usize; }
+    match re.captures(text.slice(pos, e)) {
+      case let Some(c) {
+        n = n + 1u64;
+        var i = 0usize;
+        while i < c.len() {
+          match c.span(i) {
+            case let Some(m) { h = mix(mix(h, u64.from(m.start) + 1u64), u64.from(m.end) + 1u64); }
+            case is None { h = mix(h, 0u64); }
+          }
+          i = i + 1usize;
+        }
+      }
+      case is None { }
+    }
+    pos = e + 1usize;
+  }
+  out.count = n;
+  out.sum = h;
 }
 
 fn findRow(re: &regex.Regex, text: &str, out: &uni RowOut) {
@@ -265,6 +309,29 @@ fn ucompileRow(out: &uni RowOut) {
   out.sum = n;
 }
 
+// The q patterns but q4, parsed and compiled 300 times
+fn qcompileRow(out: &uni RowOut) {
+  var n = 0u64;
+  var k = 0;
+  while k < 300 {
+    var p = 1;
+    while p <= 7 {
+      if p == 4 { p = p + 1; continue; }   // q4 is (?i): Cone refuses it by design, so neither side compiles it
+      var row = "q1";
+      if p == 2 { row = "q2"; } else if p == 3 { row = "q3"; }
+      else if p == 5 { row = "q5"; } else if p == 6 { row = "q6"; } else if p == 7 { row = "q7"; }
+      match regex.Regex.parse(patternOf(row)) {
+        case let Ok(re) { n = n + u64.from(re.groupCount()) + 1u64; }
+        case is Err { }
+      }
+      p = p + 1;
+    }
+    k = k + 1;
+  }
+  out.count = n;
+  out.sum = n;
+}
+
 fn adversarial(size: usize, out: &uni RowOut) {
   var hay = String.withCapacity(size);
   var i = 0usize;
@@ -289,6 +356,11 @@ fn main() i32 {
     compileRow(&uni out);
     us = t0.elapsed().micros();
   }
+  else if row == "qcompile" {
+    let t0 = Instant.now();
+    qcompileRow(&uni out);
+    us = t0.elapsed().micros();
+  }
   else if row == "ucompile" {
     let t0 = Instant.now();
     ucompileRow(&uni out);
@@ -303,7 +375,8 @@ fn main() i32 {
     var text = String();
     var reps = 1;
     if row.startsWith("p5") { text = dictCorpus(); reps = 10; }
-    else if row.startsWith("p6") || row.startsWith("u1") || row.startsWith("u2") { text = textCorpus(); }
+    else if row.startsWith("p6") || row.startsWith("u1") || row.startsWith("u2") || row.startsWith("q5") { text = textCorpus(false); }
+    else if row.startsWith("q7") { text = textCorpus(true); }
     else if row.startsWith("p7") {
       // 4 MiB of random a and b: the pattern needs 2^13 DFA states, which is what the cache budget is for
       var r = Rng(4u64);
@@ -323,6 +396,7 @@ fn main() i32 {
     var rep = 0;
     while rep < reps {
       if row.endsWith("-is") { isRow(&re, text.view(), &uni out); }
+      else if row.endsWith("-lcaps") { lcapsRow(&re, text.view(), &uni out); }
       else if row.endsWith("-caps") { capsRow(&re, text.view(), &uni out); }
       else { findRow(&re, text.view(), &uni out); }
       rep = rep + 1;

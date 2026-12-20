@@ -2301,31 +2301,42 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   pub fn appendBytes(self: &mut, b: &Array[u8]) inline {
     let n = b.len;
     // An append that fits in the room already reserved, the bytes and the NUL
-    // both: stores in place, no reserve, no seal. A short one is stored byte by
-    // byte (no call for three bytes), a longer one with one block copy. (A
-    // String with no block has cap 0 and takes the growing path.)
+    // both: stores in place, no reserve, no seal. A run past 8 bytes goes with one
+    // block copy. (A String with no block has cap 0 and takes the growing path.)
     if n < buf.cap - buf.used {
       let src = b as *u8;
       let dst = buf.ptr + buf.used;
-      if n <= 8usize {
-        var i = 0usize;
-        while i < n {
-          mem.writeRaw(dst + i, mem.readRaw(src + i));
-          i = i + 1usize;
-        }
-      } else {
+      if n > 8usize {
         mem.moveRawInto(dst, src, n);
+      }
+      // A short one: two stores that overlap, each of the widest width that fits in n, in
+      // place of one per byte: 4 to 8 bytes go as two words, 2 to 3 as two halves, 1 as a
+      // byte. Both loads come before either store
+      else if n >= 4usize {
+        let lo = loadWord4(src);
+        let hi = loadWord4(src + (n - 4usize));
+        storeWord4(dst, lo);
+        storeWord4(dst + (n - 4usize), hi);
+      }
+      else if n >= 2usize {
+        let lo = loadWord2(src);
+        let hi = loadWord2(src + (n - 2usize));
+        storeWord2(dst, lo);
+        storeWord2(dst + (n - 2usize), hi);
+      }
+      else if n == 1usize {
+        mem.writeRaw(dst, mem.readRaw(src));
       }
       mem.writeRaw(dst + n, 0u8);
       buf.used = buf.used + n;
       return;
     }
-    self.appendBytesGrow(b);
+    self.appendBytesLong(b);
   }
 
-  // The append that needs a bigger block (or is the first one), kept out of
-  // line so the in-room path above stays small
-  fn appendBytesGrow(self: &mut, b: &Array[u8]) {
+  // The append that needs a bigger block (or is the first one), kept out of line so that
+  // the in-room path above stays small enough to inline into the caller's loop
+  fn appendBytesLong(self: &mut, b: &Array[u8]) {
     let n = b.len;
     strOn(); buf.reserve(n + 1usize); strOff();
     if n > 0usize {
@@ -2380,10 +2391,10 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     if big >= 1000u64 { count = count + 3usize; }
     else if big >= 100u64 { count = count + 2usize; }
     else if big >= 10u64 { count = count + 1usize; }
-    // One reserve: room for up to 20 digits and the NUL. Every store below is
-    // inside it: the digits fill exactly buf.used .. buf.used + count, and
-    // count is at most 20 because a u64 is below 10^20.
-    strOn(); buf.reserve(21usize); strOff();
+    // One reserve: room for the digits and the NUL. Every store below is inside it: the digits
+    // fill exactly buf.used .. buf.used + count. (Not a flat 21: a reserve past what is needed
+    // doubles a buffer that has just filled to its brim.)
+    strOn(); buf.reserve(count + 1usize); strOff();
     let end = buf.ptr + buf.used + count;
     var at = end;
     var rest = n;
@@ -2704,6 +2715,27 @@ fn ctrlGroup(ctrl: *u8, pos: usize) u64 inline {
   var g = 0u64;
   mem.moveRaw[u8]((&uni g) as *u8, ctrl + pos, 8usize);
   g
+}
+
+// Words at any byte address, for String's short append: moved as bytes through a local, which the
+// optimiser makes one access of alignment 1 ('readRaw'/'writeRaw' promise the word's alignment)
+fn loadWord4(p: *u8) u32 inline {
+  var g = 0u32;
+  mem.moveRaw[u8]((&uni g) as *u8, p, 4usize);
+  g
+}
+fn storeWord4(p: *u8, v: u32) inline {
+  var g = v;
+  mem.moveRaw[u8](p, (&uni g) as *u8, 4usize);
+}
+fn loadWord2(p: *u8) u16 inline {
+  var g = 0u16;
+  mem.moveRaw[u8]((&uni g) as *u8, p, 2usize);
+  g
+}
+fn storeWord2(p: *u8, v: u16) inline {
+  var g = v;
+  mem.moveRaw[u8](p, (&uni g) as *u8, 2usize);
 }
 
 // Set bucket i's control byte, and its copy past the end if it is among the first 8

@@ -43,6 +43,30 @@ fn answer(kind: &str, pat: &str, text: &[u8], repl: &str) -> String {
         Ok(re) => re,
         Err(_) => return "ERR".to_string(),
     };
+    const MD: u64 = 1_000_000_007;
+    match kind {
+        // the count of matches and a digest of their spans, over the whole text
+        "digest" => {
+            let (mut n, mut h) = (0u64, 0u64);
+            for m in re.find_iter(text) {
+                n += 1;
+                h = (h * 131 + m.start() as u64 * 7 + m.end() as u64) % MD;
+            }
+            return format!("{}:{}", n, h);
+        }
+        // the same over each line on its own, the line's number mixed in
+        "digestlines" => {
+            let (mut n, mut h) = (0u64, 0u64);
+            for (i, line) in text.split('\n').enumerate() {
+                for m in re.find_iter(line) {
+                    n += 1;
+                    h = (h * 131 + i as u64 * 13 + m.start() as u64 * 7 + m.end() as u64) % MD;
+                }
+            }
+            return format!("{}:{}", n, h);
+        }
+        _ => {}
+    }
     match kind {
         "ismatch" => re.is_match(text).to_string(),
         "find" => {

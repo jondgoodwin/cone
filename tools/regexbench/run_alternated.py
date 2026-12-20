@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _run import LONG, SHORT, run as run_limited  # noqa: E402
 
 ROWS = ["p1-is", "p1-find", "p2-is", "p2-find", "p3-find", "p3-caps", "p4-find", "p4-caps", "p5-is", "p5-find",
-        "p6-find", "u1-find", "u2-find", "u3-find", "compile", "ucompile", "adv64k", "adv1m"]
+        "p6-find", "q1-find", "q1-is", "q2-find", "q3-lcaps", "q4-find", "q5-find", "q6-is", "q7-find", "qcompile", "u1-find", "u2-find", "u3-find", "compile", "ucompile", "adv64k", "adv1m"]
 
 
 def run(cmd, shell):
