@@ -2701,17 +2701,21 @@ const ctrlEmpty = 0xFFu8;
 const ctrlRemoved = 0x80u8;
 const lowBytes = 0x0101010101010101u64;
 const highBits = 0x8080808080808080u64;
+// The control bytes are read a group of 16 at a time (hashbrown's width on x86-64). A group's answers are
+// 16-bit masks in a u32: bit k is set for the byte k places from the group's start
+const groupBytes = 16usize;
 // The fixed seed of 'deterministic': the first digits of pi
 const fixedSeed = 0x243F6A8885A308D3u64;
 // What a search answers when the key is not there
 const noBucket = 0xFFFFFFFFFFFFFFFFusize;
 
 // The 8 control bytes from pos on, as one word (the first byte is the lowest),
-// read however pos is aligned. The last 8 control bytes copy the first 8, so a
-// group that begins near the end wraps around. Moved as bytes, because
-// 'mem.readRaw[u64]' takes its pointer to be aligned for a u64; the optimiser
-// makes the move one unaligned load
-fn ctrlGroup(ctrl: *u8, pos: usize) u64 inline {
+// read however pos is aligned. The last 16 control bytes copy the first 16, so a
+// group that begins near the end wraps around (a table of 8 buckets has empty
+// bytes between its 8 and the copy, and is searched from bucket 0 only: see 'startPos').
+// Moved as bytes, because 'mem.readRaw[u64]' takes its pointer to be aligned for a u64; the
+// optimiser makes the move one unaligned load
+fn ctrlWord(ctrl: *u8, pos: usize) u64 inline {
   var g = 0u64;
   mem.moveRaw[u8]((&uni g) as *u8, ctrl + pos, 8usize);
   g
@@ -2738,19 +2742,90 @@ fn storeWord2(p: *u8, v: u16) inline {
   mem.moveRaw[u8](p, (&uni g) as *u8, 2usize);
 }
 
-// Set bucket i's control byte, and its copy past the end if it is among the first 8
+// The 8 flags (0x80 in a byte) of f as 8 bits, the first byte's the lowest
+fn flagsToBits(f: u64) u32 inline { u32.from(((f >> 7u64) * 0x0102040810204080u64) >> 56u64) }
+
+// A flag (0x80) in each byte of g that holds t, and perhaps one that doesn't, in
+// a byte just after one that does
+fn matchTagWord(g: u64, t: u8) u64 inline {
+  let x = g ^ (lowBytes * u64.from(t));
+  (x - lowBytes) & ~x & highBits
+}
+
+// What the portable code (no vector instructions) answers for the group at pos, as the vector code does
+fn groupTagPortable(ctrl: *u8, pos: usize, t: u8) u32 inline {
+  flagsToBits(matchTagWord(ctrlWord(ctrl, pos), t)) | (flagsToBits(matchTagWord(ctrlWord(ctrl, pos + 8usize), t)) << 8u32)
+}
+fn groupEmptyPortable(ctrl: *u8, pos: usize) u32 inline {
+  let a = ctrlWord(ctrl, pos);
+  let b = ctrlWord(ctrl, pos + 8usize);
+  flagsToBits(a & (a << 1u64) & highBits) | (flagsToBits(b & (b << 1u64) & highBits) << 8u32)
+}
+fn groupFreePortable(ctrl: *u8, pos: usize) u32 inline {
+  flagsToBits(ctrlWord(ctrl, pos) & highBits) | (flagsToBits(ctrlWord(ctrl, pos + 8usize) & highBits) << 8u32)
+}
+
+#if #defined("DICT_PORTABLE") {
+fn groupTag(ctrl: *u8, pos: usize, t: u8) u32 inline { groupTagPortable(ctrl, pos, t) }
+fn groupEmpty(ctrl: *u8, pos: usize) u32 inline { groupEmptyPortable(ctrl, pos) }
+fn groupFree(ctrl: *u8, pos: usize) u32 inline { groupFreePortable(ctrl, pos) }
+} #else {
+#if #arch == .x64 {
+fn ctrlVec(ctrl: *u8, pos: usize) Vector[u8, 16] inline {
+  var v = Vector[u8, 16]() <- fill 0u8;
+  mem.moveRaw[u8]((&uni v) as *u8, ctrl + pos, 16usize);
+  v
+}
+// A mask's 16 lanes as bits
+fn laneBits(m: Vector[bool, 16]) u32 inline {
+  let b = Vector[u8, 16].from(m);
+  let w = Vector[u8, 8]() <- 1u8, 2u8, 4u8, 8u8, 16u8, 32u8, 64u8, 128u8;
+  u32.from((b.(0, 1, 2, 3, 4, 5, 6, 7) * w).sum()) | (u32.from((b.(8, 9, 10, 11, 12, 13, 14, 15) * w).sum()) << 8u32)
+}
+fn groupTag(ctrl: *u8, pos: usize, t: u8) u32 inline {
+  let tags = Vector[u8, 16]() <- fill t;
+  laneBits(ctrlVec(ctrl, pos) == tags)
+}
+fn groupEmpty(ctrl: *u8, pos: usize) u32 inline {
+  let e = Vector[u8, 16]() <- fill 0xFFu8;
+  laneBits(ctrlVec(ctrl, pos) == e)
+}
+fn groupFree(ctrl: *u8, pos: usize) u32 inline {
+  let h = Vector[u8, 16]() <- fill 0x80u8;
+  laneBits((ctrlVec(ctrl, pos) & h) == h)
+}
+} #else {
+fn groupTag(ctrl: *u8, pos: usize, t: u8) u32 inline { groupTagPortable(ctrl, pos, t) }
+fn groupEmpty(ctrl: *u8, pos: usize) u32 inline { groupEmptyPortable(ctrl, pos) }
+fn groupFree(ctrl: *u8, pos: usize) u32 inline { groupFreePortable(ctrl, pos) }
+}
+}
+// The full buckets of the group at pos
+fn groupFull(ctrl: *u8, pos: usize) u32 inline { ~groupFree(ctrl, pos) & 0xFFFFu32 }
+
+// Which byte (0 to 15) the lowest bit of m is
+fn bitAt(m: u32) usize inline { usize.from(m.trailingZeros()) }
+
+// Where a search for hash begins: a table of 8 buckets is one group from bucket 0 (the bytes after its
+// 8 are empty, which a group begun later would read as free buckets that are none)
+fn startPos(hash: u64, mask: usize) usize inline {
+  let pos = usize.from(hash) & mask;
+  if mask < 15usize { 0usize } else { pos }
+}
+
+// Set bucket i's control byte, and its copy past the end if it is among the first 16
 fn ctrlSet(ctrl: *u8, mask: usize, i: usize, v: u8) inline {
   mem.writeRaw[u8](ctrl + i, v);
-  mem.writeRaw[u8](ctrl + (((i + mask + 1usize - 8usize) & mask) + 8usize), v);
+  mem.writeRaw[u8](ctrl + (((i + mask + 1usize - 16usize) & mask) + 16usize), v);
 }
 
 // Make bucket i's control byte empty if no search can have gone past it (a
 // full group around it that has an empty bucket on one side), else removed.
 // It answers whether it became empty
 fn ctrlErase(ctrl: *u8, mask: usize, i: usize) bool {
-  let before = matchEmpty(ctrlGroup(ctrl, (i + mask + 1usize - 8usize) & mask));
-  let after = matchEmpty(ctrlGroup(ctrl, i));
-  if (before.leadingZeros() >> 3u32) + (after.trailingZeros() >> 3u32) >= 8u32 {
+  let before = groupEmpty(ctrl, (i + mask + 1usize - 16usize) & mask);
+  let after = groupEmpty(ctrl, i);
+  if before.leadingZeros() - 16u32 + after.trailingZeros() >= 16u32 {
     ctrlSet(ctrl, mask, i, ctrlRemoved);
     return false;
   }
@@ -2758,37 +2833,42 @@ fn ctrlErase(ctrl: *u8, mask: usize, i: usize) bool {
   true
 }
 
-// A flag (0x80) in each byte of g that holds t, and perhaps one that doesn't, in
-// a byte just after one that does
-fn matchTag(g: u64, t: u8) u64 inline {
-  let x = g ^ (lowBytes * u64.from(t));
-  (x - lowBytes) & ~x & highBits
-}
-
-// A flag in each byte of g that is empty
-fn matchEmpty(g: u64) u64 inline { g & (g << 1u64) & highBits }
-
-// A flag in each byte of g that is empty or removed
-fn matchFree(g: u64) u64 inline { g & highBits }
-
-// Which byte (0 to 7) the lowest flag in m is in
-fn flagByte(m: u64) usize inline { usize.from(m.trailingZeros() >> 3u32) }
-
 // The tag of a hash: its top 7 bits
 fn hashTag(hash: u64) u8 inline { u8.from(hash >> 57u64) }
 
 // The first empty or removed bucket in the probe sequence of hash. The table
 // always has an empty bucket, so the search ends
 fn freeBucket(ctrl: *u8, mask: usize, hash: u64) usize inline {
-  var pos = usize.from(hash) & mask;
+  var pos = startPos(hash, mask);
   var stride = 0usize;
   while true {
-    let m = matchFree(ctrlGroup(ctrl, pos));
-    if m != 0u64 { return (pos + flagByte(m)) & mask; }
-    stride = stride + 8usize;
+    let m = groupFree(ctrl, pos);
+    if m != 0u32 { return (pos + bitAt(m)) & mask; }
+    stride = stride + 16usize;
     pos = (pos + stride) & mask;
   }
   pos
+}
+
+// What a cursor's next step finds: the bucket (noBucket when the table is used up), and the cursor's new state
+struct CursorStep {
+  at: usize;
+  pos: usize;
+  bits: u64;
+}
+
+// The step every cursor makes: 'bits' holds the full buckets of the group before 'pos' that are not yet given
+// (a bit for each), and the next is the lowest. When none is left the next group is read; the control bytes
+// of a table of 8 buckets past its 8 are empty, so a bucket given is always a bucket of the table
+fn nextBucket(ctrl: *u8, mask: usize, pos: usize, bits: u64) CursorStep inline {
+  var p = pos;
+  var b = bits;
+  while b == 0u64 {
+    if ctrl == null || p > mask { return CursorStep(noBucket, p, 0u64); }
+    b = u64.from(groupFull(ctrl, p));
+    p = p + 16usize;
+  }
+  CursorStep(p - 16usize + usize.from(b.trailingZeros()), p, b & (b - 1u64))
 }
 
 // How many entries a table of this many buckets (a power of two, 8 or more)
@@ -3090,7 +3170,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
         i = i + 1usize;
       }
     }
-    libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
+    libc.memset(ctrl, 255i32, mask + 1usize + 16usize);
     items = 0usize;
     left = bucketsCapacity(mask + 1usize);
   }
@@ -3143,18 +3223,17 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   fn find[B](self: &, hash: u64, key: &B) usize {
     if items == 0usize { return noBucket; }
     let t = hashTag(hash);
-    var pos = usize.from(hash) & mask;
+    var pos = startPos(hash, mask);
     var stride = 0usize;
     while true {
-      let g = ctrlGroup(ctrl, pos);
-      var m = matchTag(g, t);
-      while m != 0u64 {
-        let i = (pos + flagByte(m)) & mask;
+      var m = groupTag(ctrl, pos, t);
+      while m != 0u32 {
+        let i = (pos + bitAt(m)) & mask;
         if &slots[i].key == key { return i; }
-        m = m & (m - 1u64);
+        m = m & (m - 1u32);
       }
-      if matchEmpty(g) != 0u64 { return noBucket; }
-      stride = stride + 8usize;
+      if groupEmpty(ctrl, pos) != 0u32 { return noBucket; }
+      stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
     noBucket
@@ -3166,23 +3245,22 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   fn freeOrFound(self: &'s mut, hash: u64, key: &'k K) usize {
     if ctrl == null { self.resize(8usize); }
     let t = hashTag(hash);
-    var pos = usize.from(hash) & mask;
+    var pos = startPos(hash, mask);
     var stride = 0usize;
     var spare = noBucket;
     while true {
-      let g = ctrlGroup(ctrl, pos);
-      var m = matchTag(g, t);
-      while m != 0u64 {
-        let i = (pos + flagByte(m)) & mask;
+      var m = groupTag(ctrl, pos, t);
+      while m != 0u32 {
+        let i = (pos + bitAt(m)) & mask;
         if &slots[i].key == key { return i; }
-        m = m & (m - 1u64);
+        m = m & (m - 1u32);
       }
       if spare == noBucket {
-        let free = matchFree(g);
-        if free != 0u64 { spare = (pos + flagByte(free)) & mask; }
+        let free = groupFree(ctrl, pos);
+        if free != 0u32 { spare = (pos + bitAt(free)) & mask; }
       }
-      if matchEmpty(g) != 0u64 { return spare; }
-      stride = stride + 8usize;
+      if groupEmpty(ctrl, pos) != 0u32 { return spare; }
+      stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
     spare
@@ -3226,7 +3304,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // The bytes of the block of this many buckets: the entries, then the control
   // bytes and their copy of the first eight
   fn tableBytes(self: &, buckets: usize) usize {
-    buckets * mem.sizeof[DictEntry[K, V]]() + buckets + 8usize
+    buckets * mem.sizeof[DictEntry[K, V]]() + buckets + 16usize
   }
 
   // A new block of this many buckets, every entry moved into it by its hash
@@ -3237,7 +3315,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
     #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     if base == null { tableFailed(); }
     let fresh = base + buckets * entrySize;
-    libc.memset(fresh, 255i32, buckets + 8usize);
+    libc.memset(fresh, 255i32, buckets + 16usize);
     let freshSlots = base as *DictEntry[K, V];
     let freshMask = buckets - 1usize;
     if ctrl != null {
@@ -3304,14 +3382,11 @@ pub struct DictKeys['a, K: Hash, V] is Iterator[&K] {
 
   /// The borrow of the next key, or None when the keys are used up
   pub fn next(self: &'s mut) Option[&'a K] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     Some[&K](&dict.slots[i].key)
   }
 }
@@ -3324,14 +3399,11 @@ pub struct DictValues['a, K: Hash, V] is Iterator[&V] {
 
   /// The borrow of the next value, or None when the values are used up
   pub fn next(self: &'s mut) Option[&'a V] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     Some[&V](&dict.slots[i].value)
   }
 }
@@ -3347,14 +3419,11 @@ pub struct DictGcTraceItems['a, K: Hash, V] is Iterator[&mut V] {
 
   /// The `&mut` borrow of the next value, or None when the values are used up
   pub fn next(self: &'s mut) Option[&'a mut V] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     Some[&mut V](&mut dict.slots[i].value)
   }
 }
@@ -3367,14 +3436,11 @@ pub struct DictEntries['a, K: Hash, V] is Iterator[&DictEntry[K, V]] {
 
   /// The borrow of the next entry, or None when the entries are used up
   pub fn next(self: &'s mut) Option[&'a DictEntry[K, V]] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     Some[&DictEntry[K, V]]((dict.slots + i) as &DictEntry[K, V])
   }
 }
@@ -3388,14 +3454,11 @@ pub struct DictPairs['a, K: Hash, V] is Iterator[(&K, &V)] {
 
   /// The borrows of the next key and its value, or None when the pairs are used up
   pub fn next(self: &'s mut) Option[(&'a K, &'a V)] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     Some[(&K, &V)]((&dict.slots[i].key, &dict.slots[i].value))
   }
 }
@@ -3409,14 +3472,11 @@ pub struct DictDrain['a, K: Hash, V] is Iterator[(K, V)] {
 
   /// Moves the next key and its value out, or answers None when the pairs are used up
   pub fn next(self: &mut) Option[(K, V)] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     let slot = (dict.slots + i) as &uni DictEntry[K, V];
     let k = mem.readRaw(&slot.key as *K);
     let v = mem.readRaw(&slot.value as *V);
@@ -3435,14 +3495,11 @@ pub struct DictMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
 
   /// The borrow of the next key and the `&mut` borrow of its value, or None when the pairs are used up
   pub fn next(self: &'s mut) Option[(&'a K, &'a mut V)] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     Some[(&K, &mut V)]((&dict.slots[i].key, &mut dict.slots[i].value))
   }
 }
@@ -3456,14 +3513,11 @@ pub struct DictUniPairs['a, K: Hash, V] {
 
   /// The borrow of the next key and the `&uni` borrow of its value, or None when the pairs are used up
   pub fn next(self: &'s uni) Option[(&'a K, &'a uni V)] {
-    while bits == 0u64 {
-      if dict.ctrl == null || pos > dict.mask { return None; }
-      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
-      pos = pos + 8usize;
-    }
-    let i = pos - 8usize + flagByte(bits);
-    bits = bits & (bits - 1u64);
-    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
+    let step = nextBucket(dict.ctrl, dict.mask, pos, bits);
+    pos = step.pos;
+    bits = step.bits;
+    let i = step.at;
+    if i == noBucket { return None; }
     let slot = dict.slots + i;
     Some[(&K, &uni V)]((((&(*slot).key) as *K) as &K, ((&(*slot).value) as *V) as &uni V))
   }
@@ -3756,7 +3810,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
         i = i + 1usize;
       }
     }
-    libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
+    libc.memset(ctrl, 255i32, mask + 1usize + 16usize);
     count = 0usize;
     left = bucketsCapacity(mask + 1usize);
   }
@@ -3790,7 +3844,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   pub fn drain(self: &mut) OrderedDrain[K, V] {
     let n = count;
     if ctrl != null {
-      libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
+      libc.memset(ctrl, 255i32, mask + 1usize + 16usize);
       left = bucketsCapacity(mask + 1usize);
     }
     count = 0usize;
@@ -3814,18 +3868,17 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   fn find[B](self: &, hash: u64, key: &B) usize {
     if count == 0usize { return noBucket; }
     let t = hashTag(hash);
-    var pos = usize.from(hash) & mask;
+    var pos = startPos(hash, mask);
     var stride = 0usize;
     while true {
-      let g = ctrlGroup(ctrl, pos);
-      var m = matchTag(g, t);
-      while m != 0u64 {
-        let b = (pos + flagByte(m)) & mask;
+      var m = groupTag(ctrl, pos, t);
+      while m != 0u32 {
+        let b = (pos + bitAt(m)) & mask;
         if &dense[self.posOf(b)].key == key { return b; }
-        m = m & (m - 1u64);
+        m = m & (m - 1u32);
       }
-      if matchEmpty(g) != 0u64 { return noBucket; }
-      stride = stride + 8usize;
+      if groupEmpty(ctrl, pos) != 0u32 { return noBucket; }
+      stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
     noBucket
@@ -3835,18 +3888,17 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   // entry is there, so the search finds it
   fn bucketAt(self: &, hash: u64, p: usize) usize {
     let t = hashTag(hash);
-    var pos = usize.from(hash) & mask;
+    var pos = startPos(hash, mask);
     var stride = 0usize;
     while true {
-      let g = ctrlGroup(ctrl, pos);
-      var m = matchTag(g, t);
-      while m != 0u64 {
-        let b = (pos + flagByte(m)) & mask;
+      var m = groupTag(ctrl, pos, t);
+      while m != 0u32 {
+        let b = (pos + bitAt(m)) & mask;
         if self.posOf(b) == p { return b; }
-        m = m & (m - 1u64);
+        m = m & (m - 1u32);
       }
-      if matchEmpty(g) != 0u64 { unreachable("collections: OrderedDict index lost an entry"); }
-      stride = stride + 8usize;
+      if groupEmpty(ctrl, pos) != 0u32 { unreachable("collections: OrderedDict index lost an entry"); }
+      stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
     noBucket
@@ -3858,23 +3910,22 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   fn freeOrFound(self: &mut, hash: u64, key: &K) usize {
     if ctrl == null { self.resize(8usize); }
     let t = hashTag(hash);
-    var pos = usize.from(hash) & mask;
+    var pos = startPos(hash, mask);
     var stride = 0usize;
     var spare = noBucket;
     while true {
-      let g = ctrlGroup(ctrl, pos);
-      var m = matchTag(g, t);
-      while m != 0u64 {
-        let b = (pos + flagByte(m)) & mask;
+      var m = groupTag(ctrl, pos, t);
+      while m != 0u32 {
+        let b = (pos + bitAt(m)) & mask;
         if &dense[self.posOf(b)].key == key { return b; }
-        m = m & (m - 1u64);
+        m = m & (m - 1u32);
       }
       if spare == noBucket {
-        let free = matchFree(g);
-        if free != 0u64 { spare = (pos + flagByte(free)) & mask; }
+        let free = groupFree(ctrl, pos);
+        if free != 0u32 { spare = (pos + bitAt(free)) & mask; }
       }
-      if matchEmpty(g) != 0u64 { return spare; }
-      stride = stride + 8usize;
+      if groupEmpty(ctrl, pos) != 0u32 { return spare; }
+      stride = stride + 16usize;
       pos = (pos + stride) & mask;
     }
     spare
@@ -3963,11 +4014,11 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   fn resize(self: &mut, buckets: usize) {
     if buckets > 4294967296usize { panic("collections: OrderedDict is past 2^32 buckets", srcFile(), srcLine()); }
     #if #defined("MEMSTATS") { msAsk(5u32, mem.sizeof[OrderedEntry[K, V]]()); }
-    let base = (region as &MemRegion).allocate(buckets * 5usize + 8usize, mem.alignof[u32]());
+    let base = (region as &MemRegion).allocate(buckets * 5usize + 16usize, mem.alignof[u32]());
     #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     if base == null { tableFailed(); }
     let fresh = base + buckets * 4usize;
-    libc.memset(fresh, 255i32, buckets + 8usize);
+    libc.memset(fresh, 255i32, buckets + 16usize);
     let freshIndex = base as *u32;
     let freshMask = buckets - 1usize;
     var i = 0usize;
@@ -3985,7 +4036,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
       dense = blockGrow[OrderedEntry[K, V]](region, dense, oldCap, newCap);
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     }
-    if ctrl != null { (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 8usize); }
+    if ctrl != null { (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 16usize); }
     ctrl = fresh;
     index = freshIndex;
     mask = freshMask;
@@ -4004,7 +4055,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
         }
       }
       blockFree[OrderedEntry[K, V]](region, dense, bucketsCapacity(mask + 1usize));
-      (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 8usize);
+      (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 16usize);
     }
   }
 }
