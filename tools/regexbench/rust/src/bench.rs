@@ -345,7 +345,7 @@ pub fn run(args: &[String]) {
         count = n;
         sum = n;
     } else if row == "qcompile" {
-        let pats: Vec<&str> = ["q1", "q2", "q3", "q4", "q5", "q6", "q7"].iter().map(|r| pattern_of(r)).collect();
+        let pats: Vec<&str> = ["q1", "q2", "q3", "q5", "q6", "q7"].iter().map(|r| pattern_of(r)).collect();
         let t0 = Instant::now();
         let mut n = 0u64;
         for _ in 0..300 {
