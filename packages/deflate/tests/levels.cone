@@ -103,6 +103,45 @@ fn lazyData(units: usize) List[u8] {
   d
 }
 
+// Data whose best candidate is far back in the chain. Each of 'units' units is: 44 random bytes (the
+// good one), ten decoys (its first four bytes, then 12 other random bytes), and the good one again.
+// At the last part the chain of the key holds the ten decoys (4 bytes match) before the good one
+// (44 bytes), so only a level that looks 11 candidates deep finds it.
+fn deepData(units: usize) List[u8] {
+  var d = List[u8]();
+  var s = 246813579u64;
+  var u = 0usize;
+  while u < units {
+    var good = List[u8]();
+    var k = 0usize;
+    while k < 44usize {
+      s = s * 6364136223846793005u64 + 1442695040888963407u64;
+      good.push(u8.from((s >> 40u64) & 255u64));
+      k += 1usize;
+    }
+    k = 0usize;
+    while k < 44usize { d.push(*good[k]); k += 1usize; }
+    var m = 0usize;
+    while m < 10usize {
+      var j = 0usize;
+      while j < 4usize { d.push(*good[j]); j += 1usize; }
+      while j < 16usize {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64;
+        // never the good one's fifth byte, so a decoy matches exactly 4 bytes
+        var b = u8.from((s >> 40u64) & 255u64);
+        if j == 4usize && b == *good[4usize] { b += 1u8; }
+        d.push(b);
+        j += 1usize;
+      }
+      m += 1usize;
+    }
+    k = 0usize;
+    while k < 44usize { d.push(*good[k]); k += 1usize; }
+    u += 1usize;
+  }
+  d
+}
+
 fn gzipByte(d: &Array[u8], level: i32, at: usize) i64 {
   let z = gzipCompress(d, level);
   i64.from(*z[at])
@@ -161,7 +200,8 @@ fn main() i32 {
   // Lazy matching (levels 4 to 9) takes the later, longer match where greedy (levels 2 and 3)
   // takes the earlier, shorter one: on lazyData(1000), 19000 bytes, level 3 writes 14203
   // bytes and levels 4 to 9 about 12700 (a literal fewer a unit). The matcher hashes four bytes, so
-  // a match of exactly three bytes is not found at any level (zlib-ng does the same), which costs this data's levels 2 and 3 their gap
+  // a match of exactly three bytes is mostly not found (zlib-ng hashes four bytes up to level 8; zlib-rs
+  // goes to a three-byte hash at level 9), which costs this data's levels 2 and 3 their gap
   let ld = lazyData(1000usize);
   let greedy = rawDeflate(ld.view(), 3).len();
   var lz = 4;
@@ -172,6 +212,13 @@ fn main() i32 {
     lz += 1;
   }
   expect(greedy <= rawDeflate(ld.view(), 2).len(), "lazy data: level 3 (32 candidates) is no larger than level 2 (6)");
+  // Level 3 searches deeper than level 2: on 'deepData' the better candidate is 11 steps back in the
+  // chain, past level 2's 6 and within level 3's 32
+  let dd = deepData(100usize);
+  let dd2 = rawDeflate(dd.view(), 2);
+  let dd3 = rawDeflate(dd.view(), 3);
+  expect(dd3.len() < dd2.len(), "deep data: level 3 is smaller than level 2");
+  expect(rawBack(dd3.view(), dd.view()), "deep data: level 3 reads back to the data");
   // The held match is written the same however the input is cut (the deflater stops for
   // want of look-ahead with a match held)
   var cutOk = true;

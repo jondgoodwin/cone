@@ -6,8 +6,8 @@ fn blockTokens() usize { 32768usize }
 fn fixedFlushTokens() usize { 8192usize }
 
 // How many bytes of look-ahead the matcher wants before it decides a
-// position while more input may come: the longest match (258), and three for
-// the hash of the last position it enters
+// position while more input may come: the longest match (258), and four for
+// the hash of the last position it enters (262 is enough)
 fn lookAhead() i64 { 262i64 }
 
 // The level a deflater runs at: 0 stores, 1 to 9 are themselves (1 the
@@ -50,10 +50,10 @@ fn chainMatchLen(bp: *u8, ci: usize, ib: usize, n: usize) usize inline {
   l
 }
 
-// The hash of the four bytes at 'ib' (the caller has seen ib + 4 <= n): a multiplicative hash, not 'hash3' of compress.cone
+// The hash of the four bytes at 'ib' (the caller has seen ib + 4 <= n): a multiplicative hash of the four bytes read as one word
 // 'wm' is the window's mask, its size less one (32767 for the 15-bit window of zlib; 'makeWindow' allows 511 to
 // 32767): the hash is under wm + 1, so a small window has a small 'head' table too.
-fn hash3p(bp: *u8, ib: usize, wm: usize) usize inline {
+fn hash4p(bp: *u8, ib: usize, wm: usize) usize inline {
   // Bounds: ib + 4 <= n at every call
   usize.from((u64.from(loadU32(bp + ib)) * 0x9E3779B97F4A7C15u64) >> 49u64) & wm
 }
@@ -62,20 +62,19 @@ fn hash3p(bp: *u8, ib: usize, wm: usize) usize inline {
 // entry, and the head entry becomes 'p'. 'hp' is the 'head' block and 'prev' the 'prev' block, each of wm + 1
 // entries, which 'make' fills and nothing ever resizes; the hash is at most wm.
 fn enterPos(bp: *u8, hp: *u32, prev: *u16, wm: usize, p: i64, pb: usize) inline {
-  let h = hash3p(bp, pb, wm);
+  let h = hash4p(bp, pb, wm);
   mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
   mem.writeRaw(hp + h, headOf(p));
 }
 
 // Enter the positions 'p0' up to (not including) 'end' that have four bytes to hash, the byte at
-// 'pb0' being p0's. The hash of the next position is the last one shifted by 5 with the new byte
-// xored in (the first byte's part leaves under the mask), so a position costs one byte read.
+// 'pb0' being p0's. Each position's hash is taken from a fresh four-byte read.
 fn enterRun(bp: *u8, hp: *u32, prev: *u16, wm: usize, n: usize, p0: i64, pb0: usize, end: i64) inline {
   var p = p0;
   var pb = pb0;
   if p < end && pb + 4usize <= n {
     while true {
-      let h = hash3p(bp, pb, wm);
+      let h = hash4p(bp, pb, wm);
       mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
       mem.writeRaw(hp + h, headOf(p));
       p += 1i64;
@@ -148,7 +147,7 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], prev:
     var bestLen = 0usize;
     var bestDist = 0usize;
     if ib + 4usize <= n {
-      let h = hash3p(bp, ib, wm);
+      let h = hash4p(bp, ib, wm);
       let dist0 = distOf(mem.readRaw[u32](hp + h), i, wm);
       // The candidates left to try (ib + 4 <= n here, so the data does not end at bestLen 0)
       if dist0 > 0i64 && chainLimit == 1usize {
@@ -265,7 +264,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &mut i64, head: &mut List[u32], p
     var bestLen = sl;
     var bestDist = 0usize;
     if ib + 4usize <= n {
-      let h = hash3p(bp, ib, wm);
+      let h = hash4p(bp, ib, wm);
       let hv = mem.readRaw[u32](hp + h);
       var limit = chainLimit;
       if bestLen >= 8usize {
