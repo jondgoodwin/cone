@@ -5,7 +5,9 @@
 // Ballerini and others (PNAS 2008), the wing beat's rate from small birds'
 // 8 to 15 Hz (from memory, not fetched).
 
+/// The wings are beating: `Bird.mode` while it flaps.
 pub const MODE_FLAP = 0u32;
+/// The wings are held out and still, with a slow slight beat: `Bird.mode` while it glides.
 pub const MODE_GLIDE = 1u32;
 
 // How many nearest neighbours a bird follows (Ballerini et al. found 6 or 7
@@ -19,66 +21,105 @@ const TOO_CLOSE = 1.8f;
 // The strongest acceleration a bird steers with, m/s2
 const MAX_ACCEL = 12.f;
 
-// Where the flocks live and how they fly
+/// Where the flocks live and how they fly.
 pub struct FlockParams {
-  pub home: Vec3;            // the point the flocks keep over: x and z are what matter
-  pub homeRadius: f32;       // how far from home a bird may wander before it is pulled back
-  pub minClearance: f32;     // the least height above the ground a bird keeps, metres
-  pub cruiseHeight: f32;     // the height above the ground it cruises at, metres (each bird's a little its own)
-  pub cruiseSpeed: f32;      // m/s
-  pub minSpeed: f32;         // no bird goes slower: it cannot hover
+  /// The point the flocks keep over: x and z are what matter.
+  pub home: Vec3;
+  /// How far from home a bird may wander before it is pulled back.
+  pub homeRadius: f32;
+  /// The least height above the ground a bird keeps, metres.
+  pub minClearance: f32;
+  /// The height above the ground it cruises at, metres (each bird's a little its own).
+  pub cruiseHeight: f32;
+  /// The speed it cruises at, m/s.
+  pub cruiseSpeed: f32;
+  /// No bird goes slower: it cannot hover.
+  pub minSpeed: f32;
+  /// The fastest any bird goes, m/s.
   pub maxSpeed: f32;
-  pub flockSize: u32;        // birds in each of the first two flocks, the rest fly alone
+  /// Birds in each of the first two flocks, the rest fly alone.
+  pub flockSize: u32;
 
-  // Birds over 'home': 90 m radius, 9 m above the ground at the least (the
-  // canopy's height), cruising 16 m above it at 9 m/s between 6 and 12
+  /// Birds over `home`: 90 m radius, 9 m above the ground at the least (the
+  /// canopy's height), cruising 16 m above it at 9 m/s between 6 and 12.
   pub fn standard(home: Vec3) FlockParams {
     FlockParams(home, 90., 9., 16., 9., 6., 12., 17u32)
   }
 }
 
-// One bird: where it is, how it is moving, how its wings are beating
+/// One bird: where it is, how it is moving, how its wings are beating.
 pub struct Bird {
+  /// Where the bird is, metres.
   pub pos: Vec3;
+  /// How the bird is moving, m/s.
   pub vel: Vec3;
-  pub forward: Vec3;         // unit, smoothed from the velocity
-  pub bank: f32;             // radians, positive rolls the right wing down
-  pub group: u32;            // whose waypoint it follows
-  pub speedBias: f32;        // 0.9 to 1.1 of the cruise speed
-  pub weightBias: f32;       // 0.85 to 1.15 of the steering terms
-  pub heightBias: f32;       // metres added to the cruise height
-  pub wander: f32;           // an angle, turning slowly
-  pub mode: u32;             // MODE_FLAP or MODE_GLIDE
-  pub timer: f32;            // seconds left in the mode
-  pub phase: f32;            // the wings' phase, radians
-  pub rate: f32;             // the wings' beat, Hz, smoothed
-  pub amp: f32;              // how far the wings beat, 0 (held out) to 1, smoothed
+  /// Unit, smoothed from the velocity.
+  pub forward: Vec3;
+  /// Radians, positive rolls the right wing down.
+  pub bank: f32;
+  /// Whose waypoint it follows.
+  pub group: u32;
+  /// 0.9 to 1.1 of the cruise speed.
+  pub speedBias: f32;
+  /// 0.85 to 1.15 of the steering terms.
+  pub weightBias: f32;
+  /// Metres added to the cruise height.
+  pub heightBias: f32;
+  /// An angle, turning slowly.
+  pub wander: f32;
+  /// MODE_FLAP or MODE_GLIDE.
+  pub mode: u32;
+  /// Seconds left in the mode.
+  pub timer: f32;
+  /// The wings' phase, radians.
+  pub phase: f32;
+  /// The wings' beat, Hz, smoothed.
+  pub rate: f32;
+  /// How far the wings beat, 0 (held out) to 1, smoothed.
+  pub amp: f32;
 }
 
-// What a renderer needs of a bird
+/// What a renderer needs of a bird.
 pub struct BirdPose {
-  pub position: Vec3;        // with the body's small bob in it
-  pub forward: Vec3;         // unit
-  pub up: Vec3;              // unit, leaning into a turn
-  pub right: Vec3;           // unit
-  pub phase: f32;            // the wings' phase, radians
-  pub amp: f32;              // the wings' amplitude, 0 to 1
-  pub rate: f32;             // the wings' beat, Hz
+  /// With the body's small bob in it.
+  pub position: Vec3;
+  /// Unit.
+  pub forward: Vec3;
+  /// Unit, leaning into a turn.
+  pub up: Vec3;
+  /// Unit.
+  pub right: Vec3;
+  /// The wings' phase, radians.
+  pub phase: f32;
+  /// The wings' amplitude, 0 to 1.
+  pub amp: f32;
+  /// The wings' beat, Hz.
+  pub rate: f32;
+  /// `MODE_FLAP` or `MODE_GLIDE`.
   pub mode: u32;
 }
 
+/// A group of birds: each with its state, the params they share and the clock.
+///
+/// Make one with [`Flock.make`], advance it with [`Flock.step`], and read each bird for drawing with [`Flock.pose`].
 pub struct Flock {
+  /// Every bird, in the order `make` gave them; `pose(i)` and the group numbers index this list.
   pub birds: List[Bird];
+  /// The params the flock was made with.
   pub params: FlockParams;
-  pub waypoints: List[Vec3];       // each group's, where it is travelling to
-  pub waypointTimers: List[f32];   // seconds until each changes
+  /// Each group's, where it is travelling to.
+  pub waypoints: List[Vec3];
+  /// Seconds until each changes.
+  pub waypointTimers: List[f32];
+  /// Seconds of flock time stepped so far.
   pub time: f32;
+  /// The seed the flock was made from, so the same seed and steps give the same flight.
   pub seed: u32;
   steps: u32;
 
-  // 'count' birds: two flocks of 'params.flockSize' (fewer if 'count' is
-  // smaller) and the rest loners, each loner its own group, scattered over
-  // the home from 'seed', each cruise height above the ground 'ground' gives
+  /// `count` birds: two flocks of `params.flockSize` (fewer if `count` is
+  /// smaller) and the rest loners, each loner its own group, scattered over
+  /// the home from `seed`, each cruise height above the ground `ground` gives.
   pub fn make(count: usize, params: FlockParams, seed: u32, ground: &<fn(x: f32, z: f32) f32) Flock {
     var f = Flock(List[Bird](), params, List[Vec3](), List[f32](), 0., seed, 0u32);
     let size = usize.from(params.flockSize);
@@ -118,8 +159,8 @@ pub struct Flock {
     f
   }
 
-  // The state of bird 'i' for drawing: its place, its frame (forward, up
-  // leaning into the turn, right) and its wings
+  /// The state of bird `i` for drawing: its place, its frame (forward, up
+  /// leaning into the turn, right) and its wings.
   pub fn pose(self: &, i: usize) BirdPose {
     let b = *birds[i];
     let worldUp = Vec3(0., 1., 0.);
@@ -134,9 +175,9 @@ pub struct Flock {
     BirdPose(b.pos + level * bob, b.forward, up, r2, b.phase, b.amp, b.rate, b.mode)
   }
 
-  // Move every bird on by 'dt' seconds (a fixed step of 1/30 s is what it
-  // was tuned at; the steering is not exact at more than 0.1 s). 'ground'
-  // gives the height of the ground at (x, z), hill and all.
+  /// Move every bird on by `dt` seconds (a fixed step of 1/30 s is what it
+  /// was tuned at; the steering is not exact at more than 0.1 s). `ground`
+  /// gives the height of the ground at (x, z), hill and all.
   pub fn step(self: &uni, dt: f32, ground: &<fn(x: f32, z: f32) f32) {
     time = time + dt;
     steps = steps + 1u32;
