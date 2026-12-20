@@ -351,7 +351,7 @@ Content-Length: 0
 		events are ready) and appends to <span class="pre">events</span>, a
 		<span class="pre">List[Event]</span>, what happened; the program handles them and clears the list. It
 		never waits anywhere else. A program that also submits operations of its own to the loop polls the loop
-		itself, gives each completion to <span class="pre">drv.complete(lp, &amp;mut c)</span> (which says whether it was
+		itself, gives each completion to <span class="pre">drv.complete(lp, &amp;uni c)</span> (which says whether it was
 		the driver's, by <span class="pre">drv.owns(token)</span>), then calls
 		<span class="pre">drv.pump(lp, &amp;uni events)</span>; the loop's poll may wait no later than
 		<span class="pre">drv.wakeAt()</span>. Several drivers may share a loop, each completion offered to one
@@ -431,7 +431,7 @@ fn find(pending: &amp;List[Pending], req: ReqId) usize {
 }
 
 // Answer with a body that is a whole text
-fn reply(drv: &amp;mut Driver, req: ReqId, status: u16, text: &amp;Array[u8]) {
+fn reply(drv: &amp;uni Driver, req: ReqId, status: u16, text: &amp;Array[u8]) {
   var head = ResponseHead.make(status);
   head.headers.add("Content-Type", "text/plain");
   drv.respond(req, head, BodyLength.sized(u64.from(text.len)));
@@ -442,7 +442,7 @@ fn reply(drv: &amp;mut Driver, req: ReqId, status: u16, text: &amp;Array[u8]) {
 }
 
 // The routes: a request read whole
-fn route(drv: &amp;mut Driver, p: Pending) {
+fn route(drv: &amp;uni Driver, p: Pending) {
   if p.method == Method.Get &amp;&amp; p.target.view() == "/" {
     reply(drv, p.req, 200u16, "Hello from Cone.\n");
   } else if p.method == Method.Post &amp;&amp; p.target.view() == "/echo" {
@@ -453,7 +453,7 @@ fn route(drv: &amp;mut Driver, p: Pending) {
 }
 
 // What the server does with one event of its own
-fn serve(drv: &amp;mut Driver, pending: &amp;mut List[Pending], e: &amp;mut Event) {
+fn serve(drv: &amp;uni Driver, pending: &amp;mut List[Pending], e: &amp;mut Event) {
   if e.kind == EventKind.Request {
     pending.push(Pending(e.req, e.request.method, e.request.target.clone(), String()));
   } else if e.kind == EventKind.Data {
@@ -480,7 +480,7 @@ fn serve(drv: &amp;mut Driver, pending: &amp;mut List[Pending], e: &amp;mut Even
 }
 
 // The client's requests, one after another on one kept-alive connection
-fn ask(drv: &amp;mut Driver, lp: &amp;mut Loop, conn: ConnId, step: u32) {
+fn ask(drv: &amp;uni Driver, lp: &amp;uni Loop, conn: ConnId, step: u32) {
   if step == 0u32 {
     drv.request(lp, conn, RequestHead.get("/", "localhost"), BodyLength(), Sink.Here(tokReq));
   } else if step == 1u32 {
@@ -508,9 +508,9 @@ fn main() {
   }
 
   // A client on the same loop asks it three things
-  let conn = drv.connect(&amp;mut lp, "127.0.0.1", port, Sink.Here(tokConn));
+  let conn = drv.connect(&amp;uni lp, "127.0.0.1", port, Sink.Here(tokConn));
   var step = 0u32;
-  ask(&amp;mut drv, &amp;mut lp, conn, step);
+  ask(&amp;uni drv, &amp;uni lp, conn, step);
   var pending = List[Pending]();
   var events = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
@@ -521,7 +521,7 @@ fn main() {
       let e = &amp;mut events[k];
       k = k + 1usize;
       if e.token == tokServer {
-        serve(&amp;mut drv, &amp;mut pending, e);
+        serve(&amp;uni drv, &amp;mut pending, e);
       } else if e.token == tokReq {
         if e.kind == EventKind.Response {
           printUInt(u64.from(e.response.status));
@@ -538,7 +538,7 @@ fn main() {
           drv.finish(e.req);
         } else if e.isTerminal() {
           step = step + 1u32;
-          if step &lt; 3u32 {ask(&amp;mut drv, &amp;mut lp, conn, step);}
+          if step &lt; 3u32 {ask(&amp;uni drv, &amp;uni lp, conn, step);}
         }
       }
     }
@@ -613,7 +613,7 @@ if e.kind == EventKind.End {
 		chunked coding, and <span class="pre">finishWith(req, trailers)</span> ends it with trailer fields.</p>
 
 	<h3 id="httpconn-client">Requests on a client connection</h3>
-	<p><span class="pre">drv.connect(&amp;mut lp, host, port, sink)</span> makes a client connection and gives
+	<p><span class="pre">drv.connect(&amp;uni lp, host, port, sink)</span> makes a client connection and gives
 		its <span class="pre">ConnId</span> at once. The host is looked up on the loop's name-lookup lane unless it is
 		an IPv4 address written as one, each address it gives is tried in turn, and the whole is bounded by
 		<span class="pre">connectTimeout</span> (10 s). <span class="pre">drv.connectAddr(&amp;uni lp, addr, sink)</span>
@@ -621,7 +621,7 @@ if e.kind == EventKind.End {
 		the other end) and, last, exactly one <span class="pre">Closed</span>, <span class="pre">e.clean</span> when
 		it ended as HTTP meant it to (a kept-alive connection's end, an idle timeout, <span class="pre">Connection:
 		close</span>) and <span class="pre">e.failure</span> saying why when it did not.</p>
-	<p><span class="pre">drv.request(&amp;mut lp, conn, head, bodyLength, sink)</span> asks for an exchange and gives a
+	<p><span class="pre">drv.request(&amp;uni lp, conn, head, bodyLength, sink)</span> asks for an exchange and gives a
 		<span class="pre">ReqId</span>. Its events go to its own sink: <span class="pre">Response</span>
 		(<span class="pre">e.response</span>, a <span class="pre">ResponseHead</span>, preceded by an
 		<span class="pre">Interim</span> for each 1xx), <span class="pre">Data</span>, <span class="pre">End</span>
@@ -716,7 +716,7 @@ if e.kind == EventKind.End {
 		a TLS session is the same shape, and <a href="#tls">the tls package</a> makes one.
 		<span class="pre">drv.connectWith(lp, host, port, layer, sink)</span> and
 		<span class="pre">drv.listenWith(lp, addr, maker, sink)</span> take a layer, or a
-		<span class="pre">LayerMaker</span> whose <span class="pre">make(self: &amp;mut)</span> gives one for each
+		<span class="pre">LayerMaker</span> whose <span class="pre">make(self: &amp;uni)</span> gives one for each
 		connection accepted. A type complies with <span class="pre">Layer</span> by having its methods, so
 		<span class="pre">httpconn</span> imports no TLS. A layer that has work that may block (a certificate check
 		the system makes may fetch over the network) hands it to the driver, which runs it on the blocking
@@ -929,7 +929,7 @@ GET /reset: Failed, read stage
 		<span class="pre">complete</span> and <span class="pre">pump</span> beside a program's own operations, with
 		<span class="pre">wakeAt()</span>. A fetch that cannot be made &mdash; a URL that does not parse or is not http or
 		https, the queue full, its group cancelled, its deadline past &mdash; is answered at once.
-		<span class="pre">client.cancel(&amp;mut lp, id)</span> asks a fetch to end; waiting, it is answered
+		<span class="pre">client.cancel(&amp;uni lp, id)</span> asks a fetch to end; waiting, it is answered
 		<span class="pre">Cancelled</span> at once, and under way its connection's exchange is ended and
 		the answer says how. A <span class="pre">Request</span>'s <span class="pre">deadline</span> answers it
 		<span class="pre">TimedOut</span> then, across its retries and redirects, and its
@@ -992,7 +992,7 @@ fn main() {
   client.send(&amp;uni lp, getAt(port, "/visible", Intent.Visible), Sink.Here(3u64));
   let dropped = client.send(&amp;uni lp, getAt(port, "/cancelled", Intent.Visible), Sink.Here(4u64));
   client.send(&amp;uni lp, getAt(port, "/urgent", Intent.Urgent), Sink.Here(5u64));
-  client.cancel(&amp;mut lp, dropped);
+  client.cancel(&amp;uni lp, dropped);
 
   // Each fetch's events, as they come
   var events = List[Event]();
@@ -1086,7 +1086,7 @@ fn main() {
 		a response that never needs to end: the server writes events as lines of text, and the client reads them as
 		they come. The <span class="pre">sse</span> package is the format alone, with no I/O: a
 		<span class="pre">Reader</span> is fed the bytes of a stream in pieces of any size
-		(<span class="pre">reader.feed(bytes, &amp;mut events)</span>, which appends the events they complete to a list), and an
+		(<span class="pre">reader.feed(bytes, &amp;uni events)</span>, which appends the events they complete to a list), and an
 		<span class="pre">Event</span> writes itself as a server sends it (<span class="pre">event.encode()</span>;
 		<span class="pre">sse.comment(text)</span> is the heartbeat). An event has a <span class="pre">name</span> (the
 		event type; empty is the default, <span class="pre">message</span>), its <span class="pre">data</span> (the
@@ -1126,7 +1126,7 @@ fn main() {
 <pre>
 struct TlsMaker {
   server: tls.Server;
-  pub fn make(self: &amp;mut) Uni[httpconn.Layer] {Uni[tls.Stream](server.stream())}
+  pub fn make(self: &amp;uni) Uni[httpconn.Layer] {Uni[tls.Stream](server.stream())}
 }
 
 // ... and where the plain server called drv.listen:
@@ -1257,13 +1257,13 @@ asking the OS: Failed, tls: closed: certificate untrusted: A certificate chain p
 	<li>When the system's verifier is to decide, the handshake stops at <span class="pre">VerifyNeeded</span>
 		(<span class="pre">s.wantsVerify()</span>): run <span class="pre">s.verifyNow()</span> where blocking is fine, or
 		give <span class="pre">s.verifyOp()</span> to a loop's blocking pool and hand its completion to
-		<span class="pre">s.verifyDone(&amp;mut c)</span>. A <span class="pre">Stream</span> does this through the driver.</li>
+		<span class="pre">s.verifyDone(&amp;uni c)</span>. A <span class="pre">Stream</span> does this through the driver.</li>
 	</ul>
 	<p>The program moves bytes between a client's session and a server's by hand:</p>
 <pre>
 // Move what each side has to send to the other until neither has any;
 // what each reads is appended to its string
-fn pump(c: &amp;mut tls.Session, s: &amp;mut tls.Session, cin: &amp;mut String, sin: &amp;mut String) {
+fn pump(c: &amp;uni tls.Session, s: &amp;uni tls.Session, cin: &amp;mut String, sin: &amp;mut String) {
   var buf = Array[u8, 20000]() &lt;- fill 0u8;
   var moved = true;
   while moved {
@@ -1316,7 +1316,7 @@ fn main() {
           var s = srv.session();
           var cin = String();
           var sin = String();
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;mut cin, &amp;mut sin);
           printStr(if c.isOpen() &amp;&amp; s.isOpen() {"handshake done\n"} else {"no handshake\n"});
           let info = c.info();
           printStr(info.versionName.view());
@@ -1330,26 +1330,26 @@ fn main() {
 
           // Plaintext in, ciphertext out, and the other way
           c.write("ping");
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;mut cin, &amp;mut sin);
           printStr("server read: ");
           printStr(sin.view());
           printStr("\n");
           s.write("pong");
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;mut cin, &amp;mut sin);
           printStr("client read: ");
           printStr(cin.view());
           printStr("\n");
 
           // Closing is a message too
           c.close();
-          pump(&amp;mut c, &amp;mut s, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c, &amp;uni s, &amp;mut cin, &amp;mut sin);
           printStr(if s.peerEnded() {"the server saw the client close\n"} else {"still open\n"});
           printStr(if s.info().closeNotify {"...with a close_notify\n"} else {"...without one\n"});
 
           // The same client, the wrong name
           var c2 = cl.session("example.org");
           var s2 = srv.session();
-          pump(&amp;mut c2, &amp;mut s2, &amp;mut cin, &amp;mut sin);
+          pump(&amp;uni c2, &amp;uni s2, &amp;mut cin, &amp;mut sin);
           if c2.isFailed() {
             let why = String() <- c2.error();
             printStr(why.view());
