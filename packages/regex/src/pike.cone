@@ -33,7 +33,8 @@ struct Pike {
   /// For each state, where it is in `dense`.
   pub sparse: List[u32];
   /// How many threads each of the two lists holds.
-  pub lens: List[usize];
+  pub len0: usize;
+  pub len1: usize;
   /// The capture slots of each thread.
   pub slots: List[usize];
   /// The pending steps of the closure being explored.
@@ -49,21 +50,21 @@ struct Pike {
   /// The bounded backtracker's visited bits: one for each state at each position
   pub visited: List[u64];
   /// The lazy DFAs' caches, set up at the first search that uses them
-  pub fwd: Dfa;
-  /// The reverse DFA's cache, likewise.
-  pub rev: Dfa;
+  /// Empty until a search uses a DFA, then the forward cache and the reverse cache.
+  pub dfas: List[Dfa];
 
   /// Scratch for searching `prog` with `nslots` capture slots.
   pub fn start(prog: &Program, nslots: usize) Pike {
     let n = prog.insts.len();
-    var lens = List[usize]();
-    lens.push(0); lens.push(0);
     var cur = List[usize]();
     var result = List[usize]();
     var k = 0usize;
     while k < nslots { cur.push(noPos); result.push(noPos); k = k + 1; }
-    Pike(n, nslots, List[u32](), List[u32](), lens, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), Dfa.empty(), Dfa.empty())
+    Pike(n, nslots, List[u32](), List[u32](), 0, 0, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), List[Dfa]())
   }
+
+  fn lenOf(self: &Pike, w: usize) usize { if w == 0 { len0 } else { len1 } }
+  fn setLen(self: &mut, w: usize, v: usize) { if w == 0 { len0 = v; } else { len1 = v; } }
 
   // The working arrays of the Pike VM, made at its first use: a search the
   // backtracker answers never needs them
@@ -84,7 +85,7 @@ struct Pike {
     // for that is searched by the Pike VM for the match's bounds only, and the
     // backtracker then finds the groups within the match.
     if nslots <= 2 {
-      if from <= text.len && n <= dfaMaxStates && text.len - from >= dfaMinText && !fwd.failed && !rev.failed {
+      if from <= text.len && n <= dfaMaxStates && text.len - from >= dfaMinText && (dfas.len() == 0 || (!(&dfas[0usize]).failed && !(&dfas[1usize]).failed)) {
         let r = dfaSearch(prog, text, from, earliest);
         if r == 0 { return false; }
         if r == 1 { return true; }
@@ -109,13 +110,14 @@ struct Pike {
   // 1 a match (its slots in 'result' if the search keeps them), 2 the DFA gave up
   fn dfaSearch(self: &mut, prog: &Program, text: &Array[u8], from: usize, earliest: bool) u32 {
     let dp = &prog.dp;
-    if !fwd.ready { fwd.setup(&dp.fwd, dp, false, if nslots == 0 { dp.budget } else { dp.budget / 2 }); }
-    let e = fwd.forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view());
+    if dfas.len() == 0 { dfas.push(Dfa.empty()); dfas.push(Dfa.empty()); }
+    if !(&dfas[0usize]).ready { (&mut dfas[0usize]).setup(&dp.fwd, dp, false, if nslots == 0 { dp.budget } else { dp.budget / 2 }); }
+    let e = (&mut dfas[0usize]).forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view());
     if e == gaveUp { return 2; }
     if e == noPos { return 0; }
     if nslots == 0 { return 1; }
-    if !rev.ready { rev.setup(&dp.rev, dp, true, dp.budget / 2); }
-    let s = rev.backward(&dp.rev, dp, text, from, e);
+    if !(&dfas[1usize]).ready { (&mut dfas[1usize]).setup(&dp.rev, dp, true, dp.budget / 2); }
+    let s = (&mut dfas[1usize]).backward(&dp.rev, dp, text, from, e);
     if s == gaveUp || s == noPos { return 2; }
     result.set(0, s);
     result.set(1, e);
@@ -131,13 +133,13 @@ struct Pike {
     let ns = nslots;
     let words = (n * (limit - from + 1) + 63) / 64;
     visited.clear();
-    var z = 0usize;
-    while z < words { visited.push(0u64); z = z + 1; }
+    visited.resize(words, 0u64);
     var k = 0usize;
     while k < ns { cur.set(k, noPos); k = k + 1; }
     let plen = prog.prefix.len();
     var p = from;
     while p <= limit {
+      if prog.anchoredText && p > 0 { return false; }
       if plen > 0 && !anchored {
         let at = findPrefix(text, p, prog.prefix.view());
         if at == noPos || at > limit { return false; }
@@ -224,14 +226,15 @@ struct Pike {
     let tlen = text.len;
     var matched = false;
     var w = 0usize;
-    lens.set(0, 0);
-    lens.set(1, 0);
+    len0 = 0;
+    len1 = 0;
     var k = 0usize;
     while k < ns { cur.set(k, noPos); k = k + 1; }
     let plen = prog.prefix.len();
     var p = from;
     while true {
-      if !matched && *lens[w] == 0 && plen > 0 {
+      if prog.anchoredText && p > 0 && !matched && lenOf(w) == 0 { break; }
+      if !matched && lenOf(w) == 0 && plen > 0 {
         let at = findPrefix(text, p, prog.prefix.view());
         if at == noPos { break; }
         p = at;
@@ -240,15 +243,15 @@ struct Pike {
         if ns <= 2 && prog.seed.len() > 0 { seedThreads(prog, text, w, p); }
         else { closure(prog, text, w, p, prog.start); }
       }
-      if *lens[w] == 0 {
+      if lenOf(w) == 0 {
         if matched || p >= tlen { break; }
         p = p + 1;
         continue;
       }
       let nw = 1 - w;
-      lens.set(nw, 0);
+      setLen(nw, 0);
       var i = 0usize;
-      let count = *lens[w];
+      let count = lenOf(w);
       let byte = if p < tlen { text[p] } else { 0u8 };
       while i < count {
         let sid = *dense[w * n + i];
@@ -305,11 +308,11 @@ struct Pike {
       if byte < *prog.seedLo[i] || byte > *prog.seedHi[i] { i = i + 1; continue; }
       let sid = *prog.seed[i];
       let si = usize.from(*sparse[base + usize.from(sid)]);
-      let used = *lens[w];
+      let used = lenOf(w);
       if !(si < used && *dense[base + si] == sid) {
         dense.set(base + used, sid);
         sparse.set(base + usize.from(sid), u32.from(used));
-        lens.set(w, used + 1);
+        setLen(w, used + 1);
         if ns == 2 {
           let row = (base + usize.from(sid)) * 2;
           slots.set(row, at);
@@ -344,11 +347,11 @@ struct Pike {
       var sid = f.tag;
       while true {
         let si = usize.from(*sparse[base + usize.from(sid)]);
-        let count = *lens[w];
+        let count = lenOf(w);
         if si < count && *dense[base + si] == sid { break; }
         dense.set(base + count, sid);
         sparse.set(base + usize.from(sid), u32.from(count));
-        lens.set(w, count + 1);
+        setLen(w, count + 1);
         let inst = &prog.insts[usize.from(sid)];
         let op = inst.op;
         if op == opSplit {
@@ -422,19 +425,22 @@ fn wordCharBefore(text: &Array[u8], at: usize) bool {
   d.width != 0 && j + d.width == at && unicode.isWordChar(char.from(d.cp))
 }
 
-// Where the bytes of prefix next occur at or after from, or noPos
+// Where the bytes of prefix next occur at or after from, or noPos. The first byte is found
+// by the C library's memchr (vector code); then the rest of the prefix is compared.
 fn findPrefix(text: &Array[u8], from: usize, prefix: &Array[u8]) usize {
   let m = prefix.len;
   if text.len < m { return noPos; }
   let last = text.len - m;
-  let first = prefix[0];
+  let first = i32.from(prefix[0]);
+  let base = text as *u8;
   var i = from;
   while i <= last {
-    if text[i] == first {
-      var k = 1usize;
-      while k < m && text[i + k] == prefix[k] { k = k + 1; }
-      if k == m { return i; }
-    }
+    let hit = libc.memchr(base + i, first, last - i + 1);
+    if hit == null { return noPos; }
+    i = (hit as usize) - (base as usize);
+    var k = 1usize;
+    while k < m && text[i + k] == prefix[k] { k = k + 1; }
+    if k == m { return i; }
     i = i + 1;
   }
   noPos
