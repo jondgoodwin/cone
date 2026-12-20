@@ -2336,7 +2336,15 @@ nothing. Nothing row 1196 refused is accepted unless the callee's visible bodies
 and no call that is not read (its 15 probes and p11 stay refused 1339). Tests: `collection_reshape_global_link`,
 `collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`, and for the scope
 `collection_reshape_global_scope_success`, `_reject` (the callee runs `setName`) and `_mutant` (the callee calls
-a function value). A call through one of core's `MemRegion` hooks (`allocFn`, `resizeFn`, `releaseFn`,
+a function value). **`+ ShapeKeeping` asks the same keys (row 1432).** `skMethod` and `skDeathAsk` (`shapeinfer.c`) list the types a
+method's parameters and this compile's globals reach and ask the method of each; a library's private global is in
+neither list. After that loop they ask `skRecordedKey`: does the method run, through visible bodies, an
+include-file function recording any `@reshapes` key (the memo `siRunsMemoOf` keeps for row 1243)? If so it is
+refused 1500 ("runs a function of a package whose include file records that it reshapes `List` storage through a
+global"), as when the library's source is compiled. The check names the recorded key, not a type node, so it
+refuses a method that runs any recorded function, however the type is reached. Tests:
+`collection_flow_shapekeeping_global_xpkg` (include file) and `_src` (source), the same values refused in the same
+places. A call through one of core's `MemRegion` hooks (`allocFn`, `resizeFn`, `releaseFn`,
 `sizeFn`, which `MemRegion`'s own methods call through a local) is read as running nothing recorded, in this
 query only; user code installs the hooks (arenas, actors, tests), so `shapeHookRecordCheck` refuses
 (`ErrorRegionHook`, 1427) a function that runs an include-file function with a record stored into one, by a
