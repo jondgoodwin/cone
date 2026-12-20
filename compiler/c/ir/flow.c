@@ -2921,7 +2921,9 @@ void flowGateGlobalOwner(FlowState *fstate, FnCallNode *call) {
                         && !flowGateIsBorrowRef(type)
                         && (permGetFlags(((RefNode *)type)->perm) & MayAliasWrite)
                         && (reshapeMutGlobalsReach(reshapeOwnerCont(type))
-                            || (calleefn && shapeCallRunsRecord(calleefn, reshapeOwnerCont(type))))) {
+                            || (calleefn ? shapeCallRunsRecord(calleefn, reshapeOwnerCont(type))
+                                // A function value or a virtual method may be any function, a recorded one too
+                                : shapeRecordKeyKnown(reshapeOwnerCont(type))))) {
                     fstate->gate |= FlowGateShape;
                     return;
                 }

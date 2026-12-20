@@ -4234,6 +4234,12 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         int sk = ownrecv && meth && nargs > 0
             && ((call->flags & FlagVDisp) || reshapeOwnerAbove(cont, iexpGetTypeDcl(nodesGet(call->args, 0))));
         int gv = loanShapeGlobalView(loan);
+        // A call that is no named function (a function value, a virtual method) may be any function, a
+        // library's that stores over this type through its private global among them (row 1616)
+        if (!gv && loanShapeRecordView(loan)
+                && ((call->flags & FlagVDisp) || !isNameUseNode(call->objfn)
+                    || ((NameUseNode *)call->objfn)->dclnode == NULL || ((NameUseNode *)call->objfn)->dclnode->tag != FnDclTag))
+            gv = 2;
         // A method lending a borrow from a place reached through this loan's own borrow ('view' in
         // 'gl.items[0].label.view()') reads through it: the call that lends is not a call that
         // writes. Anything made of the borrow afterwards is asked. A method called on such a place
