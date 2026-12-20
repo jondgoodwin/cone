@@ -3711,11 +3711,13 @@ int loanShapeGlobalView(uint32_t loan) {
     // Storage the function does not own (reached through a reference a caller lent) of a type some
     // 'var' global reaches: the reference may be that global, which a callee cannot tell. Not
     // where what the borrow points at is something no global holds (loanNoGlobalHolds)
-    // (a library's private global, known only by what an include file records, counts the same)
-    if (loans[loan].rootsext && !loanHasNoHolder(loan)
-            && (reshapeMutGlobalsReach(loans[loan].shapecont) || shapeRecordKeyKnown(loans[loan].shapecont)))
+    if (loans[loan].rootsext && !loanHasNoHolder(loan) && reshapeMutGlobalsReach(loans[loan].shapecont))
         return 2;
     return 0;
+}
+
+int loanShapeRecordView(uint32_t loan) {
+    return loans[loan].rootsext && !loanHasNoHolder(loan) && shapeRecordKeyKnown(loans[loan].shapecont);
 }
 
 void loanNoGlobalHolds(uint32_t loan, int noholder) {
