@@ -2540,21 +2540,32 @@ class Testing(unittest.TestCase):
             self.assertGreater(float(r[1]), 0.0)
             self.assertGreaterEqual(float(r[2]), 0.0)
             self.assertEqual(r[3], "3")
-        # Compared with itself the ratios are near 1: timing noise is no assertion
+        # Each printed ratio is the second run's saved median over the first's, to the digits
+        # printed. The files hold the medians (to 3 places), so no timing enters into this.
+        def medians(path):
+            return {r[0]: float(r[1]) for r in (l.split("\t") for l in path.read_text(encoding="utf-8").splitlines())}
+
+        def near(printed, new, old):
+            # the files round to 0.001 and the ratio prints to 0.01
+            lo, hi = (new - 0.0005) / old, (new + 0.0005) / old
+            return lo - 0.005001 <= float(printed) <= hi + 0.005001
+
         again = self.congo("bench", "--tag", "two", "--compare", str(saved), cwd=pkg)
         table = [l.split() for l in again.stdout.splitlines() if l.startswith(("first twice", "second twice"))
                  and l.split()[-1].replace(".", "").isdigit() and len(l.split()) >= 5]
         self.assertEqual(len(table), 2, again.stdout)
+        first, second = medians(saved), medians(pkg / "bench" / "results" / "two.txt")
         for t in table:
-            self.assertGreater(float(t[-1]), 0.1)
-            self.assertLess(float(t[-1]), 10.0)
+            name = " ".join(t[:2])
+            self.assertTrue(near(t[-1], second[name], first[name]), (t, first[name], second[name]))
         # Against a hand-edited file the ratio is the new median over the edited one
         edited = pkg / "bench" / "results" / "edited.txt"
         write(edited, "first twice\t1000000.000\t1.000\t3\nsecond twice\t1000000.000\t1.000\t3\n"
                       "gone away\t5.000\t1.000\t3\n")
         third = self.congo("bench", "--tag", "three", "--compare", str(edited), cwd=pkg)
         line = next(l for l in third.stdout.splitlines() if l.startswith("first twice") and "1000000.000" in l)
-        self.assertLess(float(line.split()[-1]), 0.01, line)
+        new3 = medians(pkg / "bench" / "results" / "three.txt")["first twice"]
+        self.assertTrue(near(line.split()[-1], new3, 1000000.0), (line, new3))
         self.assertTrue(any(l.startswith("gone away") and l.endswith("gone")
                             for l in third.stdout.splitlines()), third.stdout)
 
