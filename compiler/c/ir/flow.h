@@ -196,8 +196,9 @@ struct NameUseNode *flowCompoundLocal(VarDclNode *tmp);
 // Walk the value of an assignment, refusing a compound one whose right side
 // moves the variable holding its place
 void flowAssignValue(FlowState *fstate, INode *lval, INode **rvalp);
+struct FnCallNode;
 // A call is lent what an owner a 'var' global may also hold points at
-void flowGateGlobalOwner(FlowState *fstate, Nodes *args);
+void flowGateGlobalOwner(FlowState *fstate, struct FnCallNode *call);
 // A call with an argument that may be lent from behind an owner (flowgate.h, flowGateLent)
 struct FnCallNode;
 void flowGateLentCall(FlowState *fstate, struct FnCallNode *call);
