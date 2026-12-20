@@ -3302,13 +3302,40 @@ fn strCheckRange(s: &str, start: usize, end: usize, file: &Array[u8], line: u32)
 // made sure they fit. A loop of its own and not a slice comparison, which would
 // instantiate a generic in every compile that loads core.
 fn strBytesAt(a: &Array[u8], at: usize, b: &Array[u8]) bool inline {
+  let n = b.len;
+  if n == 0usize { return true; }
+  // One bounds check at each end of the run, then eight bytes at a time: the last
+  // word overlaps the one before it when n is not a multiple of eight
+  let pa = &a[at] as *u8;
+  let pb = &b[0usize] as *u8;
+  let _last = &a[at + n - 1usize];
+  if n >= 8usize {
+    var i = 0usize;
+    while i + 8usize < n {
+      if strRead8(pa + i) != strRead8(pb + i) { return false; }
+      i = i + 8usize;
+    }
+    return strRead8(pa + (n - 8usize)) == strRead8(pb + (n - 8usize));
+  }
   var i = 0usize;
-  var same = true;
-  while same && i < b.len {
-    same = a[at + i] == b[i];
+  while i < n {
+    if mem.readRaw[u8](pa + i) != mem.readRaw[u8](pb + i) { return false; }
     i = i + 1usize;
   }
-  same
+  true
+}
+
+// Eight bytes at p, little-endian: read a byte at a time so that no alignment is
+// assumed, which the code generator merges into one load
+fn strRead8(p: *u8) u64 inline {
+  u64.from(mem.readRaw[u8](p))
+    | (u64.from(mem.readRaw[u8](p + 1usize)) << 8u64)
+    | (u64.from(mem.readRaw[u8](p + 2usize)) << 16u64)
+    | (u64.from(mem.readRaw[u8](p + 3usize)) << 24u64)
+    | (u64.from(mem.readRaw[u8](p + 4usize)) << 32u64)
+    | (u64.from(mem.readRaw[u8](p + 5usize)) << 40u64)
+    | (u64.from(mem.readRaw[u8](p + 6usize)) << 48u64)
+    | (u64.from(mem.readRaw[u8](p + 7usize)) << 56u64)
 }
 
 // Where byte 'c' first is in 'b' from index 'from' up to but not including 'to'
