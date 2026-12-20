@@ -154,7 +154,7 @@ pub struct ServerConn is Move, ServerProto {
   // The bytes the layer has for the protocol, and the end of the stream. A
   // buffer is taken from the layer only while the protocol's credit holds the
   // largest one a layer gives (a TLS record's plaintext): what is left stays in the layer
-  fn feed(self: &mut, now: Instant) {
+  fn feed(self: &uni, now: Instant) {
     self.decide(now);
     var hasLayer = false;
     match &layer {
@@ -208,7 +208,7 @@ pub struct ServerConn is Move, ServerProto {
   /// Each receive's buffer for this connection: `recvSize` within what its protocol core can hold (Config.recvFor)
   pub fn recvSize(self: &) usize {cfg.recvFor(isH2)}
 
-  fn layerFailed(self: &mut) {
+  fn layerFailed(self: &uni) {
     if failure is Some {return;}
     var text = String();
     var code = 0u32;
@@ -229,7 +229,7 @@ pub struct ServerConn is Move, ServerProto {
   // The protocol, chosen once the layer is open: what its handshake chose by
   // ALPN ("h2" is HTTP/2; "http/1.1", or none, HTTP/1.1), or, for a layer with
   // no handshake, HTTP/2 by prior knowledge when the config says so
-  fn decide(self: &mut, now: Instant) {
+  fn decide(self: &uni, now: Instant) {
     if decided || !self.layerOpen() {return;}
     decided = true;
     var p = String();
@@ -270,10 +270,10 @@ pub struct ServerConn is Move, ServerProto {
   // The protocol, whichever it is
   // ---------------------------------------------------------------------------
 
-  fn pInput(self: &mut, buf: IoBuf, now: Instant) {
+  fn pInput(self: &uni, buf: IoBuf, now: Instant) {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.handleInput(buf, now);}
+      match &uni h2 {
+        case var &uni Some(h) {h.handleInput(buf, now);}
         else {}
       }
     } else {
@@ -311,10 +311,10 @@ pub struct ServerConn is Move, ServerProto {
     core.shouldClose()
   }
 
-  fn pAbort(self: &mut) {
+  fn pAbort(self: &uni) {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.abort();}
+      match &uni h2 {
+        case var &uni Some(h) {h.abort();}
         else {}
       }
     }
@@ -328,20 +328,20 @@ pub struct ServerConn is Move, ServerProto {
   /// The next thing that happened, at `now` (Nothing when none). HTTP/1.1
   /// holds back the next request while reading is paused: the output queued
   /// for the request answered before it has to go first.
-  pub fn next(self: &mut, now: Instant) ServerEvent {
+  pub fn next(self: &uni, now: Instant) ServerEvent {
     self.feed(now);
     let ev = if isH2 {self.next2(now)} else {self.next1(now)};
     self.updatePause();
     ev
   }
 
-  fn closedEvent(self: &mut) ServerEvent {
+  fn closedEvent(self: &uni) ServerEvent {
     if closedGiven {return ServerEvent.Nothing;}
     closedGiven = true;
     ServerEvent.Closed(failure.take())
   }
 
-  fn next1(self: &mut, now: Instant) ServerEvent {
+  fn next1(self: &uni, now: Instant) ServerEvent {
     if headOut && !inFlight {
       // The exchange is over: the head goes back to the core to be read into again
       var h = RequestHead();
@@ -382,10 +382,10 @@ pub struct ServerConn is Move, ServerProto {
     ServerEvent.Nothing
   }
 
-  fn next2(self: &mut, now: Instant) ServerEvent {
+  fn next2(self: &uni, now: Instant) ServerEvent {
     while true {
-      let ev = match &mut h2 {
-        case var &mut Some(h) {h.pollEvent()}
+      let ev = match &uni h2 {
+        case var &uni Some(h) {h.pollEvent()}
         else {return ServerEvent.Nothing;}
       };
       match ev {
@@ -429,7 +429,7 @@ pub struct ServerConn is Move, ServerProto {
 
   /// The same, moved out (an HTTP/2 stream's handler is given it whole); the
   /// connection keeps an empty one.
-  pub fn takeRequest(self: &mut) RequestHead {
+  pub fn takeRequest(self: &uni) RequestHead {
     var out = RequestHead();
     out <-> head;
     headOut = false;   // HTTP/1.1: nothing of the connection's to hand back; 'recycleRequest' lends the core a head
@@ -447,16 +447,16 @@ pub struct ServerConn is Move, ServerProto {
   // ---------------------------------------------------------------------------
 
   /// The response head the program fills before `respond`: kept, and emptied by it.
-  pub fn response(self: &mut) &mut ResponseHead {&mut resp}
+  pub fn response(self: &uni) &mut ResponseHead {&mut resp}
 
   /// The response whose head was written into `response()`, its body (if any)
   /// by sendData and finish. The head is emptied for the next.
-  pub fn respond(self: &mut, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn respond(self: &uni, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let status = resp.status;
     if isH2 {
-      stripForH2(&mut resp.headers);
-      match &mut h2 {
-        case var &mut Some(h) {h.respondWith(stream, &resp, body, file, line);}
+      stripForH2(&uni resp.headers);
+      match &uni h2 {
+        case var &uni Some(h) {h.respondWith(stream, &resp, body, file, line);}
         else {}
       }
     } else {
@@ -472,16 +472,16 @@ pub struct ServerConn is Move, ServerProto {
   }
 
   // HTTP/1.1: the response is whole (the exchange is over once the request is read too)
-  fn responseWhole(self: &mut) {
+  fn responseWhole(self: &uni) {
     respDone = true;
     if readDone {inFlight = false;}
   }
 
   /// An interim 1xx (not 101), before the final response.
-  pub fn sendInterim(self: &mut, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn sendInterim(self: &uni, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.sendInterim(stream, head, file, line);}
+      match &uni h2 {
+        case var &uni Some(h) {h.sendInterim(stream, head, file, line);}
         else {}
       }
     } else {
@@ -491,19 +491,19 @@ pub struct ServerConn is Move, ServerProto {
   }
 
   /// `100 Continue`: the server wants the request's body.
-  pub fn sendContinue(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn sendContinue(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.sendInterim(stream, ResponseHead.make(100u16), file, line);
   }
 
   /// Body bytes: None once queued; Some(buf) back, refused, at the write watermark. HTTP/2 hands it back too, for a
   /// stream that holds bytes already, while the peer's window is used up or the connection's bytes on their way hold
   /// cfg.h2SendBudget of the pool.
-  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     var back: Option[IoBuf] = None;
     if isH2 {
       if self.overBudget(buf.capacity()) {return Some[IoBuf](buf);}
-      match &mut h2 {
-        case var &mut Some(h) {back = h.sendData(stream, buf, file, line);}
+      match &uni h2 {
+        case var &uni Some(h) {back = h.sendData(stream, buf, file, line);}
         else {}
       }
     } else {
@@ -614,10 +614,10 @@ pub struct ServerConn is Move, ServerProto {
   pub fn leaveShare(self: &uni) {share.leave();}
 
   /// Ends the response body on `stream`, with no trailer fields: no more data follows.
-  pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.finish(stream, file, line);}
+      match &uni h2 {
+        case var &uni Some(h) {h.finish(stream, file, line);}
         else {}
       }
     } else {
@@ -630,10 +630,10 @@ pub struct ServerConn is Move, ServerProto {
   /// The body is whole, and these trailer fields follow it: HTTP/2 sends them in a closing HEADERS frame, HTTP/1.1 after
   /// the last chunk. A response that is not chunked (an HTTP/1.0 peer's, or one with a length) cannot carry them: they are
   /// not sent, and the body is finished as it is.
-  pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finishWith(self: &uni, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.finishWith(stream, trailers, file, line);}
+      match &uni h2 {
+        case var &uni Some(h) {h.finishWith(stream, trailers, file, line);}
         else {}
       }
     } else {
@@ -648,10 +648,10 @@ pub struct ServerConn is Move, ServerProto {
   }
 
   /// The program is done with n bytes of body that Data events handed it.
-  pub fn release(self: &mut, stream: u32, n: usize) {
+  pub fn release(self: &uni, stream: u32, n: usize) {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.release(stream, n);}
+      match &uni h2 {
+        case var &uni Some(h) {h.release(stream, n);}
         else {}
       }
     } else {
@@ -662,10 +662,10 @@ pub struct ServerConn is Move, ServerProto {
   /// A request whose answer is whole and whose body is no longer wanted: an
   /// HTTP/2 stream is reset with NO_ERROR; HTTP/1.1 reads the rest out (up to
   /// 256 KiB) to keep the connection. False when it does nothing.
-  pub fn stopBody(self: &mut, stream: u32) bool {
+  pub fn stopBody(self: &uni, stream: u32) bool {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.reset(stream, http2.ErrorCode.NoError);}
+      match &uni h2 {
+        case var &uni Some(h) {h.reset(stream, http2.ErrorCode.NoError);}
         else {return false;}
       }
       return true;
@@ -675,10 +675,10 @@ pub struct ServerConn is Move, ServerProto {
 
   /// A request whose response cannot be sent (see ServerProto): HTTP/2 resets the stream, what it queued and not yet
   /// framed dropped (its HEADERS, already encoded, still go, so HPACK stays in step); HTTP/1.1 aborts the connection.
-  pub fn reset(self: &mut, stream: u32, processed: bool) {
+  pub fn reset(self: &uni, stream: u32, processed: bool) {
     if isH2 {
-      match &mut h2 {
-        case var &mut Some(h) {h.reset(stream, if processed {http2.ErrorCode.InternalError} else {http2.ErrorCode.RefusedStream});}
+      match &uni h2 {
+        case var &uni Some(h) {h.reset(stream, if processed {http2.ErrorCode.InternalError} else {http2.ErrorCode.RefusedStream});}
         else {}
       }
       self.updatePause();
@@ -766,7 +766,7 @@ pub struct ServerConn is Move, ServerProto {
     if isH2 {
       var chain = Chain.make(noBound);
       match &uni h2 {
-        case var &mut Some(h) {chain = h.pollTransmit(now);}
+        case var &uni Some(h) {chain = h.pollTransmit(now);}
         else {}
       }
       var n = 0usize;
@@ -843,7 +843,7 @@ pub struct ServerConn is Move, ServerProto {
 
   // Reading pauses when the output is at the write watermark and resumes below
   // half of it
-  fn updatePause(self: &mut) {
+  fn updatePause(self: &uni) {
     let wm = if isH2 {cfg.h2.writeWatermark} else {cfg.protocol.writeWatermark};
     let q = self.queued();
     if isH2 {share.setLevel(self.heldToSend());}
@@ -905,13 +905,13 @@ pub struct ServerConn is Move, ServerProto {
   /// An
   /// HTTP/1.1 response whose head has not gone says `Connection: close`, and no
   /// request after the one in hand is taken.
-  pub fn shutdown(self: &mut) {
+  pub fn shutdown(self: &uni) {
     closeAsked = true;
     if !isH2 {core.closeAfterExchange();}
   }
 
   /// End the connection now, dropping what was not yet sent.
-  pub fn abort(self: &mut) {
+  pub fn abort(self: &uni) {
     if failure is None {failure = Some[Failure](Failure.make(Stage.Closed, 0u32, ErrorKind.Closed, "the connection was aborted"));}
     self.pAbort();
   }
@@ -928,7 +928,7 @@ pub struct ServerConn is Move, ServerProto {
         if !h2Shut {
           h2Shut = true;
           match &uni h2 {
-            case var &mut Some(h) {h.shutdown();}
+            case var &uni Some(h) {h.shutdown();}
             else {}
           }
         }
@@ -988,7 +988,7 @@ pub struct ServerConn is Move, ServerProto {
   }
 
   /// Calls done.
-  pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {
+  pub fn callDone(self: &uni, c: &uni Completion, now: Instant) {
     match layer.take() {
       case var Some(l) {
         l.callDone(c, now);
@@ -1034,7 +1034,7 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
-  fn lPlainOut(self: &mut) IoBuf {
+  fn lPlainOut(self: &uni) IoBuf {
     var b = IoBuf();
     match layer.take() {
       case var Some(l) {
