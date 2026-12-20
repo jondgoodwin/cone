@@ -125,6 +125,8 @@ int shapeRecordReshapes(struct FnDclNode *callee, INode *cont);
 // recorded any)
 void shapeRecordKeyAdd(const char *key);
 int shapeRecordKeyKnown(INode *cont);
+// Could a call of 'fn' run a function that records a reshape of 'cont' (a library's private global)
+int shapeCallRunsRecord(struct FnDclNode *fn, INode *cont);
 // A function stored into a region's hook (a MemRegion's allocFn, resizeFn, releaseFn or sizeFn) that runs
 // an include-file function with a record is refused (ErrorRegionHook): the record query reads a call
 // through a hook as running nothing recorded, and this is what makes that so

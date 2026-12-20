@@ -1308,6 +1308,13 @@ static int siGlobalsReach(FnDclNode *fn, INode *cont, int *pending) {
     return shapeRecordKeyKnown(cont) && siRunsRecordKey(fn, cont, pending);
 }
 
+// Could a call of 'fn' run a function an include file records a reshape of 'cont' for (a library's
+// private global, which this compile cannot see). A body not checked yet: yes, an extra walk is safe
+int shapeCallRunsRecord(FnDclNode *fn, INode *cont) {
+    int pending = 0;
+    return shapeRecordKeyKnown(cont) && (siRunsRecordKey(fn, cont, &pending) || pending);
+}
+
 int reshapeGlobalsReachFor(FnDclNode *fn, INode *cont) {
     int pending = 0;
     int reach = siGlobalsReach(fn, cont, &pending);
