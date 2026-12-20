@@ -2283,7 +2283,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   // -------- adding to the end --------
 
   /// Add the text s at the end. Rust's `push_str`.
-  pub fn append overload `<-`(self: &mut, s: &str) {
+  pub fn append overload `<-`(self: &mut, s: &str) inline {
     self.appendBytes(s);
   }
 
@@ -2298,18 +2298,21 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
 
   /// Add these bytes at the end, for bytes that are text; nothing checks they
   /// are UTF-8 (see `fromBytes`)
-  pub fn appendBytes(self: &mut, b: &Array[u8]) {
+  pub fn appendBytes(self: &mut, b: &Array[u8]) inline {
     let n = b.len;
-    // A short append that fits in the room already reserved, the bytes and the
-    // NUL both: stores in place, no reserve, no block copy, no seal. (A String
-    // with no block has cap 0 and takes the general path below.)
-    if n <= 8usize && n < buf.cap - buf.used {
+    // An append that fits in the room already reserved, the bytes and the NUL
+    // both: stores in place, no reserve, no seal. A run past 8 bytes goes with one
+    // block copy. (A String with no block has cap 0 and takes the growing path.)
+    if n < buf.cap - buf.used {
       let src = b as *u8;
       let dst = buf.ptr + buf.used;
-      // Two stores that overlap, each of the widest width that fits in n, in place of one per
-      // byte: 4 to 8 bytes go as two words, 2 to 3 as two halves, 1 as a byte. Both loads
-      // come before either store
-      if n >= 4usize {
+      if n > 8usize {
+        mem.moveRawInto(dst, src, n);
+      }
+      // A short one: two stores that overlap, each of the widest width that fits in n, in
+      // place of one per byte: 4 to 8 bytes go as two words, 2 to 3 as two halves, 1 as a
+      // byte. Both loads come before either store
+      else if n >= 4usize {
         let lo = loadWord4(src);
         let hi = loadWord4(src + (n - 4usize));
         storeWord4(dst, lo);
@@ -2331,8 +2334,8 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     self.appendBytesLong(b);
   }
 
-  // The general append, for a run past 8 bytes or one the reserved room does not hold. Kept
-  // apart so that the short append above is a leaf with no frame to set up and take down.
+  // The append that needs a bigger block (or is the first one), kept out of line so that
+  // the in-room path above stays small enough to inline into the caller's loop
   fn appendBytesLong(self: &mut, b: &Array[u8]) {
     let n = b.len;
     strOn(); buf.reserve(n + 1usize); strOff();
@@ -2346,7 +2349,21 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   }
 
   /// Add the byte `b` at the end
-  pub fn appendByte(self: &mut, b: u8) {
+  pub fn appendByte(self: &mut, b: u8) inline {
+    // Room for the byte and the NUL after it: two stores, no reserve, no seal.
+    // (A String with no block has cap 0 and takes the growing path.)
+    if 1usize < buf.cap - buf.used {
+      let dst = buf.ptr + buf.used;
+      mem.writeRaw(dst, b);
+      mem.writeRaw(dst + 1usize, 0u8);
+      buf.used = buf.used + 1usize;
+      return;
+    }
+    self.appendByteGrow(b);
+  }
+
+  // The byte that needs a bigger block (or is the first one), out of line
+  fn appendByteGrow(self: &mut, b: u8) {
     strOn(); buf.push(b); strOff();
     self.seal();
   }
