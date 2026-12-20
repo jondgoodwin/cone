@@ -10,6 +10,7 @@ it prints from, not copied from a run.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import faulthandler
 import hashlib
@@ -37,6 +38,49 @@ import congo  # noqa: E402
 CONGO_EXE = os.environ.get("CONGO_EXE")
 CONGO = [CONGO_EXE] if CONGO_EXE else [sys.executable, str(HERE / "congo.py")]
 IS_WINDOWS = congo.IS_WINDOWS
+
+# Each run of this file has a Congo home of its own (row 1489). Several suites
+# run at once, in different worktrees or in the groups of one run (-j), and the
+# default home, ~/.congo, holds msvc-env.json (Visual Studio's environment
+# cache), config.toml and the caches: tests that fell back to it saw each
+# other's writes, and a run could change the user's own. So before any test
+# CONGO_HOME is a fresh folder, unique to this process and removed at exit; a
+# test that sets CONGO_HOME itself sets a folder inside its own temporary
+# folder and puts this one back afterwards. REAL_HOME is where Congo would have
+# kept it, and REAL_HOME_BEFORE what stood there then: a test, and the end of
+# the run (main, below), fail if a run changed it.
+# (the groups of a -j run are children of this process and inherit its
+# environment: CONGO_TEST_REAL_HOME keeps their answer the same)
+REAL_HOME = Path(os.environ.get("CONGO_TEST_REAL_HOME")
+                 or os.environ.get("CONGO_HOME") or Path.home() / ".congo")
+# The default home, ~/.congo, is used by every other Congo on the machine (other
+# lanes, the user), so a change there while this runs proves nothing about this
+# run: the check of it is strict only when the caller names the home, as
+# CONGO_HOME=<fresh folder> python test_congo.py, a folder nothing else uses.
+STRICT_HOME = bool(os.environ.get("CONGO_TEST_REAL_HOME") and os.environ.get("CONGO_TEST_STRICT")
+                   or os.environ.get("CONGO_HOME") and not os.environ.get("CONGO_TEST_REAL_HOME"))
+if STRICT_HOME:
+    os.environ["CONGO_TEST_STRICT"] = "1"
+os.environ["CONGO_TEST_REAL_HOME"] = str(REAL_HOME)
+
+
+def home_snapshot(home: Path) -> dict[str, int]:
+    """The modification time of the home and of each entry directly in it (a
+    file or folder added, removed or rewritten below it changes one of these),
+    cheap even when the home holds thousands of cached files."""
+    try:
+        found = {".": home.stat().st_mtime_ns}
+        for entry in os.scandir(home):
+            found[entry.name] = entry.stat().st_mtime_ns
+        return found
+    except FileNotFoundError:
+        return {}
+
+
+REAL_HOME_BEFORE = home_snapshot(REAL_HOME)
+RUN_HOME = Path(tempfile.mkdtemp(prefix="congo-test-home-")).resolve()
+os.environ["CONGO_HOME"] = str(RUN_HOME)
+atexit.register(shutil.rmtree, RUN_HOME, ignore_errors=True)
 
 
 # A time limit on every test (row 1486). A scenario that stalls (a child congo, a
@@ -2121,6 +2165,12 @@ class Scenarios(unittest.TestCase):
         sample = self.root / "oslayer"
         shutil.copytree(congo.REPO / "samples" / "oslayer", sample,
                         ignore=shutil.ignore_patterns("build"))
+        # The program works in a fixed-name folder, 'oslayer-tour', under TEMP;
+        # its own TEMP keeps two runs at once (row 1489) out of each other's way
+        own_temp = self.root / "temp"
+        own_temp.mkdir()
+        for name in ("TEMP", "TMP", "TMPDIR"):
+            self.env[name] = str(own_temp)
         run = self.congo("run", cwd=sample)
         compiled = [line.split()[1] for line in run.stdout.splitlines()
                     if line.strip().startswith("Compiling")]
@@ -5158,7 +5208,7 @@ def clean_environment() -> dict[str, str]:
             "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
             "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
             "CommonProgramFiles", "CommonProgramFiles(x86)", "NUMBER_OF_PROCESSORS",
-            "PROCESSOR_ARCHITECTURE", "OS", "CONGO_VCVARS_TIMEOUT")
+            "PROCESSOR_ARCHITECTURE", "OS", "CONGO_VCVARS_TIMEOUT", "CONGO_HOME")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     root = env.get("SystemRoot", r"C:\Windows")
     env["PATH"] = ";".join([str(Path(sys.executable).parent), rf"{root}\System32", root,
@@ -5509,9 +5559,8 @@ _CONE_CONGO: list[Path] = []
 
 
 def built_cone_congo() -> Path:
-    """tools/congo/build/debug/congo.exe, built by congo.py (which skips what
-    its cache holds, so a second call costs seconds). A build that fails is an
-    error: it is the thing under test."""
+    """A congo.exe built by congo.py from tools/congo, once per process, in a
+    temporary folder. A build that fails is an error: it is the thing under test."""
     if CONGO_EXE:
         raise unittest.SkipTest("CONGO_EXE drives every scenario against the Cone Congo")
     if not IS_WINDOWS:
@@ -5519,11 +5568,23 @@ def built_cone_congo() -> Path:
     if not congo.REPO_CONEC.is_file():
         raise unittest.SkipTest(f"no conec at {congo.REPO_CONEC}: python test/run.py --build")
     if not _CONE_CONGO:
-        built = subprocess.run([sys.executable, str(HERE / "congo.py"), "build"], cwd=HERE,
+        # Built from a copy of the package in a folder of this process's own
+        # (row 1489): tools/congo/build/debug is shared by every run in this
+        # worktree, so two runs at once, or a run beside someone's own
+        # 'congo build', would write the same congo.exe and .old. The folder
+        # sits in the git-ignored build/ of the repository, not in %TEMP%,
+        # because the Cone Congo finds its repository (conec, packages/)
+        # above its own executable.
+        (congo.REPO / "build").mkdir(exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="congo-cone-congo-", dir=congo.REPO / "build")).resolve()
+        atexit.register(shutil.rmtree, work, ignore_errors=True)
+        shutil.copyfile(HERE / "congo.toml", work / "congo.toml")
+        shutil.copytree(HERE / "src", work / "src")
+        built = subprocess.run([sys.executable, str(HERE / "congo.py"), "build"], cwd=work,
                                capture_output=True, text=True)
         if built.returncode != 0:
             raise AssertionError(f"the Cone Congo does not build:\n{built.stdout}{built.stderr}")
-        _CONE_CONGO.append(HERE / "build" / "debug" / "congo.exe")
+        _CONE_CONGO.append(work / "build" / "debug" / "congo.exe")
     exe = _CONE_CONGO[0]
     assert exe.is_file(), f"congo.py build wrote no {exe}"
     return exe
@@ -6507,6 +6568,40 @@ class TrustMap(unittest.TestCase):
             self.assertLessEqual({"deref", "extern"}, kinds)
 
 
+class RunIsolation(unittest.TestCase):
+    """Row 1489: this run's Congo home is its own, and the real one is left
+    as it was found."""
+
+    def test_congo_home_is_this_runs_own_folder_not_the_real_one(self):
+        home = congo.congo_home()
+        self.assertEqual(home.resolve(), RUN_HOME)
+        self.assertNotEqual(home.resolve(), REAL_HOME.resolve())
+        self.assertFalse(RUN_HOME.is_relative_to(REAL_HOME.resolve()), RUN_HOME)
+        self.assertTrue(RUN_HOME.is_relative_to(Path(tempfile.gettempdir()).resolve()), RUN_HOME)
+
+    def test_a_test_that_sets_the_home_puts_this_runs_back(self):
+        # MsvcEnvironmentCache is the one that sets it for the process
+        case = MsvcEnvironmentCache("test_a_template_keeps_the_environment_around_it")
+        case.setUp()
+        try:
+            self.assertNotEqual(Path(os.environ["CONGO_HOME"]).resolve(), RUN_HOME)
+        finally:
+            case.tearDown()
+        self.assertEqual(Path(os.environ["CONGO_HOME"]).resolve(), RUN_HOME)
+
+    def test_a_child_without_its_own_home_gets_this_runs(self):
+        if not IS_WINDOWS:
+            self.skipTest("clean_environment is the Windows consoles'")
+        self.assertEqual(Path(clean_environment()["CONGO_HOME"]).resolve(), RUN_HOME)
+
+    def test_the_real_home_is_as_the_run_found_it(self):
+        if not STRICT_HOME:
+            self.skipTest("~/.congo is every Congo's on this machine; name a fresh"
+                          " CONGO_HOME to check that this run leaves it alone")
+        self.assertEqual(home_snapshot(REAL_HOME), REAL_HOME_BEFORE,
+                         f"something wrote to the real Congo home {REAL_HOME}")
+
+
 class TestTimeLimit(unittest.TestCase):
     """Exercises the per-test limit itself: a child that sleeps past a 2 s limit
     is killed with the process it started, and the failure names this test and
@@ -6685,4 +6780,13 @@ if __name__ == "__main__":
         jobs = 1
     if jobs > 1 and not argv:
         sys.exit(run_in_parallel(jobs))
-    unittest.main(argv=[sys.argv[0], *(argv or ["-v"])], verbosity=2)
+    try:
+        unittest.main(argv=[sys.argv[0], *(argv or ["-v"])], verbosity=2)
+    except SystemExit as done:
+        code = done.code
+    # The real Congo home is as the run found it (RunIsolation checks it
+    # at its own turn; this is after the last test)
+    if STRICT_HOME and home_snapshot(REAL_HOME) != REAL_HOME_BEFORE:
+        print(f"FAIL: this run changed the Congo home {REAL_HOME}", file=sys.stderr)
+        code = code or 1
+    sys.exit(code)
