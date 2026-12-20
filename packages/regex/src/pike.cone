@@ -50,9 +50,8 @@ struct Pike {
   /// The bounded backtracker's visited bits: one for each state at each position
   pub visited: List[u64];
   /// The lazy DFAs' caches, set up at the first search that uses them
-  pub fwd: Dfa;
-  /// The reverse DFA's cache, likewise.
-  pub rev: Dfa;
+  /// Empty until a search uses a DFA, then the forward cache and the reverse cache.
+  pub dfas: List[Dfa];
 
   /// Scratch for searching `prog` with `nslots` capture slots.
   pub fn start(prog: &Program, nslots: usize) Pike {
@@ -61,7 +60,7 @@ struct Pike {
     var result = List[usize]();
     var k = 0usize;
     while k < nslots { cur.push(noPos); result.push(noPos); k = k + 1; }
-    Pike(n, nslots, List[u32](), List[u32](), 0, 0, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), Dfa.empty(), Dfa.empty())
+    Pike(n, nslots, List[u32](), List[u32](), 0, 0, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), List[Dfa]())
   }
 
   fn lenOf(self: &Pike, w: usize) usize { if w == 0 { len0 } else { len1 } }
@@ -86,7 +85,7 @@ struct Pike {
     // for that is searched by the Pike VM for the match's bounds only, and the
     // backtracker then finds the groups within the match.
     if nslots <= 2 {
-      if from <= text.len && n <= dfaMaxStates && text.len - from >= dfaMinText && !fwd.failed && !rev.failed {
+      if from <= text.len && n <= dfaMaxStates && text.len - from >= dfaMinText && (dfas.len() == 0 || (!(&dfas[0usize]).failed && !(&dfas[1usize]).failed)) {
         let r = dfaSearch(prog, text, from, earliest);
         if r == 0 { return false; }
         if r == 1 { return true; }
@@ -111,13 +110,14 @@ struct Pike {
   // 1 a match (its slots in 'result' if the search keeps them), 2 the DFA gave up
   fn dfaSearch(self: &mut, prog: &Program, text: &Array[u8], from: usize, earliest: bool) u32 {
     let dp = &prog.dp;
-    if !fwd.ready { fwd.setup(&dp.fwd, dp, false, if nslots == 0 { dp.budget } else { dp.budget / 2 }); }
-    let e = fwd.forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view());
+    if dfas.len() == 0 { dfas.push(Dfa.empty()); dfas.push(Dfa.empty()); }
+    if !(&dfas[0usize]).ready { (&mut dfas[0usize]).setup(&dp.fwd, dp, false, if nslots == 0 { dp.budget } else { dp.budget / 2 }); }
+    let e = (&mut dfas[0usize]).forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view());
     if e == gaveUp { return 2; }
     if e == noPos { return 0; }
     if nslots == 0 { return 1; }
-    if !rev.ready { rev.setup(&dp.rev, dp, true, dp.budget / 2); }
-    let s = rev.backward(&dp.rev, dp, text, from, e);
+    if !(&dfas[1usize]).ready { (&mut dfas[1usize]).setup(&dp.rev, dp, true, dp.budget / 2); }
+    let s = (&mut dfas[1usize]).backward(&dp.rev, dp, text, from, e);
     if s == gaveUp || s == noPos { return 2; }
     result.set(0, s);
     result.set(1, e);
