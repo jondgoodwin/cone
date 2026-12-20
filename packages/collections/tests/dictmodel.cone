@@ -1,0 +1,134 @@
+// Dict[u64, u64] against a simple association-list reference: 10,000 random
+// inserts, overwrites, removes and gets at each of 5 seeds. The keys come from
+// a space of 3,000 and the first half of the run mostly inserts, so the table
+// grows through every size from 8 to 4,096 buckets; the second half mostly
+// removes, so removed buckets and rebuilds are crossed too. After every 500
+// operations the length is compared, and the keys and values a cursor visits
+// are summed and compared with the reference.
+
+mod dictmodel;
+
+import testing use *;
+import collections use *;
+
+struct Rng {
+  s: u64;
+  fn next(self: &uni) u64 {
+    s = s ^ (s >> 12u64);
+    s = s ^ (s << 25u64);
+    s = s ^ (s >> 27u64);
+    s * 2685821657736338717u64
+  }
+}
+
+// Where key k is in the reference, or its length
+fn find(rk: &List[u64], k: u64) usize {
+  var i = 0usize;
+  while i < rk.len() {
+    if *rk[i] == k { return i; }
+    i = i + 1usize;
+  }
+  i
+}
+
+fn sumKeys(d: &Dict[u64, u64]) u64 {
+  var c = d.keys();
+  var s = 0u64;
+  var n = 0usize;
+  while true {
+    match c.next() {
+      case let Some(k) {s = s + *k * 3u64 + 1u64; n = n + 1usize;}
+      case is None {break;}
+    }
+  }
+  s
+}
+
+fn sumValues(d: &Dict[u64, u64]) u64 {
+  var c = d.values();
+  var s = 0u64;
+  while true {
+    match c.next() {
+      case let Some(v) {s = s + *v;}
+      case is None {break;}
+    }
+  }
+  s
+}
+
+fn runSeed(seed: u64) {
+  var rng = Rng(seed);
+  var d = Dict[u64, u64].deterministic();
+  var rk = List[u64]();
+  var rv = List[u64]();
+  var bad = 0u64;
+  var op = 0usize;
+  while op < 10000usize {
+    let first = op < 5000usize;
+    let k = rng.next() % 3000u64;
+    let kind = rng.next() % 10u64;
+    let at = find(&rk, k);
+    // inserts are 7 in 10 in the first half, 2 in 10 in the second
+    let ins = if first { kind < 7u64 } else { kind < 2u64 };
+    if ins {
+      let v = rng.next() % 1000000u64;
+      let old = d.insert(k, v);
+      if at < rk.len() {
+        match old {
+          case let Some(o) { if o != *rv[at] { bad = bad + 1u64; } }
+          case is None { bad = bad + 1u64; }
+        }
+        rv.set(at, v);
+      } else {
+        match old {
+          case is Some[u64] { bad = bad + 1u64; }
+          case is None { }
+        }
+        rk.push(k);
+        rv.push(v);
+      }
+    } else if kind < 9u64 {
+      let old = d.remove(&k);
+      if at < rk.len() {
+        match old {
+          case let Some(o) { if o != *rv[at] { bad = bad + 1u64; } }
+          case is None { bad = bad + 1u64; }
+        }
+        rk.swapRemove(at);
+        rv.swapRemove(at);
+      } else {
+        match old {
+          case is Some[u64] { bad = bad + 1u64; }
+          case is None { }
+        }
+      }
+    } else {
+      match d.get(&k) {
+        case let Some(g) {
+          if at >= rk.len() || *g != *rv[at] { bad = bad + 1u64; }
+        }
+        case is None { if at < rk.len() { bad = bad + 1u64; } }
+      }
+    }
+    if op % 500usize == 499usize {
+      if d.len() != rk.len() { bad = bad + 1u64; }
+      var ek = 0u64;
+      var ev = 0u64;
+      var j = 0usize;
+      while j < rk.len() { ek = ek + *rk[j] * 3u64 + 1u64; ev = ev + *rv[j]; j = j + 1usize; }
+      if sumKeys(&d) != ek { bad = bad + 1u64; }
+      if sumValues(&d) != ev { bad = bad + 1u64; }
+    }
+    op = op + 1usize;
+  }
+  expectUInt(bad, 0u64, "the dictionary agrees with the reference at every step");
+}
+
+fn main() i32 {
+  runSeed(88172645463325252u64);
+  runSeed(1u64 << 40u64 | 77u64);
+  runSeed(0x243F6A8885A308D3u64);
+  runSeed(918273645u64);
+  runSeed(0xDEADBEEFCAFEu64);
+  done()
+}
