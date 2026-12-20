@@ -1,0 +1,70 @@
+// Dict.insert and its fill write a large value straight into its bucket: a new key,
+// a replaced key (the old value comes back whole), and keys added through growth
+// and after removals all hold what was put in
+
+mod dictinplace;
+
+import testing use *;
+import collections use *;
+
+struct Big {
+  pub n: i64;
+  pub a: i64;
+  pub b: i64;
+  pub c: i64;
+  pub e: i64;
+}
+
+fn big(n: i64) Big { Big(n, n + 1i64, n + 2i64, n + 3i64, n + 4i64) }
+
+fn whole(b: &Big, n: i64) bool {
+  b.n == n && b.a == n + 1i64 && b.e == n + 4i64
+}
+
+fn main() i32 {
+  var d = Dict[u32, Big]();
+  expect(d.insert(1u32, big(10i64)) is None, "new key: no old value");
+  match d.insert(1u32, big(20i64)) {
+    case let Some(old) {expect(whole(&old, 10i64), "replace: old value whole");}
+    else {expect(false, "replace: old value expected");}
+  }
+  let one = 1u32;
+  match d.get(&one) {
+    case let Some(v) {expect(whole(v, 20i64), "replace: new value whole");}
+    else {expect(false, "key 1 present");}
+  }
+  var k = 2u32;
+  while k < 200u32 {
+    expect(d.insert(k, big(i64.from(k) * 100i64)) is None, "grow: new key");
+    k = k + 1u32;
+  }
+  expectUInt(u64.from(d.len()), 199, "199 keys");
+  k = 2u32;
+  while k < 200u32 {
+    if k % 3u32 == 0u32 { expect(d.remove(&k) is Some, "removed"); }
+    k = k + 1u32;
+  }
+  k = 200u32;
+  while k < 260u32 {
+    expect(d.insert(k, big(i64.from(k) * 100i64)) is None, "fill after removals: new key");
+    k = k + 1u32;
+  }
+  var bad = 0i64;
+  k = 2u32;
+  while k < 260u32 {
+    match d.get(&k) {
+      case let Some(v) {
+        if k % 3u32 == 0u32 && k < 200u32 { bad = bad + 1i64; }
+        else if !whole(v, i64.from(k) * 100i64) { bad = bad + 1i64; }
+      }
+      else {if !(k % 3u32 == 0u32 && k < 200u32) { bad = bad + 1i64; }}
+    }
+    k = k + 1u32;
+  }
+  expectInt(bad, 0, "every value is what was put in");
+  match d.get(&one) {
+    case let Some(v) {expect(whole(v, 20i64), "key 1 still whole");}
+    else {expect(false, "key 1 present");}
+  }
+  done()
+}

@@ -11,44 +11,66 @@
 // speech ended (the microphone's sample index, which on a real-time device is the clock), and each later stage is a
 // stamp on this thread.
 
-// The speaking-aloud instruction. Qwen3 is told this in a system turn once, at the start of the conversation.
+/// The speaking-aloud instruction. Qwen3 is told this in a system turn once, at the start of the conversation.
 pub const SYSTEM_LINE = "You are talking with a person by voice; your reply is read aloud by a speech synthesizer. Answer in short, plain, natural spoken sentences, one to three unless the person asks for more. Never use markdown, lists, bullet points, headings, tables, code, emoji or symbols. Write numbers and abbreviations as you would say them.";
 
-// Everything a spoken conversation is set up with. `defaults` gives each field the value the program uses unasked.
+/// Everything a spoken conversation is set up with. `defaults` gives each field the value the program uses unasked.
 pub struct VoiceOptions {
-  pub model: String;          // the Qwen3 GGUF
-  pub ctx: usize;             // positions of context
+  /// the Qwen3 GGUF
+  pub model: String;
+  /// positions of context
+  pub ctx: usize;
+  /// Sampling temperature of the language model.
   pub temperature: f64;
+  /// Sampling keeps the `topK` likeliest tokens.
   pub topK: usize;
+  /// Sampling keeps the likeliest tokens whose probabilities add to `topP`.
   pub topP: f64;
+  /// Seed of the sampler; the same seed gives the same reply.
   pub seed: u64;
-  pub maxTokens: usize;       // the longest reply, in tokens (a spoken answer that runs on is cut)
-  pub system: String;         // the system turn's text
-  pub sttModel: String;       // Parakeet's safetensors and vocabulary
+  /// the longest reply, in tokens (a spoken answer that runs on is cut)
+  pub maxTokens: usize;
+  /// the system turn's text
+  pub system: String;
+  /// Parakeet's safetensors and vocabulary
+  pub sttModel: String;
+  /// Path of the speech recogniser's vocabulary.
   pub sttVocab: String;
-  pub ttsDir: String;         // Kokoro's folder
-  pub voice: String;          // a voice name, or a blend: "af_heart:0.7,bf_emma:0.3"
+  /// Kokoro's folder
+  pub ttsDir: String;
+  /// a voice name, or a blend: "af_heart:0.7,bf_emma:0.3"
+  pub voice: String;
+  /// Speaking speed; 1 is normal.
   pub speed: f32;
-  pub audio: String;          // "system", "disk" or "dummy"
-  pub inFile: String;         // disk: the raw f32 file the microphone reads (44.1 kHz mono)
-  pub outFile: String;        // disk: the raw f32 file the speaker writes (44.1 kHz stereo)
-  pub timescale: String;      // disk: "1" real time
-  pub deviceFrames: u32;      // system: the speaker's buffer in frames, small makes the cut-off quick
-  // The detector's thresholds are multiplied by this while the speaker has sound waiting, because the room hears the
-  // speaker and the microphone hears the room. The detector's start level is 10 dB over the noise floor and its
-  // continue level 6 dB; 3 is a factor of 3 in amplitude, 9.5 dB: a laptop speaker's bleed that raises the floor's
-  // reading by up to that is not speech, while a person speaking over it, who is louder than the bleed at the
-  // microphone, still is. A guess to be tuned on a real device (with a headset, 1 is enough).
+  /// "system", "disk" or "dummy"
+  pub audio: String;
+  /// disk: the raw f32 file the microphone reads (44.1 kHz mono)
+  pub inFile: String;
+  /// disk: the raw f32 file the speaker writes (44.1 kHz stereo)
+  pub outFile: String;
+  /// disk: "1" real time
+  pub timescale: String;
+  /// system: the speaker's buffer in frames, small makes the cut-off quick
+  pub deviceFrames: u32;
+  /// The detector's thresholds are multiplied by this while the speaker has sound waiting, because the room hears the
+  /// speaker and the microphone hears the room. The detector's start level is 10 dB over the noise floor and its
+  /// continue level 6 dB; 3 is a factor of 3 in amplitude, 9.5 dB: a laptop speaker's bleed that raises the floor's
+  /// reading by up to that is not speech, while a person speaking over it, who is louder than the bleed at the
+  /// microphone, still is. A guess to be tuned on a real device (with a headset, 1 is enough).
   pub thresholdScale: f32;
-  // Where a turn ends (turns.cone has the rule): after this much silence when Parakeet's text for what was said so far ends a
-  // sentence (a full stop, question mark or exclamation mark) ...
+  /// Where a turn ends: after this much silence when Parakeet's text for what was said so far ends a
+  /// sentence (a full stop, question mark or exclamation mark) ...
   pub endSilenceMs: u32;
-  // ... and after this much when it does not (the person paused inside a sentence); speech before then is joined to the turn
+  /// ... and after this much when it does not (the person paused inside a sentence); speech before then is joined to the turn
   pub unfinishedSilenceMs: u32;
-  pub runSeconds: u32;        // 0: until the program is stopped
+  /// 0: until the program is stopped
+  pub runSeconds: u32;
+  /// Whether to print each turn's timings.
   pub echoTimings: bool;
-  pub keepWarm: bool;         // work for the GPU while the person speaks, to keep its clock up for the recognition
+  /// work for the GPU while the person speaks, to keep its clock up for the recognition
+  pub keepWarm: bool;
 
+  /// The options for the language model at `model`, with the usual speech models and settings.
   pub fn defaults(model: &str) VoiceOptions {
     VoiceOptions(String.from(model), 4096usize, 0.7, 20usize, 0.8, 1u64, 400usize, String.from(SYSTEM_LINE),
         String.from("C:\\src\\speech-models\\parakeet-tdt-0.6b-v2.f16.safetensors"),
@@ -86,9 +108,9 @@ fn containsLetter(s: &str) bool {
   false
 }
 
-// The ids that open a user turn: what closes the reply before it (when there was one), <|im_start|> and "user\n". The
-// turn's words and its end (`tailTokens`) follow. Together they are what `ModelTokens.userTurn` makes; the text is
-// encoded apart from "user\n", which the pre-tokenizer does anyway (a newline never joins the letters after it).
+/// The ids that open a user turn: what closes the reply before it (when there was one), <|im_start|> and "user\n". The
+/// turn's words and its end (`tailTokens`) follow. Together they are what `ModelTokens.userTurn` makes; the text is
+/// encoded apart from "user\n", which the pre-tokenizer does anyway (a newline never joins the letters after it).
 pub fn headTokens(vocab: &llmrun.ModelTokens, closeFirst: bool) List[u32] {
   var out = List[u32]();
   if closeFirst {
@@ -101,7 +123,7 @@ pub fn headTokens(vocab: &llmrun.ModelTokens, closeFirst: bool) List[u32] {
   out
 }
 
-// What follows the user's words: the end of the turn, and the assistant's turn opened with its empty thinking block
+/// What follows the user's words: the end of the turn, and the assistant's turn opened with its empty thinking block
 pub fn tailTokens(vocab: &llmrun.ModelTokens) List[u32] {
   var out = List[u32]();
   out.push(vocab.imEnd);
@@ -232,8 +254,8 @@ fn sayGoodbye(tts: &uni texttospeech.Speaker, device: &uni Device, voice: &textt
   }
 }
 
-// Run the conversation. Answers the program's exit status. 'device' is a compute device made with
-// `ComputeRequest(largeBuffers: true)`.
+/// Run the conversation. Answers the program's exit status. 'device' is a compute device made with
+/// `ComputeRequest(largeBuffers: true)`.
 pub fn run(device: &uni Device, o: &VoiceOptions) i32 {
   // ---- the models
   let loadStart = Instant.now();

@@ -11,9 +11,11 @@
 // unnormalized because a division is not exact on a GPU; a texture does not
 // need exactness).
 
-// The kinds of layer
+/// The kinds of layer: fBm (a plain sum of octaves), in the range -1 to 1.
 pub const FRACTAL_FBM = 0u32;
+/// The ridged kind: sharp crests, in the range 0 to 1.
 pub const FRACTAL_RIDGED = 1u32;
+/// The billow kind: rounded lumps, in the range -1 to 1.
 pub const FRACTAL_BILLOW = 2u32;
 
 // One octave's layer from gradient noise n: n itself, ridged (1 - |n|)^2, or
@@ -28,8 +30,8 @@ fn octaveLayer(kind: u32, n: f32) f32 {
   }
 }
 
-// The sum of 'octaves' octaves of 'kind' at the point 'p' (in cells of the
-// first octave), its lattice wrapping every 'period' cells, normalized
+/// The sum of `octaves` octaves of `kind` at the point `p` (in cells of the first octave), its
+/// lattice wrapping every `period` cells, normalized by the total amplitude.
 pub fn periodicFractal(kind: u32, p: Vec2, period: i32, seed: u32, octaves: i32, gain: f32) f32 {
   var sum: f32 = 0.;
   var total: f32 = 0.;
@@ -49,37 +51,43 @@ pub fn periodicFractal(kind: u32, p: Vec2, period: i32, seed: u32, octaves: i32,
   if total > 0. { sum / total } else { 0. }
 }
 
-// A layer of periodic fractal noise over a tile: which kind, how many
-// lattice cells across the tile its first octave has, how many octaves (each
-// twice the frequency of the last, 'gain' times its amplitude), its seed,
-// and a domain warp: the point moved by 'warp' cells of the first octave
-// along two more fractal sums of two octaves (seeded pcg(seed) and
-// pcg(seed + 1)), so the layer's features twist and stretch; 0 is no warp
+/// A fractal sum with its seed, and an optional domain warp: the point moved by `warp` cells of
+/// the first octave along two more sums, so the layer's features twist and stretch. A `warp` of 0
+/// is none.
 pub struct FractalLayer {
+  /// Which kind of layer: [`FRACTAL_FBM`], [`FRACTAL_RIDGED`] or [`FRACTAL_BILLOW`].
   pub kind: u32;
+  /// The cells after which the lattice repeats.
   pub period: i32;
+  /// How many octaves are summed.
   pub octaves: i32;
+  /// How much each octave counts for, relative to the one before.
   pub gain: f32;
+  /// The seed of the hashing.
   pub seed: u32;
+  /// The domain warp in cells; 0 is none.
   pub warp: f32 = 0.;
 
+  /// An fBm layer with no warp.
   pub fn fbm(period: i32, octaves: i32, gain: f32, seed: u32) FractalLayer {
     FractalLayer(FRACTAL_FBM, period, octaves, gain, seed, 0.)
   }
+  /// A ridged layer with no warp.
   pub fn ridged(period: i32, octaves: i32, gain: f32, seed: u32) FractalLayer {
     FractalLayer(FRACTAL_RIDGED, period, octaves, gain, seed, 0.)
   }
+  /// A billow layer with no warp.
   pub fn billow(period: i32, octaves: i32, gain: f32, seed: u32) FractalLayer {
     FractalLayer(FRACTAL_BILLOW, period, octaves, gain, seed, 0.)
   }
 
-  // The same layer, warped by 'strength' cells
+  /// The same layer, warped by `strength` cells.
   pub fn warped(self, strength: f32) FractalLayer {
     FractalLayer(kind, period, octaves, gain, seed, strength)
   }
 
-  // The layer at tile coordinates ('u', 'v'): fBm and billow in [-1, 1],
-  // ridged in [0, 1]. It repeats every 1 in u and in v.
+  /// The layer at tile coordinates (`u`, `v`): fBm and billow in -1 to 1, ridged in 0 to 1. It
+  /// repeats every 1 in u and in v.
   pub fn at(self: &, u: f32, v: f32) f32 {
     var p = Vec2(u * f32.from(period), v * f32.from(period));
     if warp != 0. {

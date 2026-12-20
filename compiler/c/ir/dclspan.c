@@ -292,7 +292,7 @@ static int docPublicOnly;
 static void docPrintItems(DclSpans *list, char *modpath, char *parentpath, int inEnum, int depth);
 
 // What an item's span is, its kind word and its name; the word is NULL for a span that is no item.
-// A line of an enum's variants has no node: its first identifier is the variant
+// A variant of an enum has no node, but a span of its own: its first identifier is the variant
 static char *docWhat(DclSpan *span, int inEnum, char *namebuf, size_t size) {
     if (span->node == NULL) {
         if (!inEnum || span->kind != SpanMember || span->start == NULL)

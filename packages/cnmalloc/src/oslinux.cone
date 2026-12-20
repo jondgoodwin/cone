@@ -26,6 +26,7 @@ import os use Os;
 //             The caller creates it with the heap's timer lock NOT held (cnmalloc.cone, armTimer): pthread_create
 //             calls the C library's calloc, which is this heap.
 
+/// A timer's callback: the heap instance, a context and the timer itself.
 pub alias TimerCb = &fn @c (inst: usize, ctx: usize, timer: usize);
 
 // On another platform the module is all stubs (never called: osplat forwards only to the module of the platform it is
@@ -65,6 +66,7 @@ const alignUnit = 65536usize;
 
 fn roundPage(x: usize) usize { (x + 4095usize) & ~4095usize }
 
+/// Reserves `bytes` of address space; returns its address, or 0.
 pub fn reserve(bytes: usize) usize {
   let rb = roundPage(bytes);
   let total = rb + alignUnit;
@@ -78,13 +80,16 @@ pub fn reserve(bytes: usize) usize {
   a
 }
 
+/// Commits memory in a reserved range; false if the system refuses.
 pub fn commit(addr: usize, bytes: usize) bool { mprotect(addr, bytes, 3i32) == 0i32 }   // PROT_READ | PROT_WRITE
 
+/// Gives the memory of a committed range back to the system.
 pub fn decommit(addr: usize, bytes: usize) {
   madvise(addr, bytes, 4i32);       // MADV_DONTNEED: the pages go back, and read zero when committed again
   mprotect(addr, bytes, 0i32);      // PROT_NONE: a stale access faults
 }
 
+/// Releases a reserved range.
 pub fn release(addr: usize, bytes: usize) { munmap(addr, bytes); }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +97,7 @@ pub fn release(addr: usize, bytes: usize) { munmap(addr, bytes); }
 // ---------------------------------------------------------------------------
 
 // Milliseconds on the coarse monotonic clock (the vDSO; about 4 ms steps, plenty for a give-back delay)
+/// The system's tick count in milliseconds.
 pub fn tick() u64 {
   var ts = Ts(0i64, 0i64);
   clock_gettime(6i32, &uni ts);     // CLOCK_MONOTONIC_COARSE
@@ -128,6 +134,7 @@ fn futexWake(addr: usize) {
   futexSys(sysFutex, addr, futexWakePrivate, 1u32, null, 0usize, 0usize);
 }
 
+/// Takes the lock `l`, waiting for it.
 pub fn lock(l: usize) {
   let w = l as *u32;
   var c = cas32(w, 0u32, 1u32);
@@ -147,8 +154,10 @@ pub fn lock(l: usize) {
   }
 }
 
+/// Takes the lock `l` if it is free; false if not.
 pub fn tryLock(l: usize) bool { cas32(l as *u32, 0u32, 1u32) == 0u32 }
 
+/// Releases the lock `l`.
 pub fn unlock(l: usize) {
   if mem.atomicSwap[u32](l as *u32, 0u32, MemOrder.SeqCst) == 2u32 { futexWake(l); }
 }
@@ -191,6 +200,7 @@ fn @c timerMain(blk: usize) usize {
 }
 
 // Makes the thread, parked. 0 when it could not be made. Call it with no heap lock held: pthread_create allocates.
+/// Makes a timer that will call `cb` with `ctx`.
 pub fn timerCreate(cb: TimerCb, ctx: usize) usize {
   let blk = mmap(0usize, 4096usize, 3i32, 0x22i32, 0i32 - 1i32, 0i64);   // MAP_PRIVATE | MAP_ANONYMOUS
   if blk == mapFailed { return 0usize; }
@@ -205,6 +215,7 @@ pub fn timerCreate(cb: TimerCb, ctx: usize) usize {
   blk
 }
 
+/// Arms the timer to fire after `ms` milliseconds.
 pub fn timerArm(timer: usize, ms: u64) {
   mem.atomicStore[u64]((timer + 8usize) as *u64, nowNs() + ms * 1000000u64, MemOrder.SeqCst);
   mem.atomicAdd[u32](timer as *u32, 1u32, MemOrder.SeqCst);
@@ -212,6 +223,7 @@ pub fn timerArm(timer: usize, ms: u64) {
 }
 
 // Stops the thread and frees its page (tests only: a process's timer is never closed). The callback must not be waiting on us.
+/// Closes the timer.
 pub fn timerClose(timer: usize) {
   mem.atomicStore[u32]((timer + 4usize) as *u32, 1u32, MemOrder.SeqCst);
   mem.atomicAdd[u32](timer as *u32, 1u32, MemOrder.SeqCst);
@@ -224,13 +236,16 @@ pub fn timerClose(timer: usize) {
 // stderr, exit, the settings text, the processor count
 // ---------------------------------------------------------------------------
 
+/// Writes `n` bytes at `buf` to standard error.
 pub fn writeErr(buf: usize, n: usize) { write(2i32, buf as *u8, n); }
 
 // _exit, not exit: exit runs the C library's atexit handlers and destructors, which free
+/// Ends the process after a fatal error.
 pub fn fatal() { _exit(3i32); }
 
 // The text of an environment variable into buf (size bytes of scratch), copied at once so that the parse never reads
 // 'environ' while another thread calls setenv: its length, or 0 when it is not set or does not fit
+/// Reads an environment variable into `buf`; the length, or 0 if it is not set.
 pub fn getEnv(name: cstr, buf: usize, size: usize) usize {
   let v = getenv(name) as usize;
   if v == 0usize { return 0usize; }
@@ -244,6 +259,7 @@ pub fn getEnv(name: cstr, buf: usize, size: usize) usize {
   n
 }
 
+/// The number of logical processors.
 pub fn processors() usize { usize.from(sysconf(84i32)) }    // _SC_NPROCESSORS_ONLN
 
 // ---------------------------------------------------------------------------
@@ -253,11 +269,17 @@ pub fn processors() usize { usize.from(sysconf(84i32)) }    // _SC_NPROCESSORS_O
 // dlsym(RTLD_NEXT, ...) at init, on a name that exists, never followed by dlerror (a failed lookup allocates).
 // ---------------------------------------------------------------------------
 
+/// The address of the C library's `free`.
 pub fn foreignFree() usize { &__libc_free as usize }
+/// The address of the C library's `realloc`.
 pub fn foreignRealloc() usize { &__libc_realloc as usize }
+/// The address of the C library's size-of-block function.
 pub fn foreignMsize() usize { dlsym(0xFFFFFFFFFFFFFFFFusize, "malloc_usable_size") }   // RTLD_NEXT is (void*)-1 on glibc
+/// The address of the C library's free for aligned blocks.
 pub fn foreignAFree() usize { &__libc_free as usize }                  // glibc's aligned blocks are freed by free
+/// The address of the C library's realloc for aligned blocks.
 pub fn foreignARealloc() usize { &foreignAlignedRealloc as usize }
+/// The address of the C library's size-of-block function for aligned blocks.
 pub fn foreignAMsize() usize { &foreignAlignedMsize as usize }
 
 // The Windows names these two answer are not in the Linux shim, so nothing reaches them from the standard API; they keep
@@ -278,26 +300,47 @@ fn foreignAlignedRealloc(p: *u8, n: usize, a: usize) *u8 {
 
 } #else {
 
+/// Reserves `bytes` of address space; 0 on this system.
 pub fn reserve(bytes: usize) usize { 0usize }
+/// Commits memory in a reserved range; false on this system.
 pub fn commit(addr: usize, bytes: usize) bool { false }
+/// Gives the memory of a committed range back to the system.
 pub fn decommit(addr: usize, bytes: usize) { }
+/// Releases a reserved range.
 pub fn release(addr: usize, bytes: usize) { }
+/// The system's tick count in milliseconds.
 pub fn tick() u64 { 0u64 }
+/// Takes the lock `l`, waiting for it.
 pub fn lock(l: usize) { }
+/// Takes the lock `l` if it is free; false if not.
 pub fn tryLock(l: usize) bool { false }
+/// Releases the lock `l`.
 pub fn unlock(l: usize) { }
+/// Makes a timer that will call `cb` with `ctx`.
 pub fn timerCreate(cb: TimerCb, ctx: usize) usize { 0usize }
+/// Arms the timer to fire after `ms` milliseconds.
 pub fn timerArm(timer: usize, ms: u64) { }
+/// Closes the timer.
 pub fn timerClose(timer: usize) { }
+/// Writes `n` bytes at `buf` to standard error.
 pub fn writeErr(buf: usize, n: usize) { }
+/// Ends the process after a fatal error.
 pub fn fatal() { }
+/// Reads an environment variable into `buf`; the length, or 0 if it is not set.
 pub fn getEnv(name: cstr, buf: usize, size: usize) usize { 0usize }
+/// The number of logical processors.
 pub fn processors() usize { 0usize }
+/// The address of the C library's `free`.
 pub fn foreignFree() usize { 0usize }
+/// The address of the C library's `realloc`.
 pub fn foreignRealloc() usize { 0usize }
+/// The address of the C library's `_msize`.
 pub fn foreignMsize() usize { 0usize }
+/// The address of the C library's `_aligned_free`.
 pub fn foreignAFree() usize { 0usize }
+/// The address of the C library's `_aligned_realloc`.
 pub fn foreignARealloc() usize { 0usize }
+/// The address of the C library's `_aligned_msize`.
 pub fn foreignAMsize() usize { 0usize }
 
 }

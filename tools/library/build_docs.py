@@ -105,10 +105,12 @@ def anchor(path: str) -> str:
 
 
 def counts(items: list) -> dict:
-    """Public items per kind: [with a doc, without]. Fields and variants count too."""
+    """Public items per kind: [with a doc, without]. Fields and variants count too.
+    Items the compiler supplies (their file is '<supplied by the compiler>') have
+    no source line for a doc, so they are not counted."""
     table: dict = {}
     for it in items:
-        if it["visibility"] != "pub":
+        if it["visibility"] != "pub" or it["file"].startswith("<"):
             continue
         row = table.setdefault(it["kind"], [0, 0])
         row[0 if it["doc"].strip() else 1] += 1

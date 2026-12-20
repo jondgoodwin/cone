@@ -50,7 +50,7 @@
 // kept in the Congo home), cache.cone (the build cache's keys), build.cone
 // (the compiles, the link and a build),
 // gpu.cone (the GPU build: a marked package's kernels, and its imports
-// checked), test.cone ('congo test'), bench.cone ('congo bench'), sha1.cone and util.cone. Windows only, as the
+// checked), crashrec.cone (the hang and crash record, CONE_HANG_DIR), test.cone ('congo test'), bench.cone ('congo bench'), sha1.cone and util.cone. Windows only, as the
 // process package and Congo's linking are for now.
 
 mod congo;
@@ -106,12 +106,13 @@ fn commandUsage(command: &str) String {
   var usage = cat("usage: congo ", command, " [-h]");
   if command == "new" { usage <- " [--lib] name [path]"; }
   else if command == "init" { usage <- " [--lib] [name]"; }
-  else if command == "build" || command == "layout" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--sanitize KIND] [--no-cache]"; }
-  else if command == "check" { usage <- " [--release] [-D NAME[=INT]] [--no-cache]"; }
-  else if command == "run" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--sanitize KIND] [--no-cache] [--example [NAME]] [file]"; }
-  else if command == "test" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--sanitize KIND] [--no-cache] [-j N] [--only A,B,C] [--bless] [--no-run] [--clean-passed] [name]"; }
+  else if command == "build" || command == "layout" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--sanitize KIND] [--no-cache] [--no-cnmalloc]"; }
+  else if command == "check" { usage <- " [--release] [-D NAME[=INT]] [--no-cache] [--no-cnmalloc]"; }
+  else if command == "doc" { usage <- " [--open] [--all] [-D NAME[=INT]] [--no-cache]"; }
+  else if command == "run" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--sanitize KIND] [--no-cache] [--no-cnmalloc] [--example [NAME]] [file]"; }
+  else if command == "test" { usage <- " [--release] [-D NAME[=INT]] [--strip] [--lto] [--allmethods] [--sanitize KIND] [--no-cache] [--no-cnmalloc] [-j N] [--only A,B,C] [--bless] [--no-run] [--clean-passed] [name]"; }
   else if command == "publish" { usage <- " [--registry URL]"; }
-  else if command == "bench" { usage <- " [--tag TAG] [--compare FILE] [name]"; }
+  else if command == "bench" { usage <- " [--tag TAG] [--compare FILE] [--no-cnmalloc] [name]"; }
   else { usage <- " [file]"; }
   usage
 }
@@ -188,6 +189,8 @@ fn releaseAndDefineHelp(check: bool) {
   }
   printStr("  --no-cache           compile everything, whatever an earlier build left, and\n");
   printStr("                        capture Visual Studio's environment again\n");
+  printStr("  --no-cnmalloc        Windows: link the C runtime's heap, not cnmalloc (the\n");
+  printStr("                        default; [build] cnmalloc = false does it for a package)\n");
 }
 
 fn commandHelp(command: &str) i32 {
@@ -213,8 +216,16 @@ fn commandHelp(command: &str) i32 {
     printStr("options:\n");
     releaseAndDefineHelp(true);
   }
+  else if command == "doc" {
+    printStr("options:\n  -h, --help  show this help message and exit\n");
+    printStr("  --open      open the page when it is written\n");
+    printStr("  --all       document every package under packages/\n");
+    printStr("  -D NAME[=INT], --define NAME[=INT]\n");
+    printStr("              (TEMPORARY) define NAME for the compile\n");
+    printStr("  --no-cache  compile everything, whatever an earlier build left\n");
+  }
   else if command == "run" {
-    printStr("positional arguments:\n  file                  a lone .cone file, run with no manifest\n\noptions:\n");
+    printStr("positional arguments:\n  file                 a lone .cone file, run with no manifest\n\noptions:\n");
     releaseAndDefineHelp(false);
     printStr("  --example [NAME]      run examples/NAME.cone of this package; with no name,\n");
     printStr("                        list the examples\n");
@@ -283,9 +294,9 @@ fn main() i32 {
   }
   if at == argv.len() { return usageError(String.from("the following arguments are required: command")); }
   let command = argv[at].view();
-  if !(command == "new" || command == "init" || command == "build" || command == "layout" || command == "run" || command == "check" || command == "test" || command == "bench" || command == "clean" || command == "publish") {
+  if !(command == "new" || command == "init" || command == "build" || command == "layout" || command == "run" || command == "check" || command == "doc" || command == "test" || command == "bench" || command == "clean" || command == "publish") {
     return usageError(cat("argument command: invalid choice: '", command,
-      "' (choose from new, init, build, layout, run, check, test, bench, clean, publish)"));
+      "' (choose from new, init, build, layout, run, check, doc, test, bench, clean, publish)"));
   }
   // new name [path] [--lib]; build [--release] [-D NAME[=INT]]; run
   // [--release] [-D NAME[=INT]] [file]; test [name] [--release]
@@ -297,6 +308,8 @@ fn main() i32 {
   var noRun = false;
   var cleanPassed = false;
   var noCache = false;
+  var openDoc = false;
+  var allDocs = false;
   var strip = false;
   var lto = false;
   var defines = List[String]();
@@ -315,7 +328,7 @@ fn main() i32 {
   else if command == "init" { most = 1usize; }
   else if command == "build" || command == "layout" || command == "publish" { most = 0usize; }
   let hasBuild = command == "build" || command == "layout" || command == "run" || command == "test";
-  let hasRelease = hasBuild || command == "check";
+  let hasRelease = hasBuild || command == "check" || command == "doc";
   var only = String();
   var hasOnly = false;
   var example = String();
@@ -460,6 +473,7 @@ fn main() i32 {
       else if hasBuild && isOption(opt, "--strip") { explicit = "--strip"; }
       else if hasBuild && isOption(opt, "--lto") { explicit = "--lto"; }
       else if hasRelease && isOption(opt, "--no-cache") { explicit = "--no-cache"; }
+      else if (hasRelease || command == "bench") && isOption(opt, "--no-cnmalloc") { explicit = "--no-cnmalloc"; }
       else if command == "test" && isOption(opt, "--bless") { explicit = "--bless"; }
       else if command == "test" && isOption(opt, "--no-run") { explicit = "--no-run"; }
       else if command == "test" && isOption(opt, "--clean-passed") { explicit = "--clean-passed"; }
@@ -467,12 +481,16 @@ fn main() i32 {
     if explicit.len() > 0usize {
       return commandError(command, cat("argument ", explicit, ": ignored explicit argument '", &arg[eq + 1usize..], "'"));
     }
-    if hasRelease && isOption(arg, "--release") { release = true; }
+    if command == "doc" && isOption(arg, "--open") { openDoc = true; }
+    else if command == "doc" && isOption(arg, "--all") { allDocs = true; }
+    else if hasRelease && isOption(arg, "--release") { release = true; }
     else if hasBuild && isOption(arg, "--strip") { strip = true; }
     else if hasBuild && isOption(arg, "--lto") { lto = true; }
     // Every compile of the build takes it, as it takes each define (conecCommand)
     else if hasBuild && isOption(arg, "--allmethods") { defines.push(String.from("--allmethods")); }
     else if hasRelease && isOption(arg, "--no-cache") { noCache = true; }
+    // Children (a program's build, cn.lib's build script) inherit it
+    else if (hasRelease || command == "bench") && isOption(arg, "--no-cnmalloc") { env.set("CONGO_NO_CNMALLOC", "1"); }
     else if (command == "new" || command == "init") && isOption(arg, "--lib") { lib = true; }
     else if command == "test" && isOption(arg, "--bless") { bless = true; }
     else if command == "test" && isOption(arg, "--no-run") { noRun = true; }
@@ -524,6 +542,7 @@ fn main() i32 {
     eprintStr("congo: error: --lto optimises a release build: add --release\n");
     return 1i32;
   }
+  if command == "doc" { return cmdDoc(allDocs, openDoc); }
   if command == "check" { return cmdCheck(release, &defines, noCache); }
   if command == "init" {
     if positionals.len() > 0usize { return cmdInit(positionals[0usize].view(), true, lib); }

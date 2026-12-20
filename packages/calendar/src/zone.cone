@@ -1,36 +1,32 @@
-// ======== Time zones: the TZif reader and Zone.offsetAt ========
+// Time zones: the TZif reader, [`Zone`] and [`Offset`].
 //
-// Pure arithmetic over bytes: a Zone is made from the contents of a TZif file
-// (RFC 8536), which the caller read from wherever it keeps them; this file
-// reads no file and asks no OS. Only version 2 and later are read, whose
-// times are 64 bits and which end in a footer, a POSIX TZ string giving the
-// rule for every time after the last listed transition; a version 1 file
-// (32-bit times, ending in 2037, no footer) is refused. Both kinds of
-// version 2+ file are read alike: a 'fat' file lists transitions to 2037 and
-// a 'slim' one (the default since tzcode 2020b) lists only those that no rule
-// gives, and both end in the footer's rule.
+// It is pure arithmetic over bytes: a Zone is made from the contents of a TZif file (RFC 8536),
+// which the caller read from wherever it keeps them; this module reads no file and asks no OS. Only
+// version 2 and later are read, whose times are 64 bits and which end in a footer, a POSIX TZ string
+// giving the rule for every time after the last listed transition; a version 1 file (32-bit times,
+// ending in 2037, no footer) is refused. Both kinds of version 2+ file are read alike: a `fat` file
+// lists transitions to 2037 and a `slim` one (the default since tzcode 2020b) lists only those that no
+// rule gives, and both end in the footer's rule.
 //
-// What a Zone answers is a time type: for an instant, the offset from UTC in
-// force, its abbreviation and whether it is daylight saving time.
-//   - Before the first listed transition: the first time type (type 0).
-//   - From one listed transition to the next: the type that transition names.
-//   - From the last one on: the footer's rule, or, when the footer is empty,
-//     the last transition's type for ever.
-//   - With no transition at all: the footer's rule, or type 0.
+// What a Zone answers is a time type: for an instant, the offset from UTC in force, its abbreviation
+// and whether it is daylight saving time.
 //
-// The footer's rule: 'std offset [dst [offset] ,start[/time] ,end[/time]]',
-// the zone's standard name and offset (hours WEST of UTC, so 'EST5' is
-// UTC-5), and, for a zone with daylight saving time, its name, its offset
-// (one hour east of standard when it is left out) and the rules for the day
-// it starts and the day it ends, each 'Mm.w.d' (month, week 1 to 5 with 5
-// the last, weekday 0 for Sunday), 'Jn' (day of the year 1 to 365, counting
-// no 29 February) or 'n' (0 to 365, counting it), at a time of day (default
-// 02:00, a signed 'hh[:mm[:ss]]' up to 167 hours) in the offset in force
-// before it. A name is letters, or letters and digits, '+' and '-' between
-// '<' and '>', at least three characters.
+// - Before the first listed transition: the first time type (type 0).
+// - From one listed transition to the next: the type that transition names.
+// - From the last one on: the footer's rule, or, when the footer is empty, the last transition's type
+//   for ever.
+// - With no transition at all: the footer's rule, or type 0.
 //
-// A refusal is a core Result's Err holding a TimeError, as the formats'
-// are: the byte of the file it stopped at, from 0, and the reason.
+// The footer's rule is `std offset [dst [offset] ,start[/time] ,end[/time]]`: the zone's standard name
+// and offset (hours west of UTC, so `EST5` is UTC-5), and, for a zone with daylight saving time, its
+// name, its offset (one hour east of standard when it is left out) and the rules for the day it starts
+// and the day it ends, each `Mm.w.d` (month, week 1 to 5 with 5 the last, weekday 0 for Sunday), `Jn`
+// (day of the year 1 to 365, counting no 29 February) or `n` (0 to 365, counting it), at a time of day
+// (default 02:00, a signed `hh[:mm[:ss]]` up to 167 hours) in the offset in force before it. A name is
+// letters, or letters and digits, `+` and `-` between `<` and `>`, at least three characters.
+//
+// A refusal is a core Result's Err holding a TimeError, as the formats' are: the byte of the file it
+// stopped at, from 0, and the reason.
 
 // One time type: seconds east of UTC, whether it is daylight saving time, and
 // its abbreviation as a range of the Zone's characters
@@ -60,23 +56,27 @@ struct Footer {
   end: RuleDay = RuleDay();
 }
 
-// The offset from UTC in force at an instant, and what to call it
+/// The offset from UTC in force at an instant, and what to call it
 pub struct Offset {
+  /// The offset east of UTC in seconds: 3600 is UTC+01:00, -10800 is UTC-03:00.
   pub seconds: i32;            // east of UTC: 3600 is UTC+01:00, -10800 is UTC-03:00
+  /// The zone's own name for the offset, as it writes it (`BRT`, `CEST`, `-03`), borrowed from the Zone.
   pub abbr: &str;              // 'BRT', 'CEST', '-03': the zone's own, as it writes it
+  /// Whether it is daylight saving time.
   pub isDst: bool;             // whether it is daylight saving time
 
-  // '-03:00', '+00:00' (never 'Z'), or '-04:56:02' when there are leftover
-  // seconds, which RFC 3339 cannot express; toDebug is the same text
+  /// '-03:00', '+00:00' (never `Z`), or '-04:56:02' when there are leftover
+  /// seconds, which RFC 3339 cannot express; toDebug is the same text
   pub fn toText(self: &, out: &uni TextOut) {
     var m = String.withCapacity(10usize);
     appendOffsetColon(&uni m, i64.from(seconds));
     out <- m.view();
   }
+  /// Writes the same text as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) { self.toText(out); }
 }
 
-// The rules of one place: its listed transitions and its footer rule
+/// The rules of one place: its listed transitions and its footer rule
 pub struct Zone {
   times: List[i64];            // the listed transitions, seconds since 1970, ascending
   which: List[u8];             // the time type each one begins
@@ -84,18 +84,18 @@ pub struct Zone {
   chars: String;               // the abbreviations, the file's and the footer's
   footer: Footer;
 
-  // The Zone a TZif file (version 2 or later) describes, or why not
+  /// The Zone a TZif file (version 2 or later) describes, or why not
   pub fn fromTzif(bytes: &Array[u8]) Result[Zone, TimeError] { parseTzif(bytes) }
 
-  // The offset in force at t, its abbreviation and whether it is daylight
-  // saving time. Every instant has one
+  /// The offset in force at t, its abbreviation and whether it is daylight
+  /// saving time. Every instant has one
   pub fn offsetAt(self: &, t: Timestamp) Offset {
     let zt = typeAt(self, floorDiv(t.unixNanos(), nsPerSecond));
     Offset(zt.off, self.chars.view().slice(zt.from, zt.to), zt.dst)
   }
 
-  // The wall clock of this place at t: the UTC reading of t moved by the offset
-  // in force. Every instant has exactly one
+  /// The wall clock of this place at t: the UTC reading of t moved by the offset
+  /// in force. Every instant has exactly one
   pub fn toLocal(self: &, t: Timestamp) DateTime {
     let nanos = t.unixNanos();
     let secs = floorDiv(nanos, nsPerSecond);
@@ -103,22 +103,25 @@ pub struct Zone {
     dateTimeOfSeconds(secs + off, nanos - secs * nsPerSecond)
   }
 
-  // The wall clock of this place at t and the Offset that applied, so that a
-  // pattern's %z and %Z have what they write
+  /// The wall clock of this place at t and the Offset that applied, so that a
+  /// pattern's %z and %Z have what they write
   pub fn toOffsetDateTime(self: &, t: Timestamp) OffsetDateTime {
     OffsetDateTime(self.toLocal(t), self.offsetAt(t))
   }
 
-  // The instants at which this place's wall clock reads 'clock' (a DateTime
-  // whose parts are the wall clock's, not UTC's): one, none (the clock skipped
-  // it) or two (the clock read it twice). Nothing is guessed: the caller
-  // chooses. For each distinct offset in force within 27 hours of the reading
-  // taken as UTC (no offset is more than 26 hours from UTC, and a change
-  // is any distance from the next), the instant clock - offset is kept if that
-  // offset is in force then. None when any of those instants, kept or not, is
-  // outside a Timestamp's range (1677-09-21 to 2262-04-11): the reading has
-  // no instant to name, as DateTime.toTimestamp's None says
+  /// The instants at which this place's wall clock reads `clock` (a DateTime
+  /// whose parts are the wall clock's, not UTC's): one, none (the clock skipped
+  /// it) or two (the clock read it twice).
+  ///
+  /// Nothing is guessed: the caller chooses. It is None when any instant it tried is
+  /// outside a Timestamp's range (1677-09-21 to 2262-04-11): the reading has no instant
+  /// to name, as DateTime.toTimestamp's None says. It is right however close the zone's
+  /// changes are to each other.
   pub fn fromLocal(self: &, clock: DateTime) Option[LocalResult] {
+    // For each distinct offset in force within 27 hours of the reading
+    // taken as UTC (no offset is more than 26 hours from UTC, and a change
+    // is any distance from the next), the instant clock - offset is kept if that
+    // offset is in force then.
     let nanos = todNanos(clock.hms);
     let secs = nanos / nsPerSecond;
     let subSecond = nanos - secs * nsPerSecond;
@@ -156,15 +159,22 @@ pub struct Zone {
   }
 }
 
-// What a wall-clock reading is, at one place
+/// What a wall-clock reading is, at one place
 pub enum LocalResult {
+  /// The reading names exactly one instant.
   Single(Timestamp);                 // the one instant
+  /// The clock skipped the reading (spring forward), so it names no instant; the two instants are the nearest each side of the change.
   struct Gap {                       // the clock skipped this reading: the reading taken with
+    /// For a reading the clock skipped: the instant before the change, taking the reading with the offset after it.
     pub before: Timestamp;           //   the offset after the change (an instant before it), and
+    /// For a reading the clock skipped: the instant after the change, taking the reading with the offset before it.
     pub after: Timestamp;            //   with the offset before the change (one after it)
   }
+  /// The clock read the reading twice (fall back): it names two instants, the first and the second.
   struct Ambiguous {                 // the clock read this twice: the first instant and the second
+    /// For a reading the clock made twice: the first instant.
     pub earlier: Timestamp;
+    /// For a reading the clock made twice: the second instant.
     pub later: Timestamp;
   }
 }

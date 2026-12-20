@@ -1,62 +1,73 @@
-// The gpuwork package: handing wide, repetitive work to the GPU. The CPU runs
-// the program and coordinates; kernels, GPU programs run once for each of
-// thousands of invocations, do the wide work; data moves between them only
-// when it must. A library (noise, sdf, sculpt, mesh) records a job over
-// buffers, submits it, and later gets exactly one answer for it, carrying
-// its buffers back. It is built on the gpu package (devices, buffers,
-// compute pipelines, dispatch) and nothing of Vulkan's appears in it.
-//
-//   mut kernel = Kernel.make(&device, &BAKE_SPIRV, "bake", &[READ, READ_WRITE]);
-//   kernel.setTwin2(&bake);                        // its CPU version: the same Cone function
-//   mut works = Works.make();
-//   mut job = Job.make(&mut device);
-//   imm params = job.give(uploadValue(&mut device, &settings));   // buffers moved in
-//   imm out = job.give(zeroed(&mut device, 4096usize));
-//   job.dispatch(&mut device, &kernel, &[params, out], 16u32);
-//   imm back = job.readback(&mut device, out);     // explicit: the CPU reads it
-//   imm ticket = works.submit(&mut device, job, Target.Here(7u64));
-//   ...
-//   works.poll(&device, &mut done);                // once a frame: never waits
-//   // or: works.waitFor(&mut device, ticket, &mut done)   (tools and tests)
-//   // or, a frame loop asleep in iocore's poll, woken when the GPU is done:
-//   //   works.submit(&mut device, job, onLoop(&mut lp, iocore.Target.Here(9u64), 7u64));
-//   //   lp.poll(until, &mut io);                    // the answer: Done, c.n the ticket
-//   //   works.poll(&device, &mut done);             // its Completion, the buffers back
-//   imm words = done[0usize].words(back);          // the GPU's results
-//   mut kept = c.bufferIn(out);                    // c = done.pop(), taken apart once: the buffer,
-//                                                  //   still on the GPU, the next job's input
-//   // a Cone kernel's failure: done[0usize].ok false, done[0usize].failures[0usize]
-//
-//   Kernel.make(device, spirv, entryPoint, access)   a kernel, made once  (KERNELS)
-//   readSpirv(file)  kernel.isValid()  .bindings .workgroup .hasTwin .isCone .name
-//   kernel.fileName(id)  READ  READ_WRITE  MAX_KERNEL_BINDINGS  MAX_CONE_KERNEL_BINDINGS
-//   upload(device, words)  uploadBytes(device, bytes)  uploadValue(device, &value)  zeroed(device, n)  (BUFFERS)
-//   wordsOf(buffer)
-//   Job.make(device)  job.give(buffer)  job.dispatch(device, kernel, slots, x, y, z)  (JOBS)
-//   job.readback(device, slot)  job.count()  job.failed
-//   Binding.whole(slot)  Binding.range(slot, offset, size)  BINDING_ALIGNMENT    (RANGES)
-//   job.dispatchBound(device, kernel, bindings, x, y, z)
-//   job.slab(device, bytes)  job.pack(&value)  job.hasSlab()                     (THE PARAMETER SLAB)
-//   Job.makeReusable(device)  completion.again(device, keep)                     (KEPT BIND GROUPS)
-//   job.reusedGroups()  completion.reusedGroups()
-//   Works.make()  works.submit(device, job, to)  works.poll(device, out)    (WORKS)
-//   works.flush(device)  works.waitFor(device, ticket, out)  works.waitAll(device, out)
-//   works.inFlight()
-//   Target.Loop(token, completer)  onLoop(lp, to, token)          (DELIVERY INTO AN IOCORE LOOP)
-//   onLoopIn(lp, to, group, deadline, token)  JobFault: Refused Lost KernelFailed
-//   faultOf(c) (a Failed answer's JobFault)  fault.kind() (its portable IoErrorKind)
-//   Target.Here(token)  Ticket  Completion: c.ticket c.token c.ok c.buffers c.frame
-//     c.submitted c.completed c.failures, c.words(slot) c.count() c.buffersIn(slots)
-//     c.bufferIn(slot)  (ANSWERS)
-//   KernelFailure: .kernel .dispatch .count .kind .fileId .file .line         (FAILURES ON THE GPU)
-//     .invocation .index, f.kindName() String() <- f  kernelFailures()
-//   FAILED_INDEX  FAILED_RANGE  FAILED_PANIC  FAILED_ALLOCATION  ERROR_BUFFER_WORDS
-//   kernel.setTwin1(&f) ... kernel.setTwin7(&f)  kernel.setTwin(f)        (THE TWIN)
-//   Invocation  Words: w.u32s() .f32sMut() .atomicU32s() .atomicI32s() ...
-//   runTwin(kernel, buffers, x, y, z)  runTwinIn(kernel, store, slots, x, y, z)
-//   kernel.together  MAX_TOGETHER_INVOCATIONS
-//   checkParity(device, kernel, buffers, x, y, z): Parity
-//   refusals()
+//! Handing wide, repetitive work to the GPU: a library records a job over buffers, submits it, and
+//! later gets exactly one answer for it, carrying its buffers back.
+//!
+//! The CPU runs the program and coordinates. A [`Kernel`], a GPU program run once for each of
+//! thousands of invocations, does the wide work, and data moves between kernels only when it must.
+//! gpuwork is built on the `gpu` package (devices, buffers, compute pipelines) and nothing of
+//! Vulkan's appears in it.
+//!
+//! - A [`Kernel`] is a compute entry point made into a pipeline once (`Kernel.make`); its
+//!   parameters are its bindings, each [`READ`] or [`READ_WRITE`]. It may have a CPU *twin*, the
+//!   same Cone function, to run the work without a GPU or to check the GPU's answer
+//!   ([`checkParity`]).
+//! - A [`Job`] owns the buffers given to it, records `Job.dispatch`es over them (each sees what the
+//!   dispatches before it wrote, so a chain runs on the GPU without returning to the CPU) and says
+//!   which buffers to `Job.readback`.
+//! - [`Works`] takes a submitted job, which moves its buffers with it. Each job gets exactly one
+//!   [`Completion`], found by `Works.poll` (a frame loop's call, which never waits) or
+//!   `Works.waitFor` (for tools and tests), or delivered into an iocore loop ([`onLoop`]).
+//!   The completion hands the buffers back, in their slots, still on the GPU: given to the next job
+//!   they are its input with no copy.
+//!
+//! ```cone
+//! mod demo;
+//! import collections use *;
+//! import gpu use *;
+//! import gpuwork use *;
+//!
+//! fn main() i32 {
+//!   var instance = Instance.create("guide");
+//!   if !instance.isValid() { return 0i32; }            // no Vulkan here: nothing to show
+//!   var none = Surface.none();
+//!   var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//!   var device = adapter.requestDevice();
+//!   if !device.isValid() { return 0i32; }
+//!   let spirv = readSpirv("scale.spv");                // the package's kernels, built by Congo
+//!   if spirv.len() < 5usize { return 0i32; }
+//!   // a kernel with two bindings: a read-only input, and the output it writes
+//!   var kernel = Kernel.make(&device, spirv.view(), "scale", &[READ, READ_WRITE]);
+//!   if !kernel.isValid() { return 1i32; }
+//!   var works = Works.make();
+//!   var job = Job.make(&uni device);
+//!   let input = job.give(upload(&uni device, &[1u32, 2u32, 3u32, 4u32]));
+//!   let output = job.give(zeroed(&uni device, 4usize));
+//!   job.dispatch(&uni device, &kernel, &[input, output], 1u32);
+//!   let back = job.readback(&uni device, output);      // reading back is explicit
+//!   let ticket = works.submit(&uni device, job, Target.Here(7u64));   // the buffers go with it
+//!   var done = List[Completion]();
+//!   works.waitFor(&uni device, ticket, &uni done);
+//!   if done.len() != 1usize || !done[0usize].ok { return 1i32; }
+//!   let words = done[0usize].words(back);              // the GPU's results
+//!   if words.len() != 4usize { return 1i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! # Failures
+//!
+//! A job asked for something it cannot do (a wrong number of bindings, an empty slot) is refused: it
+//! completes with `ok` false and its buffers back, and [`refusals`] counts it. A Cone kernel that
+//! fails on the GPU (an index out of bounds, a panic) leaves a [`KernelFailure`] in its completion's
+//! `failures` and counts in [`kernelFailures`].
+//!
+//! # Where to look
+//!
+//! Buffers: [`upload`], [`uploadBytes`], [`uploadValue`], [`zeroed`], [`wordsOf`]. Ranges of a
+//! buffer: [`Binding`] and `Job.dispatchBound`. Many small by-value parameters: the job's
+//! parameter slab (`Job.slab`, `Job.pack`). A job run again and again over the same buffers:
+//! `Job.makeReusable` and `Completion.again`, which keep the bind groups.
+
+// How it works, for the package's maintainers.
 //
 // KERNELS. A Kernel is a compute entry point of SPIR-V, made into a pipeline
 // once and used by any number of jobs. Its parameters are bound in order:
@@ -391,12 +402,12 @@ fn nextKernelSerial() u64 {
   kernelsMade.add(1u64) + 1u64
 }
 
-// How many requests gpuwork has refused (each also printed to stderr);
-// gpu's 'failures()' counts the layer beneath
+/// How many requests gpuwork has refused (each also printed to stderr);
+/// gpu's `failures()` counts the layer beneath.
 pub fn refusals() u32 { refusalCount.load() }
 
-// How many Cone kernels' dispatches have failed on the GPU (each also
-// printed to stderr, and in its job's Completion as a KernelFailure)
+/// How many Cone kernels' dispatches have failed on the GPU (each also
+/// printed to stderr, and in its job's Completion as a KernelFailure).
 pub fn kernelFailures() u32 { kernelFailureCount.load() }
 
 // Report a refusal, and count it

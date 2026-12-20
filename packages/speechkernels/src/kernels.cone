@@ -7,11 +7,13 @@
 // once, so the slots named in one call differ (a weight buffer is named once, with element offsets into it).
 // Floats given in the argument block travel as their bits.
 
-// The argument block of every kernel (speechcommon.slang's Args): sixteen 32-bit words
+/// The argument block of every kernel (speechcommon.slang's Args): sixteen 32-bit words
 pub struct Args {
+  /// The sixteen words.
   pub v: Array[u32, 16];
 }
 
+/// An argument block of all zeros.
 pub fn zeroArgs() Args {
   Args([0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32])
 }
@@ -51,6 +53,7 @@ fn run(job: &uni Job, device: &uni Device, kernel: &Kernel, a: &Args, slots: &Ar
   job.dispatchBound(device, kernel, bs.view(), x, y, z)
 }
 
+/// The compute kernels of the text-to-speech model (convolutions, LSTM, layer norm, AdaIN, attention and the like), built once for a device.
 pub struct Kernels {
   conv1dK: Kernel;
   convt1dK: Kernel;
@@ -65,6 +68,7 @@ pub struct Kernels {
   biasActK: Kernel;
   gatherK: Kernel;
 
+  /// Build every kernel on `device`.
   pub fn make(device: &Device) Kernels {
     Kernels(
       Kernel.make(device, &CONV1D_SPIRV, "conv1dMain", &[READ, READ, READ, READ_WRITE]),
@@ -81,15 +85,16 @@ pub struct Kernels {
       Kernel.make(device, &GATHER_SPIRV, "gatherMain", &[READ, READ, READ, READ_WRITE]))
   }
 
+  /// Whether every kernel built.
   pub fn isValid(self: &) bool {
     conv1dK.isValid() && convt1dK.isValid() && lstmK.isValid() && layernormK.isValid() && adainK.isValid()
       && attentionK.isValid() && leakyK.isValid() && copy2dK.isValid() && repeat2K.isValid() && addScaleK.isValid()
       && biasActK.isValid() && gatherK.isValid()
   }
 
-  // y[co, o] = bias[co] + sum w[co, ci, k] x[ci, o * stride - pad + k * dil] (Conv1d, one group), then the leaky
-  // ReLU of 'slope' (1.0: none). x [cin, lin] at element xOff of its buffer, y [cout, lout] at yOff, w [cout, cin, k]
-  // at wOff of its buffer, bias at bOff (hasBias false: no bias, 'bias' still names a buffer).
+  /// y[co, o] = bias[co] + sum w[co, ci, k] x[ci, o * stride - pad + k * dil] (Conv1d, one group), then the leaky
+  /// ReLU of 'slope' (1.0: none). x [cin, lin] at element xOff of its buffer, y [cout, lout] at yOff, w [cout, cin, k]
+  /// at wOff of its buffer, bias at bOff (hasBias false: no bias, 'bias' still names a buffer).
   pub fn conv1d(self: &, job: &uni Job, device: &uni Device, x: u32, w: u32, y: u32, cin: usize, cout: usize,
       lin: usize, k: usize, stride: usize, pad: usize, dil: usize, xOff: usize, yOff: usize, wOff: usize, bOff: usize,
       hasBias: bool, slope: f32) bool {
@@ -115,12 +120,12 @@ pub struct Kernels {
     run(job, device, &conv1dK, &a, &[x, w, y], gx, gy, u32.from(gz))
   }
 
-  // The length conv1d gives
+  /// The length conv1d gives
   pub fn convLength(lin: usize, k: usize, stride: usize, pad: usize, dil: usize) usize {
     (lin + 2usize * pad - ((k - 1usize) * dil + 1usize)) / stride + 1usize
   }
 
-  // ConvTranspose1d with 'groups': y [cout, lout] from x [cin, lin], w [cin, cout / groups, k]
+  /// ConvTranspose1d with 'groups': y [cout, lout] from x [cin, lin], w [cin, cout / groups, k]
   pub fn convTranspose1d(self: &, job: &uni Job, device: &uni Device, x: u32, w: u32, y: u32, cin: usize,
       cout: usize, lin: usize, k: usize, stride: usize, pad: usize, outPad: usize, groups: usize, xOff: usize, yOff: usize,
       wOff: usize, bOff: usize, hasBias: bool) bool {
@@ -141,12 +146,13 @@ pub struct Kernels {
     run(job, device, &convt1dK, &a, &[x, w, y], gx, gy, 1u32)
   }
 
+  /// The output length of a transposed convolution of `lin` inputs with kernel `k`, `stride`, padding `pad` and output padding `outPad`.
   pub fn convTransposeLength(lin: usize, k: usize, stride: usize, pad: usize, outPad: usize) usize {
     (lin - 1usize) * stride + k + outPad - 2usize * pad
   }
 
-  // A bidirectional 256-unit LSTM layer's recurrence over 'steps' steps: gates [steps, 2, 1024] (the input
-  // projection without bias), whhT [2, 256, 1024], bias [2, 1024]; out [steps, 512]
+  /// A bidirectional 256-unit LSTM layer's recurrence over 'steps' steps: gates [steps, 2, 1024] (the input
+  /// projection without bias), whhT [2, 256, 1024], bias [2, 1024]; out [steps, 512]
   pub fn lstm(self: &, job: &uni Job, device: &uni Device, gates: u32, whhT: u32, out: u32, steps: usize,
       gOff: usize, oOff: usize, wOff: usize, bOff: usize) bool {
     if steps == 0usize || !fits(steps * 2048usize + gOff) { return false; }
@@ -156,8 +162,8 @@ pub struct Kernels {
     run(job, device, &lstmK, &a, &[gates, whhT, out], 2u32, 1u32, 1u32)
   }
 
-  // Layer norm over n elements of each of 'rows' rows (element j of row r at r * rowStride + j * elemStride); mode 0
-  // plain, 1 with gamma/beta, 2 adaptive with gb in 'gamma' (2 n: scale then shift); then the leaky ReLU of 'slope'
+  /// Layer norm over n elements of each of 'rows' rows (element j of row r at r * rowStride + j * elemStride); mode 0
+  /// plain, 1 with gamma/beta, 2 adaptive with gb in 'gamma' (2 n: scale then shift); then the leaky ReLU of 'slope'
   pub fn layernorm(self: &, job: &uni Job, device: &uni Device, x: u32, gamma: u32, y: u32, n: usize,
       rows: usize, elemStride: usize, rowStride: usize, xOff: usize, yOff: usize, eps: f32, mode: u32, gOff: usize,
       bOff: usize, slope: f32) bool {
@@ -172,8 +178,8 @@ pub struct Kernels {
     run(job, device, &layernormK, &a, &[x, gamma, y], gx, gy, 1u32)
   }
 
-  // AdaIN over each of 'channels' channels of x [channels, len], the style's scale and shift in gb (2 channels floats
-  // at gbOff), then activation act (0 none, 1 leaky with slope, 2 snake with alpha at aOff)
+  /// AdaIN over each of 'channels' channels of x [channels, len], the style's scale and shift in gb (2 channels floats
+  /// at gbOff), then activation act (0 none, 1 leaky with slope, 2 snake with alpha at aOff)
   pub fn adain(self: &, job: &uni Job, device: &uni Device, x: u32, gb: u32, alpha: u32, y: u32, channels: usize, len: usize,
       xOff: usize, yOff: usize, gbOff: usize, aOff: usize, act: u32, slope: f32) bool {
     if channels == 0usize || len == 0usize || !fits(channels * len + xOff) { return false; }
@@ -187,8 +193,8 @@ pub struct Kernels {
     run(job, device, &adainK, &a, &[x, gb, alpha, y], gx, gy, 1u32)
   }
 
-  // Bidirectional attention over 'steps' positions of 'heads' heads of headDim (at most 64): q, k, v, out [steps,
-  // heads * headDim]; steps at most 512
+  /// Bidirectional attention over 'steps' positions of 'heads' heads of headDim (at most 64): q, k, v, out [steps,
+  /// heads * headDim]; steps at most 512
   pub fn bertAttention(self: &, job: &uni Job, device: &uni Device, q: u32, k: u32, v: u32, out: u32, steps: usize,
       heads: usize, headDim: usize, scale: f32) bool {
     if steps == 0usize || steps > 512usize || heads == 0usize || headDim == 0usize || headDim > 64usize || steps > MAX_GROUPS { return false; }
@@ -199,7 +205,7 @@ pub struct Kernels {
 
   fn elementCount(n: usize) usize { (n + 255usize) / 256usize }
 
-  // y[yOff + i] = leaky(x[xOff + i]) for i < n
+  /// y[yOff + i] = leaky(x[xOff + i]) for i < n
   pub fn leaky(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, n: usize, xOff: usize, yOff: usize, slope: f32) bool {
     if n == 0usize || !fits(n + xOff) || !fits(n + yOff) { return false; }
     let groups = Kernels.elementCount(n);
@@ -210,7 +216,7 @@ pub struct Kernels {
     run(job, device, &leakyK, &a, &[x, y], gx, gy, 1u32)
   }
 
-  // y[dOff + r * dRs + c * dCs] = x[sOff + r * sRs + c * sCs]
+  /// y[dOff + r * dRs + c * dCs] = x[sOff + r * sRs + c * sCs]
   pub fn copy2d(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, rows: usize, cols: usize, sOff: usize, sRs: usize,
       sCs: usize, dOff: usize, dRs: usize, dCs: usize) bool {
     if rows == 0usize || cols == 0usize || !fits(rows * cols) { return false; }
@@ -224,7 +230,7 @@ pub struct Kernels {
     run(job, device, &copy2dK, &a, &[x, y], gx, gy, 1u32)
   }
 
-  // y [channels, 2 len] from x [channels, len]: every element twice
+  /// y [channels, 2 len] from x [channels, len]: every element twice
   pub fn repeat2(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, channels: usize, len: usize, xOff: usize,
       yOff: usize) bool {
     if channels == 0usize || len == 0usize || !fits(channels * len * 2usize) { return false; }
@@ -237,7 +243,7 @@ pub struct Kernels {
     run(job, device, &repeat2K, &a, &[x, y], gx, gy, 1u32)
   }
 
-  // y[i] = (a[i] + b[i]) * scale for i < n
+  /// y[i] = (a[i] + b[i]) * scale for i < n
   pub fn addScale(self: &, job: &uni Job, device: &uni Device, a: u32, b: u32, y: u32, n: usize, aOff: usize, bOff: usize,
       yOff: usize, scale: f32) bool {
     if n == 0usize || !fits(n + aOff) || !fits(n + bOff) || !fits(n + yOff) { return false; }
@@ -250,7 +256,7 @@ pub struct Kernels {
     run(job, device, &addScaleK, &q, &[a, b, y], gx, gy, 1u32)
   }
 
-  // y[r, c] = act(x[r, c] + bias[c]); act 0 none, 1 leaky (slope), 2 the tanh GELU
+  /// y[r, c] = act(x[r, c] + bias[c]); act 0 none, 1 leaky (slope), 2 the tanh GELU
   pub fn biasAct(self: &, job: &uni Job, device: &uni Device, x: u32, bias: u32, y: u32, rows: usize, cols: usize, xOff: usize,
       bOff: usize, yOff: usize, act: u32, slope: f32) bool {
     if rows == 0usize || cols == 0usize || !fits(rows * cols + xOff) || !fits(rows * cols + yOff) { return false; }
@@ -263,7 +269,7 @@ pub struct Kernels {
     run(job, device, &biasActK, &a, &[x, bias, y], gx, gy, 1u32)
   }
 
-  // y[r * yRs + c] = x[xOff + r * xRs + idx[idxOff + c] * xIs] for r < rows and c < cols
+  /// y[r * yRs + c] = x[xOff + r * xRs + idx[idxOff + c] * xIs] for r < rows and c < cols
   pub fn gather(self: &, job: &uni Job, device: &uni Device, x: u32, idx: u32, y: u32, rows: usize, cols: usize, xOff: usize,
       xRs: usize, xIs: usize, yOff: usize, yRs: usize, idxOff: usize) bool {
     if rows == 0usize || cols == 0usize || !fits(rows * cols + yOff) { return false; }

@@ -1,21 +1,74 @@
-// cnmalloc: one shared heap for a process, standard C allocation API only (malloc, calloc, realloc, free,
-// _msize, _expand, _recalloc and the _aligned_ family, which shim/cn_shim.c exports over the functions here).
-// It is off by default: nothing links it unless a program asks (README.md, "Linking it").
+//! cnmalloc: one shared heap for a whole process, behind the standard C allocation API (`malloc`, `calloc`,
+//! `realloc`, `free`, `_msize`, `_expand`, `_recalloc` and the `_aligned_` family). It is off by default: nothing
+//! links it unless a program asks (the package's README.md, "Linking it").
+//!
+//! ## What it is for
+//!
+//! A program that links cnmalloc has every allocation, its own and the C library's, served from one heap that
+//! reserves address space up front, commits it as it is used, and gives empty pages back to the system. The
+//! functions here are the heap itself, and the shim (`shim/cn_shim.c`) exports them under the C names. A test, or
+//! another package such as allocheap, can also make a heap of its own as a plain value: a heap is an address made by
+//! `cnm_create`, `cnm_make` or `cnm_boot`, and every function takes it.
+//!
+//! This package is C-named (`mod @c`): no prelude, no core, no globals, no runtime of Cone's, so nothing in it can
+//! reach Cone's own allocation.
+//!
+//! ## Which design a program gets
+//!
+//! The heap has two designs. Design 1 gives each size class a lock. Design 2 takes and gives small cells with one
+//! atomic operation each. The `CNMALLOC` environment variable chooses with `design=lock` or `design=lockfree`; when
+//! it names neither:
+//!
+//! - Windows (x64), behind the shim (`cn.lib`): design 2, lock-free.
+//! - Linux: design 1. A Linux program uses the C runtime's allocator unless it links cnmalloc itself.
+//! - A heap with no shim behind it (`cnm_make`, or `cnm_boot(false)` as allocheap's is): design 1 on both systems.
+//!   Told `design=lockfree`, such a heap still takes it and can serve large blocks only.
+//!
+//! Design 2 is x64 only.
+//!
+//! ## Settings
+//!
+//! `CNMALLOC` holds comma-separated `name=value` settings, among them `design`, and `largeslack=<bytes>`: a freed large
+//! block (above 32 KiB) stays committed in a cache, and a block taken from it keeps at most its request plus this
+//! slack committed (default 256 KiB; 0 keeps only the request). A heap's give-back mode is now, after a delay, or
+//! never; `cnm_make` takes it.
+//!
+//! ## Example
+//!
+//! A heap made by a program, used and destroyed:
+//!
+//! ```cone
+//! import stdio use *;
+//! import cnmalloc;
+//!
+//! fn main() {
+//!   // reserve 1 GiB; give empty pages back after 1000 ms; keep at most 64 MiB of freed large blocks
+//!   let h = cnmalloc.cnm_make(1073741824usize, 1usize, 1000u64, 67108864usize);
+//!   let p = cnmalloc.cnm_malloc(h, 100usize);
+//!   if cnmalloc.cnm_usable(h, p) >= 100usize { printStr("ok\n"); }
+//!   cnmalloc.cnm_free(h, p);
+//!   cnmalloc.cnm_destroy(h);
+//! }
+//! ```
+//!
+//! ## How it fits together
+//!
+//! Four parts: the OS layer (the only code that asks the system for memory, time, a lock, a timer or the settings),
+//! reservations for large blocks that grow in place, a pool of 64 KiB pages, and the size classes, one lock per class
+//! in design 1. The platform files (`oswin`, `oslinux`) and `hosttest` are secondary files of this module; what a user
+//! needs is here.
+mod @c cnmalloc;
+
+// How it works, for the one who changes it (rows 454, 533, 547, 550).
 //
-// TWO DESIGNS, AND WHICH ONE A PROGRAM GETS (row 533)
-//   Design 1 gives each size class a lock. Design 2 (row 454, "THE SECOND DESIGN" below) takes and gives small cells with one
-//   atomic each. CNMALLOC=design=lock or design=lockfree chooses. When it names neither:
-//     Windows (x64), behind the shim (cn.lib): design 2, lock-free.
-//     Linux: design 1, until its rows are measured there. A Linux program uses the C runtime's allocator unless it links
-//     cnmalloc itself.
-//     A heap with no shim behind it (cnm_make; cnm_boot(false), as allocheap's is): design 1, on both systems, because
-//     design 2's allocate and free are C in the shim. Told design=lockfree, such a heap still takes it and can serve large
-//     blocks only: a small allocation there calls a function nobody installed.
-//   x64 only: design 2's memory orderings are checked nowhere else (shim/cn_plat.h refuses other processors).
+// TWO DESIGNS (row 533): Design 1 gives each size class a lock. Design 2 (row 454, "THE SECOND DESIGN" below) takes
+// and gives small cells with one atomic each. Linux stays on design 1 until its rows are measured there. A heap with no
+// shim behind it takes design 1 because design 2's allocate and free are C in the shim. x64 only: design 2's memory
+// orderings are checked nowhere else (shim/cn_plat.h refuses other processors).
 //
-// The heap has no per-thread state. Everything a thread touches is under a lock or is read-only. (Row 426's
-// optional workers' cache is the one per-thread thing, and it is in shim/cn_shim.c, outside the heap: a cached
-// cell stays counted as used here, see "The workers' cache" below.)
+// The heap has no per-thread state. Everything a thread touches is under a lock or is read-only. (Row 426's optional
+// workers' cache is the one per-thread thing, and it is in shim/cn_shim.c, outside the heap: a cached cell stays
+// counted as used here, see "The workers' cache" below.)
 //
 // THE FOUR PARTS
 //   OS layer     os.cone is the interface (reserve, commit, decommit, release), oswin.cone the Windows
@@ -26,7 +79,7 @@
 //                to grow in place (largeAlloc, largeResize below). INTERFACE: largeAlloc(n, align) -> block,
 //                largeResize(p, n) -> grows or shrinks in place when it can, largeFree(p). The second API set
 //                hands this to pools as a capacity that grows (Jon's declared-capacity idea).
-//   Page pool    64 KiB pages carved from one reservation; INTERFACE: poolTake(need) -> a page whose first 'need'
+//   Page pool    64 KiB pages carved from one reservation; INTERFACE: poolTake(need) -> a page whose first `need`
 //                bytes are committed (lowest address first, committed-empty before decommitted before fresh
 //                address), poolPut(page) -> an empty page comes back (it may be decommitted at once or later),
 //                giveRun / cnm_collect -> the give-back. The second API set hands runs of pages to pools as slabs;
@@ -67,10 +120,8 @@
 //   the pool's bitmaps (three levels, so the lowest page with a free cell is three find-first-set operations)
 //   are in a third reservation, committed in 4 KiB chunks as bits are first set.
 //
-// This package is C-named ('mod @c'): no prelude, no core, no globals, no runtime of Cone's. Each function takes
-// the heap, an address made by cnm_create; shim/cn_shim.c holds the one global that points at the process's heap
-// and the start-up, and the names malloc and free. A heap is also a plain value to a test: it can make several.
-mod @c cnmalloc;
+// Each function takes the heap, an address made by cnm_create; shim/cn_shim.c holds the one global that points at the
+// process's heap and the start-up, and the names malloc and free. A heap is also a plain value to a test: it can make several.
 
 // Row 454: the second design's slow paths use the atomic operations (core's intrinsics, which compile to the machine's
 // atomic instructions and call nothing). A C-named module has no prelude: core is imported for these two names alone.
@@ -125,6 +176,7 @@ const modeNow = 0usize;
 const modeDelay = 1usize;
 const modeNever = 2usize;
 
+/// A page's descriptor: its size class, its cells, its free list and when it became empty.
 pub struct Desc {
   cls: u32;
   state: u32;
@@ -140,6 +192,7 @@ pub struct Desc {
   p2: u64;
 }
 
+/// One size class of the heap: its pages, its free cells and its counts.
 pub struct Class {
   lock: usize;        // an SRWLOCK: first field, so the class's address is the lock's
   cur: usize;         // the lowest page with a free cell, or none
@@ -157,6 +210,7 @@ pub struct Class {
   spareHits: u64;
 }
 
+/// One allocator instance: its size classes, its large-block table, its timer and its settings and counts. Callers hold it as the `usize` [`cnm_make`] returns.
 pub struct Heap {
   region: usize;
   base: usize;
@@ -217,6 +271,7 @@ pub struct Heap {
   hookTimer: usize;   // tests: called in armTimer between the timer lock's release and the timer's creation (row 550)
 }
 
+/// The pool of page-sized blocks the heap takes its pages from, and its counts.
 pub struct Pool {
   lock: usize;
   fresh: usize;       // pages below this have been handed out at least once
@@ -230,6 +285,7 @@ pub struct Pool {
   taken: u64;
 }
 
+/// One large block: the address range reserved, how much of it is committed, and the size asked for.
 pub struct LEntry {
   addr: usize;        // the block
   base: usize;        // where its reservation starts (before addr when over-aligned)
@@ -239,6 +295,7 @@ pub struct LEntry {
   stamp: u64;
 }
 
+/// The table of large blocks and the counts of system calls made for them.
 pub struct Large {
   lock: usize;
   table: usize;       // open addressing, keyed by address, 48-byte entries
@@ -260,6 +317,7 @@ pub struct Large {
   nRelease: u64;
 }
 
+/// The heap's timer, which gives idle pages back to the system after a delay.
 pub struct Timer {
   lock: usize;
   armed: usize;
@@ -1063,9 +1121,9 @@ fn lfSlotRule(h: *Heap, cl: usize, d2: usize) {
   osplat.fatal();
 }
 
-// "A slot's page has no free bit" (section 5), called by the shim's allocate with the thread's number and the page
-// pointer it saw in its slot (0 for none). Returns 1 when the caller should retry the common path, 0 when the heap is
-// out of memory.
+/// "A slot's page has no free bit" (section 5), called by the shim's allocate with the thread's number and the page
+/// pointer it saw in its slot (0 for none). Returns 1 when the caller should retry the common path, 0 when the heap is
+/// out of memory.
 pub fn cnm_lf_attach(hh: usize, cl: usize, tnum: usize, seen: usize) usize {
   let h = hh as *Heap;
   let c = classAt(h, cl);
@@ -1106,9 +1164,9 @@ pub fn cnm_lf_attach(hh: usize, cl: usize, tnum: usize, seen: usize) usize {
   1usize
 }
 
-// "After a free" (section 5): g is the page's genclass as the freer read it BEFORE its fetch_or. Under the lock of
-// class(g): if the page's genclass is no longer g it was retired after the free and belongs to another life; whoever
-// retired it has dealt with it. While the lock is held and genclass == g the page cannot retire.
+/// "After a free" (section 5): g is the page's genclass as the freer read it BEFORE its fetch_or. Under the lock of
+/// class(g): if the page's genclass is no longer g it was retired after the free and belongs to another life; whoever
+/// retired it has dealt with it. While the lock is held and genclass == g the page cannot retire.
 pub fn cnm_lf_after_free(hh: usize, d2: usize, g: u64) {
   let h = hh as *Heap;
   let cl = usize.from(g & 255u64);
@@ -1140,13 +1198,15 @@ pub fn cnm_lf_after_free(hh: usize, d2: usize, g: u64) {
   if waiting { armIfWaiting(h); }
 }
 
-// (row 603) The out-of-memory sweep. The shim calls it when cnm_lf_attach has returned 0 (no listed page, no spare, no page from
-// the pool): under the class lock, every UNLISTED page of the class that has any free cell is listed, and the shim retries
-// the allocation if this listed one. So the cells a relist threshold hides (fewer than the threshold in each word of a page
-// that is neither attached nor listed) never cause an out-of-memory. It walks every page the pool has ever handed out, so it
-// runs only here, never before an ordinary new page: a live set that grows would otherwise walk every page at each step.
-// The class lock makes the state and class of such a page stable; a free that lands in a page after the walk has passed it
-// is a free that happened after the out-of-memory verdict. Returns 1 when it listed a page.
+// (row 603) The out-of-memory sweep.
+///
+/// The shim calls it when cnm_lf_attach has returned 0 (no listed page, no spare, no page from
+/// the pool): under the class lock, every UNLISTED page of the class that has any free cell is listed, and the shim retries
+/// the allocation if this listed one. So the cells a relist threshold hides (fewer than the threshold in each word of a page
+/// that is neither attached nor listed) never cause an out-of-memory. It walks every page the pool has ever handed out, so it
+/// runs only here, never before an ordinary new page: a live set that grows would otherwise walk every page at each step.
+/// The class lock makes the state and class of such a page stable; a free that lands in a page after the walk has passed it
+/// is a free that happened after the out-of-memory verdict. Returns 1 when it listed a page.
 pub fn cnm_lf_sweep(hh: usize, cl: usize) usize {
   let h = hh as *Heap;
   let c = classAt(h, cl);
@@ -1170,11 +1230,12 @@ pub fn cnm_lf_sweep(hh: usize, cl: usize) usize {
   osplat.unlock(c as usize);
   listed
 }
-// the settings the shim reads to compute its edge thresholds (lf_setup)
+/// the settings the shim reads to compute its edge thresholds (lf_setup)
 pub fn cnm_lf_relist(hh: usize) usize { (hh as *Heap).lfK }
+/// The length of the queue of pages waiting to be listed again.
 pub fn cnm_lf_relistq(hh: usize) usize { (hh as *Heap).lfQ }
 
-// The class has seen enough collisions: one more slot, up to the cap (section 8)
+/// The class has seen enough collisions: one more slot, up to the cap (section 8)
 pub fn cnm_lf_grow(hh: usize, cl: usize) {
   let h = hh as *Heap;
   let c = classAt(h, cl);
@@ -1245,16 +1306,16 @@ fn lfCollect(h: *Heap, force: bool, delay: u64) u64 {
   due
 }
 
-// the shim hands the heap its two small-cell functions (for the calls that come through Cone: a large block shrinking to a small one, aligned cells)
+/// the shim hands the heap its two small-cell functions (for the calls that come through Cone: a large block shrinking to a small one, aligned cells)
 pub fn cnm_lf_set(hh: usize, alloc: usize, free: usize, debug: usize) {
   let h = hh as *Heap;
   h.lfDebug = debug;
   h.lfAlloc = alloc;
   h.lfFree = free;
 }
-// tests only: functions called inside a detach (between the exchange and the scan), inside a retire after the page was
-// found wholly free and before its words are claimed, inside a retire after the page is RETIRED, before its generation rises, and
-// in "after a free" past the generation test (class lock held, page state loaded, nothing scanned yet)
+/// tests only: functions called inside a detach (between the exchange and the scan), inside a retire after the page was
+/// found wholly free and before its words are claimed, inside a retire after the page is RETIRED, before its generation rises, and
+/// in "after a free" past the generation test (class lock held, page state loaded, nothing scanned yet)
 pub fn cnm_lf_set_hooks(hh: usize, detach: usize, retire: usize, claim: usize, after: usize) {
   let h = hh as *Heap;
   h.hookDetach = detach;
@@ -1263,24 +1324,28 @@ pub fn cnm_lf_set_hooks(hh: usize, detach: usize, retire: usize, claim: usize, a
   h.hookAfter = after;
 }
 // tests only (row 550): a function called, with the timer lock released and the timer's handle the creation sentinel,
-// just before the timer is made; a test makes it allocate and free, so that armIfWaiting reaches armTimer again
+/// just before the timer is made; a test makes it allocate and free, so that armIfWaiting reaches armTimer again
 pub fn cnm_set_timer_hook(hh: usize, f: usize) { (hh as *Heap).hookTimer = f; }
-// the timer's state, for the test: its handle (0 none, 1 being made), whether it is armed, and how often it fired
+/// the timer's state, for the test: its handle (0 none, 1 being made), whether it is armed, and how often it fired
 pub fn cnm_timer_handle(hh: usize) usize { timerOf(hh as *Heap).handle }
+/// Whether the heap's timer is armed.
 pub fn cnm_timer_armed(hh: usize) usize { timerOf(hh as *Heap).armed }
+/// How many times the heap's timer has fired.
 pub fn cnm_timer_fired(hh: usize) u64 { timerOf(hh as *Heap).fired }
+/// Which design the heap was made with.
 pub fn cnm_design(hh: usize) usize { (hh as *Heap).design }
-// the header the shim reads: page base, descriptor base, heap size, the first class record, the statistics flag
+/// the header the shim reads: page base, descriptor base, heap size, the first class record, the statistics flag
 pub fn cnm_lf_info(hh: usize) usize { (hh as *Heap).lf }
+/// How many collisions a lock-free operation tolerates before it falls back.
 pub fn cnm_lf_collision_limit(hh: usize) usize { (hh as *Heap).collLimit }
-// the park timeout the actors scheduler uses under design 2: the give-back delay in milliseconds (at least 1), 0 under design 1
+/// the park timeout the actors scheduler uses under design 2: the give-back delay in milliseconds (at least 1), 0 under design 1
 pub fn cnm_park_ms(hh: usize) u64 {
   let h = hh as *Heap;
   if h.design != 2usize { return 0u64; }
   if h.mode == modeDelay { if h.delayMs < 1u64 { return 1u64; } return h.delayMs; }
   1u64
 }
-// statistics the shim keeps for the heap: calloc calls and bytes filled, small allocations by threads that are not workers
+/// statistics the shim keeps for the heap: calloc calls and bytes filled, small allocations by threads that are not workers
 pub fn cnm_lf_set_counts(hh: usize, callocs: u64, callocBytes: u64, nonWorker: u64) {
   let h = hh as *Heap;
   h.callocs = callocs; h.callocBytes = callocBytes; h.nonWorker = nonWorker;
@@ -1596,8 +1661,8 @@ fn largeResize(h: *Heap, a: usize, n: usize) usize {
 
 fn minDue(cur: u64, d: u64) u64 { if cur == 0u64 || d < cur { d } else { cur } }
 
-// Does everything due under the delay (everything, when force), one run per take of the pool lock. Returns the
-// milliseconds until the next empty page, spare or large block falls due, or 0 when nothing waits.
+/// Does everything due under the delay (everything, when force), one run per take of the pool lock. Returns the
+/// milliseconds until the next empty page, spare or large block falls due, or 0 when nothing waits.
 pub fn cnm_collect(hh: usize, force: bool) u64 {
   let h = hh as *Heap;
   let delay = if force { 0u64 } else { h.delayMs };
@@ -1704,6 +1769,7 @@ fn parseNum(a: usize, end: usize) usize {
   v
 }
 
+/// The heap's settings, as read from the environment.
 pub struct Settings {
   reserve: usize;
   mode: usize;
@@ -1722,16 +1788,16 @@ pub struct Settings {
   relistq: usize;          // row 603: CNMALLOC=relistq=<q>, 1 to 64, default 4
 }
 
-// the defaults: 64 GiB of address space, give-back after 1000 ms, 64 MiB of large blocks kept, no cache
 // (row 426: cache=<n> blocks per class per worker, 0 = off; cache_max=<bytes>, 1024). The design here is the one a
-// heap with no shim can run; cnm_boot raises it for the process's heap.
+/// the defaults: 64 GiB of address space, give-back after 1000 ms, 64 MiB of large blocks kept, no cache
+/// heap with no shim can run; cnm_boot raises it for the process's heap.
 pub fn cnm_defaults(s: *Settings) {
   s.reserve = 68719476736usize;
   s.mode = modeDelay;
   s.delayMs = 1000u64;
   s.largeCap = 67108864usize;
   s.stats = 0usize;
-  s.cacheCap = 0usize;
+  s.cacheCap = 32usize;  // row 1472: chosen from measured Windows runs, see the README
   s.cacheMax = 1024usize;
   s.largeReserve = 2usize;
   s.largeReserveCap = 67108864usize;
@@ -1743,7 +1809,7 @@ pub fn cnm_defaults(s: *Settings) {
   s.relistq = 4usize;
 }
 
-// Reads CNMALLOC (for example "giveback=now,reserve=32g,largecap=16m,stats") into s. buf is 1024 bytes of scratch.
+/// Reads CNMALLOC (for example "giveback=now,reserve=32g,largecap=16m,stats") into s. buf is 1024 bytes of scratch.
 pub fn cnm_readEnv(s: *Settings, buf: usize) {
   let n = osplat.getEnv("CNMALLOC", buf, 1000usize);
   if n == 0usize { return; }
@@ -1804,7 +1870,7 @@ pub fn cnm_readEnv(s: *Settings, buf: usize) {
   }
 }
 
-// Makes a heap: its own region, its three reservations, its classes. Returns its address, or 0.
+/// Makes a heap: its own region, its three reservations, its classes. Returns its address, or 0.
 pub fn cnm_create(s: *Settings) usize {
   let region = osplat.reserve(regionBytes);
   if region == 0usize { return 0usize; }
@@ -1918,22 +1984,23 @@ pub fn cnm_create(s: *Settings) usize {
   region
 }
 
-// A heap with the given settings (mode: 0 now, 1 delay, 2 never), for tests and tools that make their own.
-// For tests and tools: a heap as cnm_make makes, with a large-block reserve factor (1 to 64) and the cap on the
-// extra left at 64 MiB. Programs set these through CNMALLOC=largereserve=<n>,largereservecap=<n> instead.
+/// A heap with the given settings (mode: 0 now, 1 delay, 2 never), for tests and tools that make their own.
+/// For tests and tools: a heap as cnm_make makes, with a large-block reserve factor (1 to 64) and the cap on the
+/// extra left at 64 MiB. Programs set these through CNMALLOC=largereserve=<n>,largereservecap=<n> instead.
 pub fn cnm_make_lr(reserve: usize, mode: usize, delayMs: u64, largeCap: usize, largeReserve: usize) usize {
   var s = Settings(reserve, mode, delayMs, largeCap, 0usize, 0usize, 1024usize, largeReserve, 67108864usize, 1usize, 8usize, 64usize, 262144usize, 8usize, 4usize);
   cnm_create(&uni s)
 }
 
+/// Makes a heap that reserves `reserve` bytes, gives empty pages back in `mode` (now, after `delayMs`, or never) and keeps at most `largeCap` bytes of large blocks; returns it as a `usize`.
 pub fn cnm_make(reserve: usize, mode: usize, delayMs: u64, largeCap: usize) usize {
   var s = Settings(reserve, mode, delayMs, largeCap, 0usize, 0usize, 1024usize, 2usize, 67108864usize, 1usize, 8usize, 64usize, 262144usize, 8usize, 4usize);
   cnm_create(&uni s)
 }
 
-// A heap from the CNMALLOC environment variable. shim says whether the shim's common paths of design 2 will serve this
 // heap: true only for the process's heap (shim/cn_shim.c calls this once, and installs them), false for any other.
 // Behind the shim on Windows the design is 2 when CNMALLOC names none (row 533); everywhere else it is 1.
+/// A heap from the CNMALLOC environment variable. shim says whether the shim's common paths of design 2 will serve this
 pub fn cnm_boot(shim: bool) usize {
   var s = Settings(0usize, 0usize, 0u64, 0usize, 0usize, 0usize, 1024usize, 2usize, 67108864usize, 1usize, 8usize, 64usize, 262144usize, 8usize, 4usize);
   cnm_defaults(&uni s);
@@ -1948,13 +2015,15 @@ pub fn cnm_boot(shim: bool) usize {
   cnm_create(&uni s)
 }
 
-// FORK SAFETY (row 550). The shim registers these with pthread_atfork (Linux): the C library's own allocator is fork-safe,
-// so the one that replaces it has to be. Before the fork the calling thread takes every lock the heap has, in the one
-// order the LOCK ORDER above allows: each class lock by class number, then the pool's, the large table's and the
-// timer's (the last three are never held while another is taken, so their place after the classes is free). No other
-// thread then holds one across the fork, so the child never waits on a lock whose holder does not exist there. After it,
-// the parent releases them in the reverse order; the child does the same, and has first forgotten its timer, whose thread
-// is not in the child (a later arm makes another).
+// FORK SAFETY (row 550).
+///
+/// The shim registers these with pthread_atfork (Linux): the C library's own allocator is fork-safe,
+/// so the one that replaces it has to be. Before the fork the calling thread takes every lock the heap has, in the one
+/// order the LOCK ORDER above allows: each class lock by class number, then the pool's, the large table's and the
+/// timer's (the last three are never held while another is taken, so their place after the classes is free). No other
+/// thread then holds one across the fork, so the child never waits on a lock whose holder does not exist there. After it,
+/// the parent releases them in the reverse order; the child does the same, and has first forgotten its timer, whose thread
+/// is not in the child (a later arm makes another).
 pub fn cnm_fork_prepare(hh: usize) {
   let h = hh as *Heap;
   var c = 0usize;
@@ -1972,8 +2041,10 @@ fn forkUnlock(h: *Heap) {
   while c > 0usize { c = c - 1usize; osplat.unlock(classAt(h, c) as usize); }
 }
 
+/// Releases the heap's locks in the parent after a fork.
 pub fn cnm_fork_parent(hh: usize) { forkUnlock(hh as *Heap); }
 
+/// Resets the heap's locks in the child after a fork.
 pub fn cnm_fork_child(hh: usize) {
   let h = hh as *Heap;
   let t = timerOf(h);
@@ -1982,7 +2053,7 @@ pub fn cnm_fork_child(hh: usize) {
   forkUnlock(h);
 }
 
-// Gives every reservation back (tests only: a process's heap is never destroyed)
+/// Gives every reservation back (tests only: a process's heap is never destroyed)
 pub fn cnm_destroy(hh: usize) {
   let h = hh as *Heap;
   let t = timerOf(h);
@@ -2008,13 +2079,13 @@ pub fn cnm_destroy(hh: usize) {
 // The standard API
 // ---------------------------------------------------------------------------
 
-// the ownership test: one subtract and one compare
+/// the ownership test: one subtract and one compare
 pub fn cnm_owns(hh: usize, p: usize) bool {
   let h = hh as *Heap;
   (p - h.base) < h.size
 }
 
-// CNMALLOC=stats was set: the C file prints the counters at exit
+/// CNMALLOC=stats was set: the C file prints the counters at exit
 pub fn cnm_wants_stats(hh: usize) bool { (hh as *Heap).stats != 0usize }
 
 fn doMalloc(h: *Heap, n: usize, zero: bool) usize {
@@ -2031,8 +2102,10 @@ fn doMalloc(h: *Heap, n: usize, zero: bool) usize {
   a
 }
 
+/// Allocates `n` bytes from the heap; null if it cannot.
 pub fn cnm_malloc(hh: usize, n: usize) *u8 { doMalloc(hh as *Heap, n, false) as *u8 }
 
+/// Allocates `count` items of `size` bytes, zeroed; null if it cannot or the size overflows.
 pub fn cnm_calloc(hh: usize, count: usize, size: usize) *u8 {
   if count != 0usize && size > 0xFFFFFFFFFFFFFFFFusize / count { return 0usize as *u8; }
   doMalloc(hh as *Heap, count * size, true) as *u8
@@ -2047,6 +2120,7 @@ fn sizeOfMine(h: *Heap, a: usize) usize {
   largeSize(h, a)
 }
 
+/// The number of bytes usable in the block `p` points to.
 pub fn cnm_usable(hh: usize, p: *u8) usize {
   let h = hh as *Heap;
   let a = p as usize;
@@ -2058,6 +2132,7 @@ pub fn cnm_usable(hh: usize, p: *u8) usize {
   f(p)
 }
 
+/// Frees the block `p`, which came from this heap.
 pub fn cnm_free(hh: usize, p: *u8) {
   let a = p as usize;
   if a == 0usize { return; }
@@ -2069,6 +2144,7 @@ pub fn cnm_free(hh: usize, p: *u8) {
   f(p);
 }
 
+/// Changes the block `p` to `n` bytes, moving it if it must; null if it cannot.
 pub fn cnm_realloc(hh: usize, p: *u8, n: usize) *u8 {
   let h = hh as *Heap;
   let a = p as usize;
@@ -2107,7 +2183,7 @@ pub fn cnm_realloc(hh: usize, p: *u8, n: usize) *u8 {
   f(p, n)   // a foreign block stays foreign
 }
 
-// grows or shrinks in place only; null when it cannot
+/// grows or shrinks in place only; null when it cannot
 pub fn cnm_expand(hh: usize, p: *u8, n: usize) *u8 {
   let h = hh as *Heap;
   let a = p as usize;
@@ -2124,9 +2200,9 @@ pub fn cnm_expand(hh: usize, p: *u8, n: usize) *u8 {
   0usize as *u8
 }
 
-// _recalloc zeroes what the block grew by, counted from the old block's usable size (_msize), which is how MSVC
-// defines it: the bytes between the caller's old count and the class's cell size are not cleared when a block
-// that came from malloc grows. Accepted, as the C runtime's contract; a block from calloc/_recalloc is zero there.
+/// _recalloc zeroes what the block grew by, counted from the old block's usable size (_msize), which is how MSVC
+/// defines it: the bytes between the caller's old count and the class's cell size are not cleared when a block
+/// that came from malloc grows. Accepted, as the C runtime's contract; a block from calloc/_recalloc is zero there.
 pub fn cnm_recalloc(hh: usize, p: *u8, count: usize, size: usize) *u8 {
   if count != 0usize && size > 0xFFFFFFFFFFFFFFFFusize / count { return 0usize as *u8; }
   let n = count * size;
@@ -2136,9 +2212,9 @@ pub fn cnm_recalloc(hh: usize, p: *u8, count: usize, size: usize) *u8 {
   q
 }
 
-// Aligned blocks. A power-of-two alignment up to 64 KiB uses the smallest class whose cell size is a multiple
-// of it: cells are at page base + k * size and pages are 64 KiB aligned. Otherwise (or when no class fits) a
-// large block, placed at the alignment.
+/// Aligned blocks. A power-of-two alignment up to 64 KiB uses the smallest class whose cell size is a multiple
+/// of it: cells are at page base + k * size and pages are 64 KiB aligned. Otherwise (or when no class fits) a
+/// large block, placed at the alignment.
 pub fn cnm_aligned(hh: usize, align: usize, n: usize) *u8 {
   let h = hh as *Heap;
   if align == 0usize || (align & (align - 1usize)) != 0usize { return 0usize as *u8; }
@@ -2155,6 +2231,7 @@ pub fn cnm_aligned(hh: usize, align: usize, n: usize) *u8 {
   largeAlloc(h, n, align, &uni fresh) as *u8
 }
 
+/// Changes the block `p` to `n` bytes with the given alignment, moving it if it must; null if it cannot.
 pub fn cnm_aligned_realloc(hh: usize, p: *u8, n: usize, align: usize) *u8 {
   if p as usize == 0usize { return cnm_aligned(hh, align, n); }
   let h = hh as *Heap;
@@ -2172,8 +2249,8 @@ pub fn cnm_aligned_realloc(hh: usize, p: *u8, n: usize, align: usize) *u8 {
   q
 }
 
-// A block from the C runtime's own _aligned_malloc is foreign: its free and its size go to ucrtbase's aligned
-// functions (the plain free would corrupt its heap). Ours go the ordinary way.
+/// A block from the C runtime's own _aligned_malloc is foreign: its free and its size go to ucrtbase's aligned
+/// functions (the plain free would corrupt its heap). Ours go the ordinary way.
 pub fn cnm_aligned_free(hh: usize, p: *u8) {
   let h = hh as *Heap;
   let a = p as usize;
@@ -2184,6 +2261,7 @@ pub fn cnm_aligned_free(hh: usize, p: *u8) {
   f(p);
 }
 
+/// The number of bytes usable in an aligned block, given its alignment and offset.
 pub fn cnm_aligned_msize(hh: usize, p: *u8, align: usize, off: usize) usize {
   let h = hh as *Heap;
   let s = sizeOfMine(h, p as usize);
@@ -2205,20 +2283,22 @@ pub fn cnm_aligned_msize(hh: usize, p: *u8, align: usize, off: usize) usize {
 // used >= 1 and cannot retire, and retiring is untouched: it still happens only in putCell, under the class lock.
 // ---------------------------------------------------------------------------
 
-// the cache settings, read once by the shim
+/// the cache settings, read once by the shim
 pub fn cnm_cache_cap(hh: usize) usize { (hh as *Heap).cacheCap }
+/// The most bytes a thread's cache of free cells may hold.
 pub fn cnm_cache_max(hh: usize) usize { (hh as *Heap).cacheMax }
 
-// the class of a request of n bytes, or none when n is over the largest small class
+/// the class of a request of n bytes, or none when n is over the largest small class
 pub fn cnm_class_of(hh: usize, n: usize) usize {
   if n > maxSmall { return none; }
   classOf(hh as *Heap, n)
 }
 
+/// The size in bytes of the cells of size class `cl`.
 pub fn cnm_class_size(hh: usize, cl: usize) usize { classAt(hh as *Heap, cl).size }
 
-// the class of a block of ours that lives in a page, or none (a large or foreign block). Read without the lock,
-// on the same argument as freeSmall's: the caller holds a live block.
+/// the class of a block of ours that lives in a page, or none (a large or foreign block). Read without the lock,
+/// on the same argument as freeSmall's: the caller holds a live block.
 pub fn cnm_cell_class(hh: usize, p: *u8) usize {
   let h = hh as *Heap;
   let a = p as usize;
@@ -2226,8 +2306,8 @@ pub fn cnm_cell_class(hh: usize, p: *u8) usize {
   usize.from(descOf(h, (a - h.base) >> pageShift).cls)
 }
 
-// Up to n cells of class cl, taken under one take of the class's lock, chained through their first words (the
-// last has 0). *got says how many (fewer only when the heap is out of memory). The cells are not zeroed.
+/// Up to n cells of class cl, taken under one take of the class's lock, chained through their first words (the
+/// last has 0). *got says how many (fewer only when the heap is out of memory). The cells are not zeroed.
 pub fn cnm_batch_alloc(hh: usize, cl: usize, n: usize, got: *usize) usize {
   let h = hh as *Heap;
   let c = classAt(h, cl);
@@ -2247,8 +2327,8 @@ pub fn cnm_batch_alloc(hh: usize, cl: usize, n: usize, got: *usize) usize {
   head
 }
 
-// n cells of class cl, chained through their first words, given back under one take of the class's lock. Every
-// cell goes through putCell, so pages that empty retire exactly as they do for single frees.
+/// n cells of class cl, chained through their first words, given back under one take of the class's lock. Every
+/// cell goes through putCell, so pages that empty retire exactly as they do for single frees.
 pub fn cnm_batch_free(hh: usize, cl: usize, head: usize, n: usize) {
   let h = hh as *Heap;
   let c = classAt(h, cl);
@@ -2267,8 +2347,8 @@ pub fn cnm_batch_free(hh: usize, cl: usize, head: usize, n: usize) {
   if waiting { armIfWaiting(h); }
 }
 
-// The shim publishes its caches' totals before the counters are read or printed: bytes held now, hits, misses
-// (an allocate that found its list empty), batch returns (a push over the cap) and batch fills (= misses that got cells).
+/// The shim publishes its caches' totals before the counters are read or printed: bytes held now, hits, misses
+/// (an allocate that found its list empty), batch returns (a push over the cap) and batch fills (= misses that got cells).
 pub fn cnm_set_cache_stats(hh: usize, bytes: u64, hits: u64, misses: u64, returns: u64, fills: u64) {
   let h = hh as *Heap;
   h.cBytes = bytes; h.cHits = hits; h.cMisses = misses; h.cReturns = returns; h.cFills = fills;
@@ -2278,11 +2358,13 @@ pub fn cnm_set_cache_stats(hh: usize, bytes: u64, hits: u64, misses: u64, return
 // Counters
 // ---------------------------------------------------------------------------
 
-// Copies the counters out, 64-bit each, in this order, and returns how many. Per class (72 times):
-// allocs, frees, live, pages, lock waits. Then the pool: committed bytes, empty pages, decommitted pages,
-// pages reused, commit calls, decommit calls. Then large: live blocks, committed bytes, in-place grows,
-// moves, cache hits, system calls. Then foreign blocks forwarded. Taken without the locks: a snapshot, not
-// a transaction.
+/// Copies the counters out, 64-bit each, in this order, and returns how many.
+///
+/// Per class (72 times):
+/// allocs, frees, live, pages, lock waits. Then the pool: committed bytes, empty pages, decommitted pages,
+/// pages reused, commit calls, decommit calls. Then large: live blocks, committed bytes, in-place grows,
+/// moves, cache hits, system calls. Then foreign blocks forwarded. Taken without the locks: a snapshot, not
+/// a transaction.
 pub fn cnm_stats(hh: usize, out: *u64, max: usize) usize {
   let h = hh as *Heap;
   var n = 0usize;
@@ -2359,7 +2441,7 @@ fn putNum(buf: usize, pos: usize, v: u64) usize {
   pos + digits
 }
 
-// one line per class that was used, then the pool and the large table; to stderr
+/// one line per class that was used, then the pool and the large table; to stderr
 pub fn cnm_print_stats(hh: usize) {
   let h = hh as *Heap;
   let buf = h.region + scratchOff;
@@ -2460,7 +2542,7 @@ pub fn cnm_print_stats(hh: usize) {
   }
 }
 
-// what the runner collects: one line per class that was ever contended, and the total
+/// what the runner collects: one line per class that was ever contended, and the total
 pub fn cnm_print_lock_waits_of(hh: usize) {
   let h = hh as *Heap;
   let buf = h.region + scratchOff;

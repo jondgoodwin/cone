@@ -17,27 +17,36 @@
 // making the largest triangle, and the one making the largest quad (Jolt's
 // PruneContactPoints).
 
-// One point of contact: where it is on each surface (world space) and how
-// far the surfaces are inside each other there (negative: apart by that much)
+/// One point of contact between two shapes, in world space.
 pub struct ContactPoint {
+  /// Where the contact is on the surface of the first shape.
   pub onA: Vec3;
+  /// Where the contact is on the surface of the second shape.
   pub onB: Vec3;
+  /// How far the surfaces are inside each other here; negative when they are apart by that much.
   pub depth: f32;
 }
 
-// The contacts of one pair of convex pieces. 'normal' points from A to B and
-// is shared by all points. 'partA'/'partB' number the compound parts (0 for
-// a plain shape); 'subA'/'subB' the mesh triangle or heightfield cell
-// triangle (0xffffffff for a convex piece).
+/// The contacts of one pair of convex pieces of two shapes.
+///
+/// Its points share one normal. A manifold is made for each pair of compound parts in contact, and for each mesh or heightfield triangle a shape touches.
 pub struct Manifold {
+  /// The unit contact normal, pointing from the first shape towards the second.
   pub normal: Vec3;
+  /// How many of `points` are in use, 0 to 4.
   pub count: usize;
+  /// The contact points; only the first `count` are meaningful.
   pub points: Array[ContactPoint, 4];
+  /// The number of the compound part of the first shape; 0 for a plain shape.
   pub partA: u32;
+  /// The number of the compound part of the second shape; 0 for a plain shape.
   pub partB: u32;
+  /// The mesh triangle or heightfield triangle of the first shape, or [`NoSub`] for a convex piece.
   pub subA: u32;
+  /// The mesh triangle or heightfield triangle of the second shape, or [`NoSub`] for a convex piece.
   pub subB: u32;
 
+  /// Returns the greatest depth among the points of the manifold.
   pub fn deepest(self: &) f32 {
     var d = -bigNumber;
     var i = 0usize;
@@ -46,10 +55,12 @@ pub struct Manifold {
   }
 }
 
+/// The value of a `sub` field for a shape that is not a mesh or heightfield triangle.
 pub const NoSub = 0xffffffffu32;
 
 fn zeroPoint() ContactPoint { ContactPoint(Vec3(0., 0., 0.), Vec3(0., 0., 0.), 0.) }
 
+/// Returns a manifold with no points.
 pub fn emptyManifold() Manifold {
   Manifold(Vec3(0., 1., 0.), 0usize, [zeroPoint(), zeroPoint(), zeroPoint(), zeroPoint()], 0u32, 0u32, NoSub, NoSub)
 }
@@ -78,29 +89,31 @@ fn flipManifold(m: Manifold) Manifold {
 // ---------------------------------------------------------------------------
 // Supporting faces
 
-// A polygon (or an edge, or a point) held inline: at most PolyMax corners, so
-// clipping and manifold building allocate nothing. A face of more than
-// PolyMax corners, or a clip that would grow past it, loses the extra corners
-// (a box face has 4, a triangle 3, a cylinder cap 12; a clip adds at most one
-// corner for each side of the reference face).
+// A face of more than PolyMax corners, or a clip that would grow past it, loses the extra corners (a box face has 4, a triangle 3, a cylinder cap 12).
+/// The most corners a [`Poly`] holds.
 pub const PolyMax = 16usize;
 
+/// A polygon, an edge or a point, held inline with at most [`PolyMax`] corners so that clipping allocates nothing.
 pub struct Poly {
+  /// How many corners are in use.
   pub n: usize;
+  /// The corners; only the first `n` are meaningful.
   pub p: Array[Vec3, 16];
 
+  /// Appends the corner v; a corner beyond [`PolyMax`] is dropped.
   pub fn add(self: &uni, v: Vec3) {
     if n < 16usize { p[n] = v; n = n + 1usize; }
   }
 }
 
+/// Returns a polygon with no corners.
 pub fn newPoly() Poly {
   Poly(0usize, Array[Vec3, 16]() <- fill Vec3(0., 0., 0.))
 }
 
-// The polygon, edge or point of the shape that faces along dir (world space),
-// as a list of 1, 2 or more points. A face counts only if dir is close enough
-// to its normal (a box edge pointing at the other shape is a point).
+/// Returns the polygon, edge or point of the prim placed by x that faces along dir (world space).
+///
+/// A box or hull gives the face most nearly square to dir, however much dir is off its normal, so a box edge pointing at the other shape gives a face and not a point. A triangle, cylinder or capsule gives its flat side or side line only when dir is near enough to square to it, and otherwise a point.
 pub fn supportingFace(p: &Prim, x: Rigid, dir: Vec3) Poly {
   var out = newPoly();
   let ld = x.unrotate(dir);
@@ -351,10 +364,9 @@ fn reducePoints(pts: &PointBuf, n: Vec3) Manifold {
   m
 }
 
-// The manifold for two supporting faces whose contact normal is n (A to B):
-// the face with three or more points is the reference, the other is clipped
-// to it. Points more than 'margin' apart along n are dropped. Returns a
-// manifold with no points if nothing is left.
+/// Returns the manifold for two supporting faces whose contact normal is n, from the first towards the second.
+///
+/// Of two polygons, the one whose plane is more nearly square to n is the reference and the other is clipped to its sides. Points more than margin apart along n are dropped. The manifold has no points if nothing is left.
 pub fn clipFaces(faceA: &Poly, faceB: &Poly, n: Vec3, margin: f32) Manifold {
   // Of two polygons, the one whose plane is the more nearly square to the normal is the reference (the other,
   // clipped to its sides, is the incident face)
@@ -373,9 +385,9 @@ fn polyNormal(f: &Poly) Vec3 {
   if l > 0.0000001 { c * (1. / l) } else { Vec3(0., 0., 0.) }
 }
 
-// The same with the reference face chosen by the caller (the face whose plane
-// the contact normal belongs to: a box face for a face axis, the triangle for
-// the triangle's normal)
+/// Returns the manifold for two supporting faces as [`clipFaces`] does, but with the reference face chosen by the caller: the first when refIsA.
+///
+/// Choose the face whose plane the contact normal belongs to: a box face for a face axis, the triangle for the triangle's normal.
 pub fn clipFacesRef(faceA: &Poly, faceB: &Poly, n0: Vec3, margin: f32, refIsA: bool) Manifold {
   // The normal GJK/EPA (or a SAT axis) gives is correct to about 1e-5 radians, and the depths here are measured
   // from the reference face's plane through one of its corners: a tilt of 1e-5 over a 20 m floor is 0.2 mm, a
@@ -479,14 +491,19 @@ fn nearestOnSegment(p: Vec3, a: Vec3, b: Vec3) Vec3 {
   a + ab * ((p - a).dot(ab) / l2).clamp(0., 1.)
 }
 
-// Ericson 5.1.9: the nearest points of two segments, as parameters
+/// The nearest points of two segments.
 pub struct SegPoints {
+  /// The position of the nearest point along the first segment, from 0 at its start to 1 at its end.
   pub s: f32;
+  /// The position of the nearest point along the second segment, from 0 at its start to 1 at its end.
   pub t: f32;
+  /// The nearest point on the first segment.
   pub c1: Vec3;
+  /// The nearest point on the second segment.
   pub c2: Vec3;
 }
 
+/// Returns the nearest points of the segment p1 to q1 and the segment p2 to q2.
 pub fn closestSegments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) SegPoints {
   let d1 = q1 - p1;
   let d2 = q2 - p2;
@@ -854,8 +871,9 @@ fn collideBoxTriangle(bx: &Prim, xb: Rigid, tr: &Prim, xt: Rigid, margin: f32) M
 // ---------------------------------------------------------------------------
 // Dispatch
 
-// Two convex prims: a manifold with count 0 if they are further apart than
-// 'margin' (or only touch where nothing can be said)
+/// Returns the manifold of two convex prims, placed by xa and xb.
+///
+/// It has no points if the prims are farther apart than margin, or only touch where no contact can be told.
 pub fn collideConvex(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, margin: f32) Manifold {
   let ka = a.kind;
   let kb = b.kind;
@@ -869,9 +887,10 @@ pub fn collideConvex(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, margin: f32) Mani
   collideGeneric(a, xa, b, xb, margin)
 }
 
-// A prim against a prim, either of which may be a mesh or heightfield. The
-// pieces of a mesh in reach of the convex shape are tried one at a time.
-pub fn collidePrims(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, margin: f32, partA: u32, partB: u32, out: &mut List[Manifold]) {
+/// Appends to `out` the manifolds of two prims, either of which may be a mesh or heightfield.
+///
+/// A convex piece against a mesh or heightfield gives a manifold for each triangle in reach, with ghost contacts at flat edges dropped. Two meshes or heightfields give none. The part numbers partA and partB are put in the manifolds.
+pub fn collidePrims(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, margin: f32, partA: u32, partB: u32, out: &uni List[Manifold]) {
   if a.isConvex() && b.isConvex() {
     var m = collideConvex(a, xa, b, xb, margin);
     if m.count > 0usize { m.partA = partA; m.partB = partB; out.push(m); }
@@ -890,7 +909,7 @@ pub fn collidePrims(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, margin: f32, partA
 // 'conc' is the mesh or heightfield, 'cvx' the convex shape. 'swapped': conc was
 // the caller's second shape, so manifolds are flipped to put the caller's first first
 fn collideConcave(conc: &Prim, xc: Rigid, cvx: &Prim, xv: Rigid, margin: f32, partC: u32, partV: u32,
-    out: &mut List[Manifold], swapped: bool) {
+    out: &uni List[Manifold], swapped: bool) {
   // The convex shape's box, in the concave shape's space
   let inv = xc.inverse();
   let wb = cvx.bounds(xv).expand(margin);
@@ -952,7 +971,7 @@ fn snapToFaceNormal(m: &uni Manifold, faceNormal: Vec3) {
 // mesh or heightfield (same compound parts, normals within 2 degrees) become one: the
 // points of all of them, a point two triangles both report once, cut to the four that
 // span the patch. The merged manifold keeps the first one's triangle.
-fn mergeFlatPatches(out: &mut List[Manifold], first: usize) {
+fn mergeFlatPatches(out: &uni List[Manifold], first: usize) {
   if out.len() < first + 2usize { return; }
   var w = first;
   var r = first;
@@ -1030,7 +1049,7 @@ fn dropGhostPoints(m: &uni Manifold, a: Vec3, b: Vec3, c: Vec3, flags: EdgeMask,
 // Neighbouring triangles on a flat surface report the same contact twice
 // where they meet: later manifolds lose a point that an earlier one has
 // (same normal, within a millimetre)
-fn dropDuplicatePoints(out: &mut List[Manifold], first: usize) {
+fn dropDuplicatePoints(out: &uni List[Manifold], first: usize) {
   var j = first + 1usize;
   while j < out.len() {
     var m = *out[j];
@@ -1068,10 +1087,10 @@ fn dropDuplicatePoints(out: &mut List[Manifold], first: usize) {
   out.truncate(w);
 }
 
-// Shape against shape (each a prim or a compound): every contact in
-// 'out'. 'margin' is the speculative distance: pairs that are apart by less
-// are reported with a negative depth.
-pub fn collide(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid, margin: f32, out: &mut List[Manifold]) {
+/// Appends to `out` the contacts of two placed shapes, each a plain shape or a compound.
+///
+/// The margin is the speculative distance: pairs that are apart by less are reported with a negative depth. See [`Manifold`] for what comes back.
+pub fn collide(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid, margin: f32, out: &uni List[Manifold]) {
   if a.leaves.len() == 0usize && b.leaves.len() == 0usize {
     collidePrims(&a.prim, xa, &b.prim, xb, margin, 0u32, 0u32, out);
     return;

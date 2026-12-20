@@ -6,15 +6,16 @@
 // and does nothing for what is smaller than a pixel in motion (the shimmer of
 // a leaf) as temporal anti-aliasing does.
 
-// How FXAA is done (the defaults are Lottes's)
+/// How FXAA is done (the defaults are Lottes's).
 pub struct FxaaSettings {
-  // How much sub-pixel aliasing (a lone bright pixel in a dark field) is
-  // removed, 0 to 1
+  /// How much sub-pixel aliasing (a lone bright pixel in a dark field) is
+  /// removed, 0 to 1.
   pub subpixel: f32 = 0.75;
-  // The contrast that makes a pixel an edge: the larger of 'edgeThresholdMin'
-  // and this share of the brightest neighbour (0.166 is the default, 0.125
-  // sharper and slower, 0.25 faster)
+  /// The contrast that makes a pixel an edge: the larger of `edgeThresholdMin`
+  /// and this share of the brightest neighbour (0.166 is the default, 0.125
+  /// sharper and slower, 0.25 faster).
   pub edgeThreshold: f32 = 0.166;
+  /// The least contrast, in luminance, that can make a pixel an edge, however dark the picture is there.
   pub edgeThresholdMin: f32 = 0.0833;
 }
 
@@ -30,16 +31,25 @@ struct FxaaImmediates {
   pad2: f32;
 }
 
+/// The FXAA pass: it smooths edges of the finished picture.
 pub struct FxaaPass {
+  /// The compiled shader module of the pass.
   pub shader: ShaderModule;
+  /// The bind group layout of the pass.
   pub layout: BindGroupLayout;
+  /// The pipeline layout of the pass.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that smooths the picture.
   pub pipeline: RenderPipeline;
+  /// The sampler the pass reads the picture with.
   pub sampler: Sampler;
-  pub ldr: Texture;                 // the tone-mapped picture, of the output format
+  /// The tone-mapped picture, of the output format.
+  pub ldr: Texture;
+  /// The bind group of the pass.
   pub group: BindGroup;
 
-  pub fn create(device: &mut Device, outputFormat: u32) FxaaPass {
+  /// Make the pass on `device`, for a picture of format `outputFormat`. Check `isValid`.
+  pub fn create(device: &uni Device, outputFormat: u32) FxaaPass {
     var shader = device.createShaderModule(&FXAA_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
       BindGroupLayoutEntry(binding: 1u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_SAMPLER)];
@@ -58,11 +68,12 @@ pub struct FxaaPass {
     FxaaPass(shader, layout, pipelineLayout, pipeline, sampler, ldr, group)
   }
 
+  /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool { pipeline.isValid() && ldr.isValid() && group.isValid() }
 
-  // The intermediate texture made at 'width' by 'height' of 'outputFormat'
-  // (tiny when not 'enabled'), and its group
-  pub fn remake(self: &mut, device: &mut Device, enabled: bool, width: u32, height: u32, outputFormat: u32) {
+  /// The intermediate texture made at `width` by `height` of `outputFormat`
+  /// (tiny when not `enabled`), and its group.
+  pub fn remake(self: &uni, device: &uni Device, enabled: bool, width: u32, height: u32, outputFormat: u32) {
     let w = if enabled { width } else { 1u32 };
     let h = if enabled { height } else { 1u32 };
     let desc = TextureDescriptor(w, h, outputFormat, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING);
@@ -72,8 +83,8 @@ pub struct FxaaPass {
     group = device.createBindGroup(&layout, &groupEntries);
   }
 
-  // Draw the intermediate picture, antialiased, into 'target'
-  pub fn record(self: &mut, encoder: &mut CommandEncoder, target: &Texture, s: &FxaaSettings) {
+  /// Draw the intermediate picture, antialiased, into `target`.
+  pub fn record(self: &uni, encoder: &uni CommandEncoder, target: &Texture, s: &FxaaSettings) {
     let data = FxaaImmediates(1. / f32.from(ldr.width), 1. / f32.from(ldr.height), s.subpixel, s.edgeThreshold,
       s.edgeThresholdMin, 0., 0., 0.);
     fxPass(encoder, target.createView(), false, &pipeline, &group, &data as *u8, 32u32);

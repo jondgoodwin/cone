@@ -1,0 +1,202 @@
+// An entry's 'final' that reaches back into the GenPool it is leaving, by a raw pointer made a reference in
+// 'final'. The rule (design chat, 16 Dec): an entry has left the pool before its finalizer runs, and each entry is
+// finalized exactly once. Expected logs are worked out by hand from it:
+// - 1's death removes 2, whose death removes 3: the log is 123 (each notes its digit before it removes its victim);
+// - an entry whose final removes its own entry finds it gone: finalized once, the second remove is false;
+// - the pool's death walks the cells in order, each entry leaving its cell as its turn comes (the cell is dead for
+//   good: handles to it stay stale). A victim ahead of the walk is finalized then, once, and skipped when the walk
+//   reaches its cell; a victim the walk has already finalized is not finalized again: four entries 1 (victim 3), 2, 3,
+//   4 (victim 2) log 1 3 2 4, not the 13242 an earlier run gave;
+// - an entry added while one is leaving may grow the block, and nothing moves under the leaving entry, which is no
+//   longer in it. A full block of 16 cells whose entry 1 adds 20: the first added takes 1's freed cell (a new
+//   generation, so 1's handle stays stale), the other 19 take cells 16 up to 34: 35 entries, blocks of 32 then 64;
+// - 'set' puts the new value in the cell before the old one's final runs, so an add that moves the block cannot
+//   leave the new value written into the old block; 'free' frees the cell first, as 'remove' does;
+// - the pool's death finalizes the entries its finalizers add, before the block goes: 1 (cell 0) adds three while
+//   the block is full, the walk finalizes the fifteen 3s, then the three added.
+
+mod reentry;
+
+import testing use *;
+import pools use *;
+
+var @threadlocal log = 0i64;
+fn note(d: i64) { log = log * 10i64 + d; }
+
+// Its death notes n, then removes its victim, if any
+struct Killer {
+  pub n: i64;
+  pub home: *GenPool[Killer];
+  pub victim: Handle;
+  fn final(self: &uni) {
+    note(n);
+    let p = home as &mut GenPool[Killer];
+    p.remove(victim);
+  }
+}
+
+fn killer(p: &uni GenPool[Killer], n: i64) Handle {
+  let home = p as *GenPool[Killer];
+  p.add(Killer(n, home, Handle.none()))
+}
+
+fn setVictim(p: &uni GenPool[Killer], who: Handle, victim: Handle) {
+  match p.borrowMut(who) {
+    case let Some(k) { k.victim = victim; }
+    case is None { }
+  }
+}
+
+fn killsOnRemove() {
+  var p = GenPool[Killer]();
+  let a = killer(&uni p, 1);
+  let b = killer(&uni p, 2);
+  let c = killer(&uni p, 3);
+  setVictim(&uni p, a, b);
+  setVictim(&uni p, b, c);
+  p.remove(a);
+  expectInt(log, 123, "1's death removes 2, whose death removes 3");
+  expectUInt(u64.from(p.len()), 0u64, "all gone");
+  log = 0;
+}
+
+// Its own entry is its victim
+fn killsItself() {
+  var p = GenPool[Killer]();
+  let a = killer(&uni p, 1);
+  let b = killer(&uni p, 2);
+  setVictim(&uni p, a, a);
+  expect(p.remove(a), "the entry was there");
+  expectInt(log, 1, "finalized once, though its final removed its own entry");
+  expect(!p.remove(a), "and it is gone");
+  expectUInt(u64.from(p.len()), 1u64, "the other is left");
+}
+
+// Cell order 1, 2, 3, 4: 1 removes 3, ahead of the walk, and 4 removes 2, behind it
+fn killsInTeardown() {
+  var p = GenPool[Killer]();
+  let a = killer(&uni p, 1);
+  let b = killer(&uni p, 2);
+  let c = killer(&uni p, 3);
+  let d = killer(&uni p, 4);
+  setVictim(&uni p, a, c);
+  setVictim(&uni p, d, b);
+}
+
+// An entry that removes itself in the pool's death (cell order 1, 2)
+fn killsItselfInTeardown() {
+  var p = GenPool[Killer]();
+  let a = killer(&uni p, 1);
+  killer(&uni p, 2);
+  setVictim(&uni p, a, a);
+}
+
+// How many of the spawned kind (n = 2) have died: too many for 'log'
+var @threadlocal spawned = 0i64;
+
+// Its death notes n (or counts it, if it is of the spawned kind), then adds 'count' of the spawned kind
+struct Spawner {
+  pub n: i64;
+  pub home: *GenPool[Spawner];
+  pub count: i64;
+  fn final(self: &uni) {
+    if n == 2i64 { spawned = spawned + 1i64; } else { note(n); }
+    let p = home as &mut GenPool[Spawner];
+    var k = 0i64;
+    while k < count {
+      p.add(Spawner(2, home, 0));
+      k = k + 1i64;
+    }
+  }
+}
+
+fn spawner(p: &uni GenPool[Spawner], n: i64, count: i64) Handle {
+  let home = p as *GenPool[Spawner];
+  p.add(Spawner(n, home, count))
+}
+
+// A full block of 16 cells: 'first' adds 'count' when it leaves; fifteen 3s fill the rest
+fn fullBlock(p: &uni GenPool[Spawner], first: i64, count: i64) Handle {
+  let a = spawner(p, first, count);
+  var k = 0i64;
+  while k < 15i64 { spawner(p, 3, 0); k = k + 1i64; }
+  a
+}
+
+fn growsWhileDying() {
+  var p = GenPool[Spawner]();
+  let a = fullBlock(&uni p, 1, 20);
+  expectUInt(u64.from(p.bound()), 16u64, "the block is full");
+  p.remove(a);
+  expectInt(log, 1, "one death");
+  expectUInt(u64.from(p.len()), 35u64, "fifteen left and twenty added");
+  expectUInt(u64.from(p.bound()), 35u64, "the first added took the freed cell, the other nineteen new ones");
+  match p.borrow(a) {
+    case let Some(s) { expect(false, "a is stale: its cell now holds one of the added"); }
+    case is None { }
+  }
+  expectInt(spawned, 0, "none of the added has died yet");
+}
+
+fn setFive(p: &uni GenPool[Spawner], a: Handle) {
+  let home = p as *GenPool[Spawner];
+  p.set(a, Spawner(5, home, 0));
+}
+
+fn setWhileDying() {
+  var p = GenPool[Spawner]();
+  let a = fullBlock(&uni p, 1, 20);
+  setFive(&uni p, a);
+  expectInt(log, 1, "the old value died");
+  expectUInt(u64.from(p.len()), 36u64, "sixteen and twenty added: set frees no cell");
+  match p.borrow(a) {
+    case let Some(s) { expectInt(s.n, 5, "the new value is in the cell, in the block that grew"); }
+    case is None { expect(false, "the entry is live"); }
+  }
+}
+
+fn freeWhileDying() {
+  var p = GenPool[Spawner]();
+  let a = fullBlock(&uni p, 1, 20);
+  expect(p.retire(a), "retired");
+  expect(p.free(a), "freed");
+  expectInt(log, 1, "one death");
+  expectUInt(u64.from(p.len()), 35u64, "fifteen left and twenty added");
+  expectUInt(u64.from(p.bound()), 35u64, "the freed cell was reused by the first added");
+}
+
+// 1 (cell 0) adds three at the pool's death, with the block full
+fn spawnsInTeardown() {
+  var p = GenPool[Spawner]();
+  fullBlock(&uni p, 1, 3);
+}
+
+fn main() i32 {
+  killsOnRemove();
+  killsItself();
+  expectInt(log, 12, "1 removed itself, once; 2 died with the pool");
+  log = 0;
+  killsInTeardown();
+  expectInt(log, 1324, "death in cell order: 1, its victim 3 then, 2, and 4, whose victim is gone");
+  log = 0;
+  killsItselfInTeardown();
+  expectInt(log, 12, "each once");
+  log = 0;
+  growsWhileDying();
+  expectInt(log, 1333333333333333, "1, then the fifteen 3s at the pool's death");
+  expectInt(spawned, 20, "and the twenty added, finalized then");
+  log = 0;
+  spawned = 0;
+  setWhileDying();
+  expectInt(spawned, 20, "the twenty added died with the pool");
+  log = 0;
+  spawned = 0;
+  freeWhileDying();
+  log = 0;
+  spawned = 0;
+  spawnsInTeardown();
+  expectInt(log, 1333333333333333, "1, then the fifteen 3s");
+  expectInt(spawned, 3, "and the three 1 added in its death");
+  log = 0;
+  done()
+}

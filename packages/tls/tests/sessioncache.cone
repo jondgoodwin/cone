@@ -47,7 +47,7 @@ fn testServer() tls.Server {
 }
 
 // Move what each side has to send to the other until neither has any
-fn pump(c: &mut tls.Session, s: &mut tls.Session) {
+fn pump(c: &uni tls.Session, s: &uni tls.Session) {
   var buf = Array[u8, 20000]() <- fill 0u8;
   var moved = true;
   while moved {
@@ -66,7 +66,7 @@ fn pump(c: &mut tls.Session, s: &mut tls.Session) {
 }
 
 // The server's tickets come after the handshake and are taken in by a read
-fn takeTickets(c: &mut tls.Session) {
+fn takeTickets(c: &uni tls.Session) {
   var rb = Array[u8, 16]() <- fill 0u8;
   c.read(&uni rb[0usize ..< 16usize]);
 }
@@ -111,11 +111,12 @@ fn main() i32 {
     ss.push(srv.session());
     k = k + 1u32;
   }
-  k = 0u32;
-  while k < 6u32 {
-    pump(&mut cs[usize.from(k)], &mut ss[usize.from(k)]);
-    takeTickets(&mut cs[usize.from(k)]);
-    k = k + 1u32;
+  // Taken out of their lists one pair at a time: a list's element is lent only as &mut
+  while cs.len() > 0usize {
+    var c = cs.pop().unwrap();
+    var s = ss.pop().unwrap();
+    pump(&uni c, &uni s);
+    takeTickets(&uni c);
   }
   expectUInt(u64.from(c8.cachedSessionsFor("many.example")), 8u64, "twelve tickets came, eight are kept");
   expectUInt(u64.from(c8.cachedSessions()), 8u64, "and the total says so");

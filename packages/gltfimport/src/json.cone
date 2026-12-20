@@ -13,41 +13,74 @@
 // exhaust the stack. A duplicate object key is not an error: the first one
 // answers.
 
+/// The "no node" answer: a lookup that finds nothing gives this number, and every reader function treats it as absent.
 pub const NoNode = 0xFFFFFFFFu32;
 
+/// What a value in a JSON document is: `Null`, `Bool` (true or false), `Number`, `Text` (a string),
+/// `Array` (a list of values) or `Object` (a list of key and value entries).
 pub enum JsonKind {
-  Null, Bool, Number, Text, Array, Object
+  /// The JSON literal `null`.
+  Null,
+  /// The JSON literals `true` and `false`.
+  Bool,
+  /// A JSON number.
+  Number,
+  /// A JSON string.
+  Text,
+  /// A JSON array: a list of values.
+  Array,
+  /// A JSON object: a list of key and value entries.
+  Object
 }
 
+/// One value of a parsed document. Which fields mean something depends on its `kind`.
 pub struct JNode {
+  /// What kind of value this is.
   pub kind: JsonKind;
-  pub num: f64;        // a number, or 1 / 0 for true / false
-  pub text: String;    // a string
-  pub first: usize;    // where its kids start in 'kids'
-  pub count: usize;    // an array's elements, an object's entries
+  /// a number, or 1 / 0 for true / false
+  pub num: f64;
+  /// a string
+  pub text: String;
+  /// where its kids start in 'kids'
+  pub first: usize;
+  /// an array's elements, an object's entries
+  pub count: usize;
 }
 
+/// A JSON text that would not parse: where, and why.
 pub struct JsonError is Error {
+  /// The line of the fault, counting from 1.
   pub line: u32;
+  /// The column of the fault, counting from 1.
   pub column: u32;
+  /// What was wrong, in words.
   pub reason: String;
 
+  /// Writes `json: line L, column C: reason`.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "json: line ", line, ", column ", column, ": ", reason.view();
   }
 }
 
+/// A parsed JSON document: a flat list of values, read by node number. Node 0 is the root; ask for the parts of a value with `get`, `at`, `keyAt` and `valueAt`, and for its content with `num`, `int`, `flag` and `string`, each giving a fallback when the node is absent or of another kind.
 pub struct Json {
+  /// Every value of the document, root first.
   pub nodes: List[JNode];
+  /// The children of arrays and objects, as node numbers (an object's alternate key, value).
   pub kids: List[u32];
 
+  /// The kind of node `n`.
   pub fn kindOf(self: &, n: u32) JsonKind { nodes[usize.from(n)].kind }
+  /// Whether node `n` is an object (false for `NoNode`).
   pub fn isObject(self: &, n: u32) bool { n != NoNode && nodes[usize.from(n)].kind == JsonKind.Object }
+  /// Whether node `n` is an array (false for `NoNode`).
   pub fn isArray(self: &, n: u32) bool { n != NoNode && nodes[usize.from(n)].kind == JsonKind.Array }
+  /// Whether node `n` is a number (false for `NoNode`).
   pub fn isNumber(self: &, n: u32) bool { n != NoNode && nodes[usize.from(n)].kind == JsonKind.Number }
+  /// Whether node `n` is a string (false for `NoNode`).
   pub fn isText(self: &, n: u32) bool { n != NoNode && nodes[usize.from(n)].kind == JsonKind.Text }
 
-  // An array's element count, or an object's entry count; 0 for anything else
+  /// An array's element count, or an object's entry count; 0 for anything else
   pub fn len(self: &, n: u32) usize {
     if n == NoNode { return 0usize; }
     let k = nodes[usize.from(n)].kind;
@@ -55,18 +88,19 @@ pub struct Json {
     0usize
   }
 
-  // Element i of an array, or NoNode
+  /// Element i of an array, or NoNode
   pub fn at(self: &, n: u32, i: usize) u32 {
     if !self.isArray(n) || i >= nodes[usize.from(n)].count { return NoNode; }
     *kids[nodes[usize.from(n)].first + i]
   }
 
-  // The key and value of entry i of an object
+  /// The key and value of entry i of an object
   pub fn keyAt(self: &, n: u32, i: usize) u32 { *kids[nodes[usize.from(n)].first + 2usize * i] }
+  /// The value node of entry `i` of object `n`.
   pub fn valueAt(self: &, n: u32, i: usize) u32 { *kids[nodes[usize.from(n)].first + 2usize * i + 1usize] }
 
-  // The value of key in object n, or NoNode when it is not there (or n is
-  // not an object)
+  /// The value of key in object n, or NoNode when it is not there (or n is
+  /// not an object)
   pub fn get(self: &, n: u32, key: &str) u32 {
     if !self.isObject(n) { return NoNode; }
     let cnt = nodes[usize.from(n)].count;
@@ -79,51 +113,61 @@ pub struct Json {
     NoNode
   }
 
+  /// A number's value, or the fallback for anything else.
   pub fn num(self: &, n: u32, fallback: f64) f64 {
     if !self.isNumber(n) { return fallback; }
     nodes[usize.from(n)].num
   }
 
-  // An integer-valued number, truncated; the fallback for anything else
+  /// An integer-valued number, truncated; the fallback for anything else
   pub fn int(self: &, n: u32, fallback: i64) i64 {
     if !self.isNumber(n) { return fallback; }
     i64.from(nodes[usize.from(n)].num)
   }
 
+  /// A boolean's value, or the fallback for anything else.
   pub fn flag(self: &, n: u32, fallback: bool) bool {
     if n == NoNode || nodes[usize.from(n)].kind != JsonKind.Bool { return fallback; }
     nodes[usize.from(n)].num != 0.
   }
 
-  // A copy of the text of n, or fallback
+  /// A copy of the text of n, or fallback
   pub fn string(self: &, n: u32, fallback: &str) String {
     if !self.isText(n) { return String.from(fallback); }
     nodes[usize.from(n)].text.clone()
   }
 
+  /// The text of string node `n`, without copying. The node must be a string.
   pub fn textView(self: &, n: u32) &str { nodes[usize.from(n)].text.view() }
 
-  // Shorthands: a key of object n
+  /// Shorthands: a key of object n
   pub fn getNum(self: &, n: u32, key: &str, fallback: f64) f64 { self.num(self.get(n, key), fallback) }
+  /// A number's value as an integer, from key `key` of object `n`.
   pub fn getInt(self: &, n: u32, key: &str, fallback: i64) i64 { self.int(self.get(n, key), fallback) }
-  // A non-negative whole number a size or offset, never past 4294967296: a
-  // negative or enormous one answers that, which every bounds check refuses,
-  // and which cannot overflow when added to another
+  /// A non-negative whole number a size or offset, never past 4294967296: a
+  /// negative or enormous one answers that, which every bounds check refuses,
+  /// and which cannot overflow when added to another
   pub fn getSize(self: &, n: u32, key: &str, fallback: i64) usize {
     let v = self.getInt(n, key, fallback);
     if v < 0i64 || v > 4294967296i64 { return 4294967296usize; }
     usize.from(v)
   }
 
+  /// A boolean's value from key `key` of object `n`.
   pub fn getFlag(self: &, n: u32, key: &str, fallback: bool) bool { self.flag(self.get(n, key), fallback) }
+  /// A copy of the string at key `key` of object `n`, or the fallback.
   pub fn getStr(self: &, n: u32, key: &str, fallback: &str) String { self.string(self.get(n, key), fallback) }
 }
 
 struct JParser {
+  /// How far the parser has read.
   pub pos: usize;
+  /// Whether the parse has failed.
   pub failed: bool;
+  /// Why it failed.
   pub reason: String;
-  pub at: usize;       // where it failed
+  /// where it failed
+  pub at: usize;
 }
 
 fn jsonFail(p: &uni JParser, why: &str) {
@@ -352,7 +396,7 @@ fn parseValue(t: &Array[u8], p: &uni JParser, doc: &uni Json, depth: i32) u32 {
   NoNode
 }
 
-// Read JSON text (UTF-8, a byte-order mark allowed). Node 0 is the root.
+/// Read JSON text (UTF-8, a byte-order mark allowed). Node 0 is the root.
 pub fn parseJson(t: &Array[u8]) Result[Json, JsonError] {
   var p = JParser(0usize, false, String(), 0usize);
   if t.len >= 3usize && t[0usize] == 0xEFu8 && t[1usize] == 0xBBu8 && t[2usize] == 0xBFu8 { p.pos = 3usize; }

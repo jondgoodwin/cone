@@ -52,6 +52,9 @@ INode **borrowTempRoot(INode **nodep);
 // end of its statement, or, extended, of that block
 uint16_t borrowTempScope(TypeCheckState *pstate);
 
+// Does a place lend '&uni' (a 'var' local, or a part of one held by value)? See borrow.c
+int borrowLocalLendsUni(INode *lval, INode *lvalperm, uint16_t scope, INode *refperm);
+
 // Retype a borrowed constant array literal to the reference type it is wanted as
 int borrowConstLitCoerce(INode *from, INode *totypedcl);
 

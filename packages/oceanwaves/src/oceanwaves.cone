@@ -1,62 +1,58 @@
-// The oceanwaves package (a working name; Jon names packages): an FFT ocean, calm to storm. A program
-// reaches it with 'import oceanwaves' and gets a sea it can step, query and draw:
-//
-//   imm sea = SeaState.beaufort(7, 0.);                    // force 7, the waves travelling toward +x
-//   mut ocean = Ocean.make(OceanSpec.forSea(sea, 21u32));  // three FFT cascades, a seed
-//   ocean.update(t);                                       // every frame: the surface at time t
-//   ocean.heightAt(x, z);  ocean.normalAt(x, z);  ocean.foamAt(x, z);
-//   ocean.setSea(SeaState.beaufort(9, 0.));                // the wind rises: the same waves, grown
-//
-// It compiles with no GPU import. Drawing the sea (OceanLook, OceanRenderer, the shader) is in the
-// oceanwavesgpu package, 'import oceanwavesgpu':
-//
-//   mut sr = OceanRenderer.create(&mut renderer, &mut device, &ocean, OceanLook.temperate(&sky));
-//   sr.upload(&mut renderer, &mut device, &ocean);  sr.addToList(&mut list, cameraX, cameraZ);
-//
-// WHAT IT DOES
-//
-//   SPECTRUM (spectrum.cone). JONSWAP (Hasselmann et al. 1973), the spectrum of a sea still growing under
-//   the wind over a limited fetch, falling back to Pierson-Moskowitz (1964) for a fully developed one;
-//   spread in direction by the Hasselmann/Mitsuyasu cos^2s form in Horvath's (2015) parameterisation; the
-//   dispersion relation w^2 = g k tanh(k d). 'SeaState.beaufort(n, direction)' gives forces 0 to 12;
-//   'significantHeight' integrates the spectrum (a fully developed 20 m/s sea comes out within 15
-//   percent of Pierson-Moskowitz's 0.0246 U^2).
-//
-//   SURFACE (cascade.cone, fft.cone). Tessendorf's method ("Simulating Ocean Water", 2001): a sum of waves
-//   with Gaussian random amplitudes scaled by the spectrum, evolved by the dispersion relation and summed
-//   by inverse FFT. Three CASCADES (tiles of different sizes, each carrying its own band of wavelengths)
-//   resolve a swell hundreds of metres long and ripples under a metre together, the technique of the
-//   ocean in Crysis and in Assassin's Creed IV. Four inverse FFTs a cascade give eight fields: height,
-//   horizontal displacement (the CHOPPINESS that sharpens crests), slopes, and the derivatives of the
-//   displacement, whose Jacobian says where the surface folds.
-//
-//   FOAM and SPRAY (ocean.cone). Foam is made where the Jacobian of the whole surface's displacement is
-//   low (Tessendorf; Jensen and Golias, GPU Gems ch. 1), persists and fades; 'sprayAt' lists the points
-//   where waves are breaking hardest, with the crest's direction, for an emitter to turn into particles:
-//   vfx's Event.at(id, time, Mat4.fromTranslation(spot.position)) with a spray Emitter.
-//
-//   HEIGHT QUERY (ocean.cone). 'heightAt(x, z)' inverts the displacement by fixed-point iteration and
-//   reads the height there: what a floating body floats on is exactly the surface that is drawn.
-//
-//   RENDERING (oceanwavesgpu's render.cone, ocean.slang). One custom pipeline of render: a fine mesh of 1.3 m cells round
-//   the camera displaced in the vertex shader from the cascades' textures, a coarse 48 m ring beyond it,
-//   shaded per fragment: Fresnel (Schlick, F0 0.02) between the reflected sky and sun and the body of the
-//   water, a subsurface tint through crests, foam, aerial perspective. The fields cross to the GPU as
-//   r32float textures once a frame ('upload').
-//
-// WHERE THE WORK RUNS. The FFTs, the foam and the height query run on the CPU, in Cone (5.4 ms a frame for
-// three 128 x 128 cascades, measured), because the physics that floats bodies needs the heights on the CPU
-// and the spectrum evolution is the cost; the shading runs on the GPU (0.2 ms on the RTX, 3 to 5 ms on the
-// Intel UHD 770 at 1280 x 720). A GPU FFT is the next step (see the Design note).
-//
-// FILES. Only this root imports.
-//   spectrum.cone   SeaState: JONSWAP, spreading, dispersion; angularFrequency, groupVelocity
-//   fft.cone        Fft: radix-2, 1-D and 2-D inverse
-//   cascade.cone    CascadeSpec, Cascade: the tile's waves and the eight fields
-//   ocean.cone      OceanSpec, Ocean: cascades summed, queries, foam, spray
-//
-// CONVENTIONS: geomath's (right-handed, y up, metres, seconds, f32). A wave vector's direction is its
-// direction of travel; 'windDirection' is an angle from +x toward +z.
+//! An FFT ocean, calm to storm: a sea a program can step, query and draw.
+//!
+//! A [`SeaState`] says how the wind blows; an [`OceanSpec`] says how the sea is simulated; an
+//! [`Ocean`] is the surface, stepped to a time with [`Ocean.update`] and asked its height,
+//! normal and foam at any point ([`Ocean.heightAt`], [`Ocean.normalAt`], [`Ocean.foamAt`]).
+//! Where waves break hardest, [`Ocean.sprayAt`] lists points for an emitter to turn into
+//! particles. `Ocean.setSea` changes the wind: the same waves, grown or shrunk.
+//!
+//! It compiles with no GPU import. Drawing the sea is in the `oceanwavesgpu` package.
+//!
+//! What it does:
+//!
+//! - The spectrum ([`SeaState`]): JONSWAP, the spectrum of a sea still growing under the wind
+//!   over a limited fetch, falling back to Pierson-Moskowitz for a fully developed one; spread
+//!   in direction by the Hasselmann/Mitsuyasu cos^2s form; the dispersion relation
+//!   w^2 = g k tanh(k d) ([`angularFrequency`], [`groupVelocity`]). [`SeaState.beaufort`] gives
+//!   forces 0 to 12, and [`SeaState.significantHeight`] integrates the spectrum.
+//! - The surface ([`Cascade`], [`Fft`]): Tessendorf's method, a sum of waves with Gaussian
+//!   random amplitudes scaled by the spectrum, evolved by the dispersion relation and summed
+//!   by inverse FFT. Three cascades, tiles of different sizes each carrying its own band of
+//!   wavelengths, resolve a swell hundreds of metres long and ripples under a metre together.
+//!   Each gives height, horizontal displacement (the choppiness that sharpens crests), slopes,
+//!   and the displacement's derivatives, whose Jacobian says where the surface folds.
+//! - Foam and spray: foam is made where the Jacobian of the whole surface's displacement is
+//!   low, persists and fades; [`Ocean.sprayAt`] lists the points where waves break hardest,
+//!   each a [`SpraySpot`].
+//! - The height query: [`Ocean.heightAt`] inverts the displacement by fixed-point iteration
+//!   and reads the height there, so what a floating body floats on is exactly the surface that
+//!   is drawn.
+//!
+//! The FFTs, the foam and the height query run on the CPU, because the physics that floats
+//! bodies needs the heights there.
+//!
+//! Conventions are geomath's (right-handed, y up, metres, seconds, f32). A wave vector's
+//! direction is its direction of travel; `windDirection` is an angle from +x toward +z.
+//!
+//! ```cone
+//! mod calmsea;
+//! import oceanwaves use *;
+//!
+//! fn main() i32 {
+//!   let sea = SeaState.beaufort(7, 0.);                    // force 7, waves travelling toward +x
+//!   if sea.significantHeight() < 1. { return 1i32; }
+//!   var ocean = Ocean.make(OceanSpec.forSea(sea, 21u32));  // three FFT cascades, a seed
+//!   ocean.update(1.);                                      // the surface at 1 second
+//!   let h = ocean.heightAt(10., 20.);
+//!   let n = ocean.normalAt(10., 20.);
+//!   if h.abs() > 50. { return 2i32; }
+//!   if n.y < 0.5 { return 3i32; }                          // a sea's normal points up
+//!   0i32
+//! }
+//! ```
+//!
+//! The package's files: `spectrum.cone` (`SeaState`, dispersion), `fft.cone` (`Fft`),
+//! `cascade.cone` (`CascadeSpec`, `Cascade`) and `ocean.cone` (`OceanSpec`, `Ocean`).
 
 mod oceanwaves;
 

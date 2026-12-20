@@ -27,20 +27,30 @@
 
 // The times of one meshing, microseconds, wall clock on the CPU
 struct GpuTimes {
-  pub sampling: i64;      // the description uploaded, the blocks and the samples, to the answer
-  pub meshing: i64;       // GridMesher, every slab
-  pub relaxing: i64;      // relaxation, normals and the quads cut again
-  pub reading: i64;       // the mesh read back and the slabs joined
+  /// The description uploaded, the blocks and the samples, to the answer.
+  pub sampling: i64;
+  /// GridMesher, every slab.
+  pub meshing: i64;
+  /// Relaxation, normals and the quads cut again.
+  pub relaxing: i64;
+  /// The mesh read back and the slabs joined.
+  pub reading: i64;
 
+  /// No time spent in any step.
   pub fn zero() GpuTimes { GpuTimes(0i64, 0i64, 0i64, 0i64) }
+  /// The four steps' times added up.
   pub fn total(self: &) i64 { sampling + meshing + relaxing + reading }
 }
 
 // What one meshing did
 struct GpuStats {
-  pub samples: u64;       // in the whole grid
+  /// In the whole grid.
+  pub samples: u64;
+  /// How many slabs the grid was cut into to fit the buffers.
   pub slabs: u32;
-  pub blocks: u32;        // in the sparse pass
+  /// In the sparse pass.
+  pub blocks: u32;
+  /// False when a buffer was too small or a step failed, so the mesh is not to be trusted.
   pub ok: bool;
 }
 
@@ -97,8 +107,10 @@ struct ShipMesher {
   recut: Kernel;
   layerEnd: Kernel;
   mesher: GridMesher;
-  pub slabLayers: u32;    // at most this many sample layers a slab (0: as a buffer allows)
+  /// At most this many sample layers a slab (0: as a buffer allows).
+  pub slabLayers: u32;
 
+  /// A mesher with every kernel of the ship's shader built on `device`.
   pub fn make(device: &Device) ShipMesher {
     let spirv = readSpirv("starship.spv");
     let s = spirv.view();
@@ -113,17 +125,18 @@ struct ShipMesher {
       GridMesher.make(device), 0u32)
   }
 
+  /// True when every kernel and the grid mesher were built.
   pub fn isValid(self: &) bool {
     blocks.isValid() && sample.isValid() && probe.isValid() && move.isValid() && shade.isValid()
       && recut.isValid() && layerEnd.isValid() && mesher.isValid()
   }
 
-  // The GPU's samples against the CPU's, printed: the ship sampled on the
-  // GPU as 'meshShip' samples it and read back, and, at every sample within
-  // 'band' of the surface (the ones a mesh is made from), the CPU's
-  // distance at the same point: how many are the same bits, how many
-  // differ in sign, and the most they differ by. True if none differs in
-  // sign
+  /// The GPU's samples against the CPU's, printed: the ship sampled on the
+  /// GPU as `meshShip` samples it and read back, and, at every sample within
+  /// `band` of the surface (the ones a mesh is made from), the CPU's
+  /// distance at the same point: how many are the same bits, how many
+  /// differ in sign, and the most they differ by. True if none differs in
+  /// sign
   pub fn checkSamples(self: &, device: &uni Device, ship: &ShipData, box: Aabb3, cell: f32, sparse: bool, band: f32) bool {
     let grid = SampleGrid.covering(box, cell);
     var slabs = List[u32]();
@@ -192,9 +205,9 @@ struct ShipMesher {
     flipped == 0u64
   }
 
-  // The ship over 'box' in cells 'cell', meshed on the GPU, relaxed 'relax'
-  // times, sparse or dense, read back as one mesh; the steps' times into
-  // 'times'
+  /// The ship over `box` in cells `cell`, meshed on the GPU, relaxed `relax`
+  /// times, sparse or dense, read back as one mesh; the steps' times into
+  /// `times`
   pub fn meshShip(self: &, device: &uni Device, ship: &ShipData, box: Aabb3, cell: f32, relax: u32, sparse: bool,
       times: &uni GpuTimes, stats: &uni GpuStats) mesh.Mesh {
     let grid = SampleGrid.covering(box, cell);

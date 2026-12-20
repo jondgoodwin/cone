@@ -1,96 +1,113 @@
-// The random package: a seeded, repeatable pseudo-random generator, and what is
-// drawn from it (integers in a range, floats in [0, 1), a shuffle, a choice,
-// normal and exponential numbers). Written in Cone, with no C library beyond
-// the OS's entropy call that seeding from the OS asks.
-//
-//   mod dice;
-//   import stdio use *;
-//   import random;
-//
-//   fn main() i32 {
-//     mut rng = random.Rng.fromSeed(42u64);         // the same seed, the same numbers, anywhere
-//     printInt(i64.from(rng.below(6u64)) + 1i64);   // a die: 1 to 6, no modulo bias
-//     printStr(" ");
-//     printInt(rng.rangeI64(-10i64, 10i64));        // -10 to 9
-//     0i32;
-//   }
-//
-// The generator is a VALUE: an 'Rng' holds its own state (four u64 and the
-// spare half of a normal pair), with no global and no thread-local behind it.
-// Make one per use, hand it to the function that needs numbers as '&uni Rng',
-// give each thread its own ('jumped' makes streams that cannot overlap). The
-// same 'Rng' value is never shared between threads.
-//
-// METHOD CHOICES. These are defaults a later design may revisit. Each says
+//! A seeded, repeatable pseudo-random generator, and what is drawn from it.
+//!
+//! The package has integers in a range, floats in [0, 1), a shuffle, a choice, and normal and
+//! exponential numbers. It is written in Cone, with no C library beyond the OS's entropy call
+//! that seeding from the OS asks. The generator is xoshiro256** 1.0 (Blackman and Vigna, 2018):
+//! fast, with a period of 2^256 - 1 and a `jump` that makes independent streams.
+//!
+//! It is NOT a generator for cryptography. Do not draw keys, tokens or session ids from [`Rng`],
+//! even seeded from the OS: use [`osFill`], which fills a buffer from the OS's secure generator.
+//!
+//! ## What it has
+//!
+//! - [`Rng`]: the generator, a value that holds its own state.
+//! - Seeding: [`Rng.fromSeed`] (repeatable), [`Rng.fromState`], [`Rng.fromEntropy`] and [`Rng.fromEntropyOr`] (from the OS).
+//! - Integers: [`Rng.below`], [`Rng.index`], [`Rng.rangeU64`], [`Rng.closedU64`], [`Rng.rangeI64`], [`Rng.closedI64`], [`Rng.next`], [`Rng.nextU32`].
+//! - Floats: [`Rng.unit`], [`Rng.unitF32`], [`Rng.rangeF64`]; coins: [`Rng.nextBool`], [`Rng.chance`].
+//! - Lists: [`Rng.shuffle`], [`Rng.permutation`], [`Rng.choice`], [`Rng.choiceIndex`].
+//! - Distributions: [`Rng.normal`], [`Rng.normalWith`], [`Rng.exponential`], [`Rng.exponentialWith`].
+//! - Streams: [`Rng.jump`], [`Rng.jumped`], [`Rng.copyOf`], [`Rng.state`].
+//! - [`osFill`] and [`OsRandomError`]: random bytes from the OS; [`splitMix64`] and [`naturalLog`].
+//!
+//! ## Example
+//!
+//! ```cone
+//! mod dice;
+//! import stdio use *;
+//! import random;
+//!
+//! fn main() i32 {
+//!   var rng = random.Rng.fromSeed(42u64);         // the same seed, the same numbers, anywhere
+//!   printInt(i64.from(rng.below(6u64)) + 1i64);   // a die: 1 to 6, no modulo bias
+//!   printStr(" ");
+//!   printInt(rng.rangeI64(-10i64, 10i64));        // -10 to 9
+//!   0i32
+//! }
+//! ```
+//!
+//! ## The generator is a value
+//!
+//! An [`Rng`] holds its own state (four u64 and the spare half of a normal pair), with no global
+//! and no thread-local behind it. Make one per use, hand it to the function that needs numbers
+//! as `&uni Rng`, and give each thread its own ([`Rng.jumped`] makes streams that cannot
+//! overlap). The same `Rng` value is never shared between threads.
+//!
+//! ## Behaviour
+//!
+//! - Seeding with `fromSeed` accepts any seed, 0 included. `fromEntropy` answers `None` if the
+//!   OS refuses (it does not in practice); `fromEntropyOr` takes a seed to fall back to.
+//! - An integer in [0, n) is exactly uniform (no modulo bias). Ranges are half-open
+//!   (`rangeU64`, `rangeI64`) or closed (`closedU64`, `closedI64`, which can span the whole
+//!   type); an empty or reversed range answers its low end.
+//! - A float in [0, 1) is a multiple of 2^-53 (`unit`, f64) or 2^-24 (`unitF32`, f32), and 1.0
+//!   never comes.
+//! - `shuffle` makes every order equally likely; `permutation(n)` is the shuffled list
+//!   0, 1, ..., n - 1, to shuffle an array or anything else by index; `choice` borrows one
+//!   element of a list.
+//! - The same bits on every platform: every integer draw, the shuffle, the choice and `unit`
+//!   are integer arithmetic. `normal` and `exponential` use a logarithm written in this package
+//!   (not the C library's), within a few units in the last place of the true one. This is
+//!   measured on Windows only; Linux is expected to agree and is not yet tested.
+//! - Left out: sampling without replacement, weighted choice, and floats that reach the finest
+//!   representable values near 0.
+
+// METHOD CHOICES (maintainers). These are defaults a later design may revisit. Each says
 // what was chosen and what was left out.
 //
 // - The generator is xoshiro256** 1.0 (Blackman and Vigna, 2018,
-//   prng.di.unimi.it): 256 bits of state, period 2^256 - 1, 64 bits a step
+//   prng.di.unimi.it): 256 bits of state, 64 bits a step
 //   from shifts, xors, rotates and two multiplies, no division and no float.
 //   It passes the usual statistical batteries, is fast, and has a published
-//   'jump' to 2^128 steps ahead, which makes independent streams for threads
-//   or actors. Left out: PCG64 (its 128-bit multiply is two 64-bit multiplies
-//   and a carry here, and it has no equally simple jump), and a generator
-//   fit for cryptography: xoshiro256** is NOT one. Do not draw keys, tokens
-//   or session ids from it, even seeded from the OS.
-// - Seeding from a u64 ('fromSeed') expands the seed with SplitMix64, as the
+//   `jump` to 2^128 steps ahead. Left out: PCG64 (its 128-bit multiply is two 64-bit multiplies
+//   and a carry here, and it has no equally simple jump).
+// - Seeding from a u64 (`fromSeed`) expands the seed with SplitMix64, as the
 //   xoshiro authors direct: the first four outputs of SplitMix64 started at
-//   the seed are the four state words. Any seed, 0 included, gives a good
-//   state. 'fromState' takes the four words as they are (an all-zero state,
-//   which xoshiro cannot leave, is replaced by 'fromSeed(0)''s).
-// - Seeding from the OS ('fromEntropy') draws all 256 bits of the state from
+//   the seed are the four state words. `fromState` takes the four words as they are (an
+//   all-zero state, which xoshiro cannot leave, is replaced by `fromSeed(0)`'s).
+// - Seeding from the OS (`fromEntropy`) draws all 256 bits of the state from
 //   the OS's generator, the one conestd seeds its hashers from (packages/
-//   conestd/hash.cone): on Windows the C runtime's 'rand_s', elsewhere
-//   'getentropy'. It is not core's 'processSeed', which is one number the
+//   conestd/hash.cone): on Windows the C runtime's `rand_s`, elsewhere
+//   `getentropy`. It is not core's `processSeed`, which is one number the
 //   same for the whole process, so two generators seeded from it would be
-//   twins. The answer is an Option, None if the OS refuses (it does not in
-//   practice); 'fromEntropyOr' takes a seed to fall back to. The two externs
-//   are declared here, as conestd declares them: no C code is added.
+//   twins. The two externs are declared here, as conestd declares them: no C code is added.
 // - An integer in [0, n) is Lemire's multiply-shift with rejection ("Fast
 //   Random Integer Generation in an Interval", ACM TOMACS 2019): the high
 //   64 bits of a 64-bit draw times n, redrawn in the rare case the low half
-//   falls under 2^64 mod n. It is exactly uniform (no modulo bias) and
-//   divides only on that rare path. The 64 x 64 -> 128 bit product is built
-//   from four 32 x 32 products, in integers. Ranges are half-open
-//   ('rangeU64', 'rangeI64') or closed ('closedU64', 'closedI64', which can
-//   span the whole type); an empty or reversed range answers its low end.
+//   falls under 2^64 mod n. It divides only on that rare path. The 64 x 64 -> 128 bit
+//   product is built from four 32 x 32 products, in integers.
 // - A float in [0, 1) takes the top 53 bits of a draw and multiplies by 2^-53
-//   ('unit', f64) or the top 24 bits and 2^-24 ('unitF32', f32): every value
-//   is a multiple of 2^-53 (2^-24) and exactly as likely, 1.0 never comes, and
-//   the conversion is exact. Left out: floats that reach the finest
-//   representable values near 0 (the "full precision" kind).
-// - 'shuffle' is the Fisher-Yates shuffle in Durstenfeld's form: from the
-//   last place down, swap it with a place drawn from [0, i], each by 'below'.
-//   Every order is equally likely. 'permutation(n)' is the shuffled list
-//   0, 1, ..., n - 1, to shuffle an array or anything else by index. 'choice'
-//   borrows one element of a list. Left out: sampling without replacement
-//   and weighted choice.
-// - 'normal' is the Marsaglia polar method (two draws make a point in the
+//   (`unit`, f64) or the top 24 bits and 2^-24 (`unitF32`, f32): the conversion is exact.
+// - `shuffle` is the Fisher-Yates shuffle in Durstenfeld's form: from the
+//   last place down, swap it with a place drawn from [0, i], each by `below`.
+// - `normal` is the Marsaglia polar method (two draws make a point in the
 //   square, kept if inside the unit circle, and the pair of normals the point
 //   gives are one returned and one kept for the next call). Left out: the
 //   ziggurat (it needs tables, and a table here is a global; globals hold) and
-//   Box-Muller (a sine and a cosine). 'exponential' is -ln(1 - u) / rate, by
+//   Box-Muller (a sine and a cosine). `exponential` is -ln(1 - u) / rate, by
 //   inversion.
-// - Same bits on every platform. The integer path (every integer, the shuffle,
-//   the choice, the floats from 'unit') is integer arithmetic and one exact
-//   conversion and multiply, so it gives the same bits wherever it runs,
-//   and the tests pin it against the reference implementations' published
-//   numbers. 'normal' and 'exponential' need a logarithm and a square root.
-//   The square root is IEEE's, correctly rounded everywhere. The logarithm
-//   is NOT libm's 'log' (whose last bits differ between C libraries): it is
+// - The square root is IEEE's, correctly rounded everywhere. The logarithm
+//   is NOT libm's `log` (whose last bits differ between C libraries): it is
 //   written here from additions, multiplications and divisions, in one fixed
-//   order ('lnPositive', below), which are exact IEEE operations. Those give
+//   order (`lnPositive`, below), which are exact IEEE operations. Those give
 //   the same bits on every machine as long as the compiler neither fuses a
 //   multiply with an add nor reassociates, which conec does not (noise's
 //   README measured it: separate fmul and fadd, no fast-math, generic x86-64
-//   CPU with no FMA). It has been measured on Windows only; Linux is
-//   expected to agree and is not yet tested. The logarithm is within a few
-//   units in the last place of the true one, which a sample does not notice.
-// - Several things this package does not do: 'noise' (the procedural
-//   package) hashes with its own 'pcg' functions, a hash of coordinates and
-//   not a stream, and 'audiomixer' keeps a private 32-bit PCG 'Rng' for its
+//   CPU with no FMA). The tests pin the integer path against the reference
+//   implementations' published numbers.
+// - Several things this package does not do: `noise` (the procedural
+//   package) hashes with its own `pcg` functions, a hash of coordinates and
+//   not a stream, and `audiomixer` keeps a private 32-bit PCG `Rng` for its
 //   noise generators. Neither is migrated; both stay as they are.
-// - No global and no thread-local: the whole generator is the value.
 
 mod random;
 
@@ -107,27 +124,28 @@ extern {
   fn @c("getentropy") getEntropy(buf: *u8, len: usize) i32;
 }
 
-// Why the OS would not give random bytes (it does not, in practice): the C
-// call's own answer
+/// Why the OS would not give random bytes (it does not, in practice).
 pub struct OsRandomError is Error {
+  /// The C call's own answer.
   pub code: i32;
 
-  // One line for a person: 'random: the OS refused to give random bytes (code -1)'
+  /// Writes one line for a person, such as `random: the OS refused to give random bytes (code -1)`.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "random: the OS refused to give random bytes (code ", code, ")";
   }
 }
 
-// Fills every byte of 'buf' from the OS's own secure random generator, the one
-// for keys, tokens, session ids, nonces and UUIDs; 'Rng' (xoshiro256**) is
-// NOT, even seeded from the OS. On Windows the C runtime's 'rand_s' (the
-// system's cryptographic generator) supplies four bytes at a time; elsewhere
-// 'getentropy' (the kernel's getrandom, which the C library loops on short
-// reads and EINTR for) supplies at most 256 bytes a call, so a longer buffer
-// takes several. It is the same path 'fromEntropy' seeds through. An empty
-// buffer is filled trivially. Err only if the OS refuses, in which case the
-// buffer holds an unspecified mix of old and new bytes: use none of it.
+/// Fills every byte of `buf` from the OS's own secure random generator.
+///
+/// This is the one for keys, tokens, session ids, nonces and UUIDs; [`Rng`] (xoshiro256**) is
+/// NOT, even seeded from the OS. An empty buffer is filled trivially. It is `Err` only if the
+/// OS refuses, in which case the buffer holds an unspecified mix of old and new bytes: use
+/// none of it.
 pub fn osFill(buf: &mut Array[u8]) Result[void, OsRandomError] {
+  // On Windows the C runtime's `rand_s` (the system's cryptographic generator) supplies four
+  // bytes at a time; elsewhere `getentropy` (the kernel's getrandom, which the C library loops
+  // on short reads and EINTR for) supplies at most 256 bytes a call, so a longer buffer takes
+  // several. It is the same path `fromEntropy` seeds through.
   var i = 0usize;
   #if #os == .windows {
     while i < buf.len {
@@ -172,11 +190,13 @@ fn osWord() Option[u64] {
 
 // -------- SplitMix64 --------
 
-// One step of SplitMix64 (Steele, Lea and Flood 2014; Vigna's splitmix64.c):
-// the state moves on by an odd constant and the new state is scrambled. It is
-// what 'fromSeed' expands a seed with, and is public for a caller who wants a
-// generator of one u64 of state
+/// Advances a SplitMix64 state by one step and returns the next output.
+///
+/// It is public for a caller who wants a generator of one u64 of state; [`Rng.fromSeed`]
+/// expands a seed with it.
 pub fn splitMix64(state: &uni u64) u64 {
+  // Steele, Lea and Flood 2014; Vigna's splitmix64.c: the state moves on by an odd constant
+  // and the new state is scrambled.
   *state = *state + 0x9e3779b97f4a7c15u64;
   var z = *state;
   z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64;
@@ -234,14 +254,16 @@ fn lnPositive(x: f64) f64 {
   f64.from(e) * 0.6931471805599453 + 2.0 * s * p
 }
 
-// The natural logarithm 'lnPositive' computes, for a test to compare with the
-// C library's
+/// Returns the natural logarithm of a positive, normal f64, as [`Rng.normal`] computes it.
+///
+/// It is public for a test to compare with the C library's.
 pub fn naturalLog(x: f64) f64 { lnPositive(x) }
 
 // -------- the generator --------
 
-// A xoshiro256** generator. Its fields are its whole state, so copying the
-// value (with 'copyOf') copies the stream.
+/// A xoshiro256** generator.
+///
+/// Its fields are its whole state, so copying the value (with [`Rng.copyOf`]) copies the stream.
 pub struct Rng {
   s0: u64;
   s1: u64;
@@ -251,8 +273,9 @@ pub struct Rng {
   spare: f64;
   hasSpare: bool;
 
-  // The generator 'seed' names, the seed expanded by SplitMix64 into four
-  // state words. The same seed gives the same numbers on every platform
+  /// Returns the generator `seed` names.
+  ///
+  /// The same seed gives the same numbers on every platform.
   pub fn fromSeed(seed: u64) Rng {
     var sm = seed;
     let a = splitMix64(&uni sm);
@@ -262,15 +285,15 @@ pub struct Rng {
     Rng(a, b, c, d, 0.0, false)
   }
 
-  // The generator with exactly these four state words. xoshiro cannot leave
-  // the all-zero state, so that one gives 'fromSeed(0)''s instead
+  /// Returns the generator with exactly these four state words.
+  ///
+  /// The all-zero state gives the generator of `fromSeed(0)` instead.
   pub fn fromState(s0: u64, s1: u64, s2: u64, s3: u64) Rng {
     if (s0 | s1 | s2 | s3) == 0u64 { return Rng.fromSeed(0u64); }
     Rng(s0, s1, s2, s3, 0.0, false)
   }
 
-  // A generator whose 256 bits of state come from the OS, or None if the OS
-  // would not give them
+  /// Returns a generator whose 256 bits of state come from the OS, or `None` if the OS would not give them.
   pub fn fromEntropy() Option[Rng] {
     let w0 = osWord()?;
     let w1 = osWord()?;
@@ -279,21 +302,21 @@ pub struct Rng {
     Some[Rng](Rng.fromState(w0, w1, w2, w3))
   }
 
-  // 'fromEntropy', or 'fromSeed(seed)' if the OS gave nothing
+  /// Returns [`Rng.fromEntropy`], or `fromSeed(seed)` if the OS gave nothing.
   pub fn fromEntropyOr(seed: u64) Rng {
     Rng.fromEntropy() || Rng.fromSeed(seed)
   }
 
-  // The four state words, to save a generator and rebuild it with 'fromState'
-  // (the spare half of a normal pair is not in them)
+  /// Returns the four state words, to save a generator and rebuild it with `fromState`.
+  ///
+  /// The spare half of a normal pair is not in them.
   pub fn state(self: &) (u64, u64, u64, u64) { (s0, s1, s2, s3) }
 
-  // A generator in exactly this one's place, which goes on to give the
-  // numbers this one will
+  /// Returns a generator in exactly this one's place, which goes on to give the numbers this one will.
   pub fn copyOf(self: &) Rng { Rng(s0, s1, s2, s3, spare, hasSpare) }
 
-  // The next 64 random bits
-  pub fn next(self: &mut) u64 {
+  /// Returns the next 64 random bits.
+  pub fn next(self: &uni) u64 {
     let result = (s1 * 5u64).rotateLeft(7u32) * 9u64;
     let t = s1 << 17u64;
     s2 = s2 ^ s0;
@@ -305,17 +328,18 @@ pub struct Rng {
     result
   }
 
-  // The next 32 random bits: the high half of a draw
+  /// Returns the next 32 random bits: the high half of a draw.
   pub fn nextU32(self: &uni) u32 { u32.from(self.next() >> 32u64) }
 
-  // A fair coin
+  /// Returns a fair coin.
   pub fn nextBool(self: &uni) bool { (self.next() >> 63u64) == 1u64 }
 
-  // True with probability p (never for p <= 0, always for p >= 1)
+  /// Returns true with probability `p` (never for p <= 0, always for p >= 1).
   pub fn chance(self: &uni, p: f64) bool { self.unit() < p }
 
-  // Advance 2^128 steps at once, the reference 'jump': 2^128 non-overlapping
-  // streams of 2^128 draws each, one per thread or actor
+  /// Advances 2^128 steps at once, the reference `jump`.
+  ///
+  /// It makes 2^128 non-overlapping streams of 2^128 draws each, one per thread or actor.
   pub fn jump(self: &uni) {
     var a = 0u64;
     var b = 0u64;
@@ -344,8 +368,9 @@ pub struct Rng {
     hasSpare = false;
   }
 
-  // A generator at this one's place, while this one jumps 2^128 steps ahead:
-  // call it again for the next stream
+  /// Returns a generator at this one's place, while this one jumps 2^128 steps ahead.
+  ///
+  /// Call it again for the next stream.
   pub fn jumped(self: &uni) Rng {
     let child = self.copyOf();
     self.jump();
@@ -354,8 +379,9 @@ pub struct Rng {
 
   // -------- integers --------
 
-  // An integer in [0, n), every one equally likely (Lemire's method). 0 if n is 0
+  /// Returns an integer in [0, n), every one equally likely; 0 if n is 0.
   pub fn below(self: &uni, n: u64) u64 {
+    // Lemire's method.
     if n == 0u64 { return 0u64; }
     var m = mulWide(self.next(), n);
     if m.1 < n {
@@ -368,17 +394,18 @@ pub struct Rng {
     m.0
   }
 
-  // An index in [0, len) (0 for an empty length: check it first)
+  /// Returns an index in [0, len), which is 0 for an empty length: check it first.
   pub fn index(self: &uni, len: usize) usize { usize.from(self.below(u64.from(len))) }
 
-  // An integer in [lo, hi): lo if the range is empty
+  /// Returns an integer in [lo, hi), or `lo` if the range is empty.
   pub fn rangeU64(self: &uni, lo: u64, hi: u64) u64 {
     if hi <= lo { return lo; }
     lo + self.below(hi - lo)
   }
 
-  // An integer in [lo, hi]: lo if hi is under it; the whole type if lo is 0 and
-  // hi the largest
+  /// Returns an integer in [lo, hi], or `lo` if `hi` is under it.
+  ///
+  /// It spans the whole type if `lo` is 0 and `hi` the largest.
   pub fn closedU64(self: &uni, lo: u64, hi: u64) u64 {
     if hi < lo { return lo; }
     let span = hi - lo + 1u64;
@@ -386,14 +413,15 @@ pub struct Rng {
     lo + self.below(span)
   }
 
-  // An integer in [lo, hi): lo if the range is empty
+  /// Returns an integer in [lo, hi), or `lo` if the range is empty.
   pub fn rangeI64(self: &uni, lo: i64, hi: i64) i64 {
     if hi <= lo { return lo; }
     i64.from((u64.from(lo)) + self.below((u64.from(hi)) - (u64.from(lo))))
   }
 
-  // An integer in [lo, hi]: lo if hi is under it; the whole type if the ends
-  // are its ends
+  /// Returns an integer in [lo, hi], or `lo` if `hi` is under it.
+  ///
+  /// It spans the whole type if the ends are its ends.
   pub fn closedI64(self: &uni, lo: i64, hi: i64) i64 {
     if hi < lo { return lo; }
     let span = (u64.from(hi)) - (u64.from(lo)) + 1u64;
@@ -403,24 +431,24 @@ pub struct Rng {
 
   // -------- floats --------
 
-  // A float in [0, 1): a multiple of 2^-53, the top 53 bits of a draw
-  pub fn unit(self: &mut) f64 {
+  /// Returns a float in [0, 1): a multiple of 2^-53, from the top 53 bits of a draw.
+  pub fn unit(self: &uni) f64 {
     f64.from(self.next() >> 11u64) * (1.0 / 9007199254740992.0)
   }
 
-  // A float in [0, 1): a multiple of 2^-24, the top 24 bits of a draw
+  /// Returns an f32 in [0, 1): a multiple of 2^-24, from the top 24 bits of a draw.
   pub fn unitF32(self: &uni) f32 {
     f32.from(self.next() >> 40u64) * (1.0 / 16777216.0)
   }
 
-  // A float in [lo, hi) (lo + (hi - lo) * unit: the top can round up to hi
-  // when the ends are far from the same size)
+  /// Returns a float in [lo, hi), computed as `lo + (hi - lo) * unit`.
+  ///
+  /// The top can round up to `hi` when the ends are far from the same size.
   pub fn rangeF64(self: &uni, lo: f64, hi: f64) f64 { lo + (hi - lo) * self.unit() }
 
   // -------- lists --------
 
-  // The list's values in a random order (Fisher-Yates), every order equally
-  // likely
+  /// Puts the list's values in a random order, every order equally likely.
   pub fn shuffle[T](self: &uni, items: &uni List[T]) {
     var i = items.len();
     while i > 1usize {
@@ -430,7 +458,7 @@ pub struct Rng {
     }
   }
 
-  // The shuffled list 0, 1, ..., n - 1
+  /// Returns the shuffled list 0, 1, ..., n - 1.
   pub fn permutation(self: &uni, n: usize) List[usize] {
     var order = List[usize]();
     var i = 0usize;
@@ -442,13 +470,13 @@ pub struct Rng {
     order
   }
 
-  // The index of a random element of a list of this length: None if it is empty
+  /// Returns the index of a random element of a list of this length, or `None` if it is empty.
   pub fn choiceIndex(self: &uni, len: usize) Option[usize] {
     if len == 0usize { return None; }
     Some[usize](self.index(len))
   }
 
-  // A borrow of a random element of the list: None if it is empty
+  /// Returns a borrow of a random element of the list, or `None` if it is empty.
   pub fn choice[T](self: &uni, items: &'a List[T]) Option[&'a T] {
     if items.len() == 0usize { return None; }
     items.get(self.index(items.len()))
@@ -456,9 +484,9 @@ pub struct Rng {
 
   // -------- normal and exponential --------
 
-  // A normal number, mean 0 and standard deviation 1 (Marsaglia's polar
-  // method): the pair a draw gives is one now and one on the next call
+  /// Returns a normal number, mean 0 and standard deviation 1.
   pub fn normal(self: &uni) f64 {
+    // Marsaglia's polar method: the pair a draw gives is one now and one on the next call.
     if hasSpare {
       hasSpare = false;
       return spare;
@@ -478,15 +506,15 @@ pub struct Rng {
     x * factor
   }
 
-  // A normal number with this mean and standard deviation
+  /// Returns a normal number with this mean and standard deviation.
   pub fn normalWith(self: &uni, mean: f64, deviation: f64) f64 { mean + deviation * self.normal() }
 
-  // An exponential number of rate 1 (mean 1), by inversion: -ln(1 - u)
+  /// Returns an exponential number of rate 1 (mean 1).
   pub fn exponential(self: &uni) f64 {
     0.0 - lnPositive(1.0 - self.unit())
   }
 
-  // An exponential number of this rate (mean 1 / rate)
+  /// Returns an exponential number of this rate (mean 1 / rate).
   pub fn exponentialWith(self: &uni, rate: f64) f64 { self.exponential() / rate }
 }
 

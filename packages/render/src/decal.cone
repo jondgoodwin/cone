@@ -19,49 +19,66 @@
 // x and z (u along x, v along z), and a surface whose normal is within
 // 'maxAngle' of the box's up takes it.
 
-// A decal's textures: the renderer's handles, and the group that binds them
+/// A decal's textures: the renderer's handles, and the group that binds them.
 pub struct DecalMaterial {
+  /// The decal's colour texture.
   pub albedo: TextureHandle;
-  pub normal: TextureHandle;        // a tangent-space normal map (addNormalTexture), or none
-  pub roughness: TextureHandle;     // its green channel (addLinearTexture), or none
+  /// A tangent-space normal map (addNormalTexture), or none.
+  pub normal: TextureHandle;
+  /// Its green channel (addLinearTexture), or none.
+  pub roughness: TextureHandle;
+  /// Whether the decal has a normal texture.
   pub hasNormal: bool;
+  /// Whether the decal has a roughness texture.
   pub hasRoughness: bool;
+  /// The bind group of the decal's textures and parameters.
   pub group: BindGroup;
 }
 
-// One decal in a frame
+/// One decal in a frame.
 pub struct Decal {
-  pub material: u32;                // 'ImageFx.addDecalMaterial''s answer
-  pub model: Mat4;                  // places the unit cube: its size, its place and which way is up (+y)
-  pub tint: Color = Color(1., 1., 1., 1.);   // multiplies the albedo and its alpha
-  pub fade: f32 = 1.;               // 0 to 1: how much of it shows (to fade a footprint out)
-  pub normalStrength: f32 = 1.;     // how much its normal map bends the surface's normal (0 to 1)
-  // Used when it has no roughness map: 0.9, the roughness of the ground,
-  // moss and dirt decals are meant for (a smoother one shows the sun's sheen
-  // at a grazing angle, as wet ground does)
+  /// What `ImageFx.addDecalMaterial` hands back.
+  pub material: u32;
+  /// Places the unit cube: its size, its place and which way is up (+y).
+  pub model: Mat4;
+  /// Multiplies the albedo and its alpha.
+  pub tint: Color = Color(1., 1., 1., 1.);
+  /// 0 to 1: how much of it shows (to fade a footprint out).
+  pub fade: f32 = 1.;
+  /// How much its normal map bends the surface's normal (0 to 1).
+  pub normalStrength: f32 = 1.;
+  /// Used when it has no roughness map: 0.9, the roughness of the ground,
+  /// moss and dirt decals are meant for (a smoother one shows the sun's sheen
+  /// at a grazing angle, as wet ground does).
   pub roughness: f32 = 0.9;
-  // A surface takes it when the angle between its normal and the decal's up
-  // is under 'maxAngle' (radians; 1.2 is 69 degrees), fading over the next 0.1 of the cosine
+  /// A surface takes it when the angle between its normal and the decal's up
+  /// is under `maxAngle` (radians; 1.2 is 69 degrees), fading over the next 0.1 of the cosine.
   pub maxAngle: f32 = 1.2;
-  // The share of the box's depth faded out at each face (so its depth, the
-  // thickness the surface may lie in, has soft limits)
+  /// The share of the box's depth faded out at each face (so its depth, the
+  /// thickness the surface may lie in, has soft limits).
   pub depthFade: f32 = 0.3;
-  // Faded out by distance from the camera: full to 'fadeStart', gone at 'fadeEnd'
+  /// Faded out by distance from the camera: full to `fadeStart`, gone at `fadeEnd`.
   pub fadeStart: f32 = 100.;
+  /// The distance from the camera at which the decal is gone.
   pub fadeEnd: f32 = 120.;
-  // Drawn in order, lowest first (a footprint over moss over a stain)
+  /// Drawn in order, lowest first (a footprint over moss over a stain).
   pub order: i32 = 0;
 
-  // A decal of 'material' placed by 'model', the rest as they default
+  /// A decal of `material` placed by `model`, the rest as they default.
   pub fn at(material: u32, model: Mat4) Decal { Decal(material, model) }
 }
 
+/// The decals of a frame.
 pub struct DecalList is Default {
+  /// The decals, in the order they were added.
   pub decals: List[Decal];
 
-  pub fn clear(self: &mut) { decals.clear(); }
+  /// Remove every decal.
+  pub fn clear(self: &uni) { decals.clear(); }
+  /// How many decals the list holds.
   pub fn len(self: &) usize { decals.len() }
-  pub fn add(self: &mut, d: Decal) { decals.push(d); }
+  /// Add a decal to the list.
+  pub fn add(self: &uni, d: Decal) { decals.push(d); }
 }
 
 // What the pass's immediates hold (decal.slang's DecalImmediates): 112 bytes
@@ -72,19 +89,31 @@ struct DecalImmediates {
   b: Array[f32, 4];
 }
 
+/// The decal pass: it projects each decal onto what the scene drew.
 pub struct DecalPass {
+  /// The compiled shader module of the pass.
   pub shader: ShaderModule;
-  pub materialLayout: BindGroupLayout;      // group 1
-  pub passLayout: BindGroupLayout;          // group 3
+  /// Group 1.
+  pub materialLayout: BindGroupLayout;
+  /// Group 3.
+  pub passLayout: BindGroupLayout;
+  /// The pipeline layout of the pass.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that draws a decal's box.
   pub pipeline: RenderPipeline;
+  /// The sampler the decals' textures are read with.
   pub sampler: Sampler;
-  pub passGroup: BindGroup;                 // the frame uniform and the scene's depth
+  /// The frame uniform and the scene's depth.
+  pub passGroup: BindGroup;
+  /// The decals' materials, made as decals use them.
   pub materials: List[DecalMaterial];
-  pub order: List[u32];                     // the decals of a frame, sorted
-  pub drawn: u32;                           // how many the last frame drew
+  /// The decals of a frame, sorted.
+  pub order: List[u32];
+  /// How many the last frame drew.
+  pub drawn: u32;
 
-  pub fn create(device: &mut Device, frameLayout: &BindGroupLayout, environmentLayout: &BindGroupLayout,
+  /// Make the pass on `device`, for the given frame and environment layouts. Check `isValid`.
+  pub fn create(device: &uni Device, frameLayout: &BindGroupLayout, environmentLayout: &BindGroupLayout,
       frameBuffer: &Buffer, depth: &TextureView) DecalPass {
     var shader = device.createShaderModule(&DECAL_SPIRV);
     let materialEntries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
@@ -115,18 +144,19 @@ pub struct DecalPass {
       List[DecalMaterial](), List[u32](), 0u32)
   }
 
+  /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool { pipeline.isValid() && passGroup.isValid() && sampler.isValid() }
 
-  // The group over the scene's depth made again (it was replaced)
-  pub fn remake(self: &mut, device: &mut Device, frameBuffer: &Buffer, depth: &TextureView) {
+  /// The group over the scene's depth made again (it was replaced).
+  pub fn remake(self: &uni, device: &uni Device, frameBuffer: &Buffer, depth: &TextureView) {
     let passEntriesGroup = [BindGroupEntry.buffer(0u32, frameBuffer), BindGroupEntry.texture(1u32, depth)];
     passGroup = device.createBindGroup(&passLayout, &passEntriesGroup);
   }
 
-  // A decal material of these textures, its number. The renderer has them (its
-  // 'addTexture', 'addNormalTexture', 'addLinearTexture'); a map that is
-  // 'TextureHandle.none()' is left out.
-  pub fn addMaterial(self: &mut, device: &mut Device, r: &Renderer, albedo: TextureHandle, normal: TextureHandle,
+  /// A decal material of these textures, its number. The renderer has them (its
+  /// `addTexture`, `addNormalTexture`, `addLinearTexture`); a map that is
+  /// `TextureHandle.none()` is left out.
+  pub fn addMaterial(self: &uni, device: &uni Device, r: &Renderer, albedo: TextureHandle, normal: TextureHandle,
       roughness: TextureHandle) u32 {
     let a = if r.textures.alive(albedo.slot) { albedo } else { r.white };
     let hasNormal = r.textures.alive(normal.slot);
@@ -143,9 +173,9 @@ pub struct DecalPass {
     u32.from(materials.len() - 1usize)
   }
 
-  // Draw the decals of 'list' over 'hdr' (the frame, after the scene): sorted
-  // by order, then back to front from the camera at 'eye'
-  pub fn record(self: &mut, encoder: &mut CommandEncoder, r: &Renderer, hdr: &Texture, list: &DecalList, eye: Vec3) {
+  /// Draw the decals of `list` over `hdr` (the frame, after the scene): sorted
+  /// by order, then back to front from the camera at `eye`.
+  pub fn record(self: &uni, encoder: &uni CommandEncoder, r: &Renderer, hdr: &Texture, list: &DecalList, eye: Vec3) {
     drawn = 0u32;
     if list.decals.len() == 0usize { return; }
     order.clear();

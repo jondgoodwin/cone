@@ -26,13 +26,13 @@
 // `HeardTurn` is the state of one turn in progress; `turnsIn` runs the whole rule over a recording (for the tests and the
 // measurement example), with the same calls the live loop makes.
 
-// The longest silence put between two utterances of one turn
+/// The longest silence put between two utterances of one turn
 pub const MAX_GAP_MS = 3000u32;
 
 // ---- text rules
 
-// Does the text end a sentence: its last mark (past white space, quotes and closing brackets) is a '.', '?' or '!'? Two or
-// more dots ("...") are a voice trailing off, not an end; so is the single character for an ellipsis.
+/// Does the text end a sentence: its last mark (past white space, quotes and closing brackets) is a '.', '?' or '!'? Two or
+/// more dots ("...") are a voice trailing off, not an end; so is the single character for an ellipsis.
 pub fn endsSentence(text: &str) bool {
   let b = text.bytes();
   var n = b.len;
@@ -78,7 +78,7 @@ fn isFillerWord(w: &str) bool {
       w == "mm" || w == "mmm" || w == "mhm" || w == "huh"
 }
 
-// A text of nothing but hesitation sounds ("Um.", "Uh, uh.", "Hmm.")
+/// A text of nothing but hesitation sounds ("Um.", "Uh, uh.", "Hmm.")
 pub fn isFiller(text: &str) bool {
   let w = wordsOf(text);
   if w.len() == 0usize { return false; }
@@ -94,10 +94,10 @@ fn isOpeningWord(w: &str) bool { w == "ok" || w == "okay" || w == "alright" || w
 
 fn isClosingWord(w: &str) bool { w == "now" || w == "please" }
 
-// Is the whole turn a goodbye? After lower-casing and dropping punctuation, the words are "goodbye", "good bye", "bye", "bye bye"
-// or "stop", with at most an opening word (ok, okay, alright, well, so, right, um, uh) before and "now" or "please" after:
-// "Goodbye!", "OK, stop.", "Bye bye.", "Stop now." end the session. A sentence that merely holds the word ("don't stop
-// there", "I'll stop by later", "stop, I wasn't finished", "goodbye is a sad word") does not.
+/// Is the whole turn a goodbye? After lower-casing and dropping punctuation, the words are "goodbye", "good bye", "bye", "bye bye"
+/// or "stop", with at most an opening word (ok, okay, alright, well, so, right, um, uh) before and "now" or "please" after:
+/// "Goodbye!", "OK, stop.", "Bye bye.", "Stop now." end the session. A sentence that merely holds the word ("don't stop
+/// there", "I'll stop by later", "stop, I wasn't finished", "goodbye is a sad word") does not.
 pub fn isGoodbye(text: &str) bool {
   let w = wordsOf(text);
   var from = 0usize;
@@ -119,6 +119,7 @@ pub fn isGoodbye(text: &str) bool {
 
 // ---- the turn in progress
 
+/// What the person said so far in the turn in progress: the audio of its utterances and where speech began and ended.
 pub struct HeardTurn is Default {
   audio: List[f32];
   offset: usize;           // the input sample index of audio[0]
@@ -126,21 +127,26 @@ pub struct HeardTurn is Default {
   endAt: usize;            // where the latest speech ended
   count: usize;            // utterances joined
   forced: bool;            // the latest was cut by the detector's longest-utterance limit
-  pub text: String;        // the transcript of everything joined so far (`hear` sets it)
-  pub ends: bool;          // and whether that text ends the turn (`hear` sets it)
+  /// the transcript of everything joined so far (`hear` sets it)
+  pub text: String;
+  /// and whether that text ends the turn (`hear` sets it)
+  pub ends: bool;
 
+  /// Whether no utterance has been added.
   pub fn isEmpty(self: &) bool { count == 0usize }
 
-  // How many utterances the turn holds
+  /// How many utterances the turn holds
   pub fn pieces(self: &) usize { count }
 
-  // Samples of audio held
+  /// Samples of audio held
   pub fn length(self: &) usize { audio.len() }
 
-  // The input sample index where the first speech began and the latest ended
+  /// The input sample index where the first speech began and the latest ended
   pub fn firstSpeech(self: &) usize { startAt }
+  /// The input sample index where the latest speech ended.
   pub fn lastSpeech(self: &) usize { endAt }
 
+  /// Forget the turn and start another.
   pub fn clear(self: &uni) {
     audio.clear();
     offset = 0usize;
@@ -152,7 +158,7 @@ pub struct HeardTurn is Default {
     ends = false;
   }
 
-  // Join an utterance (at 'rate' samples a second) to the turn
+  /// Join an utterance (at 'rate' samples a second) to the turn
   pub fn add(self: &uni, u: &voiceaudio.Utterance, rate: u32) {
     if count == 0usize {
       audio.clear();
@@ -187,7 +193,7 @@ pub struct HeardTurn is Default {
     count = count + 1usize;
   }
 
-  // Transcribe the whole turn and decide whether its text ends it
+  /// Transcribe the whole turn and decide whether its text ends it
   pub fn hear(self: &uni, device: &uni Device, stt: &uni speechtotext.Parakeet) Result[void, String] {
     // the audio is moved out for the call, so that no borrow of this turn is held while Parakeet runs
     var mine = List[f32]();
@@ -204,9 +210,9 @@ pub struct HeardTurn is Default {
     Ok[void, String](nil)
   }
 
-  // Is the turn over? 'analysed' is how much input the detector has gone through (it counts the silence, whatever the loop
-  // was busy with), 'speaking' whether the detector is inside an utterance now. A turn whose text ends a sentence is over after
-  // 'endMs' of silence, any other after 'unfinishedMs'.
+  /// Is the turn over? 'analysed' is how much input the detector has gone through (it counts the silence, whatever the loop
+  /// was busy with), 'speaking' whether the detector is inside an utterance now. A turn whose text ends a sentence is over after
+  /// 'endMs' of silence, any other after 'unfinishedMs'.
   pub fn due(self: &, analysed: usize, speaking: bool, rate: u32, endMs: u32, unfinishedMs: u32) bool {
     if count == 0usize || speaking { return false; }
     if forced { return true; }
@@ -221,16 +227,18 @@ pub struct HeardTurn is Default {
 
 // ---- a recording through the rule
 
-// What a recording makes of the rule: each turn's text, and the seconds (of the recording) at which each ended
+/// What a recording makes of the rule: each turn's text, and the seconds (of the recording) at which each ended
 pub struct Turns {
+  /// The text of each turn.
   pub texts: List[String];
+  /// The second of the recording at which each turn ended.
   pub endedAt: List[f64];
 }
 
-// Run the turn rule over 16 kHz 'samples' as the live loop does (the samples arrive 20 ms at a time; the detector's silence is
-// the stream's, not the clock's). 'endMs' and 'unfinishedMs' as in `due`. The recording should end with enough silence to
-// end the last turn (`unfinishedMs` and a little more). A text that is only a filler, or has no letter, is dropped as the
-// loop drops it; a goodbye is a turn like another (the caller can ask `isGoodbye`).
+/// Run the turn rule over 16 kHz 'samples' as the live loop does (the samples arrive 20 ms at a time; the detector's silence is
+/// the stream's, not the clock's). 'endMs' and 'unfinishedMs' as in `due`. The recording should end with enough silence to
+/// end the last turn (`unfinishedMs` and a little more). A text that is only a filler, or has no letter, is dropped as the
+/// loop drops it; a goodbye is a turn like another (the caller can ask `isGoodbye`).
 pub fn turnsIn(device: &uni Device, stt: &uni speechtotext.Parakeet, samples: &Array[f32], endMs: u32, unfinishedMs: u32, trailMs: u32) Result[Turns, String] {
   let rate = 16000u32;
   var cfg = voiceaudio.VadConfig.standard(rate);

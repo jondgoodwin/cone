@@ -17,7 +17,7 @@
 //    clearance (the sum of the two thicknesses and a margin) and the cloth's spacing keep that rare, and the test
 //    measures it (tests/layers.cone).
 
-// The closest point to 'p' on the triangle (a, b, c) (Ericson, RTCD 5.1.5)
+/// The closest point to 'p' on the triangle (a, b, c) (Ericson, RTCD 5.1.5).
 pub fn closestOnTriangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) Vec3 {
   let ab = b - a;
   let ac = c - a;
@@ -45,13 +45,17 @@ pub fn closestOnTriangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) Vec3 {
   a + ab * (vb * denom) + ac * (vc * denom)
 }
 
-// The surface of an inner layer: positions and triangles (outward wound), with a grid for finding the triangles near a
-// point
+/// The surface of an inner layer: positions and triangles (outward wound), with a grid for finding the triangles near a
+/// point.
 pub struct LayerSurface is Default {
+  /// The vertices, in the model space of the bind pose.
   pub pos: List[Vec3];
+  /// Three vertex numbers a triangle, wound outward.
   pub tris: List[u32];
-  pub clearance: f32 = 0.014;       // how far outside this surface an outer layer's particle is kept
-  pub reach: f32 = 0.0;             // how near a point must be for pushOutR to see this surface (at least the clearance)
+  /// How far outside this surface an outer layer's particle is kept.
+  pub clearance: f32 = 0.014;
+  /// How near a point must be for pushOutR to see this surface (at least the clearance).
+  pub reach: f32 = 0.0;
   origin: Vec3 = Vec3(0., 0., 0.);
   cell: f32 = 0.05;
   nx: u32 = 0u32;
@@ -63,15 +67,17 @@ pub struct LayerSurface is Default {
   triN: List[Vec3];            // each triangle's unit normal (zero for a sliver), made by 'rebuild'
   vertN: List[Vec3];           // each vertex's smooth unit normal
 
+  /// An empty surface.
   pub fn init(self: &new) {
     *self = LayerSurface(List[Vec3](), List[u32](), 0.014, 0., Vec3(0., 0., 0.), 0.07, 0u32, 0u32, 0u32,
       List[u32](), List[u32](), List[u32](), List[Vec3](), List[Vec3]());
   }
 
+  /// The number of triangles.
   pub fn triangleCount(self: &) usize { tris.len() / 3usize }
 
-  // Nothing in it
-  pub fn clear(self: &mut) {
+  /// Nothing in it.
+  pub fn clear(self: &uni) {
     pos.clear();
     tris.clear();
     nx = 0u32;
@@ -79,8 +85,8 @@ pub struct LayerSurface is Default {
     nz = 0u32;
   }
 
-  // This surface made to be the soft body's particles and triangles
-  pub fn setFromSoft(self: &mut, soft: &SoftBody) {
+  /// This surface made to be the soft body's particles and triangles.
+  pub fn setFromSoft(self: &uni, soft: &SoftBody) {
     pos.clear();
     var i = 0usize;
     while i < soft.pos.len() { pos.push(*soft.pos[i]); i = i + 1usize; }
@@ -91,8 +97,8 @@ pub struct LayerSurface is Default {
     }
   }
 
-  // Another surface's triangles added (its vertices appended)
-  pub fn append(self: &mut, p: &List[Vec3], t: &List[u32]) {
+  /// Another surface's triangles added (its vertices appended).
+  pub fn append(self: &uni, p: &List[Vec3], t: &List[u32]) {
     let base = u32.from(pos.len());
     var i = 0usize;
     while i < p.len() { pos.push(*p[i]); i = i + 1usize; }
@@ -100,9 +106,9 @@ pub struct LayerSurface is Default {
     while i < t.len() { tris.push(*t[i] + base); i = i + 1usize; }
   }
 
-  // The grid of triangle references, from the present positions: each triangle is listed in every cell its box, grown
-  // by the clearance, touches, so a point need look in its own cell only
-  pub fn rebuild(self: &mut) {
+  /// The grid of triangle references, from the present positions: each triangle is listed in every cell its box, grown
+  /// by the clearance, touches, so a point need look in its own cell only.
+  pub fn rebuild(self: &uni) {
     if tris.len() == 0usize { nx = 0u32; ny = 0u32; nz = 0u32; return; }
     var lo = *pos[0usize];
     var hi = *pos[0usize];
@@ -251,11 +257,11 @@ pub struct LayerSurface is Default {
     if k >= n { n - 1u32 } else { k }
   }
 
-  // The point 'p' pushed out of the surface if it is nearer than the clearance to a triangle's front: the new place
-  // (p itself if nothing touches it)
+  /// The point 'p' pushed out of the surface if it is nearer than the clearance to a triangle's front: the new place
+  /// (p itself if nothing touches it).
   pub fn pushOut(self: &, p: Vec3) Vec3 { self.pushOutR(p, clearance, clearance) }
 
-  // The same for a clearance of  (up to each, or the clearance, whichever is the larger): out to  from the surface
+  /// The same for a clearance of  (up to each, or the clearance, whichever is the larger): out to  from the surface.
   pub fn pushOutR(self: &, p: Vec3, front: f32, back: f32) Vec3 {
     if nx == 0u32 { return p; }
     let r = if front > back { front } else { back };
@@ -334,15 +340,18 @@ pub struct LayerSurface is Default {
   }
 }
 
-// How well an outer cloth stays outside a layer beneath it, measured (brute force, for tests and checks, not the frame loop):
-// each particle of `outer` against its nearest triangle of `inner`
+/// How well an outer cloth stays outside a layer beneath it, measured (brute force, for tests and checks, not the frame loop):
+/// each particle of `outer` against its nearest triangle of `inner`.
 pub struct LayerCheck {
-  pub within: usize;      // particles within 5 cm of the inner surface
-  pub behind: usize;      // of those, how many are behind (inside) the triangle nearest them
-  pub least: f32;         // the least signed distance (along the nearest triangle's outward normal) of those within 5 cm
+  /// Particles within 5 cm of the inner surface.
+  pub within: usize;
+  /// Of those, how many are behind (inside) the triangle nearest them.
+  pub behind: usize;
+  /// The least signed distance (along the nearest triangle's outward normal) of those within 5 cm.
+  pub least: f32;
 }
 
-// onlyFree (the particles' inverse masses, or an empty list for all of them): count only the particles that are free to move
+/// OnlyFree (the particles' inverse masses, or an empty list for all of them): count only the particles that are free to move.
 pub fn measureLayering(outerPos: &List[Vec3], invMass: &List[f32], inner: &LayerSurface) LayerCheck {
   var behind = 0usize;
   var within = 0usize;

@@ -1,64 +1,93 @@
-// The textcodec package: text in other encodings, to and from a Cone String
-// (UTF-8). UTF-16 in either byte order (what Windows tools write, with a
-// byte-order mark), Latin-1 (ISO-8859-1) and Windows-1252, each decoded to a
-// String and encoded from a str, and 'sniff', which reads a byte-order mark.
-// Pure Cone over core and collections: no OS call, no C library.
+//! Text in other encodings, to and from a Cone `String` (UTF-8).
+//!
+//! The package reads and writes UTF-16 in either byte order (what Windows tools write, with a
+//! byte-order mark), Latin-1 (ISO-8859-1) and Windows-1252. Each is decoded to a `String` and
+//! encoded from a `str`, and [`sniff`] reads a byte-order mark. It is pure Cone over core and
+//! collections: no OS call, no C library.
+//!
+//! ## What it has
+//!
+//! - [`sniff`] and [`Bom`]: which byte-order mark, if any, starts some bytes.
+//! - [`decodeUtf16Le`], [`decodeUtf16Be`]: strict UTF-16 decoders, answering a `Result`.
+//! - [`decodeUtf16LeReplacing`], [`decodeUtf16BeReplacing`]: UTF-16 decoders that put U+FFFD for each fault.
+//! - [`decodeSniffed`]: decodes bytes by the byte-order mark they start with.
+//! - [`decodeLatin1`], [`decodeWindows1252`]: single-byte decoders, which cannot fail.
+//! - [`encodeUtf16Le`], [`encodeUtf16Be`], [`encodeLatin1`], [`encodeWindows1252`]: encoders from a `str`.
+//! - [`CodecError`] and [`CodecErrorKind`]: what a strict decoder or an encoder reports.
+//!
+//! ## Example
+//!
+//! ```cone
+//! mod demo;
+//! import stdio use *;
+//! import textcodec;
+//!
+//! fn main() i32 {
+//!   let bytes = textcodec.encodeUtf16Le("hi", true);   // FF FE 68 00 69 00
+//!   let file: &Array[u8] = bytes.view();
+//!   let bom = textcodec.sniff(file);
+//!   if bom == textcodec.Bom.Utf16Le {
+//!     match textcodec.decodeUtf16Le(file.slice(bom.length(), file.len)) {
+//!       case let Ok(text) { printStr(text.view()); }
+//!       case is Err { printStr("bad"); }
+//!     }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! ## Behaviour
+//!
+//! A decoder takes the bytes of the text alone: it does not look for a byte-order mark and does
+//! not skip one. A mark read by [`decodeUtf16Le`] is the char U+FEFF, as the Unicode standard
+//! has it. [`sniff`] names the mark and [`Bom::length`] says how many bytes it takes, so the
+//! caller chooses what to do (or calls [`decodeSniffed`]).
+//!
+//! The strict decoders (UTF-16) stop at the first fault and give its kind and the byte position
+//! of the unit at fault. The `...Replacing` forms put U+FFFD for it and go on, as the WHATWG
+//! Encoding Standard's decoders do: one U+FFFD for each lone surrogate unit, one for a last odd
+//! byte.
+//!
+//! Latin-1 and Windows-1252 cannot fail to decode, since every byte has a char, so their
+//! decoders answer a `String`, not a `Result`, and have no replacing form. Windows-1252 follows
+//! the WHATWG index: the five bytes Microsoft leaves undefined (0x81, 0x8D, 0x8F, 0x90 and
+//! 0x9D) decode to the C1 controls U+0081, U+008D, U+008F, U+0090 and U+009D, as browsers do.
+//!
+//! Encoders refuse a char the target cannot hold, with its byte offset in the UTF-8 input.
+//! Latin-1 holds U+0000 to U+00FF; Windows-1252 holds U+0000 to U+007F, U+00A0 to U+00FF, the
+//! 27 chars of its 0x80 to 0x9F block (and the five controls above). There is no replacing
+//! encoder: a replacement character is a choice that the caller makes by splitting the text.
+//!
+//! A `String` is UTF-8 by convention and a `str` with a bad byte reads as U+FFFD through
+//! `chars`, so an encoder given such bytes encodes U+FFFD.
+//!
+//! Left out: UTF-32, other legacy code pages, guessing an encoding without a byte-order mark.
+
+// CHOICES (maintainers). Each says what was chosen and what was left out.
 //
-//   mod demo;
-//   import textcodec;
-//
-//   fn main() {
-//     let file: &Array[u8] = ...;                  // bytes read from a file
-//     let bom = textcodec.sniff(file);
-//     if bom == textcodec.Bom.Utf16Le {
-//       match textcodec.decodeUtf16Le(file.slice(bom.length(), file.len)) { ... }
-//     }
-//   }
-//
-// CHOICES. Each says what was chosen and what was left out.
-//
-// - A new package, not a part of 'unicode': that package answers questions about
+// - A new package, not a part of `unicode`: that package answers questions about
 //   a char (its properties, its case, its normal form) from tables, while this
 //   one converts byte streams. They share nothing but the word.
-// - A decoder takes the bytes of the text alone: it does not look for a byte-order
-//   mark and does not skip one. A BOM read by 'decodeUtf16Le' is the char
-//   U+FEFF, as the Unicode standard has it. 'sniff' names the mark and 'length'
-//   says how many bytes it takes, so the caller chooses what to do (see
-//   'decodeSniffed').
-// - Strict decoders (UTF-16) stop at the first fault and give its kind and the
-//   byte position of the unit at fault. The '...Replacing' forms put U+FFFD for
-//   it and go on, as the WHATWG Encoding Standard's decoders do: one U+FFFD for
-//   each lone surrogate unit, one for a last odd byte.
-// - Latin-1 and Windows-1252 cannot fail to decode, since every byte has a
-//   char, so their decoders answer a String, not a Result, and have no
-//   replacing form. Windows-1252 follows the WHATWG index (index-windows-1252,
-//   dated 2024-09-18): the five bytes Microsoft leaves undefined (0x81, 0x8D,
-//   0x8F, 0x90 and 0x9D) decode to the C1 controls U+0081, U+008D, U+008F,
-//   U+0090 and U+009D, as browsers do, so no byte is refused.
-// - Encoders refuse a char the target cannot hold, with its byte offset in the
-//   UTF-8 input. Latin-1 holds U+0000 to U+00FF; Windows-1252 holds U+0000 to
-//   U+007F, U+00A0 to U+00FF, the 27 chars of its 0x80 to 0x9F block (and the
-//   five controls above). There is no replacing encoder: a replacement
-//   character is a choice (the WHATWG standard writes numeric character
-//   references, which only HTML wants) that the caller makes by splitting the
-//   text.
-// - A String is UTF-8 by convention and a str with a bad byte reads as U+FFFD
-//   through 'chars', so an encoder given such bytes encodes U+FFFD.
-// - Left out: UTF-32, other legacy code pages, guessing an encoding without a
-//   byte-order mark.
+// - The Windows-1252 table is the WHATWG index-windows-1252, dated 2024-09-18.
+// - There is no replacing encoder: the WHATWG standard writes numeric character
+//   references, which only HTML wants.
 
 mod textcodec;
 
 import collections use String, List;
 
-// What 'sniff' found at the start of some bytes
+/// What [`sniff`] found at the start of some bytes.
 pub enum Bom {
-  NoBom;      // none of the three marks
-  Utf8;       // EF BB BF
-  Utf16Le;    // FF FE
-  Utf16Be;    // FE FF
+  /// None of the three marks.
+  NoBom;
+  /// The UTF-8 mark, EF BB BF.
+  Utf8;
+  /// The UTF-16 little-endian mark, FF FE.
+  Utf16Le;
+  /// The UTF-16 big-endian mark, FE FF.
+  Utf16Be;
 
-  // How many bytes the mark takes (0 for NoBom)
+  /// How many bytes the mark takes (0 for `NoBom`).
   pub fn length(self: &Bom) usize {
     match self {
       case is NoBom { 0usize }
@@ -68,6 +97,7 @@ pub enum Bom {
     }
   }
 
+  /// Whether two marks are the same kind.
   pub fn eq overload `==`(self: &Bom, o: &Bom) bool { self.tag() == o.tag() }
 
   fn tag(self: &Bom) u32 {
@@ -80,8 +110,9 @@ pub enum Bom {
   }
 }
 
-// The byte-order mark at the start of the bytes. FF FE is read as UTF-16LE
-// (never as the UTF-32LE mark FF FE 00 00), as the WHATWG standard does.
+/// Returns the byte-order mark at the start of the bytes, or `Bom.NoBom`.
+///
+/// FF FE is read as UTF-16LE (never as the UTF-32LE mark FF FE 00 00), as the WHATWG standard does.
 pub fn sniff(b: &Array[u8]) Bom {
   if b.len >= 3usize && b[0usize] == 0xEFu8 && b[1usize] == 0xBBu8 && b[2usize] == 0xBFu8 { return Bom.Utf8; }
   if b.len >= 2usize && b[0usize] == 0xFFu8 && b[1usize] == 0xFEu8 { return Bom.Utf16Le; }
@@ -89,12 +120,18 @@ pub fn sniff(b: &Array[u8]) Bom {
   Bom.NoBom
 }
 
+/// What went wrong in a decode or an encode.
 pub enum CodecErrorKind {
-  OddLength;          // UTF-16 with a byte left over at the end
-  LoneHighSurrogate;  // a UTF-16 unit D800 to DBFF not followed by DC00 to DFFF
-  LoneLowSurrogate;   // a UTF-16 unit DC00 to DFFF not after a high one
-  Unmappable;         // an encoder's char that the target encoding does not hold
+  /// UTF-16 with a byte left over at the end.
+  OddLength;
+  /// A UTF-16 unit D800 to DBFF not followed by DC00 to DFFF.
+  LoneHighSurrogate;
+  /// A UTF-16 unit DC00 to DFFF not after a high one.
+  LoneLowSurrogate;
+  /// A char the target encoding of an encoder does not hold.
+  Unmappable;
 
+  /// Writes a short description of the fault to `out`.
   pub fn describe(self: &CodecErrorKind, out: &uni TextOut) {
     match self {
       case is OddLength { out <- "a byte is left over at the end"; }
@@ -105,13 +142,18 @@ pub enum CodecErrorKind {
   }
 }
 
-// 'position' is a byte offset: in the bytes being decoded (of the unit at
-// fault, or of the leftover byte), or in the UTF-8 text being encoded (of the
-// char at fault).
+/// The error of a strict decoder or an encoder: what went wrong and where.
+///
+/// `position` is a byte offset: in the bytes being decoded (of the unit at
+/// fault, or of the leftover byte), or in the UTF-8 text being encoded (of the
+/// char at fault).
 pub struct CodecError is Error {
+  /// What went wrong.
   pub kind: CodecErrorKind;
+  /// The byte offset of the fault.
   pub position: usize;
 
+  /// Writes `textcodec: ` and the description of the fault and its position to `out`.
   pub fn toText(self: &, out: &uni TextOut) {
     out <- "textcodec: ";
     kind.describe(out);
@@ -214,21 +256,25 @@ fn decode16Replacing(b: &Array[u8], big: bool) String {
   out
 }
 
-// The UTF-16 little-endian bytes as text; a fault is the first lone surrogate
-// or a last odd byte
+/// Decodes UTF-16 little-endian bytes to text.
+///
+/// A fault is the first lone surrogate or a last odd byte.
 pub fn decodeUtf16Le(b: &Array[u8]) Result[String, CodecError] { decode16Strict(b, false) }
 
+/// Decodes UTF-16 big-endian bytes to text; a fault is as in [`decodeUtf16Le`].
 pub fn decodeUtf16Be(b: &Array[u8]) Result[String, CodecError] { decode16Strict(b, true) }
 
-// As decodeUtf16Le, with U+FFFD for each fault
+/// Decodes UTF-16 little-endian bytes as [`decodeUtf16Le`] does, with U+FFFD for each fault.
 pub fn decodeUtf16LeReplacing(b: &Array[u8]) String { decode16Replacing(b, false) }
 
+/// Decodes UTF-16 big-endian bytes as [`decodeUtf16Be`] does, with U+FFFD for each fault.
 pub fn decodeUtf16BeReplacing(b: &Array[u8]) String { decode16Replacing(b, true) }
 
-// The text of bytes that start with a byte-order mark, or of bytes with none
-// (taken as UTF-8: copied, with each bad byte as U+FFFD, as a String reads
-// them), without the mark. A UTF-16 fault is strict, as decodeUtf16Le; its
-// position counts from the start of 'b', the mark included.
+/// Decodes bytes by the byte-order mark they start with, without the mark.
+///
+/// Bytes with no mark are taken as UTF-8: copied, with each bad byte as U+FFFD, as a `String`
+/// reads them. A UTF-16 fault is strict, as [`decodeUtf16Le`]; its position counts from the
+/// start of `b`, the mark included.
 pub fn decodeSniffed(b: &Array[u8]) Result[String, CodecError] {
   let bom = sniff(b);
   let n = bom.length();
@@ -245,7 +291,7 @@ pub fn decodeSniffed(b: &Array[u8]) Result[String, CodecError] {
   }
 }
 
-// Latin-1 (ISO-8859-1): each byte is the code point of the same value
+/// Decodes Latin-1 (ISO-8859-1) bytes to text: each byte is the code point of the same value.
 pub fn decodeLatin1(b: &Array[u8]) String {
   var out = String.withCapacity(b.len + b.len / 2usize);
   var i = 0usize;
@@ -256,7 +302,9 @@ pub fn decodeLatin1(b: &Array[u8]) String {
   out
 }
 
-// Windows-1252, per the WHATWG index (see the CHOICES above)
+/// Decodes Windows-1252 bytes to text, per the WHATWG index.
+///
+/// The five bytes Microsoft leaves undefined decode to the C1 controls of the same value.
 pub fn decodeWindows1252(b: &Array[u8]) String {
   var out = String.withCapacity(b.len + b.len / 2usize);
   var i = 0usize;
@@ -290,12 +338,13 @@ fn encode16(s: &str, big: bool, bom: bool) List[u8] {
   out
 }
 
-// The text as UTF-16 little-endian bytes; 'bom' puts the mark FF FE first
+/// Encodes text as UTF-16 little-endian bytes; `bom` puts the mark FF FE first.
 pub fn encodeUtf16Le(s: &str, bom: bool) List[u8] { encode16(s, false, bom) }
 
+/// Encodes text as UTF-16 big-endian bytes; `bom` puts the mark FE FF first.
 pub fn encodeUtf16Be(s: &str, bom: bool) List[u8] { encode16(s, true, bom) }
 
-// The text as Latin-1 bytes; a char above U+00FF is refused, at its byte offset in 's'
+/// Encodes text as Latin-1 bytes; a char above U+00FF is refused, at its byte offset in `s`.
 pub fn encodeLatin1(s: &str) Result[List[u8], CodecError] {
   var out = List[u8].withCapacity(s.len());
   each ci in s.charIndices() {
@@ -306,8 +355,7 @@ pub fn encodeLatin1(s: &str) Result[List[u8], CodecError] {
   Ok[List[u8], CodecError](out)
 }
 
-// The text as Windows-1252 bytes; a char the encoding does not hold is refused,
-// at its byte offset in 's'
+/// Encodes text as Windows-1252 bytes; a char the encoding does not hold is refused, at its byte offset in `s`.
 pub fn encodeWindows1252(s: &str) Result[List[u8], CodecError] {
   var out = List[u8].withCapacity(s.len());
   each ci in s.charIndices() {

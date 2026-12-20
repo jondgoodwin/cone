@@ -1,0 +1,46 @@
+// Eight threads each make 100,000 updates to one counter, one gauge and one
+// histogram: the totals are exact, since no update is lost.
+
+mod threads;
+
+import testing use *;
+import thread;
+import collections use List;
+import sync use Arc;
+import metrics use Counter, Gauge, Histogram;
+
+struct Bundle {
+  c: Arc[imm, Counter];
+  g: Arc[imm, Gauge];
+  h: Arc[imm, Histogram];
+}
+
+fn work(b: Bundle) u64 {
+  let c = b.c; let g = b.g; let h = b.h;
+  var i = 0u64;
+  while i < 100000u64 {
+    c.inc();
+    g.add(2i64);
+    g.dec();
+    h.observe(0.5);
+    i = i + 1u64;
+  }
+  i
+}
+
+fn main() i32 {
+  let c = Arc[imm, Counter](Counter.make());
+  let g = Arc[imm, Gauge](Gauge.make());
+  let bounds = [1.0, 2.0];
+  let h = Arc[imm, Histogram](Histogram.make(&bounds).expect("bounds"));
+  var ts = List[thread.Thread[u64]]();
+  var k = 0usize;
+  while k < 8usize { ts.push(thread.start(Bundle(c: c, g: g, h: h), &work)); k = k + 1usize; }
+  while ts.len() > 0usize { ts.remove(0usize).join(); }
+  expectUInt(c.value(), 800000u64, "counter sum");
+  expectInt(g.value(), 800000i64, "gauge sum");
+  expectUInt(h.count(), 800000u64, "histogram count");
+  expectUInt(h.bucket(0usize), 800000u64, "first bucket");
+  expectFloat(h.sum(), 400000.0, 0.001, "histogram sum");
+  done()
+}

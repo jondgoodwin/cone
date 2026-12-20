@@ -1,3 +1,60 @@
+//! Cloth, ropes, chains and inflated envelopes, by extended position based dynamics (XPBD).
+//!
+//! Uses in a scene: a flag in the wind, a hot-air balloon's envelope and its cables, curtains, a rope bridge, a lantern swinging on a chain, a cloak. A program reaches the package with `import xpbdsoftbody`.
+//!
+//! Every soft body is a [`SoftBody`]: particles with a position, velocity and mass, and the constraints between them. A constraint has a compliance, the inverse of a stiffness (0 is rigid), so a stiffness does not change with the step or the iteration count. A step is cut into many small substeps that solve every constraint once, rather than one big step solved many times.
+//!
+//! The parts, and how they fit:
+//!
+//! - Make a body with a generator: [`clothGrid`] for a rectangle of cloth, [`fromMesh`] for cloth from a mesh, [`rope`], [`ropeBetween`] and [`chain`] for lines of particles, [`pressureBody`] for an envelope held at a volume. A [`Fabric`] says what cloth is made of ([`Fabric.light`], [`Fabric.heavy`]).
+//! - Hold particles with [`SoftBody.pin`], carry them with a moving frame (the anchor frame, see [`Anchor`]), or tie them to a rigid body ([`BodyAnchor`], with a [`Coupled`] the program refreshes from its own rigid world).
+//! - Give it a world: [`Collider`]s (sphere, capsule, box, plane), a [`Heightfield`] ground, a wind vector each step or a lattice of wind velocities, and optionally self collision.
+//! - Step it with [`SoftBody.step`], or [`SoftBody.stepPool`] with a [`Workers`] pool that shares the constraint batches among threads, or in pieces ([`SoftBody.beginSteps`], [`SoftBody.nextSubstep`], [`SoftBody.endSteps`]) when the program does something between substeps.
+//! - Read the particles' `pos`, or write them as a mesh with [`writeMesh`] and [`writeTube`].
+//! - A constraint with a `breakForce` gives way, and a [`BreakEvent`] says which.
+//!
+//! Conventions are geomath's: right-handed, y up, metres, kilograms, seconds, `f32`. A cloth's front is the side its triangles run counterclockwise from.
+//!
+//! Settings that matter are `SoftBody`'s fields: `substeps` (10 by default), `iterations` (1; a pressure body wants 2 or 3), `strainLimit` (a hard cap on stretch, for a cloth or rope that must not stretch), `damping`, `friction`, `thickness`, the wind coefficients and `selfCollide`.
+//!
+//! Only particles collide with shapes: a triangle may pass a shape between its particles, and the thickness is the margin. Self collision is particle against particle and only on request. The solver runs on the CPU, because the rigid body coupling needs the particles every substep.
+//!
+//! ```cone
+//! mod flagpole;
+//! import stdio use *;
+//! import geomath use *;
+//! import xpbdsoftbody use *;
+//!
+//! fn main() i32 {
+//!   // A flag 1.2 m long and 0.8 m tall, its left edge pinned to a pole
+//!   var flag = clothGrid(Vec3(0., 0.8, 0.), Vec3(1.2, 0., 0.), Vec3(0., -0.8, 0.), 16u32, 10u32, &Fabric.light());
+//!   var j = 0u32;
+//!   while j <= 10u32 {
+//!     flag.pin(j * 17u32);
+//!     j = j + 1u32;
+//!   }
+//!
+//!   // A second of wind along the flag, in sixtieths of a second
+//!   var s = 0;
+//!   while s < 60 {
+//!     flag.step(1. / 60., Vec3(6., 0., 1.));
+//!     s = s + 1;
+//!   }
+//!   let tip = *flag.pos[16usize];
+//!   print <- "particles: "; print <- flag.particleCount();
+//!   print <- ", free corner: "; print <- tip.x; print <- "\n";
+//!   0i32
+//! }
+//! ```
+
+mod xpbdsoftbody;
+
+import libc;
+import thread;
+import collections use *;
+import geomath use *;
+import mesh use Mesh;
+
 // The xpbdsoftbody package: cloth, ropes, chains and inflated envelopes by
 // extended position based dynamics (XPBD). A program reaches it with
 // 'import xpbdsoftbody'.
@@ -58,11 +115,3 @@
 // rope; self collision is particle against particle and only on request; no
 // SIMD, and a GPU path is not built (the rigid body coupling needs the
 // particles on the CPU every substep).
-
-mod xpbdsoftbody;
-
-import libc;
-import thread;
-import collections use *;
-import geomath use *;
-import mesh use Mesh;

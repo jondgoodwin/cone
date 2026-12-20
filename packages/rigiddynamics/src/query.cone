@@ -11,14 +11,24 @@
 // another's layer), not the 'exclude' body (a character's own), and sensors
 // only if 'sensors' is set.
 
+/// Says which bodies a query counts.
+///
+/// A body counts if one of its layer bits is in `mask`, it is not the `exclude` body (a character's own, say), and it is not a sensor unless `sensors` is set. Build one with [`QueryFilter.all`] or [`QueryFilter.layers`] and refine it with [`QueryFilter.without`] and [`QueryFilter.withSensors`].
 pub struct QueryFilter {
+  /// The layers that count, as bits.
   pub mask: u32;
+  /// The body that does not count, or [`BodyId.none`] to count them all.
   pub exclude: BodyId;
+  /// Whether sensor bodies count.
   pub sensors: bool;
 
+  /// Returns a filter that counts every body on any layer except sensors.
   pub fn all() QueryFilter { QueryFilter(0xffffffffu32, BodyId.none(), false) }
+  /// Returns a filter that counts the bodies on the layers in `mask`, except sensors.
   pub fn layers(mask: u32) QueryFilter { QueryFilter(mask, BodyId.none(), false) }
+  /// Returns this filter with the body `id` left out.
   pub fn without(self: &, id: BodyId) QueryFilter { QueryFilter(mask, id, sensors) }
+  /// Returns this filter with sensor bodies counted.
   pub fn withSensors(self: &) QueryFilter { QueryFilter(mask, exclude, true) }
 }
 
@@ -26,22 +36,33 @@ fn accepts(f: &QueryFilter, b: &Body, id: BodyId) bool {
   !id.isNone() && id != f.exclude && (f.sensors || !b.sensor) && (b.layer & f.mask) != 0u32
 }
 
+/// The answer to a ray cast: the nearest body hit, and where.
 pub struct WorldRayHit {
+  /// Whether the ray hit a body.
   pub hit: bool;
+  /// The body that was hit, or [`BodyId.none`] if none was.
   pub body: BodyId;
-  pub t: f32;          // in multiples of the direction
+  /// How far along the ray the hit is, in multiples of its direction vector.
+  pub t: f32;
+  /// The point of the hit, in the world.
   pub point: Vec3;
-  pub normal: Vec3;     // out of the body
-  pub part: u32;        // compound part
-  pub sub: u32;         // mesh triangle, else NoSub
+  /// The surface normal at the hit, pointing out of the body.
+  pub normal: Vec3;
+  /// The part of the body's compound shape that was hit.
+  pub part: u32;
+  /// The triangle of a mesh that was hit, or `NoSub` if the shape has none.
+  pub sub: u32;
 }
 
+/// Returns a [`WorldRayHit`] that hit nothing.
 pub fn noWorldRay() WorldRayHit { WorldRayHit(false, BodyId.none(), bigNumber, zero3(), Vec3(0., 1., 0.), 0u32, NoSub) }
 
-// The nearest body the ray (origin, dir) hits within maxT
-pub fn worldRayCast(w: &mut World, origin: Vec3, dir: Vec3, maxT: f32, f: QueryFilter) WorldRayHit {
+/// Returns the nearest body that the ray from `origin` along `dir` hits within `maxT`, among the bodies `f` counts.
+///
+/// Sleeping bodies are hit too. [`World.castRay`] is the same call as a method.
+pub fn worldRayCast(w: &uni World, origin: Vec3, dir: Vec3, maxT: f32, f: QueryFilter) WorldRayHit {
   var ids = List[u32]();
-  w.bp.queryRay(origin, dir, maxT, f.mask, &mut ids);
+  w.bp.queryRay(origin, dir, maxT, f.mask, &uni ids);
   var best = noWorldRay();
   var k = 0usize;
   while k < ids.len() {
@@ -60,23 +81,32 @@ pub fn worldRayCast(w: &mut World, origin: Vec3, dir: Vec3, maxT: f32, f: QueryF
   best
 }
 
+/// The answer to a shape cast: the first body the shape meets, and where.
 pub struct WorldCastHit {
+  /// Whether the shape met a body.
   pub hit: bool;
+  /// The body that was met, or [`BodyId.none`] if none was.
   pub body: BodyId;
-  pub fraction: f32;   // of the displacement
-  pub normal: Vec3;     // at the hit, from the cast shape to the body
-  pub pointA: Vec3;     // on the cast shape
-  pub pointB: Vec3;     // on the body
+  /// How far along the displacement the shape got before the hit, from 0 to 1.
+  pub fraction: f32;
+  /// The contact normal at the hit, pointing from the cast shape to the body.
+  pub normal: Vec3;
+  /// The point of contact on the cast shape.
+  pub pointA: Vec3;
+  /// The point of contact on the body.
+  pub pointB: Vec3;
 }
 
+/// Returns a [`WorldCastHit`] that met nothing.
 pub fn noWorldCast() WorldCastHit { WorldCastHit(false, BodyId.none(), 1., Vec3(0., 1., 0.), zero3(), zero3()) }
 
-// Sweep a shape along disp (translation only) and report the first body it meets. A body the
-// shape already touches at the start (within 0.1 mm) counts only if the sweep goes into it.
-pub fn worldShapeCast(w: &mut World, shape: &Shape, xf: Rigid, disp: Vec3, f: QueryFilter) WorldCastHit {
+/// Sweeps `shape`, placed by `xf`, along `disp` without turning it and returns the first body it meets.
+///
+/// A body the shape already touches at the start, within 0.1 mm, counts only if the sweep goes into it. [`World.castShape`] is the same call as a method.
+pub fn worldShapeCast(w: &uni World, shape: &Shape, xf: Rigid, disp: Vec3, f: QueryFilter) WorldCastHit {
   let swept = shape.bounds(xf).union(shape.bounds(Rigid(xf.pos + disp, xf.rot)));
   var ids = List[u32]();
-  w.bp.queryBox(swept, f.mask, &mut ids);
+  w.bp.queryBox(swept, f.mask, &uni ids);
   var best = noWorldCast();
   var k = 0usize;
   while k < ids.len() {
@@ -97,11 +127,13 @@ pub fn worldShapeCast(w: &mut World, shape: &Shape, xf: Rigid, disp: Vec3, f: Qu
   best
 }
 
-// Every body the shape (placed by xf) overlaps, by id, ascending
-pub fn worldOverlap(w: &mut World, shape: &Shape, xf: Rigid, f: QueryFilter, out: &mut List[BodyId]) {
+/// Fills `out` with the ids of the bodies that `shape`, placed by `xf`, overlaps, in ascending order.
+///
+/// [`World.overlapShape`] is the same call as a method.
+pub fn worldOverlap(w: &uni World, shape: &Shape, xf: Rigid, f: QueryFilter, out: &uni List[BodyId]) {
   out.clear();
   var ids = List[u32]();
-  w.bp.queryBox(shape.bounds(xf), f.mask, &mut ids);
+  w.bp.queryBox(shape.bounds(xf), f.mask, &uni ids);
   var k = 0usize;
   while k < ids.len() {
     let cell = *ids[k];
@@ -115,17 +147,21 @@ pub fn worldOverlap(w: &mut World, shape: &Shape, xf: Rigid, f: QueryFilter, out
   }
 }
 
-// A contact between a probe shape and a body: the manifold, its normal from the probe to the body
+/// A contact between a probe shape and a body.
 pub struct BodyManifold {
+  /// The body the probe touches.
   pub body: BodyId;
+  /// The manifold of the contact, its normal pointing from the probe to the body.
   pub m: Manifold;
 }
 
-// The manifolds of a probe shape against the world, with 'margin' of room (negative depth within it)
-pub fn worldContacts(w: &mut World, shape: &Shape, xf: Rigid, margin: f32, f: QueryFilter, out: &mut List[BodyManifold]) {
+/// Fills `out` with the contacts of `shape`, placed by `xf`, against the bodies `f` counts.
+///
+/// `margin` is the room allowed around the shape: a contact within it has a negative depth.
+pub fn worldContacts(w: &uni World, shape: &Shape, xf: Rigid, margin: f32, f: QueryFilter, out: &uni List[BodyManifold]) {
   out.clear();
   var ids = List[u32]();
-  w.bp.queryBox(shape.bounds(xf).expand(margin), f.mask, &mut ids);
+  w.bp.queryBox(shape.bounds(xf).expand(margin), f.mask, &uni ids);
   var ms = List[Manifold]();
   var k = 0usize;
   while k < ids.len() {
@@ -135,7 +171,7 @@ pub fn worldContacts(w: &mut World, shape: &Shape, xf: Rigid, margin: f32, f: Qu
     if accepts(&f, b, id) {
       let bxf = Rigid(b.pos - b.rot * b.comLocal, b.rot);
       ms.clear();
-      collide(shape, xf, &w.shapes[usize.from(b.shape)], bxf, margin, &mut ms);
+      collide(shape, xf, &w.shapes[usize.from(b.shape)], bxf, margin, &uni ms);
       var m = 0usize;
       while m < ms.len() {
         if ms[m].count > 0usize { out.push(BodyManifold(id, *ms[m])); }

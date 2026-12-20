@@ -417,19 +417,22 @@ fn xflOf(level: i32) u8 {
   0u8
 }
 
-// Everything about a stream being deflated. Make one with 'make', 'feed' it,
-// 'finish' it when the input is over, 'pull' the output.
-//
-//   mut def = deflate.Deflater.make(deflate.Format.Gzip, 2);
-//   mut out = IoBuf(65536usize);
-//   def.feed(chunk);                         // any size, split anywhere
-//   while true {
-//     out.clear();
-//     imm s = def.pull(&mut out);            // at most the buffer's room at a time
-//     ... write out.view() ...
-//     if s != deflate.Status.MoreOutput { break; }
-//   }
-//   // NeedInput: feed the next chunk, or def.finish() and pull until Done
+/// A deflater: compresses input fed in pieces of any size into a raw DEFLATE, zlib or gzip stream.
+///
+/// Make one with `make`, `feed` it, `finish` it when the input is over, `pull` the output:
+///
+/// ```cone
+/// var def = deflate.Deflater.make(deflate.Format.Gzip, 2);
+/// var out = IoBuf(65536usize);
+/// def.feed(chunk);                         // any size, split anywhere
+/// while true {
+///   out.clear();
+///   let s = def.pull(&uni out);            // at most the buffer's room at a time
+///   // ... write out.view() ...
+///   if s != deflate.Status.MoreOutput { break; }
+/// }
+/// // NeedInput: feed the next chunk, or def.finish() and pull until Done
+/// ```
 pub struct Deflater {
   format: Format;
   level: i32;
@@ -472,21 +475,25 @@ pub struct Deflater {
   gz: GzipHeader;
   outTotal: u64;
 
-  // A deflater for 'format' at 'level' (0 stored; 1 fixed Huffman and the
-  // fewest candidates; 2 to 9 dynamic Huffman and more candidates the higher;
-  // a negative level is the default, 6, and above 9 is 9). A gzip stream gets
-  // a plain header (no time, no name, system 255) unless 'setGzipHeader' is
-  // called before the first 'feed'.
+  /// A deflater for `format` at `level` (0 stored; 1 fixed Huffman and the
+  /// fewest candidates; 2 to 9 dynamic Huffman and more candidates the higher;
+  /// a negative level is the default, 6, and above 9 is 9).
+  ///
+  /// A gzip stream gets
+  /// a plain header (no time, no name, system 255) unless `setGzipHeader` is
+  /// called before the first `feed`.
   pub fn make(format: Format, level: i32) Deflater {
     Deflater.makeWindow(format, level, 15u32)
   }
 
-  // The same with a window of 1 << windowBits bytes: 9 to 15 (a number outside is brought into that range). The
-  // match finder looks back no farther than the window, and its two tables (4 and 2 bytes per entry) take its
-  // size, so 9 bits costs 3 KiB of tables where 15 costs 192 KiB; the input buffer kept for matching shrinks too.
-  // A zlib header says the window in its CINFO field. The output of a smaller window is larger, and any inflater
-  // reads it (a window under 32 KiB is within every inflater's). 'make' is 'makeWindow(format, level, 15)', its
-  // bytes unchanged.
+  /// The same with a window of 1 << windowBits bytes: 9 to 15 (a number outside is brought into that range).
+  ///
+  /// The
+  /// match finder looks back no farther than the window, and its two tables (4 and 2 bytes per entry) take its
+  /// size, so 9 bits costs 3 KiB of tables where 15 costs 192 KiB; the input buffer kept for matching shrinks too.
+  /// A zlib header says the window in its CINFO field. The output of a smaller window is larger, and any inflater
+  /// reads it (a window under 32 KiB is within every inflater's). `make` is `makeWindow(format, level, 15)`, its
+  /// bytes unchanged.
   pub fn makeWindow(format: Format, level: i32, windowBits: u32) Deflater {
     let lv = levelOf(level);
     let wb = if windowBits < 9u32 {9u32} else if windowBits > 15u32 {15u32} else {windowBits};
@@ -509,16 +516,16 @@ pub struct Deflater {
       Adler32.start(), table, 0u32, 0u64, gz, 0u64)
   }
 
-  // The gzip header to write (ignored for the other formats); call it
-  // before the first 'feed' or 'pull'
+  /// The gzip header to write (ignored for the other formats); call it
+  /// before the first `feed` or `pull`
   pub fn setGzipHeader(self: &uni, h: &GzipHeader) {
     if !started { gz = h.clone(); }
   }
 
-  // Appends input. It is copied, so the caller's bytes are its own again at
-  // once. Feed in pieces of any size; pull until NeedInput before feeding the
-  // next, or the input piles up. Bytes fed after 'finish' are ignored.
-  pub fn feed(self: &mut, chunk: &Array[u8]) {
+  /// Appends input. It is copied, so the caller's bytes are its own again at
+  /// once. Feed in pieces of any size; pull until NeedInput before feeding the
+  /// next, or the input piles up. Bytes fed after `finish` are ignored.
+  pub fn feed(self: &uni, chunk: &Array[u8]) {
     if finishing || failed { return; }
     if format == Format.Zlib { adler.update(chunk, 0usize, chunk.len); }
     else if format == Format.Gzip { crcv = crc.update(crcv, chunk, 0usize, chunk.len); }
@@ -526,33 +533,36 @@ pub struct Deflater {
     buf.appendSlice(chunk);
   }
 
-  // Says that no more input will come; the stream is then completed by
-  // pulling until Done
-  pub fn finish(self: &mut) { finishing = true; }
+  /// Says that no more input will come; the stream is then completed by
+  /// pulling until Done
+  pub fn finish(self: &uni) { finishing = true; }
 
-  // The Transform's 'failure': None, unless the buffer pool refused a block of
-  // output (TooLarge), after which a pull answers Failed
+  /// The Transform's `failure`: None, unless the buffer pool refused a block of
+  /// output (TooLarge), after which a pull answers Failed
   pub fn failure(self: &) Option[AnyError] {
     if failed { Some[AnyError](AnyError.from(err.clone())) } else { None[AnyError] }
   }
 
-  // Bytes of input fed so far
+  /// Bytes of input fed so far
   pub fn totalIn(self: &) u64 { inTotal }
 
-  // Bytes of output delivered so far
+  /// Bytes of output delivered so far
   pub fn totalOut(self: &) u64 { outTotal }
 
-  // Whether the stream is complete and every byte of it delivered
+  /// Whether the stream is complete and every byte of it delivered
   pub fn isDone(self: &) bool { done && bw.out.isEmpty() }
 
-  // Appends compressed bytes into the buffer's spare room (the Transform of
-  // package streams), at most 'out.room()' of them, and answers what it waits
-  // for: NeedInput (all input used; feed more or 'finish'), MoreOutput (more
-  // is ready; pull again) or Done. The output of a block comes whole when the
-  // block is full, so the compressed bytes lag the input by up to 32768
-  // tokens; the room bounds what one pull hands over, not what the deflater
-  // holds.
-  pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
+  /// Appends compressed bytes into the buffer's spare room (the Transform of
+  /// package streams), at most `out.room()` of them, and answers what it waits
+  /// for: NeedInput (all input used; feed more or `finish`), MoreOutput (more
+  /// is ready; pull again), Done, or Failed (the buffer pool refused a block of
+  /// output; `failure` says why).
+  ///
+  /// The output of a block comes whole when the
+  /// block is full, so the compressed bytes lag the input by up to 32768
+  /// tokens; the room bounds what one pull hands over, not what the deflater
+  /// holds.
+  pub fn pullBuf overload pull(self: &uni, out: &uni IoBuf) Status {
     let room = out.room();
     let n = self.ready(room);
     if failed { return Status.Failed; }
@@ -570,7 +580,7 @@ pub struct Deflater {
 
   // Works until 'max' bytes of output are waiting or the data runs out: how
   // many are waiting to be handed over, at most 'max'
-  fn ready(self: &mut, max: usize) usize {
+  fn ready(self: &uni, max: usize) usize {
     self.begin();
     while bw.out.len() < max && !done && !failed {
       if !self.step() { break; }
@@ -584,7 +594,7 @@ pub struct Deflater {
   // for: what the pull answers. With the room used up to the last byte it
   // cannot tell whether the matcher has more to write, since it works only as
   // far as the room asks, so it says MoreOutput and the next pull finds out
-  fn delivered(self: &mut, n: usize, max: usize) Status {
+  fn delivered(self: &uni, n: usize, max: usize) Status {
     outTotal = outTotal + u64.from(n);
     if !bw.out.isEmpty() { return Status.MoreOutput; }
     if done { self.release(); return Status.Done; }
@@ -595,7 +605,7 @@ pub struct Deflater {
   }
 
   // The format's header, once
-  fn begin(self: &mut) {
+  fn begin(self: &uni) {
     if started { return; }
     started = true;
     var head = List[u8]();

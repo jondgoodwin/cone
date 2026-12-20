@@ -1,116 +1,131 @@
-// The format package: options for one number in a text, and columns, as small typed values
-// that are themselves writable. None of them is visible without an import
-// (they are words people want for their own names); each is used as
-// 'format.fixed(price, 2)' or brought in by name with 'import format use fixed'.
+//! Options for one number in a text, and columns, as small typed values that are themselves writable.
+//!
+//! None of the names is visible without an import (they are words people want for their own names).
+//! Use each as `format.fixed(price, 2)`, or bring it in by name with `import format use fixed`.
+//!
+//! A wrapper is a value of a few bytes: the number and the option. Nothing is computed, nor any memory
+//! taken, until a writer writes it, and a program that never calls these carries none of this. Each
+//! wrapper has a `toText` and a `toDebug`, which write the same text, so a debug sink keeps the option
+//! asked for (as `toText(x)` and `toDebug(x)` do, core's wrappers of the two forms).
+//!
+//! ```cone
+//! mod report;
+//! import collections use String;
+//! import format;
+//!
+//! fn main() {
+//!   var s = String();
+//!   s <- "total ", format.fixed(19.99, 1), "  id ", format.hex(255u8);
+//!   // "total 20.0  id ff"
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! Integers (of any integer type):
+//!
+//! - `hex(x)`, `oct(x)`, `bin(x)`: the digits of x in base 16, 8 or 2, lower case, no prefix and no
+//!   padding. A negative x writes its two's complement at its type's width: `hex(-1i8)` is "ff",
+//!   `hex(-1i32)` is "ffffffff". Zero is "0".
+//! - `signed(x)`: x in decimal with its sign always shown: "+5", "-5", "+0".
+//!
+//! Floats (an f32 is widened to the f64 of the same value, which is exact):
+//!
+//! - `fixed(x, n)`: n places after the mark: `fixed(2.5, 0)` is "2", `fixed(3.14159, 2)` is "3.14".
+//! - `digits(x, n)`: n significant digits (at least 1), in the fixed form when the decimal exponent X
+//!   of the first digit is from -4 to n-1, else in the exponent form: `digits(1234.5, 6)` is "1234.50",
+//!   `digits(1234.5, 2)` is "1.2e+03". It is C's `%g` with its zeros kept.
+//! - `sci(x, n)`: the exponent form with n places after the mark: `sci(1234.5, 2)` is "1.23e+03",
+//!   `sci(x, 0)` is "1e+03". The exponent has a sign and at least two digits, as core's default float
+//!   form writes it.
+//!
+//! Columns (of any value that has a `toText`: text, a number, `hex(..)`, a type of your own):
+//!
+//! - `pad(x, width)`, `pad(x, width, align)`, `pad(x, width, align, fill)`: x in a field `width`
+//!   columns wide, short text filled out on the right (`Align.left`, the default), on the left
+//!   (`Align.right`) or both sides (`Align.center`; an odd extra column goes after), with the char
+//!   `fill` (a space by default). `pad` never truncates: text wider than the field is written whole.
+//! - `truncate(x, n)`: the first n columns of x's text, whole chars only: a wide char that would
+//!   straddle column n is left out.
+//!
+//! Text wrappers (of any value that has a `toText`; they nest inside `pad` and each other):
+//!
+//! - `quoted(x)`: x's text in double quotes, escaped as a string's debug form is (`"`, `\`, `\n`,
+//!   `\r`, `\t`, other control bytes as `\xHH`): `quoted(12)` is "12" in quotes.
+//! - `join(&items, sep)`: the items of anything iterable, each as its text, with the `&str` `sep`
+//!   between.
+//! - `grouped(x)`, `grouped(x, sep, size)`: x's text with the decimal digits of its integer part
+//!   grouped: 1,234,567.
+//!
+//! Hex bytes: `hexBytes(b)` writes a byte array as hex text and `parseHexBytes(s)` reads it back.
+//!
+//! Styles (color on a terminal, nothing anywhere else): `plain`, `red`, `green`, `yellow`, `blue`,
+//! `magenta`, `cyan`, `white`, `black`, `bold`, `dim` and `underline`, values of type [`Style`].
+//!
+//! # Rounding
+//!
+//! The value written is the float's exact decimal value rounded to the places asked for,
+//! round-half-even: an exact tie (`fixed(0.125, 2)`, `fixed(2.5, 0)`) goes to the even last digit,
+//! anything else to the nearer. It is done on the exact decimal digits of the float, never by scaling
+//! in floating point, so it is right at any n. That is why `fixed(1.005, 2)` is "1.00": the f64
+//! nearest 1.005 is 1.00499999999999989... The sign of a negative number is kept, a negative zero too,
+//! and a negative that rounds to zero ("-0.00"), as C's printf does. NaN is "nan", and an infinity
+//! "inf" or "-inf", as the default form writes them, whatever the option.
+//!
+//! # Columns
+//!
+//! Widths are columns (`unicode.width`), summed per code point: a wide East Asian char is 2, a
+//! combining mark, joiner or control 0, the rest 1. It is per code point, not per grapheme cluster, so a
+//! joined emoji (several code points) or a flag (two) is over-counted, as terminals disagree on them
+//! anyway. The item is written once into a scratch String, measured, then copied, so `pad` and
+//! `truncate` allocate once per call; the width table is carried only by a program that uses them.
+//! Each takes x by value: `pad("ab", 5)`, `pad(hex(n), 8, Align.right, '0')`, or `pad(&v, 6)` (a
+//! reference to a value that has a `toText`) for a value you keep.
+//!
+//! `join` writes straight out, with no scratch String, and walks the items again for each write, so it
+//! takes a borrow of a list, not a one-shot generator. An item that writes nothing keeps its
+//! separators. Its debug form writes each item's debug form, the same separator, no brackets:
+//! `debug(join(&names, ", "))` is "a", "b".
+//!
+//! `quoted` always quotes; `csv.field` quotes only when needed, and doubles the quote.
+//!
+//! `grouped` leaves a leading sign and everything after the digits (a fraction, an exponent) alone, so
+//! `grouped(fixed(1234.5, 2))` is 1,234.50. It is for decimal text only: a hex or bin item is not
+//! grouped sensibly. With no `sep` or `size` the writer's locale says (the locale package: ',' and 3
+//! for invariant and en, '.' and 3 for de, and a '.' that follows the digits becomes the locale's
+//! decimal mark); given one, it is used as written, in any locale. Wrap `pad` outside it:
+//! `pad(grouped(n), 12, Align.right)`.
+//!
+//! # Locale
+//!
+//! `fixed`, `digits` and `sci` write the writer's locale's decimal mark (',' in de) and `grouped` its
+//! marks, because a caller who asked for them asked for a locale's text. A plain number (`<-` of a
+//! float) never changes, and nor does any debug form: those stay machine-readable. A writer's locale
+//! is its maker's to choose (`locale.set`); every new writer is invariant, so nothing here differs
+//! until one does. `pad`, `truncate`, `quoted` and `grouped` carry the writer's locale into the item
+//! they write.
+//!
+//! # Styles
+//!
+//! A style is sent with `<-` like anything else: `out <- red, "failed", plain, "\n"`. `bold + red`
+//! combines (the right's color wins), `red.on(white)` adds a background (white's color); `plain` is
+//! the reset.
+//!
+//! A style writes its escape (`ESC [ 1;31 m`) only when the writer's color is on: `out.colorOn()`,
+//! which only a record the console made for a terminal has (`print` and `eprint`, when standard
+//! output or error is a terminal that takes color: TERM set and not dumb on POSIX, virtual-terminal
+//! mode switched on in Windows, and NO_COLOR unset or empty). Every other writer, a String included,
+//! has it off, so a style writes nothing there and a program may style freely. A style stays set until
+//! the next one (`red, "a", "b"` is red for both): the record that wrote any style ends with a reset,
+//! so a forgotten `plain` never leaks into the shell. A program's own sink may turn it on with
+//! `out.setColor(true)`. Colors only, for now: no 256-color or RGB form.
 //
-//   mod report;
-//   import collections use String;
-//   import format;
-//
-//   fn main() {
-//     var s = String();
-//     s <- "total ", format.fixed(19.99, 1), "  id ", format.hex(255u8);
-//     // 'total 20.0  id ff'
-//   }
-//
-// A wrapper is a value of a few bytes: the number and the option. Nothing is
-// computed, nor any memory taken, until a writer writes it, and a program that
-// never calls these carries none of this. Each wrapper has a 'toText' and a
-// 'toDebug', which write the same text, so a debug sink keeps the option asked
-// for (as 'toText(x)' and 'toDebug(x)' do, core's wrappers of the two forms).
-//
-//   INTEGERS (of any integer type)
-//     hex(x)  oct(x)  bin(x)   the digits of x in base 16, 8 or 2, lower case, no prefix
-//                              and no padding. A negative x writes its two's
-//                              complement at its type's width: hex(-1i8) is "ff",
-//                              hex(-1i32) is "ffffffff". Zero is "0".
-//     signed(x)                x in decimal with its sign always shown: "+5", "-5", "+0"
-//
-//   FLOATS (an f32 is widened to the f64 of the same value, which is exact)
-//     fixed(x, n)    n places after the mark: fixed(2.5, 0) "2", fixed(3.14159, 2) "3.14"
-//     digits(x, n)   n significant digits (at least 1), in the fixed form when
-//                    the decimal exponent X of the first digit is from -4 to n-1,
-//                    else in the exponent form: digits(1234.5, 6) "1234.50",
-//                    digits(1234.5, 2) "1.2e+03". C's '%g' with its zeros kept
-//     sci(x, n)      the exponent form with n places after the mark: sci(1234.5, 2)
-//                    "1.23e+03", sci(x, 0) "1e+03". The exponent has a sign and at
-//                    least two digits, as core's default float form writes it
-//
-//   THE RULE. The value written is the float's exact decimal value rounded to
-//   the places asked for, round-half-even: an exact tie (fixed(0.125, 2),
-//   fixed(2.5, 0)) goes to the even last digit, anything else to the nearer.
-//   It is done on the exact decimal digits of the float (a float is a whole
-//   number over a power of two, so its decimal expansion is finite), never by
-//   scaling in floating point, so it is right at any n. That is why
-//   fixed(1.005, 2) is "1.00": the f64 nearest 1.005 is 1.00499999999999989...
-//   The sign of a negative number is kept, a negative zero too, and a negative
-//   that rounds to zero ("-0.00"), as C's printf does. NaN is "nan", and an
-//   infinity "inf" or "-inf", as the default form writes them, whatever the option.
-//
-//   COLUMNS (of any value that has a 'toText': text, a number, hex(..), a type of your own)
-//     pad(x, width)               x in a field 'width' columns wide, short text filled out on the
-//     pad(x, width, align)        right (Align.left, the default), on the left (Align.right) or both
-//     pad(x, width, align, fill)  sides (Align.center; an odd extra column goes after), with the
-//                                 char 'fill' (a space by default). pad never truncates: text wider
-//                                 than the field is written whole.
-//     truncate(x, n)              the first n columns of x's text, whole chars only: a wide char that
-//                                 would straddle column n is left out
-//     Widths are columns (unicode.width), summed per code point: a wide East Asian char is 2, a
-//     combining mark, joiner or control 0, the rest 1. Per code point, not per grapheme cluster, so a
-//     joined emoji (several code points) or a flag (two) is over-counted, as terminals disagree on
-//     them anyway. The item is written once into a scratch String, measured, then copied, so pad and
-//     truncate allocate; the width table is carried only by a program that uses
-//     them. Each takes x by value: pad("ab", 5), pad(hex(n), 8, Align.right, '0'), pad(&v, 6)
-//     (a reference to a value that has a toText) for a value you keep.
-//
-//   TEXT WRAPPERS (of any value that has a 'toText'; they nest inside pad and each other)
-//     quoted(x)                   x's text in double quotes, escaped as a string's debug form is
-//                                 (", \, \n, \r, \t, other control bytes as \xHH): quoted(12) is "12".
-//                                 Always quotes; csv.field quotes only when needed, and doubles the quote.
-//     join(&items, sep)           the items of anything iterable, each as its text, with the &str
-//                                 'sep' between (none before the first or after the last; an item
-//                                 that writes nothing keeps its separators). It writes straight
-//                                 out, no scratch String, and walks the items again for each write,
-//                                 so it takes a borrow of a list, not a one-shot generator. Its
-//                                 debug form writes each item's debug form, the same separator, no
-//                                 brackets: debug(join(&names, ", ")) is "a", "b".
-//     grouped(x)                  x's text with the decimal digits of its integer part grouped:
-//     grouped(x, sep, size)       1,234,567. A leading sign and everything after the digits (a
-//                                 fraction, an exponent) is left alone, so grouped(fixed(1234.5, 2))
-//                                 is 1,234.50. Decimal text only: a hex or bin item is not
-//                                 grouped sensibly. With no sep or size the writer's locale says
-//                                 (the locale package: ',' and 3 for invariant and en, '.' and 3
-//                                 for de, and a '.' that follows the digits becomes the locale's
-//                                 decimal mark); given one, it is used as written, in any locale.
-//                                 Wrap pad outside it: pad(grouped(n), 12, Align.right).
-//
-//   LOCALE. fixed, digits and sci write the writer's locale's decimal mark (',' in de) and grouped
-//   its marks, because a caller who asked for them asked for a locale's text. A plain number
-//   ('<-' of a float) never changes, and nor does any debug form: those stay machine-readable.
-//   A writer's locale is its maker's to choose (locale.set); every new writer is invariant, so
-//   nothing here differs from before until one does. pad, truncate, quoted and grouped carry
-//   the writer's locale into the item they write.
-//
-//   STYLES (color on a terminal, nothing anywhere else)
-//     plain  red  green  yellow  blue  magenta  cyan  white  black  bold  dim  underline
-//                      values of type Style, sent with '<-' like anything else:
-//                      out <- red, "failed", plain, "\n". 'bold + red' combines (the right's color
-//                      wins), 'red.on(white)' adds a background (white's color); 'plain' is the reset
-//     A style writes its escape ('ESC [ 1;31 m') only when the writer's color is on: 'out.colorOn()',
-//     which only a record the console made for a terminal has (print and eprint, when standard
-//     output or error is a terminal that takes color: TERM set and not dumb on POSIX, virtual-
-//     terminal mode switched on in Windows, and NO_COLOR unset or empty). Every other writer, a String
-//     included, has it off, so a style writes nothing there and a program may style freely. A style
-//     stays set until the next one ('red, "a", "b"' is red for both): the record that wrote any
-//     style ends with a reset, so a forgotten 'plain' never leaks into the shell. A program's own
-//     sink may turn it on with 'out.setColor(true)'. Colors only, for now: no 256-color or RGB form.
-//
-//   WHAT IT DEPENDS ON. The number wrappers need only core. Columns need two packages more:
-//   collections, for the scratch String that pad and truncate write the item into so its width can
-//   be measured before any of it goes out (a writer's record can't be read back, and a fixed window
-//   would lose a longer item), and unicode, for the column width of each char. So each pad or
-//   truncate call allocates once; if a program shows pad hot, the fix is a small buffer on the stack
-//   with the String as its fallback.
+// WHAT IT DEPENDS ON. The number wrappers need only core. Columns need two packages more:
+// collections, for the scratch String that pad and truncate write the item into so its width can
+// be measured before any of it goes out (a writer's record can't be read back, and a fixed window
+// would lose a longer item), and unicode, for the column width of each char. So each pad or
+// truncate call allocates once; if a program shows pad hot, the fix is a small buffer on the stack
+// with the String as its fallback.
 
 mod format;
 
@@ -322,6 +337,75 @@ fn putFixed(out: &uni TextOut, d: &Dec, n: usize) {
   }
 }
 
+// The common case of `fixed`, written with a few multiplies and no exact expansion: |x| is m * 2^-s (the float's
+// 53-bit mantissa and a shift of 1 to 127), n is 0 to 9 places, and the value rounded to n places is
+// round(m * 10^n / 2^s), half to even. m * 10^n is below 2^83, so it is held as two words. Writes the number and
+// answers true, or answers false having written nothing when the value is outside that (an integer-valued float, a
+// tiny one, a result of 2^64 or more); the exact expansion then does it. Gives the same text as the expansion.
+fn putFixedSmall(out: &uni TextOut, mag: u64, n: usize) bool {
+  let biased = (mag >> 52u64) & 0x7FFu64;
+  var scale = 1u64;
+  var k = 0usize;
+  while k < n { scale = scale * 10u64; k = k + 1usize; }
+  var q = 0u64;
+  if mag != 0u64 {
+    if biased == 0u64 { return false; }
+    let m = (mag & 0xFFFFFFFFFFFFFu64) | 0x10000000000000u64;
+    let shiftIn = 1075i64 - i64.from(biased);
+    if shiftIn < 1i64 || shiftIn > 127i64 { return false; }
+    let s = u64.from(shiftIn);
+    // m * scale = hi * 2^64 + lo
+    let a = (m & 0xFFFFFFFFu64) * scale;
+    let b = (m >> 32u64) * scale;
+    let lo = a + (b << 32u64);
+    let hi = (b >> 32u64) + (if lo < a {1u64} else {0u64});
+    // q = the integer part of the quotient by 2^s, and below: 0 under half, 1 half, 2 over half
+    var low = 0u32;
+    if s < 64u64 {
+      if (hi >> s) != 0u64 { return false; }
+      q = (hi << (64u64 - s)) | (lo >> s);
+      let rem = lo & ((1u64 << s) - 1u64);
+      let half = 1u64 << (s - 1u64);
+      low = if rem < half {0u32} else if rem == half {1u32} else {2u32};
+    }
+    else if s == 64u64 {
+      q = hi;
+      let half = 1u64 << 63u64;
+      low = if lo < half {0u32} else if lo == half {1u32} else {2u32};
+    }
+    else {
+      let t = s - 64u64;
+      q = hi >> t;
+      let rest = hi & ((1u64 << t) - 1u64);
+      let half = 1u64 << (t - 1u64);
+      low = if rest < half {0u32} else if rest > half || lo != 0u64 {2u32} else {1u32};
+    }
+    // Half goes to the even answer
+    if low == 2u32 || (low == 1u32 && (q & 1u64) == 1u64) {
+      if q == 0xFFFFFFFFFFFFFFFFu64 { return false; }
+      q = q + 1u64;
+    }
+  }
+  out.putU64(q / scale);
+  if n > 0usize {
+    putMark(out);
+    var frac = q % scale;
+    var digits = Array[u8, 9]() <- fill 0u8;
+    var j = n;
+    while j > 0usize {
+      j = j - 1usize;
+      digits[j] = u8.from(frac % 10u64) + '0';
+      frac = frac / 10u64;
+    }
+    var i = 0usize;
+    while i < n {
+      out.putByte(digits[i]);
+      i = i + 1usize;
+    }
+  }
+  true
+}
+
 // d.ddd e+XX with n places after the mark
 fn putSci(out: &uni TextOut, d: &Dec, n: usize) {
   out.putByte(d.at(0i64) + '0');
@@ -346,13 +430,23 @@ fn putSci(out: &uni TextOut, d: &Dec, n: usize) {
   out.putU64(u64.from(x));
 }
 
-enum FloatKind {Fixed, Digits, Sci}
+/// The form a [`FloatFormat`] writes its float in.
+enum FloatKind {
+  /// A fixed number of places after the point.
+  Fixed;
+  /// A number of significant digits (in scientific form when the exponent is below -4 or reaches the digits).
+  Digits;
+  /// Scientific form, with a number of places after the leading digit.
+  Sci;
+}
 
+/// A float with the places and form to write it in, made by [`fixed`], [`digits`] or [`sci`].
 pub struct FloatFormat {
   x: f64;
   kind: FloatKind;
   n: usize;
 
+  /// Writes the float rounded as asked: "nan", "inf" or "-inf" for the non-finite values, else the exact digits rounded half to even.
   pub fn toText(self: &, out: &uni TextOut) {
     let bits = x as u64;
     if ((bits >> 52u64) & 0x7FFu64) == 0x7FFu64 {
@@ -368,6 +462,7 @@ pub struct FloatFormat {
       return;
     }
     if (bits >> 63u64) != 0u64 {out.putByte('-');}
+    if kind == FloatKind.Fixed && n <= 9usize && putFixedSmall(out, bits & 0x7FFFFFFFFFFFFFFFu64, n) { return; }
     // |x|, whose digits are exact; a zero has none
     var a = Dec(800usize, 0usize, 0i64, Array[u8, 800]() <- fill 0u8);
     if (bits & 0x7FFFFFFFFFFFFFFFu64) != 0u64 {
@@ -393,20 +488,21 @@ pub struct FloatFormat {
       }
     }
   }
+  /// Writes the same text as [`toText`](FloatFormat.toText), always with the invariant decimal mark whatever the writer's locale.
   pub fn toDebug(self: &, out: &uni TextOut) {debugText(self, out);}
 }
 
-// x with n places after the mark (an n below 0 is 0)
+/// x with n places after the mark (an n below 0 is 0)
 pub fn fixed[N: Integer](x: f64, n: N) FloatFormat {
   FloatFormat(x, FloatKind.Fixed, placesOf(n))
 }
 
-// x with n significant digits
+/// x with n significant digits
 pub fn digits[N: Integer](x: f64, n: N) FloatFormat {
   FloatFormat(x, FloatKind.Digits, placesOf(n))
 }
 
-// x in the exponent form with n places after the mark
+/// x in the exponent form with n places after the mark
 pub fn sci[N: Integer](x: f64, n: N) FloatFormat {
   FloatFormat(x, FloatKind.Sci, placesOf(n))
 }
@@ -420,11 +516,13 @@ fn placesOf[N: Integer](n: N) usize {
   }
 }
 
-// An integer's digits in base 2, 8 or 16 (shift 1, 3, 4)
+/// An integer's digits in base 2, 8 or 16 (shift 1, 3, 4)
+/// The wrapper [`hex`], [`oct`] and [`bin`] make: an integer's bits written in base 2, 8 or 16 (shift 1, 3 or 4).
 pub struct RadixText {
   bits: u64;
   shift: u32;
 
+  /// Writes the digits, lower case with no prefix; zero is "0".
   pub fn toText(self: &, out: &uni TextOut) {
     if bits == 0u64 {
       out.putByte('0');
@@ -439,6 +537,7 @@ pub struct RadixText {
       out.putByte(if d < 10u8 {d + '0'} else {d - 10u8 + 'a'});
     }
   }
+  /// Writes the same digits as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) {self.toText(out);}
 }
 
@@ -449,9 +548,10 @@ fn bitsOf[T: Integer](x: T) u64 {
   if width >= 64u64 {all} else {all & ((1u64 << width) - 1u64)}
 }
 
+/// The digits of x in base 16, lower case, no prefix and no padding; a negative x writes its two's complement at its type's width.
 pub fn hex[T: Integer](x: T) RadixText {RadixText(bitsOf(x), 4u32)}
 
-// The bytes of b as lower-case hex, two digits each: [0, 15, 255] is "000fff"
+/// The bytes of b as lower-case hex, two digits each: [0, 15, 255] is "000fff"
 pub fn hexBytes(b: &Array[u8]) String {
   var out = String.withCapacity(b.len * 2usize);
   var i = 0usize;
@@ -473,8 +573,8 @@ fn hexNibble(c: u8) u8 {
   else {255u8}
 }
 
-// The bytes a hex text spells, upper or lower case; None when its length is odd or a
-// character is not a hex digit
+/// The bytes a hex text spells, upper or lower case; None when its length is odd or a
+/// character is not a hex digit
 pub fn parseHexBytes(s: &str) Option[List[u8]] {
   let t: &Array[u8] = s;
   if t.len % 2usize != 0usize {return None;}
@@ -489,21 +589,26 @@ pub fn parseHexBytes(s: &str) Option[List[u8]] {
   }
   Some[List[u8]](out)
 }
+/// The digits of x in base 8, no prefix and no padding; a negative x writes its two's complement at its type's width.
 pub fn oct[T: Integer](x: T) RadixText {RadixText(bitsOf(x), 3u32)}
+/// The digits of x in base 2, no prefix and no padding; a negative x writes its two's complement at its type's width.
 pub fn bin[T: Integer](x: T) RadixText {RadixText(bitsOf(x), 1u32)}
 
-// An integer in decimal with its sign always shown
+/// An integer in decimal with its sign always shown
 pub struct SignedText {
   mag: u64;
   neg: bool;
 
+  /// Writes the sign, then the magnitude in decimal.
   pub fn toText(self: &, out: &uni TextOut) {
     out.putByte(if neg {'-'} else {'+'});
     out.putU64(mag);
   }
+  /// Writes the same text as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) {self.toText(out);}
 }
 
+/// x in decimal with its sign always shown: "+5", "-5", "+0".
 pub fn signed[T: Integer](x: T) SignedText {
   if (T.from(0) - T.from(1)) < T.from(0) && x < T.from(0) {
     SignedText(0u64 - u64.from(i64.from(x)), true)
@@ -515,9 +620,16 @@ pub fn signed[T: Integer](x: T) SignedText {
 
 // ---- Columns: pad and truncate ----
 
-// Where the text goes in the field 'pad' makes: at the left (spaces after), at the
-// right (spaces before), or in the middle (an odd extra column goes after)
-pub enum Align {left, right, center}
+/// Where the text goes in the field `pad` makes: at the left (spaces after), at the
+/// right (spaces before), or in the middle (an odd extra column goes after)
+pub enum Align {
+  /// The text at the left, spaces after.
+  left;
+  /// The text at the right, spaces before.
+  right;
+  /// The text in the middle; an odd extra column goes after.
+  center;
+}
 
 // x's text and its width in columns: written once into a scratch String and the
 // width of each char summed (unicode.width: 2 for wide East Asian chars, 0 for
@@ -557,12 +669,14 @@ fn putFill(out: &uni TextOut, fill: char, n: usize) {
   }
 }
 
+/// The wrapper [`pad`] makes: a value written in a field of fixed width.
 pub struct Padded[T] {
   x: T;
   cols: usize;
   align: Align;
   fill: char;
 
+  /// Writes the value, then the fill on the sides `align` says; allocates a scratch String to measure the value.
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
     let have = measure(&x, &uni scratch, out.localeId());
@@ -572,22 +686,25 @@ pub struct Padded[T] {
     out.writeStr(scratch.view());
     putFill(out, fill, gap - before);
   }
+  /// Writes the same text as `toText`, with the invariant locale.
   pub fn toDebug(self: &, out: &uni TextOut) {debugText(self, out);}
 }
 
-// x in a field 'width' columns wide, short text filled out with 'fill' on the side
-// 'align' says. Columns, not bytes or chars: a wide East Asian char is 2 and a
-// combining mark 0 (see 'unicode.width'; it counts code points, so a joined emoji
-// or a flag is over-counted). 'pad' never truncates: text wider than the field is
-// written whole (use 'truncate' first to cut it).
+/// x in a field `width` columns wide, short text filled out with `fill` on the side
+/// `align` says. Columns, not bytes or chars: a wide East Asian char is 2 and a
+/// combining mark 0 (see `unicode.width`; it counts code points, so a joined emoji
+/// or a flag is over-counted). `pad` never truncates: text wider than the field is
+/// written whole (use `truncate` first to cut it).
 pub fn pad[T](x: T, width: usize, align: Align = Align.left, fill: char = ' ') Padded[T] inline {
   Padded(x, width, align, fill)
 }
 
+/// The wrapper [`truncate`] makes: a value cut to a number of columns.
 pub struct Truncated[T] {
   x: T;
   cols: usize;
 
+  /// Writes the first `cols` columns of the value's text, whole chars only; allocates a scratch String.
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
     textInto(&x, &uni scratch, out.localeId());
@@ -599,37 +716,43 @@ pub struct Truncated[T] {
       out.putChar(c);
     }
   }
+  /// Writes the same text as `toText`, with the invariant locale.
   pub fn toDebug(self: &, out: &uni TextOut) {debugText(self, out);}
 }
 
-// The first n columns of x's text: whole chars only, so a wide char that would
-// straddle column n is left out, and the zero-width chars after the last char kept
-// (its combining marks) go with it. Text no wider than n is written whole.
+/// The first n columns of x's text: whole chars only, so a wide char that would
+/// straddle column n is left out, and the zero-width chars after the last char kept
+/// (its combining marks) go with it. Text no wider than n is written whole.
 pub fn truncate[T](x: T, n: usize) Truncated[T] inline {
   Truncated(x, n)
 }
 
+/// The wrapper [`quoted`] makes: a value's text in double quotes.
 pub struct Quoted[T] {
   x: T;
 
+  /// Writes the value's text in double quotes, escaped as a string's debug form is; allocates a scratch String.
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
     textInto(&x, &uni scratch, out.localeId());
     out.putDebugStr(scratch.view());
   }
+  /// Writes the same text as `toText`, with the invariant locale.
   pub fn toDebug(self: &, out: &uni TextOut) {debugText(self, out);}
 }
 
-// x's text in double quotes, always, escaped as a string's debug form is:
-// quoted(12) is "12", quoted("a\"b") is "a\"b" in quotes with the backslash.
+/// x's text in double quotes, always, escaped as a string's debug form is:
+/// quoted(12) is "12", quoted("a\"b") is "a\"b" in quotes with the backslash.
 pub fn quoted[T](x: T) Quoted[T] inline {
   Quoted(x)
 }
 
+/// The wrapper [`join`] makes: the items of a collection with a separator between.
 pub struct Joined[C] {
   items: &C;
   sep: &str;
 
+  /// Writes each item's text with the separator between; nothing is written for an empty collection.
   pub fn toText(self: &, out: &uni TextOut) {
     var first = true;
     each v in items.iter() {
@@ -638,6 +761,7 @@ pub struct Joined[C] {
       v.toText(out);
     }
   }
+  /// Writes each item's debug form with the same separator and no brackets.
   pub fn toDebug(self: &, out: &uni TextOut) {
     var first = true;
     each v in items.iter() {
@@ -648,9 +772,9 @@ pub struct Joined[C] {
   }
 }
 
-// The items of a list (or any Iterable), each as its text, with 'sep' between.
-// Walks the items once per write, straight to the writer; a one-shot generator
-// can't be joined, a list can.
+/// The items of a list (or any Iterable), each as its text, with `sep` between.
+/// Walks the items once per write, straight to the writer; a one-shot generator
+/// can't be joined, a list can.
 pub fn join[T, C: Iterable[T]](items: &C, sep: &str) Joined[C] inline {
   Joined(items, sep)
 }
@@ -659,11 +783,13 @@ pub fn join[T, C: Iterable[T]](items: &C, sep: &str) Joined[C] inline {
 // says. Invariant says ',' and 3, as before locales
 const noSize = 0xFFFFFFFFFFFFFFFFusize;
 
+/// The wrapper [`grouped`] makes: a number's text with its integer digits grouped.
 pub struct Grouped[T] {
   x: T;
   sep: char;
   size: usize;
 
+  /// Writes the value's text with the first run of decimal digits grouped, using the writer's locale for any mark or size not given; allocates a scratch String.
   pub fn toText(self: &, out: &uni TextOut) {
     var scratch = String();
     textInto(&x, &uni scratch, out.localeId());
@@ -698,43 +824,49 @@ pub struct Grouped[T] {
       end += 1usize;
     }
   }
+  /// Writes the same text as `toText`, with the invariant locale.
   pub fn toDebug(self: &, out: &uni TextOut) {debugText(self, out);}
 }
 
-// x's text with the digits of its integer part in groups of 'size' from the right,
-// 'sep' between: 1,234,567. Sign and fraction are left alone. Decimal text only
-// (a hex or bin item is not grouped sensibly). Put pad outside it, not inside.
+/// x's text with the digits of its integer part in groups of `size` from the right,
+/// `sep` between: 1,234,567. Sign and fraction are left alone. Decimal text only
+/// (a hex or bin item is not grouped sensibly). Put pad outside it, not inside.
 pub fn grouped[T](x: T, sep: char = '\u0000', size: usize = noSize) Grouped[T] inline {
   Grouped(x, sep, size)
 }
 
 // ---- Styles: color on a terminal, nothing anywhere else ----
 
-// A foreground color, a background, and three bits (bold, dim, underline), written as one
-// ANSI escape. Colors are held as 0 (none) or 1 to 8 (black, red, green, yellow, blue, magenta,
-// cyan, white), so the escape's number is 29 + the color for a foreground and 39 + the color for a
-// background.
+/// A foreground color, a background, and three bits (bold, dim, underline), written as one
+/// ANSI escape. Colors are held as 0 (none) or 1 to 8 (black, red, green, yellow, blue, magenta,
+/// cyan, white), so the escape's number is 29 + the color for a foreground and 39 + the color for a
+/// background.
 pub struct Style {
+  /// The foreground color: 0 for none, 1 to 8 for black, red, green, yellow, blue, magenta, cyan, white.
   pub fg: u8;
+  /// The background color, held as `fg` is.
   pub bg: u8;
+  /// Whether the style is bold.
   pub bold: bool;
+  /// Whether the style is dim.
   pub dim: bool;
+  /// Whether the style is underlined.
   pub underline: bool;
 
-  // Both styles' settings in one: the right's color wins where both set one
+  /// Both styles' settings in one: the right's color wins where both set one
   pub fn add overload `+`(self, o: Style) Style {
     Style(if o.fg != 0u8 {o.fg} else {fg}, if o.bg != 0u8 {o.bg} else {bg},
       bold || o.bold, dim || o.dim, underline || o.underline)
   }
 
-  // This style with the foreground color of 'back' as its background: red.on(white)
+  /// This style with the foreground color of `back` as its background: red.on(white)
   pub fn on(self, back: Style) Style {
     Style(fg, back.fg, bold, dim, underline)
   }
 
-  // The escape that sets this style, only when the writer's color is on (a terminal that
-  // takes it, or a writer whose maker turned it on with setColor); plain writes the reset.
-  // A writer that got a style ends its record with a reset.
+  /// The escape that sets this style, only when the writer's color is on (a terminal that
+  /// takes it, or a writer whose maker turned it on with setColor); plain writes the reset.
+  /// A writer that got a style ends its record with a reset.
   pub fn toText(self: &, out: &uni TextOut) {
     if !out.colorOn() {return;}
     out.putByte(27u8);
@@ -766,18 +898,31 @@ pub struct Style {
     }
     out.putByte('m');
   }
+  /// Writes the same escape as `toText`.
   pub fn toDebug(self: &, out: &uni TextOut) {self.toText(out);}
 }
 
+/// The reset: no color and no bold, dim or underline.
 pub let plain = Style(0u8, 0u8, false, false, false);
+/// A black foreground.
 pub let black = Style(1u8, 0u8, false, false, false);
+/// A red foreground.
 pub let red = Style(2u8, 0u8, false, false, false);
+/// A green foreground.
 pub let green = Style(3u8, 0u8, false, false, false);
+/// A yellow foreground.
 pub let yellow = Style(4u8, 0u8, false, false, false);
+/// A blue foreground.
 pub let blue = Style(5u8, 0u8, false, false, false);
+/// A magenta foreground.
 pub let magenta = Style(6u8, 0u8, false, false, false);
+/// A cyan foreground.
 pub let cyan = Style(7u8, 0u8, false, false, false);
+/// A white foreground.
 pub let white = Style(8u8, 0u8, false, false, false);
+/// Bold, with no color of its own.
 pub let bold = Style(0u8, 0u8, true, false, false);
+/// Dim, with no color of its own.
 pub let dim = Style(0u8, 0u8, false, true, false);
+/// Underlined, with no color of its own.
 pub let underline = Style(0u8, 0u8, false, false, true);

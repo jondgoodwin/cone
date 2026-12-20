@@ -59,23 +59,27 @@
 // Skinned meshes and lines belong in a DrawList, which draws them whole.
 
 const SCENE_NONE = 0xFFFFFFFFu32;
-// The cameras whose level-of-detail hysteresis an item keeps: the main view,
-// and three more (a RenderView says which it is)
+/// The cameras whose level-of-detail hysteresis an item keeps: the main view,
+/// and three more (a RenderView says which it is).
 pub const LOD_SLOTS = 4usize;
 const FADE_TAG = 0xFADE0000u32;
 
-// An item of the scene: a slot of the renderer's scene and the generation of
-// what lives there. Nothing reached by one that is removed.
+/// An item of the scene: a slot of the renderer's scene and the generation of
+/// what lives there. Nothing reached by one that is removed.
 pub struct SceneHandle {
+  /// The slot in the scene's items.
   pub slot: u32;
+  /// The generation of what lives in the slot.
   pub gen: u32;
 
+  /// A handle that names no item.
   pub fn none() SceneHandle { SceneHandle(SCENE_NONE, 0u32) }
+  /// Whether this is the `none` handle.
   pub fn isNone(self: &) bool { slot == SCENE_NONE }
 }
 
-// The code a fade of 'f' (-1 to 1) is written into an instance's per-instance
-// word as (fade.slang); NO_BONES for none
+/// The code a fade of `f` (-1 to 1) is written into an instance's per-instance
+/// word; NO_BONES for none.
 pub fn fadeCode(f: f32) u32 {
   var q = i32.from(f * 32767. + (if f < 0. { -0.5 } else { 0.5 }));
   if q > 32767i32 { q = 32767i32; }
@@ -86,7 +90,7 @@ pub fn fadeCode(f: f32) u32 {
   FADE_TAG | (u32.from(q + 65536i32) & 0xFFFFu32)
 }
 
-// The fade a code holds, as fade.slang's 'instanceFade' reads it: 0 for none
+/// The fade a code holds, : 0 for none.
 pub fn fadeOfCode(code: u32) f32 {
   if (code >> 16u32) != 0xFADEu32 { return 0.; }
   var q = i32.from(code & 0xFFFFu32);
@@ -94,79 +98,118 @@ pub fn fadeOfCode(code: u32) f32 {
   f32.from(q) / 32767.
 }
 
-// Whether a pixel whose fade noise is 'noise' (0 to 1) is drawn at fade 'f'
-// (fade.slang's 'fadeClip', as the CPU's twin)
+/// Whether a pixel whose fade noise is `noise` (0 to 1) is drawn at fade `f`.
 pub fn fadeKeeps(f: f32, noise: f32) bool {
   if f == 0. { return true; }
   if f > 0. { return noise >= f; }
   noise < -f
 }
 
-// The interleaved gradient noise at the pixel (x, y), 0 to 1: fade.slang's
-// 'fadeNoise'
+/// The interleaved gradient noise at the pixel (x, y), 0 to 1.
 pub fn fadeNoise(x: f32, y: f32) f32 {
   let a = 0.06711056 * x + 0.00583715 * y;
   let b = 52.9829189 * (a - libc.floorf(a));
   b - libc.floorf(b)
 }
 
-// What the visibility system does; each switch can be turned off by itself.
-// All off, the scene draws as a DrawList of the same items in the same order.
+/// What the visibility system does; each switch can be turned off by itself.
+/// All off, the scene draws as a DrawList of the same items in the same order.
 pub struct VisibilitySettings {
-  pub frustumCulling: bool = true;   // cull by the camera's frustum through the hierarchy (off: every item is a candidate)
-  pub lod: bool = true;              // choose levels by projected size (off: level 0)
-  pub crossFade: bool = true;        // fade between levels by dither (off: a switch is a pop)
-  pub ranges: bool = true;           // honour items' visibility ranges
-  pub shadowCulling: bool = true;    // gather each shadow pass's casters from the hierarchy
-  pub occlusion: bool = false;       // hierarchical-Z occlusion culling (hiz.cone)
-  pub lodBias: f32 = 1.;             // the main camera's multiplier of the projected size (above 1: finer levels)
-  pub shadowLodBias: f32 = 0.5;      // and a shadow pass's: its casters are coarser
-  pub fadeSeconds: f32 = 0.4;        // how long a cross-fade lasts
-  pub timeStep: f32 = 0.0166667;     // seconds a frame advances the fades: set it from the frame's time
-  pub margin: f32 = 0.25;            // the hierarchy's fat boxes reach this far (a move inside it changes nothing)
-  pub occlusionStats: bool = false;  // copy the pyramid's counters for 'HiZ.readStats' (tests, overlays)
+  /// Cull by the camera's frustum through the hierarchy (off: every item is a candidate).
+  pub frustumCulling: bool = true;
+  /// Choose levels by projected size (off: level 0).
+  pub lod: bool = true;
+  /// Fade between levels by dither (off: a switch is a pop).
+  pub crossFade: bool = true;
+  /// Honour items' visibility ranges.
+  pub ranges: bool = true;
+  /// Gather each shadow pass's casters from the hierarchy.
+  pub shadowCulling: bool = true;
+  /// Whether to cull by occlusion, against a hierarchical depth pyramid.
+  pub occlusion: bool = false;
+  /// The main camera's multiplier of the projected size (above 1: finer levels).
+  pub lodBias: f32 = 1.;
+  /// And a shadow pass's: its casters are coarser.
+  pub shadowLodBias: f32 = 0.5;
+  /// How long a cross-fade lasts.
+  pub fadeSeconds: f32 = 0.4;
+  /// Seconds a frame advances the fades: set it from the frame's time.
+  pub timeStep: f32 = 0.0166667;
+  /// The hierarchy's fat boxes reach this far (a move inside it changes nothing).
+  pub margin: f32 = 0.25;
+  /// Copy the pyramid's counters for `HiZ.readStats` (tests, overlays).
+  pub occlusionStats: bool = false;
 
-  // Everything off
+  /// Everything off.
   pub fn off() VisibilitySettings {
     VisibilitySettings(false, false, false, false, false, false, 1., 0.5, 0.4, 0.0166667, 0.25, false)
   }
 }
 
-// What the last collection did, for tests and a program's overlay
+/// What the last collection did, for tests and a program's overlay.
 pub struct VisibilityStats {
-  pub items: u32 = 0u32;             // items in the scene
-  pub candidates: u32 = 0u32;        // those the frustum let through (or all, with culling off)
-  pub drawn: u32 = 0u32;             // items put to draw: after layers, ranges and fades (a cross-fade is two)
-  pub rangeCulled: u32 = 0u32;       // dropped by their visibility range
-  pub layerCulled: u32 = 0u32;       // dropped by the view's layer mask
-  pub lodSwitches: u32 = 0u32;       // items that changed level
-  pub fading: u32 = 0u32;            // items drawn twice, in a cross-fade
-  pub casterSets: u32 = 0u32;        // shadow passes that gathered their own casters
-  pub casters: u32 = 0u32;           // and the items they gathered, summed
-  pub occluded: u32 = 0u32;          // instances the depth pyramid culled (hiz.cone), a frame late
+  /// Items in the scene.
+  pub items: u32 = 0u32;
+  /// Those the frustum let through (or all, with culling off).
+  pub candidates: u32 = 0u32;
+  /// Items put to draw: after layers, ranges and fades (a cross-fade is two).
+  pub drawn: u32 = 0u32;
+  /// Dropped by their visibility range.
+  pub rangeCulled: u32 = 0u32;
+  /// Dropped by the view's layer mask.
+  pub layerCulled: u32 = 0u32;
+  /// Items that changed level.
+  pub lodSwitches: u32 = 0u32;
+  /// Items drawn twice, in a cross-fade.
+  pub fading: u32 = 0u32;
+  /// Shadow passes that gathered their own casters.
+  pub casterSets: u32 = 0u32;
+  /// And the items they gathered, summed.
+  pub casters: u32 = 0u32;
+  /// Instances the depth pyramid culled, a frame late.
+  pub occluded: u32 = 0u32;
 }
 
-// A thing in the scene
+/// A thing in the scene.
 pub struct SceneItem {
+  /// The mesh the item draws.
   pub mesh: MeshHandle;
+  /// The material it is drawn with.
   pub material: MaterialHandle;
+  /// Where it is: its model matrix.
   pub model: Mat4;
+  /// The colour its material colour is multiplied by.
   pub tint: Color;
+  /// The layers it is on, as a bit mask.
   pub layers: u32;
+  /// Whether it casts shadows.
   pub castsShadow: bool;
+  /// Whether it may be hidden by what is in front of it.
   pub occludable: bool;
-  pub center: Vec3;                 // the world box's centre, and half its size (what the hierarchy holds)
+  /// The world box's centre, and half its size (what the hierarchy holds).
+  pub center: Vec3;
+  /// Half the size of the world box.
   pub half: Vec3;
-  pub sphereCenter: Vec3;           // the bounding sphere in the world: the mesh's, carried by the model
+  /// The bounding sphere in the world: the mesh's, carried by the model.
+  pub sphereCenter: Vec3;
+  /// The radius of the bounding sphere in the world.
   pub radius: f32;
-  pub localCenter: Vec3;            // the mesh's bounds as modelled
+  /// The mesh's bounds as modelled.
+  pub localCenter: Vec3;
+  /// Half the size of the mesh's box as modelled.
   pub localHalf: Vec3;
+  /// The radius of the mesh's bounding sphere as modelled.
   pub localRadius: f32;
+  /// The item's proxy in the bounding hierarchy.
   pub proxy: Proxy;
-  pub chain: i32;                   // its LodChain's place in the scene's, or -1
-  pub rangeMin: f32;                // visible from here away (0: from the camera)
-  pub rangeMax: f32;                // to here (0: for ever)
-  pub rangeMargin: f32;             // the width of each edge's fade
+  /// Its LodChain's place in the scene's, or -1.
+  pub chain: i32;
+  /// Visible from here away (0: from the camera).
+  pub rangeMin: f32;
+  /// To here (0: for ever).
+  pub rangeMax: f32;
+  /// The width of each edge's fade.
+  pub rangeMargin: f32;
 }
 
 // What an item keeps of a camera's level of detail: the level drawn, the one
@@ -179,33 +222,46 @@ struct LodSlot {
   stamp: u32;
 }
 
-// The batches a pass draws, as a range of the renderer's batches
+/// The batches a pass draws, as a range of the renderer's batches.
 pub struct SetRange {
+  /// The first batch of the range.
   pub first: usize;
+  /// One past the last batch of the range.
   pub end: usize;
 }
 
-// The pool that holds the scene items (the pool kind is spelled here and nowhere else in render)
+/// The pool that holds the scene items (the pool kind is spelled here and nowhere else in render).
 pub alias SceneItems = GenPool[SceneItem];
 
+/// The scene's items, the hierarchy over them and the levels of detail and occlusion that decide what a frame draws.
 pub struct Visibility {
+  /// The settings of the culling.
   pub settings: VisibilitySettings;
-  pub items: SceneItems;   // a slot is a cell index and never moves: the tree and the level columns are indexed by it
+  /// A slot is a cell index and never moves: the tree and the level columns are indexed by it.
+  pub items: SceneItems;
+  /// The bounding hierarchy over the items.
   pub tree: Bvh[u32];
+  /// The chains of levels of detail.
   pub chains: List[LodChain];
   lodSlots: List[LodSlot];
-  pub frame: u32;                   // how many times the camera of 'lodSlot' has collected (levels' state is per camera)
+  /// How many times the camera of `lodSlot` has collected (levels' state is per camera).
+  pub frame: u32;
   slotFrames: List[u32];
+  /// What the last collection did.
   pub stats: VisibilityStats;
-  // The batch ranges of the sets the last render gathered: the main view's, then each cascade's and each local
-  // light face's (empty when there was no scene)
+  /// The batch ranges of the sets the last render gathered: the main view's, then each cascade's and each local
+  /// light face's (empty when there was no scene).
   pub sets: List[SetRange];
-  // The pass being drawn: the layers it meets, which camera's level-of-detail state it keeps, and its bias
+  /// The pass being drawn: the layers it meets, which camera's level-of-detail state it keeps, and its bias.
   pub layerMask: u32 = 0xFFFFFFFFu32;
+  /// Which camera's level-of-detail state the pass being drawn keeps.
   pub lodSlot: usize = 0usize;
+  /// The multiplier of the projected size, for the camera being drawn.
   pub cameraBias: f32 = 1.;
-  pub depthSampled: bool = false;   // set by 'render' while the depth buffer it draws with can be sampled (occlusion needs it)
+  /// Set by `render` while the depth buffer it draws with can be sampled (occlusion needs it).
+  pub depthSampled: bool = false;
 
+  /// A scene with no items, whose bounds the hierarchy holds with `margin` to spare.
   pub fn create(margin: f32) Visibility {
     var s = VisibilitySettings();
     s.margin = margin;
@@ -213,22 +269,23 @@ pub struct Visibility {
       List[LodSlot](), 0u32, List[u32](), VisibilityStats(), List[SetRange]())
   }
 
-  // How many items the scene holds
+  /// How many items the scene holds.
   pub fn count(self: &) usize { items.len() }
 
-  // Whether there is a scene to draw
+  /// Whether there is a scene to draw.
   pub fn active(self: &) bool { items.len() > 0usize }
 
-  // How many slots there are, live or free (slots 0 up to this are the ones to walk)
+  /// How many slots there are, live or free (slots 0 up to this are the ones to walk).
   pub fn slotCount(self: &) usize { items.bound() }
 
+  /// Whether the handle names an item that is still in the scene.
   pub fn alive(self: &, h: SceneHandle) bool {
     h.slot != SCENE_NONE && items.borrow(pools.Handle(h.slot, h.gen)) is Some
   }
 
-  // Add an item whose mesh has the bounds given (its own coordinates); the
-  // Renderer's 'addSceneItem' reads them from the mesh
-  pub fn addItem(self: &mut, mesh: MeshHandle, material: MaterialHandle, model: Mat4, tint: Color, boundsCenter: Vec3,
+  /// Add an item whose mesh has the bounds given (its own coordinates); the
+  /// Renderer's `addSceneItem` reads them from the mesh.
+  pub fn addItem(self: &uni, mesh: MeshHandle, material: MaterialHandle, model: Mat4, tint: Color, boundsCenter: Vec3,
       boundsHalf: Vec3, boundsRadius: f32) SceneHandle {
     let world = worldBox(&model, boundsCenter, boundsHalf);
     let sc = model * boundsCenter;
@@ -252,16 +309,16 @@ pub struct Visibility {
     SceneHandle(h.index, h.gen)
   }
 
-  // Take an item out; its handle reaches nothing from now on
-  pub fn remove(self: &mut, h: SceneHandle) bool {
+  /// Take an item out; its handle reaches nothing from now on.
+  pub fn remove(self: &uni, h: SceneHandle) bool {
     if !self.alive(h) { return false; }
     tree.remove(items.borrowAt(h.slot).unwrap().proxy);
     items.removeAt(h.slot);
     true
   }
 
-  // Remove everything
-  pub fn clear(self: &mut) {
+  /// Remove everything.
+  pub fn clear(self: &uni) {
     var i = 0u32;
     while usize.from(i) < items.bound() {
       if items.isLive(i) {
@@ -272,21 +329,21 @@ pub struct Visibility {
     }
   }
 
-  // Place an item anew: its proxy follows (the tree changes only if the new
-  // box leaves the old one's margin)
-  pub fn move(self: &mut, h: SceneHandle, model: Mat4) bool {
+  /// Place an item anew: its proxy follows (the tree changes only if the new
+  /// box leaves the old one's margin).
+  pub fn move(self: &uni, h: SceneHandle, model: Mat4) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     let oldCenter = it.center;
     it.model = model;
-    self.rebound(&mut it);
+    self.rebound(&uni it);
     tree.move(it.proxy, Aabb3.fromCenter(it.center, it.half), it.center - oldCenter);
     *items.borrowMutAt(h.slot).unwrap() = it;
     true
   }
 
   // Take the item's world bounds from its model and its local bounds
-  fn rebound(self: &, it: &mut SceneItem) {
+  fn rebound(self: &, it: &uni SceneItem) {
     let world = worldBox(&it.model, it.localCenter, it.localHalf);
     it.center = world.center();
     it.half = world.halfExtents();
@@ -294,21 +351,22 @@ pub struct Visibility {
     it.radius = it.localRadius * maxScale(&it.model);
   }
 
-  // The item's bounds taken again from a mesh (level 0 of its chain, or its
-  // mesh), after the mesh was replaced
-  pub fn setBounds(self: &mut, h: SceneHandle, boundsCenter: Vec3, boundsHalf: Vec3, boundsRadius: f32) bool {
+  /// The item's bounds taken again from a mesh (level 0 of its chain, or its
+  /// mesh), after the mesh was replaced.
+  pub fn setBounds(self: &uni, h: SceneHandle, boundsCenter: Vec3, boundsHalf: Vec3, boundsRadius: f32) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.localCenter = boundsCenter;
     it.localHalf = boundsHalf;
     it.localRadius = boundsRadius;
-    self.rebound(&mut it);
+    self.rebound(&uni it);
     tree.setBox(it.proxy, Aabb3.fromCenter(it.center, it.half));
     *items.borrowMutAt(h.slot).unwrap() = it;
     true
   }
 
-  pub fn setTint(self: &mut, h: SceneHandle, tint: Color) bool {
+  /// Set an item's tint; false if the handle is stale.
+  pub fn setTint(self: &uni, h: SceneHandle, tint: Color) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.tint = tint;
@@ -316,7 +374,8 @@ pub struct Visibility {
     true
   }
 
-  pub fn setMaterial(self: &mut, h: SceneHandle, material: MaterialHandle) bool {
+  /// Give an item another material; false if the handle is stale.
+  pub fn setMaterial(self: &uni, h: SceneHandle, material: MaterialHandle) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.material = material;
@@ -324,7 +383,8 @@ pub struct Visibility {
     true
   }
 
-  pub fn setMesh(self: &mut, h: SceneHandle, mesh: MeshHandle) bool {
+  /// Give an item another mesh; false if the handle is stale.
+  pub fn setMesh(self: &uni, h: SceneHandle, mesh: MeshHandle) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.mesh = mesh;
@@ -332,7 +392,8 @@ pub struct Visibility {
     true
   }
 
-  pub fn setLayers(self: &mut, h: SceneHandle, layers: u32) bool {
+  /// Set an item's layers; false if the handle is stale.
+  pub fn setLayers(self: &uni, h: SceneHandle, layers: u32) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.layers = layers;
@@ -340,7 +401,8 @@ pub struct Visibility {
     true
   }
 
-  pub fn setCastsShadow(self: &mut, h: SceneHandle, casts: bool) bool {
+  /// Set whether an item casts shadows; false if the handle is stale.
+  pub fn setCastsShadow(self: &uni, h: SceneHandle, casts: bool) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.castsShadow = casts;
@@ -348,8 +410,8 @@ pub struct Visibility {
     true
   }
 
-  // Whether the depth pyramid may cull the item (hiz.cone)
-  pub fn setOccludable(self: &mut, h: SceneHandle, occludable: bool) bool {
+  /// Whether the depth pyramid may cull the item.
+  pub fn setOccludable(self: &uni, h: SceneHandle, occludable: bool) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.occludable = occludable;
@@ -357,9 +419,9 @@ pub struct Visibility {
     true
   }
 
-  // Visible from 'minDistance' to 'maxDistance' (the camera to the item's
-  // bounding sphere's centre; 0 for no limit), each edge fading over 'margin'
-  pub fn setRange(self: &mut, h: SceneHandle, minDistance: f32, maxDistance: f32, margin: f32) bool {
+  /// Visible from `minDistance` to `maxDistance` (the camera to the item's
+  /// bounding sphere's centre; 0 for no limit), each edge fading over `margin`.
+  pub fn setRange(self: &uni, h: SceneHandle, minDistance: f32, maxDistance: f32, margin: f32) bool {
     if !self.alive(h) { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     it.rangeMin = minDistance;
@@ -369,9 +431,9 @@ pub struct Visibility {
     true
   }
 
-  // Give the item a level-of-detail chain (copied): it then draws the chain's
-  // levels, by projected size, and 'chain.levels[0]' is its mesh
-  pub fn setChain(self: &mut, h: SceneHandle, chain: &LodChain) bool {
+  /// Give the item a level-of-detail chain (copied): it then draws the chain's
+  /// levels, by projected size, and `chain.levels[0]` is its mesh.
+  pub fn setChain(self: &uni, h: SceneHandle, chain: &LodChain) bool {
     if !self.alive(h) || chain.levels.len() == 0usize { return false; }
     var it = *items.borrowAt(h.slot).unwrap();
     var copy = LodChain.empty(chain.hysteresis);
@@ -393,11 +455,11 @@ pub struct Visibility {
 
   // ---- Collection ----
 
-  // The things of the scene that 'camera' (drawing into a target 'aspect'
-  // wide for each unit high, 'viewHeight' pixels high) draws, appended to
-  // 'out' in slot order: after the layer mask, the frustum, the range and the
-  // level of detail. An item mid-cross-fade is two entries.
-  pub fn collect(self: &mut, camera: &Camera, aspect: f32, viewHeight: f32, out: &mut List[DrawItem]) {
+  /// The things of the scene that `camera` (drawing into a target `aspect`
+  /// wide for each unit high, `viewHeight` pixels high) draws, appended to
+  /// `out` in slot order: after the layer mask, the frustum, the range and the
+  /// level of detail. An item mid-cross-fade is two entries.
+  pub fn collect(self: &uni, camera: &Camera, aspect: f32, viewHeight: f32, out: &uni List[DrawItem]) {
     while slotFrames.len() < LOD_SLOTS { slotFrames.push(0u32); }
     if lodSlot >= LOD_SLOTS { lodSlot = 0usize; }
     slotFrames.set(lodSlot, *slotFrames[lodSlot] + 1u32);
@@ -419,7 +481,7 @@ pub struct Visibility {
       let vp = camera.projectionMatrix(aspect) * camera.viewMatrix();
       let fr = Frustum.fromMatrix(vp);
       var visit = fn(h: u32, p: Proxy) bool { mark.set(usize.from(h), true); true };
-      tree.frustum(&fr, &mut visit);
+      tree.frustum(&fr, &uni visit);
     }
     let eye = camera.position();
     let perspective = camera.projection != Orthogonal;
@@ -443,8 +505,8 @@ pub struct Visibility {
 
   // Put item 'i' to draw in the main view: its range's share, its level (or
   // two, fading), appended to 'out'
-  fn emit(self: &mut, i: usize, it: &SceneItem, eye: Vec3, perspective: bool, tanHalf: f32, orthoHeight: f32,
-      viewHeight: f32, bias: f32, step: f32, out: &mut List[DrawItem]) {
+  fn emit(self: &uni, i: usize, it: &SceneItem, eye: Vec3, perspective: bool, tanHalf: f32, orthoHeight: f32,
+      viewHeight: f32, bias: f32, step: f32, out: &uni List[DrawItem]) {
     let d = eye.distance(it.sphereCenter);
     // The range: a share 0 to 1 of the item drawn
     var v = 1.f;
@@ -510,12 +572,12 @@ pub struct Visibility {
     }
   }
 
-  // The things of the scene that cast into the volume 'volume' (a shadow
-  // cascade's or a local light face's), appended to 'out': ones that cast
-  // shadows, on the layers the pass meets, not past their range's end from
-  // the main camera at 'eye', at the level the shadow bias makes of the
-  // size 'camera' sees them at
-  pub fn collectCasters(self: &mut, volume: &Frustum, camera: &Camera, viewHeight: f32, out: &mut List[DrawItem]) {
+  /// The things of the scene that cast into the volume `volume` (a shadow
+  /// cascade's or a local light face's), appended to `out`: ones that cast
+  /// shadows, on the layers the pass meets, not past their range's end from
+  /// the main camera at `eye`, at the level the shadow bias makes of the
+  /// size `camera` sees them at.
+  pub fn collectCasters(self: &uni, volume: &Frustum, camera: &Camera, viewHeight: f32, out: &uni List[DrawItem]) {
     let n = items.bound();
     if n == 0usize { return; }
     stats.casterSets = stats.casterSets + 1u32;
@@ -530,7 +592,7 @@ pub struct Visibility {
     }
     if settings.frustumCulling {
       var visit = fn(h: u32, p: Proxy) bool { mark.set(usize.from(h), true); true };
-      tree.frustum(volume, &mut visit);
+      tree.frustum(volume, &uni visit);
     }
     let eye = camera.position();
     let perspective = camera.projection != Orthogonal;
@@ -587,9 +649,9 @@ fn levelMaterial(chains: &List[LodChain], it: &SceneItem, l: u32) MaterialHandle
   it.material
 }
 
-// The share of an item at distance 'd' that its range lets be seen, 0 to 1:
-// whole between the edges' margins, a linear ramp over each margin, none
-// outside
+/// The share of an item at distance `d` that its range lets be seen, 0 to 1:
+/// whole between the edges' margins, a linear ramp over each margin, none
+/// outside.
 pub fn rangeShare(it: &SceneItem, d: f32) f32 {
   var v = 1.f;
   if it.rangeMax > 0. {
@@ -609,10 +671,10 @@ pub fn rangeShare(it: &SceneItem, d: f32) f32 {
   v
 }
 
-// The level of 'chain' for an item 'size' pixels across that is now at level
-// 'current': LodChain.selectBySize's rule without its state. Finer while the
-// size is past the finer level's threshold by the chain's hysteresis, coarser
-// while it is short of this level's own by that much.
+/// The level of `chain` for an item `size` pixels across that is now at level
+/// `current`: LodChain.selectBySize's rule without its state. Finer while the
+/// size is past the finer level's threshold by the chain's hysteresis, coarser
+/// while it is short of this level's own by that much.
 pub fn selectLod(chain: &LodChain, size: f32, current: usize) usize {
   let n = chain.levels.len();
   if n == 0usize { return 0usize; }
@@ -643,9 +705,9 @@ fn maxScale(m: &Mat4) f32 {
   s
 }
 
-// The frustum a shadow cascade's matrix (world to its window, depth 0 to 1)
-// holds, its near plane taken away: what lies between the window and the sun
-// still casts into it
+/// The frustum a shadow cascade's matrix (world to its window, depth 0 to 1)
+/// holds, its near plane taken away: what lies between the window and the sun
+/// still casts into it.
 pub fn casterVolume(matrix: &Mat4) Frustum {
   var f = Frustum.fromMatrix(*matrix);
   let near = f.planes[4];

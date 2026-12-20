@@ -251,7 +251,7 @@ int fnIsTypeLifecycle(INode *dclnode) {
         return 1;
     return regionIsRegionRef(owner)
         && (name == allocMethodName || name == initMethodName || name == aliasRefMethodName
-            || name == dealiasRefMethodName || name == freeMethodName || name == markMethodName
+            || name == aliasCheckMethodName || name == dealiasRefMethodName || name == freeMethodName || name == markMethodName
             || name == writeBarrierMethodName || name == visitMethodName);
 }
 

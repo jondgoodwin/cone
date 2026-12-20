@@ -1,120 +1,183 @@
 // Prim (one shape), Shape (a prim or a compound of them), bounds, support
 // functions and mass properties.
 
+/// The kind of a sphere, which has a `radius` and is centred on the origin.
 pub const KSphere = 0;
+/// The kind of a box, which has `half` extents along x, y and z and is centred on the origin.
 pub const KBox = 1;
-pub const KCapsule = 2;      // along local y: the segment (0, -half.y, 0) to (0, half.y, 0), swept by 'radius'
-pub const KCylinder = 3;     // along local y, 'radius' round, half.y half the height
+/// The kind of a capsule, a segment along local y swept by a `radius`.
+///
+/// The segment runs from (0, -half.y, 0) to (0, half.y, 0).
+pub const KCapsule = 2;
+/// The kind of a cylinder along local y, with a `radius` and a height of 2 * `half.y`.
+pub const KCylinder = 3;
+/// The kind of a convex hull, a convex polyhedron given by `verts` and `faces`.
 pub const KHull = 4;
+/// The kind of a triangle mesh, a surface of triangles with a bounding volume hierarchy of its own.
 pub const KMesh = 5;
+/// The kind of a heightfield, a grid of height samples that forms a surface.
 pub const KHeightfield = 6;
-pub const KTriangle = 7;     // three points a, b, c: what a mesh or heightfield offers a convex shape
+/// The kind of a single triangle with corners `a`, `b` and `c`.
+///
+/// It is what a mesh or heightfield offers to a convex shape that touches it.
+pub const KTriangle = 7;
 
-// A face of a convex hull: the plane normal . x = d, and its vertices, in
-// counterclockwise order seen from outside, are faceIdx[start .. start + count]
+/// A face of a convex hull: a plane and the corners of the polygon on it.
+///
+/// The corners, counterclockwise seen from outside, are `faceIdx[start .. start + count]` of the hull.
 pub struct HullFace {
+  /// The unit normal of the face, pointing out of the hull.
   pub normal: Vec3;
+  /// The plane offset: a point x is on the plane when `normal . x = d`.
   pub d: f32;
+  /// The position in the hull's `faceIdx` of the face's first corner.
   pub start: u32;
+  /// The number of corners of the face.
   pub count: u32;
 }
 
-// Which of a triangle's three edges are active: bit e is set if edge e (corner
-// e to e+1) is. One byte, as the list of them is walked for every candidate triangle.
+/// Which of a triangle's three edges are active, kept in one byte.
+///
+/// Bit e stands for edge e, from corner e to corner e + 1. An edge is active when contacts on it are real; contacts on an inactive edge belong to the flat neighbour triangle.
 pub struct EdgeMask {
   bits: u8;
 
-  // all three edges active
+  /// Returns the mask with all three edges active.
   pub fn all() EdgeMask { EdgeMask(7u8) }
+  /// Returns whether edge e is active.
   pub fn has(self, e: usize) bool { (bits & u8.from(1usize << e)) != 0u8 }
+  /// Returns the mask with edge e made inactive.
   pub fn without(self, e: usize) EdgeMask { EdgeMask(bits & (7u8 ^ u8.from(1usize << e))) }
 }
+/// A list of edge masks, one per triangle.
 pub alias EdgeMasks = List[EdgeMask];
 
-// A node of a triangle BVH: its box, and either two children (count 0: the
-// left child is the next node, the right is 'first') or 'count' triangles
-// starting at 'first' in the mesh's reordered triangle list
+/// A node of a triangle mesh's bounding volume hierarchy.
+///
+/// A node with `count` 0 is inner: its left child is the next node and its right child is node `first`. Otherwise it is a leaf holding `count` triangles starting at `first` in the mesh's reordered triangle list.
 pub struct BvhNode {
+  /// The low corner of the node's box.
   pub lo: Vec3;
+  /// The high corner of the node's box.
   pub hi: Vec3;
+  /// For a leaf, the first triangle; for an inner node, the index of the right child.
   pub first: u32;
+  /// The number of triangles of a leaf, or 0 for an inner node.
   pub count: u32;
 }
 
-// A triangle's corners
+/// A triangle given by its three corners.
 pub struct Tri {
+  /// The first corner.
   pub a: Vec3;
+  /// The second corner.
   pub b: Vec3;
+  /// The third corner.
   pub c: Vec3;
 }
 
-// Volume, centre of mass and inertia (about the centre, unit density)
+/// The mass properties of a shape at unit density: its volume, centre of mass and inertia.
+///
+/// For a density d, the mass is `d * volume` and the inertia is `d * inertia`.
 pub struct MassProps {
+  /// The volume, which is also the mass at density 1. It is 0 for a shape without an inside.
   pub volume: f32;
+  /// The centre of mass, in the shape's local space.
   pub com: Vec3;
+  /// The inertia tensor about the centre of mass, at density 1.
   pub inertia: Mat3;
 }
 
-// One shape, in its own local space. A closed set told apart by 'kind' (a
-// flat tagged struct, so a pair table can dispatch on two kinds); a shape is
-// built once and then only read, so many bodies may share one.
+/// One shape in its own local space: a sphere, box, capsule, cylinder, convex hull, triangle mesh, heightfield or triangle.
+///
+/// Build one with [`Prim.sphere`], [`Prim.box`], [`Prim.capsule`], [`Prim.cylinder`], [`Prim.triangle`], [`Prim.heightfield`], [`convexHull`] or [`meshPrim`]. Only the fields the `kind` uses are meaningful. A prim is built once and then only read, so many bodies may share one.
 pub struct Prim {
+  /// Which shape this is, one of the `K...` constants such as [`KSphere`].
   pub kind: i32;
+  /// The radius of a sphere, capsule or cylinder.
   pub radius: f32;
+  /// The half extents of a box; for a capsule or cylinder, `half.y` is half the length along y.
   pub half: Vec3;
-  pub verts: List[Vec3];       // hull and mesh vertices
-  pub faceIdx: List[u32];      // hull
-  pub faces: List[HullFace];   // hull
-  pub tris: List[u32];         // mesh: three vertex numbers a triangle, in BVH order
-  pub triId: List[u32];        // mesh: the triangle's number in the order the mesh was given
-  pub bvh: List[BvhNode];      // mesh
-  pub edgeActive: EdgeMasks;   // mesh, per triangle in BVH order: bit e set if edge e (corner e to e+1) is active
-  pub heights: List[f32];      // heightfield: rows of 'cols' samples
+  /// The vertices of a hull or mesh.
+  pub verts: List[Vec3];
+  /// For a hull, the vertex numbers of all faces, each face's corners one after the other.
+  pub faceIdx: List[u32];
+  /// For a hull, its faces.
+  pub faces: List[HullFace];
+  /// For a mesh, the vertex numbers of the triangles, three to a triangle, in the order of the bounding volume hierarchy.
+  pub tris: List[u32];
+  /// For a mesh, the number each triangle had in the index list the mesh was built from.
+  pub triId: List[u32];
+  /// For a mesh, the nodes of the bounding volume hierarchy; the first is the root.
+  pub bvh: List[BvhNode];
+  /// For a mesh, which edges of each triangle (in hierarchy order) are active.
+  pub edgeActive: EdgeMasks;
+  /// For a heightfield, the height samples in rows of `cols`, one row for each z step.
+  pub heights: List[f32];
+  /// For a heightfield, the number of samples along x.
   pub cols: u32;
+  /// For a heightfield, the number of samples along z.
   pub rows: u32;
-  pub spacing: Vec2;           // heightfield: metres between samples along x and along z
-  pub origin: Vec3;            // heightfield: the place of sample (0, 0)
-  pub a: Vec3;                 // triangle
+  /// For a heightfield, the distance in metres between samples along x (`spacing.x`) and along z (`spacing.y`).
+  pub spacing: Vec2;
+  /// For a heightfield, where sample (0, 0) is; its y is added to every height.
+  pub origin: Vec3;
+  /// For a triangle, the first corner.
+  pub a: Vec3;
+  /// For a triangle, the second corner.
   pub b: Vec3;
+  /// For a triangle, the third corner.
   pub c: Vec3;
 
+  /// Returns a prim of the given kind with every field empty or zero, for the builders to fill in.
   pub fn blank(kind: i32) Prim {
     Prim(kind, 0., Vec3(0., 0., 0.), List[Vec3](), List[u32](), List[HullFace](),
       List[u32](), List[u32](), List[BvhNode](), EdgeMasks(), List[f32](), 0u32, 0u32,
       Vec2(1., 1.), Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.))
   }
 
+  /// Returns a sphere of the given radius, centred on the origin.
   pub fn sphere(radius: f32) Prim { var p = Prim.blank(KSphere); p.radius = radius; p }
+  /// Returns a box with the given half extents, centred on the origin.
   pub fn box(half: Vec3) Prim { var p = Prim.blank(KBox); p.half = half; p }
-  // A capsule whose segment is 2 * halfHeight long: 2 * (halfHeight + radius) tall in all
+  /// Returns a capsule along y whose core segment is 2 * halfHeight long, swept by radius.
+  ///
+  /// The whole capsule is 2 * (halfHeight + radius) tall.
   pub fn capsule(radius: f32, halfHeight: f32) Prim {
     var p = Prim.blank(KCapsule); p.radius = radius; p.half = Vec3(radius, halfHeight, radius); p
   }
+  /// Returns a cylinder along y with the given radius and half its height.
   pub fn cylinder(radius: f32, halfHeight: f32) Prim {
     var p = Prim.blank(KCylinder); p.radius = radius; p.half = Vec3(radius, halfHeight, radius); p
   }
+  /// Returns the triangle with corners a, b and c.
   pub fn triangle(a: Vec3, b: Vec3, c: Vec3) Prim {
     var p = Prim.blank(KTriangle); p.a = a; p.b = b; p.c = c; p
   }
 
-  // A heightfield of cols x rows samples (row-major, row = z), spaced
-  // 'dx' and 'dz' apart, sample (0, 0) at 'origin' (whose y is added to every height)
+  /// Returns a heightfield of cols by rows samples, rows running along z.
+  ///
+  /// The heights are row-major, dx and dz apart along x and z, with sample (0, 0) at origin, whose y is added to every height. It needs at least two samples each way to have a surface.
   pub fn heightfield(heights: List[f32], cols: u32, rows: u32, dx: f32, dz: f32, origin: Vec3) Prim {
     var p = Prim.blank(KHeightfield);
     p.heights = heights; p.cols = cols; p.rows = rows; p.spacing = Vec2(dx, dz); p.origin = origin; p
   }
 
+  /// Returns whether the shape is convex: everything but a mesh and a heightfield.
   pub fn isConvex(self: &) bool {
     kind == KSphere || kind == KBox || kind == KCapsule || kind == KCylinder || kind == KHull || kind == KTriangle
   }
 
-  // The part of the shape that is rounded: GJK works on the core (a point for a
-  // sphere, a segment for a capsule) and adds this back (Jolt's convex radius)
+  /// Returns how far the shape is rounded beyond its core, which is the radius of a sphere or capsule and 0 for the rest.
+  ///
+  /// Penetration and distance queries work on the core and add this back.
   pub fn coreRadius(self: &) f32 {
     if kind == KSphere || kind == KCapsule { radius } else { 0. }
   }
 
-  // The farthest point of the shape's core along dir (local space)
+  /// Returns the point of the shape's core that is farthest along dir, in local space.
+  ///
+  /// For a sphere or capsule the core is a point or a segment; for the other convex shapes it is the shape itself.
   pub fn supportCore(self: &, dir: Vec3) Vec3 {
     if kind == KSphere { return Vec3(0., 0., 0.); }
     if kind == KBox {
@@ -148,7 +211,7 @@ pub struct Prim {
     *verts[bi]
   }
 
-  // The farthest point of the whole shape along dir (local space)
+  /// Returns the point of the whole convex shape that is farthest along dir, in local space.
   pub fn support(self: &, dir: Vec3) Vec3 {
     let c0 = supportCore(dir);
     if coreRadius() > 0. {
@@ -158,7 +221,7 @@ pub struct Prim {
     c0
   }
 
-  // The box round the shape in its own space
+  /// Returns the axis-aligned box round the shape in its own space.
   pub fn localBounds(self: &) Aabb3 {
     if kind == KSphere { return Aabb3.fromCenter(Vec3(0., 0., 0.), Vec3(radius, radius, radius)); }
     if kind == KBox { return Aabb3(-half, half); }
@@ -180,7 +243,7 @@ pub struct Prim {
     Aabb3.fromPoints(verts.view())
   }
 
-  // The box round the shape placed by 'x'
+  /// Returns the axis-aligned box round the shape when placed by x.
   pub fn bounds(self: &, x: Rigid) Aabb3 {
     if isConvex() {
       let px = x.apply(support(x.unrotate(Vec3(1., 0., 0.))));
@@ -194,7 +257,9 @@ pub struct Prim {
     boundsOf(localBounds(), x)
   }
 
-  // The surface of a hull (faces fanned) or mesh as triangles, outward wound
+  /// Returns the surface of a hull or mesh as triangles wound counterclockwise seen from outside.
+  ///
+  /// A hull's faces are split into triangles.
   pub fn surfaceTriangles(self: &) List[Tri] {
     var out = List[Tri]();
     if kind == KMesh {
@@ -220,7 +285,9 @@ pub struct Prim {
     out
   }
 
-  // The volume, centre of mass and inertia tensor about the centre of mass, at density 1
+  /// Returns the volume, centre of mass and inertia tensor of the shape at density 1.
+  ///
+  /// A triangle and a heightfield have no inside, so their volume is 0.
   pub fn massProps(self: &) MassProps {
     if kind == KSphere {
       let v = 4. / 3. * pi * radius * radius * radius;
@@ -259,7 +326,7 @@ pub struct Prim {
   }
 }
 
-// A local box placed by a transform: the box round it
+/// Returns the axis-aligned box round the box b once it is placed by x.
 pub fn boundsOf(b: Aabb3, x: Rigid) Aabb3 {
   let c = b.center();
   let e = b.halfExtents();
@@ -271,9 +338,11 @@ pub fn boundsOf(b: Aabb3, x: Rigid) Aabb3 {
   Aabb3.fromCenter(wc, we)
 }
 
-// Eberly, "Polyhedral Mass Properties (Revisited)": a closed surface cut
-// into tetrahedra from the origin, whose second moments are summed
-// (V/20 * (sum vi vi^T + S S^T)), then moved to the centre of mass
+// Eberly, "Polyhedral Mass Properties (Revisited)": a closed surface cut into tetrahedra from the origin,
+// whose second moments are summed (V/20 * (sum vi vi^T + S S^T)), then moved to the centre of mass.
+/// Returns the mass properties at density 1 of the solid enclosed by a closed surface of outward-wound triangles.
+///
+/// A surface that encloses no volume gives zero volume.
 pub fn polyhedronProps(tris: List[Tri]) MassProps {
   var vol = 0.f;
   var cx = 0.f;
@@ -319,54 +388,68 @@ pub fn polyhedronProps(tris: List[Tri]) MassProps {
   MassProps(vol, com, Mat3([ixx, ixy, ixz, ixy, iyy, iyz, ixz, iyz, izz]))
 }
 
-// A part of a compound: where it sits in its parent's space, which of the
-// compound's 'leaves' it covers (leaves first .. first + count), and, if it is a
-// compound itself, its own parts. A recursive type (it holds a list of itself,
-// which Cone builds since #548), so compounds nest to any depth.
+// A recursive type (it holds a list of itself, which Cone builds since #548), so compounds nest to any depth.
+/// A part of a compound shape: where it sits in its parent's space and which leaves it covers.
+///
+/// A part that is a compound itself has its own parts in `kids`.
 pub struct Part {
+  /// Where the part sits, in the space of its parent.
   pub xf: Rigid;
+  /// The number of the first of the compound's leaves that the part covers.
   pub first: usize;
+  /// How many leaves the part covers.
   pub count: usize;
+  /// The parts of the part, when it is a compound itself.
   pub kids: List[Part];
 }
 
-fn shiftParts(ps: &mut List[Part], offset: usize) {
+fn shiftParts(ps: &uni List[Part], offset: usize) {
   var i = 0usize;
   while i < ps.len() {
-    let r = &mut ps[i];
+    let r = &uni ps.viewUni()[i];
     r.first = r.first + offset;
-    shiftParts(&mut r.kids, offset);
+    shiftParts(&uni r.kids, offset);
     i = i + 1usize;
   }
 }
 
-// A prim and where it sits in the outermost compound's space: what the
-// narrow phase and the queries walk, with every nested transform composed
+/// A single prim of a compound and where it sits in the outermost compound's space.
+///
+/// The narrow phase and the queries walk the leaves of a shape.
 pub struct Leaf {
+  /// Where the prim sits, with every nested transform composed.
   pub xf: Rigid;
+  /// The prim itself.
   pub prim: Prim;
 }
 
-// What a body holds: one prim, or a compound whose parts may be compounds in
-// turn. 'leaves' holds the prims of the whole nesting in depth-first order,
-// each with its transform composed from the root, kept up to date by 'add' and
-// 'addShape'; a compound's part numbers in manifolds, casts and queries are
-// indices into it. 'parts' keeps the nesting itself (each Part names the run of
-// leaves it covers). Both are empty for a plain shape.
+// Both lists are empty for a plain shape. The leaves are kept up to date by `add` and `addShape`.
+/// What a body holds: one prim, or a compound whose parts may be compounds in turn.
+///
+/// Make a plain shape with [`Shape.single`], or a compound with [`Shape.compound`] and then [`Shape.add`] or [`Shape.addShape`]. The `leaves` list holds the prims of the whole nesting in depth-first order, each with its transform composed from the root. The part numbers in manifolds, casts and queries are indices into it.
 pub struct Shape {
+  /// The prim of a plain shape; unused for a compound.
   pub prim: Prim;
+  /// The nesting of a compound: its direct parts, each naming the run of leaves it covers.
   pub parts: List[Part];
+  /// The prims of a compound, flattened, with their transforms; empty for a plain shape.
   pub leaves: List[Leaf];
 
+  /// Returns a plain shape made of the prim p.
   pub fn single(p: Prim) Shape { Shape(p, List[Part](), List[Leaf]()) }
+  /// Returns an empty compound shape, to be filled with [`Shape.add`] and [`Shape.addShape`].
   pub fn compound() Shape { Shape(Prim.blank(KSphere), List[Part](), List[Leaf]()) }
+  /// Returns whether the shape has parts, that is whether it is a compound.
   pub fn isCompound(self: &) bool { leaves.len() > 0usize }
+  /// Adds the prim p to a compound, placed by xf in the compound's space.
   pub fn add(self: &uni, p: Prim, xf: Rigid) {
     let first = leaves.len();
     leaves.push(Leaf(xf, p));
     parts.push(Part(xf, first, 1usize, List[Part]()));
   }
-  // A shape, itself a prim or a compound, placed in this one (it is consumed)
+  /// Adds the shape s, which is a plain shape or itself a compound, to a compound, placed by xf in the compound's space.
+  ///
+  /// The shape s is consumed. Its own nesting is kept as one part.
   pub fn addShape(self: &uni, s: Shape, xf: Rigid) {
     var src = s;
     if src.leaves.len() == 0usize {
@@ -385,8 +468,10 @@ pub struct Shape {
     shiftParts(&uni kids, first);
     parts.push(Part(xf, first, n, kids));
   }
+  /// Returns how many parts the shape has for the narrow phase: the number of leaves of a compound, or 1 for a plain shape.
   pub fn partCount(self: &) usize { if leaves.len() > 0usize { leaves.len() } else { 1usize } }
 
+  /// Returns the axis-aligned box round the whole shape when placed by x.
   pub fn bounds(self: &, x: Rigid) Aabb3 {
     if leaves.len() == 0usize { return prim.bounds(x); }
     var b = Aabb3();
@@ -399,8 +484,9 @@ pub struct Shape {
     b
   }
 
-  // Mass properties of the whole (leaves' volumes added, the inertia moved to
-  // the common centre of mass by the parallel-axis theorem)
+  /// Returns the volume, centre of mass and inertia tensor of the whole shape at density 1.
+  ///
+  /// For a compound, the volumes add and the inertia is that about the common centre of mass.
   pub fn massProps(self: &) MassProps {
     if leaves.len() == 0usize { return prim.massProps(); }
     var vol = 0.f;

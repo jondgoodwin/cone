@@ -15,13 +15,16 @@ import argparse
 import statistics
 import subprocess
 import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _run import LONG, SHORT, run as run_limited  # noqa: E402
 
 ROWS = ["p1-is", "p1-find", "p2-is", "p2-find", "p3-find", "p3-caps", "p4-find", "p4-caps", "p5-is", "p5-find",
         "p6-find", "q1-find", "q1-is", "q2-find", "q3-lcaps", "q4-find", "q5-find", "q6-is", "q7-find", "qcompile", "u1-find", "u2-find", "u3-find", "compile", "ucompile", "adv64k", "adv1m"]
 
 
 def run(cmd, shell):
-    out = subprocess.run(cmd, shell=shell, capture_output=True, text=True)
+    out = run_limited(cmd, LONG, shell=shell, capture_output=True, text=True)
     for line in reversed(out.stdout.splitlines()):
         if " us=" in line:
             f = dict(x.split("=") for x in line.split()[1:])
@@ -31,8 +34,8 @@ def run(cmd, shell):
 
 def load():
     try:
-        out = subprocess.run(["powershell", "-NoProfile", "-c", "(Get-CimInstance Win32_Processor).LoadPercentage"],
-                             capture_output=True, text=True).stdout.strip()
+        out = run_limited(["powershell", "-NoProfile", "-c", "(Get-CimInstance Win32_Processor).LoadPercentage"], SHORT,
+                          capture_output=True, text=True).stdout.strip()
         return out + "%"
     except Exception:
         return "?"

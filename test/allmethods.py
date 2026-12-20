@@ -38,6 +38,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import run as suite  # noqa: E402  (test/run.py: its scenario loader and diagnostic parser)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+from _run import LONG, run as run_limited  # noqa: E402
 
 REPO = HERE.parent
 DEFECT = re.compile(r"Compiler defect|Internal error|Error 1063:")
@@ -83,7 +85,7 @@ def compile_once(conec: Path, source: Path, options: list[str], out: Path, timeo
     command = [str(conec), "--check", *options, "-o", str(out), str(source.relative_to(REPO)
                if source.is_relative_to(REPO) else source)]
     try:
-        done = subprocess.run(command, cwd=REPO, capture_output=True, text=True, errors="replace", timeout=timeout)
+        done = run_limited(command, timeout, cwd=REPO, capture_output=True, text=True, errors="replace")
     except subprocess.TimeoutExpired:
         return None, "", []
     text = done.stderr + done.stdout

@@ -1,0 +1,146 @@
+mod sources;
+
+import testing use *;
+import collections use String, List;
+import toml;
+import args use Spec, Opt, Kind, ArgReader;
+import config use Settings, Layer;
+
+fn layerNum(s: &Settings, key: &str) i64 {
+  match s.source(key) {
+    case let Some(l) {
+      match l {
+        case is Default { 1i64 }
+        case is File { 2i64 }
+        case is Env { 3i64 }
+        case is Args { 4i64 }
+      }
+    }
+    case is None { 0i64 }
+  }
+}
+
+fn originOf(s: &Settings, key: &str) String {
+  match s.origin(key) { case let Some(o) { o } case is None { String.from("(none)") } }
+}
+
+fn main() i32 {
+  // ---- a TOML document: tables flatten to dotted keys ----
+  let text = "name = \"top\"\nflag = true\n\n[server]\nport = 8080\nhost = \"0.0.0.0\"\nratio = 2.5\ntags = [\"a\", \"b\"]\n\n[db.pool]\nsize = 10\n";
+  var doc = toml.Document();
+  match toml.parse(text) {
+    case let Ok(ok) { doc = ok; }
+    case is Err { expect(false, "toml parses"); }
+  }
+  let f = Settings.fromToml(&doc);
+  expectInt(i64.from(f.len()), 7i64, "seven keys");
+  expectStr(f.textOrDefault("name", "?").view(), "top", "root key keeps its name");
+  expectStr(f.textOrDefault("server.host", "?").view(), "0.0.0.0", "table key is dotted");
+  expectStr(f.textOrDefault("db.pool.size", "?").view(), "10", "dotted table name");
+  expectStr(f.textOrDefault("port", "?").view(), "?", "a table's key is not also bare");
+  match f.requireUInt("server.port") { case let Ok(n) { expectUInt(n, 8080u64, "port"); } case is Err { expect(false, "port"); } }
+  match f.requireBool("flag") { case let Ok(b) { expectBool(b, true, "flag"); } case is Err { expect(false, "flag"); } }
+  match f.requireFloat("server.ratio") { case let Ok(x) { expectFloat(x, 2.5, 0.0, "ratio"); } case is Err { expect(false, "ratio"); } }
+  match f.requireList("server.tags") {
+    case let Ok(v) { expectInt(i64.from(v.len()), 2i64, "toml list"); expectStr(v[1usize].view(), "b", "toml list item"); }
+    case is Err { expect(false, "tags"); }
+  }
+  expectInt(layerNum(&f, "server.port"), 2i64, "file layer");
+  expectStr(originOf(&f, "server.port").view(), "TOML file, line 5", "file origin names the line");
+
+  // A bad value in the file is reported with its source
+  var bad = Settings();
+  match toml.parse("[server]\nport = \"abc\"\n") {
+    case let Ok(d) { bad = Settings.fromToml(&d); }
+    case is Err { expect(false, "bad parses"); }
+  }
+  match bad.requireInt("server.port") {
+    case is Ok { expect(false, "abc is no int"); }
+    case let Err(e) { var t = String(); t <- e; expectStr(t.view(), "server.port: \"abc\" is not an integer (from TOML file, line 2)", "error names key and file"); }
+  }
+
+  // ---- the environment: names ----
+  expectStr(Settings.envName("APP", "server.port").view(), "APP_SERVER_PORT", "prefix without underscore");
+  expectStr(Settings.envName("APP_", "server.port").view(), "APP_SERVER_PORT", "prefix with underscore");
+  expectStr(Settings.envName("", "server.port").view(), "SERVER_PORT", "no prefix");
+  expectStr(Settings.envName("APP", "server.max_conns").view(), "APP_SERVER_MAX__CONNS", "underscore doubles");
+  expectStr(Settings.envName("APP", "max-conns").view(), "APP_MAX_CONNS", "hyphen is one underscore");
+  expectStr(Settings.envName("app", "x").view(), "app_X", "the prefix is used as written");
+
+  // ---- the environment: reading (PATH is set on every machine; nothing sets a variable) ----
+  var keys = List[String]();
+  keys.push(String.from("path"));
+  keys.push(String.from("zz.no.such.setting.variable"));
+  let e = Settings.fromEnv("", &keys);
+  expectBool(e.has("path"), true, "PATH is read as 'path'");
+  expectBool(e.has("zz.no.such.setting.variable"), false, "an unset variable is absent");
+  expectInt(layerNum(&e, "path"), 3i64, "env layer");
+  expectInt(i64.from(e.len()), 1i64, "only the set key");
+  expectStr(originOf(&e, "path").view(), "environment PATH", "env origin names the variable");
+  let withPrefix = Settings.fromEnv("ZZ_NO_SUCH_PREFIX", &keys);
+  expectInt(i64.from(withPrefix.len()), 0i64, "a prefix nothing has");
+
+  // ---- the command line ----
+  var spec = Spec.from("tool", "test");
+  spec.add(Opt(name: "port", short: 'p', kind: Kind.Uint, default: "80"));
+  spec.add(Opt(name: "verbose", kind: Kind.Flag));
+  spec.add(Opt(name: "name", kind: Kind.Text, default: "dflt"));
+  spec.add(Opt(name: "tag", kind: Kind.Text, many: true));
+  spec.add(Opt(name: "rate", kind: Kind.Float));
+  var argv = List[String]();
+  argv.push(String.from("--port=9090"));
+  argv.push(String.from("--verbose"));
+  argv.push(String.from("--tag"));
+  argv.push(String.from("x"));
+  argv.push(String.from("--tag=y"));
+  var rd = ArgReader.from(argv);
+  match spec.parse(&uni rd) {
+    case let Ok(m) {
+      var names = List[String]();
+      names.push(String.from("port"));
+      names.push(String.from("verbose"));
+      names.push(String.from("name"));
+      names.push(String.from("tag"));
+      names.push(String.from("rate"));
+      let a = Settings.fromMatches(&m, &names);
+      expectInt(i64.from(a.len()), 3i64, "only the options given");
+      expectBool(a.has("name"), false, "a default is not a setting of this layer");
+      expectBool(a.has("rate"), false, "an option not given");
+      match a.requireUInt("port") { case let Ok(n) { expectUInt(n, 9090u64, "port"); } case is Err { expect(false, "port"); } }
+      match a.requireBool("verbose") { case let Ok(b) { expectBool(b, true, "flag"); } case is Err { expect(false, "verbose"); } }
+      match a.requireList("tag") {
+        case let Ok(v) { expectInt(i64.from(v.len()), 2i64, "tags"); expectStr(v[0usize].view(), "x", "tag 0"); expectStr(v[1usize].view(), "y", "tag 1"); }
+        case is Err { expect(false, "tag"); }
+      }
+      expectInt(layerNum(&a, "port"), 4i64, "args layer");
+      expectStr(originOf(&a, "port").view(), "command line --port", "args origin");
+
+      // All four layers together
+      var d = Settings();
+      d.setDefault("port", "1");
+      d.setDefault("name", "from-default");
+      d.setDefault("rate", "0.5");
+      let all = d.merge(&f).merge(&e).merge(&a);
+      expectStr(all.textOrDefault("port", "?").view(), "9090", "command line wins");
+      expectStr(all.textOrDefault("name", "?").view(), "top", "file beats default");
+      expectInt(layerNum(&all, "name"), 2i64, "name from file");
+      expectStr(all.textOrDefault("rate", "?").view(), "0.5", "default survives");
+      expectInt(layerNum(&all, "rate"), 1i64, "rate from default");
+      expectInt(layerNum(&all, "server.host"), 2i64, "host from file");
+      expectInt(layerNum(&all, "path"), 3i64, "path from env");
+    }
+    case is Err { expect(false, "command line parses"); }
+  }
+
+  // ---- redaction ----
+  var r = Settings();
+  r.setDefault("db.password", "hunter2");
+  r.setDefault("db.user", "admin");
+  var hide = List[String]();
+  hide.push(String.from("db.password"));
+  let dump = r.dump(&hide);
+  expectStr(dump.view(), "db.password = *** (default)\ndb.user = admin (default)\n", "dump redacts");
+  var none = List[String]();
+  expectStr(r.dump(&none).view(), "db.password = hunter2 (default)\ndb.user = admin (default)\n", "dump without redaction");
+  done()
+}

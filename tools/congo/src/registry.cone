@@ -17,6 +17,8 @@ struct Package {
   pub quiet: List[String];      // [package] quiet: tests that run alone, after all the others
   pub os: List[String];         // [package] os: the systems it claims; empty where not written: windows and linux
   pub reaches: List[String];    // [package] reaches: the heavy packages its library may reach
+  pub cnmalloc: bool;           // [build] cnmalloc: false links programs without cnmalloc (Windows)
+  pub noCnmalloc: List[String]; // [build] nocnmalloc: tests (and examples) that link without it
 
   // What the build's tables are keyed by: a package's name, but for a lone
   // file, a program. Its module is named by its own 'mod' line and may be
@@ -42,7 +44,8 @@ struct Package {
 
 fn emptyPackage() Package {
   Package(String(), String(), String(), Path.from(""), Path.from(""),
-    false, List[String](), List[Path](), List[String](), false, List[String](), List[String](), List[String]())
+    false, List[String](), List[Path](), List[String](), false, List[String](), List[String](), List[String](),
+    true, List[String]())
 }
 
 fn copyStrings(from: &List[String]) List[String] {
@@ -361,10 +364,10 @@ fn readManifest(file: &Path) Result[Package, String] {
     // is part of [link], and [package.x] of [package]
     let parts = splitText(tops[i].view(), '.');
     let key = parts[0usize].view();
-    if key != "package" && key != "link" {
+    if key != "package" && key != "link" && key != "build" {
       var extra: &str = "";
       if key == "dependencies" { extra = " There is no dependencies section: a package's imports are its dependencies."; }
-      return manifestError(file, cat("[", key, "] is not part of a Congo manifest, which holds [package] and [link].", extra));
+      return manifestError(file, cat("[", key, "] is not part of a Congo manifest, which holds [package], [link] and [build].", extra));
     }
     i = i + 1usize;
   }
@@ -458,6 +461,35 @@ fn readManifest(file: &Path) Result[Package, String] {
   }
   if doc.root.has("link") {
     return manifestError(file, String.from("[link] must be a table, with libraries, paths and runtime"));
+  }
+  if doc.root.has("build") {
+    return manifestError(file, String.from("[build] must be a table, with cnmalloc and nocnmalloc"));
+  }
+  if doc.has("build") {
+    let build = &doc["build"];
+    let bkeys = build.keys();
+    var b = 0usize;
+    while b < bkeys.len() {
+      let key = bkeys[b].view();
+      if key != "cnmalloc" && key != "nocnmalloc" {
+        return manifestError(file, cat("'", key, "' is not a [build] key; the keys are cnmalloc and nocnmalloc"));
+      }
+      b = b + 1usize;
+    }
+    if build.has("cnmalloc") {
+      match build.getBool("cnmalloc") {
+        case let Some(v) { pkg.cnmalloc = v; }
+        case is None { return manifestError(file, String.from("[build] cnmalloc must be true or false")); }
+      }
+    }
+    if build.has("nocnmalloc") {
+      match build.getStrings("nocnmalloc") {
+        case var Some(q) { pkg.noCnmalloc <-> q; }
+        case is None {
+          return manifestError(file, String.from("[build] nocnmalloc must be a list of test names, such as [\"alloc\"]"));
+        }
+      }
+    }
   }
   let wrongLink = readLink(file, &doc, &mut pkg);
   if !wrongLink.isEmpty() { return Err[Package, String](wrongLink); }

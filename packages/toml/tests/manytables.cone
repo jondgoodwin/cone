@@ -1,0 +1,49 @@
+// Tables are found by name in one step: a document of many tables reads in
+// step with its size, and the clashes between tables and keys still name the
+// line they were first set on.
+
+mod manytables;
+
+import testing use *;
+import collections use *;
+import toml;
+
+fn parseText(text: &str) Result[toml.Document, toml.TomlError] { toml.parse(text) }
+
+fn errorOf(text: &str) String {
+  match parseText(text) {
+    case is Ok { return String.from("ok"); }
+    case var Err(e) { return String() <- e; }
+  }
+  String()
+}
+
+fn main() i32 {
+  // 20000 tables, each with a key, read in a blink
+  var text = String();
+  var i = 0u32;
+  while i < 20000u32 {
+    text.append("[item");
+    text.appendUInt(u64.from(i));
+    text.append("]\nk = ");
+    text.appendUInt(u64.from(i));
+    text.append("\n");
+    i = i + 1u32;
+  }
+  match parseText(text.view()) {
+    case var Ok(doc) {
+      expectUInt(u64.from(doc.tables.len()), 20000u64, "tables read");
+      expectBool(doc.has("item19999"), true, "last table found");
+      expectBool(doc.has("item20000"), false, "a table not there");
+      expectInt(doc["item12345"].getInt("k").unwrap(), 12345i64, "a key in the middle");
+    }
+    case is Err { expect(false, "20000 tables read"); }
+  }
+  says(errorOf("[a]\nx = 1\n[b]\n[a]\n"), "line 4: table [a] is defined twice; the first is on line 1", "twice");
+  says(errorOf("[a]\nb = 1\n[a.b]\n"), "line 3: table [a.b] has the name of a key set on line 2", "key then sub-table");
+  says(errorOf("[a.b]\n[a]\nb = 1\n"), "line 3: key 'b' has the name of the table [a.b] on line 1", "sub-table then key");
+  says(errorOf("x = 1\n[x]\n"), "line 2: table [x] has the name of a key set on line 1", "root key");
+  says(errorOf("[a]\n[b]\n[a.c]\n[b.c]\n"), "ok", "siblings");
+  done()
+}
+fn says(text: String, want: &str, label: &str) { expectStr(text.view(), want, label); }
