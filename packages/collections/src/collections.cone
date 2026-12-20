@@ -3230,13 +3230,18 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
 }
 
 // The next full bucket at or after pos, or noBucket
-fn nextFull(ctrl: *u8, mask: usize, pos: usize) usize {
+fn nextFull(ctrl: *u8, mask: usize, pos: usize) usize inline {
+  // A dense table (the common one) has a full bucket right here: that check is
+  // inline in each cursor's loop, and the scan for a gap is a call
+  if ctrl != null && pos <= mask && mem.readRaw[u8](ctrl + pos) < ctrlRemoved { return pos; }
+  nextFullScan(ctrl, mask, pos)
+}
+
+fn nextFullScan(ctrl: *u8, mask: usize, pos: usize) usize {
   if ctrl == null { return noBucket; }
   // Eight control bytes at a time: a full bucket has its high bit clear. The
   // 8 bytes past the end copy the first 8, so a hit past mask is no bucket
   var i = pos;
-  // A dense table (the common one) has a full bucket right here
-  if i <= mask && mem.readRaw[u8](ctrl + i) < ctrlRemoved { return i; }
   while i <= mask {
     let full = ~ctrlGroup(ctrl, i) & highBits;
     if full != 0u64 {
