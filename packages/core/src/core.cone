@@ -5626,9 +5626,13 @@ pub alias TextVisit = &fn @c(p: *u8, n: usize, ctx: *u8);
 ///     lends one that writes straight into its storage, so nothing is copied
 ///     twice. When it needs room it calls the function its lender gave, which
 ///     makes the room and says where the bytes now are (setBuffer); when the
-///     writer dies the lender's `done` is told how much was written.
+///     writer dies the lender's `done` is told how much was written, called
+///     directly (a window has no blocks to give back, so the runtime's
+///     textFinish is not called).
 ///     With no function, the window is of a fixed size, and text past the end
 ///     is cut.
+/// A window still carries the record's `store`, zeroed when it is made, because Cone
+/// has no array that is left unwritten: about 3 ns for each value written into a String.
 ///
 /// A writer is used by one thread at a time (it is lent `&uni`), so nothing in
 /// it is shared and nothing locks. Nothing in it points at itself, so it may be
@@ -5953,7 +5957,18 @@ pub struct TextOut {
   // The writer dies: its maker's function takes the record away, then any
   // blocks go back (conestd)
   fn final(self: &uni) inline {
-    textFinish(self);
+    // A window (mode 1 or 2) has no blocks to give back, and no reset to write unless a style was
+    // written with color on (mode bits 2 and 3), which only a record's maker turns on: the whole of
+    // its death is its lender's `done`, called here without the trip through the runtime's textFinish.
+    if (mode & 3u32) != 0u32 && (mode & 12u32) != 12u32 {
+      if done != 0usize {
+        let finish = done as TextDone;
+        finish(self);
+      }
+    }
+    else {
+      textFinish(self);
+    }
   }
 }
 
