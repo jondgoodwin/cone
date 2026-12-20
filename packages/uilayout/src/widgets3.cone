@@ -7,12 +7,17 @@
 // model can be changed from anywhere. They are drag sources and drop targets (dragdrop.cone);
 // a drop moves the item in the model by its rules and reports UE_INVENTORY.
 
+/// The state of one inventory slot.
 pub struct SlotData {
+  /// The node of the grid the slot is in.
   pub grid: usize = 0usize;
+  /// The inventory container the slot shows.
   pub container: u32 = 0u32;
+  /// The slot's index within its container.
   pub index: u32 = 0u32;
 }
 
+/// Adds a grid of slots under `parent` showing every slot of the inventory `container`, `cols` slots to a row, and returns the grid's node. Slots can be dragged to move items.
 pub fn inventoryGrid(ui: &uni Ui, parent: usize, container: u32, cols: u32) usize {
   let n = ui.inv.slotCount(container);
   let size = ui.theme.num(ui.theme.find("slot"), P_SIZE, 0u32, 44.);
@@ -42,7 +47,7 @@ pub fn inventoryGrid(ui: &uni Ui, parent: usize, container: u32, cols: u32) usiz
   grid
 }
 
-// The slot node of a container's slot, or 0
+/// The node of the slot at `index` in the grid `grid`, or `NIL` when there is none.
 pub fn slotNode(ui: &Ui, grid: usize, index: u32) usize {
   ui.childAt(grid, usize.from(index))
 }
@@ -62,7 +67,7 @@ fn slotEvent(ui: &uni Ui, node: usize, ev: &Ev) bool {
   ev.kind == EK_DOWN
 }
 
-// A window showing a bag's slots; the bag's contents are those of its container
+/// Opens a window at `x`, `y` showing the contents of the bag `item`, `cols` slots to a row, and returns its node. Returns `NIL` when the item is not a bag.
 pub fn bagWindow(ui: &uni Ui, item: u32, x: f32, y: f32, cols: u32) usize {
   let c = ui.inv.items[usize.from(item)].bag;
   if c == 0u32 {return NIL;}
@@ -88,24 +93,40 @@ pub fn bagWindow(ui: &uni Ui, item: u32, x: f32, y: f32, cols: u32) usize {
 // item or another hotbar slot's binding on a slot binds it; dragging one off the bar
 // takes it away.
 
+/// The binding kind of an empty hotbar slot.
 pub const BK_NONE = 0u32;
+/// The binding kind of a slot bound to a spell.
 pub const BK_SPELL = 1u32;
+/// The binding kind of a slot bound to a kind of item.
 pub const BK_ITEMTYPE = 2u32;
 
+/// The state of one hotbar slot.
 pub struct HotSlotData {
+  /// The node of the bar the slot is on.
   pub bar: usize = 0usize;
+  /// The slot's position on the bar, counting from 0.
   pub index: u32 = 0u32;
+  /// The key code that uses the slot.
   pub key: u32 = 0u32;
+  /// What the slot is bound to: `BK_NONE`, `BK_SPELL` or `BK_ITEMTYPE`.
   pub kind: u32 = 0u32;
+  /// The id of the bound spell or item kind.
   pub bind: u32 = 0u32;
+  /// The icon drawn on the slot.
   pub icon: u32 = 0u32;
+  /// The color the icon is drawn in, as 0xRRGGBBAA.
   pub color: u32 = 0x808080ffu32;
-  pub cdTotal: f32 = 0.;            // the cooldown running, in seconds
+  /// The length in seconds of the cooldown running.
+  pub cdTotal: f32 = 0.;
+  /// The seconds left of the cooldown running; 0 when the slot is ready.
   pub cdLeft: f32 = 0.;
-  pub cdDefault: f32 = 0.;          // what a use starts
-  pub count: u32 = 0u32;            // a number to show on the slot (charges, or how many are held)
+  /// The cooldown in seconds that each use starts.
+  pub cdDefault: f32 = 0.;
+  /// A number shown on the slot, such as charges or how many items are held.
+  pub count: u32 = 0u32;
 }
 
+/// Adds a row of `count` hotbar slots under `parent` and returns the bar's node. The slots are bound to the keys F1, F2 and so on. Using a slot gives `UE_HOTBAR_USE`, or `UE_HOTBAR_BUSY` during its cooldown.
 pub fn hotbar(ui: &uni Ui, parent: usize, count: u32) usize {
   let size = ui.theme.num(ui.theme.find("hotbar"), P_SIZE, 0u32, 44.);
   let bar = made(ui, parent, K_PLAIN, "base");
@@ -128,8 +149,10 @@ pub fn hotbar(ui: &uni Ui, parent: usize, count: u32) usize {
   bar
 }
 
+/// The node of the slot at `index` (counting from 0) on the bar `bar`, or `NIL` when there is none.
 pub fn hotbarSlot(ui: &Ui, bar: usize, index: u32) usize {ui.childAt(bar, usize.from(index))}
 
+/// Binds the slot to what `kind` (`BK_SPELL` or `BK_ITEMTYPE`) and `bind` name, drawn with `icon` in `color`. `cooldown` is the seconds each use starts. Clears any running cooldown and gives a `UE_HOTBAR_BOUND` event.
 pub fn hotbarBind(ui: &uni Ui, slot: usize, kind: u32, bind: u32, icon: u32, color: u32, cooldown: f32) {
   let d = ui.nodes[slot].data;
   ui.hotslots[d].kind = kind;
@@ -142,6 +165,7 @@ pub fn hotbarBind(ui: &uni Ui, slot: usize, kind: u32, bind: u32, icon: u32, col
   ui.emit(UE_HOTBAR_BOUND, slot, NIL, 0., 0., i32.from(ui.hotslots[d].index), bind);
 }
 
+/// Empties the slot. Gives a `UE_HOTBAR_BOUND` event unless it was already empty.
 pub fn hotbarUnbind(ui: &uni Ui, slot: usize) {
   let d = ui.nodes[slot].data;
   if ui.hotslots[d].kind == BK_NONE {return;}
@@ -153,20 +177,23 @@ pub fn hotbarUnbind(ui: &uni Ui, slot: usize) {
   ui.emit(UE_HOTBAR_BOUND, slot, NIL, 0., 0., i32.from(ui.hotslots[d].index), 0u32);
 }
 
+/// Sets the number shown on the slot.
 pub fn hotbarSetCount(ui: &uni Ui, slot: usize, count: u32) {ui.hotslots[ui.nodes[slot].data].count = count;}
 
+/// Starts a cooldown of `seconds` on the slot. Until it ends, using the slot gives `UE_HOTBAR_BUSY`.
 pub fn hotbarStartCooldown(ui: &uni Ui, slot: usize, seconds: f32) {
   let d = ui.nodes[slot].data;
   ui.hotslots[d].cdTotal = seconds;
   ui.hotslots[d].cdLeft = seconds;
 }
 
-// The fraction of the cooldown still to run, 1 just started, 0 ready
+/// The fraction of the slot's cooldown still to run: 1 when it has just started, 0 when the slot is ready.
 pub fn hotbarCooldown(ui: &Ui, slot: usize) f32 {
   let d = ui.nodes[slot].data;
   if ui.hotslots[d].cdTotal <= 0. {0.} else {(ui.hotslots[d].cdLeft / ui.hotslots[d].cdTotal).clamp(0., 1.)}
 }
 
+/// The id of the spell or item kind the slot is bound to (0 when empty).
 pub fn hotbarBinding(ui: &Ui, slot: usize) u32 {ui.hotslots[ui.nodes[slot].data].bind}
 
 fn bindFromPayload(ui: &uni Ui, target: usize, p: &Payload) {
@@ -263,25 +290,40 @@ fn hotbarUpdate(ui: &uni Ui, dt: f32) {
 // seen (centre and zoom). A click reports where in the frame (0..1 across and down); the
 // wheel zooms.
 
-pub const MAP_RECT = 0u32;       // the frame's corners as the style rounds them
+/// The minimap shape that follows the frame's corners as its style rounds them.
+pub const MAP_RECT = 0u32;
+/// The minimap shape that is a circle.
 pub const MAP_CIRCLE = 1u32;
 
+/// The state of a minimap frame.
 pub struct MinimapData {
+  /// The handle of the texture shown.
   pub tex: u32 = 0u32;
-  pub cu: f32 = 0.5;              // the centre of the view in texture coordinates
+  /// The u coordinate of the centre of the view, in texture coordinates.
+  pub cu: f32 = 0.5;
+  /// The v coordinate of the centre of the view, in texture coordinates.
   pub cv: f32 = 0.5;
+  /// The zoom factor, from 0.25 to 16; 1 shows the whole texture.
   pub zoom: f32 = 1.;
+  /// The frame's shape: `MAP_RECT` or `MAP_CIRCLE`.
   pub shape: u32 = 0u32;
 }
 
+/// A marker drawn over a minimap.
 pub struct MapMarker {
+  /// The node of the minimap the marker belongs to.
   pub owner: usize = 0usize;
-  pub u: f32 = 0.;                // texture coordinates
+  /// The marker's u position, in texture coordinates.
+  pub u: f32 = 0.;
+  /// The marker's v position, in texture coordinates.
   pub v: f32 = 0.;
+  /// The marker's color as 0xRRGGBBAA.
   pub color: u32 = 0xffffffffu32;
+  /// The marker's size in pixels.
   pub size: f32 = 6.;
 }
 
+/// Adds a square minimap frame, `size` pixels on a side, showing the texture `tex`, and returns its node. A click gives a `UE_MAP_CLICK` event and the wheel zooms, giving `UE_MAP_ZOOM`.
 pub fn minimap(ui: &uni Ui, parent: usize, size: f32, tex: u32) usize {
   let id = made(ui, parent, K_MINIMAP, "minimap");
   ui.nodes[id].pointer = PM_STOP;
@@ -292,8 +334,10 @@ pub fn minimap(ui: &uni Ui, parent: usize, size: f32, tex: u32) usize {
   id
 }
 
+/// Changes the texture the minimap shows.
 pub fn minimapSetTexture(ui: &uni Ui, id: usize, tex: u32) {ui.minimaps[ui.nodes[id].data].tex = tex;}
 
+/// Sets the part of the texture shown: its centre (`cu`, `cv`) in texture coordinates and the zoom, kept between 0.25 and 16.
 pub fn minimapSetView(ui: &uni Ui, id: usize, cu: f32, cv: f32, zoom: f32) {
   let d = ui.nodes[id].data;
   ui.minimaps[d].cu = cu;
@@ -301,8 +345,10 @@ pub fn minimapSetView(ui: &uni Ui, id: usize, cu: f32, cv: f32, zoom: f32) {
   ui.minimaps[d].zoom = zoom.clamp(0.25, 16.);
 }
 
+/// Sets the minimap's shape to `MAP_RECT` or `MAP_CIRCLE`.
 pub fn minimapSetShape(ui: &uni Ui, id: usize, shape: u32) {ui.minimaps[ui.nodes[id].data].shape = shape;}
 
+/// Adds a marker at (`u`, `v`) in texture coordinates, `size` pixels across, in `color`, and returns its handle for `minimapMoveMarker`.
 pub fn minimapAddMarker(ui: &uni Ui, id: usize, u: f32, v: f32, color: u32, size: f32) usize {
   let m = MapMarker(owner: id, u: u, v: v, color: color, size: size);
   let n = ui.freeMarkers.len();
@@ -316,16 +362,18 @@ pub fn minimapAddMarker(ui: &uni Ui, id: usize, u: f32, v: f32, color: u32, size
   r
 }
 
+/// Moves the marker `marker` (a handle from `minimapAddMarker`) to (`u`, `v`) in texture coordinates.
 pub fn minimapMoveMarker(ui: &uni Ui, marker: usize, u: f32, v: f32) {
   ui.markers[marker].u = u;
   ui.markers[marker].v = v;
 }
 
+/// Removes every marker of the minimap `id`.
 pub fn minimapClearMarkers(ui: &uni Ui, id: usize) {
   ui.freeMarkersOf(id);
 }
 
-// The part of the texture the frame shows: (u0, v0) to (u1, v1)
+/// The part of the texture the frame shows, as a box from (u0, v0) to (u1, v1) in texture coordinates.
 pub fn minimapView(ui: &Ui, id: usize) Aabb2 {
   let d = ui.nodes[id].data;
   let half = 0.5 / ui.minimaps[d].zoom;

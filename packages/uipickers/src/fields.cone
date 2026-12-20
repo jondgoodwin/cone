@@ -9,29 +9,47 @@
 // A Value is the one record every kind fits in: x for a number, a bool (0 or 1) or an enum's chosen index;
 // x y z (w) for a vector; x y z w as red, green, blue and alpha for a colour; s for text.
 
+/// Field kind: a number with decimals, shown as a drag-number or slider.
 pub const FK_FLOAT = 1u32;
+/// Field kind: a whole number, shown as a drag-number that steps by 1.
 pub const FK_INT = 2u32;
+/// Field kind: a yes or no, shown as a toggle; its value is 0 or 1 in `x`.
 pub const FK_BOOL = 3u32;
+/// Field kind: a colour, shown as a colour picker; its value is red, green, blue, alpha in `x`, `y`, `z`, `w`.
 pub const FK_COLOR = 4u32;
+/// Field kind: two numbers in `x` and `y`, shown as two drag-numbers.
 pub const FK_VEC2 = 5u32;
+/// Field kind: three numbers in `x`, `y` and `z`, shown as three drag-numbers.
 pub const FK_VEC3 = 6u32;
+/// Field kind: one choice from a list, shown as a dropdown; its value is the chosen index in `x`.
 pub const FK_ENUM = 7u32;
+/// Field kind: text, shown as a text field; its value is in `s`.
 pub const FK_TEXT = 8u32;
-pub const FK_HEADER = 9u32;        // a heading that groups the fields after it; holds no value
+/// Field kind: a heading that groups the fields after it; it holds no value.
+pub const FK_HEADER = 9u32;
 
+/// One field's value, a single record every kind fits in.
+/// A number, a bool (0 or 1) or an enum's chosen index is in `x`; a vector is `x`, `y`, `z`; a colour is red, green, blue, alpha in `x`, `y`, `z`, `w`; text is in `s`.
 pub struct Value {
+  /// The text of a text field; empty for other kinds.
   pub s: String;
+  /// The number, the first vector component, or red.
   pub x: f32 = 0.;
+  /// The second vector component, or green.
   pub y: f32 = 0.;
+  /// The third vector component, or blue.
   pub z: f32 = 0.;
+  /// A colour's alpha.
   pub w: f32 = 0.;
 
+  /// Makes a value holding one number (also a bool as 0 or 1, or an enum's index).
   pub fn number(x: f32) Value {
     var v = Value(String());
     v.x = x;
     v
   }
 
+  /// Makes a value holding three numbers (a vector; for a two-component vector leave `z` 0).
   pub fn vec3(x: f32, y: f32, z: f32) Value {
     var v = Value(String());
     v.x = x;
@@ -40,6 +58,7 @@ pub struct Value {
     v
   }
 
+  /// Makes a colour value from red, green, blue and alpha, each 0..1.
   pub fn color(r: f32, g: f32, b: f32, a: f32) Value {
     var v = Value(String());
     v.x = r;
@@ -49,8 +68,10 @@ pub struct Value {
     v
   }
 
+  /// Makes a text value holding a copy of `s`.
   pub fn text(s: &str) Value {Value(String.from(s))}
 
+  /// Returns a copy of this value.
   pub fn clone(self: &) Value {
     var v = Value(String.from(s.view()));
     v.x = x;
@@ -60,29 +81,46 @@ pub struct Value {
     v
   }
 
-  // The same value (text included)
+  /// True when `o` holds the same numbers and the same text.
   pub fn same(self: &, o: &Value) bool {
     x == o.x && y == o.y && z == o.z && w == o.w && s.view() == o.s.view()
   }
 }
 
+/// The description of one field of an object: its name, kind and the numbers that kind needs.
+/// Make one with the `...Field` methods of [`TypeDesc`] rather than by hand.
 pub struct FieldDesc {
+  /// The label shown at the left of the row.
   pub name: String;
+  /// The field's kind, one of the `FK_` constants.
   pub kind: u32;
-  pub suffix: String;                 // "deg", "m"
-  pub options: List[String];          // an enum's choices
+  /// Text shown after the number, such as `deg` or `m`; empty for none.
+  pub suffix: String;
+  /// An enum's choices, in order.
+  pub options: List[String];
+  /// The smallest value allowed. Default -1000000.
   pub min: f32 = -1000000.;
+  /// The largest value allowed. Default 1000000.
   pub max: f32 = 1000000.;
-  pub speed: f32 = 0.01;              // number change per pixel dragged
-  pub step: f32 = 0.;                 // 0: any; else multiples of it
+  /// The number's change per pixel dragged. Default 0.01.
+  pub speed: f32 = 0.01;
+  /// When above 0, values are multiples of this; 0 allows any value.
+  pub step: f32 = 0.;
+  /// The places shown after the point. Default 2.
   pub decimals: u32 = 2u32;
-  pub slider: bool = false;           // drawn as a slider over min..max
+  /// True to draw and set the number as a slider over `min` to `max`.
+  pub slider: bool = false;
 }
 
+/// The description of an object for an inspector: a name and its fields in display order.
+/// Add fields with the `...Field` methods; each returns the field's number, which is the index into the `Value` list the inspector shows and the `field` of each [`Change`].
 pub struct TypeDesc {
+  /// The object's name, shown as the inspector's title.
   pub name: String;
+  /// The fields, in the order they are shown.
   pub fields: List[FieldDesc];
 
+  /// Makes an empty description with this name.
   pub fn make(name: &str) TypeDesc {TypeDesc(String.from(name), List[FieldDesc]())}
 
   fn add(self: &uni, name: &str, kind: u32) usize {
@@ -90,9 +128,10 @@ pub struct TypeDesc {
     fields.len() - 1usize
   }
 
+  /// Adds a heading that groups the fields after it. Returns its field number.
   pub fn header(self: &uni, name: &str) usize {add(name, FK_HEADER)}
 
-  // A number: dragged 'speed' per pixel, shown with 'decimals' places
+  /// Adds a number that changes by `speed` per pixel dragged and is shown with `decimals` places. Returns its field number.
   pub fn floatField(self: &uni, name: &str, speed: f32, decimals: u32) usize {
     let i = add(name, FK_FLOAT);
     fields[i].speed = speed;
@@ -100,7 +139,7 @@ pub struct TypeDesc {
     i
   }
 
-  // A number in a range, drawn and set as a slider
+  /// Adds a number from `min` to `max`, drawn and set as a slider, shown with `decimals` places. Returns its field number.
   pub fn sliderField(self: &uni, name: &str, min: f32, max: f32, decimals: u32) usize {
     let i = add(name, FK_FLOAT);
     fields[i].min = min;
@@ -111,6 +150,7 @@ pub struct TypeDesc {
     i
   }
 
+  /// Adds a whole number from `min` to `max`, changing in steps of 1. Returns its field number.
   pub fn intField(self: &uni, name: &str, min: f32, max: f32) usize {
     let i = add(name, FK_INT);
     fields[i].min = min;
@@ -121,16 +161,20 @@ pub struct TypeDesc {
     i
   }
 
+  /// Adds a yes or no field, shown as a toggle. Returns its field number.
   pub fn boolField(self: &uni, name: &str) usize {add(name, FK_BOOL)}
 
+  /// Adds a colour field, shown as a colour picker that opens in place. Returns its field number.
   pub fn colorField(self: &uni, name: &str) usize {add(name, FK_COLOR)}
 
+  /// Adds two numbers in a row, each changing by `speed` per pixel dragged. Returns its field number.
   pub fn vec2Field(self: &uni, name: &str, speed: f32) usize {
     let i = add(name, FK_VEC2);
     fields[i].speed = speed;
     i
   }
 
+  /// Adds three numbers in a row, each changing by `speed` per pixel dragged and shown with `suffix` after it. Returns its field number.
   pub fn vec3Field(self: &uni, name: &str, speed: f32, suffix: &str) usize {
     let i = add(name, FK_VEC3);
     fields[i].speed = speed;
@@ -138,7 +182,7 @@ pub struct TypeDesc {
     i
   }
 
-  // The options are given in one string, separated by '|' ("Stone|Wood|Glass")
+  /// Adds a choice from a list, shown as a dropdown. Give the options in one string separated by `|`, as in `Stone|Wood|Glass`. Returns its field number.
   pub fn enumField(self: &uni, name: &str, options: &str) usize {
     let i = add(name, FK_ENUM);
     var start = 0usize;
@@ -153,13 +197,18 @@ pub struct TypeDesc {
     i
   }
 
+  /// Adds a text field. Returns its field number.
   pub fn textField(self: &uni, name: &str) usize {add(name, FK_TEXT)}
 }
 
-// What the user did to one field
+/// What the user did to one field.
 pub struct Change {
+  /// The field's number, as returned when it was added to the `TypeDesc`.
   pub field: usize;
-  pub before: Value;                  // the value when the gesture began
-  pub after: Value;                   // the value now
-  pub live: bool;                     // the gesture is still going; false for its last (the one to record)
+  /// The value when the gesture began.
+  pub before: Value;
+  /// The value now.
+  pub after: Value;
+  /// True while the gesture is still going; false for its last change, the one to record in an undo history.
+  pub live: bool;
 }
