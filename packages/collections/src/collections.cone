@@ -2300,21 +2300,33 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   /// are UTF-8 (see `fromBytes`)
   pub fn appendBytes(self: &mut, b: &Array[u8]) {
     let n = b.len;
-    // A short append that fits in the room already reserved, the bytes and the
-    // NUL both: stores in place, no reserve, no block copy, no seal. (A String
-    // with no block has cap 0 and takes the general path below.)
-    if n <= 8usize && n < buf.cap - buf.used {
+    // An append that fits in the room already reserved, the bytes and the NUL
+    // both: stores in place, no reserve, no seal. A short one is stored byte by
+    // byte (no call for three bytes), a longer one with one block copy. (A
+    // String with no block has cap 0 and takes the growing path.)
+    if n < buf.cap - buf.used {
       let src = b as *u8;
       let dst = buf.ptr + buf.used;
-      var i = 0usize;
-      while i < n {
-        mem.writeRaw(dst + i, mem.readRaw(src + i));
-        i = i + 1usize;
+      if n <= 8usize {
+        var i = 0usize;
+        while i < n {
+          mem.writeRaw(dst + i, mem.readRaw(src + i));
+          i = i + 1usize;
+        }
+      } else {
+        mem.moveRawInto(dst, src, n);
       }
       mem.writeRaw(dst + n, 0u8);
       buf.used = buf.used + n;
       return;
     }
+    self.appendBytesGrow(b);
+  }
+
+  // The append that needs a bigger block (or is the first one), kept out of
+  // line so the in-room path above stays small
+  fn appendBytesGrow(self: &mut, b: &Array[u8]) {
+    let n = b.len;
     strOn(); buf.reserve(n + 1usize); strOff();
     if n > 0usize {
       // One block copy, as List.appendSliceCopy does; the reserve has room
@@ -2327,6 +2339,20 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
 
   /// Add the byte `b` at the end
   pub fn appendByte(self: &mut, b: u8) {
+    // Room for the byte and the NUL after it: two stores, no reserve, no seal.
+    // (A String with no block has cap 0 and takes the growing path.)
+    if 1usize < buf.cap - buf.used {
+      let dst = buf.ptr + buf.used;
+      mem.writeRaw(dst, b);
+      mem.writeRaw(dst + 1usize, 0u8);
+      buf.used = buf.used + 1usize;
+      return;
+    }
+    self.appendByteGrow(b);
+  }
+
+  // The byte that needs a bigger block (or is the first one), out of line
+  fn appendByteGrow(self: &mut, b: u8) {
     strOn(); buf.push(b); strOff();
     self.seal();
   }
