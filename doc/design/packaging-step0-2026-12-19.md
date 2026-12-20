@@ -25,7 +25,7 @@ and `quic` wrap OpenSSL). On Windows nobody has them, and the linker needs the i
 it. Putting the prebuilt files in the package that needs them (`packages/tls/clib/`) is what lets `congo run` work on a fresh
 machine. "Every time" is the part that is wrong: `quic` carries its own copy of `tls`'s four OpenSSL files (2.8 MB compressed), and
 Python carries a third `libcrypto-3.dll`, its own build. The two package copies are plain duplication and could go with no
-design decision. The files are never committed to git (`git ls-files packages` shows 0 bytes under any `clib/`); `release.py windows`
+design decision. The files are never committed to git (`git ls-files packages` summed by size: 0 bytes under any `clib/`; run); `release.py windows`
 copies them in from `tools/deps/fetch.py`'s pinned download at release-build time.
 
 **And Python?** Congo today is a Python program (`tools/congo/congo.py`; `bin\congo.cmd` runs `python\python.exe congo.py`).
@@ -56,6 +56,17 @@ tarball is 56,994,733 bytes (`curl -I`, Content-Length); it has no Python and no
 
 So: if every package source, test and C library left the download, it would shrink by about 22 MB of 54 (to roughly 32 MB, 21 MB once
 Python is gone). Most of what is left is the compiler.
+
+### The options, side by side (Windows; sizes compressed)
+
+| | First download | No network | A C library on Windows | We host and keep |
+|---|---|---|---|---|
+| 1. Everything inside (now) | 54.2 MB | everything works, sdl and tls included | prebuilt files inside the package that wraps it | 2 archives per release, install scripts, `latest.json` |
+| 2. Compiler + small standard set; rest fetched on first import, as now by git | about 32 MB (21 MB without Python) + the set (not measured, the set is unchosen) | the set, plus whatever was fetched before | **not solved**: a fetch gives a checkout with no `clib/`, so `tls` and `sdl` do not link | a public index, and the public repository's commits |
+| 3. As 2, one archive per package, its prebuilt C libraries inside | same as 2; a fetched package is its own size (tls about 3 MB with its OpenSSL, sdl 1.2, quic 3.0, a plain package well under 1) | same as 2 | inside the archive, per system | an archive per package per version (about 15 MB per release in all: 7.9 sources + 7.0 C libraries), their hashes in the index, a release step to build them |
+
+Option 1 with the tests and the duplicate OpenSSL removed (D7) is a fourth: about 44 MB, everything else as option 1. Sizes of
+rows 2 and 3 are computed from the table above, not downloaded; no archive per package exists yet.
 
 ### Your findings, checked
 
@@ -150,7 +161,8 @@ Python is gone). Most of what is left is the compiler.
   toolchain whole). Each toolchain is large (Rust 1.90.0 for Windows x64: 199.9 MB `.tar.xz`; Linux 203.0 MB; `curl -I`). Cost:
   a channel manifest, per-component archives and a way to host several releases; what it buys is that the installer and the
   toolchain have separate lifetimes.
-All four paragraphs are from the tools' documentation as I know it. The sizes are measured; the behaviours are not re-fetched.
+**Not verified:** the four paragraphs are written from memory of the tools' documentation, not re-fetched this run, including that
+`rustup update` has no delta download. The sizes (`HEAD` requests) are measured. Check the behaviours against the docs before relying on them.
 
 ## 3. The decisions
 
@@ -174,6 +186,8 @@ All four paragraphs are from the tools' documentation as I know it. The sizes ar
   lock: two machines differ. Wrong for the stated purpose (requirement 5 of `build-experience.md`, "the same lock gives the same build").
 - (c) Hashes in the manifest (Zig). About 8 h, no new file; wrong because a program's manifest then mixes what the author asked for
   with what a build found.
+- What would make (a) wrong: a tree hash that differs between Windows and Linux checkouts (line ends: `release.py` builds from
+  `git archive`, so hash the archive's bytes of each file, not a working tree's).
 - **Recommend (a),** committed for executables and optional for libraries. Record the hash of the *source tree*, not of an archive,
   so that D3's archives and a git checkout verify against the same value. This also fixes the "cache key holds absolute paths" problem
   only if the key moves to the tree hash, which is a separate row (requirement 4); say so rather than fold it in.
@@ -208,6 +222,8 @@ All four paragraphs are from the tools' documentation as I know it. The sizes ar
 - (a) Private, as now (nobody outside can fetch by name). (b) Public read, our write: the repository is public, writes by our account only;
   Jon's 12 Oct words ("I don't want people registering ... private GitHub repo for now") were about registration; this is
   not registration. (c) A served `index.json` on the site, built from the repository (no git for a user at all).
+- Cost: (b) about 3 h (change the repository's visibility and `index` setting); (c) about 12 h. (b) is wrong if Jon wants the list
+  of packages hidden, which is the thing he may have meant.
 - **Recommend (b)** if D4(b) is chosen: without it nobody can fetch, and it is needed by D4. (c) is a later step: it removes `git` from the
   user's list of prerequisites, which matters more on Windows than on Linux. **Jon's decision**, because he said otherwise once.
 
@@ -221,7 +237,8 @@ All four paragraphs are from the tools' documentation as I know it. The sizes ar
 
 **D7 (small, independent). The duplicate OpenSSL and the tests.** Remove `quic`'s copy of OpenSSL and the `tests/` folders from the
 archive (saves 9.8 MB compressed, 18%), keeping `smoke.py` working by running its tests from the source tarball. **Recommend: do it
-now, whatever D4 says.** The one reason to keep tests in an archive is that people read them as examples; `examples/` stay.
+now, whatever D4 says** (about 6 h, row A). It is wrong if someone builds a package from the installed tree and needs its
+`tests/`; the install has nothing to run them for. The one reason to keep tests in an archive is that people read them as examples; `examples/` stay.
 
 ## 4. Row plan, if the recommendations stand
 
