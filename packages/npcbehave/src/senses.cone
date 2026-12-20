@@ -9,21 +9,24 @@
 // points (a physics world's ray query, a test's wall).
 
 // -------- sight --------
-//
-// A cone from the eye: within 'range' metres, within 'halfAngle' radians of
-// where the eye faces, and no wall between eye and target. Closer than
-// 'closeRange' a target is noticed from any direction (the character feels a
-// person at its shoulder), the wall test still applying.
+/// A cone from the eye: within `range` metres, within `halfAngle` radians of
+/// where the eye faces, and no wall between eye and target. Closer than
+/// `closeRange` a target is noticed from any direction (the character feels a
+/// person at its shoulder), the wall test still applying.
 pub struct SightCone {
+  /// How far it sees, in metres.
   pub range: f32;
+  /// How far either side of where the eye faces it sees, in radians.
   pub halfAngle: f32;
+  /// Inside this distance, in metres, a target is noticed from any direction.
   pub closeRange: f32;
 
+  /// A cone that sees `range` metres out, `halfAngle` radians either side, and anything within `closeRange` metres.
   pub fn make(range: f32, halfAngle: f32, closeRange: f32) SightCone {
     SightCone(range, halfAngle, closeRange)
   }
 
-  // Whether the cone covers 'target', ignoring walls; 'forward' need not be a unit vector
+  /// Whether the cone covers `target`, ignoring walls; `forward` need not be a unit vector.
   pub fn inCone(self, eye: Vec3, forward: Vec3, target: Vec3) bool {
     let d = target - eye;
     let dist = d.length();
@@ -34,35 +37,43 @@ pub struct SightCone {
     d.dot(forward) / (dist * fl) >= cos(halfAngle)
   }
 
+  /// Whether the cone covers `target` and `blocked`, the caller's ray test, finds nothing between the eye and the target.
   pub fn sees(self, eye: Vec3, forward: Vec3, target: Vec3, blocked: &<fn(a: Vec3, b: Vec3) bool) bool {
     self.inCone(eye, forward, target) && !blocked(eye, target)
   }
 }
 
 // -------- hearing --------
-//
-// A sound is an event at a place with a loudness, the radius out to which it
-// can be heard at normal hearing. A listener's 'sensitivity' scales that
-// (0.5: only sounds half as far; 2: twice). Sound is not stopped by walls here;
-// a game that wants it so makes the loudness the walls' attenuation.
+/// A sound is an event at a place with a loudness, the radius out to which it
+/// can be heard at normal hearing. A listener's `sensitivity` scales that
+/// (0.5: only sounds half as far; 2: twice). Sound is not stopped by walls here;
+/// a game that wants it so makes the loudness the walls' attenuation.
 pub struct SoundEvent {
+  /// Where the sound was made.
   pub pos: Vec3;
-  pub loudness: f32;     // metres
-  pub kind: u32;         // the game's own meaning: footstep, shot, voice
+  /// Metres.
+  pub loudness: f32;
+  /// The game's own meaning: footstep, shot, voice.
+  pub kind: u32;
+  /// Which source made it, as the game numbers sources.
   pub id: u32;
 
+  /// A sound at `pos` that can be heard `loudness` metres away at normal hearing.
   pub fn make(pos: Vec3, loudness: f32, kind: u32, id: u32) SoundEvent {
     SoundEvent(pos, loudness, kind, id)
   }
 }
 
+/// A listener's hearing: a sensitivity that scales how far each sound carries.
 pub struct Hearing {
+  /// Scales a sound's reach: 0.5 hears only sounds half as far, 2 twice as far.
   pub sensitivity: f32;
 
+  /// A listener with this `sensitivity`.
   pub fn make(sensitivity: f32) Hearing { Hearing(sensitivity) }
 
-  // How well 'ev' is heard at 'listener': 0 when out of range, rising to 1
-  // at the source (linear in distance)
+  /// How well `ev` is heard at `listener`: 0 when out of range, rising to 1
+  /// at the source (linear in distance)
   pub fn strength(self, listener: Vec3, ev: &SoundEvent) f32 {
     let reach = ev.loudness * sensitivity;
     if reach <= 0. { return 0.; }
@@ -70,9 +81,10 @@ pub struct Hearing {
     if s > 0. { s } else { 0. }
   }
 
+  /// Whether `listener` hears `ev` at all.
   pub fn hears(self, listener: Vec3, ev: &SoundEvent) bool { self.strength(listener, ev) > 0. }
 
-  // Of the events this tick, the index of the one heard best, or -1
+  /// Of the events this tick, the index of the one heard best, or -1.
   pub fn loudest(self, listener: Vec3, events: &Array[SoundEvent]) i32 {
     var best = -1;
     var bestS = 0.f;
@@ -87,26 +99,34 @@ pub struct Hearing {
 }
 
 // -------- memory --------
-//
-// Where a character last saw something, and how sure it still is. Confidence
-// halves every 'halfLife' seconds since the sighting; below 'forgetBelow'
-// the character forgets and 'known' goes false. A sighting resets it. The
-// target's velocity at the sighting lets 'guess' extrapolate where it has
-// got to (for at most 'maxExtrapolate' seconds, a hunter's guess does not go
-// on for ever).
+/// Where a character last saw something, and how sure it still is. Confidence
+/// halves every `halfLife` seconds since the sighting; below `forgetBelow`
+/// the character forgets and `known` goes false. A sighting resets it. The
+/// target's velocity at the sighting lets `guess` extrapolate where it has
+/// got to (for at most `maxExtrapolate` seconds, a hunter's guess does not go
+/// on for ever).
 pub struct Memory {
+  /// Whether the character still believes it knows where the target is.
   pub known: bool;
+  /// Where it was last seen.
   pub pos: Vec3;
+  /// How fast it was moving then, in metres a second.
   pub vel: Vec3;
-  pub age: f32;            // seconds since it was seen
+  /// Seconds since it was seen.
+  pub age: f32;
+  /// Seconds for the confidence to halve.
   pub halfLife: f32;
+  /// The confidence below which the character forgets.
   pub forgetBelow: f32;
+  /// The most seconds `guess` carries the target on along its velocity.
   pub maxExtrapolate: f32;
 
+  /// A memory that knows nothing, with a half-life of `halfLife` seconds, forgetting below 0.1 and guessing for at most 3 seconds.
   pub fn make(halfLife: f32) Memory {
     Memory(false, Vec3(0., 0., 0.), Vec3(0., 0., 0.), 0., halfLife, 0.1, 3.)
   }
 
+  /// Records a sighting of the target at `p` moving at `v`; its age goes back to 0.
   pub fn see(self: &uni, p: Vec3, v: Vec3) {
     known = true;
     pos = p;
@@ -114,6 +134,7 @@ pub struct Memory {
     age = 0.;
   }
 
+  /// Ages the memory by `dt` seconds and forgets the target when the confidence has fallen too low.
   pub fn tick(self: &uni, dt: f32) {
     if known {
       age = age + dt;
@@ -121,16 +142,18 @@ pub struct Memory {
     }
   }
 
-  // 1 at the sighting, 0.5 one half-life on, 0 once forgotten
+  /// 1 at the sighting, 0.5 one half-life on, 0 once forgotten.
   pub fn confidence(self: &) f32 {
     if !known { return 0.; }
     (0.5f32).pow(age / halfLife)
   }
 
+  /// Where the target probably is now: the last sighting carried on along its velocity for its age, up to `maxExtrapolate`.
   pub fn guess(self: &) Vec3 {
     let t = if age < maxExtrapolate { age } else { maxExtrapolate };
     pos + vel * t
   }
 
+  /// Forgets the target.
   pub fn forget(self: &uni) { known = false; }
 }

@@ -1,25 +1,81 @@
-// The livingbody package: bodies that look alive. A program reaches it with 'import livingbody'.
-//
-// A body that is only posed looks like a statue even when the pose is a good one. What is added here is the small,
-// continual motion that keeps a standing person alive, in the four kinds that the animation of the best-made games
-// carries: breathing, idle motion, secondary motion and looking.
-//
-//   breath.cone     ONE breathing clock: its rate and depth set by exertion (rest, a walk, a run, and the panting that
-//                   follows it, which settles back over time), a lung-fill waveform with inspiration, expiration and
-//                   pause, and the body's shape and bones in it; the FaceRig breathes the same fill (setBreath)
-//   idle.cone       the weight shifting from foot to foot, a table of fidget gestures, and attention: what to look at
-//                   next and for how long (the face rig then moves the eyes and head; the look-at chain the neck)
-//   soft.cone       soft regions: morph targets (built by facerig's own soft-selection machinery) that breathe and a
-//                   damped spring per region that lags and rings, on top of skinning: a belly, a chest, a cheek, a flank
-//   humanoid.cone   LivingHumanoid: all of it composed over a base pose by animlayers for the 19-bone figure
-//
-// Layering is animlayers' (additive and override layers with bone masks, limb pins, a look-at chain); hair, manes, tails and
-// anything else that is a strand in a flow are strandflow's.
-//
-// WHAT IS NOT HERE, on purpose: a balance or posture system (a creature's weight over its feet in every posture:
-// Backlog\creature-animation.md); avatar customisation; any particular character.
-//
-// Conventions are bonepose's: right-handed, y up, metres, f32; a being faces -z; its left is -x.
+//! Bodies that look alive: the small, continual motion that keeps a standing person from looking like a statue.
+//!
+//! A body that is only posed looks like a statue even when the pose is a good one. What is added here is the
+//! motion that the animation of the best-made games carries, in four kinds: breathing, idle motion, secondary
+//! motion and looking.
+//!
+//! ```cone
+//! mod livingdemo;
+//! import livingbody use *;
+//!
+//! fn main() i32 {
+//!   var breath = Breathing.make(ExertionParams.realistic(), 1.75, 7u32);
+//!   var i = 0;
+//!   var jogging = true;
+//!   while i < 300 {
+//!     if i == 150 { jogging = false; }
+//!     let s = breath.update(1.f / 30., if jogging { 0.6 } else { 0. });   // work: 0 resting, 0.6 a jog
+//!     if s.fill < 0. || s.fill > 1. { return 1i32; }
+//!     i = i + 1;
+//!   }
+//!   if breath.state.drive <= 0. { return 1i32; }   // five seconds after the jog it still pants
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`Breathing`]: one clock for the body, its rate and depth set by exertion ([`ExertionParams`]); its [`BreathState`] is the fill and the metres the chest, belly and shoulders show; [`BreathBones`] and `applyBreathPose` turn it into bone deltas
+//! - [`IdleMotion`]: the weight shifting from foot to foot, and a table of [`Fidget`] gestures; [`IdleSpec`] names the bones
+//! - [`Attention`]: what to look at next and for how long ([`AttentionParams`]); the face rig then moves the eyes and head, and the look-at chain the neck
+//! - [`SoftRegions`]: soft regions ([`SoftRegion`]): morph targets that breathe, and a damped spring each that lags and rings, on top of skinning: a belly, a chest, a cheek, a flank
+//! - [`LivingHumanoid`]: all of it composed over a base pose by animlayers, for the 19-bone figure
+//!
+//! Layering is animlayers': additive and override layers with bone masks, limb pins, a look-at chain. Hair, manes, tails and
+//! anything else that is a strand in a flow are strandflow's. Not here, on purpose: a balance or posture system (a creature's weight over its feet in every posture),
+//! avatar customisation, and any particular character.
+//!
+//! # Breathing
+//!
+//! The body does work: 0 resting, about 0.25 at a stroll, 0.6 at a jog, 1 flat out; the caller says, as a function of
+//! speed, load and fitness. Ventilation does not follow work at once: it closes on it with a lag, slower down than up.
+//! Work above an aerobic threshold builds an oxygen debt that is repaid slowly once work falls and holds ventilation up
+//! while it is: a person who has stopped running still pants for a while. [`ExertionParams.realistic`] has the physiological times
+//! and [`ExertionParams.quick`] compresses them about six times, so that a demonstration of a few seconds shows the whole cycle.
+//!
+//! The drive (0 to 1) sets the rate (13 a minute at rest to about 50 flat out) and the depth (the tidal volume rises first
+//! and then saturates, so depth leads rate). Each cycle's depth and rate vary a few per cent from a seeded generator. A sigh is one
+//! deep breath followed by a long pause. The lungs' fill over a cycle is an inspiration, then an expiration, then a pause that
+//! is a tenth of the cycle at rest and gone at full drive; the ratio of inspiration to expiration is about 2:3 at rest and
+//! 1:1 flat out.
+//!
+//! The breath's output is a [`BreathState`]: the fill, the depth, and the displacements the body shows in metres: the chest
+//! wall, the belly (drawn in on a hard exhalation), and the shoulders (lifted under load only). The same numbers drive the
+//! soft regions' morph targets, and a face rig breathes the same fill (its nostrils and jaw), so there is one clock.
+//!
+//! # Idle motion
+//!
+//! All of it is authored as deltas for an additive layer, so it lies on a stand or a pose alike, and the layer's mask and weight say where and
+//! how much. Nothing here knows a skeleton except the bone numbers in an [`IdleSpec`].
+//!
+//! - Weight shift: a person standing at ease carries most of the weight on one leg and changes sides every few seconds (3.5 to 9 s). The pelvis moves over the loaded foot, tilts so that the unloaded hip drops, and the spine curves back so the head stays level. The feet do not move, so after the layers a `LimbPin` brings each planted foot back to its place and the knees give.
+//! - Fidgets: short gestures (a shrug, a head tilt, an arm adjusting, a neck stretch, a shoulder roll) that come at random, only while the body is calm.
+//! - Attention: a direction held for a dwell time, then a new one. Most are close to ahead; some sweep wide; if the caller names things of interest, half of the choices are one of those.
+//!
+//! # Soft regions
+//!
+//! A region is a place on the skin: a point inside the body on a bone's axis, and the way out through the skin from there.
+//! Its shape is a morph target built with facerig's landmark-driven deformation over whatever mesh the body is, so the same table serves
+//! a mannequin and a quadruped. Its motion is a damped spring per region: soft tissue lags the bone it hangs on and rings when the
+//! bone stops. A cheek is a region on the head bone at 6 Hz; a belly one at 3 Hz and a damping ratio of 0.2. The frequencies and
+//! ratios are tuned by eye, not measured on tissue.
+//!
+//! # Conventions
+//!
+//! Bonepose's: right-handed, y up, metres, f32; a being faces -z; its left is -x.
+
+// Files: livingbody.cone is this overview; breath.cone has the breathing clock and its waveform; idle.cone the weight shifting, the fidgets and
+// the attention; soft.cone the soft regions; humanoid.cone LivingHumanoid.
 
 mod livingbody;
 

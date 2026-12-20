@@ -25,6 +25,7 @@
 // the transition was made with. Fixed storage after set-up: no allocation in
 // a tick, and no closure kept.
 
+/// A state number meaning no state: the parent of a top-level state, the active state before `start`.
 pub const NO_STATE = 4294967295u32;
 const MAX_DEPTH = 16usize;
 
@@ -39,40 +40,52 @@ struct Transition {
   condition: u32;
 }
 
+/// A hierarchical state machine: states that contain states, one leaf active at a time.
+///
+/// On a tick the transitions of the active leaf are tried in the order added, then its parent's and so on up, and the first whose condition holds is taken. A transition on a parent therefore applies to all its children, and a child's own overrides it. The machine calls nothing: after a tick the program reads which states were exited and entered, and `active`.
 pub struct StateMachine {
   states: List[MachineState];
   transitions: List[Transition];
-  pub active: u32;          // the current leaf, NO_STATE before 'start'
+  /// The current leaf, NO_STATE before `start`.
+  pub active: u32;
+  /// The states left by the last transition, innermost first.
   pub exited: Array[u32, 16];
+  /// How many states `exited` holds.
   pub exitedCount: usize;
+  /// The states entered by the last transition, outermost first.
   pub entered: Array[u32, 16];
+  /// How many states `entered` holds.
   pub enteredCount: usize;
-  pub taken: bool;          // whether the last tick took a transition
+  /// Whether the last tick took a transition.
+  pub taken: bool;
 
+  /// A machine with no states.
   pub fn make() StateMachine {
     StateMachine(List[MachineState](), List[Transition](), NO_STATE,
       Array[u32, 16]() <- fill 0u32, 0usize, Array[u32, 16]() <- fill 0u32, 0usize, false)
   }
 
-  // A state under 'parent' (NO_STATE for the top level): its number
+  /// A state under `parent` (NO_STATE for the top level): its number.
   pub fn addState(self: &uni, parent: u32) u32 {
     states.push(MachineState(parent, NO_STATE));
     u32.from(states.len() - 1usize)
   }
 
-  // The child a composite state starts in
+  /// The child a composite state starts in.
   pub fn setInitial(self: &uni, state: u32, child: u32) {
     let s = *states[usize.from(state)];
     states.set(usize.from(state), MachineState(s.parent, child));
   }
 
+  /// Adds a transition from `from` to `to`, taken when the closure's answer for `condition` is true. Transitions of one state are tried in the order they are added.
   pub fn addTransition(self: &uni, from: u32, to: u32, condition: u32) {
     transitions.push(Transition(from, to, condition));
   }
 
+  /// The parent of `state`, NO_STATE at the top level.
   pub fn parentOf(self: &, state: u32) u32 { (*states[usize.from(state)]).parent }
 
-  // Whether the machine is in 'state': it is the active leaf or an ancestor of it
+  /// Whether the machine is in `state`: it is the active leaf or an ancestor of it.
   pub fn isIn(self: &, state: u32) bool {
     var s = active;
     var found = false;
@@ -93,7 +106,7 @@ pub struct StateMachine {
     }
   }
 
-  // Enter 'state' (and down to a leaf) as the first thing the machine does
+  /// Enter `state` (and down to a leaf) as the first thing the machine does.
   pub fn start(self: &uni, state: u32) {
     exitedCount = 0usize;
     enteredCount = 0usize;
@@ -122,6 +135,7 @@ pub struct StateMachine {
     found
   }
 
+  /// Takes at most one transition, asking `cond` about each condition number, and answers whether it took one. `exited`, `entered` and `active` then say what changed.
   pub fn tick(self: &uni, bb: &Blackboard, cond: &<fn(id: u32, bb: &Blackboard) bool) bool {
     exitedCount = 0usize;
     enteredCount = 0usize;
