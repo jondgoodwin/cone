@@ -3081,34 +3081,34 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   /// Cursors over what it holds, each giving a borrow into the table for reading now, with `next` until it answers None, in the table's order: different on every run unless it was made with `deterministic` or `withSeed`.
   ///
   /// The table may not change while one is used.
-  pub fn keys(self: &) DictKeys[K, V] { DictKeys[K, V](self, 0usize) }
+  pub fn keys(self: &) DictKeys[K, V] { DictKeys[K, V](self, 0usize, 0u64) }
   /// A cursor over its values, in the table's order
-  pub fn values(self: &) DictValues[K, V] { DictValues[K, V](self, 0usize) }
+  pub fn values(self: &) DictValues[K, V] { DictValues[K, V](self, 0usize, 0u64) }
   /// A cursor over its entries, each a borrow of a key and its value, in the table's order
-  pub fn entries(self: &) DictEntries[K, V] { DictEntries[K, V](self, 0usize) }
+  pub fn entries(self: &) DictEntries[K, V] { DictEntries[K, V](self, 0usize, 0u64) }
 
   /// How a collector reaches what the dictionary holds, in its block: a
   /// writable reference to each value (see List); the keys are not walked
-  pub fn gcTraceElements(self: &mut) DictGcTraceItems[K, V] { DictGcTraceItems[K, V](self, 0usize) }
+  pub fn gcTraceElements(self: &mut) DictGcTraceItems[K, V] { DictGcTraceItems[K, V](self, 0usize, 0u64) }
 
   /// A cursor over its pairs, which `each k, v in dict` walks: `next` gives a
   /// pair of borrows, a key and its value, in the table's order
-  pub fn iter(self: &) DictPairs[K, V] { DictPairs[K, V](self, 0usize) }
+  pub fn iter(self: &) DictPairs[K, V] { DictPairs[K, V](self, 0usize, 0u64) }
 
   /// The cursor `each k, v in &mut dict` walks by: the key to read and its value to change in place.
   ///
   /// A key is never lent to be written: it is hashed where it sits.
-  pub fn viewMut(self: &mut) DictMutPairs[K, V] { DictMutPairs[K, V](self, 0usize) }
+  pub fn viewMut(self: &mut) DictMutPairs[K, V] { DictMutPairs[K, V](self, 0usize, 0u64) }
 
   /// The same lending the values `&uni`, from a dictionary held `&uni`:
   /// `each k, v in dict.viewUni()`
-  pub fn viewUni(self: &uni) DictUniPairs[K, V] { DictUniPairs[K, V](self, 0usize) }
+  pub fn viewUni(self: &uni) DictUniPairs[K, V] { DictUniPairs[K, V](self, 0usize, 0u64) }
 
   /// The pairs moved out one at a time, which `each k, v in dict` walks when they move: `k` and `v` are the key and value themselves.
   ///
   /// Each bucket is emptied as its pair leaves, so the dictionary's death finalizes the pairs the loop did not
   /// reach
-  pub fn drain(self: &mut) DictDrain[K, V] { DictDrain[K, V](self, 0usize) }
+  pub fn drain(self: &mut) DictDrain[K, V] { DictDrain[K, V](self, 0usize, 0u64) }
 
   // The hash of a key: the key fed to this dictionary's hasher. '(*key)' and
   // not 'key': a Uni[str] or Rc[str] key is a reference itself, and a method
@@ -3270,16 +3270,12 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   }
 }
 
-// The next full bucket at or after pos, or noBucket
-fn nextFull(ctrl: *u8, mask: usize, pos: usize) usize {
-  if ctrl == null { return noBucket; }
-  var i = pos;
-  while i <= mask {
-    if mem.readRaw[u8](ctrl + i) < ctrlRemoved { return i; }
-    i = i + 1usize;
-  }
-  noBucket
-}
+// The cursors below read the control bytes a group of 8 at a time, as hashbrown does: pos is the
+// next group to read, and bits the full buckets of the group before it that are not yet given (the
+// high bit of each such byte is clear in the control byte). The next one is the lowest set bit, and
+// clearing it is one step, so there is no branch on whether each single bucket is full, which a
+// half-full table makes unpredictable, and the next step does not wait on a fresh load. The 8
+// control bytes past the end copy the first 8, so a bucket past mask is no bucket
 
 /// A cursor over a dictionary's keys: `next` gives a borrow of each in turn.
 ///
@@ -3287,12 +3283,18 @@ fn nextFull(ctrl: *u8, mask: usize, pos: usize) usize {
 pub struct DictKeys['a, K: Hash, V] is Iterator[&K] {
   dict: &'a Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// The borrow of the next key, or None when the keys are used up
   pub fn next(self: &'s mut) Option[&'a K] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     Some[&K](&dict.slots[i].key)
   }
 }
@@ -3301,12 +3303,18 @@ pub struct DictKeys['a, K: Hash, V] is Iterator[&K] {
 pub struct DictValues['a, K: Hash, V] is Iterator[&V] {
   dict: &'a Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// The borrow of the next value, or None when the values are used up
   pub fn next(self: &'s mut) Option[&'a V] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     Some[&V](&dict.slots[i].value)
   }
 }
@@ -3318,12 +3326,18 @@ pub struct DictValues['a, K: Hash, V] is Iterator[&V] {
 pub struct DictGcTraceItems['a, K: Hash, V] is Iterator[&mut V] {
   dict: &'a mut Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// The `&mut` borrow of the next value, or None when the values are used up
   pub fn next(self: &'s mut) Option[&'a mut V] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     Some[&mut V](&mut dict.slots[i].value)
   }
 }
@@ -3332,12 +3346,18 @@ pub struct DictGcTraceItems['a, K: Hash, V] is Iterator[&mut V] {
 pub struct DictEntries['a, K: Hash, V] is Iterator[&DictEntry[K, V]] {
   dict: &'a Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// The borrow of the next entry, or None when the entries are used up
   pub fn next(self: &'s mut) Option[&'a DictEntry[K, V]] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     Some[&DictEntry[K, V]]((dict.slots + i) as &DictEntry[K, V])
   }
 }
@@ -3347,12 +3367,18 @@ pub struct DictEntries['a, K: Hash, V] is Iterator[&DictEntry[K, V]] {
 pub struct DictPairs['a, K: Hash, V] is Iterator[(&K, &V)] {
   dict: &'a Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// The borrows of the next key and its value, or None when the pairs are used up
   pub fn next(self: &'s mut) Option[(&'a K, &'a V)] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     Some[(&K, &V)]((&dict.slots[i].key, &dict.slots[i].value))
   }
 }
@@ -3362,12 +3388,18 @@ pub struct DictPairs['a, K: Hash, V] is Iterator[(&K, &V)] {
 pub struct DictDrain['a, K: Hash, V] is Iterator[(K, V)] {
   dict: &'a mut Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// Moves the next key and its value out, or answers None when the pairs are used up
   pub fn next(self: &mut) Option[(K, V)] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     let slot = (dict.slots + i) as &uni DictEntry[K, V];
     let k = mem.readRaw(&slot.key as *K);
     let v = mem.readRaw(&slot.value as *V);
@@ -3382,12 +3414,18 @@ pub struct DictDrain['a, K: Hash, V] is Iterator[(K, V)] {
 pub struct DictMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
   dict: &'a mut Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// The borrow of the next key and the `&mut` borrow of its value, or None when the pairs are used up
   pub fn next(self: &'s mut) Option[(&'a K, &'a mut V)] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     Some[(&K, &mut V)]((&dict.slots[i].key, &mut dict.slots[i].value))
   }
 }
@@ -3397,12 +3435,18 @@ pub struct DictMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
 pub struct DictUniPairs['a, K: Hash, V] {
   dict: &'a uni Dict[K, V];
   pos: usize;
+  bits: u64;
 
   /// The borrow of the next key and the `&uni` borrow of its value, or None when the pairs are used up
   pub fn next(self: &'s uni) Option[(&'a K, &'a uni V)] {
-    let i = nextFull(dict.ctrl, dict.mask, pos);
-    if i == noBucket { pos = dict.mask + 1usize; return None; }
-    pos = i + 1usize;
+    while bits == 0u64 {
+      if dict.ctrl == null || pos > dict.mask { return None; }
+      bits = ~ctrlGroup(dict.ctrl, pos) & highBits;
+      pos = pos + 8usize;
+    }
+    let i = pos - 8usize + flagByte(bits);
+    bits = bits & (bits - 1u64);
+    if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     let slot = dict.slots + i;
     Some[(&K, &uni V)]((((&(*slot).key) as *K) as &K, ((&(*slot).value) as *V) as &uni V))
   }
@@ -4466,7 +4510,7 @@ fn missingKey(key: &str, file: &Array[u8], line: u32) Never {
 /// dictionaries a call asks about
 pub fn debugDict[K, V](self: &Dict[K, V], out: &uni TextOut) {
   out.writeStr("{");
-  var cursor = DictPairs[K, V](self, 0usize);
+  var cursor = DictPairs[K, V](self, 0usize, 0u64);
   var first = true;
   var more = true;
   while more {
