@@ -27,25 +27,42 @@
 // reads ARPAbet names ('HH AH L OW'), '|' between words, ',' and '.' for
 // pauses; 'utteranceFromText' runs the text through g2p.cone first.
 
+/// The silent mouth.
 pub const VIS_SIL = 0u32;
+/// The shape of "p", "b" and "m": the lips shut.
 pub const VIS_PP = 1u32;
+/// The shape of "f" and "v": the lower lip under the upper teeth.
 pub const VIS_FF = 2u32;
+/// The shape of "th": the tongue between the teeth.
 pub const VIS_TH = 3u32;
+/// The shape of "t", "d" and "l".
 pub const VIS_DD = 4u32;
+/// The shape of "k" and "g".
 pub const VIS_KK = 5u32;
+/// The shape of "ch", "j" and "sh".
 pub const VIS_CH = 6u32;
+/// The shape of "s" and "z".
 pub const VIS_SS = 7u32;
+/// The shape of "n" and "ng".
 pub const VIS_NN = 8u32;
+/// The shape of "r".
 pub const VIS_RR = 9u32;
+/// The shape of "aa", as in "father".
 pub const VIS_AA = 10u32;
+/// The shape of "e", as in "bed".
 pub const VIS_E = 11u32;
+/// The shape of "ih", as in "bit".
 pub const VIS_IH = 12u32;
+/// The shape of "oh", as in "go".
 pub const VIS_OH = 13u32;
+/// The shape of "ou", as in "boot".
 pub const VIS_OU = 14u32;
+/// How many visemes there are.
 pub const VISEME_COUNT = 15usize;
 
 /// One unit's part in a viseme.
 pub struct VisemeChannel {
+  /// The unit's FACS number.
   pub au: u32;
   /// The target, 0 to 1.
   pub value: f32;
@@ -53,14 +70,19 @@ pub struct VisemeChannel {
   pub dominance: f32;
 }
 
+/// A mouth shape that several phonemes share: a table of unit values with a dominance for each.
 pub struct Viseme {
+  /// The viseme's name.
   pub name: String;
+  /// Its units, each with a target and a dominance.
   pub channels: List[VisemeChannel];
   /// How fast its dominance falls away: 1 is the standard rate.
   pub sharp: f32;
 
+  /// A viseme with no channels yet: add them with `set`.
   pub fn make(name: &str, sharp: f32) Viseme { Viseme(String.from(name), List[VisemeChannel](), sharp) }
 
+  /// This viseme with a channel for unit `au` at `value`, held with `dominance`.
   pub fn set(self, au: u32, value: f32, dominance: f32) Viseme {
     var v = self;
     v.channels.push(VisemeChannel(au, value, dominance));
@@ -102,8 +124,11 @@ pub const AU_TONGUE = CH_TONGUE_LIFT;
 
 // ---- Phonemes ----
 
+/// A phoneme: its name, the viseme it makes and how long it lasts.
 pub struct PhonemeInfo {
+  /// The phoneme's ARPAbet name.
   pub name: String;
+  /// The viseme it makes.
   pub viseme: u32;
   /// A diphthong's second shape, or -1.
   pub viseme2: i32;
@@ -160,6 +185,7 @@ pub fn standardPhonemes() List[PhonemeInfo] {
   t
 }
 
+/// The index of the phoneme called `name` in `table`, or -1.
 pub fn findPhoneme(table: &List[PhonemeInfo], name: &str) i32 {
   var i = 0usize;
   while i < table.len() {
@@ -173,22 +199,29 @@ pub fn findPhoneme(table: &List[PhonemeInfo], name: &str) i32 {
 
 /// One viseme in time: its shape, where it starts and ends (seconds)
 pub struct Segment {
+  /// The viseme.
   pub viseme: u32;
+  /// When it starts, seconds.
   pub start: f32;
+  /// When it ends, seconds.
   pub end: f32;
 
+  /// The middle of the segment, seconds.
   pub fn centre(self: &) f32 { (start + end) * 0.5 }
 }
 
 /// A spoken line: its segments, in order, and its length.
 pub struct Utterance is Default {
+  /// The visemes in time, in order.
   pub segments: List[Segment];
   /// The phonemes as read, for inspection.
   pub phonemes: List[String];
   /// Each phoneme's start time.
   pub starts: List[f32];
+  /// The line's length, seconds.
   pub duration: f32;
 
+  /// A copy of the utterance.
   pub fn clone(self: &) Utterance {
     var u = Utterance();
     var i = 0usize;
@@ -242,6 +275,7 @@ pub fn utteranceFromPhonemes(text: &str, rate: f32) Utterance {
   u
 }
 
+/// The utterance that says `text` at speaking `rate` (1 is the standard rate), with its phonemes found by `textToPhonemes`.
 pub fn utteranceFromText(text: &str, rate: f32) Utterance {
   let ph_ = textToPhonemes(text);
   utteranceFromPhonemes(ph_.view(), rate)
@@ -251,20 +285,27 @@ pub fn utteranceFromText(text: &str, rate: f32) Utterance {
 
 /// One resolved channel: a unit of the rig, the target and the dominance.
 pub struct VisChan {
+  /// The rig's unit this channel drives.
   pub unit: usize;
+  /// The unit's target value.
   pub value: f32;
+  /// How strongly the viseme insists on it.
   pub alpha: f32;
 }
 
 /// Plays an utterance: the Cohen and Massaro blend, into unit values.
 pub struct Speech {
+  /// The visemes, by number.
   pub visemes: List[Viseme];
   /// For each viseme, its channels resolved to the rig's units.
   pub chans: List[List[VisChan]];
   /// Every unit any viseme uses.
   pub touched: List[usize];
+  /// The utterance being played.
   pub utterance: Utterance;
+  /// The time into it, seconds.
   pub time: f32;
+  /// Whether an utterance is playing.
   pub playing: bool;
   /// The dominance's fall-off rate before a segment's centre, per second.
   pub thetaFore: f32;
@@ -308,14 +349,17 @@ pub struct Speech {
     Speech(v, chans, touched, Utterance(), 0., false, 11., 15., 0.12, 0.)
   }
 
+  /// Starts playing the utterance `u` from its beginning.
   pub fn say(self: &uni, u: &Utterance) {
     utterance = u.clone();
     time = 0.;
     playing = true;
   }
 
+  /// Stops the playing at once.
   pub fn stop(self: &uni) { playing = false; activity = 0.; }
 
+  /// Whether the line has been said and the mouth has had time to settle.
   pub fn done(self: &) bool { !playing || time > utterance.duration + 0.35 }
 
   /// The unit values at time `t` into `out` (one a unit of the rig, added to what is there)

@@ -31,6 +31,7 @@
 // the arc a jaw has. The face's frame holds the rotation, and 'attachFace'
 // (bind.cone) puts it on a bone.
 
+/// One frame of a face, as `FaceRig.update` fills it: what to apply to the mesh and the bones.
 pub struct FaceFrame {
   /// For each morph target.
   pub weights: List[f32];
@@ -46,6 +47,7 @@ pub struct FaceFrame {
   pub jawRot: Quat;
   /// Each eyeball's rotation in the head.
   pub eyeL: Quat;
+  /// The right eyeball's rotation in the head.
   pub eyeR: Quat;
   /// The head's turn: gaze share plus the idle sway.
   pub head: Quat;
@@ -57,8 +59,10 @@ pub struct FaceFrame {
   pub speaking: f32;
   /// The eyes' version angles, for inspection.
   pub gazeYaw: f32;
+  /// The eyes' version pitch, for inspection.
   pub gazePitch: f32;
 
+  /// A frame with zero weights, no rotation, and room for `unitCount` units and `targetCount` morph targets.
   pub fn make(unitCount: usize, targetCount: usize) FaceFrame {
     var w = List[f32]();
     w.resize(targetCount, 0.);
@@ -71,45 +75,70 @@ pub struct FaceFrame {
 
 /// A channel of idle motion.
 pub struct IdleChan {
+  /// The unit it moves, an index into the rig's units.
   pub unit: usize;
+  /// How far it drifts, as a share of its range.
   pub amp: f32;
+  /// How fast it drifts, in hertz.
   pub freq: f32;
+  /// Seeds its noise.
   pub seed: u32;
 }
 
 /// One flag per expression unit, true for a unit of the mouth.
 pub alias MouthMask = List[bool];
 
+/// A face that is alive: the state of its expressions, blink, gaze, speech and idle motion, advanced by `update`.
 pub struct FaceRig {
+  /// The rig's channels, one for each unit.
   pub units: List[UnitDef];
+  /// For each unit, the morph target it drives, or -1.
   pub unitTarget: List[i32];
+  /// How many morph targets the face has.
   pub targetCount: usize;
+  /// The standard expressions it can blend, from `standardExpressions`.
   pub expressions: List[Expression];
+  /// The face scale, metres.
   pub scale: f32;
+  /// The jaw's opening at AU26 = 1, radians.
   pub jawOpenMax: f32;
+  /// For each unit, the value set by hand with `setUnit`.
   pub manual: List[f32];
+  /// Each expression's current weight.
   pub exprNow: List[f32];
+  /// Each expression's goal weight, set by `express`.
   pub exprGoal: List[f32];
   /// Each expression's closing rate, per second.
   pub exprRate: List[f32];
+  /// The blink clock.
   pub blinker: Blinker;
+  /// Whether the blink clock is on.
   pub blinking: bool;
+  /// The eyes' and head's gaze.
   pub gaze: Gaze;
+  /// The line being spoken.
   pub speech: Speech;
+  /// The rig's random numbers.
   pub rng: Rng;
+  /// The rig's clock, seconds.
   pub time: f32;
   /// 0 off, 1 the standard idle.
   pub idleAmount: f32;
+  /// The idle motion's channels.
   pub idle: List[IdleChan];
   /// True for a unit of the mouth, for speech to take over.
   pub lowerFace: MouthMask;
+  /// The seed the rig was made with.
   pub seed: u32;
+  /// Working space for `update`.
   pub scratch: List[f32];
   /// The breath, when a body breathes it for the face: the lungs' fill 0 to 1 (negative: the face keeps its own
   /// 0.27 Hz clock) and the breath's depth (1 at rest), set by `setBreath` each frame.
   pub breathExternal: f32 = -1.;
+  /// The breath's depth (1 at rest), set by `setBreath`.
   pub breathDepth: f32 = 1.;
 
+  /// A rig for `spec`'s face with the unit table `units` and the morph targets `targets`; `seed` sets its random blinks and idle drift.
   pub fn make(spec: &FaceSpec, units: &List[UnitDef], targets: &FaceTargets, seed: u32) FaceRig {
     var rng = Rng.make(seed);
     let cl = spec.point("eyeCenterL");
@@ -195,6 +224,7 @@ pub struct FaceRig {
     while i < exprGoal.len() { self.express(i, 0., seconds); i = i + 1usize; }
   }
 
+  /// Looks at the point `p` (head frame): the eyes, then the head, turn to it.
   pub fn lookAt(self: &uni, p: Vec3) { gaze.lookAt(p); }
 
   /// Breathe with the body: `fill` (0 empty, 1 full) is the lungs now and `depth` the breath's size (1 at rest, 3 after a
@@ -205,14 +235,18 @@ pub struct FaceRig {
     breathDepth = depth;
   }
 
+  /// Starts saying the utterance `u`; the lower face gives way to the words while it lasts.
   pub fn say(self: &uni, u: &Utterance) { speech.say(u); }
 
+  /// Whether the rig is still saying an utterance.
   pub fn speaking(self: &) bool { !speech.done() }
 
+  /// A frame of the right size for this rig, to pass to `update`.
   pub fn newFrame(self: &) FaceFrame { FaceFrame.make(units.len(), targetCount) }
 
   // ---- the frame ----
 
+  /// Advances the rig by `dt` seconds and fills `out` with the face's pose.
   pub fn update(self: &mut, dt: f32, out: &mut FaceFrame) {
     time = time + dt;
     let n = units.len();

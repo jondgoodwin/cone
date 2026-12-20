@@ -1,48 +1,53 @@
-// The facerig package: a face that is alive, for any face mesh described by
-// data. A program reaches it with 'import facerig'.
-//
-// WHAT IT IS. A rig is a recipe for turning a few numbers (which muscles are
-// pulling, where the eyes look, what is being said) into the deformation of a
-// face. Industry practice splits it three ways, and so does this package:
-//
-//   1. THE VOCABULARY: FACS (Facial Action Coding System, Ekman and Friesen
-//      1978), the standard list of visible muscle movements, "action units"
-//      (AUs): AU1 inner brow raiser, AU12 lip corner puller. A face expression
-//      is a set of AUs with intensities. (units.cone)
-//   2. THE SHAPES: each AU is a morph target (blend shape) of the mesh: a
-//      stored displacement, mixed in by weight, the way glTF, Unreal, Unity
-//      and Godot do it. Here the targets are not sculpted but BUILT, from the
-//      unit table and a FaceSpec (landmarks and sizes, as data), by rules that
-//      act near a landmark (targets.cone). The same table makes the targets of
-//      any face that has a spec. (spec.cone)
-//   3. THE LIFE: clocks and models that move the numbers: blinks on a natural
-//      schedule, eyes that saccade and the head that follows, expressions
-//      blended and eased, lip sync from text or phonemes, and the small
-//      continual motion that keeps a face at rest alive. (blink.cone,
-//      gaze.cone, speech.cone, rig.cone)
-//
-// THE OUTPUT of a frame is a 'FaceFrame': one weight per morph target (the
-// buffer render's morph pre-pass takes), the jaw's rotation, each eyeball's
-// rotation, and a small head turn. Bones for the jaw and eyes are added to a
-// bonepose skeleton by 'attachFace' (bind.cone), so a face rides on a body.
-// A procedural test head with a spec, skin weights, eyes, teeth and a
-// texture is in testhead.cone.
-//
-// Conventions are bonepose's: right-handed, y up, metres, f32; a being faces
-// -z; its right is +x; a positive yaw turns it to its left, a positive pitch
-// looks up. Landmark names end in L or R for the being's left (-x) or right.
-//
-//   spec.cone      FaceSpec, Influence, UnitDef: the face as data
-//   units.cone     the FACS unit table and the standard expressions
-//   targets.cone   morph targets built from a mesh, a spec and the table
-//   rng.cone       a seeded random source and smooth noise
-//   blink.cone     the blink: schedule, profile, partial and double blinks
-//   gaze.cone      eyes and head: saccades, vergence, eye-head coordination
-//   speech.cone    visemes, phonemes and the lip-sync timeline (Cohen and Massaro)
-//   g2p.cone       letters to phonemes, for English text
-//   rig.cone       FaceRig: the clocks and blends composed into a FaceFrame
-//   bind.cone      the jaw and eye bones on a skeleton
-//   testhead.cone  a procedural head to test and show it on
+//! A face that is alive, for any face mesh described by data: expressions, blinks, eyes, lip sync and the small motion that keeps a face at rest from looking dead.
+//!
+//! A rig turns a few numbers (which muscles are pulling, where the eyes look, what is being said) into the deformation of a face. The package splits the work in three, as industry practice does:
+//!
+//! 1. The vocabulary: FACS (Facial Action Coding System, Ekman and Friesen 1978), the standard list of visible muscle movements, "action units" (AUs): AU1 inner brow raiser, AU12 lip corner puller. An expression is a set of AUs with intensities (`standardUnits`, `standardExpressions`).
+//! 2. The shapes: each AU is a morph target of the mesh, mixed in by weight. Here the targets are built, not sculpted, from the unit table and a [`FaceSpec`] (landmarks and sizes, as data), by rules that act near a landmark (`buildTargets`). The same table makes the targets of any face that has a spec.
+//! 3. The life: clocks and models that move the numbers: blinks on a natural schedule, eyes that saccade and a head that follows, expressions blended and eased, lip sync from text or phonemes, and idle motion.
+//!
+//! ```cone
+//! mod facedemo;
+//! import facerig use *;
+//!
+//! fn main() i32 {
+//!   let head = makeTestHead(50usize, 64usize);
+//!   let units = standardUnits();
+//!   let targets = buildTargets(&head.mesh, &head.spec, &units);
+//!   var rig = FaceRig.make(&head.spec, &units, &targets, 11u32);
+//!   var frame = rig.newFrame();
+//!   rig.express(EXPR_HAPPINESS, 1., 0.5);
+//!   var i = 0;
+//!   while i < 60 { rig.update(1. / 30., &uni frame); i = i + 1; }
+//!   if frame.weights.len() != targets.count() { return 1i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! # Using it
+//!
+//! A [`FaceRig`] is made from a spec, a unit table and the targets, and a seed that fixes its random blinks and idle drift. Each frame, `update` advances it by a time step and fills a [`FaceFrame`]: one weight for each morph target (the buffer render's morph pre-pass takes), the jaw's rotation, each eyeball's rotation, and a small head turn. `attachFace` adds bones for the jaw and eyes to a bonepose skeleton, so a face rides on a body.
+//!
+//! What drives the rig:
+//!
+//! - `setUnit` sets one action unit by hand, on one side or both.
+//! - `express` blends an expression in, to a weight, easing over the seconds asked for; expressions add, so a face may be 60% happiness and 40% surprise. While the face speaks, the lower face's share of an expression is reduced so the mouth can form its words.
+//! - `lookAt` points the eyes; the head follows a large shift, and a large shift brings a blink.
+//! - `say` plays an [`Utterance`], made by `utteranceFromText` or from ARPAbet phonemes; the mouth moves by Cohen and Massaro's coarticulation model over the fifteen visemes of the Oculus lip-sync set.
+//! - `setBreath` makes the nostrils, jaw and head follow a body's breath.
+//!
+//! A face also blinks and idles on its own (`blinking`, `idleAmount`).
+//!
+//! The composition, in order: the hand-set units; the expressions; speech; idle motion; gaze (with the lids following the eyes' vertical movement); the blink; then every unit and every target weight is held to 0 to 1. The jaw is a rotation about the spec's hinge, not a morph target.
+//!
+//! `makeTestHead` gives a plain procedural head with a spec, skin weights, eyes, teeth, a tongue and textures, to try the rig on.
+//!
+//! Conventions are bonepose's: right-handed, y up, metres, f32; a being faces -z; its right is +x; a positive yaw turns it to its left, a positive pitch looks up. Landmark names end in L or R for the being's left (-x) or right.
+
+// Files: spec.cone has FaceSpec, Influence and UnitDef, the face as data; units.cone the FACS unit table and the standard expressions; targets.cone morph targets
+// built from a mesh, a spec and the table; rng.cone a seeded random source and smooth noise; blink.cone the blink; gaze.cone eyes and head: saccades, vergence,
+// eye-head coordination; speech.cone visemes, phonemes and the lip-sync timeline; g2p.cone letters to phonemes, for English text; rig.cone FaceRig; bind.cone the
+// jaw and eye bones on a skeleton; testhead.cone and paint.cone a procedural head to test and show it on.
 
 mod facerig;
 
