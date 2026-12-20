@@ -2658,10 +2658,11 @@ fn stringTextDone(w: &uni TextOut) {
 // power of two, and beside them is one control byte for each: empty (0xFF),
 // removed (0x80, a key was there, so a search must go on past it), or full, the
 // low 7 bits of which are the top 7 bits of the key's hash (its tag). A search
-// reads the control bytes eight at a time, as one 64-bit word, and tells at once
-// which of the eight have the tag it wants, and which are empty, with a few
-// bitwise operations (hashbrown's portable form, with no SIMD: a SIMD type
-// would test 16 at a time, and is the next step when the language has one).
+// reads the control bytes sixteen at a time, and tells at once which of the sixteen
+// have the tag it wants, and which are empty: on x86-64 with one 16-byte vector
+// compare, elsewhere (and with '-D DICT_PORTABLE') with the same answers from two
+// 64-bit words and a few bitwise operations, so a table visits its entries in the
+// same order either way (the order may change between versions of the library).
 // Only a bucket whose tag matches has its key compared, so a miss almost never
 // touches an entry. The groups are probed in a triangular sequence, so every
 // bucket is reached, and the table holds at most 7/8 of its buckets (full ones
@@ -3302,7 +3303,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   }
 
   // The bytes of the block of this many buckets: the entries, then the control
-  // bytes and their copy of the first eight
+  // bytes and their copy of the first sixteen
   fn tableBytes(self: &, buckets: usize) usize {
     buckets * mem.sizeof[DictEntry[K, V]]() + buckets + 16usize
   }
@@ -3530,7 +3531,7 @@ pub struct DictUniPairs['a, K: Hash, V] {
 // entries are dense, one array of (hash, key, value) in insertion order, and
 // 'keys', 'values' and 'entries' walk it front to back, with no empty buckets
 // to skip. Beside it is an index, a SwissTable's control bytes (the same bytes,
-// the same eight-at-a-time probe and the same 7-in-8 fullness as Dict's) and,
+// the same sixteen-at-a-time probe and the same 7-in-8 fullness as Dict's) and,
 // for each bucket, a u32 that is the position of its entry in the array. A
 // lookup probes the control bytes, reads the position, and compares the key
 // there: one hop more than Dict's, which keeps its entries in the buckets
