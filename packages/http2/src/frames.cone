@@ -584,36 +584,6 @@ fn parseControl(h: FrameHeader, p: &Array[u8], client: bool) Result[Frame, Frame
 // The reader
 // ---------------------------------------------------------------------------
 
-// Parse one payload (not a DATA or CONTINUATION frame's): a HEADERS or
-// PUSH_PROMISE frame's into the start of a field block, left in `started`
-// (Ok(None)), any other into its frame (Ok(Some))
-fn parsePayload(h: FrameHeader, p: &Array[u8], isClient: bool, started: &uni Option[Block]) Result[Option[Frame], FrameError] {
-  if h.kind == typeHeaders || h.kind == typePushPromise {
-    match blockStart(h, p) {
-      case let Err(e) {return Err[Option[Frame], FrameError](e);}
-      case let Ok(s) {
-        var fragments = List[u8]();
-        fragments.appendSlice(&p[s.from ..< s.to]);
-        var se: Option[FrameError] = None;
-        match s.priority {
-          case let Some(pr) {
-            if pr.dependency == h.stream {se = Some[FrameError](streamError(ErrorCode.ProtocolError, h.stream, "a stream depending on itself"));}
-          }
-          case is None[PrioritySpec] {}
-        }
-        let b = Block(h.stream, h.has(flagEndStream), s.priority, h.kind == typePushPromise, s.promised,
-          fragments, 0usize, se);
-        *started = Some[Block](b);
-        return Ok[Option[Frame], FrameError](None);
-      }
-    }
-  }
-  match parseControl(h, p, isClient) {
-    case let Ok(f) {Ok[Option[Frame], FrameError](Some[Frame](f))}
-    case let Err(e) {Err[Option[Frame], FrameError](e)}
-  }
-}
-
 // A field block being joined: its HEADERS or PUSH_PROMISE frame's fields
 // and the fragments so far, until the frame with END_HEADERS
 struct Block {
@@ -811,41 +781,39 @@ pub struct FrameReader {
         }
       }
 
-      // Every other payload is parsed where it lies when it is in one buffer,
-      // else copied out whole and parsed there
-      var started: Option[Block] = None;
-      var got: Result[Option[Frame], FrameError] = Err[Option[Frame], FrameError](connectionError(ErrorCode.InternalError, 0u32, "no payload"));
-      match input.contiguous(0usize, h.length) {
-        case let Some(p) {got = parsePayload(h, p, isClient, &uni started);}
-        case is None[&Array[u8]] {
-          scratch.clear();
-          scratch.resize(h.length, 0u8);
-          _ = input.copyOut(0usize, scratch.viewMut());
-          got = parsePayload(h, scratch.view(), isClient, &uni started);
-        }
-      }
+      // Every other payload is copied out whole and parsed there
+      scratch.clear();
+      scratch.resize(h.length, 0u8);
+      _ = input.copyOut(0usize, scratch.viewMut());
       input.advance(h.length);
 
-      match got {
-        case let Err(e) {
-          if e.scope == Scope.Stream && h.kind != typeHeaders && h.kind != typePushPromise {return Parsed.Failed(e);}
-          return self.fail(e);
-        }
-        case let Ok(o) {
-          match o {
-            case let Some(f) {return Parsed.Got(f);}
-            case is None[Frame] {
-              // A field block began: whole at once, or awaiting its CONTINUATIONs
-              if h.has(flagEndHeaders) {
-                match started {
-                  case let Some(b) {return Parsed.Got(blockFrame(b));}
-                  case is None[Block] {}
-                }
-              } else {
-                pending <-> started;
+      if h.kind == typeHeaders || h.kind == typePushPromise {
+        let st = blockStart(h, scratch.view());
+        match st {
+          case let Err(e) {return self.fail(e);}
+          case let Ok(s) {
+            var fragments = List[u8]();
+            fragments.appendSlice(&scratch.view()[s.from ..< s.to]);
+            var se: Option[FrameError] = None;
+            match s.priority {
+              case let Some(p) {
+                if p.dependency == h.stream {se = Some[FrameError](streamError(ErrorCode.ProtocolError, h.stream, "a stream depending on itself"));}
               }
+              case is None[PrioritySpec] {}
             }
+            let b = Block(h.stream, h.has(flagEndStream), s.priority, h.kind == typePushPromise, s.promised,
+              fragments, 0usize, se);
+            if h.has(flagEndHeaders) {return Parsed.Got(blockFrame(b));}
+            pending = Some[Block](b);
+            continue;
           }
+        }
+      }
+      match parseControl(h, scratch.view(), isClient) {
+        case let Ok(f) {return Parsed.Got(f);}
+        case let Err(e) {
+          if e.scope == Scope.Stream {return Parsed.Failed(e);}
+          return self.fail(e);
         }
       }
     }
