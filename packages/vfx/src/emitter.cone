@@ -8,105 +8,140 @@
 // file is the CPU's copy, which tests pin and the parity test compares with
 // the GPU's.
 
-// Where an emitter's particles are born, in its own frame (y up)
+/// Where an emitter's particles are born, in its own frame (y up): at a point.
 pub const SHAPE_POINT = 0u32;
-pub const SHAPE_DISC = 1u32;       // a disc of 'radius' in the x-z plane, uniformly
-pub const SHAPE_SPHERE = 2u32;     // the surface of a sphere of 'radius'
+/// Born on a disc of `radius` in the x-z plane, uniformly.
+pub const SHAPE_DISC = 1u32;
+/// Born on the surface of a sphere of `radius`.
+pub const SHAPE_SPHERE = 2u32;
 
-// An event that never stops spawning
+/// An event that never stops spawning.
 pub const NEVER = 1.0e300;
 
 const TAU: f32 = 6.28318530717958647692;
 
-// The least difference kept between cooling and drag, per second
+/// The least difference kept between cooling and drag, per second.
 pub const COOLING_APART: f32 = 0.05;
 
-// What an emitter is: its rate and lifetimes, where its particles are born
-// and how they are launched, the forces on them (each with a closed form),
-// and their size and colour over life. Every particle draws its own
-// lifetime, speed, direction, birthplace, wobble phase and size from hashes
-// of its spawn index. Its numbers are general; an effect's are its own.
+/// A stateless particle emitter: the rate and lifetimes, the spawn shape and launch cone, the forces and the size and colour over life. Every particle draws its own lifetime, speed, direction, birthplace, wobble phase and size from hashes of its spawn index. Its numbers are general; an effect's are its own.
 pub struct Emitter {
-  pub layer: u32;               // seeds this layer apart from an effect's others
-  pub rate: f32;                // particles a second (more than 0)
-  pub lifetime: f32;            // seconds (more than 0)
-  pub lifetimeJitter: f32;      // each lifetime within this fraction of 'lifetime' (below 1)
-  pub shape: u32;               // SHAPE_...
-  pub radius: f32;              // of the disc or the sphere
-  pub spread: f32;              // the launch cone's half angle about local +y, radians
-  pub speed: f32;               // launch speed, metres a second
-  pub speedJitter: f32;         // each speed within this fraction of 'speed'
-  pub drag: f32;                // linear drag, per second: speed decays as e^(-drag t)
-  pub gravity: Vec3;            // a constant acceleration, in the world (gravity, wind)
-  pub buoyancy: f32;            // upward acceleration at birth, m/s^2, decaying as e^(-cooling t)
-  pub cooling: f32;             // per second: how fast buoyancy (heat) fades (kept COOLING_APART from drag)
-  pub wobble: f32;              // a horizontal spiral widening by this, metres a second of age
-  pub wobbleRate: f32;          // and turning this fast, radians a second
-  pub sizeStart: f32;           // the sprite's width at birth, metres
-  pub sizeEnd: f32;             // and at death (linear between)
-  pub sizeJitter: f32;          // each size within this fraction
-  pub stretch: f32;             // seconds of motion a sprite is stretched over (0: round)
-  pub fadeIn: f32;              // the fraction of life over which intensity rises from 0
-  pub fadeOut: f32;             // the fraction of life over which it falls to 0
-  pub colors: Array[Color, 4];  // linear HDR colour keys; each one's alpha is its intensity
-  pub colorAt: Array[f32, 4];   // each key's fraction of life, ascending
-  pub trailTime: f32;           // a ribbon trail's length, seconds of the particle's path
+  /// Seeds this layer apart from an effect's others.
+  pub layer: u32;
+  /// Particles a second (more than 0).
+  pub rate: f32;
+  /// Seconds (more than 0).
+  pub lifetime: f32;
+  /// Each lifetime is within this fraction of `lifetime` (below 1).
+  pub lifetimeJitter: f32;
+  /// Where particles are born: one of the `SHAPE_` constants.
+  pub shape: u32;
+  /// The radius of the disc or the sphere.
+  pub radius: f32;
+  /// The launch cone's half angle about local +y, in radians.
+  pub spread: f32;
+  /// Launch speed, in metres a second.
+  pub speed: f32;
+  /// Each speed is within this fraction of `speed`.
+  pub speedJitter: f32;
+  /// Linear drag, per second: speed decays as e^(-drag t).
+  pub drag: f32;
+  /// A constant acceleration, in the world (gravity, wind).
+  pub gravity: Vec3;
+  /// Upward acceleration at birth, in m/s^2, decaying as e^(-cooling t).
+  pub buoyancy: f32;
+  /// Per second: how fast buoyancy (heat) fades (kept `COOLING_APART` from drag).
+  pub cooling: f32;
+  /// A horizontal spiral widening by this, in metres a second of age.
+  pub wobble: f32;
+  /// The spiral turns this fast, in radians a second.
+  pub wobbleRate: f32;
+  /// The sprite's width at birth, in metres.
+  pub sizeStart: f32;
+  /// The sprite's width at death (linear between).
+  pub sizeEnd: f32;
+  /// Each size is within this fraction.
+  pub sizeJitter: f32;
+  /// Seconds of motion a sprite is stretched over (0: round).
+  pub stretch: f32;
+  /// The fraction of life over which intensity rises from 0.
+  pub fadeIn: f32;
+  /// The fraction of life over which it falls to 0.
+  pub fadeOut: f32;
+  /// Linear HDR colour keys; each one's alpha is its intensity.
+  pub colors: Array[Color, 4];
+  /// Each key's fraction of life, ascending.
+  pub colorAt: Array[f32, 4];
+  /// A ribbon trail's length, in seconds of the particle's path.
+  pub trailTime: f32;
 
-  // An emitter of 100 white particles a second from a point, straight up at
-  // 1 m/s, living a second, under no force, 0.1 m across, fading out over
-  // the last half of life
+  /// An emitter of 100 white particles a second from a point, straight up at 1 m/s, living a second, under no force, 0.1 m across, fading out over the last half of life.
   pub fn make() Emitter {
     let white = Color(1., 1., 1., 1.);
     Emitter(0u32, 100., 1., 0., SHAPE_POINT, 0., 0., 1., 0., 0., Vec3(0., 0., 0.), 0., 1., 0., 0.,
       0.1, 0.1, 0., 0., 0., 0.5, [white, white, white, white], [0., 0.33, 0.66, 1.], 0.25)
   }
 
-  // The longest any of its particles lives
+  /// The longest any of its particles lives.
   pub fn longestLife(self: &) f32 { lifetime * (1. + libc.fabsf(lifetimeJitter)) }
 }
 
-// What starts an effect: the record that is shared world state (when and
-// where, and with which seed), from which every particle follows. 'stop'
-// is when spawning stops (NEVER, or a time): particles already born live
-// out their lives.
+/// What starts an effect: where, when and with which seed, from which every particle follows. `stop` is when spawning stops (`NEVER`, or a time): particles already born live out their lives.
 pub struct Event {
+  /// The seed of the whole effect.
   pub seed: u32;
-  pub start: f64;               // seconds, on the clock 'now' is read from
+  /// The start, in seconds on the clock `now` is read from.
+  pub start: f64;
+  /// When spawning stops, in seconds on the same clock.
   pub stop: f64;
-  pub placement: Mat4;          // the emitter's frame in the world
+  /// The emitter's frame in the world.
+  pub placement: Mat4;
 
-  // An event at 'start', never stopping
+  /// An event at `start`, never stopping.
   pub fn at(seed: u32, start: f64, placement: Mat4) Event { Event(seed, start, NEVER, placement) }
 }
 
-// What a particle is at an age
+/// What a particle is at an age.
 pub struct Particle {
+  /// Where it is, in the world.
   pub position: Vec3;
+  /// How it moves, in metres a second.
   pub velocity: Vec3;
+  /// Its width, in metres.
   pub size: f32;
-  pub color: Vec4;              // linear rgb, and the intensity it is drawn with
-  pub life: f32;                // its age over its lifetime: 0 at birth, 1 at death
-  pub alive: bool;              // its age is in [0, lifetime)
+  /// Linear rgb, and the intensity it is drawn with.
+  pub color: Vec4;
+  /// Its age over its lifetime: 0 at birth, 1 at death.
+  pub life: f32;
+  /// Whether its age is in [0, lifetime).
+  pub alive: bool;
 }
 
-// An emitter bound to its event at a moment, as vfx.slang's EmitterParams
-// has it (17 vec4s and four words: 272 bytes), with the spawn indices drawn
+/// An emitter bound to its event at a moment, as `vfx.slang`'s `EmitterParams` has it (17 vec4s and four words: 272 bytes), with the spawn indices drawn.
 pub struct EmitterParams {
-  pub column: Array[Vec4, 4];   // the placement's columns
-  pub timing: Vec4;             // elapsed, interval (1 / rate), lifetime, lifetime jitter
-  pub launch: Vec4;             // shape, radius, cos(spread), speed
-  pub motion: Vec4;             // speed jitter, drag, stretch, size jitter
-  pub gravity: Vec4;            // gravity, buoyancy
-  pub heat: Vec4;               // cooling, wobble, wobble rate, trail time
-  pub sizes: Vec4;              // size at birth, at death, 1 / fade in, 1 / fade out
+  /// The placement's columns.
+  pub column: Array[Vec4, 4];
+  /// Elapsed, interval (1 / rate), lifetime, lifetime jitter.
+  pub timing: Vec4;
+  /// Shape, radius, cos(spread), speed.
+  pub launch: Vec4;
+  /// Speed jitter, drag, stretch, size jitter.
+  pub motion: Vec4;
+  /// Gravity, buoyancy.
+  pub gravity: Vec4;
+  /// Cooling, wobble, wobble rate, trail time.
+  pub heat: Vec4;
+  /// Size at birth, at death, 1 / fade in, 1 / fade out.
+  pub sizes: Vec4;
+  /// The colour keys.
   pub colors: Array[Vec4, 4];
+  /// Each key's fraction of life.
   pub colorAt: Vec4;
+  /// The reciprocals of the gaps between the keys.
   pub colorInv: Vec4;
-  pub seeds: UVec4;             // event seed, layer seed, first index drawn, how many
+  /// Event seed, layer seed, first index drawn, how many.
+  pub seeds: UVec4;
 
-  // 'emitter' started by 'event', at 'now' (seconds, the event's clock): the
-  // particles to draw are those born from 'first' on, 'count' of them, the
-  // last born no later than now and before the event stopped
+  /// `emitter` started by `event`, at `now` (seconds, the event's clock): the particles to draw are those born from `first` on, `count` of them, the last born no later than now and before the event stopped.
   pub fn bind(emitter: &Emitter, event: &Event, now: f64) EmitterParams {
     let m = event.placement.m;
     let elapsed = now - event.start;
@@ -151,14 +186,13 @@ pub struct EmitterParams {
       UVec4(event.seed, emitter.layer, first, count))
   }
 
-  // The same, the elapsed time 'elapsed' since the event and every index
-  // from 0 drawn: the form a test evaluates particles in
+  /// The same, with the elapsed time `elapsed` since the event and every index from 0 drawn: the form a test evaluates particles in.
   pub fn fixed(emitter: &Emitter, seed: u32, elapsed: f32) EmitterParams {
     let event = Event.at(seed, 0.0, Mat4.identity());
     EmitterParams.bind(emitter, &event, f64.from(elapsed))
   }
 
-  // Its 68 words, as the GPU reads them
+  /// Its 68 words, as the GPU reads them.
   pub fn words(self: &) Array[u32, 68] {
     var w = Array[u32, 68]() <- fill 0u32;
     var i = 0usize;
@@ -195,16 +229,14 @@ fn colorVec(c: Color) Vec4 { Vec4(c.red, c.green, c.blue, c.alpha) }
 // 1 / x, or 0 for 0 (what turns a fade or a span off)
 fn inverse(x: f32) f32 { if x > 0. { 1. / x } else { 0. } }
 
-// The integral of e^(-r s) over s from 0 to t, (1 - e^(-r t)) / r, by its
-// series where r t is small (vfx.slang's vfxDecay1)
+/// The integral of e^(-r s) over s from 0 to t, (1 - e^(-r t)) / r, by its series where r t is small.
 pub fn decay1(r: f32, t: f32) f32 {
   let x = r * t;
   if x < 0.001 { return t * (1. - x * 0.5 + x * x * 0.16666667); }
   (1. - (0. - x).exp()) / r
 }
 
-// The integral of decay1 over t, (t - decay1(r, t)) / r (vfx.slang's
-// vfxDecay2)
+/// The integral of [`decay1`] over t, (t - decay1(r, t)) / r.
 pub fn decay2(r: f32, t: f32) f32 {
   let x = r * t;
   if x < 0.05 { return t * t * (0.5 - x * 0.16666667 + x * x * 0.041666668); }
@@ -217,7 +249,7 @@ fn place(e: &EmitterParams, p: Vec3, w: f32) Vec3 {
 
 fn mix(a: Vec4, b: Vec4, s: f32) Vec4 { a + (b - a) * s }
 
-// Particle 'index' of 'e' at 'age' seconds: vfx.slang's particleAt
+/// Particle `index` of `e` at `age` seconds: the CPU's twin of the shaders' evaluation.
 pub fn particleAt(e: &EmitterParams, index: u32, age: f32) Particle {
   let h1 = pcg4d(UVec4(index, e.seeds.x, e.seeds.y, 0u32));
   let h2 = pcg4d(UVec4(index, e.seeds.x, e.seeds.y, 1u32));
@@ -299,8 +331,7 @@ pub fn particleAt(e: &EmitterParams, index: u32, age: f32) Particle {
   Particle(position, velocity, size, color, life, age >= 0. && age < lifetime)
 }
 
-// Particle 'index' at the elapsed time 'e' was bound at: vfx.slang's
-// particleNow
+/// Particle `index` at the elapsed time `e` was bound at.
 pub fn particleNow(e: &EmitterParams, index: u32) Particle {
   particleAt(e, index, e.timing.x - f32.from(index) * e.timing.y)
 }

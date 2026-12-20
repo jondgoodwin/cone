@@ -20,82 +20,130 @@
 //
 // A pattern is the same thing as text (parse.cone), so a garment is a few hundred bytes of description.
 
-// The four edges of a panel, as 'Edge' numbers. Top and bottom run left to right, left and right run top to bottom.
+/// The four edges of a panel, as 'Edge' numbers. Top and bottom run left to right, left and right run top to bottom.
 pub const EDGE_TOP = 0u32;
+/// The bottom edge, running left to right.
 pub const EDGE_BOTTOM = 1u32;
+/// The left edge, running top to bottom.
 pub const EDGE_LEFT = 2u32;
+/// The right edge, running top to bottom.
 pub const EDGE_RIGHT = 3u32;
 
-// Where a panel starts on a body
+/// Where a panel starts on a body.
 pub struct Placement {
-  pub axisFrom: usize = 0usize;   // the axis starts at this bone's joint
-  pub axisTo: usize = 0usize;     // and runs to this one's; the panel's y runs down it
-  pub shift: f32 = 0.;            // the panel's top edge starts this far down the axis from its start (metres)
-  pub face: Vec3 = Vec3(0., 0., -1.);   // the way the panel's middle faces (bind pose model space)
-  pub arc: f32 = 3.14159;         // how far round the axis the panel reaches (radians); 2 pi: a tube
-  pub gap: f32 = 0.01;            // clearance over the body's proxy at the tight places
-  pub flare: f32 = 0.3;           // metres of radius gained a metre down, where the panel hangs clear of the body
-  pub minRadius: f32 = 0.03;      // never nearer the axis than this
+  /// The axis starts at this bone's joint.
+  pub axisFrom: usize = 0usize;
+  /// And runs to this one's; the panel's y runs down it.
+  pub axisTo: usize = 0usize;
+  /// The panel's top edge starts this far down the axis from its start (metres).
+  pub shift: f32 = 0.;
+  /// The way the panel's middle faces (bind pose model space).
+  pub face: Vec3 = Vec3(0., 0., -1.);
+  /// How far round the axis the panel reaches (radians); 2 pi: a tube.
+  pub arc: f32 = 3.14159;
+  /// Clearance over the body's proxy at the tight places.
+  pub gap: f32 = 0.01;
+  /// Metres of radius gained a metre down, where the panel hangs clear of the body.
+  pub flare: f32 = 0.3;
+  /// Never nearer the axis than this.
+  pub minRadius: f32 = 0.03;
 }
 
+/// A flat piece of cloth: four edges, each a curve in the flat, which a Coons patch fills.
+///
+/// Make one with [`newPanel`], and fill its edges and place it.
 pub struct Panel {
+  /// The panel's name, which seams and text name it by.
   pub name: String;
+  /// The top edge, from left to right, in the flat (metres).
   pub top: List[Vec2];
+  /// The bottom edge, from left to right.
   pub bottom: List[Vec2];
+  /// The left edge, from top to bottom.
   pub left: List[Vec2];
+  /// The right edge, from top to bottom.
   pub right: List[Vec2];
-  pub nu: u32 = 12u32;            // cells across and down
+  /// Cells across and down.
+  pub nu: u32 = 12u32;
+  /// Cells down the panel.
   pub nv: u32 = 12u32;
+  /// Where the panel starts on the body.
   pub place: Placement;
-  pub loose: List[Vec2];          // looseness against v: (v, looseness) pairs, piecewise linear; none: tight
-  pub looseU: List[Vec2];         // and against u (across): the looseness is the larger of the two (a blanket tight along the spine)
-  pub reach: f32 = 0.25;          // how far a fully loose place may stray from where the skin would put it (metres)
+  /// Looseness against v: (v, looseness) pairs, piecewise linear; none: tight.
+  pub loose: List[Vec2];
+  /// And against u (across): the looseness is the larger of the two (a blanket tight along the spine).
+  pub looseU: List[Vec2];
+  /// How far a fully loose place may stray from where the skin would put it (metres).
+  pub reach: f32 = 0.25;
 }
 
-// An edge of one panel stitched to an edge of another
+/// An edge of one panel stitched to an edge of another.
 pub struct Seam {
+  /// The first panel.
   pub panelA: usize;
+  /// Its edge, one of the `EDGE_` numbers.
   pub edgeA: u32;
+  /// The second panel.
   pub panelB: usize;
+  /// Its edge.
   pub edgeB: u32;
-  pub reverse: bool;              // the second edge is read from its far end
+  /// The second edge is read from its far end.
+  pub reverse: bool;
 }
 
+/// A garment as flat data: panels, the seams that stitch them, and the cloth's numbers.
+///
+/// Make one with [`Pattern.make`], add panels with [`Pattern.addPanel`] and stitch them with [`Pattern.stitch`], or read it from text with [`parsePattern`].
 pub struct Pattern {
+  /// The pattern's name.
   pub name: String;
-  pub layer: u32 = 0u32;          // 0: next to the body; each layer is worn over the one below
-  pub density: f32 = 0.25;        // kg per square metre
-  pub stretch: f32 = 2e-6;        // XPBD compliances (xpbdsoftbody's Fabric)
+  /// 0: next to the body; each layer is worn over the one below.
+  pub layer: u32 = 0u32;
+  /// Kg per square metre.
+  pub density: f32 = 0.25;
+  /// XPBD compliances (xpbdsoftbody's Fabric).
+  pub stretch: f32 = 2e-6;
+  /// The shear compliance.
   pub shear: f32 = 2e-5;
+  /// The bend compliance.
   pub bend: f32 = 200.;
-  pub thickness: f32 = 0.006;     // the cloth's thickness: collisions, and how much it lifts what is worn over it
+  /// The cloth's thickness: collisions, and how much it lifts what is worn over it.
+  pub thickness: f32 = 0.006;
+  /// Velocity damping, per second.
   pub damping: f32 = 0.6;
-  pub airDensity: f32 = 1.2;      // 0: the wind does not move it
+  /// 0: the wind does not move it.
+  pub airDensity: f32 = 1.2;
+  /// The panels.
   pub panels: List[Panel];
+  /// The seams.
   pub seams: List[Seam];
-  // The bones the garment sees, for wrapping and for collisions: the subtrees of `only` (all, if none), less the subtrees
-  // of `ignore`. A tunic's body ignores the arms (it has armholes); a sleeve sees only the arm.
+  /// The bones the garment sees, for wrapping and for collisions: the subtrees of `only` (all, if none), less the subtrees
+  /// of `ignore`. A tunic's body ignores the arms (it has armholes); a sleeve sees only the arm.
   pub only: List[usize];
+  /// The bones whose subtrees it does not see.
   pub ignore: List[usize];
 
+  /// An empty pattern called `name`, of ordinary cloth.
   pub fn make(name: &str) Pattern {
     Pattern(String.from(name), 0u32, 0.25, 2e-6, 2e-5, 200., 0.006, 0.6, 1.2, List[Panel](), List[Seam](),
       List[usize](), List[usize]())
   }
 
-  // A panel added; its number
+  /// A panel added; its number.
   pub fn addPanel(self: &uni, p: Panel) usize {
     panels.push(p);
     panels.len() - 1usize
   }
 
+  /// Stitches edge `ea` of panel `a` to edge `eb` of panel `b`; `reverse` reads the second edge from its far end.
   pub fn stitch(self: &uni, a: usize, ea: u32, b: usize, eb: u32, reverse: bool) {
     seams.push(Seam(a, ea, b, eb, reverse));
   }
 
+  /// The number of panels.
   pub fn panelCount(self: &) usize { panels.len() }
 
-  // The panel called 'name', or -1
+  /// The panel called 'name', or -1.
   pub fn find(self: &, name: &str) i32 {
     var i = 0usize;
     while i < panels.len() {
@@ -106,6 +154,7 @@ pub struct Pattern {
   }
 }
 
+/// A panel called `name`, `nu` cells across and `nv` down, with no edges yet.
 pub fn newPanel(name: &str, nu: u32, nv: u32) Panel {
   Panel(String.from(name), List[Vec2](), List[Vec2](), List[Vec2](), List[Vec2](), nu, nv,
     Placement(0usize, 0usize, 0., Vec3(0., 0., -1.), 3.14159, 0.01, 0.3, 0.03), List[Vec2](), List[Vec2](), 0.25)
@@ -113,7 +162,7 @@ pub fn newPanel(name: &str, nu: u32, nv: u32) Panel {
 
 // ---- edges ----
 
-// The length of a polyline
+/// The length of a polyline.
 pub fn edgeLength(pts: &List[Vec2]) f32 {
   var l = 0.f;
   var i = 1usize;
@@ -121,7 +170,7 @@ pub fn edgeLength(pts: &List[Vec2]) f32 {
   l
 }
 
-// The point a fraction 't' of the way along a polyline by length
+/// The point a fraction 't' of the way along a polyline by length.
 pub fn edgeAt(pts: &List[Vec2], total: f32, t: f32) Vec2 {
   if pts.len() == 0usize { return Vec2(0., 0.); }
   if pts.len() == 1usize || total <= 1e-9 { return *pts[0usize]; }
@@ -140,7 +189,7 @@ pub fn edgeAt(pts: &List[Vec2], total: f32, t: f32) Vec2 {
   *pts[pts.len() - 1usize]
 }
 
-// An edge's points appended: a straight line from (x0, y0) to (x1, y1) of 'n' segments
+/// An edge's points appended: a straight line from (x0, y0) to (x1, y1) of 'n' segments.
 pub fn addLine(edge: &uni List[Vec2], x0: f32, y0: f32, x1: f32, y1: f32, n: u32) {
   var k = if edge.len() == 0usize { 0u32 } else { 1u32 };
   while k <= n {
@@ -150,7 +199,7 @@ pub fn addLine(edge: &uni List[Vec2], x0: f32, y0: f32, x1: f32, y1: f32, n: u32
   }
 }
 
-// An arc about (cx, cy) of radius r from angle a0 to a1 (degrees; 0 along +x, 90 down +y), n segments
+/// An arc about (cx, cy) of radius r from angle a0 to a1 (degrees; 0 along +x, 90 down +y), n segments.
 pub fn addArc(edge: &uni List[Vec2], cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: u32) {
   var k = if edge.len() == 0usize { 0u32 } else { 1u32 };
   while k <= n {
@@ -160,7 +209,7 @@ pub fn addArc(edge: &uni List[Vec2], cx: f32, cy: f32, r: f32, a0: f32, a1: f32,
   }
 }
 
-// A quadratic Bezier from (x0, y0) by the control point (cx, cy) to (x1, y1), n segments
+/// A quadratic Bezier from (x0, y0) by the control point (cx, cy) to (x1, y1), n segments.
 pub fn addQuad(edge: &uni List[Vec2], x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, n: u32) {
   var k = if edge.len() == 0usize { 0u32 } else { 1u32 };
   while k <= n {
@@ -173,7 +222,7 @@ pub fn addQuad(edge: &uni List[Vec2], x0: f32, y0: f32, cx: f32, cy: f32, x1: f3
   }
 }
 
-// A cubic Bezier from (x0, y0) by controls (ax, ay) and (bx, by) to (x1, y1), n segments
+/// A cubic Bezier from (x0, y0) by controls (ax, ay) and (bx, by) to (x1, y1), n segments.
 pub fn addCubic(edge: &uni List[Vec2], x0: f32, y0: f32, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x1: f32, y1: f32, n: u32) {
   var k = if edge.len() == 0usize { 0u32 } else { 1u32 };
   while k <= n {
@@ -190,10 +239,13 @@ pub fn addCubic(edge: &uni List[Vec2], x0: f32, y0: f32, c1x: f32, c1y: f32, c2x
 
 // ---- the panel's surface ----
 
-// A panel's flat grid: the (nu + 1) x (nv + 1) points of its Coons patch, row by row from the top
+/// A panel's flat grid: the (nu + 1) x (nv + 1) points of its Coons patch, row by row from the top.
 pub struct FlatGrid {
+  /// The points, row by row from the top.
   pub pts: List[Vec2];
+  /// Whether the edges made a grid.
   pub ok: bool;
+  /// Why not, when they did not.
   pub why: String;
 }
 
@@ -209,6 +261,7 @@ fn resample(pts: &List[Vec2], n: u32) List[Vec2] {
   out
 }
 
+/// The flat grid of a panel's Coons patch.
 pub fn flatGrid(p: &Panel) FlatGrid {
   if p.top.len() < 2usize || p.bottom.len() < 2usize || p.left.len() < 2usize || p.right.len() < 2usize {
     return FlatGrid(List[Vec2](), false, String.from("a panel needs all four edges"));
@@ -244,8 +297,8 @@ pub fn flatGrid(p: &Panel) FlatGrid {
   FlatGrid(out, true, String())
 }
 
-// The panel's looseness at 'v' (0 top, 1 bottom): its (v, value) pairs read piecewise linearly; flat beyond the ends;
-// 0 if the panel gives none
+/// The panel's looseness at 'v' (0 top, 1 bottom): its (v, value) pairs read piecewise linearly; flat beyond the ends;
+/// 0 if the panel gives none.
 pub fn looseAt(loose: &List[Vec2], v: f32) f32 {
   let n = loose.len();
   if n == 0usize { return 0.; }

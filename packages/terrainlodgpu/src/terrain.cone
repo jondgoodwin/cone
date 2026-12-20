@@ -21,44 +21,57 @@
 // node's patch, geomorphs by distance. Nothing is rebuilt as the camera
 // moves but the node list and the new patches at the edge.
 
-// A layer of the ground's colour: where it shows is a band of height and a
-// band of steepness (1 - the normal's y: 0 flat, 1 vertical), their edges
-// softened by 'soft' (metres of height, steepness units) and moved about by
-// noise of 'noiseScale' metres and 'noiseAmount'. The first layer shows
-// everywhere; each later one is blended over what is below it.
+/// A layer of the ground's colour: where it shows is a band of height and a band of steepness (1 - the normal's y: 0 flat, 1 vertical), their edges softened by the soft widths (metres of height, steepness units) and moved about by noise of `noiseScale` metres and `noiseAmount`. The first layer shows everywhere; each later one is blended over what is below it.
 pub struct TerrainLayer {
+  /// The layer's colour.
   pub color: Color;
+  /// The height where the band begins.
   pub heightLow: f32;
+  /// The height where the band ends.
   pub heightHigh: f32;
+  /// The softness of the height band's edges, in metres.
   pub heightSoft: f32;
+  /// The steepness where the band begins.
   pub steepLow: f32;
+  /// The steepness where the band ends.
   pub steepHigh: f32;
+  /// The softness of the steepness band's edges.
   pub steepSoft: f32;
+  /// The size of the noise that moves the edges, in metres.
   pub noiseScale: f32;
+  /// How far the noise moves the edges.
   pub noiseAmount: f32;
 
-  // A layer that shows everywhere (the base)
+  /// A layer that shows everywhere (the base).
   pub fn base(color: Color) TerrainLayer {
     TerrainLayer(color, -100000., 100000., 1., -1., 2., 0.05, 40., 0.3)
   }
 
-  // A layer on ground between two heights and two steepnesses
+  /// A layer on ground between two heights and two steepnesses.
   pub fn band(color: Color, heightLow: f32, heightHigh: f32, heightSoft: f32, steepLow: f32, steepHigh: f32,
       steepSoft: f32) TerrainLayer {
     TerrainLayer(color, heightLow, heightHigh, heightSoft, steepLow, steepHigh, steepSoft, 30., 0.4)
   }
 }
 
-// How the ground is drawn
+/// How the ground is drawn.
 pub struct TerrainLook {
+  /// The colour layers, the first the base.
   pub layers: List[TerrainLayer];
-  pub hazeColor: Color;      // radiance the far ground fades to
-  pub hazeDensity: f32;      // per metre, at sea level
-  pub hazeFalloff: f32;      // per metre of height: the haze thins as exp(-height x this)
-  pub bump: f32;             // strength of the fine bump on the normal near the eye (0 off)
-  pub sunShadows: bool;      // receive render's sun shadow maps
-  pub debug: u32;            // 0 the look; 1 the height; 2 the level; 3 the morph
+  /// The radiance the far ground fades to.
+  pub hazeColor: Color;
+  /// The haze's density per metre, at sea level.
+  pub hazeDensity: f32;
+  /// The haze's fall with height per metre: it thins as exp(-height x this).
+  pub hazeFalloff: f32;
+  /// The strength of the fine bump on the normal near the eye (0 off).
+  pub bump: f32;
+  /// Whether the ground receives render's sun shadow maps.
+  pub sunShadows: bool;
+  /// Debug view: 0 the look, 1 the height, 2 the level, 3 the morph.
+  pub debug: u32;
 
+  /// A look with the default layers and haze.
   pub fn make() TerrainLook {
     var layers = List[TerrainLayer]();
     layers.push(TerrainLayer.base(Color(0.12, 0.2, 0.07, 1.)));
@@ -66,47 +79,78 @@ pub struct TerrainLook {
   }
 }
 
-// What a frame did
+/// What a frame did.
 pub struct TerrainStats {
-  pub visited: u32;          // nodes the walk looked at
-  pub drawn: u32;            // nodes drawn: draw calls
-  pub triangles: u64;        // triangles of the nodes drawn
-  pub builtPatches: u32;     // height patches computed this frame
-  pub heightSamples: u64;    // calls of the height function this frame
-  pub uploaded: u32;         // patches put on the GPU this frame
+  /// Nodes the walk looked at.
+  pub visited: u32;
+  /// Nodes drawn: the draw calls.
+  pub drawn: u32;
+  /// Triangles of the nodes drawn.
+  pub triangles: u64;
+  /// Height patches computed this frame.
+  pub builtPatches: u32;
+  /// Calls of the height function this frame.
+  pub heightSamples: u64;
+  /// Patches put on the GPU this frame.
+  pub uploaded: u32;
+  /// Patches freed this frame.
   pub evicted: u32;
-  pub resident: u32;         // patches in the cache
-  pub byLevel: Array[u32, 16];   // nodes drawn at each level
-  pub walkMs: f64;           // CPU time of 'update': the walk (and the patches it built)
-  pub uploadMs: f64;         //   putting new patches on the GPU
-  pub evictMs: f64;          //   freeing old ones
+  /// Patches in the cache.
+  pub resident: u32;
+  /// Nodes drawn at each level.
+  pub byLevel: Array[u32, 16];
+  /// CPU time of `update` in milliseconds: the walk (and the patches it built).
+  pub walkMs: f64;
+  /// Milliseconds of `update` spent putting new patches on the GPU.
+  pub uploadMs: f64;
+  /// Milliseconds of `update` spent freeing old patches.
+  pub evictMs: f64;
 }
 
-// A node's height patch and what the GPU holds of it
+/// A node's height patch and what the GPU holds of it.
 pub struct Patch {
+  /// The node's level.
   pub level: u32;
+  /// The node's lattice index along x.
   pub ix: i32;
+  /// The node's lattice index along z.
   pub iz: i32;
+  /// The node's height samples.
   pub heights: List[f32];
-  pub lo: f32;               // the least and greatest sample of the node's grid
+  /// The least sample of the node's grid.
+  pub lo: f32;
+  /// The greatest sample of the node's grid.
   pub hi: f32;
-  pub onGpu: bool;           // its heights are in the atlas, at the texel block its slot names
-  pub used: u64;             // the frame it was last wanted
+  /// Whether its heights are in the atlas, at the texel block its slot names.
+  pub onGpu: bool;
+  /// The frame it was last wanted.
+  pub used: u64;
 }
 
 // A node chosen for this frame
+/// A node chosen for this frame.
 pub struct DrawNode {
+  /// The node's level.
   pub level: u32;
+  /// The node's lattice index along x.
   pub ix: i32;
+  /// The node's lattice index along z.
   pub iz: i32;
+  /// The atlas slot holding its patch.
   pub slot: usize;
 }
 
+/// The ground: a quadtree of nodes drawn by one pipeline from height patches kept in an atlas on the GPU.
 pub struct Terrain {
+  /// The terrainlod configuration.
   pub cfg: TerrainConfig;
+  /// The levels' numbers.
   pub lod: LodLevels;
+  /// How the ground is drawn.
   pub look: TerrainLook;
+  /// The nodes chosen for this frame.
   pub visible: List[DrawNode];
+  /// What the last frame did.
   pub stats: TerrainStats;
   patches: List[Patch];
   index: Dict[u64, usize];
@@ -121,11 +165,7 @@ pub struct Terrain {
   builtLook: u64;
   overflowed: bool;
 
-  // A terrain for 'cfg' drawn by 'renderer' on 'device': its pipeline, grid
-  // mesh, atlas and material made now. The renderer must have been made with
-  // the colour and depth formats the terrain will be drawn into. The atlas
-  // holds 'cfg.cacheNodes' patches (rounded up to a square), each
-  // patchSide x patchSide floats: 4096 patches of 37 x 37 are 22 MB.
+  /// A terrain for `cfg` drawn by `renderer` on `device`: its pipeline, grid mesh, atlas and material made now. The renderer must have been made with the colour and depth formats the terrain will be drawn into. The atlas holds `cfg.cacheNodes` patches (rounded up to a square), each patchSide x patchSide floats: 4096 patches of 37 x 37 are 22 MB.
   pub fn create(device: &uni Device, renderer: &uni Renderer, cfg: TerrainConfig) Terrain {
     let textures = [TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT];
     let desc = CustomPipeline(spirv: &TERRAIN_SPIRV, textures: &textures, paramBytes: PARAM_BYTES, streams: 1u32,
@@ -150,9 +190,7 @@ pub struct Terrain {
     t
   }
 
-  // A terrain with no GPU: it can 'walk' (choose nodes, build patches) and
-  // answer 'displayedHeight', for tests and for tools that only need to know
-  // what would be drawn
+  /// A terrain with no GPU, to answer [`Terrain.displayedHeight`], for tests and for tools that only need to know what would be drawn.
   pub fn createCpu(cfg: TerrainConfig) Terrain {
     let lod = LodLevels.build(&cfg, 1000.);
     var across = u32.from(libc.sqrtf(f32.from(cfg.cacheNodes)));
@@ -162,20 +200,18 @@ pub struct Terrain {
       MaterialHandle.none(), across, 0u64, 1u64, 0u64, false)
   }
 
-  // Whether the pipeline and mesh were made
+  /// Whether the pipeline and mesh were made.
   pub fn isValid(self: &, renderer: &Renderer) bool {
     renderer.hasPipeline(pipeline)
   }
 
-  // The most patches the atlas (and so the cache) can hold
+  /// The most patches the atlas (and so the cache) can hold.
   pub fn capacity(self: &) usize { usize.from(across) * usize.from(across) }
 
-  // Whether a frame wanted more patches than the cache holds: the nodes that
-  // did not fit were not drawn. Raise 'cfg.cacheNodes' (or the pixels a cell
-  // is held to).
+  /// Whether a frame needed more patches than the atlas holds, so that nodes that did not fit were not drawn. Raise `cfg.cacheNodes` (or the pixels a cell is held to).
   pub fn overflow(self: &) bool { overflowed }
 
-  // Change how the ground is drawn; every patch on the GPU takes it on the next update
+  /// Change how the ground is drawn; every patch on the GPU takes it on the next update.
   pub fn setLook(self: &uni, look: TerrainLook) {
     self.look = look;
     lastLook = lastLook + 1u64;
@@ -340,9 +376,7 @@ pub struct Terrain {
 
   // ---- The walk ----
 
-  // Choose this frame's nodes for 'camera' drawing into a target of
-  // 'width' x 'height' pixels, building patches from 'source' as needed,
-  // and put what the GPU needs on it. Call once a frame before 'draw'.
+  /// Choose this frame's nodes for `camera` drawing into a target of `width` x `height` pixels, building patches from `source` as needed, and put what the GPU needs on it. Call once a frame before [`Terrain.draw`].
   pub fn update(self: &uni, device: &uni Device, renderer: &uni Renderer, camera: &Camera, width: u32, height: u32,
       source: &<fn(x: f32, z: f32) f32) {
     let t0 = Instant.now();
@@ -362,9 +396,7 @@ pub struct Terrain {
     stats.evictMs = t2.elapsed().secondsF64() * 1000.0;
   }
 
-  // The CPU half of 'update': choose the nodes for 'camera' and build their
-  // patches, touching no GPU. True if the levels' ranges or the look changed
-  // (so the materials' parameters need writing again).
+  /// The CPU half of [`Terrain.update`]: choose the nodes for `camera` and build their patches, touching no GPU. True if the levels' ranges or the look changed (so the materials' parameters need writing again).
   pub fn walk(self: &uni, camera: &Camera, width: u32, height: u32, source: &<fn(x: f32, z: f32) f32) bool {
     frame = frame + 1u64;
     visible.clear();
@@ -403,12 +435,7 @@ pub struct Terrain {
     relook
   }
 
-  // The height of the surface as it is drawn this frame at (x, z) for a
-  // camera at 'eye': the leaf node that holds the point, its triangle, each
-  // corner's height morphed by its distance to the eye (the vertex shader's
-  // arithmetic). NaN-free: a point outside every leaf answers the source's
-  // height, 'found' false. For tests and for tools that must agree with the
-  // picture.
+  /// The surface as drawn, for a camera at `eye`: the leaf node that holds the point (`x`, `z`), its triangle, each corner's height morphed by its distance to the eye (the vertex shader's arithmetic). A point outside every leaf answers the source's height, with `found` false. For tests and for tools that must agree with the picture.
   pub fn displayedHeight(self: &, eye: Vec3, x: f32, z: f32, found: &uni bool) f32 {
     var n = 0usize;
     while n < visible.len() {
@@ -452,7 +479,7 @@ pub struct Terrain {
     }
   }
 
-  // Vertex (i, j) of a node as drawn: its height morphed by its distance to 'eye'
+  /// Vertex (`i`, `j`) of a node as drawn: its height morphed by its distance to `eye`.
   pub fn vertexAt(self: &, slot: usize, level: u32, ix: i32, iz: i32, eye: Vec3, i: i32, j: i32) f32 {
     let c = lod.cellAt(level);
     let side = cfg.patchSide();
@@ -467,22 +494,25 @@ pub struct Terrain {
     vertexHeight(&patches[slot].heights, side, i, j, lod.morphFactor(level, d))
   }
 
-  // The nodes drawn this frame, and a node's place (for tests)
+  /// The number of nodes drawn this frame.
   pub fn leafCount(self: &) usize { visible.len() }
+  /// Leaf `n`, a node's place (for tests).
   pub fn leaf(self: &, n: usize) DrawNode { *visible[n] }
 
-  // Leaf 'n''s vertex (i, j) as drawn for a camera at 'eye', and its surface at (x, z)
+  /// Leaf `n`'s vertex (`i`, `j`) as drawn for a camera at `eye`.
   pub fn leafVertex(self: &, n: usize, eye: Vec3, i: i32, j: i32) f32 {
     let v = *visible[n];
     self.vertexAt(v.slot, v.level, v.ix, v.iz, eye, i, j)
   }
+  /// Leaf `n`'s surface at (`x`, `z`) as drawn for a camera at `eye`.
   pub fn leafSurface(self: &, n: usize, eye: Vec3, x: f32, z: f32) f32 {
     let v = *visible[n];
     self.nodeSurface(v.slot, v.level, v.ix, v.iz, eye, x, z)
   }
 
-  // The level's numbers as of the last walk
+  /// The cell size of `level` as of the last walk.
   pub fn cellOfLevel(self: &, level: u32) f32 { lod.cellAt(level) }
+  /// The node size of `level` as of the last walk.
   pub fn sizeOfLevel(self: &, level: u32) f32 { lod.sizeAt(level) }
 
   fn rewriteParams(self: &uni, device: &uni Device, renderer: &uni Renderer) {
@@ -526,7 +556,7 @@ pub struct Terrain {
     stats.byLevel[usize.from(level)] = stats.byLevel[usize.from(level)] + 1u32;
   }
 
-  // Add this frame's nodes to 'list'. Terrain casts no shadows of its own.
+  /// Add this frame's nodes to `list`. Terrain casts no shadows of its own.
   pub fn draw(self: &, list: &uni DrawList) {
     var n = 0usize;
     while n < visible.len() {
@@ -540,7 +570,7 @@ pub struct Terrain {
     }
   }
 
-  // The node's lowest and highest sample, if its patch is in the cache (for tests)
+  /// The node's lowest and highest sample, if its patch is in the cache (for tests).
   pub fn patchRangeOf(self: &, level: u32, ix: i32, iz: i32, lo: &uni f32, hi: &uni f32) bool {
     let key = nodeKey(level, ix, iz);
     var found = -1i64;
@@ -554,7 +584,7 @@ pub struct Terrain {
     true
   }
 
-  // The node's heights, a copy (empty if its patch is not in the cache)
+  /// A copy of the node's heights (empty if its patch is not in the cache).
   pub fn heightsOf(self: &, level: u32, ix: i32, iz: i32) List[f32] {
     let key = nodeKey(level, ix, iz);
     var found = -1i64;
@@ -572,7 +602,7 @@ pub struct Terrain {
     out
   }
 
-  // Give back the GPU's mesh, atlas and material, and forget every patch
+  /// Give back the GPU's mesh, atlas and material, and forget every patch.
   pub fn release(self: &uni, device: &uni Device, renderer: &uni Renderer) {
     var s = 0usize;
     while s < patches.len() {
@@ -600,11 +630,9 @@ fn emptyPatch() Patch {
   Patch(0u32, 0i32, 0i32, List[f32](), 0., 0., false, 0u64)
 }
 
-// The grid every node is drawn with: (nodeCells + 1)^2 vertices at (i, 0, j),
-// two triangles a cell, the diagonal by the rule that holds at every level:
-// the cell (a, b) is split from (a, b) to (a + 1, b + 1) when a + b is even
-// and from (a + 1, b) to (a, b + 1) when it is odd. Wound counterclockwise
-// seen from above (+y).
+/// The grid every node is drawn with: (`cells` + 1)^2 vertices at (i, 0, j), two triangles a cell, with a skirt if asked. The diagonal is by the rule that holds at every
+/// level: the cell (a, b) is split from (a, b) to (a + 1, b + 1) when a + b is even and from
+/// (a + 1, b) to (a, b + 1) when it is odd. Wound counterclockwise seen from above (+y).
 pub fn buildGridMesh(cells: u32, skirt: bool) Mesh {
   var m = Mesh();
   let n = cells;

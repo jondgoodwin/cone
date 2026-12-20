@@ -1,25 +1,64 @@
-// The wheelvehicle package (a working name; Jon names packages): anything on wheels, from data. A program
-// reaches it with 'import wheelvehicle' (and 'import rigiddynamics' for the World it adds to):
-//
-//   mut world = World.make();
-//   // ... static ground: world.addShape(...), world.createBody(BodyDef.staticAt(...)) ...
-//   mut car = Vehicle.create(&mut world, VehicleSpec.sedan(), Vec3(0., 0.7, 0.), Quat.identity());
-//   // every step (1/120 s or smaller), BEFORE world.step(dt):
-//   car.drive(throttle, brake, steering);          // 0..1, 0..1, -1..1 (right positive)
-//   car.apply(&mut world, (x, z) => 1., dt);       // the grip of the ground at (x, z): 1 dry, 0.1 ice
-//   world.step(dt);
-//   // then read: car.kmh(), car.rpm, car.gear, car.wheels[i].load / .slipRatio / .hub / .spin ...
+//! Cars, buggies and trucks as data, driven in a `rigiddynamics` world.
+//!
+//! A vehicle is described by numbers alone: a [`VehicleSpec`] holds the wheels, tyres, engine, gearbox,
+//! differentials and steering. A [`Vehicle`] made from a spec is one rigid body in a `World` plus a state per
+//! wheel. Each step the program sets the controls, asks the vehicle to add its wheels' forces to the body, and
+//! then steps the world. Anything on wheels is a spec: the package ships three, [`sedanSpec`], [`buggySpec`]
+//! and [`truckSpec`], which are plausible test subjects and not any particular vehicle.
+//!
+//! ```cone
+//! mod carrun;
+//! import stdio use *;
+//! import geomath use *;
+//! import rigidcollide use *;
+//! import rigiddynamics use *;
+//! import wheelvehicle use *;
+//!
+//! fn main() i32 {
+//!   var world = World.make();
+//!   let ground = world.addShape(Shape.single(Prim.box(Vec3(400., 1., 100.))));
+//!   world.createBody(BodyDef.staticAt(ground, Vec3(120., -1., 0.)));
+//!   var car = Vehicle.create(&uni world, sedanSpec(), Vec3(0., 0.56, 0.), Quat.identity());
+//!   var i = 0;
+//!   while i < 600 {
+//!     car.drive(1., 0., 0.);                          // full throttle, no brake, straight ahead
+//!     car.apply(&uni world, (x, z) => 1., 1. / 120.); // dry ground everywhere
+//!     world.step(1. / 120.);
+//!     i = i + 1;
+//!   }
+//!   print <- "speed "; print <- car.kmh(); print <- " km/h, gear "; print <- car.gear; print <- "\n";
+//!   0i32
+//! }
+//! ```
+//!
+//! Every step of 1/120 s or smaller, before `World.step`: call [`Vehicle.drive`] with the controls, then
+//! [`Vehicle.apply`] with the grip of the ground. After the step, read the vehicle: [`Vehicle.kmh`],
+//! [`Vehicle.rpm`], [`Vehicle.gear`] and, per wheel in [`Vehicle.wheels`], the [`WheelState`] fields `load`,
+//! `slipRatio`, `hub` and `spin`. `examples/drive.cone` drives a sedan over bumps and off a ramp.
+//!
+//! # What it has
+//!
+//! - A vehicle: [`Vehicle`], made by [`Vehicle.create`] from a [`VehicleSpec`]
+//! - Controls and gears: [`Vehicle.drive`], [`Vehicle.shiftTo`], [`Vehicle.gearCount`]
+//! - Per wheel: [`WheelSpec`] (what it is), [`WheelState`] (what it is doing)
+//! - Tyres: [`TyreSpec`] with [`TyreSpec.road`] and [`TyreSpec.offroad`], and [`tyreForce`] for the force one makes
+//! - Drive: [`EngineSpec`], [`GearboxSpec`], and [`DiffSpec`] with the kinds [`DIFF_OPEN`], [`DIFF_LIMITED`], [`DIFF_LOCKED`]
+//! - Ready-made vehicles: [`sedanSpec`], [`buggySpec`], [`truckSpec`]
+//!
+//! # What it does not do
+//!
+//! Trailers and articulation (those are joints in `rigiddynamics`), tyre temperature and wear, camber, toe
+//! and suspension geometry (a wheel moves straight along the chassis's up axis), the tyre's own compliance,
+//! a static-friction hold at standstill (a stopped car on a slope creeps a few millimetres a second), damage,
+//! and a manual clutch pedal with stalling.
 //
 // FILES. Only this root imports.
 //   tyre.cone        TyreSpec, tyreForce: the Magic Formula with a friction circle
 //   drivetrain.cone  EngineSpec, GearboxSpec, DiffSpec
 //   vehicle.cone     WheelSpec, VehicleSpec, WheelState, Vehicle: raycast suspension, steering, drive, brakes
-//   specs.cone       VehicleSpec.sedan(), .buggy(), .truck(): three data-defined vehicles
+//   specs.cone       sedanSpec(), buggySpec(), truckSpec(): three data-defined vehicles
 //
-// WHAT IT DOES NOT DO: trailers and articulation (they are joints in rigiddynamics); tyre temperature and wear;
-// camber, toe and suspension geometry (a wheel moves straight along the chassis's up axis); the tyre's own
-// compliance (no relaxation length); a static-friction hold at standstill (a stopped car on a slope creeps a
-// few mm/s); damage; a manual clutch pedal and stalling.
+// The package's name is a working name; Jon names packages.
 
 mod wheelvehicle;
 

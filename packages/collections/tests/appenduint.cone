@@ -1,0 +1,125 @@
+// String.appendUInt and appendInt against a reference that divides by ten and
+// pushes one byte at a time. Checked: every power of ten and its neighbours,
+// the 2-digit and 4-digit step edges, the largest and smallest values, and 20000
+// pseudo-random values of every length; each onto Strings of starting
+// capacity 0 to 25 with some text in front, so an append lands with room to
+// spare, filling the block exactly, and across it. After each: the bytes, the
+// length and the NUL after them.
+
+mod appenduint;
+
+import collections use *;
+import stdio use *;
+import libc;
+
+fn reference(n: u64) String {
+  var digits = List[u8]();
+  var rest = n;
+  digits.push(u8.from(rest % 10u64) + '0');
+  rest = rest / 10u64;
+  while rest > 0u64 {
+    digits.push(u8.from(rest % 10u64) + '0');
+    rest = rest / 10u64;
+  }
+  var s = String();
+  var i = digits.len();
+  while i > 0usize {
+    i = i - 1usize;
+    s.appendByte(*digits[i]);
+  }
+  s
+}
+
+fn sameBytes(a: &str, b: &str) bool {
+  let x: &Array[u8] = a;
+  let y: &Array[u8] = b;
+  if x.len != y.len { return false; }
+  var i = 0usize;
+  while i < x.len {
+    if x[i] != y[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// Append n to a fresh String of capacity cap that holds "ab"; true when it comes out as "ab" + reference
+fn check(n: u64, cap: usize, signed: bool) bool {
+  var s = String.withCapacity(cap);
+  s.append("ab");
+  var want = String();
+  want.append("ab");
+  if signed {
+    let v = i64.from(n);
+    s.appendInt(v);
+    if v < 0i64 {
+      want.appendByte('-');
+      want.append(reference(0u64 - n).view());
+    } else {
+      want.append(reference(n).view());
+    }
+  } else {
+    s.appendUInt(n);
+    want.append(reference(n).view());
+  }
+  if !sameBytes(s.view(), want.view()) { return false; }
+  s.len() == want.len() && libc.strlen(s.cstr()) == s.len()
+}
+
+fn main() i32 {
+  var bad = 0;
+  var total = 0;
+  var values = List[u64]();
+  var p = 1u64;
+  var k = 0;
+  while k < 20 {
+    values.push(p - 1u64);
+    values.push(p);
+    values.push(p + 1u64);
+    values.push(p * 5u64);
+    values.push(p * 9u64 + 9u64);
+    if k < 19 { p = p * 10u64; }
+    k = k + 1;
+  }
+  values.push(0u64);
+  values.push(9u64);
+  values.push(99u64);
+  values.push(4294967295u64);
+  values.push(4294967296u64);
+  values.push(9223372036854775807u64);
+  values.push(9223372036854775808u64);
+  values.push(18446744073709551615u64);
+  values.push(18446744073709551614u64);
+  var x = 88172645463325252u64;
+  var j = 0;
+  while j < 20000 {
+    x = x ^ (x >> 12u64);
+    x = x ^ (x << 25u64);
+    x = x ^ (x >> 27u64);
+    let r = x * 2685821657736338717u64;
+    // a different length each time: shift right by 0 to 63
+    values.push(r >> u64.from(j % 64));
+    j = j + 1;
+  }
+  var vi = 0usize;
+  while vi < values.len() {
+    let v = *values[vi];
+    var cap = 0usize;
+    while cap < 26usize {
+      if (vi < 120usize || cap % 5usize == 0usize) {
+        total = total + 2;
+        if !check(v, cap, false) { bad = bad + 1; }
+        if !check(v, cap, true) { bad = bad + 1; }
+      }
+      cap = cap + 1usize;
+    }
+    vi = vi + 1usize;
+  }
+  var most = String();
+  most.appendInt(-9223372036854775807i64 - 1i64);
+  printStr(most.view()); printStr("\n");
+  var zero = String();
+  zero.appendInt(0i64);
+  printStr(zero.view()); printStr("\n");
+  printStr(if bad == 0 {"all agree\n"} else {"MISMATCH\n"});
+  if total > 0 { 0 } else { 1 }
+}

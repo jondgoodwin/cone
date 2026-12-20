@@ -32,50 +32,83 @@
 //
 // The capsule stands upright (+y is up). 'pos' is the point under the feet.
 
+/// How a character is shaped and how it moves, given to [`Character.make`].
+///
+/// Build one with [`CharacterSettings.person`] and change the fields wanted.
 pub struct CharacterSettings {
+  /// The radius of the capsule, in metres.
   pub radius: f32;
-  pub halfHeight: f32;       // half the length of the capsule's straight part
-  pub maxSlope: f32;         // radians from up: steeper ground is a wall
-  pub stepHeight: f32;       // the highest step it climbs
-  pub skin: f32;             // the gap it keeps from surfaces
-  pub stickDistance: f32;    // how far it follows the ground down
-  pub mask: u32;             // the layers it collides with
-  pub mass: f32;             // for pushing bodies and standing on them
-  pub gravity: f32;          // m/s^2
+  /// Half the length of the capsule's straight part, in metres.
+  pub halfHeight: f32;
+  /// The steepest slope the character can stand on, in radians from up; steeper ground is a wall.
+  pub maxSlope: f32;
+  /// The highest step the character climbs, in metres.
+  pub stepHeight: f32;
+  /// The gap the character keeps from surfaces, in metres.
+  pub skin: f32;
+  /// How far down the character follows the ground, in metres, so that it stays on slopes and steps down.
+  pub stickDistance: f32;
+  /// The layers the character collides with, as bits.
+  pub mask: u32;
+  /// The mass in kilograms that the character pushes bodies with and loads those it stands on.
+  pub mass: f32;
+  /// The gravity that pulls the character down, in metres per second squared.
+  pub gravity: f32;
+  /// The fastest the character falls, in metres per second.
   pub maxFallSpeed: f32;
-  pub pushStrength: f32;     // 0 to not push bodies, 1 to push with its mass
+  /// How hard the character pushes bodies: 0 does not push them, 1 pushes with its mass.
+  pub pushStrength: f32;
 
-  // A person-sized capsule: 'height' tall in all, 'radius' round, climbing steps of 0.4 m and slopes to 45 degrees
+  /// Returns the settings of a person-sized capsule of `radius` and `height` in all, that climbs steps of 0.4 m and slopes up to 45 degrees.
   pub fn person(radius: f32, height: f32) CharacterSettings {
     CharacterSettings(radius, (height * 0.5 - radius).max(0.01), 0.7853982, 0.4, 0.02, 0.35, 0xffffffffu32, 70., 9.81, 55., 1.)
   }
 }
 
+/// A kinematic capsule that walks the world: it slides along walls, climbs steps, follows the ground and is carried by what it stands on.
+///
+/// It is not a rigid body: nothing moves it but its own velocity. Make one with [`Character.make`] and move it each step with [`updateCharacter`]. The capsule stands upright and `pos` is the point under the feet. The fields after `pos` say what it found in the last update.
 pub struct Character {
+  /// The settings the character was made with.
   pub s: CharacterSettings;
+  /// The capsule's shape.
   pub shape: Shape;
-  pub pos: Vec3;                 // under the feet
-  pub vel: Vec3;                 // its velocity as it moved last update (relative to the ground when on it: zero)
+  /// The point under the character's feet, in the world.
+  pub pos: Vec3;
+  /// The velocity the character moved with in the last update; zero when it stands on the ground.
+  pub vel: Vec3;
+  /// Whether the character stands on ground it can walk on.
   pub grounded: bool;
+  /// The body it stands on, or [`BodyId.none`].
   pub groundBody: BodyId;
+  /// The normal of the ground under it.
   pub groundNormal: Vec3;
+  /// The point of contact with the ground.
   pub groundPoint: Vec3;
-  pub groundVelocity: Vec3;      // the ground's velocity under the feet
-  pub onSteep: bool;             // touching ground too steep to stand on
+  /// The velocity of the ground under the feet.
+  pub groundVelocity: Vec3;
+  /// Whether the character touches ground too steep to stand on.
+  pub onSteep: bool;
+  /// The normal of that steep ground.
   pub steepNormal: Vec3;
-  pub platformYaw: f32;          // the turn the ground gave it this update, about up
-  pub moved: Vec3;               // how far it went this update
-  pub landSpeed: f32;            // the speed it hit the ground at, in the update it landed (else 0): a hard landing's measure
+  /// The turn the ground gave the character in the last update, in radians about up.
+  pub platformYaw: f32;
+  /// How far the character went in the last update.
+  pub moved: Vec3;
+  /// The speed it hit the ground at in the update it landed, otherwise 0; a measure of a hard landing.
+  pub landSpeed: f32;
 
+  /// Returns a character of the given settings with its feet at `pos`.
   pub fn make(s: CharacterSettings, pos: Vec3) Character {
     Character(s, Shape.single(Prim.capsule(s.radius, s.halfHeight)), pos, zero3(), false, BodyId.none(), Vec3(0., 1., 0.), pos,
       zero3(), false, Vec3(0., 1., 0.), 0., zero3(), 0.)
   }
 
-  // The capsule's placement with its feet at 'at'
+  /// Returns the placement of the capsule with its feet at `at`.
   pub fn placement(self: &, at: Vec3) Rigid { Rigid.at(at + Vec3(0., s.halfHeight + s.radius, 0.)) }
-  // The point at the middle of the capsule
+  /// Returns the point at the middle of the capsule.
   pub fn center(self: &) Vec3 { pos + Vec3(0., s.halfHeight + s.radius, 0.) }
+  /// Puts the character's feet at `p` and stops it, leaving it not on the ground.
   pub fn teleport(self: &uni, p: Vec3) { pos = p; vel = zero3(); grounded = false; groundBody = BodyId.none(); }
 }
 
@@ -211,9 +244,9 @@ fn tryStep(w: &uni World, ch: &Character, start: Vec3, dispH: Vec3, dt: f32, out
   true
 }
 
-// Move the character for one step of 'dt'. 'wish' is the horizontal velocity it
-// wants (its y is ignored), relative to the ground it stands on; 'jump' is an
-// upward speed to jump with if it is on the ground (0 for none).
+/// Moves the character for one step of `dt` seconds.
+///
+/// `wish` is the horizontal velocity it wants, relative to the ground it stands on (its y is ignored), and `jump` is the upward speed to jump with if it is on the ground, or 0 for none. Afterwards the character's fields say where it is and what it stands on.
 pub fn updateCharacter(w: &uni World, ch: &uni Character, wish: Vec3, jump: f32, dt: f32) {
   let cosSlope = cos(ch.s.maxSlope);
   let up = upV();

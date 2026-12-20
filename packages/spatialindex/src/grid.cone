@@ -44,6 +44,11 @@ fn cellKey(x: i32, y: i32, z: i32) u64 inline {
     | (u64.from(z + 1048576i32) & 2097151u64)
 }
 
+/// A uniform hash grid over items.
+///
+/// Space is cut into cubes of one size (`cellSize`) and an item is listed in every cube its box touches (spatial hashing: Teschner et al. 2003; Ericson, Real-Time Collision Detection, ch. 7). The grid is unbounded: cubes exist only where items are. It is the right tool for very many small things of about one size; it degrades when items are much larger than a cube (each is listed in many) or crowd into few cubes (the lists grow long).
+///
+/// An item that would touch more than 512 cubes (the default) is kept in a short list of oversize items instead, tested directly by every query. A query that would cover more cubes than there are items scans the items.
 pub struct HashGrid[T: Copy] {
   items: Items[T];
   cells: Dict[u64, u32];     // cube -> first entry of its list
@@ -60,20 +65,25 @@ pub struct HashGrid[T: Copy] {
   moved: List[u32];
   pendingRemoved: List[Pair[T]];
 
-  // A grid of cubes 'cellSize' on a side
+  /// A grid of cubes `cellSize` on a side.
   pub fn create(cellSize: f32) HashGrid[T] {
     HashGrid[T](Items[T].create(), Dict[u64, u32](), List[GridEntry](), NONE, cellSize,
       1. / cellSize, 512i64, List[u32](), Vec3(0., 0., 0.), Vec3(0., 0., 0.), false,
       PairBook.create(), List[u32](), List[Pair[T]]())
   }
 
+  /// How many items are in the grid.
   pub fn len(self: &) usize {items.count}
+  /// Whether the proxy still names an item in the grid.
   pub fn contains(self: &, p: Proxy) bool {items.alive(p)}
+  /// The handle of the item the proxy names, which must be in the grid.
   pub fn handle(self: &, p: Proxy) T {(*items.cell(usize.from(p.slot))).handle}
+  /// The box of the item the proxy names, which must be in the grid.
   pub fn box(self: &, p: Proxy) Aabb3 {(*items.cell(usize.from(p.slot))).box}
+  /// The box pairs are judged by, which here is the item's own box.
   pub fn pairBox(self: &, p: Proxy) Aabb3 {box(p)}
 
-  // The number of cubes holding items
+  /// The number of cubes holding items.
   pub fn cellCount(self: &) usize {cells.len()}
 
   fn rangeOf(self: &, b: Aabb3) CellRange {
@@ -196,6 +206,7 @@ pub struct HashGrid[T: Copy] {
     }
   }
 
+  /// Puts an item in and gives the [`Proxy`] that names it.
   pub fn insert(self: &uni, box: Aabb3, handle: T) Proxy {
     let p = items.add(box, handle);
     addToCells(p.slot, box);
@@ -203,6 +214,7 @@ pub struct HashGrid[T: Copy] {
     p
   }
 
+  /// Removes the item; false if the proxy was already gone.
   pub fn remove(self: &uni, p: Proxy) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
@@ -230,9 +242,9 @@ pub struct HashGrid[T: Copy] {
     }
   }
 
-  // The item has a new box; its cube lists change only if the cubes it
-  // touches do. 'displacement' is accepted for the same call as the BVH's
-  // and not used. Answers whether the lists changed.
+  /// The item has a new box; its cube lists change only if the cubes it
+  /// touches do. `displacement` is accepted for the same call as the BVH's
+  /// and not used. Answers whether the lists changed.
   pub fn move(self: &uni, p: Proxy, box: Aabb3, displacement: Vec3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
@@ -270,10 +282,12 @@ pub struct HashGrid[T: Copy] {
     r.x0 <= r.x1 && r.y0 <= r.y1 && r.z0 <= r.z1 && r.volume() * 4i64 <= i64.from(items.count) + 16i64
   }
 
+  /// Calls `visit` for every item whose box touches `box`, each once; `false` from it stops.
   pub fn overlapAabb[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &uni F) {
     walkBox(box, 0i32, Sphere(Vec3(0., 0., 0.), 0.), visit);
   }
 
+  /// Calls `visit` for every item whose box touches the ball, each once; `false` from it stops.
   pub fn overlapSphere[F: fn(h: T, p: Proxy) bool](self: &, s: Sphere, visit: &uni F) {
     let r = Vec3(s.radius, s.radius, s.radius);
     walkBox(Aabb3(s.center - r, s.center + r), 1i32, s, visit);
@@ -339,9 +353,9 @@ pub struct HashGrid[T: Copy] {
     if mode == 0i32 {b.overlaps(box)} else {ball.overlapsAabb(b)}
   }
 
-  // Not wholly outside the frustum. A grid has no hierarchy to prune with:
-  // cubes inside the populated range are tested (when that is fewer than the
-  // items), otherwise every item is.
+  /// Not wholly outside the frustum. A grid has no hierarchy to prune with:
+  /// cubes inside the populated range are tested (when that is fewer than the
+  /// items), otherwise every item is.
   pub fn frustum[F: fn(h: T, p: Proxy) bool](self: &, f: &Frustum, visit: &uni F) {
     let rg = populated();
     if walkable(rg) {
@@ -395,9 +409,9 @@ pub struct HashGrid[T: Copy] {
     }
   }
 
-  // As Bvh.rayCast. The ray walks cube by cube (Amanatides and Woo, "A Fast
-  // Voxel Traversal Algorithm for Ray Tracing", 1987) through the populated
-  // range, and ends when the next cube is beyond the reach in force.
+  /// As Bvh.rayCast. The ray walks cube by cube (Amanatides and Woo, "A Fast
+  /// Voxel Traversal Algorithm for Ray Tracing", 1987) through the populated
+  /// range, and ends when the next cube is beyond the reach in force.
   pub fn rayCast[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
     let r = RayQ.from(ray);
     var limit = maxT;
@@ -478,6 +492,7 @@ pub struct HashGrid[T: Copy] {
     }
   }
 
+  /// The first item the ray meets within `maxT` (by the entry into its box).
   pub fn rayNearest(self: &, ray: Ray3, maxT: f32) Option[Hit[T]] {
     var best: Option[Hit[T]] = None;
     var grab = fn(h: T, p: Proxy, t: f32) f32 {
@@ -488,6 +503,7 @@ pub struct HashGrid[T: Copy] {
     best
   }
 
+  /// Calls `visit` with each item the ray meets within `maxT` and its entry distance; `false` from it stops.
   pub fn rayAll[F: fn(h: T, p: Proxy, t: f32) bool](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
     var wrap = fn(h: T, p: Proxy, t: f32) f32 {
       if visit(h, p, t) {FAR} else {-1.}
@@ -507,10 +523,11 @@ pub struct HashGrid[T: Copy] {
     }
   }
 
-  // The 'k' nearest by distance to the item's box, nearest first. Cubes are
-  // searched in growing shells around the point's cube; a point outside the
-  // populated range, or a search that would visit more cubes than there are
-  // items, falls back to scanning the items.
+  /// The `k` nearest by distance to the item's box, nearest first.
+  ///
+  /// Cubes are searched in growing shells around the point's cube; a point outside the populated
+  /// range, or a search that would visit more cubes than there are items, falls back to scanning the
+  /// items.
   pub fn nearest(self: &, point: Vec3, k: usize, out: &uni List[Neighbor[T]]) {
     out.clear();
     if items.count == 0usize || k == 0usize {return;}
@@ -598,6 +615,7 @@ pub struct HashGrid[T: Copy] {
     overlapAabb(box, &uni collect);
   }
 
+  /// Appends every pair of items whose boxes touch to `out`, once each.
   pub fn allPairs(self: &, out: &uni List[Pair[T]]) {
     var found = List[u32]();
     var i = 0usize;
@@ -618,6 +636,7 @@ pub struct HashGrid[T: Copy] {
     }
   }
 
+  /// Appends to `events` the pairs that began and ended since the last call, including those of removed items; the first call reports every pair as new.
   pub fn updatePairs(self: &uni, events: &uni PairEvents[T]) {
     var i = 0usize;
     while i < pendingRemoved.len() {

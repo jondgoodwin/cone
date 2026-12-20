@@ -12,14 +12,25 @@
 // a stack walk of its BVH; heightfield by stepping the grid cells the ray
 // crosses (Amanatides and Woo 1987).
 
+/// The answer to a ray cast: whether it hit, where along the ray, and what it hit.
+///
+/// The ray's direction need not be a unit vector; the point hit is `origin + dir * t`.
 pub struct RayHit {
+  /// Whether the ray hit anything within the distance asked for. The other fields mean nothing when it is false.
   pub hit: bool;
+  /// How far along the ray the hit is, in lengths of its direction.
   pub t: f32;
-  pub normal: Vec3;     // unit, pointing out of the shape at the hit
-  pub part: u32;        // compound part
-  pub sub: u32;         // mesh triangle or heightfield cell triangle, else NoSub
+  /// The unit normal of the surface at the hit, pointing out of the shape.
+  ///
+  /// A ray that starts inside a solid shape hits it at `t` 0 and the normal then faces back along the ray.
+  pub normal: Vec3;
+  /// The number of the compound part hit; 0 for a plain shape.
+  pub part: u32;
+  /// The mesh triangle or heightfield triangle hit, or [`NoSub`] for any other shape.
+  pub sub: u32;
 }
 
+/// Returns the answer for a ray that hit nothing.
 pub fn noHit() RayHit { RayHit(false, bigNumber, Vec3(0., 1., 0.), 0u32, NoSub) }
 
 fn hitAt(t: f32, n: Vec3) RayHit { RayHit(true, t, n, 0u32, NoSub) }
@@ -263,7 +274,9 @@ fn rayHeightfield(p: &Prim, o: Vec3, d: Vec3, maxT: f32) RayHit {
   best
 }
 
-// A ray against one prim in its own space
+/// Returns the first hit of a ray with one prim, with the ray given in the prim's own space.
+///
+/// Only hits within `maxT` count. A mesh or heightfield is a surface, so a ray starting under it only meets the surface it leaves through.
 pub fn rayPrim(p: &Prim, o: Vec3, d: Vec3, maxT: f32) RayHit {
   if p.kind == KSphere { return raySphere(o, d, Vec3(0., 0., 0.), p.radius, maxT); }
   if p.kind == KBox { return rayBox(o, d, p.half, maxT); }
@@ -275,7 +288,9 @@ pub fn rayPrim(p: &Prim, o: Vec3, d: Vec3, maxT: f32) RayHit {
   rayTriangle(o, d, p.a, p.b, p.c, maxT)
 }
 
-// A ray (world space) against a shape placed by x
+/// Returns the nearest hit of a ray with a shape placed by x, with the ray given in world space.
+///
+/// Only hits within `maxT` count. For a compound shape, `part` says which part was hit.
 pub fn rayCast(s: &Shape, x: Rigid, origin: Vec3, dir: Vec3, maxT: f32) RayHit {
   if s.leaves.len() == 0usize {
     let h = rayPrim(&s.prim, x.unapply(origin), x.unrotate(dir), maxT);

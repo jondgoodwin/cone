@@ -4,32 +4,59 @@
 // lower case or upper; decoding takes both, mixed if need be. See the
 // package's header for the choices.
 
-// The digit of a 4-bit value
-fn nibbleChar(n: u32, upper: bool) u8 {
-  if n < 10u32 { return '0' + u8.from(n); }
-  if upper { return 'A' + u8.from(n - 10u32); }
-  'a' + u8.from(n - 10u32)
-}
+// The digits of a 4-bit value, in lower case and in upper
+const lowerDigits: Array[u8, 16] = "0123456789abcdef";
+const upperDigits: Array[u8, 16] = "0123456789ABCDEF";
+
+// The value of each byte as a hex digit of either case; 255 where it is not one
+const nibbleValues: Array[u8, 256] = [
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+  255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8
+];
 
 // The value of a hex digit in either case, or -1
 fn nibbleValue(c: u8) i32 {
-  if c >= '0' && c <= '9' { return i32.from(c - '0'); }
-  if c >= 'a' && c <= 'f' { return i32.from(c - 'a') + 10i32; }
-  if c >= 'A' && c <= 'F' { return i32.from(c - 'A') + 10i32; }
-  -1i32
+  let v = nibbleValues[usize.from(c)];
+  if v > 15u8 { return -1i32; }
+  i32.from(v)
 }
 
 // -------- encoding --------
 
 /// Appends the hex text of data to out, lower case or upper
 pub fn appendHex(out: &uni String, data: &Array[u8], upper: bool) {
+  let digits: &Array[u8] = if upper { &upperDigits } else { &lowerDigits };
+  // The text is made in a block on the stack and appended a block at a time, so the
+  // String is asked for room once a block and not once a digit
+  var block = Array[u8, 1024]() <- fill 0u8;
   var i = 0usize;
+  var n = 0usize;
   while i < data.len {
-    let b = u32.from(data[i]);
-    out.appendByte(nibbleChar(b >> 4u32, upper));
-    out.appendByte(nibbleChar(b & 15u32, upper));
+    let b = usize.from(data[i]);
+    block[n] = digits[b >> 4usize];
+    block[n + 1usize] = digits[b & 15usize];
+    n = n + 2usize;
     i = i + 1usize;
+    if n == 1024usize {
+      out.appendBytes(block.slice(0usize, n));
+      n = 0usize;
+    }
   }
+  if n > 0usize { out.appendBytes(block.slice(0usize, n)); }
 }
 
 /// The lower-case hex text of data
@@ -143,6 +170,30 @@ pub struct HexDecoder {
     let start = out.len();
     var i = 0usize;
     while i < chunk.len {
+      // Whole pairs of digits, with no digit held and no whitespace to pass over: two table
+      // reads a pair, and a pair with a non-digit in it is left to the general path
+      if !self.hasHigh && !self.skipWhitespace && i + 2usize <= chunk.len {
+        // The bytes are made in a block on the stack and appended a block at a time
+        var block = Array[u8, 512]() <- fill 0u8;
+        var n = 0usize;
+        var j = i;
+        while j + 2usize <= chunk.len {
+          let h = nibbleValues[usize.from(chunk[j])];
+          let l = nibbleValues[usize.from(chunk[j + 1usize])];
+          if (h | l) > 15u8 { break; }
+          block[n] = (h << 4u8) | l;
+          n = n + 1usize;
+          j = j + 2usize;
+          if n == 512usize {
+            out.appendSlice(block.slice(0usize, n));
+            n = 0usize;
+          }
+        }
+        if n > 0usize { out.appendSlice(block.slice(0usize, n)); }
+        self.offset = self.offset + (j - i);
+        i = j;
+        if i >= chunk.len { break; }
+      }
       let c = chunk[i];
       let at = self.offset;
       self.offset = self.offset + 1usize;

@@ -5,17 +5,17 @@
 // an httpclient.Failure). 'plugin' is the maker httpclient.Config.http3 and
 // actorhttp.ServerConfig.offerHttp3 take.
 
-// A Driver behind httpclient's HTTP/3 trait
+/// A `Driver` behind httpclient's HTTP/3 trait, so that httpclient and actorhttp can use HTTP/3 without importing QUIC.
+///
+/// Each method is the driver's own call, with its ids as numbers and its events and failures in httpclient's shapes. Programs make one through `plugin`, which httpclient's `Config.http3` and actorhttp's `ServerConfig.offerHttp3` take.
 pub struct Plugin {
   drv: Driver;
   evs: List[Event];           // the driver's events, on their way out as H3Events
 
-  // A plug-in whose driver takes cfg's bounds
+  /// A plug-in whose driver takes `cfg`'s bounds.
   pub fn make(cfg: Config) Plugin {Plugin(Driver.make(cfg), List[Event]())}
 
-  // A plug-in whose client connections check a server's certificate as t
-  // says (its verifier, offline, the lane the OS's verifier runs on): the
-  // TLS config httpclient's own connections use
+  /// A plug-in whose client connections check a server's certificate as `t` says: its verifier, whether it is offline, and the lane the OS's verifier runs on. It is the TLS config httpclient's own connections use.
   pub fn forClient(t: &tls.ClientConfig) Plugin {
     var cfg = Config.make();
     cfg.transport.verify = verifierOf(&t.verify);
@@ -24,14 +24,19 @@ pub struct Plugin {
     Plugin.make(cfg)
   }
 
-  // Its driver's counters
+  /// Its driver's counters.
   pub fn stats(self: &) DriverStats {drv.stats()}
 
+  /// Moves every connection that a completion or a call touched, or whose wake time has come, as far as it can go.
   pub fn turn(self: &uni, lp: &uni Loop) {drv.turn(lp);}
+  /// Takes a completion whose token is its driver's, and answers true; leaves any other and answers false.
   pub fn complete(self: &uni, lp: &uni Loop, c: &uni Completion) bool {drv.complete(lp, c)}
+  /// The latest the loop's poll may wait.
   pub fn wakeAt(self: &) Instant {drv.wakeAt()}
+  /// Ends the plug-in with the `Loop` still alive: every connection is closed and every socket too.
   pub fn end(self: &uni, lp: &uni Loop) {drv.end(lp);}
 
+  /// Appends the events made so far to `out`, as httpclient's `H3Event`s, and answers how many.
   pub fn takeEvents(self: &uni, out: &uni List[httpclient.H3Event]) usize {
     drv.takeEvents(&uni evs);
     let n = evs.len();
@@ -39,6 +44,7 @@ pub struct Plugin {
     n
   }
 
+  /// Begins a client connection to `addr`, the server's certificate checked against `serverName`, and answers its number, or why it could not be begun.
   pub fn connect(self: &uni, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[u64, httpclient.Failure] {
     // (the driver's Failure is this package's, downstream of httpclient's, which
     // can declare no 'from' for it: 'mapError' makes the conversion '?' needs)
@@ -46,16 +52,16 @@ pub struct Plugin {
     Ok[u64, httpclient.Failure](id.number())
   }
 
-  // A server's UDP socket at addr, its connections' TLS cfg's certificate
-  // and key (QUIC's own bounds the defaults; its credit budget half of a
-  // connection's share of the pool over the driver's maxConnections, and the
-  // request streams it grants those that share covers: THE BLOCK BUDGET)
+  /// Binds a server's UDP socket at `addr` and answers its listener's number, or why not.
+  ///
+  /// Its connections use `cfg`'s certificate and key; QUIC's own bounds are the defaults, except that each connection's credit budget and the request streams it grants are those its share of the buffer pool covers.
   pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, cfg: &tls.ServerConfig, token: u64) Result[u64, httpclient.Failure] {
     let ctx = serverContext(cfg, drv.handshakeTimeout, blockBudget(drv.share, drv.maxConnections))?;
     let l = drv.listen(lp, addr, ctx, token).mapError(fn(f: Failure) httpclient.Failure {clientFailure(f)})?;
     Ok[u64, httpclient.Failure]((u64.from(l.gen) << 32u64) | u64.from(l.index))
   }
 
+  /// The port a listener is bound to, or 0 for a listener that has gone.
   pub fn localPort(self: &, lp: &Loop, listener: u64) u16 {
     match drv.localAddr(lp, listenerOf(listener)) {
       case let Ok(a) {return a.port();}
@@ -64,42 +70,56 @@ pub struct Plugin {
     0u16
   }
 
+  /// Takes no more connections on a listener. Answers false for a listener that has gone.
   pub fn stopListening(self: &uni, lp: &uni Loop, listener: u64) bool {drv.stopListening(lp, listenerOf(listener))}
+  /// Ends a connection gracefully: a GOAWAY, then the close. Answers false for one that has gone.
   pub fn close(self: &uni, lp: &uni Loop, conn: u64) bool {drv.close(lp, connOf(conn))}
+  /// Ends a connection now. Answers false for one that has gone.
   pub fn abort(self: &uni, lp: &uni Loop, conn: u64) bool {drv.abort(lp, connOf(conn))}
+  /// Aborts every connection and drives each to its end now.
   pub fn abortAll(self: &uni, lp: &uni Loop) {drv.abortAll(lp);}
+  /// Whether a client connection is open and takes new requests.
   pub fn takesRequests(self: &, conn: u64) bool {drv.takesRequests(connOf(conn))}
+  /// Whether a request made now goes to QUIC at once: none waits for the peer's stream limit or the handshake.
   pub fn hasRoom(self: &, conn: u64) bool {drv.hasRoom(connOf(conn))}
+  /// A connection's other end.
   pub fn peer(self: &, conn: u64) SocketAddr {drv.peer(connOf(conn))}
+  /// How many connections it holds.
   pub fn live(self: &) usize {drv.live()}
 
+  /// Makes a request on a client connection and answers its id, or `H3Req.none()` when it failed at once.
   pub fn request(self: &uni, lp: &uni Loop, conn: u64, head: RequestHead, body: BodyLength, token: u64) httpclient.H3Req {
     reqNumbers(drv.request(lp, connOf(conn), head, body, token))
   }
 
+  /// A server's response to a request. Answers false when the request has gone.
   pub fn respond(self: &uni, req: httpclient.H3Req, head: ResponseHead, body: BodyLength) bool {
     drv.respond(reqOf(req), head, body)
   }
 
+  /// Sends a server's interim response (a 1xx). Answers false when the request has gone.
   pub fn sendInterim(self: &uni, req: httpclient.H3Req, head: ResponseHead) bool {drv.sendInterim(reqOf(req), head)}
+  /// Sends body bytes of a request or response: None once taken, the buffer back when the stream holds enough (`Writable` follows).
   pub fn sendData(self: &uni, req: httpclient.H3Req, buf: IoBuf) Option[IoBuf] {drv.sendData(reqOf(req), buf)}
+  /// Says the body is whole.
   pub fn finish(self: &uni, req: httpclient.H3Req) {drv.finish(reqOf(req));}
+  /// Says the program is done with `n` bytes of the body that `Data` events handed out.
   pub fn release(self: &uni, req: httpclient.H3Req, n: usize) {drv.release(reqOf(req), n);}
+  /// Says a server's request body is no longer wanted, so that the client is asked to stop sending it. Answers false for a request it does not know.
   pub fn stopBody(self: &uni, req: httpclient.H3Req) bool {drv.stopBody(reqOf(req))}
+  /// Gives a request up: it is answered `Cancelled` now. Answers false when it has had its final answer.
   pub fn cancel(self: &uni, lp: &uni Loop, req: httpclient.H3Req) bool {drv.cancel(lp, reqOf(req))}
 
-  // For actors (httpclient's THE ACTORS' SIDE): an acceptor for a server whose TLS config is cfg, its
-  // Context made as listen's is, and a connector over the Context the client's own connections use. The
-  // driver is read for its bounds and nothing else: neither takes a loop, a socket or a place in it.
-  // 'maxConnections' is the count the host admits connections by (an H3EndpointConfig's): each
-  // connection's budgets are the pool's share for peers divided by it, and the
-  // request streams it lets a peer have open are those its budget covers
+  /// The acceptor an actor host uses for a server whose TLS config is `cfg`, or why it cannot be made.
+  ///
+  /// Its server `Context` is made as `listen`'s is. `maxConnections` is the count the host admits connections by: each connection's budgets are the pool's share for peers divided by it, and the request streams a connection lets a peer have open are those its budget covers. The driver is read for its bounds only; the acceptor takes no loop, socket or place in it.
   pub fn acceptor(self: &, cfg: &tls.ServerConfig, maxConnections: usize) Result[Uni[httpclient.H3Acceptor], httpclient.Failure] {
     let budget = blockBudget(drv.share, countOf(maxConnections));
     let ctx = serverContext(cfg, drv.handshakeTimeout, budget)?;
     Ok[Uni[httpclient.H3Acceptor], httpclient.Failure](Uni[Acceptor](Acceptor.make(ctx, &drv, maxConnections)))
   }
 
+  /// The connector an actor host uses for its clients, over the context its client connections use, or why it cannot be made. The driver is read for its bounds only.
   pub fn connector(self: &) Result[Uni[httpclient.H3Connector], httpclient.Failure] {
     match &drv.client {
       case let Ok(ctx) {
@@ -124,8 +144,9 @@ fn serverContext(cfg: &tls.ServerConfig, handshakeTimeout: Duration, budget: usi
     .mapError(fn(e: quic.QuicError) httpclient.Failure {serverFailure(e)})
 }
 
-// The maker httpclient.Config.http3 names (and actorhttp's offerHttp3): a
-// plug-in whose QUIC checks certificates as the client's TLS config does
+/// The maker `httpclient.Config.http3` and actorhttp's `ServerConfig.offerHttp3` name: a plug-in whose QUIC checks certificates as the client's TLS config `t` does.
+///
+/// Only a program that names it links QUIC.
 pub fn plugin(t: &tls.ClientConfig) Uni[httpclient.Http3] {Uni[Plugin](Plugin.forClient(t))}
 
 // ---------------------------------------------------------------------------

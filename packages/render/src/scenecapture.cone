@@ -36,55 +36,64 @@
 // pre-integrated subsurface scattering (128 x 64) and the sheen lobe's
 // directional albedo (32 x 32).
 
-// A volume of caustics, the focused light of the sun beneath a rippled surface (a water surface, a
-// sheet of rippled glass): the surfaces inside 'boxMin' to 'boxMax' that are caustic receivers
-// ('PbrMaterial.causticReceiver') have the sun's light on them brightened where the
-// ripples focus it and dimmed where they spread it (scenecapture.slang's causticLight has the
-// method). The surface is a flat plane at 'surfaceHeight' (a world y, above the box) with four
-// crossing waves of 'rippleHeight' metres, the longest 'wavelength' metres long, drifting at 'speed'
-// (1 is a calm pond's), and 'ior' the index of the medium (1.33 water). Nothing is drawn for the
-// surface itself (a water surface is the caller's: ViewMaterials.waterMaterial).
+/// A volume of caustics, the focused light of the sun beneath a rippled surface (a water surface, a
+/// sheet of rippled glass): the surfaces inside `boxMin` to `boxMax` that are caustic receivers
+/// (`PbrMaterial.causticReceiver`) have the sun's light on them brightened where the
+/// ripples focus it and dimmed where they spread it.
+/// The surface is a flat plane at `surfaceHeight` (a world y, above the box) with four
+/// crossing waves of `rippleHeight` metres, the longest `wavelength` metres long, drifting at `speed`
+/// (1 is a calm pond's), and `ior` the index of the medium (1.33 water). Nothing is drawn for the
+/// surface itself (a water surface is the caller's: ViewMaterials.waterMaterial).
 pub struct CausticVolume {
+  /// The least corner of the box the caustics are drawn in.
   pub boxMin: Vec3;
+  /// The greatest corner of the box the caustics are drawn in.
   pub boxMax: Vec3;
+  /// The height of the water's surface, in the box's coordinates.
   pub surfaceHeight: f32;
-  pub strength: f32 = 1.;           // 0 (off) to 1 (the focusing in full)
+  /// 0 (off) to 1 (the focusing in full).
+  pub strength: f32 = 1.;
+  /// The height of the ripples, in metres.
   pub rippleHeight: f32 = 0.012;
+  /// The length of the longest wave, in metres.
   pub wavelength: f32 = 0.35;
+  /// How fast the waves drift; 1 is a calm pond's.
   pub speed: f32 = 1.;
+  /// The index of refraction of the medium; 1.33 is water's.
   pub ior: f32 = 1.33;
 
-  // Nothing
+  /// Nothing.
   pub fn none() CausticVolume {
     CausticVolume(Vec3(0., 0., 0.), Vec3(0., 0., 0.), 0., 0.)
   }
 }
 
-// How hard screen-space reflections try: the ray marcher's settings, a quality
-// tier each ('high' for a discrete GPU, 'low' for an integrated one). A material's own
-// 'reflections' is how much of the result it uses.
+/// How hard screen-space reflections try: the ray marcher's settings, a quality
+/// tier each (`high` for a discrete GPU, `low` for an integrated one). A material's own
+/// `reflections` is how much of the result it uses.
 pub struct ReflectionSettings {
-  // The longest a ray goes, in metres
+  /// The longest a ray goes, in metres.
   pub maxDistance: f32 = 40.;
-  // The most steps a ray takes, each 'stride' pixels apart
+  /// The most steps a ray takes, each `stride` pixels apart.
   pub steps: u32 = 64u32;
+  /// How many pixels apart a ray's steps are.
   pub stride: f32 = 4.;
-  // How deep a surface the depth buffer is taken to be, in metres (plus 3% of its distance)
+  /// How deep a surface the depth buffer is taken to be, in metres (plus 3% of its distance).
   pub thickness: f32 = 0.3;
-  // No ray is cast for a surface rougher than this (perceptual roughness)
+  /// No ray is cast for a surface rougher than this (perceptual roughness).
   pub roughnessCutoff: f32 = 0.65;
-  // The reflection fades to the environment over this share of the frame at its edge
+  /// The reflection fades to the environment over this share of the frame at its edge.
   pub edgeFade: f32 = 0.08;
-  // And over this many metres, for a long ray: 0, not at all
+  /// And over this many metres, for a long ray: 0, not at all.
   pub fadeDistance: f32 = 0.;
 
-  // 96 steps of 3 pixels: a discrete GPU
+  /// 96 steps of 3 pixels: a discrete GPU.
   pub fn high() ReflectionSettings {
     ReflectionSettings(maxDistance: 60., steps: 96u32, stride: 3., thickness: 0.25)
   }
-  // 64 steps of 4 pixels
+  /// 64 steps of 4 pixels.
   pub fn medium() ReflectionSettings { ReflectionSettings() }
-  // 32 steps of 8 pixels: an integrated one
+  /// 32 steps of 8 pixels: an integrated one.
   pub fn low() ReflectionSettings {
     ReflectionSettings(maxDistance: 30., steps: 32u32, stride: 8., thickness: 0.5, roughnessCutoff: 0.5)
   }
@@ -107,17 +116,28 @@ struct CaptureImmediates {
   pad: f32;
 }
 
+/// The capture of the scene a view's materials sample: its picture, its depth pyramid and what the screen-space reflections and glass read.
 pub struct SceneCapture {
+  /// The settings of the screen-space reflections.
   pub settings: ReflectionSettings;
-  pub sceneLayout: BindGroupLayout;       // group 3
-  pub pipelineLayout: PipelineLayout;     // frame, material, environment, scene
-  pub shader: ShaderModule;               // pbrx.spv
+  /// Group 3.
+  pub sceneLayout: BindGroupLayout;
+  /// The four bind groups: frame, material, environment and scene capture.
+  pub pipelineLayout: PipelineLayout;
+  /// The compiled extended-material shader.
+  pub shader: ShaderModule;
+  /// The pipeline that draws opaque items into the capture.
   pub opaquePipeline: RenderPipeline;
+  /// The pipeline that draws opaque skinned items into the capture.
   pub skinnedPipeline: RenderPipeline;
+  /// The pipeline that draws see-through items into the capture.
   pub blendPipeline: RenderPipeline;
+  /// The pipeline that draws see-through skinned items into the capture.
   pub skinnedBlendPipeline: RenderPipeline;
-  pub tangentPipeline: RenderPipeline;    // opaque, for a mesh with tangents (a fourth vertex stream)
-  pub glassPipeline: RenderPipeline;      // see-through that writes depth: ray-traced glass, which replaces what is behind it
+  /// The pipeline for opaque draws of a mesh with tangents (a fourth vertex stream).
+  pub tangentPipeline: RenderPipeline;
+  /// See-through that writes depth: ray-traced glass, which replaces what is behind it.
+  pub glassPipeline: RenderPipeline;
   captureShader: ShaderModule;            // capture.spv
   colorLayout: BindGroupLayout;           // a colour source and a sampler
   colorPipelineLayout: PipelineLayout;
@@ -130,29 +150,39 @@ pub struct SceneCapture {
   diffusionPipeline: RenderPipeline;
   sheenPipeline: RenderPipeline;
   sampler: Sampler;                       // linear, clamped, linear between levels
-  pub pyramid: Texture;                   // rgba16float, several levels
-  pub depthCopy: Texture;                 // r32float
-  pub diffusion: Texture;                 // the tables, 128 x 64 and 32 x 32 rgba16float (red channel)
+  /// The colour pyramid: an rgba16float texture of several levels.
+  pub pyramid: Texture;
+  /// The copy of the depth: an r32float texture.
+  pub depthCopy: Texture;
+  /// The tables, 128 x 64 and 32 x 32 rgba16float (red channel).
+  pub diffusion: Texture;
+  /// The capture's picture blurred for sheen and rough glass.
   pub sheen: Texture;
   standInColor: Texture;
   standInDepth: Texture;
   params: Buffer;
   standInParams: Buffer;
   downGroups: List[BindGroup];            // level k - 1 as a source, for level k
-  pub group: BindGroup;                   // group 3 once a capture was made
-  pub standInGroup: BindGroup;            // group 3 before one
+  /// Group 3 once a capture was made.
+  pub group: BindGroup;
+  /// Group 3 before one.
+  pub standInGroup: BindGroup;
   width: u32;
   height: u32;
+  /// How many mip levels the capture has.
   pub levels: u32;
   tablesBaked: bool;
-  pub captures: u32;                      // how many captures have been made (a test counts them)
+  /// How many captures have been made (a test counts them).
+  pub captures: u32;
   rtEntries: List[BindGroupEntry];        // group 3's bindings 6 to 9 when rayTraced: the structure, records, normals, indices
-  pub forceAll: bool = false;             // draw every physically based material with the extended pipelines (a test)
-  pub rayTraced: bool = false;            // made over a ray-traced scene: pbrxrt.spv, and group 3 holds the structure (raytrace.cone)
+  /// Draw every physically based material with the extended pipelines (a test).
+  pub forceAll: bool = false;
+  /// Made over a ray-traced scene: pbrxrt.spv, and group 3 holds the structure.
+  pub rayTraced: bool = false;
 
-  // The pipelines and tables for a renderer of these formats, over its frame, material
-  // and environment layouts. Check 'isValid'. With a valid 'rt' (raytrace.cone) the pipelines are those of the
-  // ray-traced extended shader (pbrxrt.spv), and group 3 holds the structure and the buffers its hits are read from.
+  /// The pipelines and tables for a renderer of these formats, over its frame, material
+  /// and environment layouts. Check `isValid`. With a valid `rt` the pipelines are those of the
+  /// ray-traced extended shader (pbrxrt.spv), and group 3 holds the structure and the buffers its hits are read from.
   pub fn create(device: &uni Device, colorFormat: u32, depthFormat: u32, frameLayout: &BindGroupLayout,
       pbrMaterialLayout: &BindGroupLayout, environmentLayout: &BindGroupLayout, settings: &ReflectionSettings,
       rt: &RtScene) SceneCapture {
@@ -309,6 +339,7 @@ pub struct SceneCapture {
     result
   }
 
+  /// Whether the capture's textures and pipelines were made.
   pub fn isValid(self: &) bool {
     opaquePipeline.isValid() && skinnedPipeline.isValid() && blendPipeline.isValid() && skinnedBlendPipeline.isValid()
       && glassPipeline.isValid() && tangentPipeline.isValid() && copyPipeline.isValid() && downPipeline.isValid() && depthPipeline.isValid() && diffusionPipeline.isValid()
@@ -316,7 +347,7 @@ pub struct SceneCapture {
       && diffusion.isValid() && sheen.isValid()
   }
 
-  // The caustic volume: written to both groups' parameters (the stand-in's too: caustics need no capture)
+  /// The caustic volume: written to both groups' parameters (the stand-in's too: caustics need no capture).
   pub fn setCaustics(self: &uni, device: &uni Device, v: &CausticVolume) {
     var p = Array[f32, 12]() <- fill 0f;
     p[0] = v.boxMin.x;
@@ -335,7 +366,7 @@ pub struct SceneCapture {
     device.queue.writeBuffer(&standInParams, CAPTURE_PARAM_BYTES, &p as *u8, 48u64);
   }
 
-  // Bake the two tables into 'encoder', the first time
+  /// Bake the two tables into `encoder`, the first time.
   pub fn bake(self: &uni, encoder: &uni CommandEncoder) {
     if tablesBaked { return; }
     tablesBaked = true;
@@ -386,10 +417,10 @@ pub struct SceneCapture {
     group = device.createBindGroup(&sceneLayout, liveEntries.view());
   }
 
-  // Capture the frame drawn so far into 'encoder': 'color' (the target, a view of a texture that can
-  // be sampled) into the pyramid's top level and the levels below it, and 'depth' into the depth copy.
-  // 'width' and 'height' are the target's; 'projectionA' and 'projectionB' the camera's depth projection
-  // (a depth z is B / (z + A) in front of the camera); 'frame' numbers the frame (the march's noise).
+  /// Capture the frame drawn so far into `encoder`: `color` (the target, a view of a texture that can
+  /// be sampled) into the pyramid's top level and the levels below it, and `depth` into the depth copy.
+  /// `width` and `height` are the target's; `projectionA` and `projectionB` the camera's depth projection
+  /// (a depth z is B / (z + A) in front of the camera); `frame` numbers the frame (the march's noise).
   pub fn capture(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, color: &TextureView, depth: &TextureView,
       w: u32, h: u32, projectionA: f32, projectionB: f32, frame: u32) {
     self.ensureSize(device, w, h);

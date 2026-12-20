@@ -17,28 +17,36 @@
 // with the helpers below: 'overlayTransform', 'worldTransform' (from a
 // placement and an anchor), 'billboardPlacement' (facing a camera).
 
-// How a text looks. Distances are in the text's units (pixels for overlay
-// text, metres in the world).
+/// How a text looks. Distances are in the text's units: pixels for overlay text, metres in the
+/// world.
 pub struct TextStyle {
-  pub color: Color;                 // the fill (straight alpha)
+  /// The fill (straight alpha).
+  pub color: Color;
+  /// The colour of the outline.
   pub outlineColor: Color;
-  pub outlineWidth: f32;            // 0: none
-  pub shadowColor: Color;           // alpha 0: none
-  pub shadowOffset: Vec2;           // where the shadow falls from the glyph (y down)
-  pub shadowSoftness: f32;          // the width of its soft edge
+  /// The outline's width; 0 is none.
+  pub outlineWidth: f32;
+  /// The colour of the shadow; an alpha of 0 is none.
+  pub shadowColor: Color;
+  /// Where the shadow falls from the glyph (y down).
+  pub shadowOffset: Vec2;
+  /// The width of the shadow's soft edge.
+  pub shadowSoftness: f32;
 
-  // Plain text in 'color': no outline, no shadow
+  /// Plain text in `color`: no outline, no shadow.
   pub fn plain(color: Color) TextStyle {
     TextStyle(color, Color(0., 0., 0., 1.), 0., Color(0., 0., 0., 0.), Vec2(0., 0.), 0.)
   }
 }
 
-// Which pass draws a text
+/// The overlay pass, drawn after tone mapping: the text's units are pixels, y down.
 pub const SPACE_OVERLAY = 0u32;
+/// The world pass, depth tested: the text's units are metres.
 pub const SPACE_WORLD = 1u32;
 
-// Names one text of a TextRenderer
+/// Names one text of a `TextRenderer`.
 pub struct TextHandle {
+  /// The text's slot.
   pub index: u32;
 }
 
@@ -54,13 +62,18 @@ struct TextSlot {
   space: u32;
 }
 
+/// Laid-out text drawn on the GPU. The atlas becomes one RGBA8 texture, uploaded whole when its
+/// version changes. Each text is a slot drawn by one instanced draw.
 pub struct TextRenderer {
   shader: ShaderModule;
   groupLayout: BindGroupLayout;
   layout: PipelineLayout;
+  /// The pipeline of overlay text.
   pub overlayPipeline: RenderPipeline;
+  /// The pipeline of world text.
   pub worldPipeline: RenderPipeline;
   sampler: Sampler;
+  /// The atlas on the GPU.
   pub texture: Texture;
   view: TextureView;
   uploaded: u32;                    // the atlas version the texture holds (+1; 0: none)
@@ -69,12 +82,13 @@ pub struct TextRenderer {
   atlasWidth: f32;
   atlasHeight: f32;
   slots: List[TextSlot];
-  pub drawCalls: u32;               // draws the last render made
-  pub glyphs: u64;                  // and glyphs they drew
+  /// The draws the last render made.
+  pub drawCalls: u32;
+  /// The glyphs those draws drew.
+  pub glyphs: u64;
 
-  // A renderer for text from 'atlas', drawing into overlay targets of
-  // 'overlayFormat' and world targets of 'worldFormat' tested against a depth
-  // texture of 'depthFormat'. Check 'isValid'.
+  /// A renderer for text from `atlas`, drawing into overlay targets of `overlayFormat` and world
+  /// targets of `worldFormat` tested against a depth texture of `depthFormat`. Check `isValid`.
   pub fn create(device: &uni Device, atlas: &Atlas, overlayFormat: u32, worldFormat: u32, depthFormat: u32) TextRenderer {
     var shader = device.createShaderModule(&MSDFTEXT_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT),
@@ -110,18 +124,19 @@ pub struct TextRenderer {
       f32.from(atlas.config.height), List[TextSlot](), 0u32, 0u64)
   }
 
+  /// Whether the pipelines were made.
   pub fn isValid(self: &) bool {
     overlayPipeline.isValid() && worldPipeline.isValid() && texture.isValid() && sampler.isValid()
   }
 
-  // Upload the atlas to the texture if it has changed since the last time
+  /// Upload the atlas to the texture if it has changed since the last time.
   pub fn syncAtlas(self: &uni, device: &uni Device, atlas: &Atlas) {
     if uploaded == atlas.version + 1u32 { return; }
     device.queue.writeTexture(&texture, atlas.pixels.view() as *u8, atlas.config.width * 4u32);
     uploaded = atlas.version + 1u32;
   }
 
-  // A new text slot in 'space' (SPACE_...); it draws nothing until 'set'
+  /// A new text slot in `space` (`SPACE_OVERLAY` or `SPACE_WORLD`); it draws nothing until `set`.
   pub fn addText(self: &uni, device: &uni Device, space: u32) TextHandle {
     var instances = device.createBuffer(QUAD_BYTES, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
     var uniforms = device.createBuffer(PARAMS_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
@@ -133,11 +148,11 @@ pub struct TextRenderer {
     TextHandle(index)
   }
 
+  /// How many text slots there are.
   pub fn textCount(self: &) usize { slots.len() }
 
-  // Make slot 'h' draw 'text' in 'style', its space taken to clip space by
-  // 'transform', from the next submission on. The atlas must hold the
-  // glyphs: call 'syncAtlas' after laying text out.
+  /// Make slot `h` draw `text` in `style`, its space taken to clip space by `transform`, from the
+  /// next submission on. The atlas must hold the glyphs: call `syncAtlas` after laying text out.
   pub fn set(self: &uni, device: &uni Device, h: TextHandle, text: &TextLayout, style: &TextStyle, transform: Mat4) {
     if usize.from(h.index) >= slots.len() { return; }
     var slot = &uni slots.viewUni()[usize.from(h.index)];
@@ -196,7 +211,7 @@ pub struct TextRenderer {
     device.queue.writeBuffer(&slot.uniforms, 0u64, &p as *u8, PARAMS_BYTES);
   }
 
-  // Stop drawing slot 'h'
+  /// Stop drawing slot `h`.
   pub fn clearText(self: &uni, h: TextHandle) {
     if usize.from(h.index) < slots.len() { slots[usize.from(h.index)].count = 0u32; }
   }
@@ -217,8 +232,7 @@ pub struct TextRenderer {
     }
   }
 
-  // Record a pass drawing every overlay text into 'target' (its contents
-  // kept), no depth
+  /// Record a pass drawing every overlay text into `target`, its contents kept, with no depth.
   pub fn renderOverlay(self: &uni, encoder: &uni CommandEncoder, target: &Texture) {
     drawCalls = 0u32;
     glyphs = 0u64;
@@ -229,8 +243,8 @@ pub struct TextRenderer {
     pass.end();
   }
 
-  // Record a pass drawing every world text into 'target' (its contents
-  // kept), depth tested against 'depth' (kept by render's 'keepDepth')
+  /// Record a pass drawing every world text into `target`, its contents kept, depth tested against
+  /// `depth` (kept by `render`'s `keepDepth`).
   pub fn renderWorld(self: &uni, encoder: &uni CommandEncoder, target: &Texture, depth: &Texture) {
     drawCalls = 0u32;
     glyphs = 0u64;
@@ -246,25 +260,23 @@ pub struct TextRenderer {
 
 // ---- Placing text ----
 
-// The transform for overlay text with its top left at pixel (x, y) of a
-// target 'width' x 'height' pixels: the text's units are pixels, y down
+/// The transform for overlay text with its top left at pixel (`x`, `y`) of a target `width` x
+/// `height` pixels: the text's units are pixels, y down.
 pub fn overlayTransform(width: f32, height: f32, x: f32, y: f32) Mat4 {
   Mat4.orthographic(0., width, height, 0., -1., 1.) * Mat4.fromTranslation(Vec3(x, y, 0.))
 }
 
-// The transform for text placed in the world. 'placement' is the text's
-// frame: its +x runs along the text, +y up the page, +z towards a reader; the
-// text's units are the placement's, metres for a placement of scale 1. The
-// block's point (anchorX, anchorY) (0 to 1 across and down; (0.5, 0.5) its
-// middle) is at the placement's origin. 'viewProjection' is the camera's.
+/// The transform for world text: the text's units are the placement's, metres for a placement of
+/// scale 1. The block's point (`anchorX`, `anchorY`), 0 to 1 across and down with (0.5, 0.5) its
+/// middle, is at the placement's origin. `viewProjection` is the camera's.
 pub fn worldTransform(viewProjection: Mat4, placement: Mat4, text: &TextLayout, anchorX: f32, anchorY: f32) Mat4 {
   viewProjection * placement * Mat4.fromScale(Vec3(1., -1., 1.))
     * Mat4.fromTranslation(Vec3(-anchorX * text.width, -anchorY * text.height, 0.))
 }
 
-// A placement at 'position' facing the camera: spherical (the text square to
-// the view, turning with it) or, if 'cylindrical', staying upright about the
-// world's y axis and turning only to face the camera's side
+/// A placement at `position` facing the camera: spherical (the text square to the view, turning
+/// with it) or, if `cylindrical`, staying upright about the world's y axis and turning only to
+/// face the camera's side.
 pub fn billboardPlacement(camera: &Camera, position: Vec3, cylindrical: bool) Mat4 {
   let c = camera.placement();
   if !cylindrical {
@@ -281,7 +293,7 @@ pub fn billboardPlacement(camera: &Camera, position: Vec3, cylindrical: bool) Ma
   basisMatrix(right, up, back, position)
 }
 
-// The placement whose axes are 'x', 'y' and 'z' (unit vectors) at 'origin'
+/// The placement whose axes are `x`, `y` and `z` (unit vectors) at `origin`.
 pub fn basisMatrix(x: Vec3, y: Vec3, z: Vec3, origin: Vec3) Mat4 {
   Mat4([x.x, x.y, x.z, 0f, y.x, y.y, y.z, 0f, z.x, z.y, z.z, 0f, origin.x, origin.y, origin.z, 1f])
 }

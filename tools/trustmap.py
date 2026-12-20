@@ -53,6 +53,8 @@ REPO = Path(__file__).resolve().parent.parent
 PACKAGES = REPO / "packages"
 sys.path.insert(0, str(REPO / "tools" / "congo"))
 import congo  # noqa: E402
+sys.path.insert(0, str(REPO / "tools"))
+from _run import LONG, run as run_limited  # noqa: E402
 
 SITE_KINDS = ["deref", "ref-from-ptr", "intrinsic", "extern", "reinterpret", "reinterpret-text", "needstrust", "promise", "union-read"]
 KINDS = SITE_KINDS + ["provable"]        # provable is information, not a site
@@ -113,8 +115,8 @@ def install(collector, conec_path):
         desc.write_text(congo.description(unit, mode, output, includes or out, packages), encoding="utf-8")
         include = congo.include_for(pkg, out)
         include.unlink(missing_ok=True)
-        run = subprocess.run([str(conec), "--report-trust", "-o", str(out), str(desc)], env=env,
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+        run = run_limited([str(conec), "--report-trust", "-o", str(out), str(desc)], LONG, env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
         phase = "test" if pkg.lone else "src"
         label = f"{pkg.name} ({pkg.src})" if pkg.lone else pkg.name
         ok = run.returncode == 0 and (output != "library" or include.is_file())

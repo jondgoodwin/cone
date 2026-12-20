@@ -112,8 +112,8 @@ const MORPH_PAIR_BYTES = 8u64;
 // The most vertices a workgroup of the compute shader covers
 const MORPH_GROUP_SIZE = 64u32;
 
-// A set of targets uploaded for a base mesh (the compressed per-vertex rows
-// morph.slang reads)
+/// A set of targets uploaded for a base mesh (the compressed per-vertex rows
+/// the shader reads).
 pub struct MorphSetSlot {
   rowStart: Buffer;
   entryTarget: Buffer;
@@ -125,7 +125,7 @@ pub struct MorphSetSlot {
   maxMove: List[f32];         // each target's largest position displacement
 }
 
-// A morphed copy: its mesh in the renderer and what it is built from
+/// A morphed copy: its mesh in the renderer and what it is built from.
 pub struct MorphCopySlot {
   set: Ref[MorphSetSlot];
   mesh: MeshHandle;
@@ -140,23 +140,29 @@ pub struct MorphCopySlot {
   previousStale: bool;        // 'previous' is not yet the frame the positions now are
 }
 
-// A set of targets the Morpher holds
+/// A set of targets the Morpher holds.
 pub struct MorphSetHandle {
+  /// The slot in the renderer's table of morph sets.
   pub slot: Ref[MorphSetSlot];
 
+  /// A handle that names no morph set.
   pub fn none() MorphSetHandle { MorphSetHandle(Ref[MorphSetSlot].none()) }
+  /// Whether this is the `none` handle.
   pub fn isNone(self) bool { slot.isNone() }
 }
 
-// A morphed copy the Morpher holds
+/// A morphed copy the Morpher holds.
 pub struct MorphHandle {
+  /// The slot in the renderer's table of morphed copies.
   pub slot: Ref[MorphCopySlot];
 
+  /// A handle that names no morphed copy.
   pub fn none() MorphHandle { MorphHandle(Ref[MorphCopySlot].none()) }
+  /// Whether this is the `none` handle.
   pub fn isNone(self) bool { slot.isNone() }
 }
 
-// What runs the morph pre-pass. Make one with 'create' and check 'isValid'.
+/// What runs the morph pre-pass. Make one with `create` and check `isValid`.
 pub struct Morpher {
   shader: ShaderModule;
   groupLayout: BindGroupLayout;
@@ -165,8 +171,10 @@ pub struct Morpher {
   sets: Pool[MorphSetSlot];
   copies: Pool[MorphCopySlot];
   order: List[MorphHandle];         // the live copies, in the order they were made
-  pub dispatches: u32 = 0u32;       // how many copies the last 'update' recomputed
+  /// How many copies the last `update` recomputed.
+  pub dispatches: u32 = 0u32;
 
+  /// Make the morpher on `device`. Check `isValid`.
   pub fn create(device: &uni Device) Morpher {
     let readOnly = BUFFER_BINDING_TYPE_READ_ONLY_STORAGE;
     let entries = [
@@ -187,12 +195,13 @@ pub struct Morpher {
     Morpher(shader, groupLayout, layout, pipeline, Pool[MorphSetSlot](), Pool[MorphCopySlot](), List[MorphHandle](), 0u32)
   }
 
+  /// Whether the morpher's pipeline was made.
   pub fn isValid(self: &) bool { pipeline.isValid() }
 
-  // Upload 'targets' for copies of 'base', the mesh they are targets of (the
-  // vertices the renderer's own copy of it has, in its order). Normals the
-  // mesh lacks are made smooth, as the renderer makes them. None if the
-  // vertex counts differ or the mesh has no vertices.
+  /// Upload `targets` for copies of `base`, the mesh they are targets of (the
+  /// vertices the renderer's own copy of it has, in its order). Normals the
+  /// mesh lacks are made smooth, as the renderer makes them. None if the
+  /// vertex counts differ or the mesh has no vertices.
   pub fn addSet(self: &uni, device: &uni Device, targets: &MorphTargets, base: &Mesh) MorphSetHandle {
     let n = base.positions.len();
     if n == 0usize || n != targets.vertexCount { return MorphSetHandle.none(); }
@@ -278,8 +287,8 @@ pub struct Morpher {
     MorphSetHandle(sets.add(slot))
   }
 
-  // Take the set 'h' away (its buffers are released when the GPU is done
-  // with them). Copies made from it must be removed first.
+  /// Take the set `h` away (its buffers are released when the GPU is done
+  /// with them). Copies made from it must be removed first.
   pub fn removeSet(self: &uni, device: &uni Device, h: MorphSetHandle) bool {
     if !sets.alive(h.slot) { return false; }
     {
@@ -297,15 +306,15 @@ pub struct Morpher {
     sets.remove(h.slot)
   }
 
-  // A morphed copy of the mesh 'base' (which the renderer holds, uploaded
-  // from the Mesh 'set' was made for), all weights 0: a mesh of the renderer's
-  // of its own, drawn as any is, as modelled until 'setWeights' says
-  // otherwise. The copying of the base's streams is recorded into
-  // 'encoder', which must be submitted before the copy is drawn (a frame's
-  // own, ahead of 'update', does: many copies made in one frame share it).
-  // 'keepPrevious' keeps last frame's positions ('previousPositions'). None
-  // if either handle names nothing, the base has other than the set's vertex
-  // count, or it is lines.
+  /// A morphed copy of the mesh `base` (which the renderer holds, uploaded
+  /// from the Mesh `set` was made for), all weights 0: a mesh of the renderer's
+  /// of its own, drawn as any is, as modelled until `setWeights` says
+  /// otherwise. The copying of the base's streams is recorded into
+  /// `encoder`, which must be submitted before the copy is drawn (a frame's
+  /// own, ahead of `update`, does: many copies made in one frame share it).
+  /// `keepPrevious` keeps last frame's positions (`previousPositions`). None
+  /// if either handle names nothing, the base has other than the set's vertex
+  /// count, or it is lines.
   pub fn addCopy(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, renderer: &uni Renderer,
       base: MeshHandle, set: MorphSetHandle, keepPrevious: bool) MorphHandle {
     if !renderer.meshes.alive(base.slot) || !sets.alive(set.slot) { return MorphHandle.none(); }
@@ -374,8 +383,8 @@ pub struct Morpher {
     h
   }
 
-  // Take the copy 'h' away: its mesh leaves the renderer and its buffers are
-  // released, the base's shared ones left alone
+  /// Take the copy `h` away: its mesh leaves the renderer and its buffers are
+  /// released, the base's shared ones left alone.
   pub fn removeCopy(self: &uni, device: &uni Device, renderer: &uni Renderer, h: MorphHandle) bool {
     if !copies.alive(h.slot) { return false; }
     {
@@ -398,26 +407,26 @@ pub struct Morpher {
     copies.remove(h.slot)
   }
 
-  // The mesh the copy 'h' is drawn as (none if 'h' names no copy)
+  /// The mesh the copy `h` is drawn as (none if `h` names no copy).
   pub fn mesh(self: &, h: MorphHandle) MeshHandle {
     if !copies.alive(h.slot) { return MeshHandle.none(); }
     copies[h.slot].mesh
   }
 
-  // The copy's positions of the frame before, for a velocity pass: valid
-  // after the copy was made with 'keepPrevious' (the buffer is not valid
-  // otherwise), and current as of the last 'update'
+  /// The copy's positions of the frame before, for a velocity pass: valid
+  /// after the copy was made with `keepPrevious` (the buffer is not valid
+  /// otherwise), and current as of the last `update`.
   pub fn previousPositions(self: &, h: MorphHandle) &Buffer {
     &copies[h.slot].previous
   }
 
-  // How many targets the copy has weights for
+  /// How many targets the copy has weights for.
   pub fn targetCount(self: &, h: MorphHandle) usize {
     if !copies.alive(h.slot) { return 0usize; }
     copies[h.slot].weights.len()
   }
 
-  // The copy's weights as last set
+  /// The copy's weights as last set.
   pub fn weights(self: &, h: MorphHandle, out: &uni List[f32]) {
     out.clear();
     if !copies.alive(h.slot) { return; }
@@ -429,17 +438,17 @@ pub struct Morpher {
     }
   }
 
-  // How many targets are not zero now (the active list's length)
+  /// How many targets are not zero now (the active list's length).
   pub fn activeCount(self: &, h: MorphHandle) u32 {
     if !copies.alive(h.slot) { return 0u32; }
     copies[h.slot].activeCount
   }
 
-  // Give the copy 'h' its weights, one a target (a missing weight is 0, an
-  // extra one is ignored). The ones that are not zero make the active list,
-  // sorted by target; if no weight differs from the last call's, nothing is
-  // marked to be done. The copy's bounding sphere is made to hold the shape
-  // the weights give.
+  /// Give the copy `h` its weights, one a target (a missing weight is 0, an
+  /// extra one is ignored). The ones that are not zero make the active list,
+  /// sorted by target; if no weight differs from the last call's, nothing is
+  /// marked to be done. The copy's bounding sphere is made to hold the shape
+  /// the weights give.
   pub fn setWeights(self: &uni, renderer: &uni Renderer, h: MorphHandle, weights: &List[f32]) {
     if !copies.alive(h.slot) { return; }
     var c = &uni copies[h.slot];
@@ -473,10 +482,10 @@ pub struct Morpher {
     if renderer.meshes.alive(c.mesh.slot) { renderer.meshes[c.mesh.slot].a.radius = c.baseRadius + grow; }
   }
 
-  // Record the pre-pass for every copy whose weights changed since the last
-  // call into 'encoder', before the render that draws them. A copy kept
-  // 'keepPrevious' first has its positions copied to 'previous'. Answers how
-  // many copies were recomputed (also 'dispatches').
+  /// Record the pre-pass for every copy whose weights changed since the last
+  /// call into `encoder`, before the render that draws them. A copy kept
+  /// `keepPrevious` first has its positions copied to `previous`. Answers how
+  /// many copies were recomputed (also `dispatches`).
   pub fn update(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, renderer: &Renderer) u32 {
     var count = 0u32;
     // The frame before's positions, copied outside the compute pass
@@ -541,25 +550,26 @@ fn uploadWords(device: &uni Device, data: *u8, size: u64, usage: u32) Buffer {
 
 // ---- A face rig's weights ----
 
-// The layer between a face's controls and the targets' weights, on the CPU.
-// A CHANNEL is a control a program or an animation sets, 0 to 1 as a rule
-// (jaw open, a viseme, blink left, a smile); it DRIVES one or more targets,
-// each at a scale (a smile channel drives the smile target at 1 and the
-// cheek target at 0.5; a negative scale lets one channel ease another's
-// target back). Contributions ADD, so a viseme and a blink sum without
-// either knowing of the other. A CORRECTIVE target is for the pose two
-// channels make together that the sum of their targets gets wrong (a wide
-// smile with the jaw open pulls the lip through the teeth): it is modelled
-// as the difference between the true combined shape and the sum of the two,
-// and its weight is the PRODUCT of the two channels' values, so it is
-// fully on only when both are, and not at all when either is off. This is
-// the combination-shape rule of Maya and Blender's shape keys, and of
-// ARKit's face rigs.
-//
-// 'resolve' makes the weights for a mesh's targets, to hand to
-// 'Morpher.setWeights'. Nothing is clamped unless 'clampTo' says (glTF
-// allows weights outside 0 to 1, for exaggeration).
+/// The layer between a face's controls and the targets' weights, on the CPU.
+/// A CHANNEL is a control a program or an animation sets, 0 to 1 as a rule
+/// (jaw open, a viseme, blink left, a smile); it DRIVES one or more targets,
+/// each at a scale (a smile channel drives the smile target at 1 and the
+/// cheek target at 0.5; a negative scale lets one channel ease another's
+/// target back). Contributions ADD, so a viseme and a blink sum without
+/// either knowing of the other. A CORRECTIVE target is for the pose two
+/// channels make together that the sum of their targets gets wrong (a wide
+/// smile with the jaw open pulls the lip through the teeth): it is modelled
+/// as the difference between the true combined shape and the sum of the two,
+/// and its weight is the PRODUCT of the two channels' values, so it is
+/// fully on only when both are, and not at all when either is off. This is
+/// the combination-shape rule of Maya and Blender's shape keys, and of
+/// ARKit's face rigs.
+///
+/// `resolve` makes the weights for a mesh's targets, to hand to
+/// `Morpher.setWeights`. Nothing is clamped unless `clampTo` says (glTF
+/// allows weights outside 0 to 1, for exaggeration).
 pub struct MorphMixer {
+  /// How many targets the mixer mixes.
   pub targetCount: usize;
   values: List[f32];              // each channel's value
   driveChannel: List[u32];        // the drives: a channel, a target, a scale
@@ -572,45 +582,46 @@ pub struct MorphMixer {
   lo: f32;
   hi: f32;
 
+  /// A mixer for `targetCount` targets, with every weight 0.
   pub fn make(targetCount: usize) MorphMixer {
     MorphMixer(targetCount, List[f32](), List[u32](), List[u32](), List[f32](),
       List[u32](), List[u32](), List[u32](), false, 0., 1.)
   }
 
-  // A new channel, at 0; its number
+  /// A new channel, at 0; its number.
   pub fn addChannel(self: &uni) usize {
     values.push(0.);
     values.len() - 1usize
   }
 
-  // Channel 'channel' adds its value times 'scale' to target 'target'
+  /// Channel `channel` adds its value times `scale` to target `target`.
   pub fn drive(self: &uni, channel: usize, target: usize, scale: f32) {
     driveChannel.push(u32.from(channel));
     driveTarget.push(u32.from(target));
     driveScale.push(scale);
   }
 
-  // Target 'target' is the corrective of channels 'a' and 'b': its weight is
-  // their values' product
+  /// Target `target` is the corrective of channels `a` and `b`: its weight is
+  /// their values' product.
   pub fn corrective(self: &uni, a: usize, b: usize, target: usize) {
     corrA.push(u32.from(a));
     corrB.push(u32.from(b));
     corrTarget.push(u32.from(target));
   }
 
-  // Channel 'channel' takes 'value'
+  /// Channel `channel` takes `value`.
   pub fn set(self: &uni, channel: usize, value: f32) {
     if channel < values.len() { values.set(channel, value); }
   }
 
-  // The weights end up between 'low' and 'high'
+  /// The weights end up between `low` and `high`.
   pub fn clampTo(self: &uni, low: f32, high: f32) {
     clamped = true;
     lo = low;
     hi = high;
   }
 
-  // The weight of every target from the channels now, into 'out'
+  /// The weight of every target from the channels now, into `out`.
   pub fn resolve(self: &, out: &uni List[f32]) {
     out.clear();
     var t = 0usize;

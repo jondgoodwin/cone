@@ -36,46 +36,63 @@
 // leaves two levels apart never touch.) diag is the node's box diagonal
 // given the largest slope the source has, 'maxSlope'.
 
+/// The most levels a terrain has.
 pub const MAX_LEVELS = 16usize;
 
-// Samples beyond the node's grid on every side: the vertex shader takes
-// normals from differences two samples out (the coarser level's own stencil)
+/// How many samples a height patch holds beyond its node's grid on every side.
 pub const BORDER = 2u32;
 
-// What a terrain is made from
+/// What a terrain is made from.
 pub struct TerrainConfig {
-  pub cell: f32;             // the finest level's cell, metres
-  pub nodeCells: u32;        // cells along a node's side: a power of two, 8 to 128
-  pub horizon: f32;          // the farthest ground drawn, metres
-  pub pixelsPerCell: f32;    // the screen size a cell is held to (its geometric error), pixels
-  pub maxSlope: f32;         // the largest rise over run the height function has (a Lipschitz bound)
-  pub minHeight: f32;        // the least and greatest height it has; a node outside the view is
-  pub maxHeight: f32;        // skipped by these before any of its heights are computed
-  pub cacheNodes: u32;       // height patches kept for reuse
-  pub morphFraction: f32;    // where a level's morph band starts, as a share of its range
-  pub skirt: f32;            // how far a node's edge skirts hang, in its cells (0: no skirts)
+  /// The finest level's cell, in metres.
+  pub cell: f32;
+  /// The cells along a node's side: a power of two, 8 to 128.
+  pub nodeCells: u32;
+  /// The farthest ground drawn, in metres.
+  pub horizon: f32;
+  /// The screen size a cell is held to (its geometric error), in pixels.
+  pub pixelsPerCell: f32;
+  /// The largest rise over run the height function has (a Lipschitz bound).
+  pub maxSlope: f32;
+  /// The least height the source has. A node outside the view is skipped by this and `maxHeight`
+  /// before any of its heights are computed.
+  pub minHeight: f32;
+  /// The greatest height the source has.
+  pub maxHeight: f32;
+  /// The height patches kept for reuse.
+  pub cacheNodes: u32;
+  /// Where a level's morph band starts, as a share of its range.
+  pub morphFraction: f32;
+  /// How far a node's edge skirts hang, in its cells (0: no skirts).
+  pub skirt: f32;
 
+  /// The default configuration: 1 m cells, nodes of 32 cells, a 40 km horizon.
   pub fn make() TerrainConfig {
     TerrainConfig(1., 32u32, 40000., 4., 2., -1000., 6000., 6144u32, 0.6, 0.15)
   }
 
-  // The samples along a patch's side: the grid's, and the borders
+  /// The samples along a patch's side: the grid's and the borders'.
   pub fn patchSide(self: &) u32 { nodeCells + 1u32 + 2u32 * BORDER }
 }
 
-// The levels of a terrain: their cells, node sizes, morph starts and ranges
+/// The levels of a terrain: their cells, node sizes, morph starts and ranges. Level 0 is the finest.
 pub struct LodLevels {
+  /// How many levels there are.
   pub count: u32;
-  pub cell: List[f32];         // c_l
-  pub size: List[f32];         // s_l
-  pub morphStart: List[f32];   // S_l
-  pub rangeEnd: List[f32];     // R_l
-  pub k: f32;                  // the view's pixels per radian over the pixels a cell is held to
+  /// Each level's cell, in metres.
+  pub cell: List[f32];
+  /// Each level's node size, in metres.
+  pub size: List[f32];
+  /// Where each level's morph band starts, as a distance from the camera.
+  pub morphStart: List[f32];
+  /// Each level's range: nodes split into the next finer level when the camera is nearer than this.
+  pub rangeEnd: List[f32];
+  /// The view's pixels per radian over the pixels a cell is held to (see [`screenFactor`]).
+  pub k: f32;
 
-  // The levels for 'cfg' seen at 'k': the screen-space factor
-  // 'viewportHeight / (2 tan(fov / 2) pixelsPerCell)', at which a cell of c
-  // metres is 'pixelsPerCell' tall at k c metres. Levels are made until a
-  // range reaches the horizon.
+  /// The levels for `cfg` seen at `k`: the screen-space factor `viewportHeight / (2 tan(fov / 2)
+  /// pixelsPerCell)`, at which a cell of c metres is `pixelsPerCell` tall at k c metres. Levels
+  /// are made until a range reaches the horizon.
   pub fn build(cfg: &TerrainConfig, k: f32) LodLevels {
     var cells = List[f32]();
     var sizes = List[f32]();
@@ -111,14 +128,19 @@ pub struct LodLevels {
     LodLevels(u32.from(l), cells, sizes, starts, ends, k)
   }
 
+  /// The cell of `level`, in metres.
   pub fn cellAt(self: &, level: u32) f32 { *cell[usize.from(level)] }
+  /// The node size of `level`, in metres.
   pub fn sizeAt(self: &, level: u32) f32 { *size[usize.from(level)] }
+  /// The distance at which `level`'s morph band starts.
   pub fn startAt(self: &, level: u32) f32 { *morphStart[usize.from(level)] }
+  /// The distance at which `level`'s morph band ends: its range.
   pub fn endAt(self: &, level: u32) f32 { *rangeEnd[usize.from(level)] }
+  /// The index of the coarsest level.
   pub fn top(self: &) u32 { count - 1u32 }
 
-  // How far a vertex at distance 'd' from the camera has morphed to the
-  // next coarser level: 0 before the morph band, 1 after it
+  /// How far a vertex at distance `d` from the camera has morphed to the next coarser level: 0
+  /// before the morph band, 1 after it.
   pub fn morphFactor(self: &, level: u32, d: f32) f32 {
     let s = *morphStart[usize.from(level)];
     let e = *rangeEnd[usize.from(level)];
@@ -126,13 +148,14 @@ pub struct LodLevels {
   }
 }
 
-// The screen-space factor of a view: a cell of c metres is held to
-// 'pixelsPerCell' pixels at k c metres
+/// The screen-space factor of a view: a cell of c metres is held to `pixelsPerCell` pixels at
+/// k c metres.
 pub fn screenFactor(viewportHeight: f32, fov: f32, pixelsPerCell: f32) f32 {
   viewportHeight / (2. * (fov * 0.5).tan() * pixelsPerCell)
 }
 
-// The key of the node (level, ix, iz) in the cache
+/// The key of the node (`level`, `ix`, `iz`) in the cache. Distinct nodes have distinct keys,
+/// negative indexes included.
 pub fn nodeKey(level: u32, ix: i32, iz: i32) u64 {
   let off = 134217728i64;
   (u64.from(level) << 56u64) | (u64.from(i64.from(ix) + off) << 28u64) | u64.from(i64.from(iz) + off)
@@ -140,12 +163,10 @@ pub fn nodeKey(level: u32, ix: i32, iz: i32) u64 {
 
 // ---- Heights of a patch ----
 
-// The height patch of the node (level, ix, iz): the source at every lattice
-// point of the node's grid and BORDER samples beyond it on each side, row by
-// row from the lowest z, each row from the lowest x: patchSide x patchSide
-// numbers. The coordinates are computed from integer lattice indices in f64
-// and rounded once, so two nodes sharing a lattice point ask the source for
-// the very same (x, z).
+/// The height patch of the node (`level`, `ix`, `iz`): the source at every lattice point of the
+/// node's grid and `BORDER` samples beyond it on each side, row by row from the lowest z, each
+/// row from the lowest x, `patchSide` x `patchSide` numbers. Two nodes that share a lattice
+/// point ask the source for the very same (x, z).
 pub fn buildHeights(cfg: &TerrainConfig, level: u32, ix: i32, iz: i32, cell: f32,
     source: &<fn(x: f32, z: f32) f32) List[f32] {
   let side = cfg.patchSide();
@@ -169,13 +190,14 @@ pub fn buildHeights(cfg: &TerrainConfig, level: u32, ix: i32, iz: i32, cell: f32
   out
 }
 
-// The patch's height at lattice (i, j) of its node (BORDER outside -> 0..side)
+/// The patch's height at lattice (`i`, `j`) of its node; the border is outside 0 to `nodeCells`.
 pub fn patchAt(heights: &List[f32], side: u32, i: i32, j: i32) f32 {
   let b = i32.from(BORDER);
   *heights[usize.from((j + b) * i32.from(side) + (i + b))]
 }
 
-// The least and greatest of the node's own grid heights (without borders)
+/// The least and greatest of the node's own grid heights (without the border), written to
+/// `lo` and `hi`.
 pub fn patchRange(heights: &List[f32], side: u32, nodeCells: u32, lo: &uni f32, hi: &uni f32) {
   var l = 3.4028235e38f;
   var h = -3.4028235e38f;
@@ -196,15 +218,7 @@ pub fn patchRange(heights: &List[f32], side: u32, nodeCells: u32, lo: &uni f32, 
 
 // ---- The geomorph: the vertex shader's height, on the CPU ----
 
-// The height of the vertex (i, j) of a node at the next coarser level's
-// surface: itself where i and j are both even; the middle of its two even
-// neighbours along an edge where one is odd; and where both are odd (the
-// middle of a coarser cell) the middle of the coarser cell's diagonal, which
-// is the one the triangulation uses there: a quad (a, b) of any level has
-// its diagonal from (a, b) to (a + 1, b + 1) when a + b is even and from
-// (a + 1, b) to (a, b + 1) when it is odd, and that rule holds at every
-// level, so the finer quads' diagonals lie along the coarser ones and the
-// morphed surface is exactly the coarser level's.
+/// The height of the vertex (`i`, `j`) of a node at the next coarser level's surface.
 pub fn coarseHeight(heights: &List[f32], side: u32, i: i32, j: i32) f32 {
   let oi = (i & 1i32) != 0i32;
   let oj = (j & 1i32) != 0i32;
@@ -220,14 +234,14 @@ pub fn coarseHeight(heights: &List[f32], side: u32, i: i32, j: i32) f32 {
   }
 }
 
-// The vertex (i, j)'s height morphed by 'k' (0 its own level's, 1 the coarser's)
+/// The height of the vertex (`i`, `j`) morphed by `k`: 0 is its own level's, 1 the coarser's.
 pub fn vertexHeight(heights: &List[f32], side: u32, i: i32, j: i32, k: f32) f32 {
   let fine = patchAt(heights, side, i, j);
   if k <= 0. { return fine; }
   fine + (coarseHeight(heights, side, i, j) - fine) * k
 }
 
-// Distance from 'p' to a box (zero inside it)
+/// The distance from the point to an axis-aligned box (zero inside it).
 pub fn boxDistance(px: f32, py: f32, pz: f32, minx: f32, miny: f32, minz: f32, maxx: f32, maxy: f32, maxz: f32) f32 {
   let dx = (minx - px).max(px - maxx).max(0.);
   let dy = (miny - py).max(py - maxy).max(0.);
