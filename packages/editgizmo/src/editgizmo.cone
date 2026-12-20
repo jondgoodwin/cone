@@ -1,23 +1,87 @@
-// The editgizmo package: editing 3-D in place. Pick an object by a ray, hold it with move, rotate and scale
-// handles that are picked by a ray too, drag them with snapping in world or local space, see the selection
-// outlined, and undo and redo every edit through a command history.
-//
-// NOTHING HERE TOUCHES THE GPU OR A WINDOW. The handles and the outline are made as 2-D lines in a uilayout
-// DrawList (in the pixels of the picture, y down) for any renderer to draw over the scene, and the pointer
-// comes in as a Ray3 (GizmoView.rayAt turns a pixel into one). What an object LOOKS like is the host's: this
-// package holds a PickMesh (positions, triangles, edges) and a transform per object, and a bag of numbers
-// ('props') the host gives meaning to.
-//
-//   pickmesh.cone  PickMesh: a mesh's triangles for ray picking, and its edges for the silhouette outline
-//   view.cone      GizmoView: eye, projection, pixels <-> rays; the lines it draws with
-//   gizmo.cone     Gizmo: handles, hit test by ray, drag maths, snapping, local and world space, drawing
-//   scene.cone     EditScene: the objects, the selection, picking, and edits recorded in a History
-//
-// WHERE UNDO COMES FROM: textedit's History[C] (the command history that lane built), over this package's own
-// command type SceneCmd (an object id and its old and new transform, or old and new property). A drag of a
-// handle is one command: the host moves the object live while the pointer is down and records the whole drag
-// once, on release (EditScene.commitTransform).
-//
+//! Editing 3-D in place: pick an object, hold it with handles, drag them, outline it, undo it.
+//!
+//! An object is picked by a ray. The selected one is held by a [`Gizmo`] with move, rotate and scale
+//! handles that are also picked by a ray, dragged with snapping in world or local space, and drawn as lines.
+//! The selection is outlined, and every edit is undone and redone through a command history.
+//!
+//! Nothing here touches the GPU or a window. The handles and the outline are made as 2-D lines in a
+//! `uilayout` `DrawList` (in the pixels of the picture, y down) for any renderer to draw over the scene, and
+//! the pointer comes in as a `Ray3` ([`GizmoView.rayAt`] turns a pixel into one). What an object looks like is
+//! the host's business: this package holds a [`PickMesh`] (positions, triangles, edges) and a transform per
+//! object, and a list of `Vec4` called `props` that the host gives meaning to.
+//!
+//! ```cone
+//! mod exeditgizmo;
+//! import stdio use *;
+//! import collections use *;
+//! import geomath use *;
+//! import mesh use Mesh;
+//! import editgizmo use *;
+//!
+//! fn main() i32 {
+//!   // A scene with one unit cube at the origin.
+//!   var scene = EditScene.make();
+//!   let cube = scene.addMesh(PickMesh.fromMesh(&Mesh.cube(0.5)));
+//!   let id = scene.addObject("box", cube, Transform3.identity(), List[Vec4]());
+//!
+//!   // A camera 10 units out on +z, looking at the origin, in a 800 x 600 picture.
+//!   let fov = radians(60.);
+//!   let eye = Vec3(0., 0., 10.);
+//!   let view = GizmoView.make(eye, Mat4.lookAt(eye, Vec3(0., 0., 0.), Vec3(0., 1., 0.)),
+//!     Mat4.perspective(fov, 800. / 600., 0.1, 100.), fov, 800., 600.);
+//!
+//!   // Click the middle of the picture: the ray hits the box.
+//!   var dist = 0.f;
+//!   let hit = scene.pick(view.rayAt(400., 300.), &uni dist);
+//!   if hit != id {return 1i32;}
+//!   scene.select(hit);
+//!
+//!   // Press on the X arrow, pull the pointer to where a point 1 unit further along X shows, and release.
+//!   var gizmo = Gizmo.make();
+//!   let before = scene.transformOf(hit);
+//!   gizmo.setTarget(before);
+//!   let s = view.unitAt(Vec3(0., 0., 0.), gizmo.sizeFrac);
+//!   let grab = view.project(Vec3(0.5 * s, 0., 0.));
+//!   if !gizmo.begin(&view, view.rayAt(grab.x, grab.y)) {return 2i32;}
+//!   let to = view.project(Vec3(0.5 * s + 1., 0., 0.));
+//!   scene.setTransform(hit, gizmo.update(&view, view.rayAt(to.x, to.y)));
+//!   printStr(gizmo.readout.view());
+//!   printStr("\n");
+//!   scene.commitTransform(hit, before, gizmo.end());
+//!
+//!   // One undo puts the box back.
+//!   scene.undo();
+//!   if scene.transformOf(hit).translation.x != 0. {return 3i32;}
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/sceneedit.cone` is a full editor on a GPU.
+//!
+//! # What it has
+//!
+//! - Pick a mesh by ray, and find its silhouette edges: [`PickMesh`]
+//! - The camera as the gizmo needs it, pixels to rays and points to pixels: [`GizmoView`]
+//! - Handles to move, rotate and scale, with a hit test, drag and snapping: [`Gizmo`], [`Snap`]
+//! - The objects, the selection, picking and recorded edits: [`EditScene`], [`EditObject`]
+//! - The outline of an object as lines: [`outlineOf`], [`drawSegments`]
+//! - A number as text with fixed decimals: [`fixedString`]
+//!
+//! # Undo
+//!
+//! The history is the `History` of the `textedit` package, over this package's command type [`SceneCmd`]
+//! (an object id and its old and new transform, or old and new property). A drag of a handle is one command:
+//! the host moves the object live while the pointer is down ([`EditScene.setTransform`]) and records the whole
+//! drag once, on release ([`EditScene.commitTransform`]). A number typed into an inspector or a colour
+//! picker is recorded the same way ([`EditScene.commitProp`]), so one stack undoes all of them in order.
+//!
+//! # Where the files are
+//!
+//! - `pickmesh.cone`: [`PickMesh`]
+//! - `view.cone`: [`GizmoView`]
+//! - `gizmo.cone`: [`Gizmo`]
+//! - `scene.cone`: [`EditScene`]
+
 // See Design\editgizmo.md for the design, the methods chosen and the open questions.
 
 mod editgizmo;
@@ -39,7 +103,7 @@ fn roundTo(v: f32, step: f32) f32 {
   r * step
 }
 
-// A number with 'decimals' places, for readouts (there is no float formatting in the standard library yet)
+/// A number as text with `decimals` places after the point, rounded, for readouts, such as `1.50`.
 pub fn fixedString(v: f32, decimals: u32) String {
   var s = String();
   var x = v;
