@@ -2623,6 +2623,20 @@ LLVMValueRef genlRecast(GenState *gen, INode* exp, INode* to) {
         return LLVMBuildPtrToInt(gen->builder, genexp, tollvm, "");
     if (fromkind == LLVMIntegerTypeKind && tokind == LLVMPointerTypeKind)
         return LLVMBuildIntToPtr(gen->builder, genexp, tollvm, "");
+    // A raw pointer made a thin borrow: a borrow is never null, and a program
+    // that makes one from a null pointer broke that. Said to the optimizer, so that
+    // the test an 'Option[&T]' holds for its None (the null pointer) is folded
+    // where the borrow is built (ListIter.next), and a loop over such a cursor
+    // is not stopped at every step by a test that cannot fail
+    if (gen->fn != NULL && fromkind == LLVMPointerTypeKind && tokind == LLVMPointerTypeKind && totype->tag == RefTag) {
+        INode *fromtype = itypeGetTypeDcl(((IExpNode*)exp)->vtype);
+        if (fromtype->tag == PtrTag && !refIsFat((RefNode*)totype)) {
+            LLVMValueRef nonnull = LLVMBuildICmp(gen->builder, LLVMIntNE, genexp, LLVMConstNull(LLVMTypeOf(genexp)), "nonnull");
+            unsigned id = LLVMLookupIntrinsicID("llvm.assume", strlen("llvm.assume"));
+            LLVMValueRef assumefn = LLVMGetIntrinsicDeclaration(gen->module, id, NULL, 0);
+            LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), assumefn, &nonnull, 1, "");
+        }
+    }
     return LLVMBuildBitCast(gen->builder, genexp, tollvm, "");
 }
 
