@@ -10,38 +10,65 @@
 // WHAT COMES OUT. A control never calls back. It appends PickEvents to 'kit.out': the kind, the control's
 // index, whether the gesture is still going (live), the new value and the value the gesture began with.
 
+/// The kind of a `PickEvent` that came from a drag-number.
 pub const PK_NUMBER = 1u32;
+/// The kind of a `PickEvent` that came from a colour picker.
 pub const PK_COLOR = 2u32;
+/// The kind of a `PickEvent` that came from a dropdown.
 pub const PK_DROPDOWN = 3u32;
 
-// One thing a control did
+/// One thing a control did, queued in `PickerKit.out` and read with `PickerKit.takeEvents`.
 pub struct PickEvent {
+  /// Which kind of control: `PK_NUMBER`, `PK_COLOR` or `PK_DROPDOWN`.
   pub kind: u32;
+  /// The control's index in the kit's table for its kind.
   pub index: usize;
+  /// True while the gesture is still going; false for its last event, the one to record.
   pub live: bool;
-  pub a: f32;                 // the new value: a number, a colour's red, a dropdown's selected index
-  pub b: f32;                 // a colour's green
-  pub c: f32;                 // a colour's blue
-  pub d: f32;                 // a colour's alpha
-  pub pa: f32;                // the same four as they were when the gesture began
+  /// The new value: a number, a colour's red, or a dropdown's selected index.
+  pub a: f32;
+  /// A colour's new green.
+  pub b: f32;
+  /// A colour's new blue.
+  pub c: f32;
+  /// A colour's new alpha.
+  pub d: f32;
+  /// The value of `a` when the gesture began.
+  pub pa: f32;
+  /// The value of `b` when the gesture began.
   pub pb: f32;
+  /// The value of `c` when the gesture began.
   pub pc: f32;
+  /// The value of `d` when the gesture began.
   pub pd: f32;
 }
 
+/// The colours, font and sizes the controls are drawn with. Colours are `0xRRGGBBAA`.
 pub struct PickStyle {
-  pub field: u32 = 0x262930ffu32;        // a control's background
-  pub header: u32 = 0x31353fffu32;       // a dropdown's and a picker header's background
+  /// A control's background.
+  pub field: u32 = 0x262930ffu32;
+  /// A dropdown's and a picker header's background.
+  pub header: u32 = 0x31353fffu32;
+  /// The border of a control at rest.
   pub border: u32 = 0x464b56ffu32;
+  /// The colour of text.
   pub text: u32 = 0xe1e4ebffu32;
+  /// The colour of secondary text and marks.
   pub dim: u32 = 0x8c929effu32;
-  pub accent: u32 = 0x5a96ffffu32;       // the border of a control being used, the selected option
-  pub fill: u32 = 0x5a96ff55u32;         // a slider's filled part
+  /// The border of a control being used, and the selected option.
+  pub accent: u32 = 0x5a96ffffu32;
+  /// A slider's filled part.
+  pub fill: u32 = 0x5a96ff55u32;
+  /// The font to draw text with. Default 0.
   pub font: u32 = 0u32;
+  /// The text size. Default 14.
   pub size: f32 = 14.;
+  /// The corner radius. Default 4.
   pub radius: f32 = 4.;
+  /// The height of a row, in pixels. Default 26.
   pub rowH: f32 = 26.;
 
+  /// Returns the default dark style.
   pub fn dark() PickStyle {PickStyle()}
 }
 
@@ -52,19 +79,31 @@ const MODE_TYPING = 3u32;
 const MODE_SV = 4u32;
 const MODE_HUE = 5u32;
 
-// ---- a drag-number or number slider ----
+/// A drag-number: press and drag sideways to change a number, or click to type one; with `fill` it is a slider.
+/// Make one with `PickerKit.addNumber` and read it through `kit.numbers[i]`.
 pub struct DragNumber {
-  pub label: String;              // a letter or short name at the left ("X"), or empty
-  pub suffix: String;             // after the number ("deg"), or empty
+  /// A letter or short name at the left, such as `X`; empty for none.
+  pub label: String;
+  /// Text shown after the number, such as `deg`; empty for none.
+  pub suffix: String;
   typed: String;
+  /// The control's uilayout node, for placing and sizing it.
   pub node: usize = 0usize;
+  /// The current value.
   pub value: f32 = 0.;
+  /// The smallest value allowed. Default -1000000.
   pub min: f32 = -1000000.;
+  /// The largest value allowed. Default 1000000.
   pub max: f32 = 1000000.;
-  pub step: f32 = 0.;             // 0: any value; else values are multiples of it
-  pub speed: f32 = 0.01;          // value change per pixel dragged
+  /// When above 0, values are multiples of this; 0 allows any value.
+  pub step: f32 = 0.;
+  /// The value's change per pixel dragged. Default 0.01.
+  pub speed: f32 = 0.01;
+  /// The places shown after the point. Default 2.
   pub decimals: u32 = 2u32;
-  pub fill: bool = false;         // drawn and set as a slider over min..max
+  /// True to draw and set it as a slider over `min` to `max`.
+  pub fill: bool = false;
+  /// The colour of `label`, `0xRRGGBBAA`.
   pub labelColor: u32 = 0x8c929effu32;
   mode: u32 = 0u32;
   downX: f32 = 0.;
@@ -79,16 +118,25 @@ pub struct DragNumber {
   rh: f32 = -1.;
 }
 
-// ---- a colour picker ----
+/// A colour picker: a saturation-value square, a hue bar, the new colour above the colour the gesture began with, a hex field and red, green, blue read-outs.
+/// Make one with `PickerKit.addColor` and read it with `PickerKit.colorOf`.
 pub struct ColorPicker {
   hex: String;
+  /// The control's uilayout node, for placing it.
   pub node: usize = 0usize;
+  /// The hue, 0..1.
   pub h: f32 = 0.;
+  /// The saturation, 0..1.
   pub s: f32 = 0.;
+  /// The value (brightness), 0..1.
   pub v: f32 = 1.;
+  /// The alpha, 0..1. The picker keeps it but has no control to change it.
   pub a: f32 = 1.;
-  pub collapsible: bool = false;  // a header row (swatch and hex) that opens and closes the picker
+  /// True for a header row (swatch and hex) that opens and closes the picker.
+  pub collapsible: bool = false;
+  /// True while the body is shown; always true unless `collapsible`.
   pub open: bool = true;
+  /// The width the picker asks for, in pixels. Default 240.
   pub prefW: f32 = 240.;
   mode: u32 = 0u32;
   r0: f32 = 0.;
@@ -102,12 +150,18 @@ pub struct ColorPicker {
   rh: f32 = -1.;
 }
 
-// ---- a dropdown ----
+/// A dropdown: a header showing the choice, which opens a list of the options in place.
+/// Make one with `PickerKit.addDropdown`.
 pub struct Dropdown {
+  /// The choices, in order.
   pub options: List[String];
+  /// The control's uilayout node, for placing it.
   pub node: usize = 0usize;
+  /// The index of the chosen option.
   pub selected: i32 = 0i32;
+  /// True while the list is shown.
   pub open: bool = false;
+  /// The width the dropdown asks for, in pixels. Default 160.
   pub prefW: f32 = 160.;
   dirty: bool = true;
   rx: f32 = -1.;
@@ -133,20 +187,29 @@ const HEADER_H = 26.f;
 const SV_H = 110.f;
 const BODY_H = 154.f;
 
+/// The tables of controls (drag-numbers, colour pickers, dropdowns) that live in one `Ui`, and the events they produce.
+/// Add controls with the `add...` methods, call `pump` once a frame after layout, and read what happened with `takeEvents`.
 pub struct PickerKit {
+  /// How the controls are drawn.
   pub style: PickStyle;
+  /// The drag-numbers, by the index `addNumber` returned.
   pub numbers: List[DragNumber];
+  /// The colour pickers, by the index `addColor` returned.
   pub colors: List[ColorPicker];
+  /// The dropdowns, by the index `addDropdown` returned.
   pub drops: List[Dropdown];
+  /// The events not yet taken; prefer `takeEvents`.
   pub out: List[PickEvent];
 
+  /// Makes an empty kit with the dark style.
   pub fn make() PickerKit {
     PickerKit(PickStyle.dark(), List[DragNumber](), List[ColorPicker](), List[Dropdown](), List[PickEvent]())
   }
 
   // ---- making them ----
 
-  // A drag-number under 'parent'. A range with 'fill' makes it a slider. Answers its index
+  /// Adds a drag-number under `parent`, starting at `value` between `min` and `max`, changing `speed` per pixel dragged.
+  /// With `fill` it is drawn and set as a slider over the range. Returns its index in `numbers`.
   pub fn addNumber(self: &uni, ui: &uni Ui, parent: usize, value: f32, min: f32, max: f32, speed: f32, decimals: u32, fill: bool) usize {
     let node = hostedNode(ui, parent);
     ui.setSize(node, 120., style.rowH);
@@ -163,6 +226,8 @@ pub struct PickerKit {
     numbers.len() - 1usize
   }
 
+  /// Adds a colour picker under `parent`, starting at red, green, blue `r`, `g`, `b` (each 0..1).
+  /// With `collapsible` it starts closed behind a header row. Returns its index in `colors`.
   pub fn addColor(self: &uni, ui: &uni Ui, parent: usize, r: f32, g: f32, b: f32, collapsible: bool) usize {
     let node = hostedNode(ui, parent);
     var c = ColorPicker(String());
@@ -181,6 +246,7 @@ pub struct PickerKit {
     colors.len() - 1usize
   }
 
+  /// Adds a dropdown under `parent` offering a copy of `options`, with option `selected` chosen. Returns its index in `drops`.
   pub fn addDropdown(self: &uni, ui: &uni Ui, parent: usize, options: &List[String], selected: i32) usize {
     let node = hostedNode(ui, parent);
     var copy = List[String]();
@@ -200,6 +266,7 @@ pub struct PickerKit {
 
   // ---- setting them from outside (no event comes of it) ----
 
+  /// Sets drag-number `i` to `v` without an event. Ignored while the user is dragging or typing in it.
   pub fn setNumber(self: &uni, i: usize, v: f32) {
     if numbers[i].mode == MODE_DRAGGING || numbers[i].mode == MODE_TYPING {return;}
     if numbers[i].value != v {
@@ -208,6 +275,7 @@ pub struct PickerKit {
     }
   }
 
+  /// Sets colour picker `i` to red, green, blue, alpha without an event. Ignored while the user is using it.
   pub fn setColor(self: &uni, i: usize, r: f32, g: f32, b: f32, a: f32) {
     if colors[i].mode != MODE_IDLE {return;}
     // a grey or black colour keeps the hue and saturation the user was at
@@ -225,6 +293,7 @@ pub struct PickerKit {
     colors[i].b0 = b;
   }
 
+  /// Chooses option `sel` of dropdown `i` without an event.
   pub fn setSelected(self: &uni, i: usize, sel: i32) {
     if drops[i].selected != sel {
       drops[i].selected = sel;
@@ -232,12 +301,12 @@ pub struct PickerKit {
     }
   }
 
+  /// Returns colour picker `i`'s colour as red, green, blue (each 0..1) in `x`, `y`, `z`.
   pub fn colorOf(self: &, i: usize) Vec3 {hsvToRgb(colors[i].h, colors[i].s, colors[i].v)}
 
   // ---- the frame ----
 
-  // Takes the events queued for every control, changes them, and gives the Ui their draw commands. After
-  // 'layout'
+  /// Handles the input queued for every control and gives the `Ui` their draw commands. Call it once a frame, after `layout`.
   pub fn pump(self: &uni, ui: &uni Ui) {
     var i = 0usize;
     while i < numbers.len() {
@@ -272,7 +341,7 @@ pub struct PickerKit {
     refresh(ui);
   }
 
-  // The events out, taken
+  /// Returns the events the controls have produced since the last call, and empties the queue.
   pub fn takeEvents(self: &uni) List[PickEvent] {
     var r = List[PickEvent]();
     out <-> r;
