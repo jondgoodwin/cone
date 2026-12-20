@@ -254,7 +254,7 @@ struct Dfa {
   // For each byte class: whether the forward search's first state steps back to itself on it with
   // no match. A run of such bytes is skipped without the state chain; learned as the search goes.
   stay: List[bool];
-  // Searches in a row where the skip found no run of two bytes; at 32 it stops trying, for the cache's life
+  // Searches where the skip found no run of four bytes, less those where it did; at 32 it stops trying, for the cache's life
   miss: usize;
 
   /// A cache with no states, not yet set up.
@@ -509,16 +509,17 @@ struct Dfa {
       }
       if miss < 32 && !dp.looks && s == *init[0] {
         // in the first state: skip the bytes that leave it as it was; a text where that finds
-        // runs shorter than two bytes (nearly every byte starts a match) stops trying
+        // runs shorter than four bytes (nearly every byte starts a match) stops trying; a run of
+        // four or more earns one try back
         let p0 = p;
         while p < tlen && *stay[usize.from(*dp.classMap[usize.from(text[p])])] { p = p + 1; }
-        if p - p0 < 2 { miss = miss + 1; } else { miss = 0; }
+        if p - p0 < 4 { miss = miss + 1; } else if miss > 0 { miss = miss - 1; }
         if p >= tlen { break; }
       }
       let c = usize.from(*dp.classMap[usize.from(text[p])]);
       var t = *table[usize.from(s) * stride + c];
       let fl = flushes;
-      let atInit = !dp.looks && s == *init[0];
+      let atInit = miss < 32 && !dp.looks && s == *init[0];
       if t == unknownT {
         progress = p - from;
         t = compute(g, dp, s, c);
