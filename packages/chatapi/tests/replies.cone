@@ -348,8 +348,12 @@ actor Acceptor {
     }
   }
 
-  pub async fn stop(self) {
+  // Closes the server and answers once it and every connection have ended (each connection's close sequence, which
+  // lends a buffer of its own for a moment, runs after the peer has gone)
+  pub async fn stop(self, var done:OneshotSender[u64]) {
     server.close();
+    let closed = await server.closed();
+    done.send(if closed {1u64} else {0u64});
   }
 
   async fn route(self, var q: HttpQueuedRequest) u64 {
@@ -693,8 +697,13 @@ fn lentNow() u64 {u64.from(iobuf.stats().lentBytes)}
 // Whether the bytes lent come back to 'base' (polled: the service thread gets them back after the drop)
 fn lentHome(base: u64) bool {
   let limit = Instant.now() + Duration.fromMillis(10000i64);
-  while lentNow() > base && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
-  lentNow() <= base
+  // one reading decides: the one that ends the loop (a second reading could meet a buffer lent since)
+  var seen = lentNow();
+  while seen > base && Instant.now() < limit {
+    thread.sleep(Duration.fromMillis(5i64));
+    seen = lentNow();
+  }
+  seen <= base
 }
 
 fn take[T](rx: &uni Receiver[T], dflt: T) T { rx.recv() || dflt }
@@ -813,10 +822,18 @@ fn main() i32 {
         case is None[u64] {printStr("flood: the server never saw its reader leave\n");}
       }
     }
+    // The last check comes after the server has ended every connection: until then a connection's close sequence
+    // may be holding its read buffer, and the program must not end with that sequence's awaits outstanding
+    {
+      var tx: OneshotSender[u64];
+      var rx: OneshotReceiver[u64];
+      tx, rx = Oneshot[u64].make();
+      acceptor.stop(tx);
+      rx.recv();
+    }
     printStr("...every buffer home: ");
     printStr(yes(lentHome(0u64)));
     printStr("\n");
-    acceptor.stop();
   }
   finalAll();
   printStr("end\n");
