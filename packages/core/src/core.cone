@@ -1300,12 +1300,36 @@ pub struct @opaque Array[T] is GcTraceElements {
     self.ce(11usize, 12usize, order);
   }
 
-  // The leaf of the unstable sort, for up to 20 elements. An element of 8 bytes or less starts
+  // The most elements the unstable sort's leaf takes: 32 for an element of 8 bytes or less with
+  // nothing to finalize (it is copied bitwise through a stack buffer), else 20
+  fn leafMax(self: &) usize {
+    if mem.sizeof[T]() <= 8usize && mem.alignof[T]() <= 8usize && !mem.needsFinal[T]() { 32usize } else { 20usize }
+  }
+
+  // The leaf of the unstable sort, for up to 'leafMax' elements. An element of 8 bytes or less starts
   // with a network of compare-exchanges on its first 13 (or 9) elements, which does not wait
   // on a comparison's result as insertion does, then inserts the rest; a larger element is
   // sorted by insertion alone (a move costs it more than a mispredicted branch)
   fn leafSortBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) {
     let n = self.len;
+    if n > 20usize {
+      // 21 to 32 elements (only of a small element with nothing to finalize, as 'leafMax'
+      // says): each half is sorted as above, then the two merged from both ends through a
+      // copy on the stack (Rust's small_sort_network does the same for 18 to 32)
+      let p = self as *T;
+      let half = n / 2usize;
+      mem.sliceFromPartsMut[T](p, half).leafSortBy(order);
+      mem.sliceFromPartsMut[T](p + half, n - half).leafSortBy(order);
+      var raw = Array[u64, 32]() <- fill 0u64;
+      let tmp = &uni raw as *T;
+      mem.moveRaw(tmp, p, n);
+      // during the merge an element may live only in 'tmp', which no collector reaches: root it
+      // as 'smallSortStable' does (a type with nothing traced registers nothing)
+      var root = SortScratch[T](tmp, n, null);
+      self.mergeFromBothEnds(tmp, order);
+      root.n = 0usize;
+      return;
+    }
     var i = 1usize;
     if mem.sizeof[T]() <= 8usize {
       if n >= 13usize { self.net13(order); i = 13usize; }
@@ -1515,7 +1539,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var limit = limitIn;
     while true {
       let v = mem.sliceFromPartsMut[T](base + start, n);
-      if n <= 20usize {
+      if n <= v.leafMax() {
         v.leafSortBy(order);
         return;
       }
@@ -1610,10 +1634,12 @@ pub struct @opaque Array[T] is GcTraceElements {
   /// is slower than List.sortBy takes: a quicksort loses to a sort that merges the runs it
   /// finds on that pattern
   pub fn sortUnstableBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) {
-    if self.len <= 20usize {
+    if self.len <= self.leafMax() {
       self.leafSortBy(order);
     }
-    else {
+    else if self.naturalRun(0usize, order) < self.len {
+      // (a run that is the whole list, ascending, or strictly descending and then reversed,
+      // is sorted already: Rust's ipnsort looks for it first for the same reason)
       self.pdqSort(order, null, true, self.splitLimit());
     }
     #if #debug {
