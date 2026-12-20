@@ -1,0 +1,38 @@
+// Row 1409, ruling 6: the caller holds the unnamed borrow too, for T = &str. 'private(&s)'
+// keeps 's' lent while the result is used. 'bad' returns a borrow of its own local through
+// the struct, which the body refuses.
+//
+// Verdict: refuse: ErrorFrozen where the value lent as x is changed; ErrorFrozen where the
+// value lent ends while the result is still used; the body of 'bad' is refused.
+// Basis: as lifetime_unnamed_beside_param; the body and the caller ask the one question.
+
+mod lifetime_unnamed_beside_param_str_refused;
+
+import stdio use *;
+
+struct Private[T] { v: &T; pub fn get(self: &) &T { v } }
+fn private[T](x: &T) Private[T] { Private[T](x) }
+
+fn changed() {
+  var s = "a";
+  let p = private(&s);
+  s = "b";              //~ ErrorFrozen "may not be changed"
+  printStr(*p.get());
+}
+
+fn ends() {
+  let o = "o";
+  var p = private(&o);
+  {
+    let t = "t";        //~ ErrorFrozen "goes out of scope while 'p'"
+    p = private(&t);
+  }
+  printStr(*p.get());
+}
+
+fn bad[T](x: &T) Private[T] {
+  let l = *x;
+  Private[T](&l)        //~ ErrorEscape "which it would outlive"
+}
+
+fn main() { changed(); ends(); let z = "z"; let b = bad(&z); printStr(*b.get()); }
