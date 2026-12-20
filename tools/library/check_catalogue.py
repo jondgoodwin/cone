@@ -7,7 +7,8 @@ A package is a folder of packages/ holding a congo.toml, a src folder or .cone f
 holding only old build output is not one). A package is "on a page" when the page links it (a GitHub tree or blob link to
 packages/<name>). Reports packages missing from the data or from every page, packages listed twice, names that
 are not a package, and a package the data and the pages place on different pages, so a page edited by hand
-without its data entry (which build_catalogue.py would then drop) fails here. The full-merge gate runs it.
+without its data entry (which build_catalogue.py would then drop) fails here, and so does an entry of SUBJECTS (the
+words the library site's search adds to a package) for a package that does not exist. The full-merge gate runs it.
 """
 import os, re, sys
 
@@ -17,7 +18,7 @@ LIB = os.path.join(ROOT, "doc", "library")
 PK = os.path.join(ROOT, "packages")
 LINK = re.compile(r'href="https://github\.com/jondgoodwin/cone/(?:tree|blob)/master/packages/([^/"]+)')
 sys.path.insert(0, HERE)
-from catalogue_data import DOMAINS, systems_text
+from catalogue_data import DOMAINS, SUBJECTS, systems_text
 
 
 def is_package(d):
@@ -75,6 +76,9 @@ for name in sorted(folders & set(seen)):
     if tagged.get(name) != want:
         bad.append(f"platform: {name}'s page says [{tagged.get(name)}] but its congo.toml os says [{want}]"
                    " (run build_catalogue.py)")
+for name in sorted(SUBJECTS):
+    if name not in folders:
+        bad.append(f"unknown: {name} in SUBJECTS (catalogue_data.py) is not a package of packages/")
 for b in bad:
     print(b)
 print(f"{len(folders)} packages, {len(seen)} on pages, {len(data)} in the data, {len(bad)} problem(s)")
