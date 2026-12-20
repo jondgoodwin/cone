@@ -2306,10 +2306,23 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     if n <= 8usize && n < buf.cap - buf.used {
       let src = b as *u8;
       let dst = buf.ptr + buf.used;
-      var i = 0usize;
-      while i < n {
-        mem.writeRaw(dst + i, mem.readRaw(src + i));
-        i = i + 1usize;
+      // Two stores that overlap, each of the widest width that fits in n, in place of one per
+      // byte: 4 to 8 bytes go as two words, 2 to 3 as two halves, 1 as a byte. Both loads
+      // come before either store
+      if n >= 4usize {
+        let lo = mem.readRaw[u32](src as *u32);
+        let hi = mem.readRaw[u32]((src + (n - 4usize)) as *u32);
+        mem.writeRaw[u32](dst as *u32, lo);
+        mem.writeRaw[u32]((dst + (n - 4usize)) as *u32, hi);
+      }
+      else if n >= 2usize {
+        let lo = mem.readRaw[u16](src as *u16);
+        let hi = mem.readRaw[u16]((src + (n - 2usize)) as *u16);
+        mem.writeRaw[u16](dst as *u16, lo);
+        mem.writeRaw[u16]((dst + (n - 2usize)) as *u16, hi);
+      }
+      else if n == 1usize {
+        mem.writeRaw(dst, mem.readRaw(src));
       }
       mem.writeRaw(dst + n, 0u8);
       buf.used = buf.used + n;
