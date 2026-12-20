@@ -22,6 +22,11 @@ struct OctNode {
   count: u32;    // items in this cell and below
 }
 
+/// A loose octree over items (Ulrich, "Loose Octrees", Game Programming Gems 1).
+///
+/// A cell of half-size `h` holds the items whose centre falls in it, and its loose bounds are the cell grown to half-size `k*h`. An item whose half-extent is at most `(k-1)*h` fits wholly inside its cell's loose bounds wherever its centre lies in the cell, so each item lives in exactly one cell, chosen from its size and centre alone: insertion, removal and moving are O(depth), with no splitting across cell borders and no rebuild.
+///
+/// The tree covers a cube given at creation. The root cell takes anything that fits nowhere deeper, including items outside the cube, so every item is found wherever it is.
 pub struct LooseOctree[T: Copy] {
   items: Items[T];
   nodes: List[OctNode];
@@ -34,9 +39,9 @@ pub struct LooseOctree[T: Copy] {
   moved: List[u32];
   pendingRemoved: List[Pair[T]];
 
-  // A tree over the cube of half-size 'half' about 'center', whose cells
-  // divide at most 'maxDepth' times, with looseness 'k' (1 < k <= 2; 2 is
-  // usual)
+  /// A tree over the cube of half-size `half` about `center`, whose cells
+  /// divide at most `maxDepth` times, with looseness `k` (1 < k <= 2; 2 is
+  /// usual).
   pub fn create(center: Vec3, half: f32, maxDepth: i32, k: f32) LooseOctree[T] {
     var nodes = List[OctNode]();
     nodes.push(OctNode(NONE, NONE, NONE, 0u32));
@@ -44,13 +49,18 @@ pub struct LooseOctree[T: Copy] {
       List[u32](), List[Pair[T]]())
   }
 
+  /// How many items are in the tree.
   pub fn len(self: &) usize {items.count}
+  /// Whether the proxy still names an item in the tree.
   pub fn contains(self: &, p: Proxy) bool {items.alive(p)}
+  /// The handle of the item the proxy names, which must be in the tree.
   pub fn handle(self: &, p: Proxy) T {(*items.cell(usize.from(p.slot))).handle}
+  /// The box of the item the proxy names, which must be in the tree.
   pub fn box(self: &, p: Proxy) Aabb3 {(*items.cell(usize.from(p.slot))).box}
+  /// The box pairs are judged by, which here is the item's own box.
   pub fn pairBox(self: &, p: Proxy) Aabb3 {box(p)}
 
-  // The number of cells in use (the root included)
+  /// The number of cells in use (the root included).
   pub fn cellCount(self: &) usize {
     var n = 1usize;
     var i = 1usize;
@@ -201,6 +211,7 @@ pub struct LooseOctree[T: Copy] {
     }
   }
 
+  /// Puts an item in and gives the [`Proxy`] that names it.
   pub fn insert(self: &uni, box: Aabb3, handle: T) Proxy {
     let p = items.add(box, handle);
     let cell = cellFor(box);
@@ -209,6 +220,7 @@ pub struct LooseOctree[T: Copy] {
     p
   }
 
+  /// Removes the item; false if the proxy was already gone.
   pub fn remove(self: &uni, p: Proxy) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
@@ -236,9 +248,9 @@ pub struct LooseOctree[T: Copy] {
     }
   }
 
-  // The item has a new box. It stays in its cell if that is still the one it
-  // belongs in. 'displacement' is accepted for the same call as the BVH's
-  // and not used. Answers whether the item changed cell.
+  /// The item has a new box. It stays in its cell if that is still the one it
+  /// belongs in. `displacement` is accepted for the same call as the BVH's
+  /// and not used. Answers whether the item changed cell.
   pub fn move(self: &uni, p: Proxy, box: Aabb3, displacement: Vec3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
@@ -255,6 +267,7 @@ pub struct LooseOctree[T: Copy] {
 
   // ---------------- queries ----------------
 
+  /// Calls `visit` for every item whose box touches `box`; `false` from it stops.
   pub fn overlapAabb[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &uni F) {
     walkAabb(0u32, center, half, box, visit);
   }
@@ -282,6 +295,7 @@ pub struct LooseOctree[T: Copy] {
     true
   }
 
+  /// Calls `visit` for every item whose box touches the ball; `false` from it stops.
   pub fn overlapSphere[F: fn(h: T, p: Proxy) bool](self: &, s: Sphere, visit: &uni F) {
     walkSphere(0u32, center, half, s, visit);
   }
@@ -309,6 +323,7 @@ pub struct LooseOctree[T: Copy] {
     true
   }
 
+  /// Calls `visit` for every item whose box is not wholly outside the frustum; `false` from it stops.
   pub fn frustum[F: fn(h: T, p: Proxy) bool](self: &, f: &Frustum, visit: &uni F) {
     walkFrustum(0u32, center, half, ALL_PLANES, f, visit);
   }
@@ -344,9 +359,9 @@ pub struct LooseOctree[T: Copy] {
   }
 
 
-  // As Bvh.rayCast: 'visit' answers the reach from then on, or a negative
-  // number to stop. Cells are visited nearest first by the entry into their
-  // loose bounds.
+  /// As Bvh.rayCast: `visit` answers the reach from then on, or a negative
+  /// number to stop. Cells are visited nearest first by the entry into their
+  /// loose bounds.
   pub fn rayCast[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
     let r = RayQ.from(ray);
     var limit = maxT;
@@ -407,6 +422,7 @@ pub struct LooseOctree[T: Copy] {
     limit
   }
 
+  /// The first item the ray meets within `maxT` (by the entry into its box).
   pub fn rayNearest(self: &, ray: Ray3, maxT: f32) Option[Hit[T]] {
     var best: Option[Hit[T]] = None;
     var grab = fn(h: T, p: Proxy, t: f32) f32 {
@@ -417,6 +433,7 @@ pub struct LooseOctree[T: Copy] {
     best
   }
 
+  /// Calls `visit` with each item the ray meets within `maxT` and its entry distance; `false` from it stops.
   pub fn rayAll[F: fn(h: T, p: Proxy, t: f32) bool](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
     var wrap = fn(h: T, p: Proxy, t: f32) f32 {
       if visit(h, p, t) {FAR} else {-1.}
@@ -424,6 +441,7 @@ pub struct LooseOctree[T: Copy] {
     rayCast(ray, maxT, &uni wrap);
   }
 
+  /// Replaces what `out` held with the `k` items nearest the point by the distance to their boxes, nearest first.
   pub fn nearest(self: &, point: Vec3, k: usize, out: &uni List[Neighbor[T]]) {
     out.clear();
     if items.count == 0usize || k == 0usize {return;}
@@ -465,6 +483,7 @@ pub struct LooseOctree[T: Copy] {
     overlapAabb(box, &uni collect);
   }
 
+  /// Appends every pair of items whose boxes touch to `out`, once each.
   pub fn allPairs(self: &, out: &uni List[Pair[T]]) {
     var found = List[u32]();
     var i = 0usize;
@@ -485,6 +504,7 @@ pub struct LooseOctree[T: Copy] {
     }
   }
 
+  /// Appends to `events` the pairs that began and ended since the last call, including those of removed items; the first call reports every pair as new.
   pub fn updatePairs(self: &uni, events: &uni PairEvents[T]) {
     var i = 0usize;
     while i < pendingRemoved.len() {

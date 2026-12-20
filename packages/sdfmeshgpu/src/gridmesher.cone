@@ -194,32 +194,38 @@ fn groupsY(n: u32) u32 {
 
 // ---- The result: a surface net on the GPU ----
 
-// What 'GridMesher.mesh' makes, left on the GPU: the vertices' positions and
-// normals (a Vec3 each, 12 bytes, usable as vertex buffers), each vertex's
-// cell's number, and the triangles' indices (three u32 each, usable as an
-// index buffer), in surfaceNet's order; and the samples, handed back. 'ok'
-// is false when it could not be made (gpuwork says why, on stderr). The four
-// mesh buffers are None in a net that has none (one not ok), and while a job
-// has them: a job owns its buffers while it runs ('readBack' lends them to
-// one, and they come back with its Completion).
+/// What `GridMesher.mesh` makes, left on the GPU: the vertices' positions and normals (a `Vec3`
+/// each, usable as vertex buffers), each vertex's cell's number, and the triangles' indices
+/// (three `u32` each, usable as an index buffer), in `surfaceNet`'s order; and the samples,
+/// handed back. The four mesh buffers are `None` in a net that has none (one not `ok`), and
+/// while a job has them: a job owns its buffers while it runs.
 pub struct GridNet {
+  /// False when the net could not be made (`gpuwork` says why, on stderr).
   pub ok: bool;
+  /// The grid that was meshed.
   pub grid: SampleGrid;
+  /// How many vertices the net has.
   pub vertexCount: u32;
+  /// How many triangles the net has.
   pub triangleCount: u32;
+  /// The grid's samples, handed back.
   pub samples: Buffer;
+  /// The vertices' positions.
   pub positions: Option[Buffer];
+  /// The vertices' normals, which come from the grid.
   pub normals: Option[Buffer];
+  /// Each vertex's cell's number.
   pub vertexCells: Option[Buffer];
+  /// The triangles' indices.
   pub indices: Option[Buffer];
 
   fn failed(grid: SampleGrid, samples: Buffer) GridNet {
     GridNet(false, grid, 0u32, 0u32, samples, None, None, None, None)
   }
 
-  // The net read back to the CPU as a SurfaceNet: its quads made again from
-  // the triangle pairs, so that 'toMesh' gives these triangles back. It
-  // waits for the GPU. The buffers stay on the GPU, in the GridNet
+  /// The net read back to the CPU as a `SurfaceNet`: its quads made again from the triangle pairs,
+  /// so that `toMesh` gives these triangles back. It waits for the GPU. The buffers stay on the
+  /// GPU, in the `GridNet`.
   pub fn readBack(self: &uni, device: &uni Device) SurfaceNet {
     var p = List[u32]();
     var n = List[u32]();
@@ -230,9 +236,8 @@ pub struct GridNet {
     netOfWords(grid, &p, &n, &ix, vertexCount, triangleCount)
   }
 
-  // The net read back as a mesh.Mesh: the positions, the normals and the
-  // GPU's own triangles, its index buffer's words as they are. It waits for
-  // the GPU; the buffers stay on the GPU
+  /// The net read back as a `mesh.Mesh`: the positions, the normals and the GPU's own triangles,
+  /// its index buffer's words as they are. It waits for the GPU; the buffers stay on the GPU.
   pub fn readBackMesh(self: &uni, device: &uni Device) mesh.Mesh {
     var p = List[u32]();
     var n = List[u32]();
@@ -333,8 +338,7 @@ fn netOfWords(grid: SampleGrid, p: &List[u32], n: &List[u32], ix: &List[u32], ve
 
 // ---- The mesher: the kernels, made once ----
 
-// gpu/gridnet.cone's kernels, from sdfmeshgpu.spv (which Congo copies beside
-// every program that imports sdfmeshgpu), each with its CPU twin
+/// `gpu/gridnet.cone`'s kernels, from `sdfmeshgpu.spv`, each with its CPU twin.
 pub struct GridMesher {
   classify: Kernel;
   countQuads: Kernel;
@@ -345,8 +349,7 @@ pub struct GridMesher {
   emit: Kernel;
   tables: List[u32];
 
-  // The kernels, made on 'device'. Check 'isValid': sdfmeshgpu.spv must be
-  // beside the program
+  /// The kernels, made on `device`. Check `isValid`: `sdfmeshgpu.spv` must be beside the program.
   pub fn make(device: &Device) GridMesher {
     let spirv = readSpirv("sdfmeshgpu.spv");
     let s = spirv.view();
@@ -369,7 +372,7 @@ pub struct GridMesher {
     m
   }
 
-  // Whether every kernel was made, with its twin
+  /// Whether every kernel was made, with its twin.
   pub fn isValid(self: &) bool {
     classify.isValid() && countQuads.isValid() && scanTotals.isValid() && scanApply.isValid()
       && gather.isValid() && place.isValid() && emit.isValid()
@@ -404,10 +407,9 @@ pub struct GridMesher {
     ok
   }
 
-  // The surface net of 'samples' (grid.sampleCount() f32 distances, x
-  // fastest, in a buffer gpuwork can bind: one a kernel wrote, or 'upload's),
-  // made on the GPU and left there. It waits for the GPU. The samples are
-  // handed back in the GridNet
+  /// The surface net of `samples` (`grid.sampleCount()` `f32` distances, x fastest, in a buffer
+  /// `gpuwork` can bind: one a kernel wrote, or one that was uploaded), made on the GPU and left
+  /// there. It waits for the GPU. The samples are handed back in the `GridNet`.
   pub fn mesh(self: &, device: &uni Device, grid: SampleGrid, samples: Buffer) GridNet {
     // The counts
     var plan = planCounts(grid, &tables);
@@ -473,7 +475,7 @@ pub struct GridMesher {
     GridNet(ok, grid, vertices, 2u32 * quads, firstBuffer(got), positions, normals, cells, indices)
   }
 
-  // The same of samples on the CPU: uploaded, then meshed on the GPU
+  /// The same of samples on the CPU: uploaded, then meshed on the GPU.
   pub fn meshSamples(self: &, device: &uni Device, grid: SampleGrid, samples: &Array[f32]) GridNet {
     let words = mem.sliceFromParts[u32](if samples.len > 0usize { &samples[0usize] as *u32 } else { null as *u32 },
       samples.len);
@@ -481,9 +483,8 @@ pub struct GridMesher {
     self.mesh(device, grid, uploaded)
   }
 
-  // The same mesh made by the kernels' CPU twins, one invocation at a time
-  // in a fixed order, read out as a SurfaceNet: bit for bit what the GPU
-  // makes and 'readBack' reads. Slow; for tests
+  /// The same mesh made by the kernels' CPU twins, one invocation at a time in a fixed order, read
+  /// out as a `SurfaceNet`: bit for bit what the GPU makes and `readBack` reads. Slow; for tests.
   pub fn meshOnTwin(self: &, grid: SampleGrid, samples: &Array[f32]) SurfaceNet {
     var plan = planCounts(grid, &tables);
     var store = List[List[u32]]();

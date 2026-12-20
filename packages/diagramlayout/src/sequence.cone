@@ -23,79 +23,129 @@
 // 'right of' sit beside the lifeline. Layout widens the gaps (and the margin on the left,
 // the width on the right) so a note covers no other lifeline and stays inside the picture.
 
+/// Message kind: a call, a solid line with a filled head; the caller waits.
 pub const MSG_CALL = 0u32;
+/// Message kind: an asynchronous message, a solid line with an open head; the sender does not wait.
 pub const MSG_ASYNC = 1u32;
+/// Message kind: a return, a dashed line with an open head; it closes the called participant's activation.
 pub const MSG_RETURN = 2u32;
+/// Message kind: a message from a participant to itself, drawn as a loop. `addMessage` sets it when `from` equals `to`.
 pub const MSG_SELF = 3u32;
 
+/// A party in a sequence diagram: a head box with a lifeline below it.
 pub struct Participant {
+  /// The name drawn in the head box.
   pub name: String;
-  pub w: f32;                       // the head box
+  /// The head box's width, as you measured it.
+  pub w: f32;
+  /// The head box's height, as you measured it.
   pub h: f32;
-  pub x: f32;                       // lifeline x (the centre), written by layout
+  /// The x of the lifeline (the box's centre), written by `layoutSequence`.
+  pub x: f32;
 }
 
+/// One message between two participants, in time order.
 pub struct Message {
+  /// The index of the sending participant.
   pub from: u32;
+  /// The index of the receiving participant.
   pub to: u32;
+  /// The text on the arrow.
   pub label: String;
-  pub labelW: f32;                  // the label's width, from the caller's measurement
+  /// The label's width, as you measured it; the layout widens the gaps to fit it.
+  pub labelW: f32;
+  /// What kind of message: one of the `MSG_` constants.
   pub kind: u32;
-  pub y: f32;                       // written by layout
+  /// The y of the message's row, written by `layoutSequence`.
+  pub y: f32;
 }
 
+/// The thin bar on a lifeline while a participant is busy, worked out by `layoutSequence` from the messages.
 pub struct Activation {
+  /// The index of the participant the bar is on.
   pub participant: u32;
+  /// The y where the bar starts.
   pub y0: f32;
+  /// The y where the bar ends.
   pub y1: f32;
+  /// How many open bars of the same participant this one sits inside (0 for the outermost).
   pub depth: u32;
-  pub x: f32;                       // the bar's left edge
+  /// The bar's left edge.
+  pub x: f32;
+  /// The bar's width.
   pub w: f32;
 }
 
-pub const NOTE_OVER = 0u32;         // over one participant (from == to) or spanning from one to another
-pub const NOTE_LEFT = 1u32;         // left of 'from'
-pub const NOTE_RIGHT = 2u32;        // right of 'from'
+/// Note kind: over one participant (`from` equals `to`) or spanning from one to another.
+pub const NOTE_OVER = 0u32;
+/// Note kind: beside the lifeline of `from`, on its left.
+pub const NOTE_LEFT = 1u32;
+/// Note kind: beside the lifeline of `from`, on its right.
+pub const NOTE_RIGHT = 2u32;
 
+/// A box of text in a row of its own between two messages.
 pub struct Note {
-  pub kind: u32;                    // NOTE_...
-  pub from: u32;                    // a participant
-  pub to: u32;                      // the other end of an 'over' note (equal to 'from' for a single participant)
-  pub text: String;                 // '\n' starts a new line when drawn
-  pub w: f32;                       // the box's size, from the caller's measurement (text and padding)
+  /// Where the note sits: one of the `NOTE_` constants.
+  pub kind: u32;
+  /// The index of the participant it is over or beside.
+  pub from: u32;
+  /// The other end of an `NOTE_OVER` note; equal to `from` for a single participant.
+  pub to: u32;
+  /// The text; a newline starts a new line when drawn.
+  pub text: String;
+  /// The box's width, as you measured it (text and padding); an `NOTE_OVER` note is widened to span its lifelines.
+  pub w: f32;
+  /// The box's height, as you measured it.
   pub h: f32;
-  pub before: u32;                  // the index of the message this note comes before
-  pub x: f32;                       // the box's left edge, written by layout
-  pub y: f32;                       // its top edge
+  /// The index of the message this note comes before; the message count puts it at the end.
+  pub before: u32;
+  /// The box's left edge, written by `layoutSequence`.
+  pub x: f32;
+  /// The box's top edge, written by `layoutSequence`.
+  pub y: f32;
 }
 
+/// A sequence diagram: participants across the top, messages and notes in time order down the page.
+/// Build it with `addParticipant`, `addMessage` and `addNote`, then call `layoutSequence`.
 pub struct SequenceDiagram {
+  /// The participants, left to right in the order added.
   pub participants: List[Participant];
+  /// The messages, in the order given (the layout does not reorder them).
   pub messages: List[Message];
+  /// The activation bars, written by `layoutSequence`.
   pub activations: List[Activation];
+  /// The notes.
   pub notes: List[Note];
+  /// The diagram's total width, written by `layoutSequence`.
   pub width: f32;
+  /// The diagram's total height, written by `layoutSequence`.
   pub height: f32;
+  /// The y where the lifelines start, written by `layoutSequence`.
   pub lifelineTop: f32;
+  /// The y where the lifelines end, written by `layoutSequence`.
   pub lifelineBottom: f32;
+  /// The distance between message rows, written by `layoutSequence`.
   pub rowHeight: f32;
 
+  /// An empty diagram.
   pub fn make() SequenceDiagram {
     SequenceDiagram(List[Participant](), List[Message](), List[Activation](), List[Note](), 0., 0., 0., 0., 0.)
   }
 
-  // A note of the measured box size w x h, placed before message 'before' (the message count: at the end).
-  // For NOTE_OVER, 'to' may be another participant (the note spans both); for NOTE_LEFT and NOTE_RIGHT it is ignored.
+  /// Adds a note of the measured box size `w` x `h`, before message `before` (the message count puts it at the end), and returns its index.
+  /// For `NOTE_OVER`, `to` may be another participant, and the note spans both; for `NOTE_LEFT` and `NOTE_RIGHT` it is ignored.
   pub fn addNote(self: &uni, kind: u32, from: u32, to: u32, text: &str, w: f32, h: f32, before: u32) u32 {
     notes.push(Note(kind, from, if kind == NOTE_OVER { to } else { from }, String.from(text), w, h, before, 0., 0.));
     u32.from(notes.len() - 1usize)
   }
 
+  /// Adds a participant whose head box is `w` x `h`, to the right of those added so far, and returns its index.
   pub fn addParticipant(self: &uni, name: &str, w: f32, h: f32) u32 {
     participants.push(Participant(String.from(name), w, h, 0.));
     u32.from(participants.len() - 1usize)
   }
 
+  /// Adds a message after those added so far, from participant `from` to `to`, with a label of measured width `labelW` and a `MSG_` kind, and returns its index. If `from` equals `to` the kind becomes `MSG_SELF`.
   pub fn addMessage(self: &uni, from: u32, to: u32, label: &str, labelW: f32, kind: u32) u32 {
     var k = kind;
     if from == to { k = MSG_SELF; }
@@ -104,17 +154,27 @@ pub struct SequenceDiagram {
   }
 }
 
+/// The settings of `layoutSequence`. `make` gives the defaults.
 pub struct SequenceOptions {
+  /// The least distance between neighbouring lifelines (default 150); it grows to fit labels, notes and head boxes.
   pub minGap: f32;
+  /// The space round the diagram (default 30).
   pub margin: f32;
-  pub rowHeight: f32;               // between messages
+  /// The distance between message rows (default 46).
+  pub rowHeight: f32;
+  /// The width of an activation bar (default 12).
   pub activationWidth: f32;
-  pub headGap: f32;                 // from the head boxes to the first message
+  /// The space from the head boxes to the first message (default 34).
+  pub headGap: f32;
+  /// The space from the last message to the bottom head boxes (default 30).
   pub tailGap: f32;
 
+  /// The default options.
   pub fn make() SequenceOptions { SequenceOptions(150., 30., 46., 12., 34., 30.) }
 }
 
+/// Lays out a sequence diagram: sets each participant's `x`, each message's and note's `y`, the activation bars, and the diagram's `width` and `height`.
+/// A call to B opens a bar on B that the next return from B closes; a call with no return ends at B's last message. Does nothing with no participants.
 pub fn layoutSequence(d: &uni SequenceDiagram, o: &SequenceOptions) {
   let np = d.participants.len();
   if np == 0usize { return; }

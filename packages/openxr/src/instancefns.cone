@@ -9,6 +9,9 @@
 // only when the instance was made with that extension enabled and so are
 // optional here ('hasVulkanEnable2', 'hasWin32Time'). It belongs to the
 // instance it was found for: another instance has a table of its own.
+/// The functions of one instance, found through `xrGetInstanceProcAddr` by `InstanceFns.load`.
+///
+/// A call is a method with the specification's name and parameters: `fns.waitFrame(session, &info, &state)`, each answering an `XrResult` (an `i32`; test it with [`succeeded`] and [`failed`]). A function the runtime lacks is found missing, not an error: [`InstanceFns.missing`] counts the required ones, and `hasVulkanEnable2`, `hasHandTracking` and `hasWin32Time` say whether an extension's functions were found. Calling one that was not found calls address 0 and crashes.
 pub struct InstanceFns {
   pfnDestroyInstance: usize = 0usize;
   pfnGetInstanceProperties: usize = 0usize;
@@ -69,17 +72,17 @@ pub struct InstanceFns {
   pfnDestroyHandTrackerEXT: usize = 0usize;
   pfnLocateHandJointsEXT: usize = 0usize;
   // How many required functions were not found
+  /// How many required functions were not found.
   pub missing: u32 = 0u32;
 
-  // Find the functions of 'instance' through the OS loader's
-  // xrGetInstanceProcAddr, which 'openxr.load' found (it is run first, if it
-  // has not been). 'missing' is how many required ones were not found (all of
-  // them, when there is no loader)
+  /// Find the functions of `instance` through the OS loader. Loads the loader
+  /// first if that has not been done. `missing` of the result is how many
+  /// required functions were not found (all of them, when there is no loader).
   pub fn load(instance: Instance) InstanceFns {
     InstanceFns.loadWith(globalFns().pfnGetInstanceProcAddr as *u8 as PFN_GetInstanceProcAddr, instance)
   }
 
-  // The same through any xrGetInstanceProcAddr (a test's stand-in)
+  /// The same through any xrGetInstanceProcAddr (a test's stand-in)
   pub fn loadWith(getInstanceProcAddr: PFN_GetInstanceProcAddr, instance: Instance) InstanceFns {
     var t = InstanceFns();
     if getInstanceProcAddr as usize == 0usize { t.missing = 49u32; return t; }
@@ -195,231 +198,289 @@ pub struct InstanceFns {
     t
   }
 
-  // Whether XR_KHR_vulkan_enable2's four functions were found (the extension
-  // was enabled on the instance 'load' was given)
+  /// Whether XR_KHR_vulkan_enable2's four functions were found (the extension
+  /// was enabled on the instance `load` was given)
   pub fn hasVulkanEnable2(self: &) bool {
     pfnCreateVulkanInstanceKHR != 0usize && pfnCreateVulkanDeviceKHR != 0usize && pfnGetVulkanGraphicsDevice2KHR != 0usize && pfnGetVulkanGraphicsRequirements2KHR != 0usize
   }
 
-  // Whether XR_EXT_hand_tracking's three functions were found (the instance was
-  // made with that extension enabled)
+  /// Whether XR_EXT_hand_tracking's three functions were found (the instance was
+  /// made with that extension enabled)
   pub fn hasHandTracking(self: &) bool {
     pfnCreateHandTrackerEXT != 0usize && pfnDestroyHandTrackerEXT != 0usize && pfnLocateHandJointsEXT != 0usize
   }
 
-  // Whether the two functions converting between Windows performance-counter
-  // ticks and XrTime were found (XR_KHR_win32_convert_performance_counter_time)
+  /// Whether the two functions converting between Windows performance-counter
+  /// ticks and XrTime were found (XR_KHR_win32_convert_performance_counter_time)
   pub fn hasWin32Time(self: &) bool {
     pfnConvertWin32PerformanceCounterToTimeKHR != 0usize && pfnConvertTimeToWin32PerformanceCounterKHR != 0usize
   }
 
+  /// Calls `xrDestroyInstance`: ends the instance and frees what it holds.
   pub fn destroyInstance(self: &, instance: Instance) i32 {
     (pfnDestroyInstance as *u8 as PFN_DestroyInstance)(instance)
   }
+  /// Calls `xrGetInstanceProperties`: fills the runtime's name and version.
   pub fn getInstanceProperties(self: &, instance: Instance, instanceProperties: &uni InstanceProperties) i32 {
     (pfnGetInstanceProperties as *u8 as PFN_GetInstanceProperties)(instance, instanceProperties)
   }
+  /// Calls `xrPollEvent`: takes the next event off the queue, or answers [`EVENT_UNAVAILABLE`] when there is none.
   pub fn pollEvent(self: &, instance: Instance, eventData: &uni EventDataBuffer) i32 {
     (pfnPollEvent as *u8 as PFN_PollEvent)(instance, eventData)
   }
+  /// Calls `xrResultToString`: writes the runtime's text for a result into a buffer of [`MAX_RESULT_STRING_SIZE`] bytes.
   pub fn resultToString(self: &, instance: Instance, value: i32, buffer: *u8) i32 {
     (pfnResultToString as *u8 as PFN_ResultToString)(instance, value, buffer)
   }
+  /// Calls `xrStructureTypeToString`: writes the runtime's text for a structure type into a buffer of [`MAX_STRUCTURE_NAME_SIZE`] bytes.
   pub fn structureTypeToString(self: &, instance: Instance, value: i32, buffer: *u8) i32 {
     (pfnStructureTypeToString as *u8 as PFN_StructureTypeToString)(instance, value, buffer)
   }
+  /// Calls `xrGetSystem`: finds the system (the headset) for a form factor.
   pub fn getSystem(self: &, instance: Instance, getInfo: &SystemGetInfo, systemId: &uni u64) i32 {
     (pfnGetSystem as *u8 as PFN_GetSystem)(instance, getInfo, systemId)
   }
+  /// Calls `xrGetSystemProperties`: fills what a system is and tracks.
   pub fn getSystemProperties(self: &, instance: Instance, systemId: u64, properties: &uni SystemProperties) i32 {
     (pfnGetSystemProperties as *u8 as PFN_GetSystemProperties)(instance, systemId, properties)
   }
+  /// Calls `xrEnumerateEnvironmentBlendModes`: lists the blend modes a view configuration supports. Asks twice: once with capacity 0 for the count.
   pub fn enumerateEnvironmentBlendModes(self: &, instance: Instance, systemId: u64,
     viewConfigurationType: i32, environmentBlendModeCapacityInput: u32,
     environmentBlendModeCountOutput: &uni u32, environmentBlendModes: *i32) i32 {
     (pfnEnumerateEnvironmentBlendModes as *u8 as PFN_EnumerateEnvironmentBlendModes)(
       instance, systemId, viewConfigurationType, environmentBlendModeCapacityInput, environmentBlendModeCountOutput, environmentBlendModes)
   }
+  /// Calls `xrCreateSession`: makes a session on a system, with a graphics binding chained in `next`.
   pub fn createSession(self: &, instance: Instance, createInfo: &SessionCreateInfo, session: &uni Session) i32 {
     (pfnCreateSession as *u8 as PFN_CreateSession)(instance, createInfo, session)
   }
+  /// Calls `xrDestroySession`: ends the session.
   pub fn destroySession(self: &, session: Session) i32 {
     (pfnDestroySession as *u8 as PFN_DestroySession)(session)
   }
+  /// Calls `xrEnumerateReferenceSpaces`: lists the reference space types the session supports. Asks twice: once with capacity 0 for the count.
   pub fn enumerateReferenceSpaces(self: &, session: Session, spaceCapacityInput: u32,
     spaceCountOutput: &uni u32, spaces: *i32) i32 {
     (pfnEnumerateReferenceSpaces as *u8 as PFN_EnumerateReferenceSpaces)(
       session, spaceCapacityInput, spaceCountOutput, spaces)
   }
+  /// Calls `xrCreateReferenceSpace`: makes a reference space.
   pub fn createReferenceSpace(self: &, session: Session, createInfo: &ReferenceSpaceCreateInfo,
     space: &uni Space) i32 {
     (pfnCreateReferenceSpace as *u8 as PFN_CreateReferenceSpace)(session, createInfo, space)
   }
+  /// Calls `xrGetReferenceSpaceBoundsRect`: fills the size of a reference space's bounds, when it has any.
   pub fn getReferenceSpaceBoundsRect(self: &, session: Session, referenceSpaceType: i32, bounds: &uni Extent2Df) i32 {
     (pfnGetReferenceSpaceBoundsRect as *u8 as PFN_GetReferenceSpaceBoundsRect)(session, referenceSpaceType, bounds)
   }
+  /// Calls `xrLocateSpace`: finds a space's pose in a base space at a time.
   pub fn locateSpace(self: &, space: Space, baseSpace: Space, time: i64, location: &uni SpaceLocation) i32 {
     (pfnLocateSpace as *u8 as PFN_LocateSpace)(space, baseSpace, time, location)
   }
+  /// Calls `xrDestroySpace`: ends a space.
   pub fn destroySpace(self: &, space: Space) i32 {
     (pfnDestroySpace as *u8 as PFN_DestroySpace)(space)
   }
+  /// Calls `xrEnumerateViewConfigurations`: lists the view configuration types a system supports. Asks twice: once with capacity 0 for the count.
   pub fn enumerateViewConfigurations(self: &, instance: Instance, systemId: u64,
     viewConfigurationTypeCapacityInput: u32, viewConfigurationTypeCountOutput: &uni u32,
     viewConfigurationTypes: *i32) i32 {
     (pfnEnumerateViewConfigurations as *u8 as PFN_EnumerateViewConfigurations)(
       instance, systemId, viewConfigurationTypeCapacityInput, viewConfigurationTypeCountOutput, viewConfigurationTypes)
   }
+  /// Calls `xrGetViewConfigurationProperties`: fills the properties of a view configuration.
   pub fn getViewConfigurationProperties(self: &, instance: Instance, systemId: u64,
     viewConfigurationType: i32, configurationProperties: &uni ViewConfigurationProperties) i32 {
     (pfnGetViewConfigurationProperties as *u8 as PFN_GetViewConfigurationProperties)(
       instance, systemId, viewConfigurationType, configurationProperties)
   }
+  /// Calls `xrEnumerateViewConfigurationViews`: fills the recommended sizes of each view of a configuration. Asks twice: once with capacity 0 for the count.
   pub fn enumerateViewConfigurationViews(self: &, instance: Instance, systemId: u64,
     viewConfigurationType: i32, viewCapacityInput: u32, viewCountOutput: &uni u32,
     views: *ViewConfigurationView) i32 {
     (pfnEnumerateViewConfigurationViews as *u8 as PFN_EnumerateViewConfigurationViews)(
       instance, systemId, viewConfigurationType, viewCapacityInput, viewCountOutput, views)
   }
+  /// Calls `xrEnumerateSwapchainFormats`: lists the image formats the runtime supports (`VkFormat` values here). Asks twice: once with capacity 0 for the count.
   pub fn enumerateSwapchainFormats(self: &, session: Session, formatCapacityInput: u32,
     formatCountOutput: &uni u32, formats: *i64) i32 {
     (pfnEnumerateSwapchainFormats as *u8 as PFN_EnumerateSwapchainFormats)(
       session, formatCapacityInput, formatCountOutput, formats)
   }
+  /// Calls `xrCreateSwapchain`: makes a swapchain of images to draw into.
   pub fn createSwapchain(self: &, session: Session, createInfo: &SwapchainCreateInfo, swapchain: &uni Swapchain) i32 {
     (pfnCreateSwapchain as *u8 as PFN_CreateSwapchain)(session, createInfo, swapchain)
   }
+  /// Calls `xrDestroySwapchain`: ends a swapchain.
   pub fn destroySwapchain(self: &, swapchain: Swapchain) i32 {
     (pfnDestroySwapchain as *u8 as PFN_DestroySwapchain)(swapchain)
   }
+  /// Calls `xrEnumerateSwapchainImages`: fills the swapchain's images, an array of [`SwapchainImageVulkanKHR`] cast to [`SwapchainImageBaseHeader`]. Asks twice: once with capacity 0 for the count.
   pub fn enumerateSwapchainImages(self: &, swapchain: Swapchain, imageCapacityInput: u32,
     imageCountOutput: &uni u32, images: *SwapchainImageBaseHeader) i32 {
     (pfnEnumerateSwapchainImages as *u8 as PFN_EnumerateSwapchainImages)(
       swapchain, imageCapacityInput, imageCountOutput, images)
   }
+  /// Calls `xrAcquireSwapchainImage`: gives the index of the image to draw next.
   pub fn acquireSwapchainImage(self: &, swapchain: Swapchain, acquireInfo: &SwapchainImageAcquireInfo,
     index: &uni u32) i32 {
     (pfnAcquireSwapchainImage as *u8 as PFN_AcquireSwapchainImage)(swapchain, acquireInfo, index)
   }
+  /// Calls `xrWaitSwapchainImage`: waits until the acquired image can be drawn into.
   pub fn waitSwapchainImage(self: &, swapchain: Swapchain, waitInfo: &SwapchainImageWaitInfo) i32 {
     (pfnWaitSwapchainImage as *u8 as PFN_WaitSwapchainImage)(swapchain, waitInfo)
   }
+  /// Calls `xrReleaseSwapchainImage`: hands the drawn image back to the runtime.
   pub fn releaseSwapchainImage(self: &, swapchain: Swapchain, releaseInfo: &SwapchainImageReleaseInfo) i32 {
     (pfnReleaseSwapchainImage as *u8 as PFN_ReleaseSwapchainImage)(swapchain, releaseInfo)
   }
+  /// Calls `xrBeginSession`: starts the frame loop, once the session is READY.
   pub fn beginSession(self: &, session: Session, beginInfo: &SessionBeginInfo) i32 {
     (pfnBeginSession as *u8 as PFN_BeginSession)(session, beginInfo)
   }
+  /// Calls `xrEndSession`: ends the frame loop, once the session is STOPPING.
   pub fn endSession(self: &, session: Session) i32 {
     (pfnEndSession as *u8 as PFN_EndSession)(session)
   }
+  /// Calls `xrRequestExitSession`: asks the runtime to end the session.
   pub fn requestExitSession(self: &, session: Session) i32 {
     (pfnRequestExitSession as *u8 as PFN_RequestExitSession)(session)
   }
+  /// Calls `xrWaitFrame`: waits until the app should start the next frame and says when it will be shown.
   pub fn waitFrame(self: &, session: Session, frameWaitInfo: &FrameWaitInfo, frameState: &uni FrameState) i32 {
     (pfnWaitFrame as *u8 as PFN_WaitFrame)(session, frameWaitInfo, frameState)
   }
+  /// Calls `xrBeginFrame`: starts the frame's drawing.
   pub fn beginFrame(self: &, session: Session, frameBeginInfo: &FrameBeginInfo) i32 {
     (pfnBeginFrame as *u8 as PFN_BeginFrame)(session, frameBeginInfo)
   }
+  /// Calls `xrEndFrame`: ends the frame, submitting its layers.
   pub fn endFrame(self: &, session: Session, frameEndInfo: &FrameEndInfo) i32 {
     (pfnEndFrame as *u8 as PFN_EndFrame)(session, frameEndInfo)
   }
+  /// Calls `xrLocateViews`: finds each eye's pose and field of view for a time.
   pub fn locateViews(self: &, session: Session, viewLocateInfo: &ViewLocateInfo, viewState: &uni ViewState,
     viewCapacityInput: u32, viewCountOutput: &uni u32, views: *View) i32 {
     (pfnLocateViews as *u8 as PFN_LocateViews)(
       session, viewLocateInfo, viewState, viewCapacityInput, viewCountOutput, views)
   }
+  /// Calls `xrStringToPath`: makes the path for a string, such as `/user/hand/left`.
   pub fn stringToPath(self: &, instance: Instance, pathString: *u8, path: &uni u64) i32 {
     (pfnStringToPath as *u8 as PFN_StringToPath)(instance, pathString, path)
   }
+  /// Calls `xrPathToString`: writes the string of a path.
   pub fn pathToString(self: &, instance: Instance, path: u64, bufferCapacityInput: u32,
     bufferCountOutput: &uni u32, buffer: *u8) i32 {
     (pfnPathToString as *u8 as PFN_PathToString)(instance, path, bufferCapacityInput, bufferCountOutput, buffer)
   }
+  /// Calls `xrCreateActionSet`: makes an action set.
   pub fn createActionSet(self: &, instance: Instance, createInfo: &ActionSetCreateInfo, actionSet: &uni ActionSet) i32 {
     (pfnCreateActionSet as *u8 as PFN_CreateActionSet)(instance, createInfo, actionSet)
   }
+  /// Calls `xrDestroyActionSet`: ends an action set and its actions.
   pub fn destroyActionSet(self: &, actionSet: ActionSet) i32 {
     (pfnDestroyActionSet as *u8 as PFN_DestroyActionSet)(actionSet)
   }
+  /// Calls `xrCreateAction`: makes an action in an action set.
   pub fn createAction(self: &, actionSet: ActionSet, createInfo: &ActionCreateInfo, action: &uni Action) i32 {
     (pfnCreateAction as *u8 as PFN_CreateAction)(actionSet, createInfo, action)
   }
+  /// Calls `xrDestroyAction`: ends an action.
   pub fn destroyAction(self: &, action: Action) i32 {
     (pfnDestroyAction as *u8 as PFN_DestroyAction)(action)
   }
+  /// Calls `xrSuggestInteractionProfileBindings`: suggests bindings of actions to one interaction profile's inputs.
   pub fn suggestInteractionProfileBindings(self: &, instance: Instance, suggestedBindings: &InteractionProfileSuggestedBinding) i32 {
     (pfnSuggestInteractionProfileBindings as *u8 as PFN_SuggestInteractionProfileBindings)(instance, suggestedBindings)
   }
+  /// Calls `xrAttachSessionActionSets`: attaches the action sets to the session; none can be added after.
   pub fn attachSessionActionSets(self: &, session: Session, attachInfo: &SessionActionSetsAttachInfo) i32 {
     (pfnAttachSessionActionSets as *u8 as PFN_AttachSessionActionSets)(session, attachInfo)
   }
+  /// Calls `xrGetCurrentInteractionProfile`: fills the interaction profile bound to a user path.
   pub fn getCurrentInteractionProfile(self: &, session: Session, topLevelUserPath: u64,
     interactionProfile: &uni InteractionProfileState) i32 {
     (pfnGetCurrentInteractionProfile as *u8 as PFN_GetCurrentInteractionProfile)(session, topLevelUserPath, interactionProfile)
   }
+  /// Calls `xrGetActionStateBoolean`: reads a boolean action.
   pub fn getActionStateBoolean(self: &, session: Session, getInfo: &ActionStateGetInfo, state: &uni ActionStateBoolean) i32 {
     (pfnGetActionStateBoolean as *u8 as PFN_GetActionStateBoolean)(session, getInfo, state)
   }
+  /// Calls `xrGetActionStateFloat`: reads a float action.
   pub fn getActionStateFloat(self: &, session: Session, getInfo: &ActionStateGetInfo, state: &uni ActionStateFloat) i32 {
     (pfnGetActionStateFloat as *u8 as PFN_GetActionStateFloat)(session, getInfo, state)
   }
+  /// Calls `xrGetActionStateVector2f`: reads a 2D vector action.
   pub fn getActionStateVector2f(self: &, session: Session, getInfo: &ActionStateGetInfo, state: &uni ActionStateVector2f) i32 {
     (pfnGetActionStateVector2f as *u8 as PFN_GetActionStateVector2f)(session, getInfo, state)
   }
+  /// Calls `xrGetActionStatePose`: asks whether a pose action is tracked.
   pub fn getActionStatePose(self: &, session: Session, getInfo: &ActionStateGetInfo, state: &uni ActionStatePose) i32 {
     (pfnGetActionStatePose as *u8 as PFN_GetActionStatePose)(session, getInfo, state)
   }
+  /// Calls `xrSyncActions`: updates the state of the active action sets; call it each frame before reading actions.
   pub fn syncActions(self: &, session: Session, syncInfo: &ActionsSyncInfo) i32 {
     (pfnSyncActions as *u8 as PFN_SyncActions)(session, syncInfo)
   }
+  /// Calls `xrCreateActionSpace`: makes a space that follows a pose action.
   pub fn createActionSpace(self: &, session: Session, createInfo: &ActionSpaceCreateInfo, space: &uni Space) i32 {
     (pfnCreateActionSpace as *u8 as PFN_CreateActionSpace)(session, createInfo, space)
   }
+  /// Calls `xrApplyHapticFeedback`: starts a haptic effect (a [`HapticVibration`] cast to [`HapticBaseHeader`]).
   pub fn applyHapticFeedback(self: &, session: Session, hapticActionInfo: &HapticActionInfo,
     hapticFeedback: *HapticBaseHeader) i32 {
     (pfnApplyHapticFeedback as *u8 as PFN_ApplyHapticFeedback)(session, hapticActionInfo, hapticFeedback)
   }
+  /// Calls `xrStopHapticFeedback`: stops a haptic effect.
   pub fn stopHapticFeedback(self: &, session: Session, hapticActionInfo: &HapticActionInfo) i32 {
     (pfnStopHapticFeedback as *u8 as PFN_StopHapticFeedback)(session, hapticActionInfo)
   }
+  /// Calls `xrCreateVulkanInstanceKHR`: makes the Vulkan instance, with the extensions the runtime needs (XR_KHR_vulkan_enable2).
   pub fn createVulkanInstanceKHR(self: &, instance: Instance, createInfo: &VulkanInstanceCreateInfoKHR,
     vulkanInstance: &uni vulkan.Instance, vulkanResult: &uni i32) i32 {
     (pfnCreateVulkanInstanceKHR as *u8 as PFN_CreateVulkanInstanceKHR)(
       instance, createInfo, vulkanInstance, vulkanResult)
   }
+  /// Calls `xrCreateVulkanDeviceKHR`: makes the Vulkan device, with the extensions the runtime needs (XR_KHR_vulkan_enable2).
   pub fn createVulkanDeviceKHR(self: &, instance: Instance, createInfo: &VulkanDeviceCreateInfoKHR,
     vulkanDevice: &uni vulkan.Device, vulkanResult: &uni i32) i32 {
     (pfnCreateVulkanDeviceKHR as *u8 as PFN_CreateVulkanDeviceKHR)(instance, createInfo, vulkanDevice, vulkanResult)
   }
+  /// Calls `xrGetVulkanGraphicsDevice2KHR`: finds the Vulkan physical device the runtime wants used (XR_KHR_vulkan_enable2).
   pub fn getVulkanGraphicsDevice2KHR(self: &, instance: Instance, getInfo: &VulkanGraphicsDeviceGetInfoKHR,
     vulkanPhysicalDevice: &uni vulkan.PhysicalDevice) i32 {
     (pfnGetVulkanGraphicsDevice2KHR as *u8 as PFN_GetVulkanGraphicsDevice2KHR)(
       instance, getInfo, vulkanPhysicalDevice)
   }
+  /// Calls `xrGetVulkanGraphicsRequirements2KHR`: fills the Vulkan versions the runtime supports; call it before `createSession` (XR_KHR_vulkan_enable2).
   pub fn getVulkanGraphicsRequirements2KHR(self: &, instance: Instance, systemId: u64,
     graphicsRequirements: &uni GraphicsRequirementsVulkanKHR) i32 {
     (pfnGetVulkanGraphicsRequirements2KHR as *u8 as PFN_GetVulkanGraphicsRequirements2KHR)(
       instance, systemId, graphicsRequirements)
   }
+  /// Calls `xrConvertWin32PerformanceCounterToTimeKHR`: converts a Windows performance counter reading to an `XrTime`.
   pub fn convertWin32PerformanceCounterToTimeKHR(self: &, instance: Instance, performanceCounter: *i64,
     time: &uni i64) i32 {
     (pfnConvertWin32PerformanceCounterToTimeKHR as *u8 as PFN_ConvertWin32PerformanceCounterToTimeKHR)(
       instance, performanceCounter, time)
   }
+  /// Calls `xrConvertTimeToWin32PerformanceCounterKHR`: converts an `XrTime` to a Windows performance counter reading.
   pub fn convertTimeToWin32PerformanceCounterKHR(self: &, instance: Instance, time: i64,
     performanceCounter: &uni i64) i32 {
     (pfnConvertTimeToWin32PerformanceCounterKHR as *u8 as PFN_ConvertTimeToWin32PerformanceCounterKHR)(
       instance, time, performanceCounter)
   }
+  /// Calls `xrCreateHandTrackerEXT`: makes a hand tracker (XR_EXT_hand_tracking).
   pub fn createHandTrackerEXT(self: &, session: Session, createInfo: &HandTrackerCreateInfoEXT,
     handTracker: &uni HandTrackerEXT) i32 {
     (pfnCreateHandTrackerEXT as *u8 as PFN_CreateHandTrackerEXT)(session, createInfo, handTracker)
   }
+  /// Calls `xrDestroyHandTrackerEXT`: ends a hand tracker.
   pub fn destroyHandTrackerEXT(self: &, handTracker: HandTrackerEXT) i32 {
     (pfnDestroyHandTrackerEXT as *u8 as PFN_DestroyHandTrackerEXT)(handTracker)
   }
+  /// Calls `xrLocateHandJointsEXT`: fills the joints of a hand at a time.
   pub fn locateHandJointsEXT(self: &, handTracker: HandTrackerEXT, locateInfo: &HandJointsLocateInfoEXT,
     locations: &uni HandJointLocationsEXT) i32 {
     (pfnLocateHandJointsEXT as *u8 as PFN_LocateHandJointsEXT)(handTracker, locateInfo, locations)

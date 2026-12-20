@@ -1,0 +1,93 @@
+// A kick made while a worker is between its idle hook and its publishing itself a sleeper
+// (WORKER HOOKS, workerKick; row 1426). The hook has run and found nothing; the kick finds no
+// sleeper to wake, and the park's look (anyWork) finds no work. Only the flag the kick leaves
+// behind sends the worker back to its hooks. One worker, twenty times:
+//
+// - the test hook is armed (holdNextPark), a message from main wakes the worker, and it is held
+//   after its idle hook and before it publishes itself;
+// - main (a plain thread) posts a request and kicks, as aio's wakePost does: nobody sleeps;
+// - the worker is released, and the request is answered by the hook within 2 s.
+//
+// Without the flag the worker sleeps with the request unanswered and the check stops the test
+// there (no finalAll, which would wait for ever).
+
+mod kickgap;
+
+import testing use *;
+import actors;
+import thread;
+import time;
+
+const rounds = 20u64;
+
+let posted: Atomic[u64];
+let answered: Atomic[u64];
+let handled: Atomic[u64];
+
+fn @initpure init() {
+  posted = Atomic[u64].of(0u64);
+  answered = Atomic[u64].of(0u64);
+  handled = Atomic[u64].of(0u64);
+}
+
+actor Counter {
+  pub async fn bump(self) {
+    handled.add(1u64);
+  }
+}
+
+fn nowNs() u64 {u64.from(time.Instant.now().nanos())}
+
+// What the hooks do: answer what was posted
+fn drain() bool {
+  let p = posted.load();
+  if p > answered.load() {
+    answered.store(p);
+    return true;
+  }
+  false
+}
+
+fn after() {
+  _ = drain();
+}
+
+fn idle() bool {
+  drain()
+}
+
+fn answeredBy(n: u64) bool {
+  let deadline = nowNs() + 2000000000u64;
+  while answered.load() < n && nowNs() < deadline {
+    thread.yieldNow();
+  }
+  answered.load() >= n
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 1u32));
+  actors.workerHooks(&after, &idle);
+  {
+    let c = Counter();
+    actors.waitUntilIdle();
+    var k = 0u64;
+    while k < rounds {
+      actors.holdNextPark();
+      c.bump();
+      let deadline = nowNs() + 2000000000u64;
+      while !actors.parkHeld() && nowNs() < deadline {
+        thread.yieldNow();
+      }
+      require(actors.parkHeld(), "the worker is held on its way to park, within 2 s");
+      posted.add(1u64);
+      actors.workerKick();
+      actors.releasePark();
+      require(answeredBy(posted.load()), "the request posted while the worker was held is answered within 2 s of its release");
+      k = k + 1u64;
+    }
+  }
+  finalAll();
+  expectUInt(answered.load(), rounds, "every request answered");
+  done()
+}

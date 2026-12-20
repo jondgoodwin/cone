@@ -337,6 +337,75 @@ fn putFixed(out: &uni TextOut, d: &Dec, n: usize) {
   }
 }
 
+// The common case of `fixed`, written with a few multiplies and no exact expansion: |x| is m * 2^-s (the float's
+// 53-bit mantissa and a shift of 1 to 127), n is 0 to 9 places, and the value rounded to n places is
+// round(m * 10^n / 2^s), half to even. m * 10^n is below 2^83, so it is held as two words. Writes the number and
+// answers true, or answers false having written nothing when the value is outside that (an integer-valued float, a
+// tiny one, a result of 2^64 or more); the exact expansion then does it. Gives the same text as the expansion.
+fn putFixedSmall(out: &uni TextOut, mag: u64, n: usize) bool {
+  let biased = (mag >> 52u64) & 0x7FFu64;
+  var scale = 1u64;
+  var k = 0usize;
+  while k < n { scale = scale * 10u64; k = k + 1usize; }
+  var q = 0u64;
+  if mag != 0u64 {
+    if biased == 0u64 { return false; }
+    let m = (mag & 0xFFFFFFFFFFFFFu64) | 0x10000000000000u64;
+    let shiftIn = 1075i64 - i64.from(biased);
+    if shiftIn < 1i64 || shiftIn > 127i64 { return false; }
+    let s = u64.from(shiftIn);
+    // m * scale = hi * 2^64 + lo
+    let a = (m & 0xFFFFFFFFu64) * scale;
+    let b = (m >> 32u64) * scale;
+    let lo = a + (b << 32u64);
+    let hi = (b >> 32u64) + (if lo < a {1u64} else {0u64});
+    // q = the integer part of the quotient by 2^s, and below: 0 under half, 1 half, 2 over half
+    var low = 0u32;
+    if s < 64u64 {
+      if (hi >> s) != 0u64 { return false; }
+      q = (hi << (64u64 - s)) | (lo >> s);
+      let rem = lo & ((1u64 << s) - 1u64);
+      let half = 1u64 << (s - 1u64);
+      low = if rem < half {0u32} else if rem == half {1u32} else {2u32};
+    }
+    else if s == 64u64 {
+      q = hi;
+      let half = 1u64 << 63u64;
+      low = if lo < half {0u32} else if lo == half {1u32} else {2u32};
+    }
+    else {
+      let t = s - 64u64;
+      q = hi >> t;
+      let rest = hi & ((1u64 << t) - 1u64);
+      let half = 1u64 << (t - 1u64);
+      low = if rest < half {0u32} else if rest > half || lo != 0u64 {2u32} else {1u32};
+    }
+    // Half goes to the even answer
+    if low == 2u32 || (low == 1u32 && (q & 1u64) == 1u64) {
+      if q == 0xFFFFFFFFFFFFFFFFu64 { return false; }
+      q = q + 1u64;
+    }
+  }
+  out.putU64(q / scale);
+  if n > 0usize {
+    putMark(out);
+    var frac = q % scale;
+    var digits = Array[u8, 9]() <- fill 0u8;
+    var j = n;
+    while j > 0usize {
+      j = j - 1usize;
+      digits[j] = u8.from(frac % 10u64) + '0';
+      frac = frac / 10u64;
+    }
+    var i = 0usize;
+    while i < n {
+      out.putByte(digits[i]);
+      i = i + 1usize;
+    }
+  }
+  true
+}
+
 // d.ddd e+XX with n places after the mark
 fn putSci(out: &uni TextOut, d: &Dec, n: usize) {
   out.putByte(d.at(0i64) + '0');
@@ -393,6 +462,7 @@ pub struct FloatFormat {
       return;
     }
     if (bits >> 63u64) != 0u64 {out.putByte('-');}
+    if kind == FloatKind.Fixed && n <= 9usize && putFixedSmall(out, bits & 0x7FFFFFFFFFFFFFFFu64, n) { return; }
     // |x|, whose digits are exact; a zero has none
     var a = Dec(800usize, 0usize, 0i64, Array[u8, 800]() <- fill 0u8);
     if (bits & 0x7FFFFFFFFFFFFFFFu64) != 0u64 {

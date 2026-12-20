@@ -55,30 +55,48 @@ const IRRADIANCE_SOURCE_LEVEL: f32 = 5.;
 const SKY_BYTES = 192u64;
 const PBR_BYTES = 224u64;
 
-// A dusk sky, in linear HDR radiance (an exposure of 1 shows it as it is)
+/// A dusk sky, in linear HDR radiance (an exposure of 1 shows it as it is).
 pub struct Sky {
-  pub sunDirection: Vec3;       // towards the sun, unit length
-  pub sunRadius: f32;           // the disc's angular radius, in radians
-  pub sunColor: Color;          // the disc's radiance
-  pub zenith: Color;            // straight up
-  pub horizon: Color;           // along the horizon
-  pub horizonSharpness: f32;    // how tightly the horizon's band hugs it (an exponent)
-  pub glow: Color;              // round the sun, strongest near the horizon
-  pub glowSharpness: f32;       // how tightly round the sun (an exponent)
-  pub ground: Color;            // below the horizon
-  pub groundFade: f32;          // how fast the horizon's haze gives way to the ground
-  pub line: Color;              // a thin bright line along the horizon, brightest towards the sun
-  pub lineWidth: f32;           // its half-width, in the sine of the elevation; 0: no line
-  pub cloud: Color;             // streaks of cloud overhead, lit more brightly towards the sun
-  pub cloudCover: f32;          // how much of the sky they cover, 0 (none) to 1
-  pub cloudScale: f32;          // their frequency on their layer, which lies a unit above the eye
-  pub cloudStretch: f32;        // how many times longer than wide
-  pub cloudHeading: f32;        // the direction they are drawn out along, radians round from +x towards +z
-  pub cloudSeed: u32;           // their noise's seed
+  /// Towards the sun, unit length.
+  pub sunDirection: Vec3;
+  /// The disc's angular radius, in radians.
+  pub sunRadius: f32;
+  /// The disc's radiance.
+  pub sunColor: Color;
+  /// Straight up.
+  pub zenith: Color;
+  /// Along the horizon.
+  pub horizon: Color;
+  /// How tightly the horizon's band hugs it (an exponent).
+  pub horizonSharpness: f32;
+  /// Round the sun, strongest near the horizon.
+  pub glow: Color;
+  /// How tightly round the sun (an exponent).
+  pub glowSharpness: f32;
+  /// Below the horizon.
+  pub ground: Color;
+  /// How fast the horizon's haze gives way to the ground.
+  pub groundFade: f32;
+  /// A thin bright line along the horizon, brightest towards the sun.
+  pub line: Color;
+  /// Its half-width, in the sine of the elevation; 0: no line.
+  pub lineWidth: f32;
+  /// Streaks of cloud overhead, lit more brightly towards the sun.
+  pub cloud: Color;
+  /// How much of the sky they cover, 0 (none) to 1.
+  pub cloudCover: f32;
+  /// Their frequency on their layer, which lies a unit above the eye.
+  pub cloudScale: f32;
+  /// How many times longer than wide.
+  pub cloudStretch: f32;
+  /// The direction they are drawn out along, radians round from +x towards +z.
+  pub cloudHeading: f32;
+  /// Their noise's seed.
+  pub cloudSeed: u32;
 
-  // A dusk: the sun 'elevation' radians above the horizon, 'azimuth' radians
-  // round from +z towards +x; a deep blue-violet zenith, a violet-pink
-  // band along the horizon, an orange glow round the sun, dark ground
+  /// A dusk: the sun `elevation` radians above the horizon, `azimuth` radians
+  /// round from +z towards +x; a deep blue-violet zenith, a violet-pink
+  /// band along the horizon, an orange glow round the sun, dark ground.
   pub fn dusk(elevation: f32, azimuth: f32) Sky {
     let c = cos(elevation);
     let sun = Vec3(c * sin(azimuth), sin(elevation), c * cos(azimuth));
@@ -87,9 +105,9 @@ pub struct Sky {
       Color(0., 0., 0., 1.), 0., Color(0., 0., 0., 1.), 0., 1., 1., 0., 0u32)
   }
 
-  // The directional light the sun gives, 'color' its irradiance, and
-  // 'ambient' for the Blinn-Phong material (the physically based one is lit
-  // by the environment instead)
+  /// The directional light the sun gives, `color` its irradiance, and
+  /// `ambient` for the Blinn-Phong material (the physically based one is lit
+  /// by the environment instead).
   pub fn sunLight(self: &, color: Color, ambient: Color) Light {
     Light.directional(Vec3(0., 0., 0.) - sunDirection, color, ambient)
   }
@@ -110,142 +128,174 @@ fn skyParams(sky: &Sky) Array[f32, 48] {
     0., 0., 0., 0.,  0., 0., 0., 0.,  0., 0., 0., 0.]
 }
 
-// A physically based material (pbr.slang)
+/// A physically based material.
 pub struct PbrMaterial {
-  pub baseColor: Color;         // linear
-  pub metallic: f32;            // 0 a dielectric, 1 a metal
-  pub roughness: f32;           // perceptual, 0 to 1
-  pub clearcoat: f32;           // the coat's strength, 0 (none) to 1
+  /// Linear.
+  pub baseColor: Color;
+  /// 0 a dielectric, 1 a metal.
+  pub metallic: f32;
+  /// Perceptual, 0 to 1.
+  pub roughness: f32;
+  /// The coat's strength, 0 (none) to 1.
+  pub clearcoat: f32;
+  /// The coat's perceptual roughness, 0 to 1.
   pub clearcoatRoughness: f32;
-  pub film: bool;               // a thin film over the coat
-  pub filmMin: f32;             // its thickness, from filmMin to filmMax nanometres
+  /// A thin film over the coat.
+  pub film: bool;
+  /// Its thickness, from filmMin to filmMax nanometres.
+  pub filmMin: f32;
+  /// The film's greatest thickness, in nanometres.
   pub filmMax: f32;
-  pub filmIor: f32;             // its index of refraction (the coat's is 1.5)
-  pub filmScale: f32;           // the thickness noise's frequency, a unit of model space
-  pub filmDrift: f32;           // how far the noise drifts a second, in its own units
-  pub filmWarp: f32;            // how strongly its domain is warped
-  pub filmSeed: u32;            // the noise's seed
-  // Where the coat lies: everywhere when wetScale is 0; otherwise in
-  // patches, puddles on a ground, where fBm of the model's coordinates at
-  // frequency wetScale rises above wetLevel, its edge wetSoftness wide
+  /// Its index of refraction (the coat's is 1.5).
+  pub filmIor: f32;
+  /// The thickness noise's frequency, a unit of model space.
+  pub filmScale: f32;
+  /// How far the noise drifts a second, in its own units.
+  pub filmDrift: f32;
+  /// How strongly its domain is warped.
+  pub filmWarp: f32;
+  /// The noise's seed.
+  pub filmSeed: u32;
+  /// Where the coat lies: everywhere when wetScale is 0; otherwise in
+  /// patches, puddles on a ground, where fBm of the model's coordinates at
+  /// frequency wetScale rises above wetLevel, its edge wetSoftness wide.
   pub wetScale: f32;
+  /// The level the noise must rise above for the surface to be wet there; used when `wetScale` is not 0.
   pub wetLevel: f32;
+  /// How wide the wet patches' edge is.
   pub wetSoftness: f32;
+  /// The seed of the wet patches' noise.
   pub wetSeed: u32;
-  pub texture: TextureHandle;   // multiplies the base colour; none: white
-  // glTF 2.0's other maps, each linear ('addLinearTexture', the normal map's
-  // 'addNormalTexture', which renormalises its mip levels); none: white,
-  // or for the normal map, the mesh's own normals. One texture may be both
-  // the metallic-roughness and the occlusion map (glTF's ORM packing).
+  /// Multiplies the base colour; none: white.
+  pub texture: TextureHandle;
+  /// GlTF 2.0's other maps, each linear (`addLinearTexture`, the normal map's
+  /// `addNormalTexture`, which renormalises its mip levels); none: white,
+  /// or for the normal map, the mesh's own normals. One texture may be both
+  /// the metallic-roughness and the occlusion map (glTF's ORM packing).
   pub metallicRoughnessTexture: TextureHandle;   // green times roughness, blue times metallic
-  pub normalTexture: TextureHandle;              // tangent space, +y towards +v
-  pub normalScale: f32;                          // scales the map's x and y (glTF's 'scale')
-  pub occlusionTexture: TextureHandle;           // red: how open to the environment, 1 open
-  pub occlusionStrength: f32;                    // 0 (ignored) to 1 (glTF's 'strength')
-  // What it gives off, unlit, as glTF's emissive factor: 'emissive' (linear
-  // rgb, 0 to 1) times 'emissiveStrength' (KHR_materials_emissive_strength:
-  // any size), a radiance, nits in a scene in physical units
+  /// Tangent space, +y towards +v.
+  pub normalTexture: TextureHandle;
+  /// Scales the map's x and y (glTF's `scale`).
+  pub normalScale: f32;
+  /// Red: how open to the environment, 1 open.
+  pub occlusionTexture: TextureHandle;
+  /// 0 (ignored) to 1 (glTF's `strength`).
+  pub occlusionStrength: f32;
+  /// What it gives off, unlit, as glTF's emissive factor: `emissive` (linear
+  /// rgb, 0 to 1) times `emissiveStrength` (KHR_materials_emissive_strength:
+  /// any size), a radiance, nits in a scene in physical units.
   pub emissive: Color = Color(0., 0., 0., 1.);
+  /// The multiplier on the emitted light (glTF's `emissive_strength`).
   pub emissiveStrength: f32 = 1.;
-  // How its alpha is used (material.cone's ALPHA_ modes, glTF's 'alphaMode'
-  // and 'alphaCutoff'): opaque, cut out below the cut-off, or see-through
+  /// How its alpha is used (the ALPHA_ modes, glTF's `alphaMode`
+  /// and `alphaCutoff`): opaque, cut out below the cut-off, or see-through.
   pub alphaMode: u32 = ALPHA_OPAQUE;
+  /// Below this alpha a fragment is discarded, when the alpha mode is `ALPHA_MASK`.
   pub alphaCutoff: f32 = 0.5;
-  // FOLIAGE (pbr.slang). Backlit translucency: 0 (off) or how much of the
-  // light on a surface's far side comes through to the near side, as a
-  // multiple of what a Lambert surface of the base colour would give (a thin
-  // autumn leaf is about 1), in the base colour made more saturated, the
-  // sun's lobed towards the eye by 'transmissionPower'
+  /// FOLIAGE. Backlit translucency: 0 (off) or how much of the
+  /// light on a surface's far side comes through to the near side, as a
+  /// multiple of what a Lambert surface of the base colour would give (a thin
+  /// autumn leaf is about 1), in the base colour made more saturated, the
+  /// sun's lobed towards the eye by `transmissionPower`.
   pub transmission: f32 = 0.;
+  /// How sharply the sun's light that passes through a thin surface is lobed towards the eye; the larger, the narrower the lobe.
   pub transmissionPower: f32 = 4.;
-  // Flutter: 0 (off) or the most a leaf turns about its stem, in radians
-  // (0.1 is six degrees), each leaf on its own phase and period (0.6 to 1.8
-  // seconds); it needs the mesh's colors to hold each vertex's offset from
-  // its leaf's pivot and the leaf's phase (gpumesh.cone), and is not applied
-  // to a see-through or a skinned draw
+  /// Flutter: 0 (off) or the most a leaf turns about its stem, in radians
+  /// (0.1 is six degrees), each leaf on its own phase and period (0.6 to 1.8
+  /// seconds); it needs the mesh's colors to hold each vertex's offset from
+  /// its leaf's pivot and the leaf's phase, and is not applied
+  /// to a see-through or a skinned draw.
   pub flutter: f32 = 0.;
-  // How much of a dielectric's specular reflection the base keeps, 1 (all) to 0
-  // (a perfectly diffuse surface), for the sun's and the sky's both. A flat
-  // card of needles or leaves seen edge-on would otherwise mirror the sun or the
-  // moon at a grazing angle, where the Fresnel reflectance nears 1, and shine
-  // pale against the dark green its diffuse gives: foliage is a crowd of small
-  // curved rough surfaces facing every way, which a flat plate's specular lobe
-  // misrepresents. A conifer's cards use about 0.15.
+  /// How much of a dielectric's specular reflection the base keeps, 1 (all) to 0
+  /// (a perfectly diffuse surface), for the sun's and the sky's both. A flat
+  /// card of needles or leaves seen edge-on would otherwise mirror the sun or the
+  /// moon at a grazing angle, where the Fresnel reflectance nears 1, and shine
+  /// pale against the dark green its diffuse gives: foliage is a crowd of small
+  /// curved rough surfaces facing every way, which a flat plate's specular lobe
+  /// misrepresents. A conifer's cards use about 0.15.
   pub specularScale: f32 = 1.;
-  // The light layers it is on (bits 0 to 23): a point or spot light reaches
-  // it only if they share a bit (lights.cone). Layer 0 alone, as every light
-  // starts.
+  /// The light layers it is on (bits 0 to 23): a point or spot light reaches
+  /// it only if they share a bit. Layer 0 alone, as every light
+  /// starts.
   pub lightLayers: u32 = 1u32;
 
-  // THE EXTENDED LOBES (pbr.slang's fragmentExtended, drawn by the extended
-  // pipelines of scenecapture.cone; a material that sets none of these is
-  // drawn by the base pipelines, as before). Each is off at its default.
-  //
-  // WET PATCHES (above: 'wetScale', 'wetLevel', 'wetSoftness') also darken the
-  // base colour, by up to half, in the patches: 0 (not at all) to 1 (fully).
+  /// THE EXTENDED LOBES (a material that sets none of these is
+  /// drawn by the base pipelines, as before). Each is off at its default.
+  ///
+  /// WET PATCHES (above: `wetScale`, `wetLevel`, `wetSoftness`) also darken the
+  /// base colour, by up to half, in the patches: 0 (not at all) to 1 (fully).
   pub wetDarken: f32 = 0.;
-  // SHEEN, a soft bright rim of cloth (Estevez and Kulla's Charlie lobe): its
-  // colour (black: none) and perceptual roughness (a smoother velvet is
-  // brighter at the grazing angle, a rougher one, felt, spreads it)
+  /// SHEEN, a soft bright rim of cloth (Estevez and Kulla's Charlie lobe): its
+  /// colour (black: none) and perceptual roughness (a smoother velvet is
+  /// brighter at the grazing angle, a rougher one, felt, spreads it).
   pub sheenColor: Color = Color(0., 0., 0., 1.);
+  /// The sheen's perceptual roughness, 0 to 1.
   pub sheenRoughness: f32 = 0.5;
-  // ANISOTROPY, highlights drawn out along a grain: -1 to 1 (0: round),
-  // positive rougher along the surface's tangent (the direction of the uv's u,
-  // turned by 'anisotropyRotation' radians about the normal), negative
-  // rougher across it
+  /// ANISOTROPY, highlights drawn out along a grain: -1 to 1 (0: round),
+  /// positive rougher along the surface's tangent (the direction of the uv's u,
+  /// turned by `anisotropyRotation` radians about the normal), negative
+  /// rougher across it.
   pub anisotropy: f32 = 0.;
+  /// The turn of the anisotropy's direction about the normal, in radians.
   pub anisotropyRotation: f32 = 0.;
-  // SUBSURFACE SCATTERING, a share 0 to 1 of the base's diffuse light taken from
-  // a table pre-integrated for light that scatters inside (Penner and
-  // Borshukov): how wide it scatters in each colour channel relative to
-  // human skin's green channel ('subsurfaceScatter'), and its overall scale
-  // ('subsurfaceRadius': 1 is skin; wax a few times that)
+  /// SUBSURFACE SCATTERING, a share 0 to 1 of the base's diffuse light taken from
+  /// a table pre-integrated for light that scatters inside (Penner and
+  /// Borshukov): how wide it scatters in each colour channel relative to
+  /// human skin's green channel (`subsurfaceScatter`), and its overall scale
+  /// (`subsurfaceRadius`: 1 is skin; wax a few times that).
   pub subsurface: f32 = 0.;
+  /// How wide the light scatters in each colour channel, relative to human skin's green channel.
   pub subsurfaceScatter: Color = Color(3., 1., 0.6, 1.);
+  /// The overall scale of the scattering: 1 is skin's, wax a few times that.
   pub subsurfaceRadius: f32 = 1.;
-  // GLASS (a see-through material, ALPHA_BLEND): 'glass' the share of the
-  // light that passes through the surface instead of being covered by it
-  // (glTF's KHR_materials_transmission: 0, not glass; 1, clear), refracted by
-  // the 'ior' (index of refraction: 1.5 glass, 1.33 water, 2.4 diamond) and
-  // carried 'thickness' metres on through the volume before the picture
-  // behind it is read; absorbed on the way (Beer-Lambert) so that after
-  // 'attenuationDistance' metres light is 'attenuationColor' (KHR_materials_volume),
-  // and dispersed by 'dispersion' (KHR_materials_dispersion: 20 over the
-  // Abbe number: crown glass 0.34, flint 0.67, diamond 0.36; a larger value is a stronger look; 0 none)
+  /// GLASS (a see-through material, ALPHA_BLEND): `glass` the share of the
+  /// light that passes through the surface instead of being covered by it
+  /// (glTF's KHR_materials_transmission: 0, not glass; 1, clear), refracted by
+  /// the `ior` (index of refraction: 1.5 glass, 1.33 water, 2.4 diamond) and
+  /// carried `thickness` metres on through the volume before the picture
+  /// behind it is read; absorbed on the way (Beer-Lambert) so that after
+  /// `attenuationDistance` metres light is `attenuationColor` (KHR_materials_volume),
+  /// and dispersed by `dispersion` (KHR_materials_dispersion: 20 over the
+  /// Abbe number: crown glass 0.34, flint 0.67, diamond 0.36; a larger value is a stronger look; 0 none).
   pub glass: f32 = 0.;
+  /// The index of refraction of a glass material: 1.5 glass, 1.33 water, 2.4 diamond.
   pub ior: f32 = 1.5;
+  /// How far, in metres, light is carried on through a glass material before the picture behind it is read.
   pub thickness: f32 = 0.01;
+  /// The colour light has after `attenuationDistance` metres in a glass material.
   pub attenuationColor: Color = Color(1., 1., 1., 1.);
+  /// The distance, in metres, over which a glass material absorbs light down to `attenuationColor`.
   pub attenuationDistance: f32 = 1.;
+  /// How strongly a glass material splits colours (glTF's `KHR_materials_dispersion`); 0 gives none.
   pub dispersion: f32 = 0.;
-  // SCREEN-SPACE REFLECTIONS: 0 (the environment alone) to 1 (what the frame
-  // shows in the reflection's direction wherever the march finds it, the
-  // environment, or the reflection probe whose box holds the copy, elsewhere)
+  /// SCREEN-SPACE REFLECTIONS: 0 (the environment alone) to 1 (what the frame
+  /// shows in the reflection's direction wherever the march finds it, the
+  /// environment, or the reflection probe whose box holds the copy, elsewhere).
   pub reflections: f32 = 0.;
-  // CAUSTICS: the share, 0 to 1, of the sun's focusing under the renderer's caustic volume
-  // ('Renderer.setCaustics': water, rippled glass) this surface receives; 0 where it is not
-  // under it, or is not a receiver
+  /// CAUSTICS: the share, 0 to 1, of the sun's focusing under the renderer's caustic volume
+  /// (`Renderer.setCaustics`: water, rippled glass) this surface receives; 0 where it is not
+  /// under it, or is not a receiver.
   pub caustics: f32 = 0.;
 
-  // A plain dielectric or metal: no coat, no film
+  /// A plain dielectric or metal: no coat, no film.
   pub fn standard(baseColor: Color, metallic: f32, roughness: f32) PbrMaterial {
     PbrMaterial(baseColor, metallic, roughness, 0., 0.05, false, 250., 650., 1.8, 1., 0., 1., 0u32,
       0., 0., 0.1, 0u32, TextureHandle.none(), TextureHandle.none(), TextureHandle.none(), 1., TextureHandle.none(), 1.)
   }
 
-  // Black chitin, wet: a dark, fairly rough base under a smooth clear coat,
-  // and an oily film on the coat, from 'filmMin' to 'filmMax' nanometres,
-  // swirled by noise of 'seed'
+  /// Black chitin, wet: a dark, fairly rough base under a smooth clear coat,
+  /// and an oily film on the coat, from `filmMin` to `filmMax` nanometres,
+  /// swirled by noise of `seed`.
   pub fn chitin(filmMin: f32, filmMax: f32, seed: u32) PbrMaterial {
     PbrMaterial(Color(0.010, 0.009, 0.012, 1.), 0., 0.45, 1., 0.06, true, filmMin, filmMax, 1.8, 1.6, 0.08, 1.5,
       seed, 0., 0., 0.1, 0u32, TextureHandle.none(), TextureHandle.none(), TextureHandle.none(), 1., TextureHandle.none(), 1.)
   }
 
-  // A material of glTF 2.0's metallic-roughness maps: 'baseColor' (sRGB),
-  // an ORM texture ('orm', linear: occlusion, roughness, metallic in red,
-  // green, blue) serving as both the metallic-roughness and the occlusion
-  // map, and a tangent-space normal map ('normal', linear); the factors 1,
-  // so the maps are the values. No coat, no film.
+  /// A material of glTF 2.0's metallic-roughness maps: `baseColor` (sRGB),
+  /// an ORM texture (`orm`, linear: occlusion, roughness, metallic in red,
+  /// green, blue) serving as both the metallic-roughness and the occlusion
+  /// map, and a tangent-space normal map (`normal`, linear); the factors 1,
+  /// so the maps are the values. No coat, no film.
   pub fn textured(baseColor: TextureHandle, orm: TextureHandle, normal: TextureHandle) PbrMaterial {
     var m = PbrMaterial.standard(Color(1., 1., 1., 1.), 1., 1.);
     m.texture = baseColor;
@@ -255,7 +305,7 @@ pub struct PbrMaterial {
     m
   }
 
-  // The same material, giving off 'color' times 'strength' (a radiance)
+  /// The same material, giving off `color` times `strength` (a radiance).
   pub fn glowing(self, color: Color, strength: f32) PbrMaterial {
     var m = self;
     m.emissive = color;
@@ -263,9 +313,9 @@ pub struct PbrMaterial {
     m
   }
 
-  // The same material, see-through (ALPHA_BLEND), its base colour's alpha
-  // 'alpha': the share of what is behind it its diffuse surface covers; its
-  // reflections are added whole (glass)
+  /// The same material, see-through (ALPHA_BLEND), its base colour's alpha
+  /// `alpha`: the share of what is behind it its diffuse surface covers; its
+  /// reflections are added whole (glass).
   pub fn translucent(self, alpha: f32) PbrMaterial {
     var m = self;
     m.baseColor.alpha = alpha;
@@ -273,7 +323,7 @@ pub struct PbrMaterial {
     m
   }
 
-  // The same material, cut out (ALPHA_MASK) where its alpha is below 'cutoff'
+  /// The same material, cut out (ALPHA_MASK) where its alpha is below `cutoff`.
   pub fn cutOut(self, cutoff: f32) PbrMaterial {
     var m = self;
     m.alphaMode = ALPHA_MASK;
@@ -288,8 +338,8 @@ pub struct PbrMaterial {
   // and subsurface change the lobe itself; glass and reflections read the
   // frame ----
 
-  // A clear coat over the base ('amount' 0 to 1, a smoother lobe of 'roughness'):
-  // lacquer, varnish, clear-coated paint
+  /// A clear coat over the base (`amount` 0 to 1, a smoother lobe of `roughness`):
+  /// lacquer, varnish, clear-coated paint.
   pub fn coated(self, amount: f32, roughness: f32) PbrMaterial {
     var m = self;
     m.clearcoat = amount;
@@ -297,10 +347,10 @@ pub struct PbrMaterial {
     m
   }
 
-  // An oily thin film over the coat (Belcour and Barla's iridescence): its
-  // thickness 'filmMin' to 'filmMax' nanometres, swirled by noise of 'seed',
-  // of the index of refraction 'ior' (1.8 is an oil on black chitin). The
-  // film lies on the coat, so a material with none gets a full, smooth one.
+  /// An oily thin film over the coat (iridescence): its
+  /// thickness `filmMin` to `filmMax` nanometres, swirled by noise of `seed`,
+  /// of the index of refraction `ior` (1.8 is an oil on black chitin). The
+  /// film lies on the coat, so a material with none gets a full, smooth one.
   pub fn iridescent(self, filmMin: f32, filmMax: f32, ior: f32, seed: u32) PbrMaterial {
     var m = self;
     m.film = true;
@@ -315,10 +365,10 @@ pub struct PbrMaterial {
     m
   }
 
-  // Wet in patches: where fractal noise of the model's coordinates at
-  // frequency 'scale' rises above 'level' (its edge 'softness' wide), the
-  // surface is under a smooth wet coat and darker by up to 'darken' (0 to 1:
-  // a wet stone, soil or cloth is darker). Puddles on a ground, rain on a roof.
+  /// Wet in patches: where fractal noise of the model's coordinates at
+  /// frequency `scale` rises above `level` (its edge `softness` wide), the
+  /// surface is under a smooth wet coat and darker by up to `darken` (0 to 1:
+  /// a wet stone, soil or cloth is darker). Puddles on a ground, rain on a roof.
   pub fn wet(self, scale: f32, level: f32, softness: f32, darken: f32, seed: u32) PbrMaterial {
     var m = self;
     m.wetScale = scale;
@@ -331,7 +381,7 @@ pub struct PbrMaterial {
     m
   }
 
-  // Wet everywhere: the coat lies over the whole surface and darkens it by 'darken'
+  /// Wet everywhere: the coat lies over the whole surface and darkens it by `darken`.
   pub fn soaked(self, darken: f32) PbrMaterial {
     var m = self;
     m.wetScale = 0.;
@@ -341,9 +391,9 @@ pub struct PbrMaterial {
     m
   }
 
-  // Cloth: a sheen of 'color' (a brighter, paler version of the base for most
-  // fabric; the base's own for velvet) of 'roughness' (0.3 satin, 0.5 velvet,
-  // 0.8 felt)
+  /// Cloth: a sheen of `color` (a brighter, paler version of the base for most
+  /// fabric; the base's own for velvet) of `roughness` (0.3 satin, 0.5 velvet,
+  /// 0.8 felt).
   pub fn velvet(self, color: Color, roughness: f32) PbrMaterial {
     var m = self;
     m.sheenColor = color;
@@ -351,8 +401,8 @@ pub struct PbrMaterial {
     m
   }
 
-  // A grain: highlights drawn out by 'anisotropy' (-1 to 1) along the direction
-  // 'rotation' radians from the uv's u: brushed metal, satin, hair
+  /// A grain: highlights drawn out by `anisotropy` (-1 to 1) along the direction
+  /// `rotation` radians from the uv's u: brushed metal, satin, hair.
   pub fn brushed(self, anisotropy: f32, rotation: f32) PbrMaterial {
     var m = self;
     m.anisotropy = anisotropy;
@@ -360,9 +410,9 @@ pub struct PbrMaterial {
     m
   }
 
-  // Light that scatters inside: 'amount' of the diffuse taken from the
-  // pre-integrated table, whose width in each colour channel is 'scatter' times
-  // 'radius' skin-green widths
+  /// Light that scatters inside: `amount` of the diffuse taken from the
+  /// pre-integrated table, whose width in each colour channel is `scatter` times
+  /// `radius` skin-green widths.
   pub fn scattering(self, amount: f32, scatter: Color, radius: f32) PbrMaterial {
     var m = self;
     m.subsurface = amount;
@@ -371,19 +421,19 @@ pub struct PbrMaterial {
     m
   }
 
-  // Skin: red scatters widest, then green, then blue (d'Eon and Luebke's profiles
-  // as the table's), the terminator turned warm
+  /// Skin: red scatters widest, then green, then blue (d'Eon and Luebke's profiles
+  /// as the table's), the terminator turned warm.
   pub fn skin(self) PbrMaterial { self.scattering(1., Color(3., 1., 0.6, 1.), 1.) }
 
-  // Wax, marble, soap: broad, nearly colourless scattering, a few millimetres
+  /// Wax, marble, soap: broad, nearly colourless scattering, a few millimetres.
   pub fn wax(self) PbrMaterial { self.scattering(1., Color(1.25, 1., 0.8, 1.), 12.) }
 
-  // Glass: the 'tint' multiplies the light that passes ('baseColor'), 'ior'
-  // bends it, which crosses 'thickness' metres on the way (the further it
-  // goes, the further the picture behind is moved), 'absorb' the colour left after
-  // 'distance' metres (deep vivid colours want a small distance and a
-  // saturated colour), 'dispersion' (0 none) splits white into a rainbow at edges.
-  // Smooth by default; 'frosted' roughens it.
+  /// Glass: the `tint` multiplies the light that passes (`baseColor`), `ior`
+  /// bends it, which crosses `thickness` metres on the way (the further it
+  /// goes, the further the picture behind is moved), `absorb` the colour left after
+  /// `distance` metres (deep vivid colours want a small distance and a
+  /// saturated colour), `dispersion` (0 none) splits white into a rainbow at edges.
+  /// Smooth by default; `frosted` roughens it.
   pub fn glassOf(tint: Color, ior: f32, thickness: f32, absorb: Color, distance: f32, dispersion: f32) PbrMaterial {
     var m = PbrMaterial.standard(Color(tint.red, tint.green, tint.blue, 1.), 0., 0.045);
     m.alphaMode = ALPHA_BLEND;
@@ -397,35 +447,35 @@ pub struct PbrMaterial {
     m
   }
 
-  // The same material, its surface rougher: frosted glass blurs what is seen through it
+  /// The same material, its surface rougher: frosted glass blurs what is seen through it.
   pub fn frosted(self, roughness: f32) PbrMaterial {
     var m = self;
     m.roughness = roughness;
     m
   }
 
-  // The same material, reflecting the frame by 'strength' (0 to 1): see 'reflections'
+  /// The same material, reflecting the frame by `strength` (0 to 1): see `reflections`.
   pub fn reflective(self, strength: f32) PbrMaterial {
     var m = self;
     m.reflections = strength;
     m
   }
 
-  // The same material, receiving 'amount' (0 to 1) of the caustics: see 'caustics'
+  /// The same material, receiving `amount` (0 to 1) of the caustics: see `caustics`.
   pub fn causticReceiver(self, amount: f32) PbrMaterial {
     var m = self;
     m.caustics = amount;
     m
   }
 
-  // Whether it needs the extended pipelines
+  /// Whether it needs the extended pipelines.
   pub fn isExtended(self: &) bool {
     wetDarken > 0. || (sheenColor.red + sheenColor.green + sheenColor.blue) > 0. || anisotropy != 0.
       || subsurface > 0. || glass > 0. || reflections > 0. || caustics > 0.
   }
 
-  // Whether it must see the frame drawn so far (glass or reflections), which the
-  // renderer captures between the opaque draws and the ones that read it
+  /// Whether it must see the frame drawn so far (glass or reflections), which the
+  /// renderer captures between the opaque draws and the ones that read it.
   pub fn readsFrame(self: &) bool { glass > 0. || reflections > 0. }
 }
 
@@ -460,32 +510,53 @@ struct BakeImmediates {
   samples: u32;
 }
 
-// The image-based lighting made from the sky, and what makes it
+/// The image-based lighting made from the sky, and what makes it.
 pub struct Environment {
+  /// The sky the environment is made from.
   pub sky: Sky;
+  /// The uniform buffer the sky's parameters are written to.
   pub skyUniforms: Buffer;
-  pub skyCube: Texture;         // the sky, every level
-  pub specularCube: Texture;    // prefiltered by roughness, a level a step
-  pub irradianceCube: Texture;  // the diffuse light
-  pub table: Texture;           // the split sum's scale and bias
-  pub sampler: Sampler;         // linear, linear between levels, clamped
+  /// The sky, every level.
+  pub skyCube: Texture;
+  /// Prefiltered by roughness, a level a step.
+  pub specularCube: Texture;
+  /// The diffuse light.
+  pub irradianceCube: Texture;
+  /// The split sum's scale and bias.
+  pub table: Texture;
+  /// The sampler: linear filtering, linear between levels, clamped to the edge.
+  pub sampler: Sampler;
+  /// The compiled shader module of the bake.
   pub shader: ShaderModule;
+  /// The bind group layout of the bake.
   pub bakeLayout: BindGroupLayout;
+  /// The pipeline layout of the bake.
   pub bakePipelineLayout: PipelineLayout;
+  /// The pipeline that draws the sky into the cube.
   pub skyPipeline: RenderPipeline;
+  /// The pipeline that makes each level of the sky cube from the one above.
   pub downsamplePipeline: RenderPipeline;
+  /// The pipeline that prefilters the specular cube by roughness.
   pub prefilterPipeline: RenderPipeline;
+  /// The pipeline that makes the diffuse irradiance cube.
   pub irradiancePipeline: RenderPipeline;
+  /// The pipeline that makes the split sum's table.
   pub tablePipeline: RenderPipeline;
-  pub wholeGroup: BindGroup;    // the sky's cube, every level: what prefiltering reads
-  pub levelGroups: List[BindGroup];  // the sky's cube, level i alone: what level i + 1 is made from
-  pub group: BindGroup;         // what the physically based material and the sky behind the scene read
-  pub dirty: bool;              // the sky changed since the cubes were made
+  /// The sky's cube, every level: what prefiltering reads.
+  pub wholeGroup: BindGroup;
+  /// The sky's cube, level i alone: what level i + 1 is made from.
+  pub levelGroups: List[BindGroup];
+  /// What the physically based material and the sky behind the scene read.
+  pub group: BindGroup;
+  /// The sky changed since the cubes were made.
+  pub dirty: bool;
+  /// Whether the split sum's table has been made; it does not depend on the sky, so it is made once.
   pub tableMade: bool;
-  pub bakes: u32;               // how many times the cubes have been made
+  /// How many times the cubes have been made.
+  pub bakes: u32;
 
-  // The environment of 'sky', to be made (on the GPU) at the next 'bake';
-  // 'groupLayout' is the renderer's environment layout. Check 'isValid'.
+  /// The environment of `sky`, to be made (on the GPU) at the next `bake`;
+  /// `groupLayout` is the renderer's environment layout. Check `isValid`.
   pub fn create(device: &uni Device, groupLayout: &BindGroupLayout, sky: &Sky) Environment {
     var skyUniforms = device.createBuffer(SKY_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
     let usage = TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING;
@@ -551,15 +622,15 @@ pub struct Environment {
     env
   }
 
-  // Whether everything it needs was made
+  /// Whether everything it needs was made.
   pub fn isValid(self: &) bool {
     group.isValid() && wholeGroup.isValid() && skyPipeline.isValid() && downsamplePipeline.isValid()
       && prefilterPipeline.isValid() && irradiancePipeline.isValid() && tablePipeline.isValid()
       && levelGroups.len() + 1usize == usize.from(ENVIRONMENT_LEVELS)
   }
 
-  // Light by 'sky' from now on: its parameters written, the cubes made
-  // again at the next 'bake'
+  /// Light by `sky` from now on: its parameters written, the cubes made
+  /// again at the next `bake`.
   pub fn setSky(self: &uni, device: &uni Device, s: &Sky) {
     sky = *s;
     let params = skyParams(s);
@@ -567,8 +638,8 @@ pub struct Environment {
     dirty = true;
   }
 
-  // Record the passes that make the cubes (and, the first time, the table)
-  // into 'encoder', if the sky changed since they were made
+  /// Record the passes that make the cubes (and, the first time, the table)
+  /// into `encoder`, if the sky changed since they were made.
   pub fn bake(self: &uni, encoder: &uni CommandEncoder) {
     if !tableMade {
       let tableView = table.createView();

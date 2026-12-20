@@ -104,6 +104,26 @@ fn main() i32 {
   check("\U0000094D\U00000308\U00000937", "\U0000094D\U00000308\U00000937", 1usize, "linker, an Extend, consonant");
   check("\U00000937\U00000308\U00000915", "\U00000937\U00000308|\U00000915", 2usize, "no linker: break before the consonant");
 
+  // A printable ASCII byte after each state the fast path skips over: only a Prepend joins it
+  check("\U00000600\U00000600a", "\U00000600\U00000600a", 1usize, "ASCII after two Prepend joins");
+  check("\U00000600~", "\U00000600~", 1usize, "ASCII 0x7E after a Prepend joins");
+  check("\U00000600 ", "\U00000600 ", 1usize, "ASCII 0x20 after a Prepend joins");
+  check("\U00000600\x01", "\U00000600|\x01", 2usize, "a control after a Prepend breaks (GB5)");
+  check("\U00000600\x7F", "\U00000600|\x7F", 2usize, "0x7F after a Prepend breaks (GB5)");
+  check("\U00000600\r\n", "\U00000600|\r\n", 2usize, "CR LF after a Prepend");
+  check("e\U00000301x", "e\U00000301|x", 2usize, "ASCII after an Extend run breaks");
+  check("e\U00000301\U0000200Dx", "e\U00000301\U0000200D|x", 2usize, "ASCII after Extend and ZWJ breaks");
+  check("\U0001F468\U0000200Dx", "\U0001F468\U0000200D|x", 2usize, "ASCII after a pictograph ZWJ breaks");
+  check("\U00000915\U0000094Dx", "\U00000915\U0000094D|x", 2usize, "ASCII after a Linker breaks");
+  check("\U00000915\U0000094D\U00000308x", "\U00000915\U0000094D\U00000308|x", 2usize, "ASCII after a Linker and Extend breaks");
+  check("\U0001F1FA\U0001F1F8x", "\U0001F1FA\U0001F1F8|x", 2usize, "ASCII after a regional-indicator pair breaks");
+  check("\U0001F1FAx", "\U0001F1FA|x", 2usize, "ASCII after a lone regional indicator breaks");
+  check("a\x01b", "a|\x01|b", 3usize, "a control byte is a cluster of its own");
+  check("a\x7Fb", "a|\x7F|b", 3usize, "0x7F is a cluster of its own");
+  check("\x00\x1F ~", "\x00|\x1F| |~", 4usize, "0x00, 0x1F, 0x20 and 0x7E");
+  check("\x7F\U00000301", "\x7F|\U00000301", 2usize, "a mark after 0x7F is alone");
+  check("ab\r\ncd", "a|b|\r\n|c|d", 5usize, "ASCII around a CR LF");
+
   // nextGraphemeBoundary: from any cluster start, its end; the end of the text stays
   let s = "a\r\ne\U00000301\U0001F1FA\U0001F1F8";
   expectUInt(u64.from(unicode.nextGraphemeBoundary(s, 0usize)), 1u64, "a ends at 1");

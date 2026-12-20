@@ -8,22 +8,26 @@
 
 // ---- Height ----
 
-// The height field: a primary layer plus 'detailWeight' of a detail layer,
-// remapped to 0 to 1 as bias + contrast x (primary + detailWeight x detail),
-// held to the range (so a high contrast makes plateaus and flat floors);
-// and 'depth', how deep the whole range 0 to 1 is, as a fraction of the
-// tile's width (0.02: the deepest pit is 2% of the tile below the highest
-// peak), which scales every slope taken from it
+/// The height field: a primary layer plus `detailWeight` of a detail layer, remapped to 0 to 1 as
+/// `bias` + `contrast` x (primary + `detailWeight` x detail) and held to the range (so a high
+/// contrast makes plateaus and flat floors); and `depth`, how deep the whole range 0 to 1 is, as a
+/// fraction of the tile's width, which scales every slope taken from it.
 pub struct HeightParams {
+  /// The main noise layer.
   pub primary: FractalLayer;
+  /// The finer layer added to it.
   pub detail: FractalLayer;
+  /// How much of the detail layer is added.
   pub detailWeight: f32;
+  /// The value the remap starts from.
   pub bias: f32;
+  /// How much the sum is stretched.
   pub contrast: f32;
+  /// The depth of the range 0 to 1, as a fraction of the tile's width (0.02 is 2 per cent).
   pub depth: f32;
 }
 
-// The height, 0 to 1, of texel ('x', 'y') of a tile 'size' texels square
+/// The height, 0 to 1, of texel (`x`, `y`) of a tile `size` texels square.
 pub fn heightTexel(h: &HeightParams, x: i32, y: i32, size: i32) f32 {
   let u = texelCentre(x, size);
   let v = texelCentre(y, size);
@@ -32,14 +36,14 @@ pub fn heightTexel(h: &HeightParams, x: i32, y: i32, size: i32) f32 {
   clamp01(h.bias + h.contrast * n)
 }
 
-// The centre of texel 'i' of 'size', in tile units
+/// The centre of texel `i` of `size`, in tile units.
 pub fn texelCentre(i: i32, size: i32) f32 { (f32.from(i) + 0.5) / f32.from(size) }
 
 // ---- From the height map ----
 
-// The unit normal of the height field at texel ('x', 'y'), in tangent space
-// (x along +u, y along +v, z out of the surface), from central differences
-// of 'height' (wrapping), its range 'depth' tile units deep
+/// The unit normal of the height field at texel (`x`, `y`), in tangent space (x along +u, y along
+/// +v, z out of the surface), from central differences of `height` (wrapping), its range `depth`
+/// tile units deep.
 pub fn normalTexel(height: &ScalarMap, x: i32, y: i32, depth: f32) Vec3 {
   let s = f32.from(height.size);
   // The slope in tile units: the difference over two texels, 2 / size apart
@@ -56,11 +60,9 @@ fn direction(i: i32) Vec2 {
   else if i == 6 { Vec2(0., -1.) } else { Vec2(d, 0. - d) }
 }
 
-// How much texel ('x', 'y') stands above its surroundings at 'radius' (tile
-// units): its height less the mean of eight samples on a circle that far
-// away, scaled to tile units by 'depth' and divided by the radius, so it is
-// a slope, positive on a ridge or a bump (convex), negative in a crease or a
-// pit (concave), and the same at any resolution
+/// How convex the height field is at texel (`x`, `y`), measured at `radius` tile units: a slope,
+/// positive on a ridge or a bump, negative in a crease or a pit, and the same at any resolution.
+/// `depth` scales the height to tile units.
 pub fn convexityTexel(height: &ScalarMap, x: i32, y: i32, radius: f32, depth: f32) f32 {
   let r = radius * f32.from(height.size);
   var sum: f32 = 0.;
@@ -73,12 +75,9 @@ pub fn convexityTexel(height: &ScalarMap, x: i32, y: i32, radius: f32, depth: f3
   (height.at(x, y) - sum * 0.125) * depth / radius
 }
 
-// Ambient occlusion at texel ('x', 'y') from the height field alone, by
-// horizon search (as horizon-based ambient occlusion does it on a depth
-// buffer): along each of eight directions, 'steps' samples out to 'radius'
-// (tile units), the highest elevation angle seen above the texel; the
-// texel's openness is 1 less the mean of those angles' sines. 1 is open
-// sky, lower is a pit or a crease. 'depth' scales the height to tile units.
+/// How open the texel (`x`, `y`) is to the sky, from horizon search in `steps` steps in each
+/// direction out to `radius` tile units: 1 is open sky, lower is a pit or a crease. `depth` scales
+/// the height to tile units.
 pub fn occlusionTexel(height: &ScalarMap, x: i32, y: i32, radius: f32, steps: i32, depth: f32) f32 {
   let s = f32.from(height.size);
   let h0 = height.at(x, y);
@@ -103,54 +102,73 @@ pub fn occlusionTexel(height: &ScalarMap, x: i32, y: i32, radius: f32, steps: i3
 
 // ---- The surface ----
 
-// The undamaged surface: a base colour from 'lowColor' at height 0 to
-// 'highColor' at height 1 (linear), its brightness varied by
-// 'colorVariation' times a noise layer (1 + variation x n); roughness from
-// 'lowRoughness' to 'highRoughness' by height, plus 'roughnessVariation'
-// times the same noise; and one metallic value
+/// The material's surface: its colour from `lowColor` to `highColor` by height, varied by
+/// `colorVariation` times a noise layer; its roughness from `lowRoughness` to `highRoughness` by
+/// height, plus `roughnessVariation` times the same noise; and one metallic value.
 pub struct SurfaceParams {
+  /// The colour of the lowest texels.
   pub lowColor: Color;
+  /// The colour of the highest texels.
   pub highColor: Color;
+  /// The noise layer the colour and roughness vary by.
   pub variation: FractalLayer;
+  /// How much the noise varies the colour.
   pub colorVariation: f32;
+  /// The roughness of the lowest texels.
   pub lowRoughness: f32;
+  /// The roughness of the highest texels.
   pub highRoughness: f32;
+  /// How much the noise varies the roughness.
   pub roughnessVariation: f32;
+  /// The metallic value of the whole surface.
   pub metallic: f32;
 }
 
-// A weathering mask and the surface it leaves: where 'signal' (convexity
-// for edge wear, cavity for grime) plus 'breakupStrength' times a noise
-// layer passes 'threshold', the mask rises from 0 to 1 over 'softness'
-// either side; times 'amount'. Under the mask the surface becomes 'color',
-// 'roughness' and 'metallic'. An amount of 0 is no weathering.
+/// A weathering mask and the surface it leaves: where a signal (convexity for edge wear, cavity for
+/// grime) plus `breakupStrength` times a noise layer passes `threshold`, the mask rises from 0 to 1
+/// over `softness` either side, times `amount`. Under the mask the surface becomes `color`,
+/// `roughness` and `metallic`. An amount of 0 is no weathering.
 pub struct WeatheringParams {
+  /// How strong the mask is at most; 0 is no weathering.
   pub amount: f32;
+  /// The signal at which the mask is half on.
   pub threshold: f32;
+  /// How far either side of the threshold the mask rises.
   pub softness: f32;
+  /// The noise layer that breaks the mask up.
   pub breakup: FractalLayer;
+  /// How much of the noise is added to the signal.
   pub breakupStrength: f32;
+  /// The colour of the weathered surface.
   pub color: Color;
+  /// The roughness of the weathered surface.
   pub roughness: f32;
+  /// The metallic value of the weathered surface.
   pub metallic: f32;
 
-  // No weathering
+  /// Parameters for no weathering.
   pub fn none() WeatheringParams {
     WeatheringParams(0., 0., 1., FractalLayer.fbm(1, 1, 0.5, 0u32), 0., Color(0., 0., 0., 1.), 0.5, 0.)
   }
 }
 
-// One texel's surface: the material's inputs, and the masks that made them
+/// One texel's surface: the material's inputs, and the masks that made them.
 pub struct SurfaceTexel {
-  pub baseColor: Color;             // linear
-  pub roughness: f32;               // perceptual, 0 to 1
+  /// The base colour, linear.
+  pub baseColor: Color;
+  /// The perceptual roughness, 0 to 1.
+  pub roughness: f32;
+  /// The metallic value.
   pub metallic: f32;
-  pub occlusion: f32;               // 1 open, 0 shut
-  pub wear: f32;                    // the edge wear mask, 0 to 1
-  pub grime: f32;                   // the grime mask, 0 to 1
+  /// The occlusion, 1 open and 0 shut.
+  pub occlusion: f32;
+  /// The edge wear mask, 0 to 1.
+  pub wear: f32;
+  /// The grime mask, 0 to 1.
+  pub grime: f32;
 }
 
-// The weathering mask for 'signal' at tile coordinates ('u', 'v')
+/// The weathering mask for `signal` at tile coordinates (`u`, `v`).
 pub fn weatheringMask(w: &WeatheringParams, signal: f32, u: f32, v: f32) f32 {
   if w.amount <= 0. { return 0.; }
   var s = signal;
@@ -158,10 +176,9 @@ pub fn weatheringMask(w: &WeatheringParams, signal: f32, u: f32, v: f32) f32 {
   w.amount * smoothstep01(w.threshold - w.softness, w.threshold + w.softness, s)
 }
 
-// The surface of texel ('x', 'y') of a tile 'size' square, from its height
-// (0 to 1), convexity and occlusion: the undamaged surface, then edge wear
-// (driven by convexity), then grime (driven by cavity, 1 - occlusion, plus
-// concavity) over it
+/// One texel's surface from its height (0 to 1), convexity and occlusion: the undamaged surface,
+/// then edge wear (driven by convexity), then grime (driven by cavity, 1 - occlusion, plus
+/// concavity) over it.
 pub fn surfaceTexel(s: &SurfaceParams, wear: &WeatheringParams, grime: &WeatheringParams,
     height: f32, convexity: f32, occlusion: f32, x: i32, y: i32, size: i32) SurfaceTexel {
   let u = texelCentre(x, size);
@@ -191,9 +208,10 @@ pub fn surfaceTexel(s: &SurfaceParams, wear: &WeatheringParams, grime: &Weatheri
 
 // ---- Small helpers ----
 
+/// Holds `v` between 0 and 1.
 pub fn clamp01(v: f32) f32 { if v < 0. { 0. } else if v > 1. { 1. } else { v } }
 
-// Hermite's smooth step from 0 at 'a' to 1 at 'b'
+/// Hermite's smooth step: 0 at `a`, 1 at `b`.
 pub fn smoothstep01(a: f32, b: f32, v: f32) f32 {
   if b <= a { return if v < a { 0. } else { 1. }; }
   let t = clamp01((v - a) / (b - a));

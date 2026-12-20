@@ -28,48 +28,50 @@
 // (a custom pipeline, a see-through material) is treated as static; a
 // flutter leaf's few degrees are left to the clipping.
 
-// The antialiasing the renderer's frames get: none, FXAA on the finished
-// picture (the cheap tier, fxaa.cone), or temporal
+/// The antialiasing the renderer's frames get: none, FXAA on the finished
+/// picture, or temporal.
 pub const AA_NONE = 0u32;
+/// Anti-aliasing: FXAA, which smooths edges of the finished picture.
 pub const AA_FXAA = 1u32;
+/// Anti-aliasing: temporal, which blends each frame with the history.
 pub const AA_TAA = 2u32;
 
-// How temporal anti-aliasing is done: a quality tier is a settings value
-// ('TaaSettings.high()', '.medium()'), and 'sharpness' and 'clipGamma' are
-// tuned to it. Everything here may change between frames.
+/// How temporal anti-aliasing is done: a quality tier is a settings value
+/// (`TaaSettings.high()`, `.medium()`), and `sharpness` and `clipGamma` are
+/// tuned to it. Everything here may change between frames.
 pub struct TaaSettings {
-  // How long the jitter sequence is (Halton 2, 3): 8 or 16 positions
+  /// How long the jitter sequence is (Halton 2, 3): 8 or 16 positions.
   pub samples: u32 = 16u32;
-  // The history averages at most this many frames (a new frame has at least
-  // 1 / this weight); more is smoother and slower to follow a change
+  /// The history averages at most this many frames (a new frame has at least
+  /// 1 / this weight); more is smoother and slower to follow a change.
   pub maxSamples: f32 = 16.;
-  // The box the history is clipped to is this many standard deviations of the
-  // current frame's 3 x 3 wide (and never wider than its min and max): smaller
-  // removes ghosts harder and shimmers more
+  /// The box the history is clipped to is this many standard deviations of the
+  /// current frame's 3 x 3 wide (and never wider than its min and max): smaller
+  /// removes ghosts harder and shimmers more.
   pub clipGamma: f32 = 1.5;
-  // 1 weights samples by 1 / (1 + luma), so that the average is of the
-  // colours as a tone mapper will show them and a bright sample cannot
-  // dominate; 0 averages the light as it is (a supersample's average: error
-  // 0.004 against 64 samples on the test's scene; 1 gives 0.007 and 0.5
-  // 0.005, a bright edge on dark coming out a little darker, as a tone
-  // mapper would show it)
+  /// 1 weights samples by 1 / (1 + luma), so that the average is of the
+  /// colours as a tone mapper will show them and a bright sample cannot
+  /// dominate; 0 averages the light as it is (a supersample's average: error
+  /// 0.004 against 64 samples on the test's scene; 1 gives 0.007 and 0.5
+  /// 0.005, a bright edge on dark coming out a little darker, as a tone
+  /// mapper would show it).
   pub hdrWeight: f32 = 0.5;
-  // The contrast-adaptive sharpening after the resolve, 0 (off, and its pass
-  // skipped) to 1
+  /// The contrast-adaptive sharpening after the resolve, 0 (off, and its pass
+  /// skipped) to 1.
   pub sharpness: f32 = 0.25;
-  // The least weight a new frame has when the picture moves 8 pixels a frame
+  /// The least weight a new frame has when the picture moves 8 pixels a frame.
   pub motionBlend: f32 = 0.2;
-  // The size of the jitter in pixels (1: from -0.5 to 0.5)
+  /// The size of the jitter in pixels (1: from -0.5 to 0.5).
   pub jitterScale: f32 = 1.;
 
-  // 16 samples, sharpened: for a discrete GPU
+  /// 16 samples, sharpened: for a discrete GPU.
   pub fn high() TaaSettings { TaaSettings(samples: 16u32, maxSamples: 16., sharpness: 0.2) }
-  // 8 samples, the history shorter: for a middling one
+  /// 8 samples, the history shorter: for a middling one.
   pub fn medium() TaaSettings { TaaSettings(samples: 8u32, maxSamples: 12., sharpness: 0.1) }
 }
 
-// A jitter sequence's number: the Halton sequence's 'index'th number in
-// base 'b' (0 to 1); fxcommon.slang has the GPU's twin
+/// A jitter sequence's number: the Halton sequence's `index`th number in
+/// base `b` (0 to 1).
 pub fn halton(index: u32, b: u32) f32 {
   var result = 0.f;
   var f = 1.f;
@@ -82,44 +84,52 @@ pub fn halton(index: u32, b: u32) f32 {
   result
 }
 
-// The jitter of frame 'frame' in pixels (x right, y down), from -0.5 to 0.5
-// times 'scale': the Halton (2, 3) sequence, 'samples' long, from its second
-// number (the first, index 0, is 0)
+/// The jitter of frame `frame` in pixels (x right, y down), from -0.5 to 0.5
+/// times `scale`: the Halton (2, 3) sequence, `samples` long, from its second
+/// number (the first, index 0, is 0).
 pub fn jitterOf(frame: u32, samples: u32, scale: f32, x: &uni f32, y: &uni f32) {
   let index = (frame % samples) + 1u32;
   *x = (halton(index, 2u32) - 0.5) * scale;
   *y = (halton(index, 3u32) - 0.5) * scale;
 }
 
-// What the program says is moving (see the head of this file): for the items
-// of the draw list named by index, last frame's model matrix and, for a
-// skinned item, last frame's pose
+/// What the program says is moving (see the head of this file): for the items
+/// of the draw list named by index, last frame's model matrix and, for a
+/// skinned item, last frame's pose.
 pub struct MotionEntry {
+  /// The index of the draw item that moves.
   pub item: u32;
+  /// The item's model matrix in the previous frame.
   pub model: Mat4;
-  pub bones: u32;                // where its previous bones begin in 'MotionList.bones', or NO_BONES
+  /// Where its previous bones begin in `MotionList.bones`, or NO_BONES.
+  pub bones: u32;
 }
 
+/// The moving items of a frame, with their previous placement.
 pub struct MotionList is Default {
+  /// The moving items, in the order they were added.
   pub entries: List[MotionEntry];
-  pub bones: List[f32];          // previous poses' skinning matrices, as DrawList.bones has them
+  /// Previous poses' skinning matrices, as DrawList.bones has them.
+  pub bones: List[f32];
 
+  /// Remove every entry.
   pub fn clear(self: &uni) {
     entries.clear();
     bones.clear();
   }
 
+  /// How many entries the list holds.
   pub fn len(self: &) usize { entries.len() }
 
-  // The draw list's item number 'item' (the index it was added at: after
-  // 'list.add', that is 'list.len() - 1') was placed by 'previousModel'
-  // last frame
+  /// The draw list's item number `item` (the index it was added at: after
+  /// `list.add`, that is `list.len() - 1`) was placed by `previousModel`
+  /// last frame.
   pub fn add(self: &uni, item: usize, previousModel: Mat4) {
     entries.push(MotionEntry(u32.from(item), previousModel, NO_BONES));
   }
 
-  // The same for a skinned item, posed last frame as 'previousPose' (one
-  // skinning matrix a bone, as DrawList.addSkinned takes)
+  /// The same for a skinned item, posed last frame as `previousPose` (one
+  /// skinning matrix a bone, as DrawList.addSkinned takes).
   pub fn addPosed(self: &uni, item: usize, previousModel: Mat4, previousPose: &Array[Mat4]) {
     let first = u32.from(bones.len() / BONE_FLOATS);
     var b = 0usize;
@@ -157,50 +167,85 @@ const VELOCITY_LIT_CUT_SKINNED = 4u32;
 const VELOCITY_PBR_CUT = 5u32;
 const VELOCITY_PBR_CUT_SKINNED = 6u32;
 
-// The pass: pipelines, the textures of a size and the bind groups over them
+/// The pass: pipelines, the textures of a size and the bind groups over them.
 pub struct TaaPass {
+  /// The compiled shader module of the resolve and sharpen stages.
   pub shader: ShaderModule;
+  /// The bind group layout of the resolve and sharpen stages.
   pub layout: BindGroupLayout;
+  /// The pipeline layout of the resolve and sharpen stages.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that blends the frame with the history.
   pub resolve: RenderPipeline;
+  /// The pipeline that sharpens the resolved picture.
   pub sharpen: RenderPipeline;
+  /// The sampler the pass reads its textures with.
   pub sampler: Sampler;
-  // The velocity pass
+  /// The velocity pass.
   pub shaderVelocity: ShaderModule;
+  /// The shader module that draws velocity for lit materials that are cut out.
   pub shaderLit: ShaderModule;
+  /// The shader module that draws velocity for PBR materials that are cut out.
   pub shaderPbr: ShaderModule;
-  pub velocityLayout: BindGroupLayout;      // group 2
+  /// Group 2.
+  pub velocityLayout: BindGroupLayout;
+  /// The pipeline layout of the opaque velocity pipelines.
   pub layoutOpaque: PipelineLayout;
+  /// The pipeline layout of the velocity pipelines of lit materials.
   pub layoutLit: PipelineLayout;
+  /// The pipeline layout of the velocity pipelines of PBR materials.
   pub layoutPbr: PipelineLayout;
+  /// The pipeline that draws opaque items' velocity.
   pub opaque: RenderPipeline;
+  /// The pipeline that draws opaque skinned items' velocity.
   pub opaqueSkinned: RenderPipeline;
+  /// The pipeline that draws the velocity of lit materials that are cut out.
   pub litCut: RenderPipeline;
+  /// The pipeline that draws the velocity of skinned lit materials that are cut out.
   pub litCutSkinned: RenderPipeline;
+  /// The pipeline that draws the velocity of PBR materials that are cut out.
   pub pbrCut: RenderPipeline;
+  /// The pipeline that draws the velocity of skinned PBR materials that are cut out.
   pub pbrCutSkinned: RenderPipeline;
-  // The textures (the size of the frame): the history twice, the velocity,
-  // the sharpened picture
+  /// The textures (the size of the frame): the history twice, the velocity,
+  /// the sharpened picture.
   pub history0: Texture;
+  /// The second history texture: the resolve reads one and writes the other.
   pub history1: Texture;
+  /// The texture the screen-space velocity of each pixel is drawn into.
   pub velocity: Texture;
+  /// The texture the sharpened picture is written to.
   pub sharp: Texture;
-  pub resolveGroups: List[BindGroup];       // [k]: reads history k, writes the other
-  pub sharpenGroups: List[BindGroup];       // [k]: reads history k
-  // Last frame's matrices of the instances, and the previous bones
+  /// [k]: reads history k, writes the other.
+  pub resolveGroups: List[BindGroup];
+  /// [k]: reads history k.
+  pub sharpenGroups: List[BindGroup];
+  /// Last frame's matrices of the instances, and the previous bones.
   pub previousModels: Buffer;
+  /// The previous frame's skinning matrices.
   pub previousBones: Buffer;
+  /// The previous frame's first-bone index of each instance.
   pub previousBoneBases: Buffer;
+  /// How many instances `previousModels` has room for.
   pub instanceCapacity: u32;
+  /// How many bones `previousBones` has room for.
   pub boneCapacity: u32;
+  /// The bind group of the velocity pass's previous matrices.
   pub velocityGroup: BindGroup;
+  /// The previous models, gathered on the CPU for upload.
   pub modelData: List[f32];
+  /// The previous first-bone indices, gathered on the CPU for upload.
   pub baseData: List[u32];
-  pub itemEntry: List[u32];                 // per draw item: its MotionEntry's index + 1, or 0
-  pub latest: u32;                          // the history the last resolve wrote (0 or 1)
-  pub drawn: u32;                           // batches the last velocity pass drew
-  pub hasVelocity: bool;                    // a velocity pass drew this frame
+  /// Per draw item: its MotionEntry's index + 1, or 0.
+  pub itemEntry: List[u32];
+  /// The history the last resolve wrote (0 or 1).
+  pub latest: u32;
+  /// Batches the last velocity pass drew.
+  pub drawn: u32;
+  /// A velocity pass drew this frame.
+  pub hasVelocity: bool;
 
+  /// Make the pass on `device`, with the renderer's frame and material layouts. Check `isValid`.
   pub fn create(device: &uni Device, frameLayout: &BindGroupLayout, materialLayout: &BindGroupLayout,
       pbrMaterialLayout: &BindGroupLayout, frameBuffer: &Buffer) TaaPass {
     var shader = device.createShaderModule(&TAA_SPIRV);
@@ -274,16 +319,17 @@ pub struct TaaPass {
       List[u32](), 0u32, 0u32, false)
   }
 
+  /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool {
     resolve.isValid() && sharpen.isValid() && opaque.isValid() && opaqueSkinned.isValid() && litCut.isValid()
       && litCutSkinned.isValid() && pbrCut.isValid() && pbrCutSkinned.isValid() && velocityGroup.isValid()
       && sampler.isValid()
   }
 
-  // The textures made at 'width' by 'height' (or tiny, if 'enabled' is not
-  // set) and the groups over them. 'current' is the frame to resolve (the
-  // renderer's, or the depth of field's); 'depth' the scene's depth. The
-  // GPU is waited for. The histories start empty (their counts 0).
+  /// The textures made at `width` by `height` (or tiny, if `enabled` is not
+  /// set) and the groups over them. `current` is the frame to resolve (the
+  /// renderer's, or the depth of field's); `depth` the scene's depth. The
+  /// GPU is waited for. The histories start empty (their counts 0).
   pub fn remake(self: &uni, device: &uni Device, enabled: bool, width: u32, height: u32, current: &TextureView,
       depth: &TextureView, frameBuffer: &Buffer, sharpness: f32) {
     resolveGroups = List[BindGroup]();
@@ -311,22 +357,22 @@ pub struct TaaPass {
     sharpenGroups.push(resolveGroup(device, &layout, frameBuffer, &sampler, &h1, &h1, depth, &vel));
   }
 
-  // Which picture the next stage reads, as an index into the sources 'ImageFx'
-  // makes (0: the history 0, 1: the history 1, 2: the sharpened picture): the
-  // sharpened picture, or, with no sharpening, the history just written
+  /// Which picture the next stage reads, as an index into the sources `ImageFx`
+  /// makes (0: the history 0, 1: the history 1, 2: the sharpened picture): the
+  /// sharpened picture, or, with no sharpening, the history just written.
   pub fn outputSource(self: &, sharpness: f32) u32 {
     if sharpness > 0. { return 2u32; }
     latest
   }
 
-  // Make the previous-matrix buffers hold at least the instances and bones
-  // wanted, and write them from this frame's batches (the order the main
-  // pass wrote its instances in: the renderer's batches and keys). Every
-  // instance has a previous matrix, its own where nothing says it moved.
-  // Returns whether any batch holds a moving copy. With a scene (visibility.cone) the batches' keys name the
-  // items the renderer gathered (the draw list's, then the scene's), so those are read, not the list; the
-  // scene's items do not move as far as motion goes (the camera's motion is the depth's), and a batch the
-  // depth pyramid culls (occlusion) has its copies placed by the GPU, so it has no previous matrices here.
+  /// Make the previous-matrix buffers hold at least the instances and bones
+  /// wanted, and write them from this frame's batches (the order the main
+  /// pass wrote its instances in: the renderer's batches and keys). Every
+  /// instance has a previous matrix, its own where nothing says it moved.
+  /// Returns whether any batch holds a moving copy. With a scene the batches' keys name the
+  /// items the renderer gathered (the draw list's, then the scene's), so those are read, not the list; the
+  /// scene's items do not move as far as motion goes (the camera's motion is the depth's), and a batch the
+  /// depth pyramid culls (occlusion) has its copies placed by the GPU, so it has no previous matrices here.
   pub fn writePrevious(self: &uni, device: &uni Device, frameBuffer: &Buffer, r: &Renderer, list: &DrawList,
       motion: &MotionList) bool {
     let items: &List[DrawItem] = if r.frameItemsLive { &r.frameItems } else { &list.items };
@@ -416,9 +462,9 @@ pub struct TaaPass {
     true
   }
 
-  // Draw the batches that hold a moving copy into the velocity texture,
-  // after the scene, depth tested against the scene's depth ('depth', kept
-  // by the main pass)
+  /// Draw the batches that hold a moving copy into the velocity texture,
+  /// after the scene, depth tested against the scene's depth (`depth`, kept
+  /// by the main pass).
   pub fn recordVelocity(self: &uni, encoder: &uni CommandEncoder, r: &Renderer, list: &DrawList, depth: &Texture) {
     drawn = 0u32;
     let attachment = RenderPassColorAttachment(view: velocity.createView(), clearValue: Color(0., 0., 0., 0.));
@@ -486,9 +532,9 @@ pub struct TaaPass {
     pass.end();
   }
 
-  // Resolve 'current' (the frame, jittered) and the history into the other
-  // history, then sharpen it into 'sharp' if 'sharpness' says. The new
-  // history is 'latestHistory()'.
+  /// Resolve `current` (the frame, jittered) and the history into the other
+  /// history, then sharpen it into `sharp` if `sharpness` says. The new
+  /// history is `latestHistory()`.
   pub fn recordResolve(self: &uni, encoder: &uni CommandEncoder, s: &TaaSettings, hasVelocity: bool) {
     let read = latest;
     let write = 1u32 - latest;

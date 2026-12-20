@@ -5,29 +5,32 @@
 // frame after the decals, the occlusion and the fog, and its picture is what
 // temporal anti-aliasing and the tone map then read.
 
-// How depth of field is done: the camera, and the quality
+/// How depth of field is done: the camera, and the quality.
 pub struct DofSettings {
+  /// Whether depth of field is drawn. It is off by default.
   pub enabled: bool = false;
-  // The distance in focus (metres), and the lens: its f-number (the lower, the
-  // shallower the field: 1.4 to 22) and its focal length (metres)
+  /// The distance in focus (metres), and the lens: its f-number (the lower, the
+  /// shallower the field: 1.4 to 22) and its focal length (metres).
   pub focusDistance: f32 = 10.;
+  /// The lens's f-number: the lower, the shallower the field in focus (1.4 to 22).
   pub aperture: f32 = 2.8;
+  /// The lens's focal length, in metres.
   pub focalLength: f32 = 0.05;
-  // The sensor's height (metres): 0.024 is full frame
+  /// The sensor's height (metres): 0.024 is full frame.
   pub sensorHeight: f32 = 0.024;
-  // The largest circle of confusion's diameter, in pixels at 1080 lines (scaled
-  // for other heights): bounds the gather
+  /// The largest circle of confusion's diameter, in pixels at 1080 lines (scaled
+  /// for other heights): bounds the gather.
   pub maxCoc: f32 = 14.;
-  // 1 as the lens says; more exaggerates it, 0 turns it off
+  /// 1 as the lens says; more exaggerates it, 0 turns it off.
   pub strength: f32 = 1.;
-  // Taps of the gather (a Vogel disc): more is smoother
+  /// Taps of the gather (a Vogel disc): more is smoother.
   pub taps: u32 = 32u32;
 
-  // 48 taps: for a discrete GPU
+  /// 48 taps: for a discrete GPU.
   pub fn high() DofSettings { DofSettings(enabled: true, taps: 48u32) }
-  // 32 taps
+  /// 32 taps.
   pub fn medium() DofSettings { DofSettings(enabled: true, taps: 32u32) }
-  // 16 taps and a smaller reach: for an integrated GPU
+  /// 16 taps and a smaller reach: for an integrated GPU.
   pub fn low() DofSettings { DofSettings(enabled: true, taps: 16u32, maxCoc: 10.) }
 }
 
@@ -43,21 +46,36 @@ struct DofImmediates {
   noise: f32;
 }
 
+/// The depth-of-field pass: it blurs each pixel by its distance from the focus.
 pub struct DofPass {
+  /// The compiled shader module of the pass.
   pub shader: ShaderModule;
+  /// The bind group layout of the pass's three stages.
   pub layout: BindGroupLayout;
+  /// The pipeline layout of the pass.
   pub pipelineLayout: PipelineLayout;
+  /// The pipeline that works out each pixel's circle of confusion.
   pub preparePipeline: RenderPipeline;
+  /// The pipeline that gathers the blurred picture.
   pub gatherPipeline: RenderPipeline;
+  /// The pipeline that blends the blurred picture over the sharp one.
   pub compositePipeline: RenderPipeline;
+  /// The sampler the pass reads its textures with.
   pub sampler: Sampler;
-  pub prepared: Texture;            // half resolution: the frame, with each pixel's circle of confusion
-  pub blurred: Texture;             // half resolution: gathered
-  pub output: Texture;              // full resolution: the composite
+  /// Half resolution: the frame, with each pixel's circle of confusion.
+  pub prepared: Texture;
+  /// Half resolution: gathered.
+  pub blurred: Texture;
+  /// Full resolution: the composite.
+  pub output: Texture;
+  /// The bind group of the prepare stage.
   pub groupPrepare: BindGroup;
+  /// The bind group of the gather stage.
   pub groupGather: BindGroup;
+  /// The bind group of the composite stage.
   pub groupComposite: BindGroup;
 
+  /// Make the pass on `device`, reading the frame's uniforms, the scene's colour and its depth. Check `isValid`.
   pub fn create(device: &uni Device, frameBuffer: &Buffer, scene: &TextureView, depth: &TextureView) DofPass {
     var shader = device.createShaderModule(&DOF_SPIRV);
     let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_FRAGMENT),
@@ -90,13 +108,14 @@ pub struct DofPass {
       blurred, output, groupPrepare, groupGather, groupComposite)
   }
 
+  /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool {
     preparePipeline.isValid() && gatherPipeline.isValid() && compositePipeline.isValid() && output.isValid()
       && groupPrepare.isValid()
   }
 
-  // The textures for a frame of 'width' by 'height' (tiny when not 'enabled'),
-  // reading the frame 'scene' and the depth
+  /// The textures for a frame of `width` by `height` (tiny when not `enabled`),
+  /// reading the frame `scene` and the depth.
   pub fn remake(self: &uni, device: &uni Device, enabled: bool, width: u32, height: u32, frameBuffer: &Buffer,
       scene: &TextureView, depth: &TextureView) {
     let w = if enabled { width } else { 1u32 };
@@ -117,7 +136,7 @@ pub struct DofPass {
     groupComposite = dofGroup(device, &layout, frameBuffer, &sampler, scene, depth, &bv, &bv);
   }
 
-  // Blur the frame the groups read into 'output'
+  /// Blur the frame the groups read into `output`.
   pub fn record(self: &uni, encoder: &uni CommandEncoder, s: &DofSettings, height: u32, frame: u32, moving: bool) {
     let scale = f32.from(height) / 1080.;
     let noise = if moving { (f32.from(frame % 8u32) + 0.5) / 8. } else { 0. };

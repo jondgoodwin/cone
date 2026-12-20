@@ -6,10 +6,12 @@ struct ShaderModuleBackend {
   module: vulkan.ShaderModule;
 }
 
-// A shader module: SPIR-V, holding the entry points of one or more stages
+/// A shader module: SPIR-V holding the entry points of one or more stages. A module is made by
+/// `device.createShaderModule` and may be dropped once the pipelines made from it exist.
 pub struct ShaderModule {
   backend: ShaderModuleBackend;
 
+  /// Whether the module was made.
   pub fn isValid(self: &) bool { backend.module.h != 0u64 }
 
   // Its end: a pipeline made from it does not need it
@@ -18,46 +20,59 @@ pub struct ShaderModule {
   }
 }
 
-// A binding of a bind group layout: a buffer (of 'bufferType'), a sampler,
-// a texture shaders sample (its texels 'sampleType') or a storage texture
-// (of 'format', which shaders may use as 'storageAccess' says), as 'kind'
-// says, seen by the stages 'visibility' names (SHADER_STAGE_... OR-ed). A
-// texture's 'viewDimension' is the dimension of the views bound to it.
-// 'viewDimension' and 'sampleType' are WebGPU's; Vulkan's layout does not
-// need them, a later backend's will. As in WebGPU, the vertex stage writes
-// no storage buffer or texture.
+/// One binding of a bind group layout: a buffer (of `bufferType`), a sampler, a texture shaders
+/// sample (its texels `sampleType`) or a storage texture (of `format`, which shaders may use as
+/// `storageAccess` says), as `kind` says, seen by the stages `visibility` names. As in WebGPU, the
+/// vertex stage writes no storage buffer or texture.
 pub struct BindGroupLayoutEntry {
+  /// The binding number shaders name it by, less than `MAX_BINDINGS`.
   pub binding: u32;
+  /// The stages that see the binding, `SHADER_STAGE_` bits OR-ed together.
   pub visibility: u32;
+  /// What a buffer binding holds, one of the `BUFFER_BINDING_TYPE_` constants.
   pub bufferType: u32 = BUFFER_BINDING_TYPE_UNIFORM;
+  /// What the binding is, one of the `BINDING_KIND_` constants.
   pub kind: u32 = BINDING_KIND_BUFFER;
+  /// The dimension of the views bound to a texture binding, one of the `TEXTURE_VIEW_DIMENSION_`
+  /// constants.
   pub viewDimension: u32 = TEXTURE_VIEW_DIMENSION_2D;
+  /// What a texture binding's texels are, one of the `TEXTURE_SAMPLE_TYPE_` constants.
   pub sampleType: u32 = TEXTURE_SAMPLE_TYPE_FLOAT;
+  /// What shaders may do with a storage texture binding, one of the `STORAGE_TEXTURE_ACCESS_`
+  /// constants.
   pub storageAccess: u32 = STORAGE_TEXTURE_ACCESS_WRITE_ONLY;
-  pub format: u32 = TEXTURE_FORMAT_UNDEFINED;          // a storage texture's
+  /// The format of a storage texture binding, one of the `TEXTURE_FORMAT_` constants.
+  pub format: u32 = TEXTURE_FORMAT_UNDEFINED;
 }
 
-// What 'createSampler' makes: WebGPU's GPUSamplerDescriptor, without
-// comparison yet. 'mipmapFilter' is how it filters between
-// mip levels; it reads levels from 'lodMinClamp' to 'lodMaxClamp' (WebGPU's
-// defaults: 0 and 32, every level). 'maxAnisotropy' is WebGPU's: 1 or less
-// is none; above 1 the sampler takes up to that many samples along a
-// surface seen at a grazing angle (WebGPU asks all three filters linear
-// then), cut to the device's 'maxAnisotropy', and none where it has none.
+/// What `createSampler` makes: WebGPU's GPUSamplerDescriptor. `mipmapFilter` is how it filters
+/// between mip levels, and it reads levels from `lodMinClamp` to `lodMaxClamp`. `maxAnisotropy` is
+/// WebGPU's: 1 or less is none; above 1 the sampler takes up to that many samples along a surface
+/// seen at a grazing angle (WebGPU asks all three filters linear then), cut to the device's
+/// `maxAnisotropy`, and none where it has none.
 pub struct SamplerDescriptor {
+  /// How the sampler filters where a texture is magnified, one of the `FILTER_MODE_` constants.
   pub magFilter: u32 = FILTER_MODE_LINEAR;
+  /// How the sampler filters where a texture is minified, one of the `FILTER_MODE_` constants.
   pub minFilter: u32 = FILTER_MODE_LINEAR;
+  /// How the sampler wraps the u coordinate outside 0 to 1, one of the `ADDRESS_MODE_` constants.
   pub addressModeU: u32 = ADDRESS_MODE_REPEAT;
+  /// How the sampler wraps the v coordinate outside 0 to 1, one of the `ADDRESS_MODE_` constants.
   pub addressModeV: u32 = ADDRESS_MODE_REPEAT;
+  /// How the sampler wraps the w coordinate outside 0 to 1, one of the `ADDRESS_MODE_` constants.
   pub addressModeW: u32 = ADDRESS_MODE_REPEAT;
+  /// How the sampler filters between mip levels, one of the `FILTER_MODE_` constants.
   pub mipmapFilter: u32 = FILTER_MODE_NEAREST;
+  /// The least mip level the sampler reads (WebGPU's default is 0).
   pub lodMinClamp: f32 = 0.;
+  /// The greatest mip level the sampler reads (WebGPU's default is 32, which is every level).
   pub lodMaxClamp: f32 = 32.;
+  /// The most samples the sampler takes along a surface seen at a grazing angle; 1 or less is none.
   pub maxAnisotropy: u32 = 1u32;
-  // WebGPU's 'compare': 0, none; or a COMPARE_FUNCTION_...: a comparison
-  // sampler, which a shader gives a reference depth with the coordinates
-  // and which answers 0 to 1, the share of the footprint's texels (a
-  // depth texture's) for which "reference <function> texel" holds
+  /// WebGPU's `compare`: 0 for none, or a `COMPARE_FUNCTION_` constant for a comparison sampler. A
+  /// shader gives a comparison sampler a reference depth with the coordinates, and it answers 0 to
+  /// 1, the share of the footprint's texels (a depth texture's) for which "reference function
+  /// texel" holds.
   pub compare: u32 = 0u32;
 }
 
@@ -67,10 +82,11 @@ struct SamplerBackend {
   sampler: vulkan.Sampler;
 }
 
-// How a shader reads a texture: filtering and wrapping
+/// Says how a shader reads a texture: its filtering and wrapping.
 pub struct Sampler {
   backend: SamplerBackend;
 
+  /// Whether the sampler was made.
   pub fn isValid(self: &) bool { backend.sampler.h != 0u64 }
 
   fn final(self: &uni) {
@@ -101,10 +117,11 @@ struct BindGroupLayoutBackend {
   storageTextures: Array[u32, 3];    // and storage textures
 }
 
-// The bindings a bind group has
+/// The bindings a bind group has.
 pub struct BindGroupLayout {
   backend: BindGroupLayoutBackend;
 
+  /// Whether the layout was made.
   pub fn isValid(self: &) bool { backend.layout.h != 0u64 }
 
   fn final(self: &uni) {
@@ -121,11 +138,13 @@ struct PipelineLayoutBackend {
   layout: vulkan.PipelineLayout;
 }
 
-// The bind groups a pipeline binds, and its immediates' size
+/// The bind groups a pipeline binds, and the size of its immediates.
 pub struct PipelineLayout {
   backend: PipelineLayoutBackend;
+  /// The bytes of immediates the layout has, at most `MAX_IMMEDIATE_SIZE`.
   pub immediateSize: u32;
 
+  /// Whether the layout was made.
   pub fn isValid(self: &) bool { backend.layout.h != 0u64 }
 
   fn final(self: &uni) {
@@ -136,55 +155,83 @@ pub struct PipelineLayout {
   }
 }
 
-// A vertex attribute: where in each vertex it is, its format, and the
-// shader's input location it goes to
+/// A vertex attribute: where in each vertex it is, its format, and the shader input location it
+/// goes to.
 pub struct VertexAttribute {
-  pub format: u32;                  // VERTEX_FORMAT_...
+  /// The attribute's format, one of the `VERTEX_FORMAT_` constants.
+  pub format: u32;
+  /// The bytes from the start of a vertex to the attribute.
   pub offset: u64;
+  /// The shader's input location the attribute goes to.
   pub shaderLocation: u32;
 }
 
-// A vertex buffer as a pipeline reads it: bytes from one vertex to the
-// next, whether it steps a vertex or an instance at a time, and the
-// attributes in each. The buffer in slot i of 'setVertexBuffer' is the
-// descriptor's buffers[i].
+/// A vertex buffer as a pipeline reads it: the bytes from one vertex to the next, whether it steps
+/// a vertex or an instance at a time, and the attributes in each. The buffer in slot `i` of
+/// `setVertexBuffer` is the descriptor's `buffers[i]`.
 pub struct VertexBufferLayout {
+  /// The bytes from one vertex (or instance) to the next.
   pub arrayStride: u64;
+  /// Whether the buffer steps once a vertex or once an instance, one of the `VERTEX_STEP_MODE_`
+  /// constants.
   pub stepMode: u32 = VERTEX_STEP_MODE_VERTEX;
+  /// The attributes in each vertex.
   pub attributes: &Array[VertexAttribute];
 }
 
-// What 'createRenderPipeline' makes: WebGPU's GPURenderPipelineDescriptor,
-// its 'primitive', 'depthStencil' and 'fragment' fields flattened into it
-// (with one color target)
+/// What `createRenderPipeline` makes: WebGPU's GPURenderPipelineDescriptor, with its `primitive`,
+/// `depthStencil` and `fragment` fields flattened into it, and one color target.
 pub struct RenderPipelineDescriptor {
+  /// The layout of what the pipeline binds.
   pub layout: &PipelineLayout;
+  /// The shader module that holds the vertex stage.
   pub vertexModule: &ShaderModule;
+  /// The name of the vertex stage's entry point in its module.
   pub vertexEntryPoint: &str = "vertexMain";
+  /// The vertex buffers the pipeline reads, one layout for each slot.
   pub buffers: &Array[VertexBufferLayout];
+  /// The shader module that holds the fragment stage.
   pub fragmentModule: &ShaderModule;
+  /// The name of the fragment stage's entry point in its module.
   pub fragmentEntryPoint: &str = "fragmentMain";
-  pub colorFormat: u32;                                 // the color target's TEXTURE_FORMAT_...
+  /// The format of the color target, one of the `TEXTURE_FORMAT_` constants;
+  /// `TEXTURE_FORMAT_UNDEFINED` for a pipeline with no color target (drawn by `beginDepthPass`).
+  pub colorFormat: u32;
+  /// How vertices are assembled into primitives, one of the `PRIMITIVE_TOPOLOGY_` constants.
   pub topology: u32 = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  /// Which winding is the front face, one of the `FRONT_FACE_` constants.
   pub frontFace: u32 = FRONT_FACE_CCW;
+  /// Which faces are not drawn, one of the `CULL_MODE_` constants.
   pub cullMode: u32 = CULL_MODE_NONE;
-  pub depthFormat: u32 = TEXTURE_FORMAT_UNDEFINED;      // UNDEFINED: no depth test
+  /// The format of the depth texture the pipeline tests against, or `TEXTURE_FORMAT_UNDEFINED` for
+  /// no depth test.
+  pub depthFormat: u32 = TEXTURE_FORMAT_UNDEFINED;
+  /// Whether a fragment that passes the depth test writes its depth.
   pub depthWriteEnabled: bool = false;
+  /// The depth test, one of the `COMPARE_FUNCTION_` constants.
   pub depthCompare: u32 = COMPARE_FUNCTION_LESS;
-  // Blending (WebGPU's 'fragment.targets[0].blend', its operation always
-  // add): off, the color target is written whole; on, its color becomes
-  // src * colorSrcFactor + dst * colorDstFactor, and its alpha likewise
-  // (BLEND_FACTOR_...). Additive light is ONE and ONE.
+  /// Whether the pipeline blends (WebGPU's `fragment.targets[0].blend`, its operation always add).
+  /// Off, the color target is written whole; on, its color becomes `src * colorSrcFactor + dst *
+  /// colorDstFactor` and its alpha likewise. Additive light is ONE and ONE.
   pub blendEnabled: bool = false;
+  /// What the fragment's color is multiplied by when blending, one of the `BLEND_FACTOR_`
+  /// constants.
   pub colorSrcFactor: u32 = BLEND_FACTOR_ONE;
+  /// What the color the target holds is multiplied by when blending, one of the `BLEND_FACTOR_`
+  /// constants.
   pub colorDstFactor: u32 = BLEND_FACTOR_ZERO;
+  /// What the fragment's alpha is multiplied by when blending, one of the `BLEND_FACTOR_`
+  /// constants.
   pub alphaSrcFactor: u32 = BLEND_FACTOR_ONE;
+  /// What the alpha the target holds is multiplied by when blending, one of the `BLEND_FACTOR_`
+  /// constants.
   pub alphaDstFactor: u32 = BLEND_FACTOR_ZERO;
-  // WebGPU's depth bias, for shadow casters: a triangle's depth is moved by
-  // 'depthBiasSlopeScale' times its greatest depth slope across the screen
-  // plus 'depthBiasConstant' units of the format's least step
-  // (Direct3D's and Vulkan's definition). Meaningful with a depth format.
+  /// WebGPU's depth bias, for shadow casters, as `units` of the depth format's least step added to
+  /// a triangle's depth (Direct3D's and Vulkan's definition); meaningful with a depth format.
   pub depthBiasConstant: f32 = 0.;
+  /// WebGPU's depth bias, for shadow casters: a triangle's depth is moved by this times its
+  /// greatest depth slope across the screen, plus `depthBiasConstant`; meaningful with a depth
+  /// format.
   pub depthBiasSlopeScale: f32 = 0.;
 }
 
@@ -195,10 +242,11 @@ struct PipelineBackend {
   layout: vulkan.PipelineLayout;  // its layout's (the layout outlives it)
 }
 
-// A render pipeline: shaders and the fixed state around them
+/// A render pipeline: shaders and the fixed state around them.
 pub struct RenderPipeline {
   backend: PipelineBackend;
 
+  /// Whether the pipeline was made.
   pub fn isValid(self: &) bool { backend.pipeline.h != 0u64 }
 
   fn final(self: &uni) {
@@ -209,19 +257,22 @@ pub struct RenderPipeline {
   }
 }
 
-// What 'createComputePipeline' makes: WebGPU's GPUComputePipelineDescriptor,
-// its 'compute' stage's fields flattened into it, as the render pipeline's
-// are
+/// What `createComputePipeline` makes: WebGPU's GPUComputePipelineDescriptor, with its `compute`
+/// stage's fields flattened into it, as the render pipeline's are.
 pub struct ComputePipelineDescriptor {
+  /// The layout of what the pipeline binds.
   pub layout: &PipelineLayout;
+  /// The shader module that holds the compute stage.
   pub module: &ShaderModule;
+  /// The name of the compute stage's entry point in its module.
   pub entryPoint: &str = "computeMain";
 }
 
-// A compute pipeline: a compute shader and the layout of what it binds
+/// A compute pipeline: a compute shader and the layout of what it binds.
 pub struct ComputePipeline {
   backend: PipelineBackend;
 
+  /// Whether the pipeline was made.
   pub fn isValid(self: &) bool { backend.pipeline.h != 0u64 }
 
   fn final(self: &uni) {
@@ -244,38 +295,41 @@ struct BindingBackend {
   accel: u64 = 0u64;                // an acceleration structure's handle
 }
 
-// What a binding of a bind group is given: a buffer (or 'size' bytes of it
-// from 'offset'), a texture's view (sampled, or a storage texture) or a
-// sampler (WebGPU's entry and its 'resource'), made by the functions below
+/// What a binding of a bind group is given: a buffer (or some bytes of it), a texture's view
+/// (sampled, or a storage texture) or a sampler, as WebGPU's entry and its `resource`. It is made
+/// by `buffer`, `bufferRange`, `texture`, `accelerationStructure` or `sampler`.
 pub struct BindGroupEntry {
+  /// The binding number it is given to.
   pub binding: u32;
   backend: BindingBackend;
 
-  // All of 'buffer'
+  /// Answers an entry binding all of `buffer`.
   pub fn buffer(binding: u32, buffer: &Buffer) BindGroupEntry {
     BindGroupEntry(binding, BindingBackend(BINDING_KIND_BUFFER, buffer.backend.buffer, 0u64, WHOLE_SIZE,
       vulkan.ImageView(0u64), vulkan.Sampler(0u64), buffer.size, vulkan.IMAGE_LAYOUT_UNDEFINED))
   }
 
-  // 'size' bytes of 'buffer' from 'offset' (WHOLE_SIZE: the rest of it)
+  /// Answers an entry binding `size` bytes of `buffer` from `offset`; `WHOLE_SIZE` is the rest of
+  /// it.
   pub fn bufferRange(binding: u32, buffer: &Buffer, offset: u64, size: u64) BindGroupEntry {
     BindGroupEntry(binding, BindingBackend(BINDING_KIND_BUFFER, buffer.backend.buffer, offset, size,
       vulkan.ImageView(0u64), vulkan.Sampler(0u64), buffer.size, vulkan.IMAGE_LAYOUT_UNDEFINED))
   }
 
-  // A texture shaders sample, or a storage texture, by a view of it
+  /// Answers an entry binding a texture shaders sample, or a storage texture, by a view of it.
   pub fn texture(binding: u32, view: &TextureView) BindGroupEntry {
     BindGroupEntry(binding, BindingBackend(BINDING_KIND_TEXTURE, vulkan.Buffer(0u64), 0u64, 0u64,
       view.backend.view, vulkan.Sampler(0u64), 0u64, restLayout(view.backend.kind)))
   }
 
-  // A top-level acceleration structure shaders cast rays into (ray queries). The group holds its handle:
-  // a structure made again is bound again
+  /// Answers an entry binding a top-level acceleration structure shaders cast rays into (ray
+  /// queries). The group holds its handle, so a structure made again is bound again.
   pub fn accelerationStructure(binding: u32, structure: &AccelerationStructure) BindGroupEntry {
     BindGroupEntry(binding, BindingBackend(BINDING_KIND_ACCELERATION_STRUCTURE, vulkan.Buffer(0u64), 0u64, 0u64,
       vulkan.ImageView(0u64), vulkan.Sampler(0u64), 0u64, vulkan.IMAGE_LAYOUT_UNDEFINED, structure.backend.handle.h))
   }
 
+  /// Answers an entry binding a sampler.
   pub fn sampler(binding: u32, sampler: &Sampler) BindGroupEntry {
     BindGroupEntry(binding, BindingBackend(BINDING_KIND_SAMPLER, vulkan.Buffer(0u64), 0u64, 0u64,
       vulkan.ImageView(0u64), sampler.backend.sampler, 0u64, vulkan.IMAGE_LAYOUT_UNDEFINED))
@@ -289,10 +343,11 @@ struct BindGroupBackend {
   set: vulkan.DescriptorSet;
 }
 
-// The buffers a pipeline's bind group reads, bound together
+/// The resources (buffers, texture views, samplers) a pipeline's bind group reads, bound together.
 pub struct BindGroup {
   backend: BindGroupBackend;
 
+  /// Whether the bind group was made.
   pub fn isValid(self: &) bool { backend.set.h != 0u64 }
 
   fn final(self: &uni) {

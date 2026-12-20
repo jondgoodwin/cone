@@ -1,41 +1,53 @@
-// The window package: a window to render into, opened and driven through SDL,
-// and the glue of a render loop around it: the time each frame takes, and the
-// events every window handles the same way.
-//
-//   mut win = Window.openVulkan("Horse World");
-//   ... a gpu surface of win.sdlHandle(), a device, a swapchain ...
-//   while win.running {
-//     imm dt = win.nextFrame();        // seconds since the last frame
-//     win.pollEvents();                // quit, Escape, F11, resizing
-//     if win.resized { ... swapchain.resize(...); win.resized = false; }
-//     ... draw with the render package, and present ...
-//   }
-//
-// The window is made for Vulkan (SDL_WINDOW_VULKAN), which loads the Vulkan
-// loader and makes no context. The gpu package draws into it: it makes a
-// surface from 'sdlHandle', and presents each frame itself. 'size' is the
-// drawable's size in pixels, which is what a swapchain is sized by, and
-// 'resized' says when it changed. (Its OpenGL mode retired with the OpenGL
-// renderer: the render package draws through gpu.)
-//
-// It follows SDL3's model of a high-DPI display: the window has a size in
-// its own units ('windowSize'), which the mouse's places and 'setSize' are
-// in, and a size in pixels ('size'), which may be larger; 'pixelDensity' is
-// pixels per unit. The window asks for every pixel the display has
-// (SDL_WINDOW_HIGH_PIXEL_DENSITY).
-//
-// It is ported from the Pegasus3D browser: its window (window.cpp), the main
-// loop's frame timing (pegasus3d.cpp), and the part of its world's input
-// handling that belongs to the window rather than to a world (world.cpp): a
-// quit or Escape stops the loop, F11 toggles fullscreen, and a resize is
-// noted. Keys a world reacts to are the caller's: 'pollEvent' hands each
-// event on after that handling, and 'keyDown' says which key an event
-// pressed. A caller that wants Escape for itself (a menu, a panel) sets
-// 'escapeQuits' to false: the key is still handed on, and the caller decides
-// whether it ends the run (by clearing 'running').
-//
-// It needs SDL3 (the sdl package): SDL3.lib on LIB to link (Congo copies
-// SDL3.dll from beside it to beside the program), and a display.
+//! A window to render into, opened and driven through SDL, with the glue of a render loop around it.
+//!
+//! [`Window`] opens a window for Vulkan to draw into, times each frame, and handles the events every
+//! window treats the same way: a quit or Escape stops the loop, F11 toggles fullscreen, and a resize is
+//! noted. The window is made for Vulkan, which loads the Vulkan loader and makes no context. The `gpu`
+//! package draws into it: it makes a surface of [`Window.sdlHandle`] (through `gpuwindow`) and presents
+//! each frame itself.
+//!
+//! ```cone
+//! mod loop;
+//! import window use Window;
+//!
+//! fn main() i32 {
+//!   var win = Window.openVulkan("Horse World");
+//!   if !win.isOpen() { return 1i32; }
+//!   while win.running {
+//!     let dt = win.nextFrame();          // seconds since the last frame
+//!     win.pollEvents();                  // quit, Escape, F11, resizing
+//!     if win.resized {
+//!       // resize the swapchain to win.size() here
+//!       win.resized = false;
+//!     }
+//!     // draw and present here, moving things by dt
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! # Sizes
+//!
+//! SDL3 models a high-DPI display: the window has a size in its own units ([`Window.windowSize`]), which
+//! the mouse's places and [`Window.setSize`] are in, and a size in pixels ([`Window.size`]), which may be
+//! larger. [`Window.pixelDensity`] is pixels per unit. The window asks for every pixel the display has.
+//! A swapchain is sized by [`Window.size`], and [`Window.resized`] says when it changed.
+//!
+//! # Events
+//!
+//! [`Window.pollEvent`] hands each event on after the handling above, and [`keyDown`] says which key an
+//! event pressed. Keys a world reacts to are the caller's. A caller that wants Escape for itself (a menu,
+//! a panel) sets [`Window.escapeQuits`] to false: the key is still handed on, and the caller decides
+//! whether it ends the run by clearing [`Window.running`].
+//!
+//! # Needs
+//!
+//! SDL3 (the `sdl` package): SDL3.lib on LIB to link (Congo copies SDL3.dll from beside it to beside
+//! the program), and a display.
+
+// It is ported from the Pegasus3D browser: its window (window.cpp), the main loop's frame timing
+// (pegasus3d.cpp), and the part of its world's input handling that belongs to the window rather
+// than to a world (world.cpp).
 
 mod window;
 
@@ -44,28 +56,34 @@ import sdl;
 import geomath use IRect;
 import collections use String;
 
+/// A window opened through SDL for Vulkan to draw into, with its frame timing and common event handling.
 pub struct Window {
   sdlWindow: *sdl.Window;
-  pub fullscreen: bool;      // filling the screen (F11 toggles it)
-  pub running: bool;         // false once asked to quit
-  pub escapeQuits: bool;     // whether Escape asks to quit (true; a caller that wants the key sets false)
-  pub resized: bool;         // set when the window's size changes; the caller clears it
+  /// Whether the window fills the screen; F11 toggles it.
+  pub fullscreen: bool;
+  /// False once the window has been asked to quit.
+  pub running: bool;
+  /// Whether Escape asks to quit; true when opened. A caller that wants the key sets it false.
+  pub escapeQuits: bool;
+  /// Set when the window's size in pixels changes; the caller clears it.
+  pub resized: bool;
   lastTicks: u64;            // SDL's clock at the last frame, in nanoseconds
   pixelW: i32;               // its size in pixels when 'resized' was last set
   pixelH: i32;               // (or when it opened)
 
-  // Open a window for Vulkan to draw into: centered, three quarters of the
-  // display each way, resizable, 'title' in its title bar. Making it loads
-  // the Vulkan loader. Check 'isOpen': without a display, or without a
-  // Vulkan loader, it is not, and SDL's reason has gone to stderr.
+  /// Opens a window for Vulkan to draw into: centered, three quarters of the display each way,
+  /// resizable, with `title` in its title bar.
+  ///
+  /// Making it loads the Vulkan loader. Check [`Window.isOpen`]: without a display, or without a
+  /// Vulkan loader, it is not open, and SDL's reason has gone to stderr.
   pub fn openVulkan(title: &str) Window {
     openVulkanWith(title, 0u64)
   }
 
-  // 'openVulkan' with SDL window flags of the caller's added to the Vulkan
-  // one (sdl.WINDOW_...). A test run that must not show on anyone's screen
-  // passes 'sdl.WINDOW_HIDDEN | sdl.WINDOW_UTILITY': the window is made
-  // hidden and as a utility window, never shown and hidden after.
+  /// Opens a window as [`Window.openVulkan`] does, with SDL window flags of the caller's (`sdl.WINDOW_...`) added.
+  ///
+  /// A test run that must not show on anyone's screen passes `sdl.WINDOW_HIDDEN | sdl.WINDOW_UTILITY`:
+  /// the window is made hidden and as a utility window, and never shown.
   pub fn openVulkanWith(title: &str, flags: u64) Window {
     if !sdl.Init(sdl.INIT_VIDEO) {
       logSDLError("Failed to initialize SDL's video subsystem");
@@ -79,23 +97,22 @@ pub struct Window {
     Window(window, false, true, true, false, sdl.GetTicksNS(), w, h)
   }
 
-  // A window that did not open: 'isOpen' is false, and everything else does
-  // nothing (a headless run's, the frame package's)
+  /// Makes a window that did not open, for a headless run: [`Window.isOpen`] is false and everything else does nothing.
   pub fn unopened() Window {
     Window(null, false, false, true, false, 0u64, 0, 0)
   }
 
-  // Whether the window opened
+  /// Says whether the window opened.
   pub fn isOpen(self: &) bool {
     if !sdlWindow { return false; }
     true
   }
 
-  // SDL's window, for making a Vulkan surface of it (gpuwindow's 'createSurface')
+  /// Answers SDL's window, for making a Vulkan surface of it (`gpuwindow.createSurface`).
   pub fn sdlHandle(self: &) *sdl.Window { sdlWindow }
 
-  // Its size in pixels, as a rectangle at (0, 0): what a swapchain is
-  // sized by (it may be larger than 'windowSize' on a high-DPI display)
+  /// Answers the window's size in pixels, as a rectangle at (0, 0): what a swapchain is sized by.
+  /// It may be larger than [`Window.windowSize`] on a high-DPI display.
   pub fn size(self: &) IRect {
     var w = 0;
     var h = 0;
@@ -103,8 +120,8 @@ pub struct Window {
     IRect(0, 0, w, h)
   }
 
-  // Its size in the window's own units, as a rectangle at (0, 0): what the
-  // mouse's places and 'setSize' are in
+  /// Answers the window's size in its own units, as a rectangle at (0, 0): what the mouse's places
+  /// and [`Window.setSize`] are in.
   pub fn windowSize(self: &) IRect {
     var w = 0;
     var h = 0;
@@ -112,34 +129,34 @@ pub struct Window {
     IRect(0, 0, w, h)
   }
 
-  // Pixels per window unit (1 where the two are the same, 2 on a display
-  // drawing two pixels a unit): a mouse place times this is a pixel's
+  /// Answers the pixels per window unit: 1 where the two are the same, 2 on a display drawing two
+  /// pixels a unit. A mouse place times this is a pixel's.
   pub fn pixelDensity(self: &) f32 {
     if !self.isOpen() { return 1.; }
     sdl.GetWindowPixelDensity(sdlWindow)
   }
 
-  // Put 'title' in its title bar
+  /// Puts `title` in the window's title bar.
   pub fn setTitle(self: &uni, title: &str) {
     var ctitle = String.from(title);
     if self.isOpen() { sdl.SetWindowTitle(sdlWindow, ctitle.cstr()); }
   }
 
-  // Make the window 'w' by 'h' (in the window's units); a resize event
-  // follows
+  /// Makes the window `w` by `h` in the window's units; a resize event follows.
   pub fn setSize(self: &uni, w: i32, h: i32) {
     if self.isOpen() { sdl.SetWindowSize(sdlWindow, w, h); }
   }
 
-  // Shrink the window to the taskbar, or bring it back
+  /// Shrinks the window to the taskbar.
   pub fn minimize(self: &uni) {
     if self.isOpen() { sdl.MinimizeWindow(sdlWindow); }
   }
+  /// Brings the window back from the taskbar.
   pub fn restore(self: &uni) {
     if self.isOpen() { sdl.RestoreWindow(sdlWindow); }
   }
 
-  // Fill the screen, or go back to a window
+  /// Fills the screen when `on` is true, or goes back to a window.
   pub fn setFullscreen(self: &uni, on: bool) {
     fullscreen = on;
     if self.isOpen() {
@@ -147,8 +164,8 @@ pub struct Window {
     }
   }
 
-  // The seconds since the last call (or since 'openVulkan'), for moving
-  // things at a steady speed however fast frames come
+  /// Answers the seconds since the last call (or since the window opened), for moving things at a
+  /// steady speed however fast frames come.
   pub fn nextFrame(self: &uni) f32 {
     let now = sdl.GetTicksNS();
     let dt = f32.from(f64.from(now - lastTicks) / 1.0e9);
@@ -156,16 +173,15 @@ pub struct Window {
     dt
   }
 
-  // Take the next waiting event, handling it as every window does: a quit,
-  // or Escape (unless 'escapeQuits' is false), clears 'running'; F11 toggles
-  // fullscreen; a resize sets 'resized'. Answers None when no event was
-  // waiting. The caller sees every event, handled or not, each with SDL's
-  // timestamp in nanoseconds; the keyboard's, the mouse's (motion, buttons,
-  // the wheel) and the rest are the caller's to act on. A resize is a change
-  // in the window's size in pixels, 'size': SDL reports one after every
-  // change in the window's size (and alone when the window moves to a display
-  // of another density), and once more, unchanged, as the window is first
-  // shown, which is not a resize.
+  /// Takes the next waiting event and handles it as every window does, answering `None` when none was waiting.
+  ///
+  /// A quit, or Escape (unless [`Window.escapeQuits`] is false), clears [`Window.running`]; F11
+  /// toggles fullscreen; a resize sets [`Window.resized`]. The caller sees every event, handled or
+  /// not, each with SDL's timestamp in nanoseconds; the keyboard's, the mouse's (motion, buttons,
+  /// the wheel) and the rest are the caller's to act on. A resize is a change in the window's size in
+  /// pixels, [`Window.size`]: SDL reports one after every change in the window's size (and alone when the
+  /// window moves to a display of another density), and once more, unchanged, as the window is first
+  /// shown, which is not a resize.
   pub fn pollEvent(self: &uni) Option[sdl.Event] {
     let got = sdl.pollEvent();
     match &got {
@@ -201,7 +217,7 @@ pub struct Window {
     }
   }
 
-  // Handle every waiting event as 'pollEvent' does, and drop them
+  /// Handles every waiting event as [`Window.pollEvent`] does, and drops them.
   pub fn pollEvents(self: &uni) {
     while self.pollEvent() is Some {}
   }
@@ -213,8 +229,8 @@ pub struct Window {
   }
 }
 
-// The key (SDL's key code: sdl.K_...) an event pressed, or 0 if it is not
-// a key pressed (a key held down and repeating counts once)
+/// Answers the key (SDL's key code, `sdl.K_...`) an event pressed, or 0 if it is not a key pressed.
+/// A key held down and repeating counts once.
 pub fn keyDown(event: &sdl.Event) u32 {
   match event {
     case let Key(ke) {
@@ -229,8 +245,8 @@ fn vulkanFlags(flags: u64) u64 {
   sdl.WINDOW_VULKAN | flags
 }
 
-// Make SDL's window: centered, three quarters of the primary display each
-// way, resizable, with every pixel the display has, and with 'flags' for how
+// Make SDL's window: centered, three quarters of the primary display each way,
+// resizable, with every pixel the display has, and with 'flags' for how
 // it is drawn. Null, with SDL's reason on stderr, if it could not be made.
 fn createWindow(title: &str, flags: u64) *sdl.Window {
   var bounds = sdl.Rect(0, 0, 1024, 768);

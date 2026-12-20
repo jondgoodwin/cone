@@ -15,24 +15,45 @@
 // It also knows its volume, the point its volume balances about, its size and its length (what the
 // skin friction's Reynolds number needs), by the divergence theorem over its triangles.
 
+/// One cross-section of a lofted hull, at a place along its length.
+///
+/// Give [`Hull.loft`] a list of stations in order of increasing x, each with the same number of
+/// outline points.
 pub struct Station {
-  pub x: f32;                 // along the hull (bow at the larger x)
-  pub outline: List[Vec2];    // the section in the (z, y) plane: x = z across, y = height, counter-clockwise
+  /// Where along the hull the section is, in meters; the bow is at the larger x.
+  pub x: f32;
+  /// The section's closed outline, counter-clockwise in the (z, y) plane: a point's `x` is the distance across (z) and its `y` the height.
+  pub outline: List[Vec2];
 }
 
+/// A closed triangle mesh a body floats by, in the body's own coordinates.
+///
+/// Make one with [`Hull.box`], [`Hull.loft`], [`Hull.fromMesh`] or [`Hull.make`]. Its triangles
+/// are counter-clockwise seen from outside. It knows its volume, the point that volume balances
+/// about, and its size.
 pub struct Hull {
+  /// The mesh's corner positions.
   pub points: List[Vec3];
-  pub tris: List[u32];        // three indices a triangle, counter-clockwise from outside
-  pub volume: f32;            // m^3
-  pub centroid: Vec3;         // the centre of the volume
-  pub length: f32;            // the longest extent of its box, m
-  pub lowest: f32;            // the box's lowest and highest y
+  /// The triangles, three indices into `points` for each, counter-clockwise seen from outside.
+  pub tris: List[u32];
+  /// The volume the mesh encloses, in cubic meters.
+  pub volume: f32;
+  /// The centre of the enclosed volume.
+  pub centroid: Vec3;
+  /// The longest side of the mesh's bounding box, in meters.
+  pub length: f32;
+  /// The lowest y of the mesh.
+  pub lowest: f32;
+  /// The highest y of the mesh.
   pub highest: f32;
 
-  // The hull of a closed triangle mesh: positions 'p', triangles 'idx' (three each, outward). The
-  // volume is the sum over triangles of the signed volume of the tetrahedron it makes with the origin
-  // (a . (b x c) / 6): positive for outward windings. A mesh that comes out negative is wound
+  // The volume is the sum over triangles of the signed volume of the tetrahedron it makes with the
+  // origin (a . (b x c) / 6): positive for outward windings. A mesh that comes out negative is wound
   // inward, and is flipped.
+
+  /// Makes the hull of a closed triangle mesh from corner positions `p` and triangle indices `idx`, three to a triangle.
+  ///
+  /// A mesh wound inward is flipped, so the triangles of the result face outward.
   pub fn make(p: List[Vec3], idx: List[u32]) Hull {
     var v = 0.0;
     var cx = 0.0;
@@ -72,6 +93,9 @@ pub struct Hull {
     Hull(p, tris, f32.from(v), Vec3(f32.from(cx / vf), f32.from(cy / vf), f32.from(cz / vf)), longest, lo.y, hi.y)
   }
 
+  /// Makes the hull of the triangles of a `Mesh`, which must be closed.
+  ///
+  /// A mesh wound inward is flipped, as by [`Hull.make`].
   pub fn fromMesh(m: &Mesh) Hull {
     var p = List[Vec3].withCapacity(m.positions.len());
     var i = 0usize;
@@ -82,6 +106,7 @@ pub struct Hull {
     Hull.make(p, t)
   }
 
+  /// Makes a box hull centred on the origin, `half` being its half sizes along x, y and z.
   pub fn box(half: Vec3) Hull {
     var p = List[Vec3]();
     var z = -1.f;
@@ -107,8 +132,12 @@ pub struct Hull {
     Hull.make(p, t)
   }
 
-  // Loft the stations (in order of increasing x) into a closed hull: the sides between consecutive
-  // outlines, and a fan of triangles closing each end from the outline's centre
+  // The sides are between consecutive outlines, and a fan of triangles closes each end from the
+  // outline's centre.
+
+  /// Makes a closed hull through cross-sections, a boat, a barrel or a buoy.
+  ///
+  /// The `stations` must be in order of increasing x, each with the same number of outline points; the two ends are closed.
   pub fn loft(stations: &List[Station]) Hull {
     var p = List[Vec3]();
     var t = List[u32]();
@@ -171,6 +200,6 @@ pub struct Hull {
     Hull.make(p, t)
   }
 
-  // The points as a slice (for a collision hull)
+  /// The hull's corner points as an array view, for building a collision shape.
   pub fn pointArray(self: &) &Array[Vec3] { points.view() }
 }

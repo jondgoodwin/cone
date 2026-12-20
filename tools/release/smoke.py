@@ -31,12 +31,14 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
-import subprocess
 import sys
 import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _run import SHORT, run as run_limited  # noqa: E402
 
 IS_WINDOWS = os.name == "nt"
 
@@ -87,7 +89,7 @@ def sh(command: str | list[str], env: dict, cwd: Path, expect: str | None = None
     say(f"$ {shown}")
     if isinstance(command, str):
         command = ["cmd", "/c", command] if IS_WINDOWS else ["sh", "-c", command]
-    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=timeout)
+    result = run_limited(command, timeout, cwd=cwd, env=env, capture_output=True)
     out = (result.stdout + result.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
     for line in out.rstrip().splitlines()[-25:]:
         print(f"      {line}")
@@ -139,12 +141,12 @@ def run_smoke(kind: str, archive: Path, install_script: Path | None) -> None:
     prog.mkdir()
 
     if IS_WINDOWS:
-        found = subprocess.run("where python", shell=True, cwd=prog, env=env, capture_output=True)
+        found = run_limited("where python", SHORT, shell=True, cwd=prog, env=env, capture_output=True)
         if found.returncode == 0:
             raise Failure("a python is on the clean PATH: " + found.stdout.decode(errors="replace"))
         say("no python on PATH (confirmed); LIB, INCLUDE, CONEC, CONE_PACKAGES, CONE_DEPS, CONGO_HOME unset")
     else:
-        found = subprocess.run("command -v python3 >/dev/null", shell=True, env=env)
+        found = run_limited("command -v python3 >/dev/null", SHORT, shell=True, env=env)
         if found.returncode != 0:
             raise Failure("python3 is not installed in this environment: sudo apt install python3")
 

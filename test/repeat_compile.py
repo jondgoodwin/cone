@@ -21,12 +21,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "test" / "cases" / "ref" / "ref_flow_fields_apart.cone"
+sys.path.insert(0, str(REPO / "tools"))
+from _run import LONG, run as run_limited  # noqa: E402
 ERR = re.compile(r"Error (\d+):")
 
 
 def one(conec: str, i: int, tmp: str, src: Path = SRC):
-    r = subprocess.run([conec, "--checktree", "-o", str(Path(tmp) / f"o{i % 64}x{i}"), str(src)],
-                       capture_output=True, text=True, cwd=REPO)
+    r = run_limited([conec, "--checktree", "-o", str(Path(tmp) / f"o{i % 64}x{i}"), str(src)], LONG,
+                    capture_output=True, text=True, cwd=REPO)
     codes = ERR.findall(r.stdout + r.stderr)
     return i, len(codes), "1339" in codes
 

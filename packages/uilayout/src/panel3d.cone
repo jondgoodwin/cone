@@ -12,34 +12,46 @@
 // hover, press and drag work the same as on a screen overlay. The host presses and
 // releases buttons with the Ui's own pointerDown and pointerUp.
 
+/// Where a ray hit a panel.
 pub struct PanelHit {
-  pub t: f32;                // the distance along the ray, in multiples of its direction
-  pub x: f32;                // the pixel hit
+  /// The distance along the ray, in multiples of its direction.
+  pub t: f32;
+  /// The pixel hit, across.
+  pub x: f32;
+  /// The pixel hit, down.
   pub y: f32;
-  pub u: f32;                // the same as a fraction of the panel (0..1 across and down)
+  /// The hit as a fraction of the panel across (0 to 1).
+  pub u: f32;
+  /// The hit as a fraction of the panel down (0 to 1).
   pub v: f32;
 }
 
+/// A `Ui` shown on a rectangle in the world, with rays turned into pointer input.
 pub struct Panel3d {
+  /// The panel's `Ui`, laid out in pixels.
   pub ui: Ui;
+  /// Puts the panel's centre in the world; the panel faces local +z.
   pub xf: Transform3;
+  /// The panel's width in meters.
   pub widthMeters: f32;
+  /// The panel's height in meters, from the pixel shape.
   pub heightMeters: f32;
+  /// Whether a ray from behind also hits (default false).
   pub doubleSided: bool = false;
 
-  // A panel of w x h pixels, 'widthMeters' wide in the world
+  /// Makes a panel of `w` x `h` pixels, `widthMeters` wide in the world.
   pub fn make(w: f32, h: f32, widthMeters: f32, xf: Transform3) Panel3d {
     Panel3d(ui: Ui.make(w, h), xf: xf, widthMeters: widthMeters, heightMeters: widthMeters * h / w)
   }
 
-  // Where a pixel of the panel is in the world
+  /// Where a pixel of the panel is in the world.
   pub fn pixelToWorld(self: &, x: f32, y: f32) Vec3 {
     let lx = (x / ui.width - 0.5) * widthMeters;
     let ly = (0.5 - y / ui.height) * heightMeters;
     xf.transformPoint(Vec3(lx, ly, 0.))
   }
 
-  // The four corners in the world: top left, top right, bottom right, bottom left
+  /// The four corners in the world: top left, top right, bottom right, bottom left.
   pub fn corners(self: &) List[Vec3] {
     var c = List[Vec3]();
     c.push(pixelToWorld(0., 0.));
@@ -49,11 +61,12 @@ pub struct Panel3d {
     c
   }
 
-  // The panel's normal in the world (the side it faces)
+  /// The panel's normal in the world (the side it faces).
   pub fn normal(self: &) Vec3 {xf.rotation * Vec3(0., 0., 1.)}
 
-  // The pixel a ray hits, if it hits the panel (from the front, unless double sided, and
-  // within 'maxT' multiples of the ray's direction)
+  /// The pixel a ray hits, if it hits the panel.
+  ///
+  /// The ray must come from the front (unless `doubleSided`) and hit within `maxT` multiples of its direction.
   pub fn pick(self: &, ray: Ray3, maxT: f32) Option[PanelHit] {
     let inv = xf.inverse();
     let o = inv.transformPoint(ray.origin);
@@ -70,17 +83,18 @@ pub struct Panel3d {
     Some[PanelHit](PanelHit(t, u * ui.width, v * ui.height, u, v))
   }
 
-  // Points the Ui's pointer where the ray hits. Returns whether it hit; a miss moves the
-  // pointer off the panel (so hover ends)
-  pub fn pointerFromRay(self: &mut, ray: Ray3, maxT: f32) bool {
+  /// Points the Ui's pointer where the ray hits and returns whether it hit.
+  ///
+  /// A miss moves the pointer off the panel, so hover ends.
+  pub fn pointerFromRay(self: &uni, ray: Ray3, maxT: f32) bool {
     match pick(ray, maxT) {
       case let Some(h) {
-        pointerMove(&mut ui, h.x, h.y);
+        pointerMove(&uni ui, h.x, h.y);
         return true;
       }
       else {}
     }
-    pointerMove(&mut ui, -10000., -10000.);
+    pointerMove(&uni ui, -10000., -10000.);
     false
   }
 }

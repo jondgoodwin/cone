@@ -34,15 +34,25 @@
 // 'weight' (0 to 1) scales the whole correction, for a walk to fade it in
 // or out (airborne: 0).
 
+/// What a foot placement did.
 pub struct FootResult {
-  pub pelvisShift: f32;      // metres, up positive, as applied this call
-  pub groundL: f32;          // the ground's height (world y) under each foot
+  /// How far the pelvis moved this call, in metres, up positive.
+  pub pelvisShift: f32;
+  /// The ground's height (world y) under the left foot.
+  pub groundL: f32;
+  /// The ground's height (world y) under the right foot.
   pub groundR: f32;
-  pub soleL: f32;            // each sole's height (world y) after the correction
+  /// The left sole's height (world y) after the correction.
+  pub soleL: f32;
+  /// The right sole's height (world y) after the correction.
   pub soleR: f32;
-  pub normalL: Vec3;         // the ground normal used for each foot, world space
+  /// The ground normal used for the left foot, in world space.
+  pub normalL: Vec3;
+  /// The ground normal used for the right foot, in world space.
   pub normalR: Vec3;
-  pub reachedL: bool;        // the leg could reach its ankle's place
+  /// Whether the left leg could reach its ankle's place.
+  pub reachedL: bool;
+  /// Whether the right leg could reach its ankle's place.
   pub reachedR: bool;
 }
 
@@ -55,28 +65,43 @@ struct FootSample {
   fade: f32;         // 1 planted, towards 0 high in the air
 }
 
+/// Lifts and plants the feet of a humanoid on uneven ground, moves the pelvis to suit and tilts the soles to the ground.
+///
+/// The pose comes from an animation made for flat ground, whose feet are at height 0 in model space when planted. A `FootPlacer` corrects it for the ground the being really stands on, described by a height query `ground(x, z)` in world coordinates. Make one with [`FootPlacer.make`] and call [`FootPlacer.place`] each frame. Its only state is the smoothed pelvis.
 pub struct FootPlacer {
+  /// The being's height in metres.
   pub height: f32;
+  /// The foot's length in metres.
   pub footLength: f32;
+  /// The distance either side of a foot at which the ground is sampled to find its normal.
   pub sampleStep: f32;
+  /// The most the ground normal may lean from vertical, in radians.
   pub maxTilt: f32;
+  /// The most the pelvis may be lowered, in metres.
   pub maxDrop: f32;
+  /// The most the pelvis may be raised, in metres.
   pub maxRise: f32;
+  /// The height above its flat level, in metres, over which a lifted foot's correction fades out, so a kick or a high swing keeps the animation's motion.
   pub liftFade: f32;
+  /// How fast the pelvis settles, per second (exponential smoothing).
   pub pelvisRate: f32;
-  pub minInterior: f32;      // the knee's smallest interior angle
-  pub maxInterior: f32;      // and largest (pi: it may straighten)
-  pub pelvisOffset: f32;     // the smoothed pelvis move
+  /// The knee's smallest interior angle, in radians.
+  pub minInterior: f32;
+  /// The knee's largest interior angle, in radians (pi: it may straighten).
+  pub maxInterior: f32;
+  /// The smoothed pelvis move so far, in metres.
+  pub pelvisOffset: f32;
+  /// Whether a pelvis move has been made yet; until then the first call snaps rather than smooths.
   pub started: bool;
 
-  // A placer for a being 'height' metres tall: foot 0.152 H long (Drillis
-  // and Contini), tilt up to 35 degrees, the pelvis up to 0.15 H up and
-  // 0.30 H down, a pelvis that settles in about a fifth of a second
+  /// A placer for a being `height` metres tall.
+  ///
+  /// The foot is 0.152 of the height long, the ground normal may lean up to 35 degrees, the pelvis may rise up to 0.15 of the height and drop 0.30 of it, and it settles in about a fifth of a second.
   pub fn make(height: f32) FootPlacer {
     FootPlacer(height, 0.152 * height, 0.08, radians(35.), 0.30 * height, 0.15 * height, 0.5, 15., radians(10.), pi, 0., false)
   }
 
-  // Forget the smoothed pelvis (a teleport): the next call snaps
+  /// Forgets the smoothed pelvis, as after a teleport: the next call snaps.
   pub fn reset(self: &uni) { started = false; }
 
   fn sample(self: &, skel: &Skeleton, models: &List[Transform3], world: &Transform3, ground: &<fn(x: f32, z: f32) f32,
@@ -109,10 +134,9 @@ pub struct FootPlacer {
     FootSample(sole, g, n, g - flat, lift, 1. - smoothstep(0., liftFade, lift))
   }
 
-  // Plant the feet of the humanoid 'pose' (bonepose's bone and socket
-  // numbers), model placed in the world at 'world' (a position and a turn
-  // about y). 'models' is recomputed. Returns what was done. 'dt' is the
-  // step in seconds for the pelvis' smoothing (0 or less: no smoothing).
+  /// Plants the feet of the humanoid `pose` on the ground and returns what was done.
+  ///
+  /// `skel` and the bone and socket numbers are `bonepose`'s. The model is placed in the world at `world` (a position and a turn about y), and `ground` gives the ground's height at a world (x, z). `weight` (0 to 1) scales the whole correction, so a walk can fade it in or out (airborne: 0). `dt` is the step in seconds for the pelvis's smoothing (0 or less: no smoothing). The pelvis moves by the lowest of the two feet's offsets, the feet stay exactly planted, and each leg is solved by two-bone IK with the knee towards where the animation had it. `models` is recomputed.
   pub fn place(self: &uni, skel: &Skeleton, pose: &uni Pose, models: &uni List[Transform3], world: &Transform3,
       ground: &<fn(x: f32, z: f32) f32, weight: f32, dt: f32) FootResult {
     skel.modelTransforms(pose, models);
@@ -170,4 +194,5 @@ pub struct FootPlacer {
   }
 }
 
+/// The larger of two floats.
 pub fn fmaxf(a: f32, b: f32) f32 { if a > b { return a; } b }

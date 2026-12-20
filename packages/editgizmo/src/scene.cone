@@ -10,40 +10,63 @@
 // value the gesture began with and the one it ended on. A command is the same whether it was made by a gizmo
 // drag, by a number typed into an inspector or by a colour picker, so one stack undoes all of them in order.
 
+/// The kind of a [`SceneCmd`] that changes an object's transform.
 pub const CK_TRANSFORM = 1u32;
+/// The kind of a [`SceneCmd`] that changes one of an object's properties.
 pub const CK_PROP = 2u32;
+/// A kind for a selection change. The scene does not record selection (see [`EditScene.select`]), so it never makes one.
 pub const CK_SELECT = 3u32;
 
-// An edit, with what it was and what it became
+/// An edit, with what it was and what it became.
 pub struct SceneCmd {
+  /// What was edited: `CK_TRANSFORM` or `CK_PROP`.
   pub kind: u32;
-  pub object: u32;                  // the object's id
-  pub prop: u32;                    // CK_PROP: which property
-  pub t0: Transform3;               // CK_TRANSFORM: before and after
+  /// The edited object's id.
+  pub object: u32;
+  /// For `CK_PROP`, the index of the property.
+  pub prop: u32;
+  /// For `CK_TRANSFORM`, the transform before the edit.
+  pub t0: Transform3;
+  /// For `CK_TRANSFORM`, the transform after the edit.
   pub t1: Transform3;
-  pub v0: Vec4;                     // CK_PROP: before and after
+  /// For `CK_PROP`, the property before the edit.
+  pub v0: Vec4;
+  /// For `CK_PROP`, the property after the edit.
   pub v1: Vec4;
 }
 
+/// One thing in the scene: a name, a mesh, a transform and properties.
 pub struct EditObject {
+  /// The object's id, from 1. It never changes and is never reused.
   pub id: u32;
+  /// The object's name.
   pub name: String;
+  /// The index of its mesh in the scene's `meshes`, so copies share one.
   pub mesh: usize;
+  /// Where the object is.
   pub transform: Transform3;
+  /// Numbers the host gives meaning to (a colour is one, a roughness and a metalness another).
   pub props: List[Vec4];
+  /// Whether picking can hit the object.
   pub visible: bool = true;
 }
 
-// What History replays against (kept apart from the History so both can be borrowed at once)
+/// The meshes and objects that an undo changes, kept apart from the history so both can be borrowed at once.
 pub struct SceneCore {
+  /// The meshes, shared by the objects that name their index.
   pub meshes: List[PickMesh];
+  /// The objects, in the order they were added.
   pub objects: List[EditObject];
-  index: Dict[u32, usize];          // an object's id to its place in 'objects' (objects are only ever appended)
-  pub selected: u32 = 0u32;         // the selected object's id, 0 for none
+  // an object's id to its place in 'objects' (objects are only ever appended)
+  index: Dict[u32, usize];
+  /// The selected object's id, 0 for none.
+  pub selected: u32 = 0u32;
+  /// The id the next added object gets.
   pub nextId: u32 = 1u32;
-  pub version: u32 = 0u32;          // changes whenever anything does (a renderer or an inspector refreshes on it)
+  /// A count that changes whenever anything does, so a renderer or an inspector knows to refresh.
+  pub version: u32 = 0u32;
 
-  // The index of the object with this id, or objects.len()
+  /// The place in `objects` of the object with this id, or `objects.len()` when there is none.
   pub fn indexOf(self: &, id: u32) usize {
     match index.getCopy(&id) {
       case let Some(i) {i}
@@ -66,21 +89,25 @@ fn applySceneCmd(core: &mut SceneCore, c: &SceneCmd, undoing: bool) {
   core.version = core.version + 1u32;
 }
 
+/// The objects being edited, the selection, picking, and every edit undoable.
 pub struct EditScene {
+  /// The meshes, the objects and the selection.
   pub core: SceneCore;
+  /// The undo history of recorded edits.
   pub hist: History[SceneCmd];
 
+  /// An empty scene.
   pub fn make() EditScene {
     EditScene(SceneCore(List[PickMesh](), List[EditObject](), Dict[u32, usize]()), History[SceneCmd].make())
   }
 
-  // Adds a mesh to the table; answers its index
+  /// Adds a mesh to the scene's table and answers its index, to give to [`EditScene.addObject`].
   pub fn addMesh(self: &uni, m: PickMesh) usize {
     core.meshes.push(m);
     core.meshes.len() - 1usize
   }
 
-  // Adds an object; answers its id
+  /// Adds an object using the mesh at index `mesh`, and answers its id. Adding is not an undo step.
   pub fn addObject(self: &uni, name: &str, mesh: usize, t: Transform3, props: List[Vec4]) u32 {
     let id = core.nextId;
     core.nextId = id + 1u32;
@@ -90,24 +117,32 @@ pub struct EditScene {
     id
   }
 
+  /// The place of the object with this id in `core.objects`, or the object count when there is none.
   pub fn find(self: &, id: u32) usize {core.indexOf(id)}
+  /// Whether an object with this id exists.
   pub fn has(self: &, id: u32) bool {core.indexOf(id) < core.objects.len()}
 
+  /// The number of objects.
   pub fn objectCount(self: &) usize {core.objects.len()}
+  /// The object with this id. The id must exist (check with [`EditScene.has`]).
   pub fn object(self: &, id: u32) &EditObject {&core.objects[core.indexOf(id)]}
+  /// The transform of the object with this id. The id must exist.
   pub fn transformOf(self: &, id: u32) Transform3 {core.objects[core.indexOf(id)].transform}
+  /// Property `k` of the object with this id. The id and `k` must exist.
   pub fn propOf(self: &, id: u32, k: usize) Vec4 {*core.objects[core.indexOf(id)].props[k]}
 
   // ---- selection (not an undo step) ----
+  /// Selects the object with this id, or nothing for 0. Selection is not an undo step.
   pub fn select(self: &mut, id: u32) {
     core.selected = id;
     core.version = core.version + 1u32;
   }
+  /// The selected object's id, 0 for none.
   pub fn selected(self: &) u32 {core.selected}
 
   // ---- picking ----
 
-  // The id of the nearest object under the ray, or 0, with the distance along the ray in 'dist'
+  /// The id of the nearest visible object under the ray, or 0 for none, with the distance along the ray in `dist` (-1 for none).
   pub fn pick(self: &, ray: Ray3, dist: &uni f32) u32 {
     var best = 0u32;
     var bestT = 1000000000.f;
@@ -131,6 +166,7 @@ pub struct EditScene {
   }
 
   // ---- live edits (not recorded) and recorded ones ----
+  /// Sets an object's transform now, without recording it. Does nothing for an unknown id.
   pub fn setTransform(self: &mut, id: u32, t: Transform3) {
     let i = core.indexOf(id);
     if i < core.objects.len() {
@@ -139,6 +175,7 @@ pub struct EditScene {
     }
   }
 
+  /// Sets property `k` of an object now, without recording it. Does nothing for an unknown id or `k`.
   pub fn setProp(self: &mut, id: u32, k: usize, v: Vec4) {
     let i = core.indexOf(id);
     if i < core.objects.len() && k < core.objects[i].props.len() {
@@ -147,21 +184,26 @@ pub struct EditScene {
     }
   }
 
-  // Records a transform edit that has ALREADY been applied (before and after). Nothing is recorded when
-  // they are the same
+  /// Records a transform edit that has already been applied, as one undo step, from the transform it began with to the one it ended on.
+  /// Nothing is recorded when they are the same.
   pub fn commitTransform(self: &mut, id: u32, before: Transform3, after: Transform3) {
     if sameTransform(before, after) {return;}
     hist.push(SceneCmd(CK_TRANSFORM, id, 0u32, before, after, Vec4(0., 0., 0., 0.), Vec4(0., 0., 0., 0.)), CK_TRANSFORM);
   }
 
+  /// Records a property edit that has already been applied, as one undo step. Nothing is recorded when `before` and `after` are equal.
   pub fn commitProp(self: &mut, id: u32, k: usize, before: Vec4, after: Vec4) {
     if before.equals(after) {return;}
     hist.push(SceneCmd(CK_PROP, id, u32.from(k), Transform3.identity(), Transform3.identity(), before, after), CK_PROP);
   }
 
+  /// Whether there is an edit to undo.
   pub fn canUndo(self: &) bool {hist.canUndo()}
+  /// Whether there is an undone edit to redo. A new edit after an undo drops it.
   pub fn canRedo(self: &) bool {hist.canRedo()}
+  /// Undoes the latest recorded edit. Answers false when there is none.
   pub fn undo(self: &mut) bool {hist.undo(&mut core, &applySceneCmd)}
+  /// Redoes the edit last undone. Answers false when there is none.
   pub fn redo(self: &mut) bool {hist.redo(&mut core, &applySceneCmd)}
 }
 
@@ -172,7 +214,7 @@ fn sameTransform(a: Transform3, b: Transform3) bool {
 
 // ---- the outline of the selection ----
 
-// The world-space points (pairs) of an object's silhouette seen from 'eye'
+/// Appends the silhouette of the object with this id, seen from `eye`, to `out` as pairs of world-space points. Does nothing for an unknown id.
 pub fn outlineOf(scene: &EditScene, id: u32, eye: Vec3, out: &uni List[Vec3]) {
   let i = scene.core.indexOf(id);
   if i >= scene.core.objects.len() {return;}
@@ -188,7 +230,7 @@ pub fn outlineOf(scene: &EditScene, id: u32, eye: Vec3, out: &uni List[Vec3]) {
   }
 }
 
-// Draws pairs of world points as lines
+/// Draws pairs of world points (as made by [`outlineOf`]) into `out` as lines of the given colour and thickness in pixels.
 pub fn drawSegments(view: &GizmoView, pts: &List[Vec3], color: u32, thick: f32, out: &uni DrawList) {
   var k = 0usize;
   while k + 1usize < pts.len() {
