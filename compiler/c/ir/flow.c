@@ -2890,9 +2890,10 @@ static int flowGatePlaceLent(INode *place) {
 // others may share, of a type some 'var' global reaches: the global may be another way to
 // that owner, and the callee may store over it by the global's name, freeing what it was
 // lent. No other argument shows it, so the call itself has the function walked
-void flowGateGlobalOwner(FlowState *fstate, Nodes *args) {
-    if (reshapeGlobalCount() == 0)
-        return;
+void flowGateGlobalOwner(FlowState *fstate, FnCallNode *call) {
+    Nodes *args = call->args;
+    INode *callee = isNameUseNode(call->objfn) ? ((NameUseNode *)call->objfn)->dclnode : NULL;
+    FnDclNode *calleefn = callee && callee->tag == FnDclTag ? (FnDclNode *)callee : NULL;
     INode **argsp;
     uint32_t cnt;
     for (nodesFor(args, cnt, argsp)) {
@@ -2919,7 +2920,8 @@ void flowGateGlobalOwner(FlowState *fstate, Nodes *args) {
                 if ((type->tag == RefTag || type->tag == ArrayRefTag || type->tag == VirtRefTag)
                         && !flowGateIsBorrowRef(type)
                         && (permGetFlags(((RefNode *)type)->perm) & MayAliasWrite)
-                        && reshapeMutGlobalsReach(reshapeOwnerCont(type))) {
+                        && (reshapeMutGlobalsReach(reshapeOwnerCont(type))
+                            || (calleefn && shapeCallRunsRecord(calleefn, reshapeOwnerCont(type))))) {
                     fstate->gate |= FlowGateShape;
                     return;
                 }

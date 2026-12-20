@@ -1191,6 +1191,11 @@ int shapeRecordKeyKnown(INode *cont) {
     return 0;
 }
 
+// Did any include file record a reshape through a global?
+static int shapeRecordKeysAny(void) {
+    return rkUsed != 0;
+}
+
 // What 'fn' runs through visible bodies (row 1243): the '@reshapes' keys of every include-file
 // function it runs, and whether it also runs code that is not read (SiHeldWalk.opaque). Memoised by
 // function once its bodies are all read
@@ -1301,6 +1306,13 @@ static int siGlobalsReach(FnDclNode *fn, INode *cont, int *pending) {
     if (reshapeGlobalsReach(cont))
         return 1;
     return shapeRecordKeyKnown(cont) && siRunsRecordKey(fn, cont, pending);
+}
+
+// Could a call of 'fn' run a function an include file records a reshape of 'cont' for (a library's
+// private global, which this compile cannot see). A body not checked yet: yes, an extra walk is safe
+int shapeCallRunsRecord(FnDclNode *fn, INode *cont) {
+    int pending = 0;
+    return shapeRecordKeyKnown(cont) && (siRunsRecordKey(fn, cont, &pending) || pending);
 }
 
 int reshapeGlobalsReachFor(FnDclNode *fn, INode *cont) {
@@ -3634,6 +3646,36 @@ static int skHeld(FnDclNode *fn, StructNode *impl, char *why, size_t size, int f
     return final ? ShapeKeepsNo : ShapeKeepsPending;
 }
 
+// A global of a library is reachable from every function, as a global of this compile is (skReached),
+// but it is known only by what an include file records ('@reshapes'). Does 'fn' run, through visible
+// bodies, a function that records the reshape of a type through such a global? *key is the first.
+// A body not read yet leaves it unsettled: *pending is set and the answer is no
+static int skRecordedKey(FnDclNode *fn, const char **key, int *pending) {
+    if (!shapeRecordKeysAny())
+        return 0;
+    SiRunsMemo *m = siRunsMemoOf(fn);
+    if (m == NULL) {
+        *pending = 1;
+        return 0;
+    }
+    if (m->nkeys == 0)
+        return 0;
+    *key = m->keys[0];
+    return 1;
+}
+
+static void skSayKey(FnDclNode *fn, StructNode *impl, const char *key, char *buf, size_t size) {
+    char who[200];
+    if (impl && closureOfStruct((INode *)impl))
+        snprintf(who, sizeof(who), "this closure");
+    else if (impl)
+        snprintf(who, sizeof(who), "%s's `%s`", &impl->namesym->namestr, &fn->namesym->namestr);
+    else
+        snprintf(who, sizeof(who), "the function `%s`", &fn->namesym->namestr);
+    snprintf(buf, size, "%s runs a function of a package whose include file records that it reshapes `%s` storage through a global of that package, which could be a collection the caller holds a borrow into",
+        who, key);
+}
+
 // One function or method: does it reshape nothing its parameters (and what it holds)
 // reach by a shared mutable path, and run no unread code through what it holds (skHeld)?
 // 'impl' is the struct it is a method of, else NULL.
@@ -3684,6 +3726,12 @@ static int skMethod(FnDclNode *meth, StructNode *impl, char *why, size_t size, i
         }
         if (answer == SiPending)
             pending = 1;
+    }
+    const char *recorded;
+    if (skRecordedKey(meth, &recorded, &pending)) {
+        if (why)
+            skSayKey(meth, impl, recorded, why, size);
+        return ShapeKeepsNo;
     }
     if (pending && final) {
         if (why)
@@ -3782,6 +3830,13 @@ static int skDeathAsk(ShapeDeath *death, void *vc) {
         }
         if (answer == SiPending)
             pending = 1;
+    }
+    const char *recorded;
+    if (skRecordedKey(fn, &recorded, &pending)) {
+        if (d->why)
+            skSayKey(fn, d->impl, recorded, d->why, d->size);
+        d->answer = ShapeKeepsNo;
+        return 1;
     }
     if (pending) {
         d->answer = d->final ? ShapeKeepsNo : ShapeKeepsPending;
