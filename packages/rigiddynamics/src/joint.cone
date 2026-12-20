@@ -29,79 +29,135 @@
 // the body's own frame (centre of mass origin); at creation the two frames
 // coincide, which is angle 0 and offset 0 for the limits.
 
+/// The kind of a ball-and-socket joint, which keeps one point of each body together and leaves the turning free.
 pub const JointPoint = 0;
+/// The kind of a joint that holds two bodies in the pose they have.
 pub const JointFixed = 1;
+/// The kind of a hinge, which turns about one axis, with optional limits and a motor.
 pub const JointHinge = 2;
+/// The kind of a slider, which slides along one axis without turning, with optional limits and a motor.
 pub const JointSlider = 3;
+/// The kind of a distance joint: a rod, a rope or a spring between two points.
 pub const JointDistance = 4;
+/// The kind of a cone-twist joint, a ball joint with a limit on the swing and the twist, as a ragdoll's shoulder has.
 pub const JointConeTwist = 5;
 
+/// A joint between two bodies, held in the world's joint pool and named outside by a [`JointId`].
+///
+/// Make one with the `World.add...` methods, such as [`World.addHinge`], and change it with the `World.set...` methods. The fields are what those methods set.
+///
+/// A joint's frame on each body is a rotation (`fa`, `fb`) and an anchor (`la`, `lb`) in the body's own frame; when the joint is made the two frames coincide, which is angle 0 and offset 0 for the limits.
 pub struct Joint {
+  /// Which kind of joint this is: one of the `Joint...` constants such as [`JointHinge`].
   pub kind: i32;
+  /// The cell of the first body.
   pub a: u32;
+  /// The cell of the second body.
   pub b: u32;
-  pub collide: bool;           // may the two bodies collide with each other?
-  pub la: Vec3;                // anchor on each body, in its centre-of-mass frame
+  /// Whether the two bodies may collide with each other; false by default, see [`World.setJointCollide`].
+  pub collide: bool;
+  /// The anchor on the first body, in its centre-of-mass frame.
+  pub la: Vec3;
+  /// The anchor on the second body, in its centre-of-mass frame.
   pub lb: Vec3;
-  pub fa: Quat;                // joint frame on each body (x is the hinge, slide or twist axis)
+  /// The joint's frame on the first body, whose x axis is the hinge, slide or twist axis.
+  pub fa: Quat;
+  /// The joint's frame on the second body.
   pub fb: Quat;
   // limits: hinge angle, slider offset, or distance range
+  /// Whether the limits are on: the hinge angle, the slider offset or the distance range.
   pub limitOn: bool;
+  /// The lower limit: radians for a hinge, metres for a slider or a distance.
   pub lower: f32;
+  /// The upper limit: radians for a hinge, metres for a slider or a distance.
   pub upper: f32;
   // motor
+  /// Whether the motor of a hinge or slider is on.
   pub motorOn: bool;
-  pub motorSpeed: f32;         // rad/s or m/s
-  pub motorMax: f32;           // N m or N
+  /// The speed the motor drives to, in radians or metres per second.
+  pub motorSpeed: f32;
+  /// The largest torque or force the motor may use, in N m or N.
+  pub motorMax: f32;
   // distance
+  /// The rest length of a distance joint, in metres.
   pub length: f32;
-  pub hertz: f32;              // 0: rigid
+  /// The stiffness of a distance joint's spring, in hertz; 0 is rigid.
+  pub hertz: f32;
+  /// The damping ratio of a distance joint's spring.
   pub damping: f32;
   // cone-twist
+  /// The widest swing of a cone-twist joint, in radians from the twist axis.
   pub coneAngle: f32;
+  /// The lower twist limit of a cone-twist joint, in radians.
   pub twistLo: f32;
+  /// The upper twist limit of a cone-twist joint, in radians.
   pub twistHi: f32;
   // accumulated impulses (per sub-step)
-  pub impPoint: Vec3;          // linear: the point block, or a slider's two perpendicular rows
-  pub impAng: Vec3;            // angular: the orientation block, or a hinge's two alignment rows
+  /// The linear impulse accumulated over the sub-steps: the point block, or a slider's two perpendicular rows.
+  pub impPoint: Vec3;
+  /// The angular impulse accumulated over the sub-steps: the orientation block, or a hinge's two alignment rows.
+  pub impAng: Vec3;
+  /// The impulse accumulated at the lower limit.
   pub impLo: f32;
+  /// The impulse accumulated at the upper limit.
   pub impHi: f32;
+  /// The impulse accumulated by the motor.
   pub impMotor: f32;
+  /// The impulse accumulated along a distance joint.
   pub impDist: f32;
+  /// The impulse accumulated at the swing limit.
   pub impSwing: f32;
+  /// The impulse accumulated at the lower twist limit.
   pub impTwistLo: f32;
+  /// The impulse accumulated at the upper twist limit.
   pub impTwistHi: f32;
   // angular drive (point, hinge and cone-twist joints): a stiff spring of the joint's relative rotation to
   // 'driveTarget', its torque held to 'driveMax'; see solveDrive
+  /// Whether the angular drive of a point, hinge or cone-twist joint is on.
   pub driveOn: bool;
-  pub driveTarget: Quat;       // B's joint frame in A's the drive holds (identity: the pose the joint was made in)
-  pub driveHertz: f32;         // the spring's stiffness, N m per radian (named for its first form, a frequency)
-  pub driveDamping: f32;       // its damping, N m s per radian
-  pub driveMax: f32;           // N m
+  /// The rotation of the second body's joint frame in the first's that the drive holds; the identity is the pose the joint was made in.
+  pub driveTarget: Quat;
+  /// The drive's stiffness, in N m per radian (the name is from its first form, a frequency).
+  pub driveHertz: f32;
+  /// The drive's damping, in N m s per radian.
+  pub driveDamping: f32;
+  /// The largest torque the drive may use, in N m.
+  pub driveMax: f32;
+  /// The impulse accumulated by the drive.
   pub impDrive: Vec3;
   // elliptical swing limit (cone-twist): the swing, the deflection of B's twist axis from A's, is held inside the
   // ellipse (u / a)^2 + (v / b)^2 <= 1, u and v the swing's components along 'ellU' and 'ellV' (directions in A's
   // body frame, perpendicular to the twist axis), a the quarter-axis 'ellFlex' for u > 0 and 'ellExt' for u < 0, b
   // 'ellAbd' for v > 0 and 'ellAdd' for v < 0. Jolt's SwingTwistConstraint has the same four half-axes.
+  /// Whether the swing range of a cone-twist joint is an ellipse and not a round cone.
   pub ellOn: bool;
+  /// The first axis of the swing ellipse, in the first body's frame, across the twist axis.
   pub ellU: Vec3;
+  /// The second axis of the swing ellipse, in the first body's frame, across the twist axis and `ellU`.
   pub ellV: Vec3;
+  /// The quarter-axis of the swing ellipse towards `ellU`, in radians.
   pub ellFlex: f32;
+  /// The quarter-axis of the swing ellipse away from `ellU`, in radians.
   pub ellExt: f32;
+  /// The quarter-axis of the swing ellipse towards `ellV`, in radians.
   pub ellAbd: f32;
+  /// The quarter-axis of the swing ellipse away from `ellV`, in radians.
   pub ellAdd: f32;
-  pub impEll: f32;             // its accumulated impulse, about 'ellDir' (the axis it last acted about)
+  /// The impulse accumulated at the elliptical swing limit.
+  pub impEll: f32;
+  /// The axis the elliptical swing limit last acted about.
   pub ellDir: Vec3;
   // breaking: the joint is removed when the force it carries passes 'breakForce' (N) or the torque it carries passes
   // 'breakTorque' (N m); negative: never. See World.setJointBreak
+  /// The force, in newtons, that breaks the joint when it carries more; negative never breaks it by force.
   pub breakForce: f32 = -1.;
+  /// The torque, in N m, that breaks the joint when it carries more; negative never breaks it by torque.
   pub breakTorque: f32 = -1.;
 }
 
-// What a joint carried in a sub-step of time h: (force N, torque N m), from the accumulated impulses of the sub-step.
-// The linear rows are the point block, a slider's perpendicular rows, a rod's pull and the limits' pushes; the
-// angular rows are the orientation block, a hinge's alignment rows, the swing and twist limits. A motor's or drive's
-// impulse is the joint's own effort and is left out.
+/// Returns the force in newtons and the torque in N m that the joint `j` carried in a sub-step of `h` seconds.
+///
+/// The linear rows count as force and the angular rows as torque; the effort of a motor or a drive is not counted.
 pub fn jointLoadOf(j: &Joint, h: f32) (f32, f32) {
   let f = j.impPoint.length() + j.impDist.abs() + j.impLo.abs() + j.impHi.abs();
   let t = j.impAng.length() + j.impSwing.abs() + j.impTwistLo.abs() + j.impTwistHi.abs() + j.impEll.abs();
@@ -109,27 +165,40 @@ pub fn jointLoadOf(j: &Joint, h: f32) (f32, f32) {
   (f / h, t / h)
 }
 
+/// Returns a joint of the given kind between the body cells `a` and `b`, with default frames, limits and no motor or drive.
 pub fn blankJoint(kind: i32, a: u32, b: u32) Joint {
   Joint(kind, a, b, false, zero3(), zero3(), Quat.identity(), Quat.identity(), false, 0., 0., false, 0., 0.,
     0., 0., 0., 0.7853982, -0.7853982, 0.7853982, zero3(), zero3(), 0., 0., 0., 0., 0., 0., 0.,
     false, Quat.identity(), 0., 1., 0., zero3(), false, zero3(), zero3(), 0., 0., 0., 0., 0., zero3())
 }
 
-// The joint's geometry at this moment
+/// A joint's geometry at this moment: its bodies' masses and inertias, the arms to its anchors and its frames in the world.
 pub struct JState {
+  /// The cell of the first body.
   pub ia: usize;
+  /// The cell of the second body.
   pub ib: usize;
+  /// The inverse mass of the first body.
   pub mA: f32;
+  /// The inverse mass of the second body.
   pub mB: f32;
+  /// The inverse inertia of the first body, in the world.
   pub iA: Mat3;
+  /// The inverse inertia of the second body, in the world.
   pub iB: Mat3;
-  pub rA: Vec3;      // world arms from the centres of mass to the anchors
+  /// The arm from the first body's centre of mass to its anchor, in the world.
+  pub rA: Vec3;
+  /// The arm from the second body's centre of mass to its anchor, in the world.
   pub rB: Vec3;
-  pub d: Vec3;       // from A's anchor to B's
-  pub fa: Quat;      // the joint frames in the world
+  /// The vector from the first anchor to the second.
+  pub d: Vec3;
+  /// The joint's frame on the first body, in the world.
+  pub fa: Quat;
+  /// The joint's frame on the second body, in the world.
   pub fb: Quat;
 }
 
+/// Returns the joint `j`'s geometry in the world `w` as it is now.
 pub fn jointState(w: &World, j: &Joint) JState {
   let bA = w.bodies.borrowAt(u32.from(usize.from(j.a))).unwrap();
   let bB = w.bodies.borrowAt(u32.from(usize.from(j.b))).unwrap();
@@ -139,15 +208,19 @@ pub fn jointState(w: &World, j: &Joint) JState {
     (bB.pos + rB) - (bA.pos + rA), (bA.rot * j.fa).normalize(), (bB.rot * j.fb).normalize())
 }
 
-// How a row is softened this pass
+/// How a solver row is softened in one pass.
 pub struct RowBias {
+  /// The bias velocity of the row.
   pub bias: f32;
+  /// The factor the row's effective mass is scaled by.
   pub massScale: f32;
+  /// The factor by which the row's accumulated impulse leaks.
   pub impulseScale: f32;
 }
 
-// A one-sided row at a limit with 'c' of room (negative: past it): inside the
-// room the row only stops the motion that would use it up in a sub-step
+/// Returns how to soften a one-sided limit row that has `c` of room, negative when it is past the limit.
+///
+/// Inside the room the row only stops the motion that would use the room up in one sub-step.
 pub fn limitRow(c: f32, useBias: bool, soft: Softness, invH: f32) RowBias {
   if c > 0. { return RowBias(c * invH, 1., 0.); }
   if useBias { return RowBias(soft.biasRate * c, soft.massScale, soft.impulseScale); }
@@ -218,13 +291,13 @@ fn twistOf(q: Quat) f32 {
 // The relative rotation of B's joint frame in A's
 fn relRot(s: &JState) Quat { (s.fa.conjugate() * s.fb).normalize() }
 
-// The hinge angle of a hinge joint, radians (0 where it was made)
+/// Returns the angle of the hinge joint `j`, in radians; 0 is where it was made.
 pub fn hingeAngle(w: &World, j: &Joint) f32 {
   let s = jointState(w, &*j);
   twistOf(relRot(&s))
 }
 
-// The slide of a slider joint, metres (0 where it was made)
+/// Returns the slide of the slider joint `j`, in metres; 0 is where it was made.
 pub fn sliderOffset(w: &World, j: &Joint) f32 {
   let s = jointState(w, &*j);
   s.d.dot(s.fa * Vec3(1., 0., 0.))
@@ -233,6 +306,7 @@ pub fn sliderOffset(w: &World, j: &Joint) f32 {
 // ---------------------------------------------------------------------------
 // Warm start
 
+/// Applies the impulses the joint `ji` kept from the last sub-step to its two bodies.
 pub fn warmStartJoint(w: &mut World, ji: usize) {
   let j = w.joints.borrowMutAt(u32.from(ji)).unwrap();
   let s = jointState(w, &*j);
@@ -270,7 +344,7 @@ pub fn warmStartJoint(w: &mut World, ji: usize) {
 // Solve
 
 // The 3x3 point block: the anchors together
-fn solvePointBlock(w: &mut World, ji: usize, s: &JState, useBias: bool, soft: Softness) {
+fn solvePointBlock(w: &uni World, ji: usize, s: &JState, useBias: bool, soft: Softness) {
   let j = w.joints.borrowMutAt(u32.from(ji)).unwrap();
   let bA = w.bodies.borrowAt(u32.from(s.ia)).unwrap();
   let bB = w.bodies.borrowAt(u32.from(s.ib)).unwrap();
@@ -285,7 +359,7 @@ fn solvePointBlock(w: &mut World, ji: usize, s: &JState, useBias: bool, soft: So
 }
 
 // The 3x3 orientation block: B's joint frame turned to A's
-fn solveOrientationBlock(w: &mut World, ji: usize, s: &JState, useBias: bool, soft: Softness) {
+fn solveOrientationBlock(w: &uni World, ji: usize, s: &JState, useBias: bool, soft: Softness) {
   let j = w.joints.borrowMutAt(u32.from(ji)).unwrap();
   let q0 = relRot(s);
   let sg = if q0.w < 0. { -1.f } else { 1. };
@@ -307,7 +381,7 @@ fn solveOrientationBlock(w: &mut World, ji: usize, s: &JState, useBias: bool, so
 // resolved together with what loads it and does not need to be stable alone; a drive whose torque is not
 // enough yields, as a muscle does. (Jolt's SwingTwistConstraint and Box2D v3's joint motors are the same
 // idea; the soft form is Catto's, Solver2D 2024.)
-fn solveDrive(w: &mut World, ji: usize, s: &JState, h: f32) {
+fn solveDrive(w: &uni World, ji: usize, s: &JState, h: f32) {
   let j = w.joints.borrowMutAt(u32.from(ji)).unwrap();
   let q0 = (relRot(s) * j.driveTarget.conjugate()).normalize();
   let sg = if q0.w < 0. { -1.f } else { 1. };
@@ -514,7 +588,7 @@ fn solveEllipse(w: &mut World, ji: usize, s: &JState, xa: Vec3, xb: Vec3, useBia
   j.ellDir = axis;
 }
 
-fn solveConeTwist(w: &mut World, ji: usize, s: &JState, useBias: bool, soft: Softness, invH: f32) {
+fn solveConeTwist(w: &uni World, ji: usize, s: &JState, useBias: bool, soft: Softness, invH: f32) {
   let j = w.joints.borrowMutAt(u32.from(ji)).unwrap();
   // swing: the angle between the two x axes may not pass the cone
   let xa = s.fa * Vec3(1., 0., 0.);
@@ -549,9 +623,13 @@ fn solveConeTwist(w: &mut World, ji: usize, s: &JState, useBias: bool, soft: Sof
   j.impTwistHi = newHi;
 }
 
-pub fn solveJoint(w: &mut World, ji: usize, useBias: bool, invH: f32, h: f32, soft: Softness) {
+/// Makes one solver pass over the joint `ji` of the world's pool.
+///
+/// `useBias` is true in the main solve and false in the relax pass, `invH` is one over the sub-step's time `h`, and `soft` softens the joint's rows.
+pub fn solveJoint(w: &uni World, ji: usize, useBias: bool, invH: f32, h: f32, soft: Softness) {
   let kind = w.joints.borrowMutAt(u32.from(ji)).unwrap().kind;
-  let s = jointState(w, w.joints.borrowMutAt(u32.from(ji)).unwrap());
+  let jr = w.joints.borrowMutAt(u32.from(ji)).unwrap();
+  let s = jointState(w, jr);
   if w.joints.borrowMutAt(u32.from(ji)).unwrap().driveOn && kind != JointFixed && kind != JointSlider && kind != JointDistance {
     solveDrive(w, ji, &s, h);
   }

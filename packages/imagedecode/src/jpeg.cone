@@ -47,14 +47,19 @@ let zigzag: Array[u8, 80] = [0u8, 1u8, 8u8, 16u8, 9u8, 2u8, 3u8, 10u8, 17u8, 24u
 
 // A Huffman table ready to decode
 struct JHuff is Default {
+  /// Lookup by the next 9 bits: length * 256 + symbol, 0 if the code is longer
   pub look: List[u16];     // 512 entries by the next 9 bits: length * 256 + symbol, 0 if longer
+  /// The largest code of each length 1 to 16 (-1 for none)
   pub maxcode: List[i32];  // the largest code of each length 1 to 16 (-1 for none), 17 entries
+  /// Index of the first symbol of a length minus its first code
   pub valoff: List[i32];   // index of the first symbol of a length minus its first code
+  /// The symbols, in code order
   pub vals: List[u8];
+  /// Whether the file defined this table
   pub present: bool;
 
-  // From the DHT counts of codes of each length and the symbols. false if the
-  // counts cannot be a prefix code.
+  /// From the DHT counts of codes of each length and the symbols. false if the
+  /// counts cannot be a prefix code.
   pub fn build(self: &uni, counts: &Array[u8], symbols: &Array[u8]) bool {
     look.clear();
     maxcode.clear();
@@ -106,15 +111,21 @@ struct JHuff is Default {
 // past it, and past the end of the file, it supplies zero bits and counts
 // them.
 struct JBits {
+  /// Byte position of the next byte to read
   pub pos: usize;
+  /// The next bits, at the top
   pub acc: u64;        // the next bits at the top
+  /// How many bits `acc` holds
   pub n: u32;          // how many bits it holds
+  /// The marker found that ended the data (0 for none)
   pub marker: u32;     // the marker found (0 none)
+  /// Zero bytes supplied past the data
   pub fake: u32;       // zero bytes supplied past the data
+  /// Whether the data ran out before it should have
   pub bad: bool;
 }
 
-fn jFill(b: &mut JBits, d: &Array[u8]) {
+fn jFill(b: &uni JBits, d: &Array[u8]) {
   while b.n <= 56u32 {
     var byte = 0u64;
     if b.marker == 0u32 && b.pos < d.len {
@@ -146,7 +157,7 @@ fn jFill(b: &mut JBits, d: &Array[u8]) {
 }
 
 // n (0 to 16) bits
-fn jGet(b: &mut JBits, d: &Array[u8], n: u32) i32 {
+fn jGet(b: &uni JBits, d: &Array[u8], n: u32) i32 {
   if n == 0u32 { return 0i32; }
   if b.n < n { jFill(b, d); }
   let v = i32.from(b.acc >> u64.from(64u32 - n));
@@ -164,7 +175,7 @@ fn jBit(b: &uni JBits, d: &Array[u8]) i32 {
 }
 
 // The next Huffman symbol, or -1 on a code that is not in the table
-fn jDecode(b: &mut JBits, d: &Array[u8], h: &JHuff) i32 {
+fn jDecode(b: &uni JBits, d: &Array[u8], h: &JHuff) i32 {
   if b.n < 16u32 { jFill(b, d); }
   let e = *h.look[usize.from(b.acc >> 55u64)];
   if e != 0u16 {
@@ -198,26 +209,44 @@ fn jExtend(v: i32, s: i32) i32 {
 
 // One component of the frame
 struct JComp {
+  /// The component's id from the frame header
   pub id: u8;
+  /// Horizontal sampling factor
   pub h: usize;
+  /// Vertical sampling factor
   pub v: usize;
+  /// Index of its quantisation table
   pub tq: usize;
+  /// Blocks per row, padded to a whole MCU
   pub bw: usize;        // blocks per row, padded to a whole MCU
+  /// Block rows, padded
   pub bh: usize;        // block rows, padded
+  /// The component's own width in samples (not padded)
   pub w: usize;         // the component's own width in samples (not padded)
+  /// The component's own height in samples
   pub hgt: usize;       // and height
+  /// The decoded coefficients: `bw * bh` blocks of 64, in natural order
   pub coefs: List[i16]; // bw * bh blocks of 64, natural order
+  /// The samples after the inverse DCT, `bw * 8` wide
   pub plane: List[u8];  // samples after the inverse DCT: bw * 8 wide
 }
 
 struct JFrame {
+  /// Picture width in pixels
   pub width: usize;
+  /// Picture height in pixels
   pub height: usize;
+  /// Whether the frame is progressive
   pub progressive: bool;
+  /// The components, in frame order
   pub comps: List[JComp];
+  /// The largest horizontal sampling factor
   pub hmax: usize;
+  /// The largest vertical sampling factor
   pub vmax: usize;
+  /// MCUs across
   pub mcusX: usize;
+  /// MCU rows
   pub mcusY: usize;
 }
 
@@ -230,7 +259,7 @@ fn be16u(d: &Array[u8], at: usize) usize { usize.from(d[at]) * 256usize + usize.
 // ---- the decode of one block ----
 
 // A baseline block (T.81 F.2.2): DC difference, then the AC run/size pairs
-fn blockBaseline(d: &Array[u8], b: &mut JBits, dc: &JHuff, ac: &JHuff, pred: &mut i32, c: &mut Array[i16], off: usize) bool {
+fn blockBaseline(d: &Array[u8], b: &uni JBits, dc: &JHuff, ac: &JHuff, pred: &uni i32, c: &mut Array[i16], off: usize) bool {
   let t = jDecode(b, d, dc);
   if t < 0i32 || t > 15i32 { return false; }
   let diff = if t == 0i32 {0i32} else {jExtend(jGet(b, d, u32.from(t)), t)};
@@ -257,7 +286,7 @@ fn blockBaseline(d: &Array[u8], b: &mut JBits, dc: &JHuff, ac: &JHuff, pred: &mu
 }
 
 // Progressive DC first (G.1.2.1): the difference, shifted up by Al
-fn blockDcFirst(d: &Array[u8], b: &mut JBits, dc: &JHuff, pred: &mut i32, c: &mut Array[i16], off: usize, al: i32) bool {
+fn blockDcFirst(d: &Array[u8], b: &uni JBits, dc: &JHuff, pred: &uni i32, c: &mut Array[i16], off: usize, al: i32) bool {
   let t = jDecode(b, d, dc);
   if t < 0i32 || t > 15i32 { return false; }
   let diff = if t == 0i32 {0i32} else {jExtend(jGet(b, d, u32.from(t)), t)};
@@ -371,17 +400,29 @@ fn blockAcRefine(d: &Array[u8], b: &uni JBits, ac: &JHuff, c: &uni Array[i16], o
 
 // The decoder's state across markers
 struct JState {
+  /// The frame header's contents
   pub frame: JFrame;
+  /// Four quantisation tables of 64, in natural order
   pub quant: List[i32];         // 4 tables of 64, natural order
+  /// Which of them the file defined
   pub hasQuant: List[bool];
+  /// The four DC Huffman tables
   pub dc: List[JHuff];          // 4
+  /// The four AC Huffman tables
   pub ac: List[JHuff];
+  /// The restart interval, in MCUs (0 for none)
   pub restart: usize;
+  /// Whether an Adobe marker was seen
   pub adobe: bool;
+  /// Its colour transform byte
   pub adobeTransform: u8;
+  /// Whether a JFIF marker was seen
   pub jfif: bool;
+  /// The Exif orientation, 1 to 8 (1 when none)
   pub orientation: i32;
+  /// Whether a frame header was seen
   pub sawFrame: bool;
+  /// How many scans have been decoded
   pub scans: usize;
 }
 
@@ -421,7 +462,7 @@ fn readU32(d: &Array[u8], at: usize, little: bool) usize {
   readU16(d, at, false) * 65536usize + readU16(d, at + 2usize, false)
 }
 
-// Decode a JPEG file. 'orient': apply the Exif orientation to the pixels.
+/// Decode a JPEG file. `orient`: apply the Exif orientation to the pixels.
 pub fn decodeJpegWith(data: &Array[u8], orient: bool) Result[Raster, DecodeError] {
   if data.len < 4usize || data[0usize] != 0xFFu8 || data[1usize] != 0xD8u8 {
     return jFail("jpeg: not a JPEG file (no SOI marker)");
@@ -597,7 +638,7 @@ pub fn decodeJpegWith(data: &Array[u8], orient: bool) Result[Raster, DecodeError
   finishJpeg(&uni st, orient)
 }
 
-// Decode a JPEG file, the Exif orientation applied
+/// Decode a JPEG file, the Exif orientation applied
 pub fn decodeJpeg(data: &Array[u8]) Result[Raster, DecodeError] { decodeJpegWith(data, true) }
 
 // One scan: the entropy-coded segment from 'start'. Answers the position
@@ -674,10 +715,10 @@ fn decodeScan(d: &Array[u8], start: usize, st: &uni JState, scanComp: &List[usiz
             let at = *acT[s];
             var ok = true;
             if mode == 0i32 {
-              ok = blockBaseline(d, &uni b, &st.dc[dt], &st.ac[at], &uni pred[ci],
+              ok = blockBaseline(d, &uni b, &st.dc[dt], &st.ac[at], &uni pred.viewUni()[ci],
                 st.frame.comps.viewUni()[ci].coefs.viewUni(), off);
             } else if mode == 1i32 {
-              ok = blockDcFirst(d, &uni b, &st.dc[dt], &uni pred[ci], st.frame.comps.viewUni()[ci].coefs.viewUni(), off, al);
+              ok = blockDcFirst(d, &uni b, &st.dc[dt], &uni pred.viewUni()[ci], st.frame.comps.viewUni()[ci].coefs.viewUni(), off, al);
             } else if mode == 2i32 {
               blockDcRefine(d, &uni b, st.frame.comps.viewUni()[ci].coefs.viewUni(), off, al);
             } else if mode == 3i32 {

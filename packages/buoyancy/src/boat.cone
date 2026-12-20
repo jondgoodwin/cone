@@ -19,21 +19,35 @@
 //     as well as by force; faded out as the rudder comes out of the water.
 // The hull's own drag is hull.cone's (Kerner's), which is what limits the boat's speed.
 
+/// Everything about a boat as numbers: its hull, mass, engine and rudder.
+///
+/// Positions are in the boat's own frame: x forward, y up, z to the side. Make one with
+/// [`BoatSpec.dinghy`] or fill it in, then give it to [`Boat.create`].
 pub struct BoatSpec {
+  /// The hull's cross-sections, lofted by [`Hull.loft`].
   pub stations: List[Station];
+  /// The boat's mass, in kg.
   pub mass: f32;
-  pub maxThrust: f32;          // N, the engine's
-  pub thrustPoint: Vec3;       // the propeller's place, local
-  pub propellerRadius: f32;    // m
-  pub rudderPoint: Vec3;       // the rudder's place, local
-  pub rudderArea: f32;         // m^2
-  pub rudderAspect: f32;       // span^2 / area
-  pub maxRudder: f32;          // radians at full deflection
-  pub propWash: f32;           // 0 .. 1: how much of the propeller's wash reaches the rudder
+  /// The engine's largest thrust, in newtons.
+  pub maxThrust: f32;
+  /// Where the propeller is, in the boat's frame.
+  pub thrustPoint: Vec3;
+  /// The propeller's radius, in meters.
+  pub propellerRadius: f32;
+  /// Where the rudder is, in the boat's frame.
+  pub rudderPoint: Vec3;
+  /// The rudder's area, in m^2.
+  pub rudderArea: f32;
+  /// The rudder's aspect ratio, its span squared over its area.
+  pub rudderAspect: f32;
+  /// The rudder's angle at full deflection, in radians.
+  pub maxRudder: f32;
+  /// How much of the propeller's wash reaches the rudder, from 0 to 1.
+  pub propWash: f32;
 
-  // A small launch 6 m long, 2.2 m across the deck at the widest, a V hull (the chine 0.4 m above the
-  // keel, 1.7 m across there) under a flat deck 0.9 m above the bottom line, a sharp stem and a transom
-  // stern; 600 kg (it draws about 0.3 m), a 2.2 kN outboard
+  /// Gives a small launch: 6 m long, 2.2 m across the deck at the widest, with a V hull under a flat deck.
+  ///
+  /// It has a sharp stem and a transom stern, a mass of 600 kg and a 2.2 kN outboard.
   pub fn dinghy() BoatSpec {
     var s = List[Station]();
     // x, half width at the deck, half width at the chine, keel height above the bottom line
@@ -60,25 +74,40 @@ pub struct BoatSpec {
   }
 }
 
+/// A floating boat with an engine and a rudder, steered by a throttle and a rudder control.
+///
+/// Make one with [`Boat.create`], set the controls with [`Boat.steer`], and call [`Boat.apply`]
+/// before every `World.step`.
 pub struct Boat {
+  /// The numbers the boat was made from.
   pub spec: BoatSpec;
+  /// The floating body of the hull.
   pub floater: Floater;
+  /// The throttle now, from -1 (full astern) to 1 (full ahead).
   pub throttle: f32;
+  /// The rudder control now, from -1 to 1, a fraction of the rudder's largest angle.
   pub rudder: f32;
-  pub thrust: f32;           // the thrust now, N
-  pub rudderForce: Vec3;     // the rudder's force now, world
+  /// The engine's thrust now, in newtons.
+  pub thrust: f32;
+  /// The rudder's force now, in the world's frame.
+  pub rudderForce: Vec3;
+  /// How deep the propeller is under the surface now, in meters.
   pub depthAtPropeller: f32;
 
-  // The boat in 'world' at 'pos' (its keel's origin) facing 'rot'
+  /// Adds a boat made from `spec` to the world at `pos` (the hull's origin) facing `rot`.
   pub fn create(world: &uni World, spec: BoatSpec, pos: Vec3, rot: Quat) Boat {
     let hull = Hull.loft(&spec.stations);
     let f = Floater.create(world, hull, pos, rot, spec.mass, 0.);
     Boat(spec, f, 0., 0., 0., zero3(), 0.)
   }
 
+  /// The `World`'s body of the boat.
   pub fn id(self: &) BodyId { floater.body }
 
-  // Add the water's forces, the engine's thrust and the rudder's force for this step
+  /// Adds the water's forces, the engine's thrust and the rudder's force to the boat for the step of `dt` seconds about to be taken.
+  ///
+  /// Call it before every `World.step`, with that step's `dt`. The `water` function gives the
+  /// surface's height at (x, z). The engine and the rudder weaken as they come out of the water.
   pub fn apply[F: fn(x: f32, z: f32) f32](self: &uni, world: &uni World, water: &F, props: &WaterProps, dt: f32) {
     floater.apply(world, water, props, dt);
     let id = floater.body;
@@ -129,7 +158,10 @@ pub struct Boat {
     }
   }
 
-  // Set the controls, each held to [-1, 1]
+  /// Sets the controls, each held to the range -1 to 1.
+  ///
+  /// The `throttleNow` runs from -1 (full astern) to 1 (full ahead). The `rudderNow` is a fraction of the rudder's
+  /// largest angle; positive turns the bow toward +z in the boat's frame.
   pub fn steer(self: &uni, throttleNow: f32, rudderNow: f32) {
     throttle = clamp1(throttleNow);
     rudder = clamp1(rudderNow);

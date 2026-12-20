@@ -42,36 +42,52 @@ const dfaMinText = 512usize;
 const defaultCacheBudget = 1048576usize;
 
 struct Edge {
+  /// Which kind of edge: one of the `ek` constants.
   pub kind: u8;
+  /// For a byte edge, the lowest byte it reads.
   pub lo: u8;
+  /// For a byte edge, the highest byte it reads.
   pub hi: u8;
+  /// For an assertion edge, which assertion.
   pub arg: u32;
+  /// The state the edge leads to.
   pub to: u32;
 }
 
-// The program as a graph of edges for each state, in priority order. 'start' is where a
-// search begins and 'accept' the state that means a match.
+// The program as a graph of edges for each state, in priority order. `start` is where a
+// search begins and `accept` the state that means a match.
 struct Graph {
+  /// The number of states.
   pub n: usize;
+  /// For each state, where its edges begin in `edges` (one entry more than there are states).
   pub off: List[u32];
+  /// The edges of all states, end to end.
   pub edges: List[Edge];
+  /// The state a search begins at.
   pub start: u32;
+  /// The state that means a match.
   pub accept: u32;
 }
 
 // What the DFAs need from the program, made when the pattern is compiled
 struct DfaProg {
+  /// The graph read left to right.
   pub fwd: Graph;
+  /// The graph read right to left.
   pub rev: Graph;
+  /// For each byte, the number of its byte class.
   pub classMap: List[u8];
+  /// For each byte class, one byte of it.
   pub repr: List[u8];
+  /// How many byte classes there are.
   pub nclasses: usize;
-  // Whether the program has any assertion
+  /// Whether the program has any assertion
   pub looks: bool;
-  // Whether the program has a Unicode \b or \B. The DFA knows only whether the byte before
-  // or after a position is a word byte, which a multi-byte character cannot say, so it quits
-  // (the Pike VM answers the search) when it meets a byte past ASCII, as Rust's regex-automata does.
+  /// Whether the program has a Unicode \b or \B. The DFA knows only whether the byte before
+  /// or after a position is a word byte, which a multi-byte character cannot say, so it quits
+  /// (the Pike VM answers the search) when it meets a byte past ASCII, as Rust's regex-automata does.
   pub uniWord: bool;
+  /// The most bytes the two caches may use together.
   pub budget: usize;
 }
 
@@ -201,7 +217,9 @@ fn holdsCtx(kind: u32, before: u32, after: u32) bool {
 
 // One direction's cache of states and transitions
 struct Dfa {
+  /// Whether `setup` has been called.
   pub ready: bool;
+  /// Whether the search gave up and the Pike VM must answer.
   pub failed: bool;
   isRev: bool;
   stride: usize;
@@ -234,11 +252,13 @@ struct Dfa {
   // Set by the closure: whether the accepting state was reached
   hit: bool;
 
+  /// A cache with no states, not yet set up.
   pub fn empty() Dfa {
     Dfa(false, false, false, 0, 0, 0, 0, List[u32](), List[u32](), List[u8](), List[u32](), Dict[String, u32](),
       List[u32](), 0u32, List[u32](), 0u32, List[u32](), List[u32](), List[u32](), List[u32](), List[u32](), 0u32, 0, noPos, 0, false)
   }
 
+  /// Prepares the cache to read graph `g` forward or (`rev`) backward, using up to `bytes` bytes.
   pub fn setup(self: &mut, g: &Graph, dp: &DfaProg, rev: bool, bytes: usize) {
     ready = true;
     isRev = rev;
@@ -459,9 +479,9 @@ struct Dfa {
     packed
   }
 
-  // The end of the leftmost-first match that begins at or after 'from' (or, with
-  // 'earliest', the end of the first match to end at all); noPos if none; gaveUp if the
-  // cache was too much for this search.
+  /// The end of the leftmost-first match that begins at or after `from` (or, with
+  /// `earliest`, the end of the first match to end at all); noPos if none; gaveUp if the
+  /// cache was too much for this search.
   pub fn forward(self: &mut, g: &Graph, dp: &DfaProg, text: &Array[u8], from: usize, earliest: bool, prefix: &Array[u8]) usize {
     resetPos = noPos;
     let tlen = text.len;
@@ -503,8 +523,8 @@ struct Dfa {
     last
   }
 
-  // Of the matches that end at 'end', where the leftmost begins (not before 'from');
-  // noPos if there is none, gaveUp as for 'forward'
+  /// Of the matches that end at `end`, where the leftmost begins (not before `from`);
+  /// noPos if there is none, gaveUp as for `forward`
   pub fn backward(self: &mut, g: &Graph, dp: &DfaProg, text: &Array[u8], from: usize, end: usize) usize {
     resetPos = noPos;
     let tlen = text.len;

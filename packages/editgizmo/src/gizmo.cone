@@ -32,28 +32,47 @@
 // The gizmo does not change an object: 'update' answers the transform the drag has reached, and the host
 // applies it and, at 'end', records the whole drag as one undoable command.
 
+/// The tool that moves along an axis or in a plane (a [`Gizmo.mode`] value).
 pub const GM_MOVE = 0u32;
+/// The tool that turns about an axis (a [`Gizmo.mode`] value).
 pub const GM_ROTATE = 1u32;
+/// The tool that scales along an axis or on all three (a [`Gizmo.mode`] value).
 pub const GM_SCALE = 2u32;
 
+/// Handles along the world's axes (a [`Gizmo.space`] value).
 pub const SP_WORLD = 0u32;
+/// Handles along the object's own axes (a [`Gizmo.space`] value).
 pub const SP_LOCAL = 1u32;
 
+/// No handle (the answer of [`Gizmo.pick`] for a miss).
 pub const H_NONE = 0u32;
+/// The X axis handle.
 pub const H_X = 1u32;
+/// The Y axis handle.
 pub const H_Y = 2u32;
+/// The Z axis handle.
 pub const H_Z = 3u32;
-pub const H_XY = 4u32;             // the square in the X-Y plane
+/// The square in the X-Y plane (move only).
+pub const H_XY = 4u32;
+/// The square in the Y-Z plane (move only).
 pub const H_YZ = 5u32;
+/// The square in the X-Z plane (move only).
 pub const H_XZ = 6u32;
-pub const H_ALL = 7u32;            // the centre
+/// The centre block (move in the plane facing the camera, or scale all three axes).
+pub const H_ALL = 7u32;
 
+/// How a [`Gizmo`] rounds a drag.
 pub struct Snap {
+  /// Whether rounding is on.
   pub enabled: bool = false;
+  /// The grid for moves, in world units.
   pub moveStep: f32 = 0.5;
-  pub angleStep: f32 = 0.2617994;    // 15 degrees
+  /// The step for rotations, in radians (15 degrees).
+  pub angleStep: f32 = 0.2617994;
+  /// The step for scale factors.
   pub scaleStep: f32 = 0.1;
-  pub absolute: bool = true;         // world-space moves round the position itself, not the movement
+  /// Whether a world-space move rounds the position itself (true) or the movement (false).
+  pub absolute: bool = true;
 }
 
 // How close the ray passes to a segment (distance), and how far along the ray that is (s)
@@ -126,16 +145,27 @@ fn withComp(v: Vec3, i: u32, x: f32) Vec3 {
   if i == 0u32 {Vec3(x, v.y, v.z)} else if i == 1u32 {Vec3(v.x, x, v.z)} else {Vec3(v.x, v.y, x)}
 }
 
+/// The handles on one selected transform: hit test, drag, snapping and drawing.
 pub struct Gizmo {
-  pub target: Transform3;                    // the transform held (the selected object's)
-  pub readout: String;                       // what the drag has reached, in words ("Move +1.50")
-  start: Transform3;                         // where the drag began
+  /// The transform held (the selected object's), updated as a drag goes on.
+  pub target: Transform3;
+  /// What the drag has reached, in words, such as `Move +1.50`.
+  pub readout: String;
+  // where the drag began
+  start: Transform3;
+  /// The tool in use, one of `GM_MOVE`, `GM_ROTATE`, `GM_SCALE`. Change it with [`Gizmo.setMode`].
   pub mode: u32 = GM_MOVE;
+  /// The axes the handles follow, `SP_WORLD` or `SP_LOCAL`. Change it with [`Gizmo.setSpace`].
   pub space: u32 = SP_WORLD;
+  /// The rounding applied to drags.
   pub snap: Snap = Snap();
-  pub sizeFrac: f32 = 0.17;          // the handles' length as a fraction of the picture's height
+  /// The handles' length as a fraction of the picture's height.
+  pub sizeFrac: f32 = 0.17;
+  /// The handle the pointer is over (`H_NONE` for none), as last set by [`Gizmo.hoverAt`].
   pub hover: u32 = 0u32;
+  /// The handle being dragged, or `H_NONE`.
   pub active: u32 = 0u32;
+  /// Whether a drag is in progress.
   pub dragging: bool = false;
   // the drag
   pivot: Vec3 = Vec3(0., 0., 0.);
@@ -149,21 +179,25 @@ pub struct Gizmo {
   angle: f32 = 0.;
   factor: f32 = 1.;
 
+  /// A gizmo on the identity transform, in move mode and world space, with snapping off.
   pub fn make() Gizmo {Gizmo(Transform3.identity(), String(), Transform3.identity())}
 
+  /// Sets the transform to hold. Ignored while dragging.
   pub fn setTarget(self: &mut, t: Transform3) {
     if !dragging {target = t;}
   }
 
+  /// Chooses the tool, `GM_MOVE`, `GM_ROTATE` or `GM_SCALE`. Ignored while dragging.
   pub fn setMode(self: &mut, m: u32) {
     if !dragging {mode = m;}
   }
 
+  /// Chooses `SP_WORLD` or `SP_LOCAL`. Ignored while dragging.
   pub fn setSpace(self: &mut, s: u32) {
     if !dragging {space = s;}
   }
 
-  // The direction of axis i (0, 1, 2) for the tool in use
+  /// The direction of axis `i` (0 for X, 1 for Y, 2 for Z) for the tool in use. Scale always follows the object's own axes.
   pub fn axisOf(self: &, i: u32) Vec3 {
     let base = if i == 0u32 {Vec3(1., 0., 0.)} else if i == 1u32 {Vec3(0., 1., 0.)} else {Vec3(0., 0., 1.)};
     if space == SP_LOCAL || mode == GM_SCALE {target.rotation * base} else {base}
@@ -181,7 +215,7 @@ pub struct Gizmo {
     else {*first = 0u32; *second = 2u32; *normal = 1u32;}
   }
 
-  // The handle under the ray, or H_NONE
+  /// The handle under the pointer's ray, or `H_NONE`. The one nearest the camera wins.
   pub fn pick(self: &, view: &GizmoView, ray: Ray3) u32 {
     let s = view.unitAt(target.translation, sizeFrac);
     let pv = target.translation;
@@ -244,12 +278,12 @@ pub struct Gizmo {
     best
   }
 
-  // Updates which handle the pointer is over (not while dragging)
+  /// Sets `hover` to the handle under the ray, for highlighting. Ignored while dragging.
   pub fn hoverAt(self: &mut, view: &GizmoView, ray: Ray3) {
     if !dragging {hover = pick(view, ray);}
   }
 
-  // Starts a drag on the handle under the ray. False when there is none
+  /// Starts a drag on the handle under the ray. Answers false, and starts nothing, when there is none.
   pub fn begin(self: &mut, view: &GizmoView, ray: Ray3) bool {
     let h = pick(view, ray);
     if h == H_NONE {return false;}
@@ -314,7 +348,8 @@ pub struct Gizmo {
     q
   }
 
-  // The transform the drag has reached with the pointer along 'ray'. Without a drag, the held one
+  /// The transform the drag has reached with the pointer along `ray`, also stored in `target`.
+  /// Without a drag, or when the ray cannot be used, it answers the held one. The gizmo does not change the object: the host applies it.
   pub fn update(self: &mut, view: &GizmoView, ray: Ray3) Transform3 {
     if !dragging {return target;}
     let ai = axisIndex(active);
@@ -385,14 +420,14 @@ pub struct Gizmo {
     t
   }
 
-  // Ends the drag, answering the transform it reached
+  /// Ends the drag, answering the transform it reached. Record it as one edit then.
   pub fn end(self: &mut) Transform3 {
     dragging = false;
     active = H_NONE;
     target
   }
 
-  // Abandons the drag, answering where the object began
+  /// Abandons the drag, answering the transform the object began with (which `target` is set back to).
   pub fn cancel(self: &uni) Transform3 {
     dragging = false;
     active = H_NONE;
@@ -417,8 +452,8 @@ pub struct Gizmo {
     else {rgb(64u32, 124u32, 235u32)}
   }
 
-  // The handles as lines over the picture
-  pub fn draw(self: &, view: &GizmoView, out: &mut DrawList) {
+  /// Draws the handles as lines into `out`, in the picture's pixels, with the hovered or dragged one highlighted.
+  pub fn draw(self: &, view: &GizmoView, out: &uni DrawList) {
     let s = view.unitAt(target.translation, sizeFrac);
     let pv = target.translation;
     if mode == GM_ROTATE {
@@ -475,7 +510,7 @@ pub struct Gizmo {
     }
   }
 
-  fn drawRings(self: &, view: &GizmoView, s: f32, pv: Vec3, out: &mut DrawList) {
+  fn drawRings(self: &, view: &GizmoView, s: f32, pv: Vec3, out: &uni DrawList) {
     var i = 0u32;
     while i < 3u32 {
       let a = axisOf(i);

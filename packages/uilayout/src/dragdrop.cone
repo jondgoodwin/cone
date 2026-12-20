@@ -16,51 +16,79 @@
 // with the reason; over nothing, UE_DROP_REFUSED with DR_NO_TARGET (a game may drop the
 // item into the world there). Pressing with the right button moves half a stack.
 
-pub const PK_ITEM = 1u32;         // a stack in an inventory slot: a item id, b container, c slot
-pub const PK_SPELL = 2u32;        // a spell: a spell id, b icon
-pub const PK_ITEMTYPE = 3u32;     // an item kind bound to a hotbar slot: a type id, b icon
+/// Payload kind: a stack in an inventory slot. `a` is the item, `b` the container, `c` the slot.
+pub const PK_ITEM = 1u32;
+/// Payload kind: a spell. `a` is the spell id, `b` the icon.
+pub const PK_SPELL = 2u32;
+/// Payload kind: an item type bound to a hotbar slot. `a` is the type id, `b` the icon.
+pub const PK_ITEMTYPE = 3u32;
 
+/// What a drag carries.
 pub struct Payload {
+  /// What it is: a `PK_` code, or the source's `dragKind`. 0 is nothing.
   pub kind: u32 = 0u32;
+  /// First id, meaning depends on `kind`.
   pub a: u32 = 0u32;
+  /// Second id, meaning depends on `kind`.
   pub b: u32 = 0u32;
+  /// Third id, meaning depends on `kind`.
   pub c: u32 = 0u32;
+  /// How many, for a stack.
   pub count: u32 = 0u32;
+  /// The node the drag came from.
   pub source: usize = 0usize;
+  /// The pointer button that started the drag.
   pub button: u32 = 0u32;
 }
 
+/// The drag state of a Ui.
 pub struct DragState {
+  /// The node a press may turn into a drag, or `NIL`.
   pub candidate: usize = 0usize;
+  /// The button held for the drag.
   pub button: u32 = 0u32;
+  /// Pointer x at the press.
   pub downX: f32 = 0.;
+  /// Pointer y at the press.
   pub downY: f32 = 0.;
+  /// Whether a drag is in progress.
   pub active: bool = false;
+  /// The node the drag came from.
   pub source: usize = 0usize;
+  /// What is being carried.
   pub payload: Payload;
+  /// The drop target under the pointer, or `NIL`.
   pub target: usize = 0usize;
+  /// What dropping on the target now would do: a `DR_` code.
   pub verdict: u32 = 0u32;
+  /// The preview node that follows the pointer, or `NIL` before the first drag.
   pub ghost: usize = 0usize;
 
+  /// Makes an idle drag state.
   pub fn make() DragState {DragState(payload: Payload())}
 }
 
+/// The mask bit for payload kind `kind`, for a drop target's mask.
 pub fn dropBit(kind: u32) u32 {1u32 << kind}
 
-pub fn setDragSource(ui: &mut Ui, id: usize, kind: u32, a: u32, b: u32) {
+/// Makes node `id` a drag source carrying payload kind `kind` (a `PK_` code, 0 for none) with ids `a` and `b`.
+pub fn setDragSource(ui: &uni Ui, id: usize, kind: u32, a: u32, b: u32) {
   ui.nodes[id].dragKind = kind;
   ui.nodes[id].dragA = a;
   ui.nodes[id].dragB = b;
 }
 
-pub fn setDropTarget(ui: &mut Ui, id: usize, mask: u32) {
+/// Makes node `id` a drop target for the payload kinds in `mask` (bit k for kind k; see `dropBit`). 0 turns it off.
+pub fn setDropTarget(ui: &uni Ui, id: usize, mask: u32) {
   ui.nodes[id].dropMask = mask;
 }
 
+/// Whether a drag is in progress.
 pub fn isDragging(ui: &Ui) bool {ui.input.drag.active}
+/// The payload being dragged. Meaningful only while `isDragging`.
 pub fn dragPayload(ui: &Ui) Payload {ui.input.drag.payload}
 
-fn dragCandidateAt(ui: &mut Ui, hit: usize, button: u32, x: f32, y: f32) {
+fn dragCandidateAt(ui: &uni Ui, hit: usize, button: u32, x: f32, y: f32) {
   var n = hit;
   while n != NIL {
     if ui.nodes[n].dragKind != 0u32 && ui.nodes[n].enabled {
@@ -108,7 +136,7 @@ fn dropTargetAt(ui: &Ui, hit: usize) usize {
   NIL
 }
 
-// What dropping the payload on the target would do: a DR_* code
+/// What dropping payload `p` on `target` would do: a `DR_` code. `accepted` tells whether it would be taken.
 pub fn dropVerdict(ui: &Ui, target: usize, p: &Payload) u32 {
   let k = ui.nodes[target].kind;
   if k == K_SLOT {
@@ -128,19 +156,19 @@ pub fn dropVerdict(ui: &Ui, target: usize, p: &Payload) u32 {
   DR_KIND
 }
 
-fn setDropState(ui: &mut Ui, target: usize, verdict: u32) {
+fn setDropState(ui: &uni Ui, target: usize, verdict: u32) {
   if target == NIL {return;}
   ui.setState(target, ST_DROP_OK, accepted(verdict) && verdict != DR_SAME);
   ui.setState(target, ST_DROP_NO, !accepted(verdict) && verdict != DR_SAME);
 }
 
-fn clearDropState(ui: &mut Ui, target: usize) {
+fn clearDropState(ui: &uni Ui, target: usize) {
   if target == NIL || !ui.alive(target) {return;}
   ui.setState(target, ST_DROP_OK, false);
   ui.setState(target, ST_DROP_NO, false);
 }
 
-fn beginDrag(ui: &mut Ui, p: Payload) {
+fn beginDrag(ui: &uni Ui, p: Payload) {
   ui.input.drag.active = true;
   ui.input.drag.source = p.source;
   ui.input.drag.payload = p;
@@ -149,7 +177,8 @@ fn beginDrag(ui: &mut Ui, p: Payload) {
   ui.input.capture = NIL;
   ui.setState(p.source, ST_DRAGGED, true);
   if ui.input.drag.ghost == NIL {
-    let g = made(ui, ui.overlay, K_GHOST, "ghost");
+    let overlay = ui.overlay;
+    let g = made(ui, overlay, K_GHOST, "ghost");
     ui.nodes[g].pointer = PM_IGNORE;
     ui.setAnchors(g, 0., 0., 0., 0.);
     let s = ui.theme.num(ui.theme.find("slot"), P_SIZE, 0u32, 44.);
@@ -160,12 +189,13 @@ fn beginDrag(ui: &mut Ui, p: Payload) {
   ui.setVisible(g, true);
   ui.raise(g);
   ui.emit(UE_DRAG_BEGIN, p.source, NIL, ui.input.px, ui.input.py, i32.from(p.kind), p.count);
-  dispatchDirect(ui, p.source, &Ev(kind: EK_DRAG_START, target: p.source, x: ui.input.px, y: ui.input.py));
+  let ev = Ev(kind: EK_DRAG_START, target: p.source, x: ui.input.px, y: ui.input.py);
+  dispatchDirect(ui, p.source, &ev);
 }
 
 // A pointer move during a press: may begin a drag; during one, follows it. True if the
 // move belongs to a drag
-fn dragMove(ui: &mut Ui, x: f32, y: f32) bool {
+fn dragMove(ui: &uni Ui, x: f32, y: f32) bool {
   if !ui.input.drag.active {
     if ui.input.drag.candidate == NIL || (ui.input.buttons & ui.input.drag.button) == 0u32 {return false;}
     let dx = x - ui.input.drag.downX;
@@ -185,15 +215,18 @@ fn dragMove(ui: &mut Ui, x: f32, y: f32) bool {
   let target = dropTargetAt(ui, hit);
   if target != ui.input.drag.target {
     if ui.input.drag.target != NIL && ui.alive(ui.input.drag.target) {
-      clearDropState(ui, ui.input.drag.target);
-      sendDirect(ui, ui.input.drag.target, evAt(EK_DRAG_LEAVE, ui.input.drag.target, x, y));
+      let old = ui.input.drag.target;
+      clearDropState(ui, old);
+      let ev = evAt(EK_DRAG_LEAVE, old, x, y);
+      sendDirect(ui, old, ev);
     }
     ui.input.drag.target = target;
     if target != NIL {sendDirect(ui, target, evAt(EK_DRAG_ENTER, target, x, y));}
   }
   if target != NIL {
     ui.input.drag.verdict = dropVerdict(ui, target, &ui.input.drag.payload);
-    setDropState(ui, target, ui.input.drag.verdict);
+    let verdict1 = ui.input.drag.verdict;
+    setDropState(ui, target, verdict1);
     ui.input.cursor = if accepted(ui.input.drag.verdict) {CURSOR_MOVE} else {CURSOR_NO};
     sendDirect(ui, target, evAt(EK_DRAG_OVER, target, x, y));
   }
@@ -201,12 +234,14 @@ fn dragMove(ui: &mut Ui, x: f32, y: f32) bool {
   true
 }
 
-fn endDrag(ui: &mut Ui, accepted: bool) {
+fn endDrag(ui: &uni Ui, accepted: bool) {
   let src = ui.input.drag.source;
-  clearDropState(ui, ui.input.drag.target);
+  let target1 = ui.input.drag.target;
+  clearDropState(ui, target1);
   if ui.alive(src) {
     ui.setState(src, ST_DRAGGED, false);
-    sendDirect(ui, src, evAt(EK_DRAG_END, src, ui.input.px, ui.input.py));
+    let ev1 = evAt(EK_DRAG_END, src, ui.input.px, ui.input.py);
+    sendDirect(ui, src, ev1);
   }
   if ui.input.drag.ghost != NIL {ui.setVisible(ui.input.drag.ghost, false);}
   ui.emit(UE_DRAG_END, src, ui.input.drag.target, ui.input.px, ui.input.py, if accepted {1i32} else {0i32}, 0u32);
@@ -215,13 +250,13 @@ fn endDrag(ui: &mut Ui, accepted: bool) {
   ui.input.drag.target = NIL;
 }
 
-fn dragCancel(ui: &mut Ui) {
+fn dragCancel(ui: &uni Ui) {
   if !ui.input.drag.active {return;}
   endDrag(ui, false);
 }
 
 // The release of a button. True if it ended a drag
-fn dragRelease(ui: &mut Ui, x: f32, y: f32, button: u32) bool {
+fn dragRelease(ui: &uni Ui, x: f32, y: f32, button: u32) bool {
   if !ui.input.drag.active {
     ui.input.drag.candidate = NIL;
     return false;
@@ -247,7 +282,7 @@ fn dragRelease(ui: &mut Ui, x: f32, y: f32, button: u32) bool {
   true
 }
 
-fn performDrop(ui: &mut Ui, target: usize, p: &Payload, verdict: u32) {
+fn performDrop(ui: &uni Ui, target: usize, p: &Payload, verdict: u32) {
   let k = ui.nodes[target].kind;
   var outcome = verdict;
   if k == K_SLOT {

@@ -2,54 +2,71 @@
 // script of intervals, accumulated and spent in whole steps, with what is left
 // over the picture's interpolation factor.
 
-// One fixed step, as 'simulate' is handed it
+/// One fixed step, as `simulate` is handed it.
 pub struct Step {
-  pub index: u64;       // the steps taken before this one
-  pub ns: u64;          // its length in nanoseconds
-  pub dt: f32;          // its length in seconds
-  pub startNs: u64;     // simulated time at its start: index * ns, exact
-  pub substeps: u32;    // physics substeps it holds (Config.substeps)
+  /// The number of steps taken before this one.
+  pub index: u64;
+  /// Its length in nanoseconds.
+  pub ns: u64;
+  /// Its length in seconds.
+  pub dt: f32;
+  /// Simulated time at its start in nanoseconds: `index * ns`, exact.
+  pub startNs: u64;
+  /// The physics substeps it holds (`Config.substeps`).
+  pub substeps: u32;
 }
 
-// The clock the world's time is read from: SDL3's GetTicksNS, or a synthetic
-// clock that moves only when told to
+/// The clock the world's time is read from: SDL3's `GetTicksNS`, or a synthetic clock that
+/// moves only when told to.
 pub struct Clock {
+  /// Whether this is a synthetic clock, which moves only with `advance`.
   pub synthetic: bool;
   nowNs: u64;
 
+  /// A clock on SDL3's `GetTicksNS`.
   pub fn real() Clock { Clock(false, 0u64) }
+  /// A synthetic clock, starting at 0 and moved only by `advance`.
   pub fn synth() Clock { Clock(true, 0u64) }
 
-  // Now, in nanoseconds
+  /// The time now, in nanoseconds.
   pub fn now(self: &) u64 {
     if synthetic { return nowNs; }
     sdl.GetTicksNS()
   }
 
-  // Move a synthetic clock on by 'ns'
+  /// Moves a synthetic clock on by `ns` nanoseconds. A debug build stops the program if the
+  /// clock is not synthetic.
   pub fn advance(self: &uni, ns: u64) {
     assertDebugMsg(synthetic, "only a synthetic clock is advanced");
     nowNs = nowNs + ns;
   }
 }
 
-// The accumulator of world time, spent in whole steps
+/// The accumulator of world time, spent in whole steps.
 pub struct FixedStep {
-  pub stepNs: u64;       // one step
-  pub maxSteps: u32;     // the most a frame runs
-  pub accumulator: u64;  // world time not yet stepped, in ns
-  pub taken: u64;        // steps taken since the start
-  pub dropped: u64;      // steps dropped since the start (more were due than maxSteps)
-  pub due: u32;          // steps still to run this frame
+  /// One step's length in nanoseconds.
+  pub stepNs: u64;
+  /// The most steps a frame runs.
+  pub maxSteps: u32;
+  /// World time not yet stepped, in nanoseconds.
+  pub accumulator: u64;
+  /// The steps taken since the start.
+  pub taken: u64;
+  /// The steps dropped since the start because more than `maxSteps` were due.
+  pub dropped: u64;
+  /// The steps still to run this frame.
+  pub due: u32;
 
+  /// Makes an accumulator of steps `stepNs` nanoseconds long, running at most `maxSteps` a
+  /// frame. `stepNs` must not be 0.
   pub fn make(stepNs: u64, maxSteps: u32) FixedStep {
     assertDebugMsg(stepNs > 0u64, "a step has a length");
     FixedStep(stepNs, maxSteps, 0u64, 0u64, 0u64, 0u32)
   }
 
-  // A frame began 'elapsedNs' after the last: add it, and work out the steps
-  // due. More than 'maxSteps' whole steps: the rest are dropped, counted, and
-  // taken out of the accumulator, which keeps its fraction of a step.
+  /// Adds `elapsedNs`, the time since the last frame began, and returns the steps due. More
+  /// than `maxSteps` whole steps: the rest are dropped and counted in `dropped`, and the
+  /// accumulator keeps its fraction of a step. Every step of the last frame must have run.
   pub fn advance(self: &uni, elapsedNs: u64) u32 {
     assertDebugMsg(due == 0u32, "every step of the last frame was run");
     accumulator = accumulator + elapsedNs;
@@ -64,7 +81,7 @@ pub struct FixedStep {
     due
   }
 
-  // Take the next step due, answering false when none is
+  /// Takes the next step due; false when none is left.
   pub fn next(self: &uni) bool {
     if due == 0u32 { return false; }
     due = due - 1u32;
@@ -73,10 +90,11 @@ pub struct FixedStep {
     true
   }
 
-  // Simulated time: the steps taken times a step's length, exact
+  /// Simulated time in nanoseconds: the steps taken times a step's length, exact.
   pub fn simNs(self: &) u64 { taken * stepNs }
 
-  // How far from the last step to the next the present moment is, 0 <= alpha < 1
+  /// How far from the last step to the next the present moment is, from 0 up to but not
+  /// including 1 once the frame's steps are taken.
   pub fn alpha(self: &) f64 {
     f64.from(accumulator) / f64.from(stepNs)
   }

@@ -361,7 +361,7 @@ FnDclNode *tupleEqFn(uint32_t arity);
 // name resolved, or in a compile whose core declares none
 FnDclNode *sliceEqFn(void);
 
-// Likewise core's generic 'mem.arrayHash[A, T](a: &A, h: &mut Hasher)', which a
+// Likewise core's generic 'mem.arrayHash[A, T](a: &A, h: &uni Hasher)', which a
 // '.hash(h)' on a fixed array calls (fnCallLowerArrayHash), and core's Hash trait
 void arrayHashDclNameRes(FnDclNode *fndcl);
 FnDclNode *arrayHashFn(void);

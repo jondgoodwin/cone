@@ -1,32 +1,47 @@
+//! The allocator interface: the module trait [`Alloc`] that a program's allocator meets.
+//!
+//! Two packages conform to it: `allocheap` (the cnmalloc heap, called directly) and `alloccrt` (forwards to the C
+//! runtime). A program picks one where it imports the allocator, by naming the conforming module.
+//!
+//! ```cone
+//! import allocheap;
+//!
+//! fn main() {
+//!   let p = allocheap.allocate(64usize, 16usize);
+//!   allocheap.release(p, 64usize, 16usize);
+//! }
+//! ```
+
 mod alloc;
 
-// The allocator interface: the general set. A module meets it with 'mod name is Alloc;'. Two implementations:
-// package allocheap (calls cnmalloc's heap directly, past the C names) and package alloccrt (forwards to the C runtime).
-// A module trait is chosen by naming the conforming module (manual: mod-substitution, "Module traits"), so the
-// choice is made where a program imports one of the two.
-//
-// Cone's callers know the size and the alignment of what they hold, so release takes both. 'align' is a power
-// of two; an alignment of 16 or less gets a 16-aligned block.
-//
-// THE SECOND SET, NAMED AND NOT BUILT (pages and slabs for pools):
-//   obtainRun(pages) -> a run of whole 64 KiB pages, committed, aligned to a page
-//   giveRun(addr, pages) -> hands the run back
-//   pageOf(block) -> the page a block lies in (its start address)
-// What each would take from cnmalloc's layers:
-//   obtainRun   the page pool's poolTake, which hands one page at a time today; a run needs it to find 'count'
-//               adjacent pages (the pool's three-level bitmaps find the lowest page; a run search is the same
-//               find-first-set over a window), or a large block's own reservation (largeAlloc), which already is a run.
-//   giveRun     poolPut per page (one at a time today), or largeFree for a reservation.
-//   pageOf      free's own test: (p - base) >> 16 and descOf(page) for small blocks; largeFind for large ones.
-//               Both exist, but private to the heap: they would need an exported entry.
-// The crt implementation can supply none of these: the C runtime has no page the program may name. The second
-// set would be its own module trait, which only the cnmalloc implementation conforms to.
+/// The allocator interface: a module meets it with `mod name is Alloc;`.
+///
+/// Callers know the size and the alignment of what they hold, so [`release`](Alloc) takes both. `align` is a power
+/// of two; an alignment of 16 or less gets a 16-aligned block. A module trait is chosen by naming the conforming
+/// module, so the choice is made where a program imports one of the two implementations.
 pub mod trait Alloc {
-  // A block of 'bytes' bytes at an address that is a multiple of 'align'; null when there is none
+  // THE SECOND SET, NAMED AND NOT BUILT (pages and slabs for pools):
+  //   obtainRun(pages) -> a run of whole 64 KiB pages, committed, aligned to a page
+  //   giveRun(addr, pages) -> hands the run back
+  //   pageOf(block) -> the page a block lies in (its start address)
+  // What each would take from cnmalloc's layers:
+  //   obtainRun   the page pool's poolTake, which hands one page at a time today; a run needs it to find `count`
+  //               adjacent pages (the pool's three-level bitmaps find the lowest page; a run search is the same
+  //               find-first-set over a window), or a large block's own reservation (largeAlloc), which already is a run.
+  //   giveRun     poolPut per page (one at a time today), or largeFree for a reservation.
+  //   pageOf      free's own test: (p - base) >> 16 and descOf(page) for small blocks; largeFind for large ones.
+  //               Both exist, but private to the heap: they would need an exported entry.
+  // The crt implementation can supply none of these: the C runtime has no page the program may name. The second
+  // set would be its own module trait, which only the cnmalloc implementation conforms to.
+
+  /// Returns a block of `bytes` bytes at an address that is a multiple of `align`, or null when there is none.
   pub fn allocate(bytes: usize, align: usize) *u8;
-  // The block grown or shrunk to 'newBytes', its first min(old, new) bytes kept, same alignment; null when there
-  // is none (the old block then stands). A null block is an allocate
+  /// Returns the block grown or shrunk to `newBytes`, with its first min(old, new) bytes kept and the same alignment.
+  ///
+  /// Returns null when there is none, and the old block then stands. A null `block` makes this an [`allocate`](Alloc).
   pub fn resize(block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8;
-  // Gives a block back, with the size and alignment it was allocated or resized to. A null block is nothing
+  /// Gives a block back, with the size and alignment it was allocated or resized to.
+  ///
+  /// A null `block` does nothing.
   pub fn release(block: *u8, bytes: usize, align: usize);
 }

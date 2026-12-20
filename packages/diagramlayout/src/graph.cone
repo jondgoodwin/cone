@@ -14,75 +14,129 @@
 // Sizes and positions are in the units the caller draws in (pixels for the 2-D
 // drawing). A node's x, y is its CENTRE; y runs down.
 
+/// Port side: let the router choose the side from where the other end is.
 pub const SIDE_AUTO = 0u32;
+/// A port on the top side of a node.
 pub const SIDE_NORTH = 1u32;
+/// A port on the right side of a node.
 pub const SIDE_EAST = 2u32;
+/// A port on the bottom side of a node.
 pub const SIDE_SOUTH = 3u32;
+/// A port on the left side of a node.
 pub const SIDE_WEST = 4u32;
 
 // How an edge is drawn (GraphEdge.style). Named LINK_ because msdftext already has an EDGE_LINE.
-pub const LINK_ARROW = 0u32;        // a solid line with an arrowhead at the target (Mermaid -->)
-pub const LINK_PLAIN = 1u32;        // a solid line, no arrowhead (Mermaid ---)
-pub const LINK_DOTTED = 2u32;       // a dotted line with an arrowhead (Mermaid -.->)
-pub const LINK_DOTTED_PLAIN = 3u32; // a dotted line, no arrowhead (Mermaid -.-)
+/// Edge style: a solid line with an arrowhead at the target (Mermaid `-->`).
+pub const LINK_ARROW = 0u32;
+/// Edge style: a solid line with no arrowhead (Mermaid `---`).
+pub const LINK_PLAIN = 1u32;
+/// Edge style: a dotted line with an arrowhead (Mermaid `-.->`).
+pub const LINK_DOTTED = 2u32;
+/// Edge style: a dotted line with no arrowhead (Mermaid `-.-`).
+pub const LINK_DOTTED_PLAIN = 3u32;
 
+/// A named connection point on one side of a node, for edges that must attach there.
 pub struct Port {
+  /// The port's name.
   pub name: String;
-  pub side: u32;                    // SIDE_...
-  pub offset: f32;                  // 0 to 1 along the side (left to right, top to bottom)
+  /// The side it sits on: one of the `SIDE_` constants.
+  pub side: u32;
+  /// How far along the side, from 0 to 1 (left to right, top to bottom).
+  pub offset: f32;
 }
 
+/// A box in a graph. Read its position after a layout; an id from `addNode` indexes `Graph.nodes`.
 pub struct Node {
+  /// The caller's identifier for the node (a package name, a class). Adding the same key again gives the same node.
   pub key: String;
+  /// The text drawn in the box.
   pub label: String;
+  /// The box's width.
   pub w: f32;
+  /// The box's height.
   pub h: f32;
-  pub x: f32;                       // the centre
+  /// The x of the box's centre, written by a layout.
+  pub x: f32;
+  /// The y of the box's centre, written by a layout.
   pub y: f32;
-  pub z: f32;                       // depth, for the 3-D rendition (the caller's tier, or 'layout3d''s)
-  pub group: i32;                   // a group id, or -1
-  pub kind: u32;                    // a class the drawing colours by
+  /// The depth, for the 3-D rendition (set by the caller, or by the force layout in space).
+  pub z: f32;
+  /// The id of the group this node is in, or -1 for none.
+  pub group: i32;
+  /// A class number the drawing colours the box by.
+  pub kind: u32;
+  /// The node's ports.
   pub ports: List[Port];
-  pub pinned: bool;                 // layout leaves it where it is
-  pub placed: bool;                 // has a position from an earlier layout
+  /// When true a layout leaves the node where it is.
+  pub pinned: bool;
+  /// True once a layout has given the node a position; the next layout starts from it.
+  pub placed: bool;
+  /// False once the node has been removed.
   pub alive: bool;
 }
 
+/// A directed connection between two nodes, with its route and optional label.
 pub struct GraphEdge {
+  /// The id of the source node.
   pub from: u32;
+  /// The id of the target node.
   pub to: u32;
-  pub fromPort: i32;                // an index into the node's ports, or -1: the layout chooses the side
+  /// An index into the source node's ports, or -1 to let the router choose the side.
+  pub fromPort: i32;
+  /// An index into the target node's ports, or -1 to let the router choose the side.
   pub toPort: i32;
+  /// The text drawn on the edge, or empty.
   pub label: String;
+  /// A class number for the edge.
   pub kind: u32;
-  pub route: List[Vec2];            // the polyline the router wrote: from the source's border to the target's
+  /// The polyline the router wrote, from the source's border to the target's. Empty until routed.
+  pub route: List[Vec2];
+  /// False once the edge has been removed.
   pub alive: bool;
-  pub style: u32;                   // LINK_...: how the drawing strokes it
-  pub labelW: f32;                  // the label's size, from the caller's measurement; 0: not measured, no room is kept for it
+  /// How the drawing strokes the edge: one of the `LINK_` constants.
+  pub style: u32;
+  /// The label's width, as you measured it. Zero means not measured: no room is kept for it.
+  pub labelW: f32;
+  /// The label's height, as you measured it.
   pub labelH: f32;
-  pub labelX: f32;                  // the label's centre, written by 'placeEdgeLabels' (routeEdges calls it) when labelW > 0
+  /// The x of the label's centre, written by `placeEdgeLabels` (which `routeEdges` calls) when `labelW` is above 0.
+  pub labelX: f32;
+  /// The y of the label's centre, written like `labelX`.
   pub labelY: f32;
 }
 
+/// A named box drawn round some nodes, which may itself sit in another group.
 pub struct GraphGroup {
+  /// The title drawn on the group's box.
   pub label: String;
+  /// The id of the enclosing group, or -1 for none.
   pub parent: i32;
-  pub x: f32;                       // the box round the members, written by 'fitGroups'
+  /// The box's left edge, written by `Graph.fitGroups`.
+  pub x: f32;
+  /// The box's top edge, written by `Graph.fitGroups`.
   pub y: f32;
+  /// The box's width, written by `Graph.fitGroups`.
   pub w: f32;
+  /// The box's height, written by `Graph.fitGroups`.
   pub h: f32;
+  /// False once the group has been removed.
   pub alive: bool;
 }
 
+/// The diagram model: nodes, edges and groups, each named by an id that never changes while the graph lives.
 pub struct Graph {
+  /// Every node ever added, by id; check `alive` before use.
   pub nodes: List[Node];
+  /// Every edge ever added, by id; check `alive` before use.
   pub edges: List[GraphEdge];
+  /// Every group ever added, by id.
   pub groups: List[GraphGroup];
   keys: Dict[String, u32];          // key -> the id of the node that took it last; 'find' trusts it only while that node is alive
 
+  /// An empty graph.
   pub fn make() Graph { Graph(List[Node](), List[GraphEdge](), List[GraphGroup](), Dict[String, u32].deterministic()) }
 
-  // The id of the live node with 'key', or -1
+  /// The id of the live node with this key, or -1 if there is none.
   pub fn find(self: &, key: &str) i32 {
     match keys.getCopy(key) {
       case let Some(id) { if nodes[usize.from(id)].alive { return i32.from(id); } }
@@ -91,7 +145,7 @@ pub struct Graph {
     -1
   }
 
-  // A node with 'key' and this size: the live one of that key (its size and label updated), else a new one
+  /// Adds a node with this key, label and size, and returns its id. If a live node has the key, that node is kept and its label and size are updated.
   pub fn addNode(self: &uni, key: &str, label: &str, w: f32, h: f32) u32 {
     let at = self.find(key);
     if at >= 0 {
@@ -107,12 +161,13 @@ pub struct Graph {
     id
   }
 
+  /// Adds a port to a node, on a side (a `SIDE_` constant) at an offset from 0 to 1 along it, and returns the port's index for `GraphEdge.fromPort` or `toPort`.
   pub fn addPort(self: &uni, node: u32, name: &str, side: u32, offset: f32) i32 {
     nodes[usize.from(node)].ports.push(Port(String.from(name), side, offset));
     i32.from(nodes[usize.from(node)].ports.len()) - 1
   }
 
-  // The live edge from a to b (any ports), or -1
+  /// The id of the live edge from `a` to `b` (through any ports), or -1 if there is none.
   pub fn findEdge(self: &, a: u32, b: u32) i32 {
     var i = 0usize;
     while i < edges.len() {
@@ -122,7 +177,7 @@ pub struct Graph {
     -1
   }
 
-  // An edge a to b: an existing live one between the same nodes is returned as it is (a graph of a codebase has no use for two)
+  /// Adds an edge from node `a` to node `b` and returns its id. If a live edge between them exists it is returned unchanged, so there are never two.
   pub fn addEdge(self: &uni, a: u32, b: u32) u32 {
     let at = self.findEdge(a, b);
     if at >= 0 { return u32.from(at); }
@@ -130,9 +185,8 @@ pub struct Graph {
     u32.from(edges.len() - 1usize)
   }
 
-  // An edge a to b with a drawing style (LINK_...) and a label of the measured size labelW x labelH. The layered
-  // layout keeps room for the label and 'placeEdgeLabels' finds it a spot. An existing edge between the two is
-  // updated rather than doubled (as for addEdge).
+  /// Adds an edge from `a` to `b` with a style (a `LINK_` constant) and a label of the measured size `labelW` x `labelH`.
+  /// The layered layout keeps room for the label and `placeEdgeLabels` finds it a spot. An existing edge between the two is updated, as for `addEdge`.
   pub fn addStyledEdge(self: &uni, a: u32, b: u32, style: u32, label: &str, labelW: f32, labelH: f32) u32 {
     let id = self.addEdge(a, b);
     let k = usize.from(id);
@@ -143,6 +197,7 @@ pub struct Graph {
     id
   }
 
+  /// Adds an edge between the live nodes with keys `a` and `b`. Returns false, adding nothing, if either key has no live node.
   pub fn addEdgeByKey(self: &uni, a: &str, b: &str) bool {
     let x = self.find(a);
     let y = self.find(b);
@@ -151,14 +206,16 @@ pub struct Graph {
     true
   }
 
+  /// Adds a group with a title, inside group `parent` (or -1 for none), and returns its id. Put nodes in it with `setGroup`.
   pub fn addGroup(self: &uni, label: &str, parent: i32) u32 {
     groups.push(GraphGroup(String.from(label), parent, 0., 0., 0., 0., true));
     u32.from(groups.len() - 1usize)
   }
 
+  /// Puts a node in a group (or in none with -1).
   pub fn setGroup(self: &uni, node: u32, group: i32) { nodes[usize.from(node)].group = group; }
 
-  // Marks the node and every edge on it dead
+  /// Removes a node and every edge on it. The ids of the others do not change.
   pub fn removeNode(self: &uni, id: u32) {
     nodes[usize.from(id)].alive = false;
     var i = 0usize;
@@ -168,8 +225,10 @@ pub struct Graph {
     }
   }
 
+  /// Removes an edge. The ids of the others do not change.
   pub fn removeEdge(self: &uni, id: u32) { edges[usize.from(id)].alive = false; }
 
+  /// Removes the live node with this key and its edges. Returns false if there is none.
   pub fn removeNodeByKey(self: &uni, key: &str) bool {
     let at = self.find(key);
     if at < 0 { return false; }
@@ -177,6 +236,7 @@ pub struct Graph {
     true
   }
 
+  /// How many nodes are alive.
   pub fn liveNodes(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -184,6 +244,7 @@ pub struct Graph {
     n
   }
 
+  /// How many edges are alive.
   pub fn liveEdges(self: &) usize {
     var n = 0usize;
     var i = 0usize;
@@ -191,13 +252,16 @@ pub struct Graph {
     n
   }
 
-  // The box of a node: min x, min y, max x, max y
+  /// The x of the left edge of node `id`'s box.
   pub fn left(self: &, id: usize) f32 { nodes[id].x - nodes[id].w * 0.5 }
+  /// The x of the right edge of node `id`'s box.
   pub fn right(self: &, id: usize) f32 { nodes[id].x + nodes[id].w * 0.5 }
+  /// The y of the top edge of node `id`'s box.
   pub fn top(self: &, id: usize) f32 { nodes[id].y - nodes[id].h * 0.5 }
+  /// The y of the bottom edge of node `id`'s box.
   pub fn bottom(self: &, id: usize) f32 { nodes[id].y + nodes[id].h * 0.5 }
 
-  // Every live node's position, in id order (dead ones as the origin): what 'displacement' compares
+  /// Every node's centre, in id order (removed nodes read as the node's last position). Keep it to compare with `displacement` after a relayout.
   pub fn snapshot(self: &) List[Vec2] {
     var out = List[Vec2].withCapacity(nodes.len());
     var i = 0usize;
@@ -205,7 +269,7 @@ pub struct Graph {
     out
   }
 
-  // The box round the live nodes
+  /// The box round the live nodes (both corners at the origin if there are none). Use it to size a canvas.
   pub fn bounds(self: &) Aabb2 {
     var lo = Vec2(1.0e30, 1.0e30);
     var hi = Vec2(-1.0e30, -1.0e30);
@@ -221,7 +285,7 @@ pub struct Graph {
     Aabb2(lo, hi)
   }
 
-  // Each group's box: round its members (and its child groups) with 'pad', and 'head' extra above for its label
+  /// Sets each group's box round its member nodes and child groups, with `pad` of room all round and `head` extra above for the title. Call it after a layout.
   pub fn fitGroups(self: &uni, pad: f32, head: f32) {
     var g = groups.len();
     // children first: repeat so a parent sees its children's boxes
@@ -265,14 +329,17 @@ pub struct Graph {
   }
 }
 
-// How far the layout moved the nodes: the mean and the greatest distance between
-// two snapshots, over the nodes alive in both (those with an entry in 'alive')
+/// How far a relayout moved the nodes, measured by `displacement`.
 pub struct Displacement {
+  /// The mean distance moved, over the live nodes.
   pub mean: f32;
+  /// The greatest distance any node moved.
   pub worst: f32;
-  pub moved: u32;                   // how many moved more than half a pixel
+  /// How many nodes moved more than half a unit.
+  pub moved: u32;
 }
 
+/// Compares two `Graph.snapshot` lists and measures how far the live nodes of `graph` moved between them.
 pub fn displacement(before: &List[Vec2], after: &List[Vec2], graph: &Graph) Displacement {
   var sum = 0.0f;
   var worst = 0.0f;
@@ -319,10 +386,9 @@ fn reachable(g: &Graph, from: usize, to: usize, skip: usize) bool {
   false
 }
 
-// Transitive reduction (Aho, Garey and Ullman 1972): an edge a to b is removed when b can still be
-// reached from a by another path. It keeps what a dependency drawing needs, the direct links that are
-// not implied, and for a codebase removes most of the edges. An edge on a cycle (b also reaches a) is
-// left alone. Returns how many edges it removed. O(E (V + E)).
+// Transitive reduction (Aho, Garey and Ullman 1972). O(E (V + E)).
+/// Removes every edge a longer path already implies (an edge from a to b when b is still reachable from a another way), and returns how many it removed.
+/// Edges on a cycle are kept. This leaves the direct links a dependency drawing needs and thins a big one a great deal.
 pub fn transitiveReduction(g: &uni Graph) u32 {
   var removed = 0u32;
   var e = 0usize;

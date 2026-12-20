@@ -1,47 +1,75 @@
-// The stageio package: the ends of a stream in the OS, over package aio. A stream is a stages.PieceGen, an async
-// generator its consumer walks (stages' piecegen.cone): a source here is a generator over its reads, a sink here
-// a walk of a generator, and the stages between them (stages.transformed, digested) do no I/O. They are a package
-// apart so that stages imports no I/O, and a program that only inflates and hashes does not import the OS. This
-// package holds the ends aio can reach; a device end gets a package of its own, or it would bring its library to
-// every program that only wants a file.
-//
-//   mod squash;
-//   import stages;
-//   import stageio use *;
-//
-//   var body = stages.transformed(fileSource(String.from("in.gz")),
-//     deflate.Inflater.make(deflate.Format.Gzip));
-//   fileSink(body, String.from("out.bin"), done);   // done: OneshotSender[Result[u64, AnyError]]
-//
-// WHAT IS HERE (names are placeholders)
-//
-//   fileSource(name)        the file 'name', read through
-//   fileSink(g, name, done, removeOnFailure = false)
-//                           walks 'g' into the file 'name'; tells 'done' the bytes written, or why not
-//                           (both in filestages.cone)
-//   socketSource(conn)      a connection's reads, until the peer closes
-//   connectSource(addr)     connects at its first step, then as socketSource (socketsource.cone)
-//   pipeSource(pipe)        a pipe's reads, until the other end closes
-//   runChild(args, dir, done, input = None)
-//                           a child process: gives a ChildStages ('kill()') and its standard output and error as
-//                           two sources; 'done' is told its exit after both streams have ended. The child is
-//                           killed when nothing is left reading it, or on a cut (pipesource.cone)
-//   pipeSink(g, pipe, done) walks 'g' into a pipe (a child's standard input), then closes it (pipesink.cone)
-//
-// A SOURCE IS INLINE and reads only when it is walked: one read at a time, 64 KiB (stages.linkBytes) at most,
-// into the buffer it was handed back or a new one, so it holds one buffer besides what its walker keeps. It
-// reads, and its walker works, in turn. 'ahead' gives overlap, by putting the source in an actor of its own:
-// 'fileSink(stages.ahead(socketSource(conn)), name, done)'. A transform or digest stage runs ahead of its walker,
-// not of its own input.
-//
-// THE END AND FAILURE. None is the end: the stream is whole. A failure is one Err (the I/O error, typed) and
-// nothing follows. A step in a cancelled group, or past its deadline (looked at by the clock before each read:
-// stages.cutError), gives an Err holding cancelgroups.Cancelled
-// ('e.holds[Cancelled]()'), never the end; a read in flight is ended by the cut. Dropping a source closes its file,
-// connection or pipe.
-//
-// A SINK walks in the group of the call. It drops the generator, which tells the producer, as soon as it fails,
-// and only then tells 'done'. 'done' is told once.
+//! The stageio package: the ends of a stream in the OS, over package aio. A stream is a stages.PieceGen, an async
+//! generator its consumer walks (stages' piecegen.cone): a source here is a generator over its reads, a sink here
+//! a walk of a generator, and the stages between them (stages.transformed, digested) do no I/O. They are a package
+//! apart so that stages imports no I/O, and a program that only inflates and hashes does not import the OS. This
+//! package holds the ends aio can reach; a device end gets a package of its own, or it would bring its library to
+//! every program that only wants a file.
+//!
+//! ```cone
+//! mod squash;
+//!
+//! import stdio use *;
+//! import collections use *;
+//! import sync use Oneshot, OneshotSender, OneshotReceiver;
+//! import stages use *;
+//! import stageio use *;
+//! import deflate;
+//!
+//! fn main() i32 {
+//!   var tx: OneshotSender[Result[u64, AnyError]];
+//!   var rx: OneshotReceiver[Result[u64, AnyError]];
+//!   tx, rx = Oneshot[Result[u64, AnyError]].make();
+//!   // read a file, gzip it in a stage of its own, write the result; `tx` is told the bytes written
+//!   let packed = transformed(fileSource(String.from("in.txt")), deflate.Deflater.make(deflate.Format.Gzip, 6i32));
+//!   fileSink(packed, String.from("out.gz"), tx);
+//!   match rx.recv() {
+//!     case let Some(r) {
+//!       match r {
+//!         case let Ok(n) {print <- "wrote ", n, " bytes\n";}
+//!         case let Err(e) {print <- "failed\n";}
+//!       }
+//!     }
+//!     case is None {print <- "no answer\n";}
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! WHAT IS HERE (names are placeholders)
+//!
+//! ```text
+//! fileSource(name)        the file `name`, read through
+//! fileSink(g, name, done, removeOnFailure = false)
+//!                         walks `g` into the file `name`; tells `done` the bytes written, or why not
+//!                         (both in filestages.cone)
+//! socketSource(conn)      a connection's reads, until the peer closes
+//! connectSource(addr)     connects at its first step, then as socketSource (socketsource.cone)
+//! pipeSource(pipe)        a pipe's reads, until the other end closes
+//! runChild(args, dir, done, input = None)
+//!                         a child process: gives a ChildStages (`kill()`) and its standard output and error as
+//!                         two sources; `done` is told its exit after both streams have ended. The child is
+//!                         killed when nothing is left reading it, or on a cut (pipesource.cone)
+//! pipeSink(g, pipe, done) walks `g` into a pipe (a child's standard input), then closes it (pipesink.cone)
+//! ```
+//!
+//! A SOURCE IS INLINE and reads only when it is walked: one read at a time, 64 KiB (stages.linkBytes) at most,
+//! into the buffer it was handed back or a new one, so it holds one buffer besides what its walker keeps. It
+//! reads, and its walker works, in turn. `ahead` gives overlap, by putting the source in an actor of its own:
+//! `fileSink(stages.ahead(socketSource(conn)), name, done)`. A transform or digest stage runs ahead of its walker,
+//! not of its own input.
+//!
+//! ## The end and failure
+//!
+//! None is the end: the stream is whole. A failure is one Err (the I/O error, typed) and
+//! nothing follows. A step in a cancelled group, or past its deadline (looked at by the clock before each read:
+//! stages.cutError), gives an Err holding cancelgroups.Cancelled
+//! (`e.holds[Cancelled]()`), never the end; a read in flight is ended by the cut. Dropping a source closes its file,
+//! connection or pipe.
+//!
+//! A SINK walks in the group of the call. It drops the generator, which tells the producer, as soon as it fails,
+//! and only then tells `done`. `done` is told once.
+//!
+//! A complete program using the package: `examples/streamsample.cone`.
 
 mod stageio;
 

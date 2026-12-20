@@ -145,8 +145,8 @@ fn makeClient(trusting: bool) Client {
   Client(Driver.make(cfg), Loop.mustMake(), ConnId.none(), false, false, 0u16, false, false, false)
 }
 
-fn dialClient(c: &mut Client, port: u16) {
-  match c.drv.connect(&mut c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
+fn dialClient(c: &uni Client, port: u16) {
+  match c.drv.connect(&uni c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
     case let Ok(id) {c.conn = id;}
     case let Err(f) {panic("the client could not begin a connection");}
   }
@@ -169,7 +169,7 @@ fn runClient(c: &uni Client, mode: u32, ms: i64) {
     }
     if c.connected && !c.asked {
       c.asked = true;
-      c.drv.request(&mut c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
+      c.drv.request(&uni c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
     }
     if mode == 1u32 && c.connected {return;}
     if mode == 2u32 && (c.status != 0u16 || c.reset) {return;}
@@ -178,10 +178,10 @@ fn runClient(c: &uni Client, mode: u32, ms: i64) {
     let a = c.drv.wakeAt();
     if a < limit {limit = a;}
     var comps = List[Completion]();
-    c.lp.poll(limit, &mut comps);
+    c.lp.poll(limit, &uni comps);
     k = 0usize;
     while k < comps.len() {
-      let taken = c.drv.complete(&mut c.lp, &mut comps[k]);
+      let taken = c.drv.complete(&uni c.lp, (match comps.getUni(k) {case let Some(v) {v} case is None {panic("no such element")}}));
       k = k + 1usize;
     }
   }
@@ -190,7 +190,7 @@ fn runClient(c: &uni Client, mode: u32, ms: i64) {
 fn closeClient(c: &uni Client) {
   // a graceful close, so the server's connection ends now and not at its idle timeout
   if c.connected && !c.closed {
-    c.drv.close(&mut c.lp, c.conn);
+    c.drv.close(&uni c.lp, c.conn);
     runClient(c, 3u32, 3000i64);
   }
   c.drv.abortAll(&uni c.lp);
@@ -370,7 +370,7 @@ fn flooded(con: &Arc[imm, Uni[H3Connector]], count: u32) {
   expectUInt(s.stats.refusedHandshaking + s.stats.refusedRate + s.stats.refusedPerAddress, 0u64, "2: no limit was met");
   var c = makeClient(true);
   let began = Instant.now();
-  dialClient(&mut c, ep.port);
+  dialClient(&uni c, ep.port);
   runClient(&uni c, 2u32, 20000i64);
   let took = Instant.now() - began;
   expectUInt(u64.from(c.status), 503u64, "2: the real client is answered");
@@ -392,7 +392,7 @@ fn main() i32 {
   {
     let ep = startEndpoint(H3EndpointConfig.make(), 0i64);
     var c = makeClient(true);
-    dialClient(&mut c, ep.port);
+    dialClient(&uni c, ep.port);
     runClient(&uni c, 2u32, 8000i64);
     expectUInt(u64.from(c.status), 503u64, "1: a client of a quiet server is answered");
     let s = snap(&ep.endpoint);
@@ -442,7 +442,7 @@ fn main() i32 {
     cfg.maxHandshaking = 1usize;
     let ep = startEndpoint(cfg, 0i64);
     var c = makeClient(true);
-    dialClient(&mut c, ep.port);
+    dialClient(&uni c, ep.port);
     runClient(&uni c, 2u32, 8000i64);
     expect(c.connected, "4: our client connects through a Retry");
     expectUInt(u64.from(c.status), 503u64, "4: and its request is answered");

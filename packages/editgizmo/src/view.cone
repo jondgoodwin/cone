@@ -5,22 +5,29 @@
 // projection at the near and far planes) and a world point into a pixel, and says how long a world distance
 // is that looks 'frac' of the picture's height at a given point, which is how a gizmo keeps its on-screen size.
 
+/// The camera in the terms the gizmo needs: pixels to rays, points to pixels, and on-screen size.
 pub struct GizmoView {
+  /// The projection times the view matrix.
   pub viewProj: Mat4;
+  /// The inverse of `viewProj`.
   pub inverse: Mat4;
+  /// The camera's position in the world.
   pub eye: Vec3 = Vec3(0., 0., 5.);
+  /// The vertical field of view, in radians.
   pub fovY: f32 = 0.87;
+  /// The picture's width, in pixels.
   pub width: f32 = 1280.;
+  /// The picture's height, in pixels.
   pub height: f32 = 720.;
 
-  // 'view' and 'proj' are the camera's matrices (render's Camera.viewMatrix() and projectionMatrix(aspect))
+  /// Builds a view from the camera's `view` and `proj` matrices (depth 0 to 1), its field of view and the picture's size in pixels.
   pub fn make(eye: Vec3, view: Mat4, proj: Mat4, fovY: f32, width: f32, height: f32) GizmoView {
     let vp = proj * view;
     GizmoView(vp, vp.inverse(), eye, fovY, width, height)
   }
 
-  // A world point in the picture's pixels (x right, y down); z is the clip w, which is positive in front of
-  // the camera and not otherwise (a point behind it has no place on the screen)
+  /// A world point in the picture's pixels (x right, y down). The z of the answer is positive in front of
+  /// the camera and not otherwise: a point behind it has no place on the screen.
   pub fn project(self: &, p: Vec3) Vec3 {
     let h = viewProj * p.extend(1.);
     if h.w <= 0.0001 {return Vec3(0., 0., h.w);}
@@ -29,7 +36,7 @@ pub struct GizmoView {
     Vec3((nx * 0.5 + 0.5) * width, (0.5 - ny * 0.5) * height, h.w)
   }
 
-  // The ray through pixel (px, py), starting on the near plane
+  /// The world ray through pixel (`px`, `py`), starting on the near plane, with a unit direction.
   pub fn rayAt(self: &, px: f32, py: f32) Ray3 {
     let nx = px / width * 2. - 1.;
     let ny = 1. - py / height * 2.;
@@ -40,14 +47,14 @@ pub struct GizmoView {
     Ray3(near, (far - near).normalize())
   }
 
-  // The world length that spans 'frac' of the picture's height at the distance of 'at'
+  /// The world length that spans `frac` of the picture's height at the distance of the point `at`.
   pub fn unitAt(self: &, at: Vec3, frac: f32) f32 {
     let d = (at - eye).length();
     d * 2. * tan(fovY * 0.5) * frac
   }
 
-  // A world segment as a line in the draw list, when both ends are in front of the camera
-  pub fn line(self: &, a: Vec3, b: Vec3, color: u32, thick: f32, out: &mut DrawList) {
+  /// Adds a world segment to `out` as a line of `thick` pixels. Draws nothing unless both ends are in front of the camera.
+  pub fn line(self: &, a: Vec3, b: Vec3, color: u32, thick: f32, out: &uni DrawList) {
     let pa = project(a);
     let pb = project(b);
     if pa.z <= 0.0001 || pb.z <= 0.0001 {return;}

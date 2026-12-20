@@ -1,55 +1,64 @@
-// The ioerror package: what went wrong with I/O, the same on every system.
-// An IoErrorKind is Rust's io::ErrorKind, trimmed to what Windows and Linux
-// give Cone's I/O packages and named as Cone names; the system's own number
-// for a failure stays beside it, for diagnostics, in the error type of the
-// package that made it (iocore's IoError, fs's FsError, ...). Each system's
-// numbers are sorted into kinds here, by a table of its own:
-//
-//   mod show;
-//   import stdio use *;
-//   import ioerror use *;
-//
-//   fn main() {
-//     let k = osKind(#if #os == .windows {1225u32} #else {111u32});   // a refused connection
-//     if k == IoErrorKind.ConnectionRefused {print <- toText(&k);}
-//   }
-//
-//   IoErrorKind                  NotFound, PermissionDenied, ..., Cancelled, TimedOut, Truncated, NoBufferSpace, Other
-//   toText(&k)  String() <- k    a kind's words, for a person
-//   osKind(code)                 the kind of the system's own error number: Windows' error number
-//                                (GetLastError's, Winsock's, an NTSTATUS turned into one) on
-//                                Windows; on Linux the errno, or a getaddrinfo failure's EAI_
-//                                number kept as a u32 (gaiNumber)
-//   errnoKind(e)                 the kind of a C library errno, on the system the program runs on
-//   gaiNumber(rc)  gaiOf(code)  gaiFloor   a getaddrinfo failure (below 0) as a u32 and back
-//   noAddress()                  the system's own number for a host name that has no address
-//
-// It is a leaf: it imports nothing, so a synchronous package (fs) and the
-// asynchronous ones (iocore and what is over it) share one set of kinds.
-//
-// How the numbers are sorted. Rust's sorting, with these of Cone's own, so
-// that one failure has one kind on both systems: the numbers a completion
-// port gives for what Winsock's own calls name otherwise are sorted as those
-// are (ERROR_CONNECTION_REFUSED as WSAECONNREFUSED; ERROR_NETNAME_DELETED, how
-// a completion reads a reset, as WSAECONNRESET; ERROR_CONNECTION_ABORTED,
-// ERROR_ADDRESS_ALREADY_ASSOCIATED); a handle that names nothing
-// (ERROR_INVALID_HANDLE, EBADF), a buffer with no room
-// (ERROR_INSUFFICIENT_BUFFER) and a path that is not UTF-8
-// (ERROR_NO_UNICODE_TRANSLATION) are InvalidInput; a system with no buffer for a
-// send just now (WSAENOBUFS, ENOBUFS) is NoBufferSpace, which is not a full
-// non-blocking socket (EAGAIN, WSAEWOULDBLOCK: a wait for readiness, no kind here); an operation aborted
-// (ERROR_OPERATION_ABORTED, ECANCELED) is Cancelled, as iocore's own cancel
-// is; a host name with no address (WSAHOST_NOT_FOUND, WSANO_DATA, EAI_NONAME,
-// EAI_NODATA) is NotFound. A number no kind names is Other.
+//! The ioerror package: what went wrong with I/O, the same on every system.
+//! An IoErrorKind is Rust's io::ErrorKind, trimmed to what Windows and Linux
+//! give Cone's I/O packages and named as Cone names; the system's own number
+//! for a failure stays beside it, for diagnostics, in the error type of the
+//! package that made it (iocore's IoError, fs's FsError, ...). Each system's
+//! numbers are sorted into kinds here, by a table of its own:
+//!
+//! ```cone
+//! mod show;
+//! import stdio use *;
+//! import ioerror use *;
+//!
+//! fn main() {
+//!   let k = osKind(#if #os == .windows {1225u32} #else {111u32});   // a refused connection
+//!   if k == IoErrorKind.ConnectionRefused {print <- toText(&k);}
+//! }
+//! ```
+//!
+//! ## Reference
+//!
+//! ```text
+//! IoErrorKind                  NotFound, PermissionDenied, ..., Cancelled, TimedOut, Truncated, NoBufferSpace, Other
+//! toText(&k)  String() <- k    a kind's words, for a person
+//! osKind(code)                 the kind of the system's own error number: Windows' error number
+//!                              (GetLastError's, Winsock's, an NTSTATUS turned into one) on
+//!                              Windows; on Linux the errno, or a getaddrinfo failure's EAI_
+//!                              number kept as a u32 (gaiNumber)
+//! errnoKind(e)                 the kind of a C library errno, on the system the program runs on
+//! gaiNumber(rc)  gaiOf(code)  gaiFloor   a getaddrinfo failure (below 0) as a u32 and back
+//! noAddress()                  the system's own number for a host name that has no address
+//! ```
+//!
+//! It is a leaf: it imports nothing, so a synchronous package (fs) and the
+//! asynchronous ones (iocore and what is over it) share one set of kinds.
+//!
+//! How the numbers are sorted. Rust's sorting, with these of Cone's own, so
+//! that one failure has one kind on both systems: the numbers a completion
+//! port gives for what Winsock's own calls name otherwise are sorted as those
+//! are (ERROR_CONNECTION_REFUSED as WSAECONNREFUSED; ERROR_NETNAME_DELETED, how
+//! a completion reads a reset, as WSAECONNRESET; ERROR_CONNECTION_ABORTED,
+//! ERROR_ADDRESS_ALREADY_ASSOCIATED); a handle that names nothing
+//! (ERROR_INVALID_HANDLE, EBADF), a buffer with no room
+//! (ERROR_INSUFFICIENT_BUFFER) and a path that is not UTF-8
+//! (ERROR_NO_UNICODE_TRANSLATION) are InvalidInput; a system with no buffer for a
+//! send just now (WSAENOBUFS, ENOBUFS) is NoBufferSpace, which is not a full
+//! non-blocking socket (EAGAIN, WSAEWOULDBLOCK: a wait for readiness, no kind here); an operation aborted
+//! (ERROR_OPERATION_ABORTED, ECANCELED) is Cancelled, as iocore's own cancel
+//! is; a host name with no address (WSAHOST_NOT_FOUND, WSANO_DATA, EAI_NONAME,
+//! EAI_NODATA) is NotFound. A number no kind names is Other.
 
 mod ioerror;
 
-// What went wrong, the same on every system. Three kinds are the I/O
-// runtime's own as well as the system's: Cancelled (a cancel ended it),
-// TimedOut (its deadline passed, or the system's own timeout) and Truncated
-// (a received datagram longer than the room that took it)
+/// What went wrong, the same on every system.
+///
+/// Three kinds are the I/O
+/// runtime's own as well as the system's: Cancelled (a cancel ended it),
+/// TimedOut (its deadline passed, or the system's own timeout) and Truncated
+/// (a received datagram longer than the room that took it)
 pub enum IoErrorKind {
-  NotFound,             // no file, folder or host of that name
+  /// No file, folder or host of that name.
+  NotFound,
   PermissionDenied,
   AlreadyExists,
   NotADirectory,
@@ -80,7 +89,7 @@ pub enum IoErrorKind {
   Unsupported,
   Other;
 
-  // A few words for the kind, for a person: 'not found', 'connection refused'
+  /// A few words for the kind, for a person: `not found`, `connection refused`
   pub fn toText(self: &, out: &uni TextOut) { out <- IoErrorKind.words(*self); }
   fn words(k: IoErrorKind) &str {
     match k {
@@ -118,7 +127,7 @@ pub enum IoErrorKind {
   }
 }
 
-// The kind of the system's own error number, on the system the program runs on
+/// The kind of the system's own error number, on the system the program runs on.
 pub fn osKind(code: u32) IoErrorKind {
   #if #os == .windows {winKind(code)} #else {lxKind(code)}
 }
@@ -171,10 +180,10 @@ fn lxKind(code: u32) IoErrorKind {
   errnoKind(i32.from(code))
 }
 
-// The kind of a C library error number (errno) on the system the program
-// runs on: Linux's, or Windows' C runtime's, whose numbers agree with
-// Linux's for files but for a few (its ENAMETOOLONG is 38, ENOSYS 40,
-// ENOTEMPTY 41 and ECANCELED 105: Linux's are 36, 38, 39 and 125)
+/// The kind of a C library error number (errno) on the system the program
+/// runs on: Linux's, or Windows' C runtime's, whose numbers agree with
+/// Linux's for files but for a few (its ENAMETOOLONG is 38, ENOSYS 40,
+/// ENOTEMPTY 41 and ECANCELED 105: Linux's are 36, 38, 39 and 125)
 pub fn errnoKind(e: i32) IoErrorKind {
   if e == 2i32 {IoErrorKind.NotFound}                              // ENOENT
   else if e == 1i32 || e == 13i32 {IoErrorKind.PermissionDenied}   // EPERM, EACCES
@@ -217,20 +226,20 @@ pub fn errnoKind(e: i32) IoErrorKind {
   }
 }
 
-// getaddrinfo's failures, EAI_ numbers, are below 0: kept in a u32 error
-// number as they are (two's complement), they are the numbers from
-// 'gaiFloor' up, where no errno is
+/// getaddrinfo's failures, EAI_ numbers, are below 0: kept in a u32 error
+/// number as they are (two's complement), they are the numbers from
+/// `gaiFloor` up, where no errno is.
 pub const gaiFloor = 0xFFFFFF00u32;
 const eaiNoName = 0i32 - 2i32;                      // EAI_NONAME
 const eaiNoData = 0i32 - 5i32;                      // EAI_NODATA
 
-// A getaddrinfo failure's EAI_ number (below 0) as a u32 error number
+/// A getaddrinfo failure's EAI_ number (below 0) as a u32 error number.
 pub fn gaiNumber(rc: i32) u32 {~u32.from(0i32 - rc) + 1u32}
 
-// The EAI_ number a u32 error number from 'gaiFloor' up holds
+/// The EAI_ number a u32 error number from `gaiFloor` up holds.
 pub fn gaiOf(code: u32) i32 {0i32 - i32.from(~code + 1u32)}
 
-// The system's own number for a host name that has no address (a lookup
-// that answered with none): WSAHOST_NOT_FOUND on Windows, EAI_NONAME on
-// Linux. Its kind is NotFound
+/// The system's own number for a host name that has no address (a lookup
+/// that answered with none): WSAHOST_NOT_FOUND on Windows, EAI_NONAME on
+/// Linux. Its kind is NotFound.
 pub fn noAddress() u32 {#if #os == .windows {11001u32} #else {gaiNumber(eaiNoName)}}

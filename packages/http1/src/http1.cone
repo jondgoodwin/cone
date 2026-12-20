@@ -1,222 +1,369 @@
-// The http1 package: HTTP/1.1's connection core, sans-IO. A Connection is
-// the protocol state of one TCP connection, as plain data: the driver that
-// owns the socket hands it the bytes that arrived and the time, and asks it
-// what to send, what happened, and when to wake it. It does no I/O, reads no
-// clock and starts no threads (invariant I13), so the same core runs under
-// a completion loop on an OS thread, inside an actor, or in a test feeding
-// it one byte at a time on a synthetic clock. It plays either role: the
-// CLIENT, which sends requests and reads responses (the 3-D web's need), or
-// the SERVER, which reads requests and sends responses (here to test the
-// client against; servers proper are later).
-//
-//   mod get;
-//   import http use *;
-//   import http1 use *;
-//   import iobuf use *;
-//   import time use Instant;
-//
-//   var conn = Connection.client(Config.make(), Instant.now());
-//   conn.sendRequest(RequestHead.get("/a.bin", "example.com"), BodyLength());
-//   while true {                                     // the driver's loop:
-//     send(conn.pollTransmit(now));                  // a Chain: one gather write
-//     if conn.readCredit() >= 65536usize { recv(...) }  // read only with credit
-//     conn.handleInput(arrived, now);                // bytes that came (empty: the end)
-//     match conn.pollEvent() {                       // what that means
-//       case mut r Response { ... r.head.status ... r.body ... }
-//       case mut d Data { ... d.buf ...; conn.release(n); }   // credit back
-//       case is End { ... }                          // the response is whole
-//       case mut f Failed { ... String() <- f.error ... }
-//       case is NeedData { ... }                     // read more
-//       ...
-//     }
-//     wake at conn.pollTimeout(), then conn.handleTimeout(now);
-//   }
-//
-//   Connection.client(config, now)  Connection.server(config, now)
-//   c.handleInput(buf, now)      bytes that arrived; an empty buffer is the  (THE FOUR CALLS)
-//                                end of the peer's stream
-//   c.pollTransmit(now)          every byte ready to send: a Chain, empty when none
-//   c.pollTransmitInto(now, chain)  the same, appended to the owner's kept Chain: how many bytes
-//   c.pollTimeout()              Some Instant the driver must wake at, or None
-//   c.handleTimeout(now)         the driver woke: deadlines due are acted on
-//   c.pollEvent()                the next Event
-//   c.readCredit()  c.release(n)                                      (CREDIT)
-//   c.sendRequest(head, body)    client: a request, its body to follow     (SENDING)
-//   c.sendResponse(head, body)   server: the response to the request read
-//   c.respondWith(&head, body)   the same, the head only read (its owner keeps and refills it)
-//   c.recycleRequest(head)       server: a request head given back, the next is read into it
-//   c.sendInterim(head) c.sendContinue()  server: a 1xx
-//   c.sendData(buf)              body bytes: None when queued, Some(buf) back
-//                                when the queue is past its watermark
-//   c.finish()  c.finishWith(trailers)    the body is whole
-//   c.canSendRequest()  c.queued()  c.writeRoom()
-//   c.isClosed()  c.shouldClose()  c.abort()                         (CLOSING)
-//   c.closeAfterExchange()    a server stopping: this exchange is the last, and a head
-//                             not yet sent says 'Connection: close'
-//   c.exchangeCount()  c.bytesReceived()  c.bytesSent()
-//   Config.make(): the bounds and timeouts, each a field to change   (CONFIG)
-//   Event: NeedData Paused Request Response Interim Data End Failed Closed (EVENTS)
-//
-// THE FOUR CALLS. Every protocol core of this runtime has the same outside
-// (quinn's, quiche's, ngtcp2's shape), so http2's core drops in under the
-// same driver (httpconn's): 'handleInput(bytes, now)' feeds what arrived;
-// 'pollTransmit(now)' gives what to send next; 'pollTimeout()' gives the one
-// deadline to wake at, and 'handleTimeout(now)' says it came; 'pollEvent()'
-// gives what happened. Bytes come in as IoBufs, moved in: the buffer a
-// receive completed with, kept in a streams Reader (over an iobuf Chain), parsed
-// across its segments where they lie. Bytes go out as IoBufs too, moved to the driver to send:
-// 'pollTransmit' gives all that are ready at once, a Chain of the buffers
-// they lie in, in order, which the driver sends in one gather write
-// (iocore's SendChain), as http2's 'pollTransmit' gives its frames. The core
-// knows the time only from the calls that bring it.
-//
-// EVENTS. 'pollEvent' gives one Event each call, until it says to stop:
-// NeedData (nothing more until bytes arrive) or Paused (nothing more until
-// the program acts: releases credit, sends a request, answers the request).
-// A client's response comes as Response (its head and what is known of its
-// body), any number of Data (each an owned IoBuf of the body's bytes, in
-// order), then End (with the trailer fields, empty for most); a 1xx comes
-// first as Interim. A server's request comes the same way, as Request, Data
-// and End. A message with no body gives End straight after its head.
-// Failed (an http.HttpError) ends the connection: the next and every later
-// event is Closed. Closed alone is a clean end: the peer finished between
-// exchanges, the idle timeout passed, or the exchange said
-// 'Connection: close'. Closed ends the events, and whatever pollTransmit still
-// holds is to be sent before the connection is dropped: events (what the peer
-// sent) and transmits (what to send) are separate channels, so Closed can come
-// while the last answer is still queued ('shouldClose' says when it is taken).
-//
-// CREDIT (invariant I9: bounded memory). The core holds at most
-// 'maxBuffered' bytes it has not parsed or handed on; 'readCredit()' is how
-// many more it will take now, and a driver reads only into a buffer no
-// larger than that (more is a program error, a panic). Body bytes handed
-// out in Data events are on loan to the consumer until it says it is done
-// with them, 'release(n)': once 'bodyWindow' bytes are out unreleased, the
-// core gives Paused instead of more Data, its Chain fills, its credit falls
-// to 0, the driver stops reading, and TCP's own flow control holds the peer.
-// The window is checked before a piece goes out, so one Data piece may carry
-// the total past 'bodyWindow' by up to one segment, which is at most a block.
-// A body is never gathered whole: a 4 GiB response streams through a few
-// hundred KiB. While it waits on the consumer this way, the body timeout
-// does not run. Sending is bounded too: 'sendData' refuses a buffer, handing
-// it back, once 'writeWatermark' bytes wait to be sent ('writeRoom()').
-// The credit is in bytes, whatever blocks hold them: while the input holds
-// bytes, an arriving buffer whose bytes fit the room of the last segment is
-// copied into it and its block dies (Reader.push), so short writes do not
-// each hold a block; a buffer the read filled is pushed whole, copying nothing.
-//
-// FRAMING (RFC 9112, section 6). A body is read by Content-Length, by the
-// chunked coding (with its trailer fields), or, for a response with
-// neither, until the connection closes; a request with neither has none. A
-// response to HEAD, and a 1xx, 204 or 304, has no body whatever it says. A
-// body sent is framed by its BodyLength: Sized writes Content-Length,
-// Unsized the chunked coding (or, answering an HTTP/1.0 request, the close
-// of the connection), Empty nothing (or 'Content-Length: 0' where the
-// method or status expects a body). Framing fields are the core's: a head
-// handed to it with Content-Length or Transfer-Encoding is a program error.
-// A request's Host is written from, and read into, the head's authority.
-//
-// REFUSED (RFC 9112, sections 2.2, 3, 5, 6.3 and 11.2: a message that two
-// readers could frame differently is how requests are smuggled, so every
-// such shape is refused, in both roles, with the reason): Transfer-Encoding
-// beside Content-Length; Transfer-Encoding in an HTTP/1.0 message, chunked
-// not last or given twice, or any coding but chunked; Content-Lengths that
-// differ, or are not decimal; in a request, a field line folded onto the
-// next (obs-fold); a space before a field's colon, a name that is not a
-// token, a value with a control character, NUL, CR or LF; a bare CR
-// anywhere in a head or a chunk's line, and in a request an LF without its
-// CR; a request line with more or fewer
-// than two single spaces; no Host, or two, in an HTTP/1.1 request; a chunk's
-// data not followed by CRLF; and a 101 or a CONNECT (not supported). A
-// server's failure sends the matching status first, with 'Connection:
-// close' (400, 408, 414, 431, 501, 503 or 505), when 'autoErrorResponse' is
-// set and no response has begun.
-//
-// LENIENT, A CLIENT ONLY. Where RFC 9112 lets a recipient be lenient and
-// leniency smuggles nothing past a client, a client reading a response is:
-// a line may end in an LF alone (section 2.2) -- the status line, a field
-// line, the empty line ending the head or the trailers, a chunk's size line,
-// the line end after a chunk's data; and a field line folded onto the next
-// (obs-fold) is unfolded, each fold one space (section 5.2), as a user agent
-// must. A fold before any field line is still refused, and so is a bare CR.
-// A server reading a request is strict as above: there two readers framing
-// a message differently is how requests are smuggled.
-//
-// BOUNDS AND TIMEOUTS (CONFIG, each a field of Config, each passed a
-// visible Failed, never silent growth): 'maxHeadBytes' (32 KiB) a request's
-// head or trailer section, which a server reads; 'maxResponseHeadBytes' (64
-// KiB) a response's, which a client reads (servers it did not write send
-// large Set-Cookie and policy fields); 'maxLineBytes' (8 KiB) one line of
-// either; 'maxHeaders' (100)
-// its fields; 'maxChunkLineBytes' (1 KiB) a chunk's size line;
-// 'maxChunkDigits' (16) its hexadecimal digits; 'maxBuffered' (256 KiB) the
-// input held; 'bodyWindow' (256 KiB) body bytes out unreleased;
-// 'writeWatermark' (256 KiB) bytes queued to send ('maxBuffered' holds a
-// whole head of the role's, or making the connection panics). A head is
-// read where it lies: the input is a streams Reader, and a head in its first
-// segment is parsed in that segment, with no copy. A head that crosses a
-// segment's edge is copied together once, into one block from the buffer pool
-// that the Reader keeps only while it holds bytes: a connection awaiting a
-// head holds none, and a head bound is a ceiling, not what each connection
-// holds. Timeouts are Durations,
-// each turned into an absolute Instant when it starts: 'headTimeout' (30 s)
-// from the moment a head is awaited (a client: its request handed over
-// whole; a server: the request's first byte) to its last byte;
-// 'bodyTimeout' (30 s) the longest gap between two arrivals of a body;
-// 'idleTimeout' (60 s) a kept-alive connection between exchanges, and a new
-// one before its first; 'expectTimeout' (1 s) how long a request sent with
-// 'Expect: 100-continue' holds its body back. 'pollTimeout' gives the
-// nearest of those running, the only time a driver must wake for.
-//
-// KEEP-ALIVE. A connection is reused for the next exchange when both ends
-// speak HTTP/1.1, neither said 'Connection: close', the response was not
-// framed by the close, and each message was whole when the exchange ended:
-// a response that ends while the client is still sending its body closes
-// the connection after it. A server's response sent before the request's
-// body was read leaves the connection reading that body, for as long as
-// its consumer holds it (TCP back-pressure and bodyTimeout bound that);
-// 'dropBody' says nobody wants it, and up to 256 KiB more is read out and
-// discarded, the connection kept if the body ends inside that and failed
-// (TooLarge) otherwise. The connection closes at once, as before, when the
-// server's response said 'Connection: close' or a 100-continue was never
-// sent. A client's own 'Connection: close' still has its body read for a
-// consumer that holds it, and closes at the body's end, or at once on
-// 'dropBody'.
-// An HTTP/1.0 peer's connection is never kept alive.
-// A CLIENT SENDS ONE REQUEST AT A TIME on a connection (no pipelining:
-// 'sendRequest' while an exchange is in progress is a program error); the
-// client layer opens more connections for more requests at once. A server
-// answers pipelined requests in turn, reading the next once the last
-// response is whole.
-//
-// EXPECT. A request whose head says 'Expect: 100-continue' sends its head,
-// and holds its body until a 100 (Continue) arrives or 'expectTimeout'
-// passes; a final response first means the body is never sent, and the
-// connection closes after that response. A server sees the Expect field in
-// the Request event's head and answers with 'sendContinue()' when it wants
-// the body.
-//
-// MEASURED, release, an i7-13700HX on Windows 11, other builds running
-// beside it (examples/bench.cone and examples/loopback.cone; numbers vary
-// run to run):
-//
-// - Both cores in memory, no sockets: a GET with two fields, answered 200
-//   with two fields and a 100-byte body, about 3.7 us an exchange, client
-//   and server together. A 256 MiB body passes through in 1 ms sized and 2
-//   ms chunked: its 64 KiB buffers are handed on whole, never copied.
-// - Over iocore on 127.0.0.1, one kept-alive connection: 10,000 GETs, the
-//   round trip p50 21.5 to 22.5 us, p99 28 to 39 us (iocore's bare echo of
-//   64 bytes: p50 15 us); 200 chunked POSTs of 1 to 24 KiB streamed back,
-//   p50 78 to 82 us; a 256 MiB body at 200 to 500 MB/s, a quarter to a third
-//   of it the demo's own check of every byte, the client's pool holding at
-//   most 148 KiB while it streamed.
-//
-// Not here yet: CONNECT tunnels and Upgrade (101); request targets in
-// absolute form for proxies (a server reads them, a client never writes
-// them); transfer codings other than chunked; reading a request's body that
-// a server has already answered (the connection closes instead); keeping an
-// HTTP/1.0 peer alive. The client layer above (pools,
-// retries, redirects, the scheduler) is httpclient, over httpconn.
+//! The http1 package: HTTP/1.1's connection core, sans-IO. A Connection is
+//! the protocol state of one TCP connection, as plain data: the driver that
+//! owns the socket hands it the bytes that arrived and the time, and asks it
+//! what to send, what happened, and when to wake it. It does no I/O, reads no
+//! clock and starts no threads (invariant I13), so the same core runs under
+//! a completion loop on an OS thread, inside an actor, or in a test feeding
+//! it one byte at a time on a synthetic clock. It plays either role: the
+//! CLIENT, which sends requests and reads responses (the 3-D web's need), or
+//! the SERVER, which reads requests and sends responses (here to test the
+//! client against; servers proper are later).
+//!
+//! ```cone
+//! mod get;
+//! import http use *;
+//! import http1 use *;
+//! import iobuf use *;
+//! import time use Instant;
+//!
+//! fn main() {
+//!   let now = Instant.now();
+//!   var conn = Connection.client(Config.make(), now);
+//!   conn.sendRequest(RequestHead.get("/a.bin", "example.com"), BodyLength());
+//!   var out = conn.pollTransmit(now);              // a Chain: one gather write
+//!   match out.popFront() {
+//!     case var Some(b) {}                          // b.view() are the request's bytes
+//!     else {}
+//!   }
+//!   let reply: &Array[u8] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+//!   var buf = IoBuf(4096usize);                    // what the socket's receive brought
+//!   buf.append(&reply[0usize ..< reply.len]);
+//!   conn.handleInput(buf, now);                    // bytes that came (empty: the end)
+//!   var going = true;
+//!   while going {
+//!     match conn.pollEvent() {                     // what that means
+//!       case var Response(r) {}                    // r.head.status, r.body
+//!       case var Data(d) {conn.release(d.buf.len());}   // credit back
+//!       case is End {going = false;}               // the response is whole
+//!       case var Failed(f) {going = false;}        // f.error
+//!       else {going = false;}                      // NeedData, Paused, Closed
+//!     }
+//!   }
+//!   match conn.pollTimeout() {                     // the driver wakes then,
+//!     case let Some(at) {conn.handleTimeout(at);}  // and says so
+//!     case is None[Instant] {}
+//!   }
+//! }
+//! ```
+//!
+//! The calls, in the order a driver uses them:
+//!
+//! ```text
+//! Connection.client(config, now)  Connection.server(config, now)
+//! c.handleInput(buf, now)      bytes that arrived; an empty buffer is the  (THE FOUR CALLS)
+//!                              end of the peer's stream
+//! c.pollTransmit(now)          every byte ready to send: a Chain, empty when none
+//! c.pollTransmitInto(now, chain)  the same, appended to the owner's kept Chain: how many bytes
+//! c.pollTimeout()              Some Instant the driver must wake at, or None
+//! c.handleTimeout(now)         the driver woke: deadlines due are acted on
+//! c.pollEvent()                the next Event
+//! c.readCredit()  c.release(n)                                      (CREDIT)
+//! c.sendRequest(head, body)    client: a request, its body to follow     (SENDING)
+//! c.sendResponse(head, body)   server: the response to the request read
+//! c.respondWith(&head, body)   the same, the head only read (its owner keeps and refills it)
+//! c.recycleRequest(head)       server: a request head given back, the next is read into it
+//! c.sendInterim(head) c.sendContinue()  server: a 1xx
+//! c.sendData(buf)              body bytes: None when queued, Some(buf) back
+//!                              when the queue is past its watermark
+//! c.finish()  c.finishWith(trailers)    the body is whole
+//! c.canSendRequest()  c.queued()  c.writeRoom()
+//! c.isClosed()  c.shouldClose()  c.abort()                         (CLOSING)
+//! c.closeAfterExchange()    a server stopping: this exchange is the last, and a head
+//!                           not yet sent says 'Connection: close'
+//! c.exchangeCount()  c.bytesReceived()  c.bytesSent()
+//! Config.make(): the bounds and timeouts, each a field to change   (CONFIG)
+//! Event: NeedData Paused Request Response Interim Data End Failed Closed (EVENTS)
+//! ```
+//!
+//! ## The four calls
+//!
+//! Every protocol core of this runtime has the same outside
+//! (quinn's, quiche's, ngtcp2's shape), so http2's core drops in under the
+//! same driver (httpconn's): `handleInput(bytes, now)` feeds what arrived;
+//! `pollTransmit(now)` gives what to send next; `pollTimeout()` gives the one
+//! deadline to wake at, and `handleTimeout(now)` says it came; `pollEvent()`
+//! gives what happened. Bytes come in as IoBufs, moved in: the buffer a
+//! receive completed with, kept in a streams Reader (over an iobuf Chain), parsed
+//! across its segments where they lie. Bytes go out as IoBufs too, moved to the driver to send:
+//! `pollTransmit` gives all that are ready at once, a Chain of the buffers
+//! they lie in, in order, which the driver sends in one gather write
+//! (iocore's SendChain), as http2's `pollTransmit` gives its frames. The core
+//! knows the time only from the calls that bring it.
+//!
+//! ## Events
+//!
+//! `pollEvent` gives one Event each call, until it says to stop:
+//! NeedData (nothing more until bytes arrive) or Paused (nothing more until
+//! the program acts: releases credit, sends a request, answers the request).
+//! A client's response comes as Response (its head and what is known of its
+//! body), any number of Data (each an owned IoBuf of the body's bytes, in
+//! order), then End (with the trailer fields, empty for most); a 1xx comes
+//! first as Interim. A server's request comes the same way, as Request, Data
+//! and End. A message with no body gives End straight after its head.
+//! Failed (an http.HttpError) ends the connection: the next and every later
+//! event is Closed. Closed alone is a clean end: the peer finished between
+//! exchanges, the idle timeout passed, or the exchange said
+//! `Connection: close`. Closed ends the events, and whatever pollTransmit still
+//! holds is to be sent before the connection is dropped: events (what the peer
+//! sent) and transmits (what to send) are separate channels, so Closed can come
+//! while the last answer is still queued (`shouldClose` says when it is taken).
+//!
+//! CREDIT (invariant I9: bounded memory). The core holds at most
+//! `maxBuffered` bytes it has not parsed or handed on; `readCredit()` is how
+//! many more it will take now, and a driver reads only into a buffer no
+//! larger than that (more is a program error, a panic). Body bytes handed
+//! out in Data events are on loan to the consumer until it says it is done
+//! with them, `release(n)`: once `bodyWindow` bytes are out unreleased, the
+//! core gives Paused instead of more Data, its Chain fills, its credit falls
+//! to 0, the driver stops reading, and TCP's own flow control holds the peer.
+//! The window is checked before a piece goes out, so one Data piece may carry
+//! the total past `bodyWindow` by up to one segment, which is at most a block.
+//! A body is never gathered whole: a 4 GiB response streams through a few
+//! hundred KiB. While it waits on the consumer this way, the body timeout
+//! does not run. Sending is bounded too: `sendData` refuses a buffer, handing
+//! it back, once `writeWatermark` bytes wait to be sent (`writeRoom()`).
+//! The credit is in bytes, whatever blocks hold them: while the input holds
+//! bytes, an arriving buffer whose bytes fit the room of the last segment is
+//! copied into it and its block dies (Reader.push), so short writes do not
+//! each hold a block; a buffer the read filled is pushed whole, copying nothing.
+//!
+//! FRAMING (RFC 9112, section 6). A body is read by Content-Length, by the
+//! chunked coding (with its trailer fields), or, for a response with
+//! neither, until the connection closes; a request with neither has none. A
+//! response to HEAD, and a 1xx, 204 or 304, has no body whatever it says. A
+//! body sent is framed by its BodyLength: Sized writes Content-Length,
+//! Unsized the chunked coding (or, answering an HTTP/1.0 request, the close
+//! of the connection), Empty nothing (or `Content-Length: 0` where the
+//! method or status expects a body). Framing fields are the core's: a head
+//! handed to it with Content-Length or Transfer-Encoding is a program error.
+//! A request's Host is written from, and read into, the head's authority.
+//!
+//! REFUSED (RFC 9112, sections 2.2, 3, 5, 6.3 and 11.2: a message that two
+//! readers could frame differently is how requests are smuggled, so every
+//! such shape is refused, in both roles, with the reason): Transfer-Encoding
+//! beside Content-Length; Transfer-Encoding in an HTTP/1.0 message, chunked
+//! not last or given twice, or any coding but chunked; Content-Lengths that
+//! differ, or are not decimal; in a request, a field line folded onto the
+//! next (obs-fold); a space before a field's colon, a name that is not a
+//! token, a value with a control character, NUL, CR or LF; a bare CR
+//! anywhere in a head or a chunk's line, and in a request an LF without its
+//! CR; a request line with more or fewer
+//! than two single spaces; no Host, or two, in an HTTP/1.1 request; a chunk's
+//! data not followed by CRLF; and a 101 or a CONNECT (not supported). A
+//! server's failure sends the matching status first, with 'Connection:
+//! close' (400, 408, 414, 431, 501, 503 or 505), when `autoErrorResponse` is
+//! set and no response has begun.
+//!
+//! ## Lenient, a client only
+//!
+//! Where RFC 9112 lets a recipient be lenient and
+//! leniency smuggles nothing past a client, a client reading a response is:
+//! a line may end in an LF alone (section 2.2) -- the status line, a field
+//! line, the empty line ending the head or the trailers, a chunk's size line,
+//! the line end after a chunk's data; and a field line folded onto the next
+//! (obs-fold) is unfolded, each fold one space (section 5.2), as a user agent
+//! must. A fold before any field line is still refused, and so is a bare CR.
+//! A server reading a request is strict as above: there two readers framing
+//! a message differently is how requests are smuggled.
+//!
+//! BOUNDS AND TIMEOUTS (CONFIG, each a field of Config, each passed a
+//! visible Failed, never silent growth): `maxHeadBytes` (32 KiB) a request's
+//! head or trailer section, which a server reads; `maxResponseHeadBytes` (64
+//! KiB) a response's, which a client reads (servers it did not write send
+//! large Set-Cookie and policy fields); `maxLineBytes` (8 KiB) one line of
+//! either; `maxHeaders` (100)
+//! its fields; `maxChunkLineBytes` (1 KiB) a chunk's size line;
+//! `maxChunkDigits` (16) its hexadecimal digits; `maxBuffered` (256 KiB) the
+//! input held; `bodyWindow` (256 KiB) body bytes out unreleased;
+//! `writeWatermark` (256 KiB) bytes queued to send (`maxBuffered` holds a
+//! whole head of the role's, or making the connection panics). A head is
+//! read where it lies: the input is a streams Reader, and a head in its first
+//! segment is parsed in that segment, with no copy. A head that crosses a
+//! segment's edge is copied together once, into one block from the buffer pool
+//! that the Reader keeps only while it holds bytes: a connection awaiting a
+//! head holds none, and a head bound is a ceiling, not what each connection
+//! holds. Timeouts are Durations,
+//! each turned into an absolute Instant when it starts: `headTimeout` (30 s)
+//! from the moment a head is awaited (a client: its request handed over
+//! whole; a server: the request's first byte) to its last byte;
+//! `bodyTimeout` (30 s) the longest gap between two arrivals of a body;
+//! `idleTimeout` (60 s) a kept-alive connection between exchanges, and a new
+//! one before its first; `expectTimeout` (1 s) how long a request sent with
+//! `Expect: 100-continue` holds its body back. `pollTimeout` gives the
+//! nearest of those running, the only time a driver must wake for.
+//!
+//! ## Keep-alive
+//!
+//! A connection is reused for the next exchange when both ends
+//! speak HTTP/1.1, neither said `Connection: close`, the response was not
+//! framed by the close, and each message was whole when the exchange ended:
+//! a response that ends while the client is still sending its body closes
+//! the connection after it. A server's response sent before the request's
+//! body was read leaves the connection reading that body, for as long as
+//! its consumer holds it (TCP back-pressure and bodyTimeout bound that);
+//! `dropBody` says nobody wants it, and up to 256 KiB more is read out and
+//! discarded, the connection kept if the body ends inside that and failed
+//! (TooLarge) otherwise. The connection closes at once, as before, when the
+//! server's response said `Connection: close` or a 100-continue was never
+//! sent. A client's own `Connection: close` still has its body read for a
+//! consumer that holds it, and closes at the body's end, or at once on
+//! `dropBody`.
+//! An HTTP/1.0 peer's connection is never kept alive.
+//! A CLIENT SENDS ONE REQUEST AT A TIME on a connection (no pipelining:
+//! `sendRequest` while an exchange is in progress is a program error); the
+//! client layer opens more connections for more requests at once. A server
+//! answers pipelined requests in turn, reading the next once the last
+//! response is whole.
+//!
+//! ## Expect
+//!
+//! A request whose head says `Expect: 100-continue` sends its head,
+//! and holds its body until a 100 (Continue) arrives or `expectTimeout`
+//! passes; a final response first means the body is never sent, and the
+//! connection closes after that response. A server sees the Expect field in
+//! the Request event's head and answers with `sendContinue()` when it wants
+//! the body.
+//!
+//! ## A worked example
+//! A server connection is fed a request and says what it heard and what it wants sent. Each line of the wire text ends in a carriage return and a line feed. The second connection is given a request with two Host fields: it is refused, never repaired, and the connection answers 400 and ends.
+//!
+//! ```text
+//! mod http1demo;
+//!
+//! import stdio use *;
+//! import collections use String;
+//! import time use Instant;
+//! import iobuf use *;
+//! import http use *;
+//! import http1 use *;
+//!
+//! // Everything the connection has to say, until it needs something from the program
+//! fn events(c: &mut Connection) {
+//!   while true {
+//!     match c.pollEvent() {
+//!       case var Request(e) {
+//!         printStr("event Request ");
+//!         printStr(e.head.methodName());
+//!         printStr(" ");
+//!         printStr(e.head.target.view());
+//!         printStr(" for ");
+//!         printStr(e.head.authority.view());
+//!         printStr("\n");
+//!       }
+//!       case var Data(d) {
+//!         printStr("event Data ");
+//!         printUInt(u64.from(d.buf.len()));
+//!         printStr(" bytes\n");
+//!         c.release(d.buf.len());
+//!       }
+//!       case is End {printStr("event End\n");}
+//!       case var Failed(f) {
+//!         printStr("event Failed ");
+//!         print <- f.error;
+//!         printStr("\n");
+//!       }
+//!       case is Closed {
+//!         printStr("event Closed\n");
+//!         return;
+//!       }
+//!       case is NeedData {
+//!         printStr("event NeedData\n");
+//!         return;
+//!       }
+//!       else {return;}
+//!     }
+//!   }
+//! }
+//!
+//! // The bytes the connection wants sent, written out
+//! fn wire(c: &mut Connection, at: Instant) {
+//!   var ch = c.pollTransmit(at);
+//!   while true {
+//!     match ch.popFront() {
+//!       case let Some(b) {printStr(b.view() as &str);}
+//!       else {break;}
+//!     }
+//!   }
+//! }
+//!
+//! fn main() {
+//!   let now = Instant.now();
+//!   var server = Connection.server(Config.make(), now);
+//!
+//!   // Bytes arrive, as a socket would bring them
+//!   var arrived = IoBuf(256usize);
+//!   arrived.append("POST /notes HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello");
+//!   server.handleInput(arrived, now);
+//!   events(&mut server);
+//!
+//!   // The program answers; the connection says what to put on the wire
+//!   var head = ResponseHead.make(201u16);
+//!   head.headers.add("Content-Type", "text/plain");
+//!   server.sendResponse(head, BodyLength.sized(3u64));
+//!   var body = IoBuf(16usize);
+//!   body.append("ok\n");
+//!   server.sendData(body);
+//!   server.finish();
+//!   printStr("--- to send:\n");
+//!   wire(&mut server, now);
+//!   printStr("---\n");
+//!
+//!   // A request it will not accept is refused, and the connection ends
+//!   var bad = Connection.server(Config.make(), now);
+//!   var junk = IoBuf(256usize);
+//!   junk.append("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n");
+//!   bad.handleInput(junk, now);
+//!   events(&mut bad);
+//!   printStr("--- to send:\n");
+//!   wire(&mut bad, now);
+//!   printStr("---\n");
+//! }
+//! ```
+//!
+//! It prints:
+//!
+//! ```text
+//! event Request POST /notes for example.com
+//! event Data 5 bytes
+//! event End
+//! --- to send:
+//! HTTP/1.1 201 Created
+//! Content-Type: text/plain
+//! Content-Length: 3
+//!
+//! ok
+//! ---
+//! event Failed malformed: the request has more than one Host
+//! event Closed
+//! --- to send:
+//! HTTP/1.1 400 Bad Request
+//! Connection: close
+//! Content-Length: 0
+//!
+//! ---
+//! ```
+//!
+//! MEASURED, release, an i7-13700HX on Windows 11, other builds running
+//! beside it (examples/bench.cone and examples/loopback.cone; numbers vary
+//! run to run):
+//!
+//! - Both cores in memory, no sockets: a GET with two fields, answered 200
+//!   with two fields and a 100-byte body, about 3.7 us an exchange, client
+//!   and server together. A 256 MiB body passes through in 1 ms sized and 2
+//!   ms chunked: its 64 KiB buffers are handed on whole, never copied.
+//! - Over iocore on 127.0.0.1, one kept-alive connection: 10,000 GETs, the
+//!   round trip p50 21.5 to 22.5 us, p99 28 to 39 us (iocore's bare echo of
+//!   64 bytes: p50 15 us); 200 chunked POSTs of 1 to 24 KiB streamed back,
+//!   p50 78 to 82 us; a 256 MiB body at 200 to 500 MB/s, a quarter to a third
+//!   of it the demo's own check of every byte, the client's pool holding at
+//!   most 148 KiB while it streamed.
+//!
+//! Not here yet: CONNECT tunnels and Upgrade (101); request targets in
+//! absolute form for proxies (a server reads them, a client never writes
+//! them); transfer codings other than chunked; reading a request's body that
+//! a server has already answered (the connection closes instead); keeping an
+//! HTTP/1.0 peer alive. The client layer above (pools,
+//! retries, redirects, the scheduler) is httpclient, over httpconn.
 
 mod http1;
 
@@ -230,25 +377,39 @@ import http use *;
 // Configuration
 // ---------------------------------------------------------------------------
 
-// A connection's bounds and timeouts (see the package's header, BOUNDS AND
-// TIMEOUTS)
+/// A connection's bounds and timeouts (see the package guide, BOUNDS AND
+/// TIMEOUTS)
 pub struct Config {
-  pub maxHeadBytes: usize;           // a request's head, a server reading it
-  pub maxResponseHeadBytes: usize;   // a response's head, a client reading it
+  /// A request's head, a server reading it.
+  pub maxHeadBytes: usize;
+  /// A response's head, a client reading it.
+  pub maxResponseHeadBytes: usize;
+  /// The longest single line, in bytes, accepted in a head: a request line, status line or field line; a longer one fails as TooLarge (414 for a request line). Default 8 KiB.
   pub maxLineBytes: usize;
+  /// The most header fields accepted in one head or trailer section; more fails as TooLarge. Default 100.
   pub maxHeaders: usize;
+  /// The longest chunk-size line, in bytes, accepted in a chunked body; a longer one fails as TooLarge. Default 1 KiB.
   pub maxChunkLineBytes: usize;
+  /// The most hexadecimal digits accepted in a chunk size; more fails as TooLarge. Default 16.
   pub maxChunkDigits: usize;
+  /// The most input bytes, in bytes, the connection holds that it has not parsed or handed on; `readCredit()` is the room left. It must be at least the head bound of the connection's role, or making the connection panics. Default 256 KiB.
   pub maxBuffered: usize;
+  /// The body bytes that may be out in Data events, not yet `release`d, before the connection gives Paused instead of more Data. Default 256 KiB.
   pub bodyWindow: usize;
+  /// The bytes waiting to be sent past which `sendData` hands a buffer back instead of queueing it. Default 256 KiB.
   pub writeWatermark: usize;
+  /// How long a head may take, from when it is awaited to its last byte; on expiry the exchange fails as TimedOut (408). Default 30 s.
   pub headTimeout: Duration;
+  /// The longest gap between two arrivals of a body; on expiry the exchange fails as TimedOut. Default 30 s.
   pub bodyTimeout: Duration;
+  /// How long a kept-alive connection may sit between exchanges, or a new one before its first; on expiry the connection closes. Default 60 s.
   pub idleTimeout: Duration;
+  /// How long a request sent with `Expect: 100-continue` holds its body back waiting for a 100 (Continue). Default 1 s.
   pub expectTimeout: Duration;
+  /// Whether a server, on a failure with a status to answer (400, 408, 414, 431, 501, 503, 505), writes that error response itself before closing. Default true.
   pub autoErrorResponse: bool;
 
-  // The defaults
+  /// The defaults, as listed on each field.
   pub fn make() Config {
     Config(maxHeadBytes: 32768usize, maxResponseHeadBytes: 65536usize, maxLineBytes: 8192usize, maxHeaders: 100usize,
       maxChunkLineBytes: 1024usize, maxChunkDigits: 16usize, maxBuffered: 262144usize,
@@ -263,16 +424,47 @@ pub struct Config {
 // Events
 // ---------------------------------------------------------------------------
 
-// What happened (see the package's header, EVENTS)
+/// What happened (see the package guide, EVENTS)
 pub enum Event {
+  /// Nothing more to report until more bytes arrive.
   pub struct NeedData {}
+  /// Nothing more to report until the program acts: releases body credit, sends a request, or answers the request.
   pub struct Paused {}
-  pub struct Request {pub head: RequestHead; pub body: BodyLength;}
-  pub struct Response {pub head: ResponseHead; pub body: BodyLength;}
-  pub struct Interim {pub head: ResponseHead;}
-  pub struct Data {pub buf: IoBuf;}
-  pub struct End {pub trailers: HttpHeaders;}
-  pub struct Failed {pub error: HttpError;}
+  /// A server read a request's head.
+  pub struct Request {
+    /// The request's head.
+    pub head: RequestHead;
+    /// What is known of the request's body; Data and End follow.
+    pub body: BodyLength;
+  }
+  /// A client read a final response's head.
+  pub struct Response {
+    /// The response's head.
+    pub head: ResponseHead;
+    /// What is known of the response's body; Data and End follow.
+    pub body: BodyLength;
+  }
+  /// A client read an interim (1xx) response, which comes before the final Response.
+  pub struct Interim {
+    /// The interim response's head.
+    pub head: ResponseHead;
+  }
+  /// A piece of a message's body.
+  pub struct Data {
+    /// The body bytes, owned by the receiver; they count against `bodyWindow` until `release`d.
+    pub buf: IoBuf;
+  }
+  /// A message is whole: its body, if any, has been given.
+  pub struct End {
+    /// The trailer fields; empty for most messages.
+    pub trailers: HttpHeaders;
+  }
+  /// The exchange failed and the connection is over; every later event is Closed.
+  pub struct Failed {
+    /// Why it failed.
+    pub error: HttpError;
+  }
+  /// The connection has ended, cleanly or after a Failed.
   pub struct Closed {}
 }
 
@@ -282,7 +474,8 @@ pub enum Event {
 
 // Where reading a message has got to
 enum ReadState {
-  Idle,          // between exchanges
+  /// Between exchanges.
+  Idle,
   Head,          // a head awaited
   Sized,         // a Content-Length body: 'remaining' bytes left
   ChunkSize,     // a chunk's size line
@@ -295,7 +488,12 @@ enum ReadState {
 
 // Where sending a message has got to
 enum WriteState {
-  Idle, Sized, Chunked, UntilClose, Done
+  /// No message being sent.
+  Idle,
+  Sized,         // a Content-Length body
+  Chunked,       // a chunked body
+  UntilClose,    // a body that ends with the connection
+  Done           // the message is whole
 }
 
 const noBound = 0xFFFFFFFFFFFFFFFFusize;  // the output chains are bounded by the watermark instead
@@ -308,7 +506,7 @@ const maxCopy = 65536usize;              // the most a body buffer copied out of
 const drainBoundText = "the unread request body is longer than the 256 KiB the server reads to keep the connection";
 const noBufferText ="no buffer for the bytes: the buffer pool is full (iobuf maxBytes)";
 
-// One HTTP/1.1 connection's protocol state (see the package's header)
+/// One HTTP/1.1 connection's protocol state (see the package guide)
 pub struct Connection is Move {
   clientRole: bool;
   cfg: Config;
@@ -370,11 +568,11 @@ pub struct Connection is Move {
   bytesIn: u64;
   bytesOut: u64;
 
-  // A client connection, idle until its first request (its idle timeout
-  // running from now)
+  /// A client connection, idle until its first request (its idle timeout
+  /// running from now)
   pub fn client(cfg: Config, now: Instant) Connection {Connection.make(true, cfg, now)}
 
-  // A server connection, awaiting its first request
+  /// A server connection, awaiting its first request.
   pub fn server(cfg: Config, now: Instant) Connection {Connection.make(false, cfg, now)}
 
   fn make(client: bool, cfg: Config, now: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Connection {
@@ -395,13 +593,14 @@ pub struct Connection is Move {
       exchanges: 0u64, bytesIn: 0u64, bytesOut: 0u64)
   }
 
+  /// Whether it is client.
   pub fn isClient(self: &) bool {clientRole}
 
   // ------------------------------------------------------------- the four calls
 
-  // Bytes that arrived, at 'at': an empty buffer says the peer has finished
-  // sending. More than readCredit() is a program error
-  pub fn handleInput(self: &mut, buf: IoBuf, at: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// Bytes that arrived, at `at`: an empty buffer says the peer has finished
+  /// sending. More than readCredit() is a program error.
+  pub fn handleInput(self: &uni, buf: IoBuf, at: Instant, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     now = at;
     let n = buf.len();
     if n == 0usize {
@@ -429,10 +628,10 @@ pub struct Connection is Move {
     }
   }
 
-  // Every byte ready to send, moved out at once as a Chain of the buffers
-  // they lie in, in order: an empty Chain when there are none. A driver
-  // sends it in one gather write, as it sends http2's
-  pub fn pollTransmit(self: &mut, at: Instant) Chain {
+  /// Every byte ready to send, moved out at once as a Chain of the buffers
+  /// they lie in, in order: an empty Chain when there are none. A driver
+  /// sends it in one gather write, as it sends http2's.
+  pub fn pollTransmit(self: &uni, at: Instant) Chain {
     self.transmitting(at);
     // The queue is taken whole: empty is what it is next
     var all = Chain.make(noBound);
@@ -441,10 +640,10 @@ pub struct Connection is Move {
     all
   }
 
-  // The same, appended to the Chain the caller keeps: the connection's own queue keeps its
-  // ring, and the caller's is refilled, so a connection sending response after response
-  // allocates no ring for either. How many bytes were moved
-  pub fn pollTransmitInto(self: &mut, at: Instant, dest: &mut Chain) usize {
+  /// The same, appended to the Chain the caller keeps: the connection's own queue keeps its
+  /// ring, and the caller's is refilled, so a connection sending response after response
+  /// allocates no ring for either. How many bytes were moved.
+  pub fn pollTransmitInto(self: &uni, at: Instant, dest: &uni Chain) usize {
     self.transmitting(at);
     var moved = 0usize;
     while true {
@@ -460,16 +659,16 @@ pub struct Connection is Move {
     moved
   }
 
-  // A server's request head given back once the owner is done with it: the next request is
-  // read into it (its blocks kept) rather than into a new one. A head not given back is
-  // simply dropped by its owner, and the next is made anew, as it always was
-  pub fn recycleRequest(self: &mut, head: RequestHead) {
+  /// A server's request head given back once the owner is done with it: the next request is
+  /// read into it (its blocks kept) rather than into a new one. A head not given back is
+  /// simply dropped by its owner, and the next is made anew, as it always was.
+  pub fn recycleRequest(self: &uni, head: RequestHead) {
     var h = head;
     spare <-> h;
   }
 
   // A transmit at 'at': the deadlines that start when the bytes go
-  fn transmitting(self: &mut, at: Instant) {
+  fn transmitting(self: &uni, at: Instant) {
     now = at;
     if armHead && ws == WriteState.Done && !holding {
       headAt = at + cfg.headTimeout;
@@ -483,7 +682,7 @@ pub struct Connection is Move {
     }
   }
 
-  // The one Instant the driver must wake at and call handleTimeout, or None
+  /// The one Instant the driver must wake at and call handleTimeout, or None.
   pub fn pollTimeout(self: &) Option[Instant] {
     if closed || failed {return None;}
     var any = false;
@@ -507,8 +706,8 @@ pub struct Connection is Move {
     if any {Some[Instant](best)} else {None}
   }
 
-  // The driver woke at 'at': act on every deadline due
-  pub fn handleTimeout(self: &mut, at: Instant) {
+  /// The driver woke at `at`: act on every deadline due.
+  pub fn handleTimeout(self: &uni, at: Instant) {
     now = at;
     if closed || failed {return;}
     if expectArmed && at >= expectAt {
@@ -531,8 +730,8 @@ pub struct Connection is Move {
     }
   }
 
-  // The next event (see the package's header, EVENTS)
-  pub fn pollEvent(self: &mut) Event {
+  /// The next event (see the package guide, EVENTS)
+  pub fn pollEvent(self: &uni) Event {
     while true {
       if failed {return self.failedEvent();}
       if closed {return Event.Closed;}
@@ -613,21 +812,21 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- credit
 
-  // A server: whether it holds bytes of a request head it has not given as an event (after pollEvent answers
-  // NeedData, part of a head)
+  /// A server: whether it holds bytes of a request head it has not given as an event (after pollEvent answers
+  /// NeedData, part of a head)
   pub fn partialHead(self: &) bool {
     !clientRole && !closed && !failed && input.len() > 0usize &&
       (rs == ReadState.Idle || rs == ReadState.Head || rs == ReadState.Done)
   }
 
-  // How many more bytes handleInput will take now
+  /// How many more bytes handleInput will take now.
   pub fn readCredit(self: &) usize {
     if closed || failed || eof {return 0usize;}
     if input.len() >= cfg.maxBuffered {0usize} else {cfg.maxBuffered - input.len()}
   }
 
-  // The consumer is done with n bytes of body the Data events handed out
-  pub fn release(self: &mut, n: usize) {
+  /// The consumer is done with n bytes of body the Data events handed out.
+  pub fn release(self: &uni, n: usize) {
     let wasBlocked = self.blocked();
     outstanding = if n >= outstanding {0usize} else {outstanding - n};
     if wasBlocked && !self.blocked() && self.inBody() {
@@ -636,13 +835,13 @@ pub struct Connection is Move {
     }
   }
 
-  // Bytes waiting to be sent
+  /// Bytes waiting to be sent.
   pub fn queued(self: &) usize {out.len() + held.len()}
 
-  // The buffer pool bytes those bytes hold: their blocks' capacity (a small piece joined into the last block adds none)
+  /// The buffer pool bytes those bytes hold: their blocks' capacity (a small piece joined into the last block adds none)
   pub fn queuedCapacity(self: &) usize {out.capacity() + held.capacity()}
 
-  // How many more bytes sendData takes before the watermark refuses
+  /// How many more bytes sendData takes before the watermark refuses.
   pub fn writeRoom(self: &) usize {
     let q = self.queued();
     if q >= cfg.writeWatermark {0usize} else {cfg.writeWatermark - q}
@@ -650,15 +849,15 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- sending
 
-  // Whether a request may be sent now: a client, open, with no exchange in
-  // progress
+  /// Whether a request may be sent now: a client, open, with no exchange in
+  /// progress.
   pub fn canSendRequest(self: &) bool {
     clientRole && !closed && !failed && !eof && ws == WriteState.Idle && rs == ReadState.Idle
   }
 
-  // A client's request: its head now, its body (if any) by sendData and
-  // finish. One at a time: anything but canSendRequest() is a program error
-  pub fn sendRequest(self: &mut, head: RequestHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// A client's request: its head now, its body (if any) by sendData and
+  /// finish. One at a time: anything but canSendRequest() is a program error.
+  pub fn sendRequest(self: &uni, head: RequestHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if !clientRole {panic("http1: sendRequest on a server's connection", file, line);}
     if !self.canSendRequest() {panic("http1: sendRequest while an exchange is in progress or the connection is closed (no pipelining)", file, line);}
     let name = head.methodName();
@@ -707,15 +906,15 @@ pub struct Connection is Move {
     }
   }
 
-  // A server's response to the request it has read: its head now, its body
-  // (if any) by sendData and finish. With no request awaiting it, a program
-  // error; after the connection has failed, it does nothing
-  pub fn sendResponse(self: &mut, head: ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// A server's response to the request it has read: its head now, its body
+  /// (if any) by sendData and finish. With no request awaiting it, a program
+  /// error; after the connection has failed, it does nothing.
+  pub fn sendResponse(self: &uni, head: ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.respondWith(&head, body, file, line);
   }
 
-  // The same, the head only read: its owner keeps it (and refills it for the next response)
-  pub fn respondWith(self: &mut, head: &ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// The same, the head only read: its owner keeps it (and refills it for the next response)
+  pub fn respondWith(self: &uni, head: &ResponseHead, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http1: sendResponse on a client's connection", file, line);}
     if closed || failed {return;}
     if !requestSeen || ws != WriteState.Idle {panic("http1: sendResponse with no request awaiting one", file, line);}
@@ -763,8 +962,8 @@ pub struct Connection is Move {
     if ws == WriteState.Done {self.endExchange();}
   }
 
-  // A server's interim response, a 1xx other than 101, before its final one
-  pub fn sendInterim(self: &mut, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// A server's interim response, a 1xx other than 101, before its final one.
+  pub fn sendInterim(self: &uni, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if clientRole {panic("http1: sendInterim on a client's connection", file, line);}
     if closed || failed {return;}
     if !requestSeen || ws != WriteState.Idle {panic("http1: sendInterim with no request awaiting a response", file, line);}
@@ -775,14 +974,16 @@ pub struct Connection is Move {
     self.put("\r\n");
   }
 
-  // '100 Continue': the server wants the request's body
-  pub fn sendContinue(self: &mut) {self.sendInterim(ResponseHead.make(100u16));}
+  /// `100 Continue`: the server wants the request's body.
+  pub fn sendContinue(self: &uni) {self.sendInterim(ResponseHead.make(100u16));}
 
-  // Body bytes, moved in: None once they are queued (or dropped, after the
-  // connection has closed or the body was abandoned), or Some(buf) back when
-  // the queue is past its watermark. Sending with no body under way, or past
-  // a Content-Length, is a program error
-  pub fn sendData(self: &mut, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  /// Body bytes, moved in: None once they are queued (or dropped, after the
+  /// connection has closed or the body was abandoned), or Some(buf) back when
+  /// the queue is past its watermark.
+  ///
+  /// Sending with no body under way, or past
+  /// a Content-Length, is a program error.
+  pub fn sendData(self: &uni, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if closed || failed || abandoned {return None;}
     if ws != WriteState.Sized && ws != WriteState.Chunked && ws != WriteState.UntilClose {
       panic("http1: sendData with no body being sent", file, line);
@@ -802,19 +1003,19 @@ pub struct Connection is Move {
     None
   }
 
-  // The body is whole. Nothing more to do (already whole, abandoned, or the
-  // connection closed) does nothing; short of a Content-Length is a program
-  // error
-  pub fn finish(self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// The body is whole. Nothing more to do (already whole, abandoned, or the
+  /// connection closed) does nothing; short of a Content-Length is a program
+  /// error.
+  pub fn finish(self: &uni, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     self.finishWith(HttpHeaders(), file, line);
   }
 
-  // Whether the body being written is chunked, the only framing that can carry trailer fields
+  /// Whether the body being written is chunked, the only framing that can carry trailer fields.
   pub fn writingChunked(self: &) bool {ws == WriteState.Chunked}
 
-  // The body is whole, and these trailer fields follow it (a chunked body
-  // only: trailers on any other is a program error)
-  pub fn finishWith(self: &mut, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// The body is whole, and these trailer fields follow it (a chunked body
+  /// only: trailers on any other is a program error)
+  pub fn finishWith(self: &uni, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if closed || failed || abandoned || ws == WriteState.Done || ws == WriteState.Idle {return;}
     if ws == WriteState.Sized && wremaining != 0u64 {panic("http1: finish short of the body's Content-Length", file, line);}
     if ws != WriteState.Chunked && !trailers.isEmpty() {panic("http1: trailer fields go only after a chunked body", file, line);}
@@ -833,25 +1034,27 @@ pub struct Connection is Move {
 
   // ------------------------------------------------------------- closing
 
-  // Whether the connection has ended, cleanly or not: nothing more will be
-  // read
+  /// Whether the connection has ended, cleanly or not: nothing more will be
+  /// read.
   pub fn isClosed(self: &) bool {closed || failed}
 
-  // Whether the driver should close the socket now: the connection has
-  // ended and everything it had to send has been taken
+  /// Whether the driver should close the socket now: the connection has
+  /// ended and everything it had to send has been taken.
   pub fn shouldClose(self: &) bool {(closed || failed) && out.len() == 0usize}
 
-  // Close the connection once the exchange in hand is over: a server that is stopping. A response head sent from
-  // now on says 'Connection: close'; one already sent is not changed, and the connection closes all the same.
-  // The request's body is still read for whoever holds it
-  pub fn closeAfterExchange(self: &mut) {lastExchange = true;}
+  /// Close the connection once the exchange in hand is over: a server that is stopping. A response head sent from
+  /// now on says `Connection: close`; one already sent is not changed, and the connection closes all the same.
+  /// The request's body is still read for whoever holds it.
+  pub fn closeAfterExchange(self: &uni) {lastExchange = true;}
 
-  // A server's request body that nobody will read, after the response is whole: the rest of it is read out
-  // and discarded (the consumer releases each Data at once), up to maxDrainBytes (256 KiB, Go's
-  // maxPostHandlerReadBytes), and the connection is kept if the body ends inside that; past it the connection
-  // fails (TooLarge) and closes. A body known to be longer than the bound is refused at once. Returns false,
-  // and does nothing, when this is not a server whose response is whole and request body is not
-  pub fn dropBody(self: &mut) bool {
+  /// A server's request body that nobody will read, after the response is whole: the rest of it is read out
+  /// and discarded (the consumer releases each Data at once), up to maxDrainBytes (256 KiB, Go's
+  /// maxPostHandlerReadBytes), and the connection is kept if the body ends inside that; past it the connection
+  /// fails (TooLarge) and closes.
+  ///
+  /// A body known to be longer than the bound is refused at once. Returns false,
+  /// and does nothing, when this is not a server whose response is whole and request body is not.
+  pub fn dropBody(self: &uni) bool {
     if clientRole || closed || failed || ws != WriteState.Done || !self.inBody() || draining {return false;}
     draining = true;
     drained = 0u64;
@@ -866,15 +1069,18 @@ pub struct Connection is Move {
     true
   }
 
-  // End the connection now, dropping whatever was not yet sent: HTTP/1.1's
-  // only way to cancel an exchange
-  pub fn abort(self: &mut) {
+  /// End the connection now, dropping whatever was not yet sent: HTTP/1.1's
+  /// only way to cancel an exchange.
+  pub fn abort(self: &uni) {
     closed = true;
     self.dropOutput();
   }
 
+  /// Exchange count.
   pub fn exchangeCount(self: &) u64 {exchanges}
+  /// Bytes received.
   pub fn bytesReceived(self: &) u64 {bytesIn}
+  /// Bytes sent.
   pub fn bytesSent(self: &) u64 {bytesOut}
 
   // ------------------------------------------------------------- reading, inside
@@ -888,7 +1094,7 @@ pub struct Connection is Move {
   fn blocked(self: &) bool {outstanding >= cfg.bodyWindow}
 
   // A server's request head begins: its timeout runs, from its first byte
-  fn startHead(self: &mut) {
+  fn startHead(self: &uni) {
     rs = ReadState.Head;
     idleArmed = false;
     if !headArmed {
@@ -898,17 +1104,17 @@ pub struct Connection is Move {
   }
 
   // The Failed event, given once; Closed after it
-  fn failedEvent(self: &mut) Event {
+  fn failedEvent(self: &uni) Event {
     failure.pop() || Event.Closed
   }
 
-  fn fail(self: &mut, kind: ErrorKind, status: u16, why: &str) {
+  fn fail(self: &uni, kind: ErrorKind, status: u16, why: &str) {
     self.failWith(HttpError.make(kind, status, why));
   }
 
   // The connection fails with e. A server that has not begun a response
   // answers with e's status first, when configured to
-  fn failWith(self: &mut, err: HttpError) {
+  fn failWith(self: &uni, err: HttpError) {
     if failed || closed {return;}
     var e = err;
     e.noResponse = clientRole && !sawBytes && rs == ReadState.Head;
@@ -928,7 +1134,7 @@ pub struct Connection is Move {
     failure.push(Event.Failed(e));
   }
 
-  fn closedMidBody(self: &mut) Event {
+  fn closedMidBody(self: &uni) Event {
     self.fail(ErrorKind.Closed, 0u16, "the connection closed in the middle of a body");
     self.failedEvent()
   }
@@ -940,7 +1146,7 @@ pub struct Connection is Move {
   // head's bound), which copies the head together once if it crosses a
   // segment's edge. headScan keeps how far the bytes are checked, so a head
   // arriving in many pieces is not checked again from its start
-  fn gatherHead(self: &mut) usize {
+  fn gatherHead(self: &uni) usize {
     let most = if clientRole {cfg.maxResponseHeadBytes} else {cfg.maxHeadBytes};
     var n = input.contiguousLen();
     if n > most {n = most;}
@@ -981,11 +1187,11 @@ pub struct Connection is Move {
   }
 
   // The head at the front of the input, len bytes, is consumed
-  fn consumeHead(self: &mut, len: usize) {
+  fn consumeHead(self: &uni, len: usize) {
     input.consume(len);
     headScan = 0usize;
   }
-  fn readHead(self: &mut) Event {
+  fn readHead(self: &uni) Event {
     let len = self.gatherHead();
     if failed {return self.failedEvent();}
     if len == 0usize {
@@ -1002,11 +1208,11 @@ pub struct Connection is Move {
 
   // A server's request head, gathered: parsed, checked, and its body's
   // framing decided
-  fn requestHead(self: &mut, len: usize) Event {
+  fn requestHead(self: &uni, len: usize) Event {
     var head = RequestHead();
     head <-> spare;
     let read = match input.peek(len) {
-      case let Some(v) {readRequestInto(v, &cfg, &mut head, &mut fl)}
+      case let Some(v) {readRequestInto(v, &cfg, &uni head, &uni fl)}
       case is None[&Array[u8]] {bad[Framing](ErrorKind.Malformed, 400u16, "the head is not in the input")}
     };
     self.consumeHead(len);
@@ -1031,7 +1237,7 @@ pub struct Connection is Move {
 
   // A client's response head, gathered: an interim one, or the final one
   // with its body's framing decided
-  fn responseHead(self: &mut, len: usize) Event {
+  fn responseHead(self: &uni, len: usize) Event {
     let read = match input.peek(len) {
       case let Some(v) {readResponse(v, &cfg)}
       case is None[&Array[u8]] {bad[ResponseRead](ErrorKind.Malformed, 0u16, "the head is not in the input")}
@@ -1050,7 +1256,7 @@ pub struct Connection is Move {
   }
 
   // A response head read: an interim one, or the final one, its body begun
-  fn finalOrInterim(self: &mut, head: ResponseHead, framing: Framing) Event {
+  fn finalOrInterim(self: &uni, head: ResponseHead, framing: Framing) Event {
     var mode = framing.mode;
     var n = framing.n;
     if isInformational(head.status) {
@@ -1091,7 +1297,7 @@ pub struct Connection is Move {
   }
 
   // Begin reading a body framed so: what is known of it
-  fn startBody(self: &mut, mode: u32, n: u64) BodyLength {
+  fn startBody(self: &uni, mode: u32, n: u64) BodyLength {
     bodyAt = now + cfg.bodyTimeout;
     bodyArmed = true;
     if mode == frameSized {
@@ -1115,7 +1321,7 @@ pub struct Connection is Move {
   // The next piece of a body that has arrived, as Data: a whole segment of
   // the input moved out where it lies wholly within the body, or the bytes
   // copied into a buffer of their own where it does not
-  fn deliver(self: &mut) Event {
+  fn deliver(self: &uni) Event {
     let avail = u64.from(input.len());
     if avail == 0u64 {
       if eof {return self.closedMidBody();}
@@ -1157,7 +1363,7 @@ pub struct Connection is Move {
 
   // A chunk's size line: true once read (the state moved on), false when it
   // has not all arrived or the connection failed
-  fn chunkSize(self: &mut) bool {
+  fn chunkSize(self: &uni) bool {
     var at = 0usize;
     var found = false;
     var skip = 2usize;              // the line's end: CRLF, or (a client's) an LF alone
@@ -1242,7 +1448,7 @@ pub struct Connection is Move {
   }
 
   // The trailer section after the last chunk: End once it is whole
-  fn readTrailers(self: &mut) Event {
+  fn readTrailers(self: &uni) Event {
     if clientRole && input.len() >= 1usize && input.byteAt(0usize) == '\n' {
       input.consume(1usize);
       return self.endMessage(HttpHeaders());
@@ -1276,7 +1482,7 @@ pub struct Connection is Move {
   }
 
   // The message read is whole
-  fn endMessage(self: &mut, trailers: HttpHeaders) Event {
+  fn endMessage(self: &uni, trailers: HttpHeaders) Event {
     rs = ReadState.Done;
     bodyArmed = false;
     if clientRole && ws != WriteState.Done {
@@ -1293,7 +1499,7 @@ pub struct Connection is Move {
 
   // When both messages are whole the exchange is over: the connection is
   // kept for the next, or it closes
-  fn endExchange(self: &mut) {
+  fn endExchange(self: &uni) {
     if !clientRole && ws == WriteState.Done && rs != ReadState.Done {
       // Answered before the request's body was read. The rest of it cannot be told from the next request, so
       // the connection keeps reading it for as long as the consumer holds it (TCP back-pressure and bodyTimeout
@@ -1337,12 +1543,12 @@ pub struct Connection is Move {
 
   // Append bytes to what is to be sent (held, while holding), gathering
   // small writes in the last buffer queued
-  fn put(self: &mut, bytes: &Array[u8]) {
-    if holding {putInto(&mut held, bytes);} else {putInto(&mut out, bytes);}
+  fn put(self: &uni, bytes: &Array[u8]) {
+    if holding {putInto(&uni held, bytes);} else {putInto(&uni out, bytes);}
   }
 
   // A number in decimal (base 10) or hexadecimal (16), lower case
-  fn putNum(self: &mut, n: u64, base: u64) {
+  fn putNum(self: &uni, n: u64, base: u64) {
     var d = Array[u8, 20]() <- fill 0u8;
     var k = 20usize;
     var v = n;
@@ -1357,7 +1563,7 @@ pub struct Connection is Move {
   }
 
   // 'HTTP/1.1 200 OK' and its CRLF
-  fn putStatusLine(self: &mut, status: u16) {
+  fn putStatusLine(self: &uni, status: u16) {
     self.put("HTTP/1.1 ");
     self.putNum(u64.from(status), 10u64);
     self.put(" ");
@@ -1365,7 +1571,7 @@ pub struct Connection is Move {
     self.put("\r\n");
   }
 
-  fn putFields(self: &mut, h: &HttpHeaders) {
+  fn putFields(self: &uni, h: &HttpHeaders) {
     var i = 0usize;
     while i < h.len() {
       self.put(h.nameAt(i));
@@ -1378,7 +1584,7 @@ pub struct Connection is Move {
 
   // A body buffer: copied in after what is gathered when small and the
   // last buffer queued has room, else queued whole after it
-  fn putBuf(self: &mut, buf: IoBuf) {
+  fn putBuf(self: &uni, buf: IoBuf) {
     let n = buf.len();
     if n <= smallCopy {
       if holding {
@@ -1394,14 +1600,14 @@ pub struct Connection is Move {
     if holding {held.push(buf);} else {out.push(buf);}
   }
 
-  fn dropOutput(self: &mut) {
+  fn dropOutput(self: &uni) {
     out = Chain.make(noBound);
     held = Chain.make(noBound);
   }
 
   // 100 Continue came, or the wait for it ended: the held body goes out
   // after the head, before what has gathered since
-  fn releaseHeld(self: &mut) {
+  fn releaseHeld(self: &uni) {
     if !holding {return;}
     holding = false;
     while held.len() > 0usize {
@@ -1415,7 +1621,7 @@ pub struct Connection is Move {
 
 // Append bytes to q: into its last buffer's room, then into new buffers of
 // tailSize, each queued once filled as far as it goes
-fn putInto(q: &mut Chain, bytes: &Array[u8]) {
+fn putInto(q: &uni Chain, bytes: &Array[u8]) {
   var i = q.appendLast(bytes);
   while i < bytes.len {
     var t = IoBuf(tailSize);

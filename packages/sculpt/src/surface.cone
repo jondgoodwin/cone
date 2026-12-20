@@ -37,27 +37,39 @@
 // DETERMINISTIC: the walks are in a fixed order and every comparison is on
 // numbers, so the same mesh and query give the same bits.
 
+/// A ray ignores no face.
 pub const CullNone = 0u32;
+/// A ray ignores the faces that face it.
 pub const CullFront = 1u32;
+/// A ray ignores the faces that face away.
 pub const CullBack = 2u32;
 
-// Where a query landed: the triangle (NoIndex for none) and its face, the
-// point, the weights on the triangle's three corners, how far (from the query
-// point, or along the ray), and the triangle's unit normal
+/// Where a query landed: the triangle (NoIndex for none) and its face, the
+/// point, the weights on the triangle's three corners, how far (from the query
+/// point, or along the ray), and the triangle's unit normal
 pub struct SurfaceHit {
+  /// The triangle hit, NoIndex for none.
   pub tri: u32;
+  /// The face of the triangle.
   pub face: u32;
+  /// The point.
   pub point: Vec3;
-  pub bary: DVec3;           // in f64, so blended values are rounded once
+  /// in f64, so blended values are rounded once
+  pub bary: DVec3;
+  /// How far it is from the query point, or along the ray.
   pub distance: f32;
+  /// The triangle's unit normal.
   pub normal: Vec3;
 
+  /// A hit that found nothing.
   pub fn none() SurfaceHit {
     SurfaceHit(NoIndex, NoIndex, Vec3(0., 0., 0.), DVec3(0.0, 0.0, 0.0), 0., Vec3(0., 0., 0.))
   }
+  /// True when the query found something.
   pub fn found(self: &) bool { tri != NoIndex }
 }
 
+/// A mesh's triangles and vertices, indexed for nearest-point, nearest-vertex and ray queries.
 pub struct SurfaceIndex {
   pos: List[DVec3];          // per vertex
   nrm: List[Vec3];           // per vertex: its unit normal
@@ -71,7 +83,7 @@ pub struct SurfaceIndex {
   vtree: Bvh;                // over those
   vtri: List[u32];           // per vertex: the first triangle using it, NoIndex for none
 
-  // The index of a mesh
+  /// The index of a mesh
   pub fn of(m: &PolyMesh) SurfaceIndex {
     let nv = m.vertexCount();
     var pos = List[DVec3].withCapacity(nv);
@@ -148,6 +160,7 @@ pub struct SurfaceIndex {
       List[u32](), Bvh.build(&List[Vec3](), &List[Vec3]()), List[u32]())
   }
 
+  /// The number of triangles indexed.
   pub fn triangleCount(self: &) usize { tf.len() }
 
   // Triangle t's corner positions
@@ -157,7 +170,7 @@ pub struct SurfaceIndex {
     *c = *pos[usize.from(*tv[3usize * t + 2usize])];
   }
 
-  // Triangle t's unit normal, (0, 0, 0) for a triangle of no area
+  /// Triangle t's unit normal, (0, 0, 0) for a triangle of no area
   pub fn triangleNormal(self: &, t: u32) Vec3 {
     var a = DVec3(0.0, 0.0, 0.0);
     var b = a;
@@ -178,14 +191,14 @@ pub struct SurfaceIndex {
     SurfaceHit(u32.from(t), *tf[t], q.toVec3(), w, f32.from(dist), self.triangleNormal(u32.from(t)))
   }
 
-  // The surface point nearest p, within 'maxDistance' of it (0 or less: any)
+  /// The surface point nearest p, within 'maxDistance' of it (0 or less: any)
   pub fn nearest(self: &, p: Vec3, maxDistance: f32) SurfaceHit {
     var stack = List[u32]();
     self.nearestWith(p, maxDistance, &uni stack)
   }
 
-  // The same with the walk's stack handed in (cleared first), so a loop of
-  // queries makes none
+  /// The same with the walk's stack handed in (cleared first), so a loop of
+  /// queries makes none
   pub fn nearestWith(self: &, p: Vec3, maxDistance: f32, stack: &uni List[u32]) SurfaceHit {
     if tf.len() == 0usize { return SurfaceHit.none(); }
     let pd = DVec3.from(p);
@@ -236,14 +249,15 @@ pub struct SurfaceIndex {
     self.hitAt(usize.from(best), bestW, pd, bestD.sqrt())
   }
 
-  // The vertex nearest p that a triangle uses, within 'maxDistance' (0 or
-  // less: any), as a hit with weight 1 on that vertex's corner of the first
-  // triangle that uses it
+  /// The vertex nearest p that a triangle uses, within 'maxDistance' (0 or
+  /// less: any), as a hit with weight 1 on that vertex's corner of the first
+  /// triangle that uses it
   pub fn nearestVertex(self: &, p: Vec3, maxDistance: f32) SurfaceHit {
     var stack = List[u32]();
     self.nearestVertexWith(p, maxDistance, &uni stack)
   }
 
+  /// The nearest vertex within 'maxDistance', using a stack the caller gives, so many queries reuse one.
   pub fn nearestVertexWith(self: &, p: Vec3, maxDistance: f32, stack: &uni List[u32]) SurfaceHit {
     if vlist.len() == 0usize { return SurfaceHit.none(); }
     let pd = DVec3.from(p);
@@ -289,14 +303,15 @@ pub struct SurfaceIndex {
     self.hitAt(t, w, pd, bestD.sqrt())
   }
 
-  // The first triangle the ray from 'origin' along 'dir' meets, within
-  // 'maxDistance' along it (0 or less: any), the distance measured along the
-  // unit direction; none if 'dir' has no length
+  /// The first triangle the ray from 'origin' along 'dir' meets, within
+  /// 'maxDistance' along it (0 or less: any), the distance measured along the
+  /// unit direction; none if 'dir' has no length
   pub fn ray(self: &, origin: Vec3, dir: Vec3, maxDistance: f32, cull: u32) SurfaceHit {
     var stack = List[u32]();
     self.rayWith(origin, dir, maxDistance, cull, &uni stack)
   }
 
+  /// The first hit of a ray within 'maxDistance', using a stack the caller gives, so many queries reuse one.
   pub fn rayWith(self: &, origin: Vec3, dir: Vec3, maxDistance: f32, cull: u32, stack: &uni List[u32]) SurfaceHit {
     if tf.len() == 0usize { return SurfaceHit.none(); }
     let o = DVec3.from(origin);
@@ -340,8 +355,8 @@ pub struct SurfaceIndex {
     self.hitAt(usize.from(best), bestW, o, bestT)
   }
 
-  // The nearer of the rays from p along dir and along -dir (the one along
-  // dir on a tie)
+  /// The nearer of the rays from p along dir and along -dir (the one along
+  /// dir on a tie)
   pub fn rayBothWays(self: &, p: Vec3, dir: Vec3, maxDistance: f32, cull: u32, stack: &uni List[u32]) SurfaceHit {
     let fwd = self.rayWith(p, dir, maxDistance, cull, stack);
     let back = self.rayWith(p, Vec3(-dir.x, -dir.y, -dir.z), maxDistance, cull, stack);
@@ -350,8 +365,8 @@ pub struct SurfaceIndex {
     if back.distance < fwd.distance { back } else { fwd }
   }
 
-  // How far along the ray from 'origin' along 'dir' triangle t is met, -1 for
-  // a miss: the test 'ray' makes of every triangle it reaches
+  /// How far along the ray from 'origin' along 'dir' triangle t is met, -1 for
+  /// a miss: the test 'ray' makes of every triangle it reaches
   pub fn rayOnTri(self: &, t: u32, origin: Vec3, dir: Vec3) f32 {
     var a = DVec3(0.0, 0.0, 0.0);
     var b = a;
@@ -363,7 +378,7 @@ pub struct SurfaceIndex {
     f32.from(rayTriangle(DVec3.from(origin), DVec3.from(dir) * (1.0 / dl), a, b, c, CullNone, &uni w))
   }
 
-  // The point of triangle t nearest p
+  /// The point of triangle t nearest p
   pub fn nearestOnTri(self: &, t: u32, p: Vec3) SurfaceHit {
     var a = DVec3(0.0, 0.0, 0.0);
     var b = a;
@@ -376,11 +391,11 @@ pub struct SurfaceIndex {
     self.hitAt(usize.from(t), w, pd, (pd - q).length())
   }
 
-  // Among the triangles within 'maxDistance' of p (0 or less: twice the
-  // nearest distance), the one whose normal agrees best with n (the greatest
-  // dot product; the nearer, then the lower number, on a tie), as the point
-  // of it nearest p: the "best matching normal" choice of Blender's Data
-  // Transfer. Triangles of no area are never chosen.
+  /// Among the triangles within 'maxDistance' of p (0 or less: twice the
+  /// nearest distance), the one whose normal agrees best with n (the greatest
+  /// dot product; the nearer, then the lower number, on a tie), as the point
+  /// of it nearest p: the "best matching normal" choice of Blender's Data
+  /// Transfer. Triangles of no area are never chosen.
   pub fn bestNormal(self: &, p: Vec3, n: Vec3, maxDistance: f32) SurfaceHit {
     var stack = List[u32]();
     let near = self.nearestWith(p, maxDistance, &uni stack);
@@ -407,8 +422,8 @@ pub struct SurfaceIndex {
     best
   }
 
-  // A hit's normal interpolated from the vertex normals, unit ((0, 0, 0) if
-  // they cancel); the triangle's own for a hit that found nothing
+  /// A hit's normal interpolated from the vertex normals, unit ((0, 0, 0) if
+  /// they cancel); the triangle's own for a hit that found nothing
   pub fn smoothNormal(self: &, hit: &SurfaceHit) Vec3 {
     if hit.tri == NoIndex { return hit.normal; }
     let t = usize.from(hit.tri);
@@ -418,11 +433,11 @@ pub struct SurfaceIndex {
     if u.x == 0. && u.y == 0. && u.z == 0. { hit.normal } else { u }
   }
 
-  // Vertex v's unit normal
+  /// Vertex v's unit normal
   pub fn vertexNormal(self: &, v: u32) Vec3 { *nrm[usize.from(v)] }
 
-  // The surface point whose interpolated normal line passes through p (see
-  // the top), within 'maxDistance' of p
+  /// The surface point whose interpolated normal line passes through p (see
+  /// the top), within 'maxDistance' of p
   pub fn targetNormal(self: &, p: Vec3, maxDistance: f32) SurfaceHit {
     var stack = List[u32]();
     let near = self.nearestWith(p, maxDistance, &uni stack);

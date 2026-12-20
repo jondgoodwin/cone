@@ -14,17 +14,26 @@
 // 'keepDepth'), tests against that depth and writes it, so cover is occluded
 // by the scene and occludes it.
 
-// How the world looks to the cover this frame
+/// How the world looks to the cover this frame.
 pub struct CoverEnvironment {
-  pub light: Light;                 // the sun, as render's Light: its direction the way the light travels
-  pub exposure: f32 = 1.;           // the renderer's exposure
-  pub time: f32 = 0.;               // seconds
-  pub windX: f32 = 1.;              // the direction the wind blows (x, z; normalised here)
+  /// The sun, as render's Light: its direction the way the light travels.
+  pub light: Light;
+  /// The renderer's exposure.
+  pub exposure: f32 = 1.;
+  /// Seconds.
+  pub time: f32 = 0.;
+  /// The direction the wind blows (x, z; normalised here).
+  pub windX: f32 = 1.;
+  /// The z part of the direction the wind blows.
   pub windZ: f32 = 0.2;
-  pub windSpeed: f32 = 4.;          // metres a second: how fast the gusts travel
-  pub gust: f32 = 0.7;              // 0 (calm) to 1 (a gale) in how far the wind bends things
-  pub farBlend: f32 = 1.;           // how fully distant cover takes the far field's colour (0 to 1)
-  pub cull: bool = true;            // cull instances outside the view
+  /// Metres a second: how fast the gusts travel.
+  pub windSpeed: f32 = 4.;
+  /// 0 (calm) to 1 (a gale) in how far the wind bends things.
+  pub gust: f32 = 0.7;
+  /// How fully distant cover takes the far field's colour (0 to 1).
+  pub farBlend: f32 = 1.;
+  /// Cull instances outside the view.
+  pub cull: bool = true;
 }
 
 struct MeshEntry {
@@ -51,42 +60,71 @@ const TYPE_WORDS = 112usize;
 const GEN_WORDS = 16usize;
 const ARGS_WORDS = 8u32;
 
+/// Places the cover the camera needs by compute shaders every frame, and draws it into render's frame.
 pub struct CoverRenderer {
+  /// The placement kernels' shader module.
   pub generateShader: ShaderModule;
+  /// The drawing shader module.
   pub drawShader: ShaderModule;
+  /// The bind group layout of the placement kernels.
   pub computeLayout: BindGroupLayout;
+  /// The bind group layout of the drawing.
   pub drawLayout: BindGroupLayout;
+  /// The pipeline layout of the placement kernels.
   pub computePipelineLayout: PipelineLayout;
+  /// The pipeline layout of the drawing.
   pub drawPipelineLayout: PipelineLayout;
+  /// The pipeline that places instances.
   pub generatePipeline: ComputePipeline;
+  /// The pipeline that turns the placed counts into indirect draw arguments.
   pub finishPipeline: ComputePipeline;
+  /// The pipeline that draws the instances.
   pub drawPipeline: RenderPipeline;
+  /// The sampler for the far field's colour.
   pub sampler: Sampler;
+  /// The per-frame constants: camera, light and wind.
   pub frameBuffer: Buffer;
+  /// The cover types, as the shaders read them.
   pub typesBuffer: Buffer;
+  /// The ground's eight signals, side by side in one texture.
   pub mapsTexture: Texture;
+  /// The far-field colour of the ground.
   pub farTexture: Texture;
+  /// The placed instances.
   pub instances: Buffer;
+  /// How many instances each batch placed.
   pub counters: Buffer;
+  /// The indirect draw arguments of the batches.
   pub args: Buffer;
+  /// The vertices of the registered meshes.
   pub meshBuffer: Buffer;
+  /// The counts copied back for the CPU when `collectStats` is on.
   pub readback: Buffer;
+  /// A view of `mapsTexture`.
   pub mapsView: TextureView;
+  /// A view of `farTexture`.
   pub farView: TextureView;
+  /// The bind group of the placement kernels.
   pub computeGroup: BindGroup;
+  /// The bind group of the drawing.
   pub drawGroup: BindGroup;
   batches: List[Batch];
   meshes: List[MeshEntry];
   meshData: List[f32];
   mapRect: Vec4;
+  /// Whether `build` has run, so that `render` may.
   pub built: bool;
-  pub collectStats: bool = false;   // copy the batches' counts to 'readback' each frame
-  pub drawCalls: u32;               // draws the last render made
+  /// Copy the batches' counts to `readback` each frame.
+  pub collectStats: bool = false;
+  /// Draws the last render made.
+  pub drawCalls: u32;
+  /// How many batches (a type in a ring) the last `build` made.
   pub batchCount: u32;
-  pub debugMode: u32;               // 0; 1: draw flat colour (no lighting); 2: place every vertex off screen (only the vertex stage costs)
+  /// 0; 1: draw flat colour (no lighting); 2: place every vertex off screen (only the vertex stage costs).
+  pub debugMode: u32;
 
-  // A renderer of cover into targets of 'colorFormat' tested against a depth
-  // texture of 'depthFormat'. Check 'isValid'.
+  /// A renderer of cover into targets of `colorFormat` tested against a depth
+  /// texture of `depthFormat`. Check `isValid`.
   pub fn create(device: &uni Device, colorFormat: u32, depthFormat: u32) CoverRenderer {
     var generateShader = device.createShaderModule(&GENERATE_SPIRV);
     var drawShader = device.createShaderModule(&DRAW_SPIRV);
@@ -152,15 +190,18 @@ pub struct CoverRenderer {
       List[Batch](), List[MeshEntry](), List[f32](), Vec4(0., 0., 1., 1.), false, false, 0u32, 0u32, 0u32)
   }
 
+  /// Whether the pipelines, the sampler and the main buffers were made.
   pub fn isValid(self: &) bool {
     generatePipeline.isValid() && finishPipeline.isValid() && drawPipeline.isValid() && sampler.isValid()
       && frameBuffer.isValid() && typesBuffer.isValid()
   }
 
-  // Register a mesh for MESH types to draw; answers its index, to put in a
-  // type's 'meshes'. Flat shaded or smooth as the mesh's normals are; its
-  // uvs are carried (the shader does not use them yet). The mesh must stand on
-  // y = 0 about the origin, at unit scale: an instance scales it by the type's size.
+  /// Register a mesh for MESH types to draw; answers its index, to put in a
+  /// type's `meshes`.
+  ///
+  /// Flat shaded or smooth as the mesh's normals are; its uvs are carried (the shader does not use
+  /// them yet). The mesh must stand on y = 0 about the origin, at unit scale: an instance scales it
+  /// by the type's size.
   pub fn addMesh(self: &uni, m: &mesh.Mesh) i32 {
     let first = u32.from(meshData.len() / 8usize);
     var radius = 0f32;
@@ -202,10 +243,12 @@ pub struct CoverRenderer {
     meshes[usize.from(u32.from(mi))].count
   }
 
-  // Set up everything for the cover types 'types' over the ground 'maps':
-  // validate them, pack them, upload the maps and the far field, and make the
-  // buffers. False (and nothing drawn) if the types are not valid. Call it
-  // again to replace the types or the maps.
+  /// Set up everything for the cover types `types` over the ground `maps`:
+  /// validate them, pack them, upload the maps and the far field, and make the
+  /// buffers.
+  ///
+  /// False (and nothing drawn) if the types are not valid. Call it again to replace the types or the
+  /// maps.
   pub fn build(self: &uni, device: &uni Device, types: &List[CoverType], maps: &GroundMaps) bool {
     built = false;
     if !self.isValid() { return false; }
@@ -382,8 +425,8 @@ pub struct CoverRenderer {
     w[at + 107usize] = u32.from(t.interactions.len());
   }
 
-  // Write the frame's uniforms (render does it; a caller that only 'place's does it first)
-  pub fn writeFrame(self: &mut, device: &mut Device, camera: &Camera, aspect: f32, env: &CoverEnvironment) {
+  /// Write the frame's uniforms (render does it; a caller that only 'place's does it first).
+  pub fn writeFrame(self: &uni, device: &uni Device, camera: &Camera, aspect: f32, env: &CoverEnvironment) {
     let viewProjection = camera.projectionMatrix(aspect) * camera.viewMatrix();
     let eye = camera.position();
     var f = Array[f32, 68]() <- fill 0f;
@@ -429,11 +472,12 @@ pub struct CoverRenderer {
     device.queue.writeBuffer(&frameBuffer, 0u64, &f as *u8, u64.from(FRAME_WORDS) * 4u64);
   }
 
-  // Record the frame: place the cover the camera needs, then draw it into
-  // 'target' (what render drew the scene into, its contents kept), tested
-  // against and written into 'depth' (kept by render's 'keepDepth'). Two
-  // passes in 'encoder': the compute pass, then the render pass.
-  pub fn render(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, target: &Texture, depth: &Texture,
+  /// Record the frame: place the cover the camera needs, then draw it into
+  /// `target` (what render drew the scene into, its contents kept), tested
+  /// against and written into `depth` (kept by render's `keepDepth`).
+  ///
+  /// Two passes in `encoder`: the compute pass, then the render pass.
+  pub fn render(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, target: &Texture, depth: &Texture,
       camera: &Camera, env: &CoverEnvironment) {
     drawCalls = 0u32;
     if !built || target.width == 0u32 || target.height == 0u32 { return; }
@@ -447,8 +491,8 @@ pub struct CoverRenderer {
     self.draw(encoder, target, depth);
   }
 
-  // The compute half: place the instances for a camera at (camX, camZ)
-  pub fn place(self: &mut, encoder: &mut CommandEncoder, camX: f32, camZ: f32) {
+  /// The compute half: place the instances for a camera at (camX, camZ).
+  pub fn place(self: &uni, encoder: &uni CommandEncoder, camX: f32, camZ: f32) {
     var pass = encoder.beginComputePass();
     pass.setPipeline(&generatePipeline);
     pass.setBindGroup(0u32, &computeGroup);
@@ -475,8 +519,8 @@ pub struct CoverRenderer {
     pass.end();
   }
 
-  // The render half: draw what 'place' placed
-  pub fn draw(self: &mut, encoder: &mut CommandEncoder, target: &Texture, depth: &Texture) {
+  /// The render half: draw what `place` placed.
+  pub fn draw(self: &uni, encoder: &uni CommandEncoder, target: &Texture, depth: &Texture) {
     let color = RenderPassColorAttachment(view: target.createView(), loadOp: LOAD_OP_LOAD,
       clearValue: Color(0., 0., 0., 0.));
     let depthAttachment = RenderPassDepthStencilAttachment(view: depth.createView(), depthLoadOp: LOAD_OP_LOAD,
@@ -499,9 +543,9 @@ pub struct CoverRenderer {
     pass.end();
   }
 
-  // The instances each batch placed last frame, raw (before its capacity
-  // clamp), for a renderer with 'collectStats' set, once the GPU is idle.
-  // Indexed as the batches: type by type, ring by ring.
+  /// The instances each batch placed last frame, raw (before its capacity
+  /// clamp), for a renderer with `collectStats` set, once the GPU is idle.
+  /// Indexed as the batches: type by type, ring by ring.
   pub fn batchCounts(self: &) List[u32] {
     var out = List[u32]();
     let p = readback.mappedRange() as *u32;
@@ -513,7 +557,7 @@ pub struct CoverRenderer {
     out
   }
 
-  // The batch number of type 'typeIndex' in 'ring'
+  /// The batch number of type `typeIndex` in `ring`.
   pub fn batchOf(self: &, typeIndex: u32, ring: u32) i32 {
     var i = 0usize;
     while i < batches.len() {
@@ -546,7 +590,7 @@ fn putVec4(w: &uni Array[u32, 1344], at: usize, a: f32, b: f32, c: f32, d: f32) 
   w[at + 3usize] = d.bits();
 }
 
-// Blades in a tuft in ring 'ring' (draw.slang's bladesOf): fewer, wider ones farther out
+/// Blades in a tuft in ring `ring` (draw.slang's bladesOf): fewer, wider ones farther out.
 pub fn bladesOf(perTuft: u32, ring: u32) u32 {
   var b = f32.from(perTuft);
   var r = 0u32;
@@ -559,11 +603,13 @@ pub fn bladesOf(perTuft: u32, ring: u32) u32 {
   n
 }
 
-// Segments of a blade in ring 'ring'
+/// Segments of a blade in ring `ring`.
 pub fn segmentsOf(ring: u32) u32 { if ring < 2u32 { 4u32 - ring } else { 2u32 } }
 
+/// How many segments a flower is drawn in at ring `ring`: more for the near rings.
 pub fn flowerSegments(ring: u32) u32 { if ring < 1u32 { 3u32 } else { 2u32 } }
 
+/// How many cells across a patch's mesh is in ring `ring`.
 pub fn patchGrid(ring: u32) u32 { if ring < 2u32 { 6u32 - 2u32 * ring } else { 2u32 } }
 
 // spirv-begin generate.spv GENERATE_SPIRV

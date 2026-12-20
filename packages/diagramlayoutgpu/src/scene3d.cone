@@ -13,34 +13,57 @@
 // Built per Graph state: 'build' makes meshes and materials once; a changed graph builds again
 // (the old handles are released with 'release'), a moved node needs only 'updateTransforms'.
 
+/// How a graph is drawn in space.
 pub struct Diagram3dOptions {
-  pub unit: f32;                    // metres a layout unit
-  pub boxDepth: f32;                // metres, front to back
+  /// Metres a layout unit.
+  pub unit: f32;
+  /// A box's depth, front to back, in metres.
+  pub boxDepth: f32;
+  /// A tube's radius, in metres.
   pub tubeRadius: f32;
-  pub bow: f32;                     // how far a tube arches towards +z, as a fraction of its length
+  /// How far a tube arches towards +z, as a fraction of its length.
+  pub bow: f32;
+  /// The length of an arrowhead, in metres.
   pub arrowLength: f32;
-  pub segments: u32;                // sides of a tube
+  /// The sides of a tube.
+  pub segments: u32;
 
+  /// The default options.
   pub fn make() Diagram3dOptions { Diagram3dOptions(0.012, 0.35, 0.025, 0.12, 0.16, 10u32) }
 }
 
+/// A graph built for drawing: the handles of its meshes and materials, and where its nodes are
+/// in the world.
 pub struct Diagram3d {
-  pub centre: Vec3;                 // of the boxes, world
-  pub radius: f32;                  // of a sphere round them
-  pub extent: Vec3;                 // half the size of the box round them
+  /// The centre of the boxes, in the world.
+  pub centre: Vec3;
+  /// The radius of a sphere round them.
+  pub radius: f32;
+  /// Half the size of the box round them.
+  pub extent: Vec3;
+  /// The unit-cube mesh every node's box shares.
   pub box: MeshHandle;
+  /// A material for each node kind.
   pub boxMaterials: List[MaterialHandle];
+  /// The material of the tubes.
   pub tubeMaterial: MaterialHandle;
-  pub nodePos: List[Vec3];          // world centres (dead nodes at the origin)
+  /// Each node's world centre (a dead node's is the origin).
+  pub nodePos: List[Vec3];
+  /// Each node's half size.
   pub nodeHalf: List[Vec3];
+  /// Each node's kind.
   pub nodeKind: List[u32];
+  /// Whether each node is live.
   pub nodeLive: List[bool];
+  /// The tube mesh of each edge.
   pub tubes: List[MeshHandle];
+  /// The label of each node.
   pub texts: List[TextHandle];
-  pub triangles: u32;               // boxes and tubes together
+  /// The triangles of the boxes and tubes together.
+  pub triangles: u32;
 }
 
-// The tier of a node as z: kind times 'spacing' (layout units)
+/// Give each node a tier as its `z`: its kind times `spacing`, in layout units.
 pub fn tierByKind(g: &uni Graph, spacing: f32) {
   var i = 0usize;
   while i < g.nodes.len() { g.nodes[i].z = f32.from(g.nodes[i].kind) * spacing; i = i + 1usize; }
@@ -51,8 +74,8 @@ fn perpendicularTo(t: Vec3) Vec3 {
   t.cross(a).normalize().cross(t).normalize()
 }
 
-// A tube along 'pts' (at least two points) of 'radius', ended by a cone of 'arrowLen' and 'arrowRadius' at the
-// last point (which is the cone's tip; the tube stops at its base)
+/// A tube along `pts` (at least two points) of `radius`, ended by a cone of `arrowLen` and
+/// `arrowRadius` at the last point, which is the cone's tip; the tube stops at its base.
 pub fn tubeMesh(pts: &List[Vec3], radius: f32, arrowLen: f32, arrowRadius: f32, sides: u32) Mesh {
   var m = Mesh();
   let n = pts.len();
@@ -177,7 +200,8 @@ fn leaveBox(c: Vec3, h: Vec3, to: Vec3) Vec3 {
   c + d * t
 }
 
-// Builds the meshes and materials for the live nodes and edges of 'g'. 'kindColors' gives a colour per node kind (wrapping).
+/// Builds the meshes and materials for the live nodes and edges of `g`. `kindColors` gives a
+/// colour per node kind (wrapping).
 pub fn buildDiagram3d(renderer: &uni Renderer, device: &uni Device, g: &Graph, o: &Diagram3dOptions, kindColors: &List[Color]) Diagram3d {
   let bb = g.bounds();
   let cx = (bb.min.x + bb.max.x) * 0.5;
@@ -251,7 +275,7 @@ pub fn buildDiagram3d(renderer: &uni Renderer, device: &uni Device, g: &Graph, o
   d
 }
 
-// Adds the boxes and tubes to 'list'
+/// Adds the boxes and tubes to `list`.
 pub fn drawList3d(d: &Diagram3d, list: &uni DrawList) {
   var n = 0usize;
   while n < d.nodePos.len() {
@@ -270,8 +294,9 @@ pub fn drawList3d(d: &Diagram3d, list: &uni DrawList) {
   }
 }
 
-// Labels: one world text a live node, floating in front of its box, billboarded to 'camera'. Call it each frame
-// the camera moves (and after the atlas gains glyphs: it syncs the atlas). 'size' is the text's em in metres.
+/// Labels: one world text a live node, floating in front of its box, billboarded to `camera`.
+/// Call it each frame the camera moves, and after the atlas gains glyphs: it syncs the atlas.
+/// `size` is the text's em in metres.
 pub fn placeLabels(d: &uni Diagram3d, g: &Graph, device: &uni Device, text: &uni TextRenderer, font: &Font, atlas: &uni Atlas,
     camera: &Camera, aspect: f32, size: f32, color: Color) {
   let vp = camera.projectionMatrix(aspect) * camera.viewMatrix();

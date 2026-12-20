@@ -44,7 +44,7 @@ function Find-Exe([int]$rootId) {
   }
   throw "no netbench.exe under $rootId"
 }
-if ($Build) { $b = Start-Congo '' "$out\build.log"; $b.WaitForExit(); Get-Content "$out\build.log" | Select-Object -Last 5; return }
+if ($Build) { $b = Start-Congo '' "$out\build.log"; if (-not $b.WaitForExit(1800000)) { & taskkill /F /T /PID $b.Id *> $null; throw "the netbench build did not finish in 1800 s and was killed (with its children)" }; Get-Content "$out\build.log" | Select-Object -Last 5; return }
 
 function Snap([int]$id) {
   $pr = Get-Process -Id $id -ErrorAction SilentlyContinue

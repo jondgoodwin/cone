@@ -22,6 +22,9 @@
 const idLive = 0xFFFFFFFFu32;     // a word's value while its id is live
 const idEnd = 0xFFFFFFFEu32;      // the end of the chain of freed ids
 
+/// An allocator of bare `u32` ids, with no values and no generation.
+///
+/// See the module guide above for how ids are reused.
 pub struct IdPool is Move {
   words: *u32;            // per issued id: idLive, or the freed id after it (idEnd at the last)
   room: u32;              // words allocated
@@ -31,25 +34,28 @@ pub struct IdPool is Move {
   cap: u32;               // at most this many live, if 'limited'
   limited: bool;
 
-  // An empty pool with no limit but the u32 range
+  /// An empty pool with no limit but the u32 range
   pub fn make() IdPool {
     IdPool(null as *u32, 0u32, 0u32, 0u32, idEnd, 0u32, false)
   }
 
-  // An empty pool that holds at most 'cap' live ids
+  /// An empty pool that holds at most `cap` live ids
   pub fn makeBounded(cap: u32) IdPool {
     IdPool(null as *u32, 0u32, 0u32, 0u32, idEnd, cap, true)
   }
 
+  /// How many ids are live.
   pub fn len(self: &) usize {usize.from(count)}
+  /// How many ids have ever been issued: the length the caller's storage needs.
   pub fn bound(self: &) usize {usize.from(issued)}
 
+  /// Whether `id` is handed out and not freed.
   pub fn isLive(self: &, id: u32) bool {
     id < issued && *(words + usize.from(id)) == idLive
   }
 
-  // A freed id, else the next fresh one; None only when bounded and full
-  pub fn alloc(self: &mut) Option[u32] {
+  /// Returns a freed id, else the next fresh one; None only when bounded and full.
+  pub fn alloc(self: &uni) Option[u32] {
     if limited && count >= cap { return None; }
     var id = top;
     if id != idEnd {
@@ -72,9 +78,10 @@ pub struct IdPool is Move {
     Some(id)
   }
 
-  // Give 'id' back for reuse. A program error, reported at the caller's line,
-  // if id is not live (freed already, or never handed out)
-  pub fn free(self: &mut, id: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  /// Gives `id` back for reuse.
+  ///
+  /// It is a program error, reported at the caller's line, if `id` is not live (freed already, or never handed out).
+  pub fn free(self: &uni, id: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if !self.isLive(id) {
       panic("pools: IdPool.free of an id that is not live (freed already, or never handed out)", file, line);
     }
@@ -83,8 +90,8 @@ pub struct IdPool is Move {
     count = count - 1u32;
   }
 
-  // Forget every id: the next alloc is 0 again. The block is kept.
-  pub fn clear(self: &mut) {
+  /// Forget every id: the next alloc is 0 again. The block is kept.
+  pub fn clear(self: &uni) {
     issued = 0u32;
     count = 0u32;
     top = idEnd;

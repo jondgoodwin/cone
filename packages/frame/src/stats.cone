@@ -10,18 +10,22 @@
 // second is about 4 MB a series, 29 MB for the seven. A long-running world
 // wants a fixed-size histogram instead, whose percentiles are then bounds.
 
-// One series of samples, in nanoseconds
+/// One series of timing samples, in nanoseconds, with exact percentiles and the maximum.
 pub struct Series is Default {
   samples: List[u64];
   sorted: bool;          // 'samples' is in ascending order
-  pub max: u64;          // the largest sample
-  pub maxFrame: u64;     // the frame it came in
-  pub total: u64;        // their sum
+  /// The largest sample, in nanoseconds; 0 with no samples.
+  pub max: u64;
+  /// The frame the largest sample came in.
+  pub maxFrame: u64;
+  /// The sum of all samples, in nanoseconds.
+  pub total: u64;
 
+  /// Makes an empty series.
   pub fn init(self: &new) { *self = Series(List[u64](), true, 0u64, 0u64, 0u64); }
 
-  // Add a sample, taken in 'frame'
-  pub fn add(self: &mut, ns: u64, frame: u64) {
+  /// Adds a sample of `ns` nanoseconds, taken in `frame`.
+  pub fn add(self: &uni, ns: u64, frame: u64) {
     if samples.len() == 0usize || ns > max {
       max = ns;
       maxFrame = frame;
@@ -31,9 +35,11 @@ pub struct Series is Default {
     sorted = samples.len() < 2usize;
   }
 
+  /// The number of samples added.
   pub fn count(self: &) usize { samples.len() }
 
-  // The p-th percentile, 0 < p <= 100, by nearest rank
+  /// The `p`-th percentile in nanoseconds, by nearest rank, for `p` from 1 to 100; 0 with no
+  /// samples. A debug build stops the program for any other `p`.
   pub fn percentile(self: &uni, p: u32) u64 {
     assertDebugMsg(p > 0u32 && p <= 100u32, "a percentile is from 1 to 100");
     let n = samples.len();
@@ -46,22 +52,29 @@ pub struct Series is Default {
     *samples[usize.from(rank) - 1usize]
   }
 
-  // The mean, for reference only: a budget is judged on the maximum
+  /// The mean in nanoseconds, for reference only (a budget is judged on the maximum); 0 with no samples.
   pub fn mean(self: &) u64 {
     if samples.len() == 0usize { return 0u64; }
     total / u64.from(samples.len())
   }
 }
 
-// A run's statistics: each phase's time, the whole frame's, and the steps
+/// A run's statistics: each phase's time, the whole frame's, and the counts of frames, steps and events.
 pub struct Stats is Default {
-  pub phases: List[Series];  // by PHASE_...
-  pub frame: Series;         // start of one frame to the start of the next
-  pub frames: u64;           // frames begun
-  pub steps: u64;            // steps taken
-  pub dropped: u64;          // catch-up steps dropped
-  pub events: u64;           // events handed to the world
+  /// Each phase's times, indexed by the `PHASE_` constants.
+  pub phases: List[Series];
+  /// The whole frame's times, from the start of one frame to the start of the next.
+  pub frame: Series;
+  /// The number of frames begun.
+  pub frames: u64;
+  /// The number of steps taken.
+  pub steps: u64;
+  /// The number of catch-up steps dropped.
+  pub dropped: u64;
+  /// The number of events handed to the world.
+  pub events: u64;
 
+  /// Makes empty statistics, with a series for each phase.
   pub fn init(self: &new) {
     var s = Stats(List[Series](), Series(), 0u64, 0u64, 0u64, 0u64);
     var i = 0u32;
@@ -72,12 +85,12 @@ pub struct Stats is Default {
     *self = s;
   }
 
-  // A phase's series
-  pub fn phase(self: &mut, p: u32) &mut Series {
-    &mut phases.viewMut()[usize.from(p)]
+  /// The series of phase `p`, one of the `PHASE_` constants.
+  pub fn phase(self: &uni, p: u32) &uni Series {
+    &uni phases.viewUni()[usize.from(p)]
   }
 
-  // Print them: a line a phase, and the frame's, in milliseconds
+  /// Prints the counts, then a line a phase and the frame's with p50, p95, p99 and the maximum, in milliseconds.
   pub fn print(self: &uni) {
     stdio.print <- "Frames "; stdio.print <- frames;
     stdio.print <- ", steps "; stdio.print <- steps;

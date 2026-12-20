@@ -187,6 +187,20 @@ static void regionCheckSelfMeth(StructNode *region, Name *name, int retbool) {
             &name->namestr, &name->namestr, &region->namesym->namestr);
 }
 
+// Check the shape of 'aliasCheck' where the region declares it: '(self: &uni R)'
+// returning u32, the count of owners after the overflow check
+static void regionCheckAliasCheck(StructNode *region) {
+    INode *member = iNsTypeFindFnField((INsTypeNode*)region, aliasCheckMethodName);
+    if (member == NULL)
+        return;
+    int ok = member->tag == FnDclTag && regionIsSelfRef((FnDclNode*)member, region, 1)
+        && itypeGetTypeDcl(((FnSigNode*)itypeGetTypeDcl(((FnDclNode*)member)->vtype))->rettype) == (INode*)u32Type;
+    if (!ok)
+        errorMsgNode(member, ErrorRegionMeth,
+            "A region's aliasCheck must be declared 'fn aliasCheck(self: &uni %s) u32': it is handed the header, and answers the count of owners after checking it cannot overflow.",
+            &region->namesym->namestr);
+}
+
 // Is this parameter a '*usize': the slot a reference is stored in?
 static int regionIsSlotParm(INode *parm) {
     INode *type = itypeGetTypeDcl(iexpGetTypeDcl(parm));
@@ -357,6 +371,7 @@ void regionRefCheck(StructNode *node) {
     regionCheckSelfMeth(node, aliasRefMethodName, 0);
     regionCheckSelfMeth(node, dealiasRefMethodName, 1);
     regionCheckSelfMeth(node, freeMethodName, 0);
+    regionCheckAliasCheck(node);
     regionCheckVisit(node);
 
     // Judged by the method: a member of the name that is not one was reported

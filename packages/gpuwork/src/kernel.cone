@@ -1,26 +1,30 @@
 // ---- Kernels: a compute program uploaded once, and what it binds ----
 
-// How a kernel uses a binding: a read-only slice ('&Array[T]') or a by-value
-// struct, both read-only storage buffers; or a slice it writes ('&mut Array[T]'),
-// a read-write storage buffer
+/// How a kernel uses a binding: a read-only slice (`&Array[T]`) or a by-value
+/// struct, both read-only storage buffers; or a slice it writes (`&mut Array[T]`),
+/// a read-write storage buffer.
 pub const READ = 1u32;
+/// A binding the kernel writes.
 pub const READ_WRITE = 2u32;
 
-// At most this many bindings a kernel (WebGPU's storage buffers a stage)
+/// At most this many bindings a kernel (WebGPU's storage buffers a stage).
 pub const MAX_KERNEL_BINDINGS = 8u32;
 
-// ...and a kernel compiled from Cone, whose error buffer takes the eighth
+/// ...and a kernel compiled from Cone, whose error buffer takes the eighth.
 pub const MAX_CONE_KERNEL_BINDINGS = 7u32;
 
-// The words of a Cone kernel's error buffer
+/// The words of a Cone kernel's error buffer.
 pub const ERROR_BUFFER_WORDS = 8u32;
 
-// What failed in a Cone kernel (word 1 of its error buffer): an index past
-// the end; a range not within its array or slice; a panic (an assert, an
-// unreachable or a todo among them); an allocation
+/// What failed in a Cone kernel (word 1 of its error buffer): an index past
+/// the end; a range not within its array or slice; a panic (an assert, an
+/// unreachable or a todo among them); an allocation.
 pub const FAILED_INDEX = 1u32;
+/// A range not within its array or slice.
 pub const FAILED_RANGE = 2u32;
+/// A panic: an assert, an unreachable or a todo.
 pub const FAILED_PANIC = 3u32;
+/// An allocation failed.
 pub const FAILED_ALLOCATION = 4u32;
 
 // What a binding is, as the SPIR-V declares it: not found, a struct by value,
@@ -37,44 +41,50 @@ const SHAPE_SLICE = 2u32;
 // one it holds a view of
 alias TwinFn = fn(inv: Invocation, buffers: &Array[Words]);
 
-// A compute kernel: its SPIR-V made into a pipeline once, with the layout of
-// its bindings (binding i is parameter i, group 0, each a storage buffer;
-// a Cone kernel's error buffer the one after them), its workgroup's size
-// (read from the SPIR-V), and its CPU twin if it has one
+/// A compute kernel: its SPIR-V made into a pipeline once, with the layout of
+/// its bindings (binding i is parameter i, group 0, each a storage buffer;
+/// a Cone kernel's error buffer the one after them), its workgroup's size
+/// (read from the SPIR-V), and its CPU twin if it has one.
 pub struct Kernel {
   shader: ShaderModule;
   groupLayout: BindGroupLayout;
   layout: PipelineLayout;
   pipeline: ComputePipeline;
   access: Array[u32, 8];
-  pub bindings: u32;                // how many, the error buffer not counted
-  pub workgroup: Array[u32, 3];     // invocations a workgroup, each way
-  pub twin: Uni[imm, TwinFn + ShapeKeeping];        // its CPU twin, called once for each invocation
+  /// How many, the error buffer not counted.
+  pub bindings: u32;
+  /// Invocations a workgroup, each way.
+  pub workgroup: Array[u32, 3];
+  /// Its CPU twin, called once for each invocation.
+  pub twin: Uni[imm, TwinFn + ShapeKeeping];
+  /// Whether the kernel has a CPU twin.
   pub hasTwin: bool;
-  pub isCone: bool;                 // compiled from Cone: it has an error buffer
-  pub name: String;                 // its entry point
+  /// Compiled from Cone: it has an error buffer.
+  pub isCone: bool;
+  /// Its entry point.
+  pub name: String;
   fileIds: List[u32];               // the module's "cone.file <id> <name>" strings
   fileNames: List[String];
   shapes: Array[u32, 8];            // each binding's, from the SPIR-V
   strides: Array[u32, 8];           // ...and a slice's element's bytes
   hasDirect: bool;                  // the twin is the kernel's own function (setTwin1 to 7)
   needs: Array[u32, 8];             // the bytes a by-value struct parameter reads
-  pub together: bool;               // it has barriers (OpControlBarrier, read from the
-                                   // SPIR-V): its twin runs a workgroup's invocations together
+  /// Whether the kernel has barriers (OpControlBarrier, read from the SPIR-V): its twin then runs a workgroup's invocations together.
+  pub together: bool;
   serial: u64;                      // no other kernel has this number: what a kept bind group is told by
   lanes: LanePool;                  // the twin's threads between dispatches, when it has barriers
 
-  // Kernel 'entryPoint' of 'spirv', its bindings used as 'access' says
-  // (READ or READ_WRITE each, at most MAX_KERNEL_BINDINGS). A kernel compiled
-  // from Cone (its module names its source files in "cone.file" strings) is
-  // given its error buffer, so at most MAX_CONE_KERNEL_BINDINGS. Check
-  // 'isValid'.
+  /// Kernel `entryPoint` of `spirv`, its bindings used as `access` says
+  /// (READ or READ_WRITE each, at most MAX_KERNEL_BINDINGS).
+  ///
+  /// A kernel compiled from Cone (its module names its source files in "cone.file" strings) is given
+  /// its error buffer, so at most MAX_CONE_KERNEL_BINDINGS. Check `isValid`.
   pub fn make(device: &Device, spirv: &Array[u32], entryPoint: &str, access: &Array[u32]) Kernel {
     var acc = Array[u32, 8]() <- fill 0u32;
     var ok = true;
     var fileIds = List[u32]();
     var fileNames = List[String]();
-    coneFilesOf(spirv, &mut fileIds, &mut fileNames);
+    coneFilesOf(spirv, &uni fileIds, &uni fileNames);
     let isCone = fileIds.len() > 0usize;
     if access.len > usize.from(MAX_KERNEL_BINDINGS) {
       fail("Kernel.make: more than 8 bindings (WebGPU's storage buffers a stage)");
@@ -109,7 +119,7 @@ pub struct Kernel {
     }
     var shapes = Array[u32, 8]() <- fill SHAPE_UNKNOWN;
     var strides = Array[u32, 8]() <- fill 4u32;
-    if ok { shapesOf(spirv, entryPoint, u32.from(access.len), &mut shapes, &mut strides); }
+    if ok { shapesOf(spirv, entryPoint, u32.from(access.len), &uni shapes, &uni strides); }
     // Refused: an empty module, which makes an invalid pipeline
     var shader = device.createShaderModule(if ok { spirv } else { &spirv[0usize..<0usize] });
     var groupLayout = device.createBindGroupLayout(entries.view());
@@ -122,56 +132,64 @@ pub struct Kernel {
       Array[u32, 8]() <- fill 0u32, ok && hasBarriers(spirv, entryPoint), nextKernelSerial(), LanePool.none())
   }
 
+  /// Whether the kernel's compute pipeline was made.
   pub fn isValid(self: &) bool { pipeline.isValid() }
 
-  // Give it its CPU twin: a function called once for each invocation of a
-  // dispatch, with the dispatch's buffers as words, in the same order as the
-  // kernel's bindings
-  pub fn setTwin(self: &mut, f: &fn(Invocation, &Array[Words])) {
+  /// Give it its CPU twin: a function called once for each invocation of a
+  /// dispatch, with the dispatch's buffers as words, in the same order as the
+  /// kernel's bindings.
+  pub fn setTwin(self: &uni, f: &fn(Invocation, &Array[Words])) {
     twin = Uni[imm, TwinFn + ShapeKeeping](f);
     hasTwin = true;
     hasDirect = false;
   }
 
-  // Give it its CPU twin directly: the kernel's own Cone function, compiled
-  // for the CPU, taking its Invocation first and then one parameter for each
-  // binding ('&Array[T]', '&mut Array[T]' or a struct by value), as the compute entry
-  // point does: 'kernel.setTwin2(&scale)' for 'fn @compute(64) scale(inv
-  // Invocation, a &Array[f32], out &mut Array[f32])'. One for each count of buffers.
-  // Refused if the count is not the kernel's bindings, or a parameter is a
-  // struct where the SPIR-V binds a slice (see 'fits').
-  pub fn setTwin1[A](self: &mut, f: &fn(Invocation, A)) {
+  /// Give it its CPU twin directly: the kernel's own Cone function, compiled
+  /// for the CPU, taking its Invocation first and then one parameter for each
+  /// binding (`&Array[T]`, `&mut Array[T]` or a struct by value), as the compute entry
+  /// point does: `kernel.setTwin2(&scale)` for `fn @compute(64) scale(inv
+  /// Invocation, a &Array[f32], out &mut Array[f32])`.
+  ///
+  /// One for each count of buffers. Refused if the count is not the kernel's bindings, or a parameter
+  /// is a struct where the SPIR-V binds a slice (see `fits`).
+  pub fn setTwin1[A](self: &uni, f: &fn(Invocation, A)) {
     if self.directFits(1u32) && self.fits[A](0usize) { self.setDirect(Uni[imm, TwinFn + ShapeKeeping](fn(inv: Invocation, w: &Array[Words]) [f] { f(inv, param[A](&w[0usize])); })); }
   }
-  pub fn setTwin2[A, B](self: &mut, f: &fn(Invocation, A, B)) {
+  /// Gives the kernel a direct twin for two bindings; see `setTwin1`.
+  pub fn setTwin2[A, B](self: &uni, f: &fn(Invocation, A, B)) {
     if self.directFits(2u32) && self.fits[A](0usize) && self.fits[B](1usize) {
       self.setDirect(Uni[imm, TwinFn + ShapeKeeping](fn(inv: Invocation, w: &Array[Words]) [f] { f(inv, param[A](&w[0usize]), param[B](&w[1usize])); }));
     }
   }
-  pub fn setTwin3[A, B, C](self: &mut, f: &fn(Invocation, A, B, C)) {
+  /// Gives the kernel a direct twin for three bindings; see `setTwin1`.
+  pub fn setTwin3[A, B, C](self: &uni, f: &fn(Invocation, A, B, C)) {
     if self.directFits(3u32) && self.fits[A](0usize) && self.fits[B](1usize) && self.fits[C](2usize) {
       self.setDirect(Uni[imm, TwinFn + ShapeKeeping](fn(inv: Invocation, w: &Array[Words]) [f] { f(inv, param[A](&w[0usize]), param[B](&w[1usize]), param[C](&w[2usize])); }));
     }
   }
-  pub fn setTwin4[A, B, C, D](self: &mut, f: &fn(Invocation, A, B, C, D)) {
+  /// Gives the kernel a direct twin for four bindings; see `setTwin1`.
+  pub fn setTwin4[A, B, C, D](self: &uni, f: &fn(Invocation, A, B, C, D)) {
     if self.directFits(4u32) && self.fits[A](0usize) && self.fits[B](1usize) && self.fits[C](2usize)
         && self.fits[D](3usize) {
       self.setDirect(Uni[imm, TwinFn + ShapeKeeping](fn(inv: Invocation, w: &Array[Words]) [f] { f(inv, param[A](&w[0usize]), param[B](&w[1usize]), param[C](&w[2usize]), param[D](&w[3usize])); }));
     }
   }
-  pub fn setTwin5[A, B, C, D, E](self: &mut, f: &fn(Invocation, A, B, C, D, E)) {
+  /// Gives the kernel a direct twin for five bindings; see `setTwin1`.
+  pub fn setTwin5[A, B, C, D, E](self: &uni, f: &fn(Invocation, A, B, C, D, E)) {
     if self.directFits(5u32) && self.fits[A](0usize) && self.fits[B](1usize) && self.fits[C](2usize)
         && self.fits[D](3usize) && self.fits[E](4usize) {
       self.setDirect(Uni[imm, TwinFn + ShapeKeeping](fn(inv: Invocation, w: &Array[Words]) [f] { f(inv, param[A](&w[0usize]), param[B](&w[1usize]), param[C](&w[2usize]), param[D](&w[3usize]), param[E](&w[4usize])); }));
     }
   }
-  pub fn setTwin6[A, B, C, D, E, F](self: &mut, f: &fn(Invocation, A, B, C, D, E, F)) {
+  /// Gives the kernel a direct twin for six bindings; see `setTwin1`.
+  pub fn setTwin6[A, B, C, D, E, F](self: &uni, f: &fn(Invocation, A, B, C, D, E, F)) {
     if self.directFits(6u32) && self.fits[A](0usize) && self.fits[B](1usize) && self.fits[C](2usize)
         && self.fits[D](3usize) && self.fits[E](4usize) && self.fits[F](5usize) {
       self.setDirect(Uni[imm, TwinFn + ShapeKeeping](fn(inv: Invocation, w: &Array[Words]) [f] { f(inv, param[A](&w[0usize]), param[B](&w[1usize]), param[C](&w[2usize]), param[D](&w[3usize]), param[E](&w[4usize]), param[F](&w[5usize])); }));
     }
   }
-  pub fn setTwin7[A, B, C, D, E, F, G](self: &mut, f: &fn(Invocation, A, B, C, D, E, F, G)) {
+  /// Gives the kernel a direct twin for seven bindings; see `setTwin1`.
+  pub fn setTwin7[A, B, C, D, E, F, G](self: &uni, f: &fn(Invocation, A, B, C, D, E, F, G)) {
     if self.directFits(7u32) && self.fits[A](0usize) && self.fits[B](1usize) && self.fits[C](2usize)
         && self.fits[D](3usize) && self.fits[E](4usize) && self.fits[F](5usize) && self.fits[G](6usize) {
       self.setDirect(Uni[imm, TwinFn + ShapeKeeping](fn(inv: Invocation, w: &Array[Words]) [f] { f(inv, param[A](&w[0usize]), param[B](&w[1usize]), param[C](&w[2usize]), param[D](&w[3usize]), param[E](&w[4usize]), param[F](&w[5usize]), param[G](&w[6usize])); }));
@@ -179,7 +197,7 @@ pub struct Kernel {
   }
 
   // Whether a direct twin of 'n' buffers fits the kernel's bindings
-  fn directFits(self: &mut, n: u32) bool {
+  fn directFits(self: &uni, n: u32) bool {
     if n != bindings {
       fail("setTwin: the function's buffers are not one for each of the kernel's bindings");
       return false;
@@ -193,7 +211,7 @@ pub struct Kernel {
   // size can be told: a slice given where the kernel binds a struct of a
   // slice's size (16 bytes) is not caught. A binding the entry point does not
   // use is taken as a slice if T is a slice's size, else as a struct.
-  fn fits[T](self: &mut, i: usize) bool {
+  fn fits[T](self: &uni, i: usize) bool {
     let sliceSized = mem.sizeof[T]() == mem.sizeof[&Array[u32]]();
     if shapes[i] == SHAPE_UNKNOWN {
       shapes[i] = if sliceSized { SHAPE_SLICE } else { SHAPE_STRUCT };
@@ -206,16 +224,16 @@ pub struct Kernel {
     true
   }
 
-  fn setDirect(self: &mut, f: Uni[imm, TwinFn + ShapeKeeping]) {
+  fn setDirect(self: &uni, f: Uni[imm, TwinFn + ShapeKeeping]) {
     twin = f;
     hasDirect = true;
     hasTwin = true;
   }
 
-  // How binding 'i' is used: READ or READ_WRITE
+  /// How binding `i` is used: READ or READ_WRITE.
   pub fn accessOf(self: &, i: u32) u32 { if i < bindings { access[usize.from(i)] } else { 0u32 } }
 
-  // The name of source file 'id' in a Cone kernel's module ("" if it has none)
+  /// The name of source file `id` in a Cone kernel's module ("" if it has none).
   pub fn fileName(self: &, id: u32) String {
     var k = 0usize;
     while k < fileIds.len() {
@@ -237,14 +255,14 @@ fn param[T](w: &Words) T {
 
 // ---- Reading the SPIR-V ----
 
-// The words of the SPIR-V module in 'file': a Cone package's kernels, which
-// Congo builds into <package>.spv and copies beside every program that
-// imports the package. A relative path is read from the program's own folder,
-// so 'readSpirv("gpusample.spv")' finds it wherever the program is run from;
-// an absolute one is read as it is. Empty, and refused (refusals()), where
-// the file cannot be read or is not whole 32-bit words: Kernel.make refuses
-// an empty module in turn. The file is a Path, which a string literal given
-// here becomes.
+/// The words of the SPIR-V module in `file`: a Cone package's kernels, which
+/// Congo builds into <package>.spv and copies beside every program that
+/// imports the package.
+///
+/// A relative path is read from the program's own folder, so `readSpirv("gpusample.spv")` finds it
+/// wherever the program is run from; an absolute one is read as it is. Empty, and refused
+/// (refusals()), where the file cannot be read or is not whole 32-bit words: Kernel.make refuses an
+/// empty module in turn. The file is a Path, which a string literal given here becomes.
 pub fn readSpirv(file: &Path) List[u32] {
   var full = file.clone();
   if !file.isAbsolute() {
@@ -356,7 +374,7 @@ fn hasBarriers(spirv: &Array[u32], name: &str) bool {
 
 // The source files a module compiled from Cone names, each in an
 // OpSourceExtension "cone.file <id> <name>": appended to 'ids' and 'names'
-fn coneFilesOf(spirv: &Array[u32], ids: &mut List[u32], names: &mut List[String]) {
+fn coneFilesOf(spirv: &Array[u32], ids: &uni List[u32], names: &uni List[String]) {
   var i = 5usize;
   while i < spirv.len {
     let word = spirv[i];
@@ -425,11 +443,11 @@ fn shapesOf(spirv: &Array[u32], name: &str, n: u32, shapes: &mut Array[u32, 8], 
       let v = indexOf(vars.view(), spirv[i + 1usize]);
       if v < vars.len() {
         if spirv[i + 2usize] == 34u32 {
-          let r = &mut varSets[v];
+          let r = &uni varSets[v];
           *r = spirv[i + 3usize];
         }
         if spirv[i + 2usize] == 33u32 {
-          let r = &mut varBindings[v];
+          let r = &uni varBindings[v];
           *r = spirv[i + 3usize];
         }
       }
@@ -442,7 +460,7 @@ fn shapesOf(spirv: &Array[u32], name: &str, n: u32, shapes: &mut Array[u32, 8], 
       while k < count {
         let v = indexOf(vars.view(), spirv[i + k]);
         if v < vars.len() {
-          let r = &mut varUsed[v];
+          let r = &uni varUsed[v];
           *r = true;
         }
         k = k + 1usize;

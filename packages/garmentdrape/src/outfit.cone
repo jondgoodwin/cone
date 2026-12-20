@@ -23,27 +23,35 @@
 // THE COST per frame is skinning the particles (4 matrix-point products each), the soft body's substeps for the free
 // ones, and one grid rebuild a layer. Nothing is allocated per frame after the first.
 
+/// Everything a body wears, stepped together in order of layer.
+///
+/// Make one with [`Outfit.make`], or take the one [`dress`] gives. Put it at the pose with [`Outfit.snap`] and move it each frame with [`Outfit.step`].
 pub struct Outfit {
+  /// The draped garments.
   pub garments: List[Garment];
+  /// The shell garments.
   pub shells: List[Shell];
-  pub matrices: List[Mat4];            // the skinning matrices of the present pose
-  pub stack: LayerSurface;             // the layers beneath the one being stepped
-  // Where the time goes, in nanoseconds summed over the frames since the last `resetCost`: skinning the targets, the
-  // colliders and the step's start, the pins, the soft body's substeps, the clamp and pull, the layer push, the shells
-  // and the stack between layers
+  /// The skinning matrices of the present pose.
+  pub matrices: List[Mat4];
+  /// The layers beneath the one being stepped.
+  pub stack: LayerSurface;
+  /// Where the time goes, in nanoseconds summed over the frames since the last `resetCost`: skinning the targets, the
+  /// colliders and the step's start, the pins, the soft body's substeps, the clamp and pull, the layer push, the shells
+  /// and the stack between layers.
   pub cost: List[i64];
+  /// Frames stepped since the last [`Outfit.resetCost`].
   pub frames: u32 = 0u32;
-  // How far outside the layers beneath a garment is kept while it moves (metres). The layers move a centimetre or two a frame,
-  // and a particle that gets deeper behind a surface than this is not seen by the push at all, so it is wider than
-  // what is drawn: a loose garment stands that far off the one beneath it.
+  /// How far outside the layers beneath a garment is kept while it moves (metres). The layers move a centimetre or two a frame,
+  /// and a particle that gets deeper behind a surface than this is not seen by the push at all, so it is wider than
+  /// what is drawn: a loose garment stands that far off the one beneath it.
   pub layerClearance: f32 = 0.025;
-  // How deep behind a layer a skin-driven particle's target can be and still be taken out of it (metres)
+  /// How deep behind a layer a skin-driven particle's target can be and still be taken out of it (metres).
   pub layerReach: f32 = 0.0;
-  // Whether the garments are kept outside the layers beneath (for comparing: what the layers do without it)
+  /// Whether the garments are kept outside the layers beneath (for comparing: what the layers do without it).
   pub keepLayers: bool = true;
 
-  // An outfit with nothing on it. The threads its cloth uses are the program's: `step` takes the pool (one pool may serve
-  // every outfit of a scene, stepped one after another).
+  /// An outfit with nothing on it. The threads its cloth uses are the program's: `step` takes the pool (one pool may serve
+  /// every outfit of a scene, stepped one after another).
   pub fn make() Outfit {
     var c = List[i64]();
     var k = 0usize;
@@ -51,16 +59,19 @@ pub struct Outfit {
     Outfit(List[Garment](), List[Shell](), List[Mat4](), LayerSurface(), c, 0u32)
   }
 
-  pub fn resetCost(self: &mut) {
+  /// Starts the cost sums again from zero.
+  pub fn resetCost(self: &uni) {
     var k = 0usize;
     while k < cost.len() { cost.set(k, 0i64); k = k + 1usize; }
     frames = 0u32;
   }
 
-  pub fn addGarment(self: &mut, g: Garment) { garments.push(g); }
-  pub fn addShell(self: &mut, s: Shell) { shells.push(s); }
+  /// Adds a draped garment.
+  pub fn addGarment(self: &uni, g: Garment) { garments.push(g); }
+  /// Adds a shell garment.
+  pub fn addShell(self: &uni, s: Shell) { shells.push(s); }
 
-  // How many particles are simulated (free) and how many skinned (tight), over all the garments
+  /// How many particles are simulated (free) and how many skinned (tight), over all the garments.
   pub fn freeParticles(self: &) usize {
     var n = 0usize;
     var g = 0usize;
@@ -71,13 +82,13 @@ pub struct Outfit {
     n
   }
 
-  // Carry every garment to the pose at `models`: each particle goes where the skin takes its draped place, at rest. For
-  // the first frame, and after a teleport.
-  pub fn snap(self: &mut, rig: &BodyRig, models: &List[Transform3]) {
-    rig.skinMatrices(models, &mut matrices);
+  /// Carry every garment to the pose at `models`: each particle goes where the skin takes its draped place, at rest. For
+  /// the first frame, and after a teleport.
+  pub fn snap(self: &uni, rig: &BodyRig, models: &List[Transform3]) {
+    rig.skinMatrices(models, &uni matrices);
     var g = 0usize;
     while g < garments.len() {
-      computeTargets(&mut garments[g], &matrices);
+      computeTargets(&uni garments.viewUni()[g], &matrices);
       var i = 0usize;
       while i < garments[g].soft.pos.len() {
         let t = *garments[g].target[i];
@@ -94,10 +105,10 @@ pub struct Outfit {
     }
   }
 
-  // One frame of `dt` seconds with the bones at `models` and the air moving at `wind`
-  pub fn step(self: &mut, rig: &BodyRig, models: &List[Transform3], dt: f32, wind: Vec3, workers: &mut Workers) {
+  /// One frame of `dt` seconds with the bones at `models` and the air moving at `wind`.
+  pub fn step(self: &uni, rig: &BodyRig, models: &List[Transform3], dt: f32, wind: Vec3, workers: &uni Workers) {
     let tShells = Instant.now();
-    rig.skinMatrices(models, &mut matrices);
+    rig.skinMatrices(models, &uni matrices);
     var top = 0u32;
     var g = 0usize;
     while g < garments.len() { if garments[g].layer > top { top = garments[g].layer; } g = g + 1usize; }
@@ -112,7 +123,7 @@ pub struct Outfit {
       g = 0usize;
       while g < shells.len() {
         if shells[g].layer == layer {
-          shells[g].pose(&matrices);
+          shells.viewUni()[g].pose(&matrices);
           any = true;
         }
         g = g + 1usize;
@@ -121,7 +132,7 @@ pub struct Outfit {
       g = 0usize;
       while g < garments.len() {
         if garments[g].layer == layer {
-          stepGarment(&mut garments[g], rig, models, &matrices, if keepLayers { &stack } else { &none }, workers, dt, wind, &mut cost, layerReach);
+          stepGarment(&uni garments.viewUni()[g], rig, models, &matrices, if keepLayers { &stack } else { &none }, workers, dt, wind, &uni cost, layerReach);
           any = true;
         }
         g = g + 1usize;
@@ -150,7 +161,7 @@ pub struct Outfit {
 }
 
 // Where the skin puts every particle of `g`, for the matrices of the present pose
-fn computeTargets(g: &mut Garment, matrices: &List[Mat4]) {
+fn computeTargets(g: &uni Garment, matrices: &List[Mat4]) {
   let n = g.bind.len();
   if g.target.len() != n {
     g.target.clear();
@@ -172,8 +183,8 @@ fn computeTargets(g: &mut Garment, matrices: &List[Mat4]) {
   }
 }
 
-fn stepGarment(g: &mut Garment, rig: &BodyRig, models: &List[Transform3], matrices: &List[Mat4], below: &LayerSurface,
-    workers: &mut Workers, dt: f32, wind: Vec3, cost: &mut List[i64], layerReach: f32) {
+fn stepGarment(g: &uni Garment, rig: &BodyRig, models: &List[Transform3], matrices: &List[Mat4], below: &LayerSurface,
+    workers: &uni Workers, dt: f32, wind: Vec3, cost: &uni List[i64], layerReach: f32) {
   let n = g.soft.pos.len();
   if n == 0usize { return; }
   let t00 = Instant.now();
@@ -209,7 +220,7 @@ fn stepGarment(g: &mut Garment, rig: &BodyRig, models: &List[Transform3], matric
     while i < n { g.before.push(*g.soft.pos[i]); i = i + 1usize; }
   }
   let tc = Instant.now();
-  rig.collidersFor(models, g.inflate, &g.proxyIdx, &mut g.soft.colliders);
+  rig.collidersFor(models, g.inflate, &g.proxyIdx, &uni g.soft.colliders);
   g.soft.substeps = g.substeps;
   g.soft.damping = g.damping;
   g.soft.beginSteps(workers, dt, wind);
@@ -273,7 +284,7 @@ fn stepGarment(g: &mut Garment, rig: &BodyRig, models: &List[Transform3], matric
     cost.set(4usize, *cost[4usize] + tq.elapsed().nanos());
     let tl = Instant.now();
     // against the layers beneath, every substep (a position fix; the velocity into the surface is taken out, none added)
-    if s % 2u32 == 0u32 { pushOutOfSurface(below, &mut g.soft, 0.008); }
+    if s % 2u32 == 0u32 { pushOutOfSurface(below, &uni g.soft, 0.008); }
     cost.set(5usize, *cost[5usize] + tl.elapsed().nanos());
   }
   g.soft.endSteps();
@@ -281,16 +292,20 @@ fn stepGarment(g: &mut Garment, rig: &BodyRig, models: &List[Transform3], matric
 
 // ---- dressing a body ----
 
+/// What dressing a body gave: the outfit, and how it went.
 pub struct Dressing {
+  /// The garments, put on.
   pub outfit: Outfit;
+  /// Whether everything could be put on.
   pub ok: bool;
+  /// Why not, when it could not.
   pub why: String;
 }
 
-// Dress `rig`: the shells and the patterns put on in order of layer, each layer over the ones beneath. A layer's
-// garments collide with the body's proxies grown by the thickest cloth beneath them, and are draped (and, once worn,
-// pushed) outside the surfaces of the layers beneath. `threads` is how many threads the cloth may use (draping and
-// afterwards).
+/// Dress `rig`: the shells and the patterns put on in order of layer, each layer over the ones beneath. A layer's
+/// garments collide with the body's proxies grown by the thickest cloth beneath them, and are draped (and, once worn,
+/// pushed) outside the surfaces of the layers beneath. `threads` is how many threads the cloth may use (draping and
+/// afterwards).
 pub fn dress(rig: &BodyRig, shellSpecs: &List[ShellSpec], patterns: &List[Pattern], threads: u32) Dressing {
   var outfit = Outfit.make();
   var below = LayerSurface();
@@ -342,8 +357,8 @@ pub fn dress(rig: &BodyRig, shellSpecs: &List[ShellSpec], patterns: &List[Patter
   Dressing(outfit, true, String())
 }
 
-// How well garment `g` stays outside everything beneath it (the shells as last posed, the garments of lower layers
-// as they are): see `measureLayering`
+/// How well garment `g` stays outside everything beneath it (the shells as last posed, the garments of lower layers
+/// as they are): see `measureLayering`.
 pub fn layerCheckOf(o: &Outfit, g: usize) LayerCheck {
   var beneath = LayerSurface();
   var s = 0usize;

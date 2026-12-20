@@ -10,49 +10,89 @@
 // happened for a connection, and None ends the stream. A stream runs only when
 // walked; dropping it tells its producer (the connections close, once).
 
-// Why a send was refused
+/// Why a send was refused.
 pub enum RefusalKind {
-  TooLarge,         // over maxReliableBytes (a message) or maxLatestBytes (a value)
+  /// Over maxReliableBytes (a message) or maxLatestBytes (a value)
+  TooLarge,
   TooManyStreams   // a 65th latest-wins stream
 }
 
-// What happened on a connection. 'id' names the connection: the server numbers
-// the clients as they join, from 1; a client's one connection is 1.
+/// What happened on a connection. `id` names the connection: the server numbers
+/// the clients as they join, from 1; a client's one connection is 1.
 pub enum NetEvent {
-  // The connection is open: send to it through 'conn'
-  pub struct Joined {pub id: u32; pub conn: Connection;}
-  // It has ended. Nothing more arrives for this id
-  pub struct Left {pub id: u32; pub reason: CloseReason;}
-  // A send was refused and nothing was sent: the message or value is bigger
-  // than one packet carries (fragmentation is not built), or the connection
-  // already has the most streams. It comes to the stream of the connection
-  // that was sent on, once for each refusal; the connection goes on. 'size' is
-  // the bytes offered and 'limit' the most allowed.
-  pub struct Refused {pub id: u32; pub reliable: bool; pub stream: u16; pub why: RefusalKind; pub size: usize; pub limit: usize;}
-  // A reliable message from the other end: each arrives once, in the order sent.
-  // 'data' (here and in Update) is a slice of the datagram it arrived in, with no
-  // copy; it keeps that datagram's buffer while it is held
-  pub struct Message {pub id: u32; pub data: Bytes;}
-  // The newest value of a latest-wins stream; an older one never follows it
-  pub struct Update {pub id: u32; pub stream: u16; pub data: Bytes;}
+  /// The connection is open: send to it through `conn`
+  pub struct Joined {
+    /// The id of the connection that opened.
+    pub id: u32;
+    /// The connection, to send messages and values through.
+    pub conn: Connection;
+  }
+  /// It has ended. Nothing more arrives for this id.
+  pub struct Left {
+    /// The id of the connection that ended.
+    pub id: u32;
+    /// Why it ended.
+    pub reason: CloseReason;
+  }
+  /// A send was refused and nothing was sent: the message or value is bigger
+  /// than one packet carries (fragmentation is not built), or the connection
+  /// already has the most streams.
+  ///
+  /// It comes to the stream of the connection
+  /// that was sent on, once for each refusal; the connection goes on. `size` is
+  /// the bytes offered and `limit` the most allowed.
+  pub struct Refused {
+    /// The id of the connection the send was made on.
+    pub id: u32;
+    /// True when a reliable message was refused, false when a latest-wins value was.
+    pub reliable: bool;
+    /// The stream of the refused latest-wins value; 0 for a reliable message.
+    pub stream: u16;
+    /// The reason it was refused.
+    pub why: RefusalKind;
+    /// The size of what was offered, in bytes.
+    pub size: usize;
+    /// The most allowed: in bytes for `TooLarge`, the number of streams for `TooManyStreams`.
+    pub limit: usize;
+  }
+  /// A reliable message from the other end: each arrives once, in the order sent.
+  /// `data` (here and in Update) is a slice of the datagram it arrived in, with no
+  /// copy; it keeps that datagram's buffer while it is held.
+  pub struct Message {
+    /// The id of the connection the message arrived on.
+    pub id: u32;
+    /// The message's bytes.
+    pub data: Bytes;
+  }
+  /// The newest value of a latest-wins stream; an older one never follows it.
+  pub struct Update {
+    /// The id of the connection the value arrived on.
+    pub id: u32;
+    /// The id of the stream the value belongs to.
+    pub stream: u16;
+    /// The value's bytes.
+    pub data: Bytes;
+  }
 }
 
-// WHERE EVENTS GO. A stream of the events of a server (or of a client's one
-// connection): the item is the NetEvent itself, whose Left carries the end of a
-// connection and whose Refused carries a failed send, so no Result wraps it. None
-// is the end of the whole stream: after the endpoint's shutdown (every Left
-// delivered first), or after the Left of an in-process pair's end. ONE STREAM
-// SERVES EVERY CONNECTION of an endpoint, so a walker with several connections
-// tells them apart by NetEvent.id (the Joined carries the Connection to send on).
-// One walker at a time: a second one's first step ends at once.
-//
-// WHAT BOUNDS IT, and what a slow walker costs. The connections hold the events
-// until the walker asks: a Connection keeps at most 256 waiting Messages, and
-// past them it ends with CloseReason.Overflow; its latest-wins streams keep only
-// their newest value each (the replaced one is counted in ConnectionStats), 64 at
-// most. So a walker that is slow slows or ends its connections, and never blocks
-// them. Control events (Joined, Left, Refused) take their turn in the order they
-// happened, one a step.
+/// WHERE EVENTS GO.
+///
+/// A stream of the events of a server (or of a client's one
+/// connection): the item is the NetEvent itself, whose Left carries the end of a
+/// connection and whose Refused carries a failed send, so no Result wraps it. None
+/// is the end of the whole stream: after the endpoint's shutdown (every Left
+/// delivered first), or after the Left of an in-process pair's end. ONE STREAM
+/// SERVES EVERY CONNECTION of an endpoint, so a walker with several connections
+/// tells them apart by NetEvent.id (the Joined carries the Connection to send on).
+/// One walker at a time: a second one's first step ends at once.
+///
+/// WHAT BOUNDS IT, and what a slow walker costs. The connections hold the events
+/// until the walker asks: a Connection keeps at most 256 waiting Messages, and
+/// past them it ends with CloseReason.Overflow; its latest-wins streams keep only
+/// their newest value each (the replaced one is counted in ConnectionStats), 64 at
+/// most. So a walker that is slow slows or ends its connections, and never blocks
+/// them. Control events (Joined, Left, Refused) take their turn in the order they
+/// happened, one a step.
 pub alias NetEventGen = Uni[actors.AsyncIterator[NetEvent] + Sendable];
 
 // A step's reply: the next event, or None at the end
@@ -72,12 +112,13 @@ actor EventHub {
   abandoned: bool;                 // the walker is gone
   known: Dict[u32, Connection];    // the connections not yet ended, by id: told when the walker is dropped
 
+  /// Inits.
   pub fn init(self: &new) {
     *self = Self(waiting: None[EventReply], queue: Deque[Connection](), loose: Deque[NetEvent](), out: false, finishing: false,
       abandoned: false, known: Dict[u32, Connection]());
   }
 
-  // A step: the next event, else the end, else it waits
+  /// A step: the next event, else the end, else it waits.
   pub async fn want(self, rp: EventReply) {
     if waiting is Some || out {
       // a second walker, stepping while one waits
@@ -87,24 +128,24 @@ actor EventHub {
     self.dispatch(rp);
   }
 
-  // A connection has an event for the walker
+  /// A connection has an event for the walker.
   pub async fn ready(self, c: Connection) {
     self.offer(c);
   }
 
-  // A connection took the envelope and answered it; 'more' says it has another event
+  /// A connection took the envelope and answered it; `more` says it has another event.
   pub async fn served(self, c: Connection, more: bool) {
     out = false;
     if more {self.offer(c);}
   }
 
-  // A connection found nothing (what it told the hub of has gone): the envelope comes back
+  /// A connection found nothing (what it told the hub of has gone): the envelope comes back.
   pub async fn again(self, rp: EventReply) {
     out = false;
     self.dispatch(rp);
   }
 
-  // An event of the endpoint's own, with no connection behind it (a dial that failed: its Left)
+  /// An event of the endpoint's own, with no connection behind it (a dial that failed: its Left)
   pub async fn inject(self, ev: NetEvent) {
     if abandoned {return;}
     var taken: Option[EventReply] = None;
@@ -115,7 +156,7 @@ actor EventHub {
     }
   }
 
-  // A connection has been made
+  /// A connection has been made.
   pub async fn join(self, id: u32, c: Connection) {
     if abandoned {
       c.abandoned();
@@ -124,12 +165,12 @@ actor EventHub {
     known.insert(id, c);
   }
 
-  // A connection has ended
+  /// A connection has ended.
   pub async fn gone(self, id: u32) {
     known.remove(&id);
   }
 
-  // The endpoint is shut down, every connection's Left sent: the stream ends once what is queued is taken
+  /// The endpoint is shut down, every connection's Left sent: the stream ends once what is queued is taken.
   pub async fn finish(self) {
     finishing = true;
     var taken: Option[EventReply] = None;
@@ -140,7 +181,7 @@ actor EventHub {
     }
   }
 
-  // The stream was dropped before its end: every connection closes (once)
+  /// The stream was dropped before its end: every connection closes (once)
   pub async fn abandon(self) {
     if abandoned {return;}
     abandoned = true;
@@ -214,7 +255,7 @@ fn takeEvent(h: &EventHub) actors.Awaitable[Option[NetEvent]] {
 
 // NO GENERATOR HERE MOVES A LOCAL OUT: a step's answer goes straight into a plain function, which queues what is to be
 // yielded (as actorhttp's stream.cone, "NO GENERATOR IN THIS FILE MOVES A LOCAL OUT")
-fn eventStep(got: Option[NetEvent], tap: &mut EventTap, out: &mut Deque[NetEvent]) bool {
+fn eventStep(got: Option[NetEvent], tap: &mut EventTap, out: &uni Deque[NetEvent]) bool {
   match got {
     case var Some(ev) {
       out.push(ev);
@@ -231,7 +272,7 @@ async fn walkEvents(var tap: EventTap) yields NetEvent {
   var out = Deque[NetEvent]();
   var going = true;
   while going {
-    going = eventStep(await takeEvent(&tap.hub), &mut tap, &mut out);
+    going = eventStep(await takeEvent(&tap.hub), &mut tap, &uni out);
     while out.len() > 0usize {
       yield out.popFront().unwrap();
     }
@@ -246,6 +287,7 @@ fn eventsOf(hub: &EventHub) NetEventGen {
 // Walks a stream of events into a channel, for a thread to take. It ends when the stream does
 // (the channel's sender is let go with it)
 actor EventPump {
+  /// Runs.
   pub async fn run(self, g: NetEventGen, tx: Sender[NetEvent]) {
     let held = selfactor.clone();       // the walk is finished even if nothing else holds this actor
     var src = g;
@@ -260,8 +302,8 @@ actor EventPump {
   }
 }
 
-// Put each event of 'g' on a channel, for a thread to take: a stand-in for an
-// application's own walking actor
+/// Put each event of `g` on a channel, for a thread to take: a stand-in for an
+/// application's own walking actor.
 pub fn pumpNetEvents(g: NetEventGen, tx: Sender[NetEvent]) {
   EventPump().run(g, tx);
 }

@@ -18,11 +18,11 @@
 //     the owner's, under THE WHEEL WORD (below);
 //   - the RETIRE STACK, an atomic head: a cell resolved or let go on another
 //     thread is pushed there (one CAS) and the owner frees it at its next step;
-//   - 'armed', the cells armed now, which any thread lowers by its winning CAS;
-//   - 'sweep', set by the worker's own Wakeup when an ANCESTOR of a cell's group
+//   - `armed`, the cells armed now, which any thread lowers by its winning CAS;
+//   - `sweep`, set by the worker's own Wakeup when an ANCESTOR of a cell's group
 //     is cancelled (cancelgroups' watchWorkerAbove): the owner then looks at
 //     every armed cell's group;
-//   - 'due', the instant the owner must wake at, published while it parks, for
+//   - `due`, the instant the owner must wake at, published while it parks, for
 //     THE POLLER (poller.cone), which keeps time for parked workers and fires
 //     their due cells as their deputy (THE PARK, below); nonzero says parked.
 // The step (timersStep) is the store's one entry for the owner: the retired
@@ -43,11 +43,11 @@
 // has the cell to itself until it frees it (the owner) or pushes it on the
 // retire stack (any other thread), which the owner drains. A cell's Wakeup in
 // its group's registry names it by address and the word it was armed with, so
-// one that outlives the arming finds the word moved and does nothing ('isGone'
+// one that outlives the arming finds the word moved and does nothing (`isGone`
 // is true, and watchHere's sweep drops it).
 //
-// THE WHEEL WORD (row 485) is a one-word lock ('lock') round every operation on
-// the wheel and on 'next': the owner takes it uncontended (one compare-and-swap
+// THE WHEEL WORD (row 485) is a one-word lock (`lock`) round every operation on
+// the wheel and on `next`: the owner takes it uncontended (one compare-and-swap
 // a side, about 10-20 ns), and the monitor takes it only by try-lock, for THE
 // DEPUTY. The owner waits if it finds it held, which is only while the deputy
 // has the wheel's overdue entries out: a bounded pass with no answer inside it.
@@ -56,15 +56,15 @@
 // the rest of the turn, which today's I/O-thread timers never are. The monitor
 // already finds a worker that has held one turn for a whole tick (THE MONITOR),
 // and then looks at its store (timersDeputy): if the worker is not parked (its
-// 'due' is 0: a parked worker's cells are the poller's, below) and its
-// 'next' has passed, the monitor try-locks the wheel and takes the due entries
+// `due` is 0: a parked worker's cells are the poller's, below) and its
+// `next` has passed, the monitor try-locks the wheel and takes the due entries
 // out; each cell is taken by the same CAS out of Armed as every fire, so a
 // cancel racing the deputy answers once, whichever wins. With the lock let go,
 // the monitor answers the cells it won from its own thread (the answer goes to
 // the inject queue, as a cancel's does from a plain thread, and any worker
 // runs it) and retires them to the owner, which frees them at its next step:
 // only the owner touches the free list. A deputy's fires are counted apart
-// ('deputyFires') and added to 'fires' by timerStats. A stuck worker's cell is
+// (`deputyFires`) and added to `fires` by timerStats. A stuck worker's cell is
 // late by at most the wheel's tick and the monitor's own (spec section 6).
 //
 // THE ANSWERS, as aio's sleeps have always given them: due at its time, Done;
@@ -80,7 +80,7 @@
 //
 // THE PARK (row 493, which replaced row 483's interim, the monitor keeping time
 // for parked workers). A worker with armed cells publishes its earliest in
-// 'due' before it parks. The worker that holds THE POLLER ROLE (poller.cone)
+// `due` before it parks. The worker that holds THE POLLER ROLE (poller.cone)
 // waits in the runtime's worker port, bounded by its own cells and every
 // parked worker's (its one high-resolution timer: a beat of about 0.5 ms on
 // Windows, the timerfd's nanoseconds on Linux, the kqueue timer's nanoseconds
@@ -101,11 +101,11 @@
 // abandons what is still awaited at its end. Each worker with armed cells is
 // woken and drops them at its step, the Replies let go unanswered (the awaiting
 // behaviour abandoned, as at the end); the stop waits until every store's
-// 'armed' is 0, the workers still running, before it goes on. The runtime is
+// `armed` is 0, the workers still running, before it goes on. The runtime is
 // never started again, so the stores are not reused. A sweep asked for and not yet made is let go as well (the
 // step clears it, and idle does not count it as work once the timers have stopped): a worker must reach its
-// 'stopping' check, which a standing ask would otherwise keep it from for ever (row 531).
-
+// `stopping` check, which a standing ask would otherwise keep it from for ever (row 531).
+//
 // A cell's states, the low 8 bits of its word
 // (Free is 0: cellFree, the function, leaves a free cell's state 0)
 const cellReady = 1u64;
@@ -338,7 +338,7 @@ fn nextSet(ts: *TimerStore) {
 fn cellFree(ts: *TimerStore, c: *TimerCell) {
   wheelLock(ts);
   if !(*c).entry.isNone() {
-    let wh = &mut (*ts).wheel;
+    let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
     wh.cancel((*c).entry);
     (*c).entry = TimerId.none();
   }
@@ -422,6 +422,7 @@ struct CellWake is Sendable {
   cell: *TimerCell;
   word: u64;
 
+  /// Wakes the waiting timer's actor; false if the timer was already cancelled or had fired.
   pub fn signal(self: &) bool {
     if timersStopped.load() != 0u32 {
       return false;
@@ -443,6 +444,7 @@ struct CellWake is Sendable {
     true
   }
 
+  /// Whether the timer no longer exists.
   pub fn isGone(self: &) bool {(*cell).word.load() != word}
 }
 
@@ -453,6 +455,7 @@ struct CellWake is Sendable {
 struct WorkerWake is Sendable {
   index: u32;
 
+  /// Wakes the waiting worker; false if it was already awake.
   pub fn signal(self: &) bool {
     if timersStopped.load() != 0u32 {
       return false;
@@ -466,6 +469,7 @@ struct WorkerWake is Sendable {
     true
   }
 
+  /// Whether the worker no longer exists.
   pub fn isGone(self: &) bool {false}
 }
 
@@ -499,18 +503,19 @@ fn wakeNamed(s: *Sched, w: *Worker) {
   }
 }
 
-// The I/O layer's entry onto the timer service, called by aio, not by programs
-// (public because aio calls it from its own package, as answerNowIn and
-// workerHooks are): a timer awaited on the worker
-// that awaits it, as a CELL of that worker's (THE WORKERS' TIMERS, timers.cone).
-// 'when' is an instant in nanoseconds, or, if 'relative', nanoseconds counted
-// from the await; 'group' and 'limit' are the IoLimits' (copied); 'answer' is
-// called once with the await's Reply and timerDone (0), timerCancelled (1) or
-// timerTimedOut (2), on the thread that decides it, and answers R through
-// answerNowIn. None, the caller to keep its own timer, off the workers and
 // once the stop has begun. A runtime of one worker has cells (row 493 (b)): its
-// one worker always holds the poller's role when it parks, and keeps its own
-// time in the port
+/// The I/O layer's entry onto the timer service, called by aio, not by programs
+/// (public because aio calls it from its own package, as answerNowIn and
+/// workerHooks are): a timer awaited on the worker
+/// that awaits it, as a CELL of that worker's (THE WORKERS' TIMERS, timers.cone).
+///
+/// `when` is an instant in nanoseconds, or, if `relative`, nanoseconds counted
+/// from the await; `group` and `limit` are the IoLimits' (copied); `answer` is
+/// called once with the await's Reply and timerDone (0), timerCancelled (1) or
+/// timerTimedOut (2), on the thread that decides it, and answers R through
+/// answerNowIn. None, the caller to keep its own timer, off the workers and
+/// one worker always holds the poller's role when it parks, and keeps its own
+/// time in the port
 pub fn timerAwaitable[R](when: i64, relative: bool, group: &Option[CancelGroup], limit: time.Instant,
     answer: &fn(rp: &uni Reply, outcome: u32)) Option[Awaitable[R]] {
   let w = me as *Worker;
@@ -613,10 +618,10 @@ fn timerStart(ctx: *u8, rp: Reply) {
   (*ts).armed.add(1u64);
   (*c).word.store(armedWord);
   wheelLock(ts);
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   if wh.isEmpty() {
     // Its now brought up to date, so that "within a tick" is judged from here
-    wh.expired(time.Instant.fromNanos(now), &mut (*ts).expiries);
+    wh.expired(time.Instant.fromNanos(now), &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
     (*ts).expiries.clear();
   }
   (*c).entry = wh.insert(time.Instant.fromNanos(due), u64.from(c as usize));
@@ -712,9 +717,9 @@ fn timersDrain(ts: *TimerStore) {
 // a deadline before its time, TimedOut. One a cancel took first is left to the
 // retire stack
 fn timersFire(ts: *TimerStore, now: time.Instant) bool {
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   wheelLock(ts);
-  wh.expired(now, &mut (*ts).expiries);
+  wh.expired(now, &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
   wheelUnlock(ts);
   var any = false;
   var k = 0usize;
@@ -766,7 +771,7 @@ fn timersFire(ts: *TimerStore, now: time.Instant) bool {
 // as work found. Not for a stopped runtime, a worker whose 'due' says the other
 // case, or a wheel the owner holds this instant (the owner is running and will
 // fire what is due; the deputy looks again at its next beat)
-fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &mut DeputyScratch, parked: bool) u64 {
+fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &uni DeputyScratch, parked: bool) u64 {
   if timersStopped.load() != 0u32 || ((*ts).due.load() != 0i64) != parked {
     return 0u64;
   }
@@ -780,8 +785,8 @@ fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &mut DeputyScratch, park
   sc.expiries.clear();
   sc.won.clear();
   sc.held.clear();
-  let wh = &mut (*ts).wheel;
-  wh.expired(now, &mut sc.expiries);
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
+  wh.expired(now, &uni sc.expiries);
   var k = 0usize;
   while k < sc.expiries.len() {
     let tok = sc.expiries[k].token;
@@ -962,26 +967,38 @@ fn timersRunningNext(s: *Sched) i64 {
   running
 }
 
-// A TEST HOOK, not part of the API (aio's worker-timer tests): the workers'
-// timer counts summed: cells armed now, arms, fires, cancels (and sweeps)
-// answered, and cells dropped at the stop; and of the held timers (THE HELD
-// TIMER, the spec's counters), the cells held now, their entries in the wheels
-// now (live and dead), the earlier moves in place and across workers, the
-// refiles and the dead entries discarded
+/// A TEST HOOK, not part of the API (aio's worker-timer tests): the workers'
+/// timer counts summed: cells armed now, arms, fires, cancels (and sweeps)
+/// answered, and cells dropped at the stop; and of the held timers (THE HELD
+/// TIMER, the spec's counters), the cells held now, their entries in the wheels
+/// now (live and dead), the earlier moves in place and across workers, the
+/// refiles and the dead entries discarded
 pub struct TimerStats {
+  /// How many timers are armed now.
   pub armed: u64;
+  /// How many timers have been armed.
   pub arms: u64;
+  /// How many timers have fired.
   pub fires: u64;
+  /// How many timers have been cancelled.
   pub cancels: u64;
+  /// How many timers were dropped at the stop.
   pub dropped: u64;
+  /// How many held timers there are now.
   pub held: u64;
+  /// How many entries the held timers have.
   pub heldEntries: u64;
+  /// How many times a timer moved within its wheel level.
   pub movesInPlace: u64;
+  /// How many times a timer moved to another wheel level.
   pub movesAcross: u64;
+  /// How many times a timer was filed again as its level came round.
   pub refiles: u64;
+  /// How many entries belong to timers already gone.
   pub deadEntries: u64;
 }
 
+/// The workers' timer counts so far, as a [`TimerStats`].
 pub fn timerStats() TimerStats {
   var st = TimerStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
   var ins = 0u64;
@@ -1189,9 +1206,9 @@ fn heldRelease(c: *TimerCell) {
 // uses the owner's scratch). Under THE WHEEL WORD: the deputy refiles here too
 fn heldInsert(ts: *TimerStore, c: *TimerCell, at: i64, gen: u64, fresh: bool) u64 {
   wheelLock(ts);
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   if fresh && wh.isEmpty() {
-    wh.expired(time.Instant.now(), &mut (*ts).expiries);
+    wh.expired(time.Instant.now(), &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
     (*ts).expiries.clear();
   }
   let id = wh.insert(time.Instant.fromNanos(at), u64.from(c as usize) | (gen << 48u64) | heldBit);
@@ -1209,7 +1226,7 @@ fn heldInsert(ts: *TimerStore, c: *TimerCell, at: i64, gen: u64, fresh: bool) u6
 // A held entry cancelled in this wheel (under THE WHEEL WORD)
 fn heldCancelIn(ts: *TimerStore, idw: u64) {
   wheelLock(ts);
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   let out = wh.cancel(idOfWord(idw));
   wheelUnlock(ts);
   if out {
@@ -1265,7 +1282,7 @@ fn heldCancelsTake(ts: *TimerStore) {
   }
   wheelLock(ts);
   var gone = 0u64;
-  let wh = &mut (*ts).wheel;
+  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   while n as usize != 0usize {
     let nx = (*n).next;
     if wh.cancel(idOfWord((*n).idw)) {
@@ -1508,6 +1525,7 @@ struct HeldWake is Sendable {
   word: u64;
   life: u64;
 
+  /// Wakes the actor waiting on the held timer; false if it was already woken.
   pub fn signal(self: &) bool {
     if timersStopped.load() != 0u32 {
       return false;
@@ -1515,6 +1533,7 @@ struct HeldWake is Sendable {
     heldEnd(cell, word, life, true)
   }
 
+  /// Whether the held timer no longer exists.
   pub fn isGone(self: &) bool {(*cell).word.load() != word}
 }
 
@@ -1992,32 +2011,34 @@ fn heldFinal(c: *TimerCell) {
   }
 }
 
-// A re-armable timer, held in an actor's state for the actor's life (THE HELD
-// TIMER, above): one deadline or none, and a loop on 'while await
-// timer.next() { ... }' that resumes once each time the deadline comes. Move,
-// since a copy would give the cell two holders; not Sendable, since its
-// deadline is written by its actor alone. Its methods are the actor's: call
-// them from its behaviours (set and clear may also be called before the first
-// behaviour, off the workers; the cell is then taken at the first on a worker)
+/// A re-armable timer, held in an actor's state for the actor's life (THE HELD
+/// TIMER, above): one deadline or none, and a loop on 'while await
+/// timer.next() { ...
+///
+/// }' that resumes once each time the deadline comes. Move,
+/// since a copy would give the cell two holders; not Sendable, since its
+/// deadline is written by its actor alone. Its methods are the actor's: call
+/// them from its behaviours (set and clear may also be called before the first
+/// behaviour, off the workers; the cell is then taken at the first on a worker)
 pub struct Timer is Move {
   cell: *TimerCell = null;
   group: Option[CancelGroup] = None;
   pend: i64 = noDue;          // the deadline while there is no cell
   stopped: bool = false;
 
-  // No deadline; nothing is taken until the first set or next() on a worker
+  /// No deadline; nothing is taken until the first set or next() on a worker
   pub fn make() Timer {
     Timer()
   }
 
-  // The same, ended by g's cancel (or its deadline's): a parked next() then
-  // answers false, and cause() says why
+  /// The same, ended by g's cancel (or its deadline's): a parked next() then
+  /// answers false, and cause() says why
   pub fn within(g: &CancelGroup) Timer {
     Timer(group: Some[CancelGroup](*g))
   }
 
-  // The one deadline, replacing any: later, a store; earlier, a move of its
-  // wheel entry. One already past fires at this worker's next step
+  /// The one deadline, replacing any: later, a store; earlier, a move of its
+  /// wheel entry. One already past fires at this worker's next step
   pub fn set(self: &uni, at: time.Instant) {
     let xs = timersHere();
     if self.cell as usize == 0usize {
@@ -2032,7 +2053,7 @@ pub struct Timer is Move {
     heldSet(xs, self.cell, at.nanos());
   }
 
-  // No deadline. A parked next() stays parked
+  /// No deadline. A parked next() stays parked
   pub fn clear(self: &uni) {
     self.pend = noDue;
     if self.cell as usize == 0usize {
@@ -2041,7 +2062,7 @@ pub struct Timer is Move {
     heldClear(timersHere(), self.cell);
   }
 
-  // Ended: a parked next() answers false, and so does every later one
+  /// Ended: a parked next() answers false, and so does every later one
   pub fn stop(self: &uni) {
     self.stopped = true;
     self.pend = noDue;
@@ -2051,19 +2072,21 @@ pub struct Timer is Move {
     heldStop(timersHere(), self.cell);
   }
 
-  // The deadline set, if any
+  /// The deadline set, if any
   pub fn deadline(self: &) Option[time.Instant] {
     let d = if self.cell as usize == 0usize {self.pend} else {(*self.cell).want.load()};
     if d == noDue {None} else {Some[time.Instant](time.Instant.fromNanos(d))}
   }
 
-  // Wait for the deadline: true when it has come (and it is cleared), false
-  // once the timer has ended. One next() may be awaited at a time: a second
-  // while one is live stops the program.
-  // Under orCancelledOp the cancel wakes the awaiting code and not the Timer:
-  // next() stays parked until it is answered (its deadline, stop(), the Timer
-  // dropped), and one awaited before then takes its place, waiting for the
-  // same tick
+  /// Wait for the deadline: true when it has come (and it is cleared), false
+  /// once the timer has ended.
+  ///
+  /// One next() may be awaited at a time: a second
+  /// while one is live stops the program.
+  /// Under orCancelledOp the cancel wakes the awaiting code and not the Timer:
+  /// next() stays parked until it is answered (its deadline, stop(), the Timer
+  /// dropped), and one awaited before then takes its place, waiting for the
+  /// same tick
   pub fn next(self: &uni) Awaitable[bool] {
     if self.cell as usize == 0usize {
       let xs = timersHere();
@@ -2078,8 +2101,8 @@ pub struct Timer is Move {
     Awaitable[bool].of(self.cell as *u8, &heldStart, &heldNoDrop)
   }
 
-  // Why it ended by its group (Cancelled or TimedOut); None if it has not, or
-  // was stopped first
+  /// Why it ended by its group (Cancelled or TimedOut); None if it has not, or
+  /// was stopped first
   pub fn cause(self: &) Option[Cause] {
     if self.cell as usize == 0usize || ((*self.cell).hword.load() & hByGroup) == 0u64 {
       return None;
@@ -2097,9 +2120,9 @@ pub struct Timer is Move {
   }
 }
 
-// A TEST HOOK, not part of the API (tests/sweepatstop.cone): ask worker i for a sweep as WorkerWake.signal does,
 // without waking it, so that a test can leave the ask standing where a race would (row 531). Nothing if worker i
-// has made no store
+/// A TEST HOOK, not part of the API (tests/sweepatstop.cone): ask worker i for a sweep as WorkerWake.signal does,
+/// has made no store
 pub fn askSweep(i: u32) {
   let ts = timerStoreOf(i);
   if ts as usize != 0usize {

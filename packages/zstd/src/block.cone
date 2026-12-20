@@ -8,21 +8,37 @@
 
 // What went wrong in a block; each is one ErrorKind and one sentence
 enum Fault {
+  /// No fault.
   Ok;
+  /// The literals section header is cut off or does not fit the block.
   LitHeader;
+  /// The literals section is larger than a block.
   LitSize;
+  /// The four literal streams' sizes do not add up.
   LitStreams;
+  /// The Huffman tree description is not valid.
   HuffTree;
+  /// Treeless literals with no Huffman table before them in the frame.
   NoHuffTable;
+  /// A literal stream does not decode to exactly its end.
   HuffStream;
+  /// The sequences section header is cut off or not valid.
   SeqHeader;
+  /// An FSE table description is not valid.
   FseTable;
+  /// An RLE sequence code is out of range.
   RleSymbol;
+  /// A repeated sequence table with none before it in the frame.
   NoSeqTable;
+  /// The sequences bitstream does not decode to exactly its end.
   SeqStream;
+  /// A literal length goes past the block's literals.
   LitOverrun;
+  /// A block decodes to more than the block maximum.
   BlockTooBig;
+  /// A repeat offset of 0.
   OffsetZero;
+  /// A match reaches back before the window.
   OffsetFar;
 }
 
@@ -82,7 +98,7 @@ struct Entropy {
   }
 
   // A frame's start: no tables, the first repeat offsets
-  fn reset(self: &mut) {
+  fn reset(self: &uni) {
     litReady = false;
     seqReady = false;
     rep1 = 1u64;
@@ -117,7 +133,7 @@ fn leN(src: &Array[u8], p: usize, n: usize) u64 {
 // Decodes the compressed block src[start, end), appending its content to
 // 'hist'. 'dict' is the raw-content dictionary of the frame (empty for none).
 fn decodeBlock(src: &Array[u8], start: usize, end: usize, ent: &mut Entropy, hist: &mut List[u8],
-    reach: &Reach, dict: &List[u8]) Fault {
+    reach: &Reach, dict: &Array[u8]) Fault {
   var p = start;
   let f = decodeLiterals(src, &mut p, end, ent);
   if f != Fault.Ok { return f; }
@@ -243,7 +259,7 @@ fn seqTable(src: &Array[u8], p: &mut usize, end: usize, mode: u8, t: &mut FseTab
 // The sequences section at src[p, end): decoded and executed into 'hist',
 // then the literals left over
 fn decodeSequences(src: &Array[u8], p0: usize, end: usize, ent: &mut Entropy, hist: &mut List[u8],
-    reach: &Reach, dict: &List[u8]) Fault {
+    reach: &Reach, dict: &Array[u8]) Fault {
   var p = p0;
   let blockStart = hist.len();
   let nlits = ent.lits.len();
@@ -306,7 +322,7 @@ fn decodeSequences(src: &Array[u8], p0: usize, end: usize, ent: &mut Entropy, hi
   var r1 = ent.rep1;
   var r2 = ent.rep2;
   var r3 = ent.rep3;
-  let dictLen = dict.len();
+  let dictLen = dict.len;
   // The block's own output may not pass the block maximum
   let room = reach.blockMax;
   // The 16 bytes of slack are what the wide copies below may write past the end
@@ -321,7 +337,7 @@ fn decodeSequences(src: &Array[u8], p0: usize, end: usize, ent: &mut Entropy, hi
   // (everything checked against 'room' and the literals' length first), 'w'
   // the next byte; 'hist' gets its new length once, at the end
   let bp = hist.viewMut() as *u8;
-  let dp = dict.view() as *u8;
+  let dp = dict as *u8;
   var w = blockStart;
   // The block's output may not reach 'roomEnd' (the same as (w - blockStart)
   // staying within 'room'); the literals not yet copied are 'litsLeft' bytes

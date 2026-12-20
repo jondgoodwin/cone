@@ -47,7 +47,7 @@ actor ClientQuicActor is BodyHolder {
 
   // ---- the bodies a walker reads (BodyHolder), as ClientConnActor answers them
 
-  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  /// PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs.
   pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem] {
     if actors.isCancelled() {return None[PieceItem];}
     match self.takeBody(fetch) {
@@ -80,16 +80,19 @@ actor ClientQuicActor is BodyHolder {
 
   // The connection value is made before any exchange, and is never taken away
   fn takeBody(self, fetch: u64) Option[Option[PieceItem]] {
-    match cc.asMut() {
-      case let Some(c) {ex.takePiece(c, fetch)}
+    match &uni cc {
+      case var &uni Some(c) {ex.takePiece(c, fetch)}
       else {None[Option[PieceItem]]}
     }
   }
 
+  /// Reads cut.
   pub async fn readCut(self, fetch: u64) {ex.cutRead(fetch);}
 
+  /// Watch trailers.
   pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]) bool {ex.watchTrailers(fetch, cell); true}
 
+  /// Drops body.
   pub async fn dropBody(self, fetch: u64) {
     let me = selfactor;
     actors.withGroup(&group, fn() [me, fetch] {me.dropNow(fetch);});
@@ -97,22 +100,24 @@ actor ClientQuicActor is BodyHolder {
 
   async fn dropNow(self, fetch: u64) {
     var did = false;
-    match cc.asMut() {
-      case let Some(c) {did = ex.dropBody(c, fetch);}
+    match &uni cc {
+      case var &uni Some(c) {did = ex.dropBody(c, fetch);}
       else {}
     }
     if did {self.turn();}
   }
 
+  /// Discard body.
   pub async fn discardBody(self, fetch: u64) {
     var did = false;
-    match cc.asMut() {
-      case let Some(c) {did = ex.discardBody(c, fetch);}
+    match &uni cc {
+      case var &uni Some(c) {did = ex.discardBody(c, fetch);}
       else {}
     }
     if did {self.turn();}
   }
 
+  /// Fail body.
   pub async fn failBody(self, fetch: u64, why: FetchError) {ex.failBody(fetch, why);}
 
   fn poke(self) {
@@ -127,8 +132,8 @@ actor ClientQuicActor is BodyHolder {
     self.turn();
   }
 
-  // Bind the socket (loopback for a loopback server, else any address), read the address it got, make the connection value with
-  // it, then receive and run the connection
+  /// Bind the socket (loopback for a loopback server, else any address), read the address it got, make the connection value with
+  /// it, then receive and run the connection.
   pub async fn begin(self) {
     let bindAt = if peer.isLoopback() {SocketAddr.localhost(0u16)} else {SocketAddr.v4(0u8, 0u8, 0u8, 0u8, 0u16)};
     let made = await aio.bindUdp(bindAt);
@@ -183,12 +188,13 @@ actor ClientQuicActor is BodyHolder {
     self.finishEnd(false, fl, false);
   }
 
+  /// Timer loop.
   pub async fn timerLoop(self) {
     while await tm.next() {
       if ex.ended {break;}
       let now = Instant.now();
-      match cc.asMut() {
-        case let Some(c) {c.handleTimeout(now);}
+      match &uni cc {
+        case var &uni Some(c) {c.handleTimeout(now);}
         else {}
       }
       if !ex.up && now >= upBy {
@@ -204,6 +210,7 @@ actor ClientQuicActor is BodyHolder {
 
   // ---- what the client asks
 
+  /// Sends.
   pub async fn send(self, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
       streamed: bool = false, bodyGen: Option[PieceGen] = None[PieceGen]) {
     if !ex.accept(fetch, head, body, bytes, streamed, bodyGen) {return;}
@@ -226,7 +233,7 @@ actor ClientQuicActor is BodyHolder {
     }
   }
 
-  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  /// PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs.
   pub async fn walkBody(self, stream: u32, fetch: u64) {
     var got = ex.takeWalk(stream, fetch);
     match got {
@@ -235,8 +242,8 @@ actor ClientQuicActor is BodyHolder {
         while true {
           let step = await body.next(None[IoBuf]);
           var more = UpMore.Stop;
-          match cc.asMut() {
-            case let Some(c) {more = ex.upStep(c, stream, fetch, step);}
+          match &uni cc {
+            case var &uni Some(c) {more = ex.upStep(c, stream, fetch, step);}
             else {}
           }
           self.poke();
@@ -254,32 +261,34 @@ actor ClientQuicActor is BodyHolder {
 
   async fn upRoom(self, stream: u32, fetch: u64, rp: RoomReply) {ex.waitRoom(stream, fetch, rp);}
 
+  /// Cancels.
   pub async fn cancel(self, fetch: httpclient.FetchId) {
     if ex.ended {return;}
-    match cc.asMut() {
-      case let Some(c) {ex.cancel(c, fetch);}
+    match &uni cc {
+      case var &uni Some(c) {ex.cancel(c, fetch);}
       else {}
     }
     self.turn();
   }
 
+  /// Shutdown.
   pub async fn shutdown(self) {
     if ex.ended {return;}
-    match cc.asMut() {
-      case let Some(c) {ex.shutdown(c);}
+    match &uni cc {
+      case var &uni Some(c) {ex.shutdown(c);}
       else {}
     }
     self.turn();
   }
 
-  // End now
+  /// End now.
   pub async fn abort(self) {
     ex.aborted = true;
     ex.hard = true;
     ex.dropWaits();
     if ex.ended {return;}
-    match cc.asMut() {
-      case let Some(c) {c.abort();}
+    match &uni cc {
+      case var &uni Some(c) {c.abort();}
       else {return;}
     }
     self.turn();
@@ -287,9 +296,9 @@ actor ClientQuicActor is BodyHolder {
 
   // ---- the wire
 
-  // Receive datagrams until the connection ends: the next ones to arrive (up to the batch), each given to the connection value in
-  // arrival order. A datagram that is longer than the room comes cut and is dropped, as one from anyone but the server is. Each
-  // buffer is taken out of its slot and put back empty, so the batch is kept for the connection's life
+  /// Receive datagrams until the connection ends: the next ones to arrive (up to the batch), each given to the connection value in
+  /// arrival order. A datagram that is longer than the room comes cut and is dropped, as one from anyone but the server is. Each
+  /// buffer is taken out of its slot and put back empty, so the batch is kept for the connection's life.
   pub async fn receive(self) {
     var failures = 0u32;
     var batch = DatagramBatch.make(quicRecvBatch, quicRecvRoom);
@@ -305,8 +314,8 @@ actor ClientQuicActor is BodyHolder {
             let from = batch.from(k);
             var b = batch.swapOut(k, IoBuf());
             if !batch.wasCut(k) && from == peer {
-              match cc.asMut() {
-                case let Some(c) {c.conn.datagramIn(b.view(), Instant.now());}
+              match &uni cc {
+                case var &uni Some(c) {c.conn.datagramIn(b.view(), Instant.now());}
                 else {}
               }
             }
@@ -329,15 +338,15 @@ actor ClientQuicActor is BodyHolder {
     }
     // Its receives keep failing: the connection is over
     if !ex.ended {
-      match cc.asMut() {
-        case let Some(c) {c.abort();}
+      match &uni cc {
+        case var &uni Some(c) {c.abort();}
         else {}
       }
       self.turn();
     }
   }
 
-  // The datagrams in outq go to the socket, one awaited send each; a failed send is the network's loss and QUIC resends
+  /// The datagrams in outq go to the socket, one awaited send each; a failed send is the network's loss and QUIC resends.
   pub async fn sendOut(self) {
     while true {
       match outq.popFront() {
@@ -351,7 +360,7 @@ actor ClientQuicActor is BodyHolder {
 
   // ---- what happened on the connection, and what follows from it
 
-  // The turn the value owed after the last one ran out
+  /// The turn the value owed after the last one ran out.
   pub async fn owedTurn(self) {
     owing = false;
     self.turn();
@@ -363,8 +372,8 @@ actor ClientQuicActor is BodyHolder {
     var calling = false;
     var done = false;
     var owed = false;
-    match cc.asMut() {
-      case let Some(c) {
+    match &uni cc {
+      case var &uni Some(c) {
         c.conn.startTurn(byTimer);
         ex.step(c, now);
         ex.report(c);
@@ -403,11 +412,11 @@ actor ClientQuicActor is BodyHolder {
     if done && outq.len() == 0usize && !sending {self.finishEnd(true, httpclient.Failure.none(), false);}
   }
 
-  // The certificate check by the OS, on the blocking pool, and its answer as values
+  /// The certificate check by the OS, on the blocking pool, and its answer as values.
   pub async fn runCall(self) {
     var op: Option[Op] = None;
-    match cc.asMut() {
-      case let Some(c) {if c.wantsCall() {op = Some[Op](c.takeCall());}}
+    match &uni cc {
+      case var &uni Some(c) {if c.wantsCall() {op = Some[Op](c.takeCall());}}
       else {}
     }
     match op {
@@ -417,8 +426,8 @@ actor ClientQuicActor is BodyHolder {
             let lane, work, arg, buf = w.(lane, work, arg, buf);
             let r = await aio.onPool(lane, work, arg, buf);
             if ex.ended {return;}
-            match cc.asMut() {
-              case let Some(c) {
+            match &uni cc {
+              case var &uni Some(c) {
                 match r {
                   case let Ok(done) {
                     let back = done.(buf);

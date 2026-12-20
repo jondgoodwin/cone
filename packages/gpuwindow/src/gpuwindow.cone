@@ -1,17 +1,35 @@
-// The gpuwindow package: the gpu package's window side. The gpu package imports no SDL (a compute program links
-// none of it); a program that shows a window makes its instance and its surface here.
-//
-//   mut win = Window.openVulkan("triangle");                       // the window package
-//   mut instance = gpuwindow.createWindowed("triangle", true);
-//   mut surface = gpuwindow.createSurface(&instance, win.sdlHandle());
-//   mut adapter = instance.requestAdapter(&surface, POWER_PREFERENCE_HIGH_PERFORMANCE);
-//
-// The instance made here starts SDL's video subsystem and has SDL load its Vulkan loader (the OS counts it
-// with the vulkan package's own), asks SDL which instance extensions a window's surface needs on this platform
-// and names them in the instance's creation (gpu's 'Instance.createWithExtensions'). When the instance ends, after
-// everything made from it, the loader is unloaded and the video subsystem ended: each instance made here
-// starts it once and ends it once (SDL counts them). A surface asked of an instance made without those
-// extensions (gpu's 'Instance.create') is refused at once, naming this package's constructors.
+//! The gpu package's window side: an instance and a surface for a program that shows a window.
+//!
+//! The `gpu` package imports no SDL (a compute program links none of it); a program that shows a window
+//! makes its instance and its surface here. [`createWindowed`] makes the instance, starting SDL's video
+//! subsystem and having SDL load its Vulkan loader, and names the instance extensions a window's surface
+//! needs on this platform. [`createSurface`] makes the surface of a window opened by the `window` package.
+//!
+//! ```cone
+//! mod triangle;
+//! import window use Window;
+//! import gpuwindow;
+//! import gpu use POWER_PREFERENCE_HIGH_PERFORMANCE;
+//!
+//! fn main() i32 {
+//!   var win = Window.openVulkan("triangle");
+//!   if !win.isOpen() { return 1i32; }
+//!   var instance = gpuwindow.createWindowed("triangle", true);
+//!   if !instance.isValid() { return 1i32; }
+//!   var surface = gpuwindow.createSurface(&instance, win.sdlHandle());
+//!   if !surface.isValid() { return 1i32; }
+//!   var adapter = instance.requestAdapter(&surface, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//!   0i32
+//! }
+//! ```
+//!
+//! # Lifetime
+//!
+//! Each instance made here starts SDL's video subsystem once and, when it ends (after everything made
+//! from it), unloads the loader and ends the subsystem once (SDL counts them). A surface asked of an
+//! instance made without those extensions (the `gpu` package's `Instance.create`) is refused at once.
+
+// (The OS counts the loader's loads with the vulkan package's own.)
 
 mod gpuwindow;
 
@@ -31,7 +49,7 @@ fn logLine(msg: &str) {
 }
 
 // What makes the Vulkan instance when no runtime does: vkCreateInstance
-fn makeDirect(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instance: &mut vulkan.Instance) i32 {
+fn makeDirect(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instance: &uni vulkan.Instance) i32 {
   vulkan.createInstance(createInfo, null, instance)
 }
 
@@ -41,18 +59,20 @@ fn endWindowing() {
   sdl.QuitSubSystem(sdl.INIT_VIDEO);
 }
 
-// An instance for a program with a window, with the Khronos validation layer (and its synchronization checks)
-// asked for or not, where it is installed. The layer costs every Vulkan call, so a program that draws every
-// frame for someone who is not debugging it asks for 'false' and the layer in the runs whose verdict wants it
-// ('instance.validation' says what was made). The loader's and layers' debug messages are reported either way.
-// Check 'isValid'.
+/// Makes an instance for a program with a window, with the Khronos validation layer (and its synchronization checks) asked for or not.
+///
+/// The layer is used where it is installed. It costs every Vulkan call, so a program that draws every
+/// frame for someone who is not debugging it asks for `false`, and the layer is kept for the runs whose
+/// verdict wants it (`instance.validation` says what was made). The loader's and layers' debug messages
+/// are reported either way. Check `isValid`.
 pub fn createWindowed(appName: &str, validation: bool) Instance {
   createWithWindow(appName, &makeDirect, null, validation)
 }
 
-// The same, made by 'maker' (a headset runtime's, OpenXR's: gpu's InstanceMaker), which adds the extensions
-// a window's surface needs to its own, for a program that mirrors a headset's eye into a window. Check
-// 'isValid'.
+/// Makes an instance as [`createWindowed`] does, made by `maker` (a headset runtime's, such as OpenXR's: the gpu package's `InstanceMaker`).
+///
+/// It adds the extensions a window's surface needs to the maker's own, for a program that mirrors a
+/// headset's eye into a window. Check `isValid`.
 pub fn createWithWindow(appName: &str, maker: InstanceMaker, user: *u8, validation: bool) Instance {
   if !sdl.InitSubSystem(sdl.INIT_VIDEO) {
     logLine("SDL's video subsystem did not start");
@@ -74,8 +94,9 @@ pub fn createWithWindow(appName: &str, maker: InstanceMaker, user: *u8, validati
   Instance.createWithExtensions(appName, maker, user, names, count, validation, &endWindowing)
 }
 
-// The surface of a window made for Vulkan (window's 'openVulkan', whose 'sdlHandle' this takes) on an
-// instance made by 'createWindowed' or 'createWithWindow'. Check 'isValid'.
+/// Makes the surface of a window made for Vulkan (the window package's `openVulkan`, whose `sdlHandle` this takes) on an instance made by [`createWindowed`] or [`createWithWindow`].
+///
+/// Check `isValid`.
 pub fn createSurface(instance: &Instance, window: *sdl.Window) Surface {
   var surface = vulkan.SurfaceKHR(0u64);
   // (an instance made without the surface extensions, or not made, is refused by 'wrapSurface' at once)
@@ -87,8 +108,9 @@ pub fn createSurface(instance: &Instance, window: *sdl.Window) Surface {
   instance.wrapSurface(surface)
 }
 
-// The same for a window named by its SDL handle as a number (what an actor, which cannot carry a raw pointer,
-// or a package that does not import sdl, has of it)
+/// Makes the surface of a window named by its SDL handle as a number, as [`createSurface`] does.
+///
+/// This is what an actor, which cannot carry a raw pointer, or a package that does not import `sdl`, has of a window.
 pub fn createSurfaceOf(instance: &Instance, window: usize) Surface {
   createSurface(instance, window as *u8 as *sdl.Window)
 }

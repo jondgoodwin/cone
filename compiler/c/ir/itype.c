@@ -222,8 +222,10 @@ int itypeHoldsNoBorrow(INode *type) {
         return 1;
     case RefTag:
     case ArrayRefTag:
+        // A borrow of a function is global, and a function has no environment
         if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef)
-            return 0;
+            return type->tag == RefTag && isTypeNode(((RefNode *)type)->vtexp)
+                && itypeGetTypeDcl(((RefNode *)type)->vtexp)->tag == FnSigTag;
         return itypeHoldsNoBorrow(((RefNode *)type)->vtexp);
     case PtrTag:
         return itypeHoldsNoBorrow(((StarNode *)type)->vtexp);
@@ -568,13 +570,24 @@ static int insideHolds(InsideSet *set, INode *type);
 // Can what a closure's capture borrows be stored into? 'type' is the capture
 // field's, a borrow: the borrow itself is never replaced, so only a referent
 // that carries borrows, or hides what it holds, is a way in
-static int insideHoldsCapture(InsideSet *set, INode *type) {
+static int insideHoldsCapture(InsideSet *set, INode *type, VarDclNode *var) {
     INode *ref = itypeGetTypeDcl(type);
     if (ref == NULL || (ref->tag != RefTag && ref->tag != ArrayRefTag))
         return insideHolds(set, type);
     INode *referent = ((RefNode *)ref)->vtexp;
     if (!isTypeNode(referent))
         return 1;
+    // A variable that cannot be assigned (a parameter, a 'let') and holds a
+    // reference is not replaced by the body: only what is written through that
+    // reference is a way in. A read-only reference is still followed to what it
+    // refers to, because a shared owner ('Rc[mut, T]') can be copied out of it
+    // and written through the copy
+    INode *rdcl = itypeGetTypeDcl(referent);
+    INode *vperm = var && var->perm ? itypeGetTypeDcl(var->perm) : NULL;
+    if (rdcl != NULL && (rdcl->tag == RefTag || rdcl->tag == ArrayRefTag) && vperm != NULL
+        && vperm->tag == PermTag && !(permGetFlags(vperm) & MayWrite)) {
+        return insideHoldsCapture(set, referent, NULL);
+    }
     INode *refdcl = itypeGetTypeDcl(referent);
     if (refdcl != NULL && !itypeIsArena(refdcl) && !itypeCarriesBorrow(refdcl))
         return 0;
@@ -676,11 +689,14 @@ static int insideHolds(InsideSet *set, INode *type) {
         int holds = 0;
         INode **nodesp;
         uint32_t cnt;
-        // Asked of owned storage, a closure's capture slot is no way in: only
-        // the compiler fills it, with a borrow of the variable the literal
-        // names (typeLitNewClosure), and the body cannot assign it, so what is
-        // asked is the referent. A state entry is a field as any other is
-        ClosureInfo *clo = set->owned ? closureOfStruct(type) : NULL;
+        // A closure's capture slot is no way in, asked of owned storage or of a
+        // borrow lent beside it: only the compiler fills it, with a borrow of
+        // the variable the literal names (typeLitNewClosure), and the body
+        // cannot assign it, so what is asked is the referent. A '&mut u32'
+        // capture is no place for a borrow of a 'u32' the lent value reaches;
+        // a 'List[&str]' it points at is. A state entry is a field as any
+        // other is
+        ClosureInfo *clo = closureOfStruct(type);
         for (nodelistFor(&st->fields, cnt, nodesp)) {
             ClosureCap *cap = NULL;
             for (uint32_t i = 0; clo && i < clo->ncaps; ++i) {
@@ -688,7 +704,7 @@ static int insideHolds(InsideSet *set, INode *type) {
                     cap = &clo->caps[i];
             }
             INode *vtype = ((IExpNode *)*nodesp)->vtype;
-            if (cap && !cap->state ? insideHoldsCapture(set, vtype) : insideHolds(set, vtype)) {
+            if (cap && !cap->state ? insideHoldsCapture(set, vtype, cap->dcl) : insideHolds(set, vtype)) {
                 holds = 1;
                 if (cap) {
                     set->byclo = clo;
@@ -716,6 +732,51 @@ static int insideHolds(InsideSet *set, INode *type) {
     }
 }
 
+// Is this a closure that can store no borrow whatever is lent beside it, the
+// lent type being only partly seen? Each capture is a borrow of a variable the
+// compiler fills, so it is asked as insideHoldsCapture asks it, by what the
+// variable holds and what can be written through it: a variable the body
+// cannot assign, holding a reference, is no slot, but what the reference
+// refers to is still asked, read-only or not: a shared owner copied out of a
+// read-only reference is written through. Every state entry must hold no borrow
+static int closureHoldsNoStoredBorrow(INode *holder) {
+    INode *dcl = itypeGetTypeDcl(holder);
+    ClosureInfo *clo = dcl && dcl->tag == StructTag ? closureOfStruct(dcl) : NULL;
+    if (clo == NULL)
+        return 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&((StructNode *)dcl)->fields, cnt, nodesp)) {
+        ClosureCap *cap = NULL;
+        for (uint32_t i = 0; i < clo->ncaps; ++i) {
+            if (clo->caps[i].field == (FieldDclNode *)*nodesp)
+                cap = &clo->caps[i];
+        }
+        INode *vtype = ((IExpNode *)*nodesp)->vtype;
+        if (cap == NULL || cap->state) {
+            if (!itypeHoldsNoBorrow(vtype))
+                return 0;
+            continue;
+        }
+        INode *slot = itypeGetTypeDcl(vtype);
+        if (slot == NULL || (slot->tag != RefTag && slot->tag != ArrayRefTag) || !isTypeNode(((RefNode *)slot)->vtexp))
+            return 0;
+        INode *var = ((RefNode *)slot)->vtexp;
+        INode *vdcl = itypeGetTypeDcl(var);
+        INode *vperm = cap->dcl && cap->dcl->perm ? itypeGetTypeDcl(cap->dcl->perm) : NULL;
+        if (vdcl != NULL && (vdcl->tag == RefTag || vdcl->tag == ArrayRefTag) && vperm != NULL
+            && vperm->tag == PermTag && !(permGetFlags(vperm) & MayWrite)) {
+            RefNode *r = (RefNode *)vdcl;
+            if (!isTypeNode(r->vtexp) || !itypeHoldsNoBorrow(r->vtexp))
+                return 0;
+            continue;
+        }
+        if (!itypeHoldsNoBorrow(var))
+            return 0;
+    }
+    return 1;
+}
+
 static int insideAsk(INode *holder, INode *x, int readonly, int owned, ClosureInfo **byclo, ClosureCap **bycap) {
     if (byclo) {
         *byclo = NULL;
@@ -723,6 +784,10 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned, ClosureIn
     }
     if (itypeHoldsNoBorrow(holder))
         return 0;
+    if (!owned) {
+        if (closureHoldsNoStoredBorrow(holder))
+            return 0;
+    }
     InsideSet set;
     set.byclo = NULL;
     set.bycap = NULL;

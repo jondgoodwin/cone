@@ -17,13 +17,24 @@
 // million lines moves 16 MB per edit near its top), which is not the balanced piece tree VS Code
 // uses; a tree with line counts in its nodes makes it O(log n). Recorded in Design\textedit.md.
 
+/// A window onto the buffer's stored text: one piece of the piece table.
 pub struct Piece {
-  pub src: u8;                   // 0: the original text, 1: the added text
-  pub start: usize;              // where the window starts in its source
+  /// 0: the original text, 1: the added text.
+  pub src: u8;
+  /// Where the window starts in its source.
+  pub start: usize;
+  /// How many bytes the window holds.
   pub len: usize;
-  pub at: usize;                 // where the piece starts in the document
+  /// Where the piece starts in the document.
+  pub at: usize;
 }
 
+/// A text buffer for large files, made of a piece table and a line index.
+///
+/// Offsets are bytes of UTF-8 and the caller keeps them on character boundaries. A line ends at
+/// `\n`, and a `\r` just before it is not part of the line's text, so CRLF files load and save
+/// unchanged. An edit costs time in the number of pieces and, because the line index after
+/// it is moved, in the number of lines after it.
 pub struct TextBuffer is Default {
   orig: String;
   add: String;
@@ -31,13 +42,14 @@ pub struct TextBuffer is Default {
   lineStarts: List[usize];
   total: usize = 0usize;
 
+  /// Makes an empty buffer (one empty line).
   pub fn init(self: &new) {
     var b = TextBuffer(String(), String(), List[Piece](), List[usize]());
     b.lineStarts.push(0usize);
     *self = b;
   }
 
-  // A buffer holding a copy of 'text'
+  /// A buffer holding a copy of `text`
   pub fn fromText(text: &str) TextBuffer {
     var b = TextBuffer(String.from(text), String(), List[Piece](), List[usize]());
     b.lineStarts.push(0usize);
@@ -53,8 +65,11 @@ pub struct TextBuffer is Default {
     b
   }
 
+  /// The length of the text in bytes.
   pub fn len(self: &) usize {total}
+  /// How many pieces the text is made of (many after many edits; see `compact`).
   pub fn pieceCount(self: &) usize {pieces.len()}
+  /// How many lines there are: one more than the number of `\n`, so an empty text has one.
   pub fn lineCount(self: &) usize {lineStarts.len()}
 
   fn srcOf(self: &, p: &Piece) &str {
@@ -75,7 +90,7 @@ pub struct TextBuffer is Default {
     pieces.len()
   }
 
-  // The byte at offset 'off' (which must be inside the text)
+  /// The byte at offset `off` (which must be inside the text)
   pub fn byteAt(self: &, off: usize) u8 {
     let i = locate(off);
     let p = &pieces[i];
@@ -83,7 +98,7 @@ pub struct TextBuffer is Default {
     s[p.start + (off - p.at)]
   }
 
-  // The longest stretch of text starting at 'off' that lies in one piece (empty at the end)
+  /// The longest stretch of text starting at `off` that lies in one piece (empty at the end)
   pub fn chunk(self: &, off: usize) &str {
     let i = locate(off);
     if i >= pieces.len() {return "";}
@@ -92,7 +107,7 @@ pub struct TextBuffer is Default {
     s.slice(p.start + (off - p.at), p.start + p.len)
   }
 
-  // The text from lo up to hi, copied
+  /// The text from lo up to hi, copied
   pub fn text(self: &, lo: usize, hi: usize) String {
     var out = String.withCapacity(hi - lo);
     var at = lo;
@@ -106,11 +121,12 @@ pub struct TextBuffer is Default {
     out
   }
 
+  /// The whole text, copied.
   pub fn all(self: &) String {text(0usize, total)}
 
   // ---- lines ----
 
-  // The line holding offset 'off' (the last line for the end of the text)
+  /// The line holding offset `off` (the last line for the end of the text)
   pub fn lineOf(self: &, off: usize) usize {
     var lo = 0usize;
     var hi = lineStarts.len();
@@ -121,24 +137,27 @@ pub struct TextBuffer is Default {
     lo
   }
 
+  /// The offset of the first byte of the line.
   pub fn lineStart(self: &, line: usize) usize {*lineStarts[line]}
 
-  // Where the line's text ends: before its '\n', and before a '\r' that comes just before that
+  /// Where the line's text ends: before its `\n`, and before a `\r` that comes just before that
   pub fn lineEnd(self: &, line: usize) usize {
     var e = if line + 1usize < lineStarts.len() {*lineStarts[line + 1usize] - 1usize} else {total};
     if e > *lineStarts[line] && byteAt(e - 1usize) == 13u8 && line + 1usize < lineStarts.len() {e = e - 1usize;}
     e
   }
 
-  // The start of the next line, or the end of the text for the last line (its '\n' included)
+  /// The start of the next line, or the end of the text for the last line (its `\n` included)
   pub fn lineEndWithBreak(self: &, line: usize) usize {
     if line + 1usize < lineStarts.len() {*lineStarts[line + 1usize]} else {total}
   }
 
+  /// The length of the line's text in bytes, without its line break.
   pub fn lineLen(self: &, line: usize) usize {lineEnd(line) - lineStart(line)}
+  /// The line's text, copied, without its line break.
   pub fn lineText(self: &, line: usize) String {text(lineStart(line), lineEnd(line))}
 
-  // True when the text uses CRLF line ends (decided by the first line break)
+  /// True when the text uses CRLF line ends (decided by the first line break)
   pub fn usesCrlf(self: &) bool {
     if lineStarts.len() < 2usize {return false;}
     let e = *lineStarts[1usize] - 1usize;
@@ -147,7 +166,7 @@ pub struct TextBuffer is Default {
 
   // ---- editing ----
 
-  // Inserts 's' so that it starts at offset 'off'
+  /// Inserts `s` so that it starts at offset `off`
   pub fn insert(self: &mut, off: usize, s: &str) {
     if s.len() == 0usize {return;}
     let addAt = add.len();
@@ -242,7 +261,7 @@ pub struct TextBuffer is Default {
     lineStarts = fresh;
   }
 
-  // Removes the text from lo up to hi
+  /// Removes the text from lo up to hi
   pub fn remove(self: &mut, lo: usize, hi: usize) {
     if hi <= lo {return;}
     let n = hi - lo;
@@ -279,13 +298,13 @@ pub struct TextBuffer is Default {
     lineStarts.truncate(w);
   }
 
-  // Replaces the text from lo up to hi by 's'
+  /// Replaces the text from lo up to hi by `s`
   pub fn replace(self: &mut, lo: usize, hi: usize, s: &str) {
     remove(lo, hi);
     insert(lo, s);
   }
 
-  // Joins the pieces into one (after many edits, or before a save)
+  /// Joins the pieces into one (after many edits, or before a save)
   pub fn compact(self: &mut) {
     let t = all();
     orig = t;
