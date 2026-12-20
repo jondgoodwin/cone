@@ -18,22 +18,30 @@
 
 // -------- patrol --------
 
+/// A character that walks a loop of waypoints along paths, pausing at each.
+///
+/// Fill `waypoints`, then call `step` every frame with a closure that finds a path between two points.
 pub struct Patroller {
+  /// Where it is and how it moves.
   pub body: Body2;
+  /// The points it visits in turn, then round again.
   pub waypoints: List[Vec2];
   /// The waypoint it is heading for.
   pub next: usize;
   /// Seconds it pauses at each.
   pub dwell: f32;
+  /// Seconds of pause still to go at this waypoint.
   pub dwellLeft: f32;
   path: List[Vec2];
   follower: PathFollower;
   havePath: bool;
 
+  /// A patroller with no waypoints that pauses `dwell` seconds at each.
   pub fn make(body: Body2, dwell: f32) Patroller {
     Patroller(body, List[Vec2](), 0usize, dwell, 0., List[Vec2](), PathFollower.make(), false)
   }
 
+  /// Advances it by `dt` seconds. `findPath` fills the list it is given with a corridor of points from one position to another and answers whether there is one; a waypoint with no path is skipped.
   pub fn step(self: &uni, dt: f32, findPath: &<fn(from: Vec2, to: Vec2, out: &uni List[Vec2]) bool) {
     if waypoints.len() == 0usize { return; }
     if dwellLeft > 0. {
@@ -57,13 +65,10 @@ pub struct Patroller {
   }
 }
 
-/// -------- wander and graze (an animal) --------
-///
-/// A behaviour tree `repeat(sequence(walk, graze))` ticked at 5 Hz. The two
-/// leaves keep a countdown on the blackboard and answer RUNNING until it is
-/// out; the mode they set is what the frame's steering reads. Walking wanders,
-/// pulled gently back to `home` beyond `leash` metres; grazing stands still.
+// -------- wander and graze (an animal) --------
+/// The mode in which a grazer walks.
 pub const GRAZE_WALK = 0;
+/// The mode in which a grazer stands still and eats.
 pub const GRAZE_EAT = 1;
 const SLOT_TIMER = 0usize;
 const SLOT_MODE = 1usize;
@@ -71,16 +76,27 @@ const SLOT_COUNT = 0usize;
 const LEAF_WALK = 0u32;
 const LEAF_GRAZE = 1u32;
 
+/// An animal that wanders for a while, stops and grazes, and repeats, staying near its home.
+///
+/// A behaviour tree `repeat(sequence(walk, graze))` ticked at 5 Hz decides; the two leaves keep a countdown and
+/// answer RUNNING until it is out, and the mode they set is what the frame's steering reads. Walking wanders,
+/// pulled gently back to `home` beyond `leash` metres; grazing stands still.
 pub struct Grazer {
+  /// Where it is and how it moves.
   pub body: Body2;
+  /// The place it stays near.
   pub home: Vec2;
+  /// How far from `home`, in metres, it may wander before it is pulled back.
   pub leash: f32;
+  /// The behaviour tree that alternates walking and grazing.
   pub tree: BehaviorTree;
+  /// The tree's blackboard, which holds its mode and timer.
   pub bb: Blackboard;
   ticker: FixedTicker;
   wander: Wander;
   seed: u32;
 
+  /// A grazer at rest that stays within `leash` metres of `home`; `seed` makes its choices repeat.
   pub fn make(body: Body2, home: Vec2, leash: f32, seed: u32) Grazer {
     var tree = BehaviorTree.make();
     let walk = tree.leaf(LEAF_WALK);
@@ -94,6 +110,7 @@ pub struct Grazer {
   /// The mode the tree has put it in: GRAZE_WALK or GRAZE_EAT.
   pub fn mode(self: &) i32 { bb.getI(SLOT_MODE) }
 
+  /// Advances it by `dt` seconds: ticks the tree five times a second and moves by the mode it left it in.
   pub fn step(self: &uni, dt: f32) {
     let n = ticker.advance(dt);
     var k = 0u32;
@@ -128,16 +145,19 @@ pub struct Grazer {
   }
 }
 
-/// -------- follow at a distance --------
-///
+// -------- follow at a distance --------
 /// Stands `distance` metres from the player on the line from the player to
 /// itself, arriving there; within 20 per cent of that distance it just stays.
 pub struct Follower {
+  /// Where it is and how it moves.
   pub body: Body2;
+  /// How far from the player, in metres, it stands.
   pub distance: f32;
 
+  /// A follower that stands `distance` metres from the player.
   pub fn make(body: Body2, distance: f32) Follower { Follower(body, distance) }
 
+  /// Advances it by `dt` seconds towards the point `distance` from `playerPos`.
   pub fn step(self: &uni, dt: f32, playerPos: Vec2) {
     let away = body.pos - playerPos;
     let dist = away.length();
@@ -150,21 +170,27 @@ pub struct Follower {
   }
 }
 
-/// -------- flee when the player is near --------
-///
+// -------- flee when the player is near --------
 /// Evades the player (aiming where he will be) once he is within `alarm`
 /// metres, and keeps on until he is beyond `calm` (greater than alarm: a
 /// character that stops the instant it is out of range would be jittering at
 /// the edge); then walks back to `home` and stops there.
 pub struct Fleer {
+  /// Where it is and how it moves.
   pub body: Body2;
+  /// The place it returns to when the player has gone.
   pub home: Vec2;
+  /// How close, in metres, the player must come to frighten it.
   pub alarm: f32;
+  /// How far, in metres, the player must be before it is calm again.
   pub calm: f32;
+  /// Whether it is running away now.
   pub afraid: bool;
 
+  /// A fleer at rest, frightened inside `alarm` metres and calm beyond `calm`.
   pub fn make(body: Body2, home: Vec2, alarm: f32, calm: f32) Fleer { Fleer(body, home, alarm, calm, false) }
 
+  /// Advances it by `dt` seconds, given the player's position and velocity.
   pub fn step(self: &uni, dt: f32, playerPos: Vec2, playerVel: Vec2) {
     let dist = body.pos.distance(playerPos);
     if dist < alarm { afraid = true; }
@@ -177,29 +203,18 @@ pub struct Fleer {
   }
 }
 
-/// -------- guard --------
-///
-/// States (a hierarchy): ON_DUTY holds POST, INVESTIGATE, LOOK and RETURN;
-/// CHASE stands apart. The transitions, each named by the blackboard flag its
-/// condition reads:
-///
-/// POST, LOOK, RETURN -> INVESTIGATE   HEARD: a sound it can hear and no player in sight
-/// INVESTIGATE -> LOOK                 ARRIVED: the path to the sound is walked
-/// LOOK -> RETURN                      LOOK_DONE: it has looked round for `lookTime` s
-/// RETURN -> POST                      AT_POST
-/// ON_DUTY -> CHASE                    SEES: the player is in its sight cone, unblocked
-/// CHASE -> INVESTIGATE                LOST: not seen for `loseAfter` s; it goes to where
-/// it last saw him
-///
-/// (CHASE's transition is on the parent ON_DUTY, so it applies in every duty
-/// state; HEARD is withheld while the player is in sight so that seeing wins.)
-/// The machine is ticked at 10 Hz. `history` lists each leaf state entered in
-/// order: a log a test or a debugging overlay reads.
+// -------- guard --------
+/// The state of a guard on duty, which holds the post, investigate, look and return states.
 pub const GUARD_ON_DUTY = 0u32;
+/// The leaf state of a guard on its post.
 pub const GUARD_POST = 1u32;
+/// The leaf state of a guard going to see where a sound came from.
 pub const GUARD_INVESTIGATE = 2u32;
+/// The leaf state of a guard looking round where it has come to.
 pub const GUARD_LOOK = 3u32;
+/// The leaf state of a guard going back to its post.
 pub const GUARD_RETURN = 4u32;
+/// The state of a guard chasing the player it has seen.
 pub const GUARD_CHASE = 5u32;
 
 const FLAG_HEARD = 0usize;
@@ -210,18 +225,41 @@ const FLAG_SEES = 4usize;
 const FLAG_LOST = 5usize;
 const VEC_TARGET = 0usize;     // where it is going to investigate
 
+/// A guard that holds a post, goes to investigate a sound, looks around, goes back, and chases what it sees.
+///
+/// A state machine decides, ticked at 10 Hz. The states form a hierarchy: ON_DUTY holds POST, INVESTIGATE, LOOK
+/// and RETURN; CHASE stands apart. The transitions, each named by the flag its condition reads:
+///
+/// - POST, LOOK, RETURN to INVESTIGATE: a sound it can hear, and no player in sight
+/// - INVESTIGATE to LOOK: it has walked the path to the sound
+/// - LOOK to RETURN: it has looked round for `lookTime` seconds
+/// - RETURN to POST: it is back at its post
+/// - ON_DUTY to CHASE: the player is in its sight cone, unblocked; this applies in every duty state, and seeing wins over hearing
+/// - CHASE to INVESTIGATE: the player has not been seen for `loseAfter` seconds; it goes to where it last saw him
+///
+/// `history` lists each leaf state entered, in order.
 pub struct Guard {
+  /// Where it is and how it moves.
   pub body: Body2;
+  /// The place it holds and returns to.
   pub post: Vec2;
   /// Where its eyes point.
   pub facing: Vec2;
+  /// What it can see.
   pub sight: SightCone;
+  /// What it can hear.
   pub hearing: Hearing;
+  /// Where it last saw the player.
   pub memory: Memory;
+  /// The state machine that decides what it does.
   pub machine: StateMachine;
+  /// The machine's blackboard of flags.
   pub bb: Blackboard;
+  /// Each leaf state it has entered, in order: a log for a test or a debugging overlay.
   pub history: List[u32];
+  /// Seconds it looks round before it goes back to its post.
   pub lookTime: f32;
+  /// Seconds without seeing the player before it gives up the chase.
   pub loseAfter: f32;
   /// Seconds since it last saw the player.
   pub unseen: f32;
@@ -229,6 +267,7 @@ pub struct Guard {
   path: List[Vec2];
   follower: PathFollower;
 
+  /// A guard at `body`'s position, which is its post, with this sight and hearing.
   pub fn make(body: Body2, sight: SightCone, hearing: Hearing) Guard {
     var m = StateMachine.make();
     let onDuty = m.addState(NO_STATE);
@@ -253,6 +292,7 @@ pub struct Guard {
     g
   }
 
+  /// The leaf state it is in, one of the `GUARD_` constants.
   pub fn state(self: &) u32 { machine.active }
 
   fn clearFlags(self: &uni) {

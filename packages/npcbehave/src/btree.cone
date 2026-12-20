@@ -42,17 +42,29 @@
 // timeout) does not tell its leaves; a leaf that keeps state clears it when it
 // is next started, or the program calls 'reset'.
 
+/// A node kind: a leaf, the program's own action or condition.
 pub const NODE_LEAF = 0u32;
+/// A node kind: runs its children in order and stops at the first that fails; it resumes at the child that was running.
 pub const NODE_SEQUENCE = 1u32;
+/// A node kind: runs its children in order and stops at the first that succeeds; it resumes at the child that was running.
 pub const NODE_SELECTOR = 2u32;
+/// A node kind: a sequence that starts again from its first child every tick, so an earlier condition can pre-empt a running child.
 pub const NODE_REACTIVE_SEQUENCE = 3u32;
+/// A node kind: a selector that starts again from its first child every tick, so an earlier child can pre-empt a running one.
 pub const NODE_REACTIVE_SELECTOR = 4u32;
+/// A node kind: runs all its children together and succeeds when all have.
 pub const NODE_PARALLEL_ALL = 5u32;
+/// A node kind: runs all its children together and succeeds when one has.
 pub const NODE_PARALLEL_ONE = 6u32;
+/// A node kind: answers the opposite of its child's success or failure.
 pub const NODE_INVERTER = 7u32;
+/// A node kind: answers success whatever its child finished with.
 pub const NODE_SUCCEEDER = 8u32;
+/// A node kind: runs its child a number of times.
 pub const NODE_REPEAT = 9u32;
+/// A node kind: after its child has run, answers failure until the cooldown is over.
 pub const NODE_COOLDOWN = 10u32;
+/// A node kind: fails, and drops its child, if the child has been running longer than a time limit.
 pub const NODE_TIMEOUT = 11u32;
 
 // A parallel's note that a child has not finished yet (or not started)
@@ -67,6 +79,9 @@ struct BtNode {
   times: u32;      // for a repeat
 }
 
+/// A behaviour tree: a choice of what a character does, made by ticking nodes that answer success, failure or running.
+///
+/// Build it bottom-up: `leaf` makes a leaf for an action the program numbers, the composites and decorators wrap nodes already made, and the last node made is the root. Tick it with a [`Blackboard`] and a closure that runs the leaf. It allocates nothing in a tick.
 pub struct BehaviorTree {
   nodes: List[BtNode];
   kids: List[u32];
@@ -74,11 +89,14 @@ pub struct BehaviorTree {
   counter: List[u32];     // a repeat's completed runs
   stamp: List[f32];       // a timeout's start, a cooldown's ready time
   done: List[u32];        // each node's last answer while its parent, a parallel, is waiting on it
+  /// The node a tick starts at.
   pub root: u32;
   /// The tree's own clock: the sum of the dt it was ticked with.
   pub time: f32;
+  /// How many ticks it has had.
   pub ticks: u32;
 
+  /// An empty tree.
   pub fn make() BehaviorTree {
     BehaviorTree(List[BtNode](), List[u32](), List[u32](), List[u32](),
       List[f32](), List[u32](), 0u32, 0., 0u32)
@@ -95,6 +113,7 @@ pub struct BehaviorTree {
     id
   }
 
+  /// Adds a leaf for the program's action `id` and answers its node.
   pub fn leaf(self: &uni, id: u32) u32 { self.add(BtNode(NODE_LEAF, id, 0u32, 0u32, 0., 0u32)) }
 
   fn composite(self: &uni, kind: u32, children: &Array[u32]) u32 {
@@ -113,17 +132,27 @@ pub struct BehaviorTree {
     self.add(BtNode(kind, 0u32, first, 1u32, param, times))
   }
 
+  /// Adds a sequence of `children` and answers its node.
   pub fn sequence(self: &uni, children: &Array[u32]) u32 { self.composite(NODE_SEQUENCE, children) }
+  /// Adds a selector of `children` and answers its node.
   pub fn selector(self: &uni, children: &Array[u32]) u32 { self.composite(NODE_SELECTOR, children) }
+  /// Adds a reactive sequence of `children` and answers its node.
   pub fn reactiveSequence(self: &uni, children: &Array[u32]) u32 { self.composite(NODE_REACTIVE_SEQUENCE, children) }
+  /// Adds a reactive selector of `children` and answers its node.
   pub fn reactiveSelector(self: &uni, children: &Array[u32]) u32 { self.composite(NODE_REACTIVE_SELECTOR, children) }
+  /// Adds a parallel node that ticks every child not yet finished: with `all` it succeeds when all have and fails at the first failure, without it succeeds at the first success and fails when all have failed.
   pub fn parallel(self: &uni, children: &Array[u32], all: bool) u32 {
     self.composite(if all { NODE_PARALLEL_ALL } else { NODE_PARALLEL_ONE }, children)
   }
+  /// Adds a node that swaps its child's success and failure.
   pub fn inverter(self: &uni, child: u32) u32 { self.decorator(NODE_INVERTER, child, 0., 0u32) }
+  /// Adds a node that turns its child's failure into success.
   pub fn succeeder(self: &uni, child: u32) u32 { self.decorator(NODE_SUCCEEDER, child, 0., 0u32) }
+  /// Adds a node that runs its child `times` times in a row (0 is for ever); a failure ends it with failure.
   pub fn repeat(self: &uni, child: u32, times: u32) u32 { self.decorator(NODE_REPEAT, child, 0., times) }
+  /// Adds a node that fails without running its child for `seconds` after the child has finished.
   pub fn cooldown(self: &uni, child: u32, seconds: f32) u32 { self.decorator(NODE_COOLDOWN, child, seconds, 0u32) }
+  /// Adds a node that fails its child when it has run for `seconds`.
   pub fn timeout(self: &uni, child: u32, seconds: f32) u32 { self.decorator(NODE_TIMEOUT, child, seconds, 0u32) }
 
   /// Which node a tick starts at; a built tree's root is the last node made.
