@@ -1,0 +1,106 @@
+// The fast paths of 'find' and 'findFrom' (a C memchr for the first byte, then a compare).
+// Each case is checked against a plain loop written here, and a few against hand-worked
+// answers: a hit at the very end, a first byte repeated before the real match, a NUL
+// byte, a byte of 0xFF, a start past the end, a needle longer than the text, and a needle
+// of one byte.
+
+mod strfindfast;
+
+import stdio use *;
+
+// the plain search: every start from 'from' on, compared byte by byte
+fn plain(t: &Array[u8], n: &Array[u8], from: usize) Option[usize] {
+  var i = from;
+  while i + n.len <= t.len {
+    var k = 0usize;
+    while k < n.len && t[i + k] == n[k] { k = k + 1usize; }
+    if k == n.len { return Some[usize](i); }
+    i = i + 1usize;
+  }
+  None
+}
+
+fn same(a: Option[usize], b: Option[usize]) bool {
+  match a {
+    case let Some(x) {
+      match b {
+        case let Some(y) { return x == y; }
+        case is None { return false; }
+      }
+    }
+    case is None {
+      match b {
+        case is None { return true; }
+        case let Some(y) { return false; }
+      }
+    }
+  }
+}
+
+fn check(text: &str, needle: &str) u32 {
+  var bad = 0u32;
+  let t: &Array[u8] = text;
+  let n: &Array[u8] = needle;
+  var from = 0usize;
+  while from <= t.len + 2usize {
+    if !same(text.findFrom(needle, from), plain(t, n, from)) {
+      printStr("MISMATCH ");
+      printStr(text);
+      printStr(" / ");
+      printStr(needle);
+      printStr(" from ");
+      printUInt(u64.from(from));
+      printStr("\n");
+      bad = bad + 1u32;
+    }
+    from = from + 1usize;
+  }
+  bad
+}
+
+fn at(label: &str, r: Option[usize]) {
+  printStr(label);
+  match r {
+    case let Some(i) { printStr(" "); printUInt(u64.from(i)); }
+    case is None { printStr(" none"); }
+  }
+  printStr("\n");
+}
+
+fn main() i32 {
+  var bad = 0u32;
+  at("end hit", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaX".find("X"));
+  at("first byte repeated", "ababababababababac".find("abac"));
+  at("last of many", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".find("xy"));
+  at("one byte at 0", "Zabc".find("Z"));
+  at("one byte miss", "abcdefghijklmnopqrstuvwxyz".find("A"));
+  at("empty text", "".find("a"));
+  at("empty needle", "abc".find(""));
+  at("needle longer", "ab".find("abc"));
+  at("from past end", "abc".findFrom("a", 9usize));
+  at("from at end empty", "abc".findFrom("", 3usize));
+  at("from skips first", "abcabc".findFrom("abc", 1usize));
+  at("from in a long run", "0123456789012345678901234567890123456789".findFrom("789", 20usize));
+  let z: &Array[u8] = "a\0b\0\0c";
+  let zn: &Array[u8] = "\0\0c";
+  at("nul byte", (z as &str).find(zn as &str));
+  let hi: &Array[u8] = "ab\xFFcd\xFF\xFFe";
+  let hn: &Array[u8] = "\xFF\xFFe";
+  at("0xFF byte", (hi as &str).find(hn as &str));
+  bad = bad + check("aaaaaaaaaaaaaaaaaaaaaaaaaaaab", "aab");
+  bad = bad + check("abababababababababababababababc", "abc");
+  bad = bad + check("the quick brown fox jumps over the lazy dog", "lazy");
+  bad = bad + check("the quick brown fox jumps over the lazy dog", "the");
+  bad = bad + check("the quick brown fox jumps over the lazy dog", "dog");
+  bad = bad + check("the quick brown fox jumps over the lazy dog", "cat");
+  bad = bad + check("the quick brown fox jumps over the lazy dog", "g");
+  bad = bad + check("the quick brown fox jumps over the lazy dog", "t");
+  bad = bad + check("xyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyz1", "xyz1");
+  bad = bad + check("short", "a longer needle than the text");
+  bad = bad + check("", "");
+  bad = bad + check("a", "a");
+  bad = bad + check("a", "");
+  bad = bad + check("0123456789abcdef0123456789abcdef", "def0123456789abcdef");
+  if bad == 0u32 { printStr("all agree\n"); }
+  0
+}

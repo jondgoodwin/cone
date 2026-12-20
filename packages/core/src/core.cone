@@ -605,10 +605,18 @@ pub struct @opaque str {
   pub fn findFrom(self: &, needle: &str, from: usize) Option[usize] inline {
     let b: &Array[u8] = self;
     let n: &Array[u8] = needle;
+    if n.len > b.len || from > b.len - n.len { return None; }
+    if n.len == 0usize { return Some[usize](from); }
+    // the first byte is looked for by the C runtime's vectorised memchr; the
+    // rest of the needle is compared only where that byte is
+    let first = n[0usize];
+    let last = b.len - n.len;
     var i = from;
-    while i + n.len <= b.len {
-      if strBytesAt(b, i, n) { return Some[usize](i); }
-      i = i + 1usize;
+    while i <= last {
+      let at = strFindByte(b, i, last + 1usize, first);
+      if at > last { return None; }
+      if strBytesAt(b, at, n) { return Some[usize](at); }
+      i = at + 1usize;
     }
     None
   }
@@ -3298,6 +3306,17 @@ fn strBytesAt(a: &Array[u8], at: usize, b: &Array[u8]) bool inline {
     i = i + 1usize;
   }
   same
+}
+
+// Where byte 'c' first is in 'b' from index 'from' up to but not including 'to'
+// (to <= b.len), or 'to' when it is not there. libc's memchr, which the C runtime
+// vectorises, is already linked (cstr.fromOwned uses it).
+fn strFindByte(b: &Array[u8], from: usize, to: usize, c: u8) usize inline {
+  if from >= to { return to; }
+  let base = b as *u8;
+  let p = libc.memchr(base + from, i32.from(c), to - from);
+  if p as usize == 0usize { return to; }
+  (p as usize) - (base as usize)
 }
 
 // ASCII whitespace as Rust's is_ascii_whitespace has it
