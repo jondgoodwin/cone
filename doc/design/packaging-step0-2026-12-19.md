@@ -14,8 +14,7 @@ simple: with everything inside, a program builds with no network, and nothing de
 cost is real but smaller than it sounds: the package *sources* are 7.9 MB of the 54.2 MB download. The compiler is 20.4 MB.
 
 **Isn't that how Cargo / rustup does it?** Yes. `rustup` installs the toolchain (the compiler, the standard library, Cargo); a
-library crate is fetched only when a project's `Cargo.toml` names it, and then kept in a local cache. (From the tools' documentation as
-I know it; I did not re-fetch their pages this run.) What I measured on their side: `rustup-init.exe` is 12.9 MB, and one Rust
+library crate is fetched only when a project's `Cargo.toml` names it, and then kept in a local cache. (Cargo book, "Cargo home": the Cargo home "functions as a download and source cache"; section 2.) What I measured on their side: `rustup-init.exe` is 12.9 MB, and one Rust
 1.90.0 Windows toolchain is a 200 MB `.tar.xz` (HEAD requests, below). So Rust's first download is far larger than ours; what it
 does not carry is every library anybody wrote. Our "standard library" is 195 packages because our domain libraries (render, sculpt,
 sdl, tls...) live beside it; Rust's equivalents are crates fetched on demand.
@@ -35,8 +34,9 @@ Python's embeddable zip is 10.9 MB of the download (21 MB unpacked). It leaves w
 **What does an update download again?** All of it: `congo update` fetches the whole archive, checks its SHA-256, unpacks beside
 the install and swaps (`congo.py` `cmd_update` and `fetch_release`; README "Updating an installed Cone"; read, not run against a newer release as there is none
 newer than the installed one). So 54 MB, whether one line of one package changed or not. `rustup update` does the same in kind: it
-downloads the new toolchain's components in full (no delta that I know of; again from the docs as I know them). Cargo's crates are
-not part of that: they stay in `~/.cargo/registry`, and only a changed version is fetched.
+downloads the new toolchain's components (the rustup book's `basics` page shows `info: downloading component 'rustc'` and the like; the
+basics, channels and components pages say nothing about deltas or fetching only what changed: docs silent, so "no delta" is not claimed). Cargo's crates are
+not part of that: the Cargo book's "Cargo home" page says downloaded dependencies are stored in `registry/cache` under `$HOME/.cargo/` (`CARGO_HOME`), as `.crate` archives.
 
 ### The download by part (Windows zip, compressed; measured with `zipfile` over the published file)
 
@@ -62,7 +62,7 @@ Python is gone). Most of what is left is the compiler.
 | | First download | No network | A C library on Windows | We host and keep |
 |---|---|---|---|---|
 | 1. Everything inside (now) | 54.2 MB | everything works, sdl and tls included | prebuilt files inside the package that wraps it | 2 archives per release, install scripts, `latest.json` |
-| 2. Compiler + small standard set; rest fetched on first import, as now by git | about 32 MB (21 MB without Python) + the set (not measured, the set is unchosen) | the set, plus whatever was fetched before | **not solved**: a fetch gives a checkout with no `clib/`, so `tls` and `sdl` do not link | a public index, and the public repository's commits |
+| 2. Compiler + small standard set; rest fetched on first import, as now by git | about 32 MB (21 MB without Python) + the set (floor 0.3 MB: core, stdio, collections; the chosen set is unmeasured) | the set, plus whatever was fetched before | **not solved**: a fetch gives a checkout with no `clib/`, so `tls` and `sdl` do not link | a public index, and the public repository's commits |
 | 3. As 2, one archive per package, its prebuilt C libraries inside | same as 2; a fetched package is its own size (tls about 3 MB with its OpenSSL, sdl 1.2, quic 3.0, a plain package well under 1) | same as 2 | inside the archive, per system | an archive per package per version (about 15 MB per release in all: 7.9 sources + 7.0 C libraries), their hashes in the index, a release step to build them |
 
 Option 1 with the tests and the duplicate OpenSSL removed (D7) is a fourth: about 44 MB, everything else as option 1. Sizes of
@@ -79,7 +79,8 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
   an option to put to him (decision 5 below).
 - *A fetch clones the whole Cone repository at the commit (74 MB)*: README says "the repository at that commit, alone (`--depth 1`)"
   (read). The tracked files at master `e9274d82` total 79.4 MB (`git ls-files` summed with `getsize`: packages 54.3, test 9.7,
-  compiler 9.5, doc 3.1, tools 1.5), so about the session's figure; I did not run a clone, so the transfer size is not measured.
+  compiler 9.5, doc 3.1, tools 1.5), so about the session's figure. **Measured transfer:** `git clone --depth 1 https://github.com/jondgoodwin/cone.git` into a scratch folder produced a single pack of
+  22.88 MiB (24.0 MB; `git count-objects -vH`, `size-pack`), `.git` 25.4 MB on disk. So the 74-79 MB figure is the checked-out size, not what crosses the network; the transfer is about 24 MB.
   The point stands: to get a 0.5 MB package you receive the compiler and the test suite.
 - *`tls`'s OpenSSL is not in the checkout*: confirmed by `packages/tls/congo.toml`: `paths = ["../../deps/openssl"]`, "from
   `python tools/deps/fetch.py`, ... (git ignores it)". The README says so too ("has to be set up as it says before it builds").
@@ -88,8 +89,11 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
   each), `python/` 5,231,472 B (1.86 MB; a different build). Python's goes when Python does.
 - *20 MB of tests*: 21.1 MB unpacked, 7.0 MB compressed. **Can the tests simply go?** For a person writing programs, yes. Two
   things use them: `smoke.py` runs `actors/tests/defaults.cone` and the `sdl` and `tls` tests *from the archive* (read), and
-  `congo test` of a repository package needs its `tests/` (in an install, there would be nothing to run). I did not build or smoke
-  an archive without them. **Can the duplicate OpenSSL go?** `quic` could point its `paths` at `tls`'s `clib`, or the release could
+  `congo test` of a repository package needs its `tests/` (in an install, there would be nothing to run). **Run:** I copied the installed tree (153 MB), deleted every `packages/*/tests/` and `quic/clib`'s four OpenSSL files
+  (`libcrypto-3.dll`, `libcrypto.lib`, `libssl-3.dll`, `libssl.lib`): 111 MB. With that tree, `congo.cmd new hello` then `congo run` printed `Hello, world!`;
+  `congo test loopback` in `packages/tls` printed `test loopback ... ok` (1 passed) once `tls/tests/loopback.*` and `tls/tests/certs` were put back (without `certs` it failed with
+  "certificate chain could not be loaded from ../../../../tests/certs/server.pem": the test reads its own fixtures, so `smoke.py` must keep or fetch those); `quic` compiled
+  (`Finished debug library object build\debug\quic.obj`) but has no tests, I did not link an executable that uses quic, and the `paths` change for quic was **not made**, so quic's *link* without its OpenSSL copy is unproven. Logs: `C:/src/zz-lane4876/{new,hello,tls,tls-full}.log`. **Can the duplicate OpenSSL go?** `quic` could point its `paths` at `tls`'s `clib`, or the release could
   put OpenSSL in one shared folder; that is a manifest and `release.py` change, not run. Both together save about 9.8 MB of the
   54.2 (18%), with no change to what a download holds in kind.
 
@@ -143,26 +147,33 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
 - **Cannot:** install a single package or a different release than the newest; upgrade the Build Tools; work with no network.
 
 ## 2. How others do it
+Each claim is from the tool's own documentation, read on 19 Dec; the page is named. Quotes are short.
 
-- **Cargo.** `Cargo.toml` names dependencies with semver ranges (`"1.2"` means `>=1.2.0, <2.0.0`); the resolver picks the newest
-  version satisfying all ranges and writes every pick, its source and a checksum to `Cargo.lock`; commit it for programs. Crates come
-  from a registry (crates.io, a sparse HTTP index plus `.crate` files) and are fetched only when needed, into a per-user cache.
-  `cargo install` builds a program's crate from source into `~/.cargo/bin`. Cost to a small team: a solver and range syntax to
-  build, and a hosted registry with accounts and yanking. The payoff is that everybody's habits already match.
-- **Go modules.** `go.mod` lists a minimum version of each dependency; **minimal version selection** picks the *oldest* version that
-  meets every minimum, so the result needs no solver and does not change when someone publishes. `go.sum` holds hashes of each
-  module's tree for verification. A module is a repository tag (no registry accounts: a proxy caches them). Cost: the least machinery of
-  the four; the price is that updating is a deliberate command, and a major-version change is a new import path.
-- **Zig.** `build.zig.zon` names each dependency by URL and a content hash; nothing is a range, and nothing is resolved: the hash *is*
-  the pin, and the fetch is checked against it. Cost: almost nothing to build; the price is that every update is an edit by hand,
-  and there is no shared "what is the newest".
-- **rustup / ghcup.** A small installer (rustup-init 12.9 MB, `HEAD` Content-Length) that downloads a named toolchain's components
-  into `~/.rustup`, can hold several at once, switch with a command, and update with `rustup update` (downloading the new
-  toolchain whole). Each toolchain is large (Rust 1.90.0 for Windows x64: 199.9 MB `.tar.xz`; Linux 203.0 MB; `curl -I`). Cost:
-  a channel manifest, per-component archives and a way to host several releases; what it buys is that the installer and the
-  toolchain have separate lifetimes.
-**Not verified:** the four paragraphs are written from memory of the tools' documentation, not re-fetched this run, including that
-`rustup update` has no delta download. The sizes (`HEAD` requests) are measured. Check the behaviours against the docs before relying on them.
+- **Cargo.** Version requirements: "`1.2` := >=1.2.0, <2.0.0"; "Caret requirements are the default version requirement strategy" (Cargo book, *Specifying Dependencies*,
+  doc.rust-lang.org/cargo/reference/specifying-dependencies.html). `Cargo.lock` "contains exact information about your dependencies"; "When in doubt, check `Cargo.lock` into the
+  version control system" (*Cargo.toml vs Cargo.lock*, .../guide/cargo-toml-vs-cargo-lock.html; that page does not split binaries from libraries; *Specifying Dependencies*
+  says exact pins may suit a package nobody depends on, "e.g. it only has a `[[bin]]`"). The cache: "The 'Cargo home' functions as a download and source cache", default `$HOME/.cargo/`;
+  `registry/cache` holds "compressed gzip archives named with a `.crate` extension", unpacked into `registry/src` when needed (*Cargo Home*, .../guide/cargo-home.html). `cargo install`
+  builds a Rust binary from source and puts it in the installation root's `bin` folder, using the package's `Cargo.lock` by default (*cargo install*, .../commands/cargo-install.html).
+  The index: the sparse protocol "downloads each index file using an individual HTTP request"; each entry has a `cksum`, "A SHA256 checksum of the `.crate` file" (*Registry Index*,
+  .../reference/registry-index.html). Cost to a small team: a solver, range syntax, and a hosted registry (an index and archives). The payoff is that users' habits already match.
+- **Go modules.** "the highest required versions comprise the build list: they are the minimum versions that satisfy all requirements"; "MVS is deterministic, and the build list doesn't
+  change when new versions of dependencies are released"; "Unlike other dependency management systems, the build list is not saved in a 'lock' file" (go.dev/ref/mod, *Minimal version
+  selection*). `go.sum`: "After downloading a `.mod` or `.zip` file, the `go` command computes a cryptographic hash and checks that it matches a hash in the main module's `go.sum`
+  file"; on a mismatch it "reports a security error and does not install the file in the module cache" (same page). A proxy answers `$module/@v/list`, `.info`, `.mod` and `.zip` requests,
+  and `GOPROXY` is "a comma-separated list of proxy URLs or the keywords `direct` or `off`" (same page, *GOPROXY protocol*). "Starting with major version 2, module paths must have a major version
+  suffix like `/v2`". Cost: the least machinery; the price is that updating is an explicit command.
+- **Zig.** The only page I could read that describes packages is the 0.11.0 release notes, *Package Management* (ziglang.org/download/0.11.0/release-notes.html), so it may be out of date:
+  a `build.zig.zon` lists `.dependencies`, each with `.url = "...tar.gz"` and `.hash = "12200f41..."`; "The hash is not of the archive itself, but of its contents"; with the hash left out, "`zig build` will emit an
+  error containing the expected hash". Version ranges and resolution: the notes are silent. They say "The package manager is in its early stages, and will likely undergo significant
+  changes before 1.0." The `build.zig.zon.md` page on GitHub returned 404 and the *Build System* learn page has no package section. Cost: almost nothing to build; every update is a hand edit.
+- **rustup / ghcup.** rustup book: "Many `rustup` commands deal with *toolchains*, a single installation of the Rust compiler" (concepts/toolchains.html); "`rustup` assists with installing
+  different channels, keeping them up-to-date, and easily switching between them" (concepts/channels.html); "When a new version of Rust is released, simply type `rustup update`", with example output
+  showing components downloaded (basics.html); `rustup self update` "will not download new toolchains" (same page). The *minimal* profile "includes as few
+  components as possible to get a working compiler (`rustc`, `rust-std`, and `cargo`)" (concepts/profiles.html). The book is silent on deltas or changed-only downloads.
+  rustup-init is 12.9 MB and one Rust 1.90.0 Windows toolchain 199.9 MB (`HEAD` Content-Length, measured). ghcup is "the main installer for the general purpose language Haskell"; its guide shows
+  installing a specific GHC version and setting the active one, `ghcup upgrade` ("update ghcup itself"), and a cache in `~/.ghcup/cache` (haskell.org/ghcup/guide/). Cost: a channel manifest,
+  per-component archives, hosting several releases; it buys the installer and the toolchain separate lifetimes.
 
 ## 3. The decisions
 
@@ -208,8 +219,9 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
 **D4. What the one install command installs, and where.**
 - (a) As now: compiler, Congo, Python, all packages. 54 MB; works with no network.
 - (b) Compiler, Congo (and Python until the Cone Congo), the packages `congo new hello` and the tutorial reach; others on first
-  import, from the index, each one archive (D3b). About 32 MB now, 21 MB later, plus about 1-2 MB for the standard set (**not measured:
-  the set is not chosen**; the size of the import closure of `core`, `stdio`, `collections` I did not compute).
+  import, from the index, each one archive (D3b). About 32 MB now, 21 MB later, plus the standard set (**the set is not chosen**; as a floor,
+  the import closure of `core`, `stdio`, `collections` and `conestd` is `collections, conestd, core, libc, stdio, trace` and measures 0.29 MB compressed, 1.0 MB unpacked, tests excluded; the
+  packages `congo new hello` and the tutorials reach would add to that, and cannot be measured until they are chosen). Run: `python clos.py <zip>` (follows `import name` lines in each `src/*.cone`).
 - (c) (b), plus an `all` command that fetches everything for an offline machine.
 - **Recommend (b), with (c) as a later convenience,** if Jon wants smaller first downloads; **not before** the C libraries have a
   home (D3b carries them), because today's fetch by name gives an unbuildable `tls` and `sdl`. Platforms: Windows x64 and Linux
@@ -232,11 +244,11 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
 - (b) (a) after D4(b): the compiler (32 MB) on each release; packages fetched when their pins change.
 - (c) A delta or per-file update. Not recommended: no one has asked, and it is a hard thing to get right on Windows' locked files.
 - **Recommend (a), then (b) falling out of D4.** One addition: `congo update` should say how big the download is before it starts
-  (it knows the archive's size from the server; read, not checked in `latest.json`, which has none: that is a field to add).
+  (`curl https://cone.jondgoodwin.com/latest.json` printed, per archive, only `file` and `sha256`: no size field; adding one is part of the work).
   Wrong if releases come daily to users; they do not.
 
 **D7 (small, independent). The duplicate OpenSSL and the tests.** Remove `quic`'s copy of OpenSSL and the `tests/` folders from the
-archive (saves 9.8 MB compressed, 18%), keeping `smoke.py` working by running its tests from the source tarball. **Recommend: do it
+archive (saves 9.8 MB compressed, 18%; section 5 shows hello and tls's loopback test run without them, but quic's link without its copy is unproven), keeping `smoke.py` working by running its tests from the source tarball. **Recommend: do it
 now, whatever D4 says** (about 6 h, row A). It is wrong if someone builds a package from the installed tree and needs its
 `tests/`; the install has nothing to run them for. The one reason to keep tests in an archive is that people read them as examples; `examples/` stay.
 
@@ -269,3 +281,5 @@ porting is a cost that design chat should weigh against waiting for the Cone Con
 - `git ls-files` sizes at `e9274d82`: 79.4 MB (packages 54.3 MB; 21.7 MB of it `tests/`; `clib/` 0).
 - Not run: `release.py windows|linux|stage`, `smoke.py` (need a build machine and an hour), a clone of the repository by `congo` (would
   write into a Congo home), a Linux install.
+- Added on the send-back (lane 4876): `git clone --depth 1` of the repository: pack 22.88 MiB; `curl latest.json`: no size field; `clos.py` over the zip: standard-set floor 0.29 MB;
+  trimmed install (no `tests/`, no quic OpenSSL copy): hello runs, `congo test loopback` of `tls` passes (logs `C:/src/zz-lane4876/*.log`); the docs of Cargo, Go, Zig (0.11 notes), rustup and ghcup read by page (section 2).
