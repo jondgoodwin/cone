@@ -20,28 +20,54 @@
 // among the spine, chest, neck and head. The mannequin of the demos has no eyes, so the eyes' share is computed and not
 // drawn. One breath: the face's nostrils and jaw read the body's fill.
 
+/// The breath, the idle motion, the attention and the soft regions of a 19-bone figure, composed over a base pose, with a face rig for the gaze.
+///
+/// Each frame, call [`LivingHumanoid.tick`] with the work the body is doing and how calm it is, then [`LivingHumanoid.compose`] with the base pose
+/// (a walk, a stand, a clip): it comes back with the layers on it, the planted feet put back, the head and neck turned to the gaze, and the soft
+/// regions stepped. Make one with [`LivingHumanoid.make`].
 pub struct LivingHumanoid {
+  /// The breathing clock.
   pub breathing: Breathing;
+  /// The weight shift and the fidget gestures.
   pub idle: IdleMotion;
+  /// What to look at next, and for how long.
   pub attention: Attention;
+  /// The animlayers stack the breath, idle and posture layers are in.
   pub layers: LayerStack;
+  /// The number of the breath layer in `layers`.
   pub iBreath: usize;
+  /// The number of the idle layer in `layers`.
   pub iIdle: usize;
+  /// The number of the posture layer in `layers`.
   pub iPosture: usize;
+  /// The bones the breath moves.
   pub breathBones: BreathBones;
+  /// The face rig that holds the gaze and breathes the body's breath.
   pub face: FaceRig;
+  /// The face rig's frame, centred on the head joint.
   pub frame: FaceFrame;
+  /// How the look-at turn is shared among the spine, chest, neck and head.
   pub lookCfg: LookConfig;
+  /// The soft regions; the morph weights are in `regions.weights` after `compose`.
   pub regions: SoftRegions;
+  /// The breath as of the last `tick`.
   pub state: BreathState;
-  pub interests: List[Vec3];       // directions (unit, body frame) worth a look; the caller fills them
+  /// Directions (unit, body frame) worth a look; the caller fills them.
+  pub interests: List[Vec3];
+  /// How calm the body is as of the last `tick`: 1 standing, 0 walking.
   pub calm: f32;
+  /// How much of the gaze turns the head and trunk, as of the last `tick`: more when calm.
   pub lookWeight: f32;
-  pub headOrigin: Vec3;            // the head joint at rest, model space: the face rig's frame is centred on it
+  /// The head joint at rest, model space: the face rig's frame is centred on it.
+  pub headOrigin: Vec3;
+  /// The body's height, metres.
   pub height: f32;
-  pub lookAtPoint: Vec3;           // the point the head was turned to, model space, last compose
+  /// The point the head was turned to, model space, last compose.
+  pub lookAtPoint: Vec3;
+  /// The step of the last `tick`, seconds.
   pub dt: f32;
 
+  /// A living figure of `height` metres on the skeleton `skel`, with `params` for its exertion, `seed` for its randomness and the soft `regions` it carries.
   pub fn make(skel: &Skeleton, height: f32, params: ExertionParams, seed: u32, regions: SoftRegions) LivingHumanoid {
     var layers = LayerStack.make(skel);
     let iBreath = layers.addAdditive("breath", BoneMask.all(skel.boneCount(), 1.));
@@ -77,8 +103,8 @@ pub struct LivingHumanoid {
       Vec3(0., 0., 0.), 0.)
   }
 
-  // Advance the clocks 'dt' seconds. 'work' is how hard the body is working (0 at rest, 1 flat out); 'calm' is 1 standing and
-  // 0 walking. The layers' poses are written.
+  /// Advance the clocks `dt` seconds. `work` is how hard the body is working (0 at rest, 1 flat out); `calm` is 1 standing and
+  /// 0 walking. The layers' poses are written.
   pub fn tick(self: &uni, skel: &Skeleton, tickDt: f32, work: f32, calmIn: f32) {
     dt = tickDt;
     calm = calmIn;
@@ -103,13 +129,14 @@ pub struct LivingHumanoid {
     face.setUnit(AU_JAW_DROP, SIDE_BOTH, 0.25 * state.winded);
   }
 
-  // The posture layer's pose (a delta) and its weight, faded over 'seconds'
+  /// The posture layer's pose (a delta) and its weight, faded over `seconds`.
   pub fn setPosture(self: &uni, p: Pose) { layers.setPose(iPosture, p); }
 
+  /// Fades the posture layer's weight to `goal` over `seconds`.
   pub fn fadePosture(self: &uni, goal: f32, seconds: f32) { layers.fadeTo(iPosture, goal, seconds); }
 
-  // The base pose with everything on it. 'models' comes back current for 'out'; 'world' is the model's place in the world
-  // (for the soft regions' lag); 'pins' hold the planted feet. The morph weights are in regions.weights.
+  /// The base pose with everything on it. `models` comes back current for `out`; `world` is the model's place in the world
+  /// (for the soft regions' lag); `pins` hold the planted feet. The morph weights are in regions.weights.
   pub fn compose(self: &uni, skel: &Skeleton, base: &Pose, world: &Transform3, pins: &List[LimbPin], out: &uni Pose,
       models: &uni List[Transform3]) {
     *out = layers.compose(base);
