@@ -1,0 +1,158 @@
+// A Searcher, which keeps its working storage between searches, against the Regex it borrows: one
+// Searcher over many texts in turn must give each answer the Regex gives. Also the hard text that
+// fills the DFA's cache, after which the Searcher must go on with the DFA for the next text.
+
+mod searcher;
+import testing use *;
+import collections use *;
+import regex;
+import time use *;
+
+fn built(pat: &str) regex.Regex {
+  match regex.Regex.parse(pat) {
+    case let Ok(re) { re }
+    case let Err(e) { panic("the pattern was refused") }
+  }
+}
+
+fn spanText(out: &uni String, m: Option[regex.Match]) {
+  match m {
+    case let Some(x) { out <- x.start, "..", x.end; }
+    case is None { out.append("none"); }
+  }
+}
+
+fn groupsText(out: &uni String, c: Option[regex.Captures]) {
+  match c {
+    case let Some(g) {
+      var i = 0usize;
+      while i < g.len() { spanText(out, g.span(i)); out.append(" "); i = i + 1; }
+    }
+    case is None { out.append("none"); }
+  }
+}
+
+// What the Regex says of the text, in one line: isMatch, find, findFrom 1, captures, capturesFrom 1
+fn viaRegex(re: &regex.Regex, text: &str) String {
+  var out = String();
+  out <- re.isMatch(text), " f ";
+  spanText(&uni out, re.find(text));
+  out.append(" f1 ");
+  spanText(&uni out, re.findFrom(text, 1));
+  out.append(" c ");
+  groupsText(&uni out, re.captures(text));
+  out.append(" c1 ");
+  groupsText(&uni out, re.capturesFrom(text, 1));
+  out
+}
+
+// The same through the Searcher, the five calls in the same order
+fn viaSearcher(s: &uni regex.Searcher, text: &str) String {
+  var out = String();
+  out <- s.isMatch(text), " f ";
+  spanText(&uni out, s.find(text));
+  out.append(" f1 ");
+  spanText(&uni out, s.findFrom(text, 1));
+  out.append(" c ");
+  groupsText(&uni out, s.captures(text));
+  out.append(" c1 ");
+  groupsText(&uni out, s.capturesFrom(text, 1));
+  out
+}
+
+fn long(unit: &str, times: usize) String {
+  var s = String();
+  var k = 0usize;
+  while k < times { s.append(unit); k = k + 1; }
+  s
+}
+
+fn same(re: &'a regex.Regex, s: &uni regex.Searcher['a], text: &'a str, label: &str) {
+  let want = viaRegex(re, text);
+  let got = viaSearcher(s, text);
+  expectStr(got.view(), want.view(), label);
+}
+
+// One Searcher over texts in the order that stirs its storage: a match, none, an empty text, an
+// empty match inside a character, a short text after a long one, the calls mixed
+fn run(pat: &str) {
+  let re = built(pat);
+  var s = re.searcher();
+  let big = long("xx 2026-11-05 ERROR 4711 é ", 40);
+  let bigNone = long("qqq ", 200);
+  same(&re, &uni s, "due 2026-11-05 ERROR 17", pat);
+  same(&re, &uni s, "nothing here", pat);
+  same(&re, &uni s, "", pat);
+  same(&re, &uni s, "é", pat);
+  same(&re, &uni s, "aé€é", pat);
+  same(&re, &uni s, big.view(), pat);
+  same(&re, &uni s, "ERROR 1", pat);
+  same(&re, &uni s, bigNone.view(), pat);
+  same(&re, &uni s, "", pat);
+  same(&re, &uni s, big.view(), pat);
+  // the mixed calls, one kind after another on the same Searcher
+  var k = 0usize;
+  while k < 3 {
+    expectBool(s.isMatch(big.view()), re.isMatch(big.view()), pat);
+    spanText(&uni String(), s.find("x"));
+    expectBool(s.isMatch("ERROR"), re.isMatch("ERROR"), pat);
+    k = k + 1;
+  }
+  same(&re, &uni s, "2026-11-05 ERROR 1 2027-01-01 WARN 2", pat);
+}
+
+// How long n isMatch calls on the text take through a Regex, and through a Searcher
+fn timeRegex(re: &regex.Regex, text: &str, n: usize) i64 {
+  let t0 = Instant.now();
+  var hits = 0usize;
+  var k = 0usize;
+  while k < n { if re.find(text).isTrue() { hits = hits + 1; } k = k + 1; }
+  t0.elapsed().micros()
+}
+
+fn timeSearcher(s: &uni regex.Searcher['a], text: &'a str, n: usize) i64 {
+  let t0 = Instant.now();
+  var hits = 0usize;
+  var k = 0usize;
+  while k < n { if s.find(text).isTrue() { hits = hits + 1; } k = k + 1; }
+  t0.elapsed().micros()
+}
+
+fn main() i32 {
+  run("(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})");
+  run("ERROR|WARN");
+  run("[0-9]+");
+  run("(a|é)*");
+  run("");
+  run("x*");
+  run("\\b\\w+\\b");
+  run("^qqq");
+  run("(?m:^)xx");
+  run("q$");
+  run("(\\d+) (é)?");
+  run("zzz-nowhere");
+
+  // The text that overflows the cache, then ordinary ones
+  let hard = built("[ab]*a[ab]{12}");
+  var s = hard.searcher();
+  var hardText = String();
+  var r = 12345u64;
+  var k = 0usize;
+  while k < 40000 {
+    r = r * 6364136223846793005u64 + 1442695040888963407u64;
+    if ((r >> 33u64) & 1u64) == 0u64 { hardText.append("a"); } else { hardText.append("b"); }
+    k = k + 1;
+  }
+  same(&hard, &uni s, hardText.view(), "hard text");
+  let ordinary = long("aac", 60);
+  same(&hard, &uni s, ordinary.view(), "ordinary after the hard text");
+  same(&hard, &uni s, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaabaaaaaaaaaaaaaaaaa", "ordinary match");
+  same(&hard, &uni s, hardText.view(), "hard text again");
+  same(&hard, &uni s, ordinary.view(), "ordinary after the hard text again");
+
+  // The DFA is in use again: 100 ordinary texts through the Searcher take less than through the Regex
+  let t1 = timeRegex(&hard, ordinary.view(), 3000);
+  let t2 = timeSearcher(&uni s, ordinary.view(), 3000);
+  expectBool(t2 * 2 < t1, true, "the Searcher is over twice as fast as the Regex on a short text after a hard one");
+  done()
+}
