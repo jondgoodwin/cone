@@ -63,6 +63,13 @@ class InstallScript(unittest.TestCase):
         self.assertIn("https://aka.ms/vs/17/release/vs_BuildTools.exe", with_winget)
         self.assertIn("winget install Microsoft.VisualStudio.2022.BuildTools", with_winget)
 
+    def test_unpack_prefers_tar_and_falls_back_to_expand_archive(self):
+        text = SOURCE.read_text(encoding="utf-8")
+        tar = text.index("& $tar.Source -xf $zip")
+        expand = text.index("Expand-Archive -LiteralPath $zip")
+        self.assertLess(tar, expand)
+        self.assertIn("if (-not $unpackedWith)", text)
+
 
 if __name__ == "__main__":
     unittest.main()

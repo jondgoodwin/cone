@@ -52,7 +52,16 @@ try {
 
     # Unpack beside the old install, then swap, so a failed unpack leaves the old one
     $unpacked = Join-Path $scratch 'unpacked'
-    Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+    # tar.exe (Windows 10 1803 and later) unpacks in a fifth of Expand-Archive's time; fall back to it if tar.exe is missing or fails
+    $unpackedWith = $false
+    $tar = Get-Command tar.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($tar) {
+        New-Item -ItemType Directory -Path $unpacked | Out-Null
+        & $tar.Source -xf $zip -C $unpacked 2>$null
+        if ($LASTEXITCODE -eq 0) { $unpackedWith = $true }
+        else { Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    if (-not $unpackedWith) { Expand-Archive -LiteralPath $zip -DestinationPath $unpacked }
     $root = Join-Path $unpacked 'cone'
     if (-not (Test-Path (Join-Path $root 'bin\conec.exe'))) { throw 'the archive holds no cone\bin\conec.exe' }
 
