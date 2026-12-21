@@ -189,6 +189,7 @@ pub struct JsonDeserializer['a] is Deserializer {
   has: bool;          // an event is peeked and not yet taken
   ev: Event;
   objects: List[bool];  // each open variant: written as an object (it holds a value), not a bare name
+  hint: usize;          // the field 'matchField' tries first: the one after the last it found
 
   /// Where the last token read starts, in bytes
   pub fn offset(self: &) usize { self.reader.offset() }
@@ -202,10 +203,11 @@ pub struct JsonDeserializer['a] is Deserializer {
 
   // The next event from the Reader
   fn pull(self: &uni) Result[Event, DataError] {
-    match self.reader.next() {
-      case let Ok(ev) { Ok[Event, DataError](ev) }
-      case let Err(e) { Err[Event, DataError](toDataError(e)) }
-    }
+    // 'Reader.next' without its Result: the failure is built only when there is one
+    if self.reader.failed { return Err[Event, DataError](toDataError(self.reader.err.clone())); }
+    let ev = self.reader.step();
+    if self.reader.failed { return Err[Event, DataError](toDataError(self.reader.err.clone())); }
+    Ok[Event, DataError](ev)
   }
   fn take(self: &uni) Result[Event, DataError] {
     if self.has {
@@ -292,11 +294,19 @@ pub struct JsonDeserializer['a] is Deserializer {
     if ev != Event.Key { return Err[usize, DataError](self.wrong("expected a member name")); }
     let n = names.count();
     var found = n;
-    var i = 0usize;
-    while i < n {
-      if self.reader.text() == names.at(i) { found = i; break; }
-      i = i + 1usize;
+    let name = self.reader.text();
+    // Members mostly come in the order the type declares them: the field after the last one
+    // found is tried first, and only a miss scans them all
+    if self.hint < n && name == names.at(self.hint) {
+      found = self.hint;
+    } else {
+      var i = 0usize;
+      while i < n {
+        if name == names.at(i) { found = i; break; }
+        i = i + 1usize;
+      }
     }
+    if found < n { self.hint = found + 1usize; }
     Ok[usize, DataError](found)
   }
   /// Answers whether the next value is `null`, taking it if so.
@@ -424,7 +434,7 @@ pub struct JsonDeserializer['a] is Deserializer {
 
 /// A deserializer over `text`, which it borrows: what `fromJson` makes and walks.
 pub fn jsonDeserializer(text: &'a Array[u8]) JsonDeserializer['a] {
-  JsonDeserializer(reader(text), false, Event.Done, List[bool]())
+  JsonDeserializer(reader(text), false, Event.Done, List[bool](), 0usize)
 }
 
 /// A value of type T read from JSON text, built on the heap: `fromJson[Person](text)`.

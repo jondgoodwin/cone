@@ -1,40 +1,69 @@
-// The boidflock package: flocks of small birds, flying round a home point,
-// over ground that rises and falls, and how each flaps its wings. A program
-// reaches it with 'import boidflock', makes a 'Flock' of some birds round a
-// 'home' point, steps it in fixed steps, and each frame asks each bird for
-// its 'BirdPose': where it is, which way it faces, how its wings are beating.
-//
-// It is Reynolds's boids ("Flocks, Herds, and Schools", SIGGRAPH 1987) on the
-// topological neighbourhood Ballerini and others measured in starlings (PNAS
-// 2008: each bird follows its nearest 6 or 7 neighbours, not all within a
-// distance), with these steering terms, each an acceleration in m/s2, summed
-// and limited (flock.cone has the numbers and what each is):
-//
-//   separation   away from any bird within 1.4 m
-//   alignment    towards the neighbours' mean velocity
-//   cohesion     towards the neighbours' centre
-//   waypoint     towards a point its flock is travelling to, a point within the
-//                home's range that changes every 25 to 40 s
-//   home         a soft leash: nothing while within 60 per cent of the home
-//                radius, then a pull growing as the square of the excess
-//   ground       a look ahead along the velocity: if the ground there is
-//                within the clearance, a push up and away from rising ground
-//   wander       a small drift that turns slowly, so no flock is a conga line
-//
-// A bird cannot hover: its speed is held between a minimum and a maximum
-// (each bird's a little its own). Its wings: a bird is either flapping or
-// gliding; it flaps faster when it climbs and slower when it descends, and
-// glides (its wings held out, a slow slight beat) when it has speed to spare
-// or after a burst of flapping. The flap's phase is integrated here from the
-// beat rate, so a renderer draws wings at the phase and amplitude it is given
-// and never differentiates.
-//
-// Conventions: metres, y up, a bird faces along its velocity; the ground's
-// height is asked of the caller as a function of (x, z), whatever it is (flat
-// ground, a terrain's heightfield with its hill).
-//
-//   boidflock.cone   this overview
-//   flock.cone       Flock, Bird, the steering and the wings
+//! Flocks of small birds, flying round a home point over ground that rises and falls, and how
+//! each bird flaps its wings.
+//!
+//! Make a [`Flock`] of some birds round a `home` point, step it in fixed steps, and each frame
+//! ask each bird for its [`BirdPose`]: where it is, which way it faces, and how its wings are
+//! beating. A renderer draws wings at the phase and amplitude the pose gives and never
+//! differentiates.
+//!
+//! ```cone
+//! mod flockdemo;
+//! import geomath use *;
+//! import boidflock use *;
+//!
+//! fn ground(x: f32, z: f32) f32 { 0. }
+//!
+//! fn main() i32 {
+//!   var flock = Flock.make(12usize, FlockParams.standard(Vec3(0., 0., 0.)), 7u32, &ground);
+//!   var i = 0;
+//!   while i < 90 {
+//!     flock.step(1.f / 30., &ground);   // a fixed step of 1/30 s is what it was tuned at
+//!     i = i + 1;
+//!   }
+//!   let pose = flock.pose(0usize);
+//!   if pose.amp < 0. { return 1i32; }
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`FlockParams`]: where the flocks live and how they fly; `FlockParams.standard(home)` gives small birds over `home`
+//! - [`Flock`]: the birds, made by `Flock.make`, moved on by `Flock.step`, read by `Flock.pose`
+//! - [`Bird`]: one bird's state; [`BirdPose`]: what a renderer needs of it
+//! - [`MODE_FLAP`] and [`MODE_GLIDE`]: the two wing modes
+//!
+//! # How the birds fly
+//!
+//! It is Reynolds's boids ("Flocks, Herds, and Schools", SIGGRAPH 1987) on the topological
+//! neighbourhood Ballerini and others measured in starlings (PNAS 2008: each bird follows its
+//! nearest 6 or 7 neighbours, not all within a distance). Each bird's steering is the sum of
+//! these terms, each an acceleration in m/s2, limited:
+//!
+//! - separation: away from any bird within 1.4 m
+//! - alignment: towards the neighbours' mean velocity
+//! - cohesion: towards the neighbours' centre
+//! - waypoint: towards a point its flock is travelling to, a point within the home's range that
+//!   changes every 25 to 40 s
+//! - home: a soft leash: nothing while within 60 per cent of the home radius, then a pull growing
+//!   as the square of the excess
+//! - ground: a look ahead along the velocity: if the ground there is within the clearance, a push
+//!   up and away from rising ground
+//! - wander: a small drift that turns slowly, so no flock is a conga line
+//!
+//! A bird cannot hover: its speed is held between a minimum and a maximum (each bird's a little
+//! its own). A bird is either flapping or gliding: it flaps faster when it climbs and slower when
+//! it descends, and glides (its wings held out, a slow slight beat) when it has speed to spare or
+//! after a burst of flapping. The flap's phase is integrated by the flock from the beat rate.
+//!
+//! # Conventions
+//!
+//! Metres, y up; a bird faces along its velocity. The ground's height is asked of the caller as
+//! a function of (x, z), whatever it is: flat ground, or a terrain's heightfield with its hill.
+//! The same seed and the same steps give the same flight. The first two flocks are
+//! `flockSize` birds each; the rest fly alone.
+
+// Files: boidflock.cone is this overview; flock.cone holds Flock, Bird, the steering and the wings.
 
 mod boidflock;
 

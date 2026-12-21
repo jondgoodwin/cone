@@ -118,6 +118,7 @@ enum IntrinsicFn {
     VecSMaxIntrinsic,
     VecAnyIntrinsic,        // mask.any()
     VecAllIntrinsic,        // mask.all()
+    VecBitsIntrinsic,       // mask.bits(): the lanes as the bits of a u64, lane i as bit i
     VecLoadIntrinsic,       // Vector[T, N].load(s, at): the lanes at s[at..at+N], bounds checked once
     VecStoreIntrinsic,      // v.store(s, at)
     VecGatherIntrinsic,     // Vector[T, N].gather(s, idx): the lanes s[idx[0]] ... s[idx[N-1]], every index checked first

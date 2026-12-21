@@ -19,57 +19,101 @@
 //   - a container may accept only some categories (an equipment slot)
 //   - a bag's contents travel with it
 
-pub const DR_PLACED = 1u32;           // moved into an empty slot
-pub const DR_MERGED = 2u32;           // joined a stack, all of it
-pub const DR_MERGED_PARTIAL = 3u32;   // joined a stack, the stack filled and some stayed behind
+/// Outcome: the stack moved into an empty slot.
+pub const DR_PLACED = 1u32;
+/// Outcome: the stack joined another one, all of it.
+pub const DR_MERGED = 2u32;
+/// Outcome: the stack joined another one, which filled up; some stayed behind.
+pub const DR_MERGED_PARTIAL = 3u32;
+/// Outcome: the two stacks swapped places.
 pub const DR_SWAPPED = 4u32;
+/// Outcome: the stack went into a bag.
 pub const DR_INTO_BAG = 5u32;
-pub const DR_SPLIT = 6u32;            // part of a stack moved to an empty slot
-pub const DR_ACCEPTED = 10u32;        // a generic drop target took it (the application acts)
-pub const DR_BOUND = 11u32;           // a hotbar slot bound it
-pub const DR_NOTHING = 20u32;         // the source slot is empty
-pub const DR_SAME = 21u32;            // dropped where it came from
-pub const DR_FULL = 22u32;            // the stack there is full
-pub const DR_BAG_FULL = 23u32;        // the bag has no room for it
-pub const DR_BAG_TOO_BIG = 24u32;     // a bag may only go into a larger bag
-pub const DR_FILTER = 25u32;          // the container takes another category
-pub const DR_NOT_ALLOWED = 26u32;     // a swap that one side cannot take
-pub const DR_NO_TARGET = 27u32;       // dropped on nothing
-pub const DR_KIND = 28u32;            // the target does not take this kind of payload
+/// Outcome: part of the stack moved to an empty slot.
+pub const DR_SPLIT = 6u32;
+/// Outcome: a generic drop target took it; the application acts.
+pub const DR_ACCEPTED = 10u32;
+/// Outcome: a hotbar slot bound it.
+pub const DR_BOUND = 11u32;
+/// Refusal: the source slot is empty.
+pub const DR_NOTHING = 20u32;
+/// Refusal: dropped where it came from.
+pub const DR_SAME = 21u32;
+/// Refusal: the stack there is full.
+pub const DR_FULL = 22u32;
+/// Refusal: the bag has no room for it.
+pub const DR_BAG_FULL = 23u32;
+/// Refusal: a bag may only go into a larger bag.
+pub const DR_BAG_TOO_BIG = 24u32;
+/// Refusal: the container takes another category.
+pub const DR_FILTER = 25u32;
+/// Refusal: a swap that one side cannot take.
+pub const DR_NOT_ALLOWED = 26u32;
+/// Refusal: dropped on nothing.
+pub const DR_NO_TARGET = 27u32;
+/// Refusal: the target does not take this kind of payload.
+pub const DR_KIND = 28u32;
 
+/// Whether an outcome code means the move happens: true for the codes below 20, false for the refusals.
 pub fn accepted(code: u32) bool {code < 20u32}
 
+/// A kind of item.
 pub struct ItemType {
+  /// Its name.
   pub name: String;
-  pub icon: u32 = 0u32;           // a texture handle the renderer knows; 0: draw the colour
+  /// A texture handle the renderer knows; 0 draws the colour.
+  pub icon: u32 = 0u32;
+  /// The most that one stack holds.
   pub maxStack: u32 = 1u32;
+  /// The slots of the bag it makes; 0 means it is not a bag.
   pub bagSlots: u32 = 0u32;
-  pub category: u32 = 1u32;       // one bit
+  /// Its category, one bit, matched against a container's `accept` mask.
+  pub category: u32 = 1u32;
+  /// The fallback colour (RGBA) drawn when there is no icon.
   pub color: u32 = 0x808080ffu32;
 }
 
+/// One stack or one bag, living in a slot of a container.
 pub struct Item {
-  pub kind: u32 = 0u32;           // index into the types; 0: this slot of the table is free
+  /// The index of its type; 0 means the table entry is free.
+  pub kind: u32 = 0u32;
+  /// How many are in the stack.
   pub count: u32 = 0u32;
-  pub container: u32 = 0u32;      // where it lives (0: nowhere)
+  /// The container it lives in; 0 for nowhere.
+  pub container: u32 = 0u32;
+  /// The slot of that container it lives in.
   pub slot: u32 = 0u32;
-  pub bag: u32 = 0u32;            // the container this bag item owns (0 for a non-bag)
+  /// The container this bag owns; 0 for an item that is not a bag.
+  pub bag: u32 = 0u32;
 }
 
+/// A row of slots.
 pub struct Container {
+  /// How many slots it has.
   pub nslots: u32 = 0u32;
-  pub first: usize = 0usize;      // its first slot in InvModel.slots
-  pub owner: u32 = 0u32;          // the bag item that owns it; 0 for a root container
-  pub accept: u32 = 0u32;         // category mask; 0 takes anything
+  /// Where its first slot is in `InvModel.slots`.
+  pub first: usize = 0usize;
+  /// The bag item that owns it; 0 for a root container.
+  pub owner: u32 = 0u32;
+  /// The categories it takes, as a mask; 0 takes anything.
+  pub accept: u32 = 0u32;
+  /// Whether it exists.
   pub live: bool = false;
 }
 
+/// The items, stacks and bags of a game, and the rules for moving them.
+/// Pure logic: it knows nothing of layout. Ids start at 1; 0 means none.
 pub struct InvModel {
+  /// The item types; index 0 is a placeholder.
   pub types: List[ItemType];
+  /// Every item made; index 0 is a placeholder.
   pub items: List[Item];
+  /// Every container made; index 0 is a placeholder.
   pub containers: List[Container];
-  pub slots: List[u32];           // item id in each slot, 0 for empty
+  /// The item id in each slot of every container, 0 for empty.
+  pub slots: List[u32];
 
+  /// Makes an empty model.
   pub fn make() InvModel {
     var m = InvModel(List[ItemType](), List[Item](), List[Container](), List[u32]());
     m.types.push(ItemType(name: String.from("(none)")));
@@ -80,12 +124,13 @@ pub struct InvModel {
 
   // ---- definitions ----
 
+  /// Defines an item type and returns its id. `bagSlots` above 0 makes it a bag; `category` is one bit; `color` is RGBA.
   pub fn defineType(self: &uni, name: &str, icon: u32, maxStack: u32, bagSlots: u32, category: u32, color: u32) u32 {
     types.push(ItemType(name: String.from(name), icon: icon, maxStack: maxStack, bagSlots: bagSlots, category: category, color: color));
     u32.from(types.len() - 1usize)
   }
 
-  // A root container (a pack, a chest, an equipment row)
+  /// Makes a root container (a pack, a chest, an equipment row) of `nslots` slots and returns its id. `accept` is a mask of categories it takes; 0 takes anything.
   pub fn makeContainer(self: &uni, nslots: u32, accept: u32) u32 {
     let id = u32.from(containers.len());
     containers.push(Container(nslots: nslots, first: slots.len(), owner: 0u32, accept: accept, live: true));
@@ -97,7 +142,7 @@ pub struct InvModel {
     id
   }
 
-  // A new item, in no container yet. A bag gets its own container
+  /// Makes an item of type `kind` and returns its id. It is in no container yet. A bag gets its own container and a count of 1.
   pub fn newItem(self: &uni, kind: u32, count: u32) u32 {
     let id = u32.from(items.len());
     items.push(Item(kind: kind, count: count));
@@ -112,24 +157,29 @@ pub struct InvModel {
 
   // ---- reading ----
 
+  /// The item in a slot, or 0 when it is empty or the slot does not exist.
   pub fn itemAt(self: &, container: u32, slot: u32) u32 {
     let c = usize.from(container);
     if c == 0usize || c >= containers.len() || slot >= containers[c].nslots {return 0u32;}
     *slots[containers[c].first + usize.from(slot)]
   }
 
+  /// How many are in the stack in a slot; 0 when it is empty.
   pub fn countAt(self: &, container: u32, slot: u32) u32 {
     let it = itemAt(container, slot);
     if it == 0u32 {0u32} else {items[usize.from(it)].count}
   }
 
+  /// The type of an item.
   pub fn typeOf(self: &, item: u32) u32 {items[usize.from(item)].kind}
 
+  /// Whether an item is a bag. Item 0 is not.
   pub fn isBag(self: &, item: u32) bool {item != 0u32 && items[usize.from(item)].bag != 0u32}
 
+  /// How many slots a container has.
   pub fn slotCount(self: &, container: u32) u32 {containers[usize.from(container)].nslots}
 
-  // How many of one type a container holds, bags' contents included
+  /// How many of type `kind` a container holds, the contents of its bags included.
   pub fn total(self: &, container: u32, kind: u32) u32 {
     var n = 0u32;
     var s = 0u32;
@@ -144,6 +194,7 @@ pub struct InvModel {
     n
   }
 
+  /// How many slots of a container are empty.
   pub fn freeSlots(self: &, container: u32) u32 {
     var n = 0u32;
     var s = 0u32;
@@ -154,13 +205,13 @@ pub struct InvModel {
     n
   }
 
-  // The container a container sits in (through its bag), 0 for a root
+  /// The container that holds the bag owning `container`; 0 for a root container.
   pub fn parentContainer(self: &, container: u32) u32 {
     let owner = containers[usize.from(container)].owner;
     if owner == 0u32 {0u32} else {items[usize.from(owner)].container}
   }
 
-  // Whether 'inner' is 'outer' or inside one of its bags
+  /// Whether container `inner` is `outer` or sits inside one of its bags.
   pub fn isInside(self: &, inner: u32, outer: u32) bool {
     var c = inner;
     var guard = 0;
@@ -186,11 +237,10 @@ pub struct InvModel {
     slots.set(containers[usize.from(container)].first + usize.from(slot), 0u32);
   }
 
-  // Puts an item in a slot (which must be empty), no questions asked
+  /// Puts an item in a slot, which must be empty. Nothing is checked.
   pub fn put(self: &uni, item: u32, container: u32, slot: u32) {putInSlot(item, container, slot);}
 
-  // Adds 'count' of a type to a container: onto stacks with room first, then empty slots
-  // (never into bags). Returns how many did not fit
+  /// Adds `count` of type `kind` to a container: onto stacks with room first, then empty slots, never into bags. Returns how many did not fit.
   pub fn add(self: &uni, container: u32, kind: u32, count: u32) u32 {
     var left = count;
     let limit = types[usize.from(kind)].maxStack;
@@ -220,8 +270,7 @@ pub struct InvModel {
 
   // ---- the rules ----
 
-  // May this item stand in this container (category, and the bag rule)? Returns 0 if so,
-  // else the refusal
+  /// Whether an item may stand in a container, by category and the bag rule. Returns 0 if it may, else the `DR_` refusal.
   pub fn mayStandIn(self: &, item: u32, container: u32) u32 {
     let cont = containers[usize.from(container)];
     let tp = &types[usize.from(items[usize.from(item)].kind)];
@@ -234,8 +283,7 @@ pub struct InvModel {
     0u32
   }
 
-  // Where 'count' of a type would go in a container: true if all of it fits (stacks of the
-  // same type with room, then empty slots)
+  /// Whether `count` of type `kind` would all fit in a container: onto stacks of that type with room, then empty slots.
   pub fn roomFor(self: &, container: u32, kind: u32, count: u32) bool {
     let limit = types[usize.from(kind)].maxStack;
     var left = count;
@@ -261,8 +309,8 @@ pub struct InvModel {
     if want == 0u32 || want > have {have} else {want}
   }
 
-  // What would moving 'want' (0: all) of the stack in (srcC, srcS) onto (dstC, dstS) do? The
-  // outcome code, without doing it
+  /// What moving `want` (0 for all) of the stack in slot `srcS` of `srcC` onto slot `dstS` of `dstC` would do.
+  /// Returns the `DR_` outcome without doing it.
   pub fn check(self: &, srcC: u32, srcS: u32, dstC: u32, dstS: u32, want: u32) u32 {
     let s = itemAt(srcC, srcS);
     if s == 0u32 {return DR_NOTHING;}
@@ -305,7 +353,7 @@ pub struct InvModel {
     DR_SWAPPED
   }
 
-  // Does the move 'check' describes. Returns the outcome (a refusal changes nothing)
+  /// Does the move that `check` describes. Returns the `DR_` outcome; a refusal changes nothing.
   pub fn move(self: &uni, srcC: u32, srcS: u32, dstC: u32, dstS: u32, want: u32) u32 {
     let code = check(srcC, srcS, dstC, dstS, want);
     if !accepted(code) {return code;}

@@ -20,23 +20,37 @@
 // inside one channel (the congestion penalty only discourages it), and routes
 // that cross each other are not minimised.
 
+/// Flow: an edge leaves the side that faces the other node, judged from the boxes' shapes and positions.
 pub const FLOW_ANY = 0u32;
+/// Flow: edges use the top and bottom sides, as in a top to bottom layout, unless the two nodes are in one row.
 pub const FLOW_VERTICAL = 1u32;
+/// Flow: edges use the left and right sides, as in a left to right layout, unless the two nodes are in one column.
 pub const FLOW_HORIZONTAL = 2u32;
 
+/// The settings of `routeEdges`. `make` gives the defaults.
 pub struct RouteOptions {
-  pub margin: f32;                  // clearance round boxes, and the stub's length
+  /// The clearance kept round every box, and the length of the stub where an edge leaves one (default 12).
+  pub margin: f32;
+  /// How much a bend costs, in length (default 40). Raise it for fewer corners.
   pub bendCost: f32;
+  /// The extra cost of sharing a line with an edge already routed (default 14). Raise it to spread edges apart.
   pub congestion: f32;
+  /// Which sides edges use when a port does not say: `FLOW_VERTICAL` (the default), `FLOW_HORIZONTAL` or `FLOW_ANY`.
   pub flow: u32;
 
+  /// The default options.
   pub fn make() RouteOptions { RouteOptions(12., 40., 14., FLOW_VERTICAL) }
 }
 
+/// What `routeEdges` produced.
 pub struct RouteStats {
+  /// How many edges were routed.
   pub routed: u32;
-  pub fallback: u32;                // edges for which no clear route was found (drawn as a straight Z)
+  /// How many edges found no clear route and are drawn as a straight Z instead.
+  pub fallback: u32;
+  /// The bends over all routes.
   pub bends: u32;
+  /// The total length of all routes.
   pub length: f32;
 }
 
@@ -257,7 +271,9 @@ fn thin(pts: &List[Vec2]) List[Vec2] {
   out
 }
 
-// Routes every live edge of 'g' (self loops get a small loop on the east side)
+/// Routes every live edge of `g` as horizontal and vertical segments that keep clear of the boxes, and writes each into `GraphEdge.route`.
+/// A port's side is used when the edge has one; self loops get a small loop on the east side. Edges with a measured label also get their label spot (see `placeEdgeLabels`).
+/// Call it after a layout, with nodes placed. Edges that find no clear route are counted in `RouteStats.fallback`.
 pub fn routeEdges(g: &uni Graph, o: &RouteOptions) RouteStats {
   var stats = RouteStats(0u32, 0u32, 0u32, 0.);
   let m = o.margin;
@@ -511,12 +527,9 @@ fn labelClash(g: &Graph, upto: usize, x: f32, y: f32, w: f32, h: f32) bool {
   false
 }
 
-// Gives every routed edge with a measured label (labelW > 0) a spot for it, on its route and clear of every box and
-// of the labels placed before it. It tries the middle of the last segment (the one into the target) first, then points
-// sliding outwards along it, then the same on the other segments; if none is clear it uses the middle of the longest.
-// Known limit: a crowded fan of wide labels on edges leaving one node can still overlap one another, because the layout
-// reserves a label's depth between layers, not its width across them. routeEdges calls it at its end, so a caller that
-// routes does not call it again.
+/// Gives every routed edge with a measured label (`labelW` above 0) a spot for it, written to `labelX`, `labelY`: on its route and clear of every box and of the labels placed before it.
+/// If no spot is clear it uses the middle of the longest segment. A crowded fan of wide labels on edges leaving one node can still overlap.
+/// `routeEdges` calls it at its end, so call it yourself only after changing routes or labels by hand.
 pub fn placeEdgeLabels(g: &uni Graph) {
   var e = 0usize;
   while e < g.edges.len() {

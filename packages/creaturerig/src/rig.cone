@@ -7,34 +7,56 @@
 // that chain, and for every chain its kind, its side and the bones. Other
 // packages find what they animate by kind and name, never by bone number.
 
-// A built chain
+/// A built chain.
 pub struct Chain {
+  /// The chain's name, as the spec gave it.
   pub name: String;
+  /// The chain's kind: one of the `KIND_` constants, or a number of the program's own.
   pub kind: u32;
-  pub bones: List[usize];     // the skeleton's bone numbers, in chain order
-  pub side: i32;              // SIDE_LEFT, SIDE_CENTRE or SIDE_RIGHT, by the first bone's rest x
-  pub parentBone: i32;        // the skeleton bone the chain hangs from; -1 for the root chain
-  pub parentChain: i32;       // and its chain; -1 for the root chain
+  /// The skeleton's bone numbers, in chain order.
+  pub bones: List[usize];
+  /// SIDE_LEFT, SIDE_CENTRE or SIDE_RIGHT, by the first bone's rest x.
+  pub side: i32;
+  /// The skeleton bone the chain hangs from; -1 for the root chain.
+  pub parentBone: i32;
+  /// And its chain; -1 for the root chain.
+  pub parentChain: i32;
 
+  /// How many bones the chain has.
   pub fn len(self: &) usize { bones.len() }
+  /// The skeleton's bone number of the chain's first bone.
   pub fn first(self: &) usize { *bones[0usize] }
+  /// The skeleton's bone number of the chain's last bone.
   pub fn last(self: &) usize { *bones[bones.len() - 1usize] }
 }
 
+/// A [`RigSpec`] built into a bonepose `Skeleton`, with the chains kept by name.
+///
+/// Other packages find what they animate by chain kind and name, never by bone number: [`Rig.chainIndex`] finds a chain by name.
 pub struct Rig {
+  /// The rig's name, from the spec.
   pub name: String;
+  /// The bonepose skeleton, its bones in the spec's order, each after its parent.
   pub skeleton: Skeleton;
+  /// The chains, in the spec's order.
   pub chains: List[Chain];
+  /// Each bone's full name, `chain/bone`.
   pub boneNames: List[String];
+  /// Each bone's radius, metres.
   pub radii: List[f32];
-  pub boneChain: List[u32];       // each bone's chain
-  pub boneInChain: List[u32];     // and its index in it
-  pub restModels: List[Transform3]; // each bone's rest transform in model space
+  /// Each bone's chain.
+  pub boneChain: List[u32];
+  /// And its index in it.
+  pub boneInChain: List[u32];
+  /// Each bone's rest transform in model space.
+  pub restModels: List[Transform3];
 
+  /// How many bones the skeleton has.
   pub fn boneCount(self: &) usize { skeleton.boneCount() }
+  /// How many chains the rig has.
   pub fn chainCount(self: &) usize { chains.len() }
 
-  // The chain called 'name': its number, or -1
+  /// The chain called `name`: its number, or -1.
   pub fn chainIndex(self: &, name: &str) i32 {
     var i = 0usize;
     while i < chains.len() {
@@ -44,7 +66,7 @@ pub struct Rig {
     -1i32
   }
 
-  // The numbers of every chain of this kind, in the order they were listed
+  /// The numbers of every chain of this kind, in the order they were listed.
   pub fn chainsOfKind(self: &, kind: u32) List[usize] {
     var out = List[usize]();
     var i = 0usize;
@@ -55,14 +77,14 @@ pub struct Rig {
     out
   }
 
-  // The skeleton bone number of the 'k'th bone of chain 'c' (negative k counts from the end)
+  /// The skeleton bone number of the 'k'th bone of chain `c` (negative k counts from the end)
   pub fn boneOf(self: &, c: usize, k: i32) usize {
     let n = i32.from(chains[c].bones.len());
     let kk = if k < 0i32 { n + k } else { k };
     *chains[c].bones[usize.from(kk)]
   }
 
-  // The bone called "chain/bone": its number, or -1
+  /// The bone called "chain/bone": its number, or -1.
   pub fn boneIndex(self: &, fullName: &str) i32 {
     var i = 0usize;
     while i < boneNames.len() {
@@ -72,10 +94,10 @@ pub struct Rig {
     -1i32
   }
 
-  // Bone 'b''s rest position in model space
+  /// Bone 'b''s rest position in model space.
   pub fn restPosition(self: &, b: usize) Vec3 { restModels[b].translation }
 
-  // The bones' children's count: a bone with none is a tip
+  /// The bones' children's count: a bone with none is a tip.
   pub fn childCount(self: &, b: usize) usize {
     var n = 0usize;
     var i = 0usize;
@@ -86,20 +108,24 @@ pub struct Rig {
     n
   }
 
-  // The rest pose
+  /// The rest pose.
   pub fn restPose(self: &) Pose { skeleton.restPose() }
 }
 
-// The result of building a spec: a rig, or the reason it could not be
+/// The result of building a spec: a rig, or the reason it could not be.
 pub struct RigBuild {
+  /// The rig; whole only when `ok`.
   pub rig: Rig;
+  /// Whether the spec built.
   pub ok: bool;
+  /// Why it did not, when `ok` is false; empty otherwise.
   pub error: String;
 
-  // The rig, moved out (the build is given up)
+  /// The rig, moved out (the build is given up)
   pub fn take(self) Rig { self.(rig) }
 }
 
+/// A rig with no bones and no chains, named `name`.
 pub fn emptyRig(name: &str) Rig {
   Rig(String.from(name), Skeleton(), List[Chain](), List[String](),
     List[f32](), List[u32](), List[u32](), List[Transform3]())
@@ -109,9 +135,9 @@ fn failed(spec: &RigSpec, why: &str) RigBuild {
   RigBuild(emptyRig(spec.name.view()), false, String.from(why))
 }
 
-// Build the rig a spec describes. Refused, with the reason: no chains, a
-// chain with no bones, a parent chain that is not listed before it, a parent
-// bone out of range, a second root chain, a repeated chain name.
+/// Build the rig a spec describes. Refused, with the reason: no chains, a
+/// chain with no bones, a parent chain that is not listed before it, a parent
+/// bone out of range, a second root chain, a repeated chain name.
 pub fn buildRig(spec: &RigSpec) RigBuild {
   if spec.chains.len() == 0usize { return failed(spec, "the spec has no chains"); }
   var skel = Skeleton();

@@ -1,0 +1,126 @@
+// Both sorts against a reference, on 1,000 random inputs of random sizes.
+//
+// What each check means (every printed line was worked out against the source):
+// - The sizes: 0, 1, 2 and every length from 17 to 36 (around the leaf size of the unstable sort,
+//   20, and of the small sort of the stable one, 32) are each used, the rest are random up to 300.
+// - The inputs: the shape is picked at random: random keys from a small range (many equal),
+//   from a wide range, already ascending, ascending with equal keys, strictly descending, and
+//   descending with equal keys (the one-run inputs the unstable sort now takes before partitioning).
+// - The reference: an insertion sort written here on a copy, which is stable by its construction.
+// - sortUnstableBy, sortUnstable, sortBy, sort and sortByKey must each give the reference's keys
+//   in order.
+// - Stable: records of a key and the place they started in are sorted by key with sortBy and
+//   sortByKey, and must come out exactly as the reference does, ids and all, so equal keys keep
+//   their order.
+
+mod sortrandom;
+
+import testing use *;
+import collections use *;
+
+fn nextRand(s: &uni u64) u64 {
+  var x = *s;
+  x = x ^ (x << 13u64);
+  x = x ^ (x >> 7u64);
+  x = x ^ (x << 17u64);
+  *s = x;
+  x
+}
+
+struct Rec {
+  pub key: u32;
+  pub id: u32;
+}
+
+fn recOrder(a: &Rec, b: &Rec) i32 { a.key <=> b.key }
+fn recKey(r: &Rec) u32 { r.key }
+fn u32Order(a: &u32, b: &u32) i32 { a <=> b }
+
+// A size for input number t: the edge sizes first, then those around the leaf sizes, then random
+fn sizeFor(t: usize, s: &uni u64) usize {
+  if t < 3usize { t }
+  else if t < 23usize { 14usize + t }
+  else { usize.from(nextRand(s) >> 40u64) % 300usize }
+}
+
+// The key at place i of n for one of six shapes
+fn keyAt(shape: u64, i: usize, n: usize, s: &uni u64) u32 {
+  let r = u32.from(nextRand(s) >> 40u64);
+  if shape == 0u64 { r % 5u32 }
+  else if shape == 1u64 { r }
+  else if shape == 2u64 { u32.from(i) }
+  else if shape == 3u64 { u32.from(i / 3usize) }
+  else if shape == 4u64 { u32.from(n - i) }
+  else { u32.from((n - i) / 3usize) }
+}
+
+fn run() {
+  var s = 88172645463325252u64;
+  var bad = 0i64;
+  var badStable = 0i64;
+  var t = 0usize;
+  while t < 1000usize {
+    let n = sizeFor(t, &uni s);
+    let shape = (nextRand(&uni s) >> 40u64) % 6u64;
+    var recs = List[Rec]();
+    var i = 0usize;
+    while i < n { recs.push(Rec(keyAt(shape, i, n, &uni s), u32.from(i))); i = i + 1usize; }
+    // the reference: insertion sort, stable
+    var want = List[Rec]();
+    i = 0usize;
+    while i < n { want.push(recs[i]); i = i + 1usize; }
+    i = 1usize;
+    while i < n {
+      var j = i;
+      while j > 0usize && want[j - 1usize].key > want[j].key {
+        let held = want[j]; want[j] = want[j - 1usize]; want[j - 1usize] = held;
+        j = j - 1usize;
+      }
+      i = i + 1usize;
+    }
+    // the five sorts on u32 keys
+    var k = 0;
+    while k < 5 {
+      var v = List[u32]();
+      i = 0usize;
+      while i < n { v.push(recs[i].key); i = i + 1usize; }
+      if k == 0 { v.sortUnstableBy(&u32Order); }
+      else if k == 1 { v.sortUnstable(); }
+      else if k == 2 { v.sortBy(&u32Order); }
+      else if k == 3 { v.sort(); }
+      else {
+        // sortByKey on the keys themselves, through a record-free path: the key of a u32 is itself
+        var w = List[Rec]();
+        i = 0usize;
+        while i < n { w.push(recs[i]); i = i + 1usize; }
+        w.sortByKey(&recKey);
+        v = List[u32]();
+        i = 0usize;
+        while i < n { v.push(w[i].key); i = i + 1usize; }
+      }
+      i = 0usize;
+      while i < n { if v[i] != want[i].key { bad = bad + 1i64; i = n; } else { i = i + 1usize; } }
+      k = k + 1;
+    }
+    // the stable ones keep the ids as the reference does
+    var a = List[Rec]();
+    var b = List[Rec]();
+    i = 0usize;
+    while i < n { a.push(recs[i]); b.push(recs[i]); i = i + 1usize; }
+    a.sortBy(&recOrder);
+    b.sortByKey(&recKey);
+    i = 0usize;
+    while i < n {
+      if a[i].id != want[i].id || b[i].id != want[i].id { badStable = badStable + 1i64; i = n; }
+      else { i = i + 1usize; }
+    }
+    t = t + 1usize;
+  }
+  expectInt(bad, 0i64, "sortUnstableBy, sortUnstable, sortBy, sort and sortByKey on 1,000 random inputs: keys as the reference's");
+  expectInt(badStable, 0i64, "sortBy and sortByKey on 1,000 random inputs: equal keys keep their order, ids as the reference's");
+}
+
+fn main() i32 {
+  run();
+  done()
+}

@@ -3716,6 +3716,10 @@ int loanShapeGlobalView(uint32_t loan) {
     return 0;
 }
 
+int loanShapeRecordView(uint32_t loan) {
+    return loans[loan].rootsext && !loanHasNoHolder(loan) && shapeRecordKeyKnown(loans[loan].shapecont);
+}
+
 void loanNoGlobalHolds(uint32_t loan, int noholder) {
     loans[loan].noholder = (uint8_t)noholder;
 }

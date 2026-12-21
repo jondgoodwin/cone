@@ -37,6 +37,10 @@ const gaveUp = 0xFFFFFFFFFFFFFFFEusize;
 // the cache is made for each search, and building states costs more than reading a few bytes
 const dfaMaxStates = 10000usize;
 const dfaMinText = 512usize;
+// The same for a Searcher, which keeps the cache from one text to the next. Timed on texts of 8,
+// 16 and 32 bytes (row 1618): the DFA is faster from 8 bytes up (q1 and q6 patterns, 1.6 to 4 times)
+// and no slower for a literal, so the limit is the smallest text timed.
+const searcherMinText = 8usize;
 // The cache budget in bytes of a Regex that has not been given another; the forward and
 // reverse DFA share it
 const defaultCacheBudget = 1048576usize;
@@ -251,11 +255,16 @@ struct Dfa {
   progress: usize;
   // Set by the closure: whether the accepting state was reached
   hit: bool;
+  // For each byte class: whether the forward search's first state steps back to itself on it with
+  // no match. A run of such bytes is skipped without the state chain; learned as the search goes.
+  stay: List[bool];
+  // Searches where the skip found no run of four bytes, less those where it did; at 32 it stops trying, for the cache's life
+  miss: usize;
 
   /// A cache with no states, not yet set up.
   pub fn empty() Dfa {
     Dfa(false, false, false, 0, 0, 0, 0, List[u32](), List[u32](), List[u8](), List[u32](), Dict[String, u32](),
-      List[u32](), 0u32, List[u32](), 0u32, List[u32](), List[u32](), List[u32](), List[u32](), List[u32](), 0u32, 0, noPos, 0, false)
+      List[u32](), 0u32, List[u32](), 0u32, List[u32](), List[u32](), List[u32](), List[u32](), List[u32](), 0u32, 0, noPos, 0, false, List[bool](), 0)
   }
 
   /// Prepares the cache to read graph `g` forward or (`rev`) backward, using up to `bytes` bytes.
@@ -269,7 +278,18 @@ struct Dfa {
     epoch = 0;
     epoch2 = 0;
     flushes = 0;
+    stay = List[bool](stride) <- fill false;
+    miss = 0;
     reset();
+  }
+
+  /// Ready for another text: a cache that gave up is emptied and may be used again.
+  pub fn rearm(self: &mut) {
+    if failed {
+      reset();
+      failed = false;
+      miss = 0;
+    }
   }
 
   // Forget every state (the dead state, number 0, is made again)
@@ -279,6 +299,8 @@ struct Dfa {
     flags.clear();
     table.clear();
     index = Dict[String, u32]();
+    var z = 0usize;
+    while z < stay.len() { stay.set(z, false); z = z + 1; }
     init.clear();
     var k = 0usize;
     while k < 4 { init.push(unknownT); k = k + 1; }
@@ -498,8 +520,19 @@ struct Dfa {
         if at == noPos { return noPos; }
         p = at;
       }
+      if miss < 32 && !dp.looks && s == *init[0] {
+        // in the first state: skip the bytes that leave it as it was; a text where that finds
+        // runs shorter than four bytes (nearly every byte starts a match) stops trying; a run of
+        // four or more earns one try back
+        let p0 = p;
+        while p < tlen && *stay[usize.from(*dp.classMap[usize.from(text[p])])] { p = p + 1; }
+        if p - p0 < 4 { miss = miss + 1; } else if miss > 0 { miss = miss - 1; }
+        if p >= tlen { break; }
+      }
       let c = usize.from(*dp.classMap[usize.from(text[p])]);
       var t = *table[usize.from(s) * stride + c];
+      let fl = flushes;
+      let atInit = miss < 32 && !dp.looks && s == *init[0];
       if t == unknownT {
         progress = p - from;
         t = compute(g, dp, s, c);
@@ -509,6 +542,7 @@ struct Dfa {
         last = p;
         if earliest { return p; }
       }
+      if atInit && fl == flushes { stay.set(c, (t & stateMask) == s && (t & matchBit) == 0); }
       s = t & stateMask;
       if s == 0 { return last; }
       p = p + 1;

@@ -1,0 +1,40 @@
+// A record's members read by name whatever their order: in the declared order, reversed, a member twice (the last wins),
+// an unknown member skipped, and two records in a row with different orders. The reader tries the field after the
+// last one found first, and a miss must still find the field.
+
+mod fieldorder;
+
+import testing use *;
+import collections use *;
+import json;
+
+struct Tri is Serialize, Deserialize[Tri] { pub a: i32; pub b: i32; pub c: i32; }
+
+fn check(src: &str, a: i64, b: i64, c: i64, what: &str) {
+  match json.fromJson[Tri](src) {
+    case let Ok(t) {
+      expectInt(i64.from(t.a), a, what);
+      expectInt(i64.from(t.b), b, what);
+      expectInt(i64.from(t.c), c, what);
+    }
+    case let Err(x) { expectStr((String() <- x).view(), "<tri>", what); }
+  }
+}
+
+fn main() i32 {
+  check("{\"a\":1,\"b\":2,\"c\":3}", 1i64, 2i64, 3i64, "declared order");
+  check("{\"c\":3,\"b\":2,\"a\":1}", 1i64, 2i64, 3i64, "reversed");
+  check("{\"b\":2,\"c\":3,\"a\":1}", 1i64, 2i64, 3i64, "rotated");
+  check("{\"a\":1,\"a\":9,\"b\":2,\"c\":3}", 9i64, 2i64, 3i64, "a member twice");
+  check("{\"a\":1,\"zz\":[1,2],\"b\":2,\"c\":3}", 1i64, 2i64, 3i64, "unknown member skipped");
+  match json.fromJson[List[Tri]]("[{\"a\":1,\"b\":2,\"c\":3},{\"c\":6,\"a\":4,\"b\":5},{\"a\":7,\"b\":8,\"c\":9}]") {
+    case let Ok(l) {
+      expectInt(i64.from(l.len()), 3i64, "three records");
+      expectInt(i64.from(l[1].a), 4i64, "second a");
+      expectInt(i64.from(l[1].c), 6i64, "second c");
+      expectInt(i64.from(l[2].b), 8i64, "third b");
+    }
+    case let Err(x) { expectStr((String() <- x).view(), "<list>", "list read"); }
+  }
+  done()
+}

@@ -1,18 +1,40 @@
-// The metrics package: numbers a long-running server keeps about itself, and
-// the text a scraper such as Prometheus reads them from.
-//
-//   mod app;
-//   import metrics use Registry;
-//
-//   fn main() i32 {
-//     let reg = Registry.make();
-//     match reg.registerCounter("requests_total", "Requests served") {
-//       case let Ok(c) { c.inc(); }      // c is an Arc[imm, Counter]: copy it to any thread
-//       case is Err { }
-//     }
-//     let text = reg.render();           // "# HELP requests_total ...\n..."
-//     0i32;
-//   }
+//! Numbers a long-running server keeps about itself, and the text a scraper such as Prometheus
+//! reads them from.
+//!
+//! A [`Registry`] holds the metrics. Register one by name and help text and you get it back as an
+//! `Arc[imm, M]`: a [`Counter`] (only goes up), a [`Gauge`] (goes up and down) or a [`Histogram`]
+//! (counts observations into buckets and keeps their sum). Copy the `Arc` to every thread or
+//! actor that updates it; updating takes no lock. A [`CounterFamily`], [`GaugeFamily`] or
+//! [`HistogramFamily`] is a metric with labels: [`CounterFamily.labels`] finds or makes the child
+//! for one list of label values. [`Registry.render`] writes everything in Prometheus's text
+//! format, for a scraper to fetch.
+//!
+//! A registration that is refused (an illegal or repeated name, bad histogram bounds) answers a
+//! [`MetricsError`], never a panic. A family holds at most 10,000 children unless
+//! [`Registry.makeWithCap`] says otherwise; past that, `labels` answers a child that is never
+//! rendered and [`Registry.dropped`] counts it, so label values cannot grow memory without
+//! bound. A [`Histogram`] refuses NaN and counts it in [`Histogram.rejected`].
+//!
+//! ```cone
+//! mod app;
+//! import stdio use *;
+//! import metrics use Registry;
+//!
+//! fn main() i32 {
+//!   let reg = Registry.make();
+//!   match reg.registerCounter("requests_total", "Requests served") {
+//!     case let Ok(c) { c.inc(); }      // c is an Arc[imm, Counter]: copy it to any thread
+//!     case is Err { return 1i32; }
+//!   }
+//!   let text = reg.render();           // "# HELP requests_total ...\n..."
+//!   print <- text.view();
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/serve.cone` serves the text over HTTP.
+
+// The metrics package.
 //
 // CHOICES. Each says what was chosen and what was left out.
 //
@@ -59,11 +81,16 @@ import time use Instant;
 
 // -------- failure --------
 
+/// What was wrong with a registration.
 pub enum MetricsErrorKind {
-  BadName;      // not a legal metric name
-  BadLabel;     // not a legal label name, a repeated one, or 'le' on a histogram
-  Duplicate;    // the name is already registered
-  BadBounds;    // histogram bounds that are empty-checked wrong: not increasing, or NaN
+  /// The metric name is not a legal Prometheus name.
+  BadName;
+  /// A label name is not legal, is repeated, or is `le` on a histogram.
+  BadLabel;
+  /// The name is already registered.
+  Duplicate;
+  /// The histogram's bounds are not strictly increasing numbers (or one is NaN).
+  BadBounds;
 
   /// The reason, in a few words
   pub fn describe(self: &MetricsErrorKind, out: &uni TextOut) {
@@ -78,6 +105,7 @@ pub enum MetricsErrorKind {
 
 /// Why a registration was refused
 pub struct MetricsError is Error {
+  /// What was wrong
   pub kind: MetricsErrorKind;
   /// The name at fault
   pub name: String;

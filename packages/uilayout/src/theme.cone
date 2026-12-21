@@ -18,33 +18,61 @@
 // change the size of a box (font, font size, padding, spacing, 'size') are
 // read at layout with state 0, so a state change never needs a relayout.
 
-pub const P_BG = 1u32;            // colour: the fill
-pub const P_FG = 2u32;            // colour: text and icons
-pub const P_BORDER = 3u32;        // colour: the outline
-pub const P_ACCENT = 4u32;        // colour: a fill that shows a value (slider, selection, checked)
-pub const P_TRACK = 5u32;         // colour: the groove behind an accent fill
-pub const P_BORDER_W = 6u32;      // number
-pub const P_RADIUS = 7u32;        // number: corner radius
-pub const P_FONT = 8u32;          // number: a font id for the text package
-pub const P_FONT_SIZE = 9u32;     // number
-pub const P_PAD = 10u32;          // number: padding all round, when the node sets none
-pub const P_SPACING = 11u32;      // number: the gap between children, when the node sets none
-pub const P_SIZE = 12u32;         // number: a control's natural size (slot, thumb, scrollbar)
-pub const P_SHADOW = 13u32;       // colour: a drop shadow's colour (0 for none)
+/// Style property (colour): the fill.
+pub const P_BG = 1u32;
+/// Style property (colour): text and icons.
+pub const P_FG = 2u32;
+/// Style property (colour): the outline.
+pub const P_BORDER = 3u32;
+/// Style property (colour): a fill that shows a value (slider, selection, checked).
+pub const P_ACCENT = 4u32;
+/// Style property (colour): the groove behind an accent fill.
+pub const P_TRACK = 5u32;
+/// Style property (number): the outline width in pixels.
+pub const P_BORDER_W = 6u32;
+/// Style property (number): the corner radius in pixels.
+pub const P_RADIUS = 7u32;
+/// Style property (number): a font id for the text package.
+pub const P_FONT = 8u32;
+/// Style property (number): the font size in pixels.
+pub const P_FONT_SIZE = 9u32;
+/// Style property (number): padding all round, used when the node sets none.
+pub const P_PAD = 10u32;
+/// Style property (number): the gap between children, used when the node sets none.
+pub const P_SPACING = 11u32;
+/// Style property (number): a control's natural size (slot, thumb, scrollbar).
+pub const P_SIZE = 12u32;
+/// Style property (colour): a drop shadow's colour (0 for none).
+pub const P_SHADOW = 13u32;
 
+/// One value a style gives a property, for the node states that match its mask.
 pub struct StyleProp {
+  /// The style that sets it.
   pub style: usize;
+  /// The property, one of the `P_` constants.
   pub prop: u32;
+  /// The state bits the node must all have (0 for the base value).
   pub mask: u32;
+  /// The value, when the property is a number.
   pub num: f32;
+  /// The value, when the property is a colour.
   pub color: u32;
 }
 
+/// The named styles of a `Ui`, each with a parent and property values that may vary by node state.
+///
+/// Among the values for a property in a node's style and its ancestors whose mask the node's state has
+/// every bit of, the one with the most mask bits wins; a tie goes to the style nearest the node's own,
+/// then to the one set last. A `Theme()` holds only the empty style 0; `Theme.standard()` is a dark theme.
 pub struct Theme is Default {
+  /// The style names; index 0 is the empty style.
   pub names: List[String];
+  /// Each style's parent style (0 for none).
   pub parents: List[usize];
+  /// Every value set, in the order set.
   pub props: List[StyleProp];
 
+  /// Makes a theme with only the empty style 0.
   pub fn init(self: &new) {
     var t = Theme(List[String](), List[usize](), List[StyleProp]());
     t.names.push(String.from("(none)"));      // id 0
@@ -52,7 +80,7 @@ pub struct Theme is Default {
     *self = t;
   }
 
-  // The id of the named style, made if it is new. 'parent' is 0 or a style id
+  /// The id of the named style, made if it is new; `parent` is 0 or a style id and is set even for an existing style.
   pub fn style(self: &uni, name: &str, parent: usize) usize {
     let found = find(name);
     if found != 0usize {
@@ -64,7 +92,7 @@ pub struct Theme is Default {
     names.len() - 1usize
   }
 
-  // 0 when there is no such style
+  /// The id of the named style, or 0 when there is no such style.
   pub fn find(self: &, name: &str) usize {
     var i = 1usize;
     while i < names.len() {
@@ -74,15 +102,18 @@ pub struct Theme is Default {
     0usize
   }
 
+  /// The parent of a style, or 0 for none or an unknown style.
   pub fn parentOf(self: &, style: usize) usize {
     if style >= parents.len() {return 0usize;}
     *parents[style]
   }
 
+  /// Sets a colour property of a style for the node states that have every bit of `mask` (0 for always).
   pub fn setColor(self: &uni, style: usize, prop: u32, mask: u32, color: u32) {
     props.push(StyleProp(style, prop, mask, 0., color));
   }
 
+  /// Sets a number property of a style for the node states that have every bit of `mask` (0 for always).
   pub fn setNum(self: &uni, style: usize, prop: u32, mask: u32, num: f32) {
     props.push(StyleProp(style, prop, mask, num, 0u32));
   }
@@ -113,17 +144,19 @@ pub struct Theme is Default {
     best
   }
 
+  /// The colour of a property for a node in `state`, or `fallback` when no style in the chain sets it.
   pub fn color(self: &, style: usize, prop: u32, state: u32, fallback: u32) u32 {
     let i = pick(style, prop, state);
     if i == props.len() {fallback} else {props[i].color}
   }
 
+  /// The number of a property for a node in `state`, or `fallback` when no style in the chain sets it.
   pub fn num(self: &, style: usize, prop: u32, state: u32, fallback: f32) f32 {
     let i = pick(style, prop, state);
     if i == props.len() {fallback} else {props[i].num}
   }
 
-  // ---- the standard theme: a dark one for a game's overlay ----
+  /// The standard theme: a dark one for a game's overlay, with styles for each built-in widget.
   pub fn standard() Theme {
     var t = Theme();
     let text = rgb(230u32, 232u32, 235u32);

@@ -605,10 +605,21 @@ pub struct @opaque str {
   pub fn findFrom(self: &, needle: &str, from: usize) Option[usize] inline {
     let b: &Array[u8] = self;
     let n: &Array[u8] = needle;
+    if n.len > b.len || from > b.len - n.len { return None; }
+    if n.len == 0usize { return Some[usize](from); }
+    // one byte of the needle, the one likely to be rarest in text (index k), is
+    // looked for by the C runtime's vectorised memchr; the whole needle is
+    // compared only where that byte is
+    let k = strRareIndex(n);
+    let c = n[k];
+    let last = b.len - n.len;
     var i = from;
-    while i + n.len <= b.len {
-      if strBytesAt(b, i, n) { return Some[usize](i); }
-      i = i + 1usize;
+    while i <= last {
+      let hit = strFindByte(b, i + k, last + k + 1usize, c);
+      if hit > last + k { return None; }
+      let at = hit - k;
+      if strBytesAt(b, at, n) { return Some[usize](at); }
+      i = at + 1usize;
     }
     None
   }
@@ -1300,12 +1311,36 @@ pub struct @opaque Array[T] is GcTraceElements {
     self.ce(11usize, 12usize, order);
   }
 
-  // The leaf of the unstable sort, for up to 20 elements. An element of 8 bytes or less starts
+  // The most elements the unstable sort's leaf takes: 32 for an element of 8 bytes or less with
+  // nothing to finalize (it is copied bitwise through a stack buffer), else 20
+  fn leafMax(self: &) usize {
+    if mem.sizeof[T]() <= 8usize && mem.alignof[T]() <= 8usize && !mem.needsFinal[T]() { 32usize } else { 20usize }
+  }
+
+  // The leaf of the unstable sort, for up to 'leafMax' elements. An element of 8 bytes or less starts
   // with a network of compare-exchanges on its first 13 (or 9) elements, which does not wait
   // on a comparison's result as insertion does, then inserts the rest; a larger element is
   // sorted by insertion alone (a move costs it more than a mispredicted branch)
   fn leafSortBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) {
     let n = self.len;
+    if n > 20usize {
+      // 21 to 32 elements (only of a small element with nothing to finalize, as 'leafMax'
+      // says): each half is sorted as above, then the two merged from both ends through a
+      // copy on the stack (Rust's small_sort_network does the same for 18 to 32)
+      let p = self as *T;
+      let half = n / 2usize;
+      mem.sliceFromPartsMut[T](p, half).leafSortBy(order);
+      mem.sliceFromPartsMut[T](p + half, n - half).leafSortBy(order);
+      var raw = Array[u64, 32]() <- fill 0u64;
+      let tmp = &uni raw as *T;
+      mem.moveRaw(tmp, p, n);
+      // during the merge an element may live only in 'tmp', which no collector reaches: root it
+      // as 'smallSortStable' does (a type with nothing traced registers nothing)
+      var root = SortScratch[T](tmp, n, null);
+      self.mergeFromBothEnds(tmp, order);
+      root.n = 0usize;
+      return;
+    }
     var i = 1usize;
     if mem.sizeof[T]() <= 8usize {
       if n >= 13usize { self.net13(order); i = 13usize; }
@@ -1515,7 +1550,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var limit = limitIn;
     while true {
       let v = mem.sliceFromPartsMut[T](base + start, n);
-      if n <= 20usize {
+      if n <= v.leafMax() {
         v.leafSortBy(order);
         return;
       }
@@ -1610,10 +1645,12 @@ pub struct @opaque Array[T] is GcTraceElements {
   /// is slower than List.sortBy takes: a quicksort loses to a sort that merges the runs it
   /// finds on that pattern
   pub fn sortUnstableBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) {
-    if self.len <= 20usize {
+    if self.len <= self.leafMax() {
       self.leafSortBy(order);
     }
-    else {
+    else if self.naturalRun(0usize, order) < self.len {
+      // (a run that is the whole list, ascending, or strictly descending and then reversed,
+      // is sorted already: Rust's ipnsort looks for it first for the same reason)
       self.pdqSort(order, null, true, self.splitLimit());
     }
     #if #debug {
@@ -3291,13 +3328,76 @@ fn strCheckRange(s: &str, start: usize, end: usize, file: &Array[u8], line: u32)
 // made sure they fit. A loop of its own and not a slice comparison, which would
 // instantiate a generic in every compile that loads core.
 fn strBytesAt(a: &Array[u8], at: usize, b: &Array[u8]) bool inline {
+  let n = b.len;
+  if n == 0usize { return true; }
+  // One bounds check at each end of the run, then eight bytes at a time: the last
+  // word overlaps the one before it when n is not a multiple of eight
+  let pa = &a[at] as *u8;
+  let pb = &b[0usize] as *u8;
+  let _last = &a[at + n - 1usize];
+  if n >= 8usize {
+    var i = 0usize;
+    while i + 8usize < n {
+      if strRead8(pa + i) != strRead8(pb + i) { return false; }
+      i = i + 8usize;
+    }
+    return strRead8(pa + (n - 8usize)) == strRead8(pb + (n - 8usize));
+  }
   var i = 0usize;
-  var same = true;
-  while same && i < b.len {
-    same = a[at + i] == b[i];
+  while i < n {
+    if mem.readRaw[u8](pa + i) != mem.readRaw[u8](pb + i) { return false; }
     i = i + 1usize;
   }
-  same
+  true
+}
+
+// Eight bytes at p, little-endian: read a byte at a time so that no alignment is
+// assumed, which the code generator merges into one load
+fn strRead8(p: *u8) u64 inline {
+  u64.from(mem.readRaw[u8](p))
+    | (u64.from(mem.readRaw[u8](p + 1usize)) << 8u64)
+    | (u64.from(mem.readRaw[u8](p + 2usize)) << 16u64)
+    | (u64.from(mem.readRaw[u8](p + 3usize)) << 24u64)
+    | (u64.from(mem.readRaw[u8](p + 4usize)) << 32u64)
+    | (u64.from(mem.readRaw[u8](p + 5usize)) << 40u64)
+    | (u64.from(mem.readRaw[u8](p + 6usize)) << 48u64)
+    | (u64.from(mem.readRaw[u8](p + 7usize)) << 56u64)
+}
+
+// Where byte 'c' first is in 'b' from index 'from' up to but not including 'to'
+// (to <= b.len), or 'to' when it is not there. libc's memchr, which the C runtime
+// vectorises, is already linked (cstr.fromOwned uses it).
+fn strFindByte(b: &Array[u8], from: usize, to: usize, c: u8) usize inline {
+  if from >= to { return to; }
+  let base = b as *u8;
+  let p = libc.memchr(base + from, i32.from(c), to - from);
+  if p as usize == 0usize { return to; }
+  (p as usize) - (base as usize)
+}
+
+// How common a byte is in ordinary text, 3 (the commonest English letters and
+// the space) to 0 (punctuation, capitals' neighbours, bytes of other scripts).
+fn strByteCommon(c: u8) u32 inline {
+  if c == ' ' || c == 'e' || c == 't' || c == 'a' || c == 'o' || c == 'i' || c == 'n' || c == 's' || c == 'r' { return 3u32; }
+  if c >= 'a' && c <= 'z' { return 2u32; }
+  if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\n' { return 1u32; }
+  0u32
+}
+
+// The index in the non-empty needle 'n' of its byte least common in ordinary text
+// (the earliest of equals), looking only at its first 64 bytes: the byte whose
+// search stops for a hit least often.
+fn strRareIndex(n: &Array[u8]) usize inline {
+  let m = if n.len < 64usize { n.len } else { 64usize };
+  var best = 0usize;
+  var score = strByteCommon(n[0usize]);
+  var i = 1usize;
+  while i < m && score > 0u32 {
+    let s = strByteCommon(n[i]);
+    if s < score { best = i; score = s; }
+    i = i + 1usize;
+  }
+  best
 }
 
 // ASCII whitespace as Rust's is_ascii_whitespace has it
@@ -4593,8 +4693,16 @@ pub struct Erased {
 /// A call writes it as a constant, `MemOrder.SeqCst`, which
 /// the compiler reads where the call is made.
 pub enum MemOrder: u8 {
-  /// The orderings, weakest first: `Relaxed`, `Acquire`, `Release`, `AcqRel` and `SeqCst`.
-  Relaxed, Acquire, Release, AcqRel, SeqCst
+  /// Orders nothing but the operation itself.
+  Relaxed,
+  /// For a load: what follows it stays after it.
+  Acquire,
+  /// For a store: what precedes it stays before it.
+  Release,
+  /// For a read-modify-write: both `Acquire` and `Release`.
+  AcqRel,
+  /// Both, and in one order that all threads see; the strongest, and the one to use when unsure.
+  SeqCst
 }
 
 // `conec --intrinsic-fallback` runs a body in place of the lowering, so the two can be tested
@@ -5396,12 +5504,41 @@ pub struct Hasher {
     state = Hasher.wyhash(b, state);
   }
 
-  /// Feed a value of any length, text or bytes: its bytes, then the terminator
-  /// 0xFF (a byte UTF-8 never holds, as Rust's `write_str` ends with), so that
+  /// Feed a value of any length, text or bytes: its bytes and their count, so that
   /// where one such value ends and the next begins is part of what is fed.
+  ///
+  /// Up to 16 bytes cost one multiply (the bytes and the state folded, as foldhash's
+  /// short strings are); more go through wyhash, which takes the count into its
+  /// last step
   pub fn writeStr(self: &uni, b: &Array[u8]) inline {
-    self.writeBytes(b);
-    self.writeU8(0xFFu8);
+    if b.len == 0usize {
+      state = Hasher.shortFold(null, 0usize, state);
+    } else if b.len <= 16usize {
+      state = Hasher.shortFold(&b[0usize] as *u8, b.len, state);
+    } else {
+      state = Hasher.wyhashAt(&b[0usize] as *u8, b.len, state);
+    }
+  }
+
+  // The state with up to 16 bytes at p and their count folded in by one multiply. The bytes
+  // are read as wyhash reads them (3 bytes, or two overlapping pairs of 4, that cover all of
+  // them), and each of the two products' factors holds the state
+  fn shortFold(p: *u8, len: usize, s: u64) u64 inline {
+    var a = 0u64;
+    var b = 0u64;
+    if len >= 4usize {
+      let q = (len >> 3usize) << 2usize;
+      a = (Hasher.read4(p) << 32u64) | Hasher.read4(p + q);
+      b = (Hasher.read4(p + (len - 4usize)) << 32u64) | Hasher.read4(p + (len - 4usize - q));
+    }
+    else if len > 0usize {
+      a = (u64.from(mem.readRaw[u8](p)) << 16u64)
+        | (u64.from(mem.readRaw[u8](p + (len >> 1usize))) << 8u64)
+        | u64.from(mem.readRaw[u8](p + (len - 1usize)));
+    }
+    mem.mulFold(
+      a ^ s ^ 0x8bb84b93962eacc9u64,
+      b ^ ((s << 32u64) | (s >> 32u64)) ^ 0x2d358dccaa6c78a5u64 ^ u64.from(len))
   }
 
   /// The number this feed comes to.
@@ -5626,9 +5763,13 @@ pub alias TextVisit = &fn @c(p: *u8, n: usize, ctx: *u8);
 ///     lends one that writes straight into its storage, so nothing is copied
 ///     twice. When it needs room it calls the function its lender gave, which
 ///     makes the room and says where the bytes now are (setBuffer); when the
-///     writer dies the lender's `done` is told how much was written.
+///     writer dies the lender's `done` is told how much was written, called
+///     directly (a window has no blocks to give back, so the runtime's
+///     textFinish is not called).
 ///     With no function, the window is of a fixed size, and text past the end
 ///     is cut.
+/// A window still carries the record's `store`, zeroed when it is made, because Cone
+/// has no array that is left unwritten: about 3 ns for each value written into a String.
 ///
 /// A writer is used by one thread at a time (it is lent `&uni`), so nothing in
 /// it is shared and nothing locks. Nothing in it points at itself, so it may be
@@ -5953,7 +6094,18 @@ pub struct TextOut {
   // The writer dies: its maker's function takes the record away, then any
   // blocks go back (conestd)
   fn final(self: &uni) inline {
-    textFinish(self);
+    // A window (mode 1 or 2) has no blocks to give back, and no reset to write unless a style was
+    // written with color on (mode bits 2 and 3), which only a record's maker turns on: the whole of
+    // its death is its lender's `done`, called here without the trip through the runtime's textFinish.
+    if (mode & 3u32) != 0u32 && (mode & 12u32) != 12u32 {
+      if done != 0usize {
+        let finish = done as TextDone;
+        finish(self);
+      }
+    }
+    else {
+      textFinish(self);
+    }
   }
 }
 

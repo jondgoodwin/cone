@@ -45,10 +45,14 @@ const evFailed = 8u32;
 pub enum SessionEvent {
   /// Nothing new.
   Nothing,
-  HandshakeDone,  // open: plaintext may be written and read
-  VerifyNeeded,   // the OS's verifier must run: verifyOp or verifyNow
-  PeerClosed,     // the peer's stream has ended (close_notify, or its end)
-  Failed         // the session failed: error()
+  /// The session is open: plaintext may be written and read.
+  HandshakeDone,
+  /// The operating system's verifier must run: call `verifyOp` or `verifyNow`.
+  VerifyNeeded,
+  /// The peer's stream has ended: it sent close_notify, or just stopped.
+  PeerClosed,
+  /// The session failed: `error()` says why.
+  Failed
 }
 
 /// One TLS connection, in either role (see the package guide, SESSIONS)
@@ -195,7 +199,7 @@ pub struct Session is Move {
   pub fn pending(self: &) usize {BIO_ctrl_pending(wbio)}
 
   /// Copy bytes to go out into out: how many.
-  pub fn transmit(self: &uni, out: &mut Array[u8]) usize {
+  pub fn transmit(self: &uni, out: &uni Array[u8]) usize {
     if out.len == 0usize {return 0usize;}
     var got = 0usize;
     if BIO_read_ex(wbio, &mut out[0usize] as *u8, out.len, &uni got) != 1i32 {return 0usize;}
@@ -212,11 +216,11 @@ pub struct Session is Move {
 
   /// Plaintext to protect and send: how many bytes were taken, all of them
   /// once the session is open, none before.
-  pub fn write(self: &mut, plain: &Array[u8]) usize {
+  pub fn write(self: &uni, plain: &Array[u8]) usize {
     if phase != pOpen || sentClose || plain.len == 0usize {return 0usize;}
     ERR_clear_error();
     var put = 0usize;
-    if SSL_write_ex(ssl, &plain[0usize] as *u8, plain.len, &mut put) == 1i32 {return put;}
+    if SSL_write_ex(ssl, &plain[0usize] as *u8, plain.len, &uni put) == 1i32 {return put;}
     self.failFromSsl(SSL_get_error(ssl, 0i32));
     0usize
   }
@@ -226,13 +230,13 @@ pub struct Session is Move {
 
   /// Plaintext that came, into out: how many bytes; 0 when none is ready.
   /// TLS 1.3's tickets, which come after the handshake, are taken in here.
-  pub fn read(self: &uni, out: &mut Array[u8]) usize {
+  pub fn read(self: &uni, out: &uni Array[u8]) usize {
     let got = self.readSome(out);
     self.harvest();
     got
   }
 
-  fn readSome(self: &uni, out: &mut Array[u8]) usize {
+  fn readSome(self: &uni, out: &uni Array[u8]) usize {
     if phase != pOpen || gotClose || out.len == 0usize {return 0usize;}
     ERR_clear_error();
     var got = 0usize;
@@ -265,7 +269,7 @@ pub struct Session is Move {
   }
 
   /// Queue close_notify: no more plaintext will be written.
-  pub fn close(self: &mut) {
+  pub fn close(self: &uni) {
     if sentClose {return;}
     sentClose = true;
     if phase != pOpen {return;}
@@ -280,7 +284,7 @@ pub struct Session is Move {
   // ---------------------------------------------------------------------------
 
   /// What has happened, once each, in the order the kinds are listed.
-  pub fn pollEvent(self: &mut) SessionEvent {
+  pub fn pollEvent(self: &uni) SessionEvent {
     if (events & evHandshake) != 0u32 {
       events = events & ~evHandshake;
       return SessionEvent.HandshakeDone;
@@ -347,7 +351,7 @@ pub struct Session is Move {
   // ---------------------------------------------------------------------------
 
   // Drive the handshake as far as the bytes it has allow
-  fn advance(self: &mut) {
+  fn advance(self: &uni) {
     while phase == pHandshake {
       ERR_clear_error();
       let r = SSL_do_handshake(ssl);
@@ -380,12 +384,12 @@ pub struct Session is Move {
   }
 
   // Pinning: the end certificate's public key against the pins, now
-  fn checkPins(self: &mut) {
+  fn checkPins(self: &uni) {
     let chain = SSL_get_peer_cert_chain(ssl);
     var hash = Array[u8, 32]() <- fill 0u8;
     var found = false;
     if chain as usize != 0usize && OPENSSL_sk_num(chain) > 0i32 {
-      if spkiSha256(OPENSSL_sk_value(chain, 0i32), &mut hash) {
+      if spkiSha256(OPENSSL_sk_value(chain, 0i32), &uni hash) {
         var k = 0usize;
         while k + 32usize <= core.pins.len() {
           var same = true;
@@ -409,7 +413,7 @@ pub struct Session is Move {
   }
 
   // The session fails: its error, reported once
-  fn fail(self: &mut, kind: TlsErrorKind, code: u32, detail: &str) {
+  fn fail(self: &uni, kind: TlsErrorKind, code: u32, detail: &str) {
     if phase == pFailed {return;}
     if !ownError {err = TlsError.make(kind, code, detail);}
     phase = pFailed;
@@ -419,9 +423,9 @@ pub struct Session is Move {
   }
 
   // OpenSSL said e: why, as a TlsError
-  fn failFromSsl(self: &mut, e: i32) {
+  fn failFromSsl(self: &uni, e: i32) {
     var text = String();
-    let first = sslErrors(&mut text);
+    let first = sslErrors(&uni text);
     if ownError {
       self.fail(err.kind, err.code, "");
       return;
@@ -499,14 +503,14 @@ pub struct Session is Move {
   }
 
   /// The OS's verifier's answer, from the pool.
-  pub fn verifyDone(self: &mut, c: &mut Completion) {
+  pub fn verifyDone(self: &uni, c: &uni Completion) {
     if c.isDone() {self.verifyAnswered(&c.buf, None);}
     else {self.verifyAnswered(&c.buf, Some[IoError](c.error()));}
   }
 
   /// The same answer as values, for a host that has none of iocore's Completion (a job run by aio.onPool): the
   /// buffer the job filled, and None when it ran, or the error that said it did not.
-  pub fn verifyAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError]) {
+  pub fn verifyAnswered(self: &uni, buf: &IoBuf, failed: Option[IoError]) {
     if phase != pVerify {return;}
     verifyTime = Instant.now() - verifyAt;
     let ran = failed is None;
@@ -581,7 +585,7 @@ pub struct Session is Move {
       b.putNum[u32](u32.from(l), false);
       if l > 0usize {
         var p = b.base() + b.len();
-        i2d_X509(OPENSSL_sk_value(chain, k), &mut p as **u8);
+        i2d_X509(OPENSSL_sk_value(chain, k), &uni p as **u8);
         b.setLen(b.len() + l);
       }
       k = k + 1i32;
@@ -590,7 +594,7 @@ pub struct Session is Move {
   }
 
   // The verdict: 0 trusted, else the OS's error; the handshake goes on
-  fn verified(self: &mut, code: u32) {
+  fn verified(self: &uni, code: u32) {
     if phase != pVerify {return;}
     if code == 0u32 {
       SSL_set_ex_data(ssl, 0i32, verdictTrusted as *u8);
@@ -610,7 +614,7 @@ pub struct Session is Move {
   // The sessions OpenSSL handed over since the last harvest, into the
   // context's cache: OpenSSL's call has returned, so its lock is taken
   // here, one statement for each, and no call into OpenSSL is under way
-  fn harvest(self: &mut) {
+  fn harvest(self: &uni) {
     if arrivals as usize == 0usize {return;}
     let n = *(arrivals as *usize);
     var k = 0usize;
@@ -679,16 +683,16 @@ fn certKindOfVerifyResult(vr: i32) TlsErrorKind {
 }
 
 // The SHA-256 of a certificate's public key, its DER SubjectPublicKeyInfo
-fn spkiSha256(x: *u8, out: &mut Array[u8, 32]) bool {
+fn spkiSha256(x: *u8, out: &uni Array[u8, 32]) bool {
   let pk = X509_get_X509_PUBKEY(x);
   if pk as usize == 0usize {return false;}
   let len = i2d_X509_PUBKEY(pk, null);
   if len <= 0i32 {return false;}
   let der = libc.malloc(usize.from(len));
   var p = der;
-  i2d_X509_PUBKEY(pk, &mut p as **u8);
+  i2d_X509_PUBKEY(pk, &uni p as **u8);
   var size = 32u32;
-  let ok = EVP_Digest(der, usize.from(len), out as *u8, &mut size as *u32, EVP_sha256(), null) == 1i32;
+  let ok = EVP_Digest(der, usize.from(len), out as *u8, &uni size as *u32, EVP_sha256(), null) == 1i32;
   libc.free(der);
   ok
 }

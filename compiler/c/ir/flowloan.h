@@ -419,6 +419,10 @@ VarDclNode *loanSetMutGlobalOutside(PathSet *set, struct ModuleNode *notmod);
 // reference a caller lent where a 'var' global reaches its type (2): every call is asked whether it may
 // write it (reshapeCall's 'globalview')
 int loanShapeGlobalView(uint32_t loan);
+// The same for a library's private global, known only by what an include file records ('@reshapes'):
+// a loan reached through a reference a caller lent, of a type some include file records. Asked of a call
+// that may be any function (flowpath's call walk), not of a named one, whose own record says
+int loanShapeRecordView(uint32_t loan);
 // A call result's loan whose borrows point at values of a trait that no global could hold
 // ('&<Error', beside globals that hold no Error): no global is another way to what it lent
 void loanNoGlobalHolds(uint32_t loan, int noholder);
