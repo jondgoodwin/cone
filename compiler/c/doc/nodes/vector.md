@@ -70,7 +70,7 @@ NULL and the namespace empty, and the contents of a construction of that type sa
 
 Each is a `FnDclNode` of `FlagMethFld | FlagPub` whose value is the same `IntrinsicNode` the
 scalar has (`AddIntrinsic`, `SDivIntrinsic` for a signed lane, `SLtIntrinsic`, and so on) or one of
-the reductions and mask tests (`VecSumIntrinsic` ... `VecAllIntrinsic`, built in C beside the number
+the reductions and mask tests (`VecSumIntrinsic` ... `VecAllIntrinsic`, and `VecBitsIntrinsic`, which bitcasts the `<N x i1>` to an N-bit integer and widens it to `u64`, reversing the lanes first on a big-endian target; built in C beside the number
 types' rather than declared in `core`, because the type has no Cone declaration to hang a generic
 over). `-` is two overloads, as a number's. `abs`, `min` and `max` with one argument, `floor`, `ceil`,
 `round` and `fma` are not Vec* kinds: they are the *declared* number intrinsics (`AbsIntrinsic` ...
