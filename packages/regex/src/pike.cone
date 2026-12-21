@@ -53,6 +53,8 @@ struct Pike {
   /// The lazy DFAs' caches, set up at the first search that uses them
   /// Empty until a search uses a DFA, then the forward cache and the reverse cache.
   pub dfas: List[Dfa];
+  /// The shortest text (the part from `from` on) the lazy DFA is tried on.
+  pub minText: usize;
 
   /// Scratch for searching `prog` with `nslots` capture slots.
   pub fn start(prog: &Program, nslots: usize) Pike {
@@ -61,7 +63,15 @@ struct Pike {
     var result = List[usize]();
     var k = 0usize;
     while k < nslots { cur.push(noPos); result.push(noPos); k = k + 1; }
-    Pike(n, nslots, List[u32](), List[u32](), 0, 0, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), List[Dfa]())
+    Pike(n, nslots, List[u32](), List[u32](), 0, 0, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), List[Dfa](), dfaMinText)
+  }
+
+  /// Makes the scratch ready for another text: a lazy DFA that gave up on the last one starts
+  /// again with an empty cache. The states of one that did not are kept, since they depend
+  /// only on the pattern.
+  pub fn rearm(self: &mut) {
+    var k = 0usize;
+    while k < dfas.len() { (&mut dfas[k]).rearm(); k = k + 1; }
   }
 
   fn lenOf(self: &Pike, w: usize) usize { if w == 0 { len0 } else { len1 } }
@@ -86,7 +96,7 @@ struct Pike {
     // for that is searched by the Pike VM for the match's bounds only, and the
     // backtracker then finds the groups within the match.
     if nslots <= 2 {
-      if from <= text.len && n <= dfaMaxStates && text.len - from >= dfaMinText && (dfas.len() == 0 || (!(&dfas[0usize]).failed && !(&dfas[1usize]).failed)) {
+      if from <= text.len && n <= dfaMaxStates && text.len - from >= minText && (dfas.len() == 0 || (!(&dfas[0usize]).failed && !(&dfas[1usize]).failed)) {
         let r = dfaSearch(prog, text, from, earliest);
         if r == 0 { return false; }
         if r == 1 { return true; }
