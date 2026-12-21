@@ -90,7 +90,7 @@ pub struct MassProps {
 
 /// One shape in its own local space: a sphere, box, capsule, cylinder, convex hull, triangle mesh, heightfield or triangle.
 ///
-/// Build one with [`Prim.sphere`], [`Prim.box`], [`Prim.capsule`], [`Prim.cylinder`], [`Prim.triangle`], [`Prim.heightfield`], [`convexHull`] or [`meshPrim`]. Only the fields the `kind` uses are meaningful. A prim is built once and then only read, so many bodies may share one.
+/// Build one with [`Prim.sphere`], [`Prim.box`], [`Prim.capsule`], [`Prim.cylinder`], [`Prim.triangle`], [`Prim.heightfield`], [`Prim.heightfieldZigzag`], [`convexHull`] or [`meshPrim`]. Only the fields the `kind` uses are meaningful. A prim is built once and then only read, so many bodies may share one.
 pub struct Prim {
   /// Which shape this is, one of the `K...` constants such as [`KSphere`].
   pub kind: i32;
@@ -122,6 +122,8 @@ pub struct Prim {
   pub spacing: Vec2;
   /// For a heightfield, where sample (0, 0) is; its y is added to every height.
   pub origin: Vec3;
+  /// For a heightfield, whether it is the zigzag form, which cuts a cell with i + j even along v00-v11 (see [`Prim.heightfieldZigzag`]); false for the plain form.
+  pub zigzag: bool;
   /// For a triangle, the first corner.
   pub a: Vec3;
   /// For a triangle, the second corner.
@@ -133,7 +135,7 @@ pub struct Prim {
   pub fn blank(kind: i32) Prim {
     Prim(kind, 0., Vec3(0., 0., 0.), List[Vec3](), List[u32](), List[HullFace](),
       List[u32](), List[u32](), List[BvhNode](), EdgeMasks(), List[f32](), 0u32, 0u32,
-      Vec2(1., 1.), Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.))
+      Vec2(1., 1.), Vec3(0., 0., 0.), false, Vec3(0., 0., 0.), Vec3(0., 0., 0.), Vec3(0., 0., 0.))
   }
 
   /// Returns a sphere of the given radius, centred on the origin.
@@ -157,10 +159,18 @@ pub struct Prim {
 
   /// Returns a heightfield of cols by rows samples, rows running along z.
   ///
-  /// The heights are row-major, dx and dz apart along x and z, with sample (0, 0) at origin, whose y is added to every height. It needs at least two samples each way to have a surface.
+  /// The heights are row-major, dx and dz apart along x and z, with sample (0, 0) at origin, whose y is added to every height. It needs at least two samples each way to have a surface. Every cell is cut along the diagonal from its sample (i + 1, j) to its sample (i, j + 1); [`Prim.heightfieldZigzag`] alternates the cut.
   pub fn heightfield(heights: List[f32], cols: u32, rows: u32, dx: f32, dz: f32, origin: Vec3) Prim {
     var p = Prim.blank(KHeightfield);
     p.heights = heights; p.cols = cols; p.rows = rows; p.spacing = Vec2(dx, dz); p.origin = origin; p
+  }
+
+  /// Returns a heightfield like [`Prim.heightfield`] whose cells are cut alternately, as Bullet's zigzag subdivision and the island's drawn land cut them.
+  ///
+  /// A cell (i, j) with i + j odd is cut along the diagonal from sample (i + 1, j) to sample (i, j + 1), as the plain form cuts every cell; one with i + j even along the diagonal from sample (i, j) to sample (i + 1, j + 1). The parity counts from this field's own sample (0, 0), so the cut matches the island's drawn ground only when the field starts at the island's sample (0, 0).
+  pub fn heightfieldZigzag(heights: List[f32], cols: u32, rows: u32, dx: f32, dz: f32, origin: Vec3) Prim {
+    var p = Prim.heightfield(heights, cols, rows, dx, dz, origin);
+    p.zigzag = true; p
   }
 
   /// Returns whether the shape is convex: everything but a mesh and a heightfield.
