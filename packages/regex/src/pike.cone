@@ -12,6 +12,8 @@ const restoreBit = 0x80000000u32;
 // The bounded backtracker's visited bits: 32 KB, RE2's figure. States x positions within this many
 // bits are answered by the backtracker (when groups are wanted), others by the Pike VM.
 const backtrackBudget = 262144usize;
+// The rest of a text of at least this many bytes is searched for a prefix by core's `findFrom`
+const shortScan = 256usize;
 
 // A step to take in an epsilon closure: explore a state, or put a slot back
 struct Frame {
@@ -452,6 +454,15 @@ fn wordCharBefore(text: &Array[u8], at: usize) bool {
 fn findPrefix(text: &Array[u8], from: usize, prefix: &Array[u8]) usize {
   let m = prefix.len;
   if text.len < m { return noPos; }
+  // A short rest of the text (a line a Searcher is asked about) is scanned for the first byte of
+  // the prefix: core's `findFrom` first looks for the prefix's rarest byte, which pays only on a
+  // long text (on 'ERROR' in 132000 short lines, it cost 15% of a search)
+  if from <= text.len && text.len - from >= shortScan {
+    match (text as &str).findFrom(prefix as &str, from) {
+      case let Some(i) { return i; }
+      case is None { return noPos; }
+    }
+  }
   let last = text.len - m;
   let first = i32.from(prefix[0]);
   let base = text as *u8;
